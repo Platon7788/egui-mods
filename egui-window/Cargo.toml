@@ -1,0 +1,26 @@
+[package]
+name         = "egui-window"
+version      = "0.1.0"
+description  = "Аккуратное плавающее tool-window для egui: перетаскивание, ресайз, сворачивание, произвольный контент"
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+authors.workspace      = true
+
+[dependencies]
+egui.workspace   = true
+epaint.workspace = true
+emath.workspace  = true
+
+[dev-dependencies]
+eframe = { version = "0.36", default-features = false, features = ["glow", "default_fonts"] }
+egui-vtable = { path = "../egui-vtable" }
+egui-vtree  = { path = "../egui-vtree" }
+
+[[example]]
+name = "window-demo"
+path = "examples/demo.rs"
+
+[lints]
+workspace = true

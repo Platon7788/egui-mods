@@ -1,0 +1,27 @@
+[package]
+name         = "egui-vtree"
+version      = "0.1.0"
+description  = "Виртуальное дерево для egui на арене узлов и плоском кэше видимых строк, мультиколонки"
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+authors.workspace      = true
+
+[dependencies]
+egui.workspace     = true
+epaint.workspace   = true
+emath.workspace    = true
+egui-mods-core     = { path = "../egui-mods-core" }
+egui-vtable        = { path = "../egui-vtable" }
+foldhash.workspace = true
+
+[dev-dependencies]
+eframe = { version = "0.36", default-features = false, features = ["glow", "default_fonts"] }
+
+[[example]]
+name = "vtree-demo"
+path = "examples/demo.rs"
+
+[lints]
+workspace = true

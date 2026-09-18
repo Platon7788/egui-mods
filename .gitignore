@@ -1,0 +1,11 @@
+/target
+Cargo.lock
+*.swp
+*.swo
+.DS_Store
+
+# Debug-скриншоты и Paint-скратч в корне (для review, не для истории).
+/*.png
+/*.bmp
+/*.jpg
+/*.jpeg

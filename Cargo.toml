@@ -1,0 +1,57 @@
+[workspace]
+resolver = "3"
+members = [
+    "egui-mods-core",
+    "egui-vtable",
+    "egui-vtree",
+    "egui-modal",
+    "egui-tabs",
+    "egui-window",
+]
+
+[workspace.package]
+edition       = "2024"
+rust-version  = "1.98"
+license       = "MIT OR Apache-2.0"
+repository    = "https://github.com/Oleksandr/egui-custom-mods"
+authors       = ["Oleksandr <vteme777@gmail.com>"]
+
+[workspace.dependencies]
+egui   = "0.36"
+epaint = "0.36"
+emath  = "0.36"
+
+# У потребителя (VectRE) стоит `=0.36.2`. Здесь берём диапазон `0.36` — cargo
+# сольёт обе зависимости в один экземпляр 0.36.2, версии не расщепятся.
+
+egui_material_icons = "0.8"
+foldhash            = "0.2"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+# pedantic отключён на MVP: полезного сигнала мало, шума много.
+# Стилистические ленты из `all`, которые в UI-коде сплошь ложные:
+too_many_arguments        = "allow"  # `virtual_table` намеренно широкий
+struct_excessive_bools    = "allow"  # `TabControlConfig`: много «включить X»
+collapsible_if            = "allow"  # ветвления читаемее «лестницей»
+collapsible_match         = "allow"
+unwrap_or_default         = "allow"  # `unwrap_or(X::default())` понятнее
+field_reassign_with_default = "allow"  # частая практика в примерах/тестах
+redundant_closure         = "allow"  # даёт ложные срабатывания на `|ui| f(ui)`
+manual_midpoint           = "allow"  # `(a+b)*0.5` для координат — норма
+items_after_statements    = "allow"
+needless_lifetimes        = "allow"
+match_same_arms           = "allow"
+needless_pass_by_ref_mut  = "allow"
+useless_let_if_seq        = "allow"
+new_without_default       = "allow"
+let_and_return            = "allow"
+op_ref                    = "allow"
+
+[profile.release]
+lto           = "thin"
+codegen-units = 1
+strip         = "symbols"

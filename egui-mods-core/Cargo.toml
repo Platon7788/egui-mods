@@ -1,0 +1,17 @@
+[package]
+name         = "egui-mods-core"
+version      = "0.1.0"
+description  = "Общий фундамент для egui-vtable/vtree/hex/… — клиппер, выделение, кэш галлей, TSV-экспорт"
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+authors.workspace      = true
+
+[dependencies]
+egui.workspace   = true
+epaint.workspace = true
+emath.workspace  = true
+
+[lints]
+workspace = true

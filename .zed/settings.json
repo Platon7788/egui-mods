@@ -1,0 +1,13 @@
+{
+  "context_servers": {
+    "xflow": {
+      "enabled": true,
+      "command": "C:\\Users\\Platon\\AppData\\Local\\Programs\\xflow\\bin\\xflow.exe",
+      "args": [
+        "mcp",
+        "serve",
+        "--brain"
+      ]
+    }
+  }
+}

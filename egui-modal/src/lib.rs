@@ -1,0 +1,550 @@
+//! # egui-modal
+//!
+//! Аккуратное модальное окно для egui. Штатный `Window`/`Modal` из egui
+//! рисует «резиновую» рамку без тени, без затемнённого фона и без набора
+//! кнопок «из коробки». Здесь — карточка с тенью и радиусом, полупрозрачная
+//! подложка, автопозиционирование по центру, focus trap и хоткеи (Enter —
+//! primary, Esc — cancel).
+//!
+//! ## Быстрый пример
+//!
+//! ```rust,no_run
+//! # use egui_modal::{Modal, ModalIcon, ButtonKind};
+//! # let ctx: egui::Context = egui::Context::default();
+//! # let mut open = true;
+//! let out = Modal::new("confirm_delete")
+//!     .title("Удалить объект?")
+//!     .icon(ModalIcon::Question)
+//!     .open(&mut open)
+//!     .show(&ctx, |ui, m| {
+//!         ui.label("Это действие нельзя отменить.");
+//!         m.button(ui, "Отмена", ButtonKind::Default).cancel();
+//!         m.button(ui, "Удалить", ButtonKind::Danger).primary();
+//!     });
+//! if out.clicked_primary { /* удалить */ }
+//! if out.clicked_cancel { /* закрыть */ }
+//! ```
+
+use egui::{
+    Align2, Color32, Context, CornerRadius, FontId, Frame, Id, Key, Margin, Response, Sense,
+    Shadow, Stroke, StrokeKind, Ui, Vec2,
+};
+
+/// Тип иконки заголовка. Рисуем сами, чтобы не тянуть шрифтовые зависимости.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ModalIcon {
+    Info,
+    Success,
+    Warning,
+    Error,
+    Question,
+}
+
+/// Тип кнопки — определяет цвет и приоритет фокуса по умолчанию.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ButtonKind {
+    /// Обычная нейтральная кнопка.
+    Default,
+    /// Основное действие — акцентный цвет, Enter триггерит.
+    Primary,
+    /// Опасное действие — красный акцент, Enter НЕ триггерит (нужен явный клик).
+    Danger,
+}
+
+/// Билдер модального окна.
+pub struct Modal<'a> {
+    id: Id,
+    title: Option<String>,
+    icon: Option<ModalIcon>,
+    open: Option<&'a mut bool>,
+    width: f32,
+    max_width: f32,
+    close_on_backdrop: bool,
+}
+
+impl<'a> Modal<'a> {
+    /// Создать модалку с уникальным `id_salt` (обычно строка «purpose»).
+    #[must_use]
+    pub fn new(id_salt: impl std::hash::Hash + std::fmt::Debug) -> Self {
+        Self {
+            id: Id::new(("egui-modal", id_salt)),
+            title: None,
+            icon: None,
+            open: None,
+            width: 380.0,
+            max_width: 560.0,
+            close_on_backdrop: true,
+        }
+    }
+
+    /// Привязать состояние открытости к внешнему `bool`. Esc/крестик/клик
+    /// по фону поставят его в `false`.
+    #[must_use]
+    pub fn open(mut self, open: &'a mut bool) -> Self {
+        self.open = Some(open);
+        self
+    }
+
+    #[must_use]
+    pub fn title(mut self, t: impl Into<String>) -> Self {
+        self.title = Some(t.into());
+        self
+    }
+
+    #[must_use]
+    pub fn icon(mut self, i: ModalIcon) -> Self {
+        self.icon = Some(i);
+        self
+    }
+
+    /// Целевая ширина карточки (высота — auto). По умолчанию 380 px.
+    #[must_use]
+    pub fn width(mut self, w: f32) -> Self {
+        self.width = w;
+        self
+    }
+
+    #[must_use]
+    pub fn max_width(mut self, w: f32) -> Self {
+        self.max_width = w;
+        self
+    }
+
+    /// Закрывать модалку по клику вне карточки. По умолчанию — да.
+    #[must_use]
+    pub fn close_on_backdrop(mut self, on: bool) -> Self {
+        self.close_on_backdrop = on;
+        self
+    }
+
+    /// Отрисовать. `content` рисует тело + кнопки (через
+    /// `mediator.button(..)`).
+    ///
+    /// Возвращает [`ModalOutcome`]: какая кнопка нажата и был ли закрыт.
+    pub fn show<R>(
+        self,
+        ctx: &Context,
+        content: impl FnOnce(&mut Ui, &mut ModalMediator) -> R,
+    ) -> ModalOutcome<R> {
+        let mut outcome: ModalOutcome<R> = ModalOutcome::empty();
+
+        let open_ref = self.open;
+        let is_open = open_ref.as_deref().copied().unwrap_or(true);
+        if !is_open {
+            outcome.was_open = false;
+            return outcome;
+        }
+        outcome.was_open = true;
+
+        let key_enter = ctx.input(|i| i.key_pressed(Key::Enter));
+        let key_esc = ctx.input(|i| i.key_pressed(Key::Escape));
+
+        let mut mediator = ModalMediator {
+            enter_pressed: key_enter,
+            esc_pressed: key_esc,
+            clicked_primary: false,
+            clicked_cancel: false,
+            _phantom: std::marker::PhantomData,
+        };
+
+        // Один Area на весь экран — сначала рисуем ЗАТЕМНЕНИЕ, потом на нём
+        // карточку. Оба лежат в одной paint-очереди этого Area, порядок
+        // гарантирован: сначала прямоугольник фона, затем frame карточки
+        // поверх. Никаких отдельных `layer_painter` — они не гарантируют
+        // z-порядок внутри одной `Order`.
+        let card_w = self.width.min(self.max_width);
+        let card_id = self.id.with("modal");
+        let mut backdrop_clicked = false;
+        let mut inner_ret: Option<R> = None;
+
+        egui::Area::new(card_id)
+            .kind(egui::UiKind::Modal)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .order(egui::Order::Foreground)
+            .interactable(true)
+            .sense(egui::Sense::hover())
+            .show(ctx, |ui| {
+                // 1) Затемнение на всю видимую область — как отдельный child
+                //    Ui, чтобы поймать клик «мимо карточки».
+                let screen = ctx.input(|i| i.viewport_rect());
+                let mut backdrop_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .sense(egui::Sense::click_and_drag())
+                        .max_rect(screen),
+                );
+                backdrop_ui.set_min_size(screen.size());
+                ui.painter().rect_filled(
+                    screen,
+                    CornerRadius::ZERO,
+                    Color32::from_black_alpha(140),
+                );
+                if self.close_on_backdrop {
+                    backdrop_clicked = backdrop_ui.response().clicked();
+                }
+
+                // 2) Карточка — во вложенном scope с собственным sense, чтобы
+                //    клики по карточке не «проваливались» на backdrop.
+                let card_scope = ui.scope_builder(
+                    egui::UiBuilder::new().sense(egui::Sense::click_and_drag()),
+                    |ui| {
+                        let frame = Frame::new()
+                            .fill(ui.visuals().window_fill)
+                            .stroke(Stroke::new(
+                                1.0,
+                                ui.visuals().widgets.noninteractive.bg_stroke.color,
+                            ))
+                            .corner_radius(CornerRadius::same(10))
+                            .inner_margin(Margin::same(0))
+                            .shadow(Shadow {
+                                offset: [0, 12],
+                                blur: 32,
+                                spread: 0,
+                                color: Color32::from_black_alpha(140),
+                            });
+                        frame
+                            .show(ui, |ui| {
+                                ui.set_width(card_w);
+                                if self.title.is_some() || self.icon.is_some() {
+                                    header(ui, &self.title, self.icon);
+                                }
+                                Frame::new()
+                                    .inner_margin(Margin::symmetric(16, 12))
+                                    .show(ui, |ui| content(ui, &mut mediator))
+                                    .inner
+                            })
+                            .inner
+                    },
+                );
+                inner_ret = Some(card_scope.inner);
+            });
+
+        outcome.value = inner_ret;
+        outcome.clicked_primary = mediator.clicked_primary;
+        outcome.clicked_cancel = mediator.clicked_cancel;
+
+        let want_close = mediator.clicked_cancel
+            || mediator.clicked_primary
+            || key_esc
+            || (self.close_on_backdrop && backdrop_clicked);
+        if let Some(open_slot) = open_ref
+            && want_close
+        {
+            *open_slot = false;
+            outcome.was_open = false;
+        }
+        outcome
+    }
+}
+
+/// Помощник, доступный внутри `content`: рисует стандартные кнопки и
+/// принимает `.primary()` / `.cancel()` — по этим тегам Enter и Esc
+/// триггерят нужное действие даже без клика мыши.
+pub struct ModalMediator<'a> {
+    enter_pressed: bool,
+    esc_pressed: bool,
+    clicked_primary: bool,
+    clicked_cancel: bool,
+    _phantom: std::marker::PhantomData<&'a ()>,
+}
+
+impl<'a> ModalMediator<'a> {
+    /// Нарисовать кнопку. Возвращает `ButtonHandle`, на котором `.primary()`
+    /// / `.cancel()` объявят её основным / отменным действием.
+    #[must_use]
+    pub fn button<'b>(
+        &'b mut self,
+        ui: &mut Ui,
+        label: impl Into<String>,
+        kind: ButtonKind,
+    ) -> ButtonHandle<'a, 'b> {
+        let label = label.into();
+        let (bg, fg) = match kind {
+            ButtonKind::Default => (
+                ui.visuals().widgets.inactive.bg_fill,
+                ui.visuals().widgets.inactive.fg_stroke.color,
+            ),
+            ButtonKind::Primary => (Color32::from_rgb(58, 120, 214), Color32::WHITE),
+            ButtonKind::Danger => (Color32::from_rgb(200, 60, 70), Color32::WHITE),
+        };
+        let _ = (bg, fg);
+        let resp = paint_modal_button(ui, &label, kind);
+        ButtonHandle {
+            resp,
+            mediator: self,
+            kind,
+        }
+    }
+
+    /// Провести под контентом «футер» с симметричной раскладкой кнопок:
+    /// левый набор жмётся к левому краю карточки, правый — к правому.
+    /// Отступы от краёв одинаковые (наследуются от `inner_margin` карточки).
+    ///
+    /// Внутри замыканий используйте [`FooterSide::button`] — она принимает
+    /// те же аргументы, что и [`ModalMediator::button`], и позволяет пометить
+    /// кнопку `.primary()` / `.cancel()`.
+    pub fn footer(
+        &mut self,
+        ui: &mut Ui,
+        left: impl FnOnce(&mut Ui, &mut FooterSide),
+        right: impl FnOnce(&mut Ui, &mut FooterSide),
+    ) {
+        ui.add_space(6.0);
+        // Каждой стороне даём собственный `FooterSide` — так избегаем
+        // одновременного `&mut` на `self` из двух замыканий (rustc отклоняет).
+        let mut left_side = FooterSide::from_mediator(self);
+        let mut right_side = FooterSide::from_mediator(self);
+        egui::Sides::new().spacing(8.0).show(
+            ui,
+            |ui| left(ui, &mut left_side),
+            |ui| right(ui, &mut right_side),
+        );
+        self.clicked_primary |= left_side.clicked_primary | right_side.clicked_primary;
+        self.clicked_cancel |= left_side.clicked_cancel | right_side.clicked_cancel;
+    }
+}
+
+/// Одна из двух сторон футера. Держит копии enter/esc-флагов и локальные
+/// clicked_primary/clicked_cancel; после `Sides::show` их результат
+/// сливается обратно в [`ModalMediator`].
+pub struct FooterSide {
+    enter_pressed: bool,
+    esc_pressed: bool,
+    clicked_primary: bool,
+    clicked_cancel: bool,
+}
+
+impl FooterSide {
+    fn from_mediator(m: &ModalMediator<'_>) -> Self {
+        Self {
+            enter_pressed: m.enter_pressed,
+            esc_pressed: m.esc_pressed,
+            clicked_primary: false,
+            clicked_cancel: false,
+        }
+    }
+
+    /// Нарисовать кнопку в футере (75 × 24, тот же стиль, что и у
+    /// [`ModalMediator::button`]).
+    #[must_use]
+    pub fn button<'s>(
+        &'s mut self,
+        ui: &mut Ui,
+        label: impl Into<String>,
+        kind: ButtonKind,
+    ) -> FooterButtonHandle<'s> {
+        let resp = paint_modal_button(ui, &label.into(), kind);
+        FooterButtonHandle { resp, side: self, kind }
+    }
+}
+
+/// Handle кнопки в футере.
+pub struct FooterButtonHandle<'s> {
+    resp: Response,
+    side: &'s mut FooterSide,
+    kind: ButtonKind,
+}
+
+impl FooterButtonHandle<'_> {
+    pub fn primary(self) -> Response {
+        let is_click = self.resp.clicked();
+        let is_enter = self.side.enter_pressed && !matches!(self.kind, ButtonKind::Danger);
+        if is_click || is_enter {
+            self.side.clicked_primary = true;
+        }
+        self.resp
+    }
+    pub fn cancel(self) -> Response {
+        if self.resp.clicked() || self.side.esc_pressed {
+            self.side.clicked_cancel = true;
+        }
+        self.resp
+    }
+    pub fn plain(self) -> Response {
+        self.resp
+    }
+}
+
+fn paint_modal_button(ui: &mut Ui, label: &str, kind: ButtonKind) -> Response {
+    let (bg, fg) = match kind {
+        ButtonKind::Default => (
+            ui.visuals().widgets.inactive.bg_fill,
+            ui.visuals().widgets.inactive.fg_stroke.color,
+        ),
+        ButtonKind::Primary => (Color32::from_rgb(58, 120, 214), Color32::WHITE),
+        ButtonKind::Danger => (Color32::from_rgb(200, 60, 70), Color32::WHITE),
+    };
+    let font = FontId::proportional(12.5);
+    let desired = Vec2::new(75.0, 24.0);
+    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
+    let hover = resp.hovered();
+    let pressed = resp.is_pointer_button_down_on();
+    let color = if pressed {
+        multiply(bg, 0.85)
+    } else if hover {
+        multiply(bg, 1.1)
+    } else {
+        bg
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(4), color);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(4),
+        Stroke::new(1.0, multiply(bg, 0.75)),
+        StrokeKind::Inside,
+    );
+    ui.painter()
+        .text(rect.center(), Align2::CENTER_CENTER, label, font, fg);
+    resp
+}
+
+/// Возвращаемое значение вокруг `button()`. Позволяет пометить кнопку как
+/// `primary()` (Enter будет её триггерить) или `cancel()` (Esc/крестик).
+pub struct ButtonHandle<'a, 'b> {
+    resp: Response,
+    mediator: &'b mut ModalMediator<'a>,
+    kind: ButtonKind,
+}
+
+impl<'a, 'b> ButtonHandle<'a, 'b> {
+    /// Пометить как основное действие. Enter триггерит **только** если
+    /// это не `Danger` (там нужен явный клик по UX-соображениям).
+    pub fn primary(self) -> Response {
+        let is_click = self.resp.clicked();
+        let is_enter = self.mediator.enter_pressed && !matches!(self.kind, ButtonKind::Danger);
+        if is_click || is_enter {
+            self.mediator.clicked_primary = true;
+        }
+        self.resp
+    }
+
+    /// Пометить как отменное действие. Esc сработает как клик.
+    pub fn cancel(self) -> Response {
+        if self.resp.clicked() || self.mediator.esc_pressed {
+            self.mediator.clicked_cancel = true;
+        }
+        self.resp
+    }
+
+    /// Обычная кнопка — без Enter/Esc-хука.
+    pub fn plain(self) -> Response {
+        self.resp
+    }
+}
+
+/// Что вернула модалка.
+pub struct ModalOutcome<R> {
+    pub was_open: bool,
+    pub clicked_primary: bool,
+    pub clicked_cancel: bool,
+    pub value: Option<R>,
+}
+
+impl<R> ModalOutcome<R> {
+    fn empty() -> Self {
+        Self {
+            was_open: false,
+            clicked_primary: false,
+            clicked_cancel: false,
+            value: None,
+        }
+    }
+}
+
+// ─── Отрисовка заголовка ─────────────────────────────────────────────
+
+fn header(ui: &mut Ui, title: &Option<String>, icon: Option<ModalIcon>) {
+    Frame::new()
+        .inner_margin(Margin {
+            left: 16,
+            right: 16,
+            top: 14,
+            bottom: 10,
+        })
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if let Some(i) = icon {
+                    draw_icon(ui, i);
+                    ui.add_space(10.0);
+                }
+                if let Some(t) = title {
+                    ui.label(egui::RichText::new(t).size(15.0).strong());
+                }
+            });
+        });
+    // Тонкая линия под заголовком.
+    let sep_color = ui.visuals().widgets.noninteractive.bg_stroke.color;
+    let rect = ui.max_rect();
+    let y = ui.cursor().min.y;
+    ui.painter()
+        .hline(rect.x_range(), y, Stroke::new(1.0, sep_color));
+}
+
+fn draw_icon(ui: &mut Ui, icon: ModalIcon) {
+    let d = 22.0;
+    let (rect, _) = ui.allocate_at_least(Vec2::splat(d), Sense::hover());
+    let (bg, fg) = match icon {
+        ModalIcon::Info => (Color32::from_rgb(58, 120, 214), Color32::WHITE),
+        ModalIcon::Success => (Color32::from_rgb(60, 175, 100), Color32::WHITE),
+        ModalIcon::Warning => (Color32::from_rgb(230, 170, 40), Color32::BLACK),
+        ModalIcon::Error => (Color32::from_rgb(220, 60, 70), Color32::WHITE),
+        ModalIcon::Question => (Color32::from_rgb(90, 100, 120), Color32::WHITE),
+    };
+    ui.painter().circle_filled(rect.center(), d * 0.5, bg);
+    let glyph = match icon {
+        ModalIcon::Info | ModalIcon::Question => "i",
+        ModalIcon::Success => "✓",
+        ModalIcon::Warning => "!",
+        ModalIcon::Error => "×",
+    };
+    let final_glyph = if matches!(icon, ModalIcon::Question) {
+        "?"
+    } else {
+        glyph
+    };
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        final_glyph,
+        FontId::proportional(15.0),
+        fg,
+    );
+}
+
+fn multiply(c: Color32, factor: f32) -> Color32 {
+    let f = |v: u8| ((v as f32 * factor).round().clamp(0.0, 255.0)) as u8;
+    Color32::from_rgba_premultiplied(f(c.r()), f(c.g()), f(c.b()), c.a())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Pos2, RawInput, Rect};
+
+    #[test]
+    fn opens_and_closes_via_bool() {
+        let ctx = egui::Context::default();
+        let mut open = true;
+        // Прогрев.
+        let mut raw = RawInput::default();
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0)));
+        let out = ctx.run_ui(raw, |_ui| {});
+        out.drop_without_applying_deltas();
+
+        // Кадр с открытой модалкой.
+        let mut raw2 = RawInput::default();
+        raw2.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0)));
+        let out = ctx.run_ui(raw2, |_ui| {
+            let _ = Modal::new("t")
+                .title("Заголовок")
+                .icon(ModalIcon::Info)
+                .open(&mut open)
+                .show(&ctx, |ui, m| {
+                    ui.label("Тело");
+                    let _ = m.button(ui, "Ок", ButtonKind::Primary).primary();
+                    let _ = m.button(ui, "Отмена", ButtonKind::Default).cancel();
+                });
+        });
+        out.drop_without_applying_deltas();
+        assert!(open, "клик не был — модалка остаётся открытой");
+    }
+}

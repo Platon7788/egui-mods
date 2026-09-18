@@ -1,0 +1,148 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:8787/hook/UserPromptSubmit",
+            "timeout": 3,
+            "headers": {
+              "Authorization": "Bearer ${XFLOW_TOKEN}"
+            },
+            "allowedEnvVars": [
+              "XFLOW_TOKEN"
+            ]
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Agent",
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:8787/hook/PreToolUse",
+            "timeout": 3,
+            "headers": {
+              "Authorization": "Bearer ${XFLOW_TOKEN}"
+            },
+            "allowedEnvVars": [
+              "XFLOW_TOKEN"
+            ]
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:8787/hook/Stop",
+            "timeout": 4,
+            "headers": {
+              "Authorization": "Bearer ${XFLOW_TOKEN}"
+            },
+            "allowedEnvVars": [
+              "XFLOW_TOKEN"
+            ]
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:8787/hook/SubagentStop",
+            "timeout": 4,
+            "headers": {
+              "Authorization": "Bearer ${XFLOW_TOKEN}"
+            },
+            "allowedEnvVars": [
+              "XFLOW_TOKEN"
+            ]
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit|Bash",
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:8787/hook/PostToolUse",
+            "timeout": 4,
+            "headers": {
+              "Authorization": "Bearer ${XFLOW_TOKEN}"
+            },
+            "allowedEnvVars": [
+              "XFLOW_TOKEN"
+            ]
+          }
+        ]
+      }
+    ],
+    "PreCompact": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:8787/hook/PreCompact",
+            "timeout": 4,
+            "headers": {
+              "Authorization": "Bearer ${XFLOW_TOKEN}"
+            },
+            "allowedEnvVars": [
+              "XFLOW_TOKEN"
+            ]
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "http",
+            "url": "http://127.0.0.1:8787/hook/SessionEnd",
+            "timeout": 4,
+            "headers": {
+              "Authorization": "Bearer ${XFLOW_TOKEN}"
+            },
+            "allowedEnvVars": [
+              "XFLOW_TOKEN"
+            ]
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"C:\\Users\\Platon\\AppData\\Local\\Programs\\xflow\\bin\\xflow.exe\" daemon-ensure --port 8787",
+            "timeout": 8
+          }
+        ]
+      }
+    ]
+  },
+  "statusLine": {
+    "type": "command",
+    "command": "\"C:\\Users\\Platon\\AppData\\Local\\Programs\\xflow\\bin\\xflow.exe\" statusline --port 8787"
+  },
+  "permissions": {
+    "allow": [
+      "mcp__xflow__*"
+    ]
+  },
+  "env": {
+    "XFLOW_TOKEN": "7e619cb8-8c71-4fa9-ae35-fdeafb20839c"
+  }
+}

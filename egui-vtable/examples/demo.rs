@@ -1,0 +1,340 @@
+//! Демо `egui-vtable`: 100 000 строк, сортировка, фильтр, ресайз колонок,
+//! разные типы ячеек (Text / Icon / Checkbox / Button), измеритель FPS.
+
+use std::cmp::Ordering;
+
+use eframe::egui;
+use egui::{Color32, FontId, Id};
+use egui_vtable::{
+    Align, CellKind, ColumnDef, RowStyle, Selection, Sizing, TableConfig, TableEvents, TableRow,
+    TableState, TableTheme, virtual_table,
+};
+
+#[derive(Clone)]
+struct Row {
+    id: u64,
+    name: String,
+    size: u64,
+    kind: &'static str,
+    /// Пример пользовательского per-row цвета — раскрашиваем по типу.
+    color_tag: Option<Color32>,
+    /// Состояние чекбокса.
+    selected: bool,
+}
+
+impl TableRow for Row {
+    fn cell(&self, col: usize, out: &mut String) {
+        out.clear();
+        use std::fmt::Write;
+        match col {
+            0 => {
+                let _ = write!(out, "{}", self.id);
+            }
+            1 => out.push_str(&self.name),
+            2 => {
+                let _ = write!(out, "{}", self.size);
+            }
+            3 => out.push_str(self.kind),
+            4 => {} // checkbox — текст не нужен
+            5 => match self.kind {
+                "Function" => out.push('ƒ'),
+                "Import" => out.push('↓'),
+                "Export" => out.push('↑'),
+                "Type" => out.push('τ'),
+                _ => out.push('•'),
+            },
+            6 => out.push_str("Open"),
+            _ => {}
+        }
+    }
+
+    fn cell_kind(&self, col: usize) -> CellKind {
+        match col {
+            4 => CellKind::Checkbox(self.selected),
+            5 => CellKind::Icon,
+            6 => CellKind::Button,
+            _ => CellKind::Text,
+        }
+    }
+
+    fn cell_editable(&self, col: usize) -> bool {
+        // Разрешаем править только имя (колонка 1).
+        col == 1
+    }
+
+    fn row_style(&self) -> Option<RowStyle> {
+        self.color_tag.map(|fg| RowStyle {
+            bg: None,
+            fg: Some(fg),
+            weak: false,
+        })
+    }
+
+    fn compare(&self, other: &Self, col: usize) -> Ordering {
+        match col {
+            0 => self.id.cmp(&other.id),
+            1 => self.name.cmp(&other.name),
+            2 => self.size.cmp(&other.size),
+            3 => self.kind.cmp(other.kind),
+            4 => self.selected.cmp(&other.selected),
+            _ => Ordering::Equal,
+        }
+    }
+
+    fn matches(&self, needle: &str) -> bool {
+        let needle = needle.to_lowercase();
+        self.name.to_lowercase().contains(&needle) || self.kind.to_lowercase().contains(&needle)
+    }
+}
+
+fn make_rows(n: usize) -> Vec<Row> {
+    let kinds = ["Function", "Import", "Export", "Type", "Segment"];
+    (0..n)
+        .map(|i| {
+            let k = kinds[i % kinds.len()];
+            let tag = match k {
+                "Function" => Some(Color32::from_rgb(120, 220, 160)),
+                "Import" => Some(Color32::from_rgb(160, 200, 255)),
+                "Export" => Some(Color32::from_rgb(255, 220, 120)),
+                _ => None,
+            };
+            Row {
+                id: i as u64,
+                name: format!("sym_{i:07x}"),
+                size: ((i as u64).wrapping_mul(2_654_435_761)) & 0xFFFF,
+                kind: k,
+                color_tag: tag,
+                selected: false,
+            }
+        })
+        .collect()
+}
+
+struct App {
+    rows: Vec<Row>,
+    version: u64,
+    cols: Vec<ColumnDef>,
+    cfg: TableConfig,
+    theme: TableTheme,
+    state: TableState,
+    filter: String,
+    last: Option<TableEvents>,
+    frame_times: std::collections::VecDeque<f32>,
+    last_button_click: Option<(usize, usize)>,
+}
+
+impl App {
+    fn new() -> Self {
+        let rows = make_rows(100_000);
+        let cols = vec![
+            ColumnDef::new("ID")
+                .fixed(90.0)
+                .mono(true)
+                .align(Align::Right),
+            ColumnDef::new("Name")
+                .sizing(Sizing::Stretch(2.0))
+                .mono(true),
+            ColumnDef::new("Size")
+                .fixed(80.0)
+                .mono(true)
+                .align(Align::Right),
+            ColumnDef::new("Kind").sizing(Sizing::Stretch(1.0)),
+            // Чекбокс — центрирован, ширина под 16 px + padding.
+            ColumnDef::new("✓")
+                .fixed(36.0)
+                .align(Align::Center)
+                .sortable(true),
+            // Иконка типа — моноширинный шрифт (для однородной ширины глифов).
+            ColumnDef::new("Icon")
+                .fixed(50.0)
+                .align(Align::Center)
+                .mono(true)
+                .sortable(false),
+            // Кнопка «Open» — событие возвращается через TableEvents::cell_clicked.
+            ColumnDef::new("Действие")
+                .fixed(80.0)
+                .align(Align::Center)
+                .sortable(false),
+        ];
+        let theme = TableTheme {
+            font_ui: FontId::proportional(14.0),
+            font_mono: FontId::monospace(13.0),
+            ..TableTheme::default()
+        };
+        Self {
+            rows,
+            version: 1,
+            cols,
+            cfg: TableConfig {
+                selection: Selection::Multi,
+                row_bg: true,
+                row_h: 20.0,
+                text_editable: true,
+                ..Default::default()
+            },
+            theme,
+            state: TableState::new(),
+            filter: String::new(),
+            last: None,
+            frame_times: std::collections::VecDeque::with_capacity(120),
+            last_button_click: None,
+        }
+    }
+}
+
+trait ColumnDefExt {
+    fn sizing(self, s: Sizing) -> Self;
+}
+impl ColumnDefExt for ColumnDef {
+    fn sizing(mut self, s: Sizing) -> Self {
+        self.sizing = s;
+        self
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // Демо-режим FPS: форсируем перерисовку каждый кадр — иначе egui
+        // рисует только на события и «FPS» показывает 3-5 в idle
+        // (это НЕ индикатор проблемы, это реактивная модель egui).
+        ui.ctx().request_repaint();
+
+        let dt = ui.input(|i| i.unstable_dt);
+        self.frame_times.push_back(dt);
+        while self.frame_times.len() > 120 {
+            self.frame_times.pop_front();
+        }
+        let avg_dt: f32 =
+            self.frame_times.iter().sum::<f32>() / self.frame_times.len().max(1) as f32;
+        let fps = if avg_dt > 0.0 { 1.0 / avg_dt } else { 0.0 };
+
+        egui::Panel::top("toolbar").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Фильтр:");
+                if ui.text_edit_singleline(&mut self.filter).changed() {
+                    self.state.set_filter(&self.filter);
+                }
+                ui.label(format!("Строк: {}", self.rows.len()));
+                ui.label(format!("Выделено: {}", self.state.selection_len()));
+                ui.separator();
+                ui.colored_label(
+                    if fps > 55.0 {
+                        Color32::LIGHT_GREEN
+                    } else if fps > 30.0 {
+                        Color32::YELLOW
+                    } else {
+                        Color32::LIGHT_RED
+                    },
+                    format!("{fps:.1} FPS ({:.2} ms)", avg_dt * 1000.0),
+                );
+                ui.separator();
+                ui.checkbox(&mut self.cfg.header, "header");
+                ui.checkbox(&mut self.cfg.resizable, "resize");
+                ui.checkbox(&mut self.cfg.hover, "hover");
+                ui.checkbox(&mut self.cfg.row_bg, "zebra");
+                if let Some(ev) = &self.last {
+                    if let Some(i) = ev.clicked {
+                        ui.colored_label(Color32::LIGHT_BLUE, format!("click #{i}"));
+                    }
+                    if let Some(i) = ev.activated {
+                        ui.colored_label(Color32::LIGHT_GREEN, format!("enter #{i}"));
+                    }
+                }
+                if let Some((r, c)) = self.last_button_click {
+                    ui.colored_label(Color32::GOLD, format!("btn r={r} c={c}"));
+                }
+            });
+        });
+        egui::CentralPanel::default().show(ui, |ui| {
+            let ev = virtual_table(
+                ui,
+                Id::new("demo_table"),
+                &self.rows,
+                self.version,
+                &self.cols,
+                &self.cfg,
+                &self.theme,
+                &mut self.state,
+            );
+            // Обработать события интерактивных ячеек.
+            if let Some((r, _c)) = ev.checkbox_toggled {
+                if let Some(row) = self.rows.get_mut(r) {
+                    row.selected = !row.selected;
+                    self.version = self.version.wrapping_add(1);
+                }
+            }
+            if let Some((r, c)) = ev.cell_clicked {
+                if c == 6 {
+                    self.last_button_click = Some((r, c));
+                }
+            }
+            if let Some((r, _c, new_val)) = &ev.cell_edit_committed {
+                if let Some(row) = self.rows.get_mut(*r) {
+                    row.name = new_val.clone();
+                    self.version = self.version.wrapping_add(1);
+                }
+            }
+            self.last = Some(ev);
+        });
+    }
+}
+
+fn main() -> eframe::Result<()> {
+    let opts = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default().with_inner_size([1180.0, 720.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "egui-vtable demo",
+        opts,
+        Box::new(|cc| {
+            install_system_fonts(&cc.egui_ctx);
+            Ok(Box::new(App::new()))
+        }),
+    )
+}
+
+/// Segoe UI + Consolas вместо штатных Ubuntu-Light / Hack.
+pub fn install_system_fonts(ctx: &egui::Context) {
+    use std::sync::Arc;
+    let mut fonts = egui::FontDefinitions::default();
+    let proportional: &[(&str, &str)] = &[
+        ("segoe_var", "C:/Windows/Fonts/SegoeUIVar.ttf"),
+        ("segoe_ui", "C:/Windows/Fonts/segoeui.ttf"),
+        ("tahoma", "C:/Windows/Fonts/tahoma.ttf"),
+    ];
+    let monospace: &[(&str, &str)] = &[
+        ("consolas", "C:/Windows/Fonts/consola.ttf"),
+        ("cascadia", "C:/Windows/Fonts/CascadiaCode.ttf"),
+    ];
+    if let Some((name, data)) = load_first(proportional) {
+        fonts
+            .font_data
+            .insert(name.to_owned(), Arc::new(egui::FontData::from_owned(data)));
+        fonts
+            .families
+            .entry(egui::FontFamily::Proportional)
+            .or_default()
+            .insert(0, name.to_owned());
+    }
+    if let Some((name, data)) = load_first(monospace) {
+        fonts
+            .font_data
+            .insert(name.to_owned(), Arc::new(egui::FontData::from_owned(data)));
+        fonts
+            .families
+            .entry(egui::FontFamily::Monospace)
+            .or_default()
+            .insert(0, name.to_owned());
+    }
+    ctx.set_fonts(fonts);
+}
+
+fn load_first(candidates: &[(&str, &str)]) -> Option<(String, Vec<u8>)> {
+    for &(name, path) in candidates {
+        if let Ok(data) = std::fs::read(path) {
+            return Some((name.to_owned(), data));
+        }
+    }
+    None
+}

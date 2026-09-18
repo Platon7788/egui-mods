@@ -1,0 +1,25 @@
+[package]
+name         = "egui-tabs"
+version      = "0.1.0"
+description  = "Полнофункциональный tab control для egui: drag-reorder, overflow-выпадашка, бейджи, индикаторы состояния, подтверждение закрытия"
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+authors.workspace      = true
+
+[dependencies]
+egui.workspace   = true
+epaint.workspace = true
+emath.workspace  = true
+egui-modal       = { path = "../egui-modal" }
+
+[dev-dependencies]
+eframe = { version = "0.36", default-features = false, features = ["glow", "default_fonts"] }
+
+[[example]]
+name = "tabs-demo"
+path = "examples/demo.rs"
+
+[lints]
+workspace = true

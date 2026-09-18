@@ -1,0 +1,26 @@
+[package]
+name         = "egui-vtable"
+version      = "0.1.0"
+description  = "Виртуальная таблица для egui: 100k+ строк, сортировка/фильтр/выделение, аккуратный скроллбар"
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+authors.workspace      = true
+
+[dependencies]
+egui.workspace            = true
+epaint.workspace          = true
+emath.workspace           = true
+egui-mods-core            = { path = "../egui-mods-core" }
+foldhash.workspace        = true
+
+[dev-dependencies]
+eframe = { version = "0.36", default-features = false, features = ["glow", "default_fonts"] }
+
+[[example]]
+name = "vtable-demo"
+path = "examples/demo.rs"
+
+[lints]
+workspace = true

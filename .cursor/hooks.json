@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      {
+        "command": "C:\\Users\\Platon\\AppData\\Local\\Programs\\xflow\\bin\\xflow.exe hook --format cursor sessionStart",
+        "timeout": 8
+      }
+    ],
+    "beforeSubmitPrompt": [
+      {
+        "command": "C:\\Users\\Platon\\AppData\\Local\\Programs\\xflow\\bin\\xflow.exe hook --format cursor beforeSubmitPrompt",
+        "timeout": 8
+      }
+    ],
+    "stop": [
+      {
+        "command": "C:\\Users\\Platon\\AppData\\Local\\Programs\\xflow\\bin\\xflow.exe hook --format cursor stop",
+        "timeout": 8
+      }
+    ]
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "xflow": {
+      "type": "stdio",
+      "command": "C:\\Users\\Platon\\AppData\\Local\\Programs\\xflow\\bin\\xflow.exe",
+      "args": [
+        "mcp",
+        "serve",
+        "--brain"
+      ]
+    }
+  }
+}

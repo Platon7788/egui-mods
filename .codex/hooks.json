@@ -1,0 +1,30 @@
+{
+  "description": "xflow brain (compute packet). Trust this project for hooks to load.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "C:\\Users\\Platon\\AppData\\Local\\Programs\\xflow\\bin\\xflow.exe hook --format codex SessionStart",
+            "timeout": 8,
+            "additionalContextLimit": 8000
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "C:\\Users\\Platon\\AppData\\Local\\Programs\\xflow\\bin\\xflow.exe hook --format codex UserPromptSubmit",
+            "timeout": 8,
+            "additionalContextLimit": 8000
+          }
+        ]
+      }
+    ]
+  }
+}
