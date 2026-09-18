@@ -9,8 +9,10 @@
 //! минимум в двух крейтах — «выделять по мере повторения, не раньше».
 
 pub mod clipper;
+pub mod ring;
 pub mod selection;
 pub mod tsv;
 
 pub use clipper::visible_rows;
+pub use ring::{MAX_RING_CAPACITY, RingBuffer};
 pub use selection::{MultiSelection, Selection};

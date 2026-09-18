@@ -104,10 +104,62 @@ Indices are **always** in the original `rows[]` order, not the sorted view.
   buffer the widget reuses across cells.
 - Index cache (filter+sort) rebuilds only on key change
   `(rows.len(), rows_version, filter, sort)`. Between changes, zero sorts.
+- **Streaming fast-path**: when `filter == ""` and `sort == None`, the index
+  cache runs an incremental `view.extend(old_len..new_len)` on growth (or
+  `truncate(new_len)` on shrink) — no full rebuild. Combined with a fixed
+  `RingBuffer<R>` where `len` stays at capacity, updating the view costs
+  **zero** work per frame.
 - Truncated text: binary search over char boundaries; O(log n) layout calls
   vs. the naive linear approach.
 - Per-cell `ui.interact` is only allocated for **interactive** cells
   (Checkbox, Button) or for hovered-and-truncated tooltips.
+
+## Streaming (logs / packets / ticks — 100k+ per second)
+
+For a fire-hose data source (packet capture, metrics, log tail) use
+[`egui_mods_core::RingBuffer<R>`](../egui-mods-core/) as your storage. Its
+`push` is **O(1) without allocation** and evicts the oldest row via FIFO
+when full.
+
+```rust
+use egui_mods_core::RingBuffer;
+
+struct Packet { ts: u64, kind: &'static str, /* ... */ }
+impl TableRow for Packet { /* ... */ }
+
+// Pre-allocate once. Nothing allocates from now on.
+let mut ring: RingBuffer<Packet> = RingBuffer::new(100_000);
+let mut state = TableState::new();
+let cfg = TableConfig { auto_scroll_on_append: true, ..Default::default() };
+
+// Producer (any thread): pushes many per second.
+loop {
+    let pkt = wire.next();
+    let evicted = ring.push(pkt);
+    if evicted {
+        // Slide selection/cursor/edit indices to follow their data row.
+        state.shift_indices_for_eviction();
+    }
+}
+
+// UI thread:
+let rows: Vec<Packet> = ring.iter().cloned().collect(); // or slice
+virtual_table(ui, id, &rows, /* rows_version */ 0, /* ... */);
+```
+
+Key rules for high throughput:
+- **Do not bump `rows_version` on every push.** Streaming append does not
+  change the semantic meaning of existing indices. Bump only on structural
+  changes (user swapped the ring, changed sort column, etc.).
+- **Do not enable `sort` on streaming tables** unless you can afford
+  O(n log n) per frame. Use insertion order — the FIFO ring already gives
+  you "newest at bottom".
+- **`config.auto_scroll_on_append = true`** to follow the tail; as soon as
+  the user scrolls up, follow-mode releases until they scroll back to the
+  bottom.
+- **`state.shift_indices_for_eviction()`** on eviction (`ring.push()`
+  returns `true` when it happened). Otherwise a selection pinned to row 0
+  drifts onto whatever new packet takes its slot.
 
 ## Known limitations
 

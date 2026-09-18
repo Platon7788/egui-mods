@@ -157,6 +157,30 @@ impl MultiSelection {
         }
         before != self.set.len()
     }
+
+    /// Сдвинуть все индексы **на 1 вниз** после FIFO-eviction row 0.
+    /// Row 0 удаляется. Использовать в связке с [`RingBuffer::push`](crate::RingBuffer::push),
+    /// возвращающим флаг eviction.
+    ///
+    /// Возвращает `true`, если состав set-а поменялся (в том числе если
+    /// row 0 был выделен и его теперь нет).
+    pub fn retain_below_shift(&mut self) -> bool {
+        if self.set.is_empty() {
+            self.anchor = None;
+            return false;
+        }
+        let old: std::collections::BTreeSet<usize> = std::mem::take(&mut self.set);
+        for r in old {
+            if r > 0 {
+                self.set.insert(r - 1);
+            }
+        }
+        self.anchor = match self.anchor {
+            Some(0) | None => None,
+            Some(a) => Some(a - 1),
+        };
+        true
+    }
 }
 
 #[cfg(test)]
@@ -220,5 +244,36 @@ mod tests {
         assert!(s.retain_below(6));
         assert_eq!(s.iter().collect::<Vec<_>>(), vec![2, 5]);
         assert!(s.anchor().is_some_and(|a| a < 6));
+    }
+
+    #[test]
+    fn retain_below_shift_drops_zero_and_shifts_rest() {
+        let mut s = MultiSelection::new();
+        s.single(0); // Row 0 — вытеснится
+        s.toggle(3);
+        s.toggle(5);
+        assert!(s.retain_below_shift());
+        // Row 0 удалён, остальные −1.
+        assert_eq!(s.iter().collect::<Vec<_>>(), vec![2, 4]);
+    }
+
+    #[test]
+    fn retain_below_shift_updates_anchor() {
+        let mut s = MultiSelection::new();
+        s.single(0);
+        s.retain_below_shift();
+        // Row 0 был anchor'ом → должен обнулиться.
+        assert_eq!(s.anchor(), None);
+
+        let mut s2 = MultiSelection::new();
+        s2.single(3);
+        s2.retain_below_shift();
+        assert_eq!(s2.anchor(), Some(2));
+    }
+
+    #[test]
+    fn retain_below_shift_fast_path_when_empty() {
+        let mut s = MultiSelection::new();
+        assert!(!s.retain_below_shift(), "пустое множество — ничего не меняется");
     }
 }

@@ -38,6 +38,14 @@ pub struct TableState {
     pub(crate) edit_buf: String,
     /// На следующем кадре потребовать фокус на TextEdit'е редактирования.
     pub(crate) edit_focus_pending: bool,
+    /// «Auto-scroll follow newest»: если в конце прошлого кадра пользователь
+    /// был на последней видимой строке, при следующем росте `rows.len()`
+    /// сдвинуть scroll_row так, чтобы новые строки автоматически въезжали.
+    /// Сам виджет проставит `true`, потребитель — гейтит через
+    /// [`TableConfig::auto_scroll_on_append`].
+    pub(crate) at_bottom: bool,
+    /// Число строк на прошлом кадре — база для auto-scroll follow.
+    pub(crate) last_row_count: usize,
 }
 
 impl TableState {
@@ -187,5 +195,54 @@ impl TableState {
             self.widths.resize(col + 1, None);
         }
         self.widths[col] = Some(w);
+    }
+
+    /// Сдвинуть все хранимые индексы вниз на 1 после **FIFO-eviction row 0**.
+    ///
+    /// Вызывается потребителем, когда его `RingBuffer` (или другой storage)
+    /// вытеснил самый старый элемент. Двигаются:
+    /// - все выделенные строки (row 0 удаляется);
+    /// - якорь multi-selection;
+    /// - клавиатурный курсор;
+    /// - редактируемая ячейка (deactivate, если это была row 0);
+    /// - отложенный `scroll_to`;
+    /// - `last_row_count` (чтобы auto-scroll не путался).
+    ///
+    /// Есть fast-path: если ни один индекс не отслеживается — no-op.
+    /// Смотреть [`egui_mods_core::RingBuffer::push`], возвращающий флаг
+    /// eviction.
+    pub fn shift_indices_for_eviction(&mut self) {
+        // Fast-path: если ничего не отслеживается, ничего и не двигаем.
+        if self.selection.is_empty()
+            && self.cursor.is_none()
+            && self.editing.is_none()
+            && self.scroll_to.is_none()
+        {
+            self.last_row_count = self.last_row_count.saturating_sub(1);
+            return;
+        }
+        // Selection: убираем row 0, всё остальное −1.
+        self.selection.retain_below_shift();
+        // Курсор.
+        self.cursor = match self.cursor {
+            Some(0) | None => None,
+            Some(a) => Some(a - 1),
+        };
+        // Редактируемая ячейка.
+        if let Some((row, col)) = self.editing {
+            if row == 0 {
+                self.editing = None;
+                self.edit_buf.clear();
+                self.edit_focus_pending = false;
+            } else {
+                self.editing = Some((row - 1, col));
+            }
+        }
+        // scroll_to → отложенный переход.
+        self.scroll_to = match self.scroll_to {
+            Some(0) | None => None,
+            Some(a) => Some(a - 1),
+        };
+        self.last_row_count = self.last_row_count.saturating_sub(1);
     }
 }

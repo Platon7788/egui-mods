@@ -227,6 +227,12 @@ pub struct TableConfig {
     /// [`TableRow::cell_editable`] возвращает `true`. По умолчанию `false` —
     /// таблица «read-only».
     pub text_editable: bool,
+    /// **Follow-newest** для стриминга: если пользователь на прошлом кадре
+    /// был на последней видимой строке, при росте `rows.len()` scroll_row
+    /// автоматически сдвинется на новое дно. Как только пользователь
+    /// прокрутит вверх — follow-режим временно отключается. По умолчанию
+    /// `false` (потребитель должен явно opt-in для лог-подобных таблиц).
+    pub auto_scroll_on_append: bool,
 }
 
 impl Default for TableConfig {
@@ -244,6 +250,7 @@ impl Default for TableConfig {
             keyboard_nav: true,
             copy_to_clipboard: true,
             text_editable: false,
+            auto_scroll_on_append: false,
         }
     }
 }

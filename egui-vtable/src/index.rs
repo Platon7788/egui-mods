@@ -3,6 +3,18 @@
 //! Пересобирается **только** при смене ключа `(len, rows_version, filter,
 //! sort)`. За кадр — ноль сортировок и ноль клонов строк, как требует §4.2
 //! плана.
+//!
+//! ## Fast-path для стриминга (100k+ pkt/sec)
+//!
+//! Когда `filter.is_empty()` и `sort.is_none()` — это identity-режим,
+//! `view[i] = i`. В таком режиме мы:
+//!
+//! - при первом заполнении делаем `view.extend(0..n)` (один раз);
+//! - при последующих кадрах, если `len` вырос — `extend(old_len..new_len)`
+//!   (incremental append, O(delta), обычно O(1));
+//! - если `len` уменьшился — `truncate(new_len)` (O(1)).
+//!
+//! Полный rebuild нужен только при смене filter/sort/rows_version.
 
 use crate::api::TableRow;
 use std::cmp::Ordering;
@@ -36,10 +48,32 @@ impl IndexCache {
         filter: &str,
         sort: Option<(usize, bool)>,
     ) -> &[usize] {
-        let need_rebuild = self.key.len != rows.len()
-            || self.key.rows_version != rows_version
-            || self.key.filter != filter
-            || self.key.sort != sort;
+        let is_identity = filter.is_empty() && sort.is_none();
+        let key_matches = self.key.rows_version == rows_version
+            && self.key.filter == filter
+            && self.key.sort == sort;
+
+        if is_identity && key_matches {
+            // Streaming fast-path: только длина сменилась в identity-режиме.
+            // Не делаем полный rebuild, а инкрементально дотягиваем/обрезаем
+            // view. При 100k pkt/sec стриминге через `RingBuffer` (len ≡ cap)
+            // это вообще no-op.
+            let new_len = rows.len();
+            let cur_len = self.view.len();
+            if new_len != cur_len {
+                if new_len > cur_len {
+                    self.view.extend(cur_len..new_len);
+                } else {
+                    self.view.truncate(new_len);
+                }
+                self.key.len = new_len;
+                #[cfg(test)]
+                self.rebuilds.set(self.rebuilds.get() + 1);
+            }
+            return &self.view;
+        }
+
+        let need_rebuild = !key_matches || self.key.len != rows.len();
         if need_rebuild {
             self.rebuild(rows, filter, sort);
             self.key = IndexKey {
@@ -190,5 +224,63 @@ mod tests {
         let n1 = c.rebuilds.get();
         c.ensure(&rows, 1, "", None);
         assert_eq!(c.rebuilds.get(), n1 + 1);
+    }
+
+    // ─── Streaming fast-path тесты ──────────────────────────────────
+
+    #[test]
+    fn streaming_identity_grows_incrementally() {
+        // 100k pkt/sec: len растёт, filter/sort пустые, rows_version НЕ
+        // бампится (правильный streaming паттерн). Индексы должны
+        // расширяться инкрементально, `view.len()` следовать `rows.len()`.
+        let mut rows: Vec<R> = Vec::new();
+        let mut c = IndexCache::default();
+        for i in 0..1000_i32 {
+            rows.push(R(i, format!("s{i}")));
+            let v = c.ensure(&rows, 0, "", None);
+            assert_eq!(v.len(), rows.len());
+            // Проверяем «view[k] == k» для последнего добавленного.
+            assert_eq!(v[rows.len() - 1], rows.len() - 1);
+        }
+    }
+
+    #[test]
+    fn streaming_identity_shrinks_on_truncate() {
+        let mut rows: Vec<R> = (0..500_i32).map(|i| R(i, format!("s{i}"))).collect();
+        let mut c = IndexCache::default();
+        c.ensure(&rows, 0, "", None);
+        rows.truncate(200);
+        let v = c.ensure(&rows, 0, "", None);
+        assert_eq!(v.len(), 200);
+    }
+
+    #[test]
+    fn streaming_identity_no_extra_rebuild_when_len_same() {
+        let rows: Vec<R> = (0..100_i32).map(|i| R(i, format!("s{i}"))).collect();
+        let mut c = IndexCache::default();
+        c.ensure(&rows, 0, "", None);
+        let n1 = c.rebuilds.get();
+        // 100k раз проверяем тот же самый снапшот — ни одного rebuild.
+        for _ in 0..1000 {
+            c.ensure(&rows, 0, "", None);
+        }
+        assert_eq!(
+            n1,
+            c.rebuilds.get(),
+            "identity + фиксированная len = ноль rebuild'ов"
+        );
+    }
+
+    #[test]
+    fn sort_forces_full_rebuild_on_len_change() {
+        // В non-identity режиме fast-path НЕ работает: смена len должна
+        // триггерить полный rebuild.
+        let mut rows: Vec<R> = (0..10_i32).map(|i| R(i, format!("s{i}"))).collect();
+        let mut c = IndexCache::default();
+        c.ensure(&rows, 0, "", Some((0, true)));
+        let n1 = c.rebuilds.get();
+        rows.push(R(100, "s100".into()));
+        c.ensure(&rows, 0, "", Some((0, true)));
+        assert_eq!(c.rebuilds.get(), n1 + 1, "sort — rebuild обязателен");
     }
 }

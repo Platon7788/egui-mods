@@ -28,7 +28,11 @@ egui_material_icons = "0.8"
 foldhash            = "0.2"
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+# `deny`, а не `forbid` — единственная точка исключения: `egui-mods-core::ring`
+# держит `MaybeUninit<T>` через `unsafe` для O(1) push без аллокаций (нужно
+# для стриминговых 100k+ pkt/sec сценариев). Всё остальное остаётся под
+# запретом.
+unsafe_code = "deny"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }

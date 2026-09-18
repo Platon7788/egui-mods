@@ -117,10 +117,23 @@ pub fn virtual_table<R: TableRow>(
     }
     let rows_fitting = (body_h / cfg.row_h).floor().max(0.0);
     let max_scroll_row = (n as f32 - rows_fitting).max(0.0);
+
+    // Auto-scroll follow-newest: если пользователь на прошлом кадре был на
+    // дне и число строк выросло (streaming append), догоняем.
+    // Отменяется как только он прокрутит вверх (см. запись at_bottom ниже).
+    if cfg.auto_scroll_on_append && state.at_bottom && n > state.last_row_count {
+        state.scroll_row = max_scroll_row;
+    }
     state.scroll_row = state.scroll_row.clamp(0.0, max_scroll_row);
 
     let scroll_y = state.scroll_row * cfg.row_h;
     let range = visible_rows(scroll_y, body_h, cfg.row_h, n);
+
+    // Отметить, был ли пользователь на дне В КОНЦЕ этого кадра —
+    // для использования следующим кадром. Порог 0.5 строки, чтобы
+    // микро-jitter не выключал follow-режим.
+    state.at_bottom = state.scroll_row >= max_scroll_row - 0.5;
+    state.last_row_count = n;
 
     // ── (6) Фокус: клик по outer забирает фокус на этот id. ─────────────
     if base_resp.clicked() || base_resp.secondary_clicked() {
