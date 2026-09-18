@@ -333,7 +333,11 @@ impl FooterSide {
         kind: ButtonKind,
     ) -> FooterButtonHandle<'s> {
         let resp = paint_modal_button(ui, &label.into(), kind);
-        FooterButtonHandle { resp, side: self, kind }
+        FooterButtonHandle {
+            resp,
+            side: self,
+            kind,
+        }
     }
 }
 

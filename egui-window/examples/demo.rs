@@ -130,7 +130,9 @@ impl App {
                 .fixed(70.0)
                 .mono(true)
                 .align(Align::Right),
-            ColumnDef::new("Разрядность").fixed(90.0).align(Align::Center),
+            ColumnDef::new("Разрядность")
+                .fixed(90.0)
+                .align(Align::Center),
             ColumnDef::new("Статус").fixed(100.0),
         ];
         let theme = TableTheme {
@@ -264,9 +266,10 @@ fn install_system_fonts(ctx: &egui::Context) {
         ("segoe_ui", "C:/Windows/Fonts/segoeui.ttf"),
     ] {
         if let Ok(data) = std::fs::read(path) {
-            fonts
-                .font_data
-                .insert((*name).to_owned(), Arc::new(egui::FontData::from_owned(data)));
+            fonts.font_data.insert(
+                (*name).to_owned(),
+                Arc::new(egui::FontData::from_owned(data)),
+            );
             fonts
                 .families
                 .entry(egui::FontFamily::Proportional)
@@ -277,9 +280,10 @@ fn install_system_fonts(ctx: &egui::Context) {
     }
     for (name, path) in &[("consolas", "C:/Windows/Fonts/consola.ttf")] {
         if let Ok(data) = std::fs::read(path) {
-            fonts
-                .font_data
-                .insert((*name).to_owned(), Arc::new(egui::FontData::from_owned(data)));
+            fonts.font_data.insert(
+                (*name).to_owned(),
+                Arc::new(egui::FontData::from_owned(data)),
+            );
             fonts
                 .families
                 .entry(egui::FontFamily::Monospace)

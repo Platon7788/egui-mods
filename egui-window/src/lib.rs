@@ -202,11 +202,7 @@ impl<'a> WindowPanel<'a> {
 
     /// Показать. `content` рисует произвольное содержимое внутри окна.
     /// Если `.open(&mut bool)` был вызван и bool == false — окно не рисуется.
-    pub fn show<R>(
-        self,
-        ctx: &Context,
-        content: impl FnOnce(&mut Ui) -> R,
-    ) -> WindowResponse<R> {
+    pub fn show<R>(self, ctx: &Context, content: impl FnOnce(&mut Ui) -> R) -> WindowResponse<R> {
         let is_open = self.open.as_deref().copied().unwrap_or(true);
         let mut out = WindowResponse {
             still_open: is_open,
@@ -221,8 +217,7 @@ impl<'a> WindowPanel<'a> {
         }
 
         // ── State ───────────────────────────────────────────────
-        let mut state =
-            WindowState::load_or(ctx, self.id, self.default_pos, self.default_size);
+        let mut state = WindowState::load_or(ctx, self.id, self.default_pos, self.default_size);
 
         // Клампуем размер под min/max ДО отрисовки.
         state.size = clamp_size(state.size, self.min_size, self.max_size);
@@ -266,8 +261,7 @@ impl<'a> WindowPanel<'a> {
                 //     В свёрнутом виде окно — это ТОЛЬКО title bar,
                 //     поэтому округляем все 4 угла. В раскрытом — только
                 //     верхние (нижняя граница — hline к body).
-                let title_rect =
-                    Rect::from_min_size(rect.min, Vec2::new(rect.width(), TITLE_H));
+                let title_rect = Rect::from_min_size(rect.min, Vec2::new(rect.width(), TITLE_H));
                 let title_bg = blend(bg, Color32::from_white_alpha(24));
                 let title_corners = if state.collapsed {
                     CornerRadius::same(CORNER_R)
@@ -415,8 +409,7 @@ impl<'a> WindowPanel<'a> {
 
                 // ── Resize handles ─────────────────────────────
                 if self.resizable && !state.collapsed {
-                    let (any_resize, size_delta) =
-                        handle_resize(ui, self.id, rect, text_color, bg);
+                    let (any_resize, size_delta) = handle_resize(ui, self.id, rect, text_color, bg);
                     if any_resize {
                         out.resized = true;
                     }
@@ -493,12 +486,7 @@ struct WindowState {
 }
 
 impl WindowState {
-    fn load_or(
-        ctx: &Context,
-        id: Id,
-        default_pos: Option<Pos2>,
-        default_size: Vec2,
-    ) -> Self {
+    fn load_or(ctx: &Context, id: Id, default_pos: Option<Pos2>, default_size: Vec2) -> Self {
         ctx.data_mut(|d| {
             d.get_persisted::<StateBits>(id).map_or_else(
                 || Self {

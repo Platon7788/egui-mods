@@ -168,10 +168,7 @@ impl eframe::App for App {
                     }
                 }
                 if let Some((nid, c)) = self.last_click {
-                    ui.colored_label(
-                        Color32::GOLD,
-                        format!("btn node={:?} c={c}", nid.to_u64()),
-                    );
+                    ui.colored_label(Color32::GOLD, format!("btn node={:?} c={c}", nid.to_u64()));
                 }
             });
         });
@@ -244,9 +241,10 @@ fn install_system_fonts(ctx: &egui::Context) {
     ];
     for (name, path) in prop {
         if let Ok(data) = std::fs::read(path) {
-            fonts
-                .font_data
-                .insert((*name).to_owned(), Arc::new(egui::FontData::from_owned(data)));
+            fonts.font_data.insert(
+                (*name).to_owned(),
+                Arc::new(egui::FontData::from_owned(data)),
+            );
             fonts
                 .families
                 .entry(egui::FontFamily::Proportional)
@@ -257,9 +255,10 @@ fn install_system_fonts(ctx: &egui::Context) {
     }
     for (name, path) in mono {
         if let Ok(data) = std::fs::read(path) {
-            fonts
-                .font_data
-                .insert((*name).to_owned(), Arc::new(egui::FontData::from_owned(data)));
+            fonts.font_data.insert(
+                (*name).to_owned(),
+                Arc::new(egui::FontData::from_owned(data)),
+            );
             fonts
                 .families
                 .entry(egui::FontFamily::Monospace)

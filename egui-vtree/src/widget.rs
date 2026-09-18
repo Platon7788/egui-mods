@@ -107,10 +107,30 @@ pub fn virtual_tree<T: TreeNode>(
     let flat = state.flat_cache.clone();
     let n = flat.len();
 
+    // Отбраковка UI-state, ссылающегося на удалённые узлы (generational
+    // NodeId выберет `arena.get(id) → None`). Selection, cursor, editing,
+    // scroll_to — все чистятся синхронно.
     let before_len = state.selection.len();
     state.selection.retain(|id| arena.get(*id).is_some());
     if before_len != state.selection.len() {
         events.selection_changed = true;
+    }
+    if let Some(c) = state.cursor
+        && arena.get(c).is_none()
+    {
+        state.cursor = None;
+    }
+    if let Some(s) = state.scroll_to
+        && arena.get(s).is_none()
+    {
+        state.scroll_to = None;
+    }
+    if let Some((row, _col)) = state.editing
+        && arena.get(row).is_none()
+    {
+        state.editing = None;
+        state.edit_buf.clear();
+        state.edit_focus_pending = false;
     }
 
     let header_h = if cfg.header { cfg.row_h.max(18.0) } else { 0.0 };
@@ -195,8 +215,10 @@ pub fn virtual_tree<T: TreeNode>(
         };
         let y0 = body_rect.top() + display_i as f32 * cfg.row_h - scroll_y;
         let y1 = y0 + cfg.row_h;
-        let row_rect =
-            Rect::from_min_max(Pos2::new(body_rect.left(), y0), Pos2::new(body_rect.right(), y1));
+        let row_rect = Rect::from_min_max(
+            Pos2::new(body_rect.left(), y0),
+            Pos2::new(body_rect.right(), y1),
+        );
         if y1 <= body_rect.top() || y0 >= body_rect.bottom() {
             continue;
         }
@@ -252,7 +274,10 @@ pub fn virtual_tree<T: TreeNode>(
                 }
             }
             // Двойной клик вне expand-хэндла — раскрыть/свернуть.
-            if arena.get(row.node).is_some_and(|n| !n.children().is_empty()) {
+            if arena
+                .get(row.node)
+                .is_some_and(|n| !n.children().is_empty())
+            {
                 toggled = Some(row.node);
             }
         }
@@ -379,10 +404,8 @@ pub fn virtual_tree<T: TreeNode>(
                             );
                             drop(galley);
                             if truncated {
-                                let cell_rect = Rect::from_min_max(
-                                    Pos2::new(x0, y0),
-                                    Pos2::new(x1, y1),
-                                );
+                                let cell_rect =
+                                    Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1));
                                 if hover_pos.is_some_and(|p| cell_rect.contains(p)) {
                                     let text_full = cell_buf.clone();
                                     let cell_resp = ui.interact(
@@ -397,11 +420,7 @@ pub fn virtual_tree<T: TreeNode>(
                     }
                 }
                 CellKind::Icon => {
-                    let g = body_painter.layout_no_wrap(
-                        cell_buf.clone(),
-                        font.clone(),
-                        cell_fg,
-                    );
+                    let g = body_painter.layout_no_wrap(cell_buf.clone(), font.clone(), cell_fg);
                     let gw = g.rect.width();
                     let gy_c = g.mesh_bounds.center().y;
                     let ax = match col.align {
@@ -418,20 +437,13 @@ pub fn virtual_tree<T: TreeNode>(
                         Align::Right => inner_x1 - size * 0.5,
                         Align::Center => (inner_x0 + inner_x1) * 0.5,
                     };
-                    let box_rect =
-                        Rect::from_center_size(Pos2::new(cx, cy), Vec2::splat(size));
+                    let box_rect = Rect::from_center_size(Pos2::new(cx, cy), Vec2::splat(size));
                     let cell_resp = ui.interact(
                         box_rect.expand(3.0),
                         id.with(("chk", row.node.to_u64(), c)),
                         Sense::click(),
                     );
-                    draw_checkbox(
-                        &body_painter,
-                        box_rect,
-                        checked,
-                        cell_resp.hovered(),
-                        theme,
-                    );
+                    draw_checkbox(&body_painter, box_rect, checked, cell_resp.hovered(), theme);
                     if cell_resp.clicked() {
                         events.checkbox_toggled = Some((row.node, c));
                         events.cell_clicked = Some((row.node, c));
@@ -450,8 +462,10 @@ pub fn virtual_tree<T: TreeNode>(
                         Align::Right => inner_x1 - btn_w,
                         Align::Center => (inner_x0 + inner_x1 - btn_w) * 0.5,
                     };
-                    let btn_rect =
-                        Rect::from_min_size(Pos2::new(bx0, cy - btn_h * 0.5), Vec2::new(btn_w, btn_h));
+                    let btn_rect = Rect::from_min_size(
+                        Pos2::new(bx0, cy - btn_h * 0.5),
+                        Vec2::new(btn_w, btn_h),
+                    );
                     let btn_resp = ui.interact(
                         btn_rect,
                         id.with(("btn", row.node.to_u64(), c)),
@@ -557,7 +571,11 @@ fn push_subtree<T: TreeNode>(
     depth: u16,
     is_last: bool,
 ) {
-    out.push(FlatRow { node: id, depth, is_last_child: is_last });
+    out.push(FlatRow {
+        node: id,
+        depth,
+        is_last_child: is_last,
+    });
     if let Some(n) = arena.get(id)
         && n.expanded()
     {
@@ -620,8 +638,7 @@ fn draw_header(
                 Pos2::new(x1 - RESIZE_GRAB_W * 0.5, rect.top()),
                 Pos2::new(x1 + RESIZE_GRAB_W * 0.5, rect.bottom()),
             );
-            let grab_resp =
-                ui.interact(grab, id.with(("hdr_res", c)), Sense::click_and_drag());
+            let grab_resp = ui.interact(grab, id.with(("hdr_res", c)), Sense::click_and_drag());
             if grab_resp.hovered() || grab_resp.dragged() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
                 painter.vline(x1, rect.y_range(), Stroke::new(1.0, theme.accent));
@@ -833,7 +850,11 @@ fn copy_tsv<T: TreeNode>(
         for c in 0..cols.len() {
             buf.clear();
             n.data().cell(c, &mut buf);
-            let indent = if c == 0 { "  ".repeat(row.depth as usize) } else { String::new() };
+            let indent = if c == 0 {
+                "  ".repeat(row.depth as usize)
+            } else {
+                String::new()
+            };
             cells.push(format!("{indent}{buf}"));
         }
         rows.push(cells);
@@ -891,8 +912,7 @@ fn draw_scrollbar(
         let dy = thumb_resp.drag_delta().y;
         let pixels_per_row = (track_h - thumb_h) / max_scroll_row.max(1.0);
         if pixels_per_row > 0.0 && dy.abs() > 0.0 {
-            state.scroll_row =
-                (state.scroll_row + dy / pixels_per_row).clamp(0.0, max_scroll_row);
+            state.scroll_row = (state.scroll_row + dy / pixels_per_row).clamp(0.0, max_scroll_row);
         }
     }
 }
@@ -929,11 +949,9 @@ fn compute_widths(
                 } else {
                     &theme.font_ui
                 };
-                let g = ui.painter().layout_no_wrap(
-                    col.name.clone(),
-                    font.clone(),
-                    Color32::WHITE,
-                );
+                let g = ui
+                    .painter()
+                    .layout_no_wrap(col.name.clone(), font.clone(), Color32::WHITE);
                 let w = (g.rect.width() + CELL_PAD_X * 2.0 + 12.0).max(col.min);
                 widths[slot] = w;
                 fixed_sum += w;
@@ -1040,7 +1058,13 @@ fn draw_text_cell(
     painter.galley(text_pos, galley, color);
 }
 
-fn draw_checkbox(painter: &egui::Painter, rect: Rect, checked: bool, hover: bool, theme: &TableTheme) {
+fn draw_checkbox(
+    painter: &egui::Painter,
+    rect: Rect,
+    checked: bool,
+    hover: bool,
+    theme: &TableTheme,
+) {
     let stroke_color = if hover { theme.accent } else { theme.fg_dim };
     let fill_color = if checked {
         theme.accent

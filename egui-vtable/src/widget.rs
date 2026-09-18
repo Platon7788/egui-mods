@@ -9,14 +9,13 @@
 //! отсортированном/отфильтрованном порядке.
 
 use crate::api::{
-    Align, CellKind, ColumnDef, RowStyle, Selection, TableConfig, TableEvents, TableRow,
-    TableTheme,
+    Align, CellKind, ColumnDef, RowStyle, Selection, TableConfig, TableEvents, TableRow, TableTheme,
 };
 use crate::layout::{CELL_PAD_X, accumulate_xs, compute_widths};
 use crate::state::TableState;
 use egui::{
-    Color32, CornerRadius, FontId, Id, Key, Pos2, Rect, Response, Sense, Stroke,
-    StrokeKind, Ui, Vec2, epaint::Galley,
+    Color32, CornerRadius, FontId, Id, Key, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui,
+    Vec2, epaint::Galley,
 };
 use egui_mods_core::{tsv, visible_rows};
 use std::sync::Arc;
@@ -269,7 +268,8 @@ fn draw_header(
         let x1 = col_xs[slot + 1];
         let cy = rect.center().y;
 
-        let click_rect = Rect::from_min_max(Pos2::new(x0, rect.top()), Pos2::new(x1, rect.bottom()));
+        let click_rect =
+            Rect::from_min_max(Pos2::new(x0, rect.top()), Pos2::new(x1, rect.bottom()));
         let click_id = id.with(("hdr", c));
         let click_resp = ui.interact(click_rect, click_id, Sense::click());
         if click_resp.clicked() && col.sortable {
@@ -516,8 +516,7 @@ fn draw_body<R: TableRow>(
                     if editing_here {
                         // Инлайн-редактор: TextEdit в клетке. Enter коммитит
                         // (событие + очистка state), Esc/blur — отменяют.
-                        let cell_rect =
-                            Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1));
+                        let cell_rect = Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1));
                         body_painter.rect_filled(
                             cell_rect.shrink(1.0),
                             CornerRadius::same(2),
@@ -577,10 +576,8 @@ fn draw_body<R: TableRow>(
                             );
                             drop(galley);
                             if truncated {
-                                let cell_rect = Rect::from_min_max(
-                                    Pos2::new(x0, y0),
-                                    Pos2::new(x1, y1),
-                                );
+                                let cell_rect =
+                                    Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1));
                                 if hover_pos.is_some_and(|p| cell_rect.contains(p)) {
                                     let text_full = cell_buf.clone();
                                     let cell_resp = ui.interact(
@@ -598,11 +595,7 @@ fn draw_body<R: TableRow>(
                     // Иконка — единичный глиф, центрируется по mesh_bounds,
                     // а не по bounding box: без этого одиночный «τ» / «ƒ»
                     // визуально уползает вверх ячейки.
-                    let g = body_painter.layout_no_wrap(
-                        cell_buf.clone(),
-                        font.clone(),
-                        cell_fg,
-                    );
+                    let g = body_painter.layout_no_wrap(cell_buf.clone(), font.clone(), cell_fg);
                     let gw = g.rect.width();
                     let gy_c = g.mesh_bounds.center().y;
                     let ax = match col.align {
@@ -646,7 +639,15 @@ fn draw_body<R: TableRow>(
                         cell_fg,
                         id.with(("btn", src_i, c)),
                     );
-                    draw_button(&body_painter, btn_rect, &cell_buf, &btn_resp, theme, font, cell_fg);
+                    draw_button(
+                        &body_painter,
+                        btn_rect,
+                        &cell_buf,
+                        &btn_resp,
+                        theme,
+                        font,
+                        cell_fg,
+                    );
                     if btn_resp.clicked() {
                         events.cell_clicked = Some((src_i, c));
                     }
@@ -692,7 +693,13 @@ fn checkbox_center(x0: f32, x1: f32, cy: f32, size: f32, align: Align) -> Pos2 {
     Pos2::new(cx, cy)
 }
 
-fn draw_checkbox(painter: &egui::Painter, rect: Rect, checked: bool, hover: bool, theme: &TableTheme) {
+fn draw_checkbox(
+    painter: &egui::Painter,
+    rect: Rect,
+    checked: bool,
+    hover: bool,
+    theme: &TableTheme,
+) {
     let stroke_color = if hover { theme.accent } else { theme.fg_dim };
     let fill_color = if checked {
         theme.accent

@@ -5,7 +5,7 @@
 //! `rows`, а не в отображаемом порядке.
 
 use crate::index::IndexCache;
-use egui_mods_core::MultiSelection;
+use egui_mods_core::{EvictionReport, MultiSelection};
 
 /// Пользовательское состояние таблицы.
 #[derive(Clone, Debug, Default)]
@@ -195,6 +195,36 @@ impl TableState {
             self.widths.resize(col + 1, None);
         }
         self.widths[col] = Some(w);
+    }
+
+    /// Применить произвольный [`EvictionReport`] — remap всех хранимых
+    /// индексов (selection, cursor, editing, scroll_to) через
+    /// [`EvictionReport::remap_index`]. Выкинутые привязки удаляются, остальные
+    /// сдвигаются на число выкинутых-до-них жертв.
+    ///
+    /// Используется, когда потребитель хранит данные в
+    /// [`RetentionBuffer`](egui_mods_core::RetentionBuffer) и получил от
+    /// `push()` отчёт о batch-drop'е (1–10k выкинутых за раз).
+    ///
+    /// Быстрый путь: если report пустой, метод возвращается сразу.
+    pub fn apply_eviction(&mut self, report: &EvictionReport) {
+        if report.is_empty() {
+            return;
+        }
+        self.selection.apply_eviction(report);
+        self.cursor = self.cursor.and_then(|c| report.remap_index(c));
+        self.scroll_to = self.scroll_to.and_then(|s| report.remap_index(s));
+        if let Some((row, col)) = self.editing {
+            match report.remap_index(row) {
+                Some(new_row) => self.editing = Some((new_row, col)),
+                None => {
+                    self.editing = None;
+                    self.edit_buf.clear();
+                    self.edit_focus_pending = false;
+                }
+            }
+        }
+        self.last_row_count = self.last_row_count.saturating_sub(report.len());
     }
 
     /// Сдвинуть все хранимые индексы вниз на 1 после **FIFO-eviction row 0**.

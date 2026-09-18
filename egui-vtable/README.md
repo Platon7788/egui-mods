@@ -116,50 +116,92 @@ Indices are **always** in the original `rows[]` order, not the sorted view.
 
 ## Streaming (logs / packets / ticks — 100k+ per second)
 
-For a fire-hose data source (packet capture, metrics, log tail) use
-[`egui_mods_core::RingBuffer<R>`](../egui-mods-core/) as your storage. Its
-`push` is **O(1) without allocation** and evicts the oldest row via FIFO
-when full.
+There are **two storage primitives** in `egui-mods-core` designed for
+different intensities:
+
+| Primitive | Best for | Push cost | Eviction |
+|---|---|---|---|
+| `RingBuffer<T>` | Fixed cap, uniform data (single ring, all rows equal) | **O(1)**, zero-alloc via `MaybeUninit<T>` | 1 oldest per push at cap |
+| `RetentionBuffer<T, P>` | Configurable cap + batch drop + **pluggable policy** (per-bucket quotas, custom rules) | O(1) when below cap; O(len − batch) memmove at eviction | `batch_size` per event, chosen by `EvictionPolicy` |
+
+### `RetentionBuffer` — default 1 M rows, batch 10 k
+
+Defaults tuned for network / high-volume streaming:
+
+```rust
+use egui_mods_core::{RetentionBuffer, FifoOldest};
+
+// 1_000_000 capacity, 10_000 batch drop, oldest-first FIFO. All from defaults.
+let mut buf: RetentionBuffer<Packet> = RetentionBuffer::new();
+// or configure explicitly:
+let mut buf = RetentionBuffer::<Packet>::builder(500_000, 5_000, FifoOldest);
+
+// Push at line rate.
+let report = buf.push(pkt);
+// If capacity was hit → report.victims() names sorted-ascending indices
+// that got dropped. Apply the same shift to UI-state:
+state.apply_eviction(&report);
+```
+
+### Custom policy — per-direction quotas for network capture
+
+```rust
+use egui_mods_core::{RetentionBuffer, BucketedFifo};
+
+struct Pkt { dir: &'static str, /* … */ }
+
+// Каждая сторона (in/out/lo) держит до 300_000; когда переполняется,
+// самая «перекормленная» отдаёт свои старые записи первой.
+let mut buf = RetentionBuffer::<Pkt, _>::builder(
+    1_000_000, 10_000,
+    BucketedFifo::new(300_000, |p: &Pkt| p.dir),
+);
+```
+
+You can plug in `Custom::new(|items, target| { /* your indices */ })` for
+arbitrary rules — drop by severity, expiry timestamp, whatever.
+
+### The eviction report → UI state remap
+
+`RetentionBuffer::push` returns an [`EvictionReport`] with sorted victim
+indices. Feed it into the table:
+
+```rust
+let report = buf.push(item);
+state.apply_eviction(&report); // remaps selection, cursor, editing, scroll_to
+```
+
+The remap is O(log |victims|) per tracked index via `partition_point` and
+handles arbitrary non-contiguous victim sets (e.g. bucketed drops mixing
+IN and OUT positions).
+
+### `RingBuffer` — dumb fixed-cap, absolute minimum overhead
+
+If you only need FIFO and don't care about buckets:
 
 ```rust
 use egui_mods_core::RingBuffer;
 
-struct Packet { ts: u64, kind: &'static str, /* ... */ }
-impl TableRow for Packet { /* ... */ }
-
-// Pre-allocate once. Nothing allocates from now on.
 let mut ring: RingBuffer<Packet> = RingBuffer::new(100_000);
-let mut state = TableState::new();
-let cfg = TableConfig { auto_scroll_on_append: true, ..Default::default() };
-
-// Producer (any thread): pushes many per second.
-loop {
-    let pkt = wire.next();
-    let evicted = ring.push(pkt);
-    if evicted {
-        // Slide selection/cursor/edit indices to follow their data row.
-        state.shift_indices_for_eviction();
-    }
+let evicted = ring.push(pkt);
+if evicted {
+    state.shift_indices_for_eviction(); // slide-by-1 fast-path
 }
-
-// UI thread:
-let rows: Vec<Packet> = ring.iter().cloned().collect(); // or slice
-virtual_table(ui, id, &rows, /* rows_version */ 0, /* ... */);
 ```
 
-Key rules for high throughput:
+### Key rules for stable high throughput
+
 - **Do not bump `rows_version` on every push.** Streaming append does not
   change the semantic meaning of existing indices. Bump only on structural
-  changes (user swapped the ring, changed sort column, etc.).
+  changes (user swapped the buffer, changed sort column, etc.).
 - **Do not enable `sort` on streaming tables** unless you can afford
-  O(n log n) per frame. Use insertion order — the FIFO ring already gives
-  you "newest at bottom".
+  O(n log n) per frame. Use insertion order — the buffer already gives you
+  "newest at bottom".
 - **`config.auto_scroll_on_append = true`** to follow the tail; as soon as
-  the user scrolls up, follow-mode releases until they scroll back to the
-  bottom.
-- **`state.shift_indices_for_eviction()`** on eviction (`ring.push()`
-  returns `true` when it happened). Otherwise a selection pinned to row 0
-  drifts onto whatever new packet takes its slot.
+  the user scrolls up, follow-mode releases until they return to bottom.
+- **Always feed the eviction report/flag back into the table state.**
+  Otherwise a selection pinned to a row drifts onto whatever new packet
+  takes its slot.
 
 ## Known limitations
 

@@ -181,6 +181,25 @@ impl MultiSelection {
         };
         true
     }
+
+    /// Пере-map всех индексов после **batch-eviction** через
+    /// [`crate::EvictionReport`]. Выкинутые индексы уходят из set, остальные
+    /// сдвигаются на число выкинутых-до-них жертв. Возвращает `true`, если
+    /// состав set-а или якоря поменялся.
+    pub fn apply_eviction(&mut self, report: &crate::EvictionReport) -> bool {
+        if report.is_empty() {
+            return false;
+        }
+        let before = self.set.clone();
+        let old: std::collections::BTreeSet<usize> = std::mem::take(&mut self.set);
+        for r in old {
+            if let Some(new_r) = report.remap_index(r) {
+                self.set.insert(new_r);
+            }
+        }
+        self.anchor = self.anchor.and_then(|a| report.remap_index(a));
+        before != self.set
+    }
 }
 
 #[cfg(test)]
@@ -274,6 +293,9 @@ mod tests {
     #[test]
     fn retain_below_shift_fast_path_when_empty() {
         let mut s = MultiSelection::new();
-        assert!(!s.retain_below_shift(), "пустое множество — ничего не меняется");
+        assert!(
+            !s.retain_below_shift(),
+            "пустое множество — ничего не меняется"
+        );
     }
 }

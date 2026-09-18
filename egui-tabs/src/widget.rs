@@ -784,10 +784,18 @@ fn draw_tab<T: TabItem>(
     if let Some((crect, hover)) = close {
         if matches!(entry.item.status(), TabStatus::Dirty) {
             // Dirty-индикатор — точка вместо крестика.
-            let r = if hover { cfg.close_btn_size * 0.42 } else { cfg.close_btn_size * 0.35 };
+            let r = if hover {
+                cfg.close_btn_size * 0.42
+            } else {
+                cfg.close_btn_size * 0.35
+            };
             painter.circle_filled(crect.center(), r, theme.dot_dirty);
         } else {
-            let size = if hover { cfg.close_btn_size * 1.20 } else { cfg.close_btn_size };
+            let size = if hover {
+                cfg.close_btn_size * 1.20
+            } else {
+                cfg.close_btn_size
+            };
             draw_close_glyph(painter, crect.center(), size, cfg.close_glyph, theme.close);
         }
     }
@@ -800,11 +808,19 @@ fn draw_tab<T: TabItem>(
 /// `size` — визуальный размер крестика в пикселях (не click-target). Толщина
 /// линии подрастает вместе с размером, чтобы крестик не «истоньчал» при
 /// hover-масштабе.
-fn draw_close_glyph(painter: &egui::Painter, center: Pos2, size: f32, glyph: CloseGlyph, color: Color32) {
+fn draw_close_glyph(
+    painter: &egui::Painter,
+    center: Pos2,
+    size: f32,
+    glyph: CloseGlyph,
+    color: Color32,
+) {
     let r = size * 0.5;
     let stroke_w = match glyph {
         CloseGlyph::Cross => (size * 0.22).clamp(1.25, 2.0),
-        CloseGlyph::CrossBold | CloseGlyph::SquareX | CloseGlyph::CircleX => (size * 0.28).clamp(1.5, 2.5),
+        CloseGlyph::CrossBold | CloseGlyph::SquareX | CloseGlyph::CircleX => {
+            (size * 0.28).clamp(1.5, 2.5)
+        }
     };
     let stroke = Stroke::new(stroke_w, color);
     if matches!(glyph, CloseGlyph::SquareX) {
