@@ -167,7 +167,9 @@ pub fn virtual_table<R: TableRow>(
         &mut events,
     );
 
-    // ── (9) Сетка + рамка. ──────────────────────────────────────────────
+    // ── (9) Сетка + рамка. Передаём scroll_y — иначе горизонтальные линии
+    //       стоят статично, а строки уплывают на дробные пиксели, и текст
+    //       заезжает на линию.
     draw_grid(
         &painter,
         body_rect,
@@ -175,6 +177,7 @@ pub fn virtual_table<R: TableRow>(
         cfg,
         theme,
         range.last - range.first,
+        scroll_y,
     );
     if cfg.borders.outer {
         painter.rect_stroke(
@@ -831,6 +834,7 @@ fn draw_grid(
     cfg: &TableConfig,
     theme: &TableTheme,
     visible_rows: usize,
+    scroll_y: f32,
 ) {
     if cfg.borders.inner_v {
         for &x in col_xs.iter().skip(1).take(col_xs.len().saturating_sub(2)) {
@@ -838,12 +842,21 @@ fn draw_grid(
         }
     }
     if cfg.borders.inner_h {
-        let mut y = body_rect.top() + cfg.row_h;
-        for _ in 0..visible_rows {
+        // Стартовая точка первой видимой границы: правая нижняя грань row 0
+        // относительно body_rect.top() с учётом дробной прокрутки. Так линия
+        // ВСЕГДА совпадает с нижним краем нарисованной строки и «плывёт»
+        // синхронно с текстом при smooth scroll.
+        let offset = scroll_y.rem_euclid(cfg.row_h);
+        let mut y = body_rect.top() + cfg.row_h - offset;
+        // +1 итерация — на случай, когда offset близок к 0 и последняя линия
+        // должна лежать точно на нижнем крае body.
+        for _ in 0..=visible_rows {
             if y > body_rect.bottom() {
                 break;
             }
-            painter.hline(body_rect.x_range(), y, Stroke::new(1.0, theme.hair));
+            if y >= body_rect.top() {
+                painter.hline(body_rect.x_range(), y, Stroke::new(1.0, theme.hair));
+            }
             y += cfg.row_h;
         }
     }

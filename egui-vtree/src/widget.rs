@@ -480,11 +480,15 @@ pub fn virtual_tree<T: TreeNode>(
         events.toggled_expand = Some(nid);
     }
 
-    // Сетка + рамка.
+    // Сетка + рамка. Учитываем scroll_y — иначе горизонтальные линии стоят
+    // статично при плавной прокрутке и текст заезжает на них.
     if cfg.borders_inner_h {
-        let mut y = body_rect.top() + cfg.row_h;
+        let offset = scroll_y.rem_euclid(cfg.row_h);
+        let mut y = body_rect.top() + cfg.row_h - offset;
         while y < body_rect.bottom() {
-            painter.hline(body_rect.x_range(), y, Stroke::new(1.0, theme.hair));
+            if y >= body_rect.top() {
+                painter.hline(body_rect.x_range(), y, Stroke::new(1.0, theme.hair));
+            }
             y += cfg.row_h;
         }
     }
