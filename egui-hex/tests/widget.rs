@@ -951,3 +951,232 @@ fn glyph_cache_survives_font_atlas_recreation() {
     rig.idle(&src, &mut st, 2);
     assert_eq!(st.glyph_layouts(), l1);
 }
+
+fn collect_texts(out: &egui::FullOutput) -> Vec<String> {
+    fn walk(s: &Shape, v: &mut Vec<String>) {
+        match s {
+            Shape::Vec(xs) => xs.iter().for_each(|x| walk(x, v)),
+            Shape::Text(t) => v.push(t.galley.text().to_owned()),
+            _ => {}
+        }
+    }
+    let mut v = Vec::new();
+    for cs in &out.shapes {
+        walk(&cs.shape, &mut v);
+    }
+    v
+}
+
+#[test]
+fn inspector_shows_values_and_selection_summary() {
+    let mut src = vec![0u8; 64];
+    src[0..8].copy_from_slice(&0x1122_3344_5566_7788u64.to_le_bytes());
+    src[8..16].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+    let rig = rig();
+    let mut st = HexState::new();
+    rig.frame(&src, &mut st, vec![]);
+    st.set_cursor_offset(0);
+    st.select_offsets(0..4);
+    let cfg = rig.cfg.clone();
+    let theme = rig.theme.clone();
+    let out = rig.ctx.run_ui(egui::RawInput::default(), |ui| {
+        let ev = egui_hex::hex_inspector(
+            ui,
+            egui::Id::new("i"),
+            &src,
+            &cfg,
+            &theme,
+            &mut st,
+            &egui_hex::NoView,
+        );
+        assert!(ev.follow.is_none());
+    });
+    let all = collect_texts(&out).join("\n");
+    out.drop_without_applying_deltas();
+    assert!(all.contains("0x88"), "{all}");
+    assert!(all.contains("0x7788"), "{all}");
+    assert!(all.contains("0x55667788"), "{all}");
+    assert!(all.contains("0x1122334455667788"), "{all}");
+    assert!(all.contains("CRC-32"), "{all}");
+    assert!(all.contains("4 байт"), "{all}");
+    let crc = egui_hex::inspector::crc32(&src[0..4]);
+    assert!(all.contains(&format!("0x{crc:08X}")), "{all}");
+    // BE-режим меняет значения.
+    st.set_inspector_endian(Some(egui_hex::Endian::Big));
+    let out = rig.ctx.run_ui(egui::RawInput::default(), |ui| {
+        egui_hex::hex_inspector(
+            ui,
+            egui::Id::new("i"),
+            &src,
+            &cfg,
+            &theme,
+            &mut st,
+            &egui_hex::NoView,
+        );
+    });
+    let all2 = collect_texts(&out).join("\n");
+    out.drop_without_applying_deltas();
+    assert!(all2.contains("0x8877"), "{all2}");
+}
+
+#[test]
+fn search_overlay_flow_via_keyboard() {
+    let mut src = vec![0u8; 4096];
+    src[0x300..0x304].copy_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]);
+    src[0x700..0x704].copy_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF]);
+    let rig = rig();
+    let mut st = HexState::new();
+    rig.frame(&src, &mut st, vec![]);
+    rig.focus(&src, &mut st);
+    rig.frame(&src, &mut st, key(Key::F, Modifiers::COMMAND));
+    assert!(st.overlay_open());
+    rig.frame(&src, &mut st, vec![]);
+    rig.frame(&src, &mut st, text("DEADBEEF"));
+    rig.frame(&src, &mut st, key(Key::Enter, Modifiers::NONE));
+    for _ in 0..200 {
+        rig.frame(&src, &mut st, vec![]);
+        if !st.search().running() && st.search().current.is_some() {
+            break;
+        }
+    }
+    rig.frame(&src, &mut st, vec![]);
+    assert_eq!(st.search().results, vec![0x300, 0x700]);
+    assert_eq!(st.cursor_offset(), 0x300, "автопереход к первому");
+    assert_eq!(st.selection_offsets(), Some(0x300..0x304));
+    // F3 внутри overlay — следующее.
+    rig.frame(&src, &mut st, key(Key::F3, Modifiers::NONE));
+    rig.frame(&src, &mut st, vec![]);
+    assert_eq!(st.cursor_offset(), 0x700);
+    // Esc закрывает overlay, результаты остаются.
+    rig.frame(&src, &mut st, key(Key::Escape, Modifiers::NONE));
+    rig.frame(&src, &mut st, vec![]);
+    assert!(!st.overlay_open());
+    assert_eq!(st.search().results.len(), 2);
+    st.set_cursor_offset(0);
+    rig.frame(&src, &mut st, key(Key::F3, Modifiers::NONE));
+    rig.frame(&src, &mut st, vec![]);
+    assert_eq!(st.cursor_offset(), 0x300);
+}
+
+#[test]
+fn utf8_text_column_and_ink_regions_and_entropy_gutter() {
+    let mut src = vec![0u8; 512];
+    let s = "Жа€".as_bytes(); // 2 + 2 + 3
+    src[0x10..0x10 + s.len()].copy_from_slice(s);
+    for (i, b) in src[0x100..0x200].iter_mut().enumerate() {
+        *b = (i as u8).wrapping_mul(37);
+    }
+    let mut rig = rig();
+    rig.cfg.text_encoding = TextEncoding::Utf8;
+    rig.cfg.regions = egui_hex::RegionStyle::Ink;
+    rig.cfg.detect.entropy = true;
+    let ink = Color32::from_rgb(1, 2, 3);
+    rig.regions.add(Region::new(0x40..0x48, ink, "ink"));
+    let mut st = HexState::new();
+    let f = rig.frame(&src, &mut st, vec![]);
+    let strs = f.text_strings();
+    assert!(strs.iter().any(|t| t == "Ж"), "{strs:?}");
+    assert!(strs.iter().any(|t| t == "€"));
+    assert!(strs.iter().any(|t| t == "·"), "продолжения");
+    let ink_count = f
+        .flat()
+        .into_iter()
+        .filter(|s| matches!(s, Shape::Text(t) if t.override_text_color == Some(ink)))
+        .count();
+    assert!(ink_count >= 8, "{ink_count}");
+    assert!(
+        !f.rects()
+            .iter()
+            .any(|r| r.fill == rig.theme.region_band(ink))
+    );
+    // Гаттер энтропии: строка нулей — entropy_low, строка с разными байтами — иначе.
+    let low = rig.theme.entropy_color(0.0);
+    assert!(
+        f.rects()
+            .iter()
+            .any(|r| r.fill == low && r.rect.width() <= 3.5)
+    );
+    let g = st.geometry().unwrap().clone();
+    st.scroll_to_offset(0x100, ScrollAlign::Top);
+    let f = rig.frame(&src, &mut st, vec![]);
+    let colored = f
+        .rects()
+        .iter()
+        .filter(|r| r.rect.width() <= 3.5 && r.rect.left() < g.addr_x && r.fill != low)
+        .count();
+    assert!(colored >= 1, "энтропия высокой строки окрашена");
+}
+
+#[test]
+fn selection_occurrences_and_viewport_event() {
+    let mut src = vec![0u8; 4096];
+    for p in [0x10usize, 0x30, 0x50] {
+        src[p..p + 3].copy_from_slice(&[0xCA, 0xFE, 0x42]);
+    }
+    let rig = rig();
+    let mut st = HexState::new();
+    rig.frame(&src, &mut st, vec![]);
+    st.select_offsets(0x10..0x13);
+    let f = rig.frame(&src, &mut st, vec![]);
+    let a = rig.theme.accent;
+    let occ = Color32::from_rgba_unmultiplied(a.r(), a.g(), a.b(), 46);
+    assert!(
+        f.rects().iter().filter(|r| r.fill == occ).count() >= 2,
+        "вхождения подсвечены"
+    );
+    st.scroll_to_offset(0x800, ScrollAlign::Top);
+    let f = rig.frame(&src, &mut st, vec![]);
+    assert!(f.ev.viewport_changed);
+    let f = rig.frame(&src, &mut st, vec![]);
+    assert!(!f.ev.viewport_changed);
+}
+
+#[test]
+fn api_write_undo_redo_and_take_patches() {
+    let src = vec![0u8; 64];
+    let rig = rig();
+    let mut st = HexState::new();
+    rig.frame(&src, &mut st, vec![]);
+    assert!(st.write_bytes(&src, 4, &[1, 2, 3], 0.0));
+    assert!(!st.write_bytes(&src, 4, &[1, 2, 3], 0.1), "без изменений");
+    assert!(st.write_byte(&src, 63, 9, 0.2));
+    assert!(!st.write_byte(&src, 64, 9, 0.3), "за концом");
+    assert_eq!(st.patches().len(), 4);
+    assert!(st.undo(&src));
+    assert_eq!(st.patches().len(), 3);
+    assert_eq!(st.cursor_offset(), 63);
+    assert!(st.redo(&src));
+    assert_eq!(st.patches().len(), 4);
+    let mut buf = [0u8; 8];
+    st.read_patched(&src, 2, &mut buf);
+    assert_eq!(buf, [0, 0, 1, 2, 3, 0, 0, 0]);
+    let p = st.take_patches();
+    assert_eq!(p.runs().len(), 2);
+    assert!(st.patches().is_empty());
+    assert!(!st.undo(&src), "undo сброшен вместе с патчами");
+}
+
+#[test]
+fn goto_symbol_and_history_viewport_offset() {
+    struct V;
+    impl HexView for V {
+        fn resolve_symbol(&self, name: &str) -> Option<u64> {
+            (name == "main").then_some(0x1000 + 0x800)
+        }
+    }
+    let src = egui_hex::BytesSource::new(vec![0u8; 1 << 16], 0x1000);
+    let rig = rig();
+    let mut st = HexState::new();
+    rig.frame_with(&src, &V, &mut st, vec![]);
+    rig.focus(&src, &mut st);
+    st.request_goto();
+    rig.frame_with(&src, &V, &mut st, vec![]);
+    rig.frame_with(&src, &V, &mut st, text("main+0x10"));
+    rig.frame_with(&src, &V, &mut st, key(Key::Enter, Modifiers::NONE));
+    rig.frame_with(&src, &V, &mut st, vec![]);
+    assert_eq!(st.cursor_offset(), 0x810);
+    assert!(!st.overlay_open());
+    rig.frame_with(&src, &V, &mut st, key(Key::ArrowLeft, Modifiers::ALT));
+    assert_eq!(st.cursor_offset(), 0);
+    assert_eq!(st.scroll_row(), 0.0);
+}
