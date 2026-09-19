@@ -12,14 +12,12 @@
 //! Дизайн: `docs/LISTING-SPEC.md`.
 
 mod arrows;
-pub mod bookmarks;
 pub mod builder;
 pub mod clipboard;
 pub mod compose;
 pub mod config;
 mod edit;
 pub mod events;
-pub mod history;
 mod input;
 pub mod keymap;
 #[cfg(feature = "knowledge")]
@@ -35,13 +33,13 @@ pub mod xref;
 
 pub use widget::listing;
 
-pub use bookmarks::{BookmarkEntry, Bookmarks};
 pub use builder::LineBuilder;
 pub use clipboard::{CopyRow, CopyWriter, MAX_COPY_LINES, render_copy};
 pub use compose::{CodeText, TokenRef, TokenSpan, compose_code, format_address, format_bytes};
 pub use config::{CopyFormat, ListingConfig, Selection};
+pub use egui_mods_core::bookmarks::{BookmarkEntry, Bookmarks};
+pub use egui_mods_core::history::{Anchor, NavigationHistory};
 pub use events::{CommentEdit, ListingEvents, MarkChange, SymbolRename};
-pub use history::{Anchor, NavigationHistory};
 pub use keymap::KeyMap;
 pub use marks::Marks;
 pub use source::ListingSource;

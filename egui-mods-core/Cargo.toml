@@ -12,6 +12,7 @@ authors.workspace      = true
 egui.workspace   = true
 epaint.workspace = true
 emath.workspace  = true
+smol_str.workspace = true
 
 [lints]
 workspace = true

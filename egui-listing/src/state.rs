@@ -7,15 +7,15 @@
 //! стрелки, дорожки) — они переиспользуются, чтобы не аллоцировать
 //! на каждый кадр.
 
-use crate::bookmarks::Bookmarks;
 use crate::compose::{CodeText, TokenRef, compose_code, format_address, format_bytes};
 use crate::config::ListingConfig;
-use crate::history::NavigationHistory;
 use crate::marks::Marks;
 use crate::source::ListingSource;
 use crate::types::{EditableRole, Hint, JumpArrow, Line, LineTag, SymbolId, Xref};
 use egui::epaint::Galley;
 use egui_mods_core::MultiSelection;
+use egui_mods_core::bookmarks::Bookmarks;
+use egui_mods_core::history::NavigationHistory;
 use smol_str::SmolStr;
 use std::ops::Range;
 use std::sync::Arc;

@@ -9,6 +9,7 @@ members = [
     "egui-window",
     "egui-listing",
     "egui-graph",
+    "egui-hex",
 ]
 
 [workspace.package]

@@ -8,7 +8,6 @@ use crate::clipboard::{CopyRow, CopyWriter, MAX_COPY_LINES};
 use crate::compose::{TokenRef, bytes_width_chars};
 use crate::config::{ListingConfig, Selection};
 use crate::events::ListingEvents;
-use crate::history::Anchor;
 use crate::keymap::{KeyMap, SLOT_KEYS};
 use crate::source::ListingSource;
 use crate::state::{CharSelection, ContextTarget, ListingState, MarkPopup, XrefPopup};
@@ -17,6 +16,7 @@ use crate::types::{EditableRole, LinkTarget, Xref, XrefKind};
 use crate::widget::{Geometry, line_address};
 use egui::epaint::text::cursor::CCursor;
 use egui::{CursorIcon, Id, KeyboardShortcut, Modifiers, PointerButton, Pos2, Response, Ui};
+use egui_mods_core::history::Anchor;
 
 // ─── Переходы ─────────────────────────────────────────────────────────
 
