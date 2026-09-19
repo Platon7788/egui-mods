@@ -193,9 +193,27 @@ impl LineCache {
     }
 }
 
+/// Скретч sticky header: строка-заголовок вне видимого диапазона.
+#[derive(Default)]
+pub(crate) struct StickyScratch {
+    pub line: Line,
+    pub code: CodeText,
+    pub addr: String,
+    pub bytes: String,
+    pub galley: Option<Arc<Galley>>,
+}
+
+impl std::fmt::Debug for StickyScratch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StickyScratch")
+            .field("address", &self.line.address)
+            .finish()
+    }
+}
+
 /// Состояние листинга между кадрами.
 #[derive(Debug)]
-#[allow(dead_code)] // TODO(Task 6): снять, когда widget.rs начнёт читать поля кадра.
+#[allow(dead_code)] // TODO(Task 9): ctx_target/copy_buf/xref_scratch — popups.
 pub struct ListingState {
     pub cursor: Option<Cursor>,
     pub selection: MultiSelection,
@@ -231,9 +249,18 @@ pub struct ListingState {
     pub(crate) drag_anchor: Option<(usize, usize)>,
     /// Sticky header: строка-заголовок текущего кадра (для клика).
     pub(crate) sticky_line: Option<usize>,
-    pub(crate) sticky_scratch: Option<Box<(Line, CodeText, String, String)>>,
+    pub(crate) sticky_scratch: Option<Box<StickyScratch>>,
     pub(crate) copy_buf: String,
     pub(crate) xref_scratch: Vec<Xref>,
+    /// Скретч для точечных `build_line` вне кэша (адрес строки по индексу).
+    pub(crate) probe_line: Line,
+    /// High-water mark ширины адреса в символах — колонка не «дышит».
+    pub(crate) addr_chars_hwm: usize,
+    /// Базовая чётность striping (см. `widget::update_stripe_base`).
+    pub(crate) stripe_base: bool,
+    /// Сколько строк добавилось сверху при прокрутке вверх — учесть в
+    /// чётности после пересборки кэша.
+    pub(crate) stripe_pending_up: usize,
 }
 
 impl Default for ListingState {
@@ -276,6 +303,10 @@ impl ListingState {
             sticky_scratch: None,
             copy_buf: String::new(),
             xref_scratch: Vec::new(),
+            probe_line: Line::default(),
+            addr_chars_hwm: 0,
+            stripe_base: false,
+            stripe_pending_up: 0,
         }
     }
 
@@ -336,6 +367,13 @@ impl ListingState {
             || self.editing.is_some()
     }
 
+    /// Overlay, который должен блокировать прокрутку колесом под собой
+    /// (popup-списки прокручиваются сами).
+    #[must_use]
+    pub(crate) fn overlay_open_blocking_scroll(&self) -> bool {
+        self.xref_popup.is_some() || self.bookmark_popup || self.copy_as_menu
+    }
+
     /// Строки текущего кадра (только чтение) — для приложений, которым
     /// нужно узнать, что видно.
     #[must_use]
@@ -344,7 +382,6 @@ impl ListingState {
     }
 
     /// Поставить курсор без прокрутки и без истории (внутреннее).
-    #[allow(dead_code)] // TODO(Task 7)
     pub(crate) fn set_cursor(&mut self, line: usize, address: Option<u64>) -> bool {
         let new = Cursor { line, address };
         let changed = self.cursor != Some(new);

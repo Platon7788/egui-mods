@@ -11,19 +11,26 @@
 //!
 //! Дизайн: `docs/LISTING-SPEC.md`.
 
+mod arrows;
 pub mod bookmarks;
 pub mod builder;
 pub mod clipboard;
 pub mod compose;
 pub mod config;
+mod edit;
 pub mod events;
 pub mod history;
+mod input;
 pub mod keymap;
+mod popups;
 pub mod source;
 pub mod state;
 pub mod theme;
 pub mod types;
+mod widget;
 pub mod xref;
+
+pub use widget::listing;
 
 pub use bookmarks::{BookmarkEntry, Bookmarks};
 pub use builder::LineBuilder;

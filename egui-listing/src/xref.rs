@@ -11,13 +11,24 @@ use crate::types::JumpArrow;
 /// Дорожка для каждой стрелки (индекс совпадает с `arrows`).
 #[must_use]
 pub fn assign_lanes(arrows: &[JumpArrow], max_lanes: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    assign_lanes_into(arrows, max_lanes, &mut out);
+    out
+}
+
+/// То же, в переиспользуемый буфер (виджет зовёт каждый кадр).
+pub fn assign_lanes_into(arrows: &[JumpArrow], max_lanes: usize, out: &mut Vec<u8>) {
+    out.clear();
+    out.resize(arrows.len(), 0);
+    if arrows.is_empty() {
+        return;
+    }
     let max_lanes = max_lanes.clamp(1, u8::MAX as usize);
     let mut order: Vec<usize> = (0..arrows.len()).collect();
     // Стабильная сортировка: при равной длине — порядок источника.
     order.sort_by_key(|&i| (arrows[i].span(), arrows[i].lo()));
 
     let mut lanes: Vec<Vec<(usize, usize)>> = Vec::new();
-    let mut out = vec![0u8; arrows.len()];
     for i in order {
         let a = &arrows[i];
         let (lo, hi) = (a.lo(), a.hi());
@@ -41,7 +52,6 @@ pub fn assign_lanes(arrows: &[JumpArrow], max_lanes: usize) -> Vec<u8> {
         }
         out[i] = k as u8;
     }
-    out
 }
 
 #[cfg(test)]
