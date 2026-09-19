@@ -98,7 +98,7 @@ fn keyboard_nav_keeps_focus_across_frames() {
     let theme = TableTheme::default();
     let mut state = TreeState::new();
     let roots: Vec<_> = arena.roots().to_vec();
-    let mut run = |ev: Vec<egui::Event>, state: &mut TreeState, arena: &mut TreeArena<Item>| {
+    let run = |ev: Vec<egui::Event>, state: &mut TreeState, arena: &mut TreeArena<Item>| {
         rig.frame(ev, |ui| {
             let _ = virtual_tree(ui, Id::new("k"), arena, &cols, &cfg, &theme, state);
         });
@@ -130,10 +130,10 @@ fn inline_edit_commits_on_enter() {
     let theme = TableTheme::default();
     let mut state = TreeState::new();
     let mut last: Option<String> = None;
-    let mut run = |ev: Vec<egui::Event>,
-                   state: &mut TreeState,
-                   arena: &mut TreeArena<Item>,
-                   last: &mut Option<String>| {
+    let run = |ev: Vec<egui::Event>,
+               state: &mut TreeState,
+               arena: &mut TreeArena<Item>,
+               last: &mut Option<String>| {
         rig.frame(ev, |ui| {
             let e = virtual_tree(ui, Id::new("e"), arena, &cols, &cfg, &theme, state);
             if let Some((_, _, v)) = e.cell_edit_committed {

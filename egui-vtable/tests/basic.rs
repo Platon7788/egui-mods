@@ -453,7 +453,7 @@ fn t10_keyboard_nav_keeps_focus_across_frames() {
     };
     let theme = theme();
     let mut state = TableState::new();
-    let mut run = |ev: Vec<egui::Event>, state: &mut TableState| {
+    let run = |ev: Vec<egui::Event>, state: &mut TableState| {
         let _ = rig.frame(ev, |ui| {
             virtual_table(ui, Id::new("t10"), &rows, 0, &cols, &cfg, &theme, state);
         });
@@ -503,7 +503,7 @@ fn t11_inline_edit_commits_on_enter() {
     let theme = theme();
     let mut state = TableState::new();
     let mut last = None;
-    let mut run = |ev: Vec<egui::Event>, state: &mut TableState, last: &mut Option<String>| {
+    let run = |ev: Vec<egui::Event>, state: &mut TableState, last: &mut Option<String>| {
         let _ = rig.frame(ev, |ui| {
             let e = virtual_table(ui, Id::new("t11"), &rows, 0, &cols, &cfg, &theme, state);
             if let Some((_, _, v)) = e.cell_edit_committed {

@@ -59,7 +59,8 @@ pub fn virtual_table<R: TableRow>(
     // `id`, а egui снимает фокус с виджета, чей id не был использован в
     // кадре — иначе клавиатура работает только на одну клавишу после
     // клика.
-    let base_resp = ui.interact(outer_rect, id, Sense::click_and_drag());
+    // Ответ не нужен — важна регистрация `id` в кадре.
+    let _base_resp = ui.interact(outer_rect, id, Sense::click_and_drag());
     let painter = ui.painter_at(outer_rect);
     painter.rect_filled(outer_rect, CornerRadius::ZERO, theme.bg);
 

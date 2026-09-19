@@ -98,7 +98,8 @@ pub fn virtual_tree<T: TreeNode>(
     }
     // Interact под НАШИМ `id` (см. egui-vtable): иначе egui снимает фокус
     // на следующем кадре и клавиатура работает на одну клавишу.
-    let base_resp = ui.interact(outer_rect, id, Sense::click_and_drag());
+    // Ответ не нужен — важна регистрация `id` в кадре.
+    let _base_resp = ui.interact(outer_rect, id, Sense::click_and_drag());
     let painter = ui.painter_at(outer_rect);
     painter.rect_filled(outer_rect, CornerRadius::ZERO, theme.bg);
 
