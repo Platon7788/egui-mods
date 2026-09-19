@@ -34,6 +34,8 @@ pub(crate) struct PaintCtx<'a> {
     pub any_active: bool,
     /// Камера анимируется — текст из ближайшего bucket.
     pub camera_animating: bool,
+    /// Отпечаток шрифтов/цветов, вшитых в галлеи (`text_fingerprint`).
+    pub text_fp: u64,
 }
 
 impl PaintCtx<'_> {
@@ -81,9 +83,27 @@ fn layout_key(cfg: &GraphConfig, theme: &GraphTheme, expanded_gen: u64) -> u64 {
     l.min_node_width.to_bits().hash(&mut h);
     theme.font_mono.hash(&mut h);
     theme.font_ui.hash(&mut h);
+    theme.font_bold.hash(&mut h);
     expanded_gen.hash(&mut h);
     h.finish()
 }
+
+/// Отпечаток параметров, вшитых в галлеи (размер шрифта, семейства, цвета
+/// заголовков): при смене — старые галлеи невалидны.
+pub(crate) fn text_fingerprint(cfg: &GraphConfig, theme: &GraphTheme) -> u64 {
+    let mut h = foldhash::fast::FixedState::with_seed(0x7478).build_hasher();
+    cfg.font_size.to_bits().hash(&mut h);
+    cfg.lod.zoom_buckets.hash(&mut h);
+    theme.font_mono.hash(&mut h);
+    theme.font_ui.hash(&mut h);
+    theme.font_bold.hash(&mut h);
+    theme.title.to_array().hash(&mut h);
+    theme.subtitle.to_array().hash(&mut h);
+    h.finish()
+}
+
+/// Размер полосы индекса рёбер по главной оси (графовые единицы).
+const EDGE_BAND: f32 = 512.0;
 
 /// Текст футера «… +N строк».
 pub(crate) fn footer_text(hidden: usize, out: &mut String) {
@@ -105,6 +125,7 @@ pub(crate) fn ensure_layout<N>(
     let key = layout_key(cfg, theme, state.expanded_gen);
     if !state.invalidated
         && state.layout.version == Some(graph.version())
+        && state.layout.instance == graph.instance_id()
         && state.layout.key == key
     {
         return;
@@ -142,11 +163,22 @@ pub(crate) fn ensure_layout<N>(
         let id = graph.node_id_of_slot(slot).expect("живой слот");
         alive[slot as usize] = true;
         manual_pos[slot as usize] = node.pos;
-        let title_w = node.title.chars().count() as f32 * adv;
+        let title_w = match &theme.font_bold {
+            Some(f) => painter
+                .layout_no_wrap(
+                    node.title.to_string(),
+                    egui::FontId::new(cfg.font_size, f.clone()),
+                    egui::Color32::WHITE,
+                )
+                .rect
+                .width(),
+            None => node.title.chars().count() as f32 * adv + 0.5,
+        };
         let sub_w = node
             .subtitle
             .as_ref()
             .map_or(0.0, |s| s.chars().count() as f32 * adv + 12.0);
+        // 3 — полоса вида слева, текст начинается после неё.
         let hw = title_w + sub_w + 3.0;
         let total = node.body.line_count();
         let shown = match cfg.layout.max_body_lines {
@@ -181,7 +213,7 @@ pub(crate) fn ensure_layout<N>(
             body_w = body_w.max(fmt.chars().count() as f32 * adv);
         }
         let mut w = (hw + pad.x * 2.0)
-            .max(body_w + pad.x * 2.0)
+            .max(body_w + 3.0 + pad.x * 2.0)
             .max(cfg.layout.min_node_width);
         let mut h = header_h;
         if total > 0 {
@@ -261,6 +293,43 @@ pub(crate) fn ensure_layout<N>(
         }
     }
 
+    let generations: Vec<u32> = (0..n_slots as u32)
+        .map(|s| graph.node_id_of_slot(s).map_or(0, |id| id.generation()))
+        .collect();
+    // Индекс маршрутов по полосам главной оси.
+    let main = |r: &Rect| -> (f32, f32) {
+        match cfg.layout.direction {
+            Direction::TopDown => (r.min.y, r.max.y),
+            Direction::LeftRight => (r.min.x, r.max.x),
+        }
+    };
+    let band_origin = if result.bounds == Rect::NOTHING {
+        0.0
+    } else {
+        main(&result.bounds).0
+    };
+    let band_of = |v: f32| -> u32 { ((v - band_origin) / EDGE_BAND).floor().max(0.0) as u32 };
+    let n_bands = if result.bounds == Rect::NOTHING {
+        0
+    } else {
+        band_of(main(&result.bounds).1) as usize + 1
+    };
+    let mut band_pairs: Vec<(u32, u32)> = Vec::new();
+    for (i, p) in result.paths.iter().enumerate() {
+        if p.bbox == Rect::NOTHING {
+            continue;
+        }
+        let (lo, hi) = main(&p.bbox);
+        for b in band_of(lo)..=band_of(hi).min(n_bands.saturating_sub(1) as u32) {
+            band_pairs.push((b, i as u32));
+        }
+    }
+    let edge_bands = Csr::build(n_bands, band_pairs.iter().copied());
+    state.nodes_moved = false;
+    state.scratch.edge_stamp.clear();
+    state.scratch.edge_stamp.resize(result.paths.len(), 0);
+    state.scratch.label_galleys.clear();
+
     // Чистка состояния от мёртвых id.
     state.selection.retain(|id| graph.contains(*id));
     state.expanded.retain(|id| graph.contains(*id));
@@ -278,9 +347,13 @@ pub(crate) fn ensure_layout<N>(
         .scratch
         .related_edges
         .resize(result.paths.len(), false);
+    state.scratch.marked_nodes.clear();
+    state.scratch.marked_edges.clear();
 
     state.layout = LayoutCache {
         version: Some(graph.version()),
+        instance: graph.instance_id(),
+        generations,
         key,
         result,
         out_edges,
@@ -292,6 +365,9 @@ pub(crate) fn ensure_layout<N>(
         lines_shown,
         truncated,
         minimap_dirty: true,
+        edge_bands,
+        band_origin,
+        band_size: EDGE_BAND,
     };
     state.stats.layouts += 1;
     state.stats.last_layout_ms = t0.elapsed().as_secs_f32() * 1000.0;
@@ -311,12 +387,15 @@ pub(crate) fn collect_visible(state: &mut GraphState, cfg: &GraphConfig, canvas:
         rects,
         anim,
         path_overrides,
+        nodes_moved,
+        galleys,
         ..
     } = state;
     let res = &layout.result;
     scratch.visible_nodes.clear();
     scratch.visible_edges.clear();
     let linear = anim.is_some()
+        || *nodes_moved
         || !path_overrides.is_empty()
         || cfg.layout.kind != LayoutKind::Layered
         || res.layers.is_empty();
@@ -359,10 +438,43 @@ pub(crate) fn collect_visible(state: &mut GraphState, cfg: &GraphConfig, canvas:
             }
         }
     }
-    for (i, p) in res.paths.iter().enumerate() {
-        let bbox = path_overrides.get(&p.edge).map_or(p.bbox, |o| o.bbox);
-        if bbox.intersects(vis) {
-            scratch.visible_edges.push(i as u32);
+    // Рёбра: при перетаскиваниях/анимации — линейно; иначе по полосам
+    // главной оси с дедупликацией штампом кадра.
+    if linear || layout.edge_bands.start.len() < 2 {
+        for (i, p) in res.paths.iter().enumerate() {
+            let bbox = path_overrides.get(&p.edge).map_or(p.bbox, |o| o.bbox);
+            if bbox.intersects(vis) {
+                scratch.visible_edges.push(i as u32);
+            }
+        }
+    } else {
+        let stamp = galleys.frame;
+        let (lo, hi) = match cfg.layout.direction {
+            Direction::TopDown => (vis.min.y, vis.max.y),
+            Direction::LeftRight => (vis.min.x, vis.max.x),
+        };
+        let n_bands = layout.edge_bands.start.len() - 1;
+        let band = |v: f32| -> usize {
+            (((v - layout.band_origin) / layout.band_size)
+                .floor()
+                .max(0.0) as usize)
+                .min(n_bands.saturating_sub(1))
+        };
+        if scratch.edge_stamp.len() != res.paths.len() {
+            scratch.edge_stamp.clear();
+            scratch.edge_stamp.resize(res.paths.len(), 0);
+        }
+        for b in band(lo)..=band(hi) {
+            for &pi in layout.edge_bands.of(b as u32) {
+                let st = &mut scratch.edge_stamp[pi as usize];
+                if *st == stamp {
+                    continue;
+                }
+                *st = stamp;
+                if res.paths[pi as usize].bbox.intersects(vis) {
+                    scratch.visible_edges.push(pi);
+                }
+            }
         }
     }
     state.stats.nodes_visible = state.scratch.visible_nodes.len();

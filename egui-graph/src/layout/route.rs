@@ -78,24 +78,28 @@ pub(crate) fn route(lg: &Lg, x: &[f32], cfg: &LayoutConfig) -> Routed {
         let (e, u, v) = lg.back[i];
         (lg.rank[u as usize] - lg.rank[v as usize], e)
     });
-    let mut chan_used = vec![0u32; nl];
+    // Канал = левее всех узлов затронутых слоёв И левее уже размещённых
+    // каналов с пересекающимся диапазоном слоёв — каналы не совпадают.
+    let mut placed: Vec<(usize, usize, f32)> = Vec::with_capacity(nb);
     let mut back_channel_x = vec![0.0f32; nb];
     for &bi in &back_order {
         let (_, u, v) = lg.back[bi];
         let r0 = lg.rank[v as usize] as usize;
         let r1 = lg.rank[u as usize] as usize;
-        let mut min_x = f32::INFINITY;
-        let mut k = 0u32;
-        for (layer, used) in lg.layers[r0..=r1].iter().zip(&chan_used[r0..=r1]) {
+        let mut base = f32::INFINITY;
+        for layer in &lg.layers[r0..=r1] {
             for &w in layer {
-                min_x = min_x.min(x[w as usize] - lg.width[w as usize] * 0.5);
+                base = base.min(x[w as usize] - lg.width[w as usize] * 0.5);
             }
-            k = k.max(*used);
         }
-        for used in &mut chan_used[r0..=r1] {
-            *used = k + 1;
+        for &(p0, p1, px) in &placed {
+            if p0 <= r1 && r0 <= p1 {
+                base = base.min(px);
+            }
         }
-        back_channel_x[bi] = min_x - cfg.channel_gap * (k as f32 + 1.0);
+        let cx = base - cfg.channel_gap;
+        placed.push((r0, r1, cx));
+        back_channel_x[bi] = cx;
     }
 
     // Выходы/входы реальных вершин: (x следующей/предыдущей точки, что это).
@@ -339,20 +343,12 @@ pub(crate) fn route(lg: &Lg, x: &[f32], cfg: &LayoutConfig) -> Routed {
 }
 
 /// Y дорожки `t` в зазоре `g`.
-fn track_y(
-    gap_top: &[f32],
-    tracks: &[u32],
-    g: usize,
-    t: u32,
-    nl: usize,
-    cfg: &LayoutConfig,
-) -> f32 {
+fn track_y(gap_top: &[f32], g: usize, t: u32, nl: usize, cfg: &LayoutConfig) -> f32 {
     let lead = if g == 0 || g == nl {
         0.0
     } else {
         cfg.layer_gap * 0.5
     };
-    let _ = tracks;
     gap_top[g] + lead + (t as f32 + 0.5) * cfg.track_gap
 }
 
@@ -410,7 +406,6 @@ pub(crate) fn finish(
     };
     let ly = &ys.layers;
     let gt = &ys.gap_top;
-    let tr = &routed.tracks_per_gap;
 
     // Прямые цепочки.
     for (c, ch) in lg.chains.iter().enumerate() {
@@ -455,16 +450,17 @@ pub(crate) fn finish(
             };
             let g = lg.rank[a as usize] as usize + 1;
             if let Some(t) = routed.seg_track[routed.seg_start[c] + j] {
-                let yt = track_y(gt, tr, g, t, nl, cfg);
+                let yt = track_y(gt, g, t, nl, cfg);
                 raw.push(Pos2::new(xa, yt));
                 raw.push(Pos2::new(xb, yt));
             }
             let (top_b, _) = node_top_bottom(lg, ly, b);
             raw.push(Pos2::new(xb, top_b));
         }
-        // Укоротить на стрелку.
+        // Укоротить на стрелку (не выше предыдущей точки маршрута).
         let last = raw.len() - 1;
-        raw[last].y -= ARROW_LEN;
+        let floor_y = raw[last - 1].y;
+        raw[last].y = (raw[last].y - ARROW_LEN).max(floor_y);
         let label_at = Pos2::new(out_x + 3.0, bottom0 + 3.0);
         push_path(
             &mut raw,
@@ -488,8 +484,8 @@ pub(crate) fn finish(
         let pv = routed.back_in_x[b];
         let cx = routed.back_channel_x[b];
         let (t_lo, t_hi) = routed.back_track[b];
-        let y_lo = track_y(gt, tr, lg.rank[u as usize] as usize + 1, t_lo, nl, cfg);
-        let y_hi = track_y(gt, tr, lg.rank[v as usize] as usize, t_hi, nl, cfg);
+        let y_lo = track_y(gt, lg.rank[u as usize] as usize + 1, t_lo, nl, cfg);
+        let y_hi = track_y(gt, lg.rank[v as usize] as usize, t_hi, nl, cfg);
         raw.push(Pos2::new(pu, bottom_u));
         raw.push(Pos2::new(pu, y_lo));
         raw.push(Pos2::new(cx, y_lo));
@@ -509,20 +505,25 @@ pub(crate) fn finish(
         );
     }
 
-    // Петли: справа от узла.
+    // Петли: справа от узла; несколько петель одного узла — стопкой наружу.
+    let mut loops_seen: Vec<u32> = Vec::new();
     for &(ei, v) in &lg.self_loops {
         let edge_slot = lg.ledges[ei].id;
         raw.clear();
+        let k = loops_seen.iter().filter(|&&w| w == v).count() as f32;
+        loops_seen.push(v);
         let slot = lg.slot[v as usize];
         let r = res.rects[slot as usize];
         let (top, _) = node_top_bottom(lg, ly, v);
         let h = r.height();
         let right = r.max.x;
-        let y_a = top + h * 0.3;
-        let y_b = top + h * 0.7;
+        let spread = (h * 0.2 / (k + 1.0)).min(6.0);
+        let y_a = top + h * 0.3 - k * spread;
+        let y_b = top + h * 0.7 + k * spread;
+        let out = cfg.channel_gap + k * (cfg.track_gap * 0.6);
         raw.push(Pos2::new(right, y_a));
-        raw.push(Pos2::new(right + cfg.channel_gap, y_a));
-        raw.push(Pos2::new(right + cfg.channel_gap, y_b));
+        raw.push(Pos2::new(right + out, y_a));
+        raw.push(Pos2::new(right + out, y_b));
         raw.push(Pos2::new(right + ARROW_LEN, y_b));
         let label_at = Pos2::new(right + 3.0, y_a - 3.0);
         push_path(

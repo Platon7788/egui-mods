@@ -87,12 +87,14 @@ impl SlabKey for EdgeId {
     }
 }
 
+#[derive(Clone, Debug)]
 struct Entry<T> {
     generation: u32,
     value: Option<T>,
 }
 
 /// Slab с free-list и поколениями. Итерация — в порядке слотов.
+#[derive(Clone, Debug)]
 pub(crate) struct Slab<K, T> {
     entries: Vec<Entry<T>>,
     free: Vec<u32>,
@@ -160,7 +162,6 @@ impl<K: SlabKey, T> Slab<K, T> {
 
     /// Значение по слоту (без проверки поколения) — для раскладки, которая
     /// индексирует массивы по slot.
-    #[allow(dead_code)]
     pub(crate) fn by_slot(&self, slot: u32) -> Option<&T> {
         self.entries
             .get(slot as usize)
@@ -168,7 +169,6 @@ impl<K: SlabKey, T> Slab<K, T> {
     }
 
     /// Ключ живого слота.
-    #[allow(dead_code)]
     pub(crate) fn key_of_slot(&self, slot: u32) -> Option<K> {
         let e = self.entries.get(slot as usize)?;
         e.value.as_ref().map(|_| K::make(slot, e.generation))

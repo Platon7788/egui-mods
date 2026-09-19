@@ -104,6 +104,7 @@ pub(crate) fn handle_input<N>(
     state: &mut GraphState,
     events: &mut GraphEvents,
     canvas: Rect,
+    dt: f32,
 ) {
     let inp = &cfg.input;
     let modifiers = ui.input(|i| i.modifiers);
@@ -125,9 +126,12 @@ pub(crate) fn handle_input<N>(
         ui.memory_mut(|m| m.request_focus(id));
     }
     if inp.auto_focus && resp.hovered() {
+        // Никто не в фокусе — берём. «Кража» у других виджетов при
+        // движении — только по явной опции (листинг/таблица рядом иначе
+        // теряют клавиатуру от проезда мышью); у текстовых полей — никогда.
         let focused_none = ui.memory(|m| m.focused().is_none());
         let moving = ui.input(|i| i.pointer.delta() != Vec2::ZERO);
-        if focused_none || (moving && !ui.ctx().text_edit_focused()) {
+        if focused_none || (inp.auto_focus_steal && moving && !ui.ctx().text_edit_focused()) {
             ui.memory_mut(|m| m.request_focus(id));
         }
     }
@@ -150,12 +154,18 @@ pub(crate) fn handle_input<N>(
     let mm = minimap::geometry(cfg, state, canvas);
     let hover_pos = ui.input(|i| i.pointer.hover_pos());
     let over_minimap = mm.is_some_and(|g| hover_pos.is_some_and(|p| g.rect.contains(p)));
+    let minimap_gesture = matches!(state.drag, Some(Drag::Minimap));
     if let Some(g) = mm
         && (resp.drag_started() || resp.dragged() || resp.clicked())
         && let Some(p) = resp.interact_pointer_pos()
-        && g.rect.contains(p)
-        && !matches!(state.drag, Some(Drag::Node { .. } | Drag::Marquee { .. }))
+        && (g.rect.contains(p) || minimap_gesture)
+        && !matches!(
+            state.drag,
+            Some(Drag::Node { .. } | Drag::Marquee { .. } | Drag::Pan)
+        )
     {
+        // Начатый на миникарте жест продолжает центрирование и за её
+        // пределами — без рывка в pan холста.
         let target = g.to_graph(p);
         state
             .camera
@@ -163,7 +173,10 @@ pub(crate) fn handle_input<N>(
         state.camera.touched = true;
         state.camera_dirty = true;
         if resp.drag_started() || resp.dragged() {
-            state.drag = Some(Drag::Pan);
+            state.drag = Some(Drag::Minimap);
+        }
+        if resp.drag_stopped() {
+            state.drag = None;
         }
         // Ничего больше в этом кадре.
         state.hovered = None;
@@ -181,11 +194,14 @@ pub(crate) fn handle_input<N>(
     state.hovered = hovered;
     state.hovered_line = None;
     state.active_key = 0;
-    if let (Some(hid), Some(p)) = (hovered, hover_graph) {
-        if let BodyHit::Line(l) = hit_body(cfg, state, hid, p) {
-            state.hovered_line = Some((hid, l));
-            state.active_key = span_key_at(graph, state, cfg, hid, l, p);
-        }
+    // Строки тела различимы только при видимом тексте (LOD 2).
+    let body_visible = state.camera.zoom >= cfg.lod.text_min_zoom;
+    if let (Some(hid), Some(p)) = (hovered, hover_graph)
+        && body_visible
+        && let BodyHit::Line(l) = hit_body(cfg, state, hid, p)
+    {
+        state.hovered_line = Some((hid, l));
+        state.active_key = span_key_at(graph, state, cfg, hid, l, p);
     }
     if prev_hover != hovered {
         ui.ctx().request_repaint();
@@ -233,7 +249,7 @@ pub(crate) fn handle_input<N>(
                 events.selection_changed = true;
                 events.clicked = Some(nid);
                 match hit_body(cfg, state, nid, gp) {
-                    BodyHit::Line(l) => {
+                    BodyHit::Line(l) if body_visible => {
                         if let Some(m) = graph.node(nid).and_then(|n| n.body.lines().get(l)) {
                             events.line_clicked = Some((nid, l, m.data));
                         }
@@ -333,7 +349,11 @@ pub(crate) fn handle_input<N>(
                     state.camera.pan(delta);
                     state.camera_dirty = true;
                 }
+                // Скорость жеста для инерции (сглаженная).
+                let v = if dt > 0.0 { delta / dt } else { Vec2::ZERO };
+                state.pan_velocity = state.pan_velocity * 0.5 + v * 0.5;
             }
+            Some(Drag::Minimap) => {}
             Some(Drag::Marquee { start, .. }) => {
                 if let Some(p) = cur {
                     state.marquee = Some(Rect::from_two_pos(*start, p));
@@ -365,6 +385,7 @@ pub(crate) fn handle_input<N>(
                     for s in slots {
                         state.reroute_incident(s);
                     }
+                    state.nodes_moved = true;
                     state.layout.minimap_dirty = true;
                 }
             }
@@ -373,6 +394,13 @@ pub(crate) fn handle_input<N>(
     }
     if resp.drag_stopped() {
         match state.drag.take() {
+            Some(Drag::Pan) => {
+                if inp.pan_inertia {
+                    state.camera.fling(state.pan_velocity);
+                    state.camera_dirty = true;
+                }
+                state.pan_velocity = Vec2::ZERO;
+            }
             Some(Drag::Node { start, moved, .. }) => {
                 if moved {
                     for (nid, _) in start {
@@ -446,6 +474,7 @@ fn handle_keyboard<N>(
     }
     let center = Pos2::ZERO + canvas.size() * 0.5;
     if consume(ui, none, Key::Plus)
+        || consume(ui, shift, Key::Plus)
         || consume(ui, shift, Key::Equals)
         || consume(ui, none, Key::Equals)
     {
@@ -556,10 +585,12 @@ pub(crate) fn show_tooltip<N>(
     let any_input = ui.input(|i| i.pointer.any_down() || !i.keys_down.is_empty());
     if !cfg.tooltips || state.drag.is_some() || any_input {
         state.hover_track = None;
+        state.hint_for = None;
         return;
     }
     let Some(node_id) = state.hovered else {
         state.hover_track = None;
+        state.hint_for = None;
         return;
     };
     let line = state.hovered_line.map(|(_, l)| l);

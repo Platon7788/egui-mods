@@ -98,7 +98,7 @@ fn job_for_line<N>(node: &Node<N>, line: usize, theme: &GraphTheme, size: f32) -
 }
 
 /// Ключ валидности кэша галлей узла: тело + заголовки + лимит строк.
-fn galley_hash<N>(node: &Node<N>, lines_shown: u32, truncated: bool) -> u64 {
+fn galley_hash<N>(node: &Node<N>, lines_shown: u32, truncated: bool, text_fp: u64) -> u64 {
     use std::hash::{BuildHasher, Hash, Hasher};
     let mut h = foldhash::fast::FixedState::with_seed(0x67616C).build_hasher();
     node.body.hash().hash(&mut h);
@@ -106,6 +106,7 @@ fn galley_hash<N>(node: &Node<N>, lines_shown: u32, truncated: bool) -> u64 {
     node.subtitle.hash(&mut h);
     lines_shown.hash(&mut h);
     truncated.hash(&mut h);
+    text_fp.hash(&mut h);
     h.finish()
 }
 
@@ -118,6 +119,7 @@ fn build_galleys<N>(
     bucket: u16,
     lines_shown: u32,
     truncated: bool,
+    text_fp: u64,
     fmt: &mut String,
     built: &mut u64,
 ) -> CachedGalleys {
@@ -142,7 +144,7 @@ fn build_galleys<N>(
     *built += lines.len() as u64 + 1;
     CachedGalleys {
         generation,
-        hash: galley_hash(node, lines_shown, truncated),
+        hash: galley_hash(node, lines_shown, truncated, text_fp),
         title,
         subtitle,
         lines,
@@ -160,13 +162,20 @@ fn galleys_key<N>(
     id: NodeId,
     cfg: &GraphConfig,
     theme: &GraphTheme,
+    ctx_fp: u64,
     bucket: u16,
     exact: bool,
+    // `body`: нужны ли галлеи тела (LOD 1 — только заголовок).
+    body: bool,
 ) -> (u32, u16) {
     let slot = id.slot();
-    let lines_shown = state.layout.lines_shown[slot as usize];
-    let truncated = state.layout.truncated[slot as usize];
-    let want_hash = galley_hash(node, lines_shown, truncated);
+    let lines_shown = if body {
+        state.layout.lines_shown[slot as usize]
+    } else {
+        0
+    };
+    let truncated = body && state.layout.truncated[slot as usize];
+    let want_hash = galley_hash(node, lines_shown, truncated, ctx_fp);
     let frame = state.galleys.frame;
     let valid = |c: &CachedGalleys| c.generation == id.generation() && c.hash == want_hash;
     if let Some(c) = state.galleys.map.get_mut(&(slot, bucket))
@@ -193,6 +202,7 @@ fn galleys_key<N>(
         bucket,
         lines_shown,
         truncated,
+        ctx_fp,
         &mut fmt,
         &mut state.stats.galleys_built,
     );
@@ -239,7 +249,7 @@ pub(crate) fn paint_node<N>(
     if style.dimmed {
         alpha *= f32::from(theme.node_dim_alpha) / 255.0;
     }
-    let mut painter = ctx.painter.clone();
+    let mut painter = ctx.painter.with_clip_rect(ctx.canvas);
     painter.set_opacity(alpha);
     let kind_color = node.color.unwrap_or(theme.node_color(node.kind));
     let radius = CornerRadius::same((theme.node_radius * zoom).round().clamp(0.0, 255.0) as u8);
@@ -287,7 +297,8 @@ pub(crate) fn paint_node<N>(
         sw: 0,
         se: 0,
     };
-    let clip = painter.with_clip_rect(rect.shrink(border.width.min(1.0)));
+    let mut clip = painter;
+    clip.set_clip_rect(rect.shrink(border.width.min(1.0)).intersect(ctx.canvas));
     clip.rect_filled(header, header_r, theme.header_bg);
     let strip_w = (3.0 * zoom).clamp(1.0, 4.0);
     clip.rect_filled(
@@ -315,15 +326,18 @@ pub(crate) fn paint_node<N>(
     // Галлеи нужны и для заголовка (LOD 1), и для тела (LOD 2).
     {
         let bucket = bucket_for(zoom, cfg.lod.zoom_buckets);
+        let body_text = zoom >= cfg.lod.text_min_zoom;
         let key = galleys_key(
-            &painter,
+            &clip,
             state,
             node,
             id,
             cfg,
             theme,
+            ctx.text_fp,
             bucket,
             !ctx.camera_animating,
+            body_text,
         );
         let scale = zoom / bucket_zoom(key.1, cfg.lod.zoom_buckets);
         let hovered_line = state.hovered_line.filter(|(h, _)| *h == id).map(|(_, l)| l);
@@ -355,7 +369,6 @@ pub(crate) fn paint_node<N>(
             }
         }
         // Строки — только при достаточном zoom.
-        let body_text = zoom >= cfg.lod.text_min_zoom;
         for (i, galley) in g
             .lines
             .iter()

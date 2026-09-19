@@ -74,7 +74,8 @@ pub(crate) fn split(input: &LayoutInput<'_>) -> Vec<Comp> {
         let r = find(&mut parent, entry);
         let ci = comp_of_root[r as usize] as usize;
         if ci != 0 {
-            comps.swap(0, ci);
+            // Не swap: остальные компоненты остаются по возрастанию слота.
+            comps[..=ci].rotate_right(1);
         }
     }
     comps

@@ -58,6 +58,15 @@ pub fn graph_view_with<N>(
         direction: cfg.layout.direction,
     };
 
+    let cam_before = (state.camera.offset, state.camera.zoom);
+    // Устаревшие id в выделении (узел удалён, слот переиспользован).
+    if !state.selection.is_empty() {
+        state.selection.retain(|id| graph.contains(*id));
+        if state.anchor.is_some_and(|a| !graph.contains(a)) {
+            state.anchor = state.selection.iter().next_back().copied();
+        }
+    }
+
     // ── Время. ──────────────────────────────────────────────────────────
     let now = ui.input(|i| i.time);
     let dt = state
@@ -79,7 +88,7 @@ pub fn graph_view_with<N>(
                 canvas.size(),
                 cfg.fit_padding,
                 cfg.zoom_min,
-                cfg.zoom_max,
+                cfg.zoom_max.min(cfg.fit_max_zoom.max(cfg.zoom_min)),
                 animate,
                 cfg.anim_duration,
             );
@@ -87,6 +96,7 @@ pub fn graph_view_with<N>(
         }
     }
     if let Some(target) = state.pending_focus.take()
+        && graph.contains(target)
         && let Some(r) = state.position(target)
     {
         state.select_only(target);
@@ -117,7 +127,18 @@ pub fn graph_view_with<N>(
 
     // ── Culling → ввод → culling (камера могла сдвинуться). ────────────
     render::collect_visible(state, cfg, canvas);
-    crate::input::handle_input(ui, id, &resp, graph, view, cfg, state, &mut events, canvas);
+    crate::input::handle_input(
+        ui,
+        id,
+        &resp,
+        graph,
+        view,
+        cfg,
+        state,
+        &mut events,
+        canvas,
+        dt,
+    );
     if state.camera_dirty || state.anim.is_some() {
         render::collect_visible(state, cfg, canvas);
     }
@@ -139,6 +160,7 @@ pub fn graph_view_with<N>(
         edge_alpha,
         any_active,
         camera_animating: cam_animating,
+        text_fp: render::text_fingerprint(cfg, theme),
     };
     render::grid::paint_grid(&ctx, state);
     if graph.is_empty() {
@@ -207,8 +229,9 @@ pub fn graph_view_with<N>(
             .node(id)
             .and_then(|n| n.body.lines().get(l).map(|m| (id, l, m.data)))
     });
-    events.viewport_changed = state.camera_dirty;
-    if cam_animating || state.anim.is_some() {
+    events.viewport_changed =
+        state.camera_dirty || cam_before != (state.camera.offset, state.camera.zoom);
+    if state.camera.is_animating() || state.anim.is_some() {
         ui.ctx().request_repaint();
     }
     state.galleys.evict(8192, 180);
@@ -225,12 +248,26 @@ fn compute_related(state: &mut GraphState, cfg: &GraphConfig) {
         ..
     } = state;
     let n = layout.result.rects.len();
-    scratch.related_nodes.clear();
-    scratch.related_nodes.resize(n, false);
-    scratch.related_edges.clear();
-    scratch
-        .related_edges
-        .resize(layout.result.paths.len(), false);
+    // Снимаем только прошлые пометки — без O(N+E) заливки каждый кадр.
+    for s in scratch.marked_nodes.drain(..) {
+        if let Some(m) = scratch.related_nodes.get_mut(s as usize) {
+            *m = false;
+        }
+    }
+    for e in scratch.marked_edges.drain(..) {
+        if let Some(m) = scratch.related_edges.get_mut(e as usize) {
+            *m = false;
+        }
+    }
+    if scratch.related_nodes.len() != n || scratch.related_edges.len() != layout.result.paths.len()
+    {
+        scratch.related_nodes.clear();
+        scratch.related_nodes.resize(n, false);
+        scratch.related_edges.clear();
+        scratch
+            .related_edges
+            .resize(layout.result.paths.len(), false);
+    }
     if !cfg.dim_unrelated && selection.is_empty() && hovered.is_none() {
         return;
     }
@@ -240,6 +277,7 @@ fn compute_related(state: &mut GraphState, cfg: &GraphConfig) {
             return;
         }
         scratch.related_nodes[s] = true;
+        scratch.marked_nodes.push(slot);
         for &e in layout
             .out_edges
             .of(slot)
@@ -254,10 +292,12 @@ fn compute_related(state: &mut GraphState, cfg: &GraphConfig) {
                 && pi != u32::MAX
             {
                 scratch.related_edges[pi as usize] = true;
+                scratch.marked_edges.push(pi);
             }
             let other = if a == slot { b } else { a };
             if (other as usize) < n {
                 scratch.related_nodes[other as usize] = true;
+                scratch.marked_nodes.push(other);
             }
         }
     };

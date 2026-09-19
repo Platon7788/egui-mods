@@ -136,11 +136,23 @@ impl Edge {
 }
 
 /// Граф: slab узлов + slab рёбер + версия.
+///
+/// `instance` — уникален для каждого `Graph::new()` (и клона): виджет
+/// различает *разные* графы с совпавшей `version` (два CFG по 12 блоков и
+/// 15 рёбер дали бы одинаковый счётчик операций).
+#[derive(Clone, Debug)]
 pub struct Graph<N = ()> {
     nodes: Slab<NodeId, Node<N>>,
     edges: Slab<EdgeId, Edge>,
     entry: Option<NodeId>,
     version: u64,
+    instance: u64,
+}
+
+static NEXT_INSTANCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_instance() -> u64 {
+    NEXT_INSTANCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl<N> Default for Graph<N> {
@@ -157,7 +169,14 @@ impl<N> Graph<N> {
             edges: Slab::default(),
             entry: None,
             version: 1,
+            instance: next_instance(),
         }
+    }
+
+    /// Уникальный идентификатор экземпляра графа (см. доку типа).
+    #[must_use]
+    pub fn instance_id(&self) -> u64 {
+        self.instance
     }
 
     /// Добавить узел. Первый добавленный становится `entry`, если вход не задан.
@@ -319,36 +338,25 @@ impl<N> Graph<N> {
     }
 
     // ── Внутреннее: доступ по слотам для раскладки/состояния ────────────
-    // (используются виджетом; до его появления — allow)
 
-    #[allow(dead_code)]
     pub(crate) fn node_slots(&self) -> usize {
         self.nodes.capacity_slots()
     }
 
-    #[allow(dead_code)]
     pub(crate) fn edge_slots(&self) -> usize {
         self.edges.capacity_slots()
     }
 
-    #[allow(dead_code)]
     pub(crate) fn node_by_slot(&self, slot: u32) -> Option<&Node<N>> {
         self.nodes.by_slot(slot)
     }
 
-    #[allow(dead_code)]
     pub(crate) fn node_id_of_slot(&self, slot: u32) -> Option<NodeId> {
         self.nodes.key_of_slot(slot)
     }
 
-    #[allow(dead_code)]
     pub(crate) fn edge_by_slot(&self, slot: u32) -> Option<&Edge> {
         self.edges.by_slot(slot)
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn edge_id_of_slot(&self, slot: u32) -> Option<EdgeId> {
-        self.edges.key_of_slot(slot)
     }
 }
 

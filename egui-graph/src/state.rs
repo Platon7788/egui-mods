@@ -29,6 +29,11 @@ pub struct GraphStats {
 pub(crate) struct LayoutCache {
     /// Версия графа, для которой посчитано; `None` — ещё не считалось.
     pub version: Option<u64>,
+    /// Экземпляр графа (`Graph::instance_id`) — другой граф с той же
+    /// версией не должен рисоваться в старой раскладке.
+    pub instance: u64,
+    /// Поколение слота на момент раскладки (проверка устаревших `NodeId`).
+    pub generations: Vec<u32>,
     /// Ключ конфигурации (шрифт, отступы, параметры раскладки, expanded).
     pub key: u64,
     pub result: LayoutResult,
@@ -48,9 +53,18 @@ pub(crate) struct LayoutCache {
     pub truncated: Vec<bool>,
     /// Флаг «миникарта пересобрать».
     pub minimap_dirty: bool,
+    /// Индекс маршрутов рёбер по полосам главной оси (culling O(видимых)).
+    pub edge_bands: Csr,
+    pub band_origin: f32,
+    pub band_size: f32,
 }
 
 impl LayoutCache {
+    /// Живой ли `id` в этой раскладке (слот и поколение совпадают).
+    pub(crate) fn is_live(&self, id: NodeId) -> bool {
+        self.generations.get(id.slot() as usize) == Some(&id.generation())
+    }
+
     pub(crate) fn line_widths(&self, slot: u32) -> &[f32] {
         let s = slot as usize;
         if s + 1 >= self.line_w_start.len() {
@@ -103,7 +117,9 @@ impl GalleyCache {
     }
 
     /// Вытеснить старое: не использованные `max_age` кадров, и пока строк
-    /// больше `max_lines` — самые давние.
+    /// больше `max_lines` — самые давние. Записи, использованные в этом
+    /// кадре, не трогаются никогда — иначе при видимом наборе больше лимита
+    /// кэш перестраивался бы каждый кадр.
     pub(crate) fn evict(&mut self, max_lines: usize, max_age: u64) {
         let frame = self.frame;
         let mut removed: Vec<(u32, u16)> = Vec::new();
@@ -116,6 +132,7 @@ impl GalleyCache {
             let mut all: Vec<((u32, u16), u64, usize)> = self
                 .map
                 .iter()
+                .filter(|(_, v)| v.last_used != frame)
                 .map(|(k, v)| (*k, v.last_used, v.lines.len() + 1))
                 .collect();
             all.sort_by_key(|e| e.1);
@@ -168,6 +185,8 @@ pub(crate) enum Drag {
         accum: Vec2,
     },
     Pan,
+    /// Перетаскивание по миникарте — центрирование до отпускания.
+    Minimap,
     Marquee {
         start: Pos2,
         add: bool,
@@ -186,9 +205,18 @@ pub(crate) struct PathOverride {
 pub(crate) struct Scratch {
     pub visible_nodes: Vec<u32>,
     pub visible_edges: Vec<u32>,
+    /// Штамп кадра по маршруту — дедупликация при обходе полос.
+    pub edge_stamp: Vec<u64>,
     pub pts: Vec<Pos2>,
     pub related_nodes: Vec<bool>,
     pub related_edges: Vec<bool>,
+    /// Что помечено в этом кадре (снимаем только их — без O(N+E) resize).
+    pub marked_nodes: Vec<u32>,
+    pub marked_edges: Vec<u32>,
+    /// Стрелки рёбер одним mesh на проход.
+    pub arrows_mesh: Arc<Mesh>,
+    /// Галлеи подписей рёбер по `(слот ребра, bucket)`.
+    pub label_galleys: HashMap<(u32, u16), Arc<Galley>, foldhash::fast::FixedState>,
     pub fmt: String,
     pub minimap_mesh: Arc<Mesh>,
     /// Ключ последней сборки mesh миникарты: `(rect миникарты, bounds)`.
@@ -232,6 +260,26 @@ pub struct GraphState {
     pub(crate) had_layout: bool,
     /// Параметры для перемаршрутизации после перетаскивания.
     pub(crate) reroute_cfg: crate::render::edges::RerouteCfg,
+    /// Узлы двигали после раскладки — полосы слоёв недостоверны, culling
+    /// линейный до следующей перераскладки.
+    pub(crate) nodes_moved: bool,
+    /// Скорость последнего pan-жеста (px/с) для инерции.
+    pub(crate) pan_velocity: Vec2,
+}
+
+impl std::fmt::Debug for GraphState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GraphState")
+            .field("camera", &self.camera)
+            .field("selection", &self.selection)
+            .field("anchor", &self.anchor)
+            .field("hovered", &self.hovered)
+            .field("layout_version", &self.layout.version)
+            .field("nodes", &self.rects.len())
+            .field("galleys", &self.galleys.map.len())
+            .field("stats", &self.stats)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for GraphState {
@@ -277,6 +325,8 @@ impl GraphState {
             camera_dirty: false,
             had_layout: false,
             reroute_cfg: crate::render::edges::RerouteCfg::default(),
+            nodes_moved: false,
+            pan_velocity: Vec2::ZERO,
         }
     }
 
@@ -287,8 +337,11 @@ impl GraphState {
         &self.camera
     }
 
+    /// Изменяемый доступ к камере. Считается действием пользователя:
+    /// авто-fit при следующей смене графа не сработает (`fit_all()` — явно).
     pub fn camera_mut(&mut self) -> &mut Camera {
         self.camera_dirty = true;
+        self.camera.touched = true;
         &mut self.camera
     }
 
@@ -319,6 +372,8 @@ impl GraphState {
         self.pending_fit = false;
         self.pending_focus = None;
         self.galleys.clear();
+        self.scratch.label_galleys.clear();
+        self.nodes_moved = false;
         self.invalidated = true;
     }
 
@@ -394,6 +449,9 @@ impl GraphState {
     /// перетаскиваний).
     #[must_use]
     pub fn position(&self, id: NodeId) -> Option<Rect> {
+        if !self.layout.is_live(id) {
+            return None;
+        }
         let r = *self.rects.get(id.slot() as usize)?;
         (r != Rect::NOTHING).then_some(r)
     }
@@ -401,11 +459,15 @@ impl GraphState {
     /// Переместить узел (левый-верхний угол). Действует до следующей
     /// перераскладки в `Layered`.
     pub fn set_position(&mut self, id: NodeId, pos: Pos2) {
+        if !self.layout.is_live(id) {
+            return;
+        }
         if let Some(r) = self.rects.get_mut(id.slot() as usize)
             && *r != Rect::NOTHING
         {
             *r = Rect::from_min_size(pos, r.size());
             self.layout.minimap_dirty = true;
+            self.nodes_moved = true;
             self.reroute_incident(id.slot());
         }
     }

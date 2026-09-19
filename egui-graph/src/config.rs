@@ -127,8 +127,12 @@ pub struct InputConfig {
     pub pan_inertia: bool,
     /// Привязка перетаскиваемых узлов к сетке с шагом.
     pub snap_to_grid: Option<f32>,
-    /// Забирать фокус при наведении (если нет активного текстового поля).
+    /// Забирать фокус при наведении, если сейчас ничего не в фокусе.
     pub auto_focus: bool,
+    /// Забирать фокус при движении мыши над графом и у других виджетов
+    /// (кроме текстовых полей). По умолчанию выключено: листинг/таблица
+    /// рядом теряли бы клавиатуру от простого проезда мышью.
+    pub auto_focus_steal: bool,
     /// Разрешить перетаскивание узлов.
     pub node_drag: bool,
     /// Клавиатурная навигация при фокусе.
@@ -155,6 +159,7 @@ impl InputConfig {
             pan_inertia: false,
             snap_to_grid: None,
             auto_focus: true,
+            auto_focus_steal: false,
             node_drag: true,
             keyboard: true,
             context_menu: true,
@@ -263,6 +268,9 @@ pub struct GraphConfig {
     pub fit_on_change: bool,
     /// Отступ при `fit` (экранные px).
     pub fit_padding: f32,
+    /// Максимальный zoom при `fit`: маленький граф не раздувается до
+    /// `zoom_max`.
+    pub fit_max_zoom: f32,
 }
 
 impl Default for GraphConfig {
@@ -291,6 +299,7 @@ impl Default for GraphConfig {
             tab_navigation: true,
             fit_on_change: false,
             fit_padding: 24.0,
+            fit_max_zoom: 1.0,
         }
     }
 }

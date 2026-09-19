@@ -200,6 +200,26 @@ impl Csr {
 #[must_use]
 pub fn layout(input: &LayoutInput<'_>) -> LayoutResult {
     let n_slots = input.sizes.len();
+    assert_eq!(
+        input.alive.len(),
+        n_slots,
+        "LayoutInput: alive.len() != sizes.len()"
+    );
+    assert_eq!(
+        input.manual_pos.len(),
+        n_slots,
+        "LayoutInput: manual_pos.len() != sizes.len()"
+    );
+    if let Some(e) = input
+        .edges
+        .iter()
+        .find(|e| e.from as usize >= n_slots || e.to as usize >= n_slots)
+    {
+        panic!(
+            "LayoutInput: ребро {} ссылается на слот вне диапазона ({} → {}, слотов {n_slots})",
+            e.id, e.from, e.to
+        );
+    }
     let mut res = LayoutResult {
         rects: vec![Rect::NOTHING; n_slots],
         layer_of: vec![u32::MAX; n_slots],
@@ -286,7 +306,16 @@ fn layered(input: &LayoutInput<'_>, transpose: bool, res: &mut LayoutResult) {
                 }
             }
         }
-        let _ = &mut order_all;
+    }
+    // Слои разных компонент слиты по рангу: `hi` делаем неубывающим
+    // (префикс-максимум), иначе бинарный поиск culling по `hi` пропускает
+    // слои (высокая компонента с малым числом слоёв + низкая с большим).
+    // `lo` монотонен сам: минимум неубывающих последовательностей.
+    for i in 1..layers_all.len() {
+        let prev = layers_all[i - 1].hi;
+        if layers_all[i].hi < prev {
+            layers_all[i].hi = prev;
+        }
     }
     // `order`: слой за слоем, внутри слоя — по x.
     let mut per_layer: Vec<Vec<u32>> = vec![Vec::new(); layers_all.len()];

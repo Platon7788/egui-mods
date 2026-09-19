@@ -1,7 +1,9 @@
 //! Отрисовка рёбер: полилинии, стрелки, подписи, подсветка/приглушение,
 //! простой маршрут после перетаскивания узла.
 
-use egui::{Color32, Pos2, Rect, Shape, Stroke, Vec2};
+use std::sync::Arc;
+
+use egui::{Color32, Mesh, Pos2, Rect, Shape, Stroke, Vec2};
 
 use super::PaintCtx;
 use crate::config::{Direction, EdgeStyle};
@@ -133,6 +135,12 @@ pub(crate) fn paint_edges<N>(
         ..
     } = state;
     let res = &layout.result;
+    let bucket = super::bucket_for(zoom, cfg.lod.zoom_buckets);
+    let label_size =
+        (cfg.font_size * 0.85 * super::bucket_zoom(bucket, cfg.lod.zoom_buckets)).max(6.0);
+    // Стрелки прохода — одним mesh (без Vec на стрелку).
+    let arrows: &mut Mesh = Arc::make_mut(&mut scratch.arrows_mesh);
+    arrows.clear();
     for &pi in &scratch.visible_edges {
         let path = &res.paths[pi as usize];
         let related = scratch
@@ -195,11 +203,11 @@ pub(crate) fn paint_edges<N>(
             };
             let base = tip - dir * len;
             let half = len * 0.38;
-            ctx.painter.add(Shape::convex_polygon(
-                vec![tip, base + perp * half, base - perp * half],
-                color,
-                Stroke::NONE,
-            ));
+            let i0 = arrows.vertices.len() as u32;
+            arrows.colored_vertex(tip, color);
+            arrows.colored_vertex(base + perp * half, color);
+            arrows.colored_vertex(base - perp * half, color);
+            arrows.add_triangle(i0, i0 + 1, i0 + 2);
         }
         if show_labels {
             let label = match (&edge.label, edge.kind) {
@@ -209,16 +217,32 @@ pub(crate) fn paint_edges<N>(
                 _ => None,
             };
             if let Some(text) = label {
+                // Галлея подписи кэшируется по (ребро, bucket); цвет —
+                // через PLACEHOLDER + fallback при отрисовке.
+                let galley = scratch
+                    .label_galleys
+                    .entry((path.edge, bucket))
+                    .or_insert_with(|| {
+                        ctx.painter.layout_no_wrap(
+                            text.to_owned(),
+                            theme.ui(label_size),
+                            Color32::PLACEHOLDER,
+                        )
+                    })
+                    .clone();
                 let p = ctx.to_screen(path.label_at);
-                let font = theme.ui((cfg.font_size * 0.85 * zoom).max(6.0));
-                ctx.painter.text(
-                    p,
-                    egui::Align2::LEFT_TOP,
-                    text,
-                    font,
+                let scale = zoom / super::bucket_zoom(bucket, cfg.lod.zoom_buckets);
+                let mut shape = egui::epaint::TextShape::new(
+                    Pos2::ZERO,
+                    galley,
                     with_alpha(theme.edge_label, (alpha * 255.0) as u8),
                 );
+                shape.transform(emath::TSTransform::new(p.to_vec2(), scale));
+                ctx.painter.add(shape);
             }
         }
+    }
+    if !arrows.is_empty() {
+        ctx.painter.add(Shape::Mesh(scratch.arrows_mesh.clone()));
     }
 }

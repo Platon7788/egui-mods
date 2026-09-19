@@ -172,8 +172,6 @@ fn gen_cfg(n_blocks: usize, seed: u64, p: &Pal) -> Graph<u64> {
         let r = rng.below(20);
         let next = i + 1;
         if r < 8 && next < n_blocks {
-            let m = if rng.below(2) == 0 { "jmp" } else { "" };
-            let _ = m;
             g.connect(ids[i], ids[next], EdgeKind::Flow);
         } else if r < 14 && next < n_blocks {
             let far = (i + 2 + rng.below(6) as usize).min(n_blocks - 1);
@@ -200,7 +198,7 @@ fn gen_cfg(n_blocks: usize, seed: u64, p: &Pal) -> Graph<u64> {
             g.connect(ids[i], ids[next], EdgeKind::Flow);
         } else if let Some(n) = g.node_mut(ids[i]) {
             n.kind = NodeKind::Exit;
-            n.body.line(0).mono("ret", pal(true).flow);
+            n.body.line(0).mono("ret", p.flow);
         }
     }
     g.set_entry(Some(ids[0]));
@@ -694,7 +692,13 @@ impl eframe::App for App {
                         }
                     });
                 });
-            if !open || ui.input(|i| i.pointer.any_pressed() && i.key_pressed(egui::Key::Escape)) {
+            // Закрыть: кнопка, Esc или клик вне попапа.
+            let clicked_outside = ui.input(|i| i.pointer.any_pressed())
+                && !ui
+                    .ctx()
+                    .read_response(egui::Id::new("ctx"))
+                    .is_some_and(|r| r.contains_pointer());
+            if !open || ui.input(|i| i.key_pressed(egui::Key::Escape)) || clicked_outside {
                 self.context = None;
             }
         }

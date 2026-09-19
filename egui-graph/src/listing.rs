@@ -121,7 +121,7 @@ fn is_dark(c: egui::Color32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui_listing::{LineBuilder, ListingConfig, ListingTheme, SymbolId};
+    use egui_listing::{LineBuilder, ListingConfig, ListingTheme};
 
     #[test]
     fn listing_line_becomes_colored_spans() {
@@ -154,7 +154,6 @@ mod tests {
         assert_ne!(reg.key, 0, "регистр получает ключ подсветки");
         let mn = l.spans.iter().find(|s| body.span_text(s) == "mov").unwrap();
         assert_eq!(mn.color, theme.mnemonic);
-        let _ = SymbolId(0);
     }
 
     #[test]

@@ -16,12 +16,13 @@ pub(crate) fn paint_grid(ctx: &PaintCtx<'_>, state: &mut GraphState) {
     }
     let step_g = ctx.cfg.grid_step.max(1.0);
     let mut step = step_g * ctx.zoom;
-    // Слишком частая сетка — укрупняем шаг ×2, пока не станет ≥ 8 px.
-    while step < 8.0 {
+    // Слишком частая сетка — укрупняем шаг ×2, пока не станет ≥ 14 px:
+    // иначе десятки тысяч почти невидимых квадов на кадр.
+    while step < 14.0 {
         step *= 2.0;
     }
-    let fade = ((step - 8.0) / 16.0).clamp(0.0, 1.0);
-    if fade <= 0.0 {
+    let fade = ((step - 14.0) / 14.0).clamp(0.0, 1.0);
+    if fade < 0.1 {
         return;
     }
     let base = ctx.theme.grid;

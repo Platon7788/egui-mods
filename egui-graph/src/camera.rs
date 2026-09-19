@@ -33,9 +33,16 @@ pub struct Camera {
     /// `(локальная экранная, графовая)`.
     pivot: Option<(Pos2, Pos2)>,
     anim: Option<CamAnim>,
+    /// Инерция панорамы (экранные px/с); затухает в `tick`.
+    velocity: Vec2,
     /// Пользователь двигал камеру (иначе первая раскладка делает `fit`).
     pub touched: bool,
 }
+
+/// Затухание инерции (1/с): за ~0,4 с скорость падает в e^2.4 раз.
+const INERTIA_DECAY: f32 = 6.0;
+/// Ниже этой скорости (px/с) инерция останавливается.
+const INERTIA_STOP: f32 = 4.0;
 
 impl Default for Camera {
     fn default() -> Self {
@@ -52,6 +59,7 @@ impl Camera {
             zoom_target: 1.0,
             pivot: None,
             anim: None,
+            velocity: Vec2::ZERO,
             touched: false,
         }
     }
@@ -92,23 +100,44 @@ impl Camera {
         )
     }
 
-    /// Сдвиг на `delta` экранных пикселей. Отменяет анимацию.
+    /// Прервать анимацию перелёта, оставшись на месте: цель zoom — текущий
+    /// zoom, иначе `tick` продолжил бы тянуть zoom к цели прерванной
+    /// анимации без pivot (масштабирование вокруг угла холста).
+    fn interrupt(&mut self) {
+        if self.anim.take().is_some() {
+            self.zoom_target = self.zoom;
+            self.pivot = None;
+        }
+        self.velocity = Vec2::ZERO;
+    }
+
+    /// Сдвиг на `delta` экранных пикселей. Отменяет анимацию и инерцию.
     pub fn pan(&mut self, delta: Vec2) {
         if delta == Vec2::ZERO {
             return;
         }
+        self.interrupt();
         self.offset += delta;
-        self.anim = None;
-        self.pivot = None;
+        self.touched = true;
+    }
+
+    /// Запустить инерцию панорамы со скоростью `velocity` (px/с).
+    pub fn fling(&mut self, velocity: Vec2) {
+        if !velocity.is_finite() || velocity.length() < INERTIA_STOP {
+            return;
+        }
+        self.interrupt();
+        self.velocity = velocity;
         self.touched = true;
     }
 
     /// Плавный zoom на `factor` вокруг локальной точки `pivot_local`.
+    /// Прерванная анимация перелёта не влияет: цель считается от текущего zoom.
     pub fn zoom_by(&mut self, factor: f32, pivot_local: Pos2, min: f32, max: f32) {
         if !(factor.is_finite()) || factor <= 0.0 || (factor - 1.0).abs() < 1e-6 {
             return;
         }
-        self.anim = None;
+        self.interrupt();
         let graph = self.local_to_graph(pivot_local);
         self.zoom_target = (self.zoom_target * factor).clamp(min, max);
         self.pivot = Some((pivot_local, graph));
@@ -127,13 +156,16 @@ impl Camera {
         self.touched = true;
     }
 
-    /// Задать состояние напрямую (без анимации).
+    /// Задать состояние напрямую (без анимации). Считается действием
+    /// пользователя: авто-fit при смене графа больше не срабатывает.
     pub fn set(&mut self, offset: Vec2, zoom: f32) {
         self.offset = offset;
         self.zoom = zoom;
         self.zoom_target = zoom;
         self.pivot = None;
         self.anim = None;
+        self.velocity = Vec2::ZERO;
+        self.touched = true;
     }
 
     /// Вписать `bounds` в холст размера `canvas_size` с отступом `padding`.
@@ -173,6 +205,7 @@ impl Camera {
 
     fn go_to(&mut self, offset: Vec2, zoom: f32, animate: bool, dur: f32) {
         self.pivot = None;
+        self.velocity = Vec2::ZERO;
         if animate && dur > 0.0 {
             self.anim = Some(CamAnim {
                 from_offset: self.offset,
@@ -191,16 +224,18 @@ impl Camera {
         }
     }
 
-    /// Отменить анимацию (остаться где есть).
+    /// Отменить анимацию и инерцию (остаться где есть).
     pub fn cancel_animation(&mut self) {
-        self.anim = None;
+        self.interrupt();
         self.pivot = None;
         self.zoom_target = self.zoom;
     }
 
     #[must_use]
     pub fn is_animating(&self) -> bool {
-        self.anim.is_some() || (self.zoom_target - self.zoom).abs() > 1e-6
+        self.anim.is_some()
+            || (self.zoom_target - self.zoom).abs() > 1e-6
+            || self.velocity != Vec2::ZERO
     }
 
     /// Продвинуть анимации на `dt` секунд. `smoothing` — постоянная времени
@@ -208,6 +243,13 @@ impl Camera {
     /// движется (нужен repaint).
     pub fn tick(&mut self, dt: f32, smoothing: f32) -> bool {
         let dt = dt.clamp(0.0, 0.25);
+        if self.velocity != Vec2::ZERO {
+            self.offset += self.velocity * dt;
+            self.velocity *= (-INERTIA_DECAY * dt).exp();
+            if self.velocity.length() < INERTIA_STOP {
+                self.velocity = Vec2::ZERO;
+            }
+        }
         if let Some(a) = &mut self.anim {
             a.t = if a.dur > 0.0 { a.t + dt / a.dur } else { 1.0 };
             let e = ease_out_cubic(a.t);
@@ -223,7 +265,7 @@ impl Camera {
             return true;
         }
         if (self.zoom_target - self.zoom).abs() > 1e-6 {
-            if smoothing <= 0.0 || dt <= 0.0 && smoothing <= 0.0 {
+            if smoothing <= 0.0 {
                 self.zoom = self.zoom_target;
             } else {
                 let k = 1.0 - (-dt / smoothing).exp();
@@ -237,11 +279,11 @@ impl Camera {
             }
             if (self.zoom_target - self.zoom).abs() <= 1e-6 {
                 self.pivot = None;
-                return false;
+                return self.velocity != Vec2::ZERO;
             }
             return true;
         }
-        false
+        self.velocity != Vec2::ZERO
     }
 }
 
@@ -306,6 +348,54 @@ mod tests {
         let center = c.to_graph(cv, cv.center());
         assert!((center - Pos2::new(500.0, 500.0)).length() < 1e-2);
         assert!((c.zoom - 2.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn pan_during_flight_keeps_zoom_and_wheel_zooms_in() {
+        let mut c = Camera::new();
+        let cv = Vec2::new(800.0, 600.0);
+        c.center_on(Pos2::new(500.0, 500.0), cv, Some(0.3), true, 0.25);
+        for _ in 0..5 {
+            c.tick(1.0 / 60.0, 0.08);
+        }
+        let z = c.zoom;
+        c.pan(Vec2::new(10.0, 0.0));
+        for _ in 0..60 {
+            c.tick(1.0 / 60.0, 0.08);
+        }
+        assert!(
+            (c.zoom - z).abs() < 1e-5,
+            "pan не продолжает zoom прерванного перелёта"
+        );
+        // Колесо «приблизить» во время перелёта 1→0.3 действительно приближает.
+        let mut c = Camera::new();
+        c.center_on(Pos2::new(500.0, 500.0), cv, Some(0.3), true, 0.25);
+        for _ in 0..5 {
+            c.tick(1.0 / 60.0, 0.08);
+        }
+        let z = c.zoom;
+        c.zoom_by(1.2, Pos2::new(400.0, 300.0), 0.05, 4.0);
+        for _ in 0..60 {
+            c.tick(1.0 / 60.0, 0.08);
+        }
+        assert!(c.zoom > z, "{} > {z}", c.zoom);
+    }
+
+    #[test]
+    fn fling_decays_and_moves() {
+        let mut c = Camera::new();
+        c.fling(Vec2::new(600.0, 0.0));
+        assert!(c.is_animating());
+        let mut ticks = 0;
+        while c.tick(1.0 / 60.0, 0.0) {
+            ticks += 1;
+            assert!(ticks < 600);
+        }
+        let moved = c.offset.x;
+        assert!(moved > 50.0 && moved < 200.0, "{moved}");
+        assert!(!c.is_animating());
+        c.fling(Vec2::new(1.0, 0.0));
+        assert!(!c.is_animating(), "слишком медленно — без инерции");
     }
 
     #[test]

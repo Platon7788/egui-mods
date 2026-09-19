@@ -111,8 +111,7 @@ pub(crate) fn paint_minimap<N>(
         mesh.clear();
         if show_edges {
             let ec = with_alpha(theme.text_dim, 90);
-            for (i, path) in layout.result.paths.iter().enumerate() {
-                let _ = i;
+            for path in &layout.result.paths {
                 let (a, b) = layout.edge_ends[path.edge as usize];
                 if a == u32::MAX || a == b {
                     continue;

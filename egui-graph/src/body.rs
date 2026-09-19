@@ -92,7 +92,10 @@ impl Body {
             dim: false,
         });
         self.hash.set(None);
-        LineBuilder { body: self }
+        LineBuilder {
+            body: self,
+            pushed: false,
+        }
     }
 
     #[must_use]
@@ -184,13 +187,18 @@ impl Body {
 /// Билдер строки тела. Живёт, пока идёт заполнение одной строки.
 pub struct LineBuilder<'a> {
     body: &'a mut Body,
+    /// Последний `push` добавил спан (пустой текст спана не создаёт —
+    /// `key()` не должен пометить предыдущий).
+    pushed: bool,
 }
 
 impl LineBuilder<'_> {
     fn push(&mut self, text: &str, color: Color32, font: FontKind) -> &mut Self {
         if text.is_empty() {
+            self.pushed = false;
             return self;
         }
+        self.pushed = true;
         let body = &mut *self.body;
         let line = body.lines.last_mut().expect("LineBuilder без строки");
         let b0 = body.text.len() as u32;
@@ -231,9 +239,12 @@ impl LineBuilder<'_> {
         self.push(text, color, font)
     }
 
-    /// Ключ подсветки для последнего добавленного спана.
+    /// Ключ подсветки для последнего добавленного спана (пустой спан не
+    /// создаётся — тогда ключ игнорируется).
     pub fn key(&mut self, key: u32) -> &mut Self {
-        if let Some(s) = self.body.spans.last_mut() {
+        if self.pushed
+            && let Some(s) = self.body.spans.last_mut()
+        {
             s.key = key;
         }
         self
@@ -276,6 +287,23 @@ mod tests {
         b.plain_text(&mut s);
         assert_eq!(s, "mov rax\nкомментарий");
         assert_eq!(b.max_chars(), 11);
+    }
+
+    #[test]
+    fn key_after_empty_span_is_ignored() {
+        let mut b = Body::new();
+        b.line(0)
+            .mono("a", Color32::RED)
+            .mono("", Color32::RED)
+            .key(9);
+        assert_eq!(b.spans().len(), 1);
+        assert_eq!(
+            b.spans()[0].key,
+            0,
+            "пустой спан не создан — ключ не переехал"
+        );
+        b.line(1).mono("x", Color32::RED).key(3);
+        assert_eq!(b.spans()[1].key, 3);
     }
 
     #[test]
