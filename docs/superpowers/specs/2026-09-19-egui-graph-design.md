@@ -78,14 +78,15 @@ pub struct Edge { pub from: NodeId, pub to: NodeId, pub from_port: u8, pub to_po
                   pub kind: EdgeKind, pub label: Option<SmolStr>, pub color: Option<Color32> }
 
 pub enum FontKind { Mono, Ui, Bold }    // Bold = mono strong
-pub struct Span { pub range: (u32, u32), pub color: Color32, pub font: FontKind, pub key: u32 } // key 0 = нет
-pub struct LineMeta { pub spans: (u32, u32), pub data: u64, pub dim: bool }
+pub struct Span { pub bytes: (u32, u32) /* абсолютно в арене */, pub chars: (u32, u32) /* от начала строки */,
+                  pub color: Color32, pub font: FontKind, pub key: u32 } // key 0 = нет
+pub struct LineMeta { pub bytes: (u32, u32), pub spans: (u32, u32), pub chars: u32, pub data: u64, pub dim: bool }
 pub struct Body { text: String, spans: Vec<Span>, lines: Vec<LineMeta>, hash: u64 }
 
 impl Body {
     pub fn new() -> Self; pub fn clear(&mut self);
-    pub fn line(&mut self, data: u64) -> LineBuilder<'_>;   // .span(text, color) .mono(..) .ui(..) .bold(..) .key(u32) .dim()
-    pub fn line_count(&self) -> usize; pub fn line(&self, i) -> Option<LineRef<'_>>; // text, spans, data
+    pub fn line(&mut self, data: u64) -> LineBuilder<'_>;   // .span(text, color, font) .mono(..) .ui(..) .bold(..) .key(u32) .dim()
+    pub fn line_count(&self) -> usize; pub fn line_ref(&self, i) -> Option<LineRef<'_>>; // text, spans, meta
     pub fn plain_text(&self, out: &mut String);           // строки через '\n' (копирование, DOT, SVG)
     pub fn hash(&self) -> u64;                              // foldhash по text+spans; считается при изменении
 }
@@ -162,7 +163,8 @@ pub struct LayoutConfig { pub kind: LayoutKind, pub direction: Direction, pub no
     pub crossing_sweeps: u8 /*8*/, pub component_gap: f32 /*60*/, pub max_body_lines: Option<usize> /*Some(60)*/ }
 
 pub struct InputConfig { pub preset: InputPreset, pub pan_lmb: bool, pub marquee_lmb: bool,
-    pub wheel_zooms: bool, pub pan_inertia: bool, pub snap_to_grid: Option<f32>, pub auto_focus: bool,
+    pub wheel_zooms: bool, pub pan_inertia: bool /* false */, pub snap_to_grid: Option<f32>,
+    pub auto_focus: bool /* брать фокус, если никто не в фокусе */, pub auto_focus_steal: bool /* false: не отбирать у листинга/таблицы при движении мыши */,
     pub node_drag: bool, pub keyboard: bool, pub context_menu: bool, pub copy_to_clipboard: bool }
 
 pub struct LodConfig { pub text_min_zoom: f32 /*0.35*/, pub header_min_zoom: f32 /*0.18*/,
@@ -172,11 +174,13 @@ pub struct MinimapConfig { pub show: bool, pub corner: Corner, pub size: Vec2 /*
     pub auto_hide_when_fits: bool, pub edges: bool, pub max_edges: usize /*3000*/ }
 
 pub struct GraphConfig { pub layout: LayoutConfig, pub input: InputConfig, pub lod: LodConfig,
-    pub minimap: MinimapConfig, pub grid: GridStyle, pub font_size: f32 /*12*/, pub line_h: Option<f32>,
+    pub minimap: MinimapConfig, pub grid: GridStyle, pub grid_step: f32 /*24*/, pub font_size: f32 /*12*/, pub line_h: Option<f32>,
     pub node_padding: Vec2 /*(8,4)*/, pub zoom_min: f32 /*0.05*/, pub zoom_max: f32 /*4*/,
     pub zoom_smoothing: f32 /*0.08 с*/, pub anim_duration: f32 /*0.25 с*/, pub animate_layout: bool,
     pub dim_unrelated: bool, pub edge_labels: bool, pub stats_overlay: bool, pub tooltips: bool,
-    pub tooltip_delay: f32, pub empty_text: &'static str, pub tab_navigation: bool }
+    pub tooltip_delay: f32, pub empty_text: &'static str, pub tab_navigation: bool,
+    pub fit_on_change: bool /*false*/, pub fit_padding: f32 /*24*/, pub fit_max_zoom: f32 /*1.0*/ }
+// Размер виджета — всегда `ui.available_size_before_wrap()`; ограничивайте снаружи (`allocate_ui`).
 
 pub struct GraphTheme { pub bg, pub grid, pub node_bg, pub node_border, pub node_border_hover,
     pub header_bg, pub title, pub subtitle, pub text, pub text_dim, pub line_hover, pub highlight,
@@ -197,7 +201,7 @@ MMB = pan, колесо = скролл (Shift — горизонтально), C
 
 ```rust
 pub struct DotOptions { pub body: bool, pub positions: bool, pub rankdir_from_direction: bool }
-pub fn export_dot<N>(graph: &Graph<N>, state: Option<&GraphState>, theme: &GraphTheme, opts: &DotOptions) -> String;
+pub fn export_dot<N>(graph: &Graph<N>, state: Option<&GraphState>, cfg: &GraphConfig, theme: &GraphTheme, opts: &DotOptions) -> String;
 pub fn export_svg<N>(graph: &Graph<N>, state: &GraphState, cfg: &GraphConfig, theme: &GraphTheme) -> String;
 // feature = "listing"
 impl Body { pub fn push_listing_line(&mut self, line: &egui_listing::Line, theme: &egui_listing::ListingTheme, cfg: &egui_listing::ListingConfig); }
@@ -239,13 +243,13 @@ bounds: Rect, layers: Vec<Layer { y0, y1, nodes: Range }> (в порядке с�
      «влево» получают дорожки выше, «вправо» — ниже (меньше пересечений с вертикалями); число дорожек
      задаёт высоту зазора (шаг 7 выполняется после раскладки дорожек — два прохода);
    - обратное ребро: `(px, bottom)` → дорожка вниз → влево во внешний канал
-     `x = min_x(слои from..=to) − channel_gap × (k + 1)` (k — номер среди обратных рёбер, пересекающих
-     те же слои, по возрастанию длины) → вверх до дорожки над целью → вправо → `(qx, top)`, стрелка;
+     `x = min(min_x(слои from..=to), каналы уже размещённых рёбер с пересекающимся диапазоном слоёв) − channel_gap`
+     (короткие рёбра размещаются первыми — ближе к узлам) → вверх до дорожки над целью → вправо → `(qx, top)`, стрелка;
    - self-loop: `(right, y0 + h/3)` → вправо `channel_gap` → вниз → влево `(right, y0 + 2h/3)`;
    - скругления: каждый угол заменяется дугой радиуса `min(edge_radius, len/2)` из 4 точек;
    - `label_at` — точка на первом вертикальном сегменте (для `T`/`F`).
-   `Curved`: кубическая кривая порт→порт (контрольные точки вертикально на `layer_gap`), dummy игнорируются.
-   `Straight`: отрезок центр-порт → центр-порт.
+   `Curved`: те же маршруты по дорожкам с максимальным скруглением (радиус = половина меньшего
+   сегмента) — плавные кривые, которые по-прежнему не идут сквозь узлы. `Straight`: отрезок порт→порт.
 9. **Транспонирование**: при `Direction::LeftRight` раскладка считается на транспонированных размерах
    `(h, w)` и результат транспонируется (`x ↔ y`, порты на боковых гранях, стрелки соответственно).
 
@@ -287,26 +291,32 @@ bounds: Rect, layers: Vec<Layer { y0, y1, nodes: Range }> (в порядке с�
 Тело: строки высотой `line_h` (по умолчанию `font_size + 4`), spans — по кэшированной галлее строки;
 hover строки — `line_hover`; ключ-подсветка — скруглённый фон `highlight` под спанами (x из
 `Galley::pos_from_cursor`); `dim` — 55 % alpha. Футер «… +N строк» при `max_body_lines`, клик —
-`expand`. Приглушение неинцидентных узлов (`dim_unrelated`) — alpha 45 % при активном hover/выборе.
+`expand`. Приглушение неинцидентных узлов (`dim_unrelated`) — alpha 45 % при hover (выбор только
+подсвечивает свои рёбра, не приглушая остальное — иначе выбранный узел «гасил» бы весь граф).
 
 ### 4.2. Текст и LOD
 
-Галлеи кэшируются по ключу `(slot, bucket)` с `gen` и `body.hash` внутри; `bucket = round(zoom ×
-zoom_buckets)`; шрифт `font_size × bucket / zoom_buckets`. Пока камера анимируется — берётся
-**ближайший** имеющийся bucket и масштабируется через `TextShape::transform` (без перевёрстки);
-при остановке — точный bucket. Вытеснение: записи, не использованные 180 кадров, и превышение
-`8 192` строк — LRU по `last_used`. Ниже `text_min_zoom` тело рисуется полосками-строками (`text_dim`
-alpha 60, ширина по измеренной строке); ниже `header_min_zoom` — только заливка `kind`; ниже
-`arrows_min_zoom` — рёбра без стрелок и подписей.
+Галлеи кэшируются по ключу `(slot, bucket)` с проверкой `gen`, `body.hash`, заголовков и отпечатка
+шрифтов/цветов темы; `bucket = round(zoom × zoom_buckets)`; шрифт `font_size × bucket / zoom_buckets`.
+Пока камера анимируется — берётся **ближайший** имеющийся bucket и масштабируется через
+`TextShape::transform` (без перевёрстки); при остановке — точный bucket. На LOD 1 строятся только
+галлеи заголовка. Вытеснение: записи, не использованные 180 кадров, и превышение `8 192` строк — LRU
+по `last_used`, но записи, использованные в текущем кадре, не вытесняются никогда. Ниже
+`text_min_zoom` тело рисуется полосками-строками (`text_dim` alpha 60, ширина по измеренной строке),
+подписи рёбер скрыты; ниже `header_min_zoom` — только заливка `kind`; ниже `arrows_min_zoom` — рёбра
+без стрелок.
 
 ### 4.3. Анимации
 
 - Перестроение: `t ∈ [0, 1]` за `anim_duration`, ease-out-cubic; узлы `lerp(prev, new)`, новые узлы —
-  fade+scale 0.96→1, рёбра — alpha `0` при `t < 0.4`, затем ease до 1 на финальных маршрутах.
+  fade, рёбра — alpha `0` при `t < 0.4`, затем ease до 1 на финальных маршрутах.
+- Инерция панорамы (`input.pan_inertia`): скорость последнего жеста, экспоненциальное затухание.
+- Прерывание перелёта (`focus_node`/`fit`) pan-ом или колесом фиксирует текущий zoom как цель —
+  камера не «доезжает» по zoom без pivot.
 - Камера: `focus_node`/`fit_all` — ease-out-cubic по `offset` и `zoom`; колесо — экспоненциальная
   интерполяция к `zoom_target` (`zoom_smoothing`), точка под курсором неподвижна.
-- Hover/выбор: alpha подсветки через `ctx.animate_value_with_time` (120 мс) — только для активного
-  набора (hovered + соседи).
+- Hover/выбор: без отдельной анимации alpha (решение v1: мгновенная подсветка читается чётче в CFG;
+  fade добавляется, если потребуется).
 
 ### 4.4. Миникарта
 

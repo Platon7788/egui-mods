@@ -364,3 +364,123 @@ fn random_small_graphs_never_panic() {
         assert_eq!(res.paths.len(), g.edge_count());
     }
 }
+
+// ─── Регрессии аудита ──────────────────────────────────────────────────
+
+/// Мульти-рёбра и две петли на одном узле: все маршруты есть, петли не
+/// совпадают, рёбра стартуют из разных портов.
+#[test]
+fn multi_edges_and_double_self_loop() {
+    let mut g: Graph<u64> = Graph::new();
+    let a = node(&mut g, "a", 2);
+    let b = node(&mut g, "b", 2);
+    let e1 = g.connect(a, b, EdgeKind::True).unwrap();
+    let e2 = g.connect(a, b, EdgeKind::False).unwrap();
+    let l1 = g.connect(a, a, EdgeKind::Flow).unwrap();
+    let l2 = g.connect(a, a, EdgeKind::Flow).unwrap();
+    let res = run(&g, &LayoutConfig::default());
+    assert_eq!(res.paths.len(), 4);
+    let p1 = path_of(&res, e1.slot());
+    let p2 = path_of(&res, e2.slot());
+    assert!(
+        (p1[0].x - p2[0].x).abs() > 4.0,
+        "разные порты: {p1:?} {p2:?}"
+    );
+    let q1 = path_of(&res, l1.slot());
+    let q2 = path_of(&res, l2.slot());
+    let max_x = |p: &[Pos2]| p.iter().map(|q| q.x).fold(f32::NEG_INFINITY, f32::max);
+    assert!((max_x(q1) - max_x(q2)).abs() > 2.0, "петли стопкой наружу");
+}
+
+/// Каналы обратных рёбер с пересекающимися диапазонами слоёв не совпадают;
+/// горизонтальные сегменты одной дорожки не накладываются.
+#[test]
+fn back_edge_channels_and_tracks_do_not_overlap() {
+    let mut rng = Lcg(30);
+    for _ in 0..40 {
+        let n = 10 + rng.below(50) as usize;
+        let g = gen_cfg(n, rng.next());
+        let mut cfg = LayoutConfig::default();
+        cfg.edge_radius = 0.0;
+        let res = run(&g, &cfg);
+        // Каналы: вертикальный участок обратного ребра — минимальный x пути.
+        let backs: Vec<(f32, f32, f32)> = res
+            .paths
+            .iter()
+            .filter(|p| p.reversed && !p.self_loop)
+            .map(|p| {
+                let pts = res.path_points(p);
+                let cx = pts.iter().map(|q| q.x).fold(f32::INFINITY, f32::min);
+                let y0 = pts.iter().map(|q| q.y).fold(f32::INFINITY, f32::min);
+                let y1 = pts.iter().map(|q| q.y).fold(f32::NEG_INFINITY, f32::max);
+                (cx, y0, y1)
+            })
+            .collect();
+        for i in 0..backs.len() {
+            for j in (i + 1)..backs.len() {
+                let (ax, ay0, ay1) = backs[i];
+                let (bx, by0, by1) = backs[j];
+                if ay0 < by1 && by0 < ay1 {
+                    assert!(
+                        (ax - bx).abs() >= cfg.channel_gap - 0.5,
+                        "каналы совпали: {ax} {bx}"
+                    );
+                }
+            }
+        }
+        // Горизонтальные сегменты: на одной y не пересекаются по x (разные рёбра).
+        let mut segs: Vec<(f32, f32, f32, u32)> = Vec::new();
+        for p in &res.paths {
+            let pts = res.path_points(p);
+            for w in pts.windows(2) {
+                if (w[0].y - w[1].y).abs() < 1e-3 && (w[0].x - w[1].x).abs() > 1e-3 {
+                    segs.push((w[0].y, w[0].x.min(w[1].x), w[0].x.max(w[1].x), p.edge));
+                }
+            }
+        }
+        for i in 0..segs.len() {
+            for j in (i + 1)..segs.len() {
+                let (ay, a0, a1, ae) = segs[i];
+                let (by, b0, b1, be) = segs[j];
+                if ae != be && (ay - by).abs() < 1e-3 {
+                    assert!(
+                        a1 <= b0 + 1e-3 || b1 <= a0 + 1e-3,
+                        "наложение сегментов на дорожке y={ay}: [{a0},{a1}] [{b0},{b1}]"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Компонента входа первой, остальные — по возрастанию слота.
+#[test]
+fn components_order_after_entry_rotation() {
+    let mut g: Graph<u64> = Graph::new();
+    let a = node(&mut g, "a", 1);
+    let b = node(&mut g, "b", 1);
+    let c = node(&mut g, "c", 1);
+    g.set_entry(Some(c));
+    let res = run(&g, &LayoutConfig::default());
+    let xa = rect(&res, a).min.x;
+    let xb = rect(&res, b).min.x;
+    let xc = rect(&res, c).min.x;
+    assert!(xc < xa && xa < xb, "c | a | b: {xc} {xa} {xb}");
+}
+
+#[test]
+#[should_panic(expected = "LayoutInput")]
+fn layout_input_invariants_are_checked() {
+    let sizes = vec![Vec2::splat(10.0); 2];
+    let alive = vec![true; 3];
+    let cfg = LayoutConfig::default();
+    let manual = vec![None; 2];
+    let _ = layout(&LayoutInput {
+        sizes: &sizes,
+        alive: &alive,
+        edges: &[],
+        entry: None,
+        cfg: &cfg,
+        manual_pos: &manual,
+    });
+}

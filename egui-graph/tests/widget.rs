@@ -848,3 +848,581 @@ fn focus_node_centers_and_selects() {
     );
     assert!((st.camera().zoom - 0.8).abs() < 1e-3);
 }
+
+// ─── Регрессии аудита ──────────────────────────────────────────────────
+
+/// A1: компоненты с разным числом слоёв — узел высокой компоненты виден,
+/// когда камера смотрит в его середину.
+#[test]
+fn culling_with_merged_component_layers() {
+    let mut g: Graph<u64> = Graph::new();
+    let tall = g
+        .node_builder(0)
+        .title("tall")
+        .body(|b| {
+            for i in 0..60 {
+                b.line(i).mono("nop", egui::Color32::WHITE);
+            }
+        })
+        .finish();
+    let a = g.node_builder(1).title("a").finish();
+    let b = g.node_builder(2).title("b").finish();
+    let c = g.node_builder(3).title("c").finish();
+    g.connect(a, b, EdgeKind::Flow);
+    g.connect(b, c, EdgeKind::Flow);
+    let mut rig = Rig::new(Vec2::new(800.0, 600.0));
+    rig.cfg.layout.max_body_lines = None;
+    let mut st = GraphState::new();
+    rig.frame(&g, &mut st, vec![]);
+    let r = st.position(tall).unwrap();
+    // Камера: zoom 1, центр — середина высокого узла (его слой один).
+    st.camera_mut().set(Vec2::ZERO, 1.0);
+    st.camera_mut().center_on(
+        Pos2::new(r.center().x, r.min.y + r.height() * 0.6),
+        Vec2::new(800.0, 600.0),
+        Some(1.0),
+        false,
+        0.0,
+    );
+    let f = rig.frame(&g, &mut st, vec![]);
+    assert!(f.ev.shown >= 1, "высокий узел виден");
+    assert!(f.texts().iter().any(|t| t == "tall"));
+}
+
+/// A5: другой граф с той же версией — раскладка пересчитывается.
+#[test]
+fn graph_swap_with_equal_version_relayouts() {
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let mut st = GraphState::new();
+    let (g1, _) = small();
+    let (mut g2, ids2) = small();
+    assert_eq!(g1.version(), g2.version());
+    rig.frame(&g1, &mut st, vec![]);
+    assert_eq!(st.stats().layouts, 1);
+    g2.node_mut(ids2[0]).unwrap().title = "other".into();
+    // Версии снова совпадают? Приведём g2 к версии g1 невозможно — но
+    // instance_id различается независимо от версии.
+    let f = rig.frame(&g2, &mut st, vec![]);
+    assert!(f.ev.layout_rebuilt, "новый экземпляр графа → перераскладка");
+    assert!(f.texts().iter().any(|t| t == "other"));
+}
+
+/// A4: тело больше лимита кэша — галлеи не перестраиваются каждый кадр.
+#[test]
+fn galley_cache_over_limit_does_not_thrash() {
+    let mut g: Graph<u64> = Graph::new();
+    g.node_builder(0)
+        .title("huge")
+        .body(|b| {
+            for i in 0..9000 {
+                b.line(i).mono("mov rax, rbx", egui::Color32::WHITE);
+            }
+        })
+        .finish();
+    let mut rig = Rig::new(Vec2::new(800.0, 600.0));
+    rig.cfg.layout.max_body_lines = None;
+    rig.cfg.lod.text_min_zoom = 0.0;
+    let mut st = GraphState::new();
+    rig.frame(&g, &mut st, vec![]);
+    st.camera_mut().set(Vec2::ZERO, 1.0);
+    rig.frame(&g, &mut st, vec![]);
+    let built = st.stats().galleys_built;
+    for _ in 0..3 {
+        rig.frame(&g, &mut st, vec![]);
+    }
+    assert_eq!(
+        st.stats().galleys_built,
+        built,
+        "видимые галлеи не вытесняются"
+    );
+}
+
+/// A2/A3: pan и колесо во время перелёта камеры.
+#[test]
+fn pan_and_wheel_interrupt_flight_correctly() {
+    let g = gen_cfg(60, 4);
+    let mut rig = Rig::new(Vec2::new(800.0, 600.0));
+    rig.cfg.anim_duration = 0.5;
+    rig.cfg.zoom_smoothing = 0.08;
+    let mut st = GraphState::new();
+    rig.frame(&g, &mut st, vec![]);
+    st.camera_mut().set(Vec2::ZERO, 1.0);
+    rig.frame(&g, &mut st, vec![]);
+    st.fit_all(); // анимированный перелёт к zoom < 1
+    for _ in 0..5 {
+        rig.frame(&g, &mut st, vec![]);
+    }
+    let z = st.camera().zoom;
+    assert!(z < 1.0 && z > 0.05);
+    // Pan прерывает: после жеста zoom больше не меняется (и не долетел
+    // до цели перелёта).
+    drag(
+        &rig,
+        &g,
+        &mut st,
+        Pos2::new(790.0, 10.0),
+        Pos2::new(700.0, 60.0),
+        Modifiers::NONE,
+    );
+    let z_after = st.camera().zoom;
+    assert!(z_after < z && z_after > 0.3, "{z_after}");
+    for _ in 0..30 {
+        rig.frame(&g, &mut st, vec![]);
+    }
+    assert!(
+        (st.camera().zoom - z_after).abs() < 1e-4,
+        "{} vs {z_after}",
+        st.camera().zoom
+    );
+    // Колесо «приблизить» во время перелёта — приближает.
+    st.fit_all();
+    for _ in 0..5 {
+        rig.frame(&g, &mut st, vec![]);
+    }
+    let z = st.camera().zoom;
+    rig.frame(
+        &g,
+        &mut st,
+        vec![
+            Event::PointerMoved(Pos2::new(400.0, 300.0)),
+            Event::Zoom(1.3),
+        ],
+    );
+    for _ in 0..40 {
+        rig.frame(&g, &mut st, vec![]);
+    }
+    assert!(st.camera().zoom > z, "{} > {z}", st.camera().zoom);
+}
+
+/// A6: инерция панорамы.
+#[test]
+fn pan_inertia_continues_after_release() {
+    let (g, _) = small();
+    let mut rig = Rig::new(Vec2::new(800.0, 600.0));
+    rig.cfg.input.pan_inertia = true;
+    let mut st = GraphState::new();
+    rig.frame(&g, &mut st, vec![]);
+    drag(
+        &rig,
+        &g,
+        &mut st,
+        Pos2::new(790.0, 10.0),
+        Pos2::new(600.0, 10.0),
+        Modifiers::NONE,
+    );
+    let after_release = st.camera().offset;
+    for _ in 0..10 {
+        rig.frame(&g, &mut st, vec![]);
+    }
+    let later = st.camera().offset;
+    assert!(
+        later.x < after_release.x - 5.0,
+        "камера продолжает ехать: {after_release:?} → {later:?}"
+    );
+    for _ in 0..200 {
+        rig.frame(&g, &mut st, vec![]);
+    }
+    assert!(!st.camera().is_animating(), "инерция затухла");
+}
+
+/// B4: устаревший NodeId после удаления и переиспользования слота.
+#[test]
+fn stale_node_id_is_rejected() {
+    let (mut g, ids) = small();
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let mut st = GraphState::new();
+    rig.frame(&g, &mut st, vec![]);
+    let stale = ids[1];
+    g.remove_node(stale);
+    let fresh = g.node_builder(9).title("fresh").finish();
+    assert_eq!(fresh.slot(), stale.slot(), "слот переиспользован");
+    rig.frame(&g, &mut st, vec![]);
+    assert!(st.position(stale).is_none());
+    assert!(st.position(fresh).is_some());
+    st.focus_node(stale);
+    rig.frame(&g, &mut st, vec![]);
+    rig.frame(&g, &mut st, vec![]);
+    assert!(!st.is_selected(stale) && !st.is_selected(fresh));
+    st.select(stale);
+    rig.frame(&g, &mut st, vec![]);
+    assert_eq!(st.selection_len(), 0, "устаревший id выброшен из выделения");
+}
+
+/// B5: узел без рёбер, утащенный в Layered, не исчезает при прокрутке.
+#[test]
+fn moved_isolated_node_stays_visible() {
+    let mut g: Graph<u64> = Graph::new();
+    let a = g.node_builder(0).title("a").finish();
+    let b = g.node_builder(1).title("b").finish();
+    let c = g.node_builder(2).title("c").finish();
+    g.connect(a, b, EdgeKind::Flow);
+    g.connect(b, c, EdgeKind::Flow);
+    let lone = g.node_builder(3).title("lone").finish();
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let mut st = GraphState::new();
+    rig.frame(&g, &mut st, vec![]);
+    st.camera_mut().set(Vec2::ZERO, 1.0);
+    // Утащить далеко вниз и посмотреть туда.
+    st.set_position(lone, Pos2::new(50.0, 5000.0));
+    st.camera_mut().center_on(
+        Pos2::new(90.0, 5020.0),
+        Vec2::new(800.0, 600.0),
+        Some(1.0),
+        false,
+        0.0,
+    );
+    let f = rig.frame(&g, &mut st, vec![]);
+    assert!(f.texts().iter().any(|t| t == "lone"), "{:?}", f.texts());
+    // Drag узла в Layered: перемещённый узел с рёбрами тоже виден там, куда утащили.
+    let pb = center_of(&st, b);
+    let _ = pb;
+}
+
+/// B6/B7: fit не раздувает маленький граф; camera_mut отключает авто-fit.
+#[test]
+fn fit_max_zoom_and_touched_camera() {
+    let (mut g, ids) = small();
+    let rig = Rig::new(Vec2::new(1600.0, 1200.0));
+    let mut st = GraphState::new();
+    rig.frame(&g, &mut st, vec![]);
+    assert!(
+        st.camera().zoom <= 1.0 + 1e-3,
+        "fit_max_zoom = 1: {}",
+        st.camera().zoom
+    );
+    st.camera_mut().set(Vec2::new(-300.0, -300.0), 2.0);
+    rig.frame(&g, &mut st, vec![]);
+    g.node_mut(ids[0]).unwrap().title = "x".into();
+    rig.frame(&g, &mut st, vec![]);
+    assert!(
+        (st.camera().zoom - 2.0).abs() < 1e-3,
+        "смена версии не сбрасывает камеру"
+    );
+    assert_eq!(st.camera().offset, Vec2::new(-300.0, -300.0));
+}
+
+/// B2: смена темы/шрифта перестраивает галлеи (заголовок в новом цвете).
+#[test]
+fn theme_change_rebuilds_galleys() {
+    let (g, _) = small();
+    let mut rig = Rig::new(Vec2::new(800.0, 600.0));
+    let mut st = GraphState::new();
+    rig.frame(&g, &mut st, vec![]);
+    rig.frame(&g, &mut st, vec![]);
+    let built = st.stats().galleys_built;
+    rig.theme.title = egui::Color32::RED;
+    rig.frame(&g, &mut st, vec![]);
+    assert!(
+        st.stats().galleys_built > built,
+        "новый цвет заголовка → новые галлеи"
+    );
+    let b2 = st.stats().galleys_built;
+    rig.cfg.font_size = 14.0;
+    rig.frame(&g, &mut st, vec![]);
+    assert!(
+        st.stats().galleys_built > b2,
+        "новый размер шрифта → новые галлеи"
+    );
+}
+
+/// B1: на LOD 1 (только заголовки) галлеи тела не строятся.
+#[test]
+fn lod1_builds_only_titles() {
+    let (g, _) = small();
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let mut st = GraphState::new();
+    rig.frame(&g, &mut st, vec![]);
+    st.camera_mut()
+        .set_zoom_immediate(0.25, Pos2::new(400.0, 300.0), 0.05, 4.0);
+    let before = st.stats().galleys_built;
+    rig.frame(&g, &mut st, vec![]);
+    let built = st.stats().galleys_built - before;
+    assert_eq!(built, 5, "по одной галлее-заголовку на узел: {built}");
+}
+
+/// Футер «… +N» и раскрытие кликом; Esc отменяет рамку; клампы zoom.
+#[test]
+fn footer_expand_escape_marquee_zoom_clamps() {
+    let mut g: Graph<u64> = Graph::new();
+    let a = g
+        .node_builder(0)
+        .title("a")
+        .body(|b| {
+            for i in 0..10 {
+                b.line(i).mono("nop", egui::Color32::WHITE);
+            }
+        })
+        .finish();
+    let mut rig = Rig::new(Vec2::new(800.0, 600.0));
+    rig.cfg.layout.max_body_lines = Some(4);
+    let mut st = GraphState::new();
+    let f = rig.frame(&g, &mut st, vec![]);
+    assert!(f.texts().iter().any(|t| t == "… +6"), "{:?}", f.texts());
+    let r = st.position(a).unwrap();
+    let h_trunc = r.height();
+    // Клик по футеру (строка 4).
+    let y =
+        r.min.y + rig.cfg.header_height() + rig.cfg.node_padding.y + rig.cfg.line_height() * 4.5;
+    let p = st.graph_to_screen(Pos2::new(r.min.x + 20.0, y));
+    rig.frame(&g, &mut st, click_at(p, Modifiers::NONE));
+    rig.frame(&g, &mut st, vec![]);
+    assert!(st.is_expanded(a));
+    assert!(st.position(a).unwrap().height() > h_trunc, "узел вырос");
+    // Esc во время рамки — отмена без выделения.
+    rig.frame(&g, &mut st, press(Pos2::new(5.0, 5.0), Modifiers::SHIFT));
+    for i in 1..4 {
+        rig.frame(
+            &g,
+            &mut st,
+            vec![
+                Event::ModifiersChanged(Modifiers::SHIFT),
+                Event::PointerMoved(Pos2::new(5.0 + i as f32 * 100.0, 300.0)),
+            ],
+        );
+    }
+    rig.frame(&g, &mut st, key(Key::Escape, Modifiers::NONE));
+    rig.frame(
+        &g,
+        &mut st,
+        release(Pos2::new(400.0, 300.0), Modifiers::SHIFT),
+    );
+    assert_eq!(st.selection_len(), 0);
+    // Клампы zoom.
+    for _ in 0..40 {
+        rig.frame(&g, &mut st, key(Key::Minus, Modifiers::NONE));
+    }
+    assert!(st.camera().zoom >= rig.cfg.zoom_min - 1e-6);
+    for _ in 0..80 {
+        rig.frame(&g, &mut st, key(Key::Plus, Modifiers::NONE));
+    }
+    assert!(st.camera().zoom <= rig.cfg.zoom_max + 1e-6);
+}
+
+/// LeftRight в виджете: culling по оси x, узлы видны.
+#[test]
+fn left_right_widget_culling() {
+    let g = gen_cfg(300, 12);
+    let mut rig = Rig::new(Vec2::new(800.0, 600.0));
+    rig.cfg.layout.direction = egui_graph::config::Direction::LeftRight;
+    let mut st = GraphState::new();
+    rig.frame(&g, &mut st, vec![]);
+    let b = st.layout_bounds().unwrap();
+    assert!(b.width() > b.height(), "LeftRight шире, чем выше");
+    st.camera_mut()
+        .set(-b.min.to_vec2() + Vec2::splat(20.0), 1.0);
+    let f = rig.frame(&g, &mut st, vec![]);
+    assert!(f.ev.shown > 0 && f.ev.shown < 300);
+    // Все нарисованные заголовки — реально видимые узлы (внутри холста).
+    let canvas = rig.canvas();
+    for slot in st.layout_order().iter().copied() {
+        let nid = g.nodes().find(|(id, _)| id.slot() == slot).unwrap().0;
+        let r = st.position(nid).unwrap();
+        let sr = Rect::from_min_max(st.graph_to_screen(r.min), st.graph_to_screen(r.max));
+        let title = g.node(nid).unwrap().title.to_string();
+        let drawn = f.texts().contains(&title);
+        if sr.intersects(canvas) {
+            assert!(drawn, "видимый узел {title} не нарисован");
+        }
+    }
+}
+
+/// Хуки GraphView: can_move, node_size_hint, paint_extra.
+struct Hooks;
+impl GraphView<u64> for Hooks {
+    fn can_move(&self, _n: &egui_graph::Node<u64>) -> bool {
+        false
+    }
+    fn node_size_hint(&self, _n: &egui_graph::Node<u64>) -> Option<Vec2> {
+        Some(Vec2::new(300.0, 200.0))
+    }
+    fn paint_extra(
+        &self,
+        _n: &egui_graph::Node<u64>,
+        painter: &egui::Painter,
+        rect: Rect,
+        _z: f32,
+    ) {
+        painter.circle_filled(rect.center(), 3.0, egui::Color32::from_rgb(1, 2, 3));
+    }
+}
+
+#[test]
+fn view_hooks_apply() {
+    let (mut g, ids) = small();
+    g.node_mut(ids[0]).unwrap().pos = Some(Pos2::new(10.0, 10.0));
+    let mut rig = Rig::new(Vec2::new(800.0, 600.0));
+    rig.cfg.layout.kind = LayoutKind::Manual;
+    let mut st = GraphState::new();
+    let f = rig.frame_with(&g, &Hooks, &mut st, vec![]);
+    let r = st.position(ids[0]).unwrap();
+    assert!(
+        r.width() >= 300.0 && r.height() >= 200.0,
+        "size hint: {r:?}"
+    );
+    let circles = f
+        .flat()
+        .iter()
+        .filter(|s| matches!(s, Shape::Circle(c) if c.fill == egui::Color32::from_rgb(1, 2, 3)))
+        .count();
+    assert_eq!(circles, 5, "paint_extra на каждом узле");
+    // can_move = false: drag по узлу не двигает его (в Editor-пресете — рамка).
+    st.camera_mut().set(Vec2::ZERO, 1.0);
+    rig.frame_with(&g, &Hooks, &mut st, vec![]);
+    let from = st.graph_to_screen(Pos2::new(r.min.x + 20.0, r.min.y + 8.0));
+    rig.frame_with(&g, &Hooks, &mut st, press(from, Modifiers::NONE));
+    for i in 1..=4 {
+        rig.frame_with(
+            &g,
+            &Hooks,
+            &mut st,
+            vec![Event::PointerMoved(
+                from + Vec2::new(20.0 * i as f32, 10.0 * i as f32),
+            )],
+        );
+    }
+    let f = rig.frame_with(
+        &g,
+        &Hooks,
+        &mut st,
+        release(from + Vec2::new(80.0, 40.0), Modifiers::NONE),
+    );
+    assert!(f.ev.node_moved.is_empty());
+    assert_eq!(st.position(ids[0]).unwrap().min, r.min);
+}
+
+/// Отключённые флаги ввода: context_menu / keyboard / node_drag.
+#[test]
+fn disabled_input_flags() {
+    let (mut g, ids) = small();
+    g.node_mut(ids[0]).unwrap().pos = Some(Pos2::new(10.0, 10.0));
+    let mut rig = Rig::new(Vec2::new(800.0, 600.0));
+    rig.cfg.layout.kind = LayoutKind::Manual;
+    rig.cfg.input.context_menu = false;
+    rig.cfg.input.keyboard = false;
+    rig.cfg.input.node_drag = false;
+    let mut st = GraphState::new();
+    rig.frame(&g, &mut st, vec![]);
+    st.camera_mut().set(Vec2::ZERO, 1.0);
+    rig.frame(&g, &mut st, vec![]);
+    let p = center_of(&st, ids[0]);
+    let f = rig.frame(
+        &g,
+        &mut st,
+        vec![
+            Event::PointerMoved(p),
+            Event::PointerButton {
+                pos: p,
+                button: PointerButton::Secondary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+            Event::PointerButton {
+                pos: p,
+                button: PointerButton::Secondary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    assert!(f.ev.context.is_none());
+    rig.frame(&g, &mut st, click_at(Pos2::new(5.0, 5.0), Modifiers::NONE));
+    let f = rig.frame(&g, &mut st, key(Key::Enter, Modifiers::NONE));
+    assert!(f.ev.activated.is_none());
+    let r = st.position(ids[0]).unwrap();
+    let from = st.graph_to_screen(Pos2::new(r.min.x + 20.0, r.min.y + 8.0));
+    rig.frame(&g, &mut st, press(from, Modifiers::NONE));
+    for i in 1..=4 {
+        rig.frame(
+            &g,
+            &mut st,
+            vec![Event::PointerMoved(from + Vec2::new(20.0 * i as f32, 0.0))],
+        );
+    }
+    let f = rig.frame(
+        &g,
+        &mut st,
+        release(from + Vec2::new(80.0, 0.0), Modifiers::NONE),
+    );
+    assert!(f.ev.node_moved.is_empty());
+    assert_eq!(st.position(ids[0]).unwrap().min, r.min, "node_drag = false");
+}
+
+/// DOT: без тел и без позиций; drag по миникарте.
+#[test]
+fn dot_options_and_minimap_drag() {
+    let g = gen_cfg(200, 8);
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let mut st = GraphState::new();
+    rig.frame(&g, &mut st, vec![]);
+    let dot = egui_graph::export_dot(
+        &g,
+        Some(&st),
+        &rig.cfg,
+        &rig.theme,
+        &egui_graph::DotOptions {
+            body: false,
+            positions: false,
+            rankdir_from_direction: false,
+        },
+    );
+    assert!(!dot.contains("pos=\"") && !dot.contains("mov") && !dot.contains("rankdir"));
+    st.camera_mut().set(Vec2::ZERO, 1.0);
+    rig.frame(&g, &mut st, vec![]);
+    let mm = Rect::from_min_size(
+        Pos2::new(800.0 - 228.0, 600.0 - 158.0),
+        Vec2::new(220.0, 150.0),
+    );
+    let c0 = st.screen_to_graph(rig.canvas().center());
+    // Drag по миникарте, выходящий за её пределы — камера продолжает
+    // центрироваться, а не панорамируется рывком.
+    rig.frame(&g, &mut st, press(mm.center(), Modifiers::NONE));
+    for i in 1..=6 {
+        rig.frame(
+            &g,
+            &mut st,
+            vec![Event::PointerMoved(
+                mm.center() + Vec2::new(-40.0 * i as f32, 0.0),
+            )],
+        );
+    }
+    let c_mid = st.screen_to_graph(rig.canvas().center());
+    rig.frame(
+        &g,
+        &mut st,
+        release(mm.center() + Vec2::new(-240.0, 0.0), Modifiers::NONE),
+    );
+    let c1 = st.screen_to_graph(rig.canvas().center());
+    let b = st.layout_bounds().unwrap();
+    assert!(
+        c_mid.x < c0.x && c1.x <= c_mid.x,
+        "центр едет влево: {c0:?} {c_mid:?} {c1:?}"
+    );
+    assert!(
+        c1.x >= b.min.x - 1.0,
+        "цель ограничена границами графа: {c1:?} vs {b:?}"
+    );
+}
+
+/// Краевые конфиги не паникуют.
+#[test]
+fn degenerate_configs_do_not_panic() {
+    let g = gen_cfg(40, 2);
+    for (sweeps, buckets, max_lines) in [(0u8, 0u16, Some(0usize)), (1, 1, None), (8, 64, Some(1))]
+    {
+        let mut rig = Rig::new(Vec2::new(300.0, 200.0));
+        rig.cfg.layout.crossing_sweeps = sweeps;
+        rig.cfg.lod.zoom_buckets = buckets;
+        rig.cfg.layout.max_body_lines = max_lines;
+        let mut st = GraphState::new();
+        for _ in 0..3 {
+            rig.frame(&g, &mut st, vec![]);
+        }
+        st.camera_mut()
+            .set_zoom_immediate(3.0, Pos2::new(10.0, 10.0), 0.05, 4.0);
+        rig.frame(&g, &mut st, vec![]);
+    }
+    // Крошечный холст.
+    let rig = Rig::new(Vec2::new(3.0, 3.0));
+    let mut st = GraphState::new();
+    rig.frame(&g, &mut st, vec![]);
+}

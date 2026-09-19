@@ -165,8 +165,8 @@ pub(crate) fn handle_input<N>(
         )
     {
         // Начатый на миникарте жест продолжает центрирование и за её
-        // пределами — без рывка в pan холста.
-        let target = g.to_graph(p);
+        // пределами — без рывка в pan холста; цель — в границах графа.
+        let target = g.to_graph(p).clamp(g.bounds.min, g.bounds.max);
         state
             .camera
             .center_on(target, canvas.size(), None, false, 0.0);

@@ -14,4 +14,8 @@
   hover-подсветка инцидентных рёбер и ключей, приглушение, LOD, кэш галлей по bucket zoom,
   анимация перестроения, миникарта, tooltip (`GraphView::hint`), overlay статистики.
 - Экспорт DOT и SVG; фича `listing` — адаптер `egui-listing`.
-- 20 unit + 12 layout + 21 widget headless-тестов; демо `graph-demo`.
+- Аудит (19.09.2026, 6 A / 17 B / 15 C) закрыт: culling слитых слоёв компонент, прерывание
+  анимаций камеры, инерция pan, LRU галлей без thrash, id экземпляра графа, каналы обратных рёбер,
+  устаревшие `NodeId`, галлеи только заголовков на LOD 1, отпечаток темы в кэше, стрелки одним mesh,
+  кэш подписей, индекс рёбер по полосам, `auto_focus_steal`, `Drag::Minimap`, `fit_max_zoom`.
+- 25 unit + 16 layout + 37 widget headless-тестов; демо `graph-demo`.
