@@ -1,0 +1,396 @@
+//! [`ListingState`] — всё, что живёт между кадрами. Принадлежит
+//! приложению (как `TableState` в `egui-vtable`): что персистить и как —
+//! решает потребитель.
+//!
+//! Два слоя: публичный (курсор, выделение, история, закладки, шрифт,
+//! скрытые колонки) и `pub(crate)` рабочие буферы кадра (`LineCache`,
+//! стрелки, дорожки) — они переиспользуются, чтобы не аллоцировать
+//! на каждый кадр.
+
+use crate::bookmarks::Bookmarks;
+use crate::compose::{CodeText, TokenRef, compose_code, format_address, format_bytes};
+use crate::config::ListingConfig;
+use crate::history::NavigationHistory;
+use crate::source::ListingSource;
+use crate::types::{EditableRole, JumpArrow, Line, SymbolId, Xref};
+use egui::epaint::Galley;
+use egui_mods_core::MultiSelection;
+use smol_str::SmolStr;
+use std::ops::Range;
+use std::sync::Arc;
+
+/// Курсор: строка + её адрес (для восстановления после `version` bump).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Cursor {
+    pub line: usize,
+    pub address: Option<u64>,
+}
+
+/// Выделение символов внутри одной строки (char-индексы в код-тексте).
+/// `start` — где начали drag, `end` — где сейчас; `start > end` допустимо.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct CharSelection {
+    pub line: usize,
+    pub start: usize,
+    pub end: usize,
+}
+
+impl CharSelection {
+    /// `(lo, hi)`.
+    #[must_use]
+    pub fn normalized(&self) -> (usize, usize) {
+        if self.start <= self.end {
+            (self.start, self.end)
+        } else {
+            (self.end, self.start)
+        }
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.start == self.end
+    }
+}
+
+/// Symbol-highlight: hover-ключ и «залипший» ключ (`Shift+H`).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct SymbolHighlight {
+    pub hover: Option<u32>,
+    pub locked: Option<u32>,
+}
+
+impl SymbolHighlight {
+    /// Активный ключ: залипший приоритетнее.
+    #[must_use]
+    pub fn active(&self) -> Option<u32> {
+        self.locked.or(self.hover)
+    }
+}
+
+/// Текущее инлайн-редактирование.
+#[derive(Clone, Debug)]
+pub struct EditContext {
+    pub line: usize,
+    pub address: Option<u64>,
+    pub role: EditableRole,
+    pub symbol: Option<SymbolId>,
+    /// Токен, на котором открыт редактор (`None` — новый комментарий).
+    pub token: Option<TokenRef>,
+    pub old: SmolStr,
+    pub buffer: String,
+    pub focus_pending: bool,
+}
+
+/// Что было под курсором мыши при правом клике.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ContextTarget {
+    Token { line: usize, token: TokenRef },
+    Line(usize),
+    Empty,
+}
+
+/// Popup `Ctrl+G`.
+#[derive(Clone, Debug, Default)]
+pub struct GotoPopup {
+    pub buffer: String,
+    pub error: Option<String>,
+    pub focus_pending: bool,
+}
+
+/// Popup списка xref-ов.
+#[derive(Clone, Debug)]
+pub struct XrefPopup {
+    pub addr: u64,
+    pub items: Vec<Xref>,
+}
+
+/// Отложенный переход — выполняется в начале следующего `listing()`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum PendingGoto {
+    Line(usize),
+    Address(u64),
+}
+
+/// Строки текущего кадра — переиспользуемые буферы.
+#[derive(Default)]
+pub struct LineCache {
+    pub first: usize,
+    pub lines: Vec<Line>,
+    pub codes: Vec<CodeText>,
+    pub addrs: Vec<String>,
+    pub bytes: Vec<String>,
+    /// Галлеи код-части — заполняются в `widget.rs` до обработки ввода.
+    pub galleys: Vec<Option<Arc<Galley>>>,
+}
+
+impl std::fmt::Debug for LineCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LineCache")
+            .field("first", &self.first)
+            .field("len", &self.lines.len())
+            .finish()
+    }
+}
+
+impl LineCache {
+    /// Пересобрать для диапазона. `SmallVec`/`String` внутри сохраняют
+    /// ёмкость между кадрами.
+    pub fn rebuild(&mut self, src: &dyn ListingSource, range: Range<usize>, cfg: &ListingConfig) {
+        let n = range.len();
+        self.first = range.start;
+        self.lines.resize_with(n, Line::default);
+        self.codes.resize_with(n, CodeText::default);
+        self.addrs.resize_with(n, String::new);
+        self.bytes.resize_with(n, String::new);
+        self.galleys.clear();
+        self.galleys.resize(n, None);
+        for (k, idx) in range.enumerate() {
+            let line = &mut self.lines[k];
+            {
+                let mut b = crate::builder::LineBuilder::new(line);
+                src.build_line(idx, &mut b);
+            }
+            compose_code(line, cfg, &mut self.codes[k]);
+            match line.address {
+                Some(a) => format_address(&line.segment, a, cfg.addr_format, &mut self.addrs[k]),
+                None => self.addrs[k].clear(),
+            }
+            format_bytes(&line.bytes, cfg.bytes_max, &mut self.bytes[k]);
+        }
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.lines.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.lines.is_empty()
+    }
+
+    #[must_use]
+    pub fn range(&self) -> Range<usize> {
+        self.first..self.first + self.lines.len()
+    }
+
+    /// Слот кэша по индексу строки источника.
+    #[must_use]
+    pub fn slot(&self, line: usize) -> Option<usize> {
+        line.checked_sub(self.first)
+            .filter(|&k| k < self.lines.len())
+    }
+
+    #[must_use]
+    pub fn get(&self, line: usize) -> Option<(&Line, &CodeText, &str, &str)> {
+        let k = self.slot(line)?;
+        Some((
+            &self.lines[k],
+            &self.codes[k],
+            &self.addrs[k],
+            &self.bytes[k],
+        ))
+    }
+}
+
+/// Состояние листинга между кадрами.
+#[derive(Debug)]
+#[allow(dead_code)] // TODO(Task 6): снять, когда widget.rs начнёт читать поля кадра.
+pub struct ListingState {
+    pub cursor: Option<Cursor>,
+    pub selection: MultiSelection,
+    pub char_sel: Option<CharSelection>,
+    pub highlight: SymbolHighlight,
+    pub history: NavigationHistory,
+    pub bookmarks: Bookmarks,
+    pub editing: Option<EditContext>,
+    /// Прокрутка в строках (дробная — плавный wheel).
+    pub scroll_row: f32,
+    /// Адрес верхней видимой строки — якорь для восстановления прокрутки
+    /// при `version` bump.
+    pub top_address: Option<u64>,
+    /// Пользовательский размер шрифта (Ctrl+wheel); `None` — из конфига.
+    pub font_size: Option<f32>,
+    pub hide_addr: bool,
+    pub hide_bytes: bool,
+    pub goto: Option<GotoPopup>,
+    pub xref_popup: Option<XrefPopup>,
+    pub bookmark_popup: bool,
+    pub copy_as_menu: bool,
+
+    pub(crate) pending: Option<PendingGoto>,
+    pub(crate) pending_push_history: bool,
+    pub(crate) seen_version: Option<u64>,
+    pub(crate) at_bottom: bool,
+    pub(crate) last_line_count: usize,
+    pub(crate) ctx_target: Option<ContextTarget>,
+    pub(crate) cache: LineCache,
+    pub(crate) arrows: Vec<JumpArrow>,
+    pub(crate) lanes: Vec<u8>,
+    /// Drag char-selection в процессе.
+    pub(crate) drag_anchor: Option<(usize, usize)>,
+    /// Sticky header: строка-заголовок текущего кадра (для клика).
+    pub(crate) sticky_line: Option<usize>,
+    pub(crate) sticky_scratch: Option<Box<(Line, CodeText, String, String)>>,
+    pub(crate) copy_buf: String,
+    pub(crate) xref_scratch: Vec<Xref>,
+}
+
+impl Default for ListingState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ListingState {
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            cursor: None,
+            selection: MultiSelection::new(),
+            char_sel: None,
+            highlight: SymbolHighlight::default(),
+            history: NavigationHistory::default(),
+            bookmarks: Bookmarks::new(),
+            editing: None,
+            scroll_row: 0.0,
+            top_address: None,
+            font_size: None,
+            hide_addr: false,
+            hide_bytes: false,
+            goto: None,
+            xref_popup: None,
+            bookmark_popup: false,
+            copy_as_menu: false,
+            pending: None,
+            pending_push_history: false,
+            seen_version: None,
+            at_bottom: false,
+            last_line_count: 0,
+            ctx_target: None,
+            cache: LineCache::default(),
+            arrows: Vec::new(),
+            lanes: Vec::new(),
+            drag_anchor: None,
+            sticky_line: None,
+            sticky_scratch: None,
+            copy_buf: String::new(),
+            xref_scratch: Vec::new(),
+        }
+    }
+
+    /// Индекс строки курсора.
+    #[must_use]
+    pub fn cursor_line(&self) -> Option<usize> {
+        self.cursor.map(|c| c.line)
+    }
+
+    /// Адрес строки курсора.
+    #[must_use]
+    pub fn cursor_address(&self) -> Option<u64> {
+        self.cursor.and_then(|c| c.address)
+    }
+
+    #[must_use]
+    pub fn is_selected(&self, line: usize) -> bool {
+        self.selection.contains(line)
+    }
+
+    /// Прокрутить к строке и поставить на неё курсор на следующем кадре.
+    pub fn scroll_to_line(&mut self, line: usize) {
+        self.pending = Some(PendingGoto::Line(line));
+        self.pending_push_history = false;
+    }
+
+    /// Перейти по адресу (с записью в историю) на следующем кадре.
+    pub fn goto_address(&mut self, addr: u64) {
+        self.pending = Some(PendingGoto::Address(addr));
+        self.pending_push_history = true;
+    }
+
+    /// Открыть popup `Ctrl+G`.
+    pub fn open_goto(&mut self) {
+        self.goto = Some(GotoPopup {
+            buffer: String::new(),
+            error: None,
+            focus_pending: true,
+        });
+    }
+
+    /// Закрыть все всплывающие элементы и редактор.
+    pub fn close_overlays(&mut self) {
+        self.goto = None;
+        self.xref_popup = None;
+        self.bookmark_popup = false;
+        self.copy_as_menu = false;
+        self.editing = None;
+    }
+
+    /// Есть ли активный overlay, перехватывающий клавиатуру.
+    #[must_use]
+    pub fn overlay_open(&self) -> bool {
+        self.goto.is_some()
+            || self.xref_popup.is_some()
+            || self.bookmark_popup
+            || self.copy_as_menu
+            || self.editing.is_some()
+    }
+
+    /// Строки текущего кадра (только чтение) — для приложений, которым
+    /// нужно узнать, что видно.
+    #[must_use]
+    pub fn visible_range(&self) -> Range<usize> {
+        self.cache.range()
+    }
+
+    /// Поставить курсор без прокрутки и без истории (внутреннее).
+    #[allow(dead_code)] // TODO(Task 7)
+    pub(crate) fn set_cursor(&mut self, line: usize, address: Option<u64>) -> bool {
+        let new = Cursor { line, address };
+        let changed = self.cursor != Some(new);
+        self.cursor = Some(new);
+        changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn char_selection_normalizes() {
+        let s = CharSelection {
+            line: 0,
+            start: 10,
+            end: 3,
+        };
+        assert_eq!(s.normalized(), (3, 10));
+        assert!(!s.is_empty());
+    }
+
+    #[test]
+    fn highlight_locked_wins() {
+        let h = SymbolHighlight {
+            hover: Some(1),
+            locked: Some(2),
+        };
+        assert_eq!(h.active(), Some(2));
+        let h = SymbolHighlight {
+            hover: Some(1),
+            locked: None,
+        };
+        assert_eq!(h.active(), Some(1));
+    }
+
+    #[test]
+    fn cache_slot_math() {
+        let mut c = LineCache::default();
+        c.first = 100;
+        c.lines.resize_with(5, Line::default);
+        assert_eq!(c.slot(100), Some(0));
+        assert_eq!(c.slot(104), Some(4));
+        assert_eq!(c.slot(105), None);
+        assert_eq!(c.slot(99), None);
+        assert_eq!(c.range(), 100..105);
+    }
+}

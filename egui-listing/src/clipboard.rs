@@ -1,0 +1,237 @@
+//! Рендер выделения в текст для буфера обмена — семь форматов.
+
+use crate::compose::CodeText;
+use crate::config::CopyFormat;
+use crate::types::Line;
+use std::fmt::Write as _;
+
+/// Одна строка для копирования: уже собранные представления.
+#[derive(Copy, Clone, Debug)]
+pub struct CopyRow<'a> {
+    pub line: &'a Line,
+    pub code: &'a CodeText,
+    pub addr: &'a str,
+    pub bytes: &'a str,
+}
+
+/// Максимум строк за одну операцию копирования — защита от `Ctrl+A` на
+/// миллионе строк (это ~50 МБ текста и секунды сборки).
+pub const MAX_COPY_LINES: usize = 200_000;
+
+/// Собрать текст. `bytes_w` — ширина колонки байтов в символах (для
+/// выравнивания в `Line`); `addr_w` — ширина адреса.
+pub fn render_copy<'a>(
+    format: CopyFormat,
+    rows: impl IntoIterator<Item = CopyRow<'a>>,
+    addr_w: usize,
+    bytes_w: usize,
+    out: &mut String,
+) {
+    out.clear();
+    let mut carray_count = 0usize;
+    for (i, r) in rows.into_iter().take(MAX_COPY_LINES).enumerate() {
+        match format {
+            CopyFormat::Line => {
+                if i > 0 {
+                    out.push('\n');
+                }
+                if r.line.address.is_some() {
+                    let _ = write!(out, "{:<addr_w$}  {:<bytes_w$}  ", r.addr, r.bytes);
+                } else {
+                    // Строки без адреса (разделители) — отступ той же ширины.
+                    let _ = write!(out, "{:<addr_w$}  {:<bytes_w$}  ", "", "");
+                }
+                out.push_str(r.code.text.trim_end());
+            }
+            CopyFormat::Address => {
+                if r.line.address.is_none() {
+                    continue;
+                }
+                if !out.is_empty() {
+                    out.push('\n');
+                }
+                out.push_str(r.addr);
+            }
+            CopyFormat::Bytes => {
+                if r.line.bytes.is_empty() {
+                    continue;
+                }
+                if !out.is_empty() {
+                    out.push('\n');
+                }
+                for (k, b) in r.line.bytes.iter().enumerate() {
+                    if k > 0 {
+                        out.push(' ');
+                    }
+                    let _ = write!(out, "{b:02X}");
+                }
+            }
+            CopyFormat::CArray => {
+                for b in &r.line.bytes {
+                    if carray_count > 0 {
+                        out.push(',');
+                        if carray_count.is_multiple_of(16) {
+                            out.push('\n');
+                        } else {
+                            out.push(' ');
+                        }
+                    }
+                    let _ = write!(out, "0x{b:02X}");
+                    carray_count += 1;
+                }
+            }
+            CopyFormat::Code => {
+                if !r.line.has_code() && r.line.comment.is_none() {
+                    continue;
+                }
+                if !out.is_empty() {
+                    out.push('\n');
+                }
+                out.push_str(r.code.text.trim_end());
+            }
+            CopyFormat::IdaLine => {
+                if i > 0 {
+                    out.push('\n');
+                }
+                let _ = write!(out, "{}\t{}\t{}", r.addr, r.bytes, r.code.text.trim_end());
+            }
+            CopyFormat::Assembly => {
+                let code = r.code.code_only();
+                if code.is_empty() {
+                    continue;
+                }
+                if !out.is_empty() {
+                    out.push('\n');
+                }
+                out.push_str(code);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::builder::LineBuilder;
+    use crate::compose::{compose_code, format_address, format_bytes};
+    use crate::config::ListingConfig;
+    use crate::types::AddrFormat;
+
+    struct Built {
+        line: Line,
+        code: CodeText,
+        addr: String,
+        bytes: String,
+    }
+
+    fn build(addr: u64, bytes: &[u8], mnem: &str, ops: &[&str], comment: Option<&str>) -> Built {
+        let cfg = ListingConfig::default();
+        let mut line = Line::default();
+        {
+            let mut b = LineBuilder::new(&mut line);
+            b.address(addr).segment(".text").bytes(bytes).mnemonic(mnem);
+            for (i, o) in ops.iter().enumerate() {
+                if i > 0 {
+                    b.punct(", ");
+                }
+                b.register(o);
+            }
+            if let Some(c) = comment {
+                b.comment(c);
+            }
+        }
+        let mut code = CodeText::default();
+        compose_code(&line, &cfg, &mut code);
+        let mut a = String::new();
+        format_address(".text", addr, AddrFormat::Compact, &mut a);
+        let mut bs = String::new();
+        format_bytes(bytes, 8, &mut bs);
+        Built {
+            line,
+            code,
+            addr: a,
+            bytes: bs,
+        }
+    }
+
+    fn rows(b: &[Built]) -> Vec<CopyRow<'_>> {
+        b.iter()
+            .map(|x| CopyRow {
+                line: &x.line,
+                code: &x.code,
+                addr: &x.addr,
+                bytes: &x.bytes,
+            })
+            .collect()
+    }
+
+    fn two() -> Vec<Built> {
+        vec![
+            build(
+                0x1000,
+                &[0x48, 0x89, 0xE5],
+                "mov",
+                &["rbp", "rsp"],
+                Some("frame"),
+            ),
+            build(0x1003, &[0xC3], "ret", &[], None),
+        ]
+    }
+
+    #[test]
+    fn line_format_aligned() {
+        let b = two();
+        let mut s = String::new();
+        render_copy(CopyFormat::Line, rows(&b), 8, 23, &mut s);
+        let lines: Vec<&str> = s.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].starts_with("0x1000    48 89 E5"));
+        assert!(lines[0].contains("mov     rbp, rsp"));
+        assert!(lines[0].ends_with("; frame"));
+        assert!(lines[1].starts_with("0x1003    C3"));
+        assert!(lines[1].ends_with("ret"));
+        // Код начинается в одной колонке в обеих строках.
+        assert_eq!(lines[0].find("mov"), lines[1].find("ret"));
+    }
+
+    #[test]
+    fn address_format() {
+        let b = two();
+        let mut s = String::new();
+        render_copy(CopyFormat::Address, rows(&b), 8, 23, &mut s);
+        assert_eq!(s, "0x1000\n0x1003");
+    }
+
+    #[test]
+    fn bytes_and_carray() {
+        let b = two();
+        let mut s = String::new();
+        render_copy(CopyFormat::Bytes, rows(&b), 8, 23, &mut s);
+        assert_eq!(s, "48 89 E5\nC3");
+        render_copy(CopyFormat::CArray, rows(&b), 8, 23, &mut s);
+        assert_eq!(s, "0x48, 0x89, 0xE5, 0xC3");
+    }
+
+    #[test]
+    fn carray_wraps_every_16() {
+        let bytes: Vec<u8> = (0..20).collect();
+        let b = vec![build(0x10, &bytes, "db", &[], None)];
+        let mut s = String::new();
+        render_copy(CopyFormat::CArray, rows(&b), 8, 23, &mut s);
+        assert_eq!(s.lines().count(), 2);
+        assert!(s.lines().next().unwrap().ends_with("0x0F,"));
+    }
+
+    #[test]
+    fn code_ida_assembly() {
+        let b = two();
+        let mut s = String::new();
+        render_copy(CopyFormat::Code, rows(&b), 8, 23, &mut s);
+        assert!(s.starts_with("mov     rbp, rsp"));
+        assert!(s.ends_with("\nret"));
+        render_copy(CopyFormat::IdaLine, rows(&b), 8, 23, &mut s);
+        assert!(s.starts_with("0x1000\t48 89 E5\tmov"));
+        render_copy(CopyFormat::Assembly, rows(&b), 8, 23, &mut s);
+        assert_eq!(s, "mov     rbp, rsp\nret", "без комментария");
+    }
+}
