@@ -1,0 +1,532 @@
+//! Инспектор данных: интерпретации байтов под курсором (целые, float,
+//! символы, указатель, время, GUID, LEB128) и сводка по выделению.
+//!
+//! Отдельный виджет на том же [`HexState`]; собран из стандартных
+//! egui-виджетов — не горячий путь.
+
+use std::fmt::Write as _;
+
+use egui::{Id, RichText, Ui};
+
+use crate::config::{Endian, HexConfig};
+use crate::events::InspectorEvents;
+use crate::source::{HexSource, read_with_holes};
+use crate::state::HexState;
+use crate::theme::HexTheme;
+use crate::view::HexView;
+
+/// Предел выделения для CRC/энтропии (байт).
+const SUMMARY_CAP: u64 = 1 << 20;
+
+fn le_be<const N: usize>(b: &[u8], e: Endian) -> [u8; N] {
+    let mut a = [0u8; N];
+    a.copy_from_slice(&b[..N]);
+    if e == Endian::Big {
+        a.reverse();
+    }
+    a
+}
+
+/// Целые/float/указатель по байтам.
+pub(crate) fn u16_at(b: &[u8], e: Endian) -> u16 {
+    u16::from_le_bytes(le_be::<2>(b, e))
+}
+pub(crate) fn u32_at(b: &[u8], e: Endian) -> u32 {
+    u32::from_le_bytes(le_be::<4>(b, e))
+}
+pub(crate) fn u64_at(b: &[u8], e: Endian) -> u64 {
+    u64::from_le_bytes(le_be::<8>(b, e))
+}
+pub(crate) fn f32_at(b: &[u8], e: Endian) -> f32 {
+    f32::from_le_bytes(le_be::<4>(b, e))
+}
+pub(crate) fn f64_at(b: &[u8], e: Endian) -> f64 {
+    f64::from_le_bytes(le_be::<8>(b, e))
+}
+
+/// Дата по дням от эпохи Unix (алгоритм Хиннанта). `(год, месяц, день)`.
+#[must_use]
+pub fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// `YYYY-MM-DD HH:MM:SS` UTC по секундам Unix; `None` вне 0001..9999.
+#[must_use]
+pub fn format_unix(secs: i64) -> Option<String> {
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let (y, m, d) = civil_from_days(days);
+    if !(1..=9999).contains(&y) {
+        return None;
+    }
+    Some(format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}",
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60
+    ))
+}
+
+/// FILETIME (100 нс от 1601-01-01) → UTC.
+#[must_use]
+pub fn format_filetime(ft: u64) -> Option<String> {
+    const EPOCH_DIFF: i64 = 11_644_473_600;
+    let secs = i64::try_from(ft / 10_000_000).ok()? - EPOCH_DIFF;
+    format_unix(secs)
+}
+
+/// GUID в формате Microsoft (`{8-4-4-4-12}`, первые три поля LE).
+#[must_use]
+pub fn format_guid(b: &[u8; 16]) -> String {
+    format!(
+        "{{{:08X}-{:04X}-{:04X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}}}",
+        u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+        u16::from_le_bytes([b[4], b[5]]),
+        u16::from_le_bytes([b[6], b[7]]),
+        b[8],
+        b[9],
+        b[10],
+        b[11],
+        b[12],
+        b[13],
+        b[14],
+        b[15]
+    )
+}
+
+/// ULEB128: `(значение, длина)`; `None` — не завершён в 10 байтах.
+#[must_use]
+pub fn uleb128(b: &[u8]) -> Option<(u64, usize)> {
+    let mut v: u64 = 0;
+    for (i, &x) in b.iter().take(10).enumerate() {
+        let bits = u64::from(x & 0x7F);
+        // Десятый байт несёт только 1 бит значения.
+        if i == 9 && bits > 1 {
+            return None;
+        }
+        v |= bits << (i * 7);
+        if x & 0x80 == 0 {
+            return Some((v, i + 1));
+        }
+    }
+    None
+}
+
+/// SLEB128.
+#[must_use]
+pub fn sleb128(b: &[u8]) -> Option<(i64, usize)> {
+    let mut v: i64 = 0;
+    let mut shift = 0u32;
+    for (i, &x) in b.iter().take(10).enumerate() {
+        if shift >= 64 {
+            return None;
+        }
+        v |= i64::from(x & 0x7F) << shift;
+        shift += 7;
+        if x & 0x80 == 0 {
+            if shift < 64 && x & 0x40 != 0 {
+                v |= -1i64 << shift;
+            }
+            return Some((v, i + 1));
+        }
+    }
+    None
+}
+
+/// CRC-32 (IEEE 802.3), табличный.
+#[must_use]
+pub fn crc32(data: &[u8]) -> u32 {
+    static TABLE: std::sync::LazyLock<[u32; 256]> = std::sync::LazyLock::new(|| {
+        let mut t = [0u32; 256];
+        for (i, e) in t.iter_mut().enumerate() {
+            let mut c = i as u32;
+            for _ in 0..8 {
+                c = if c & 1 != 0 {
+                    0xEDB8_8320 ^ (c >> 1)
+                } else {
+                    c >> 1
+                };
+            }
+            *e = c;
+        }
+        t
+    });
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in data {
+        crc = TABLE[((crc ^ u32::from(b)) & 0xFF) as usize] ^ (crc >> 8);
+    }
+    !crc
+}
+
+/// Сводка по выделению.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Summary {
+    pub key: (u64, u64, u64, u64),
+    pub sum: u64,
+    pub crc: Option<u32>,
+    pub entropy: Option<f32>,
+}
+
+fn summary(state: &HexState, source: &dyn HexSource, lo: u64, hi: u64) -> Summary {
+    let key = (lo, hi, source.version(), state.patches.version());
+    let n = hi - lo;
+    if n > SUMMARY_CAP {
+        return Summary {
+            key,
+            sum: 0,
+            crc: None,
+            entropy: None,
+        };
+    }
+    let mut buf = vec![0u8; n as usize];
+    state.read_patched(source, lo, &mut buf);
+    let sum = buf.iter().fold(0u64, |a, &b| a.wrapping_add(u64::from(b)));
+    Summary {
+        key,
+        sum,
+        crc: Some(crc32(&buf)),
+        entropy: Some(crate::detect::shannon(&buf)),
+    }
+}
+
+/// Значение с копированием по клику.
+fn value_row(
+    ui: &mut Ui,
+    theme: &HexTheme,
+    label: &str,
+    value: &str,
+    events: &mut InspectorEvents,
+) -> egui::Response {
+    ui.label(RichText::new(label).monospace().color(theme.fg_dim));
+    let r = ui
+        .add(
+            egui::Label::new(RichText::new(value).monospace().color(theme.fg))
+                .sense(egui::Sense::click()),
+        )
+        .on_hover_text("Клик — копировать");
+    if r.clicked() {
+        ui.ctx().copy_text(value.to_owned());
+        events.copied = true;
+    }
+    ui.end_row();
+    r
+}
+
+/// Инспектор данных под курсором.
+pub fn hex_inspector(
+    ui: &mut Ui,
+    id: Id,
+    source: &dyn HexSource,
+    cfg: &HexConfig,
+    theme: &HexTheme,
+    state: &mut HexState,
+    view: &dyn HexView,
+) -> InspectorEvents {
+    let mut events = InspectorEvents::default();
+    let len = source.len();
+    let base = source.base();
+    if len == 0 {
+        ui.weak("Источник пуст");
+        return events;
+    }
+    let off = state.cursor.min(len - 1);
+    let addr = base.wrapping_add(off);
+    let mut buf = [0u8; 16];
+    let mut valid = [false; 16];
+    let want = 16usize.min((len - off) as usize);
+    read_with_holes(source, off, &mut buf[..want], &mut valid[..want]);
+    state.patches.apply_to(&mut buf[..want], off);
+    for (i, v) in valid.iter_mut().enumerate().take(want) {
+        if state.patches.is_patched(off + i as u64) {
+            *v = true;
+        }
+    }
+    let avail = valid.iter().position(|&v| !v).unwrap_or(want);
+    let mut endian = state.inspector_endian(cfg);
+
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(format!("0x{addr:X}"))
+                .monospace()
+                .strong()
+                .color(theme.fg),
+        );
+        if base != 0 {
+            ui.weak(format!("+0x{off:X}"));
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .selectable_value(&mut endian, Endian::Big, "BE")
+                .changed()
+                | ui.selectable_value(&mut endian, Endian::Little, "LE")
+                    .changed()
+            {
+                state.inspector_endian = Some(endian);
+            }
+        });
+    });
+    ui.separator();
+    let e = endian;
+    let b = &buf[..];
+    let dash = "—".to_owned();
+    let mut s = String::new();
+
+    egui::Grid::new(id.with("grid"))
+        .num_columns(2)
+        .spacing([12.0, 2.0])
+        .striped(false)
+        .show(ui, |ui| {
+            let ev = &mut events;
+            // Целые.
+            if avail >= 1 {
+                let _ = write!(
+                    s,
+                    "{}  {}  0x{:02X}  0b{:08b}",
+                    b[0], b[0] as i8, b[0], b[0]
+                );
+                value_row(ui, theme, "u8 / i8", &s, ev);
+                s.clear();
+            } else {
+                value_row(ui, theme, "u8 / i8", &dash, ev);
+            }
+            if avail >= 2 {
+                let v = u16_at(b, e);
+                let _ = write!(s, "{v}  {}  0x{v:04X}", v as i16);
+                value_row(ui, theme, "u16 / i16", &s, ev);
+                s.clear();
+            } else {
+                value_row(ui, theme, "u16 / i16", &dash, ev);
+            }
+            if avail >= 4 {
+                let v = u32_at(b, e);
+                let _ = write!(s, "{v}  {}  0x{v:08X}", v as i32);
+                value_row(ui, theme, "u32 / i32", &s, ev);
+                s.clear();
+                let _ = write!(s, "{}", f32_at(b, e));
+                value_row(ui, theme, "f32", &s, ev);
+                s.clear();
+            } else {
+                value_row(ui, theme, "u32 / i32", &dash, ev);
+                value_row(ui, theme, "f32", &dash, ev);
+            }
+            if avail >= 8 {
+                let v = u64_at(b, e);
+                let _ = write!(s, "{v}  {}  0x{v:016X}", v as i64);
+                value_row(ui, theme, "u64 / i64", &s, ev);
+                s.clear();
+                let _ = write!(s, "{}", f64_at(b, e));
+                value_row(ui, theme, "f64", &s, ev);
+                s.clear();
+            } else {
+                value_row(ui, theme, "u64 / i64", &dash, ev);
+                value_row(ui, theme, "f64", &dash, ev);
+            }
+            // Символы.
+            if avail >= 1 {
+                let c = b[0];
+                if (0x20..=0x7E).contains(&c) {
+                    let _ = write!(s, "'{}'", char::from(c));
+                } else {
+                    let _ = write!(s, "\\x{c:02X}");
+                }
+                if let Some(ch) = std::str::from_utf8(&b[..avail.min(4)])
+                    .ok()
+                    .or_else(|| b[..avail.min(4)].utf8_chunks().next().map(|ch| ch.valid()))
+                    .and_then(|st| st.chars().next())
+                    .filter(|ch| !ch.is_ascii())
+                {
+                    let _ = write!(s, "   UTF-8 '{ch}'");
+                }
+                if avail >= 2 {
+                    let u = u16::from_le_bytes([b[0], b[1]]);
+                    if let Some(ch) = char::from_u32(u32::from(u)).filter(|c| !c.is_control()) {
+                        let _ = write!(s, "   UTF-16 '{ch}'");
+                    }
+                }
+                value_row(ui, theme, "символ", &s, ev);
+                s.clear();
+            }
+            // Указатель.
+            let psz = usize::from(cfg.detect.pointer_size.clamp(2, 8));
+            if avail >= psz {
+                let mut p = [0u8; 8];
+                p[..psz].copy_from_slice(&b[..psz]);
+                let v = if e == Endian::Big {
+                    let mut q = [0u8; 8];
+                    q[8 - psz..].copy_from_slice(&b[..psz]);
+                    u64::from_be_bytes(q)
+                } else {
+                    u64::from_le_bytes(p)
+                };
+                let _ = write!(s, "0x{v:X}");
+                if let Some(name) = view.resolve_pointer(v) {
+                    let _ = write!(s, "  {name}");
+                }
+                let inside = v >= base && v < base.wrapping_add(len);
+                ui.label(RichText::new("указатель").monospace().color(theme.fg_dim));
+                ui.horizontal(|ui| {
+                    let r = ui.add(
+                        egui::Label::new(RichText::new(&s).monospace().color(if inside {
+                            theme.detect_pointer
+                        } else {
+                            theme.fg
+                        }))
+                        .sense(egui::Sense::click()),
+                    );
+                    if r.clicked() {
+                        ui.ctx().copy_text(s.clone());
+                        ev.copied = true;
+                    }
+                    if inside && ui.small_button("→").on_hover_text("Перейти").clicked() {
+                        ev.follow = Some(v);
+                    }
+                });
+                ui.end_row();
+                s.clear();
+                // RVA → VA.
+                if avail >= 4 {
+                    let rva = u32_at(b, e);
+                    let _ = write!(s, "0x{:X}", base.wrapping_add(u64::from(rva)));
+                    value_row(ui, theme, "RVA → VA", &s, ev);
+                    s.clear();
+                }
+            } else {
+                value_row(ui, theme, "указатель", &dash, ev);
+            }
+            // Время.
+            if avail >= 4 {
+                let t = format_unix(i64::from(u32_at(b, e))).unwrap_or_else(|| dash.clone());
+                value_row(ui, theme, "unix32", &t, ev);
+            }
+            if avail >= 8 {
+                let t = format_unix(u64_at(b, e) as i64).unwrap_or_else(|| dash.clone());
+                value_row(ui, theme, "unix64", &t, ev);
+                let t = format_filetime(u64_at(b, e)).unwrap_or_else(|| dash.clone());
+                value_row(ui, theme, "FILETIME", &t, ev);
+            }
+            // GUID.
+            if avail >= 16 {
+                let mut g = [0u8; 16];
+                g.copy_from_slice(&b[..16]);
+                let t = format_guid(&g);
+                value_row(ui, theme, "GUID", &t, ev);
+            }
+            // LEB128.
+            if avail >= 1 {
+                match uleb128(&b[..avail]) {
+                    Some((v, n)) => {
+                        let _ = write!(s, "{v}  ({n} байт)");
+                    }
+                    None => s.push('—'),
+                }
+                value_row(ui, theme, "ULEB128", &s, ev);
+                s.clear();
+                match sleb128(&b[..avail]) {
+                    Some((v, n)) => {
+                        let _ = write!(s, "{v}  ({n} байт)");
+                    }
+                    None => s.push('—'),
+                }
+                value_row(ui, theme, "SLEB128", &s, ev);
+                s.clear();
+            }
+        });
+
+    // Сводка по выделению.
+    if let Some((lo, hi)) = state.sel {
+        let hi = hi.min(len);
+        if hi > lo {
+            ui.separator();
+            let sm = summary(state, source, lo, hi);
+            ui.label(
+                RichText::new(format!(
+                    "Выделение 0x{:X}..0x{:X}  ({} байт)",
+                    base.wrapping_add(lo),
+                    base.wrapping_add(hi),
+                    hi - lo
+                ))
+                .monospace()
+                .color(theme.fg),
+            );
+            egui::Grid::new(id.with("sel_grid"))
+                .num_columns(2)
+                .spacing([12.0, 2.0])
+                .show(ui, |ui| {
+                    let ev = &mut events;
+                    let t = format!("{}  0x{:X}", sm.sum, sm.sum);
+                    value_row(ui, theme, "сумма", &t, ev);
+                    let t = sm.crc.map_or(dash.clone(), |c| format!("0x{c:08X}"));
+                    value_row(ui, theme, "CRC-32", &t, ev);
+                    let t = sm
+                        .entropy
+                        .map_or(dash.clone(), |e| format!("{e:.3} бит/байт"));
+                    value_row(ui, theme, "энтропия", &t, ev);
+                });
+            if hi - lo > SUMMARY_CAP {
+                ui.weak("CRC/энтропия — только для выделений до 1 МиБ");
+            }
+        }
+    }
+    events
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dates() {
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+        assert_eq!(civil_from_days(19_723), (2024, 1, 1));
+        assert_eq!(civil_from_days(-1), (1969, 12, 31));
+        assert_eq!(format_unix(0).unwrap(), "1970-01-01 00:00:00");
+        assert_eq!(format_unix(1_700_000_000).unwrap(), "2023-11-14 22:13:20");
+        assert_eq!(format_unix(-86_400).unwrap(), "1969-12-31 00:00:00");
+        assert!(format_unix(i64::MAX / 4).is_none());
+        // FILETIME для 1970-01-01.
+        assert_eq!(
+            format_filetime(116_444_736_000_000_000).unwrap(),
+            "1970-01-01 00:00:00"
+        );
+        assert!(format_filetime(0).is_some(), "1601-01-01");
+        assert_eq!(format_filetime(0).unwrap(), "1601-01-01 00:00:00");
+    }
+
+    #[test]
+    fn guid_leb_crc() {
+        let g: [u8; 16] = [
+            0x33, 0x22, 0x11, 0x00, 0x55, 0x44, 0x77, 0x66, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD,
+            0xEE, 0xFF,
+        ];
+        assert_eq!(format_guid(&g), "{00112233-4455-6677-8899-AABBCCDDEEFF}");
+        assert_eq!(uleb128(&[0xE5, 0x8E, 0x26]), Some((624_485, 3)));
+        assert_eq!(uleb128(&[0x80]), None);
+        assert_eq!(sleb128(&[0xC0, 0xBB, 0x78]), Some((-123_456, 3)));
+        assert_eq!(sleb128(&[0x7F]), Some((-1, 1)));
+        assert_eq!(sleb128(&[0x3F]), Some((63, 1)));
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+        assert_eq!(crc32(b""), 0);
+    }
+
+    #[test]
+    fn endian_helpers() {
+        let b = [0x78, 0x56, 0x34, 0x12, 0, 0, 0, 0];
+        assert_eq!(u32_at(&b, Endian::Little), 0x1234_5678);
+        assert_eq!(u32_at(&b, Endian::Big), 0x7856_3412);
+        assert_eq!(u16_at(&b, Endian::Big), 0x7856);
+        assert_eq!(u64_at(&b, Endian::Little), 0x1234_5678);
+        let f = 1.5f32.to_le_bytes();
+        assert_eq!(f32_at(&f, Endian::Little), 1.5);
+        let d = 2.5f64.to_be_bytes();
+        assert_eq!(f64_at(&d, Endian::Big), 2.5);
+    }
+}

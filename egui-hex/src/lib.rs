@@ -12,21 +12,33 @@
 //!
 //! Дизайн: `docs/superpowers/specs/2026-09-19-egui-hex-design.md`.
 
+pub mod clipboard;
 pub mod config;
 pub(crate) mod detect;
 pub mod events;
 pub(crate) mod glyphs;
+pub(crate) mod input;
+pub mod inspector;
 pub mod keymap;
-pub(crate) mod layout;
+/// Геометрия колонок — для тестов и потребителей, которым нужна позиция байта на экране.
+#[doc(hidden)]
+pub mod layout;
+pub(crate) mod overview;
 pub mod patches;
+pub(crate) mod popups;
 pub mod regions;
+pub(crate) mod render;
+pub mod search;
 pub mod source;
+pub mod state;
 pub(crate) mod style;
 pub mod theme;
 pub mod undo;
 pub mod view;
+pub(crate) mod widget;
 pub(crate) mod window;
 
+pub use clipboard::{base64, format_bytes, parse_paste};
 pub use config::{
     AddressWidth, BytesPerRow, CopyFormat, DetectConfig, EditMode, Endian, HexConfig, OverviewMode,
     Radix, RegionStyle, SearchConfig, TextEncoding, Unit, cell_chars,
@@ -35,10 +47,14 @@ pub use detect::shannon;
 pub use egui_mods_core::bookmarks::{BookmarkEntry, Bookmarks};
 pub use egui_mods_core::history::{Anchor, NavigationHistory};
 pub use events::{Column, HexEvents, HexTarget, Hint, HintKind, HintLine, InspectorEvents};
+pub use inspector::hex_inspector;
 pub use keymap::{KeyMap, SLOT_KEYS};
 pub use patches::{PatchRun, Patches};
 pub use regions::{HexRegions, Region, RegionId, RegionKind};
+pub use search::{Pattern, SearchJob, SearchQuery, SearchState};
 pub use source::{BytesSource, HexSource};
+pub use state::{GotoPopup, HexState, ScrollAlign, SearchMode, SearchPopup};
 pub use theme::{ACCENT, ByteCategory, HexTheme};
 pub use undo::{Edit, EditKind, UndoStack};
 pub use view::{HexView, NoView};
+pub use widget::hex_view;

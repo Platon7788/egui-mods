@@ -1,0 +1,1047 @@
+//! Ввод: мышь (клики, drag-выделение, скроллбар, overview), клавиатура
+//! (навигация, хоткеи, правка ниблами/символами, вставка).
+//!
+//! Порядок проверки хоткеев — от специфичных к общим: egui
+//! `consume_shortcut` игнорирует «лишние» Shift/Alt.
+
+use egui::{KeyboardShortcut, Pos2, Response, Ui};
+
+use crate::clipboard::{format_bytes, parse_paste};
+use crate::config::{CopyFormat, EditMode, HexConfig};
+use crate::events::{Column, HexEvents, HexTarget};
+use crate::keymap::{KeyMap, SLOT_KEYS};
+use crate::layout::{Geometry, Hit};
+use crate::regions::HexRegions;
+use crate::render::scrollbar_rects;
+use crate::source::HexSource;
+use crate::state::{COPY_CAP, Drag, EditState, HexState, Pending, ScrollAlign};
+use crate::theme::HexTheme;
+use crate::undo::EditKind;
+use crate::view::HexView;
+use crate::widget::{scroll_target, scroll_to_row};
+
+/// Контекст кадра для подсистем ввода/overlays.
+pub(crate) struct FrameCtx<'a> {
+    pub g: &'a Geometry,
+    pub cfg: &'a HexConfig,
+    pub theme: &'a HexTheme,
+    pub keymap: &'a KeyMap,
+    pub source: &'a dyn HexSource,
+    pub regions: &'a HexRegions,
+    pub view: &'a dyn HexView,
+    pub len: u64,
+    pub base: u64,
+    pub now: f64,
+    pub first: u64,
+    pub frac: f32,
+    pub last: u64,
+    pub max_scroll: f64,
+    pub rows_fitting: f32,
+}
+
+impl FrameCtx<'_> {
+    /// Шаг курсора в активной колонке.
+    #[inline]
+    fn step(&self, column: Column) -> u64 {
+        match column {
+            Column::Data => self.g.unit_bytes as u64,
+            Column::Text => 1,
+        }
+    }
+
+    /// Начало юнита для смещения.
+    #[inline]
+    fn unit_start(&self, off: u64, column: Column) -> u64 {
+        let s = self.step(column);
+        off - off % s
+    }
+
+    #[inline]
+    fn addr(&self, off: u64) -> u64 {
+        self.base.wrapping_add(off)
+    }
+}
+
+fn pressed(ui: &mut Ui, s: &KeyboardShortcut) -> bool {
+    ui.input_mut(|i| i.consume_shortcut(s))
+}
+
+fn pressed_count(ui: &mut Ui, s: &KeyboardShortcut) -> usize {
+    ui.input_mut(|i| i.count_and_consume_key(s.modifiers, s.logical_key))
+}
+
+// ─── Курсор и выделение ───────────────────────────────────────────────
+
+/// Показать строку курсора (минимальный сдвиг).
+fn ensure_cursor_visible(ctx: &FrameCtx<'_>, state: &mut HexState) {
+    if ctx.len == 0 {
+        return;
+    }
+    let row = state.cursor / ctx.g.bpr as u64;
+    let target = scroll_target(
+        state,
+        ctx.rows_fitting,
+        row,
+        ScrollAlign::Nearest,
+        ctx.max_scroll,
+    );
+    scroll_to_row(state, ctx.cfg, target, ctx.now);
+}
+
+/// Переместить курсор; `extend` — растянуть выделение от якоря.
+pub(crate) fn move_cursor(
+    ctx: &FrameCtx<'_>,
+    state: &mut HexState,
+    events: &mut HexEvents,
+    target: u64,
+    extend: bool,
+) {
+    if ctx.len == 0 {
+        return;
+    }
+    commit_pending_nibble(ctx, state, events);
+    let target = ctx.unit_start(target.min(ctx.len - 1), state.column);
+    let step = ctx.step(state.column);
+    if extend {
+        let a = ctx.unit_start(state.anchor.min(ctx.len - 1), state.column);
+        let (lo, hi) = if target >= a {
+            (a, (target + step).min(ctx.len))
+        } else {
+            (target, (a + step).min(ctx.len))
+        };
+        let new_sel = Some((lo, hi));
+        if state.sel != new_sel {
+            state.sel = new_sel;
+            events.selection_changed = true;
+        }
+    } else {
+        state.anchor = target;
+        if state.sel.is_some() {
+            state.sel = None;
+            events.selection_changed = true;
+        }
+    }
+    if state.cursor != target {
+        state.cursor = target;
+        events.cursor_moved = Some(ctx.addr(target));
+        if state.editing.is_some() {
+            state.undo.break_coalescing();
+        }
+    }
+    ensure_cursor_visible(ctx, state);
+}
+
+/// Закоммитить одиночный верхний нибл (уход с байта).
+pub(crate) fn commit_pending_nibble(
+    ctx: &FrameCtx<'_>,
+    state: &mut HexState,
+    events: &mut HexEvents,
+) {
+    let Some(es) = state.editing.as_mut() else {
+        return;
+    };
+    let Some(hi) = es.nibble.take() else { return };
+    if state.cursor >= ctx.len {
+        return;
+    }
+    let cur = state.byte_at(ctx.source, state.cursor).unwrap_or(0);
+    let new = (hi << 4) | (cur & 0x0F);
+    if state.write_bytes_kind(ctx.source, state.cursor, &[new], EditKind::Hex, ctx.now) {
+        events.patches_changed = true;
+    }
+}
+
+fn enter_edit(ctx: &FrameCtx<'_>, state: &mut HexState) -> bool {
+    let ok = match state.column {
+        Column::Data => ctx.cfg.data_editable(),
+        Column::Text => ctx.cfg.text_editable(),
+    };
+    if ok && ctx.len > 0 {
+        state.editing = Some(EditState::default());
+        state.last_edit_time = ctx.now;
+    }
+    ok
+}
+
+fn leave_edit(ctx: &FrameCtx<'_>, state: &mut HexState, events: &mut HexEvents) {
+    commit_pending_nibble(ctx, state, events);
+    state.editing = None;
+    state.undo.break_coalescing();
+}
+
+/// Выделить регион верхнего слоя в смещении.
+fn select_region_at(
+    ctx: &FrameCtx<'_>,
+    state: &mut HexState,
+    events: &mut HexEvents,
+    off: u64,
+) -> bool {
+    let Some(id) = ctx.regions.at(ctx.addr(off)) else {
+        return false;
+    };
+    let Some(r) = ctx.regions.get(id) else {
+        return false;
+    };
+    let lo = r.start.wrapping_sub(ctx.base).min(ctx.len);
+    let hi = r.end.wrapping_sub(ctx.base).min(ctx.len);
+    if hi <= lo {
+        return false;
+    }
+    state.sel = Some((lo, hi));
+    state.anchor = lo;
+    state.cursor = lo;
+    events.selection_changed = true;
+    events.cursor_moved = Some(ctx.addr(lo));
+    true
+}
+
+/// Выделить `[lo, hi)`.
+fn select_range(
+    ctx: &FrameCtx<'_>,
+    state: &mut HexState,
+    events: &mut HexEvents,
+    lo: u64,
+    hi: u64,
+) {
+    let hi = hi.min(ctx.len);
+    if hi <= lo {
+        return;
+    }
+    state.sel = Some((lo, hi));
+    state.anchor = lo;
+    state.cursor = lo;
+    events.selection_changed = true;
+    events.cursor_moved = Some(ctx.addr(lo));
+}
+
+/// Переход по детектированному указателю под курсором.
+fn follow_pointer_at(state: &HexState, events: &mut HexEvents, off: u64) -> bool {
+    let Some(p) = state.detected.pointer_at(off) else {
+        return false;
+    };
+    events.follow = Some(p.value);
+    true
+}
+
+// ─── Копирование / вставка ────────────────────────────────────────────
+
+/// Скопировать выделение (или байт под курсором) в буфер.
+pub(crate) fn copy_selection(
+    ui: &Ui,
+    ctx: &FrameCtx<'_>,
+    state: &HexState,
+    events: &mut HexEvents,
+    fmt: CopyFormat,
+) {
+    if ctx.len == 0 {
+        return;
+    }
+    let (lo, hi) = state
+        .sel
+        .unwrap_or((state.cursor, state.cursor + ctx.step(state.column)));
+    let hi = hi.min(ctx.len).min(lo + COPY_CAP);
+    if hi <= lo {
+        return;
+    }
+    let mut buf = vec![0u8; (hi - lo) as usize];
+    state.read_patched(ctx.source, lo, &mut buf);
+    let text = format_bytes(
+        &buf,
+        fmt,
+        ctx.cfg.uppercase,
+        ctx.cfg.text_encoding,
+        ctx.addr(lo),
+        ctx.g.bpr,
+    );
+    ui.ctx().copy_text(text);
+    events.copied = true;
+}
+
+/// Вставить поверх с курсора.
+pub(crate) fn paste_text(
+    ctx: &FrameCtx<'_>,
+    state: &mut HexState,
+    events: &mut HexEvents,
+    text: &str,
+) {
+    if ctx.cfg.edit == EditMode::ReadOnly || ctx.len == 0 {
+        return;
+    }
+    let bytes = parse_paste(text, ctx.cfg.text_encoding);
+    if bytes.is_empty() {
+        return;
+    }
+    // Вставка в выделение — не длиннее выделения.
+    let start = state.sel.map_or(state.cursor, |(lo, _)| lo);
+    let max = state
+        .sel
+        .map_or(bytes.len() as u64, |(lo, hi)| (hi - lo).max(1))
+        .min(ctx.len - start);
+    let n = bytes.len().min(max as usize);
+    if state.write_bytes_kind(ctx.source, start, &bytes[..n], EditKind::Paste, ctx.now) {
+        events.patches_changed = true;
+    }
+    let end = start + n as u64;
+    state.sel = Some((start, end));
+    state.anchor = start;
+    state.cursor = (end - 1).min(ctx.len - 1);
+    events.selection_changed = true;
+    events.cursor_moved = Some(ctx.addr(state.cursor));
+}
+
+// ─── История ──────────────────────────────────────────────────────────
+
+fn history_step(ctx: &FrameCtx<'_>, state: &mut HexState, events: &mut HexEvents, back: bool) {
+    let cur = state.anchor_now(ctx.base, ctx.g.bpr);
+    let target = if back {
+        state.history.back(cur)
+    } else {
+        state.history.forward(cur)
+    };
+    let Some(a) = target else { return };
+    let off = a.address.wrapping_sub(ctx.base);
+    if off >= ctx.len {
+        return;
+    }
+    commit_pending_nibble(ctx, state, events);
+    state.cursor = off;
+    state.anchor = off;
+    state.sel = None;
+    state.editing = None;
+    events.cursor_moved = Some(a.address);
+    events.navigated = Some(a.address);
+    events.selection_changed = true;
+    // Восстановить сдвиг строки курсора от верха.
+    let row = off / ctx.g.bpr as u64;
+    let target = (row.saturating_sub(a.viewport_offset as u64) as f64).clamp(0.0, ctx.max_scroll);
+    scroll_to_row(state, ctx.cfg, target, ctx.now);
+}
+
+// ─── Мышь ─────────────────────────────────────────────────────────────
+
+/// Цель контекстного меню по hit-test.
+fn context_target(ctx: &FrameCtx<'_>, state: &HexState, hit: Hit) -> HexTarget {
+    match hit {
+        Hit::Cell { offset, .. } => HexTarget::Byte {
+            addr: ctx.addr(offset),
+            region: ctx.regions.at(ctx.addr(offset)),
+        },
+        Hit::Address(row_off) => HexTarget::Address(ctx.addr(row_off)),
+        Hit::Overview(t) => HexTarget::Overview(ctx.addr(state.overview.offset_at(t))),
+        Hit::Header => HexTarget::Header,
+        Hit::Scrollbar | Hit::Empty => HexTarget::Empty,
+    }
+}
+
+/// Форматировать адрес как литерал `0x…` по ширине колонки.
+fn address_literal(ctx: &FrameCtx<'_>, addr: u64) -> String {
+    let d = ctx.g.addr_digits;
+    if ctx.cfg.uppercase {
+        format!("0x{addr:0d$X}")
+    } else {
+        format!("0x{addr:0d$x}")
+    }
+}
+
+pub(crate) fn handle_pointer(
+    ui: &mut Ui,
+    resp: &Response,
+    ctx: &FrameCtx<'_>,
+    state: &mut HexState,
+    events: &mut HexEvents,
+) {
+    let g = ctx.g;
+    let hover_pos = ui.input(|i| i.pointer.hover_pos());
+    let overlay = state.overlay_open();
+    state.hover = match hover_pos {
+        Some(p) if !overlay && ui.rect_contains_pointer(g.outer) => {
+            Some(g.hit(p, ctx.first, ctx.frac, ctx.len))
+        }
+        _ => None,
+    };
+    if overlay {
+        return;
+    }
+    let modifiers = ui.input(|i| i.modifiers);
+    let press = ui.input(|i| i.pointer.press_origin());
+    let ipos = resp.interact_pointer_pos().or(hover_pos);
+
+    // ── Drag: начало ─────────────────────────────────────────────────
+    if resp.drag_started_by(egui::PointerButton::Primary) {
+        let p = press.or(ipos).unwrap_or(Pos2::ZERO);
+        state.drag = match g.hit(p, ctx.first, ctx.frac, ctx.len) {
+            Hit::Scrollbar => {
+                let grab = scrollbar_rects(g, state.scroll_row, ctx.max_scroll)
+                    .map(|(_, thumb)| {
+                        if thumb.contains(p) {
+                            p.y - thumb.top()
+                        } else {
+                            thumb.height() * 0.5
+                        }
+                    })
+                    .unwrap_or(0.0);
+                Some(Drag::Scrollbar(grab))
+            }
+            Hit::Overview(_) => Some(Drag::Overview),
+            Hit::Cell { offset, column, .. } => {
+                commit_pending_nibble(ctx, state, events);
+                if state.column != column {
+                    state.editing = None;
+                }
+                state.column = column;
+                let a = ctx.unit_start(offset, column);
+                if modifiers.shift {
+                    // Shift+drag — продолжаем от старого якоря.
+                } else {
+                    state.anchor = a;
+                }
+                Some(Drag::Select)
+            }
+            Hit::Address(row_off) => {
+                commit_pending_nibble(ctx, state, events);
+                state.editing = None;
+                state.anchor = row_off;
+                Some(Drag::Select)
+            }
+            _ => None,
+        };
+        state.scroll_anim = None;
+    }
+
+    // ── Drag: продолжение ────────────────────────────────────────────
+    if resp.dragged()
+        && let Some(d) = state.drag
+        && let Some(p) = ipos
+    {
+        match d {
+            Drag::Scrollbar(grab) => {
+                if let Some((track, thumb)) = scrollbar_rects(g, state.scroll_row, ctx.max_scroll) {
+                    let span = (track.height() - thumb.height()).max(1.0);
+                    let t = ((p.y - grab - track.top()) / span).clamp(0.0, 1.0);
+                    state.scroll_anim = None;
+                    state.scroll_row = f64::from(t) * ctx.max_scroll;
+                }
+            }
+            Drag::Overview => {
+                if let Some(ov) = g.overview {
+                    let t = ((p.y - ov.top()) / ov.height().max(1.0)).clamp(0.0, 1.0);
+                    let off = state.overview.offset_at(t);
+                    let row = off / g.bpr as u64;
+                    state.scroll_anim = None;
+                    state.scroll_row = scroll_target(
+                        state,
+                        ctx.rows_fitting,
+                        row,
+                        ScrollAlign::Center,
+                        ctx.max_scroll,
+                    );
+                }
+            }
+            Drag::Select => {
+                // Зажим в body: выше/ниже — автопрокрутка.
+                let mut q = p;
+                let above = p.y < g.body.top();
+                let below = p.y >= g.body.bottom();
+                q.y = q.y.clamp(g.body.top(), g.body.bottom() - 0.01);
+                q.x = q.x.clamp(
+                    g.data_x,
+                    g.text_x.map_or(g.data_right(), |tx| tx + g.text_w) - 0.01,
+                );
+                if above || below {
+                    state.scroll_anim = None;
+                    state.scroll_row = (state.scroll_row + if above { -0.5 } else { 0.5 })
+                        .clamp(0.0, ctx.max_scroll);
+                    ui.ctx().request_repaint();
+                }
+                if let Hit::Cell { offset, column, .. } = g.hit(q, ctx.first, ctx.frac, ctx.len) {
+                    let step = ctx.step(column);
+                    let off = ctx.unit_start(offset, column);
+                    let a = state.anchor.min(ctx.len.saturating_sub(1));
+                    let (lo, hi) = if off >= a {
+                        (a, (off + step).min(ctx.len))
+                    } else {
+                        (off, (a + step).min(ctx.len))
+                    };
+                    let new_sel = Some((lo, hi));
+                    if state.sel != new_sel {
+                        state.sel = new_sel;
+                        events.selection_changed = true;
+                    }
+                    if state.cursor != off {
+                        state.cursor = off;
+                        events.cursor_moved = Some(ctx.addr(off));
+                    }
+                }
+            }
+        }
+    }
+    if resp.drag_stopped() {
+        state.drag = None;
+    }
+
+    // ── Клики ────────────────────────────────────────────────────────
+    let Some(p) = ipos else { return };
+    let hit = g.hit(p, ctx.first, ctx.frac, ctx.len);
+
+    if resp.secondary_clicked() {
+        if let Hit::Cell { offset, column, .. } = hit
+            && state.sel.is_none_or(|(lo, hi)| offset < lo || offset >= hi)
+        {
+            commit_pending_nibble(ctx, state, events);
+            state.column = column;
+            let off = ctx.unit_start(offset, column);
+            state.cursor = off;
+            state.anchor = off;
+            events.cursor_moved = Some(ctx.addr(off));
+        }
+        events.context = Some((context_target(ctx, state, hit), p));
+        return;
+    }
+
+    if resp.clicked() {
+        match hit {
+            Hit::Cell { offset, column, .. } => {
+                commit_pending_nibble(ctx, state, events);
+                if state.column != column {
+                    state.editing = None;
+                }
+                state.column = column;
+                let off = ctx.unit_start(offset, column);
+                if modifiers.shift {
+                    let step = ctx.step(column);
+                    let a = ctx.unit_start(state.anchor.min(ctx.len - 1), column);
+                    let (lo, hi) = if off >= a {
+                        (a, (off + step).min(ctx.len))
+                    } else {
+                        (off, (a + step).min(ctx.len))
+                    };
+                    state.sel = Some((lo, hi));
+                    events.selection_changed = true;
+                } else {
+                    state.anchor = off;
+                    if state.sel.is_some() {
+                        state.sel = None;
+                        events.selection_changed = true;
+                    }
+                }
+                if state.cursor != off {
+                    if state.editing.is_some() {
+                        state.undo.break_coalescing();
+                    }
+                    state.cursor = off;
+                    events.cursor_moved = Some(ctx.addr(off));
+                }
+            }
+            Hit::Address(row_off) => {
+                commit_pending_nibble(ctx, state, events);
+                state.editing = None;
+                if modifiers.shift {
+                    let a = state.anchor.min(ctx.len.saturating_sub(1));
+                    let (lo, hi) = if row_off >= a {
+                        (a, (row_off + g.bpr as u64).min(ctx.len))
+                    } else {
+                        (row_off, (a + 1).min(ctx.len))
+                    };
+                    state.sel = Some((lo, hi));
+                } else {
+                    state.anchor = row_off;
+                    state.sel = None;
+                }
+                events.selection_changed = true;
+                if state.cursor != row_off {
+                    state.cursor = row_off;
+                    events.cursor_moved = Some(ctx.addr(row_off));
+                }
+            }
+            Hit::Scrollbar => {
+                if let Some((_, thumb)) = scrollbar_rects(g, state.scroll_row, ctx.max_scroll)
+                    && !thumb.contains(p)
+                {
+                    let page = f64::from(ctx.rows_fitting.floor().max(1.0));
+                    let target = if p.y < thumb.top() {
+                        state.scroll_row - page
+                    } else {
+                        state.scroll_row + page
+                    };
+                    scroll_to_row(state, ctx.cfg, target.clamp(0.0, ctx.max_scroll), ctx.now);
+                }
+            }
+            Hit::Overview(t) => {
+                let off = state.overview.offset_at(t);
+                state.pending = Some(Pending::Scroll {
+                    offset: off,
+                    align: ScrollAlign::Center,
+                });
+            }
+            Hit::Header | Hit::Empty => {}
+        }
+    }
+
+    if resp.double_clicked() {
+        match hit {
+            Hit::Cell { offset, .. } => {
+                events.double_clicked = Some((ctx.addr(offset), state.column));
+                if modifiers.command {
+                    select_region_at(ctx, state, events, offset);
+                } else if ctx.cfg.edit == EditMode::Explicit && enter_edit(ctx, state) {
+                    state.sel = None;
+                } else if !select_region_at(ctx, state, events, offset) {
+                    // Группа (или юнит, если групп нет).
+                    let gb = u64::from(ctx.cfg.group_bytes).max(g.unit_bytes as u64);
+                    let lo = offset - offset % gb;
+                    select_range(ctx, state, events, lo, lo + gb);
+                }
+            }
+            Hit::Address(row_off) => {
+                let lit = address_literal(ctx, ctx.addr(row_off));
+                ui.ctx().copy_text(lit);
+                events.copied = true;
+                state.flash = Some(crate::state::Flash {
+                    lo: row_off,
+                    hi: (row_off + g.bpr as u64).min(ctx.len),
+                    t0: ctx.now,
+                });
+            }
+            _ => {}
+        }
+    }
+
+    if resp.triple_clicked()
+        && let Hit::Cell { offset, .. } = hit
+    {
+        let lo = offset - offset % g.bpr as u64;
+        select_range(ctx, state, events, lo, lo + g.bpr as u64);
+    }
+}
+
+// ─── Клавиатура ───────────────────────────────────────────────────────
+
+pub(crate) fn handle_keyboard(
+    ui: &mut Ui,
+    ctx: &FrameCtx<'_>,
+    state: &mut HexState,
+    events: &mut HexEvents,
+) {
+    let km = ctx.keymap;
+    let cfg = ctx.cfg;
+    let len = ctx.len;
+    let bpr = ctx.g.bpr as u64;
+
+    // ── Esc: правка → выделение. ─────────────────────────────────────
+    if pressed(ui, &km.cancel) {
+        if state.editing.is_some() {
+            // Esc отбрасывает незакоммиченный нибл.
+            if let Some(es) = state.editing.as_mut() {
+                es.nibble = None;
+            }
+            state.editing = None;
+            state.undo.break_coalescing();
+        } else if state.sel.is_some() {
+            state.sel = None;
+            state.anchor = state.cursor;
+            events.selection_changed = true;
+        }
+    }
+
+    // ── Хоткеи (специфичные раньше общих). ───────────────────────────
+    if pressed(ui, &km.history_back) {
+        history_step(ctx, state, events, true);
+    }
+    if pressed(ui, &km.history_forward) {
+        history_step(ctx, state, events, false);
+    }
+    if pressed(ui, &km.copy_as) {
+        state.copy_popup = true;
+    }
+    if pressed(ui, &km.copy) {
+        copy_selection(ui, ctx, state, events, cfg.copy_format);
+    }
+    if pressed(ui, &km.redo_alt) || pressed(ui, &km.redo) {
+        if state.redo(ctx.source) {
+            events.patches_changed = true;
+            events.cursor_moved = Some(ctx.addr(state.cursor));
+            ensure_cursor_visible(ctx, state);
+        }
+    } else if pressed(ui, &km.undo) && state.undo(ctx.source) {
+        events.patches_changed = true;
+        events.cursor_moved = Some(ctx.addr(state.cursor));
+        ensure_cursor_visible(ctx, state);
+    }
+    if pressed(ui, &km.find_prev) {
+        search_step(ctx, state, events, false);
+    }
+    if pressed(ui, &km.find_next) {
+        search_step(ctx, state, events, true);
+    }
+    if pressed(ui, &km.goto) {
+        state.request_goto();
+    }
+    if pressed(ui, &km.find) {
+        state.request_search(None);
+    }
+    if pressed(ui, &km.select_all) && len > 0 {
+        state.sel = Some((0, len));
+        state.anchor = 0;
+        events.selection_changed = true;
+    }
+    if pressed(ui, &km.bookmark_list) {
+        state.bookmarks_popup = !state.bookmarks_popup;
+    }
+    if pressed(ui, &km.bookmark_toggle) && len > 0 {
+        let addr = ctx.addr(state.cursor);
+        let label = address_literal(ctx, addr);
+        state.bookmarks.toggle(addr, &label);
+        events.bookmarks_changed = true;
+    }
+    for (i, key) in SLOT_KEYS.iter().enumerate() {
+        let slot = i as u8 + 1;
+        if ui.input_mut(|inp| inp.consume_key(km.bookmark_slot_set, *key)) {
+            if len > 0 {
+                let addr = ctx.addr(state.cursor);
+                let label = address_literal(ctx, addr);
+                state.bookmarks.set_slot(slot, addr, &label);
+                events.bookmarks_changed = true;
+            }
+        } else if ui.input_mut(|inp| inp.consume_key(km.bookmark_slot_goto, *key))
+            && let Some(addr) = state.bookmarks.slot(slot)
+        {
+            state.goto_offset(addr.wrapping_sub(ctx.base));
+        }
+    }
+    if pressed(ui, &km.font_reset) {
+        state.font_size = None;
+    }
+    if pressed(ui, &km.edit) {
+        if state.editing.is_some() {
+            leave_edit(ctx, state, events);
+        } else if enter_edit(ctx, state) {
+            state.sel = None;
+        }
+    }
+    if pressed(ui, &km.switch_column) && cfg.text_column {
+        commit_pending_nibble(ctx, state, events);
+        state.column = match state.column {
+            Column::Data => Column::Text,
+            Column::Text => Column::Data,
+        };
+        if state.editing.is_some() {
+            let ok = match state.column {
+                Column::Data => cfg.data_editable(),
+                Column::Text => cfg.text_editable(),
+            };
+            if !ok {
+                state.editing = None;
+            }
+            state.undo.break_coalescing();
+        }
+        if len > 0 {
+            state.cursor = ctx.unit_start(state.cursor, state.column);
+        }
+    }
+    if pressed(ui, &km.activate) && len > 0 {
+        events.activated = Some(ctx.addr(state.cursor));
+        if cfg.enter_follows_pointer {
+            follow_pointer_at(state, events, state.cursor);
+        }
+    }
+    if (pressed(ui, &km.revert) || pressed(ui, &km.revert_alt))
+        && cfg.edit != EditMode::ReadOnly
+        && len > 0
+    {
+        let (lo, hi) = state.sel.unwrap_or((state.cursor, state.cursor + 1));
+        let mut changed = false;
+        for off in lo..hi.min(len).min(lo + (1 << 20)) {
+            changed |= state.revert_byte(ctx.source, off, ctx.now);
+        }
+        if let Some(es) = state.editing.as_mut() {
+            es.nibble = None;
+        }
+        if changed {
+            events.patches_changed = true;
+        }
+    }
+
+    // ── Навигация по регионам (Alt+↑/↓ — раньше стрелок). ────────────
+    if len > 0 {
+        let addr = ctx.addr(state.cursor);
+        if let Some(b) = region_key(ui, km, true)
+            .then(|| ctx.regions.next_boundary(addr))
+            .flatten()
+        {
+            move_cursor(
+                ctx,
+                state,
+                events,
+                b.wrapping_sub(ctx.base).min(len - 1),
+                false,
+            );
+        }
+        if let Some(b) = region_key(ui, km, false)
+            .then(|| ctx.regions.prev_boundary(addr))
+            .flatten()
+        {
+            move_cursor(
+                ctx,
+                state,
+                events,
+                b.wrapping_sub(ctx.base).min(len - 1),
+                false,
+            );
+        }
+    }
+
+    // ── Навигация. ───────────────────────────────────────────────────
+    let shift = ui.input(|i| i.modifiers.shift);
+    if len > 0 {
+        let step = ctx.step(state.column);
+        let cur = state.cursor;
+        let page = (f64::from(ctx.rows_fitting.floor().max(1.0)) as u64) * bpr;
+        let n_right = pressed_count(ui, &km.right) as u64;
+        if n_right > 0 {
+            move_cursor(
+                ctx,
+                state,
+                events,
+                cur.saturating_add(step * n_right),
+                shift,
+            );
+        }
+        let n_left = pressed_count(ui, &km.left) as u64;
+        if n_left > 0 {
+            move_cursor(ctx, state, events, cur.saturating_sub(step * n_left), shift);
+        }
+        let n_down = pressed_count(ui, &km.down) as u64;
+        if n_down > 0 {
+            let t = cur.saturating_add(bpr * n_down);
+            // Не выходить за последнюю строку: та же колонка последней строки.
+            let t = if t >= len {
+                let last_row = (len - 1) - (len - 1) % bpr;
+                (last_row + cur % bpr).min(len - 1).max(cur)
+            } else {
+                t
+            };
+            move_cursor(ctx, state, events, t, shift);
+        }
+        let n_up = pressed_count(ui, &km.up) as u64;
+        if n_up > 0 {
+            let t = cur.saturating_sub(bpr * n_up);
+            move_cursor(
+                ctx,
+                state,
+                events,
+                if cur < bpr * n_up { cur % bpr } else { t },
+                shift,
+            );
+        }
+        let n_pd = pressed_count(ui, &km.page_down) as u64;
+        if n_pd > 0 {
+            let t = cur.saturating_add(page * n_pd).min(len - 1);
+            move_cursor(ctx, state, events, t, shift);
+        }
+        let n_pu = pressed_count(ui, &km.page_up) as u64;
+        if n_pu > 0 {
+            move_cursor(ctx, state, events, cur.saturating_sub(page * n_pu), shift);
+        }
+        if pressed(ui, &km.doc_start) {
+            move_cursor(ctx, state, events, 0, shift);
+        } else if pressed(ui, &km.home) {
+            move_cursor(ctx, state, events, cur - cur % bpr, shift);
+        }
+        if pressed(ui, &km.doc_end) {
+            move_cursor(ctx, state, events, len - 1, shift);
+        } else if pressed(ui, &km.end) {
+            move_cursor(
+                ctx,
+                state,
+                events,
+                (cur - cur % bpr + bpr - 1).min(len - 1),
+                shift,
+            );
+        }
+    }
+
+    // ── Текстовый ввод и вставка. ────────────────────────────────────
+    let mut texts: Vec<String> = Vec::new();
+    let mut pastes: Vec<String> = Vec::new();
+    let paste_shortcut = km.paste;
+    let wants_text = len > 0 && (state.editing.is_some() || cfg.edit == EditMode::Direct);
+    ui.input_mut(|i| {
+        i.events.retain(|e| match e {
+            egui::Event::Text(t) if wants_text => {
+                texts.push(t.clone());
+                false
+            }
+            egui::Event::Paste(t) if cfg.edit != EditMode::ReadOnly => {
+                pastes.push(t.clone());
+                false
+            }
+            _ => true,
+        });
+    });
+    if pressed(ui, &paste_shortcut) {
+        // Платформа обычно шлёт `Event::Paste`; на случай отсутствия —
+        // без данных буфера ничего не делаем.
+    }
+    for t in pastes {
+        paste_text(ctx, state, events, &t);
+    }
+    if !texts.is_empty() && len > 0 {
+        if state.editing.is_none() && !enter_edit(ctx, state) {
+            return;
+        }
+        for t in texts {
+            for ch in t.chars() {
+                type_char(ctx, state, events, ch);
+            }
+        }
+    }
+}
+
+/// Alt+↓ / Alt+↑ — проверка без потребления соседнего.
+fn region_key(ui: &mut Ui, km: &KeyMap, next: bool) -> bool {
+    let s = if next {
+        &km.next_region
+    } else {
+        &km.prev_region
+    };
+    // `consume_shortcut` уже потребил бы Alt+стрелку выше как обычную
+    // стрелку — поэтому регионы проверяются до навигации, здесь.
+    ui.input_mut(|i| i.consume_shortcut(s))
+}
+
+/// Ввод символа в активной колонке.
+fn type_char(ctx: &FrameCtx<'_>, state: &mut HexState, events: &mut HexEvents, ch: char) {
+    if state.cursor >= ctx.len {
+        return;
+    }
+    match state.column {
+        Column::Data => {
+            if !ctx.cfg.data_editable() {
+                return;
+            }
+            let Some(nib) = ch.to_digit(16) else { return };
+            let nib = nib as u8;
+            let Some(es) = state.editing.as_mut() else {
+                return;
+            };
+            match es.nibble.take() {
+                None => {
+                    es.nibble = Some(nib);
+                    state.last_edit_time = ctx.now;
+                }
+                Some(hi) => {
+                    let byte = (hi << 4) | nib;
+                    if state.write_bytes_kind(
+                        ctx.source,
+                        state.cursor,
+                        &[byte],
+                        EditKind::Hex,
+                        ctx.now,
+                    ) {
+                        events.patches_changed = true;
+                    }
+                    if state.cursor + 1 < ctx.len {
+                        state.cursor += 1;
+                        state.anchor = state.cursor;
+                        events.cursor_moved = Some(ctx.addr(state.cursor));
+                        ensure_cursor_visible(ctx, state);
+                    }
+                }
+            }
+        }
+        Column::Text => {
+            if !ctx.cfg.text_editable() || ch.is_control() {
+                return;
+            }
+            let Some(byte) = (if (ch as u32) < 256 {
+                Some(ch as u32 as u8)
+            } else {
+                None
+            }) else {
+                return;
+            };
+            if state.write_bytes_kind(ctx.source, state.cursor, &[byte], EditKind::Text, ctx.now) {
+                events.patches_changed = true;
+            }
+            if state.cursor + 1 < ctx.len {
+                state.cursor += 1;
+                state.anchor = state.cursor;
+                events.cursor_moved = Some(ctx.addr(state.cursor));
+                ensure_cursor_visible(ctx, state);
+            }
+        }
+    }
+}
+
+/// F3 / Shift+F3.
+pub(crate) fn search_step(
+    ctx: &FrameCtx<'_>,
+    state: &mut HexState,
+    events: &mut HexEvents,
+    forward: bool,
+) {
+    if state.search.results.is_empty() {
+        return;
+    }
+    let from = state.cursor;
+    let idx = if forward {
+        state.search.next_from(from + 1)
+    } else {
+        state.search.prev_from(from)
+    };
+    let Some(i) = idx else { return };
+    state.search.current = Some(i);
+    let off = state.search.results[i];
+    state.pending = Some(Pending::Goto {
+        offset: off,
+        push_history: false,
+        select_len: Some(state.search.pattern.len() as u64),
+        flash: true,
+        align: ScrollAlign::Center,
+    });
+    let _ = (ctx, events);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn address_literal_width() {
+        let cfg = HexConfig::default();
+        let theme = HexTheme::dark();
+        let km = KeyMap::default();
+        let regions = HexRegions::new();
+        let src: Vec<u8> = vec![0; 16];
+        let g = crate::layout::columns(
+            egui::Rect::from_min_size(Pos2::ZERO, egui::Vec2::new(600.0, 200.0)),
+            &cfg,
+            egui::FontId::monospace(13.0),
+            7.0,
+            18.0,
+            9.0,
+            16,
+            0,
+            0.0,
+            false,
+        );
+        let ctx = FrameCtx {
+            g: &g,
+            cfg: &cfg,
+            theme: &theme,
+            keymap: &km,
+            source: &src,
+            regions: &regions,
+            view: &crate::view::NoView,
+            len: 16,
+            base: 0,
+            now: 0.0,
+            first: 0,
+            frac: 0.0,
+            last: 1,
+            max_scroll: 0.0,
+            rows_fitting: 10.0,
+        };
+        assert_eq!(address_literal(&ctx, 0x1234), "0x00001234");
+    }
+}

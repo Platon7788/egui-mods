@@ -11,18 +11,18 @@ use crate::events::Column;
 use crate::theme::HexTheme;
 
 /// Горизонтальный отступ от краёв и между колонками (в px).
-pub(crate) const PAD: f32 = 6.0;
+pub const PAD: f32 = 6.0;
 /// Ширина гаттера (закладки + энтропия).
-pub(crate) const GUTTER_W: f32 = 10.0;
+pub const GUTTER_W: f32 = 10.0;
 /// Ширина полосы прокрутки.
-pub(crate) const SCROLLBAR_W: f32 = 10.0;
+pub const SCROLLBAR_W: f32 = 10.0;
 /// Границы масштаба шрифта.
-pub(crate) const FONT_MIN: f32 = 9.0;
-pub(crate) const FONT_MAX: f32 = 24.0;
+pub const FONT_MIN: f32 = 9.0;
+pub const FONT_MAX: f32 = 24.0;
 
 /// Результат hit-test.
 #[derive(Copy, Clone, PartialEq, Debug)]
-pub(crate) enum Hit {
+pub enum Hit {
     /// Ячейка данных/текста: смещение первого байта юнита.
     Cell {
         offset: u64,
@@ -45,7 +45,7 @@ pub(crate) enum Hit {
 
 /// Геометрия кадра — считается один раз и передаётся во все подсистемы.
 #[derive(Clone, Debug)]
-pub(crate) struct Geometry {
+pub struct Geometry {
     pub outer: Rect,
     /// Область строк (под заголовком, левее overview/скроллбара).
     pub body: Rect,
@@ -238,15 +238,6 @@ impl Geometry {
             nibble_hi,
             exact,
         }
-    }
-
-    /// Прямоугольник строки во всю ширину body.
-    #[inline]
-    pub fn row_rect(&self, y: f32) -> Rect {
-        Rect::from_min_max(
-            Pos2::new(self.body.left(), y),
-            Pos2::new(self.body.right(), y + self.row_h),
-        )
     }
 }
 

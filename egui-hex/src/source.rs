@@ -146,7 +146,7 @@ impl BytesSource {
 
 impl HexSource for BytesSource {
     fn len(&self) -> u64 {
-        self.bytes.len() as u64
+        <[u8]>::len(&self.bytes) as u64
     }
     fn base(&self) -> u64 {
         self.base

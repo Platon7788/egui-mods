@@ -15,12 +15,13 @@ pub enum Column {
 /// Куда пришёл правый клик.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum HexTarget {
-    /// Байт (адрес) в колонке данных/текста.
-    Byte(u64),
+    /// Байт (адрес) в колонке данных/текста и верхний регион в нём.
+    Byte {
+        addr: u64,
+        region: Option<RegionId>,
+    },
     /// Адресная колонка — адрес начала строки.
     Address(u64),
-    /// Полоса региона под курсором (верхний слой).
-    Region(RegionId),
     /// Overview-полоса — адрес под курсором.
     Overview(u64),
     Header,

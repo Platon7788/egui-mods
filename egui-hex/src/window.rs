@@ -81,6 +81,7 @@ impl FrameWindow {
     }
 
     #[inline]
+    #[cfg(test)]
     pub fn end(&self) -> u64 {
         self.start + self.bytes.len() as u64
     }

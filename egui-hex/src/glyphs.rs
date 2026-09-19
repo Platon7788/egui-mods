@@ -229,9 +229,9 @@ pub(crate) fn format_unit(
         }
         Radix::Bin => {
             let v = unit_value(bytes, endian);
-            for k in 0..width {
+            for (k, o) in out.iter_mut().enumerate().take(width) {
                 let bit = (v >> (width - 1 - k)) & 1;
-                out[k] = b'0' + bit as u8;
+                *o = b'0' + bit as u8;
             }
         }
         Radix::Dec | Radix::Oct => {
