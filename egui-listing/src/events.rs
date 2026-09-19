@@ -1,7 +1,7 @@
 //! События за кадр. Все индексы — строки источника, адреса — как есть.
 
 use crate::config::CopyFormat;
-use crate::types::{LinkTarget, SymbolId};
+use crate::types::{LinkTarget, Mark, SymbolId};
 use egui::Pos2;
 use smol_str::SmolStr;
 
@@ -25,6 +25,15 @@ pub struct SymbolRename {
     pub new: String,
 }
 
+/// Пользователь поставил/изменил/снял маркер на строках.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MarkChange {
+    /// Адреса затронутых строк (несколько — если было выделение).
+    pub addresses: Vec<u64>,
+    /// `None` — маркер снят.
+    pub mark: Option<Mark>,
+}
+
 /// События одного кадра.
 #[derive(Clone, Debug, Default)]
 pub struct ListingEvents {
@@ -41,6 +50,8 @@ pub struct ListingEvents {
     pub symbol_renamed: Option<SymbolRename>,
     /// `(адрес, добавлена)`.
     pub bookmark_toggled: Option<(u64, bool)>,
+    /// Маркер поставлен/снят — приложению для сохранения.
+    pub mark_changed: Option<MarkChange>,
     /// `Ctrl+F` — приложение открывает свой поиск.
     pub find_requested: bool,
     /// `F3`.

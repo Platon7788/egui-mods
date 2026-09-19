@@ -95,6 +95,10 @@ pub struct ListingConfig {
     pub show_gutter_marks: bool,
     /// Подсвечивать строку под курсором мыши.
     pub hover: bool,
+    /// Забирать клавиатурный фокус при наведении, если ни один виджет не
+    /// в фокусе — чтобы хоткеи работали сразу после запуска, без клика.
+    /// У текстовых полей фокус не отбирается.
+    pub auto_focus: bool,
 }
 
 impl Default for ListingConfig {
@@ -121,6 +125,7 @@ impl Default for ListingConfig {
             history_cap: 100,
             show_gutter_marks: true,
             hover: true,
+            auto_focus: true,
         }
     }
 }

@@ -11,6 +11,7 @@ use crate::bookmarks::Bookmarks;
 use crate::compose::{CodeText, TokenRef, compose_code, format_address, format_bytes};
 use crate::config::ListingConfig;
 use crate::history::NavigationHistory;
+use crate::marks::Marks;
 use crate::source::ListingSource;
 use crate::types::{EditableRole, JumpArrow, Line, SymbolId, Xref};
 use egui::epaint::Galley;
@@ -97,11 +98,25 @@ pub struct GotoPopup {
     pub focus_pending: bool,
 }
 
-/// Popup списка xref-ов.
+/// Popup xref-ов: две секции — «на адрес» (кто ссылается) и «из строки»
+/// (куда ведёт). Остаётся открытым при переходах по элементам; закрывается
+/// ×, Esc или повторным `X`.
 #[derive(Clone, Debug)]
 pub struct XrefPopup {
     pub addr: u64,
-    pub items: Vec<Xref>,
+    /// Подпись строки-владельца (имя метки/функции или код).
+    pub title: String,
+    pub to: Vec<Xref>,
+    pub from: Vec<Xref>,
+}
+
+/// Popup маркера (`M`): цвет + подпись для набора адресов.
+#[derive(Clone, Debug)]
+pub struct MarkPopup {
+    pub addresses: Vec<u64>,
+    pub color_idx: usize,
+    pub label: String,
+    pub focus_pending: bool,
 }
 
 /// Отложенный переход — выполняется в начале следующего `listing()`.
@@ -220,6 +235,7 @@ pub struct ListingState {
     pub highlight: SymbolHighlight,
     pub history: NavigationHistory,
     pub bookmarks: Bookmarks,
+    pub marks: Marks,
     pub editing: Option<EditContext>,
     /// Прокрутка в строках (дробная — плавный wheel).
     pub scroll_row: f32,
@@ -233,6 +249,8 @@ pub struct ListingState {
     pub goto: Option<GotoPopup>,
     pub xref_popup: Option<XrefPopup>,
     pub bookmark_popup: bool,
+    pub mark_popup: Option<MarkPopup>,
+    pub mark_list_popup: bool,
     pub copy_as_menu: bool,
 
     pub(crate) pending: Option<PendingGoto>,
@@ -244,8 +262,10 @@ pub struct ListingState {
     pub(crate) cache: LineCache,
     pub(crate) arrows: Vec<JumpArrow>,
     pub(crate) lanes: Vec<u8>,
-    /// Drag char-selection в процессе.
+    /// Drag в процессе: строка и char-позиция старта.
     pub(crate) drag_anchor: Option<(usize, usize)>,
+    /// Drag перерос в выделение строк (пересёк границу строки).
+    pub(crate) drag_lines: bool,
     /// Sticky header: строка-заголовок текущего кадра (для клика).
     pub(crate) sticky_line: Option<usize>,
     pub(crate) sticky_scratch: Option<Box<StickyScratch>>,
@@ -282,6 +302,7 @@ impl ListingState {
             highlight: SymbolHighlight::default(),
             history: NavigationHistory::default(),
             bookmarks: Bookmarks::new(),
+            marks: Marks::new(),
             editing: None,
             scroll_row: 0.0,
             top_address: None,
@@ -291,6 +312,8 @@ impl ListingState {
             goto: None,
             xref_popup: None,
             bookmark_popup: false,
+            mark_popup: None,
+            mark_list_popup: false,
             copy_as_menu: false,
             pending: None,
             pending_push_history: false,
@@ -302,6 +325,7 @@ impl ListingState {
             arrows: Vec::new(),
             lanes: Vec::new(),
             drag_anchor: None,
+            drag_lines: false,
             sticky_line: None,
             sticky_scratch: None,
             copy_buf: String::new(),
@@ -359,25 +383,35 @@ impl ListingState {
         self.goto = None;
         self.xref_popup = None;
         self.bookmark_popup = false;
+        self.mark_popup = None;
+        self.mark_list_popup = false;
         self.copy_as_menu = false;
         self.editing = None;
     }
 
-    /// Есть ли активный overlay, перехватывающий клавиатуру.
+    /// Есть ли overlay, который **перехватывает клавиатуру** (текстовое
+    /// поле или меню). Списки xref-ов/закладок/маркеров — панели: они
+    /// открыты рядом, листинг под ними живёт обычной жизнью.
     #[must_use]
     pub fn overlay_open(&self) -> bool {
         self.goto.is_some()
-            || self.xref_popup.is_some()
-            || self.bookmark_popup
             || self.copy_as_menu
+            || self.mark_popup.is_some()
             || self.editing.is_some()
     }
 
+    /// Открыта ли хоть одна панель-список.
+    #[must_use]
+    pub fn panel_open(&self) -> bool {
+        self.xref_popup.is_some() || self.bookmark_popup || self.mark_list_popup
+    }
+
     /// Overlay, который должен блокировать прокрутку колесом под собой
-    /// (popup-списки прокручиваются сами).
+    /// (меню). Панели-списки прокручиваются сами, если курсор над ними —
+    /// egui сам разрулит по слоям.
     #[must_use]
     pub(crate) fn overlay_open_blocking_scroll(&self) -> bool {
-        self.xref_popup.is_some() || self.bookmark_popup || self.copy_as_menu
+        self.copy_as_menu
     }
 
     /// Строки текущего кадра (только чтение) — для приложений, которым

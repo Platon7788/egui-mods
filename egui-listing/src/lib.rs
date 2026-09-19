@@ -22,6 +22,7 @@ pub mod events;
 pub mod history;
 mod input;
 pub mod keymap;
+pub mod marks;
 mod popups;
 pub mod source;
 pub mod state;
@@ -37,9 +38,10 @@ pub use builder::LineBuilder;
 pub use clipboard::{CopyRow, CopyWriter, MAX_COPY_LINES, render_copy};
 pub use compose::{CodeText, TokenRef, TokenSpan, compose_code, format_address, format_bytes};
 pub use config::{CopyFormat, ListingConfig, Selection};
-pub use events::{CommentEdit, ListingEvents, SymbolRename};
+pub use events::{CommentEdit, ListingEvents, MarkChange, SymbolRename};
 pub use history::{Anchor, NavigationHistory};
 pub use keymap::KeyMap;
+pub use marks::Marks;
 pub use source::ListingSource;
 pub use state::{
     CharSelection, ContextTarget, Cursor, EditContext, GotoPopup, ListingState, SymbolHighlight,
@@ -47,7 +49,7 @@ pub use state::{
 };
 pub use theme::{ACCENT, ListingTheme};
 pub use types::{
-    AddrFormat, ArrowKind, EditableRole, JumpArrow, Line, LineKind, LineMark, LinkTarget, SymbolId,
-    Token, TokenClass, Xref, XrefKind, highlight_key_of,
+    AddrFormat, ArrowKind, EditableRole, JumpArrow, Line, LineKind, LineMark, LinkTarget,
+    MARK_PALETTE, Mark, SymbolId, Token, TokenClass, Xref, XrefKind, highlight_key_of,
 };
 pub use xref::assign_lanes;

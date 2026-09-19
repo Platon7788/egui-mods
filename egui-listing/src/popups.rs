@@ -1,24 +1,30 @@
-//! Всплывающие элементы: goto (`Ctrl+G`), список xref-ов (`X`), список
-//! закладок (`Ctrl+K`), меню «копировать как» (`Ctrl+Shift+C`) и
-//! контекстное меню правой кнопки.
+//! Всплывающие элементы: goto (`Ctrl+G`), панель xref-ов (`X`), списки
+//! закладок (`Ctrl+K`) и маркеров (`Ctrl+M`), popup маркера (`M`), меню
+//! «копировать как» (`Ctrl+Shift+C`) и контекстное меню правой кнопки.
 //!
-//! Все overlay — `egui::Area` в `Order::Foreground` в правом верхнем углу
-//! body с `Frame::popup`; Esc закрывает; клик по листингу вне overlay
-//! закрывает (см. `input.rs`).
+//! Два класса overlay:
+//! - **временные** (goto, маркер, copy-as) — с текстовым полем/выбором;
+//!   закрываются Esc, кликом по листингу или действием;
+//! - **панели** (xrefs, закладки, маркеры) — списки для навигации;
+//!   остаются открытыми при переходах по элементам, закрываются только ×,
+//!   Esc или повторным хоткеем.
+//!
+//! Все — `egui::Area` в `Order::Foreground` у правого верхнего угла body.
 
 use crate::config::{CopyFormat, ListingConfig};
-use crate::events::ListingEvents;
-use crate::input::{copy_selection, follow, open_xrefs};
+use crate::events::{ListingEvents, MarkChange};
+use crate::input::{copy_selection, follow, open_mark_popup, open_xrefs};
 use crate::source::ListingSource;
 use crate::state::{ContextTarget, ListingState};
 use crate::theme::ListingTheme;
-use crate::types::EditableRole;
+use crate::types::{EditableRole, MARK_PALETTE, Mark, Xref};
 use crate::widget::Geometry;
-use egui::{Color32, Id, Key, Order, Pos2, Response, RichText, Ui, Vec2};
+use egui::{Color32, CornerRadius, Id, Key, Order, Pos2, Response, RichText, Ui, Vec2};
+use smol_str::SmolStr;
 
 /// Цвет крестика — единый по workspace.
 const CLOSE_RED: Color32 = Color32::from_rgb(220, 90, 90);
-const POPUP_W: f32 = 340.0;
+const POPUP_W: f32 = 360.0;
 const POPUP_MARGIN: f32 = 8.0;
 
 // ─── Разбор ввода Ctrl+G ──────────────────────────────────────────────
@@ -70,19 +76,27 @@ fn parse_number(s: &str) -> Option<u64> {
     u64::from_str_radix(hex, 16).ok()
 }
 
-// ─── Overlays ─────────────────────────────────────────────────────────
+// ─── Общее ────────────────────────────────────────────────────────────
 
-fn popup_pos(g: &Geometry) -> Pos2 {
+fn popup_pos(g: &Geometry, slot: usize) -> Pos2 {
+    // Несколько панелей — лесенкой, чтобы не перекрывались полностью.
+    let dy = slot as f32 * 28.0;
     Pos2::new(
         (g.body.right() - POPUP_W - POPUP_MARGIN).max(g.body.left() + POPUP_MARGIN),
-        g.body.top() + POPUP_MARGIN,
+        g.body.top() + POPUP_MARGIN + dy,
     )
 }
 
-fn popup_area<R>(ui: &mut Ui, id: Id, g: &Geometry, content: impl FnOnce(&mut Ui) -> R) -> R {
+fn popup_area<R>(
+    ui: &mut Ui,
+    id: Id,
+    g: &Geometry,
+    slot: usize,
+    content: impl FnOnce(&mut Ui) -> R,
+) -> R {
     egui::Area::new(id)
         .order(Order::Foreground)
-        .fixed_pos(popup_pos(g))
+        .fixed_pos(popup_pos(g, slot))
         .constrain_to(g.body)
         .show(ui.ctx(), |ui| {
             egui::Frame::popup(ui.style())
@@ -114,6 +128,22 @@ fn header(ui: &mut Ui, title: &str) -> bool {
     close
 }
 
+/// Строка списка: моноширинная, на всю ширину, подсвечена если `current`.
+fn list_row(ui: &mut Ui, theme: &ListingTheme, text: &str, current: bool, row_h: f32) -> Response {
+    let color = if current { theme.accent } else { theme.fg };
+    let r = ui.add(
+        egui::Button::new(RichText::new(text).monospace().color(color))
+            .frame(false)
+            .fill(if current {
+                theme.selection
+            } else {
+                Color32::TRANSPARENT
+            })
+            .min_size(Vec2::new(POPUP_W - 32.0, row_h)),
+    );
+    r
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn show_popups(
     ui: &mut Ui,
@@ -126,19 +156,31 @@ pub(crate) fn show_popups(
     events: &mut ListingEvents,
 ) {
     let esc = ui.input(|i| i.key_pressed(Key::Escape));
+    let mut slot = 0;
+    if state.xref_popup.is_some() {
+        show_xrefs(ui, id, g, theme, state, slot);
+        slot += 1;
+    }
+    if state.bookmark_popup {
+        show_bookmarks(ui, id, g, theme, state, slot);
+        slot += 1;
+    }
+    if state.mark_list_popup {
+        show_marks_list(ui, id, g, theme, state, slot);
+    }
+    // Временные — поверх панелей, в слоте 0.
     if state.goto.is_some() {
         show_goto(ui, id, g, source, state, esc);
     }
-    if state.xref_popup.is_some() {
-        show_xrefs(ui, id, g, theme, state, esc);
-    }
-    if state.bookmark_popup {
-        show_bookmarks(ui, id, g, theme, state, esc);
+    if state.mark_popup.is_some() {
+        show_mark_popup(ui, id, g, theme, state, events, esc);
     }
     if state.copy_as_menu {
         show_copy_as(ui, id, g, source, cfg, state, events, esc);
     }
 }
+
+// ─── Goto ─────────────────────────────────────────────────────────────
 
 fn show_goto(
     ui: &mut Ui,
@@ -151,7 +193,7 @@ fn show_goto(
     let edit_id = id.with("goto_edit");
     let mut close = esc;
     let mut submit: Option<String> = None;
-    popup_area(ui, id.with("goto"), g, |ui| {
+    popup_area(ui, id.with("goto"), g, 0, |ui| {
         if header(ui, "Перейти к адресу") {
             close = true;
         }
@@ -198,55 +240,85 @@ fn show_goto(
     }
 }
 
+// ─── Xrefs ────────────────────────────────────────────────────────────
+
+fn xref_row_text(x: &Xref, out: &mut String) {
+    use std::fmt::Write as _;
+    out.clear();
+    let _ = write!(out, "{:<5} 0x{:X}  {}", x.kind.short(), x.addr, x.label);
+}
+
 fn show_xrefs(
     ui: &mut Ui,
     id: Id,
     g: &Geometry,
     theme: &ListingTheme,
     state: &mut ListingState,
-    esc: bool,
+    slot: usize,
 ) {
-    let mut close = esc;
+    let mut close = false;
     let mut goto: Option<u64> = None;
     let Some(p) = state.xref_popup.as_ref() else {
         return;
     };
-    let title = format!("Xrefs → 0x{:X}  ({})", p.addr, p.items.len());
-    popup_area(ui, id.with("xrefs"), g, |ui| {
+    let cur = state.cursor_address();
+    let title = if p.title.is_empty() {
+        format!("Xrefs  0x{:X}", p.addr)
+    } else {
+        format!("Xrefs  0x{:X}  {}", p.addr, p.title)
+    };
+    let row_h = g.row_h.max(18.0);
+    let mut buf = String::new();
+    popup_area(ui, id.with("xrefs"), g, slot, |ui| {
         if header(ui, &title) {
             close = true;
         }
-        if p.items.is_empty() {
-            ui.weak("перекрёстных ссылок нет");
-            return;
-        }
-        let row_h = g.row_h.max(18.0);
         egui::ScrollArea::vertical()
-            .max_height(row_h * 12.0)
+            .max_height(row_h * 16.0)
             .show(ui, |ui| {
-                for x in &p.items {
-                    let text = format!("{:<5} 0x{:X}  {}", x.kind.short(), x.from, x.label);
-                    let r = ui.add(
-                        egui::Button::new(RichText::new(text).monospace().color(theme.fg))
-                            .frame(false)
-                            .min_size(Vec2::new(POPUP_W - 32.0, row_h)),
-                    );
-                    if r.clicked() {
-                        goto = Some(x.from);
+                ui.label(
+                    RichText::new(format!("→ на адрес  ({})", p.to.len()))
+                        .color(theme.fg_dim)
+                        .small(),
+                );
+                if p.to.is_empty() {
+                    ui.weak("   никто не ссылается");
+                }
+                for x in &p.to {
+                    xref_row_text(x, &mut buf);
+                    if list_row(ui, theme, &buf, cur == Some(x.addr), row_h).clicked() {
+                        goto = Some(x.addr);
+                    }
+                }
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(format!("← из строки  ({})", p.from.len()))
+                        .color(theme.fg_dim)
+                        .small(),
+                );
+                if p.from.is_empty() {
+                    ui.weak("   строка никуда не ссылается");
+                }
+                for x in &p.from {
+                    xref_row_text(x, &mut buf);
+                    if list_row(ui, theme, &buf, cur == Some(x.addr), row_h).clicked() {
+                        goto = Some(x.addr);
                     }
                 }
             });
+        ui.separator();
+        ui.weak("клик — перейти (панель остаётся), Esc / × — закрыть");
     });
     if let Some(a) = goto {
         state.goto_address(a);
-        close = true;
     }
     if close && let Some(p) = state.xref_popup.take() {
-        // Вернуть буфер, чтобы следующий `X` не аллоцировал.
-        state.xref_scratch = p.items;
+        state.xref_scratch = p.to;
         ui.memory_mut(|m| m.request_focus(id));
     }
 }
+
+// ─── Закладки ─────────────────────────────────────────────────────────
 
 fn show_bookmarks(
     ui: &mut Ui,
@@ -254,13 +326,15 @@ fn show_bookmarks(
     g: &Geometry,
     theme: &ListingTheme,
     state: &mut ListingState,
-    esc: bool,
+    slot: usize,
 ) {
-    let mut close = esc;
+    let mut close = false;
     let mut goto: Option<u64> = None;
     let mut remove: Option<u64> = None;
     let count = state.bookmarks.len();
-    popup_area(ui, id.with("bookmarks"), g, |ui| {
+    let cur = state.cursor_address();
+    let row_h = g.row_h.max(18.0);
+    popup_area(ui, id.with("bookmarks"), g, slot, |ui| {
         if header(ui, &format!("Закладки  ({count})")) {
             close = true;
         }
@@ -268,20 +342,14 @@ fn show_bookmarks(
             ui.weak("нет закладок — Ctrl+B на строке");
             return;
         }
-        let row_h = g.row_h.max(18.0);
         egui::ScrollArea::vertical()
             .max_height(row_h * 12.0)
             .show(ui, |ui| {
                 for (addr, e) in state.bookmarks.iter() {
                     ui.horizontal(|ui| {
-                        let slot = e.slot.map_or("   ".to_owned(), |s| format!("[{s}]"));
-                        let text = format!("{slot} 0x{addr:X}  {}", e.label);
-                        let r = ui.add(
-                            egui::Button::new(RichText::new(text).monospace().color(theme.fg))
-                                .frame(false)
-                                .min_size(Vec2::new(POPUP_W - 60.0, row_h)),
-                        );
-                        if r.clicked() {
+                        let s = e.slot.map_or("   ".to_owned(), |s| format!("[{s}]"));
+                        let text = format!("{s} 0x{addr:X}  {}", e.label);
+                        if list_row(ui, theme, &text, cur == Some(addr), row_h).clicked() {
                             goto = Some(addr);
                         }
                         let x = ui.add(
@@ -301,13 +369,166 @@ fn show_bookmarks(
     }
     if let Some(a) = goto {
         state.goto_address(a);
-        close = true;
     }
     if close {
         state.bookmark_popup = false;
         ui.memory_mut(|m| m.request_focus(id));
     }
 }
+
+// ─── Маркеры ──────────────────────────────────────────────────────────
+
+fn show_marks_list(
+    ui: &mut Ui,
+    id: Id,
+    g: &Geometry,
+    theme: &ListingTheme,
+    state: &mut ListingState,
+    slot: usize,
+) {
+    let mut close = false;
+    let mut goto: Option<u64> = None;
+    let count = state.marks.len();
+    let cur = state.cursor_address();
+    let row_h = g.row_h.max(18.0);
+    popup_area(ui, id.with("marks"), g, slot, |ui| {
+        if header(ui, &format!("Маркеры  ({count})")) {
+            close = true;
+        }
+        if state.marks.is_empty() {
+            ui.weak("нет маркеров — M на строке или выделении");
+            return;
+        }
+        egui::ScrollArea::vertical()
+            .max_height(row_h * 12.0)
+            .show(ui, |ui| {
+                for (addr, m) in state.marks.iter() {
+                    ui.horizontal(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(
+                            Vec2::new(10.0, row_h - 6.0),
+                            egui::Sense::hover(),
+                        );
+                        ui.painter()
+                            .rect_filled(rect, CornerRadius::same(2), m.color);
+                        let text = format!("0x{addr:X}  {}", m.label);
+                        if list_row(ui, theme, &text, cur == Some(addr), row_h).clicked() {
+                            goto = Some(addr);
+                        }
+                    });
+                }
+            });
+    });
+    if let Some(a) = goto {
+        state.goto_address(a);
+    }
+    if close {
+        state.mark_list_popup = false;
+        ui.memory_mut(|m| m.request_focus(id));
+    }
+}
+
+fn show_mark_popup(
+    ui: &mut Ui,
+    id: Id,
+    g: &Geometry,
+    theme: &ListingTheme,
+    state: &mut ListingState,
+    events: &mut ListingEvents,
+    esc: bool,
+) {
+    let edit_id = id.with("mark_edit");
+    let mut close = esc;
+    let mut apply = false;
+    let mut remove = false;
+    let n_addr = state.mark_popup.as_ref().map_or(0, |p| p.addresses.len());
+    let title = if n_addr > 1 {
+        format!("Маркер на {n_addr} строк")
+    } else {
+        "Маркер".to_owned()
+    };
+    popup_area(ui, id.with("mark"), g, 0, |ui| {
+        if header(ui, &title) {
+            close = true;
+        }
+        let Some(p) = state.mark_popup.as_mut() else {
+            return;
+        };
+        ui.horizontal(|ui| {
+            for (i, (name, color)) in MARK_PALETTE.iter().enumerate() {
+                let size = Vec2::splat(22.0);
+                let (rect, r) = ui.allocate_exact_size(size, egui::Sense::click());
+                let selected = p.color_idx == i;
+                ui.painter()
+                    .rect_filled(rect.shrink(2.0), CornerRadius::same(4), *color);
+                if selected {
+                    ui.painter().rect_stroke(
+                        rect,
+                        CornerRadius::same(5),
+                        egui::Stroke::new(2.0, theme.fg),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                let r = r.on_hover_text(*name);
+                if r.clicked() {
+                    p.color_idx = i;
+                }
+            }
+        });
+        let resp = ui.add(
+            egui::TextEdit::singleline(&mut p.label)
+                .id(edit_id)
+                .hint_text("подпись (необязательно)")
+                .desired_width(f32::INFINITY),
+        );
+        if p.focus_pending {
+            resp.request_focus();
+            p.focus_pending = false;
+        }
+        if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+            apply = true;
+        }
+        ui.horizontal(|ui| {
+            if ui.button("Поставить  ⏎").clicked() {
+                apply = true;
+            }
+            let has = p.addresses.iter().any(|a| state_has_mark(&state.marks, *a));
+            if has && ui.button(RichText::new("Снять").color(CLOSE_RED)).clicked() {
+                remove = true;
+            }
+        });
+    });
+    if apply || remove {
+        if let Some(p) = state.mark_popup.take() {
+            let mark = (!remove).then(|| Mark {
+                color: MARK_PALETTE[p.color_idx.min(MARK_PALETTE.len() - 1)].1,
+                label: SmolStr::new(p.label.trim()),
+            });
+            for &a in &p.addresses {
+                match &mark {
+                    Some(m) => state.marks.set(a, m.clone()),
+                    None => {
+                        state.marks.remove(a);
+                    }
+                }
+            }
+            events.mark_changed = Some(MarkChange {
+                addresses: p.addresses,
+                mark,
+            });
+        }
+        close = true;
+    }
+    if close {
+        state.mark_popup = None;
+        ui.memory_mut(|m| m.request_focus(id));
+    }
+}
+
+fn state_has_mark(marks: &crate::marks::Marks, a: u64) -> bool {
+    marks.contains(a)
+}
+
+// ─── Copy as ──────────────────────────────────────────────────────────
 
 #[allow(clippy::too_many_arguments)]
 fn show_copy_as(
@@ -322,7 +543,7 @@ fn show_copy_as(
 ) {
     let mut close = esc;
     let mut chosen: Option<CopyFormat> = None;
-    popup_area(ui, id.with("copy_as"), g, |ui| {
+    popup_area(ui, id.with("copy_as"), g, 0, |ui| {
         if header(ui, "Копировать как") {
             close = true;
         }
@@ -363,7 +584,7 @@ pub(crate) fn context_menu(
         return;
     };
     base.context_menu(|ui| {
-        ui.set_min_width(220.0);
+        ui.set_min_width(240.0);
         match target {
             ContextTarget::Token { line, token } => {
                 let info = state.cache.get(line).and_then(|(l, c, _, _)| {
@@ -416,7 +637,7 @@ fn line_items(
 ) {
     let addr = state.cache.get(line).and_then(|(l, _, _, _)| l.address);
     if let Some(a) = addr {
-        if ui.button("Xrefs на адрес  X").clicked() {
+        if ui.button("Xrefs: на адрес / из строки  X").clicked() {
             open_xrefs(a, source, state, events);
             ui.close();
         }
@@ -424,6 +645,17 @@ fn line_items(
     if cfg.editable && ui.button("Комментарий…  ;").clicked() {
         crate::edit::begin_edit(state, line, EditableRole::Comment, None);
         ui.close();
+    }
+    if addr.is_some() {
+        let label = if state.selection.len() > 1 {
+            format!("Маркер на {} строк…  M", state.selection.len())
+        } else {
+            "Маркер…  M".to_owned()
+        };
+        if ui.button(label).clicked() {
+            open_mark_popup(source, state);
+            ui.close();
+        }
     }
     if let Some(a) = addr {
         let has = state.bookmarks.contains(a);
@@ -464,6 +696,10 @@ fn common_items(ui: &mut Ui, state: &mut ListingState) {
     }
     if ui.button("Закладки…  Ctrl+K").clicked() {
         state.bookmark_popup = true;
+        ui.close();
+    }
+    if ui.button("Маркеры…  Ctrl+M").clicked() {
+        state.mark_list_popup = true;
         ui.close();
     }
     ui.separator();

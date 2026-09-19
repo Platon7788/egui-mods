@@ -92,6 +92,22 @@ impl Rig {
         state: &mut ListingState,
         events: Vec<Event>,
     ) -> (egui_listing::ListingEvents, Vec<egui::OutputCommand>) {
+        let (ev, cmds, _) = self.frame_full(src, state, events);
+        (ev, cmds)
+    }
+
+    /// Как `frame`, но ещё и все тексты кадра (для проверки, что popup
+    /// реально нарисован).
+    fn frame_full(
+        &self,
+        src: &Fake,
+        state: &mut ListingState,
+        events: Vec<Event>,
+    ) -> (
+        egui_listing::ListingEvents,
+        Vec<egui::OutputCommand>,
+        Vec<String>,
+    ) {
         // Реальный бэкенд шлёт `ModifiersChanged` синхронно с событиями
         // клавиш — повторяем это, чтобы `InputState::modifiers` совпадал.
         let modifiers = events
@@ -121,8 +137,20 @@ impl Rig {
             );
         });
         let cmds = std::mem::take(&mut out.platform_output.commands);
+        let mut texts = Vec::new();
+        for cs in &out.shapes {
+            collect_texts(&cs.shape, &mut texts);
+        }
         out.drop_without_applying_deltas();
-        (ev, cmds)
+        (ev, cmds, texts)
+    }
+}
+
+fn collect_texts(shape: &egui::Shape, out: &mut Vec<String>) {
+    match shape {
+        egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+        egui::Shape::Vec(v) => v.iter().for_each(|s| collect_texts(s, out)),
+        _ => {}
     }
 }
 
@@ -306,4 +334,208 @@ fn click_keyboard_and_copy() {
     // следующего кадра.
     rig.frame(&src, &mut st, vec![]);
     assert!(st.visible_range().contains(&999));
+}
+
+#[test]
+fn letter_hotkeys_open_popups() {
+    let src = Fake {
+        n: 1000,
+        base: 0x1000,
+        version: 1,
+    };
+    let rig = Rig::new(Vec2::new(900.0, 600.0));
+    let mut st = ListingState::new();
+    rig.frame(&src, &mut st, vec![]);
+    let row_h = rig.cfg.row_height(rig.cfg.font_size);
+    rig.frame(&src, &mut st, click(Pos2::new(400.0, 5.5 * row_h)));
+    assert_eq!(st.cursor_line(), Some(5));
+
+    // X — xrefs popup на адрес курсора.
+    let (ev, _, texts) = rig.frame_full(&src, &mut st, key(Key::X, Modifiers::NONE));
+    assert_eq!(ev.xrefs_shown, Some(0x1000 + 5 * 4));
+    assert!(st.xref_popup.is_some());
+    let drawn_now = texts.iter().any(|t| t.starts_with("Xrefs"));
+    let (_, _, texts2) = rig.frame_full(&src, &mut st, vec![]);
+    let drawn_next = texts2.iter().any(|t| t.starts_with("Xrefs"));
+    eprintln!(
+        "popup drawn: now={drawn_now} next={drawn_next} open={}",
+        st.xref_popup.is_some()
+    );
+    assert!(drawn_next, "popup нарисован на следующем кадре");
+    // Esc — закрыть.
+    rig.frame(&src, &mut st, key(Key::Escape, Modifiers::NONE));
+    rig.frame(&src, &mut st, vec![]);
+    assert!(st.xref_popup.is_none());
+
+    // Ctrl+G — goto popup.
+    rig.frame(&src, &mut st, key(Key::G, Modifiers::COMMAND));
+    assert!(st.goto.is_some(), "Ctrl+G открывает goto");
+    rig.frame(&src, &mut st, key(Key::Escape, Modifiers::NONE));
+    rig.frame(&src, &mut st, vec![]);
+    assert!(st.goto.is_none());
+
+    // G без модификатора — тоже goto.
+    rig.frame(&src, &mut st, key(Key::G, Modifiers::NONE));
+    assert!(st.goto.is_some());
+    rig.frame(&src, &mut st, key(Key::Escape, Modifiers::NONE));
+
+    // Ctrl+K — закладки.
+    rig.frame(&src, &mut st, vec![]);
+    rig.frame(&src, &mut st, key(Key::K, Modifiers::COMMAND));
+    assert!(st.bookmark_popup);
+}
+
+#[test]
+fn xref_popup_survives_hover_frames() {
+    let src = Fake {
+        n: 1000,
+        base: 0x1000,
+        version: 1,
+    };
+    let rig = Rig::new(Vec2::new(900.0, 600.0));
+    let mut st = ListingState::new();
+    let row_h = rig.cfg.row_height(rig.cfg.font_size);
+    let hover = Pos2::new(400.0, 5.5 * row_h);
+    // Только hover (auto_focus), без клика.
+    for _ in 0..3 {
+        rig.frame(&src, &mut st, vec![Event::PointerMoved(hover)]);
+    }
+    rig.frame(&src, &mut st, key(Key::ArrowDown, Modifiers::NONE));
+    assert_eq!(st.cursor_line(), Some(0), "auto_focus + ↓ ставит курсор");
+    let mut ev = key(Key::X, Modifiers::NONE);
+    ev.insert(0, Event::PointerMoved(hover));
+    rig.frame(&src, &mut st, ev);
+    assert!(st.xref_popup.is_some());
+    for i in 0..10 {
+        let (_, _, texts) = rig.frame_full(&src, &mut st, vec![Event::PointerMoved(hover)]);
+        assert!(st.xref_popup.is_some(), "popup закрылся на кадре {i}");
+        if i > 0 {
+            assert!(
+                texts.iter().any(|t| t.starts_with("Xrefs")),
+                "не нарисован на кадре {i}"
+            );
+        }
+    }
+}
+
+fn press(pos: Pos2) -> Vec<Event> {
+    vec![
+        Event::PointerMoved(pos),
+        Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        },
+    ]
+}
+
+fn release(pos: Pos2) -> Vec<Event> {
+    vec![
+        Event::PointerMoved(pos),
+        Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        },
+    ]
+}
+
+#[test]
+fn drag_across_rows_selects_line_range() {
+    let src = Fake {
+        n: 1000,
+        base: 0x1000,
+        version: 1,
+    };
+    let rig = Rig::new(Vec2::new(900.0, 600.0));
+    let mut st = ListingState::new();
+    rig.frame(&src, &mut st, vec![]);
+    let row_h = rig.cfg.row_height(rig.cfg.font_size);
+    let y = |line: f32| (line + 0.5) * row_h;
+    rig.frame(&src, &mut st, press(Pos2::new(400.0, y(3.0))));
+    // Движение через несколько кадров — egui распознаёт drag после порога.
+    for l in [3.5, 4.0, 5.0, 7.0] {
+        rig.frame(
+            &src,
+            &mut st,
+            vec![Event::PointerMoved(Pos2::new(420.0, y(l)))],
+        );
+    }
+    rig.frame(&src, &mut st, release(Pos2::new(420.0, y(7.0))));
+    assert_eq!(st.selection.len(), 5, "строки 3..=7");
+    assert!(st.is_selected(3) && st.is_selected(7));
+    assert_eq!(st.cursor_line(), Some(7));
+    assert!(st.char_sel.is_none(), "диапазон строк — не char-selection");
+
+    // Ctrl+C копирует все 5 строк.
+    let (_, cmds) = rig.frame(&src, &mut st, key(Key::C, Modifiers::COMMAND));
+    let text = cmds
+        .iter()
+        .find_map(|c| match c {
+            egui::OutputCommand::CopyText(t) => Some(t.clone()),
+            _ => None,
+        })
+        .expect("CopyText");
+    assert_eq!(text.lines().count(), 5);
+}
+
+#[test]
+fn mark_via_m_and_enter() {
+    let src = Fake {
+        n: 1000,
+        base: 0x1000,
+        version: 1,
+    };
+    let rig = Rig::new(Vec2::new(900.0, 600.0));
+    let mut st = ListingState::new();
+    rig.frame(&src, &mut st, vec![]);
+    let row_h = rig.cfg.row_height(rig.cfg.font_size);
+    rig.frame(&src, &mut st, click(Pos2::new(400.0, 4.5 * row_h)));
+    // Shift+↓ ×2 → 3 строки; M → popup на 3 адреса.
+    rig.frame(&src, &mut st, key(Key::ArrowDown, Modifiers::SHIFT));
+    rig.frame(&src, &mut st, key(Key::ArrowDown, Modifiers::SHIFT));
+    rig.frame(&src, &mut st, key(Key::M, Modifiers::NONE));
+    let p = st.mark_popup.as_ref().expect("mark popup");
+    assert_eq!(p.addresses.len(), 3);
+    rig.frame(&src, &mut st, vec![]); // TextEdit получает фокус
+    let (ev, _) = rig.frame(&src, &mut st, key(Key::Enter, Modifiers::NONE));
+    let ch = ev.mark_changed.expect("mark_changed");
+    assert_eq!(ch.addresses.len(), 3);
+    assert!(ch.mark.is_some());
+    assert!(st.mark_popup.is_none());
+    assert_eq!(st.marks.len(), 3);
+    assert!(st.marks.contains(0x1000 + 4 * 4));
+}
+
+#[test]
+fn xref_panel_survives_body_click() {
+    let src = Fake {
+        n: 1000,
+        base: 0x1000,
+        version: 1,
+    };
+    let rig = Rig::new(Vec2::new(900.0, 600.0));
+    let mut st = ListingState::new();
+    rig.frame(&src, &mut st, vec![]);
+    let row_h = rig.cfg.row_height(rig.cfg.font_size);
+    rig.frame(&src, &mut st, click(Pos2::new(400.0, 5.5 * row_h)));
+    rig.frame(&src, &mut st, key(Key::X, Modifiers::NONE));
+    let p = st.xref_popup.as_ref().expect("panel");
+    // Строка 5 — `jz loc_…` → секция «из строки» собрана из токенов.
+    assert_eq!(p.from.len(), 1);
+    assert_eq!(p.from[0].addr, 0x1000 + 5 * 4 + 12);
+    // Клик по листингу панель не закрывает; переход через goto — тоже.
+    rig.frame(&src, &mut st, click(Pos2::new(400.0, 2.5 * row_h)));
+    assert!(st.xref_popup.is_some());
+    st.goto_address(0x1000 + 100 * 4);
+    rig.frame(&src, &mut st, vec![]);
+    assert!(st.xref_popup.is_some());
+    assert_eq!(st.cursor_line(), Some(100));
+    // Повторный X на другом адресе — переоткрывает; Esc — закрывает.
+    rig.frame(&src, &mut st, key(Key::X, Modifiers::NONE));
+    assert_eq!(st.xref_popup.as_ref().unwrap().addr, 0x1000 + 100 * 4);
+    rig.frame(&src, &mut st, key(Key::Escape, Modifiers::NONE));
+    assert!(st.xref_popup.is_none());
 }

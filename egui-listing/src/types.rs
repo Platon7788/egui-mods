@@ -23,7 +23,11 @@ pub enum TokenClass {
     Register,
     Immediate,
     Address,
+    /// Имя функции / глобала (`sub_…`, `main`).
     Symbol,
+    /// Метка базового блока (`loc_…`) — отдельный цвет, чтобы переходы
+    /// внутри функции визуально отличались от вызовов.
+    Label,
     String,
     Keyword,
     Punct,
@@ -39,7 +43,12 @@ impl TokenClass {
     pub const fn highlightable(self) -> bool {
         matches!(
             self,
-            Self::Register | Self::Symbol | Self::Address | Self::Immediate | Self::String
+            Self::Register
+                | Self::Symbol
+                | Self::Label
+                | Self::Address
+                | Self::Immediate
+                | Self::String
         )
     }
 }
@@ -272,15 +281,37 @@ impl XrefKind {
     }
 }
 
-/// Перекрёстная ссылка *на* адрес: откуда и какого рода.
+/// Перекрёстная ссылка. В списке «на адрес» (`xrefs_to`) `addr` — откуда
+/// ссылаются; в списке «из строки» (`xrefs_from`) `addr` — куда ведёт
+/// ссылка. Одна структура на оба направления: виджет показывает их в
+/// соседних секциях одного popup-а.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Xref {
-    pub from: u64,
+    /// Адрес другой стороны ссылки.
+    pub addr: u64,
     pub kind: XrefKind,
     /// Готовая подпись для списка (`sub_140001000+1B`). Источник знает
     /// свои имена лучше виджета.
     pub label: SmolStr,
 }
+
+/// Пользовательский маркер строки: цвет заливки + подпись-«пилюля».
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mark {
+    pub color: Color32,
+    pub label: SmolStr,
+}
+
+/// Палитра маркеров (`M`): имя и цвет. Приглушённые, чтобы текст поверх
+/// тонированной строки оставался читаемым в обеих темах.
+pub const MARK_PALETTE: [(&str, Color32); 6] = [
+    ("красный", Color32::from_rgb(214, 84, 84)),
+    ("оранжевый", Color32::from_rgb(222, 140, 56)),
+    ("жёлтый", Color32::from_rgb(214, 190, 60)),
+    ("зелёный", Color32::from_rgb(88, 190, 110)),
+    ("синий", Color32::from_rgb(88, 156, 240)),
+    ("фиолетовый", Color32::from_rgb(170, 110, 220)),
+];
 
 /// Метка в гаттере (левее адреса): точка breakpoint-а, покрытие и т.п.
 /// Даёт приложению рисовать свои маркеры без closure-хуков в конфиге.

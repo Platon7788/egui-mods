@@ -39,9 +39,14 @@ pub trait ListingSource {
         None
     }
 
-    /// Перекрёстные ссылки на адрес — для `X` и контекстного меню.
-    /// `out` уже очищен.
+    /// Перекрёстные ссылки **на** адрес (кто ссылается) — секция «to»
+    /// popup-а `X`. `out` уже очищен.
     fn xrefs_to(&self, _addr: u64, _out: &mut Vec<Xref>) {}
+
+    /// Ссылки **из** строки по адресу (куда она ведёт) — секция «from».
+    /// Дефолт пуст: тогда виджет сам собирает список из токенов строки со
+    /// ссылками (`call`/`jmp`/`lea`), чего обычно достаточно.
+    fn xrefs_from(&self, _addr: u64, _out: &mut Vec<Xref>) {}
 
     /// Стрелки переходов, у которых хотя бы один конец попадает в
     /// `visible`. Концы за пределами диапазона допустимы — виджет обрежет
@@ -84,6 +89,9 @@ impl<S: ListingSource + ?Sized> ListingSource for &S {
     }
     fn xrefs_to(&self, addr: u64, out: &mut Vec<Xref>) {
         (**self).xrefs_to(addr, out);
+    }
+    fn xrefs_from(&self, addr: u64, out: &mut Vec<Xref>) {
+        (**self).xrefs_from(addr, out);
     }
     fn line_arrows(&self, visible: Range<usize>, out: &mut Vec<JumpArrow>) {
         (**self).line_arrows(visible, out);

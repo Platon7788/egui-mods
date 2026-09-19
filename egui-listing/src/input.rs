@@ -11,9 +11,9 @@ use crate::events::ListingEvents;
 use crate::history::Anchor;
 use crate::keymap::{KeyMap, SLOT_KEYS};
 use crate::source::ListingSource;
-use crate::state::{CharSelection, ContextTarget, ListingState, XrefPopup};
+use crate::state::{CharSelection, ContextTarget, ListingState, MarkPopup, XrefPopup};
 use crate::theme::ListingTheme;
-use crate::types::{EditableRole, LinkTarget};
+use crate::types::{EditableRole, LinkTarget, Xref, XrefKind};
 use crate::widget::{Geometry, line_address};
 use egui::epaint::text::cursor::CCursor;
 use egui::{CursorIcon, Id, KeyboardShortcut, Modifiers, PointerButton, Pos2, Response, Ui};
@@ -103,17 +103,103 @@ pub(crate) fn follow(
     }
 }
 
+/// Открыть панель xref-ов для адреса (повторный вызов на том же адресе —
+/// закрыть). Секция «from» берётся из источника, а если он её не даёт —
+/// из токенов строки со ссылками.
 pub(crate) fn open_xrefs(
     addr: u64,
     source: &dyn ListingSource,
     state: &mut ListingState,
     events: &mut ListingEvents,
 ) {
-    let mut items = std::mem::take(&mut state.xref_scratch);
-    items.clear();
-    source.xrefs_to(addr, &mut items);
-    state.xref_popup = Some(XrefPopup { addr, items });
+    if let Some(p) = state.xref_popup.take() {
+        state.xref_scratch = p.to;
+        if p.addr == addr {
+            return;
+        }
+    }
+    let mut to = std::mem::take(&mut state.xref_scratch);
+    to.clear();
+    source.xrefs_to(addr, &mut to);
+    let mut from = Vec::new();
+    source.xrefs_from(addr, &mut from);
+    let mut title = String::new();
+    if let Some(line) = source.find_by_address(addr)
+        && let Some((l, c, _, _)) = state.cache.get(line)
+    {
+        title = l
+            .label_token()
+            .map_or_else(|| c.code_only().to_owned(), |t| t.text.to_string());
+        if from.is_empty() {
+            let mnem = l.mnemonic.as_ref().map(|m| m.text.as_str()).unwrap_or("");
+            for t in &l.operands {
+                let target = match t.link {
+                    Some(LinkTarget::Address(a) | LinkTarget::StringLit(a)) => Some(a),
+                    Some(LinkTarget::Symbol(_)) => source.resolve_symbol(&t.text),
+                    _ => None,
+                };
+                if let Some(target) = target {
+                    let kind = if mnem == "call" {
+                        XrefKind::Call
+                    } else if mnem.starts_with('j') || mnem == "loop" {
+                        XrefKind::Jump
+                    } else if matches!(t.link, Some(LinkTarget::StringLit(_))) || mnem == "lea" {
+                        XrefKind::Offset
+                    } else {
+                        XrefKind::Read
+                    };
+                    from.push(Xref {
+                        addr: target,
+                        kind,
+                        label: t.text.clone(),
+                    });
+                }
+            }
+        }
+    }
+    state.xref_popup = Some(XrefPopup {
+        addr,
+        title,
+        to,
+        from,
+    });
     events.xrefs_shown = Some(addr);
+}
+
+/// Открыть popup маркера для строки курсора (или всего выделения, если в
+/// нём больше одной строки с адресом).
+pub(crate) fn open_mark_popup(source: &dyn ListingSource, state: &mut ListingState) {
+    let mut addresses: Vec<u64> = Vec::new();
+    if state.selection.len() > 1 {
+        let lines: Vec<usize> = state.selection.iter().take(MAX_COPY_LINES).collect();
+        for l in lines {
+            if let Some(a) = line_address(source, l, state) {
+                addresses.push(a);
+            }
+        }
+    } else if let Some(a) = state.cursor_address() {
+        addresses.push(a);
+    }
+    if addresses.is_empty() {
+        return;
+    }
+    // Предзаполнить из существующего маркера первой строки.
+    let (color_idx, label) = match state.marks.get(addresses[0]) {
+        Some(m) => (
+            crate::types::MARK_PALETTE
+                .iter()
+                .position(|(_, c)| *c == m.color)
+                .unwrap_or(0),
+            m.label.to_string(),
+        ),
+        None => (0, String::new()),
+    };
+    state.mark_popup = Some(MarkPopup {
+        addresses,
+        color_idx,
+        label,
+        focus_pending: true,
+    });
 }
 
 /// Первый токен строки со ссылкой — цель для Enter/двойного клика, когда
@@ -211,7 +297,7 @@ pub(crate) fn handle_pointer(
     events: &mut ListingEvents,
     scroll_y: f32,
     n: usize,
-    _max_scroll_row: f32,
+    max_scroll_row: f32,
 ) {
     let overlay = state.overlay_open();
     let hover_pos = ui.input(|i| i.pointer.hover_pos());
@@ -234,44 +320,83 @@ pub(crate) fn handle_pointer(
         }
     }
 
-    // Drag — char-selection внутри строки.
+    // Drag: внутри одной строки — char-selection, через границу строк —
+    // выделение диапазона строк (как выделение текста в редакторе).
     if base.drag_started_by(PointerButton::Primary)
-        && let Some(p) = base.interact_pointer_pos()
+        && let Some(p) = ui
+            .input(|i| i.pointer.press_origin())
+            .or_else(|| base.interact_pointer_pos())
         && let Some(line) = g.line_at_y(scroll_y, p.y).filter(|&l| l < n)
     {
+        // Якорь — точка нажатия, а не позиция после порога drag: иначе
+        // быстрый drag «теряет» первую строку.
         close_popups(state);
-        if let Some(ch) = char_boundary(g, state, scroll_y, line, p) {
-            state.drag_anchor = Some((line, ch));
-            let addr = line_address(source, line, state);
-            if state.set_cursor(line, addr) {
-                events.cursor_moved = Some(line);
-            }
-            if state.selection.single(line) {
-                events.selection_changed = true;
-            }
-            state.char_sel = Some(CharSelection {
-                line,
-                start: ch,
-                end: ch,
-            });
+        let ch = char_boundary(g, state, scroll_y, line, p)
+            .unwrap_or_else(|| state.cache.get(line).map_or(0, |(_, c, _, _)| c.chars));
+        state.drag_anchor = Some((line, ch));
+        state.drag_lines = false;
+        let addr = line_address(source, line, state);
+        if state.set_cursor(line, addr) {
+            events.cursor_moved = Some(line);
         }
+        if cfg.selection != Selection::None && state.selection.single(line) {
+            events.selection_changed = true;
+        }
+        state.char_sel = Some(CharSelection {
+            line,
+            start: ch,
+            end: ch,
+        });
     }
     if base.dragged_by(PointerButton::Primary)
         && let Some((line, start)) = state.drag_anchor
         && let Some(p) = ui.input(|i| i.pointer.latest_pos())
+        && n > 0
     {
-        let end = match g.line_at_y(scroll_y, p.y) {
-            Some(l) if l == line => char_boundary(g, state, scroll_y, line, p).unwrap_or(start),
-            Some(l) if l < line => 0,
-            Some(_) => state.cache.get(line).map_or(start, |(_, c, _, _)| c.chars),
-            None if p.y < g.body.top() => 0,
-            None => state.cache.get(line).map_or(start, |(_, c, _, _)| c.chars),
+        // Авто-прокрутка у краёв body: чем дальше указатель — тем быстрее.
+        let edge = if p.y < g.body.top() {
+            -((g.body.top() - p.y) / g.row_h).ceil().min(5.0)
+        } else if p.y > g.body.bottom() {
+            ((p.y - g.body.bottom()) / g.row_h).ceil().min(5.0)
+        } else {
+            0.0
         };
-        state.char_sel = Some(CharSelection { line, start, end });
-        ui.ctx().set_cursor_icon(CursorIcon::Text);
+        if edge != 0.0 {
+            state.scroll_row = (state.scroll_row + edge).clamp(0.0, max_scroll_row);
+            ui.ctx().request_repaint();
+        }
+        let cur = g
+            .line_at_y(scroll_y, p.y.clamp(g.body.top(), g.body.bottom() - 0.01))
+            .unwrap_or(line)
+            .min(n - 1);
+        if cur != line {
+            state.drag_lines = true;
+        }
+        if state.drag_lines && cfg.selection == Selection::Multi {
+            state.selection.set_anchor(Some(line));
+            if state.selection.range_to(cur) {
+                events.selection_changed = true;
+            }
+            let addr = line_address(source, cur, state);
+            if state.set_cursor(cur, addr) {
+                events.cursor_moved = Some(cur);
+            }
+            state.char_sel = None;
+        } else {
+            let end = match g.line_at_y(scroll_y, p.y) {
+                Some(l) if l == line => char_boundary(g, state, scroll_y, line, p).unwrap_or(start),
+                Some(l) if l < line => 0,
+                Some(_) => state.cache.get(line).map_or(start, |(_, c, _, _)| c.chars),
+                None if p.y < g.body.top() => 0,
+                None => state.cache.get(line).map_or(start, |(_, c, _, _)| c.chars),
+            };
+            state.char_sel = Some(CharSelection { line, start, end });
+            ui.ctx().set_cursor_icon(CursorIcon::Text);
+        }
     }
     if base.drag_stopped() {
         state.drag_anchor = None;
+        state.drag_lines = false;
         if state.char_sel.is_some_and(|s| s.is_empty()) {
             state.char_sel = None;
         }
@@ -339,11 +464,21 @@ pub(crate) fn handle_pointer(
     }
 }
 
+/// Закрыть «временные» overlay (goto, меню, маркер) — клик по листингу их
+/// отменяет. Панели-списки (xrefs/закладки/маркеры) живут, пока их не
+/// закроют явно.
 fn close_popups(state: &mut ListingState) {
     state.goto = None;
-    state.xref_popup = None;
-    state.bookmark_popup = false;
     state.copy_as_menu = false;
+    state.mark_popup = None;
+}
+
+fn close_panels(state: &mut ListingState) {
+    if let Some(p) = state.xref_popup.take() {
+        state.xref_scratch = p.to;
+    }
+    state.bookmark_popup = false;
+    state.mark_list_popup = false;
 }
 
 fn click_select(
@@ -393,12 +528,17 @@ pub(crate) fn handle_keyboard(
     n: usize,
     max_scroll_row: f32,
 ) {
-    // Overlay-списки: Esc закрывает, остальное — их собственная забота.
+    // Overlay с текстовым полем/меню: Esc закрывает, остальное — их дело.
     if state.overlay_open() {
         if pressed(ui, &km.back) {
             close_popups(state);
             state.editing = None;
         }
+        return;
+    }
+    // Панели-списки: Esc закрывает их (а не идёт по истории).
+    if state.panel_open() && pressed(ui, &km.back) {
+        close_panels(state);
         return;
     }
     let page = g.rows_fitting.max(1.0) as usize;
@@ -467,6 +607,9 @@ pub(crate) fn handle_keyboard(
     }
     if pressed(ui, &km.bookmark_list) {
         state.bookmark_popup = !state.bookmark_popup;
+    }
+    if pressed(ui, &km.mark_list) {
+        state.mark_list_popup = !state.mark_list_popup;
     }
     if cfg.font_zoom && pressed(ui, &km.font_reset) {
         state.font_size = None;
@@ -595,6 +738,9 @@ pub(crate) fn handle_keyboard(
         if let Some(a) = state.cursor_address() {
             open_xrefs(a, source, state, events);
         }
+    }
+    if pressed(ui, &km.mark) {
+        open_mark_popup(source, state);
     }
     if pressed(ui, &km.find_next) {
         events.find_next_requested = true;

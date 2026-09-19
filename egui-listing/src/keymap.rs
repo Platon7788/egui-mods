@@ -37,6 +37,9 @@ pub struct KeyMap {
     pub copy_as: KeyboardShortcut,
     pub bookmark_toggle: KeyboardShortcut,
     pub bookmark_list: KeyboardShortcut,
+    /// Маркер (цвет + подпись) на строке курсора / выделении.
+    pub mark: KeyboardShortcut,
+    pub mark_list: KeyboardShortcut,
     /// Модификаторы для `1..=9` — перейти к слоту.
     pub bookmark_slot_goto: Modifiers,
     /// Модификаторы для `1..=9` — назначить слот.
@@ -78,6 +81,8 @@ impl Default for KeyMap {
             copy_as: ks(Modifiers::COMMAND | Modifiers::SHIFT, Key::C),
             bookmark_toggle: ks(Modifiers::COMMAND, Key::B),
             bookmark_list: ks(Modifiers::COMMAND, Key::K),
+            mark: ks(Modifiers::NONE, Key::M),
+            mark_list: ks(Modifiers::COMMAND, Key::M),
             bookmark_slot_goto: Modifiers::COMMAND,
             bookmark_slot_set: Modifiers::COMMAND | Modifiers::ALT,
             up: ks(Modifiers::NONE, Key::ArrowUp),
@@ -136,6 +141,8 @@ mod tests {
             k.copy_as,
             k.bookmark_toggle,
             k.bookmark_list,
+            k.mark,
+            k.mark_list,
             k.up,
             k.down,
             k.page_up,

@@ -99,6 +99,18 @@ impl<'a> LineBuilder<'a> {
         )
     }
 
+    /// Ссылка на метку базового блока (`loc_…`) — цель `jmp`/`jcc`.
+    /// Отличается от [`Self::symbol_ref`] классом (цветом): переход внутри
+    /// функции vs вызов.
+    pub fn label_ref(&mut self, t: &str, sym: SymbolId, addr: u64) -> &mut Self {
+        self.token(
+            Token::new(t, TokenClass::Label)
+                .with_link(LinkTarget::Address(addr))
+                .with_symbol(sym)
+                .with_editable(EditableRole::Label),
+        )
+    }
+
     /// Строковый литерал (`aHelloWorld`) — переход к данным.
     pub fn string_ref(&mut self, t: &str, addr: u64) -> &mut Self {
         self.token(Token::new(t, TokenClass::String).with_link(LinkTarget::StringLit(addr)))
@@ -125,6 +137,16 @@ impl<'a> LineBuilder<'a> {
     pub fn label(&mut self, name: &str, sym: SymbolId) -> &mut Self {
         self.token(
             Token::new(name, TokenClass::Symbol)
+                .with_editable(EditableRole::Label)
+                .with_symbol(sym),
+        )
+    }
+
+    /// Имя метки базового блока в её собственной строке (`loc_…:`) —
+    /// как [`Self::label`], но класса `Label`.
+    pub fn block_label(&mut self, name: &str, sym: SymbolId) -> &mut Self {
+        self.token(
+            Token::new(name, TokenClass::Label)
                 .with_editable(EditableRole::Label)
                 .with_symbol(sym),
         )

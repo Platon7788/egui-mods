@@ -219,6 +219,13 @@ pub fn listing(
     if base_resp.clicked() || base_resp.secondary_clicked() || base_resp.drag_started() {
         ui.memory_mut(|m| m.request_focus(id));
     }
+    if cfg.auto_focus && body_hovered && !state.overlay_open() {
+        ui.memory_mut(|m| {
+            if m.focused().is_none() {
+                m.request_focus(id);
+            }
+        });
+    }
     let has_focus = ui.memory(|m| m.has_focus(id));
     if has_focus {
         // Иначе egui сам «съест» стрелки (перевод фокуса) и Esc (сброс
@@ -260,6 +267,9 @@ pub fn listing(
     // ── (9) Отрисовка строк. ────────────────────────────────────────────
     let body_painter = painter.with_clip_rect(g.body);
     let active_key = state.highlight.active();
+    // Заголовок функции и её первая инструкция делят адрес — пилюлю
+    // маркера показываем один раз, на первой строке с этим адресом.
+    let mut last_pill_addr: Option<u64> = None;
     for k in 0..state.cache.len() {
         let line_idx = state.cache.first + k;
         let row = g.row_rect(scroll_y, line_idx);
@@ -271,15 +281,21 @@ pub fn listing(
         } else {
             None
         };
+        let addr = state.cache.lines[k].address;
+        let user_mark = addr.and_then(|a| state.marks.get(a)).cloned();
+        let show_pill = user_mark.is_some() && addr != last_pill_addr;
+        if user_mark.is_some() {
+            last_pill_addr = addr;
+        }
         let flags = RowFlags {
             hovered: cfg.hover && hover_line == Some(line_idx),
             cursor: state.cursor_line() == Some(line_idx),
             selected: state.is_selected(line_idx),
             striped: cfg.block_striping && stripe_for(state, k),
-            bookmarked: state.cache.lines[k]
-                .address
-                .is_some_and(|a| state.bookmarks.contains(a)),
+            bookmarked: addr.is_some_and(|a| state.bookmarks.contains(a)),
             mark,
+            user_mark,
+            show_pill,
             sticky: false,
         };
         let line = &state.cache.lines[k];
@@ -573,7 +589,7 @@ pub(crate) fn code_layout_job(
         let mut fmt = base.clone();
         fmt.color = match (line.kind, span.token, tok.map(|t| t.class)) {
             (LineKind::FunctionHeader, _, Some(TokenClass::Symbol)) => theme.function,
-            (LineKind::BlockLabel, _, Some(TokenClass::Symbol)) => theme.label,
+            (LineKind::BlockLabel, _, Some(TokenClass::Symbol | TokenClass::Label)) => theme.label,
             (_, _, Some(c)) => theme.color_for(c),
             _ => theme.fg,
         };
@@ -723,14 +739,19 @@ fn paint_sticky(
 
 // ─── Строка ───────────────────────────────────────────────────────────
 
-#[derive(Copy, Clone, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct RowFlags {
     pub hovered: bool,
     pub cursor: bool,
     pub selected: bool,
     pub striped: bool,
     pub bookmarked: bool,
+    /// Метка источника (breakpoint и т.п.) — в гаттере.
     pub mark: Option<LineMark>,
+    /// Пользовательский маркер (`M`) — тонировка строки + пилюля.
+    pub user_mark: Option<crate::types::Mark>,
+    /// Рисовать ли пилюлю с подписью (на первой строке адреса).
+    pub show_pill: bool,
     pub sticky: bool,
 }
 
@@ -751,9 +772,23 @@ pub(crate) fn paint_row(
 ) {
     let cy = row.center().y;
 
-    // Слои фона: striping → hover → cursor → selection.
+    // Слои фона: striping → маркер → hover → cursor → selection.
     if flags.striped && !flags.sticky {
         p.rect_filled(row, CornerRadius::ZERO, theme.block_alt);
+    }
+    if let Some(m) = &flags.user_mark {
+        let tint = Color32::from_rgba_unmultiplied(m.color.r(), m.color.g(), m.color.b(), 44);
+        p.rect_filled(row, CornerRadius::ZERO, tint);
+        // Полоска цвета у левого края гаттера — видна и когда строка
+        // выделена/под курсором.
+        p.rect_filled(
+            Rect::from_min_max(
+                Pos2::new(row.left(), row.top()),
+                Pos2::new(row.left() + 3.0, row.bottom()),
+            ),
+            CornerRadius::ZERO,
+            m.color,
+        );
     }
     if flags.hovered && !flags.selected {
         p.rect_filled(row, CornerRadius::ZERO, theme.hover);
@@ -763,6 +798,18 @@ pub(crate) fn paint_row(
     }
     if flags.selected {
         p.rect_filled(row, CornerRadius::ZERO, theme.selection);
+    }
+    // Маркер текущей строки — акцентный штрих у левого края (как в IDA
+    // и редакторах): курсор виден даже при слабом контрасте заливки.
+    if flags.cursor && !flags.sticky {
+        p.rect_filled(
+            Rect::from_min_max(
+                Pos2::new(row.left() + 3.0, row.top()),
+                Pos2::new(row.left() + 5.0, row.bottom()),
+            ),
+            CornerRadius::ZERO,
+            theme.accent,
+        );
     }
 
     // Гаттер: закладка (ромб) и метка источника.
@@ -846,6 +893,38 @@ pub(crate) fn paint_row(
         p.rect_filled(r, CornerRadius::ZERO, theme.char_selection);
     }
     p.galley(code_pos, galley.clone(), theme.fg);
+
+    // Пилюля маркера — у правого края строки, поверх текста (текст под
+    // ней обычно — пустой хвост комментария).
+    if let Some(m) = &flags.user_mark
+        && flags.show_pill
+        && !m.label.is_empty()
+    {
+        let gl = p.layout_no_wrap(m.label.to_string(), g.font.clone(), Color32::BLACK);
+        let w = gl.rect.width() + 12.0;
+        let h = (g.row_h - 4.0).max(10.0);
+        let pill = Rect::from_min_max(
+            Pos2::new(row.right() - COL_PAD - w, cy - h * 0.5),
+            Pos2::new(row.right() - COL_PAD, cy + h * 0.5),
+        );
+        p.rect_filled(pill, CornerRadius::same((h * 0.5) as u8), m.color);
+        let text_color = pill_text_color(m.color);
+        p.galley(
+            Pos2::new(pill.left() + 6.0, cy - gl.mesh_bounds.center().y),
+            gl,
+            text_color,
+        );
+    }
+}
+
+/// Тёмный или светлый текст на фоне цвета маркера — по яркости.
+fn pill_text_color(bg: Color32) -> Color32 {
+    let lum = 0.299 * bg.r() as f32 + 0.587 * bg.g() as f32 + 0.114 * bg.b() as f32;
+    if lum > 150.0 {
+        Color32::from_gray(20)
+    } else {
+        Color32::from_gray(245)
+    }
 }
 
 /// Прямоугольник под char-диапазоном `[a, b)` галлеи, растянутый на
