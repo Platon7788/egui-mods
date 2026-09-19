@@ -13,20 +13,25 @@
 //! Дизайн: `docs/superpowers/specs/2026-09-19-egui-hex-design.md`.
 
 pub mod config;
+pub(crate) mod detect;
 pub mod events;
+pub(crate) mod glyphs;
 pub mod keymap;
 pub(crate) mod layout;
 pub mod patches;
 pub mod regions;
 pub mod source;
+pub(crate) mod style;
 pub mod theme;
 pub mod undo;
 pub mod view;
+pub(crate) mod window;
 
 pub use config::{
     AddressWidth, BytesPerRow, CopyFormat, DetectConfig, EditMode, Endian, HexConfig, OverviewMode,
     Radix, RegionStyle, SearchConfig, TextEncoding, Unit, cell_chars,
 };
+pub use detect::shannon;
 pub use egui_mods_core::bookmarks::{BookmarkEntry, Bookmarks};
 pub use egui_mods_core::history::{Anchor, NavigationHistory};
 pub use events::{Column, HexEvents, HexTarget, Hint, HintKind, HintLine, InspectorEvents};

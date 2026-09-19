@@ -119,6 +119,11 @@ impl Patches {
         }
     }
 
+    /// Патчи в диапазоне смещений: `(смещение, оригинал, новое)`.
+    pub fn range(&self, range: std::ops::Range<u64>) -> impl Iterator<Item = (u64, u8, u8)> + '_ {
+        self.map.range(range).map(|(&o, &(a, b))| (o, a, b))
+    }
+
     /// Есть ли патчи в диапазоне смещений.
     #[must_use]
     pub fn any_in(&self, range: std::ops::Range<u64>) -> bool {
