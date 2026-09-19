@@ -42,9 +42,12 @@ for the ~50 lines that are visible.
   `Ctrl+1..9`) and **marks** (`M`: palette color + label on the cursor
   line or the whole selection, list `Ctrl+M`) — both by address, both
   survive re-analysis.
-- **Streaming**: bump `version()` and the widget keeps the cursor and
-  the top line by address; `auto_scroll_on_append` follows the tail;
+- **Streaming**: bump `version()` (even every frame) and the widget
+  re-anchors the cursor, the top line, the selection and an open inline
+  editor by address; `auto_scroll_on_append` follows the tail;
   `analysis_progress()` draws a progress bar.
+- **Long lines**: horizontal scroll of the code column (Shift+wheel or
+  the slim bar at the bottom) — nothing is silently clipped.
 - **Sticky function header**, basic-block striping, `Ctrl+wheel` font
   zoom (`Ctrl+0` reset), gutter marks from the source (breakpoints…),
   context menu, three themes (`dark`, `light`, `ida`).
@@ -128,7 +131,10 @@ Run the demo: `cargo run -p egui-listing --example listing-demo --release`
 | `follow_on_double_click` | `true` | |
 | `history_cap` | `100` | |
 | `show_gutter_marks` / `hover` | `true` | |
-| `auto_focus` | `true` | hotkeys work on hover when nothing else is focused |
+| `auto_focus` | `true` | hotkeys work as soon as the mouse moves over the listing, unless a text field has focus |
+| `context_menu` | `true` | `false` — only the `context` event, draw your own menu |
+| `horizontal_scroll` | `true` | Shift+wheel / bottom bar when lines are wider than the view |
+| `keyboard_nav` | `true` | `false` disables **all** hotkeys, including copy — use `KeyMap` to rebind instead of disabling |
 
 ## Hotkeys (default `KeyMap`, all rebindable)
 
@@ -157,12 +163,23 @@ Run the demo: `cargo run -p egui-listing --example listing-demo --release`
 `navigated(addr)`, `follow_failed(target)`, `comment_edited`,
 `symbol_renamed`, `bookmark_toggled`, `mark_changed`, `find_requested`,
 `find_next_requested`, `copied(format)`, `context(line, pos)`,
-`xrefs_shown(addr)`.
+`xrefs_shown(addr)`, `hovered_token(line, TokenRef)` — resolve it with
+`state.visible_line(line)` to show your own tooltips (the demo shows
+string contents and xref counts this way).
+
+## Placement
+
+The widget fills the space it is given (`available_size_before_wrap`).
+Put it in a panel or a fixed-size container; inside an unbounded
+`ScrollArea` it would grow to the content height and lose
+virtualization — the same rule as `egui-vtable`.
 
 ## Performance
 
-- Per frame: ≈ visible lines × (`build_line` + 3 galleys); galleys are
-  cached by egui, so a static frame costs almost nothing.
+- Per frame: ≈ visible lines × `build_line`; the three galleys of each
+  line are cached by a key (text + token classes + font + theme) and
+  travel with their line when you scroll, so a static or scrolling frame
+  allocates nothing for text.
 - Token hit-test: `Galley::cursor_from_pos` → `partition_point` over the
   token spans — Unicode-correct, no per-glyph math in the widget.
 - One `ui.interact` for the whole body; scrollbar and popups are the only
