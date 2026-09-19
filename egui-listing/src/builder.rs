@@ -164,6 +164,17 @@ impl<'a> LineBuilder<'a> {
         self.line.operands.push(t);
         self
     }
+
+    /// Задать цвет последнему добавленному токену (операнду, а если
+    /// операндов ещё нет — мнемонике). Переопределяет цвет класса.
+    pub fn color_last(&mut self, color: egui::Color32) -> &mut Self {
+        if let Some(t) = self.line.operands.last_mut() {
+            t.color = Some(color);
+        } else if let Some(m) = self.line.mnemonic.as_mut() {
+            m.color = Some(color);
+        }
+        self
+    }
 }
 
 impl Drop for LineBuilder<'_> {

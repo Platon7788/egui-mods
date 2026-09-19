@@ -95,6 +95,8 @@ struct Rig {
     /// Чекбокс над листингом — имитация тулбара приложения.
     toolbar: bool,
     toolbar_flag: std::cell::Cell<bool>,
+    /// Часы кадров (для задержки подсказок).
+    time: std::cell::Cell<f64>,
 }
 
 /// Высота имитации тулбара (checkbox + отступы).
@@ -110,6 +112,7 @@ impl Rig {
             keymap: KeyMap::default(),
             toolbar: false,
             toolbar_flag: std::cell::Cell::new(false),
+            time: std::cell::Cell::new(0.0),
         }
     }
 
@@ -146,9 +149,11 @@ impl Rig {
             .unwrap_or_default();
         let mut all = vec![Event::ModifiersChanged(modifiers)];
         all.extend(events);
+        self.time.set(self.time.get() + 1.0 / 60.0);
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
             events: all,
+            time: Some(self.time.get()),
             ..Default::default()
         };
         let mut ev = egui_listing::ListingEvents::default();
@@ -773,4 +778,108 @@ fn horizontal_scroll_and_copy_without_selection() {
         text.starts_with(&format!("0x{:X}", 0x1000 + cur as u64 * 4)),
         "{text:?}"
     );
+}
+
+#[cfg(feature = "knowledge")]
+#[test]
+fn knowledge_tags_and_tooltip() {
+    use egui_listing::knowledge::{Knowledge, Locale};
+    /// push rbp / mov rbp, rsp / … — пролог распознаётся детектором.
+    struct Prolog;
+    impl ListingSource for Prolog {
+        fn line_count(&self) -> usize {
+            3
+        }
+        fn build_line(&self, i: usize, out: &mut LineBuilder<'_>) {
+            out.address(0x1000 + i as u64);
+            match i {
+                0 => {
+                    out.mnemonic("push").register("rbp");
+                }
+                1 => {
+                    out.mnemonic("mov")
+                        .register("rbp")
+                        .punct(", ")
+                        .register("rsp");
+                }
+                _ => {
+                    out.mnemonic("ret");
+                }
+            }
+        }
+        fn find_by_address(&self, a: u64) -> Option<usize> {
+            a.checked_sub(0x1000).map(|d| d as usize).filter(|&i| i < 3)
+        }
+        fn version(&self) -> u64 {
+            1
+        }
+    }
+    let mut rig = Rig::new(Vec2::new(900.0, 400.0));
+    rig.cfg.knowledge = Some(Knowledge {
+        locale: Locale::En,
+        ..Knowledge::default()
+    });
+    rig.cfg.tooltip_delay = 0.1;
+    let mut st = ListingState::new();
+    let src = Prolog;
+    let frame = |st: &mut ListingState, ev: Vec<Event>| {
+        let input = {
+            let modifiers = Modifiers::default();
+            let mut all = vec![Event::ModifiersChanged(modifiers)];
+            all.extend(ev);
+            rig.time.set(rig.time.get() + 1.0 / 60.0);
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, rig.size)),
+                events: all,
+                time: Some(rig.time.get()),
+                ..Default::default()
+            }
+        };
+        let mut ev_out = egui_listing::ListingEvents::default();
+        let out = rig.ctx.run_ui(input, |ui| {
+            ev_out = listing(
+                ui,
+                Id::new("k"),
+                &src,
+                &rig.cfg,
+                &rig.theme,
+                &rig.keymap,
+                st,
+            );
+        });
+        let mut texts = Vec::new();
+        for cs in &out.shapes {
+            collect_texts(&cs.shape, &mut texts);
+        }
+        out.drop_without_applying_deltas();
+        (ev_out, texts)
+    };
+    frame(&mut st, vec![]);
+    frame(&mut st, vec![]);
+    // Тег пролога на строке 0 или 1.
+    let tagged = (0..2).filter_map(|l| st.visible_tag(l)).count();
+    assert!(tagged >= 1, "детектор пролога дал тег");
+
+    // Наведение на `rbp` в строке 1 → через задержку тултип с «mov».
+    let row_h = rig.cfg.row_height(rig.cfg.font_size);
+    // Колонка кода начинается после адреса/байтов; ищем x перебором.
+    let mut hovered = None;
+    for x in (150..700).step_by(8) {
+        let p = Pos2::new(x as f32, 1.5 * row_h);
+        let (ev, _) = frame(&mut st, vec![Event::PointerMoved(p)]);
+        if ev.hovered_token.is_some() {
+            hovered = Some(p);
+            break;
+        }
+    }
+    let p = hovered.expect("токен под мышью найден");
+    let mut shown = false;
+    for _ in 0..30 {
+        let (_, texts) = frame(&mut st, vec![Event::PointerMoved(p)]);
+        if texts.iter().any(|t| t.starts_with("mov")) && texts.iter().any(|t| t.len() > 40) {
+            shown = true;
+            break;
+        }
+    }
+    assert!(shown, "тултип с описанием мнемоники показан после задержки");
 }

@@ -18,7 +18,7 @@ use crate::source::ListingSource;
 use crate::state::GalleyKeys;
 use crate::state::{ListingState, PendingGoto};
 use crate::theme::ListingTheme;
-use crate::types::{Line, LineKind, LineMark, TokenClass};
+use crate::types::{HintKind, Line, LineContext, LineKind, LineMark, TagKind, TokenClass};
 use crate::xref::assign_lanes_into;
 use egui::epaint::Galley;
 use egui::epaint::text::{LayoutJob, TextFormat};
@@ -240,8 +240,11 @@ pub fn listing(
     state.cache.rebuild(source, range.first..range.last, cfg);
     compute_stripes(state);
     state.top_address = state.cache.lines.iter().find_map(|l| l.address);
-    let fingerprint = theme_fingerprint(theme, g.font.size);
-    build_galleys(&painter, &g, theme, state, fingerprint);
+    let fingerprint = galley_fingerprint(theme, g.font.size, cfg);
+    build_galleys(&painter, &g, cfg, theme, state, fingerprint);
+    if cfg.line_tags {
+        compute_tags(source, cfg, state);
+    }
     prepare_sticky(
         &painter,
         &g,
@@ -363,6 +366,11 @@ pub fn listing(
             mark,
             user_mark,
             show_pill,
+            tag: if cfg.line_tags {
+                state.cache.tags.get(k).cloned().flatten()
+            } else {
+                None
+            },
             sticky: false,
         };
         let line = &state.cache.lines[k];
@@ -453,6 +461,7 @@ pub fn listing(
     // ── (12) Overlays: редактор, popups, контекстное меню. ──────────────
     crate::edit::show_editor(ui, id, &g, scroll_y, cfg, theme, state, &mut events);
     crate::popups::show_popups(ui, id, &g, source, cfg, theme, state, &mut events);
+    show_tooltip(ui, id, source, cfg, theme, state, &events);
     if cfg.context_menu {
         crate::popups::context_menu(ui, &base_resp, &g, source, cfg, theme, state, &mut events);
     }
@@ -509,7 +518,23 @@ fn theme_fingerprint(theme: &ListingTheme, font_size: f32) -> u64 {
         c.to_array().hash(&mut h);
     }
     theme.font_family.hash(&mut h);
+    theme.mnemonic_flow.to_array().hash(&mut h);
     h.finish()
+}
+
+/// Отпечаток для галлей с учётом `knowledge` (раскраска мнемоник по
+/// категории меняет цвета при том же тексте).
+fn galley_fingerprint(theme: &ListingTheme, font_size: f32, cfg: &ListingConfig) -> u64 {
+    let base = theme_fingerprint(theme, font_size);
+    #[cfg(feature = "knowledge")]
+    {
+        base ^ (u64::from(cfg.knowledge.is_some()) << 63)
+    }
+    #[cfg(not(feature = "knowledge"))]
+    {
+        let _ = cfg;
+        base
+    }
 }
 
 /// Ключ галлеи код-части: текст + классы токенов (один текст может
@@ -776,6 +801,7 @@ pub(crate) fn code_layout_job(
     line: &Line,
     font: &FontId,
     theme: &ListingTheme,
+    mnemonic_color: Option<Color32>,
 ) -> LayoutJob {
     let mut job = LayoutJob::default();
     job.break_on_newline = false;
@@ -793,6 +819,12 @@ pub(crate) fn code_layout_job(
         let tok = code.token(line, span.token);
         let mut fmt = base.clone();
         fmt.color = match (line.kind, span.token, tok.map(|t| t.class)) {
+            (_, _, _) if tok.is_some_and(|t| t.color.is_some()) => {
+                tok.and_then(|t| t.color).unwrap_or(theme.fg)
+            }
+            (_, crate::compose::TokenRef::Mnemonic, _) if mnemonic_color.is_some() => {
+                mnemonic_color.unwrap_or(theme.mnemonic)
+            }
             (LineKind::FunctionHeader, _, Some(TokenClass::Symbol)) => theme.function,
             (LineKind::BlockLabel, _, Some(TokenClass::Symbol | TokenClass::Label)) => theme.label,
             (_, _, Some(c)) => theme.color_for(c),
@@ -818,6 +850,7 @@ pub(crate) fn code_layout_job(
 fn build_galleys(
     painter: &egui::Painter,
     g: &Geometry,
+    cfg: &ListingConfig,
     theme: &ListingTheme,
     state: &mut ListingState,
     fingerprint: u64,
@@ -827,6 +860,7 @@ fn build_galleys(
         let cache = &mut state.cache;
         let line = &cache.lines[k];
         let code = &cache.codes[k];
+        let mn_color = mnemonic_color(cfg, theme, line);
         let want: GalleyKeys = [
             if code.text.is_empty() {
                 0
@@ -839,7 +873,7 @@ fn build_galleys(
         let have = cache.keys[k];
         if want[0] != have[0] {
             cache.galleys[k] = (want[0] != 0)
-                .then(|| painter.layout_job(code_layout_job(code, line, &g.font, theme)));
+                .then(|| painter.layout_job(code_layout_job(code, line, &g.font, theme, mn_color)));
         }
         if want[1] != have[1] {
             cache.addr_galleys[k] = (want[1] != 0).then(|| {
@@ -857,6 +891,66 @@ fn build_galleys(
         }
     }
     state.max_code_w = max_w;
+}
+
+/// Цвет мнемоники по категории (`knowledge`), если включено.
+fn mnemonic_color(cfg: &ListingConfig, theme: &ListingTheme, line: &Line) -> Option<Color32> {
+    #[cfg(feature = "knowledge")]
+    {
+        cfg.knowledge
+            .as_ref()
+            .and_then(|kn| kn.mnemonic_color(line.mnemonic_str(), theme))
+    }
+    #[cfg(not(feature = "knowledge"))]
+    {
+        let _ = (cfg, theme, line);
+        None
+    }
+}
+
+/// Inlay-теги видимых строк: источник, затем `knowledge`. Ключ — коды
+/// трёх соседних строк: тег пересчитывается только при их смене.
+fn compute_tags(source: &dyn ListingSource, cfg: &ListingConfig, state: &mut ListingState) {
+    let n = state.cache.len();
+    for k in 0..n {
+        let keys = &state.cache.keys;
+        let key = {
+            use std::hash::{BuildHasher, Hash, Hasher};
+            let mut h = foldhash::fast::FixedState::with_seed(0x7A6).build_hasher();
+            if k > 0 {
+                keys[k - 1][0].hash(&mut h);
+            }
+            keys[k][0].hash(&mut h);
+            if k + 1 < n {
+                keys[k + 1][0].hash(&mut h);
+            }
+            h.finish().max(1)
+        };
+        if state.cache.tag_keys[k] == key {
+            continue;
+        }
+        let tag = {
+            let lines = &state.cache.lines;
+            let ctx = LineContext {
+                index: state.cache.first + k,
+                prev: k.checked_sub(1).map(|p| &lines[p]),
+                line: &lines[k],
+                next: lines.get(k + 1),
+                token: None,
+            };
+            let from_source = source.line_tag(&ctx);
+            #[cfg(feature = "knowledge")]
+            let tag = from_source.or_else(|| cfg.knowledge.as_ref().and_then(|kn| kn.tag(&ctx)));
+            #[cfg(not(feature = "knowledge"))]
+            let tag = {
+                let _ = cfg;
+                from_source
+            };
+            tag
+        };
+        state.cache.tags[k] = tag;
+        state.cache.tag_keys[k] = key;
+    }
 }
 
 // ─── Sticky header ────────────────────────────────────────────────────
@@ -908,12 +1002,14 @@ fn prepare_sticky(
         text_key(&scratch.bytes, fingerprint),
     ];
     if want[0] != scratch.keys[0] {
+        let mn_color = mnemonic_color(cfg, theme, &scratch.line);
         scratch.galley = (want[0] != 0).then(|| {
             painter.layout_job(code_layout_job(
                 &scratch.code,
                 &scratch.line,
                 &g.font,
                 theme,
+                mn_color,
             ))
         });
     }
@@ -1009,6 +1105,8 @@ pub(crate) struct RowFlags {
     pub user_mark: Option<crate::types::Mark>,
     /// Рисовать ли пилюлю с подписью (на первой строке адреса).
     pub show_pill: bool,
+    /// Inlay-тег (вычисляемый, не пользовательский).
+    pub tag: Option<crate::types::LineTag>,
     pub sticky: bool,
 }
 
@@ -1154,8 +1252,9 @@ pub(crate) fn paint_row(
     }
     cp.galley(code_pos, galley.clone(), theme.fg);
 
-    // Пилюля маркера — у правого края строки, поверх текста (текст под
-    // ней обычно — пустой хвост комментария).
+    // Правый край: [inlay-тег] [пилюля маркера]. Пилюля — поверх текста
+    // (под ней обычно пустой хвост), тег — только если не наезжает на код.
+    let mut right = row.right() - COL_PAD;
     if let Some(m) = &flags.user_mark
         && flags.show_pill
         && !m.label.is_empty()
@@ -1164,8 +1263,8 @@ pub(crate) fn paint_row(
         let w = gl.rect.width() + 12.0;
         let h = (g.row_h - 4.0).max(10.0);
         let pill = Rect::from_min_max(
-            Pos2::new(row.right() - COL_PAD - w, cy - h * 0.5),
-            Pos2::new(row.right() - COL_PAD, cy + h * 0.5),
+            Pos2::new(right - w, cy - h * 0.5),
+            Pos2::new(right, cy + h * 0.5),
         );
         p.rect_filled(pill, CornerRadius::same((h * 0.5) as u8), m.color);
         let text_color = pill_text_color(m.color);
@@ -1174,6 +1273,34 @@ pub(crate) fn paint_row(
             gl,
             text_color,
         );
+        right = pill.left() - 8.0;
+    }
+    if let Some(tag) = &flags.tag
+        && !tag.text.is_empty()
+    {
+        let color = match tag.kind {
+            TagKind::Info => theme.tag,
+            TagKind::Boundary => theme.tag_boundary,
+            TagKind::Warning => theme.tag_warning,
+        };
+        let mut job = LayoutJob::default();
+        job.append(
+            &tag.text,
+            0.0,
+            TextFormat {
+                font_id: FontId::new((g.font.size - 1.0).max(8.0), g.font.family.clone()),
+                color,
+                italics: true,
+                ..Default::default()
+            },
+        );
+        let gl = p.layout_job(job);
+        let w = gl.rect.width();
+        let code_end = code_pos.x + galley.rect.width();
+        let x = right - w;
+        if x >= code_end + 16.0 {
+            p.galley(Pos2::new(x, cy - gl.mesh_bounds.center().y), gl, color);
+        }
     }
 }
 
@@ -1346,6 +1473,102 @@ fn draw_hscrollbar(
             state.scroll_x = (state.scroll_x + dx / px_per_unit).clamp(0.0, max_scroll_x);
         }
     }
+}
+
+/// Подсказка при задержке наведения на токен: строки от источника
+/// (`ListingSource::hint`) и, с фичей `knowledge`, от семантического
+/// слоя. Собирается один раз на пару (строка, токен), показывается
+/// через `cfg.tooltip_delay`, прячется при нажатии кнопки/клавиши.
+fn show_tooltip(
+    ui: &mut Ui,
+    id: Id,
+    source: &dyn ListingSource,
+    cfg: &ListingConfig,
+    theme: &ListingTheme,
+    state: &mut ListingState,
+    events: &ListingEvents,
+) {
+    let any_input = ui.input(|i| i.pointer.any_down() || !i.keys_down.is_empty());
+    if !cfg.tooltips || state.overlay_open() || state.drag_anchor.is_some() || any_input {
+        state.hover_track = None;
+        return;
+    }
+    let Some((line, tr)) = events.hovered_token else {
+        state.hover_track = None;
+        return;
+    };
+    let now = ui.input(|i| i.time);
+    let since = match state.hover_track {
+        Some((l, t, s)) if l == line && t == tr => s,
+        _ => {
+            state.hover_track = Some((line, tr, now));
+            now
+        }
+    };
+    let delay = f64::from(cfg.tooltip_delay);
+    let elapsed = now - since;
+    if elapsed < delay {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64(delay - elapsed));
+        return;
+    }
+    if state.hint_for != Some((line, tr)) {
+        state.hint_for = Some((line, tr));
+        let Some(k) = state.cache.slot(line) else {
+            return;
+        };
+        let cache = &state.cache;
+        let hint = &mut state.hint_buf;
+        hint.clear();
+        let l = &cache.lines[k];
+        let ctx = LineContext {
+            index: line,
+            prev: k.checked_sub(1).map(|p| &cache.lines[p]),
+            line: l,
+            next: cache.lines.get(k + 1),
+            token: cache.codes[k].token(l, tr),
+        };
+        source.hint(&ctx, hint);
+        #[cfg(feature = "knowledge")]
+        if let Some(kn) = &cfg.knowledge {
+            kn.hint(&ctx, hint);
+        }
+    }
+    if state.hint_buf.is_empty() {
+        return;
+    }
+    let hint = &state.hint_buf;
+    egui::Tooltip::always_open(
+        ui.ctx().clone(),
+        ui.layer_id(),
+        id.with("hint"),
+        egui::PopupAnchor::Pointer,
+    )
+    .show(|ui| {
+        ui.set_max_width(460.0);
+        ui.spacing_mut().item_spacing.y = 3.0;
+        for l in &hint.lines {
+            match l.kind {
+                HintKind::Title => {
+                    ui.label(
+                        egui::RichText::new(&l.text)
+                            .strong()
+                            .monospace()
+                            .color(theme.fg),
+                    );
+                }
+                HintKind::Text => {
+                    ui.label(&l.text);
+                }
+                HintKind::Dim => {
+                    ui.weak(&l.text);
+                }
+                HintKind::Warning => {
+                    ui.colored_label(theme.tag_warning, format!("⚠ {}", l.text));
+                }
+            }
+        }
+    });
 }
 
 fn draw_progress(

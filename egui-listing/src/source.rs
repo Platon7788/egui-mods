@@ -7,7 +7,7 @@
 //! header, прогресс, гаттер-метки, Ctrl+G по имени.
 
 use crate::builder::LineBuilder;
-use crate::types::{JumpArrow, LineMark, Xref};
+use crate::types::{Hint, JumpArrow, LineContext, LineMark, LineTag, Xref};
 use std::ops::Range;
 
 /// Источник строк листинга.
@@ -69,6 +69,22 @@ pub trait ListingSource {
     fn line_mark(&self, _index: usize) -> Option<LineMark> {
         None
     }
+
+    /// Inlay-тег строки (приглушённая подпись у правого края): идиома,
+    /// граница функции, предупреждение. С фичей `knowledge` виджет умеет
+    /// считать теги сам (`ListingConfig::knowledge`); хук источника
+    /// приоритетнее.
+    fn line_tag(&self, _ctx: &LineContext<'_>) -> Option<LineTag> {
+        None
+    }
+
+    /// Подсказка при задержке наведения на токен (`ctx.token`) или
+    /// строку. Источник добавляет строки в `out` (уже очищен) и
+    /// возвращает `true`. С фичей `knowledge` к строкам источника
+    /// добавляются описание мнемоники, роль регистра, детекторы.
+    fn hint(&self, _ctx: &LineContext<'_>, _out: &mut Hint) -> bool {
+        false
+    }
 }
 
 impl<S: ListingSource + ?Sized> ListingSource for &S {
@@ -104,5 +120,11 @@ impl<S: ListingSource + ?Sized> ListingSource for &S {
     }
     fn line_mark(&self, index: usize) -> Option<LineMark> {
         (**self).line_mark(index)
+    }
+    fn line_tag(&self, ctx: &LineContext<'_>) -> Option<LineTag> {
+        (**self).line_tag(ctx)
+    }
+    fn hint(&self, ctx: &LineContext<'_>, out: &mut Hint) -> bool {
+        (**self).hint(ctx, out)
     }
 }

@@ -16,6 +16,14 @@ egui-mods-core            = { path = "../egui-mods-core" }
 foldhash.workspace        = true
 smol_str.workspace        = true
 smallvec.workspace        = true
+# Семантический слой (описания мнемоник, детекторы, ABI, парсер
+# операндов). Headless-крейт из соседнего репозитория `useful-lib`;
+# опционален — без фичи листинг не знает ничего про x86.
+disasm-knowledge          = { path = "../../useful-lib/disasm-knowledge", optional = true }
+
+[features]
+default   = []
+knowledge = ["dep:disasm-knowledge"]
 
 [dev-dependencies]
 eframe = { version = "0.36", default-features = false, features = ["glow", "default_fonts"] }
@@ -23,6 +31,7 @@ eframe = { version = "0.36", default-features = false, features = ["glow", "defa
 [[example]]
 name = "listing-demo"
 path = "examples/demo.rs"
+required-features = ["knowledge"]
 
 [lints]
 workspace = true

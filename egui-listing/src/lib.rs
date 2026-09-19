@@ -22,6 +22,8 @@ pub mod events;
 pub mod history;
 mod input;
 pub mod keymap;
+#[cfg(feature = "knowledge")]
+pub mod knowledge;
 pub mod marks;
 mod popups;
 pub mod source;
@@ -49,7 +51,8 @@ pub use state::{
 };
 pub use theme::{ACCENT, ListingTheme};
 pub use types::{
-    AddrFormat, ArrowKind, EditableRole, JumpArrow, Line, LineKind, LineMark, LinkTarget,
-    MARK_PALETTE, Mark, SymbolId, Token, TokenClass, Xref, XrefKind, highlight_key_of,
+    AddrFormat, ArrowKind, EditableRole, Hint, HintKind, HintLine, JumpArrow, Line, LineContext,
+    LineKind, LineMark, LineTag, LinkTarget, MARK_PALETTE, Mark, SymbolId, TagKind, Token,
+    TokenClass, Xref, XrefKind, highlight_key_of,
 };
 pub use xref::assign_lanes;

@@ -93,6 +93,9 @@ pub struct Token {
     /// него). Нужен для `symbol_renamed`: rename по `N` работает и на
     /// определении, и на любой ссылке.
     pub symbol: Option<SymbolId>,
+    /// Явный цвет вместо цвета класса из темы — например, `call`/`jmp`
+    /// другим оттенком, чем прочие мнемоники (см. `knowledge`).
+    pub color: Option<Color32>,
 }
 
 impl Token {
@@ -107,7 +110,14 @@ impl Token {
             highlight_key: class.highlightable().then(|| highlight_key_of(text)),
             editable: EditableRole::None,
             symbol: None,
+            color: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_color(mut self, color: Color32) -> Self {
+        self.color = Some(color);
+        self
     }
 
     #[must_use]
@@ -211,6 +221,116 @@ impl Line {
     pub fn has_code(&self) -> bool {
         self.mnemonic.is_some() || !self.operands.is_empty()
     }
+
+    /// Текст мнемоники (`""`, если нет).
+    #[must_use]
+    pub fn mnemonic_str(&self) -> &str {
+        self.mnemonic.as_ref().map_or("", |t| t.text.as_str())
+    }
+
+    /// Операнды одной строкой (конкатенация токенов без комментария) —
+    /// вход для детекторов `disasm-knowledge` и подобных.
+    pub fn operands_text(&self, out: &mut String) {
+        out.clear();
+        for t in &self.operands {
+            out.push_str(&t.text);
+        }
+    }
+}
+
+/// Класс inlay-тега строки (см. [`LineTag`]).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum TagKind {
+    /// Нейтральная подсказка: идиома, паттерн компилятора.
+    Info,
+    /// Граница функции/блока (пролог, эпилог).
+    Boundary,
+    /// Предупреждение: anti-disasm / anti-debug / подозрительное.
+    Warning,
+}
+
+/// Inlay-тег — короткая приглушённая подпись у правого края строки
+/// («prologue», «PEB access», «⚠ opaque predicate»). В отличие от
+/// маркера (`M`) — не пользовательский, а вычисляемый (источником или
+/// `knowledge`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineTag {
+    pub text: SmolStr,
+    pub kind: TagKind,
+}
+
+/// Класс строки подсказки (тултипа).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum HintKind {
+    /// Заголовок (ярче).
+    Title,
+    /// Обычный текст.
+    Text,
+    /// Приглушённый (роль регистра, дельта перехода).
+    Dim,
+    /// Предупреждение (gotcha, anti-RE).
+    Warning,
+}
+
+/// Одна строка тултипа.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HintLine {
+    pub kind: HintKind,
+    pub text: String,
+}
+
+/// Подсказка по токену/строке — рисуется виджетом при задержке
+/// наведения. Буфер переиспользуется между показами.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Hint {
+    pub lines: Vec<HintLine>,
+}
+
+impl Hint {
+    pub fn clear(&mut self) {
+        self.lines.clear();
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.lines.is_empty()
+    }
+
+    pub fn push(&mut self, kind: HintKind, text: impl Into<String>) -> &mut Self {
+        self.lines.push(HintLine {
+            kind,
+            text: text.into(),
+        });
+        self
+    }
+
+    pub fn title(&mut self, text: impl Into<String>) -> &mut Self {
+        self.push(HintKind::Title, text)
+    }
+
+    pub fn text(&mut self, text: impl Into<String>) -> &mut Self {
+        self.push(HintKind::Text, text)
+    }
+
+    pub fn dim(&mut self, text: impl Into<String>) -> &mut Self {
+        self.push(HintKind::Dim, text)
+    }
+
+    pub fn warning(&mut self, text: impl Into<String>) -> &mut Self {
+        self.push(HintKind::Warning, text)
+    }
+}
+
+/// Контекст строки для тегов/подсказок: соседи по видимому окну
+/// (детекторы идиом смотрят на prev/next).
+#[derive(Copy, Clone, Debug)]
+pub struct LineContext<'a> {
+    pub index: usize,
+    pub prev: Option<&'a Line>,
+    pub line: &'a Line,
+    pub next: Option<&'a Line>,
+    /// Токен под указателем (для подсказок); `None` — по строке целиком.
+    pub token: Option<&'a Token>,
 }
 
 /// Вид стрелки перехода в margin.

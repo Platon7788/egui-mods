@@ -13,7 +13,7 @@ use crate::config::ListingConfig;
 use crate::history::NavigationHistory;
 use crate::marks::Marks;
 use crate::source::ListingSource;
-use crate::types::{EditableRole, JumpArrow, Line, SymbolId, Xref};
+use crate::types::{EditableRole, Hint, JumpArrow, Line, LineTag, SymbolId, Xref};
 use egui::epaint::Galley;
 use egui_mods_core::MultiSelection;
 use smol_str::SmolStr;
@@ -147,6 +147,9 @@ pub struct LineCache {
     pub addr_galleys: Vec<Option<Arc<Galley>>>,
     pub bytes_galleys: Vec<Option<Arc<Galley>>>,
     pub keys: Vec<GalleyKeys>,
+    /// Inlay-теги (источник / `knowledge`) — по ключу трёх соседних строк.
+    pub tags: Vec<Option<LineTag>>,
+    pub tag_keys: Vec<u64>,
 }
 
 impl std::fmt::Debug for LineCache {
@@ -171,6 +174,8 @@ impl LineCache {
         realign(&mut self.addr_galleys, shift, n);
         realign(&mut self.bytes_galleys, shift, n);
         realign(&mut self.keys, shift, n);
+        realign(&mut self.tags, shift, n);
+        realign(&mut self.tag_keys, shift, n);
         self.first = range.start;
         self.lines.resize_with(n, Line::default);
         self.codes.resize_with(n, CodeText::default);
@@ -195,6 +200,7 @@ impl LineCache {
     /// смене источника или версии честнее перестроить всё).
     pub fn invalidate_galleys(&mut self) {
         self.keys.fill([0; 3]);
+        self.tag_keys.fill(0);
     }
 
     #[must_use]
@@ -338,6 +344,11 @@ pub struct ListingState {
     pub(crate) lane_scratch: crate::xref::LaneScratch,
     /// Ширина самой длинной код-части в кадре — предел `scroll_x`.
     pub(crate) max_code_w: f32,
+    /// Наведение для подсказки: (строка, токен, время начала).
+    pub(crate) hover_track: Option<(usize, TokenRef, f64)>,
+    /// Для какой пары (строка, токен) собран `hint_buf`.
+    pub(crate) hint_for: Option<(usize, TokenRef)>,
+    pub(crate) hint_buf: Hint,
 }
 
 impl Default for ListingState {
@@ -398,6 +409,9 @@ impl ListingState {
             addr_fmt_seen: None,
             lane_scratch: crate::xref::LaneScratch::default(),
             max_code_w: 0.0,
+            hover_track: None,
+            hint_for: None,
+            hint_buf: Hint::default(),
         }
     }
 
@@ -480,6 +494,13 @@ impl ListingState {
     #[must_use]
     pub fn visible_range(&self) -> Range<usize> {
         self.cache.range()
+    }
+
+    /// Inlay-тег видимой строки (источник / `knowledge`).
+    #[must_use]
+    pub fn visible_tag(&self, line: usize) -> Option<&LineTag> {
+        let k = self.cache.slot(line)?;
+        self.cache.tags.get(k).and_then(|t| t.as_ref())
     }
 
     /// Строка текущего кадра по индексу (только видимые) — например,

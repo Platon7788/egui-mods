@@ -107,6 +107,18 @@ pub struct ListingConfig {
     /// Горизонтальная прокрутка код-части (Shift+wheel, тонкая полоса
     /// внизу), когда строки шире окна.
     pub horizontal_scroll: bool,
+    /// Рисовать inlay-теги строк (`ListingSource::line_tag` / `knowledge`).
+    pub line_tags: bool,
+    /// Показывать подсказки при задержке наведения (`ListingSource::hint`
+    /// / `knowledge`).
+    pub tooltips: bool,
+    /// Задержка до подсказки, с.
+    pub tooltip_delay: f32,
+    /// Семантический слой `disasm-knowledge`: описания мнемоник, роли
+    /// регистров, детекторы идиом/границ/anti-disasm/компилятора —
+    /// в подсказках и inlay-тегах без участия источника.
+    #[cfg(feature = "knowledge")]
+    pub knowledge: Option<crate::knowledge::Knowledge>,
 }
 
 impl Default for ListingConfig {
@@ -136,6 +148,11 @@ impl Default for ListingConfig {
             auto_focus: true,
             context_menu: true,
             horizontal_scroll: true,
+            line_tags: true,
+            tooltips: true,
+            tooltip_delay: 0.4,
+            #[cfg(feature = "knowledge")]
+            knowledge: None,
         }
     }
 }

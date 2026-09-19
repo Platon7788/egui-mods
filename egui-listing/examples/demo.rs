@@ -5,15 +5,21 @@
 //! (xrefs), `N` (rename — источник применяет), `;` (комментарий), закладки,
 //! копирование в 7 форматах, Ctrl+wheel масштаб, streaming-режим
 //! (добавление функций каждый кадр + прогресс), гаттер-метки (breakpoint
-//! по кнопке/F2), маркеры `M` (цвет + подпись, на выделение) и
-//! drag-выделение диапазона строк.
+//! по кнопке/F2), маркеры `M` (цвет + подпись, на выделение),
+//! drag-выделение диапазона строк и семантический слой `knowledge`:
+//! подсказки по токенам (описание мнемоники, роль регистра, детекторы),
+//! inlay-теги («prologue», «⚠ …»), раскраска мнемоник по категории,
+//! токенизатор операндов.
+//!
+//! Запуск: `cargo run -p egui-listing --example listing-demo --features knowledge --release`
 
 use eframe::egui;
 use egui::{Color32, Id};
+use egui_listing::knowledge::{HintVerbosity, Knowledge, Locale, Resolved};
 use egui_listing::{
-    AddrFormat, ArrowKind, JumpArrow, KeyMap, LineBuilder, LineKind, LineMark, LinkTarget,
-    ListingConfig, ListingSource, ListingState, ListingTheme, SymbolId, TokenClass, Xref, XrefKind,
-    listing,
+    AddrFormat, ArrowKind, Hint, JumpArrow, KeyMap, LineBuilder, LineContext, LineKind, LineMark,
+    LinkTarget, ListingConfig, ListingSource, ListingState, ListingTheme, SymbolId, TokenClass,
+    Xref, XrefKind, listing,
 };
 use smol_str::SmolStr;
 use std::collections::{HashMap, HashSet};
@@ -87,6 +93,8 @@ struct FakeDisasm {
     rng: u64,
     next_addr: u64,
     progress: Option<(u64, u64)>,
+    /// Токенизатор операндов для строк, которые источник хранит текстом.
+    kn: Knowledge,
 }
 
 impl FakeDisasm {
@@ -103,6 +111,7 @@ impl FakeDisasm {
             rng: 0x9E37_79B9_7F4A_7C15,
             next_addr: BASE,
             progress: None,
+            kn: Knowledge::default(),
         };
         // Строковые данные — в начале, чтобы `lea` могли на них ссылаться.
         for (i, _) in STRINGS.iter().enumerate() {
@@ -398,15 +407,11 @@ impl ListingSource for FakeDisasm {
                             .immediate(&format!("{imm:X}h"));
                     }
                     2 => {
-                        out.mnemonic("mov")
-                            .register(ra)
-                            .punct(", ")
-                            .keyword("qword ptr ")
-                            .punct("[")
-                            .register(rb)
-                            .punct("+")
-                            .immediate(&format!("{:X}h", imm % 0x80))
-                            .punct("]");
+                        // Как если бы декодер отдал строку операндов: токены
+                        // расставляет `Knowledge::operands`.
+                        out.mnemonic("mov");
+                        let text = format!("{ra}, qword ptr [{rb}+{:X}h]", imm % 0x80);
+                        self.kn.operands(out, &text, |_| Resolved::Plain);
                     }
                     3 => {
                         out.mnemonic("push")
@@ -558,13 +563,9 @@ impl ListingSource for FakeDisasm {
                     let from = s + i;
                     let to = target as usize;
                     if visible.contains(&from) || visible.contains(&to) {
-                        let kind = if to < from {
-                            ArrowKind::Loop
-                        } else if op == 11 {
-                            ArrowKind::Direct
-                        } else {
-                            ArrowKind::Conditional
-                        };
+                        let mn = if op == 11 { "jmp" } else { "jz" };
+                        let kind: ArrowKind =
+                            Knowledge::arrow_kind(mn, self.lines[from].addr, self.lines[to].addr);
                         out.push(JumpArrow {
                             from_line: from,
                             to_line: to,
@@ -583,6 +584,33 @@ impl ListingSource for FakeDisasm {
 
     fn analysis_progress(&self) -> Option<(u64, u64)> {
         self.progress
+    }
+
+    fn hint(&self, ctx: &LineContext<'_>, out: &mut Hint) -> bool {
+        let Some(t) = ctx.token else {
+            return false;
+        };
+        match (t.class, t.link) {
+            (TokenClass::String, Some(LinkTarget::StringLit(a))) => {
+                if let Some(i) = self.find_by_address(a)
+                    && let K::Data { s } = self.lines[i].kind
+                {
+                    out.title(format!("\"{}\"", STRINGS[s as usize]));
+                    out.dim(format!("строка @ 0x{a:X}"));
+                    return true;
+                }
+                false
+            }
+            (TokenClass::Symbol, Some(LinkTarget::Address(a))) => {
+                out.title(self.func_name(a));
+                out.dim(format!(
+                    "{} xref(s)  ·  0x{a:X}",
+                    self.xrefs.get(&a).map_or(0, Vec::len)
+                ));
+                true
+            }
+            _ => false,
+        }
     }
 
     fn line_mark(&self, i: usize) -> Option<LineMark> {
@@ -649,6 +677,11 @@ impl App {
             src,
             cfg: ListingConfig {
                 addr_format: AddrFormat::Compact,
+                knowledge: Some(Knowledge {
+                    locale: Locale::Ru,
+                    verbosity: HintVerbosity::Standard,
+                    ..Knowledge::default()
+                }),
                 ..Default::default()
             },
             theme: ListingTheme::dark(),
@@ -756,6 +789,33 @@ impl eframe::App for App {
                 ui.checkbox(&mut self.cfg.block_striping, "striping");
                 ui.checkbox(&mut self.cfg.sticky_header, "sticky");
                 ui.separator();
+                let mut kn_on = self.cfg.knowledge.is_some();
+                if ui.checkbox(&mut kn_on, "knowledge").changed() {
+                    self.cfg.knowledge = kn_on.then(|| Knowledge {
+                        locale: Locale::Ru,
+                        ..Knowledge::default()
+                    });
+                }
+                if let Some(kn) = self.cfg.knowledge.as_mut() {
+                    let mut ru = kn.locale == Locale::Ru;
+                    if ui.checkbox(&mut ru, "RU").changed() {
+                        kn.locale = if ru { Locale::Ru } else { Locale::En };
+                    }
+                    egui::ComboBox::from_id_salt("verb")
+                        .selected_text(format!("{:?}", kn.verbosity))
+                        .show_ui(ui, |ui| {
+                            for v in [
+                                HintVerbosity::Compact,
+                                HintVerbosity::Standard,
+                                HintVerbosity::Educational,
+                            ] {
+                                ui.selectable_value(&mut kn.verbosity, v, format!("{v:?}"));
+                            }
+                        });
+                }
+                ui.checkbox(&mut self.cfg.line_tags, "теги");
+                ui.checkbox(&mut self.cfg.tooltips, "подсказки");
+                ui.separator();
                 if ui.button("Goto… (Ctrl+G)").clicked() {
                     self.state.open_goto();
                 }
@@ -830,40 +890,6 @@ impl eframe::App for App {
                 }
                 if ev.find_requested {
                     self.last_event = "find requested (Ctrl+F) — панель поиска приложения".into();
-                }
-                // Тултип приложения по токену под мышью: строка — её текст,
-                // функция — число вызовов. Виджет сам тултипов не рисует —
-                // отдаёт `hovered_token`, содержимое знает только источник.
-                if let Some((line, tr)) = ev.hovered_token
-                    && let Some((l, code)) = self.state.visible_line(line)
-                    && let Some(tok) = code.token(l, tr)
-                {
-                    let tip = match (tok.class, tok.link) {
-                        (TokenClass::String, Some(LinkTarget::StringLit(a))) => self
-                            .src
-                            .find_by_address(a)
-                            .and_then(|i| match self.src.lines[i].kind {
-                                K::Data { s } => Some(format!("\"{}\"", STRINGS[s as usize])),
-                                _ => None,
-                            }),
-                        (TokenClass::Symbol, Some(LinkTarget::Address(a))) => Some(format!(
-                            "{}: {} xref(s)",
-                            self.src.func_name(a),
-                            self.src.xrefs.get(&a).map_or(0, Vec::len)
-                        )),
-                        _ => None,
-                    };
-                    if let Some(tip) = tip {
-                        egui::Tooltip::always_open(
-                            ui.ctx().clone(),
-                            ui.layer_id(),
-                            Id::new("listing_tip"),
-                            egui::PopupAnchor::Pointer,
-                        )
-                        .show(|ui| {
-                            ui.monospace(tip);
-                        });
-                    }
                 }
             });
     }

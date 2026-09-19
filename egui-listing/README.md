@@ -52,6 +52,31 @@ for the ~50 lines that are visible.
   zoom (`Ctrl+0` reset), gutter marks from the source (breakpoints…),
   context menu, three themes (`dark`, `light`, `ida`).
 
+## Semantic layer (`knowledge` feature)
+
+`disasm-knowledge` (sibling repo `useful-lib`) is a headless x86 catalogue:
+~126 mnemonic explanations with anti-RE "gotchas", idiom / function
+boundary / anti-disasm / compiler-pattern detectors, ABI register roles,
+a structured operand parser, EN/RU, three verbosity tiers. With
+`--features knowledge` and `cfg.knowledge = Some(Knowledge { .. })` the
+widget adds, without any work in your source:
+
+- **tooltips** on hover (delay `cfg.tooltip_delay`): mnemonic description
+  and category, register role under the ABI (`rcx = argument #1`),
+  memory operand explanation (`[rsp+28h]` → shadow space), branch
+  direction and distance, detector findings, gotcha warnings;
+- **inlay tags** at the right edge of a line: `prologue`, `PEB access`,
+  `⚠ opaque predicate` (`TagKind::{Info, Boundary, Warning}` colors);
+- **control-flow mnemonics** in `theme.mnemonic_flow`;
+- `Knowledge::operands(builder, "qword ptr [rsp+28h], rax", resolver)` —
+  a tokenizer for sources that keep operands as text; identifiers go
+  through your resolver (`Resolved::{Symbol, Label, StringLit, Address, Plain}`);
+- `Knowledge::arrow_kind(mnemonic, from, to)`.
+
+Your own knowledge plugs in through `ListingSource::hint` / `line_tag`
+(the source's lines come first). Without the feature these hooks still
+work; the widget just knows nothing about x86.
+
 ## Quick start
 
 ```rust
@@ -111,6 +136,8 @@ Run the demo: `cargo run -p egui-listing --example listing-demo --release`
 | `function_header_line(line)` | | sticky header |
 | `analysis_progress()` | | progress bar while analysis runs |
 | `line_mark(index)` | | gutter mark (breakpoint, coverage…) |
+| `line_tag(ctx)` | | inlay tag for a line (prev/line/next context) |
+| `hint(ctx, out)` | | tooltip lines for a hovered token/line |
 
 ## `ListingConfig`
 
@@ -135,6 +162,8 @@ Run the demo: `cargo run -p egui-listing --example listing-demo --release`
 | `context_menu` | `true` | `false` — only the `context` event, draw your own menu |
 | `horizontal_scroll` | `true` | Shift+wheel / bottom bar when lines are wider than the view |
 | `keyboard_nav` | `true` | `false` disables **all** hotkeys, including copy — use `KeyMap` to rebind instead of disabling |
+| `line_tags` / `tooltips` / `tooltip_delay` | `true` / `true` / `0.4` | inlay tags and hover hints (source hooks and/or `knowledge`) |
+| `knowledge` (feature) | `None` | `Some(Knowledge { locale, verbosity, abi, gotchas })` |
 
 ## Hotkeys (default `KeyMap`, all rebindable)
 

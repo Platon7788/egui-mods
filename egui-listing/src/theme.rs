@@ -57,6 +57,13 @@ pub struct ListingTheme {
     pub arrow_active: Color32,
     pub bookmark: Color32,
     pub progress: Color32,
+    /// Мнемоники передачи управления (`call`/`jmp`/`ret`/`jcc`) — при
+    /// раскраске по категории (`knowledge`).
+    pub mnemonic_flow: Color32,
+    /// Inlay-теги: нейтральный / граница / предупреждение.
+    pub tag: Color32,
+    pub tag_boundary: Color32,
+    pub tag_warning: Color32,
 
     /// Семейство шрифта — mono по определению листинга.
     pub font_family: FontFamily,
@@ -107,6 +114,10 @@ impl ListingTheme {
             arrow_active: ACCENT,
             bookmark: Color32::from_rgb(230, 170, 40),
             progress: ACCENT,
+            mnemonic_flow: Color32::from_rgb(226, 150, 90),
+            tag: Color32::from_gray(120),
+            tag_boundary: Color32::from_rgb(78, 160, 140),
+            tag_warning: Color32::from_rgb(225, 110, 100),
 
             font_family: FontFamily::Monospace,
         }
@@ -150,6 +161,10 @@ impl ListingTheme {
             arrow_active: ACCENT,
             bookmark: Color32::from_rgb(210, 140, 0),
             progress: ACCENT,
+            mnemonic_flow: Color32::from_rgb(180, 80, 20),
+            tag: Color32::from_gray(140),
+            tag_boundary: Color32::from_rgb(0, 120, 100),
+            tag_warning: Color32::from_rgb(190, 50, 50),
 
             font_family: FontFamily::Monospace,
         }
