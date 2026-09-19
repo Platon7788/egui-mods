@@ -34,7 +34,7 @@ pub use widget::listing;
 
 pub use bookmarks::{BookmarkEntry, Bookmarks};
 pub use builder::LineBuilder;
-pub use clipboard::{CopyRow, MAX_COPY_LINES, render_copy};
+pub use clipboard::{CopyRow, CopyWriter, MAX_COPY_LINES, render_copy};
 pub use compose::{CodeText, TokenRef, TokenSpan, compose_code, format_address, format_bytes};
 pub use config::{CopyFormat, ListingConfig, Selection};
 pub use events::{CommentEdit, ListingEvents, SymbolRename};

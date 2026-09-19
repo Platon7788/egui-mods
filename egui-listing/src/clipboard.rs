@@ -18,19 +18,43 @@ pub struct CopyRow<'a> {
 /// миллионе строк (это ~50 МБ текста и секунды сборки).
 pub const MAX_COPY_LINES: usize = 200_000;
 
-/// Собрать текст. `bytes_w` — ширина колонки байтов в символах (для
-/// выравнивания в `Line`); `addr_w` — ширина адреса.
-pub fn render_copy<'a>(
+/// Потоковый сборщик: строки подаются по одной (виджет строит невидимые
+/// строки в один переиспользуемый скретч), результат — в `out`.
+pub struct CopyWriter<'o> {
     format: CopyFormat,
-    rows: impl IntoIterator<Item = CopyRow<'a>>,
     addr_w: usize,
     bytes_w: usize,
-    out: &mut String,
-) {
-    out.clear();
-    let mut carray_count = 0usize;
-    for (i, r) in rows.into_iter().take(MAX_COPY_LINES).enumerate() {
-        match format {
+    out: &'o mut String,
+    rows: usize,
+    carray_count: usize,
+}
+
+impl<'o> CopyWriter<'o> {
+    /// `addr_w`/`bytes_w` — ширины колонок в символах для выравнивания
+    /// формата `Line`. `out` очищается.
+    pub fn new(format: CopyFormat, addr_w: usize, bytes_w: usize, out: &'o mut String) -> Self {
+        out.clear();
+        Self {
+            format,
+            addr_w,
+            bytes_w,
+            out,
+            rows: 0,
+            carray_count: 0,
+        }
+    }
+
+    /// Добавить строку. Возвращает `false`, когда достигнут
+    /// [`MAX_COPY_LINES`] — дальше подавать бессмысленно.
+    pub fn push(&mut self, r: CopyRow<'_>) -> bool {
+        if self.rows >= MAX_COPY_LINES {
+            return false;
+        }
+        let i = self.rows;
+        self.rows += 1;
+        let (addr_w, bytes_w) = (self.addr_w, self.bytes_w);
+        let out = &mut *self.out;
+        match self.format {
             CopyFormat::Line => {
                 if i > 0 {
                     out.push('\n');
@@ -44,50 +68,47 @@ pub fn render_copy<'a>(
                 out.push_str(r.code.text.trim_end());
             }
             CopyFormat::Address => {
-                if r.line.address.is_none() {
-                    continue;
+                if r.line.address.is_some() {
+                    if !out.is_empty() {
+                        out.push('\n');
+                    }
+                    out.push_str(r.addr);
                 }
-                if !out.is_empty() {
-                    out.push('\n');
-                }
-                out.push_str(r.addr);
             }
             CopyFormat::Bytes => {
-                if r.line.bytes.is_empty() {
-                    continue;
-                }
-                if !out.is_empty() {
-                    out.push('\n');
-                }
-                for (k, b) in r.line.bytes.iter().enumerate() {
-                    if k > 0 {
-                        out.push(' ');
+                if !r.line.bytes.is_empty() {
+                    if !out.is_empty() {
+                        out.push('\n');
                     }
-                    let _ = write!(out, "{b:02X}");
+                    for (k, b) in r.line.bytes.iter().enumerate() {
+                        if k > 0 {
+                            out.push(' ');
+                        }
+                        let _ = write!(out, "{b:02X}");
+                    }
                 }
             }
             CopyFormat::CArray => {
                 for b in &r.line.bytes {
-                    if carray_count > 0 {
+                    if self.carray_count > 0 {
                         out.push(',');
-                        if carray_count.is_multiple_of(16) {
+                        if self.carray_count.is_multiple_of(16) {
                             out.push('\n');
                         } else {
                             out.push(' ');
                         }
                     }
                     let _ = write!(out, "0x{b:02X}");
-                    carray_count += 1;
+                    self.carray_count += 1;
                 }
             }
             CopyFormat::Code => {
-                if !r.line.has_code() && r.line.comment.is_none() {
-                    continue;
+                if r.line.has_code() || r.line.comment.is_some() {
+                    if !out.is_empty() {
+                        out.push('\n');
+                    }
+                    out.push_str(r.code.text.trim_end());
                 }
-                if !out.is_empty() {
-                    out.push('\n');
-                }
-                out.push_str(r.code.text.trim_end());
             }
             CopyFormat::IdaLine => {
                 if i > 0 {
@@ -97,14 +118,36 @@ pub fn render_copy<'a>(
             }
             CopyFormat::Assembly => {
                 let code = r.code.code_only();
-                if code.is_empty() {
-                    continue;
+                if !code.is_empty() {
+                    if !out.is_empty() {
+                        out.push('\n');
+                    }
+                    out.push_str(code);
                 }
-                if !out.is_empty() {
-                    out.push('\n');
-                }
-                out.push_str(code);
             }
+        }
+        true
+    }
+
+    /// Сколько строк принято.
+    #[must_use]
+    pub fn rows(&self) -> usize {
+        self.rows
+    }
+}
+
+/// Собрать текст из готового набора строк (обёртка над [`CopyWriter`]).
+pub fn render_copy<'a>(
+    format: CopyFormat,
+    rows: impl IntoIterator<Item = CopyRow<'a>>,
+    addr_w: usize,
+    bytes_w: usize,
+    out: &mut String,
+) {
+    let mut w = CopyWriter::new(format, addr_w, bytes_w, out);
+    for r in rows {
+        if !w.push(r) {
+            break;
         }
     }
 }

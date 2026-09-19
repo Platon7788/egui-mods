@@ -252,8 +252,12 @@ pub struct ListingState {
     pub(crate) sticky_scratch: Option<Box<StickyScratch>>,
     pub(crate) copy_buf: String,
     pub(crate) xref_scratch: Vec<Xref>,
-    /// Скретч для точечных `build_line` вне кэша (адрес строки по индексу).
+    /// Скретч для точечных `build_line` вне кэша (адрес строки по индексу,
+    /// копирование невидимого выделения).
     pub(crate) probe_line: Line,
+    pub(crate) probe_code: CodeText,
+    pub(crate) probe_addr: String,
+    pub(crate) probe_bytes: String,
     /// High-water mark ширины адреса в символах — колонка не «дышит».
     pub(crate) addr_chars_hwm: usize,
     /// Базовая чётность striping (см. `widget::update_stripe_base`).
@@ -304,6 +308,9 @@ impl ListingState {
             copy_buf: String::new(),
             xref_scratch: Vec::new(),
             probe_line: Line::default(),
+            probe_code: CodeText::default(),
+            probe_addr: String::new(),
+            probe_bytes: String::new(),
             addr_chars_hwm: 0,
             stripe_base: false,
             stripe_pending_up: 0,
@@ -379,6 +386,25 @@ impl ListingState {
     #[must_use]
     pub fn visible_range(&self) -> Range<usize> {
         self.cache.range()
+    }
+
+    /// Построить строку `idx` в probe-скретчи (для строк вне кэша).
+    pub(crate) fn probe(&mut self, source: &dyn ListingSource, idx: usize, cfg: &ListingConfig) {
+        {
+            let mut b = crate::builder::LineBuilder::new(&mut self.probe_line);
+            source.build_line(idx, &mut b);
+        }
+        compose_code(&self.probe_line, cfg, &mut self.probe_code);
+        match self.probe_line.address {
+            Some(a) => format_address(
+                &self.probe_line.segment,
+                a,
+                cfg.addr_format,
+                &mut self.probe_addr,
+            ),
+            None => self.probe_addr.clear(),
+        }
+        format_bytes(&self.probe_line.bytes, cfg.bytes_max, &mut self.probe_bytes);
     }
 
     /// Поставить курсор без прокрутки и без истории (внутреннее).

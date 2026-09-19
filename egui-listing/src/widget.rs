@@ -113,10 +113,14 @@ pub fn listing(
 
     // ── (0) Площадь. ────────────────────────────────────────────────────
     let outer_size = ui.available_size_before_wrap().max(Vec2::new(80.0, 24.0));
-    let (outer_rect, base_resp) = ui.allocate_at_least(outer_size, Sense::click_and_drag());
+    let (_, outer_rect) = ui.allocate_space(outer_size);
     if outer_rect.width() < 2.0 || outer_rect.height() < 2.0 {
         return events;
     }
+    // Interact под НАШИМ `id`, а не auto-id от allocate: egui снимает фокус
+    // с виджета, чей id не был использован в кадре («dead-man switch»), а
+    // клавиатура гейтится по `has_focus(id)`.
+    let base_resp = ui.interact(outer_rect, id, Sense::click_and_drag());
     let painter = ui.painter_at(outer_rect);
     painter.rect_filled(outer_rect, CornerRadius::ZERO, theme.bg);
 
@@ -220,6 +224,21 @@ pub fn listing(
         ui.memory_mut(|m| m.request_focus(id));
     }
     let has_focus = ui.memory(|m| m.has_focus(id));
+    if has_focus {
+        // Иначе egui сам «съест» стрелки (перевод фокуса) и Esc (сброс
+        // фокуса) — а у нас это навигация и «назад по истории».
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                id,
+                egui::EventFilter {
+                    tab: false,
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    escape: true,
+                },
+            );
+        });
+    }
     let hover_line = if body_hovered && !state.overlay_open() {
         ui.input(|i| i.pointer.hover_pos())
             .and_then(|p| g.line_at_y(scroll_y, p.y))

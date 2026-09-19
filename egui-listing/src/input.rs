@@ -1,15 +1,24 @@
 //! Ввод: мышь (клики, drag char-selection, hover-подсветка) и клавиатура
-//! (навигация, шорткаты `KeyMap`). Переходы и история — здесь же.
+//! (навигация, шорткаты `KeyMap`). Переходы, история, копирование и
+//! закладки — здесь же: это всё «действия», а не «рендер».
+//!
+//! Порядок проверки шорткатов — от специфичных к общим (см. `keymap.rs`).
 
-use crate::config::ListingConfig;
+use crate::clipboard::{CopyRow, CopyWriter, MAX_COPY_LINES};
+use crate::compose::{TokenRef, bytes_width_chars};
+use crate::config::{ListingConfig, Selection};
 use crate::events::ListingEvents;
 use crate::history::Anchor;
-use crate::keymap::KeyMap;
+use crate::keymap::{KeyMap, SLOT_KEYS};
 use crate::source::ListingSource;
-use crate::state::ListingState;
+use crate::state::{CharSelection, ContextTarget, ListingState, XrefPopup};
 use crate::theme::ListingTheme;
-use crate::widget::Geometry;
-use egui::{Id, Response, Ui};
+use crate::types::{EditableRole, LinkTarget};
+use crate::widget::{Geometry, line_address};
+use egui::epaint::text::cursor::CCursor;
+use egui::{CursorIcon, Id, KeyboardShortcut, Modifiers, PointerButton, Pos2, Response, Ui};
+
+// ─── Переходы ─────────────────────────────────────────────────────────
 
 /// Перейти к строке: курсор, одиночное выделение, прокрутка так, чтобы
 /// строка оказалась в верхней трети окна (как в IDA). `push_history` —
@@ -21,14 +30,8 @@ pub(crate) fn navigate_to_line(
     rows_fitting: f32,
     push_history: bool,
 ) {
-    if push_history && let Some(cur) = state.cursor_address() {
-        let offset = state
-            .cursor_line()
-            .map_or(0, |l| (l as f32 - state.scroll_row).max(0.0) as usize);
-        state.history.push(Anchor {
-            address: cur,
-            viewport_offset: offset,
-        });
+    if push_history && let Some(a) = current_anchor(state) {
+        state.history.push(a);
     }
     state.set_cursor(line, address);
     state.selection.single(line);
@@ -37,37 +40,757 @@ pub(crate) fn navigate_to_line(
     state.scroll_row = (line as f32 - third).max(0.0);
 }
 
-/// Мышь: TODO(Task 7).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn handle_pointer(
-    _ui: &mut Ui,
-    _id: Id,
-    _g: &Geometry,
-    _base: &Response,
-    _source: &dyn ListingSource,
-    _cfg: &ListingConfig,
-    _theme: &ListingTheme,
-    _state: &mut ListingState,
-    _events: &mut ListingEvents,
-    _scroll_y: f32,
-    _n: usize,
-    _max_scroll_row: f32,
-) {
+/// Восстановить позицию из якоря истории: та же строка на том же месте
+/// окна.
+fn restore_anchor(
+    source: &dyn ListingSource,
+    state: &mut ListingState,
+    a: Anchor,
+    n: usize,
+    events: &mut ListingEvents,
+) -> bool {
+    let Some(line) = source.find_by_address(a.address).filter(|&l| l < n) else {
+        events.follow_failed = Some(LinkTarget::Address(a.address));
+        return false;
+    };
+    state.set_cursor(line, Some(a.address));
+    state.selection.single(line);
+    state.char_sel = None;
+    state.scroll_row = (line as f32 - a.viewport_offset as f32).max(0.0);
+    events.navigated = Some(a.address);
+    events.cursor_moved = Some(line);
+    true
 }
 
-/// Клавиатура: TODO(Task 7).
+fn current_anchor(state: &ListingState) -> Option<Anchor> {
+    let address = state.cursor_address()?;
+    let line = state.cursor_line()?;
+    Some(Anchor {
+        address,
+        viewport_offset: (line as f32 - state.scroll_row).max(0.0) as usize,
+    })
+}
+
+/// Перейти по ссылке токена. `text` нужен для `LinkTarget::Symbol`.
+pub(crate) fn follow(
+    target: LinkTarget,
+    text: &str,
+    source: &dyn ListingSource,
+    state: &mut ListingState,
+    events: &mut ListingEvents,
+    rows_fitting: f32,
+    n: usize,
+) -> bool {
+    let addr = match target {
+        LinkTarget::Address(a) | LinkTarget::StringLit(a) => Some(a),
+        LinkTarget::Symbol(_) => source.resolve_symbol(text),
+        LinkTarget::XrefList(a) => {
+            open_xrefs(a, source, state, events);
+            return true;
+        }
+    };
+    match addr.and_then(|a| source.find_by_address(a).map(|l| (a, l))) {
+        Some((a, l)) if l < n => {
+            navigate_to_line(state, l, Some(a), rows_fitting, true);
+            events.navigated = Some(a);
+            events.cursor_moved = Some(l);
+            true
+        }
+        _ => {
+            events.follow_failed = Some(target);
+            false
+        }
+    }
+}
+
+pub(crate) fn open_xrefs(
+    addr: u64,
+    source: &dyn ListingSource,
+    state: &mut ListingState,
+    events: &mut ListingEvents,
+) {
+    let mut items = std::mem::take(&mut state.xref_scratch);
+    items.clear();
+    source.xrefs_to(addr, &mut items);
+    state.xref_popup = Some(XrefPopup { addr, items });
+    events.xrefs_shown = Some(addr);
+}
+
+/// Первый токен строки со ссылкой — цель для Enter/двойного клика, когда
+/// конкретный токен не указан.
+fn first_link_in_line(state: &ListingState, line: usize) -> Option<(LinkTarget, TokenRef)> {
+    let (l, _, _, _) = state.cache.get(line)?;
+    l.operands
+        .iter()
+        .enumerate()
+        .find_map(|(i, t)| t.link.map(|lk| (lk, TokenRef::Operand(i))))
+}
+
+fn token_text(state: &ListingState, line: usize, r: TokenRef) -> Option<smol_str::SmolStr> {
+    let (l, c, _, _) = state.cache.get(line)?;
+    c.token(l, r).map(|t| t.text.clone())
+}
+
+// ─── Хит-тест ─────────────────────────────────────────────────────────
+
+/// Char-индекс **под** указателем (не ближайшая граница) в код-галлее
+/// строки, если указатель в пределах текста.
+fn char_under(
+    g: &Geometry,
+    state: &ListingState,
+    scroll_y: f32,
+    line: usize,
+    pos: Pos2,
+) -> Option<usize> {
+    let k = state.cache.slot(line)?;
+    let galley = state.cache.galleys[k].as_ref()?;
+    let row_y = g.row_y(scroll_y, line);
+    let origin = Pos2::new(g.code_x, row_y + g.row_h * 0.5 - g.text_dy);
+    let rel = pos - origin;
+    if rel.x < 0.0 || rel.x > galley.rect.width() {
+        return None;
+    }
+    let ci = galley.cursor_from_pos(rel).index.0;
+    let xi = galley.pos_from_cursor(CCursor::new(ci)).min.x;
+    let idx = if rel.x < xi { ci.checked_sub(1)? } else { ci };
+    (idx < state.cache.codes[k].chars).then_some(idx)
+}
+
+/// Ближайшая граница символов (для drag-выделения). Вне текста —
+/// 0 или конец.
+fn char_boundary(
+    g: &Geometry,
+    state: &ListingState,
+    scroll_y: f32,
+    line: usize,
+    pos: Pos2,
+) -> Option<usize> {
+    let k = state.cache.slot(line)?;
+    let galley = state.cache.galleys[k].as_ref()?;
+    let row_y = g.row_y(scroll_y, line);
+    let origin = Pos2::new(g.code_x, row_y + g.row_h * 0.5 - g.text_dy);
+    let rel = pos - origin;
+    if rel.x < 0.0 {
+        return Some(0);
+    }
+    Some(
+        galley
+            .cursor_from_pos(rel)
+            .index
+            .0
+            .min(state.cache.codes[k].chars),
+    )
+}
+
+/// Токен под указателем.
+pub(crate) fn hit_token(
+    g: &Geometry,
+    state: &ListingState,
+    scroll_y: f32,
+    pos: Pos2,
+) -> Option<(usize, TokenRef)> {
+    let line = g.line_at_y(scroll_y, pos.y)?;
+    let ch = char_under(g, state, scroll_y, line, pos)?;
+    let k = state.cache.slot(line)?;
+    let span = state.cache.codes[k].span_at(ch)?;
+    Some((line, span.token))
+}
+
+// ─── Мышь ─────────────────────────────────────────────────────────────
+
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn handle_keyboard(
-    _ui: &mut Ui,
+pub(crate) fn handle_pointer(
+    ui: &mut Ui,
     _id: Id,
-    _g: &Geometry,
-    _source: &dyn ListingSource,
-    _cfg: &ListingConfig,
+    g: &Geometry,
+    base: &Response,
+    source: &dyn ListingSource,
+    cfg: &ListingConfig,
     _theme: &ListingTheme,
-    _keymap: &KeyMap,
-    _state: &mut ListingState,
-    _events: &mut ListingEvents,
-    _n: usize,
+    state: &mut ListingState,
+    events: &mut ListingEvents,
+    scroll_y: f32,
+    n: usize,
     _max_scroll_row: f32,
 ) {
+    let overlay = state.overlay_open();
+    let hover_pos = ui.input(|i| i.pointer.hover_pos());
+    let modifiers = ui.input(|i| i.modifiers);
+
+    // Hover: symbol-highlight и курсор «рука» над ссылкой.
+    state.highlight.hover = None;
+    if !overlay
+        && let Some(p) = hover_pos
+        && g.body.contains(p)
+        && let Some((line, tr)) = hit_token(g, state, scroll_y, p)
+        && let Some((l, c, _, _)) = state.cache.get(line)
+        && let Some(tok) = c.token(l, tr)
+    {
+        state.highlight.hover = tok.highlight_key;
+        if tok.link.is_some() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        } else if state.drag_anchor.is_some() {
+            ui.ctx().set_cursor_icon(CursorIcon::Text);
+        }
+    }
+
+    // Drag — char-selection внутри строки.
+    if base.drag_started_by(PointerButton::Primary)
+        && let Some(p) = base.interact_pointer_pos()
+        && let Some(line) = g.line_at_y(scroll_y, p.y).filter(|&l| l < n)
+    {
+        close_popups(state);
+        if let Some(ch) = char_boundary(g, state, scroll_y, line, p) {
+            state.drag_anchor = Some((line, ch));
+            let addr = line_address(source, line, state);
+            if state.set_cursor(line, addr) {
+                events.cursor_moved = Some(line);
+            }
+            if state.selection.single(line) {
+                events.selection_changed = true;
+            }
+            state.char_sel = Some(CharSelection {
+                line,
+                start: ch,
+                end: ch,
+            });
+        }
+    }
+    if base.dragged_by(PointerButton::Primary)
+        && let Some((line, start)) = state.drag_anchor
+        && let Some(p) = ui.input(|i| i.pointer.latest_pos())
+    {
+        let end = match g.line_at_y(scroll_y, p.y) {
+            Some(l) if l == line => char_boundary(g, state, scroll_y, line, p).unwrap_or(start),
+            Some(l) if l < line => 0,
+            Some(_) => state.cache.get(line).map_or(start, |(_, c, _, _)| c.chars),
+            None if p.y < g.body.top() => 0,
+            None => state.cache.get(line).map_or(start, |(_, c, _, _)| c.chars),
+        };
+        state.char_sel = Some(CharSelection { line, start, end });
+        ui.ctx().set_cursor_icon(CursorIcon::Text);
+    }
+    if base.drag_stopped() {
+        state.drag_anchor = None;
+        if state.char_sel.is_some_and(|s| s.is_empty()) {
+            state.char_sel = None;
+        }
+    }
+
+    // Клик — выделение строки.
+    if base.clicked()
+        && let Some(p) = base.interact_pointer_pos()
+    {
+        close_popups(state);
+        state.char_sel = None;
+        if let Some(line) = g.line_at_y(scroll_y, p.y).filter(|&l| l < n) {
+            click_select(state, cfg.selection, line, modifiers, events);
+            let addr = line_address(source, line, state);
+            if state.set_cursor(line, addr) {
+                events.cursor_moved = Some(line);
+            }
+            events.clicked = Some(line);
+        }
+    }
+
+    // Двойной клик — переход по ссылке.
+    if base.double_clicked()
+        && let Some(p) = base.interact_pointer_pos()
+        && let Some(line) = g.line_at_y(scroll_y, p.y).filter(|&l| l < n)
+    {
+        events.double_clicked = Some(line);
+        if cfg.follow_on_double_click {
+            let target = hit_token(g, state, scroll_y, p)
+                .and_then(|(l, tr)| {
+                    let (ln, c, _, _) = state.cache.get(l)?;
+                    c.token(ln, tr).and_then(|t| t.link).map(|lk| (lk, tr))
+                })
+                .or_else(|| first_link_in_line(state, line));
+            if let Some((lk, tr)) = target {
+                let text = token_text(state, line, tr).unwrap_or_default();
+                follow(lk, &text, source, state, events, g.rows_fitting, n);
+            }
+        }
+    }
+
+    // Правый клик — цель контекстного меню + выделение строки.
+    if base.secondary_clicked()
+        && let Some(p) = base.interact_pointer_pos()
+    {
+        close_popups(state);
+        match g.line_at_y(scroll_y, p.y).filter(|&l| l < n) {
+            Some(line) => {
+                state.ctx_target = Some(match hit_token(g, state, scroll_y, p) {
+                    Some((l, tr)) => ContextTarget::Token { line: l, token: tr },
+                    None => ContextTarget::Line(line),
+                });
+                if !state.is_selected(line) && cfg.selection != Selection::None {
+                    state.selection.single(line);
+                    events.selection_changed = true;
+                }
+                let addr = line_address(source, line, state);
+                if state.set_cursor(line, addr) {
+                    events.cursor_moved = Some(line);
+                }
+                events.context = Some((line, p));
+            }
+            None => state.ctx_target = Some(ContextTarget::Empty),
+        }
+    }
+}
+
+fn close_popups(state: &mut ListingState) {
+    state.goto = None;
+    state.xref_popup = None;
+    state.bookmark_popup = false;
+    state.copy_as_menu = false;
+}
+
+fn click_select(
+    state: &mut ListingState,
+    mode: Selection,
+    line: usize,
+    modifiers: Modifiers,
+    events: &mut ListingEvents,
+) {
+    let changed = match mode {
+        Selection::None => false,
+        Selection::Single => state.selection.single(line),
+        Selection::Multi => {
+            if modifiers.shift && modifiers.command {
+                state.selection.range_add(line)
+            } else if modifiers.shift {
+                state.selection.range_to(line)
+            } else if modifiers.command {
+                state.selection.toggle(line)
+            } else {
+                state.selection.single(line)
+            }
+        }
+    };
+    if changed {
+        events.selection_changed = true;
+    }
+}
+
+// ─── Клавиатура ───────────────────────────────────────────────────────
+
+fn pressed(ui: &mut Ui, s: &KeyboardShortcut) -> bool {
+    ui.input_mut(|i| i.consume_shortcut(s))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn handle_keyboard(
+    ui: &mut Ui,
+    _id: Id,
+    g: &Geometry,
+    source: &dyn ListingSource,
+    cfg: &ListingConfig,
+    _theme: &ListingTheme,
+    km: &KeyMap,
+    state: &mut ListingState,
+    events: &mut ListingEvents,
+    n: usize,
+    max_scroll_row: f32,
+) {
+    // Overlay-списки: Esc закрывает, остальное — их собственная забота.
+    if state.overlay_open() {
+        if pressed(ui, &km.back) {
+            close_popups(state);
+            state.editing = None;
+        }
+        return;
+    }
+    let page = g.rows_fitting.max(1.0) as usize;
+
+    // ── Специфичные (с модификаторами) — первыми. ──────────────────────
+    if cfg.copy_to_clipboard && pressed(ui, &km.copy_as) {
+        state.copy_as_menu = true;
+        return;
+    }
+    if pressed(ui, &km.toggle_highlight) {
+        toggle_highlight(state);
+    }
+    if pressed(ui, &km.doc_home) && n > 0 {
+        move_cursor(source, state, cfg, 0, false, page, max_scroll_row, events);
+    }
+    if pressed(ui, &km.doc_end) && n > 0 {
+        move_cursor(
+            source,
+            state,
+            cfg,
+            n - 1,
+            false,
+            page,
+            max_scroll_row,
+            events,
+        );
+    }
+    if pressed(ui, &km.scroll_up) {
+        state.scroll_row = (state.scroll_row - 1.0).max(0.0);
+    }
+    if pressed(ui, &km.scroll_down) {
+        state.scroll_row = (state.scroll_row + 1.0).min(max_scroll_row);
+    }
+    if pressed(ui, &km.history_back) {
+        history_back(source, state, n, events);
+    }
+    if pressed(ui, &km.history_forward) {
+        if let Some(cur) = current_anchor(state)
+            && let Some(a) = state.history.forward(cur)
+        {
+            restore_anchor(source, state, a, n, events);
+        }
+    }
+    if pressed(ui, &km.goto) {
+        state.open_goto();
+        return;
+    }
+    if pressed(ui, &km.find) {
+        events.find_requested = true;
+    }
+    if pressed(ui, &km.select_all) && cfg.selection == Selection::Multi {
+        // Ctrl+A на миллионе строк — секунды и сотни МБ; ограничиваемся
+        // видимым диапазоном, когда листинг слишком велик.
+        if n <= MAX_COPY_LINES {
+            state.selection.replace(0..n);
+        } else {
+            state.selection.replace(state.cache.range());
+        }
+        events.selection_changed = true;
+    }
+    if cfg.copy_to_clipboard && pressed(ui, &km.copy) {
+        copy_selection(ui, source, cfg, state, events, cfg.default_copy);
+    }
+    if pressed(ui, &km.bookmark_toggle) {
+        toggle_bookmark(source, cfg, state, events);
+    }
+    if pressed(ui, &km.bookmark_list) {
+        state.bookmark_popup = !state.bookmark_popup;
+    }
+    if cfg.font_zoom && pressed(ui, &km.font_reset) {
+        state.font_size = None;
+    }
+    for (i, key) in SLOT_KEYS.iter().enumerate() {
+        let slot = (i + 1) as u8;
+        if ui.input_mut(|inp| inp.consume_key(km.bookmark_slot_set, *key)) {
+            set_bookmark_slot(source, cfg, state, slot);
+        } else if ui.input_mut(|inp| inp.consume_key(km.bookmark_slot_goto, *key))
+            && let Some(a) = state.bookmarks.slot(slot)
+        {
+            state.goto_address(a);
+        }
+    }
+
+    // ── Навигация. ─────────────────────────────────────────────────────
+    let shift = ui.input(|i| i.modifiers.shift);
+    let cur = state.cursor_line();
+    if pressed(ui, &km.down) && n > 0 {
+        let next = cur.map_or(0, |c| (c + 1).min(n - 1));
+        move_cursor(
+            source,
+            state,
+            cfg,
+            next,
+            shift,
+            page,
+            max_scroll_row,
+            events,
+        );
+    }
+    if pressed(ui, &km.up) && n > 0 {
+        let next = cur.map_or(0, |c| c.saturating_sub(1));
+        move_cursor(
+            source,
+            state,
+            cfg,
+            next,
+            shift,
+            page,
+            max_scroll_row,
+            events,
+        );
+    }
+    if pressed(ui, &km.page_down) && n > 0 {
+        let next = cur.map_or(0, |c| (c + page).min(n - 1));
+        move_cursor(
+            source,
+            state,
+            cfg,
+            next,
+            shift,
+            page,
+            max_scroll_row,
+            events,
+        );
+    }
+    if pressed(ui, &km.page_up) && n > 0 {
+        let next = cur.map_or(0, |c| c.saturating_sub(page));
+        move_cursor(
+            source,
+            state,
+            cfg,
+            next,
+            shift,
+            page,
+            max_scroll_row,
+            events,
+        );
+    }
+    if pressed(ui, &km.home) && n > 0 {
+        // Home/End — в пределах видимого окна (как PgUp/PgDn по IDA).
+        let first = state.cache.first;
+        move_cursor(
+            source,
+            state,
+            cfg,
+            first,
+            shift,
+            page,
+            max_scroll_row,
+            events,
+        );
+    }
+    if pressed(ui, &km.end) && n > 0 {
+        let last = state.cache.range().end.saturating_sub(1);
+        move_cursor(
+            source,
+            state,
+            cfg,
+            last,
+            shift,
+            page,
+            max_scroll_row,
+            events,
+        );
+    }
+
+    // ── Действия по строке курсора. ────────────────────────────────────
+    if pressed(ui, &km.follow) || pressed(ui, &km.follow_alt) {
+        if let Some(line) = state.cursor_line()
+            && let Some((lk, tr)) = first_link_in_line(state, line)
+        {
+            let text = token_text(state, line, tr).unwrap_or_default();
+            follow(lk, &text, source, state, events, g.rows_fitting, n);
+        }
+    }
+    if pressed(ui, &km.back) || pressed(ui, &km.back_alt) {
+        history_back(source, state, n, events);
+    }
+    if cfg.editable && pressed(ui, &km.rename) {
+        if let Some(line) = state.cursor_line() {
+            let tr = hovered_symbol_token(ui, g, state, line)
+                .or_else(|| first_symbol_token(state, line));
+            if let Some(tr) = tr {
+                crate::edit::begin_edit(state, line, EditableRole::Label, Some(tr));
+            }
+        }
+    }
+    if cfg.editable && (pressed(ui, &km.comment) || pressed(ui, &km.comment_alt)) {
+        if let Some(line) = state.cursor_line() {
+            crate::edit::begin_edit(state, line, EditableRole::Comment, None);
+        }
+    }
+    if pressed(ui, &km.xrefs) {
+        if let Some(a) = state.cursor_address() {
+            open_xrefs(a, source, state, events);
+        }
+    }
+    if pressed(ui, &km.find_next) {
+        events.find_next_requested = true;
+    }
+    if pressed(ui, &km.goto_alt) {
+        state.open_goto();
+    }
+}
+
+fn hovered_symbol_token(
+    ui: &Ui,
+    g: &Geometry,
+    state: &ListingState,
+    line: usize,
+) -> Option<TokenRef> {
+    let p = ui.input(|i| i.pointer.hover_pos())?;
+    let scroll_y = state.scroll_row * g.row_h;
+    let (l, tr) = hit_token(g, state, scroll_y, p)?;
+    if l != line {
+        return None;
+    }
+    let (ln, c, _, _) = state.cache.get(l)?;
+    c.token(ln, tr).filter(|t| t.symbol.is_some()).map(|_| tr)
+}
+
+fn first_symbol_token(state: &ListingState, line: usize) -> Option<TokenRef> {
+    let (l, _, _, _) = state.cache.get(line)?;
+    l.operands
+        .iter()
+        .position(|t| t.symbol.is_some())
+        .map(TokenRef::Operand)
+}
+
+fn history_back(
+    source: &dyn ListingSource,
+    state: &mut ListingState,
+    n: usize,
+    events: &mut ListingEvents,
+) {
+    if let Some(cur) = current_anchor(state)
+        && let Some(a) = state.history.back(cur)
+    {
+        restore_anchor(source, state, a, n, events);
+    }
+}
+
+fn toggle_highlight(state: &mut ListingState) {
+    if state.highlight.locked.is_some() {
+        state.highlight.locked = None;
+        return;
+    }
+    let key = state.highlight.hover.or_else(|| {
+        let line = state.cursor_line()?;
+        let (l, _, _, _) = state.cache.get(line)?;
+        l.operands.iter().find_map(|t| t.highlight_key)
+    });
+    state.highlight.locked = key;
+}
+
+/// Переместить курсор клавиатурой: выделение (Shift — растянуть),
+/// прокрутка «догоняет» курсор минимально.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn move_cursor(
+    source: &dyn ListingSource,
+    state: &mut ListingState,
+    cfg: &ListingConfig,
+    line: usize,
+    extend: bool,
+    page_rows: usize,
+    max_scroll_row: f32,
+    events: &mut ListingEvents,
+) {
+    let changed = if extend && cfg.selection == Selection::Multi {
+        state.selection.range_to(line)
+    } else if cfg.selection == Selection::None {
+        false
+    } else {
+        state.selection.single(line)
+    };
+    if changed {
+        events.selection_changed = true;
+    }
+    let addr = line_address(source, line, state);
+    if state.set_cursor(line, addr) {
+        events.cursor_moved = Some(line);
+    }
+    state.char_sel = None;
+    let top = state.scroll_row;
+    let bottom = top + page_rows as f32 - 1.0;
+    if (line as f32) < top {
+        state.scroll_row = (line as f32).clamp(0.0, max_scroll_row);
+    } else if (line as f32) > bottom {
+        state.scroll_row = ((line as f32) - (page_rows as f32 - 1.0)).clamp(0.0, max_scroll_row);
+    }
+}
+
+// ─── Копирование и закладки ───────────────────────────────────────────
+
+/// Скопировать выделение (char-selection приоритетнее строк) в буфер
+/// обмена в формате `format`.
+pub(crate) fn copy_selection(
+    ui: &Ui,
+    source: &dyn ListingSource,
+    cfg: &ListingConfig,
+    state: &mut ListingState,
+    events: &mut ListingEvents,
+    format: crate::config::CopyFormat,
+) {
+    let mut out = std::mem::take(&mut state.copy_buf);
+    out.clear();
+    if let Some(sel) = state.char_sel.filter(|s| !s.is_empty())
+        && let Some((_, c, _, _)) = state.cache.get(sel.line)
+    {
+        let (a, b) = sel.normalized();
+        out.push_str(c.slice_chars(a, b));
+    } else if !state.selection.is_empty() {
+        let addr_w = state.addr_chars_hwm.max(4);
+        let bytes_w = bytes_width_chars(cfg.bytes_max);
+        let lines: Vec<usize> = state.selection.iter().take(MAX_COPY_LINES).collect();
+        {
+            let mut w = CopyWriter::new(format, addr_w, bytes_w, &mut out);
+            for line in lines {
+                if state.cache.slot(line).is_none() {
+                    state.probe(source, line, cfg);
+                }
+                let row = match state.cache.get(line) {
+                    Some((l, c, a, b)) => CopyRow {
+                        line: l,
+                        code: c,
+                        addr: a,
+                        bytes: b,
+                    },
+                    None => CopyRow {
+                        line: &state.probe_line,
+                        code: &state.probe_code,
+                        addr: &state.probe_addr,
+                        bytes: &state.probe_bytes,
+                    },
+                };
+                if !w.push(row) {
+                    break;
+                }
+            }
+        }
+    }
+    if !out.is_empty() {
+        ui.ctx().copy_text(out.clone());
+        events.copied = Some(format);
+    }
+    state.copy_buf = out;
+}
+
+fn cursor_label(
+    source: &dyn ListingSource,
+    cfg: &ListingConfig,
+    state: &mut ListingState,
+    line: usize,
+) -> String {
+    if state.cache.slot(line).is_none() {
+        state.probe(source, line, cfg);
+    }
+    match state.cache.get(line) {
+        Some((_, c, _, _)) => c.text.trim().to_owned(),
+        None => state.probe_code.text.trim().to_owned(),
+    }
+}
+
+fn toggle_bookmark(
+    source: &dyn ListingSource,
+    cfg: &ListingConfig,
+    state: &mut ListingState,
+    events: &mut ListingEvents,
+) {
+    let Some(line) = state.cursor_line() else {
+        return;
+    };
+    let Some(addr) = state.cursor_address() else {
+        return;
+    };
+    let label = cursor_label(source, cfg, state, line);
+    let added = state.bookmarks.toggle(addr, &label);
+    events.bookmark_toggled = Some((addr, added));
+}
+
+fn set_bookmark_slot(
+    source: &dyn ListingSource,
+    cfg: &ListingConfig,
+    state: &mut ListingState,
+    slot: u8,
+) {
+    let Some(line) = state.cursor_line() else {
+        return;
+    };
+    let Some(addr) = state.cursor_address() else {
+        return;
+    };
+    let label = cursor_label(source, cfg, state, line);
+    state.bookmarks.set_slot(slot, addr, &label);
 }

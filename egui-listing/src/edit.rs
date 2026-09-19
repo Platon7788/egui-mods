@@ -1,18 +1,193 @@
-//! Инлайн-редактор комментария / имени символа. TODO(Task 10).
+//! Инлайн-редактор комментария / имени символа.
+//!
+//! `TextEdit` ставится поверх токена (или в колонку комментария, если
+//! комментария ещё нет). Enter — коммит через событие, Esc / потеря
+//! фокуса — отмена. Данные меняет приложение; следующий кадр покажет
+//! результат из источника.
 
-use crate::events::ListingEvents;
-use crate::state::ListingState;
+use crate::compose::TokenRef;
+use crate::events::{CommentEdit, ListingEvents, SymbolRename};
+use crate::state::{EditContext, ListingState};
 use crate::theme::ListingTheme;
-use crate::widget::Geometry;
-use egui::{Id, Ui};
+use crate::types::EditableRole;
+use crate::widget::{COL_PAD, Geometry};
+use egui::epaint::text::cursor::CCursor;
+use egui::{CornerRadius, Id, Key, Pos2, Rect, Stroke, StrokeKind, Ui};
 
-pub(crate) fn show_editor(
-    _ui: &mut Ui,
-    _id: Id,
-    _g: &Geometry,
-    _scroll_y: f32,
-    _theme: &ListingTheme,
-    _state: &mut ListingState,
-    _events: &mut ListingEvents,
+/// Начать редактирование. Работает только для строк в кэше (курсор
+/// практически всегда видим).
+pub(crate) fn begin_edit(
+    state: &mut ListingState,
+    line: usize,
+    role: EditableRole,
+    token: Option<TokenRef>,
 ) {
+    let Some((l, c, _, _)) = state.cache.get(line) else {
+        return;
+    };
+    let ctx = match role {
+        EditableRole::Comment => {
+            let existing = l.comment.as_ref();
+            EditContext {
+                line,
+                address: l.address,
+                role,
+                symbol: None,
+                token: existing.map(|_| TokenRef::Comment),
+                old: existing.map(|t| t.text.clone()).unwrap_or_default(),
+                buffer: existing.map(|t| t.text.to_string()).unwrap_or_default(),
+                focus_pending: true,
+            }
+        }
+        EditableRole::Label => {
+            let Some(tr) = token else {
+                return;
+            };
+            let Some(t) = c.token(l, tr) else {
+                return;
+            };
+            let Some(sym) = t.symbol else {
+                return;
+            };
+            EditContext {
+                line,
+                address: l.address,
+                role,
+                symbol: Some(sym),
+                token: Some(tr),
+                old: t.text.clone(),
+                buffer: t.text.to_string(),
+                focus_pending: true,
+            }
+        }
+        EditableRole::None => return,
+    };
+    state.editing = Some(ctx);
+}
+
+/// Нарисовать редактор, обработать Enter/Esc.
+pub(crate) fn show_editor(
+    ui: &mut Ui,
+    id: Id,
+    g: &Geometry,
+    scroll_y: f32,
+    theme: &ListingTheme,
+    state: &mut ListingState,
+    events: &mut ListingEvents,
+) {
+    let Some(ed) = state.editing.as_ref() else {
+        return;
+    };
+    let line = ed.line;
+    let Some(k) = state.cache.slot(line) else {
+        // Строка ушла из видимости (прокрутка/переанализ) — отмена.
+        state.editing = None;
+        return;
+    };
+    let row = g.row_rect(scroll_y, line);
+    if row.bottom() <= g.body.top() || row.top() >= g.body.bottom() {
+        state.editing = None;
+        return;
+    }
+
+    // Позиция: по спану токена, либо колонка комментария.
+    let code = &state.cache.codes[k];
+    let galley = state.cache.galleys[k].as_ref();
+    let (x0, min_w) = match ed.token.and_then(|t| code.span_of(t).copied()) {
+        Some(span) => {
+            let x = galley.map_or(0.0, |gl| gl.pos_from_cursor(CCursor::new(span.start)).min.x);
+            let w = galley.map_or(0.0, |gl| {
+                gl.pos_from_cursor(CCursor::new(span.end)).min.x - x
+            });
+            (g.code_x + x, w)
+        }
+        None => {
+            // Новый комментарий: с колонки комментария или сразу после кода.
+            let after_code = galley.map_or(0.0, |gl| gl.rect.width()) + g.char_w * 2.0;
+            let col = crate::config::ListingConfig::default().comment_column as f32 * g.char_w;
+            (g.code_x + after_code.max(col), 0.0)
+        }
+    };
+    let w = (min_w + g.char_w * 8.0)
+        .max(g.char_w * 16.0)
+        .min((g.body.right() - x0 - COL_PAD).max(g.char_w * 8.0));
+    let te_rect = Rect::from_min_max(
+        Pos2::new(x0 - 2.0, row.top() + 1.0),
+        Pos2::new(x0 + w, row.bottom() - 1.0),
+    );
+    let painter = ui.painter_at(g.body);
+    painter.rect_filled(te_rect, CornerRadius::same(2), theme.bg);
+    painter.rect_stroke(
+        te_rect,
+        CornerRadius::same(2),
+        Stroke::new(1.0, theme.accent),
+        StrokeKind::Outside,
+    );
+
+    let is_label = ed.role == EditableRole::Label;
+    let color = if is_label {
+        theme.symbol
+    } else {
+        theme.comment
+    };
+    let edit_id = id.with(("edit", line));
+    let Some(ed) = state.editing.as_mut() else {
+        return;
+    };
+    let te = egui::TextEdit::singleline(&mut ed.buffer)
+        .id(edit_id)
+        .frame(egui::Frame::NONE)
+        .desired_width(w - 4.0)
+        .font(g.font.clone())
+        .text_color(color)
+        .margin(egui::Margin::symmetric(2, 0));
+    let resp = ui.put(te_rect, te);
+    if ed.focus_pending {
+        resp.request_focus();
+        ed.focus_pending = false;
+        // Выделить весь текст, чтобы Enter/ввод сразу заменял.
+        if let Some(mut st) = egui::TextEdit::load_state(ui.ctx(), edit_id) {
+            let n = ed.buffer.chars().count();
+            st.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                CCursor::new(0),
+                CCursor::new(n),
+            )));
+            egui::TextEdit::store_state(ui.ctx(), edit_id, st);
+        }
+    }
+    let enter = ui.input(|i| i.key_pressed(Key::Enter));
+    let escape = ui.input(|i| i.key_pressed(Key::Escape));
+    if enter && resp.has_focus() {
+        let ed = state.editing.take().expect("проверено выше");
+        let new = ed.buffer.trim().to_owned();
+        match ed.role {
+            EditableRole::Comment => {
+                if new != ed.old.as_str() {
+                    events.comment_edited = Some(CommentEdit {
+                        line: ed.line,
+                        address: ed.address,
+                        text: new,
+                    });
+                }
+            }
+            EditableRole::Label => {
+                if !new.is_empty()
+                    && new != ed.old.as_str()
+                    && let Some(sym) = ed.symbol
+                {
+                    events.symbol_renamed = Some(SymbolRename {
+                        symbol: sym,
+                        address: ed.address,
+                        old: ed.old,
+                        new,
+                    });
+                }
+            }
+            EditableRole::None => {}
+        }
+        ui.memory_mut(|m| m.request_focus(id));
+    } else if escape || (resp.lost_focus() && !enter) {
+        state.editing = None;
+        ui.memory_mut(|m| m.request_focus(id));
+    }
 }
