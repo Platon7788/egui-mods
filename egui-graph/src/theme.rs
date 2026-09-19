@@ -60,6 +60,9 @@ pub struct GraphTheme {
     pub font_mono: FontFamily,
     /// Семейство для `FontKind::Ui`.
     pub font_ui: FontFamily,
+    /// Жирное моноширинное семейство для заголовков/`FontKind::Bold`;
+    /// `None` — заголовок рисуется faux-bold (двойная отрисовка).
+    pub font_bold: Option<FontFamily>,
     /// Радиус углов узла.
     pub node_radius: f32,
 }
@@ -129,6 +132,7 @@ impl GraphTheme {
             tooltip_warning: ORANGE,
             font_mono: FontFamily::Monospace,
             font_ui: FontFamily::Proportional,
+            font_bold: None,
             node_radius: 4.0,
         }
     }
@@ -191,6 +195,7 @@ impl GraphTheme {
             tooltip_warning: Color32::from_rgb(210, 140, 30),
             font_mono: FontFamily::Monospace,
             font_ui: FontFamily::Proportional,
+            font_bold: None,
             node_radius: 4.0,
         }
     }

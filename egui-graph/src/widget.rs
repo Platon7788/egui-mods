@@ -1,0 +1,270 @@
+//! Оркестрация кадра: площадь, раскладка, камера, ввод, culling,
+//! отрисовка, tooltip.
+
+use egui::{CornerRadius, Id, Sense, Ui, Vec2};
+
+use crate::config::GraphConfig;
+use crate::events::GraphEvents;
+use crate::graph::Graph;
+use crate::render::edges::{EdgePass, RerouteCfg};
+use crate::render::nodes::NodeStyle;
+use crate::render::{self, PaintCtx};
+use crate::state::GraphState;
+use crate::theme::GraphTheme;
+use crate::view::{GraphView, NoView};
+
+/// Виджет графа без хуков расширения.
+pub fn graph_view<N>(
+    ui: &mut Ui,
+    id: Id,
+    graph: &Graph<N>,
+    cfg: &GraphConfig,
+    theme: &GraphTheme,
+    state: &mut GraphState,
+) -> GraphEvents {
+    graph_view_with(ui, id, graph, &NoView, cfg, theme, state)
+}
+
+/// Виджет графа с хуками [`GraphView`].
+pub fn graph_view_with<N>(
+    ui: &mut Ui,
+    id: Id,
+    graph: &Graph<N>,
+    view: &dyn GraphView<N>,
+    cfg: &GraphConfig,
+    theme: &GraphTheme,
+    state: &mut GraphState,
+) -> GraphEvents {
+    let mut events = GraphEvents::default();
+
+    // ── Площадь и фокус. ────────────────────────────────────────────────
+    let size = ui.available_size_before_wrap().max(Vec2::new(40.0, 40.0));
+    let (_, canvas) = ui.allocate_space(size);
+    if canvas.width() < 2.0 || canvas.height() < 2.0 {
+        return events;
+    }
+    // Interact под нашим `id`: иначе egui снимает фокус («dead-man switch»).
+    let resp = ui.interact(canvas, id, Sense::click_and_drag());
+    let painter = ui.painter_at(canvas);
+    painter.rect_filled(canvas, CornerRadius::ZERO, theme.bg);
+    state.last_canvas = canvas;
+    state.galleys.frame += 1;
+    state.camera_dirty = false;
+    state.reroute_cfg = RerouteCfg {
+        layer_gap: cfg.layout.layer_gap,
+        channel_gap: cfg.layout.channel_gap,
+        radius: cfg.layout.edge_radius,
+        style: cfg.layout.edge_style,
+        direction: cfg.layout.direction,
+    };
+
+    // ── Время. ──────────────────────────────────────────────────────────
+    let now = ui.input(|i| i.time);
+    let dt = state
+        .last_time
+        .map_or(0.0, |t| (now - t) as f32)
+        .clamp(0.0, 0.25);
+    state.last_time = Some(now);
+
+    // ── Раскладка. ──────────────────────────────────────────────────────
+    render::ensure_layout(&painter, graph, view, cfg, theme, state, &mut events);
+
+    // ── Отложенные fit / focus. ─────────────────────────────────────────
+    if state.pending_fit {
+        state.pending_fit = false;
+        if let Some(b) = state.layout_bounds() {
+            let animate = state.camera.touched && cfg.anim_duration > 0.0;
+            state.camera.fit(
+                b,
+                canvas.size(),
+                cfg.fit_padding,
+                cfg.zoom_min,
+                cfg.zoom_max,
+                animate,
+                cfg.anim_duration,
+            );
+            state.camera_dirty = true;
+        }
+    }
+    if let Some(target) = state.pending_focus.take()
+        && let Some(r) = state.position(target)
+    {
+        state.select_only(target);
+        events.selection_changed = true;
+        state.camera.center_on(
+            r.center(),
+            canvas.size(),
+            None,
+            cfg.anim_duration > 0.0,
+            cfg.anim_duration,
+        );
+        state.camera.touched = true;
+        state.camera_dirty = true;
+    }
+
+    // ── Анимации. ───────────────────────────────────────────────────────
+    let cam_animating = state.camera.tick(dt, cfg.zoom_smoothing);
+    if cam_animating {
+        state.camera_dirty = true;
+    }
+    if let Some(a) = &mut state.anim {
+        a.t += if a.dur > 0.0 { dt / a.dur } else { 1.0 };
+        if a.t >= 1.0 {
+            state.anim = None;
+            state.layout.minimap_dirty = true;
+        }
+    }
+
+    // ── Culling → ввод → culling (камера могла сдвинуться). ────────────
+    render::collect_visible(state, cfg, canvas);
+    crate::input::handle_input(ui, id, &resp, graph, view, cfg, state, &mut events, canvas);
+    if state.camera_dirty || state.anim.is_some() {
+        render::collect_visible(state, cfg, canvas);
+    }
+    compute_related(state, cfg);
+
+    // ── Отрисовка. ──────────────────────────────────────────────────────
+    let edge_alpha = match &state.anim {
+        Some(a) => crate::camera::ease_out_cubic(((a.t - 0.4) / 0.6).clamp(0.0, 1.0)),
+        None => 1.0,
+    };
+    let any_active = cfg.dim_unrelated && state.hovered.is_some();
+    let ctx = PaintCtx {
+        painter: &painter,
+        canvas,
+        zoom: state.camera.zoom,
+        offset: state.camera.offset,
+        cfg,
+        theme,
+        edge_alpha,
+        any_active,
+        camera_animating: cam_animating,
+    };
+    render::grid::paint_grid(&ctx, state);
+    if graph.is_empty() {
+        render::overlay::paint_empty(&ctx);
+    } else {
+        render::edges::paint_edges(&ctx, graph, state, EdgePass::Base);
+        render::edges::paint_edges(&ctx, graph, state, EdgePass::Highlight);
+        let visible: smallvec::SmallVec<[u32; 64]> =
+            state.scratch.visible_nodes.iter().copied().collect();
+        for slot in visible {
+            let Some(nid) = graph.node_id_of_slot(slot) else {
+                continue;
+            };
+            let selected = state.selection.contains(&nid);
+            let hovered = state.hovered == Some(nid);
+            let related = state
+                .scratch
+                .related_nodes
+                .get(slot as usize)
+                .copied()
+                .unwrap_or(false);
+            let alpha = match &state.anim {
+                Some(a)
+                    if a.from
+                        .get(slot as usize)
+                        .is_some_and(|f| *f == egui::Rect::NOTHING) =>
+                {
+                    crate::camera::ease_out_cubic(a.t)
+                }
+                _ => 1.0,
+            };
+            render::nodes::paint_node(
+                &ctx,
+                graph,
+                view,
+                state,
+                slot,
+                NodeStyle {
+                    selected,
+                    hovered,
+                    dimmed: any_active && !related && !selected && !hovered,
+                    alpha,
+                },
+            );
+        }
+    }
+    if let Some(m) = state.marquee {
+        render::overlay::paint_marquee(&ctx, m);
+    }
+    if let Some(geom) = render::minimap::geometry(cfg, state, canvas) {
+        render::minimap::paint_minimap(&ctx, graph, state, geom);
+    }
+    if cfg.stats_overlay {
+        render::overlay::paint_stats(&ctx, graph, state);
+    }
+    if ui.memory(|m| m.has_focus(id)) {
+        render::overlay::paint_focus_ring(&ctx);
+    }
+    crate::input::show_tooltip(ui, id, graph, view, cfg, theme, state);
+
+    // ── Итог кадра. ─────────────────────────────────────────────────────
+    events.shown = state.scratch.visible_nodes.len();
+    events.hovered = state.hovered;
+    events.hovered_line = state.hovered_line.and_then(|(id, l)| {
+        graph
+            .node(id)
+            .and_then(|n| n.body.lines().get(l).map(|m| (id, l, m.data)))
+    });
+    events.viewport_changed = state.camera_dirty;
+    if cam_animating || state.anim.is_some() {
+        ui.ctx().request_repaint();
+    }
+    state.galleys.evict(8192, 180);
+    events
+}
+
+/// Связанные с активным набором (hover ∪ выделение) узлы и рёбра.
+fn compute_related(state: &mut GraphState, cfg: &GraphConfig) {
+    let GraphState {
+        layout,
+        scratch,
+        hovered,
+        selection,
+        ..
+    } = state;
+    let n = layout.result.rects.len();
+    scratch.related_nodes.clear();
+    scratch.related_nodes.resize(n, false);
+    scratch.related_edges.clear();
+    scratch
+        .related_edges
+        .resize(layout.result.paths.len(), false);
+    if !cfg.dim_unrelated && selection.is_empty() && hovered.is_none() {
+        return;
+    }
+    let mut mark = |slot: u32| {
+        let s = slot as usize;
+        if s >= n || s + 1 >= layout.out_edges.start.len() {
+            return;
+        }
+        scratch.related_nodes[s] = true;
+        for &e in layout
+            .out_edges
+            .of(slot)
+            .iter()
+            .chain(layout.in_edges.of(slot))
+        {
+            let (a, b) = layout.edge_ends[e as usize];
+            if a == u32::MAX {
+                continue;
+            }
+            if let Some(&pi) = layout.path_of_edge.get(e as usize)
+                && pi != u32::MAX
+            {
+                scratch.related_edges[pi as usize] = true;
+            }
+            let other = if a == slot { b } else { a };
+            if (other as usize) < n {
+                scratch.related_nodes[other as usize] = true;
+            }
+        }
+    };
+    if let Some(h) = hovered {
+        mark(h.slot());
+    }
+    for id in selection.iter() {
+        mark(id.slot());
+    }
+}
