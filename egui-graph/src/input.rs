@@ -110,6 +110,15 @@ pub(crate) fn handle_input<N>(
     let ctrl = modifiers.command;
     let shift = modifiers.shift;
     let space = ui.input(|i| i.key_down(Key::Space));
+    // Кнопка отпущена без `drag_stopped` (клик, потеря окна) — жест закончен.
+    if state.drag.is_some()
+        && !resp.drag_stopped()
+        && !resp.dragged()
+        && !ui.input(|i| i.pointer.any_down())
+    {
+        state.drag = None;
+        state.marquee = None;
+    }
 
     // ── Фокус. ──────────────────────────────────────────────────────────
     if resp.clicked() || resp.secondary_clicked() || resp.drag_started() {
@@ -153,7 +162,9 @@ pub(crate) fn handle_input<N>(
             .center_on(target, canvas.size(), None, false, 0.0);
         state.camera.touched = true;
         state.camera_dirty = true;
-        state.drag = Some(Drag::Pan);
+        if resp.drag_started() || resp.dragged() {
+            state.drag = Some(Drag::Pan);
+        }
         // Ничего больше в этом кадре.
         state.hovered = None;
         state.hovered_line = None;
@@ -296,8 +307,8 @@ pub(crate) fn handle_input<N>(
                     accum: Vec2::ZERO,
                 })
             }
-            Some(_) => None,
-            None => {
+            // Узел нельзя двигать (или Shift/Space) — ведём себя как на холсте.
+            Some(_) | None => {
                 if space {
                     Some(Drag::Pan)
                 } else if shift || inp.marquee_lmb {
