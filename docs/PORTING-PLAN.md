@@ -50,7 +50,7 @@ egui нет. У владельца всё это уже есть для Dear ImG
 | 6 | `code_editor` (read-only подмножество) | `egui-code` | панель C (псевдокод) | токенная подсветка, курсор/выделение/копия, поиск, фолдинг, спаны строка→адрес (клик по строке — переход) |
 | 7 | `node_graph` + `force_graph` (инфраструктура) | `egui-graph` | панель Graph (CFG) | pan/zoom/select/миникарта/экспорт DOT; **раскладка слоистая (Sugiyama)** для CFG, силовая — не нужна |
 | 8 | `property_inspector` | `egui-props` | свойства функции | позже |
-| — | `disasm_view` | **не крейт** — идеи уходят в листинг VectRE (свой документ по адресам с ленивыми чанками) | листинг | 5 колонок `margin │ arrows │ address │ bytes │ mnemonic ; comment`, стрелки переходов с вложенностью, подкраска блоков, классы цветов по типу инструкции, подсветка операндов, клавиши (Enter — по ветке, G — goto), выделение/копия, история |
+| **9 — сделано 19.09.2026** | `disasm_view` | `egui-listing` (решение пересмотрено: **крейт**, спецификация `docs/LISTING-SPEC.md`) | листинг | `ListingSource` строит только видимые строки (zero-alloc `LineBuilder`), колонки `gutter │ arrows │ addr │ bytes │ code`, lane-packing стрелок, 11 классов токенов, symbol-highlight, переходы/история/Ctrl+G, панель xrefs to/from, комментарий `;` и rename `N`, закладки, маркеры `M`, drag-выделение, 7 форматов копирования, sticky header, streaming по адресам, Ctrl+wheel |
 | — | `notifications`, `status_bar`, `nav_panel`, `file_manager`, `timeline`, `diff_viewer`, `theme`, `i18n`, `icons`, `fonts` | — | у VectRE свои | только идеи, не приоритет |
 
 Фундамент `egui-mods-core` (аналог `utils`/`input`/`theme`): токены темы, клиппер (видимый диапазон по

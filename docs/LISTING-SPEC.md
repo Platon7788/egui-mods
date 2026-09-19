@@ -129,11 +129,31 @@ scratch: LineCache                   // видимые строки текуще
 | copy / copy-as menu | `Ctrl+C` / `Ctrl+Shift+C` |
 | toggle bookmark | `Ctrl+B` |
 | bookmark list | `Ctrl+K` |
-| bookmark slot set / goto | `Ctrl+Alt+0..9` / `Ctrl+0..9` |
+| bookmark slot set / goto | `Ctrl+Alt+1..9` / `Ctrl+1..9` |
+| mark (цвет + подпись) / list | `M` / `Ctrl+M` |
 | navigation | `↑ ↓ PgUp PgDn Home End`, `Ctrl+Home / Ctrl+End`, `Shift+↑↓` extend, `Ctrl+↑↓` scroll |
 | font zoom | `Ctrl+wheel`, `Ctrl+0` сброс (только когда `cfg.font_zoom`) |
 
 `*` в egui `Key` отсутствует — поэтому lock-highlight на `Shift+H`.
+`Ctrl+0` занят сбросом шрифта — слоты закладок `1..=9`.
+
+Добавлено после первого прогона демо (19.09.2026):
+
+- **Маркеры** (`M`): цвет из палитры `MARK_PALETTE` + подпись; ставятся на
+  строку курсора или на всё выделение; строка тонируется, слева полоска
+  цвета, справа пилюля с подписью (на первой строке адреса); `Ctrl+M` —
+  список; событие `mark_changed`.
+- **Drag через строки** — выделение диапазона (якорь = точка нажатия),
+  авто-прокрутка у краёв body; внутри строки — char-selection.
+- **Панель xrefs** — две секции «→ на адрес» (`xrefs_to`) и «← из строки»
+  (`xrefs_from`, по умолчанию — из токенов строки со ссылками); при
+  переходах не закрывается, текущий адрес подсвечен; закрытие ×/Esc/`X`.
+- `TokenClass::Label` для `loc_…` (teal) отдельно от `Symbol` (gold);
+  `LineBuilder::label_ref` / `block_label`.
+- `cfg.auto_focus` — хоткеи работают при наведении, если ничего не в
+  фокусе (иначе после запуска клавиши молчат до клика).
+- Фокус держится через `ui.interact(outer, id, …)` под собственным id +
+  `set_focus_lock_filter` (иначе egui сам съедает стрелки/Esc).
 
 ## Copy-форматы
 
