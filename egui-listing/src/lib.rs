@@ -12,6 +12,7 @@
 //! Дизайн: `docs/LISTING-SPEC.md`.
 
 pub mod builder;
+pub mod compose;
 pub mod config;
 pub mod events;
 pub mod source;
@@ -19,6 +20,7 @@ pub mod theme;
 pub mod types;
 
 pub use builder::LineBuilder;
+pub use compose::{CodeText, TokenRef, TokenSpan, compose_code, format_address, format_bytes};
 pub use config::{CopyFormat, ListingConfig, Selection};
 pub use events::{CommentEdit, ListingEvents, SymbolRename};
 pub use source::ListingSource;
