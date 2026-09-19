@@ -318,7 +318,11 @@ mod tests {
     #[test]
     fn token_new_no_key_for_punct() {
         assert!(Token::new(",", TokenClass::Punct).highlight_key.is_none());
-        assert!(Token::new("ptr", TokenClass::Keyword).highlight_key.is_none());
+        assert!(
+            Token::new("ptr", TokenClass::Keyword)
+                .highlight_key
+                .is_none()
+        );
     }
 
     #[test]

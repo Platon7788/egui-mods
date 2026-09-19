@@ -1,0 +1,55 @@
+//! События за кадр. Все индексы — строки источника, адреса — как есть.
+
+use crate::config::CopyFormat;
+use crate::types::{LinkTarget, SymbolId};
+use egui::Pos2;
+use smol_str::SmolStr;
+
+/// Пользователь закоммитил комментарий.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommentEdit {
+    pub line: usize,
+    pub address: Option<u64>,
+    /// Новый текст (пустой — удалить комментарий).
+    pub text: String,
+}
+
+/// Пользователь переименовал символ.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SymbolRename {
+    pub symbol: SymbolId,
+    /// Адрес строки, с которой запущен rename (не обязательно адрес
+    /// определения — rename доступен и на ссылке).
+    pub address: Option<u64>,
+    pub old: SmolStr,
+    pub new: String,
+}
+
+/// События одного кадра.
+#[derive(Clone, Debug, Default)]
+pub struct ListingEvents {
+    /// Курсор переместился (клавиатура/клик/переход).
+    pub cursor_moved: Option<usize>,
+    pub selection_changed: bool,
+    pub clicked: Option<usize>,
+    pub double_clicked: Option<usize>,
+    /// Переход завершён — новый адрес курсора.
+    pub navigated: Option<u64>,
+    /// Ссылку не удалось разрешить через источник.
+    pub follow_failed: Option<LinkTarget>,
+    pub comment_edited: Option<CommentEdit>,
+    pub symbol_renamed: Option<SymbolRename>,
+    /// `(адрес, добавлена)`.
+    pub bookmark_toggled: Option<(u64, bool)>,
+    /// `Ctrl+F` — приложение открывает свой поиск.
+    pub find_requested: bool,
+    /// `F3`.
+    pub find_next_requested: bool,
+    /// Что-то скопировано в буфер обмена.
+    pub copied: Option<CopyFormat>,
+    /// Правый клик: строка + позиция. Контекстное меню виджет рисует сам;
+    /// событие — для приложений, которым нужно своё.
+    pub context: Option<(usize, Pos2)>,
+    /// `X` / контекстное меню «xrefs» — адрес, для которого показан список.
+    pub xrefs_shown: Option<u64>,
+}

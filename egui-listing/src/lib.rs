@@ -12,10 +12,18 @@
 //! Дизайн: `docs/LISTING-SPEC.md`.
 
 pub mod builder;
+pub mod config;
+pub mod events;
+pub mod source;
+pub mod theme;
 pub mod types;
 
 pub use builder::LineBuilder;
+pub use config::{CopyFormat, ListingConfig, Selection};
+pub use events::{CommentEdit, ListingEvents, SymbolRename};
+pub use source::ListingSource;
+pub use theme::{ACCENT, ListingTheme};
 pub use types::{
-    AddrFormat, ArrowKind, EditableRole, JumpArrow, Line, LineKind, LineMark, LinkTarget,
-    SymbolId, Token, TokenClass, Xref, XrefKind, highlight_key_of,
+    AddrFormat, ArrowKind, EditableRole, JumpArrow, Line, LineKind, LineMark, LinkTarget, SymbolId,
+    Token, TokenClass, Xref, XrefKind, highlight_key_of,
 };

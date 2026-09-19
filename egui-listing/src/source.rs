@@ -1,0 +1,100 @@
+//! [`ListingSource`] — контракт между виджетом и базой дизассемблера.
+//!
+//! Обязательны четыре метода; остальные имеют пустые дефолты, чтобы
+//! минимальная реализация (`line_count`, `build_line`, `find_by_address`,
+//! `version`) уже давала рабочий листинг. Каждый опциональный метод
+//! включает ровно одну возможность виджета: стрелки, xref-popup, sticky
+//! header, прогресс, гаттер-метки, Ctrl+G по имени.
+
+use crate::builder::LineBuilder;
+use crate::types::{JumpArrow, LineMark, Xref};
+use std::ops::Range;
+
+/// Источник строк листинга.
+///
+/// Требования к производительности: `build_line` вызывается ≈ 50–100 раз
+/// на кадр (только видимые), `find_by_address` — O(log n) ожидаемо
+/// (`Vec<u64>` отсортированных адресов + `binary_search`), `version` —
+/// O(1) и должен меняться при **любом** изменении, влияющем на индексы
+/// строк (вставка/удаление/переанализ).
+pub trait ListingSource {
+    /// Общее число строк.
+    fn line_count(&self) -> usize;
+
+    /// Заполнить строку `index`. `out` уже очищен.
+    fn build_line(&self, index: usize, out: &mut LineBuilder<'_>);
+
+    /// Индекс строки по адресу. Для адреса внутри инструкции — строка
+    /// инструкции, содержащей его (или `None`, если так не умеем).
+    fn find_by_address(&self, addr: u64) -> Option<usize>;
+
+    /// Версия структуры. Виджет при смене версии переносит курсор и
+    /// прокрутку по адресам, схлопывает выделение до курсора и сбрасывает
+    /// редактирование.
+    fn version(&self) -> u64;
+
+    /// Адрес символа по имени — для `Ctrl+G` (`main`, `sub_140001000+0x30`)
+    /// и для follow по `LinkTarget::Symbol`.
+    fn resolve_symbol(&self, _name: &str) -> Option<u64> {
+        None
+    }
+
+    /// Перекрёстные ссылки на адрес — для `X` и контекстного меню.
+    /// `out` уже очищен.
+    fn xrefs_to(&self, _addr: u64, _out: &mut Vec<Xref>) {}
+
+    /// Стрелки переходов, у которых хотя бы один конец попадает в
+    /// `visible`. Концы за пределами диапазона допустимы — виджет обрежет
+    /// стрелку по краю body. `out` уже очищен.
+    fn line_arrows(&self, _visible: Range<usize>, _out: &mut Vec<JumpArrow>) {}
+
+    /// Индекс строки-заголовка функции, которой принадлежит `line`
+    /// (`FunctionHeader`). Включает sticky header.
+    fn function_header_line(&self, _line: usize) -> Option<usize> {
+        None
+    }
+
+    /// Прогресс фонового анализа `(сделано, всего)` — виджет рисует тонкую
+    /// полоску внизу. `None` — анализ не идёт.
+    fn analysis_progress(&self) -> Option<(u64, u64)> {
+        None
+    }
+
+    /// Метка в гаттере строки (breakpoint, покрытие, что угодно).
+    fn line_mark(&self, _index: usize) -> Option<LineMark> {
+        None
+    }
+}
+
+impl<S: ListingSource + ?Sized> ListingSource for &S {
+    fn line_count(&self) -> usize {
+        (**self).line_count()
+    }
+    fn build_line(&self, index: usize, out: &mut LineBuilder<'_>) {
+        (**self).build_line(index, out);
+    }
+    fn find_by_address(&self, addr: u64) -> Option<usize> {
+        (**self).find_by_address(addr)
+    }
+    fn version(&self) -> u64 {
+        (**self).version()
+    }
+    fn resolve_symbol(&self, name: &str) -> Option<u64> {
+        (**self).resolve_symbol(name)
+    }
+    fn xrefs_to(&self, addr: u64, out: &mut Vec<Xref>) {
+        (**self).xrefs_to(addr, out);
+    }
+    fn line_arrows(&self, visible: Range<usize>, out: &mut Vec<JumpArrow>) {
+        (**self).line_arrows(visible, out);
+    }
+    fn function_header_line(&self, line: usize) -> Option<usize> {
+        (**self).function_header_line(line)
+    }
+    fn analysis_progress(&self) -> Option<(u64, u64)> {
+        (**self).analysis_progress()
+    }
+    fn line_mark(&self, index: usize) -> Option<LineMark> {
+        (**self).line_mark(index)
+    }
+}
