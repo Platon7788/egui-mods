@@ -51,10 +51,15 @@ pub fn virtual_table<R: TableRow>(
     let outer_size = ui
         .available_size_before_wrap()
         .max(Vec2::new(60.0, cfg.row_h.max(20.0)));
-    let (outer_rect, base_resp) = ui.allocate_at_least(outer_size, Sense::click_and_drag());
+    let (_, outer_rect) = ui.allocate_space(outer_size);
     if outer_rect.width() < 2.0 || outer_rect.height() < 2.0 {
         return events; // площади фактически нет — рисовать нечего.
     }
+    // Interact под НАШИМ `id`, а не auto-id от allocate: фокус просится на
+    // `id`, а egui снимает фокус с виджета, чей id не был использован в
+    // кадре — иначе клавиатура работает только на одну клавишу после
+    // клика.
+    let base_resp = ui.interact(outer_rect, id, Sense::click_and_drag());
     let painter = ui.painter_at(outer_rect);
     painter.rect_filled(outer_rect, CornerRadius::ZERO, theme.bg);
 
@@ -135,10 +140,29 @@ pub fn virtual_table<R: TableRow>(
     state.last_row_count = n;
 
     // ── (6) Фокус: клик по outer забирает фокус на этот id. ─────────────
-    if base_resp.clicked() || base_resp.secondary_clicked() {
+    // Клики по строкам/заголовку перехватывают их собственные `interact`
+    // (зарегистрированы позже — побеждают), поэтому `base_resp.clicked()`
+    // срабатывает только на пустом месте. Фокус — по любому клику внутри.
+    let clicked_inside =
+        ui.rect_contains_pointer(outer_rect) && ui.input(|i| i.pointer.any_click());
+    if clicked_inside {
         ui.memory_mut(|m| m.request_focus(id));
     }
     let has_focus = ui.memory(|m| m.has_focus(id));
+    if has_focus {
+        // Иначе egui переводит фокус стрелками на соседние виджеты.
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                id,
+                egui::EventFilter {
+                    tab: false,
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    escape: false,
+                },
+            );
+        });
+    }
 
     // ── (7) Заголовок. ──────────────────────────────────────────────────
     if cfg.header {
@@ -538,9 +562,11 @@ fn draw_body<R: TableRow>(
                             resp.request_focus();
                             state.edit_focus_pending = false;
                         }
+                        // Однострочный TextEdit на Enter сам снимает фокус в
+                        // том же кадре — коммит по `lost_focus() && Enter`.
                         let enter = ui.input(|i| i.key_pressed(Key::Enter));
                         let escape = ui.input(|i| i.key_pressed(Key::Escape));
-                        if enter && resp.has_focus() {
+                        if resp.lost_focus() && enter {
                             let new_val = std::mem::take(&mut state.edit_buf);
                             events.cell_edit_committed = Some((src_i, c, new_val));
                             state.editing = None;

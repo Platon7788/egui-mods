@@ -399,3 +399,127 @@ fn t8_index_cache_not_rebuilt_on_same_key() {
     );
     let _ = Color32::BLACK; // тянем `Color32` в зависимости, чтобы не ныло `unused`.
 }
+
+// ─── Регрессии из аудита egui-listing (19.09.2026) ────────────────────
+
+fn click_at(pos: Pos2) -> Vec<egui::Event> {
+    vec![
+        egui::Event::PointerMoved(pos),
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::default(),
+        },
+        egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::default(),
+        },
+    ]
+}
+
+fn key_press(key: egui::Key) -> Vec<egui::Event> {
+    vec![
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::default(),
+        },
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: false,
+            repeat: false,
+            modifiers: egui::Modifiers::default(),
+        },
+    ]
+}
+
+/// Фокус держится больше одного кадра: ↓↓ после клика двигает курсор на
+/// две строки (раньше egui снимал фокус с незарегистрированного `id`, и
+/// работала только первая клавиша).
+#[test]
+fn t10_keyboard_nav_keeps_focus_across_frames() {
+    let rig = Rig::new(Vec2::new(400.0, 300.0));
+    let rows = rows(50);
+    let cols = cols_2();
+    let cfg = TableConfig {
+        selection: egui_vtable::Selection::Single,
+        ..Default::default()
+    };
+    let theme = theme();
+    let mut state = TableState::new();
+    let mut run = |ev: Vec<egui::Event>, state: &mut TableState| {
+        let _ = rig.frame(ev, |ui| {
+            virtual_table(ui, Id::new("t10"), &rows, 0, &cols, &cfg, &theme, state);
+        });
+    };
+    run(vec![], &mut state);
+    // Заголовок 20 px, строки по 20 → строка 2 на y ≈ 20 + 2.5*20.
+    run(click_at(Pos2::new(100.0, 70.0)), &mut state);
+    assert_eq!(state.selected().next(), Some(2));
+    run(key_press(egui::Key::ArrowDown), &mut state);
+    run(key_press(egui::Key::ArrowDown), &mut state);
+    run(key_press(egui::Key::ArrowDown), &mut state);
+    assert_eq!(
+        state.selected().next(),
+        Some(5),
+        "три ↓ подряд — три строки, фокус не потерян"
+    );
+}
+
+/// Enter коммитит инлайн-правку (однострочный TextEdit снимает фокус в
+/// том же кадре — раньше это читалось как отмена).
+#[test]
+fn t11_inline_edit_commits_on_enter() {
+    struct E(String);
+    impl TableRow for E {
+        fn cell(&self, _c: usize, out: &mut String) {
+            out.clear();
+            out.push_str(&self.0);
+        }
+        fn cell_editable(&self, _c: usize) -> bool {
+            true
+        }
+        fn compare(&self, o: &Self, _c: usize) -> Ordering {
+            self.0.cmp(&o.0)
+        }
+        fn matches(&self, _n: &str) -> bool {
+            true
+        }
+    }
+    let rig = Rig::new(Vec2::new(400.0, 200.0));
+    let rows = vec![E("alpha".into()), E("beta".into())];
+    let cols = vec![ColumnDef::new("name").fixed(200.0)];
+    let cfg = TableConfig {
+        text_editable: true,
+        selection: egui_vtable::Selection::Single,
+        ..Default::default()
+    };
+    let theme = theme();
+    let mut state = TableState::new();
+    let mut last = None;
+    let mut run = |ev: Vec<egui::Event>, state: &mut TableState, last: &mut Option<String>| {
+        let _ = rig.frame(ev, |ui| {
+            let e = virtual_table(ui, Id::new("t11"), &rows, 0, &cols, &cfg, &theme, state);
+            if let Some((_, _, v)) = e.cell_edit_committed {
+                *last = Some(v);
+            }
+        });
+    };
+    run(vec![], &mut state, &mut last);
+    run(click_at(Pos2::new(60.0, 30.0)), &mut state, &mut last);
+    assert_eq!(state.selected().next(), Some(0));
+    run(key_press(egui::Key::F2), &mut state, &mut last);
+    assert!(state.is_editing());
+    run(vec![], &mut state, &mut last); // фокус в TextEdit
+    run(vec![egui::Event::Text("X".into())], &mut state, &mut last);
+    run(key_press(egui::Key::Enter), &mut state, &mut last);
+    assert!(!state.is_editing(), "Enter закрыл редактор");
+    let v = last.expect("Enter → cell_edit_committed");
+    assert!(v.contains('X'), "введённый текст в событии: {v:?}");
+}
