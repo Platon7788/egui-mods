@@ -230,7 +230,12 @@ pub fn listing(
         state.scroll_row = max_scroll_row;
     }
     state.scroll_row = state.scroll_row.clamp(0.0, max_scroll_row);
-    let scroll_y = state.scroll_row * g.row_h;
+    let draw_row = if cfg.snap_scroll {
+        state.scroll_row.round()
+    } else {
+        state.scroll_row
+    };
+    let scroll_y = draw_row * g.row_h;
     let range = visible_rows(scroll_y, body_h, g.row_h, n);
     state.at_bottom = state.scroll_row >= max_scroll_row - 0.5;
     state.last_line_count = n;

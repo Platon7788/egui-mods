@@ -107,6 +107,9 @@ pub struct ListingConfig {
     /// Горизонтальная прокрутка код-части (Shift+wheel, тонкая полоса
     /// внизу), когда строки шире окна.
     pub horizontal_scroll: bool,
+    /// Прокрутка целыми строками: колесо накапливается дробно, рисуем по
+    /// целой строке — текст на целых пикселях, без мыла (как IDA).
+    pub snap_scroll: bool,
     /// Рисовать inlay-теги строк (`ListingSource::line_tag` / `knowledge`).
     pub line_tags: bool,
     /// Показывать подсказки при задержке наведения (`ListingSource::hint`
@@ -148,6 +151,7 @@ impl Default for ListingConfig {
             auto_focus: true,
             context_menu: true,
             horizontal_scroll: true,
+            snap_scroll: true,
             line_tags: true,
             tooltips: true,
             tooltip_delay: 0.4,

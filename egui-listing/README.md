@@ -163,6 +163,7 @@ Run the demo: `cargo run -p egui-listing --example listing-demo --release`
 | `horizontal_scroll` | `true` | Shift+wheel / bottom bar when lines are wider than the view |
 | `keyboard_nav` | `true` | `false` disables **all** hotkeys, including copy — use `KeyMap` to rebind instead of disabling |
 | `line_tags` / `tooltips` / `tooltip_delay` | `true` / `true` / `0.4` | inlay tags and hover hints (source hooks and/or `knowledge`) |
+| `snap_scroll` | `true` | draw on whole rows (wheel accumulates fractionally) — crisp text |
 | `knowledge` (feature) | `None` | `Some(Knowledge { locale, verbosity, abi, gotchas })` |
 
 ## Hotkeys (default `KeyMap`, all rebindable)
