@@ -8,32 +8,51 @@
 
 use crate::types::JumpArrow;
 
+/// Переиспользуемые буферы lane-packing — виджет зовёт раскладку каждый
+/// кадр, аллоцировать нечего.
+#[derive(Debug, Default)]
+pub struct LaneScratch {
+    order: Vec<usize>,
+    lanes: Vec<Vec<(usize, usize)>>,
+}
+
 /// Дорожка для каждой стрелки (индекс совпадает с `arrows`).
 #[must_use]
 pub fn assign_lanes(arrows: &[JumpArrow], max_lanes: usize) -> Vec<u8> {
     let mut out = Vec::new();
-    assign_lanes_into(arrows, max_lanes, &mut out);
+    assign_lanes_into(arrows, max_lanes, &mut LaneScratch::default(), &mut out);
     out
 }
 
-/// То же, в переиспользуемый буфер (виджет зовёт каждый кадр).
-pub fn assign_lanes_into(arrows: &[JumpArrow], max_lanes: usize, out: &mut Vec<u8>) {
+/// То же, в переиспользуемые буферы.
+pub fn assign_lanes_into(
+    arrows: &[JumpArrow],
+    max_lanes: usize,
+    scratch: &mut LaneScratch,
+    out: &mut Vec<u8>,
+) {
     out.clear();
     out.resize(arrows.len(), 0);
     if arrows.is_empty() {
         return;
     }
     let max_lanes = max_lanes.clamp(1, u8::MAX as usize);
-    let mut order: Vec<usize> = (0..arrows.len()).collect();
+    let order = &mut scratch.order;
+    order.clear();
+    order.extend(0..arrows.len());
     // Стабильная сортировка: при равной длине — порядок источника.
     order.sort_by_key(|&i| (arrows[i].span(), arrows[i].lo()));
 
-    let mut lanes: Vec<Vec<(usize, usize)>> = Vec::new();
-    for i in order {
+    let lanes = &mut scratch.lanes;
+    for l in lanes.iter_mut() {
+        l.clear();
+    }
+    let mut used = 0usize;
+    for &i in order.iter() {
         let a = &arrows[i];
         let (lo, hi) = (a.lo(), a.hi());
         let mut placed = None;
-        for (k, occupied) in lanes.iter().enumerate() {
+        for (k, occupied) in lanes.iter().enumerate().take(used) {
             if occupied.iter().all(|&(l, h)| hi < l || h < lo) {
                 placed = Some(k);
                 break;
@@ -41,9 +60,12 @@ pub fn assign_lanes_into(arrows: &[JumpArrow], max_lanes: usize, out: &mut Vec<u
         }
         let k = match placed {
             Some(k) => k,
-            None if lanes.len() < max_lanes => {
-                lanes.push(Vec::new());
-                lanes.len() - 1
+            None if used < max_lanes => {
+                if lanes.len() <= used {
+                    lanes.push(Vec::new());
+                }
+                used += 1;
+                used - 1
             }
             None => max_lanes - 1,
         };

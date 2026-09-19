@@ -95,10 +95,18 @@ pub struct ListingConfig {
     pub show_gutter_marks: bool,
     /// Подсвечивать строку под курсором мыши.
     pub hover: bool,
-    /// Забирать клавиатурный фокус при наведении, если ни один виджет не
-    /// в фокусе — чтобы хоткеи работали сразу после запуска, без клика.
-    /// У текстовых полей фокус не отбирается.
+    /// Забирать клавиатурный фокус при движении мыши над листингом, если
+    /// фокус не у текстового поля — чтобы хоткеи работали сразу после
+    /// запуска и после клика по кнопке/чекбоксу тулбара, без клика в
+    /// листинг.
     pub auto_focus: bool,
+    /// Рисовать встроенное контекстное меню по правому клику. `false` —
+    /// только событие `ListingEvents::context`, меню — на стороне
+    /// приложения.
+    pub context_menu: bool,
+    /// Горизонтальная прокрутка код-части (Shift+wheel, тонкая полоса
+    /// внизу), когда строки шире окна.
+    pub horizontal_scroll: bool,
 }
 
 impl Default for ListingConfig {
@@ -126,16 +134,20 @@ impl Default for ListingConfig {
             show_gutter_marks: true,
             hover: true,
             auto_focus: true,
+            context_menu: true,
+            horizontal_scroll: true,
         }
     }
 }
 
 impl ListingConfig {
-    /// Эффективная высота строки для заданного размера шрифта.
+    /// Эффективная высота строки для заданного размера шрифта. Явная
+    /// `row_h` не может быть меньше `font_size + 2` — иначе строки
+    /// наезжают друг на друга.
     #[must_use]
     pub fn row_height(&self, font_size: f32) -> f32 {
         if self.row_h > 0.0 {
-            self.row_h
+            self.row_h.max((font_size + 2.0).round())
         } else {
             (font_size + 6.0).round()
         }
@@ -160,6 +172,15 @@ mod tests {
             }
             .row_height(13.0),
             22.0
+        );
+        assert_eq!(
+            ListingConfig {
+                row_h: 8.0,
+                ..Default::default()
+            }
+            .row_height(13.0),
+            15.0,
+            "row_h меньше шрифта клампится"
         );
     }
 

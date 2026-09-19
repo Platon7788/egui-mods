@@ -59,6 +59,7 @@ fn restore_anchor(
     state.scroll_row = (line as f32 - a.viewport_offset as f32).max(0.0);
     events.navigated = Some(a.address);
     events.cursor_moved = Some(line);
+    events.selection_changed = true;
     true
 }
 
@@ -94,6 +95,7 @@ pub(crate) fn follow(
             navigate_to_line(state, l, Some(a), rows_fitting, true);
             events.navigated = Some(a);
             events.cursor_moved = Some(l);
+            events.selection_changed = true;
             true
         }
         _ => {
@@ -230,8 +232,13 @@ fn char_under(
 ) -> Option<usize> {
     let k = state.cache.slot(line)?;
     let galley = state.cache.galleys[k].as_ref()?;
+    // Левее колонки кода (адрес/байты) токенов нет — даже если текст
+    // прокручен под них.
+    if pos.x < g.code_x {
+        return None;
+    }
     let row_y = g.row_y(scroll_y, line);
-    let origin = Pos2::new(g.code_x, row_y + g.row_h * 0.5 - g.text_dy);
+    let origin = Pos2::new(g.code_origin_x(), row_y + g.row_h * 0.5 - g.text_dy);
     let rel = pos - origin;
     if rel.x < 0.0 || rel.x > galley.rect.width() {
         return None;
@@ -254,7 +261,7 @@ fn char_boundary(
     let k = state.cache.slot(line)?;
     let galley = state.cache.galleys[k].as_ref()?;
     let row_y = g.row_y(scroll_y, line);
-    let origin = Pos2::new(g.code_x, row_y + g.row_h * 0.5 - g.text_dy);
+    let origin = Pos2::new(g.code_origin_x(), row_y + g.row_h * 0.5 - g.text_dy);
     let rel = pos - origin;
     if rel.x < 0.0 {
         return Some(0);
@@ -303,16 +310,20 @@ pub(crate) fn handle_pointer(
     let hover_pos = ui.input(|i| i.pointer.hover_pos());
     let modifiers = ui.input(|i| i.modifiers);
 
-    // Hover: symbol-highlight и курсор «рука» над ссылкой.
+    // Hover: symbol-highlight и курсор «рука» над ссылкой. Проверка через
+    // `rect_contains_pointer` — учитывает слои: панель поверх строк
+    // перекрывает hover, sticky header — тоже (он вне `rows_rect`).
     state.highlight.hover = None;
     if !overlay
+        && ui.rect_contains_pointer(g.rows_rect())
         && let Some(p) = hover_pos
-        && g.body.contains(p)
         && let Some((line, tr)) = hit_token(g, state, scroll_y, p)
+        && line < n
         && let Some((l, c, _, _)) = state.cache.get(line)
         && let Some(tok) = c.token(l, tr)
     {
         state.highlight.hover = tok.highlight_key;
+        events.hovered_token = Some((line, tr));
         if tok.link.is_some() {
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         } else if state.drag_anchor.is_some() {
@@ -326,6 +337,7 @@ pub(crate) fn handle_pointer(
         && let Some(p) = ui
             .input(|i| i.pointer.press_origin())
             .or_else(|| base.interact_pointer_pos())
+        && p.y >= g.body.top() + g.sticky_h
         && let Some(line) = g.line_at_y(scroll_y, p.y).filter(|&l| l < n)
     {
         // Якорь — точка нажатия, а не позиция после порога drag: иначе
@@ -514,6 +526,12 @@ fn pressed(ui: &mut Ui, s: &KeyboardShortcut) -> bool {
     ui.input_mut(|i| i.consume_shortcut(s))
 }
 
+/// Сколько раз нажата (включая автоповтор) — чтобы при медленном кадре
+/// и быстром автоповторе курсор шёл на столько строк, сколько событий.
+fn pressed_count(ui: &mut Ui, s: &KeyboardShortcut) -> usize {
+    ui.input_mut(|i| i.count_and_consume_key(s.modifiers, s.logical_key))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn handle_keyboard(
     ui: &mut Ui,
@@ -542,6 +560,9 @@ pub(crate) fn handle_keyboard(
         return;
     }
     let page = g.rows_fitting.max(1.0) as usize;
+    // Sticky header накрывает верхнюю строку окна — курсор под него не
+    // прячем.
+    let sticky = usize::from(g.sticky_h > 0.0);
 
     // ── Специфичные (с модификаторами) — первыми. ──────────────────────
     if cfg.copy_to_clipboard && pressed(ui, &km.copy_as) {
@@ -552,7 +573,17 @@ pub(crate) fn handle_keyboard(
         toggle_highlight(state);
     }
     if pressed(ui, &km.doc_home) && n > 0 {
-        move_cursor(source, state, cfg, 0, false, page, max_scroll_row, events);
+        move_cursor(
+            source,
+            state,
+            cfg,
+            0,
+            false,
+            page,
+            sticky,
+            max_scroll_row,
+            events,
+        );
     }
     if pressed(ui, &km.doc_end) && n > 0 {
         move_cursor(
@@ -562,6 +593,7 @@ pub(crate) fn handle_keyboard(
             n - 1,
             false,
             page,
+            sticky,
             max_scroll_row,
             events,
         );
@@ -628,8 +660,9 @@ pub(crate) fn handle_keyboard(
     // ── Навигация. ─────────────────────────────────────────────────────
     let shift = ui.input(|i| i.modifiers.shift);
     let cur = state.cursor_line();
-    if pressed(ui, &km.down) && n > 0 {
-        let next = cur.map_or(0, |c| (c + 1).min(n - 1));
+    let down = pressed_count(ui, &km.down);
+    if down > 0 && n > 0 {
+        let next = cur.map_or(0, |c| (c + down).min(n - 1));
         move_cursor(
             source,
             state,
@@ -637,12 +670,14 @@ pub(crate) fn handle_keyboard(
             next,
             shift,
             page,
+            sticky,
             max_scroll_row,
             events,
         );
     }
-    if pressed(ui, &km.up) && n > 0 {
-        let next = cur.map_or(0, |c| c.saturating_sub(1));
+    let up = pressed_count(ui, &km.up);
+    if up > 0 && n > 0 {
+        let next = cur.map_or(0, |c| c.saturating_sub(up));
         move_cursor(
             source,
             state,
@@ -650,12 +685,14 @@ pub(crate) fn handle_keyboard(
             next,
             shift,
             page,
+            sticky,
             max_scroll_row,
             events,
         );
     }
-    if pressed(ui, &km.page_down) && n > 0 {
-        let next = cur.map_or(0, |c| (c + page).min(n - 1));
+    let pd = pressed_count(ui, &km.page_down);
+    if pd > 0 && n > 0 {
+        let next = cur.map_or(0, |c| (c + page * pd).min(n - 1));
         move_cursor(
             source,
             state,
@@ -663,12 +700,14 @@ pub(crate) fn handle_keyboard(
             next,
             shift,
             page,
+            sticky,
             max_scroll_row,
             events,
         );
     }
-    if pressed(ui, &km.page_up) && n > 0 {
-        let next = cur.map_or(0, |c| c.saturating_sub(page));
+    let pu = pressed_count(ui, &km.page_up);
+    if pu > 0 && n > 0 {
+        let next = cur.map_or(0, |c| c.saturating_sub(page * pu));
         move_cursor(
             source,
             state,
@@ -676,13 +715,14 @@ pub(crate) fn handle_keyboard(
             next,
             shift,
             page,
+            sticky,
             max_scroll_row,
             events,
         );
     }
     if pressed(ui, &km.home) && n > 0 {
         // Home/End — в пределах видимого окна (как PgUp/PgDn по IDA).
-        let first = state.cache.first;
+        let first = (state.cache.first + sticky).min(n - 1);
         move_cursor(
             source,
             state,
@@ -690,6 +730,7 @@ pub(crate) fn handle_keyboard(
             first,
             shift,
             page,
+            sticky,
             max_scroll_row,
             events,
         );
@@ -703,6 +744,7 @@ pub(crate) fn handle_keyboard(
             last,
             shift,
             page,
+            sticky,
             max_scroll_row,
             events,
         );
@@ -810,6 +852,7 @@ pub(crate) fn move_cursor(
     line: usize,
     extend: bool,
     page_rows: usize,
+    sticky_rows: usize,
     max_scroll_row: f32,
     events: &mut ListingEvents,
 ) {
@@ -828,10 +871,11 @@ pub(crate) fn move_cursor(
         events.cursor_moved = Some(line);
     }
     state.char_sel = None;
-    let top = state.scroll_row;
-    let bottom = top + page_rows as f32 - 1.0;
+    // Видимое окно для курсора: без строк под sticky header.
+    let top = state.scroll_row + sticky_rows as f32;
+    let bottom = state.scroll_row + page_rows as f32 - 1.0;
     if (line as f32) < top {
-        state.scroll_row = (line as f32).clamp(0.0, max_scroll_row);
+        state.scroll_row = (line as f32 - sticky_rows as f32).clamp(0.0, max_scroll_row);
     } else if (line as f32) > bottom {
         state.scroll_row = ((line as f32) - (page_rows as f32 - 1.0)).clamp(0.0, max_scroll_row);
     }
@@ -856,10 +900,15 @@ pub(crate) fn copy_selection(
     {
         let (a, b) = sel.normalized();
         out.push_str(c.slice_chars(a, b));
-    } else if !state.selection.is_empty() {
+    } else if !state.selection.is_empty() || state.cursor_line().is_some() {
         let addr_w = state.addr_chars_hwm.max(4);
         let bytes_w = bytes_width_chars(cfg.bytes_max);
-        let lines: Vec<usize> = state.selection.iter().take(MAX_COPY_LINES).collect();
+        // Без выделения копируем строку курсора (как IDA).
+        let lines: Vec<usize> = if state.selection.is_empty() {
+            state.cursor_line().into_iter().collect()
+        } else {
+            state.selection.iter().take(MAX_COPY_LINES).collect()
+        };
         {
             let mut w = CopyWriter::new(format, addr_w, bytes_w, &mut out);
             for line in lines {

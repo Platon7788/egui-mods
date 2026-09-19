@@ -11,8 +11,9 @@
 use eframe::egui;
 use egui::{Color32, Id};
 use egui_listing::{
-    AddrFormat, ArrowKind, JumpArrow, KeyMap, LineBuilder, LineKind, LineMark, ListingConfig,
-    ListingSource, ListingState, ListingTheme, SymbolId, Xref, XrefKind, listing,
+    AddrFormat, ArrowKind, JumpArrow, KeyMap, LineBuilder, LineKind, LineMark, LinkTarget,
+    ListingConfig, ListingSource, ListingState, ListingTheme, SymbolId, TokenClass, Xref, XrefKind,
+    listing,
 };
 use smol_str::SmolStr;
 use std::collections::{HashMap, HashSet};
@@ -31,7 +32,7 @@ const AUTO_COMMENTS: [&str; 6] = [
     "save callee-saved",
     "frame setup",
     "check result",
-    "argument #1",
+    "argument #1 — pointer to the configuration block loaded at startup; see aConfigIni and the parser in sub_140001178 (long comment to exercise Shift+wheel horizontal scroll)",
     "restore stack",
 ];
 const STRINGS: [&str; 6] = [
@@ -829,6 +830,40 @@ impl eframe::App for App {
                 }
                 if ev.find_requested {
                     self.last_event = "find requested (Ctrl+F) — панель поиска приложения".into();
+                }
+                // Тултип приложения по токену под мышью: строка — её текст,
+                // функция — число вызовов. Виджет сам тултипов не рисует —
+                // отдаёт `hovered_token`, содержимое знает только источник.
+                if let Some((line, tr)) = ev.hovered_token
+                    && let Some((l, code)) = self.state.visible_line(line)
+                    && let Some(tok) = code.token(l, tr)
+                {
+                    let tip = match (tok.class, tok.link) {
+                        (TokenClass::String, Some(LinkTarget::StringLit(a))) => self
+                            .src
+                            .find_by_address(a)
+                            .and_then(|i| match self.src.lines[i].kind {
+                                K::Data { s } => Some(format!("\"{}\"", STRINGS[s as usize])),
+                                _ => None,
+                            }),
+                        (TokenClass::Symbol, Some(LinkTarget::Address(a))) => Some(format!(
+                            "{}: {} xref(s)",
+                            self.src.func_name(a),
+                            self.src.xrefs.get(&a).map_or(0, Vec::len)
+                        )),
+                        _ => None,
+                    };
+                    if let Some(tip) = tip {
+                        egui::Tooltip::always_open(
+                            ui.ctx().clone(),
+                            ui.layer_id(),
+                            Id::new("listing_tip"),
+                            egui::PopupAnchor::Pointer,
+                        )
+                        .show(|ui| {
+                            ui.monospace(tip);
+                        });
+                    }
                 }
             });
     }

@@ -126,7 +126,15 @@ pub enum PendingGoto {
     Address(u64),
 }
 
+/// Ключи галлей слота: `[code, addr, bytes]` — хэш текста + шрифт + тема.
+/// `0` — «нет галлеи».
+pub type GalleyKeys = [u64; 3];
+
 /// Строки текущего кадра — переиспользуемые буферы.
+///
+/// Галлеи переживают прокрутку: при пересборке на новый диапазон слоты
+/// сдвигаются так, чтобы галлея строки `i` осталась на слоте строки `i`,
+/// и пересобираются только те, у которых сменился ключ (текст/шрифт/тема).
 #[derive(Default)]
 pub struct LineCache {
     pub first: usize,
@@ -136,6 +144,9 @@ pub struct LineCache {
     pub bytes: Vec<String>,
     /// Галлеи код-части — заполняются в `widget.rs` до обработки ввода.
     pub galleys: Vec<Option<Arc<Galley>>>,
+    pub addr_galleys: Vec<Option<Arc<Galley>>>,
+    pub bytes_galleys: Vec<Option<Arc<Galley>>>,
+    pub keys: Vec<GalleyKeys>,
 }
 
 impl std::fmt::Debug for LineCache {
@@ -152,13 +163,19 @@ impl LineCache {
     /// ёмкость между кадрами.
     pub fn rebuild(&mut self, src: &dyn ListingSource, range: Range<usize>, cfg: &ListingConfig) {
         let n = range.len();
+        // Переставить галлеи под новый диапазон: слот k нового кэша — это
+        // строка `range.start + k`, в старом кэше она лежала на
+        // `k + (range.start - old_first)`.
+        let shift = range.start as isize - self.first as isize;
+        realign(&mut self.galleys, shift, n);
+        realign(&mut self.addr_galleys, shift, n);
+        realign(&mut self.bytes_galleys, shift, n);
+        realign(&mut self.keys, shift, n);
         self.first = range.start;
         self.lines.resize_with(n, Line::default);
         self.codes.resize_with(n, CodeText::default);
         self.addrs.resize_with(n, String::new);
         self.bytes.resize_with(n, String::new);
-        self.galleys.clear();
-        self.galleys.resize(n, None);
         for (k, idx) in range.enumerate() {
             let line = &mut self.lines[k];
             {
@@ -172,6 +189,12 @@ impl LineCache {
             }
             format_bytes(&line.bytes, cfg.bytes_max, &mut self.bytes[k]);
         }
+    }
+
+    /// Сбросить галлеи (смена темы/шрифта учитывается ключами, но при
+    /// смене источника или версии честнее перестроить всё).
+    pub fn invalidate_galleys(&mut self) {
+        self.keys.fill([0; 3]);
     }
 
     #[must_use]
@@ -208,6 +231,19 @@ impl LineCache {
     }
 }
 
+/// Сдвинуть слоты на `shift` (положительный — диапазон ушёл вниз) и
+/// привести длину к `n`; выпавшие слоты получают `T::default()`.
+fn realign<T: Default>(v: &mut Vec<T>, shift: isize, n: usize) {
+    if shift > 0 {
+        let d = (shift as usize).min(v.len());
+        v.drain(..d);
+    } else if shift < 0 {
+        let d = (-shift) as usize;
+        v.splice(0..0, std::iter::repeat_with(T::default).take(d));
+    }
+    v.resize_with(n, T::default);
+}
+
 /// Скретч sticky header: строка-заголовок вне видимого диапазона.
 #[derive(Default)]
 pub(crate) struct StickyScratch {
@@ -216,6 +252,9 @@ pub(crate) struct StickyScratch {
     pub addr: String,
     pub bytes: String,
     pub galley: Option<Arc<Galley>>,
+    pub addr_galley: Option<Arc<Galley>>,
+    pub bytes_galley: Option<Arc<Galley>>,
+    pub keys: GalleyKeys,
 }
 
 impl std::fmt::Debug for StickyScratch {
@@ -239,6 +278,8 @@ pub struct ListingState {
     pub editing: Option<EditContext>,
     /// Прокрутка в строках (дробная — плавный wheel).
     pub scroll_row: f32,
+    /// Горизонтальная прокрутка код-части, px (Shift+wheel).
+    pub scroll_x: f32,
     /// Адрес верхней видимой строки — якорь для восстановления прокрутки
     /// при `version` bump.
     pub top_address: Option<u64>,
@@ -284,6 +325,19 @@ pub struct ListingState {
     /// Сколько строк добавилось сверху при прокрутке вверх — учесть в
     /// чётности после пересборки кэша.
     pub(crate) stripe_pending_up: usize,
+    /// Чётность полосы на слот кэша — считается один раз за кадр.
+    pub(crate) stripes: Vec<bool>,
+    /// Адреса выделенных строк — снимок для переноса выделения при смене
+    /// `version()` источника. Обновляется, когда меняется
+    /// `selection.generation()`.
+    pub(crate) selection_addrs: Vec<u64>,
+    pub(crate) sel_snapshot_gen: Option<u64>,
+    /// Формат адреса, под который посчитан `addr_chars_hwm`.
+    pub(crate) addr_fmt_seen: Option<crate::types::AddrFormat>,
+    /// Скретч lane-packing стрелок.
+    pub(crate) lane_scratch: crate::xref::LaneScratch,
+    /// Ширина самой длинной код-части в кадре — предел `scroll_x`.
+    pub(crate) max_code_w: f32,
 }
 
 impl Default for ListingState {
@@ -305,6 +359,7 @@ impl ListingState {
             marks: Marks::new(),
             editing: None,
             scroll_row: 0.0,
+            scroll_x: 0.0,
             top_address: None,
             font_size: None,
             hide_addr: false,
@@ -337,6 +392,12 @@ impl ListingState {
             addr_chars_hwm: 0,
             stripe_base: false,
             stripe_pending_up: 0,
+            stripes: Vec::new(),
+            selection_addrs: Vec::new(),
+            sel_snapshot_gen: None,
+            addr_fmt_seen: None,
+            lane_scratch: crate::xref::LaneScratch::default(),
+            max_code_w: 0.0,
         }
     }
 
@@ -421,6 +482,14 @@ impl ListingState {
         self.cache.range()
     }
 
+    /// Строка текущего кадра по индексу (только видимые) — например,
+    /// чтобы по `ListingEvents::hovered_token` достать сам токен:
+    /// `state.visible_line(l).and_then(|(line, code)| code.token(line, r))`.
+    #[must_use]
+    pub fn visible_line(&self, line: usize) -> Option<(&Line, &CodeText)> {
+        self.cache.get(line).map(|(l, c, _, _)| (l, c))
+    }
+
     /// Построить строку `idx` в probe-скретчи (для строк вне кэша).
     pub(crate) fn probe(&mut self, source: &dyn ListingSource, idx: usize, cfg: &ListingConfig) {
         {
@@ -476,6 +545,17 @@ mod tests {
             locked: None,
         };
         assert_eq!(h.active(), Some(1));
+    }
+
+    #[test]
+    fn realign_shifts_slots() {
+        let mut v: Vec<Option<u32>> = vec![Some(0), Some(1), Some(2), Some(3)];
+        realign(&mut v, 2, 4); // диапазон ушёл на 2 вниз
+        assert_eq!(v, vec![Some(2), Some(3), None, None]);
+        realign(&mut v, -1, 4); // на 1 вверх
+        assert_eq!(v, vec![None, Some(2), Some(3), None]);
+        realign(&mut v, 10, 2); // далеко — всё сброшено
+        assert_eq!(v, vec![None, None]);
     }
 
     #[test]

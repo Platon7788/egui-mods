@@ -14,6 +14,19 @@ struct Fake {
     n: usize,
     base: u64,
     version: u64,
+    /// Строка 2 получает комментарий на 200 символов (для h-scroll).
+    long_comment: bool,
+}
+
+impl Fake {
+    fn new(n: usize, base: u64) -> Self {
+        Self {
+            n,
+            base,
+            version: 1,
+            long_comment: false,
+        }
+    }
 }
 
 impl ListingSource for Fake {
@@ -33,6 +46,12 @@ impl ListingSource for Fake {
         } else if i.is_multiple_of(5) {
             out.mnemonic("jz")
                 .address_ref(&format!("loc_{:X}", addr + 12), addr + 12);
+        } else if self.long_comment && i == 2 {
+            out.mnemonic("mov")
+                .register("rax")
+                .punct(", ")
+                .register("rbx")
+                .comment(&"long ".repeat(40));
         } else {
             out.mnemonic("mov")
                 .register("rax")
@@ -73,7 +92,13 @@ struct Rig {
     cfg: ListingConfig,
     theme: ListingTheme,
     keymap: KeyMap,
+    /// Чекбокс над листингом — имитация тулбара приложения.
+    toolbar: bool,
+    toolbar_flag: std::cell::Cell<bool>,
 }
+
+/// Высота имитации тулбара (checkbox + отступы).
+const TOOLBAR_H: f32 = 30.0;
 
 impl Rig {
     fn new(size: Vec2) -> Self {
@@ -83,6 +108,8 @@ impl Rig {
             cfg: ListingConfig::default(),
             theme: ListingTheme::default(),
             keymap: KeyMap::default(),
+            toolbar: false,
+            toolbar_flag: std::cell::Cell::new(false),
         }
     }
 
@@ -126,6 +153,13 @@ impl Rig {
         };
         let mut ev = egui_listing::ListingEvents::default();
         let mut out = self.ctx.run_ui(input, |ui| {
+            if self.toolbar {
+                let mut f = self.toolbar_flag.get();
+                ui.allocate_ui(Vec2::new(self.size.x, TOOLBAR_H), |ui| {
+                    ui.checkbox(&mut f, "toolbar");
+                });
+                self.toolbar_flag.set(f);
+            }
             ev = listing(
                 ui,
                 Id::new("t"),
@@ -200,11 +234,7 @@ fn key(k: Key, modifiers: Modifiers) -> Vec<Event> {
 
 #[test]
 fn empty_source_does_not_panic() {
-    let src = Fake {
-        n: 0,
-        base: 0x1000,
-        version: 1,
-    };
+    let src = Fake::new(0, 0x1000);
     let mut st = ListingState::new();
     run_frames(&src, &mut st, 3, Vec2::new(800.0, 600.0));
     assert!(st.visible_range().is_empty());
@@ -212,11 +242,7 @@ fn empty_source_does_not_panic() {
 
 #[test]
 fn million_lines_caches_only_visible() {
-    let src = Fake {
-        n: 1_000_000,
-        base: 0x1_4000_0000,
-        version: 1,
-    };
+    let src = Fake::new(1_000_000, 0x1_4000_0000);
     let mut st = ListingState::new();
     run_frames(&src, &mut st, 2, Vec2::new(900.0, 600.0));
     let r = st.visible_range();
@@ -226,11 +252,7 @@ fn million_lines_caches_only_visible() {
 
 #[test]
 fn scroll_to_line_and_goto_address() {
-    let src = Fake {
-        n: 10_000,
-        base: 0x1000,
-        version: 1,
-    };
+    let src = Fake::new(10_000, 0x1000);
     let mut st = ListingState::new();
     st.scroll_to_line(5000);
     run_frames(&src, &mut st, 2, Vec2::new(900.0, 600.0));
@@ -246,11 +268,7 @@ fn scroll_to_line_and_goto_address() {
 
 #[test]
 fn version_bump_keeps_cursor_by_address() {
-    let mut src = Fake {
-        n: 10_000,
-        base: 0x1000,
-        version: 1,
-    };
+    let mut src = Fake::new(10_000, 0x1000);
     let mut st = ListingState::new();
     st.scroll_to_line(500);
     run_frames(&src, &mut st, 2, Vec2::new(900.0, 600.0));
@@ -272,11 +290,7 @@ fn version_bump_keeps_cursor_by_address() {
 
 #[test]
 fn click_keyboard_and_copy() {
-    let src = Fake {
-        n: 1000,
-        base: 0x1000,
-        version: 1,
-    };
+    let src = Fake::new(1000, 0x1000);
     let rig = Rig::new(Vec2::new(900.0, 600.0));
     let mut st = ListingState::new();
     rig.frame(&src, &mut st, vec![]);
@@ -338,11 +352,7 @@ fn click_keyboard_and_copy() {
 
 #[test]
 fn letter_hotkeys_open_popups() {
-    let src = Fake {
-        n: 1000,
-        base: 0x1000,
-        version: 1,
-    };
+    let src = Fake::new(1000, 0x1000);
     let rig = Rig::new(Vec2::new(900.0, 600.0));
     let mut st = ListingState::new();
     rig.frame(&src, &mut st, vec![]);
@@ -387,11 +397,7 @@ fn letter_hotkeys_open_popups() {
 
 #[test]
 fn xref_popup_survives_hover_frames() {
-    let src = Fake {
-        n: 1000,
-        base: 0x1000,
-        version: 1,
-    };
+    let src = Fake::new(1000, 0x1000);
     let rig = Rig::new(Vec2::new(900.0, 600.0));
     let mut st = ListingState::new();
     let row_h = rig.cfg.row_height(rig.cfg.font_size);
@@ -444,11 +450,7 @@ fn release(pos: Pos2) -> Vec<Event> {
 
 #[test]
 fn drag_across_rows_selects_line_range() {
-    let src = Fake {
-        n: 1000,
-        base: 0x1000,
-        version: 1,
-    };
+    let src = Fake::new(1000, 0x1000);
     let rig = Rig::new(Vec2::new(900.0, 600.0));
     let mut st = ListingState::new();
     rig.frame(&src, &mut st, vec![]);
@@ -483,11 +485,7 @@ fn drag_across_rows_selects_line_range() {
 
 #[test]
 fn mark_via_m_and_enter() {
-    let src = Fake {
-        n: 1000,
-        base: 0x1000,
-        version: 1,
-    };
+    let src = Fake::new(1000, 0x1000);
     let rig = Rig::new(Vec2::new(900.0, 600.0));
     let mut st = ListingState::new();
     rig.frame(&src, &mut st, vec![]);
@@ -511,11 +509,7 @@ fn mark_via_m_and_enter() {
 
 #[test]
 fn xref_panel_survives_body_click() {
-    let src = Fake {
-        n: 1000,
-        base: 0x1000,
-        version: 1,
-    };
+    let src = Fake::new(1000, 0x1000);
     let rig = Rig::new(Vec2::new(900.0, 600.0));
     let mut st = ListingState::new();
     rig.frame(&src, &mut st, vec![]);
@@ -538,4 +532,245 @@ fn xref_panel_survives_body_click() {
     assert_eq!(st.xref_popup.as_ref().unwrap().addr, 0x1000 + 100 * 4);
     rig.frame(&src, &mut st, key(Key::Escape, Modifiers::NONE));
     assert!(st.xref_popup.is_none());
+}
+
+fn text_event(t: &str) -> Vec<Event> {
+    vec![Event::Text(t.to_owned())]
+}
+
+fn wheel(delta: Vec2, modifiers: Modifiers) -> Vec<Event> {
+    vec![
+        Event::ModifiersChanged(modifiers),
+        Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta,
+            phase: egui::TouchPhase::Move,
+            modifiers,
+        },
+    ]
+}
+
+#[test]
+fn comment_and_rename_commit_on_enter() {
+    let src = Fake::new(1000, 0x1000);
+    let rig = Rig::new(Vec2::new(900.0, 600.0));
+    let mut st = ListingState::new();
+    rig.frame(&src, &mut st, vec![]);
+    let row_h = rig.cfg.row_height(rig.cfg.font_size);
+    rig.frame(&src, &mut st, click(Pos2::new(400.0, 4.5 * row_h)));
+    // `;` → редактор с текстом «x»; заменяем на «hello» и Enter.
+    rig.frame(&src, &mut st, key(Key::Semicolon, Modifiers::NONE));
+    assert!(st.editing.is_some());
+    rig.frame(&src, &mut st, vec![]); // фокус в TextEdit
+    rig.frame(&src, &mut st, text_event("hello"));
+    let (ev, _) = rig.frame(&src, &mut st, key(Key::Enter, Modifiers::NONE));
+    let c = ev.comment_edited.expect("Enter коммитит комментарий");
+    assert_eq!(c.line, 4);
+    assert_eq!(c.address, Some(0x1000 + 16));
+    assert_eq!(c.text, "hello");
+    assert!(st.editing.is_none());
+    // Esc — отмена без события.
+    rig.frame(&src, &mut st, key(Key::Semicolon, Modifiers::NONE));
+    rig.frame(&src, &mut st, vec![]);
+    let (ev, _) = rig.frame(&src, &mut st, key(Key::Escape, Modifiers::NONE));
+    assert!(ev.comment_edited.is_none());
+    assert!(st.editing.is_none());
+
+    // N на строке 10 (заголовок sub_1028) → rename.
+    st.scroll_to_line(10);
+    rig.frame(&src, &mut st, vec![]);
+    rig.frame(&src, &mut st, vec![]);
+    assert_eq!(st.cursor_line(), Some(10));
+    rig.frame(&src, &mut st, key(Key::N, Modifiers::NONE));
+    assert!(st.editing.is_some());
+    rig.frame(&src, &mut st, vec![]);
+    rig.frame(&src, &mut st, text_event("main"));
+    let (ev, _) = rig.frame(&src, &mut st, key(Key::Enter, Modifiers::NONE));
+    let r = ev.symbol_renamed.expect("Enter коммитит rename");
+    assert_eq!(r.symbol, SymbolId(10));
+    assert_eq!(r.old, "sub_1028");
+    assert_eq!(r.new, "main");
+}
+
+#[test]
+fn hotkeys_survive_panel_click_and_toolbar_focus() {
+    let src = Fake::new(1000, 0x1000);
+    let mut rig = Rig::new(Vec2::new(900.0, 600.0));
+    rig.toolbar = true;
+    let mut st = ListingState::new();
+    rig.frame(&src, &mut st, vec![]);
+    let row_h = rig.cfg.row_height(rig.cfg.font_size);
+    let y = |line: f32| TOOLBAR_H + (line + 0.5) * row_h;
+    rig.frame(&src, &mut st, click(Pos2::new(400.0, y(5.0))));
+    assert_eq!(st.cursor_line(), Some(5));
+
+    // Клик по чекбоксу тулбара — фокус уходит ему.
+    rig.frame(&src, &mut st, click(Pos2::new(20.0, 12.0)));
+    rig.frame(&src, &mut st, vec![]);
+    assert!(rig.toolbar_flag.get(), "чекбокс кликнут");
+    // Движение мыши над листингом возвращает фокус → ↓ работает.
+    rig.frame(
+        &src,
+        &mut st,
+        vec![Event::PointerMoved(Pos2::new(400.0, y(8.0)))],
+    );
+    rig.frame(
+        &src,
+        &mut st,
+        vec![Event::PointerMoved(Pos2::new(402.0, y(8.0)))],
+    );
+    rig.frame(&src, &mut st, key(Key::ArrowDown, Modifiers::NONE));
+    assert_eq!(st.cursor_line(), Some(6), "фокус вернулся после тулбара");
+
+    // Панель xrefs на строке 5 (`jz`): секция «из строки» — одна ссылка.
+    rig.frame(&src, &mut st, key(Key::ArrowUp, Modifiers::NONE));
+    assert_eq!(st.cursor_line(), Some(5));
+    rig.frame(&src, &mut st, key(Key::X, Modifiers::NONE));
+    rig.frame(&src, &mut st, vec![]);
+    let p = st.xref_popup.as_ref().unwrap();
+    assert_eq!(p.from.len(), 1);
+    let area = rig
+        .ctx
+        .memory(|m| m.area_rect(Id::new("t").with("xrefs")))
+        .expect("панель нарисована");
+    // Ищем кнопку-строку кликами сверху вниз внутри панели.
+    let mut navigated = false;
+    let mut yy = area.top() + 30.0;
+    while yy < area.bottom() - 4.0 && !navigated {
+        let (ev, _) = rig.frame(&src, &mut st, click(Pos2::new(area.center().x, yy)));
+        let (ev2, _) = rig.frame(&src, &mut st, vec![]);
+        navigated = ev.navigated.is_some() || ev2.navigated.is_some();
+        yy += 6.0;
+    }
+    assert!(navigated, "клик по строке панели → переход");
+    assert!(st.xref_popup.is_some(), "панель осталась открытой");
+    assert_eq!(st.cursor_line(), Some(8));
+    // Фокус у листинга: ↓ двигает курсор.
+    rig.frame(&src, &mut st, key(Key::ArrowDown, Modifiers::NONE));
+    assert_eq!(
+        st.cursor_line(),
+        Some(9),
+        "хоткеи живы после клика в панели"
+    );
+}
+
+#[test]
+fn selection_and_editor_survive_version_bump() {
+    let mut src = Fake::new(10_000, 0x1000);
+    let rig = Rig::new(Vec2::new(900.0, 600.0));
+    let mut st = ListingState::new();
+    rig.frame(&src, &mut st, vec![]);
+    let row_h = rig.cfg.row_height(rig.cfg.font_size);
+    rig.frame(&src, &mut st, click(Pos2::new(400.0, 4.5 * row_h)));
+    rig.frame(&src, &mut st, key(Key::ArrowDown, Modifiers::SHIFT));
+    rig.frame(&src, &mut st, key(Key::ArrowDown, Modifiers::SHIFT));
+    assert_eq!(st.selection.len(), 3);
+    rig.frame(&src, &mut st, key(Key::Semicolon, Modifiers::NONE));
+    assert!(st.editing.is_some());
+    rig.frame(&src, &mut st, vec![]);
+    // «Стриминг»: 1000 строк добавилось в начало.
+    src.base -= 1000 * 4;
+    src.n += 1000;
+    src.version = 2;
+    rig.frame(&src, &mut st, vec![]);
+    assert_eq!(st.cursor_line(), Some(1006));
+    assert_eq!(st.selection.len(), 3, "выделение перенесено по адресам");
+    assert!(st.is_selected(1004) && st.is_selected(1006));
+    assert_eq!(
+        st.editing.as_ref().map(|e| e.line),
+        Some(1006),
+        "редактор переехал вместе со строкой"
+    );
+    // Ещё bump без сдвига — ничего не ломается, редактор жив.
+    src.version = 3;
+    rig.frame(&src, &mut st, vec![]);
+    assert_eq!(st.selection.len(), 3);
+    assert!(st.editing.is_some());
+}
+
+#[test]
+fn cursor_not_hidden_under_sticky_header() {
+    let src = Fake::new(1000, 0x1000);
+    let rig = Rig::new(Vec2::new(900.0, 600.0));
+    let mut st = ListingState::new();
+    // Внутри функции 20..29 (заголовок 20), заголовок выше окна → sticky.
+    st.scroll_to_line(25);
+    rig.frame(&src, &mut st, vec![]);
+    rig.frame(&src, &mut st, vec![]);
+    st.scroll_row = 23.0;
+    // Фокус — через наведение (auto_focus), как у пользователя.
+    rig.frame(
+        &src,
+        &mut st,
+        vec![Event::PointerMoved(Pos2::new(400.0, 200.0))],
+    );
+    rig.frame(
+        &src,
+        &mut st,
+        vec![Event::PointerMoved(Pos2::new(401.0, 200.0))],
+    );
+    assert!(st.visible_range().start >= 21, "заголовок 20 вне окна");
+    // Курсор 25 → ↑↑ = 23 — строка под sticky; прокрутка должна уйти
+    // так, чтобы 23 была видна ниже sticky.
+    rig.frame(&src, &mut st, key(Key::ArrowUp, Modifiers::NONE));
+    rig.frame(&src, &mut st, key(Key::ArrowUp, Modifiers::NONE));
+    assert_eq!(st.cursor_line(), Some(23));
+    rig.frame(&src, &mut st, vec![]);
+    assert!(
+        st.scroll_row <= 22.0,
+        "scroll_row={} — курсор спрятался под sticky",
+        st.scroll_row
+    );
+}
+
+#[test]
+fn horizontal_scroll_and_copy_without_selection() {
+    let mut src = Fake::new(1000, 0x1000);
+    src.long_comment = true;
+    let rig = Rig::new(Vec2::new(600.0, 400.0));
+    let mut st = ListingState::new();
+    rig.frame(&src, &mut st, vec![]);
+    rig.frame(&src, &mut st, vec![]);
+    assert_eq!(st.scroll_x, 0.0);
+    // Shift+wheel → egui превращает в горизонтальную прокрутку.
+    let hover = Pos2::new(300.0, 100.0);
+    rig.frame(&src, &mut st, vec![Event::PointerMoved(hover)]);
+    for _ in 0..5 {
+        rig.frame(
+            &src,
+            &mut st,
+            wheel(Vec2::new(0.0, -60.0), Modifiers::SHIFT),
+        );
+    }
+    rig.frame(&src, &mut st, vec![]);
+    assert!(st.scroll_x > 0.0, "scroll_x={}", st.scroll_x);
+    // Обычное колесо — вертикаль.
+    let before = st.scroll_row;
+    rig.frame(&src, &mut st, wheel(Vec2::new(0.0, -60.0), Modifiers::NONE));
+    rig.frame(&src, &mut st, vec![]);
+    assert!(st.scroll_row > before);
+
+    // Ctrl+C без выделения — строка курсора.
+    st.scroll_row = 0.0;
+    let row_h = rig.cfg.row_height(rig.cfg.font_size);
+    rig.frame(&src, &mut st, vec![]);
+    rig.frame(&src, &mut st, click(Pos2::new(300.0, 1.5 * row_h)));
+    st.selection.clear();
+    let (ev, cmds) = rig.frame(&src, &mut st, key(Key::C, Modifiers::COMMAND));
+    assert!(ev.copied.is_some());
+    let text = cmds
+        .iter()
+        .find_map(|c| match c {
+            egui::OutputCommand::CopyText(t) => Some(t.clone()),
+            _ => None,
+        })
+        .expect("CopyText");
+    assert_eq!(text.lines().count(), 1);
+    // Точная строка зависит от остаточной инерции smooth-scroll egui —
+    // сверяем с адресом курсора.
+    let cur = st.cursor_line().expect("курсор после клика");
+    assert!(
+        text.starts_with(&format!("0x{:X}", 0x1000 + cur as u64 * 4)),
+        "{text:?}"
+    );
 }

@@ -25,6 +25,11 @@ pub enum Selection {
 pub struct MultiSelection {
     set: BTreeSet<usize>,
     anchor: Option<usize>,
+    /// Поколение состава: растёт при каждом изменении множества. Дешёвый
+    /// способ для потребителя понять «выделение менялось с прошлого
+    /// кадра» без сравнения множеств (листингу нужно снимать адреса
+    /// выделенных строк только при изменении).
+    generation: u64,
 }
 
 impl MultiSelection {
@@ -55,8 +60,22 @@ impl MultiSelection {
         self.set.iter().copied()
     }
 
+    /// Поколение состава — см. поле. Меняется только вместе с составом
+    /// (якорь не в счёт).
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    fn bump(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+    }
+
     /// Полностью очистить.
     pub fn clear(&mut self) {
+        if !self.set.is_empty() {
+            self.bump();
+        }
         self.set.clear();
         self.anchor = None;
     }
@@ -69,6 +88,9 @@ impl MultiSelection {
         self.set.clear();
         self.set.insert(idx);
         self.anchor = Some(idx);
+        if changed {
+            self.bump();
+        }
         changed
     }
 
@@ -82,6 +104,9 @@ impl MultiSelection {
             self.set.insert(idx)
         };
         self.anchor = Some(idx);
+        if changed {
+            self.bump();
+        }
         changed
     }
 
@@ -105,7 +130,11 @@ impl MultiSelection {
         for i in lo..=hi {
             self.set.insert(i);
         }
-        self.set != old
+        let changed = self.set != old;
+        if changed {
+            self.bump();
+        }
+        changed
     }
 
     /// Добавить диапазон от якоря до `idx` без сброса прежнего выделения
@@ -122,6 +151,9 @@ impl MultiSelection {
             changed |= self.set.insert(i);
         }
         self.anchor = Some(idx);
+        if changed {
+            self.bump();
+        }
         changed
     }
 
@@ -143,6 +175,7 @@ impl MultiSelection {
         if !self.set.contains(&self.anchor.unwrap_or(usize::MAX)) {
             self.anchor = self.set.iter().next().copied();
         }
+        self.bump();
     }
 
     /// Убрать индексы, которые вышли за границу списка (например, после
@@ -155,7 +188,11 @@ impl MultiSelection {
         {
             self.anchor = self.set.iter().next_back().copied();
         }
-        before != self.set.len()
+        let changed = before != self.set.len();
+        if changed {
+            self.bump();
+        }
+        changed
     }
 
     /// Сдвинуть все индексы **на 1 вниз** после FIFO-eviction row 0.
@@ -179,6 +216,7 @@ impl MultiSelection {
             Some(0) | None => None,
             Some(a) => Some(a - 1),
         };
+        self.bump();
         true
     }
 
@@ -198,13 +236,32 @@ impl MultiSelection {
             }
         }
         self.anchor = self.anchor.and_then(|a| report.remap_index(a));
-        before != self.set
+        let changed = before != self.set;
+        if changed {
+            self.bump();
+        }
+        changed
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generation_tracks_content_changes() {
+        let mut s = MultiSelection::new();
+        let g0 = s.generation();
+        s.single(1);
+        assert_ne!(s.generation(), g0);
+        let g1 = s.generation();
+        s.single(1); // состав тот же — поколение не двигается
+        assert_eq!(s.generation(), g1);
+        s.set_anchor(Some(0)); // якорь — не состав
+        assert_eq!(s.generation(), g1);
+        s.toggle(2);
+        assert_ne!(s.generation(), g1);
+    }
 
     #[test]
     fn single_replaces() {

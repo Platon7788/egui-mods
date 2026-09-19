@@ -78,25 +78,30 @@ fn parse_number(s: &str) -> Option<u64> {
 
 // ─── Общее ────────────────────────────────────────────────────────────
 
-fn popup_pos(g: &Geometry, slot: usize) -> Pos2 {
-    // Несколько панелей — лесенкой, чтобы не перекрывались полностью.
-    let dy = slot as f32 * 28.0;
+fn popup_pos(g: &Geometry, y: f32) -> Pos2 {
     Pos2::new(
         (g.body.right() - POPUP_W - POPUP_MARGIN).max(g.body.left() + POPUP_MARGIN),
-        g.body.top() + POPUP_MARGIN + dy,
+        y,
     )
+}
+
+/// Y для следующей панели — под уже показанной (по её фактическому
+/// прямоугольнику из памяти egui).
+fn next_panel_y(ui: &Ui, area_id: Id, fallback: f32) -> f32 {
+    ui.memory(|m| m.area_rect(area_id))
+        .map_or(fallback + 28.0, |r| r.bottom() + POPUP_MARGIN)
 }
 
 fn popup_area<R>(
     ui: &mut Ui,
     id: Id,
     g: &Geometry,
-    slot: usize,
+    y: f32,
     content: impl FnOnce(&mut Ui) -> R,
 ) -> R {
     egui::Area::new(id)
         .order(Order::Foreground)
-        .fixed_pos(popup_pos(g, slot))
+        .fixed_pos(popup_pos(g, y))
         .constrain_to(g.body)
         .show(ui.ctx(), |ui| {
             egui::Frame::popup(ui.style())
@@ -156,19 +161,20 @@ pub(crate) fn show_popups(
     events: &mut ListingEvents,
 ) {
     let esc = ui.input(|i| i.key_pressed(Key::Escape));
-    let mut slot = 0;
+    // Панели — стопкой сверху вниз, каждая под предыдущей.
+    let mut y = g.body.top() + POPUP_MARGIN;
     if state.xref_popup.is_some() {
-        show_xrefs(ui, id, g, theme, state, slot);
-        slot += 1;
+        show_xrefs(ui, id, g, theme, state, y);
+        y = next_panel_y(ui, id.with("xrefs"), y);
     }
     if state.bookmark_popup {
-        show_bookmarks(ui, id, g, theme, state, slot);
-        slot += 1;
+        show_bookmarks(ui, id, g, theme, state, y);
+        y = next_panel_y(ui, id.with("bookmarks"), y);
     }
     if state.mark_list_popup {
-        show_marks_list(ui, id, g, theme, state, slot);
+        show_marks_list(ui, id, g, theme, state, y);
     }
-    // Временные — поверх панелей, в слоте 0.
+    // Временные — поверх панелей, у верхнего края.
     if state.goto.is_some() {
         show_goto(ui, id, g, source, state, esc);
     }
@@ -193,7 +199,7 @@ fn show_goto(
     let edit_id = id.with("goto_edit");
     let mut close = esc;
     let mut submit: Option<String> = None;
-    popup_area(ui, id.with("goto"), g, 0, |ui| {
+    popup_area(ui, id.with("goto"), g, g.body.top() + POPUP_MARGIN, |ui| {
         if header(ui, "Перейти к адресу") {
             close = true;
         }
@@ -254,7 +260,7 @@ fn show_xrefs(
     g: &Geometry,
     theme: &ListingTheme,
     state: &mut ListingState,
-    slot: usize,
+    y: f32,
 ) {
     let mut close = false;
     let mut goto: Option<u64> = None;
@@ -269,7 +275,7 @@ fn show_xrefs(
     };
     let row_h = g.row_h.max(18.0);
     let mut buf = String::new();
-    popup_area(ui, id.with("xrefs"), g, slot, |ui| {
+    popup_area(ui, id.with("xrefs"), g, y, |ui| {
         if header(ui, &title) {
             close = true;
         }
@@ -311,6 +317,9 @@ fn show_xrefs(
     });
     if let Some(a) = goto {
         state.goto_address(a);
+        // Кнопка-строка забрала egui-фокус — вернуть листингу, иначе
+        // хоткеи молчат до клика.
+        ui.memory_mut(|m| m.request_focus(id));
     }
     if close && let Some(p) = state.xref_popup.take() {
         state.xref_scratch = p.to;
@@ -326,7 +335,7 @@ fn show_bookmarks(
     g: &Geometry,
     theme: &ListingTheme,
     state: &mut ListingState,
-    slot: usize,
+    y: f32,
 ) {
     let mut close = false;
     let mut goto: Option<u64> = None;
@@ -334,7 +343,7 @@ fn show_bookmarks(
     let count = state.bookmarks.len();
     let cur = state.cursor_address();
     let row_h = g.row_h.max(18.0);
-    popup_area(ui, id.with("bookmarks"), g, slot, |ui| {
+    popup_area(ui, id.with("bookmarks"), g, y, |ui| {
         if header(ui, &format!("Закладки  ({count})")) {
             close = true;
         }
@@ -366,9 +375,11 @@ fn show_bookmarks(
     });
     if let Some(a) = remove {
         state.bookmarks.remove(a);
+        ui.memory_mut(|m| m.request_focus(id));
     }
     if let Some(a) = goto {
         state.goto_address(a);
+        ui.memory_mut(|m| m.request_focus(id));
     }
     if close {
         state.bookmark_popup = false;
@@ -384,14 +395,14 @@ fn show_marks_list(
     g: &Geometry,
     theme: &ListingTheme,
     state: &mut ListingState,
-    slot: usize,
+    y: f32,
 ) {
     let mut close = false;
     let mut goto: Option<u64> = None;
     let count = state.marks.len();
     let cur = state.cursor_address();
     let row_h = g.row_h.max(18.0);
-    popup_area(ui, id.with("marks"), g, slot, |ui| {
+    popup_area(ui, id.with("marks"), g, y, |ui| {
         if header(ui, &format!("Маркеры  ({count})")) {
             close = true;
         }
@@ -420,6 +431,7 @@ fn show_marks_list(
     });
     if let Some(a) = goto {
         state.goto_address(a);
+        ui.memory_mut(|m| m.request_focus(id));
     }
     if close {
         state.mark_list_popup = false;
@@ -446,7 +458,7 @@ fn show_mark_popup(
     } else {
         "Маркер".to_owned()
     };
-    popup_area(ui, id.with("mark"), g, 0, |ui| {
+    popup_area(ui, id.with("mark"), g, g.body.top() + POPUP_MARGIN, |ui| {
         if header(ui, &title) {
             close = true;
         }
@@ -543,19 +555,25 @@ fn show_copy_as(
 ) {
     let mut close = esc;
     let mut chosen: Option<CopyFormat> = None;
-    popup_area(ui, id.with("copy_as"), g, 0, |ui| {
-        if header(ui, "Копировать как") {
-            close = true;
-        }
-        for f in CopyFormat::ALL {
-            if ui
-                .selectable_label(f == cfg.default_copy, f.label())
-                .clicked()
-            {
-                chosen = Some(f);
+    popup_area(
+        ui,
+        id.with("copy_as"),
+        g,
+        g.body.top() + POPUP_MARGIN,
+        |ui| {
+            if header(ui, "Копировать как") {
+                close = true;
             }
-        }
-    });
+            for f in CopyFormat::ALL {
+                if ui
+                    .selectable_label(f == cfg.default_copy, f.label())
+                    .clicked()
+                {
+                    chosen = Some(f);
+                }
+            }
+        },
+    );
     if let Some(f) = chosen {
         copy_selection(ui, source, cfg, state, events, f);
         close = true;

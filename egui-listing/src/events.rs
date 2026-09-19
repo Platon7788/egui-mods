@@ -1,5 +1,6 @@
 //! События за кадр. Все индексы — строки источника, адреса — как есть.
 
+use crate::compose::TokenRef;
 use crate::config::CopyFormat;
 use crate::types::{LinkTarget, Mark, SymbolId};
 use egui::Pos2;
@@ -63,4 +64,8 @@ pub struct ListingEvents {
     pub context: Option<(usize, Pos2)>,
     /// `X` / контекстное меню «xrefs» — адрес, для которого показан список.
     pub xrefs_shown: Option<u64>,
+    /// Токен под указателем мыши в этом кадре — для тултипов приложения
+    /// (содержимое строки под `aStr…`, число xref-ов и т.п.). Сам токен —
+    /// через `ListingState::visible_line(line)`.
+    pub hovered_token: Option<(usize, TokenRef)>,
 }

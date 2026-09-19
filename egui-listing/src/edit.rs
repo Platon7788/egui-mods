@@ -6,6 +6,7 @@
 //! результат из источника.
 
 use crate::compose::TokenRef;
+use crate::config::ListingConfig;
 use crate::events::{CommentEdit, ListingEvents, SymbolRename};
 use crate::state::{EditContext, ListingState};
 use crate::theme::ListingTheme;
@@ -27,6 +28,11 @@ pub(crate) fn begin_edit(
     };
     let ctx = match role {
         EditableRole::Comment => {
+            // Комментарий без адреса некуда сохранить (разделители, пустые
+            // строки) — не открываем редактор.
+            if l.address.is_none() {
+                return;
+            }
             let existing = l.comment.as_ref();
             EditContext {
                 line,
@@ -66,11 +72,13 @@ pub(crate) fn begin_edit(
 }
 
 /// Нарисовать редактор, обработать Enter/Esc.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn show_editor(
     ui: &mut Ui,
     id: Id,
     g: &Geometry,
     scroll_y: f32,
+    cfg: &ListingConfig,
     theme: &ListingTheme,
     state: &mut ListingState,
     events: &mut ListingEvents,
@@ -99,13 +107,13 @@ pub(crate) fn show_editor(
             let w = galley.map_or(0.0, |gl| {
                 gl.pos_from_cursor(CCursor::new(span.end)).min.x - x
             });
-            (g.code_x + x, w)
+            (g.code_origin_x() + x, w)
         }
         None => {
             // Новый комментарий: с колонки комментария или сразу после кода.
             let after_code = galley.map_or(0.0, |gl| gl.rect.width()) + g.char_w * 2.0;
-            let col = crate::config::ListingConfig::default().comment_column as f32 * g.char_w;
-            (g.code_x + after_code.max(col), 0.0)
+            let col = cfg.comment_column as f32 * g.char_w;
+            (g.code_origin_x() + after_code.max(col), 0.0)
         }
     };
     let w = (min_w + g.char_w * 8.0)
@@ -155,9 +163,12 @@ pub(crate) fn show_editor(
             egui::TextEdit::store_state(ui.ctx(), edit_id, st);
         }
     }
+    // Однострочный `TextEdit` на Enter сам снимает фокус в том же кадре,
+    // поэтому `has_focus()` здесь уже `false` — коммит ловим по
+    // `lost_focus() && Enter` (идиома из документации egui).
     let enter = ui.input(|i| i.key_pressed(Key::Enter));
     let escape = ui.input(|i| i.key_pressed(Key::Escape));
-    if enter && resp.has_focus() {
+    if resp.lost_focus() && enter {
         let ed = state.editing.take().expect("проверено выше");
         let new = ed.buffer.trim().to_owned();
         match ed.role {
@@ -186,7 +197,7 @@ pub(crate) fn show_editor(
             EditableRole::None => {}
         }
         ui.memory_mut(|m| m.request_focus(id));
-    } else if escape || (resp.lost_focus() && !enter) {
+    } else if escape || resp.lost_focus() {
         state.editing = None;
         ui.memory_mut(|m| m.request_focus(id));
     }
