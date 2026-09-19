@@ -12,12 +12,27 @@
 //!
 //! Дизайн: `docs/superpowers/specs/2026-09-19-egui-hex-design.md`.
 
+pub mod config;
+pub mod events;
+pub mod keymap;
 pub mod patches;
 pub mod regions;
 pub mod source;
+pub mod theme;
 pub mod undo;
+pub mod view;
 
+pub use config::{
+    AddressWidth, BytesPerRow, CopyFormat, DetectConfig, EditMode, Endian, HexConfig, OverviewMode,
+    Radix, RegionStyle, SearchConfig, TextEncoding, Unit, cell_chars,
+};
+pub use egui_mods_core::bookmarks::{BookmarkEntry, Bookmarks};
+pub use egui_mods_core::history::{Anchor, NavigationHistory};
+pub use events::{Column, HexEvents, HexTarget, Hint, HintKind, HintLine, InspectorEvents};
+pub use keymap::{KeyMap, SLOT_KEYS};
 pub use patches::{PatchRun, Patches};
 pub use regions::{HexRegions, Region, RegionId, RegionKind};
 pub use source::{BytesSource, HexSource};
+pub use theme::{ACCENT, ByteCategory, HexTheme};
 pub use undo::{Edit, EditKind, UndoStack};
+pub use view::{HexView, NoView};
