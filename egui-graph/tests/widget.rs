@@ -797,3 +797,31 @@ fn editor_preset_wheel_zooms_and_lmb_marquee() {
     assert_eq!(st.camera().offset, before, "LMB-drag не панорамирует");
     assert!(st.is_selected(ids[1]));
 }
+
+// ─── Экспорт ───────────────────────────────────────────────────────────
+
+#[test]
+fn export_after_frame_has_positions_and_paths() {
+    let (g, _) = small();
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let mut st = GraphState::new();
+    rig.frame(&g, &mut st, vec![]);
+    let dot = egui_graph::export_dot(
+        &g,
+        Some(&st),
+        &rig.cfg,
+        &rig.theme,
+        &egui_graph::DotOptions::default(),
+    );
+    assert_eq!(dot.matches("pos=\"").count(), 5);
+    assert_eq!(dot.matches(" -> ").count(), 6);
+    assert!(dot.contains("mov rax, rbx"));
+    let svg = egui_graph::export_svg(&g, &st, &rig.cfg, &rig.theme);
+    assert!(svg.starts_with("<svg"));
+    assert_eq!(svg.matches("<path ").count(), 6);
+    assert!(
+        svg.matches("<text ").count() >= 5 + 12,
+        "заголовки и строки"
+    );
+    assert!(svg.contains("<tspan"));
+}

@@ -19,10 +19,13 @@ pub mod body;
 pub mod camera;
 pub mod config;
 pub mod events;
+pub mod export;
 pub mod graph;
 pub mod ids;
 mod input;
 pub mod layout;
+#[cfg(feature = "listing")]
+pub mod listing;
 mod render;
 pub mod state;
 pub mod theme;
@@ -36,6 +39,7 @@ pub use config::{
     LayoutKind, LodConfig, MinimapConfig,
 };
 pub use events::{ContextTarget, GraphEvents, Hint, HintKind, HintLine};
+pub use export::{DotOptions, export_dot, export_svg};
 pub use graph::{Edge, EdgeKind, Graph, Node, NodeBuilder, NodeKind};
 pub use ids::{EdgeId, NodeId};
 pub use layout::{EdgePath, Layer, LayoutEdge, LayoutInput, LayoutResult, layout, round_corners};
