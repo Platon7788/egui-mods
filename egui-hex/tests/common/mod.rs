@@ -174,6 +174,19 @@ impl Rig {
         state: &mut HexState,
         events: Vec<Event>,
     ) -> Frame {
+        self.frame_extra(source, view, state, events, |_| {})
+    }
+
+    /// Кадр с дополнительным содержимым до виджета (например, чтобы
+    /// заполнить атлас глифов).
+    pub fn frame_extra(
+        &self,
+        source: &dyn HexSource,
+        view: &dyn HexView,
+        state: &mut HexState,
+        events: Vec<Event>,
+        extra: impl FnOnce(&mut egui::Ui),
+    ) -> Frame {
         let modifiers = events
             .iter()
             .find_map(|e| match e {
@@ -193,7 +206,11 @@ impl Rig {
             ..Default::default()
         };
         let mut ev = HexEvents::default();
+        let mut extra = Some(extra);
         let mut out = self.ctx.run_ui(input, |ui| {
+            if let Some(e) = extra.take() {
+                e(ui);
+            }
             ev = hex_view(
                 ui,
                 Id::new("hex"),

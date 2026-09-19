@@ -74,6 +74,8 @@ pub(crate) struct GlyphCache {
     /// Быстрый путь `Hex/u8`: пары `00..FF` в верхнем/нижнем регистре.
     hex: [Option<Arc<Galley>>; 512],
     fingerprint: u64,
+    /// Отпечаток атласа глифов (см. [`atlas_probe`]).
+    atlas: u64,
     frame: u32,
     /// Раскладок за всё время — для тестов «стабильный кадр = 0 раскладок».
     pub layouts: u64,
@@ -85,6 +87,7 @@ impl Default for GlyphCache {
             map: HashMap::with_hasher(foldhash::fast::FixedState::with_seed(0x48_45_58)),
             hex: std::array::from_fn(|_| None),
             fingerprint: 0,
+            atlas: 0,
             frame: 0,
             layouts: 0,
         }
@@ -100,15 +103,42 @@ impl std::fmt::Debug for GlyphCache {
     }
 }
 
+/// Строка-зонд для контроля атласа: покрывает глифы, которых точно много
+/// в кадре.
+const PROBE: &str = "0123456789ABCDEFabcdef.?·";
+
+/// Отпечаток положения глифов зонда в атласе. epaint пересоздаёт атлас при
+/// заполнении > 80 % или смене DPI — тогда UV всех старых галлей чужие, и
+/// кэш нужно сбросить. Сама раскладка зонда идёт через кэш egui (одна и та
+/// же `LayoutJob` каждый кадр) — практически бесплатна.
+pub(crate) fn atlas_probe(painter: &Painter, font: &FontId) -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    let g = painter.layout_no_wrap(PROBE.to_owned(), font.clone(), Color32::PLACEHOLDER);
+    let mut h = foldhash::fast::FixedState::with_seed(0x41_54).build_hasher();
+    for row in &g.rows {
+        for gl in &row.row.glyphs {
+            h.write_u16(gl.uv_rect.min[0]);
+            h.write_u16(gl.uv_rect.min[1]);
+            h.write_u16(gl.uv_rect.max[0]);
+            h.write_u16(gl.uv_rect.max[1]);
+        }
+    }
+    h.finish()
+}
+
 impl GlyphCache {
-    /// Начало кадра: смена отпечатка шрифта сбрасывает всё.
-    pub fn begin_frame(&mut self, fingerprint: u64) {
+    /// Начало кадра: смена отпечатка шрифта или положения глифов в атласе
+    /// сбрасывает всё. Возвращает `true`, если кэш сброшен.
+    pub fn begin_frame(&mut self, fingerprint: u64, atlas: u64) -> bool {
         self.frame = self.frame.wrapping_add(1);
-        if fingerprint != self.fingerprint {
+        if fingerprint != self.fingerprint || atlas != self.atlas {
             self.fingerprint = fingerprint;
+            self.atlas = atlas;
             self.map.clear();
             self.hex = std::array::from_fn(|_| None);
+            return true;
         }
+        false
     }
 
     /// Конец кадра: вытеснение устаревших при переполнении.
@@ -368,7 +398,7 @@ mod tests {
                 let painter = ui.painter();
                 let font = FontId::monospace(13.0);
                 let mut c = GlyphCache::default();
-                c.begin_frame(1);
+                c.begin_frame(1, 0);
                 for b in 0..=255u8 {
                     c.hex_byte(painter, &font, b, true);
                 }
@@ -382,10 +412,19 @@ mod tests {
                 assert_eq!(c.layouts, 257);
                 assert_eq!(c.entries(), 1);
                 // Смена отпечатка шрифта — сброс.
-                c.begin_frame(2);
+                assert!(c.begin_frame(2, 0));
                 c.hex_byte(painter, &font, 0, true);
                 assert_eq!(c.layouts, 258);
                 assert_eq!(c.entries(), 0);
+                // Смена атласа — тоже сброс; тот же — нет.
+                c.hex_byte(painter, &font, 1, true);
+                assert!(!c.begin_frame(2, 0));
+                assert!(c.begin_frame(2, 7));
+                assert_eq!(c.layouts, 259);
+                c.hex_byte(painter, &font, 1, true);
+                assert_eq!(c.layouts, 260);
+                let p1 = atlas_probe(painter, &font);
+                assert_eq!(p1, atlas_probe(painter, &font), "зонд стабилен в кадре");
                 c.end_frame();
             }
         });

@@ -198,6 +198,24 @@ fn summary(state: &HexState, source: &dyn HexSource, lo: u64, hi: u64) -> Summar
     }
 }
 
+/// Компактная запись float: обычная в разумном диапазоне, иначе
+/// экспоненциальная (иначе `1e-300` печатается тремястами нулями).
+#[must_use]
+pub fn format_float(v: f64) -> String {
+    if v == 0.0 {
+        return "0".to_owned();
+    }
+    if !v.is_finite() {
+        return format!("{v}");
+    }
+    let a = v.abs();
+    if (1e-6..1e12).contains(&a) {
+        format!("{v}")
+    } else {
+        format!("{v:.6e}")
+    }
+}
+
 /// Значение с копированием по клику.
 fn value_row(
     ui: &mut Ui,
@@ -210,8 +228,10 @@ fn value_row(
     let r = ui
         .add(
             egui::Label::new(RichText::new(value).monospace().color(theme.fg))
+                .truncate()
                 .sense(egui::Sense::click()),
         )
+        .on_hover_text(value)
         .on_hover_text("Клик — копировать");
     if r.clicked() {
         ui.ctx().copy_text(value.to_owned());
@@ -221,8 +241,28 @@ fn value_row(
     r
 }
 
-/// Инспектор данных под курсором.
+/// Инспектор данных под курсором. Рисует свой фон (`theme.bg`) — цвета
+/// темы не зависят от визуальной схемы egui у потребителя.
 pub fn hex_inspector(
+    ui: &mut Ui,
+    id: Id,
+    source: &dyn HexSource,
+    cfg: &HexConfig,
+    theme: &HexTheme,
+    state: &mut HexState,
+    view: &dyn HexView,
+) -> InspectorEvents {
+    egui::Frame::new()
+        .fill(theme.bg)
+        .inner_margin(egui::Margin::same(6))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            inspector_body(ui, id, source, cfg, theme, state, view)
+        })
+        .inner
+}
+
+fn inspector_body(
     ui: &mut Ui,
     id: Id,
     source: &dyn HexSource,
@@ -235,7 +275,7 @@ pub fn hex_inspector(
     let len = source.len();
     let base = source.base();
     if len == 0 {
-        ui.weak("Источник пуст");
+        ui.label(RichText::new("Источник пуст").color(theme.fg_dim));
         return events;
     }
     let off = state.cursor.min(len - 1);
@@ -261,7 +301,11 @@ pub fn hex_inspector(
                 .color(theme.fg),
         );
         if base != 0 {
-            ui.weak(format!("+0x{off:X}"));
+            ui.label(
+                RichText::new(format!("+0x{off:X}"))
+                    .monospace()
+                    .color(theme.fg_dim),
+            );
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui
@@ -280,10 +324,12 @@ pub fn hex_inspector(
     let dash = "—".to_owned();
     let mut s = String::new();
 
+    let max_w = ui.available_width();
     egui::Grid::new(id.with("grid"))
         .num_columns(2)
         .spacing([12.0, 2.0])
         .striped(false)
+        .max_col_width((max_w - 100.0).max(60.0))
         .show(ui, |ui| {
             let ev = &mut events;
             // Целые.
@@ -311,7 +357,7 @@ pub fn hex_inspector(
                 let _ = write!(s, "{v}  {}  0x{v:08X}", v as i32);
                 value_row(ui, theme, "u32 / i32", &s, ev);
                 s.clear();
-                let _ = write!(s, "{}", f32_at(b, e));
+                s.push_str(&format_float(f64::from(f32_at(b, e))));
                 value_row(ui, theme, "f32", &s, ev);
                 s.clear();
             } else {
@@ -323,7 +369,7 @@ pub fn hex_inspector(
                 let _ = write!(s, "{v}  {}  0x{v:016X}", v as i64);
                 value_row(ui, theme, "u64 / i64", &s, ev);
                 s.clear();
-                let _ = write!(s, "{}", f64_at(b, e));
+                s.push_str(&format_float(f64_at(b, e)));
                 value_row(ui, theme, "f64", &s, ev);
                 s.clear();
             } else {
@@ -380,6 +426,7 @@ pub fn hex_inspector(
                         } else {
                             theme.fg
                         }))
+                        .truncate()
                         .sense(egui::Sense::click()),
                     );
                     if r.clicked() {
@@ -472,7 +519,10 @@ pub fn hex_inspector(
                     value_row(ui, theme, "энтропия", &t, ev);
                 });
             if hi - lo > SUMMARY_CAP {
-                ui.weak("CRC/энтропия — только для выделений до 1 МиБ");
+                ui.label(
+                    RichText::new("CRC/энтропия — только для выделений до 1 МиБ")
+                        .color(theme.fg_dim),
+                );
             }
         }
     }
@@ -515,6 +565,17 @@ mod tests {
         assert_eq!(sleb128(&[0x3F]), Some((63, 1)));
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
         assert_eq!(crc32(b""), 0);
+    }
+
+    #[test]
+    fn float_format_is_compact() {
+        assert_eq!(format_float(0.0), "0");
+        assert_eq!(format_float(1.5), "1.5");
+        assert_eq!(format_float(-2.25), "-2.25");
+        assert!(format_float(1e-300).len() < 16, "{}", format_float(1e-300));
+        assert!(format_float(1e300).len() < 16);
+        assert_eq!(format_float(f64::NAN), "NaN");
+        assert_eq!(format_float(f64::INFINITY), "inf");
     }
 
     #[test]

@@ -894,3 +894,60 @@ fn no_text_column_and_overview_off() {
         "без текстовой колонки Tab не переключает"
     );
 }
+
+#[test]
+fn hover_does_not_move_cursor_or_clear_selection() {
+    let src = gen_bytes(1 << 16, 21);
+    let mut rig = rig();
+    rig.cfg.auto_focus = true;
+    let mut st = HexState::new();
+    rig.frame(&src, &mut st, vec![]);
+    st.goto_offset(0x1000);
+    rig.idle(&src, &mut st, 3);
+    st.select_offsets(0x1020..0x1035);
+    let p = data_cell_center(&st, 0x1100);
+    for _ in 0..5 {
+        rig.frame(&src, &mut st, vec![Event::PointerMoved(p)]);
+    }
+    assert_eq!(st.cursor_offset(), 0x1020);
+    assert_eq!(st.selection_offsets(), Some(0x1020..0x1035));
+}
+
+#[test]
+fn glyph_cache_survives_font_atlas_recreation() {
+    let src = gen_bytes(1 << 16, 22);
+    let rig = rig();
+    let mut st = HexState::new();
+    rig.frame(&src, &mut st, vec![]);
+    rig.frame(&src, &mut st, vec![]);
+    let l0 = st.glyph_layouts();
+    // Заполняем атлас: тысячи уникальных глифов за несколько кадров —
+    // epaint пересоздаёт атлас (fill > 80 %), UV старых галлей чужие.
+    let mut probe_changed = false;
+    let text: String = (0x20u32..0x7F)
+        .chain(0x400..0x460)
+        .filter_map(char::from_u32)
+        .collect();
+    for round in 0..40u32 {
+        // Уникальные (символ, размер) → новые крупные глифы каждый кадр.
+        let size = 24.0 + round as f32 * 3.0;
+        let f = rig.frame_extra(&src, &egui_hex::NoView, &mut st, vec![], |ui| {
+            ui.label(egui::RichText::new(&text).size(size));
+        });
+        // Виджет всё ещё рисует пары hex.
+        assert!(f.text_strings().iter().any(|s| s.len() == 2));
+        if st.glyph_layouts() > l0 {
+            probe_changed = true;
+            break;
+        }
+    }
+    assert!(
+        probe_changed,
+        "пересоздание атласа должно сбрасывать кэш галлей"
+    );
+    // После стабилизации — снова ноль раскладок.
+    rig.idle(&src, &mut st, 2);
+    let l1 = st.glyph_layouts();
+    rig.idle(&src, &mut st, 2);
+    assert_eq!(st.glyph_layouts(), l1);
+}

@@ -220,7 +220,10 @@ pub fn hex_view(
         .window
         .ensure(source, &state.patches, win_start, win_len);
     state.palette.ensure(theme, cfg);
-    state.glyphs.begin_frame(glyph_fingerprint(theme, &g));
+    state.glyphs.begin_frame(
+        glyph_fingerprint(theme, &g),
+        crate::glyphs::atlas_probe(&painter, &g.font),
+    );
 
     // ── (7) Детект. ─────────────────────────────────────────────────────
     let rows_visible = (last - first) as usize;
