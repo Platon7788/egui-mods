@@ -7,6 +7,7 @@ members = [
     "egui-modal",
     "egui-tabs",
     "egui-window",
+    "egui-listing",
 ]
 
 [workspace.package]
@@ -26,6 +27,11 @@ emath  = "0.36"
 
 egui_material_icons = "0.8"
 foldhash            = "0.2"
+# Текст токенов листинга: inline ≤ 23 байт (регистры, мнемоники, sub_XXXX)
+# без heap, длинные — Arc<str>. Выбран вместо compact_str/smartstring как
+# самый лёгкий и проверенный (rust-analyzer).
+smol_str            = "0.3"
+smallvec            = "1"
 
 [workspace.lints.rust]
 # `deny`, а не `forbid` — единственная точка исключения: `egui-mods-core::ring`

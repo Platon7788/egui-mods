@@ -1,0 +1,28 @@
+[package]
+name         = "egui-listing"
+version      = "0.1.0"
+description  = "Листинг дизассемблера для egui: виртуализация на миллионы строк, xref-стрелки, токен-aware навигация, IDA-хоткеи"
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+authors.workspace      = true
+
+[dependencies]
+egui.workspace            = true
+epaint.workspace          = true
+emath.workspace           = true
+egui-mods-core            = { path = "../egui-mods-core" }
+foldhash.workspace        = true
+smol_str.workspace        = true
+smallvec.workspace        = true
+
+[dev-dependencies]
+eframe = { version = "0.36", default-features = false, features = ["glow", "default_fonts"] }
+
+[[example]]
+name = "listing-demo"
+path = "examples/demo.rs"
+
+[lints]
+workspace = true

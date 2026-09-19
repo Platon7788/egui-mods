@@ -1,0 +1,353 @@
+//! Модель данных листинга: токены, строки, стрелки переходов, xref-ы.
+//!
+//! Всё здесь — «плоские» значения без ссылок на источник. Виджет получает
+//! их из [`crate::ListingSource::build_line`] через [`crate::LineBuilder`]
+//! только для видимых строк и держит в переиспользуемых скретчах, поэтому
+//! типы спроектированы под повторное заполнение без аллокаций:
+//! `SmolStr` (inline ≤ 23 байт) и `SmallVec` с inline-ёмкостью.
+
+use egui::Color32;
+use smallvec::SmallVec;
+use smol_str::SmolStr;
+
+/// Идентификатор символа в базе потребителя. Виджет его не интерпретирует —
+/// только передаёт обратно в событиях (`symbol_renamed`) и в `LinkTarget`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SymbolId(pub u64);
+
+/// Класс токена — определяет цвет из [`crate::ListingTheme`] и поведение
+/// (у каких классов есть symbol-highlight).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum TokenClass {
+    Mnemonic,
+    Register,
+    Immediate,
+    Address,
+    Symbol,
+    String,
+    Keyword,
+    Punct,
+    Comment,
+    Plain,
+}
+
+impl TokenClass {
+    /// Участвует ли класс в symbol-highlight (подсветка одинаковых токенов
+    /// при наведении). Пунктуация, ключевые слова и комментарии — нет:
+    /// подсвечивать все запятые бессмысленно.
+    #[must_use]
+    pub const fn highlightable(self) -> bool {
+        matches!(
+            self,
+            Self::Register | Self::Symbol | Self::Address | Self::Immediate | Self::String
+        )
+    }
+}
+
+/// Куда ведёт токен при follow (двойной клик / Enter).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum LinkTarget {
+    /// Прямой адрес — виджет сам найдёт строку через `find_by_address`.
+    Address(u64),
+    /// Символ без известного адреса — виджет спросит `resolve_symbol`
+    /// по тексту токена; если источник не знает — `follow_failed`.
+    Symbol(SymbolId),
+    /// Показать список перекрёстных ссылок на адрес.
+    XrefList(u64),
+    /// Строковый литерал по адресу — то же, что `Address`, но с другим
+    /// пунктом контекстного меню.
+    StringLit(u64),
+}
+
+/// Что можно редактировать инлайн по этому токену.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum EditableRole {
+    #[default]
+    None,
+    /// Комментарий строки (`;` / `:`).
+    Comment,
+    /// Имя символа (`N`).
+    Label,
+}
+
+/// Один токен код-части строки.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Token {
+    pub text: SmolStr,
+    pub class: TokenClass,
+    pub link: Option<LinkTarget>,
+    /// Ключ symbol-highlight: все токены с одинаковым ключом подсвечиваются
+    /// вместе. По умолчанию — хэш текста для highlightable-классов.
+    pub highlight_key: Option<u32>,
+    pub editable: EditableRole,
+    /// Символ, который представляет токен (имя функции/метки или ссылка на
+    /// него). Нужен для `symbol_renamed`: rename по `N` работает и на
+    /// определении, и на любой ссылке.
+    pub symbol: Option<SymbolId>,
+}
+
+impl Token {
+    /// Создать токен; `highlight_key` вычисляется автоматически для
+    /// классов, у которых [`TokenClass::highlightable`].
+    #[must_use]
+    pub fn new(text: &str, class: TokenClass) -> Self {
+        Self {
+            text: SmolStr::new(text),
+            class,
+            link: None,
+            highlight_key: class.highlightable().then(|| highlight_key_of(text)),
+            editable: EditableRole::None,
+            symbol: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_symbol(mut self, sym: SymbolId) -> Self {
+        self.symbol = Some(sym);
+        self
+    }
+
+    #[must_use]
+    pub fn with_link(mut self, link: LinkTarget) -> Self {
+        self.link = Some(link);
+        self
+    }
+
+    #[must_use]
+    pub fn with_editable(mut self, role: EditableRole) -> Self {
+        self.editable = role;
+        self
+    }
+
+    #[must_use]
+    pub fn with_highlight_key(mut self, key: Option<u32>) -> Self {
+        self.highlight_key = key;
+        self
+    }
+}
+
+/// Ключ symbol-highlight по тексту. Детерминирован в рамках процесса
+/// (foldhash с фиксированным seed) — этого достаточно: ключи не персистятся.
+#[must_use]
+pub fn highlight_key_of(text: &str) -> u32 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = foldhash::fast::FixedState::with_seed(0x5EED_1157).build_hasher();
+    h.write(text.as_bytes());
+    // Свёртка 64 → 32 бит XOR-ом половин: сохраняем энтропию обеих.
+    let v = h.finish();
+    (v as u32) ^ ((v >> 32) as u32)
+}
+
+/// Тип строки листинга. Влияет на раскладку код-части и оформление.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LineKind {
+    #[default]
+    Instruction,
+    /// `db`/`dq`/`align` и т.п. — как инструкция, но без стрелок.
+    Data,
+    /// `sub_XXXX proc near` — акцентная полоса, подчёркнутое имя.
+    FunctionHeader,
+    /// `loc_XXXX:` — метка базового блока.
+    BlockLabel,
+    /// Отдельная строка комментария (`; …`).
+    Comment,
+    /// Визуальный разделитель между функциями.
+    Separator,
+    /// Пустая строка.
+    Blank,
+}
+
+/// Одна строка листинга в развёрнутом виде.
+///
+/// Заполняется через [`crate::LineBuilder`]; поля публичны, чтобы источник
+/// мог при желании собрать строку вручную, а тесты — проверить результат.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Line {
+    pub kind: LineKind,
+    pub address: Option<u64>,
+    pub segment: SmolStr,
+    pub bytes: SmallVec<[u8; 16]>,
+    /// Мнемоника — отдельно, чтобы паддинг до `mnemonic_width` был
+    /// детерминирован. Для строк без мнемоники — `None`.
+    pub mnemonic: Option<Token>,
+    pub operands: SmallVec<[Token; 12]>,
+    pub comment: Option<Token>,
+    /// Строка открывает новый базовый блок — переключает striping.
+    pub block_start: bool,
+}
+
+impl Line {
+    /// Сбросить содержимое, сохранив ёмкость `SmallVec`-ов.
+    pub fn clear(&mut self) {
+        self.kind = LineKind::Instruction;
+        self.address = None;
+        self.segment = SmolStr::default();
+        self.bytes.clear();
+        self.mnemonic = None;
+        self.operands.clear();
+        self.comment = None;
+        self.block_start = false;
+    }
+
+    /// Первый токен с ролью [`EditableRole::Label`] — имя функции/метки.
+    #[must_use]
+    pub fn label_token(&self) -> Option<&Token> {
+        self.operands
+            .iter()
+            .find(|t| t.editable == EditableRole::Label)
+    }
+
+    /// Есть ли у строки код-часть (мнемоника или операнды).
+    #[must_use]
+    pub fn has_code(&self) -> bool {
+        self.mnemonic.is_some() || !self.operands.is_empty()
+    }
+}
+
+/// Вид стрелки перехода в margin.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum ArrowKind {
+    /// Безусловный `jmp`.
+    Direct,
+    /// Условный `jcc`.
+    Conditional,
+    /// Переход назад (цикл) — независимо от условности.
+    Loop,
+}
+
+/// Стрелка перехода между двумя строками листинга.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct JumpArrow {
+    pub from_line: usize,
+    pub to_line: usize,
+    pub kind: ArrowKind,
+}
+
+impl JumpArrow {
+    #[must_use]
+    pub const fn lo(&self) -> usize {
+        if self.from_line < self.to_line {
+            self.from_line
+        } else {
+            self.to_line
+        }
+    }
+
+    #[must_use]
+    pub const fn hi(&self) -> usize {
+        if self.from_line < self.to_line {
+            self.to_line
+        } else {
+            self.from_line
+        }
+    }
+
+    /// Длина стрелки в строках. Короткие ложатся ближе к тексту.
+    #[must_use]
+    pub const fn span(&self) -> usize {
+        self.hi() - self.lo()
+    }
+}
+
+/// Тип перекрёстной ссылки.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum XrefKind {
+    Call,
+    Jump,
+    Read,
+    Write,
+    Offset,
+}
+
+impl XrefKind {
+    #[must_use]
+    pub const fn short(self) -> &'static str {
+        match self {
+            Self::Call => "call",
+            Self::Jump => "jmp",
+            Self::Read => "r",
+            Self::Write => "w",
+            Self::Offset => "o",
+        }
+    }
+}
+
+/// Перекрёстная ссылка *на* адрес: откуда и какого рода.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Xref {
+    pub from: u64,
+    pub kind: XrefKind,
+    /// Готовая подпись для списка (`sub_140001000+1B`). Источник знает
+    /// свои имена лучше виджета.
+    pub label: SmolStr,
+}
+
+/// Метка в гаттере (левее адреса): точка breakpoint-а, покрытие и т.п.
+/// Даёт приложению рисовать свои маркеры без closure-хуков в конфиге.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct LineMark {
+    pub color: Color32,
+    /// Глиф вместо кружка; `None` — кружок диаметром ~7 px.
+    pub glyph: Option<char>,
+}
+
+/// Формат адреса в колонке.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum AddrFormat {
+    /// `0x140001000`
+    #[default]
+    Compact,
+    /// `.text:0000000140001000`
+    SegOffset,
+    /// `140001000h`
+    Suffix,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_new_sets_key_for_register() {
+        let t = Token::new("rax", TokenClass::Register);
+        assert_eq!(t.highlight_key, Some(highlight_key_of("rax")));
+        assert_eq!(t.editable, EditableRole::None);
+        assert!(t.link.is_none());
+    }
+
+    #[test]
+    fn token_new_no_key_for_punct() {
+        assert!(Token::new(",", TokenClass::Punct).highlight_key.is_none());
+        assert!(Token::new("ptr", TokenClass::Keyword).highlight_key.is_none());
+    }
+
+    #[test]
+    fn highlight_key_stable_and_distinct() {
+        assert_eq!(highlight_key_of("rax"), highlight_key_of("rax"));
+        assert_ne!(highlight_key_of("rax"), highlight_key_of("rbx"));
+    }
+
+    #[test]
+    fn jump_arrow_span_symmetric() {
+        let a = JumpArrow {
+            from_line: 10,
+            to_line: 3,
+            kind: ArrowKind::Loop,
+        };
+        assert_eq!(a.span(), 7);
+        assert_eq!(a.lo(), 3);
+        assert_eq!(a.hi(), 10);
+    }
+
+    #[test]
+    fn line_clear_keeps_capacity() {
+        let mut l = Line::default();
+        for _ in 0..20 {
+            l.operands.push(Token::new("x", TokenClass::Plain));
+        }
+        let cap = l.operands.capacity();
+        l.clear();
+        assert!(l.operands.is_empty());
+        assert_eq!(l.operands.capacity(), cap);
+    }
+}
