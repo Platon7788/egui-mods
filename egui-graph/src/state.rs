@@ -263,6 +263,8 @@ pub struct GraphState {
     /// Узлы двигали после раскладки — полосы слоёв недостоверны, culling
     /// линейный до следующей перераскладки.
     pub(crate) nodes_moved: bool,
+    /// Отпечаток атласа глифов прошлого кадра (сброс галлей при пересоздании).
+    pub(crate) atlas_fp: u64,
     /// Скорость последнего pan-жеста (px/с) для инерции.
     pub(crate) pan_velocity: Vec2,
 }
@@ -326,6 +328,7 @@ impl GraphState {
             had_layout: false,
             reroute_cfg: crate::render::edges::RerouteCfg::default(),
             nodes_moved: false,
+            atlas_fp: 0,
             pan_velocity: Vec2::ZERO,
         }
     }

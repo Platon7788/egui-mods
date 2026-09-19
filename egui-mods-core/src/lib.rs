@@ -10,6 +10,7 @@
 
 pub mod bookmarks;
 pub mod clipper;
+pub mod glyphs;
 pub mod history;
 pub mod retention;
 pub mod ring;
@@ -18,6 +19,7 @@ pub mod tsv;
 
 pub use bookmarks::{BookmarkEntry, Bookmarks};
 pub use clipper::visible_rows;
+pub use glyphs::atlas_probe;
 pub use history::{Anchor, NavigationHistory};
 pub use retention::{
     BucketedFifo, Custom, EvictionPolicy, EvictionReport, FifoOldest, RetentionBuffer,

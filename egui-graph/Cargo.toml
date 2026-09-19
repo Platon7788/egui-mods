@@ -12,6 +12,8 @@ authors.workspace      = true
 egui.workspace     = true
 epaint.workspace   = true
 emath.workspace    = true
+# Зонд атласа глифов для кэша галлей (общий с listing/hex).
+egui-mods-core     = { path = "../egui-mods-core" }
 foldhash.workspace = true
 smol_str.workspace = true
 smallvec.workspace = true

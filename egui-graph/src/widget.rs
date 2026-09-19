@@ -75,6 +75,19 @@ pub fn graph_view_with<N>(
         .clamp(0.0, 0.25);
     state.last_time = Some(now);
 
+    // ── Атлас глифов. ───────────────────────────────────────────────────
+    // Пересоздание атласа epaint делает UV кэшированных галлей чужими —
+    // сбрасываем кэши по зонду.
+    let atlas = egui_mods_core::atlas_probe(
+        &painter,
+        &egui::FontId::new(cfg.font_size, theme.font_mono.clone()),
+    );
+    if state.atlas_fp != atlas {
+        state.atlas_fp = atlas;
+        state.galleys.clear();
+        state.scratch.label_galleys.clear();
+    }
+
     // ── Раскладка. ──────────────────────────────────────────────────────
     render::ensure_layout(&painter, graph, view, cfg, theme, state, &mut events);
 

@@ -284,6 +284,8 @@ pub struct ListingState {
     pub editing: Option<EditContext>,
     /// Прокрутка в строках (дробная — плавный wheel).
     pub scroll_row: f32,
+    /// Отпечаток атласа глифов прошлого кадра (сброс галлей при пересоздании).
+    pub(crate) atlas_fp: u64,
     /// Горизонтальная прокрутка код-части, px (Shift+wheel).
     pub scroll_x: f32,
     /// Адрес верхней видимой строки — якорь для восстановления прокрутки
@@ -370,6 +372,7 @@ impl ListingState {
             marks: Marks::new(),
             editing: None,
             scroll_row: 0.0,
+            atlas_fp: 0,
             scroll_x: 0.0,
             top_address: None,
             font_size: None,

@@ -245,6 +245,16 @@ pub fn listing(
     state.cache.rebuild(source, range.first..range.last, cfg);
     compute_stripes(state);
     state.top_address = state.cache.lines.iter().find_map(|l| l.address);
+    // Пересоздание атласа глифов epaint делает UV кэшированных галлей
+    // чужими — сбрасываем кэш по зонду.
+    let atlas = egui_mods_core::atlas_probe(&painter, &g.font);
+    if state.atlas_fp != atlas {
+        state.atlas_fp = atlas;
+        state.cache.invalidate_galleys();
+        if let Some(s) = state.sticky_scratch.as_mut() {
+            s.keys = [0; 3];
+        }
+    }
     let fingerprint = galley_fingerprint(theme, g.font.size, cfg);
     build_galleys(&painter, &g, cfg, theme, state, fingerprint);
     if cfg.line_tags {
