@@ -35,6 +35,11 @@ pub trait TreeNode {
     fn matches(&self, _needle: &str) -> bool {
         false
     }
+    /// Текст подсказки при наведении на ячейку `col` (виджет покажет
+    /// tooltip).
+    fn hover_text(&self, _col: usize) -> Option<String> {
+        None
+    }
 }
 
 /// Идентификатор узла в арене. Копируемый, стабильный до удаления самого узла.

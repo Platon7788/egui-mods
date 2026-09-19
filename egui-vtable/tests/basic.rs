@@ -78,6 +78,9 @@ fn theme() -> TableTheme {
 struct Rig {
     ctx: egui::Context,
     size: Vec2,
+    /// Часы кадров (секунда на кадр): задержки egui — tooltip, fade-in —
+    /// успевают пройти между кадрами.
+    time: std::cell::Cell<f64>,
 }
 
 impl Rig {
@@ -88,7 +91,11 @@ impl Rig {
         raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, size));
         let out = ctx.run_ui(raw, |_ui| {});
         out.drop_without_applying_deltas();
-        Self { ctx, size }
+        Self {
+            ctx,
+            size,
+            time: std::cell::Cell::new(0.0),
+        }
     }
 
     fn frame<F: FnMut(&mut egui::Ui)>(
@@ -96,9 +103,11 @@ impl Rig {
         events: Vec<egui::Event>,
         mut ui_fn: F,
     ) -> Vec<ClippedShape> {
+        self.time.set(self.time.get() + 1.0);
         let mut raw = RawInput::default();
         raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, self.size));
         raw.events = events;
+        raw.time = Some(self.time.get());
         let mut out = self.ctx.run_ui(raw, |ui| ui_fn(ui));
         let shapes = std::mem::take(&mut out.shapes);
         out.drop_without_applying_deltas();
@@ -522,4 +531,311 @@ fn t11_inline_edit_commits_on_enter() {
     assert!(!state.is_editing(), "Enter закрыл редактор");
     let v = last.expect("Enter → cell_edit_committed");
     assert!(v.contains('X'), "введённый текст в событии: {v:?}");
+}
+
+// ─── Замечания VectRE (A7/A8) ─────────────────────────────────────────
+
+/// Строка с контекстом: разрядность образа приходит извне, не хранится в
+/// строке; `None`-значения всегда последними при любом направлении.
+struct Ctx {
+    hex_digits: usize,
+}
+struct Fn0 {
+    va: u64,
+    size: Option<u32>,
+}
+impl egui_vtable::TableRowCtx<Ctx> for Fn0 {
+    fn cell(&self, ctx: &Ctx, col: usize, out: &mut String) {
+        out.clear();
+        use std::fmt::Write;
+        match col {
+            0 => {
+                let _ = write!(out, "{:0w$X}", self.va, w = ctx.hex_digits);
+            }
+            _ => match self.size {
+                Some(s) => {
+                    let _ = write!(out, "{s}");
+                }
+                None => out.push('?'),
+            },
+        }
+    }
+    fn compare(&self, _ctx: &Ctx, o: &Self, col: usize) -> Ordering {
+        match col {
+            0 => self.va.cmp(&o.va),
+            _ => self.size.cmp(&o.size),
+        }
+    }
+    fn compare_dir(&self, ctx: &Ctx, o: &Self, col: usize, asc: bool) -> Ordering {
+        if col == 1 {
+            // Неизвестный размер — всегда в конце.
+            match (self.size, o.size) {
+                (None, None) => Ordering::Equal,
+                (None, _) => Ordering::Greater,
+                (_, None) => Ordering::Less,
+                (Some(a), Some(b)) => {
+                    if asc {
+                        a.cmp(&b)
+                    } else {
+                        b.cmp(&a)
+                    }
+                }
+            }
+        } else {
+            let o2 = self.compare(ctx, o, col);
+            if asc { o2 } else { o2.reverse() }
+        }
+    }
+    fn matches(&self, _ctx: &Ctx, n: &str) -> bool {
+        format!("{:X}", self.va).contains(n)
+    }
+    fn key(&self, _ctx: &Ctx) -> Option<u64> {
+        Some(self.va)
+    }
+    fn hover_text(&self, _ctx: &Ctx, col: usize) -> Option<String> {
+        (col == 0).then(|| format!("VA 0x{:X}", self.va))
+    }
+}
+
+fn fns() -> Vec<Fn0> {
+    vec![
+        Fn0 {
+            va: 0x1000,
+            size: Some(30),
+        },
+        Fn0 {
+            va: 0x2000,
+            size: None,
+        },
+        Fn0 {
+            va: 0x3000,
+            size: Some(10),
+        },
+        Fn0 {
+            va: 0x4000,
+            size: Some(20),
+        },
+    ]
+}
+
+#[test]
+fn t12_ctx_rows_chars_sizing_nulls_last_view_shown() {
+    let rig = Rig::new(Vec2::new(500.0, 200.0));
+    let rows = fns();
+    let ctx = Ctx { hex_digits: 8 };
+    let cols = vec![
+        ColumnDef::new("VA").chars(8).mono(true),
+        ColumnDef::new("Размер").fixed(80.0),
+    ];
+    let cfg = TableConfig::default();
+    let theme = theme();
+    let mut state = TableState::new();
+    let run = |events: Vec<egui::Event>, state: &mut TableState| {
+        let mut ev = egui_vtable::TableEvents::default();
+        let shapes = rig.frame(events, |ui| {
+            ev = egui_vtable::virtual_table_with(
+                ui,
+                Id::new("t12"),
+                &rows,
+                &ctx,
+                0,
+                &cols,
+                &cfg,
+                &theme,
+                state,
+            );
+        });
+        (flatten(shapes), ev)
+    };
+    let (shapes, ev) = run(vec![], &mut state);
+    // Контекст дошёл до строки: VA на 8 hex-цифр.
+    let texts: Vec<String> = text_shapes(&shapes)
+        .iter()
+        .map(|t| t.galley.text().to_owned())
+        .collect();
+    assert!(texts.iter().any(|t| t == "00001000"), "{texts:?}");
+    assert_eq!(ev.shown, 4);
+    assert_eq!(state.visible_len(), 4);
+    assert_eq!(state.view(), &[0, 1, 2, 3]);
+
+    // Chars(8): колонка шире 8 цифр + отступы и не обрезает VA.
+    assert!(!texts.iter().any(|t| t.contains('\u{2026}')), "{texts:?}");
+
+    // Сортировка по размеру: убывание — `None` всё равно последний.
+    state.set_sort(Some((1, false)));
+    run(vec![], &mut state);
+    assert_eq!(state.view(), &[0, 3, 2, 1], "30, 20, 10, ?");
+    state.set_sort(Some((1, true)));
+    run(vec![], &mut state);
+    assert_eq!(state.view(), &[2, 3, 0, 1], "10, 20, 30, ?");
+
+    // Фильтр: shown / visible_len.
+    state.set_filter("3");
+    let (_, ev) = run(vec![], &mut state);
+    assert_eq!(ev.shown, 1);
+    assert_eq!(state.view(), &[2]);
+}
+
+#[test]
+fn t13_selection_follows_keys_across_versions() {
+    let rig = Rig::new(Vec2::new(500.0, 200.0));
+    let mut rows = fns();
+    let ctx = Ctx { hex_digits: 4 };
+    let cols = vec![
+        ColumnDef::new("VA").chars(4),
+        ColumnDef::new("Размер").fixed(80.0),
+    ];
+    let cfg = TableConfig::default();
+    let theme = theme();
+    let mut state = TableState::new();
+    let mut version = 1;
+    let run = |rows: &Vec<Fn0>, version: u64, state: &mut TableState| {
+        rig.frame(vec![], |ui| {
+            let _ = egui_vtable::virtual_table_with(
+                ui,
+                Id::new("t13"),
+                rows,
+                &ctx,
+                version,
+                &cols,
+                &cfg,
+                &theme,
+                state,
+            );
+        });
+    };
+    run(&rows, version, &mut state);
+    state.select(2); // va 0x3000
+    run(&rows, version, &mut state);
+    // Потребитель пересобрал список: удалил первую строку — индексы уехали.
+    rows.remove(0);
+    version += 1;
+    run(&rows, version, &mut state);
+    assert_eq!(
+        state.selected().collect::<Vec<_>>(),
+        vec![1],
+        "выделение перенесено по ключу (0x3000 теперь на индексе 1)"
+    );
+    assert_eq!(state.cursor(), Some(1));
+
+    // Ручной remap.
+    assert!(state.remap_selection(|i| Some(i + 1)));
+    assert_eq!(state.selected().collect::<Vec<_>>(), vec![2]);
+}
+
+#[test]
+fn t14_external_sort_keeps_order_and_snap_scroll() {
+    let rig = Rig::new(Vec2::new(500.0, 120.0));
+    let rows = rows(50);
+    let cols = vec![
+        ColumnDef::new("id").fixed(60.0).sort_external(true),
+        ColumnDef::new("name").fixed(180.0),
+    ];
+    let cfg = TableConfig::default();
+    let theme = theme();
+    let mut state = TableState::new();
+    state.set_sort(Some((0, false)));
+    let run = |state: &mut TableState| {
+        let shapes = rig.frame(vec![], |ui| {
+            let _ = virtual_table(ui, Id::new("t14"), &rows, 0, &cols, &cfg, &theme, state);
+        });
+        flatten(shapes)
+    };
+    run(&mut state);
+    assert_eq!(
+        &state.view()[..3],
+        &[0, 1, 2],
+        "внешняя сортировка: порядок источника"
+    );
+
+    // Snap: дробный scroll_row рисуется по целой строке — первая строка
+    // текста на той же высоте, что и при целом.
+    let y_of_first = |shapes: &[Shape]| {
+        text_shapes(shapes)
+            .iter()
+            .map(|t| t.pos.y)
+            .fold(f32::INFINITY, f32::min)
+    };
+    state.scroll_to_row(3);
+    run(&mut state);
+    let a = y_of_first(&run(&mut state));
+    // Колесо на 0.4 строки — картинка не должна сдвинуться.
+    let shapes = rig.frame(
+        vec![
+            egui::Event::PointerMoved(Pos2::new(100.0, 60.0)),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, -8.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: egui::Modifiers::default(),
+            },
+        ],
+        |ui| {
+            let _ = virtual_table(
+                ui,
+                Id::new("t14"),
+                &rows,
+                0,
+                &cols,
+                &cfg,
+                &theme,
+                &mut state,
+            );
+        },
+    );
+    let b = y_of_first(&flatten(shapes));
+    assert!(
+        (a - b).abs() < 0.01 || (a - b).abs() >= 19.0,
+        "snap: {a} vs {b}"
+    );
+}
+
+#[test]
+fn t15_hovered_event_and_hover_text() {
+    let rig = Rig::new(Vec2::new(500.0, 200.0));
+    let rows = fns();
+    let ctx = Ctx { hex_digits: 4 };
+    let cols = vec![
+        ColumnDef::new("VA").chars(4),
+        ColumnDef::new("Размер").fixed(80.0),
+    ];
+    let cfg = TableConfig::default();
+    let theme = theme();
+    let mut state = TableState::new();
+    let run = |events: Vec<egui::Event>, state: &mut TableState| {
+        let mut ev = egui_vtable::TableEvents::default();
+        let shapes = rig.frame(events, |ui| {
+            ev = egui_vtable::virtual_table_with(
+                ui,
+                Id::new("t15"),
+                &rows,
+                &ctx,
+                0,
+                &cols,
+                &cfg,
+                &theme,
+                state,
+            );
+        });
+        (shapes, ev)
+    };
+    run(vec![], &mut state);
+    // Строка 1 (y ≈ 20 + 1.5*20), колонка 0.
+    let p = Pos2::new(20.0, 50.0);
+    let (_, ev) = run(vec![egui::Event::PointerMoved(p)], &mut state);
+    assert_eq!(ev.hovered, Some((1, 0)));
+    // Подсказка появляется после задержки egui и только при неподвижной
+    // мыши — дальше кадры без событий (часы Rig идут по секунде).
+    let mut seen = false;
+    for _ in 0..40 {
+        let shapes = flatten(run(vec![], &mut state).0);
+        if text_shapes(&shapes)
+            .iter()
+            .any(|t| t.galley.text() == "VA 0x2000")
+        {
+            seen = true;
+            break;
+        }
+    }
+    assert!(seen, "hover_text показан как tooltip");
 }

@@ -16,7 +16,7 @@
 //!
 //! Полный rebuild нужен только при смене filter/sort/rows_version.
 
-use crate::api::TableRow;
+use crate::api::TableRowCtx;
 use std::cmp::Ordering;
 
 /// Ключ кэша индекса. `sort` — `(col, ascending)`.
@@ -41,14 +41,19 @@ pub struct IndexCache {
 
 impl IndexCache {
     /// Пересобрать при необходимости; вернуть срез актуальных индексов.
-    pub(crate) fn ensure<R: TableRow>(
+    /// `sort_external` — сортировка по этой колонке «внешняя»: индекс
+    /// остаётся в порядке источника.
+    pub(crate) fn ensure<C: ?Sized, R: TableRowCtx<C>>(
         &mut self,
         rows: &[R],
+        ctx: &C,
         rows_version: u64,
         filter: &str,
         sort: Option<(usize, bool)>,
+        sort_external: bool,
     ) -> &[usize] {
-        let is_identity = filter.is_empty() && sort.is_none();
+        let effective_sort = if sort_external { None } else { sort };
+        let is_identity = filter.is_empty() && effective_sort.is_none();
         let key_matches = self.key.rows_version == rows_version
             && self.key.filter == filter
             && self.key.sort == sort;
@@ -75,7 +80,7 @@ impl IndexCache {
 
         let need_rebuild = !key_matches || self.key.len != rows.len();
         if need_rebuild {
-            self.rebuild(rows, filter, sort);
+            self.rebuild(rows, ctx, filter, effective_sort);
             self.key = IndexKey {
                 len: rows.len(),
                 rows_version,
@@ -88,28 +93,30 @@ impl IndexCache {
         &self.view
     }
 
-    fn rebuild<R: TableRow>(&mut self, rows: &[R], filter: &str, sort: Option<(usize, bool)>) {
+    fn rebuild<C: ?Sized, R: TableRowCtx<C>>(
+        &mut self,
+        rows: &[R],
+        ctx: &C,
+        filter: &str,
+        sort: Option<(usize, bool)>,
+    ) {
         self.view.clear();
         self.view.reserve(rows.len());
         if filter.is_empty() {
             self.view.extend(0..rows.len());
         } else {
             for (i, r) in rows.iter().enumerate() {
-                if r.matches(filter) {
+                if r.matches(ctx, filter) {
                     self.view.push(i);
                 }
             }
         }
         if let Some((col, asc)) = sort {
+            // Одна сортировка: направление — через `compare_dir` (строка
+            // сама решает, что делать с «неизвестными» при убывании),
+            // ничья — по исходному индексу (стабильность).
             self.view.sort_by(|&a, &b| {
-                let ord = rows[a].compare(&rows[b], col);
-                if asc { ord } else { ord.reverse() }
-            });
-            // Ties → стабильный порядок по исходному индексу.
-            debug_assert!(!self.view.is_empty() || rows.is_empty());
-            self.view.sort_by(|&a, &b| {
-                let ord = rows[a].compare(&rows[b], col);
-                let ord = if asc { ord } else { ord.reverse() };
+                let ord = rows[a].compare_dir(ctx, &rows[b], col, asc);
                 if ord == Ordering::Equal {
                     a.cmp(&b)
                 } else {
@@ -117,6 +124,12 @@ impl IndexCache {
                 }
             });
         }
+    }
+
+    /// Срез индексов `display → source` (как нарисовано).
+    #[must_use]
+    pub fn view(&self) -> &[usize] {
+        &self.view
     }
 
     /// Число видимых строк.
@@ -145,6 +158,7 @@ impl IndexCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::TableRow;
 
     struct R(i32, String);
     impl TableRow for R {
@@ -175,14 +189,14 @@ mod tests {
     fn identity_when_no_filter_no_sort() {
         let rows = data();
         let mut c = IndexCache::default();
-        assert_eq!(c.ensure(&rows, 0, "", None), &[0, 1, 2, 3, 4]);
+        assert_eq!(c.ensure(&rows, &(), 0, "", None, false), &[0, 1, 2, 3, 4]);
     }
 
     #[test]
     fn ascending_sort_by_int() {
         let rows = data();
         let mut c = IndexCache::default();
-        let view = c.ensure(&rows, 0, "", Some((0, true))).to_vec();
+        let view = c.ensure(&rows, &(), 0, "", Some((0, true)), false).to_vec();
         let ints: Vec<i32> = view.iter().map(|&i| rows[i].0).collect();
         assert_eq!(ints, vec![1, 2, 3, 4, 5]);
     }
@@ -191,7 +205,9 @@ mod tests {
     fn descending_sort_by_int() {
         let rows = data();
         let mut c = IndexCache::default();
-        let view = c.ensure(&rows, 0, "", Some((0, false))).to_vec();
+        let view = c
+            .ensure(&rows, &(), 0, "", Some((0, false)), false)
+            .to_vec();
         let ints: Vec<i32> = view.iter().map(|&i| rows[i].0).collect();
         assert_eq!(ints, vec![5, 4, 3, 2, 1]);
     }
@@ -201,7 +217,7 @@ mod tests {
         let rows = data();
         let mut c = IndexCache::default();
         // Ищем 'a' — попадают alpha, Bravo, Charlie, delta.
-        let view = c.ensure(&rows, 0, "a", None).to_vec();
+        let view = c.ensure(&rows, &(), 0, "a", None, false).to_vec();
         assert_eq!(view, vec![0, 1, 2, 3]);
     }
 
@@ -209,9 +225,9 @@ mod tests {
     fn no_rebuild_on_same_key() {
         let rows = data();
         let mut c = IndexCache::default();
-        c.ensure(&rows, 0, "", Some((0, true)));
+        c.ensure(&rows, &(), 0, "", Some((0, true)), false);
         let n1 = c.rebuilds.get();
-        c.ensure(&rows, 0, "", Some((0, true)));
+        c.ensure(&rows, &(), 0, "", Some((0, true)), false);
         let n2 = c.rebuilds.get();
         assert_eq!(n1, n2, "тот же ключ — тот же кэш");
     }
@@ -220,9 +236,9 @@ mod tests {
     fn rebuild_on_version_bump() {
         let rows = data();
         let mut c = IndexCache::default();
-        c.ensure(&rows, 0, "", None);
+        c.ensure(&rows, &(), 0, "", None, false);
         let n1 = c.rebuilds.get();
-        c.ensure(&rows, 1, "", None);
+        c.ensure(&rows, &(), 1, "", None, false);
         assert_eq!(c.rebuilds.get(), n1 + 1);
     }
 
@@ -237,7 +253,7 @@ mod tests {
         let mut c = IndexCache::default();
         for i in 0..1000_i32 {
             rows.push(R(i, format!("s{i}")));
-            let v = c.ensure(&rows, 0, "", None);
+            let v = c.ensure(&rows, &(), 0, "", None, false);
             assert_eq!(v.len(), rows.len());
             // Проверяем «view[k] == k» для последнего добавленного.
             assert_eq!(v[rows.len() - 1], rows.len() - 1);
@@ -248,9 +264,9 @@ mod tests {
     fn streaming_identity_shrinks_on_truncate() {
         let mut rows: Vec<R> = (0..500_i32).map(|i| R(i, format!("s{i}"))).collect();
         let mut c = IndexCache::default();
-        c.ensure(&rows, 0, "", None);
+        c.ensure(&rows, &(), 0, "", None, false);
         rows.truncate(200);
-        let v = c.ensure(&rows, 0, "", None);
+        let v = c.ensure(&rows, &(), 0, "", None, false);
         assert_eq!(v.len(), 200);
     }
 
@@ -258,11 +274,11 @@ mod tests {
     fn streaming_identity_no_extra_rebuild_when_len_same() {
         let rows: Vec<R> = (0..100_i32).map(|i| R(i, format!("s{i}"))).collect();
         let mut c = IndexCache::default();
-        c.ensure(&rows, 0, "", None);
+        c.ensure(&rows, &(), 0, "", None, false);
         let n1 = c.rebuilds.get();
         // 100k раз проверяем тот же самый снапшот — ни одного rebuild.
         for _ in 0..1000 {
-            c.ensure(&rows, 0, "", None);
+            c.ensure(&rows, &(), 0, "", None, false);
         }
         assert_eq!(
             n1,
@@ -277,10 +293,10 @@ mod tests {
         // триггерить полный rebuild.
         let mut rows: Vec<R> = (0..10_i32).map(|i| R(i, format!("s{i}"))).collect();
         let mut c = IndexCache::default();
-        c.ensure(&rows, 0, "", Some((0, true)));
+        c.ensure(&rows, &(), 0, "", Some((0, true)), false);
         let n1 = c.rebuilds.get();
         rows.push(R(100, "s100".into()));
-        c.ensure(&rows, 0, "", Some((0, true)));
+        c.ensure(&rows, &(), 0, "", Some((0, true)), false);
         assert_eq!(c.rebuilds.get(), n1 + 1, "sort — rebuild обязателен");
     }
 }

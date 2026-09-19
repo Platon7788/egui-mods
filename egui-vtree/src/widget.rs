@@ -18,7 +18,8 @@ use egui_mods_core::{tsv, visible_rows};
 use egui_vtable::{Align, CellKind, ColumnDef, Selection, Sizing, TableTheme};
 use std::sync::Arc;
 
-const SCROLLBAR_W: f32 = 10.0;
+/// Ширина полосы прокрутки — как в `egui-vtable`.
+pub const SCROLLBAR_W: f32 = 10.0;
 const CELL_PAD_X: f32 = 6.0;
 const HEADER_PAD_X: f32 = 6.0;
 const RESIZE_GRAB_W: f32 = 7.0;
@@ -41,6 +42,10 @@ pub struct TreeEvents {
     pub checkbox_toggled: Option<(NodeId, usize)>,
     /// Пользователь закоммитил редактирование ячейки Enter'ом.
     pub cell_edit_committed: Option<(NodeId, usize, String)>,
+    /// Ячейка под указателем `(NodeId, col)`.
+    pub hovered: Option<(NodeId, usize)>,
+    /// Сколько строк видно в плоском списке (после expand/collapse).
+    pub shown: usize,
 }
 
 /// Конфиг дерева. Флаги совпадают с `TableConfig`.
@@ -57,6 +62,11 @@ pub struct TreeConfig {
     pub keyboard_nav: bool,
     pub copy_to_clipboard: bool,
     pub text_editable: bool,
+    /// Прокрутка целыми строками (см. `TableConfig::snap_scroll`).
+    pub snap_scroll: bool,
+    /// Подпись контекстного меню заголовка; меню только при наличии
+    /// скрываемых колонок.
+    pub columns_menu_title: &'static str,
 }
 
 impl Default for TreeConfig {
@@ -73,6 +83,8 @@ impl Default for TreeConfig {
             keyboard_nav: true,
             copy_to_clipboard: true,
             text_editable: false,
+            snap_scroll: true,
+            columns_menu_title: "Колонки",
         }
     }
 }
@@ -165,8 +177,8 @@ pub fn virtual_tree<T: TreeNode>(
     if let Some(target) = state.scroll_to.take()
         && let Some(pos) = flat.iter().position(|r| r.node == target)
     {
-        let rows_fitting = (body_h / cfg.row_h).max(1.0);
-        state.scroll_row = ((pos as f32) - rows_fitting / 2.0).max(0.0);
+        let rows_fitting = (body_h / cfg.row_h).floor().max(1.0);
+        state.scroll_row = ((pos as f32) - (rows_fitting / 2.0).floor()).max(0.0);
     }
 
     if ui.rect_contains_pointer(body_rect) {
@@ -178,8 +190,14 @@ pub fn virtual_tree<T: TreeNode>(
     let rows_fitting = (body_h / cfg.row_h).floor().max(0.0);
     let max_scroll_row = (n as f32 - rows_fitting).max(0.0);
     state.scroll_row = state.scroll_row.clamp(0.0, max_scroll_row);
-    let scroll_y = state.scroll_row * cfg.row_h;
+    let draw_row = if cfg.snap_scroll {
+        state.scroll_row.round()
+    } else {
+        state.scroll_row
+    };
+    let scroll_y = draw_row * cfg.row_h;
     let range = visible_rows(scroll_y, body_h, cfg.row_h, n);
+    events.shown = n;
 
     // Клики по строкам/заголовку перехватывают их собственные `interact`
     // (зарегистрированы позже — побеждают), поэтому `base_resp.clicked()`
@@ -369,6 +387,15 @@ pub fn virtual_tree<T: TreeNode>(
             cell_buf.clear();
             node.data().cell(c, &mut cell_buf);
             let kind = node.data().cell_kind(c);
+            // Ячейка под мышью: событие + подсказка узла.
+            if is_hover && hover_pos.is_some_and(|p| p.x >= x0 && p.x < x1) {
+                events.hovered = Some((row.node, c));
+                if let Some(text) = node.data().hover_text(c) {
+                    let cell_rect = Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1));
+                    let r = ui.interact(cell_rect, id.with(("hov", row.node, c)), Sense::hover());
+                    r.on_hover_text(text);
+                }
+            }
 
             match kind {
                 CellKind::Text => {
@@ -634,11 +661,9 @@ fn draw_header(
         let x0 = col_xs[slot];
         let x1 = col_xs[slot + 1];
         let cy = rect.center().y;
-        let font = if col.mono {
-            theme.font_mono.clone()
-        } else {
-            theme.font_ui.clone()
-        };
+        // Шрифт заголовка — всегда UI (кириллица в mono-колонке шла
+        // fallback-глифами).
+        let font = theme.font_ui.clone();
         let text_max_w = (widths[slot] - HEADER_PAD_X * 2.0).max(4.0);
         let (galley, _) = truncated_galley(painter, &col.name, font, theme.fg_dim, text_max_w);
         let tsize = galley.rect.size();
@@ -651,6 +676,25 @@ fn draw_header(
         painter.galley(text_pos, galley, theme.fg_dim);
         if slot + 1 < vis_cols.len() {
             painter.vline(x1, rect.y_range(), Stroke::new(1.0, theme.hair));
+        }
+        // Контекстное меню скрытия колонок — только если есть что скрывать.
+        if cols.iter().any(|c| c.hideable) {
+            let hdr_rect =
+                Rect::from_min_max(Pos2::new(x0, rect.top()), Pos2::new(x1, rect.bottom()));
+            let resp = ui.interact(hdr_rect, id.with(("hdr", c)), Sense::click());
+            resp.context_menu(|ui| {
+                ui.label(cfg.columns_menu_title);
+                ui.separator();
+                for (i, col) in cols.iter().enumerate() {
+                    if !col.hideable {
+                        continue;
+                    }
+                    let mut visible = !state.is_column_hidden(i);
+                    if ui.checkbox(&mut visible, &col.name).changed() {
+                        state.set_column_hidden(i, !visible);
+                    }
+                }
+            });
         }
     }
     // Проход 2 — ресайз-хэндлы (после всех подписей → побеждают перекрытие).
@@ -978,6 +1022,17 @@ fn compute_widths(
                     .painter()
                     .layout_no_wrap(col.name.clone(), font.clone(), Color32::WHITE);
                 let w = (g.rect.width() + CELL_PAD_X * 2.0 + 12.0).max(col.min);
+                widths[slot] = w;
+                fixed_sum += w;
+            }
+            Sizing::Chars(n) => {
+                let g = ui.painter().layout_no_wrap(
+                    "0".to_owned(),
+                    theme.font_mono.clone(),
+                    Color32::WHITE,
+                );
+                let arrow = if col.sortable { 12.0 } else { 0.0 };
+                let w = (g.rect.width() * f32::from(n) + CELL_PAD_X * 2.0 + arrow).max(col.min);
                 widths[slot] = w;
                 fixed_sum += w;
             }

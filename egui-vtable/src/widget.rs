@@ -9,9 +9,10 @@
 //! отсортированном/отфильтрованном порядке.
 
 use crate::api::{
-    Align, CellKind, ColumnDef, RowStyle, Selection, TableConfig, TableEvents, TableRow, TableTheme,
+    Align, CellKind, ColumnDef, RowStyle, Selection, TableConfig, TableEvents, TableRow,
+    TableRowCtx, TableTheme,
 };
-use crate::layout::{CELL_PAD_X, accumulate_xs, compute_widths};
+use crate::layout::{CELL_PAD_X, SORT_ARROW_W, accumulate_xs, compute_widths};
 use crate::state::TableState;
 use egui::{
     Color32, CornerRadius, FontId, Id, Key, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui,
@@ -21,11 +22,11 @@ use egui_mods_core::{tsv, visible_rows};
 use std::sync::Arc;
 
 /// Ширина полосы прокрутки (правая полоска, не поверх текста).
-const SCROLLBAR_W: f32 = 10.0;
+pub const SCROLLBAR_W: f32 = 10.0;
 /// Ширина «горячей» зоны разделителя колонок для ресайза.
 const RESIZE_GRAB_W: f32 = 7.0;
 /// Отступ текста в заголовке слева/справа.
-const HEADER_PAD_X: f32 = 6.0;
+pub const HEADER_PAD_X: f32 = 6.0;
 
 /// Отрисовать виджет и обработать ввод. Возвращает события за кадр.
 ///
@@ -39,6 +40,24 @@ pub fn virtual_table<R: TableRow>(
     ui: &mut Ui,
     id: Id,
     rows: &[R],
+    rows_version: u64,
+    cols: &[ColumnDef],
+    cfg: &TableConfig,
+    theme: &TableTheme,
+    state: &mut TableState,
+) -> TableEvents {
+    virtual_table_with(ui, id, rows, &(), rows_version, cols, cfg, theme, state)
+}
+
+/// То же, что [`virtual_table`], но строки реализуют [`TableRowCtx<C>`] и
+/// получают `ctx` в каждый метод — разрядность образа, локаль и прочие
+/// per-table данные не надо хранить в каждой строке.
+#[allow(clippy::too_many_arguments)]
+pub fn virtual_table_with<C: ?Sized, R: TableRowCtx<C>>(
+    ui: &mut Ui,
+    id: Id,
+    rows: &[R],
+    ctx: &C,
     rows_version: u64,
     cols: &[ColumnDef],
     cfg: &TableConfig,
@@ -64,12 +83,35 @@ pub fn virtual_table<R: TableRow>(
     let painter = ui.painter_at(outer_rect);
     painter.rect_filled(outer_rect, CornerRadius::ZERO, theme.bg);
 
+    // ── (1a) Смена версии строк: перенос выделения/курсора по ключам
+    //        (`TableRow::key`), если строки их дают.
+    if state.seen_version != Some(rows_version) {
+        if state.seen_version.is_some()
+            && (!state.sel_keys.is_empty() || state.cursor_key.is_some())
+        {
+            remap_by_keys(rows, ctx, state);
+            events.selection_changed = true;
+        }
+        state.seen_version = Some(rows_version);
+    }
+
     // ── (1) Кэш индекса `display -> source`. ────────────────────────────
+    let sort_external = state
+        .sort
+        .is_some_and(|(c, _)| cols.get(c).is_some_and(|d| d.sort_external));
     let view: Vec<usize> = state
         .index
-        .ensure(rows, rows_version, &state.filter, state.sort)
+        .ensure(
+            rows,
+            ctx,
+            rows_version,
+            &state.filter,
+            state.sort,
+            sort_external,
+        )
         .to_vec();
     let n = view.len();
+    events.shown = n;
 
     // Отбраковать выделения, вышедшие за границу (если строк стало меньше).
     if state.selection.retain_below(rows.len()) {
@@ -107,8 +149,9 @@ pub fn virtual_table<R: TableRow>(
     // ── (4) Отложенный scroll_to. ───────────────────────────────────────
     if let Some(target) = state.scroll_to.take() {
         if let Some(pos) = view.iter().position(|&i| i == target) {
-            let rows_fitting = (body_h / cfg.row_h).max(1.0);
-            state.scroll_row = ((pos as f32) - rows_fitting / 2.0).max(0.0);
+            let rows_fitting = (body_h / cfg.row_h).floor().max(1.0);
+            // Целая строка — иначе текст на дробных пикселях мылится.
+            state.scroll_row = ((pos as f32) - (rows_fitting / 2.0).floor()).max(0.0);
         }
     }
 
@@ -131,7 +174,14 @@ pub fn virtual_table<R: TableRow>(
     }
     state.scroll_row = state.scroll_row.clamp(0.0, max_scroll_row);
 
-    let scroll_y = state.scroll_row * cfg.row_h;
+    // Snap: колесо накапливается дробно в `scroll_row`, рисуем по целой
+    // строке — строки на целых пикселях, текст не мылится (IDA-подобно).
+    let draw_row = if cfg.snap_scroll {
+        state.scroll_row.round()
+    } else {
+        state.scroll_row
+    };
+    let scroll_y = draw_row * cfg.row_h;
     let range = visible_rows(scroll_y, body_h, cfg.row_h, n);
 
     // Отметить, был ли пользователь на дне В КОНЦЕ этого кадра —
@@ -191,6 +241,7 @@ pub fn virtual_table<R: TableRow>(
         body_rect,
         &view,
         rows,
+        ctx,
         &vis_cols,
         &widths[..],
         &col_xs,
@@ -252,6 +303,7 @@ pub fn virtual_table<R: TableRow>(
             ui,
             &view,
             rows,
+            ctx,
             cols,
             cfg,
             state,
@@ -262,7 +314,46 @@ pub fn virtual_table<R: TableRow>(
         );
     }
 
+    // ── (12) Снимок ключей выделения — для переноса при смене версии.
+    if state.sel_keys_gen != Some(state.selection.generation()) {
+        state.sel_keys_gen = Some(state.selection.generation());
+        state.sel_keys.clear();
+        for i in state.selection.iter() {
+            if let Some(k) = rows.get(i).and_then(|r| r.key(ctx)) {
+                state.sel_keys.push(k);
+            }
+        }
+    }
+    state.cursor_key = state
+        .cursor
+        .and_then(|i| rows.get(i))
+        .and_then(|r| r.key(ctx));
+
     events
+}
+
+/// Перенести выделение/курсор по ключам строк после смены `rows_version`:
+/// один проход по строкам строит `key → index`.
+fn remap_by_keys<C: ?Sized, R: TableRowCtx<C>>(rows: &[R], ctx: &C, state: &mut TableState) {
+    let mut map: std::collections::HashMap<u64, usize, foldhash::fast::RandomState> =
+        std::collections::HashMap::with_capacity_and_hasher(
+            rows.len(),
+            foldhash::fast::RandomState::default(),
+        );
+    for (i, r) in rows.iter().enumerate() {
+        if let Some(k) = r.key(ctx) {
+            map.entry(k).or_insert(i);
+        }
+    }
+    let keys = std::mem::take(&mut state.sel_keys);
+    state
+        .selection
+        .replace(keys.iter().filter_map(|k| map.get(k).copied()));
+    state.sel_keys = keys;
+    state.cursor = state.cursor_key.and_then(|k| map.get(&k).copied());
+    if let Some(c) = state.cursor {
+        state.selection.set_anchor(Some(c));
+    }
 }
 
 // ─── Заголовок ──────────────────────────────────────────────────────────
@@ -304,18 +395,19 @@ fn draw_header(
             });
             events.sort_changed = true;
         }
-        click_resp.context_menu(|ui| header_context_menu(ui, cols, state));
+        // Меню скрытия — только когда есть что скрывать.
+        if cols.iter().any(|c| c.hideable) {
+            click_resp.context_menu(|ui| header_context_menu(ui, cols, cfg, state));
+        }
 
         // Текст заголовка. Считаем top-left напрямую (как в теле):
         // `Align2::pos_in_rect` в предыдущей версии применяли к rect с
         // центром в якорной точке — это давало смещение на пол-размера.
+        // Шрифт заголовка — всегда UI: mono-колонка с кириллической
+        // подписью иначе шла fallback-глифами.
         let text_color = theme.fg_dim;
-        let font = if col.mono {
-            theme.font_mono.clone()
-        } else {
-            theme.font_ui.clone()
-        };
-        let arrow_w = 12.0;
+        let font = theme.font_ui.clone();
+        let arrow_w = SORT_ARROW_W;
         let text_max_w = (widths[slot] - HEADER_PAD_X * 2.0 - arrow_w).max(4.0);
         let (galley, _trunc) =
             truncated_galley(painter, &col.name, font.clone(), text_color, text_max_w);
@@ -369,8 +461,8 @@ fn draw_header(
     }
 }
 
-fn header_context_menu(ui: &mut Ui, cols: &[ColumnDef], state: &mut TableState) {
-    ui.label("Колонки");
+fn header_context_menu(ui: &mut Ui, cols: &[ColumnDef], cfg: &TableConfig, state: &mut TableState) {
+    ui.label(cfg.columns_menu_title);
     ui.separator();
     for (i, col) in cols.iter().enumerate() {
         if !col.hideable {
@@ -406,13 +498,14 @@ fn draw_sort_arrow(painter: &egui::Painter, center: Pos2, asc: bool, color: Colo
 // ─── Тело таблицы ──────────────────────────────────────────────────────
 
 #[allow(clippy::too_many_arguments)]
-fn draw_body<R: TableRow>(
+fn draw_body<C: ?Sized, R: TableRowCtx<C>>(
     ui: &mut Ui,
     id: Id,
     painter: &egui::Painter,
     rect: Rect,
     view: &[usize],
     rows: &[R],
+    ctx: &C,
     vis_cols: &[usize],
     _widths: &[f32],
     col_xs: &[f32],
@@ -447,7 +540,7 @@ fn draw_body<R: TableRow>(
             continue;
         }
 
-        let row_style = rows[src_i].row_style().unwrap_or(RowStyle::default());
+        let row_style = rows[src_i].row_style(ctx).unwrap_or(RowStyle::default());
         let base_bg = row_bg_for(display_i, row_style.bg, cfg, theme);
 
         let row_id = id.with(("row", src_i));
@@ -484,12 +577,12 @@ fn draw_body<R: TableRow>(
                     let cx0 = col_xs[slot2];
                     let cx1 = col_xs[slot2 + 1];
                     if p.x >= cx0 && p.x < cx1 {
-                        if matches!(rows[src_i].cell_kind(c2), CellKind::Text)
-                            && rows[src_i].cell_editable(c2)
+                        if matches!(rows[src_i].cell_kind(ctx, c2), CellKind::Text)
+                            && rows[src_i].cell_editable(ctx, c2)
                         {
                             state.editing = Some((src_i, c2));
                             state.edit_buf.clear();
-                            rows[src_i].cell(c2, &mut state.edit_buf);
+                            rows[src_i].cell(ctx, c2, &mut state.edit_buf);
                             state.edit_focus_pending = true;
                         }
                         break;
@@ -519,7 +612,16 @@ fn draw_body<R: TableRow>(
             let col = &cols[c];
             let x0 = col_xs[slot];
             let x1 = col_xs[slot + 1];
-            let cell_style = rows[src_i].cell_style(c).unwrap_or_default();
+            let cell_style = rows[src_i].cell_style(ctx, c).unwrap_or_default();
+            let cell_rect_full = Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1));
+            // Ячейка под мышью: событие наружу + подсказка строки.
+            if is_hover && hover_pos.is_some_and(|p| cell_rect_full.contains(p)) {
+                events.hovered = Some((src_i, c));
+                if let Some(text) = rows[src_i].hover_text(ctx, c) {
+                    let r = ui.interact(cell_rect_full, id.with(("hov", src_i, c)), Sense::hover());
+                    r.on_hover_text(text);
+                }
+            }
             if let Some(cbg) = cell_style.bg {
                 let cell_rect = Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1));
                 body_painter.rect_filled(cell_rect, CornerRadius::ZERO, cbg);
@@ -527,8 +629,8 @@ fn draw_body<R: TableRow>(
             let cell_fg = cell_style.fg.unwrap_or(fg);
 
             cell_buf.clear();
-            rows[src_i].cell(c, &mut cell_buf);
-            let kind = rows[src_i].cell_kind(c);
+            rows[src_i].cell(ctx, c, &mut cell_buf);
+            let kind = rows[src_i].cell_kind(ctx, c);
             let font = if col.mono {
                 theme.font_mono.clone()
             } else {
@@ -987,10 +1089,11 @@ fn draw_scrollbar(
 // ─── Клавиатура ────────────────────────────────────────────────────────
 
 #[allow(clippy::too_many_arguments)]
-fn handle_keyboard<R: TableRow>(
+fn handle_keyboard<C: ?Sized, R: TableRowCtx<C>>(
     ui: &mut Ui,
     view: &[usize],
     rows: &[R],
+    ctx: &C,
     cols: &[ColumnDef],
     cfg: &TableConfig,
     state: &mut TableState,
@@ -1058,12 +1161,12 @@ fn handle_keyboard<R: TableRow>(
     {
         for c in 0..cols.len() {
             if !state.is_column_hidden(c)
-                && matches!(rows[cur].cell_kind(c), CellKind::Text)
-                && rows[cur].cell_editable(c)
+                && matches!(rows[cur].cell_kind(ctx, c), CellKind::Text)
+                && rows[cur].cell_editable(ctx, c)
             {
                 state.editing = Some((cur, c));
                 state.edit_buf.clear();
-                rows[cur].cell(c, &mut state.edit_buf);
+                rows[cur].cell(ctx, c, &mut state.edit_buf);
                 state.edit_focus_pending = true;
                 break;
             }
@@ -1080,7 +1183,7 @@ fn handle_keyboard<R: TableRow>(
         && ui.input(|i| i.key_pressed(Key::C))
         && !state.selection.is_empty()
     {
-        copy_selection_tsv(ui, view, rows, cols, state);
+        copy_selection_tsv(ui, view, rows, ctx, cols, state);
     }
     let _ = cur_display; // финальное значение уже отражено в state.
 }
@@ -1107,10 +1210,11 @@ fn ensure_visible(
     let _ = cfg;
 }
 
-fn copy_selection_tsv<R: TableRow>(
+fn copy_selection_tsv<C: ?Sized, R: TableRowCtx<C>>(
     ui: &mut Ui,
     view: &[usize],
     rows: &[R],
+    ctx: &C,
     cols: &[ColumnDef],
     state: &TableState,
 ) {
@@ -1129,7 +1233,7 @@ fn copy_selection_tsv<R: TableRow>(
         let mut row_cells = Vec::with_capacity(cols.len());
         for c in 0..cols.len() {
             buf.clear();
-            rows[s].cell(c, &mut buf);
+            rows[s].cell(ctx, c, &mut buf);
             row_cells.push(std::mem::take(&mut buf));
             buf = String::with_capacity(96);
         }

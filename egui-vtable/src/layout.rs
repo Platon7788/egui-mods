@@ -9,8 +9,10 @@ use crate::api::{ColumnDef, Sizing, TableTheme};
 use crate::state::TableState;
 use egui::{FontId, Ui};
 
-/// Минимальный правый отступ, чтобы текст не липнул к разделителю.
-pub(crate) const CELL_PAD_X: f32 = 6.0;
+/// Горизонтальный отступ содержимого ячейки от границ колонки.
+pub const CELL_PAD_X: f32 = 6.0;
+/// Место под стрелку сортировки в заголовке.
+pub const SORT_ARROW_W: f32 = 12.0;
 
 /// Посчитать ширину `Auto`-колонки как ширину подписи заголовка + двойной
 /// [`CELL_PAD_X`]. Не аллоцирует — использует `layout_no_wrap` из painter.
@@ -20,7 +22,17 @@ pub(crate) fn auto_width(ui: &Ui, name: &str, font: &FontId) -> f32 {
         font.clone(),
         egui::Color32::WHITE, // цвет здесь не важен — измеряем только ширину
     );
-    galley.rect.width() + CELL_PAD_X * 2.0 + 12.0 // 12 — место под стрелку сортировки
+    galley.rect.width() + CELL_PAD_X * 2.0 + SORT_ARROW_W
+}
+
+/// Ширина колонки под `n` символов моноширинного шрифта: измеряем `0`
+/// (все цифры в mono одной ширины) + отступы + стрелка, если сортируемая.
+pub(crate) fn chars_width(ui: &Ui, n: u16, font: &FontId, sortable: bool) -> f32 {
+    let g = ui
+        .painter()
+        .layout_no_wrap("0".to_owned(), font.clone(), egui::Color32::WHITE);
+    let arrow = if sortable { SORT_ARROW_W } else { 0.0 };
+    g.rect.width() * f32::from(n) + CELL_PAD_X * 2.0 + arrow
 }
 
 /// Итоговая ширина визуальной колонки.
@@ -61,6 +73,11 @@ pub(crate) fn compute_widths(
                     &theme.font_ui
                 };
                 let w = auto_width(ui, &col.name, font).max(col.min);
+                widths[slot] = w;
+                fixed_sum += w;
+            }
+            Sizing::Chars(n) => {
+                let w = chars_width(ui, n, &theme.font_mono, col.sortable).max(col.min);
                 widths[slot] = w;
                 fixed_sum += w;
             }

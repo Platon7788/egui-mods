@@ -46,6 +46,13 @@ pub struct TableState {
     pub(crate) at_bottom: bool,
     /// Число строк на прошлом кадре — база для auto-scroll follow.
     pub(crate) last_row_count: usize,
+    /// Снимок ключей (`TableRow::key`) выделенных строк и курсора — для
+    /// переноса при смене `rows_version`. Обновляется по
+    /// `selection.generation()`.
+    pub(crate) sel_keys: Vec<u64>,
+    pub(crate) cursor_key: Option<u64>,
+    pub(crate) sel_keys_gen: Option<u64>,
+    pub(crate) seen_version: Option<u64>,
 }
 
 impl TableState {
@@ -162,6 +169,40 @@ impl TableState {
     #[must_use]
     pub fn sort(&self) -> Option<(usize, bool)> {
         self.sort
+    }
+
+    /// Сколько строк прошло фильтр на последнем кадре («показано N из M»).
+    #[must_use]
+    pub fn visible_len(&self) -> usize {
+        self.index.len()
+    }
+
+    /// Индексы `display → source` как нарисовано на последнем кадре
+    /// (после фильтра и сортировки).
+    #[must_use]
+    pub fn view(&self) -> &[usize] {
+        self.index.view()
+    }
+
+    /// Курсор клавиатуры (индекс в исходном `rows`).
+    #[must_use]
+    pub fn cursor(&self) -> Option<usize> {
+        self.cursor
+    }
+
+    /// Перенести выделение и курсор через отображение `старый индекс →
+    /// новый` (потребитель пересобрал список: свернул группу, применил
+    /// внешний фильтр). `None` — строка исчезла. Возвращает `true`, если
+    /// состав изменился.
+    pub fn remap_selection(&mut self, mut f: impl FnMut(usize) -> Option<usize>) -> bool {
+        let before: Vec<usize> = self.selection.iter().collect();
+        let after: Vec<usize> = before.iter().filter_map(|&i| f(i)).collect();
+        self.cursor = self.cursor.and_then(&mut f);
+        let changed = before != after;
+        if changed {
+            self.selection.replace(after);
+        }
+        changed
     }
 
     /// Программно установить сортировку.

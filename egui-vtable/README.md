@@ -88,6 +88,37 @@ if let Some(i) = ev.clicked { println!("clicked row {i}"); }
 | `keyboard_nav`      | `true`  | arrow-key navigation |
 | `copy_to_clipboard` | `true`  | Ctrl+C → TSV |
 | `text_editable`     | `false` | enable inline `TextEdit` on cells whose `cell_editable(col)` returns `true` |
+| `snap_scroll`       | `true`  | draw on whole rows (wheel still accumulates fractionally) — crisp text, IDA-like |
+| `columns_menu_title`| `"Колонки"` | header context-menu title; the menu appears only if some column is `hideable` |
+
+## Rows with a table context (`TableRowCtx<C>` + `virtual_table_with`)
+
+When cells need per-table data (image bitness for VA width, locale, value
+formatting), implement `TableRowCtx<C>` instead of `TableRow` and call
+`virtual_table_with(ui, id, &rows, &ctx, …)` — every method gets
+`ctx: &C`. Any `TableRow` is automatically a `TableRowCtx<()>`.
+
+Row-level hooks (both traits):
+
+- `compare_dir(other, col, asc)` — direction-aware ordering; override to
+  keep "unknown" (`None`) values last in both directions.
+- `key()` — stable row key (id, address): when `rows_version` changes the
+  selection and the cursor are re-resolved by key, so collapsing a group or
+  an external filter never moves the selection to a foreign row.
+  `TableState::remap_selection(f)` does it manually for any mapping.
+- `hover_text(col)` — tooltip for a cell; `TableEvents::hovered` reports
+  the `(row, col)` under the pointer either way.
+
+Columns: `Sizing::Chars(n)` (`ColumnDef::chars(16)`) sizes a column to `n`
+monospace glyphs + padding + sort arrow; `sort_external(true)` makes the
+header toggle `state.sort` and emit `sort_changed` while the widget keeps
+the source order (grouped lists, server-side sort). The header label always
+uses `font_ui`, so Cyrillic titles of mono columns render properly.
+
+Read-only views of the frame: `state.visible_len()`, `state.view()`
+(display → source indices as drawn), `state.cursor()`,
+`TableEvents::shown`. Layout constants `CELL_PAD_X`, `HEADER_PAD_X`,
+`SORT_ARROW_W`, `SCROLLBAR_W` are public.
 
 ## Events (`TableEvents`)
 
@@ -97,6 +128,8 @@ Indices are **always** in the original `rows[]` order, not the sorted view.
 - `cell_clicked: Option<(row, col)>` — for `Button` / `Checkbox`
 - `checkbox_toggled: Option<(row, col)>` — you own the `bool`
 - `cell_edit_committed: Option<(row, col, String)>` — apply to your model
+- `hovered: Option<(row, col)>` — cell under the pointer
+- `shown: usize` — rows that passed the filter ("shown N of M")
 
 ## Performance notes
 

@@ -45,9 +45,108 @@ pub trait TableRow {
     /// ключа сортировки.
     fn compare(&self, other: &Self, col: usize) -> std::cmp::Ordering;
 
+    /// Направленное сравнение. По умолчанию — [`Self::compare`] с
+    /// разворотом при `asc == false`. Переопределите, если направление
+    /// должно менять не всё: «`None` (неизвестное значение) всегда
+    /// последними» независимо от порядка.
+    fn compare_dir(&self, other: &Self, col: usize, asc: bool) -> std::cmp::Ordering {
+        let o = self.compare(other, col);
+        if asc { o } else { o.reverse() }
+    }
+
     /// Совпадение с фильтром (регистронезависимо — забота реализации).
     /// Аналогично `compare`, зовётся только при пересборке индекса.
     fn matches(&self, needle: &str) -> bool;
+
+    /// Устойчивый ключ строки (id объекта, адрес). Если задан, при смене
+    /// `rows_version` виджет переносит выделение и курсор по ключам, а не по
+    /// номерам строк — сворачивание группы или внешний фильтр не уводят
+    /// выделение на чужую строку.
+    fn key(&self) -> Option<u64> {
+        None
+    }
+
+    /// Текст подсказки при наведении на ячейку `col` (виджет покажет
+    /// tooltip). `None` — без подсказки.
+    fn hover_text(&self, _col: usize) -> Option<String> {
+        None
+    }
+}
+
+/// Строка с **контекстом таблицы** — то же, что [`TableRow`], но каждый
+/// метод получает `ctx: &C` (разрядность образа, локаль, тема значений…),
+/// чтобы per-table данные не хранились в каждой строке. Используется с
+/// [`crate::virtual_table_with`]. Любой [`TableRow`] автоматически
+/// реализует `TableRowCtx<()>`.
+pub trait TableRowCtx<C: ?Sized> {
+    /// См. [`TableRow::cell`].
+    fn cell(&self, ctx: &C, col: usize, out: &mut String);
+    /// См. [`TableRow::row_style`].
+    fn row_style(&self, _ctx: &C) -> Option<RowStyle> {
+        None
+    }
+    /// См. [`TableRow::cell_style`].
+    fn cell_style(&self, _ctx: &C, _col: usize) -> Option<CellStyle> {
+        None
+    }
+    /// См. [`TableRow::cell_kind`].
+    fn cell_kind(&self, _ctx: &C, _col: usize) -> CellKind {
+        CellKind::Text
+    }
+    /// См. [`TableRow::cell_editable`].
+    fn cell_editable(&self, _ctx: &C, _col: usize) -> bool {
+        false
+    }
+    /// См. [`TableRow::compare`].
+    fn compare(&self, ctx: &C, other: &Self, col: usize) -> std::cmp::Ordering;
+    /// См. [`TableRow::compare_dir`].
+    fn compare_dir(&self, ctx: &C, other: &Self, col: usize, asc: bool) -> std::cmp::Ordering {
+        let o = self.compare(ctx, other, col);
+        if asc { o } else { o.reverse() }
+    }
+    /// См. [`TableRow::matches`].
+    fn matches(&self, ctx: &C, needle: &str) -> bool;
+    /// См. [`TableRow::key`].
+    fn key(&self, _ctx: &C) -> Option<u64> {
+        None
+    }
+    /// См. [`TableRow::hover_text`].
+    fn hover_text(&self, _ctx: &C, _col: usize) -> Option<String> {
+        None
+    }
+}
+
+impl<R: TableRow> TableRowCtx<()> for R {
+    fn cell(&self, _ctx: &(), col: usize, out: &mut String) {
+        TableRow::cell(self, col, out);
+    }
+    fn row_style(&self, _ctx: &()) -> Option<RowStyle> {
+        TableRow::row_style(self)
+    }
+    fn cell_style(&self, _ctx: &(), col: usize) -> Option<CellStyle> {
+        TableRow::cell_style(self, col)
+    }
+    fn cell_kind(&self, _ctx: &(), col: usize) -> CellKind {
+        TableRow::cell_kind(self, col)
+    }
+    fn cell_editable(&self, _ctx: &(), col: usize) -> bool {
+        TableRow::cell_editable(self, col)
+    }
+    fn compare(&self, _ctx: &(), other: &Self, col: usize) -> std::cmp::Ordering {
+        TableRow::compare(self, other, col)
+    }
+    fn compare_dir(&self, _ctx: &(), other: &Self, col: usize, asc: bool) -> std::cmp::Ordering {
+        TableRow::compare_dir(self, other, col, asc)
+    }
+    fn matches(&self, _ctx: &(), needle: &str) -> bool {
+        TableRow::matches(self, needle)
+    }
+    fn key(&self, _ctx: &()) -> Option<u64> {
+        TableRow::key(self)
+    }
+    fn hover_text(&self, _ctx: &(), col: usize) -> Option<String> {
+        TableRow::hover_text(self, col)
+    }
 }
 
 /// Политика ширины колонки.
@@ -60,6 +159,10 @@ pub enum Sizing {
     /// «Столько, сколько нужно заголовку» + рабочий отступ; остаток —
     /// поверх `Stretch`.
     Auto,
+    /// Ширина под `n` символов моноширинного шрифта темы (+ отступы +
+    /// стрелка сортировки, если колонка сортируемая): VA на 16 hex-цифр,
+    /// PID на 6 и т.п. — без подгона констант на стороне потребителя.
+    Chars(u16),
 }
 
 /// Выравнивание содержимого ячейки.
@@ -91,6 +194,10 @@ pub struct ColumnDef {
     pub mono: bool,
     /// Можно ли скрыть колонку через контекстное меню заголовка.
     pub hideable: bool,
+    /// Сортировка «внешняя»: клик по заголовку меняет `state.sort` и даёт
+    /// `sort_changed`, но виджет **не** переупорядочивает строки — порядок
+    /// задаёт потребитель (группы, серверная сортировка).
+    pub sort_external: bool,
 }
 
 impl ColumnDef {
@@ -104,7 +211,22 @@ impl ColumnDef {
             sortable: true,
             mono: false,
             hideable: true,
+            sort_external: false,
         }
+    }
+
+    /// Ширина под `n` символов моноширинного шрифта.
+    #[must_use]
+    pub fn chars(mut self, n: u16) -> Self {
+        self.sizing = Sizing::Chars(n);
+        self
+    }
+
+    /// Порядок строк задаёт потребитель (см. поле `sort_external`).
+    #[must_use]
+    pub fn sort_external(mut self, on: bool) -> Self {
+        self.sort_external = on;
+        self
     }
 
     #[must_use]
@@ -233,6 +355,12 @@ pub struct TableConfig {
     /// прокрутит вверх — follow-режим временно отключается. По умолчанию
     /// `false` (потребитель должен явно opt-in для лог-подобных таблиц).
     pub auto_scroll_on_append: bool,
+    /// Прокрутка целыми строками (как в IDA): колесо накапливается дробно,
+    /// но рисуется по целой строке — текст не мылится на дробных пикселях.
+    pub snap_scroll: bool,
+    /// Подпись контекстного меню заголовка (список скрываемых колонок).
+    /// Меню не показывается, если ни одна колонка не `hideable`.
+    pub columns_menu_title: &'static str,
 }
 
 impl Default for TableConfig {
@@ -251,6 +379,8 @@ impl Default for TableConfig {
             copy_to_clipboard: true,
             text_editable: false,
             auto_scroll_on_append: false,
+            snap_scroll: true,
+            columns_menu_title: "Колонки",
         }
     }
 }
@@ -327,6 +457,11 @@ pub struct TableEvents {
     /// Пользователь закоммитил редактирование ячейки Enter'ом.
     /// `(source_row, col, new_value)`. Потребитель применяет к своей модели.
     pub cell_edit_committed: Option<(usize, usize, String)>,
+    /// Ячейка под указателем мыши `(source_row, col)` — для собственных
+    /// подсказок/подсветки (сам виджет показывает `TableRow::hover_text`).
+    pub hovered: Option<(usize, usize)>,
+    /// Сколько строк прошло фильтр (для «показано N из M»).
+    pub shown: usize,
 }
 
 /// Тип содержимого ячейки. Виджет диспатчит рендер по этому значению.

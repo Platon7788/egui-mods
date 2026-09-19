@@ -15,8 +15,9 @@ mod widget;
 
 pub use api::{
     Align, Borders, CellKind, CellStyle, ColumnDef, RowStyle, Selection, Sizing, TableConfig,
-    TableEvents, TableRow, TableTheme,
+    TableEvents, TableRow, TableRowCtx, TableTheme,
 };
 pub use index::IndexCache;
+pub use layout::{CELL_PAD_X, SORT_ARROW_W};
 pub use state::TableState;
-pub use widget::virtual_table;
+pub use widget::{HEADER_PAD_X, SCROLLBAR_W, virtual_table, virtual_table_with};
