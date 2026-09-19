@@ -15,6 +15,7 @@
 pub mod config;
 pub mod events;
 pub mod keymap;
+pub(crate) mod layout;
 pub mod patches;
 pub mod regions;
 pub mod source;
