@@ -1,0 +1,39 @@
+//! # egui-graph
+//!
+//! Универсальный движок графов для egui 0.36: слоистая раскладка
+//! (Sugiyama: циклы → слои → dummy → barycenter → Brandes–Köpf) с
+//! ортогональным роутингом рёбер по дорожкам, камера с плавным zoom к
+//! курсору, выделение (клик / Ctrl / Shift / рамка), перетаскивание узлов,
+//! клавиатурная навигация, миникарта, LOD и кэш галлей по ступеням zoom,
+//! анимации перестроения/фокусировки, экспорт DOT и SVG.
+//!
+//! Первый потребитель — CFG в дизассемблере (узел = базовый блок, тело —
+//! строки листинга), второй — редактор потоков задач (`LayoutKind::Manual`,
+//! `Direction::LeftRight`). Крейт ничего не знает о дизассемблере: адаптер
+//! `egui-listing` — под фичей `listing`.
+//!
+//! Данные у потребителя ([`Graph`]), состояние у виджета ([`GraphState`]),
+//! события наружу ([`GraphEvents`]). Дизайн: `docs/superpowers/specs/2026-09-19-egui-graph-design.md`.
+
+pub mod body;
+pub mod camera;
+pub mod config;
+pub mod events;
+pub mod graph;
+pub mod ids;
+pub mod layout;
+pub mod theme;
+pub mod view;
+
+pub use body::{Body, FontKind, LineBuilder, LineMeta, LineRef, Span};
+pub use camera::Camera;
+pub use config::{
+    Corner, Direction, EdgeStyle, GraphConfig, GridStyle, InputConfig, InputPreset, LayoutConfig,
+    LayoutKind, LodConfig, MinimapConfig,
+};
+pub use events::{ContextTarget, GraphEvents, Hint, HintKind, HintLine};
+pub use graph::{Edge, EdgeKind, Graph, Node, NodeBuilder, NodeKind};
+pub use ids::{EdgeId, NodeId};
+pub use layout::{EdgePath, Layer, LayoutEdge, LayoutInput, LayoutResult, layout, round_corners};
+pub use theme::{ACCENT, GraphTheme};
+pub use view::{GraphView, NoView};

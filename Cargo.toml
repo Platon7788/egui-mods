@@ -8,6 +8,7 @@ members = [
     "egui-tabs",
     "egui-window",
     "egui-listing",
+    "egui-graph",
 ]
 
 [workspace.package]

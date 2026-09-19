@@ -1,0 +1,35 @@
+[package]
+name         = "egui-graph"
+version      = "0.1.0"
+description  = "Движок графов для egui: слоистая раскладка (Sugiyama) с ортогональным роутингом, камера, выделение, миникарта, LOD, экспорт DOT/SVG"
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+authors.workspace      = true
+
+[dependencies]
+egui.workspace     = true
+epaint.workspace   = true
+emath.workspace    = true
+egui-mods-core     = { path = "../egui-mods-core" }
+foldhash.workspace = true
+smol_str.workspace = true
+smallvec.workspace = true
+# Адаптер под листинг дизассемблера (тело узла из `egui_listing::Line`).
+# Опционален: без фичи крейт ничего не знает о дизассемблере.
+egui-listing       = { path = "../egui-listing", optional = true }
+
+[features]
+default = []
+listing = ["dep:egui-listing"]
+
+[dev-dependencies]
+eframe = { version = "0.36", default-features = false, features = ["glow", "default_fonts"] }
+
+[[example]]
+name = "graph-demo"
+path = "examples/demo.rs"
+
+[lints]
+workspace = true

@@ -1,0 +1,658 @@
+//! Роутинг рёбер: порты по граням, дорожки в зазорах между слоями,
+//! внешние каналы обратных рёбер, петли, скругления. Плюс `Manual`.
+//!
+//! Зазоры нумеруются `0..=nl`: зазор `g` — *над* слоем `g` (зазор `nl` —
+//! под последним). Сегмент между слоями `i` и `i+1` лежит в зазоре `i+1`.
+//!
+//! Порядок дорожек в зазоре (сверху вниз): нижние горизонтали обратных
+//! рёбер (оба «хвоста» вверх — короткие стубы у источника), затем прямые
+//! сегменты «влево» (по возрастанию x) и «вправо» (по убыванию x) — они
+//! могут делить дорожки, затем верхние горизонтали обратных рёбер (оба
+//! хвоста вниз, у цели). Внутри одного направления более «внутренний»
+//! сегмент идёт ниже — так избегаются лишние пересечения со стубами.
+
+use egui::{Pos2, Rect, Vec2};
+
+use super::{EdgePath, LayoutConfig, LayoutInput, LayoutResult, Lg, radius_for, round_corners};
+
+/// Длина стрелки (графовые единицы).
+pub(crate) const ARROW_LEN: f32 = 8.0;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Group {
+    BackLower,
+    Left,
+    Right,
+    BackUpper,
+}
+
+struct Seg {
+    gap: usize,
+    x0: f32,
+    x1: f32,
+    group: Group,
+    /// Куда записать дорожку: `(chain seg index)` или `(back index, lower?)`.
+    target: SegTarget,
+}
+
+#[derive(Clone, Copy)]
+enum SegTarget {
+    Chain(usize),
+    Back(usize, bool),
+}
+
+/// Результат первой фазы роутинга (до Y).
+pub(crate) struct Routed {
+    pub tracks_per_gap: Vec<u32>,
+    /// Начало точек/маршрутов этой компоненты в `LayoutResult`.
+    pub points_start: usize,
+    pub paths_start: usize,
+    /// По цепочке: x выходного порта у источника, x входного у цели.
+    chain_out_x: Vec<f32>,
+    chain_in_x: Vec<f32>,
+    /// По сегменту цепочки (глобальный индекс): дорожка или `None` (прямой).
+    seg_track: Vec<Option<u32>>,
+    seg_start: Vec<usize>,
+    /// Обратные рёбра: x порта выхода, x канала, x порта входа, дорожки.
+    back_out_x: Vec<f32>,
+    back_channel_x: Vec<f32>,
+    back_in_x: Vec<f32>,
+    back_track: Vec<(u32, u32)>,
+}
+
+fn node_top_bottom(lg: &Lg, ys: &[(f32, f32)], v: u32) -> (f32, f32) {
+    let y0 = ys[lg.rank[v as usize] as usize].0;
+    (y0, y0 + lg.height[v as usize])
+}
+
+/// Фаза 1: порты, каналы, дорожки.
+pub(crate) fn route(lg: &Lg, x: &[f32], cfg: &LayoutConfig) -> Routed {
+    let n = lg.n;
+    let nl = lg.layers.len();
+    let nc = lg.chains.len();
+    let nb = lg.back.len();
+
+    // Каналы обратных рёбер: короткие — ближе к узлам.
+    let mut back_order: Vec<usize> = (0..nb).collect();
+    back_order.sort_by_key(|&i| {
+        let (e, u, v) = lg.back[i];
+        (lg.rank[u as usize] - lg.rank[v as usize], e)
+    });
+    let mut chan_used = vec![0u32; nl];
+    let mut back_channel_x = vec![0.0f32; nb];
+    for &bi in &back_order {
+        let (_, u, v) = lg.back[bi];
+        let r0 = lg.rank[v as usize] as usize;
+        let r1 = lg.rank[u as usize] as usize;
+        let mut min_x = f32::INFINITY;
+        let mut k = 0u32;
+        for (layer, used) in lg.layers[r0..=r1].iter().zip(&chan_used[r0..=r1]) {
+            for &w in layer {
+                min_x = min_x.min(x[w as usize] - lg.width[w as usize] * 0.5);
+            }
+            k = k.max(*used);
+        }
+        for used in &mut chan_used[r0..=r1] {
+            *used = k + 1;
+        }
+        back_channel_x[bi] = min_x - cfg.channel_gap * (k as f32 + 1.0);
+    }
+
+    // Выходы/входы реальных вершин: (x следующей/предыдущей точки, что это).
+    // exit: (v, next_x, Chain(c) | Back(b))
+    let mut exits: Vec<Vec<(f32, SegTarget)>> = vec![Vec::new(); n];
+    let mut entries: Vec<Vec<(f32, SegTarget)>> = vec![Vec::new(); n];
+    for (c, ch) in lg.chains.iter().enumerate() {
+        let verts = &lg.chain_verts[ch.verts.0 as usize..ch.verts.1 as usize];
+        let v0 = verts[0];
+        let vt = verts[verts.len() - 1];
+        let next_x = x[verts[1] as usize];
+        let prev_x = x[verts[verts.len() - 2] as usize];
+        exits[v0 as usize].push((next_x, SegTarget::Chain(c)));
+        entries[vt as usize].push((prev_x, SegTarget::Chain(c)));
+    }
+    for (b, &(_, u, v)) in lg.back.iter().enumerate() {
+        exits[u as usize].push((back_channel_x[b], SegTarget::Back(b, true)));
+        entries[v as usize].push((back_channel_x[b], SegTarget::Back(b, false)));
+    }
+    let mut chain_out_x = vec![0.0f32; nc];
+    let mut chain_in_x = vec![0.0f32; nc];
+    let mut back_out_x = vec![0.0f32; nb];
+    let mut back_in_x = vec![0.0f32; nb];
+    let pad = cfg.port_spacing * 0.5;
+    let assign_ports =
+        |list: &mut Vec<(f32, SegTarget)>, v: u32, out: &mut Vec<f32>, back: &mut Vec<f32>| {
+            list.sort_by(|a, b| {
+                a.0.total_cmp(&b.0).then_with(|| match (a.1, b.1) {
+                    (SegTarget::Chain(i), SegTarget::Chain(j)) => i.cmp(&j),
+                    (SegTarget::Back(i, _), SegTarget::Back(j, _)) => i.cmp(&j),
+                    (SegTarget::Back(..), _) => std::cmp::Ordering::Less,
+                    _ => std::cmp::Ordering::Greater,
+                })
+            });
+            let k = list.len();
+            if k == 0 {
+                return;
+            }
+            // Реальная ширина узла (без резерва под петлю): порты — вдоль неё.
+            let w = lg.width[v as usize]
+                - if lg.has_loop[v as usize] {
+                    cfg.channel_gap + 4.0
+                } else {
+                    0.0
+                };
+            let cx = x[v as usize] - lg.width[v as usize] * 0.5 + w * 0.5;
+            let s = if k > 1 {
+                cfg.port_spacing
+                    .min((w - 2.0 * pad).max(0.0) / (k as f32 - 1.0))
+            } else {
+                0.0
+            };
+            for (j, (_, t)) in list.iter().enumerate() {
+                let px = cx + (j as f32 - (k as f32 - 1.0) * 0.5) * s;
+                match *t {
+                    SegTarget::Chain(c) => out[c] = px,
+                    SegTarget::Back(b, _) => back[b] = px,
+                }
+            }
+        };
+    for v in 0..n as u32 {
+        assign_ports(&mut exits[v as usize], v, &mut chain_out_x, &mut back_out_x);
+        assign_ports(&mut entries[v as usize], v, &mut chain_in_x, &mut back_in_x);
+    }
+
+    // Сегменты зазоров.
+    let mut seg_start = Vec::with_capacity(nc + 1);
+    let mut total_segs = 0usize;
+    for ch in &lg.chains {
+        seg_start.push(total_segs);
+        total_segs += (ch.verts.1 - ch.verts.0) as usize - 1;
+    }
+    seg_start.push(total_segs);
+    let mut segs: Vec<Seg> = Vec::new();
+    let mut seg_track = vec![None; total_segs];
+    for (c, ch) in lg.chains.iter().enumerate() {
+        let verts = &lg.chain_verts[ch.verts.0 as usize..ch.verts.1 as usize];
+        for j in 0..verts.len() - 1 {
+            let a = verts[j];
+            let b = verts[j + 1];
+            let x0 = if j == 0 {
+                chain_out_x[c]
+            } else {
+                x[a as usize]
+            };
+            let x1 = if j + 2 == verts.len() {
+                chain_in_x[c]
+            } else {
+                x[b as usize]
+            };
+            if (x0 - x1).abs() < 0.5 {
+                continue;
+            }
+            segs.push(Seg {
+                gap: lg.rank[a as usize] as usize + 1,
+                x0,
+                x1,
+                group: if x1 < x0 { Group::Left } else { Group::Right },
+                target: SegTarget::Chain(seg_start[c] + j),
+            });
+        }
+    }
+    for (b, &(_, u, v)) in lg.back.iter().enumerate() {
+        segs.push(Seg {
+            gap: lg.rank[u as usize] as usize + 1,
+            x0: back_out_x[b],
+            x1: back_channel_x[b],
+            group: Group::BackLower,
+            target: SegTarget::Back(b, true),
+        });
+        segs.push(Seg {
+            gap: lg.rank[v as usize] as usize,
+            x0: back_channel_x[b],
+            x1: back_in_x[b],
+            group: Group::BackUpper,
+            target: SegTarget::Back(b, false),
+        });
+    }
+
+    // Дорожки по зазорам.
+    let mut tracks_per_gap = vec![0u32; nl + 1];
+    let mut back_track = vec![(0u32, 0u32); nb];
+    let mut by_gap: Vec<Vec<usize>> = vec![Vec::new(); nl + 1];
+    for (i, s) in segs.iter().enumerate() {
+        by_gap[s.gap].push(i);
+    }
+    let half = cfg.track_gap * 0.5;
+    let mut occupancy: Vec<Vec<(f32, f32)>> = Vec::new();
+    let mut placed: Vec<(usize, u32)> = Vec::new(); // (seg, track) в этом зазоре
+    for (g, list) in by_gap.iter().enumerate() {
+        if list.is_empty() {
+            continue;
+        }
+        occupancy.clear();
+        placed.clear();
+        let mut max_track: i64 = -1;
+        let groups = [
+            Group::BackLower,
+            Group::Left,
+            Group::Right,
+            Group::BackUpper,
+        ];
+        let mut base_after_backlower = 0u32;
+        for grp in groups {
+            let mut members: Vec<usize> = list
+                .iter()
+                .copied()
+                .filter(|&i| segs[i].group == grp)
+                .collect();
+            if members.is_empty() {
+                continue;
+            }
+            match grp {
+                Group::Left | Group::BackLower | Group::BackUpper => {
+                    members.sort_by(|&a, &b| {
+                        segs[a]
+                            .x0
+                            .min(segs[a].x1)
+                            .total_cmp(&segs[b].x0.min(segs[b].x1))
+                            .then(a.cmp(&b))
+                    });
+                }
+                Group::Right => {
+                    members.sort_by(|&a, &b| {
+                        segs[b]
+                            .x0
+                            .max(segs[b].x1)
+                            .total_cmp(&segs[a].x0.max(segs[a].x1))
+                            .then(a.cmp(&b))
+                    });
+                }
+            }
+            let min_track = match grp {
+                Group::BackLower => 0,
+                Group::Left | Group::Right => base_after_backlower,
+                Group::BackUpper => (max_track + 1) as u32,
+            };
+            for &si in &members {
+                let s = &segs[si];
+                let lo = s.x0.min(s.x1);
+                let hi = s.x0.max(s.x1);
+                let mut t = min_track;
+                if matches!(grp, Group::Left | Group::Right) {
+                    for &(pj, pt) in &placed {
+                        let p = &segs[pj];
+                        if p.group == grp {
+                            let plo = p.x0.min(p.x1);
+                            let phi = p.x0.max(p.x1);
+                            if plo < hi && lo < phi {
+                                t = t.max(pt + 1);
+                            }
+                        }
+                    }
+                }
+                loop {
+                    while occupancy.len() <= t as usize {
+                        occupancy.push(Vec::new());
+                    }
+                    let free = occupancy[t as usize]
+                        .iter()
+                        .all(|&(a, b)| hi + half <= a || b + half <= lo);
+                    if free {
+                        break;
+                    }
+                    t += 1;
+                }
+                occupancy[t as usize].push((lo, hi));
+                placed.push((si, t));
+                max_track = max_track.max(i64::from(t));
+                match s.target {
+                    SegTarget::Chain(k) => seg_track[k] = Some(t),
+                    SegTarget::Back(b, lower) => {
+                        if lower {
+                            back_track[b].0 = t;
+                        } else {
+                            back_track[b].1 = t;
+                        }
+                    }
+                }
+            }
+            if grp == Group::BackLower {
+                base_after_backlower = (max_track + 1) as u32;
+            }
+        }
+        tracks_per_gap[g] = (max_track + 1) as u32;
+    }
+
+    Routed {
+        tracks_per_gap,
+        points_start: 0,
+        paths_start: 0,
+        chain_out_x,
+        chain_in_x,
+        seg_track,
+        seg_start,
+        back_out_x,
+        back_channel_x,
+        back_in_x,
+        back_track,
+    }
+}
+
+/// Y дорожки `t` в зазоре `g`.
+fn track_y(
+    gap_top: &[f32],
+    tracks: &[u32],
+    g: usize,
+    t: u32,
+    nl: usize,
+    cfg: &LayoutConfig,
+) -> f32 {
+    let lead = if g == 0 || g == nl {
+        0.0
+    } else {
+        cfg.layer_gap * 0.5
+    };
+    let _ = tracks;
+    gap_top[g] + lead + (t as f32 + 0.5) * cfg.track_gap
+}
+
+/// Фаза 2: точки маршрутов, прямоугольники узлов.
+pub(crate) fn finish(
+    lg: &Lg,
+    x: &[f32],
+    ys: &super::coords::Ys,
+    routed: &mut Routed,
+    cfg: &LayoutConfig,
+    input: &LayoutInput<'_>,
+    res: &mut LayoutResult,
+) {
+    let nl = lg.layers.len();
+    routed.points_start = res.points.len();
+    routed.paths_start = res.paths.len();
+    let transpose = input.cfg.direction == super::Direction::LeftRight;
+    // Прямоугольники реальных узлов (абстрактные оси).
+    for (v, &slot) in lg.slot.iter().enumerate().take(lg.n) {
+        let s = input.sizes[slot as usize];
+        let size = if transpose { Vec2::new(s.y, s.x) } else { s };
+        let left = x[v] - lg.width[v] * 0.5;
+        let top = ys.layers[lg.rank[v] as usize].0;
+        res.rects[slot as usize] = Rect::from_min_size(Pos2::new(left, top), size);
+    }
+    let radius = radius_for(cfg.edge_style, cfg.edge_radius);
+    let mut raw: Vec<Pos2> = Vec::new();
+    let mut rounded: Vec<Pos2> = Vec::new();
+    let push_path = |raw: &mut Vec<Pos2>,
+                     rounded: &mut Vec<Pos2>,
+                     res: &mut LayoutResult,
+                     edge: u32,
+                     reversed: bool,
+                     self_loop: bool,
+                     arrow: (Pos2, Vec2),
+                     label_at: Pos2| {
+        round_corners(raw, radius, rounded);
+        let start = res.points.len() as u32;
+        res.points.extend_from_slice(rounded);
+        let end = res.points.len() as u32;
+        let mut bbox = Rect::NOTHING;
+        for p in rounded.iter() {
+            bbox = bbox.union(Rect::from_min_max(*p, *p));
+        }
+        bbox = bbox.union(Rect::from_min_max(arrow.0, arrow.0));
+        res.paths.push(EdgePath {
+            edge,
+            points: (start, end),
+            reversed,
+            self_loop,
+            arrow,
+            label_at,
+            bbox,
+        });
+    };
+    let ly = &ys.layers;
+    let gt = &ys.gap_top;
+    let tr = &routed.tracks_per_gap;
+
+    // Прямые цепочки.
+    for (c, ch) in lg.chains.iter().enumerate() {
+        let verts = &lg.chain_verts[ch.verts.0 as usize..ch.verts.1 as usize];
+        let edge_slot = lg.ledges[ch.edge].id;
+        raw.clear();
+        let v0 = verts[0];
+        let vt = verts[verts.len() - 1];
+        let (_, bottom0) = node_top_bottom(lg, ly, v0);
+        let (top_t, _) = node_top_bottom(lg, ly, vt);
+        let out_x = routed.chain_out_x[c];
+        let in_x = routed.chain_in_x[c];
+        if cfg.edge_style == super::EdgeStyle::Straight {
+            raw.push(Pos2::new(out_x, bottom0));
+            let end = Pos2::new(in_x, top_t);
+            let d = end - raw[0];
+            let len = d.length().max(1e-3);
+            let dir = d / len;
+            raw.push(end - dir * ARROW_LEN);
+            let label_at = raw[0] + dir * 8.0 + Vec2::new(3.0, 0.0);
+            push_path(
+                &mut raw,
+                &mut rounded,
+                res,
+                edge_slot,
+                false,
+                false,
+                (end, dir),
+                label_at,
+            );
+            continue;
+        }
+        raw.push(Pos2::new(out_x, bottom0));
+        for j in 0..verts.len() - 1 {
+            let a = verts[j];
+            let b = verts[j + 1];
+            let xa = if j == 0 { out_x } else { x[a as usize] };
+            let xb = if j + 2 == verts.len() {
+                in_x
+            } else {
+                x[b as usize]
+            };
+            let g = lg.rank[a as usize] as usize + 1;
+            if let Some(t) = routed.seg_track[routed.seg_start[c] + j] {
+                let yt = track_y(gt, tr, g, t, nl, cfg);
+                raw.push(Pos2::new(xa, yt));
+                raw.push(Pos2::new(xb, yt));
+            }
+            let (top_b, _) = node_top_bottom(lg, ly, b);
+            raw.push(Pos2::new(xb, top_b));
+        }
+        // Укоротить на стрелку.
+        let last = raw.len() - 1;
+        raw[last].y -= ARROW_LEN;
+        let label_at = Pos2::new(out_x + 3.0, bottom0 + 3.0);
+        push_path(
+            &mut raw,
+            &mut rounded,
+            res,
+            edge_slot,
+            false,
+            false,
+            (Pos2::new(in_x, top_t), Vec2::new(0.0, 1.0)),
+            label_at,
+        );
+    }
+
+    // Обратные рёбра.
+    for (b, &(ei, u, v)) in lg.back.iter().enumerate() {
+        let edge_slot = lg.ledges[ei].id;
+        raw.clear();
+        let (_, bottom_u) = node_top_bottom(lg, ly, u);
+        let (top_v, _) = node_top_bottom(lg, ly, v);
+        let pu = routed.back_out_x[b];
+        let pv = routed.back_in_x[b];
+        let cx = routed.back_channel_x[b];
+        let (t_lo, t_hi) = routed.back_track[b];
+        let y_lo = track_y(gt, tr, lg.rank[u as usize] as usize + 1, t_lo, nl, cfg);
+        let y_hi = track_y(gt, tr, lg.rank[v as usize] as usize, t_hi, nl, cfg);
+        raw.push(Pos2::new(pu, bottom_u));
+        raw.push(Pos2::new(pu, y_lo));
+        raw.push(Pos2::new(cx, y_lo));
+        raw.push(Pos2::new(cx, y_hi));
+        raw.push(Pos2::new(pv, y_hi));
+        raw.push(Pos2::new(pv, top_v - ARROW_LEN));
+        let label_at = Pos2::new(pu + 3.0, bottom_u + 3.0);
+        push_path(
+            &mut raw,
+            &mut rounded,
+            res,
+            edge_slot,
+            true,
+            false,
+            (Pos2::new(pv, top_v), Vec2::new(0.0, 1.0)),
+            label_at,
+        );
+    }
+
+    // Петли: справа от узла.
+    for &(ei, v) in &lg.self_loops {
+        let edge_slot = lg.ledges[ei].id;
+        raw.clear();
+        let slot = lg.slot[v as usize];
+        let r = res.rects[slot as usize];
+        let (top, _) = node_top_bottom(lg, ly, v);
+        let h = r.height();
+        let right = r.max.x;
+        let y_a = top + h * 0.3;
+        let y_b = top + h * 0.7;
+        raw.push(Pos2::new(right, y_a));
+        raw.push(Pos2::new(right + cfg.channel_gap, y_a));
+        raw.push(Pos2::new(right + cfg.channel_gap, y_b));
+        raw.push(Pos2::new(right + ARROW_LEN, y_b));
+        let label_at = Pos2::new(right + 3.0, y_a - 3.0);
+        push_path(
+            &mut raw,
+            &mut rounded,
+            res,
+            edge_slot,
+            true,
+            true,
+            (Pos2::new(right, y_b), Vec2::new(-1.0, 0.0)),
+            label_at,
+        );
+    }
+}
+
+/// `Manual`: позиции из `Node::pos`, простые маршруты без дорожек.
+pub(crate) fn manual(input: &LayoutInput<'_>, res: &mut LayoutResult) {
+    let cfg = input.cfg;
+    let transpose = cfg.direction == super::Direction::LeftRight;
+    let t = |p: Pos2| if transpose { Pos2::new(p.y, p.x) } else { p };
+    let ts = |s: Vec2| if transpose { Vec2::new(s.y, s.x) } else { s };
+    // Сетка для узлов без позиции.
+    let mut cell = Vec2::ZERO;
+    for (i, a) in input.alive.iter().enumerate() {
+        if *a {
+            cell = cell.max(ts(input.sizes[i]));
+        }
+    }
+    cell += Vec2::new(cfg.node_gap * 2.0, cfg.layer_gap);
+    let mut auto_i = 0usize;
+    for slot in 0..input.alive.len() {
+        if !input.alive[slot] {
+            continue;
+        }
+        let size = ts(input.sizes[slot]);
+        let pos = match input.manual_pos[slot] {
+            Some(p) => t(p),
+            None => {
+                let col = (auto_i % 8) as f32;
+                let row = (auto_i / 8) as f32;
+                auto_i += 1;
+                Pos2::new(col * cell.x, row * cell.y)
+            }
+        };
+        res.rects[slot] = Rect::from_min_size(pos, size);
+    }
+    let radius = radius_for(cfg.edge_style, cfg.edge_radius);
+    let mut raw = Vec::new();
+    let mut rounded = Vec::new();
+    for e in input.edges {
+        if !input.alive[e.from as usize] || !input.alive[e.to as usize] {
+            continue;
+        }
+        let a = res.rects[e.from as usize];
+        let b = res.rects[e.to as usize];
+        raw.clear();
+        let (arrow, label_at) = if e.from == e.to {
+            let y_a = a.min.y + a.height() * 0.3;
+            let y_b = a.min.y + a.height() * 0.7;
+            raw.push(Pos2::new(a.max.x, y_a));
+            raw.push(Pos2::new(a.max.x + cfg.channel_gap, y_a));
+            raw.push(Pos2::new(a.max.x + cfg.channel_gap, y_b));
+            raw.push(Pos2::new(a.max.x + ARROW_LEN, y_b));
+            (
+                (Pos2::new(a.max.x, y_b), Vec2::new(-1.0, 0.0)),
+                Pos2::new(a.max.x + 3.0, y_a - 3.0),
+            )
+        } else if cfg.edge_style == super::EdgeStyle::Straight {
+            let start = a.center_bottom();
+            let end = b.center_top();
+            let d = end - start;
+            let dir = d / d.length().max(1e-3);
+            raw.push(start);
+            raw.push(end - dir * ARROW_LEN);
+            ((end, dir), start + dir * 8.0)
+        } else {
+            let start = Pos2::new(a.center().x, a.max.y);
+            let end = Pos2::new(b.center().x, b.min.y);
+            raw.push(start);
+            if end.y >= start.y + cfg.layer_gap {
+                let mid = start.y + (end.y - start.y) * 0.5;
+                raw.push(Pos2::new(start.x, mid));
+                raw.push(Pos2::new(end.x, mid));
+            } else {
+                // Обход: вниз, влево от обоих, вверх, вправо.
+                let y1 = start.y + cfg.layer_gap * 0.5;
+                let xl = a.min.x.min(b.min.x) - cfg.channel_gap;
+                let y2 = end.y - cfg.layer_gap * 0.5;
+                raw.push(Pos2::new(start.x, y1));
+                raw.push(Pos2::new(xl, y1));
+                raw.push(Pos2::new(xl, y2));
+                raw.push(Pos2::new(end.x, y2));
+            }
+            raw.push(Pos2::new(end.x, end.y - ARROW_LEN));
+            (
+                (end, Vec2::new(0.0, 1.0)),
+                Pos2::new(start.x + 3.0, start.y + 3.0),
+            )
+        };
+        round_corners(&raw, radius, &mut rounded);
+        let start = res.points.len() as u32;
+        res.points.extend_from_slice(&rounded);
+        let end = res.points.len() as u32;
+        let mut bbox = Rect::NOTHING;
+        for p in &rounded {
+            bbox = bbox.union(Rect::from_min_max(*p, *p));
+        }
+        bbox = bbox.union(Rect::from_min_max(arrow.0, arrow.0));
+        res.paths.push(EdgePath {
+            edge: e.id,
+            points: (start, end),
+            reversed: false,
+            self_loop: e.from == e.to,
+            arrow,
+            label_at,
+            bbox,
+        });
+    }
+    // Порядок: по (y, x).
+    let mut order: Vec<u32> = (0..input.alive.len() as u32)
+        .filter(|&s| input.alive[s as usize])
+        .collect();
+    order.sort_by(|a, b| {
+        let ra = res.rects[*a as usize];
+        let rb = res.rects[*b as usize];
+        ra.min
+            .y
+            .total_cmp(&rb.min.y)
+            .then(ra.min.x.total_cmp(&rb.min.x))
+            .then(a.cmp(b))
+    });
+    res.order = order;
+}
