@@ -825,3 +825,26 @@ fn export_after_frame_has_positions_and_paths() {
     );
     assert!(svg.contains("<tspan"));
 }
+
+#[test]
+fn focus_node_centers_and_selects() {
+    let g = gen_cfg(80, 3);
+    let mut rig = Rig::new(Vec2::new(800.0, 600.0));
+    rig.cfg.anim_duration = 0.25;
+    let mut st = GraphState::new();
+    rig.frame(&g, &mut st, vec![]);
+    let id = g.nodes().nth(5).unwrap().0;
+    st.focus_node(id);
+    st.camera_mut()
+        .set_zoom_immediate(0.8, Pos2::new(400.0, 300.0), 0.05, 4.0);
+    for _ in 0..40 {
+        rig.frame(&g, &mut st, vec![]);
+    }
+    assert!(st.is_selected(id));
+    let c = center_of(&st, id);
+    assert!(
+        (c - rig.canvas().center()).length() < 1.0,
+        "узел в центре: {c:?}"
+    );
+    assert!((st.camera().zoom - 0.8).abs() < 1e-3);
+}

@@ -607,13 +607,32 @@ pub(crate) fn manual(input: &LayoutInput<'_>, res: &mut LayoutResult) {
                 raw.push(Pos2::new(start.x, mid));
                 raw.push(Pos2::new(end.x, mid));
             } else {
-                // Обход: вниз, влево от обоих, вверх, вправо.
+                // Обход: вниз, в боковой коридор (слева или справа от обоих —
+                // где меньше чужих узлов на пути), вверх, к цели.
                 let y1 = start.y + cfg.layer_gap * 0.5;
-                let xl = a.min.x.min(b.min.x) - cfg.channel_gap;
                 let y2 = end.y - cfg.layer_gap * 0.5;
+                let xl = a.min.x.min(b.min.x) - cfg.channel_gap;
+                let xr = a.max.x.max(b.max.x) + cfg.channel_gap;
+                let hits = |x: f32| -> usize {
+                    let corridor = Rect::from_min_max(
+                        Pos2::new(x.min(start.x).min(end.x), y2.min(y1)),
+                        Pos2::new(x.max(start.x).max(end.x), y1.max(y2)),
+                    );
+                    res.rects
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, r)| {
+                            **r != Rect::NOTHING
+                                && *i != e.from as usize
+                                && *i != e.to as usize
+                                && r.intersects(corridor)
+                        })
+                        .count()
+                };
+                let x = if hits(xr) < hits(xl) { xr } else { xl };
                 raw.push(Pos2::new(start.x, y1));
-                raw.push(Pos2::new(xl, y1));
-                raw.push(Pos2::new(xl, y2));
+                raw.push(Pos2::new(x, y1));
+                raw.push(Pos2::new(x, y2));
                 raw.push(Pos2::new(end.x, y2));
             }
             raw.push(Pos2::new(end.x, end.y - ARROW_LEN));
