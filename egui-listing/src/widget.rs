@@ -41,13 +41,10 @@ const PROGRESS_H: f32 = 2.0;
 
 /// Геометрия кадра — считается один раз и передаётся во все подсистемы.
 #[derive(Clone, Debug)]
-#[allow(dead_code)] // TODO(Task 8): lanes_x/arrows_end/char_w — стрелки и хит-тест.
 pub(crate) struct Geometry {
-    pub outer: Rect,
     pub body: Rect,
     pub scroll: Rect,
     pub gutter_x: f32,
-    pub lanes_x: f32,
     /// Правая граница зоны стрелок (наконечник упирается сюда).
     pub arrows_end: f32,
     pub addr_x: f32,
@@ -57,7 +54,6 @@ pub(crate) struct Geometry {
     pub code_x: f32,
     pub row_h: f32,
     pub font: FontId,
-    pub font_size: f32,
     pub char_w: f32,
     /// Смещение верха галлеи от центра строки для общей базовой линии.
     pub text_dy: f32,
@@ -433,11 +429,9 @@ fn compute_geometry(
     let rows_fitting = (body.height() / row_h).floor().max(0.0);
     let _ = ui; // резерв: DPI-зависимые поправки.
     Geometry {
-        outer,
         body,
         scroll,
         gutter_x,
-        lanes_x,
         arrows_end,
         addr_x,
         addr_w,
@@ -446,7 +440,6 @@ fn compute_geometry(
         code_x,
         row_h,
         font,
-        font_size,
         char_w,
         text_dy,
         rows_fitting,

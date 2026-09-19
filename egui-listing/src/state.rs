@@ -213,7 +213,6 @@ impl std::fmt::Debug for StickyScratch {
 
 /// Состояние листинга между кадрами.
 #[derive(Debug)]
-#[allow(dead_code)] // TODO(Task 9): ctx_target/copy_buf/xref_scratch — popups.
 pub struct ListingState {
     pub cursor: Option<Cursor>,
     pub selection: MultiSelection,
