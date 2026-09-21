@@ -78,6 +78,7 @@ pub enum HintKind {
     Warning,
 }
 
+/// Одна строка подсказки.
 #[derive(Clone, Debug)]
 pub struct HintLine {
     pub kind: HintKind,

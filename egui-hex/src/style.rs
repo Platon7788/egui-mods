@@ -344,7 +344,7 @@ mod tests {
             .add(Region::new(0x1001..0x1005, Color32::RED, "r").layer(0));
         f.regions
             .add(Region::new(0x1002..0x1003, Color32::GREEN, "g").layer(1));
-        f.patches.set(3, 0x43, 0x99);
+        let _ = f.patches.set(3, 0x43, 0x99);
         f.window.ensure(
             &vec![0x00, 0x41, 0x42, 0x43, 0xFF, 0x00, 0x00, 0x00],
             &f.patches,

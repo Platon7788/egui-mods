@@ -570,10 +570,10 @@ mod tests {
         }
         let mut patches = Patches::new();
         // Патч превращает совпадение на 50 000 в несовпадение…
-        patches.set(50_001, 0xAD, 0x00);
+        let _ = patches.set(50_001, 0xAD, 0x00);
         // …и создаёт новое на 70 000.
         for (i, b) in [0xDEu8, 0xAD, 0xBE, 0xEF].iter().enumerate() {
-            patches.set(70_000 + i as u64, 0, *b);
+            let _ = patches.set(70_000 + i as u64, 0, *b);
         }
         let pat = Pattern::parse_hex("DE AD BE EF").unwrap();
         let mut job = SearchJob::new(pat, data.len() as u64, 100, 4096);

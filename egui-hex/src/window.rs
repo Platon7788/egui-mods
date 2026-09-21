@@ -149,8 +149,8 @@ mod tests {
     fn window_reads_once_and_overlays_patches() {
         let src = Holey((0..32).collect());
         let mut p = Patches::new();
-        p.set(2, 2, 0xAA);
-        p.set(9, 0, 0xBB); // патч в дырке — видим
+        let _ = p.set(2, 2, 0xAA);
+        let _ = p.set(9, 0, 0xBB); // патч в дырке — видим
         let mut w = FrameWindow::default();
         assert!(w.ensure(&src, &p, 0, 16));
         assert!(!w.ensure(&src, &p, 0, 16), "тот же ключ — без чтения");
@@ -165,7 +165,7 @@ mod tests {
         assert_eq!(w.slice(12, 4), Some(&[12u8, 13, 14, 15][..]));
         assert_eq!(w.slice(14, 4), None);
         // Смена патчей — перечитка.
-        p.set(3, 3, 0xCC);
+        let _ = p.set(3, 3, 0xCC);
         assert!(w.ensure(&src, &p, 0, 16));
         assert_eq!(w.byte(3), Some(0xCC));
         // Сдвиг окна и хвост за концом.

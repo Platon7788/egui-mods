@@ -34,6 +34,7 @@
 pub trait HexSource {
     /// Длина в байтах (u64: стриминговые/виртуальные источники).
     fn len(&self) -> u64;
+    fn is_empty(&self) -> bool { self.len() == 0 }
     /// Адрес байта со смещением 0 (VA/RVA/0 для файла).
     fn base(&self) -> u64 { 0 }
     /// Прочитать `out.len()` байт со смещения `offset`. Возвращает число
@@ -79,9 +80,11 @@ pub struct Patches { .. }  // get(off) -> Option<u8>; is_patched(off); len; is_e
                            // iter() -> (offset, orig, new); runs() -> Vec<PatchRun{offset, bytes}>;
                            // apply_to(buf, buf_offset); clear()
 pub struct PatchRun { pub offset: u64, pub bytes: Vec<u8> }
-pub struct Edit { pub offset: u64, pub old: SmallVec<[u8; 8]>, pub new: SmallVec<[u8; 8]> }
+pub struct Edit { pub offset: u64, pub old: SmallVec<[u8; 8]>, pub new: SmallVec<[u8; 8]>, pub kind: EditKind }
+pub enum EditKind { Hex, Text, Paste, Revert, Api }   // разные природы не склеиваются
 pub struct UndoStack { .. }  // push(Edit, now: f64) с коалесценцией; undo()/redo() -> Option<&Edit>;
-                             // can_undo/can_redo; clear; cap (256)
+                             // can_undo/can_redo; clear; break_coalescing; cap()/set_cap()
+                             // (глубина — из `HexConfig::undo_depth`, применяется каждый кадр)
 ```
 
 Правка = `patches.set(off, orig, new)` (при `new == orig` запись удаляется —
@@ -137,20 +140,23 @@ pub struct SearchConfig { max_results: usize(100_000), budget_ms: f32(4.0), chun
 pub struct HexConfig {
     bytes_per_row: BytesPerRow(Auto), group_bytes: u8(4), radix(Hex), unit(U8), endian(Little),
     text_column: bool(true), text_encoding(Ascii), uppercase: bool(true), address_width(Auto),
-    header: bool(true), dividers: bool(true), group_dividers: bool(false),
+    header: bool, labels: ColumnLabels { address: SmolStr, text: SmolStr } (русские по умолчанию,
+    `ColumnLabels::english()` — английские), dividers: bool, group_dividers: bool,
     categories: bool(true), dim_zeros: bool(true), regions: RegionStyle(Band),
     detect: DetectConfig, edit: EditMode(Explicit), overview: OverviewMode(Regions),
     overview_width: f32(28), search: SearchConfig, font_size: f32(13), font_zoom: bool(true),
     auto_focus: bool(true), smooth_scroll: bool(true), flash_on_goto: bool(true),
     gutter: bool(true) /* закладки + энтропия */, link_columns: bool(true) /* hover/курсор в обеих */,
     highlight_selection: bool(true) /* вхождения выделения (≤ 64 байт) в окне */,
-    copy_format: CopyFormat(HexSpaced), enter_follows_pointer: bool(true),
+    copy_format: CopyFormat(HexSpaced), enter_follows_pointer: bool(true), undo_depth: usize(256),
 }
 ```
 
 ### 2.7. Тема
 
 `HexTheme { bg, fg, fg_dim, hair, accent, header_bg, header_fg, addr, selection,
+overlay_bg, overlay_fg (панели goto/поиска/закладок — цвета не зависят от `egui::Visuals`
+потребителя), tooltip_warning,
 selection_outline, cursor, cursor_inactive, hover, cat_zero, cat_control,
 cat_printable, cat_high, cat_ff, text, text_dot, patched, search, search_current,
 hole, region_alpha: u8, detect_string, detect_pointer, entropy_low, entropy_mid,
@@ -162,22 +168,34 @@ FontFamily, font_ui: FontId }` + `dark()` (по умолчанию), `light()`.
 ```rust
 pub struct HexState { .. }
 impl HexState {
-    pub fn goto(&mut self, addr: u64);                    // курсор + история + скролл + flash
-    pub fn scroll_to(&mut self, addr: u64, align: ScrollAlign /* Top|Center|Nearest */);
-    pub fn set_cursor(&mut self, addr: u64); pub fn cursor(&self) -> u64;
-    pub fn select(&mut self, range: Range<u64>); pub fn selection(&self) -> Option<Range<u64>>;
-    pub fn viewport(&self) -> Option<Range<u64>>;         // адреса видимых строк
+    // Состояние работает со СМЕЩЕНИЯМИ (суффикс `_offset(s)`): адрес = `source.base() + offset`.
+    // Адреса — в событиях (`HexEvents`) и в хуках `HexView`.
+    pub fn goto_offset(&mut self, offset: u64);           // курсор + история + скролл + flash
+    pub fn scroll_to_offset(&mut self, offset: u64, align: ScrollAlign /* Top|Center|Nearest */);
+    pub fn set_cursor_offset(&mut self, offset: u64); pub fn cursor_offset(&self) -> u64;
+    pub fn select_offsets(&mut self, range: Range<u64>); pub fn selection_offsets(&self) -> Option<Range<u64>>;
+    pub fn clear_selection(&mut self); pub fn column(&self) -> Column; pub fn is_editing(&self) -> bool;
+    pub fn viewport_offsets(&self) -> Option<Range<u64>>; // смещения видимых строк
     pub fn request_goto(&mut self); pub fn request_search(&mut self, query: Option<&str>);
-    pub fn find(&mut self, query: SearchQuery);           // запуск задачи поиска
-    pub fn search(&self) -> &SearchState;
-    pub fn undo(&mut self) -> bool; pub fn redo(&mut self) -> bool;
+    pub fn find(&mut self, query: SearchQuery, source_len: u64, cfg: &HexConfig);
+    pub fn search(&self) -> &SearchState; pub fn clear_search(&mut self);
+    pub fn undo(&mut self, source: &dyn HexSource) -> bool;   // источник нужен для оригиналов
+    pub fn redo(&mut self, source: &dyn HexSource) -> bool;
+    pub fn write_byte(&mut self, source, offset, value, now) -> bool;   // программная правка
+    pub fn write_bytes(&mut self, source, offset, bytes, now) -> bool;
+    pub fn byte_at(&self, source, offset) -> Option<u8>;
     pub fn patches(&self) -> &Patches; pub fn take_patches(&mut self) -> Patches; pub fn clear_patches(&mut self);
+    pub fn undo_stack(&self) -> &UndoStack;
     pub fn read_patched(&self, source: &dyn HexSource, offset: u64, out: &mut [u8]) -> usize;
-    pub fn bookmarks(&mut self) -> &mut Bookmarks; pub fn history(&self) -> &NavigationHistory;
-    pub fn set_font_size(&mut self, px: Option<f32>);
+    pub fn bookmarks(&mut self) -> &mut Bookmarks; pub fn bookmarks_ref(&self) -> &Bookmarks;
+    pub fn history(&self) -> &NavigationHistory;
+    pub fn set_font_size(&mut self, px: Option<f32>); pub fn font_size(&self) -> Option<f32>;
+    pub fn scroll_row(&self) -> f64; pub fn overview_progress(&self) -> f32;
+    pub fn overlay_open(&self) -> bool; pub fn close_overlays(&mut self);
+    pub fn inspector_endian(&self, cfg: &HexConfig) -> Endian; pub fn set_inspector_endian(&mut self, e: Option<Endian>);
 }
 pub enum Column { Data, Text }
-pub enum HexTarget { Byte(u64), Address(u64), Region(RegionId), Overview(u64), Header, Empty }
+pub enum HexTarget { Byte { addr: u64, region: Option<RegionId> }, Address(u64), Overview(u64), Header, Empty }
 pub struct HexEvents {
     cursor_moved: Option<u64>, selection_changed: bool, patches_changed: bool,
     activated: Option<u64> /* Enter */, double_clicked: Option<(u64, Column)>,
@@ -192,7 +210,7 @@ pub struct KeyMap { left, right, up, down, page_up, page_down, home, end, doc_st
     revert /* Backspace */, revert_alt /* Delete */, bookmark_toggle /* Ctrl+B */,
     bookmark_list /* Ctrl+K */, bookmark_slot_goto: Modifiers /* Ctrl+1..9 */,
     bookmark_slot_set: Modifiers /* Ctrl+Shift+1..9 */, next_region /* Alt+↓ */,
-    prev_region /* Alt+↑ */, cancel /* Esc */ }
+    prev_region /* Alt+↑ */, cancel /* Esc */, font_reset /* Ctrl+0 */ }
 ```
 
 `NavigationHistory`/`Anchor` и `Bookmarks`/`BookmarkEntry` переезжают из
@@ -335,8 +353,9 @@ bucket'а, градиент `entropy_low → mid → high`), считается 
 
 ### 6.4. Заголовок, гаттер, скроллбар, flash
 
-Заголовок: «Address» по центру адресной колонки, смещения ячеек `00 01 …` (первый байт
-юнита), «Text» над текстом; sticky, фон `header_bg`, линия `hair`. Гаттер: закладка —
+Заголовок: подписи из `cfg.labels` (по умолчанию «Адрес» / «Текст», `ColumnLabels::english()`
+— английские) по центру своих колонок, смещения ячеек `00 01 …` (первый байт юнита); sticky,
+фон `header_bg`, линия `hair`. Гаттер: закладка —
 треугольник `bookmark` 6 px; энтропия — полоса 3 px градиентом. Скроллбар — как в листинге
 (полоска справа, thumb ≥ 24 px, drag, клик по треку — страница; положение из `scroll_row /
 max_scroll_row` в f64). Flash цели goto — заливка `flash` с ease-out 0.6 с.
@@ -371,9 +390,11 @@ Alt+↑/↓ — граница региона; Esc — правка → overlay 
 pub enum SearchQuery { Hex(String), Text { text: String, encoding: TextEncoding, ignore_case: bool },
                        Integer { value: i128, width: u8, endian: Endian } }
 pub struct Pattern { bytes: Vec<u8>, mask: Vec<u8> }   // 0xFF точно, 0x00 любой, 0xF0/0x0F нибл, 0xDF без регистра (буквы)
-pub struct SearchJob { .. }  // new(len, pattern, cap); step(source, patches, budget) -> bool; progress()
+pub struct SearchJob { .. }  // new(pattern, len, cap, chunk_size); step(source, patches, budget) -> bool;
+                             // progress(); results(); total(); take_results()
 pub struct SearchState { query, pattern, results: Vec<u64> /* отсорт., ≤ cap */, total: u64,
-                         current: Option<usize>, running: bool, error: Option<String> }
+                         current: Option<usize>, job: Option<SearchJob>, error: Option<String> }
+                         // running() и progress() — методы поверх `job`
 ```
 
 Разбор hex: токены `4D`, `??`, `?`, `4?`, `?D`, пробелы/запятые/`0x` игнорируются.
@@ -387,11 +408,12 @@ pub struct SearchState { query, pattern, results: Vec<u64> /* отсорт., ≤
 
 ## 9. Инспектор
 
-Читает до 16 байт с курсора (с патчами). Секции: целые (`i8/u8 … i64/u64`, LE/BE
-переключатель, hex+dec), `f32/f64`, `bin` байта, символы (ASCII, UTF-8 char, UTF-16LE),
-указатель (`pointer_size`; `view.resolve_pointer` → имя; кнопка «→» → `follow`),
-время (`unix32`, `unix64`, `FILETIME` — UTC, формат `YYYY-MM-DD HH:MM:SS`; без
-зависимостей — свой civil-from-days), GUID, LEB128 (u/s), RVA→VA (`base + u32`). Клик по
+Читает до 16 байт с курсора (с патчами). Секции по порядку: целые (`u8/i8` — вместе с `bin`
+в той же строке, затем `u16/i16`, `u32/i32`, `u64/i64`; dec + hex, переключатель LE/BE),
+`f32`/`f64` (компактная запись, экспоненциальная вне `1e-6..1e12`), символы (ASCII, UTF-8,
+UTF-16LE), указатель (`pointer_size`; `view.resolve_pointer` → имя; кнопка «→» → `follow`),
+RVA→VA (`base + u32`), время (`unix32`, `unix64`, `FILETIME` — UTC, `YYYY-MM-DD HH:MM:SS`;
+без зависимостей — свой civil-from-days), GUID, LEB128 (u/s). Клик по
 значению — копирование (`copied`). При непустом выделении — секция «Выделение»: адреса,
 длина, сумма, CRC32, энтропия (до 1 МиБ, кэш по `(range, versions)`). Виджет собран из
 стандартных egui-виджетов (`Grid`, `Label`, `SelectableLabel`) в цветах темы —
@@ -471,7 +493,8 @@ src/input.rs      — мышь + клавиатура + правка
 src/popups.rs     — goto/поиск/copy-as/закладки/тултип
 src/widget.rs     — hex_view (алгоритм кадра)
 examples/demo.rs  — демо + скриншот
-tests/common/mod.rs, tests/model.rs, tests/layout.rs, tests/widget.rs
+tests/common/mod.rs, tests/widget.rs (модельные и геометрические сценарии — `#[cfg(test)]`
+                    в соответствующих `src/*.rs`)
 egui-mods-core/src/{history.rs, bookmarks.rs} — переезд из egui-listing (реэкспорт)
 docs/PORTING-PLAN.md — строка 4
 ```
@@ -495,5 +518,11 @@ docs/PORTING-PLAN.md — строка 4
   листинге.
 - `Bookmarks`/`NavigationHistory` — в `egui-mods-core`, `egui-listing` реэкспортирует.
 - Копирование выделения — cap 64 МиБ.
+- Правка байта внутри дырки допускается: оригинал неизвестен, принимается `0x00` — откат
+  снимает патч, и байт снова показывается как `??`. Вырожденный случай «записать `0x00`
+  в дырку» патча не создаёт.
+- Результаты поиска после правки/смены источника не пересчитываются автоматически: overlay
+  помечает их «устарели», `F3` продолжает ходить по старым.
+- Подписи колонок — в `cfg.labels`; крейт не навязывает язык интерфейса потребителю.
 - Скроллбар считает положение в f64; `smooth_scroll_delta` egui — f32, но применяется
   как приращение к f64 — точность не теряется.

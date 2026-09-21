@@ -577,7 +577,7 @@ pub(crate) fn paint_header(ctx: &RenderCtx<'_>, painter: &Painter, state: &mut H
                 .with_override_text_color(theme.header_fg),
         ));
     };
-    label(painter, state, "Адрес", g.addr_x, g.addr_w);
+    label(painter, state, &ctx.cfg.labels.address, g.addr_x, g.addr_w);
     for i in 0..g.cells {
         let off = (i * g.unit_bytes) as u8;
         let galley = state
@@ -591,7 +591,7 @@ pub(crate) fn paint_header(ctx: &RenderCtx<'_>, painter: &Painter, state: &mut H
         ));
     }
     if let Some(tx) = g.text_x {
-        label(painter, state, "Текст", tx, g.text_w);
+        label(painter, state, &ctx.cfg.labels.text, tx, g.text_w);
     }
     painter.hline(
         h.left()..=h.right(),

@@ -192,6 +192,9 @@ pub struct HexState {
     pub(crate) bookmarks_popup: bool,
     /// Порядок байтов инспектора (`None` — из конфига).
     pub(crate) inspector_endian: Option<Endian>,
+    /// Кэш сводки по выделению (сумма/CRC/энтропия) — считается не чаще,
+    /// чем меняются выделение, источник или патчи.
+    pub(crate) summary: Option<crate::inspector::Summary>,
 }
 
 impl Default for HexState {
@@ -259,6 +262,7 @@ impl HexState {
             copy_popup: false,
             bookmarks_popup: false,
             inspector_endian: None,
+            summary: None,
         }
     }
 
@@ -472,11 +476,13 @@ impl HexState {
     }
 
     /// Записать байт в оверлей (`true` — значение изменилось).
+    #[must_use = "false означает, что правка не применилась"]
     pub fn write_byte(&mut self, source: &dyn HexSource, offset: u64, value: u8, now: f64) -> bool {
         self.write_bytes_kind(source, offset, &[value], EditKind::Api, now)
     }
 
     /// Записать блок в оверлей.
+    #[must_use = "false означает, что правка не применилась"]
     pub fn write_bytes(
         &mut self,
         source: &dyn HexSource,
@@ -549,6 +555,7 @@ impl HexState {
     }
 
     /// Отменить последнюю правку. Курсор — на её начало.
+    #[must_use = "false означает, что правка не применилась"]
     pub fn undo(&mut self, source: &dyn HexSource) -> bool {
         let Some(e) = self.undo.undo() else {
             return false;
@@ -557,7 +564,7 @@ impl HexState {
         for (i, &b) in old.iter().enumerate() {
             let off = offset + i as u64;
             let orig = self.source_original(source, off).unwrap_or(b);
-            self.patches.set(off, orig, b);
+            let _ = self.patches.set(off, orig, b);
         }
         self.cursor = offset;
         self.anchor = offset;
@@ -567,6 +574,7 @@ impl HexState {
     }
 
     /// Повторить отменённую правку.
+    #[must_use = "false означает, что правка не применилась"]
     pub fn redo(&mut self, source: &dyn HexSource) -> bool {
         let Some(e) = self.undo.redo() else {
             return false;
@@ -575,7 +583,7 @@ impl HexState {
         for (i, &b) in new.iter().enumerate() {
             let off = offset + i as u64;
             let orig = self.source_original(source, off).unwrap_or(b);
-            self.patches.set(off, orig, b);
+            let _ = self.patches.set(off, orig, b);
         }
         self.cursor = offset + new.len().saturating_sub(1) as u64;
         self.anchor = self.cursor;

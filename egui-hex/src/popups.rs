@@ -17,7 +17,7 @@ use crate::input::{FrameCtx, copy_selection, search_step};
 use crate::layout::{Geometry, Hit};
 use crate::search::SearchQuery;
 use crate::state::{HexState, Pending, ScrollAlign, SearchMode};
-use crate::theme::ByteCategory;
+use crate::theme::{ByteCategory, HexTheme};
 
 /// Цвет крестика — единый по workspace.
 const CLOSE_RED: Color32 = Color32::from_rgb(220, 90, 90);
@@ -99,10 +99,13 @@ fn popup_pos(g: &Geometry, y: f32) -> Pos2 {
     )
 }
 
+/// Панель overlay в цветах темы: не зависит от `egui::Visuals` потребителя
+/// (`theme.overlay_bg` / `overlay_fg` / `hair` / `accent`).
 fn popup_area<R>(
     ui: &mut Ui,
     id: Id,
     g: &Geometry,
+    theme: &HexTheme,
     y: f32,
     content: impl FnOnce(&mut Ui) -> R,
 ) -> R {
@@ -112,8 +115,17 @@ fn popup_area<R>(
         .constrain_to(g.outer)
         .show(ui.ctx(), |ui| {
             egui::Frame::popup(ui.style())
+                .fill(theme.overlay_bg)
+                .stroke(egui::Stroke::new(1.0, theme.hair))
                 .show(ui, |ui| {
                     ui.set_width(POPUP_W - 16.0);
+                    let v = ui.visuals_mut();
+                    v.override_text_color = Some(theme.overlay_fg);
+                    v.widgets.inactive.fg_stroke.color = theme.overlay_fg;
+                    v.widgets.hovered.fg_stroke.color = theme.overlay_fg;
+                    v.widgets.active.fg_stroke.color = theme.overlay_fg;
+                    v.selection.bg_fill = theme.selection;
+                    v.selection.stroke.color = theme.accent;
                     content(ui)
                 })
                 .inner
@@ -195,6 +207,7 @@ fn show_goto(
         ui,
         id.with("goto"),
         ctx.g,
+        ctx.theme,
         ctx.g.body.top() + POPUP_MARGIN,
         |ui| {
             if header(ui, "Перейти к адресу") {
@@ -290,6 +303,7 @@ fn show_search(
         ui,
         id.with("search"),
         ctx.g,
+        ctx.theme,
         ctx.g.body.top() + POPUP_MARGIN,
         |ui| {
             if header(ui, "Поиск") {
@@ -491,6 +505,7 @@ fn show_copy_as(
         ui,
         id.with("copy_as"),
         ctx.g,
+        ctx.theme,
         ctx.g.body.top() + POPUP_MARGIN,
         |ui| {
             if header(ui, "Копировать как") {
@@ -532,6 +547,7 @@ fn show_bookmarks(
         ui,
         id.with("bookmarks"),
         ctx.g,
+        ctx.theme,
         ctx.g.body.top() + POPUP_MARGIN,
         |ui| {
             if header(ui, "Закладки") {

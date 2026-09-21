@@ -165,6 +165,26 @@ impl UndoStack {
         Some(e)
     }
 
+    /// Текущая глубина.
+    #[must_use]
+    pub fn cap(&self) -> usize {
+        self.cap
+    }
+
+    /// Изменить глубину: лишние (самые старые) записи отбрасываются.
+    pub fn set_cap(&mut self, cap: usize) {
+        let cap = cap.max(1);
+        if cap == self.cap {
+            return;
+        }
+        self.cap = cap;
+        if self.entries.len() > cap {
+            let excess = self.entries.len() - cap;
+            self.entries.drain(..excess);
+            self.pos = self.pos.saturating_sub(excess);
+        }
+    }
+
     #[must_use]
     pub fn can_undo(&self) -> bool {
         self.pos > 0
@@ -263,6 +283,27 @@ mod tests {
         assert_eq!(u.undo().unwrap().offset, 80);
         assert_eq!(u.undo().unwrap().offset, 70);
         assert!(u.undo().is_none());
+    }
+
+    #[test]
+    fn set_cap_trims_and_keeps_position() {
+        let mut u = UndoStack::new(10);
+        for i in 0..6u64 {
+            u.push(Edit::byte(i * 10, 0, 1, EditKind::Api), 0.0);
+        }
+        u.undo();
+        assert_eq!(u.undo_count(), 5);
+        assert_eq!(u.redo_count(), 1);
+        u.set_cap(3);
+        assert_eq!(u.cap(), 3);
+        // Отброшены 3 старейшие; позиция сдвинулась вместе с ними.
+        assert_eq!(u.undo_count(), 2);
+        assert_eq!(u.redo_count(), 1);
+        assert_eq!(u.undo().unwrap().offset, 40);
+        u.set_cap(0);
+        assert_eq!(u.cap(), 1);
+        u.set_cap(100);
+        assert_eq!(u.cap(), 100);
     }
 
     #[test]

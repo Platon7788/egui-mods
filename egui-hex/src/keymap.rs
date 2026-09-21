@@ -12,6 +12,8 @@ const fn ks(m: Modifiers, k: Key) -> KeyboardShortcut {
     KeyboardShortcut::new(m, k)
 }
 
+/// Раскладка хоткеев виджета. Все поля публичны: потребитель меняет любое
+/// сочетание, не пересобирая структуру целиком.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyMap {
     pub left: KeyboardShortcut,

@@ -1,6 +1,8 @@
 //! Конфигурация виджета: раскладка колонок, слои раскраски, режим
 //! правки, поиск, детект.
 
+use smol_str::SmolStr;
+
 /// Байт в строке.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
 pub enum BytesPerRow {
@@ -295,6 +297,45 @@ impl Default for SearchConfig {
     }
 }
 
+/// Подписи колонок в заголовке. Текст — дело потребителя (язык интерфейса,
+/// сокращения); виджет только центрирует их над своими колонками.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ColumnLabels {
+    /// Над адресной колонкой.
+    pub address: SmolStr,
+    /// Над текстовой колонкой.
+    pub text: SmolStr,
+}
+
+impl Default for ColumnLabels {
+    fn default() -> Self {
+        Self {
+            address: SmolStr::new_static("Адрес"),
+            text: SmolStr::new_static("Текст"),
+        }
+    }
+}
+
+impl ColumnLabels {
+    /// Английские подписи (`Address` / `Text`).
+    #[must_use]
+    pub fn english() -> Self {
+        Self {
+            address: SmolStr::new_static("Address"),
+            text: SmolStr::new_static("Text"),
+        }
+    }
+
+    /// Свои подписи.
+    #[must_use]
+    pub fn new(address: impl Into<SmolStr>, text: impl Into<SmolStr>) -> Self {
+        Self {
+            address: address.into(),
+            text: text.into(),
+        }
+    }
+}
+
 /// Конфигурация виджета.
 #[derive(Clone, PartialEq, Debug)]
 pub struct HexConfig {
@@ -309,6 +350,8 @@ pub struct HexConfig {
     pub uppercase: bool,
     pub address_width: AddressWidth,
     pub header: bool,
+    /// Подписи колонок в заголовке.
+    pub labels: ColumnLabels,
     pub dividers: bool,
     /// Пунктирные направляющие между группами.
     pub group_dividers: bool,
@@ -338,7 +381,8 @@ pub struct HexConfig {
     pub copy_format: CopyFormat,
     /// Enter на детектированном указателе — событие `follow`.
     pub enter_follows_pointer: bool,
-    /// Глубина undo.
+    /// Глубина undo: применяется к [`crate::HexState`] на каждом кадре,
+    /// уменьшение отбрасывает самые старые записи.
     pub undo_depth: usize,
 }
 
@@ -355,6 +399,7 @@ impl Default for HexConfig {
             uppercase: true,
             address_width: AddressWidth::Auto,
             header: true,
+            labels: ColumnLabels::default(),
             dividers: true,
             group_dividers: false,
             categories: true,

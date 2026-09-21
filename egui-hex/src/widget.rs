@@ -79,6 +79,7 @@ pub fn hex_view(
     state.rows_fitting = g.rows_fitting;
 
     // ── (2) Смена источника. ────────────────────────────────────────────
+    state.undo.set_cap(cfg.undo_depth);
     let seen = (len, source.version(), base);
     if state.seen_source != Some(seen) {
         if state.seen_source.is_some() {

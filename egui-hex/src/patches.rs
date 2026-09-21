@@ -51,6 +51,7 @@ impl Patches {
     /// Записать байт. `orig` — значение в источнике (для первого патча
     /// байта; для уже патченного байта сохраняется прежний оригинал).
     /// Возвращает `true`, если оверлей изменился.
+    #[must_use = "результат говорит, изменился ли оверлей"]
     pub fn set(&mut self, offset: u64, orig: u8, new: u8) -> bool {
         let orig = self.original(offset).unwrap_or(orig);
         let changed = if new == orig {
@@ -65,6 +66,7 @@ impl Patches {
     }
 
     /// Откатить байт к оригиналу. Возвращает оригинал, если байт был патчен.
+    #[must_use = "возвращается оригинал байта"]
     pub fn revert(&mut self, offset: u64) -> Option<u8> {
         let (o, _) = self.map.remove(&offset)?;
         self.version = self.version.wrapping_add(1);
@@ -167,7 +169,7 @@ mod tests {
     fn runs_and_apply() {
         let mut p = Patches::new();
         for (i, b) in [(5u64, 1u8), (6, 2), (7, 3), (9, 4), (20, 5)] {
-            p.set(i, 0, b);
+            let _ = p.set(i, 0, b);
         }
         let runs = p.runs();
         assert_eq!(runs.len(), 3);
@@ -195,7 +197,7 @@ mod tests {
     #[test]
     fn apply_at_edges_does_not_panic() {
         let mut p = Patches::new();
-        p.set(u64::MAX - 1, 0, 7);
+        let _ = p.set(u64::MAX - 1, 0, 7);
         let mut buf = [0u8; 4];
         p.apply_to(&mut buf, u64::MAX - 2);
         assert_eq!(buf, [0, 7, 0, 0]);

@@ -167,7 +167,8 @@ pub fn crc32(data: &[u8]) -> u32 {
     !crc
 }
 
-/// Сводка по выделению.
+/// Сводка по выделению. Кэшируется в [`HexState`] по ключу
+/// `(lo, hi, версия источника, версия патчей)`.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Summary {
     pub key: (u64, u64, u64, u64),
@@ -176,8 +177,23 @@ pub(crate) struct Summary {
     pub entropy: Option<f32>,
 }
 
-fn summary(state: &HexState, source: &dyn HexSource, lo: u64, hi: u64) -> Summary {
+fn summary(state: &mut HexState, source: &dyn HexSource, lo: u64, hi: u64) -> Summary {
     let key = (lo, hi, source.version(), state.patches.version());
+    if let Some(cached) = state.summary.as_ref().filter(|s| s.key == key) {
+        return cached.clone();
+    }
+    let computed = compute_summary(state, source, lo, hi, key);
+    state.summary = Some(computed.clone());
+    computed
+}
+
+fn compute_summary(
+    state: &HexState,
+    source: &dyn HexSource,
+    lo: u64,
+    hi: u64,
+    key: (u64, u64, u64, u64),
+) -> Summary {
     let n = hi - lo;
     if n > SUMMARY_CAP {
         return Summary {
@@ -576,6 +592,31 @@ mod tests {
         assert!(format_float(1e300).len() < 16);
         assert_eq!(format_float(f64::NAN), "NaN");
         assert_eq!(format_float(f64::INFINITY), "inf");
+    }
+
+    #[test]
+    fn summary_is_cached_until_inputs_change() {
+        let src: Vec<u8> = (0..64).collect();
+        let mut st = HexState::new();
+        let a = summary(&mut st, &src, 0, 16);
+        let cached = st.summary.clone().expect("кэш заполнен");
+        assert_eq!(a, cached);
+        // Тот же диапазон — та же запись (ключ не изменился).
+        let b = summary(&mut st, &src, 0, 16);
+        assert_eq!(b.key, a.key);
+        assert_eq!(b.crc, a.crc);
+        // Другой диапазон — пересчёт.
+        let c = summary(&mut st, &src, 0, 8);
+        assert_ne!(c.key, a.key);
+        assert_ne!(c.crc, a.crc);
+        // Правка меняет версию патчей → пересчёт с новым ключом.
+        assert!(st.write_byte(&src, 0, 0xFF, 0.0));
+        let d = summary(&mut st, &src, 0, 8);
+        assert_ne!(d.key, c.key);
+        assert_ne!(d.sum, c.sum);
+        // Сводка больших выделений не считается.
+        let big = summary(&mut st, &src, 0, SUMMARY_CAP + 1);
+        assert!(big.crc.is_none() && big.entropy.is_none());
     }
 
     #[test]

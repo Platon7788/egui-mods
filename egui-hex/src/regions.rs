@@ -169,7 +169,8 @@ impl HexRegions {
     }
 
     /// Добавить регион. Пустые диапазоны допускаются, но никогда не
-    /// попадают в индекс.
+    /// попадают в индекс. Идентификатор нужен, только если регион потом
+    /// меняют или ищут — «добавить и забыть» тоже нормально.
     pub fn add(&mut self, region: Region) -> RegionId {
         let id = RegionId(self.regions.len() as u32);
         self.regions.push(region);

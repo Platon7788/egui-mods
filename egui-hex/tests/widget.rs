@@ -1261,3 +1261,78 @@ fn long_address_labels_do_not_collide_in_glyph_cache() {
         "галлеи адресов склеились: {addrs:?}"
     );
 }
+
+#[test]
+fn config_drives_labels_undo_depth_and_overlay_colors() {
+    let src = gen_bytes(4096, 30);
+    let mut rig = rig();
+    rig.cfg.labels = egui_hex::ColumnLabels::english();
+    rig.cfg.undo_depth = 2;
+    let mut st = HexState::new();
+    let f = rig.frame(&src, &mut st, vec![]);
+    let strs = f.text_strings();
+    assert!(strs.iter().any(|s| s == "Address"), "{strs:?}");
+    assert!(strs.iter().any(|s| s == "Text"));
+    // Глубина undo — из конфига, лишние записи отбрасываются.
+    assert_eq!(st.undo_stack().cap(), 2);
+    for i in 0..5u64 {
+        assert!(st.write_byte(&src, i * 16, 0xAA, i as f64 * 10.0));
+    }
+    rig.frame(&src, &mut st, vec![]);
+    assert_eq!(st.undo_stack().undo_count(), 2);
+    // Overlay рисуется цветами темы, а не egui::Visuals.
+    rig.focus(&src, &mut st);
+    st.request_goto();
+    // Панель появляется со следующего кадра и проявляется анимацией egui —
+    // ждём, пока opacity дойдёт до 1.
+    rig.idle(&src, &mut st, 30);
+    let f = rig.frame(&src, &mut st, vec![]);
+    let fills: Vec<String> = f.rects().iter().map(|r| format!("{:?}", r.fill)).collect();
+    assert!(
+        f.rects().iter().any(|r| r.fill == rig.theme.overlay_bg),
+        "нет панели в цвете темы; нужен {:?}; есть {fills:?}",
+        rig.theme.overlay_bg
+    );
+    // Цвет текста egui запекает в секции галлеи.
+    let fg_used = f.flat().into_iter().any(|s| match s {
+        Shape::Text(t) => t
+            .galley
+            .job
+            .sections
+            .iter()
+            .any(|sec| sec.format.color == rig.theme.overlay_fg),
+        _ => false,
+    });
+    assert!(fg_used, "текст overlay не в цвете темы");
+}
+
+#[test]
+fn extreme_bytes_per_row_render_and_hit_test() {
+    let src = gen_bytes(1 << 16, 31);
+    for n in [1u16, 256] {
+        let mut rig = Rig::new(Vec2::new(2400.0, 400.0));
+        rig.cfg.bytes_per_row = BytesPerRow::Fixed(n);
+        rig.cfg.text_column = n <= 64;
+        let mut st = HexState::new();
+        let f = rig.frame(&src, &mut st, vec![]);
+        let g = st.geometry().unwrap().clone();
+        assert_eq!(g.bpr, usize::from(n), "bpr {n}");
+        assert!(f.ev.shown_rows > 0);
+        // Клик по первой и последней ячейке строки попадает в нужный байт.
+        for cell in [0usize, g.cells - 1] {
+            let off = (cell * g.unit_bytes) as u64;
+            let p = data_cell_center(&st, off);
+            if !g.body.contains(p) {
+                continue; // ячейка за пределами окна при bpr=256
+            }
+            st.set_cursor_offset(u64::from(n) * 3 + 1);
+            rig.frame(&src, &mut st, vec![]);
+            let f = rig.frame(&src, &mut st, click_at(p, Modifiers::NONE));
+            assert_eq!(f.ev.cursor_moved, Some(off), "bpr {n}, ячейка {cell}");
+            assert_eq!(st.cursor_offset(), off);
+        }
+        rig.focus(&src, &mut st);
+        rig.frame(&src, &mut st, key(Key::ArrowDown, Modifiers::NONE));
+        assert_eq!(st.cursor_offset() % u64::from(n), 0, "шаг строки = bpr");
+    }
+}

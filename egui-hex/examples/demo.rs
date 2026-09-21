@@ -413,7 +413,8 @@ impl App {
         if shot.frame == 30 && shot.scene == "edit" {
             let src = &self.image.source;
             let now = ctx.input(|i| i.time);
-            self.image_state
+            let _ = self
+                .image_state
                 .write_bytes(src, 0x20_1000, b"PATCHED!", now);
             self.image_state.select_offsets(0x20_1020..0x20_1035);
         }
@@ -605,10 +606,10 @@ impl App {
     fn undo_active(&mut self) {
         match self.tab {
             Tab::Image => {
-                self.image_state.undo(&self.image.source);
+                let _ = self.image_state.undo(&self.image.source);
             }
             Tab::Memory => {
-                self.memory_state.undo(&self.memory);
+                let _ = self.memory_state.undo(&self.memory);
             }
         }
     }
@@ -616,10 +617,10 @@ impl App {
     fn redo_active(&mut self) {
         match self.tab {
             Tab::Image => {
-                self.image_state.redo(&self.image.source);
+                let _ = self.image_state.redo(&self.image.source);
             }
             Tab::Memory => {
-                self.memory_state.redo(&self.memory);
+                let _ = self.memory_state.redo(&self.memory);
             }
         }
     }
