@@ -1,7 +1,7 @@
 //! Состояние виджета: камера, выделение, кэш раскладки, позиции, кэш
 //! галлей, анимации, scratch-буферы.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use egui::{Galley, Mesh, Pos2, Rect, Vec2};
@@ -267,6 +267,15 @@ pub struct GraphState {
     pub(crate) atlas_fp: u64,
     /// Скорость последнего pan-жеста (px/с) для инерции.
     pub(crate) pan_velocity: Vec2,
+    /// Рёбра, помеченные для пульсации, — по слоту `EdgeId`. Слоты, а не
+    /// `EdgeId`, потому что при удалении/переиспользовании ребра пульс
+    /// должен уйти — а слот у нового ребра совпадёт, поколение — нет.
+    /// Мёртвые слоты чистятся в `sweep_edge_pulses`.
+    pub(crate) edge_pulses: HashSet<u32, foldhash::fast::FixedState>,
+    /// Поколения рёбер, для которых включена пульсация, — параллельно
+    /// `edge_pulses`. Пульсация сохраняется, пока ребро живо; если слот
+    /// пересоздан для нового ребра, флаг снимается.
+    pub(crate) edge_pulse_gen: HashMap<u32, u32, foldhash::fast::FixedState>,
 }
 
 impl std::fmt::Debug for GraphState {
@@ -330,6 +339,8 @@ impl GraphState {
             nodes_moved: false,
             atlas_fp: 0,
             pan_velocity: Vec2::ZERO,
+            edge_pulses: HashSet::with_hasher(foldhash::fast::FixedState::with_seed(11)),
+            edge_pulse_gen: HashMap::with_hasher(foldhash::fast::FixedState::with_seed(13)),
         }
     }
 
@@ -495,6 +506,62 @@ impl GraphState {
     /// Принудительно пересчитать раскладку на ближайшем кадре.
     pub fn invalidate_layout(&mut self) {
         self.invalidated = true;
+    }
+
+    // ── Пульсация рёбер ─────────────────────────────────────────────────
+
+    /// Включить/выключить пульсацию для конкретного ребра.
+    ///
+    /// Требует `GraphConfig::pulse: Some(..)` — без неё вызов сохраняется,
+    /// но ничего не рисуется. При удалении ребра или переиспользовании
+    /// его слота новым ребром пульсация автоматически снимается (см.
+    /// [`Self::edge_pulse_count`] и очистку в `paint`).
+    pub fn set_edge_pulse(&mut self, id: crate::ids::EdgeId, on: bool) {
+        if on {
+            self.edge_pulses.insert(id.slot());
+            self.edge_pulse_gen.insert(id.slot(), id.generation());
+        } else {
+            self.edge_pulses.remove(&id.slot());
+            self.edge_pulse_gen.remove(&id.slot());
+        }
+    }
+
+    /// Установлена ли пульсация у ребра прямо сейчас (живое ребро с
+    /// совпадающим поколением).
+    #[must_use]
+    pub fn is_edge_pulsed(&self, id: crate::ids::EdgeId) -> bool {
+        self.edge_pulse_gen.get(&id.slot()) == Some(&id.generation())
+            && self.edge_pulses.contains(&id.slot())
+    }
+
+    /// Убрать пульсацию со всех рёбер.
+    pub fn clear_edge_pulses(&mut self) {
+        self.edge_pulses.clear();
+        self.edge_pulse_gen.clear();
+    }
+
+    /// Сколько рёбер помечено к пульсации (живых и нет; для тестов и UI).
+    #[must_use]
+    pub fn edge_pulse_count(&self) -> usize {
+        self.edge_pulses.len()
+    }
+
+    /// Убрать помеченные пульсации у мёртвых слотов и слотов, чьё
+    /// поколение уехало вперёд (ребро удалено и слот пересоздан). Вызвано
+    /// виджетом каждый кадр перед рендером — линейно по числу помеченных,
+    /// что заведомо на порядок меньше числа рёбер графа.
+    pub(crate) fn sweep_edge_pulses<N>(&mut self, graph: &crate::graph::Graph<N>) {
+        if self.edge_pulses.is_empty() {
+            return;
+        }
+        let alive_gen =
+            |slot: u32| -> Option<u32> { graph.edge_id_of_slot(slot).map(|id| id.generation()) };
+        self.edge_pulses.retain(|&slot| match alive_gen(slot) {
+            Some(g) => self.edge_pulse_gen.get(&slot) == Some(&g),
+            None => false,
+        });
+        self.edge_pulse_gen
+            .retain(|slot, _| self.edge_pulses.contains(slot));
     }
 
     /// Границы раскладки (графовые координаты).

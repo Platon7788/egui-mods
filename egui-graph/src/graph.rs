@@ -358,6 +358,10 @@ impl<N> Graph<N> {
     pub(crate) fn edge_by_slot(&self, slot: u32) -> Option<&Edge> {
         self.edges.by_slot(slot)
     }
+
+    pub(crate) fn edge_id_of_slot(&self, slot: u32) -> Option<EdgeId> {
+        self.edges.key_of_slot(slot)
+    }
 }
 
 /// Билдер узла (см. [`Graph::node_builder`]).

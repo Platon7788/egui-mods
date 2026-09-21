@@ -55,6 +55,12 @@ impl EdgeId {
     pub fn slot(self) -> u32 {
         self.slot
     }
+
+    /// Поколение слота — растёт при переиспользовании слота новым ребром.
+    #[must_use]
+    pub fn generation(self) -> u32 {
+        self.generation
+    }
 }
 
 impl fmt::Display for EdgeId {

@@ -536,6 +536,13 @@ impl App {
             ui.checkbox(&mut cfg.dim_unrelated, "приглушать");
             ui.checkbox(&mut cfg.edge_labels, "T/F");
             ui.checkbox(&mut cfg.stats_overlay, "статистика");
+            // Пульсация: чекбокс включает/выключает `cfg.pulse_all` +
+            // подтягивает `PulseConfig::default()` в кадре без него.
+            let mut pulse = cfg.pulse.is_some() && cfg.pulse_all;
+            if ui.checkbox(&mut pulse, "пульс").changed() {
+                cfg.pulse = pulse.then(egui_graph::PulseConfig::default);
+                cfg.pulse_all = pulse;
+            }
             let mut lod = cfg.lod.text_min_zoom > 0.0;
             if ui.checkbox(&mut lod, "LOD").changed() {
                 cfg.lod.text_min_zoom = if lod { 0.35 } else { 0.0 };

@@ -36,7 +36,7 @@ pub use body::{Body, FontKind, LineBuilder, LineMeta, LineRef, Span};
 pub use camera::Camera;
 pub use config::{
     Corner, Direction, EdgeStyle, GraphConfig, GridStyle, InputConfig, InputPreset, LayoutConfig,
-    LayoutKind, LodConfig, MinimapConfig,
+    LayoutKind, LodConfig, MinimapConfig, PulseConfig,
 };
 pub use events::{ContextTarget, GraphEvents, Hint, HintKind, HintLine};
 pub use export::{DotOptions, export_dot, export_svg};

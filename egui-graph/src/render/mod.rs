@@ -6,6 +6,7 @@ pub(crate) mod grid;
 pub(crate) mod minimap;
 pub(crate) mod nodes;
 pub(crate) mod overlay;
+pub(crate) mod pulse;
 
 use std::hash::{BuildHasher, Hash, Hasher};
 

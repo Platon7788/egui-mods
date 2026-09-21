@@ -227,6 +227,50 @@ impl Default for MinimapConfig {
     }
 }
 
+/// Пульсация рёбер — декоративные капли, бегущие вдоль ребра от `from` к
+/// `to` со скоростью, задаваемой `period`. Включение — `Some(..)` в
+/// [`GraphConfig::pulse`]; список пульсирующих рёбер держит
+/// [`crate::GraphState::set_edge_pulse`], а `GraphConfig::pulse_all`
+/// включает пульс сразу для всех видимых рёбер (n8n-style «поток данных»).
+///
+/// Если `GraphConfig::pulse == None`, стоимость фичи в кадре — ноль:
+/// проход не выполняется, `state.edge_pulses` игнорируется.
+#[derive(Clone, Debug)]
+pub struct PulseConfig {
+    /// Период движения одной капли от `from` к `to`, секунд.
+    pub period: f32,
+    /// Сколько капель на ребро (равномерно по фазе).
+    pub dots: u8,
+    /// Радиус капли в экранных пикселях (не зависит от зума — иначе на
+    /// zoom-in капли превращаются в пятна, на zoom-out исчезают).
+    pub dot_radius: f32,
+    /// Явный цвет капель. `None` — берётся цвет ребра, осветлённый на
+    /// `brightness` в сторону белого.
+    pub color: Option<egui::Color32>,
+    /// Осветление относительно цвета ребра (0..255), если `color: None`.
+    pub brightness: u8,
+    /// Скрывать пульс ниже этого зума (капли теряют смысл на дальнем
+    /// уровне).
+    pub min_zoom: f32,
+    /// Разброс фазы между рёбрами (0..1): `0` — все в фазе, `1` —
+    /// распределены по периоду.
+    pub jitter: f32,
+}
+
+impl Default for PulseConfig {
+    fn default() -> Self {
+        Self {
+            period: 1.2,
+            dots: 2,
+            dot_radius: 2.5,
+            color: None,
+            brightness: 96,
+            min_zoom: 0.35,
+            jitter: 0.5,
+        }
+    }
+}
+
 /// Конфигурация виджета.
 #[derive(Clone, Debug)]
 pub struct GraphConfig {
@@ -271,6 +315,14 @@ pub struct GraphConfig {
     /// Максимальный zoom при `fit`: маленький граф не раздувается до
     /// `zoom_max`.
     pub fit_max_zoom: f32,
+    /// Параметры пульсации рёбер. `None` — фича полностью выключена, ни
+    /// одного шейпа/пробуждения кадра. `Some` активирует проход и
+    /// использует список пульсирующих рёбер из
+    /// [`crate::GraphState::set_edge_pulse`] (или все — при `pulse_all`).
+    pub pulse: Option<PulseConfig>,
+    /// Пульсировать все видимые рёбра, не сверяясь с
+    /// `GraphState::edge_pulses`. Требует `pulse: Some(..)`.
+    pub pulse_all: bool,
 }
 
 impl Default for GraphConfig {
@@ -300,6 +352,8 @@ impl Default for GraphConfig {
             fit_on_change: false,
             fit_padding: 24.0,
             fit_max_zoom: 1.0,
+            pulse: None,
+            pulse_all: false,
         }
     }
 }

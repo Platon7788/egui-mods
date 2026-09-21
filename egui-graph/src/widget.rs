@@ -179,8 +179,20 @@ pub fn graph_view_with<N>(
     if graph.is_empty() {
         render::overlay::paint_empty(&ctx);
     } else {
+        // Пульсация — до `Highlight` и до узлов: капли уходят под шапку
+        // целевой ноды, а не выезжают на неё. Проход чистит уже мёртвые
+        // помеченные слоты, чтобы пульсация не пережила удаление ребра.
+        state.sweep_edge_pulses(graph);
         render::edges::paint_edges(&ctx, graph, state, EdgePass::Base);
+        let pulse_wake = render::pulse::paint_pulses(&ctx, graph, state, now);
         render::edges::paint_edges(&ctx, graph, state, EdgePass::Highlight);
+        // Живая пульсация — регулярный кадр вслед за движением капель.
+        // 1/60 достаточно для плавности; при `min_zoom`-отсечении сюда не
+        // придём (`paint_pulses` вернёт `false`).
+        if pulse_wake {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(16));
+        }
         let visible: smallvec::SmallVec<[u32; 64]> =
             state.scratch.visible_nodes.iter().copied().collect();
         for slot in visible {

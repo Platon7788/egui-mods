@@ -1426,3 +1426,182 @@ fn degenerate_configs_do_not_panic() {
     let mut st = GraphState::new();
     rig.frame(&g, &mut st, vec![]);
 }
+
+// ── Пульсация рёбер ──────────────────────────────────────────────────
+
+use egui_graph::PulseConfig;
+
+/// Круги в кадре (пульс рисуется как `Shape::circle_filled`).
+fn circles(f: &Frame) -> Vec<egui::epaint::CircleShape> {
+    f.flat()
+        .into_iter()
+        .filter_map(|s| match s {
+            Shape::Circle(c) => Some(c),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Все рёбра графа, для удобства помечать всё.
+fn all_edges<N>(g: &Graph<N>) -> Vec<egui_graph::EdgeId> {
+    g.edges().map(|(id, _)| id).collect()
+}
+
+#[test]
+fn pulse_off_by_default_and_costs_nothing() {
+    // По умолчанию `cfg.pulse == None` — проход выключен, ни одного круга
+    // от пульсации. `state.edge_pulses` без конфига не должен ничего
+    // рисовать.
+    let g = gen_cfg(24, 1);
+    let mut rig = Rig::new(Vec2::new(500.0, 400.0));
+    let mut st = GraphState::new();
+    for e in all_edges(&g) {
+        st.set_edge_pulse(e, true);
+    }
+    rig.frame(&g, &mut st, vec![]);
+    let f = rig.frame(&g, &mut st, vec![]);
+    let n_before = circles(&f).len();
+    assert!(!rig.cfg.pulse.is_some(), "фича выключена");
+    // Включим сам виджет пульсировать всё — но без `pulse: Some(..)`.
+    rig.cfg.pulse_all = true;
+    let f2 = rig.frame(&g, &mut st, vec![]);
+    assert_eq!(
+        circles(&f2).len(),
+        n_before,
+        "без PulseConfig круги не добавляются"
+    );
+}
+
+#[test]
+fn pulse_draws_dots_only_for_marked_edges_and_survives_frames() {
+    let g = gen_cfg(24, 2);
+    let mut rig = Rig::new(Vec2::new(500.0, 400.0));
+    rig.cfg.pulse = Some(PulseConfig {
+        dots: 3,
+        jitter: 0.0,
+        min_zoom: 0.0,
+        ..Default::default()
+    });
+    let mut st = GraphState::new();
+    // Кадр без пульсаций.
+    rig.frame(&g, &mut st, vec![]);
+    let base = circles(&rig.frame(&g, &mut st, vec![])).len();
+    // Пометим одно ребро.
+    let e = all_edges(&g).first().copied().expect("хотя бы одно ребро");
+    st.set_edge_pulse(e, true);
+    let f = rig.frame(&g, &mut st, vec![]);
+    let with_one = circles(&f).len();
+    assert!(
+        with_one >= base + 3,
+        "три капли добавились к базовым кругам: {base} → {with_one}"
+    );
+    assert_eq!(st.edge_pulse_count(), 1);
+    assert!(st.is_edge_pulsed(e));
+}
+
+#[test]
+fn pulse_all_lights_every_visible_edge() {
+    let g = gen_cfg(20, 3);
+    let mut rig = Rig::new(Vec2::new(500.0, 400.0));
+    rig.cfg.pulse = Some(PulseConfig {
+        dots: 1,
+        jitter: 0.0,
+        min_zoom: 0.0,
+        ..Default::default()
+    });
+    rig.cfg.pulse_all = true;
+    let mut st = GraphState::new();
+    rig.frame(&g, &mut st, vec![]);
+    let f = rig.frame(&g, &mut st, vec![]);
+    let n_edges_visible = st.stats().edges_visible;
+    let n_circles = circles(&f).len();
+    assert!(
+        n_circles >= n_edges_visible && n_edges_visible > 0,
+        "по одной капле на каждое видимое ребро (или больше от узлов): edges={n_edges_visible}, circles={n_circles}"
+    );
+}
+
+#[test]
+fn pulse_position_moves_between_frames() {
+    // Капля должна ехать вдоль пути со временем: сравниваем координаты
+    // двух кадров.
+    let g = gen_cfg(20, 4);
+    let mut rig = Rig::new(Vec2::new(600.0, 500.0));
+    rig.cfg.pulse = Some(PulseConfig {
+        dots: 1,
+        period: 0.6,
+        jitter: 0.0,
+        min_zoom: 0.0,
+        ..Default::default()
+    });
+    rig.cfg.pulse_all = true;
+    let mut st = GraphState::new();
+    rig.frame(&g, &mut st, vec![]);
+    // Собрать все центры кругов, отсортировать — детерминированный порядок.
+    let sample = |rig: &Rig, st: &mut GraphState| -> Vec<Pos2> {
+        let mut cs: Vec<Pos2> = circles(&rig.frame(&g, st, vec![]))
+            .iter()
+            .map(|c| c.center)
+            .collect();
+        cs.sort_by(|a, b| {
+            a.x.partial_cmp(&b.x)
+                .unwrap()
+                .then(a.y.partial_cmp(&b.y).unwrap())
+        });
+        cs
+    };
+    let a = sample(&rig, &mut st);
+    // Прогоним 10 кадров вперёд (rig двигает часы по 1/60 с).
+    for _ in 0..10 {
+        rig.frame(&g, &mut st, vec![]);
+    }
+    let b = sample(&rig, &mut st);
+    assert_eq!(a.len(), b.len(), "количество капель стабильно");
+    let moved: f32 = a
+        .iter()
+        .zip(&b)
+        .map(|(p, q)| (p.to_vec2() - q.to_vec2()).length())
+        .sum();
+    assert!(moved > 5.0, "капли реально едут: суммарный сдвиг {moved}");
+}
+
+#[test]
+fn pulse_is_cleared_when_edge_is_removed() {
+    let mut g = gen_cfg(16, 5);
+    let mut rig = Rig::new(Vec2::new(400.0, 300.0));
+    rig.cfg.pulse = Some(PulseConfig::default());
+    let mut st = GraphState::new();
+    let edges = all_edges(&g);
+    let target = edges[0];
+    st.set_edge_pulse(target, true);
+    assert!(st.is_edge_pulsed(target));
+    // Удалить ребро — виджет должен снять пульсацию (sweep в кадре).
+    g.remove_edge(target);
+    rig.frame(&g, &mut st, vec![]);
+    assert!(!st.is_edge_pulsed(target), "sweep убрал мёртвое ребро");
+    assert_eq!(st.edge_pulse_count(), 0);
+}
+
+#[test]
+fn pulse_below_min_zoom_is_skipped() {
+    // Заведомо высокий `min_zoom` (выше `zoom_max`) — пульс не рисуется
+    // никогда; снятие порога включает его при той же камере.
+    let g = gen_cfg(20, 6);
+    let mut rig = Rig::new(Vec2::new(500.0, 400.0));
+    rig.cfg.pulse = Some(PulseConfig {
+        dots: 3,
+        min_zoom: 10.0,
+        jitter: 0.0,
+        ..Default::default()
+    });
+    rig.cfg.pulse_all = true;
+    let mut st = GraphState::new();
+    rig.frame(&g, &mut st, vec![]);
+    let n_low = circles(&rig.frame(&g, &mut st, vec![])).len();
+    rig.cfg.pulse.as_mut().unwrap().min_zoom = 0.0;
+    let n_ok = circles(&rig.frame(&g, &mut st, vec![])).len();
+    assert!(
+        n_ok > n_low,
+        "снятие min_zoom добавляет круги: {n_low} → {n_ok}"
+    );
+}
