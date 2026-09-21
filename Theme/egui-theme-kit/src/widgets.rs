@@ -146,13 +146,17 @@ pub fn table_theme(p: &ThemePalette) -> egui_vtable::TableTheme {
 
 #[cfg(feature = "tabs")]
 /// Тема `egui-tabs`.
+///
+/// Форма вкладок — трапеция со скосом слева. Заливка активной берётся
+/// из `TabItem::tab_color()` или из `accent`; для неактивных — той же
+/// палитры, но с приглушением через `inactive_saturation`/`_darken`.
+/// `tab_bg` / `tab_bg_hover` — база для кнопок `+`/`▾` в strip'е.
 #[must_use]
 pub fn tab_theme(p: &ThemePalette) -> egui_tabs::TabTheme {
     let mut t = egui_tabs::TabTheme::default();
     t.strip_bg = p.ground.to_color32();
     t.tab_bg = p.surface.to_color32();
     t.tab_bg_hover = mix(p.surface, p.accent, if p.is_dark { 0.12 } else { 0.08 });
-    t.tab_bg_active = p.well.to_color32();
     t.separator = p.hair.to_color32();
     t.text = p.ink.to_color32();
     t.text_muted = p.muted.to_color32();
@@ -162,6 +166,18 @@ pub fn tab_theme(p: &ThemePalette) -> egui_tabs::TabTheme {
     t.dot_warning = p.warn.to_color32();
     t.dot_error = p.danger.to_color32();
     t.dot_dirty = p.accent.to_color32();
+    // Мягкая тень под трапецией — «наплыв» вкладок над контентом.
+    t.tab_shadow = if p.is_dark {
+        egui::Color32::from_black_alpha(80)
+    } else {
+        egui::Color32::from_black_alpha(45)
+    };
+    // «Мутность» неактивных зависит от темы: в тёмной паке нужен более
+    // сильный контраст (сильнее desaturation), в светлой — мягче.
+    t.inactive_saturation = if p.is_dark { 0.50 } else { 0.60 };
+    t.inactive_darken = if p.is_dark { 0.40 } else { 0.20 };
+    // Градиент осветляет верх на 20-30% — в тёмной теме заметнее.
+    t.gradient_lighten = if p.is_dark { 0.28 } else { 0.20 };
     t
 }
 
@@ -247,8 +263,10 @@ mod tests {
     fn tab_bridge_distinguishes_states() {
         each_palette(|p| {
             let t = tab_theme(p);
-            assert_ne!(t.tab_bg, t.tab_bg_active);
+            // Hover-состояние strip-кнопок отличается от базовой заливки.
             assert_ne!(t.tab_bg, t.tab_bg_hover);
+            // Акцент палитры прокидывается как есть — это база активной
+            // вкладки, когда `TabItem::tab_color()` = None.
             assert_eq!(t.accent, p.accent.to_color32());
         });
     }

@@ -16,6 +16,9 @@ egui-modal       = { path = "../egui-modal" }
 
 [dev-dependencies]
 eframe = { version = "0.36", default-features = false, features = ["glow", "default_fonts"] }
+# Демо показывает трапеции во всех паках workspace. Цикл dev-зависимости
+# (kit → egui-tabs → kit) cargo допускает: на сборку библиотеки не влияет.
+egui-theme-kit = { path = "../Theme/egui-theme-kit", features = ["packs", "tabs"] }
 
 [[example]]
 name = "tabs-demo"

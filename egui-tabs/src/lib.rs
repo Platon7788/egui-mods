@@ -28,10 +28,14 @@
 //! });
 //! ```
 
+mod geom;
 mod theme;
 mod types;
 mod widget;
 
+pub use geom::{point_in_trapezoid, trapezoid_perimeter};
 pub use theme::TabTheme;
-pub use types::{Badge, CloseGlyph, TabAction, TabControlConfig, TabId, TabItem, TabStatus};
+pub use types::{
+    Badge, CloseGlyph, GradientStyle, TabAction, TabControlConfig, TabId, TabItem, TabStatus,
+};
 pub use widget::TabControl;

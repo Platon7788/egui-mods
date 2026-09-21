@@ -50,6 +50,18 @@ pub enum CloseGlyph {
     CircleX,
 }
 
+/// Стиль заливки трапеции вкладки.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum GradientStyle {
+    /// Однотонная заливка базовым цветом.
+    #[default]
+    Flat,
+    /// Вертикальный градиент: сверху светлее, снизу — базовый цвет.
+    Vertical,
+    /// Диагональный градиент: верхний-левый угол светлее.
+    Diagonal,
+}
+
 /// Пользовательский тип вкладки — реализует этот трейт, чтобы указать
 /// заголовок, иконку, бейдж, статус и т.п.
 pub trait TabItem {
@@ -103,8 +115,23 @@ pub trait TabItem {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum TabAction {
     Activated(TabId),
+    /// Вкладка закрыта виджетом (клик по крестику при
+    /// [`TabControlConfig::confirm_close`] `= false` и
+    /// [`TabControlConfig::defer_close`] `= false`, либо подтверждение во
+    /// встроенной модалке `confirm_close`). Вкладки уже нет в
+    /// [`crate::TabControl`].
     Closed(TabId),
+    /// Пользователь кликнул крестик, но виджет **не** удалил вкладку —
+    /// эмиттится только при [`TabControlConfig::defer_close`] `= true`.
+    /// Потребитель после своего подтверждения зовёт
+    /// [`crate::TabControl::remove`]; при отмене — просто игнорирует. Пока
+    /// вкладка не удалена, повторный клик по крестику даст новое
+    /// `CloseRequested` с тем же `TabId`.
+    CloseRequested(TabId),
     DoubleClicked(TabId),
+    /// Вкладка перемещена drag-reorder'ом. К моменту события порядок
+    /// [`crate::TabControl::iter`] / [`crate::TabControl::order`] уже
+    /// отражает новое состояние — читать порядок можно в том же кадре.
     Reordered(TabId),
     AddRequested,
 }
@@ -123,8 +150,6 @@ pub struct TabControlConfig {
     pub close_btn_size: f32,
     /// Расстояние от текста до крестика.
     pub close_btn_gap: f32,
-    /// Радиус скругления углов вкладки.
-    pub corner_radius: f32,
     /// Диаметр точки-индикатора статуса.
     pub dot_size: f32,
     /// Ширина полоски-акцента активной вкладки.
@@ -142,18 +167,46 @@ pub struct TabControlConfig {
     /// Разрешить drag-reorder.
     pub drag_reorder: bool,
     /// Спрашивать подтверждение перед закрытием (модалка через `egui-modal`).
+    ///
+    /// Игнорируется, если [`Self::defer_close`] `= true`: приоритет —
+    /// внешнее подтверждение потребителя.
     pub confirm_close: bool,
+    /// Отдать подтверждение закрытия наружу.
+    ///
+    /// При `true` клик по крестику **не** удаляет вкладку и эмиттит
+    /// [`TabAction::CloseRequested`]. Потребитель показывает свою модалку
+    /// и, при подтверждении, зовёт [`crate::TabControl::remove`]; при
+    /// отмене — ничего не делает. Полезно, когда у приложения свой
+    /// диалог, i18n или проверка «есть несохранённые правки».
+    ///
+    /// По приоритету перекрывает [`Self::confirm_close`].
+    pub defer_close: bool,
     /// Показывать точку-индикатор статуса.
     pub show_status_dot: bool,
+    /// Ширина левого скоса трапеции в пикселях.
+    pub skew_px: f32,
+    /// Ширина перекрытия соседних вкладок.
+    pub overlap_px: f32,
+    /// Радиус скругления правого верхнего угла трапеции.
+    pub top_corner_radius: f32,
+    /// Радиус скругления правого нижнего угла трапеции.
+    pub bot_corner_radius: f32,
+    /// Скругление левых углов диагонали (верхнего и нижнего). Меньше
+    /// правых радиусов — угол там уже обтузный, сильное сглаживание
+    /// «съест» диагональ. Значение 0 оставляет углы острыми.
+    pub left_corner_radius: f32,
+    /// Стиль заливки — плоская или градиент.
+    pub gradient: GradientStyle,
+    /// Показывать тонкую акцентную полосу под активной вкладкой
+    /// (между низом трапеции и разделителем strip'а).
+    pub show_active_underline: bool,
 }
 
 impl Default for TabControlConfig {
     fn default() -> Self {
         Self {
-            // Более компактный и элегантный дефолт:
-            // — высота полосы 24 px вместо 28 (плотнее, IDE-подобно);
-            // — крестик 8 px (–33 %) — визуально не тянет на себя внимание;
-            // — скругление 5 px — мягче, «карточка», не «плитка».
+            // 24 px — компактный дефолт для трапеции: IDE-подобная
+            // плотность, «купол» ещё читается, текст не давит.
             tab_height: 24.0,
             tab_min_width: 72.0,
             tab_max_width: 240.0,
@@ -164,7 +217,6 @@ impl Default for TabControlConfig {
             close_btn_size: 7.0,
             // ≈ 1 символ Segoe UI 12.5 отступа между текстом и крестиком.
             close_btn_gap: 12.0,
-            corner_radius: 5.0,
             dot_size: 7.0,
             accent_bar_h: 2.0,
             drag_threshold: 4.0,
@@ -174,7 +226,26 @@ impl Default for TabControlConfig {
             overflow_dropdown: true,
             drag_reorder: true,
             confirm_close: false,
+            defer_close: false,
             show_status_dot: true,
+            // Скос по горизонтали в 18 px: диагональ читается уверенно
+            // и даёт видимый «купол» без излишней остроты.
+            skew_px: 18.0,
+            // Небольшое перекрытие — вкладки «дышат», но левый скос
+            // соседа всё равно накрывает правый край предыдущей.
+            overlap_px: 6.0,
+            // Умеренное скругление сверху — «купол», не перекрывает форму.
+            top_corner_radius: 6.0,
+            // Лёгкое скругление снизу — снимает остроту.
+            bot_corner_radius: 4.0,
+            // Мягкая сглаженность левых углов диагонали — снимает
+            // острый угол на подъёме, не глотая саму диагональ.
+            left_corner_radius: 3.0,
+            // Плоская заливка — самый читаемый вариант, лучше всего
+            // передаёт per-tab цвет.
+            gradient: GradientStyle::Flat,
+            // Активная подчёркнута снизу тонкой линией цвета акцента.
+            show_active_underline: true,
         }
     }
 }
