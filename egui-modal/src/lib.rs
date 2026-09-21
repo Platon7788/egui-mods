@@ -258,15 +258,6 @@ impl<'a> ModalMediator<'a> {
         kind: ButtonKind,
     ) -> ButtonHandle<'a, 'b> {
         let label = label.into();
-        let (bg, fg) = match kind {
-            ButtonKind::Default => (
-                ui.visuals().widgets.inactive.bg_fill,
-                ui.visuals().widgets.inactive.fg_stroke.color,
-            ),
-            ButtonKind::Primary => (Color32::from_rgb(58, 120, 214), Color32::WHITE),
-            ButtonKind::Danger => (Color32::from_rgb(200, 60, 70), Color32::WHITE),
-        };
-        let _ = (bg, fg);
         let resp = paint_modal_button(ui, &label, kind);
         ButtonHandle {
             resp,
@@ -368,17 +359,53 @@ impl FooterButtonHandle<'_> {
     }
 }
 
-fn paint_modal_button(ui: &mut Ui, label: &str, kind: ButtonKind) -> Response {
-    let (bg, fg) = match kind {
+/// Минимальная ширина кнопки и отступ текста от краёв.
+const BUTTON_MIN_W: f32 = 75.0;
+const BUTTON_PAD_X: f32 = 12.0;
+const BUTTON_H: f32 = 24.0;
+
+/// Цвета кнопки — из активной темы (`egui::Visuals`), а не захардкоженные:
+/// акцент берётся из `selection.stroke`, опасное действие — из
+/// `error_fg_color`, поэтому модалка следует теме приложения.
+fn button_colors(visuals: &egui::Visuals, kind: ButtonKind) -> (Color32, Color32) {
+    match kind {
         ButtonKind::Default => (
-            ui.visuals().widgets.inactive.bg_fill,
-            ui.visuals().widgets.inactive.fg_stroke.color,
+            visuals.widgets.inactive.bg_fill,
+            visuals.widgets.inactive.fg_stroke.color,
         ),
-        ButtonKind::Primary => (Color32::from_rgb(58, 120, 214), Color32::WHITE),
-        ButtonKind::Danger => (Color32::from_rgb(200, 60, 70), Color32::WHITE),
-    };
+        ButtonKind::Primary => {
+            let bg = visuals.selection.stroke.color;
+            (bg, contrast_ink(bg))
+        }
+        ButtonKind::Danger => {
+            let bg = visuals.error_fg_color;
+            (bg, contrast_ink(bg))
+        }
+    }
+}
+
+/// Чёрный или белый текст — по яркости заливки (ITU-R BT.601).
+fn contrast_ink(bg: Color32) -> Color32 {
+    let l = 0.299 * f32::from(bg.r()) + 0.587 * f32::from(bg.g()) + 0.114 * f32::from(bg.b());
+    if l > 150.0 {
+        Color32::from_rgb(20, 20, 20)
+    } else {
+        Color32::WHITE
+    }
+}
+
+fn paint_modal_button(ui: &mut Ui, label: &str, kind: ButtonKind) -> Response {
+    let (bg, fg) = button_colors(ui.visuals(), kind);
     let font = FontId::proportional(12.5);
-    let desired = Vec2::new(75.0, 24.0);
+    // Ширина — по тексту: длинные подписи («Не сохранять», «Autoanalyze»)
+    // раньше вылезали за фиксированные 75 px.
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), fg);
+    let desired = Vec2::new(
+        (galley.rect.width() + BUTTON_PAD_X * 2.0).max(BUTTON_MIN_W),
+        BUTTON_H,
+    );
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
     let hover = resp.hovered();
     let pressed = resp.is_pointer_button_down_on();
@@ -523,6 +550,45 @@ fn multiply(c: Color32, factor: f32) -> Color32 {
 mod tests {
     use super::*;
     use egui::{Pos2, RawInput, Rect};
+
+    #[test]
+    fn button_colors_follow_theme() {
+        // Акцент и «опасное» — из Visuals, а не захардкожены: тема меняет их.
+        let mut v = egui::Visuals::dark();
+        v.selection.stroke.color = Color32::from_rgb(0x47, 0x6B, 0xA2);
+        v.error_fg_color = Color32::from_rgb(0xC0, 0x60, 0x58);
+        let (bg, fg) = button_colors(&v, ButtonKind::Primary);
+        assert_eq!(bg, Color32::from_rgb(0x47, 0x6B, 0xA2));
+        assert_eq!(fg, Color32::WHITE, "на тёмной заливке — светлый текст");
+        let (bg, _) = button_colors(&v, ButtonKind::Danger);
+        assert_eq!(bg, Color32::from_rgb(0xC0, 0x60, 0x58));
+        let (bg, fg) = button_colors(&v, ButtonKind::Default);
+        assert_eq!(bg, v.widgets.inactive.bg_fill);
+        assert_eq!(fg, v.widgets.inactive.fg_stroke.color);
+        // Светлый акцент — тёмный текст.
+        v.selection.stroke.color = Color32::from_rgb(0xF0, 0xE8, 0x90);
+        let (_, fg) = button_colors(&v, ButtonKind::Primary);
+        assert_eq!(fg, Color32::from_rgb(20, 20, 20));
+    }
+
+    #[test]
+    fn long_button_labels_are_not_clipped() {
+        let ctx = egui::Context::default();
+        let mut widths: Vec<f32> = Vec::new();
+        let out = ctx.run_ui(RawInput::default(), |ui| {
+            for label in ["OK", "Не сохранять и выйти"] {
+                let r = paint_modal_button(ui, label, ButtonKind::Default);
+                widths.push(r.rect.width());
+            }
+        });
+        out.drop_without_applying_deltas();
+        assert_eq!(widths[0], BUTTON_MIN_W, "короткая подпись — минимум 75 px");
+        assert!(
+            widths[1] > BUTTON_MIN_W,
+            "длинная подпись должна расширять кнопку: {}",
+            widths[1]
+        );
+    }
 
     #[test]
     fn opens_and_closes_via_bool() {
