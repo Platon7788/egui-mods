@@ -609,8 +609,11 @@ pub(crate) fn paint_dividers(ctx: &RenderCtx<'_>, painter: &Painter) {
     if ctx.cfg.dividers {
         let x = (g.data_x - g.char_w).round() + 0.5;
         painter.vline(x, top..=bottom, stroke);
-        if let Some(tx) = g.text_x {
-            let x = (tx - g.char_w).round() + 0.5;
+        if g.text_x.is_some() {
+            // Разделитель привязан к правому краю данных, а не к тексту:
+            // при прижатой вправо текстовой колонке зазор между ними большой,
+            // и линия посреди пустоты читалась бы как отдельная колонка.
+            let x = (g.data_right() + g.char_w * 0.5).round() + 0.5;
             painter.vline(x, top..=bottom, stroke);
         }
         if let Some(ov) = g.overview {

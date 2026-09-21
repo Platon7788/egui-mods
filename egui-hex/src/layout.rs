@@ -340,7 +340,16 @@ pub(crate) fn columns(
     let group_cells = group_cells_of(cfg, cells).min(cells.max(1));
     let data_w = data_width(bpr, unit_bytes, cell_chars, group_cells, cw);
     let (text_x, text_w) = if cfg.text_column {
-        (Some(data_x + data_w + 2.0 * cw), bpr as f32 * cw)
+        let w = bpr as f32 * cw;
+        // «Естественное» положение — сразу за данными; «прижатое» — у правого
+        // края области строк с отступом в символ (как в HxD/010/IDA). Берём
+        // правое, но не левее естественного: на узком окне колонки не налезут.
+        let natural = data_x + data_w + 2.0 * cw;
+        let x = match cfg.text_align {
+            crate::config::TextAlign::Right => (right_limit - w - cw).max(natural),
+            crate::config::TextAlign::Natural => natural,
+        };
+        (Some(x), w)
     } else {
         (None, 0.0)
     };

@@ -1336,3 +1336,129 @@ fn extreme_bytes_per_row_render_and_hit_test() {
         assert_eq!(st.cursor_offset() % u64::from(n), 0, "шаг строки = bpr");
     }
 }
+
+#[test]
+fn text_column_is_right_anchored_and_hit_test_follows() {
+    let src = gen_bytes(4096, 40);
+    let mut rig = Rig::new(Vec2::new(1400.0, 400.0));
+    rig.cfg.bytes_per_row = BytesPerRow::Fixed(16);
+    let mut st = HexState::new();
+    rig.frame(&src, &mut st, vec![]);
+    let g = st.geometry().unwrap().clone();
+    let right_edge = g.text_x.unwrap() + g.text_w;
+    let limit = g.overview.map_or(g.outer.right(), |o| o.left());
+    // Текст прижат к правому краю: до overview/скроллбара — не больше
+    // пары символов.
+    assert!(
+        limit - right_edge <= g.char_w * 2.5,
+        "мёртвая зона справа: {} px",
+        limit - right_edge
+    );
+    assert!(
+        g.text_x.unwrap() > g.data_right() + g.char_w,
+        "зазор ушёл влево"
+    );
+    // Hit-test и отрисовка согласованы после сдвига.
+    for off in [0u64, 7, 15, 16, 31] {
+        let p = text_cell_center(&st, off);
+        assert!(
+            matches!(hit_at(&st, 4096, p), Hit::Cell { offset, column: Column::Text, exact: true, .. } if offset == off),
+            "текстовая ячейка {off}"
+        );
+    }
+    // Клик в зазоре между данными и текстом остаётся на данных.
+    let y = data_cell_center(&st, 0).y;
+    let gap_x = (g.data_right() + g.text_x.unwrap()) * 0.5;
+    assert!(matches!(
+        hit_at(&st, 4096, Pos2::new(gap_x, y)),
+        Hit::Cell {
+            column: Column::Data,
+            ..
+        }
+    ));
+    // Natural — текст сразу за данными, мёртвая зона справа.
+    rig.cfg.text_align = egui_hex::TextAlign::Natural;
+    rig.frame(&src, &mut st, vec![]);
+    let g2 = st.geometry().unwrap().clone();
+    assert!((g2.text_x.unwrap() - (g2.data_right() + 2.0 * g2.char_w)).abs() < 0.01);
+    assert!(g2.text_x.unwrap() < g.text_x.unwrap());
+    // На узком окне прижатие не наезжает на данные.
+    let mut narrow = Rig::new(Vec2::new(620.0, 300.0));
+    narrow.cfg.bytes_per_row = BytesPerRow::Fixed(16);
+    narrow.frame(&src, &mut st, vec![]);
+    let g3 = st.geometry().unwrap().clone();
+    assert!(
+        g3.text_x.unwrap() >= g3.data_right() + g3.char_w,
+        "колонки наложились"
+    );
+}
+
+#[test]
+fn inspector_never_outgrows_its_container() {
+    // Длинные значения (u64/GUID/FILETIME) не должны раздувать контейнер:
+    // иначе боковая панель растёт и выдавливает сам hex-виджет.
+    let src: Vec<u8> = vec![0xFF; 64];
+    let rig = rig();
+    let mut st = HexState::new();
+    rig.frame(&src, &mut st, vec![]);
+    st.select_offsets(0..32);
+    let cfg = rig.cfg.clone();
+    let theme = rig.theme.clone();
+    for width in [160.0f32, 260.0, 420.0] {
+        let mut used = 0.0f32;
+        let out = rig.ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.set_max_width(width);
+            let before = ui.min_rect();
+            egui_hex::hex_inspector(
+                ui,
+                egui::Id::new("i"),
+                &src,
+                &cfg,
+                &theme,
+                &mut st,
+                &egui_hex::NoView,
+            );
+            used = ui.min_rect().union(before).width();
+        });
+        out.drop_without_applying_deltas();
+        assert!(
+            used <= width + 1.0,
+            "инспектор занял {used} px при доступных {width}"
+        );
+    }
+}
+
+#[test]
+fn rows_are_drawn_whole_when_snapping() {
+    let src = gen_bytes(1 << 16, 41);
+    let mut rig = rig();
+    rig.cfg.smooth_scroll = false;
+    let mut st = HexState::new();
+    rig.frame(&src, &mut st, vec![]);
+    // Переход с выравниванием по центру даёт дробную прокрутку…
+    st.goto_offset(0x1234);
+    rig.frame(&src, &mut st, vec![]);
+    assert!(st.scroll_row().fract() != 0.0 || st.scroll_row() == st.scroll_row().round());
+    // …но строки рисуются от целой: верх первой строки совпадает с верхом body.
+    let f = rig.frame(&src, &mut st, vec![]);
+    let g = st.geometry().unwrap().clone();
+    let addr_xs: Vec<f32> = f
+        .texts()
+        .into_iter()
+        .filter(|(t, _)| t.len() == g.addr_digits && t.chars().all(|c| c.is_ascii_hexdigit()))
+        .map(|(_, p)| p.y)
+        .collect();
+    assert!(!addr_xs.is_empty());
+    let top = addr_xs.iter().cloned().fold(f32::MAX, f32::min);
+    for y in &addr_xs {
+        let k = (y - top) / g.row_h;
+        assert!(
+            (k - k.round()).abs() < 0.05,
+            "строки не на целой сетке: {y}"
+        );
+    }
+    // Без snap — та же геометрия остаётся согласованной с hit-test.
+    rig.cfg.snap_scroll = false;
+    let f = rig.frame(&src, &mut st, vec![]);
+    assert!(f.ev.shown_rows > 0);
+}

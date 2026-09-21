@@ -139,7 +139,8 @@ pub struct DetectConfig { strings: bool(true), min_string_len: u8(5), utf16: boo
 pub struct SearchConfig { max_results: usize(100_000), budget_ms: f32(4.0), chunk: usize(256 KiB) }
 pub struct HexConfig {
     bytes_per_row: BytesPerRow(Auto), group_bytes: u8(4), radix(Hex), unit(U8), endian(Little),
-    text_column: bool(true), text_encoding(Ascii), uppercase: bool(true), address_width(Auto),
+    text_column: bool(true), text_align: TextAlign(Right), text_encoding(Ascii),
+    uppercase: bool(true), address_width(Auto), snap_scroll: bool(true),
     header: bool, labels: ColumnLabels { address: SmolStr, text: SmolStr } (русские по умолчанию,
     `ColumnLabels::english()` — английские), dividers: bool, group_dividers: bool,
     categories: bool(true), dim_zeros: bool(true), regions: RegionStyle(Band),
@@ -276,8 +277,10 @@ pub struct KeyMap { left, right, up, down, page_up, page_down, home, end, doc_st
 
 `cells = bpr / unit_bytes`; между ячейками 1 символ; после каждых `group_cells =
 max(1, group_bytes / unit_bytes)` ячеек — ещё 1 символ. `x(i) = data_x + i·cell_px +
-(i / group_cells)·char_w`, `cell_px = (cell_chars + 1)·char_w`. Текстовая колонка —
-`bpr` ячеек по `char_w`, начинается через 2 символа после данных. Overview — справа,
+(i / group_cells)·char_w`, `cell_px = (cell_chars + 1)·char_w`. Текстовая колонка — `bpr` ячеек по
+`char_w`; при `TextAlign::Right` (по умолчанию) прижата к правому краю области строк с отступом
+в символ, но не левее «естественной» позиции (через 2 символа после данных) — на узком окне
+колонки не налезают. Overview — справа,
 `overview_width`, отделена `hair`.
 
 ### 4.2. `BytesPerRow::Auto`

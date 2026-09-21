@@ -78,6 +78,22 @@ pub struct ThemePack {
     pub canvas_png: Option<&'static [u8]>,
 }
 
+/// Packs are identified by [`ThemePack::id`]: comparing two packs compares
+/// identity, not the (float-carrying) palette.
+impl PartialEq for ThemePack {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl Eq for ThemePack {}
+
+impl std::hash::Hash for ThemePack {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.id.hash(state);
+    }
+}
+
 impl ThemePack {
     /// Apply this pack's palette to the context.
     pub fn apply(&self, ctx: &egui::Context) {
@@ -226,6 +242,24 @@ mod tests {
         assert_eq!(v.widgets.noninteractive.fg_stroke.color, t.ink.to_color32());
         assert_eq!(v.widgets.inactive.fg_stroke.color, t.ink_dim.to_color32());
         assert_eq!(v.weak_text_color, Some(t.muted.to_color32()));
+    }
+
+    #[test]
+    fn packs_compare_by_id() {
+        let a = ThemePack {
+            id: "x",
+            name: "X",
+            palette: sample(true),
+            canvas_png: None,
+        };
+        let b = ThemePack {
+            name: "другое имя",
+            palette: sample(false),
+            ..a
+        };
+        assert_eq!(a, b, "идентичность пака — это id");
+        let c = ThemePack { id: "y", ..a };
+        assert_ne!(a, c);
     }
 
     #[test]

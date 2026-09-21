@@ -41,7 +41,7 @@ pub(crate) mod window;
 pub use clipboard::{base64, format_bytes, parse_paste};
 pub use config::{
     AddressWidth, BytesPerRow, ColumnLabels, CopyFormat, DetectConfig, EditMode, Endian, HexConfig,
-    OverviewMode, Radix, RegionStyle, SearchConfig, TextEncoding, Unit, cell_chars,
+    OverviewMode, Radix, RegionStyle, SearchConfig, TextAlign, TextEncoding, Unit, cell_chars,
 };
 pub use detect::shannon;
 pub use egui_mods_core::bookmarks::{BookmarkEntry, Bookmarks};

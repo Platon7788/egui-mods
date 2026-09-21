@@ -297,6 +297,18 @@ impl Default for SearchConfig {
     }
 }
 
+/// Где стоит текстовая колонка.
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug, Default)]
+pub enum TextAlign {
+    /// Прижата к правому краю (как HxD / 010 Editor / IDA): при фиксированном
+    /// `bytes_per_row` пустое место уходит между данными и текстом, а не
+    /// зияет справа от текста.
+    #[default]
+    Right,
+    /// Сразу за колонкой данных.
+    Natural,
+}
+
 /// Подписи колонок в заголовке. Текст — дело потребителя (язык интерфейса,
 /// сокращения); виджет только центрирует их над своими колонками.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -346,6 +358,8 @@ pub struct HexConfig {
     pub unit: Unit,
     pub endian: Endian,
     pub text_column: bool,
+    /// Положение текстовой колонки.
+    pub text_align: TextAlign,
     pub text_encoding: TextEncoding,
     pub uppercase: bool,
     pub address_width: AddressWidth,
@@ -371,6 +385,10 @@ pub struct HexConfig {
     /// Брать фокус при наведении (если никто не в фокусе / не текстовое поле).
     pub auto_focus: bool,
     pub smooth_scroll: bool,
+    /// Рисовать строки только целиком: внутренняя позиция остаётся дробной
+    /// (плавное колесо), но кадр рисуется от округлённой строки — верхняя
+    /// строка не обрезается, как в HxD/010/IDA.
+    pub snap_scroll: bool,
     pub flash_on_goto: bool,
     /// Гаттер: закладки + энтропия.
     pub gutter: bool,
@@ -395,6 +413,7 @@ impl Default for HexConfig {
             unit: Unit::U8,
             endian: Endian::Little,
             text_column: true,
+            text_align: TextAlign::Right,
             text_encoding: TextEncoding::Ascii,
             uppercase: true,
             address_width: AddressWidth::Auto,
@@ -414,6 +433,7 @@ impl Default for HexConfig {
             font_zoom: true,
             auto_focus: true,
             smooth_scroll: true,
+            snap_scroll: true,
             flash_on_goto: true,
             gutter: true,
             link_columns: true,

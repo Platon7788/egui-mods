@@ -250,11 +250,21 @@ impl Rig {
     }
 }
 
+/// Прокрутка кадра как её видит виджет (с учётом `snap_scroll`).
+fn frame_scroll(state: &HexState, snap: bool) -> (u64, f32) {
+    let r = if snap {
+        state.scroll_row().round().max(0.0)
+    } else {
+        state.scroll_row()
+    };
+    let first = r.floor().max(0.0) as u64;
+    ((first), (r - first as f64) as f32)
+}
+
 /// Центр ячейки данных для смещения (по последней геометрии).
 pub fn data_cell_center(state: &HexState, offset: u64) -> Pos2 {
     let g: &Geometry = state.geometry().unwrap();
-    let first = state.scroll_row().floor() as u64;
-    let frac = (state.scroll_row() - first as f64) as f32;
+    let (first, frac) = frame_scroll(state, true);
     let row = offset / g.bpr as u64;
     let cell = (offset % g.bpr as u64) as usize / g.unit_bytes;
     g.cell_rect(g.row_y(first, frac, row), cell).center()
@@ -263,8 +273,7 @@ pub fn data_cell_center(state: &HexState, offset: u64) -> Pos2 {
 /// Центр ячейки текста для смещения.
 pub fn text_cell_center(state: &HexState, offset: u64) -> Pos2 {
     let g: &Geometry = state.geometry().unwrap();
-    let first = state.scroll_row().floor() as u64;
-    let frac = (state.scroll_row() - first as f64) as f32;
+    let (first, frac) = frame_scroll(state, true);
     let row = offset / g.bpr as u64;
     let i = (offset % g.bpr as u64) as usize;
     g.text_cell_rect(g.row_y(first, frac, row), i)
@@ -275,8 +284,7 @@ pub fn text_cell_center(state: &HexState, offset: u64) -> Pos2 {
 /// Что под точкой (по последней геометрии).
 pub fn hit_at(state: &HexState, len: u64, pos: Pos2) -> Hit {
     let g = state.geometry().unwrap();
-    let first = state.scroll_row().floor() as u64;
-    let frac = (state.scroll_row() - first as f64) as f32;
+    let (first, frac) = frame_scroll(state, true);
     g.hit(pos, first, frac, len)
 }
 

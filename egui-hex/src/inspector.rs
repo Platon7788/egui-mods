@@ -268,11 +268,17 @@ pub fn hex_inspector(
     state: &mut HexState,
     view: &dyn HexView,
 ) -> InspectorEvents {
+    // Ширину задаёт контейнер, а не содержимое: длинные значения (u64,
+    // GUID, FILETIME) не должны раздувать боковую панель и выдавливать сам
+    // hex-виджет — они обрезаются с многоточием и полным текстом в подсказке.
+    const MARGIN: i8 = 6;
+    let width = (ui.available_width() - f32::from(MARGIN) * 2.0).max(0.0);
     egui::Frame::new()
         .fill(theme.bg)
-        .inner_margin(egui::Margin::same(6))
+        .inner_margin(egui::Margin::same(MARGIN))
         .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
+            ui.set_min_width(width);
+            ui.set_max_width(width);
             inspector_body(ui, id, source, cfg, theme, state, view)
         })
         .inner
@@ -340,7 +346,7 @@ fn inspector_body(
     let dash = "—".to_owned();
     let mut s = String::new();
 
-    let max_w = ui.available_width();
+    let max_w = ui.max_rect().width();
     egui::Grid::new(id.with("grid"))
         .num_columns(2)
         .spacing([12.0, 2.0])

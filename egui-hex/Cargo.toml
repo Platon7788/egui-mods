@@ -19,6 +19,9 @@ smallvec.workspace = true
 
 [dev-dependencies]
 eframe = { version = "0.36", default-features = false, features = ["glow", "default_fonts"] }
+# Демо показывает крейт во всех темах workspace. Цикл dev-зависимости
+# (kit → egui-hex → kit) cargo допускает: на сборку библиотеки он не влияет.
+egui-theme-kit = { path = "../Theme/egui-theme-kit", features = ["packs", "hex"] }
 
 [[example]]
 name = "hex-demo"

@@ -332,6 +332,49 @@ struct Shot {
     requested: bool,
 }
 
+/// Откуда берётся `HexTheme`: встроенные пресеты крейта или пак из `Theme/`.
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum ThemeChoice {
+    BuiltinDark,
+    BuiltinLight,
+    Pack(&'static egui_theme_kit::ThemePack),
+}
+
+impl ThemeChoice {
+    fn name(self) -> &'static str {
+        match self {
+            Self::BuiltinDark => "Встроенная тёмная",
+            Self::BuiltinLight => "Встроенная светлая",
+            Self::Pack(p) => p.name,
+        }
+    }
+
+    /// Тема виджета и общие `egui::Visuals` окна.
+    fn apply(self, ctx: &egui::Context) -> HexTheme {
+        match self {
+            Self::BuiltinDark => {
+                ctx.set_visuals(egui::Visuals::dark());
+                HexTheme::dark()
+            }
+            Self::BuiltinLight => {
+                ctx.set_visuals(egui::Visuals::light());
+                HexTheme::light()
+            }
+            Self::Pack(p) => {
+                p.apply(ctx);
+                egui_theme_kit::widgets::hex_theme(&p.palette)
+            }
+        }
+    }
+
+    /// Два пресета крейта + все паки `Theme/`.
+    fn all() -> Vec<Self> {
+        let mut v = vec![Self::BuiltinDark, Self::BuiltinLight];
+        v.extend(egui_theme_kit::packs().iter().map(|p| Self::Pack(p)));
+        v
+    }
+}
+
 struct App {
     tab: Tab,
     image: Image,
@@ -341,7 +384,8 @@ struct App {
     cfg: HexConfig,
     theme: HexTheme,
     keymap: KeyMap,
-    dark: bool,
+    /// Выбранная тема: встроенные пресеты + паки из `Theme/`.
+    theme_choice: ThemeChoice,
     show_inspector: bool,
     seed: u64,
     frame_times: VecDeque<f32>,
@@ -368,7 +412,7 @@ impl App {
             cfg,
             theme: HexTheme::dark(),
             keymap: KeyMap::default(),
-            dark: true,
+            theme_choice: ThemeChoice::BuiltinDark,
             show_inspector: true,
             seed: 7,
             frame_times: VecDeque::new(),
@@ -392,9 +436,15 @@ impl App {
             match shot.scene.as_str() {
                 "memory" => self.tab = Tab::Memory,
                 "light" => {
-                    self.dark = false;
-                    self.theme = HexTheme::light();
-                    ctx.set_visuals(egui::Visuals::light());
+                    self.theme_choice = ThemeChoice::BuiltinLight;
+                    self.theme = self.theme_choice.apply(ctx);
+                }
+                // Сцена под конкретный пак: `HEX_DEMO_SCENE=pack:day-rider`.
+                other if other.starts_with("pack:") => {
+                    if let Some(p) = egui_theme_kit::by_id(&other[5..]) {
+                        self.theme_choice = ThemeChoice::Pack(p);
+                        self.theme = self.theme_choice.apply(ctx);
+                    }
                 }
                 "search" => {
                     self.image_state.find(
@@ -499,6 +549,10 @@ impl App {
                     }
                 });
             ui.checkbox(&mut self.cfg.text_column, "текст");
+            if self.cfg.text_column {
+                ui.selectable_value(&mut self.cfg.text_align, egui_hex::TextAlign::Right, "→|");
+                ui.selectable_value(&mut self.cfg.text_align, egui_hex::TextAlign::Natural, "|←");
+            }
             ui.checkbox(&mut self.cfg.uppercase, "ABC");
         });
         ui.horizontal_wrapped(|ui| {
@@ -540,17 +594,29 @@ impl App {
             ui.checkbox(&mut self.cfg.group_dividers, "пунктир групп");
             ui.checkbox(&mut self.cfg.highlight_selection, "вхождения");
             ui.checkbox(&mut self.show_inspector, "инспектор");
-            if ui.checkbox(&mut self.dark, "тёмная").changed() {
-                self.theme = if self.dark {
-                    HexTheme::dark()
-                } else {
-                    HexTheme::light()
-                };
-                ui.ctx().set_visuals(if self.dark {
-                    egui::Visuals::dark()
-                } else {
-                    egui::Visuals::light()
+        });
+        // Тема и действия — отдельным рядом: в верхнем ряду место кончается,
+        // и выпадающий список обрезался краем панели.
+        ui.horizontal_wrapped(|ui| {
+            ui.label("тема:");
+            let mut pick: Option<ThemeChoice> = None;
+            egui::ComboBox::from_id_salt("theme")
+                .selected_text(self.theme_choice.name())
+                .width(170.0)
+                .show_ui(ui, |ui| {
+                    for choice in ThemeChoice::all() {
+                        if ui
+                            .selectable_label(choice == self.theme_choice, choice.name())
+                            .clicked()
+                        {
+                            pick = Some(choice);
+                        }
+                    }
                 });
+            if let Some(choice) = pick {
+                self.theme_choice = choice;
+                self.theme = choice.apply(ui.ctx());
+                self.status = format!("тема: {}", choice.name());
             }
             ui.separator();
             let st = self.state_mut();
@@ -669,7 +735,6 @@ impl eframe::App for App {
         if self.show_inspector {
             egui::Panel::right("insp")
                 .default_size(340.0)
-                .max_size(520.0)
                 .show(ui, |ui| {
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         let ev = match self.tab {

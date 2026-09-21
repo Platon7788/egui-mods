@@ -144,7 +144,7 @@ pub fn hex_view(
         }
     }
     state.scroll_row = state.scroll_row.clamp(0.0, max_scroll);
-    let (first, frac, last) = row_range(&g, state.scroll_row, total_rows);
+    let (first, frac, last) = row_range(&g, state.scroll_row, total_rows, cfg.snap_scroll);
 
     // ── (9) Фокус и ввод. ───────────────────────────────────────────────
     if resp.clicked() || resp.secondary_clicked() || resp.drag_started() {
@@ -203,7 +203,7 @@ pub fn hex_view(
         state.scroll_row = current_anim_value(&a, now);
     }
     state.scroll_row = state.scroll_row.clamp(0.0, max_scroll);
-    let (first, frac, last) = row_range(&g, state.scroll_row, total_rows);
+    let (first, frac, last) = row_range(&g, state.scroll_row, total_rows, cfg.snap_scroll);
     fctx.first = first;
     fctx.frac = frac;
     fctx.last = last;
@@ -388,8 +388,19 @@ fn glyph_fingerprint(theme: &HexTheme, g: &Geometry) -> u64 {
     h.finish()
 }
 
-/// `(first, frac, last)` видимых строк по `scroll_row`.
-pub(crate) fn row_range(g: &Geometry, scroll_row: f64, total_rows: u64) -> (u64, f32, u64) {
+/// `(first, frac, last)` видимых строк по `scroll_row`. При `snap` кадр
+/// рисуется от целой строки — дробная позиция копится внутри состояния.
+pub(crate) fn row_range(
+    g: &Geometry,
+    scroll_row: f64,
+    total_rows: u64,
+    snap: bool,
+) -> (u64, f32, u64) {
+    let scroll_row = if snap {
+        scroll_row.round().max(0.0)
+    } else {
+        scroll_row
+    };
     let first = scroll_row.floor().max(0.0) as u64;
     let frac = (scroll_row - first as f64).clamp(0.0, 1.0) as f32;
     let remaining = total_rows.saturating_sub(first);
