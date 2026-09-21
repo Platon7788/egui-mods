@@ -71,6 +71,10 @@ impl TableState {
 
     /// Прокрутить к строке `source_index` (индекс в исходном `rows`, а не в
     /// отфильтрованном виде). Применяется на следующем кадре.
+    ///
+    /// `source_index` вне диапазона (или отфильтрованный из view) молча
+    /// игнорируется на кадре применения — виджет ищет позицию через
+    /// `view.iter().position(...)`. Не паникует.
     pub fn scroll_to_row(&mut self, source_index: usize) {
         self.scroll_to = Some(source_index);
     }
@@ -148,6 +152,12 @@ impl TableState {
     /// Программно запустить редактирование ячейки. `initial` — стартовый
     /// текст. Требует `TableConfig::text_editable = true` и
     /// `TableRow::cell_editable(col) = true` — виджет сам это проверит.
+    ///
+    /// # Panics
+    ///
+    /// Не паникует. Если `source_index >= rows.len()` на кадре открытия,
+    /// виджет сбрасывает `state.editing` — правка не открывается, но
+    /// падения нет (см. sanity check в начале `virtual_table`).
     pub fn start_editing(&mut self, source_index: usize, col: usize, initial: String) {
         self.editing = Some((source_index, col));
         self.edit_buf = initial;

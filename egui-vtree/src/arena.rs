@@ -202,6 +202,11 @@ impl<T: TreeNode> TreeArena<T> {
     }
 
     /// Добавить ребёнка к существующему узлу.
+    ///
+    /// Возвращает `None`, если `parent` мёртв (был удалён или его слот
+    /// пересоздан — поколение не совпадает). В этом случае ни узел не
+    /// создаётся, ни `version` не бампится. Игнорирование `None` — тихая
+    /// ошибка «узел пропал», отсюда `#[must_use]`.
     #[must_use = "None — parent мёртв; узел не добавлен"]
     pub fn add_child(&mut self, parent: NodeId, data: T) -> Option<NodeId> {
         self.get(parent)?;

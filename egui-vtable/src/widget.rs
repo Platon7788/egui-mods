@@ -737,7 +737,7 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>>(
                             ),
                             None => 0.0,
                         };
-                        draw_text_cell(
+                        let truncated = draw_text_cell(
                             &body_painter,
                             &cell_buf,
                             x0 + icon_adv,
@@ -748,33 +748,19 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>>(
                             cell_fg,
                         );
                         // Tooltip для обрезанной ячейки — только при hover
-                        // и реальной обрезке; не платим по 200 interact/кадр.
-                        if is_hover && !cell_buf.is_empty() {
-                            let text_max_w = (x1 - x0 - icon_adv - CELL_PAD_X * 2.0).max(4.0);
-                            let (galley, truncated) = truncated_galley(
-                                &body_painter,
-                                &cell_buf,
-                                if col.mono {
-                                    theme.font_mono.clone()
-                                } else {
-                                    theme.font_ui.clone()
-                                },
-                                cell_fg,
-                                text_max_w,
-                            );
-                            drop(galley);
-                            if truncated {
-                                let cell_rect =
-                                    Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1));
-                                if hover_pos.is_some_and(|p| cell_rect.contains(p)) {
-                                    let text_full = cell_buf.clone();
-                                    let cell_resp = ui.interact(
-                                        cell_rect,
-                                        id.with(("cell", src_i, c)),
-                                        Sense::hover(),
-                                    );
-                                    cell_resp.on_hover_text(text_full);
-                                }
+                        // и реальной обрезке; флаг `truncated` возвращается
+                        // из `draw_text_cell`, повторной раскладки нет.
+                        if is_hover && truncated && !cell_buf.is_empty() {
+                            let cell_rect =
+                                Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1));
+                            if hover_pos.is_some_and(|p| cell_rect.contains(p)) {
+                                let text_full = cell_buf.clone();
+                                let cell_resp = ui.interact(
+                                    cell_rect,
+                                    id.with(("cell", src_i, c)),
+                                    Sense::hover(),
+                                );
+                                cell_resp.on_hover_text(text_full);
                             }
                         }
                     }
@@ -865,6 +851,10 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>>(
 
 // ─── Хелперы отрисовки CellKind ─────────────────────────────────────────
 
+/// Нарисовать текст ячейки. Возвращает `true`, если текст был обрезан —
+/// вызывающий использует это, чтобы решить, показывать ли tooltip. Без
+/// возврата вызывающий раньше вторично звал `truncated_galley` только
+/// ради флага — двойная раскладка и двойная аллокация галлеи на кадр.
 fn draw_text_cell(
     painter: &egui::Painter,
     text: &str,
@@ -874,9 +864,9 @@ fn draw_text_cell(
     align: Align,
     font: FontId,
     color: Color32,
-) {
+) -> bool {
     let text_max_w = (x1 - x0 - CELL_PAD_X * 2.0).max(4.0);
-    let (galley, _truncated) = truncated_galley(painter, text, font, color, text_max_w);
+    let (galley, truncated) = truncated_galley(painter, text, font, color, text_max_w);
     let tsize = galley.rect.size();
     // Вертикаль — по mesh_bounds центру видимых глифов, а не по bounding box
     // с leading/descender: иначе cap-only текст («27923», «Type») зрительно
@@ -888,6 +878,7 @@ fn draw_text_cell(
         Align::Center => Pos2::new((x0 + x1 - tsize.x) * 0.5, cy - y_offset),
     };
     painter.galley(text_pos, galley, color);
+    truncated
 }
 
 #[allow(clippy::too_many_arguments)]

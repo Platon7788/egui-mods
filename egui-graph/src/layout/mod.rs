@@ -197,6 +197,17 @@ impl Csr {
 }
 
 /// Выполнить раскладку.
+///
+/// # Panics
+///
+/// Паникует на несогласованном входе:
+/// - `input.alive.len() != input.sizes.len()`;
+/// - `input.manual_pos.len() != input.sizes.len()`;
+/// - `input.edges[i].from` или `.to` вне диапазона `0..sizes.len()`.
+///
+/// Виджет строит `LayoutInput` сам и все инварианты держит; функция
+/// экспортирована для потребителей, которым нужна raw-раскладка (`layout`
+/// используется в тестах и в `export`).
 #[must_use]
 pub fn layout(input: &LayoutInput<'_>) -> LayoutResult {
     let n_slots = input.sizes.len();

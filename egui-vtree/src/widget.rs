@@ -475,7 +475,7 @@ pub fn virtual_tree<T: TreeNode>(
                             ),
                             None => 0.0,
                         };
-                        draw_text_cell(
+                        let truncated = draw_text_cell(
                             &body_painter,
                             &cell_buf,
                             inner_x0 + icon_adv,
@@ -485,28 +485,17 @@ pub fn virtual_tree<T: TreeNode>(
                             font.clone(),
                             cell_fg,
                         );
-                        if is_hover && !cell_buf.is_empty() {
-                            let text_max_w = (inner_x1 - inner_x0 - icon_adv).max(4.0);
-                            let (galley, truncated) = truncated_galley(
-                                &body_painter,
-                                &cell_buf,
-                                font.clone(),
-                                cell_fg,
-                                text_max_w,
-                            );
-                            drop(galley);
-                            if truncated {
-                                let cell_rect =
-                                    Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1));
-                                if hover_pos.is_some_and(|p| cell_rect.contains(p)) {
-                                    let text_full = cell_buf.clone();
-                                    let cell_resp = ui.interact(
-                                        cell_rect,
-                                        id.with(("cell", row.node.to_u64(), c)),
-                                        Sense::hover(),
-                                    );
-                                    cell_resp.on_hover_text(text_full);
-                                }
+                        if is_hover && truncated && !cell_buf.is_empty() {
+                            let cell_rect =
+                                Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1));
+                            if hover_pos.is_some_and(|p| cell_rect.contains(p)) {
+                                let text_full = cell_buf.clone();
+                                let cell_resp = ui.interact(
+                                    cell_rect,
+                                    id.with(("cell", row.node.to_u64(), c)),
+                                    Sense::hover(),
+                                );
+                                cell_resp.on_hover_text(text_full);
                             }
                         }
                     }
@@ -1181,6 +1170,9 @@ fn truncated_galley(
     (g, true)
 }
 
+/// Нарисовать текст ячейки. Возвращает `true`, если обрезан — вызывающий
+/// использует это для tooltip'а вместо повторной раскладки. Аналог из
+/// `egui-vtable::draw_text_cell`.
 fn draw_text_cell(
     painter: &egui::Painter,
     text: &str,
@@ -1190,9 +1182,9 @@ fn draw_text_cell(
     align: Align,
     font: FontId,
     color: Color32,
-) {
+) -> bool {
     let text_max_w = (x1 - x0).max(4.0);
-    let (galley, _) = truncated_galley(painter, text, font, color, text_max_w);
+    let (galley, truncated) = truncated_galley(painter, text, font, color, text_max_w);
     let tsize = galley.rect.size();
     let y_offset = galley.mesh_bounds.center().y;
     let text_pos = match align {
@@ -1201,6 +1193,7 @@ fn draw_text_cell(
         Align::Center => Pos2::new((x0 + x1 - tsize.x) * 0.5, cy - y_offset),
     };
     painter.galley(text_pos, galley, color);
+    truncated
 }
 
 fn draw_button(
