@@ -217,11 +217,17 @@ pub(crate) fn handle_input<N>(
                 .camera
                 .zoom_by(zoom_delta, pivot, cfg.zoom_min, cfg.zoom_max);
             state.camera_dirty = true;
+            // Пинч = zoom: показываем курсор направления.
+            set_zoom_cursor(ui, zoom_delta >= 1.0);
         }
         if scroll != Vec2::ZERO {
-            if inp.wheel_zooms && !ctrl {
+            // Колесо зумит, когда так сконфигурировано, или Ctrl+колесо
+            // (независимо от preset'а — привычка большинства редакторов).
+            let want_zoom = ctrl || inp.wheel_zooms;
+            if want_zoom {
                 let f = 1.0015f32.powf(scroll.y);
                 state.camera.zoom_by(f, pivot, cfg.zoom_min, cfg.zoom_max);
+                set_zoom_cursor(ui, scroll.y > 0.0);
             } else {
                 state.camera.pan(scroll);
             }
@@ -345,6 +351,9 @@ pub(crate) fn handle_input<N>(
         let cur = resp.interact_pointer_pos();
         match &mut state.drag {
             Some(Drag::Pan) => {
+                // Стрелки во все стороны — универсальный курсор навигации по
+                // холсту (одинаково для MMB-pan и Space+LMB).
+                ui.ctx().set_cursor_icon(egui::CursorIcon::AllScroll);
                 if delta != Vec2::ZERO {
                     state.camera.pan(delta);
                     state.camera_dirty = true;
@@ -650,5 +659,18 @@ pub(crate) fn show_tooltip<N>(
                 }
             }
         }
+    });
+}
+
+/// Курсор во время активного изменения масштаба колесом или пинчем.
+///
+/// `zoom_in = true` — приближаем (лупа с плюсом), иначе — с минусом. egui
+/// сбрасывает курсор в конце кадра, поэтому вызывать нужно каждый кадр
+/// движения; в стабильном состоянии курсор возвращается к нормальному.
+fn set_zoom_cursor(ui: &mut Ui, zoom_in: bool) {
+    ui.ctx().set_cursor_icon(if zoom_in {
+        egui::CursorIcon::ZoomIn
+    } else {
+        egui::CursorIcon::ZoomOut
     });
 }

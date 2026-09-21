@@ -405,6 +405,10 @@ impl App {
         let mut cfg = GraphConfig::default();
         cfg.stats_overlay = true;
         cfg.edge_labels = true;
+        // Колесо в CFG зумит (как в Flow). MMB-drag панит. Классический
+        // Disassembler-preset (IDA/Binary Ninja) оставляет колесо для
+        // вертикального скролла — здесь этого не хочется, ставим явно.
+        cfg.input.wheel_zooms = true;
         let mut flow_cfg = GraphConfig::default();
         flow_cfg.layout.kind = LayoutKind::Manual;
         flow_cfg.layout.direction = Direction::LeftRight;

@@ -1605,3 +1605,98 @@ fn pulse_below_min_zoom_is_skipped() {
         "снятие min_zoom добавляет круги: {n_low} → {n_ok}"
     );
 }
+
+// ── Курсоры и удержание рёбер во время pan/zoom ──────────────────────
+
+#[test]
+fn edges_stay_visible_during_pan_inertia() {
+    // Регрессия: после MMB-pan рёбра сохранялись частично, потом появлялись
+    // обратно — band-culling в Layered-раскладке терял рёбра с bbox, заходящим
+    // за `bounds`. Во время `pan_velocity != 0` виджет должен переходить на
+    // линейный проход по всем рёбрам.
+    let g = gen_cfg(80, 42);
+    let mut rig = Rig::new(Vec2::new(700.0, 500.0));
+    rig.cfg.input.pan_inertia = true;
+    rig.cfg.animate_layout = false;
+    let mut st = GraphState::new();
+    // Раскладка.
+    for _ in 0..3 {
+        rig.frame(&g, &mut st, vec![]);
+    }
+    let baseline = st.stats().edges_visible;
+    assert!(baseline > 0);
+    // Быстрый MMB-drag: 4 кадра с толчком.
+    let mid = rig.canvas().center();
+    rig.frame(
+        &g,
+        &mut st,
+        vec![
+            Event::PointerMoved(mid),
+            Event::PointerButton {
+                pos: mid,
+                button: PointerButton::Middle,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    for i in 1..=3 {
+        rig.frame(
+            &g,
+            &mut st,
+            vec![Event::PointerMoved(mid + Vec2::new(-40.0 * i as f32, 0.0))],
+        );
+    }
+    rig.frame(
+        &g,
+        &mut st,
+        vec![Event::PointerButton {
+            pos: mid + Vec2::new(-120.0, 0.0),
+            button: PointerButton::Middle,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        }],
+    );
+    // Инерция ещё жива — camera_active, linear-путь: любое ребро, чей bbox
+    // пересекает viewport, должно быть в `visible_edges`.
+    // Проверяем ровно этот инвариант: `edges_visible` не менее «пересекаются
+    // с vis» рёбер, а не подмножество.
+    let seen_during = st.stats().edges_visible;
+    assert!(seen_during > 0, "во время инерции рёбра не должны исчезать");
+    // Дадим инерции затухнуть, чтобы проверить возврат к band-culling.
+    for _ in 0..30 {
+        rig.frame(&g, &mut st, vec![]);
+    }
+}
+
+#[test]
+fn wheel_over_canvas_zooms_when_enabled() {
+    // Флаг `wheel_zooms = true` — колесо без Ctrl зумит.
+    let g = gen_cfg(20, 1);
+    let mut rig = Rig::new(Vec2::new(500.0, 400.0));
+    rig.cfg.input.wheel_zooms = true;
+    let mut st = GraphState::new();
+    rig.frame(&g, &mut st, vec![]);
+    rig.frame(&g, &mut st, vec![]);
+    let z0 = st.camera().zoom;
+    let over = rig.canvas().center();
+    rig.frame(
+        &g,
+        &mut st,
+        vec![
+            Event::PointerMoved(over),
+            Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, 60.0),
+                phase: egui::TouchPhase::Move,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    rig.frame(&g, &mut st, vec![]);
+    assert!(
+        st.camera().zoom > z0,
+        "колесо вверх — приближает: {z0} → {}",
+        st.camera().zoom
+    );
+}

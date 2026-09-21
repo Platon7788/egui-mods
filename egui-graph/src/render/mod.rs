@@ -382,6 +382,8 @@ pub(crate) fn ensure_layout<N>(
 /// Видимый набор узлов/рёбер (индексы: слоты узлов, индексы маршрутов).
 pub(crate) fn collect_visible(state: &mut GraphState, cfg: &GraphConfig, canvas: Rect) {
     let vis = state.camera.visible_graph_rect(canvas);
+    // Считаем «камера двигается» до деструктуризации `state` (см. `linear` ниже).
+    let camera_moving = state.camera.is_animating() || state.pan_velocity != egui::Vec2::ZERO;
     let GraphState {
         layout,
         scratch,
@@ -395,11 +397,24 @@ pub(crate) fn collect_visible(state: &mut GraphState, cfg: &GraphConfig, canvas:
     let res = &layout.result;
     scratch.visible_nodes.clear();
     scratch.visible_edges.clear();
+    // Линейный проход по всем рёбрам, если:
+    // 1. идёт анимация раскладки (`anim`) или узлы двигали;
+    // 2. layout не слоистый / нет слоёв (band-индекс не строится);
+    // 3. камера **активно** двигается — pan-инерция после MMB-drag или
+    //    ease-out после zoom-by. Band-индекс по главной оси рассчитан
+    //    относительно `bounds` раскладки; во время быстрых pan/zoom
+    //    рёбра, у которых `bbox` заходит за границы `bounds` (петли,
+    //    внешние каналы обратных рёбер), на пограничных кадрах могли
+    //    проваливаться в чужую полосу. Линейный проход в момент
+    //    интеракции их удерживает — цена: O(paths) по bbox-intersect
+    //    вместо O(видимых полос), заметно только на графах в десятки
+    //    тысяч рёбер, а «дырок» на экране больше нет.
     let linear = anim.is_some()
         || *nodes_moved
         || !path_overrides.is_empty()
         || cfg.layout.kind != LayoutKind::Layered
-        || res.layers.is_empty();
+        || res.layers.is_empty()
+        || camera_moving;
     let anim: &Option<LayoutAnim> = anim;
     let drawn = |slot: u32| -> Rect {
         let r = rects.get(slot as usize).copied().unwrap_or(Rect::NOTHING);
