@@ -112,8 +112,13 @@ impl Camera {
     }
 
     /// Сдвиг на `delta` экранных пикселей. Отменяет анимацию и инерцию.
+    ///
+    /// `NaN`/`inf` игнорируются — иначе одна плохая дельта отравляла бы
+    /// `offset` и вся дальнейшая работа камеры давала бы `NaN`.
     pub fn pan(&mut self, delta: Vec2) {
-        if delta == Vec2::ZERO {
+        // Порядок важен: `delta == Vec2::ZERO` c NaN-компонентой в debug
+        // паникует внутри `PartialEq` epaint. Сначала — is_finite.
+        if !delta.is_finite() || delta == Vec2::ZERO {
             return;
         }
         self.interrupt();
@@ -145,9 +150,14 @@ impl Camera {
     }
 
     /// Мгновенный zoom вокруг локальной точки.
+    ///
+    /// Некорректные аргументы (`NaN`, `zoom <= 0`) игнорируются.
     pub fn set_zoom_immediate(&mut self, zoom: f32, pivot_local: Pos2, min: f32, max: f32) {
+        if !zoom.is_finite() || zoom <= 0.0 || !pivot_local.to_vec2().is_finite() {
+            return;
+        }
         let graph = self.local_to_graph(pivot_local);
-        let z = zoom.clamp(min, max);
+        let z = zoom.clamp(min.max(1e-4), max.max(1e-4));
         self.zoom = z;
         self.zoom_target = z;
         self.offset = pivot_local.to_vec2() - graph.to_vec2() * z;
@@ -158,7 +168,13 @@ impl Camera {
 
     /// Задать состояние напрямую (без анимации). Считается действием
     /// пользователя: авто-fit при смене графа больше не срабатывает.
+    ///
+    /// `NaN`/`inf`/`zoom <= 0` игнорируются: одна плохая передача из
+    /// пользовательского кода не должна отравлять камеру насовсем.
     pub fn set(&mut self, offset: Vec2, zoom: f32) {
+        if !offset.is_finite() || !zoom.is_finite() || zoom <= 0.0 {
+            return;
+        }
         self.offset = offset;
         self.zoom = zoom;
         self.zoom_target = zoom;

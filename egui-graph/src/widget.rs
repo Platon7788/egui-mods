@@ -14,6 +14,7 @@ use crate::theme::GraphTheme;
 use crate::view::{GraphView, NoView};
 
 /// Виджет графа без хуков расширения.
+#[must_use = "GraphEvents несёт результат кадра (выбор, клики, изменение viewport); проигнорировать его почти всегда баг"]
 pub fn graph_view<N>(
     ui: &mut Ui,
     id: Id,
@@ -26,6 +27,7 @@ pub fn graph_view<N>(
 }
 
 /// Виджет графа с хуками [`GraphView`].
+#[must_use = "GraphEvents несёт результат кадра (выбор, клики, изменение viewport); проигнорировать его почти всегда баг"]
 pub fn graph_view_with<N>(
     ui: &mut Ui,
     id: Id,
@@ -58,6 +60,16 @@ pub fn graph_view_with<N>(
         direction: cfg.layout.direction,
     };
 
+    // Санитизация камеры: `offset`/`zoom` — публичные поля, потребитель
+    // может выставить `NaN`/`inf`/`0`. Один плохой кадр — и все дальнейшие
+    // `to_screen`/`to_graph` возвращают `NaN`, `Rect::intersects` паникует
+    // в debug, culling глохнет.
+    if !state.camera.offset.is_finite() {
+        state.camera.offset = egui::Vec2::ZERO;
+    }
+    if !state.camera.zoom.is_finite() || state.camera.zoom <= 0.0 {
+        state.camera.zoom = 1.0;
+    }
     let cam_before = (state.camera.offset, state.camera.zoom);
     // Устаревшие id в выделении (узел удалён, слот переиспользован).
     if !state.selection.is_empty() {

@@ -239,7 +239,7 @@ pub(crate) fn copy_selection(
     let (lo, hi) = state
         .sel
         .unwrap_or((state.cursor, state.cursor + ctx.step(state.column)));
-    let hi = hi.min(ctx.len).min(lo + COPY_CAP);
+    let hi = hi.min(ctx.len).min(lo.saturating_add(COPY_CAP));
     if hi <= lo {
         return;
     }
@@ -812,7 +812,7 @@ pub(crate) fn handle_keyboard(
         }
         let n_down = pressed_count(ui, &km.down) as u64;
         if n_down > 0 {
-            let t = cur.saturating_add(bpr * n_down);
+            let t = cur.saturating_add(bpr.saturating_mul(n_down));
             // Не выходить за последнюю строку: та же колонка последней строки.
             let t = if t >= len {
                 let last_row = (len - 1) - (len - 1) % bpr;
@@ -850,13 +850,11 @@ pub(crate) fn handle_keyboard(
         if pressed(ui, &km.doc_end) {
             move_cursor(ctx, state, events, len - 1, shift);
         } else if pressed(ui, &km.end) {
-            move_cursor(
-                ctx,
-                state,
-                events,
-                (cur - cur % bpr + bpr - 1).min(len - 1),
-                shift,
-            );
+            // saturating_add защищает от переполнения при `cur` близком к
+            // `u64::MAX` (виртуальные адресные пространства).
+            let row_start = cur - cur % bpr;
+            let row_end = row_start.saturating_add(bpr).saturating_sub(1);
+            move_cursor(ctx, state, events, row_end.min(len - 1), shift);
         }
     }
 
@@ -985,7 +983,7 @@ pub(crate) fn search_step(
     }
     let from = state.cursor;
     let idx = if forward {
-        state.search.next_from(from + 1)
+        state.search.next_from(from.saturating_add(1))
     } else {
         state.search.prev_from(from)
     };

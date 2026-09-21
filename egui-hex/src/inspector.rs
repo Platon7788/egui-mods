@@ -37,6 +37,9 @@ pub(crate) fn u32_at(b: &[u8], e: Endian) -> u32 {
 pub(crate) fn u64_at(b: &[u8], e: Endian) -> u64 {
     u64::from_le_bytes(le_be::<8>(b, e))
 }
+pub(crate) fn i64_at(b: &[u8], e: Endian) -> i64 {
+    i64::from_le_bytes(le_be::<8>(b, e))
+}
 pub(crate) fn f32_at(b: &[u8], e: Endian) -> f32 {
     f32::from_le_bytes(le_be::<4>(b, e))
 }
@@ -477,7 +480,10 @@ fn inspector_body(
                 value_row(ui, theme, "unix32", &t, ev);
             }
             if avail >= 8 {
-                let t = format_unix(u64_at(b, e) as i64).unwrap_or_else(|| dash.clone());
+                // Явный `i64::from_le_bytes`: `u64 as i64` теряет знак
+                // и большие валидные даты (unix64 стандартно подписанный)
+                // становились «вне диапазона».
+                let t = format_unix(i64_at(b, e)).unwrap_or_else(|| dash.clone());
                 value_row(ui, theme, "unix64", &t, ev);
                 let t = format_filetime(u64_at(b, e)).unwrap_or_else(|| dash.clone());
                 value_row(ui, theme, "FILETIME", &t, ev);

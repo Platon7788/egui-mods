@@ -344,7 +344,8 @@ impl OverviewCache {
         // Индикатор viewport.
         if let Some((lo, hi)) = viewport {
             let b0 = self.bucket_of(lo) as f32;
-            let b1 = (self.last_bucket_before(hi.max(lo + 1)) as f32 + 1.0).max(b0 + 2.0);
+            let b1 =
+                (self.last_bucket_before(hi.max(lo.saturating_add(1))) as f32 + 1.0).max(b0 + 2.0);
             let r = Rect::from_min_max(
                 Pos2::new(rect.left(), top + b0),
                 Pos2::new(rect.right(), (top + b1).min(rect.bottom())),

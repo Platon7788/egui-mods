@@ -71,6 +71,46 @@ pub(crate) fn begin_edit(
     state.editing = Some(ctx);
 }
 
+/// Закоммитить редактирование как по Enter: положить событие
+/// (`comment_edited` / `symbol_renamed`) и очистить `state.editing`.
+///
+/// Возвращает `true`, если событие поставлено (значение изменилось).
+/// Используется и для явного Enter, и для «скрытых» коммитов — когда
+/// строка ушла из окна прокруткой: без этого набранный текст пропадал бы
+/// молча, потому что редактор всегда живёт только для строк в кэше.
+pub(crate) fn commit_edit(ed: EditContext, events: &mut ListingEvents) -> bool {
+    let new = ed.buffer.trim().to_owned();
+    match ed.role {
+        EditableRole::Comment => {
+            if new == ed.old.as_str() {
+                return false;
+            }
+            events.comment_edited = Some(CommentEdit {
+                line: ed.line,
+                address: ed.address,
+                text: new,
+            });
+            true
+        }
+        EditableRole::Label => {
+            if new.is_empty() || new == ed.old.as_str() {
+                return false;
+            }
+            let Some(sym) = ed.symbol else {
+                return false;
+            };
+            events.symbol_renamed = Some(SymbolRename {
+                symbol: sym,
+                address: ed.address,
+                old: ed.old,
+                new,
+            });
+            true
+        }
+        EditableRole::None => false,
+    }
+}
+
 /// Нарисовать редактор, обработать Enter/Esc.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn show_editor(
@@ -88,13 +128,20 @@ pub(crate) fn show_editor(
     };
     let line = ed.line;
     let Some(k) = state.cache.slot(line) else {
-        // Строка ушла из видимости (прокрутка/переанализ) — отмена.
-        state.editing = None;
+        // Строка ушла из кэша (прокрутка/переанализ). Раньше здесь
+        // редактор просто сбрасывался — набранный текст пропадал молча.
+        // Теперь коммитим как по Enter: пользовательский ввод всегда
+        // получает событие, если значение действительно изменилось.
+        if let Some(ed) = state.editing.take() {
+            commit_edit(ed, events);
+        }
         return;
     };
     let row = g.row_rect(scroll_y, line);
     if row.bottom() <= g.body.top() || row.top() >= g.body.bottom() {
-        state.editing = None;
+        if let Some(ed) = state.editing.take() {
+            commit_edit(ed, events);
+        }
         return;
     }
 
@@ -170,35 +217,63 @@ pub(crate) fn show_editor(
     let escape = ui.input(|i| i.key_pressed(Key::Escape));
     if resp.lost_focus() && enter {
         let ed = state.editing.take().expect("проверено выше");
-        let new = ed.buffer.trim().to_owned();
-        match ed.role {
-            EditableRole::Comment => {
-                if new != ed.old.as_str() {
-                    events.comment_edited = Some(CommentEdit {
-                        line: ed.line,
-                        address: ed.address,
-                        text: new,
-                    });
-                }
-            }
-            EditableRole::Label => {
-                if !new.is_empty()
-                    && new != ed.old.as_str()
-                    && let Some(sym) = ed.symbol
-                {
-                    events.symbol_renamed = Some(SymbolRename {
-                        symbol: sym,
-                        address: ed.address,
-                        old: ed.old,
-                        new,
-                    });
-                }
-            }
-            EditableRole::None => {}
-        }
+        commit_edit(ed, events);
         ui.memory_mut(|m| m.request_focus(id));
     } else if escape || resp.lost_focus() {
         state.editing = None;
         ui.memory_mut(|m| m.request_focus(id));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::compose::TokenRef;
+    use smol_str::SmolStr;
+
+    fn ctx(role: EditableRole, buffer: &str, old: &str) -> EditContext {
+        EditContext {
+            line: 3,
+            address: Some(0x1000),
+            role,
+            symbol: matches!(role, EditableRole::Label).then(|| crate::types::SymbolId(7)),
+            token: Some(TokenRef::Comment),
+            old: SmolStr::new(old),
+            buffer: buffer.into(),
+            focus_pending: false,
+        }
+    }
+
+    #[test]
+    fn commit_edit_emits_comment_event_on_change() {
+        let mut ev = ListingEvents::default();
+        assert!(commit_edit(
+            ctx(EditableRole::Comment, "new", "old"),
+            &mut ev
+        ));
+        assert_eq!(ev.comment_edited.as_ref().unwrap().text, "new");
+    }
+
+    #[test]
+    fn commit_edit_ignores_unchanged_and_empty_label() {
+        let mut ev = ListingEvents::default();
+        assert!(!commit_edit(
+            ctx(EditableRole::Comment, "same", "same"),
+            &mut ev
+        ));
+        assert!(ev.comment_edited.is_none());
+        assert!(!commit_edit(ctx(EditableRole::Label, "", "old"), &mut ev));
+        assert!(ev.symbol_renamed.is_none());
+    }
+
+    #[test]
+    fn commit_edit_trims_whitespace() {
+        // Регрессия: раньше пробелы в конце пропадали и «old   » считался
+        // за изменение — теперь `trim()` даёт стабильный текст.
+        let mut ev = ListingEvents::default();
+        assert!(!commit_edit(
+            ctx(EditableRole::Comment, "  old  ", "old"),
+            &mut ev
+        ));
     }
 }

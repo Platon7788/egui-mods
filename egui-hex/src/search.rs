@@ -423,6 +423,8 @@ impl SearchState {
                 self.job = None;
                 self.pattern = Pattern::default();
                 self.error = Some(e);
+                // Инвариант: `key` валиден только с непустой pattern.
+                self.key = None;
             }
         }
         self.query = Some(query);
@@ -651,5 +653,20 @@ mod tests {
         assert!(!s.running());
         s.clear();
         assert!(s.query.is_none());
+    }
+
+    #[test]
+    fn state_start_with_bad_query_clears_key() {
+        // Регрессия: инвариант «key валиден только при непустой pattern».
+        let mut s = SearchState::default();
+        // Валидный запуск -> устанавливается ключ.
+        s.start(SearchQuery::Hex("01".into()), 8, 100, 4096);
+        let data = vec![1u8, 0, 1, 0, 0, 1, 0, 0];
+        let _ = s.tick(&data, &Patches::new(), Duration::from_secs(1));
+        assert!(s.key.is_some(), "успешный поиск сохраняет ключ");
+        // Плохая маска — ошибка; key должен обнулиться.
+        s.start(SearchQuery::Hex("zz".into()), 8, 100, 4096);
+        assert!(s.error.is_some());
+        assert!(s.key.is_none(), "ключ сброшен при ошибке pattern");
     }
 }

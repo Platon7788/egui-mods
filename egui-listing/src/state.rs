@@ -156,6 +156,12 @@ pub struct LineCache {
     /// Inlay-теги (источник / `knowledge`) — по ключу трёх соседних строк.
     pub tags: Vec<Option<LineTag>>,
     pub tag_keys: Vec<u64>,
+    /// Галлеи inlay-тегов: пересобираются только при смене текста/цвета
+    /// тега или отпечатка шрифта. Без кэша `layout_job` строил новую
+    /// `Galley` каждый кадр (60 fps × N видимых тегов).
+    pub tag_galleys: Vec<Option<Arc<Galley>>>,
+    /// Отпечатки, по которым инвалидируется `tag_galleys`.
+    pub tag_galley_keys: Vec<u64>,
 }
 
 impl std::fmt::Debug for LineCache {
@@ -193,6 +199,8 @@ impl LineCache {
         realign(&mut self.keys, shift, n);
         realign(&mut self.tags, shift, n);
         realign(&mut self.tag_keys, shift, n);
+        realign(&mut self.tag_galleys, shift, n);
+        realign(&mut self.tag_galley_keys, shift, n);
         realign(&mut self.filled, shift, n);
         rotate_keep(&mut self.lines, shift, n);
         rotate_keep(&mut self.codes, shift, n);
@@ -237,6 +245,7 @@ impl LineCache {
     pub fn invalidate_galleys(&mut self) {
         self.keys.fill([0; 3]);
         self.tag_keys.fill(0);
+        self.tag_galley_keys.fill(0);
     }
 
     /// Забыть построенные строки — следующий `rebuild` спросит источник

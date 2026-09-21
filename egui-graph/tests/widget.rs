@@ -1700,3 +1700,44 @@ fn wheel_over_canvas_zooms_when_enabled() {
         st.camera().zoom
     );
 }
+
+// ── Panic-guards на плохих значениях камеры ───────────────────────────
+
+#[test]
+fn zero_or_nan_zoom_does_not_hang_grid() {
+    // Регрессия: `paint_grid` мультиплицировал `step` пока < 14 px; при
+    // `zoom == 0.0` цикл был бесконечным — вешал рендер-поток.
+    let g = gen_cfg(10, 1);
+    let rig = Rig::new(Vec2::new(400.0, 300.0));
+
+    let mut st = GraphState::new();
+    // set() отвергает 0 и NaN — оставляет камеру нетронутой.
+    let before = (st.camera().offset, st.camera().zoom);
+    st.camera_mut().set(Vec2::ZERO, 0.0);
+    st.camera_mut().set(Vec2::new(0.0, f32::NAN), 1.0);
+    st.camera_mut().set(Vec2::ZERO, f32::NAN);
+    assert_eq!((st.camera().offset, st.camera().zoom), before);
+
+    // Даже если пользователь напрямую записал `zoom = 0` (public field
+    // до v1 → API-совместимость), рендер должен просто пропустить сетку,
+    // а не зависать.
+    st.camera_mut().zoom = 0.0;
+    rig.frame(&g, &mut st, vec![]);
+    // NaN в offset тоже не должен уронить или зациклить.
+    st.camera_mut().zoom = 1.0;
+    st.camera_mut().offset = Vec2::new(f32::NAN, 0.0);
+    rig.frame(&g, &mut st, vec![]);
+}
+
+#[test]
+fn camera_pan_ignores_nan_delta() {
+    // Регрессия: `Camera::pan(Vec2::NAN)` заражал `offset` навсегда.
+    let mut c = egui_graph::Camera::new();
+    c.pan(Vec2::new(f32::NAN, 0.0));
+    assert!(c.offset.is_finite());
+    c.pan(Vec2::new(f32::INFINITY, 0.0));
+    assert!(c.offset.is_finite());
+    // Нормальный pan работает.
+    c.pan(Vec2::new(10.0, 5.0));
+    assert!((c.offset - Vec2::new(10.0, 5.0)).length() < 1e-4);
+}

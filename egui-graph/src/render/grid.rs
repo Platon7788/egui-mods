@@ -16,6 +16,12 @@ pub(crate) fn paint_grid(ctx: &PaintCtx<'_>, state: &mut GraphState) {
     }
     let step_g = ctx.cfg.grid_step.max(1.0);
     let mut step = step_g * ctx.zoom;
+    // Guard: `Camera::zoom` — публичное поле, пользователь может выставить
+    // `0.0` или `NaN` в обход `set()`. Без этой проверки цикл ниже вечно
+    // умножает `step` на 2, вешая рендер-поток.
+    if !step.is_finite() || step <= 0.0 {
+        return;
+    }
     // Слишком частая сетка — укрупняем шаг ×2, пока не станет ≥ 14 px:
     // иначе десятки тысяч почти невидимых квадов на кадр.
     while step < 14.0 {

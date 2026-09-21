@@ -142,11 +142,30 @@ impl GlyphCache {
     }
 
     /// Конец кадра: вытеснение устаревших при переполнении.
+    ///
+    /// Сначала пробуем удалить только «старые» записи (`> STALE_FRAMES`).
+    /// Если после этого `map` всё ещё выше `CAP` — это быстрый скролл по
+    /// огромному источнику: сортируем по `last_used` и урезаем LRU-хвост.
+    /// Без этого шага при активном использовании HashMap мог расти
+    /// неограниченно (retain по «старше» ничего не удалял, все `last_used`
+    /// свежие).
     pub fn end_frame(&mut self) {
+        if self.map.len() <= CAP {
+            return;
+        }
+        let frame = self.frame;
+        self.map
+            .retain(|_, s| frame.wrapping_sub(s.last_used) <= STALE_FRAMES);
         if self.map.len() > CAP {
-            let frame = self.frame;
-            self.map
-                .retain(|_, s| frame.wrapping_sub(s.last_used) <= STALE_FRAMES);
+            // Собираем `(ключ, last_used)`, сортируем по свежести, режем
+            // хвост. Аллокация — только на перегрузке (редкая ветка).
+            let mut victims: Vec<(CellKey, u32)> =
+                self.map.iter().map(|(k, s)| (*k, s.last_used)).collect();
+            victims.sort_unstable_by_key(|e| e.1);
+            let excess = self.map.len() - CAP;
+            for (k, _) in victims.into_iter().take(excess) {
+                self.map.remove(&k);
+            }
         }
     }
 

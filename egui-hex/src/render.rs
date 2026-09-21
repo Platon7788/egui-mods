@@ -701,7 +701,7 @@ pub(crate) fn paint_flash(ctx: &RenderCtx<'_>, state: &mut HexState) {
         Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (f32::from(c.a()) * alpha) as u8);
     let g = ctx.g;
     let bpr = g.bpr as u64;
-    let (lo, hi) = (f.lo, f.hi.min(ctx.len).max(f.lo + 1));
+    let (lo, hi) = (f.lo, f.hi.min(ctx.len).max(f.lo.saturating_add(1)));
     for row in ctx.first..ctx.last {
         let rs = row * bpr;
         let re = rs + bpr;

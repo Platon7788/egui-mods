@@ -496,7 +496,7 @@ fn apply_pending(
             state.undo.break_coalescing();
             state.sel = select_len
                 .filter(|&n| n > 0)
-                .map(|n| (offset, (offset + n).min(len)));
+                .map(|n| (offset, offset.saturating_add(n).min(len)));
             events.selection_changed = true;
             events.cursor_moved = Some(base.wrapping_add(offset));
             events.navigated = Some(base.wrapping_add(offset));
@@ -504,7 +504,10 @@ fn apply_pending(
             let target = scroll_target(state, g.rows_fitting, row, align, max_scroll);
             scroll_to_row(state, cfg, target, now);
             if flash && cfg.flash_on_goto {
-                let hi = select_len.map_or(offset + g.unit_bytes as u64, |n| offset + n.max(1));
+                let hi = select_len.map_or_else(
+                    || offset.saturating_add(g.unit_bytes as u64),
+                    |n| offset.saturating_add(n.max(1)),
+                );
                 state.flash = Some(crate::state::Flash {
                     lo: offset,
                     hi: hi.min(len),

@@ -662,7 +662,9 @@ pub(crate) fn handle_keyboard(
     let cur = state.cursor_line();
     let down = pressed_count(ui, &km.down);
     if down > 0 && n > 0 {
-        let next = cur.map_or(0, |c| (c + down).min(n - 1));
+        // saturating_add: при застрявшем autorepeat `down` может быть
+        // очень большим — обычное сложение переполнит usize.
+        let next = cur.map_or(0, |c| c.saturating_add(down).min(n - 1));
         move_cursor(
             source,
             state,
@@ -692,7 +694,8 @@ pub(crate) fn handle_keyboard(
     }
     let pd = pressed_count(ui, &km.page_down);
     if pd > 0 && n > 0 {
-        let next = cur.map_or(0, |c| (c + page * pd).min(n - 1));
+        let step = page.saturating_mul(pd);
+        let next = cur.map_or(0, |c| c.saturating_add(step).min(n - 1));
         move_cursor(
             source,
             state,

@@ -504,20 +504,26 @@ impl HexState {
         if bytes.is_empty() || offset >= source.len() {
             return false;
         }
-        let n = bytes.len().min((source.len() - offset) as usize);
+        // `source.len() - offset` — u64; на 32-битном таргете и источниках
+        // > 4 ГиБ каст `as usize` беззвучно усекал бы длину. `try_from` с
+        // fallback на `usize::MAX` — верно и на 64-битном, и на 32-битном.
+        let remaining = usize::try_from(source.len() - offset).unwrap_or(usize::MAX);
+        let n = bytes.len().min(remaining);
         // Текущее значение байта; для дырки оригинал неизвестен — считаем
         // 0x00, тогда откат снимет патч и байт снова станет `??`.
         let mut old = Vec::with_capacity(n);
-        for (i, &b) in bytes[..n].iter().enumerate() {
-            let off = offset + i as u64;
+        for i in 0..n {
+            let off = offset.saturating_add(i as u64);
             match self.byte_at(source, off) {
                 Some(cur) => old.push(cur),
-                None => old.push(if b == 0 { b } else { 0 }),
+                // Для дырки оригинал неизвестен — считаем 0x00: тогда undo
+                // снова превратит байт в `??` через `patches.set(off, 0, new)`.
+                None => old.push(0),
             }
         }
         let mut applied = false;
         for (i, &b) in bytes[..n].iter().enumerate() {
-            let off = offset + i as u64;
+            let off = offset.saturating_add(i as u64);
             let orig = self.source_original(source, off).unwrap_or(old[i]);
             applied |= self.patches.set(off, orig, b);
         }
@@ -562,7 +568,7 @@ impl HexState {
         };
         let (offset, old) = (e.offset, e.old.clone());
         for (i, &b) in old.iter().enumerate() {
-            let off = offset + i as u64;
+            let off = offset.saturating_add(i as u64);
             let orig = self.source_original(source, off).unwrap_or(b);
             let _ = self.patches.set(off, orig, b);
         }
@@ -581,11 +587,11 @@ impl HexState {
         };
         let (offset, new) = (e.offset, e.new.clone());
         for (i, &b) in new.iter().enumerate() {
-            let off = offset + i as u64;
+            let off = offset.saturating_add(i as u64);
             let orig = self.source_original(source, off).unwrap_or(b);
             let _ = self.patches.set(off, orig, b);
         }
-        self.cursor = offset + new.len().saturating_sub(1) as u64;
+        self.cursor = offset.saturating_add(new.len().saturating_sub(1) as u64);
         self.anchor = self.cursor;
         self.sel = None;
         self.editing = None;
@@ -650,11 +656,17 @@ impl HexState {
     // ── Внутреннее ────────────────────────────────────────────────────
 
     /// Сбросить все кэши кадра (смена источника).
+    ///
+    /// Включает результаты поиска: их оффсеты валидны только на прошлой
+    /// версии источника, а виджет использует их для подчёркивания
+    /// совпадений и тиков на overview-полосе. Без сброса подсветка
+    /// оказывается там, где искомого больше нет.
     pub(crate) fn invalidate_caches(&mut self) {
         self.window.invalidate();
         self.detected.invalidate();
         self.overview.invalidate();
         self.sel_occ_key = None;
+        self.search.clear();
     }
 }
 

@@ -261,6 +261,7 @@ pub fn listing(
     build_galleys(&painter, &g, cfg, theme, state, fingerprint);
     if cfg.line_tags {
         compute_tags(source, cfg, state);
+        build_tag_galleys(&painter, &g, theme, state, fingerprint);
     }
     prepare_sticky(
         &painter,
@@ -408,6 +409,7 @@ pub fn listing(
             code: state.cache.galleys[k].as_ref(),
             addr: state.cache.addr_galleys[k].as_ref(),
             bytes: state.cache.bytes_galleys[k].as_ref(),
+            tag: state.cache.tag_galleys.get(k).and_then(|g| g.as_ref()),
         };
         paint_row(
             &body_painter,
@@ -956,6 +958,56 @@ fn mnemonic_color(cfg: &ListingConfig, theme: &ListingTheme, line: &Line) -> Opt
 
 /// Inlay-теги видимых строк: источник, затем `knowledge`. Ключ — коды
 /// трёх соседних строк: тег пересчитывается только при их смене.
+/// Пересобрать галлеи inlay-тегов: только при смене текста, вида или
+/// отпечатка шрифта. Раньше `LayoutJob` строился каждый кадр на каждый
+/// видимый тег — на длинном листинге это заметно.
+fn build_tag_galleys(
+    painter: &egui::Painter,
+    g: &Geometry,
+    theme: &ListingTheme,
+    state: &mut ListingState,
+    fingerprint: u64,
+) {
+    use std::hash::{BuildHasher, Hash, Hasher};
+    let n = state.cache.len();
+    if state.cache.tag_galleys.len() != n {
+        state.cache.tag_galleys.resize_with(n, || None);
+        state.cache.tag_galley_keys.resize(n, 0);
+    }
+    for k in 0..n {
+        let want = state.cache.tags[k].as_ref().map_or(0u64, |t| {
+            let mut h = foldhash::fast::FixedState::with_seed(0xA6C).build_hasher();
+            fingerprint.hash(&mut h);
+            (t.kind as u8).hash(&mut h);
+            t.text.hash(&mut h);
+            h.finish().max(1)
+        });
+        if state.cache.tag_galley_keys[k] == want {
+            continue;
+        }
+        state.cache.tag_galley_keys[k] = want;
+        state.cache.tag_galleys[k] = state.cache.tags[k].as_ref().map(|tag| {
+            let color = match tag.kind {
+                TagKind::Info => theme.tag,
+                TagKind::Boundary => theme.tag_boundary,
+                TagKind::Warning => theme.tag_warning,
+            };
+            let mut job = LayoutJob::default();
+            job.append(
+                &tag.text,
+                0.0,
+                TextFormat {
+                    font_id: FontId::new((g.font.size - 1.0).max(8.0), g.font.family.clone()),
+                    color,
+                    italics: true,
+                    ..Default::default()
+                },
+            );
+            painter.layout_job(job)
+        });
+    }
+}
+
 fn compute_tags(source: &dyn ListingSource, cfg: &ListingConfig, state: &mut ListingState) {
     let n = state.cache.len();
     for k in 0..n {
@@ -1107,6 +1159,8 @@ fn paint_sticky(
             code: s.galley.as_ref(),
             addr: s.addr_galley.as_ref(),
             bytes: s.bytes_galley.as_ref(),
+            // Sticky-строка не рисует свой inlay-тег (шапка функции).
+            tag: None,
         },
         flags,
         None,
@@ -1162,6 +1216,9 @@ pub(crate) struct RowGalleys<'a> {
     pub code: Option<&'a Arc<Galley>>,
     pub addr: Option<&'a Arc<Galley>>,
     pub bytes: Option<&'a Arc<Galley>>,
+    /// Готовая галлея inlay-тега строки (`flags.tag`) — уже с цветом и
+    /// italics. `None` — тега нет либо ключ ещё не обновлён.
+    pub tag: Option<&'a Arc<Galley>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1312,7 +1369,13 @@ pub(crate) fn paint_row(
             Pos2::new(right - w, cy - h * 0.5),
             Pos2::new(right, cy + h * 0.5),
         );
-        p.rect_filled(pill, CornerRadius::same((h * 0.5) as u8), m.color);
+        // clamp: без него `(h * 0.5) as u8` при большой `row_h` тихо
+        // усекался, превращая пилюлю в квадрат.
+        p.rect_filled(
+            pill,
+            CornerRadius::same((h * 0.5).clamp(0.0, 255.0) as u8),
+            m.color,
+        );
         let text_color = pill_text_color(m.color);
         p.galley(
             Pos2::new(pill.left() + 6.0, cy - gl.mesh_bounds.center().y),
@@ -1321,7 +1384,7 @@ pub(crate) fn paint_row(
         );
         right = pill.left() - 8.0;
     }
-    if let Some(tag) = &flags.tag
+    if let (Some(tag), Some(gl)) = (&flags.tag, galleys.tag)
         && !tag.text.is_empty()
     {
         let color = match tag.kind {
@@ -1329,23 +1392,15 @@ pub(crate) fn paint_row(
             TagKind::Boundary => theme.tag_boundary,
             TagKind::Warning => theme.tag_warning,
         };
-        let mut job = LayoutJob::default();
-        job.append(
-            &tag.text,
-            0.0,
-            TextFormat {
-                font_id: FontId::new((g.font.size - 1.0).max(8.0), g.font.family.clone()),
-                color,
-                italics: true,
-                ..Default::default()
-            },
-        );
-        let gl = p.layout_job(job);
         let w = gl.rect.width();
         let code_end = code_pos.x + galley.rect.width();
         let x = right - w;
         if x >= code_end + 16.0 {
-            p.galley(Pos2::new(x, cy - gl.mesh_bounds.center().y), gl, color);
+            p.galley(
+                Pos2::new(x, cy - gl.mesh_bounds.center().y),
+                gl.clone(),
+                color,
+            );
         }
     }
 }

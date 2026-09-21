@@ -192,7 +192,13 @@ pub(crate) fn paint_edges<N>(
             ctx.painter
                 .add(Shape::line(scratch.pts.clone(), Stroke::new(w, color)));
         }
-        if show_arrows {
+        if show_arrows
+            // Пропускаем стрелку у вырожденного направления: `normalized()`
+            // от `Vec2::ZERO` даёт нулевой вектор — три вершины треугольника
+            // схлопывались бы в точку и на теме давали чёрный артефакт.
+            && arrow.1.is_finite()
+            && arrow.1 != Vec2::ZERO
+        {
             let tip = ctx.to_screen(arrow.0);
             let dir = arrow.1.normalized();
             let perp = Vec2::new(-dir.y, dir.x);
