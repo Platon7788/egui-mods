@@ -147,6 +147,12 @@ pub struct LineCache {
     pub addr_galleys: Vec<Option<Arc<Galley>>>,
     pub bytes_galleys: Vec<Option<Arc<Galley>>>,
     pub keys: Vec<GalleyKeys>,
+    /// Слот содержит актуальную строку. Сбрасывается при смене версии
+    /// источника/конфига и у слотов, въехавших в окно при прокрутке.
+    filled: Vec<bool>,
+    /// Версия источника и отпечаток конфига, на которых построен кэш.
+    version: Option<u64>,
+    cfg_key: u64,
     /// Inlay-теги (источник / `knowledge`) — по ключу трёх соседних строк.
     pub tags: Vec<Option<LineTag>>,
     pub tag_keys: Vec<u64>,
@@ -162,9 +168,20 @@ impl std::fmt::Debug for LineCache {
 }
 
 impl LineCache {
-    /// Пересобрать для диапазона. `SmallVec`/`String` внутри сохраняют
-    /// ёмкость между кадрами.
-    pub fn rebuild(&mut self, src: &dyn ListingSource, range: Range<usize>, cfg: &ListingConfig) {
+    /// Пересобрать для диапазона.
+    ///
+    /// [`ListingSource::build_line`] вызывается только для строк, которых
+    /// в кэше ещё нет: при прокрутке на строку это одна строка, а не всё
+    /// видимое окно. Всё сбрасывается, когда меняется `version` источника
+    /// или раскладка (`cfg`). `SmallVec`/`String` внутри сохраняют ёмкость
+    /// между кадрами — слоты переставляются вращением, а не пересозданием.
+    pub fn rebuild(
+        &mut self,
+        src: &dyn ListingSource,
+        range: Range<usize>,
+        cfg: &ListingConfig,
+        version: u64,
+    ) {
         let n = range.len();
         // Переставить галлеи под новый диапазон: слот k нового кэша — это
         // строка `range.start + k`, в старом кэше она лежала на
@@ -176,12 +193,24 @@ impl LineCache {
         realign(&mut self.keys, shift, n);
         realign(&mut self.tags, shift, n);
         realign(&mut self.tag_keys, shift, n);
+        realign(&mut self.filled, shift, n);
+        rotate_keep(&mut self.lines, shift, n);
+        rotate_keep(&mut self.codes, shift, n);
+        rotate_keep(&mut self.addrs, shift, n);
+        rotate_keep(&mut self.bytes, shift, n);
         self.first = range.start;
-        self.lines.resize_with(n, Line::default);
-        self.codes.resize_with(n, CodeText::default);
-        self.addrs.resize_with(n, String::new);
-        self.bytes.resize_with(n, String::new);
+
+        let cfg_key = layout_key(cfg);
+        if self.version != Some(version) || self.cfg_key != cfg_key {
+            self.version = Some(version);
+            self.cfg_key = cfg_key;
+            self.filled.fill(false);
+        }
+
         for (k, idx) in range.enumerate() {
+            if self.filled[k] {
+                continue;
+            }
             let line = &mut self.lines[k];
             {
                 let mut b = crate::builder::LineBuilder::new(line);
@@ -193,7 +222,14 @@ impl LineCache {
                 None => self.addrs[k].clear(),
             }
             format_bytes(&line.bytes, cfg.bytes_max, &mut self.bytes[k]);
+            self.filled[k] = true;
         }
+    }
+
+    /// Сколько строк построено заново в последнем `rebuild` — для тестов.
+    #[must_use]
+    pub fn filled_count(&self) -> usize {
+        self.filled.iter().filter(|f| **f).count()
     }
 
     /// Сбросить галлеи (смена темы/шрифта учитывается ключами, но при
@@ -201,6 +237,13 @@ impl LineCache {
     pub fn invalidate_galleys(&mut self) {
         self.keys.fill([0; 3]);
         self.tag_keys.fill(0);
+    }
+
+    /// Забыть построенные строки — следующий `rebuild` спросит источник
+    /// заново.
+    pub fn invalidate_lines(&mut self) {
+        self.filled.fill(false);
+        self.version = None;
     }
 
     #[must_use]
@@ -239,6 +282,33 @@ impl LineCache {
 
 /// Сдвинуть слоты на `shift` (положительный — диапазон ушёл вниз) и
 /// привести длину к `n`; выпавшие слоты получают `T::default()`.
+/// Отпечаток полей конфига, влияющих на текст строк: при их смене
+/// построенные строки нужно собрать заново.
+fn layout_key(cfg: &ListingConfig) -> u64 {
+    use std::hash::{BuildHasher, Hash, Hasher};
+    let mut h = foldhash::fast::FixedState::with_seed(0x1A70).build_hasher();
+    (cfg.addr_format as u8).hash(&mut h);
+    cfg.bytes_max.hash(&mut h);
+    cfg.mnemonic_width.hash(&mut h);
+    cfg.comment_column.hash(&mut h);
+    h.finish()
+}
+
+/// Как [`realign`], но значения не выбрасываются, а переезжают на новое
+/// место вращением: `Line`/`CodeText`/`String` сохраняют ёмкость своих
+/// буферов. Актуальность слотов отслеживается отдельной маской.
+fn rotate_keep<T: Default>(v: &mut Vec<T>, shift: isize, n: usize) {
+    let d = shift.unsigned_abs();
+    if d >= v.len() {
+        // Полностью новый диапазон — вращать нечего.
+    } else if shift > 0 {
+        v.rotate_left(d);
+    } else if shift < 0 {
+        v.rotate_right(d);
+    }
+    v.resize_with(n, T::default);
+}
+
 fn realign<T: Default>(v: &mut Vec<T>, shift: isize, n: usize) {
     if shift > 0 {
         let d = (shift as usize).min(v.len());

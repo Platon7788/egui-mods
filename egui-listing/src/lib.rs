@@ -51,6 +51,6 @@ pub use theme::{ACCENT, ListingTheme};
 pub use types::{
     AddrFormat, ArrowKind, EditableRole, Hint, HintKind, HintLine, JumpArrow, Line, LineContext,
     LineKind, LineMark, LineTag, LinkTarget, MARK_PALETTE, Mark, SymbolId, TagKind, Token,
-    TokenClass, Xref, XrefKind, highlight_key_of,
+    TokenClass, VisibleLines, Xref, XrefKind, highlight_key_of,
 };
 pub use xref::assign_lanes;

@@ -242,7 +242,9 @@ pub fn listing(
 
     // ── (6) Кэш строк + галлеи. ─────────────────────────────────────────
     update_stripe_base(state, range.first);
-    state.cache.rebuild(source, range.first..range.last, cfg);
+    state
+        .cache
+        .rebuild(source, range.first..range.last, cfg, ver);
     compute_stripes(state);
     state.top_address = state.cache.lines.iter().find_map(|l| l.address);
     // Пересоздание атласа глифов epaint делает UV кэшированных галлей
@@ -287,7 +289,15 @@ pub fn listing(
     // ── (7) Стрелки. ────────────────────────────────────────────────────
     state.arrows.clear();
     if range.first < range.last {
-        source.line_arrows(range.first..range.last, &mut state.arrows);
+        // Окно адресов — из уже построенного кэша строк, лишних вызовов
+        // источника нет.
+        let lo = state.cache.lines.iter().find_map(|l| l.address);
+        let hi = state.cache.lines.iter().rev().find_map(|l| l.address);
+        let window = crate::types::VisibleLines {
+            lines: range.first..range.last,
+            addresses: lo.zip(hi).map(|(a, b)| a.min(b)..=a.max(b)),
+        };
+        source.line_arrows(&window, &mut state.arrows);
     }
     assign_lanes_into(
         &state.arrows,
@@ -559,6 +569,7 @@ fn code_key(code: &CodeText, line: &Line, fingerprint: u64) -> u64 {
     let mut h = foldhash::fast::FixedState::with_seed(0xC0DE).build_hasher();
     fingerprint.hash(&mut h);
     (line.kind as u8).hash(&mut h);
+    line.dim.hash(&mut h);
     code.text.hash(&mut h);
     for sp in &code.spans {
         sp.start.hash(&mut h);
@@ -822,9 +833,10 @@ pub(crate) fn code_layout_job(
     job.break_on_newline = false;
     job.wrap.max_width = f32::INFINITY;
     let mut pos = 0usize;
+    let mix = if line.dim { theme.dim_mix } else { 0.0 };
     let base = TextFormat {
         font_id: font.clone(),
-        color: theme.fg_dim,
+        color: dimmed(theme.fg_dim, theme.bg, mix),
         ..Default::default()
     };
     for span in &code.spans {
@@ -850,6 +862,7 @@ pub(crate) fn code_layout_job(
         {
             fmt.underline = Stroke::new(1.0, theme.function);
         }
+        fmt.color = dimmed(fmt.color, theme.bg, mix);
         job.append(&code.text[span.byte_start..span.byte_end], 0.0, fmt);
         pos = span.byte_end;
     }
@@ -857,6 +870,16 @@ pub(crate) fn code_layout_job(
         job.append(&code.text[pos..], 0.0, base);
     }
     job
+}
+
+/// Смешать цвет с фоном на долю `mix` (`0.0` — без изменений).
+pub(crate) fn dimmed(c: Color32, bg: Color32, mix: f32) -> Color32 {
+    if mix <= 0.0 {
+        return c;
+    }
+    let k = mix.clamp(0.0, 1.0);
+    let f = |a: u8, b: u8| (f32::from(a) * (1.0 - k) + f32::from(b) * k).round() as u8;
+    Color32::from_rgba_premultiplied(f(c.r(), bg.r()), f(c.g(), bg.g()), f(c.b(), bg.b()), c.a())
 }
 
 /// Галлеи трёх колонок для слота: пересобираются только при смене ключа
@@ -876,14 +899,22 @@ fn build_galleys(
         let line = &cache.lines[k];
         let code = &cache.codes[k];
         let mn_color = mnemonic_color(cfg, theme, line);
+        let dim_mix = if line.dim { theme.dim_mix } else { 0.0 };
+        // Приглушение строки входит в отпечаток соседних колонок: иначе
+        // адрес и байты остались бы яркими после смены флага.
+        let fp = if line.dim {
+            fingerprint ^ 0x00D1_DEED_u64
+        } else {
+            fingerprint
+        };
         let want: GalleyKeys = [
             if code.text.is_empty() {
                 0
             } else {
                 code_key(code, line, fingerprint)
             },
-            text_key(&cache.addrs[k], fingerprint),
-            text_key(&cache.bytes[k], fingerprint),
+            text_key(&cache.addrs[k], fp),
+            text_key(&cache.bytes[k], fp),
         ];
         let have = cache.keys[k];
         if want[0] != have[0] {
@@ -891,14 +922,14 @@ fn build_galleys(
                 .then(|| painter.layout_job(code_layout_job(code, line, &g.font, theme, mn_color)));
         }
         if want[1] != have[1] {
-            cache.addr_galleys[k] = (want[1] != 0).then(|| {
-                painter.layout_no_wrap(cache.addrs[k].clone(), g.font.clone(), theme.addr)
-            });
+            let c = dimmed(theme.addr, theme.bg, dim_mix);
+            cache.addr_galleys[k] = (want[1] != 0)
+                .then(|| painter.layout_no_wrap(cache.addrs[k].clone(), g.font.clone(), c));
         }
         if want[2] != have[2] {
-            cache.bytes_galleys[k] = (want[2] != 0).then(|| {
-                painter.layout_no_wrap(cache.bytes[k].clone(), g.font.clone(), theme.bytes)
-            });
+            let c = dimmed(theme.bytes, theme.bg, dim_mix);
+            cache.bytes_galleys[k] = (want[2] != 0)
+                .then(|| painter.layout_no_wrap(cache.bytes[k].clone(), g.font.clone(), c));
         }
         cache.keys[k] = want;
         if let Some(gl) = &cache.galleys[k] {
@@ -1629,4 +1660,58 @@ pub(crate) fn blend(base: Color32, over: Color32) -> Color32 {
         mix(base.b(), over.b()),
         255,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::builder::LineBuilder;
+
+    #[test]
+    fn dim_moves_every_section_towards_background() {
+        // Приглушение — не «другой цвет для всей строки», а смешение
+        // каждой секции с фоном: раскраска токенов сохраняется.
+        let theme = ListingTheme::default();
+        let cfg = ListingConfig::default();
+        let font = theme.font(12.0);
+        let colors = |dim: bool| -> Vec<Color32> {
+            let mut line = Line::default();
+            {
+                let mut b = LineBuilder::new(&mut line);
+                b.mnemonic("mov").register("rax").punct(", ").immediate("1");
+                if dim {
+                    b.dim();
+                }
+            }
+            let mut code = CodeText::default();
+            crate::compose::compose_code(&line, &cfg, &mut code);
+            code_layout_job(&code, &line, &font, &theme, None)
+                .sections
+                .iter()
+                .map(|s| s.format.color)
+                .collect()
+        };
+        let bright = colors(false);
+        let dim = colors(true);
+        assert!(bright.len() > 2);
+        assert_eq!(bright.len(), dim.len(), "секции те же");
+        let dist = |c: Color32| {
+            let d = |a: u8, b: u8| (f32::from(a) - f32::from(b)).abs();
+            d(c.r(), theme.bg.r()) + d(c.g(), theme.bg.g()) + d(c.b(), theme.bg.b())
+        };
+        for (b, d) in bright.iter().zip(&dim) {
+            assert!(
+                dist(*d) <= dist(*b) + 0.5,
+                "секция приглушена: {b:?} → {d:?}"
+            );
+        }
+        let sum_b: f32 = bright.iter().copied().map(dist).sum();
+        let sum_d: f32 = dim.iter().copied().map(dist).sum();
+        assert!(sum_d < sum_b * 0.8, "в сумме заметно ближе к фону");
+        // Разные секции остаются разными — не схлопнулись в один цвет.
+        assert!(
+            dim.iter().collect::<std::collections::HashSet<_>>().len() > 1,
+            "раскраска токенов сохранилась"
+        );
+    }
 }

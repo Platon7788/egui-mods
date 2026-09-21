@@ -15,7 +15,10 @@ use egui::{
     Vec2,
 };
 use egui_mods_core::{tsv, visible_rows};
-use egui_vtable::{Align, CellKind, ColumnDef, Selection, Sizing, TableTheme};
+use egui_vtable::{
+    Align, CellKind, ColumnDef, Selection, Sizing, TableTheme, blend, draw_arrow, draw_checkbox,
+    draw_icon_texture, draw_leading_texture,
+};
 use std::sync::Arc;
 
 /// Ширина полосы прокрутки — как в `egui-vtable`.
@@ -315,10 +318,7 @@ pub fn virtual_tree<T: TreeNode>(
                 }
             }
             // Двойной клик вне expand-хэндла — раскрыть/свернуть.
-            if arena
-                .get(row.node)
-                .is_some_and(|n| !n.children().is_empty())
-            {
+            if arena.get(row.node).is_some_and(|n| n.expandable()) {
                 toggled = Some(row.node);
             }
         }
@@ -333,7 +333,7 @@ pub fn virtual_tree<T: TreeNode>(
         };
         let row_style = node.data().row_style().unwrap_or_default();
         let fg = row_style.fg.unwrap_or(theme.fg);
-        let has_children = !node.children().is_empty();
+        let has_children = node.expandable();
         let expanded = node.expanded();
 
         let cy = (y0 + y1) * 0.5;
@@ -435,10 +435,21 @@ pub fn virtual_tree<T: TreeNode>(
                             state.edit_buf.clear();
                         }
                     } else {
+                        let icon_adv = match node.data().cell_texture(c) {
+                            Some(tid) => draw_leading_texture(
+                                &body_painter,
+                                tid,
+                                inner_x0,
+                                inner_x1,
+                                cy,
+                                cfg.row_h,
+                            ),
+                            None => 0.0,
+                        };
                         draw_text_cell(
                             &body_painter,
                             &cell_buf,
-                            inner_x0,
+                            inner_x0 + icon_adv,
                             inner_x1,
                             cy,
                             col.align,
@@ -446,7 +457,7 @@ pub fn virtual_tree<T: TreeNode>(
                             cell_fg,
                         );
                         if is_hover && !cell_buf.is_empty() {
-                            let text_max_w = (inner_x1 - inner_x0).max(4.0);
+                            let text_max_w = (inner_x1 - inner_x0 - icon_adv).max(4.0);
                             let (galley, truncated) = truncated_galley(
                                 &body_painter,
                                 &cell_buf,
@@ -472,15 +483,37 @@ pub fn virtual_tree<T: TreeNode>(
                     }
                 }
                 CellKind::Icon => {
-                    let g = body_painter.layout_no_wrap(cell_buf.clone(), font.clone(), cell_fg);
-                    let gw = g.rect.width();
-                    let gy_c = g.mesh_bounds.center().y;
-                    let ax = match col.align {
-                        Align::Left => inner_x0,
-                        Align::Right => inner_x1 - gw,
-                        Align::Center => (inner_x0 + inner_x1 - gw) * 0.5,
+                    if let Some(tid) = node.data().cell_texture(c) {
+                        draw_icon_texture(
+                            &body_painter,
+                            tid,
+                            inner_x0,
+                            inner_x1,
+                            cy,
+                            cfg.row_h,
+                            col.align,
+                        );
+                    } else {
+                        let g =
+                            body_painter.layout_no_wrap(cell_buf.clone(), font.clone(), cell_fg);
+                        let gw = g.rect.width();
+                        let gy_c = g.mesh_bounds.center().y;
+                        let ax = match col.align {
+                            Align::Left => inner_x0,
+                            Align::Right => inner_x1 - gw,
+                            Align::Center => (inner_x0 + inner_x1 - gw) * 0.5,
+                        };
+                        body_painter.galley(Pos2::new(ax, cy - gy_c), g, cell_fg);
+                    }
+                }
+                CellKind::Arrow(dir) => {
+                    let size = egui_vtable::arrow_size(cfg.row_h);
+                    let center = match col.align {
+                        Align::Left => Pos2::new(inner_x0 + size, cy),
+                        Align::Right => Pos2::new(inner_x1 - size, cy),
+                        Align::Center => Pos2::new((inner_x0 + inner_x1) * 0.5, cy),
                     };
-                    body_painter.galley(Pos2::new(ax, cy - gy_c), g, cell_fg);
+                    draw_arrow(&body_painter, center, dir, cell_fg, size);
                 }
                 CellKind::Checkbox(checked) => {
                     let size = 14.0_f32.min(cfg.row_h - 2.0);
@@ -844,7 +877,7 @@ fn handle_keys<T: TreeNode>(
     if ui.input(|i| i.key_pressed(Key::ArrowRight))
         && let Some(cur) = state.cursor
         && let Some(node) = arena.get(cur)
-        && !node.children().is_empty()
+        && node.expandable()
         && !node.expanded()
     {
         arena.set_expanded(cur, true);
@@ -1138,42 +1171,6 @@ fn draw_text_cell(
     painter.galley(text_pos, galley, color);
 }
 
-fn draw_checkbox(
-    painter: &egui::Painter,
-    rect: Rect,
-    checked: bool,
-    hover: bool,
-    theme: &TableTheme,
-) {
-    let stroke_color = if hover { theme.accent } else { theme.fg_dim };
-    let fill_color = if checked {
-        theme.accent
-    } else if hover {
-        blend(theme.bg, Color32::from_white_alpha(20))
-    } else {
-        Color32::TRANSPARENT
-    };
-    if fill_color != Color32::TRANSPARENT {
-        painter.rect_filled(rect, CornerRadius::same(3), fill_color);
-    }
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(3),
-        Stroke::new(1.5, stroke_color),
-        StrokeKind::Inside,
-    );
-    if checked {
-        let c = rect.center();
-        let s = rect.width();
-        let p1 = Pos2::new(c.x - s * 0.28, c.y);
-        let p2 = Pos2::new(c.x - s * 0.05, c.y + s * 0.22);
-        let p3 = Pos2::new(c.x + s * 0.28, c.y - s * 0.22);
-        let stroke = Stroke::new(2.0, Color32::WHITE);
-        painter.line_segment([p1, p2], stroke);
-        painter.line_segment([p2, p3], stroke);
-    }
-}
-
 fn draw_button(
     painter: &egui::Painter,
     rect: Rect,
@@ -1207,19 +1204,4 @@ fn draw_button(
         g,
         text_color,
     );
-}
-
-fn blend(base: Color32, over: Color32) -> Color32 {
-    if over.a() == 0 {
-        return base;
-    }
-    let a = f32::from(over.a()) / 255.0;
-    let inv = 1.0 - a;
-    let mix = |b: u8, o: u8| ((f32::from(b) * inv) + (f32::from(o) * a)).round() as u8;
-    Color32::from_rgba_premultiplied(
-        mix(base.r(), over.r()),
-        mix(base.g(), over.g()),
-        mix(base.b(), over.b()),
-        255,
-    )
 }

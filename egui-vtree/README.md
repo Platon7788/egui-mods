@@ -39,6 +39,12 @@ children.
   `TreeConfig::keyboard_nav`.
 - **Ctrl+C** copies selected nodes as TSV with indent-prefixed names.
   Gated by `TreeConfig::copy_to_clipboard`.
+- **Lazy subtrees** — `arena.set_expandable(id, true)` shows the expand
+  triangle for a node with no children yet; materialize them when
+  `TreeEvents::toggled_expand` fires.
+- **Same cells as `egui-vtable`** — `CellKind::{Text, Icon, Arrow, Checkbox,
+  Button}`, `TreeNode::cell_texture(col)` for icon textures. The painting
+  code is shared with the table crate, not copied.
 
 ## Quick start
 

@@ -73,6 +73,35 @@ impl<'a> LineBuilder<'a> {
         self
     }
 
+    /// Префикс инструкции (`rep`, `lock`, `bnd`) — отдельным токеном перед
+    /// мнемоникой. Пишется в колонке мнемоники через пробел, но в
+    /// [`Line::mnemonic_str`] не входит: lookup-ы по мнемонике
+    /// (`Knowledge::arrow_kind` и прочие) видят чистое `movsb`.
+    pub fn prefix(&mut self, p: &str) -> &mut Self {
+        self.line.prefix = Some(Token::new(p, TokenClass::Prefix));
+        self
+    }
+
+    /// Приглушить строку целиком: код линейной развёртки vs код известной
+    /// функции, чужой регион, «не уверены». Цвета токенов смешиваются с
+    /// фоном на [`crate::ListingTheme::dim_mix`].
+    pub fn dim(&mut self) -> &mut Self {
+        self.line.dim = true;
+        self
+    }
+
+    /// Пробел-разделитель между токенами.
+    ///
+    /// Билдер токены не разделяет — это сделано намеренно, чтобы источник
+    /// управлял раскладкой посимвольно (`[rbp+8]` без пробелов,
+    /// `mov rax, rbx` с пробелом после запятой). Вместо ведущего пробела
+    /// внутри текста токена (`keyword(" proc near")`) — отдельный
+    /// `space()`: тогда спан токена точно совпадает с его текстом и клик
+    /// по слову не попадает в пробел.
+    pub fn space(&mut self) -> &mut Self {
+        self.token(Token::new(" ", TokenClass::Punct))
+    }
+
     pub fn register(&mut self, r: &str) -> &mut Self {
         self.token(Token::new(r, TokenClass::Register))
     }
@@ -116,8 +145,8 @@ impl<'a> LineBuilder<'a> {
         self.token(Token::new(t, TokenClass::String).with_link(LinkTarget::StringLit(addr)))
     }
 
-    /// Пунктуация: `, ` `[` `]` `+`. Пробелы вокруг — забота источника,
-    /// виджет токены не разделяет.
+    /// Пунктуация: `, ` `[` `]` `+`. Пробелы вокруг — забота источника
+    /// (см. [`Self::space`]), виджет токены не разделяет.
     pub fn punct(&mut self, s: &str) -> &mut Self {
         self.token(Token::new(s, TokenClass::Punct))
     }
@@ -247,6 +276,29 @@ mod tests {
         assert_eq!(t.editable, EditableRole::Label);
         // Адрес задан после label() — Drop досинхронизировал ссылку.
         assert_eq!(t.link, Some(LinkTarget::XrefList(0x4000)));
+    }
+
+    #[test]
+    fn space_is_a_separate_punct_token() {
+        let mut l = Line::default();
+        LineBuilder::new(&mut l)
+            .label("sub_1", SymbolId(1))
+            .space()
+            .keyword("proc near");
+        assert_eq!(l.operands.len(), 3);
+        assert_eq!(l.operands[1].class, TokenClass::Punct);
+        assert_eq!(l.operands[1].text, " ");
+        // Спан ключевого слова совпадает с его текстом, без ведущего пробела.
+        assert_eq!(l.operands[2].text, "proc near");
+    }
+
+    #[test]
+    fn dim_flag_is_reset_by_clear() {
+        let mut l = Line::default();
+        LineBuilder::new(&mut l).mnemonic("nop").dim();
+        assert!(l.dim);
+        LineBuilder::new(&mut l).mnemonic("nop");
+        assert!(!l.dim, "clear() сбрасывает приглушение");
     }
 
     #[test]

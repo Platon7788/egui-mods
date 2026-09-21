@@ -51,6 +51,16 @@ for the ~50 lines that are visible.
 - **Sticky function header**, basic-block striping, `Ctrl+wheel` font
   zoom (`Ctrl+0` reset), gutter marks from the source (breakpoints…),
   context menu, three themes (`dark`, `light`, `ida`).
+- **Instruction prefixes have their own token** — `LineBuilder::prefix("rep")`
+  renders inside the mnemonic column but keeps `Line::mnemonic_str()` clean
+  (`movsb`), so mnemonic lookups and `Knowledge` see the real opcode.
+- **`LineBuilder::space()`** — an explicit separator token. The builder
+  never inserts spaces on its own, so a token's span always equals its own
+  text and a click on a word cannot land in the padding.
+- **Dimmed lines** — `LineBuilder::dim()` blends every token of the line
+  towards the background by `ListingTheme::dim_mix`, keeping the token
+  colors distinct. For linear-sweep code versus code inside a known
+  function.
 
 ## Semantic layer (`knowledge` feature)
 
@@ -206,10 +216,19 @@ virtualization — the same rule as `egui-vtable`.
 
 ## Performance
 
-- Per frame: ≈ visible lines × `build_line`; the three galleys of each
-  line are cached by a key (text + token classes + font + theme) and
-  travel with their line when you scroll, so a static or scrolling frame
-  allocates nothing for text.
+Lines are built **once**, not once per frame: `LineCache` keeps what it
+built, moves the slots on scroll and only calls `build_line` for the rows
+that entered the window. A still frame asks the source for nothing. The
+cache is dropped when `ListingSource::version()` changes or when a layout
+field of `ListingConfig` does — which is why `version()` must move on
+*any* visible change (a renamed symbol, an edited comment), not only when
+line indices shift.
+
+- Per frame: `build_line` only for lines that just entered the window
+  (zero on a still frame). The three galleys of each line are cached by a
+  key (text + token classes + font + theme) and travel with their line
+  when you scroll, so a static or scrolling frame allocates nothing for
+  text.
 - Token hit-test: `Galley::cursor_from_pos` → `partition_point` over the
   token spans — Unicode-correct, no per-glyph math in the widget.
 - One `ui.interact` for the whole body; scrollbar and popups are the only

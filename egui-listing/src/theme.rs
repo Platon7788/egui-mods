@@ -43,6 +43,8 @@ pub struct ListingTheme {
     pub symbol: Color32,
     pub string: Color32,
     pub keyword: Color32,
+    /// Префикс инструкции (`rep`, `lock`).
+    pub prefix: Color32,
     pub punct: Color32,
     pub comment: Color32,
     pub plain: Color32,
@@ -64,6 +66,10 @@ pub struct ListingTheme {
     pub tag: Color32,
     pub tag_boundary: Color32,
     pub tag_warning: Color32,
+
+    /// Доля фона в цвете приглушённой строки (`Line::dim`): `0.0` — без
+    /// изменений, `1.0` — сливается с фоном.
+    pub dim_mix: f32,
 
     /// Семейство шрифта — mono по определению листинга.
     pub font_family: FontFamily,
@@ -102,6 +108,7 @@ impl ListingTheme {
             symbol: Color32::from_rgb(220, 220, 170),
             string: Color32::from_rgb(206, 145, 120),
             keyword: Color32::from_rgb(197, 134, 192),
+            prefix: Color32::from_rgb(197, 134, 192),
             punct: Color32::from_gray(190),
             comment: Color32::from_rgb(118, 168, 96),
             plain: Color32::from_gray(210),
@@ -119,6 +126,7 @@ impl ListingTheme {
             tag_boundary: Color32::from_rgb(78, 160, 140),
             tag_warning: Color32::from_rgb(225, 110, 100),
 
+            dim_mix: 0.5,
             font_family: FontFamily::Monospace,
         }
     }
@@ -149,6 +157,7 @@ impl ListingTheme {
             symbol: Color32::from_rgb(20, 60, 200),
             string: Color32::from_rgb(160, 40, 40),
             keyword: Color32::from_rgb(120, 0, 120),
+            prefix: Color32::from_rgb(120, 0, 120),
             punct: Color32::from_gray(60),
             comment: Color32::from_rgb(100, 120, 100),
             plain: Color32::from_gray(40),
@@ -166,6 +175,7 @@ impl ListingTheme {
             tag_boundary: Color32::from_rgb(0, 120, 100),
             tag_warning: Color32::from_rgb(190, 50, 50),
 
+            dim_mix: 0.5,
             font_family: FontFamily::Monospace,
         }
     }
@@ -184,6 +194,7 @@ impl ListingTheme {
             symbol: Color32::from_rgb(0, 0, 255),
             string: Color32::from_rgb(0, 128, 128),
             keyword: Color32::from_rgb(128, 0, 128),
+            prefix: Color32::from_rgb(128, 0, 128),
             punct: Color32::BLACK,
             comment: Color32::from_gray(128),
             plain: Color32::BLACK,
@@ -206,6 +217,7 @@ impl ListingTheme {
             TokenClass::Label => self.label,
             TokenClass::String => self.string,
             TokenClass::Keyword => self.keyword,
+            TokenClass::Prefix => self.prefix,
             TokenClass::Punct => self.punct,
             TokenClass::Comment => self.comment,
             TokenClass::Plain => self.plain,
@@ -223,7 +235,8 @@ impl ListingTheme {
 mod tests {
     use super::*;
 
-    const CLASSES: [TokenClass; 11] = [
+    const CLASSES: [TokenClass; 12] = [
+        TokenClass::Prefix,
         TokenClass::Mnemonic,
         TokenClass::Register,
         TokenClass::Immediate,

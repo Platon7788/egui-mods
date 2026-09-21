@@ -7,8 +7,7 @@
 //! header, прогресс, гаттер-метки, Ctrl+G по имени.
 
 use crate::builder::LineBuilder;
-use crate::types::{Hint, JumpArrow, LineContext, LineMark, LineTag, Xref};
-use std::ops::Range;
+use crate::types::{Hint, JumpArrow, LineContext, LineMark, LineTag, VisibleLines, Xref};
 
 /// Источник строк листинга.
 ///
@@ -28,9 +27,18 @@ pub trait ListingSource {
     /// инструкции, содержащей его (или `None`, если так не умеем).
     fn find_by_address(&self, addr: u64) -> Option<usize>;
 
-    /// Версия структуры. Виджет при смене версии переносит курсор и
-    /// прокрутку по адресам, схлопывает выделение до курсора и сбрасывает
-    /// редактирование.
+    /// Версия содержимого. Меняется при **любом** изменении, которое
+    /// видно в листинге: вставка/удаление строк, переанализ, переименование
+    /// символа, правка комментария.
+    ///
+    /// Виджет кэширует построенные строки между кадрами и вызывает
+    /// [`Self::build_line`] заново только для строк, въехавших в окно, — до
+    /// смены версии. Поэтому «забыл поднять версию» выглядит как
+    /// «правка не появилась на экране».
+    ///
+    /// При смене версии виджет дополнительно переносит курсор и прокрутку
+    /// по адресам, схлопывает выделение до курсора и сбрасывает
+    /// редактирование. Должен быть O(1).
     fn version(&self) -> u64;
 
     /// Адрес символа по имени — для `Ctrl+G` (`main`, `sub_140001000+0x30`)
@@ -51,7 +59,12 @@ pub trait ListingSource {
     /// Стрелки переходов, у которых хотя бы один конец попадает в
     /// `visible`. Концы за пределами диапазона допустимы — виджет обрежет
     /// стрелку по краю body. `out` уже очищен.
-    fn line_arrows(&self, _visible: Range<usize>, _out: &mut Vec<JumpArrow>) {}
+    ///
+    /// Кроме индексов строк окно несёт диапазон адресов
+    /// ([`VisibleLines::addresses`]): источник, хранящий переходы по
+    /// адресу, отсекает лишнее по нему и маппит в индексы только то, что
+    /// реально видно.
+    fn line_arrows(&self, _visible: &VisibleLines, _out: &mut Vec<JumpArrow>) {}
 
     /// Индекс строки-заголовка функции, которой принадлежит `line`
     /// (`FunctionHeader`). Включает sticky header.
@@ -109,7 +122,7 @@ impl<S: ListingSource + ?Sized> ListingSource for &S {
     fn xrefs_from(&self, addr: u64, out: &mut Vec<Xref>) {
         (**self).xrefs_from(addr, out);
     }
-    fn line_arrows(&self, visible: Range<usize>, out: &mut Vec<JumpArrow>) {
+    fn line_arrows(&self, visible: &VisibleLines, out: &mut Vec<JumpArrow>) {
         (**self).line_arrows(visible, out);
     }
     fn function_header_line(&self, line: usize) -> Option<usize> {

@@ -71,6 +71,19 @@ pub trait TableRow {
     fn hover_text(&self, _col: usize) -> Option<String> {
         None
     }
+
+    /// Иконка-текстура ячейки: значок exe, миниатюра, аватар процесса.
+    ///
+    /// В [`CellKind::Text`] рисуется слева от текста (текст сдвигается),
+    /// в [`CellKind::Icon`] — вместо глифа. Текстура квадратная, сторона —
+    /// по высоте строки (12…18 px), тонирования нет. Если колонка уже
+    /// иконки, она не рисуется, а не вылезает к соседям.
+    ///
+    /// Загрузку и время жизни текстуры держит потребитель
+    /// (`ctx.load_texture(..)` / `TextureHandle::id()`).
+    fn cell_texture(&self, _col: usize) -> Option<egui::TextureId> {
+        None
+    }
 }
 
 /// Строка с **контекстом таблицы** — то же, что [`TableRow`], но каждый
@@ -114,6 +127,10 @@ pub trait TableRowCtx<C: ?Sized> {
     fn hover_text(&self, _ctx: &C, _col: usize) -> Option<String> {
         None
     }
+    /// См. [`TableRow::cell_texture`].
+    fn cell_texture(&self, _ctx: &C, _col: usize) -> Option<egui::TextureId> {
+        None
+    }
 }
 
 impl<R: TableRow> TableRowCtx<()> for R {
@@ -146,6 +163,9 @@ impl<R: TableRow> TableRowCtx<()> for R {
     }
     fn hover_text(&self, _ctx: &(), col: usize) -> Option<String> {
         TableRow::hover_text(self, col)
+    }
+    fn cell_texture(&self, _ctx: &(), col: usize) -> Option<egui::TextureId> {
+        TableRow::cell_texture(self, col)
     }
 }
 
@@ -468,6 +488,9 @@ pub struct TableEvents {
 ///
 /// - `Text` — плоский текст, как сейчас.
 /// - `Icon` — единичный глиф (emoji/символ) без обрезки; всегда влезает.
+///   Если строка отдала [`TableRow::cell_texture`], вместо глифа рисуется
+///   текстура.
+/// - `Arrow(Dir)` — векторная стрелка направления, без шрифта.
 /// - `Checkbox(bool)` — виджет рисует чекбокс, клик → `checkbox_toggled`.
 /// - `Button` — виджет рисует «пилюлю» с текстом из `cell()`, клик →
 ///   `cell_clicked`.
@@ -476,6 +499,21 @@ pub enum CellKind {
     #[default]
     Text,
     Icon,
+    Arrow(Dir),
     Checkbox(bool),
     Button,
+}
+
+/// Направление стрелки в [`CellKind::Arrow`].
+///
+/// Отдельный тип ячейки, а не текст `"↑"`: `↑`/`↓`/`←`/`→` есть не во всех
+/// UI-шрифтах, и там, где глифа нет, вместо стрелки рисуется «тофу»-квадрат.
+/// Виджет рисует стрелку вектором — она одинакова в любом шрифте и читается
+/// в 7 px.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Dir {
+    Up,
+    Down,
+    Left,
+    Right,
 }

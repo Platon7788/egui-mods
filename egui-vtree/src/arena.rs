@@ -40,6 +40,15 @@ pub trait TreeNode {
     fn hover_text(&self, _col: usize) -> Option<String> {
         None
     }
+
+    /// Иконка-текстура ячейки — значок exe, миниатюра, аватар процесса.
+    ///
+    /// В [`egui_vtable::CellKind::Text`] рисуется слева от текста, в
+    /// [`egui_vtable::CellKind::Icon`] — вместо глифа. Полный контракт —
+    /// [`egui_vtable::TableRow::cell_texture`].
+    fn cell_texture(&self, _col: usize) -> Option<egui::TextureId> {
+        None
+    }
 }
 
 /// Идентификатор узла в арене. Копируемый, стабильный до удаления самого узла.
@@ -71,6 +80,9 @@ pub struct Node<T> {
     pub(crate) parent: Option<NodeId>,
     pub(crate) children: Vec<NodeId>,
     pub(crate) expanded: bool,
+    /// Узел раскрываемый, даже если детей ещё нет: ленивое дерево
+    /// материализует их только после первого раскрытия.
+    pub(crate) expandable: bool,
 }
 
 impl<T> Node<T> {
@@ -88,6 +100,10 @@ impl<T> Node<T> {
     }
     pub fn expanded(&self) -> bool {
         self.expanded
+    }
+    /// Показывать ли треугольник раскрытия (учитывает ленивых родителей).
+    pub fn expandable(&self) -> bool {
+        self.expandable || !self.children.is_empty()
     }
 }
 
@@ -178,6 +194,7 @@ impl<T: TreeNode> TreeArena<T> {
             parent: None,
             children: Vec::new(),
             expanded: false,
+            expandable: false,
         });
         self.roots.push(id);
         self.version = self.version.wrapping_add(1);
@@ -192,6 +209,7 @@ impl<T: TreeNode> TreeArena<T> {
             parent: Some(parent),
             children: Vec::new(),
             expanded: false,
+            expandable: false,
         });
         if let Some(p) = self.get_mut(parent) {
             p.children.push(id);
@@ -248,6 +266,21 @@ impl<T: TreeNode> TreeArena<T> {
         };
         if n.expanded != expanded {
             n.expanded = expanded;
+            self.version = self.version.wrapping_add(1);
+        }
+        true
+    }
+
+    /// Пометить узел раскрываемым, не создавая детей, — для ленивых
+    /// деревьев (children приедут в обработчике `expanded`).
+    ///
+    /// Треугольник рисуется при `expandable || !children.is_empty()`.
+    pub fn set_expandable(&mut self, id: NodeId, expandable: bool) -> bool {
+        let Some(n) = self.get_mut(id) else {
+            return false;
+        };
+        if n.expandable != expandable {
+            n.expandable = expandable;
             self.version = self.version.wrapping_add(1);
         }
         true
@@ -349,5 +382,16 @@ mod tests {
         let v1 = a.version();
         a.toggle_expand(r);
         assert!(a.version() > v1);
+    }
+
+    #[test]
+    fn set_expandable_marks_empty_parent() {
+        let mut a: TreeArena<S> = TreeArena::new();
+        let r = a.add_root(S("r".into()));
+        assert!(!a.get(r).unwrap().expandable());
+        assert!(a.set_expandable(r, true));
+        assert!(a.get(r).unwrap().expandable());
+        let _ = a.add_child(r, S("c".into())).unwrap();
+        assert!(a.get(r).unwrap().expandable());
     }
 }

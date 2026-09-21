@@ -542,7 +542,8 @@ impl ListingSource for FakeDisasm {
         }
     }
 
-    fn line_arrows(&self, visible: Range<usize>, out: &mut Vec<JumpArrow>) {
+    fn line_arrows(&self, window: &egui_listing::VisibleLines, out: &mut Vec<JumpArrow>) {
+        let visible = window.lines.clone();
         // Функции, пересекающие видимый диапазон.
         let first_f = self.func_of_line(visible.start).unwrap_or_else(|| {
             self.func_starts

@@ -103,6 +103,8 @@ pub struct WindowPanel<'a> {
     min_size: Vec2,
     max_size: Option<Vec2>,
     default_pos: Option<Pos2>,
+    /// Первый показ — по центру viewport-а (см. `default_pos_centered`).
+    center_default: bool,
     /// Показывать мягкую многослойную тень.
     shadow: bool,
 }
@@ -148,6 +150,7 @@ impl<'a> WindowPanel<'a> {
             min_size: Vec2::new(180.0, TITLE_H + 40.0),
             max_size: None,
             default_pos: None,
+            center_default: false,
             shadow: true,
         }
     }
@@ -274,6 +277,18 @@ impl<'a> WindowPanel<'a> {
         self.default_pos = Some(pos.into());
         self
     }
+
+    /// При первом показе поставить окно по центру viewport-а (дальше —
+    /// как обычно, позиция берётся из сохранённого состояния).
+    ///
+    /// Центр считается по [`Self::default_size`], поэтому размер нужно
+    /// задавать до этого вызова — либо не задавать вовсе. Явный
+    /// [`Self::default_pos`] приоритетнее.
+    #[must_use]
+    pub fn default_pos_centered(mut self) -> Self {
+        self.center_default = true;
+        self
+    }
     #[must_use]
     pub fn shadow(mut self, on: bool) -> Self {
         self.shadow = on;
@@ -293,7 +308,15 @@ impl<'a> WindowPanel<'a> {
             inner: None,
         };
         // ── State ───────────────────────────────────────────────
-        let mut state = WindowState::load_or(ctx, self.id, self.default_pos, self.default_size);
+        // Центрирование по умолчанию: считаем позицию до загрузки, чтобы она
+        // подставилась только там, где сохранённого состояния ещё нет.
+        let default_pos = self.default_pos.or_else(|| {
+            self.center_default.then(|| {
+                let v = ctx.input(|i| i.viewport_rect());
+                (v.center() - self.default_size * 0.5).round()
+            })
+        });
+        let mut state = WindowState::load_or(ctx, self.id, default_pos, self.default_size);
         if !is_open {
             // Запомнить, что окно было закрыто — при открытии развернём.
             if !state.was_closed {
@@ -543,14 +566,24 @@ impl<'a> WindowPanel<'a> {
 
                 // ── Resize handles (только по свободным осям) ──
                 if self.resizable && !draw.collapsed && !(fixed_x && fixed_y) {
-                    let (any_resize, size_delta) =
-                        handle_resize(ui, self.id, rect, text_color, fixed_x, fixed_y);
-                    if any_resize {
+                    let d = handle_resize(ui, self.id, rect, text_color, fixed_x, fixed_y);
+                    if d.any() {
                         out.resized = true;
                         user_moved.set(true);
+                        // Противоположная грань — якорь: сначала клампим
+                        // размер, потом считаем позицию от неё. Иначе на
+                        // min_size окно продолжало бы ехать, не меняя ширины.
+                        let right = draw.pos.x + draw.size.x;
+                        let bottom = draw.pos.y + draw.size.y;
+                        draw.size =
+                            clamp_size(draw.size + d.size_delta(), self.min_size, self.max_size);
+                        if d.left != 0.0 {
+                            draw.pos.x = right - draw.size.x;
+                        }
+                        if d.top != 0.0 {
+                            draw.pos.y = bottom - draw.size.y;
+                        }
                     }
-                    draw.size += size_delta;
-                    draw.size = clamp_size(draw.size, self.min_size, self.max_size);
                 }
 
                 if title_clicked {
@@ -728,9 +761,34 @@ fn shadow_layer(rect: Rect, i: usize) -> egui::Shape {
     )
 }
 
-/// Обработка resize-хэндлов по свободным осям. Возвращает
-/// `(any_resize, delta_size)`. Ось с `min == max` (или высота при
-/// `auto_height`) не получает ни хэндла, ни курсора.
+/// Сдвиг каждой грани окна за кадр. Тянут всегда ровно одну грань (или
+/// две на углу), остальные — нули.
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+struct EdgeDrag {
+    left: f32,
+    right: f32,
+    top: f32,
+    bottom: f32,
+}
+
+impl EdgeDrag {
+    fn any(self) -> bool {
+        self != Self::default()
+    }
+
+    /// Прирост размера от сдвига граней.
+    fn size_delta(self) -> Vec2 {
+        Vec2::new(self.right - self.left, self.bottom - self.top)
+    }
+}
+
+/// Обработка resize-хэндлов: четыре грани и четыре угла. Ось с `min == max`
+/// (или высота при `auto_height`) не получает ни хэндла, ни курсора.
+///
+/// Возвращает сдвиги граней, а не один `delta`: при тяге за левую/верхнюю
+/// грань меняется и позиция окна, и её нельзя посчитать до клампа размера —
+/// иначе на минимальной ширине окно продолжало бы ехать вбок, уже не
+/// уменьшаясь.
 fn handle_resize(
     ui: &mut Ui,
     id: Id,
@@ -738,75 +796,144 @@ fn handle_resize(
     text_color: Color32,
     fixed_x: bool,
     fixed_y: bool,
-) -> (bool, Vec2) {
-    let mut delta = Vec2::ZERO;
-    let mut any = false;
+) -> EdgeDrag {
+    let mut d = EdgeDrag::default();
     let painter = ui.painter().clone();
 
-    // Угол — только когда свободны обе оси.
+    // ── Углы: приоритет над гранями, поэтому грани их зону не занимают. ──
     if !fixed_x && !fixed_y {
-        let corner = Rect::from_min_size(
-            Pos2::new(rect.right() - RESIZE_HANDLE, rect.bottom() - RESIZE_HANDLE),
-            Vec2::splat(RESIZE_HANDLE),
-        );
-        let r = ui.interact(corner, id.with("resize_c"), Sense::drag());
-        if r.hovered() || r.dragged() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeNwSe);
-        }
-        if r.dragged() {
-            delta += r.drag_delta();
-            any = true;
-        }
-        // Штриховка-хинт: от цвета текста с α — читается и на тёмной, и
-        // на светлой теме (раньше — white α60 над фоном, на тёмной не
-        // видна).
-        let hint_color = if r.hovered() {
-            text_color
-        } else {
-            Color32::from_rgba_unmultiplied(text_color.r(), text_color.g(), text_color.b(), 120)
-        };
-        let cx = corner.right() - 2.0;
-        let cy = corner.bottom() - 2.0;
-        for i in 0..3 {
-            let off = i as f32 * 3.0;
-            painter.line_segment(
-                [Pos2::new(cx - off, cy), Pos2::new(cx, cy - off)],
-                Stroke::new(1.0, hint_color),
+        let corners = [
+            (
+                "nw",
+                rect.left_top(),
+                egui::CursorIcon::ResizeNwSe,
+                -1.0_f32,
+                -1.0_f32,
+            ),
+            (
+                "ne",
+                rect.right_top(),
+                egui::CursorIcon::ResizeNeSw,
+                1.0,
+                -1.0,
+            ),
+            (
+                "sw",
+                rect.left_bottom(),
+                egui::CursorIcon::ResizeNeSw,
+                -1.0,
+                1.0,
+            ),
+            (
+                "se",
+                rect.right_bottom(),
+                egui::CursorIcon::ResizeNwSe,
+                1.0,
+                1.0,
+            ),
+        ];
+        for (name, corner, cursor, sx, sy) in corners {
+            let h = RESIZE_HANDLE;
+            let c = Rect::from_min_max(
+                Pos2::new(
+                    corner.x - if sx < 0.0 { 3.0 } else { h },
+                    corner.y - if sy < 0.0 { 3.0 } else { h },
+                ),
+                Pos2::new(
+                    corner.x + if sx < 0.0 { h } else { 3.0 },
+                    corner.y + if sy < 0.0 { h } else { 3.0 },
+                ),
             );
+            let r = ui.interact(c, id.with(("resize", name)), Sense::drag());
+            if r.hovered() || r.dragged() {
+                ui.ctx().set_cursor_icon(cursor);
+            }
+            if r.dragged() {
+                let dd = r.drag_delta();
+                if sx < 0.0 {
+                    d.left += dd.x;
+                } else {
+                    d.right += dd.x;
+                }
+                if sy < 0.0 {
+                    d.top += dd.y;
+                } else {
+                    d.bottom += dd.y;
+                }
+            }
+            // Штриховка-хинт — только у классического SE-угла. От цвета
+            // текста с альфой: читается и на тёмной, и на светлой теме.
+            if name == "se" {
+                let hint_color = if r.hovered() {
+                    text_color
+                } else {
+                    Color32::from_rgba_unmultiplied(
+                        text_color.r(),
+                        text_color.g(),
+                        text_color.b(),
+                        120,
+                    )
+                };
+                let cx = rect.right() - 2.0;
+                let cy = rect.bottom() - 2.0;
+                for i in 0..3 {
+                    let off = i as f32 * 3.0;
+                    painter.line_segment(
+                        [Pos2::new(cx - off, cy), Pos2::new(cx, cy - off)],
+                        Stroke::new(1.0, hint_color),
+                    );
+                }
+            }
         }
     }
 
+    // Зона, которую грань уступает углам на своих концах.
+    let corner_gap = if fixed_x || fixed_y {
+        0.0
+    } else {
+        RESIZE_HANDLE
+    };
+
     if !fixed_x {
-        let right = Rect::from_min_max(
-            Pos2::new(rect.right() - 3.0, rect.top() + TITLE_H),
-            Pos2::new(rect.right() + 3.0, rect.bottom() - RESIZE_HANDLE),
-        );
-        let r2 = ui.interact(right, id.with("resize_r"), Sense::drag());
-        if r2.hovered() || r2.dragged() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-        }
-        if r2.dragged() {
-            delta.x += r2.drag_delta().x;
-            any = true;
+        // Грань не заходит на title bar: там перетаскивание окна.
+        let y0 = rect.top() + TITLE_H;
+        let y1 = (rect.bottom() - corner_gap).max(y0 + 1.0);
+        for (name, x, slot) in [
+            ("l", rect.left(), &mut d.left),
+            ("r", rect.right(), &mut d.right),
+        ] {
+            let edge = Rect::from_min_max(Pos2::new(x - 3.0, y0), Pos2::new(x + 3.0, y1));
+            let r = ui.interact(edge, id.with(("resize", name)), Sense::drag());
+            if r.hovered() || r.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+            }
+            if r.dragged() {
+                *slot += r.drag_delta().x;
+            }
         }
     }
 
     if !fixed_y {
-        let bottom = Rect::from_min_max(
-            Pos2::new(rect.left(), rect.bottom() - 3.0),
-            Pos2::new(rect.right() - RESIZE_HANDLE, rect.bottom() + 3.0),
-        );
-        let r3 = ui.interact(bottom, id.with("resize_b"), Sense::drag());
-        if r3.hovered() || r3.dragged() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
-        }
-        if r3.dragged() {
-            delta.y += r3.drag_delta().y;
-            any = true;
+        let x0 = rect.left() + corner_gap;
+        let x1 = (rect.right() - corner_gap).max(x0 + 1.0);
+        // Верхняя грань лежит на title bar — отдаём ей 3 px снаружи и 2 px
+        // внутрь, чтобы окно по-прежнему легко таскалось за шапку.
+        for (name, y, out_px, in_px, slot) in [
+            ("t", rect.top(), 3.0, 2.0, &mut d.top),
+            ("b", rect.bottom(), 3.0, 3.0, &mut d.bottom),
+        ] {
+            let edge = Rect::from_min_max(Pos2::new(x0, y - out_px), Pos2::new(x1, y + in_px));
+            let r = ui.interact(edge, id.with(("resize", name)), Sense::drag());
+            if r.hovered() || r.dragged() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+            }
+            if r.dragged() {
+                *slot += r.drag_delta().y;
+            }
         }
     }
 
-    (any, delta)
+    d
 }
 
 /// Единый стиль крестика во всём workspace: без квадратной заливки,

@@ -21,6 +21,21 @@ button size of 75 × 24 (like the OS), and Enter/Esc hotkey bindings.
 - Uniform `75 × 24 px` button size (not "fills the row" like the stock
   ones).
 - Close-on-backdrop click, gated by `.close_on_backdrop(bool)`.
+- **Focus trap** — the card registers itself as egui's modal layer
+  (`Memory::set_modal_layer`), so Tab and clicks stay inside it.
+- **Keys are consumed, and only by the top modal.** Esc and Enter go
+  through `InputState::consume_key`: a window behind the card never reacts
+  to the same press. Esc is ignored while a popup is open, and can be
+  turned off with `.close_on_escape(false)`.
+- **Enter yields to text input.** With a `TextEdit` focused inside the
+  card, Enter belongs to the field; `.enter_when_typing(true)` gives it
+  back to the primary button.
+- **Bounded height** — `.max_height(px)`, default "screen minus margins".
+  Content that fills the available height (`ScrollArea::auto_shrink(false)`,
+  `set_min_height(available)`) no longer grows the card frame by frame.
+- `ModalOutcome::was_open` means "was open at the start of this frame";
+  `still_open` means "open after it". Esc and a backdrop click also set
+  `clicked_cancel`, even without a `.cancel()` button.
 
 ## Quick start
 

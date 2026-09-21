@@ -6,7 +6,6 @@ use egui_listing::{
     ArrowKind, JumpArrow, KeyMap, LineBuilder, LineKind, ListingConfig, ListingSource,
     ListingState, ListingTheme, SymbolId, listing,
 };
-use std::ops::Range;
 
 /// Синтетический источник: `n` строк, адрес = base + 4*i, каждая 10-я —
 /// заголовок функции, каждая 5-я — jcc на +3.
@@ -14,6 +13,12 @@ struct Fake {
     n: usize,
     base: u64,
     version: u64,
+    /// Сколько раз виджет спросил `build_line`.
+    builds: std::cell::Cell<usize>,
+    /// Строки помечаются `dim()` (проверка приглушения).
+    dim: bool,
+    /// Последнее окно, отданное в `line_arrows`.
+    last_window: std::cell::RefCell<Option<egui_listing::VisibleLines>>,
     /// Строка 2 получает комментарий на 200 символов (для h-scroll).
     long_comment: bool,
 }
@@ -25,6 +30,9 @@ impl Fake {
             base,
             version: 1,
             long_comment: false,
+            builds: std::cell::Cell::new(0),
+            dim: false,
+            last_window: std::cell::RefCell::new(None),
         }
     }
 }
@@ -34,7 +42,11 @@ impl ListingSource for Fake {
         self.n
     }
     fn build_line(&self, i: usize, out: &mut LineBuilder<'_>) {
+        self.builds.set(self.builds.get() + 1);
         let addr = self.base + (i as u64) * 4;
+        if self.dim {
+            out.dim();
+        }
         out.address(addr)
             .segment(".text")
             .bytes(&[0x90, 0x90, 0x90, 0x90]);
@@ -68,8 +80,9 @@ impl ListingSource for Fake {
     fn version(&self) -> u64 {
         self.version
     }
-    fn line_arrows(&self, visible: Range<usize>, out: &mut Vec<JumpArrow>) {
-        for i in visible {
+    fn line_arrows(&self, visible: &egui_listing::VisibleLines, out: &mut Vec<JumpArrow>) {
+        *self.last_window.borrow_mut() = Some(visible.clone());
+        for i in visible.lines.clone() {
             if i.is_multiple_of(5) && !i.is_multiple_of(10) && i + 3 < self.n {
                 out.push(JumpArrow {
                     from_line: i,
@@ -882,4 +895,69 @@ fn knowledge_tags_and_tooltip() {
         }
     }
     assert!(shown, "тултип с описанием мнемоники показан после задержки");
+}
+
+#[test]
+fn lines_are_built_once_and_reused_between_frames() {
+    // Раньше `build_line` звался на каждую видимую строку каждый кадр.
+    // Теперь — только на строки, въехавшие в окно, и на смену версии.
+    let rig = Rig::new(Vec2::new(900.0, 400.0));
+    let mut src = Fake::new(10_000, 0x1000);
+    let mut state = ListingState::new();
+
+    rig.frame(&src, &mut state, vec![]);
+    let after_first = src.builds.get();
+    assert!(after_first > 5, "первый кадр строит окно: {after_first}");
+
+    for _ in 0..5 {
+        rig.frame(&src, &mut state, vec![]);
+    }
+    assert_eq!(
+        src.builds.get(),
+        after_first,
+        "статичные кадры источник не трогают"
+    );
+
+    // Прокрутка колесом на пару строк — строятся только въехавшие.
+    let window = state.visible_range().len();
+    rig.frame(
+        &src,
+        &mut state,
+        vec![Event::PointerMoved(Pos2::new(300.0, 200.0))],
+    );
+    let before = src.builds.get();
+    rig.frame(
+        &src,
+        &mut state,
+        wheel(Vec2::new(0.0, -30.0), Modifiers::NONE),
+    );
+    rig.frame(&src, &mut state, vec![]);
+    let scrolled = src.builds.get() - before;
+    assert!(
+        scrolled > 0 && scrolled * 3 < window,
+        "прокрутка строит единицы строк, а не окно ({window}): {scrolled}"
+    );
+
+    // Смена версии — окно перестраивается целиком.
+    let before = src.builds.get();
+    src.version += 1;
+    rig.frame(&src, &mut state, vec![]);
+    assert!(
+        src.builds.get() - before > 5,
+        "после version() кэш сбрасывается"
+    );
+}
+
+#[test]
+fn line_arrows_window_carries_addresses() {
+    let rig = Rig::new(Vec2::new(900.0, 400.0));
+    let src = Fake::new(1000, 0x1000);
+    let mut state = ListingState::new();
+    rig.frame(&src, &mut state, vec![]);
+    let w = src.last_window.borrow().clone().expect("окно передано");
+    let r = w.addresses.clone().expect("адреса видимых строк");
+    assert_eq!(*r.start(), 0x1000, "первая видимая строка");
+    assert!(*r.end() > *r.start(), "окно не вырождено: {r:?}");
+    assert!(w.contains_address(*r.end()));
+    assert!(!w.contains_address(r.end() + 4));
 }

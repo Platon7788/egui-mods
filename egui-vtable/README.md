@@ -20,9 +20,16 @@ Virtual table for [egui](https://github.com/emilk/egui) 0.36 — the widget
   `TableConfig::keyboard_nav`.
 - **Cell types** — trait method `TableRow::cell_kind(col)` picks:
   - `CellKind::Text` (default) — flat text with truncation + `…` tooltip on hover
-  - `CellKind::Icon` — a single glyph, centered by `mesh_bounds`
+  - `CellKind::Icon` — a single glyph, centered by `mesh_bounds`, or the
+    texture from `TableRow::cell_texture(col)` when there is one
+  - `CellKind::Arrow(Dir)` — a vector arrow (`Up`/`Down`/`Left`/`Right`).
+    Not a text `"↑"`: UI fonts without that glyph render tofu boxes.
   - `CellKind::Checkbox(bool)` — 14 px checkbox with hover/click; state lives in your data
   - `CellKind::Button` — 14 px pill with label; click emits `TableEvents::cell_clicked`
+- **Cell icons** — `TableRow::cell_texture(col) -> Option<TextureId>` paints
+  a square icon (exe icon, thumbnail) sized to the row, left of the text in
+  a `Text` cell or in place of the glyph in an `Icon` cell. A column too
+  narrow for it simply gets no icon — it never spills into its neighbour.
 - **Inline text editing** — set `TableConfig::text_editable = true` and
   override `TableRow::cell_editable(col)`. Double-click or F2 opens a
   `TextEdit`; Enter commits via `TableEvents::cell_edit_committed`.
@@ -30,6 +37,10 @@ Virtual table for [egui](https://github.com/emilk/egui) 0.36 — the widget
   per-cell `CellStyle` (`bg`, `fg`); each overrides the theme.
 - **Vertical centering by `Galley::mesh_bounds`** — glyphs are centered
   visually, not by full leading + descender.
+- **Shared cell painting** — `draw_arrow`, `draw_checkbox`,
+  `draw_leading_texture`, `draw_icon_texture`, `blend`, `contrast_ink` are
+  public and used by `egui-vtree` too, so table and tree can not drift
+  apart visually.
 
 ## Quick start
 

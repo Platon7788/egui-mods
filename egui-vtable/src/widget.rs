@@ -13,6 +13,7 @@ use crate::api::{
     TableRowCtx, TableTheme,
 };
 use crate::layout::{CELL_PAD_X, SORT_ARROW_W, accumulate_xs, compute_widths};
+use crate::paint::{self, blend, checkbox_center, draw_checkbox};
 use crate::state::TableState;
 use egui::{
     Color32, CornerRadius, FontId, Id, Key, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui,
@@ -678,10 +679,23 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>>(
                             state.edit_buf.clear();
                         }
                     } else {
+                        // Иконка занимает место слева; `draw_text_cell` сам
+                        // добавит `CELL_PAD_X`, поэтому сдвигаем именно x0.
+                        let icon_adv = match rows[src_i].cell_texture(ctx, c) {
+                            Some(tid) => paint::draw_leading_texture(
+                                &body_painter,
+                                tid,
+                                x0 + CELL_PAD_X,
+                                x1 - CELL_PAD_X,
+                                cy,
+                                cfg.row_h,
+                            ),
+                            None => 0.0,
+                        };
                         draw_text_cell(
                             &body_painter,
                             &cell_buf,
-                            x0,
+                            x0 + icon_adv,
                             x1,
                             cy,
                             col.align,
@@ -691,7 +705,7 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>>(
                         // Tooltip для обрезанной ячейки — только при hover
                         // и реальной обрезке; не платим по 200 interact/кадр.
                         if is_hover && !cell_buf.is_empty() {
-                            let text_max_w = (x1 - x0 - CELL_PAD_X * 2.0).max(4.0);
+                            let text_max_w = (x1 - x0 - icon_adv - CELL_PAD_X * 2.0).max(4.0);
                             let (galley, truncated) = truncated_galley(
                                 &body_painter,
                                 &cell_buf,
@@ -721,18 +735,36 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>>(
                     }
                 }
                 CellKind::Icon => {
-                    // Иконка — единичный глиф, центрируется по mesh_bounds,
-                    // а не по bounding box: без этого одиночный «τ» / «ƒ»
-                    // визуально уползает вверх ячейки.
-                    let g = body_painter.layout_no_wrap(cell_buf.clone(), font.clone(), cell_fg);
-                    let gw = g.rect.width();
-                    let gy_c = g.mesh_bounds.center().y;
-                    let ax = match col.align {
-                        Align::Left => x0 + CELL_PAD_X,
-                        Align::Right => x1 - CELL_PAD_X - gw,
-                        Align::Center => (x0 + x1 - gw) * 0.5,
-                    };
-                    body_painter.galley(Pos2::new(ax, cy - gy_c), g, cell_fg);
+                    if let Some(tid) = rows[src_i].cell_texture(ctx, c) {
+                        paint::draw_icon_texture(
+                            &body_painter,
+                            tid,
+                            x0 + CELL_PAD_X,
+                            x1 - CELL_PAD_X,
+                            cy,
+                            cfg.row_h,
+                            col.align,
+                        );
+                    } else {
+                        // Иконка — единичный глиф, центрируется по mesh_bounds,
+                        // а не по bounding box: без этого одиночный «τ» / «ƒ»
+                        // визуально уползает вверх ячейки.
+                        let g =
+                            body_painter.layout_no_wrap(cell_buf.clone(), font.clone(), cell_fg);
+                        let gw = g.rect.width();
+                        let gy_c = g.mesh_bounds.center().y;
+                        let ax = match col.align {
+                            Align::Left => x0 + CELL_PAD_X,
+                            Align::Right => x1 - CELL_PAD_X - gw,
+                            Align::Center => (x0 + x1 - gw) * 0.5,
+                        };
+                        body_painter.galley(Pos2::new(ax, cy - gy_c), g, cell_fg);
+                    }
+                }
+                CellKind::Arrow(dir) => {
+                    let size = paint::arrow_size(cfg.row_h);
+                    let center = paint::arrow_center(x0, x1, cy, size, col.align);
+                    paint::draw_arrow(&body_painter, center, dir, cell_fg, size);
                 }
                 CellKind::Checkbox(checked) => {
                     // 14 px — компактный дефолт, оставляет 3 px паддинга в
@@ -811,52 +843,6 @@ fn draw_text_cell(
         Align::Center => Pos2::new((x0 + x1 - tsize.x) * 0.5, cy - y_offset),
     };
     painter.galley(text_pos, galley, color);
-}
-
-fn checkbox_center(x0: f32, x1: f32, cy: f32, size: f32, align: Align) -> Pos2 {
-    let cx = match align {
-        Align::Left => x0 + CELL_PAD_X + size * 0.5,
-        Align::Right => x1 - CELL_PAD_X - size * 0.5,
-        Align::Center => (x0 + x1) * 0.5,
-    };
-    Pos2::new(cx, cy)
-}
-
-fn draw_checkbox(
-    painter: &egui::Painter,
-    rect: Rect,
-    checked: bool,
-    hover: bool,
-    theme: &TableTheme,
-) {
-    let stroke_color = if hover { theme.accent } else { theme.fg_dim };
-    let fill_color = if checked {
-        theme.accent
-    } else if hover {
-        blend(theme.bg, Color32::from_white_alpha(20))
-    } else {
-        Color32::TRANSPARENT
-    };
-    if fill_color != Color32::TRANSPARENT {
-        painter.rect_filled(rect, CornerRadius::same(3), fill_color);
-    }
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(3),
-        Stroke::new(1.5, stroke_color),
-        StrokeKind::Inside,
-    );
-    if checked {
-        // Галочка: две линии от нижнего-левого через середину-низ к верху-правому.
-        let c = rect.center();
-        let s = rect.width();
-        let p1 = Pos2::new(c.x - s * 0.28, c.y);
-        let p2 = Pos2::new(c.x - s * 0.05, c.y + s * 0.22);
-        let p3 = Pos2::new(c.x + s * 0.28, c.y - s * 0.22);
-        let stroke = Stroke::new(2.0, Color32::WHITE);
-        painter.line_segment([p1, p2], stroke);
-        painter.line_segment([p2, p3], stroke);
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1303,21 +1289,6 @@ fn truncated_galley(
     let g = painter.layout_no_wrap(buf, font, color);
     let _ = best;
     (g, true)
-}
-
-fn blend(base: Color32, over: Color32) -> Color32 {
-    if over.a() == 0 {
-        return base;
-    }
-    let a = over.a() as f32 / 255.0;
-    let inv = 1.0 - a;
-    let mix = |b: u8, o: u8| ((b as f32 * inv) + (o as f32 * a)).round() as u8;
-    Color32::from_rgba_premultiplied(
-        mix(base.r(), over.r()),
-        mix(base.g(), over.g()),
-        mix(base.b(), over.b()),
-        255,
-    )
 }
 
 // Extension: `Pos2::at_x` — «версия точки с заменённым X».

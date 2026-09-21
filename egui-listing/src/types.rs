@@ -19,6 +19,10 @@ pub struct SymbolId(pub u64);
 /// (у каких классов есть symbol-highlight).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TokenClass {
+    /// Префикс инструкции (`rep`, `lock`, `xacquire`) — отдельный токен,
+    /// а не часть мнемоники: иначе любой lookup по мнемонике видел бы
+    /// `"rep movsb"` вместо `"movsb"`.
+    Prefix,
     Mnemonic,
     Register,
     Immediate,
@@ -189,10 +193,17 @@ pub struct Line {
     /// Мнемоника — отдельно, чтобы паддинг до `mnemonic_width` был
     /// детерминирован. Для строк без мнемоники — `None`.
     pub mnemonic: Option<Token>,
+    /// Префикс перед мнемоникой (`rep`, `lock`). Занимает место в колонке
+    /// мнемоники, но в `mnemonic_str()` не входит.
+    pub prefix: Option<Token>,
     pub operands: SmallVec<[Token; 12]>,
     pub comment: Option<Token>,
     /// Строка открывает новый базовый блок — переключает striping.
     pub block_start: bool,
+    /// Приглушить строку: код линейной развёртки, «не уверены, что это
+    /// инструкция», чужой регион. Виджет смешивает цвета токенов с фоном
+    /// на [`crate::ListingTheme::dim_mix`].
+    pub dim: bool,
 }
 
 impl Line {
@@ -203,9 +214,11 @@ impl Line {
         self.segment = SmolStr::default();
         self.bytes.clear();
         self.mnemonic = None;
+        self.prefix = None;
         self.operands.clear();
         self.comment = None;
         self.block_start = false;
+        self.dim = false;
     }
 
     /// Первый токен с ролью [`EditableRole::Label`] — имя функции/метки.
@@ -222,10 +235,17 @@ impl Line {
         self.mnemonic.is_some() || !self.operands.is_empty()
     }
 
-    /// Текст мнемоники (`""`, если нет).
+    /// Текст мнемоники **без префикса** (`""`, если нет) — то, что
+    /// ожидают lookup-ы по мнемонике.
     #[must_use]
     pub fn mnemonic_str(&self) -> &str {
         self.mnemonic.as_ref().map_or("", |t| t.text.as_str())
+    }
+
+    /// Текст префикса (`""`, если нет).
+    #[must_use]
+    pub fn prefix_str(&self) -> &str {
+        self.prefix.as_ref().map_or("", |t| t.text.as_str())
     }
 
     /// Операнды одной строкой (конкатенация токенов без комментария) —
@@ -504,5 +524,28 @@ mod tests {
         l.clear();
         assert!(l.operands.is_empty());
         assert_eq!(l.operands.capacity(), cap);
+    }
+}
+
+/// Видимое окно листинга — аргумент [`crate::ListingSource::line_arrows`].
+///
+/// Кроме диапазона строк несёт диапазон адресов: источникам, у которых
+/// стрелки лежат по адресу, не нужно маппить оба конца каждого перехода
+/// в индексы строк — достаточно отсечь всё, что вне окна.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VisibleLines {
+    /// Индексы видимых строк `[first, last)`.
+    pub lines: std::ops::Range<usize>,
+    /// Адреса первой и последней видимой строки, у которых адрес есть
+    /// (конец включительно). `None` — ни у одной видимой строки адреса нет.
+    pub addresses: Option<std::ops::RangeInclusive<u64>>,
+}
+
+impl VisibleLines {
+    /// Попадает ли адрес в видимое окно. Если адресов нет — `true`
+    /// (фильтровать не по чему, решает потребитель).
+    #[must_use]
+    pub fn contains_address(&self, addr: u64) -> bool {
+        self.addresses.as_ref().is_none_or(|r| r.contains(&addr))
     }
 }

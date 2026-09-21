@@ -14,6 +14,7 @@ use std::fmt::Write as _;
 /// Какой токен строки представляет спан.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TokenRef {
+    Prefix,
     Mnemonic,
     Operand(usize),
     Comment,
@@ -75,6 +76,7 @@ impl CodeText {
     #[must_use]
     pub fn token<'l>(&self, line: &'l Line, r: TokenRef) -> Option<&'l Token> {
         match r {
+            TokenRef::Prefix => line.prefix.as_ref(),
             TokenRef::Mnemonic => line.mnemonic.as_ref(),
             TokenRef::Operand(i) => line.operands.get(i),
             TokenRef::Comment => line.comment.as_ref(),
@@ -136,10 +138,11 @@ impl CodeText {
 
 /// Собрать код-часть строки.
 ///
-/// Раскладка: `mnemonic` дополняется пробелами до `cfg.mnemonic_width`
-/// (минимум 1 пробел, только если есть операнды), операнды — подряд,
-/// комментарий — с `cfg.comment_column` (минимум 2 пробела после кода).
-/// Строка без кода с комментарием → `; текст` с колонки 0.
+/// Раскладка: `prefix` (если есть) и `mnemonic` через пробел дополняются
+/// пробелами до `cfg.mnemonic_width` (минимум 1 пробел, только если есть
+/// операнды), операнды — подряд, комментарий — с `cfg.comment_column`
+/// (минимум 2 пробела после кода). Строка без кода с комментарием →
+/// `; текст` с колонки 0.
 pub fn compose_code(line: &Line, cfg: &ListingConfig, out: &mut CodeText) {
     out.clear();
     match line.kind {
@@ -156,6 +159,10 @@ pub fn compose_code(line: &Line, cfg: &ListingConfig, out: &mut CodeText) {
         _ => {}
     }
 
+    if let Some(p) = &line.prefix {
+        out.push_token(p, TokenRef::Prefix);
+        out.push_spaces(1);
+    }
     if let Some(m) = &line.mnemonic {
         out.push_token(m, TokenRef::Mnemonic);
         if !line.operands.is_empty() {
@@ -284,6 +291,28 @@ mod tests {
             comment_column: 40,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn compose_prefix_is_its_own_token() {
+        // `rep` — отдельный токен со своим спаном; мнемоника остаётся
+        // чистой (`movsb`), иначе lookup-и по мнемонике ломаются.
+        let mut l = Line::default();
+        crate::builder::LineBuilder::new(&mut l)
+            .prefix("rep")
+            .mnemonic("movsb")
+            .register("rdi");
+        let mut c = CodeText::default();
+        compose_code(&l, &ListingConfig::default(), &mut c);
+        assert!(c.text.starts_with("rep movsb"), "{:?}", c.text);
+        assert_eq!(l.mnemonic_str(), "movsb");
+        assert_eq!(l.prefix_str(), "rep");
+        assert_eq!(c.span_at(0).unwrap().token, TokenRef::Prefix);
+        assert_eq!(c.span_at(4).unwrap().token, TokenRef::Mnemonic);
+        assert!(c.span_at(3).is_none(), "пробел между ними — вне спанов");
+        // Операнды всё так же начинаются с колонки мнемоники.
+        let op = c.span_of(TokenRef::Operand(0)).unwrap();
+        assert!(op.start >= ListingConfig::default().mnemonic_width);
     }
 
     #[test]

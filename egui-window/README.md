@@ -3,8 +3,7 @@
 A well-behaved floating **tool window** for [egui](https://github.com/emilk/egui)
 0.36. What `egui::Window` should have been for embedding real content:
 proper title bar with icon, close-`×` and collapse-`▾` buttons, real
-resize handles on the corner + right + bottom edges, and a soft multi-layer
-shadow.
+resize handles on every edge and corner, and a soft multi-layer shadow.
 
 Not a modal — no backdrop. Multiple windows coexist and get raised to the
 top on click, each with its own persistent position, size and collapsed
@@ -16,8 +15,14 @@ state.
   but not when hovering the close / collapse buttons.
 - **Double-click on title bar** toggles collapse — the standard Windows /
   Aqua pattern.
-- **Resizable** from the bottom-right corner (with a hatch-mark hint), the
-  right edge, and the bottom edge. `.min_size` / `.max_size` clamp.
+- **Resizable** from all four edges and all four corners; the bottom-right
+  corner carries the classic hatch-mark hint. `.min_size` / `.max_size`
+  clamp, and dragging the left or top edge anchors the opposite edge — at
+  minimum width the window stops instead of sliding sideways. An axis with
+  `min == max` gets no handle and no resize cursor.
+- **`.default_pos_centered()`** — first show lands in the middle of the
+  viewport (computed from `.default_size`, so set the size first); after
+  that the stored position wins.
 - **Viewport-safe** — position and size are always kept inside the current
   viewport, so a resolution change or an over-drag can never lose the
   window off-screen.

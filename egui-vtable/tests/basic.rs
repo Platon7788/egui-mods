@@ -839,3 +839,140 @@ fn t15_hovered_event_and_hover_text() {
     }
     assert!(seen, "hover_text показан как tooltip");
 }
+
+// ─── t16/t17: векторная стрелка и иконка-текстура ─────────────────────
+
+/// Строка с типом ячейки и опциональной текстурой — для t16/t17.
+#[derive(Clone)]
+struct Cell2 {
+    text: String,
+    kind: egui_vtable::CellKind,
+    texture: Option<egui::TextureId>,
+}
+
+impl TableRow for Cell2 {
+    fn cell(&self, col: usize, out: &mut String) {
+        out.clear();
+        if col == 1 {
+            out.push_str(&self.text);
+        }
+    }
+    fn cell_kind(&self, col: usize) -> egui_vtable::CellKind {
+        if col == 1 {
+            self.kind
+        } else {
+            egui_vtable::CellKind::Text
+        }
+    }
+    fn cell_texture(&self, col: usize) -> Option<egui::TextureId> {
+        (col == 1).then_some(self.texture).flatten()
+    }
+    fn compare(&self, other: &Self, _col: usize) -> Ordering {
+        self.text.cmp(&other.text)
+    }
+    fn matches(&self, _needle: &str) -> bool {
+        true
+    }
+}
+
+fn meshes<'a>(shapes: &'a [Shape], id: egui::TextureId) -> Vec<&'a egui::epaint::Mesh> {
+    shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Mesh(m) if m.texture_id == id => Some(&**m),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn t16_arrow_cell_is_vector_not_glyph() {
+    // `↑`/`↓` есть не во всех UI-шрифтах: стрелка рисуется вектором,
+    // текст ячейки при этом не раскладывается вовсе.
+    let rig = Rig::new(Vec2::new(400.0, 200.0));
+    let rows = vec![Cell2 {
+        text: "↑".into(),
+        kind: egui_vtable::CellKind::Arrow(egui_vtable::Dir::Up),
+        texture: None,
+    }];
+    let cols = cols_2();
+    let cfg = TableConfig::default();
+    let theme = theme();
+    let mut state = TableState::new();
+    let shapes = flatten(rig.frame(vec![], |ui| {
+        let _ = virtual_table(
+            ui,
+            Id::new("t16"),
+            &rows,
+            0,
+            &cols,
+            &cfg,
+            &theme,
+            &mut state,
+        );
+    }));
+    assert!(
+        !text_shapes(&shapes).iter().any(|t| t.galley.text() == "↑"),
+        "стрелка не должна раскладываться шрифтом"
+    );
+    let polys = shapes
+        .iter()
+        .filter(|s| matches!(s, Shape::Path(_)))
+        .count();
+    assert!(polys >= 1, "голова стрелки — заполненный многоугольник");
+}
+
+#[test]
+fn t17_cell_texture_shifts_text_and_yields_in_narrow_column() {
+    let tid = egui::TextureId::Managed(0);
+    let cols = cols_2();
+    let cfg = TableConfig::default();
+    let theme = theme();
+
+    let text_x = |texture: Option<egui::TextureId>, w: f32| {
+        let rig = Rig::new(Vec2::new(400.0, 200.0));
+        let rows = vec![Cell2 {
+            text: "abc".into(),
+            kind: egui_vtable::CellKind::Text,
+            texture,
+        }];
+        let mut cols = cols.clone();
+        cols[1] = ColumnDef::new("name").fixed(w).mono(true);
+        let mut state = TableState::new();
+        let shapes = flatten(rig.frame(vec![], |ui| {
+            let _ = virtual_table(
+                ui,
+                Id::new("t17"),
+                &rows,
+                0,
+                &cols,
+                &cfg,
+                &theme,
+                &mut state,
+            );
+        }));
+        let x = text_shapes(&shapes)
+            .iter()
+            .find(|t| t.galley.text() == "abc")
+            .map(|t| t.pos.x);
+        let ms = meshes(&shapes, tid);
+        let bounds = ms.first().map(|m| m.calc_bounds());
+        (x, ms.len(), bounds)
+    };
+
+    let (plain, _, _) = text_x(None, 180.0);
+    let (with_icon, icons, bounds) = text_x(Some(tid), 180.0);
+    assert_eq!(icons, 1, "иконка нарисована один раз");
+    let with_icon = with_icon.unwrap();
+    assert!(
+        with_icon > plain.unwrap() + 10.0,
+        "текст сдвинут вправо на ширину иконки: {plain:?} → {with_icon:?}"
+    );
+    // Иконка живёт внутри своей колонки (её начало — 80 px, ширина id) и
+    // заканчивается до текста. Ужимание в узкой колонке — `cell_icon_size`.
+    let b = bounds.unwrap();
+    assert!(
+        b.left() >= 80.0 && b.right() <= with_icon,
+        "иконка внутри колонки и левее текста: {b:?}"
+    );
+}

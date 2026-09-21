@@ -26,11 +26,22 @@ impl Rig {
         }
     }
 
-    fn frame<F: FnMut(&egui::Context)>(&self, mut f: F) -> Vec<ClippedShape> {
+    fn frame<F: FnMut(&egui::Context)>(&self, f: F) -> Vec<ClippedShape> {
+        self.frame_ev(Vec::new(), f)
+    }
+
+    /// Кадр с событиями ввода. Взаимодействие egui считает по прямоугольникам
+    /// **прошлого** кадра, поэтому нажатие и движение — всегда разные кадры.
+    fn frame_ev<F: FnMut(&egui::Context)>(
+        &self,
+        events: Vec<egui::Event>,
+        mut f: F,
+    ) -> Vec<ClippedShape> {
         self.time.set(self.time.get() + 1.0);
         let mut raw = RawInput::default();
         raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, self.size));
         raw.time = Some(self.time.get());
+        raw.events = events;
         let mut out = self.ctx.run_ui(raw, |ui| f(ui.ctx()));
         let shapes = std::mem::take(&mut out.shapes);
         out.drop_without_applying_deltas();
@@ -245,17 +256,111 @@ fn fixed_axis_has_no_handle() {
         });
     }
     let id = Id::new(("egui-window", "fx"));
+    for h in ["l", "r"] {
+        assert!(
+            rig.ctx.read_response(id.with(("resize", h))).is_none(),
+            "грань {h} не регистрируется при min.x == max.x"
+        );
+    }
+    for h in ["nw", "ne", "sw", "se"] {
+        assert!(
+            rig.ctx.read_response(id.with(("resize", h))).is_none(),
+            "угол {h} не регистрируется, если одна ось фиксирована"
+        );
+    }
+    for h in ["t", "b"] {
+        assert!(
+            rig.ctx.read_response(id.with(("resize", h))).is_some(),
+            "грань {h} — свободна"
+        );
+    }
+}
+
+#[test]
+fn all_edges_and_corners_are_registered_when_free() {
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    for _ in 0..3 {
+        rig.frame(|ctx| {
+            WindowPanel::new("free")
+                .default_pos([100.0, 100.0])
+                .default_size([300.0, 200.0])
+                .show(ctx, |_| {});
+        });
+    }
+    let id = Id::new(("egui-window", "free"));
+    for h in ["l", "r", "t", "b", "nw", "ne", "sw", "se"] {
+        assert!(
+            rig.ctx.read_response(id.with(("resize", h))).is_some(),
+            "хэндл {h} должен быть зарегистрирован"
+        );
+    }
+}
+
+#[test]
+fn left_edge_resize_anchors_right_and_stops_at_min_width() {
+    // Тянем левую грань вправо сильнее, чем позволяет min_size: ширина
+    // упирается в минимум, а правая грань остаётся на месте — окно не
+    // продолжает ехать вбок.
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let run = |events: Vec<egui::Event>| -> Rect {
+        let mut rect = Rect::ZERO;
+        rig.frame_ev(events, |ctx| {
+            rect = WindowPanel::new("anchor")
+                .default_pos([100.0, 100.0])
+                .default_size([300.0, 200.0])
+                .min_size([200.0, 100.0])
+                .show(ctx, |_| {})
+                .rect;
+        });
+        rect
+    };
+    run(vec![]);
+    let rect = run(vec![]);
+    let right_before = rect.right();
+    assert!((right_before - 400.0).abs() < 1.0, "{rect:?}");
+
+    // На левой грани, ниже title bar.
+    let grab = Pos2::new(100.0, 160.0);
+    run(vec![
+        egui::Event::PointerMoved(grab),
+        egui::Event::PointerButton {
+            pos: grab,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]);
+    // Сдвиг на 200 px вправо: 300 → 100, но минимум 200.
+    run(vec![egui::Event::PointerMoved(Pos2::new(300.0, 160.0))]);
+    let rect = run(vec![]);
+
     assert!(
-        rig.ctx.read_response(id.with("resize_r")).is_none(),
-        "правая грань не регистрируется при min.x == max.x"
+        (rect.width() - 200.0).abs() < 1.0,
+        "ширина упирается в min_size: {rect:?}"
     );
     assert!(
-        rig.ctx.read_response(id.with("resize_c")).is_none(),
-        "угол не регистрируется, если одна ось фиксирована"
+        (rect.right() - right_before).abs() < 1.0,
+        "правая грань — якорь: было {right_before}, стало {}",
+        rect.right()
     );
+}
+
+#[test]
+fn centered_default_position() {
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let mut rect = Rect::ZERO;
+    for _ in 0..2 {
+        rig.frame(|ctx| {
+            rect = WindowPanel::new("cen")
+                .default_size([300.0, 200.0])
+                .default_pos_centered()
+                .show(ctx, |_| {})
+                .rect;
+        });
+    }
     assert!(
-        rig.ctx.read_response(id.with("resize_b")).is_some(),
-        "нижняя грань — свободна"
+        (rect.center().x - 400.0).abs() < 1.0 && (rect.center().y - 300.0).abs() < 1.0,
+        "окно по центру viewport-а: {rect:?}"
     );
 }
 
