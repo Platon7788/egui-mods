@@ -42,7 +42,10 @@ pub(crate) struct OverviewCache {
     /// Энтропия на bucket `0..=255`; `entropy_done` — сколько посчитано.
     pub entropy: Vec<u8>,
     pub entropy_done: usize,
+    /// Байт на bucket «в среднем» (для выборки энтропии); точные границы —
+    /// [`OverviewCache::offset_of_bucket`] / [`OverviewCache::bucket_end`].
     pub bytes_per_bucket: u64,
+    buckets: usize,
     len: u64,
     sample: Vec<u8>,
     sample_valid: Vec<bool>,
@@ -86,6 +89,7 @@ impl OverviewCache {
         self.key = Some(key);
         self.rebuilds += 1;
         self.len = len;
+        self.buckets = buckets;
         self.bytes_per_bucket = if buckets == 0 {
             1
         } else {
@@ -104,7 +108,6 @@ impl OverviewCache {
             return true;
         }
         if matches!(mode, OverviewMode::Regions | OverviewMode::Both) {
-            let bpb = self.bytes_per_bucket as f64;
             let a0 = base;
             let a1 = base.wrapping_add(len);
             let range = if a1 > a0 { a0..a1 } else { a0..u64::MAX };
@@ -115,12 +118,15 @@ impl OverviewCache {
                 if e <= s {
                     return;
                 }
-                let b0 = (s / self.bytes_per_bucket) as usize;
-                let b1 = ((e - 1) / self.bytes_per_bucket) as usize;
+                let b0 = self.bucket_of(s);
+                let b1 = self.last_bucket_before(e);
                 for b in b0..=b1.min(buckets - 1) {
-                    let bs = b as u64 * self.bytes_per_bucket;
-                    let be = bs + self.bytes_per_bucket;
-                    let cover = (e.min(be) - s.max(bs)) as f64 / bpb;
+                    let bs = self.offset_of_bucket(b);
+                    // Короткий источник: несколько bucket'ов на байт — у них
+                    // нулевая ширина, считаем как один байт.
+                    let be = self.bucket_end(b).max(bs + 1);
+                    let span = (be - bs) as f64;
+                    let cover = (e.min(be).saturating_sub(s.max(bs))) as f64 / span;
                     let t = (cover as f32).clamp(0.0, 1.0) * 0.9;
                     self.colors[b] = lerp(self.colors[b], r.color, t);
                 }
@@ -141,8 +147,9 @@ impl OverviewCache {
         let t0 = Instant::now();
         while self.entropy_done < self.entropy.len() {
             let b = self.entropy_done;
-            let off = b as u64 * self.bytes_per_bucket;
-            let n = (self.bytes_per_bucket.min(SAMPLE as u64)) as usize;
+            let off = self.offset_of_bucket(b);
+            let span = self.bucket_end(b).saturating_sub(off);
+            let n = (span.min(SAMPLE as u64)) as usize;
             let n = n.min(self.len.saturating_sub(off) as usize);
             self.sample.resize(n, 0);
             self.sample_valid.resize(n, false);
@@ -172,22 +179,62 @@ impl OverviewCache {
         self.key = None;
     }
 
-    /// Bucket смещения.
+    /// Bucket смещения. Отображение пропорциональное — корректно и когда
+    /// байт меньше, чем bucket'ов (короткий источник в высокой полосе).
     #[inline]
     pub fn bucket_of(&self, offset: u64) -> usize {
-        ((offset / self.bytes_per_bucket.max(1)) as usize).min(self.colors.len().saturating_sub(1))
+        if self.buckets == 0 || self.len == 0 {
+            return 0;
+        }
+        let b =
+            (u128::from(offset.min(self.len - 1)) * self.buckets as u128) / u128::from(self.len);
+        (b as usize).min(self.buckets - 1)
     }
 
     /// Смещение начала bucket'а.
     #[inline]
     pub fn offset_of_bucket(&self, b: usize) -> u64 {
-        (b as u64 * self.bytes_per_bucket).min(self.len.saturating_sub(1))
+        if self.buckets == 0 || self.len == 0 {
+            return 0;
+        }
+        let off = (b as u128 * u128::from(self.len)) / self.buckets as u128;
+        (off as u64).min(self.len - 1)
+    }
+
+    /// Последний bucket, который покрывает байты до `end` (эксклюзивно).
+    /// Для коротких источников один байт занимает несколько bucket'ов —
+    /// [`OverviewCache::bucket_of`] даёт только первый из них.
+    #[inline]
+    pub fn last_bucket_before(&self, end: u64) -> usize {
+        if self.buckets == 0 || self.len == 0 || end == 0 {
+            return 0;
+        }
+        let end = end.min(self.len);
+        let b = (u128::from(end) * self.buckets as u128 - 1) / u128::from(self.len);
+        (b as usize).min(self.buckets - 1)
+    }
+
+    /// Смещение за последним байтом bucket'а (эксклюзивно).
+    #[inline]
+    pub fn bucket_end(&self, b: usize) -> u64 {
+        if self.buckets == 0 || self.len == 0 {
+            return 0;
+        }
+        if b + 1 >= self.buckets {
+            return self.len;
+        }
+        let off = ((b as u128 + 1) * u128::from(self.len)) / self.buckets as u128;
+        (off as u64).min(self.len)
     }
 
     /// Смещение по доле высоты `t ∈ [0, 1]`.
     pub fn offset_at(&self, t: f32) -> u64 {
-        let b = (f64::from(t.clamp(0.0, 1.0)) * self.colors.len() as f64) as usize;
-        self.offset_of_bucket(b.min(self.colors.len().saturating_sub(1)))
+        let n = self.buckets;
+        if n == 0 {
+            return 0;
+        }
+        let b = (f64::from(t.clamp(0.0, 1.0)) * n as f64) as usize;
+        self.offset_of_bucket(b.min(n - 1))
     }
 
     /// Нарисовать полосу.
@@ -297,7 +344,7 @@ impl OverviewCache {
         // Индикатор viewport.
         if let Some((lo, hi)) = viewport {
             let b0 = self.bucket_of(lo) as f32;
-            let b1 = (self.bucket_of(hi.saturating_sub(1).max(lo)) as f32 + 1.0).max(b0 + 2.0);
+            let b1 = (self.last_bucket_before(hi.max(lo + 1)) as f32 + 1.0).max(b0 + 2.0);
             let r = Rect::from_min_max(
                 Pos2::new(rect.left(), top + b0),
                 Pos2::new(rect.right(), (top + b1).min(rect.bottom())),
@@ -364,6 +411,37 @@ mod tests {
         // Смена версии источника — сбрасывает.
         assert!(ov.ensure(0x800, 0x1000, &regions, OverviewMode::Both, 8, 1, 0, &theme));
         assert!(ov.needs_work(OverviewMode::Both));
+    }
+
+    #[test]
+    fn short_source_maps_over_whole_bar() {
+        let theme = HexTheme::dark();
+        let mut regions = HexRegions::new();
+        regions.add(Region::new(5..10, Color32::RED, "r"));
+        let mut ov = OverviewCache::default();
+        // 10 байт на 100 bucket'ов: источник должен занимать всю полосу.
+        assert!(ov.ensure(10, 0, &regions, OverviewMode::Regions, 100, 0, 0, &theme));
+        assert_eq!(ov.bucket_of(0), 0);
+        assert_eq!(ov.bucket_of(9), 90);
+        assert_eq!(
+            ov.last_bucket_before(10),
+            99,
+            "последний байт занимает хвост полосы"
+        );
+        assert_eq!(ov.offset_at(0.0), 0);
+        assert_eq!(ov.offset_at(1.0), 9);
+        assert_eq!(ov.offset_at(0.5), 5);
+        // Половина полосы окрашена регионом [5, 10).
+        let bg = theme.overview_bg;
+        let colored = ov.colors.iter().filter(|&&c| c != bg).count();
+        assert!((45..=55).contains(&colored), "{colored}");
+        assert_eq!(ov.colors[0], bg);
+        assert_ne!(ov.colors[99], bg);
+        // Границы bucket'ов непрерывны.
+        for b in 0..99 {
+            assert_eq!(ov.bucket_end(b), ov.offset_of_bucket(b + 1));
+        }
+        assert_eq!(ov.bucket_end(99), 10);
     }
 
     #[test]

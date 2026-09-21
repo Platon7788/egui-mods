@@ -450,10 +450,10 @@ impl HexState {
     }
 
     /// Прочитать байты с наложенными патчами. Возвращает число прочитанных
-    /// (дырки — нули, но патчи в дырках видны).
+    /// из источника (дырки — нули, но данные за дыркой не теряются и патчи
+    /// в дырках видны).
     pub fn read_patched(&self, source: &dyn HexSource, offset: u64, out: &mut [u8]) -> usize {
-        let n = source.read(offset, out);
-        out[n..].fill(0);
+        let n = crate::source::read_filling_holes(source, offset, out);
         self.patches.apply_to(out, offset);
         n
     }
@@ -499,18 +499,24 @@ impl HexState {
             return false;
         }
         let n = bytes.len().min((source.len() - offset) as usize);
+        // Текущее значение байта; для дырки оригинал неизвестен — считаем
+        // 0x00, тогда откат снимет патч и байт снова станет `??`.
         let mut old = Vec::with_capacity(n);
         for (i, &b) in bytes[..n].iter().enumerate() {
             let off = offset + i as u64;
-            old.push(self.byte_at(source, off).unwrap_or(b));
+            match self.byte_at(source, off) {
+                Some(cur) => old.push(cur),
+                None => old.push(if b == 0 { b } else { 0 }),
+            }
         }
-        if old == bytes[..n] {
-            return false;
-        }
+        let mut applied = false;
         for (i, &b) in bytes[..n].iter().enumerate() {
             let off = offset + i as u64;
             let orig = self.source_original(source, off).unwrap_or(old[i]);
-            self.patches.set(off, orig, b);
+            applied |= self.patches.set(off, orig, b);
+        }
+        if !applied {
+            return false;
         }
         self.undo
             .push(Edit::block(offset, &old, &bytes[..n], kind), now);

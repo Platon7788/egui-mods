@@ -176,8 +176,14 @@ impl GlyphCache {
         g
     }
 
-    /// Галлея произвольного текста ячейки (≤ 64 байт).
+    /// Галлея произвольного текста ячейки. Тексты длиннее [`CELL_MAX`]
+    /// (подписи адреса от `HexView::format_address`) не кэшируются здесь —
+    /// ключ бы их обрезал и склеил разные строки; за них отвечает кэш
+    /// галлей самого epaint (`layout_no_wrap` по тому же `LayoutJob`).
     pub fn get(&mut self, painter: &Painter, font: &FontId, text: &str) -> Arc<Galley> {
+        if text.len() > CELL_MAX {
+            return self.layout(painter, font, text);
+        }
         let key = CellKey::new(text.as_bytes());
         let frame = self.frame;
         if let Some(slot) = self.map.get_mut(&key) {
@@ -378,6 +384,24 @@ mod tests {
         assert_eq!(text_char(0xE9, TextEncoding::Ascii), ('.', false));
         assert_eq!(text_char(0xE9, TextEncoding::Latin1), ('é', true));
         assert_eq!(text_char(0x7F, TextEncoding::Latin1), ('.', false));
+    }
+
+    #[test]
+    fn long_text_bypasses_cache() {
+        let ctx = egui::Context::default();
+        let out = ctx.run_ui(Default::default(), |ui| {
+            let painter = ui.painter();
+            let font = FontId::monospace(13.0);
+            let mut c = GlyphCache::default();
+            c.begin_frame(1, 0);
+            let a = "m".repeat(CELL_MAX + 1);
+            let b = format!("{a}X");
+            let ga = c.get(painter, &font, &a);
+            let gb = c.get(painter, &font, &b);
+            assert_ne!(ga.text(), gb.text(), "длинные строки не склеиваются");
+            assert_eq!(c.entries(), 0, "длинные строки не занимают кэш");
+        });
+        out.drop_without_applying_deltas();
     }
 
     #[test]

@@ -72,10 +72,27 @@ fn draws_only_visible_rows_inside_rect() {
             "текст под overview: {p:?}"
         );
     }
-    // Заголовок: подпись «Адрес», «Текст» и смещения 00..0F.
+    // Заголовок: подписи колонок (текст подписи — дело потребителя, сверяем
+    // положение) и смещения 00..0F над ячейками данных.
+    let hdr = g.header.unwrap();
+    let header_texts: Vec<(String, Pos2)> = f
+        .texts()
+        .into_iter()
+        .filter(|(_, p)| hdr.y_range().contains(p.y + g.row_h * 0.5))
+        .collect();
+    assert!(
+        header_texts
+            .iter()
+            .any(|(t, p)| p.x >= g.addr_x - 1.0 && p.x < g.data_x && !t.is_empty()),
+        "нет подписи над адресной колонкой: {header_texts:?}"
+    );
+    assert!(
+        header_texts
+            .iter()
+            .any(|(t, p)| p.x >= g.text_x.unwrap() - 1.0 && !t.is_empty()),
+        "нет подписи над текстовой колонкой: {header_texts:?}"
+    );
     let strs = f.text_strings();
-    assert!(strs.iter().any(|s| s == "Адрес"));
-    assert!(strs.iter().any(|s| s == "Текст"));
     assert!(strs.iter().filter(|s| *s == "0F").count() >= 1);
 }
 
@@ -1179,4 +1196,68 @@ fn goto_symbol_and_history_viewport_offset() {
     rig.frame_with(&src, &V, &mut st, key(Key::ArrowLeft, Modifiers::ALT));
     assert_eq!(st.cursor_offset(), 0);
     assert_eq!(st.scroll_row(), 0.0);
+}
+
+#[test]
+fn edits_and_copy_work_across_holes() {
+    let mut src = Virtual::new(1 << 14, 0);
+    src.holes.push(1); // страница 0x1000..0x2000
+    let rig = rig();
+    let mut st = HexState::new();
+    rig.frame(&src, &mut st, vec![]);
+    // Копирование через дырку: байты ПОСЛЕ дырки не теряются.
+    let mut buf = vec![0u8; 0x20];
+    let got = st.read_patched(&src, 0xFF0, &mut buf);
+    assert_eq!(got, 0x10, "прочитано только до дырки");
+    assert_eq!(&buf[..4], &[0xF0, 0xF1, 0xF2, 0xF3]);
+    assert!(buf[0x10..].iter().all(|&b| b == 0), "дырка — нули");
+    let mut buf = vec![0u8; 0x20];
+    let got = st.read_patched(&src, 0x1FF0, &mut buf);
+    assert_eq!(got, 0x10, "начало в дырке, хвост читается");
+    assert_eq!(&buf[0x10..0x14], &[0x00, 0x01, 0x02, 0x03]);
+    // Правка байта внутри дырки: патч сохраняется и виден.
+    assert!(st.write_byte(&src, 0x1234, 0xAB, 1.0));
+    assert_eq!(st.patches().get(0x1234), Some(0xAB));
+    st.goto_offset(0x1230);
+    let f = rig.frame(&src, &mut st, vec![]);
+    let patched = f.flat().into_iter().any(
+        |s| matches!(s, Shape::Text(t) if t.galley.text() == "AB" && t.override_text_color == Some(rig.theme.patched)),
+    );
+    assert!(patched, "патч в дырке рисуется");
+    // Откат возвращает `??`.
+    assert!(st.undo(&src));
+    assert!(!st.patches().is_patched(0x1234));
+    let f = rig.frame(&src, &mut st, vec![]);
+    assert!(f.text_strings().iter().filter(|s| *s == "??").count() >= 16);
+}
+
+#[test]
+fn long_address_labels_do_not_collide_in_glyph_cache() {
+    // Потребительский `format_address` длиннее ключа кэша (64 байта):
+    // строки с одинаковым префиксом не должны показывать одну галлею.
+    struct V;
+    impl HexView for V {
+        fn format_address(&self, addr: u64, out: &mut String) -> bool {
+            use std::fmt::Write as _;
+            let _ = write!(out, "{}+0x{addr:X}", "m".repeat(70));
+            true
+        }
+    }
+    let src = vec![0u8; 256];
+    let rig = rig();
+    let mut st = HexState::new();
+    let f = rig.frame_with(&src, &V, &mut st, vec![]);
+    let addrs: Vec<String> = f
+        .texts()
+        .into_iter()
+        .filter(|(t, _)| t.starts_with("mmmm"))
+        .map(|(t, _)| t)
+        .collect();
+    assert!(addrs.len() >= 8, "{}", addrs.len());
+    let uniq: std::collections::BTreeSet<&String> = addrs.iter().collect();
+    assert_eq!(
+        uniq.len(),
+        addrs.len(),
+        "галлеи адресов склеились: {addrs:?}"
+    );
 }

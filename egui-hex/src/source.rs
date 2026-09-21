@@ -204,6 +204,33 @@ pub(crate) fn read_with_holes(
     got
 }
 
+/// Прочитать `out.len()` байт, пропуская дырки (непрочитанные байты —
+/// нули). Возвращает число прочитанных. В отличие от одиночного
+/// [`HexSource::read`], не теряет данные за первой дыркой.
+pub(crate) fn read_filling_holes(source: &dyn HexSource, offset: u64, out: &mut [u8]) -> usize {
+    let len = source.len();
+    let mut got = 0usize;
+    let mut cur = 0usize;
+    out.fill(0);
+    while cur < out.len() {
+        let off = offset.saturating_add(cur as u64);
+        if off >= len {
+            break;
+        }
+        let want = out.len() - cur;
+        let n = source.read(off, &mut out[cur..cur + want]).min(want);
+        if n > 0 {
+            got += n;
+            cur += n;
+        } else {
+            // Дырка: байт остаётся нулём, идём дальше.
+            out[cur] = 0;
+            cur += 1;
+        }
+    }
+    got
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -270,6 +297,22 @@ mod tests {
         let mut valid = [true; 5];
         assert_eq!(read_with_holes(&v, 1, &mut out, &mut valid), 2);
         assert_eq!(valid, [true, true, false, false, false]);
+    }
+
+    #[test]
+    fn filling_holes_keeps_bytes_after_hole() {
+        let src = Holey {
+            data: (0..16).collect(),
+            hole: 4..8,
+        };
+        let mut out = [0xEEu8; 12];
+        let got = read_filling_holes(&src, 2, &mut out);
+        assert_eq!(got, 8);
+        assert_eq!(out, [2, 3, 0, 0, 0, 0, 8, 9, 10, 11, 12, 13]);
+        // Одиночный `read` останавливается на дырке — контраст.
+        let mut naive = [0xEEu8; 12];
+        let n = src.read(2, &mut naive);
+        assert_eq!(n, 2);
     }
 
     #[test]
