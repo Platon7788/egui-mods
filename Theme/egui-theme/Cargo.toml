@@ -1,0 +1,31 @@
+[package]
+name         = "egui-theme"
+version      = "0.1.0"
+description  = "Shared theme palette + egui Visuals applicator for egui-custom-mods themes"
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+authors.workspace      = true
+
+[dependencies]
+egui.workspace = true
+# Декодер фоновых канвасов (`canvas`-фича): только PNG, без прочих форматов.
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+
+[features]
+default = ["canvas"]
+canvas = ["dep:image"]
+
+[dev-dependencies]
+eframe = { version = "0.36", default-features = false, features = ["glow", "default_fonts"] }
+egui-theme-night-rider = { path = "../NightRider" }
+egui-theme-dark-outlet = { path = "../DarkOutlet" }
+egui-theme-day-rider = { path = "../DayRider" }
+
+[[example]]
+name = "theme-demo"
+path = "examples/demo.rs"
+
+[lints]
+workspace = true

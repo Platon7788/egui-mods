@@ -1,0 +1,16 @@
+[package]
+name         = "egui-theme-dark-outlet"
+version      = "0.1.0"
+description  = "Dark Outlet Media VCL-inspired theme (deep black + vivid blue accent)"
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+authors.workspace      = true
+
+[dependencies]
+egui.workspace = true
+egui-theme = { path = "../egui-theme" }
+
+[lints]
+workspace = true

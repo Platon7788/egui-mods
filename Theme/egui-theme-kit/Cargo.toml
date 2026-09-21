@@ -1,0 +1,55 @@
+[package]
+name         = "egui-theme-kit"
+version      = "0.1.0"
+description  = "Реестр тем egui-custom-mods + мосты палитры в темы виджетов (hex/listing/graph/vtable/tabs) и опциональный borderless-chrome"
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+authors.workspace      = true
+
+[dependencies]
+egui.workspace = true
+egui-theme = { path = "../egui-theme", default-features = false }
+
+# Паки тем — по фиче на пак.
+egui-theme-night-rider = { path = "../NightRider", optional = true }
+egui-theme-dark-outlet = { path = "../DarkOutlet", optional = true }
+egui-theme-day-rider   = { path = "../DayRider", optional = true }
+
+# Мосты в темы виджетов — по фиче на крейт; сами виджеты про темы не знают.
+egui-hex     = { path = "../../egui-hex", optional = true }
+egui-listing = { path = "../../egui-listing", optional = true }
+egui-graph   = { path = "../../egui-graph", optional = true }
+egui-vtable  = { path = "../../egui-vtable", optional = true }
+egui-tabs    = { path = "../../egui-tabs", optional = true }
+
+[features]
+# По умолчанию — все паки и canvas; мосты и chrome включаются явно.
+default = ["packs", "canvas"]
+packs = ["night-rider", "dark-outlet", "day-rider"]
+night-rider = ["dep:egui-theme-night-rider"]
+dark-outlet = ["dep:egui-theme-dark-outlet"]
+day-rider = ["dep:egui-theme-day-rider"]
+canvas = ["egui-theme/canvas"]
+
+hex = ["dep:egui-hex"]
+listing = ["dep:egui-listing"]
+graph = ["dep:egui-graph"]
+vtable = ["dep:egui-vtable"]
+tabs = ["dep:egui-tabs"]
+widgets = ["hex", "listing", "graph", "vtable", "tabs"]
+
+# Безрамочное окно приложения: заголовок с перетаскиванием и кнопками.
+chrome = []
+
+[dev-dependencies]
+eframe = { version = "0.36", default-features = false, features = ["glow", "default_fonts"] }
+
+[[example]]
+name = "theme-kit-demo"
+path = "examples/demo.rs"
+required-features = ["packs", "canvas", "chrome", "widgets"]
+
+[lints]
+workspace = true

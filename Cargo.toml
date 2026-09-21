@@ -2,6 +2,11 @@
 resolver = "3"
 members = [
     "egui-mods-core",
+    "Theme/egui-theme",
+    "Theme/egui-theme-kit",
+    "Theme/NightRider",
+    "Theme/DarkOutlet",
+    "Theme/DayRider",
     "egui-vtable",
     "egui-vtree",
     "egui-modal",

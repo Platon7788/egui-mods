@@ -1,0 +1,16 @@
+[package]
+name         = "egui-theme-night-rider"
+version      = "0.1.0"
+description  = "Night Rider VCL-inspired dark theme (muted steel-blue accent)"
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+authors.workspace      = true
+
+[dependencies]
+egui.workspace = true
+egui-theme = { path = "../egui-theme" }
+
+[lints]
+workspace = true
