@@ -23,7 +23,6 @@ use egui_listing::{
 };
 use smol_str::SmolStr;
 use std::collections::{HashMap, HashSet};
-use std::ops::Range;
 
 // ─── Синтетический дизассемблер ───────────────────────────────────────
 
@@ -627,18 +626,52 @@ impl ListingSource for FakeDisasm {
 
 // ─── Приложение ───────────────────────────────────────────────────────
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ThemeKind {
-    Dark,
-    Light,
-    Ida,
+/// Выбранная тема — пак из `Theme/` через `egui-theme-kit`. Замена
+/// внутренним `dark()/light()/ida()`: workspace-темы применяются и к
+/// хрому окна, и к листингу.
+///
+/// `ida()`-раскраска токенов осталась в крейте (`ListingTheme::ida()`) —
+/// это цвета для контрастного бело-серого окна; в паках она смысла не
+/// имеет, поэтому в UI-переключателе демо её нет.
+#[derive(Copy, Clone, PartialEq, Eq)]
+struct ThemeChoice {
+    pack: &'static egui_theme_kit::ThemePack,
+}
+
+impl ThemeChoice {
+    fn name(self) -> &'static str {
+        self.pack.name
+    }
+
+    /// Применить пак к `ctx` (визуалы окна) и построить тему листинга.
+    fn apply(self, ctx: &egui::Context) -> ListingTheme {
+        self.pack.apply(ctx);
+        egui_theme_kit::widgets::listing_theme(&self.pack.palette)
+    }
+
+    /// Все доступные варианты — набор паков из kit.
+    fn all() -> Vec<Self> {
+        egui_theme_kit::packs()
+            .iter()
+            .map(|pack| Self { pack: *pack })
+            .collect()
+    }
+
+    fn default_choice() -> Self {
+        Self {
+            pack: egui_theme_kit::default_pack(),
+        }
+    }
 }
 
 struct App {
     src: FakeDisasm,
     cfg: ListingConfig,
     theme: ListingTheme,
-    theme_kind: ThemeKind,
+    theme_choice: ThemeChoice,
+    /// Пак нужно применить к `ctx` при следующем `ui()` (`ctx` в
+    /// `App::new` ещё не доступен).
+    theme_pending: bool,
     keymap: KeyMap,
     state: ListingState,
     streaming: bool,
@@ -685,8 +718,9 @@ impl App {
                 }),
                 ..Default::default()
             },
-            theme: ListingTheme::dark(),
-            theme_kind: ThemeKind::Dark,
+            theme: egui_theme_kit::widgets::listing_theme(&egui_theme_kit::default_pack().palette),
+            theme_choice: ThemeChoice::default_choice(),
+            theme_pending: true,
             keymap: KeyMap::default(),
             state,
             streaming: false,
@@ -699,6 +733,11 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // Первый кадр: пак ещё не применён к `ctx` (в `App::new` его нет).
+        if self.theme_pending {
+            self.theme = self.theme_choice.apply(ui.ctx());
+            self.theme_pending = false;
+        }
         ui.ctx().request_repaint();
         let dt = ui.input(|i| i.unstable_dt);
         self.frame_times.push_back(dt);
@@ -743,27 +782,23 @@ impl eframe::App for App {
                     ui.monospace(format!("0x{a:X}"));
                 }
                 ui.separator();
+                let mut pick: Option<ThemeChoice> = None;
                 egui::ComboBox::from_id_salt("theme")
-                    .selected_text(match self.theme_kind {
-                        ThemeKind::Dark => "Dark",
-                        ThemeKind::Light => "Light",
-                        ThemeKind::Ida => "IDA",
-                    })
+                    .selected_text(self.theme_choice.name())
                     .show_ui(ui, |ui| {
-                        for (k, name) in [
-                            (ThemeKind::Dark, "Dark"),
-                            (ThemeKind::Light, "Light"),
-                            (ThemeKind::Ida, "IDA"),
-                        ] {
-                            if ui.selectable_value(&mut self.theme_kind, k, name).changed() {
-                                self.theme = match k {
-                                    ThemeKind::Dark => ListingTheme::dark(),
-                                    ThemeKind::Light => ListingTheme::light(),
-                                    ThemeKind::Ida => ListingTheme::ida(),
-                                };
+                        for choice in ThemeChoice::all() {
+                            if ui
+                                .selectable_label(self.theme_choice == choice, choice.name())
+                                .clicked()
+                            {
+                                pick = Some(choice);
                             }
                         }
                     });
+                if let Some(c) = pick {
+                    self.theme_choice = c;
+                    self.theme = c.apply(ui.ctx());
+                }
                 egui::ComboBox::from_id_salt("addr")
                     .selected_text(match self.cfg.addr_format {
                         AddrFormat::Compact => "0x…",

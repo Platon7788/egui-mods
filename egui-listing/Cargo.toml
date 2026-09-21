@@ -27,6 +27,9 @@ knowledge = ["dep:disasm-knowledge"]
 
 [dev-dependencies]
 eframe = { version = "0.36", default-features = false, features = ["glow", "default_fonts"] }
+# Демо показывает крейт во всех темах workspace. Цикл dev-зависимости
+# (kit → egui-listing → kit) cargo допускает: на сборку библиотеки не влияет.
+egui-theme-kit = { path = "../Theme/egui-theme-kit", features = ["packs", "listing"] }
 
 [[example]]
 name = "listing-demo"
