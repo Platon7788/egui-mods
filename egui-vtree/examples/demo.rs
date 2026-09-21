@@ -158,13 +158,13 @@ impl eframe::App for App {
                 ui.separator();
                 if ui.button("Развернуть корни").clicked() {
                     for r in self.arena.roots().to_vec() {
-                        self.arena.set_expanded(r, true);
+                        let _ = self.arena.set_expanded(r, true);
                     }
                 }
                 if ui.button("Свернуть всё").clicked() {
                     let ids = collect_all(&self.arena);
                     for id in ids {
-                        self.arena.set_expanded(id, false);
+                        let _ = self.arena.set_expanded(id, false);
                     }
                 }
                 if let Some((nid, c)) = self.last_click {

@@ -61,6 +61,14 @@ impl TableState {
         Self::default()
     }
 
+    /// Текущая позиция прокрутки (в строках). Для тестов на устойчивость
+    /// состояния после `row_h == 0`.
+    #[must_use]
+    #[doc(hidden)]
+    pub fn scroll_row_debug(&self) -> f32 {
+        self.scroll_row
+    }
+
     /// Прокрутить к строке `source_index` (индекс в исходном `rows`, а не в
     /// отфильтрованном виде). Применяется на следующем кадре.
     pub fn scroll_to_row(&mut self, source_index: usize) {
@@ -198,6 +206,28 @@ impl TableState {
         let before: Vec<usize> = self.selection.iter().collect();
         let after: Vec<usize> = before.iter().filter_map(|&i| f(i)).collect();
         self.cursor = self.cursor.and_then(&mut f);
+        // Раньше `remap_selection` мигрировал только selection/cursor;
+        // `apply_eviction` уже двигал editing/scroll_to. Теперь оба
+        // симметричны — иначе TextEdit после переупорядочивания рисовался
+        // поверх чужой строки и коммитил правку в чужие данные.
+        if let Some(t) = self.scroll_to.and_then(&mut f) {
+            self.scroll_to = Some(t);
+        } else {
+            self.scroll_to = None;
+        }
+        if let Some((row, col)) = self.editing {
+            match f(row) {
+                Some(new_row) => self.editing = Some((new_row, col)),
+                None => {
+                    // Строка исчезла — отменяем правку без коммита. Событие
+                    // не поставим (нет источника). Пользовательские данные
+                    // потеряются, но альтернатива — писать в чужую строку.
+                    self.editing = None;
+                    self.edit_buf.clear();
+                    self.edit_focus_pending = false;
+                }
+            }
+        }
         let changed = before != after;
         if changed {
             self.selection.replace(after);

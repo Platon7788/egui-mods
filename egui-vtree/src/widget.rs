@@ -31,7 +31,11 @@ const TRIANGLE_W: f32 = 14.0;
 
 /// События виджета за кадр. **Не** `Copy`, потому что `cell_edit_committed`
 /// содержит `String`.
+///
+/// Поле может быть добавлено в minor-версии — деструктурируйте через
+/// `..` или используйте методы, чтобы не ловить SemVer-ломающие правки.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct TreeEvents {
     pub clicked: Option<NodeId>,
     pub double_clicked: Option<NodeId>,
@@ -104,9 +108,21 @@ pub fn virtual_tree<T: TreeNode>(
 ) -> TreeEvents {
     let mut events = TreeEvents::default();
 
+    // Sanity: `cfg.row_h` — публичное поле; `0`/отрицательное/NaN даёт
+    // деление на ноль в скролле и превращает `scroll_row` в NaN
+    // навсегда (`NaN.clamp(a, b) = NaN`).
+    let row_h = if cfg.row_h.is_finite() {
+        cfg.row_h.max(1.0)
+    } else {
+        20.0
+    };
+    if !state.scroll_row.is_finite() {
+        state.scroll_row = 0.0;
+    }
+
     let outer_size = ui
         .available_size_before_wrap()
-        .max(Vec2::new(60.0, cfg.row_h.max(20.0)));
+        .max(Vec2::new(60.0, row_h.max(20.0)));
     let (_, outer_rect) = ui.allocate_space(outer_size);
     if outer_rect.width() < 2.0 || outer_rect.height() < 2.0 {
         return events;
@@ -123,7 +139,10 @@ pub fn virtual_tree<T: TreeNode>(
         rebuild_flat(arena, state);
         state.flat_version = arena.version();
     }
-    let flat = state.flat_cache.clone();
+    // `take` + `restore` вместо `clone`: ~200 КБ heap-аллокации/кадр для
+    // 10k строк. Кэш возвращается в конце функции, версия не меняется —
+    // повторной пересборки не будет.
+    let flat = std::mem::take(&mut state.flat_cache);
     let n = flat.len();
 
     // Отбраковка UI-state, ссылающегося на удалённые узлы (generational
@@ -139,6 +158,13 @@ pub fn virtual_tree<T: TreeNode>(
     {
         state.cursor = None;
     }
+    // Anchor тоже чистим: без этого следующий Shift+click делал
+    // range-select от несуществующего узла и молча ничего не выделял.
+    if let Some(a) = state.anchor
+        && arena.get(a).is_none()
+    {
+        state.anchor = None;
+    }
     if let Some(s) = state.scroll_to
         && arena.get(s).is_none()
     {
@@ -152,8 +178,8 @@ pub fn virtual_tree<T: TreeNode>(
         state.edit_focus_pending = false;
     }
 
-    let header_h = if cfg.header { cfg.row_h.max(18.0) } else { 0.0 };
-    let content_h = n as f32 * cfg.row_h;
+    let header_h = if cfg.header { row_h.max(18.0) } else { 0.0 };
+    let content_h = n as f32 * row_h;
     let body_h = (outer_rect.height() - header_h).max(0.0);
     let need_bar = content_h > body_h + 0.5;
     let bar_w = if need_bar { SCROLLBAR_W } else { 0.0 };
@@ -180,17 +206,17 @@ pub fn virtual_tree<T: TreeNode>(
     if let Some(target) = state.scroll_to.take()
         && let Some(pos) = flat.iter().position(|r| r.node == target)
     {
-        let rows_fitting = (body_h / cfg.row_h).floor().max(1.0);
+        let rows_fitting = (body_h / row_h).floor().max(1.0);
         state.scroll_row = ((pos as f32) - (rows_fitting / 2.0).floor()).max(0.0);
     }
 
     if ui.rect_contains_pointer(body_rect) {
         let dy = ui.input(|i| i.smooth_scroll_delta.y);
         if dy.abs() > 0.0 {
-            state.scroll_row -= dy / cfg.row_h;
+            state.scroll_row -= dy / row_h;
         }
     }
-    let rows_fitting = (body_h / cfg.row_h).floor().max(0.0);
+    let rows_fitting = (body_h / row_h).floor().max(0.0);
     let max_scroll_row = (n as f32 - rows_fitting).max(0.0);
     state.scroll_row = state.scroll_row.clamp(0.0, max_scroll_row);
     let draw_row = if cfg.snap_scroll {
@@ -198,8 +224,8 @@ pub fn virtual_tree<T: TreeNode>(
     } else {
         state.scroll_row
     };
-    let scroll_y = draw_row * cfg.row_h;
-    let range = visible_rows(scroll_y, body_h, cfg.row_h, n);
+    let scroll_y = draw_row * row_h;
+    let range = visible_rows(scroll_y, body_h, row_h, n);
     events.shown = n;
 
     // Клики по строкам/заголовку перехватывают их собственные `interact`
@@ -257,8 +283,8 @@ pub fn virtual_tree<T: TreeNode>(
         let Some(&row) = flat.get(display_i) else {
             continue;
         };
-        let y0 = body_rect.top() + display_i as f32 * cfg.row_h - scroll_y;
-        let y1 = y0 + cfg.row_h;
+        let y0 = body_rect.top() + display_i as f32 * row_h - scroll_y;
+        let y1 = y0 + row_h;
         let row_rect = Rect::from_min_max(
             Pos2::new(body_rect.left(), y0),
             Pos2::new(body_rect.right(), y1),
@@ -318,7 +344,10 @@ pub fn virtual_tree<T: TreeNode>(
                 }
             }
             // Двойной клик вне expand-хэндла — раскрыть/свернуть.
-            if arena.get(row.node).is_some_and(|n| n.expandable()) {
+            // НЕ переключаем, если только что открыли инлайн-редактор:
+            // раньше двойной клик по редактируемой ячейке узла с детьми
+            // одновременно ставил `editing` и переключал раскрытие.
+            if state.editing.is_none() && arena.get(row.node).is_some_and(|n| n.expandable()) {
                 toggled = Some(row.node);
             }
         }
@@ -442,7 +471,7 @@ pub fn virtual_tree<T: TreeNode>(
                                 inner_x0,
                                 inner_x1,
                                 cy,
-                                cfg.row_h,
+                                row_h,
                             ),
                             None => 0.0,
                         };
@@ -490,7 +519,7 @@ pub fn virtual_tree<T: TreeNode>(
                             inner_x0,
                             inner_x1,
                             cy,
-                            cfg.row_h,
+                            row_h,
                             col.align,
                         );
                     } else {
@@ -507,7 +536,7 @@ pub fn virtual_tree<T: TreeNode>(
                     }
                 }
                 CellKind::Arrow(dir) => {
-                    let size = egui_vtable::arrow_size(cfg.row_h);
+                    let size = egui_vtable::arrow_size(row_h);
                     let center = match col.align {
                         Align::Left => Pos2::new(inner_x0 + size, cy),
                         Align::Right => Pos2::new(inner_x1 - size, cy),
@@ -516,7 +545,7 @@ pub fn virtual_tree<T: TreeNode>(
                     draw_arrow(&body_painter, center, dir, cell_fg, size);
                 }
                 CellKind::Checkbox(checked) => {
-                    let size = 14.0_f32.min(cfg.row_h - 2.0);
+                    let size = 14.0_f32.min(row_h - 2.0);
                     let cx = match col.align {
                         Align::Left => inner_x0 + size * 0.5,
                         Align::Right => inner_x1 - size * 0.5,
@@ -535,7 +564,7 @@ pub fn virtual_tree<T: TreeNode>(
                     }
                 }
                 CellKind::Button => {
-                    let btn_h = 14.0_f32.min(cfg.row_h - 2.0);
+                    let btn_h = 14.0_f32.min(row_h - 2.0);
                     let text_size = body_painter
                         .layout_no_wrap(cell_buf.clone(), font.clone(), cell_fg)
                         .rect
@@ -582,13 +611,13 @@ pub fn virtual_tree<T: TreeNode>(
     // Сетка + рамка. Учитываем scroll_y — иначе горизонтальные линии стоят
     // статично при плавной прокрутке и текст заезжает на них.
     if cfg.borders_inner_h {
-        let offset = scroll_y.rem_euclid(cfg.row_h);
-        let mut y = body_rect.top() + cfg.row_h - offset;
+        let offset = scroll_y.rem_euclid(row_h);
+        let mut y = body_rect.top() + row_h - offset;
         while y < body_rect.bottom() {
             if y >= body_rect.top() {
                 painter.hline(body_rect.x_range(), y, Stroke::new(1.0, theme.hair));
             }
-            y += cfg.row_h;
+            y += row_h;
         }
     }
     if cfg.borders_outer {
@@ -635,6 +664,9 @@ pub fn virtual_tree<T: TreeNode>(
         );
     }
 
+    // Возвращаем плоский кэш обратно (см. `mem::take` выше). Версия не
+    // менялась — при следующем кадре без правки арены пересборки не будет.
+    state.flat_cache = flat;
     events
 }
 
@@ -642,31 +674,31 @@ pub fn virtual_tree<T: TreeNode>(
 
 fn rebuild_flat<T: TreeNode>(arena: &TreeArena<T>, state: &mut TreeState) {
     state.flat_cache.clear();
-    let roots = arena.roots().to_vec();
-    for (i, r) in roots.iter().enumerate() {
+    // Итеративный обход через стек: рекурсия здесь падала на реальных
+    // данных — цепочках PE-импортов, глубоких иерархиях файловой системы.
+    // Стек хранит (id, depth, is_last_child).
+    let roots = arena.roots();
+    let mut stack: Vec<(NodeId, u16, bool)> = Vec::with_capacity(roots.len().max(64));
+    // На стек кладём в обратном порядке — pop идёт с конца, а рисуем
+    // корни в исходном порядке.
+    for (i, &r) in roots.iter().enumerate().rev() {
         let is_last = i + 1 == roots.len();
-        push_subtree(arena, &mut state.flat_cache, *r, 0, is_last);
+        stack.push((r, 0, is_last));
     }
-}
-
-fn push_subtree<T: TreeNode>(
-    arena: &TreeArena<T>,
-    out: &mut Vec<FlatRow>,
-    id: NodeId,
-    depth: u16,
-    is_last: bool,
-) {
-    out.push(FlatRow {
-        node: id,
-        depth,
-        is_last_child: is_last,
-    });
-    if let Some(n) = arena.get(id)
-        && n.expanded()
-    {
-        let count = n.children().len();
-        for (i, &c) in n.children().iter().enumerate() {
-            push_subtree(arena, out, c, depth + 1, i + 1 == count);
+    while let Some((id, depth, is_last)) = stack.pop() {
+        state.flat_cache.push(FlatRow {
+            node: id,
+            depth,
+            is_last_child: is_last,
+        });
+        if let Some(n) = arena.get(id)
+            && n.expanded()
+        {
+            let ch = n.children();
+            let count = ch.len();
+            for (i, &c) in ch.iter().enumerate().rev() {
+                stack.push((c, depth.saturating_add(1), i + 1 == count));
+            }
         }
     }
 }
@@ -880,7 +912,7 @@ fn handle_keys<T: TreeNode>(
         && node.expandable()
         && !node.expanded()
     {
-        arena.set_expanded(cur, true);
+        let _ = arena.set_expanded(cur, true);
         events.toggled_expand = Some(cur);
     }
     if ui.input(|i| i.key_pressed(Key::ArrowLeft))
@@ -888,7 +920,7 @@ fn handle_keys<T: TreeNode>(
     {
         if let Some(node) = arena.get(cur) {
             if node.expanded() {
-                arena.set_expanded(cur, false);
+                let _ = arena.set_expanded(cur, false);
                 events.toggled_expand = Some(cur);
             } else if let Some(parent) = node.parent() {
                 state.select(parent);

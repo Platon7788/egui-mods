@@ -202,6 +202,7 @@ impl<T: TreeNode> TreeArena<T> {
     }
 
     /// Добавить ребёнка к существующему узлу.
+    #[must_use = "None — parent мёртв; узел не добавлен"]
     pub fn add_child(&mut self, parent: NodeId, data: T) -> Option<NodeId> {
         self.get(parent)?;
         let id = self.alloc(Node {
@@ -219,6 +220,7 @@ impl<T: TreeNode> TreeArena<T> {
     }
 
     /// Удалить узел и всех потомков.
+    #[must_use = "false — id уже мёртв; ничего не удалено"]
     pub fn remove(&mut self, id: NodeId) -> bool {
         if self.get(id).is_none() {
             return false;
@@ -251,6 +253,7 @@ impl<T: TreeNode> TreeArena<T> {
     }
 
     /// Переключить развёрнутость узла. Возвращает новое значение.
+    #[must_use = "None — id мёртв; ничего не переключено"]
     pub fn toggle_expand(&mut self, id: NodeId) -> Option<bool> {
         let n = self.get_mut(id)?;
         n.expanded = !n.expanded;
@@ -260,6 +263,7 @@ impl<T: TreeNode> TreeArena<T> {
     }
 
     /// Программно задать флаг развёрнутости.
+    #[must_use = "false — id мёртв; ничего не изменено"]
     pub fn set_expanded(&mut self, id: NodeId, expanded: bool) -> bool {
         let Some(n) = self.get_mut(id) else {
             return false;
@@ -275,6 +279,7 @@ impl<T: TreeNode> TreeArena<T> {
     /// деревьев (children приедут в обработчике `expanded`).
     ///
     /// Треугольник рисуется при `expandable || !children.is_empty()`.
+    #[must_use = "false — id мёртв; ничего не изменено"]
     pub fn set_expandable(&mut self, id: NodeId, expandable: bool) -> bool {
         let Some(n) = self.get_mut(id) else {
             return false;
@@ -351,7 +356,7 @@ mod tests {
         let mut a: TreeArena<S> = TreeArena::new();
         let r = a.add_root(S("root".into()));
         assert!(a.get(r).is_some());
-        a.remove(r);
+        let _ = a.remove(r);
         assert!(a.get(r).is_none(), "старый id не находит узел");
         // Новый узел получает тот же index, но другой generation.
         let r2 = a.add_root(S("root2".into()));
@@ -380,7 +385,7 @@ mod tests {
         let r = a.add_root(S("r".into()));
         assert!(a.version() > v0);
         let v1 = a.version();
-        a.toggle_expand(r);
+        let _ = a.toggle_expand(r);
         assert!(a.version() > v1);
     }
 

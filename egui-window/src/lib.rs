@@ -51,8 +51,8 @@
 //! ```
 
 use egui::{
-    Color32, Context, CornerRadius, FontId, Id, LayerId, Margin, Order, Pos2, Rect, Sense, Stroke,
-    StrokeKind, Ui, Vec2,
+    Color32, Context, CornerRadius, FontId, Id, LayerId, Margin, Order, PointerButton, Pos2, Rect,
+    Sense, Stroke, StrokeKind, Ui, Vec2,
 };
 
 // ─── Константы визуального языка ─────────────────────────────────────
@@ -111,6 +111,9 @@ pub struct WindowPanel<'a> {
 
 /// Ответ виджета за кадр. Клонируется, `Copy` не имплементирован (в inner
 /// `Option<R>` может лежать не-`Copy` значение из content-замыкания).
+///
+/// `#[non_exhaustive]` защищает от SemVer-ломки при добавлении полей.
+#[non_exhaustive]
 pub struct WindowResponse<R> {
     /// `false`, если пользователь нажал крестик и `*open` перевели в `false`.
     pub still_open: bool,
@@ -342,7 +345,11 @@ impl<'a> WindowPanel<'a> {
         // «картинку» (draw), сохранённый размер не трогаем: иначе окно,
         // впервые показанное на маленьком экране, урезано навсегда.
         state.size = clamp_size(state.size, self.min_size, self.max_size);
-        let viewport = ctx.input(|i| i.viewport_rect());
+        // `content_rect`, а не `viewport_rect`: `Area.constrain(true)` (по
+        // умолчанию) ограничивает по content_rect, вычтя `TopBottomPanel` и
+        // `SidePanel`. Кламп по viewport_rect позволял окну съезжать под
+        // топ-панель — дребезг между нашим clamp и constrain'ом Area.
+        let viewport = ctx.content_rect();
         let mut draw = clamp_within_viewport(state, viewport);
         let user_moved = std::cell::Cell::new(false);
 
@@ -417,7 +424,10 @@ impl<'a> WindowPanel<'a> {
                         Sense::click()
                     };
                     let drag_resp = ui.interact(title_rect, drag_id, sense);
-                    if self.draggable && drag_resp.dragged() {
+                    // Только левая кнопка тянет окно за title bar: с
+                    // `dragged()` любой скролл-жест средней кнопкой
+                    // случайно перетаскивал tool-window.
+                    if self.draggable && drag_resp.dragged_by(PointerButton::Primary) {
                         draw.pos += drag_resp.drag_delta();
                         user_moved.set(true);
                         out.dragged = true;
@@ -425,7 +435,7 @@ impl<'a> WindowPanel<'a> {
                     if self.collapsible && drag_resp.double_clicked() {
                         draw.collapsed = !draw.collapsed;
                     }
-                    if drag_resp.clicked() || drag_resp.dragged() {
+                    if drag_resp.clicked() || drag_resp.dragged_by(PointerButton::Primary) {
                         title_clicked = true;
                     }
                     drag_hovered = drag_resp.hovered();
@@ -658,8 +668,16 @@ fn clamp_within_viewport(mut s: WindowState, viewport: Rect) -> WindowState {
     let bottom = viewport.bottom() - VIEWPORT_MARGIN;
     let left = viewport.left() + VIEWPORT_MARGIN;
     let top = viewport.top() + VIEWPORT_MARGIN;
-    s.pos.x = s.pos.x.min(right - TITLE_H).max(left - s.size.x + TITLE_H);
-    s.pos.y = s.pos.y.min(bottom - TITLE_H).max(top);
+    // Порядок важен: `min(right - TITLE_H).max(left - size + TITLE_H)`
+    // при `viewport.width() < 2·TITLE_H` даёт `min < max` — окно
+    // съезжало наполовину влево. Строим бинды сначала, потом clamp с
+    // защитой `max >= min`.
+    let x_max = right - TITLE_H;
+    let x_min = (left - s.size.x + TITLE_H).min(x_max);
+    let y_max = bottom - TITLE_H;
+    let y_min = top.min(y_max);
+    s.pos.x = s.pos.x.clamp(x_min, x_max);
+    s.pos.y = s.pos.y.clamp(y_min, y_max);
     s
 }
 
@@ -678,10 +696,20 @@ impl WindowState {
     fn load_or(ctx: &Context, id: Id, default_pos: Option<Pos2>, default_size: Vec2) -> Self {
         ctx.data_mut(|d| {
             let b = d.get_persisted::<StateBits>(id);
+            // Считаем состояние валидным только когда все f32 конечны и
+            // размер положительный. `set_collapsed` до первого показа
+            // пишет NaN в pos/size — эта же ветка ловит и повреждённое
+            // состояние (например, повреждённый persistent-storage).
+            let full = |b: &StateBits| {
+                b.pos_x.is_finite()
+                    && b.pos_y.is_finite()
+                    && b.size_x.is_finite()
+                    && b.size_y.is_finite()
+                    && b.size_x > 0.0
+                    && b.size_y > 0.0
+            };
             match b {
-                // `set_collapsed` до первого показа оставляет позицию/размер
-                // «не заданными» (NaN) — берём дефолты.
-                Some(b) if !b.pos_x.is_nan() => Self {
+                Some(b) if full(&b) => Self {
                     pos: Pos2::new(b.pos_x, b.pos_y),
                     size: Vec2::new(b.size_x, b.size_y),
                     collapsed: b.collapsed,

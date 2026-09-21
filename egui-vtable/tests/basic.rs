@@ -8,7 +8,7 @@
 use std::cmp::Ordering;
 
 use eframe::egui::{
-    self, Color32, FontId, Id, Pos2, RawInput, Rect, Vec2,
+    self, Color32, Event, FontId, Id, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Vec2,
     epaint::{ClippedShape, Shape, TextShape},
 };
 use egui_vtable::{Align, ColumnDef, TableConfig, TableRow, TableState, TableTheme, virtual_table};
@@ -975,4 +975,97 @@ fn t17_cell_texture_shifts_text_and_yields_in_narrow_column() {
         b.left() >= 80.0 && b.right() <= with_icon,
         "иконка внутри колонки и левее текста: {b:?}"
     );
+}
+
+// ── Аудит: panic-guards + Ctrl+A/C без keyboard_nav ──────────────────
+
+#[test]
+fn zero_or_nan_row_h_does_not_hang_or_panic() {
+    // Регрессия: `cfg.row_h = 0.0` давал `inf as usize = usize::MAX` в
+    // клавиатурной навигации и `NaN` в scroll_row навсегда.
+    let rig = Rig::new(Vec2::new(400.0, 300.0));
+    let rows = rows(10);
+    let cols = cols_2();
+    let mut cfg = TableConfig::default();
+    let theme = theme();
+    let mut state = TableState::new();
+    cfg.row_h = 0.0;
+    rig.frame(vec![], |ui| {
+        let _ = virtual_table(ui, Id::new("z"), &rows, 0, &cols, &cfg, &theme, &mut state);
+    });
+    assert!(
+        state.scroll_row_debug().is_finite(),
+        "scroll_row финитен даже при row_h=0"
+    );
+    cfg.row_h = f32::NAN;
+    rig.frame(vec![], |ui| {
+        let _ = virtual_table(ui, Id::new("z"), &rows, 0, &cols, &cfg, &theme, &mut state);
+    });
+    assert!(state.scroll_row_debug().is_finite());
+}
+
+#[test]
+fn ctrl_c_works_even_when_keyboard_nav_disabled() {
+    // Регрессия: Ctrl+A/C гейт-нуты общим `keyboard_nav` — выключение
+    // навигации молча ломало копирование.
+    let rig = Rig::new(Vec2::new(500.0, 400.0));
+    let rows = rows(50);
+    let cols = cols_2();
+    let mut cfg = TableConfig::default();
+    cfg.keyboard_nav = false;
+    cfg.copy_to_clipboard = true;
+    cfg.selection = egui_vtable::Selection::Multi;
+    let theme = theme();
+    let mut state = TableState::new();
+    state.replace_selection([0usize, 1, 2]);
+
+    // Прогрев фокуса.
+    let center = Pos2::new(100.0, 100.0);
+    rig.frame(
+        vec![
+            Event::PointerMoved(center),
+            Event::PointerButton {
+                pos: center,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+            Event::PointerButton {
+                pos: center,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+        |ui| {
+            let _ = virtual_table(ui, Id::new("cc"), &rows, 0, &cols, &cfg, &theme, &mut state);
+        },
+    );
+    // Ctrl+C
+    let m = Modifiers {
+        command: true,
+        ..Default::default()
+    };
+    let mut commands = Vec::new();
+    rig.frame(
+        vec![
+            Event::ModifiersChanged(m),
+            Event::Key {
+                key: Key::C,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: m,
+            },
+        ],
+        |ui| {
+            let _ = virtual_table(ui, Id::new("cc"), &rows, 0, &cols, &cfg, &theme, &mut state);
+            // Забираем copy-команду из output.
+            commands.extend(ui.ctx().output(|o| o.commands.clone()));
+        },
+    );
+    let copied = commands
+        .iter()
+        .any(|c| matches!(c, egui::OutputCommand::CopyText(_)));
+    assert!(copied, "Ctrl+C должен копировать даже с keyboard_nav=false");
 }

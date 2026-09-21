@@ -168,3 +168,90 @@ fn inline_edit_commits_on_enter() {
     let v = last.expect("Enter → cell_edit_committed");
     assert!(v.contains('X'), "{v:?}");
 }
+
+// ── Аудит: panic-guards ───────────────────────────────────────────────
+
+#[test]
+fn zero_or_nan_row_h_does_not_produce_nan_scroll() {
+    // `cfg.row_h == 0.0` даёт `dy / 0 = inf/NaN`, `NaN.clamp = NaN` —
+    // без sanity-check `scroll_row` заражался NaN навсегда.
+    let rig = Rig::new(Vec2::new(400.0, 300.0));
+    let mut arena = arena(20);
+    let cols = vec![ColumnDef::new("name").fixed(200.0)];
+    let mut cfg = TreeConfig::default();
+    cfg.row_h = 0.0;
+    let theme = TableTheme::default();
+    let mut state = TreeState::new();
+    // Кадр с колесом (dy != 0).
+    rig.frame(
+        vec![egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: Vec2::new(0.0, -3.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+        }],
+        |ui| {
+            let _ = virtual_tree(
+                ui,
+                Id::new("nan"),
+                &mut arena,
+                &cols,
+                &cfg,
+                &theme,
+                &mut state,
+            );
+        },
+    );
+    // scroll_row финитный.
+    assert!(
+        state.debug_scroll_row().is_finite(),
+        "scroll_row не должен становиться NaN: {}",
+        state.debug_scroll_row()
+    );
+    // NaN row_h — тоже.
+    cfg.row_h = f32::NAN;
+    rig.frame(vec![], |ui| {
+        let _ = virtual_tree(
+            ui,
+            Id::new("nan"),
+            &mut arena,
+            &cols,
+            &cfg,
+            &theme,
+            &mut state,
+        );
+    });
+    assert!(state.debug_scroll_row().is_finite());
+}
+
+#[test]
+fn deep_tree_does_not_stack_overflow() {
+    // Регрессия: `push_subtree` был рекурсивным. Глубина 5000 обычному
+    // потоку падала бы в SO.
+    use egui_vtree::TreeArena;
+    let mut a: TreeArena<Item> = TreeArena::new();
+    let root = a.add_root(Item("root".to_owned()));
+    let mut cur = root;
+    for i in 0..5000 {
+        cur = a.add_child(cur, Item(format!("l{i}"))).expect("живой");
+    }
+    // Раскроем всю цепочку.
+    let mut id = root;
+    loop {
+        let expandable = a.get(id).map(|n| !n.children().is_empty()).unwrap_or(false);
+        if !expandable {
+            break;
+        }
+        let _ = a.set_expanded(id, true);
+        id = a.get(id).unwrap().children()[0];
+    }
+    // Один кадр — если push_subtree был бы рекурсивным, здесь SO.
+    let rig = Rig::new(Vec2::new(500.0, 400.0));
+    let cols = vec![ColumnDef::new("name").fixed(300.0)];
+    let cfg = TreeConfig::default();
+    let theme = TableTheme::default();
+    let mut state = TreeState::new();
+    rig.frame(vec![], |ui| {
+        let _ = virtual_tree(ui, Id::new("deep"), &mut a, &cols, &cfg, &theme, &mut state);
+    });
+}

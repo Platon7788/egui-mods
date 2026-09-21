@@ -15,5 +15,9 @@ pub use state::TreeState;
 pub use widget::{TreeConfig, TreeEvents, virtual_tree};
 
 // Реэкспорт общих типов из vtable, чтобы потребителю не пришлось
-// вручную выравнивать импорты.
-pub use egui_vtable::{Align, CellStyle, ColumnDef, RowStyle, Selection, Sizing, TableTheme};
+// вручную выравнивать импорты. `CellKind`/`Dir` нужны для реализации
+// `TreeNode::cell_kind`; без них потребитель писал бы `use egui_vtable::…`
+// поверх.
+pub use egui_vtable::{
+    Align, CellKind, CellStyle, ColumnDef, Dir, RowStyle, Selection, Sizing, TableTheme,
+};

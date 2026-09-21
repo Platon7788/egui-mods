@@ -456,6 +456,7 @@ impl Default for TableTheme {
 /// `Copy` не реализуем: `cell_edit_committed` содержит `String`. Клонирование
 /// дешёвое, потому что большинство полей пустые в любом кадре.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct TableEvents {
     /// Одиночный клик по строке (номер в `rows`).
     pub clicked: Option<usize>,

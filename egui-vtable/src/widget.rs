@@ -67,10 +67,30 @@ pub fn virtual_table_with<C: ?Sized, R: TableRowCtx<C>>(
 ) -> TableEvents {
     let mut events = TableEvents::default();
 
+    // Sanity: `cfg.row_h` — публичное поле. `0`/NaN превращают
+    // `body_h / row_h = inf/NaN`; `inf as usize = usize::MAX`, keyboard-nav
+    // получает `usize::MAX` шаг и переполняется; `NaN` заражает
+    // `scroll_row` навсегда.
+    let row_h = if cfg.row_h.is_finite() {
+        cfg.row_h.max(1.0)
+    } else {
+        20.0
+    };
+    if !state.scroll_row.is_finite() {
+        state.scroll_row = 0.0;
+    }
+    // Обрезаем stale cursor: F2 на источнике, из которого потребитель
+    // удалил строки без bump `rows_version`, паниковал бы на `rows[cur]`.
+    if let Some(c) = state.cursor
+        && c >= rows.len()
+    {
+        state.cursor = None;
+    }
+
     // ── (0) Резервирование площади под весь виджет. ─────────────────────
     let outer_size = ui
         .available_size_before_wrap()
-        .max(Vec2::new(60.0, cfg.row_h.max(20.0)));
+        .max(Vec2::new(60.0, row_h.max(20.0)));
     let (_, outer_rect) = ui.allocate_space(outer_size);
     if outer_rect.width() < 2.0 || outer_rect.height() < 2.0 {
         return events; // площади фактически нет — рисовать нечего.
@@ -120,8 +140,8 @@ pub fn virtual_table_with<C: ?Sized, R: TableRowCtx<C>>(
     }
 
     // ── (2) Геометрия. Заголовок сверху, полоса прокрутки справа. ───────
-    let header_h = if cfg.header { cfg.row_h.max(18.0) } else { 0.0 };
-    let content_h = n as f32 * cfg.row_h;
+    let header_h = if cfg.header { row_h.max(18.0) } else { 0.0 };
+    let content_h = n as f32 * row_h;
     let body_h = (outer_rect.height() - header_h).max(0.0);
     let need_bar = content_h > body_h + 0.5;
     let bar_w = if need_bar { SCROLLBAR_W } else { 0.0 };
@@ -150,7 +170,7 @@ pub fn virtual_table_with<C: ?Sized, R: TableRowCtx<C>>(
     // ── (4) Отложенный scroll_to. ───────────────────────────────────────
     if let Some(target) = state.scroll_to.take() {
         if let Some(pos) = view.iter().position(|&i| i == target) {
-            let rows_fitting = (body_h / cfg.row_h).floor().max(1.0);
+            let rows_fitting = (body_h / row_h).floor().max(1.0);
             // Целая строка — иначе текст на дробных пикселях мылится.
             state.scroll_row = ((pos as f32) - (rows_fitting / 2.0).floor()).max(0.0);
         }
@@ -161,10 +181,10 @@ pub fn virtual_table_with<C: ?Sized, R: TableRowCtx<C>>(
     if body_hovered {
         let dy = ui.input(|i| i.smooth_scroll_delta.y);
         if dy.abs() > 0.0 {
-            state.scroll_row -= dy / cfg.row_h;
+            state.scroll_row -= dy / row_h;
         }
     }
-    let rows_fitting = (body_h / cfg.row_h).floor().max(0.0);
+    let rows_fitting = (body_h / row_h).floor().max(0.0);
     let max_scroll_row = (n as f32 - rows_fitting).max(0.0);
 
     // Auto-scroll follow-newest: если пользователь на прошлом кадре был на
@@ -182,8 +202,8 @@ pub fn virtual_table_with<C: ?Sized, R: TableRowCtx<C>>(
     } else {
         state.scroll_row
     };
-    let scroll_y = draw_row * cfg.row_h;
-    let range = visible_rows(scroll_y, body_h, cfg.row_h, n);
+    let scroll_y = draw_row * row_h;
+    let range = visible_rows(scroll_y, body_h, row_h, n);
 
     // Отметить, был ли пользователь на дне В КОНЦЕ этого кадра —
     // для использования следующим кадром. Порог 0.5 строки, чтобы
@@ -291,7 +311,7 @@ pub fn virtual_table_with<C: ?Sized, R: TableRowCtx<C>>(
             scroll_rect,
             n,
             rows_fitting,
-            cfg.row_h,
+            row_h,
             theme,
             state,
             max_scroll_row,
@@ -313,6 +333,24 @@ pub fn virtual_table_with<C: ?Sized, R: TableRowCtx<C>>(
             max_scroll_row,
             &mut events,
         );
+    }
+    // Ctrl+A / Ctrl+C доступны независимо от `keyboard_nav`: у них
+    // свои флаги (`Selection::Multi` для A, `copy_to_clipboard` для C).
+    // Иначе выключение навигации молча ломало копирование.
+    if has_focus && n > 0 {
+        let mods = ui.input(|i| i.modifiers);
+        if cfg.selection == Selection::Multi && mods.command && ui.input(|i| i.key_pressed(Key::A))
+        {
+            state.selection.replace(view.iter().copied());
+            events.selection_changed = true;
+        }
+        if cfg.copy_to_clipboard
+            && mods.command
+            && ui.input(|i| i.key_pressed(Key::C))
+            && !state.selection.is_empty()
+        {
+            copy_selection_tsv(ui, &view, rows, ctx, cols, state);
+        }
     }
 
     // ── (12) Снимок ключей выделения — для переноса при смене версии.
@@ -376,6 +414,10 @@ fn draw_header(
 ) {
     painter.rect_filled(rect, CornerRadius::ZERO, theme.header_bg);
 
+    // Считаем один раз до цикла — раньше это `iter().any()` вертелось
+    // O(cols²)/кадр только для решения, регистрировать ли меню.
+    let any_hideable = cols.iter().any(|c| c.hideable);
+
     // ─── Проход 1: клики + отрисовка. `click_rect` берёт всю ширину
     //     колонки — метка «садится» ровно в свои границы; grab-хэндлы
     //     регистрируются во втором проходе (побеждают перекрытие). ────
@@ -397,7 +439,7 @@ fn draw_header(
             events.sort_changed = true;
         }
         // Меню скрытия — только когда есть что скрывать.
-        if cols.iter().any(|c| c.hideable) {
+        if any_hideable {
             click_resp.context_menu(|ui| header_context_menu(ui, cols, cfg, state));
         }
 
@@ -519,6 +561,9 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>>(
     scroll_y: f32,
     events: &mut TableEvents,
 ) {
+    // Санитизировано в `virtual_table_with`, но эта функция публично
+    // недостижима — доверять параметру безопасно.
+    let row_h = cfg.row_h.max(1.0);
     let mut cell_buf = String::with_capacity(96);
     let hover_pos = ui
         .rect_contains_pointer(rect)
@@ -534,8 +579,8 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>>(
         let Some(&src_i) = view.get(display_i) else {
             continue;
         };
-        let y0 = rect.top() + display_i as f32 * cfg.row_h - scroll_y;
-        let y1 = y0 + cfg.row_h;
+        let y0 = rect.top() + display_i as f32 * row_h - scroll_y;
+        let y1 = y0 + row_h;
         let row_rect = Rect::from_min_max(Pos2::new(rect.left(), y0), Pos2::new(rect.right(), y1));
         if y1 <= rect.top() || y0 >= rect.bottom() {
             continue;
@@ -688,7 +733,7 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>>(
                                 x0 + CELL_PAD_X,
                                 x1 - CELL_PAD_X,
                                 cy,
-                                cfg.row_h,
+                                row_h,
                             ),
                             None => 0.0,
                         };
@@ -742,7 +787,7 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>>(
                             x0 + CELL_PAD_X,
                             x1 - CELL_PAD_X,
                             cy,
-                            cfg.row_h,
+                            row_h,
                             col.align,
                         );
                     } else {
@@ -762,14 +807,14 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>>(
                     }
                 }
                 CellKind::Arrow(dir) => {
-                    let size = paint::arrow_size(cfg.row_h);
+                    let size = paint::arrow_size(row_h);
                     let center = paint::arrow_center(x0, x1, cy, size, col.align);
                     paint::draw_arrow(&body_painter, center, dir, cell_fg, size);
                 }
                 CellKind::Checkbox(checked) => {
                     // 14 px — компактный дефолт, оставляет 3 px паддинга в
                     // строке 20 px и визуально не «плитой» на фоне ячейки.
-                    let size = 14.0_f32.min(cfg.row_h - 2.0);
+                    let size = 14.0_f32.min(row_h - 2.0);
                     let box_center = checkbox_center(x0, x1, cy, size, col.align);
                     let box_rect = Rect::from_center_size(box_center, Vec2::splat(size));
                     let cell_resp = ui.interact(
@@ -786,7 +831,7 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>>(
                 CellKind::Button => {
                     // 14 px — стандарт (совпадает с checkbox); ограничиваем
                     // сверху высотой строки.
-                    let btn_h = 14.0_f32.min(cfg.row_h - 2.0);
+                    let btn_h = 14.0_f32.min(row_h - 2.0);
                     let (btn_rect, btn_resp) = button_rect_and_resp(
                         ui,
                         &body_painter,
@@ -981,8 +1026,9 @@ fn draw_grid(
         // относительно body_rect.top() с учётом дробной прокрутки. Так линия
         // ВСЕГДА совпадает с нижним краем нарисованной строки и «плывёт»
         // синхронно с текстом при smooth scroll.
-        let offset = scroll_y.rem_euclid(cfg.row_h);
-        let mut y = body_rect.top() + cfg.row_h - offset;
+        let row_h = cfg.row_h.max(1.0);
+        let offset = scroll_y.rem_euclid(row_h);
+        let mut y = body_rect.top() + row_h - offset;
         // +1 итерация — на случай, когда offset близок к 0 и последняя линия
         // должна лежать точно на нижнем крае body.
         for _ in 0..=visible_rows {
@@ -992,7 +1038,7 @@ fn draw_grid(
             if y >= body_rect.top() {
                 painter.hline(body_rect.x_range(), y, Stroke::new(1.0, theme.hair));
             }
-            y += cfg.row_h;
+            y += row_h;
         }
     }
 }
@@ -1089,7 +1135,6 @@ fn handle_keyboard<C: ?Sized, R: TableRowCtx<C>>(
     events: &mut TableEvents,
 ) {
     let shift = ui.input(|i| i.modifiers.shift);
-    let mods = ui.input(|i| i.modifiers);
     let mut cur_display = current_display_index(state, view);
 
     let move_to = |disp: usize, state: &mut TableState, events: &mut TableEvents| {
@@ -1158,19 +1203,8 @@ fn handle_keyboard<C: ?Sized, R: TableRowCtx<C>>(
             }
         }
     }
-    // Ctrl+A — «выделить всё» (только в Multi).
-    if cfg.selection == Selection::Multi && mods.command && ui.input(|i| i.key_pressed(Key::A)) {
-        state.selection.replace(view.iter().copied());
-        events.selection_changed = true;
-    }
-    // Ctrl+C — TSV в буфер обмена. Гейт через флаг `copy_to_clipboard`.
-    if cfg.copy_to_clipboard
-        && mods.command
-        && ui.input(|i| i.key_pressed(Key::C))
-        && !state.selection.is_empty()
-    {
-        copy_selection_tsv(ui, view, rows, ctx, cols, state);
-    }
+    // Ctrl+A / Ctrl+C обрабатываются в `virtual_table_with` до этого
+    // вызова — с независимым от `keyboard_nav` гейтом.
     let _ = cur_display; // финальное значение уже отражено в state.
 }
 

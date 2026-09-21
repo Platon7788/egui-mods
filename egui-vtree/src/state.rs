@@ -46,6 +46,14 @@ impl TreeState {
         self.scroll_to = Some(id);
     }
 
+    /// Текущая позиция прокрутки (в строках). Для тестов на устойчивость
+    /// состояния после плохого `row_h`.
+    #[must_use]
+    #[doc(hidden)]
+    pub fn debug_scroll_row(&self) -> f32 {
+        self.scroll_row
+    }
+
     /// Выделить один узел.
     pub fn select(&mut self, id: NodeId) {
         self.selection.clear();
