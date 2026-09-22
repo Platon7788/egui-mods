@@ -10,7 +10,7 @@
 mod api;
 mod index;
 mod layout;
-mod paint;
+pub mod paint;
 mod state;
 mod widget;
 

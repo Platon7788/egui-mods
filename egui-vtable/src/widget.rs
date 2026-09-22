@@ -844,6 +844,31 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>>(
                         events.cell_clicked = Some((src_i, c));
                     }
                 }
+                CellKind::Badge {
+                    fg,
+                    bg,
+                    corner_radius,
+                } => {
+                    // Badge — «pill» со статусом. Ширина по тексту (hug), в
+                    // отличие от Button, у которого есть минимум 24 px:
+                    // короткие метки `OK`/`ERR`/`WARN` должны прижиматься к
+                    // тексту, а не «плавать» в увеличенной пилюле.
+                    // Высота — как у Button/Checkbox (14 px), клампится под
+                    // row_h. Некликабельный.
+                    paint::draw_badge(
+                        &body_painter,
+                        &cell_buf,
+                        x0 + CELL_PAD_X,
+                        x1 - CELL_PAD_X,
+                        cy,
+                        row_h,
+                        col.align,
+                        &font,
+                        fg,
+                        bg,
+                        corner_radius,
+                    );
+                }
             }
         }
     }

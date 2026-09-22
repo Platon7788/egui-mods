@@ -9,6 +9,7 @@
 //! акцентом.
 
 use crate::config::ListingConfig;
+use crate::state::LineCache;
 use crate::theme::ListingTheme;
 use crate::types::{ArrowKind, JumpArrow};
 use crate::widget::{ARROW_HEAD_W, Geometry};
@@ -29,13 +30,17 @@ pub(crate) fn draw_arrows(
     cursor_line: Option<usize>,
     theme: &ListingTheme,
     cfg: &ListingConfig,
+    cache: &LineCache,
 ) {
     if arrows.is_empty() {
         return;
     }
     let x_edge = g.arrows_end - 1.0;
     let lane_x = |k: u8| g.arrows_end - ARROW_HEAD_W - (k as f32 + 0.5) * cfg.arrow_lane_w;
-    let center_y = |line: usize| g.row_y(scroll_y, line) + g.row_h * 0.5;
+    // Центр visual-строки: для wrap-строк «центр» — середина её первой
+    // визуальной строки (там, где семиколон «якоря»), чтобы стрелка
+    // приходилась на видимую позицию комментария, а не в его середину.
+    let center_y = |line: usize| g.row_y(scroll_y, line, cache) + g.row_h * 0.5;
     let top = g.body.top();
     let bottom = g.body.bottom();
 

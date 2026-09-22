@@ -7,7 +7,9 @@
 //! стрелки, дорожки) — они переиспользуются, чтобы не аллоцировать
 //! на каждый кадр.
 
-use crate::compose::{CodeText, TokenRef, compose_code, format_address, format_bytes};
+use crate::compose::{
+    CodeText, TokenRef, compose_code, format_address, format_bytes, wrap_comment_in_place,
+};
 use crate::config::ListingConfig;
 use crate::marks::Marks;
 use crate::source::ListingSource;
@@ -150,6 +152,15 @@ pub struct LineCache {
     /// Слот содержит актуальную строку. Сбрасывается при смене версии
     /// источника/конфига и у слотов, въехавших в окно при прокрутке.
     filled: Vec<bool>,
+    /// Сколько визуальных строк базовой высоты занимает слот (для
+    /// `wrap_comments`: `LineKind::Comment` с переносом → ≥ 2). Для
+    /// всех прочих строк — 1. При `wrap_comments = false` всегда 1.
+    /// Заполняется в `rebuild` после `compose_code`.
+    pub row_spans: Vec<u32>,
+    /// Ширина code-области в символах, под которую посчитан `row_spans`.
+    /// Смена этой ширины (ресайз панели, разный шрифт) требует
+    /// пересборки код-части — иначе перенос был бы под старую ширину.
+    code_width_chars: usize,
     /// Версия источника и отпечаток конфига, на которых построен кэш.
     version: Option<u64>,
     cfg_key: u64,
@@ -187,6 +198,7 @@ impl LineCache {
         range: Range<usize>,
         cfg: &ListingConfig,
         version: u64,
+        code_width_chars: usize,
     ) {
         let n = range.len();
         // Переставить галлеи под новый диапазон: слот k нового кэша — это
@@ -202,6 +214,7 @@ impl LineCache {
         realign(&mut self.tag_galleys, shift, n);
         realign(&mut self.tag_galley_keys, shift, n);
         realign(&mut self.filled, shift, n);
+        realign(&mut self.row_spans, shift, n);
         rotate_keep(&mut self.lines, shift, n);
         rotate_keep(&mut self.codes, shift, n);
         rotate_keep(&mut self.addrs, shift, n);
@@ -209,9 +222,13 @@ impl LineCache {
         self.first = range.start;
 
         let cfg_key = layout_key(cfg);
-        if self.version != Some(version) || self.cfg_key != cfg_key {
+        // Смена ширины code-области при `wrap_comments` меняет число
+        // визуальных строк комментария — надо пересобрать код-часть.
+        let width_changed = cfg.wrap_comments && self.code_width_chars != code_width_chars;
+        if self.version != Some(version) || self.cfg_key != cfg_key || width_changed {
             self.version = Some(version);
             self.cfg_key = cfg_key;
+            self.code_width_chars = code_width_chars;
             self.filled.fill(false);
         }
 
@@ -225,6 +242,14 @@ impl LineCache {
                 src.build_line(idx, &mut b);
             }
             compose_code(line, cfg, &mut self.codes[k]);
+            let mut span: u32 = 1;
+            if cfg.wrap_comments
+                && matches!(line.kind, crate::types::LineKind::Comment)
+                && code_width_chars >= 4
+            {
+                span = wrap_comment_in_place(&mut self.codes[k], code_width_chars);
+            }
+            self.row_spans[k] = span;
             match line.address {
                 Some(a) => format_address(&line.segment, a, cfg.addr_format, &mut self.addrs[k]),
                 None => self.addrs[k].clear(),
@@ -232,6 +257,20 @@ impl LineCache {
             format_bytes(&line.bytes, cfg.bytes_max, &mut self.bytes[k]);
             self.filled[k] = true;
         }
+    }
+
+    /// Число визуальных строк базовой высоты, занимаемых слотом `k`
+    /// (`1` для не-wrap строк). Индекс — слот, не индекс строки.
+    #[must_use]
+    pub fn row_span(&self, k: usize) -> u32 {
+        self.row_spans.get(k).copied().unwrap_or(1).max(1)
+    }
+
+    /// Число визуальных строк слота для индекса строки источника
+    /// (`1` если слот не в кэше или строка не wrapped).
+    #[must_use]
+    pub fn row_span_of(&self, line: usize) -> u32 {
+        self.slot(line).map_or(1, |k| self.row_span(k))
     }
 
     /// Сколько строк построено заново в последнем `rebuild` — для тестов.
@@ -296,10 +335,11 @@ impl LineCache {
 fn layout_key(cfg: &ListingConfig) -> u64 {
     use std::hash::{BuildHasher, Hash, Hasher};
     let mut h = foldhash::fast::FixedState::with_seed(0x1A70).build_hasher();
-    (cfg.addr_format as u8).hash(&mut h);
+    cfg.addr_format.hash(&mut h);
     cfg.bytes_max.hash(&mut h);
     cfg.mnemonic_width.hash(&mut h);
     cfg.comment_column.hash(&mut h);
+    cfg.wrap_comments.hash(&mut h);
     h.finish()
 }
 
@@ -501,6 +541,21 @@ impl ListingState {
     #[must_use]
     pub fn cursor_line(&self) -> Option<usize> {
         self.cursor.map(|c| c.line)
+    }
+
+    /// Диапазон строк, находящихся в кэше кадра.
+    #[must_use]
+    pub fn cached_lines(&self) -> Range<usize> {
+        self.cache.range()
+    }
+
+    /// Сколько визуальных строк (базовой высоты) занимает строка `line`
+    /// при [`ListingConfig::wrap_comments`]. Для строк без переноса и
+    /// строк вне кэша — `1`. Полезно для расчёта высот в приложении
+    /// (миникарта, экспорт скриншотов).
+    #[must_use]
+    pub fn visual_rows_of(&self, line: usize) -> u32 {
+        self.cache.row_span_of(line)
     }
 
     /// Адрес строки курсора.

@@ -248,3 +248,204 @@ viewport — только при отрисовке; `.collapsed(&mut bool)` + `
 Тесты: `egui-vtable/tests/basic.rs` t16–t17, `egui-window/tests/basic.rs`
 (`all_edges_and_corners_are_registered_when_free`, `left_edge_resize_anchors_right_and_stops_at_min_width`,
 `centered_default_position`), юнит-тесты `egui-vtable/src/paint.rs`.
+
+## egui-tabs (интеграция 2026-09-21, VectRE задача A13 — вкладки образцов)
+
+- ☑ 1. *(21.09.2026)* **Событие «попросили закрыть» без немедленного удаления.** Сейчас в `widget.rs`
+  ветка `want_close` при `confirm_close: false` вызывает `self.remove(id)` и **потом**
+  выстреливает `TabAction::Closed(id)`. Потребителю с собственным подтверждением (у
+  VectRE `dirty_tabs: HashSet<u64>` и модалка `ConfirmKind::CloseTabDirty` — «есть
+  несохранённые правки, закрыть?») это не подходит: к моменту события вкладка уже
+  ушла, восстанавливать её `add()`-ом — новая `TabId`, порядок ломается,
+  `active`/`by_iid` рассинхронизируется. Собственный модал через `confirm_close: true`
+  тоже не годится — он рисует свой русский `egui-modal` с зашитым текстом «Закрыть
+  вкладку?», обходит нашу `ConfirmState` и i18n (RU/EN). Просьба:
+  `TabControlConfig::defer_close: bool` — при `true` виджет отдаёт
+  `TabAction::CloseRequested(TabId)` **вместо** `Closed` и **не** удаляет вкладку;
+  потребитель после своего подтверждения зовёт `TabControl::close(id)` (или
+  существующий `remove(id)`), что и удалит её и вернёт `TabAction::Closed(id)` на
+  следующий кадр (или просто удалит без события — VectRE-у достаточно первого).
+  `defer_close` по умолчанию `false`, поведение крейта не меняется. Пока флаг не
+  появится, A13 в VectRE стоит.
+  **Сделано:** `TabControlConfig::defer_close: bool` (default `false`) +
+  вариант `TabAction::CloseRequested(TabId)`. При `defer_close = true` клик
+  по крестику эмиттит `CloseRequested` и **не** удаляет вкладку; потребитель
+  сам зовёт `TabControl::remove(id)` (тихая мутация, без follow-up-события —
+  симметрично `add()`). Приоритет: `defer_close` перекрывает `confirm_close`.
+  Повторный клик по крестику пока модалка потребителя открыта даёт новое
+  `CloseRequested` с тем же `TabId` — дедуп на стороне потребителя (пропускать,
+  если модалка для этого id уже открыта). Тесты
+  `defer_close_emits_close_requested_without_removing`,
+  `defer_close_takes_priority_over_confirm_close`,
+  `default_close_removes_and_emits_closed`.
+- ☑ 2. *(21.09.2026)* **Публичный `TabId` по `image_id` без линейного скана.** У VectRE ключ строки —
+  `image_id: u64` (не переиспользуемый в проекте), а `TabId` виджета — свой
+  автоинкремент. Синхронизация `TabControl<T>` c внешним `Vec<T>` каждый кадр требует
+  искать `TabId` по полю `T::image_id` через `iter()` — линейно. Достаточно
+  публичного `TabControl::iter_ids()` / `position_of(|item| bool) -> Option<TabId>`
+  или отдельного `add_with_key<K>(K, T)` + `set_active_by_key(K)`. Не блокер (у нас
+  уже есть свой `HashMap<u64, TabId>` в обёртке), но повторится у следующего
+  потребителя.
+  **Сделано:** `TabControl::find_id(|&T| -> bool) -> Option<TabId>` —
+  симметрично `get(id)`, линейный поиск `O(n)`, возвращает первое совпадение.
+  Без `HashMap<K, TabId>` внутри виджета: `TabId` — стабильный ключ, `add()`
+  его уже отдаёт; потребитель может хранить связь `image_id → TabId` у себя,
+  либо (проще) искать `find_id` там, где раньше сканировал `iter()`. Тест
+  `find_id_returns_matching_tab`.
+- ☑ 3. *(21.09.2026)* **Порядок `entries` наружу.** После `TabAction::Reordered(TabId)` потребителю
+  нужно повторить перестановку в собственном `Vec<ImageTab>` (источник правды в
+  VectRE — `ViewState::images`). Сейчас порядок читается только через `iter()` —
+  придётся собирать `Vec<TabId>` и сравнивать с прошлым. Помог бы
+  `TabControl::order() -> impl Iterator<Item = TabId>` (короткий, безaллокационный) и
+  документированная гарантия, что после `Reordered` итератор уже отражает новый
+  порядок.
+  **Сделано:** `TabControl::order() -> impl Iterator<Item = TabId>` —
+  тонкая обёртка над `iter().map(|(id, _)| id)`, без аллокаций. Контракт «порядок
+  после `Reordered` уже отражает новое состояние в том же кадре» уже соблюдался
+  кодом (`want_reorder`-блок применяет перестановку до возврата `TabAction`) —
+  теперь явно записан в rustdoc над `TabAction::Reordered` и `order()`. Тест
+  `order_matches_insertion_order`.
+
+Закрыто 21.09.2026 (egui-tabs): 1 — `defer_close`/`CloseRequested` (внешнее
+подтверждение перекрывает `confirm_close`; `remove` — тихая мутация без события);
+2 — `find_id(pred)`; 3 — `order()` + документированный контракт «порядок обновлён
+до эмита `Reordered`». Первые headless-тесты для крейта: `egui-tabs/tests/basic.rs`
+(5 тестов, все зелёные).
+
+## 2026-09-22 — egui-vtable
+
+Обнаружено при миграции VectRE-consoles на `virtual_table` (задача A14
+плана `ida-parity`).
+
+1. ☑ *(22.09.2026)* **`CellKind::Badge { fg, bg, corner_radius }`** — сейчас чтобы
+   нарисовать «pill» из уровня лога (`INFO`/`WARN`/`ERROR`)
+   приходится либо оставаться на hand-painted виджете, либо
+   деградировать до `CellStyle { fg, bg }` (заливает всю ячейку
+   прямоугольником — читабельно, но визуально не badge). У consoles,
+   status-таблиц, chip-полосок бейдж уровня — устоявшийся паттерн; в
+   egui-vtable его сейчас нет. Предложение: `Badge` с явными `fg`/
+   `bg` (или пары для темы) и optional `corner_radius`; ширина —
+   `hug` (по тексту), выравнивание — по `col.align`.
+
+   **Сделано:** `CellKind::Badge { fg: Color32, bg: Color32,
+   corner_radius: Option<f32> }`. `hug`-ширина (`text + 2·BADGE_PAD_X`),
+   без минимума 24 px как у `Button` — короткое `OK` не «плавает»
+   в широком поле; выравнивание по `col.align`; `corner_radius = None`
+   даёт pill (`height/2`), `Some(r)` — заданный радиус (клампится в
+   `0..=height/2`). Некликабельный: события `cell_clicked` не эмиттит
+   (проверено тестом). При недостатке места (< 4 px) не рисуется, при
+   ужимании ширины (текст шире ячейки) — клипится по границе pill'а.
+
+   Общая функция `paint::draw_badge` вынесена публично из `egui-vtable`
+   и используется также в `egui-vtree` — визуальные правки badge не
+   расходятся между таблицей и деревом (тот же путь, что для
+   `draw_arrow` / `draw_checkbox` / `draw_leading_texture`).
+
+   Тесты: `paint::tests::badge_height_clamps_to_row_h_with_padding`
+   (юнит на высоту), интеграционные
+   `t18_badge_renders_as_pill_with_explicit_colors_and_hugs_text` (hug,
+   заливка bg, текст рисуется) и `t18_badge_does_not_emit_cell_clicked`
+   (не кликабельный). README и CHANGELOG у обоих крейтов обновлены.
+
+2. **`TableConfig::select_all_shortcut: Option<KeyModifiers>`** —
+   Ctrl+C уже встроен (`copy_to_clipboard: true`, TSV в буфер);
+   Ctrl+A — нет, потребитель ловит `ctx.input(...)` вручную и зовёт
+   `state.replace_selection(0..rows.len())`. Хорошо бы аналог: включил
+   флаг → виджет сам обрабатывает Ctrl+A.
+
+3. Наблюдение (не запрос, для сведения): при `filtered` подмене
+   `rows` (внешний фильтр смещает индексы) селект по `source_index`
+   становится «сдвинут». `TableRow::key()` мог бы это чинить, но в
+   лог-таблице стабильного id нет (события анонимны). Ничего чинить в
+   виджете не надо — просто задокументировать в описании `key()`, что
+   для источников без key единственный корректный ответ на внешний
+   фильтр — `state.clear_selection()`.
+
+## 2026-09-22 — egui-listing
+
+Найдены два user-visible пункта при работе с 32-битными и «широкими» образами
+(`r_clmods.dll` — PE32 (80386), большой файл-баннер с несколькими секциями).
+Оба — конфигурационные, VectRE их не может обойти без правки виджета.
+
+1. ☑ *(22.09.2026)* **`AddrFormat::SegOffset` всегда пишет 16 hex-цифр адреса** независимо от
+   разрядности образа. У PE32 (`bits == 32`) 8 верхних нулей — визуальный
+   шум и требует горизонтального скролла на неширокой панели.
+   `compose.rs:209` `format_address` и `compose.rs:232` `address_width_chars`
+   зашиты на 16. VectRE знает `Image::bits()` при открытии, но передать это
+   виджету негде — `ListingConfig::addr_format` — единственная ручка.
+
+   Просьба: либо `AddrFormat::SegOffset { hex_digits: u8 }` (8 / 16, по
+   умолчанию 16 — совместимо), либо `ListingConfig::addr_hex_digits: Option<u8>`
+   рядом с `addr_format`. Ширина колонки `address_width_chars` считалась бы
+   от той же величины. Для VectRE передавать 8 у PE32-образа и 16 у PE32+.
+
+   **Сделано:** `AddrFormat::SegOffset { hex_digits: u8 }` (struct-вариант,
+   BREAKING — старый `AddrFormat::SegOffset` без полей). Удобные
+   конструкторы `AddrFormat::seg_offset()` (16 hex) и
+   `AddrFormat::seg_offset_bits(bits)` (округление вверх, кламп в 1..=16).
+   `format_address` и `address_width_chars` считают ширину от `hex_digits`;
+   значения вне 1..=16 клампятся. Тесты `seg_offset_honors_hex_digits`,
+   `seg_offset_bits_maps_common_widths` в `compose.rs`; демо расширено
+   двумя вариантами (16 / 8 hex). Заодно закрыт побочный долг: в
+   `egui-graph/src/listing.rs` не был покрыт `TokenRef::Prefix` — теперь
+   маппится на `line.prefix`.
+
+2. ☑ *(22.09.2026)* **Многострочные comments рендерятся одной строкой без wrap.** Баннер
+   файла содержит длинные строки диагностик (`PE0064: scanned 5 data
+   section(s) ... 34 vtable(s) from a private type recovery`) — они
+   разворачивают виджет по горизонтали (см. скриншот от 2026-09-22, `; ·
+   PE0064: scanned 5 data section(s) ... which runs past …`), появляется
+   горизонтальный скроллбар.
+
+   Идеально: `LineKind::Comment` умеет wrap внутри допустимой ширины
+   виджета (перенос на границе слов, продолжение под тем же `;`).
+   Реалистично: `ListingConfig::wrap_comments: bool` (по умолчанию false —
+   сохраняем совместимость). VectRE включит для баннера файла (`banner_lines`
+   уже отдаёт целые строки в `LineKind::Comment`); listing-код инструкций
+   останется без wrap, потому что там строки короткие.
+
+   Альтернатива без вмешательства в виджет — VectRE сам режет длинные
+   диагностики на N строк по ~120 символов с ведущим `; · … `. Это
+   costмetic-workaround и живёт в `worker::banner_lines`; предпочтительно
+   виджет, чтобы то же поведение действовало и на комментарии пользователя.
+
+   **Сделано (идеальный вариант):** `ListingConfig::wrap_comments: bool`
+   (default `false`; включён — реальный wrap с семиколон-продолжением,
+   не костыль на стороне источника). При включении `LineKind::Comment`
+   переносится по границе слов до ширины code-области (`\n; ` в позиции
+   разрывов, продолжение стоит под тем же `;`); длинные слова не
+   режутся посередине — уезжают на свою строку целиком, чтобы не
+   портить идентификаторы и адреса в диагностиках.
+
+   Геометрия виджета переведена на **variable row heights** только для
+   wrapped-строк:
+   - `LineCache::row_spans[k]` хранит число визуальных строк на слот
+     (1 для не-wrap строк — старая линейная формула сохраняется без
+     изменений при `wrap_comments = false`, включая fast-path в
+     `row_y`/`line_at_y`/`row_rect`).
+   - `Geometry::row_y` / `line_at_y` / `row_rect` инкрементально
+     консультируются с `&LineCache`: клик по любой visual-строке
+     wrapped-комментария попадает в его логическую строку; следующая
+     строка листинга смещается вниз ровно на `row_span × row_h`.
+   - Ширина code-области в моно-символах положена в `Geometry`; при
+     ресайзе панели (`code_width_chars` меняется) кэш инвалидируется
+     — wrap пересобирается под новую ширину, «дыхания» раскладки нет.
+   - Стрелки xref привязаны к первой visual-строке (там, где семиколон-
+     якорь): переход к wrapped-баннеру приходится на видимую позицию,
+     а не в середину блока текста.
+
+   Публичное API: `ListingState::visual_rows_of(line)` и
+   `cached_lines()` — потребитель может считать высоты visual-строк для
+   миникарты, экспорта скриншотов, HUD-подсказок.
+
+   Тесты `wrap_comment_*` (юнит на компоновку, 4 шт.) + headless-
+   интеграция (`wrap_comments_flag_wraps_banner_and_keeps_other_lines_intact`,
+   `wrap_comments_off_is_bitwise_default_behavior`,
+   `wrap_comments_click_on_wrapped_line_selects_it`,
+   `wrap_comments_next_line_stays_below_wrapped_banner`,
+   `wrap_comments_survives_million_lines_stability` — миллион строк с
+   баннером каждые 1000). В демо появился чекбокс `wrap ;`. Все тесты
+   egui-listing и workspace зелёные, clippy без warnings.
+
+   VectRE может отдавать баннер целой строкой в `LineKind::Comment` —
+   `worker::banner_lines`-костыль больше не нужен.

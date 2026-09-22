@@ -237,7 +237,7 @@ fn char_under(
     if pos.x < g.code_x {
         return None;
     }
-    let row_y = g.row_y(scroll_y, line);
+    let row_y = g.row_y(scroll_y, line, &state.cache);
     let origin = Pos2::new(g.code_origin_x(), row_y + g.row_h * 0.5 - g.text_dy);
     let rel = pos - origin;
     if rel.x < 0.0 || rel.x > galley.rect.width() {
@@ -260,7 +260,7 @@ fn char_boundary(
 ) -> Option<usize> {
     let k = state.cache.slot(line)?;
     let galley = state.cache.galleys[k].as_ref()?;
-    let row_y = g.row_y(scroll_y, line);
+    let row_y = g.row_y(scroll_y, line, &state.cache);
     let origin = Pos2::new(g.code_origin_x(), row_y + g.row_h * 0.5 - g.text_dy);
     let rel = pos - origin;
     if rel.x < 0.0 {
@@ -282,7 +282,7 @@ pub(crate) fn hit_token(
     scroll_y: f32,
     pos: Pos2,
 ) -> Option<(usize, TokenRef)> {
-    let line = g.line_at_y(scroll_y, pos.y)?;
+    let line = g.line_at_y(scroll_y, pos.y, &state.cache)?;
     let ch = char_under(g, state, scroll_y, line, pos)?;
     let k = state.cache.slot(line)?;
     let span = state.cache.codes[k].span_at(ch)?;
@@ -338,7 +338,7 @@ pub(crate) fn handle_pointer(
             .input(|i| i.pointer.press_origin())
             .or_else(|| base.interact_pointer_pos())
         && p.y >= g.body.top() + g.sticky_h
-        && let Some(line) = g.line_at_y(scroll_y, p.y).filter(|&l| l < n)
+        && let Some(line) = g.line_at_y(scroll_y, p.y, &state.cache).filter(|&l| l < n)
     {
         // Якорь — точка нажатия, а не позиция после порога drag: иначе
         // быстрый drag «теряет» первую строку.
@@ -378,7 +378,11 @@ pub(crate) fn handle_pointer(
             ui.ctx().request_repaint();
         }
         let cur = g
-            .line_at_y(scroll_y, p.y.clamp(g.body.top(), g.body.bottom() - 0.01))
+            .line_at_y(
+                scroll_y,
+                p.y.clamp(g.body.top(), g.body.bottom() - 0.01),
+                &state.cache,
+            )
             .unwrap_or(line)
             .min(n - 1);
         if cur != line {
@@ -395,7 +399,7 @@ pub(crate) fn handle_pointer(
             }
             state.char_sel = None;
         } else {
-            let end = match g.line_at_y(scroll_y, p.y) {
+            let end = match g.line_at_y(scroll_y, p.y, &state.cache) {
                 Some(l) if l == line => char_boundary(g, state, scroll_y, line, p).unwrap_or(start),
                 Some(l) if l < line => 0,
                 Some(_) => state.cache.get(line).map_or(start, |(_, c, _, _)| c.chars),
@@ -420,7 +424,7 @@ pub(crate) fn handle_pointer(
     {
         close_popups(state);
         state.char_sel = None;
-        if let Some(line) = g.line_at_y(scroll_y, p.y).filter(|&l| l < n) {
+        if let Some(line) = g.line_at_y(scroll_y, p.y, &state.cache).filter(|&l| l < n) {
             click_select(state, cfg.selection, line, modifiers, events);
             let addr = line_address(source, line, state);
             if state.set_cursor(line, addr) {
@@ -433,7 +437,7 @@ pub(crate) fn handle_pointer(
     // Двойной клик — переход по ссылке.
     if base.double_clicked()
         && let Some(p) = base.interact_pointer_pos()
-        && let Some(line) = g.line_at_y(scroll_y, p.y).filter(|&l| l < n)
+        && let Some(line) = g.line_at_y(scroll_y, p.y, &state.cache).filter(|&l| l < n)
     {
         events.double_clicked = Some(line);
         if cfg.follow_on_double_click {
@@ -455,7 +459,7 @@ pub(crate) fn handle_pointer(
         && let Some(p) = base.interact_pointer_pos()
     {
         close_popups(state);
-        match g.line_at_y(scroll_y, p.y).filter(|&l| l < n) {
+        match g.line_at_y(scroll_y, p.y, &state.cache).filter(|&l| l < n) {
             Some(line) => {
                 state.ctx_target = Some(match hit_token(g, state, scroll_y, p) {
                     Some((l, tr)) => ContextTarget::Token { line: l, token: tr },

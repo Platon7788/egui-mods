@@ -205,6 +205,74 @@ pub fn compose_code(line: &Line, cfg: &ListingConfig, out: &mut CodeText) {
     }
 }
 
+/// Перенести длинный комментарий по границе слов, чтобы поместиться в
+/// `max_chars` символов на визуальную строку. Каждая новая визуальная
+/// строка начинается с `; ` — как продолжение под тем же семиколоном.
+///
+/// Работает только для строк вида [`LineKind::Comment`]: у них
+/// [`compose_code`] уже поставил текст с ведущим `; ` и один спан
+/// `TokenRef::Comment` на всё. Прочие строки этот проход не трогает
+/// (виджет и не должен звать его для них).
+///
+/// Строка не переносится, если `max_chars < 4` (нечего резать) или
+/// уже помещается. Слово длиннее `max_chars - 2` не режется в
+/// середине — уезжает на свою строку целиком, чтобы не портить
+/// идентификаторы и адреса в диагностиках.
+///
+/// Возвращает количество визуальных строк, полученных из одной
+/// логической (`1` — перенос не потребовался).
+pub fn wrap_comment_in_place(code: &mut CodeText, max_chars: usize) -> u32 {
+    if max_chars < 4 || code.chars <= max_chars || !code.text.starts_with("; ") {
+        return 1;
+    }
+    // Оригинальный текст без ведущих `; `.
+    let body: String = code.text.chars().skip(2).collect();
+    let per_line_body = max_chars.saturating_sub(2).max(1);
+
+    let mut new_text = String::with_capacity(code.text.len() + code.text.len() / per_line_body + 4);
+    new_text.push_str("; ");
+    let mut current_body_chars = 0usize;
+
+    for (i, w) in body.split(' ').enumerate() {
+        let wl = w.chars().count();
+        if i == 0 {
+            new_text.push_str(w);
+            current_body_chars = wl;
+            continue;
+        }
+        // Добавляем ' ' + w, если помещается; иначе — переход на новую visual-строку.
+        let with_space = current_body_chars + 1 + wl;
+        if current_body_chars > 0 && with_space > per_line_body {
+            new_text.push_str("\n; ");
+            new_text.push_str(w);
+            current_body_chars = wl;
+        } else {
+            if current_body_chars > 0 {
+                new_text.push(' ');
+                current_body_chars += 1;
+            }
+            new_text.push_str(w);
+            current_body_chars += wl;
+        }
+    }
+
+    let new_chars = new_text.chars().count();
+    let byte_len = new_text.len();
+    let visual_rows = 1 + new_text.chars().filter(|&c| c == '\n').count();
+    code.text = new_text;
+    code.chars = new_chars;
+    code.comment_start = Some(0);
+    code.spans.clear();
+    code.spans.push(TokenSpan {
+        start: 0,
+        end: new_chars,
+        byte_start: 0,
+        byte_end: byte_len,
+        token: TokenRef::Comment,
+    });
+    visual_rows.min(u32::MAX as usize) as u32
+}
+
 /// Адрес по формату. `seg` пустой — сегмент не печатается.
 pub fn format_address(seg: &str, addr: u64, fmt: AddrFormat, out: &mut String) {
     out.clear();
@@ -212,11 +280,12 @@ pub fn format_address(seg: &str, addr: u64, fmt: AddrFormat, out: &mut String) {
         AddrFormat::Compact => {
             let _ = write!(out, "0x{addr:X}");
         }
-        AddrFormat::SegOffset => {
+        AddrFormat::SegOffset { hex_digits } => {
+            let w = (hex_digits as usize).clamp(1, 16);
             if seg.is_empty() {
-                let _ = write!(out, "{addr:016X}");
+                let _ = write!(out, "{addr:0width$X}", width = w);
             } else {
-                let _ = write!(out, "{seg}:{addr:016X}");
+                let _ = write!(out, "{seg}:{addr:0width$X}", width = w);
             }
         }
         AddrFormat::Suffix => {
@@ -237,12 +306,9 @@ pub fn address_width_chars(seg_len: usize, fmt: AddrFormat, max_addr: u64) -> us
     };
     match fmt {
         AddrFormat::Compact => 2 + digits,
-        AddrFormat::SegOffset => {
-            if seg_len == 0 {
-                16
-            } else {
-                seg_len + 1 + 16
-            }
+        AddrFormat::SegOffset { hex_digits } => {
+            let w = (hex_digits as usize).clamp(1, 16);
+            if seg_len == 0 { w } else { seg_len + 1 + w }
         }
         AddrFormat::Suffix => digits + 1,
     }
@@ -429,12 +495,32 @@ mod tests {
         let mut s = String::new();
         format_address(".text", 0x1_4000_1000, AddrFormat::Compact, &mut s);
         assert_eq!(s, "0x140001000");
-        format_address(".text", 0x1_4000_1000, AddrFormat::SegOffset, &mut s);
+        format_address(".text", 0x1_4000_1000, AddrFormat::seg_offset(), &mut s);
         assert_eq!(s, ".text:0000000140001000");
-        format_address("", 0x1_4000_1000, AddrFormat::SegOffset, &mut s);
+        format_address("", 0x1_4000_1000, AddrFormat::seg_offset(), &mut s);
         assert_eq!(s, "0000000140001000");
         format_address(".text", 0x1_4000_1000, AddrFormat::Suffix, &mut s);
         assert_eq!(s, "140001000h");
+    }
+
+    #[test]
+    fn seg_offset_honors_hex_digits() {
+        let mut s = String::new();
+        // PE32: 8 цифр.
+        format_address(".text", 0x0040_1000, AddrFormat::seg_offset_bits(32), &mut s);
+        assert_eq!(s, ".text:00401000");
+        // Пустой сегмент — только адрес нужной ширины.
+        format_address("", 0x1234, AddrFormat::SegOffset { hex_digits: 4 }, &mut s);
+        assert_eq!(s, "1234");
+        // Кламп верхней границы.
+        format_address("", 0x1, AddrFormat::SegOffset { hex_digits: 99 }, &mut s);
+        assert_eq!(s.len(), 16);
+        // Кламп нижней границы (0 → 1).
+        format_address("", 0x1, AddrFormat::SegOffset { hex_digits: 0 }, &mut s);
+        assert_eq!(s, "1");
+        // Адрес шире hex_digits не обрезается (write! расширяет ширину).
+        format_address("", 0xFF_FFFF, AddrFormat::SegOffset { hex_digits: 4 }, &mut s);
+        assert_eq!(s, "FFFFFF");
     }
 
     #[test]
@@ -444,10 +530,105 @@ mod tests {
             "0x140001000".len()
         );
         assert_eq!(
-            address_width_chars(5, AddrFormat::SegOffset, 1),
+            address_width_chars(5, AddrFormat::seg_offset(), 1),
             ".text:0000000000000001".len()
         );
+        // PE32: узкая колонка.
+        assert_eq!(
+            address_width_chars(5, AddrFormat::seg_offset_bits(32), 1),
+            ".text:00000001".len()
+        );
+        // Без сегмента ширина = hex_digits.
+        assert_eq!(
+            address_width_chars(0, AddrFormat::SegOffset { hex_digits: 8 }, 1),
+            8
+        );
         assert_eq!(address_width_chars(0, AddrFormat::Suffix, 0xFFFF), 5);
+    }
+
+    #[test]
+    fn wrap_comment_short_line_untouched() {
+        let mut l = Line::default();
+        LineBuilder::new(&mut l)
+            .kind(LineKind::Comment)
+            .comment("PE0001: ok");
+        let mut c = CodeText::default();
+        compose_code(&l, &cfg(), &mut c);
+        let before = c.text.clone();
+        let rows = crate::compose::wrap_comment_in_place(&mut c, 80);
+        assert_eq!(rows, 1);
+        assert_eq!(c.text, before);
+    }
+
+    #[test]
+    fn wrap_comment_breaks_by_words_with_semicolon_continuation() {
+        let mut l = Line::default();
+        LineBuilder::new(&mut l)
+            .kind(LineKind::Comment)
+            .comment("PE0064 scanned 5 data section(s) with 34 vtable(s) from a private type recovery");
+        let mut c = CodeText::default();
+        compose_code(&l, &cfg(), &mut c);
+        // Ширина 30 символов принудит несколько разрывов.
+        let rows = crate::compose::wrap_comment_in_place(&mut c, 30);
+        assert!(rows >= 2, "должно получиться >1 визуальной строки: {rows}");
+        // Каждая visual-строка начинается с `; ` (continuation-семиколон).
+        for line in c.text.split('\n') {
+            assert!(line.starts_with("; "), "строка без ведущего `; `: {line:?}");
+            assert!(
+                line.chars().count() <= 32,
+                "строка длиннее max_chars+2: {line:?}"
+            );
+        }
+        // Спан комментария на весь текст.
+        assert_eq!(c.spans.len(), 1);
+        assert_eq!(c.spans[0].token, TokenRef::Comment);
+        assert_eq!(c.spans[0].start, 0);
+        assert_eq!(c.spans[0].end, c.chars);
+        assert_eq!(c.comment_start, Some(0));
+    }
+
+    #[test]
+    fn wrap_comment_keeps_long_word_intact() {
+        let mut l = Line::default();
+        LineBuilder::new(&mut l)
+            .kind(LineKind::Comment)
+            .comment("short_prefix VeryLongIdentifierNameThatExceedsWidth end");
+        let mut c = CodeText::default();
+        compose_code(&l, &cfg(), &mut c);
+        let rows = crate::compose::wrap_comment_in_place(&mut c, 20);
+        assert!(rows >= 2);
+        // Длинное слово присутствует целиком одной подстрокой без разрыва.
+        assert!(
+            c.text.contains("VeryLongIdentifierNameThatExceedsWidth"),
+            "длинное слово не должно резаться внутри: {}",
+            c.text
+        );
+    }
+
+    #[test]
+    fn wrap_comment_ignores_too_small_width() {
+        let mut l = Line::default();
+        LineBuilder::new(&mut l)
+            .kind(LineKind::Comment)
+            .comment("aaa bbb ccc");
+        let mut c = CodeText::default();
+        compose_code(&l, &cfg(), &mut c);
+        let before = c.text.clone();
+        let rows = crate::compose::wrap_comment_in_place(&mut c, 3);
+        assert_eq!(rows, 1);
+        assert_eq!(c.text, before, "при слишком узкой полосе wrap не применяется");
+    }
+
+    #[test]
+    fn seg_offset_bits_maps_common_widths() {
+        assert_eq!(AddrFormat::seg_offset_bits(64), AddrFormat::SegOffset { hex_digits: 16 });
+        assert_eq!(AddrFormat::seg_offset_bits(32), AddrFormat::SegOffset { hex_digits: 8 });
+        assert_eq!(AddrFormat::seg_offset_bits(16), AddrFormat::SegOffset { hex_digits: 4 });
+        assert_eq!(AddrFormat::seg_offset_bits(8), AddrFormat::SegOffset { hex_digits: 2 });
+        // Кламп нижней (0-bit).
+        assert_eq!(AddrFormat::seg_offset_bits(0), AddrFormat::SegOffset { hex_digits: 1 });
+        // Кламп верхней (>64-bit).
+        assert_eq!(AddrFormat::seg_offset_bits(255), AddrFormat::SegOffset { hex_digits: 16 });
     }
 
     #[test]

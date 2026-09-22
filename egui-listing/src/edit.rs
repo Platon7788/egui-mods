@@ -137,7 +137,7 @@ pub(crate) fn show_editor(
         }
         return;
     };
-    let row = g.row_rect(scroll_y, line);
+    let row = g.row_rect(scroll_y, line, &state.cache);
     if row.bottom() <= g.body.top() || row.top() >= g.body.bottom() {
         if let Some(ed) = state.editing.take() {
             commit_edit(ed, events);

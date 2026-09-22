@@ -7,6 +7,12 @@
 - `CellKind::Arrow(Dir)` — векторная стрелка направления (`Up`/`Down`/`Left`/`Right`).
   Раньше стрелку рисовали текстом `"↑"`; в UI-шрифтах без этого глифа выходил
   «тофу»-квадрат.
+- `CellKind::Badge { fg, bg, corner_radius }` — «pill» со статусом
+  (уровень лога `INFO`/`WARN`/`ERROR`, статус `OK`/`FAIL`, chip-полоски)
+  с явными цветами. `hug`-ширина (`text + 2·pad`, без минимума 24 px
+  как у `Button`), выравнивание по `col.align`, некликабельный.
+  `corner_radius: None` — pill (`height/2`); `Some(r)` — заданный
+  радиус. Общая `paint::draw_badge` — используется и в `egui-vtree`.
 - `TableRow::cell_texture(col)` / `TableRowCtx::cell_texture` — иконка-текстура
   ячейки (значок exe, миниатюра). В `CellKind::Text` рисуется слева от текста,
   в `CellKind::Icon` — вместо глифа; в узкой колонке не рисуется вовсе.

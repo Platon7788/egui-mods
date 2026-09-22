@@ -5,7 +5,7 @@
 //! `egui-vtree`: у таблицы и дерева одинаковые ячейки, и раньше каждый
 //! крейт рисовал их своей копией кода — визуальные правки расходились.
 
-use egui::{Color32, CornerRadius, Painter, Pos2, Rect, Stroke, StrokeKind, TextureId, Vec2};
+use egui::{Color32, CornerRadius, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, TextureId, Vec2};
 
 use crate::api::{Align, Dir, TableTheme};
 use crate::layout::CELL_PAD_X;
@@ -210,6 +210,86 @@ pub fn draw_checkbox(
     }
 }
 
+/// Внутренний горизонтальный отступ badge (текст → край pill'а).
+pub const BADGE_PAD_X: f32 = 6.0;
+
+/// Высота badge, ограниченная строкой. Совпадает с чекбоксом/кнопкой,
+/// но всегда «сажается» в строку с зазором 2 px сверху и снизу.
+#[must_use]
+pub fn badge_height(row_h: f32) -> f32 {
+    14.0_f32.min((row_h - 2.0).max(6.0))
+}
+
+/// Badge (`CellKind::Badge`): pill с явными `fg`/`bg`.
+///
+/// `content_x0..content_x1` — уже готовые границы **контента ячейки**
+/// (без внешнего `CELL_PAD_X`); вызывающий сам решает, откуда их
+/// брать. У таблицы это `x0 + CELL_PAD_X .. x1 - CELL_PAD_X`, у дерева
+/// — `inner_x0..inner_x1` (там chevron + tree-lines сами вычтены).
+///
+/// - **hug-ширина**: `text + 2 · BADGE_PAD_X`, зажата под ширину
+///   контента. В отличие от `Button` минимума нет — короткая метка
+///   `OK` не «плавает» в широком поле.
+/// - **Выравнивание** — по `align` колонки (`Left`/`Right`/`Center`).
+/// - **Radius**: `corner_radius = None` — pill (`height / 2`), иначе —
+///   заданный радиус (клампится в `0..=height/2`).
+/// - **Не рисуется**, если места нет (< 4 px) — badge с 0 px виден
+///   плохо и путает пустоту с состоянием.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_badge(
+    painter: &Painter,
+    label: &str,
+    content_x0: f32,
+    content_x1: f32,
+    cy: f32,
+    row_h: f32,
+    align: Align,
+    font: &FontId,
+    fg: Color32,
+    bg: Color32,
+    corner_radius: Option<f32>,
+) {
+    let cell_w = (content_x1 - content_x0).max(0.0);
+    if cell_w < 4.0 {
+        return;
+    }
+    let h = badge_height(row_h);
+    let text_g = painter.layout_no_wrap(label.to_owned(), font.clone(), fg);
+    let text_w = text_g.rect.width();
+    let want_w = text_w + BADGE_PAD_X * 2.0;
+    let w = want_w.min(cell_w);
+    let bx0 = match align {
+        Align::Left => content_x0,
+        Align::Right => content_x1 - w,
+        Align::Center => (content_x0 + content_x1 - w) * 0.5,
+    };
+    let rect = Rect::from_min_size(Pos2::new(bx0, cy - h * 0.5), Vec2::new(w, h));
+    let r = corner_radius.unwrap_or(h * 0.5).clamp(0.0, h * 0.5);
+    let cr = CornerRadius::same(r.round() as u8);
+    painter.rect_filled(rect, cr, bg);
+    // Обводка того же тона (немного темнее) — не даёт badge «плыть» на
+    // фонах, близких по яркости; на тёмных темах она малозаметна, на
+    // светлых — держит форму pill'а.
+    painter.rect_stroke(
+        rect,
+        cr,
+        Stroke::new(1.0, blend(bg, Color32::from_black_alpha(40))),
+        StrokeKind::Inside,
+    );
+    // Текст: вертикаль — по mesh_bounds (как в `draw_button`), чтобы
+    // `INFO` стояла ровно, а не над центром pill'а. Если ужали ширину
+    // (want_w > cell_w) — обрезаем текст по бордюру: `Painter::galley`
+    // сам не клипит, поэтому клип через локальный painter.
+    let gy_c = text_g.mesh_bounds.center().y;
+    let text_x = rect.center().x - text_w * 0.5;
+    if want_w <= cell_w {
+        painter.galley(Pos2::new(text_x, rect.center().y - gy_c), text_g, fg);
+    } else {
+        let clip = painter.with_clip_rect(rect);
+        clip.galley(Pos2::new(text_x, rect.center().y - gy_c), text_g, fg);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,5 +309,15 @@ mod tests {
             contrast_ink(Color32::from_rgb(240, 230, 140)),
             Color32::from_rgb(20, 20, 20)
         );
+    }
+
+    #[test]
+    fn badge_height_clamps_to_row_h_with_padding() {
+        assert_eq!(badge_height(20.0), 14.0);
+        assert_eq!(badge_height(12.0), 10.0, "row_h 12 → 10 px (2 px паддинг сверху/снизу)");
+        // Кламп снизу 6 px — pill остаётся видимым даже в очень тонких
+        // строках; выше min(row_h - 2, 14).
+        assert_eq!(badge_height(6.0), 6.0);
+        assert!(badge_height(1.0) >= 6.0, "нижний кламп 6 px");
     }
 }

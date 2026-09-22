@@ -802,15 +802,22 @@ impl eframe::App for App {
                 egui::ComboBox::from_id_salt("addr")
                     .selected_text(match self.cfg.addr_format {
                         AddrFormat::Compact => "0x…",
-                        AddrFormat::SegOffset => ".text:…",
+                        AddrFormat::SegOffset { hex_digits: 16 } => ".text:…16",
+                        AddrFormat::SegOffset { hex_digits: 8 } => ".text:…8",
+                        AddrFormat::SegOffset { .. } => ".text:…",
                         AddrFormat::Suffix => "…h",
                     })
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut self.cfg.addr_format, AddrFormat::Compact, "0x…");
                         ui.selectable_value(
                             &mut self.cfg.addr_format,
-                            AddrFormat::SegOffset,
-                            ".text:…",
+                            AddrFormat::seg_offset(),
+                            ".text:… (16 hex)",
+                        );
+                        ui.selectable_value(
+                            &mut self.cfg.addr_format,
+                            AddrFormat::seg_offset_bits(32),
+                            ".text:… (8 hex)",
                         );
                         ui.selectable_value(&mut self.cfg.addr_format, AddrFormat::Suffix, "…h");
                     });
@@ -824,6 +831,7 @@ impl eframe::App for App {
                 }
                 ui.checkbox(&mut self.cfg.block_striping, "striping");
                 ui.checkbox(&mut self.cfg.sticky_header, "sticky");
+                ui.checkbox(&mut self.cfg.wrap_comments, "wrap ;");
                 ui.separator();
                 let mut kn_on = self.cfg.knowledge.is_some();
                 if ui.checkbox(&mut kn_on, "knowledge").changed() {

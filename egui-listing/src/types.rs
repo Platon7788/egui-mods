@@ -463,15 +463,48 @@ pub struct LineMark {
 }
 
 /// Формат адреса в колонке.
+///
+/// `SegOffset { hex_digits }` фиксирует ширину адресной части — так
+/// раскладка не «дышит» при прокрутке и остаётся выровненной колонка в
+/// колонку. Число цифр 1..=16; для PE32 обычно 8, для PE32+/PE64 — 16.
+/// Значения вне диапазона клампятся при форматировании и подсчёте
+/// ширины колонки.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum AddrFormat {
     /// `0x140001000`
     #[default]
     Compact,
-    /// `.text:0000000140001000`
-    SegOffset,
+    /// `.text:0000000140001000` (16) или `.text:00401000` (8).
+    SegOffset {
+        /// Ширина hex-части адреса. Клампится в 1..=16.
+        hex_digits: u8,
+    },
     /// `140001000h`
     Suffix,
+}
+
+impl AddrFormat {
+    /// `SegOffset` с 16 hex-цифрами (64-битный образ).
+    #[must_use]
+    pub const fn seg_offset() -> Self {
+        Self::SegOffset { hex_digits: 16 }
+    }
+
+    /// `SegOffset` с шириной под разрядность образа (8/16/32/64 →
+    /// 2/4/8/16 hex-цифр). Прочие значения округляются вверх и
+    /// клампятся в 1..=16.
+    #[must_use]
+    pub const fn seg_offset_bits(bits: u8) -> Self {
+        let d = bits.div_ceil(4);
+        let d = if d == 0 {
+            1
+        } else if d > 16 {
+            16
+        } else {
+            d
+        };
+        Self::SegOffset { hex_digits: d }
+    }
 }
 
 #[cfg(test)]

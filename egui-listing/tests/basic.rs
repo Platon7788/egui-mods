@@ -129,9 +129,9 @@ impl Rig {
         }
     }
 
-    fn frame(
+    fn frame<S: ListingSource>(
         &self,
-        src: &Fake,
+        src: &S,
         state: &mut ListingState,
         events: Vec<Event>,
     ) -> (egui_listing::ListingEvents, Vec<egui::OutputCommand>) {
@@ -141,9 +141,9 @@ impl Rig {
 
     /// Как `frame`, но ещё и все тексты кадра (для проверки, что popup
     /// реально нарисован).
-    fn frame_full(
+    fn frame_full<S: ListingSource>(
         &self,
-        src: &Fake,
+        src: &S,
         state: &mut ListingState,
         events: Vec<Event>,
     ) -> (
@@ -206,7 +206,7 @@ fn collect_texts(shape: &egui::Shape, out: &mut Vec<String>) {
     }
 }
 
-fn run_frames(src: &Fake, state: &mut ListingState, frames: usize, size: Vec2) {
+fn run_frames<S: ListingSource>(src: &S, state: &mut ListingState, frames: usize, size: Vec2) {
     let rig = Rig::new(size);
     for _ in 0..frames {
         rig.frame(src, state, vec![]);
@@ -960,4 +960,192 @@ fn line_arrows_window_carries_addresses() {
     assert!(*r.end() > *r.start(), "окно не вырождено: {r:?}");
     assert!(w.contains_address(*r.end()));
     assert!(!w.contains_address(r.end() + 4));
+}
+
+// ─── wrap_comments ────────────────────────────────────────────────────
+
+/// Источник с одной баннерной строкой на 500 символов сверху и
+/// N инструкций дальше. Возвращает `LineKind::Comment` для строки 0.
+struct BannerFake {
+    n: usize,
+    banner: String,
+    build_calls: std::cell::Cell<usize>,
+}
+
+impl BannerFake {
+    fn new(n: usize, banner: &str) -> Self {
+        Self {
+            n,
+            banner: banner.to_owned(),
+            build_calls: std::cell::Cell::new(0),
+        }
+    }
+}
+
+impl ListingSource for BannerFake {
+    fn line_count(&self) -> usize {
+        self.n
+    }
+    fn build_line(&self, i: usize, out: &mut LineBuilder<'_>) {
+        self.build_calls.set(self.build_calls.get() + 1);
+        if i == 0 {
+            out.kind(LineKind::Comment).comment(&self.banner);
+            return;
+        }
+        let addr = 0x4000 + (i as u64) * 4;
+        out.address(addr)
+            .segment(".text")
+            .bytes(&[0x90])
+            .mnemonic("nop");
+    }
+    fn find_by_address(&self, addr: u64) -> Option<usize> {
+        addr.checked_sub(0x4000)
+            .map(|o| (o / 4) as usize)
+            .filter(|&i| i < self.n)
+    }
+    fn version(&self) -> u64 {
+        1
+    }
+}
+
+#[test]
+fn wrap_comments_flag_wraps_banner_and_keeps_other_lines_intact() {
+    let mut rig = Rig::new(Vec2::new(500.0, 400.0));
+    rig.cfg.wrap_comments = true;
+    let banner = "PE0064 scanned data section vtable recovery ".repeat(6);
+    let src = BannerFake::new(200, &banner);
+    let mut state = ListingState::new();
+    rig.frame(&src, &mut state, vec![]);
+    rig.frame(&src, &mut state, vec![]);
+
+    // Строка 0 (баннер) — visual span > 1 после wrap.
+    let span0 = state.visual_rows_of(0);
+    assert!(span0 >= 2, "баннер должен занимать >1 визуальной строки: {span0}");
+    // Остальные строки — 1.
+    for line in state.cached_lines().skip(1) {
+        assert_eq!(state.visual_rows_of(line), 1, "инструкция {line} не должна wrap-иться");
+    }
+}
+
+#[test]
+fn wrap_comments_off_is_bitwise_default_behavior() {
+    let rig = Rig::new(Vec2::new(500.0, 400.0));
+    // rig.cfg.wrap_comments по умолчанию false.
+    let banner = "very long banner line ".repeat(20);
+    let src = BannerFake::new(50, &banner);
+    let mut state = ListingState::new();
+    rig.frame(&src, &mut state, vec![]);
+
+    // Без флага все строки — span 1.
+    for line in state.cached_lines() {
+        assert_eq!(state.visual_rows_of(line), 1);
+    }
+}
+
+#[test]
+fn wrap_comments_click_on_wrapped_line_selects_it() {
+    let mut rig = Rig::new(Vec2::new(420.0, 300.0));
+    rig.cfg.wrap_comments = true;
+    let banner = "word ".repeat(80);
+    let src = BannerFake::new(30, &banner);
+    let mut state = ListingState::new();
+    // 2 кадра: стенд как в других тестах — первый кадр раскачивает scroll.
+    rig.frame(&src, &mut state, vec![]);
+    rig.frame(&src, &mut state, vec![]);
+    let span0 = state.visual_rows_of(0);
+    assert!(span0 >= 2, "wrap ожидается: {span0}");
+
+    // Клик по СЕРЕДИНЕ второй visual-строки баннера (внутри строки 0).
+    let row_h = rig.cfg.row_height(rig.cfg.font_size);
+    let y_second_visual = row_h * 1.5; // сразу под первой визуальной строкой
+    rig.frame(&src, &mut state, click(Pos2::new(220.0, y_second_visual)));
+    assert_eq!(
+        state.cursor_line(),
+        Some(0),
+        "клик по visual-продолжению баннера должен попасть в строку 0"
+    );
+}
+
+#[test]
+fn wrap_comments_next_line_stays_below_wrapped_banner() {
+    // Высокий body — чтобы даже перенесённый на 10+ строк баннер уместился.
+    let mut rig = Rig::new(Vec2::new(420.0, 600.0));
+    rig.cfg.wrap_comments = true;
+    let banner = "payload ".repeat(30);
+    let src = BannerFake::new(30, &banner);
+    let mut state = ListingState::new();
+    rig.frame(&src, &mut state, vec![]);
+    rig.frame(&src, &mut state, vec![]);
+    let span0 = state.visual_rows_of(0);
+    assert!(span0 >= 2, "span0={span0}");
+
+    // Y-центр строки 1 должен быть НИЖЕ визуального конца баннера.
+    let row_h = rig.cfg.row_height(rig.cfg.font_size);
+    let y_row1 = span0 as f32 * row_h + row_h * 0.5;
+    assert!(y_row1 < 600.0, "тест плохо параметризован: y_row1={y_row1}");
+    rig.frame(&src, &mut state, click(Pos2::new(220.0, y_row1)));
+    assert_eq!(state.cursor_line(), Some(1));
+}
+
+#[test]
+fn wrap_comments_survives_million_lines_stability() {
+    // Стресс: миллион строк, каждая 1000-я — баннер. Проверяем что
+    // виджет не паникует, а row_spans для видимых баннеров > 1.
+    let mut rig = Rig::new(Vec2::new(500.0, 400.0));
+    rig.cfg.wrap_comments = true;
+    let banner = "banner text section ".repeat(15);
+    // Класс-переходник: строит и баннер, и инструкции.
+    struct Mixed {
+        banner: String,
+    }
+    impl ListingSource for Mixed {
+        fn line_count(&self) -> usize {
+            1_000_000
+        }
+        fn build_line(&self, i: usize, out: &mut LineBuilder<'_>) {
+            if i.is_multiple_of(1000) {
+                out.kind(LineKind::Comment).comment(&self.banner);
+                return;
+            }
+            let addr = 0x4000 + (i as u64) * 4;
+            out.address(addr)
+                .segment(".text")
+                .bytes(&[0x90])
+                .mnemonic("nop");
+        }
+        fn find_by_address(&self, addr: u64) -> Option<usize> {
+            addr.checked_sub(0x4000)
+                .map(|o| (o / 4) as usize)
+                .filter(|&i| i < 1_000_000)
+        }
+        fn version(&self) -> u64 {
+            1
+        }
+    }
+    let src = Mixed {
+        banner: banner.clone(),
+    };
+    let mut state = ListingState::new();
+    // Начало.
+    rig.frame(&src, &mut state, vec![]);
+    // Прокрутка на строку с баннером (по модулю 1000 с запасом).
+    state.scroll_row = 999.0;
+    rig.frame(&src, &mut state, vec![]);
+    rig.frame(&src, &mut state, vec![]);
+    // Ищем баннер в кэше: строка с индексом кратным 1000.
+    let mut banner_span = None;
+    for line in state.cached_lines() {
+        if line.is_multiple_of(1000) {
+            banner_span = Some(state.visual_rows_of(line));
+            break;
+        }
+    }
+    let sp = banner_span.expect("хотя бы один баннер должен быть виден");
+    assert!(sp >= 2, "баннер занимает >1 визуальной строки: {sp}");
+
+    // Крутанём на середину и на конец — виджет не паникует.
+    state.scroll_row = 500_000.0;
+    rig.frame(&src, &mut state, vec![]);
+    state.scroll_row = 999_990.0;
+    rig.frame(&src, &mut state, vec![]);
 }

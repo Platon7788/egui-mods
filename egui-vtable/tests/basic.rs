@@ -977,6 +977,153 @@ fn t17_cell_texture_shifts_text_and_yields_in_narrow_column() {
     );
 }
 
+// ─── t18: Badge — pill со статусом ────────────────────────────────────
+
+#[test]
+fn t18_badge_renders_as_pill_with_explicit_colors_and_hugs_text() {
+    // Три источника: одна строка с Badge "INFO" (левое выравнивание),
+    // одна с Badge "ERR" (правое), и одна без Badge (Text) — контроль.
+    let rig = Rig::new(Vec2::new(400.0, 200.0));
+    let bg = egui::Color32::from_rgb(60, 120, 60);
+    let fg = egui::Color32::WHITE;
+    let rows = vec![
+        Cell2 {
+            text: "INFO".into(),
+            kind: egui_vtable::CellKind::Badge {
+                fg,
+                bg,
+                corner_radius: None,
+            },
+            texture: None,
+        },
+        Cell2 {
+            text: "ERR".into(),
+            kind: egui_vtable::CellKind::Badge {
+                fg,
+                bg: egui::Color32::from_rgb(180, 60, 60),
+                corner_radius: Some(3.0),
+            },
+            texture: None,
+        },
+        Cell2 {
+            text: "plain".into(),
+            kind: egui_vtable::CellKind::Text,
+            texture: None,
+        },
+    ];
+    let mut cols = cols_2();
+    cols[1] = ColumnDef::new("name").fixed(180.0);
+    let cfg = TableConfig::default();
+    let theme = theme();
+    let mut state = TableState::new();
+    let shapes = flatten(rig.frame(vec![], |ui| {
+        let _ = virtual_table(ui, Id::new("t18"), &rows, 0, &cols, &cfg, &theme, &mut state);
+    }));
+
+    // Badge заливка = rect_filled с цветом bg → находим соответствующий
+    // прямоугольник в шейпах. Строка 0 → Y ≈ header_h + row_h*0.5 ≈ 30.
+    let rects: Vec<&egui::epaint::RectShape> = shapes
+        .iter()
+        .filter_map(|s| match s {
+            Shape::Rect(r) => Some(r),
+            _ => None,
+        })
+        .collect();
+    // Ищем прямоугольник цвета INFO (зелёный) — у Badge заливка bg.
+    let info_badge = rects
+        .iter()
+        .find(|r| r.fill == bg)
+        .expect("прямоугольник Badge INFO");
+    // Ширина hug: text + 2*BADGE_PAD_X (6+6 = 12 px). Точная ширина
+    // зависит от шрифта, но должна быть заметно меньше ширины колонки.
+    assert!(
+        info_badge.rect.width() < 90.0,
+        "hug-ширина, не растянута до колонки (180): w={}",
+        info_badge.rect.width()
+    );
+    assert!(
+        info_badge.rect.width() >= 20.0,
+        "минимум: текст + 2 паддинга: w={}",
+        info_badge.rect.width()
+    );
+
+    // Тексты INFO/ERR отрисованы (нужны для подтверждения содержимого).
+    let texts: Vec<_> = text_shapes(&shapes)
+        .iter()
+        .map(|t| t.galley.text().to_owned())
+        .collect();
+    assert!(texts.iter().any(|t| t == "INFO"), "текст INFO рисуется");
+    assert!(texts.iter().any(|t| t == "ERR"), "текст ERR рисуется");
+    assert!(texts.iter().any(|t| t == "plain"), "text-ячейка не задета");
+}
+
+#[test]
+fn t18_badge_does_not_emit_cell_clicked() {
+    // Badge — статус, не кнопка. Клик по нему не эмиттит `cell_clicked`
+    // (в отличие от `CellKind::Button`).
+    let rig = Rig::new(Vec2::new(400.0, 200.0));
+    let rows = vec![Cell2 {
+        text: "WARN".into(),
+        kind: egui_vtable::CellKind::Badge {
+            fg: egui::Color32::BLACK,
+            bg: egui::Color32::from_rgb(220, 180, 70),
+            corner_radius: None,
+        },
+        texture: None,
+    }];
+    let mut cols = cols_2();
+    cols[1] = ColumnDef::new("name").fixed(180.0);
+    let cfg = TableConfig::default();
+    let theme = theme();
+    let mut state = TableState::new();
+    // Первый кадр — компоновка. Второй — клик по центру ячейки (примерно).
+    rig.frame(vec![], |ui| {
+        let _ = virtual_table(
+            ui,
+            Id::new("t18c"),
+            &rows,
+            0,
+            &cols,
+            &cfg,
+            &theme,
+            &mut state,
+        );
+    });
+    let mut ev = egui_vtable::TableEvents::default();
+    let click_at = Pos2::new(120.0, 30.0);
+    let events = rig.frame(
+        vec![
+            egui::Event::PointerMoved(click_at),
+            egui::Event::PointerButton {
+                pos: click_at,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            },
+            egui::Event::PointerButton {
+                pos: click_at,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Default::default(),
+            },
+        ],
+        |ui| {
+            ev = virtual_table(
+                ui,
+                Id::new("t18c"),
+                &rows,
+                0,
+                &cols,
+                &cfg,
+                &theme,
+                &mut state,
+            );
+        },
+    );
+    let _ = events;
+    assert!(ev.cell_clicked.is_none(), "Badge не кликабельный");
+}
+
 // ── Аудит: panic-guards + Ctrl+A/C без keyboard_nav ──────────────────
 
 #[test]

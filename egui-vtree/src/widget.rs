@@ -587,6 +587,31 @@ pub fn virtual_tree<T: TreeNode>(
                         events.cell_clicked = Some((row.node, c));
                     }
                 }
+                CellKind::Badge {
+                    fg,
+                    bg,
+                    corner_radius,
+                } => {
+                    // Паритет с egui-vtable: используем ту же
+                    // `paint::draw_badge` — одна функция на два крейта,
+                    // чтобы визуальные правки badge не расходились между
+                    // таблицей и деревом. У дерева `inner_x0..inner_x1`
+                    // — уже готовые границы контента (chevron + tree-lines
+                    // вычтены), передаём как есть.
+                    egui_vtable::paint::draw_badge(
+                        &body_painter,
+                        &cell_buf,
+                        inner_x0,
+                        inner_x1,
+                        cy,
+                        row_h,
+                        col.align,
+                        &font,
+                        fg,
+                        bg,
+                        corner_radius,
+                    );
+                }
             }
         }
     }

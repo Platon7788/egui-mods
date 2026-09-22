@@ -26,6 +26,10 @@ Virtual table for [egui](https://github.com/emilk/egui) 0.36 — the widget
     Not a text `"↑"`: UI fonts without that glyph render tofu boxes.
   - `CellKind::Checkbox(bool)` — 14 px checkbox with hover/click; state lives in your data
   - `CellKind::Button` — 14 px pill with label; click emits `TableEvents::cell_clicked`
+  - `CellKind::Badge { fg, bg, corner_radius }` — status pill (`INFO`/`WARN`/`ERR`,
+    `OK`/`FAIL`, chip strips) with explicit colors, hug-width by text (no
+    min unlike `Button`), aligned by `col.align`, non-clickable.
+    `corner_radius: None` = pill (`height/2`); `Some(r)` = a fixed radius.
 - **Cell icons** — `TableRow::cell_texture(col) -> Option<TextureId>` paints
   a square icon (exe icon, thumbnail) sized to the row, left of the text in
   a `Text` cell or in place of the glyph in an `Icon` cell. A column too

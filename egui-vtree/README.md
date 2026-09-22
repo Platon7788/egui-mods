@@ -21,8 +21,9 @@ children.
 
 ## Features (mirrored from egui-vtable)
 
-- Same `CellKind` (`Text` / `Icon` / `Checkbox` / `Button`) with the same
-  events (`cell_clicked`, `checkbox_toggled`).
+- Same `CellKind` (`Text` / `Icon` / `Arrow` / `Checkbox` / `Button` /
+  `Badge { fg, bg, corner_radius }`) with the same events
+  (`cell_clicked`, `checkbox_toggled`).
 - **Inline text editing** — `TreeConfig::text_editable = true` +
   `TreeNode::cell_editable(col) = true`. F2 or double-click opens a
   `TextEdit`; Enter → `TreeEvents::cell_edit_committed`.
@@ -43,8 +44,8 @@ children.
   triangle for a node with no children yet; materialize them when
   `TreeEvents::toggled_expand` fires.
 - **Same cells as `egui-vtable`** — `CellKind::{Text, Icon, Arrow, Checkbox,
-  Button}`, `TreeNode::cell_texture(col)` for icon textures. The painting
-  code is shared with the table crate, not copied.
+  Button, Badge}`, `TreeNode::cell_texture(col)` for icon textures. The
+  painting code is shared with the table crate, not copied.
 
 ## Quick start
 

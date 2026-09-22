@@ -495,6 +495,14 @@ pub struct TableEvents {
 /// - `Checkbox(bool)` — виджет рисует чекбокс, клик → `checkbox_toggled`.
 /// - `Button` — виджет рисует «пилюлю» с текстом из `cell()`, клик →
 ///   `cell_clicked`.
+/// - `Badge { fg, bg, corner_radius }` — «pill» с явными цветами для
+///   статусных меток (уровень лога `INFO`/`WARN`/`ERROR`, статус
+///   `OK`/`FAIL`, chip-полоски). `hug`-ширина по тексту (`text + 2·pad`,
+///   в отличие от `Button` — без минимума 24 px), выравнивание — по
+///   `col.align`. Некликабельный: события `cell_clicked` не эмиттит.
+///   `corner_radius: None` — pill (`height / 2`); `Some(r)` — заданный
+///   радиус. Цвета явные, чтобы источник задавал палитру статусов
+///   независимо от темы.
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub enum CellKind {
     #[default]
@@ -503,6 +511,11 @@ pub enum CellKind {
     Arrow(Dir),
     Checkbox(bool),
     Button,
+    Badge {
+        fg: Color32,
+        bg: Color32,
+        corner_radius: Option<f32>,
+    },
 }
 
 /// Направление стрелки в [`CellKind::Arrow`].

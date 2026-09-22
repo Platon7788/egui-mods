@@ -31,6 +31,7 @@ impl Body {
                 lb.mono(&text[cursor..sp.byte_start], theme.punct);
             }
             let token = match sp.token {
+                TokenRef::Prefix => line.prefix.as_ref(),
                 TokenRef::Mnemonic => line.mnemonic.as_ref(),
                 TokenRef::Operand(i) => line.operands.get(i),
                 TokenRef::Comment => line.comment.as_ref(),

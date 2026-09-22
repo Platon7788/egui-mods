@@ -45,6 +45,14 @@ pub(crate) const FONT_MAX: f32 = 24.0;
 const PROGRESS_H: f32 = 2.0;
 
 /// Геометрия кадра — считается один раз и передаётся во все подсистемы.
+///
+/// Y-функции ([`Geometry::row_y`], [`Geometry::line_at_y`],
+/// [`Geometry::row_rect`]) при выключенном `wrap_comments` — линейные по
+/// `line * row_h`. При включённом — консультируются с
+/// [`crate::state::LineCache::row_spans`] на видимом окне: строка
+/// [`crate::LineKind::Comment`] может занимать несколько базовых `row_h`
+/// подряд. Строки вне кэша ведут себя как span-1 (fallback), стрелки xref
+/// с концами за клипом приемлемо теряют пиксель-точность.
 #[derive(Clone, Debug)]
 pub(crate) struct Geometry {
     pub body: Rect,
@@ -68,6 +76,9 @@ pub(crate) struct Geometry {
     pub scroll_x: f32,
     /// Высота sticky header (0 — нет): строки под ним не «под мышью».
     pub sticky_h: f32,
+    /// Полезная ширина code-области в моно-символах — под неё режется
+    /// [`crate::LineKind::Comment`] при `wrap_comments`.
+    pub code_width_chars: usize,
 }
 
 impl Geometry {
@@ -87,14 +98,43 @@ impl Geometry {
     }
 
     /// Y верхней грани строки `line` при данной прокрутке.
+    ///
+    /// При wrapping учитывает суммарный row-span всех строк от верха
+    /// окна до `line`. Для строк ВНЕ кэша (курсор снаружи, поиск
+    /// адреса) — линейный fallback; на клипе это невидимо.
     #[inline]
-    pub fn row_y(&self, scroll_y: f32, line: usize) -> f32 {
-        self.body.top() + line as f32 * self.row_h - scroll_y
+    pub fn row_y(&self, scroll_y: f32, line: usize, cache: &crate::state::LineCache) -> f32 {
+        let base = self.body.top() + line as f32 * self.row_h - scroll_y;
+        // Быстрая ветка: без wrapping. row_spans пустой ⇒ все =1 ⇒ delta 0.
+        if cache.row_spans.is_empty() {
+            return base;
+        }
+        let first = cache.first;
+        // За пределами кэша — fallback, чтобы стрелки/скролл не паниковали.
+        if line < first {
+            return base;
+        }
+        let end = first + cache.row_spans.len();
+        let stop = line.min(end);
+        // Дополнительные строки, накопленные wrapped-строками от first до line-1.
+        let mut extra: u32 = 0;
+        for k in 0..(stop - first) {
+            extra += cache.row_spans[k].saturating_sub(1);
+        }
+        base + extra as f32 * self.row_h
     }
 
-    /// Индекс строки под координатой `y` (без проверки на `n`).
+    /// Индекс логической строки под координатой `y` (без проверки на `n`).
+    ///
+    /// При wrapping идёт по кэшу инкрементально — клик по любой visual-
+    /// строке wrapped-комментария попадает в его логическую строку.
     #[inline]
-    pub fn line_at_y(&self, scroll_y: f32, y: f32) -> Option<usize> {
+    pub fn line_at_y(
+        &self,
+        scroll_y: f32,
+        y: f32,
+        cache: &crate::state::LineCache,
+    ) -> Option<usize> {
         if y < self.body.top() || y >= self.body.bottom() {
             return None;
         }
@@ -102,16 +142,32 @@ impl Geometry {
         if rel < 0.0 {
             return None;
         }
-        Some((rel / self.row_h).floor() as usize)
+        if cache.row_spans.is_empty() {
+            return Some((rel / self.row_h).floor() as usize);
+        }
+        // Инкрементально ищем строку, чей visual-диапазон содержит rel.
+        let first = cache.first;
+        let mut y0 = first as f32 * self.row_h;
+        for (k, &span) in cache.row_spans.iter().enumerate() {
+            let h = span.max(1) as f32 * self.row_h;
+            if rel < y0 + h {
+                return Some(first + k);
+            }
+            y0 += h;
+        }
+        // За пределами кэша — как обычная строка того же row_h.
+        let past = ((rel - y0) / self.row_h).floor() as usize;
+        Some(first + cache.row_spans.len() + past)
     }
 
-    /// Прямоугольник строки во всю ширину body.
+    /// Прямоугольник строки во всю ширину body (высота = span × row_h).
     #[inline]
-    pub fn row_rect(&self, scroll_y: f32, line: usize) -> Rect {
-        let y0 = self.row_y(scroll_y, line);
+    pub fn row_rect(&self, scroll_y: f32, line: usize, cache: &crate::state::LineCache) -> Rect {
+        let y0 = self.row_y(scroll_y, line, cache);
+        let span = cache.row_span_of(line).max(1) as f32;
         Rect::from_min_max(
             Pos2::new(self.body.left(), y0),
-            Pos2::new(self.body.right(), y0 + self.row_h),
+            Pos2::new(self.body.right(), y0 + span * self.row_h),
         )
     }
 }
@@ -244,7 +300,7 @@ pub fn listing(
     update_stripe_base(state, range.first);
     state
         .cache
-        .rebuild(source, range.first..range.last, cfg, ver);
+        .rebuild(source, range.first..range.last, cfg, ver, g.code_width_chars);
     compute_stripes(state);
     state.top_address = state.cache.lines.iter().find_map(|l| l.address);
     // Пересоздание атласа глифов epaint делает UV кэшированных галлей
@@ -340,7 +396,7 @@ pub fn listing(
     let rows_hovered = ui.rect_contains_pointer(g.rows_rect());
     let hover_line = if rows_hovered && !state.overlay_open() {
         ui.input(|i| i.pointer.hover_pos())
-            .and_then(|p| g.line_at_y(scroll_y, p.y))
+            .and_then(|p| g.line_at_y(scroll_y, p.y, &state.cache))
             .filter(|&l| l < n)
     } else {
         None
@@ -368,7 +424,7 @@ pub fn listing(
     let mut last_pill_addr: Option<u64> = None;
     for k in 0..state.cache.len() {
         let line_idx = state.cache.first + k;
-        let row = g.row_rect(scroll_y, line_idx);
+        let row = g.row_rect(scroll_y, line_idx, &state.cache);
         if row.bottom() <= g.body.top() || row.top() >= g.body.bottom() {
             continue;
         }
@@ -435,6 +491,7 @@ pub fn listing(
         state.cursor_line(),
         theme,
         cfg,
+        &state.cache,
     );
 
     // Sticky header — поверх всего в body.
@@ -667,6 +724,14 @@ fn compute_geometry(
     };
     let code_x = bytes_x + bytes_w;
     let rows_fitting = (body.height() / row_h).floor().max(0.0);
+    // Полезная ширина code-области в моно-символах для wrap_comments.
+    // Резерв 2 символа под линейку скроллбара + запас на округление.
+    let code_width_px = (body.right() - code_x - COL_PAD).max(0.0);
+    let code_width_chars = if char_w > 0.0 {
+        (code_width_px / char_w).floor().max(0.0) as usize
+    } else {
+        0
+    };
     let _ = ui; // резерв: DPI-зависимые поправки.
     Geometry {
         body,
@@ -686,6 +751,7 @@ fn compute_geometry(
         need_bar,
         scroll_x: 0.0,
         sticky_h: 0.0,
+        code_width_chars,
     }
 }
 
@@ -832,7 +898,10 @@ pub(crate) fn code_layout_job(
     mnemonic_color: Option<Color32>,
 ) -> LayoutJob {
     let mut job = LayoutJob::default();
-    job.break_on_newline = false;
+    // Для `wrap_comments` в текст комментария вставляются `\n; ` (см.
+    // `wrap_comment_in_place`), поэтому уважаем переводы строки. У прочих
+    // строк `\n` в code.text не встречается — поведение неизменно.
+    job.break_on_newline = true;
     job.wrap.max_width = f32::INFINITY;
     let mut pos = 0usize;
     let mix = if line.dim { theme.dim_mix } else { 0.0 };

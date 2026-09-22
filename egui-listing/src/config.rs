@@ -110,6 +110,13 @@ pub struct ListingConfig {
     /// Прокрутка целыми строками: колесо накапливается дробно, рисуем по
     /// целой строке — текст на целых пикселях, без мыла (как IDA).
     pub snap_scroll: bool,
+    /// Переносить длинные строки [`crate::LineKind::Comment`] по границе
+    /// слов, чтобы одна баннерная строка не разворачивала весь виджет по
+    /// горизонтали (типовой кейс — многоабзацный `; PE0064: scanned …`).
+    /// Продолжение печатается под ведущим `;`. Инструкции и данные wrap
+    /// не получают — там строки короткие, а стабильная одна-строка-на-адрес
+    /// раскладка важнее.
+    pub wrap_comments: bool,
     /// Рисовать inlay-теги строк (`ListingSource::line_tag` / `knowledge`).
     pub line_tags: bool,
     /// Показывать подсказки при задержке наведения (`ListingSource::hint`
@@ -152,6 +159,7 @@ impl Default for ListingConfig {
             context_menu: true,
             horizontal_scroll: true,
             snap_scroll: true,
+            wrap_comments: false,
             line_tags: true,
             tooltips: true,
             tooltip_delay: 0.4,
