@@ -1,15 +1,17 @@
 //! # egui-modal
 //!
-//! Аккуратное модальное окно для egui. Штатный `Window`/`Modal` из egui
-//! рисует «резиновую» рамку без тени, без затемнённого фона и без набора
-//! кнопок «из коробки». Здесь — карточка с тенью и радиусом, полупрозрачная
-//! подложка, автопозиционирование по центру, focus trap и хоткеи (Enter —
-//! primary, Esc — cancel).
+//! Аккуратное модальное окно для egui. Штатный `egui::Modal` рисует
+//! «голую» рамку: без иконки, без набора кнопок, без хоткеев. Здесь —
+//! карточка с тенью и радиусом, полупрозрачная подложка, автопозиционирование
+//! по центру, focus trap, хоткеи (Enter — primary, Esc — отмена),
+//! прокрутка высокого содержимого с всегда видимым футером, необязательный
+//! крестик, состояние «занято», плавное появление и тема
+//! ([`ModalTheme`]).
 //!
 //! ## Быстрый пример
 //!
 //! ```rust,no_run
-//! # use egui_modal::{Modal, ModalIcon, ButtonKind};
+//! # use egui_modal::{Modal, ModalIcon, ButtonKind, ModalAction};
 //! # let ctx: egui::Context = egui::Context::default();
 //! # let mut open = true;
 //! let out = Modal::new("confirm_delete")
@@ -18,19 +20,42 @@
 //!     .open(&mut open)
 //!     .show(&ctx, |ui, m| {
 //!         ui.label("Это действие нельзя отменить.");
-//!         m.button(ui, "Отмена", ButtonKind::Default).cancel();
-//!         m.button(ui, "Удалить", ButtonKind::Danger).primary();
+//!         m.footer(
+//!             ui,
+//!             |ui, s| {
+//!                 let _ = s.button(ui, "Отмена", ButtonKind::Default).cancel();
+//!             },
+//!             |ui, s| {
+//!                 let _ = s.button(ui, "Удалить", ButtonKind::Danger).primary();
+//!             },
+//!         );
 //!     });
-//! if out.clicked_primary { /* удалить */ }
-//! if out.clicked_cancel { /* закрыть */ }
+//! match out.action {
+//!     Some(ModalAction::Primary) => { /* удалить */ }
+//!     Some(_) => { /* отмена или закрытие */ }
+//!     None => {}
+//! }
 //! ```
+//!
+//! ## Клавиши и порядок отрисовки
+//!
+//! egui раздаёт ввод в порядке отрисовки: код, нарисованный **до** модалки
+//! в том же кадре, видит Enter/Esc раньше неё. Рисуйте модалки в начале
+//! кадра или глушите свои хоткеи, пока [`is_blocking`] возвращает `true`.
+
+mod theme;
+
+pub use theme::{ButtonColors, CLOSE_RED, ModalTheme};
+
+use std::sync::Arc;
 
 use egui::{
-    Align2, Color32, Context, CornerRadius, FontId, Frame, Id, Key, Margin, Response, Sense,
-    Shadow, Stroke, StrokeKind, Ui, Vec2,
+    Align, Align2, Color32, Context, Event, Frame, Galley, Id, Key, Layout, Margin, Modifiers,
+    Response, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2,
 };
 
 /// Тип иконки заголовка. Рисуем сами, чтобы не тянуть шрифтовые зависимости.
+#[non_exhaustive]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ModalIcon {
     Info,
@@ -40,15 +65,70 @@ pub enum ModalIcon {
     Question,
 }
 
-/// Тип кнопки — определяет цвет и приоритет фокуса по умолчанию.
+/// Тип кнопки — определяет цвет и реакцию на Enter.
+#[non_exhaustive]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ButtonKind {
     /// Обычная нейтральная кнопка.
     Default,
     /// Основное действие — акцентный цвет, Enter триггерит.
     Primary,
-    /// Опасное действие — красный акцент, Enter НЕ триггерит (нужен явный клик).
+    /// Опасное действие — цвет `danger`; Enter **не** триггерит (нужен явный
+    /// клик), пока не включено [`Modal::enter_confirms_danger`].
     Danger,
+}
+
+/// Какую кнопку сфокусировать при открытии.
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum InitialFocus {
+    /// По умолчанию: «Отмена», если основное действие — [`ButtonKind::Danger`]
+    /// (Enter/Space тогда безопасно отменяют); иначе фокус не ставится и
+    /// Enter жмёт primary.
+    #[default]
+    Auto,
+    /// Кнопка `.primary()`.
+    Primary,
+    /// Кнопка `.cancel()`.
+    Cancel,
+    /// Не трогать фокус.
+    None,
+}
+
+/// Чем закончилась модалка в этом кадре (одно действие на кадр).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ModalAction {
+    /// Кнопка `.primary()` — кликом, Enter'ом или Enter/Space в фокусе.
+    Primary,
+    /// Кнопка `.cancel()`.
+    Cancel,
+    /// Закрыта без кнопки.
+    Dismissed(DismissReason),
+}
+
+/// Как модалку закрыли без кнопки.
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum DismissReason {
+    /// Esc.
+    Escape,
+    /// Клик по затемнению.
+    Backdrop,
+    /// Крестик в заголовке.
+    CloseButton,
+    /// [`Modal::close`].
+    Programmatic,
+}
+
+/// Есть ли на экране модальный слой (по итогам прошлого кадра) — egui или
+/// этого крейта.
+///
+/// Ввод раздаётся в порядке отрисовки, и код, нарисованный до модалки,
+/// видит её Enter/Esc. Глушите по этому флагу свои хоткеи или рисуйте
+/// модалки раньше остального UI.
+#[must_use]
+pub fn is_blocking(ctx: &Context) -> bool {
+    ctx.memory(|m| m.top_modal_layer().is_some())
 }
 
 /// Билдер модального окна.
@@ -63,14 +143,25 @@ pub struct Modal<'a> {
     close_on_backdrop: bool,
     close_on_escape: bool,
     enter_when_typing: bool,
+    esc_when_typing: bool,
+    enter_confirms_danger: bool,
+    close_button: bool,
+    busy: bool,
+    fade: bool,
+    initial_focus: InitialFocus,
+    theme: Option<ModalTheme>,
 }
 
 impl<'a> Modal<'a> {
     /// Создать модалку с уникальным `id_salt` (обычно строка «purpose»).
+    ///
+    /// Две модалки с одним `id_salt` в одном кадре делят состояние и слой —
+    /// так делать нельзя (egui не отличит их друг от друга). `Debug` нужен
+    /// `egui::Id::new` (отладочные предупреждения о коллизии id).
     #[must_use]
     pub fn new(id_salt: impl std::hash::Hash + std::fmt::Debug) -> Self {
         Self {
-            id: Id::new(("egui-modal", id_salt)),
+            id: base_id(id_salt),
             title: None,
             icon: None,
             open: None,
@@ -80,17 +171,37 @@ impl<'a> Modal<'a> {
             close_on_backdrop: true,
             close_on_escape: true,
             enter_when_typing: false,
+            esc_when_typing: false,
+            enter_confirms_danger: false,
+            close_button: false,
+            busy: false,
+            fade: true,
+            initial_focus: InitialFocus::Auto,
+            theme: None,
         }
     }
 
-    /// Привязать состояние открытости к внешнему `bool`. Esc/крестик/клик
-    /// по фону поставят его в `false`.
+    /// Закрыть модалку с этим `id_salt` программно — например, по событию
+    /// извне. Сработает при ближайшем `show` (в этом или следующем кадре):
+    /// привязанный `bool` станет `false`, `action` —
+    /// `Dismissed(Programmatic)`.
+    pub fn close(ctx: &Context, id_salt: impl std::hash::Hash + std::fmt::Debug) {
+        let frame = ctx.cumulative_frame_nr();
+        let key = close_request_id(base_id(id_salt));
+        ctx.data_mut(|d| d.insert_temp(key, frame));
+    }
+
+    /// Привязать состояние открытости к внешнему `bool`. Esc, клик по фону,
+    /// крестик ([`Self::close_button`]), [`Self::close`] и кнопки
+    /// `.primary()`/`.cancel()` поставят его в `false`.
     #[must_use]
     pub fn open(mut self, open: &'a mut bool) -> Self {
         self.open = Some(open);
         self
     }
 
+    /// Заголовок. Длинный переносится по ширине карточки. Он же — имя
+    /// диалога для AccessKit.
     #[must_use]
     pub fn title(mut self, t: impl Into<String>) -> Self {
         self.title = Some(t.into());
@@ -104,6 +215,10 @@ impl<'a> Modal<'a> {
     }
 
     /// Целевая ширина карточки (высота — auto). По умолчанию 380 px.
+    ///
+    /// Итоговая ширина дополнительно ограничена [`Self::max_width`] и
+    /// шириной экрана за вычетом полей: на узком окне карточка сжимается,
+    /// а не уезжает за край.
     #[must_use]
     pub fn width(mut self, w: f32) -> Self {
         self.width = w;
@@ -116,18 +231,15 @@ impl<'a> Modal<'a> {
         self
     }
 
-    /// Потолок высоты карточки. По умолчанию — высота доступной области
-    /// минус поля.
+    /// Потолок высоты карточки. По умолчанию — высота экрана минус поля; он
+    /// же ограничивает и явное значение. NaN, бесконечность и значения
+    /// меньше минимума заменяются безопасными.
     ///
-    /// Потолок нужен не только чтобы карточка влезала в экран: `Area` с
-    /// `Align2::CENTER_CENTER` позиционируется по размеру **прошлого**
-    /// кадра, поэтому содержимое, занимающее всю доступную высоту
-    /// (`ScrollArea::auto_shrink(false)`, `set_min_height(available)`),
-    /// без потолка растило бы карточку кадр за кадром. С потолком
-    /// «доступная высота» — константа, и размер сходится за один кадр.
-    ///
-    /// Содержимое выше потолка обрезается: если оно может быть сколь
-    /// угодно длинным, оберните его в [`egui::ScrollArea`].
+    /// Тело карточки, не влезающее под потолок, **прокручивается**
+    /// (`ScrollArea`); заголовок и футер ([`ModalMediator::footer`])
+    /// остаются на месте. Кнопки, нарисованные прямо в теле через
+    /// [`ModalMediator::button`], прокручиваются вместе с ним — держите
+    /// действия в футере.
     #[must_use]
     pub fn max_height(mut self, h: f32) -> Self {
         self.max_height = Some(h);
@@ -143,419 +255,800 @@ impl<'a> Modal<'a> {
 
     /// Закрывать по Esc. По умолчанию — да.
     ///
-    /// Esc обрабатывается только у **верхней** модалки и только если не
-    /// открыт ни один popup, после чего клавиша потребляется
-    /// (`InputState::consume_key`) — окно под модалкой на то же нажатие
-    /// уже не среагирует.
+    /// Esc обрабатывается только у **верхней** модалки, не в кадре её
+    /// открытия и только если не открыт ни один popup (Esc сначала закрывает
+    /// выпадающий список внутри карточки). Клавиша потребляется
+    /// (`InputState::consume_key`) — код, нарисованный после модалки, её не
+    /// увидит.
     #[must_use]
     pub fn close_on_escape(mut self, on: bool) -> Self {
         self.close_on_escape = on;
         self
     }
 
-    /// Разрешить Enter как «primary», когда фокус в текстовом поле.
+    /// Показать крестик закрытия в правом углу заголовка. По умолчанию — нет.
     ///
-    /// По умолчанию `false`: `TextEdit` внутри карточки оставляет Enter
-    /// себе, и набор текста не закрывает диалог. Включайте, если в
-    /// карточке однострочное поле и Enter должен означать «подтвердить».
+    /// Цвет — [`ModalTheme::close`] (по умолчанию общий для workspace
+    /// `rgb(220, 90, 90)`), 7 px, без подложки, +20 % яркости при
+    /// наведении. Клик — `Dismissed(CloseButton)`.
+    #[must_use]
+    pub fn close_button(mut self, on: bool) -> Self {
+        self.close_button = on;
+        self
+    }
+
+    /// Разрешить Enter как «primary», когда фокус в текстовом поле карточки.
+    ///
+    /// По умолчанию `false`: `TextEdit` оставляет Enter себе, и набор текста
+    /// не закрывает диалог. Включайте, если в карточке однострочное поле и
+    /// Enter должен означать «подтвердить».
     #[must_use]
     pub fn enter_when_typing(mut self, on: bool) -> Self {
         self.enter_when_typing = on;
         self
     }
 
-    /// Отрисовать. `content` рисует тело + кнопки (через
-    /// `mediator.button(..)`).
+    /// Закрывать по Esc, даже когда фокус в текстовом поле карточки.
     ///
-    /// Возвращает [`ModalOutcome`]: какая кнопка нажата и был ли закрыт.
+    /// По умолчанию `false`: первый Esc только снимает фокус с поля
+    /// (стандарт egui), второй — закрывает диалог. Так случайный Esc не
+    /// теряет набранный текст.
+    #[must_use]
+    pub fn esc_when_typing(mut self, on: bool) -> Self {
+        self.esc_when_typing = on;
+        self
+    }
+
+    /// Разрешить Enter подтверждать `.primary()` вида
+    /// [`ButtonKind::Danger`]. По умолчанию нет — опасное действие только
+    /// явным кликом (или Enter/Space на кнопке в фокусе).
+    #[must_use]
+    pub fn enter_confirms_danger(mut self, on: bool) -> Self {
+        self.enter_confirms_danger = on;
+        self
+    }
+
+    /// Состояние «занято» (идёт операция): в заголовке крутится спиннер,
+    /// кнопки модалки выключены, Esc, клик по фону, крестик и Enter не
+    /// действуют. [`Self::close`] работает.
+    #[must_use]
+    pub fn busy(mut self, on: bool) -> Self {
+        self.busy = on;
+        self
+    }
+
+    /// Плавное появление и исчезновение (по умолчанию — да, длительность —
+    /// [`ModalTheme::fade_time`]).
+    ///
+    /// Исчезновение видно, если после закрытия `show` продолжают вызывать с
+    /// `open(&mut false)`: карточка дорисовывается ещё `fade_time` секунд
+    /// без ввода (содержимое при этом вызывается). Кто вызывает `show`
+    /// только пока открыто, увидит лишь появление.
+    #[must_use]
+    pub fn fade(mut self, on: bool) -> Self {
+        self.fade = on;
+        self
+    }
+
+    /// Какую кнопку сфокусировать при открытии (см. [`InitialFocus`]).
+    /// Кнопка в фокусе обведена кольцом [`ModalTheme::focus_ring`], Enter и
+    /// Space нажимают её.
+    #[must_use]
+    pub fn initial_focus(mut self, f: InitialFocus) -> Self {
+        self.initial_focus = f;
+        self
+    }
+
+    /// Тема модалки. По умолчанию — [`ModalTheme::from_visuals`] активного
+    /// стиля.
+    #[must_use]
+    pub fn theme(mut self, theme: &ModalTheme) -> Self {
+        self.theme = Some(theme.clone());
+        self
+    }
+
+    /// Отрисовать. `content` рисует тело и кнопки (через
+    /// [`ModalMediator::button`] / [`ModalMediator::footer`]).
+    ///
+    /// Возвращает [`ModalOutcome`]: что произошло и открыта ли модалка.
     pub fn show<R>(
-        self,
+        mut self,
         ctx: &Context,
         content: impl FnOnce(&mut Ui, &mut ModalMediator) -> R,
     ) -> ModalOutcome<R> {
         let mut outcome: ModalOutcome<R> = ModalOutcome::empty();
+        let now = ctx.cumulative_frame_nr();
+        let card_id = self.id.with("modal");
+        let layer = egui::LayerId::new(egui::Order::Foreground, card_id);
+        let state_id = card_id.with("state");
+        let mut st: ModalState = ctx.data(|d| d.get_temp(state_id)).unwrap_or_default();
 
-        let open_ref = self.open;
-        let is_open = open_ref.as_deref().copied().unwrap_or(true);
+        let mut open_ref = self.open.take();
+        let mut is_open = open_ref.as_deref().copied().unwrap_or(true);
+
+        // Программное закрытие: запрос этого или прошлого кадра. Старые
+        // запросы (модалка тогда не рисовалась) выбрасываются — иначе
+        // повторное открытие закрылось бы сразу.
+        let close_key = close_request_id(self.id);
+        let requested = ctx.data_mut(|d| d.remove_temp::<u64>(close_key));
+        if is_open && requested.is_some_and(|f| f + 1 >= now) {
+            is_open = false;
+            if let Some(slot) = open_ref.as_deref_mut() {
+                *slot = false;
+            }
+            outcome.was_open = true;
+            outcome.set_action(ModalAction::Dismissed(DismissReason::Programmatic));
+        }
+
+        let fade_time = self
+            .theme
+            .as_ref()
+            .map_or(DEFAULT_FADE_TIME, |t| t.fade_time);
+        let opacity = if self.fade && fade_time > 0.0 {
+            ctx.animate_bool_with_time(card_id.with("fade"), is_open, fade_time)
+        } else if is_open {
+            1.0
+        } else {
+            0.0
+        };
+
+        let geometry = Geometry::new(ctx, &self);
         if !is_open {
+            st.last_frame = None;
+            ctx.data_mut(|d| d.insert_temp(state_id, st));
+            if opacity > 0.0 {
+                // Исчезновение: карточка без ввода и без модального слоя.
+                let _ = self.draw(ctx, &geometry, &mut st, opacity, Mode::Ghost, content);
+            }
             return outcome;
         }
         outcome.was_open = true;
 
-        let card_id = self.id.with("modal");
-        let layer = egui::LayerId::new(egui::Order::Foreground, card_id);
+        // Кадр открытия: Enter/Esc этого кадра модалке не адресованы (тот
+        // же Enter мог её открыть), а две модалки, открытые в одном кадре,
+        // ещё не знают, кто из них верхняя.
+        if st.last_frame.is_none_or(|f| f + 1 < now) {
+            st.opened_frame = now;
+        }
+        let opening = st.opened_frame == now;
+        st.last_frame = Some(now);
 
-        // Focus trap: egui уводит Tab и клики только в верхний модальный
-        // слой. Штатный `egui::Modal` делает ровно это; `UiKind::Modal`
-        // сам по себе — нет.
-        // `top_modal_layer()` отдаёт значение прошлого кадра, поэтому `None`
-        // («модалок не было») означает, что верхняя — мы: только что
-        // зарегистрировались. Иначе первый кадр новой модалки был бы глухим
-        // к Esc и Enter.
+        // Focus trap: egui уводит Tab и клики в верхний модальный слой.
+        // `top_modal_layer()` — значение прошлого кадра; `None` («модалок не
+        // было») значит, что верхняя — мы.
         let is_top = ctx.memory_mut(|m| {
             m.set_modal_layer(layer);
             m.top_modal_layer().is_none_or(|top| top == layer)
         });
         let any_popup_open = egui::Popup::is_any_open(ctx);
+        let keys_live = is_top && !opening && !self.busy;
 
-        // Клавиши: только у верхней модалки и с потреблением — иначе на
-        // одно нажатие реагируют и модалка, и окно под ней.
-        // Именно текстовое поле, а не «любой сфокусированный виджет»:
-        // сфокусированный чекбокс не должен отменять Enter-подтверждение.
-        let typing = ctx.text_edit_focused();
-        let key_enter = is_top
-            && (self.enter_when_typing || !typing)
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
-        let key_esc = is_top
-            && self.close_on_escape
-            && !any_popup_open
-            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
-
-        let mut mediator = ModalMediator {
-            enter_pressed: key_enter,
-            esc_pressed: key_esc,
-            clicked_primary: false,
-            clicked_cancel: false,
-            _phantom: std::marker::PhantomData,
-        };
-
-        // Один Area на весь экран — сначала рисуем ЗАТЕМНЕНИЕ, потом на нём
-        // карточку. Оба лежат в одной paint-очереди этого Area, порядок
-        // гарантирован: сначала прямоугольник фона, затем frame карточки
-        // поверх. Никаких отдельных `layer_painter` — они не гарантируют
-        // z-порядок внутри одной `Order`.
-        let card_w = self.width.min(self.max_width);
-        let screen = ctx.content_rect();
-        let card_max_h = self
-            .max_height
-            .unwrap_or_else(|| (screen.height() - CARD_MARGIN * 2.0).max(TITLE_MIN_H));
-        let mut backdrop_clicked = false;
-        let mut inner_ret: Option<R> = None;
-
-        egui::Area::new(card_id)
-            .kind(egui::UiKind::Modal)
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .order(egui::Order::Foreground)
-            .interactable(true)
-            .sense(egui::Sense::hover())
-            .show(ctx, |ui| {
-                // 1) Затемнение на всю видимую область — как отдельный child
-                //    Ui, чтобы поймать клик «мимо карточки».
-                let mut backdrop_ui = ui.new_child(
-                    egui::UiBuilder::new()
-                        .sense(egui::Sense::click_and_drag())
-                        .max_rect(screen),
-                );
-                backdrop_ui.set_min_size(screen.size());
-                ui.painter().rect_filled(
-                    screen,
-                    CornerRadius::ZERO,
-                    Color32::from_black_alpha(140),
-                );
-                if self.close_on_backdrop {
-                    backdrop_clicked = backdrop_ui.response().clicked();
-                }
-
-                // 2) Карточка — во вложенном scope с собственным sense, чтобы
-                //    клики по карточке не «проваливались» на backdrop.
-                let card_scope = ui.scope_builder(
-                    egui::UiBuilder::new().sense(egui::Sense::click_and_drag()),
-                    |ui| {
-                        let frame = Frame::new()
-                            .fill(ui.visuals().window_fill)
-                            .stroke(Stroke::new(
-                                1.0,
-                                ui.visuals().widgets.noninteractive.bg_stroke.color,
-                            ))
-                            .corner_radius(CornerRadius::same(10))
-                            .inner_margin(Margin::same(0))
-                            .shadow(Shadow {
-                                offset: [0, 12],
-                                blur: 32,
-                                spread: 0,
-                                color: Color32::from_black_alpha(140),
-                            });
-                        frame
-                            .show(ui, |ui| {
-                                ui.set_width(card_w);
-                                // Потолок высоты — константа кадра, а не
-                                // размер прошлого кадра: см. `max_height`.
-                                ui.set_max_height(card_max_h);
-                                if self.title.is_some() || self.icon.is_some() {
-                                    header(ui, &self.title, self.icon);
-                                }
-                                Frame::new()
-                                    .inner_margin(Margin::symmetric(16, 12))
-                                    .show(ui, |ui| content(ui, &mut mediator))
-                                    .inner
-                            })
-                            .inner
-                    },
-                );
-                inner_ret = Some(card_scope.inner);
-            });
-
-        outcome.value = inner_ret;
-        outcome.clicked_primary = mediator.clicked_primary;
-        outcome.clicked_cancel = mediator.clicked_cancel;
-
-        let want_close = mediator.clicked_cancel
-            || mediator.clicked_primary
-            || key_esc
-            || (self.close_on_backdrop && backdrop_clicked);
-        // Esc и клик по фону — это отмена, даже если кнопки `.cancel()` в
-        // карточке нет: иначе вызывающий не отличит «закрыли» от «ничего».
-        if key_esc || (self.close_on_backdrop && backdrop_clicked) {
-            outcome.clicked_cancel = true;
-        }
-        outcome.still_open = !want_close;
-        if let Some(open_slot) = open_ref
-            && want_close
+        // Фокус на начало кадра (до того, как содержимое его поменяет:
+        // однострочный `TextEdit` сам снимает фокус по Enter).
+        let focused_start = ctx.memory(|m| m.focused());
+        let focus_start = focused_start.map(|id| focus_is_inside(ctx, id, layer).unwrap_or(true));
+        let typing_start = focus_start == Some(true) && ctx.text_edit_focused();
+        // Фокус, заказанный до первого показа для виджета, которого ещё нет:
+        // в кадре открытия Area egui рисует содержимое выключенным (проход
+        // измерения) и сам снимает с него фокус — вернём после.
+        if opening
+            && let Some(id) = focused_start
+            && ctx.read_response(id).is_none()
         {
-            *open_slot = false;
+            st.pending_focus = Some(id);
+        }
+
+        let mode = Mode::Live { is_top };
+        let drawn = self.draw(ctx, &geometry, &mut st, opacity, mode, content);
+        let Drawn {
+            value,
+            mut actions,
+            backdrop_clicked,
+            cross_clicked,
+        } = drawn;
+        outcome.value = Some(value);
+
+        // Focus trap после содержимого: теперь видны и виджеты этого
+        // кадра, так что фокус, заказанный приложением до первого показа,
+        // не теряется.
+        if let Some(id) = st.pending_focus {
+            if is_top
+                && ctx.memory(|m| m.focused()).is_none()
+                && focus_is_inside(ctx, id, layer) == Some(true)
+            {
+                ctx.memory_mut(|m| m.request_focus(id));
+            }
+            if !opening {
+                st.pending_focus = None;
+            }
+        }
+        let focus_in_card = is_top && trap_focus(ctx, layer);
+
+        // Esc.
+        let mut dismiss = None;
+        if keys_live && self.close_on_escape && !any_popup_open && take_key(ctx, Key::Escape) {
+            // Esc в поле: egui уже снял фокус в начале кадра — этим нажатие
+            // и ограничивается.
+            if !(st.typing && !self.esc_when_typing) {
+                dismiss = Some(DismissReason::Escape);
+            }
+        }
+        if !self.busy {
+            if cross_clicked {
+                dismiss = Some(DismissReason::CloseButton);
+            } else if self.close_on_backdrop && backdrop_clicked && dismiss.is_none() {
+                dismiss = Some(DismissReason::Backdrop);
+            }
+        }
+
+        // Enter → primary: не в кадре открытия, не повтор, не когда фокус на
+        // виджете карточки (он сам обработает Enter), и только если есть
+        // подходящая primary — иначе клавиша остаётся приложению.
+        let enter_free = match focus_start {
+            None | Some(false) => true,
+            Some(true) => typing_start && self.enter_when_typing,
+        };
+        let enter_target = actions.primary.is_some_and(|p| {
+            p.enabled && (p.kind != ButtonKind::Danger || self.enter_confirms_danger)
+        });
+        if keys_live && enter_free && enter_target && take_key(ctx, Key::Enter) {
+            actions.clicked_primary = true;
+        }
+
+        // Начальный фокус — в кадре открытия, если фокус не внутри.
+        if opening && is_top && !focus_in_card && st.pending_focus.is_none() {
+            let target = match self.initial_focus {
+                InitialFocus::Auto => actions
+                    .primary
+                    .filter(|p| p.kind == ButtonKind::Danger)
+                    .and(actions.cancel),
+                InitialFocus::Primary => actions.primary.map(|p| p.id),
+                InitialFocus::Cancel => actions.cancel,
+                InitialFocus::None => None,
+            };
+            if let Some(id) = target {
+                ctx.memory_mut(|m| m.request_focus(id));
+            }
+        }
+
+        st.typing = focus_in_card && ctx.text_edit_focused();
+        ctx.data_mut(|d| d.insert_temp(state_id, st));
+
+        // Одно действие на кадр; отмена побеждает.
+        if actions.clicked_cancel {
+            outcome.set_action(ModalAction::Cancel);
+        } else if let Some(r) = dismiss {
+            outcome.set_action(ModalAction::Dismissed(r));
+        } else if actions.clicked_primary {
+            outcome.set_action(ModalAction::Primary);
+        }
+        outcome.still_open = outcome.action.is_none();
+        if let Some(slot) = open_ref
+            && !outcome.still_open
+        {
+            *slot = false;
         }
         outcome
     }
-}
 
-/// Помощник, доступный внутри `content`: рисует стандартные кнопки и
-/// принимает `.primary()` / `.cancel()` — по этим тегам Enter и Esc
-/// триггерят нужное действие даже без клика мыши.
-pub struct ModalMediator<'a> {
-    enter_pressed: bool,
-    esc_pressed: bool,
-    clicked_primary: bool,
-    clicked_cancel: bool,
-    _phantom: std::marker::PhantomData<&'a ()>,
-}
+    /// Нарисовать карточку (живую или гаснущую).
+    fn draw<R>(
+        &self,
+        ctx: &Context,
+        g: &Geometry,
+        st: &mut ModalState,
+        opacity: f32,
+        mode: Mode,
+        content: impl FnOnce(&mut Ui, &mut ModalMediator) -> R,
+    ) -> Drawn<R> {
+        let card_id = self.id.with("modal");
+        let (live, is_top) = match mode {
+            Mode::Live { is_top } => (true, is_top),
+            Mode::Ghost => (false, true),
+        };
+        let busy = self.busy || !live;
+        let mut backdrop_clicked = false;
+        let mut cross_clicked = false;
 
-impl<'a> ModalMediator<'a> {
-    /// Нарисовать кнопку. Возвращает `ButtonHandle`, на котором `.primary()`
-    /// / `.cancel()` объявят её основным / отменным действием.
-    #[must_use]
-    pub fn button<'b>(
-        &'b mut self,
-        ui: &mut Ui,
-        label: impl Into<String>,
-        kind: ButtonKind,
-    ) -> ButtonHandle<'a, 'b> {
-        let label = label.into();
-        let resp = paint_modal_button(ui, &label, kind);
-        ButtonHandle {
-            resp,
-            mediator: self,
-            kind,
+        let inner = egui::Area::new(card_id)
+            .kind(egui::UiKind::Modal)
+            .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+            .order(egui::Order::Foreground)
+            .interactable(live)
+            .fade_in(false)
+            .sense(Sense::hover())
+            .show(ctx, |ui| {
+                ui.multiply_opacity(opacity);
+                let theme = self
+                    .theme
+                    .clone()
+                    .unwrap_or_else(|| ModalTheme::from_visuals(ui.visuals()));
+
+                // 1) Затемнение — отдельный child Ui с кликом «мимо карточки».
+                //    Sense без FOCUSABLE: подложка не должна попадать в Tab.
+                let mut backdrop = ui.new_child(
+                    UiBuilder::new()
+                        .sense(Sense::CLICK | Sense::DRAG)
+                        .max_rect(g.screen),
+                );
+                backdrop.set_min_size(g.screen.size());
+                // Под несколькими модалками затемняет только верхняя.
+                if is_top {
+                    ui.painter().rect_filled(g.screen, 0.0, theme.backdrop);
+                }
+                backdrop_clicked = live && backdrop.response().clicked();
+
+                // 2) Карточка — во вложенном scope со своим sense (тоже без
+                //    FOCUSABLE), чтобы клики не «проваливались» на подложку.
+                ui.scope_builder(UiBuilder::new().sense(Sense::CLICK | Sense::DRAG), |ui| {
+                    let title = self.title.clone();
+                    ctx.accesskit_node_builder(ui.unique_id(), |node| {
+                        node.set_role(egui::accesskit::Role::Dialog);
+                        node.set_modal();
+                        if let Some(t) = title {
+                            node.set_label(t);
+                        }
+                    });
+                    Frame::new()
+                        .fill(theme.card_fill)
+                        .stroke(theme.card_stroke)
+                        .corner_radius(theme.corner_radius)
+                        .inner_margin(Margin::ZERO)
+                        .shadow(theme.shadow)
+                        .show(ui, |ui| {
+                            ui.set_width(g.card_w);
+                            ui.set_max_height(g.card_max_h);
+                            let top = ui.cursor().min.y;
+                            if self.title.is_some()
+                                || self.icon.is_some()
+                                || self.close_button
+                                || self.busy
+                            {
+                                let close_id = self.close_button.then(|| close_id(card_id));
+                                cross_clicked = header(
+                                    ui,
+                                    &theme,
+                                    self.title.as_deref(),
+                                    self.icon,
+                                    close_id,
+                                    self.busy,
+                                ) && live;
+                            }
+                            let header_h = ui.cursor().min.y - top;
+                            body_and_footer(ui, g, st, header_h, card_id, theme, busy, content)
+                        })
+                        .inner
+                })
+                .inner
+            })
+            .inner;
+        let (value, actions) = inner;
+        Drawn {
+            value,
+            actions,
+            backdrop_clicked,
+            cross_clicked,
         }
     }
+}
 
-    /// Провести под контентом «футер» с симметричной раскладкой кнопок:
-    /// левый набор жмётся к левому краю карточки, правый — к правому.
-    /// Отступы от краёв одинаковые (наследуются от `inner_margin` карточки).
+/// Тело (прокрутка) и футер (всегда виден) карточки.
+///
+/// Футер рисуется в собственном `Ui` под телом: [`ModalMediator::footer`]
+/// вызывается изнутри содержимого, но попадает сюда, а не в прокрутку.
+/// Его место считается по высоте тела прошлого прохода; если оно
+/// изменилось, проход перерисовывается (`request_discard`) — egui сделает
+/// это в том же кадре.
+#[allow(clippy::too_many_arguments)]
+fn body_and_footer<R>(
+    ui: &mut Ui,
+    g: &Geometry,
+    st: &mut ModalState,
+    header_h: f32,
+    card_id: Id,
+    theme: ModalTheme,
+    busy: bool,
+    content: impl FnOnce(&mut Ui, &mut ModalMediator) -> R,
+) -> (R, Actions) {
+    Frame::new()
+        .inner_margin(Margin::symmetric(BODY_PAD_X as i8, BODY_PAD_Y as i8))
+        .show(ui, |ui| {
+            let gap = ui.spacing().item_spacing.y;
+            let body_max =
+                (g.card_max_h - header_h - st.footer_h - BODY_PAD_Y * 2.0).max(MIN_BODY_H);
+            let predicted = st.body_h.min(body_max);
+            let body_top = ui.cursor().min.y;
+            let footer_rect = egui::Rect::from_min_size(
+                pos2(ui.max_rect().left(), body_top + predicted + gap),
+                vec2(ui.available_width(), g.card_max_h),
+            );
+            let footer_ui = ui.new_child(
+                UiBuilder::new()
+                    .max_rect(footer_rect)
+                    .layout(Layout::top_down(Align::Min)),
+            );
+            let mut mediator = ModalMediator {
+                actions: Actions::default(),
+                theme,
+                busy,
+                footer_ui: Some(footer_ui),
+                footer_used: false,
+            };
+            let scroll = egui::ScrollArea::vertical()
+                .id_salt(card_id.with("body"))
+                .max_height(body_max)
+                .auto_shrink([false, true])
+                .show(ui, |ui| content(ui, &mut mediator));
+            let shown = scroll.inner_rect.height();
+            let footer_h = match mediator.footer_ui.take() {
+                Some(f) if mediator.footer_used => f.min_rect().height() + gap,
+                _ => 0.0,
+            };
+            if footer_h > 0.0 {
+                ui.allocate_space(vec2(ui.available_width(), footer_h - gap));
+            }
+            let moved = (shown - predicted).abs() > 0.5 || (footer_h - st.footer_h).abs() > 0.5;
+            st.body_h = scroll.content_size.y;
+            st.footer_h = footer_h;
+            if moved && !ui.ctx().will_discard() {
+                ui.ctx().request_discard("egui-modal: раскладка футера");
+            }
+            (scroll.inner, mediator.actions)
+        })
+        .inner
+}
+
+/// Геометрия карточки на этот кадр.
+struct Geometry {
+    screen: egui::Rect,
+    card_w: f32,
+    card_max_h: f32,
+}
+
+impl Geometry {
+    fn new(ctx: &Context, m: &Modal<'_>) -> Self {
+        let screen = ctx.content_rect();
+        Self {
+            screen,
+            card_w: card_width(m.width, m.max_width, screen.width()),
+            card_max_h: card_max_height(m.max_height, screen.height()),
+        }
+    }
+}
+
+#[derive(Copy, Clone)]
+enum Mode {
+    Live { is_top: bool },
+    Ghost,
+}
+
+struct Drawn<R> {
+    value: R,
+    actions: Actions,
+    backdrop_clicked: bool,
+    cross_clicked: bool,
+}
+
+/// Состояние модалки между кадрами (`Context::data`, по id карточки).
+#[derive(Clone, Copy, Default)]
+struct ModalState {
+    /// Кадр последнего живого показа.
+    last_frame: Option<u64>,
+    /// Кадр открытия.
+    opened_frame: u64,
+    /// В конце прошлого кадра фокус был в текстовом поле карточки.
+    typing: bool,
+    /// Полная высота содержимого тела.
+    body_h: f32,
+    /// Высота футера с зазором.
+    footer_h: f32,
+    /// Фокус, заказанный приложением до первого показа (см. `Modal::show`).
+    pending_focus: Option<Id>,
+}
+
+// ─── Кнопки ──────────────────────────────────────────────────────────
+
+/// Зарегистрированная `.primary()`.
+#[derive(Copy, Clone)]
+struct PrimaryTarget {
+    id: Id,
+    kind: ButtonKind,
+    enabled: bool,
+}
+
+/// Что кнопки сообщили за кадр.
+#[derive(Default)]
+struct Actions {
+    clicked_primary: bool,
+    clicked_cancel: bool,
+    primary: Option<PrimaryTarget>,
+    cancel: Option<Id>,
+}
+
+impl Actions {
+    fn merge(&mut self, o: Self) {
+        self.clicked_primary |= o.clicked_primary;
+        self.clicked_cancel |= o.clicked_cancel;
+        self.primary = self.primary.or(o.primary);
+        self.cancel = self.cancel.or(o.cancel);
+    }
+}
+
+/// Помощник внутри `content`: рисует кнопки модалки и принимает
+/// `.primary()` / `.cancel()` — по этим тегам Enter и начальный фокус
+/// находят нужное действие.
+pub struct ModalMediator {
+    actions: Actions,
+    theme: ModalTheme,
+    busy: bool,
+    footer_ui: Option<Ui>,
+    footer_used: bool,
+}
+
+impl ModalMediator {
+    /// Нарисовать кнопку в текущем месте `ui` (в теле — прокручивается
+    /// вместе с ним; для действий используйте [`Self::footer`]).
     ///
-    /// Внутри замыканий используйте [`FooterSide::button`] — она принимает
-    /// те же аргументы, что и [`ModalMediator::button`], и позволяет пометить
-    /// кнопку `.primary()` / `.cancel()`.
+    /// Кнопка рисуется при `.primary()` / `.cancel()` / `.plain()` (или при
+    /// отбрасывании handle), поэтому [`ButtonHandle::enabled`] успевает
+    /// повлиять на вид и клики.
+    pub fn button<'b>(
+        &'b mut self,
+        ui: &'b mut Ui,
+        label: impl Into<String>,
+        kind: ButtonKind,
+    ) -> ButtonHandle<'b> {
+        ButtonHandle::new(
+            ui,
+            &mut self.actions,
+            &self.theme,
+            self.busy,
+            label.into(),
+            kind,
+        )
+    }
+
+    /// Модалка в состоянии «занято» ([`Modal::busy`]).
+    #[must_use]
+    pub fn is_busy(&self) -> bool {
+        self.busy
+    }
+
+    /// Футер с симметричной раскладкой кнопок: левый набор жмётся к левому
+    /// краю карточки, правый — к правому.
+    ///
+    /// Футер **не прокручивается**: где бы в содержимом ни был вызов, он
+    /// рисуется в отдельной зоне под телом карточки. Аргумент `ui` оставлен
+    /// для совместимости и не используется. Внутри замыканий — кнопки
+    /// [`FooterSide::button`] и [`FooterSide::dont_ask_again`].
     pub fn footer(
         &mut self,
         ui: &mut Ui,
-        left: impl FnOnce(&mut Ui, &mut FooterSide),
-        right: impl FnOnce(&mut Ui, &mut FooterSide),
+        left: impl FnOnce(&mut Ui, &mut FooterSide<'_>),
+        right: impl FnOnce(&mut Ui, &mut FooterSide<'_>),
     ) {
-        ui.add_space(6.0);
-        // Каждой стороне даём собственный `FooterSide` — так избегаем
-        // одновременного `&mut` на `self` из двух замыканий (rustc отклоняет).
-        let mut left_side = FooterSide::from_mediator(self);
-        let mut right_side = FooterSide::from_mediator(self);
+        let Self {
+            actions,
+            theme,
+            busy,
+            footer_ui,
+            footer_used,
+        } = self;
+        let target: &mut Ui = match footer_ui.as_mut() {
+            Some(f) => f,
+            None => ui,
+        };
+        *footer_used = true;
+        target.add_space(FOOTER_GAP);
+        let theme: &ModalTheme = theme;
+        let mut left_side = FooterSide::new(theme, *busy);
+        let mut right_side = FooterSide::new(theme, *busy);
         egui::Sides::new().spacing(8.0).show(
-            ui,
+            target,
             |ui| left(ui, &mut left_side),
             |ui| right(ui, &mut right_side),
         );
-        self.clicked_primary |= left_side.clicked_primary | right_side.clicked_primary;
-        self.clicked_cancel |= left_side.clicked_cancel | right_side.clicked_cancel;
+        actions.merge(left_side.actions);
+        actions.merge(right_side.actions);
     }
 }
 
-/// Одна из двух сторон футера. Держит копии enter/esc-флагов и локальные
-/// clicked_primary/clicked_cancel; после `Sides::show` их результат
-/// сливается обратно в [`ModalMediator`].
-pub struct FooterSide {
-    enter_pressed: bool,
-    esc_pressed: bool,
-    clicked_primary: bool,
-    clicked_cancel: bool,
+/// Одна из двух сторон футера: свои флаги кнопок, после `Sides::show`
+/// сливаются в [`ModalMediator`].
+pub struct FooterSide<'m> {
+    actions: Actions,
+    theme: &'m ModalTheme,
+    busy: bool,
 }
 
-impl FooterSide {
-    fn from_mediator(m: &ModalMediator<'_>) -> Self {
+impl<'m> FooterSide<'m> {
+    fn new(theme: &'m ModalTheme, busy: bool) -> Self {
         Self {
-            enter_pressed: m.enter_pressed,
-            esc_pressed: m.esc_pressed,
-            clicked_primary: false,
-            clicked_cancel: false,
+            actions: Actions::default(),
+            theme,
+            busy,
         }
     }
 
-    /// Нарисовать кнопку в футере (75 × 24, тот же стиль, что и у
-    /// [`ModalMediator::button`]).
-    #[must_use]
+    /// Кнопка футера (ширина по тексту, минимум 75 px; высота 24 px) —
+    /// как [`ModalMediator::button`].
     pub fn button<'s>(
         &'s mut self,
-        ui: &mut Ui,
+        ui: &'s mut Ui,
         label: impl Into<String>,
         kind: ButtonKind,
-    ) -> FooterButtonHandle<'s> {
-        let resp = paint_modal_button(ui, &label.into(), kind);
-        FooterButtonHandle {
-            resp,
-            side: self,
+    ) -> ButtonHandle<'s> {
+        ButtonHandle::new(
+            ui,
+            &mut self.actions,
+            self.theme,
+            self.busy,
+            label.into(),
             kind,
-        }
+        )
+    }
+
+    /// Флажок «Больше не спрашивать» (подпись — `label`). Выключен, пока
+    /// модалка «занята».
+    pub fn dont_ask_again(
+        &mut self,
+        ui: &mut Ui,
+        value: &mut bool,
+        label: impl Into<egui::WidgetText>,
+    ) -> Response {
+        ui.add_enabled(!self.busy, egui::Checkbox::new(value, label))
     }
 }
 
-/// Handle кнопки в футере.
-pub struct FooterButtonHandle<'s> {
-    resp: Response,
-    side: &'s mut FooterSide,
+/// Handle кнопки футера — тот же тип, что [`ButtonHandle`].
+pub type FooterButtonHandle<'s> = ButtonHandle<'s>;
+
+/// Кнопка модалки до отрисовки. Пометьте её `.primary()` (Enter),
+/// `.cancel()` или `.plain()`; [`Self::enabled`] — до этого.
+///
+/// Отброшенный handle рисует кнопку как `.plain()`.
+#[must_use = "пометьте кнопку .primary() / .cancel() / .plain()"]
+pub struct ButtonHandle<'b> {
+    ui: &'b mut Ui,
+    actions: &'b mut Actions,
+    theme: &'b ModalTheme,
+    rect: egui::Rect,
+    id: Id,
+    galley: Arc<Galley>,
     kind: ButtonKind,
+    enabled: bool,
+    done: bool,
 }
 
-impl FooterButtonHandle<'_> {
-    pub fn primary(self) -> Response {
-        let is_click = self.resp.clicked();
-        let is_enter = self.side.enter_pressed && !matches!(self.kind, ButtonKind::Danger);
-        if is_click || is_enter {
-            self.side.clicked_primary = true;
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum Role {
+    Primary,
+    Cancel,
+    Plain,
+}
+
+impl<'b> ButtonHandle<'b> {
+    fn new(
+        ui: &'b mut Ui,
+        actions: &'b mut Actions,
+        theme: &'b ModalTheme,
+        busy: bool,
+        label: String,
+        kind: ButtonKind,
+    ) -> Self {
+        // Одна раскладка на кнопку: цвет подставляется при отрисовке.
+        let galley =
+            ui.painter()
+                .layout_no_wrap(label, theme.button_font.clone(), Color32::PLACEHOLDER);
+        let desired = vec2(
+            (galley.size().x + BUTTON_PAD_X * 2.0).max(BUTTON_MIN_W),
+            BUTTON_H,
+        );
+        let (rect, alloc) = ui.allocate_exact_size(desired, Sense::hover());
+        Self {
+            ui,
+            actions,
+            theme,
+            rect,
+            id: alloc.id.with("modal-button"),
+            galley,
+            kind,
+            enabled: !busy,
+            done: false,
         }
-        self.resp
     }
-    pub fn cancel(self) -> Response {
-        if self.resp.clicked() || self.side.esc_pressed {
-            self.side.clicked_cancel = true;
+
+    /// Включить/выключить кнопку. Выключенная не нажимается, не берёт фокус
+    /// и не реагирует на Enter. «Занятая» модалка выключает все кнопки.
+    pub fn enabled(mut self, on: bool) -> Self {
+        self.enabled &= on;
+        self
+    }
+
+    /// Основное действие: клик, Enter (кроме [`ButtonKind::Danger`], см.
+    /// [`Modal::enter_confirms_danger`]) или Enter/Space в фокусе.
+    pub fn primary(mut self) -> Response {
+        self.finish(Role::Primary)
+    }
+
+    /// Отмена: клик или Enter/Space в фокусе. Esc, крестик и фон дают
+    /// `Dismissed`, но тоже выставляют `clicked_cancel`.
+    pub fn cancel(mut self) -> Response {
+        self.finish(Role::Cancel)
+    }
+
+    /// Обычная кнопка — без привязки к Enter/Esc.
+    pub fn plain(mut self) -> Response {
+        self.finish(Role::Plain)
+    }
+
+    fn finish(&mut self, role: Role) -> Response {
+        self.done = true;
+        let sense = if self.enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        };
+        let resp = self.ui.interact(self.rect, self.id, sense);
+        paint_button(
+            self.ui,
+            self.theme,
+            &resp,
+            &self.galley,
+            self.kind,
+            self.enabled,
+        );
+        let clicked = self.enabled && resp.clicked();
+        match role {
+            Role::Primary => {
+                if self.actions.primary.is_none() {
+                    self.actions.primary = Some(PrimaryTarget {
+                        id: self.id,
+                        kind: self.kind,
+                        enabled: self.enabled,
+                    });
+                }
+                self.actions.clicked_primary |= clicked;
+            }
+            Role::Cancel => {
+                if self.actions.cancel.is_none() && self.enabled {
+                    self.actions.cancel = Some(self.id);
+                }
+                self.actions.clicked_cancel |= clicked;
+            }
+            Role::Plain => {}
         }
-        self.resp
-    }
-    pub fn plain(self) -> Response {
-        self.resp
+        resp
     }
 }
 
-/// Минимальная ширина кнопки и отступ текста от краёв.
-const BUTTON_MIN_W: f32 = 75.0;
-const BUTTON_PAD_X: f32 = 12.0;
-const BUTTON_H: f32 = 24.0;
-
-/// Цвета кнопки — из активной темы (`egui::Visuals`), а не захардкоженные:
-/// акцент берётся из `selection.stroke`, опасное действие — из
-/// `error_fg_color`, поэтому модалка следует теме приложения.
-fn button_colors(visuals: &egui::Visuals, kind: ButtonKind) -> (Color32, Color32) {
-    match kind {
-        ButtonKind::Default => (
-            visuals.widgets.inactive.bg_fill,
-            visuals.widgets.inactive.fg_stroke.color,
-        ),
-        ButtonKind::Primary => {
-            let bg = visuals.selection.stroke.color;
-            (bg, contrast_ink(bg))
+impl Drop for ButtonHandle<'_> {
+    fn drop(&mut self) {
+        if !self.done {
+            let _ = self.finish(Role::Plain);
         }
-        ButtonKind::Danger => {
-            let bg = visuals.error_fg_color;
-            (bg, contrast_ink(bg))
-        }
-    }
-}
-
-/// Чёрный или белый текст — по яркости заливки (ITU-R BT.601).
-fn contrast_ink(bg: Color32) -> Color32 {
-    let l = 0.299 * f32::from(bg.r()) + 0.587 * f32::from(bg.g()) + 0.114 * f32::from(bg.b());
-    if l > 150.0 {
-        Color32::from_rgb(20, 20, 20)
-    } else {
-        Color32::WHITE
-    }
-}
-
-fn paint_modal_button(ui: &mut Ui, label: &str, kind: ButtonKind) -> Response {
-    let (bg, fg) = button_colors(ui.visuals(), kind);
-    let font = FontId::proportional(12.5);
-    // Ширина — по тексту: длинные подписи («Не сохранять», «Autoanalyze»)
-    // раньше вылезали за фиксированные 75 px.
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), font.clone(), fg);
-    let desired = Vec2::new(
-        (galley.rect.width() + BUTTON_PAD_X * 2.0).max(BUTTON_MIN_W),
-        BUTTON_H,
-    );
-    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
-    let hover = resp.hovered();
-    let pressed = resp.is_pointer_button_down_on();
-    let color = if pressed {
-        multiply(bg, 0.85)
-    } else if hover {
-        multiply(bg, 1.1)
-    } else {
-        bg
-    };
-    ui.painter().rect_filled(rect, CornerRadius::same(4), color);
-    ui.painter().rect_stroke(
-        rect,
-        CornerRadius::same(4),
-        Stroke::new(1.0, multiply(bg, 0.75)),
-        StrokeKind::Inside,
-    );
-    ui.painter()
-        .text(rect.center(), Align2::CENTER_CENTER, label, font, fg);
-    resp
-}
-
-/// Возвращаемое значение вокруг `button()`. Позволяет пометить кнопку как
-/// `primary()` (Enter будет её триггерить) или `cancel()` (Esc/крестик).
-pub struct ButtonHandle<'a, 'b> {
-    resp: Response,
-    mediator: &'b mut ModalMediator<'a>,
-    kind: ButtonKind,
-}
-
-impl<'a, 'b> ButtonHandle<'a, 'b> {
-    /// Пометить как основное действие. Enter триггерит **только** если
-    /// это не `Danger` (там нужен явный клик по UX-соображениям).
-    pub fn primary(self) -> Response {
-        let is_click = self.resp.clicked();
-        let is_enter = self.mediator.enter_pressed && !matches!(self.kind, ButtonKind::Danger);
-        if is_click || is_enter {
-            self.mediator.clicked_primary = true;
-        }
-        self.resp
-    }
-
-    /// Пометить как отменное действие. Esc сработает как клик.
-    pub fn cancel(self) -> Response {
-        if self.resp.clicked() || self.mediator.esc_pressed {
-            self.mediator.clicked_cancel = true;
-        }
-        self.resp
-    }
-
-    /// Обычная кнопка — без Enter/Esc-хука.
-    pub fn plain(self) -> Response {
-        self.resp
     }
 }
 
 /// Что вернула модалка.
+#[must_use]
 pub struct ModalOutcome<R> {
     /// Модалка была открыта **в начале** этого кадра и её содержимое
     /// отрисовано. Закрытие в этом же кадре значение не меняет — см.
     /// [`Self::still_open`].
     pub was_open: bool,
-    /// Модалка остаётся открытой после этого кадра. `false` в кадре
-    /// закрытия — удобно для «пока открыта, не обрабатывать хоткеи».
+    /// Модалка остаётся открытой после этого кадра.
     pub still_open: bool,
+    /// Итог кадра: одно действие; при одновременных «отмене» и «primary»
+    /// побеждает отмена.
+    pub action: Option<ModalAction>,
+    /// `action == Some(Primary)`. Никогда не `true` вместе с
+    /// `clicked_cancel`.
     pub clicked_primary: bool,
-    /// Отмена: кнопка `.cancel()`, Esc или клик по затемнению.
+    /// Отмена в любом виде: `.cancel()`, Esc, фон, крестик,
+    /// [`Modal::close`].
     pub clicked_cancel: bool,
+    /// Что вернуло `content` (`None`, если модалка не рисовалась).
     pub value: Option<R>,
 }
 
@@ -564,22 +1057,191 @@ impl<R> ModalOutcome<R> {
         Self {
             was_open: false,
             still_open: false,
+            action: None,
             clicked_primary: false,
             clicked_cancel: false,
             value: None,
         }
     }
+
+    fn set_action(&mut self, a: ModalAction) {
+        self.action = Some(a);
+        self.clicked_primary = a == ModalAction::Primary;
+        self.clicked_cancel = !self.clicked_primary;
+    }
 }
 
-/// Поле карточки до края экрана при расчёте потолка высоты.
+// ─── Метрики ─────────────────────────────────────────────────────────
+
+/// Минимальная ширина кнопки и отступ текста от краёв.
+const BUTTON_MIN_W: f32 = 75.0;
+const BUTTON_PAD_X: f32 = 12.0;
+const BUTTON_H: f32 = 24.0;
+/// Поля тела карточки.
+const BODY_PAD_X: f32 = 16.0;
+const BODY_PAD_Y: f32 = 12.0;
+/// Зазор над футером.
+const FOOTER_GAP: f32 = 6.0;
+/// Минимальная высота видимой части тела.
+const MIN_BODY_H: f32 = 24.0;
+/// Поле карточки до края экрана.
 const CARD_MARGIN: f32 = 16.0;
-/// Минимальный потолок: на совсем маленьком экране карточка всё равно
-/// должна быть хоть какой-то высоты.
-const TITLE_MIN_H: f32 = 64.0;
+/// Минимальный потолок высоты карточки.
+const CARD_MIN_H: f32 = 64.0;
+/// Минимальная ширина карточки — даже на крошечном экране.
+const CARD_MIN_W: f32 = 120.0;
+/// Размах крестика (сторона квадрата, в который вписаны диагонали).
+const CLOSE_GLYPH: f32 = 7.0;
+/// Кликабельная зона крестика.
+const CLOSE_HIT: f32 = 18.0;
+/// Диаметр иконки заголовка.
+const ICON_D: f32 = 22.0;
+/// Длительность анимации без темы.
+const DEFAULT_FADE_TIME: f32 = 0.12;
 
-// ─── Отрисовка заголовка ─────────────────────────────────────────────
+fn base_id(id_salt: impl std::hash::Hash + std::fmt::Debug) -> Id {
+    Id::new(("egui-modal", id_salt))
+}
 
-fn header(ui: &mut Ui, title: &Option<String>, icon: Option<ModalIcon>) {
+fn close_request_id(base: Id) -> Id {
+    base.with("close-request")
+}
+
+/// Id крестика — стабильный, от id карточки.
+fn close_id(card_id: Id) -> Id {
+    card_id.with("close")
+}
+
+/// Ширина карточки: запрошенная, но не больше `max_width` и не шире экрана
+/// за вычетом полей. NaN в любом аргументе не протекает: `f32::min`/`max`
+/// отдают не-NaN операнд.
+fn card_width(width: f32, max_width: f32, screen_w: f32) -> f32 {
+    width
+        .min(max_width)
+        .min(screen_w - CARD_MARGIN * 2.0)
+        .max(CARD_MIN_W)
+}
+
+/// Потолок высоты: запрошенный (NaN/∞/отрицательный — игнорируется), но
+/// не выше экрана за вычетом полей и не ниже минимума.
+fn card_max_height(requested: Option<f32>, screen_h: f32) -> f32 {
+    let screen_cap = screen_h - CARD_MARGIN * 2.0;
+    let cap = match requested {
+        Some(h) if h.is_finite() => h.min(screen_cap),
+        _ => screen_cap,
+    };
+    if cap.is_finite() {
+        cap.max(CARD_MIN_H)
+    } else {
+        CARD_MIN_H
+    }
+}
+
+// ─── Клавиши и фокус ─────────────────────────────────────────────────
+
+/// Потребить нажатие `key` без модификаторов, если в кадре есть **не
+/// повтор** (`repeat: false`). Автоповтор зажатой клавиши не подтверждает
+/// цепочку модалок.
+fn take_key(ctx: &Context, key: Key) -> bool {
+    ctx.input_mut(|i| {
+        let fresh = i.events.iter().any(|e| {
+            matches!(e, Event::Key { key: k, pressed: true, repeat: false, modifiers, .. }
+                if *k == key && modifiers.is_none())
+        });
+        if fresh {
+            i.consume_key(Modifiers::NONE, key);
+        }
+        fresh
+    })
+}
+
+/// Лежит ли виджет `id` в карточке (или в слое над ней, например в popup'е
+/// из карточки). `None` — виджет ещё не встречался.
+fn focus_is_inside(ctx: &Context, id: Id, layer: egui::LayerId) -> Option<bool> {
+    let l = ctx.read_response(id)?.layer_id;
+    Some(
+        l == layer
+            || ctx.memory(|m| m.top_modal_layer() == Some(layer) && m.is_above_modal_layer(l)),
+    )
+}
+
+/// Focus trap верхней модалки: снять фокус с виджета вне карточки.
+///
+/// `set_modal_layer` запрещает только *получать* фокус под модалкой, но не
+/// отбирает уже полученный: поле под подложкой продолжало бы принимать
+/// ввод. Неизвестный виджет (фокус заказан, виджета ещё нет) не трогаем —
+/// его снимет сам egui, если он так и не появится.
+///
+/// Возвращает `true`, если фокус внутри карточки.
+fn trap_focus(ctx: &Context, layer: egui::LayerId) -> bool {
+    let Some(focused) = ctx.memory(|m| m.focused()) else {
+        return false;
+    };
+    match focus_is_inside(ctx, focused, layer) {
+        Some(true) => true,
+        Some(false) => {
+            ctx.memory_mut(|m| m.surrender_focus(focused));
+            false
+        }
+        None => false,
+    }
+}
+
+// ─── Отрисовка ───────────────────────────────────────────────────────
+
+fn paint_button(
+    ui: &Ui,
+    theme: &ModalTheme,
+    resp: &Response,
+    galley: &Arc<Galley>,
+    kind: ButtonKind,
+    enabled: bool,
+) {
+    let c = theme.button_colors(kind);
+    let (fill, ink) = if !enabled {
+        (
+            c.fill.lerp_to_gamma(theme.card_fill, 0.5),
+            c.ink.lerp_to_gamma(theme.card_fill, 0.5),
+        )
+    } else if resp.is_pointer_button_down_on() {
+        (c.pressed, c.ink)
+    } else if resp.hovered() {
+        (c.hover, c.ink)
+    } else {
+        (c.fill, c.ink)
+    };
+    let r = resp.rect;
+    let p = ui.painter();
+    p.rect_filled(r, theme.button_corner_radius, fill);
+    p.rect_stroke(
+        r,
+        theme.button_corner_radius,
+        Stroke::new(1.0, c.border),
+        StrokeKind::Inside,
+    );
+    if resp.has_focus() {
+        p.rect_stroke(
+            r.expand(2.0),
+            theme.button_corner_radius,
+            theme.focus_ring,
+            StrokeKind::Outside,
+        );
+    }
+    let pos = egui_mods_core::text::line_centered(r.center(), galley);
+    p.galley(pos, galley.clone(), ink);
+}
+
+/// Заголовок карточки. `close_id` — показать крестик с этим id. Возвращает
+/// `true`, если крестик нажат.
+fn header(
+    ui: &mut Ui,
+    theme: &ModalTheme,
+    title: Option<&str>,
+    icon: Option<ModalIcon>,
+    close_id: Option<Id>,
+    busy: bool,
+) -> bool {
+    let mut cross_clicked = false;
     Frame::new()
         .inner_margin(Margin {
             left: 16,
@@ -590,280 +1252,107 @@ fn header(ui: &mut Ui, title: &Option<String>, icon: Option<ModalIcon>) {
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 if let Some(i) = icon {
-                    draw_icon(ui, i);
+                    draw_icon(ui, theme, i);
                     ui.add_space(10.0);
                 }
+                let gap = ui.spacing().item_spacing.x;
+                let mut reserve = 0.0;
+                if close_id.is_some() {
+                    reserve += CLOSE_HIT + gap;
+                }
+                if busy {
+                    reserve += CLOSE_HIT + gap;
+                }
+                let title_w = (ui.available_width() - reserve).max(0.0);
                 if let Some(t) = title {
-                    ui.label(egui::RichText::new(t).size(15.0).strong());
+                    // Заголовок переносится по ширине, а не распирает
+                    // карточку за экран.
+                    ui.allocate_ui_with_layout(
+                        vec2(title_w, 0.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.set_max_width(title_w);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(t)
+                                        .font(theme.title_font.clone())
+                                        .color(theme.title_color),
+                                )
+                                .wrap(),
+                            );
+                        },
+                    );
+                }
+                if close_id.is_some() || busy {
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if let Some(id) = close_id {
+                            cross_clicked = close_cross(ui, theme, id, !busy).clicked();
+                        }
+                        if busy {
+                            ui.add(egui::Spinner::new().size(14.0));
+                        }
+                    });
                 }
             });
         });
-    // Тонкая линия под заголовком — по фактически занятой ширине
-    // (`min_rect`), а не по `max_rect`: при клампе `max_width` линия
-    // выходила за карточку.
-    let sep_color = ui.visuals().widgets.noninteractive.bg_stroke.color;
+    // Тонкая линия под заголовком — по фактически занятой ширине.
     let rect = ui.min_rect();
     let y = ui.cursor().min.y;
     ui.painter()
-        .hline(rect.x_range(), y, Stroke::new(1.0, sep_color));
+        .hline(rect.x_range(), y, Stroke::new(1.0, theme.separator));
+    cross_clicked
 }
 
-fn draw_icon(ui: &mut Ui, icon: ModalIcon) {
-    let d = 22.0;
-    let (rect, _) = ui.allocate_at_least(Vec2::splat(d), Sense::hover());
-    let (bg, fg) = match icon {
-        ModalIcon::Info => (Color32::from_rgb(58, 120, 214), Color32::WHITE),
-        ModalIcon::Success => (Color32::from_rgb(60, 175, 100), Color32::WHITE),
-        ModalIcon::Warning => (Color32::from_rgb(230, 170, 40), Color32::BLACK),
-        ModalIcon::Error => (Color32::from_rgb(220, 60, 70), Color32::WHITE),
-        ModalIcon::Question => (Color32::from_rgb(90, 100, 120), Color32::WHITE),
+/// Крестик закрытия: две диагонали без подложки, +20 % яркости на hover
+/// и при клавиатурном фокусе.
+fn close_cross(ui: &mut Ui, theme: &ModalTheme, id: Id, enabled: bool) -> Response {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(CLOSE_HIT), Sense::hover());
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
     };
-    ui.painter().circle_filled(rect.center(), d * 0.5, bg);
+    let resp = ui
+        .interact(rect, id, sense)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let color = if !enabled {
+        theme.close.gamma_multiply(0.5)
+    } else if resp.hovered() || resp.has_focus() {
+        brighten(theme.close, 1.2)
+    } else {
+        theme.close
+    };
+    let c = rect.center();
+    let h = CLOSE_GLYPH * 0.5;
+    egui_mods_core::paint::cross(ui.painter(), c, h, Stroke::new(1.4, color));
+    resp
+}
+
+fn draw_icon(ui: &mut Ui, theme: &ModalTheme, icon: ModalIcon) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(ICON_D), Sense::hover());
+    let (bg, fg) = theme.icon_colors(icon);
+    ui.painter().circle_filled(rect.center(), ICON_D * 0.5, bg);
     let glyph = match icon {
-        ModalIcon::Info | ModalIcon::Question => "i",
+        ModalIcon::Info => "i",
+        ModalIcon::Question => "?",
         ModalIcon::Success => "✓",
         ModalIcon::Warning => "!",
         ModalIcon::Error => "×",
     };
-    let final_glyph = if matches!(icon, ModalIcon::Question) {
-        "?"
-    } else {
-        glyph
-    };
     ui.painter().text(
         rect.center(),
         Align2::CENTER_CENTER,
-        final_glyph,
-        FontId::proportional(15.0),
+        glyph,
+        egui::FontId::proportional(15.0),
         fg,
     );
 }
 
-fn multiply(c: Color32, factor: f32) -> Color32 {
-    let f = |v: u8| ((v as f32 * factor).round().clamp(0.0, 255.0)) as u8;
+/// Умножить каналы (непрозрачного) цвета, с насыщением.
+fn brighten(c: Color32, factor: f32) -> Color32 {
+    let f = |v: u8| (f32::from(v) * factor).round().clamp(0.0, 255.0) as u8;
     Color32::from_rgba_premultiplied(f(c.r()), f(c.g()), f(c.b()), c.a())
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use egui::{Id, Pos2, RawInput, Rect};
-
-    #[test]
-    fn button_colors_follow_theme() {
-        // Акцент и «опасное» — из Visuals, а не захардкожены: тема меняет их.
-        let mut v = egui::Visuals::dark();
-        v.selection.stroke.color = Color32::from_rgb(0x47, 0x6B, 0xA2);
-        v.error_fg_color = Color32::from_rgb(0xC0, 0x60, 0x58);
-        let (bg, fg) = button_colors(&v, ButtonKind::Primary);
-        assert_eq!(bg, Color32::from_rgb(0x47, 0x6B, 0xA2));
-        assert_eq!(fg, Color32::WHITE, "на тёмной заливке — светлый текст");
-        let (bg, _) = button_colors(&v, ButtonKind::Danger);
-        assert_eq!(bg, Color32::from_rgb(0xC0, 0x60, 0x58));
-        let (bg, fg) = button_colors(&v, ButtonKind::Default);
-        assert_eq!(bg, v.widgets.inactive.bg_fill);
-        assert_eq!(fg, v.widgets.inactive.fg_stroke.color);
-        // Светлый акцент — тёмный текст.
-        v.selection.stroke.color = Color32::from_rgb(0xF0, 0xE8, 0x90);
-        let (_, fg) = button_colors(&v, ButtonKind::Primary);
-        assert_eq!(fg, Color32::from_rgb(20, 20, 20));
-    }
-
-    #[test]
-    fn long_button_labels_are_not_clipped() {
-        let ctx = egui::Context::default();
-        let mut widths: Vec<f32> = Vec::new();
-        let out = ctx.run_ui(RawInput::default(), |ui| {
-            for label in ["OK", "Не сохранять и выйти"] {
-                let r = paint_modal_button(ui, label, ButtonKind::Default);
-                widths.push(r.rect.width());
-            }
-        });
-        out.drop_without_applying_deltas();
-        assert_eq!(widths[0], BUTTON_MIN_W, "короткая подпись — минимум 75 px");
-        assert!(
-            widths[1] > BUTTON_MIN_W,
-            "длинная подпись должна расширять кнопку: {}",
-            widths[1]
-        );
-    }
-
-    /// Кадр с событиями: экран 800×600, часы идут по секунде.
-    fn frame(ctx: &Context, events: Vec<egui::Event>, f: impl FnMut(&mut Ui)) {
-        let mut raw = RawInput::default();
-        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0)));
-        raw.events = events;
-        let mut f = f;
-        let out = ctx.run_ui(raw, |ui| f(ui));
-        out.drop_without_applying_deltas();
-    }
-
-    fn esc() -> Vec<egui::Event> {
-        vec![egui::Event::Key {
-            key: Key::Escape,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        }]
-    }
-
-    fn enter() -> Vec<egui::Event> {
-        vec![egui::Event::Key {
-            key: Key::Enter,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        }]
-    }
-
-    #[test]
-    fn escape_closes_and_is_consumed() {
-        let ctx = egui::Context::default();
-        let mut open = true;
-        frame(&ctx, vec![], |_| {});
-
-        let mut leaked = true;
-        let mut cancelled = false;
-        let mut still_open = true;
-        frame(&ctx, esc(), |ui| {
-            let out = Modal::new("esc")
-                .open(&mut open)
-                .show(ui.ctx(), |ui, _m| ui.label("тело"));
-            cancelled = out.clicked_cancel;
-            still_open = out.still_open;
-            // То, что увидит окно под модалкой на том же кадре.
-            leaked = ui.ctx().input(|i| i.key_pressed(Key::Escape));
-        });
-        assert!(!open, "Esc закрывает модалку");
-        assert!(cancelled, "Esc — это отмена, даже без кнопки .cancel()");
-        assert!(!still_open, "still_open == false в кадре закрытия");
-        assert!(!leaked, "Esc потреблён — окно под модалкой его не увидит");
-    }
-
-    #[test]
-    fn escape_ignored_when_disabled() {
-        let ctx = egui::Context::default();
-        let mut open = true;
-        frame(&ctx, vec![], |_| {});
-        let mut leaked = false;
-        frame(&ctx, esc(), |ui| {
-            let _ = Modal::new("esc2")
-                .open(&mut open)
-                .close_on_escape(false)
-                .show(ui.ctx(), |ui, _m| ui.label("тело"));
-            leaked = ui.ctx().input(|i| i.key_pressed(Key::Escape));
-        });
-        assert!(open, "close_on_escape(false) — Esc не закрывает");
-        assert!(leaked, "и не потребляется: клавиша нужна вызывающему");
-    }
-
-    #[test]
-    fn enter_yields_to_focused_text_edit() {
-        let ctx = egui::Context::default();
-        let mut open = true;
-        let mut buf = String::new();
-        let edit_id = Id::new("modal_edit");
-
-        // 1) Кадр с фокусом в поле.
-        frame(&ctx, vec![], |ui| {
-            let _ = Modal::new("ent").open(&mut open).show(ui.ctx(), |ui, _m| {
-                let r = ui.add(egui::TextEdit::singleline(&mut buf).id(edit_id));
-                r.request_focus();
-            });
-        });
-        assert!(ctx.text_edit_focused(), "поле получило фокус");
-
-        // 2) Enter при наборе — модалка его не трогает.
-        let mut primary = false;
-        let mut seen_by_edit = false;
-        frame(&ctx, enter(), |ui| {
-            let out = Modal::new("ent").open(&mut open).show(ui.ctx(), |ui, m| {
-                let _ = ui.add(egui::TextEdit::singleline(&mut buf).id(edit_id));
-                let _ = m.button(ui, "Ок", ButtonKind::Primary).primary();
-            });
-            primary = out.clicked_primary;
-            seen_by_edit = ui.ctx().input(|i| i.key_pressed(Key::Enter));
-        });
-        assert!(!primary, "Enter во время набора не жмёт primary");
-        assert!(seen_by_edit || !open, "Enter остался полю, а не съеден");
-    }
-
-    #[test]
-    fn enter_triggers_primary_without_text_focus() {
-        let ctx = egui::Context::default();
-        let mut open = true;
-        frame(&ctx, vec![], |ui| {
-            let _ = Modal::new("ent2").open(&mut open).show(ui.ctx(), |ui, m| {
-                let _ = m.button(ui, "Ок", ButtonKind::Primary).primary();
-            });
-        });
-        let mut primary = false;
-        frame(&ctx, enter(), |ui| {
-            let out = Modal::new("ent2").open(&mut open).show(ui.ctx(), |ui, m| {
-                let _ = m.button(ui, "Ок", ButtonKind::Primary).primary();
-            });
-            primary = out.clicked_primary;
-        });
-        assert!(primary, "без фокуса в поле Enter — это primary");
-        assert!(!open, "и модалка закрывается");
-    }
-
-    #[test]
-    fn greedy_content_does_not_grow_the_card() {
-        // Содержимое, занимающее всю доступную высоту, раньше растило
-        // карточку кадр за кадром (Area с CENTER_CENTER позиционируется по
-        // размеру прошлого кадра).
-        let ctx = egui::Context::default();
-        let mut open = true;
-        let mut heights = Vec::new();
-        for _ in 0..6 {
-            let mut h = 0.0;
-            frame(&ctx, vec![], |ui| {
-                let out = Modal::new("grow").open(&mut open).show(ui.ctx(), |ui, _m| {
-                    let avail = ui.available_height();
-                    ui.set_min_height(avail);
-                    avail
-                });
-                h = out.value.unwrap_or(0.0);
-            });
-            heights.push(h);
-        }
-        let last = *heights.last().unwrap();
-        let prev = heights[heights.len() - 2];
-        assert!(
-            (last - prev).abs() < 0.5,
-            "высота сошлась, а не растёт: {heights:?}"
-        );
-        assert!(last <= 600.0, "карточка не выше экрана: {heights:?}");
-    }
-
-    #[test]
-    fn opens_and_closes_via_bool() {
-        let ctx = egui::Context::default();
-        let mut open = true;
-        // Прогрев.
-        let mut raw = RawInput::default();
-        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0)));
-        let out = ctx.run_ui(raw, |_ui| {});
-        out.drop_without_applying_deltas();
-
-        // Кадр с открытой модалкой.
-        let mut raw2 = RawInput::default();
-        raw2.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0)));
-        let out = ctx.run_ui(raw2, |_ui| {
-            let _ = Modal::new("t")
-                .title("Заголовок")
-                .icon(ModalIcon::Info)
-                .open(&mut open)
-                .show(&ctx, |ui, m| {
-                    ui.label("Тело");
-                    let _ = m.button(ui, "Ок", ButtonKind::Primary).primary();
-                    let _ = m.button(ui, "Отмена", ButtonKind::Default).cancel();
-                });
-        });
-        out.drop_without_applying_deltas();
-        assert!(open, "клик не был — модалка остаётся открытой");
-    }
-}
+mod tests;

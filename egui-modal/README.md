@@ -1,88 +1,130 @@
 # egui-modal
 
-An elegant modal dialog for [egui](https://github.com/emilk/egui) 0.36.
+A clean modal dialog for [egui](https://github.com/emilk/egui) 0.36.
 
-The stock `egui::Modal` gets you a floating window with no shadow, no
-symmetric button layout, and no icon slot. This crate gives you a card
-with a shadow and rounded corners, a proper dim backdrop, an icon, a
-button size of 75 × 24 (like the OS), and Enter/Esc hotkey bindings.
-
-## Features
-
-- Backdrop dim covers the entire viewport; the card is guaranteed to be
-  drawn **above** it (single-`Area`, paint order is explicit).
-- Icon slot: `Info` / `Success` / `Warning` / `Error` / `Question`, drawn
-  as a colored circle glyph.
-- Buttons via `mediator.button(ui, label, ButtonKind)` returning a handle
-  that lets you mark the button as `.primary()` (Enter triggers it),
-  `.cancel()` (Esc triggers it), or `.plain()`.
-- `mediator.footer(ui, left, right)` splits the footer via `egui::Sides`
-  so buttons sit symmetric distance from their respective edges.
-- Uniform `75 × 24 px` button size (not "fills the row" like the stock
-  ones).
-- Close-on-backdrop click, gated by `.close_on_backdrop(bool)`.
-- **Focus trap** — the card registers itself as egui's modal layer
-  (`Memory::set_modal_layer`), so Tab and clicks stay inside it.
-- **Keys are consumed, and only by the top modal.** Esc and Enter go
-  through `InputState::consume_key`: a window behind the card never reacts
-  to the same press. Esc is ignored while a popup is open, and can be
-  turned off with `.close_on_escape(false)`.
-- **Enter yields to text input.** With a `TextEdit` focused inside the
-  card, Enter belongs to the field; `.enter_when_typing(true)` gives it
-  back to the primary button.
-- **Bounded height** — `.max_height(px)`, default "screen minus margins".
-  Content that fills the available height (`ScrollArea::auto_shrink(false)`,
-  `set_min_height(available)`) no longer grows the card frame by frame.
-- `ModalOutcome::was_open` means "was open at the start of this frame";
-  `still_open` means "open after it". Esc and a backdrop click also set
-  `clicked_cancel`, even without a `.cancel()` button.
+The built-in `egui::Modal` is a bare frame: no icon, no button set, no
+hotkeys. This crate gives you a card with shadow and rounded corners, a dimmed
+backdrop, an icon, buttons with Enter/Esc, a focus trap, scrolling of tall
+content with an always-visible footer, a theme, and accessibility.
 
 ## Quick start
 
 ```rust
-use egui_modal::{ButtonKind, Modal, ModalIcon};
+use egui_modal::{ButtonKind, Modal, ModalAction, ModalIcon};
 
-let mut open = true;
-
-// inside egui closure:
 let out = Modal::new("confirm_delete")
     .title("Удалить проект?")
     .icon(ModalIcon::Question)
     .open(&mut open)
     .show(ctx, |ui, m| {
         ui.label("Это действие невозможно отменить.");
-        m.footer(ui,
+        m.footer(
+            ui,
             |ui, s| { let _ = s.button(ui, "Отмена", ButtonKind::Default).cancel(); },
             |ui, s| { let _ = s.button(ui, "Удалить", ButtonKind::Danger).primary(); },
         );
     });
 
-if out.clicked_primary { /* delete */ }
-if out.clicked_cancel  { /* keep */ }
+match out.action {
+    Some(ModalAction::Primary) => { /* удалить */ }
+    Some(ModalAction::Cancel | ModalAction::Dismissed(_)) => { /* оставить */ }
+    None => {}
+}
 ```
 
-## API surface
+> **The name `Modal` clashes with `egui::Modal`.** `use egui::*;` together
+> with `use egui_modal::*;` fails with E0659 (ambiguous name). Import
+> explicitly: `use egui_modal::{Modal, …};` — an explicit import shadows the
+> glob.
 
-- `Modal::new(id_salt)` — start.
-- `.title(...)`, `.icon(...)`, `.width(f32)`, `.max_width(f32)`,
-  `.open(&mut bool)`, `.close_on_backdrop(bool)`.
-- `.show(ctx, |ui, m| { ... }) -> ModalOutcome<R>` with fields
-  `was_open`, `clicked_primary`, `clicked_cancel`, `value: Option<R>`.
-- Inside the closure: `m.button(...)`, `m.footer(...)`.
+## Features
 
-## Design notes
+- **Card and backdrop** in a single `Area`: the backdrop is guaranteed to be
+  under the card. With several modals open, only the topmost one dims.
+- **Buttons**: `m.button(ui, label, kind)` / `s.button(..)` in the footer →
+  `.primary()` (Enter), `.cancel()`, `.plain()`; `.enabled(bool)` goes before
+  the marker (validation: a disabled primary cannot be clicked and does not
+  react to Enter). Width follows the text, at least 75 px; height 24 px.
+- **Footer** `m.footer(ui, left, right)` — a symmetric layout
+  (`egui::Sides`) that **does not scroll**: wherever it is called, the footer
+  sits below the body. `s.dont_ask_again(ui, &mut flag, "Больше не спрашивать")`
+  — a checkbox in the footer.
+- **Height**: `.max_height(px)`, default "screen minus margins". A tall body
+  scrolls (`ScrollArea`); the title and footer stay visible. NaN/∞/negative
+  values are neutralized. Width is limited by the screen.
+- **A long title** wraps to the card width.
+- **Keys**:
+  - Enter presses `.primary()` if focus is not on a widget of the card (a
+    focused button handles Enter/Space itself: Tab to "Cancel" + Enter
+    cancels), not in a text field (`.enter_when_typing(true)` allows it), and
+    the primary is not `Danger` (`.enter_confirms_danger(true)` allows it). No
+    suitable primary — Enter is not consumed.
+  - Esc cancels (`.close_on_escape(false)` disables it). It first closes a
+    popup open inside the card; with focus in a text field, the first Esc
+    only drops the focus (`.esc_when_typing(true)` closes right away).
+  - Keys of the opening frame and auto-repeat are ignored: the Enter that
+    opened a dialog does not confirm it, and a held Enter does not run
+    through a chain of dialogs.
+  - Keys go to the topmost modal only and are consumed.
+- **Focus trap**: Tab/Shift+Tab cycle through the card's buttons and fields
+  only (neither the backdrop nor the card itself takes focus); the topmost
+  modal takes focus away from widgets below it. Focus the app requested for a
+  field in the card before the first show is kept.
+- **Initial focus** `.initial_focus(InitialFocus::…)`: by default "Cancel" if
+  the primary is `Danger`. The focused button is outlined by a ring.
+- **Outcome** `ModalOutcome`: `action: Option<ModalAction>` — one action per
+  frame (`Primary`, `Cancel`, `Dismissed(Escape | Backdrop | CloseButton |
+  Programmatic)`); when cancel and primary happen together, cancel wins; the
+  flags `clicked_primary` / `clicked_cancel` are consistent and never both
+  `true`; `was_open`, `still_open`, `value`.
+- **Closing**: a close cross `.close_button(true)` (theme color, default
+  `rgb(220, 90, 90)`, 7 px, +20 % on hover), a click on the backdrop
+  (`.close_on_backdrop`), programmatically `Modal::close(ctx, id_salt)`.
+- **"Busy"** `.busy(true)`: a spinner in the title, buttons disabled; Esc,
+  backdrop, cross and Enter do nothing.
+- **Animation**: fade in and out (`.fade(bool)`, `ModalTheme::fade_time`).
+  The fade-out is visible if `show` keeps being called after closing
+  (`open(&mut false)`); the content is then drawn without input.
+- **Theme** `ModalTheme` (`.theme(&t)`): backdrop, shadow, card, radii, fonts,
+  button and icon colors, close cross, focus ring. Default —
+  `ModalTheme::from_visuals` of the active style; from a theme palette —
+  `egui_theme_kit::widgets::modal_theme` (feature `modal`). Button and glyph
+  ink is chosen by maximum WCAG contrast (`egui_mods_core::color`); hover
+  never drops contrast below 4.5:1.
+- **Accessibility**: an AccessKit node with role `Dialog`, the modal flag and
+  a label taken from the title.
 
-- **Backdrop-above-card bug** avoided by using a single `Area` and painting
-  the backdrop, then the card frame, into its paint queue in order.
-  Splitting the two into separate `ctx.layer_painter(...)` layers doesn't
-  guarantee z-order within the same `Order`.
-- **`75 × 24`** is what most desktop OSes use for standard dialog buttons.
-  You get it by default; the label is centered by `Galley::mesh_bounds`,
-  not the bounding box, so cap-only text ("Ок") lines up visually.
+## Paint order and app hotkeys
+
+egui hands out input in paint order: code painted **before** the modal in the
+same frame sees its Enter/Esc. Either paint modals at the start of the frame,
+or mute your own hotkeys while a dialog is open:
+
+```rust
+if !egui_modal::is_blocking(ctx) {
+    handle_app_shortcuts(ctx);
+}
+```
+
+## API
+
+- `Modal::new(id_salt)`, `.title`, `.icon`, `.width`, `.max_width`,
+  `.max_height`, `.open(&mut bool)`, `.close_on_backdrop`,
+  `.close_on_escape`, `.enter_when_typing`, `.esc_when_typing`,
+  `.enter_confirms_danger`, `.close_button`, `.busy`, `.fade`,
+  `.initial_focus`, `.theme`, `.show(ctx, |ui, m| …) -> ModalOutcome<R>`.
+- `Modal::close(ctx, id_salt)`, `is_blocking(ctx)`.
+- Inside the closure: `m.button`, `m.footer`, `m.is_busy()`; in the footer —
+  `s.button`, `s.dont_ask_again`.
+- `ModalTheme::from_visuals`, `ModalTheme::button_colors`
+  (→ `ButtonColors`), `ModalTheme::icon_colors`; `CLOSE_RED` — the default
+  close-cross color.
+- Types: `ModalOutcome`, `ModalAction`, `DismissReason`, `ModalIcon`,
+  `ButtonKind`, `InitialFocus`, `ButtonHandle` (`.enabled`, `.primary`,
+  `.cancel`, `.plain`), `ModalMediator`, `FooterSide`.
 
 ## Non-goals
 
-- Not a general-purpose window — no drag, no resize. Use `egui::Window`
-  for that.
-- No animation. If you need a fade-in, consumer code can drive the alpha
-  yourself.
+- Not a general-purpose window — no dragging or resizing (use
+  `egui::Window` / `egui-window` for that).
+- No mnemonics and no prebuilt button sets.
