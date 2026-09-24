@@ -3,44 +3,71 @@
 A well-behaved floating **tool window** for [egui](https://github.com/emilk/egui)
 0.36. What `egui::Window` should have been for embedding real content:
 proper title bar with icon, close-`×` and collapse-`▾` buttons, real
-resize handles on every edge and corner, and a soft multi-layer shadow.
+resize handles on every edge and corner, and a soft shadow.
 
 Not a modal — no backdrop. Multiple windows coexist and get raised to the
-top on click, each with its own persistent position, size and collapsed
-state.
+top on click, each with its own position, size and collapsed state.
 
 ## Features
 
-- **Draggable** — grab the title bar. Cursor changes to `Grab` on hover,
-  but not when hovering the close / collapse buttons.
-- **Double-click on title bar** toggles collapse — the standard Windows /
-  Aqua pattern.
-- **Resizable** from all four edges and all four corners; the bottom-right
-  corner carries the classic hatch-mark hint. `.min_size` / `.max_size`
-  clamp, and dragging the left or top edge anchors the opposite edge — at
-  minimum width the window stops instead of sliding sideways. An axis with
-  `min == max` gets no handle and no resize cursor.
-- **`.default_pos_centered()`** — first show lands in the middle of the
-  viewport (computed from `.default_size`, so set the size first); after
-  that the stored position wins.
-- **Viewport-safe** — position and size are always kept inside the current
-  viewport, so a resolution change or an over-drag can never lose the
-  window off-screen.
-- **Collapsible** — one click on `▾` collapses to just the title bar
-  (rounded on all four corners in this state), `▸` expands.
-- **Closable** — a red `×` in the top-right; sets your `&mut bool` to
-  `false`. The `×` is drawn without a background square; on hover it
-  scales `+22 %` — same visual language as `egui-tabs`.
-- **Icon slot** in the title bar (any string — an emoji, a single glyph).
-- **Custom title font** — `.title_font(FontId::monospace(14.0))`.
-- **z-order** — clicking anywhere on the window raises it above other
-  `egui-window` instances via `ctx.move_to_top`.
-- **Persistent state** — position, size, and collapsed flag are saved in
-  `ctx.data`, keyed by the id passed to `WindowPanel::new`.
-- **Multi-layer shadow** — six low-alpha rects for a real feeling of
-  depth; opt-out via `.shadow(false)`.
-- **Any content** — `content: FnOnce(&mut Ui)` — put your `egui-vtable`,
-  `egui-vtree`, a form, a chart, whatever.
+- **Draggable** — grab the title bar with the primary button (the middle
+  button never moves the window). The cursor is `Grab` on hover and
+  `Grabbing` while dragging. The window is pinned to the cursor (start
+  position + total drag delta), so dragging past a screen edge and back has
+  no dead zone.
+- **Partially off-screen allowed** — a window may be pushed past the left,
+  right or bottom edge of its area, but at least 96 px of the title bar
+  (and the whole title bar vertically) always stays visible. The top edge
+  never goes above the area. This clamp is the only source of truth (the
+  underlying `egui::Area` runs with `constrain(false)`).
+- **Area** — by default `ctx.content_rect()` (screen minus safe-area; it
+  does **not** exclude panels). Use `.constrain_to(ctx.available_rect())`
+  after your panels to keep windows off them. The area drives clamping,
+  centering, maximize and paint clipping.
+- **Double-click on title bar** toggles collapse.
+- **Resizable** from all four edges and all four corners; like dragging,
+  resizing is computed from the rect at press time plus the total drag
+  delta, so an edge that hit `min_size` / `max_size` / the screen edge is
+  back under the cursor as soon as you return. The bottom-right corner
+  carries the hatch-mark hint; **double-clicking it resets to
+  `default_size`**. An axis with `min == max` gets no handle.
+- **Maximize** (opt-in) — `.maximizable(true)` adds a "maximize / restore"
+  button. A maximized window fills the area (and follows its size), can't be
+  dragged or resized; the previous rect stays in `WindowState` and comes
+  back on restore. Double-click on the title still collapses.
+- **Snapping** (opt-in) — `.snap(8.0)`: while dragging, window edges stick
+  to area edges and to edges of other visible `egui-window`s; while
+  resizing, the dragged edge does. Closed windows are ignored.
+- **Collapsible** — `▾` collapses to just the title bar, `▸` expands.
+- **Closable** — a red `×`, shown only when `.open(&mut bool)` is bound.
+- **`Esc` to close** (opt-in) — `.close_on_escape(true)` closes the top
+  `egui-window`. `Esc` is handled **after** the body, so a widget that
+  consumes it (`consume_key` — cancel a search, a selection) wins. It does
+  not close when a modal layer is open (`egui::Modal`, `egui-modal`), a
+  popup is open, or a text edit had focus in the previous frame (the first
+  `Esc` only leaves the field — egui drops focus on `Esc` before widgets
+  run). One press closes one window.
+- **Title bar** — icon slot, title truncated with `…` before the buttons,
+  your own widgets via `.title_bar_extra(|ui| ...)` (laid out right to
+  left, before the built-in buttons), and the title bar `Response` in
+  `WindowResponse::title` (e.g. for `context_menu`). Title text is
+  centered by font metrics, so titles with and without descenders share a
+  baseline.
+- **Body** — clipped to the window; `.scroll(true)` wraps it in a
+  `ScrollArea`; `.auto_height(true)` sizes the window to its content (the
+  body is bounded by the bottom of the area, so `available_height()` is
+  finite).
+- **Theme and labels** — every color in `WindowTheme`, AccessKit labels in
+  `WindowLabels` (Russian by default, like `egui-tabs`).
+- **Accessibility** — the window is an AccessKit `Window` node named after
+  the title; `×`, `▾/▸` and maximize are labeled buttons, reachable with
+  Tab (focus ring drawn when keyboard-focused). Resize handles and the
+  title bar are not focusable.
+- **z-order** — pressing anywhere on the window raises it (done by
+  `egui::Area` itself); `WindowPanel::bring_to_front(ctx, id)` raises it at
+  its next show (a closed window does not come alive early).
+- **Soft shadow** — one blurred epaint rect (`Shadow::as_shape`); opt out
+  with `.shadow(false)`.
 
 ## Quick start
 
@@ -56,6 +83,12 @@ let response = WindowPanel::new("procmon")
     .default_size([560.0, 480.0])
     .default_pos([80.0, 80.0])
     .min_size([300.0, 200.0])
+    .close_on_escape(true)
+    .snap(8.0)
+    .maximizable(true)
+    .title_bar_extra(|ui| {
+        if ui.small_button("⟳").clicked() { /* refresh */ }
+    })
     .show(ctx, |ui| {
         ui.horizontal(|ui| {
             ui.text_edit_singleline(&mut filter);
@@ -64,122 +97,184 @@ let response = WindowPanel::new("procmon")
         virtual_table(ui, /* ... */);
     });
 
-if response.dragged { /* user is moving the window this frame */ }
-if response.resized { /* user is resizing it this frame */ }
+if let Some(title) = &response.title {
+    title.context_menu(|ui| { /* ... */ });
+}
 ```
 
 ## Builder API
 
 | Method | Default | Effect |
 |--------|---------|--------|
-| `.new(id_salt)`         | —          | unique key for persistence |
-| `.title(&str)`          | `""`       | text next to the icon |
-| `.icon(&str)`           | none       | glyph / emoji, width auto-measured |
-| `.title_font(FontId)`   | `proportional(13.5)` | override title font |
-| `.icon_font(FontId)`    | `proportional(15)` | font for the icon glyph (icon fonts in a named family) |
-| `.open(&mut bool)`      | none       | binds close button + hides window when `false` |
-| `.collapsed(&mut bool)` | none       | app-controlled collapse (hotkeys); read before, written after the frame |
-| `.auto_height(bool)`    | `false`    | height follows content (HUD, dialogs); vertical resize off |
+| `.new(id_salt)`         | —          | unique key for the stored state |
+| `.title(..)`            | `""`       | `&str` / `String` / `Cow<str>`; truncated with `…` |
+| `.icon(..)`             | none       | glyph / emoji, width auto-measured |
+| `.title_font(FontId)`   | `proportional(13.5)` | title font |
+| `.icon_font(FontId)`    | `proportional(15)` | icon font (icon fonts in a named family) |
+| `.open(&mut bool)`      | none       | hides window when `false`; enables `×` and `Esc` |
+| `.collapsed(&mut bool)` | none       | app-controlled collapse; read before, written after the frame |
+| `.theme(&WindowTheme)`  | `WindowTheme::DEFAULT` | frame colors |
+| `.labels(&WindowLabels)`| `WindowLabels::DEFAULT` | AccessKit labels |
+| `.title_bar_extra(f)`   | none       | your widgets in the title bar |
+| `.auto_height(bool)`    | `false`    | height follows content; vertical resize off |
+| `.scroll(bool)`         | `false`    | body inside a `ScrollArea` (both axes) |
 | `.open_expanded(bool)`  | `true`     | a window closed while collapsed reopens expanded |
-| `.draggable(bool)`      | `true`     | gate title-bar drag |
-| `.resizable(bool)`      | `true`     | gate all resize handles |
-| `.collapsible(bool)`    | `true`     | gate `▾` button + double-click toggle |
-| `.closable(bool)`       | `true`     | gate `×` button |
-| `.default_size([w, h])` | `480×360`  | starting size when no persisted state |
-| `.default_pos([x, y])`  | `(120, 100)` | starting position |
+| `.close_on_escape(bool)`| `false`    | `Esc` closes the top window |
+| `.snap(px)`             | `0` (off)  | snap while dragging / resizing |
+| `.maximizable(bool)`    | `false`    | maximize / restore button |
+| `.constrain_to(Rect)`   | `ctx.content_rect()` | area for clamp, centering, maximize, clipping |
+| `.draggable(bool)`      | `true`     | title-bar drag |
+| `.resizable(bool)`      | `true`     | resize handles |
+| `.collapsible(bool)`    | `true`     | `▾` button + double-click toggle |
+| `.closable(bool)`       | `true`     | `×` button (needs `.open`) |
+| `.default_size([w, h])` | `480×360`  | first size; grip double-click returns to it |
+| `.default_pos([x, y])`  | `(120, 100)` | first position |
+| `.default_pos_centered()` | off      | first show centered in the area |
 | `.min_size([w, h])`     | `180×66`   | resize floor |
 | `.max_size([w, h])`     | none       | resize ceiling |
-| `.shadow(bool)`         | `true`     | multi-layer soft shadow |
+| `.shadow(bool)`         | `true`     | soft shadow |
 
-Static helpers: `WindowPanel::set_collapsed(ctx, id_salt, bool)` and
-`WindowPanel::is_collapsed(ctx, id_salt)` — for hotkeys (F3/F6) without
-holding a `&mut bool`.
+Limits are normalized at `show`, so builder order does not matter:
+negative `min_size` → 0, `min_size.y` is at least title bar + 1 px,
+non-finite `min_size` → the default, `max_size` below `min_size` is raised
+to it, `NaN` in `max_size` means "no limit", a non-finite or non-positive
+`default_size` → `480×360`.
 
-Resize handles exist only on free axes: `min_size.x == max_size.x` removes
-the right edge, `auto_height` / `min.y == max.y` removes the bottom edge,
-the corner needs both.
+Static helpers (all take the same `id_salt` as `WindowPanel::new`):
 
-Body content is clipped to the window body (a wide table or long lines
-never spill over neighbouring panels).
+| Function | Effect |
+|----------|--------|
+| `WindowPanel::set_collapsed(ctx, id, bool)` | collapse / expand (applies at the next show) |
+| `WindowPanel::is_collapsed(ctx, id) -> Option<bool>` | `None` until the window has been shown |
+| `WindowPanel::state(ctx, id) -> Option<WindowState>` | snapshot for saving a layout |
+| `WindowPanel::set_state(ctx, id, WindowState)` | restore a layout (next frame) |
+| `WindowPanel::bring_to_front(ctx, id)` | raise at the next show |
 
 ## Response
 
 ```rust
+#[non_exhaustive]
 pub struct WindowResponse<R> {
-    pub still_open: bool,  // false if × was clicked this frame
+    pub still_open: bool,  // false if × / Esc closed it this frame
     pub collapsed:  bool,  // collapsed after this frame
-    pub rect:       Rect,  // current position / size
+    pub maximized:  bool,  // maximized after this frame
+    pub rect:       Rect,  // drawn rect this frame
     pub dragged:    bool,  // user is dragging the title bar this frame
     pub resized:    bool,  // user is dragging a resize handle this frame
+    pub hovered:    bool,  // pointer is over the window (not covered)
+    pub is_top:     bool,  // top-most visible egui-window
+    pub title:      Option<Response>, // title bar response (None if not drawn)
     pub inner:      Option<R>, // value returned by the content closure
 }
 ```
+
+`is_top` only considers `egui-window`s: plain `egui::Area`s (HUDs,
+toolbars) and `egui::Window`s on `Order::Middle` are ignored.
+
+## Theme
+
+`Option` fields fall back to the app's `egui::Visuals` when `None`
+(`blend_opaque` is `egui_mods_core::color::blend_opaque`: an opaque mix of
+the overlay into the base by the overlay's alpha):
+
+| Field | Default |
+|-------|---------|
+| `body_bg`           | `None` → `blend_opaque(window_fill, white_alpha(14))` |
+| `title_bg`          | `None` → `blend_opaque(body_bg, white_alpha(24))` |
+| `title_separator`   | `None` → `blend_opaque(body_bg, black_alpha(80))` |
+| `border`            | `None` → `widgets.noninteractive.bg_stroke.color` |
+| `text`              | `None` → `visuals.text_color()` |
+| `shadow`            | `black_alpha(80)` — color of the blurred shadow |
+| `shadow_offset`     | `[0, 4]` |
+| `shadow_blur`       | `12` |
+| `close`             | `rgb(220, 90, 90)` (same as `egui-tabs`) |
+| `collapse`          | `None` → text color |
+| `collapse_hover`    | `rgb(80, 200, 120)` |
+| `maximize`          | `None` → text color |
+| `maximize_hover`    | `rgb(88, 156, 240)` |
+| `focus`             | `None` → `visuals.selection.stroke.color` |
+| `resize_grip`       | `None` → text color at alpha 120 |
+| `resize_grip_hover` | `None` → text color |
+
+`WindowLabels` defaults: `close` "Закрыть", `collapse` "Свернуть",
+`expand` "Развернуть", `maximize` "Во весь экран", `restore`
+"Восстановить размер".
+
+## State and persistence
+
+State (position, size, collapsed, maximized, "was closed") is kept in
+`ctx.data` under the window's id. The stored size is the **requested**
+one: clamping to the area happens only while drawing, so a window first
+shown on a small screen (or pushed off-screen by a shrinking viewport) gets
+its full size and position back when there is room again. Dragging stores
+only the position, a user resize stores what the user saw, `auto_height`
+stores only the height. State is written only when it changes.
+
+A window that is closed from the very first frame stores only its "closed"
+flag — its default position is computed when it is first opened, in the
+area of that moment.
+
+**Without the `serde` feature the state lives for the session only.**
+
+### Recommended: persist snapshots yourself
+
+Take `WindowPanel::state(ctx, id)` snapshots, store them under your own
+stable keys (e.g. in your app config) and restore with
+`WindowPanel::set_state`. Invalid geometry (non-finite coordinates,
+non-positive size) is treated as unset.
+
+This is more robust than relying on egui's own persistence: egui keys
+persisted `ctx.data` entries by a hash that includes the Rust `TypeId`, and
+`TypeId` values may change between compiler versions — after a toolchain
+upgrade egui silently drops such entries.
+
+### `serde` feature
+
+```toml
+egui-window = { path = "...", features = ["serde"] }
+```
+
+- `WindowState`, `WindowTheme` and `WindowLabels` derive `Serialize` /
+  `Deserialize` with `#[serde(default)]` — snapshots written before a new
+  field was added still load.
+- Window state is stored in `ctx.data` as *persisted*, so with egui's
+  `persistence` feature (e.g. eframe `persistence`) it survives restarts
+  (with the `TypeId` caveat above).
+
+The crate builds whether or not `egui/persistence` is enabled elsewhere in
+the dependency tree: without the `serde` feature the state is stored as
+temp data, which has no `Serialize` requirement.
 
 ## First frame (headless tests)
 
 A new `egui::Area` does a sizing pass (an empty frame) and fades in over
 ~0.1 s: shape colors of the first frames carry an alpha factor. When
 asserting on colors in headless tests, drive `RawInput.time` forward (one
-second per frame is plenty) and check from the second frame on.
-
-## Persistence
-
-State (position, size, collapsed) is stored via `ctx.data_mut` under the
-window's `id`, so the window reappears exactly where the user left it.
-Reset by calling with a different `id_salt` or clearing `ctx.data`.
-
-State survives:
-- Frame boundaries (obviously).
-- Toggle of the `open` flag (close-and-reopen keeps the same position).
-- Viewport / DPI changes — the window is clamped back inside the viewport
-  before it renders, so nothing gets stuck off-screen.
-
-The stored size is the **requested** one. Clamping to the viewport happens
-only while drawing, so a window first shown on a small screen gets its
-full size back on a bigger one; a resize by the user stores what the user
-saw.
-
-## Visual language (shared across crates)
-
-- Close `×`: `rgb(220, 90, 90)`, 6.8 px base, `+22 %` on hover, **no
-  background square**. Identical to `egui-tabs`.
-- Collapse `▾/▸`: theme text color base, `rgb(80, 200, 120)` + `+22 %` on
-  hover.
-- Title bar background: `blend(window_fill, white_alpha(24))` — always
-  visibly distinct from body regardless of the app theme.
-- Body background: `blend(window_fill, white_alpha(14))` — the window is
-  a shade lighter than the app form so it reads as a component in the
-  same color family.
-
-Change the constants at the top of `src/lib.rs` if you want a different
-palette; the design is deliberately not exposed as public knobs — the goal
-is *consistency across the workspace*, not per-window customization.
+second per frame is plenty) and check from the second frame on. Clicks and
+double-clicks need shorter frame steps (< 0.3 s). The crate's own tests do
+this with the workspace's dev-only [`egui-test-rig`](../egui-test-rig/)
+(`Rig::new(size).dt(1.0).warmed_up()`, `set_dt(0.05)` for clicks).
 
 ## Performance notes
 
-- One `layout_no_wrap` per frame for the title and (optionally) the icon.
-  egui's font cache dedupes across frames, so the cost is a `String`
-  clone per glyph, not a full layout.
-- Shadow: 6 rounded rects per frame with `shadow = true`. Cheap; each is
-  a single quad in the tessellator.
-- No allocations in the resize / drag hot path — everything reuses local
-  `Vec2` deltas.
-- State load / store: two `ctx.data_mut` calls per frame — negligible
-  compared to layout.
+- Title and icon: one layout per frame each (egui's galley cache dedupes
+  across frames). egui's layout API takes an owned `String`, so a `&str`
+  title / icon is copied once per frame; an owned `String` / `Cow::Owned`
+  is moved in without a copy.
+- Shadow: one blurred rect.
+- The collapse arrow is a filled 3-point polygon; filled epaint shapes own
+  their point `Vec`, so that one small allocation is inherent to epaint.
+  Close and maximize glyphs are strokes only.
+- The window registry (for snapping and `is_top`) is a hash map pruned of
+  stale ids every 120 passes; snapping reuses a scratch buffer.
+- State is read once per frame and written only on change.
 
 ## Known limitations (design decisions)
 
-- **No resize from top / left edges.** Would require moving the position
-  as well as changing the size — doable, deliberately skipped for MVP
-  simplicity. The bottom-right corner covers 90 % of resize needs.
-- **No snap-to-edges or docking.** These are a separate crate's problem;
-  windows here float free.
-- **No maximize button.** Utility tool windows rarely need it. If you do,
-  set `state.size = viewport_size` from the outside via `ctx.data_mut`.
+- **No docking, no collapse animation.**
 - **`Order::Middle`.** All windows live on the same egui order layer.
   Click-to-raise reorders them relative to each other but does not push
-  them above `Order::Foreground` popups (correct behavior for tooltips
-  and menus).
+  them above `Order::Foreground` popups and modals.
 
 See [`egui-modal`](../egui-modal/) for the blocking card-dialog variant
 with symmetric buttons and Enter/Esc hotkeys.

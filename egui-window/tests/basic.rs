@@ -2,28 +2,33 @@
 //! clip тела, auto_height, кламп под viewport без сохранения, свёрнутость
 //! снаружи, фиксированные оси ресайза, разворот при повторном открытии.
 
-use eframe::egui::{self, Color32, Id, Pos2, RawInput, Rect, Vec2, epaint::ClippedShape};
+use eframe::egui::{
+    self, Color32, Id, Modifiers, PointerButton, Pos2, Rect, Vec2, epaint::ClippedShape,
+};
+use egui_test_rig::{FrameOutput, TextHit, ev};
 use egui_window::WindowPanel;
 
-struct Rig {
-    ctx: egui::Context,
-    size: Vec2,
-    /// Часы кадров: по секунде на кадр, чтобы fade-in новой Area (~0.1 с)
-    /// успевал завершиться и цвета фигур были без примеси α.
-    time: std::cell::Cell<f64>,
+/// Стенд `egui_test_rig` с прогревочным кадром и часами по секунде на
+/// кадр, чтобы fade-in новой Area (~0.1 с) успевал завершиться и цвета
+/// фигур были без примеси α. Для double-click и короткого клика шаг
+/// уменьшают через `set_dt` (< 0.3 с). Окна рисуются через `Context`.
+struct Rig(egui_test_rig::Rig);
+
+impl std::ops::Deref for Rig {
+    type Target = egui_test_rig::Rig;
+    fn deref(&self) -> &egui_test_rig::Rig {
+        &self.0
+    }
 }
 
 impl Rig {
     fn new(size: Vec2) -> Self {
-        let ctx = egui::Context::default();
-        let mut raw = RawInput::default();
-        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, size));
-        ctx.run_ui(raw, |_ui| {}).drop_without_applying_deltas();
-        Self {
-            ctx,
-            size,
-            time: std::cell::Cell::new(0.0),
-        }
+        Self(egui_test_rig::Rig::new(size).dt(1.0).warmed_up())
+    }
+
+    /// Стенд с тем же контекстом и часами, но другим размером экрана.
+    fn resized(&self, size: Vec2) -> Self {
+        Self(self.0.resized(size))
     }
 
     fn frame<F: FnMut(&egui::Context)>(&self, f: F) -> Vec<ClippedShape> {
@@ -35,34 +40,68 @@ impl Rig {
     fn frame_ev<F: FnMut(&egui::Context)>(
         &self,
         events: Vec<egui::Event>,
-        mut f: F,
+        f: F,
     ) -> Vec<ClippedShape> {
-        self.time.set(self.time.get() + 1.0);
-        let mut raw = RawInput::default();
-        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, self.size));
-        raw.time = Some(self.time.get());
-        raw.events = events;
-        let mut out = self.ctx.run_ui(raw, |ui| f(ui.ctx()));
-        let shapes = std::mem::take(&mut out.shapes);
-        out.drop_without_applying_deltas();
-        shapes
+        self.frame_full(events, f).shapes
     }
+
+    /// Кадр с полным выводом (события вывода, задержка перерисовки).
+    fn frame_full<F: FnMut(&egui::Context)>(
+        &self,
+        events: Vec<egui::Event>,
+        mut f: F,
+    ) -> FrameOutput {
+        self.0.frame(events, |ui| f(ui.ctx()))
+    }
+}
+
+fn press(pos: Pos2) -> Vec<egui::Event> {
+    ev::press(pos, Modifiers::NONE)
+}
+
+/// Отпускание без `PointerMoved` — указатель уже на месте.
+fn release(pos: Pos2) -> Vec<egui::Event> {
+    vec![ev::pointer_button(
+        pos,
+        PointerButton::Primary,
+        false,
+        Modifiers::NONE,
+    )]
+}
+
+fn move_to(pos: Pos2) -> Vec<egui::Event> {
+    vec![egui::Event::PointerMoved(pos)]
+}
+
+/// Только нажатие клавиши (без отпускания).
+fn key(k: egui::Key) -> Vec<egui::Event> {
+    vec![ev::key_event(k, true, Modifiers::NONE)]
+}
+
+/// Вывод кадра из готовых фигур — для запросов `egui_test_rig`.
+fn output(shapes: &[ClippedShape]) -> FrameOutput {
+    FrameOutput {
+        shapes: shapes.to_vec(),
+        ..Default::default()
+    }
+}
+
+/// Все текстовые фигуры кадра.
+fn texts(shapes: &[ClippedShape]) -> Vec<TextHit> {
+    output(shapes).text_hits()
 }
 
 const MARK: Color32 = Color32::from_rgb(7, 77, 177);
 
 /// Прямоугольник цвета `MARK` (то, что нарисовало содержимое) и его clip.
 fn marked(shapes: &[ClippedShape]) -> Option<(Rect, Rect)> {
-    fn find(s: &egui::Shape) -> Option<Rect> {
-        match s {
-            egui::Shape::Rect(r) if r.fill == MARK => Some(r.rect),
-            egui::Shape::Vec(v) => v.iter().find_map(find),
+    output(shapes)
+        .flat_clipped()
+        .into_iter()
+        .find_map(|(clip, s)| match s {
+            egui::Shape::Rect(r) if r.fill == MARK => Some((r.rect, clip)),
             _ => None,
-        }
-    }
-    shapes
-        .iter()
-        .find_map(|cs| find(&cs.shape).map(|r| (r, cs.clip_rect)))
+        })
 }
 
 #[test]
@@ -172,11 +211,7 @@ fn viewport_clamp_is_not_persisted() {
         "на маленьком экране окно урезано: {rect:?}"
     );
     // Тот же контекст, экран вырос — запрошенный размер вернулся.
-    let big = Rig {
-        ctx: small.ctx.clone(),
-        size: Vec2::new(1000.0, 800.0),
-        time: std::cell::Cell::new(small.time.get()),
-    };
+    let big = small.resized(Vec2::new(1000.0, 800.0));
     for _ in 0..3 {
         big.frame(|ctx| {
             rect = WindowPanel::new("vp")
@@ -232,8 +267,8 @@ fn collapsed_controlled_from_outside() {
             .default_size([200.0, 150.0])
             .show(ctx, |_| {});
     });
-    WindowPanel::set_collapsed(&rig.ctx, "col2", true);
-    assert_eq!(WindowPanel::is_collapsed(&rig.ctx, "col2"), Some(true));
+    WindowPanel::set_collapsed(rig.ctx(), "col2", true);
+    assert_eq!(WindowPanel::is_collapsed(rig.ctx(), "col2"), Some(true));
     rig.frame(|ctx| {
         c2 = WindowPanel::new("col2")
             .default_size([200.0, 150.0])
@@ -258,19 +293,19 @@ fn fixed_axis_has_no_handle() {
     let id = Id::new(("egui-window", "fx"));
     for h in ["l", "r"] {
         assert!(
-            rig.ctx.read_response(id.with(("resize", h))).is_none(),
+            rig.ctx().read_response(id.with(("resize", h))).is_none(),
             "грань {h} не регистрируется при min.x == max.x"
         );
     }
     for h in ["nw", "ne", "sw", "se"] {
         assert!(
-            rig.ctx.read_response(id.with(("resize", h))).is_none(),
+            rig.ctx().read_response(id.with(("resize", h))).is_none(),
             "угол {h} не регистрируется, если одна ось фиксирована"
         );
     }
     for h in ["t", "b"] {
         assert!(
-            rig.ctx.read_response(id.with(("resize", h))).is_some(),
+            rig.ctx().read_response(id.with(("resize", h))).is_some(),
             "грань {h} — свободна"
         );
     }
@@ -290,7 +325,7 @@ fn all_edges_and_corners_are_registered_when_free() {
     let id = Id::new(("egui-window", "free"));
     for h in ["l", "r", "t", "b", "nw", "ne", "sw", "se"] {
         assert!(
-            rig.ctx.read_response(id.with(("resize", h))).is_some(),
+            rig.ctx().read_response(id.with(("resize", h))).is_some(),
             "хэндл {h} должен быть зарегистрирован"
         );
     }
@@ -393,4 +428,1203 @@ fn reopen_expands_collapsed_window() {
         "после закрытия свёрнутым окно открывается развёрнутым"
     );
     assert!(!collapsed, "флаг приложения синхронизирован");
+}
+
+// ─── Аудит: кламп, состояние, auto_height, новые возможности ──────────
+
+fn win_id(salt: &str) -> Id {
+    Id::new(("egui-window", salt))
+}
+
+#[test]
+fn drag_past_edge_and_back_follows_cursor_without_dead_zone() {
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let run = |events: Vec<egui::Event>| -> Rect {
+        let mut rect = Rect::ZERO;
+        rig.frame_ev(events, |ctx| {
+            rect = WindowPanel::new("dz")
+                .default_pos([100.0, 100.0])
+                .default_size([200.0, 150.0])
+                .show(ctx, |_| {})
+                .rect;
+        });
+        rect
+    };
+    run(vec![]);
+    run(vec![]);
+    // За title bar, в 50 px от левого края окна.
+    run(press(Pos2::new(150.0, 110.0)));
+    run(move_to(Pos2::new(160.0, 110.0)));
+    run(move_to(Pos2::new(3000.0, 110.0)));
+    let at_edge = run(vec![]);
+    // Далеко за правым краем: на экране остаётся полоса заголовка.
+    assert!(
+        at_edge.left() < 800.0 - 60.0 && at_edge.left() > 600.0,
+        "окно у края, частично за ним: {at_edge:?}"
+    );
+    let stored = WindowPanel::state(rig.ctx(), "dz").and_then(|s| s.pos);
+    assert_eq!(
+        stored,
+        Some(at_edge.min),
+        "сохранённая позиция == нарисованной"
+    );
+    // Назад: окно сразу под курсором (курсор в 50 px от левого края).
+    run(move_to(Pos2::new(400.0, 110.0)));
+    let back = run(vec![]);
+    assert!(
+        (back.left() - 350.0).abs() < 1.0,
+        "без мёртвой зоны: окно следует за курсором: {back:?}"
+    );
+    run(release(Pos2::new(400.0, 110.0)));
+    let after = run(vec![]);
+    assert_eq!(after.min, back.min, "после отпускания окно не прыгает");
+}
+
+#[test]
+fn drag_cursor_is_grabbing_while_dragging() {
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let show = |ctx: &egui::Context| {
+        WindowPanel::new("cur")
+            .default_pos([100.0, 100.0])
+            .default_size([200.0, 150.0])
+            .show(ctx, |_| {});
+    };
+    rig.frame(show);
+    rig.frame(show);
+    let hover = rig.frame_full(move_to(Pos2::new(150.0, 110.0)), show);
+    assert_eq!(hover.platform_output.cursor_icon, egui::CursorIcon::Grab);
+    rig.frame_ev(press(Pos2::new(150.0, 110.0)), show);
+    let dragging = rig.frame_full(move_to(Pos2::new(180.0, 120.0)), show);
+    assert_eq!(
+        dragging.platform_output.cursor_icon,
+        egui::CursorIcon::Grabbing
+    );
+}
+
+#[test]
+fn drag_does_not_persist_screen_clamped_size() {
+    let small = Rig::new(Vec2::new(300.0, 200.0));
+    let show = |ctx: &egui::Context| {
+        WindowPanel::new("dsz")
+            .default_pos([0.0, 0.0])
+            .default_size([500.0, 400.0])
+            .show(ctx, |_| {});
+    };
+    small.frame(show);
+    small.frame(show);
+    small.frame_ev(press(Pos2::new(40.0, 12.0)), show);
+    small.frame_ev(move_to(Pos2::new(60.0, 30.0)), show);
+    small.frame_ev(release(Pos2::new(60.0, 30.0)), show);
+    let st = WindowPanel::state(small.ctx(), "dsz").expect("состояние есть");
+    assert_eq!(
+        st.size,
+        Some(Vec2::new(500.0, 400.0)),
+        "перетаскивание сохраняет только позицию"
+    );
+}
+
+#[test]
+fn title_is_truncated_with_ellipsis_before_buttons() {
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let mut open = true;
+    let mut rect = Rect::ZERO;
+    let mut shapes = Vec::new();
+    for _ in 0..3 {
+        shapes = rig.frame(|ctx| {
+            rect = WindowPanel::new("trunc")
+                .title("Очень длинный заголовок окна, который никак не влезает в title bar")
+                .open(&mut open)
+                .default_pos([100.0, 100.0])
+                .default_size([200.0, 150.0])
+                .min_size([100.0, 60.0])
+                .show(ctx, |_| {})
+                .rect;
+        });
+    }
+    let title = texts(&shapes)
+        .into_iter()
+        .find(|t| t.galley.elided)
+        .expect("заголовок обрезан с многоточием");
+    // Кнопки: [collapse 18][gap 6][close 18][pad 10] + зазор 6 до текста.
+    let limit = rect.right() - 10.0 - 18.0 - 6.0 - 18.0 - 6.0;
+    let right = title.pos.x + title.galley.rect.right();
+    assert!(
+        right <= limit + 0.5,
+        "текст {right} заходит на кнопки {limit}"
+    );
+    assert_eq!(title.galley.rows.len(), 1, "одна строка");
+}
+
+#[test]
+fn closed_at_startup_stores_no_geometry_and_centers_on_current_screen() {
+    let small = Rig::new(Vec2::new(400.0, 300.0));
+    let mut open = false;
+    for _ in 0..2 {
+        small.frame(|ctx| {
+            WindowPanel::new("late")
+                .open(&mut open)
+                .default_size([200.0, 100.0])
+                .default_pos_centered()
+                .show(ctx, |_| {});
+        });
+    }
+    let st = WindowPanel::state(small.ctx(), "late").expect("was_closed записан");
+    assert!(st.was_closed);
+    assert_eq!(st.pos, None, "позиция закрытого окна не застолблена");
+    assert_eq!(st.size, None);
+
+    let big = small.resized(Vec2::new(1000.0, 800.0));
+    open = true;
+    let mut rect = Rect::ZERO;
+    for _ in 0..2 {
+        big.frame(|ctx| {
+            rect = WindowPanel::new("late")
+                .open(&mut open)
+                .default_size([200.0, 100.0])
+                .default_pos_centered()
+                .show(ctx, |_| {})
+                .rect;
+        });
+    }
+    assert!(
+        (rect.center().x - 500.0).abs() < 1.0 && (rect.center().y - 400.0).abs() < 1.0,
+        "по центру текущего экрана: {rect:?}"
+    );
+}
+
+#[test]
+fn auto_height_on_tiny_screen_is_positive_and_does_not_repaint_forever() {
+    let rig = Rig::new(Vec2::new(10.0, 10.0));
+    let show = |ctx: &egui::Context, rect: &mut Rect| {
+        *rect = WindowPanel::new("tiny")
+            .auto_height(true)
+            .show(ctx, |ui| {
+                for i in 0..20 {
+                    ui.label(format!("line {i}"));
+                }
+            })
+            .rect;
+    };
+    let mut rect = Rect::ZERO;
+    for _ in 0..5 {
+        rig.frame(|ctx| show(ctx, &mut rect));
+    }
+    let out = rig.frame_full(Vec::new(), |ctx| show(ctx, &mut rect));
+    assert!(
+        rect.height().is_finite() && rect.height() >= 26.0,
+        "высота не меньше title bar: {rect:?}"
+    );
+    let delay = out.repaint_delay();
+    assert!(
+        delay > std::time::Duration::ZERO,
+        "нет перерисовки каждый кадр"
+    );
+    let st = WindowPanel::state(rig.ctx(), "tiny").unwrap();
+    assert!(st.size.unwrap().y > 26.0, "сохранена запрошенная высота");
+}
+
+#[test]
+fn auto_height_does_not_persist_screen_clamped_width() {
+    let small = Rig::new(Vec2::new(300.0, 500.0));
+    // Высота содержимого растёт каждый кадр.
+    for lines in 2..8 {
+        small.frame(|ctx| {
+            WindowPanel::new("ahw")
+                .default_size([500.0, 100.0])
+                .auto_height(true)
+                .show(ctx, |ui| {
+                    for i in 0..lines {
+                        ui.label(format!("line {i}"));
+                    }
+                });
+        });
+    }
+    let st = WindowPanel::state(small.ctx(), "ahw").unwrap();
+    assert_eq!(
+        st.size.unwrap().x,
+        500.0,
+        "ширина — запрошенная, не урезанная"
+    );
+}
+
+#[test]
+fn auto_height_body_available_height_is_finite() {
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let mut avail = f32::NAN;
+    for _ in 0..3 {
+        rig.frame(|ctx| {
+            WindowPanel::new("avail")
+                .default_pos([100.0, 100.0])
+                .auto_height(true)
+                .show(ctx, |ui| avail = ui.available_height());
+        });
+    }
+    assert!(
+        avail.is_finite() && avail > 0.0 && avail <= 600.0,
+        "available_height ограничена экраном: {avail}"
+    );
+}
+
+#[test]
+fn close_button_exists_only_with_open_binding() {
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let mut open = true;
+    for _ in 0..2 {
+        rig.frame(|ctx| {
+            WindowPanel::new("nobind").show(ctx, |_| {});
+            WindowPanel::new("bind").open(&mut open).show(ctx, |_| {});
+        });
+    }
+    assert!(
+        rig.ctx()
+            .read_response(win_id("nobind").with("close"))
+            .is_none(),
+        "× без .open() ничего не делает — его нет"
+    );
+    assert!(
+        rig.ctx()
+            .read_response(win_id("bind").with("close"))
+            .is_some()
+    );
+}
+
+#[test]
+fn close_button_click_reports_accesskit_label() {
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let mut open = true;
+    let mut rect = Rect::ZERO;
+    for _ in 0..2 {
+        rig.frame(|ctx| {
+            rect = WindowPanel::new("ak")
+                .open(&mut open)
+                .default_pos([100.0, 100.0])
+                .default_size([200.0, 150.0])
+                .show(ctx, |_| {})
+                .rect;
+        });
+    }
+    let close = Pos2::new(rect.right() - 10.0 - 9.0, rect.top() + 13.0);
+    // Клик — короче max_click_duration: шаг часов 0.05 с.
+    rig.set_dt(0.05);
+    rig.frame_ev(press(close), |ctx| {
+        WindowPanel::new("ak").open(&mut open).show(ctx, |_| {});
+    });
+    let out = rig.frame_full(release(close), |ctx| {
+        WindowPanel::new("ak").open(&mut open).show(ctx, |_| {});
+    });
+    assert!(!open, "× закрыл окно");
+    let labels: Vec<_> = out
+        .platform_output
+        .events
+        .iter()
+        .filter_map(|e| e.widget_info().label.clone())
+        .collect();
+    assert!(labels.iter().any(|l| l == "Закрыть"), "{labels:?}");
+}
+
+#[test]
+fn escape_closes_only_top_window_when_enabled() {
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let (mut a, mut b, mut c) = (true, true, true);
+    let mut run = |events: Vec<egui::Event>| {
+        rig.frame_ev(events, |ctx| {
+            WindowPanel::new("esc-off")
+                .open(&mut c)
+                .default_pos([500.0, 300.0])
+                .show(ctx, |_| {});
+            WindowPanel::new("esc-a")
+                .open(&mut a)
+                .close_on_escape(true)
+                .default_pos([50.0, 50.0])
+                .show(ctx, |_| {});
+            WindowPanel::new("esc-b")
+                .open(&mut b)
+                .close_on_escape(true)
+                .default_pos([100.0, 100.0])
+                .show(ctx, |_| {});
+        });
+        (a, b, c)
+    };
+    run(vec![]);
+    run(vec![]);
+    assert_eq!(
+        run(key(egui::Key::Escape)),
+        (true, false, true),
+        "закрыто верхнее"
+    );
+    run(vec![]);
+    assert_eq!(
+        run(key(egui::Key::Escape)),
+        (false, false, true),
+        "затем следующее"
+    );
+    run(vec![]);
+    assert_eq!(
+        run(key(egui::Key::Escape)),
+        (false, false, true),
+        "без close_on_escape Esc не закрывает"
+    );
+}
+
+#[test]
+fn snap_aligns_to_neighbour_edge_only_when_enabled() {
+    for (snap, want) in [(8.0, 300.0), (0.0, 305.0)] {
+        let rig = Rig::new(Vec2::new(1000.0, 800.0));
+        let run = |events: Vec<egui::Event>| -> Rect {
+            let mut rect = Rect::ZERO;
+            rig.frame_ev(events, |ctx| {
+                WindowPanel::new("snap-a")
+                    .default_pos([100.0, 100.0])
+                    .default_size([200.0, 150.0])
+                    .show(ctx, |_| {});
+                rect = WindowPanel::new("snap-b")
+                    .default_pos([400.0, 100.0])
+                    .default_size([200.0, 150.0])
+                    .snap(snap)
+                    .show(ctx, |_| {})
+                    .rect;
+            });
+            rect
+        };
+        run(vec![]);
+        run(vec![]);
+        run(press(Pos2::new(450.0, 110.0)));
+        run(move_to(Pos2::new(430.0, 110.0)));
+        // Сырая позиция 305 — в 5 px от правой грани соседа (300).
+        run(move_to(Pos2::new(355.0, 110.0)));
+        let r = run(vec![]);
+        assert!(
+            (r.left() - want).abs() < 0.5,
+            "snap={snap}: left {} ≠ {want}",
+            r.left()
+        );
+        run(release(Pos2::new(355.0, 110.0)));
+    }
+}
+
+#[test]
+fn double_click_title_toggles_collapse_and_grip_resets_size() {
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let run = |events: Vec<egui::Event>| -> (Rect, bool) {
+        let mut r = (Rect::ZERO, false);
+        rig.frame_ev(events, |ctx| {
+            let w = WindowPanel::new("dbl")
+                .default_pos([100.0, 100.0])
+                .default_size([200.0, 150.0])
+                .show(ctx, |_| {});
+            r = (w.rect, w.collapsed);
+        });
+        r
+    };
+    let double_click = |p: Pos2| {
+        rig.set_dt(0.05);
+        run(press(p));
+        run(release(p));
+        run(press(p));
+        run(release(p));
+        run(vec![]);
+        rig.set_dt(1.0);
+    };
+    run(vec![]);
+    run(vec![]);
+    // Растянуть за SE-угол.
+    run(press(Pos2::new(298.0, 248.0)));
+    run(move_to(Pos2::new(340.0, 290.0)));
+    run(move_to(Pos2::new(378.0, 328.0)));
+    run(release(Pos2::new(378.0, 328.0)));
+    let (big, _) = run(vec![]);
+    assert!(big.width() > 250.0 && big.height() > 200.0, "{big:?}");
+    // Double-click по штриховке — к default_size.
+    double_click(Pos2::new(big.right() - 2.0, big.bottom() - 2.0));
+    let (reset, _) = run(vec![]);
+    assert_eq!(reset.size(), Vec2::new(200.0, 150.0), "размер сброшен");
+    // Double-click по заголовку — свернуть.
+    double_click(Pos2::new(150.0, 110.0));
+    let (_, collapsed) = run(vec![]);
+    assert!(collapsed, "двойной клик по title bar сворачивает");
+}
+
+#[test]
+fn bring_to_front_makes_window_top_and_reports_is_top() {
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let run = || {
+        let (mut a, mut b) = (false, false);
+        rig.frame(|ctx| {
+            a = WindowPanel::new("z-a").show(ctx, |_| {}).is_top;
+            b = WindowPanel::new("z-b").show(ctx, |_| {}).is_top;
+        });
+        (a, b)
+    };
+    run();
+    assert_eq!(run(), (false, true), "показанное позже — сверху");
+    WindowPanel::bring_to_front(rig.ctx(), "z-a");
+    run();
+    assert_eq!(run(), (true, false), "bring_to_front поднял окно");
+}
+
+#[test]
+fn hovered_reflects_pointer_over_window() {
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let run = |events: Vec<egui::Event>| -> bool {
+        let mut h = false;
+        rig.frame_ev(events, |ctx| {
+            h = WindowPanel::new("hov")
+                .default_pos([100.0, 100.0])
+                .default_size([200.0, 150.0])
+                .show(ctx, |_| {})
+                .hovered;
+        });
+        h
+    };
+    run(vec![]);
+    run(vec![]);
+    assert!(run(move_to(Pos2::new(200.0, 200.0))));
+    assert!(!run(move_to(Pos2::new(600.0, 500.0))));
+}
+
+#[test]
+fn set_state_restores_layout_and_state_reads_it_back() {
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let mut want = egui_window::WindowState::default();
+    want.pos = Some(Pos2::new(321.0, 123.0));
+    want.size = Some(Vec2::new(250.0, 180.0));
+    WindowPanel::set_state(rig.ctx(), "st", want);
+    assert_eq!(WindowPanel::state(rig.ctx(), "st"), Some(want));
+    let mut rect = Rect::ZERO;
+    for _ in 0..2 {
+        rig.frame(|ctx| {
+            rect = WindowPanel::new("st").show(ctx, |_| {}).rect;
+        });
+    }
+    assert_eq!(
+        rect,
+        Rect::from_min_size(want.pos.unwrap(), want.size.unwrap())
+    );
+    // Мусор (NaN, нулевой размер) читается как «не задано».
+    want.pos = Some(Pos2::new(f32::NAN, 0.0));
+    want.size = Some(Vec2::ZERO);
+    WindowPanel::set_state(rig.ctx(), "st2", want);
+    let got = WindowPanel::state(rig.ctx(), "st2").unwrap();
+    assert_eq!((got.pos, got.size), (None, None));
+}
+
+#[test]
+fn theme_colors_are_applied() {
+    fn has_fill(s: &egui::Shape, c: Color32) -> bool {
+        match s {
+            egui::Shape::Rect(r) => r.fill == c,
+            egui::Shape::Vec(v) => v.iter().any(|s| has_fill(s, c)),
+            _ => false,
+        }
+    }
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let theme = egui_window::WindowTheme {
+        body_bg: Some(Color32::from_rgb(1, 2, 3)),
+        ..Default::default()
+    };
+    let mut shapes = Vec::new();
+    for _ in 0..3 {
+        shapes = rig.frame(|ctx| {
+            WindowPanel::new("th").theme(&theme).show(ctx, |_| {});
+        });
+    }
+    assert!(
+        shapes
+            .iter()
+            .any(|cs| has_fill(&cs.shape, Color32::from_rgb(1, 2, 3))),
+        "фон тела из темы"
+    );
+}
+
+// ─── Второй проход аудита ─────────────────────────────────────────────
+
+fn press_btn(pos: Pos2, button: PointerButton) -> Vec<egui::Event> {
+    vec![
+        egui::Event::PointerMoved(pos),
+        ev::pointer_button(pos, button, true, Modifiers::NONE),
+    ]
+}
+
+/// Все прямоугольные фигуры кадра.
+fn rects(shapes: &[ClippedShape]) -> Vec<egui::epaint::RectShape> {
+    output(shapes).rects()
+}
+
+#[test]
+fn escape_in_focused_text_edit_only_unfocuses_then_closes_window() {
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let te = Id::new("search-field");
+    let mut open = true;
+    let mut text = String::new();
+    let mut run = |events: Vec<egui::Event>| {
+        rig.frame_ev(events, |ctx| {
+            WindowPanel::new("esc-te")
+                .open(&mut open)
+                .close_on_escape(true)
+                .show(ctx, |ui| {
+                    ui.add(egui::TextEdit::singleline(&mut text).id(te));
+                });
+        });
+        open
+    };
+    run(vec![]);
+    rig.ctx().memory_mut(|m| m.request_focus(te));
+    run(vec![]);
+    run(vec![]);
+    assert!(rig.ctx().memory(|m| m.has_focus(te)), "поле в фокусе");
+    assert!(run(key(egui::Key::Escape)), "первый Esc только снял фокус");
+    run(vec![]);
+    assert!(!run(key(egui::Key::Escape)), "второй Esc закрыл окно");
+}
+
+#[test]
+fn escape_under_modal_does_not_close_window() {
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let mut open = true;
+    let mut run = |events: Vec<egui::Event>| {
+        rig.frame_ev(events, |ctx| {
+            WindowPanel::new("esc-modal")
+                .open(&mut open)
+                .close_on_escape(true)
+                .show(ctx, |_| {});
+            egui::Modal::new(Id::new("modal")).show(ctx, |ui| {
+                ui.label("modal");
+            });
+        });
+        open
+    };
+    run(vec![]);
+    run(vec![]);
+    assert!(run(key(egui::Key::Escape)), "Esc — модалке, окно открыто");
+}
+
+#[test]
+fn escape_consumed_by_content_does_not_close_window() {
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let mut open = true;
+    let mut run = |events: Vec<egui::Event>| {
+        rig.frame_ev(events, |ctx| {
+            WindowPanel::new("esc-content")
+                .open(&mut open)
+                .close_on_escape(true)
+                .show(ctx, |ui| {
+                    // Содержимое отменяет своё (выделение, поиск) по Esc.
+                    ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+                });
+        });
+        open
+    };
+    run(vec![]);
+    run(vec![]);
+    assert!(run(key(egui::Key::Escape)), "Esc достался содержимому");
+}
+
+#[test]
+fn plain_middle_area_does_not_steal_is_top_or_escape() {
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let mut open = true;
+    let mut top = false;
+    let mut run = |events: Vec<egui::Event>| {
+        rig.frame_ev(events, |ctx| {
+            top = WindowPanel::new("under-hud")
+                .open(&mut open)
+                .close_on_escape(true)
+                .show(ctx, |_| {})
+                .is_top;
+            // HUD — обычная `Area` того же `Order::Middle`, показана позже.
+            egui::Area::new(Id::new("hud")).show(ctx, |ui| {
+                ui.label("hud");
+            });
+        });
+        (open, top)
+    };
+    run(vec![]);
+    assert_eq!(run(vec![]), (true, true), "HUD не отнимает is_top");
+    assert!(!run(key(egui::Key::Escape)).0, "Esc работает");
+}
+
+#[test]
+fn left_edge_follows_cursor_back_after_hitting_min_width() {
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let run = |events: Vec<egui::Event>| -> Rect {
+        let mut rect = Rect::ZERO;
+        rig.frame_ev(events, |ctx| {
+            rect = WindowPanel::new("edge-back")
+                .default_pos([100.0, 100.0])
+                .default_size([300.0, 200.0])
+                .min_size([200.0, 100.0])
+                .show(ctx, |_| {})
+                .rect;
+        });
+        rect
+    };
+    run(vec![]);
+    run(vec![]);
+    run(press(Pos2::new(100.0, 160.0)));
+    run(move_to(Pos2::new(120.0, 160.0)));
+    run(move_to(Pos2::new(350.0, 160.0)));
+    let at_min = run(vec![]);
+    assert_eq!(
+        (at_min.left(), at_min.right()),
+        (200.0, 400.0),
+        "упёрлись в min"
+    );
+    // Назад: грань снова под курсором, без отставания.
+    run(move_to(Pos2::new(150.0, 160.0)));
+    let back = run(vec![]);
+    assert_eq!((back.left(), back.right()), (150.0, 400.0), "{back:?}");
+    run(release(Pos2::new(150.0, 160.0)));
+    let id = win_id("edge-back");
+    assert!(
+        rig.ctx()
+            .data(|d| d.get_temp::<Rect>(id.with("resize_start")))
+            .is_none(),
+        "временное начало ресайза убрано"
+    );
+}
+
+#[test]
+fn nw_corner_resize_anchors_se_corner() {
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let run = |events: Vec<egui::Event>| -> Rect {
+        let mut rect = Rect::ZERO;
+        rig.frame_ev(events, |ctx| {
+            rect = WindowPanel::new("nw")
+                .default_pos([200.0, 200.0])
+                .default_size([300.0, 200.0])
+                .max_size([350.0, 600.0])
+                .show(ctx, |_| {})
+                .rect;
+        });
+        rect
+    };
+    run(vec![]);
+    let before = run(vec![]);
+    run(press(Pos2::new(201.0, 201.0)));
+    run(move_to(Pos2::new(190.0, 190.0)));
+    run(move_to(Pos2::new(101.0, 151.0)));
+    let r = run(vec![]);
+    assert_eq!(r.max, before.max, "SE-угол — якорь");
+    assert_eq!(r.width(), 350.0, "упёрлись в max_size.x");
+    assert_eq!(r.top(), 150.0, "верх под курсором");
+}
+
+#[test]
+fn constrain_to_limits_clamp_and_centering() {
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let area = Rect::from_min_max(Pos2::new(100.0, 100.0), Pos2::new(500.0, 400.0));
+    let run = |events: Vec<egui::Event>| -> Rect {
+        let mut rect = Rect::ZERO;
+        rig.frame_ev(events, |ctx| {
+            rect = WindowPanel::new("ct")
+                .default_size([200.0, 100.0])
+                .default_pos_centered()
+                .constrain_to(area)
+                .show(ctx, |_| {})
+                .rect;
+        });
+        rect
+    };
+    run(vec![]);
+    let r = run(vec![]);
+    assert_eq!(r.center(), area.center(), "центр области, а не экрана");
+    run(press(Pos2::new(r.left() + 40.0, r.top() + 10.0)));
+    run(move_to(Pos2::new(r.left() + 60.0, r.top() + 10.0)));
+    run(move_to(Pos2::new(790.0, 590.0)));
+    let r = run(vec![]);
+    assert!(
+        r.left() <= 500.0 - 4.0 - 96.0 + 0.5,
+        "кламп по области: {r:?}"
+    );
+    assert!(r.top() <= 400.0 - 4.0 - 26.0 + 0.5, "{r:?}");
+}
+
+#[test]
+fn bring_to_front_on_closed_window_does_not_steal_top() {
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let mut closed = false;
+    let mut run = || {
+        let mut top = false;
+        rig.frame(|ctx| {
+            top = WindowPanel::new("vis").show(ctx, |_| {}).is_top;
+            WindowPanel::new("hidden")
+                .open(&mut closed)
+                .show(ctx, |_| {});
+        });
+        top
+    };
+    run();
+    run();
+    WindowPanel::bring_to_front(rig.ctx(), "hidden");
+    for i in 0..3 {
+        assert!(run(), "кадр {i}: видимое окно осталось верхним");
+    }
+}
+
+#[test]
+fn invalid_limits_are_normalized_in_show() {
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let mut rect = Rect::ZERO;
+    for _ in 0..3 {
+        rig.frame(|ctx| {
+            rect = WindowPanel::new("lim")
+                .default_pos([100.0, 100.0])
+                .default_size([f32::NAN, -3.0])
+                // Перевёрнутые и отрицательные: max < min, min.y < заголовка.
+                .max_size([100.0, 5.0])
+                .min_size([300.0, -5.0])
+                .show(ctx, |_| {})
+                .rect;
+        });
+    }
+    assert!(rect.is_finite(), "{rect:?}");
+    assert_eq!(rect.width(), 300.0, "max подтянут к min");
+    assert!(rect.height() > 26.0, "тело не отрицательное: {rect:?}");
+}
+
+#[test]
+fn auto_height_growth_draws_frame_and_area_at_new_height_same_frame() {
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let theme = egui_window::WindowTheme {
+        body_bg: Some(MARK),
+        ..Default::default()
+    };
+    let show = |ctx: &egui::Context, lines: usize| {
+        WindowPanel::new("grow")
+            .default_pos([100.0, 50.0])
+            .theme(&theme)
+            .auto_height(true)
+            .show(ctx, |ui| {
+                for i in 0..lines {
+                    ui.label(format!("line {i}"));
+                }
+            })
+            .rect
+    };
+    let mut small = Rect::ZERO;
+    for _ in 0..3 {
+        rig.frame(|ctx| small = show(ctx, 2));
+    }
+    let mut big = Rect::ZERO;
+    let shapes = rig.frame(|ctx| big = show(ctx, 20));
+    assert!(big.height() > small.height() + 100.0, "{small:?} → {big:?}");
+    let bg = rects(&shapes)
+        .into_iter()
+        .find(|r| r.fill == MARK)
+        .expect("фон тела");
+    assert_eq!(
+        bg.rect, big,
+        "фон нарисован по новой высоте в этом же кадре"
+    );
+    let area = rig.ctx().memory(|m| m.area_rect(win_id("grow")));
+    assert_eq!(area, Some(big), "hit-rect Area совпадает с рамкой");
+}
+
+#[test]
+fn drag_start_temp_is_removed_after_release() {
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let show = |ctx: &egui::Context| {
+        WindowPanel::new("tmp")
+            .default_pos([100.0, 100.0])
+            .show(ctx, |_| {});
+    };
+    rig.frame(show);
+    rig.frame(show);
+    rig.frame_ev(press(Pos2::new(150.0, 110.0)), show);
+    rig.frame_ev(move_to(Pos2::new(180.0, 120.0)), show);
+    let key = win_id("tmp").with("drag_start");
+    assert!(rig.ctx().data(|d| d.get_temp::<Pos2>(key)).is_some());
+    rig.frame_ev(release(Pos2::new(180.0, 120.0)), show);
+    rig.frame(show);
+    assert!(
+        rig.ctx().data(|d| d.get_temp::<Pos2>(key)).is_none(),
+        "начало перетаскивания убрано"
+    );
+}
+
+#[test]
+fn is_collapsed_is_none_until_first_show_even_after_set_collapsed() {
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    WindowPanel::set_collapsed(rig.ctx(), "later", true);
+    assert_eq!(WindowPanel::is_collapsed(rig.ctx(), "later"), None);
+    let mut c = false;
+    rig.frame(|ctx| c = WindowPanel::new("later").show(ctx, |_| {}).collapsed);
+    assert!(c, "set_collapsed применился при первом показе");
+    assert_eq!(WindowPanel::is_collapsed(rig.ctx(), "later"), Some(true));
+}
+
+#[test]
+fn titles_with_and_without_descenders_share_baseline() {
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let mut shapes = Vec::new();
+    for _ in 0..3 {
+        shapes = rig.frame(|ctx| {
+            WindowPanel::new("bl-a")
+                .title("Graph")
+                .default_pos([50.0, 100.0])
+                .default_size([200.0, 100.0])
+                .show(ctx, |_| {});
+            WindowPanel::new("bl-b")
+                .title("Окна")
+                .default_pos([300.0, 100.0])
+                .default_size([200.0, 100.0])
+                .show(ctx, |_| {});
+        });
+    }
+    let y = |t: &str| {
+        texts(&shapes)
+            .into_iter()
+            .find(|s| s.galley.text() == t)
+            .map(|s| s.pos.y)
+            .expect(t)
+    };
+    assert_eq!(y("Graph"), y("Окна"), "общая базовая линия");
+}
+
+#[test]
+fn shadow_is_single_blurred_rect() {
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let mut shapes = Vec::new();
+    for _ in 0..3 {
+        shapes = rig.frame(|ctx| {
+            WindowPanel::new("sh").show(ctx, |_| {});
+        });
+    }
+    let blurred = rects(&shapes)
+        .into_iter()
+        .filter(|r| r.blur_width > 0.0)
+        .count();
+    assert_eq!(blurred, 1, "одна размытая тень вместо стопки слоёв");
+}
+
+#[test]
+fn custom_labels_and_window_role_reach_accesskit() {
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    rig.ctx().enable_accesskit();
+    let labels = egui_window::WindowLabels {
+        close: "Close".into(),
+        ..Default::default()
+    };
+    let mut open = true;
+    let mut update = None;
+    for _ in 0..3 {
+        let mut out = rig.frame_full(Vec::new(), |ctx| {
+            WindowPanel::new("ak2")
+                .title("Окно A")
+                .labels(&labels)
+                .open(&mut open)
+                .show(ctx, |_| {});
+        });
+        update = out.platform_output.accesskit_update.take();
+    }
+    let update = update.expect("дерево AccessKit");
+    let has = |role, label: &str| {
+        update
+            .nodes
+            .iter()
+            .any(|(_, n)| n.role() == role && n.label() == Some(label))
+    };
+    assert!(has(egui::accesskit::Role::Window, "Окно A"), "узел окна");
+    assert!(
+        has(egui::accesskit::Role::Button, "Close"),
+        "своя подпись ×"
+    );
+}
+
+#[test]
+fn keyboard_focused_close_button_draws_focus_ring() {
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let theme = egui_window::WindowTheme {
+        focus: Some(MARK),
+        ..Default::default()
+    };
+    let mut open = true;
+    let mut shapes = Vec::new();
+    let close = win_id("fr").with("close");
+    for i in 0..4 {
+        if i == 1 {
+            rig.ctx().memory_mut(|m| m.request_focus(close));
+        }
+        shapes = rig.frame(|ctx| {
+            WindowPanel::new("fr")
+                .theme(&theme)
+                .open(&mut open)
+                .show(ctx, |_| {});
+        });
+    }
+    assert!(
+        rects(&shapes).iter().any(|r| r.stroke.color == MARK),
+        "рамка фокуса у ×"
+    );
+}
+
+#[test]
+fn title_bar_extra_gets_clicks_and_title_truncates_before_it() {
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    rig.set_dt(0.05);
+    use std::cell::Cell;
+    let clicked = Cell::new(false);
+    let extra = Cell::new(Rect::NOTHING);
+    let rect = Cell::new(Rect::ZERO);
+    let has_title_resp = Cell::new(false);
+    let run = |events: Vec<egui::Event>| {
+        rig.frame_ev(events, |ctx| {
+            let r = WindowPanel::new("extra")
+                .title("Очень длинный заголовок, который упирается в кнопку")
+                .default_pos([100.0, 100.0])
+                .default_size([260.0, 150.0])
+                .title_bar_extra(|ui| {
+                    let b = ui.button("⚙");
+                    extra.set(b.rect);
+                    clicked.set(clicked.get() | b.clicked());
+                })
+                .show(ctx, |_| {});
+            rect.set(r.rect);
+            has_title_resp.set(r.title.is_some());
+        })
+    };
+    run(vec![]);
+    run(vec![]);
+    let shapes = run(vec![]);
+    assert!(has_title_resp.get(), "Response заголовка в ответе");
+    let title = texts(&shapes)
+        .into_iter()
+        .find(|t| t.galley.elided)
+        .expect("заголовок обрезан");
+    assert!(
+        title.pos.x + title.galley.rect.right() <= extra.get().left() + 0.5,
+        "текст до своей кнопки"
+    );
+    let c = extra.get().center();
+    run(press(c));
+    run(release(c));
+    let before = rect.get();
+    run(vec![]);
+    assert!(clicked.get(), "клик дошёл до своей кнопки");
+    assert_eq!(rect.get(), before, "окно не сдвинулось и не свернулось");
+}
+
+#[test]
+fn scroll_wraps_body_in_scroll_area() {
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let mut first = Rect::NOTHING;
+    let mut run = |events: Vec<egui::Event>| {
+        rig.frame_ev(events, |ctx| {
+            WindowPanel::new("scroll")
+                .default_pos([100.0, 100.0])
+                .default_size([220.0, 150.0])
+                .scroll(true)
+                .show(ctx, |ui| {
+                    for i in 0..50 {
+                        let r = ui.label(format!("line {i}")).rect;
+                        if i == 0 {
+                            first = r;
+                        }
+                    }
+                });
+        });
+        first
+    };
+    run(vec![]);
+    let top0 = run(vec![]).top();
+    let mut ev = move_to(Pos2::new(200.0, 180.0));
+    ev.push(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(0.0, -120.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+    });
+    run(ev);
+    for _ in 0..3 {
+        run(vec![]);
+    }
+    let top1 = run(vec![]).top();
+    assert!(
+        top1 < top0 - 50.0,
+        "содержимое прокрутилось: {top0} → {top1}"
+    );
+}
+
+#[test]
+fn maximize_fills_area_and_restore_returns_previous_rect() {
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    rig.set_dt(0.05);
+    let mut open = true;
+    let mut out = (Rect::ZERO, false);
+    let mut run = |events: Vec<egui::Event>| {
+        rig.frame_ev(events, |ctx| {
+            let r = WindowPanel::new("max")
+                .open(&mut open)
+                .maximizable(true)
+                .default_pos([100.0, 100.0])
+                .default_size([300.0, 200.0])
+                .show(ctx, |_| {});
+            out = (r.rect, r.maximized);
+        });
+        out
+    };
+    run(vec![]);
+    let (normal, _) = run(vec![]);
+    // [collapse][max][close]: центр «во весь экран» — right - 10 - 18 - 6 - 9.
+    let btn = |r: Rect| Pos2::new(r.right() - 43.0, r.top() + 13.0);
+    run(press(btn(normal)));
+    run(release(btn(normal)));
+    let (max, is_max) = run(vec![]);
+    assert!(is_max);
+    assert_eq!(
+        max,
+        Rect::from_min_max(Pos2::new(4.0, 4.0), Pos2::new(796.0, 596.0))
+    );
+    let st = WindowPanel::state(rig.ctx(), "max").unwrap();
+    assert_eq!(
+        (st.pos, st.size),
+        (Some(normal.min), Some(normal.size())),
+        "прежний прямоугольник сохранён"
+    );
+    run(press(btn(max)));
+    run(release(btn(max)));
+    let (restored, is_max) = run(vec![]);
+    assert!(!is_max);
+    assert_eq!(restored, normal, "вернулись к прежнему");
+}
+
+#[test]
+fn resize_edge_snaps_to_neighbour_when_snap_enabled() {
+    let rig = Rig::new(Vec2::new(1000.0, 800.0));
+    let run = |events: Vec<egui::Event>| -> Rect {
+        let mut rect = Rect::ZERO;
+        rig.frame_ev(events, |ctx| {
+            WindowPanel::new("rs-a")
+                .default_pos([100.0, 100.0])
+                .default_size([200.0, 150.0])
+                .show(ctx, |_| {});
+            rect = WindowPanel::new("rs-b")
+                .default_pos([400.0, 100.0])
+                .default_size([200.0, 150.0])
+                .snap(8.0)
+                .show(ctx, |_| {})
+                .rect;
+        });
+        rect
+    };
+    run(vec![]);
+    run(vec![]);
+    run(press(Pos2::new(400.0, 180.0)));
+    run(move_to(Pos2::new(390.0, 180.0)));
+    // Сырая левая грань 305 — в 5 px от правой грани соседа.
+    run(move_to(Pos2::new(305.0, 180.0)));
+    let r = run(vec![]);
+    assert_eq!((r.left(), r.right()), (300.0, 600.0), "{r:?}");
+}
+
+#[test]
+fn off_screen_pos_is_restored_after_viewport_shrinks_and_grows() {
+    let big = Rig::new(Vec2::new(1200.0, 900.0));
+    let show = |ctx: &egui::Context, rect: &mut Rect| {
+        *rect = WindowPanel::new("off")
+            .default_pos([900.0, 700.0])
+            .default_size([250.0, 150.0])
+            .show(ctx, |_| {})
+            .rect;
+    };
+    let mut rect = Rect::ZERO;
+    for _ in 0..2 {
+        big.frame(|ctx| show(ctx, &mut rect));
+    }
+    let small = big.resized(Vec2::new(600.0, 400.0));
+    for _ in 0..2 {
+        small.frame(|ctx| show(ctx, &mut rect));
+    }
+    assert!(
+        rect.left() <= 600.0 - 4.0 - 96.0 + 0.5 && rect.top() <= 400.0 - 4.0 - 26.0 + 0.5,
+        "окно вернулось на экран: {rect:?}"
+    );
+    assert_eq!(
+        WindowPanel::state(small.ctx(), "off").unwrap().pos,
+        Some(Pos2::new(900.0, 700.0)),
+        "запрошенная позиция не перезаписана"
+    );
+    let big2 = small.resized(Vec2::new(1200.0, 900.0));
+    for _ in 0..2 {
+        big2.frame(|ctx| show(ctx, &mut rect));
+    }
+    assert_eq!(rect.min, Pos2::new(900.0, 700.0));
+}
+
+#[test]
+fn snap_ignores_closed_neighbour() {
+    let rig = Rig::new(Vec2::new(1000.0, 800.0));
+    let mut a_open = true;
+    let run = |events: Vec<egui::Event>, a_open: &mut bool| -> Rect {
+        let mut rect = Rect::ZERO;
+        rig.frame_ev(events, |ctx| {
+            WindowPanel::new("gone-a")
+                .open(a_open)
+                .default_pos([100.0, 100.0])
+                .default_size([200.0, 150.0])
+                .show(ctx, |_| {});
+            rect = WindowPanel::new("gone-b")
+                .default_pos([400.0, 100.0])
+                .default_size([200.0, 150.0])
+                .snap(8.0)
+                .show(ctx, |_| {})
+                .rect;
+        });
+        rect
+    };
+    run(vec![], &mut a_open);
+    run(vec![], &mut a_open);
+    a_open = false;
+    for _ in 0..3 {
+        run(vec![], &mut a_open);
+    }
+    run(press(Pos2::new(450.0, 110.0)), &mut a_open);
+    run(move_to(Pos2::new(430.0, 110.0)), &mut a_open);
+    run(move_to(Pos2::new(355.0, 110.0)), &mut a_open);
+    let r = run(vec![], &mut a_open);
+    assert_eq!(r.left(), 305.0, "к закрытому окну не прилипаем");
+}
+
+#[test]
+fn middle_button_drag_does_not_move_window() {
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let run = |events: Vec<egui::Event>| -> Rect {
+        let mut rect = Rect::ZERO;
+        rig.frame_ev(events, |ctx| {
+            rect = WindowPanel::new("mid")
+                .default_pos([100.0, 100.0])
+                .show(ctx, |_| {})
+                .rect;
+        });
+        rect
+    };
+    run(vec![]);
+    let before = run(vec![]);
+    run(press_btn(
+        Pos2::new(150.0, 110.0),
+        egui::PointerButton::Middle,
+    ));
+    run(move_to(Pos2::new(200.0, 160.0)));
+    run(move_to(Pos2::new(300.0, 260.0)));
+    assert_eq!(run(vec![]), before, "средняя кнопка окно не тянет");
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn window_state_json_roundtrip_and_old_format_reads() {
+    use egui_window::WindowState;
+    let mut s = WindowState::default();
+    s.pos = Some(Pos2::new(12.0, 34.0));
+    s.size = Some(Vec2::new(300.0, 200.0));
+    s.collapsed = true;
+    s.maximized = true;
+    let json = serde_json::to_string(&s).unwrap();
+    let back: WindowState = serde_json::from_str(&json).unwrap();
+    assert_eq!(back, s, "roundtrip");
+    // Старый формат — без поля `maximized`.
+    let mut v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    v.as_object_mut().unwrap().remove("maximized");
+    let old: WindowState = serde_json::from_value(v).unwrap();
+    assert_eq!((old.pos, old.size, old.collapsed), (s.pos, s.size, true));
+    assert!(!old.maximized, "новое поле — по умолчанию");
 }

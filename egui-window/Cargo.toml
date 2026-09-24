@@ -7,16 +7,28 @@ rust-version.workspace = true
 license.workspace      = true
 repository.workspace   = true
 authors.workspace      = true
+publish.workspace      = true
 
 [dependencies]
 egui.workspace   = true
 epaint.workspace = true
 emath.workspace  = true
+egui-mods-core   = { path = "../egui-mods-core" }
+serde            = { version = "1", features = ["derive"], optional = true }
+
+[features]
+# Serialize/Deserialize для `WindowState` / `WindowTheme`; состояние окна
+# кладётся в `ctx.data` как persisted (переживает перезапуск при
+# `persistence` у egui/eframe). `egui/serde` — для `Pos2`/`Vec2`/`Color32`.
+serde = ["dep:serde", "egui/serde"]
 
 [dev-dependencies]
+egui-test-rig = { path = "../egui-test-rig" }
 eframe = { version = "0.36", default-features = false, features = ["glow", "default_fonts"] }
 egui-vtable = { path = "../egui-vtable" }
 egui-vtree  = { path = "../egui-vtree" }
+# Проверка формата `WindowState` (фича `serde`): JSON-roundtrip.
+serde_json  = "1"
 
 [[example]]
 name = "window-demo"

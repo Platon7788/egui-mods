@@ -2,9 +2,10 @@
 //! - Левое — «Мониторинг процессов» с встроенной `egui-vtable`.
 //! - Правое — простая форма, чтобы показать сворачивание и ресайз.
 //!
-//! Оба окна: перетаскиваются за title bar, ресайзятся из правого нижнего
-//! угла (или за правую/нижнюю грань), сворачиваются кнопкой ▾/▸, закрываются
-//! крестиком. Позиция и размер сохраняются между кадрами.
+//! Оба окна: перетаскиваются за title bar и прилипают к краям экрана и друг к
+//! другу, ресайзятся за любую грань или угол, сворачиваются кнопкой ▾/▸,
+//! закрываются крестиком или Esc (верхнее). Позиция и размер сохраняются
+//! между кадрами.
 
 use std::cmp::Ordering;
 
@@ -182,13 +183,14 @@ impl eframe::App for App {
                 if !self.window_form_open && ui.button("↺ открыть «Форма»").clicked() {
                     self.window_form_open = true;
                 }
-                ui.label("Перетащите окна за title bar. Правый нижний угол — ресайз. ▾ — свернуть, × — закрыть.");
+                ui.label("Перетащите окна за title bar (края липнут). Грани и углы — ресайз, двойной клик по штриховке — исходный размер. ▾ — свернуть, × или Esc — закрыть.");
             });
         });
 
         let ctx = ui.ctx().clone();
 
         // ── Окно 1: мониторинг процессов с vtable ────────────────
+        let mut refresh = false;
         WindowPanel::new("procmon")
             .title("Мониторинг процессов")
             .icon("🖥")
@@ -196,6 +198,14 @@ impl eframe::App for App {
             .default_size([560.0, 480.0])
             .default_pos([80.0, 80.0])
             .min_size([300.0, 200.0])
+            // Esc закрывает верхнее окно; края липнут к экрану и соседу.
+            .close_on_escape(true)
+            .snap(8.0)
+            // Кнопка «во весь экран» и своя кнопка в заголовке.
+            .maximizable(true)
+            .title_bar_extra(|ui| {
+                refresh |= ui.small_button("⟳").on_hover_text("Обновить").clicked();
+            })
             .show(&ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.add(
@@ -220,6 +230,9 @@ impl eframe::App for App {
                     &mut self.state,
                 );
             });
+        if refresh {
+            self.version += 1;
+        }
 
         // ── Окно 2: простая форма, чтобы показать collapse + resize ─
         WindowPanel::new("form")
@@ -228,6 +241,8 @@ impl eframe::App for App {
             .open(&mut self.window_form_open)
             .default_size([320.0, 200.0])
             .default_pos([700.0, 100.0])
+            .close_on_escape(true)
+            .snap(8.0)
             .show(&ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Имя:");
