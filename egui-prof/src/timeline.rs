@@ -845,6 +845,12 @@ fn walk_depth(
     if r.is_empty() {
         return;
     }
+    // Крупный масштаб: слитые участки из LOD-пирамиды `prof-core`.
+    let max_merged = (f64::from(c.cfg.lod_px) * c.xf.span / f64::from(c.xf.width)) as u64;
+    if let Some(runs) = lane.lod_runs(depth, c.win, max_merged) {
+        walk_runs(c, cap, lane, depth, runs, y0, mesh, st, selected_rect);
+        return;
+    }
     let y1 = y0 + c.cfg.row_h - 1.0;
     let hover_row = c.pointer.filter(|p| p.y >= y0 && p.y < y1);
     let lod = c.cfg.lod_px;
@@ -958,6 +964,141 @@ fn walk_depth(
             }
         }
         i = j;
+    }
+    st.debug.visited_zones += visited;
+}
+
+/// Обход глубины по участкам LOD-пирамиды: длинная или одиночная зона —
+/// как есть, слитые — одним прямоугольником. Последовательное чтение
+/// пирамиды, к зонам — только за длинными (их на ряд не больше
+/// `ширина / lod_px`) и за первой зоной пачки при активном поиске. Пачка
+/// под курсором делится на куски по [`MAX_RUN_PX`]; зоны куска (для
+/// подсказки и клика) ищутся лениво — один раз за кадр.
+#[allow(clippy::too_many_arguments)]
+fn walk_runs(
+    c: &Ctx<'_>,
+    cap: &Capture,
+    lane: &Lane,
+    depth: usize,
+    runs: impl Iterator<Item = prof_core::LodRun>,
+    y0: f32,
+    mesh: &mut Mesh,
+    st: &mut ProfState,
+    selected_rect: &mut Option<Rect>,
+) {
+    let zones = lane.zones(depth);
+    let y1 = y0 + c.cfg.row_h - 1.0;
+    let hover_row = c.pointer.filter(|p| p.y >= y0 && p.y < y1);
+    let depth16 = u16::try_from(depth).unwrap_or(u16::MAX);
+    let tid = lane.thread_id();
+    let search = !st.search_lower.is_empty();
+    let clip_l = c.body.left() - 2.0;
+    let clip_r = c.body.right() + 2.0;
+    let mut visited = 0usize;
+    let mut last = 0usize;
+    for run in runs {
+        visited += 1;
+        last = run.zones.end;
+        let x0 = c.xf.x(run.start_ns);
+        let x1 = c.xf.x(run.end_ns);
+        if run.long || run.zones.len() == 1 {
+            let i = run.zones.start;
+            if let Some(z) = zones.get(i) {
+                draw_zone(
+                    c,
+                    cap,
+                    lane,
+                    z,
+                    i,
+                    depth16,
+                    x0,
+                    x1,
+                    y0,
+                    y1,
+                    hover_row,
+                    mesh,
+                    st,
+                    selected_rect,
+                );
+            }
+            continue;
+        }
+        let rx0 = x0.max(clip_l);
+        let rx1 = x1.max(x0 + 1.0).min(clip_r).max(rx0 + 1.0);
+        let rect = Rect::from_min_max(pos2(rx0, y0), pos2(rx1, y1));
+        let dimmed = search
+            && zones
+                .get(run.zones.start)
+                .is_some_and(|z| !st.matches(z.location));
+        let fill = if dimmed {
+            egui_mods_core::color::mix_toward(c.theme.bar_merged, c.theme.lane_bg, 0.6)
+        } else {
+            c.theme.bar_merged
+        };
+        mesh.add_colored_rect(rect, fill);
+        st.debug.merged_runs += 1;
+        if dimmed {
+            st.debug.dimmed_bars += 1;
+        }
+        if let Some(p) = hover_row
+            && p.x >= rect.left()
+            && p.x < rect.right()
+        {
+            // Кусок пачки ≤ MAX_RUN_PX под курсором и его зоны.
+            let k = ((p.x - x0.max(clip_l)) / MAX_RUN_PX).floor().max(0.0);
+            let cx0 = x0.max(clip_l) + k * MAX_RUN_PX;
+            let cx1 = (cx0 + MAX_RUN_PX).min(rx1);
+            let t0 = c.xf.t_ceil(cx0).max(run.start_ns);
+            let t1 = c.xf.t_ceil(cx1).min(run.end_ns);
+            let from = lane
+                .skip_until(depth, run.zones.start, t0)
+                .clamp(run.zones.start, run.zones.end - 1);
+            let to = zones
+                .slice(from..run.zones.end)
+                .partition_point(|z| z.start_ns < t1)
+                .saturating_add(from)
+                .max(from + 1)
+                .min(run.zones.end);
+            let (a, b) = (
+                zones.get(from).map_or(t0, |z| z.start_ns),
+                zones.get(to - 1).map_or(t1, |z| z.end_ns),
+            );
+            st.hover = Some(Hit::Run {
+                thread: tid,
+                depth: depth16,
+                from,
+                to,
+                t0: a,
+                t1: b,
+                rect: Rect::from_min_max(pos2(cx0, y0), pos2(cx1.max(cx0 + 1.0), y1)),
+            });
+        }
+    }
+    // Открытая зона (всегда последняя) в пирамиду не входит.
+    if let Some(z) = zones.last().filter(|z| z.is_open())
+        && zones.len() > last
+        && z.start_ns < c.win.end_ns
+    {
+        let i = zones.len() - 1;
+        let x0 = c.xf.x(z.start_ns);
+        let x1 = c.xf.x(z.end_or(c.now));
+        draw_zone(
+            c,
+            cap,
+            lane,
+            z,
+            i,
+            depth16,
+            x0,
+            x1,
+            y0,
+            y1,
+            hover_row,
+            mesh,
+            st,
+            selected_rect,
+        );
+        visited += 1;
     }
     st.debug.visited_zones += visited;
 }

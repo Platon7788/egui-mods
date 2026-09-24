@@ -147,6 +147,16 @@ independent — and anchored exactly at the cursor.
   visited zones ≈ `width / lod_px × depths` (tested with 1M zones;
   `ProfState::debug().visited_zones`). Runs are capped at 24 px, have a
   tooltip ("N zones, sum X") and zoom on click.
+- **LOD pyramid** (`Lane::lod_runs` in `prof-core`): at coarse zoom the
+  lane reads precomputed merged runs (levels 1 µs · 4^k) sequentially
+  instead of jumping through hundreds of megabytes of zones; the zones of
+  the hovered run chunk are looked up lazily, once per frame. Measured
+  (`tests/perf.rs`, release, 1080p): 10.8M zones in 16 busy threads —
+  0.5 ms per frame for the whole history, 0.5 ms while panning a 1 %
+  window; 10M zones in one thread — 0.05 ms. History memory is
+  36–38 bytes/zone (chunked storage: no copy on growth, retention drops
+  whole chunks). Run: `cargo test -p egui-prof --release --test perf --
+  --ignored --nocapture`.
 - **Throttled analysis**: stats, call tree, flame graph, messages and the
   minimap rebuild only when their key `(generation, window, thread,
   search mask)` changes, at most every `stats_throttle_ms` (user-driven key
