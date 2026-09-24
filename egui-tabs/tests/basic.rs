@@ -1,13 +1,15 @@
 //! Headless-тесты `egui-tabs`.
 //!
-//! Клик проверяется через `Rig::frame_ev`: `egui::Context::run_ui` пропускает
+//! Стенд — общий `egui_test_rig::Rig` (прогревочный кадр — `warm_rig`).
+//! Клик проверяется через `RigExt::frame_ev`: `Rig::frame_dt` пропускает
 //! `RawInput` с событиями `PointerMoved` / `PointerButton`. `interact` считает
 //! hover по прямоугольникам **прошлого** кадра — поэтому первый кадр
 //! прогревает разметку, а второй уже несёт весь клик (`PointerMoved` + press
 //! + release одним буфером, как в `egui-vtable/tests/basic.rs`).
 
-use eframe::egui::{self, Pos2, RawInput, Rect, Vec2};
+use eframe::egui::{self, Pos2, Rect, Vec2};
 use egui_tabs::{TabAction, TabControl, TabControlConfig, TabItem};
+use egui_test_rig::{FrameOutput, Rig, ev};
 
 // ─── Тестовые данные ──────────────────────────────────────────────────
 
@@ -25,33 +27,40 @@ impl TabItem for DocTab {
 
 // ─── Test rig ─────────────────────────────────────────────────────────
 
-struct Rig {
-    ctx: egui::Context,
-    size: Vec2,
-    time: std::cell::Cell<f64>,
+/// Стенд с прогревочным кадром без времени: контекст узнаёт размер
+/// экрана и стиль до первого кадра теста.
+fn warm_rig(size: Vec2) -> Rig {
+    Rig::new(size).warmed_up()
 }
 
-impl Rig {
-    fn new(size: Vec2) -> Self {
-        let ctx = egui::Context::default();
-        let mut raw = RawInput::default();
-        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, size));
-        ctx.run_ui(raw, |_ui| {}).drop_without_applying_deltas();
-        Self {
-            ctx,
-            size,
-            time: std::cell::Cell::new(0.0),
-        }
+/// Два режима кадра на одних часах стенда.
+trait RigExt {
+    /// Кадр с шагом часов 1 с — задержки egui (tooltip, fade-in)
+    /// проходят за кадр.
+    fn frame_ev<F: FnMut(&mut egui::Ui)>(&self, events: Vec<egui::Event>, f: F);
+    /// Кадр с шагом 1/60 с; перед событиями — `ModifiersChanged(modifiers)`.
+    fn full<F: FnMut(&mut egui::Ui)>(
+        &self,
+        events: Vec<egui::Event>,
+        modifiers: egui::Modifiers,
+        f: F,
+    ) -> Out;
+}
+
+impl RigExt for Rig {
+    fn frame_ev<F: FnMut(&mut egui::Ui)>(&self, events: Vec<egui::Event>, f: F) {
+        let _ = self.frame_dt(1.0, events, f);
     }
 
-    fn frame_ev<F: FnMut(&mut egui::Ui)>(&self, events: Vec<egui::Event>, mut f: F) {
-        self.time.set(self.time.get() + 1.0);
-        let mut raw = RawInput::default();
-        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, self.size));
-        raw.time = Some(self.time.get());
-        raw.events = events;
-        let out = self.ctx.run_ui(raw, |ui| f(ui));
-        out.drop_without_applying_deltas();
+    fn full<F: FnMut(&mut egui::Ui)>(
+        &self,
+        events: Vec<egui::Event>,
+        modifiers: egui::Modifiers,
+        f: F,
+    ) -> Out {
+        let mut all = vec![egui::Event::ModifiersChanged(modifiers)];
+        all.extend(events);
+        self.frame(all, f)
     }
 }
 
@@ -73,24 +82,7 @@ fn click_at<F: FnMut(&mut egui::Ui) -> Option<TabAction>>(
         acts.push(got);
     };
     push(Vec::new(), &mut render);
-    push(
-        vec![
-            egui::Event::PointerMoved(p),
-            egui::Event::PointerButton {
-                pos: p,
-                button: egui::PointerButton::Primary,
-                pressed: true,
-                modifiers: egui::Modifiers::NONE,
-            },
-            egui::Event::PointerButton {
-                pos: p,
-                button: egui::PointerButton::Primary,
-                pressed: false,
-                modifiers: egui::Modifiers::NONE,
-            },
-        ],
-        &mut render,
-    );
+    push(ev::click(p, egui::Modifiers::NONE), &mut render);
     acts
 }
 
@@ -157,7 +149,7 @@ fn order_matches_insertion_order() {
 
 #[test]
 fn defer_close_emits_close_requested_without_removing() {
-    let rig = Rig::new(Vec2::new(400.0, 60.0));
+    let rig = warm_rig(Vec2::new(400.0, 60.0));
     let cfg = TabControlConfig {
         defer_close: true,
         ..Default::default()
@@ -172,7 +164,7 @@ fn defer_close_emits_close_requested_without_removing() {
         tabs.borrow_mut().render(ui)
     });
 
-    // Событие пришло на релиз — на третьем кадре.
+    // Событие пришло на релиз — на втором (последнем) кадре.
     assert_eq!(
         acts.last().cloned().flatten(),
         Some(TabAction::CloseRequested(expected_id)),
@@ -197,7 +189,7 @@ fn defer_close_emits_close_requested_without_removing() {
 fn defer_close_takes_priority_over_confirm_close() {
     // Обе опции включены: победа за defer_close — внешнее подтверждение
     // важнее встроенного.
-    let rig = Rig::new(Vec2::new(400.0, 60.0));
+    let rig = warm_rig(Vec2::new(400.0, 60.0));
     let cfg = TabControlConfig {
         defer_close: true,
         confirm_close: true,
@@ -227,7 +219,7 @@ fn defer_close_takes_priority_over_confirm_close() {
 fn default_close_removes_and_emits_closed() {
     // Регрессия: при выключенных defer_close и confirm_close поведение
     // прежнее — крестик удаляет и эмиттит Closed.
-    let rig = Rig::new(Vec2::new(400.0, 60.0));
+    let rig = warm_rig(Vec2::new(400.0, 60.0));
     let tabs = std::cell::RefCell::new(TabControl::<DocTab>::new("t"));
     let id = tabs.borrow_mut().add(DocTab {
         name: "a".into(),
@@ -271,7 +263,7 @@ fn trapezoid_geometry_excludes_diagonal_hole() {
 fn active_tab_stays_top_over_neighbor_hit_test() {
     // Активная поверх всех — клик в её зону, даже если формально
     // попадает в rect соседа, активирует её (то есть не меняет active).
-    let rig = Rig::new(Vec2::new(400.0, 60.0));
+    let rig = warm_rig(Vec2::new(400.0, 60.0));
     let tabs = std::cell::RefCell::new(TabControl::<DocTab>::new("t"));
     let a = tabs.borrow_mut().add(DocTab {
         name: "a".into(),
@@ -294,4 +286,1575 @@ fn active_tab_stays_top_over_neighbor_hit_test() {
             "не должно активировать соседа: {act:?}"
         );
     }
+}
+
+// ─── Badge: заливка с альфой и цвет текста ────────────────────────────
+
+struct BadgeTab(egui_tabs::Badge);
+
+impl TabItem for BadgeTab {
+    fn title(&self) -> &str {
+        "L2.bin"
+    }
+    fn badge(&self) -> Option<egui_tabs::Badge> {
+        Some(self.0.clone())
+    }
+}
+
+/// Цвета, которыми нарисован кадр: заливки прямоугольников и текст.
+/// Кадр без времени (`RawInput::time = None`) и без событий.
+fn frame_colors(
+    rig: &Rig,
+    tabs: &mut TabControl<BadgeTab>,
+) -> (Vec<egui::Color32>, Vec<egui::Color32>) {
+    use egui::epaint::Shape;
+    let out = rig.frame_untimed(Vec::new(), |ui| {
+        tabs.render(ui);
+    });
+    let (mut fills, mut texts) = (Vec::new(), Vec::new());
+    for s in out.flat() {
+        match s {
+            Shape::Rect(r) => fills.push(r.fill),
+            Shape::Text(t) => {
+                texts.push(t.fallback_color);
+                texts.extend(t.galley.job.sections.iter().map(|s| s.format.color));
+            }
+            _ => {}
+        }
+    }
+    (fills, texts)
+}
+
+#[test]
+fn badge_styled_uses_fill_with_alpha_and_text_color() {
+    let fill = egui::Color32::from_rgba_unmultiplied(0, 0, 0, 90);
+    let green = egui::Color32::from_rgb(80, 200, 120);
+    let rig = warm_rig(Vec2::new(600.0, 80.0));
+    let mut tabs = TabControl::new("badge");
+    tabs.add(BadgeTab(egui_tabs::Badge::styled("PE", fill, green)));
+    let (fills, texts) = frame_colors(&rig, &mut tabs);
+    assert!(
+        fills.contains(&fill),
+        "пилюля — заливка с альфой как задана"
+    );
+    assert!(texts.contains(&green), "текст бейджа — text_color");
+}
+
+#[test]
+fn badge_label_keeps_legacy_look() {
+    let b = egui_tabs::Badge::label("ERR", [220, 60, 70]);
+    assert_eq!(b.fill, egui::Color32::from_rgb(220, 60, 70));
+    assert_eq!(b.text_color, egui::Color32::WHITE);
+    assert_eq!(egui_tabs::Badge::count(3, [1, 2, 3]).text, "3");
+}
+
+#[test]
+fn transparent_badge_fill_draws_no_pill() {
+    let green = egui::Color32::from_rgb(80, 200, 120);
+    let rig = warm_rig(Vec2::new(600.0, 80.0));
+    let mut tabs = TabControl::new("badge-t");
+    tabs.add(BadgeTab(egui_tabs::Badge::styled(
+        "PE",
+        egui::Color32::TRANSPARENT,
+        green,
+    )));
+    let (fills, texts) = frame_colors(&rig, &mut tabs);
+    assert!(!fills.contains(&egui::Color32::TRANSPARENT));
+    assert!(texts.contains(&green));
+}
+
+#[test]
+fn theme_tag_preset_builds_styled_badge() {
+    let t = egui_tabs::TabTheme::default();
+    let b = t.tag("PE");
+    assert_eq!((b.fill, b.text_color), (t.tag_fill, t.tag_text));
+    assert!(t.tag_fill.a() < 255, "пресет тега — полупрозрачный");
+}
+
+// ═══ Регрессии аудита и новые возможности ═════════════════════════════
+
+use egui::epaint::Shape;
+use egui_tabs::{Badge, CloseActivation, TabResponse, TabStatus, TabStyle, TabTheme};
+
+/// Гибкая вкладка для регрессий.
+#[derive(Clone, Default)]
+struct Tb {
+    name: String,
+    pinned: bool,
+    badge: Option<Badge>,
+    status: TabStatus,
+    color: Option<[u8; 3]>,
+    badge_calls: std::rc::Rc<std::cell::Cell<u32>>,
+}
+
+fn tb(name: &str) -> Tb {
+    Tb {
+        name: name.into(),
+        ..Default::default()
+    }
+}
+
+impl TabItem for Tb {
+    fn title(&self) -> &str {
+        &self.name
+    }
+    fn is_pinned(&self) -> bool {
+        self.pinned
+    }
+    fn badge(&self) -> Option<Badge> {
+        self.badge_calls.set(self.badge_calls.get() + 1);
+        self.badge.clone()
+    }
+    fn status(&self) -> TabStatus {
+        self.status
+    }
+    fn tab_color(&self) -> Option<[u8; 3]> {
+        self.color
+    }
+}
+
+fn tabs_of(names: &[&str], cfg: TabControlConfig) -> (TabControl<Tb>, Vec<u64>) {
+    let mut t = TabControl::with_config("t", cfg);
+    let ids = names.iter().map(|n| t.add(tb(n))).collect();
+    (t, ids)
+}
+
+fn ten_names() -> Vec<String> {
+    (0..10).map(|i| format!("tab_{i:02}")).collect()
+}
+
+/// Вывод кадра без дельт текстур.
+type Out = FrameOutput;
+
+fn mv(p: Pos2) -> egui::Event {
+    egui::Event::PointerMoved(p)
+}
+
+fn btn(p: Pos2, button: egui::PointerButton, pressed: bool) -> egui::Event {
+    ev::pointer_button(p, button, pressed, egui::Modifiers::NONE)
+}
+
+fn click_ev(p: Pos2, button: egui::PointerButton) -> Vec<egui::Event> {
+    ev::click_button(p, button, egui::Modifiers::NONE)
+}
+
+fn key(k: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+    ev::key_event(k, true, modifiers)
+}
+
+/// Прогрев + клик кнопкой `button` в `p`; ответ кадра с кликом.
+fn click_show(
+    rig: &Rig,
+    tabs: &mut TabControl<Tb>,
+    p: Pos2,
+    button: egui::PointerButton,
+) -> TabResponse {
+    let _ = rig.full(Vec::new(), egui::Modifiers::NONE, |ui| {
+        tabs.show(ui);
+    });
+    let mut r = TabResponse::default();
+    let _ = rig.full(click_ev(p, button), egui::Modifiers::NONE, |ui| {
+        r = tabs.show(ui);
+    });
+    r
+}
+
+/// Плоский список фигур кадра (с клипом).
+fn flat(out: &Out) -> Vec<(Rect, Shape)> {
+    out.flat_clipped()
+}
+
+/// Текстовая фигура кадра.
+struct TextShape {
+    text: String,
+    pos: Pos2,
+    size: Vec2,
+    elided: bool,
+    clip: Rect,
+    color: egui::Color32,
+}
+
+fn texts(out: &Out) -> Vec<TextShape> {
+    out.text_hits()
+        .into_iter()
+        .map(|t| TextShape {
+            size: t.galley.size(),
+            elided: t.galley.elided,
+            text: t.text,
+            pos: t.pos,
+            clip: t.clip,
+            color: t.color,
+        })
+        .collect()
+}
+
+/// Цвет крестика с учётом приглушения (активная / наведённая — 70 %).
+fn is_close_color(c: egui::Color32, close: egui::Color32) -> bool {
+    c == close || c == close.gamma_multiply(0.7)
+}
+
+fn frame(rig: &Rig, tabs: &mut TabControl<Tb>) -> Out {
+    rig.full(Vec::new(), egui::Modifiers::NONE, |ui| {
+        tabs.show(ui);
+    })
+}
+
+/// Полсекунды кадров: плавный скролл и анимации доходят до цели.
+fn settle(rig: &Rig, tabs: &mut TabControl<Tb>) -> Out {
+    for _ in 0..30 {
+        let _ = frame(rig, tabs);
+    }
+    frame(rig, tabs)
+}
+
+// ─── HIGH ─────────────────────────────────────────────────────────────
+
+#[test]
+fn overflow_dropdown_toggles_on_click_and_selection_activates_and_scrolls() {
+    let names = ten_names();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (mut tabs, ids) = tabs_of(&refs, TabControlConfig::default());
+    let rig = warm_rig(Vec2::new(300.0, 300.0));
+    let _ = frame(&rig, &mut tabs);
+    assert!(!egui::Popup::is_any_open(rig.ctx()), "до клика закрыт");
+    // ▾: правый край, btn = tab_height - 4 = 20, отступ 4.
+    let _ = click_show(
+        &rig,
+        &mut tabs,
+        Pos2::new(286.0, 12.0),
+        egui::PointerButton::Primary,
+    );
+    assert!(
+        egui::Popup::is_any_open(rig.ctx()),
+        "клик по ▾ открывает меню"
+    );
+
+    // Пункт «tab_09» в меню (на ленте вкладка скрыта справа).
+    let out = frame(&rig, &mut tabs);
+    let item = texts(&out)
+        .into_iter()
+        .find(|t| t.text == "tab_09")
+        .expect("скрытая вкладка есть в меню");
+    let p = item.pos + item.size * 0.5;
+    let r = click_show(&rig, &mut tabs, p, egui::PointerButton::Primary);
+    assert_eq!(r.activated(), Some(ids[9]));
+    assert_eq!(tabs.active(), Some(ids[9]));
+    let _ = frame(&rig, &mut tabs);
+    assert!(!egui::Popup::is_any_open(rig.ctx()), "выбор закрывает меню");
+    // Активированная прокручена в видимую область (левее кнопки ▾).
+    let out = settle(&rig, &mut tabs);
+    let t = texts(&out)
+        .into_iter()
+        .find(|t| t.text == "tab_09")
+        .expect("вкладка видна после выбора");
+    assert!(t.pos.x > 0.0 && t.pos.x + t.size.x <= 276.0, "{:?}", t.pos);
+}
+
+#[test]
+fn active_underline_has_positive_height() {
+    let (mut tabs, _) = tabs_of(&["a", "b"], TabControlConfig::default());
+    let rig = warm_rig(Vec2::new(400.0, 80.0));
+    let out = frame(&rig, &mut tabs);
+    let accent = TabTheme::default().accent;
+    let bar = flat(&out)
+        .into_iter()
+        .find_map(|(_, s)| match s {
+            Shape::Rect(r) if r.fill == accent => Some(r.rect),
+            _ => None,
+        })
+        .expect("полоса-акцент нарисована");
+    assert!(
+        (bar.height() - 2.0).abs() < 1e-3,
+        "высота = accent_bar_h: {bar:?}"
+    );
+    assert!(bar.top() >= 24.0 - 1e-3, "под трапецией, не поверх неё");
+}
+
+#[test]
+fn badge_tab_title_fits_exactly_without_truncation() {
+    let fill = egui::Color32::from_rgb(10, 20, 30);
+    let mut t = TabControl::new("t");
+    t.add(Tb {
+        name: "L2_long_name.bin".into(),
+        badge: Some(Badge::styled("PE", fill, egui::Color32::WHITE)),
+        ..Default::default()
+    });
+    let rig = warm_rig(Vec2::new(600.0, 80.0));
+    let out = frame(&rig, &mut t);
+    let title = texts(&out)
+        .into_iter()
+        .find(|x| x.text == "L2_long_name.bin")
+        .unwrap();
+    assert!(
+        !title.elided,
+        "ширина измерена теми же слотами, что и отрисовка"
+    );
+    let pill = flat(&out)
+        .into_iter()
+        .find_map(|(_, s)| match s {
+            Shape::Rect(r) if r.fill == fill => Some(r.rect),
+            _ => None,
+        })
+        .unwrap();
+    assert!(title.pos.x + title.size.x <= pill.left() - 5.0 + 1e-3);
+}
+
+#[test]
+fn inverted_min_max_and_non_finite_config_do_not_panic() {
+    let cfg = TabControlConfig {
+        tab_min_width: 300.0,
+        tab_max_width: 100.0,
+        tab_height: f32::NAN,
+        skew_px: f32::INFINITY,
+        close_btn_size: -3.0,
+        overlap_px: f32::NAN,
+        accent_bar_h: f32::INFINITY,
+        title_font: egui::FontId::proportional(f32::NAN),
+        ..Default::default()
+    };
+    let (mut tabs, _) = tabs_of(&["a", "b", "c"], cfg);
+    let rig = warm_rig(Vec2::new(400.0, 80.0));
+    for _ in 0..3 {
+        let _ = frame(&rig, &mut tabs);
+    }
+    let _ = click_show(
+        &rig,
+        &mut tabs,
+        Pos2::new(100.0, 12.0),
+        egui::PointerButton::Primary,
+    );
+}
+
+#[test]
+fn width_cache_follows_title_change_through_get_mut() {
+    let (mut tabs, ids) = tabs_of(&["a"], TabControlConfig::default());
+    let rig = warm_rig(Vec2::new(600.0, 80.0));
+    let _ = frame(&rig, &mut tabs);
+    tabs.get_mut(ids[0]).unwrap().name = "a_much_longer_title_here.bin".into();
+    let out = frame(&rig, &mut tabs);
+    let t = texts(&out)
+        .into_iter()
+        .find(|x| x.text.starts_with("a_much"))
+        .unwrap();
+    assert!(!t.elided, "вкладка перемерена после смены заголовка");
+    let close = TabTheme::default().close;
+    let cross_left = flat(&out)
+        .into_iter()
+        .filter_map(|(_, s)| match s {
+            Shape::LineSegment { points, stroke } if is_close_color(stroke.color, close) => {
+                Some(points[0].x.min(points[1].x))
+            }
+            _ => None,
+        })
+        .fold(f32::INFINITY, f32::min);
+    assert!(cross_left.is_finite(), "крестик активной нарисован");
+    assert!(cross_left > t.pos.x + t.size.x, "крестик правее заголовка");
+}
+
+#[test]
+fn click_in_overlap_goes_to_visually_top_tab() {
+    // a: [0; 72], b: [66; 138]. В (70, 3) — угол a, но диагональ b ещё не
+    // началась: визуально сверху a. Раньше клик уходил в rect-виджет b и
+    // терялся фильтром по трапециям.
+    let (mut tabs, ids) = tabs_of(&["a", "b"], TabControlConfig::default());
+    tabs.set_active(ids[1]);
+    let rig = warm_rig(Vec2::new(400.0, 80.0));
+    let r = click_show(
+        &rig,
+        &mut tabs,
+        Pos2::new(70.0, 3.0),
+        egui::PointerButton::Primary,
+    );
+    assert_eq!(r.activated(), Some(ids[0]));
+}
+
+// ─── MED ──────────────────────────────────────────────────────────────
+
+#[test]
+fn set_active_scrolls_hidden_tab_into_view() {
+    let names = ten_names();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (mut tabs, ids) = tabs_of(&refs, TabControlConfig::default());
+    let rig = warm_rig(Vec2::new(300.0, 80.0));
+    let out = frame(&rig, &mut tabs);
+    assert!(!texts(&out).iter().any(|t| t.text == "tab_09"));
+    tabs.set_active(ids[9]);
+    let out = settle(&rig, &mut tabs);
+    let t = texts(&out)
+        .into_iter()
+        .find(|t| t.text == "tab_09")
+        .unwrap();
+    assert!(t.pos.x + t.size.x <= 276.0);
+}
+
+#[test]
+fn dropdown_button_absent_when_overflow_dropdown_disabled() {
+    let names = ten_names();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let cfg = TabControlConfig {
+        overflow_dropdown: false,
+        ..Default::default()
+    };
+    let (mut tabs, _) = tabs_of(&refs, cfg);
+    let rig = warm_rig(Vec2::new(300.0, 80.0));
+    let out = frame(&rig, &mut tabs);
+    assert!(!texts(&out).iter().any(|t| t.text == "▾"));
+    // Без кнопки место не резервируется: область обычных вкладок — до края.
+    let right = texts(&out)
+        .into_iter()
+        .filter(|t| t.text.starts_with("tab_"))
+        .map(|t| t.clip.right())
+        .fold(0.0, f32::max);
+    assert!((right - 300.0).abs() < 1e-3, "{right}");
+}
+
+#[test]
+fn scrolled_regular_tabs_are_clipped_to_their_region() {
+    let mut names = ten_names();
+    names.insert(0, "pin".into());
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (mut tabs, ids) = tabs_of(&refs, TabControlConfig::default());
+    tabs.set_pinned(ids[0], true);
+    tabs.set_active(ids[5]);
+    tabs.scroll_to(ids[10]);
+    let rig = warm_rig(Vec2::new(300.0, 80.0));
+    let out = settle(&rig, &mut tabs);
+    let ts = texts(&out);
+    let glyph = ts.iter().find(|t| t.text == "p").expect("глиф pinned");
+    let pinned_right = glyph.pos.x + glyph.size.x;
+    for t in ts.iter().filter(|t| t.text.starts_with("tab_")) {
+        assert!(
+            t.clip.left() >= pinned_right,
+            "{} клип {:?}",
+            t.text,
+            t.clip
+        );
+        assert!(t.clip.right() <= 276.0 + 1e-3, "не заходит под ▾");
+    }
+    // Клик по pinned активирует его, а не обычную вкладку под ним.
+    let r = click_show(
+        &rig,
+        &mut tabs,
+        Pos2::new(40.0, 20.0),
+        egui::PointerButton::Primary,
+    );
+    assert_eq!(r.activated(), Some(ids[0]));
+}
+
+/// Drag: прогрев, нажатие в `from`, шаги движения, отпускание в `to`.
+fn drag(rig: &Rig, tabs: &mut TabControl<Tb>, from: Pos2, to: Pos2) -> Vec<TabResponse> {
+    let mut rs = Vec::new();
+    let mut step = |ev: Vec<egui::Event>, tabs: &mut TabControl<Tb>| {
+        let mut r = TabResponse::default();
+        let _ = rig.full(ev, egui::Modifiers::NONE, |ui| r = tabs.show(ui));
+        rs.push(r);
+    };
+    step(Vec::new(), tabs);
+    step(
+        vec![mv(from), btn(from, egui::PointerButton::Primary, true)],
+        tabs,
+    );
+    step(vec![mv(from + Vec2::new(12.0, 0.0))], tabs);
+    step(vec![mv(to)], tabs);
+    step(
+        vec![mv(to), btn(to, egui::PointerButton::Primary, false)],
+        tabs,
+    );
+    rs
+}
+
+#[test]
+fn drag_past_last_tab_moves_it_to_end_even_when_released_outside_strip() {
+    let (mut tabs, ids) = tabs_of(&["a", "b", "c", "d"], TabControlConfig::default());
+    let rig = warm_rig(Vec2::new(600.0, 400.0));
+    let rs = drag(
+        &rig,
+        &mut tabs,
+        Pos2::new(30.0, 12.0),
+        Pos2::new(450.0, 300.0),
+    );
+    assert!(rs.iter().any(|r| r.dragging() == Some(ids[0])));
+    let last = rs.last().unwrap();
+    assert!(
+        last.actions().contains(&TabAction::Reordered(ids[0])),
+        "{:?}",
+        last.actions()
+    );
+    assert_eq!(
+        tabs.order().collect::<Vec<_>>(),
+        vec![ids[1], ids[2], ids[3], ids[0]]
+    );
+}
+
+#[test]
+fn tab_removed_mid_drag_cancels_drag_without_reorder() {
+    let (mut tabs, ids) = tabs_of(&["a", "b", "c"], TabControlConfig::default());
+    let rig = warm_rig(Vec2::new(600.0, 80.0));
+    let from = Pos2::new(30.0, 12.0);
+    for ev in [
+        Vec::new(),
+        vec![mv(from), btn(from, egui::PointerButton::Primary, true)],
+        vec![mv(Pos2::new(60.0, 12.0))],
+    ] {
+        let _ = rig.full(ev, egui::Modifiers::NONE, |ui| {
+            tabs.show(ui);
+        });
+    }
+    tabs.remove(ids[0]);
+    let to = Pos2::new(300.0, 12.0);
+    let mut r = TabResponse::default();
+    let _ = rig.full(
+        vec![mv(to), btn(to, egui::PointerButton::Primary, false)],
+        egui::Modifiers::NONE,
+        |ui| r = tabs.show(ui),
+    );
+    assert!(
+        r.actions()
+            .iter()
+            .all(|a| !matches!(a, TabAction::Reordered(_)))
+    );
+    assert_eq!(r.dragging(), None);
+    assert_eq!(tabs.order().collect::<Vec<_>>(), vec![ids[1], ids[2]]);
+}
+
+#[test]
+fn pinned_tab_does_not_start_drag() {
+    let (mut tabs, ids) = tabs_of(&["p", "a", "b"], TabControlConfig::default());
+    tabs.set_pinned(ids[0], true);
+    let rig = warm_rig(Vec2::new(600.0, 80.0));
+    let rs = drag(
+        &rig,
+        &mut tabs,
+        Pos2::new(40.0, 20.0),
+        Pos2::new(400.0, 12.0),
+    );
+    assert!(rs.iter().all(|r| r.dragging().is_none()));
+    assert_eq!(tabs.order().collect::<Vec<_>>(), ids);
+}
+
+#[test]
+fn closing_active_tab_emits_closed_then_activated_successor() {
+    let cfg = TabControlConfig {
+        close_activation: CloseActivation::Neighbor,
+        ..Default::default()
+    };
+    let (mut tabs, ids) = tabs_of(&["a", "b", "c"], cfg);
+    let rig = warm_rig(Vec2::new(600.0, 80.0));
+    // Крестик `a` (активна).
+    let r = click_show(
+        &rig,
+        &mut tabs,
+        first_tab_close_center(),
+        egui::PointerButton::Primary,
+    );
+    assert_eq!(
+        r.actions(),
+        &[TabAction::Closed(ids[0]), TabAction::Activated(ids[1])]
+    );
+    assert_eq!(tabs.active(), Some(ids[1]));
+}
+
+#[test]
+fn closing_active_tab_prefers_most_recently_used() {
+    let (mut tabs, ids) = tabs_of(&["a", "b", "c"], TabControlConfig::default());
+    tabs.set_active(ids[2]);
+    tabs.set_active(ids[0]);
+    assert_eq!(tabs.remove(ids[0]).map(|t| t.name), Some("a".into()));
+    assert_eq!(
+        tabs.active(),
+        Some(ids[2]),
+        "MRU: c использовалась последней"
+    );
+}
+
+#[test]
+fn flat_fill_is_antialiased_polygon_and_gradient_mesh_has_feather_ring() {
+    let (mut tabs, _) = tabs_of(&["a"], TabControlConfig::default());
+    let rig = warm_rig(Vec2::new(400.0, 80.0));
+    let accent = TabTheme::default().accent;
+    let out = frame(&rig, &mut tabs);
+    let shapes = flat(&out);
+    assert!(
+        shapes
+            .iter()
+            .any(|(_, s)| matches!(s, Shape::Path(p) if p.closed && p.fill == accent))
+    );
+    assert!(!shapes.iter().any(|(_, s)| matches!(s, Shape::Mesh(_))));
+
+    tabs.config.gradient = egui_tabs::GradientStyle::Vertical;
+    let out = frame(&rig, &mut tabs);
+    let mesh = flat(&out)
+        .into_iter()
+        .find_map(|(_, s)| match s {
+            Shape::Mesh(m) => Some(m),
+            _ => None,
+        })
+        .expect("градиент — mesh");
+    assert!(
+        mesh.vertices
+            .iter()
+            .any(|v| v.color == egui::Color32::TRANSPARENT),
+        "AA-кольцо уходит в прозрачность"
+    );
+}
+
+#[test]
+fn title_vertical_center_uses_font_baseline_shared_by_all_tabs() {
+    let (mut tabs, _) = tabs_of(&["ag", "XX"], TabControlConfig::default());
+    let rig = warm_rig(Vec2::new(400.0, 80.0));
+    let out = frame(&rig, &mut tabs);
+    let ts = texts(&out);
+    let y: Vec<f32> = ["ag", "XX"]
+        .iter()
+        .map(|n| ts.iter().find(|t| t.text == *n).unwrap().pos.y)
+        .collect();
+    assert!((y[0] - y[1]).abs() < 1e-3, "одна базовая линия: {y:?}");
+}
+
+#[test]
+fn narrow_tab_elides_title_with_ellipsis() {
+    let cfg = TabControlConfig {
+        tab_max_width: 100.0,
+        ..Default::default()
+    };
+    let (mut tabs, _) = tabs_of(&["very_long_module_name_here.dll"], cfg);
+    let rig = warm_rig(Vec2::new(400.0, 80.0));
+    let out = frame(&rig, &mut tabs);
+    let t = texts(&out)
+        .into_iter()
+        .find(|t| t.text.starts_with("very_long"))
+        .unwrap();
+    assert!(t.elided, "не поместилось — обрезано с `…`");
+}
+
+#[test]
+fn pinned_tab_draws_glyph_instead_of_title() {
+    let (mut tabs, ids) = tabs_of(&["sample.exe", "b"], TabControlConfig::default());
+    tabs.set_pinned(ids[0], true);
+    let rig = warm_rig(Vec2::new(400.0, 80.0));
+    let out = frame(&rig, &mut tabs);
+    let ts = texts(&out);
+    assert!(ts.iter().any(|t| t.text == "s"));
+    assert!(!ts.iter().any(|t| t.text == "sample.exe"));
+}
+
+#[test]
+fn badge_is_queried_once_per_tab_per_frame() {
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+    let mut tabs = TabControl::new("t");
+    tabs.add(Tb {
+        name: "a".into(),
+        badge: Some(Badge::label("3", [1, 2, 3])),
+        badge_calls: calls.clone(),
+        ..Default::default()
+    });
+    let rig = warm_rig(Vec2::new(400.0, 80.0));
+    let _ = frame(&rig, &mut tabs);
+    calls.set(0);
+    let _ = frame(&rig, &mut tabs);
+    assert_eq!(calls.get(), 1);
+}
+
+#[test]
+fn same_salt_in_different_parents_does_not_share_interaction() {
+    let (mut t1, a) = tabs_of(&["a", "b"], TabControlConfig::default());
+    let (mut t2, b) = tabs_of(&["a", "b"], TabControlConfig::default());
+    let rig = warm_rig(Vec2::new(400.0, 200.0));
+    let run = |ev: Vec<egui::Event>, t1: &mut TabControl<Tb>, t2: &mut TabControl<Tb>| {
+        let mut r = (TabResponse::default(), TabResponse::default());
+        let _ = rig.full(ev, egui::Modifiers::NONE, |ui| {
+            ui.push_id("w1", |ui| r.0 = t1.show(ui));
+            ui.push_id("w2", |ui| r.1 = t2.show(ui));
+        });
+        r
+    };
+    let (_, second) = run(Vec::new(), &mut t1, &mut t2);
+    let y2 = second.strip_rect().top() + 12.0;
+    let (r1, r2) = run(
+        click_ev(Pos2::new(100.0, y2), egui::PointerButton::Primary),
+        &mut t1,
+        &mut t2,
+    );
+    assert_eq!(r2.activated(), Some(b[1]));
+    assert_eq!(r1.activated(), None);
+    assert_eq!(t1.active(), Some(a[0]));
+}
+
+/// Кадры с колесом над лентой внутри вертикального ScrollArea:
+/// (смещение родителя, x первой вкладки по кадрам).
+fn wheel_run(refs: &[&str]) -> (f32, Vec<Option<f32>>) {
+    let (mut tabs, _) = tabs_of(refs, TabControlConfig::default());
+    let rig = warm_rig(Vec2::new(300.0, 200.0));
+    let mut offset = 0.0;
+    let mut first_x = Vec::new();
+    for i in 0..8 {
+        let mut ev = vec![mv(Pos2::new(100.0, 12.0))];
+        if i == 1 {
+            ev.push(ev::wheel(Vec2::new(0.0, -80.0), egui::Modifiers::NONE));
+        }
+        let out = rig.full(ev, egui::Modifiers::NONE, |ui| {
+            let o = egui::ScrollArea::vertical().show(ui, |ui| {
+                tabs.show(ui);
+                ui.add_space(2000.0);
+            });
+            offset = o.state.offset.y;
+        });
+        first_x.push(
+            texts(&out)
+                .into_iter()
+                .find(|t| t.text == refs[0])
+                .map(|t| t.pos.x),
+        );
+    }
+    (offset, first_x)
+}
+
+#[test]
+fn wheel_over_scrollable_strip_does_not_scroll_parent() {
+    let names = ten_names();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (offset, xs) = wheel_run(&refs);
+    assert_eq!(offset, 0.0, "лента съела колесо");
+    let x0 = xs[0].unwrap();
+    assert!(
+        xs.last().unwrap().is_none_or(|x| x < x0),
+        "лента прокрутилась: {xs:?}"
+    );
+    // Лента без переполнения колесо не ест — родитель прокручивается.
+    let (offset, _) = wheel_run(&["a", "b"]);
+    assert!(offset > 0.0);
+}
+
+// ─── LOW ──────────────────────────────────────────────────────────────
+
+#[test]
+fn separator_is_not_drawn_under_active_tab() {
+    let (mut tabs, _) = tabs_of(&["a", "b"], TabControlConfig::default());
+    let rig = warm_rig(Vec2::new(400.0, 80.0));
+    let out = frame(&rig, &mut tabs);
+    let sep = TabTheme::default().separator;
+    let mut seen = false;
+    for (_, s) in flat(&out) {
+        if let Shape::LineSegment { points, stroke } = s
+            && stroke.color == sep
+        {
+            seen = true;
+            let (l, r) = (points[0].x.min(points[1].x), points[0].x.max(points[1].x));
+            assert!(
+                !(l < 36.0 && r > 36.0),
+                "разделитель под активной: {points:?}"
+            );
+        }
+    }
+    assert!(seen, "разделитель рисуется вне активной");
+}
+
+#[test]
+fn default_status_draws_no_dot() {
+    assert_eq!(TabStatus::default(), TabStatus::None);
+    let (mut tabs, _) = tabs_of(&["a"], TabControlConfig::default());
+    let rig = warm_rig(Vec2::new(400.0, 80.0));
+    let out = frame(&rig, &mut tabs);
+    assert!(
+        !flat(&out)
+            .iter()
+            .any(|(_, s)| matches!(s, Shape::Circle(_)))
+    );
+}
+
+#[test]
+fn title_on_bright_tab_color_switches_to_dark_ink() {
+    let mut tabs = TabControl::new("t");
+    tabs.add(Tb {
+        name: "yellow".into(),
+        color: Some([250, 230, 60]),
+        ..Default::default()
+    });
+    let rig = warm_rig(Vec2::new(400.0, 80.0));
+    let out = frame(&rig, &mut tabs);
+    let t = texts(&out)
+        .into_iter()
+        .find(|t| t.text == "yellow")
+        .unwrap();
+    assert_eq!(t.color, TabTheme::default().text_on_light);
+    tabs.theme.auto_contrast_text = false;
+    let out = frame(&rig, &mut tabs);
+    let t = texts(&out)
+        .into_iter()
+        .find(|t| t.text == "yellow")
+        .unwrap();
+    assert_eq!(t.color, TabTheme::default().text);
+}
+
+#[test]
+fn remove_clears_context_tab() {
+    let (mut tabs, ids) = tabs_of(&["a", "b"], TabControlConfig::default());
+    let rig = warm_rig(Vec2::new(400.0, 80.0));
+    let r = click_show(
+        &rig,
+        &mut tabs,
+        Pos2::new(100.0, 12.0),
+        egui::PointerButton::Secondary,
+    );
+    assert_eq!(r.context_menu_requested(), Some(ids[1]));
+    assert_eq!(tabs.context_tab, Some(ids[1]));
+    tabs.remove(ids[1]);
+    assert_eq!(tabs.context_tab, None);
+}
+
+// ─── Новые возможности ────────────────────────────────────────────────
+
+fn kb_cfg() -> TabControlConfig {
+    TabControlConfig {
+        keyboard_shortcuts: true,
+        ..Default::default()
+    }
+}
+
+fn press_key(
+    rig: &Rig,
+    tabs: &mut TabControl<Tb>,
+    k: egui::Key,
+    m: egui::Modifiers,
+) -> TabResponse {
+    let mut r = TabResponse::default();
+    let _ = rig.full(vec![key(k, m)], m, |ui| r = tabs.show(ui));
+    r
+}
+
+#[test]
+fn ctrl_tab_cycles_in_mru_order_and_commits_on_ctrl_release() {
+    let (mut tabs, ids) = tabs_of(&["a", "b", "c"], kb_cfg());
+    tabs.set_active(ids[1]);
+    tabs.set_active(ids[2]); // MRU: c, b, a
+    let rig = warm_rig(Vec2::new(400.0, 80.0));
+    let _ = frame(&rig, &mut tabs);
+    let ctrl = egui::Modifiers::CTRL;
+    let r = press_key(&rig, &mut tabs, egui::Key::Tab, ctrl);
+    assert_eq!(r.activated(), Some(ids[1]));
+    // Ctrl ещё зажат — идём глубже.
+    let r = press_key(&rig, &mut tabs, egui::Key::Tab, ctrl);
+    assert_eq!(r.activated(), Some(ids[0]));
+    // Отпустили — MRU зафиксирован: a, c, b.
+    let _ = frame(&rig, &mut tabs);
+    assert_eq!(
+        tabs.mru_order().collect::<Vec<_>>(),
+        vec![ids[0], ids[2], ids[1]]
+    );
+    let r = press_key(
+        &rig,
+        &mut tabs,
+        egui::Key::Tab,
+        ctrl | egui::Modifiers::SHIFT,
+    );
+    assert_eq!(r.activated(), Some(ids[1]), "Ctrl+Shift+Tab — с конца MRU");
+}
+
+#[test]
+fn ctrl_page_down_follows_visual_order_with_pinned_first() {
+    let (mut tabs, ids) = tabs_of(&["a", "p"], kb_cfg());
+    tabs.set_pinned(ids[1], true);
+    let rig = warm_rig(Vec2::new(400.0, 80.0));
+    let _ = frame(&rig, &mut tabs);
+    let r = press_key(&rig, &mut tabs, egui::Key::PageDown, egui::Modifiers::CTRL);
+    assert_eq!(
+        r.activated(),
+        Some(ids[1]),
+        "после последней — по кругу к pinned"
+    );
+    let r = press_key(&rig, &mut tabs, egui::Key::PageDown, egui::Modifiers::CTRL);
+    assert_eq!(r.activated(), Some(ids[0]));
+}
+
+#[test]
+fn shortcuts_are_ignored_without_focus_or_opt_in() {
+    let (mut tabs, ids) = tabs_of(&["a", "b"], TabControlConfig::default());
+    tabs.set_active(ids[1]);
+    let rig = warm_rig(Vec2::new(400.0, 80.0));
+    let _ = frame(&rig, &mut tabs);
+    let r = press_key(&rig, &mut tabs, egui::Key::Tab, egui::Modifiers::CTRL);
+    assert!(r.actions().is_empty());
+}
+
+#[test]
+fn ctrl_w_closes_active_respecting_defer_close() {
+    let cfg = TabControlConfig {
+        defer_close: true,
+        ..kb_cfg()
+    };
+    let (mut tabs, ids) = tabs_of(&["a", "b"], cfg);
+    let rig = warm_rig(Vec2::new(400.0, 80.0));
+    let _ = frame(&rig, &mut tabs);
+    let r = press_key(&rig, &mut tabs, egui::Key::W, egui::Modifiers::COMMAND);
+    assert_eq!(r.actions(), &[TabAction::CloseRequested(ids[0])]);
+    assert_eq!(tabs.len(), 2);
+}
+
+#[test]
+fn middle_click_closes_tab() {
+    let (mut tabs, ids) = tabs_of(&["a", "b"], TabControlConfig::default());
+    let rig = warm_rig(Vec2::new(400.0, 80.0));
+    let r = click_show(
+        &rig,
+        &mut tabs,
+        Pos2::new(100.0, 12.0),
+        egui::PointerButton::Middle,
+    );
+    assert_eq!(r.actions(), &[TabAction::Closed(ids[1])]);
+}
+
+#[test]
+fn double_click_on_empty_strip_requests_add_and_on_tab_reports_it() {
+    let cfg = TabControlConfig {
+        add_on_double_click: true,
+        ..Default::default()
+    };
+    let (mut tabs, ids) = tabs_of(&["a"], cfg);
+    let rig = warm_rig(Vec2::new(400.0, 80.0));
+    let dbl = |p: Pos2| {
+        let mut ev = click_ev(p, egui::PointerButton::Primary);
+        ev.extend(click_ev(p, egui::PointerButton::Primary));
+        ev
+    };
+    let _ = frame(&rig, &mut tabs);
+    let mut r = TabResponse::default();
+    let _ = rig.full(dbl(Pos2::new(300.0, 12.0)), egui::Modifiers::NONE, |ui| {
+        r = tabs.show(ui);
+    });
+    assert!(
+        r.actions().contains(&TabAction::AddRequested),
+        "{:?}",
+        r.actions()
+    );
+    // Новый стенд: иначе первый клик пары склеится с предыдущими.
+    let rig = warm_rig(Vec2::new(400.0, 80.0));
+    let _ = frame(&rig, &mut tabs);
+    let _ = rig.full(dbl(Pos2::new(36.0, 12.0)), egui::Modifiers::NONE, |ui| {
+        r = tabs.show(ui);
+    });
+    assert!(
+        r.actions().contains(&TabAction::DoubleClicked(ids[0])),
+        "{:?}",
+        r.actions()
+    );
+}
+
+#[test]
+fn order_api_moves_reorders_and_restores() {
+    let (mut tabs, ids) = tabs_of(&["a", "b", "c", "d"], TabControlConfig::default());
+    assert!(tabs.move_tab(ids[0], 99));
+    assert_eq!(
+        tabs.order().collect::<Vec<_>>(),
+        vec![ids[1], ids[2], ids[3], ids[0]]
+    );
+    // Снимок → восстановление (неизвестный id игнорируется).
+    assert!(tabs.reorder_to(&[ids[0], 12345, ids[1], ids[2], ids[3]]));
+    assert_eq!(tabs.order().collect::<Vec<_>>(), ids);
+    assert!(!tabs.reorder_to(&ids), "тот же порядок — без изменений");
+    assert!(tabs.set_pinned(ids[3], true));
+    assert_eq!(tabs.is_pinned(ids[3]), Some(true));
+    assert_eq!(
+        tabs.visual_order().collect::<Vec<_>>(),
+        vec![ids[3], ids[0], ids[1], ids[2]]
+    );
+}
+
+#[test]
+fn close_others_and_close_to_right_return_closed_ids() {
+    let (mut tabs, ids) = tabs_of(&["a", "b", "c", "d"], TabControlConfig::default());
+    tabs.set_pinned(ids[0], true);
+    tabs.set_active(ids[3]);
+    assert_eq!(tabs.close_to_right(ids[1]), vec![ids[2], ids[3]]);
+    assert_eq!(
+        tabs.active(),
+        Some(ids[1]),
+        "активная закрыта — активна опорная"
+    );
+    let (mut tabs, ids) = tabs_of(&["a", "b", "c"], TabControlConfig::default());
+    assert_eq!(tabs.close_others(ids[1]), vec![ids[0], ids[2]]);
+    assert_eq!(tabs.order().collect::<Vec<_>>(), vec![ids[1]]);
+    assert_eq!(tabs.active(), Some(ids[1]));
+}
+
+#[test]
+fn context_menu_opens_for_right_clicked_tab() {
+    let (mut tabs, ids) = tabs_of(&["a", "b"], TabControlConfig::default());
+    let rig = warm_rig(Vec2::new(400.0, 200.0));
+    let mut got = None;
+    let _ = rig.full(Vec::new(), egui::Modifiers::NONE, |ui| {
+        let _ = tabs.show_with_context_menu(ui, |_, id| id);
+    });
+    let p = Pos2::new(100.0, 12.0);
+    let _ = rig.full(
+        click_ev(p, egui::PointerButton::Secondary),
+        egui::Modifiers::NONE,
+        |ui| got = tabs.show_with_context_menu(ui, |_, id| id).1,
+    );
+    let _ = rig.full(Vec::new(), egui::Modifiers::NONE, |ui| {
+        got = got.or(tabs.show_with_context_menu(ui, |_, id| id).1);
+    });
+    assert_eq!(got, Some(ids[1]));
+}
+
+#[test]
+fn accesskit_exposes_tabs_as_selectable_with_titles() {
+    let (mut tabs, _) = tabs_of(&["a.exe", "b.exe"], TabControlConfig::default());
+    let rig = warm_rig(Vec2::new(400.0, 80.0));
+    rig.ctx().enable_accesskit();
+    let _ = frame(&rig, &mut tabs);
+    let out = frame(&rig, &mut tabs);
+    let upd = out.accesskit_update().expect("AccessKit включён");
+    let node = |label: &str| {
+        upd.nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some(label))
+            .map(|(_, n)| n.clone())
+    };
+    let a = node("a.exe").expect("вкладка a");
+    assert_eq!(a.role(), egui::accesskit::Role::Tab);
+    assert_eq!(a.is_selected(), Some(true));
+    assert_eq!(node("b.exe").expect("вкладка b").is_selected(), Some(false));
+    assert!(node("Закрыть вкладку").is_some(), "крестик подписан");
+}
+
+// ═══ Паритет с эталоном (Dear ImGui tab_control) ══════════════════════
+
+/// Цвета заливок трапеций (Path) кадра.
+fn path_fills(out: &Out) -> Vec<egui::Color32> {
+    flat(out)
+        .into_iter()
+        .filter_map(|(_, s)| match s {
+            Shape::Path(p) if p.closed => Some(p.fill),
+            _ => None,
+        })
+        .collect()
+}
+
+fn close_lines(out: &Out) -> usize {
+    let close = TabTheme::default().close;
+    flat(out)
+        .into_iter()
+        .filter(|(_, s)| {
+            matches!(s, Shape::LineSegment { stroke, .. } if is_close_color(stroke.color, close))
+        })
+        .count()
+}
+
+fn hover_frames(rig: &Rig, tabs: &mut TabControl<Tb>, p: Pos2, n: usize) -> (Out, TabResponse) {
+    let mut last = None;
+    let mut r = TabResponse::default();
+    for _ in 0..n {
+        last = Some(rig.full(vec![mv(p)], egui::Modifiers::NONE, |ui| {
+            r = tabs.show(ui);
+        }));
+    }
+    (last.unwrap(), r)
+}
+
+#[test]
+fn hover_background_animates_over_several_frames() {
+    let (mut tabs, _) = tabs_of(&["a", "b"], TabControlConfig::default());
+    let rig = warm_rig(Vec2::new(400.0, 80.0));
+    let before = path_fills(&frame(&rig, &mut tabs));
+    let (first, _) = hover_frames(&rig, &mut tabs, Pos2::new(100.0, 12.0), 2);
+    let (settled, _) = hover_frames(&rig, &mut tabs, Pos2::new(100.0, 12.0), 20);
+    let (f0, f1, f2) = (path_fills(&first), path_fills(&settled), before);
+    assert_ne!(f1, f2, "hover осветляет");
+    assert_ne!(f0, f1, "осветление плавное, не скачком");
+}
+
+#[test]
+fn close_cross_hidden_on_inactive_until_hovered() {
+    let (mut tabs, _) = tabs_of(&["a", "b"], TabControlConfig::default());
+    let rig = warm_rig(Vec2::new(400.0, 80.0));
+    let idle = settle(&rig, &mut tabs);
+    assert_eq!(close_lines(&idle), 2, "крестик только у активной");
+    let (hovered, _) = hover_frames(&rig, &mut tabs, Pos2::new(100.0, 12.0), 20);
+    assert_eq!(close_lines(&hovered), 4, "и у наведённой");
+    tabs.config.close_on_hover_only = false;
+    let (always, _) = hover_frames(&rig, &mut tabs, Pos2::new(300.0, 60.0), 20);
+    assert_eq!(close_lines(&always), 4, "режим «всегда»");
+}
+
+fn dirty_circles(out: &Out) -> usize {
+    let dirty = TabTheme::default().dot_dirty;
+    flat(out)
+        .into_iter()
+        .filter(|(_, s)| matches!(s, Shape::Circle(c) if c.fill == dirty))
+        .count()
+}
+
+#[test]
+fn dirty_draws_single_dot_that_turns_into_cross_on_hover() {
+    let mut tabs = TabControl::new("t");
+    tabs.add(tb("a"));
+    tabs.add(Tb {
+        name: "b".into(),
+        status: TabStatus::Dirty,
+        ..Default::default()
+    });
+    let rig = warm_rig(Vec2::new(400.0, 80.0));
+    let idle = settle(&rig, &mut tabs);
+    assert_eq!(dirty_circles(&idle), 1, "одна точка — в слоте крестика");
+    let (hovered, _) = hover_frames(&rig, &mut tabs, Pos2::new(100.0, 12.0), 20);
+    assert_eq!(dirty_circles(&hovered), 0, "при наведении — крестик");
+    assert_eq!(close_lines(&hovered), 4);
+
+    // Незакрываемая Dirty — точка в слоте статуса.
+    tabs.config.closable = false;
+    let out = settle(&rig, &mut tabs);
+    assert_eq!(dirty_circles(&out), 1);
+}
+
+#[test]
+fn warning_dot_pulses() {
+    let mut tabs = TabControl::new("t");
+    tabs.add(Tb {
+        name: "w".into(),
+        status: TabStatus::Warning,
+        ..Default::default()
+    });
+    let rig = warm_rig(Vec2::new(400.0, 80.0));
+    let dot = |out: &Out| {
+        flat(out).into_iter().find_map(|(_, s)| match s {
+            Shape::Circle(c) => Some(c.fill),
+            _ => None,
+        })
+    };
+    let c0 = dot(&frame(&rig, &mut tabs)).unwrap();
+    for _ in 0..10 {
+        let _ = frame(&rig, &mut tabs);
+    }
+    let c1 = dot(&frame(&rig, &mut tabs)).unwrap();
+    assert_ne!(c0, c1, "альфа меняется со временем");
+    tabs.config.pulse_status = false;
+    let c2 = dot(&frame(&rig, &mut tabs)).unwrap();
+    assert_eq!(c2, TabTheme::default().dot_warning);
+}
+
+#[test]
+fn dragged_tab_follows_cursor_and_neighbour_slides() {
+    let (mut tabs, _) = tabs_of(&["a", "b", "c"], TabControlConfig::default());
+    let rig = warm_rig(Vec2::new(600.0, 80.0));
+    let x_of = |out: &Out, n: &str| texts(out).into_iter().find(|t| t.text == n).unwrap().pos.x;
+    let base = frame(&rig, &mut tabs);
+    let (a0, b0) = (x_of(&base, "a"), x_of(&base, "b"));
+    let from = Pos2::new(30.0, 12.0);
+    let _ = rig.full(
+        vec![mv(from), btn(from, egui::PointerButton::Primary, true)],
+        egui::Modifiers::NONE,
+        |ui| {
+            tabs.show(ui);
+        },
+    );
+    let to = Pos2::new(110.0, 12.0);
+    let mut out = None;
+    for _ in 0..20 {
+        out = Some(rig.full(vec![mv(to)], egui::Modifiers::NONE, |ui| {
+            tabs.show(ui);
+        }));
+    }
+    let out = out.unwrap();
+    assert!(
+        (x_of(&out, "a") - (a0 + 80.0)).abs() < 1.0,
+        "a едет за курсором"
+    );
+    assert!(x_of(&out, "b") < b0 - 10.0, "b расступается влево");
+    // Порядок меняется только при отпускании.
+    assert_eq!(tabs.order().count(), 3);
+}
+
+#[test]
+fn scroll_to_is_smooth_over_frames() {
+    let names = ten_names();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let (mut tabs, ids) = tabs_of(&refs, TabControlConfig::default());
+    let rig = warm_rig(Vec2::new(300.0, 80.0));
+    // Номер самой левой видимой вкладки.
+    let first = |out: &Out| {
+        texts(out)
+            .into_iter()
+            .filter(|t| t.text.starts_with("tab_"))
+            .min_by(|a, b| a.pos.x.total_cmp(&b.pos.x))
+            .map(|t| t.text[4..].parse::<u32>().unwrap())
+            .unwrap()
+    };
+    assert_eq!(first(&frame(&rig, &mut tabs)), 0);
+    tabs.scroll_to(ids[9]);
+    let mid = first(&frame(&rig, &mut tabs));
+    let end = first(&settle(&rig, &mut tabs));
+    assert!(0 < mid && mid < end, "плавно: {mid} → {end}");
+}
+
+#[test]
+fn holding_scroll_button_scrolls_strip() {
+    let names = ten_names();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let cfg = TabControlConfig {
+        scroll_buttons: true,
+        ..Default::default()
+    };
+    let (mut tabs, _) = tabs_of(&refs, cfg);
+    let rig = warm_rig(Vec2::new(300.0, 80.0));
+    let x0 = |out: &Out| {
+        texts(out)
+            .into_iter()
+            .find(|t| t.text == "tab_00")
+            .map(|t| t.pos.x)
+    };
+    let start = x0(&frame(&rig, &mut tabs)).unwrap();
+    let chevrons: Vec<_> = texts(&frame(&rig, &mut tabs))
+        .into_iter()
+        .filter(|t| t.text == "›")
+        .collect();
+    let p = chevrons[0].pos + chevrons[0].size * 0.5;
+    let _ = rig.full(
+        vec![mv(p), btn(p, egui::PointerButton::Primary, true)],
+        egui::Modifiers::NONE,
+        |ui| {
+            tabs.show(ui);
+        },
+    );
+    let mut out = None;
+    for _ in 0..20 {
+        out = Some(rig.full(vec![mv(p)], egui::Modifiers::NONE, |ui| {
+            tabs.show(ui);
+        }));
+    }
+    assert!(x0(&out.unwrap()).is_none_or(|x| x < start - 20.0));
+}
+
+#[test]
+fn new_tab_grows_in_after_first_show() {
+    let (mut tabs, _) = tabs_of(&["a"], TabControlConfig::default());
+    let rig = warm_rig(Vec2::new(600.0, 80.0));
+    let _ = frame(&rig, &mut tabs);
+    tabs.add(tb("new_tab"));
+    let clip_w = |out: &Out| {
+        texts(out)
+            .into_iter()
+            .find(|t| t.text == "new_tab")
+            .map_or(0.0, |t| t.clip.width())
+    };
+    let w1 = clip_w(&frame(&rig, &mut tabs));
+    let w2 = clip_w(&frame(&rig, &mut tabs));
+    let wn = clip_w(&settle(&rig, &mut tabs));
+    assert!(w1 < wn && w2 < wn, "{w1} {w2} {wn}");
+}
+
+#[test]
+fn animate_close_emits_closed_after_animation() {
+    let cfg = TabControlConfig {
+        animate_close: true,
+        ..Default::default()
+    };
+    let (mut tabs, ids) = tabs_of(&["a", "b"], cfg);
+    let rig = warm_rig(Vec2::new(400.0, 80.0));
+    let r = click_show(
+        &rig,
+        &mut tabs,
+        first_tab_close_center(),
+        egui::PointerButton::Primary,
+    );
+    assert!(r.actions().is_empty(), "событие — после анимации");
+    assert_eq!(tabs.len(), 2);
+    let mut closed = false;
+    for _ in 0..30 {
+        let mut r = TabResponse::default();
+        let _ = rig.full(Vec::new(), egui::Modifiers::NONE, |ui| r = tabs.show(ui));
+        closed |= r.actions().contains(&TabAction::Closed(ids[0]));
+    }
+    assert!(closed);
+    assert_eq!(tabs.len(), 1);
+    assert_eq!(tabs.active(), Some(ids[1]));
+}
+
+#[test]
+fn pinned_group_has_separator_and_move_tab_keeps_prefix() {
+    let (mut tabs, ids) = tabs_of(&["p", "a", "b"], TabControlConfig::default());
+    tabs.set_pinned(ids[0], true);
+    let rig = warm_rig(Vec2::new(400.0, 80.0));
+    let out = frame(&rig, &mut tabs);
+    let vertical = flat(&out).into_iter().any(|(_, s)| {
+        matches!(s, Shape::LineSegment { points, .. }
+            if (points[0].x - points[1].x).abs() < 1e-3 && (points[0].y - points[1].y).abs() > 5.0)
+    });
+    assert!(vertical, "разделитель групп");
+    assert!(
+        !tabs.move_tab(ids[1], 0),
+        "обычная не встаёт перед прикреплённой"
+    );
+    assert!(tabs.move_tab(ids[2], 1));
+    assert_eq!(
+        tabs.order().collect::<Vec<_>>(),
+        vec![ids[0], ids[2], ids[1]]
+    );
+}
+
+#[test]
+fn clear_removes_everything() {
+    let (mut tabs, _) = tabs_of(&["a", "b"], TabControlConfig::default());
+    tabs.clear();
+    assert!(tabs.is_empty());
+    assert_eq!(tabs.active(), None);
+    assert_eq!(tabs.mru_order().count(), 0);
+}
+
+#[test]
+fn activation_reports_deactivated_tab() {
+    let (mut tabs, ids) = tabs_of(&["a", "b"], TabControlConfig::default());
+    let rig = warm_rig(Vec2::new(400.0, 80.0));
+    let r = click_show(
+        &rig,
+        &mut tabs,
+        Pos2::new(100.0, 12.0),
+        egui::PointerButton::Primary,
+    );
+    assert_eq!(r.activated(), Some(ids[1]));
+    assert_eq!(r.deactivated(), Some(ids[0]));
+}
+
+#[test]
+fn ctrl_digits_and_ctrl_t_shortcuts() {
+    let (mut tabs, ids) = tabs_of(&["a", "b", "c"], kb_cfg());
+    let rig = warm_rig(Vec2::new(400.0, 80.0));
+    let _ = frame(&rig, &mut tabs);
+    let r = press_key(&rig, &mut tabs, egui::Key::Num2, egui::Modifiers::COMMAND);
+    assert_eq!(r.activated(), Some(ids[1]));
+    let r = press_key(&rig, &mut tabs, egui::Key::Num9, egui::Modifiers::COMMAND);
+    assert_eq!(r.activated(), Some(ids[2]), "Ctrl+9 — последняя");
+    let r = press_key(&rig, &mut tabs, egui::Key::T, egui::Modifiers::COMMAND);
+    assert!(r.actions().contains(&TabAction::AddRequested));
+}
+
+#[test]
+fn confirm_modal_uses_dirty_text_for_dirty_tab() {
+    let cfg = TabControlConfig {
+        confirm_close: true,
+        ..Default::default()
+    };
+    let mut tabs = TabControl::with_config("t", cfg);
+    tabs.add(Tb {
+        name: "doc".into(),
+        status: TabStatus::Dirty,
+        ..Default::default()
+    });
+    let rig = warm_rig(Vec2::new(600.0, 400.0));
+    let _ = click_show(
+        &rig,
+        &mut tabs,
+        first_tab_close_center(),
+        egui::PointerButton::Primary,
+    );
+    let out = frame(&rig, &mut tabs);
+    assert!(
+        texts(&out)
+            .iter()
+            .any(|t| t.text.contains("несохранённые изменения")),
+        "текст для Dirty"
+    );
+}
+
+#[test]
+fn add_button_has_tooltip() {
+    let cfg = TabControlConfig {
+        show_add_button: true,
+        ..Default::default()
+    };
+    let (mut tabs, _) = tabs_of(&["a"], cfg);
+    let rig = warm_rig(Vec2::new(400.0, 200.0));
+    let _ = hover_frames(&rig, &mut tabs, Pos2::new(386.0, 12.0), 1);
+    // Курсор неподвижен (без событий движения) дольше задержки подсказки.
+    let mut out = frame(&rig, &mut tabs);
+    for _ in 0..60 {
+        out = frame(&rig, &mut tabs);
+    }
+    let all: Vec<String> = texts(&out).into_iter().map(|t| t.text).collect();
+    assert!(all.iter().any(|t| t == "Новая вкладка"), "{all:?}");
+}
+
+#[test]
+fn long_hover_activates_tab_when_enabled() {
+    let cfg = TabControlConfig {
+        hover_activate_secs: Some(0.1),
+        ..Default::default()
+    };
+    let (mut tabs, ids) = tabs_of(&["a", "b"], cfg);
+    let rig = warm_rig(Vec2::new(400.0, 80.0));
+    let mut activated = None;
+    for _ in 0..20 {
+        let (_, r) = hover_frames(&rig, &mut tabs, Pos2::new(100.0, 12.0), 1);
+        activated = activated.or(r.activated());
+    }
+    assert_eq!(activated, Some(ids[1]));
+}
+
+#[test]
+fn empty_control_draws_placeholder_in_body() {
+    let mut tabs: TabControl<Tb> = TabControl::new("t");
+    let rig = warm_rig(Vec2::new(400.0, 200.0));
+    let out = rig.full(Vec::new(), egui::Modifiers::NONE, |ui| {
+        tabs.show_with_content(ui, |_, _, _, _| {});
+    });
+    assert!(texts(&out).iter().any(|t| t.text == "Нет вкладок"));
+}
+
+// ═══ Debug и сегментированный стиль ═══════════════════════════════════
+
+#[test]
+fn debug_lists_tabs_without_requiring_item_debug() {
+    // `Tb` не реализует `Debug` — сводка всё равно печатается.
+    let (mut tabs, ids) = tabs_of(&["alpha", "beta"], TabControlConfig::default());
+    tabs.set_active(ids[1]);
+    let s = format!("{tabs:?}");
+    assert!(s.starts_with("TabControl"), "{s}");
+    assert!(s.contains("\"alpha\"") && s.contains("\"beta\""), "{s}");
+    assert!(s.contains(&format!("active: Some({})", ids[1])), "{s}");
+    assert!(s.contains("Trapezoid"), "{s}");
+}
+
+fn seg_tabs(names: &[&str]) -> (TabControl<Tb>, Vec<u64>) {
+    tabs_of(names, TabControlConfig::segmented())
+}
+
+#[test]
+fn segmented_preset_turns_off_closing_and_decorations() {
+    let c = TabControlConfig::segmented();
+    assert_eq!(c.style, TabStyle::Segmented);
+    assert!(!c.closable && !c.drag_reorder && !c.show_add_button && !c.middle_click_close);
+    assert!(!c.show_active_underline && !c.animate_open);
+    assert_eq!(TabControlConfig::default().style, TabStyle::Trapezoid);
+}
+
+#[test]
+fn segmented_draws_flat_adjacent_equal_height_segments_without_close() {
+    // `closable` включён явно — в сегментах крестиков всё равно нет.
+    let cfg = TabControlConfig {
+        closable: true,
+        close_on_hover_only: false,
+        ..TabControlConfig::segmented()
+    };
+    let (mut tabs, _) = tabs_of(&["Timeline", "Flame", "Stats"], cfg);
+    let theme = TabTheme::default();
+    let rig = warm_rig(Vec2::new(500.0, 60.0));
+    let _ = frame(&rig, &mut tabs);
+    let (out, _) = hover_frames(&rig, &mut tabs, Pos2::new(400.0, 50.0), 2);
+    assert_eq!(close_lines(&out), 0, "крестиков нет");
+    assert!(path_fills(&out).is_empty(), "ни одной трапеции");
+    let mut segs: Vec<Rect> = out
+        .rects()
+        .into_iter()
+        .filter(|r| r.fill == theme.accent || r.fill == theme.segment_bg)
+        .map(|r| r.rect)
+        .collect();
+    segs.sort_by(|a, b| a.left().total_cmp(&b.left()));
+    assert_eq!(segs.len(), 3, "{segs:?}");
+    assert_eq!(
+        out.rects_with_fill(theme.accent).len(),
+        1,
+        "активный — акцент"
+    );
+    for w in segs.windows(2) {
+        assert!((w[0].right() - w[1].left()).abs() < 0.01, "встык: {w:?}");
+        assert_eq!(w[0].height(), w[1].height(), "одна высота");
+    }
+    assert_eq!(segs[0].height(), 22.0);
+    // Рамка группы — контур цвета `segment_border` вокруг всех сегментов.
+    let frame_rect = out
+        .rects()
+        .into_iter()
+        .find(|r| r.stroke.color == theme.segment_border && r.fill == egui::Color32::TRANSPARENT)
+        .expect("рамка группы");
+    assert!((frame_rect.rect.left() - segs[0].left()).abs() < 0.01);
+    assert!((frame_rect.rect.right() - segs[2].right()).abs() < 0.01);
+}
+
+#[test]
+fn segmented_centers_content_in_wide_segment() {
+    let cfg = TabControlConfig {
+        tab_min_width: 160.0,
+        ..TabControlConfig::segmented()
+    };
+    let (mut tabs, _) = tabs_of(&["ab", "cd"], cfg);
+    let rig = warm_rig(Vec2::new(500.0, 60.0));
+    let out = settle(&rig, &mut tabs);
+    let t = texts(&out)
+        .into_iter()
+        .find(|t| t.text == "cd")
+        .expect("заголовок");
+    let cx = t.pos.x + t.size.x * 0.5;
+    assert!(
+        (cx - 240.0).abs() < 1.0,
+        "центр второго сегмента 160..320: {cx}"
+    );
+}
+
+#[test]
+fn focused_strip_switches_with_arrows_home_and_end() {
+    let (mut tabs, ids) = seg_tabs(&["a", "b", "c"]);
+    let rig = warm_rig(Vec2::new(400.0, 60.0));
+    let none = egui::Modifiers::NONE;
+    // Без фокуса стрелки не трогаем — они нужны другим виджетам.
+    let r = press_key(&rig, &mut tabs, egui::Key::ArrowRight, none);
+    assert!(r.actions().is_empty() && !r.has_focus());
+    tabs.request_focus();
+    let _ = frame(&rig, &mut tabs);
+    let r = frame_resp(&rig, &mut tabs);
+    assert!(r.has_focus(), "request_focus дал фокус");
+    let r = press_key(&rig, &mut tabs, egui::Key::ArrowRight, none);
+    assert_eq!(r.activated(), Some(ids[1]));
+    assert!(r.has_focus(), "стрелка не увела фокус с ленты");
+    let r = press_key(&rig, &mut tabs, egui::Key::End, none);
+    assert_eq!(r.activated(), Some(ids[2]));
+    let r = press_key(&rig, &mut tabs, egui::Key::ArrowRight, none);
+    assert_eq!(r.activated(), Some(ids[0]), "по кругу");
+    let r = press_key(&rig, &mut tabs, egui::Key::ArrowLeft, none);
+    assert_eq!(r.activated(), Some(ids[2]));
+    let r = press_key(&rig, &mut tabs, egui::Key::Home, none);
+    assert_eq!(r.activated(), Some(ids[0]));
+    // Кольцо фокуса вокруг активного сегмента.
+    let out = frame(&rig, &mut tabs);
+    let ring = TabTheme::default().focus_ring;
+    assert!(
+        out.rects().iter().any(|r| r.stroke.color == ring),
+        "кольцо фокуса"
+    );
+}
+
+fn frame_resp(rig: &Rig, tabs: &mut TabControl<Tb>) -> TabResponse {
+    let mut r = TabResponse::default();
+    let _ = rig.full(Vec::new(), egui::Modifiers::NONE, |ui| r = tabs.show(ui));
+    r
+}
+
+#[test]
+fn segmented_click_activates_and_accesskit_marks_selected_tab() {
+    let (mut tabs, ids) = seg_tabs(&["one", "two"]);
+    let rig = warm_rig(Vec2::new(400.0, 60.0));
+    rig.ctx().enable_accesskit();
+    let _ = frame(&rig, &mut tabs);
+    let r = click_show(
+        &rig,
+        &mut tabs,
+        Pos2::new(90.0, 11.0),
+        egui::PointerButton::Primary,
+    );
+    assert_eq!(r.activated(), Some(ids[1]));
+    let out = frame(&rig, &mut tabs);
+    let upd = out.accesskit_update().expect("AccessKit включён");
+    let node = |label: &str| {
+        upd.nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some(label))
+            .map(|(_, n)| n.clone())
+            .expect(label)
+    };
+    assert_eq!(node("two").role(), egui::accesskit::Role::Tab);
+    assert_eq!(node("two").is_selected(), Some(true));
+    assert_eq!(node("one").is_selected(), Some(false));
+    assert!(
+        upd.nodes
+            .iter()
+            .any(|(_, n)| n.role() == egui::accesskit::Role::TabList)
+    );
 }

@@ -13,6 +13,7 @@
 //! Левый скос — прямая диагональ; правые углы — четверть-круги.
 
 use egui::{Pos2, Rect};
+use egui_mods_core::sanitize::non_negative_or;
 use std::f32::consts::PI;
 
 /// Число сегментов, аппроксимирующих четверть-круг углового скругления.
@@ -49,7 +50,35 @@ pub fn trapezoid_perimeter(
     top_r: f32,
     bot_r: f32,
 ) -> Vec<Pos2> {
-    let h = rect.height();
+    let mut pts = Vec::with_capacity(PERIMETER_CAPACITY);
+    trapezoid_perimeter_into(&mut pts, rect, skew, left_r, top_r, bot_r);
+    pts
+}
+
+/// Максимум точек периметра — ёмкость буфера без реаллокаций.
+pub const PERIMETER_CAPACITY: usize = 4 * DIAG_CORNER_SEGMENTS + 2 * (CORNER_SEGMENTS + 1) + 4;
+
+/// То же, что [`trapezoid_perimeter`], но в переиспользуемый буфер
+/// (`out` очищается). Без аллокаций, если ёмкости хватает.
+pub fn trapezoid_perimeter_into(
+    out: &mut Vec<Pos2>,
+    rect: Rect,
+    skew: f32,
+    left_r: f32,
+    top_r: f32,
+    bot_r: f32,
+) {
+    out.clear();
+    // Нечисловая геометрия — пустой контур (ни паники в `clamp`, ни NaN
+    // в вершинах).
+    if !(rect.is_finite() && skew.is_finite()) {
+        return;
+    }
+    let fin = |v: f32| non_negative_or(v, 0.0);
+    let (left_r, top_r, bot_r) = (fin(left_r), fin(top_r), fin(bot_r));
+    let pts = out;
+    let h = rect.height().max(0.0);
+    let skew = skew.max(0.0);
     let w_body = (rect.width() - skew).max(0.0);
     let max_r = (h * 0.5).min(w_body * 0.5).max(0.0);
     let top_r = top_r.clamp(0.0, max_r);
@@ -59,9 +88,6 @@ pub fn trapezoid_perimeter(
     let diag_half = (skew * skew + h * h).sqrt() * 0.5;
     let left_max = diag_half.min(w_body - top_r).min(w_body - bot_r).max(0.0);
     let left_r = left_r.clamp(0.0, left_max);
-
-    let mut pts: Vec<Pos2> =
-        Vec::with_capacity(4 * DIAG_CORNER_SEGMENTS + 2 * (CORNER_SEGMENTS + 1) + 4);
 
     // Направление вдоль диагонали от точки (left+skew, top) к (left, bottom).
     let diag_len = (skew * skew + h * h).sqrt().max(1e-6);
@@ -139,7 +165,6 @@ pub fn trapezoid_perimeter(
     }
 
     // (замыкание через диагональ — обратно к первой точке — неявно)
-    pts
 }
 
 /// `true`, если точка `p` внутри трапеции со скосом слева.
@@ -236,6 +261,24 @@ mod tests {
             assert!(p.y >= rect.top() - 0.01);
             assert!(p.y <= rect.bottom() + 0.01);
         }
+    }
+
+    #[test]
+    fn perimeter_of_non_finite_input_is_empty_and_does_not_panic() {
+        let mut buf = Vec::new();
+        trapezoid_perimeter_into(&mut buf, r(), f32::NAN, 1.0, 1.0, 1.0);
+        assert!(buf.is_empty());
+        trapezoid_perimeter_into(&mut buf, r(), 14.0, f32::NAN, f32::INFINITY, -3.0);
+        assert!(buf.iter().all(|p| p.x.is_finite() && p.y.is_finite()));
+    }
+
+    #[test]
+    fn perimeter_into_reuses_buffer_without_growth() {
+        let mut buf = Vec::with_capacity(PERIMETER_CAPACITY);
+        let cap = buf.capacity();
+        trapezoid_perimeter_into(&mut buf, r(), 14.0, 3.0, 6.0, 4.0);
+        assert!(buf.len() <= PERIMETER_CAPACITY);
+        assert_eq!(buf.capacity(), cap);
     }
 
     #[test]

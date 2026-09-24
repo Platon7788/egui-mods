@@ -11,53 +11,132 @@ Trapezoidal tabs with a left-side diagonal skew and rounded right
 corners — «купол» look, modern and readable at small sizes. Neighbours
 overlap by a few pixels so the next tab's diagonal covers the previous
 tab's straight edge; the active tab always renders on top (z-top) so
-its full rounded silhouette stays intact. Under active is a thin
-accent underline in the tab's own color.
+its full rounded silhouette stays intact. Under the active tab runs an
+accent bar (`accent_bar_h` tall) in the tab's own color, and the strip
+separator is interrupted there, so the active tab visually flows into
+the content below.
+
+### Segmented style (view switcher)
+
+`TabControlConfig::segmented()` (or `style: TabStyle::Segmented`) turns the
+strip into a compact segmented control for switching views: flat
+rectangular segments of equal height placed edge to edge, one outer frame
+and dividers (`TabTheme::segment_border`), rounded outer corners on the
+first and last segment (`top_corner_radius`), no skew, overlap or close
+buttons (closing from the UI is off regardless of `closable`). The active
+segment is filled like a tab (`tab_color` or `accent`), inactive ones use
+`segment_bg` / `segment_bg_hover`; content is centered when a segment is
+wider than it (`tab_min_width`). When the strip has keyboard focus a
+`focus_ring` outlines the active segment. The preset also disables `+`,
+drag-reorder, middle-click close, the grow-in animation and the accent bar;
+override any field after calling it. Everything else — badges, status
+dots, pinned segments, keyboard, AccessKit `TabList` / `Tab` roles, overflow
+dropdown — works the same.
+
+```rust,ignore
+let mut views: TabControl<ViewTab> =
+    TabControl::with_config("views", TabControlConfig::segmented());
+```
 
 ## Features
 
-- **Trapezoid form** — left skew (14 px default), rounded top-right
-  (10 px) and bot-right (6 px) corners; drop-shadow 2 px, optional
-  hairline. All numeric knobs live in `TabControlConfig`.
-- **Per-tab color** — `TabItem::tab_color()` sets the active fill;
-  inactive tabs are the same hue but desaturated + darkened via
+- **Trapezoid form** — left skew (18 px default), rounded top-right
+  (6 px) and bottom-right (4 px) corners, softened diagonal corners
+  (3 px), 2 px drop shadow. Edges are anti-aliased (`convex_polygon`
+  for flat fills, a feathered mesh for gradients). All numeric knobs
+  live in `TabControlConfig` and are sanitized every frame (NaN / ∞ /
+  negative values never panic; `tab_max_width` is raised to
+  `tab_min_width` if needed).
+- **Per-tab color** — `TabItem::tab_color()` is the fill of the whole
+  tab; inactive tabs are the same hue desaturated + darkened via
   `TabTheme::inactive_saturation` / `inactive_darken`.
-- **Gradient fill** — `GradientStyle::{Flat, Vertical, Diagonal}` gives
-  a flat / top-lighter / diagonal-lighter look via per-vertex colors
-  on a Mesh (no extra shape calls).
-- **Point-in-trapezoid hit-test** — precise: clicks in the diagonal
-  «hole» of a neighbour's rect don't register on it; active is always
-  the top hit.
-- **Drag-reorder** with a threshold + accent outline while dragging.
-- **Overflow dropdown**: when tab widths sum > available strip width, a
-  `▾` button on the right shows the hidden tabs.
-- **Pinned tabs** sit on the left, are compact, never scroll out.
-- **Add button** (`+`) — emits `TabAction::AddRequested`.
-- **Status dots** per tab: `Active` (green) / `Inactive` (grey) /
-  `Warning` (amber) / `Error` (red) / `Dirty` (cyan, replaces the close
-  glyph) / `None` (hidden slot).
-- **Badges** — small pill with text and color, drawn after the title.
-- **Tooltips** — per-tab, plain text.
-- **Close button** — 7 px cross that's always red; on hover, scales +20 %
-  (no square background). Gated per-tab via `TabItem::is_closable` and
-  globally via `TabControlConfig::closable`.
-- **Confirm-close** dialog via `egui-modal` when `confirm_close = true`.
+- **Readable titles** — with `TabTheme::auto_contrast_text` (default
+  on) a title whose theme color has poor contrast on the fill (e.g.
+  light text on a yellow tab) switches to `text_on_light` /
+  `text_on_dark`. Titles that don't fit are elided with `…`.
+- **Gradient fill** — `GradientStyle::{Flat, Vertical, Diagonal}`.
+- **Point-in-trapezoid hit-test** — all clicks, drags and hovers are
+  routed through one strip `Response` and resolved against the visible
+  trapezoids (active on top), so overlap zones have no dead spots.
+- **Live drag-reorder** — the dragged tab follows the cursor (accent
+  outline), neighbours slide apart with an animation, auto-scroll near
+  the edges, release anywhere ends the drag; dropping past the last tab
+  moves it to the end. One `Reordered` per completed drag (no event spam
+  while dragging). Pinned tabs don't take part.
+- **Animations** — smooth hover background, new tabs grow in
+  (`animate_open`), optional close animation (`animate_close`, then
+  `Closed` arrives after it), exponential smooth scrolling, pulsing
+  `Warning` / `Error` dots (`pulse_status`; repaints only while visible).
+- **Hover preview of tab content** — see [Tab preview](#tab-preview).
+- **Overflow dropdown**: when tabs don't fit, a `▾` button lists
+  **all** tabs in visual order (hidden ones in italics); selecting one
+  activates it and scrolls it into view. The button (and its space)
+  only appears when needed and `overflow_dropdown = true`. The mouse
+  wheel scrolls the strip and is consumed only when the strip actually
+  scrolled, so a parent `ScrollArea` keeps working.
+- **Pinned tabs** sit on the left, are compact (icon or first letter +
+  status dot), never scroll out and are never covered by scrolled tabs;
+  a thin separator divides them from regular tabs.
+- **Scroll buttons** `‹ ›` (`scroll_buttons`, hold to scroll at
+  `scroll_speed`) in addition to the wheel.
+- **Add button** (`+`) and double-click on empty strip space
+  (`add_on_double_click`) — emit `TabAction::AddRequested`.
+- **Status dots** per tab (`TabItem::status`, default `None` = no dot):
+  `Active` (green) / `Inactive` (grey) / `Warning` (amber) / `Error`
+  (red) / `Dirty` (cyan). A closable `Dirty` tab shows its dot in the
+  close slot only; it turns into the cross while the tab is hovered.
+- **Badges** — pill after the title: `Badge::label`/`Badge::count`
+  (opaque pill, white text) or `Badge::styled(text, fill, text_color)` —
+  `fill` honours alpha (`TRANSPARENT` = text only). `TabTheme::tag(text)`
+  builds a soft tag from the theme preset (`tag_fill` / `tag_text`).
+- **Tooltips** — per tab, plain text, shown for the top tab only.
+- **Close** — 7 px cross, always red, +20 % on hover. With
+  `close_on_hover_only` (default) it is visible on the active and the
+  hovered tab (~70 %) and fully opaque over the cross itself. Middle click
+  (`middle_click_close`) and Ctrl+W close too. Gated per tab via
+  `TabItem::is_closable` and globally via `TabControlConfig::closable`.
+  Closing the active tab activates the MRU tab (or the visual neighbour,
+  `close_activation`) and reports it with `TabAction::Activated`.
+- **Confirm-close** dialog via `egui-modal` (`confirm_close`), or
+  external confirmation (`defer_close`).
+- **Keyboard** — Ctrl+Tab / Ctrl+Shift+Tab (MRU, cycles deeper while
+  Ctrl is held), Ctrl+PgUp / Ctrl+PgDn (visual order), Ctrl+1…8 (n-th
+  tab), Ctrl+9 (last tab), Ctrl+W (close), Ctrl+T (`AddRequested`). Active
+  when the strip has keyboard focus, or globally with
+  `keyboard_shortcuts = true` (off by default; ignored while a
+  `TextEdit` is focused). With strip focus only: ← / → (neighbour in
+  visual order, wrapping) and Home / End (first / last); the focused strip
+  keeps ← / → from moving egui focus. Focus comes from Tab or
+  `request_focus()` — a mouse click does not take it, so neighbouring
+  widgets with hover-driven keys keep working; `TabResponse::has_focus()`
+  reports it.
+- **Long-hover activation** (`hover_activate_secs`, off by default).
+- **Context menu** — `TabResponse::context_menu_requested()` or the
+  built-in `show_with_context_menu`, plus helpers `close_others` /
+  `close_to_right`.
+- **AccessKit** — the strip is a `TabList`, tabs are `Tab` nodes with
+  their title and selected state; close / `+` / `▾` buttons are labelled.
 
 ## Theming
 
 Two ways to color the strip:
 
-1. **Direct API.** Set `TabTheme` fields yourself (`strip_bg`,
-   `tab_bg_hover`, `tab_bg_active`, `accent`, `separator`, `text`,
-   `tab_shadow`, `inactive_saturation`, `inactive_darken`,
-   `gradient_lighten`, dot colors).
-2. **Workspace themes.** Use `egui_theme_kit::widgets::tab_theme(pack.palette)`
+1. **Direct API.** Set `TabTheme` fields yourself (`strip_bg`, `tab_bg`,
+   `tab_bg_hover`, `accent`, `separator`, `text`, `text_muted`, `close`,
+   `tab_shadow`, dot colors, `tag_fill` / `tag_text`,
+   `inactive_saturation`, `inactive_darken`, `gradient_lighten`,
+   `auto_contrast_text`, `min_text_contrast`, `text_on_light`,
+   `text_on_dark`, `preview_bg`, `preview_border`, `preview_border_width`,
+   `preview_rounding`, `preview_shadow`, `preview_padding`; for the
+   segmented style `segment_bg`, `segment_bg_hover`, `segment_border`,
+   `focus_ring`).
+2. **Workspace themes.** Use `egui_theme_kit::widgets::tab_theme(&pack.palette)`
    — the palette drives every color in one call, coherent with the
    rest of the workspace widgets.
 
 ## Quick start
 
-```rust
+```rust,ignore
 use egui_tabs::{TabControl, TabItem, TabAction};
 
 struct DocTab { name: String }
@@ -67,97 +146,202 @@ let mut tabs: TabControl<DocTab> = TabControl::new("main");
 tabs.add(DocTab { name: "file 1".into() });
 tabs.add(DocTab { name: "file 2".into() });
 
-// inside egui closure:
-match tabs.render(ui) {
-    Some(TabAction::Closed(id))       => { /* remove your model row */ }
-    Some(TabAction::Activated(id))    => { /* focus your view */ }
-    Some(TabAction::DoubleClicked(id))=> { /* rename? */ }
-    Some(TabAction::Reordered(id))    => { /* persist order */ }
-    Some(TabAction::AddRequested)     => { tabs.add(DocTab { name: "new".into() }); }
-    None                              => {}
+// inside egui closure — every action of the frame:
+let resp = tabs.show(ui);
+for &action in resp.actions() {
+    match action {
+        TabAction::Closed(id)        => { /* drop your model row */ }
+        TabAction::Activated(id)     => { /* focus your view */ }
+        TabAction::DoubleClicked(id) => { /* rename? */ }
+        TabAction::Reordered(id)     => { /* persist tabs.order() */ }
+        TabAction::CloseRequested(id)=> { /* only with defer_close */ }
+        TabAction::AddRequested      => { tabs.add(DocTab { name: "new".into() }); }
+    }
 }
 ```
+
+`tabs.render(ui) -> Option<TabAction>` is kept for compatibility and
+returns the most significant action of the frame
+(`Closed` > `CloseRequested` > `Reordered` > `Activated` >
+`DoubleClicked` > `AddRequested`). Use `show` when you need all of them
+(e.g. `Closed` + `Activated` of the successor).
+
+`TabResponse` also carries `deactivated()`, `hovered()`, `dragging()`,
+`preview()`, `context_menu_requested()` and `strip_rect()`.
+
+To let the widget draw the body too (and get the hover preview for
+free), use `show_with_content`:
+
+```rust,ignore
+let resp = tabs.show_with_content(ui, |ui, id, item, cx| {
+    // cx.preview == true -> drawn as a thumbnail (input disabled)
+    draw_my_document(ui, item, cx);
+});
+```
+
+With no tabs the body shows `empty_text` («Нет вкладок»).
+
+## Tab preview
+
+`TabControlConfig::preview = Some(PreviewConfig { .. })` shows a live
+thumbnail of an **inactive** tab's content after hovering it for
+`delay_secs` (Windows-taskbar style), without switching tabs.
+
+How it works: the content is drawn by the same callback as the body, in
+its real layout, into a separate `Order::Tooltip` layer that is scaled
+with `Context::set_transform_layer` — vector shapes are scaled at
+tessellation time, **no render-to-texture** (portable across backends).
+The layer is not interactable (`Area::interactable(false)`), the `Ui` is
+disabled (no focus, no wheel) and hidden from AccessKit. Body and
+preview share `content_id(tab)`, so the thumbnail shows the real scroll
+position and collapsing state. A nested `TabControl` inside a preview
+turns its own hover / preview / drag off.
+
+Modes (`PreviewConfig::mode`):
+
+| Mode | Cost |
+|------|------|
+| `Live` | content callback every frame while visible (animations are live) |
+| `Throttled` (default) | callback at most `fps` times a second; cached shapes are replayed in between |
+| `Snapshot` | callback once; the cached shapes are reused |
+
+Placement: scale = `min(max_size / content, max_scale)`, at least
+`min_scale`; the frame sits under the strip aligned with the hovered
+tab (flips above if there is no room) and is clamped to the screen.
+It never shows for the active tab, a tab with `show_preview() == false`,
+while dragging or pressing a mouse button (after a press on a tab it
+stays hidden until the pointer leaves that tab), while a popup / modal /
+the close confirmation is open, right after scrolling, or on a key
+press. The tab tooltip is suppressed while the preview is visible.
+
+Use `ContentCtx::preview` to render cheaper / read-only content and to
+skip raw `ui.input()` hotkeys (a disabled `Ui` doesn't block them).
+Limitations: a tab can't be drawn twice in one frame (shared ids);
+content that uses global `Id::new(..)` is not isolated; text becomes
+blurry below a scale of ~0.3. Low-level API: `preview_ui(ui, rect, f)`
+after `show()`, `preview_layer_id()`, `invalidate_preview()`.
 
 ## `TabControlConfig` (defaults)
 
 | Field | Default | Meaning |
 |-------|---------|---------|
-| `tab_height`            | `24.0`      | strip height |
+| `style`                 | `Trapezoid` | `Trapezoid` / `Segmented` (see [Segmented style](#segmented-style-view-switcher)) |
+| `tab_height`            | `24.0`      | trapezoid height (the strip adds the accent bar + 1 px separator) |
 | `tab_min_width`         | `72.0`      | shrink limit for a tab |
-| `tab_max_width`         | `240.0`     | grow limit for a tab |
-| `pinned_tab_width`      | `40.0`      | width of a pinned tab (icon-only) |
+| `tab_max_width`         | `240.0`     | grow limit for a tab (titles beyond it are elided with `…`) |
+| `pinned_tab_width`      | `40.0`      | min width of a pinned tab, excluding the skew |
 | `tab_padding_h`         | `9.0`       | horizontal padding inside a tab |
 | `close_btn_size`        | `7.0`       | visual size of the close cross |
-| `close_btn_gap`         | `12.0`      | gap between title and close cross |
+| `close_btn_gap`         | `12.0`      | gap between title/badge and close cross |
 | `dot_size`              | `7.0`       | status dot diameter |
-| `accent_bar_h`          | `2.0`       | underline height under the active tab |
-| `drag_threshold`        | `4.0`       | move-before-drag threshold |
+| `accent_bar_h`          | `2.0`       | height of the bar under the active tab |
+| `drag_threshold`        | `4.0`       | move-before-drag threshold (on top of egui's click distance) |
 | `close_glyph`           | `Cross`     | `Cross` / `CrossBold` / `SquareX` / `CircleX` |
-| `closable`              | `true`      | show close buttons at all |
+| `closable`              | `true`      | allow closing at all |
 | `show_add_button`       | `false`     | show `+` on the right |
 | `overflow_dropdown`     | `true`      | show `▾` when tabs don't fit |
 | `drag_reorder`          | `true`      | drag to reorder |
 | `confirm_close`         | `false`     | show `egui-modal` confirmation on close |
 | `defer_close`           | `false`     | emit `CloseRequested` instead of closing; consumer confirms and calls `remove` |
-| `show_status_dot`       | `true`      | draw the per-tab status dot |
+| `show_status_dot`       | `true`      | draw the per-tab status dot (when status ≠ `None`) |
 | `skew_px`               | `18.0`      | width of the left diagonal skew (px) |
 | `overlap_px`            | `6.0`       | horizontal overlap between neighbouring tabs |
 | `top_corner_radius`     | `6.0`       | radius of the right-top rounded corner |
 | `bot_corner_radius`     | `4.0`       | radius of the right-bottom rounded corner |
 | `left_corner_radius`    | `3.0`       | bezier softening of both diagonal corners |
-| `gradient`              | `Flat`      | `Flat` / `Vertical` / `Diagonal` per-vertex fill |
-| `show_active_underline` | `true`      | thin colored bar under the active tab |
+| `gradient`              | `Flat`      | `Flat` / `Vertical` / `Diagonal` |
+| `show_active_underline` | `true`      | accent bar under the active tab |
+| `title_font`            | proportional 13 | title / icon font |
+| `badge_font`            | proportional 11 | badge font |
+| `keyboard_shortcuts`    | `false`     | handle Ctrl+Tab / Ctrl+PgUp/PgDn / Ctrl+W without strip focus |
+| `middle_click_close`    | `true`      | middle click closes a tab |
+| `add_on_double_click`   | `false`     | double click on empty strip → `AddRequested` (always on with `show_add_button`) |
+| `close_activation`      | `Mru`       | successor of a closed active tab: `Mru` / `Neighbor` |
+| `confirm_title`, `confirm_text`, `confirm_ok`, `confirm_cancel` | Russian | built-in modal texts (`{title}` is substituted) |
+| `close_label`, `add_label`, `overflow_label` | Russian | AccessKit labels (and `+` / `▾` tooltips) |
+| `confirm_text_dirty`    | Russian     | modal text for a `Dirty` tab |
+| `preview`               | `None`      | hover preview (`PreviewConfig`: `delay_secs` 0.5, `max_size` 370×250, `max_scale` 0.5, `min_scale` 0.2, `mode` Throttled, `fps` 10, `fade_secs` 0.12, `gap` 6) |
+| `pulse_status`          | `true`      | pulse `Warning` / `Error` dots |
+| `close_on_hover_only`   | `true`      | cross only on active / hovered tabs |
+| `scroll_buttons`        | `false`     | `‹ ›` buttons on overflow |
+| `scroll_speed`          | `600.0`     | hold-to-scroll speed, px/s |
+| `animate_open`          | `true`      | new tabs grow in |
+| `open_anim_secs`        | `0.12`      | grow-in duration |
+| `animate_close`         | `false`     | closing animation (delays `Closed`) |
+| `close_anim_secs`       | `0.15`      | closing duration |
+| `hover_activate_secs`   | `None`      | activate a tab after hovering it that long |
+| `empty_text`            | «Нет вкладок» | body placeholder in `show_with_content` |
 
 ## Interop with `egui-modal`
 
 `confirm_close = true` opens an `egui-modal::Modal` with a symmetric
-"Отмена / Закрыть" footer. That is the only place this crate depends on
-`egui-modal`.
+cancel / close footer (texts from the config). That is the only place
+this crate depends on `egui-modal`.
 
 ## Deferred close (external confirmation)
 
 For consumers with their own confirmation dialog — custom i18n, a
 project-wide modal manager, or logic like "warn only when the tab is
-dirty" — set `defer_close = true`. The close button then emits
-`TabAction::CloseRequested(TabId)` **without** removing the tab; the
-widget waits for the consumer's decision.
+dirty" — set `defer_close = true`. Close requests (cross, middle click,
+Ctrl+W) then emit `TabAction::CloseRequested(TabId)` **without**
+removing the tab; the widget waits for the consumer's decision.
 
 ```rust,ignore
 let cfg = TabControlConfig { defer_close: true, ..Default::default() };
 let mut tabs: TabControl<DocTab> = TabControl::with_config("main", cfg);
 
-match tabs.render(ui) {
-    Some(TabAction::CloseRequested(id)) => {
+for &action in tabs.show(ui).actions() {
+    if let TabAction::CloseRequested(id) = action {
         if tab_needs_confirm(id) {
             open_my_modal(id); // your dialog, your i18n
         } else {
             tabs.remove(id);   // silent close — no follow-up event
         }
     }
-    // ... after the modal returns "yes":
-    // tabs.remove(confirmed_id);
-    _ => {}
 }
+// ... after the modal returns "yes":
+// tabs.remove(confirmed_id);
 ```
 
 Priority: `defer_close` **overrides** `confirm_close`. `remove()` is a
-silent mutation — no `TabAction::Closed` is emitted for it, symmetric to
-`add()`. If the user clicks the cross while your modal is still open,
-you'll get another `CloseRequested` with the same id — dedupe on your
-side (e.g. skip when the modal for that id is already open).
+silent mutation — no `TabAction` is emitted for it, symmetric to
+`add()`; if the removed tab was active, the successor is chosen by
+`close_activation` — read `active()` afterwards. If the user clicks the
+cross while your modal is still open, you'll get another
+`CloseRequested` with the same id — dedupe on your side.
 
-## Consumer keys and reorder
+## Consumer keys, order and state
 
-- **Find a tab by consumer key.** `TabControl::find_id(|item| ...)` is a
-  linear search that returns the matching `TabId` (or `None`). Use when
-  your source of truth has its own id (`image_id: u64`, path, whatever)
-  and you don't want a parallel `HashMap<K, TabId>`.
-- **Read the current order.** `TabControl::order()` yields `TabId`s in
-  strip order without allocating. After `TabAction::Reordered(id)` the
-  iterator already reflects the new layout on the same frame — you can
-  rebuild your parallel `Vec<T>` immediately.
+- **Find a tab by consumer key.** `find_id(|item| ...)` returns the
+  matching `TabId`.
+- **Per-tab hooks.** `TabItem` has one required method (`title`) and
+  optional ones with defaults: `icon`, `badge`, `status`, `tooltip`,
+  `tab_color` (fill of the whole tab), `dot_color` / `text_color`
+  (override the theme color of the status dot / title), `is_closable`,
+  `is_pinned`, `show_preview`.
+- **Mutate freely.** Changes made through `get_mut` / `iter_mut` (title,
+  icon, badge, status, pinned, closable) are picked up on the next frame:
+  every tab carries a cheap content signature, only changed tabs are
+  re-measured. `force_invalidate()` re-measures every tab on the next
+  frame (normally not needed).
+- **Order.** `order()` yields `TabId`s in storage order (use it to
+  persist); `visual_order()` puts pinned tabs first; `mru_order()` is
+  the most-recently-used order. Restore with `reorder_to(&saved)`, pin
+  with `set_pinned(id, bool)` (overrides `TabItem::is_pinned`; the tab
+  moves to the end of the pinned group / start of the regular group).
+  `move_tab(id, index)` takes a **visual** index clamped to the tab's
+  group, so pinned tabs stay a prefix. `clear()` removes everything.
+- **Focus a tab.** `set_active(id)` (silent) and `scroll_to(id)` bring
+  the tab into view on the next frame. `request_focus()` gives the strip
+  keyboard focus on the next frame.
+- **Debug.** `TabControl<T>` implements `Debug` without `T: Debug`: ids
+  and titles in storage order, active tab, MRU, style, drag / pending
+  close / context tab.
+- **Bulk close.** `close_others(id)` / `close_to_right(id)` remove the
+  closable, non-pinned tabs silently and return their ids.
 
 ## Non-goals
 
 - Content area rendering is **not** part of the widget. Draw your content
-  after `tabs.render(ui)` yourself, keyed by `tabs.active()`.
+  after `tabs.show(ui)` yourself, keyed by `tabs.active()`.
+- Rename-in-place is not built in (use `DoubleClicked` + your own editor).

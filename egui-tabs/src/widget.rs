@@ -1,24 +1,64 @@
 //! Tab control — реализация с трапециевидными вкладками (скос слева).
 //!
-//! Порядок за кадр: (1) обновить кэш ширин при изменении числа вкладок;
-//! (2) выделить прямоугольник strip; (3) собрать hit-строки для видимых
-//! вкладок (pinned → regular со скроллом и overlap); (4) точечно
-//! определить hover/click по трапециям (обход в обратном z-порядке,
-//! активная приоритетно); (5) отрисовать в правильном z-order
-//! (неактивные слева-направо, активная поверх); (6) обработать
-//! hover/click/drag, применив фильтр по top-hit; (7) обработать
-//! overflow-popup; (8) при необходимости открыть модалку подтверждения.
+//! Порядок за кадр ([`TabControl::show`]):
+//! 1. санитизировать конфигурацию ([`Geo`]) и обновить данные вкладок:
+//!    `badge()` зовётся один раз, ширина перемеряется только у вкладок с
+//!    изменившейся подписью содержимого (или при смене конфигурации);
+//!    анимации появления / закрытия;
+//! 2. выделить strip и **один** `Response` на всю ленту;
+//! 3. разложить pinned → regular (скролл, overlap, область-клип обычных),
+//!    применить колесо / кнопки ‹ › / автоскролл drag / «прокрутить к
+//!    вкладке» и плавный скролл;
+//! 4. собрать hit-строки видимых вкладок;
+//! 5. маршрутизировать клики / drag / ПКМ / СКМ через `top_hit_at` —
+//!    точный hit-test по трапециям, активная сверху; живой drag;
+//! 6. клавиатура, активация наведением, решение о превью;
+//! 7. отрисовать в z-порядке (неактивные слева-направо, активная поверх,
+//!    перетаскиваемая — поверх всех), полосу-акцент, разделители, кнопки;
+//! 8. hover-виджеты вкладок (tooltip верхней, AccessKit), выпадашка;
+//! 9. применить действия (reorder → activate → close) и модалку.
+//!
+//! Превью содержимого — в `preview_impl`.
 
-use crate::geom::{point_in_trapezoid, trapezoid_perimeter};
+mod preview_impl;
+
+use egui::{
+    Color32, CornerRadius, EventFilter, Id, Key, Modifiers, PointerButton, Pos2, Rect, Sense,
+    Shape, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType,
+};
+
+use egui_mods_core::sanitize::{clamp_or, finite_or, non_negative_or};
+use egui_mods_core::text::ink_center_y;
+
+use crate::geom::{PERIMETER_CAPACITY, point_in_trapezoid, trapezoid_perimeter_into};
+use crate::layout::{
+    Geo, Parts, close_hit_rect, content_signature, content_width, natural_width, pinned_layout,
+    pinned_width, tab_layout,
+};
+use crate::paint::{
+    draw_close_glyph, draw_icon_button, fill_convex, galley_centered, lighten, muted, plain_galley,
+    readable_on, title_galley,
+};
+use crate::response::TabResponse;
 use crate::theme::TabTheme;
 use crate::types::{
-    CloseGlyph, GradientStyle, TabAction, TabControlConfig, TabId, TabItem, TabStatus,
+    Badge, CloseActivation, TabAction, TabControlConfig, TabId, TabItem, TabStatus,
 };
-use egui::{
-    Align2, Color32, CornerRadius, FontId, Id, Pos2, Rect, Response, Sense, Shape, Stroke, Ui,
-    Vec2,
-    epaint::{Mesh, Vertex, WHITE_UV},
-};
+
+use preview_impl::PreviewState;
+
+/// Ширина зоны у краёв области вкладок, где drag включает автоскролл.
+const AUTOSCROLL_EDGE: f32 = 28.0;
+/// Максимальная скорость автоскролла при drag (px/с).
+const AUTOSCROLL_SPEED: f32 = 600.0;
+/// Скорость экспоненциального сглаживания скролла (1/с).
+const SCROLL_SMOOTHING: f32 = 28.0;
+/// Длительность плавного hover-фона и видимости крестика, с.
+const HOVER_ANIM_SECS: f32 = 0.10;
+/// Длительность «разъезда» соседей при перетаскивании, с.
+const SLIDE_ANIM_SECS: f32 = 0.12;
+/// Непрозрачность крестика на активной / наведённой вкладке.
+const CLOSE_DIM_ALPHA: f32 = 0.7;
 
 /// Полный tab control с внутренним состоянием.
 pub struct TabControl<T: TabItem> {
@@ -31,47 +71,181 @@ pub struct TabControl<T: TabItem> {
     /// Тема — можно менять между кадрами.
     pub theme: TabTheme,
 
-    generation: u64,
-    widths_generation: u64,
-    widths_cache: Vec<f32>,
+    /// Порядок использования: `[0]` — самая недавняя. Содержит все вкладки.
+    mru: Vec<TabId>,
+    /// Позиция в `mru` во время Ctrl+Tab-цикла (пока Ctrl зажат).
+    mru_cycle: Option<usize>,
 
+    /// Подпись конфигурации, по которой измерены ширины.
+    width_sig: u64,
+    /// Вертикальный центр глифов эталона `"Xg"` шрифта заголовка — одна
+    /// базовая линия для всех вкладок.
+    title_dy: f32,
+
+    /// Отображаемый скролл (плавно догоняет `scroll_target`).
     scroll: f32,
+    scroll_target: f32,
+    pending_scroll: Option<TabId>,
+    /// Лента уже показывалась: новые вкладки анимируются, скролл плавный.
+    shown_once: bool,
 
-    // Drag state
-    drag_from: Option<usize>,
-    drag_start_x: f32,
-    dragging: bool,
-    drag_dx: f32,
+    drag: Option<Drag>,
+    /// Счётчик перетаскиваний — часть id анимаций «разъезда», чтобы после
+    /// drop смещения начинались с нуля, а не доезжали из старых значений.
+    drag_gen: u64,
 
-    // Close confirmation
+    /// Наведение для `hover_activate_secs`: вкладка и момент начала.
+    hover_since: Option<(TabId, f64)>,
+
+    // Подтверждение закрытия
     pending_close: Option<TabId>,
     confirm_open: bool,
+    confirm_dirty: bool,
     confirm_title_snapshot: String,
 
-    // Reusable scratch
+    /// Вкладка открытого контекстного меню
+    /// ([`Self::show_with_context_menu`]).
+    menu_tab: Option<TabId>,
+    /// Id ленты последнего кадра (от `ui.make_persistent_id`).
+    base_id: Id,
+    /// Запрошен клавиатурный фокус ленте ([`Self::request_focus`]).
+    focus_pending: bool,
+
+    pv: PreviewState,
+
+    // Переиспользуемые буферы
     hits: Vec<HitRow>,
+    pts: Vec<Pos2>,
+    pts_scratch: Vec<Pos2>,
+    /// Область обычных вкладок последнего кадра (клип отрисовки и хитов).
+    region: Rect,
 
     /// Публично: последняя вкладка, кликнутая правой кнопкой.
     pub context_tab: Option<TabId>,
-    /// Публично: `true` на кадре, где случился правый клик — сигнал открыть
-    /// своё контекстное меню.
+    /// Публично: `true` на кадре, где случился правый клик по вкладке —
+    /// сигнал открыть своё контекстное меню (то же, что
+    /// [`TabResponse::context_menu_requested`]).
     pub open_context_menu: bool,
 }
 
 struct Entry<T> {
     id: TabId,
     item: T,
+    pinned_override: Option<bool>,
+    f: FrameInfo,
 }
 
-#[derive(Clone, Debug)]
+/// Данные вкладки на текущий кадр + кэш измерений.
+struct FrameInfo {
+    /// Подпись содержимого, по которой измерены `width` / `parts`.
+    sig: Option<u64>,
+    pinned: bool,
+    parts: Parts,
+    title_w: f32,
+    /// Естественная ширина (без анимации).
+    width: f32,
+    /// Бейдж кадра (один вызов `TabItem::badge`).
+    badge: Option<Badge>,
+    /// Pinned — абсолютный x; regular — смещение от начала ленты обычных
+    /// вкладок без скролла.
+    x: f32,
+    /// Вкладка целиком видна в этом кадре.
+    visible: bool,
+    /// Фактор появления / закрытия `0..=1` (ширина и прозрачность).
+    anim: f32,
+    /// Добавлена после первого показа и ещё не зарегистрирована в
+    /// анимации появления.
+    opening: bool,
+    /// Закрывается с анимацией; `Closed` придёт по её окончании.
+    closing: bool,
+}
+
+impl Default for FrameInfo {
+    fn default() -> Self {
+        Self {
+            sig: None,
+            pinned: false,
+            parts: Parts::default(),
+            title_w: 0.0,
+            width: 0.0,
+            badge: None,
+            x: 0.0,
+            visible: false,
+            anim: 1.0,
+            opening: false,
+            closing: false,
+        }
+    }
+}
+
+impl FrameInfo {
+    /// Ширина с учётом анимации появления / закрытия.
+    fn eff_width(&self) -> f32 {
+        self.width * self.anim
+    }
+}
+
+#[derive(Copy, Clone, Debug)]
 struct HitRow {
     id: TabId,
     idx: usize,
-    /// Bounding-rect трапеции (не полигон). Используется для `ui.interact`
-    /// и для отрисовки; точный hit-test — через `point_in_trapezoid`.
+    /// Bounding-rect трапеции (ширина — с учётом анимации); точный
+    /// hit-test — `point_in_trapezoid`.
     rect: Rect,
+    /// Hit-зона крестика (уже в пределах видимой области).
     close_rect: Option<Rect>,
-    is_pinned: bool,
+    pinned: bool,
+    /// Не участвует во вводе (закрывается).
+    inert: bool,
+    /// Смещение отрисовки (живой drag / «разъезд» соседей).
+    dx: f32,
+}
+
+#[derive(Copy, Clone, Debug)]
+struct Drag {
+    id: TabId,
+    origin_x: f32,
+    /// Порог [`TabControlConfig::drag_threshold`] пройден.
+    active: bool,
+}
+
+/// Параметры отрисовки одной вкладки на кадр.
+#[derive(Copy, Clone)]
+struct TabVis {
+    active: bool,
+    /// Плавный hover `0..=1`.
+    hover_t: f32,
+    /// Курсор над вкладкой (для Dirty → крестик).
+    hovered: bool,
+    close_hovered: bool,
+    /// Непрозрачность крестика `0..=1`.
+    close_alpha: f32,
+}
+
+/// Сводка состояния без требования `T: Debug`: вкладки — id и заголовки
+/// в порядке хранения, плюс активная, MRU, стиль и флаги взаимодействия.
+/// Внутренние кэши (ширины, hit-строки, анимации) не выводятся.
+impl<T: TabItem> std::fmt::Debug for TabControl<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        struct Tabs<'a, T>(&'a [Entry<T>]);
+        impl<T: TabItem> std::fmt::Debug for Tabs<'_, T> {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.debug_map()
+                    .entries(self.0.iter().map(|e| (e.id, e.item.title())))
+                    .finish()
+            }
+        }
+        f.debug_struct("TabControl")
+            .field("id_salt", &self.id_salt)
+            .field("tabs", &Tabs(&self.entries))
+            .field("active", &self.active)
+            .field("mru", &self.mru)
+            .field("style", &self.config.style)
+            .field("dragging", &self.drag.map(|d| d.id))
+            .field("pending_close", &self.pending_close)
+            .field("context_tab", &self.context_tab)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<T: TabItem> TabControl<T> {
@@ -89,24 +263,37 @@ impl<T: TabItem> TabControl<T> {
             next_id: 1,
             config,
             theme: TabTheme::default(),
-            generation: 0,
-            widths_generation: u64::MAX,
-            widths_cache: Vec::new(),
+            mru: Vec::with_capacity(8),
+            mru_cycle: None,
+            width_sig: 0,
+            title_dy: 0.0,
             scroll: 0.0,
-            drag_from: None,
-            drag_start_x: 0.0,
-            dragging: false,
-            drag_dx: 0.0,
+            scroll_target: 0.0,
+            pending_scroll: None,
+            shown_once: false,
+            drag: None,
+            drag_gen: 0,
+            hover_since: None,
             pending_close: None,
             confirm_open: false,
+            confirm_dirty: false,
             confirm_title_snapshot: String::new(),
+            menu_tab: None,
+            base_id: Id::NULL,
+            focus_pending: false,
+            pv: PreviewState::default(),
             hits: Vec::with_capacity(16),
+            pts: Vec::with_capacity(PERIMETER_CAPACITY),
+            pts_scratch: Vec::with_capacity(PERIMETER_CAPACITY),
+            region: Rect::NOTHING,
             context_tab: None,
             open_context_menu: false,
         }
     }
 
-    /// Число вкладок.
+    // ─── Данные ───────────────────────────────────────────────────────
+
+    /// Число вкладок (включая закрывающиеся с анимацией).
     #[must_use]
     pub fn len(&self) -> usize {
         self.entries.len()
@@ -120,978 +307,1957 @@ impl<T: TabItem> TabControl<T> {
     pub fn active(&self) -> Option<TabId> {
         self.active
     }
-    /// Итератор по всем вкладкам.
+    /// Итератор по всем вкладкам в порядке хранения ([`Self::order`]).
     pub fn iter(&self) -> impl Iterator<Item = (TabId, &T)> {
         self.entries.iter().map(|e| (e.id, &e.item))
     }
-    /// Итератор с мутабельным доступом к данным.
+    /// Итератор с мутабельным доступом к данным. Изменения заголовка,
+    /// иконки, бейджа и флагов подхватываются на следующем кадре сами.
     pub fn iter_mut(&mut self) -> impl Iterator<Item = (TabId, &mut T)> {
         self.entries.iter_mut().map(|e| (e.id, &mut e.item))
     }
-    /// Порядок вкладок в текущей раскладке — только id, без ссылок на
-    /// данные.
+    /// Порядок хранения — только id, без аллокаций. Это порядок для
+    /// сохранения / восстановления ([`Self::reorder_to`]); на экране
+    /// прикреплённые идут первыми — см. [`Self::visual_order`].
     pub fn order(&self) -> impl Iterator<Item = TabId> + '_ {
         self.entries.iter().map(|e| e.id)
+    }
+    /// Визуальный порядок: прикреплённые (в порядке хранения), затем
+    /// обычные.
+    pub fn visual_order(&self) -> impl Iterator<Item = TabId> + '_ {
+        let pinned = self
+            .entries
+            .iter()
+            .filter(|e| entry_pinned(e))
+            .map(|e| e.id);
+        let regular = self
+            .entries
+            .iter()
+            .filter(|e| !entry_pinned(e))
+            .map(|e| e.id);
+        pinned.chain(regular)
+    }
+    /// Порядок последнего использования: первой — активная (или последняя
+    /// активированная), дальше — по давности.
+    pub fn mru_order(&self) -> impl Iterator<Item = TabId> + '_ {
+        self.mru.iter().copied()
     }
     /// Найти вкладку по id.
     #[must_use]
     pub fn get(&self, id: TabId) -> Option<&T> {
-        self.entries.iter().find(|e| e.id == id).map(|e| &e.item)
+        self.entry(id).map(|e| &e.item)
     }
     /// Найти первую вкладку, для которой предикат вернул `true`.
     #[must_use]
     pub fn find_id(&self, mut pred: impl FnMut(&T) -> bool) -> Option<TabId> {
         self.entries.iter().find(|e| pred(&e.item)).map(|e| e.id)
     }
-    /// Мутабельный доступ.
+    /// Мутабельный доступ. Изменения подхватываются на следующем кадре.
     pub fn get_mut(&mut self, id: TabId) -> Option<&mut T> {
         self.entries
             .iter_mut()
             .find(|e| e.id == id)
             .map(|e| &mut e.item)
     }
-    /// Добавить вкладку. Новая становится активной, если это первая.
+    /// Добавить вкладку в конец. Новая становится активной, если это
+    /// первая. После первого показа ленты появляется с анимацией
+    /// ([`TabControlConfig::animate_open`]).
     pub fn add(&mut self, item: T) -> TabId {
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
-        self.entries.push(Entry { id, item });
+        let f = FrameInfo {
+            opening: self.shown_once && self.config.animate_open,
+            ..FrameInfo::default()
+        };
+        self.entries.push(Entry {
+            id,
+            item,
+            pinned_override: None,
+            f,
+        });
         if self.active.is_none() {
             self.active = Some(id);
+            self.mru.insert(0, id);
+        } else {
+            self.mru.push(id);
         }
-        self.bump_gen();
         id
     }
-    /// Удалить и вернуть. Если удаляем активную — выбираем соседа.
+    /// Удалить и вернуть. Тихая операция: событий не шлёт (и без
+    /// анимации).
+    ///
+    /// Если удалена активная — активной становится преемник по
+    /// [`TabControlConfig::close_activation`] (MRU или визуальный сосед);
+    /// прочитайте [`Self::active`], если это важно. Сбрасывает связанные
+    /// состояния: drag, ожидающее подтверждение закрытия, контекстное меню,
+    /// превью.
     pub fn remove(&mut self, id: TabId) -> Option<T> {
         let pos = self.entries.iter().position(|e| e.id == id)?;
+        let successor = if self.active == Some(id) {
+            self.successor_of(id)
+        } else {
+            self.active
+        };
         let entry = self.entries.remove(pos);
-        if self.active == Some(id) {
-            self.active = self
-                .entries
-                .get(pos)
-                .or_else(|| self.entries.get(pos.wrapping_sub(1)))
-                .map(|e| e.id);
+        self.mru.retain(|&m| m != id);
+        self.mru_cycle = None;
+        self.active = successor;
+        if let Some(s) = successor {
+            self.touch_mru(s);
         }
-        self.bump_gen();
-        Some(entry.item)
-    }
-    /// Задать активную вкладку.
-    pub fn set_active(&mut self, id: TabId) {
-        if self.entries.iter().any(|e| e.id == id) {
-            self.active = Some(id);
-        }
-    }
-
-    /// Инвалидировать кэш ширин.
-    pub fn force_invalidate(&mut self) {
-        self.bump_gen();
-    }
-
-    fn bump_gen(&mut self) {
-        self.generation = self.generation.wrapping_add(1);
-    }
-
-    fn ensure_widths(&mut self, ui: &Ui) {
-        if self.widths_generation == self.generation
-            && self.widths_cache.len() == self.entries.len()
-        {
-            return;
-        }
-        self.widths_cache.clear();
-        let cfg = &self.config;
-        let font = FontId::proportional(13.0);
-        // Скос забирается из левого отступа — контент не должен наезжать
-        // на диагональ. К минимально нужной ширине добавляем skew_px.
-        let skew = cfg.skew_px.max(0.0);
-        for e in &self.entries {
-            if e.item.is_pinned() {
-                // Pinned компактный и всё равно рисуется трапецией —
-                // добавим skew, чтобы левый край не глотал иконку.
-                self.widths_cache.push(cfg.pinned_tab_width + skew);
-                continue;
-            }
-            let title = e.item.title();
-            let title_w = ui
-                .painter()
-                .layout_no_wrap(title.to_owned(), font.clone(), Color32::WHITE)
-                .rect
-                .width();
-            let mut w = cfg.tab_padding_h * 2.0 + title_w + skew;
-            if cfg.show_status_dot && !matches!(e.item.status(), TabStatus::None) {
-                w += cfg.dot_size + 6.0;
-            }
-            if e.item.icon().is_some() {
-                w += 16.0;
-            }
-            if let Some(b) = e.item.badge() {
-                let bw = ui
-                    .painter()
-                    .layout_no_wrap(b.text, FontId::proportional(11.0), Color32::WHITE)
-                    .rect
-                    .width();
-                w += bw + 12.0;
-            }
-            if cfg.closable && e.item.is_closable() {
-                w += cfg.close_btn_size + cfg.close_btn_gap;
-            }
-            w = w.clamp(cfg.tab_min_width, cfg.tab_max_width);
-            self.widths_cache.push(w);
-        }
-        self.widths_generation = self.generation;
-    }
-
-    // ─── Рендер ────────────────────────────────────────────────────────
-
-    /// Отрисовать полосу вкладок и вернуть не более одного действия за кадр.
-    pub fn render(&mut self, ui: &mut Ui) -> Option<TabAction> {
-        self.ensure_widths(ui);
-
-        let cfg = self.config.clone();
-        let theme = self.theme.clone();
-        let skew = cfg.skew_px.max(0.0);
-        let overlap = cfg.overlap_px.max(0.0);
-
-        // Резервирование полосы.
-        let avail_w = ui.available_size_before_wrap().x;
-        let (strip_rect, base_resp) = ui.allocate_at_least(
-            Vec2::new(avail_w, cfg.tab_height + 2.0),
-            Sense::click_and_drag(),
-        );
-        let painter = ui.painter_at(strip_rect);
-        painter.rect_filled(strip_rect, CornerRadius::ZERO, theme.strip_bg);
-
-        // Тонкая тень внизу под strip — subtle, если alpha > 0.
-        if theme.tab_shadow.a() > 0 {
-            painter.hline(
-                strip_rect.x_range(),
-                strip_rect.bottom(),
-                Stroke::new(1.0, theme.tab_shadow),
-            );
-        }
-
-        // Собрать hit-строки: сначала pinned, затем regular со скроллом и overlap.
-        self.hits.clear();
-        let top = strip_rect.top();
-        let bottom = strip_rect.bottom() - 1.0;
-
-        // Pinned — плотно, без overlap (специальные, всегда впритык).
-        let mut x = strip_rect.left();
-        for (idx, e) in self.entries.iter().enumerate() {
-            if !e.item.is_pinned() {
-                continue;
-            }
-            let w = self.widths_cache[idx];
-            let rect = Rect::from_min_max(Pos2::new(x, top), Pos2::new(x + w, bottom));
-            self.hits.push(HitRow {
-                id: e.id,
-                idx,
-                rect,
-                close_rect: None,
-                is_pinned: true,
-            });
-            x += w;
-        }
-        let pinned_right = x;
-
-        // Резервируем правый край под add-кнопку и overflow-кнопку.
-        let btn_size = cfg.tab_height - 4.0;
-        let reserved_right = (if cfg.show_add_button {
-            btn_size + 4.0
-        } else {
-            0.0
-        }) + (if cfg.overflow_dropdown {
-            btn_size + 4.0
-        } else {
-            0.0
-        });
-
-        let regular_avail_r = strip_rect.right() - reserved_right;
-        let regular_avail = (regular_avail_r - pinned_right).max(0.0);
-
-        // Сумма ширин обычных вкладок с учётом overlap: sum(w) − (n−1)*overlap.
-        let mut regular_n: usize = 0;
-        let mut sum_widths = 0.0f32;
-        for (idx, e) in self.entries.iter().enumerate() {
-            if !e.item.is_pinned() {
-                regular_n += 1;
-                sum_widths += self.widths_cache[idx];
-            }
-        }
-        let total_regular = (sum_widths - overlap * regular_n.saturating_sub(1) as f32).max(0.0);
-        let has_overflow = total_regular > regular_avail && cfg.overflow_dropdown;
-
-        // Clamp scroll.
-        let max_scroll = (total_regular - regular_avail).max(0.0);
-        self.scroll = self.scroll.clamp(0.0, max_scroll);
-
-        // Обычные вкладки — раскладываем со сдвигом (w − overlap) для каждой,
-        // кроме первой видимой.
-        let mut rx = pinned_right - self.scroll;
-        let mut first_regular = true;
-        let mut overflow_from: Option<usize> = None;
-        for (idx, e) in self.entries.iter().enumerate() {
-            if e.item.is_pinned() {
-                continue;
-            }
-            let w = self.widths_cache[idx];
-            let r0 = rx;
-            let r1 = rx + w;
-            // Следующая начинается на overlap раньше конца текущей.
-            rx += if first_regular {
-                w
-            } else {
-                (w - overlap).max(0.0)
-            };
-            // Небольшой хак: первая уже занята выше через rx += w; но нам
-            // нужен flag только для решения «отсчитывать ли overlap для
-            // *этой* позиции». Уточню логику ниже — сейчас первая ставится
-            // на pinned_right, а сдвиг для следующей = w − overlap.
-            // (см. пересчёт rx выше — там ветвление даёт нужный сдвиг).
-            first_regular = false;
-
-            if r1 <= pinned_right {
-                continue; // ушла влево
-            }
-            if r0 >= regular_avail_r {
-                if overflow_from.is_none() {
-                    overflow_from = Some(idx);
-                }
-                continue;
-            }
-            let rect = Rect::from_min_max(Pos2::new(r0, top), Pos2::new(r1, bottom));
-            self.hits.push(HitRow {
-                id: e.id,
-                idx,
-                rect,
-                close_rect: None,
-                is_pinned: false,
-            });
-        }
-
-        // Точечный hover: обход в обратном z-порядке, активная приоритетно.
-        let hover_pos = ui
-            .rect_contains_pointer(strip_rect)
-            .then(|| ui.input(|i| i.pointer.hover_pos()))
-            .flatten();
-        let hovered_hit = hover_pos.and_then(|p| self.top_hit_at(p, skew));
-
-        // Отдельные Response'ы для каждой вкладки — нужны drag/click/dbl.
-        let mut per_hit_responses: Vec<Response> = Vec::with_capacity(self.hits.len());
-        let mut close_responses: Vec<Option<Response>> = Vec::with_capacity(self.hits.len());
-        for h in &self.hits {
-            let resp = ui.interact(
-                h.rect,
-                Id::new((&self.id_salt, "tab", h.id)),
-                Sense::click_and_drag(),
-            );
-            per_hit_responses.push(resp);
-            let entry = &self.entries[h.idx];
-            let can_close = cfg.closable && entry.item.is_closable() && !entry.item.is_pinned();
-            if can_close {
-                let s = cfg.close_btn_size;
-                let cx = h.rect.right() - cfg.tab_padding_h - s * 0.5;
-                let cy = h.rect.center().y;
-                let hit = s + 8.0;
-                let close_rect = Rect::from_center_size(Pos2::new(cx, cy), Vec2::splat(hit));
-                let close_resp = ui.interact(
-                    close_rect,
-                    Id::new((&self.id_salt, "close", h.id)),
-                    Sense::click(),
-                );
-                close_responses.push(Some(close_resp));
-            } else {
-                close_responses.push(None);
-            }
-        }
-        for (i, resp_opt) in close_responses.iter().enumerate() {
-            if let Some(resp) = resp_opt {
-                self.hits[i].close_rect = Some(resp.rect);
-            }
-        }
-
-        // Прокрутка колесом на strip.
-        if ui.rect_contains_pointer(strip_rect) {
-            let dy = ui.input(|i| i.smooth_scroll_delta.y);
-            let dx = ui.input(|i| i.smooth_scroll_delta.x);
-            let delta = if dx.abs() > dy.abs() { dx } else { dy };
-            if delta.abs() > 0.0 {
-                self.scroll = (self.scroll - delta).clamp(0.0, max_scroll);
-            }
-        }
-        let _ = base_resp;
-
-        // Отрисовка в z-порядке: сначала все НЕАКТИВНЫЕ слева-направо
-        // (следующая накрывает диагональ предыдущей), затем АКТИВНАЯ поверх.
-        let active_hit_i: Option<usize> = self
-            .active
-            .and_then(|id| self.hits.iter().position(|h| h.id == id));
-
-        for (i, h) in self.hits.iter().enumerate() {
-            if Some(i) == active_hit_i {
-                continue;
-            }
-            let entry = &self.entries[h.idx];
-            let is_hovered = hovered_hit == Some(i);
-            draw_tab(
-                &painter,
-                h.rect,
-                entry,
-                &cfg,
-                &theme,
-                false,
-                is_hovered,
-                close_responses[i].as_ref().map(|r| (r.rect, r.hovered())),
-                skew,
-            );
-        }
-        if let Some(i) = active_hit_i {
-            let h = &self.hits[i];
-            let entry = &self.entries[h.idx];
-            let is_hovered = hovered_hit == Some(i);
-            draw_tab(
-                &painter,
-                h.rect,
-                entry,
-                &cfg,
-                &theme,
-                true,
-                is_hovered,
-                close_responses[i].as_ref().map(|r| (r.rect, r.hovered())),
-                skew,
-            );
-        }
-
-        // ─── Обработка событий ────────────────────────────────────────
-        let mut result: Option<TabAction> = None;
-        let mut want_close: Option<TabId> = None;
-        let mut want_activate: Option<TabId> = None;
-        let mut want_reorder: Option<(usize, usize)> = None;
-
-        for (i, h) in self.hits.iter().enumerate() {
-            let entry = &self.entries[h.idx];
-            let resp = &per_hit_responses[i];
-            // Фильтр top-hit: клики/dbl-click/RMB активируем только для
-            // hit'а, точно накрывающего pointer. Иначе клик в перекрытии
-            // рискует активировать не ту вкладку.
-            let is_top = hovered_hit == Some(i);
-
-            if is_top && resp.clicked() {
-                want_activate = Some(h.id);
-            }
-            if is_top && resp.double_clicked() {
-                result = Some(TabAction::DoubleClicked(h.id));
-            }
-            if is_top && resp.secondary_clicked() {
-                self.context_tab = Some(h.id);
-                self.open_context_menu = true;
-            }
-
-            if let Some(tt) = entry.item.tooltip() {
-                let tt_owned = tt.to_owned();
-                resp.clone().on_hover_text(tt_owned);
-            }
-
-            // Drag-reorder. Инициируем только когда drag_started у top-hit.
-            if cfg.drag_reorder && !h.is_pinned {
-                if is_top && resp.drag_started() {
-                    self.drag_from = Some(h.idx);
-                    if let Some(p) = resp.interact_pointer_pos() {
-                        self.drag_start_x = p.x;
-                    }
-                    self.dragging = false;
-                    self.drag_dx = 0.0;
-                }
-                // Продолжение drag'а — по инициатору, а не по top-hit
-                // (курсор мог уйти в overlap соседа).
-                if self.drag_from == Some(h.idx) && resp.dragged() {
-                    if let Some(p) = resp.interact_pointer_pos() {
-                        self.drag_dx = p.x - self.drag_start_x;
-                        if !self.dragging && self.drag_dx.abs() > cfg.drag_threshold {
-                            self.dragging = true;
-                        }
-                    }
-                }
-                if self.drag_from == Some(h.idx) && resp.drag_stopped() {
-                    if self.dragging {
-                        if let Some(p) = ui.input(|i| i.pointer.interact_pos()) {
-                            let mut target = h.idx;
-                            // Цель определяем по трапециям, а не по rect'ам.
-                            if let Some(top_i) = self.top_hit_at(p, skew) {
-                                let th = &self.hits[top_i];
-                                if !th.is_pinned {
-                                    target = th.idx;
-                                }
-                            }
-                            if target != h.idx {
-                                want_reorder = Some((h.idx, target));
-                            }
-                        }
-                    }
-                    self.drag_from = None;
-                    self.dragging = false;
-                    self.drag_dx = 0.0;
-                }
-            }
-
-            // Крестик. Клик по крестику имеет собственную зону — фильтр
-            // top-hit не нужен, но точку проверим по трапеции: клик по
-            // крестику соседа, попавший в overlap-зону, не считается.
-            if let Some(close_resp) = &close_responses[i] {
-                if close_resp.clicked() {
-                    if let Some(p) = close_resp.interact_pointer_pos() {
-                        if point_in_trapezoid(p, h.rect, skew) {
-                            want_close = Some(h.id);
-                        }
-                    }
-                }
-            }
-        }
-        // Если ни один top-hit не поймал ПКМ — сбросим open_context_menu.
-        if !hovered_hit.is_some_and(|i| per_hit_responses[i].secondary_clicked()) {
+        if self.context_tab == Some(id) {
+            self.context_tab = None;
             self.open_context_menu = false;
         }
+        if self.menu_tab == Some(id) {
+            self.menu_tab = None;
+        }
+        if self.pending_close == Some(id) {
+            self.pending_close = None;
+            self.confirm_open = false;
+        }
+        if self.drag.is_some_and(|d| d.id == id) {
+            self.drag = None;
+        }
+        if self.pending_scroll == Some(id) {
+            self.pending_scroll = None;
+        }
+        if self.hover_since.is_some_and(|(h, _)| h == id) {
+            self.hover_since = None;
+        }
+        self.pv.forget(id);
+        Some(entry.item)
+    }
+    /// Удалить все вкладки (тихо) и сбросить состояние ленты.
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.active = None;
+        self.mru.clear();
+        self.mru_cycle = None;
+        self.scroll = 0.0;
+        self.scroll_target = 0.0;
+        self.pending_scroll = None;
+        self.drag = None;
+        self.hover_since = None;
+        self.pending_close = None;
+        self.confirm_open = false;
+        self.menu_tab = None;
+        self.context_tab = None;
+        self.open_context_menu = false;
+        self.pv.reset();
+    }
+    /// Задать активную вкладку (без события). Вкладка прокручивается в
+    /// видимую область на ближайшем кадре.
+    pub fn set_active(&mut self, id: TabId) {
+        if self.entry(id).is_some() {
+            self.active = Some(id);
+            self.mru_cycle = None;
+            self.touch_mru(id);
+            self.pending_scroll = Some(id);
+        }
+    }
+    /// Отдать ленте клавиатурный фокус на ближайшем кадре. В фокусе
+    /// работают ←/→ (соседняя вкладка по кругу), Home/End
+    /// (первая/последняя), Ctrl+Tab, Ctrl+PgUp/PgDn, Ctrl+W и др. —
+    /// независимо от [`TabControlConfig::keyboard_shortcuts`]. Фокус также
+    /// приходит по Tab. Клик мышью фокус не забирает — иначе соседний
+    /// виджет с клавишами «под курсором» (например, таймлайн) терял бы их
+    /// после каждого переключения вкладки.
+    pub fn request_focus(&mut self) {
+        self.focus_pending = true;
+    }
 
-        // Разделитель под strip.
-        let sep_y = strip_rect.bottom() - 1.0;
-        painter.hline(
-            strip_rect.x_range(),
-            sep_y,
-            Stroke::new(1.0, theme.separator),
+    /// Прокрутить ленту так, чтобы вкладка была видна целиком (плавно, на
+    /// ближайших кадрах). Для прикреплённых — no-op.
+    pub fn scroll_to(&mut self, id: TabId) {
+        if self.entry(id).is_some() {
+            self.pending_scroll = Some(id);
+        }
+    }
+    /// Переместить вкладку на позицию `index` **визуального** порядка
+    /// ([`Self::visual_order`]). Индекс зажимается в свою группу:
+    /// прикреплённая — среди прикреплённых, обычная — среди обычных. После
+    /// вызова порядок хранения совпадает с визуальным (прикреплённые —
+    /// префиксом). `true`, если порядок изменился.
+    pub fn move_tab(&mut self, id: TabId, index: usize) -> bool {
+        let Some(pinned) = self.is_pinned(id) else {
+            return false;
+        };
+        let n_pinned = self.entries.iter().filter(|e| entry_pinned(e)).count();
+        let mut vis: Vec<TabId> = self.visual_order().filter(|&v| v != id).collect();
+        let at = if pinned {
+            index.min(n_pinned.saturating_sub(1))
+        } else {
+            index.clamp(n_pinned, vis.len())
+        };
+        vis.insert(at.min(vis.len()), id);
+        self.reorder_to(&vis)
+    }
+    /// Восстановить порядок: перечисленные id встают первыми в заданном
+    /// порядке, остальные сохраняют относительный порядок после них;
+    /// неизвестные и повторные id игнорируются. `true`, если порядок
+    /// изменился.
+    pub fn reorder_to(&mut self, ids: &[TabId]) -> bool {
+        let before_hash = self.order_hash();
+        let mut placed = 0;
+        for &id in ids {
+            if let Some(pos) = self.entries[placed..].iter().position(|e| e.id == id) {
+                let e = self.entries.remove(placed + pos);
+                self.entries.insert(placed, e);
+                placed += 1;
+            }
+        }
+        before_hash != self.order_hash()
+    }
+    /// Закрепить / открепить вкладку, перекрыв [`TabItem::is_pinned`].
+    /// Закреплённая встаёт в конец группы прикреплённых, откреплённая — в
+    /// начало обычных. `false`, если такой вкладки нет.
+    pub fn set_pinned(&mut self, id: TabId, pinned: bool) -> bool {
+        let Some(e) = self.entries.iter_mut().find(|e| e.id == id) else {
+            return false;
+        };
+        e.pinned_override = Some(pinned);
+        if self.drag.is_some_and(|d| d.id == id) {
+            self.drag = None;
+        }
+        // Граница групп в визуальном порядке — число прикреплённых (с
+        // учётом уже изменённой вкладки).
+        let n_pinned = self.entries.iter().filter(|e| entry_pinned(e)).count();
+        let at = if pinned { n_pinned - 1 } else { n_pinned };
+        self.move_tab(id, at);
+        true
+    }
+    /// Эффективный признак «прикреплена» (с учётом [`Self::set_pinned`]).
+    #[must_use]
+    pub fn is_pinned(&self, id: TabId) -> Option<bool> {
+        self.entry(id).map(entry_pinned)
+    }
+    /// Закрыть все закрываемые вкладки, кроме `id` (прикреплённые и
+    /// незакрываемые остаются). Тихо, как [`Self::remove`]; `id`
+    /// становится активной. Возвращает закрытые id.
+    pub fn close_others(&mut self, id: TabId) -> Vec<TabId> {
+        if self.entry(id).is_none() {
+            return Vec::new();
+        }
+        let victims: Vec<TabId> = self
+            .entries
+            .iter()
+            .filter(|e| e.id != id && self.ui_closable(e))
+            .map(|e| e.id)
+            .collect();
+        self.remove_all_keep(id, &victims);
+        victims
+    }
+    /// Закрыть закрываемые вкладки правее `id` в визуальном порядке. Тихо;
+    /// если активная закрыта, активной становится `id`. Возвращает
+    /// закрытые id.
+    pub fn close_to_right(&mut self, id: TabId) -> Vec<TabId> {
+        let victims: Vec<TabId> = self
+            .visual_order()
+            .skip_while(|&v| v != id)
+            .skip(1)
+            .filter(|&v| self.entry(v).is_some_and(|e| self.ui_closable(e)))
+            .collect();
+        self.remove_all_keep(id, &victims);
+        victims
+    }
+    /// Перемерить все вкладки на следующем кадре. Обычно не нужно: смена
+    /// содержимого, конфигурации, масштаба и шрифтов замечается сама.
+    pub fn force_invalidate(&mut self) {
+        for e in &mut self.entries {
+            e.f.sig = None;
+        }
+        self.width_sig = 0;
+    }
+
+    // ─── Рендер ───────────────────────────────────────────────────────
+
+    /// Отрисовать ленту и вернуть **одно** действие — совместимый API.
+    ///
+    /// Возвращает [`TabResponse::primary_action`]: при нескольких
+    /// действиях за кадр — самое значимое (`Closed` > `CloseRequested` >
+    /// `Reordered` > `Activated` > `DoubleClicked` > `AddRequested`).
+    /// Полный список — [`Self::show`].
+    pub fn render(&mut self, ui: &mut Ui) -> Option<TabAction> {
+        self.show(ui).primary_action()
+    }
+
+    /// Отрисовать ленту и вернуть всё, что произошло за кадр.
+    ///
+    /// Содержимое вкладок (и превью) рисует
+    /// [`Self::show_with_content`]; при ручной отрисовке тела превью
+    /// подключается через [`Self::preview_ui`].
+    pub fn show(&mut self, ui: &mut Ui) -> TabResponse {
+        let g = Geo::from_config(&self.config);
+        let theme = self.theme.clone();
+        let base_id = ui.make_persistent_id(&self.id_salt);
+        self.base_id = base_id;
+        let ctx = ui.ctx().clone();
+        let now = ui.input(|i| i.time);
+        let dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.1);
+        // Внутри превью другой ленты — только отрисовка: без hover, превью,
+        // drag и активации наведением.
+        let in_preview = ui
+            .stack()
+            .iter()
+            .any(|f| f.tags().contains(crate::preview::PREVIEW_TAG));
+        let mut out = TabResponse::default();
+        let prev_active = self.active;
+
+        // Ctrl отпущен — Ctrl+Tab-цикл завершён: фиксируем MRU.
+        if self.mru_cycle.is_some() && !ui.input(|i| i.modifiers.ctrl) {
+            self.mru_cycle = None;
+            if let Some(a) = self.active {
+                self.touch_mru(a);
+            }
+        }
+
+        // (1) Данные кадра, ширины и анимации появления / закрытия.
+        self.refresh_frame(ui, &g);
+        self.update_open_close(&ctx, base_id, &mut out);
+
+        // (2) Лента.
+        let strip_h = g.tab_h + g.band_h();
+        let total_regular = self.layout_regular(&g);
+        let pinned_total: f32 = self
+            .entries
+            .iter()
+            .filter(|e| e.f.pinned)
+            .map(|e| e.f.eff_width())
+            .sum();
+        let avail_w = ui.available_size_before_wrap().x;
+        // Горизонтальный layout без ограничения — берём естественную
+        // ширину, а не «бесконечность».
+        let want_w = non_negative_or(
+            avail_w,
+            pinned_total + total_regular + 2.0 * (g.tab_h + 4.0),
         );
-        // Акцентная полоса под активной вкладкой (между низом трапеции
-        // и разделителем).
-        if cfg.show_active_underline {
-            if let Some(active_id) = self.active {
-                if let Some(h) = self.hits.iter().find(|h| h.id == active_id) {
-                    let entry = &self.entries[h.idx];
-                    let color = base_tab_color(entry, &theme);
-                    let bar_y0 = h.rect.bottom();
-                    let bar_y1 = (bar_y0 + cfg.accent_bar_h).min(sep_y);
-                    let bar_rect = Rect::from_min_max(
-                        Pos2::new(h.rect.left() + skew, bar_y0),
-                        Pos2::new(h.rect.right() - cfg.top_corner_radius * 0.4, bar_y1),
-                    );
-                    painter.rect_filled(bar_rect, CornerRadius::ZERO, color);
+        let (strip_rect, _) = ui.allocate_exact_size(Vec2::new(want_w, strip_h), Sense::hover());
+        let strip = ui.interact(strip_rect, base_id.with("strip"), Sense::click_and_drag());
+        ctx.accesskit_node_builder(strip.id, |n| {
+            n.set_role(egui::accesskit::Role::TabList);
+        });
+        if std::mem::take(&mut self.focus_pending) && !in_preview {
+            strip.request_focus();
+        }
+        // Лента в фокусе забирает ←/→ себе: иначе egui уведёт по ним фокус
+        // к соседнему виджету (фильтр действует со следующего кадра).
+        if strip.has_focus() {
+            ui.memory_mut(|m| {
+                m.set_focus_lock_filter(
+                    strip.id,
+                    EventFilter {
+                        horizontal_arrows: true,
+                        ..EventFilter::default()
+                    },
+                );
+            });
+        }
+        out.strip_rect = strip_rect;
+        let top = strip_rect.top();
+        let tabs_bottom = top + g.tab_h;
+        let cy = top + g.tab_h * 0.5;
+
+        // (3) Раскладка: pinned слева, кнопки справа, между ними — область
+        // обычных вкладок.
+        let mut x = strip_rect.left();
+        for e in self.entries.iter_mut().filter(|e| e.f.pinned) {
+            e.f.x = x;
+            x += e.f.eff_width();
+        }
+        let pinned_right = x.min(strip_rect.right());
+        let btn_size = (g.tab_h - 4.0).max(8.0);
+        let btn_w = btn_size + 4.0;
+        let mut region_l = pinned_right;
+        let mut region_r = strip_rect.right()
+            - if self.config.show_add_button {
+                btn_w
+            } else {
+                0.0
+            };
+        let overflow = total_regular > (region_r - region_l).max(0.0) + 0.5;
+        let show_dropdown = overflow && self.config.overflow_dropdown;
+        if show_dropdown {
+            region_r -= btn_w;
+        }
+        let scroll_btns = overflow && self.config.scroll_buttons;
+        if scroll_btns {
+            region_l += btn_w;
+            region_r -= btn_w;
+        }
+        let region = Rect::from_min_max(
+            Pos2::new(region_l.min(strip_rect.right()), top),
+            Pos2::new(region_r.max(region_l), strip_rect.bottom()),
+        );
+        self.region = region;
+        let max_scroll = (total_regular - region.width()).max(0.0);
+        self.scroll = finite_or(self.scroll, 0.0);
+        self.scroll_target = finite_or(self.scroll_target, self.scroll);
+
+        // Колесо над лентой: съедаем дельту, только если реально
+        // прокрутили, — иначе её получит родительский ScrollArea.
+        if max_scroll > 0.0 && ui.rect_contains_pointer(strip_rect) {
+            let d = ui.input(|i| i.smooth_scroll_delta);
+            let delta = if d.x.abs() > d.y.abs() { d.x } else { d.y };
+            let new = (self.scroll_target - delta).clamp(0.0, max_scroll);
+            if delta != 0.0 && (new - self.scroll_target).abs() > f32::EPSILON {
+                self.scroll_target = new;
+                ui.input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
+            }
+        }
+        // Кнопки ‹ ›: удержание — непрерывная прокрутка, клик — на
+        // полобласти.
+        if scroll_btns {
+            let speed = clamp_or(self.config.scroll_speed, 0.0, 20_000.0, 600.0);
+            for (dir, x0, glyph, key) in [
+                (-1.0f32, pinned_right, "‹", "scroll_left"),
+                (1.0, region.right(), "›", "scroll_right"),
+            ] {
+                let r = Rect::from_min_size(Pos2::new(x0 + 2.0, top + 2.0), Vec2::splat(btn_size));
+                let resp = ui.interact(r, base_id.with(key), Sense::click());
+                if resp.clicked() {
+                    self.scroll_target += dir * region.width() * 0.5;
+                }
+                if resp.is_pointer_button_down_on() {
+                    self.scroll_target += dir * speed * dt;
+                    ctx.request_repaint();
+                }
+                let bg = if resp.hovered() {
+                    theme.tab_bg_hover
+                } else {
+                    theme.tab_bg
+                };
+                draw_icon_button(ui.painter(), r, glyph, &g.title_font, bg, theme.text_muted);
+            }
+        }
+        // Автоскролл у краёв при перетаскивании.
+        if let Some(d) = self.drag
+            && d.active
+            && let Some(p) = ui.input(|i| i.pointer.interact_pos())
+        {
+            let left_t =
+                ((region.left() + AUTOSCROLL_EDGE - p.x) / AUTOSCROLL_EDGE).clamp(0.0, 1.0);
+            let right_t =
+                ((p.x - (region.right() - AUTOSCROLL_EDGE)) / AUTOSCROLL_EDGE).clamp(0.0, 1.0);
+            let v = (right_t - left_t) * AUTOSCROLL_SPEED * dt;
+            if v != 0.0 && max_scroll > 0.0 {
+                // Автоскролл без сглаживания — курсор ведёт напрямую.
+                self.scroll_target = (self.scroll_target + v).clamp(0.0, max_scroll);
+                self.scroll = self.scroll_target;
+                ctx.request_repaint();
+            }
+        }
+        // «Прокрутить к вкладке».
+        if let Some(id) = self.pending_scroll.take()
+            && let Some(e) = self.entry(id)
+            && !e.f.pinned
+        {
+            let (x0, x1) = (e.f.x, e.f.x + e.f.width);
+            if x0 < self.scroll_target || e.f.width > region.width() {
+                self.scroll_target = x0;
+            } else if x1 > self.scroll_target + region.width() {
+                self.scroll_target = x1 - region.width();
+            }
+        }
+        self.scroll_target = self.scroll_target.clamp(0.0, max_scroll);
+        // Плавный скролл: экспоненциальное сближение; первый кадр — сразу.
+        if self.shown_once {
+            let k = 1.0 - (-SCROLL_SMOOTHING * dt).exp();
+            self.scroll += (self.scroll_target - self.scroll) * k;
+            if (self.scroll_target - self.scroll).abs() < 0.5 {
+                self.scroll = self.scroll_target;
+            } else {
+                ctx.request_repaint();
+            }
+        } else {
+            self.scroll = self.scroll_target;
+        }
+        self.scroll = self.scroll.clamp(0.0, max_scroll);
+
+        // (4) Hit-строки: pinned → regular, в порядке отрисовки.
+        self.build_hits(&g, region, tabs_bottom, top, cy);
+
+        // (5) Мышь.
+        let hover_pos = if self.drag.is_some_and(|d| d.active) || in_preview {
+            None
+        } else {
+            strip.hover_pos()
+        };
+        let hovered_hit = hover_pos.and_then(|p| self.top_hit_at(p, g.skew));
+        let close_hovered =
+            hovered_hit.filter(|&i| hover_pos.is_some_and(|p| self.close_hit(i, p)));
+        out.hovered = hovered_hit.map(|i| self.hits[i].id);
+
+        let mut want_activate: Option<TabId> = None;
+        let mut want_close: [Option<TabId>; 2] = [None, None];
+        let mut want_reorder: Option<(TabId, usize)> = None;
+        let add_on_dbl = self.config.show_add_button || self.config.add_on_double_click;
+
+        if strip.clicked()
+            && let Some(p) = strip.interact_pointer_pos()
+            && let Some(i) = self.top_hit_at(p, g.skew)
+        {
+            if self.close_hit(i, p) {
+                want_close[0] = Some(self.hits[i].id);
+            } else {
+                want_activate = Some(self.hits[i].id);
+            }
+        }
+        if strip.double_clicked()
+            && let Some(p) = strip.interact_pointer_pos()
+        {
+            match self.top_hit_at(p, g.skew) {
+                Some(i) if !self.close_hit(i, p) => {
+                    out.push(TabAction::DoubleClicked(self.hits[i].id));
+                }
+                Some(_) => {}
+                None => {
+                    if add_on_dbl {
+                        out.push(TabAction::AddRequested);
+                    }
                 }
             }
         }
-
-        // Add-кнопка и overflow.
-        let mut right_x = strip_rect.right();
-        if cfg.show_add_button {
-            let sz = btn_size;
-            let btn_rect = Rect::from_min_max(
-                Pos2::new(right_x - sz - 4.0, top + 2.0),
-                Pos2::new(right_x - 4.0, top + 2.0 + sz),
-            );
-            let btn_resp = ui.interact(btn_rect, Id::new((&self.id_salt, "add")), Sense::click());
-            draw_icon_button(&painter, btn_rect, "+", &theme, btn_resp.hovered());
-            if btn_resp.clicked() {
-                result = Some(TabAction::AddRequested);
-            }
-            right_x -= sz + 4.0;
+        self.open_context_menu = false;
+        if strip.secondary_clicked()
+            && let Some(p) = strip.interact_pointer_pos()
+            && let Some(i) = self.top_hit_at(p, g.skew)
+        {
+            let id = self.hits[i].id;
+            self.context_tab = Some(id);
+            self.open_context_menu = true;
+            out.context_menu = Some(id);
         }
-        if has_overflow || overflow_from.is_some() {
-            let sz = btn_size;
-            let btn_rect = Rect::from_min_max(
-                Pos2::new(right_x - sz - 4.0, top + 2.0),
-                Pos2::new(right_x - 4.0, top + 2.0 + sz),
+        if self.config.middle_click_close
+            && strip.clicked_by(PointerButton::Middle)
+            && let Some(p) = strip.interact_pointer_pos()
+            && let Some(i) = self.top_hit_at(p, g.skew)
+            && self.entries[self.hits[i].idx].f.parts.close
+        {
+            want_close[0] = Some(self.hits[i].id);
+        }
+
+        // Drag-reorder: один Response на ленту — drag продолжается, даже
+        // если курсор ушёл за её пределы, и заканчивается отпусканием где
+        // угодно. Вкладка едет за курсором, соседи плавно расступаются;
+        // `Reordered` — один раз, при отпускании.
+        if !self.config.drag_reorder || in_preview {
+            self.drag = None;
+        } else if strip.drag_started_by(PointerButton::Primary)
+            && let Some(o) = ui.input(|i| i.pointer.press_origin())
+            && let Some(i) = self.top_hit_at(o, g.skew)
+            && !self.hits[i].pinned
+            && !self.close_hit(i, o)
+        {
+            self.drag_gen = self.drag_gen.wrapping_add(1);
+            self.drag = Some(Drag {
+                id: self.hits[i].id,
+                origin_x: o.x,
+                active: false,
+            });
+        }
+        if let Some(mut d) = self.drag {
+            let alive = self
+                .entry(d.id)
+                .is_some_and(|e| !e.f.pinned && !e.f.closing);
+            let released = strip.drag_stopped() || !ui.input(|i| i.pointer.primary_down());
+            let ptr = ui.input(|i| i.pointer.interact_pos());
+            if let Some(p) = ptr
+                && (p.x - d.origin_x).abs() > g.drag_threshold
+            {
+                d.active = true;
+            }
+            if alive
+                && d.active
+                && let Some(p) = ptr
+            {
+                let k = self.apply_live_drag(&ctx, base_id, d, p.x - d.origin_x, region);
+                if released {
+                    want_reorder = Some((d.id, k));
+                } else {
+                    ctx.request_repaint();
+                }
+            }
+            self.drag = (alive && !released).then_some(d);
+            out.dragging = self.drag.filter(|d| d.active).map(|d| d.id);
+        }
+
+        // (6) Клавиатура.
+        let focused = !in_preview && strip.has_focus();
+        out.focused = focused;
+        let kb =
+            focused || (!in_preview && self.config.keyboard_shortcuts && !ctx.text_edit_focused());
+        if kb {
+            self.handle_keys(ui, focused, &mut out, &mut want_activate, &mut want_close);
+        }
+
+        // Активация долгим наведением.
+        if let Some(secs) = self.config.hover_activate_secs.filter(|s| s.is_finite())
+            && !in_preview
+        {
+            let target = out
+                .hovered
+                .filter(|&h| self.active != Some(h) && self.drag.is_none())
+                .filter(|_| !ui.input(|i| i.pointer.any_down()));
+            match (target, self.hover_since) {
+                (Some(t), Some((h, since))) if h == t => {
+                    let left = secs.max(0.0) - (now - since) as f32;
+                    if left <= 0.0 {
+                        want_activate = Some(t);
+                        self.hover_since = None;
+                    } else {
+                        ctx.request_repaint_after_secs(left);
+                    }
+                }
+                (Some(t), _) => {
+                    self.hover_since = Some((t, now));
+                    ctx.request_repaint_after_secs(secs.max(0.0));
+                }
+                (None, _) => self.hover_since = None,
+            }
+        }
+
+        // Превью: какая вкладка и показывать ли (рисует `preview_ui`).
+        self.decide_preview(ui, &strip, hovered_hit, in_preview, strip_rect, &mut out);
+
+        // (7) Отрисовка.
+        let vis_hover = if self.drag.is_some_and(|d| d.active) {
+            None
+        } else {
+            hovered_hit
+        };
+        let pulsing = if g.segmented {
+            self.paint_segmented(ui, &g, &theme, strip_rect, cy, vis_hover, out.focused)
+        } else {
+            self.paint(
+                ui,
+                &g,
+                &theme,
+                strip_rect,
+                tabs_bottom,
+                cy,
+                vis_hover,
+                close_hovered,
+                pinned_right,
+            )
+        };
+        if pulsing {
+            ctx.request_repaint_after_secs(1.0 / 30.0);
+        }
+
+        // Кнопки справа.
+        let mut right_x = strip_rect.right();
+        if self.config.show_add_button {
+            let r = Rect::from_min_max(
+                Pos2::new(right_x - btn_size - 4.0, top + 2.0),
+                Pos2::new(right_x - 4.0, top + 2.0 + btn_size),
             );
-            let btn_resp = ui.interact(btn_rect, Id::new((&self.id_salt, "over")), Sense::click());
-            draw_icon_button(&painter, btn_rect, "▾", &theme, btn_resp.hovered());
-            egui::Popup::from_response(&btn_resp)
+            let resp = ui.interact(r, base_id.with("add"), Sense::click());
+            resp.widget_info(|| {
+                WidgetInfo::labeled(WidgetType::Button, true, &self.config.add_label)
+            });
+            let bg = if resp.hovered() {
+                theme.tab_bg_hover
+            } else {
+                theme.tab_bg
+            };
+            draw_icon_button(ui.painter(), r, "+", &g.title_font, bg, theme.text_muted);
+            if resp.clicked() {
+                out.push(TabAction::AddRequested);
+            }
+            resp.on_hover_text(self.config.add_label.as_str());
+            right_x -= btn_w;
+        }
+        if show_dropdown {
+            let r = Rect::from_min_max(
+                Pos2::new(right_x - btn_size - 4.0, top + 2.0),
+                Pos2::new(right_x - 4.0, top + 2.0 + btn_size),
+            );
+            let resp = ui.interact(r, base_id.with("overflow"), Sense::click());
+            resp.widget_info(|| {
+                WidgetInfo::labeled(WidgetType::Button, true, &self.config.overflow_label)
+            });
+            let bg = if resp.hovered() {
+                theme.tab_bg_hover
+            } else {
+                theme.tab_bg
+            };
+            draw_icon_button(ui.painter(), r, "▾", &g.title_font, bg, theme.text_muted);
+            // Все вкладки в визуальном порядке; скрытые (целиком или
+            // частично за краем) — курсивом.
+            egui::Popup::menu(&resp)
                 .align(egui::RectAlign::BOTTOM_END)
                 .show(|ui| {
                     ui.set_min_width(180.0);
-                    for e in &self.entries {
-                        if e.item.is_pinned() {
+                    for id in self.visual_order() {
+                        let Some(e) = self.entry(id).filter(|e| !e.f.closing) else {
                             continue;
-                        }
-                        let label = e.item.title().to_owned();
-                        let is_active = self.active == Some(e.id);
-                        let text = if is_active {
-                            format!("● {label}")
-                        } else {
-                            format!("  {label}")
                         };
-                        if ui.button(text).clicked() {
-                            want_activate = Some(e.id);
+                        let mut text = egui::RichText::new(e.item.title());
+                        if !e.f.visible {
+                            text = text.italics();
+                        }
+                        if ui.selectable_label(self.active == Some(id), text).clicked() {
+                            want_activate = Some(id);
                             ui.close();
                         }
                     }
                 });
+            if !egui::Popup::is_id_open(&ctx, egui::Popup::default_response_id(&resp)) {
+                resp.on_hover_text(self.config.overflow_label.as_str());
+            }
         }
 
-        // Применяем действия.
-        if let Some((from, to)) = want_reorder {
-            let moved_id = self.entries[from].id;
-            let e = self.entries.remove(from);
-            let insert_at = to.min(self.entries.len());
-            self.entries.insert(insert_at, e);
-            self.bump_gen();
-            result = Some(TabAction::Reordered(moved_id));
+        // (8) Hover-виджеты вкладок: tooltip верхней + AccessKit. Пока
+        // видно превью, текстовая подсказка не показывается.
+        let preview_on = out.preview.is_some();
+        for (i, h) in self.hits.iter().enumerate() {
+            let e = &self.entries[h.idx];
+            let r = if h.pinned {
+                h.rect
+            } else {
+                h.rect.intersect(region)
+            };
+            if !r.is_positive() || h.inert {
+                continue;
+            }
+            let resp = ui.interact(r, base_id.with(("tab", h.id)), Sense::hover());
+            let is_active = self.active == Some(h.id);
+            resp.widget_info(|| {
+                WidgetInfo::selected(WidgetType::SelectableLabel, true, is_active, e.item.title())
+            });
+            // Точная роль для экранных дикторов: вкладка + «выбрана».
+            ctx.accesskit_node_builder(resp.id, |n| {
+                n.set_role(egui::accesskit::Role::Tab);
+                n.set_selected(is_active);
+            });
+            if hovered_hit == Some(i)
+                && !preview_on
+                && let Some(tt) = e.item.tooltip()
+            {
+                resp.on_hover_text(tt);
+            }
+            if let Some(cr) = h.close_rect {
+                let cresp = ui.interact(cr, base_id.with(("close", h.id)), Sense::hover());
+                cresp.widget_info(|| {
+                    WidgetInfo::labeled(WidgetType::Button, true, &self.config.close_label)
+                });
+            }
+        }
+
+        // (9) Применяем действия: reorder → activate → close.
+        if let Some((id, k)) = want_reorder
+            && self.move_regular_to_slot(id, k)
+        {
+            out.push(TabAction::Reordered(id));
         }
         if let Some(id) = want_activate {
-            if self.active != Some(id) {
-                self.active = Some(id);
-                result = Some(TabAction::Activated(id));
+            self.activate(id, &mut out);
+        }
+        for id in want_close.into_iter().flatten() {
+            self.request_close(id, &mut out);
+        }
+        self.show_confirm_modal(ui, base_id, &mut out);
+
+        if self.active != prev_active {
+            out.deactivated = prev_active;
+        }
+        if !out.actions().is_empty() {
+            ctx.request_repaint();
+        }
+        self.shown_once = true;
+        out
+    }
+
+    /// [`Self::show`] + встроенное контекстное меню вкладки.
+    ///
+    /// Меню открывается правым кликом по вкладке у курсора;
+    /// `add_contents(ui, tab)` рисует пункты и возвращает значение
+    /// (например, команду), которое отдаётся вторым элементом, пока меню
+    /// открыто. Закрывается кликом по пункту / мимо, Esc или исчезновением
+    /// вкладки. Мутировать `TabControl` внутри замыкания нельзя — верните
+    /// команду и примените её после (например, [`Self::close_others`]).
+    pub fn show_with_context_menu<R>(
+        &mut self,
+        ui: &mut Ui,
+        add_contents: impl FnOnce(&mut Ui, TabId) -> R,
+    ) -> (TabResponse, Option<R>) {
+        use egui::{Popup, PopupAnchor, PopupKind, SetOpenCommand};
+        let resp = self.show(ui);
+        let popup_id = self.base_id.with("context_menu");
+        if let Some(id) = resp.context_menu {
+            self.menu_tab = Some(id);
+        }
+        let Some(tab) = self.menu_tab.filter(|&t| self.entry(t).is_some()) else {
+            self.menu_tab = None;
+            Popup::close_id(ui.ctx(), popup_id);
+            return (resp, None);
+        };
+        let shown = Popup::new(
+            popup_id,
+            ui.ctx().clone(),
+            PopupAnchor::PointerFixed,
+            ui.layer_id(),
+        )
+        .kind(PopupKind::Menu)
+        .layout(egui::Layout::top_down_justified(egui::Align::Min))
+        .style(egui::containers::menu::menu_style)
+        .open_memory(resp.context_menu.map(|_| SetOpenCommand::Bool(true)))
+        .show(|ui| add_contents(ui, tab));
+        if shown.is_none() {
+            self.menu_tab = None;
+        }
+        (resp, shown.map(|r| r.inner))
+    }
+
+    // ─── Кадр: данные и раскладка ─────────────────────────────────────
+
+    /// Обновить данные кадра: pinned / бейдж / слоты и перемерить вкладки
+    /// с изменившейся подписью (или все — при смене конфигурации).
+    fn refresh_frame(&mut self, ui: &Ui, g: &Geo) {
+        let painter = ui.painter();
+        // Внешние факторы ширины: масштаб и метрики шрифта (эталонная
+        // ширина `M` меняется при смене `FontDefinitions`).
+        let probe_w = painter.fonts_mut(|f| f.glyph_width(&g.title_font, 'M'));
+        let wsig = g.width_signature(&[
+            ui.pixels_per_point().to_bits(),
+            probe_w.to_bits(),
+            u32::from(self.config.closable),
+        ]);
+        let force = wsig != self.width_sig;
+        if force {
+            self.width_sig = wsig;
+            self.title_dy = ink_center_y(&plain_galley(painter, "Xg", &g.title_font));
+        }
+        let closable = self.config.closable;
+        for e in &mut self.entries {
+            let item = &e.item;
+            let pinned = e.pinned_override.unwrap_or_else(|| item.is_pinned());
+            // Бейдж — один вызов за кадр; у pinned он не рисуется.
+            let badge = if pinned { None } else { item.badge() };
+            let status = item.status();
+            let close = closable && !g.segmented && !pinned && item.is_closable();
+            // Dirty с крестиком рисуется только в слоте крестика — второй
+            // точки слева нет.
+            let dot =
+                g.show_dot && status != TabStatus::None && !(status == TabStatus::Dirty && close);
+            let title = item.title();
+            let icon = item.icon().filter(|s| !s.is_empty());
+            // Глиф pinned: иконка или первая буква заголовка (срез, без
+            // аллокации).
+            let glyph = if pinned {
+                icon.or_else(|| title.chars().next().map(|c| &title[..c.len_utf8()]))
+            } else {
+                icon
+            };
+            let sig = content_signature(
+                title,
+                glyph,
+                badge.as_ref().map(|b| b.text.as_str()),
+                dot,
+                pinned,
+                close,
+            );
+            if force || e.f.sig != Some(sig) {
+                let icon_w = glyph.map(|s| plain_galley(painter, s, &g.title_font).size().x);
+                let badge_w = badge
+                    .as_ref()
+                    .map(|b| plain_galley(painter, &b.text, &g.badge_font).size().x);
+                let parts = Parts {
+                    dot,
+                    icon_w,
+                    badge_w,
+                    close,
+                };
+                if pinned {
+                    e.f.title_w = 0.0;
+                    e.f.width = pinned_width(g, &parts);
+                } else {
+                    let tw = title_galley(painter, title, &g.title_font, f32::INFINITY)
+                        .size()
+                        .x;
+                    e.f.title_w = tw;
+                    e.f.width = natural_width(g, &parts, tw);
+                }
+                e.f.parts = parts;
+                e.f.sig = Some(sig);
+            }
+            e.f.pinned = pinned;
+            e.f.badge = badge;
+            e.f.visible = false;
+        }
+    }
+
+    /// Анимации появления / закрытия: обновить `anim`; закрывающиеся,
+    /// дошедшие до нуля, удалить с событиями.
+    fn update_open_close(&mut self, ctx: &egui::Context, base_id: Id, out: &mut TabResponse) {
+        let secs = |v: f32, d: f32| clamp_or(v, 0.0, 5.0, d);
+        let open_secs = secs(self.config.open_anim_secs, 0.12);
+        let close_secs = secs(self.config.close_anim_secs, 0.15);
+        let mut finished: [Option<TabId>; 4] = [None; 4];
+        let mut n_finished = 0;
+        for e in &mut self.entries {
+            let id = base_id.with(("open", e.id));
+            if e.f.opening {
+                // Регистрируем 0 — дальше значение поедет к 1.
+                e.f.anim = ctx.animate_bool_with_time(id, false, 0.0);
+                e.f.opening = false;
+                ctx.request_repaint();
+                continue;
+            }
+            let t = if e.f.closing {
+                ctx.animate_bool_with_time(id, false, close_secs)
+            } else {
+                ctx.animate_bool_with_time(id, true, open_secs)
+            };
+            e.f.anim = t.clamp(0.0, 1.0);
+            if e.f.closing && e.f.anim <= 1e-3 && n_finished < finished.len() {
+                finished[n_finished] = Some(e.id);
+                n_finished += 1;
             }
         }
-        if let Some(id) = want_close {
-            if cfg.defer_close {
-                result = Some(TabAction::CloseRequested(id));
-            } else if cfg.confirm_close {
+        for id in finished.into_iter().flatten() {
+            self.finish_close(id, out);
+        }
+    }
+
+    /// Смещения обычных вкладок (без скролла); возвращает их общую ширину
+    /// с учётом перекрытия.
+    fn layout_regular(&mut self, g: &Geo) -> f32 {
+        let mut off = 0.0;
+        let mut total = 0.0;
+        for e in self.entries.iter_mut().filter(|e| !e.f.pinned) {
+            e.f.x = off;
+            let w = e.f.eff_width();
+            total = off + w;
+            off += (w - g.overlap * e.f.anim).max(0.0);
+        }
+        total
+    }
+
+    fn build_hits(&mut self, g: &Geo, region: Rect, tabs_bottom: f32, top: f32, cy: f32) {
+        self.hits.clear();
+        let badge_h = badge_height(g);
+        for (idx, e) in self.entries.iter_mut().enumerate() {
+            if !e.f.pinned {
+                continue;
+            }
+            e.f.visible = true;
+            self.hits.push(HitRow {
+                id: e.id,
+                idx,
+                rect: Rect::from_min_max(
+                    Pos2::new(e.f.x, top),
+                    Pos2::new(e.f.x + e.f.eff_width(), tabs_bottom),
+                ),
+                close_rect: None,
+                pinned: true,
+                inert: e.f.closing,
+                dx: 0.0,
+            });
+        }
+        for (idx, e) in self.entries.iter_mut().enumerate() {
+            if e.f.pinned {
+                continue;
+            }
+            let left = region.left() + e.f.x - self.scroll;
+            let rect = Rect::from_min_max(
+                Pos2::new(left, top),
+                Pos2::new(left + e.f.eff_width(), tabs_bottom),
+            );
+            if rect.right() <= region.left() || rect.left() >= region.right() {
+                continue;
+            }
+            e.f.visible =
+                rect.left() >= region.left() - 0.5 && rect.right() <= region.right() + 0.5;
+            let close_rect = (e.f.anim >= 1.0)
+                .then(|| tab_layout(g, left, cy, e.f.width, &e.f.parts, badge_h).close_c)
+                .flatten()
+                .filter(|&c| region.contains(c))
+                .map(|c| close_hit_rect(g, c).intersect(region));
+            self.hits.push(HitRow {
+                id: e.id,
+                idx,
+                rect,
+                close_rect,
+                pinned: false,
+                inert: e.f.closing,
+                dx: 0.0,
+            });
+        }
+    }
+
+    /// Верхняя по z-порядку вкладка под точкой: сначала активная, затем
+    /// обход в обратном порядке отрисовки. Обычные вкладки учитываются
+    /// только внутри своей области (не под pinned и кнопками);
+    /// закрывающиеся — никогда.
+    fn top_hit_at(&self, p: Pos2, skew: f32) -> Option<usize> {
+        let hit = |h: &HitRow| {
+            !h.inert && (h.pinned || self.region.contains(p)) && point_in_trapezoid(p, h.rect, skew)
+        };
+        if let Some(a) = self.active
+            && let Some(i) = self.hits.iter().position(|h| h.id == a)
+            && hit(&self.hits[i])
+        {
+            return Some(i);
+        }
+        self.hits.iter().rposition(hit)
+    }
+
+    fn close_hit(&self, i: usize, p: Pos2) -> bool {
+        self.hits[i].close_rect.is_some_and(|r| r.contains(p))
+    }
+
+    /// Живой drag: смещение отрисовки перетаскиваемой (за курсором, в
+    /// пределах области) и анимированный «разъезд» соседей. Возвращает
+    /// слот вставки `k` — число прочих обычных вкладок левее центра
+    /// перетаскиваемой.
+    fn apply_live_drag(
+        &mut self,
+        ctx: &egui::Context,
+        base_id: Id,
+        d: Drag,
+        raw_dx: f32,
+        region: Rect,
+    ) -> usize {
+        let Some(de) = self.entries.iter().find(|e| e.id == d.id) else {
+            return 0;
+        };
+        let (w, base_left) = (de.f.eff_width(), region.left() + de.f.x - self.scroll);
+        let min_dx = region.left() - base_left;
+        let max_dx = (region.right() - w - base_left).max(min_dx);
+        let dx = raw_dx.clamp(min_dx, max_dx);
+        let center = base_left + dx + w * 0.5;
+        let overlap = self.config.overlap_px.max(0.0).min(w * 0.5);
+        let step = (w - overlap).max(0.0);
+
+        // Слот `k`: сколько прочих обычных левее центра перетаскиваемой;
+        // `rank0` — её исходный ранг среди обычных.
+        let mut k = 0;
+        let mut rank0 = 0;
+        let mut before = true;
+        for e in self.entries.iter().filter(|e| !e.f.pinned) {
+            if e.id == d.id {
+                before = false;
+                continue;
+            }
+            rank0 += usize::from(before);
+            let c = region.left() + e.f.x - self.scroll + e.f.eff_width() * 0.5;
+            k += usize::from(c < center);
+        }
+        // Смещения: обычные hit-строки идут в порядке `entries`, поэтому
+        // индекс среди прочих обычных считается одним проходом. Сдвиг
+        // `([oi >= k] − [oi >= rank0]) · шаг` — соседи расступаются.
+        let gen_ = self.drag_gen;
+        let mut hit_i = 0;
+        let mut oi = 0usize;
+        for (idx, e) in self.entries.iter().enumerate() {
+            if e.f.pinned || e.id == d.id {
+                continue;
+            }
+            while hit_i < self.hits.len() && (self.hits[hit_i].pinned || self.hits[hit_i].idx < idx)
+            {
+                hit_i += 1;
+            }
+            if let Some(h) = self.hits.get_mut(hit_i).filter(|h| h.idx == idx) {
+                let shift = f32::from(u8::from(oi >= k)) - f32::from(u8::from(oi >= rank0));
+                h.dx = ctx.animate_value_with_time(
+                    base_id.with(("slide", h.id, gen_)),
+                    shift * step,
+                    SLIDE_ANIM_SECS,
+                );
+            }
+            oi += 1;
+        }
+        if let Some(h) = self.hits.iter_mut().find(|h| h.id == d.id) {
+            h.dx = dx;
+        }
+        k
+    }
+
+    /// Поставить обычную вкладку `id` перед `k`-й из прочих обычных (или
+    /// после последней). `true`, если визуальный порядок изменился.
+    fn move_regular_to_slot(&mut self, id: TabId, k: usize) -> bool {
+        let Some(from) = self.entries.iter().position(|e| e.id == id) else {
+            return false;
+        };
+        if entry_pinned(&self.entries[from]) {
+            return false;
+        }
+        let rank = self.entries[..from]
+            .iter()
+            .filter(|e| !entry_pinned(e))
+            .count();
+        if rank == k {
+            return false;
+        }
+        let e = self.entries.remove(from);
+        let mut seen = 0;
+        let mut insert_at = self.entries.len();
+        let mut last_regular_end = None;
+        for (i, x) in self.entries.iter().enumerate() {
+            if entry_pinned(x) {
+                continue;
+            }
+            if seen == k {
+                insert_at = i;
+                break;
+            }
+            seen += 1;
+            last_regular_end = Some(i + 1);
+        }
+        if seen < k || insert_at == self.entries.len() {
+            insert_at = last_regular_end.unwrap_or(self.entries.len());
+        }
+        self.entries.insert(insert_at, e);
+        true
+    }
+
+    // ─── Действия ─────────────────────────────────────────────────────
+
+    /// Клавиатура. `focused` — фокус на самой ленте: только тогда
+    /// работают ←/→ и Home/End (без модификаторов они нужны другим
+    /// виджетам).
+    fn handle_keys(
+        &mut self,
+        ui: &mut Ui,
+        focused: bool,
+        out: &mut TabResponse,
+        want_activate: &mut Option<TabId>,
+        want_close: &mut [Option<TabId>; 2],
+    ) {
+        const DIGITS: [Key; 9] = [
+            Key::Num1,
+            Key::Num2,
+            Key::Num3,
+            Key::Num4,
+            Key::Num5,
+            Key::Num6,
+            Key::Num7,
+            Key::Num8,
+            Key::Num9,
+        ];
+        let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
+        let (prev_mru, next_mru, prev_vis, next_vis, close, new_tab, digit) = ui.input_mut(|i| {
+            // Сначала более специфичное сочетание: `consume_key` игнорирует
+            // лишний Shift.
+            let prev_mru = i.consume_key(ctrl_shift, Key::Tab);
+            let digit = DIGITS
+                .iter()
+                .position(|&k| i.consume_key(Modifiers::COMMAND, k));
+            (
+                prev_mru,
+                i.consume_key(Modifiers::CTRL, Key::Tab),
+                i.consume_key(Modifiers::CTRL, Key::PageUp),
+                i.consume_key(Modifiers::CTRL, Key::PageDown),
+                i.consume_key(Modifiers::COMMAND, Key::W),
+                i.consume_key(Modifiers::COMMAND, Key::T),
+                digit,
+            )
+        });
+        if focused {
+            let (left, right, home, end) = ui.input_mut(|i| {
+                (
+                    i.consume_key(Modifiers::NONE, Key::ArrowLeft),
+                    i.consume_key(Modifiers::NONE, Key::ArrowRight),
+                    i.consume_key(Modifiers::NONE, Key::Home),
+                    i.consume_key(Modifiers::NONE, Key::End),
+                )
+            });
+            let target = if left || right {
+                self.visual_step(if right { 1 } else { -1 })
+            } else if home {
+                self.visual_order().next()
+            } else if end {
+                self.visual_order().last()
+            } else {
+                None
+            };
+            if let Some(id) = target {
+                *want_activate = Some(id);
+            }
+        }
+        if next_mru || prev_mru {
+            self.cycle_mru(if next_mru { 1 } else { -1 }, out);
+        }
+        if (prev_vis || next_vis)
+            && let Some(id) = self.visual_step(if next_vis { 1 } else { -1 })
+        {
+            *want_activate = Some(id);
+        }
+        // Ctrl+1…8 — n-я по визуальному порядку, Ctrl+9 — последняя.
+        if let Some(d) = digit {
+            let target = if d == 8 {
+                self.visual_order().last()
+            } else {
+                self.visual_order().nth(d)
+            };
+            if let Some(id) = target {
+                *want_activate = Some(id);
+            }
+        }
+        if close
+            && let Some(a) = self.active
+            && self.entry(a).is_some_and(|e| e.f.parts.close)
+        {
+            want_close[1] = Some(a);
+        }
+        if new_tab {
+            out.push(TabAction::AddRequested);
+        }
+    }
+
+    fn activate(&mut self, id: TabId, out: &mut TabResponse) {
+        if self.entry(id).is_none_or(|e| e.f.closing) {
+            return;
+        }
+        self.mru_cycle = None;
+        self.touch_mru(id);
+        self.pending_scroll = Some(id);
+        if self.active != Some(id) {
+            self.active = Some(id);
+            out.push(TabAction::Activated(id));
+        }
+    }
+
+    /// Запрос закрытия из UI: `defer_close` → событие, `confirm_close` →
+    /// модалка, иначе — закрыть сразу (или с анимацией).
+    fn request_close(&mut self, id: TabId, out: &mut TabResponse) {
+        let Some(e) = self.entries.iter().find(|e| e.id == id) else {
+            return;
+        };
+        if e.f.closing {
+            return;
+        }
+        if self.config.defer_close {
+            out.push(TabAction::CloseRequested(id));
+        } else if self.config.confirm_close {
+            if !self.confirm_open {
                 self.pending_close = Some(id);
                 self.confirm_open = true;
-                self.confirm_title_snapshot = self
-                    .get(id)
-                    .map(|t| t.title().to_owned())
-                    .unwrap_or_default();
-            } else if self.remove(id).is_some() {
-                result = Some(TabAction::Closed(id));
+                self.confirm_dirty = e.item.status() == TabStatus::Dirty;
+                self.confirm_title_snapshot.clear();
+                self.confirm_title_snapshot.push_str(e.item.title());
             }
+        } else {
+            self.close_now(id, out);
         }
+    }
 
-        // Модалка подтверждения.
-        if self.confirm_open {
-            let ctx_ref = ui.ctx().clone();
-            let title = self.confirm_title_snapshot.clone();
-            let out = egui_modal::Modal::new((&self.id_salt, "confirm_close"))
-                .title("Закрыть вкладку?")
-                .icon(egui_modal::ModalIcon::Question)
-                .open(&mut self.confirm_open)
-                .show(&ctx_ref, |ui, m| {
-                    ui.label(format!("Вкладка «{title}» будет закрыта. Продолжить?"));
-                    m.footer(
-                        ui,
-                        |ui, s| {
-                            let _ = s
-                                .button(ui, "Отмена", egui_modal::ButtonKind::Default)
-                                .cancel();
-                        },
-                        |ui, s| {
-                            let _ = s
-                                .button(ui, "Закрыть", egui_modal::ButtonKind::Danger)
-                                .primary();
-                        },
-                    );
-                });
-            if out.clicked_primary {
-                if let Some(id) = self.pending_close.take() {
-                    if self.remove(id).is_some() {
-                        result = Some(TabAction::Closed(id));
-                    }
+    /// Закрыть: с `animate_close` — запустить анимацию (события — по её
+    /// окончании), иначе удалить сразу.
+    fn close_now(&mut self, id: TabId, out: &mut TabResponse) {
+        if self.config.animate_close {
+            if let Some(e) = self.entries.iter_mut().find(|e| e.id == id) {
+                e.f.closing = true;
+                if self.drag.is_some_and(|d| d.id == id) {
+                    self.drag = None;
                 }
-            } else if out.clicked_cancel {
-                self.pending_close = None;
+            }
+        } else {
+            self.finish_close(id, out);
+        }
+    }
+
+    /// Удалить и сообщить: `Closed`, а если закрыта активная — ещё и
+    /// `Activated` преемника.
+    fn finish_close(&mut self, id: TabId, out: &mut TabResponse) {
+        let was_active = self.active == Some(id);
+        if self.remove(id).is_some() {
+            out.push(TabAction::Closed(id));
+            if was_active && let Some(s) = self.active {
+                self.pending_scroll = Some(s);
+                out.push(TabAction::Activated(s));
             }
         }
+    }
 
-        // «Призрак» перетаскиваемой вкладки — обводка по трапеции.
-        if self.dragging {
-            if let Some(from) = self.drag_from
-                && let Some(h) = self.hits.iter().find(|h| h.idx == from)
-            {
-                painter.add(Shape::closed_line(
-                    trapezoid_perimeter(
-                        h.rect,
-                        skew,
-                        cfg.left_corner_radius,
-                        cfg.top_corner_radius,
-                        cfg.bot_corner_radius,
-                    ),
+    fn show_confirm_modal(&mut self, ui: &Ui, base_id: Id, out: &mut TabResponse) {
+        if !self.confirm_open {
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        let cfg = &self.config;
+        let template = if self.confirm_dirty {
+            &cfg.confirm_text_dirty
+        } else {
+            &cfg.confirm_text
+        };
+        let text = template.replace("{title}", &self.confirm_title_snapshot);
+        let res = egui_modal::Modal::new(base_id.with("confirm_close"))
+            .title(cfg.confirm_title.as_str())
+            .icon(egui_modal::ModalIcon::Question)
+            .open(&mut self.confirm_open)
+            .show(&ctx, |ui, m| {
+                ui.label(text);
+                m.footer(
+                    ui,
+                    |ui, s| {
+                        let _ = s
+                            .button(
+                                ui,
+                                cfg.confirm_cancel.as_str(),
+                                egui_modal::ButtonKind::Default,
+                            )
+                            .cancel();
+                    },
+                    |ui, s| {
+                        let _ = s
+                            .button(ui, cfg.confirm_ok.as_str(), egui_modal::ButtonKind::Danger)
+                            .primary();
+                    },
+                );
+            });
+        if res.clicked_primary {
+            if let Some(id) = self.pending_close.take() {
+                self.close_now(id, out);
+            }
+        } else if res.clicked_cancel || !self.confirm_open {
+            // Отмена, Esc или клик по фону.
+            self.pending_close = None;
+        }
+    }
+
+    /// Ctrl+Tab (`dir = 1`) / Ctrl+Shift+Tab (`-1`) по MRU. Пока Ctrl
+    /// зажат, повторные нажатия идут глубже; MRU фиксируется отпусканием.
+    fn cycle_mru(&mut self, dir: i32, out: &mut TabResponse) {
+        let n = self.mru.len();
+        if n < 2 {
+            return;
+        }
+        let pos = match self.mru_cycle {
+            Some(p) => {
+                if dir > 0 {
+                    (p + 1) % n
+                } else {
+                    (p + n - 1) % n
+                }
+            }
+            None => {
+                if dir > 0 {
+                    1
+                } else {
+                    n - 1
+                }
+            }
+        };
+        self.mru_cycle = Some(pos);
+        let id = self.mru[pos];
+        self.pending_scroll = Some(id);
+        if self.active != Some(id) {
+            self.active = Some(id);
+            out.push(TabAction::Activated(id));
+        }
+    }
+
+    /// Соседняя по визуальному порядку (по кругу) от активной.
+    fn visual_step(&self, dir: i32) -> Option<TabId> {
+        let n = self.entries.len();
+        if n == 0 {
+            return None;
+        }
+        let cur = self
+            .active
+            .and_then(|a| self.visual_order().position(|v| v == a));
+        let next = match cur {
+            Some(i) if dir > 0 => (i + 1) % n,
+            Some(i) => (i + n - 1) % n,
+            None => 0,
+        };
+        self.visual_order().nth(next)
+    }
+
+    // ─── Утилиты ──────────────────────────────────────────────────────
+
+    fn entry(&self, id: TabId) -> Option<&Entry<T>> {
+        self.entries.iter().find(|e| e.id == id)
+    }
+
+    fn touch_mru(&mut self, id: TabId) {
+        if let Some(p) = self.mru.iter().position(|&m| m == id) {
+            self.mru[..=p].rotate_right(1);
+        } else {
+            self.mru.insert(0, id);
+        }
+    }
+
+    /// Преемник активной `id` при её удалении.
+    fn successor_of(&self, id: TabId) -> Option<TabId> {
+        let neighbor = || {
+            let mut prev = None;
+            let mut found = false;
+            for v in self.visual_order() {
+                if found {
+                    return Some(v);
+                }
+                if v == id {
+                    found = true;
+                } else {
+                    prev = Some(v);
+                }
+            }
+            prev
+        };
+        match self.config.close_activation {
+            CloseActivation::Mru => self
+                .mru
+                .iter()
+                .copied()
+                .find(|&m| m != id)
+                .or_else(neighbor),
+            CloseActivation::Neighbor => neighbor(),
+        }
+    }
+
+    /// Можно ли закрыть из UI (крестик, СКМ, Ctrl+W, «закрыть другие»).
+    fn ui_closable(&self, e: &Entry<T>) -> bool {
+        self.config.closable && !entry_pinned(e) && e.item.is_closable()
+    }
+
+    /// Тихо удалить `victims`; если активная была среди них (или её не
+    /// было) — активной становится `keep`.
+    fn remove_all_keep(&mut self, keep: TabId, victims: &[TabId]) {
+        let prev_active = self.active;
+        for &v in victims {
+            self.remove(v);
+        }
+        if prev_active.is_none_or(|a| victims.contains(&a)) {
+            self.set_active(keep);
+        }
+    }
+
+    fn order_hash(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        for e in &self.entries {
+            e.id.hash(&mut h);
+        }
+        h.finish()
+    }
+
+    // ─── Отрисовка ────────────────────────────────────────────────────
+
+    /// Отрисовка [`crate::TabStyle::Segmented`]: сегменты встык в порядке
+    /// хитов (z-порядок не нужен — перекрытия нет), разделители, общая
+    /// рамка, кольцо фокуса вокруг активного, полоса-акцент (если включена)
+    /// и разделитель по низу ленты. `true` — есть пульсирующие точки.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_segmented(
+        &mut self,
+        ui: &Ui,
+        g: &Geo,
+        theme: &TabTheme,
+        strip_rect: Rect,
+        cy: f32,
+        hovered_hit: Option<usize>,
+        focused: bool,
+    ) -> bool {
+        let ctx = ui.ctx();
+        let base_id = self.base_id;
+        let painter = ui.painter_at(strip_rect);
+        let region_painter = painter.with_clip_rect(self.region);
+        painter.rect_filled(strip_rect, CornerRadius::ZERO, theme.strip_bg);
+        let pc = TabPaint {
+            g,
+            theme,
+            gradient: self.config.gradient,
+            close_glyph: self.config.close_glyph,
+            title_dy: self.title_dy,
+            badge_h: badge_height(g),
+            cy,
+            time: ui.input(|i| i.time),
+            pulse: self.config.pulse_status,
+        };
+        // Внешние углы скруглены только у крайних сегментов ленты.
+        let first = self.visual_order().next();
+        let last = self.visual_order().last();
+        let r = g.top_r.min(g.tab_h * 0.5).round().clamp(0.0, 255.0) as u8;
+        let corners = |left: bool, right: bool| CornerRadius {
+            nw: if left { r } else { 0 },
+            sw: if left { r } else { 0 },
+            ne: if right { r } else { 0 },
+            se: if right { r } else { 0 },
+        };
+        let border = Stroke::new(1.0, theme.segment_border);
+        let mut pulsing = false;
+        // Видимая часть группы и попали ли в неё крайние сегменты.
+        let mut group: Option<Rect> = None;
+        let (mut has_first, mut has_last) = (false, false);
+        for i in 0..self.hits.len() {
+            let h = self.hits[i];
+            let e = &self.entries[h.idx];
+            let is_active = self.active == Some(h.id);
+            let hovered = hovered_hit == Some(i);
+            let hover_t =
+                ctx.animate_bool_with_time(base_id.with(("hover", h.id)), hovered, HOVER_ANIM_SECS);
+            let rect = h.rect.translate(Vec2::new(h.dx, 0.0));
+            let (is_first, is_last) = (first == Some(h.id), last == Some(h.id));
+            let corner = corners(is_first, is_last);
+            let fill = if is_active {
+                let base = base_tab_color(e, theme);
+                if hover_t > 0.0 {
+                    lighten(base, 0.06 * hover_t)
+                } else {
+                    base
+                }
+            } else {
+                crate::paint::lerp_color(theme.segment_bg, theme.segment_bg_hover, hover_t)
+            };
+            let mut p = if h.pinned {
+                painter.clone()
+            } else {
+                region_painter.clone()
+            };
+            if e.f.anim < 1.0 {
+                p.multiply_opacity(e.f.anim);
+            }
+            p.rect_filled(rect, corner, fill);
+            if !is_first {
+                p.vline(p.round_to_pixel_center(rect.left()), rect.y_range(), border);
+            }
+            // Содержимое — в естественную ширину, по центру сегмента.
+            let full = Rect::from_min_size(rect.min, Vec2::new(e.f.width, rect.height()));
+            let slack = if e.f.pinned {
+                0.0
+            } else {
+                (e.f.width - content_width(g, &e.f.parts, e.f.title_w)).max(0.0)
+            };
+            let vis = TabVis {
+                active: is_active,
+                hover_t,
+                hovered,
+                close_hovered: false,
+                close_alpha: 0.0,
+            };
+            pulsing |= draw_content(&p, &pc, e, full, vis, fill, slack);
+            if is_active && focused {
+                p.rect_stroke(
+                    rect.shrink(1.0),
+                    corner,
+                    Stroke::new(1.0, theme.focus_ring),
+                    StrokeKind::Inside,
+                );
+            }
+            if is_active && g.underline && g.bar_h > 0.0 {
+                let bar = Rect::from_min_max(
+                    Pos2::new(rect.left(), rect.bottom()),
+                    Pos2::new(rect.right(), rect.bottom() + g.bar_h),
+                );
+                p.rect_filled(bar, CornerRadius::ZERO, base_tab_color(e, theme));
+            }
+            let seen = if h.pinned {
+                rect
+            } else {
+                rect.intersect(self.region)
+            };
+            if seen.is_positive() {
+                group = Some(group.map_or(seen, |gr| gr.union(seen)));
+                has_first |= is_first;
+                has_last |= is_last;
+            }
+        }
+        if let Some(gr) = group {
+            painter.rect_stroke(gr, corners(has_first, has_last), border, StrokeKind::Inside);
+        }
+        painter.hline(
+            strip_rect.x_range(),
+            strip_rect.bottom() - 0.5,
+            Stroke::new(1.0, theme.separator),
+        );
+        pulsing
+    }
+
+    /// Нарисовать вкладки, полосы и разделители. `true`, если на экране
+    /// пульсирующие точки (нужна периодическая перерисовка).
+    #[allow(clippy::too_many_arguments)]
+    fn paint(
+        &mut self,
+        ui: &Ui,
+        g: &Geo,
+        theme: &TabTheme,
+        strip_rect: Rect,
+        tabs_bottom: f32,
+        cy: f32,
+        hovered_hit: Option<usize>,
+        close_hovered: Option<usize>,
+        pinned_right: f32,
+    ) -> bool {
+        let ctx = ui.ctx();
+        let base_id = self.base_id;
+        let painter = ui.painter_at(strip_rect);
+        let region_painter = painter.with_clip_rect(self.region);
+        painter.rect_filled(strip_rect, CornerRadius::ZERO, theme.strip_bg);
+
+        let active_i = self
+            .active
+            .and_then(|a| self.hits.iter().position(|h| h.id == a));
+        let drag_i = self
+            .drag
+            .filter(|d| d.active)
+            .and_then(|d| self.hits.iter().position(|h| h.id == d.id));
+        let badge_h = badge_height(g);
+        let mut pts = std::mem::take(&mut self.pts);
+        let mut scratch = std::mem::take(&mut self.pts_scratch);
+        let pc = TabPaint {
+            g,
+            theme,
+            gradient: self.config.gradient,
+            close_glyph: self.config.close_glyph,
+            title_dy: self.title_dy,
+            badge_h,
+            cy,
+            time: ui.input(|i| i.time),
+            pulse: self.config.pulse_status,
+        };
+        let mut pulsing = false;
+        // z-порядок: неактивные слева-направо, активная, перетаскиваемая.
+        let top1 = active_i.filter(|&a| Some(a) != drag_i);
+        let order = (0..self.hits.len())
+            .filter(|&i| Some(i) != top1 && Some(i) != drag_i)
+            .chain(top1)
+            .chain(drag_i);
+        for i in order {
+            let h = self.hits[i];
+            let e = &self.entries[h.idx];
+            let is_active = Some(i) == active_i;
+            let hovered = hovered_hit == Some(i);
+            let c_hov = close_hovered == Some(i);
+            let hover_t =
+                ctx.animate_bool_with_time(base_id.with(("hover", h.id)), hovered, HOVER_ANIM_SECS);
+            let close_target = if !self.config.close_on_hover_only || c_hov {
+                1.0
+            } else if hovered || is_active {
+                CLOSE_DIM_ALPHA
+            } else {
+                0.0
+            };
+            let close_alpha = ctx.animate_value_with_time(
+                base_id.with(("close_a", h.id)),
+                close_target,
+                HOVER_ANIM_SECS,
+            );
+            // Отрисовка — в полную естественную ширину, обрезанная до
+            // анимированной; прозрачность — фактор анимации.
+            let base_p = if h.pinned { &painter } else { &region_painter };
+            let mut p = base_p.with_clip_rect(Rect::from_min_max(
+                Pos2::new(h.rect.left() + h.dx, strip_rect.top()),
+                Pos2::new(h.rect.right() + h.dx, strip_rect.bottom()),
+            ));
+            if e.f.anim < 1.0 {
+                p.multiply_opacity(e.f.anim);
+            }
+            let full = Rect::from_min_size(
+                Pos2::new(h.rect.left() + h.dx, h.rect.top()),
+                Vec2::new(e.f.width, h.rect.height()),
+            );
+            // Без полосы-акцента активная дотягивается до низа ленты —
+            // «перетекает» в контент поверх разделителя.
+            let rect = if is_active && !g.underline {
+                Rect::from_min_max(full.min, Pos2::new(full.max.x, strip_rect.bottom()))
+            } else {
+                full
+            };
+            let vis = TabVis {
+                active: is_active,
+                hover_t,
+                hovered,
+                close_hovered: c_hov,
+                close_alpha,
+            };
+            pulsing |= draw_tab(&p, &pc, e, rect, vis, &mut pts, &mut scratch);
+            // Полоса-акцент под активной: реальная высота `accent_bar_h`.
+            if is_active && g.underline && g.bar_h > 0.0 {
+                let bar = Rect::from_min_max(
+                    Pos2::new(h.rect.left() + h.dx, tabs_bottom),
+                    Pos2::new(h.rect.right() + h.dx, tabs_bottom + g.bar_h),
+                );
+                p.rect_filled(bar, CornerRadius::ZERO, base_tab_color(e, theme));
+            }
+            if Some(i) == drag_i {
+                // Перетаскиваемая — с акцентным контуром.
+                trapezoid_perimeter_into(&mut pts, full, g.skew, g.left_r, g.top_r, g.bot_r);
+                region_painter.add(Shape::closed_line(
+                    pts.clone(),
                     Stroke::new(2.0, theme.accent),
                 ));
             }
         }
 
-        result
-    }
+        // Разделитель групп pinned | regular.
+        let has_pinned = self.entries.iter().any(|e| e.f.pinned);
+        let has_regular = self.entries.iter().any(|e| !e.f.pinned);
+        if has_pinned && has_regular {
+            let x = pinned_right.round() - 0.5;
+            painter.vline(
+                x,
+                (strip_rect.top() + 4.0)..=(tabs_bottom - 4.0),
+                Stroke::new(1.0, theme.text_muted.gamma_multiply(0.5)),
+            );
+        }
 
-    /// Определить верхнюю по z-order вкладку под точкой.
-    ///
-    /// Приоритет: активная (если попали) → далее последняя нарисованная,
-    /// то есть обход `hits` в обратном порядке.
-    fn top_hit_at(&self, p: Pos2, skew: f32) -> Option<usize> {
-        // Активная поверх всех.
-        if let Some(active_id) = self.active {
-            if let Some((i, h)) = self
-                .hits
-                .iter()
-                .enumerate()
-                .find(|(_, h)| h.id == active_id)
-            {
-                if point_in_trapezoid(p, h.rect, skew) {
-                    return Some(i);
+        // Разделитель по низу ленты; под активной — разрыв.
+        let sep_y = strip_rect.bottom() - 0.5;
+        let stroke = Stroke::new(1.0, theme.separator);
+        let gap = active_i.map(|i| {
+            let h = &self.hits[i];
+            let r = h.rect.translate(Vec2::new(h.dx, 0.0));
+            let r = if h.pinned {
+                r
+            } else {
+                r.intersect(self.region)
+            };
+            (r.left(), r.right())
+        });
+        match gap {
+            Some((l, r)) if r > l => {
+                if l > strip_rect.left() {
+                    painter.hline(strip_rect.left()..=l, sep_y, stroke);
+                }
+                if r < strip_rect.right() {
+                    painter.hline(r..=strip_rect.right(), sep_y, stroke);
                 }
             }
-        }
-        // Затем последние нарисованные — сзади вперёд.
-        for (i, h) in self.hits.iter().enumerate().rev() {
-            if point_in_trapezoid(p, h.rect, skew) {
-                return Some(i);
+            _ => {
+                painter.hline(strip_rect.x_range(), sep_y, stroke);
             }
         }
-        None
+        self.pts = pts;
+        self.pts_scratch = scratch;
+        pulsing
     }
 }
 
-// ─── Отрисовка вкладки ─────────────────────────────────────────────
+/// Эффективный признак «прикреплена».
+fn entry_pinned<T: TabItem>(e: &Entry<T>) -> bool {
+    e.pinned_override.unwrap_or_else(|| e.item.is_pinned())
+}
+
+/// Высота пилюли бейджа.
+fn badge_height(g: &Geo) -> f32 {
+    (g.badge_font.size + 5.0).min(g.tab_h - 4.0).max(1.0)
+}
 
 /// Базовый цвет вкладки: персональный `tab_color()` или акцент темы.
-fn base_tab_color<T: TabItem>(entry: &Entry<T>, theme: &TabTheme) -> Color32 {
-    entry
-        .item
+fn base_tab_color<T: TabItem>(e: &Entry<T>, theme: &TabTheme) -> Color32 {
+    e.item
         .tab_color()
         .map(|[r, g, b]| Color32::from_rgb(r, g, b))
         .unwrap_or(theme.accent)
 }
 
-/// Заглушить цвет до «мутного» тона для неактивных вкладок.
-fn muted(c: Color32, sat: f32, dark: f32) -> Color32 {
-    let sat = sat.clamp(0.0, 1.0);
-    let dark = dark.clamp(0.0, 1.0);
-    let gray = (f32::from(c.r()) + f32::from(c.g()) + f32::from(c.b())) / 3.0;
-    let mix_sat = |ch: u8| -> f32 { gray + (f32::from(ch) - gray) * sat };
-    let r = (mix_sat(c.r()) * (1.0 - dark)).round().clamp(0.0, 255.0) as u8;
-    let g = (mix_sat(c.g()) * (1.0 - dark)).round().clamp(0.0, 255.0) as u8;
-    let b = (mix_sat(c.b()) * (1.0 - dark)).round().clamp(0.0, 255.0) as u8;
-    Color32::from_rgba_premultiplied(r, g, b, c.a())
+/// Неизменные на кадр параметры отрисовки вкладки.
+struct TabPaint<'a> {
+    g: &'a Geo,
+    theme: &'a TabTheme,
+    gradient: crate::types::GradientStyle,
+    close_glyph: crate::types::CloseGlyph,
+    title_dy: f32,
+    badge_h: f32,
+    cy: f32,
+    /// Время кадра (пульсация точек).
+    time: f64,
+    pulse: bool,
 }
 
-/// Осветлить цвет — интерполяция к белому.
-fn lighten(c: Color32, f: f32) -> Color32 {
-    let f = f.clamp(0.0, 1.0);
-    let mix = |ch: u8| -> u8 {
-        (f32::from(ch) + (255.0 - f32::from(ch)) * f)
-            .round()
-            .clamp(0.0, 255.0) as u8
-    };
-    Color32::from_rgba_premultiplied(mix(c.r()), mix(c.g()), mix(c.b()), c.a())
+/// Альфа пульсации точки `Warning` / `Error`: 180…255 по `sin(3t)`.
+fn pulse_alpha(time: f64) -> f32 {
+    let s = (time * 3.0).sin() as f32;
+    (180.0 + 75.0 * (0.5 + 0.5 * s)) / 255.0
 }
 
-/// Линейная интерполяция двух цветов.
-fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
-    let t = t.clamp(0.0, 1.0);
-    let mix = |x: u8, y: u8| -> u8 {
-        (f32::from(x) * (1.0 - t) + f32::from(y) * t)
-            .round()
-            .clamp(0.0, 255.0) as u8
-    };
-    Color32::from_rgba_premultiplied(
-        mix(a.r(), b.r()),
-        mix(a.g(), b.g()),
-        mix(a.b(), b.b()),
-        mix(a.a(), b.a()),
-    )
-}
-
-/// Собрать mesh трапеции с per-vertex цветами (даёт градиент бесплатно
-/// за счёт линейной интерполяции внутри треугольников).
-///
-/// Триангуляция — веером из центра прямоугольника: `n` треугольников,
-/// каждый (center, perimeter[i], perimeter[i+1]).
-#[allow(clippy::too_many_arguments)]
-fn build_tab_mesh(
-    rect: Rect,
-    skew: f32,
-    left_r: f32,
-    top_r: f32,
-    bot_r: f32,
-    base: Color32,
-    gradient: GradientStyle,
-    lighten_factor: f32,
-) -> Mesh {
-    let pts = trapezoid_perimeter(rect, skew, left_r, top_r, bot_r);
-    let top_c = lighten(base, lighten_factor);
-    let color_at = |p: Pos2| -> Color32 {
-        match gradient {
-            GradientStyle::Flat => base,
-            GradientStyle::Vertical => {
-                let t = ((p.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0);
-                lerp_color(top_c, base, t)
-            }
-            GradientStyle::Diagonal => {
-                let t_x = ((p.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0);
-                let t_y = ((p.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0);
-                let t = ((t_x + t_y) * 0.5).clamp(0.0, 1.0);
-                lerp_color(top_c, base, t)
-            }
-        }
-    };
-    let mut mesh = Mesh::default();
-    let center = rect.center();
-    let center_color = match gradient {
-        GradientStyle::Flat => base,
-        _ => lerp_color(top_c, base, 0.5),
-    };
-    mesh.vertices.push(Vertex {
-        pos: center,
-        uv: WHITE_UV,
-        color: center_color,
-    });
-    for &p in &pts {
-        mesh.vertices.push(Vertex {
-            pos: p,
-            uv: WHITE_UV,
-            color: color_at(p),
-        });
-    }
-    let n = pts.len() as u32;
-    for i in 0..n {
-        mesh.indices.push(0);
-        mesh.indices.push(1 + i);
-        mesh.indices.push(1 + ((i + 1) % n));
-    }
-    mesh
-}
-
-#[allow(clippy::too_many_arguments)]
+/// Нарисовать одну вкладку. `true` — нарисована пульсирующая точка.
 fn draw_tab<T: TabItem>(
     painter: &egui::Painter,
+    c: &TabPaint<'_>,
+    e: &Entry<T>,
     rect: Rect,
-    entry: &Entry<T>,
-    cfg: &TabControlConfig,
-    theme: &TabTheme,
-    is_active: bool,
-    is_hovered: bool,
-    close: Option<(Rect, bool)>,
-    skew: f32,
-) {
-    let top_r = cfg.top_corner_radius.max(0.0);
-    let bot_r = cfg.bot_corner_radius.max(0.0);
-    let left_r = cfg.left_corner_radius.max(0.0);
-
-    // Базовый цвет + модификация под состояние.
-    let base = base_tab_color(entry, theme);
-    let mut fill = if is_active {
+    v: TabVis,
+    pts: &mut Vec<Pos2>,
+    scratch: &mut Vec<Pos2>,
+) -> bool {
+    let (g, theme) = (c.g, c.theme);
+    let base = base_tab_color(e, theme);
+    let mut fill = if v.active {
         base
     } else {
         muted(base, theme.inactive_saturation, theme.inactive_darken)
     };
-    if is_hovered && !is_active {
-        // Hover для неактивной — на 15% ярче обычной «мутной» версии.
-        fill = lighten(fill, 0.15);
-    } else if is_hovered && is_active {
-        fill = lighten(fill, 0.06);
+    if v.hover_t > 0.0 {
+        fill = lighten(fill, if v.active { 0.06 } else { 0.15 } * v.hover_t);
     }
 
-    // Активная получает «наплыв» вниз на 2 px под strip — визуально
-    // сливается с содержимым (bottom-r частично уходит под линию).
-    let rect_drawn = if is_active {
-        Rect::from_min_max(rect.min, Pos2::new(rect.max.x, rect.max.y + 2.0))
-    } else {
-        rect
-    };
-
-    // Drop-shadow: сдвинутая на 2 px вниз копия силуэта той же формы,
-    // цвет полупрозрачный из темы.
+    // Тень — сдвинутый на 2 px вниз силуэт той же формы.
     if theme.tab_shadow.a() > 0 {
-        let shadow_rect = rect_drawn.translate(Vec2::new(0.0, 2.0));
-        painter.add(Shape::convex_polygon(
-            trapezoid_perimeter(shadow_rect, skew, left_r, top_r, bot_r),
+        trapezoid_perimeter_into(
+            pts,
+            rect.translate(Vec2::new(0.0, 2.0)),
+            g.skew,
+            g.left_r,
+            g.top_r,
+            g.bot_r,
+        );
+        fill_convex(
+            painter,
+            pts,
+            scratch,
+            rect,
             theme.tab_shadow,
-            Stroke::NONE,
-        ));
+            crate::types::GradientStyle::Flat,
+            0.0,
+        );
     }
-
-    // Основная заливка — mesh с градиентом.
-    let mesh = build_tab_mesh(
-        rect_drawn,
-        skew,
-        left_r,
-        top_r,
-        bot_r,
+    trapezoid_perimeter_into(pts, rect, g.skew, g.left_r, g.top_r, g.bot_r);
+    fill_convex(
+        painter,
+        pts,
+        scratch,
+        rect,
         fill,
-        cfg.gradient,
+        c.gradient,
         theme.gradient_lighten,
     );
-    painter.add(Shape::mesh(mesh));
-
-    // Внутреннее расположение: [dot] [icon] title [badge] [close]
-    // Стартуем от left + skew + padding, чтобы контент не наезжал на диагональ.
-    let mut x = rect.left() + skew + cfg.tab_padding_h;
-    let cy = rect.center().y;
-
-    // Точка-статус.
-    if cfg.show_status_dot {
-        let s = entry.item.status();
-        if !matches!(s, TabStatus::None) {
-            let dot_color = if let Some([r, g, b]) = entry.item.dot_color() {
-                Color32::from_rgb(r, g, b)
-            } else {
-                match s {
-                    TabStatus::Active => theme.dot_active,
-                    TabStatus::Inactive => theme.dot_inactive,
-                    TabStatus::Warning => theme.dot_warning,
-                    TabStatus::Error => theme.dot_error,
-                    TabStatus::Dirty => theme.dot_dirty,
-                    TabStatus::None => Color32::TRANSPARENT,
-                }
-            };
-            painter.circle_filled(
-                Pos2::new(x + cfg.dot_size * 0.5, cy),
-                cfg.dot_size * 0.5,
-                dot_color,
-            );
-            x += cfg.dot_size + 6.0;
-        }
-    }
-
-    // Иконка.
-    if let Some(icon) = entry.item.icon() {
-        painter.text(
-            Pos2::new(x + 6.0, cy),
-            Align2::LEFT_CENTER,
-            icon,
-            FontId::proportional(13.0),
-            if is_active {
-                theme.text
-            } else {
-                theme.text_muted
-            },
-        );
-        x += 16.0;
-    }
-
-    // Текст заголовка.
-    let text_color = if let Some([r, g, b]) = entry.item.text_color() {
-        Color32::from_rgb(r, g, b)
-    } else if is_active {
-        theme.text
-    } else {
-        theme.text_muted
-    };
-    let mut right_end = rect.right() - cfg.tab_padding_h;
-    if close.is_some() {
-        right_end -= cfg.close_btn_size + cfg.close_btn_gap;
-    }
-    let badge = entry.item.badge();
-    let badge_w = if let Some(b) = &badge {
-        painter
-            .layout_no_wrap(b.text.clone(), FontId::proportional(11.0), Color32::WHITE)
-            .rect
-            .width()
-            + 10.0
-    } else {
-        0.0
-    };
-    right_end -= badge_w + if badge_w > 0.0 { 6.0 } else { 0.0 };
-    let title_max = (right_end - x).max(4.0);
-    let title = entry.item.title();
-    let title_galley =
-        painter.layout_no_wrap(title.to_owned(), FontId::proportional(13.0), text_color);
-    let title_w = title_galley.rect.width().min(title_max);
-    let title_pos = Pos2::new(x, cy - title_galley.rect.height() * 0.5);
-    let clipped = painter.with_clip_rect(Rect::from_min_max(
-        Pos2::new(x, rect.top()),
-        Pos2::new(x + title_max, rect.bottom()),
-    ));
-    clipped.galley(title_pos, title_galley, text_color);
-    let title_end = x + title_w;
-
-    // Бейдж.
-    if let Some(b) = badge {
-        let bx0 = right_end + 6.0;
-        let by0 = cy - 8.0;
-        let by1 = cy + 8.0;
-        let bg = Color32::from_rgb(b.color[0], b.color[1], b.color[2]);
-        painter.rect_filled(
-            Rect::from_min_max(Pos2::new(bx0, by0), Pos2::new(bx0 + badge_w, by1)),
-            CornerRadius::same(8),
-            bg,
-        );
-        painter.text(
-            Pos2::new(bx0 + badge_w * 0.5, cy),
-            Align2::CENTER_CENTER,
-            &b.text,
-            FontId::proportional(11.0),
-            Color32::WHITE,
-        );
-    }
-
-    // Крестик. Всегда красный, hover — масштаб +20 %.
-    if let Some((crect, hover)) = close {
-        if matches!(entry.item.status(), TabStatus::Dirty) {
-            let r = if hover {
-                cfg.close_btn_size * 0.42
-            } else {
-                cfg.close_btn_size * 0.35
-            };
-            painter.circle_filled(crect.center(), r, theme.dot_dirty);
-        } else {
-            let size = if hover {
-                cfg.close_btn_size * 1.20
-            } else {
-                cfg.close_btn_size
-            };
-            draw_close_glyph(painter, crect.center(), size, cfg.close_glyph, theme.close);
-        }
-    }
-
-    let _ = title_end;
+    draw_content(painter, c, e, rect, v, fill, 0.0)
 }
 
-/// Крестик как две диагональные линии (без фона).
-fn draw_close_glyph(
+/// Содержимое вкладки поверх заливки `fill`: точка, иконка, заголовок,
+/// бейдж, крестик. `slack` — лишняя ширина, на которую содержимое
+/// смещается к центру (сегменты шире содержимого); у трапеций — 0.
+/// `true` — нарисована пульсирующая точка.
+fn draw_content<T: TabItem>(
     painter: &egui::Painter,
-    center: Pos2,
-    size: f32,
-    glyph: CloseGlyph,
-    color: Color32,
-) {
-    let r = size * 0.5;
-    let stroke_w = match glyph {
-        CloseGlyph::Cross => (size * 0.22).clamp(1.25, 2.0),
-        CloseGlyph::CrossBold | CloseGlyph::SquareX | CloseGlyph::CircleX => {
-            (size * 0.28).clamp(1.5, 2.5)
-        }
-    };
-    let stroke = Stroke::new(stroke_w, color);
-    if matches!(glyph, CloseGlyph::SquareX) {
-        painter.rect_stroke(
-            Rect::from_center_size(center, Vec2::splat(r * 2.4)),
-            CornerRadius::same(2),
-            stroke,
-            egui::StrokeKind::Inside,
-        );
-    } else if matches!(glyph, CloseGlyph::CircleX) {
-        painter.circle_stroke(center, r * 1.2, stroke);
-    }
-    painter.line_segment(
-        [
-            Pos2::new(center.x - r, center.y - r),
-            Pos2::new(center.x + r, center.y + r),
-        ],
-        stroke,
-    );
-    painter.line_segment(
-        [
-            Pos2::new(center.x - r, center.y + r),
-            Pos2::new(center.x + r, center.y - r),
-        ],
-        stroke,
-    );
-}
-
-fn draw_icon_button(
-    painter: &egui::Painter,
+    c: &TabPaint<'_>,
+    e: &Entry<T>,
     rect: Rect,
-    glyph: &str,
-    theme: &TabTheme,
-    hover: bool,
-) {
-    let bg = if hover {
-        theme.tab_bg_hover
+    v: TabVis,
+    fill: Color32,
+    slack: f32,
+) -> bool {
+    let (g, theme) = (c.g, c.theme);
+    // Цвет текста: персональный, иначе тема с автоконтрастом.
+    let text_color = if let Some([r, gg, b]) = e.item.text_color() {
+        Color32::from_rgb(r, gg, b)
     } else {
-        theme.tab_bg
+        let pref = if v.active {
+            theme.text
+        } else {
+            theme.text_muted
+        };
+        if theme.auto_contrast_text {
+            readable_on(
+                fill,
+                pref,
+                theme.min_text_contrast,
+                theme.text_on_light,
+                theme.text_on_dark,
+            )
+        } else {
+            pref
+        }
     };
-    painter.rect_filled(rect, CornerRadius::same(3), bg);
-    painter.text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        glyph,
-        FontId::proportional(13.0),
-        theme.text_muted,
-    );
+
+    let f = &e.f;
+    let (left, width) = (rect.left() + slack * 0.5, f.width - slack);
+    let lay = if f.pinned {
+        pinned_layout(g, left, c.cy, width, &f.parts)
+    } else {
+        tab_layout(g, left, c.cy, width, &f.parts, c.badge_h)
+    };
+    let status = e.item.status();
+    let mut pulsing = false;
+
+    // Точка-статус. Warning / Error пульсируют.
+    if let Some(dc) = lay.dot_c {
+        let mut dot_color = if let Some([r, gg, b]) = e.item.dot_color() {
+            Color32::from_rgb(r, gg, b)
+        } else {
+            status_color(status, theme)
+        };
+        if c.pulse && matches!(status, TabStatus::Warning | TabStatus::Error) {
+            dot_color = dot_color.gamma_multiply(pulse_alpha(c.time));
+            pulsing = true;
+        }
+        painter.circle_filled(dc, g.dot * 0.5, dot_color);
+    }
+
+    // Иконка / глиф pinned — центр по `mesh_bounds`.
+    if let (Some(ix), Some(iw)) = (lay.icon_x, f.parts.icon_w) {
+        let title = e.item.title();
+        let glyph = e.item.icon().filter(|s| !s.is_empty()).or_else(|| {
+            f.pinned
+                .then(|| title.chars().next().map(|ch| &title[..ch.len_utf8()]))
+                .flatten()
+        });
+        if let Some(glyph) = glyph {
+            let gal = plain_galley(painter, glyph, &g.title_font);
+            galley_centered(painter, Pos2::new(ix + iw * 0.5, c.cy), gal, text_color);
+        }
+    }
+
+    if !f.pinned {
+        // Заголовок: помещается — тот же job, что при измерении (кэш egui);
+        // нет — однострочная раскладка с `…`.
+        let title = e.item.title();
+        if !title.is_empty() && lay.title_max >= 1.0 {
+            let fits = f.title_w <= lay.title_max + 0.01;
+            let max_w = if fits { f32::INFINITY } else { lay.title_max };
+            let gal = title_galley(painter, title, &g.title_font, max_w);
+            let pos = Pos2::new(lay.title_x, c.cy - c.title_dy);
+            if fits {
+                painter.galley(pos, gal, text_color);
+            } else {
+                let clip = Rect::from_min_max(
+                    Pos2::new(lay.title_x, rect.top()),
+                    Pos2::new(lay.title_x + lay.title_max, rect.bottom()),
+                );
+                painter.with_clip_rect(clip).galley(pos, gal, text_color);
+            }
+        }
+
+        // Бейдж.
+        if let (Some(pill), Some(b)) = (lay.badge, f.badge.as_ref()) {
+            if b.fill != Color32::TRANSPARENT {
+                let r = (pill.height() * 0.5).round().clamp(0.0, 255.0) as u8;
+                painter.rect_filled(pill, CornerRadius::same(r), b.fill);
+            }
+            if !b.text.is_empty() {
+                let gal = plain_galley(painter, &b.text, &g.badge_font);
+                galley_centered(painter, pill.center(), gal, b.text_color);
+            }
+        }
+    }
+
+    // Слот крестика: всегда красный, hover по крестику — масштаб +20 %.
+    // Dirty — точка, превращающаяся в крестик при наведении на вкладку.
+    if let Some(cc) = lay.close_c {
+        if status == TabStatus::Dirty && !v.hovered {
+            painter.circle_filled(cc, g.close_size * 0.35, theme.dot_dirty);
+        } else {
+            let alpha = if status == TabStatus::Dirty {
+                v.close_alpha.max(CLOSE_DIM_ALPHA)
+            } else {
+                v.close_alpha
+            };
+            if alpha > 0.01 {
+                let size = g.close_size * if v.close_hovered { 1.2 } else { 1.0 };
+                let color = if alpha >= 0.999 {
+                    theme.close
+                } else {
+                    theme.close.gamma_multiply(alpha)
+                };
+                draw_close_glyph(painter, cc, size, c.close_glyph, color);
+            }
+        }
+    }
+    pulsing
+}
+
+fn status_color(s: TabStatus, theme: &TabTheme) -> Color32 {
+    match s {
+        TabStatus::Active => theme.dot_active,
+        TabStatus::Inactive => theme.dot_inactive,
+        TabStatus::Warning => theme.dot_warning,
+        TabStatus::Error => theme.dot_error,
+        TabStatus::Dirty => theme.dot_dirty,
+        TabStatus::None => Color32::TRANSPARENT,
+    }
 }

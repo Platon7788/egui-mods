@@ -7,14 +7,17 @@ rust-version.workspace = true
 license.workspace      = true
 repository.workspace   = true
 authors.workspace      = true
+publish.workspace      = true
 
 [dependencies]
 egui.workspace   = true
 epaint.workspace = true
 emath.workspace  = true
+egui-mods-core   = { path = "../egui-mods-core" }
 egui-modal       = { path = "../egui-modal" }
 
 [dev-dependencies]
+egui-test-rig = { path = "../egui-test-rig" }
 eframe = { version = "0.36", default-features = false, features = ["glow", "default_fonts"] }
 # Демо показывает трапеции во всех паках workspace. Цикл dev-зависимости
 # (kit → egui-tabs → kit) cargo допускает: на сборку библиотеки не влияет.

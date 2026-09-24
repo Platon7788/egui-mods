@@ -4,7 +4,7 @@
 //! и tab-strip'ами IDE: `TabItem`-трейт на пользовательском типе, авто-id,
 //! drag-reorder, overflow-выпадашка, бейджи, индикаторы состояния (dirty /
 //! warning / error), опциональное подтверждение закрытия через
-//! `egui-modal`, per-tab tooltip и pinned-tabs.
+//! `egui-modal`, per-tab tooltip, pinned-tabs, клавиатура (MRU) и AccessKit.
 //!
 //! Виджет отрисовывает **только tab strip** — контент активной вкладки
 //! рендерит потребитель (external content). Это упрощает лейаут и делает
@@ -22,20 +22,28 @@
 //! tabs.add(MyTab { name: "Файл 2".into() });
 //! // …в render loop:
 //! egui::CentralPanel::default().show(ui, |ui| {
-//!     if let Some(TabAction::Closed(id)) = tabs.render(ui) {
-//!         let _ = id;
+//!     let resp = tabs.show(ui);
+//!     for action in resp.actions() {
+//!         if let TabAction::Closed(id) = action { let _ = id; }
 //!     }
 //! });
 //! ```
 
 mod geom;
+mod layout;
+mod paint;
+mod preview;
+mod response;
 mod theme;
 mod types;
 mod widget;
 
-pub use geom::{point_in_trapezoid, trapezoid_perimeter};
+pub use geom::{point_in_trapezoid, trapezoid_perimeter, trapezoid_perimeter_into};
+pub use preview::{ContentCtx, PREVIEW_TAG, PreviewConfig, PreviewMode};
+pub use response::TabResponse;
 pub use theme::TabTheme;
 pub use types::{
-    Badge, CloseGlyph, GradientStyle, TabAction, TabControlConfig, TabId, TabItem, TabStatus,
+    Badge, CloseActivation, CloseGlyph, GradientStyle, TabAction, TabControlConfig, TabId, TabItem,
+    TabStatus, TabStyle,
 };
 pub use widget::TabControl;
