@@ -104,7 +104,7 @@ highlight: SymbolHighlight { hover: Option<u32>, locked: Option<u32> }
 history: NavigationHistory           // Anchor { address, viewport_offset }
 bookmarks: Bookmarks                 // BTreeMap<u64, BookmarkEntry { slot, label }>
 editing: Option<EditContext { line, address, role, symbol, buffer, focus_pending }>
-scroll_row: f32; top_address: Option<u64>   // якорь прокрутки на version bump
+scroll_row: f64; top_address: Option<u64>   // якорь прокрутки на version bump
 font_size: Option<f32>               // Ctrl+scroll override
 hidden_addr / hidden_bytes: bool
 seen_version: u64; at_bottom: bool; last_line_count: usize

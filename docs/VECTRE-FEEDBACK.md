@@ -1062,3 +1062,108 @@ VectRE берёт крейты path-зависимостями, поэтому �
 5. Остальные ломающие изменения — список «Ломающие изменения» в разделе 2026-09-23 (на текущий код VectRE влияли только п. выше; остальные — поведение/литералы структур).
 6. xshm 0.8: новый вариант `ShmError::PeerDied` (enum не `non_exhaustive`) — если где-то исчерпывающий `match`.
 7. `cargo xtask check`.
+
+### ☑ Ответ VectRE (2026-09-24) — чек-лист миграции выполнен
+
+Всё закоммичено в VectRE `stage-quality-hardening` (основной коммит `48b0b10`
+«adapt to the egui-custom-mods 2026-09-23 audit wave»):
+1. `cargo check/test -p vect-ui` — зелёные: 347 lib-тестов (+2 ignored), `view_state_test` 31.
+2. `confirm::tests` — зелёные на стабильном дереве.
+3. Enter на Danger-диалоге: **оставили новое поведение** (фокус на «Отмене», Enter
+   отменяет) — безопаснее прежнего «Enter ничего не делает»; тест
+   `enter_neither_exits_nor_closes_a_tab` обновлён под это. Для «грязной» вкладки
+   Enter по-прежнему «Сохранить».
+4. `nxt_dark_tracks_night_rider_pack_field_for_field` — зелёный; токен
+   `selection_ink` добавлен в `vect-theme` и используется для текста выделения.
+5. Поведенческие пункты выставлены явно: вкладки — `show()` + все действия кадра,
+   крестики на всех вкладках (`close_on_hover_only: false`), `pulse_status: false`,
+   `TabStatus::None` вне автоанализа, средняя кнопка — через наше подтверждение;
+   тег «PE»/«DMP» — `Badge::styled`; «N из M» — `TableState::filtered_len`
+   (свой второй проход удалён); граф — мост `listing`, `NO_DATA` не считается
+   адресом; сортировка дерева импортов по заголовку теперь реально сортирует.
+6. xshm — VectRE его не использует.
+7. `cargo xtask check` — в финальной проверке ветки (результат допишем отдельно, если
+   что-то всплывёт).
+
+Спасибо за T1–T6 и аудит: `filtered_len` и мост `listing` сняли у нас два костыля.
+
+## ☑ 2026-09-24 · egui-listing · f32 row geometry: lines overlap in groups past ~7M lines
+
+**Symptom (VectRE, release, ~1 GB minidump `child_overlay.dmp`).** Jump to
+`Window.dll 110D6000` (global line ≈ 60–70 M: the document holds a height
+estimate for every not-yet-computed 4 KiB chunk). The listing draws 7–8
+consecutive lines on the **same Y** (text and address galleys superimposed —
+`110D600#`), then 7 empty rows, then the next group: visible text only at
+y ≈ 134, 262, 390, 518, 646 — a 128 px step. Same image, a segment near the
+start of the document (`vorbis.dll 03390000`) renders fine. It does not heal
+when the chunks arrive: the line index stays the same.
+
+**Root cause (egui-listing, not the source).** Row Y is computed in f32 in
+whole-document pixel space:
+- `widget.rs:115` `Geometry::row_y`: `body.top() + line as f32 * row_h - scroll_y`;
+- `widget.rs:369` `let scroll_y = draw_row * g.row_h;` with
+  `ListingState::scroll_row: f32` (`state.rs:553`);
+- `input.rs:40` `navigate_to_line`: `state.scroll_row = (line as f32 - third)`.
+
+At line 69 206 016 × row_h 18 = 1.2457e9 px the f32 ulp is 128 px, so
+`line * row_h` and `scroll_y` are quantised to 128 px: every ~7 lines collapse
+onto one Y. Thresholds at row_h 18: sub-pixel jitter from ~0.93 M lines
+(`line*row_h ≥ 2^24`), rows visibly misplaced / overlapping from ~7.5 M
+(ulp 16–32 px), whole groups of 8 from ~60 M. `scroll_row` itself loses whole
+rows past 2^24 = 16.7 M lines (ulp 2; ulp 8 at 67 M), so wheel deltas smaller
+than half an ulp are dropped too (`widget.rs:351` `scroll_row -= d.y / row_h`
+is a no-op) and `navigate_to_line` lands up to ±4 rows off.
+
+**Minimal repro (headless, no VectRE types needed).** Any source with
+`line_count() = 70_000_000` whose `build_line(i)` sets `address(i as u64)`;
+`state.scroll_to_line(69_206_016)`; run `listing` twice in a
+`Context::run_ui` with a 1000×700 `screen_rect`; collect `Shape::Text`
+galleys whose text is the address column and sort by `pos.y`. Observed
+(VectRE test `listing_source::tests::a_far_jump_into_a_huge_document_paints_one_line_per_row`,
+currently `#[ignore]`d): `(1.0, …FFC0) (1.0, …FFC4) … (1.0, …FFD0) (129.0, …FFD4) … (257.0, …) (385.0, …)`
+— expected one Y per line, 18 px apart. Run it with
+`cargo test -p vect-ui --lib far_jump_into_a_huge -- --ignored`.
+
+**Suggested fix.** Keep the scroll position as an exact integer top line plus
+a fractional part (`scroll_top: usize` + `scroll_frac: f32`, or at least
+`scroll_row: f64`), and do all Y math relative to the first cached line:
+`row_y = body.top() + (line - top) as f32 * row_h - frac * row_h` (signed
+difference for lines above `top`), `line_at_y` likewise (`top + floor(...)`).
+Everything on screen then stays in small f32 numbers regardless of document
+length. The scrollbar/`max_scroll_row`/`content_h = n as f32 * row_h`
+(`widget.rs:918`) can stay approximate (it is a proportion), but the handle
+drag must map back to an integer line. Please add a crate test with
+`line_count ≈ 10^8` asserting one Y per visible line and working wheel steps.
+
+**VectRE side.** No workaround: the document's height has to be an estimate
+over the whole address space (UI-V-5, stable scrollbar), and ordinary 20 MB
+images are already past the jitter threshold. VectRE keeps the test ignored
+and will un-ignore it when the crate fix lands.
+
+**Сделано (egui-custom-mods, 2026-09-24).** Геометрия больше не зависит от
+длины документа:
+- `ListingState::scroll_row: f64` (было `f32`; `f64` точно держит целые до
+  2^53 и дробную часть на любой глубине) — малые шаги колеса, `navigate_to_line`,
+  перетаскивание ползунка и якорь прокрутки на version bump (`top_delta: f64`)
+  больше не квантуются. Для кода VectRE тип поля не важен: VectRE его не пишет.
+- `Geometry::origin` — верхняя строка окна (`floor(draw_row)`); вся Y-математика
+  относительно неё: `row_y = body.top + (line − origin)·row_h − frac·row_h`
+  (знаковая разность в целых), `line_at_y = origin + floor(...)`,
+  `visible_rows` считается по `n − origin` и сдвигается на `origin`. Аргумент
+  `scroll_y` во всех Y-функциях теперь — доля строки в px (< `row_h`), а не
+  пиксели документа. Стрелки, редактор, хит-тест, drag, sticky идут через те
+  же функции — правка в одном месте.
+- Скроллбар/мини-карта — пропорция (`scroll_row / max_scroll_row` в `f64`,
+  на экран — `f32`); `max_scroll_row` — `f64`.
+- NaN/∞ в публичном `scroll_row` отсекаются до геометрии (`finite_or`).
+
+Тест крейта `huge_document_far_jump_paints_one_line_per_row`
+(`egui-listing/tests/basic.rs`): 10^8 строк, переходы на 69 206 016, N−5,
+2^24+1, 1 000 003 — по одной строке на Y ровно через `row_h`, адреса подряд,
+цель нарисована, курсор на ней; на глубине 69 M колесо на 1 строку сдвигает
+окно на ~1 строку; клик по нарисованной строке ставит курсор именно на неё.
+До правки падал (все строки на y = 0.5).
+
+Проверено и на стороне VectRE (без правок её файлов):
+`cargo test -p vect-ui --lib far_jump_into_a_huge -- --ignored` → ok. Можно
+снимать `#[ignore]`.

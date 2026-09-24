@@ -1659,6 +1659,96 @@ fn sticky_header_follows_token_color_change() {
     );
 }
 
+// ─── Огромные документы: геометрия не зависит от длины ────────────────
+
+/// Адреса, нарисованные в колонке адреса (`AddrFormat::Compact`), по Y
+/// сверху вниз.
+fn painted_addresses(gl: &[(Pos2, std::sync::Arc<egui::Galley>)]) -> Vec<(f32, u64)> {
+    let mut rows: Vec<(f32, u64)> = gl
+        .iter()
+        .filter_map(|(p, g)| {
+            let hex = g.text().strip_prefix("0x")?;
+            Some((p.y, u64::from_str_radix(hex.trim(), 16).ok()?))
+        })
+        .collect();
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    rows
+}
+
+/// Регрессия VectRE (2026-09-24, дамп ~1 ГБ): Y строки считался в f32 в
+/// пикселях всего документа (`line * row_h - scroll_y`), и на строке
+/// ≈ 69 M шаг f32 (128 px) клал по 7–8 строк на один Y. Каждая видимая
+/// строка обязана стоять на своём Y с шагом ровно `row_h`, колесо — на
+/// любой глубине сдвигать окно, клик — попадать в нарисованную строку.
+#[test]
+fn huge_document_far_jump_paints_one_line_per_row() {
+    const N: usize = 100_000_000;
+    let src = Fake::new(N, 0);
+    let mut rig = Rig::new(Vec2::new(1000.0, 700.0));
+    // Sticky header рисует заголовок функции поверх первой строки — здесь
+    // проверяются только строки тела.
+    rig.cfg.sticky_header = false;
+    let row_h = rig.cfg.row_height(rig.cfg.font_size);
+    for target in [69_206_016usize, N - 5, 16_777_217, 1_000_003] {
+        let mut st = ListingState::new();
+        st.scroll_to_line(target);
+        rig.frame(&src, &mut st, vec![]);
+        let (_, gl) = rig.frame_galleys(&src, &mut st, vec![]);
+        let rows = painted_addresses(&gl);
+        assert!(rows.len() > 10, "{target}: мало строк: {}", rows.len());
+        for w in rows.windows(2) {
+            assert!(
+                (w[1].0 - w[0].0 - row_h).abs() < 0.01 && w[1].1 == w[0].1 + 4,
+                "{target}: строки {:?} и {:?} — шаг {} px, ждали {row_h}",
+                w[0],
+                w[1],
+                w[1].0 - w[0].0
+            );
+        }
+        assert!(
+            rows.iter().any(|&(_, a)| a == target as u64 * 4),
+            "{target}: цель не нарисована"
+        );
+        assert_eq!(st.cursor_line(), Some(target));
+    }
+
+    // Колесо на глубине 69 M: малый шаг не теряется (f32 `scroll_row`
+    // там квантуется по 8 строк), окно сдвигается на прокрученное.
+    let mut st = ListingState::new();
+    st.scroll_to_line(69_206_016);
+    rig.frame(&src, &mut st, vec![]);
+    rig.frame(&src, &mut st, vec![]);
+    let hover = Pos2::new(500.0, 300.0);
+    rig.frame(&src, &mut st, vec![Event::PointerMoved(hover)]);
+    let before = st.scroll_row;
+    rig.frame(
+        &src,
+        &mut st,
+        wheel(Vec2::new(0.0, -row_h), Modifiers::NONE),
+    );
+    for _ in 0..30 {
+        rig.frame(&src, &mut st, vec![]);
+    }
+    let moved = st.scroll_row - before;
+    assert!(
+        moved > 0.5 && moved < 2.0,
+        "колесо на 1 строку сдвинуло на {moved}"
+    );
+    let (_, gl) = rig.frame_galleys(&src, &mut st, vec![]);
+    let rows = painted_addresses(&gl);
+    for w in rows.windows(2) {
+        assert!(
+            (w[1].0 - w[0].0 - row_h).abs() < 0.01,
+            "после колеса: {w:?}"
+        );
+    }
+
+    // Клик по нарисованной строке выбирает именно её.
+    let (y, addr) = rows[rows.len() / 2];
+    rig.frame(&src, &mut st, click(Pos2::new(500.0, y + 1.0)));
+    assert_eq!(st.cursor_line(), Some((addr / 4) as usize));
+}
+
 #[cfg(feature = "knowledge")]
 #[test]
 fn knowledge_locale_switch_retags_visible_lines() {

@@ -26,7 +26,7 @@ use egui::{Color32, CornerRadius, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeK
 use egui_mods_core::color::blend_opaque;
 use egui_mods_core::sanitize::{clamp_or, finite_or, non_negative_or};
 use egui_mods_core::text::{ink_center_y, zoomed_font_size};
-use egui_mods_core::visible_rows;
+use egui_mods_core::{clipper::VisibleRange, visible_rows};
 use std::sync::Arc;
 
 /// Ширина полосы прокрутки.
@@ -60,6 +60,14 @@ const PROGRESS_H: f32 = 2.0;
 /// Якорь многострочной строки — её **первая** visual-строка: там центр
 /// для текста колонок, гаттера, пилюли, тега, стрелок и хит-теста;
 /// продолжение комментария идёт вниз с шагом `row_h`.
+///
+/// Вся Y-математика — относительно [`Geometry::origin`] (верхней строки
+/// окна): аргумент `scroll_y` — смещение верха body от верха строки
+/// `origin` в px (доля строки × `row_h`), а не от начала документа. В
+/// координатах всего документа f32 на десятках миллионов строк
+/// квантует Y шагом в десятки–сотни px, и строки ложились группами на
+/// один Y (VECTRE-FEEDBACK 2026-09-24). Так на экране только малые числа
+/// при любой длине документа.
 #[derive(Clone, Debug)]
 pub(crate) struct Geometry {
     pub body: Rect,
@@ -86,6 +94,9 @@ pub(crate) struct Geometry {
     /// Полезная ширина code-области в моно-символах — под неё режется
     /// [`crate::LineKind::Comment`] при `wrap_comments`.
     pub code_width_chars: usize,
+    /// Верхняя строка окна — начало отсчёта Y (см. докстринг типа).
+    /// Выставляется, когда известна прокрутка кадра; до того — 0.
+    pub origin: usize,
 }
 
 impl Geometry {
@@ -112,7 +123,15 @@ impl Geometry {
     /// кэша; на клипе это невидимо.
     #[inline]
     pub fn row_y(&self, scroll_y: f32, line: usize, cache: &crate::state::LineCache) -> f32 {
-        let base = self.body.top() + line as f32 * self.row_h - scroll_y;
+        // Знаковая разность в целых: точна при любой длине документа.
+        // Далёкие строки (концы стрелок за клипом) получают большой, но
+        // невидимый Y.
+        let rel = if line >= self.origin {
+            (line - self.origin) as f32
+        } else {
+            -((self.origin - line) as f32)
+        };
+        let base = self.body.top() + rel * self.row_h - scroll_y;
         base + cache.extra_rows_before(line) as f32 * self.row_h
     }
 
@@ -142,8 +161,11 @@ impl Geometry {
         if rel < 0.0 || self.row_h <= 0.0 {
             return None;
         }
-        // Visual-строка документа в линейной модели.
-        let v = (rel / self.row_h).floor() as usize;
+        // Visual-строка документа в линейной модели (от `origin` — в малых
+        // числах, см. докстринг типа).
+        let v = self
+            .origin
+            .saturating_add((rel / self.row_h).floor() as usize);
         let first = cache.first;
         let Some(vr) = v.checked_sub(first) else {
             // Выше кэша — линейно.
@@ -348,7 +370,7 @@ pub fn listing(
     if outer_hovered && !state.overlay_open_blocking_scroll() {
         let d = ui.input(|i| i.smooth_scroll_delta);
         if d.y.abs() > 0.0 {
-            state.scroll_row -= d.y / g.row_h;
+            state.scroll_row -= f64::from(d.y / g.row_h);
         }
         if cfg.horizontal_scroll && d.x.abs() > 0.0 {
             state.scroll_x -= d.x;
@@ -360,14 +382,25 @@ pub fn listing(
     if cfg.auto_scroll_on_append && state.at_bottom && n > state.last_line_count {
         state.scroll_row = max_scroll_row;
     }
-    state.scroll_row = state.scroll_row.clamp(0.0, max_scroll_row);
+    // Поле публичное: NaN/∞ от приложения не должны дойти до геометрии
+    // (`f64::clamp` пропускает NaN насквозь).
+    state.scroll_row = finite_or(state.scroll_row, 0.0).clamp(0.0, max_scroll_row);
     let draw_row = if cfg.snap_scroll {
         state.scroll_row.round()
     } else {
         state.scroll_row
     };
-    let scroll_y = draw_row * g.row_h;
-    let range = visible_rows(scroll_y, body_h, g.row_h, n);
+    // Целая верхняя строка + доля строки в px: Y на экране считается от
+    // `origin` малыми f32 (см. `Geometry`), а не `line * row_h` документа.
+    g.origin = draw_row.floor() as usize;
+    let scroll_y = ((draw_row - g.origin as f64) * f64::from(g.row_h)) as f32;
+    let range = {
+        let r = visible_rows(scroll_y, body_h, g.row_h, n.saturating_sub(g.origin));
+        VisibleRange {
+            first: g.origin + r.first,
+            last: g.origin + r.last,
+        }
+    };
     state.at_bottom = state.scroll_row >= max_scroll_row - 0.5;
     state.last_line_count = n;
 
@@ -726,7 +759,7 @@ fn refresh_anchors(
         state.scroll_row.floor()
     };
     let top = (top_f.max(0.0) as usize).min(n - 1);
-    state.anchors.top_delta = state.scroll_row - top as f32;
+    state.anchors.top_delta = state.scroll_row - top as f64;
     if state.anchors.top.map(|(l, _)| l) != Some(top) {
         state.anchors.top = line_anchor(source, state, top).map(|a| (top, a));
     }
@@ -990,6 +1023,7 @@ fn compute_geometry(
         scroll_x: 0.0,
         sticky_h: 0.0,
         code_width_chars,
+        origin: 0,
     }
 }
 
@@ -1044,7 +1078,7 @@ fn on_version_bump(
         && let Some((_, a)) = anchors.top
         && let Some(l) = a.resolve(source, n)
     {
-        state.scroll_row = (l as f32 + anchors.top_delta).max(0.0);
+        state.scroll_row = (l as f64 + anchors.top_delta).max(0.0);
     }
     // Выделение — из снимка отрезков. Снимок устарел (приложение меняло
     // выделение между кадрами) — индексы как есть.
@@ -1145,8 +1179,8 @@ fn max_scroll_row(
     state: &mut ListingState,
     n: usize,
     ver: u64,
-) -> f32 {
-    let linear = (n as f32 - g.rows_fitting).max(0.0);
+) -> f64 {
+    let linear = (n as f64 - f64::from(g.rows_fitting)).max(0.0);
     if !cfg.wrap_comments || n == 0 {
         return linear;
     }
@@ -1181,7 +1215,7 @@ fn max_scroll_row(
             t
         }
     };
-    (t as f32).max(linear)
+    (t as f64).max(linear)
 }
 
 /// Адрес строки `idx` (строит строку во временный скретч).
@@ -1939,7 +1973,7 @@ fn draw_scrollbar(
     total_rows: usize,
     theme: &ListingTheme,
     state: &mut ListingState,
-    max_scroll_row: f32,
+    max_scroll_row: f64,
 ) {
     let rect = g.scroll;
     painter.rect_filled(
@@ -1953,7 +1987,8 @@ fn draw_scrollbar(
     let track_h = rect.height();
     let thumb_ratio = (g.rows_fitting / total_rows as f32).clamp(0.05, 1.0);
     let thumb_h = (track_h * thumb_ratio).max(24.0);
-    let progress = state.scroll_row / max_scroll_row;
+    // Доля — в `f64` (строки документа), на экран — уже малое `f32`.
+    let progress = (state.scroll_row / max_scroll_row) as f32;
     let thumb_top = rect.top() + progress * (track_h - thumb_h);
     let hit_rect = Rect::from_min_max(
         Pos2::new(rect.left() + 2.0, thumb_top),
@@ -2000,10 +2035,10 @@ fn draw_scrollbar(
     if thumb_resp.dragged() {
         let dy = thumb_resp.drag_delta().y;
         if dy.abs() > 0.0 {
-            let pixels_per_row = (track_h - thumb_h) / max_scroll_row.max(1.0);
+            let pixels_per_row = f64::from(track_h - thumb_h) / max_scroll_row.max(1.0);
             if pixels_per_row > 0.0 {
                 state.scroll_row =
-                    (state.scroll_row + dy / pixels_per_row).clamp(0.0, max_scroll_row);
+                    (state.scroll_row + f64::from(dy) / pixels_per_row).clamp(0.0, max_scroll_row);
             }
         }
     }
@@ -2013,7 +2048,8 @@ fn draw_scrollbar(
         && !thumb_rect.contains(p)
     {
         let dir = if p.y < thumb_top { -1.0 } else { 1.0 };
-        state.scroll_row = (state.scroll_row + dir * g.rows_fitting).clamp(0.0, max_scroll_row);
+        state.scroll_row =
+            (state.scroll_row + dir * f64::from(g.rows_fitting)).clamp(0.0, max_scroll_row);
     }
 }
 
@@ -2231,6 +2267,7 @@ mod tests {
             scroll_x: 0.0,
             sticky_h: 0.0,
             code_width_chars: 60,
+            origin: 0,
         }
     }
 

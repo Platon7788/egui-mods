@@ -494,7 +494,7 @@ pub(crate) struct Anchors {
     pub top: Option<(usize, LineAnchor)>,
     /// `scroll_row` минус верхняя строка окна (дробная часть, при
     /// `snap_scroll` может быть отрицательной).
-    pub top_delta: f32,
+    pub top_delta: f64,
 }
 
 /// Кэш мелких галлей, которые раньше собирались заново каждый кадр:
@@ -549,8 +549,10 @@ pub struct ListingState {
     pub bookmarks: Bookmarks,
     pub marks: Marks,
     pub editing: Option<EditContext>,
-    /// Прокрутка в строках (дробная — плавный wheel).
-    pub scroll_row: f32,
+    /// Прокрутка в строках (дробная — плавный wheel). `f64`: у `f32` на
+    /// десятках миллионов строк шаг значения — несколько строк, и малые
+    /// шаги колеса и переходы терялись (строки 2^24+ не представимы).
+    pub scroll_row: f64,
     /// Отпечаток атласа глифов прошлого кадра (сброс галлей при пересоздании).
     pub(crate) atlas_fp: u64,
     /// Горизонтальная прокрутка код-части, px (Shift+wheel).

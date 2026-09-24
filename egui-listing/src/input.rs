@@ -37,7 +37,7 @@ pub(crate) fn navigate_to_line(
     state.selection.single(line);
     state.char_sel = None;
     let third = (rows_fitting / 3.0).floor();
-    state.scroll_row = (line as f32 - third).max(0.0);
+    state.scroll_row = (line as f64 - f64::from(third)).max(0.0);
 }
 
 /// Восстановить позицию из якоря истории: та же строка на том же месте
@@ -56,7 +56,7 @@ fn restore_anchor(
     state.set_cursor(line, Some(a.address));
     state.selection.single(line);
     state.char_sel = None;
-    state.scroll_row = (line as f32 - a.viewport_offset as f32).max(0.0);
+    state.scroll_row = (line as f64 - a.viewport_offset as f64).max(0.0);
     events.navigated = Some(a.address);
     events.cursor_moved = Some(line);
     events.selection_changed = true;
@@ -68,7 +68,7 @@ fn current_anchor(state: &ListingState) -> Option<Anchor> {
     let line = state.cursor_line()?;
     Some(Anchor {
         address,
-        viewport_offset: (line as f32 - state.scroll_row).max(0.0) as usize,
+        viewport_offset: (line as f64 - state.scroll_row).max(0.0) as usize,
     })
 }
 
@@ -309,7 +309,7 @@ pub(crate) fn handle_pointer(
     events: &mut ListingEvents,
     scroll_y: f32,
     n: usize,
-    max_scroll_row: f32,
+    max_scroll_row: f64,
 ) {
     let overlay = state.overlay_open();
     let hover_pos = ui.input(|i| i.pointer.hover_pos());
@@ -379,7 +379,7 @@ pub(crate) fn handle_pointer(
             0.0
         };
         if edge != 0.0 {
-            state.scroll_row = (state.scroll_row + edge).clamp(0.0, max_scroll_row);
+            state.scroll_row = (state.scroll_row + f64::from(edge)).clamp(0.0, max_scroll_row);
             ui.ctx().request_repaint();
         }
         let cur = g
@@ -553,7 +553,7 @@ pub(crate) fn handle_keyboard(
     state: &mut ListingState,
     events: &mut ListingEvents,
     n: usize,
-    max_scroll_row: f32,
+    max_scroll_row: f64,
     scroll_y: f32,
 ) {
     // Overlay с текстовым полем/меню: Esc закрывает, остальное — их дело.
@@ -790,7 +790,7 @@ fn toggle_highlight(state: &mut ListingState) {
 pub(crate) struct View {
     pub page_rows: usize,
     pub sticky_rows: usize,
-    pub max_scroll_row: f32,
+    pub max_scroll_row: f64,
     pub code_width_chars: usize,
 }
 
@@ -831,9 +831,9 @@ pub(crate) fn move_cursor(
     }
     state.char_sel = None;
     // Видимое окно для курсора: без строк под sticky header.
-    let top = state.scroll_row + sticky_rows as f32;
-    if (line as f32) < top {
-        state.scroll_row = (line as f32 - sticky_rows as f32).clamp(0.0, max_scroll_row);
+    let top = state.scroll_row + sticky_rows as f64;
+    if (line as f64) < top {
+        state.scroll_row = (line as f64 - sticky_rows as f64).clamp(0.0, max_scroll_row);
         return;
     }
     // Минимальная верхняя строка, при которой `line` видна целиком: идём
@@ -855,8 +855,8 @@ pub(crate) fn move_cursor(
     } else {
         line.saturating_sub(page_rows.max(1) - 1)
     };
-    if state.scroll_row < min_top as f32 {
-        state.scroll_row = (min_top as f32).clamp(0.0, max_scroll_row);
+    if state.scroll_row < min_top as f64 {
+        state.scroll_row = (min_top as f64).clamp(0.0, max_scroll_row);
     }
 }
 
