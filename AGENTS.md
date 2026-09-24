@@ -16,6 +16,7 @@
 - `egui-dock-lite` — IDE-style docking on `egui-tabs` + `egui-window` (split tree of tab groups, floating windows, drop targets, `DockLayout` serde); docking is opt-in (`DockConfig::docking_enabled`, off by default; panels can deny it). Hooks it relies on: `TabControl::drag_source`/`cancel_drag`, `WindowPanel::body_margin`.
 - `egui-prof` — profiler panel over `../useful-lib/prof-core`.
 - `Theme/egui-theme` palette core; `Theme/egui-theme-kit` registry + widget-theme bridges (`widgets::*_theme`) + chrome; packs `NightRider`, `DarkOutlet`, `DayRider`.
+- `docs/NEXT.md` — **start here when resuming**: pending work (profiler phases 3–4 UI, VectRE migration) and links to the profiler spec in `../useful-lib/prof-core/docs/`.
 - `docs` — specs, porting plan, `VECTRE-FEEDBACK.md` (edited by the VectRE side too; never `git add -A` it blindly).
 
 ## Rules

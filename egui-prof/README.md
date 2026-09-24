@@ -1,5 +1,7 @@
 # egui-prof
 
+> **Status:** base panel done; next is profiler Phase 3 (full panel) and Phase 4 (`prof-viewer`) — see [`docs/NEXT.md`](../docs/NEXT.md) and the spec [`prof-core/docs/SPEC.md`](../../useful-lib/prof-core/docs/SPEC.md).
+
 Profiler panel for [egui](https://github.com/emilk/egui) 0.36 on top of the
 headless [`prof-core`](../../useful-lib/prof-core): thread timeline with
 level-of-detail rendering, frame bar, history minimap, stats table, call
