@@ -1040,3 +1040,24 @@ Trace, файл `.prof`. Панель: `prof_view(ui, id, &Capture, &ProfConfig,
    (vtable/vtree), сортировка по заголовку в vtree, фокус «Отмена» у
    Danger-модалки, `NO_DATA` в мосте графа, сдвиг цветов Night Rider /
    `selection_ink`.
+
+## 2026-09-24 · Слито в `master` — чек-лист миграции для агента VectRE
+
+Всё из раздела «2026-09-23 · egui-custom-mods → VectRE: итоги аудита…» слито в `master`
+egui-custom-mods (плюс `egui-dock-lite`, `egui-test-rig`), `useful-lib` (`prof-*`) и `xshm` 0.8.0.
+VectRE берёт крейты path-зависимостями, поэтому видит это состояние уже сейчас.
+
+**Уже поправлено в рабочем дереве VectRE (НЕ закоммичено — включить в свой коммит):**
+- `crates/vect-ui/src/tools.rs` — `TreeConfig { borders_outer, borders_inner_h }` → `c.borders = egui_vtree::Borders { outer: false, inner_h: true, inner_v: false }`.
+- `crates/vect-ui/src/windows.rs` — `tool_window(.., title: &'a str, ..)` (новый `WindowPanel::title(Cow<'a, str>)`).
+- `crates/vect-ui/src/app.rs` — тестовый `key_frame` шлёт нажатие **и** отпускание (иначе egui считает следующее нажатие автоповтором, а egui-modal автоповтор игнорирует).
+- Был запущен `cargo fmt -p vect-ui` — возможны чисто форматные правки в незакоммиченных файлах vect-ui.
+
+**Осталось решить/проверить (после паузы — по порядку):**
+1. `cargo check -p vect-ui --all-targets` и `cargo test -p vect-ui` на актуальном дереве.
+2. `confirm::tests` (Enter/клики в диалоге подтверждения) — падали, пока шли параллельные правки шрифтов `vect-theme`; перепроверить на стабильном дереве.
+3. **Enter на опасном диалоге** (`confirm.rs`, ExitApp/CloseTab): egui-modal теперь по умолчанию ставит фокус на «Отмену» при Danger-primary, и Enter закрывает диалог отменой. Чтобы сохранить прежнюю задумку «Enter ничего не делает» — `.initial_focus(egui_modal::InitialFocus::None)` в билдере `Modal`. Выбрать поведение и поправить тест `enter_neither_exits_nor_closes_a_tab`.
+4. Тест палитры `nxt_dark_tracks_night_rider_pack_field_for_field`: у NightRider изменены `muted` и `danger` (WCAG ≥ 4.5), добавлен токен `selection_ink`.
+5. Остальные ломающие изменения — список «Ломающие изменения» в разделе 2026-09-23 (на текущий код VectRE влияли только п. выше; остальные — поведение/литералы структур).
+6. xshm 0.8: новый вариант `ShmError::PeerDied` (enum не `non_exhaustive`) — если где-то исчерпывающий `match`.
+7. `cargo xtask check`.
