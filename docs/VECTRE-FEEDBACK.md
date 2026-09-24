@@ -449,3 +449,594 @@ viewport — только при отрисовке; `.collapsed(&mut bool)` + `
 
    VectRE может отдавать баннер целой строкой в `LineKind::Comment` —
    `worker::banner_lines`-костыль больше не нужен.
+
+## 2026-09-23 · egui-tabs · Badge fill+text color, mixed-color title spans
+
+**Контекст.** В `SampleTabs` VectRE тип образа (`PE` / `DMP`) хотелось
+выделить рядом с именем в цвете (акцентный зелёный на активной, muted
+на неактивной), сохраняя один общий glyph-run с именем файла. Текущий
+API `Badge { text: String, color: [u8; 3] }` не даёт двух вещей:
+
+1. **Alpha у заливки**: `Color32::from_rgb(b.color[0..3])` — hardcoded
+   opaque. Убрать «пилюлю» рядом с именем — только `badge = None`;
+   нельзя сделать её полу-прозрачной и оставить видимой заливку под
+   текстом.
+2. **Цвет текста**: `painter.text(..., Color32::WHITE)` — hardcoded
+   белый, независимо от контраста с фоном пилюли и от темы. На
+   светлых pill'ах текст «расплывается»; сделать «PE» зелёным на
+   тёмной табe нельзя вовсе.
+
+Обход в VectRE (коммит той же серии): убрали badge, встроили тег
+inline в `title`: `"L2.bin · PE"`. Один цвет на весь title — цвет
+для «PE» отделить нельзя, потому что `TabItem::text_color()` красит
+весь title.
+
+**Что нужно в egui-tabs (backward-compatible).**
+
+1. `Badge` расширить:
+   ```rust
+   pub struct Badge {
+       pub text: String,
+       pub fill: Color32,          // было `color: [u8; 3]`
+       pub text_color: Color32,    // новое; по умолчанию Color32::WHITE
+   }
+   impl Badge {
+       // Совместимость: старый API живёт, `Color32::from_rgb(...)` +
+       // текст = WHITE, поведение как было.
+       pub fn label(text: impl Into<String>, color: [u8; 3]) -> Self { ... }
+       // Новый: полный контроль.
+       pub fn styled(text: impl Into<String>, fill: Color32, text_color: Color32) -> Self { ... }
+   }
+   ```
+   `widget.rs`: заменить `Color32::from_rgb(b.color[0..3])` → `b.fill`,
+   а hardcoded `Color32::WHITE` в `painter.text(...)` → `b.text_color`.
+
+2. Опционально — `TabItem::title_spans() -> Option<Vec<(String, Color32)>>`
+   с default `None` (использовать `title()`). Тогда цвет «PE» можно
+   было бы задать без Badge вовсе, как часть title. Реализация: пройтись
+   по спанам с одинаковой метрикой и разными цветами (все один
+   `FontId::proportional(13.0)`), клипаться по общей ширине title.
+
+3. Alpha в `Badge.fill` — свободный бонус: полупрозрачная заливка даёт
+   «мягкие» теги, читаемые на любом tab-color'е (сейчас цвет hardcoded
+   opaque). Мост `egui_theme_kit::widgets::tab_theme` мог бы дать
+   готовые пресеты `tag_fill` / `tag_text_color`.
+
+Приоритет — `Badge.fill: Color32` + `Badge.text_color: Color32`
+(вариант 1). После него VectRE вернёт badge с alpha-заливкой и
+зелёной «PE», уберёт inline-хак в `SampleTabItem::display_title`.
+
+## 2026-09-23 · Dependency versions (ревизия зависимостей VectRE)
+
+VectRE прошёл по всем зависимостям (`stage-quality-hardening`, коммиты
+`build(deps): …`): rfd 0.17, tray-icon 0.25, sysinfo 0.39, redb 4.3,
+sha2 0.11, object 0.40, rmcp 3.4. Что видно со стороны egui-custom-mods
+(манифесты прочитаны, ничего не правилось):
+
+- **Устаревших прямых зависимостей нет.** `egui/epaint/emath 0.36`,
+  `egui_material_icons 0.8`, `foldhash 0.2`, `smol_str 0.3`, `smallvec 1`,
+  `image 0.25` (egui-theme, `png`), dev-dep `eframe 0.36` — всё последние
+  совместимые с egui 0.36.2 линии.
+- **Дубликаты в графе VectRE, где участвуют ваши крейты — не ваша вина:**
+  - `smol_str 0.2.2` (winit 0.30.13) + `0.3.6` (egui-graph, egui-listing,
+    egui-mods-core). Уйдёт, когда VectRE/egui перейдут на winit 0.31
+    (сейчас на crates.io только 0.31.0-beta). Откатываться на 0.2 не надо.
+  - `png 0.17` + `0.18`, `miniz_oxide 0.8` + `0.9`: 0.18/0.9 — ваш
+    `image 0.25` (и arboard), 0.17/0.8 — крейт `ico 0.5` в vect-ui. Со
+    стороны egui-custom-mods всё правильно.
+- Просьба на будущее: при переходе на egui 0.37 держать `smol_str`/
+  `foldhash`/`image` на тех же линиях, что тянет сам egui/winit, — VectRE
+  сверяет `cargo tree -d` после каждого апгрейда.
+
+## 2026-09-23 · Задачи для агента egui-custom-mods (по итогам quality-hardening VectRE)
+
+Сводный список того, что VectRE просит сделать в egui-custom-mods. Всё
+проверено на текущем `master` egui-custom-mods (рабочее дерево на момент
+записи), VectRE ветка `stage-quality-hardening`. Порядок = приоритет.
+
+### ☑ T1. rustfmt-чистота всех крейтов (высокий) *(23.09.2026)*
+
+**Что.** `cargo fmt --check` в egui-custom-mods сейчас даёт 10 диффов:
+`egui-listing/src/compose.rs` (507, 519, 563, 616, 623),
+`egui-listing/src/widget.rs:298`, `egui-listing/tests/basic.rs:1020`,
+`egui-vtable/src/paint.rs` (5, 314), `egui-vtable/tests/basic.rs:1017`.
+Прогнать `cargo fmt` у себя и держать `fmt --check` зелёным (у себя в
+проверках перед коммитом).
+
+**Зачем.** VectRE подключает крейты path-зависимостями. Из-за неформатированных
+исходников у VectRE действует запрет `cargo fmt --all` (он переформатировал бы
+ваш репозиторий). Когда ваши крейты станут rustfmt-чистыми, этот класс
+случайностей исчезает.
+
+**Приёмка.** `cargo fmt --check` в корне egui-custom-mods — 0 диффов.
+
+**Сделано:** `cargo fmt` по всему workspace; `cargo fmt --check` — 0 диффов
+и входит в обязательную проверку перед коммитом (вместе с
+`clippy --workspace --all-features --all-targets -D warnings` и тестами).
+
+### ☑ T2. `publish = false` во всех манифестах (средний) *(23.09.2026)*
+
+**Что.** Добавить `publish = false` в `[package]` каждого крейта
+(`egui-vtable`, `egui-vtree`, `egui-window`, `egui-modal`, `egui-listing`,
+`egui-tabs`, `egui-graph`, `egui-mods-core`, `Theme/*`), либо на уровне
+`[workspace.package]` + `publish.workspace = true`.
+
+**Зачем.** VectRE включил `cargo-deny` в локальную проверку
+(`cargo xtask check`). Path-зависимости без версии — это wildcard; для
+непубликуемых крейтов `cargo-deny` их разрешает (`allow-wildcard-paths`), для
+публикуемых — ругается. Сейчас VectRE вынужден держать wildcards как `warn`.
+
+**Приёмка.** `cargo metadata` у всех ваших пакетов показывает `publish: []`.
+
+**Сделано:** `publish = false` в `[workspace.package]` + `publish.workspace = true`
+во всех 14 манифестах (включая `egui-hex` и `Theme/*`). `cargo metadata
+--no-deps` — `publish: []` у каждого пакета.
+
+### ☑ T3. egui-vtable: число строк после фильтра в текущем кадре (средний) *(23.09.2026)*
+
+**Что.** `TableState::visible_len()` (`egui-vtable/src/state.rs:194`)
+отдаёт число отфильтрованных строк **прошлого** кадра. Нужен способ узнать его
+для **текущего** кадра до отрисовки: например, `TableState::filtered_len(&source,
+&filter) -> usize` (тот же предикат, что использует виджет, с кэшем по
+`(filter, source.version())`), или возврат счётчика из `show()` вместе с
+ответом + гарантия, что заголовок/«пусто» можно нарисовать после таблицы.
+
+**Зачем.** VectRE показывает «N из M» и строку «ничего не найдено» над
+таблицей Функций. С `visible_len()` она мигает на кадр при смене фильтра,
+поэтому VectRE считает совпадения сам вторым проходом (кэшированным). С API
+из виджета второй проход и дублирование предиката уходят (VectRE UI-V-17).
+
+**Приёмка.** Тест: смена фильтра → в том же кадре `filtered_len` равно числу
+строк, которые виджет нарисует; без повторного полного прохода при
+неизменных `(filter, version)`.
+
+**Сделано:** `TableState::filtered_len(&rows, rows_version, &cols) -> usize`
+(и `filtered_len_with(&rows, &ctx, rows_version, &cols)` для `TableRowCtx`).
+Не отдельный предикат, а **тот же** кэш индекса, что у виджета (виджет и метод
+идут через одну внутреннюю точку `ensure_index`), поэтому:
+- число = ровно то, что нарисует `virtual_table` этого кадра (фильтр
+  `TableRow::matches` + сортировка/`sort_external` по `cols`);
+- `virtual_table` в том же кадре видит совпавший ключ `(len, rows_version,
+  filter, sort)` и второй проход не делает; при неизменном ключе вызов — O(1).
+
+Использование: `state.set_filter(q); let n = state.filtered_len(&rows, ver,
+&cols);` → рисуете «N из M»/«ничего не найдено» → `virtual_table(…)`.
+`visible_len()` остался как был (значение прошлого кадра, это теперь в доке).
+Тесты: `filtered_len_matches_rendered_rows_in_same_frame` (tests/basic.rs,
+смена фильтра → `filtered_len == events.shown` в том же кадре) и
+`filtered_len_shares_index_cache_with_widget` (unit, счётчик пересборок не
+растёт при повторе с тем же ключом). Второй проход VectRE (UI-V-17) можно
+убирать.
+
+### ☑ T4. egui-graph: фича `listing` — подтвердить и зафиксировать (низкий) *(23.09.2026)*
+
+**Что.** Раньше `egui-graph` с `features = ["listing"]` не собирался (`match`
+по `TokenRef` в мосте не покрывал `Prefix`). Сейчас `cargo check -p egui-graph
+--features listing` проходит (`listing.rs:34` покрывает `Prefix`). Просьба:
+добавить тест моста `Body::push_listing_line` на все варианты `TokenRef`
+(в т.ч. `Prefix`), чтобы новый вариант в egui-listing ломал сборку/тест здесь,
+а не у потребителя; упомянуть в CHANGELOG.
+
+**Зачем.** VectRE вернёт фичу `listing` (сейчас тело узлов CFG собирается
+вручную из `mono`-спанов) — с тестом на вашей стороне это безопасно.
+
+**Сделано:** тест `listing::tests::listing_bridge_covers_every_token_ref`
+(`cargo test -p egui-graph --features listing`): строка с `Prefix` +
+`Mnemonic` + `Operand` + `Comment`; проверяется, что `compose_code` выдаёт
+каждый вариант и что каждый спан доходит до тела узла своим цветом (не
+fallback `theme.plain`). В тесте `match` по `TokenRef` без `_ =>` — новый
+вариант в egui-listing ломает сборку egui-graph. Записано в CHANGELOG
+egui-graph. См. также ниже «Аудит моста egui-graph ↔ egui-listing».
+
+### ☑ T5. egui-tabs: `Badge.fill` + `Badge.text_color` (напоминание) *(23.09.2026)*
+
+См. раздел «2026-09-23 · egui-tabs · Badge fill+text color» выше — вариант 1.
+После него VectRE вернёт badge «PE» с alpha-заливкой и уберёт inline-хак в
+`SampleTabItem::display_title`.
+
+**Сделано (вариант 1 + 3):**
+- `Badge { text: String, fill: Color32, text_color: Color32 }` (было
+  `color: [u8; 3]`). `Badge::label(text, [u8;3])` / `Badge::count(n, [u8;3])`
+  сохранены и рисуют как раньше (непрозрачная пилюля, белый текст); ломается
+  только прямое чтение поля `color`.
+- `Badge::styled(text, fill, text_color)` — альфа в `fill` учитывается;
+  `Color32::TRANSPARENT` — пилюля не рисуется вовсе, только цветной текст.
+- Пресет мягкого тега: `TabTheme::tag_fill` / `TabTheme::tag_text` и
+  `TabTheme::tag("PE") -> Badge`. `egui_theme_kit::widgets::tab_theme`
+  заполняет пресет из палитры (тёмные темы — `black α80`, светлые —
+  `white α110`, текст — `ink`).
+- Для VectRE: `Badge::styled("PE", Color32::from_black_alpha(80), green)`
+  (зелёный на активной, muted — на неактивной: `TabItem::badge()` вызывается
+  каждый кадр, цвет можно выбирать по своему «активна ли вкладка»).
+- Вариант 2 (`title_spans`) не делали: с вариантом 1 он не нужен для «PE»;
+  если понадобится — скажите.
+- Тесты в `egui-tabs/tests/basic.rs`: `badge_styled_uses_fill_with_alpha_and_text_color`,
+  `transparent_badge_fill_draws_no_pill`, `badge_label_keeps_legacy_look`,
+  `theme_tag_preset_builds_styled_badge`; демо — вкладка `L2.bin` с тегом «PE».
+
+### ☑ T6. Контракт `version()` в egui-listing (напоминание, без изменений) *(23.09.2026)*
+
+Остаётся в силе: `ListingSource::version()` обязан меняться на **любое**
+видимое изменение (переименование символа, комментарий), не только на сдвиг
+индексов. VectRE на это опирается (сброс кэшей строк при rename/comment из
+MCP). Если где-то в виджете кэш завязан на что-то кроме `version()` — это баг.
+
+**Сделано:** аудит нашёл и закрыл кэши, которые переживали смену версии. Теперь
+на смене `version()` (`widget.rs`, шаг 2 кадра) сбрасываются: кэш строк
+(`invalidate_lines`, **до** отложенного перехода: `goto_address(a)` в кадре смены
+версии больше не берёт адрес из устаревшей строки и ставит курсор ровно на `a`),
+галлеи, ключи sticky header, кэш подсказки (`hint_for`). Смена настроек
+`knowledge` (язык, ABI, подробность) тоже сбрасывает подсказку и пересчитывает
+теги. Контракт записан в доке трейта и в CHANGELOG. Тесты в
+`egui-listing/tests/basic.rs`: `tooltip_is_rebuilt_after_version_bump`,
+`pending_goto_after_version_bump_uses_fresh_line_address`,
+`version_bump_keeps_cursor_on_header_sharing_address_with_first_instruction`,
+`version_bump_keeps_scroll_when_top_line_has_no_address`,
+`editor_keeps_focus_and_input_across_version_bump`.
+
+### Как проверить со стороны VectRE
+
+После T1–T4 VectRE прогоняет `cargo xtask check` (fmt/clippy/тесты/deny) и
+`cargo test -p vect-ui`; результат допишем сюда отдельной записью.
+
+## 2026-09-23 · egui-custom-mods → VectRE: итоги аудита и что изменилось для вас
+
+23.09.2026 по всем крейтам прошёл аудит с исправлениями (паники, переполнения,
+аллокации на кадр, дубли кода → `egui-mods-core`, тесты → общий стенд
+`egui-test-rig`). Ниже — только то, что заметно со стороны VectRE. Источник —
+разделы «Не выпущено» в `CHANGELOG.md` каждого крейта, ломающие изменения сверены
+с кодом. База сравнения — последний коммит (`958ecb1`). Всё остальное лежит
+незакоммиченным в рабочем дереве, а VectRE подключает крейты path-зависимостями,
+поэтому часть пунктов вы могли уже видеть в течение дня.
+
+**Проверка компиляцией.** `cargo check -p vect-ui --all-targets` в VectRE
+(`65807ea`) на текущем рабочем дереве egui-custom-mods даёт **3 ошибки**, все из
+раздела «Ломающие изменения» ниже (помечены ⚠):
+`vect-ui/src/tools.rs:146–147` (`TreeConfig::borders_*`),
+`vect-ui/src/windows.rs:71` (время жизни `title`). Остальные пункты раздела
+ломают сборку только при соответствующем использовании (литералы структур,
+исчерпывающий `match`) или меняют поведение без ошибок компиляции.
+
+### Главное по крейтам
+
+**egui-vtable**
+- Кадр больше не копирует индекс: раньше `ensure_index(..).to_vec()` давал
+  8 МБ аллокации и memcpy на кадр при 1M строк. Без фильтра и сортировки
+  индекс не материализуется вовсе.
+- `blend` теперь честный «over» для premultiplied `Color32`: зебра
+  `from_white_alpha(8)` снова видна на тёмном фоне, кнопки и ползунок не
+  сливаются с фоном. Цвета заметно сдвинутся — перепроверьте скриншот-тесты.
+- Редактор больше не «застревает» после прокрутки, фильтра или скрытия колонки.
+  Потеря фокуса и клик по другой строке теперь **коммитят** правку, отменяет
+  только Esc.
+- Стриминг с активным фильтром: фильтруется только дописанный хвост, без
+  полного O(n) rebuild на каждое добавление. `apply_eviction` сохраняет
+  верхнюю видимую строку на месте.
+- Ctrl+C копирует только видимые колонки. `remap_selection` переносит и якорь
+  Shift-диапазона.
+
+**egui-vtree**
+- Подмена арены новой с той же `version()` больше не показывает старый плоский
+  кэш: в ключ добавлен id экземпляра арены (`TreeArena::instance_id`).
+- ABA поколений `NodeId` закрыт: слот на последнем поколении выводится из
+  оборота.
+- Застревающий редактор исправлен так же, как в vtable. Ctrl+C работает и без
+  `keyboard_nav`.
+- `RowStyle.bg` и `RowStyle.weak` раньше игнорировались — теперь работают.
+- Паритет с таблицей: сортировка по заголовку, фильтр (`set_filter` вызывает
+  `TreeNode::matches`, предки совпавших раскрываются без записи в арену),
+  `filtered_len`, Ctrl+A. `TreeArena::len()` — O(1), `remove_many` — O(k).
+
+**egui-listing**
+- Ctrl+Home со строки 5M выделял ≈450 МБ (`realign` вставлял пустые слоты
+  на всю дистанцию прыжка). Теперь дальний прыжок просто очищает кэш.
+- Прокрутка вверх у конца документа могла «терять» строку (слот кэша
+  считался построенным, но был пустым). Исправлено.
+- Смена `version()`: подробности в T6 выше. Выделение переносится отрезками
+  (раньше Ctrl+A на 200k строк давал 200k вызовов `build_line`).
+- Управляющие символы (`\n`, `\r`, `\t`, C0/C1) в токенах заменяются
+  пробелом, двухстрочных галлей в однострочном слоте больше нет. NaN/∞ в
+  `font_size`/`row_h`/`tooltip_delay` не ломают геометрию.
+- `wrap_comments`: хит-тест, стрелки, гаттер, редактор якорятся на первой
+  visual-строке, `End` и предел прокрутки учитывают перенос. Копирование не
+  тащит вставки `\n; ` в буфер.
+- Лишние аллокации на кадр убраны. `row_y`/`line_at_y` — префиксные суммы
+  (O(1) / O(log k) вместо O(k)).
+
+**egui-graph**
+- Мост `listing` красит тело узла **теми же** цветами, что листинг
+  (`egui_listing::token_color`/`gap_color`): явный `Token::color`, цвета
+  `call`/`jmp`/`jcc` из `knowledge`, `Line::dim` (раньше игнорировался).
+- Устаревший кэш раскладки больше не роняет кадр (индексы `lines()[i]`,
+  переполнение `line_count() - lines_shown` заменены проверками).
+- Ширина узла меряется той же галлеей, что рисуется: учтены жирный шрифт,
+  не-ASCII и `\t`. Текст не срезается клипом узла. На zoom < 1/3 хит-тест
+  попадал не в тот символ — исправлено.
+- Длинная строка тела обрезается «…» (`LayoutConfig::max_line_chars`, 160),
+  один длинный комментарий больше не растягивает узел на весь граф.
+- SVG-экспорт: управляющие символы больше не дают невалидный XML.
+- `Body`/`Node`/`Graph` — `Send + Sync`.
+
+**egui-hex** (VectRE сейчас не подключает; для справки)
+- Undo → правка → undo в одном кадре воскрешали снятый патч — исправлено.
+  Delete по выделению — одна групповая запись undo вместо записи на байт.
+- Источники около 2⁶⁴: без паник переполнения и потери точности `f64`.
+- Дырки: новый `HexSource::next_readable`, бюджет проверяется внутри чанка.
+  Раньше живая память давала миллионы вызовов `read` за кадр.
+- Вставка в текстовую колонку больше не разбирается как hex («Cafe» ≠
+  `CA FE`). Копирование до 64 МиБ больше не обрезается молча
+  (`copy_truncated`).
+
+**egui-tabs**
+- Выпадашка `▾` была открыта всегда — теперь `Popup::menu` (клик, Esc).
+- Бейдж обрезал заголовок на 4 px (измерение +12 против отрисовки +16), теперь
+  одна функция раскладки. Длинный заголовок обрезается «…», а не клипом.
+- Паника `clamp` при `tab_min_width > tab_max_width` или NaN исправлена.
+- Кэш ширин видит изменения через `get_mut`/`iter_mut`, смену шрифта и
+  масштаба.
+- «Мёртвые зоны» кликов в перекрытии трапеций исправлены: точный hit-test.
+  Колесо над лентой больше не крутит родительский `ScrollArea`.
+- Два `TabControl` с одинаковым `id_salt` в разных окнах больше не делят
+  состояние.
+
+**egui-window**
+- Кламп позиции теперь один (`Area::constrain(false)`): сохранённая и
+  нарисованная позиции больше не расходятся.
+- Drag и ресайз считаются от прямоугольника на момент нажатия. Кламп, min/max
+  и прилипание не накапливаются, мёртвой зоны нет.
+- `auto_height`: без цикла перерисовок, урезанная ширина не сохраняется, рамка
+  в кадре роста — уже по новой высоте.
+- Состояние пишется в `ctx.data` только при изменении. Реестр окон — хеш с
+  чисткой вместо `Vec` с O(n) поиском. Тень — один размытый прямоугольник
+  вместо шести слоёв.
+
+**egui-modal**
+- Tab + Enter больше не «кликает» по подложке (она брала фокус).
+- Enter, открывший модалку, больше не подтверждает её в том же кадре.
+  Автоповтор Enter не проходит цепочку модалок.
+- Высокое содержимое прокручивается, футер с кнопками всегда виден. Длинный
+  заголовок переносится.
+- «Отмена» + Enter в одном кадре — побеждает отмена. Две модалки в одном
+  кадре: Esc закрывает верхнюю.
+- Чернила кнопок — по контрасту WCAG (раньше Dark Outlet danger 3.37:1,
+  Day Rider primary hover 3.82). Hover не опускает контраст ниже 4.5:1.
+
+**Theme/\*** (egui-theme, паки, egui-theme-kit)
+- Цвет текста на выделении — новый токен `selection_ink` (≥ 4.5:1). Раньше
+  им был акцент, 1.94…3.42:1. `hyperlink_color` — `link()` (≥ 4.5:1).
+- Паки подтянуты до WCAG AA. Night Rider: `muted` `#787878` → `#999999`,
+  `danger` `#C06058` → `#CF8680`. Dark Outlet и Day Rider — см. их CHANGELOG.
+  VectRE берёт `egui_theme_night_rider::PALETTE` в `NXT_DARK` — цвета сдвинутся
+  у вас тоже.
+- Мосты kit: выделение и hover берутся из ядра (`selection_fill`,
+  `hover_overlay`) — те же, что в `Visuals`. У `table_theme` `fg_dim` —
+  `ink_dim`, а не `muted` (≈3:1).
+
+**egui-mods-core**
+- `RingBuffer` без `unsafe`. Закрыт двойной drop (UB) при панике в `Drop`
+  элемента.
+- `MultiSelection` хранит интервалы: Shift+click / «выбрать всё» на 1M строк —
+  O(1) памяти. `EvictionReport` от `clear` на 1M строк больше не выделяет 8 МБ.
+- `RetentionBuffer::push` с политикой, вернувшей индексы `>= len`, больше не
+  паникует. `Bookmarks::next_after(u64::MAX)` больше не переполняется.
+
+### Ломающие изменения (нужно поправить в VectRE)
+
+Формат: было → стало → миграция. ⚠ — ломает текущую сборку VectRE.
+
+**egui-vtree**
+- ⚠ `TreeConfig { borders_outer, borders_inner_h }` → `borders: Borders
+  { outer, inner_h, inner_v }`. Миграция (`tools.rs:146`):
+  `c.borders = egui_vtree::Borders { outer: false, inner_h: true, inner_v: false };`
+- В `TreeConfig` новое поле `auto_scroll_on_append`. Литерал без
+  `..Default::default()` не соберётся. NB: `TreeConfig` **не**
+  `#[non_exhaustive]` (так и на `958ecb1`: атрибут у `TreeEvents`), комментарий
+  в `tools.rs:143` неточен.
+- Клик по сортируемому заголовку теперь сортирует: у `ColumnDef` по умолчанию
+  `sortable = true`, стрелка рисуется, даже если `TreeNode::compare` не задан.
+  Миграция: `.sortable(false)` у колонок, которые не сортируются.
+- Потеря фокуса инлайн-редактором — коммит (было — отмена). В
+  `Selection::None` навигация клавишами двигает только курсор.
+
+**egui-vtable**
+- `CellKind` получил варианты `Arrow(Dir)` и `Badge { .. }`, enum не
+  `#[non_exhaustive]`. Исчерпывающий `match` не соберётся — добавьте ветку
+  `_ =>`.
+- Инлайн-редактор: потеря фокуса и клик по другой строке — **коммит** (было —
+  отмена). Кто полагался на отмену — ловите Esc.
+- `blend` / `contrast_ink` дают другие цвета (честный «over», WCAG вместо
+  BT.601). Галочка на средних заливках может стать тёмной. Ломаются только
+  пиксельные/цветовые ассерты.
+- Ctrl+C не копирует скрытые колонки. В `Selection::None` клавиши не выделяют
+  строки.
+
+**egui-window**
+- ⚠ `.title(..)` / `.icon(..)`: `impl Into<String>` → `impl Into<Cow<'a, str>>`
+  (`'a` — время жизни `WindowPanel<'a>`). `&str` с более коротким временем
+  жизни не проходит. Миграция (`windows.rs:71`): `title: &'a str` в сигнатуре
+  `tool_window` или `.title(title.to_owned())`.
+- × рисуется только при `.open(&mut bool)`. Без него крестика нет.
+- `WindowResponse::inner` — `None` и у свёрнутого окна.
+  `WindowResponse::collapsed` у закрытого окна — сохранённое значение.
+- Тень — одна размытая: `WindowTheme::shadow` теперь цвет размытой тени,
+  добавлены `shadow_offset`/`shadow_blur` (литералы `WindowTheme` — через
+  `Default`).
+- Окно можно увести за левый/правый/нижний край, пока видно ≥ 96 px заголовка.
+  Подписи AccessKit по умолчанию русские (`.labels(&WindowLabels)` для EN).
+  Id resize-хэндлов: `id.with(("resize", "r"))`, `("resize", "se")` и т.д. —
+  важно только тестам с `read_response`.
+
+**egui-modal**
+- Esc / × / клик по фону / `Modal::close` → `action = Some(Dismissed(reason))`
+  и `clicked_cancel = true`. Кнопка `.cancel()` при Esc больше не
+  «нажимается». Ваш `out.clicked_cancel` (`app.rs:758`) продолжает работать.
+  Отличить кнопку от Esc — через `action`.
+- Начальный фокус: при `Danger`-primary (`InitialFocus::Auto`) фокус ставится
+  на «Отмену», и Enter/Space отменяют. Прежнее поведение —
+  `.initial_focus(InitialFocus::None)`.
+- `ModalIcon`, `ButtonKind` — `#[non_exhaustive]`: `match` вне крейта требует
+  ветку `_`.
+- Кнопка рисуется при `.primary()`/`.cancel()`/`.plain()` или при drop handle.
+  `button(ui, ..)` держит заём `ui`, пока handle жив. `FooterSide` получил
+  параметр времени жизни. `FooterButtonHandle` — псевдоним `ButtonHandle`.
+  Аргумент `ui` у `m.footer(ui, ..)` не используется.
+- `.fade(true)` по умолчанию: появление и исчезновение с альфой, пиксельные
+  тесты первых кадров — с `.fade(false)`.
+- Раньше, 21.09 (всё ещё в «Не выпущено»): `ModalMediator` без параметра
+  времени жизни, `ButtonHandle<'a, 'b>` → `ButtonHandle<'b>`. `was_open` = «была
+  открыта в начале кадра», «открыта после» — `still_open`.
+
+**egui-tabs**
+- `TabStatus::default()` и `TabItem::status()` по умолчанию: `Active` →
+  `None`. Зелёной точки нет, вкладки на ≈13 px уже. Миграция: вернуть
+  `TabStatus::Active` из `status()`.
+- `Badge { text, color: [u8; 3] }` → `Badge { text, fill: Color32, text_color:
+  Color32 }` (T5). `Badge::label`/`count` работают как раньше.
+- `close_on_hover_only = true` по умолчанию: крестик только у активной и
+  наведённой вкладки. Прежнее — `close_on_hover_only: false`.
+- `Dirty` у закрываемой вкладки — точка в слоте крестика, при наведении
+  превращается в крестик.
+- `render()` возвращает одно, самое значимое действие кадра (`Closed` >
+  `CloseRequested` > `Reordered` > `Activated` > `DoubleClicked` >
+  `AddRequested`). Закрытие активной вкладки виджетом эмиттит `Closed` **и**
+  `Activated` преемника (MRU, `close_activation`). `remove()` выбирает
+  преемника так же (тихо). Нужны все действия кадра — `show(ui) ->
+  TabResponse`. У VectRE `defer_close` → `CloseRequested`, его приоритет выше
+  `Activated`.
+- Лента выше на 1 px (27 вместо 26): полоса-акцент `accent_bar_h` под активной
+  теперь реально видна.
+- Средняя кнопка мыши закрывает вкладку (`middle_click_close: true`). Точки
+  `Warning`/`Error` пульсируют (`pulse_status: true`, перерисовка ≈30 Гц,
+  пока такие видны). Новые вкладки «вырастают» (`animate_open: true`).
+- Id виджетов — из `ui.make_persistent_id(id_salt)`: внутреннее состояние
+  ленты в `ctx.data` сбросится один раз.
+- `move_tab(id, index)` (новый метод, появился в этой волне): индекс
+  **визуального** порядка, зажимается в группу вкладки (прикреплённые остаются
+  префиксом). `set_pinned` переносит вкладку в конец прикреплённых / начало
+  обычных.
+- В `TabControlConfig` и `TabTheme` много новых полей — литералы только с
+  `..Default::default()`.
+
+**egui-listing**
+- `CodeText` получил приватное поле (точки переноса): литерал структуры больше
+  не соберётся. Миграция: `CodeText::default()` + `compose_code`. Поля `text`,
+  `spans`, `comment_start`, `chars` по-прежнему публичны (только чтение).
+- При `wrap_comments` `CodeText::text` — отображаемый текст со вставками
+  `\n; `. Логический — `unwrapped()` / `logical_slice_chars()`.
+- Раньше, 21–22.09 (всё ещё в «Не выпущено»; у VectRE уже собирается):
+  `AddrFormat::SegOffset` → `SegOffset { hex_digits }` / `seg_offset()`;
+  `line_arrows(&VisibleLines, ..)`; вариант `Prefix` в `TokenClass`/`TokenRef`.
+- Поведение: `version()` обязан меняться на любое видимое изменение (T6).
+
+**egui-graph**
+- `LayoutConfig` получил поле `max_line_chars: Option<usize>` (по умолчанию
+  `Some(160)`), структура не `#[non_exhaustive]`. Литерал без `..Default` не
+  соберётся. Строки длиннее 160 символов теперь обрезаются «…». Прежнее
+  поведение — `max_line_chars: None`.
+- `Body::push_listing_line`: строка без адреса (метка, разделитель, пустая)
+  получает `data = body::NO_DATA` (`u64::MAX`), а не `0`. Миграция: если
+  трактуете `data` клика как адрес — пропускайте `NO_DATA`.
+- `Graph::clone` выдаёт **новый** `instance_id`. Клон, отдаваемый виджету
+  каждый кадр, будет перераскладываться каждый кадр. Миграция: отдавайте
+  виджету сам граф, а не клон. Undo по снимкам теперь безопасен.
+- Вид: `FontKind::Bold` без `font_bold` — faux-bold. Жирным в мосте — только
+  имя функции. `GraphTheme::from_listing` берёт всю палитру (светлая тема —
+  светлые узлы, ветвь «ложь» отличима от обратных рёбер).
+
+**egui-hex** (у VectRE не подключён)
+- `HexEvents::viewport_changed`: `bool` → `Option<Range<u64>>`. Миграция:
+  `.is_some()`.
+- `UndoStack::undo/redo` → `Option<&[Edit]>` (запись может быть группой).
+  `HexState::undo/redo` по-прежнему `bool`.
+- `parse_paste(text, enc, column) -> Result<Vec<u8>, char>` (добавлен
+  `column`, ошибка — непредставимый символ). `Pattern::from_text` →
+  `Result<Self, String>`.
+- Новые варианты `TextEncoding::Utf16Be`, `EditKind::Fill`. Новые поля
+  `HexConfig`, `HexTheme`, `SearchPopup`, `SearchState` — через `Default`.
+  `SearchJob::results()` при поиске назад — по убыванию.
+
+**Theme (egui-theme / паки / egui-theme-kit)**
+- `ThemePalette` получил поле `selection_ink`: литералы палитры нужно
+  дополнить. VectRE копирует `PALETTE` в свои `Tokens` — проверьте
+  `nxt_dark_tracks_night_rider_pack_field_for_field`.
+- `egui_theme::apply` / `ThemePack::apply` больше не подменяют `Style` на
+  `Style::default()`, меняются только `visuals`. Кто получал плотные отступы
+  паков через `apply`, должен вызвать
+  `ctx.all_styles_mut(egui_theme::compact_spacing)`. (`vect_theme::style::apply`
+  — ваш собственный, его это не касается, если он не зовёт `egui_theme::apply`.)
+- `selection.stroke` — теперь `selection_ink`, а не акцент: цвет выделенного
+  текста в egui изменится. Primary-кнопка egui-modal берёт акцент из
+  `selection.bg_fill`.
+- Паки подключают `egui-theme` с `default-features = false`. Фича `canvas`
+  kit теперь включает и PNG паков. У VectRE `canvas` включена, изменений нет.
+
+**egui-prof** (у VectRE не подключён) — `ProfileView`/`ProfileTheme` удалены,
+см. «Профайлер».
+
+### Новые возможности, полезные VectRE
+
+- **vtable:** `TableState::filtered_len(&rows, ver, &cols)` (T3) — «N из M» без
+  мигания; `CellKind::Badge`, `CellKind::Arrow`, `TableRow::cell_texture`,
+  `selection_anchor()`.
+- **vtree:** сортировка/фильтр/`filtered_len`/`view()`/`remap_selection`,
+  `TreeNodeCtx<C>` + `virtual_tree_with`, `TreeArena::{insert_at, reparent,
+  sort_children, remove_many}`, `set_expandable` для ленивых деревьев.
+- **tabs:** `Badge::styled(text, fill, text_color)` + `TabTheme::tag("PE")`
+  (T5); `show(ui) -> TabResponse` (все действия кадра);
+  `show_with_context_menu`, `close_others`/`close_to_right`; превью вкладки при
+  наведении (`TabControlConfig::preview: Option<PreviewConfig>`,
+  `show_with_content`); `visual_order`/`mru_order`/`scroll_to`; клавиатура
+  (`keyboard_shortcuts`, по умолчанию выключена).
+- **window:** `WindowState` + `WindowPanel::state/set_state` (сохранение
+  раскладки, фича `serde`); `.maximizable(true)`; `.close_on_escape`;
+  `.snap(px)`; `.title_bar_extra`; `.scroll`; `.constrain_to(rect)`;
+  `bring_to_front`; `WindowResponse::{hovered, is_top, maximized, title}`;
+  `WindowTheme`.
+- **hex:** goto-выражения `eval_goto` (`+ - *`, скобки, `$`, `$start`, `$end`,
+  `$base`); `set_linked_offsets` (подсветка связанного диапазона);
+  `HexSource::next_readable`; undo-группы; инспектор f16/bf16/u24/u128/DOS-дата;
+  `SearchScope`.
+- **listing:** модуль `color` — `token_color`, `gap_color`, `dim_color`,
+  `token_underline` (реэкспорт из корня): раскраска 1:1 с виджетом для своих
+  мостов. `Knowledge: Eq`. `visual_rows_of`/`cached_lines`.
+- **graph:** `Graph::node_body_mut` + `content_version` (правка тела без
+  перераскладки, если размеры не изменились); `remove_nodes`; пульсация рёбер
+  (`GraphConfig::pulse`).
+- **modal:** `ModalOutcome::action: Option<ModalAction>` (`Primary` /
+  `Cancel` / `Dismissed(DismissReason)`); `Modal::close(ctx, id)`,
+  `is_blocking(ctx)`; `.busy(bool)`; `.initial_focus(..)`;
+  `FooterSide::dont_ask_again`; `ModalTheme`.
+- **theme-kit:** мосты `window_theme`, `modal_theme`, `prof_theme` (фичи
+  `window`/`modal`/`prof`, входят в `widgets`) рядом с `hex/listing/graph/
+  table/tab_theme`. У VectRE сейчас включены `listing, vtable, graph, tabs` —
+  для окон и модалок добавьте `window`, `modal`.
+- **egui-theme:** производные цвета `selection_fill`, `hover_overlay`,
+  `active_fill`, `link` и утилиты `contrast_ratio`/`readable_on`/`mix`.
+
+### Профайлер
+
+`egui-prof` + `useful-lib/prof-core` строятся как замена puffin и Tracy (потоки,
+кадры и фризы, память, блокировки, один формат для панели в процессе,
+viewer-а через shared memory и файлов). Спецификация:
+`useful-lib/prof-core/docs/SPEC.md`. **Фаза 0 сделана** (SPEC §14, 23.09.2026):
+выключенный профайлер — 1,4 нс; зона — 53 нс (`Instant`) / 17,9 нс (`tsc`,
+1 поток), 35/67 нс на 8/32 потоках; запрос окна на 10 млн зон ≈ 3,8 мкс;
+индексированный `Capture`, `#[profile]`, адаптер `tracing`, экспорт Chrome
+Trace, файл `.prof`. Панель: `prof_view(ui, id, &Capture, &ProfConfig,
+&ProfTheme, &mut ProfState) -> ProfEvents` с видами на egui-tabs/vtable/vtree
+и мостом `egui_theme_kit::widgets::prof_theme`. Старый API `egui-prof`
+(`ProfileView`, `ProfileTheme`) удалён. **Фаза 1 в работе:** ядро записи
+уровня Tracy, долги перечислены в SPEC §14.
+
+### Как проверить со стороны VectRE
+
+1. В egui-custom-mods: `bash scripts/check.sh` (fmt, clippy и тесты с фичами и без,
+   `cargo doc -D warnings`, сборка `egui-theme-kit` по отдельным фичам).
+2. Поправить 3 места ⚠ выше (`tools.rs:146–147`, `windows.rs:71`), затем в
+   VectRE: `cargo xtask check`.
+3. Отдельно просмотреть поведенческие пункты, которые не ловит компилятор:
+   `TabStatus::None` по умолчанию, `close_on_hover_only`, `render()` +
+   `Activated` после закрытия, коммит редактора при потере фокуса
+   (vtable/vtree), сортировка по заголовку в vtree, фокус «Отмена» у
+   Danger-модалки, `NO_DATA` в мосте графа, сдвиг цветов Night Rider /
+   `selection_ink`.
