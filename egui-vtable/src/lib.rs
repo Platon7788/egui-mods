@@ -9,7 +9,7 @@
 
 mod api;
 mod index;
-mod layout;
+pub mod layout;
 pub mod paint;
 mod state;
 mod widget;
@@ -21,8 +21,9 @@ pub use api::{
 pub use index::IndexCache;
 pub use layout::{CELL_PAD_X, SORT_ARROW_W};
 pub use paint::{
-    ICON_GAP, arrow_center, arrow_size, blend, cell_icon_size, checkbox_center, contrast_ink,
-    draw_arrow, draw_checkbox, draw_icon_texture, draw_leading_texture,
+    HEADER_PAD_X, ICON_GAP, SCROLLBAR_W, arrow_center, arrow_size, blend, cell_icon_size,
+    checkbox_center, contrast_ink, draw_arrow, draw_checkbox, draw_icon_texture,
+    draw_leading_texture,
 };
 pub use state::TableState;
-pub use widget::{HEADER_PAD_X, SCROLLBAR_W, virtual_table, virtual_table_with};
+pub use widget::{virtual_table, virtual_table_with};

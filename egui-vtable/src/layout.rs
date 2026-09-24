@@ -1,21 +1,37 @@
 //! Расчёт ширин видимых колонок за кадр.
 //!
 //! Порядок применения политик: сначала фиксированные (`Fixed`), затем `Auto`
-//! (по подписи заголовка), остаток отдаётся `Stretch` пропорционально весу.
-//! Пользовательские override-ширины из `TableState::widths` перекрывают
-//! всё, кроме нижней границы `col.min`.
+//! (по подписи заголовка) и `Chars`, остаток отдаётся `Stretch`
+//! пропорционально весу. Пользовательские override-ширины из состояния
+//! перекрывают всё, кроме нижней границы `col.min`.
+//!
+//! Общий для `egui-vtable` и `egui-vtree` — поэтому функции публичные, но
+//! `#[doc(hidden)]`: это внутренняя кухня двух крейтов, не стабильный API.
 
 use crate::api::{ColumnDef, Sizing, TableTheme};
-use crate::state::TableState;
 use egui::{FontId, Ui};
+use egui_mods_core::sanitize::finite_or;
 
 /// Горизонтальный отступ содержимого ячейки от границ колонки.
 pub const CELL_PAD_X: f32 = 6.0;
 /// Место под стрелку сортировки в заголовке.
 pub const SORT_ARROW_W: f32 = 12.0;
 
-/// Посчитать ширину `Auto`-колонки как ширину подписи заголовка + двойной
-/// [`CELL_PAD_X`]. Не аллоцирует — использует `layout_no_wrap` из painter.
+/// Высота строки из публичного `row_h`: `0`/отрицательная — 1 px, `NaN`/∞ —
+/// 20 px. Без этого `body_h / row_h = inf/NaN`, `inf as usize =
+/// usize::MAX` ломал навигацию, а `NaN` навсегда заражал прокрутку.
+#[doc(hidden)]
+#[must_use]
+pub fn sanitize_row_h(row_h: f32) -> f32 {
+    finite_or(row_h, 20.0).max(1.0)
+}
+
+/// Ширина `Auto`-колонки: подпись заголовка + двойной [`CELL_PAD_X`] +
+/// место под стрелку сортировки.
+///
+/// Аллоцирует копию подписи на раскладку (`layout_no_wrap` берёт `String`);
+/// сам galley egui кэширует между кадрами, так что это O(колонок) мелких
+/// аллокаций за кадр, не O(ячеек).
 pub(crate) fn auto_width(ui: &Ui, name: &str, font: &FontId) -> f32 {
     let galley = ui.painter().layout_no_wrap(
         name.to_owned(),
@@ -35,15 +51,19 @@ pub(crate) fn chars_width(ui: &Ui, n: u16, font: &FontId, sortable: bool) -> f32
     g.rect.width() * f32::from(n) + CELL_PAD_X * 2.0 + arrow
 }
 
-/// Итоговая ширина визуальной колонки.
+/// Итоговые ширины видимых колонок (`vis_cols` — номера в `cols`).
 ///
-/// Приоритет: `state.widths[col]` > `Fixed` > `Auto` > `Stretch(weight)`.
-/// Общая сумма может быть меньше `avail_w` (Stretch=0) или ровна ему
-/// (Stretch>0). Больше `avail_w` не бывает.
-pub(crate) fn compute_widths(
+/// Приоритет: `overrides[col]` (ресайз пользователя) > `Fixed` > `Auto` /
+/// `Chars` > `Stretch(weight)`; всё не уже `col.min`. `Stretch` делят
+/// остаток `avail_w`. Сумма **может превышать** `avail_w`: фиксированные
+/// ширины и минимумы не сжимаются, горизонтальной прокрутки нет — правые
+/// колонки просто обрезаются клипом виджета.
+#[doc(hidden)]
+#[must_use]
+pub fn compute_widths(
     vis_cols: &[usize],
     cols: &[ColumnDef],
-    state: &TableState,
+    overrides: &[Option<f32>],
     avail_w: f32,
     theme: &TableTheme,
     ui: &Ui,
@@ -51,70 +71,66 @@ pub(crate) fn compute_widths(
     let mut widths = vec![0.0_f32; vis_cols.len()];
     let mut fixed_sum = 0.0_f32;
     let mut stretch_total_weight = 0.0_f32;
-    let mut stretch_slots: Vec<usize> = Vec::new();
+    let mut stretch_count = 0usize;
 
-    // Проход 1 — Fixed / override / Auto.
+    // Проход 1 — Fixed / override / Auto / Chars.
     for (slot, &c) in vis_cols.iter().enumerate() {
         let col = &cols[c];
-        if let Some(w) = state.column_width_override(c) {
+        if let Some(w) = overrides.get(c).copied().flatten() {
             widths[slot] = w.max(col.min);
             fixed_sum += widths[slot];
             continue;
         }
-        match col.sizing {
-            Sizing::Fixed(w) => {
-                widths[slot] = w.max(col.min);
-                fixed_sum += widths[slot];
-            }
+        let w = match col.sizing {
+            Sizing::Fixed(w) => w,
             Sizing::Auto => {
                 let font = if col.mono {
                     &theme.font_mono
                 } else {
                     &theme.font_ui
                 };
-                let w = auto_width(ui, &col.name, font).max(col.min);
-                widths[slot] = w;
-                fixed_sum += w;
+                auto_width(ui, &col.name, font)
             }
-            Sizing::Chars(n) => {
-                let w = chars_width(ui, n, &theme.font_mono, col.sortable).max(col.min);
-                widths[slot] = w;
-                fixed_sum += w;
-            }
+            Sizing::Chars(n) => chars_width(ui, n, &theme.font_mono, col.sortable),
             Sizing::Stretch(weight) => {
                 stretch_total_weight += weight.max(0.0);
-                stretch_slots.push(slot);
+                stretch_count += 1;
+                continue;
             }
-        }
+        };
+        widths[slot] = w.max(col.min);
+        fixed_sum += widths[slot];
     }
 
-    // Проход 2 — Stretch делят остаток.
-    let remain = (avail_w - fixed_sum).max(0.0);
-    if stretch_total_weight > 0.0 {
-        for &slot in &stretch_slots {
-            let c = vis_cols[slot];
+    // Проход 2 — Stretch делят остаток (без override: те учтены выше).
+    if stretch_count > 0 {
+        let remain = (avail_w - fixed_sum).max(0.0);
+        for (slot, &c) in vis_cols.iter().enumerate() {
             let col = &cols[c];
             let Sizing::Stretch(weight) = col.sizing else {
-                unreachable!("slot добавлен только для Stretch");
+                continue;
             };
-            let share = remain * weight.max(0.0) / stretch_total_weight;
+            if overrides.get(c).copied().flatten().is_some() {
+                continue;
+            }
+            let share = if stretch_total_weight > 0.0 {
+                remain * weight.max(0.0) / stretch_total_weight
+            } else {
+                // Stretch есть, но все веса нулевые — поровну.
+                remain / stretch_count as f32
+            };
             widths[slot] = share.max(col.min);
-        }
-    } else if !stretch_slots.is_empty() {
-        // Stretch есть, но все веса нулевые — раздаём поровну.
-        let share = remain / stretch_slots.len() as f32;
-        for &slot in &stretch_slots {
-            let c = vis_cols[slot];
-            widths[slot] = share.max(cols[c].min);
         }
     }
     widths
 }
 
 /// Кумулятивные X-координаты левого края каждой колонки, начиная с
-/// `left_x`. Возвращает `vis_cols.len() + 1` точек — последняя это правая
+/// `left_x`. Возвращает `widths.len() + 1` точек — последняя это правая
 /// граница последней колонки.
-pub(crate) fn accumulate_xs(left_x: f32, widths: &[f32]) -> Vec<f32> {
+#[doc(hidden)]
+#[must_use]
+pub fn accumulate_xs(left_x: f32, widths: &[f32]) -> Vec<f32> {
     let mut xs = Vec::with_capacity(widths.len() + 1);
     xs.push(left_x);
     let mut acc = left_x;

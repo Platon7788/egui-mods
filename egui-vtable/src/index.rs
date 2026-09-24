@@ -1,23 +1,34 @@
-//! Кэш индекса `view_indices`: `display_order → row_in_source`.
+//! Кэш индекса `display_order → row_in_source`.
 //!
 //! Пересобирается **только** при смене ключа `(len, rows_version, filter,
-//! sort)`. За кадр — ноль сортировок и ноль клонов строк, как требует §4.2
+//! sort, mask)`. За кадр — ноль сортировок и ноль клонов строк, как требует §4.2
 //! плана.
 //!
-//! ## Fast-path для стриминга (100k+ pkt/sec)
+//! ## Представление
 //!
-//! Когда `filter.is_empty()` и `sort.is_none()` — это identity-режим,
-//! `view[i] = i`. В таком режиме мы:
+//! - **Identity** (фильтр пуст, сортировки нет): `view[i] = i` — хранится
+//!   одно число `n`, массив `0..n` не материализуется вовсе. Рост/усечение
+//!   источника — O(1).
+//! - **Mapped**: явный `Vec<usize>`. Если сортировки нет (только фильтр),
+//!   индексы возрастают — позиция строки ищется бинарным поиском, а
+//!   дописанный хвост источника фильтруется инкрементально (стриминг с
+//!   активным фильтром — O(Δ), не O(n) на каждое добавление).
 //!
-//! - при первом заполнении делаем `view.extend(0..n)` (один раз);
-//! - при последующих кадрах, если `len` вырос — `extend(old_len..new_len)`
-//!   (incremental append, O(delta), обычно O(1));
-//! - если `len` уменьшился — `truncate(new_len)` (O(1)).
+//! Полный rebuild нужен только при смене filter/sort/rows_version, при
+//! изменении длины под сортировкой, при смене внешней маски не
+//! «дописыванием» и после `take_view` без `restore_view`.
 //!
-//! Полный rebuild нужен только при смене filter/sort/rows_version.
+//! ## Внешняя маска строк
+//!
+//! Строка видна, если `mask[i] == true` (строки за концом маски скрыты) и
+//! она прошла строковый фильтр. Маска — неизменяемый `Arc<[bool]>`: пока
+//! кэш держит клон `Arc`, содержимое поменяться не может, поэтому смена
+//! маски узнаётся по указателю. Новая маска, продолжающая старую (старая —
+//! её префикс, типичный стриминг), без сортировки дописывает только
+//! открывшийся хвост — O(Δ) вызовов фильтра.
 
 use crate::api::TableRowCtx;
-use std::cmp::Ordering;
+use std::sync::{Arc, OnceLock};
 
 /// Ключ кэша индекса. `sort` — `(col, ascending)`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -26,13 +37,126 @@ pub(crate) struct IndexKey {
     pub(crate) rows_version: u64,
     pub(crate) filter: String,
     pub(crate) sort: Option<(usize, bool)>,
+    /// Сортировка «внешняя» (`ColumnDef::sort_external`) — порядок
+    /// источника. Часть ключа: смена флага колонки меняет представление.
+    pub(crate) external: bool,
+    /// Внешняя маска строк (сравнивается по указателю `Arc`).
+    pub(crate) mask: Option<Arc<[bool]>>,
+}
+
+/// Та же ли маска: обе отсутствуют или один и тот же `Arc`.
+fn same_mask(a: Option<&Arc<[bool]>>, b: Option<&Arc<[bool]>>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        _ => false,
+    }
+}
+
+/// Строка `i` проходит маску (за концом маски — скрыта) и фильтр (пустой
+/// фильтр `matches` не зовёт).
+fn passes<C: ?Sized, R: TableRowCtx<C>>(
+    mask: Option<&[bool]>,
+    i: usize,
+    row: &R,
+    ctx: &C,
+    filter: &str,
+) -> bool {
+    mask.is_none_or(|m| m.get(i).copied().unwrap_or(false))
+        && (filter.is_empty() || row.matches(ctx, filter))
+}
+
+/// Внутреннее представление отображения.
+#[derive(Clone, Debug)]
+pub(crate) enum ViewRepr {
+    /// `display == source`, `0..n`.
+    Identity(usize),
+    /// Явный список; `ascending` — индексы строго возрастают (нет
+    /// сортировки), позиция ищется бинарным поиском.
+    Mapped { idx: Vec<usize>, ascending: bool },
+}
+
+impl Default for ViewRepr {
+    fn default() -> Self {
+        Self::Identity(0)
+    }
+}
+
+impl ViewRepr {
+    pub(crate) fn as_ref(&self) -> ViewRef<'_> {
+        match self {
+            Self::Identity(n) => ViewRef::Identity(*n),
+            Self::Mapped { idx, ascending } => ViewRef::Mapped(idx, *ascending),
+        }
+    }
+}
+
+/// Заимствованный взгляд на отображение — то, с чем работает виджет за
+/// кадр. `Copy`: передаётся по значению, без клонов массива.
+#[derive(Copy, Clone, Debug)]
+pub(crate) enum ViewRef<'a> {
+    Identity(usize),
+    Mapped(&'a [usize], bool),
+}
+
+impl ViewRef<'_> {
+    pub(crate) fn len(self) -> usize {
+        match self {
+            Self::Identity(n) => n,
+            Self::Mapped(v, _) => v.len(),
+        }
+    }
+
+    /// Индекс источника на позиции `display`.
+    pub(crate) fn get(self, display: usize) -> Option<usize> {
+        match self {
+            Self::Identity(n) => (display < n).then_some(display),
+            Self::Mapped(v, _) => v.get(display).copied(),
+        }
+    }
+
+    /// Позиция строки источника в отображении: O(1) для identity,
+    /// O(log n) для фильтра без сортировки, O(n) под сортировкой (зовётся
+    /// разово — `scroll_to`, открытие редактора, навигация).
+    pub(crate) fn position(self, src: usize) -> Option<usize> {
+        match self {
+            Self::Identity(n) => (src < n).then_some(src),
+            Self::Mapped(v, true) => v.binary_search(&src).ok(),
+            Self::Mapped(v, false) => v.iter().position(|&s| s == src),
+        }
+    }
+
+    /// Порядок отображения совпадает с порядком источника.
+    pub(crate) fn is_ascending(self) -> bool {
+        matches!(self, Self::Identity(_) | Self::Mapped(_, true))
+    }
+
+    pub(crate) fn iter(self) -> impl Iterator<Item = usize> {
+        (0..self.len()).map(move |d| match self {
+            Self::Identity(_) => d,
+            Self::Mapped(v, _) => v[d],
+        })
+    }
 }
 
 /// Кэш переупорядоченных/отфильтрованных индексов.
 #[derive(Clone, Debug, Default)]
 pub struct IndexCache {
     pub(crate) key: IndexKey,
-    pub(crate) view: Vec<usize>,
+    pub(crate) repr: ViewRepr,
+    /// Запасной буфер: `Mapped` → `Identity` не выбрасывает аллокацию.
+    spare: Vec<usize>,
+    /// Растёт при любом изменении отображения (rebuild, дописывание,
+    /// усечение). Ключ кэша позиции курсора в виджете.
+    generation: u64,
+    /// Отображение вынуто виджетом на кадр (`take_view`). Если кадр не
+    /// вернул его (паника в `TableRow::cell` у потребителя), следующий
+    /// `ensure` обязан пересобрать, а не отдать пустоту.
+    taken: bool,
+    /// Лениво материализованный `0..n` — только для [`Self::view`] в
+    /// identity-режиме. Виджет его не трогает. Однажды созданный,
+    /// поддерживается инкрементально.
+    identity_slice: OnceLock<Vec<usize>>,
     /// Счётчик пересборок — только для тестов, стабилизирует поведение под
     /// проверкой «индекс не пересчитан без смены ключа».
     #[cfg(test)]
@@ -40,9 +164,10 @@ pub struct IndexCache {
 }
 
 impl IndexCache {
-    /// Пересобрать при необходимости; вернуть срез актуальных индексов.
+    /// Пересобрать при необходимости и вернуть актуальное отображение.
     /// `sort_external` — сортировка по этой колонке «внешняя»: индекс
     /// остаётся в порядке источника.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn ensure<C: ?Sized, R: TableRowCtx<C>>(
         &mut self,
         rows: &[R],
@@ -51,46 +176,115 @@ impl IndexCache {
         filter: &str,
         sort: Option<(usize, bool)>,
         sort_external: bool,
-    ) -> &[usize] {
-        let effective_sort = if sort_external { None } else { sort };
-        let is_identity = filter.is_empty() && effective_sort.is_none();
-        let key_matches = self.key.rows_version == rows_version
+        mask: Option<&Arc<[bool]>>,
+    ) -> ViewRef<'_> {
+        let n = rows.len();
+        let eff_sort = if sort_external { None } else { sort };
+        let key_matches = !self.taken
+            && self.key.rows_version == rows_version
             && self.key.filter == filter
-            && self.key.sort == sort;
+            && self.key.sort == sort
+            && self.key.external == sort_external;
+        let mask_same = same_mask(self.key.mask.as_ref(), mask);
 
-        if is_identity && key_matches {
-            // Streaming fast-path: только длина сменилась в identity-режиме.
-            // Не делаем полный rebuild, а инкрементально дотягиваем/обрезаем
-            // view. При 100k pkt/sec стриминге через `RingBuffer` (len ≡ cap)
-            // это вообще no-op.
-            let new_len = rows.len();
-            let cur_len = self.view.len();
-            if new_len != cur_len {
-                if new_len > cur_len {
-                    self.view.extend(cur_len..new_len);
-                } else {
-                    self.view.truncate(new_len);
-                }
-                self.key.len = new_len;
-                #[cfg(test)]
-                self.rebuilds.set(self.rebuilds.get() + 1);
+        if key_matches && (mask_same || self.extend_mask(rows, ctx, filter, mask)) {
+            if self.key.len != n && !self.adjust_len(rows, ctx, filter, n) {
+                self.rebuild(rows, ctx, filter, eff_sort, mask.map(|m| &m[..]));
             }
-            return &self.view;
+        } else {
+            self.rebuild(rows, ctx, filter, eff_sort, mask.map(|m| &m[..]));
+            self.key.rows_version = rows_version;
+            if self.key.filter != filter {
+                self.key.filter.clear();
+                self.key.filter.push_str(filter);
+            }
+            self.key.sort = sort;
+            self.key.external = sort_external;
+            self.key.mask = mask.cloned();
         }
+        self.key.len = n;
+        self.repr.as_ref()
+    }
 
-        let need_rebuild = !key_matches || self.key.len != rows.len();
-        if need_rebuild {
-            self.rebuild(rows, ctx, filter, effective_sort);
-            self.key = IndexKey {
-                len: rows.len(),
-                rows_version,
-                filter: filter.to_owned(),
-                sort,
-            };
-            #[cfg(test)]
-            self.rebuilds.set(self.rebuilds.get() + 1);
+    /// Маска сменилась «дописыванием»: старая — префикс новой, отображение
+    /// в порядке источника. Тогда видимые строки старой маски не меняются,
+    /// а строки `[старая длина маски, длина источника)` (раньше скрытые
+    /// как «за концом маски») проверяются заново — O(Δ). Иначе `false` —
+    /// нужен rebuild. При успехе ключ маски обновлён.
+    fn extend_mask<C: ?Sized, R: TableRowCtx<C>>(
+        &mut self,
+        rows: &[R],
+        ctx: &C,
+        filter: &str,
+        mask: Option<&Arc<[bool]>>,
+    ) -> bool {
+        let (Some(old), Some(new)) = (self.key.mask.as_ref(), mask) else {
+            return false;
+        };
+        let ViewRepr::Mapped {
+            idx,
+            ascending: true,
+        } = &mut self.repr
+        else {
+            return false;
+        };
+        if new.len() < old.len() || new[..old.len()] != old[..] {
+            return false;
         }
-        &self.view
+        // Строки, которые уже были в источнике на момент прошлой сборки;
+        // более новые добавит `adjust_len` по новой маске.
+        let from = old.len().min(self.key.len).min(rows.len());
+        let to = new.len().min(self.key.len).min(rows.len());
+        for (k, r) in rows[from..to].iter().enumerate() {
+            if passes(Some(new), from + k, r, ctx, filter) {
+                idx.push(from + k);
+            }
+        }
+        self.key.mask = Some(Arc::clone(new));
+        self.bump();
+        true
+    }
+
+    /// Streaming fast-path: сменилась только длина источника. Identity —
+    /// O(1); фильтр/маска без сортировки — проверяем лишь дописанный хвост
+    /// (или отрезаем ушедший). Под сортировкой — `false`, нужен rebuild.
+    fn adjust_len<C: ?Sized, R: TableRowCtx<C>>(
+        &mut self,
+        rows: &[R],
+        ctx: &C,
+        filter: &str,
+        n: usize,
+    ) -> bool {
+        let old = self.key.len;
+        if let ViewRepr::Identity(_) = self.repr {
+            self.set_identity(n);
+            self.bump();
+            return true;
+        }
+        match &mut self.repr {
+            ViewRepr::Identity(_) => {}
+            ViewRepr::Mapped {
+                idx,
+                ascending: true,
+            } => {
+                if n > old {
+                    let mask = self.key.mask.as_deref();
+                    for (k, r) in rows[old..].iter().enumerate() {
+                        if passes(mask, old + k, r, ctx, filter) {
+                            idx.push(old + k);
+                        }
+                    }
+                } else {
+                    let cut = idx.partition_point(|&i| i < n);
+                    idx.truncate(cut);
+                }
+            }
+            ViewRepr::Mapped {
+                ascending: false, ..
+            } => return false,
+        }
+        self.bump();
+        true
     }
 
     fn rebuild<C: ?Sized, R: TableRowCtx<C>>(
@@ -99,59 +293,133 @@ impl IndexCache {
         ctx: &C,
         filter: &str,
         sort: Option<(usize, bool)>,
+        mask: Option<&[bool]>,
     ) {
-        self.view.clear();
-        self.view.reserve(rows.len());
-        if filter.is_empty() {
-            self.view.extend(0..rows.len());
+        self.taken = false;
+        if filter.is_empty() && sort.is_none() && mask.is_none() {
+            self.set_identity(rows.len());
+            self.bump();
+            return;
+        }
+        let mut idx = match std::mem::take(&mut self.repr) {
+            ViewRepr::Mapped { idx, .. } => idx,
+            ViewRepr::Identity(_) => std::mem::take(&mut self.spare),
+        };
+        idx.clear();
+        if filter.is_empty() && mask.is_none() {
+            idx.extend(0..rows.len());
         } else {
-            for (i, r) in rows.iter().enumerate() {
-                if r.matches(ctx, filter) {
-                    self.view.push(i);
-                }
-            }
+            idx.extend(
+                rows.iter()
+                    .enumerate()
+                    .filter(|&(i, r)| passes(mask, i, r, ctx, filter))
+                    .map(|(i, _)| i),
+            );
         }
         if let Some((col, asc)) = sort {
             // Одна сортировка: направление — через `compare_dir` (строка
             // сама решает, что делать с «неизвестными» при убывании),
-            // ничья — по исходному индексу (стабильность).
-            self.view.sort_by(|&a, &b| {
-                let ord = rows[a].compare_dir(ctx, &rows[b], col, asc);
-                if ord == Ordering::Equal {
-                    a.cmp(&b)
-                } else {
-                    ord
-                }
+            // ничья — по исходному индексу (стабильность). Контракт
+            // `TableRow::compare` — полный порядок: иначе `sort_by`
+            // (Rust ≥ 1.81) вправе паниковать.
+            idx.sort_by(|&a, &b| {
+                rows[a]
+                    .compare_dir(ctx, &rows[b], col, asc)
+                    .then_with(|| a.cmp(&b))
             });
+        }
+        self.repr = ViewRepr::Mapped {
+            idx,
+            ascending: sort.is_none(),
+        };
+        self.bump();
+    }
+
+    /// Перейти в identity `0..n`, сохранив буфер `Mapped` про запас и
+    /// поддержав материализованный срез [`Self::view`], если он есть.
+    fn set_identity(&mut self, n: usize) {
+        if let ViewRepr::Mapped { idx, .. } =
+            std::mem::replace(&mut self.repr, ViewRepr::Identity(n))
+        {
+            self.spare = idx;
+        }
+        if let Some(v) = self.identity_slice.get_mut() {
+            let m = v.len();
+            if n > m {
+                v.extend(m..n);
+            } else {
+                v.truncate(n);
+            }
         }
     }
 
+    fn bump(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        #[cfg(test)]
+        self.rebuilds.set(self.rebuilds.get() + 1);
+    }
+
+    /// Вынуть отображение на кадр: виджету нужен `&mut TableState` рядом
+    /// с заимствованием индекса — вместо `to_vec()` (O(n) копия каждый
+    /// кадр) массив перемещается и возвращается [`Self::restore_view`].
+    pub(crate) fn take_view(&mut self) -> ViewRepr {
+        self.taken = true;
+        std::mem::take(&mut self.repr)
+    }
+
+    pub(crate) fn restore_view(&mut self, repr: ViewRepr) {
+        self.repr = repr;
+        self.taken = false;
+    }
+
+    pub(crate) fn view_ref(&self) -> ViewRef<'_> {
+        self.repr.as_ref()
+    }
+
+    /// Поколение отображения — меняется вместе с его содержимым.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// Срез индексов `display → source` (как нарисовано).
+    ///
+    /// В identity-режиме (без фильтра и сортировки) виджет массив не
+    /// держит; первый вызов материализует `0..n` (O(n) один раз), дальше
+    /// он поддерживается инкрементально. Если нужна только длина или
+    /// отдельные позиции — [`Self::len`] / [`Self::source_at`] /
+    /// [`Self::iter`] обходятся без этого.
     #[must_use]
     pub fn view(&self) -> &[usize] {
-        &self.view
+        match &self.repr {
+            ViewRepr::Identity(n) => {
+                let v = self.identity_slice.get_or_init(|| (0..*n).collect());
+                // Инвариант `set_identity`: длина среза == n. `min` — страховка.
+                &v[..(*n).min(v.len())]
+            }
+            ViewRepr::Mapped { idx, .. } => idx,
+        }
     }
 
     /// Число видимых строк.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.view.len()
+        self.repr.as_ref().len()
     }
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.view.is_empty()
+        self.len() == 0
     }
 
     /// Итератор view→source.
     pub fn iter(&self) -> impl Iterator<Item = usize> + '_ {
-        self.view.iter().copied()
+        self.repr.as_ref().iter()
     }
 
     /// Индекс строки в исходных данных по позиции в отображении.
     #[must_use]
     pub fn source_at(&self, display: usize) -> Option<usize> {
-        self.view.get(display).copied()
+        self.repr.as_ref().get(display)
     }
 }
 
@@ -159,6 +427,7 @@ impl IndexCache {
 mod tests {
     use super::*;
     use crate::api::TableRow;
+    use std::cmp::Ordering;
 
     struct R(i32, String);
     impl TableRow for R {
@@ -185,18 +454,28 @@ mod tests {
         ]
     }
 
+    fn collect(v: ViewRef<'_>) -> Vec<usize> {
+        v.iter().collect()
+    }
+
     #[test]
     fn identity_when_no_filter_no_sort() {
         let rows = data();
         let mut c = IndexCache::default();
-        assert_eq!(c.ensure(&rows, &(), 0, "", None, false), &[0, 1, 2, 3, 4]);
+        let v = c.ensure(&rows, &(), 0, "", None, false, None);
+        assert!(
+            matches!(v, ViewRef::Identity(5)),
+            "identity не материализуется"
+        );
+        assert_eq!(collect(v), vec![0, 1, 2, 3, 4]);
+        assert_eq!(c.view(), &[0, 1, 2, 3, 4], "view() материализует лениво");
     }
 
     #[test]
     fn ascending_sort_by_int() {
         let rows = data();
         let mut c = IndexCache::default();
-        let view = c.ensure(&rows, &(), 0, "", Some((0, true)), false).to_vec();
+        let view = collect(c.ensure(&rows, &(), 0, "", Some((0, true)), false, None));
         let ints: Vec<i32> = view.iter().map(|&i| rows[i].0).collect();
         assert_eq!(ints, vec![1, 2, 3, 4, 5]);
     }
@@ -205,9 +484,7 @@ mod tests {
     fn descending_sort_by_int() {
         let rows = data();
         let mut c = IndexCache::default();
-        let view = c
-            .ensure(&rows, &(), 0, "", Some((0, false)), false)
-            .to_vec();
+        let view = collect(c.ensure(&rows, &(), 0, "", Some((0, false)), false, None));
         let ints: Vec<i32> = view.iter().map(|&i| rows[i].0).collect();
         assert_eq!(ints, vec![5, 4, 3, 2, 1]);
     }
@@ -217,17 +494,18 @@ mod tests {
         let rows = data();
         let mut c = IndexCache::default();
         // Ищем 'a' — попадают alpha, Bravo, Charlie, delta.
-        let view = c.ensure(&rows, &(), 0, "a", None, false).to_vec();
+        let view = collect(c.ensure(&rows, &(), 0, "a", None, false, None));
         assert_eq!(view, vec![0, 1, 2, 3]);
+        assert_eq!(c.view(), &[0, 1, 2, 3]);
     }
 
     #[test]
     fn no_rebuild_on_same_key() {
         let rows = data();
         let mut c = IndexCache::default();
-        c.ensure(&rows, &(), 0, "", Some((0, true)), false);
+        c.ensure(&rows, &(), 0, "", Some((0, true)), false, None);
         let n1 = c.rebuilds.get();
-        c.ensure(&rows, &(), 0, "", Some((0, true)), false);
+        c.ensure(&rows, &(), 0, "", Some((0, true)), false, None);
         let n2 = c.rebuilds.get();
         assert_eq!(n1, n2, "тот же ключ — тот же кэш");
     }
@@ -236,10 +514,29 @@ mod tests {
     fn rebuild_on_version_bump() {
         let rows = data();
         let mut c = IndexCache::default();
-        c.ensure(&rows, &(), 0, "", None, false);
+        c.ensure(&rows, &(), 0, "", None, false, None);
         let n1 = c.rebuilds.get();
-        c.ensure(&rows, &(), 1, "", None, false);
+        c.ensure(&rows, &(), 1, "", None, false, None);
         assert_eq!(c.rebuilds.get(), n1 + 1);
+    }
+
+    #[test]
+    fn position_is_consistent_with_get_in_every_mode() {
+        let rows = data();
+        for (filter, sort) in [
+            ("", None),
+            ("a", None),
+            ("", Some((0, true))),
+            ("e", Some((1, false))),
+        ] {
+            let mut c = IndexCache::default();
+            let v = c.ensure(&rows, &(), 0, filter, sort, false, None);
+            for d in 0..v.len() {
+                let s = v.get(d).unwrap();
+                assert_eq!(v.position(s), Some(d), "{filter:?} {sort:?}");
+            }
+            assert_eq!(v.get(v.len()), None);
+        }
     }
 
     // ─── Streaming fast-path тесты ──────────────────────────────────
@@ -247,26 +544,44 @@ mod tests {
     #[test]
     fn streaming_identity_grows_incrementally() {
         // 100k pkt/sec: len растёт, filter/sort пустые, rows_version НЕ
-        // бампится (правильный streaming паттерн). Индексы должны
-        // расширяться инкрементально, `view.len()` следовать `rows.len()`.
+        // бампится (правильный streaming паттерн). Отображение следует
+        // за `rows.len()`, не материализуя массив.
         let mut rows: Vec<R> = Vec::new();
         let mut c = IndexCache::default();
         for i in 0..1000_i32 {
             rows.push(R(i, format!("s{i}")));
-            let v = c.ensure(&rows, &(), 0, "", None, false);
+            let v = c.ensure(&rows, &(), 0, "", None, false, None);
             assert_eq!(v.len(), rows.len());
-            // Проверяем «view[k] == k» для последнего добавленного.
-            assert_eq!(v[rows.len() - 1], rows.len() - 1);
+            assert_eq!(v.get(rows.len() - 1), Some(rows.len() - 1));
         }
+    }
+
+    #[test]
+    fn materialized_identity_slice_follows_length() {
+        let mut rows: Vec<R> = (0..10_i32).map(|i| R(i, format!("s{i}"))).collect();
+        let mut c = IndexCache::default();
+        c.ensure(&rows, &(), 0, "", None, false, None);
+        assert_eq!(c.view().len(), 10);
+        rows.push(R(10, "s10".into()));
+        c.ensure(&rows, &(), 0, "", None, false, None);
+        assert_eq!(c.view(), (0..11).collect::<Vec<_>>().as_slice());
+        rows.truncate(3);
+        c.ensure(&rows, &(), 0, "", None, false, None);
+        assert_eq!(c.view(), &[0, 1, 2]);
+        // Через Mapped и обратно — срез снова совпадает с длиной.
+        c.ensure(&rows, &(), 0, "s", None, false, None);
+        rows.push(R(3, "s3".into()));
+        c.ensure(&rows, &(), 0, "", None, false, None);
+        assert_eq!(c.view(), &[0, 1, 2, 3]);
     }
 
     #[test]
     fn streaming_identity_shrinks_on_truncate() {
         let mut rows: Vec<R> = (0..500_i32).map(|i| R(i, format!("s{i}"))).collect();
         let mut c = IndexCache::default();
-        c.ensure(&rows, &(), 0, "", None, false);
+        c.ensure(&rows, &(), 0, "", None, false, None);
         rows.truncate(200);
-        let v = c.ensure(&rows, &(), 0, "", None, false);
+        let v = c.ensure(&rows, &(), 0, "", None, false, None);
         assert_eq!(v.len(), 200);
     }
 
@@ -274,11 +589,10 @@ mod tests {
     fn streaming_identity_no_extra_rebuild_when_len_same() {
         let rows: Vec<R> = (0..100_i32).map(|i| R(i, format!("s{i}"))).collect();
         let mut c = IndexCache::default();
-        c.ensure(&rows, &(), 0, "", None, false);
+        c.ensure(&rows, &(), 0, "", None, false, None);
         let n1 = c.rebuilds.get();
-        // 100k раз проверяем тот же самый снапшот — ни одного rebuild.
         for _ in 0..1000 {
-            c.ensure(&rows, &(), 0, "", None, false);
+            c.ensure(&rows, &(), 0, "", None, false, None);
         }
         assert_eq!(
             n1,
@@ -288,15 +602,197 @@ mod tests {
     }
 
     #[test]
+    fn streaming_with_filter_filters_only_the_tail() {
+        // Активный фильтр + дописывание: проверяем только новые строки —
+        // `matches` зовётся Δ раз, а не n.
+        use std::cell::Cell;
+        thread_local!(static CALLS: Cell<usize> = const { Cell::new(0) });
+        struct C(usize);
+        impl TableRow for C {
+            fn cell(&self, _c: usize, _o: &mut String) {}
+            fn compare(&self, o: &Self, _c: usize) -> Ordering {
+                self.0.cmp(&o.0)
+            }
+            fn matches(&self, _s: &str) -> bool {
+                CALLS.with(|c| c.set(c.get() + 1));
+                self.0.is_multiple_of(2)
+            }
+        }
+        let mut rows: Vec<C> = (0..1000).map(C).collect();
+        let mut c = IndexCache::default();
+        assert_eq!(c.ensure(&rows, &(), 0, "x", None, false, None).len(), 500);
+        CALLS.with(|c| c.set(0));
+        rows.extend((1000..1010).map(C));
+        let v = c.ensure(&rows, &(), 0, "x", None, false, None);
+        assert_eq!(v.len(), 505);
+        assert_eq!(v.get(504), Some(1008));
+        assert_eq!(CALLS.with(Cell::get), 10, "фильтруется только хвост");
+        // Усечение источника отрезает хвост отображения без прохода.
+        rows.truncate(10);
+        let v = c.ensure(&rows, &(), 0, "x", None, false, None);
+        assert_eq!(collect(v), vec![0, 2, 4, 6, 8]);
+        assert_eq!(CALLS.with(Cell::get), 10);
+    }
+
+    // ─── Внешняя маска ───────────────────────────────────────────────
+
+    fn mask(bits: &[bool]) -> Arc<[bool]> {
+        Arc::from(bits)
+    }
+
+    #[test]
+    fn mask_hides_rows_and_combines_with_filter_and_sort() {
+        let rows = data();
+        let mut c = IndexCache::default();
+        let m = mask(&[true, false, true, true]); // строка 4 — за концом
+        let v = collect(c.ensure(&rows, &(), 0, "", None, false, Some(&m)));
+        assert_eq!(v, vec![0, 2, 3], "за концом маски — скрыта");
+        // Фильтр «a»: alpha, Bravo, Charlie, delta → ∩ маска.
+        let v = collect(c.ensure(&rows, &(), 0, "a", None, false, Some(&m)));
+        assert_eq!(v, vec![0, 2, 3]);
+        let v = collect(c.ensure(&rows, &(), 0, "", Some((0, false)), false, Some(&m)));
+        let ints: Vec<i32> = v.iter().map(|&i| rows[i].0).collect();
+        assert_eq!(ints, vec![5, 3, 2], "сортировка по видимым");
+        // Маску сняли — снова identity.
+        let v = c.ensure(&rows, &(), 0, "", None, false, None);
+        assert!(matches!(v, ViewRef::Identity(5)));
+    }
+
+    #[test]
+    fn same_mask_arc_is_a_cache_hit_and_new_arc_rebuilds() {
+        let rows = data();
+        let mut c = IndexCache::default();
+        let m = mask(&[true, true, false, true, true]);
+        c.ensure(&rows, &(), 0, "", None, false, Some(&m));
+        let n = c.rebuilds.get();
+        c.ensure(&rows, &(), 0, "", None, false, Some(&m));
+        assert_eq!(c.rebuilds.get(), n, "тот же Arc — без пересборки");
+        let other = mask(&[false, true, false, true, true]);
+        let v = collect(c.ensure(&rows, &(), 0, "", None, false, Some(&other)));
+        assert_eq!(v, vec![1, 3, 4]);
+        assert_eq!(c.rebuilds.get(), n + 1, "другая маска — одна пересборка");
+    }
+
+    #[test]
+    fn extended_mask_and_streaming_tail_are_incremental() {
+        use std::cell::Cell;
+        thread_local!(static CALLS: Cell<usize> = const { Cell::new(0) });
+        struct C(usize);
+        impl TableRow for C {
+            fn cell(&self, _c: usize, _o: &mut String) {}
+            fn compare(&self, o: &Self, _c: usize) -> Ordering {
+                self.0.cmp(&o.0)
+            }
+            fn matches(&self, _s: &str) -> bool {
+                CALLS.with(|c| c.set(c.get() + 1));
+                true
+            }
+        }
+        let mut rows: Vec<C> = (0..100).map(C).collect();
+        let even: Vec<bool> = (0..100).map(|i| i % 2 == 0).collect();
+        let mut c = IndexCache::default();
+        assert_eq!(
+            c.ensure(&rows, &(), 0, "x", None, false, Some(&mask(&even[..50])))
+                .len(),
+            25,
+            "строки 50.. — за концом маски"
+        );
+        CALLS.with(|c| c.set(0));
+        // Маска дописана до 100: проверяются только строки 50..100.
+        let v = collect(c.ensure(&rows, &(), 0, "x", None, false, Some(&mask(&even))));
+        assert_eq!(v.len(), 50);
+        assert_eq!(v, (0..100).step_by(2).collect::<Vec<_>>());
+        assert_eq!(
+            CALLS.with(Cell::get),
+            25,
+            "фильтр — только по открывшемуся хвосту"
+        );
+        // Источник дописан, маска та же — новые строки за её концом скрыты.
+        let full = mask(&even);
+        c.ensure(&rows, &(), 0, "x", None, false, Some(&full));
+        rows.extend((100..110).map(C));
+        assert_eq!(
+            c.ensure(&rows, &(), 0, "x", None, false, Some(&full)).len(),
+            50
+        );
+        // Маска догнала источник — снова дописывание без полного прохода.
+        let longer: Vec<bool> = (0..110).map(|i| i % 2 == 0).collect();
+        let n = c.rebuilds.get();
+        CALLS.with(|c| c.set(0));
+        let v = c.ensure(&rows, &(), 0, "x", None, false, Some(&mask(&longer)));
+        assert_eq!(v.len(), 55);
+        assert_eq!(v.get(54), Some(108));
+        assert_eq!(CALLS.with(Cell::get), 5);
+        assert_eq!(c.rebuilds.get(), n + 1, "одно поколение, не полный rebuild");
+        // Префикс не совпал — честная пересборка.
+        let mut changed = longer.clone();
+        changed[0] = false;
+        let v = c.ensure(&rows, &(), 0, "x", None, false, Some(&mask(&changed)));
+        assert_eq!(v.len(), 54);
+        assert_eq!(v.get(0), Some(2));
+    }
+
+    #[test]
     fn sort_forces_full_rebuild_on_len_change() {
-        // В non-identity режиме fast-path НЕ работает: смена len должна
+        // Под сортировкой fast-path НЕ работает: смена len должна
         // триггерить полный rebuild.
         let mut rows: Vec<R> = (0..10_i32).map(|i| R(i, format!("s{i}"))).collect();
         let mut c = IndexCache::default();
-        c.ensure(&rows, &(), 0, "", Some((0, true)), false);
+        c.ensure(&rows, &(), 0, "", Some((0, true)), false, None);
         let n1 = c.rebuilds.get();
-        rows.push(R(100, "s100".into()));
-        c.ensure(&rows, &(), 0, "", Some((0, true)), false);
+        rows.push(R(-1, "s100".into()));
+        let v = c.ensure(&rows, &(), 0, "", Some((0, true)), false, None);
+        assert_eq!(v.get(0), Some(10), "новая строка встала по порядку");
         assert_eq!(c.rebuilds.get(), n1 + 1, "sort — rebuild обязателен");
+    }
+
+    #[test]
+    fn taken_view_forces_rebuild_if_not_restored() {
+        let rows = data();
+        let mut c = IndexCache::default();
+        c.ensure(&rows, &(), 0, "a", None, false, None);
+        let _lost = c.take_view(); // «паника» между take и restore
+        assert_eq!(c.ensure(&rows, &(), 0, "a", None, false, None).len(), 4);
+    }
+
+    #[test]
+    fn external_flag_is_part_of_key() {
+        let rows = data();
+        let mut c = IndexCache::default();
+        let v = collect(c.ensure(&rows, &(), 0, "", Some((0, true)), true, None));
+        assert_eq!(v, vec![0, 1, 2, 3, 4], "внешняя — порядок источника");
+        let v = collect(c.ensure(&rows, &(), 0, "", Some((0, true)), false, None));
+        assert_eq!(v, vec![1, 2, 0, 4, 3], "стала внутренней — пересобрали");
+    }
+
+    #[test]
+    fn total_cmp_float_sort_with_nan_does_not_panic() {
+        // Контракт `compare` — полный порядок. Для f64 это `total_cmp`
+        // (NaN — в конце), а не `partial_cmp().unwrap()`.
+        struct F(f64);
+        impl TableRow for F {
+            fn cell(&self, _c: usize, _o: &mut String) {}
+            fn compare(&self, o: &Self, _c: usize) -> Ordering {
+                self.0.total_cmp(&o.0)
+            }
+            fn matches(&self, _s: &str) -> bool {
+                true
+            }
+        }
+        let rows: Vec<F> = (0..200)
+            .map(|i| {
+                F(if i % 7 == 0 {
+                    f64::NAN
+                } else {
+                    f64::from(100 - i)
+                })
+            })
+            .collect();
+        let mut c = IndexCache::default();
+        let v = collect(c.ensure(&rows, &(), 0, "", Some((0, true)), false, None));
+        let vals: Vec<f64> = v.iter().map(|&i| rows[i].0).collect();
+        let first_nan = vals.iter().position(|x| x.is_nan()).unwrap();
+        assert!(vals[first_nan..].iter().all(|x| x.is_nan()), "NaN в хвосте");
+        assert!(vals[..first_nan].windows(2).all(|w| w[0] <= w[1]));
     }
 }

@@ -20,6 +20,9 @@ struct Row {
     color_tag: Option<Color32>,
     /// Состояние чекбокса.
     selected: bool,
+    /// Дробная метрика; у части строк неизвестна (`NaN`) — пример
+    /// сортировки `f64` через `total_cmp`.
+    ratio: f64,
 }
 
 impl TableRow for Row {
@@ -44,6 +47,13 @@ impl TableRow for Row {
                 _ => out.push('•'),
             },
             6 => out.push_str("Open"),
+            7 => {
+                if self.ratio.is_nan() {
+                    out.push('—');
+                } else {
+                    let _ = write!(out, "{:.3}", self.ratio);
+                }
+            }
             _ => {}
         }
     }
@@ -77,6 +87,10 @@ impl TableRow for Row {
             2 => self.size.cmp(&other.size),
             3 => self.kind.cmp(other.kind),
             4 => self.selected.cmp(&other.selected),
+            // `compare` обязан задавать ПОЛНЫЙ порядок: `partial_cmp().unwrap()`
+            // паникует на NaN, а несогласованный порядок роняет `sort_by`
+            // (Rust ≥ 1.81). `total_cmp` — полный порядок для f64 (NaN в конце).
+            7 => self.ratio.total_cmp(&other.ratio),
             _ => Ordering::Equal,
         }
     }
@@ -105,6 +119,11 @@ fn make_rows(n: usize) -> Vec<Row> {
                 kind: k,
                 color_tag: tag,
                 selected: false,
+                ratio: if i % 13 == 0 {
+                    f64::NAN
+                } else {
+                    (i as f64 * 0.618_033_988_75).fract()
+                },
             }
         })
         .collect()
@@ -155,6 +174,10 @@ impl App {
                 .fixed(80.0)
                 .align(Align::Center)
                 .sortable(false),
+            ColumnDef::new("Ratio")
+                .fixed(70.0)
+                .mono(true)
+                .align(Align::Right),
         ];
         let theme = TableTheme {
             font_ui: FontId::proportional(14.0),

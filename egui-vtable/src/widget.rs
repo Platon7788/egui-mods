@@ -3,31 +3,20 @@
 //! Разбиение на этапы — сверху вниз в теле функции, чтобы читалось как
 //! алгоритм, а не как ORM: (1) кэш индекса, (2) геометрия, (3) ширины,
 //! (4) вход прокрутки, (5) фокус, (6) заголовок, (7) видимые строки,
-//! (8) скроллбар, (9) сетка/рамка, (10) клавиатура, (11) Ctrl+C.
+//! (8) скроллбар, (9) сетка/рамка, (10) клавиатура, (11) Ctrl+A / Ctrl+C.
 //!
 //! Индексы во всех событиях наружу — **в исходном `rows`**, а не в
 //! отсортированном/отфильтрованном порядке.
 
 use crate::api::{
-    Align, CellKind, ColumnDef, RowStyle, Selection, TableConfig, TableEvents, TableRow,
-    TableRowCtx, TableTheme,
+    CellKind, ColumnDef, Selection, TableConfig, TableEvents, TableRow, TableRowCtx, TableTheme,
 };
-use crate::layout::{CELL_PAD_X, SORT_ARROW_W, accumulate_xs, compute_widths};
-use crate::paint::{self, blend, checkbox_center, draw_checkbox};
+use crate::index::ViewRef;
+use crate::layout::{CELL_PAD_X, accumulate_xs, compute_widths, sanitize_row_h};
+use crate::paint::{self, EditOutcome, SCROLLBAR_W};
 use crate::state::TableState;
-use egui::{
-    Color32, CornerRadius, FontId, Id, Key, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui,
-    Vec2, epaint::Galley,
-};
-use egui_mods_core::{tsv, visible_rows};
-use std::sync::Arc;
-
-/// Ширина полосы прокрутки (правая полоска, не поверх текста).
-pub const SCROLLBAR_W: f32 = 10.0;
-/// Ширина «горячей» зоны разделителя колонок для ресайза.
-const RESIZE_GRAB_W: f32 = 7.0;
-/// Отступ текста в заголовке слева/справа.
-pub const HEADER_PAD_X: f32 = 6.0;
+use egui::{CornerRadius, Id, Key, Pos2, Rect, Sense, Ui, Vec2};
+use egui_mods_core::{clipper::VisibleRange, sanitize::finite_or, visible_rows};
 
 /// Отрисовать виджет и обработать ввод. Возвращает события за кадр.
 ///
@@ -35,8 +24,10 @@ pub const HEADER_PAD_X: f32 = 6.0;
 ///
 /// # Панические ситуации
 ///
-/// Не паникует. Пустой массив строк, пустые колонки, нулевые размеры — все
-/// покрыты тестами §4.3 (пункты 1, 9).
+/// Не паникует сам. Пустой массив строк, пустые колонки, нулевые размеры,
+/// `row_h` = 0/NaN, устаревшие индексы в состоянии — покрыты тестами.
+/// Паника возможна только из кода потребителя — например, `sort_by` с
+/// [`TableRow::compare`], не задающим полный порядок (см. его контракт).
 pub fn virtual_table<R: TableRow>(
     ui: &mut Ui,
     id: Id,
@@ -67,25 +58,16 @@ pub fn virtual_table_with<C: ?Sized, R: TableRowCtx<C>>(
 ) -> TableEvents {
     let mut events = TableEvents::default();
 
-    // Sanity: `cfg.row_h` — публичное поле. `0`/NaN превращают
-    // `body_h / row_h = inf/NaN`; `inf as usize = usize::MAX`, keyboard-nav
-    // получает `usize::MAX` шаг и переполняется; `NaN` заражает
-    // `scroll_row` навсегда.
-    let row_h = if cfg.row_h.is_finite() {
-        cfg.row_h.max(1.0)
-    } else {
-        20.0
-    };
-    if !state.scroll_row.is_finite() {
-        state.scroll_row = 0.0;
-    }
+    // Sanity: `cfg.row_h` — публичное поле (см. `sanitize_row_h`); дальше
+    // по кадру ходит только санитизированное значение.
+    let row_h = sanitize_row_h(cfg.row_h);
+    state.scroll_row = finite_or(state.scroll_row, 0.0);
     // Обрезаем stale cursor: F2 на источнике, из которого потребитель
     // удалил строки без bump `rows_version`, паниковал бы на `rows[cur]`.
-    if let Some(c) = state.cursor
-        && c >= rows.len()
-    {
+    if state.cursor.is_some_and(|c| c >= rows.len()) {
         state.cursor = None;
     }
+    validate_editor(rows, ctx, cols, cfg, state);
 
     // ── (0) Резервирование площади под весь виджет. ─────────────────────
     let outer_size = ui
@@ -98,11 +80,8 @@ pub fn virtual_table_with<C: ?Sized, R: TableRowCtx<C>>(
     // Interact под НАШИМ `id`, а не auto-id от allocate: фокус просится на
     // `id`, а egui снимает фокус с виджета, чей id не был использован в
     // кадре — иначе клавиатура работает только на одну клавишу после
-    // клика.
-    // Ответ не нужен — важна регистрация `id` в кадре.
+    // клика. Ответ не нужен — важна регистрация `id` в кадре.
     let _base_resp = ui.interact(outer_rect, id, Sense::click_and_drag());
-    let painter = ui.painter_at(outer_rect);
-    painter.rect_filled(outer_rect, CornerRadius::ZERO, theme.bg);
 
     // ── (1a) Смена версии строк: перенос выделения/курсора по ключам
     //        (`TableRow::key`), если строки их дают.
@@ -116,27 +95,70 @@ pub fn virtual_table_with<C: ?Sized, R: TableRowCtx<C>>(
         state.seen_version = Some(rows_version);
     }
 
-    // ── (1) Кэш индекса `display -> source`. ────────────────────────────
-    let sort_external = state
-        .sort
-        .is_some_and(|(c, _)| cols.get(c).is_some_and(|d| d.sort_external));
-    let view: Vec<usize> = state
-        .index
-        .ensure(
-            rows,
-            ctx,
-            rows_version,
-            &state.filter,
-            state.sort,
-            sort_external,
-        )
-        .to_vec();
+    // ── (1) Кэш индекса `display -> source`. Отображение вынимается из
+    //        состояния на кадр и возвращается в конце: раньше здесь был
+    //        `to_vec()` — O(n) аллокация и копия каждый кадр (8 МБ при 1M).
+    state.ensure_index(rows, ctx, rows_version, cols);
+    let repr = state.take_view();
+    draw_table(
+        ui,
+        id,
+        outer_rect,
+        repr.as_ref(),
+        rows,
+        ctx,
+        cols,
+        cfg,
+        theme,
+        state,
+        row_h,
+        &mut events,
+    );
+    state.restore_view(repr);
+    events
+}
+
+/// Кадр таблицы при вынутом отображении `view`.
+#[allow(clippy::too_many_arguments)]
+fn draw_table<C: ?Sized, R: TableRowCtx<C>>(
+    ui: &mut Ui,
+    id: Id,
+    outer_rect: Rect,
+    view: ViewRef<'_>,
+    rows: &[R],
+    ctx: &C,
+    cols: &[ColumnDef],
+    cfg: &TableConfig,
+    theme: &TableTheme,
+    state: &mut TableState,
+    row_h: f32,
+    events: &mut TableEvents,
+) {
+    let painter = ui.painter_at(outer_rect);
+    painter.rect_filled(outer_rect, CornerRadius::ZERO, theme.bg);
     let n = view.len();
     events.shown = n;
 
-    // Отбраковать выделения, вышедшие за границу (если строк стало меньше).
-    if state.selection.retain_below(rows.len()) {
-        events.selection_changed = true;
+    // Якорь прокрутки после выселения строк под фильтром/сортировкой:
+    // верхняя строка источника возвращается наверх по свежему индексу.
+    if let Some(src) = state.scroll_anchor.take()
+        && let Some(pos) = view.position(src)
+    {
+        state.scroll_row = pos as f32 + state.scroll_row.fract();
+    }
+
+    // Отбраковать выделения, вышедшие за границу (строк стало меньше).
+    // O(k) проход — только если с прошлой проверки менялось выделение или
+    // источник укоротился; стриминговый рост проверку не будит.
+    let sel_gen = state.selection.generation();
+    if state
+        .sel_checked
+        .is_none_or(|(g, len)| g != sel_gen || rows.len() < len)
+    {
+        if state.selection.retain_below(rows.len()) {
+            events.selection_changed = true;
+        }
+        state.sel_checked = Some((state.selection.generation(), rows.len()));
     }
 
     // ── (2) Геометрия. Заголовок сверху, полоса прокрутки справа. ───────
@@ -164,21 +186,20 @@ pub fn virtual_table_with<C: ?Sized, R: TableRowCtx<C>>(
     let vis_cols: Vec<usize> = (0..cols.len())
         .filter(|&c| !state.is_column_hidden(c))
         .collect();
-    let widths = compute_widths(&vis_cols, cols, state, inner_w, theme, ui);
+    let widths = compute_widths(&vis_cols, cols, &state.widths, inner_w, theme, ui);
     let col_xs = accumulate_xs(outer_rect.left(), &widths);
 
     // ── (4) Отложенный scroll_to. ───────────────────────────────────────
-    if let Some(target) = state.scroll_to.take() {
-        if let Some(pos) = view.iter().position(|&i| i == target) {
-            let rows_fitting = (body_h / row_h).floor().max(1.0);
-            // Целая строка — иначе текст на дробных пикселях мылится.
-            state.scroll_row = ((pos as f32) - (rows_fitting / 2.0).floor()).max(0.0);
-        }
+    if let Some(target) = state.scroll_to.take()
+        && let Some(pos) = view.position(target)
+    {
+        let rows_fitting = (body_h / row_h).floor().max(1.0);
+        // Целая строка — иначе текст на дробных пикселях мылится.
+        state.scroll_row = ((pos as f32) - (rows_fitting / 2.0).floor()).max(0.0);
     }
 
     // ── (5) Прокрутка колесом. Ограничение диапазона. ───────────────────
-    let body_hovered = ui.rect_contains_pointer(body_rect);
-    if body_hovered {
+    if ui.rect_contains_pointer(body_rect) {
         let dy = ui.input(|i| i.smooth_scroll_delta.y);
         if dy.abs() > 0.0 {
             state.scroll_row -= dy / row_h;
@@ -212,33 +233,11 @@ pub fn virtual_table_with<C: ?Sized, R: TableRowCtx<C>>(
     state.last_row_count = n;
 
     // ── (6) Фокус: клик по outer забирает фокус на этот id. ─────────────
-    // Клики по строкам/заголовку перехватывают их собственные `interact`
-    // (зарегистрированы позже — побеждают), поэтому `base_resp.clicked()`
-    // срабатывает только на пустом месте. Фокус — по любому клику внутри.
-    let clicked_inside =
-        ui.rect_contains_pointer(outer_rect) && ui.input(|i| i.pointer.any_click());
-    if clicked_inside {
-        ui.memory_mut(|m| m.request_focus(id));
-    }
-    let has_focus = ui.memory(|m| m.has_focus(id));
-    if has_focus {
-        // Иначе egui переводит фокус стрелками на соседние виджеты.
-        ui.memory_mut(|m| {
-            m.set_focus_lock_filter(
-                id,
-                egui::EventFilter {
-                    tab: false,
-                    horizontal_arrows: true,
-                    vertical_arrows: true,
-                    escape: false,
-                },
-            );
-        });
-    }
+    let has_focus = paint::claim_focus(ui, id, outer_rect);
 
     // ── (7) Заголовок. ──────────────────────────────────────────────────
     if cfg.header {
-        draw_header(
+        let h = paint::draw_header(
             ui,
             id,
             &painter,
@@ -247,73 +246,59 @@ pub fn virtual_table_with<C: ?Sized, R: TableRowCtx<C>>(
             &widths,
             &col_xs,
             cols,
-            cfg,
+            cfg.resizable,
+            cfg.columns_menu_title,
             theme,
-            state,
-            &mut events,
+            state.sort,
+            &mut state.hidden,
         );
-    }
-
-    // ── (8) Видимые строки. ─────────────────────────────────────────────
-    draw_body(
-        ui,
-        id,
-        &painter,
-        body_rect,
-        &view,
-        rows,
-        ctx,
-        &vis_cols,
-        &widths[..],
-        &col_xs,
-        cols,
-        cfg,
-        theme,
-        state,
-        range.first,
-        range.last,
-        scroll_y,
-        &mut events,
-    );
-
-    // ── (9) Сетка + рамка. Передаём scroll_y — иначе горизонтальные линии
-    //       стоят статично, а строки уплывают на дробные пиксели, и текст
-    //       заезжает на линию.
-    draw_grid(
-        &painter,
-        body_rect,
-        &col_xs,
-        cfg,
-        theme,
-        range.last - range.first,
-        scroll_y,
-    );
-    if cfg.borders.outer {
-        painter.rect_stroke(
-            outer_rect,
-            CornerRadius::ZERO,
-            Stroke::new(1.0, theme.hair),
-            StrokeKind::Inside,
-        );
-        // Линия под заголовком — заметнее общего hair.
-        if cfg.header {
-            let y = header_rect.bottom();
-            painter.hline(outer_rect.x_range(), y, Stroke::new(1.0, theme.hair));
+        if let Some(c) = h.sort_clicked {
+            state.sort = Some(paint::next_sort(state.sort, c));
+            events.sort_changed = true;
+        }
+        if let Some((c, w)) = h.resized {
+            state.set_column_width(c, w);
         }
     }
 
+    // ── (8) Видимые строки. ─────────────────────────────────────────────
+    state.edit_drawn = false;
+    draw_body(
+        ui, id, &painter, body_rect, view, rows, ctx, &vis_cols, &col_xs, cols, cfg, theme, state,
+        row_h, range, scroll_y, events,
+    );
+    finish_undrawn_editor(view, rows, cols, state, range, events);
+
+    // ── (9) Сетка + рамка. Сетка знает scroll_y — иначе горизонтальные
+    //       линии стоят статично, а строки уплывают на дробные пиксели.
+    paint::draw_grid(
+        &painter,
+        body_rect,
+        &col_xs,
+        &cfg.borders,
+        theme.hair,
+        row_h,
+        scroll_y,
+    );
+    paint::draw_frame(
+        &painter,
+        outer_rect,
+        cfg.header.then_some(header_rect.bottom()),
+        &cfg.borders,
+        theme.hair,
+    );
+
     // ── (10) Скроллбар (по правой полоске). ─────────────────────────────
     if bar_w > 0.0 {
-        draw_scrollbar(
+        paint::draw_scrollbar(
             ui,
             id,
             &painter,
             scroll_rect,
             n,
             rows_fitting,
-            row_h,
             theme,
-            state,
+            &mut state.scroll_row,
             max_scroll_row,
         );
     }
@@ -322,34 +307,36 @@ pub fn virtual_table_with<C: ?Sized, R: TableRowCtx<C>>(
     if has_focus && n > 0 && cfg.keyboard_nav {
         handle_keyboard(
             ui,
-            &view,
+            view,
             rows,
             ctx,
-            cols,
+            &vis_cols,
             cfg,
             state,
             rows_fitting.max(1.0) as usize,
-            n,
             max_scroll_row,
-            &mut events,
+            events,
         );
     }
     // Ctrl+A / Ctrl+C доступны независимо от `keyboard_nav`: у них
     // свои флаги (`Selection::Multi` для A, `copy_to_clipboard` для C).
     // Иначе выключение навигации молча ломало копирование.
     if has_focus && n > 0 {
-        let mods = ui.input(|i| i.modifiers);
-        if cfg.selection == Selection::Multi && mods.command && ui.input(|i| i.key_pressed(Key::A))
-        {
-            state.selection.replace(view.iter().copied());
+        let command = ui.input(|i| i.modifiers.command);
+        if cfg.selection == Selection::Multi && command && ui.input(|i| i.key_pressed(Key::A)) {
+            match view {
+                // Без фильтра и сортировки — один интервал, O(1).
+                ViewRef::Identity(n) => state.selection.replace_range(0..n),
+                ViewRef::Mapped(..) => state.selection.replace(view.iter()),
+            }
             events.selection_changed = true;
         }
         if cfg.copy_to_clipboard
-            && mods.command
+            && command
             && ui.input(|i| i.key_pressed(Key::C))
             && !state.selection.is_empty()
         {
-            copy_selection_tsv(ui, &view, rows, ctx, cols, state);
+            copy_selection_tsv(ui, view, rows, ctx, &vis_cols, state);
         }
     }
 
@@ -367,8 +354,6 @@ pub fn virtual_table_with<C: ?Sized, R: TableRowCtx<C>>(
         .cursor
         .and_then(|i| rows.get(i))
         .and_then(|r| r.key(ctx));
-
-    events
 }
 
 /// Перенести выделение/курсор по ключам строк после смены `rows_version`:
@@ -395,147 +380,68 @@ fn remap_by_keys<C: ?Sized, R: TableRowCtx<C>>(rows: &[R], ctx: &C, state: &mut 
     }
 }
 
-// ─── Заголовок ──────────────────────────────────────────────────────────
+// ─── Инлайн-редактор: жизненный цикл ───────────────────────────────────
 
-#[allow(clippy::too_many_arguments)]
-fn draw_header(
-    ui: &mut Ui,
-    id: Id,
-    painter: &egui::Painter,
-    rect: Rect,
-    vis_cols: &[usize],
-    widths: &[f32],
-    col_xs: &[f32],
+/// Отбраковать редактор, который не может быть нарисован: выключен
+/// `text_editable`, строка/колонка вне диапазона, ячейка не текстовая или
+/// не редактируемая. Отмена без события — строки для коммита нет или
+/// редактирование запрещено.
+fn validate_editor<C: ?Sized, R: TableRowCtx<C>>(
+    rows: &[R],
+    ctx: &C,
     cols: &[ColumnDef],
     cfg: &TableConfig,
-    theme: &TableTheme,
     state: &mut TableState,
+) {
+    let Some((row, col)) = state.editing else {
+        return;
+    };
+    let ok = cfg.text_editable
+        && col < cols.len()
+        && rows.get(row).is_some_and(|r| {
+            matches!(r.cell_kind(ctx, col), CellKind::Text) && r.cell_editable(ctx, col)
+        });
+    if !ok {
+        state.stop_editing();
+    }
+}
+
+/// Редактор, не нарисованный в этом кадре, не должен висеть вечно (раньше
+/// `editing` оставался `Some`, блокируя двойной клик и F2).
+///
+/// - Только что открытый (`start_editing` на строку за экраном): строка в
+///   отображении и колонка видима — докручиваем к ней; иначе — отмена.
+/// - Уже открытый ушёл с экрана (прокрутка, скрытая колонка, фильтр):
+///   коммит набранного — как при уходе фокуса.
+fn finish_undrawn_editor<R>(
+    view: ViewRef<'_>,
+    rows: &[R],
+    cols: &[ColumnDef],
+    state: &mut TableState,
+    range: VisibleRange,
     events: &mut TableEvents,
 ) {
-    painter.rect_filled(rect, CornerRadius::ZERO, theme.header_bg);
-
-    // Считаем один раз до цикла — раньше это `iter().any()` вертелось
-    // O(cols²)/кадр только для решения, регистрировать ли меню.
-    let any_hideable = cols.iter().any(|c| c.hideable);
-
-    // ─── Проход 1: клики + отрисовка. `click_rect` берёт всю ширину
-    //     колонки — метка «садится» ровно в свои границы; grab-хэндлы
-    //     регистрируются во втором проходе (побеждают перекрытие). ────
-    for (slot, &c) in vis_cols.iter().enumerate() {
-        let col = &cols[c];
-        let x0 = col_xs[slot];
-        let x1 = col_xs[slot + 1];
-        let cy = rect.center().y;
-
-        let click_rect =
-            Rect::from_min_max(Pos2::new(x0, rect.top()), Pos2::new(x1, rect.bottom()));
-        let click_id = id.with(("hdr", c));
-        let click_resp = ui.interact(click_rect, click_id, Sense::click());
-        if click_resp.clicked() && col.sortable {
-            state.sort = Some(match state.sort {
-                Some((cc, asc)) if cc == c => (c, !asc),
-                _ => (c, true),
-            });
-            events.sort_changed = true;
-        }
-        // Меню скрытия — только когда есть что скрывать.
-        if any_hideable {
-            click_resp.context_menu(|ui| header_context_menu(ui, cols, cfg, state));
-        }
-
-        // Текст заголовка. Считаем top-left напрямую (как в теле):
-        // `Align2::pos_in_rect` в предыдущей версии применяли к rect с
-        // центром в якорной точке — это давало смещение на пол-размера.
-        // Шрифт заголовка — всегда UI: mono-колонка с кириллической
-        // подписью иначе шла fallback-глифами.
-        let text_color = theme.fg_dim;
-        let font = theme.font_ui.clone();
-        let arrow_w = SORT_ARROW_W;
-        let text_max_w = (widths[slot] - HEADER_PAD_X * 2.0 - arrow_w).max(4.0);
-        let (galley, _trunc) =
-            truncated_galley(painter, &col.name, font.clone(), text_color, text_max_w);
-        let tsize = galley.rect.size();
-        let y_offset = galley.mesh_bounds.center().y;
-        let text_pos = match col.align {
-            Align::Left => Pos2::new(x0 + HEADER_PAD_X, cy - y_offset),
-            Align::Right => Pos2::new(x1 - HEADER_PAD_X - arrow_w - tsize.x, cy - y_offset),
-            Align::Center => Pos2::new((x0 + x1 - tsize.x) * 0.5, cy - y_offset),
-        };
-        painter.galley(text_pos, galley, text_color);
-
-        if let Some((sc, asc)) = state.sort
-            && sc == c
-        {
-            let ax = x1 - HEADER_PAD_X - arrow_w * 0.5;
-            draw_sort_arrow(painter, Pos2::new(ax, cy), asc, theme.accent);
-        }
-
-        if slot + 1 < vis_cols.len() {
-            painter.vline(x1, rect.y_range(), Stroke::new(1.0, theme.hair));
-        }
-    }
-
-    // ─── Проход 2: ресайз-хэндлы. Регистрируем ПОСЛЕ всех кликов —
-    //     позднее зарегистрированный `interact` побеждает при наведении
-    //     на общую точку, поэтому drag не «съедает» сортировка. ────────
-    if cfg.resizable {
-        for slot in 0..vis_cols.len().saturating_sub(1) {
-            let c = vis_cols[slot];
-            let col = &cols[c];
-            let x1 = col_xs[slot + 1];
-            let grab = Rect::from_min_max(
-                Pos2::new(x1 - RESIZE_GRAB_W * 0.5, rect.top()),
-                Pos2::new(x1 + RESIZE_GRAB_W * 0.5, rect.bottom()),
-            );
-            let grab_id = id.with(("resize", c));
-            let grab_resp = ui.interact(grab, grab_id, Sense::click_and_drag());
-            if grab_resp.hovered() || grab_resp.dragged() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
-                painter.vline(x1, rect.y_range(), Stroke::new(1.0, theme.accent));
-            }
-            if grab_resp.dragged() {
-                let dx = grab_resp.drag_delta().x;
-                if dx.abs() > 0.0 {
-                    let new_w = (widths[slot] + dx).max(col.min);
-                    state.set_column_width(c, new_w);
-                }
-            }
-        }
-    }
-}
-
-fn header_context_menu(ui: &mut Ui, cols: &[ColumnDef], cfg: &TableConfig, state: &mut TableState) {
-    ui.label(cfg.columns_menu_title);
-    ui.separator();
-    for (i, col) in cols.iter().enumerate() {
-        if !col.hideable {
-            continue;
-        }
-        let mut visible = !state.is_column_hidden(i);
-        if ui.checkbox(&mut visible, &col.name).changed() {
-            state.set_column_hidden(i, !visible);
-        }
-    }
-}
-
-fn draw_sort_arrow(painter: &egui::Painter, center: Pos2, asc: bool, color: Color32) {
-    // Треугольник со стороной ~8 px.
-    let h = 4.0;
-    let w = 4.0;
-    let points = if asc {
-        vec![
-            Pos2::new(center.x - w, center.y + h * 0.5),
-            Pos2::new(center.x + w, center.y + h * 0.5),
-            Pos2::new(center.x, center.y - h * 0.5),
-        ]
-    } else {
-        vec![
-            Pos2::new(center.x - w, center.y - h * 0.5),
-            Pos2::new(center.x + w, center.y - h * 0.5),
-            Pos2::new(center.x, center.y + h * 0.5),
-        ]
+    let Some((row, col)) = state.editing else {
+        return;
     };
-    painter.add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
+    if state.edit_drawn {
+        return;
+    }
+    if row >= rows.len() || col >= cols.len() {
+        state.stop_editing();
+        return;
+    }
+    if state.edit_focus_pending {
+        if !state.is_column_hidden(col) && !range.is_empty() && view.position(row).is_some() {
+            state.scroll_to = Some(row);
+        } else {
+            state.stop_editing();
+        }
+        return;
+    }
+    let value = std::mem::take(&mut state.edit_buf);
+    events.cell_edit_committed = Some((row, col, value));
+    state.editing = None;
 }
 
 // ─── Тело таблицы ──────────────────────────────────────────────────────
@@ -546,58 +452,52 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>>(
     id: Id,
     painter: &egui::Painter,
     rect: Rect,
-    view: &[usize],
+    view: ViewRef<'_>,
     rows: &[R],
     ctx: &C,
     vis_cols: &[usize],
-    _widths: &[f32],
     col_xs: &[f32],
     cols: &[ColumnDef],
     cfg: &TableConfig,
     theme: &TableTheme,
     state: &mut TableState,
-    first: usize,
-    last: usize,
+    row_h: f32,
+    range: VisibleRange,
     scroll_y: f32,
     events: &mut TableEvents,
 ) {
-    // Санитизировано в `virtual_table_with`, но эта функция публично
-    // недостижима — доверять параметру безопасно.
-    let row_h = cfg.row_h.max(1.0);
     let mut cell_buf = String::with_capacity(96);
     let hover_pos = ui
         .rect_contains_pointer(rect)
         .then(|| ui.input(|i| i.pointer.hover_pos()))
         .flatten();
     let modifiers = ui.input(|i| i.modifiers);
-    // Ключевой фикс: клиппер тела. Общий `painter` привязан к outer_rect —
-    // при плавном скролле верхняя часть первой строки уползает под шапку
-    // и затирает её. Здесь ограничиваем зону вывода прямоугольником body.
+    // Клиппер тела: общий `painter` привязан к outer_rect — при плавном
+    // скролле верхняя часть первой строки уползала под шапку и затирала
+    // её. Здесь зона вывода ограничена прямоугольником body.
     let body_painter = painter.with_clip_rect(rect);
 
-    for display_i in first..last {
-        let Some(&src_i) = view.get(display_i) else {
+    for display_i in range.first..range.last {
+        let Some(src_i) = view.get(display_i) else {
             continue;
         };
         let y0 = rect.top() + display_i as f32 * row_h - scroll_y;
         let y1 = y0 + row_h;
-        let row_rect = Rect::from_min_max(Pos2::new(rect.left(), y0), Pos2::new(rect.right(), y1));
         if y1 <= rect.top() || y0 >= rect.bottom() {
             continue;
         }
+        let row_rect = Rect::from_min_max(Pos2::new(rect.left(), y0), Pos2::new(rect.right(), y1));
+        let row = &rows[src_i];
+        let row_style = row.row_style(ctx).unwrap_or_default();
+        let base_bg = paint::row_base_bg(display_i, row_style.bg, cfg.row_bg, theme);
 
-        let row_style = rows[src_i].row_style(ctx).unwrap_or(RowStyle::default());
-        let base_bg = row_bg_for(display_i, row_style.bg, cfg, theme);
-
-        let row_id = id.with(("row", src_i));
-        let row_resp: Response = ui.interact(row_rect, row_id, Sense::click_and_drag());
+        let row_resp = ui.interact(row_rect, id.with(("row", src_i)), Sense::click_and_drag());
         let is_selected = state.is_selected(src_i);
         let is_hover = hover_pos.is_some_and(|p| row_rect.contains(p));
 
-        // Слои фона: сначала базовый (row_bg / row_style), затем hover, затем
-        // selection — так seleection остаётся полупрозрачным «поверх», а не
-        // подменяет hover.
-        if base_bg != Color32::TRANSPARENT {
+        // Слои фона: базовый (row_bg / row_style), затем hover, затем
+        // selection — выделение остаётся полупрозрачным «поверх».
+        if base_bg != egui::Color32::TRANSPARENT {
             body_painter.rect_filled(row_rect, CornerRadius::ZERO, base_bg);
         }
         if is_hover && cfg.hover && !is_selected {
@@ -613,26 +513,19 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>>(
         }
         if row_resp.double_clicked() {
             events.double_clicked = Some(src_i);
-            // Инлайн-редактирование: если включён `text_editable` и по X-координате
-            // клика найдена редактируемая Text-ячейка — переводим в edit-mode.
+            // Инлайн-редактирование: редактируемая Text-ячейка под курсором.
             if cfg.text_editable
                 && state.editing.is_none()
                 && let Some(p) = row_resp.interact_pointer_pos()
+                && let Some(slot) =
+                    (0..vis_cols.len()).find(|&s| p.x >= col_xs[s] && p.x < col_xs[s + 1])
             {
-                for (slot2, &c2) in vis_cols.iter().enumerate() {
-                    let cx0 = col_xs[slot2];
-                    let cx1 = col_xs[slot2 + 1];
-                    if p.x >= cx0 && p.x < cx1 {
-                        if matches!(rows[src_i].cell_kind(ctx, c2), CellKind::Text)
-                            && rows[src_i].cell_editable(ctx, c2)
-                        {
-                            state.editing = Some((src_i, c2));
-                            state.edit_buf.clear();
-                            rows[src_i].cell(ctx, c2, &mut state.edit_buf);
-                            state.edit_focus_pending = true;
-                        }
-                        break;
-                    }
+                let c = vis_cols[slot];
+                if matches!(row.cell_kind(ctx, c), CellKind::Text) && row.cell_editable(ctx, c) {
+                    state.editing = Some((src_i, c));
+                    state.edit_buf.clear();
+                    row.cell(ctx, c, &mut state.edit_buf);
+                    state.edit_focus_pending = true;
                 }
             }
         }
@@ -647,330 +540,95 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>>(
             }
         }
 
-        let fg_row = row_style.fg.unwrap_or(theme.fg);
-        let fg = if row_style.weak {
-            blend(fg_row, theme.fg_dim)
-        } else {
-            fg_row
-        };
-        let cy = (y0 + y1) * 0.5;
+        let fg = paint::row_fg(&row_style, theme);
         for (slot, &c) in vis_cols.iter().enumerate() {
             let col = &cols[c];
             let x0 = col_xs[slot];
             let x1 = col_xs[slot + 1];
-            let cell_style = rows[src_i].cell_style(ctx, c).unwrap_or_default();
-            let cell_rect_full = Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1));
+            let cell_rect = Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1));
+            let cell_style = row.cell_style(ctx, c).unwrap_or_default();
+            let cell_hovered = is_hover && hover_pos.is_some_and(|p| cell_rect.contains(p));
             // Ячейка под мышью: событие наружу + подсказка строки.
-            if is_hover && hover_pos.is_some_and(|p| cell_rect_full.contains(p)) {
+            if cell_hovered {
                 events.hovered = Some((src_i, c));
-                if let Some(text) = rows[src_i].hover_text(ctx, c) {
-                    let r = ui.interact(cell_rect_full, id.with(("hov", src_i, c)), Sense::hover());
-                    r.on_hover_text(text);
+                if let Some(text) = row.hover_text(ctx, c) {
+                    ui.interact(cell_rect, id.with(("hov", src_i, c)), Sense::hover())
+                        .on_hover_text(text);
                 }
             }
             if let Some(cbg) = cell_style.bg {
-                let cell_rect = Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1));
                 body_painter.rect_filled(cell_rect, CornerRadius::ZERO, cbg);
             }
             let cell_fg = cell_style.fg.unwrap_or(fg);
+            let font = if col.mono {
+                &theme.font_mono
+            } else {
+                &theme.font_ui
+            };
+            let kind = row.cell_kind(ctx, c);
+
+            if matches!(kind, CellKind::Text) && state.editing == Some((src_i, c)) {
+                state.edit_drawn = true;
+                let edit_rect = Rect::from_min_max(
+                    Pos2::new(x0 + 2.0, y0 + 1.0),
+                    Pos2::new(x1 - 2.0, y1 - 1.0),
+                );
+                let outcome = paint::cell_editor(
+                    ui,
+                    &body_painter,
+                    id.with(("edit", src_i, c)),
+                    cell_rect,
+                    edit_rect,
+                    &mut state.edit_buf,
+                    &mut state.edit_focus_pending,
+                    font.clone(),
+                    cell_fg,
+                    theme,
+                );
+                match outcome {
+                    EditOutcome::Open => {}
+                    EditOutcome::Commit => {
+                        let value = std::mem::take(&mut state.edit_buf);
+                        events.cell_edit_committed = Some((src_i, c, value));
+                        state.editing = None;
+                    }
+                    EditOutcome::Cancel => state.stop_editing(),
+                }
+                continue;
+            }
 
             cell_buf.clear();
-            rows[src_i].cell(ctx, c, &mut cell_buf);
-            let kind = rows[src_i].cell_kind(ctx, c);
-            let font = if col.mono {
-                theme.font_mono.clone()
+            row.cell(ctx, c, &mut cell_buf);
+            let texture = if matches!(kind, CellKind::Text | CellKind::Icon) {
+                row.cell_texture(ctx, c)
             } else {
-                theme.font_ui.clone()
+                None
             };
-
-            match kind {
-                CellKind::Text => {
-                    let editing_here = state.editing == Some((src_i, c));
-                    if editing_here {
-                        // Инлайн-редактор: TextEdit в клетке. Enter коммитит
-                        // (событие + очистка state), Esc/blur — отменяют.
-                        let cell_rect = Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1));
-                        body_painter.rect_filled(
-                            cell_rect.shrink(1.0),
-                            CornerRadius::same(2),
-                            theme.bg,
-                        );
-                        let te_rect = Rect::from_min_max(
-                            Pos2::new(x0 + 2.0, y0 + 1.0),
-                            Pos2::new(x1 - 2.0, y1 - 1.0),
-                        );
-                        let edit_id = id.with(("edit", src_i, c));
-                        let te = egui::TextEdit::singleline(&mut state.edit_buf)
-                            .id(edit_id)
-                            .frame(egui::Frame::NONE)
-                            .desired_width(x1 - x0 - 4.0)
-                            .font(font.clone())
-                            .text_color(cell_fg);
-                        let resp = ui.put(te_rect, te);
-                        if state.edit_focus_pending {
-                            resp.request_focus();
-                            state.edit_focus_pending = false;
-                        }
-                        // Однострочный TextEdit на Enter сам снимает фокус в
-                        // том же кадре — коммит по `lost_focus() && Enter`.
-                        let enter = ui.input(|i| i.key_pressed(Key::Enter));
-                        let escape = ui.input(|i| i.key_pressed(Key::Escape));
-                        if resp.lost_focus() && enter {
-                            let new_val = std::mem::take(&mut state.edit_buf);
-                            events.cell_edit_committed = Some((src_i, c, new_val));
-                            state.editing = None;
-                        } else if escape || resp.lost_focus() {
-                            state.editing = None;
-                            state.edit_buf.clear();
-                        }
-                    } else {
-                        // Иконка занимает место слева; `draw_text_cell` сам
-                        // добавит `CELL_PAD_X`, поэтому сдвигаем именно x0.
-                        let icon_adv = match rows[src_i].cell_texture(ctx, c) {
-                            Some(tid) => paint::draw_leading_texture(
-                                &body_painter,
-                                tid,
-                                x0 + CELL_PAD_X,
-                                x1 - CELL_PAD_X,
-                                cy,
-                                row_h,
-                            ),
-                            None => 0.0,
-                        };
-                        let truncated = draw_text_cell(
-                            &body_painter,
-                            &cell_buf,
-                            x0 + icon_adv,
-                            x1,
-                            cy,
-                            col.align,
-                            font,
-                            cell_fg,
-                        );
-                        // Tooltip для обрезанной ячейки — только при hover
-                        // и реальной обрезке; флаг `truncated` возвращается
-                        // из `draw_text_cell`, повторной раскладки нет.
-                        if is_hover && truncated && !cell_buf.is_empty() {
-                            let cell_rect =
-                                Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1));
-                            if hover_pos.is_some_and(|p| cell_rect.contains(p)) {
-                                let text_full = cell_buf.clone();
-                                let cell_resp = ui.interact(
-                                    cell_rect,
-                                    id.with(("cell", src_i, c)),
-                                    Sense::hover(),
-                                );
-                                cell_resp.on_hover_text(text_full);
-                            }
-                        }
-                    }
-                }
-                CellKind::Icon => {
-                    if let Some(tid) = rows[src_i].cell_texture(ctx, c) {
-                        paint::draw_icon_texture(
-                            &body_painter,
-                            tid,
-                            x0 + CELL_PAD_X,
-                            x1 - CELL_PAD_X,
-                            cy,
-                            row_h,
-                            col.align,
-                        );
-                    } else {
-                        // Иконка — единичный глиф, центрируется по mesh_bounds,
-                        // а не по bounding box: без этого одиночный «τ» / «ƒ»
-                        // визуально уползает вверх ячейки.
-                        let g =
-                            body_painter.layout_no_wrap(cell_buf.clone(), font.clone(), cell_fg);
-                        let gw = g.rect.width();
-                        let gy_c = g.mesh_bounds.center().y;
-                        let ax = match col.align {
-                            Align::Left => x0 + CELL_PAD_X,
-                            Align::Right => x1 - CELL_PAD_X - gw,
-                            Align::Center => (x0 + x1 - gw) * 0.5,
-                        };
-                        body_painter.galley(Pos2::new(ax, cy - gy_c), g, cell_fg);
-                    }
-                }
-                CellKind::Arrow(dir) => {
-                    let size = paint::arrow_size(row_h);
-                    let center = paint::arrow_center(x0, x1, cy, size, col.align);
-                    paint::draw_arrow(&body_painter, center, dir, cell_fg, size);
-                }
-                CellKind::Checkbox(checked) => {
-                    // 14 px — компактный дефолт, оставляет 3 px паддинга в
-                    // строке 20 px и визуально не «плитой» на фоне ячейки.
-                    let size = 14.0_f32.min(row_h - 2.0);
-                    let box_center = checkbox_center(x0, x1, cy, size, col.align);
-                    let box_rect = Rect::from_center_size(box_center, Vec2::splat(size));
-                    let cell_resp = ui.interact(
-                        box_rect.expand(3.0),
-                        id.with(("chk", src_i, c)),
-                        Sense::click(),
-                    );
-                    draw_checkbox(&body_painter, box_rect, checked, cell_resp.hovered(), theme);
-                    if cell_resp.clicked() {
-                        events.checkbox_toggled = Some((src_i, c));
-                        events.cell_clicked = Some((src_i, c));
-                    }
-                }
-                CellKind::Button => {
-                    // 14 px — стандарт (совпадает с checkbox); ограничиваем
-                    // сверху высотой строки.
-                    let btn_h = 14.0_f32.min(row_h - 2.0);
-                    let (btn_rect, btn_resp) = button_rect_and_resp(
-                        ui,
-                        &body_painter,
-                        &cell_buf,
-                        x0,
-                        x1,
-                        cy,
-                        btn_h,
-                        col.align,
-                        &font,
-                        cell_fg,
-                        id.with(("btn", src_i, c)),
-                    );
-                    draw_button(
-                        &body_painter,
-                        btn_rect,
-                        &cell_buf,
-                        &btn_resp,
-                        theme,
-                        font,
-                        cell_fg,
-                    );
-                    if btn_resp.clicked() {
-                        events.cell_clicked = Some((src_i, c));
-                    }
-                }
-                CellKind::Badge {
-                    fg,
-                    bg,
-                    corner_radius,
-                } => {
-                    // Badge — «pill» со статусом. Ширина по тексту (hug), в
-                    // отличие от Button, у которого есть минимум 24 px:
-                    // короткие метки `OK`/`ERR`/`WARN` должны прижиматься к
-                    // тексту, а не «плавать» в увеличенной пилюле.
-                    // Высота — как у Button/Checkbox (14 px), клампится под
-                    // row_h. Некликабельный.
-                    paint::draw_badge(
-                        &body_painter,
-                        &cell_buf,
-                        x0 + CELL_PAD_X,
-                        x1 - CELL_PAD_X,
-                        cy,
-                        row_h,
-                        col.align,
-                        &font,
-                        fg,
-                        bg,
-                        corner_radius,
-                    );
-                }
+            let hit = paint::draw_cell(
+                ui,
+                &body_painter,
+                id.with(("cell", src_i, c)),
+                kind,
+                &cell_buf,
+                texture,
+                x0 + CELL_PAD_X,
+                x1 - CELL_PAD_X,
+                cell_rect,
+                row_h,
+                col.align,
+                font,
+                cell_fg,
+                theme,
+                cell_hovered,
+            );
+            if hit.toggled {
+                events.checkbox_toggled = Some((src_i, c));
+            }
+            if hit.clicked {
+                events.cell_clicked = Some((src_i, c));
             }
         }
     }
-}
-
-// ─── Хелперы отрисовки CellKind ─────────────────────────────────────────
-
-/// Нарисовать текст ячейки. Возвращает `true`, если текст был обрезан —
-/// вызывающий использует это, чтобы решить, показывать ли tooltip. Без
-/// возврата вызывающий раньше вторично звал `truncated_galley` только
-/// ради флага — двойная раскладка и двойная аллокация галлеи на кадр.
-fn draw_text_cell(
-    painter: &egui::Painter,
-    text: &str,
-    x0: f32,
-    x1: f32,
-    cy: f32,
-    align: Align,
-    font: FontId,
-    color: Color32,
-) -> bool {
-    let text_max_w = (x1 - x0 - CELL_PAD_X * 2.0).max(4.0);
-    let (galley, truncated) = truncated_galley(painter, text, font, color, text_max_w);
-    let tsize = galley.rect.size();
-    // Вертикаль — по mesh_bounds центру видимых глифов, а не по bounding box
-    // с leading/descender: иначе cap-only текст («27923», «Type») зрительно
-    // «уползает» к верхнему краю ячейки.
-    let y_offset = galley.mesh_bounds.center().y;
-    let text_pos = match align {
-        Align::Left => Pos2::new(x0 + CELL_PAD_X, cy - y_offset),
-        Align::Right => Pos2::new(x1 - CELL_PAD_X - tsize.x, cy - y_offset),
-        Align::Center => Pos2::new((x0 + x1 - tsize.x) * 0.5, cy - y_offset),
-    };
-    painter.galley(text_pos, galley, color);
-    truncated
-}
-
-#[allow(clippy::too_many_arguments)]
-fn button_rect_and_resp(
-    ui: &mut Ui,
-    painter: &egui::Painter,
-    label: &str,
-    x0: f32,
-    x1: f32,
-    cy: f32,
-    btn_h: f32,
-    align: Align,
-    font: &FontId,
-    color: Color32,
-    id: Id,
-) -> (Rect, Response) {
-    let text_size = painter
-        .layout_no_wrap(label.to_owned(), font.clone(), color)
-        .rect
-        .size();
-    let cell_w = (x1 - x0 - CELL_PAD_X * 2.0).max(0.0);
-    let btn_w = (text_size.x + 16.0).min(cell_w).max(24.0);
-    let bx0 = match align {
-        Align::Left => x0 + CELL_PAD_X,
-        Align::Right => x1 - CELL_PAD_X - btn_w,
-        Align::Center => (x0 + x1 - btn_w) * 0.5,
-    };
-    let rect = Rect::from_min_size(Pos2::new(bx0, cy - btn_h * 0.5), Vec2::new(btn_w, btn_h));
-    let resp = ui.interact(rect, id, Sense::click());
-    (rect, resp)
-}
-
-fn draw_button(
-    painter: &egui::Painter,
-    rect: Rect,
-    label: &str,
-    resp: &Response,
-    theme: &TableTheme,
-    font: FontId,
-    text_color: Color32,
-) {
-    let pressed = resp.is_pointer_button_down_on();
-    let base = blend(theme.bg, Color32::from_white_alpha(28));
-    let bg = if pressed {
-        blend(theme.accent, Color32::from_black_alpha(60))
-    } else if resp.hovered() {
-        theme.accent
-    } else {
-        base
-    };
-    painter.rect_filled(rect, CornerRadius::same(4), bg);
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(4),
-        Stroke::new(1.0, blend(bg, Color32::from_black_alpha(40))),
-        StrokeKind::Inside,
-    );
-    // Текст — вертикально по mesh_bounds, чтобы cap-only «Open» стоял
-    // ровно по центру кнопки, а не над ним.
-    let g = painter.layout_no_wrap(label.to_owned(), font, text_color);
-    let gy_c = g.mesh_bounds.center().y;
-    let gw = g.rect.width();
-    painter.galley(
-        Pos2::new(rect.center().x - gw * 0.5, rect.center().y - gy_c),
-        g,
-        text_color,
-    );
 }
 
 fn handle_row_click(
@@ -980,158 +638,23 @@ fn handle_row_click(
     modifiers: egui::Modifiers,
     events: &mut TableEvents,
 ) {
-    match mode {
-        Selection::None => {}
-        Selection::Single => {
-            if state.selection.single(src_i) {
-                events.selection_changed = true;
-            }
-            state.cursor = Some(src_i);
-        }
+    let changed = match mode {
+        Selection::None => return,
+        Selection::Single => state.selection.single(src_i),
         Selection::Multi => {
-            let changed = if modifiers.shift {
+            if modifiers.shift {
                 state.selection.range_to(src_i)
             } else if modifiers.command || modifiers.ctrl {
                 state.selection.toggle(src_i)
             } else {
                 state.selection.single(src_i)
-            };
-            if changed {
-                events.selection_changed = true;
             }
-            state.cursor = Some(src_i);
         }
-    }
-}
-
-fn row_bg_for(
-    display_i: usize,
-    custom: Option<Color32>,
-    cfg: &TableConfig,
-    theme: &TableTheme,
-) -> Color32 {
-    if let Some(c) = custom {
-        return c;
-    }
-    if cfg.row_bg && display_i % 2 == 1 {
-        // Чуть светлее фона таблицы.
-        blend(theme.bg, Color32::from_white_alpha(8))
-    } else {
-        Color32::TRANSPARENT
-    }
-}
-
-// ─── Сетка ─────────────────────────────────────────────────────────────
-
-fn draw_grid(
-    painter: &egui::Painter,
-    body_rect: Rect,
-    col_xs: &[f32],
-    cfg: &TableConfig,
-    theme: &TableTheme,
-    visible_rows: usize,
-    scroll_y: f32,
-) {
-    if cfg.borders.inner_v {
-        for &x in col_xs.iter().skip(1).take(col_xs.len().saturating_sub(2)) {
-            painter.vline(x, body_rect.y_range(), Stroke::new(1.0, theme.hair));
-        }
-    }
-    if cfg.borders.inner_h {
-        // Стартовая точка первой видимой границы: правая нижняя грань row 0
-        // относительно body_rect.top() с учётом дробной прокрутки. Так линия
-        // ВСЕГДА совпадает с нижним краем нарисованной строки и «плывёт»
-        // синхронно с текстом при smooth scroll.
-        let row_h = cfg.row_h.max(1.0);
-        let offset = scroll_y.rem_euclid(row_h);
-        let mut y = body_rect.top() + row_h - offset;
-        // +1 итерация — на случай, когда offset близок к 0 и последняя линия
-        // должна лежать точно на нижнем крае body.
-        for _ in 0..=visible_rows {
-            if y > body_rect.bottom() {
-                break;
-            }
-            if y >= body_rect.top() {
-                painter.hline(body_rect.x_range(), y, Stroke::new(1.0, theme.hair));
-            }
-            y += row_h;
-        }
-    }
-}
-
-// ─── Скроллбар ─────────────────────────────────────────────────────────
-
-#[allow(clippy::too_many_arguments)]
-fn draw_scrollbar(
-    ui: &mut Ui,
-    id: Id,
-    painter: &egui::Painter,
-    rect: Rect,
-    total_rows: usize,
-    rows_fitting: f32,
-    row_h: f32,
-    theme: &TableTheme,
-    state: &mut TableState,
-    max_scroll_row: f32,
-) {
-    // Дорожка.
-    painter.rect_filled(
-        rect,
-        CornerRadius::ZERO,
-        blend(theme.bg, Color32::from_black_alpha(30)),
-    );
-    if total_rows == 0 || max_scroll_row <= 0.0 {
-        return;
-    }
-    let track_h = rect.height();
-    let thumb_ratio = (rows_fitting / total_rows as f32).clamp(0.05, 1.0);
-    let thumb_h = (track_h * thumb_ratio).max(24.0);
-    let progress = state.scroll_row / max_scroll_row;
-    let thumb_top = rect.top() + progress * (track_h - thumb_h);
-    // «Хит-зона» — постоянная ширина (2 px inset), чтобы drag не терялся.
-    let hit_rect = Rect::from_min_max(
-        Pos2::new(rect.left() + 2.0, thumb_top),
-        Pos2::new(rect.right() - 2.0, thumb_top + thumb_h),
-    );
-    let thumb_resp = ui.interact(hit_rect, id.with("scrollthumb"), Sense::click_and_drag());
-    // Focus-effect: на hover/drag thumb визуально «раздувается» ~15 % по
-    // ширине (inset 2.0 → 0.5) и получает акцентный цвет.
-    let focused = thumb_resp.hovered() || thumb_resp.dragged();
-    let inset = if focused { 0.5 } else { 2.0 };
-    let thumb_rect = Rect::from_min_max(
-        Pos2::new(rect.left() + inset, thumb_top),
-        Pos2::new(rect.right() - inset, thumb_top + thumb_h),
-    );
-    let color = if thumb_resp.dragged() {
-        theme.accent
-    } else if thumb_resp.hovered() {
-        blend(theme.fg_dim, Color32::from_white_alpha(60))
-    } else {
-        theme.fg_dim
     };
-    painter.rect_filled(thumb_rect, CornerRadius::same(3), color);
-
-    if thumb_resp.dragged() {
-        let dy = thumb_resp.drag_delta().y;
-        if dy.abs() > 0.0 {
-            let pixels_per_row = (track_h - thumb_h) / max_scroll_row.max(1.0);
-            if pixels_per_row > 0.0 {
-                state.scroll_row =
-                    (state.scroll_row + dy / pixels_per_row).clamp(0.0, max_scroll_row);
-            }
-        }
+    if changed {
+        events.selection_changed = true;
     }
-
-    // Клик по дорожке — прыжок на страницу.
-    let track_resp = ui.interact(rect, id.with("scrolltrack"), Sense::click());
-    if track_resp.clicked()
-        && let Some(p) = track_resp.interact_pointer_pos()
-        && !thumb_rect.contains(p)
-    {
-        let dir = if p.y < thumb_top { -1.0 } else { 1.0 };
-        state.scroll_row = (state.scroll_row + dir * rows_fitting).clamp(0.0, max_scroll_row);
-    }
-    let _ = row_h; // явно молчим — используется в вызывающем коде.
+    state.cursor = Some(src_i);
 }
 
 // ─── Клавиатура ────────────────────────────────────────────────────────
@@ -1139,103 +662,100 @@ fn draw_scrollbar(
 #[allow(clippy::too_many_arguments)]
 fn handle_keyboard<C: ?Sized, R: TableRowCtx<C>>(
     ui: &mut Ui,
-    view: &[usize],
+    view: ViewRef<'_>,
     rows: &[R],
     ctx: &C,
-    cols: &[ColumnDef],
+    vis_cols: &[usize],
     cfg: &TableConfig,
     state: &mut TableState,
     page_rows: usize,
-    n: usize,
     max_scroll_row: f32,
     events: &mut TableEvents,
 ) {
-    let shift = ui.input(|i| i.modifiers.shift);
-    let mut cur_display = current_display_index(state, view);
-
-    let move_to = |disp: usize, state: &mut TableState, events: &mut TableEvents| {
-        let src = view[disp];
-        let changed = if shift && cfg.selection == Selection::Multi {
-            state.selection.range_to(src)
-        } else {
-            state.selection.single(src)
-        };
-        state.cursor = Some(src);
-        if changed {
-            events.selection_changed = true;
+    let n = view.len();
+    // Позицию курсора ищем только на клавишах навигации (под сортировкой
+    // это O(n)) и кэшируем по (курсор, поколение индекса).
+    if n > 0 && paint::nav_key_pressed(ui) {
+        let generation = state.index.generation();
+        let cur = cursor_display(state, view, generation);
+        let target = ui.input(|i| {
+            let mut d = cur;
+            if i.key_pressed(Key::ArrowDown) {
+                d = Some(d.map_or(0, |d| (d + 1).min(n - 1)));
+            }
+            if i.key_pressed(Key::ArrowUp) {
+                d = Some(d.map_or(0, |d| d.saturating_sub(1)));
+            }
+            if i.key_pressed(Key::PageDown) {
+                d = Some(d.map_or(0, |d| d.saturating_add(page_rows).min(n - 1)));
+            }
+            if i.key_pressed(Key::PageUp) {
+                d = Some(d.map_or(0, |d| d.saturating_sub(page_rows)));
+            }
+            if i.key_pressed(Key::Home) {
+                d = Some(0);
+            }
+            if i.key_pressed(Key::End) {
+                d = Some(n - 1);
+            }
+            d
+        });
+        if let Some(disp) = target
+            && let Some(src) = view.get(disp)
+        {
+            let shift = ui.input(|i| i.modifiers.shift);
+            let changed = match cfg.selection {
+                Selection::None => false,
+                Selection::Multi if shift => state.selection.range_to(src),
+                Selection::Single | Selection::Multi => state.selection.single(src),
+            };
+            if changed {
+                events.selection_changed = true;
+            }
+            state.cursor = Some(src);
+            state.cursor_disp = Some((src, generation, disp));
+            ensure_visible(state, disp, page_rows, max_scroll_row);
         }
-        ensure_visible(state, cfg, disp, page_rows, max_scroll_row);
-    };
-
-    if ui.input(|i| i.key_pressed(Key::ArrowDown)) && n > 0 {
-        let next = cur_display.map_or(0, |d| (d + 1).min(n - 1));
-        cur_display = Some(next);
-        move_to(next, state, events);
-    }
-    if ui.input(|i| i.key_pressed(Key::ArrowUp)) && n > 0 {
-        let next = cur_display.map_or(0, |d| d.saturating_sub(1));
-        cur_display = Some(next);
-        move_to(next, state, events);
-    }
-    if ui.input(|i| i.key_pressed(Key::PageDown)) && n > 0 {
-        let next = cur_display.map_or(0, |d| (d + page_rows).min(n - 1));
-        cur_display = Some(next);
-        move_to(next, state, events);
-    }
-    if ui.input(|i| i.key_pressed(Key::PageUp)) && n > 0 {
-        let next = cur_display.map_or(0, |d| d.saturating_sub(page_rows));
-        cur_display = Some(next);
-        move_to(next, state, events);
-    }
-    if ui.input(|i| i.key_pressed(Key::Home)) && n > 0 {
-        cur_display = Some(0);
-        move_to(0, state, events);
-    }
-    if ui.input(|i| i.key_pressed(Key::End)) && n > 0 {
-        cur_display = Some(n - 1);
-        move_to(n - 1, state, events);
     }
     if ui.input(|i| i.key_pressed(Key::Enter))
         && let Some(src) = state.cursor
     {
         events.activated = Some(src);
     }
-    // F2 — начать редактирование первой редактируемой Text-ячейки строки-курсора.
+    // F2 — редактирование первой видимой редактируемой Text-ячейки курсора.
     if cfg.text_editable
         && state.editing.is_none()
         && ui.input(|i| i.key_pressed(Key::F2))
         && let Some(cur) = state.cursor
+        && let Some(row) = rows.get(cur)
+        && let Some(&c) = vis_cols.iter().find(|&&c| {
+            matches!(row.cell_kind(ctx, c), CellKind::Text) && row.cell_editable(ctx, c)
+        })
     {
-        for c in 0..cols.len() {
-            if !state.is_column_hidden(c)
-                && matches!(rows[cur].cell_kind(ctx, c), CellKind::Text)
-                && rows[cur].cell_editable(ctx, c)
-            {
-                state.editing = Some((cur, c));
-                state.edit_buf.clear();
-                rows[cur].cell(ctx, c, &mut state.edit_buf);
-                state.edit_focus_pending = true;
-                break;
-            }
-        }
+        state.editing = Some((cur, c));
+        state.edit_buf.clear();
+        row.cell(ctx, c, &mut state.edit_buf);
+        state.edit_focus_pending = true;
     }
-    // Ctrl+A / Ctrl+C обрабатываются в `virtual_table_with` до этого
-    // вызова — с независимым от `keyboard_nav` гейтом.
-    let _ = cur_display; // финальное значение уже отражено в state.
 }
 
-fn current_display_index(state: &TableState, view: &[usize]) -> Option<usize> {
-    let cur_src = state.cursor.or_else(|| state.selection.iter().next())?;
-    view.iter().position(|&s| s == cur_src)
+/// Позиция курсора (или первой выделенной строки) в отображении, с кэшем
+/// по `(курсор, поколение индекса)`.
+fn cursor_display(state: &mut TableState, view: ViewRef<'_>, generation: u64) -> Option<usize> {
+    let src = state.cursor.or_else(|| state.selection.iter().next())?;
+    if let Some((s, g, d)) = state.cursor_disp
+        && s == src
+        && g == generation
+        && view.get(d) == Some(src)
+    {
+        return Some(d);
+    }
+    let d = view.position(src)?;
+    state.cursor_disp = Some((src, generation, d));
+    Some(d)
 }
 
-fn ensure_visible(
-    state: &mut TableState,
-    cfg: &TableConfig,
-    disp: usize,
-    page_rows: usize,
-    max_scroll_row: f32,
-) {
+fn ensure_visible(state: &mut TableState, disp: usize, page_rows: usize, max_scroll_row: f32) {
     let top = state.scroll_row;
     let bottom = top + page_rows as f32 - 1.0;
     if (disp as f32) < top {
@@ -1243,111 +763,51 @@ fn ensure_visible(
     } else if (disp as f32) > bottom {
         state.scroll_row = ((disp as f32) - (page_rows as f32 - 1.0)).clamp(0.0, max_scroll_row);
     }
-    let _ = cfg;
 }
 
+/// Ctrl+C: выделенные строки в порядке отображения, только видимые
+/// колонки, TSV. Один выходной `String` и один буфер ячейки — без
+/// `String` на ячейку.
 fn copy_selection_tsv<C: ?Sized, R: TableRowCtx<C>>(
-    ui: &mut Ui,
-    view: &[usize],
+    ui: &Ui,
+    view: ViewRef<'_>,
     rows: &[R],
     ctx: &C,
-    cols: &[ColumnDef],
+    vis_cols: &[usize],
     state: &TableState,
 ) {
-    // Индексы в отображаемом порядке, чтобы копируемый текст соответствовал
-    // тому, что пользователь видит.
-    let mut selected_display: Vec<usize> = view
-        .iter()
-        .enumerate()
-        .filter_map(|(d, &s)| state.is_selected(s).then_some(d))
-        .collect();
-    selected_display.sort_unstable();
-    let mut cells: Vec<Vec<String>> = Vec::with_capacity(selected_display.len());
+    let mut out = String::new();
     let mut buf = String::with_capacity(96);
-    for d in selected_display {
-        let s = view[d];
-        let mut row_cells = Vec::with_capacity(cols.len());
-        for c in 0..cols.len() {
+    let mut emit = |src: usize, out: &mut String| {
+        let Some(row) = rows.get(src) else {
+            return;
+        };
+        for (k, &c) in vis_cols.iter().enumerate() {
+            if k > 0 {
+                out.push('\t');
+            }
             buf.clear();
-            rows[s].cell(ctx, c, &mut buf);
-            row_cells.push(std::mem::take(&mut buf));
-            buf = String::with_capacity(96);
+            row.cell(ctx, c, &mut buf);
+            paint::push_tsv_cell(out, &buf);
         }
-        cells.push(row_cells);
-    }
-    let text = tsv::write_tsv(cells.iter().map(|row| row.iter().map(String::as_str)));
-    ui.ctx().copy_text(text);
-}
-
-// ─── Утилиты ────────────────────────────────────────────────────────────
-
-/// Рассчитать текст «до многоточия», если полный не влезает в `max_w`.
-///
-/// Возвращает готовый galley + флаг «обрезалось». Первая попытка — целиком;
-/// если влезло, второй раскладки не делаем. При обрезке — бинарный поиск по
-/// символьным границам, O(log n) вызовов `layout_no_wrap`.
-fn truncated_galley(
-    painter: &egui::Painter,
-    text: &str,
-    font: FontId,
-    color: Color32,
-    max_w: f32,
-) -> (Arc<Galley>, bool) {
-    let full = painter.layout_no_wrap(text.to_owned(), font.clone(), color);
-    if full.rect.width() <= max_w || text.is_empty() {
-        return (full, false);
-    }
-    // char-границы.
-    let bounds: Vec<usize> = text
-        .char_indices()
-        .map(|(i, _)| i)
-        .chain(std::iter::once(text.len()))
-        .collect();
-    // Бинарный поиск максимального `k`, при котором `text[..bounds[k]]+"…"` ≤ max_w.
-    let mut lo = 0usize;
-    let mut hi = bounds.len().saturating_sub(1);
-    let mut buf = String::with_capacity(text.len() + 3);
-    let ellipsis = '…';
-    let mut best = 0;
-    let mut best_galley: Option<Arc<Galley>> = None;
-    while lo <= hi {
-        let mid = (lo + hi) / 2;
-        buf.clear();
-        buf.push_str(&text[..bounds[mid]]);
-        buf.push(ellipsis);
-        let g = painter.layout_no_wrap(buf.clone(), font.clone(), color);
-        if g.rect.width() <= max_w {
-            best = mid;
-            best_galley = Some(g);
-            if mid == usize::MAX {
-                break;
+        out.push('\n');
+    };
+    if view.is_ascending() {
+        // Порядок отображения == порядок источника: идём по выделению
+        // (уже отсортировано), отфильтрованные строки пропускаем.
+        for src in state.selection.iter() {
+            if view.position(src).is_some() {
+                emit(src, &mut out);
             }
-            lo = mid + 1;
-        } else {
-            if mid == 0 {
-                break;
+        }
+    } else {
+        for src in view.iter() {
+            if state.is_selected(src) {
+                emit(src, &mut out);
             }
-            hi = mid - 1;
         }
     }
-    if let Some(g) = best_galley {
-        return (g, true);
-    }
-    // Ни один символ + «…» не влезает — вернём хотя бы одну "…".
-    buf.clear();
-    buf.push(ellipsis);
-    let g = painter.layout_no_wrap(buf, font, color);
-    let _ = best;
-    (g, true)
-}
-
-// Extension: `Pos2::at_x` — «версия точки с заменённым X».
-#[allow(dead_code)] // задел под будущий per-column bg — оставляем.
-trait Pos2Ext {
-    fn at_x(self, x: f32) -> Pos2;
-}
-impl Pos2Ext for Pos2 {
-    fn at_x(self, x: f32) -> Pos2 {
-        Pos2::new(x, self.y)
+    if !out.is_empty() {
+        ui.ctx().copy_text(out);
     }
 }

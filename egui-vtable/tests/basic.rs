@@ -1,16 +1,16 @@
 //! Headless-тесты `egui-vtable` — §4.3 плана.
 //!
-//! Все тесты гоняют один кадр через [`egui::Context::run_ui`], забирают
-//! `shapes` и обязательно вызывают `drop_without_applying_deltas()` **до**
-//! `assert!`: иначе красный тест паникует внутри `TexturesDelta::drop` и
-//! роняет весь тестовый бинарь (см. предупреждение в §2 плана).
+//! Кадры гоняет общий стенд `egui_test_rig`: он сбрасывает дельты текстур
+//! до возврата кадра, поэтому красный `assert!` падает обычной паникой
+//! теста, а не внутри `TexturesDelta::drop` (см. предупреждение в §2
+//! плана).
 
 use std::cmp::Ordering;
 
 use eframe::egui::{
-    self, Color32, Event, FontId, Id, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Vec2,
-    epaint::{ClippedShape, Shape, TextShape},
+    self, Color32, Event, FontId, Id, Key, Modifiers, Pos2, Rect, Vec2, epaint::Shape,
 };
+use egui_test_rig::{Rig, ev};
 use egui_vtable::{Align, ColumnDef, TableConfig, TableRow, TableState, TableTheme, virtual_table};
 
 // ─── Тестовые данные ──────────────────────────────────────────────────
@@ -75,77 +75,11 @@ fn theme() -> TableTheme {
 
 // ─── Test rig ─────────────────────────────────────────────────────────
 
-struct Rig {
-    ctx: egui::Context,
-    size: Vec2,
-    /// Часы кадров (секунда на кадр): задержки egui — tooltip, fade-in —
-    /// успевают пройти между кадрами.
-    time: std::cell::Cell<f64>,
-}
-
-impl Rig {
-    fn new(size: Vec2) -> Self {
-        let ctx = egui::Context::default();
-        // Один раз прогреваем, чтобы контекст «узнал» размер экрана и стили.
-        let mut raw = RawInput::default();
-        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, size));
-        let out = ctx.run_ui(raw, |_ui| {});
-        out.drop_without_applying_deltas();
-        Self {
-            ctx,
-            size,
-            time: std::cell::Cell::new(0.0),
-        }
-    }
-
-    fn frame<F: FnMut(&mut egui::Ui)>(
-        &self,
-        events: Vec<egui::Event>,
-        mut ui_fn: F,
-    ) -> Vec<ClippedShape> {
-        self.time.set(self.time.get() + 1.0);
-        let mut raw = RawInput::default();
-        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, self.size));
-        raw.events = events;
-        raw.time = Some(self.time.get());
-        let mut out = self.ctx.run_ui(raw, |ui| ui_fn(ui));
-        let shapes = std::mem::take(&mut out.shapes);
-        out.drop_without_applying_deltas();
-        shapes
-    }
-}
-
-// Развернуть все `Shape::Vec` в плоский список.
-fn flatten(shapes: Vec<ClippedShape>) -> Vec<Shape> {
-    let mut out = Vec::new();
-    for cs in shapes {
-        push_flat(&mut out, cs.shape);
-    }
-    out
-}
-
-fn push_flat(out: &mut Vec<Shape>, s: Shape) {
-    match s {
-        Shape::Vec(v) => {
-            for x in v {
-                push_flat(out, x);
-            }
-        }
-        s => out.push(s),
-    }
-}
-
-fn text_shapes(shapes: &[Shape]) -> Vec<&TextShape> {
-    shapes
-        .iter()
-        .filter_map(|s| {
-            if let Shape::Text(t) = s {
-                Some(t)
-            } else {
-                None
-            }
-        })
-        .collect()
+/// Стенд: прогревочный кадр (контекст «узнаёт» размер экрана и стили) и
+/// часы по секунде на кадр — задержки egui (tooltip, fade-in) успевают
+/// пройти между кадрами.
+fn rig(size: Vec2) -> Rig {
+    Rig::new(size).warmed_up().dt(1.0)
 }
 
 // ─── Тесты §4.3 ───────────────────────────────────────────────────────
@@ -153,7 +87,7 @@ fn text_shapes(shapes: &[Shape]) -> Vec<&TextShape> {
 #[test]
 fn t1_visible_rows_only_10k() {
     // 10 000 строк в rect высотой 300 px, row_h = 18 → ~17 видимых.
-    let rig = Rig::new(Vec2::new(400.0, 300.0));
+    let rig = rig(Vec2::new(400.0, 300.0));
     let rows = rows(10_000);
     let cols = cols_2();
     let cfg = TableConfig {
@@ -166,8 +100,7 @@ fn t1_visible_rows_only_10k() {
     let shapes = rig.frame(vec![], |ui| {
         virtual_table(ui, Id::new("t1"), &rows, 0, &cols, &cfg, &theme, &mut state);
     });
-    let flat = flatten(shapes);
-    let texts = text_shapes(&flat);
+    let texts = shapes.text_hits();
     // Максимум по 20 текстов на колонку → 2 колонки * 20 = 40 верхний потолок.
     assert!(
         texts.len() <= 40,
@@ -179,7 +112,7 @@ fn t1_visible_rows_only_10k() {
 #[test]
 fn t2_no_shape_outside_rect() {
     // Проверяем, что shapes не вылезают за rect самой таблицы.
-    let rig = Rig::new(Vec2::new(500.0, 200.0));
+    let rig = rig(Vec2::new(500.0, 200.0));
     let rows = rows(200);
     let cols = cols_2();
     let cfg = TableConfig::default();
@@ -188,9 +121,9 @@ fn t2_no_shape_outside_rect() {
     let shapes = rig.frame(vec![], |ui| {
         virtual_table(ui, Id::new("t2"), &rows, 0, &cols, &cfg, &theme, &mut state);
     });
-    let outer = Rect::from_min_size(Pos2::ZERO, rig.size);
+    let outer = Rect::from_min_size(Pos2::ZERO, rig.size());
     let mut worst_over = 0.0_f32;
-    for cs in &shapes {
+    for cs in &shapes.shapes {
         // clip_rect — верхняя граница; тесселлятор обрежет фигуру по нему.
         let clip = cs.clip_rect;
         let over_r = (clip.right() - outer.right()).max(0.0);
@@ -205,7 +138,7 @@ fn t2_no_shape_outside_rect() {
 
 #[test]
 fn t4_header_click_toggles_sort() {
-    let rig = Rig::new(Vec2::new(400.0, 200.0));
+    let rig = rig(Vec2::new(400.0, 200.0));
     let rows = rows(20);
     let cols = cols_2();
     let cfg = TableConfig::default();
@@ -219,21 +152,7 @@ fn t4_header_click_toggles_sort() {
 
     // Клик в центр первой колонки заголовка (~(40, 9) с row_h=18).
     let click_pos = Pos2::new(40.0, 9.0);
-    let click_events = vec![
-        egui::Event::PointerMoved(click_pos),
-        egui::Event::PointerButton {
-            pos: click_pos,
-            button: egui::PointerButton::Primary,
-            pressed: true,
-            modifiers: egui::Modifiers::default(),
-        },
-        egui::Event::PointerButton {
-            pos: click_pos,
-            button: egui::PointerButton::Primary,
-            pressed: false,
-            modifiers: egui::Modifiers::default(),
-        },
-    ];
+    let click_events = ev::click(click_pos, Modifiers::NONE);
     let _ = rig.frame(click_events, |ui| {
         virtual_table(ui, Id::new("t4"), &rows, 0, &cols, &cfg, &theme, &mut state);
     });
@@ -244,21 +163,7 @@ fn t4_header_click_toggles_sort() {
     );
 
     // Ещё раз — инвертирует.
-    let click_events2 = vec![
-        egui::Event::PointerMoved(click_pos),
-        egui::Event::PointerButton {
-            pos: click_pos,
-            button: egui::PointerButton::Primary,
-            pressed: true,
-            modifiers: egui::Modifiers::default(),
-        },
-        egui::Event::PointerButton {
-            pos: click_pos,
-            button: egui::PointerButton::Primary,
-            pressed: false,
-            modifiers: egui::Modifiers::default(),
-        },
-    ];
+    let click_events2 = ev::click(click_pos, Modifiers::NONE);
     let _ = rig.frame(click_events2, |ui| {
         virtual_table(ui, Id::new("t4"), &rows, 0, &cols, &cfg, &theme, &mut state);
     });
@@ -271,7 +176,7 @@ fn t4_header_click_toggles_sort() {
 
 #[test]
 fn t7_resize_clamps_to_min() {
-    let rig = Rig::new(Vec2::new(500.0, 100.0));
+    let rig = rig(Vec2::new(500.0, 100.0));
     let rows = rows(10);
     let cols = vec![
         ColumnDef::new("A").fixed(200.0).min(50.0),
@@ -298,7 +203,7 @@ fn t7_resize_clamps_to_min() {
 
 #[test]
 fn t9a_empty_table_no_panic() {
-    let rig = Rig::new(Vec2::new(400.0, 200.0));
+    let rig = rig(Vec2::new(400.0, 200.0));
     let rows: Vec<R> = Vec::new();
     let cols = cols_2();
     let cfg = TableConfig::default();
@@ -317,7 +222,7 @@ fn t9a_empty_table_no_panic() {
         );
     });
     // Что-то нарисовалось (хотя бы фон и заголовок).
-    let flat = flatten(shapes);
+    let flat = shapes.flat();
     assert!(
         !flat.is_empty(),
         "пустая таблица всё равно должна нарисовать фон/заголовок"
@@ -326,7 +231,7 @@ fn t9a_empty_table_no_panic() {
 
 #[test]
 fn t9b_single_row_no_panic() {
-    let rig = Rig::new(Vec2::new(400.0, 200.0));
+    let rig = rig(Vec2::new(400.0, 200.0));
     let rows = rows(1);
     let cols = cols_2();
     let cfg = TableConfig::default();
@@ -380,7 +285,7 @@ fn t8_index_cache_not_rebuilt_on_same_key() {
     // это косвенно — время двух последовательных `virtual_table` заметно
     // различается только на первом; более точная проверка — на unit-уровне
     // в `index::tests::no_rebuild_on_same_key`.
-    let rig = Rig::new(Vec2::new(400.0, 300.0));
+    let rig = rig(Vec2::new(400.0, 300.0));
     let rows = rows(50_000);
     let cols = cols_2();
     let cfg = TableConfig::default();
@@ -412,40 +317,11 @@ fn t8_index_cache_not_rebuilt_on_same_key() {
 // ─── Регрессии из аудита egui-listing (19.09.2026) ────────────────────
 
 fn click_at(pos: Pos2) -> Vec<egui::Event> {
-    vec![
-        egui::Event::PointerMoved(pos),
-        egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed: true,
-            modifiers: egui::Modifiers::default(),
-        },
-        egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed: false,
-            modifiers: egui::Modifiers::default(),
-        },
-    ]
+    ev::click(pos, Modifiers::NONE)
 }
 
 fn key_press(key: egui::Key) -> Vec<egui::Event> {
-    vec![
-        egui::Event::Key {
-            key,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::default(),
-        },
-        egui::Event::Key {
-            key,
-            physical_key: None,
-            pressed: false,
-            repeat: false,
-            modifiers: egui::Modifiers::default(),
-        },
-    ]
+    ev::key(key, Modifiers::NONE)
 }
 
 /// Фокус держится больше одного кадра: ↓↓ после клика двигает курсор на
@@ -453,7 +329,7 @@ fn key_press(key: egui::Key) -> Vec<egui::Event> {
 /// работала только первая клавиша).
 #[test]
 fn t10_keyboard_nav_keeps_focus_across_frames() {
-    let rig = Rig::new(Vec2::new(400.0, 300.0));
+    let rig = rig(Vec2::new(400.0, 300.0));
     let rows = rows(50);
     let cols = cols_2();
     let cfg = TableConfig {
@@ -501,7 +377,7 @@ fn t11_inline_edit_commits_on_enter() {
             true
         }
     }
-    let rig = Rig::new(Vec2::new(400.0, 200.0));
+    let rig = rig(Vec2::new(400.0, 200.0));
     let rows = vec![E("alpha".into()), E("beta".into())];
     let cols = vec![ColumnDef::new("name").fixed(200.0)];
     let cfg = TableConfig {
@@ -620,7 +496,7 @@ fn fns() -> Vec<Fn0> {
 
 #[test]
 fn t12_ctx_rows_chars_sizing_nulls_last_view_shown() {
-    let rig = Rig::new(Vec2::new(500.0, 200.0));
+    let rig = rig(Vec2::new(500.0, 200.0));
     let rows = fns();
     let ctx = Ctx { hex_digits: 8 };
     let cols = vec![
@@ -645,14 +521,11 @@ fn t12_ctx_rows_chars_sizing_nulls_last_view_shown() {
                 state,
             );
         });
-        (flatten(shapes), ev)
+        (shapes, ev)
     };
     let (shapes, ev) = run(vec![], &mut state);
     // Контекст дошёл до строки: VA на 8 hex-цифр.
-    let texts: Vec<String> = text_shapes(&shapes)
-        .iter()
-        .map(|t| t.galley.text().to_owned())
-        .collect();
+    let texts: Vec<String> = shapes.texts();
     assert!(texts.iter().any(|t| t == "00001000"), "{texts:?}");
     assert_eq!(ev.shown, 4);
     assert_eq!(state.visible_len(), 4);
@@ -678,7 +551,7 @@ fn t12_ctx_rows_chars_sizing_nulls_last_view_shown() {
 
 #[test]
 fn t13_selection_follows_keys_across_versions() {
-    let rig = Rig::new(Vec2::new(500.0, 200.0));
+    let rig = rig(Vec2::new(500.0, 200.0));
     let mut rows = fns();
     let ctx = Ctx { hex_digits: 4 };
     let cols = vec![
@@ -725,7 +598,7 @@ fn t13_selection_follows_keys_across_versions() {
 
 #[test]
 fn t14_external_sort_keeps_order_and_snap_scroll() {
-    let rig = Rig::new(Vec2::new(500.0, 120.0));
+    let rig = rig(Vec2::new(500.0, 120.0));
     let rows = rows(50);
     let cols = vec![
         ColumnDef::new("id").fixed(60.0).sort_external(true),
@@ -739,7 +612,7 @@ fn t14_external_sort_keeps_order_and_snap_scroll() {
         let shapes = rig.frame(vec![], |ui| {
             let _ = virtual_table(ui, Id::new("t14"), &rows, 0, &cols, &cfg, &theme, state);
         });
-        flatten(shapes)
+        shapes
     };
     run(&mut state);
     assert_eq!(
@@ -750,8 +623,9 @@ fn t14_external_sort_keeps_order_and_snap_scroll() {
 
     // Snap: дробный scroll_row рисуется по целой строке — первая строка
     // текста на той же высоте, что и при целом.
-    let y_of_first = |shapes: &[Shape]| {
-        text_shapes(shapes)
+    let y_of_first = |shapes: &egui_test_rig::FrameOutput| {
+        shapes
+            .text_hits()
             .iter()
             .map(|t| t.pos.y)
             .fold(f32::INFINITY, f32::min)
@@ -763,12 +637,7 @@ fn t14_external_sort_keeps_order_and_snap_scroll() {
     let shapes = rig.frame(
         vec![
             egui::Event::PointerMoved(Pos2::new(100.0, 60.0)),
-            egui::Event::MouseWheel {
-                unit: egui::MouseWheelUnit::Point,
-                delta: Vec2::new(0.0, -8.0),
-                phase: egui::TouchPhase::Move,
-                modifiers: egui::Modifiers::default(),
-            },
+            ev::wheel(Vec2::new(0.0, -8.0), Modifiers::NONE),
         ],
         |ui| {
             let _ = virtual_table(
@@ -783,7 +652,7 @@ fn t14_external_sort_keeps_order_and_snap_scroll() {
             );
         },
     );
-    let b = y_of_first(&flatten(shapes));
+    let b = y_of_first(&shapes);
     assert!(
         (a - b).abs() < 0.01 || (a - b).abs() >= 19.0,
         "snap: {a} vs {b}"
@@ -792,7 +661,7 @@ fn t14_external_sort_keeps_order_and_snap_scroll() {
 
 #[test]
 fn t15_hovered_event_and_hover_text() {
-    let rig = Rig::new(Vec2::new(500.0, 200.0));
+    let rig = rig(Vec2::new(500.0, 200.0));
     let rows = fns();
     let ctx = Ctx { hex_digits: 4 };
     let cols = vec![
@@ -828,11 +697,7 @@ fn t15_hovered_event_and_hover_text() {
     // мыши — дальше кадры без событий (часы Rig идут по секунде).
     let mut seen = false;
     for _ in 0..40 {
-        let shapes = flatten(run(vec![], &mut state).0);
-        if text_shapes(&shapes)
-            .iter()
-            .any(|t| t.galley.text() == "VA 0x2000")
-        {
+        if run(vec![], &mut state).0.has_text("VA 0x2000") {
             seen = true;
             break;
         }
@@ -889,7 +754,7 @@ fn meshes<'a>(shapes: &'a [Shape], id: egui::TextureId) -> Vec<&'a egui::epaint:
 fn t16_arrow_cell_is_vector_not_glyph() {
     // `↑`/`↓` есть не во всех UI-шрифтах: стрелка рисуется вектором,
     // текст ячейки при этом не раскладывается вовсе.
-    let rig = Rig::new(Vec2::new(400.0, 200.0));
+    let rig = rig(Vec2::new(400.0, 200.0));
     let rows = vec![Cell2 {
         text: "↑".into(),
         kind: egui_vtable::CellKind::Arrow(egui_vtable::Dir::Up),
@@ -899,7 +764,7 @@ fn t16_arrow_cell_is_vector_not_glyph() {
     let cfg = TableConfig::default();
     let theme = theme();
     let mut state = TableState::new();
-    let shapes = flatten(rig.frame(vec![], |ui| {
+    let out = rig.frame(vec![], |ui| {
         let _ = virtual_table(
             ui,
             Id::new("t16"),
@@ -910,15 +775,12 @@ fn t16_arrow_cell_is_vector_not_glyph() {
             &theme,
             &mut state,
         );
-    }));
+    });
     assert!(
-        !text_shapes(&shapes).iter().any(|t| t.galley.text() == "↑"),
+        !out.has_text("↑"),
         "стрелка не должна раскладываться шрифтом"
     );
-    let polys = shapes
-        .iter()
-        .filter(|s| matches!(s, Shape::Path(_)))
-        .count();
+    let polys = out.paths().len();
     assert!(polys >= 1, "голова стрелки — заполненный многоугольник");
 }
 
@@ -930,7 +792,7 @@ fn t17_cell_texture_shifts_text_and_yields_in_narrow_column() {
     let theme = theme();
 
     let text_x = |texture: Option<egui::TextureId>, w: f32| {
-        let rig = Rig::new(Vec2::new(400.0, 200.0));
+        let rig = rig(Vec2::new(400.0, 200.0));
         let rows = vec![Cell2 {
             text: "abc".into(),
             kind: egui_vtable::CellKind::Text,
@@ -939,7 +801,7 @@ fn t17_cell_texture_shifts_text_and_yields_in_narrow_column() {
         let mut cols = cols.clone();
         cols[1] = ColumnDef::new("name").fixed(w).mono(true);
         let mut state = TableState::new();
-        let shapes = flatten(rig.frame(vec![], |ui| {
+        let out = rig.frame(vec![], |ui| {
             let _ = virtual_table(
                 ui,
                 Id::new("t17"),
@@ -950,11 +812,9 @@ fn t17_cell_texture_shifts_text_and_yields_in_narrow_column() {
                 &theme,
                 &mut state,
             );
-        }));
-        let x = text_shapes(&shapes)
-            .iter()
-            .find(|t| t.galley.text() == "abc")
-            .map(|t| t.pos.x);
+        });
+        let x = out.find_text("abc").map(|t| t.pos.x);
+        let shapes = out.flat();
         let ms = meshes(&shapes, tid);
         let bounds = ms.first().map(|m| m.calc_bounds());
         (x, ms.len(), bounds)
@@ -983,7 +843,7 @@ fn t17_cell_texture_shifts_text_and_yields_in_narrow_column() {
 fn t18_badge_renders_as_pill_with_explicit_colors_and_hugs_text() {
     // Три источника: одна строка с Badge "INFO" (левое выравнивание),
     // одна с Badge "ERR" (правое), и одна без Badge (Text) — контроль.
-    let rig = Rig::new(Vec2::new(400.0, 200.0));
+    let rig = rig(Vec2::new(400.0, 200.0));
     let bg = egui::Color32::from_rgb(60, 120, 60);
     let fg = egui::Color32::WHITE;
     let rows = vec![
@@ -1016,24 +876,24 @@ fn t18_badge_renders_as_pill_with_explicit_colors_and_hugs_text() {
     let cfg = TableConfig::default();
     let theme = theme();
     let mut state = TableState::new();
-    let shapes = flatten(rig.frame(vec![], |ui| {
-        let _ = virtual_table(ui, Id::new("t18"), &rows, 0, &cols, &cfg, &theme, &mut state);
-    }));
+    let out = rig.frame(vec![], |ui| {
+        let _ = virtual_table(
+            ui,
+            Id::new("t18"),
+            &rows,
+            0,
+            &cols,
+            &cfg,
+            &theme,
+            &mut state,
+        );
+    });
 
     // Badge заливка = rect_filled с цветом bg → находим соответствующий
     // прямоугольник в шейпах. Строка 0 → Y ≈ header_h + row_h*0.5 ≈ 30.
-    let rects: Vec<&egui::epaint::RectShape> = shapes
-        .iter()
-        .filter_map(|s| match s {
-            Shape::Rect(r) => Some(r),
-            _ => None,
-        })
-        .collect();
     // Ищем прямоугольник цвета INFO (зелёный) — у Badge заливка bg.
-    let info_badge = rects
-        .iter()
-        .find(|r| r.fill == bg)
-        .expect("прямоугольник Badge INFO");
+    let info_badges = out.rects_with_fill(bg);
+    let info_badge = info_badges.first().expect("прямоугольник Badge INFO");
     // Ширина hug: text + 2*BADGE_PAD_X (6+6 = 12 px). Точная ширина
     // зависит от шрифта, но должна быть заметно меньше ширины колонки.
     assert!(
@@ -1048,10 +908,7 @@ fn t18_badge_renders_as_pill_with_explicit_colors_and_hugs_text() {
     );
 
     // Тексты INFO/ERR отрисованы (нужны для подтверждения содержимого).
-    let texts: Vec<_> = text_shapes(&shapes)
-        .iter()
-        .map(|t| t.galley.text().to_owned())
-        .collect();
+    let texts = out.texts();
     assert!(texts.iter().any(|t| t == "INFO"), "текст INFO рисуется");
     assert!(texts.iter().any(|t| t == "ERR"), "текст ERR рисуется");
     assert!(texts.iter().any(|t| t == "plain"), "text-ячейка не задета");
@@ -1061,7 +918,7 @@ fn t18_badge_renders_as_pill_with_explicit_colors_and_hugs_text() {
 fn t18_badge_does_not_emit_cell_clicked() {
     // Badge — статус, не кнопка. Клик по нему не эмиттит `cell_clicked`
     // (в отличие от `CellKind::Button`).
-    let rig = Rig::new(Vec2::new(400.0, 200.0));
+    let rig = rig(Vec2::new(400.0, 200.0));
     let rows = vec![Cell2 {
         text: "WARN".into(),
         kind: egui_vtable::CellKind::Badge {
@@ -1091,35 +948,18 @@ fn t18_badge_does_not_emit_cell_clicked() {
     });
     let mut ev = egui_vtable::TableEvents::default();
     let click_at = Pos2::new(120.0, 30.0);
-    let events = rig.frame(
-        vec![
-            egui::Event::PointerMoved(click_at),
-            egui::Event::PointerButton {
-                pos: click_at,
-                button: egui::PointerButton::Primary,
-                pressed: true,
-                modifiers: Default::default(),
-            },
-            egui::Event::PointerButton {
-                pos: click_at,
-                button: egui::PointerButton::Primary,
-                pressed: false,
-                modifiers: Default::default(),
-            },
-        ],
-        |ui| {
-            ev = virtual_table(
-                ui,
-                Id::new("t18c"),
-                &rows,
-                0,
-                &cols,
-                &cfg,
-                &theme,
-                &mut state,
-            );
-        },
-    );
+    let events = rig.frame(ev::click(click_at, Modifiers::NONE), |ui| {
+        ev = virtual_table(
+            ui,
+            Id::new("t18c"),
+            &rows,
+            0,
+            &cols,
+            &cfg,
+            &theme,
+            &mut state,
+        );
+    });
     let _ = events;
     assert!(ev.cell_clicked.is_none(), "Badge не кликабельный");
 }
@@ -1130,7 +970,7 @@ fn t18_badge_does_not_emit_cell_clicked() {
 fn zero_or_nan_row_h_does_not_hang_or_panic() {
     // Регрессия: `cfg.row_h = 0.0` давал `inf as usize = usize::MAX` в
     // клавиатурной навигации и `NaN` в scroll_row навсегда.
-    let rig = Rig::new(Vec2::new(400.0, 300.0));
+    let rig = rig(Vec2::new(400.0, 300.0));
     let rows = rows(10);
     let cols = cols_2();
     let mut cfg = TableConfig::default();
@@ -1155,7 +995,7 @@ fn zero_or_nan_row_h_does_not_hang_or_panic() {
 fn ctrl_c_works_even_when_keyboard_nav_disabled() {
     // Регрессия: Ctrl+A/C гейт-нуты общим `keyboard_nav` — выключение
     // навигации молча ломало копирование.
-    let rig = Rig::new(Vec2::new(500.0, 400.0));
+    let rig = rig(Vec2::new(500.0, 400.0));
     let rows = rows(50);
     let cols = cols_2();
     let mut cfg = TableConfig::default();
@@ -1168,26 +1008,9 @@ fn ctrl_c_works_even_when_keyboard_nav_disabled() {
 
     // Прогрев фокуса.
     let center = Pos2::new(100.0, 100.0);
-    rig.frame(
-        vec![
-            Event::PointerMoved(center),
-            Event::PointerButton {
-                pos: center,
-                button: PointerButton::Primary,
-                pressed: true,
-                modifiers: Modifiers::NONE,
-            },
-            Event::PointerButton {
-                pos: center,
-                button: PointerButton::Primary,
-                pressed: false,
-                modifiers: Modifiers::NONE,
-            },
-        ],
-        |ui| {
-            let _ = virtual_table(ui, Id::new("cc"), &rows, 0, &cols, &cfg, &theme, &mut state);
-        },
-    );
+    rig.frame(ev::click(center, Modifiers::NONE), |ui| {
+        let _ = virtual_table(ui, Id::new("cc"), &rows, 0, &cols, &cfg, &theme, &mut state);
+    });
     // Ctrl+C
     let m = Modifiers {
         command: true,
@@ -1195,16 +1018,7 @@ fn ctrl_c_works_even_when_keyboard_nav_disabled() {
     };
     let mut commands = Vec::new();
     rig.frame(
-        vec![
-            Event::ModifiersChanged(m),
-            Event::Key {
-                key: Key::C,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: m,
-            },
-        ],
+        vec![Event::ModifiersChanged(m), ev::key_event(Key::C, true, m)],
         |ui| {
             let _ = virtual_table(ui, Id::new("cc"), &rows, 0, &cols, &cfg, &theme, &mut state);
             // Забираем copy-команду из output.
@@ -1215,4 +1029,41 @@ fn ctrl_c_works_even_when_keyboard_nav_disabled() {
         .iter()
         .any(|c| matches!(c, egui::OutputCommand::CopyText(_)));
     assert!(copied, "Ctrl+C должен копировать даже с keyboard_nav=false");
+}
+
+// ─── filtered_len: счётчик фильтра в текущем кадре ─────────────────────
+
+#[test]
+fn filtered_len_matches_rendered_rows_in_same_frame() {
+    // VectRE рисует «N из M» над таблицей: смена фильтра → в ТОМ ЖЕ кадре
+    // `filtered_len` обязан совпасть с тем, что виджет нарисует
+    // (`events.shown`), а не отставать на кадр, как `visible_len`.
+    let rows = rows(1000);
+    let cols = cols_2();
+    let cfg = TableConfig::default();
+    let theme = theme();
+    let mut state = TableState::new();
+    let rig = rig(Vec2::new(400.0, 300.0));
+
+    // `row_{i:06}`: "row_0001" → row_000100..=row_000199, "row_00099" →
+    // row_000990..=row_000999.
+    let cases = [
+        ("", 1000),
+        ("row_0001", 100),
+        ("row_00099", 10),
+        ("row_000999", 1),
+        ("zzz", 0),
+    ];
+    for (filter, expected) in cases {
+        state.set_filter(filter);
+        let n = state.filtered_len(&rows, 0, &cols);
+        assert_eq!(n, expected, "filtered_len({filter:?})");
+        let mut shown = usize::MAX;
+        rig.frame(vec![], |ui| {
+            shown =
+                virtual_table(ui, Id::new("fl"), &rows, 0, &cols, &cfg, &theme, &mut state).shown;
+        });
+        assert_eq!(shown, n, "виджет рисует столько же, сколько посчитано");
+        assert_eq!(state.visible_len(), n);
+    }
 }

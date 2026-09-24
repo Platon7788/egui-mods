@@ -7,11 +7,19 @@ Virtual table for [egui](https://github.com/emilk/egui) 0.36 — the widget
 
 - **100 000+ rows** at 60 FPS: only visible rows are rendered per frame,
   index cache is rebuilt only when the sort/filter/rows-version key changes.
-- **Columns**: `Fixed(px)` / `Stretch(weight)` / `Auto`; per-column
+- **Columns**: `Fixed(px)` / `Stretch(weight)` / `Auto` / `Chars(n)`; per-column
   `Align::{Left, Right, Center}`, `min` width, `mono` font, sortable,
   hideable.
 - **Sort/filter**: click header to sort/toggle; right-click header for
   show/hide menu; call `state.set_filter(...)` for regex-free needle search.
+- **External row mask**: `state.set_row_mask(Some(Arc<[bool]>))` shows only
+  rows with `mask[i] == true` (rows past the end are hidden), AND-ed with the
+  text filter and compatible with sorting — for filters the rows cannot
+  express through `matches` (search over another index, level/kind checkboxes).
+  The mask is immutable and identified by its `Arc` pointer: passing the same
+  `Arc` again is a cache hit, a new `Arc` is a new mask. A new mask that
+  extends the old one (old is its prefix) re-checks only the newly covered
+  rows when there is no sort, so streaming with a mask stays O(Δ).
 - **Selection**: `None` / `Single` / `Multi` with Shift-range and
   Ctrl-toggle, Ctrl+A for all, Ctrl+C to copy as TSV.
 - **Custom scrollbar** in its own strip (never overlaps text), with a
@@ -36,22 +44,31 @@ Virtual table for [egui](https://github.com/emilk/egui) 0.36 — the widget
   narrow for it simply gets no icon — it never spills into its neighbour.
 - **Inline text editing** — set `TableConfig::text_editable = true` and
   override `TableRow::cell_editable(col)`. Double-click or F2 opens a
-  `TextEdit`; Enter commits via `TableEvents::cell_edit_committed`.
+  `TextEdit`; Enter **or losing focus** (clicking another row, Tab) commits
+  via `TableEvents::cell_edit_committed`, Esc cancels. An editor that stops
+  being drawn (scrolled away, column hidden, row filtered out) commits too;
+  a vanished row cancels. `state.start_editing(row, col, text)` on an
+  off-screen row scrolls to it.
 - **Row & cell styling** — per-row `RowStyle` (`bg`, `fg`, `weak`) and
   per-cell `CellStyle` (`bg`, `fg`); each overrides the theme.
 - **Vertical centering by `Galley::mesh_bounds`** — glyphs are centered
-  visually, not by full leading + descender.
-- **Shared cell painting** — `draw_arrow`, `draw_checkbox`,
-  `draw_leading_texture`, `draw_icon_texture`, `blend`, `contrast_ink` are
-  public and used by `egui-vtree` too, so table and tree can not drift
-  apart visually.
+  visually, not by full leading + descender (shared helper
+  `egui_mods_core::text::ink_center_y`; a galley without visible glyphs
+  falls back to the row-box center instead of `NaN`).
+- **Shared painting** — `draw_arrow`, `draw_checkbox`,
+  `draw_leading_texture`, `draw_icon_texture`, `arrow_size`, `arrow_center`,
+  `checkbox_center`, `cell_icon_size`, `blend` (premultiplied "over"),
+  `contrast_ink` (re-export of `egui_mods_core::color::contrast_ink`) are
+  public; header, cells, editor, grid and
+  scrollbar live in `paint`/`layout` (`#[doc(hidden)]`) and are used by
+  `egui-vtree` as is, so table and tree can not drift apart.
 
 ## Quick start
 
 ```rust
 use egui_vtable::{
-    Align, ColumnDef, Selection, Sizing, TableConfig, TableRow, TableState,
-    TableTheme, virtual_table,
+    Align, ColumnDef, Selection, TableConfig, TableRow, TableState, TableTheme,
+    virtual_table,
 };
 
 struct Row { id: u64, name: String }
@@ -104,6 +121,7 @@ if let Some(i) = ev.clicked { println!("clicked row {i}"); }
 | `copy_to_clipboard` | `true`  | Ctrl+C → TSV |
 | `text_editable`     | `false` | enable inline `TextEdit` on cells whose `cell_editable(col)` returns `true` |
 | `snap_scroll`       | `true`  | draw on whole rows (wheel still accumulates fractionally) — crisp text, IDA-like |
+| `auto_scroll_on_append` | `false` | follow the tail while the user stays at the bottom |
 | `columns_menu_title`| `"Колонки"` | header context-menu title; the menu appears only if some column is `hideable` |
 
 ## Rows with a table context (`TableRowCtx<C>` + `virtual_table_with`)
@@ -115,6 +133,10 @@ formatting), implement `TableRowCtx<C>` instead of `TableRow` and call
 
 Row-level hooks (both traits):
 
+- `compare(other, col)` — **must be a total order** (like `Ord`). For
+  `f64` use `a.total_cmp(&b)`, not `partial_cmp().unwrap()`: an
+  inconsistent comparator may make `sort_by` panic (Rust ≥ 1.81). See the
+  `Ratio` column (with `NaN`s) in `examples/demo.rs`.
 - `compare_dir(other, col, asc)` — direction-aware ordering; override to
   keep "unknown" (`None`) values last in both directions.
 - `key()` — stable row key (id, address): when `rows_version` changes the
@@ -130,9 +152,15 @@ header toggle `state.sort` and emit `sort_changed` while the widget keeps
 the source order (grouped lists, server-side sort). The header label always
 uses `font_ui`, so Cyrillic titles of mono columns render properly.
 
-Read-only views of the frame: `state.visible_len()`, `state.view()`
-(display → source indices as drawn), `state.cursor()`,
-`TableEvents::shown`. Layout constants `CELL_PAD_X`, `HEADER_PAD_X`,
+Filter count **for the current frame**, before drawing (no one-frame lag on
+filter change): `state.filtered_len(&rows, rows_version, &cols)` (or
+`filtered_len_with` for `TableRowCtx`). It shares the index cache with the
+widget, so the following `virtual_table` call does no second pass.
+
+Read-only views as of the last drawn frame: `state.visible_len()`, `state.view()`
+(display → source indices as drawn; without filter and sort the widget keeps
+no array at all, so the first `view()` call materializes `0..n` once),
+`state.cursor()`, `state.selection_anchor()`, `TableEvents::shown`. Layout constants `CELL_PAD_X`, `HEADER_PAD_X`,
 `SORT_ARROW_W`, `SCROLLBAR_W` are public.
 
 ## Events (`TableEvents`)
@@ -151,14 +179,20 @@ Indices are **always** in the original `rows[]` order, not the sorted view.
 - Zero allocation per cell text: `cell(col, &mut String)` writes into a
   buffer the widget reuses across cells.
 - Index cache (filter+sort) rebuilds only on key change
-  `(rows.len(), rows_version, filter, sort)`. Between changes, zero sorts.
-- **Streaming fast-path**: when `filter == ""` and `sort == None`, the index
-  cache runs an incremental `view.extend(old_len..new_len)` on growth (or
-  `truncate(new_len)` on shrink) — no full rebuild. Combined with a fixed
-  `RingBuffer<R>` where `len` stays at capacity, updating the view costs
-  **zero** work per frame.
+  `(rows.len(), rows_version, filter, sort, mask)`. Between changes, zero sorts,
+  and the view is borrowed, never copied, per frame.
+- **Identity view**: with `filter == ""` and `sort == None` the display
+  order is `0..n` stored as a single number — growth/shrink is O(1), no
+  array at all.
+- **Streaming with a filter** (no sort): appended rows are filtered
+  incrementally (O(Δ)); truncation cuts the tail without a pass. The same holds
+  for a row mask, including a mask that grows by extension.
+- The cursor's display position is looked up only on navigation keys and
+  cached; Ctrl+A on the identity view is a single interval.
 - Truncated text: binary search over char boundaries; O(log n) layout calls
-  vs. the naive linear approach.
+  vs. the naive linear approach. The `…` is part of the galley text and the
+  "truncated" flag drives the tooltip — which is why cells do not use egui's
+  own elision (`TextWrapping::overflow_character`).
 - Per-cell `ui.interact` is only allocated for **interactive** cells
   (Checkbox, Button) or for hovered-and-truncated tooltips.
 
@@ -169,8 +203,8 @@ different intensities:
 
 | Primitive | Best for | Push cost | Eviction |
 |---|---|---|---|
-| `RingBuffer<T>` | Fixed cap, uniform data (single ring, all rows equal) | **O(1)**, zero-alloc via `MaybeUninit<T>` | 1 oldest per push at cap |
-| `RetentionBuffer<T, P>` | Configurable cap + batch drop + **pluggable policy** (per-bucket quotas, custom rules) | O(1) when below cap; O(len − batch) memmove at eviction | `batch_size` per event, chosen by `EvictionPolicy` |
+| `RingBuffer<T>` | Fixed cap, uniform data (single ring, all rows equal) | **O(1)**, no allocation after `new` (pre-sized `VecDeque`) | 1 oldest per push at cap |
+| `RetentionBuffer<T, P>` | Configurable cap + batch drop + **pluggable policy** (per-bucket quotas, custom rules) | O(1) when below cap; one O(len) compaction pass per eviction batch | `batch_size` per event, chosen by `EvictionPolicy` |
 
 ### `RetentionBuffer` — default 1 M rows, batch 10 k
 
@@ -216,7 +250,7 @@ indices. Feed it into the table:
 
 ```rust
 let report = buf.push(item);
-state.apply_eviction(&report); // remaps selection, cursor, editing, scroll_to
+state.apply_eviction(&report); // remaps selection (+anchor), cursor, editing, scroll_to, scroll position
 ```
 
 The remap is O(log |victims|) per tracked index via `partition_point` and
@@ -253,7 +287,8 @@ if evicted {
 
 ## Known limitations
 
-- No horizontal scroll — over-wide `Fixed` columns get clipped instead.
+- No horizontal scroll — column widths may sum to more than the table
+  width (fixed widths and `min` never shrink); the overflow is clipped.
   Fine for VectRE-style layouts where columns are managed; call
   `state.set_column_hidden(col, true)` when the user opts out.
 - `text_editable` uses `egui::TextEdit::singleline` — no rich text, no
