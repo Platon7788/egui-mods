@@ -4,12 +4,14 @@
 use std::sync::Arc;
 
 use egui::epaint::TextShape;
-use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, CornerRadius, Galley, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
 use emath::TSTransform;
 
 use super::edges::with_alpha;
-use super::{PaintCtx, bucket_for, bucket_zoom, footer_text};
+use super::{
+    FAUX_BOLD_DX, PaintCtx, bucket_for, bucket_zoom, font_for, footer_text, job_for_line,
+    kind_strip_px, needs_faux_bold, one_line_job, text_inset, visible_chars,
+};
 use crate::body::FontKind;
 use crate::config::GraphConfig;
 use crate::graph::{Graph, Node};
@@ -65,38 +67,6 @@ pub(crate) fn body_hit(
     BodyHit::Padding
 }
 
-fn font_for(theme: &GraphTheme, kind: FontKind, size: f32) -> egui::FontId {
-    match kind {
-        FontKind::Mono => theme.mono(size),
-        FontKind::Ui => theme.ui(size),
-        FontKind::Bold => match &theme.font_bold {
-            Some(f) => egui::FontId::new(size, f.clone()),
-            None => theme.mono(size),
-        },
-    }
-}
-
-fn job_for_line<N>(node: &Node<N>, line: usize, theme: &GraphTheme, size: f32) -> LayoutJob {
-    let mut job = LayoutJob::default();
-    job.break_on_newline = false;
-    job.wrap.max_width = f32::INFINITY;
-    if let Some(l) = node.body.line_ref(line) {
-        for s in l.spans {
-            let text = node.body.span_text(s);
-            job.append(
-                text,
-                0.0,
-                TextFormat {
-                    font_id: font_for(theme, s.font, size),
-                    color: s.color,
-                    ..Default::default()
-                },
-            );
-        }
-    }
-    job
-}
-
 /// Ключ валидности кэша галлей узла: тело + заголовки + лимит строк.
 fn galley_hash<N>(node: &Node<N>, lines_shown: u32, truncated: bool, text_fp: u64) -> u64 {
     use std::hash::{BuildHasher, Hash, Hasher};
@@ -124,22 +94,37 @@ fn build_galleys<N>(
     built: &mut u64,
 ) -> CachedGalleys {
     let size = cfg.font_size * bucket_zoom(bucket, cfg.lod.zoom_buckets);
-    let title = painter.layout_no_wrap(
-        node.title.to_string(),
+    let max = cfg.layout.max_line_chars;
+    let title = painter.layout_job(one_line_job(
+        &node.title,
         font_for(theme, FontKind::Bold, size),
         theme.title,
-    );
+    ));
     let subtitle = node
         .subtitle
         .as_ref()
-        .map(|s| painter.layout_no_wrap(s.to_string(), theme.mono(size), theme.subtitle));
-    let mut lines: Vec<Arc<Galley>> = Vec::with_capacity(lines_shown as usize);
-    for i in 0..lines_shown as usize {
-        lines.push(painter.layout_job(job_for_line(node, i, theme, size)));
+        .map(|s| painter.layout_job(one_line_job(s, theme.mono(size), theme.subtitle)));
+    // Строк не больше, чем есть в теле: устаревший `lines_shown` (кэш
+    // раскладки от другого содержимого) не порождает пустых галлей.
+    let n = (lines_shown as usize).min(node.body.line_count());
+    let mut lines: Vec<Arc<Galley>> = Vec::with_capacity(n);
+    let mut lines_bold: Vec<Option<Arc<Galley>>> = Vec::with_capacity(n);
+    for i in 0..n {
+        lines.push(painter.layout_job(job_for_line(&node.body, i, theme, size, max, false)));
+        let bold = node
+            .body
+            .line_ref(i)
+            .is_some_and(|l| needs_faux_bold(theme, l.spans));
+        lines_bold.push(
+            bold.then(|| painter.layout_job(job_for_line(&node.body, i, theme, size, max, true))),
+        );
     }
     let footer = truncated.then(|| {
-        footer_text(node.body.line_count() - lines_shown as usize, fmt);
-        painter.layout_no_wrap(fmt.clone(), theme.mono(size), theme.subtitle)
+        footer_text(
+            node.body.line_count().saturating_sub(lines_shown as usize),
+            fmt,
+        );
+        painter.layout_job(one_line_job(fmt, theme.mono(size), theme.subtitle))
     });
     *built += lines.len() as u64 + 1;
     CachedGalleys {
@@ -148,6 +133,7 @@ fn build_galleys<N>(
         title,
         subtitle,
         lines,
+        lines_bold,
         footer,
         last_used: 0,
     }
@@ -170,11 +156,22 @@ fn galleys_key<N>(
 ) -> (u32, u16) {
     let slot = id.slot();
     let lines_shown = if body {
-        state.layout.lines_shown[slot as usize]
+        state
+            .layout
+            .lines_shown
+            .get(slot as usize)
+            .copied()
+            .unwrap_or(0)
     } else {
         0
     };
-    let truncated = body && state.layout.truncated[slot as usize];
+    let truncated = body
+        && state
+            .layout
+            .truncated
+            .get(slot as usize)
+            .copied()
+            .unwrap_or(false);
     let want_hash = galley_hash(node, lines_shown, truncated, ctx_fp);
     let frame = state.galleys.frame;
     let valid = |c: &CachedGalleys| c.generation == id.generation() && c.hash == want_hash;
@@ -300,7 +297,7 @@ pub(crate) fn paint_node<N>(
     let mut clip = painter;
     clip.set_clip_rect(rect.shrink(border.width.min(1.0)).intersect(ctx.canvas));
     clip.rect_filled(header, header_r, theme.header_bg);
-    let strip_w = (3.0 * zoom).clamp(1.0, 4.0);
+    let strip_w = kind_strip_px(zoom);
     clip.rect_filled(
         Rect::from_min_size(header.min, Vec2::new(strip_w, header_h)),
         CornerRadius {
@@ -316,12 +313,25 @@ pub(crate) fn paint_node<N>(
         Stroke::new(1.0, with_alpha(theme.node_border, 160)),
     );
 
-    let lines_shown = state.layout.lines_shown[slot as usize] as usize;
-    let truncated = state.layout.truncated[slot as usize];
+    // `get`: кэш раскладки обязан покрывать все слоты графа, но устаревший
+    // кэш не должен ронять кадр.
+    let lines_shown = state
+        .layout
+        .lines_shown
+        .get(slot as usize)
+        .copied()
+        .unwrap_or(0) as usize;
+    let truncated = state
+        .layout
+        .truncated
+        .get(slot as usize)
+        .copied()
+        .unwrap_or(false);
     let pad = cfg.node_padding * zoom;
     let line_h = cfg.line_height() * zoom;
     let body_top = rect.min.y + header_h + pad.y;
-    let text_x = rect.min.x + strip_w + pad.x;
+    // Отступ текста — та же формула, что в раскладке и hit-test.
+    let text_x = rect.min.x + text_inset(cfg) * zoom;
 
     // Галлеи нужны и для заголовка (LOD 1), и для тела (LOD 2).
     {
@@ -352,9 +362,10 @@ pub(crate) fn paint_node<N>(
             scale,
             theme.title,
         ));
+        let bold_dx = FAUX_BOLD_DX * scale.max(0.5);
         if theme.font_bold.is_none() {
             clip.add(text_shape(
-                Pos2::new(text_x + 0.5 * scale.max(0.5), ty),
+                Pos2::new(text_x + bold_dx, ty),
                 &g.title,
                 scale,
                 theme.title,
@@ -386,18 +397,29 @@ pub(crate) fn paint_node<N>(
             if hovered_line == Some(i) {
                 clip.rect_filled(line_rect, CornerRadius::ZERO, theme.line_hover);
             }
-            let meta = node.body.lines()[i];
-            // Подсветка ключей.
+            // Галлеи построены по тому же телу (хэш тела в ключе кэша), но
+            // строки может не оказаться при устаревшем кэше раскладки.
+            let Some(l) = node.body.line_ref(i) else {
+                continue;
+            };
+            let meta = l.meta;
+            // Подсветка ключей (в пределах видимой части обрезанной строки).
             if active_key != 0 {
-                for s in &node.body.spans()[meta.spans.0 as usize..meta.spans.1 as usize] {
+                let keep = visible_chars(meta.chars, cfg.layout.max_line_chars);
+                for s in l.spans {
                     if s.key == active_key {
+                        let (c0, c1) = match keep {
+                            Some(k) if s.chars.0 >= k => continue,
+                            Some(k) => (s.chars.0, s.chars.1.min(k)),
+                            None => s.chars,
+                        };
                         let x0 = galley
-                            .pos_from_cursor(egui::text::CCursor::new(s.chars.0 as usize))
+                            .pos_from_cursor(egui::text::CCursor::new(c0 as usize))
                             .min
                             .x
                             * scale;
                         let x1 = galley
-                            .pos_from_cursor(egui::text::CCursor::new(s.chars.1 as usize))
+                            .pos_from_cursor(egui::text::CCursor::new(c1 as usize))
                             .min
                             .x
                             * scale;
@@ -411,11 +433,18 @@ pub(crate) fn paint_node<N>(
             }
             let gh = galley.rect.height() * scale;
             let ty = y0 + (line_h - gh) * 0.5;
+            let opacity = if meta.dim { 0.55 } else { 1.0 };
             let mut shape = text_shape(Pos2::new(text_x, ty), galley, scale, theme.text);
-            if meta.dim {
-                shape.opacity_factor = 0.55;
-            }
+            shape.opacity_factor = opacity;
             clip.add(shape);
+            // Faux-bold жирных спанов: вторая галлея (прочие спаны прозрачны)
+            // со сдвигом, как у заголовка.
+            if let Some(Some(bold)) = g.lines_bold.get(i) {
+                let mut shape =
+                    text_shape(Pos2::new(text_x + bold_dx, ty), bold, scale, theme.text);
+                shape.opacity_factor = opacity;
+                clip.add(shape);
+            }
         }
         if body_text
             && truncated

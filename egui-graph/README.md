@@ -1,18 +1,19 @@
 # egui-graph
 
-Универсальный движок графов для egui 0.36: слоистая раскладка (Sugiyama) с ортогональным
-роутингом рёбер, камера с плавным zoom к курсору, выделение, перетаскивание узлов, клавиатурная
-навигация, миникарта, LOD и кэш галлей по ступеням zoom, анимации перестроения и фокусировки,
-экспорт DOT/SVG.
+A general-purpose graph engine for egui 0.36: layered (Sugiyama) layout with orthogonal edge
+routing, a camera with smooth zoom towards the cursor, selection, node dragging, keyboard
+navigation, a minimap, LOD and a galley cache per zoom step, relayout and focus animations,
+DOT/SVG export.
 
-Первый потребитель — панель Graph (CFG) дизассемблера: узел = базовый блок, тело — строки листинга
-(адаптер `egui-listing` под фичей `listing`). Второй — редактор потоков задач
-(`LayoutKind::Manual` + `Direction::LeftRight`, пресет ввода `Editor`). Крейт **ничего не знает о
-дизассемблере**: тело узла — «богатые строки» из спанов с цветом, шрифтом и ключом подсветки.
+The first consumer is the disassembler's Graph (CFG) panel: node = basic block, body = listing lines
+(the `egui-listing` adapter behind the `listing` feature). The second is a task-flow editor
+(`LayoutKind::Manual` + `Direction::LeftRight`, input preset `Editor`). The crate **knows nothing
+about disassemblers**: a node body is "rich lines" made of spans with a color, a font and a
+highlight key.
 
-Дизайн: `docs/superpowers/specs/2026-09-19-egui-graph-design.md`.
+Design: `docs/superpowers/specs/2026-09-19-egui-graph-design.md`.
 
-## Быстрый старт
+## Quick start
 
 ```rust
 use egui_graph::{Graph, GraphConfig, GraphState, GraphTheme, EdgeKind, NodeKind, graph_view};
@@ -34,156 +35,183 @@ let events = graph_view(ui, egui::Id::new("cfg"), &g, &cfg, &theme, &mut state);
 if let Some((node, line, addr)) = events.line_clicked { /* переход в листинг по addr */ }
 ```
 
-Состояние (`GraphState`) живёт у вас между кадрами; граф — ваши данные, виджет его не мутирует.
-Любое изменение графа увеличивает `graph.version()` — виджет пересобирает раскладку сам; подмена
-графа на другой экземпляр тоже распознаётся (`Graph::instance_id`). При переключении на новую
-функцию вызовите `state.reset()` (камера/выделение) или `state.fit_all()`.
+The state (`GraphState`) lives on your side between frames; the graph is your data, the widget does
+not mutate it. Any change to the graph bumps `graph.version()` and the widget rebuilds the layout by
+itself; swapping the graph for a different instance is detected too (`Graph::instance_id`). A clone
+of a graph is a **new** instance (snapshot-based undo is safe: a restored snapshot never matches the
+cache of foreign content), so hand the widget the graph itself, not a fresh clone every frame. To
+edit only body text use `graph.node_body_mut(id)`: `content_version` grows, nodes are re-measured,
+and if the sizes did not change the layout (ranks, order, coordinates, manual moves) is kept — only
+the galleys are rebuilt. Batch removal — `remove_nodes(ids)` (one pass over the edges). When
+switching to a different function call `state.reset()` (camera/selection) or `state.fit_all()`.
 
-## Модель
+## Model
 
-| Тип | Что это |
+| Type | What it is |
 |---|---|
-| `Graph<N>` | slab узлов и рёбер с генерационными `NodeId`/`EdgeId`; `entry` — корень раскладки; `version` |
-| `Node<N>` | `payload`, `title`, `subtitle`, `kind` (`Block/Entry/Exit/Custom(u8)`), `color`, `body`, `pos` (для Manual), `ports_in/out` |
+| `Graph<N>` | slab of nodes and edges with generational `NodeId`/`EdgeId`; `entry` is the layout root; `version` |
+| `Node<N>` | `payload`, `title`, `subtitle`, `kind` (`Block/Entry/Exit/Custom(u8)`), `color`, `body`, `pos` (for Manual), `ports_in/out` |
 | `Edge` | `from/to`, `from_port/to_port`, `kind` (`Flow/True/False/Custom(u8)`), `label`, `color` |
-| `Body` | одна текстовая арена + спаны (`color`, `font: Mono/Ui/Bold`, `key`) + строки (`data: u64`, `dim`) |
-| `GraphView<N>` | хуки: `hint` (tooltip), `paint_extra` (дорисовка поверх узла), `can_move`, `node_size_hint` |
+| `Body` | one text arena + spans (`color`, `font: Mono/Ui/Bold`, `key`) + lines (`data: u64`, `dim`); `\t` expands to positions that are multiples of 4, other control characters become spaces; `Send + Sync` |
+| `GraphView<N>` | hooks: `hint` (tooltip), `paint_extra` (extra painting on top of a node), `can_move`, `node_size_hint` |
 
-`key` спана — «одинаковые токены»: наведение на спан подсвечивает все спаны с тем же ключом во всех
-видимых узлах (symbol-highlight IDA). `data` строки возвращается в `line_clicked`/`hovered_line`.
+A span's `key` means "same token": hovering a span highlights every span with the same key in all
+visible nodes (IDA-style symbol highlight). A line's `data` is returned in
+`line_clicked`/`hovered_line`.
 
-## Раскладка (`LayoutKind::Layered`)
+## Layout (`LayoutKind::Layered`)
 
-1. Компоненты связности — отдельно, упаковка слева направо (`component_gap`).
-2. Циклы: DFS от `entry`; рёбра к вершинам на стеке — обратные; петли — отдельно.
-3. Слои: longest path — обе ветви условного перехода под родителем.
-4. Dummy-узлы для длинных рёбер; порядок в слое: DFS-штампы (`True` левее `False`) →
-   barycenter-свипы + transpose, лучший порядок сохраняется (`crossing_sweeps`).
-5. X — Brandes–Köpf (4 выравнивания, балансировка) с учётом ширин: длинные рёбра прямые.
-6. Роутинг: порты по нижней/верхней грани (по x целей), горизонтальные сегменты — по **дорожкам**
-   в зазорах между слоями (жадная раскраска интервалов, «влево» выше «вправо»), зазор растёт на число
-   дорожек; **обратные рёбра** — во внешнем канале слева (как в IDA), петли — справа от узла;
-   углы скруглены (`edge_radius`), `EdgeStyle::Curved` — максимальное скругление, `Straight` — отрезок.
-7. `Direction::LeftRight` — раскладка транспонируется (порты на боковых гранях).
+1. Connected components are laid out separately and packed left to right (`component_gap`).
+2. Cycles: DFS from `entry`; edges to vertices on the stack are back edges; self-loops are handled
+   separately.
+3. Layers: longest path — both branches of a conditional jump go under their parent.
+4. Dummy nodes for long edges; order within a layer: DFS stamps (`True` left of `False`) →
+   barycenter sweeps + transpose, the best order is kept (`crossing_sweeps`).
+5. X — Brandes–Köpf (4 alignments, balancing) aware of node widths: long edges are straight.
+6. Routing: ports on the bottom/top face (by the x of the targets), horizontal segments go along
+   **lanes** in the gaps between layers (greedy interval coloring, "left" above "right"), the gap
+   grows with the number of lanes; **back edges** go in an outer channel on the left (as in IDA),
+   self-loops to the right of the node; corners are rounded (`edge_radius`), `EdgeStyle::Curved` —
+   maximum rounding, `Straight` — a straight segment.
+7. `Direction::LeftRight` — the layout is transposed (ports on the side faces).
 
-`LayoutKind::Manual` — позиции из `Node::pos` (нет позиции — сетка), маршруты — трёхсегментные;
-цель выше источника — обход боковым коридором с меньшим числом чужих узлов на пути.
+`LayoutKind::Manual` — positions from `Node::pos` (no position — grid), routes have three segments;
+a target above its source is reached through a side corridor with fewer foreign nodes on the way.
 
-5 000 узлов / 8 000 рёбер — ~50 мс в release (бенч-тест требует < 150 мс:
+5 000 nodes / 8 000 edges — ~50 ms in release (the benchmark test requires < 150 ms:
 `cargo test -p egui-graph --release -- --ignored`).
 
-## Ввод
+## Input
 
-Пресеты `InputConfig::preset(..)`:
+Presets `InputConfig::preset(..)`:
 
-| | Disassembler (по умолчанию) | Editor |
+| | Disassembler (default) | Editor |
 |---|---|---|
-| LMB-drag по холсту | pan | рамка выделения |
-| Shift+LMB-drag | рамка | рамка |
+| LMB-drag on the canvas | pan | marquee selection |
+| Shift+LMB-drag | marquee | marquee |
 | MMB / Space+LMB | pan | pan |
-| колесо | скролл (Shift — по x) | zoom к курсору |
-| Ctrl+колесо / пинч | zoom к курсору | zoom к курсору |
+| wheel | scroll (Shift — along x) | zoom towards the cursor |
+| Ctrl+wheel / pinch | zoom towards the cursor | zoom towards the cursor |
 
-`pan_inertia` — инерция после отпускания; `auto_focus` берёт клавиатурный фокус, только если никто не
-в фокусе (`auto_focus_steal` — отбирать и у соседних виджетов при движении мыши, кроме текстовых
-полей); `fit_max_zoom` (1.0) — маленький граф не раздувается при fit.
+`pan_inertia` — inertia after release; `auto_focus` takes keyboard focus only if nothing else is
+focused (`auto_focus_steal` — also take it from neighboring widgets on mouse movement, except text
+fields); `fit_max_zoom` (1.0) — a small graph is not blown up on fit.
 
-Узел: клик — выбор, Ctrl — toggle, Shift — добавить, drag — перемещение всей выборки
-(`snap_to_grid`), двойной клик и ПКМ — события. Клик по футеру «… +N» раскрывает обрезанное тело
+Node: click — select, Ctrl — toggle, Shift — add, drag — move the whole selection
+(`snap_to_grid`), double click and RMB — events. Clicking the "… +N" footer expands a truncated body
 (`max_body_lines`).
 
-Клавиатура при фокусе: `←↑→↓` pan (Shift ×5), `+`/`-`/`0` zoom, `F`/Home fit, Esc — снять выделение,
-Ctrl+A, Tab/Shift+Tab — по узлам в порядке раскладки с фокусировкой, Enter — `activated`,
-Delete — `delete_requested`, Ctrl+C — текст выбранных узлов в буфер.
+Keyboard when focused: `←↑→↓` pan (Shift ×5), `+`/`-`/`0` zoom, `F`/Home fit, Esc — clear the
+selection, Ctrl+A, Tab/Shift+Tab — through nodes in layout order with focusing, Enter — `activated`,
+Delete — `delete_requested`, Ctrl+C — text of the selected nodes to the clipboard.
 
-События `GraphEvents`: `clicked`, `double_clicked`, `activated`, `line_clicked`, `hovered`,
+Events `GraphEvents`: `clicked`, `double_clicked`, `activated`, `line_clicked`, `hovered`,
 `hovered_line`, `context: (Node|Canvas, pos)`, `selection_changed`, `node_moved`,
 `delete_requested`, `viewport_changed`, `layout_rebuilt`, `shown`.
 
-`GraphState`: `select/select_only/toggle/clear_selection/selected`, `focus_node` (анимированно),
+`GraphState`: `select/select_only/toggle/clear_selection/selected`, `focus_node` (animated),
 `fit_all`, `position/set_position`, `expand`, `invalidate_layout`, `layout_bounds`, `layout_order`,
 `screen_to_graph/graph_to_screen`, `camera()/camera_mut()`, `stats()`, `reset()`.
 
-## Отрисовка, LOD, кэш
+## Painting, LOD, cache
 
-- Узел: скруглённый прямоугольник, шапка с полосой вида/цвета, `title` (bold), `subtitle` справа,
-  строки тела; hover строки, подсветка ключей, футер «… +N»; выбранный — рамка + свечение;
-  при наведении инцидентные рёбра толще со свечением, остальное приглушается (`dim_unrelated`).
-- Галлеи кэшируются по `(узел, bucket zoom)` (`lod.zoom_buckets` = 16 ступеней на единицу zoom) с
-  проверкой тела, заголовков и отпечатка шрифтов/цветов темы; во время анимации камеры берётся
-  ближайший имеющийся bucket и масштабируется трансформом — перевёрстки на каждый кадр нет; на LOD 1
-  строятся только заголовки. Вытеснение LRU (180 кадров / 8 192 строк), использованное в кадре не
-  вытесняется.
-- LOD: ниже `text_min_zoom` тело — полоски-строки, ниже `header_min_zoom` — заливка цветом вида,
-  ниже `arrows_min_zoom` — без стрелок/подписей.
-- Culling: узлы — бинарный поиск по полосам слоёв на главной оси, рёбра — индекс по полосам 512
-  графовых единиц; при перетаскиваниях/анимации — линейный проход. Кадр — O(видимых) в стабильном
-  состоянии (стрелки одним mesh, подписи из кэша).
-- Анимации: перестроение (узлы едут, рёбра проявляются), `focus_node`/`fit_all` (ease-out),
-  плавный zoom (`zoom_smoothing`). Всё отключается `anim_duration = 0` / `animate_layout = false`.
-- Миникарта: узлы одним mesh (пересборка только при смене раскладки), рёбра, viewport-рамка,
-  клик/drag — переход; скрывается, когда граф помещается целиком.
-- **Пульсация рёбер** (опциональна). `GraphConfig::pulse = Some(PulseConfig { period, dots,
-  dot_radius, color, brightness, min_zoom, jitter })` включает проход, в котором вдоль каждого
-  помеченного ребра бегут от `from` к `to` небольшие капли; `GraphState::set_edge_pulse(id, on)` /
-  `clear_edge_pulses()` управляют списком, `cfg.pulse_all = true` включает всё видимое
-  (n8n-режим «поток данных»). Радиус капли — в экранных пикселях (не пухнет с зумом), фаза каждого
-  ребра со случайным сдвигом по slot'у (соседи не мигают синхронно). Ниже `pulse.min_zoom` проход
-  отключается. При удалении ребра или переиспользовании его слота пульсация снимается. Стоимость
-  при `pulse = None` — ноль (список рёбер пуст, проход не выполняется, `request_repaint` не
-  просится).
+- Node: a rounded rectangle, a header with a kind/color stripe, `title` (bold), `subtitle` on the
+  right, body lines; line hover, key highlight, "… +N" footer; a selected node gets a frame + glow;
+  on hover the incident edges get thicker with a glow and everything else is dimmed
+  (`dim_unrelated`).
+- Galleys are cached per `(node, zoom bucket)` (`lod.zoom_buckets` = 16 steps per unit of zoom),
+  validated against the body, the headers and a fingerprint of the theme's fonts/colors; during a
+  camera animation the nearest existing bucket is used and scaled by a transform — no relayout every
+  frame; at LOD 1 only headers are built. LRU eviction (180 frames / 8 192 lines); anything used in
+  the current frame is never evicted.
+- A node's width is measured with the same text that is painted: monospace printable ASCII —
+  `chars × advance`, everything else (UI font, `font_bold`, non-ASCII: emoji, fallback glyphs) — with
+  a galley when the layout is rebuilt (not per frame). A line longer than `layout.max_line_chars`
+  (160) is cut with "…" — bodies do not wrap, and a single long comment would otherwise stretch the
+  node across the whole graph. The text indent (kind stripe + `node_padding.x`) is the same in
+  layout, painting and hit-testing at any zoom.
+- LOD: below `text_min_zoom` the body becomes line bars, below `header_min_zoom` — a fill in the
+  kind color, below `arrows_min_zoom` — no arrowheads/labels.
+- Culling: nodes — binary search over layer bands on the main axis, edges — an index over bands of
+  512 graph units; during drags/animations — a linear pass. A frame is O(visible) in the steady state
+  (arrowheads in one mesh, labels from the cache).
+- Animations: relayout (nodes travel, edges fade in), `focus_node`/`fit_all` (ease-out), smooth zoom
+  (`zoom_smoothing`). Everything is turned off with `anim_duration = 0` / `animate_layout = false`.
+- Minimap: nodes in one mesh (rebuilt only when the layout changes), edges, a viewport frame,
+  click/drag to navigate; hidden when the whole graph fits.
+- **Edge pulses** (optional). `GraphConfig::pulse = Some(PulseConfig { period, dots, dot_radius,
+  color, brightness, min_zoom, jitter })` enables a pass in which small dots run along every marked
+  edge from `from` to `to`; `GraphState::set_edge_pulse(id, on)` / `clear_edge_pulses()` manage the
+  list, `cfg.pulse_all = true` turns it on for everything visible (n8n-style "data flow" mode). The
+  dot radius is in screen pixels (does not grow with zoom), each edge's phase has a random offset by
+  slot (neighbors do not blink in sync). Below `pulse.min_zoom` the pass is off. Removing an edge or
+  reusing its slot clears its pulse. With `pulse = None` the cost is zero (the edge list is empty,
+  the pass does not run, no `request_repaint`).
 
-## Экспорт
+## Export
 
-`export_dot(graph, Some(&state), &cfg, &theme, &DotOptions::default())` — Graphviz с `rankdir`,
-цветами темы, телами узлов (`\l`) и `pos="x,y!"`; `export_svg(graph, &state, &cfg, &theme)` — узлы,
-строки со спанами (`<tspan>`), маршруты рёбер как `<path>`, стрелки.
+`export_dot(graph, Some(&state), &cfg, &theme, &DotOptions::default())` — Graphviz with `rankdir`,
+theme colors, node bodies (`\l`) and `pos="x,y!"`; `export_svg(graph, &state, &cfg, &theme)` — nodes,
+lines with spans (`<tspan>`, `Bold` — `font-weight="bold"`, `Ui` — `sans-serif`, `dim` —
+`opacity`, cut at `max_line_chars`), edge routes as `<path>`, arrowheads. Control characters that are
+invalid in XML 1.0 are replaced with `U+FFFD`; `\t`/`\n`/`\r` become character references.
 
-## Фича `listing`
+## Feature `listing`
 
 ```toml
 egui-graph = { path = "../egui-custom-mods/egui-graph", features = ["listing"] }
 ```
 
-`Body::push_listing_line(&line, &listing_theme, &listing_cfg, &mut scratch)` — строка листинга с
-паддингом мнемоники/комментария из `compose_code`, цветами `ListingTheme::color_for` и ключами
-подсветки токенов; `From<&egui_listing::Hint> for Hint`; `GraphTheme::from_listing(&ListingTheme)`.
+`Body::push_listing_line(&line, &listing_theme, &listing_cfg, &mut scratch)` — a listing line with the
+mnemonic/comment padding from `compose_code`, colors from `ListingTheme::color_for` and token
+highlight keys; `From<&egui_listing::Hint> for Hint`; `GraphTheme::from_listing(&ListingTheme)` — a
+theme built entirely from the listing palette: node surfaces from `bg`/`fg`/`sticky_bg` (a light
+theme gives light nodes), the accent in every "selected" state, the "false" branch gets a palette
+color distinct from "true" and back edges, `tag_warning` in tooltips; the dark/light base is chosen
+by the relative luminance of the background (WCAG).
 
-## Демо
+## Demo
 
-`cargo run -p egui-graph --example graph-demo --release` — вкладки CFG (генератор функции с
-ветвлениями, циклами, switch, петлями; до 5 000 блоков) и Flow (задачи, Manual + LeftRight, drag).
-Тулбар: направление, стиль рёбер, пресет ввода, миникарта, анимации, приглушение, T/F, LOD, лимит
-строк, тема, экспорт в буфер. `GRAPH_DEMO_SHOT=<png> GRAPH_DEMO_SCENE=cfg|zoom|select|flow|light` —
-снимок изнутри приложения (без активации окна).
+`cargo run -p egui-graph --example graph-demo --release` — tabs CFG (a function generator with
+branches, loops, switch, self-loops; up to 5 000 blocks) and Flow (tasks, Manual + LeftRight, drag).
+Toolbar: direction, edge style, input preset, minimap, animations, dimming, T/F, LOD, line limit,
+theme, export to the clipboard. `GRAPH_DEMO_SHOT=<png> GRAPH_DEMO_SCENE=cfg|zoom|select|flow|light` —
+a screenshot taken from inside the app (without activating the window).
 
-## Тесты
+## Tests
 
-`tests/layout.rs` — чистая раскладка: пустой/один/петля, ромб (True левее False, один слой,
-родитель по центру), цикл (обратное ребро во внешнем канале), длинное ребро (dummy прямые, не сквозь
-узлы), без наложений на 300 случайных, детерминизм, LeftRight, компоненты, Manual, удалённые узлы,
-мульти-рёбра и двойные петли, непересечение каналов обратных рёбер и сегментов на одной дорожке
-(40 случайных графов), порядок компонент, инварианты входа, бенч 5 000 (`--ignored`).
-`tests/widget.rs` — headless-кадры: culling (в т. ч. слитые слои компонент и LeftRight), clip, LOD,
-кэш галлей и раскладки (лимит, смена темы/шрифта, LOD 1), клики/Ctrl/Shift, строки и `data`,
-pan/рамка/Esc, zoom к курсору и клампы, прерывание перелёта, инерция, клавиатура, drag узла,
-ПКМ/двойной клик, подсветка рёбер и ключей, анимация перестроения, tooltip, миникарта (клик, drag),
-пресет Editor, хуки `GraphView`, отключённые флаги ввода, устаревшие `NodeId`, подмена графа,
-`fit_max_zoom`, футер/expand, экспорт, вырожденные конфиги.
+`tests/layout.rs` — pure layout: empty/single/self-loop, diamond (True left of False, one layer,
+parent centered), cycle (back edge in the outer channel), long edge (dummies straight, not through
+nodes), no overlaps on a random CFG of 300 blocks, determinism, LeftRight, components, Manual,
+removed nodes, multi-edges and double self-loops, back-edge channels and same-lane segments do not
+intersect (40 random graphs), component order, entry invariants, 5 000-node benchmark
+(`--ignored`).
+`tests/widget.rs` — headless frames on the shared `egui-test-rig` harness: culling (including merged
+component layers and LeftRight), clip, LOD, galley and layout cache (limit, theme/font change,
+LOD 1), clicks/Ctrl/Shift, lines and `data`, pan/marquee/Esc, zoom towards the cursor and clamps,
+interrupting a fly-to, inertia, keyboard, node drag, RMB/double click, edge and key highlight,
+relayout animation, tooltip, minimap (click, drag), Editor preset, `GraphView` hooks, disabled input
+flags, stale `NodeId`s, graph swap, `fit_max_zoom`, footer/expand, export, degenerate configs,
+snapshot undo, body edits without relayout, stale layout cache, width of bold/non-ASCII/tabs,
+truncation of long lines, faux-bold bodies, hit-test at zoom < 1/3, SVG validity.
 
-## Решения и ограничения (v1)
+## Decisions and limitations (v1)
 
-- Раскладка синхронная при смене версии (5k узлов — десятки мс); асинхронный режим — когда появится
-  граф, где это мешает; API не изменится (`layout_rebuilt`, `invalidate_layout`).
-- Перетаскивание узла в `Layered` живёт до следующей смены версии (как в IDA); инцидентные рёбра
-  перерисовываются простым маршрутом без дорожек; пока есть сдвинутые узлы, culling линейный.
-- Hover-подсветка без fade-анимации (мгновенная читается чётче); выделение подсвечивает свои рёбра,
-  но не приглушает остальной граф — приглушение только от hover.
-- Рёбра не интерактивны (нет hover/клика по ребру) — подсветка идёт от узлов.
-- `Bold` без зарегистрированного `theme.font_bold` — faux-bold (двойная отрисовка) только в
-  заголовке; в теле рисуется как `Mono`.
-- `Body` — одна арена: изменение одной строки = пересборка тела узла (`node_mut`), это дёшево.
-- Пины/именованные порты и drag-соединение — итерация «редактор»; модель (`ports_in/out`,
-  `from_port/to_port`) уже совместима.
-- `Shape::Path` требует `Vec<Pos2>` — одна аллокация на видимое ребро за кадр (остальной кадр без
-  аллокаций).
+- Layout is synchronous on a version change (5k nodes — tens of ms); an async mode will come when a
+  graph shows up where this hurts; the API will not change (`layout_rebuilt`, `invalidate_layout`).
+- A node drag in `Layered` lives until the next version change (as in IDA); incident edges are
+  redrawn with a simple route without lanes; while moved nodes exist, culling is linear.
+- Hover highlight has no fade animation (instant reads more clearly); selection highlights its own
+  edges but does not dim the rest of the graph — dimming comes only from hover.
+- Edges are not interactive (no hover/click on an edge) — highlighting comes from nodes.
+- `Bold` without a registered `theme.font_bold` — faux bold (double painting with an offset) both in
+  the header and in the body (a second galley of the line, other spans transparent).
+- `Body` is one arena: changing one line = rebuilding the node body (`node_body_mut`), which is
+  cheap.
+- `Graph::remove_node` is O(E): the graph keeps no adjacency lists (`edge_mut` is allowed to rewrite
+  edge endpoints); for batches use `remove_nodes`. Lane assignment within one gap is O(k²) in its
+  segments (k — edges between two adjacent layers, units to tens in a CFG).
+- Pins/named ports and drag-to-connect — the "editor" iteration; the model (`ports_in/out`,
+  `from_port/to_port`) is already compatible.
+- `Shape::Path` requires a `Vec<Pos2>` — one allocation per visible edge per frame (the rest of the
+  frame is allocation-free).

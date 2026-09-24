@@ -8,18 +8,165 @@ pub(crate) mod nodes;
 pub(crate) mod overlay;
 pub(crate) mod pulse;
 
+use std::collections::BTreeSet;
 use std::hash::{BuildHasher, Hash, Hasher};
 
-use egui::{Painter, Pos2, Rect, Vec2};
+use egui::text::{LayoutJob, TextFormat};
+use egui::{Color32, FontId, Painter, Pos2, Rect, Vec2};
 
-use crate::body::FontKind;
+use crate::body::{Body, FontKind};
 use crate::config::{Direction, GraphConfig, LayoutKind};
 use crate::events::GraphEvents;
 use crate::graph::Graph;
+use crate::ids::NodeId;
 use crate::layout::{Csr, LayoutEdge, LayoutInput, layout};
 use crate::state::{GraphState, LayoutAnim, LayoutCache};
 use crate::theme::GraphTheme;
 use crate::view::GraphView;
+
+/// Ширина полосы вида у левого края узла (графовые единицы): текст шапки
+/// и тела начинается после неё и `node_padding.x`. Одна константа для
+/// раскладки (ширина узла), отрисовки и hit-test — иначе на крайних zoom
+/// текст уезжает относительно места, отведённого раскладкой, и курсор
+/// попадает не в тот символ.
+pub(crate) const KIND_STRIP: f32 = 3.0;
+
+/// Сдвиг копии текста для faux-bold (экранные px при масштабе галлеи 1) —
+/// он же запас ширины под него в раскладке (графовые единицы).
+pub(crate) const FAUX_BOLD_DX: f32 = 0.5;
+
+/// Отступ текста от левого края узла (графовые единицы).
+pub(crate) fn text_inset(cfg: &GraphConfig) -> f32 {
+    KIND_STRIP + cfg.node_padding.x
+}
+
+/// Экранная ширина *закраски* полосы вида: `KIND_STRIP × zoom`, но не
+/// тоньше 1 px (видна издалека) и не толще 4 px. Чисто визуальная — на
+/// отступ текста ([`text_inset`]) не влияет.
+pub(crate) fn kind_strip_px(zoom: f32) -> f32 {
+    (KIND_STRIP * zoom).clamp(1.0, 4.0)
+}
+
+/// Сколько символов строки видно при лимите `max_line_chars`: `None` —
+/// строка целиком, `Some(k)` — первые `k` символов, за ними «…».
+pub(crate) fn visible_chars(line_chars: u32, max: Option<usize>) -> Option<u32> {
+    let max = u32::try_from(max?).unwrap_or(u32::MAX).max(1);
+    (line_chars > max).then(|| max - 1)
+}
+
+/// Префикс `s` из `n` символов.
+pub(crate) fn char_prefix(s: &str, n: usize) -> &str {
+    s.char_indices().nth(n).map_or(s, |(i, _)| &s[..i])
+}
+
+/// Только печатный ASCII: ширина моноширинного текста = символы × advance.
+pub(crate) fn plain_ascii(s: &str) -> bool {
+    s.bytes().all(|b| (0x20..0x7F).contains(&b))
+}
+
+/// Шрифт спана. `Bold` без `font_bold` — моноширинный (faux-bold рисуется
+/// второй галлеей, см. `job_for_line`).
+pub(crate) fn font_for(theme: &GraphTheme, kind: FontKind, size: f32) -> FontId {
+    match kind {
+        FontKind::Mono => theme.mono(size),
+        FontKind::Ui => theme.ui(size),
+        FontKind::Bold => match &theme.font_bold {
+            Some(f) => FontId::new(size, f.clone()),
+            None => theme.mono(size),
+        },
+    }
+}
+
+/// Нужен ли строке с такими спанами faux-bold-оверлей.
+pub(crate) fn needs_faux_bold(theme: &GraphTheme, spans: &[crate::body::Span]) -> bool {
+    theme.font_bold.is_none() && spans.iter().any(|s| s.font == FontKind::Bold)
+}
+
+/// Однострочная раскладка текста (заголовок, подзаголовок, футер): `\n`
+/// не переносит строку — ширина и отрисовка совпадают.
+pub(crate) fn one_line_job(text: &str, font: FontId, color: Color32) -> LayoutJob {
+    let mut job = LayoutJob::single_section(
+        text.to_owned(),
+        TextFormat {
+            font_id: font,
+            color,
+            ..Default::default()
+        },
+    );
+    job.break_on_newline = false;
+    job.wrap.max_width = f32::INFINITY;
+    job
+}
+
+/// Раскладка строки тела `line` — одна и та же для измерения (раскладка
+/// узлов) и отрисовки: обрезка по `max_chars` с «…», шрифты спанов.
+/// `bold_overlay` — вторая галлея faux-bold: тот же текст до последнего
+/// `Bold`-спана, прочие спаны прозрачны (позиции глифов совпадают с
+/// основной галлеей), рисуется со сдвигом [`FAUX_BOLD_DX`].
+pub(crate) fn job_for_line(
+    body: &Body,
+    line: usize,
+    theme: &GraphTheme,
+    size: f32,
+    max_chars: Option<usize>,
+    bold_overlay: bool,
+) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    job.break_on_newline = false;
+    job.wrap.max_width = f32::INFINITY;
+    let Some(l) = body.line_ref(line) else {
+        return job;
+    };
+    let keep = visible_chars(l.meta.chars, max_chars);
+    let last_bold = if bold_overlay {
+        match l.spans.iter().rposition(|s| s.font == FontKind::Bold) {
+            Some(k) => k,
+            None => return job,
+        }
+    } else {
+        usize::MAX
+    };
+    for (k, s) in l.spans.iter().enumerate() {
+        if k > last_bold {
+            break;
+        }
+        let mut text = body.span_text(s);
+        if let Some(keep) = keep {
+            if s.chars.0 >= keep {
+                break;
+            }
+            if s.chars.1 > keep {
+                text = char_prefix(text, (keep - s.chars.0) as usize);
+            }
+        }
+        let color = if bold_overlay && s.font != FontKind::Bold {
+            Color32::TRANSPARENT
+        } else {
+            s.color
+        };
+        job.append(
+            text,
+            0.0,
+            TextFormat {
+                font_id: font_for(theme, s.font, size),
+                color,
+                ..Default::default()
+            },
+        );
+    }
+    if keep.is_some() && !bold_overlay {
+        job.append(
+            "…",
+            0.0,
+            TextFormat {
+                font_id: theme.mono(size),
+                color: theme.text_dim,
+                ..Default::default()
+            },
+        );
+    }
+    job
+}
 
 /// Контекст отрисовки кадра.
 pub(crate) struct PaintCtx<'a> {
@@ -81,6 +228,7 @@ fn layout_key(cfg: &GraphConfig, theme: &GraphTheme, expanded_gen: u64) -> u64 {
     l.crossing_sweeps.hash(&mut h);
     l.component_gap.to_bits().hash(&mut h);
     l.max_body_lines.hash(&mut h);
+    l.max_line_chars.hash(&mut h);
     l.min_node_width.to_bits().hash(&mut h);
     theme.font_mono.hash(&mut h);
     theme.font_ui.hash(&mut h);
@@ -100,6 +248,9 @@ pub(crate) fn text_fingerprint(cfg: &GraphConfig, theme: &GraphTheme) -> u64 {
     theme.font_bold.hash(&mut h);
     theme.title.to_array().hash(&mut h);
     theme.subtitle.to_array().hash(&mut h);
+    // «…» обрезанных строк: цвет и сам лимит вшиты в галлеи тела.
+    theme.text_dim.to_array().hash(&mut h);
+    cfg.layout.max_line_chars.hash(&mut h);
     h.finish()
 }
 
@@ -113,108 +264,138 @@ pub(crate) fn footer_text(hidden: usize, out: &mut String) {
     let _ = write!(out, "… +{hidden}");
 }
 
-/// Пересобрать раскладку, если версия графа/конфигурация изменились.
-pub(crate) fn ensure_layout<N>(
+/// Замеры узлов — вход раскладки и производные тел.
+struct Measured {
+    sizes: Vec<Vec2>,
+    alive: Vec<bool>,
+    manual_pos: Vec<Option<Pos2>>,
+    /// CSR ширин *показанных* строк по слоту.
+    line_w_start: Vec<u32>,
+    line_w: Vec<f32>,
+    lines_shown: Vec<u32>,
+    truncated: Vec<bool>,
+}
+
+/// Ширина однострочного текста шрифтом `font`: печатный ASCII моноширинным
+/// — `символы × adv`, иначе галлеей (CJK/emoji/fallback-глифы шире `adv`).
+fn text_width(painter: &Painter, text: &str, font: &FontId, mono: bool, adv: f32) -> f32 {
+    if mono && plain_ascii(text) {
+        text.len() as f32 * adv
+    } else {
+        painter
+            .layout_job(one_line_job(text, font.clone(), Color32::WHITE))
+            .rect
+            .width()
+    }
+}
+
+/// Ширина строки тела `i` — той же раскладкой, что рисуется
+/// (`job_for_line`), с быстрым путём для моноширинного печатного ASCII.
+/// Галлеи — из кэша `Fonts` и только при пересборке раскладки, не в кадре.
+fn line_width(
+    painter: &Painter,
+    body: &Body,
+    i: usize,
+    cfg: &GraphConfig,
+    theme: &GraphTheme,
+    adv: f32,
+) -> f32 {
+    let Some(l) = body.line_ref(i) else {
+        return 0.0;
+    };
+    let max = cfg.layout.max_line_chars;
+    let faux = theme.font_bold.is_none();
+    let fast = visible_chars(l.meta.chars, max).is_none()
+        && plain_ascii(l.text)
+        && l.spans
+            .iter()
+            .all(|s| s.font == FontKind::Mono || (faux && s.font == FontKind::Bold));
+    let w = if fast {
+        l.meta.chars as f32 * adv
+    } else {
+        painter
+            .layout_job(job_for_line(body, i, theme, cfg.font_size, max, false))
+            .rect
+            .width()
+    };
+    if needs_faux_bold(theme, l.spans) {
+        w + FAUX_BOLD_DX
+    } else {
+        w
+    }
+}
+
+/// Измерить все узлы графа (размеры по слоту, ширины строк, лимиты тела).
+fn measure<N>(
     painter: &Painter,
     graph: &Graph<N>,
     view: &dyn GraphView<N>,
     cfg: &GraphConfig,
     theme: &GraphTheme,
-    state: &mut GraphState,
-    events: &mut GraphEvents,
-) {
-    let key = layout_key(cfg, theme, state.expanded_gen);
-    if !state.invalidated
-        && state.layout.version == Some(graph.version())
-        && state.layout.instance == graph.instance_id()
-        && state.layout.key == key
-    {
-        return;
-    }
-    state.invalidated = false;
-    let t0 = std::time::Instant::now();
-
+    expanded: &BTreeSet<NodeId>,
+) -> Measured {
     let n_slots = graph.node_slots();
-    let e_slots = graph.edge_slots();
     let pad = cfg.node_padding;
     let header_h = cfg.header_height();
     let line_h = cfg.line_height();
     let mono = theme.mono(cfg.font_size);
-    let ui_font = theme.ui(cfg.font_size);
+    let title_font = font_for(theme, FontKind::Bold, cfg.font_size);
+    let faux = theme.font_bold.is_none();
     let adv = painter
-        .layout_no_wrap("0".to_owned(), mono, egui::Color32::WHITE)
+        .layout_no_wrap("0".to_owned(), mono.clone(), Color32::WHITE)
         .rect
         .width()
         .max(1.0);
+    let inset = text_inset(cfg);
 
-    let mut sizes = vec![Vec2::ZERO; n_slots];
-    let mut alive = vec![false; n_slots];
-    let mut manual_pos = vec![None; n_slots];
-    let mut line_w_start = vec![0u32; n_slots + 1];
-    let mut line_w: Vec<f32> = Vec::new();
-    let mut lines_shown = vec![0u32; n_slots];
-    let mut truncated = vec![false; n_slots];
+    let mut m = Measured {
+        sizes: vec![Vec2::ZERO; n_slots],
+        alive: vec![false; n_slots],
+        manual_pos: vec![None; n_slots],
+        line_w_start: vec![0u32; n_slots + 1],
+        line_w: Vec::new(),
+        lines_shown: vec![0u32; n_slots],
+        truncated: vec![false; n_slots],
+    };
     let mut fmt = String::new();
 
     for slot in 0..n_slots as u32 {
-        line_w_start[slot as usize] = line_w.len() as u32;
+        m.line_w_start[slot as usize] = m.line_w.len() as u32;
         let Some(node) = graph.node_by_slot(slot) else {
             continue;
         };
         let id = graph.node_id_of_slot(slot).expect("живой слот");
-        alive[slot as usize] = true;
-        manual_pos[slot as usize] = node.pos;
-        let title_w = match &theme.font_bold {
-            Some(f) => painter
-                .layout_no_wrap(
-                    node.title.to_string(),
-                    egui::FontId::new(cfg.font_size, f.clone()),
-                    egui::Color32::WHITE,
-                )
-                .rect
-                .width(),
-            None => node.title.chars().count() as f32 * adv + 0.5,
-        };
+        m.alive[slot as usize] = true;
+        m.manual_pos[slot as usize] = node.pos;
+        // Жирное семейство — не моноширинное по определению: меряем галлеей.
+        let title_w = text_width(painter, &node.title, &title_font, faux, adv)
+            + if faux { FAUX_BOLD_DX } else { 0.0 };
         let sub_w = node
             .subtitle
             .as_ref()
-            .map_or(0.0, |s| s.chars().count() as f32 * adv + 12.0);
-        // 3 — полоса вида слева, текст начинается после неё.
-        let hw = title_w + sub_w + 3.0;
+            .map_or(0.0, |s| text_width(painter, s, &mono, true, adv) + 12.0);
+        let hw = title_w + sub_w;
         let total = node.body.line_count();
         let shown = match cfg.layout.max_body_lines {
-            Some(max) if total > max && !state.expanded.contains(&id) => max,
+            Some(max) if total > max && !expanded.contains(&id) => max,
             _ => total,
         };
-        lines_shown[slot as usize] = shown as u32;
-        truncated[slot as usize] = shown < total;
+        m.lines_shown[slot as usize] = shown as u32;
+        m.truncated[slot as usize] = shown < total;
         let mut body_w = 0.0f32;
-        for i in 0..total {
-            let Some(l) = node.body.line_ref(i) else {
-                continue;
-            };
-            let mut w = 0.0f32;
-            for s in l.spans {
-                let text = node.body.span_text(s);
-                w += match s.font {
-                    FontKind::Mono | FontKind::Bold => (s.chars.1 - s.chars.0) as f32 * adv,
-                    FontKind::Ui => painter
-                        .layout_no_wrap(text.to_owned(), ui_font.clone(), egui::Color32::WHITE)
-                        .rect
-                        .width(),
-                };
-            }
-            line_w.push(w);
-            if i < shown {
-                body_w = body_w.max(w);
-            }
+        // Скрытые строки не меряются: раскрытие меняет `expanded_gen` →
+        // ключ раскладки → полный перемер.
+        for i in 0..shown {
+            let w = line_width(painter, &node.body, i, cfg, theme, adv);
+            m.line_w.push(w);
+            body_w = body_w.max(w);
         }
         if shown < total {
             footer_text(total - shown, &mut fmt);
-            body_w = body_w.max(fmt.chars().count() as f32 * adv);
+            body_w = body_w.max(text_width(painter, &fmt, &mono, true, adv));
         }
-        let mut w = (hw + pad.x * 2.0)
-            .max(body_w + 3.0 + pad.x * 2.0)
+        let mut w = (hw + inset + pad.x)
+            .max(body_w + inset + pad.x)
             .max(cfg.layout.min_node_width);
         let mut h = header_h;
         if total > 0 {
@@ -227,9 +408,58 @@ pub(crate) fn ensure_layout<N>(
             w = w.max(hint.x);
             h = h.max(hint.y);
         }
-        sizes[slot as usize] = Vec2::new(w.ceil(), h.ceil());
+        m.sizes[slot as usize] = Vec2::new(w.ceil(), h.ceil());
     }
-    line_w_start[n_slots] = line_w.len() as u32;
+    m.line_w_start[n_slots] = m.line_w.len() as u32;
+    m
+}
+
+/// Пересобрать раскладку, если версия графа/конфигурация изменились.
+///
+/// Правка только тел (`Graph::node_body_mut` → `content_version`) —
+/// перемер узлов; совпали все размеры — раскладка (чистая функция
+/// размеров, рёбер, входа и конфигурации) не пересчитывается, обновляются
+/// только производные тел. Иначе — полная пересборка.
+pub(crate) fn ensure_layout<N>(
+    painter: &Painter,
+    graph: &Graph<N>,
+    view: &dyn GraphView<N>,
+    cfg: &GraphConfig,
+    theme: &GraphTheme,
+    state: &mut GraphState,
+    events: &mut GraphEvents,
+) {
+    let key = layout_key(cfg, theme, state.expanded_gen);
+    let same_layout = !state.invalidated
+        && state.layout.version == Some(graph.version())
+        && state.layout.instance == graph.instance_id()
+        && state.layout.key == key;
+    if same_layout && state.layout.content == graph.content_version() {
+        return;
+    }
+    let t0 = std::time::Instant::now();
+    let Measured {
+        sizes,
+        alive,
+        manual_pos,
+        line_w_start,
+        line_w,
+        lines_shown,
+        truncated,
+    } = measure(painter, graph, view, cfg, theme, &state.expanded);
+    if same_layout && sizes == state.layout.sizes {
+        let lc = &mut state.layout;
+        lc.content = graph.content_version();
+        lc.line_w_start = line_w_start;
+        lc.line_w = line_w;
+        lc.lines_shown = lines_shown;
+        lc.truncated = truncated;
+        return;
+    }
+    state.invalidated = false;
+
+    let n_slots = graph.node_slots();
+    let e_slots = graph.edge_slots();
 
     let mut edges: Vec<LayoutEdge> = Vec::with_capacity(graph.edge_count());
     let mut edge_ends = vec![(u32::MAX, u32::MAX); e_slots];
@@ -353,6 +583,7 @@ pub(crate) fn ensure_layout<N>(
 
     state.layout = LayoutCache {
         version: Some(graph.version()),
+        content: graph.content_version(),
         instance: graph.instance_id(),
         generations,
         key,
@@ -361,6 +592,7 @@ pub(crate) fn ensure_layout<N>(
         in_edges,
         edge_ends,
         path_of_edge,
+        sizes,
         line_w_start,
         line_w,
         lines_shown,
@@ -495,4 +727,56 @@ pub(crate) fn collect_visible(state: &mut GraphState, cfg: &GraphConfig, canvas:
     }
     state.stats.nodes_visible = state.scratch.visible_nodes.len();
     state.stats.edges_visible = state.scratch.visible_edges.len();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn visible_chars_limits_and_reserves_ellipsis() {
+        assert_eq!(visible_chars(10, None), None);
+        assert_eq!(visible_chars(10, Some(10)), None, "ровно лимит — целиком");
+        assert_eq!(visible_chars(11, Some(10)), Some(9), "9 символов + «…»");
+        assert_eq!(visible_chars(5, Some(0)), Some(0), "0 — как 1: только «…»");
+        assert_eq!(char_prefix("жёлтый", 3), "жёл");
+        assert_eq!(char_prefix("ab", 5), "ab");
+        assert!(plain_ascii("mov rax, [rsp+28h]"));
+        assert!(!plain_ascii("…") && !plain_ascii("a\tb"));
+    }
+
+    #[test]
+    fn line_job_truncates_and_overlay_keeps_glyph_positions() {
+        let theme = GraphTheme::dark();
+        let mut b = Body::new();
+        b.line(0)
+            .mono("0123", Color32::RED)
+            .bold("4567", Color32::GREEN)
+            .mono("89ab", Color32::BLUE);
+        let full = job_for_line(&b, 0, &theme, 12.0, None, false);
+        assert_eq!(full.text, "0123456789ab");
+        // Обрезка посреди жирного спана: 5 символов + «…».
+        let cut = job_for_line(&b, 0, &theme, 12.0, Some(6), false);
+        assert_eq!(cut.text, "01234…");
+        // Оверлей: текст до конца последнего жирного спана, прочее прозрачно
+        // — те же символы с теми же шрифтами, позиции глифов совпадают.
+        let over = job_for_line(&b, 0, &theme, 12.0, None, true);
+        assert_eq!(over.text, "01234567");
+        let colors: Vec<Color32> = over.sections.iter().map(|s| s.format.color).collect();
+        assert_eq!(colors, vec![Color32::TRANSPARENT, Color32::GREEN]);
+        let over_cut = job_for_line(&b, 0, &theme, 12.0, Some(6), true);
+        assert_eq!(over_cut.text, "01234", "без «…», в пределах видимого");
+        // Строки без жирного оверлея не имеют.
+        b.line(1).mono("plain", Color32::WHITE);
+        assert!(
+            job_for_line(&b, 1, &theme, 12.0, None, true)
+                .text
+                .is_empty()
+        );
+        assert!(
+            job_for_line(&b, 9, &theme, 12.0, None, false)
+                .text
+                .is_empty()
+        );
+    }
 }

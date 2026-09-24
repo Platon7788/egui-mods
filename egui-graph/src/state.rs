@@ -29,6 +29,8 @@ pub struct GraphStats {
 pub(crate) struct LayoutCache {
     /// Версия графа, для которой посчитано; `None` — ещё не считалось.
     pub version: Option<u64>,
+    /// `Graph::content_version`, для которой замерены тела.
+    pub content: u64,
     /// Экземпляр графа (`Graph::instance_id`) — другой граф с той же
     /// версией не должен рисоваться в старой раскладке.
     pub instance: u64,
@@ -44,7 +46,10 @@ pub(crate) struct LayoutCache {
     pub edge_ends: Vec<(u32, u32)>,
     /// Индекс маршрута в `result.paths` по слоту ребра (`MAX` — нет).
     pub path_of_edge: Vec<u32>,
-    /// Ширины строк тела (графовые единицы) — CSR по слоту.
+    /// Размеры узлов по слоту, из которых посчитана раскладка: правка
+    /// только тел с теми же размерами раскладку не пересобирает.
+    pub sizes: Vec<Vec2>,
+    /// Ширины *показанных* строк тела (графовые единицы) — CSR по слоту.
     pub line_w_start: Vec<u32>,
     pub line_w: Vec<f32>,
     /// Сколько строк показано у узла (лимит `max_body_lines`).
@@ -81,6 +86,9 @@ pub(crate) struct CachedGalleys {
     pub title: Arc<Galley>,
     pub subtitle: Option<Arc<Galley>>,
     pub lines: Vec<Arc<Galley>>,
+    /// Faux-bold-оверлей строки (`FontKind::Bold` без `font_bold`);
+    /// параллельно `lines`, `None` — жирных спанов нет.
+    pub lines_bold: Vec<Option<Arc<Galley>>>,
     pub footer: Option<Arc<Galley>>,
     pub last_used: u64,
 }
@@ -122,29 +130,33 @@ impl GalleyCache {
     /// кэш перестраивался бы каждый кадр.
     pub(crate) fn evict(&mut self, max_lines: usize, max_age: u64) {
         let frame = self.frame;
+        let aged = |v: &CachedGalleys| frame.saturating_sub(v.last_used) > max_age;
         let mut removed: Vec<(u32, u16)> = Vec::new();
+        // Строк останется после вытеснения по возрасту.
+        let mut lines = self.total_lines;
         for (k, v) in &self.map {
-            if frame.saturating_sub(v.last_used) > max_age {
+            if aged(v) {
                 removed.push(*k);
+                lines = lines.saturating_sub(v.lines.len() + 1);
             }
         }
-        if self.total_lines > max_lines {
+        if lines > max_lines {
+            // Кандидаты LRU — только не устаревшие (те уже в `removed`) и не
+            // использованные в этом кадре: O(n log n), без
+            // `removed.contains` в цикле.
             let mut all: Vec<((u32, u16), u64, usize)> = self
                 .map
                 .iter()
-                .filter(|(_, v)| v.last_used != frame)
+                .filter(|(_, v)| v.last_used != frame && !aged(v))
                 .map(|(k, v)| (*k, v.last_used, v.lines.len() + 1))
                 .collect();
-            all.sort_by_key(|e| e.1);
-            let mut lines = self.total_lines;
+            all.sort_unstable_by_key(|e| (e.1, e.0));
             for (k, _, n) in all {
                 if lines <= max_lines {
                     break;
                 }
-                if !removed.contains(&k) {
-                    removed.push(k);
-                    lines -= n;
-                }
+                removed.push(k);
+                lines = lines.saturating_sub(n);
             }
         }
         for k in removed {
@@ -626,5 +638,72 @@ impl GraphState {
             let ov = crate::render::edges::simple_route(ra, rb, a == b, &self.reroute_cfg);
             self.path_overrides.insert(e, ov);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn galley() -> Arc<Galley> {
+        let ctx = egui::Context::default();
+        let mut g = None;
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            g = Some(ui.painter().layout_no_wrap(
+                "x".to_owned(),
+                egui::FontId::monospace(12.0),
+                egui::Color32::WHITE,
+            ));
+        });
+        out.drop_without_applying_deltas();
+        g.expect("галлея")
+    }
+
+    fn entry(g: &Arc<Galley>, lines: usize, last_used: u64) -> CachedGalleys {
+        CachedGalleys {
+            generation: 1,
+            hash: 0,
+            title: g.clone(),
+            subtitle: None,
+            lines: vec![g.clone(); lines],
+            lines_bold: vec![None; lines],
+            footer: None,
+            last_used,
+        }
+    }
+
+    fn cache() -> GalleyCache {
+        GalleyCache {
+            map: HashMap::with_hasher(foldhash::fast::FixedState::with_seed(5)),
+            buckets_of: HashMap::with_hasher(foldhash::fast::FixedState::with_seed(7)),
+            frame: 0,
+            total_lines: 0,
+        }
+    }
+
+    #[test]
+    fn evict_counts_aged_once_and_trims_lru_to_limit() {
+        let g = galley();
+        let mut c = cache();
+        c.frame = 1000;
+        // Устаревшая (9 строк + заголовок = 10), две LRU по 10 и текущая.
+        c.insert(0, 16, entry(&g, 9, 1));
+        c.insert(1, 16, entry(&g, 9, 900));
+        c.insert(2, 16, entry(&g, 9, 950));
+        c.insert(3, 16, entry(&g, 9, 1000));
+        assert_eq!(c.total_lines, 40);
+        // Лимит 20: устаревшая уходит по возрасту (−10 → 30), затем
+        // самая давняя из свежих (−10 → 20) — и всё, не больше.
+        c.evict(20, 180);
+        assert_eq!(c.total_lines, 20);
+        assert!(!c.map.contains_key(&(0, 16)), "устаревшая вытеснена");
+        assert!(!c.map.contains_key(&(1, 16)), "LRU вытеснена");
+        assert!(c.map.contains_key(&(2, 16)), "лишнего не вытеснено");
+        assert!(c.map.contains_key(&(3, 16)));
+        assert!(!c.buckets_of.contains_key(&0));
+        // Использованное в кадре не трогается даже сверх лимита.
+        c.evict(0, 180);
+        assert!(c.map.contains_key(&(3, 16)));
+        assert_eq!(c.total_lines, 10);
     }
 }

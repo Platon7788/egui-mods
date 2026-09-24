@@ -1,74 +1,40 @@
 //! Headless-тесты виджета: culling, LOD, ввод, выделение, камера, миникарта,
 //! анимации, tooltip, экспорт.
+//!
+//! Стенд — `egui_test_rig::Rig`: часы 1/60 с на кадр, перед событиями кадра
+//! `ModifiersChanged` с модификаторами первой клавиши или кнопки мыши
+//! (`ModifierSync::FromKeysAndPointer`), без прогревочного кадра.
 
 mod common;
 
 use common::gen_cfg;
-use egui::{Event, Id, Key, Modifiers, PointerButton, Pos2, Rect, Shape, Vec2};
+use egui::{Event, Id, Key, Modifiers, PointerButton, Pos2, Rect, Shape, Ui, Vec2};
 use egui_graph::config::{InputPreset, LayoutKind};
 use egui_graph::{
     EdgeKind, Graph, GraphConfig, GraphEvents, GraphState, GraphTheme, GraphView, Hint, NoView,
     NodeId, graph_view_with,
 };
+use egui_test_rig::{FrameOutput, ModifierSync, ev};
 
-/// Стенд: контекст + кадры с событиями и часами.
+/// Стенд: общий headless-стенд + конфиг/тема виджета.
 struct Rig {
-    ctx: egui::Context,
-    size: Vec2,
+    rig: egui_test_rig::Rig,
     cfg: GraphConfig,
     theme: GraphTheme,
-    time: std::cell::Cell<f64>,
     /// Имитация тулбара над холстом (px).
     toolbar_h: f32,
 }
 
+/// Кадр: события виджета + вывод egui (фигуры, команды).
 struct Frame {
     ev: GraphEvents,
-    shapes: Vec<egui::epaint::ClippedShape>,
-    cmds: Vec<egui::OutputCommand>,
+    out: FrameOutput,
 }
 
-impl Frame {
-    fn flat(&self) -> Vec<Shape> {
-        let mut out = Vec::new();
-        for cs in &self.shapes {
-            flatten(&cs.shape, &mut out);
-        }
-        out
-    }
-    fn texts(&self) -> Vec<String> {
-        self.flat()
-            .into_iter()
-            .filter_map(|s| match s {
-                Shape::Text(t) => Some(t.galley.text().to_owned()),
-                _ => None,
-            })
-            .collect()
-    }
-    fn rects(&self) -> Vec<egui::epaint::RectShape> {
-        self.flat()
-            .into_iter()
-            .filter_map(|s| match s {
-                Shape::Rect(r) => Some(r),
-                _ => None,
-            })
-            .collect()
-    }
-    fn paths(&self) -> Vec<egui::epaint::PathShape> {
-        self.flat()
-            .into_iter()
-            .filter_map(|s| match s {
-                Shape::Path(p) => Some(p),
-                _ => None,
-            })
-            .collect()
-    }
-}
-
-fn flatten(shape: &Shape, out: &mut Vec<Shape>) {
-    match shape {
-        Shape::Vec(v) => v.iter().for_each(|s| flatten(s, out)),
-        s => out.push(s.clone()),
+impl std::ops::Deref for Frame {
+    type Target = FrameOutput;
+    fn deref(&self) -> &FrameOutput {
+        &self.out
     }
 }
 
@@ -79,17 +45,29 @@ impl Rig {
         cfg.zoom_smoothing = 0.0;
         cfg.anim_duration = 0.0;
         Self {
-            ctx: egui::Context::default(),
-            size,
+            rig: egui_test_rig::Rig::new(size).sync_modifiers(ModifierSync::FromKeysAndPointer),
             cfg,
             theme: GraphTheme::dark(),
-            time: std::cell::Cell::new(0.0),
             toolbar_h: 0.0,
         }
     }
 
     fn canvas(&self) -> Rect {
-        Rect::from_min_max(Pos2::new(0.0, self.toolbar_h), Pos2::ZERO + self.size)
+        Rect::from_min_max(Pos2::new(0.0, self.toolbar_h), Pos2::ZERO + self.rig.size())
+    }
+
+    /// Содержимое кадра: тулбар (если задан) + виджет.
+    fn show<N>(
+        &self,
+        ui: &mut Ui,
+        graph: &Graph<N>,
+        view: &dyn GraphView<N>,
+        state: &mut GraphState,
+    ) -> GraphEvents {
+        if self.toolbar_h > 0.0 {
+            ui.allocate_space(Vec2::new(self.rig.size().x, self.toolbar_h));
+        }
+        graph_view_with(ui, Id::new("g"), graph, view, &self.cfg, &self.theme, state)
     }
 
     fn frame<N>(&self, graph: &Graph<N>, state: &mut GraphState, events: Vec<Event>) -> Frame {
@@ -103,112 +81,19 @@ impl Rig {
         state: &mut GraphState,
         events: Vec<Event>,
     ) -> Frame {
-        let modifiers = events
-            .iter()
-            .find_map(|e| match e {
-                Event::Key { modifiers, .. } | Event::PointerButton { modifiers, .. } => {
-                    Some(*modifiers)
-                }
-                _ => None,
-            })
-            .unwrap_or_default();
-        let mut all = vec![Event::ModifiersChanged(modifiers)];
-        all.extend(events);
-        self.time.set(self.time.get() + 1.0 / 60.0);
-        let input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
-            events: all,
-            time: Some(self.time.get()),
-            ..Default::default()
-        };
         let mut ev = GraphEvents::default();
-        let mut out = self.ctx.run_ui(input, |ui| {
-            if self.toolbar_h > 0.0 {
-                ui.allocate_space(Vec2::new(self.size.x, self.toolbar_h));
-            }
-            ev = graph_view_with(ui, Id::new("g"), graph, view, &self.cfg, &self.theme, state);
-        });
-        let cmds = std::mem::take(&mut out.platform_output.commands);
-        let shapes = std::mem::take(&mut out.shapes);
-        out.drop_without_applying_deltas();
-        Frame { ev, shapes, cmds }
+        let out = self
+            .rig
+            .frame(events, |ui| ev = self.show(ui, graph, view, state));
+        Frame { ev, out }
     }
 }
 
-fn click_at(pos: Pos2, m: Modifiers) -> Vec<Event> {
-    vec![
-        Event::PointerMoved(pos),
-        Event::PointerButton {
-            pos,
-            button: PointerButton::Primary,
-            pressed: true,
-            modifiers: m,
-        },
-        Event::PointerButton {
-            pos,
-            button: PointerButton::Primary,
-            pressed: false,
-            modifiers: m,
-        },
-    ]
-}
-
-fn press(pos: Pos2, m: Modifiers) -> Vec<Event> {
-    vec![
-        Event::PointerMoved(pos),
-        Event::PointerButton {
-            pos,
-            button: PointerButton::Primary,
-            pressed: true,
-            modifiers: m,
-        },
-    ]
-}
-
-fn release(pos: Pos2, m: Modifiers) -> Vec<Event> {
-    vec![
-        Event::PointerMoved(pos),
-        Event::PointerButton {
-            pos,
-            button: PointerButton::Primary,
-            pressed: false,
-            modifiers: m,
-        },
-    ]
-}
-
-fn key(k: Key, m: Modifiers) -> Vec<Event> {
-    vec![
-        Event::Key {
-            key: k,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: m,
-        },
-        Event::Key {
-            key: k,
-            physical_key: None,
-            pressed: false,
-            repeat: false,
-            modifiers: m,
-        },
-    ]
-}
-
+/// Перетаскивание: нажатие, 6 шагов движения, отпускание.
 fn drag<N>(rig: &Rig, g: &Graph<N>, st: &mut GraphState, from: Pos2, to: Pos2, m: Modifiers) {
-    rig.frame(g, st, press(from, m));
-    let steps = 6;
-    for i in 1..=steps {
-        let t = i as f32 / steps as f32;
-        let p = from + (to - from) * t;
-        rig.frame(
-            g,
-            st,
-            vec![Event::ModifiersChanged(m), Event::PointerMoved(p)],
-        );
-    }
-    rig.frame(g, st, release(to, m));
+    rig.rig.drag(from, to, 6, m, |ui| {
+        rig.show(ui, g, &NoView, st);
+    });
 }
 
 /// Маленький граф: ромб + хвост.
@@ -375,20 +260,20 @@ fn click_selects_ctrl_toggles_shift_adds() {
     let mut st = GraphState::new();
     rig.frame(&g, &mut st, vec![]);
     let pb = center_of(&st, ids[1]);
-    let f = rig.frame(&g, &mut st, click_at(pb, Modifiers::NONE));
+    let f = rig.frame(&g, &mut st, ev::click(pb, Modifiers::NONE));
     assert_eq!(f.ev.clicked, Some(ids[1]));
     assert!(f.ev.selection_changed);
     assert!(st.is_selected(ids[1]));
     let pc = center_of(&st, ids[2]);
-    rig.frame(&g, &mut st, click_at(pc, Modifiers::COMMAND));
+    rig.frame(&g, &mut st, ev::click(pc, Modifiers::COMMAND));
     assert!(st.is_selected(ids[1]) && st.is_selected(ids[2]));
-    rig.frame(&g, &mut st, click_at(pc, Modifiers::COMMAND));
+    rig.frame(&g, &mut st, ev::click(pc, Modifiers::COMMAND));
     assert!(!st.is_selected(ids[2]), "Ctrl+клик снимает");
-    rig.frame(&g, &mut st, click_at(pc, Modifiers::SHIFT));
+    rig.frame(&g, &mut st, ev::click(pc, Modifiers::SHIFT));
     assert_eq!(st.selection_len(), 2);
     // Клик по пустому месту — сброс.
     let empty = Pos2::new(5.0, 5.0);
-    let f = rig.frame(&g, &mut st, click_at(empty, Modifiers::NONE));
+    let f = rig.frame(&g, &mut st, ev::click(empty, Modifiers::NONE));
     assert_eq!(st.selection_len(), 0);
     assert!(f.ev.selection_changed);
     assert_eq!(f.ev.clicked, None);
@@ -408,7 +293,7 @@ fn line_click_reports_data_and_hover_line() {
     let f = rig.frame(&g, &mut st, vec![Event::PointerMoved(p)]);
     assert_eq!(f.ev.hovered, Some(ids[0]));
     assert_eq!(f.ev.hovered_line, Some((ids[0], 1, 0x1004)));
-    let f = rig.frame(&g, &mut st, click_at(p, Modifiers::NONE));
+    let f = rig.frame(&g, &mut st, ev::click(p, Modifiers::NONE));
     assert_eq!(f.ev.line_clicked, Some((ids[0], 1, 0x1004)));
 }
 
@@ -470,31 +355,27 @@ fn keyboard_tab_fit_enter_delete_copy() {
     let mut st = GraphState::new();
     rig.frame(&g, &mut st, vec![]);
     // Фокус — кликом по холсту.
-    rig.frame(&g, &mut st, click_at(Pos2::new(5.0, 5.0), Modifiers::NONE));
-    rig.frame(&g, &mut st, key(Key::Tab, Modifiers::NONE));
+    rig.frame(&g, &mut st, ev::click(Pos2::new(5.0, 5.0), Modifiers::NONE));
+    rig.frame(&g, &mut st, ev::key(Key::Tab, Modifiers::NONE));
     rig.frame(&g, &mut st, vec![]);
     let order = st.layout_order().to_vec();
     assert_eq!(st.anchor().map(|a| a.slot()), Some(order[0]));
-    rig.frame(&g, &mut st, key(Key::Tab, Modifiers::NONE));
+    rig.frame(&g, &mut st, ev::key(Key::Tab, Modifiers::NONE));
     rig.frame(&g, &mut st, vec![]);
     assert_eq!(st.anchor().map(|a| a.slot()), Some(order[1]));
-    let f = rig.frame(&g, &mut st, key(Key::Enter, Modifiers::NONE));
+    let f = rig.frame(&g, &mut st, ev::key(Key::Enter, Modifiers::NONE));
     assert_eq!(f.ev.activated, st.anchor());
-    let f = rig.frame(&g, &mut st, key(Key::Delete, Modifiers::NONE));
+    let f = rig.frame(&g, &mut st, ev::key(Key::Delete, Modifiers::NONE));
     assert!(f.ev.delete_requested);
     // Ctrl+C — заголовок и строки в буфер.
-    let f = rig.frame(&g, &mut st, key(Key::C, Modifiers::COMMAND));
-    let copied = f.cmds.iter().find_map(|c| match c {
-        egui::OutputCommand::CopyText(t) => Some(t.clone()),
-        _ => None,
-    });
-    let copied = copied.expect("CopyText");
+    let f = rig.frame(&g, &mut st, ev::key(Key::C, Modifiers::COMMAND));
+    let copied = f.copied_text().expect("CopyText");
     let title = g.node(st.anchor().unwrap()).unwrap().title.to_string();
     assert!(copied.starts_with(&title), "{copied}");
     assert!(copied.contains("mov rax, rbx"));
     // F — fit: все узлы внутри холста.
     st.camera_mut().set(Vec2::new(5000.0, 5000.0), 3.0);
-    rig.frame(&g, &mut st, key(Key::F, Modifiers::NONE));
+    rig.frame(&g, &mut st, ev::key(Key::F, Modifiers::NONE));
     rig.frame(&g, &mut st, vec![]);
     let canvas = rig.canvas();
     for id in ids {
@@ -504,7 +385,7 @@ fn keyboard_tab_fit_enter_delete_copy() {
     }
     // Esc снимает выделение.
     assert!(st.selection_len() > 0);
-    let f = rig.frame(&g, &mut st, key(Key::Escape, Modifiers::NONE));
+    let f = rig.frame(&g, &mut st, ev::key(Key::Escape, Modifiers::NONE));
     assert_eq!(st.selection_len(), 0);
     assert!(f.ev.selection_changed);
 }
@@ -523,7 +404,7 @@ fn node_drag_moves_and_reports() {
     let r0 = st.position(ids[0]).unwrap();
     let from = st.graph_to_screen(Pos2::new(r0.min.x + 20.0, r0.min.y + 8.0));
     let to = from + Vec2::new(100.0, 60.0);
-    rig.frame(&g, &mut st, press(from, Modifiers::NONE));
+    rig.frame(&g, &mut st, ev::press(from, Modifiers::NONE));
     for i in 1..=5 {
         rig.frame(
             &g,
@@ -531,7 +412,7 @@ fn node_drag_moves_and_reports() {
             vec![Event::PointerMoved(from + (to - from) * (i as f32 / 5.0))],
         );
     }
-    let f = rig.frame(&g, &mut st, release(to, Modifiers::NONE));
+    let f = rig.frame(&g, &mut st, ev::release(to, Modifiers::NONE));
     assert_eq!(f.ev.node_moved.len(), 1);
     let (id, p) = f.ev.node_moved[0];
     assert_eq!(id, ids[0]);
@@ -546,25 +427,7 @@ fn context_menu_and_double_click() {
     let mut st = GraphState::new();
     rig.frame(&g, &mut st, vec![]);
     let p = center_of(&st, ids[3]);
-    let f = rig.frame(
-        &g,
-        &mut st,
-        vec![
-            Event::PointerMoved(p),
-            Event::PointerButton {
-                pos: p,
-                button: PointerButton::Secondary,
-                pressed: true,
-                modifiers: Modifiers::NONE,
-            },
-            Event::PointerButton {
-                pos: p,
-                button: PointerButton::Secondary,
-                pressed: false,
-                modifiers: Modifiers::NONE,
-            },
-        ],
-    );
+    let f = rig.frame(&g, &mut st, ev::right_click(p, Modifiers::NONE));
     assert!(matches!(
         f.ev.context,
         Some((egui_graph::ContextTarget::Node(n), _)) if n == ids[3]
@@ -573,8 +436,8 @@ fn context_menu_and_double_click() {
     for _ in 0..60 {
         rig.frame(&g, &mut st, vec![]);
     }
-    rig.frame(&g, &mut st, click_at(p, Modifiers::NONE));
-    let f = rig.frame(&g, &mut st, click_at(p, Modifiers::NONE));
+    rig.frame(&g, &mut st, ev::click(p, Modifiers::NONE));
+    let f = rig.frame(&g, &mut st, ev::click(p, Modifiers::NONE));
     assert_eq!(f.ev.double_clicked, Some(ids[3]));
 }
 
@@ -731,7 +594,7 @@ fn minimap_click_centers_camera() {
         "миникарта нарисована"
     );
     let target = mm.center() + Vec2::new(40.0, 20.0);
-    rig.frame(&g, &mut st, click_at(target, Modifiers::NONE));
+    rig.frame(&g, &mut st, ev::click(target, Modifiers::NONE));
     // Точка миникарты → графовая → должна оказаться в центре холста.
     let center_graph = st.screen_to_graph(rig.canvas().center());
     let b = st.layout_bounds().unwrap();
@@ -771,12 +634,7 @@ fn editor_preset_wheel_zooms_and_lmb_marquee() {
         &mut st,
         vec![
             Event::PointerMoved(Pos2::new(400.0, 300.0)),
-            Event::MouseWheel {
-                unit: egui::MouseWheelUnit::Point,
-                delta: Vec2::new(0.0, 60.0),
-                phase: egui::TouchPhase::Move,
-                modifiers: Modifiers::NONE,
-            },
+            ev::wheel(Vec2::new(0.0, 60.0), Modifiers::NONE),
         ],
     );
     // egui размазывает колесо на несколько кадров — ждём.
@@ -1164,12 +1022,16 @@ fn footer_expand_escape_marquee_zoom_clamps() {
     let y =
         r.min.y + rig.cfg.header_height() + rig.cfg.node_padding.y + rig.cfg.line_height() * 4.5;
     let p = st.graph_to_screen(Pos2::new(r.min.x + 20.0, y));
-    rig.frame(&g, &mut st, click_at(p, Modifiers::NONE));
+    rig.frame(&g, &mut st, ev::click(p, Modifiers::NONE));
     rig.frame(&g, &mut st, vec![]);
     assert!(st.is_expanded(a));
     assert!(st.position(a).unwrap().height() > h_trunc, "узел вырос");
     // Esc во время рамки — отмена без выделения.
-    rig.frame(&g, &mut st, press(Pos2::new(5.0, 5.0), Modifiers::SHIFT));
+    rig.frame(
+        &g,
+        &mut st,
+        ev::press(Pos2::new(5.0, 5.0), Modifiers::SHIFT),
+    );
     for i in 1..4 {
         rig.frame(
             &g,
@@ -1180,20 +1042,20 @@ fn footer_expand_escape_marquee_zoom_clamps() {
             ],
         );
     }
-    rig.frame(&g, &mut st, key(Key::Escape, Modifiers::NONE));
+    rig.frame(&g, &mut st, ev::key(Key::Escape, Modifiers::NONE));
     rig.frame(
         &g,
         &mut st,
-        release(Pos2::new(400.0, 300.0), Modifiers::SHIFT),
+        ev::release(Pos2::new(400.0, 300.0), Modifiers::SHIFT),
     );
     assert_eq!(st.selection_len(), 0);
     // Клампы zoom.
     for _ in 0..40 {
-        rig.frame(&g, &mut st, key(Key::Minus, Modifiers::NONE));
+        rig.frame(&g, &mut st, ev::key(Key::Minus, Modifiers::NONE));
     }
     assert!(st.camera().zoom >= rig.cfg.zoom_min - 1e-6);
     for _ in 0..80 {
-        rig.frame(&g, &mut st, key(Key::Plus, Modifiers::NONE));
+        rig.frame(&g, &mut st, ev::key(Key::Plus, Modifiers::NONE));
     }
     assert!(st.camera().zoom <= rig.cfg.zoom_max + 1e-6);
 }
@@ -1269,7 +1131,7 @@ fn view_hooks_apply() {
     st.camera_mut().set(Vec2::ZERO, 1.0);
     rig.frame_with(&g, &Hooks, &mut st, vec![]);
     let from = st.graph_to_screen(Pos2::new(r.min.x + 20.0, r.min.y + 8.0));
-    rig.frame_with(&g, &Hooks, &mut st, press(from, Modifiers::NONE));
+    rig.frame_with(&g, &Hooks, &mut st, ev::press(from, Modifiers::NONE));
     for i in 1..=4 {
         rig.frame_with(
             &g,
@@ -1284,7 +1146,7 @@ fn view_hooks_apply() {
         &g,
         &Hooks,
         &mut st,
-        release(from + Vec2::new(80.0, 40.0), Modifiers::NONE),
+        ev::release(from + Vec2::new(80.0, 40.0), Modifiers::NONE),
     );
     assert!(f.ev.node_moved.is_empty());
     assert_eq!(st.position(ids[0]).unwrap().min, r.min);
@@ -1305,32 +1167,14 @@ fn disabled_input_flags() {
     st.camera_mut().set(Vec2::ZERO, 1.0);
     rig.frame(&g, &mut st, vec![]);
     let p = center_of(&st, ids[0]);
-    let f = rig.frame(
-        &g,
-        &mut st,
-        vec![
-            Event::PointerMoved(p),
-            Event::PointerButton {
-                pos: p,
-                button: PointerButton::Secondary,
-                pressed: true,
-                modifiers: Modifiers::NONE,
-            },
-            Event::PointerButton {
-                pos: p,
-                button: PointerButton::Secondary,
-                pressed: false,
-                modifiers: Modifiers::NONE,
-            },
-        ],
-    );
+    let f = rig.frame(&g, &mut st, ev::right_click(p, Modifiers::NONE));
     assert!(f.ev.context.is_none());
-    rig.frame(&g, &mut st, click_at(Pos2::new(5.0, 5.0), Modifiers::NONE));
-    let f = rig.frame(&g, &mut st, key(Key::Enter, Modifiers::NONE));
+    rig.frame(&g, &mut st, ev::click(Pos2::new(5.0, 5.0), Modifiers::NONE));
+    let f = rig.frame(&g, &mut st, ev::key(Key::Enter, Modifiers::NONE));
     assert!(f.ev.activated.is_none());
     let r = st.position(ids[0]).unwrap();
     let from = st.graph_to_screen(Pos2::new(r.min.x + 20.0, r.min.y + 8.0));
-    rig.frame(&g, &mut st, press(from, Modifiers::NONE));
+    rig.frame(&g, &mut st, ev::press(from, Modifiers::NONE));
     for i in 1..=4 {
         rig.frame(
             &g,
@@ -1341,7 +1185,7 @@ fn disabled_input_flags() {
     let f = rig.frame(
         &g,
         &mut st,
-        release(from + Vec2::new(80.0, 0.0), Modifiers::NONE),
+        ev::release(from + Vec2::new(80.0, 0.0), Modifiers::NONE),
     );
     assert!(f.ev.node_moved.is_empty());
     assert_eq!(st.position(ids[0]).unwrap().min, r.min, "node_drag = false");
@@ -1375,7 +1219,7 @@ fn dot_options_and_minimap_drag() {
     let c0 = st.screen_to_graph(rig.canvas().center());
     // Drag по миникарте, выходящий за её пределы — камера продолжает
     // центрироваться, а не панорамируется рывком.
-    rig.frame(&g, &mut st, press(mm.center(), Modifiers::NONE));
+    rig.frame(&g, &mut st, ev::press(mm.center(), Modifiers::NONE));
     for i in 1..=6 {
         rig.frame(
             &g,
@@ -1389,7 +1233,7 @@ fn dot_options_and_minimap_drag() {
     rig.frame(
         &g,
         &mut st,
-        release(mm.center() + Vec2::new(-240.0, 0.0), Modifiers::NONE),
+        ev::release(mm.center() + Vec2::new(-240.0, 0.0), Modifiers::NONE),
     );
     let c1 = st.screen_to_graph(rig.canvas().center());
     let b = st.layout_bounds().unwrap();
@@ -1632,12 +1476,7 @@ fn edges_stay_visible_during_pan_inertia() {
         &mut st,
         vec![
             Event::PointerMoved(mid),
-            Event::PointerButton {
-                pos: mid,
-                button: PointerButton::Middle,
-                pressed: true,
-                modifiers: Modifiers::NONE,
-            },
+            ev::pointer_button(mid, PointerButton::Middle, true, Modifiers::NONE),
         ],
     );
     for i in 1..=3 {
@@ -1650,12 +1489,12 @@ fn edges_stay_visible_during_pan_inertia() {
     rig.frame(
         &g,
         &mut st,
-        vec![Event::PointerButton {
-            pos: mid + Vec2::new(-120.0, 0.0),
-            button: PointerButton::Middle,
-            pressed: false,
-            modifiers: Modifiers::NONE,
-        }],
+        vec![ev::pointer_button(
+            mid + Vec2::new(-120.0, 0.0),
+            PointerButton::Middle,
+            false,
+            Modifiers::NONE,
+        )],
     );
     // Инерция ещё жива — camera_active, linear-путь: любое ребро, чей bbox
     // пересекает viewport, должно быть в `visible_edges`.
@@ -1685,12 +1524,7 @@ fn wheel_over_canvas_zooms_when_enabled() {
         &mut st,
         vec![
             Event::PointerMoved(over),
-            Event::MouseWheel {
-                unit: egui::MouseWheelUnit::Point,
-                delta: Vec2::new(0.0, 60.0),
-                phase: egui::TouchPhase::Move,
-                modifiers: Modifiers::NONE,
-            },
+            ev::wheel(Vec2::new(0.0, 60.0), Modifiers::NONE),
         ],
     );
     rig.frame(&g, &mut st, vec![]);
@@ -1740,4 +1574,359 @@ fn camera_pan_ignores_nan_delta() {
     // Нормальный pan работает.
     c.pan(Vec2::new(10.0, 5.0));
     assert!((c.offset - Vec2::new(10.0, 5.0)).length() < 1e-4);
+}
+
+// ─── Аудит 23.09: устаревший кэш, измерение текста, контент-правки ─────
+
+fn text_shapes(f: &Frame) -> Vec<egui::epaint::TextShape> {
+    f.flat()
+        .into_iter()
+        .filter_map(|s| match s {
+            Shape::Text(t) => Some(t),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Экранный x границы перед символом `i` нарисованной галлеи.
+/// `TextShape::transform` масштабирует меш и `rect`, но не `glyphs` —
+/// позиции курсора переводим масштабом «zoom / zoom ступени кэша галлей»
+/// (камера не анимируется — ступень точная).
+fn glyph_x(t: &egui::epaint::TextShape, i: usize, zoom: f32, buckets: u16) -> f32 {
+    let b = f32::from(buckets);
+    let scale = zoom / ((zoom * b).round().max(1.0) / b);
+    t.pos.x + t.galley.pos_from_cursor(egui::text::CCursor::new(i)).min.x * scale
+}
+
+fn node_screen_rect(st: &GraphState, id: NodeId) -> Rect {
+    let r = st.position(id).unwrap();
+    Rect::from_min_max(st.graph_to_screen(r.min), st.graph_to_screen(r.max))
+}
+
+/// Правый край каждой галлеи с `needle` — внутри узла, не дальше правого
+/// отступа (текст не срезается клипом узла).
+fn assert_text_fits(f: &Frame, st: &GraphState, rig: &Rig, id: NodeId, needle: &str) {
+    let node = node_screen_rect(st, id);
+    let limit = node.max.x - rig.cfg.node_padding.x * st.camera().zoom + 1.0;
+    let hits: Vec<_> = text_shapes(f)
+        .into_iter()
+        .filter(|t| t.galley.text().contains(needle))
+        .collect();
+    assert!(!hits.is_empty(), "текст {needle:?} не нарисован");
+    for t in hits {
+        let right = t.pos.x + t.galley.rect.max.x;
+        assert!(
+            right <= limit,
+            "{needle:?}: правый край {right} > {limit} (узел {node:?})"
+        );
+    }
+}
+
+fn one_node(f: impl FnOnce(&mut egui_graph::Body)) -> (Graph<u64>, NodeId) {
+    let mut g: Graph<u64> = Graph::new();
+    let id = g.node_builder(0).title("n").body(f).finish();
+    (g, id)
+}
+
+/// Undo по снимкам: клон при `v`, правка → `v+1`, откат к клону, другая
+/// правка → снова `v+1`. Клон — новый экземпляр, раскладка пересчитана;
+/// до исправления кадр падал на `lines()[i]` устаревших `lines_shown`.
+#[test]
+fn undo_snapshot_restore_never_reuses_stale_layout() {
+    let (mut g, ids) = small();
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let mut st = GraphState::new();
+    rig.frame(&g, &mut st, vec![]);
+    let snapshot = g.clone();
+    // Правка: у `a` 12 строк.
+    {
+        let n = g.node_mut(ids[0]).unwrap();
+        n.body.clear();
+        for i in 0..12 {
+            n.body.line(i).mono("nop", egui::Color32::WHITE);
+        }
+    }
+    rig.frame(&g, &mut st, vec![]);
+    let tall = st.position(ids[0]).unwrap().height();
+    // Откат и другая правка — версия совпала с отрисованной.
+    g = snapshot;
+    g.node_mut(ids[1]).unwrap().title = "b2".into();
+    let layouts = st.stats().layouts;
+    let f = rig.frame(&g, &mut st, vec![]);
+    assert!(
+        f.ev.layout_rebuilt,
+        "восстановленный снимок — перераскладка"
+    );
+    assert!(st.stats().layouts > layouts);
+    let h = st.position(ids[0]).unwrap().height();
+    assert!(h < tall, "узел снова 3-строчный: {h} vs {tall}");
+    assert!(f.texts().iter().any(|t| t == "b2"));
+    assert_eq!(
+        f.texts().iter().filter(|t| t.as_str() == "nop").count(),
+        0,
+        "строк правки после отката нет"
+    );
+}
+
+/// Правка только тела без смены размеров — раскладка не пересобирается,
+/// галлеи и текст — новые; смена размера — полная перераскладка.
+#[test]
+fn body_edit_reuses_layout_iff_sizes_unchanged() {
+    let (mut g, ids) = small();
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let mut st = GraphState::new();
+    rig.frame(&g, &mut st, vec![]);
+    rig.frame(&g, &mut st, vec![]);
+    let layouts = st.stats().layouts;
+    let before: Vec<Rect> = ids.iter().map(|&i| st.position(i).unwrap()).collect();
+    let v = g.version();
+    // Та же длина строки → тот же размер узла.
+    {
+        let b = g.node_body_mut(ids[0]).unwrap();
+        b.clear();
+        for i in 0..3 {
+            b.line(0x2000 + i)
+                .mono("xor", egui::Color32::YELLOW)
+                .mono(" rcx", egui::Color32::LIGHT_BLUE)
+                .mono(", rdx", egui::Color32::GRAY);
+        }
+    }
+    assert_eq!(g.version(), v);
+    let f = rig.frame(&g, &mut st, vec![]);
+    assert!(!f.ev.layout_rebuilt, "размеры те же — раскладка та же");
+    assert_eq!(st.stats().layouts, layouts);
+    assert!(f.texts().iter().any(|t| t.contains("xor rcx, rdx")));
+    let after: Vec<Rect> = ids.iter().map(|&i| st.position(i).unwrap()).collect();
+    assert_eq!(before, after);
+    // Клик по строке отдаёт новые данные.
+    let r = st.position(ids[0]).unwrap();
+    let y =
+        r.min.y + rig.cfg.header_height() + rig.cfg.node_padding.y + rig.cfg.line_height() * 0.5;
+    let p = st.graph_to_screen(Pos2::new(r.min.x + 30.0, y));
+    let f = rig.frame(&g, &mut st, ev::click(p, Modifiers::NONE));
+    assert_eq!(f.ev.line_clicked, Some((ids[0], 0, 0x2000)));
+    // Строк больше → узел выше → координаты обязаны обновиться.
+    g.node_body_mut(ids[0])
+        .unwrap()
+        .line(0x3000)
+        .mono("ret", egui::Color32::WHITE);
+    let f = rig.frame(&g, &mut st, vec![]);
+    assert!(f.ev.layout_rebuilt, "размер изменился — перераскладка");
+    assert!(st.position(ids[0]).unwrap().height() > r.height());
+    // Узел ниже `a` (b) сдвинулся вниз вслед за ростом `a`.
+    assert!(st.position(ids[1]).unwrap().min.y > before[1].min.y);
+}
+
+/// `FontKind::Bold` при заданном `font_bold` меряется тем же семейством,
+/// которым рисуется: жирный текст шире моно не вылезает за узел.
+#[test]
+fn bold_spans_measured_with_bold_family_fit_node() {
+    let (g, id) = one_node(|b| {
+        b.line(0)
+            .bold("WWWWWWWWWWWWWWWWWWWWWWWWWWWWWW", egui::Color32::WHITE);
+    });
+    let mut rig = Rig::new(Vec2::new(1000.0, 600.0));
+    // Пропорциональное семейство вместо жирного моно: `W` в нём шире `0`.
+    rig.theme.font_bold = Some(egui::FontFamily::Proportional);
+    let mut st = GraphState::new();
+    rig.frame(&g, &mut st, vec![]);
+    let f = rig.frame(&g, &mut st, vec![]);
+    assert!((st.camera().zoom - 1.0).abs() < 1e-3);
+    assert_text_fits(&f, &st, &rig, id, "WWWW");
+}
+
+/// Табуляции, широкие emoji-глифы (`⚠` шире `0` моноширинного) и
+/// пропорциональные хвосты меряются по реальной раскладке: строка целиком
+/// помещается в узел.
+#[test]
+fn tabs_and_wide_glyphs_fit_node() {
+    let warn = "\u{26A0}".repeat(24);
+    type Fill<'a> = Box<dyn Fn(&mut egui_graph::Body) + 'a>;
+    let cases: [(&str, Fill<'_>); 3] = [
+        (
+            "a   b",
+            Box::new(|b| {
+                b.line(0)
+                    .mono("a\tb\tc\td\te\tf\tg\th\ti\tj\tk", egui::Color32::WHITE);
+            }),
+        ),
+        (
+            "\u{26A0}\u{26A0}",
+            Box::new(|b| {
+                b.line(0).mono(&warn, egui::Color32::WHITE);
+            }),
+        ),
+        (
+            "WWW",
+            Box::new(|b| {
+                b.line(0)
+                    .mono("x", egui::Color32::WHITE)
+                    .ui(" хвост WWWWWWWWWWWWWWWWWWWW", egui::Color32::WHITE);
+            }),
+        ),
+    ];
+    for (needle, fill) in cases {
+        let (g, id) = one_node(|b| fill(b));
+        let rig = Rig::new(Vec2::new(1000.0, 600.0));
+        let mut st = GraphState::new();
+        rig.frame(&g, &mut st, vec![]);
+        let f = rig.frame(&g, &mut st, vec![]);
+        assert!((st.camera().zoom - 1.0).abs() < 1e-3);
+        let l0 = g.node(id).unwrap().body.line_ref(0).unwrap();
+        assert!(!l0.text.contains('\t'), "табуляции раскрыты при добавлении");
+        assert_text_fits(&f, &st, &rig, id, needle);
+    }
+}
+
+/// Без `font_bold` жирные спаны тела рисуются faux-bold (вторая галлея со
+/// сдвигом), как шапка; строки без жирного — одной галлеей.
+#[test]
+fn bold_body_spans_get_faux_bold_without_bold_family() {
+    let (g, id) = one_node(|b| {
+        b.line(0)
+            .bold("sub_401000", egui::Color32::WHITE)
+            .mono(" proc near", egui::Color32::GRAY);
+        b.line(1).mono("plain line", egui::Color32::WHITE);
+    });
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    assert!(rig.theme.font_bold.is_none());
+    let mut st = GraphState::new();
+    rig.frame(&g, &mut st, vec![]);
+    let f = rig.frame(&g, &mut st, vec![]);
+    let shapes = text_shapes(&f);
+    let main = shapes
+        .iter()
+        .find(|t| t.galley.text() == "sub_401000 proc near")
+        .expect("основная галлея");
+    let overlay = shapes
+        .iter()
+        .find(|t| t.galley.text() == "sub_401000")
+        .expect("faux-bold-оверлей жирного спана");
+    assert!(overlay.pos.x > main.pos.x && overlay.pos.x - main.pos.x <= 1.0);
+    assert!((overlay.pos.y - main.pos.y).abs() < 1e-3);
+    assert_eq!(
+        shapes
+            .iter()
+            .filter(|t| t.galley.text().contains("plain line"))
+            .count(),
+        1,
+        "строка без жирного — без оверлея"
+    );
+    assert_text_fits(&f, &st, &rig, id, "sub_401000");
+}
+
+/// Длинная строка обрезается до `max_line_chars` с «…»: узел не
+/// растягивается на всю строку, текст помещается; без лимита — растягивается.
+#[test]
+fn long_line_truncated_to_max_line_chars() {
+    let long: String = "0123456789".repeat(50);
+    let (g, id) = one_node(|b| {
+        b.line(0).mono(&long, egui::Color32::WHITE).key(3);
+    });
+    let mut rig = Rig::new(Vec2::new(1600.0, 600.0));
+    rig.cfg.layout.max_line_chars = Some(40);
+    let mut st = GraphState::new();
+    rig.frame(&g, &mut st, vec![]);
+    let f = rig.frame(&g, &mut st, vec![]);
+    let w_cut = st.position(id).unwrap().width();
+    let shown = text_shapes(&f)
+        .into_iter()
+        .find(|t| t.galley.text().starts_with("0123"))
+        .expect("строка нарисована");
+    assert_eq!(shown.galley.text().chars().count(), 40, "39 символов + «…»");
+    assert!(shown.galley.text().ends_with('…'));
+    assert_text_fits(&f, &st, &rig, id, "0123");
+    // Наведение на «…» — не ключ спана; на видимую часть — ключ.
+    let hl = rig.theme.highlight;
+    let (z, nb) = (st.camera().zoom, rig.cfg.lod.zoom_buckets);
+    let cx = |i: usize| glyph_x(&shown, i, z, nb);
+    let y = shown.pos.y + shown.galley.rect.center().y;
+    let over_ellipsis = Pos2::new(cx(39) + (cx(40) - cx(39)) * 0.25, y);
+    let f = rig.frame(&g, &mut st, vec![Event::PointerMoved(over_ellipsis)]);
+    assert!(
+        f.rects().iter().all(|r| r.fill != hl),
+        "«…» не подсвечивает ключ"
+    );
+    let over_text = Pos2::new(cx(5) + (cx(6) - cx(5)) * 0.25, y);
+    let f = rig.frame(&g, &mut st, vec![Event::PointerMoved(over_text)]);
+    assert!(
+        f.rects().iter().any(|r| r.fill == hl),
+        "видимая часть — ключ"
+    );
+    // Без лимита узел шире.
+    rig.cfg.layout.max_line_chars = None;
+    rig.frame(&g, &mut st, vec![]);
+    assert!(st.position(id).unwrap().width() > w_cut * 5.0);
+}
+
+/// Отступ текста одинаков в отрисовке и hit-test на любом zoom, включая
+/// z < 1/3 (полоса вида там шире `3 × zoom`): курсор над символом
+/// нарисованного спана попадает в этот спан.
+#[test]
+fn hit_test_matches_painted_glyphs_at_low_zoom() {
+    let (g, id) = one_node(|b| {
+        b.line(0)
+            .mono("aaaaaaaaaa", egui::Color32::WHITE)
+            .mono("b", egui::Color32::WHITE)
+            .key(7)
+            .mono("cccc", egui::Color32::WHITE);
+    });
+    let mut rig = Rig::new(Vec2::new(800.0, 600.0));
+    rig.cfg.lod.text_min_zoom = 0.0;
+    rig.cfg.lod.header_min_zoom = 0.0;
+    let mut st = GraphState::new();
+    rig.frame(&g, &mut st, vec![]);
+    let hl = rig.theme.highlight;
+    for zoom in [0.1f32, 0.2, 0.3, 1.0, 2.5] {
+        let c = node_screen_rect(&st, id).center();
+        st.camera_mut().set_zoom_immediate(zoom, c, 0.05, 4.0);
+        rig.frame(&g, &mut st, vec![]);
+        let f = rig.frame(&g, &mut st, vec![]);
+        let t = text_shapes(&f)
+            .into_iter()
+            .find(|t| t.galley.text() == "aaaaaaaaaabcccc")
+            .expect("строка нарисована");
+        let nb = rig.cfg.lod.zoom_buckets;
+        let (x0, x1) = (glyph_x(&t, 10, zoom, nb), glyph_x(&t, 11, zoom, nb));
+        let y = t.pos.y + t.galley.rect.center().y;
+        // Левая четверть «b»: ближайшая граница курсора — перед «b».
+        let p = Pos2::new(x0 + (x1 - x0) * 0.25, y);
+        let f = rig.frame(&g, &mut st, vec![Event::PointerMoved(p)]);
+        assert!(
+            f.rects().iter().any(|r| r.fill == hl),
+            "zoom {zoom}: курсор над «b» не попал в спан с ключом"
+        );
+    }
+}
+
+/// SVG: управляющие символы не ломают XML, `dim` — прозрачность, `Bold` —
+/// жирное начертание, как в виджете.
+#[test]
+fn svg_escapes_controls_and_keeps_dim_and_bold() {
+    let mut g: Graph<u64> = Graph::new();
+    g.node_builder(0)
+        .title("t\u{1}itle\u{7}")
+        .subtitle("a\tb")
+        .body(|b| {
+            b.line(0)
+                .bold("push", egui::Color32::WHITE)
+                .mono(" rbp\u{0}", egui::Color32::WHITE);
+            b.line(1).mono("; separator", egui::Color32::GRAY).dim();
+        })
+        .finish();
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let mut st = GraphState::new();
+    rig.frame(&g, &mut st, vec![]);
+    let svg = egui_graph::export_svg(&g, &st, &rig.cfg, &rig.theme);
+    let bad = svg
+        .chars()
+        .find(|&c| (c < ' ' && !matches!(c, '\n' | '\t' | '\r')) || c == '\u{FFFE}');
+    assert_eq!(bad, None, "недопустимый в XML символ");
+    assert!(svg.contains("a&#9;b"), "табуляция — символьной ссылкой");
+    assert!(svg.contains("font-weight=\"bold\">push</tspan>"));
+    assert_eq!(
+        svg.matches("opacity=\"0.55\"").count(),
+        1,
+        "одна dim-строка"
+    );
 }

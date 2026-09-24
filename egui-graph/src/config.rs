@@ -88,6 +88,12 @@ pub struct LayoutConfig {
     pub component_gap: f32,
     /// Лимит строк тела (остальное — футер «… +N»; раскрывается кликом).
     pub max_body_lines: Option<usize>,
+    /// Лимит символов строки тела: длиннее — первые `max − 1` символов и
+    /// «…» (ширина узла меряется по обрезанной строке, отрисовка и
+    /// hit-test — по ней же). Переноса строк в теле нет, поэтому без лимита
+    /// один длинный комментарий растягивает узел на весь граф. `None` — без
+    /// обрезки; `Some(0)` трактуется как `Some(1)` (только «…»).
+    pub max_line_chars: Option<usize>,
     /// Минимальная ширина узла.
     pub min_node_width: f32,
 }
@@ -107,6 +113,7 @@ impl Default for LayoutConfig {
             crossing_sweeps: 8,
             component_gap: 60.0,
             max_body_lines: Some(60),
+            max_line_chars: Some(160),
             min_node_width: 80.0,
         }
     }

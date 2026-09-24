@@ -19,7 +19,8 @@ pub struct GraphEvents {
     pub double_clicked: Option<NodeId>,
     /// Enter при фокусе (узел-якорь выделения).
     pub activated: Option<NodeId>,
-    /// Клик по строке тела: `(узел, строка, data)`.
+    /// Клик по строке тела: `(узел, строка, data)`. `data ==`
+    /// [`crate::body::NO_DATA`] — у строки нет полезной нагрузки (адреса).
     pub line_clicked: Option<(NodeId, usize, u64)>,
     pub hovered: Option<NodeId>,
     pub hovered_line: Option<(NodeId, usize, u64)>,

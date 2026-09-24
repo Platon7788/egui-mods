@@ -11,6 +11,7 @@
 //! кадров не растёт.
 
 use egui::{Color32, Pos2, Shape};
+use egui_mods_core::color::mix_toward;
 
 use super::PaintCtx;
 use crate::graph::Graph;
@@ -46,7 +47,8 @@ pub(crate) fn paint_pulses<N>(
     let base_color = |kind: crate::graph::EdgeKind, explicit: Option<Color32>| -> Color32 {
         p.color.unwrap_or_else(|| {
             let c = explicit.unwrap_or(ctx.theme.edge_color(kind));
-            lighten(c, brightness)
+            // Осветление к белому на долю `brightness` (0..=1).
+            mix_toward(c, Color32::WHITE, brightness)
         })
     };
 
@@ -157,13 +159,6 @@ fn edge_slot_seed(slot: u32, jitter: f32) -> f32 {
     frac * jitter.clamp(0.0, 1.0)
 }
 
-/// Осветлить цвет в сторону белого на долю `k` (0..1).
-fn lighten(c: Color32, k: f32) -> Color32 {
-    let k = k.clamp(0.0, 1.0);
-    let f = |a: u8| ((f32::from(a) * (1.0 - k)) + 255.0 * k).round() as u8;
-    Color32::from_rgba_premultiplied(f(c.r()), f(c.g()), f(c.b()), c.a())
-}
-
 /// Умножить альфу на коэффициент [0..1].
 fn with_alpha_mul(c: Color32, k: f32) -> Color32 {
     let a = (f32::from(c.a()) * k.clamp(0.0, 1.0)).round() as u8;
@@ -218,10 +213,11 @@ mod tests {
     #[test]
     fn lighten_moves_towards_white() {
         let c = Color32::from_rgb(50, 100, 150);
-        let l = lighten(c, 0.5);
+        let lighten = |k| mix_toward(c, Color32::WHITE, k);
+        let l = lighten(0.5);
         assert!(l.r() > 100 && l.g() > 150 && l.b() > 175);
-        assert_eq!(lighten(c, 0.0), c);
-        assert_eq!(lighten(c, 1.0).r(), 255);
+        assert_eq!(lighten(0.0), c);
+        assert_eq!(lighten(1.0).r(), 255);
     }
 
     /// В непульсирующей конфигурации `paint_pulses` быстро возвращает false

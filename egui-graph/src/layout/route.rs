@@ -80,25 +80,35 @@ pub(crate) fn route(lg: &Lg, x: &[f32], cfg: &LayoutConfig) -> Routed {
     });
     // Канал = левее всех узлов затронутых слоёв И левее уже размещённых
     // каналов с пересекающимся диапазоном слоёв — каналы не совпадают.
-    let mut placed: Vec<(usize, usize, f32)> = Vec::with_capacity(nb);
+    // Оба минимума — по слоям: `left_of[r]` — min(левый край узла слоя
+    // `r`, x каналов, уже проходящих через `r`). Канал с диапазоном,
+    // пересекающим `[r0, r1]`, проходит хотя бы через один его слой, так
+    // что min по `left_of[r0..=r1]` — ровно прежний min по узлам и
+    // пересекающимся каналам, но за O(диапазон) вместо O(узлы + каналы).
     let mut back_channel_x = vec![0.0f32; nb];
+    let mut left_of: Vec<f32> = Vec::new();
+    if nb > 0 {
+        left_of = lg
+            .layers
+            .iter()
+            .map(|layer| {
+                layer.iter().fold(f32::INFINITY, |m, &w| {
+                    m.min(x[w as usize] - lg.width[w as usize] * 0.5)
+                })
+            })
+            .collect();
+    }
     for &bi in &back_order {
         let (_, u, v) = lg.back[bi];
         let r0 = lg.rank[v as usize] as usize;
         let r1 = lg.rank[u as usize] as usize;
-        let mut base = f32::INFINITY;
-        for layer in &lg.layers[r0..=r1] {
-            for &w in layer {
-                base = base.min(x[w as usize] - lg.width[w as usize] * 0.5);
-            }
-        }
-        for &(p0, p1, px) in &placed {
-            if p0 <= r1 && r0 <= p1 {
-                base = base.min(px);
-            }
-        }
+        let base = left_of[r0..=r1]
+            .iter()
+            .fold(f32::INFINITY, |m, &l| m.min(l));
         let cx = base - cfg.channel_gap;
-        placed.push((r0, r1, cx));
+        for l in &mut left_of[r0..=r1] {
+            *l = l.min(cx);
+        }
         back_channel_x[bi] = cx;
     }
 
@@ -282,6 +292,12 @@ pub(crate) fn route(lg: &Lg, x: &[f32], cfg: &LayoutConfig) -> Routed {
                 let lo = s.x0.min(s.x1);
                 let hi = s.x0.max(s.x1);
                 let mut t = min_track;
+                // O(k²) по сегментам одного зазора (проверка уже
+                // размещённых и занятости дорожек). Осознанно: k — рёбра
+                // между двумя соседними слоями, в CFG это единицы–десятки;
+                // даже switch на сотни целей — доли миллисекунды. Точный
+                // субквадратичный вариант (дерево интервалов с max по
+                // дорожке + first-fit) сложнее и менял бы порядок проверки.
                 if matches!(grp, Group::Left | Group::Right) {
                     for &(pj, pt) in &placed {
                         let p = &segs[pj];
@@ -506,12 +522,17 @@ pub(crate) fn finish(
     }
 
     // Петли: справа от узла; несколько петель одного узла — стопкой наружу.
-    let mut loops_seen: Vec<u32> = Vec::new();
+    // Номер петли у узла — счётчик по вершине (O(1), не пересчёт списка).
+    let mut loops_seen: Vec<u32> = if lg.self_loops.is_empty() {
+        Vec::new()
+    } else {
+        vec![0; lg.n]
+    };
     for &(ei, v) in &lg.self_loops {
         let edge_slot = lg.ledges[ei].id;
         raw.clear();
-        let k = loops_seen.iter().filter(|&&w| w == v).count() as f32;
-        loops_seen.push(v);
+        let k = loops_seen[v as usize] as f32;
+        loops_seen[v as usize] += 1;
         let slot = lg.slot[v as usize];
         let r = res.rects[slot as usize];
         let (top, _) = node_top_bottom(lg, ly, v);
@@ -675,4 +696,114 @@ pub(crate) fn manual(input: &LayoutInput<'_>, res: &mut LayoutResult) {
             .then(a.cmp(b))
     });
     res.order = order;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::components::Comp;
+    use crate::layout::{LayoutEdge, coords, cycles, order, rank};
+
+    /// Прежний (квадратичный) выбор каналов обратных рёбер — эталон.
+    fn channels_reference(lg: &Lg, x: &[f32], cfg: &LayoutConfig) -> Vec<f32> {
+        let nb = lg.back.len();
+        let mut back_order: Vec<usize> = (0..nb).collect();
+        back_order.sort_by_key(|&i| {
+            let (e, u, v) = lg.back[i];
+            (lg.rank[u as usize] - lg.rank[v as usize], e)
+        });
+        let mut placed: Vec<(usize, usize, f32)> = Vec::new();
+        let mut out = vec![0.0f32; nb];
+        for &bi in &back_order {
+            let (_, u, v) = lg.back[bi];
+            let r0 = lg.rank[v as usize] as usize;
+            let r1 = lg.rank[u as usize] as usize;
+            let mut base = f32::INFINITY;
+            for layer in &lg.layers[r0..=r1] {
+                for &w in layer {
+                    base = base.min(x[w as usize] - lg.width[w as usize] * 0.5);
+                }
+            }
+            for &(p0, p1, px) in &placed {
+                if p0 <= r1 && r0 <= p1 {
+                    base = base.min(px);
+                }
+            }
+            let cx = base - cfg.channel_gap;
+            placed.push((r0, r1, cx));
+            out[bi] = cx;
+        }
+        out
+    }
+
+    /// Случайный связный граф с обратными рёбрами и петлями.
+    fn random_edges(n: u32, seed: u64) -> Vec<LayoutEdge> {
+        let mut s = seed;
+        let mut next = move |m: u32| {
+            s = s
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((s >> 33) % u64::from(m.max(1))) as u32
+        };
+        let mut edges = Vec::new();
+        let push = |from: u32, to: u32, edges: &mut Vec<LayoutEdge>| {
+            edges.push(LayoutEdge {
+                id: edges.len() as u32,
+                from,
+                to,
+                from_port: 0,
+                to_port: 0,
+                order: 2,
+            });
+        };
+        for v in 1..n {
+            push(next(v), v, &mut edges);
+        }
+        for _ in 0..n {
+            let a = next(n);
+            let b = next(n);
+            push(a, b, &mut edges);
+        }
+        edges
+    }
+
+    #[test]
+    fn back_edge_channels_match_quadratic_reference() {
+        let cfg = LayoutConfig::default();
+        let mut checked_back = 0usize;
+        for seed in 0..24u64 {
+            let n = 12 + (seed as u32 % 5) * 9;
+            let edges = random_edges(n, seed + 1);
+            let sizes: Vec<Vec2> = (0..n)
+                .map(|i| Vec2::new(60.0 + (i % 7) as f32 * 13.0, 30.0 + (i % 3) as f32 * 11.0))
+                .collect();
+            let alive = vec![true; n as usize];
+            let manual = vec![None; n as usize];
+            let input = LayoutInput {
+                sizes: &sizes,
+                alive: &alive,
+                edges: &edges,
+                entry: Some(0),
+                cfg: &cfg,
+                manual_pos: &manual,
+            };
+            let comp = Comp {
+                nodes: (0..n).collect(),
+                edges: (0..edges.len()).collect(),
+            };
+            let mut lg = cycles::build(&input, &comp, &|s| sizes[s as usize]);
+            rank::assign(&mut lg);
+            order::build_layers(&mut lg, &cfg);
+            order::minimize_crossings(&mut lg, &cfg);
+            let x = coords::assign_x(&lg, &cfg);
+            let routed = route(&lg, &x, &cfg);
+            let want = channels_reference(&lg, &x, &cfg);
+            assert_eq!(routed.back_channel_x, want, "seed {seed}");
+            checked_back += want.len();
+        }
+        assert!(
+            checked_back > 20,
+            "выборка без обратных рёбер: {checked_back}"
+        );
+    }
 }

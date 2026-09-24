@@ -321,7 +321,7 @@ struct App {
     frame_times: VecDeque<f32>,
     status: String,
     context: Option<(ContextTarget, Pos2)>,
-    /// Авто-снимок (env `GRAPH_DEMO_SHOT=<png>`, `GRAPH_DEMO_SCENE=cfg|zoom|flow|light`).
+    /// Авто-снимок (env `GRAPH_DEMO_SHOT=<png>`, `GRAPH_DEMO_SCENE=cfg|zoom|select|flow|light`).
     shot: Option<Shot>,
 }
 

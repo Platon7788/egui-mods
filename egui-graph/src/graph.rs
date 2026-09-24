@@ -137,16 +137,38 @@ impl Edge {
 
 /// Граф: slab узлов + slab рёбер + версия.
 ///
-/// `instance` — уникален для каждого `Graph::new()` (и клона): виджет
-/// различает *разные* графы с совпавшей `version` (два CFG по 12 блоков и
-/// 15 рёбер дали бы одинаковый счётчик операций).
-#[derive(Clone, Debug)]
+/// `instance` — уникален для каждого `Graph::new()` **и каждого клона**:
+/// виджет различает *разные* графы с совпавшей `version` (два CFG по 12
+/// блоков и 15 рёбер дали бы одинаковый счётчик операций). Клон получает
+/// свой `instance` намеренно: undo по снимкам (клон при `v`, правка → `v+1`,
+/// откат к снимку, другая правка → снова `v+1`) иначе дал бы пару
+/// «экземпляр + версия», совпавшую с кэшем раскладки *другого* содержимого.
+/// Следствие: клон, подаваемый в виджет каждый кадр, каждый кадр
+/// пересобирает раскладку — отдавайте виджету сам граф, а не его копию.
+#[derive(Debug)]
 pub struct Graph<N = ()> {
     nodes: Slab<NodeId, Node<N>>,
     edges: Slab<EdgeId, Edge>,
     entry: Option<NodeId>,
     version: u64,
+    /// Версия только содержимого тел (`node_body_mut`): виджет перемеряет
+    /// узлы, но при неизменных размерах раскладку не пересобирает.
+    content_version: u64,
     instance: u64,
+}
+
+impl<N: Clone> Clone for Graph<N> {
+    fn clone(&self) -> Self {
+        Self {
+            nodes: self.nodes.clone(),
+            edges: self.edges.clone(),
+            entry: self.entry,
+            version: self.version,
+            content_version: self.content_version,
+            // Свой экземпляр: см. доку типа (undo по снимкам).
+            instance: next_instance(),
+        }
+    }
 }
 
 static NEXT_INSTANCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -169,6 +191,7 @@ impl<N> Graph<N> {
             edges: Slab::default(),
             entry: None,
             version: 1,
+            content_version: 0,
             instance: next_instance(),
         }
     }
@@ -198,6 +221,11 @@ impl<N> Graph<N> {
     }
 
     /// Удалить узел вместе с инцидентными рёбрами.
+    ///
+    /// O(E): инцидентные рёбра ищутся проходом по всем рёбрам — списков
+    /// смежности граф не держит (`edge_mut` вправе переписать `from`/`to`,
+    /// и индекс молча разошёлся бы с рёбрами). Для пакетного удаления —
+    /// [`Self::remove_nodes`]: один проход на весь пакет.
     pub fn remove_node(&mut self, id: NodeId) -> Option<Node<N>> {
         let node = self.nodes.remove(id)?;
         let dead: Vec<EdgeId> = self
@@ -216,16 +244,63 @@ impl<N> Graph<N> {
         Some(node)
     }
 
+    /// Удалить несколько узлов вместе с инцидентными рёбрами за
+    /// O(k + E + слоты) — один проход по рёбрам вместо `k` проходов
+    /// `remove_node`. Мёртвые и повторные id пропускаются. Возвращает число
+    /// реально удалённых узлов; `version` растёт, только если оно не ноль.
+    pub fn remove_nodes(&mut self, ids: impl IntoIterator<Item = NodeId>) -> usize {
+        // Поколение удалённого узла по слоту (`0` — слот не тронут):
+        // ребро инцидентно, если его конец — ровно этот `NodeId`.
+        let mut dead = vec![0u32; self.nodes.capacity_slots()];
+        let mut removed = 0usize;
+        for id in ids {
+            if self.nodes.remove(id).is_some() {
+                dead[id.slot() as usize] = id.generation();
+                removed += 1;
+                if self.entry == Some(id) {
+                    self.entry = None;
+                }
+            }
+        }
+        if removed == 0 {
+            return 0;
+        }
+        let is_dead = |n: NodeId| dead.get(n.slot() as usize) == Some(&n.generation());
+        let doomed: Vec<EdgeId> = self
+            .edges
+            .iter()
+            .filter(|(_, e)| is_dead(e.from) || is_dead(e.to))
+            .map(|(k, _)| k)
+            .collect();
+        for e in doomed {
+            self.edges.remove(e);
+        }
+        self.version += 1;
+        removed
+    }
+
     #[must_use]
     pub fn node(&self, id: NodeId) -> Option<&Node<N>> {
         self.nodes.get(id)
     }
 
-    /// Изменяемый доступ; считается изменением (`version += 1`).
+    /// Изменяемый доступ; считается изменением (`version += 1`) — полная
+    /// перераскладка. Правка только тела — [`Self::node_body_mut`].
     pub fn node_mut(&mut self, id: NodeId) -> Option<&mut Node<N>> {
         let n = self.nodes.get_mut(id)?;
         self.version += 1;
         Some(n)
+    }
+
+    /// Изменяемый доступ только к телу узла: `content_version += 1`, а не
+    /// `version`. Виджет перемеряет узлы и, если размеры не изменились,
+    /// оставляет раскладку (ранги, порядок, координаты, маршруты, ручные
+    /// перемещения) как есть — перестраиваются только галлеи. Изменился
+    /// размер хоть одного узла — полная перераскладка, как после `node_mut`.
+    pub fn node_body_mut(&mut self, id: NodeId) -> Option<&mut Body> {
+        let n = self.nodes.get_mut(id)?;
+        self.content_version += 1;
+        Some(&mut n.body)
     }
 
     /// Добавить ребро. `None`, если один из узлов не существует.
@@ -325,6 +400,12 @@ impl<N> Graph<N> {
     #[must_use]
     pub fn version(&self) -> u64 {
         self.version
+    }
+
+    /// Версия содержимого тел (растёт от [`Self::node_body_mut`]).
+    #[must_use]
+    pub fn content_version(&self) -> u64 {
+        self.content_version
     }
 
     /// Принудительно пометить граф изменённым (перераскладка).
@@ -465,5 +546,82 @@ mod tests {
             generation: 1,
         }));
         assert_eq!(g.entry(), Some(a), "невалидный вход игнорируется");
+    }
+
+    #[test]
+    fn clone_gets_fresh_instance_but_same_content() {
+        let mut g: Graph<u32> = Graph::new();
+        let a = g.node_builder(1).title("a").finish();
+        let c = g.clone();
+        assert_ne!(c.instance_id(), g.instance_id(), "клон — другой экземпляр");
+        assert_eq!(c.version(), g.version());
+        assert_eq!(c.node(a).map(|n| n.title.as_str()), Some("a"));
+        let mut c2 = Graph::new();
+        c2.clone_from(&g);
+        assert_ne!(c2.instance_id(), g.instance_id(), "clone_from — тоже");
+    }
+
+    #[test]
+    fn node_body_mut_bumps_content_not_version() {
+        let mut g: Graph<u32> = Graph::new();
+        let a = g.node_builder(1).title("a").finish();
+        let (v, cv) = (g.version(), g.content_version());
+        g.node_body_mut(a)
+            .unwrap()
+            .line(0)
+            .mono("x", Color32::WHITE);
+        assert_eq!(g.version(), v, "структура не менялась");
+        assert_eq!(g.content_version(), cv + 1);
+        assert_eq!(g.node(a).unwrap().body.line_count(), 1);
+        let dead = NodeId {
+            slot: 7,
+            generation: 1,
+        };
+        assert!(g.node_body_mut(dead).is_none());
+        assert_eq!(
+            g.content_version(),
+            cv + 1,
+            "мёртвый id не считается правкой"
+        );
+    }
+
+    #[test]
+    fn remove_nodes_drops_exactly_incident_edges() {
+        let mut g: Graph<u32> = Graph::new();
+        let ids: Vec<NodeId> = (0..6).map(|i| g.node_builder(i).finish()).collect();
+        for w in ids.windows(2) {
+            g.connect(w[0], w[1], EdgeKind::Flow);
+        }
+        g.connect(ids[5], ids[0], EdgeKind::Flow);
+        let v = g.version();
+        // Повтор и мёртвый id не считаются.
+        let n = g.remove_nodes([ids[0], ids[3], ids[3]]);
+        assert_eq!(n, 2);
+        assert!(g.version() > v);
+        assert_eq!(g.node_count(), 4);
+        assert_eq!(g.entry(), None, "вход удалён");
+        // Остались 1→2 и 4→5.
+        let mut left: Vec<(u32, u32)> = g
+            .edges()
+            .map(|(_, e)| (e.from.slot(), e.to.slot()))
+            .collect();
+        left.sort_unstable();
+        assert_eq!(left, vec![(1, 2), (4, 5)]);
+        // Новый узел в слоте удалённого: старые id его рёбра не задевают.
+        let fresh = g.node_builder(9).finish();
+        assert_eq!(fresh.slot(), ids[3].slot());
+        g.connect(fresh, ids[1], EdgeKind::Flow);
+        let v = g.version();
+        assert_eq!(g.remove_nodes([ids[3]]), 0, "устаревший id — не узел");
+        assert_eq!(g.version(), v, "ничего не удалено — версия та же");
+        assert_eq!(g.edge_count(), 3);
+    }
+
+    #[test]
+    fn graph_node_body_are_send_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<Graph<u64>>();
+        assert_send_sync::<Node<u64>>();
+        assert_send_sync::<Body>();
     }
 }

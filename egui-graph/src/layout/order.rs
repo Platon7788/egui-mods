@@ -107,31 +107,36 @@ pub(crate) fn total_crossings(lg: &Lg, scratch: &mut Vec<(u32, u32)>) -> u64 {
 
 /// Переупорядочить слой `i` по барицентру соседей в слое `fixed`
 /// (`up == true` → соседи сверху). Вершины без соседей остаются на местах.
+/// `keys` — scratch `(барицентр, индекс в слое, вершина)`, живёт весь
+/// `minimize_crossings`: без аллокаций на слой × свип.
 fn barycenter_pass(lg: &mut Lg, i: usize, up: bool, keys: &mut Vec<(f32, u32, u32)>) {
     keys.clear();
-    let layer = &lg.layers[i];
-    let mut fixed = vec![false; layer.len()];
-    for (idx, &v) in layer.iter().enumerate() {
+    for (idx, &v) in lg.layers[i].iter().enumerate() {
         let nb = if up { lg.up.of(v) } else { lg.down.of(v) };
         if nb.is_empty() {
-            fixed[idx] = true;
             continue;
         }
         let sum: f32 = nb.iter().map(|&u| lg.pos[u as usize] as f32).sum();
         keys.push((sum / nb.len() as f32, idx as u32, v));
     }
     keys.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-    let old = lg.layers[i].clone();
+    // Подвижные вершины (с соседями) занимают те же позиции слоя, что до
+    // свипа, в порядке барицентров; неподвижные не трогаются. Ячейка
+    // читается до записи в неё — копия слоя не нужна.
+    let layer = &mut lg.layers[i];
     let mut next = 0usize;
-    for idx in 0..old.len() {
-        if fixed[idx] {
-            lg.layers[i][idx] = old[idx];
+    for slot in layer.iter_mut() {
+        let movable = if up {
+            !lg.up.of(*slot).is_empty()
         } else {
-            lg.layers[i][idx] = keys[next].2;
+            !lg.down.of(*slot).is_empty()
+        };
+        if movable {
+            *slot = keys[next].2;
             next += 1;
         }
     }
-    for (idx, &v) in lg.layers[i].iter().enumerate() {
+    for (idx, &v) in layer.iter().enumerate() {
         lg.pos[v as usize] = idx as u32;
     }
 }
@@ -300,6 +305,65 @@ mod tests {
         assert_eq!(total_crossings(&lg, &mut scratch), 1);
         minimize_crossings(&mut lg, &LayoutConfig::default());
         assert_eq!(total_crossings(&lg, &mut scratch), 0);
+    }
+
+    /// Прежний `barycenter_pass` (с копией слоя и маской) — эталон.
+    fn barycenter_reference(lg: &mut Lg, i: usize, up: bool) {
+        let mut keys: Vec<(f32, u32, u32)> = Vec::new();
+        let layer = &lg.layers[i];
+        let mut fixed = vec![false; layer.len()];
+        for (idx, &v) in layer.iter().enumerate() {
+            let nb = if up { lg.up.of(v) } else { lg.down.of(v) };
+            if nb.is_empty() {
+                fixed[idx] = true;
+                continue;
+            }
+            let sum: f32 = nb.iter().map(|&u| lg.pos[u as usize] as f32).sum();
+            keys.push((sum / nb.len() as f32, idx as u32, v));
+        }
+        keys.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let old = lg.layers[i].clone();
+        let mut next = 0usize;
+        for idx in 0..old.len() {
+            if fixed[idx] {
+                lg.layers[i][idx] = old[idx];
+            } else {
+                lg.layers[i][idx] = keys[next].2;
+                next += 1;
+            }
+        }
+        for (idx, &v) in lg.layers[i].iter().enumerate() {
+            lg.pos[v as usize] = idx as u32;
+        }
+    }
+
+    #[test]
+    fn barycenter_pass_without_copies_matches_reference() {
+        // Граф со «сквозными» dummy и вершинами без соседей в слое.
+        let mut edges = Vec::new();
+        let mut s = 7u64;
+        for v in 1..40u32 {
+            s = s.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let from = ((s >> 33) % u64::from(v)) as u32;
+            edges.push(e(from, v, 2));
+        }
+        let base = make(&edges, 40);
+        let mut keys = Vec::new();
+        for sweep in 0..4 {
+            let mut a = make(&edges, 40);
+            a.layers.clone_from(&base.layers);
+            recompute_pos(&mut a);
+            let mut b = make(&edges, 40);
+            b.layers.clone_from(&base.layers);
+            recompute_pos(&mut b);
+            let up = sweep % 2 == 0;
+            for i in 0..a.layers.len() {
+                barycenter_pass(&mut a, i, up, &mut keys);
+                barycenter_reference(&mut b, i, up);
+                assert_eq!(a.layers[i], b.layers[i], "свип {sweep}, слой {i}");
+                assert_eq!(a.pos, b.pos);
+            }
+        }
     }
 
     #[test]

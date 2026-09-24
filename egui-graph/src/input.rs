@@ -73,14 +73,20 @@ fn span_key_at<N>(
         return 0;
     };
     let bz = crate::render::bucket_zoom(b, buckets);
-    // x в единицах галлеи: (p.x - text_x_graph) * bz
-    let strip = 3.0f32.min(4.0 / state.camera.zoom.max(0.01));
-    let text_x = r.min.x + strip + cfg.node_padding.x;
+    // x в единицах галлеи: (p.x - text_x_graph) * bz; отступ текста — та
+    // же формула, что в раскладке и отрисовке (`text_inset`).
+    let text_x = r.min.x + crate::render::text_inset(cfg);
     let local_x = (p.x - text_x) * bz;
     if local_x < 0.0 {
         return 0;
     }
     let c = galley.cursor_from_pos(Vec2::new(local_x, 0.0)).index.0 as u32;
+    // Обрезанная строка: за видимой частью — «…», не символ спана.
+    if let Some(keep) = crate::render::visible_chars(l.meta.chars, cfg.layout.max_line_chars)
+        && c >= keep
+    {
+        return 0;
+    }
     l.spans
         .iter()
         .find(|s| c >= s.chars.0 && c < s.chars.1)

@@ -67,9 +67,7 @@ pub fn graph_view_with<N>(
     if !state.camera.offset.is_finite() {
         state.camera.offset = egui::Vec2::ZERO;
     }
-    if !state.camera.zoom.is_finite() || state.camera.zoom <= 0.0 {
-        state.camera.zoom = 1.0;
-    }
+    state.camera.zoom = egui_mods_core::sanitize::positive_or(state.camera.zoom, 1.0);
     let cam_before = (state.camera.offset, state.camera.zoom);
     // Устаревшие id в выделении (узел удалён, слот переиспользован).
     if !state.selection.is_empty() {
@@ -343,5 +341,86 @@ fn compute_related(state: &mut GraphState, cfg: &GraphConfig) {
     }
     for id in selection.iter() {
         mark(id.slot());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Color32, Event, Modifiers, PointerButton, Pos2, RawInput, Rect};
+
+    fn frame<N>(
+        ctx: &egui::Context,
+        graph: &Graph<N>,
+        cfg: &GraphConfig,
+        state: &mut GraphState,
+        events: Vec<Event>,
+    ) {
+        let theme = GraphTheme::dark();
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 900.0))),
+            events,
+            ..Default::default()
+        };
+        let out = ctx.run_ui(input, |ui| {
+            let _ = graph_view(ui, Id::new("g"), graph, cfg, &theme, state);
+        });
+        out.drop_without_applying_deltas();
+    }
+
+    /// Устаревший кэш раскладки (строк в `lines_shown` больше, чем в теле,
+    /// «… +N» от чужого тела) не роняет отрисовку, hover, клик по строке и
+    /// футеру. Публичный путь к такому кэшу закрыт (`Graph::clone` даёт
+    /// новый `instance`), но отрисовка обязана быть устойчивой сама по себе.
+    #[test]
+    fn paint_survives_stale_layout_cache() {
+        let body = |n: u64| {
+            let mut g: Graph<u64> = Graph::new();
+            g.node_builder(0)
+                .title("n")
+                .body(|b| {
+                    for i in 0..n {
+                        b.line(i).mono("mov rax, rbx", Color32::WHITE).key(1);
+                    }
+                })
+                .finish();
+            g
+        };
+        let big = body(100);
+        let small = body(3);
+        let ctx = egui::Context::default();
+        let mut cfg = GraphConfig::default();
+        cfg.anim_duration = 0.0;
+        cfg.animate_layout = false;
+        let mut st = GraphState::new();
+        frame(&ctx, &big, &cfg, &mut st, vec![]);
+        frame(&ctx, &big, &cfg, &mut st, vec![]);
+        assert_eq!(st.layout.lines_shown.first(), Some(&60));
+        // Подделка: кэш «принадлежит» маленькому графу.
+        st.layout.instance = small.instance_id();
+        st.layout.version = Some(small.version());
+        st.layout.content = small.content_version();
+        let r = st.position(small.nodes().next().unwrap().0).unwrap();
+        for k in [0.5f32, 2.5, 10.5, 59.5, 60.5] {
+            let y = r.min.y + cfg.header_height() + cfg.node_padding.y + cfg.line_height() * k;
+            let p = st.graph_to_screen(Pos2::new(r.min.x + 40.0, y));
+            frame(&ctx, &small, &cfg, &mut st, vec![Event::PointerMoved(p)]);
+            let click = vec![
+                Event::PointerMoved(p),
+                Event::PointerButton {
+                    pos: p,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+                Event::PointerButton {
+                    pos: p,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ];
+            frame(&ctx, &small, &cfg, &mut st, click);
+        }
     }
 }

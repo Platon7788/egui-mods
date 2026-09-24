@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 
 use egui::{Color32, Rect};
 
+use crate::body::FontKind;
 use crate::config::{Direction, GraphConfig};
 use crate::graph::Graph;
 use crate::state::GraphState;
@@ -48,6 +49,10 @@ fn escape_dot(s: &str, out: &mut String) {
     }
 }
 
+/// Экранирование текста/атрибута XML 1.0. `\t` `\n` `\r` — символьными
+/// ссылками (в атрибуте литерал нормализовался бы в пробел, а `\r` в
+/// тексте — в `\n`); прочие C0 и не-символы `U+FFFE`/`U+FFFF` в XML
+/// недопустимы вовсе (документ не парсится) — заменяются на `U+FFFD`.
 fn escape_xml(s: &str, out: &mut String) {
     for ch in s.chars() {
         match ch {
@@ -55,6 +60,10 @@ fn escape_xml(s: &str, out: &mut String) {
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
+            '\t' => out.push_str("&#9;"),
+            '\n' => out.push_str("&#10;"),
+            '\r' => out.push_str("&#13;"),
+            '\u{0}'..='\u{1F}' | '\u{FFFE}' | '\u{FFFF}' => out.push('\u{FFFD}'),
             c => out.push(c),
         }
     }
@@ -267,7 +276,7 @@ pub fn export_svg<N>(
             header_h,
             hex(kind)
         );
-        let text_x = r.min.x + 3.0 + cfg.node_padding.x;
+        let text_x = r.min.x + crate::render::text_inset(cfg);
         esc.clear();
         escape_xml(&node.title, &mut esc);
         let _ = writeln!(
@@ -306,13 +315,38 @@ pub fn export_svg<N>(
                 + font * 0.35;
             let _ = write!(
                 s,
-                "<text x=\"{:.1}\" y=\"{:.1}\" font-family=\"monospace\" font-size=\"{font}\" xml:space=\"preserve\">",
+                "<text x=\"{:.1}\" y=\"{:.1}\" font-family=\"monospace\" font-size=\"{font}\" xml:space=\"preserve\"",
                 text_x, y
             );
+            // Приглушённая строка — та же непрозрачность, что в виджете.
+            if l.meta.dim {
+                s.push_str(" opacity=\"0.55\"");
+            }
+            s.push('>');
+            // Обрезка длинной строки — как в виджете: ширина узла под неё.
+            let keep = crate::render::visible_chars(l.meta.chars, cfg.layout.max_line_chars);
             for sp in l.spans {
+                let mut text = node.body.span_text(sp);
+                if let Some(k) = keep {
+                    if sp.chars.0 >= k {
+                        break;
+                    }
+                    if sp.chars.1 > k {
+                        text = crate::render::char_prefix(text, (k - sp.chars.0) as usize);
+                    }
+                }
                 esc.clear();
-                escape_xml(node.body.span_text(sp), &mut esc);
-                let _ = write!(s, "<tspan fill=\"{}\">{esc}</tspan>", hex(sp.color));
+                escape_xml(text, &mut esc);
+                let _ = write!(s, "<tspan fill=\"{}\"", hex(sp.color));
+                match sp.font {
+                    FontKind::Mono => {}
+                    FontKind::Bold => s.push_str(" font-weight=\"bold\""),
+                    FontKind::Ui => s.push_str(" font-family=\"sans-serif\""),
+                }
+                let _ = write!(s, ">{esc}</tspan>");
+            }
+            if keep.is_some() {
+                let _ = write!(s, "<tspan fill=\"{}\">…</tspan>", hex(theme.text_dim));
             }
             s.push_str("</text>\n");
         }
@@ -352,6 +386,19 @@ mod tests {
         assert_eq!(
             export_dot(&empty, None, &cfg, &theme, &DotOptions::default()),
             "digraph G {\n}\n"
+        );
+    }
+
+    #[test]
+    fn escape_xml_output_is_valid_xml_text() {
+        let mut out = String::new();
+        escape_xml(
+            "a<b>&\"c\"\t\n\r\u{0}\u{1F}\u{7F}\u{FFFE}\u{FFFF}é",
+            &mut out,
+        );
+        assert_eq!(
+            out,
+            "a&lt;b&gt;&amp;&quot;c&quot;&#9;&#10;&#13;\u{FFFD}\u{FFFD}\u{7F}\u{FFFD}\u{FFFD}é"
         );
     }
 

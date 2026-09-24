@@ -100,11 +100,9 @@ pub(crate) fn simple_route(a: Rect, b: Rect, self_loop: bool, cfg: &RerouteCfg) 
     }
 }
 
-/// Цвет с заменённой alpha (для premultiplied-цветов темы alpha=255).
-pub(crate) fn with_alpha(c: Color32, a: u8) -> Color32 {
-    let [r, g, b, _] = c.to_srgba_unmultiplied();
-    Color32::from_rgba_unmultiplied(r, g, b, a)
-}
+/// Цвет с заменённой alpha (для premultiplied-цветов темы alpha=255) —
+/// общая утилита `egui_mods_core::color`.
+pub(crate) use egui_mods_core::color::with_alpha;
 
 /// Проход отрисовки рёбер.
 #[derive(Copy, Clone, PartialEq, Eq)]
