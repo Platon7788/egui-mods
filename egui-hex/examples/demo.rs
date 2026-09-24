@@ -2,7 +2,7 @@
 //! секциями/функциями/строками/импортами как регионами и указателями) и
 //! «Память» (виртуальный 1 ТиБ источник с дырками). Тулбар — все режимы,
 //! справа — инспектор, снизу — статус. Снимок изнутри приложения:
-//! `HEX_DEMO_SHOT=<png> HEX_DEMO_SCENE=image|memory|light|search|edit`.
+//! `HEX_DEMO_SHOT=<png> HEX_DEMO_SCENE=image|memory|light|search|edit|pack:<id>`.
 
 use std::collections::VecDeque;
 use std::sync::Arc;

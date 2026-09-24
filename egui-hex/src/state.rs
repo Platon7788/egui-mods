@@ -9,12 +9,13 @@ use egui_mods_core::history::{Anchor, NavigationHistory};
 
 use crate::config::{Endian, HexConfig, TextEncoding};
 use crate::detect::Detected;
-use crate::events::Column;
+use crate::events::{Column, Hint};
 use crate::glyphs::GlyphCache;
 use crate::layout::Hit;
 use crate::overview::OverviewCache;
 use crate::patches::Patches;
-use crate::search::{SearchQuery, SearchState};
+use crate::scroll::ScrollPos;
+use crate::search::{SearchQuery, SearchScope, SearchState};
 use crate::source::HexSource;
 use crate::style::CellStyle;
 use crate::theme::Palette;
@@ -58,8 +59,8 @@ pub(crate) struct EditState {
 /// Плавная прокрутка.
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct ScrollAnim {
-    pub from: f64,
-    pub to: f64,
+    pub from: ScrollPos,
+    pub to: ScrollPos,
     pub t0: f64,
     pub dur: f32,
 }
@@ -107,6 +108,10 @@ pub struct SearchPopup {
     pub ignore_case: bool,
     pub width: u8,
     pub endian: Endian,
+    /// Искать только в диапазоне, выделенном в момент включения флажка.
+    pub in_selection: Option<Range<u64>>,
+    /// Enter и автопереход идут к предыдущему совпадению.
+    pub backward: bool,
     pub(crate) focus: bool,
 }
 
@@ -119,19 +124,55 @@ impl Default for SearchPopup {
             ignore_case: true,
             width: 4,
             endian: Endian::Little,
+            in_selection: None,
+            backward: false,
             focus: true,
         }
     }
 }
 
+/// Ошибка [`HexState::fill_offsets`].
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum FillError {
+    /// Пустой образец.
+    EmptyPattern,
+    /// Диапазон пуст или вне источника.
+    OutOfSource,
+    /// Диапазон длиннее [`HexState::MAX_FILL`] — undo хранил бы его целиком.
+    TooLarge { len: u64, limit: u64 },
+}
+
+impl std::fmt::Display for FillError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::EmptyPattern => f.write_str("пустой образец"),
+            Self::OutOfSource => f.write_str("диапазон вне источника"),
+            Self::TooLarge { len, limit } => {
+                write!(f, "диапазон {len} байт больше предела {limit}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for FillError {}
+
 /// Длительность анимации прокрутки, с.
 pub(crate) const SCROLL_ANIM_DUR: f32 = 0.22;
 /// Длительность вспышки, с.
 pub(crate) const FLASH_DUR: f64 = 0.6;
-/// Предел копирования, байт.
-pub(crate) const COPY_CAP: u64 = 64 * 1024 * 1024;
 /// Максимальная длина выделения для подсветки вхождений.
 pub(crate) const SEL_OCC_MAX: u64 = 64;
+
+/// Ключ кэша подсказки: всё, от чего зависят её строки.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub(crate) struct TooltipKey {
+    pub offset: u64,
+    pub window: u64,
+    pub regions: u64,
+    pub view: u64,
+    pub detect: u64,
+    pub digits: usize,
+}
 
 /// Состояние виджета.
 pub struct HexState {
@@ -143,9 +184,13 @@ pub struct HexState {
     pub(crate) sel: Option<(u64, u64)>,
     pub(crate) column: Column,
     pub(crate) editing: Option<EditState>,
+    /// Связанный диапазон `[lo, hi)` — подсветка синхронизации.
+    pub(crate) linked: Option<(u64, u64)>,
     // ── Прокрутка ────────────────────────────────────────────────────
-    pub(crate) scroll_row: f64,
+    pub(crate) scroll: ScrollPos,
     pub(crate) scroll_anim: Option<ScrollAnim>,
+    /// `(first, frac)`, от которых нарисован прошлый кадр.
+    pub(crate) drawn: (u64, f32),
     pub(crate) font_size: Option<f32>,
     // ── Модель ───────────────────────────────────────────────────────
     pub(crate) patches: Patches,
@@ -162,10 +207,12 @@ pub struct HexState {
     pub(crate) palette: Palette,
     /// Вхождения выделения в окне и ключ их актуальности.
     pub(crate) sel_occ: Vec<u64>,
-    pub(crate) sel_occ_key: Option<(u64, u64, u64, u64, u64)>,
+    pub(crate) sel_occ_key: Option<(u64, u64, u64, u64)>,
     pub(crate) fmt: String,
     /// Scratch символов текстовой колонки: `(ячейка, символ, печатный, продолжение)`.
     pub(crate) text_scratch: Vec<(usize, char, bool, bool)>,
+    /// Подсказка при наведении — строится при смене ключа, а не каждый кадр.
+    pub(crate) tooltip: Option<(TooltipKey, Hint)>,
     // ── Кадр ─────────────────────────────────────────────────────────
     pub(crate) pending: Option<Pending>,
     pub(crate) flash: Option<Flash>,
@@ -210,7 +257,7 @@ impl std::fmt::Debug for HexState {
             .field("sel", &self.sel)
             .field("column", &self.column)
             .field("editing", &self.editing.is_some())
-            .field("scroll_row", &self.scroll_row)
+            .field("scroll", &self.scroll)
             .field("patches", &self.patches.len())
             .field("search_results", &self.search.results.len())
             .finish_non_exhaustive()
@@ -218,6 +265,10 @@ impl std::fmt::Debug for HexState {
 }
 
 impl HexState {
+    /// Предел [`HexState::fill_offsets`] (байт): undo хранит значения
+    /// до и после.
+    pub const MAX_FILL: u64 = 64 * 1024 * 1024;
+
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -226,8 +277,10 @@ impl HexState {
             sel: None,
             column: Column::Data,
             editing: None,
-            scroll_row: 0.0,
+            linked: None,
+            scroll: ScrollPos::ZERO,
             scroll_anim: None,
+            drawn: (0, 0.0),
             font_size: None,
             patches: Patches::new(),
             undo: UndoStack::default(),
@@ -244,6 +297,7 @@ impl HexState {
             sel_occ_key: None,
             fmt: String::with_capacity(64),
             text_scratch: Vec::new(),
+            tooltip: None,
             pending: None,
             flash: None,
             hover: None,
@@ -319,6 +373,19 @@ impl HexState {
         self.anchor = self.cursor;
     }
 
+    /// Связанный диапазон смещений — лёгкая подсветка «это место открыто
+    /// в листинге/графе». Меняется каждый кадр без перестройки индекса
+    /// регионов; `None` — снять.
+    pub fn set_linked_offsets(&mut self, range: Option<Range<u64>>) {
+        self.linked = range.filter(|r| r.end > r.start).map(|r| (r.start, r.end));
+    }
+
+    /// Текущий связанный диапазон.
+    #[must_use]
+    pub fn linked_offsets(&self) -> Option<Range<u64>> {
+        self.linked.map(|(lo, hi)| lo..hi)
+    }
+
     // ── Переходы ──────────────────────────────────────────────────────
 
     /// Перейти к смещению: курсор, история, прокрутка, вспышка.
@@ -357,10 +424,29 @@ impl HexState {
         self.goto_popup = None;
     }
 
-    /// Запустить поиск программно (задача выполняется в кадрах виджета).
+    /// Запустить поиск по всему источнику (задача выполняется в кадрах
+    /// виджета).
     pub fn find(&mut self, query: SearchQuery, source_len: u64, cfg: &HexConfig) {
-        self.search
-            .start(query, source_len, cfg.search.max_results, cfg.search.chunk);
+        self.find_scoped(query, SearchScope::default(), source_len, cfg);
+    }
+
+    /// Запустить поиск в области: диапазон, направление, «только первое».
+    /// Например, «найти предыдущее от курсора» —
+    /// `SearchScope::prev_before(cursor, pattern_len, len)`.
+    pub fn find_scoped(
+        &mut self,
+        query: SearchQuery,
+        scope: SearchScope,
+        source_len: u64,
+        cfg: &HexConfig,
+    ) {
+        self.search.start(
+            query,
+            scope,
+            source_len,
+            cfg.search.max_results,
+            cfg.search.chunk,
+        );
     }
 
     #[must_use]
@@ -386,10 +472,25 @@ impl HexState {
         self.geometry.as_ref()
     }
 
-    /// Прокрутка в строках (дробная).
+    /// `(первая строка, доля)`, от которых нарисован прошлый кадр (с
+    /// учётом `snap_scroll`) — для сопоставления с геометрией.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn drawn_scroll(&self) -> (u64, f32) {
+        self.drawn
+    }
+
+    /// Прокрутка в строках (дробная). Приблизительна за 2⁵³ строк — для
+    /// точной позиции см. [`HexState::scroll_position`].
     #[must_use]
     pub fn scroll_row(&self) -> f64 {
-        self.scroll_row
+        self.scroll.as_f64()
+    }
+
+    /// Точная позиция прокрутки: `(строка, доля 0..1)`.
+    #[must_use]
+    pub fn scroll_position(&self) -> (u64, f32) {
+        (self.scroll.row, self.scroll.frac as f32)
     }
 
     /// Счётчик раскладок текста за всё время — метрика «стабильный кадр».
@@ -409,17 +510,15 @@ impl HexState {
     /// Прогресс расчёта энтропии overview `0..=1`.
     #[must_use]
     pub fn overview_progress(&self) -> f32 {
-        let n = self.overview.entropy.len();
-        if n == 0 {
-            1.0
-        } else {
-            self.overview.entropy_done as f32 / n as f32
-        }
+        self.overview.progress()
     }
 
-    /// Масштаб шрифта (`None` — из конфига).
+    /// Масштаб шрифта (`None` — из конфига). Не число/бесконечность —
+    /// сброс к конфигу.
     pub fn set_font_size(&mut self, px: Option<f32>) {
-        self.font_size = px.map(|p| p.clamp(crate::layout::FONT_MIN, crate::layout::FONT_MAX));
+        self.font_size = px
+            .filter(|p| p.is_finite())
+            .map(|p| p.clamp(crate::layout::FONT_MIN, crate::layout::FONT_MAX));
     }
 
     #[must_use]
@@ -436,16 +535,28 @@ impl HexState {
 
     /// Забрать патчи (оверлей очищается, undo сбрасывается).
     pub fn take_patches(&mut self) -> Patches {
-        self.undo.clear();
-        self.window.invalidate();
-        std::mem::take(&mut self.patches)
+        self.replace_patches(Patches::new())
     }
 
     /// Сбросить патчи и undo.
     pub fn clear_patches(&mut self) {
-        self.patches.clear();
+        let _ = self.take_patches();
+    }
+
+    /// Подменить оверлей (например, загруженный из проекта). Undo
+    /// сбрасывается, кэши видят новую версию. Возвращает прежний оверлей.
+    pub fn replace_patches(&mut self, mut patches: Patches) -> Patches {
+        patches.continue_versions_after(self.patches.version());
         self.undo.clear();
         self.window.invalidate();
+        std::mem::replace(&mut self.patches, patches)
+    }
+
+    /// Обновить оригиналы патчей по текущему содержимому источника
+    /// (живая память поменялась): совпавшие с новым значением байты
+    /// перестают быть патчами. `true` — оверлей изменился.
+    pub fn refresh_originals(&mut self, source: &dyn HexSource) -> bool {
+        self.patches.refresh_originals(source)
     }
 
     #[must_use]
@@ -453,23 +564,61 @@ impl HexState {
         &self.undo
     }
 
+    /// Начать группу undo: правки до парного [`HexState::end_undo_group`]
+    /// откатываются одним `Ctrl+Z`.
+    pub fn begin_undo_group(&mut self) {
+        self.undo.begin_group();
+    }
+
+    /// Закончить группу undo.
+    pub fn end_undo_group(&mut self) {
+        self.undo.end_group();
+    }
+
+    /// Выполнить правки одной группой undo.
+    pub fn with_undo_group<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.undo.begin_group();
+        let r = f(self);
+        self.undo.end_group();
+        r
+    }
+
     /// Прочитать байты с наложенными патчами. Возвращает число прочитанных
     /// из источника (дырки — нули, но данные за дыркой не теряются и патчи
     /// в дырках видны).
     pub fn read_patched(&self, source: &dyn HexSource, offset: u64, out: &mut [u8]) -> usize {
-        let n = crate::source::read_filling_holes(source, offset, out);
+        let n = crate::source::read_holes(source, offset, out, None, None).got;
         self.patches.apply_to(out, offset);
         n
     }
 
+    /// Сырые байты источника (без патчей): из окна кадра, если оно
+    /// покрывает диапазон и актуально, иначе одним чтением с обходом
+    /// дырок. Дырки — нули с `valid = false`.
+    pub(crate) fn read_raw(
+        &self,
+        source: &dyn HexSource,
+        offset: u64,
+        out: &mut [u8],
+        valid: &mut [bool],
+    ) {
+        if !self.window.raw_block(source, offset, out, valid) {
+            crate::source::read_holes(source, offset, out, Some(valid), None);
+        }
+    }
+
     /// Байт с учётом патчей: `None` — дырка/за концом и не патчен.
+    ///
+    /// Не патченный байт берётся из **сырого** слоя окна (или источника):
+    /// вид окна собран под версию патчей прошлого кадра и после
+    /// undo/отката/правки в этом кадре мог бы вернуть уже снятый патч.
     #[must_use]
     pub fn byte_at(&self, source: &dyn HexSource, offset: u64) -> Option<u8> {
         if let Some(b) = self.patches.get(offset) {
             return Some(b);
         }
-        if let Some(b) = self.window.byte(offset) {
-            return Some(b);
+        if let Some(raw) = self.window.raw_byte(source, offset) {
+            return raw;
         }
         let mut buf = [0u8; 1];
         (source.read(offset, &mut buf) == 1).then_some(buf[0])
@@ -493,6 +642,47 @@ impl HexState {
         self.write_bytes_kind(source, offset, bytes, EditKind::Api, now)
     }
 
+    /// Заполнить диапазон смещений повтором `pattern` — одна запись undo.
+    /// `Ok(false)` — значения уже такие.
+    pub fn fill_offsets(
+        &mut self,
+        source: &dyn HexSource,
+        range: Range<u64>,
+        pattern: &[u8],
+        now: f64,
+    ) -> Result<bool, FillError> {
+        if pattern.is_empty() {
+            return Err(FillError::EmptyPattern);
+        }
+        let end = range.end.min(source.len());
+        if range.start >= end {
+            return Err(FillError::OutOfSource);
+        }
+        let len = end - range.start;
+        if len > Self::MAX_FILL {
+            return Err(FillError::TooLarge {
+                len,
+                limit: Self::MAX_FILL,
+            });
+        }
+        let bytes: Vec<u8> = pattern.iter().copied().cycle().take(len as usize).collect();
+        Ok(self.write_bytes_kind(source, range.start, &bytes, EditKind::Fill, now))
+    }
+
+    /// Заполнить выделение повтором `pattern` (без выделения —
+    /// [`FillError::OutOfSource`]).
+    pub fn fill_selection(
+        &mut self,
+        source: &dyn HexSource,
+        pattern: &[u8],
+        now: f64,
+    ) -> Result<bool, FillError> {
+        let Some((lo, hi)) = self.sel else {
+            return Err(FillError::OutOfSource);
+        };
+        self.fill_offsets(source, lo..hi, pattern, now)
+    }
+
     pub(crate) fn write_bytes_kind(
         &mut self,
         source: &dyn HexSource,
@@ -504,30 +694,19 @@ impl HexState {
         if bytes.is_empty() || offset >= source.len() {
             return false;
         }
-        // `source.len() - offset` — u64; на 32-битном таргете и источниках
-        // > 4 ГиБ каст `as usize` беззвучно усекал бы длину. `try_from` с
-        // fallback на `usize::MAX` — верно и на 64-битном, и на 32-битном.
-        let remaining = usize::try_from(source.len() - offset).unwrap_or(usize::MAX);
-        let n = bytes.len().min(remaining);
-        // Текущее значение байта; для дырки оригинал неизвестен — считаем
-        // 0x00, тогда откат снимет патч и байт снова станет `??`.
-        let mut old = Vec::with_capacity(n);
-        for i in 0..n {
-            let off = offset.saturating_add(i as u64);
-            match self.byte_at(source, off) {
-                Some(cur) => old.push(cur),
-                // Для дырки оригинал неизвестен — считаем 0x00: тогда undo
-                // снова превратит байт в `??` через `patches.set(off, 0, new)`.
-                None => old.push(0),
-            }
-        }
-        let mut applied = false;
-        for (i, &b) in bytes[..n].iter().enumerate() {
-            let off = offset.saturating_add(i as u64);
-            let orig = self.source_original(source, off).unwrap_or(old[i]);
-            applied |= self.patches.set(off, orig, b);
-        }
-        if !applied {
+        // Минимум — в `u64`: на 32-битном таргете каст `len - offset` до
+        // `min` беззвучно усекал бы длину.
+        let n = (bytes.len() as u64).min(source.len() - offset) as usize;
+        // Один блочный чтение вместо двух одиночных `read` на байт.
+        let mut raw = vec![0u8; n];
+        let mut valid = vec![false; n];
+        self.read_raw(source, offset, &mut raw, &mut valid);
+        // Текущее значение: патч или источник; для дырки оригинал
+        // неизвестен — считаем 0x00, тогда откат снимет патч и байт снова
+        // станет `??`.
+        let mut old = raw.clone();
+        self.patches.apply_to(&mut old, offset);
+        if !self.patches.splice(offset, &raw, &bytes[..n]) {
             return false;
         }
         self.undo
@@ -536,42 +715,53 @@ impl HexState {
         true
     }
 
-    /// Откатить байт к оригиналу источника.
-    pub(crate) fn revert_byte(&mut self, source: &dyn HexSource, offset: u64, now: f64) -> bool {
-        let Some(cur) = self.patches.get(offset) else {
+    /// Откатить патчи в `[lo, hi)` к оригиналам — одна запись undo на все
+    /// разбросанные отрезки, итерация только по патчам диапазона.
+    pub(crate) fn revert_range(&mut self, lo: u64, hi: u64, now: f64) -> bool {
+        let edits: Vec<Edit> = self
+            .patches
+            .segments(lo..hi)
+            .map(|(off, orig, new)| Edit::block(off, new, orig, EditKind::Revert))
+            .collect();
+        if edits.is_empty() {
             return false;
-        };
-        let Some(orig) = self.patches.revert(offset) else {
-            return false;
-        };
-        self.undo
-            .push(Edit::byte(offset, cur, orig, EditKind::Revert), now);
-        let _ = source;
+        }
+        self.undo.begin_group();
+        for e in edits {
+            self.undo.push(e, now);
+        }
+        self.patches.revert_range(lo..hi);
+        self.undo.end_group();
         self.last_edit_time = now;
         true
     }
 
-    /// Оригинал байта в источнике (без патчей).
-    fn source_original(&self, source: &dyn HexSource, offset: u64) -> Option<u8> {
-        if let Some(o) = self.patches.original(offset) {
-            return Some(o);
+    /// Применить значения правки: `values` — `old` (undo) или `new` (redo).
+    fn apply_values(&mut self, source: &dyn HexSource, offset: u64, values: &[u8]) {
+        let range = offset..offset.saturating_add(values.len() as u64);
+        let n = (range.end - range.start) as usize;
+        // Оригиналы нужны только непатченным байтам: если весь отрезок
+        // патчен (откат вставки), источник не читается.
+        let mut raw = vec![0u8; n];
+        if !self.patches.covers(range.clone()) {
+            let mut valid = vec![false; n];
+            self.read_raw(source, offset, &mut raw, &mut valid);
         }
-        let mut buf = [0u8; 1];
-        (source.read(offset, &mut buf) == 1).then_some(buf[0])
+        let _ = self.patches.splice(offset, &raw, &values[..n]);
     }
 
-    /// Отменить последнюю правку. Курсор — на её начало.
+    /// Отменить последнюю запись undo. Курсор — на начало её первой правки.
     #[must_use = "false означает, что правка не применилась"]
     pub fn undo(&mut self, source: &dyn HexSource) -> bool {
-        let Some(e) = self.undo.undo() else {
+        let Some(edits) = self.undo.undo() else {
             return false;
         };
-        let (offset, old) = (e.offset, e.old.clone());
-        for (i, &b) in old.iter().enumerate() {
-            let off = offset.saturating_add(i as u64);
-            let orig = self.source_original(source, off).unwrap_or(b);
-            let _ = self.patches.set(off, orig, b);
+        let edits: Vec<(u64, Vec<u8>)> = edits.iter().map(|e| (e.offset, e.old.to_vec())).collect();
+        // В обратном порядке: правки группы могут перекрываться.
+        for (off, old) in edits.iter().rev() {
+            self.apply_values(source, *off, old);
         }
+        let offset = edits.first().map_or(self.cursor, |e| e.0);
         self.cursor = offset;
         self.anchor = offset;
         self.sel = None;
@@ -579,19 +769,19 @@ impl HexState {
         true
     }
 
-    /// Повторить отменённую правку.
+    /// Повторить отменённую запись.
     #[must_use = "false означает, что правка не применилась"]
     pub fn redo(&mut self, source: &dyn HexSource) -> bool {
-        let Some(e) = self.undo.redo() else {
+        let Some(edits) = self.undo.redo() else {
             return false;
         };
-        let (offset, new) = (e.offset, e.new.clone());
-        for (i, &b) in new.iter().enumerate() {
-            let off = offset.saturating_add(i as u64);
-            let orig = self.source_original(source, off).unwrap_or(b);
-            let _ = self.patches.set(off, orig, b);
+        let edits: Vec<(u64, Vec<u8>)> = edits.iter().map(|e| (e.offset, e.new.to_vec())).collect();
+        for (off, new) in &edits {
+            self.apply_values(source, *off, new);
         }
-        self.cursor = offset.saturating_add(new.len().saturating_sub(1) as u64);
+        if let Some((off, new)) = edits.last() {
+            self.cursor = off.saturating_add(new.len().saturating_sub(1) as u64);
+        }
         self.anchor = self.cursor;
         self.sel = None;
         self.editing = None;
@@ -616,11 +806,11 @@ impl HexState {
 
     /// Текущая точка истории (курсор + сдвиг от верха окна).
     pub(crate) fn anchor_now(&self, base: u64, bpr: usize) -> Anchor {
-        let first = (self.scroll_row.max(0.0)) as u64;
         let row = self.cursor / bpr.max(1) as u64;
         Anchor {
             address: base.wrapping_add(self.cursor),
-            viewport_offset: row.saturating_sub(first) as usize,
+            viewport_offset: usize::try_from(row.saturating_sub(self.scroll.row))
+                .unwrap_or(usize::MAX),
         }
     }
 
@@ -666,13 +856,149 @@ impl HexState {
         self.detected.invalidate();
         self.overview.invalidate();
         self.sel_occ_key = None;
+        self.tooltip = None;
         self.search.clear();
     }
 }
 
 /// Значение анимации в момент `now` (ease-out cubic).
-pub(crate) fn current_anim_value(a: &ScrollAnim, now: f64) -> f64 {
+pub(crate) fn current_anim_value(a: &ScrollAnim, now: f64) -> ScrollPos {
     let t = ((now - a.t0) / f64::from(a.dur.max(1e-3))).clamp(0.0, 1.0);
     let e = 1.0 - (1.0 - t).powi(3);
-    a.from + (a.to - a.from) * e
+    if t >= 1.0 {
+        return a.to;
+    }
+    a.from.add_rows(a.to.rows_since(a.from) * e)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Регрессия H1: после undo в том же кадре вид окна ещё содержит
+    /// снятый патч; повторная правка брала «старое» значение из него, и
+    /// второй undo возвращал снятый патч.
+    #[test]
+    fn undo_then_rewrite_then_undo_restores_source_not_stale_patch() {
+        let src = vec![0u8; 256];
+        let mut st = HexState::new();
+        let p = Patches::new();
+        st.window.ensure(&src, &p, 0, 256);
+        assert!(st.write_byte(&src, 5, 0xAA, 0.0));
+        // Кадр: вид окна собран с патчем 0xAA.
+        st.window.ensure(&src, &st.patches.clone(), 0, 256);
+        assert!(st.undo(&src));
+        assert_eq!(st.byte_at(&src, 5), Some(0), "сырой слой, не вид кадра");
+        assert!(st.write_byte(&src, 5, 0xBB, 10.0));
+        assert!(st.undo(&src));
+        assert_eq!(st.patches().get(5), None, "патч 0xAA не воскрес");
+        assert!(st.patches().is_empty());
+    }
+
+    #[test]
+    fn redo_inside_a_hole_reapplies_the_patch() {
+        struct Hole;
+        impl HexSource for Hole {
+            fn len(&self) -> u64 {
+                64
+            }
+            fn read(&self, _: u64, _: &mut [u8]) -> usize {
+                0
+            }
+        }
+        let mut st = HexState::new();
+        assert!(st.write_byte(&Hole, 10, 0xAB, 0.0));
+        assert!(st.undo(&Hole));
+        assert!(st.patches().is_empty());
+        assert!(st.redo(&Hole));
+        assert_eq!(st.patches().get(10), Some(0xAB), "redo в дырке работает");
+    }
+
+    #[test]
+    fn revert_range_is_one_undo_record_for_scattered_patches() {
+        let src = vec![0u8; 1 << 16];
+        let mut st = HexState::new();
+        st.undo.set_cap(8);
+        for i in 0..1000u64 {
+            assert!(st.write_byte(&src, i * 50, 0xEE, i as f64 * 10.0));
+        }
+        let before = st.patches().len();
+        assert_eq!(before, 1000);
+        assert!(st.revert_range(0, 1 << 16, 1e6));
+        assert!(st.patches().is_empty());
+        // Одна запись — и она полностью возвращает все 1000 патчей.
+        assert!(st.undo(&src));
+        assert_eq!(st.patches().len(), before);
+        assert!(st.redo(&src));
+        assert!(st.patches().is_empty());
+    }
+
+    #[test]
+    fn fill_selection_is_one_record_and_validates_input() {
+        let src = vec![0u8; 100];
+        let mut st = HexState::new();
+        st.select_offsets(10..17);
+        assert_eq!(st.fill_selection(&src, &[1, 2, 3], 0.0), Ok(true));
+        let mut buf = [0u8; 8];
+        st.read_patched(&src, 10, &mut buf);
+        assert_eq!(buf, [1, 2, 3, 1, 2, 3, 1, 0]);
+        assert_eq!(st.undo_stack().undo_count(), 1);
+        assert_eq!(st.fill_selection(&src, &[1, 2, 3], 1.0), Ok(false));
+        assert_eq!(
+            st.fill_offsets(&src, 0..10, &[], 0.0),
+            Err(FillError::EmptyPattern)
+        );
+        assert_eq!(
+            st.fill_offsets(&src, 200..300, &[1], 0.0),
+            Err(FillError::OutOfSource)
+        );
+        struct Big;
+        impl HexSource for Big {
+            fn len(&self) -> u64 {
+                u64::MAX
+            }
+            fn read(&self, _: u64, _: &mut [u8]) -> usize {
+                0
+            }
+        }
+        assert!(matches!(
+            st.fill_offsets(&Big, 0..u64::MAX, &[1], 0.0),
+            Err(FillError::TooLarge { .. })
+        ));
+        // Группа из API: две правки — одна запись.
+        st.clear_patches();
+        st.with_undo_group(|s| {
+            assert!(s.write_byte(&src, 0, 1, 0.0));
+            assert!(s.write_byte(&src, 90, 1, 0.0));
+        });
+        assert_eq!(st.undo_stack().undo_count(), 1);
+        assert!(st.undo(&src));
+        assert!(st.patches().is_empty());
+    }
+
+    #[test]
+    fn replacing_patches_keeps_versions_monotonic() {
+        let src = vec![0u8; 16];
+        let mut st = HexState::new();
+        assert!(st.write_byte(&src, 1, 1, 0.0));
+        let v = st.patches().version();
+        let taken = st.take_patches();
+        assert_eq!(taken.len(), 1);
+        assert!(
+            st.patches().version() > v,
+            "кэши с ключом по версии увидят смену"
+        );
+        assert!(!st.undo_stack().can_undo());
+    }
+
+    #[test]
+    fn non_finite_font_size_resets_to_config() {
+        let mut st = HexState::new();
+        st.set_font_size(Some(f32::NAN));
+        assert_eq!(st.font_size(), None);
+        st.set_font_size(Some(f32::INFINITY));
+        assert_eq!(st.font_size(), None);
+        st.set_font_size(Some(100.0));
+        assert_eq!(st.font_size(), Some(crate::layout::FONT_MAX));
+    }
 }

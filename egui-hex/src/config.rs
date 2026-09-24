@@ -1,10 +1,12 @@
 //! Конфигурация виджета: раскладка колонок, слои раскраски, режим
 //! правки, поиск, детект.
 
+use egui_mods_core::sanitize::{clamp_or, finite_or, positive_or};
 use smol_str::SmolStr;
 
 /// Байт в строке.
 #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum BytesPerRow {
     /// Максимум, кратный группе/юниту, помещающийся по ширине.
     #[default]
@@ -28,6 +30,7 @@ impl BytesPerRow {
 
 /// Система счисления ячейки данных.
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Radix {
     #[default]
     Hex,
@@ -50,6 +53,7 @@ impl Radix {
 
 /// Юнит ячейки данных.
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Unit {
     #[default]
     U8,
@@ -83,6 +87,7 @@ impl Unit {
 
 /// Порядок байтов многобайтовых значений.
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Endian {
     #[default]
     Little,
@@ -101,6 +106,7 @@ impl Endian {
 
 /// Кодировка текстовой колонки и текстового поиска.
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum TextEncoding {
     /// Печатный ASCII, остальное — `.`.
     #[default]
@@ -111,9 +117,20 @@ pub enum TextEncoding {
     Utf8,
     /// 2 байта на код-юнит, суррогатные пары — 4.
     Utf16Le,
+    /// Как `Utf16Le`, старший байт первым.
+    Utf16Be,
 }
 
 impl TextEncoding {
+    /// Все кодировки — для меню выбора.
+    pub const ALL: [TextEncoding; 5] = [
+        Self::Ascii,
+        Self::Latin1,
+        Self::Utf8,
+        Self::Utf16Le,
+        Self::Utf16Be,
+    ];
+
     #[must_use]
     pub fn label(self) -> &'static str {
         match self {
@@ -121,6 +138,32 @@ impl TextEncoding {
             Self::Latin1 => "Latin-1",
             Self::Utf8 => "UTF-8",
             Self::Utf16Le => "UTF-16LE",
+            Self::Utf16Be => "UTF-16BE",
+        }
+    }
+
+    /// Порядок байтов UTF-16 (`None` — не UTF-16).
+    #[must_use]
+    pub fn utf16(self) -> Option<Endian> {
+        match self {
+            Self::Utf16Le => Some(Endian::Little),
+            Self::Utf16Be => Some(Endian::Big),
+            _ => None,
+        }
+    }
+
+    /// Закодировать текст. Однобайтовые кодировки принимают символы
+    /// `U+0000..=U+00FF` (байт = код); первый непредставимый символ —
+    /// ошибка, а не молчаливая подмена на `?`.
+    pub fn encode(self, text: &str) -> Result<Vec<u8>, char> {
+        match self {
+            Self::Utf8 => Ok(text.as_bytes().to_vec()),
+            Self::Utf16Le => Ok(text.encode_utf16().flat_map(u16::to_le_bytes).collect()),
+            Self::Utf16Be => Ok(text.encode_utf16().flat_map(u16::to_be_bytes).collect()),
+            Self::Ascii | Self::Latin1 => text
+                .chars()
+                .map(|c| u8::try_from(u32::from(c)).map_err(|_| c))
+                .collect(),
         }
     }
 
@@ -133,6 +176,7 @@ impl TextEncoding {
 
 /// Ширина адресной колонки.
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum AddressWidth {
     /// По максимальному адресу, минимум 8 цифр.
     #[default]
@@ -158,6 +202,7 @@ impl AddressWidth {
 
 /// Режим правки.
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum EditMode {
     ReadOnly,
     /// Вход по F2 / двойному клику, выход по Esc.
@@ -169,6 +214,7 @@ pub enum EditMode {
 
 /// Как показывать регионы.
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum RegionStyle {
     /// Полоса фона цветом региона.
     #[default]
@@ -180,6 +226,7 @@ pub enum RegionStyle {
 
 /// Содержимое overview-полосы.
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum OverviewMode {
     Off,
     #[default]
@@ -190,6 +237,7 @@ pub enum OverviewMode {
 
 /// Формат копирования.
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum CopyFormat {
     /// `4D 5A 90 00`
     #[default]
@@ -238,6 +286,8 @@ impl CopyFormat {
 
 /// Автодетект на видимом окне.
 #[derive(Clone, PartialEq, Eq, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct DetectConfig {
     /// Строки печатного ASCII.
     pub strings: bool,
@@ -278,6 +328,8 @@ impl DetectConfig {
 
 /// Параметры поиска.
 #[derive(Clone, PartialEq, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct SearchConfig {
     /// Предел сохранённых совпадений; дальше — только счётчик.
     pub max_results: usize,
@@ -297,8 +349,20 @@ impl Default for SearchConfig {
     }
 }
 
+impl SearchConfig {
+    /// Бюджет кадра для фоновых задач (поиск, энтропия overview).
+    /// Не число/бесконечность/≤ 0 → умолчание 4 мс; иначе `0.1..=1000` мс.
+    #[must_use]
+    pub fn budget(&self) -> std::time::Duration {
+        // Умолчание 4 мс лежит внутри диапазона — кламп его не меняет.
+        let ms = positive_or(self.budget_ms, 4.0).clamp(0.1, 1000.0);
+        std::time::Duration::from_secs_f32(ms / 1000.0)
+    }
+}
+
 /// Где стоит текстовая колонка.
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum TextAlign {
     /// Прижата к правому краю (как HxD / 010 Editor / IDA): при фиксированном
     /// `bytes_per_row` пустое место уходит между данными и текстом, а не
@@ -312,6 +376,8 @@ pub enum TextAlign {
 /// Подписи колонок в заголовке. Текст — дело потребителя (язык интерфейса,
 /// сокращения); виджет только центрирует их над своими колонками.
 #[derive(Clone, PartialEq, Eq, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct ColumnLabels {
     /// Над адресной колонкой.
     pub address: SmolStr,
@@ -350,6 +416,8 @@ impl ColumnLabels {
 
 /// Конфигурация виджета.
 #[derive(Clone, PartialEq, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
 pub struct HexConfig {
     pub bytes_per_row: BytesPerRow,
     /// Байт в группе (доп. пробел после группы). 0 — без групп.
@@ -402,6 +470,20 @@ pub struct HexConfig {
     /// Глубина undo: применяется к [`crate::HexState`] на каждом кадре,
     /// уменьшение отбрасывает самые старые записи.
     pub undo_depth: usize,
+    /// Лимит памяти undo (байт значений правок), применяется как
+    /// `undo_depth`. Самая свежая запись остаётся даже больше лимита.
+    pub undo_bytes: usize,
+    /// Предел копирования в буфер (байт источника). Больше — копируется
+    /// начало, событие [`crate::HexEvents::copy_truncated`].
+    pub copy_limit: u64,
+    /// Предел вставки (байт после разбора). Больше — вставка отклоняется
+    /// целиком, событие [`crate::HexEvents::paste_rejected`].
+    pub paste_limit: usize,
+    /// При смене `HexSource::version()` обновлять оригиналы патчей по
+    /// новому содержимому (живая память): байты, совпавшие с новым
+    /// значением, перестают быть патчами. Выключено — оригиналы остаются
+    /// снимком момента правки (см. [`crate::HexState::refresh_originals`]).
+    pub refresh_originals: bool,
 }
 
 impl Default for HexConfig {
@@ -441,11 +523,37 @@ impl Default for HexConfig {
             copy_format: CopyFormat::HexSpaced,
             enter_follows_pointer: true,
             undo_depth: 256,
+            undo_bytes: crate::undo::DEFAULT_UNDO_BYTES,
+            copy_limit: 4 * 1024 * 1024,
+            paste_limit: 16 * 1024 * 1024,
+            refresh_originals: false,
         }
     }
 }
 
+/// Размер шрифта в допустимых границах; не число/бесконечность — `fallback`.
+#[must_use]
+pub(crate) fn sanitize_font(px: f32, fallback: f32) -> f32 {
+    use crate::layout::{FONT_MAX, FONT_MIN};
+    // Запасной `fallback` сам может быть не числом — тогда 13 px.
+    let px = finite_or(px, finite_or(fallback, 13.0));
+    px.clamp(FONT_MIN, FONT_MAX)
+}
+
 impl HexConfig {
+    /// `font_size`, очищенный от NaN/∞ и зажатый в `FONT_MIN..=FONT_MAX`.
+    #[must_use]
+    pub fn font_size_px(&self) -> f32 {
+        sanitize_font(self.font_size, 13.0)
+    }
+
+    /// Ширина overview-полосы: не число/бесконечность — 28 px; иначе
+    /// `8..=512` px.
+    #[must_use]
+    pub fn overview_width_px(&self) -> f32 {
+        clamp_or(self.overview_width, 8.0, 512.0, 28.0)
+    }
+
     /// Правка данных возможна только в `Hex/u8`.
     #[must_use]
     pub fn data_editable(&self) -> bool {
@@ -509,6 +617,56 @@ mod tests {
         assert_eq!(AddressWidth::Auto.digits(u64::MAX - 1, 2), 16);
         assert_eq!(AddressWidth::Digits(0).digits(0, 0), 1);
         assert_eq!(AddressWidth::Digits(40).digits(0, 0), 16);
+    }
+
+    #[test]
+    fn non_finite_floats_are_sanitized_at_entry() {
+        let mut c = HexConfig::default();
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            c.font_size = bad;
+            let f = c.font_size_px();
+            assert!(f.is_finite() && (9.0..=24.0).contains(&f), "{bad} → {f}");
+            c.overview_width = bad;
+            assert_eq!(c.overview_width_px(), 28.0);
+            c.search.budget_ms = bad;
+            assert_eq!(c.search.budget(), std::time::Duration::from_millis(4));
+        }
+        c.search.budget_ms = -5.0;
+        assert_eq!(c.search.budget(), std::time::Duration::from_millis(4));
+        c.search.budget_ms = 1e9;
+        assert_eq!(c.search.budget(), std::time::Duration::from_secs(1));
+        c.font_size = 100.0;
+        assert_eq!(c.font_size_px(), 24.0);
+        assert_eq!(sanitize_font(f32::NAN, f32::NAN), 13.0);
+    }
+
+    #[test]
+    fn text_encoding_rejects_unrepresentable_chars() {
+        assert_eq!(TextEncoding::Ascii.encode("Hé"), Ok(vec![b'H', 0xE9]));
+        assert_eq!(TextEncoding::Latin1.encode("aЖ"), Err('Ж'));
+        assert_eq!(TextEncoding::Utf16Be.encode("A"), Ok(vec![0, b'A']));
+        assert_eq!(TextEncoding::Utf16Le.encode("A"), Ok(vec![b'A', 0]));
+        assert_eq!(TextEncoding::Utf8.encode("Ж"), Ok("Ж".as_bytes().to_vec()));
+        assert_eq!(TextEncoding::Utf16Be.utf16(), Some(Endian::Big));
+        assert_eq!(TextEncoding::Latin1.utf16(), None);
+        assert!(!TextEncoding::Utf16Be.editable());
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn config_round_trips_through_serde_and_tolerates_missing_fields() {
+        let mut c = HexConfig::default();
+        c.bytes_per_row = BytesPerRow::Fixed(24);
+        c.text_encoding = TextEncoding::Utf16Be;
+        c.labels = ColumnLabels::english();
+        c.address_width = AddressWidth::Digits(12);
+        let s = serde_json::to_string(&c).unwrap();
+        let back: HexConfig = serde_json::from_str(&s).unwrap();
+        assert_eq!(back, c);
+        // Старый файл без новых полей — умолчания.
+        let partial: HexConfig = serde_json::from_str(r#"{"group_bytes": 8}"#).unwrap();
+        assert_eq!(partial.group_bytes, 8);
+        assert_eq!(partial.paste_limit, HexConfig::default().paste_limit);
     }
 
     #[test]

@@ -10,6 +10,7 @@ use egui_hex::{
     BytesPerRow, Column, CopyFormat, EditMode, HexState, HexTarget, HexView, Hint, OverviewMode,
     Radix, Region, RegionKind, ScrollAlign, SearchQuery, TextEncoding, Unit,
 };
+use egui_test_rig::run_frame;
 
 const W: f32 = 900.0;
 const H: f32 = 400.0;
@@ -140,12 +141,7 @@ fn huge_source_precise_scroll_and_goto_end() {
         &mut st,
         vec![
             Event::PointerMoved(Pos2::new(300.0, 200.0)),
-            Event::MouseWheel {
-                unit: egui::MouseWheelUnit::Point,
-                delta: Vec2::new(0.0, 54.0),
-                phase: egui::TouchPhase::Move,
-                modifiers: Modifiers::NONE,
-            },
+            wheel(Vec2::new(0.0, 54.0)),
         ],
     );
     rig.idle(&src, &mut st, 30);
@@ -969,21 +965,6 @@ fn glyph_cache_survives_font_atlas_recreation() {
     assert_eq!(st.glyph_layouts(), l1);
 }
 
-fn collect_texts(out: &egui::FullOutput) -> Vec<String> {
-    fn walk(s: &Shape, v: &mut Vec<String>) {
-        match s {
-            Shape::Vec(xs) => xs.iter().for_each(|x| walk(x, v)),
-            Shape::Text(t) => v.push(t.galley.text().to_owned()),
-            _ => {}
-        }
-    }
-    let mut v = Vec::new();
-    for cs in &out.shapes {
-        walk(&cs.shape, &mut v);
-    }
-    v
-}
-
 #[test]
 fn inspector_shows_values_and_selection_summary() {
     let mut src = vec![0u8; 64];
@@ -996,7 +977,7 @@ fn inspector_shows_values_and_selection_summary() {
     st.select_offsets(0..4);
     let cfg = rig.cfg.clone();
     let theme = rig.theme.clone();
-    let out = rig.ctx.run_ui(egui::RawInput::default(), |ui| {
+    let out = run_frame(rig.ctx(), tall_input(), |ui| {
         let ev = egui_hex::hex_inspector(
             ui,
             egui::Id::new("i"),
@@ -1008,19 +989,29 @@ fn inspector_shows_values_and_selection_summary() {
         );
         assert!(ev.follow.is_none());
     });
-    let all = collect_texts(&out).join("\n");
-    out.drop_without_applying_deltas();
+    let all = out.texts().join("\n");
     assert!(all.contains("0x88"), "{all}");
     assert!(all.contains("0x7788"), "{all}");
     assert!(all.contains("0x55667788"), "{all}");
     assert!(all.contains("0x1122334455667788"), "{all}");
     assert!(all.contains("CRC-32"), "{all}");
+    // Новые интерпретации: f16/bf16, 24 бита, 128 бит, DOS.
+    for label in [
+        "f16",
+        "bf16",
+        "u24 / i24",
+        "0x667788",
+        "u128 / i128",
+        "DOS дата/время",
+    ] {
+        assert!(all.contains(label), "{label}: {all}");
+    }
     assert!(all.contains("4 байт"), "{all}");
     let crc = egui_hex::inspector::crc32(&src[0..4]);
     assert!(all.contains(&format!("0x{crc:08X}")), "{all}");
     // BE-режим меняет значения.
     st.set_inspector_endian(Some(egui_hex::Endian::Big));
-    let out = rig.ctx.run_ui(egui::RawInput::default(), |ui| {
+    let out = run_frame(rig.ctx(), tall_input(), |ui| {
         egui_hex::hex_inspector(
             ui,
             egui::Id::new("i"),
@@ -1031,8 +1022,7 @@ fn inspector_shows_values_and_selection_summary() {
             &egui_hex::NoView,
         );
     });
-    let all2 = collect_texts(&out).join("\n");
-    out.drop_without_applying_deltas();
+    let all2 = out.texts().join("\n");
     assert!(all2.contains("0x8877"), "{all2}");
 }
 
@@ -1143,9 +1133,11 @@ fn selection_occurrences_and_viewport_event() {
     );
     st.scroll_to_offset(0x800, ScrollAlign::Top);
     let f = rig.frame(&src, &mut st, vec![]);
-    assert!(f.ev.viewport_changed);
+    let vp = f.ev.viewport_changed.clone().expect("окно сдвинулось");
+    assert_eq!(vp.start, 0x800, "событие несёт видимые адреса");
+    assert_eq!(Some(vp), st.viewport_offsets());
     let f = rig.frame(&src, &mut st, vec![]);
-    assert!(!f.ev.viewport_changed);
+    assert!(f.ev.viewport_changed.is_none());
 }
 
 #[test]
@@ -1406,7 +1398,7 @@ fn inspector_never_outgrows_its_container() {
     let theme = rig.theme.clone();
     for width in [160.0f32, 260.0, 420.0] {
         let mut used = 0.0f32;
-        let out = rig.ctx.run_ui(egui::RawInput::default(), |ui| {
+        let _ = run_frame(rig.ctx(), egui::RawInput::default(), |ui| {
             ui.set_max_width(width);
             let before = ui.min_rect();
             egui_hex::hex_inspector(
@@ -1420,7 +1412,6 @@ fn inspector_never_outgrows_its_container() {
             );
             used = ui.min_rect().union(before).width();
         });
-        out.drop_without_applying_deltas();
         assert!(
             used <= width + 1.0,
             "инспектор занял {used} px при доступных {width}"
@@ -1461,4 +1452,230 @@ fn rows_are_drawn_whole_when_snapping() {
     rig.cfg.snap_scroll = false;
     let f = rig.frame(&src, &mut st, vec![]);
     assert!(f.ev.shown_rows > 0);
+}
+
+/// Высокий экран: инспектор вырос (f16/bf16/u24/u128/DOS), а egui не
+/// рисует строки за пределами видимой области.
+fn tall_input() -> egui::RawInput {
+    egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            Pos2::ZERO,
+            Vec2::new(800.0, 4000.0),
+        )),
+        ..Default::default()
+    }
+}
+
+// ─── Регрессии аудита ──────────────────────────────────────────────────
+
+#[test]
+fn max_len_source_goto_end_and_middle_keeps_cursor_visible_and_wheel_is_exact() {
+    // Источник 2⁶⁴ − 1 байт: 2⁶⁰ строк — `f64` здесь теряет 256 строк.
+    let src = Virtual::new(u64::MAX, 0);
+    let rig = rig();
+    let mut st = HexState::new();
+    rig.frame(&src, &mut st, vec![]);
+    for target in [u64::MAX - 1, u64::MAX / 2, (1u64 << 58) * 16 + 5, 0] {
+        st.goto_offset(target);
+        rig.frame(&src, &mut st, vec![]);
+        rig.frame(&src, &mut st, vec![]);
+        assert_eq!(st.cursor_offset(), target);
+        let vp = st.viewport_offsets().unwrap();
+        assert!(vp.contains(&target), "{target:#x} вне {vp:x?}");
+    }
+    // Колесо на 2⁵⁸-й строке: ровно 3 строки.
+    st.goto_offset((1u64 << 58) * 16);
+    rig.idle(&src, &mut st, 2);
+    let (r0, f0) = st.scroll_position();
+    rig.frame(
+        &src,
+        &mut st,
+        vec![
+            Event::PointerMoved(Pos2::new(300.0, 200.0)),
+            wheel(Vec2::new(0.0, 54.0)),
+        ],
+    );
+    rig.idle(&src, &mut st, 30);
+    let (r1, f1) = st.scroll_position();
+    let moved = (r0 - r1) as f64 + f64::from(f0 - f1);
+    assert!((moved - 3.0).abs() < 0.05, "сдвиг {moved} строк");
+    // Навигация у самого конца не паникует (debug-сборка ловит переполнения).
+    rig.focus(&src, &mut st);
+    st.set_cursor_offset(u64::MAX - 1);
+    for k in [Key::ArrowDown, Key::PageDown, Key::End, Key::ArrowRight] {
+        rig.frame(&src, &mut st, key(k, Modifiers::NONE));
+        rig.frame(&src, &mut st, key(k, Modifiers::SHIFT));
+    }
+    rig.frame(&src, &mut st, key(Key::End, Modifiers::COMMAND));
+    assert_eq!(st.cursor_offset(), u64::MAX - 1);
+    rig.frame(&src, &mut st, key(Key::C, Modifiers::COMMAND));
+    rig.idle(&src, &mut st, 2);
+    assert!(st.viewport_offsets().unwrap().contains(&(u64::MAX - 1)));
+}
+
+#[test]
+fn keyboard_undo_and_retype_in_one_frame_restores_source_byte() {
+    let src = vec![0x11u8; 4096];
+    let mut rig = rig();
+    rig.cfg.edit = EditMode::Direct;
+    let mut st = HexState::new();
+    rig.frame(&src, &mut st, vec![]);
+    rig.focus(&src, &mut st);
+    st.set_cursor_offset(5);
+    rig.frame(&src, &mut st, text("aa"));
+    assert_eq!(st.patches().get(5), Some(0xAA));
+    // Кадр отрисован: вид окна содержит 0xAA.
+    rig.frame(&src, &mut st, vec![]);
+    // Ctrl+Z и новый ввод в одном кадре.
+    let mut ev = key(Key::Z, Modifiers::COMMAND);
+    ev.extend(text("bb"));
+    rig.frame(&src, &mut st, ev);
+    assert_eq!(st.patches().get(5), Some(0xBB));
+    rig.frame(&src, &mut st, key(Key::Z, Modifiers::COMMAND));
+    assert_eq!(st.patches().get(5), None, "0xAA не воскрес");
+    assert!(st.patches().is_empty());
+}
+
+#[test]
+fn paste_into_text_column_writes_characters_not_hex() {
+    let src = vec![0u8; 256];
+    let rig = rig();
+    let mut st = HexState::new();
+    rig.frame(&src, &mut st, vec![]);
+    rig.focus(&src, &mut st);
+    st.set_cursor_offset(0x10);
+    rig.frame(&src, &mut st, key(Key::Tab, Modifiers::NONE));
+    assert_eq!(st.column(), Column::Text);
+    rig.frame(&src, &mut st, vec![Event::Paste("Cafe".into())]);
+    let mut buf = [0u8; 4];
+    st.read_patched(&src, 0x10, &mut buf);
+    assert_eq!(&buf, b"Cafe");
+    // В колонке данных тот же текст — hex.
+    rig.frame(&src, &mut st, key(Key::Tab, Modifiers::NONE));
+    st.set_cursor_offset(0x40);
+    rig.frame(&src, &mut st, vec![Event::Paste("Cafe".into())]);
+    assert_eq!(st.patches().get(0x40), Some(0xCA));
+    assert_eq!(st.patches().get(0x41), Some(0xFE));
+}
+
+#[test]
+fn oversized_or_unencodable_paste_is_rejected_whole() {
+    let src = vec![0u8; 256];
+    let mut rig = rig();
+    rig.cfg.paste_limit = 4;
+    let mut st = HexState::new();
+    rig.frame(&src, &mut st, vec![]);
+    rig.focus(&src, &mut st);
+    st.set_cursor_offset(0);
+    let f = rig.frame(&src, &mut st, vec![Event::Paste("01 02 03 04 05".into())]);
+    assert!(f.ev.paste_rejected);
+    assert!(st.patches().is_empty());
+    rig.frame(&src, &mut st, key(Key::Tab, Modifiers::NONE));
+    let f = rig.frame(&src, &mut st, vec![Event::Paste("Жук".into())]);
+    assert!(f.ev.paste_rejected, "не молчаливые `?`");
+    assert!(st.patches().is_empty());
+}
+
+#[test]
+fn copy_over_limit_is_truncated_and_reported() {
+    let src: Vec<u8> = (0..64u8).collect();
+    let mut rig = rig();
+    rig.cfg.copy_limit = 4;
+    let mut st = HexState::new();
+    rig.frame(&src, &mut st, vec![]);
+    rig.focus(&src, &mut st);
+    st.select_offsets(0..16);
+    let f = rig.frame(&src, &mut st, key(Key::C, Modifiers::COMMAND));
+    assert_eq!(f.copied().as_deref(), Some("00 01 02 03"));
+    assert!(f.ev.copy_truncated);
+    st.select_offsets(0..4);
+    let f = rig.frame(&src, &mut st, key(Key::C, Modifiers::COMMAND));
+    assert!(!f.ev.copy_truncated);
+}
+
+#[test]
+fn delete_over_selection_reverts_scattered_patches_in_one_undo() {
+    let src = vec![0u8; 1 << 16];
+    let rig = rig();
+    let mut st = HexState::new();
+    rig.frame(&src, &mut st, vec![]);
+    for i in 0..600u64 {
+        assert!(st.write_byte(&src, i * 100, 0xEE, i as f64 * 10.0));
+    }
+    rig.focus(&src, &mut st);
+    st.select_offsets(0..(1 << 16));
+    rig.frame(&src, &mut st, key(Key::Delete, Modifiers::NONE));
+    assert!(st.patches().is_empty());
+    rig.frame(&src, &mut st, key(Key::Z, Modifiers::COMMAND));
+    assert_eq!(st.patches().len(), 600, "одна запись вернула всё");
+}
+
+#[test]
+fn linked_range_is_painted_and_cleared() {
+    let src = vec![0u8; 4096];
+    let rig = rig();
+    let mut st = HexState::new();
+    rig.frame(&src, &mut st, vec![]);
+    st.set_linked_offsets(Some(0x10..0x20));
+    let f = rig.frame(&src, &mut st, vec![]);
+    assert!(f.rects().iter().any(|r| r.fill == rig.theme.linked));
+    st.set_linked_offsets(None);
+    let f = rig.frame(&src, &mut st, vec![]);
+    assert!(!f.rects().iter().any(|r| r.fill == rig.theme.linked));
+}
+
+#[test]
+fn accesskit_describes_the_widget_on_focus() {
+    let src = vec![0x41u8; 256];
+    let rig = rig();
+    let mut st = HexState::new();
+    rig.frame(&src, &mut st, vec![]);
+    let p = data_cell_center(&st, 3);
+    let mut labels = Vec::new();
+    for f in [
+        rig.frame(&src, &mut st, click_at(p, Modifiers::NONE)),
+        rig.frame(&src, &mut st, vec![]),
+    ] {
+        for e in &f.platform_output.events {
+            labels.extend(e.widget_info().label.clone());
+        }
+    }
+    assert!(
+        labels
+            .iter()
+            .any(|l| l.contains("Hex-просмотр") && l.contains("0x3")),
+        "{labels:?}"
+    );
+}
+
+#[test]
+fn ctrl_double_click_selects_region_starting_below_base() {
+    let src = egui_hex::BytesSource::new(vec![0u8; 256], 0x1000);
+    let mut rig = rig();
+    rig.regions
+        .add(Region::new(0x800..0x1010, Color32::RED, "r"));
+    let mut st = HexState::new();
+    rig.frame(&src, &mut st, vec![]);
+    let p = data_cell_center(&st, 5);
+    double_click(&rig, &src, &mut st, p, Modifiers::COMMAND);
+    assert_eq!(st.selection_offsets(), Some(0..0x10));
+}
+
+#[test]
+fn history_step_to_out_of_range_point_keeps_history_position() {
+    let mut src = egui_hex::BytesSource::new(vec![0u8; 1 << 16], 0);
+    let rig = rig();
+    let mut st = HexState::new();
+    rig.frame(&src, &mut st, vec![]);
+    rig.focus(&src, &mut st);
+    st.set_cursor_offset(0x8000);
+    st.goto_offset(0x10);
+    rig.frame(&src, &mut st, vec![]);
+    assert!(st.history().can_back());
+    src.replace(vec![0u8; 0x100]);
+    rig.frame(&src, &mut st, vec![]);
+    rig.frame(&src, &mut st, key(Key::ArrowLeft, Modifiers::ALT));
+    assert_eq!(st.cursor_offset(), 0x10);
+    assert!(st.history().can_back(), "позиция истории не сдвинулась");
+    assert!(!st.history().can_forward());
 }

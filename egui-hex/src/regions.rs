@@ -5,10 +5,11 @@
 //! Внутри слоя регионы не пересекаются; при пересечении побеждает раньший
 //! по `start` (решение спеки). Индекс строится лениво при первом запросе
 //! после изменения: на слой — отсортированные начала/концы и
-//! `partition_point`.
+//! `partition_point`. Ленивость — через `OnceLock`, поэтому набор
+//! `Send + Sync`: его можно держать в `Arc` и строить на фоновом потоке.
 
-use std::cell::{Ref, RefCell};
 use std::ops::Range;
+use std::sync::OnceLock;
 
 use egui::Color32;
 use smallvec::SmallVec;
@@ -117,6 +118,17 @@ impl Region {
     pub fn contains(&self, addr: u64) -> bool {
         addr >= self.start && addr < self.end
     }
+
+    /// Пересечение региона с источником `[base, base + len)` в смещениях.
+    /// Регион, начинающийся ниже `base` или кончающийся за источником,
+    /// обрезается, а не «заворачивается» через `wrapping_sub`.
+    #[inline]
+    #[must_use]
+    pub fn offsets_in(&self, base: u64, len: u64) -> Option<Range<u64>> {
+        let s = self.start.saturating_sub(base).min(len);
+        let e = self.end.saturating_sub(base).min(len);
+        (s < e).then_some(s..e)
+    }
 }
 
 /// Индекс одного слоя: регионы, отсортированные по `start`, без
@@ -158,7 +170,7 @@ impl LayerIndex {
 #[derive(Clone, Debug, Default)]
 pub struct HexRegions {
     regions: Vec<Region>,
-    index: RefCell<Option<Vec<LayerIndex>>>,
+    index: OnceLock<Vec<LayerIndex>>,
     version: u64,
 }
 
@@ -310,16 +322,11 @@ impl HexRegions {
 
     fn touch(&mut self) {
         self.version = self.version.wrapping_add(1);
-        *self.index.borrow_mut() = None;
+        self.index = OnceLock::new();
     }
 
-    fn index(&self) -> Ref<'_, Vec<LayerIndex>> {
-        if self.index.borrow().is_none() {
-            *self.index.borrow_mut() = Some(self.build_index());
-        }
-        Ref::map(self.index.borrow(), |o| {
-            o.as_ref().expect("индекс построен")
-        })
+    fn index(&self) -> &[LayerIndex] {
+        self.index.get_or_init(|| self.build_index())
     }
 
     fn build_index(&self) -> Vec<LayerIndex> {
@@ -421,6 +428,35 @@ mod tests {
         got.clear();
         rs.for_range_all(35..36, |id| got.push(id));
         assert_eq!(got, vec![c]);
+    }
+
+    #[test]
+    fn regions_are_send_and_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<HexRegions>();
+        // Ленивый индекс строится и из общего `&` с другого потока.
+        let mut rs = HexRegions::new();
+        let a = rs.add(r(0..10, 0));
+        let shared = std::sync::Arc::new(rs);
+        let s2 = shared.clone();
+        let got = std::thread::spawn(move || s2.at(5)).join().unwrap();
+        assert_eq!(got, Some(a));
+    }
+
+    #[test]
+    fn offsets_in_clamps_regions_straddling_source_edges() {
+        let reg = |s, e| Region::new(s..e, Color32::RED, "x");
+        assert_eq!(reg(0x800, 0x1080).offsets_in(0x1000, 0x100), Some(0..0x80));
+        assert_eq!(
+            reg(0x10F0, 0x2000).offsets_in(0x1000, 0x100),
+            Some(0xF0..0x100)
+        );
+        assert_eq!(reg(0x10, 0x20).offsets_in(0x1000, 0x100), None, "ниже базы");
+        assert_eq!(
+            reg(0x2000, 0x2100).offsets_in(0x1000, 0x100),
+            None,
+            "за концом"
+        );
     }
 
     #[test]

@@ -13,8 +13,9 @@ use crate::keymap::{KeyMap, SLOT_KEYS};
 use crate::layout::{Geometry, Hit};
 use crate::regions::HexRegions;
 use crate::render::scrollbar_rects;
+use crate::scroll::ScrollPos;
 use crate::source::HexSource;
-use crate::state::{COPY_CAP, Drag, EditState, HexState, Pending, ScrollAlign};
+use crate::state::{Drag, EditState, HexState, Pending, ScrollAlign};
 use crate::theme::HexTheme;
 use crate::undo::EditKind;
 use crate::view::HexView;
@@ -35,7 +36,7 @@ pub(crate) struct FrameCtx<'a> {
     pub first: u64,
     pub frac: f32,
     pub last: u64,
-    pub max_scroll: f64,
+    pub max_scroll: ScrollPos,
     pub rows_fitting: f32,
 }
 
@@ -56,9 +57,21 @@ impl FrameCtx<'_> {
         off - off % s
     }
 
+    /// Адрес смещения.
     #[inline]
-    fn addr(&self, off: u64) -> u64 {
+    pub(crate) fn addr(&self, off: u64) -> u64 {
         self.base.wrapping_add(off)
+    }
+}
+
+/// Выделение от якоря `a` до цели `t` (оба — начала юнитов шага `step`),
+/// включая юнит цели: `[min, max + step)`, зажатое в `len`.
+#[inline]
+fn span_between(a: u64, t: u64, step: u64, len: u64) -> (u64, u64) {
+    if t >= a {
+        (a, t.saturating_add(step).min(len))
+    } else {
+        (t, a.saturating_add(step).min(len))
     }
 }
 
@@ -104,12 +117,7 @@ pub(crate) fn move_cursor(
     let step = ctx.step(state.column);
     if extend {
         let a = ctx.unit_start(state.anchor.min(ctx.len - 1), state.column);
-        let (lo, hi) = if target >= a {
-            (a, (target + step).min(ctx.len))
-        } else {
-            (target, (a + step).min(ctx.len))
-        };
-        let new_sel = Some((lo, hi));
+        let new_sel = Some(span_between(a, target, step, ctx.len));
         if state.sel != new_sel {
             state.sel = new_sel;
             events.selection_changed = true;
@@ -182,11 +190,12 @@ fn select_region_at(
     let Some(r) = ctx.regions.get(id) else {
         return false;
     };
-    let lo = r.start.wrapping_sub(ctx.base).min(ctx.len);
-    let hi = r.end.wrapping_sub(ctx.base).min(ctx.len);
-    if hi <= lo {
+    // Зажим, а не `wrapping_sub`: регион, начинающийся ниже базы, иначе
+    // «заворачивался» и не выделялся.
+    let Some(span) = r.offsets_in(ctx.base, ctx.len) else {
         return false;
-    }
+    };
+    let (lo, hi) = (span.start, span.end);
     state.sel = Some((lo, hi));
     state.anchor = lo;
     state.cursor = lo;
@@ -236,14 +245,26 @@ pub(crate) fn copy_selection(
     if ctx.len == 0 {
         return;
     }
-    let (lo, hi) = state
-        .sel
-        .unwrap_or((state.cursor, state.cursor + ctx.step(state.column)));
-    let hi = hi.min(ctx.len).min(lo.saturating_add(COPY_CAP));
+    let (lo, hi) = state.sel.unwrap_or((
+        state.cursor,
+        state.cursor.saturating_add(ctx.step(state.column)),
+    ));
+    let hi = hi.min(ctx.len);
     if hi <= lo {
         return;
     }
-    let mut buf = vec![0u8; (hi - lo) as usize];
+    // Больше предела — копируется начало, потребителю сообщается.
+    let limit = ctx.cfg.copy_limit.max(1);
+    let hi = if hi - lo > limit {
+        events.copy_truncated = true;
+        lo + limit
+    } else {
+        hi
+    };
+    let Ok(n) = usize::try_from(hi - lo) else {
+        return;
+    };
+    let mut buf = vec![0u8; n];
     state.read_patched(ctx.source, lo, &mut buf);
     let text = format_bytes(
         &buf,
@@ -267,8 +288,22 @@ pub(crate) fn paste_text(
     if ctx.cfg.edit == EditMode::ReadOnly || ctx.len == 0 {
         return;
     }
-    let bytes = parse_paste(text, ctx.cfg.text_encoding);
+    // Предел — до разбора: hex-текст длиннее байт максимум втрое.
+    if text.len() / 3 > ctx.cfg.paste_limit {
+        events.paste_rejected = true;
+        return;
+    }
+    // Колонка решает, как понимать текст: «Cafe» в текстовой колонке —
+    // символы, а не байты `CA FE`.
+    let Ok(bytes) = parse_paste(text, ctx.cfg.text_encoding, state.column) else {
+        events.paste_rejected = true;
+        return;
+    };
     if bytes.is_empty() {
+        return;
+    }
+    if bytes.len() > ctx.cfg.paste_limit {
+        events.paste_rejected = true;
         return;
     }
     // Вставка в выделение — не длиннее выделения.
@@ -277,7 +312,7 @@ pub(crate) fn paste_text(
         .sel
         .map_or(bytes.len() as u64, |(lo, hi)| (hi - lo).max(1))
         .min(ctx.len - start);
-    let n = bytes.len().min(max as usize);
+    let n = (bytes.len() as u64).min(max) as usize;
     if state.write_bytes_kind(ctx.source, start, &bytes[..n], EditKind::Paste, ctx.now) {
         events.patches_changed = true;
     }
@@ -293,16 +328,20 @@ pub(crate) fn paste_text(
 
 fn history_step(ctx: &FrameCtx<'_>, state: &mut HexState, events: &mut HexEvents, back: bool) {
     let cur = state.anchor_now(ctx.base, ctx.g.bpr);
+    // Шаг — на копии: точка вне источника (источник сменился) не должна
+    // сдвигать позицию истории.
+    let mut history = state.history.clone();
     let target = if back {
-        state.history.back(cur)
+        history.back(cur)
     } else {
-        state.history.forward(cur)
+        history.forward(cur)
     };
     let Some(a) = target else { return };
     let off = a.address.wrapping_sub(ctx.base);
     if off >= ctx.len {
         return;
     }
+    state.history = history;
     commit_pending_nibble(ctx, state, events);
     state.cursor = off;
     state.anchor = off;
@@ -313,7 +352,8 @@ fn history_step(ctx: &FrameCtx<'_>, state: &mut HexState, events: &mut HexEvents
     events.selection_changed = true;
     // Восстановить сдвиг строки курсора от верха.
     let row = off / ctx.g.bpr as u64;
-    let target = (row.saturating_sub(a.viewport_offset as u64) as f64).clamp(0.0, ctx.max_scroll);
+    let target =
+        ScrollPos::at_row(row.saturating_sub(a.viewport_offset as u64)).min(ctx.max_scroll);
     scroll_to_row(state, ctx.cfg, target, ctx.now);
 }
 
@@ -371,7 +411,7 @@ pub(crate) fn handle_pointer(
         let p = press.or(ipos).unwrap_or(Pos2::ZERO);
         state.drag = match g.hit(p, ctx.first, ctx.frac, ctx.len) {
             Hit::Scrollbar => {
-                let grab = scrollbar_rects(g, state.scroll_row, ctx.max_scroll)
+                let grab = scrollbar_rects(g, state.scroll, ctx.max_scroll)
                     .map(|(_, thumb)| {
                         if thumb.contains(p) {
                             p.y - thumb.top()
@@ -415,11 +455,11 @@ pub(crate) fn handle_pointer(
     {
         match d {
             Drag::Scrollbar(grab) => {
-                if let Some((track, thumb)) = scrollbar_rects(g, state.scroll_row, ctx.max_scroll) {
+                if let Some((track, thumb)) = scrollbar_rects(g, state.scroll, ctx.max_scroll) {
                     let span = (track.height() - thumb.height()).max(1.0);
                     let t = ((p.y - grab - track.top()) / span).clamp(0.0, 1.0);
                     state.scroll_anim = None;
-                    state.scroll_row = f64::from(t) * ctx.max_scroll;
+                    state.scroll = ScrollPos::from_ratio(f64::from(t), ctx.max_scroll);
                 }
             }
             Drag::Overview => {
@@ -428,7 +468,7 @@ pub(crate) fn handle_pointer(
                     let off = state.overview.offset_at(t);
                     let row = off / g.bpr as u64;
                     state.scroll_anim = None;
-                    state.scroll_row = scroll_target(
+                    state.scroll = scroll_target(
                         state,
                         ctx.rows_fitting,
                         row,
@@ -449,20 +489,17 @@ pub(crate) fn handle_pointer(
                 );
                 if above || below {
                     state.scroll_anim = None;
-                    state.scroll_row = (state.scroll_row + if above { -0.5 } else { 0.5 })
-                        .clamp(0.0, ctx.max_scroll);
+                    state.scroll = state
+                        .scroll
+                        .add_rows(if above { -0.5 } else { 0.5 })
+                        .min(ctx.max_scroll);
                     ui.ctx().request_repaint();
                 }
                 if let Hit::Cell { offset, column, .. } = g.hit(q, ctx.first, ctx.frac, ctx.len) {
                     let step = ctx.step(column);
                     let off = ctx.unit_start(offset, column);
                     let a = state.anchor.min(ctx.len.saturating_sub(1));
-                    let (lo, hi) = if off >= a {
-                        (a, (off + step).min(ctx.len))
-                    } else {
-                        (off, (a + step).min(ctx.len))
-                    };
-                    let new_sel = Some((lo, hi));
+                    let new_sel = Some(span_between(a, off, step, ctx.len));
                     if state.sel != new_sel {
                         state.sel = new_sel;
                         events.selection_changed = true;
@@ -510,12 +547,7 @@ pub(crate) fn handle_pointer(
                 if modifiers.shift {
                     let step = ctx.step(column);
                     let a = ctx.unit_start(state.anchor.min(ctx.len - 1), column);
-                    let (lo, hi) = if off >= a {
-                        (a, (off + step).min(ctx.len))
-                    } else {
-                        (off, (a + step).min(ctx.len))
-                    };
-                    state.sel = Some((lo, hi));
+                    state.sel = Some(span_between(a, off, step, ctx.len));
                     events.selection_changed = true;
                 } else {
                     state.anchor = off;
@@ -536,13 +568,14 @@ pub(crate) fn handle_pointer(
                 commit_pending_nibble(ctx, state, events);
                 state.editing = None;
                 if modifiers.shift {
+                    // Строка целиком: цель — последний байт строки.
                     let a = state.anchor.min(ctx.len.saturating_sub(1));
-                    let (lo, hi) = if row_off >= a {
-                        (a, (row_off + g.bpr as u64).min(ctx.len))
+                    let t = if row_off >= a {
+                        row_off.saturating_add(g.bpr as u64 - 1)
                     } else {
-                        (row_off, (a + 1).min(ctx.len))
+                        row_off
                     };
-                    state.sel = Some((lo, hi));
+                    state.sel = Some(span_between(a, t, 1, ctx.len));
                 } else {
                     state.anchor = row_off;
                     state.sel = None;
@@ -554,16 +587,13 @@ pub(crate) fn handle_pointer(
                 }
             }
             Hit::Scrollbar => {
-                if let Some((_, thumb)) = scrollbar_rects(g, state.scroll_row, ctx.max_scroll)
+                if let Some((_, thumb)) = scrollbar_rects(g, state.scroll, ctx.max_scroll)
                     && !thumb.contains(p)
                 {
                     let page = f64::from(ctx.rows_fitting.floor().max(1.0));
-                    let target = if p.y < thumb.top() {
-                        state.scroll_row - page
-                    } else {
-                        state.scroll_row + page
-                    };
-                    scroll_to_row(state, ctx.cfg, target.clamp(0.0, ctx.max_scroll), ctx.now);
+                    let delta = if p.y < thumb.top() { -page } else { page };
+                    let target = state.scroll.add_rows(delta).min(ctx.max_scroll);
+                    scroll_to_row(state, ctx.cfg, target, ctx.now);
                 }
             }
             Hit::Overview(t) => {
@@ -589,7 +619,7 @@ pub(crate) fn handle_pointer(
                     // Группа (или юнит, если групп нет).
                     let gb = u64::from(ctx.cfg.group_bytes).max(g.unit_bytes as u64);
                     let lo = offset - offset % gb;
-                    select_range(ctx, state, events, lo, lo + gb);
+                    select_range(ctx, state, events, lo, lo.saturating_add(gb));
                 }
             }
             Hit::Address(row_off) => {
@@ -598,7 +628,7 @@ pub(crate) fn handle_pointer(
                 events.copied = true;
                 state.flash = Some(crate::state::Flash {
                     lo: row_off,
-                    hi: (row_off + g.bpr as u64).min(ctx.len),
+                    hi: row_off.saturating_add(g.bpr as u64).min(ctx.len),
                     t0: ctx.now,
                 });
             }
@@ -610,7 +640,7 @@ pub(crate) fn handle_pointer(
         && let Hit::Cell { offset, .. } = hit
     {
         let lo = offset - offset % g.bpr as u64;
-        select_range(ctx, state, events, lo, lo + g.bpr as u64);
+        select_range(ctx, state, events, lo, lo.saturating_add(g.bpr as u64));
     }
 }
 
@@ -668,10 +698,10 @@ pub(crate) fn handle_keyboard(
         ensure_cursor_visible(ctx, state);
     }
     if pressed(ui, &km.find_prev) {
-        search_step(ctx, state, events, false);
+        search_step(state, false);
     }
     if pressed(ui, &km.find_next) {
-        search_step(ctx, state, events, true);
+        search_step(state, true);
     }
     if pressed(ui, &km.goto) {
         state.request_goto();
@@ -748,15 +778,14 @@ pub(crate) fn handle_keyboard(
         && cfg.edit != EditMode::ReadOnly
         && len > 0
     {
-        let (lo, hi) = state.sel.unwrap_or((state.cursor, state.cursor + 1));
-        let mut changed = false;
-        for off in lo..hi.min(len).min(lo + (1 << 20)) {
-            changed |= state.revert_byte(ctx.source, off, ctx.now);
-        }
+        let (lo, hi) = state
+            .sel
+            .unwrap_or((state.cursor, state.cursor.saturating_add(1)));
         if let Some(es) = state.editing.as_mut() {
             es.nibble = None;
         }
-        if changed {
+        // Одна запись undo на все патчи диапазона, обход — только по ним.
+        if state.revert_range(lo, hi.min(len), ctx.now) {
             events.patches_changed = true;
         }
     }
@@ -795,20 +824,26 @@ pub(crate) fn handle_keyboard(
     if len > 0 {
         let step = ctx.step(state.column);
         let cur = state.cursor;
-        let page = (f64::from(ctx.rows_fitting.floor().max(1.0)) as u64) * bpr;
+        let page = (f64::from(ctx.rows_fitting.floor().max(1.0)) as u64).saturating_mul(bpr);
         let n_right = pressed_count(ui, &km.right) as u64;
         if n_right > 0 {
             move_cursor(
                 ctx,
                 state,
                 events,
-                cur.saturating_add(step * n_right),
+                cur.saturating_add(step.saturating_mul(n_right)),
                 shift,
             );
         }
         let n_left = pressed_count(ui, &km.left) as u64;
         if n_left > 0 {
-            move_cursor(ctx, state, events, cur.saturating_sub(step * n_left), shift);
+            move_cursor(
+                ctx,
+                state,
+                events,
+                cur.saturating_sub(step.saturating_mul(n_left)),
+                shift,
+            );
         }
         let n_down = pressed_count(ui, &km.down) as u64;
         if n_down > 0 {
@@ -824,23 +859,24 @@ pub(crate) fn handle_keyboard(
         }
         let n_up = pressed_count(ui, &km.up) as u64;
         if n_up > 0 {
-            let t = cur.saturating_sub(bpr * n_up);
-            move_cursor(
-                ctx,
-                state,
-                events,
-                if cur < bpr * n_up { cur % bpr } else { t },
-                shift,
-            );
+            let back = bpr.saturating_mul(n_up);
+            let t = if cur < back { cur % bpr } else { cur - back };
+            move_cursor(ctx, state, events, t, shift);
         }
         let n_pd = pressed_count(ui, &km.page_down) as u64;
         if n_pd > 0 {
-            let t = cur.saturating_add(page * n_pd).min(len - 1);
+            let t = cur.saturating_add(page.saturating_mul(n_pd)).min(len - 1);
             move_cursor(ctx, state, events, t, shift);
         }
         let n_pu = pressed_count(ui, &km.page_up) as u64;
         if n_pu > 0 {
-            move_cursor(ctx, state, events, cur.saturating_sub(page * n_pu), shift);
+            move_cursor(
+                ctx,
+                state,
+                events,
+                cur.saturating_sub(page.saturating_mul(n_pu)),
+                shift,
+            );
         }
         if pressed(ui, &km.doc_start) {
             move_cursor(ctx, state, events, 0, shift);
@@ -861,7 +897,6 @@ pub(crate) fn handle_keyboard(
     // ── Текстовый ввод и вставка. ────────────────────────────────────
     let mut texts: Vec<String> = Vec::new();
     let mut pastes: Vec<String> = Vec::new();
-    let paste_shortcut = km.paste;
     let wants_text = len > 0 && (state.editing.is_some() || cfg.edit == EditMode::Direct);
     ui.input_mut(|i| {
         i.events.retain(|e| match e {
@@ -876,10 +911,9 @@ pub(crate) fn handle_keyboard(
             _ => true,
         });
     });
-    if pressed(ui, &paste_shortcut) {
-        // Платформа обычно шлёт `Event::Paste`; на случай отсутствия —
-        // без данных буфера ничего не делаем.
-    }
+    // Сам шорткат вставки поглощается: данные приходят `Event::Paste`,
+    // а клавиша не должна уйти соседним виджетам.
+    let _ = pressed(ui, &km.paste);
     for t in pastes {
         paste_text(ctx, state, events, &t);
     }
@@ -938,12 +972,7 @@ fn type_char(ctx: &FrameCtx<'_>, state: &mut HexState, events: &mut HexEvents, c
                     ) {
                         events.patches_changed = true;
                     }
-                    if state.cursor + 1 < ctx.len {
-                        state.cursor += 1;
-                        state.anchor = state.cursor;
-                        events.cursor_moved = Some(ctx.addr(state.cursor));
-                        ensure_cursor_visible(ctx, state);
-                    }
+                    advance_after_edit(ctx, state, events);
                 }
             }
         }
@@ -951,33 +980,29 @@ fn type_char(ctx: &FrameCtx<'_>, state: &mut HexState, events: &mut HexEvents, c
             if !ctx.cfg.text_editable() || ch.is_control() {
                 return;
             }
-            let Some(byte) = (if (ch as u32) < 256 {
-                Some(ch as u32 as u8)
-            } else {
-                None
-            }) else {
+            let Ok(byte) = u8::try_from(u32::from(ch)) else {
                 return;
             };
             if state.write_bytes_kind(ctx.source, state.cursor, &[byte], EditKind::Text, ctx.now) {
                 events.patches_changed = true;
             }
-            if state.cursor + 1 < ctx.len {
-                state.cursor += 1;
-                state.anchor = state.cursor;
-                events.cursor_moved = Some(ctx.addr(state.cursor));
-                ensure_cursor_visible(ctx, state);
-            }
+            advance_after_edit(ctx, state, events);
         }
     }
 }
 
+/// Курсор на следующий байт после ввода (кроме последнего байта).
+fn advance_after_edit(ctx: &FrameCtx<'_>, state: &mut HexState, events: &mut HexEvents) {
+    if state.cursor.saturating_add(1) < ctx.len {
+        state.cursor += 1;
+        state.anchor = state.cursor;
+        events.cursor_moved = Some(ctx.addr(state.cursor));
+        ensure_cursor_visible(ctx, state);
+    }
+}
+
 /// F3 / Shift+F3.
-pub(crate) fn search_step(
-    ctx: &FrameCtx<'_>,
-    state: &mut HexState,
-    events: &mut HexEvents,
-    forward: bool,
-) {
+pub(crate) fn search_step(state: &mut HexState, forward: bool) {
     if state.search.results.is_empty() {
         return;
     }
@@ -997,7 +1022,6 @@ pub(crate) fn search_step(
         flash: true,
         align: ScrollAlign::Center,
     });
-    let _ = (ctx, events);
 }
 
 #[cfg(test)]
@@ -1037,7 +1061,7 @@ mod tests {
             first: 0,
             frac: 0.0,
             last: 1,
-            max_scroll: 0.0,
+            max_scroll: ScrollPos::ZERO,
             rows_fitting: 10.0,
         };
         assert_eq!(address_literal(&ctx, 0x1234), "0x00001234");

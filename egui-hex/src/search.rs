@@ -3,14 +3,17 @@
 //! `SearchJob` — чистая state-machine: `step(source, patches, budget)`
 //! читает чанки, накладывает патчи и ищет; виджет вызывает её каждый кадр
 //! с бюджетом `cfg.search.budget_ms`, потребитель может гонять на своём
-//! потоке. Результаты отсортированы по построению; при `cap` дальше — только
-//! счётчик `total`.
+//! потоке. Бюджет проверяется и внутри чанка (дырки источника без
+//! [`HexSource::next_readable`] стоят вызов `read` на байт). Область —
+//! весь источник или диапазон ([`SearchScope`]), обход — вперёд или назад;
+//! при `cap` дальше — только счётчик `total`.
 
+use std::ops::Range;
 use std::time::{Duration, Instant};
 
 use crate::config::{Endian, TextEncoding};
 use crate::patches::Patches;
-use crate::source::HexSource;
+use crate::source::{HexSource, read_holes};
 
 /// Что ищем.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -28,6 +31,47 @@ pub enum SearchQuery {
         width: u8,
         endian: Endian,
     },
+}
+
+/// Где и в каком направлении искать.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct SearchScope {
+    /// Диапазон смещений (`None` — весь источник). Совпадение должно лежать
+    /// в нём целиком.
+    pub range: Option<Range<u64>>,
+    /// Обход от конца диапазона к началу: при `cap`/`first_only`
+    /// сохраняются совпадения, ближайшие к концу («найти предыдущее»).
+    pub backward: bool,
+    /// Остановиться на первом совпадении по ходу обхода — «найти
+    /// следующее/предыдущее» без прохода по всему источнику.
+    pub first_only: bool,
+}
+
+impl SearchScope {
+    /// Ближайшее совпадение после смещения (`from` исключительно).
+    #[must_use]
+    pub fn next_after(from: u64, len: u64) -> Self {
+        Self {
+            range: Some(from.saturating_add(1).min(len)..len),
+            backward: false,
+            first_only: true,
+        }
+    }
+
+    /// Ближайшее совпадение, начинающееся до смещения `before`. Совпадение
+    /// может заходить за `before` — ищется в `[0, before + plen - 1)`,
+    /// поэтому длина образца нужна заранее.
+    #[must_use]
+    pub fn prev_before(before: u64, pattern_len: usize, len: u64) -> Self {
+        let end = before
+            .saturating_add(pattern_len.saturating_sub(1) as u64)
+            .min(len);
+        Self {
+            range: Some(0..end),
+            backward: true,
+            first_only: true,
+        }
+    }
 }
 
 /// Образец: `bytes[i] & mask[i]` должно совпасть с `data & mask[i]`.
@@ -99,9 +143,14 @@ impl Pattern {
         Ok(Self { bytes, mask })
     }
 
-    /// Текст в байтах кодировки; без регистра — маска `0xDF` на буквах ASCII.
-    #[must_use]
-    pub fn from_text(text: &str, encoding: TextEncoding, ignore_case: bool) -> Self {
+    /// Текст в байтах кодировки; без регистра — маска `0xDF` на буквах
+    /// ASCII. Символ, непредставимый в однобайтовой кодировке, — ошибка
+    /// (раньше молча становился `?` и искалось не то).
+    pub fn from_text(
+        text: &str,
+        encoding: TextEncoding,
+        ignore_case: bool,
+    ) -> Result<Self, String> {
         let mut bytes = Vec::with_capacity(text.len() * 2);
         let mut mask = Vec::with_capacity(text.len() * 2);
         let push = |bytes: &mut Vec<u8>, mask: &mut Vec<u8>, b: u8, letter: bool| {
@@ -116,11 +165,9 @@ impl Pattern {
         match encoding {
             TextEncoding::Ascii | TextEncoding::Latin1 => {
                 for c in text.chars() {
-                    let b = if (c as u32) < 256 {
-                        c as u32 as u8
-                    } else {
-                        b'?'
-                    };
+                    let b = u8::try_from(u32::from(c)).map_err(|_| {
+                        format!("символ «{c}» не представим в {}", encoding.label())
+                    })?;
                     push(&mut bytes, &mut mask, b, c.is_ascii_alphabetic());
                 }
             }
@@ -133,20 +180,29 @@ impl Pattern {
                     }
                 }
             }
-            TextEncoding::Utf16Le => {
+            TextEncoding::Utf16Le | TextEncoding::Utf16Be => {
+                let be = encoding == TextEncoding::Utf16Be;
                 for c in text.chars() {
                     let mut units = [0u16; 2];
                     let n = c.encode_utf16(&mut units).len();
+                    let letter = c.is_ascii_alphabetic();
                     for u in &units[..n] {
                         let [lo, hi] = u.to_le_bytes();
-                        push(&mut bytes, &mut mask, lo, c.is_ascii_alphabetic());
-                        bytes.push(hi);
-                        mask.push(0xFF);
+                        // Маска регистра — на младшем байте код-юнита.
+                        if be {
+                            bytes.push(hi);
+                            mask.push(0xFF);
+                            push(&mut bytes, &mut mask, lo, letter);
+                        } else {
+                            push(&mut bytes, &mut mask, lo, letter);
+                            bytes.push(hi);
+                            mask.push(0xFF);
+                        }
                     }
                 }
             }
         }
-        Self { bytes, mask }
+        Ok(Self { bytes, mask })
     }
 
     /// Целое заданной ширины.
@@ -185,7 +241,7 @@ impl Pattern {
                 if text.is_empty() {
                     return Err("пустая строка".to_owned());
                 }
-                Ok(Self::from_text(text, *encoding, *ignore_case))
+                Self::from_text(text, *encoding, *ignore_case)
             }
             SearchQuery::Integer {
                 value,
@@ -232,13 +288,30 @@ impl Pattern {
     }
 }
 
+/// Блок обратного обхода: начала `[lo, hi)` проверяются вперёд
+/// (с `next`), находки копятся и сбрасываются в результаты по убыванию,
+/// когда блок пройден целиком.
+#[derive(Clone, Debug)]
+struct BackBlock {
+    lo: u64,
+    hi: u64,
+    next: u64,
+    hits: Vec<u64>,
+}
+
 /// Задача поиска по источнику с бюджетом времени.
 #[derive(Clone, Debug)]
 pub struct SearchJob {
     pattern: Pattern,
-    /// Следующее смещение чанка.
+    /// Область `[start, end)`.
+    start: u64,
+    end: u64,
+    /// Вперёд — начало следующего чанка; назад — верх ещё не пройденной
+    /// части.
     pos: u64,
-    len: u64,
+    backward: bool,
+    first_only: bool,
+    block: Option<BackBlock>,
     chunk: Vec<u8>,
     valid: Vec<bool>,
     chunk_size: usize,
@@ -249,19 +322,41 @@ pub struct SearchJob {
 }
 
 impl SearchJob {
+    /// Поиск по всему источнику вперёд.
     #[must_use]
     pub fn new(pattern: Pattern, len: u64, cap: usize, chunk_size: usize) -> Self {
-        let done = pattern.is_empty() || len < pattern.len() as u64;
+        Self::with_scope(pattern, len, &SearchScope::default(), cap, chunk_size)
+    }
+
+    /// Поиск в области `scope` (диапазон зажимается в `[0, len)`).
+    #[must_use]
+    pub fn with_scope(
+        pattern: Pattern,
+        len: u64,
+        scope: &SearchScope,
+        cap: usize,
+        chunk_size: usize,
+    ) -> Self {
+        let (start, end) = scope
+            .range
+            .as_ref()
+            .map_or((0, len), |r| (r.start.min(len), r.end.min(len)));
+        let end = end.max(start);
+        let done = pattern.is_empty() || end - start < pattern.len() as u64;
         Self {
             pattern,
-            pos: 0,
-            len,
+            start,
+            end,
+            pos: if scope.backward { end } else { start },
+            backward: scope.backward,
+            first_only: scope.first_only,
+            block: None,
             chunk: Vec::new(),
             valid: Vec::new(),
             chunk_size: chunk_size.max(4096),
             results: Vec::new(),
             total: 0,
-            cap,
+            cap: if scope.first_only { 1 } else { cap },
             done,
         }
     }
@@ -272,59 +367,161 @@ impl SearchJob {
         if self.done {
             return true;
         }
-        let t0 = Instant::now();
-        let plen = self.pattern.len();
-        let overlap = plen - 1;
+        let deadline = Instant::now() + budget;
         loop {
-            if self.pos + plen as u64 > self.len {
+            let finished = if self.backward {
+                self.step_backward(source, patches, deadline)
+            } else {
+                self.step_forward(source, patches, deadline)
+            };
+            if finished {
                 self.done = true;
                 break;
             }
-            let want = (self.chunk_size + overlap).min((self.len - self.pos) as usize);
-            self.chunk.resize(want, 0);
-            self.valid.resize(want, true);
-            // Дырки читаем как нули; совпадения, задевающие дырку, пропускаем.
-            let _ =
-                crate::source::read_with_holes(source, self.pos, &mut self.chunk, &mut self.valid);
-            patches.apply_to(&mut self.chunk, self.pos);
-            if !patches.is_empty() {
-                for (off, _, _) in patches.range(self.pos..self.pos + want as u64) {
-                    self.valid[(off - self.pos) as usize] = true;
-                }
-            }
-            let valid = &self.valid;
-            let any_hole = valid.iter().any(|&v| !v);
-            let base = self.pos;
-            // Совпадения с началом в последних `overlap` байтах найдёт
-            // следующий чанк.
-            let limit = want.saturating_sub(overlap);
-            let is_last = self.pos + want as u64 >= self.len;
-            let results = &mut self.results;
-            let total = &mut self.total;
-            let cap = self.cap;
-            self.pattern.find_all(&self.chunk, |i| {
-                if i >= limit && !is_last {
-                    return false;
-                }
-                if any_hole && valid[i..i + plen].iter().any(|&v| !v) {
-                    return true;
-                }
-                *total += 1;
-                if results.len() < cap {
-                    results.push(base + i as u64);
-                }
-                true
-            });
-            self.pos += limit.max(1) as u64;
-            if is_last {
-                self.done = true;
-                break;
-            }
-            if t0.elapsed() >= budget {
+            if Instant::now() >= deadline {
                 break;
             }
         }
         self.done
+    }
+
+    /// Прочитать `[from, from + want)` в чанк с патчами; возвращает длину
+    /// пройденного (дедлайн может оборвать чтение, но не раньше длины
+    /// образца).
+    fn fill(
+        &mut self,
+        source: &dyn HexSource,
+        patches: &Patches,
+        from: u64,
+        want: usize,
+        deadline: Instant,
+    ) -> usize {
+        self.chunk.resize(want, 0);
+        self.valid.resize(want, false);
+        let plen = self.pattern.len();
+        let r = read_holes(
+            source,
+            from,
+            &mut self.chunk,
+            Some(&mut self.valid),
+            Some((deadline, plen)),
+        );
+        let got = r.covered;
+        self.chunk.truncate(got);
+        self.valid.truncate(got);
+        patches.apply_to(&mut self.chunk, from);
+        for (off, _, new) in patches.segments(from..from + got as u64) {
+            let i = (off - from) as usize;
+            self.valid[i..i + new.len()].fill(true);
+        }
+        got
+    }
+
+    /// Совпадения с началом `< limit` в текущем чанке (без задевающих
+    /// дырку). `f(i)` — `false` останавливает обход.
+    fn scan(&self, limit: usize, mut f: impl FnMut(usize) -> bool) {
+        let plen = self.pattern.len();
+        let valid = &self.valid;
+        let any_hole = valid.iter().any(|&v| !v);
+        self.pattern.find_all(&self.chunk, |i| {
+            if i >= limit {
+                return false;
+            }
+            if any_hole && valid[i..i + plen].iter().any(|&v| !v) {
+                return true;
+            }
+            f(i)
+        });
+    }
+
+    /// Один чанк вперёд. `true` — задача завершена.
+    fn step_forward(&mut self, source: &dyn HexSource, patches: &Patches, dl: Instant) -> bool {
+        let plen = self.pattern.len();
+        let overlap = plen - 1;
+        if self.end - self.pos < plen as u64 {
+            return true;
+        }
+        let want = ((self.chunk_size + overlap) as u64).min(self.end - self.pos) as usize;
+        let pos = self.pos;
+        let got = self.fill(source, patches, pos, want, dl);
+        let is_last = pos + got as u64 >= self.end;
+        // Совпадения с началом в последних `overlap` байтах найдёт
+        // следующий чанк.
+        let limit = if is_last {
+            got
+        } else {
+            got.saturating_sub(overlap)
+        };
+        let mut hits = Vec::new();
+        let first_only = self.first_only;
+        self.scan(limit, |i| {
+            hits.push(pos + i as u64);
+            !first_only
+        });
+        for h in hits {
+            self.total += 1;
+            if self.results.len() < self.cap {
+                self.results.push(h);
+            }
+        }
+        self.pos += limit.max(1) as u64;
+        is_last || (self.first_only && !self.results.is_empty())
+    }
+
+    /// Шаг назад: блоки от конца области, внутри блока — вперёд (так
+    /// дедлайн может оборвать блок на середине без потери места).
+    fn step_backward(&mut self, source: &dyn HexSource, patches: &Patches, dl: Instant) -> bool {
+        let plen = self.pattern.len();
+        let overlap = plen - 1;
+        let mut b = match self.block.take() {
+            Some(b) => b,
+            None => {
+                // Начала `[lo, hi)`: совпадение должно кончаться до `end`.
+                let hi = self.pos.min(self.end - (plen as u64 - 1));
+                if hi <= self.start {
+                    return true;
+                }
+                let lo = hi.saturating_sub(self.chunk_size as u64).max(self.start);
+                BackBlock {
+                    lo,
+                    hi,
+                    next: lo,
+                    hits: Vec::new(),
+                }
+            }
+        };
+        let read_end = (b.hi + overlap as u64).min(self.end);
+        let want = (read_end - b.next) as usize;
+        let got = self.fill(source, patches, b.next, want, dl);
+        let reached = b.next + got as u64 >= read_end;
+        let span = (b.hi - b.next) as usize;
+        let limit = if reached {
+            span
+        } else {
+            got.saturating_sub(overlap).min(span)
+        };
+        let base = b.next;
+        self.scan(limit, |i| {
+            b.hits.push(base + i as u64);
+            true
+        });
+        b.next += limit.max(1) as u64;
+        if b.next < b.hi {
+            self.block = Some(b);
+            return false;
+        }
+        // Блок пройден: находки — по убыванию.
+        for &h in b.hits.iter().rev() {
+            self.total += 1;
+            if self.results.len() < self.cap {
+                self.results.push(h);
+            }
+            if self.first_only {
+                return true;
+            }
+        }
+        self.pos = b.lo;
+        b.lo <= self.start
     }
 
     #[must_use]
@@ -335,16 +532,30 @@ impl SearchJob {
     /// Доля пройденного `0..=1`.
     #[must_use]
     pub fn progress(&self) -> f32 {
-        if self.done || self.len == 0 {
-            1.0
-        } else {
-            (self.pos as f64 / self.len as f64).clamp(0.0, 1.0) as f32
+        let span = self.end - self.start;
+        if self.done || span == 0 {
+            return 1.0;
         }
+        let passed = if self.backward {
+            let inner = self.block.as_ref().map_or(0, |b| b.next - b.lo);
+            (self.end - self.pos) + inner
+        } else {
+            self.pos - self.start
+        };
+        (passed as f64 / span as f64).clamp(0.0, 1.0) as f32
     }
 
+    /// Найденные начала в порядке обхода: вперёд — по возрастанию, назад —
+    /// по убыванию.
     #[must_use]
     pub fn results(&self) -> &[u64] {
         &self.results
+    }
+
+    /// Обход назад.
+    #[must_use]
+    pub fn is_backward(&self) -> bool {
+        self.backward
     }
 
     #[must_use]
@@ -367,6 +578,8 @@ impl SearchJob {
 #[derive(Clone, Debug, Default)]
 pub struct SearchState {
     pub query: Option<SearchQuery>,
+    /// Область последнего запуска.
+    pub scope: SearchScope,
     pub pattern: Pattern,
     /// Отсортированные начала совпадений (смещения), ≤ cap.
     pub results: Vec<u64>,
@@ -376,8 +589,11 @@ pub struct SearchState {
     pub current: Option<usize>,
     pub job: Option<SearchJob>,
     pub error: Option<String>,
-    /// Ключ актуальности результатов: версии источника и патчей.
+    /// Ключ актуальности результатов: длина и версия источника, версия
+    /// патчей на момент завершения.
     pub(crate) key: Option<(u64, u64, u64)>,
+    /// Сколько результатов задачи уже перенесено в `results`.
+    synced: usize,
 }
 
 impl SearchState {
@@ -399,6 +615,7 @@ impl SearchState {
 
     pub fn clear(&mut self) {
         self.query = None;
+        self.scope = SearchScope::default();
         self.pattern = Pattern::default();
         self.results.clear();
         self.total = 0;
@@ -406,32 +623,44 @@ impl SearchState {
         self.job = None;
         self.error = None;
         self.key = None;
+        self.synced = 0;
     }
 
     /// Запустить поиск.
-    pub(crate) fn start(&mut self, query: SearchQuery, len: u64, cap: usize, chunk: usize) {
+    pub(crate) fn start(
+        &mut self,
+        query: SearchQuery,
+        scope: SearchScope,
+        len: u64,
+        cap: usize,
+        chunk: usize,
+    ) {
         self.results.clear();
         self.total = 0;
         self.current = None;
         self.error = None;
+        self.synced = 0;
+        // Ключ прошлой задачи к новой не относится: пока новая идёт,
+        // «устарели» не показываем.
+        self.key = None;
         match Pattern::from_query(&query) {
             Ok(p) => {
-                self.job = Some(SearchJob::new(p.clone(), len, cap, chunk));
+                self.job = Some(SearchJob::with_scope(p.clone(), len, &scope, cap, chunk));
                 self.pattern = p;
             }
             Err(e) => {
                 self.job = None;
                 self.pattern = Pattern::default();
                 self.error = Some(e);
-                // Инвариант: `key` валиден только с непустой pattern.
-                self.key = None;
             }
         }
         self.query = Some(query);
+        self.scope = scope;
     }
 
-    /// Шаг задачи; синхронизирует результаты. Возвращает `true`, если
-    /// задача завершилась в этом вызове.
+    /// Шаг задачи; синхронизирует результаты (только новые — без копии
+    /// всего списка каждый кадр). Возвращает `true`, если задача
+    /// завершилась в этом вызове.
     pub(crate) fn tick(
         &mut self,
         source: &dyn HexSource,
@@ -445,9 +674,19 @@ impl SearchState {
             return false;
         }
         let done = job.step(source, patches, budget);
-        // Результаты видны по мере накопления.
-        self.results.clear();
-        self.results.extend_from_slice(job.results());
+        let fresh = &job.results()[self.synced.min(job.results().len())..];
+        if job.is_backward() {
+            // Назад находки идут по убыванию и все меньше уже известных.
+            let n = fresh.len();
+            self.results.splice(0..0, fresh.iter().rev().copied());
+            // Индекс текущего сдвигается вместе с префиксом.
+            if let Some(c) = self.current.as_mut() {
+                *c += n;
+            }
+        } else {
+            self.results.extend_from_slice(fresh);
+        }
+        self.synced = job.results().len();
         self.total = job.total();
         if done {
             self.key = Some((source.len(), source.version(), patches.version()));
@@ -495,19 +734,19 @@ mod tests {
 
     #[test]
     fn text_patterns() {
-        let p = Pattern::from_text("Ab1", TextEncoding::Ascii, false);
+        let p = Pattern::from_text("Ab1", TextEncoding::Ascii, false).unwrap();
         assert_eq!(p.bytes, b"Ab1");
         assert_eq!(p.mask, vec![0xFF; 3]);
-        let p = Pattern::from_text("Ab1", TextEncoding::Ascii, true);
+        let p = Pattern::from_text("Ab1", TextEncoding::Ascii, true).unwrap();
         assert_eq!(p.bytes, vec![b'A' & 0xDF, b'b' & 0xDF, b'1']);
         assert_eq!(p.mask, vec![0xDF, 0xDF, 0xFF]);
         assert!(p.matches_at(b"aB1"));
         assert!(!p.matches_at(b"aB2"));
-        let p = Pattern::from_text("Hi", TextEncoding::Utf16Le, false);
+        let p = Pattern::from_text("Hi", TextEncoding::Utf16Le, false).unwrap();
         assert_eq!(p.bytes, vec![b'H', 0, b'i', 0]);
-        let p = Pattern::from_text("é", TextEncoding::Utf8, false);
+        let p = Pattern::from_text("é", TextEncoding::Utf8, false).unwrap();
         assert_eq!(p.bytes, "é".as_bytes());
-        let p = Pattern::from_text("é", TextEncoding::Latin1, false);
+        let p = Pattern::from_text("é", TextEncoding::Latin1, false).unwrap();
         assert_eq!(p.bytes, vec![0xE9]);
     }
 
@@ -635,7 +874,13 @@ mod tests {
     #[test]
     fn state_navigation() {
         let mut s = SearchState::default();
-        s.start(SearchQuery::Hex("01".into()), 8, 100, 4096);
+        s.start(
+            SearchQuery::Hex("01".into()),
+            SearchScope::default(),
+            8,
+            100,
+            4096,
+        );
         let data = vec![1u8, 0, 1, 0, 0, 1, 0, 0];
         assert!(s.running());
         assert!(s.tick(&data, &Patches::new(), Duration::from_secs(1)));
@@ -648,7 +893,13 @@ mod tests {
         assert_eq!(s.prev_from(0), Some(2), "циклически");
         s.current = Some(1);
         assert_eq!(s.current_offset(), Some(2));
-        s.start(SearchQuery::Hex("zz".into()), 8, 100, 4096);
+        s.start(
+            SearchQuery::Hex("zz".into()),
+            SearchScope::default(),
+            8,
+            100,
+            4096,
+        );
         assert!(s.error.is_some());
         assert!(!s.running());
         s.clear();
@@ -660,13 +911,182 @@ mod tests {
         // Регрессия: инвариант «key валиден только при непустой pattern».
         let mut s = SearchState::default();
         // Валидный запуск -> устанавливается ключ.
-        s.start(SearchQuery::Hex("01".into()), 8, 100, 4096);
+        s.start(
+            SearchQuery::Hex("01".into()),
+            SearchScope::default(),
+            8,
+            100,
+            4096,
+        );
         let data = vec![1u8, 0, 1, 0, 0, 1, 0, 0];
         let _ = s.tick(&data, &Patches::new(), Duration::from_secs(1));
         assert!(s.key.is_some(), "успешный поиск сохраняет ключ");
         // Плохая маска — ошибка; key должен обнулиться.
-        s.start(SearchQuery::Hex("zz".into()), 8, 100, 4096);
+        s.start(
+            SearchQuery::Hex("zz".into()),
+            SearchScope::default(),
+            8,
+            100,
+            4096,
+        );
         assert!(s.error.is_some());
         assert!(s.key.is_none(), "ключ сброшен при ошибке pattern");
+    }
+
+    #[test]
+    fn restart_resets_stale_key_while_new_job_runs() {
+        let data = vec![1u8, 0, 1, 0];
+        let mut s = SearchState::default();
+        s.start(
+            SearchQuery::Hex("01".into()),
+            SearchScope::default(),
+            4,
+            100,
+            4096,
+        );
+        let _ = s.tick(&data, &Patches::new(), Duration::from_secs(1));
+        assert!(s.key.is_some());
+        s.start(
+            SearchQuery::Hex("00".into()),
+            SearchScope::default(),
+            4,
+            100,
+            4096,
+        );
+        assert!(s.key.is_none(), "ключ прошлой задачи не относится к новой");
+    }
+
+    #[test]
+    fn unrepresentable_text_is_an_error_not_question_marks() {
+        let e = Pattern::from_text("aЖ", TextEncoding::Ascii, false).unwrap_err();
+        assert!(e.contains('Ж'), "{e}");
+        let q = SearchQuery::Text {
+            text: "€".into(),
+            encoding: TextEncoding::Latin1,
+            ignore_case: false,
+        };
+        assert!(Pattern::from_query(&q).is_err());
+    }
+
+    #[test]
+    fn utf16be_pattern_and_case_mask() {
+        let p = Pattern::from_text("Hi", TextEncoding::Utf16Be, true).unwrap();
+        assert_eq!(p.bytes, vec![0, b'H' & 0xDF, 0, b'I' & 0xDF]);
+        assert_eq!(p.mask, vec![0xFF, 0xDF, 0xFF, 0xDF]);
+        assert!(p.matches_at(&[0, b'h', 0, b'I']));
+        assert!(!p.matches_at(&[b'h', 0, b'i', 0]));
+    }
+
+    fn run(job: &mut SearchJob, data: &dyn HexSource) {
+        let mut n = 0;
+        while !job.step(data, &Patches::new(), Duration::from_micros(20)) {
+            n += 1;
+            assert!(n < 100_000);
+        }
+    }
+
+    #[test]
+    fn scoped_search_finds_only_matches_fully_inside_range() {
+        let mut data = vec![0u8; 20_000];
+        for p in [10usize, 100, 5000, 9998, 15_000] {
+            data[p] = 0xAB;
+            data[p + 1] = 0xCD;
+        }
+        let pat = Pattern::parse_hex("AB CD").unwrap();
+        let scope = SearchScope {
+            range: Some(100..9999),
+            ..SearchScope::default()
+        };
+        let mut job = SearchJob::with_scope(pat, 20_000, &scope, 100, 4096);
+        run(&mut job, &data);
+        assert_eq!(job.results(), &[100, 5000], "9998 выходит за конец области");
+    }
+
+    #[test]
+    fn backward_search_matches_forward_in_reverse_across_chunks() {
+        let mut data = vec![0u8; 50_000];
+        let pos = [0usize, 4093, 4096, 8190, 12_000, 49_997];
+        for &p in &pos {
+            data[p..p + 3].copy_from_slice(&[0xDE, 0xAD, 0xBE]);
+        }
+        let pat = Pattern::parse_hex("DE AD BE").unwrap();
+        let mut fwd = SearchJob::new(pat.clone(), 50_000, 1000, 4096);
+        run(&mut fwd, &data);
+        let scope = SearchScope {
+            backward: true,
+            ..SearchScope::default()
+        };
+        let mut back = SearchJob::with_scope(pat.clone(), 50_000, &scope, 1000, 4096);
+        run(&mut back, &data);
+        let mut rev: Vec<u64> = back.results().to_vec();
+        rev.reverse();
+        assert_eq!(rev, fwd.results());
+        assert_eq!(back.total(), pos.len() as u64);
+        // «Найти предыдущее» от 12 000: ближайшее начало левее — 8190.
+        let prev = SearchScope::prev_before(12_000, pat.len(), 50_000);
+        let mut job = SearchJob::with_scope(pat.clone(), 50_000, &prev, 1000, 4096);
+        run(&mut job, &data);
+        assert_eq!(job.results(), &[8190]);
+        // …а совпадение, начинающееся ровно левее границы и заходящее за
+        // неё, тоже находится.
+        let prev = SearchScope::prev_before(12_001, pat.len(), 50_000);
+        let mut job = SearchJob::with_scope(pat.clone(), 50_000, &prev, 1000, 4096);
+        run(&mut job, &data);
+        assert_eq!(job.results(), &[12_000]);
+        // «Найти следующее» от 4093: 4096.
+        let next = SearchScope::next_after(4093, 50_000);
+        let mut job = SearchJob::with_scope(pat, 50_000, &next, 1000, 4096);
+        run(&mut job, &data);
+        assert_eq!(job.results(), &[4096]);
+        assert_eq!(job.total(), 1, "first_only не идёт дальше");
+    }
+
+    #[test]
+    fn state_mirrors_backward_results_in_ascending_order() {
+        let mut data = vec![0u8; 30_000];
+        for p in [5usize, 9000, 20_000] {
+            data[p] = 0x77;
+        }
+        let mut s = SearchState::default();
+        let scope = SearchScope {
+            backward: true,
+            ..SearchScope::default()
+        };
+        s.start(SearchQuery::Hex("77".into()), scope, 30_000, 100, 4096);
+        let mut n = 0;
+        while !s.tick(&data, &Patches::new(), Duration::from_micros(5)) {
+            n += 1;
+            assert!(n < 100_000);
+            assert!(s.results.windows(2).all(|w| w[0] < w[1]), "по возрастанию");
+        }
+        assert_eq!(s.results, vec![5, 9000, 20_000]);
+    }
+
+    #[test]
+    fn search_budget_holds_inside_a_chunk_of_holes() {
+        use std::cell::Cell;
+        // Источник без карты дырок и сплошная дырка: байт за вызов `read`.
+        struct Hole(Cell<u64>);
+        impl HexSource for Hole {
+            fn len(&self) -> u64 {
+                1 << 40
+            }
+            fn read(&self, _: u64, _: &mut [u8]) -> usize {
+                self.0.set(self.0.get() + 1);
+                0
+            }
+        }
+        let src = Hole(Cell::new(0));
+        let pat = Pattern::parse_hex("AA").unwrap();
+        let mut job = SearchJob::new(pat, 1 << 40, 10, 1 << 20);
+        let t = Instant::now();
+        assert!(!job.step(&src, &Patches::new(), Duration::from_millis(2)));
+        assert!(
+            t.elapsed() < Duration::from_millis(500),
+            "{:?}",
+            t.elapsed()
+        );
+        assert!(src.0.get() < (1 << 20), "чанк прерван бюджетом");
+        assert!(job.progress() > 0.0);
     }
 }

@@ -1,5 +1,7 @@
 //! События кадра, цели контекстного меню, подсказки.
 
+use std::ops::Range;
+
 use egui::Pos2;
 
 use crate::regions::RegionId;
@@ -50,12 +52,19 @@ pub struct HexEvents {
     pub goto_out_of_range: Option<u64>,
     /// Совершён переход (goto/история/поиск/закладка) — на адрес.
     pub navigated: Option<u64>,
-    /// Видимый диапазон строк изменился.
-    pub viewport_changed: bool,
+    /// Видимый диапазон строк изменился: новые адреса `[начало первой
+    /// строки, конец последней)` — для обратной синхронизации (листинг
+    /// следует за hex-видом).
+    pub viewport_changed: Option<Range<u64>>,
     /// Задача поиска завершилась в этом кадре.
     pub search_finished: bool,
     /// Что-то скопировано в буфер.
     pub copied: bool,
+    /// Копирование обрезано до `HexConfig::copy_limit` (в буфере — начало).
+    pub copy_truncated: bool,
+    /// Вставка отклонена целиком: больше `HexConfig::paste_limit` или
+    /// содержит символ, непредставимый в кодировке текста.
+    pub paste_rejected: bool,
     pub bookmarks_changed: bool,
     /// Строк нарисовано.
     pub shown_rows: usize,

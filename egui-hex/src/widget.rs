@@ -8,6 +8,8 @@
 use std::time::Duration;
 
 use egui::{CornerRadius, Id, Sense, Ui, Vec2};
+use egui_mods_core::sanitize::non_negative_or;
+use egui_mods_core::text::zoomed_font_size;
 use egui_mods_core::visible_rows;
 
 use crate::config::{HexConfig, OverviewMode};
@@ -17,6 +19,7 @@ use crate::keymap::KeyMap;
 use crate::layout::{FONT_MAX, FONT_MIN, Geometry, Hit, compute_geometry};
 use crate::regions::HexRegions;
 use crate::render::{self, RenderCtx};
+use crate::scroll::ScrollPos;
 use crate::search::Pattern;
 use crate::source::HexSource;
 use crate::state::{
@@ -29,10 +32,17 @@ use crate::view::HexView;
 /// Запас байт вокруг окна для детекта строк/указателей через границу.
 pub(crate) const WINDOW_MARGIN: usize = 64;
 
+/// Смещение начала строки `row` (насыщающе: строка `total_rows` у
+/// источника 2⁶⁴ байт — ровно за `u64::MAX`).
+#[inline]
+pub(crate) fn row_start(row: u64, bpr: usize) -> u64 {
+    row.saturating_mul(bpr as u64)
+}
+
 /// Отрисовать hex-просмотр и обработать ввод. Возвращает события за кадр.
 ///
-/// Не паникует: пустой источник, нулевая площадь, смещения за границей —
-/// всё обрабатывается.
+/// Не паникует: пустой источник, нулевая площадь, смещения за границей,
+/// источник длиной `u64::MAX`, NaN/∞ в конфиге — всё обрабатывается.
 #[allow(clippy::too_many_arguments)]
 pub fn hex_view(
     ui: &mut Ui,
@@ -63,26 +73,36 @@ pub fn hex_view(
     let now = ui.input(|i| i.time);
 
     // ── (1) Шрифт и геометрия. ──────────────────────────────────────────
+    let cfg_font = cfg.font_size_px();
     if cfg.font_zoom && ui.rect_contains_pointer(outer) {
         let z = ui.input(|i| i.zoom_delta());
-        if (z - 1.0).abs() > f32::EPSILON {
-            let cur = state.font_size.unwrap_or(cfg.font_size);
-            let next = ((cur * z) * 2.0).round() / 2.0;
-            state.font_size = Some(next.clamp(FONT_MIN, FONT_MAX));
+        let cur = state.font_size.unwrap_or(cfg_font);
+        if let Some(next) = zoomed_font_size(cur, z, FONT_MIN, FONT_MAX) {
+            state.font_size = Some(next);
         }
     }
     let font_size = state
         .font_size
-        .unwrap_or(cfg.font_size)
-        .clamp(FONT_MIN, FONT_MAX);
-    let g = compute_geometry(ui, &painter, outer, cfg, theme, font_size, len, base);
+        .filter(|f| f.is_finite())
+        .map_or(cfg_font, |f| f.clamp(FONT_MIN, FONT_MAX));
+    let g = compute_geometry(&painter, outer, cfg, theme, font_size, len, base);
     state.rows_fitting = g.rows_fitting;
 
     // ── (2) Смена источника. ────────────────────────────────────────────
     state.undo.set_cap(cfg.undo_depth);
+    state.undo.set_byte_cap(cfg.undo_bytes);
     let seen = (len, source.version(), base);
     if state.seen_source != Some(seen) {
-        if state.seen_source.is_some() {
+        if let Some((old_len, _, old_base)) = state.seen_source {
+            // Живая память поменялась на месте — по желанию потребителя
+            // сверяем оригиналы патчей с новым содержимым.
+            if cfg.refresh_originals
+                && old_len == len
+                && old_base == base
+                && state.patches.refresh_originals(source)
+            {
+                events.patches_changed = true;
+            }
             state.invalidate_caches();
         }
         state.seen_source = Some(seen);
@@ -111,13 +131,13 @@ pub fn hex_view(
     }
     // Смена bpr — сохранить верхний адрес окна.
     if state.last_bpr != 0 && state.last_bpr != g.bpr {
-        state.scroll_row = (state.top_offset / g.bpr as u64) as f64;
+        state.scroll = ScrollPos::at_row(state.top_offset / g.bpr as u64);
         state.scroll_anim = None;
     }
     state.last_bpr = g.bpr;
 
     let total_rows = g.total_rows;
-    let max_scroll = (total_rows as f64 - f64::from(g.rows_fitting)).max(0.0);
+    let max_scroll = ScrollPos::max_for(total_rows, g.rows_fitting);
 
     // ── (3) Отложенный переход. ─────────────────────────────────────────
     if let Some(p) = state.pending.take() {
@@ -130,21 +150,22 @@ pub fn hex_view(
         let d = ui.input(|i| i.smooth_scroll_delta);
         if d.y.abs() > 0.0 {
             state.scroll_anim = None;
-            state.scroll_row -= f64::from(d.y / g.row_h);
+            // Сдвиг — малая величина в `f64`, позиция — точная строка.
+            state.scroll = state.scroll.add_rows(-f64::from(d.y / g.row_h));
         }
     }
 
     // ── (5) Диапазон. ───────────────────────────────────────────────────
     if let Some(a) = state.scroll_anim {
-        state.scroll_row = current_anim_value(&a, now);
+        state.scroll = current_anim_value(&a, now);
         if now - a.t0 >= f64::from(a.dur) {
             state.scroll_anim = None;
         } else {
             ui.ctx().request_repaint();
         }
     }
-    state.scroll_row = state.scroll_row.clamp(0.0, max_scroll);
-    let (first, frac, last) = row_range(&g, state.scroll_row, total_rows, cfg.snap_scroll);
+    state.scroll = state.scroll.min(max_scroll);
+    let (first, frac, last) = row_range(&g, state.scroll, total_rows, cfg.snap_scroll);
 
     // ── (9) Фокус и ввод. ───────────────────────────────────────────────
     if resp.clicked() || resp.secondary_clicked() || resp.drag_started() {
@@ -200,23 +221,30 @@ pub fn hex_view(
         apply_pending(p, &g, cfg, state, &mut events, len, base, max_scroll, now);
     }
     if let Some(a) = state.scroll_anim {
-        state.scroll_row = current_anim_value(&a, now);
+        state.scroll = current_anim_value(&a, now);
     }
-    state.scroll_row = state.scroll_row.clamp(0.0, max_scroll);
-    let (first, frac, last) = row_range(&g, state.scroll_row, total_rows, cfg.snap_scroll);
+    state.scroll = state.scroll.min(max_scroll);
+    let (first, frac, last) = row_range(&g, state.scroll, total_rows, cfg.snap_scroll);
     fctx.first = first;
     fctx.frac = frac;
     fctx.last = last;
-    state.top_offset = first * g.bpr as u64;
-    let rows_off = first * g.bpr as u64;
-    let rows_end = (last * g.bpr as u64).min(len);
-    let count = rows_end.saturating_sub(rows_off) as usize;
+    state.drawn = (first, frac);
+    let rows_off = row_start(first, g.bpr).min(len);
+    let rows_end = row_start(last, g.bpr).min(len);
+    state.top_offset = rows_off;
+    let count = usize::try_from(rows_end - rows_off).unwrap_or(usize::MAX);
     state.viewport = (count > 0).then_some(rows_off..rows_end);
 
     // ── (6) Окно данных. ────────────────────────────────────────────────
     let margin = if cfg.detect.any() { WINDOW_MARGIN } else { 0 };
     let win_start = rows_off.saturating_sub(margin as u64);
-    let win_len = ((rows_end + margin as u64).min(len)).saturating_sub(win_start) as usize;
+    let win_len = usize::try_from(
+        rows_end
+            .saturating_add(margin as u64)
+            .min(len)
+            .saturating_sub(win_start),
+    )
+    .unwrap_or(usize::MAX);
     state
         .window
         .ensure(source, &state.patches, win_start, win_len);
@@ -227,7 +255,7 @@ pub fn hex_view(
     );
 
     // ── (7) Детект. ─────────────────────────────────────────────────────
-    let rows_visible = (last - first) as usize;
+    let rows_visible = usize::try_from(last - first).unwrap_or(usize::MAX);
     if cfg.detect.any() {
         state.detected.ensure(
             &state.window,
@@ -268,11 +296,14 @@ pub fn hex_view(
             search_len: state.search.pattern.len(),
             search_current,
             selection: state.sel,
+            linked: state.linked,
             cursor: (len > 0).then_some(state.cursor - state.cursor % g.unit_bytes as u64),
             unit_bytes: g.unit_bytes,
             hover: hover_off.map(|h| h - h % g.unit_bytes as u64),
             sel_occ: &state.sel_occ,
-            sel_len: state.sel.map_or(0, |(lo, hi)| (hi - lo) as usize),
+            sel_len: state
+                .sel
+                .map_or(0, |(lo, hi)| usize::try_from(hi - lo).unwrap_or(usize::MAX)),
         };
         let mut styles = std::mem::take(&mut state.styles);
         compute_styles(&state.window, rows_off, count, &ctx, &mut styles);
@@ -308,7 +339,7 @@ pub fn hex_view(
             &painter,
             &g,
             theme,
-            state.scroll_row,
+            state.scroll,
             max_scroll,
             active,
             sb_hovered,
@@ -323,7 +354,7 @@ pub fn hex_view(
             cfg.overview,
             buckets,
             source.version(),
-            state.patches.version(),
+            &state.patches,
             theme,
         );
         state.overview.paint(
@@ -345,7 +376,7 @@ pub fn hex_view(
     crate::popups::show_overlays(ui, id, &fctx, state, &mut events);
 
     // ── (13) Задачи с бюджетом. ─────────────────────────────────────────
-    let budget = Duration::from_secs_f32((cfg.search.budget_ms.max(0.1)) / 1000.0);
+    let budget = cfg.search.budget();
     if state.search.running() {
         if state.search.tick(source, &state.patches, budget) {
             events.search_finished = true;
@@ -360,7 +391,8 @@ pub fn hex_view(
     let vp = (first, last, g.bpr);
     if state.last_viewport != Some(vp) {
         if state.last_viewport.is_some() {
-            events.viewport_changed = true;
+            events.viewport_changed =
+                Some(base.wrapping_add(rows_off)..base.wrapping_add(rows_end));
         }
         state.last_viewport = Some(vp);
     }
@@ -369,7 +401,31 @@ pub fn hex_view(
     {
         events.hovered = Some(base.wrapping_add(offset));
     }
-    events.shown_rows = rows_visible.min(total_rows.saturating_sub(first) as usize);
+    events.shown_rows = rows_visible.min(usize::try_from(total_rows - first).unwrap_or(usize::MAX));
+    // AccessKit/скринридеры: что это за виджет и где курсор. Строка
+    // собирается, только если egui её запросит.
+    {
+        let st: &HexState = state;
+        resp.widget_info(|| {
+            let mut info = egui::WidgetInfo::labeled(
+                egui::WidgetType::Other,
+                true,
+                format!(
+                    "Hex-просмотр, {len} байт, курсор 0x{:X}{}",
+                    base.wrapping_add(st.cursor),
+                    if st.editing.is_some() {
+                        ", правка"
+                    } else {
+                        ""
+                    }
+                ),
+            );
+            let byte = (len > 0).then(|| st.byte_at(source, st.cursor)).flatten();
+            info.current_text_value =
+                Some(byte.map_or_else(|| "??".to_owned(), |b| format!("{b:02X}")));
+            info
+        });
+    }
     state.glyphs.end_frame();
     state.geometry = Some(g);
     events
@@ -388,74 +444,72 @@ fn glyph_fingerprint(theme: &HexTheme, g: &Geometry) -> u64 {
     h.finish()
 }
 
-/// `(first, frac, last)` видимых строк по `scroll_row`. При `snap` кадр
-/// рисуется от целой строки — дробная позиция копится внутри состояния.
+/// `(first, frac, last)` видимых строк по позиции прокрутки. При `snap`
+/// кадр рисуется от целой строки — дробная позиция копится внутри
+/// состояния.
 pub(crate) fn row_range(
     g: &Geometry,
-    scroll_row: f64,
+    scroll: ScrollPos,
     total_rows: u64,
     snap: bool,
 ) -> (u64, f32, u64) {
-    let scroll_row = if snap {
-        scroll_row.round().max(0.0)
-    } else {
-        scroll_row
-    };
-    let first = scroll_row.floor().max(0.0) as u64;
-    let frac = (scroll_row - first as f64).clamp(0.0, 1.0) as f32;
+    let pos = if snap { scroll.round() } else { scroll };
+    let first = pos.row;
+    let frac = pos.frac.clamp(0.0, 1.0) as f32;
     let remaining = total_rows.saturating_sub(first);
     let r = visible_rows(
         frac * g.row_h,
         g.body.height(),
         g.row_h,
-        remaining.min(usize::MAX as u64) as usize,
+        usize::try_from(remaining).unwrap_or(usize::MAX),
     );
-    let last = first + r.last as u64;
+    let last = first.saturating_add(r.last as u64);
     (first, frac, last)
 }
 
-/// Установить `scroll_row` так, чтобы строка была видна по `align`.
+/// Позиция прокрутки, при которой строка видна по `align`.
 pub(crate) fn scroll_target(
     state: &HexState,
     rows_fitting: f32,
     row: u64,
     align: ScrollAlign,
-    max_scroll: f64,
-) -> f64 {
-    let row = row as f64;
-    let fit = f64::from(rows_fitting);
-    let cur = state.scroll_row;
+    max_scroll: ScrollPos,
+) -> ScrollPos {
+    let fit = f64::from(non_negative_or(rows_fitting, 0.0));
+    let cur = state.scroll;
     let target = match align {
-        ScrollAlign::Top => row,
-        ScrollAlign::Center => row - (fit - 1.0) * 0.5,
+        ScrollAlign::Top => ScrollPos::at_row(row),
+        ScrollAlign::Center => ScrollPos::at_row(row).add_rows(-(fit - 1.0) * 0.5),
         ScrollAlign::Nearest => {
-            if row < cur.ceil() {
-                row
-            } else if row + 1.0 > cur + fit.floor() {
-                row + 1.0 - fit.floor()
+            let bottom = ScrollPos::at_row(row.saturating_add(1)).add_rows(-fit.floor());
+            if row < cur.ceil_row() {
+                ScrollPos::at_row(row)
+            } else if bottom > cur {
+                bottom
             } else {
                 cur
             }
         }
     };
-    target.clamp(0.0, max_scroll)
+    target.min(max_scroll)
 }
 
 /// Начать прокрутку к `target` (с анимацией или мгновенно).
-pub(crate) fn scroll_to_row(state: &mut HexState, cfg: &HexConfig, target: f64, now: f64) {
-    if (target - state.scroll_row).abs() < 1e-6 {
+pub(crate) fn scroll_to_row(state: &mut HexState, cfg: &HexConfig, target: ScrollPos, now: f64) {
+    let dist = target.rows_since(state.scroll).abs();
+    if dist < 1e-6 {
         return;
     }
-    if cfg.smooth_scroll && (target - state.scroll_row).abs() <= 2000.0 {
+    if cfg.smooth_scroll && dist <= 2000.0 {
         state.scroll_anim = Some(ScrollAnim {
-            from: state.scroll_row,
+            from: state.scroll,
             to: target,
             t0: now,
             dur: SCROLL_ANIM_DUR,
         });
     } else {
         state.scroll_anim = None;
-        state.scroll_row = target;
+        state.scroll = target;
     }
 }
 
@@ -468,7 +522,7 @@ fn apply_pending(
     events: &mut HexEvents,
     len: u64,
     base: u64,
-    max_scroll: f64,
+    max_scroll: ScrollPos,
     now: f64,
 ) {
     match p {
@@ -539,13 +593,8 @@ fn update_selection_occurrences(state: &mut HexState, cfg: &HexConfig) {
         state.sel_occ_key = None;
         return;
     }
-    let key = (
-        lo,
-        hi,
-        state.window.start,
-        state.window.reads,
-        state.patches.version(),
-    );
+    // Поколение вида окна меняется при любой перечитке и при смене патчей.
+    let key = (lo, hi, state.window.start, state.window.generation);
     if state.sel_occ_key == Some(key) {
         return;
     }

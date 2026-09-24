@@ -2,7 +2,10 @@
 
 use std::fmt::Write as _;
 
+use egui_mods_core::fmt::{push_hex_byte, push_hex_bytes};
+
 use crate::config::{CopyFormat, TextEncoding};
+use crate::events::Column;
 use crate::glyphs::text_char;
 
 /// Отформатировать байты. `addr` — адрес первого байта (для `HexDump`),
@@ -16,29 +19,16 @@ pub fn format_bytes(
     addr: u64,
     bpr: usize,
 ) -> String {
-    let hex = |s: &mut String, b: u8| {
-        if upper {
-            let _ = write!(s, "{b:02X}");
-        } else {
-            let _ = write!(s, "{b:02x}");
-        }
-    };
+    let hex = |s: &mut String, b: u8| push_hex_byte(s, b, upper);
     match fmt {
         CopyFormat::HexSpaced => {
             let mut s = String::with_capacity(bytes.len() * 3);
-            for (i, &b) in bytes.iter().enumerate() {
-                if i > 0 {
-                    s.push(' ');
-                }
-                hex(&mut s, b);
-            }
+            push_hex_bytes(&mut s, bytes, " ", upper);
             s
         }
         CopyFormat::HexCompact => {
             let mut s = String::with_capacity(bytes.len() * 2);
-            for &b in bytes {
-                hex(&mut s, b);
-            }
+            push_hex_bytes(&mut s, bytes, "", upper);
             s
         }
         CopyFormat::CArray | CopyFormat::RustArray => {
@@ -90,13 +80,15 @@ pub fn format_bytes(
                         }
                     }
                 }
-                TextEncoding::Utf16Le => {
-                    let units: Vec<u16> = bytes
-                        .as_chunks::<2>()
-                        .0
-                        .iter()
-                        .map(|p| u16::from_le_bytes(*p))
-                        .collect();
+                TextEncoding::Utf16Le | TextEncoding::Utf16Be => {
+                    let be = enc == TextEncoding::Utf16Be;
+                    let units = bytes.as_chunks::<2>().0.iter().map(|p| {
+                        if be {
+                            u16::from_be_bytes(*p)
+                        } else {
+                            u16::from_le_bytes(*p)
+                        }
+                    });
                     for r in char::decode_utf16(units) {
                         s.push(r.unwrap_or('.'));
                     }
@@ -165,30 +157,28 @@ pub fn base64(data: &[u8]) -> String {
     out
 }
 
-/// Разобрать вставляемый текст в байты: hex-текст (пары, пробелы, `0x`,
-/// запятые) → байты; иначе — текст в кодировке колонки.
-#[must_use]
-pub fn parse_paste(text: &str, enc: TextEncoding) -> Vec<u8> {
-    let t = text.trim();
-    if t.is_empty() {
-        return Vec::new();
-    }
-    if let Some(bytes) = parse_hex_text(t) {
-        return bytes;
-    }
-    match enc {
-        TextEncoding::Utf8 => t.as_bytes().to_vec(),
-        TextEncoding::Utf16Le => t.encode_utf16().flat_map(u16::to_le_bytes).collect(),
-        _ => text
-            .chars()
-            .map(|c| {
-                if (c as u32) < 256 {
-                    c as u32 as u8
-                } else {
-                    b'?'
-                }
-            })
-            .collect(),
+/// Разобрать вставляемый текст в байты по колонке, куда вставляют.
+///
+/// - [`Column::Data`]: пробелы по краям обрезаются; hex-текст (пары, пробелы,
+///   `0x`, запятые) → байты, иначе — текст в кодировке `enc`.
+/// - [`Column::Text`]: текст как есть (пробелы — тоже данные), всегда в
+///   кодировке `enc`: «Cafe» в текстовой колонке — 4 символа, а не `CA FE`.
+///
+/// `Err(c)` — первый символ, непредставимый в однобайтовой кодировке
+/// (раньше молча становился `?`).
+pub fn parse_paste(text: &str, enc: TextEncoding, column: Column) -> Result<Vec<u8>, char> {
+    match column {
+        Column::Text => enc.encode(text),
+        Column::Data => {
+            let t = text.trim();
+            if t.is_empty() {
+                return Ok(Vec::new());
+            }
+            match parse_hex_text(t) {
+                Some(bytes) => Ok(bytes),
+                None => enc.encode(t),
+            }
+        }
     }
 }
 
@@ -297,29 +287,55 @@ mod tests {
 
     #[test]
     fn paste_parsing() {
+        let d = |t: &str, e| parse_paste(t, e, Column::Data);
         assert_eq!(
-            parse_paste("4D 5A 90 00", TextEncoding::Ascii),
-            vec![0x4D, 0x5A, 0x90, 0x00]
+            d("4D 5A 90 00", TextEncoding::Ascii),
+            Ok(vec![0x4D, 0x5A, 0x90, 0x00])
         );
-        assert_eq!(parse_paste("4d5a", TextEncoding::Ascii), vec![0x4D, 0x5A]);
+        assert_eq!(d("4d5a", TextEncoding::Ascii), Ok(vec![0x4D, 0x5A]));
+        assert_eq!(d("0x4D, 0x5A", TextEncoding::Ascii), Ok(vec![0x4D, 0x5A]));
+        assert_eq!(d("Hello", TextEncoding::Ascii), Ok(b"Hello".to_vec()));
         assert_eq!(
-            parse_paste("0x4D, 0x5A", TextEncoding::Ascii),
-            vec![0x4D, 0x5A]
-        );
-        assert_eq!(parse_paste("Hello", TextEncoding::Ascii), b"Hello".to_vec());
-        assert_eq!(
-            parse_paste("abc", TextEncoding::Ascii),
-            b"abc".to_vec(),
+            d("abc", TextEncoding::Ascii),
+            Ok(b"abc".to_vec()),
             "нечётный hex — текст"
         );
+        assert_eq!(d("Ж", TextEncoding::Utf8), Ok("Ж".as_bytes().to_vec()));
+        assert_eq!(d("A", TextEncoding::Utf16Le), Ok(vec![b'A', 0]));
+        assert_eq!(d("A", TextEncoding::Utf16Be), Ok(vec![0, b'A']));
+        assert_eq!(d("Ж", TextEncoding::Ascii), Err('Ж'), "не подмена на ?");
+        assert_eq!(d("   ", TextEncoding::Ascii), Ok(vec![]));
+        // `cafe` в колонке данных — валидный hex.
+        assert_eq!(d("cafe", TextEncoding::Ascii), Ok(vec![0xCA, 0xFE]));
+        // Обрезка краёв одинакова для hex и текста.
         assert_eq!(
-            parse_paste("Ж", TextEncoding::Utf8),
-            "Ж".as_bytes().to_vec()
+            d("  Hi there \n", TextEncoding::Latin1),
+            Ok(b"Hi there".to_vec())
         );
-        assert_eq!(parse_paste("A", TextEncoding::Utf16Le), vec![b'A', 0]);
-        assert_eq!(parse_paste("Ж", TextEncoding::Ascii), vec![b'?']);
-        assert!(parse_paste("   ", TextEncoding::Ascii).is_empty());
-        // `cafe` — валидный hex; двусмысленность решается в пользу hex.
-        assert_eq!(parse_paste("cafe", TextEncoding::Ascii), vec![0xCA, 0xFE]);
+    }
+
+    #[test]
+    fn paste_into_text_column_is_never_parsed_as_hex() {
+        let t = |s: &str, e| parse_paste(s, e, Column::Text);
+        assert_eq!(t("Cafe", TextEncoding::Ascii), Ok(b"Cafe".to_vec()));
+        assert_eq!(
+            t(" 4D ", TextEncoding::Ascii),
+            Ok(b" 4D ".to_vec()),
+            "пробелы — данные"
+        );
+        assert_eq!(t("Hi", TextEncoding::Utf16Le), Ok(vec![b'H', 0, b'i', 0]));
+        assert_eq!(t("€", TextEncoding::Latin1), Err('€'));
+    }
+
+    #[test]
+    fn utf16be_text_copy() {
+        let mut u = Vec::new();
+        for c in "Hi".encode_utf16() {
+            u.extend_from_slice(&c.to_be_bytes());
+        }
+        assert_eq!(
+            format_bytes(&u, CopyFormat::Text, true, TextEncoding::Utf16Be, 0, 16),
+            "Hi"
+        );
     }
 }

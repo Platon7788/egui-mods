@@ -2,9 +2,9 @@
 //!
 //! Всё в пикселях экрана. Колонки слева направо:
 //! `[гаттер] │ адрес │ данные │ [текст] │ [overview] │ [скроллбар]`.
-//! Чистая арифметика вынесена в [`columns`] — тестируется без egui.
+//! Чистая арифметика вынесена в `columns` — тестируется без egui.
 
-use egui::{FontId, Painter, Pos2, Rect, Ui, Vec2};
+use egui::{FontId, Painter, Pos2, Rect, Vec2};
 
 use crate::config::{BytesPerRow, HexConfig, cell_chars};
 use crate::events::Column;
@@ -126,7 +126,7 @@ impl Geometry {
         if rel < 0.0 {
             return None;
         }
-        Some(first + rel.floor() as u64)
+        Some(first.saturating_add(rel.floor() as u64))
     }
 
     /// Прямоугольник ячейки данных `i` в строке с верхом `y`.
@@ -415,7 +415,6 @@ pub(crate) fn row_height(font_size: f32) -> f32 {
 
 /// Измерить шрифт и посчитать геометрию.
 pub(crate) fn compute_geometry(
-    ui: &Ui,
     painter: &Painter,
     outer: Rect,
     cfg: &HexConfig,
@@ -430,11 +429,11 @@ pub(crate) fn compute_geometry(
     // базовая линия на все колонки.
     let probe = painter.layout_no_wrap("Xg".to_owned(), font.clone(), theme.fg);
     let char_w = (probe.rect.width() * 0.5).max(1.0);
-    let text_dy = probe.mesh_bounds.center().y;
+    let text_dy = egui_mods_core::text::ink_center_y(&probe);
     let overview_w = if cfg.overview == crate::config::OverviewMode::Off {
         0.0
     } else {
-        cfg.overview_width.max(8.0)
+        cfg.overview_width_px()
     };
     // Нужен ли скроллбар — по фиксированному bpr; для Auto считаем по
     // предварительной геометрии (bar зарезервирован всегда).
@@ -451,7 +450,6 @@ pub(crate) fn compute_geometry(
         true,
     );
     let need_bar = pre.total_rows as f64 * f64::from(row_h) > f64::from(pre.body.height());
-    let _ = ui;
     if need_bar {
         pre
     } else {

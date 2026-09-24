@@ -13,6 +13,7 @@ use crate::config::{HexConfig, Radix, TextEncoding, Unit};
 use crate::events::Column;
 use crate::glyphs::{CELL_MAX, format_unit, hex_pair, text_char};
 use crate::layout::Geometry;
+use crate::scroll::ScrollPos;
 use crate::state::{FLASH_DUR, HexState};
 use crate::style::{CellStyle, flags};
 use crate::theme::HexTheme;
@@ -151,7 +152,15 @@ fn text_cells(
                 i += seq;
             }
         }
-        TextEncoding::Utf16Le => {
+        TextEncoding::Utf16Le | TextEncoding::Utf16Be => {
+            let be = enc == TextEncoding::Utf16Be;
+            let unit = |a: u8, b: u8| {
+                if be {
+                    u16::from_be_bytes([a, b])
+                } else {
+                    u16::from_le_bytes([a, b])
+                }
+            };
             let mut i = 0usize;
             while i < n {
                 if i + 1 >= n || !valid[i] || !valid[i + 1] {
@@ -164,10 +173,10 @@ fn text_cells(
                     i += 1;
                     continue;
                 }
-                let u = u16::from_le_bytes([bytes[i], bytes[i + 1]]);
+                let u = unit(bytes[i], bytes[i + 1]);
                 let (ch, seq) =
                     if (0xD800..0xDC00).contains(&u) && i + 3 < n && valid[i + 2] && valid[i + 3] {
-                        let u2 = u16::from_le_bytes([bytes[i + 2], bytes[i + 3]]);
+                        let u2 = unit(bytes[i + 2], bytes[i + 3]);
                         match char::decode_utf16([u, u2]).next() {
                             Some(Ok(c)) => (Some(c), 4),
                             _ => (None, 2),
@@ -215,11 +224,12 @@ pub(crate) fn paint_rows(ctx: &RenderCtx<'_>, state: &mut HexState) {
 
     for row in ctx.first..ctx.last {
         let y = g.row_y(ctx.first, ctx.frac, row);
-        let row_off = row * bpr as u64;
+        let row_off = crate::widget::row_start(row, bpr);
         if row_off >= ctx.len {
             break;
         }
-        let n = bpr.min((ctx.len - row_off) as usize);
+        // Минимум — в `u64`: каст `len - row_off` до `min` усекал бы на 32 битах.
+        let n = (ctx.len - row_off).min(bpr as u64) as usize;
         let si = ctx.style_index(row_off);
         if si + n > state.styles.len() {
             break;
@@ -492,7 +502,7 @@ pub(crate) fn paint_selection_outline(ctx: &RenderCtx<'_>, state: &HexState) {
     let r0 = lo / bpr;
     let r1 = (hi - 1) / bpr;
     // Строки вне окна — зажимаем к соседним с окном (клип отрежет).
-    if r1 + 1 < ctx.first || r0 > ctx.last + 1 {
+    if r1.saturating_add(1) < ctx.first || r0 > ctx.last.saturating_add(1) {
         return;
     }
     let ub = g.unit_bytes as u64;
@@ -524,7 +534,10 @@ pub(crate) fn paint_selection_outline(ctx: &RenderCtx<'_>, state: &HexState) {
         let c1 = cell_of(hi - 1);
         let y = |r: u64| g.row_y(ctx.first, ctx.frac, r);
         let rh = g.row_h;
-        let (ra, rb) = (r0.max(ctx.first.saturating_sub(1)), r1.min(ctx.last + 1));
+        let (ra, rb) = (
+            r0.max(ctx.first.saturating_sub(1)),
+            r1.min(ctx.last.saturating_add(1)),
+        );
         let (ra, rb) = if ra > rb { (r0, r1) } else { (ra, rb) };
         let c0v = if ra == r0 { c0 } else { 0 };
         let c1v = if rb == r1 { c1 } else { last_cell };
@@ -644,8 +657,8 @@ pub(crate) fn paint_gutter(ctx: &RenderCtx<'_>, state: &HexState) {
     let theme = ctx.theme;
     let painter = ctx.painter;
     let bpr = g.bpr as u64;
-    let win_lo = ctx.base.wrapping_add(ctx.first * bpr);
-    let win_hi = ctx.base.wrapping_add(ctx.last * bpr);
+    let win_lo = ctx.base.wrapping_add(ctx.first.saturating_mul(bpr));
+    let win_hi = ctx.base.wrapping_add(ctx.last.saturating_mul(bpr));
     let entropy = ctx.cfg.detect.entropy && !state.detected.entropy.is_empty();
     for row in ctx.first..ctx.last {
         let y = g.row_y(ctx.first, ctx.frac, row);
@@ -703,8 +716,8 @@ pub(crate) fn paint_flash(ctx: &RenderCtx<'_>, state: &mut HexState) {
     let bpr = g.bpr as u64;
     let (lo, hi) = (f.lo, f.hi.min(ctx.len).max(f.lo.saturating_add(1)));
     for row in ctx.first..ctx.last {
-        let rs = row * bpr;
-        let re = rs + bpr;
+        let rs = row.saturating_mul(bpr);
+        let re = rs.saturating_add(bpr);
         if hi <= rs || lo >= re {
             continue;
         }
@@ -729,14 +742,16 @@ pub(crate) fn paint_flash(ctx: &RenderCtx<'_>, state: &mut HexState) {
 }
 
 /// Геометрия скроллбара: `(трек, ползунок)`.
+/// Доля ползунка — единственное место, где позиция переводится в `f64`
+/// через всю длину источника.
 pub(crate) fn scrollbar_rects(
     g: &Geometry,
-    scroll_row: f64,
-    max_scroll: f64,
+    scroll: ScrollPos,
+    max_scroll: ScrollPos,
 ) -> Option<(Rect, Rect)> {
     let sb = g.scroll?;
     let track = sb.shrink2(Vec2::new(2.0, 1.0));
-    let total = max_scroll + f64::from(g.rows_fitting);
+    let total = max_scroll.as_f64() + f64::from(g.rows_fitting);
     let ratio = if total > 0.0 {
         (f64::from(g.rows_fitting) / total).clamp(0.0, 1.0)
     } else {
@@ -744,11 +759,7 @@ pub(crate) fn scrollbar_rects(
     };
     let thumb_h =
         (track.height() * ratio as f32).clamp(24.0_f32.min(track.height()), track.height());
-    let t = if max_scroll > 0.0 {
-        (scroll_row / max_scroll).clamp(0.0, 1.0) as f32
-    } else {
-        0.0
-    };
+    let t = scroll.ratio(max_scroll) as f32;
     let y = track.top() + (track.height() - thumb_h) * t;
     let thumb = Rect::from_min_size(
         Pos2::new(track.left(), y),
@@ -762,12 +773,12 @@ pub(crate) fn paint_scrollbar(
     painter: &Painter,
     g: &Geometry,
     theme: &HexTheme,
-    scroll_row: f64,
-    max_scroll: f64,
+    scroll: ScrollPos,
+    max_scroll: ScrollPos,
     active: bool,
     hovered: bool,
 ) {
-    let Some((track, thumb)) = scrollbar_rects(g, scroll_row, max_scroll) else {
+    let Some((track, thumb)) = scrollbar_rects(g, scroll, max_scroll) else {
         return;
     };
     painter.rect_filled(track, CornerRadius::same(3), theme.hair.gamma_multiply(0.5));
@@ -844,6 +855,18 @@ mod tests {
     }
 
     #[test]
+    fn text_cells_utf16be() {
+        let mut u = Vec::new();
+        for c in "Hi\u{1F600}".encode_utf16() {
+            u.extend_from_slice(&c.to_be_bytes());
+        }
+        let v = collect(&u, TextEncoding::Utf16Be);
+        assert_eq!(v[0], (0, 'H', true, false));
+        assert_eq!(v[2], (2, 'i', true, false));
+        assert_eq!(v[4].1, '\u{1F600}');
+    }
+
+    #[test]
     fn text_cells_holes() {
         let bytes = *b"ABC";
         let valid = [true, false, true];
@@ -871,12 +894,13 @@ mod tests {
             0.0,
             true,
         );
-        let max = (g.total_rows as f64 - f64::from(g.rows_fitting)).max(0.0);
-        let (track, t0) = scrollbar_rects(&g, 0.0, max).unwrap();
+        let max = ScrollPos::max_for(g.total_rows, g.rows_fitting);
+        let (track, t0) = scrollbar_rects(&g, ScrollPos::ZERO, max).unwrap();
         let (_, t1) = scrollbar_rects(&g, max, max).unwrap();
         assert!(t0.height() >= 24.0);
         assert!((t0.top() - track.top()).abs() < 1e-3);
         assert!((t1.bottom() - track.bottom()).abs() < 1e-3);
-        assert!(scrollbar_rects(&g, max * 2.0, max).unwrap().1.bottom() <= track.bottom() + 1e-3);
+        let past = max.add_rows(1e6);
+        assert!(scrollbar_rects(&g, past, max).unwrap().1.bottom() <= track.bottom() + 1e-3);
     }
 }

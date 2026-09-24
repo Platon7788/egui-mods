@@ -7,8 +7,13 @@
 //! копирования, правка поверх с undo/redo, история переходов, закладки.
 //!
 //! Источник ([`HexSource`]) — только для чтения; правки живут в оверлее
-//! ([`Patches`]), потребитель забирает их сам. Источники до 2⁶⁴ байт —
-//! прокрутка в строках `f64`, точность не теряется.
+//! ([`Patches`]), потребитель забирает их сам. Источники до 2⁶⁴ байт:
+//! позиция прокрутки — точная целая строка `u64` + доля, колесо, goto и
+//! клавиатура точны на всей длине; в `f64` переводится только доля
+//! ползунка скроллбара (точность — пиксель трека).
+//!
+//! Возможность `serde` — сериализация [`HexConfig`], [`Patches`] и
+//! закладок (модуль `serde_bookmarks`).
 //!
 //! Дизайн: `docs/superpowers/specs/2026-09-19-egui-hex-design.md`.
 
@@ -17,6 +22,7 @@ pub mod config;
 pub(crate) mod detect;
 pub mod events;
 pub(crate) mod glyphs;
+pub mod goto;
 pub(crate) mod input;
 pub mod inspector;
 pub mod keymap;
@@ -28,12 +34,16 @@ pub mod patches;
 pub(crate) mod popups;
 pub mod regions;
 pub(crate) mod render;
+pub(crate) mod scroll;
 pub mod search;
+#[cfg(feature = "serde")]
+pub mod serde_bookmarks;
 pub mod source;
 pub mod state;
 pub(crate) mod style;
 pub mod theme;
 pub mod undo;
+pub mod values;
 pub mod view;
 pub(crate) mod widget;
 pub(crate) mod window;
@@ -47,14 +57,15 @@ pub use detect::shannon;
 pub use egui_mods_core::bookmarks::{BookmarkEntry, Bookmarks};
 pub use egui_mods_core::history::{Anchor, NavigationHistory};
 pub use events::{Column, HexEvents, HexTarget, Hint, HintKind, HintLine, InspectorEvents};
+pub use goto::{GotoEnv, eval_goto};
 pub use inspector::hex_inspector;
 pub use keymap::{KeyMap, SLOT_KEYS};
 pub use patches::{PatchRun, Patches};
 pub use regions::{HexRegions, Region, RegionId, RegionKind};
-pub use search::{Pattern, SearchJob, SearchQuery, SearchState};
+pub use search::{Pattern, SearchJob, SearchQuery, SearchScope, SearchState};
 pub use source::{BytesSource, HexSource};
-pub use state::{GotoPopup, HexState, ScrollAlign, SearchMode, SearchPopup};
+pub use state::{FillError, GotoPopup, HexState, ScrollAlign, SearchMode, SearchPopup};
 pub use theme::{ACCENT, ByteCategory, HexTheme};
-pub use undo::{Edit, EditKind, UndoStack};
+pub use undo::{DEFAULT_UNDO_BYTES, Edit, EditKind, UndoStack};
 pub use view::{HexView, NoView};
 pub use widget::hex_view;

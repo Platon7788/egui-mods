@@ -1,13 +1,14 @@
-//! Общий стенд headless-тестов: контекст egui, кадры с событиями и часами,
-//! синтетические источники.
+//! Общий стенд headless-тестов: `egui_test_rig` + конфиг виджета,
+//! синтетические источники, геометрия ячеек.
 #![allow(dead_code)]
 
-use egui::{Event, Id, Key, Modifiers, PointerButton, Pos2, Rect, Shape, Vec2};
+use egui::{Event, Id, Modifiers, Pos2, Vec2};
 use egui_hex::layout::{Geometry, Hit};
 use egui_hex::{
     BytesPerRow, HexConfig, HexEvents, HexRegions, HexSource, HexState, HexTheme, HexView, KeyMap,
     NoView, hex_view,
 };
+use egui_test_rig::{FrameOutput, ModifierSync, ev};
 
 /// Детерминированный генератор.
 pub struct Lcg(pub u64);
@@ -71,8 +72,11 @@ impl HexSource for Virtual {
         if self.holes.contains(&page) {
             return 0;
         }
-        let page_end = (page + 1) << 12;
-        let end = (offset + out.len() as u64).min(self.len).min(page_end);
+        let page_end = (page + 1).saturating_mul(1 << 12);
+        let end = offset
+            .saturating_add(out.len() as u64)
+            .min(self.len)
+            .min(page_end);
         let n = (end - offset) as usize;
         for (i, b) in out[..n].iter_mut().enumerate() {
             *b = (offset + i as u64) as u8;
@@ -84,64 +88,44 @@ impl HexSource for Virtual {
     }
 }
 
-/// Стенд.
+/// Стенд: конфиг виджета поверх общего `egui_test_rig::Rig` (часы 1/60 с,
+/// без прогрева, `ModifiersChanged` из клавиш и кнопок мыши).
 pub struct Rig {
-    pub ctx: egui::Context,
-    pub size: Vec2,
+    pub rig: egui_test_rig::Rig,
     pub cfg: HexConfig,
     pub theme: HexTheme,
     pub keymap: KeyMap,
     pub regions: HexRegions,
-    pub time: std::cell::Cell<f64>,
 }
 
+/// Кадр виджета: события `hex_view` + вывод egui (`Deref` на
+/// [`FrameOutput`]: `shapes`, `commands()`, `platform_output.events`).
 pub struct Frame {
     pub ev: HexEvents,
-    pub shapes: Vec<egui::epaint::ClippedShape>,
-    pub cmds: Vec<egui::OutputCommand>,
+    pub out: FrameOutput,
+}
+
+impl std::ops::Deref for Frame {
+    type Target = FrameOutput;
+    fn deref(&self) -> &FrameOutput {
+        &self.out
+    }
 }
 
 impl Frame {
-    pub fn flat(&self) -> Vec<Shape> {
-        let mut out = Vec::new();
-        for cs in &self.shapes {
-            flatten(&cs.shape, &mut out);
-        }
-        out
-    }
+    /// Тексты кадра с позициями галлей.
     pub fn texts(&self) -> Vec<(String, Pos2)> {
-        self.flat()
+        self.out
+            .text_hits()
             .into_iter()
-            .filter_map(|s| match s {
-                Shape::Text(t) => Some((t.galley.text().to_owned(), t.pos)),
-                _ => None,
-            })
+            .map(|t| (t.text, t.pos))
             .collect()
     }
     pub fn text_strings(&self) -> Vec<String> {
-        self.texts().into_iter().map(|(t, _)| t).collect()
-    }
-    pub fn rects(&self) -> Vec<egui::epaint::RectShape> {
-        self.flat()
-            .into_iter()
-            .filter_map(|s| match s {
-                Shape::Rect(r) => Some(r),
-                _ => None,
-            })
-            .collect()
+        self.out.texts()
     }
     pub fn copied(&self) -> Option<String> {
-        self.cmds.iter().find_map(|c| match c {
-            egui::OutputCommand::CopyText(t) => Some(t.clone()),
-            _ => None,
-        })
-    }
-}
-
-fn flatten(shape: &Shape, out: &mut Vec<Shape>) {
-    match shape {
-        Shape::Vec(v) => v.iter().for_each(|s| flatten(s, out)),
-        s => out.push(s.clone()),
+        self.out.copied_text()
     }
 }
 
@@ -153,14 +137,16 @@ impl Rig {
         cfg.flash_on_goto = false;
         cfg.auto_focus = false;
         Self {
-            ctx: egui::Context::default(),
-            size,
+            rig: egui_test_rig::Rig::new(size).sync_modifiers(ModifierSync::FromKeysAndPointer),
             cfg,
             theme: HexTheme::dark(),
             keymap: KeyMap::default(),
             regions: HexRegions::new(),
-            time: std::cell::Cell::new(0.0),
         }
+    }
+
+    pub fn ctx(&self) -> &egui::Context {
+        self.rig.ctx()
     }
 
     pub fn frame(&self, source: &dyn HexSource, state: &mut HexState, events: Vec<Event>) -> Frame {
@@ -187,46 +173,36 @@ impl Rig {
         events: Vec<Event>,
         extra: impl FnOnce(&mut egui::Ui),
     ) -> Frame {
-        let modifiers = events
-            .iter()
-            .find_map(|e| match e {
-                Event::Key { modifiers, .. } | Event::PointerButton { modifiers, .. } => {
-                    Some(*modifiers)
-                }
-                _ => None,
-            })
-            .unwrap_or_default();
-        let mut all = vec![Event::ModifiersChanged(modifiers)];
-        all.extend(events);
-        self.time.set(self.time.get() + 1.0 / 60.0);
-        let input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
-            events: all,
-            time: Some(self.time.get()),
-            ..Default::default()
-        };
         let mut ev = HexEvents::default();
         let mut extra = Some(extra);
-        let mut out = self.ctx.run_ui(input, |ui| {
+        let out = self.rig.frame(events, |ui| {
             if let Some(e) = extra.take() {
                 e(ui);
             }
-            ev = hex_view(
-                ui,
-                Id::new("hex"),
-                source,
-                &self.regions,
-                &self.cfg,
-                &self.theme,
-                &self.keymap,
-                state,
-                view,
-            );
+            ev = self.show(ui, source, view, state);
         });
-        let cmds = std::mem::take(&mut out.platform_output.commands);
-        let shapes = std::mem::take(&mut out.shapes);
-        out.drop_without_applying_deltas();
-        Frame { ev, shapes, cmds }
+        Frame { ev, out }
+    }
+
+    /// Сам виджет с конфигом стенда.
+    fn show(
+        &self,
+        ui: &mut egui::Ui,
+        source: &dyn HexSource,
+        view: &dyn HexView,
+        state: &mut HexState,
+    ) -> HexEvents {
+        hex_view(
+            ui,
+            Id::new("hex"),
+            source,
+            &self.regions,
+            &self.cfg,
+            &self.theme,
+            &self.keymap,
+            state,
+            view,
+        )
     }
 
     /// Несколько пустых кадров.
@@ -250,21 +226,15 @@ impl Rig {
     }
 }
 
-/// Прокрутка кадра как её видит виджет (с учётом `snap_scroll`).
-fn frame_scroll(state: &HexState, snap: bool) -> (u64, f32) {
-    let r = if snap {
-        state.scroll_row().round().max(0.0)
-    } else {
-        state.scroll_row()
-    };
-    let first = r.floor().max(0.0) as u64;
-    ((first), (r - first as f64) as f32)
+/// Прокрутка, от которой нарисован прошлый кадр.
+fn frame_scroll(state: &HexState) -> (u64, f32) {
+    state.drawn_scroll()
 }
 
 /// Центр ячейки данных для смещения (по последней геометрии).
 pub fn data_cell_center(state: &HexState, offset: u64) -> Pos2 {
     let g: &Geometry = state.geometry().unwrap();
-    let (first, frac) = frame_scroll(state, true);
+    let (first, frac) = frame_scroll(state);
     let row = offset / g.bpr as u64;
     let cell = (offset % g.bpr as u64) as usize / g.unit_bytes;
     g.cell_rect(g.row_y(first, frac, row), cell).center()
@@ -273,7 +243,7 @@ pub fn data_cell_center(state: &HexState, offset: u64) -> Pos2 {
 /// Центр ячейки текста для смещения.
 pub fn text_cell_center(state: &HexState, offset: u64) -> Pos2 {
     let g: &Geometry = state.geometry().unwrap();
-    let (first, frac) = frame_scroll(state, true);
+    let (first, frac) = frame_scroll(state);
     let row = offset / g.bpr as u64;
     let i = (offset % g.bpr as u64) as usize;
     g.text_cell_rect(g.row_y(first, frac, row), i)
@@ -284,106 +254,26 @@ pub fn text_cell_center(state: &HexState, offset: u64) -> Pos2 {
 /// Что под точкой (по последней геометрии).
 pub fn hit_at(state: &HexState, len: u64, pos: Pos2) -> Hit {
     let g = state.geometry().unwrap();
-    let (first, frac) = frame_scroll(state, true);
+    let (first, frac) = frame_scroll(state);
     g.hit(pos, first, frac, len)
 }
 
-pub fn click_at(pos: Pos2, m: Modifiers) -> Vec<Event> {
-    vec![
-        Event::PointerMoved(pos),
-        Event::PointerButton {
-            pos,
-            button: PointerButton::Primary,
-            pressed: true,
-            modifiers: m,
-        },
-        Event::PointerButton {
-            pos,
-            button: PointerButton::Primary,
-            pressed: false,
-            modifiers: m,
-        },
-    ]
-}
+/// Клик основной кнопкой: движение, нажатие, отпускание в одном кадре.
+pub use egui_test_rig::ev::click as click_at;
+pub use egui_test_rig::ev::{key, text};
 
 pub fn right_click_at(pos: Pos2) -> Vec<Event> {
-    vec![
-        Event::PointerMoved(pos),
-        Event::PointerButton {
-            pos,
-            button: PointerButton::Secondary,
-            pressed: true,
-            modifiers: Modifiers::NONE,
-        },
-        Event::PointerButton {
-            pos,
-            button: PointerButton::Secondary,
-            pressed: false,
-            modifiers: Modifiers::NONE,
-        },
-    ]
+    ev::right_click(pos, Modifiers::NONE)
 }
 
-pub fn press(pos: Pos2, m: Modifiers) -> Vec<Event> {
-    vec![
-        Event::PointerMoved(pos),
-        Event::PointerButton {
-            pos,
-            button: PointerButton::Primary,
-            pressed: true,
-            modifiers: m,
-        },
-    ]
-}
-
-pub fn release(pos: Pos2, m: Modifiers) -> Vec<Event> {
-    vec![
-        Event::PointerMoved(pos),
-        Event::PointerButton {
-            pos,
-            button: PointerButton::Primary,
-            pressed: false,
-            modifiers: m,
-        },
-    ]
-}
-
-pub fn key(k: Key, m: Modifiers) -> Vec<Event> {
-    vec![
-        Event::Key {
-            key: k,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: m,
-        },
-        Event::Key {
-            key: k,
-            physical_key: None,
-            pressed: false,
-            repeat: false,
-            modifiers: m,
-        },
-    ]
-}
-
-pub fn text(s: &str) -> Vec<Event> {
-    vec![Event::Text(s.to_owned())]
+pub fn wheel(delta: Vec2) -> Event {
+    ev::wheel(delta, Modifiers::NONE)
 }
 
 pub fn drag(rig: &Rig, src: &dyn HexSource, st: &mut HexState, from: Pos2, to: Pos2, m: Modifiers) {
-    rig.frame(src, st, press(from, m));
-    let steps = 6;
-    for i in 1..=steps {
-        let t = i as f32 / steps as f32;
-        let p = from + (to - from) * t;
-        rig.frame(
-            src,
-            st,
-            vec![Event::ModifiersChanged(m), Event::PointerMoved(p)],
-        );
-    }
-    rig.frame(src, st, release(to, m));
+    rig.rig.drag(from, to, 6, m, |ui| {
+        let _ = rig.show(ui, src, &NoView, st);
+    });
 }
 
 /// Двойной клик: два клика в одном кадре с паузой кадров до/после.

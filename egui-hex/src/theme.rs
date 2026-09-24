@@ -56,6 +56,9 @@ pub struct HexTheme {
     pub overview_viewport: Color32,
     /// Вспышка цели перехода.
     pub flash: Color32,
+    /// Фон связанного диапазона ([`crate::HexState::set_linked_offsets`]) —
+    /// подсветка синхронизации с листингом/графом.
+    pub linked: Color32,
     /// Фон/текст overlay-панелей.
     pub overlay_bg: Color32,
     pub overlay_fg: Color32,
@@ -110,6 +113,7 @@ impl HexTheme {
             overview_bg: Color32::from_gray(28),
             overview_viewport: Color32::from_rgba_unmultiplied(255, 255, 255, 26),
             flash: Color32::from_rgba_unmultiplied(255, 220, 90, 120),
+            linked: Color32::from_rgba_unmultiplied(120, 200, 160, 50),
             overlay_bg: Color32::from_rgb(36, 38, 46),
             overlay_fg: Color32::from_gray(220),
             tooltip_warning: Color32::from_rgb(240, 170, 60),
@@ -155,6 +159,7 @@ impl HexTheme {
             overview_bg: Color32::from_gray(238),
             overview_viewport: Color32::from_rgba_unmultiplied(0, 0, 0, 26),
             flash: Color32::from_rgba_unmultiplied(255, 200, 40, 110),
+            linked: Color32::from_rgba_unmultiplied(40, 150, 100, 45),
             overlay_bg: Color32::from_gray(245),
             overlay_fg: Color32::from_gray(30),
             tooltip_warning: Color32::from_rgb(200, 120, 20),

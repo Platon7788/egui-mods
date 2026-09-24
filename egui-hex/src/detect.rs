@@ -29,7 +29,8 @@ pub(crate) struct DetSpan {
 struct DetectKey {
     window_start: u64,
     window_len: usize,
-    reads: u64,
+    generation: u64,
+    view_version: u64,
     rows_off: u64,
     rows: usize,
     bpr: usize,
@@ -104,7 +105,8 @@ impl Detected {
         let key = DetectKey {
             window_start: window.start,
             window_len: window.len(),
-            reads: window.reads,
+            generation: window.generation,
+            view_version: view.version(),
             rows_off,
             rows,
             bpr,
@@ -262,16 +264,7 @@ fn detect_pointers(
     let mut i = skip as usize;
     while i + size <= n {
         if w.valid[i..i + size].iter().all(|&v| v) {
-            let mut buf = [0u8; 8];
-            let bytes = &w.bytes[i..i + size];
-            match endian {
-                Endian::Little => buf[..size].copy_from_slice(bytes),
-                Endian::Big => buf[8 - size..].copy_from_slice(bytes),
-            }
-            let value = match endian {
-                Endian::Little => u64::from_le_bytes(buf),
-                Endian::Big => u64::from_be_bytes(buf),
-            };
+            let value = crate::values::uint(&w.bytes[i..i + size], endian);
             if value != 0 && view.is_pointer_candidate(value, source_range.clone()) {
                 out.push(DetSpan {
                     start: w.start + i as u64,
@@ -417,6 +410,40 @@ mod tests {
             32,
         );
         assert_eq!(d3.spans.len(), 1, "0x10 LE == 0x10000000 BE");
+    }
+
+    #[test]
+    fn detect_cache_follows_view_version() {
+        use std::cell::Cell;
+        struct V(Cell<u64>, Cell<u64>);
+        impl HexView for V {
+            fn is_pointer_candidate(&self, v: u64, _r: Range<u64>) -> bool {
+                v == self.1.get()
+            }
+            fn version(&self) -> u64 {
+                self.0.get()
+            }
+        }
+        let cfg = DetectConfig {
+            strings: false,
+            utf16: false,
+            pointer_size: 4,
+            pointer_align: 4,
+            ..DetectConfig::default()
+        };
+        let mut bytes = vec![0u8; 16];
+        bytes[..4].copy_from_slice(&0x77u32.to_le_bytes());
+        let w = window(&bytes, 0);
+        let v = V(Cell::new(0), Cell::new(0));
+        let mut d = Detected::default();
+        d.ensure(&w, &cfg, Endian::Little, &v, 0..16, 0, 0, 1, 16);
+        assert!(d.spans.is_empty());
+        // Хук передумал (новый анализ), версия выросла — пересчёт.
+        v.1.set(0x77);
+        assert!(!d.ensure(&w, &cfg, Endian::Little, &v, 0..16, 0, 0, 1, 16));
+        v.0.set(1);
+        assert!(d.ensure(&w, &cfg, Endian::Little, &v, 0..16, 0, 0, 1, 16));
+        assert_eq!(d.spans.len(), 1);
     }
 
     #[test]

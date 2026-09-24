@@ -1,8 +1,9 @@
 //! Пайплайн слоёв стилей на видимое окно: на каждый байт — цвет текста в
 //! колонках данных и текста, цвет полосы региона, цвет фона и флаги.
 //!
-//! Порядок применения (спека §5): категория → регион → детект → поиск →
-//! патч → дырка → вхождения выделения → выделение → курсор/hover.
+//! Порядок применения (спека §5): категория → регион → детект → связанный
+//! диапазон → поиск → патч → дырка → вхождения выделения → выделение →
+//! курсор/hover.
 
 use egui::Color32;
 
@@ -30,6 +31,8 @@ pub(crate) mod flags {
     pub const REGION_END: u16 = 1 << 10;
     /// Вхождение выделенного фрагмента.
     pub const SEL_OCC: u16 = 1 << 11;
+    /// Связанный диапазон (синхронизация с листингом).
+    pub const LINKED: u16 = 1 << 12;
 }
 
 /// Стиль одного байта.
@@ -69,6 +72,8 @@ pub(crate) struct StyleCtx<'a> {
     pub search_current: Option<u64>,
     /// Выделение `[lo, hi)` в смещениях.
     pub selection: Option<(u64, u64)>,
+    /// Связанный диапазон `[lo, hi)` в смещениях.
+    pub linked: Option<(u64, u64)>,
     /// Смещение первого байта юнита под курсором.
     pub cursor: Option<u64>,
     pub unit_bytes: usize,
@@ -127,8 +132,15 @@ pub(crate) fn compute_styles(
         for layer in 0..ctx.regions.layers() {
             ctx.regions.for_range(layer, a0..a1, |id| {
                 let Some(r) = ctx.regions.get(id) else { return };
-                let (rs, re) = (r.start.wrapping_sub(ctx.base), r.end.wrapping_sub(ctx.base));
-                let Some((i0, i1)) = clip(rs, re) else { return };
+                // Пересечение с источником — зажим, а не `wrapping_sub`:
+                // регион, начинающийся ниже базы, раньше «заворачивался» и
+                // пропадал.
+                let Some(span) = r.offsets_in(ctx.base, end) else {
+                    return;
+                };
+                let Some((i0, i1)) = clip(span.start, span.end) else {
+                    return;
+                };
                 let band = matches!(ctx.cfg.regions, RegionStyle::Band | RegionStyle::Both)
                     .then(|| theme.region_band(r.color))
                     .unwrap_or(Color32::TRANSPARENT);
@@ -141,10 +153,11 @@ pub(crate) fn compute_styles(
                         c.tfg = r.color;
                     }
                 }
-                if rs >= rows_off {
+                // Торцы — только у настоящих границ региона, не у среза.
+                if r.start >= ctx.base && r.start - ctx.base >= rows_off {
                     out[i0].flags |= flags::REGION_START;
                 }
-                if re <= end {
+                if r.end.checked_sub(ctx.base).is_some_and(|e| e <= end) {
                     out[i1 - 1].flags |= flags::REGION_END;
                 }
             });
@@ -185,15 +198,27 @@ pub(crate) fn compute_styles(
         }
     }
 
+    // 3'. Связанный диапазон — фон под поиском и выделением.
+    if let Some((lo, hi)) = ctx.linked
+        && let Some((i0, i1)) = clip(lo, hi)
+    {
+        for c in &mut out[i0..i1] {
+            c.bg = theme.linked;
+            c.flags |= flags::LINKED;
+        }
+    }
+
     // 4. Поиск.
     if ctx.search_len > 0 && !ctx.search.is_empty() {
         let plen = ctx.search_len as u64;
-        let first = ctx.search.partition_point(|&s| s + plen <= rows_off);
+        let first = ctx
+            .search
+            .partition_point(|&s| s.saturating_add(plen) <= rows_off);
         for &s in &ctx.search[first..] {
             if s >= end {
                 break;
             }
-            let Some((i0, i1)) = clip(s, s + plen) else {
+            let Some((i0, i1)) = clip(s, s.saturating_add(plen)) else {
                 continue;
             };
             let cur = ctx.search_current == Some(s);
@@ -213,13 +238,14 @@ pub(crate) fn compute_styles(
     }
 
     // 5. Патчи.
-    for (off, _, _) in ctx.patches.range(rows_off..end) {
+    for (off, _, new) in ctx.patches.segments(rows_off..end) {
         let i = (off - rows_off) as usize;
-        let c = &mut out[i];
-        c.fg = theme.patched;
-        c.tfg = theme.patched;
-        c.flags |= flags::PATCH;
-        c.flags &= !flags::HOLE;
+        for c in &mut out[i..i + new.len()] {
+            c.fg = theme.patched;
+            c.tfg = theme.patched;
+            c.flags |= flags::PATCH;
+            c.flags &= !flags::HOLE;
+        }
     }
 
     // 6. Вхождения выделения.
@@ -231,12 +257,14 @@ pub(crate) fn compute_styles(
             46,
         );
         let plen = ctx.sel_len as u64;
-        let first = ctx.sel_occ.partition_point(|&s| s + plen <= rows_off);
+        let first = ctx
+            .sel_occ
+            .partition_point(|&s| s.saturating_add(plen) <= rows_off);
         for &s in &ctx.sel_occ[first..] {
             if s >= end {
                 break;
             }
-            let Some((i0, i1)) = clip(s, s + plen) else {
+            let Some((i0, i1)) = clip(s, s.saturating_add(plen)) else {
                 continue;
             };
             for c in &mut out[i0..i1] {
@@ -261,14 +289,14 @@ pub(crate) fn compute_styles(
     // 8. Курсор и hover — только флаги; цвета берёт отрисовка.
     let ub = ctx.unit_bytes.max(1) as u64;
     if let Some(cur) = ctx.cursor
-        && let Some((i0, i1)) = clip(cur, cur + ub)
+        && let Some((i0, i1)) = clip(cur, cur.saturating_add(ub))
     {
         for c in &mut out[i0..i1] {
             c.flags |= flags::CUR;
         }
     }
     if let Some(h) = ctx.hover
-        && let Some((i0, i1)) = clip(h, h + ub)
+        && let Some((i0, i1)) = clip(h, h.saturating_add(ub))
     {
         for c in &mut out[i0..i1] {
             c.flags |= flags::HOVER;
@@ -325,6 +353,7 @@ mod tests {
             search_len: 0,
             search_current: None,
             selection: None,
+            linked: None,
             cursor: None,
             unit_bytes: 1,
             hover: None,
@@ -455,6 +484,33 @@ mod tests {
     }
 
     #[test]
+    fn region_starting_below_base_is_drawn_clipped() {
+        let mut f = fx(&[0u8; 8]);
+        // base = 0x1000: регион [0x0F00, 0x1004) должен окрасить байты 0..4.
+        f.regions
+            .add(Region::new(0x0F00..0x1004, Color32::RED, "r"));
+        let s = styles(&f, |_| {});
+        let band = f.theme.region_band(Color32::RED);
+        assert!(s[..4].iter().all(|c| c.band == band), "{:?}", &s[..4]);
+        assert_eq!(s[4].band, Color32::TRANSPARENT);
+        assert!(!s[0].has(flags::REGION_START), "у среза нет левого торца");
+        assert!(s[3].has(flags::REGION_END));
+    }
+
+    #[test]
+    fn linked_range_is_a_background_below_selection() {
+        let f = fx(&[0u8; 8]);
+        let s = styles(&f, |c| {
+            c.linked = Some((2, 6));
+            c.selection = Some((4, 5));
+        });
+        assert_eq!(s[2].bg, f.theme.linked);
+        assert!(s[5].has(flags::LINKED));
+        assert_eq!(s[4].bg, f.theme.selection, "выделение поверх");
+        assert_eq!(s[1].bg, Color32::TRANSPARENT);
+    }
+
+    #[test]
     fn empty_count_clears() {
         let f = fx(&[1, 2, 3]);
         let mut out = vec![CellStyle {
@@ -476,6 +532,7 @@ mod tests {
             search_len: 0,
             search_current: None,
             selection: None,
+            linked: None,
             cursor: None,
             unit_bytes: 1,
             hover: None,

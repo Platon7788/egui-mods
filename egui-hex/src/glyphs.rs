@@ -237,23 +237,6 @@ pub(crate) fn hex_pair(b: u8, upper: bool, out: &mut [u8; 2]) {
     out[1] = t[usize::from(b & 0xF)];
 }
 
-/// Значение юнита из байтов (LE/BE), `bytes.len() == unit.bytes()`.
-#[inline]
-pub(crate) fn unit_value(bytes: &[u8], endian: Endian) -> u64 {
-    let mut buf = [0u8; 8];
-    let n = bytes.len().min(8);
-    match endian {
-        Endian::Little => {
-            buf[..n].copy_from_slice(&bytes[..n]);
-            u64::from_le_bytes(buf)
-        }
-        Endian::Big => {
-            buf[8 - n..].copy_from_slice(&bytes[..n]);
-            u64::from_be_bytes(buf)
-        }
-    }
-}
-
 /// Текст ячейки данных: `bytes` — байты юнита, результат — ASCII в `out`,
 /// длина = `cell_chars(radix, unit)` (дополнение нулями слева).
 pub(crate) fn format_unit(
@@ -283,14 +266,14 @@ pub(crate) fn format_unit(
             }
         }
         Radix::Bin => {
-            let v = unit_value(bytes, endian);
+            let v = crate::values::uint(bytes, endian);
             for (k, o) in out.iter_mut().enumerate().take(width) {
                 let bit = (v >> (width - 1 - k)) & 1;
                 *o = b'0' + bit as u8;
             }
         }
         Radix::Dec | Radix::Oct => {
-            let mut v = unit_value(bytes, endian);
+            let mut v = crate::values::uint(bytes, endian);
             let base = if radix == Radix::Dec { 10 } else { 8 };
             for k in (0..width).rev() {
                 out[k] = b'0' + (v % base) as u8;

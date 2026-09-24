@@ -1,5 +1,6 @@
-//! Инспектор данных: интерпретации байтов под курсором (целые, float,
-//! символы, указатель, время, GUID, LEB128) и сводка по выделению.
+//! Инспектор данных: интерпретации байтов под курсором (целые 8…128 бит
+//! и 24-битные, f16/bf16/f32/f64, символы, указатель, время unix/FILETIME/
+//! DOS, GUID, LEB128) и сводка по выделению.
 //!
 //! Отдельный виджет на том же [`HexState`]; собран из стандартных
 //! egui-виджетов — не горячий путь.
@@ -10,41 +11,39 @@ use egui::{Id, RichText, Ui};
 
 use crate::config::{Endian, HexConfig};
 use crate::events::InspectorEvents;
-use crate::source::{HexSource, read_with_holes};
+use crate::source::HexSource;
 use crate::state::HexState;
 use crate::theme::HexTheme;
+use crate::values;
 use crate::view::HexView;
 
 /// Предел выделения для CRC/энтропии (байт).
 const SUMMARY_CAP: u64 = 1 << 20;
 
-fn le_be<const N: usize>(b: &[u8], e: Endian) -> [u8; N] {
-    let mut a = [0u8; N];
-    a.copy_from_slice(&b[..N]);
-    if e == Endian::Big {
-        a.reverse();
-    }
-    a
+/// Значения по байтам — общий декодер [`crate::values`].
+#[inline]
+fn u16_at(b: &[u8], e: Endian) -> u16 {
+    values::uint(&b[..2], e) as u16
 }
-
-/// Целые/float/указатель по байтам.
-pub(crate) fn u16_at(b: &[u8], e: Endian) -> u16 {
-    u16::from_le_bytes(le_be::<2>(b, e))
+#[inline]
+fn u32_at(b: &[u8], e: Endian) -> u32 {
+    values::uint(&b[..4], e) as u32
 }
-pub(crate) fn u32_at(b: &[u8], e: Endian) -> u32 {
-    u32::from_le_bytes(le_be::<4>(b, e))
+#[inline]
+fn u64_at(b: &[u8], e: Endian) -> u64 {
+    values::uint(&b[..8], e)
 }
-pub(crate) fn u64_at(b: &[u8], e: Endian) -> u64 {
-    u64::from_le_bytes(le_be::<8>(b, e))
+#[inline]
+fn i64_at(b: &[u8], e: Endian) -> i64 {
+    values::sint(&b[..8], e)
 }
-pub(crate) fn i64_at(b: &[u8], e: Endian) -> i64 {
-    i64::from_le_bytes(le_be::<8>(b, e))
+#[inline]
+fn f32_at(b: &[u8], e: Endian) -> f32 {
+    f32::from_bits(u32_at(b, e))
 }
-pub(crate) fn f32_at(b: &[u8], e: Endian) -> f32 {
-    f32::from_le_bytes(le_be::<4>(b, e))
-}
-pub(crate) fn f64_at(b: &[u8], e: Endian) -> f64 {
-    f64::from_le_bytes(le_be::<8>(b, e))
+#[inline]
+fn f64_at(b: &[u8], e: Endian) -> f64 {
+    f64::from_bits(u64_at(b, e))
 }
 
 /// Дата по дням от эпохи Unix (алгоритм Хиннанта). `(год, месяц, день)`.
@@ -307,13 +306,14 @@ fn inspector_body(
     let addr = base.wrapping_add(off);
     let mut buf = [0u8; 16];
     let mut valid = [false; 16];
-    let want = 16usize.min((len - off) as usize);
-    read_with_holes(source, off, &mut buf[..want], &mut valid[..want]);
+    // Минимум — в `u64`: каст `len - off` до `min` усекал бы на 32 битах.
+    let want = (len - off).min(16) as usize;
+    // Из окна кадра, если курсор виден, — без обращения к источнику.
+    state.read_raw(source, off, &mut buf[..want], &mut valid[..want]);
     state.patches.apply_to(&mut buf[..want], off);
-    for (i, v) in valid.iter_mut().enumerate().take(want) {
-        if state.patches.is_patched(off + i as u64) {
-            *v = true;
-        }
+    for (p, _, new) in state.patches.segments(off..off + want as u64) {
+        let i = (p - off) as usize;
+        valid[i..i + new.len()].fill(true);
     }
     let avail = valid.iter().position(|&v| !v).unwrap_or(want);
     let mut endian = state.inspector_endian(cfg);
@@ -377,6 +377,21 @@ fn inspector_body(
             } else {
                 value_row(ui, theme, "u16 / i16", &dash, ev);
             }
+            if avail >= 2 {
+                let bits = u16_at(b, e);
+                s.push_str(&format_float(f64::from(values::f16_to_f32(bits))));
+                value_row(ui, theme, "f16", &s, ev);
+                s.clear();
+                s.push_str(&format_float(f64::from(values::bf16_to_f32(bits))));
+                value_row(ui, theme, "bf16", &s, ev);
+                s.clear();
+            }
+            if avail >= 3 {
+                let v = values::uint(&b[..3], e);
+                let _ = write!(s, "{v}  {}  0x{v:06X}", values::sint(&b[..3], e));
+                value_row(ui, theme, "u24 / i24", &s, ev);
+                s.clear();
+            }
             if avail >= 4 {
                 let v = u32_at(b, e);
                 let _ = write!(s, "{v}  {}  0x{v:08X}", v as i32);
@@ -400,6 +415,14 @@ fn inspector_body(
             } else {
                 value_row(ui, theme, "u64 / i64", &dash, ev);
                 value_row(ui, theme, "f64", &dash, ev);
+            }
+            if avail >= 16 {
+                let mut w = [0u8; 16];
+                w.copy_from_slice(&b[..16]);
+                let v = values::u128_of(&w, e);
+                let _ = write!(s, "{v}  {}", v as i128);
+                value_row(ui, theme, "u128 / i128", &s, ev);
+                s.clear();
             }
             // Символы.
             if avail >= 1 {
@@ -429,15 +452,7 @@ fn inspector_body(
             // Указатель.
             let psz = usize::from(cfg.detect.pointer_size.clamp(2, 8));
             if avail >= psz {
-                let mut p = [0u8; 8];
-                p[..psz].copy_from_slice(&b[..psz]);
-                let v = if e == Endian::Big {
-                    let mut q = [0u8; 8];
-                    q[8 - psz..].copy_from_slice(&b[..psz]);
-                    u64::from_be_bytes(q)
-                } else {
-                    u64::from_le_bytes(p)
-                };
+                let v = values::uint(&b[..psz], e);
                 let _ = write!(s, "0x{v:X}");
                 if let Some(name) = view.resolve_pointer(v) {
                     let _ = write!(s, "  {name}");
@@ -467,7 +482,9 @@ fn inspector_body(
                 // RVA → VA.
                 if avail >= 4 {
                     let rva = u32_at(b, e);
-                    let _ = write!(s, "0x{:X}", base.wrapping_add(u64::from(rva)));
+                    // Срез образа (одна секция) — база всего образа от хука.
+                    let image_base = view.rva_base().unwrap_or(base);
+                    let _ = write!(s, "0x{:X}", image_base.wrapping_add(u64::from(rva)));
                     value_row(ui, theme, "RVA → VA", &s, ev);
                     s.clear();
                 }
@@ -478,6 +495,8 @@ fn inspector_body(
             if avail >= 4 {
                 let t = format_unix(i64::from(u32_at(b, e))).unwrap_or_else(|| dash.clone());
                 value_row(ui, theme, "unix32", &t, ev);
+                let t = values::format_dos_datetime(u32_at(b, e)).unwrap_or_else(|| dash.clone());
+                value_row(ui, theme, "DOS дата/время", &t, ev);
             }
             if avail >= 8 {
                 // Явный `i64::from_le_bytes`: `u64 as i64` теряет знак
