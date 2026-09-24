@@ -102,6 +102,16 @@ show again), open zones extend to `capture.end_ns()` with a marker, frame
 markers (LOD-thinned, labelled when wide), message markers colored by
 level, plot/counter lanes (min/max per pixel, step lines for counters).
 
+**Recording restrictions** (SPEC §4.6, read by `prof-core` from the
+stream): call sites the producer switched off or samples (by API, a name
+rule or auto-mute) and leaf zones dropped by `min_zone_ns` are not errors,
+but their counts are partial on purpose. The panel says so where you look:
+the toolbar summary adds "N restricted · filtered M" with a hover listing
+each call site (state, reason, rate and mean for auto-mute) and the
+filtered zones (count, total, max, threshold); stats rows of such call
+sites use `ProfTheme::restricted` and carry "· sampled 1/N" / "· off"
+after the name (hover: details); a zone tooltip adds the same note.
+
 Selection is synchronized: click a bar → its call site is highlighted on
 all bars, the stats row is selected and scrolled to, the tree node too;
 click a stats row / tree node / flame node → bars of that call site are
@@ -159,7 +169,7 @@ strings (`Cow<'static, str>`) are fields, grouped into chrome (`bg`,
 `splitter`, `accent`, `range_fill`) and semantics (bar palette parameters
 `bar_saturation` / `bar_lightness` / `bar_lightness_jitter`, `bar_unknown`,
 `bar_merged`, label inks `text_on_light` / `text_on_dark`, outlines,
-`open_marker`, `search_dim`, frame colors, minimap, plots, message levels),
+`open_marker`, `restricted`, `search_dim`, frame colors, minimap, plots, message levels),
 plus nested `table: TableTheme` and `tabs: TabTheme`. Call-site colors:
 explicit `Location::color` wins; otherwise a stable FNV hash of the name
 (or of the category, when set — same hue per category, lightness jitters
@@ -208,7 +218,8 @@ capture, tiny / zero-size `Ui`, stable lane order and height, keyboard,
 two panels with different ids, stats ↔ timeline selection sync, throttled
 stats, frame bar click/drag, minimap, window history, paused collector
 does not grow, repaint policy, flame / tree / messages, toolbar requests,
-AccessKit; unit tests for duration formatting, ruler steps, config
+AccessKit, recording restrictions (toolbar summary and its hover, stats
+row mark, zone tooltip); unit tests for duration formatting, ruler steps, config
 sanitization, call-site colors.
 
 ## Known limitations

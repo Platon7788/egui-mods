@@ -46,6 +46,7 @@ mod framebar;
 mod messages;
 mod minimap;
 mod panel;
+mod recording;
 mod state;
 mod stats;
 mod theme;

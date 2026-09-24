@@ -2,6 +2,21 @@
 
 ## Не выпущено
 
+### Добавлено (фаза 3: ограничения записи)
+
+- Панель показывает ограничения записи производителя (SPEC §4.6, из
+  `Capture::callsite_control` / `filtered_zones*` / `recording_settings`):
+  сводка полосы инструментов «N огранич. · отфильтровано M» с подсказкой
+  (каждый колсайт — состояние, причина, частота и средняя при
+  авто-приглушении; отфильтрованные зоны — число, сумма, максимум, порог);
+  строки статистики таких колсайтов — цветом `ProfTheme::restricted` и с
+  пометкой «· выборка 1/N» / «· выкл» у имени, подсказка — подробности;
+  подсказка зоны на таймлайне — та же пометка.
+- `ProfTheme::restricted` (цвет) и строки `s_state_off`,
+  `s_state_sampled`, `s_reason_*`, `s_calls_per_s`, `s_mean`,
+  `s_filtered`, `s_restricted`, `s_restricted_title`, `s_filtered_title`,
+  `s_restricted_note`, `s_and_more`.
+
 Панель переписана целиком поверх нового `prof-core` (индексированный
 `Capture`, `Collector`). Старый API (`ProfileView`, `ProfileTheme`)
 удалён.

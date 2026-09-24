@@ -8,13 +8,14 @@ use std::cmp::Ordering;
 
 use egui::{Id, Rect, Ui, UiBuilder};
 use egui_vtable::{
-    Align, ColumnDef, Selection, TableConfig, TableRowCtx, TableState, virtual_table_with,
+    Align, ColumnDef, RowStyle, Selection, TableConfig, TableRowCtx, TableState, virtual_table_with,
 };
 use prof_core::{Capture, ScopeStats, StatsOrder, StatsQuery, StatsScratch, TimeRange};
 
 use crate::config::ProfConfig;
 use crate::events::ProfEvents;
 use crate::fmt::write_duration;
+use crate::recording;
 use crate::state::ProfState;
 use crate::theme::ProfTheme;
 use crate::timeline::{label_text, source_link, write_count};
@@ -66,6 +67,7 @@ impl StatsView {
 
 struct Ctx<'a> {
     cap: &'a Capture,
+    theme: &'a ProfTheme,
 }
 
 impl TableRowCtx<Ctx<'_>> for StatRow {
@@ -73,11 +75,19 @@ impl TableRowCtx<Ctx<'_>> for StatRow {
         out.clear();
         let s = &self.stats;
         match col {
-            0 => out.push_str(
-                ctx.cap
-                    .location(s.location)
-                    .map_or("?", |l| label_text(&l.name, &l.function)),
-            ),
+            0 => {
+                out.push_str(
+                    ctx.cap
+                        .location(s.location)
+                        .map_or("?", |l| label_text(&l.name, &l.function)),
+                );
+                // Колсайт пишется не целиком — пометка у имени.
+                let state = ctx.cap.callsite_state(s.location);
+                if state != prof_core::CallsiteState::On {
+                    out.push_str(" · ");
+                    recording::write_state(out, ctx.theme, state);
+                }
+            }
             1 => write_count(out, usize::try_from(s.count).unwrap_or(usize::MAX)),
             2 => write_duration(out, s.total_ns),
             3 => write_duration(out, s.self_ns),
@@ -127,10 +137,33 @@ impl TableRowCtx<Ctx<'_>> for StatRow {
         Some(u64::from(self.stats.location.raw()))
     }
 
+    fn row_style(&self, ctx: &Ctx<'_>) -> Option<RowStyle> {
+        // Данные неполные намеренно — цветом ограничений.
+        let id = self.stats.location;
+        (recording::is_restricted(ctx.cap, id) || ctx.cap.filtered_zones(id).is_some()).then(|| {
+            RowStyle {
+                fg: Some(ctx.theme.restricted),
+                ..RowStyle::default()
+            }
+        })
+    }
+
     fn hover_text(&self, ctx: &Ctx<'_>, col: usize) -> Option<String> {
         (col == 0).then(|| {
-            let l = ctx.cap.location(self.stats.location)?;
-            Some(format!("{}\n{}:{}", l.name, l.file, l.line))
+            let id = self.stats.location;
+            let l = ctx.cap.location(id)?;
+            let mut s = format!("{}\n{}:{}", l.name, l.file, l.line);
+            let mut note = String::new();
+            if recording::write_control(&mut note, ctx.theme, ctx.cap, id) {
+                s.push('\n');
+                s.push_str(&note);
+            }
+            note.clear();
+            if recording::write_filtered(&mut note, ctx.theme, ctx.cap, id) {
+                s.push('\n');
+                s.push_str(&note);
+            }
+            Some(s)
         })?
     }
 }
@@ -288,7 +321,7 @@ pub(crate) fn show(
         selection: Selection::Single,
         ..TableConfig::default()
     };
-    let ctx = Ctx { cap };
+    let ctx = Ctx { cap, theme };
     let events = ui
         .scope_builder(UiBuilder::new().max_rect(body), |ui| {
             virtual_table_with(

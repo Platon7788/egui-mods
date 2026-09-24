@@ -237,6 +237,8 @@ pub struct ProfState {
     pub(crate) minimap: Minimap,
     pub(crate) info: String,
     pub(crate) info_key: (u64, usize),
+    /// В сводке есть ограничения записи — подсказка при наведении.
+    pub(crate) info_restricted: bool,
 
     pub(crate) hover: Option<Hit>,
     pub(crate) menu_target: Option<Hit>,
@@ -330,6 +332,7 @@ impl ProfState {
             minimap: Minimap::default(),
             info: String::new(),
             info_key: (u64::MAX, usize::MAX),
+            info_restricted: false,
             hover: None,
             menu_target: None,
             debug: DebugStats::default(),

@@ -85,6 +85,10 @@ pub struct ProfTheme {
     pub location_outline: Color32,
     /// Метка открытой (незакрытой) зоны — правый край.
     pub open_marker: Color32,
+    /// Ограничения записи (колсайт выключен / прорежен, зоны
+    /// отфильтрованы): текст пометок и подсказок — данные неполные
+    /// намеренно.
+    pub restricted: Color32,
     /// Насколько гасить зоны, не прошедшие поиск: доля смешения с фоном
     /// дорожки (`0..=1`).
     pub search_dim: f32,
@@ -282,6 +286,34 @@ pub struct ProfTheme {
     pub s_a11y_minimap: Cow<'static, str>,
     /// Имя флейм-графа для AccessKit.
     pub s_a11y_flame: Cow<'static, str>,
+    /// Колсайт выключен.
+    pub s_state_off: Cow<'static, str>,
+    /// Колсайт прорежен (далее «1/N»).
+    pub s_state_sampled: Cow<'static, str>,
+    /// Причина ограничения: вызов API.
+    pub s_reason_api: Cow<'static, str>,
+    /// Причина ограничения: правило по маске имени.
+    pub s_reason_rule: Cow<'static, str>,
+    /// Причина ограничения: авто-приглушение.
+    pub s_reason_auto: Cow<'static, str>,
+    /// Причина ограничения: задано до подключения (снимок).
+    pub s_reason_snapshot: Cow<'static, str>,
+    /// Единица частоты вызовов.
+    pub s_calls_per_s: Cow<'static, str>,
+    /// «среднее».
+    pub s_mean: Cow<'static, str>,
+    /// Выброшено фильтром коротких зон (далее число).
+    pub s_filtered: Cow<'static, str>,
+    /// Сводка: колсайтов с ограничениями (после числа).
+    pub s_restricted: Cow<'static, str>,
+    /// Заголовок подсказки: ограниченные колсайты.
+    pub s_restricted_title: Cow<'static, str>,
+    /// Заголовок подсказки: отфильтрованные короткие зоны.
+    pub s_filtered_title: Cow<'static, str>,
+    /// Пояснение: что значат ограничения для статистики.
+    pub s_restricted_note: Cow<'static, str>,
+    /// «и ещё» (далее число).
+    pub s_and_more: Cow<'static, str>,
 }
 
 impl Default for ProfTheme {
@@ -329,6 +361,7 @@ impl ProfTheme {
             selected_outline: Color32::from_rgb(255, 208, 90),
             location_outline: Color32::from_rgb(255, 160, 60),
             open_marker: Color32::from_rgb(255, 110, 90),
+            restricted: Color32::from_rgb(180, 160, 240),
             search_dim: 0.78,
 
             frame_marker: Color32::from_rgba_unmultiplied(255, 176, 72, 90),
@@ -411,6 +444,7 @@ impl ProfTheme {
             selected_outline: Color32::from_rgb(214, 120, 0),
             location_outline: Color32::from_rgb(230, 90, 20),
             open_marker: Color32::from_rgb(210, 50, 40),
+            restricted: Color32::from_rgb(98, 70, 180),
             search_dim: 0.75,
 
             frame_marker: Color32::from_rgba_unmultiplied(214, 120, 0, 90),
@@ -482,6 +516,7 @@ impl ProfTheme {
             selected_outline: c,
             location_outline: c,
             open_marker: c,
+            restricted: c,
             search_dim: 0.5,
             frame_marker: c,
             frame_label: c,
@@ -575,6 +610,22 @@ impl ProfTheme {
             s_a11y_frames: b("Полоса кадров"),
             s_a11y_minimap: b("Миникарта истории"),
             s_a11y_flame: b("Флейм-граф"),
+            s_state_off: b("выкл"),
+            s_state_sampled: b("выборка"),
+            s_reason_api: b("вручную"),
+            s_reason_rule: b("по правилу"),
+            s_reason_auto: b("авто-приглушение"),
+            s_reason_snapshot: b("задано до подключения"),
+            s_calls_per_s: b("выз/с"),
+            s_mean: b("среднее"),
+            s_filtered: b("отфильтровано"),
+            s_restricted: b("огранич."),
+            s_restricted_title: b("Запись ограничена"),
+            s_filtered_title: b("Короткие зоны не записаны"),
+            s_restricted_note: b(
+                "Вызовов у этих колсайтов меньше, чем было: их время учтено в собственном времени родителей.",
+            ),
+            s_and_more: b("и ещё"),
         }
     }
 

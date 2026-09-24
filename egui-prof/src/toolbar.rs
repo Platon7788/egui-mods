@@ -9,6 +9,7 @@ use prof_core::Capture;
 
 use crate::config::ProfConfig;
 use crate::events::ProfEvents;
+use crate::recording;
 use crate::state::ProfState;
 use crate::theme::ProfTheme;
 use crate::timeline::{label_text, write_count};
@@ -127,8 +128,23 @@ pub(crate) fn show(
                 if dropped > 0 {
                     let _ = write!(st.info, " · {} {dropped}", theme.s_dropped);
                 }
+                let (restricted, filtered) = recording::summary(cap);
+                st.info_restricted = restricted > 0 || filtered > 0;
+                if restricted > 0 {
+                    let _ = write!(st.info, " · {restricted} {}", theme.s_restricted);
+                }
+                if filtered > 0 {
+                    let _ = write!(st.info, " · {} ", theme.s_filtered);
+                    write_count(
+                        &mut st.info,
+                        usize::try_from(filtered).unwrap_or(usize::MAX),
+                    );
+                }
             }
-            ui.label(RichText::new(st.info.as_str()).color(theme.text_weak));
+            let info = ui.label(RichText::new(st.info.as_str()).color(theme.text_weak));
+            if st.info_restricted {
+                info.on_hover_ui(|ui| recording::summary_tooltip(ui, theme, cap));
+            }
             if let Some(loc) = st.selected_location.and_then(|l| cap.location(l)) {
                 ui.label(
                     RichText::new(label_text(&loc.name, &loc.function))

@@ -599,6 +599,12 @@ mod tests {
             // Текст панели читается на её фоне (WCAG AA).
             assert!(egui_theme::contrast_ratio(p.ink, p.ground) >= 4.5);
             assert!(egui_theme::contrast_ratio(p.muted, p.surface) >= 4.5);
+            // Пометки ограничений записи (семантика пресета) читаются на
+            // фонах панели, таблицы и подсказок.
+            for (what, bg) in [("ground", p.ground), ("surface", p.surface)] {
+                let r = egui_mods_core::color::contrast_ratio(t.restricted, bg.to_color32());
+                assert!(r >= 4.5, "restricted на {what}: {r:.2}:1");
+            }
         });
     }
 

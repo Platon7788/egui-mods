@@ -1426,6 +1426,7 @@ fn zone_tooltip(
             ui.label(RichText::new(l.category.as_ref()).color(theme.text_weak));
         }
     }
+    crate::recording::callsite_notes(ui, theme, cap, z.location);
     ui.label(
         RichText::new(format!(
             "{} {} (#{})",
