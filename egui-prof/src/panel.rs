@@ -1,8 +1,9 @@
 //! [`ProfPanel`] — одна строка для типичного случая: состояние, конфиг,
-//! тема и (необязательно) свой [`Collector`].
+//! тема и (необязательно) свой коллектор: [`LiveCollector`] (приём в своём
+//! потоке — для плотной записи) или [`Collector`] (приём в кадре UI).
 
 use egui::{Id, Ui};
-use prof_core::{Capture, Collector};
+use prof_core::{Capture, Collector, LiveCollector};
 
 use crate::config::ProfConfig;
 use crate::events::ProfEvents;
@@ -10,9 +11,10 @@ use crate::state::ProfState;
 use crate::theme::ProfTheme;
 use crate::widget::prof_view;
 
-/// Панель «под ключ». С коллектором [`ProfPanel::show`] сам сливает
-/// профайлер раз в кадр и выполняет запросы паузы и очистки; сохранение и
-/// экспорт остаются приложению ([`ProfEvents::save_requested`],
+/// Панель «под ключ». С коллектором [`ProfPanel::show`] выполняет запросы
+/// паузы и очистки ([`Collector`] ещё и сливает профайлер раз в кадр,
+/// [`LiveCollector`] принимает сам в своём потоке); сохранение и экспорт
+/// остаются приложению ([`ProfEvents::save_requested`],
 /// [`ProfEvents::export_requested`]).
 ///
 /// Несколько панелей над одним профайлером: держите один [`Collector`] в
@@ -28,7 +30,15 @@ pub struct ProfPanel {
     /// Тема.
     pub theme: ProfTheme,
     id: Id,
-    collector: Option<Collector>,
+    source: Source,
+}
+
+/// Откуда панель берёт историю.
+#[derive(Debug)]
+enum Source {
+    None,
+    Sync(Box<Collector>),
+    Live(LiveCollector),
 }
 
 impl ProfPanel {
@@ -41,14 +51,23 @@ impl ProfPanel {
             config: ProfConfig::default(),
             theme: ProfTheme::default(),
             id,
-            collector: None,
+            source: Source::None,
         }
     }
 
-    /// С собственным коллектором.
+    /// С собственным коллектором (приём в кадре UI).
     #[must_use]
     pub fn with_collector(mut self, collector: Collector) -> Self {
-        self.collector = Some(collector);
+        self.source = Source::Sync(Box::new(collector));
+        self
+    }
+
+    /// С собственным [`LiveCollector`]: приём в потоке `prof-ingest`,
+    /// кадр UI только читает историю — для плотной записи (миллионы зон в
+    /// секунду).
+    #[must_use]
+    pub fn with_live(mut self, live: LiveCollector) -> Self {
+        self.source = Source::Live(live);
         self
     }
 
@@ -65,52 +84,95 @@ impl ProfPanel {
         self.id
     }
 
-    /// Коллектор панели.
+    /// Коллектор панели (если задан [`ProfPanel::with_collector`]).
     #[must_use]
     pub fn collector(&self) -> Option<&Collector> {
-        self.collector.as_ref()
+        match &self.source {
+            Source::Sync(c) => Some(&**c),
+            _ => None,
+        }
     }
 
     /// Коллектор панели для изменения (удержание, ручная очистка).
     pub fn collector_mut(&mut self) -> Option<&mut Collector> {
-        self.collector.as_mut()
+        match &mut self.source {
+            Source::Sync(c) => Some(&mut **c),
+            _ => None,
+        }
     }
 
-    /// Слить профайлер (если есть коллектор) и нарисовать панель.
+    /// Живой коллектор панели (если задан [`ProfPanel::with_live`]).
+    #[must_use]
+    pub fn live(&self) -> Option<&LiveCollector> {
+        match &self.source {
+            Source::Live(l) => Some(l),
+            _ => None,
+        }
+    }
+
+    /// Нарисовать панель (с [`Collector`] — сперва слить профайлер).
     ///
-    /// Пауза панели = `Collector::set_paused(true)`: профайлер продолжает
-    /// сливаться, данные выбрасываются — память не растёт, история
-    /// замирает.
+    /// Пауза панели — пауза коллектора: профайлер продолжает сливаться,
+    /// данные выбрасываются — память не растёт, история замирает.
     pub fn show(&mut self, ui: &mut Ui) -> ProfEvents {
-        let Some(collector) = self.collector.as_mut() else {
-            let empty = Capture::new();
-            return prof_view(
-                ui,
-                self.id,
-                &empty,
-                &self.config,
-                &self.theme,
-                &mut self.state,
-            );
-        };
-        collector.set_paused(self.state.is_paused());
-        let _ = collector.update();
-        self.config.live = true;
-        let ev = prof_view(
-            ui,
-            self.id,
-            collector.capture(),
-            &self.config,
-            &self.theme,
-            &mut self.state,
-        );
-        if let Some(paused) = ev.pause_requested {
-            collector.set_paused(paused);
+        let paused = self.state.is_paused();
+        match &mut self.source {
+            Source::None => {
+                let empty = Capture::new();
+                prof_view(
+                    ui,
+                    self.id,
+                    &empty,
+                    &self.config,
+                    &self.theme,
+                    &mut self.state,
+                )
+            }
+            Source::Sync(collector) => {
+                collector.set_paused(paused);
+                let _ = collector.update();
+                self.config.live = true;
+                let ev = prof_view(
+                    ui,
+                    self.id,
+                    collector.capture(),
+                    &self.config,
+                    &self.theme,
+                    &mut self.state,
+                );
+                if let Some(paused) = ev.pause_requested {
+                    collector.set_paused(paused);
+                }
+                if ev.clear_requested {
+                    collector.clear();
+                }
+                ev
+            }
+            Source::Live(live) => {
+                live.set_paused(paused);
+                self.config.live = true;
+                // Блокировка чтения — только на время кадра панели: пока
+                // она взята, приём ждёт.
+                let ev = {
+                    let capture = live.read();
+                    prof_view(
+                        ui,
+                        self.id,
+                        &capture,
+                        &self.config,
+                        &self.theme,
+                        &mut self.state,
+                    )
+                };
+                if let Some(paused) = ev.pause_requested {
+                    live.set_paused(paused);
+                }
+                if ev.clear_requested {
+                    live.clear();
+                }
+                ev
+            }
         }
-        if ev.clear_requested {
-            collector.clear();
-        }
-        ev
     }
 
     /// Нарисовать панель над чужим захватом (общий коллектор приложения,

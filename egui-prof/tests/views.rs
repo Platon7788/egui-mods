@@ -499,3 +499,60 @@ fn window_history_back_and_forward() {
     );
     assert_eq!(st.window(), framed, "Alt+→ — снова кадр");
 }
+
+#[test]
+fn live_panel_reads_background_ingest_pauses_and_clears() {
+    use prof_core::LiveCollector;
+    let p = manual();
+    let mut s = Slots::default();
+    zone(&p, &mut s, "work", MS);
+    let live = LiveCollector::new(p.clone()).expect("поток приёма");
+    live.flush();
+    let mut panel = ProfPanel::new(Id::new("live-panel")).with_live(live);
+    let rig = Rig::new([1000.0, 600.0]);
+    let _ = rig.frame(vec![], |ui| {
+        let _ = panel.show(ui);
+    });
+    let out = rig.frame(vec![], |ui| {
+        let _ = panel.show(ui);
+    });
+    assert_eq!(panel.live().unwrap().read().zone_count(), 1);
+    assert!(panel.collector().is_none());
+
+    // Пауза панели — пауза живого коллектора: новые зоны выбрасываются.
+    let pause = out.find_text(&panel.theme.s_pause).expect("кнопка паузы");
+    let at = pause.pos + pause.galley.size() / 2.0;
+    let mut paused = None;
+    let _ = rig.frame(ev::click(at, Modifiers::NONE), |ui| {
+        paused = panel.show(ui).pause_requested;
+    });
+    assert_eq!(paused, Some(true));
+    assert!(panel.live().unwrap().is_paused());
+    for _ in 0..50 {
+        zone(&p, &mut s, "work", 1000);
+    }
+    panel.live().unwrap().flush();
+    assert_eq!(
+        panel.live().unwrap().read().zone_count(),
+        1,
+        "история заморожена"
+    );
+
+    // Запись и очистка из панели.
+    panel.state.set_paused(false);
+    let out = rig.frame(vec![], |ui| {
+        let _ = panel.show(ui);
+    });
+    assert!(!panel.live().unwrap().is_paused());
+    zone(&p, &mut s, "work", 1000);
+    panel.live().unwrap().flush();
+    assert_eq!(panel.live().unwrap().read().zone_count(), 2);
+    let clear = out.find_text(&panel.theme.s_clear).expect("кнопка очистки");
+    let at = clear.pos + clear.galley.size() / 2.0;
+    let mut cleared = false;
+    let _ = rig.frame(ev::click(at, Modifiers::NONE), |ui| {
+        cleared = panel.show(ui).clear_requested;
+    });
+    assert!(cleared);
+    assert_eq!(panel.live().unwrap().read().zone_count(), 0);
+}

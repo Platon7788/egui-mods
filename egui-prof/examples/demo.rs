@@ -1,6 +1,7 @@
 //! Живая нагрузка: пул рабочих потоков (рекурсия, аргументы, категории и
 //! цвета), UI-кадр, графики, счётчики, сообщения всех уровней, два набора
-//! кадров. `Collector` принадлежит приложению — один слив на кадр.
+//! кадров. `LiveCollector` принадлежит приложению: приём — в потоке
+//! `prof-ingest`, кадр UI только читает историю.
 //!
 //! ```text
 //! cargo run -p egui-prof --example prof-demo --release
@@ -14,12 +15,12 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use egui_prof::{ProfConfig, ProfState, ProfTheme, prof_view};
 use prof_core::{
-    Collector, Profiler, install, profile_counter, profile_frame, profile_function,
+    LiveCollector, Profiler, install, profile_counter, profile_frame, profile_function,
     profile_message, profile_plot, profile_scope, set_thread_name,
 };
 
 struct Demo {
-    collector: Collector,
+    live: LiveCollector,
     state: ProfState,
     config: ProfConfig,
     dark: bool,
@@ -45,7 +46,7 @@ impl Demo {
                 .expect("поток");
         }
         Self {
-            collector: Collector::new(profiler.clone()),
+            live: LiveCollector::new(profiler.clone()).expect("поток приёма"),
             state: ProfState::new(),
             config: ProfConfig::default(),
             dark: true,
@@ -72,7 +73,6 @@ impl eframe::App for Demo {
             ui_work();
         }
         profile_plot!("queue", self.queue.load(Ordering::Relaxed) as f64);
-        let _ = self.collector.update();
 
         ui.horizontal(|ui| {
             if ui.selectable_label(self.dark, "Тёмная").clicked() {
@@ -88,25 +88,27 @@ impl eframe::App for Demo {
         } else {
             &self.light_theme
         };
+        // Блокировка чтения — только на кадр панели (приём тем временем
+        // ждёт); очистка — после, иначе взаимоблокировка.
         let ev = prof_view(
             ui,
             egui::Id::new("demo-profiler"),
-            self.collector.capture(),
+            &self.live.read(),
             &self.config,
             theme,
             &mut self.state,
         );
         if let Some(paused) = ev.pause_requested {
-            self.collector.set_paused(paused);
+            self.live.set_paused(paused);
         }
         if ev.clear_requested {
-            self.collector.clear();
+            self.live.clear();
         }
         if ev.save_requested {
             let path = std::env::temp_dir().join("egui-prof-demo.prof");
             let res = std::fs::File::create(&path).and_then(|f| {
                 let mut w = std::io::BufWriter::new(f);
-                prof_core::export::save_capture(self.collector.capture(), &mut w)
+                prof_core::export::save_capture(&self.live.read(), &mut w)
             });
             self.status = format!("{}: {res:?}", path.display());
         }
@@ -114,7 +116,7 @@ impl eframe::App for Demo {
             let path = std::env::temp_dir().join("egui-prof-demo.json");
             let res = std::fs::File::create(&path).and_then(|f| {
                 let mut w = std::io::BufWriter::new(f);
-                prof_core::export::write_chrome_trace(self.collector.capture(), &mut w)
+                prof_core::export::write_chrome_trace(&self.live.read(), &mut w)
             });
             self.status = format!("{}: {res:?}", path.display());
         }

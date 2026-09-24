@@ -335,3 +335,91 @@ fn busy_blocks(threads: u32, leaves_per_frame: u32) -> impl FnMut(u32) -> Vec<Ve
         out
     }
 }
+
+/// Сквозной живой замер: настоящий профайлер с фоновым коллектором,
+/// 8 потоков пишут вложенные зоны на пределе, `LiveCollector` принимает в
+/// своём потоке, UI 60 Гц: ожидание блокировки чтения и кадр панели.
+#[test]
+#[ignore = "замер: release, --ignored --nocapture"]
+fn live_collector_keeps_ui_frames_short_under_load() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use prof_core::{LiveCollector, LocationSlot, Profiler, Retention};
+
+    let p = Profiler::new();
+    p.set_enabled(true);
+    p.start_collector(Duration::from_millis(1));
+    let live = LiveCollector::new(p.clone()).expect("поток приёма");
+    live.set_retention(Retention {
+        max_age_ns: Some(10_000_000_000),
+        max_zones: Some(8_000_000),
+    });
+    let stop = Arc::new(AtomicBool::new(false));
+    let producers: Vec<_> = (0..8)
+        .map(|t| {
+            let p = p.clone();
+            let stop = Arc::clone(&stop);
+            std::thread::spawn(move || {
+                let (outer, inner, leaf) = (
+                    LocationSlot::new(),
+                    LocationSlot::new(),
+                    LocationSlot::new(),
+                );
+                let at = |n: &'static str| Location::new(n, "live.rs", t, n);
+                while !stop.load(Ordering::Relaxed) {
+                    let _o = p.zone(&outer, at("outer"));
+                    for _ in 0..32 {
+                        let _i = p.zone(&inner, at("inner"));
+                        for _ in 0..32 {
+                            let _l = p.zone(&leaf, at("leaf"));
+                            std::hint::black_box(0u64);
+                        }
+                    }
+                }
+            })
+        })
+        .collect();
+    let cfg = ProfConfig {
+        live: true,
+        ..ProfConfig::default()
+    };
+    let rig = Rig::new([1920.0, 1080.0]);
+    let mut st = ProfState::new();
+    let (mut waits, mut frames) = (Vec::new(), Vec::new());
+    let started = Instant::now();
+    let v0 = live.version();
+    while started.elapsed() < Duration::from_secs(4) {
+        let t = Instant::now();
+        let cap = live.read();
+        let wait = t.elapsed();
+        let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+        drop(cap);
+        let total = t.elapsed();
+        waits.push(wait);
+        frames.push(total);
+        std::thread::sleep(Duration::from_millis(16).saturating_sub(total));
+    }
+    stop.store(true, Ordering::Relaxed);
+    for t in producers {
+        t.join().unwrap();
+    }
+    let zones = live.read().zone_count();
+    let rec = p.recorder_stats();
+    let stats = live.stats();
+    println!(
+        "живой коллектор: кадров {}, ожидание чтения медиана {:?} / макс {:?}, кадр панели медиана {:?} / макс {:?}",
+        frames.len(),
+        median(waits.clone()),
+        waits.iter().max().unwrap(),
+        median(frames.clone()),
+        frames.iter().max().unwrap()
+    );
+    println!(
+        "живой коллектор: в истории {zones} зон, принято {:.1} МБ за 4 с, версий {}, потеряно событий {}, выброшено блоков бэклога {}",
+        stats.bytes as f64 / 1e6,
+        live.version() - v0,
+        rec.dropped_events,
+        stats.backlog_dropped_blocks
+    );
+}
