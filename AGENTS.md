@@ -13,6 +13,7 @@
 - `egui-mods-core` — shared foundation (clipper, interval selection, ring/retention buffers, history, bookmarks, TSV, glyph-atlas probe) plus small shared helpers: `color` (WCAG contrast, `blend_opaque`/`with_alpha`/`mix_toward`), `text` (`elided_job`, ink/line vertical centering, font zoom step), `sanitize` (`finite_or`/`non_negative_or`/`positive_or`/`clamp_or`, `f32`+`f64`), `fmt` (hex bytes), `paint` (`cross`). Depends only on `egui` (+ `smol_str`).
 - `egui-test-rig` — dev-only headless test harness used by every widget crate's tests (`[dev-dependencies]` only).
 - `egui-vtable`, `egui-vtree` (parity + nesting; shares paint/layout via `egui_vtable::paint`/`layout`), `egui-listing`, `egui-graph` (`listing` feature bridge reuses the listing's public token colors `token_color`/`gap_color`/`token_underline`), `egui-hex`, `egui-tabs`, `egui-modal`, `egui-window`.
+- `egui-dock-lite` — IDE-style docking on `egui-tabs` + `egui-window` (split tree of tab groups, floating windows, drop targets, `DockLayout` serde); docking is opt-in (`DockConfig::docking_enabled`, off by default; panels can deny it). Hooks it relies on: `TabControl::drag_source`/`cancel_drag`, `WindowPanel::body_margin`.
 - `egui-prof` — profiler panel over `../useful-lib/prof-core`.
 - `Theme/egui-theme` palette core; `Theme/egui-theme-kit` registry + widget-theme bridges (`widgets::*_theme`) + chrome; packs `NightRider`, `DarkOutlet`, `DayRider`.
 - `docs` — specs, porting plan, `VECTRE-FEEDBACK.md` (edited by the VectRE side too; never `git add -A` it blindly).

@@ -25,7 +25,8 @@
     feature = "vtable",
     feature = "tabs",
     feature = "window",
-    feature = "modal"
+    feature = "modal",
+    feature = "dock"
 ))]
 use egui_theme::ThemePalette;
 
@@ -37,7 +38,8 @@ use egui_theme::mix;
     feature = "hex",
     feature = "graph",
     feature = "vtable",
-    feature = "window"
+    feature = "window",
+    feature = "dock"
 ))]
 #[inline]
 fn a(c: egui_theme::Rgba8, alpha: u8) -> egui::Color32 {
@@ -359,6 +361,42 @@ pub fn prof_theme(p: &ThemePalette) -> egui_prof::ProfTheme {
     t
 }
 
+#[cfg(feature = "dock")]
+/// Тема `egui-dock-lite` (док панелей).
+///
+/// База — `DockTheme::dark()`/`light()` по `palette.is_dark`. Из палитры:
+/// фон области и тела панелей — `ground`, разделитель — `hair` (под
+/// курсором — `hair`↔`accent` пополам, при перетаскивании — `accent`),
+/// полоса фокуса группы — `accent`, превью места сброса —
+/// `selection_fill` с обводкой `accent`, кнопки целей — `surface` (под
+/// курсором — `surface`↔`accent` 35 %) с рамкой `hair` и схемой `ink_dim`,
+/// текст пустого дока — `ink_dim`. Вложенные темы лент и окон — мостами
+/// [`tab_theme`] и [`window_theme`].
+#[must_use]
+pub fn dock_theme(p: &ThemePalette) -> egui_dock_lite::DockTheme {
+    let mut t = if p.is_dark {
+        egui_dock_lite::DockTheme::dark()
+    } else {
+        egui_dock_lite::DockTheme::light()
+    };
+    t.bg = p.ground.to_color32();
+    t.content_bg = p.ground.to_color32();
+    t.splitter = p.hair.to_color32();
+    t.splitter_hover = mix(p.hair, p.accent, 0.5);
+    t.splitter_active = p.accent.to_color32();
+    t.focus = p.accent.to_color32();
+    t.drop_preview_fill = p.selection_fill();
+    t.drop_preview_stroke = p.accent.to_color32();
+    t.target_bg = p.surface.to_color32();
+    t.target_hover_bg = mix(p.surface, p.accent, 0.35);
+    t.target_border = p.hair.to_color32();
+    t.target_glyph = p.ink_dim.to_color32();
+    t.empty_text = p.ink_dim.to_color32();
+    t.tabs = tab_theme(p);
+    t.window = window_theme(p);
+    t
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(unused_imports)]
@@ -561,6 +599,28 @@ mod tests {
             // Текст панели читается на её фоне (WCAG AA).
             assert!(egui_theme::contrast_ratio(p.ink, p.ground) >= 4.5);
             assert!(egui_theme::contrast_ratio(p.muted, p.surface) >= 4.5);
+        });
+    }
+
+    #[cfg(all(feature = "dock", feature = "packs"))]
+    #[test]
+    fn dock_bridge_maps_chrome_and_nested_themes() {
+        each_palette(|p| {
+            let t = dock_theme(p);
+            assert_eq!(t.bg, p.ground.to_color32());
+            assert_eq!(t.splitter, p.hair.to_color32());
+            assert_eq!(t.splitter_active, p.accent.to_color32());
+            assert_eq!(t.drop_preview_fill, p.selection_fill());
+            // Состояния различимы.
+            assert_ne!(t.splitter, t.splitter_hover);
+            assert_ne!(t.splitter_hover, t.splitter_active);
+            assert_ne!(t.target_bg, t.target_hover_bg);
+            // Схема на кнопке цели и текст пустого дока читаются (WCAG AA).
+            assert!(egui_theme::contrast_ratio(p.ink_dim, p.surface) >= 4.5);
+            assert!(egui_theme::contrast_ratio(p.ink_dim, p.ground) >= 4.5);
+            // Вложенные темы — те же, что дают самостоятельные мосты.
+            assert_eq!(t.tabs.accent, tab_theme(p).accent);
+            assert_eq!(t.window.body_bg, window_theme(p).body_bg);
         });
     }
 }

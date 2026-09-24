@@ -1,0 +1,36 @@
+[package]
+name         = "egui-dock-lite"
+version      = "0.1.0"
+description  = "Лёгкий докинг панелей для egui в духе IDE: сплиты, группы вкладок (egui-tabs), плавающие окна (egui-window), перетаскивание, сохранение раскладки"
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+authors.workspace      = true
+publish.workspace      = true
+
+[dependencies]
+egui.workspace   = true
+egui-mods-core   = { path = "../egui-mods-core" }
+egui-tabs        = { path = "../egui-tabs" }
+egui-window      = { path = "../egui-window" }
+serde            = { version = "1", features = ["derive"], optional = true }
+
+[features]
+# Serialize/Deserialize для снимка раскладки `DockLayout` (id панелей,
+# сплиты, плавающие окна). Сами данные панелей (`T`) не сериализуются —
+# их восстанавливает приложение по `PanelId`.
+serde = ["dep:serde"]
+
+[dev-dependencies]
+egui-test-rig = { path = "../egui-test-rig" }
+eframe = { version = "0.36", default-features = false, features = ["glow", "default_fonts"] }
+# JSON-roundtrip раскладки в тестах фичи `serde`.
+serde_json = "1"
+
+[[example]]
+name = "dock-demo"
+path = "examples/demo.rs"
+
+[lints]
+workspace = true

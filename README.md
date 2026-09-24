@@ -6,7 +6,8 @@ tool (VectRE). Every crate has a README and a CHANGELOG; every widget crate
 also has an `examples/` demo. Crates are pulled in via `path`-deps (all are
 `publish = false`); a widget crate brings along only `egui-mods-core` plus the
 few siblings it builds on (`egui-vtree` → `egui-vtable`, `egui-tabs` →
-`egui-modal`; `egui-graph` → `egui-listing` only with its `listing` feature).
+`egui-modal`, `egui-dock-lite` → `egui-tabs` + `egui-window`; `egui-graph` →
+`egui-listing` only with its `listing` feature).
 
 | Crate | What it gives you |
 |-------|-------------------|
@@ -20,6 +21,7 @@ few siblings it builds on (`egui-vtree` → `egui-vtable`, `egui-tabs` →
 | [`egui-modal`](egui-modal/) | Modal dialog with backdrop, shadow, focus trap, Enter/Esc |
 | [`egui-tabs`](egui-tabs/) | Tab strip: trapezoid tabs, drag-reorder, overflow dropdown, pinned tabs, badges, status dots, keyboard (Ctrl+Tab MRU), AccessKit |
 | [`egui-window`](egui-window/) | Floating tool window: drag, resize, collapse, snapping, themeable, persistable state |
+| [`egui-dock-lite`](egui-dock-lite/) | IDE-style docking on `egui-tabs` + `egui-window`: split tree with tab groups, floating windows, drag & drop with drop targets and preview, maximize, serializable layout; docking is opt-in (off by default, per-panel deny) |
 | [`egui-prof`](egui-prof/) | Instrumentation profiler panel over `useful-lib/prof-core`: thread lanes, self/total, search, pause |
 | [`Theme/`](Theme/) | `egui-theme` palette core + `egui-theme-kit` (registry, widget bridges, borderless chrome) + packs NightRider / DarkOutlet / DayRider (WCAG AA text contrast, tested) |
 
@@ -48,6 +50,7 @@ cargo run -p egui-hex     --example hex-demo     --release
 cargo run -p egui-tabs    --example tabs-demo    --release
 cargo run -p egui-modal   --example modal-demo   --release
 cargo run -p egui-window  --example window-demo  --release
+cargo run -p egui-dock-lite --example dock-demo  --release
 cargo run -p egui-prof    --example prof-demo    --release
 cargo run -p egui-theme-kit --example theme-kit-demo --features packs,canvas,chrome,widgets --release
 ```

@@ -65,6 +65,7 @@ let tab_theme     = widgets::tab_theme(p);      // feature "tabs"
 let window_theme  = widgets::window_theme(p);   // feature "window": WindowPanel::theme(&window_theme)
 let modal_theme   = widgets::modal_theme(p);    // feature "modal": Modal::new(..).theme(&modal_theme)
 let prof_theme    = widgets::prof_theme(p);     // feature "prof" (+ vtable, tabs): prof_view(.., &prof_theme, ..)
+let dock_theme    = widgets::dock_theme(p);     // feature "dock" (+ tabs, window): dock_area(.., &dock_theme, ..)
 ```
 
 Principle: **the palette drives the chrome** (backgrounds, text, lines,
@@ -127,7 +128,7 @@ drag.
 | `packs` *(default)* | `night-rider` + `dark-outlet` + `day-rider` |
 | `night-rider` / `dark-outlet` / `day-rider` | a single pack |
 | `canvas` *(default)* | `Canvas` (PNG decode + tiling, `egui-theme/canvas`) and the PNG bytes of the enabled packs; without it `canvas_png == None` |
-| `hex` / `listing` / `graph` / `vtable` / `tabs` / `window` / `modal` / `prof` | the bridge into that widget crate's theme |
+| `hex` / `listing` / `graph` / `vtable` / `tabs` / `window` / `modal` / `prof` / `dock` | the bridge into that widget crate's theme (`prof` also enables `vtable` + `tabs`, `dock` — `tabs` + `window`) |
 | `widgets` | all bridges |
 | `chrome` | the borderless title bar |
 

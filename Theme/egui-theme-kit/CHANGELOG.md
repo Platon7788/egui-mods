@@ -2,6 +2,18 @@
 
 ## Не выпущено
 
+### Добавлено (мост дока)
+
+- Фича `dock` (входит в `widgets`, включает `tabs` и `window`) и
+  `widgets::dock_theme(&palette) -> egui_dock_lite::DockTheme`: база —
+  `DockTheme::dark()/light()`, фон и тело панелей — `ground`, разделитель —
+  `hair` (hover — `hair`↔`accent`, drag — `accent`), фокус — `accent`,
+  превью сброса — `selection_fill` + `accent`, кнопки целей — `surface`
+  (hover — `surface`↔`accent` 35 %) / `hair` / `ink_dim`, текст пустого
+  дока — `ink_dim`; вложенные `tabs` / `window` — мостами `tab_theme` /
+  `window_theme`. Тест `dock_bridge_maps_chrome_and_nested_themes`;
+  `scripts/check.sh` проверяет фичу отдельно.
+
 ### Добавлено (сегменты вкладок)
 
 - Мост `tab_theme` заполняет новые поля `egui_tabs::TabTheme` для

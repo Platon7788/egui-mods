@@ -13,6 +13,7 @@ members = [
     "egui-modal",
     "egui-tabs",
     "egui-window",
+    "egui-dock-lite",
     "egui-listing",
     "egui-graph",
     "egui-hex",

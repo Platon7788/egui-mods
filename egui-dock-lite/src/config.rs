@@ -1,0 +1,195 @@
+//! Настройки дока и их нормализация.
+
+use egui::Vec2;
+use egui_mods_core::sanitize::{clamp_or, non_negative_or};
+use egui_tabs::TabControlConfig;
+
+/// Подписи пунктов меню вкладки и узлов AccessKit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DockLabels {
+    /// «Вынести в окно».
+    pub float: String,
+    /// «Вернуть в док» (у вкладки плавающего окна).
+    pub dock: String,
+    /// «Развернуть группу».
+    pub maximize: String,
+    /// «Восстановить раскладку».
+    pub restore: String,
+    /// «Закрыть».
+    pub close: String,
+    /// Разделитель сплита (AccessKit).
+    pub splitter: String,
+    /// Пустой док.
+    pub empty: String,
+}
+
+impl Default for DockLabels {
+    fn default() -> Self {
+        Self {
+            float: "Открепить в окно".to_owned(),
+            dock: "Вернуть в док".to_owned(),
+            maximize: "Развернуть".to_owned(),
+            restore: "Восстановить".to_owned(),
+            close: "Закрыть".to_owned(),
+            splitter: "Разделитель".to_owned(),
+            empty: "Нет панелей".to_owned(),
+        }
+    }
+}
+
+/// Настройки дока.
+///
+/// **Докинг выключен по умолчанию** ([`Self::docking_enabled`] `= false`):
+/// док рисует фиксированную раскладку — сплиты и группы вкладок; вкладки
+/// переключаются, закрываются и переставляются внутри своей ленты,
+/// разделители тянутся ([`Self::resizable_splits`]), но перетаскивания
+/// панелей между группами, сплита, выноса в окно и возврата в док нет.
+///
+/// Числа проверяются каждый кадр (`egui_mods_core::sanitize`): NaN / ∞ —
+/// значение по умолчанию, отрицательные — ноль. Паники от «плохой»
+/// конфигурации нет.
+#[derive(Clone, Debug)]
+pub struct DockConfig {
+    /// Глобальный флаг докинга. Панель может дополнительно запретить его
+    /// себе ([`crate::DockPanel::allow_docking`]).
+    pub docking_enabled: bool,
+    /// Разделители сплитов тянутся мышью (и в режиме без докинга).
+    pub resizable_splits: bool,
+    /// Толщина разделителя, px.
+    pub splitter_width: f32,
+    /// Минимальный размер группы (вместе с лентой вкладок): разделитель не
+    /// сжимает группу меньше, пока на это хватает места.
+    pub min_group_size: Vec2,
+    /// На сколько px курсор должен уйти за ленту вкладок, чтобы вкладка
+    /// «оторвалась» и начался докинг (до этого — обычная перестановка).
+    pub tear_off_distance: f32,
+    /// Сторона кнопки цели сброса («компас» над группой и кнопки у краёв
+    /// области), px.
+    pub drop_target_size: f32,
+    /// Доля места новой части при сбросе к краю всей области
+    /// ([`crate::DockTarget::Root`]), `0.05..=0.95`.
+    pub edge_drop_fraction: f32,
+    /// Доля места новой части при сбросе сбоку от группы, `0.05..=0.95`.
+    pub group_drop_fraction: f32,
+    /// Размер нового плавающего окна.
+    pub float_size: Vec2,
+    /// Двойной клик по вкладке закреплённой группы разворачивает группу
+    /// на всю область (повторный — восстанавливает).
+    pub maximize_on_double_click: bool,
+    /// Отдать закрытие наружу: вместо удаления — событие
+    /// [`crate::DockEvent::CloseRequested`], панель удаляет приложение.
+    pub defer_close: bool,
+    /// Контекстное меню вкладки (вынести / вернуть / развернуть / закрыть).
+    pub context_menu: bool,
+    /// Настройки лент вкладок групп. `defer_close` ленты док включает
+    /// всегда (закрытием управляет [`Self::defer_close`]).
+    pub tabs: TabControlConfig,
+    /// Подписи.
+    pub labels: DockLabels,
+}
+
+impl Default for DockConfig {
+    fn default() -> Self {
+        Self {
+            docking_enabled: false,
+            resizable_splits: true,
+            splitter_width: 4.0,
+            min_group_size: Vec2::new(80.0, 60.0),
+            tear_off_distance: 18.0,
+            drop_target_size: 30.0,
+            edge_drop_fraction: 0.25,
+            group_drop_fraction: 0.5,
+            float_size: Vec2::new(360.0, 260.0),
+            maximize_on_double_click: true,
+            defer_close: false,
+            context_menu: true,
+            tabs: TabControlConfig::default(),
+            labels: DockLabels::default(),
+        }
+    }
+}
+
+impl DockConfig {
+    /// Конфигурация с включённым докингом (остальное — по умолчанию).
+    #[must_use]
+    pub fn docking() -> Self {
+        Self {
+            docking_enabled: true,
+            ..Self::default()
+        }
+    }
+}
+
+/// Нормализованные числа конфигурации на кадр.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct Metrics {
+    pub splitter: f32,
+    /// Толщина зоны захвата разделителя (не меньше 6 px).
+    pub splitter_hit: f32,
+    pub min_size: Vec2,
+    pub tear_off: f32,
+    pub target: f32,
+    pub edge_frac: f32,
+    pub group_frac: f32,
+    pub float_size: Vec2,
+}
+
+impl Metrics {
+    pub fn new(c: &DockConfig) -> Self {
+        let d = DockConfig::default();
+        let splitter = clamp_or(c.splitter_width, 0.0, 64.0, d.splitter_width);
+        let min_size = Vec2::new(
+            clamp_or(c.min_group_size.x, 0.0, 10_000.0, d.min_group_size.x),
+            clamp_or(c.min_group_size.y, 0.0, 10_000.0, d.min_group_size.y),
+        );
+        let float_size = Vec2::new(
+            clamp_or(c.float_size.x, 40.0, 10_000.0, d.float_size.x),
+            clamp_or(c.float_size.y, 40.0, 10_000.0, d.float_size.y),
+        );
+        Self {
+            splitter,
+            splitter_hit: splitter.max(6.0),
+            min_size,
+            tear_off: non_negative_or(c.tear_off_distance, d.tear_off_distance).min(10_000.0),
+            target: clamp_or(c.drop_target_size, 8.0, 200.0, d.drop_target_size),
+            edge_frac: clamp_or(c.edge_drop_fraction, 0.05, 0.95, d.edge_drop_fraction),
+            group_frac: clamp_or(c.group_drop_fraction, 0.05, 0.95, d.group_drop_fraction),
+            float_size,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn docking_is_off_by_default() {
+        assert!(!DockConfig::default().docking_enabled);
+        assert!(DockConfig::docking().docking_enabled);
+    }
+
+    #[test]
+    fn metrics_sanitize_bad_numbers() {
+        let c = DockConfig {
+            splitter_width: f32::NAN,
+            min_group_size: Vec2::new(f32::INFINITY, -5.0),
+            tear_off_distance: f32::NEG_INFINITY,
+            drop_target_size: f32::NAN,
+            edge_drop_fraction: 7.0,
+            group_drop_fraction: f32::NAN,
+            float_size: Vec2::new(f32::NAN, 1.0),
+            ..DockConfig::default()
+        };
+        let m = Metrics::new(&c);
+        let d = DockConfig::default();
+        assert_eq!(m.splitter, d.splitter_width);
+        assert_eq!(m.min_size, Vec2::new(d.min_group_size.x, 0.0));
+        assert_eq!(m.tear_off, d.tear_off_distance);
+        assert_eq!(m.target, d.drop_target_size);
+        assert_eq!(m.edge_frac, 0.95);
+        assert_eq!(m.group_frac, d.group_drop_fraction);
+        assert_eq!(m.float_size, Vec2::new(d.float_size.x, 40.0));
+        assert!(m.splitter_hit >= 6.0);
+    }
+}
