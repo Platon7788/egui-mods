@@ -86,6 +86,13 @@ pub struct ProfConfig {
     /// Данные живые (идёт запись): панель опрашивает перерисовку. Для
     /// загруженного файла — `false`, перерисовки только по вводу.
     pub live: bool,
+    /// Перерисовка при записи — опросом по таймеру (`repaint_fps`, в
+    /// простое — `idle_repaint_ms`). Нужна, когда историю наполняет
+    /// синхронный `Collector::update` в кадре. С `LiveCollector`
+    /// перерисовку заказывает событие «история изменилась»
+    /// ([`crate::ProfPanel::with_live`] ставит его сам и выключает опрос):
+    /// в простое и на паузе — ни одного кадра.
+    pub poll_repaint: bool,
     /// Потолок кэша подписей зон (галлей); при переполнении кэш
     /// очищается.
     pub max_label_cache: usize,
@@ -122,6 +129,7 @@ impl Default for ProfConfig {
             show_plots: true,
             show_messages: true,
             live: true,
+            poll_repaint: true,
             max_label_cache: 4096,
         }
     }
@@ -177,6 +185,7 @@ impl ProfConfig {
             show_plots: self.show_plots,
             show_messages: self.show_messages,
             live: self.live,
+            poll_repaint: self.poll_repaint,
             max_label_cache: self.max_label_cache.clamp(16, 1 << 20),
         }
     }

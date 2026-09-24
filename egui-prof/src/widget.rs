@@ -64,7 +64,7 @@ pub fn prof_view(
 
     // Перерисовка: только пока идёт запись. Новые данные — с частотой
     // `repaint_fps`; простой — редкий опрос; пауза — никакой.
-    if cfg.live && !state.paused {
+    if cfg.live && cfg.poll_repaint && !state.paused {
         let idle = time - state.last_change_time > f64::from(cfg.idle_after_ms) / 1000.0;
         let secs = if idle {
             f64::from(cfg.idle_repaint_ms) / 1000.0

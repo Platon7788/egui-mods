@@ -430,4 +430,10 @@ fn live_collector_keeps_ui_frames_short_under_load() {
         rec.dropped_events,
         stats.backlog_dropped_blocks
     );
+    println!(
+        "живой коллектор: публикаций {}, последний снимок {:.2} мс, приём {:.0} мс за 4 с",
+        stats.publishes,
+        stats.last_publish_ns as f64 / 1e6,
+        stats.ingest_ns as f64 / 1e6
+    );
 }

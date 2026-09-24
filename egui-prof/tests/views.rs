@@ -556,3 +556,40 @@ fn live_panel_reads_background_ingest_pauses_and_clears() {
     assert!(cleared);
     assert_eq!(panel.live().unwrap().read().zone_count(), 0);
 }
+
+#[test]
+fn live_panel_repaints_on_data_events_not_on_a_timer() {
+    use prof_core::LiveCollector;
+    let p = manual();
+    let mut s = Slots::default();
+    zone(&p, &mut s, "work", MS);
+    let live = LiveCollector::new(p.clone()).expect("поток приёма");
+    live.flush();
+    let mut panel = ProfPanel::new(Id::new("event-panel")).with_live(live);
+    let rig = Rig::new([1000.0, 600.0]);
+    let mut out = rig.frame(vec![], |ui| {
+        let _ = panel.show(ui);
+    });
+    for _ in 0..30 {
+        out = rig.frame(vec![], |ui| {
+            let _ = panel.show(ui);
+        });
+    }
+    assert!(
+        !panel.config.poll_repaint,
+        "с живым коллектором — без опроса"
+    );
+    assert_eq!(
+        out.repaint_delay(),
+        Duration::MAX,
+        "нет новых данных — ни одного запланированного кадра"
+    );
+    // Новые данные — событие «история изменилась» заказывает кадр.
+    assert!(!rig.ctx().has_requested_repaint(), "до данных — тишина");
+    zone(&p, &mut s, "work", 1000);
+    panel.live().unwrap().flush();
+    assert!(
+        rig.ctx().has_requested_repaint(),
+        "данные пришли — кадр заказан событием, без таймера"
+    );
+}

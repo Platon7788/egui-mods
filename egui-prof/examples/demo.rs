@@ -32,7 +32,7 @@ struct Demo {
 }
 
 impl Demo {
-    fn new() -> Self {
+    fn new(ctx: &egui::Context) -> Self {
         let profiler = Profiler::new();
         profiler.set_enabled(true);
         let profiler = install(profiler).expect("один install на процесс");
@@ -45,10 +45,19 @@ impl Demo {
                 .spawn(move || worker(w, &queue, &stop))
                 .expect("поток");
         }
+        let live = LiveCollector::new(profiler.clone()).expect("поток приёма");
+        // Перерисовка — по событию «история изменилась», не таймером.
+        let repaint = ctx.clone();
+        live.set_on_change(Some(Arc::new(move || {
+            repaint.request_repaint_after(Duration::from_millis(33));
+        })));
         Self {
-            live: LiveCollector::new(profiler.clone()).expect("поток приёма"),
+            live,
             state: ProfState::new(),
-            config: ProfConfig::default(),
+            config: ProfConfig {
+                poll_repaint: false,
+                ..ProfConfig::default()
+            },
             dark: true,
             dark_theme: ProfTheme::dark(),
             light_theme: ProfTheme::light(),
@@ -220,7 +229,7 @@ fn main() -> eframe::Result<()> {
         opts,
         Box::new(|cc| {
             install_fonts(&cc.egui_ctx);
-            Ok(Box::new(Demo::new()))
+            Ok(Box::new(Demo::new(&cc.egui_ctx)))
         }),
     )
 }

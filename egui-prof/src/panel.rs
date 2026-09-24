@@ -38,7 +38,8 @@ pub struct ProfPanel {
 enum Source {
     None,
     Sync(Box<Collector>),
-    Live(LiveCollector),
+    /// Живой коллектор; `bool` — событие перерисовки уже подписано.
+    Live(LiveCollector, bool),
 }
 
 impl ProfPanel {
@@ -67,7 +68,7 @@ impl ProfPanel {
     /// секунду).
     #[must_use]
     pub fn with_live(mut self, live: LiveCollector) -> Self {
-        self.source = Source::Live(live);
+        self.source = Source::Live(live, false);
         self
     }
 
@@ -105,7 +106,7 @@ impl ProfPanel {
     #[must_use]
     pub fn live(&self) -> Option<&LiveCollector> {
         match &self.source {
-            Source::Live(l) => Some(l),
+            Source::Live(l, _) => Some(l),
             _ => None,
         }
     }
@@ -149,9 +150,22 @@ impl ProfPanel {
                 apply_callsite_state(&ev);
                 ev
             }
-            Source::Live(live) => {
+            Source::Live(live, subscribed) => {
                 live.set_paused(paused);
                 self.config.live = true;
+                // Перерисовка — по событию «история изменилась» (не чаще
+                // `repaint_fps`), без таймера: в простое кадров нет.
+                self.config.poll_repaint = false;
+                if !*subscribed {
+                    let ctx = ui.ctx().clone();
+                    let every = std::time::Duration::from_secs_f64(
+                        self.config.sanitized().repaint_interval_secs(),
+                    );
+                    live.set_on_change(Some(std::sync::Arc::new(move || {
+                        ctx.request_repaint_after(every);
+                    })));
+                    *subscribed = true;
+                }
                 // Блокировка чтения — только на время кадра панели: пока
                 // она взята, приём ждёт.
                 let ev = {
