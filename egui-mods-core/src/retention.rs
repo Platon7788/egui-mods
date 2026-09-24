@@ -10,77 +10,221 @@
 //!   - [`BucketedFifo`] — квоты на группы (например: направление трафика,
 //!     severity лога) — переполненный bucket отдаёт свои старые записи
 //!     первым;
-//!   - `Custom` — любая ваша замыкание-фабрика.
+//!   - [`Custom`] — любая ваша замыкание-фабрика.
 //!
 //! После push виджет получает [`EvictionReport`]; передайте его в
-//! `TableState::apply_eviction` — виджет сам пере-map'ит selection, cursor,
-//! editing, scroll_to, чтобы они «прилипли к своей строке данных», а не
-//! к позиции.
+//! `TableState::apply_eviction` (egui-vtable) или
+//! [`MultiSelection::apply_eviction`](crate::MultiSelection::apply_eviction) —
+//! selection, cursor, editing, scroll_to «прилипнут к своей строке данных»,
+//! а не к позиции.
 //!
 //! # Производительность
 //!
 //! - `push` в свободный слот — O(1) `Vec::push`.
 //! - `push` в момент eviction — O(len − batch_size) `Vec::drain(..batch)`
 //!   для contiguous FIFO (сдвиг остатка на batch слотов, один memmove).
-//! - Для non-contiguous policy — O(batch × log n) поиск + O(len) сжатие
-//!   в `retain`.
-//! - `remap_index` — O(log |victims|) через `partition_point`.
+//! - Для non-contiguous policy — O(len) один проход `retain` со слиянием
+//!   по сортированному списку жертв (без хэш-сетов).
+//! - `clear` / `set_capacity` — отчёт хранит диапазон, O(1) памяти.
+//! - `remap_index` — O(log |victims|) через бинарный поиск.
 
 use std::collections::HashMap;
+use std::iter::FusedIterator;
+use std::ops::Range;
+use std::sync::OnceLock;
 
 // ─── Report ───────────────────────────────────────────────────────────
 
-/// Что было выкинуто за одну операцию `push`.
+/// Что было выкинуто за одну операцию `push` / `clear` / `set_capacity`.
 ///
-/// Индексы отсортированы по возрастанию. Пустой = eviction не срабатывал.
+/// Индексы отсортированы по возрастанию, без повторов, все `< len_before`.
+/// Пустой = eviction не срабатывал.
+///
+/// Внутри жертвы хранятся либо списком, либо (для сплошного префикса —
+/// `clear`, `set_capacity`) полуоткрытым диапазоном: отчёт о полной
+/// очистке 1 млн строк не выделяет 8 МБ. [`Self::victims`] материализует
+/// диапазон в срез лениво, при первом обращении; для обхода без аллокаций
+/// есть [`Self::iter`], для пере-map'а — [`Self::remap_index`].
 #[derive(Clone, Debug, Default)]
 pub struct EvictionReport {
-    victims: Vec<usize>,
+    victims: Victims,
     /// Сколько строк было ДО этой операции (для правильного расчёта shift'ов).
     len_before: usize,
+    /// Лениво материализованный срез для [`Victims::Range`] (см. `victims()`).
+    /// `OnceLock`, а не `OnceCell`, — чтобы отчёт оставался `Sync`.
+    materialized: OnceLock<Vec<usize>>,
+}
+
+/// Представление набора жертв.
+#[derive(Clone, Debug)]
+enum Victims {
+    /// Произвольный набор: отсортирован по возрастанию, без повторов.
+    List(Vec<usize>),
+    /// Сплошной диапазон `start..end`.
+    Range(Range<usize>),
+}
+
+impl Default for Victims {
+    fn default() -> Self {
+        Self::List(Vec::new())
+    }
 }
 
 impl EvictionReport {
     #[must_use]
     pub fn empty() -> Self {
+        Self::default()
+    }
+
+    /// Отчёт по сортированному (возрастание, без повторов) списку жертв.
+    pub(crate) fn from_list(victims: Vec<usize>, len_before: usize) -> Self {
+        debug_assert!(victims.windows(2).all(|w| w[0] < w[1]));
+        debug_assert!(victims.last().is_none_or(|&v| v < len_before));
         Self {
-            victims: Vec::new(),
-            len_before: 0,
+            victims: Victims::List(victims),
+            len_before,
+            materialized: OnceLock::new(),
+        }
+    }
+
+    /// Отчёт по сплошному диапазону жертв — O(1) памяти.
+    pub(crate) fn from_range(victims: Range<usize>, len_before: usize) -> Self {
+        debug_assert!(victims.start <= victims.end && victims.end <= len_before);
+        Self {
+            victims: Victims::Range(victims),
+            len_before,
+            materialized: OnceLock::new(),
         }
     }
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.victims.is_empty()
+        self.len() == 0
     }
 
+    /// Число выкинутых строк.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.victims.len()
+        match &self.victims {
+            Victims::List(v) => v.len(),
+            Victims::Range(r) => r.len(),
+        }
+    }
+
+    /// Сколько строк было в буфере до операции (для пустого отчёта — 0).
+    #[must_use]
+    pub fn len_before(&self) -> usize {
+        self.len_before
     }
 
     /// Сортированные по возрастанию индексы выкинутых строк.
+    ///
+    /// Для отчётов `clear` / `set_capacity` срез строится лениво при первом
+    /// вызове (O(n) памяти, один раз на отчёт); если нужен только обход —
+    /// берите [`Self::iter`], он не аллоцирует.
     #[must_use]
     pub fn victims(&self) -> &[usize] {
-        &self.victims
+        match &self.victims {
+            Victims::List(v) => v,
+            Victims::Range(r) => self.materialized.get_or_init(|| r.clone().collect()),
+        }
+    }
+
+    /// Обход выкинутых индексов по возрастанию — без аллокаций.
+    pub fn iter(&self) -> impl DoubleEndedIterator<Item = usize> + ExactSizeIterator + '_ {
+        match &self.victims {
+            Victims::List(v) => VictimsIter::List(v.iter()),
+            Victims::Range(r) => VictimsIter::Range(r.clone()),
+        }
+    }
+
+    /// Выкинута ли строка `old`. O(log |victims|).
+    #[must_use]
+    pub fn contains(&self, old: usize) -> bool {
+        match &self.victims {
+            Victims::List(v) => v.binary_search(&old).is_ok(),
+            Victims::Range(r) => r.contains(&old),
+        }
+    }
+
+    /// Сколько жертв строго меньше `x`. O(log |victims|) / O(1).
+    #[must_use]
+    pub(crate) fn count_below(&self, x: usize) -> usize {
+        match &self.victims {
+            Victims::List(v) => v.partition_point(|&i| i < x),
+            Victims::Range(r) => x.clamp(r.start, r.end.max(r.start)) - r.start,
+        }
+    }
+
+    /// Сколько жертв `<= x`. O(log |victims|) / O(1).
+    #[must_use]
+    pub(crate) fn count_at_or_below(&self, x: usize) -> usize {
+        match x.checked_add(1) {
+            Some(next) => self.count_below(next),
+            // x == usize::MAX — все жертвы `<= x`.
+            None => self.len(),
+        }
     }
 
     /// Пере-map старого индекса в новый после этой eviction.
-    /// `None` — строку выкинули, привязка мертва.
+    /// `None` — строку выкинули, привязка мертва. O(log |victims|).
     #[must_use]
     pub fn remap_index(&self, old: usize) -> Option<usize> {
-        if self.victims.is_empty() {
-            return Some(old);
+        match &self.victims {
+            Victims::List(v) => match v.binary_search(&old) {
+                // Строка была выкинута.
+                Ok(_) => None,
+                // Иначе — сколько выкинутых лежит ДО old? Столько на них и
+                // сдвинемся (позиция вставки = число меньших элементов).
+                Err(shift) => Some(old - shift),
+            },
+            Victims::Range(r) => {
+                if r.contains(&old) {
+                    None
+                } else if old >= r.end {
+                    Some(old - r.len())
+                } else {
+                    Some(old)
+                }
+            }
         }
-        // Строка была выкинута.
-        if self.victims.binary_search(&old).is_ok() {
-            return None;
-        }
-        // Иначе — сколько выкинутых лежит ДО old? Столько на них и сдвинемся.
-        let shift = self.victims.partition_point(|&v| v < old);
-        Some(old - shift)
     }
 }
+
+/// Итератор жертв [`EvictionReport::iter`].
+enum VictimsIter<'a> {
+    List(std::slice::Iter<'a, usize>),
+    Range(Range<usize>),
+}
+
+impl Iterator for VictimsIter<'_> {
+    type Item = usize;
+    #[inline]
+    fn next(&mut self) -> Option<usize> {
+        match self {
+            Self::List(it) => it.next().copied(),
+            Self::Range(r) => r.next(),
+        }
+    }
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match self {
+            Self::List(it) => it.size_hint(),
+            Self::Range(r) => r.size_hint(),
+        }
+    }
+}
+impl DoubleEndedIterator for VictimsIter<'_> {
+    #[inline]
+    fn next_back(&mut self) -> Option<usize> {
+        match self {
+            Self::List(it) => it.next_back().copied(),
+            Self::Range(r) => r.next_back(),
+        }
+    }
+}
+impl ExactSizeIterator for VictimsIter<'_> {}
+impl FusedIterator for VictimsIter<'_> {}
 
 // ─── Policy trait + бандл готовых ─────────────────────────────────────
 
@@ -89,9 +233,12 @@ impl EvictionReport {
 /// Виджет НЕ вызывает policy напрямую — этим занимается [`RetentionBuffer`].
 pub trait EvictionPolicy<T> {
     /// Выбрать `target` жертв (или меньше, если политика хочет). Возвращает
-    /// **сортированный по возрастанию** список индексов в `items`. Если
-    /// вернули пустой Vec — eviction не будет, buffer превысит capacity
-    /// (в этом крае policy сама берёт на себя ответственность).
+    /// список индексов в `items`, желательно сортированный по возрастанию.
+    /// [`RetentionBuffer`] всё равно сортирует его, убирает повторы и
+    /// **отбрасывает индексы `>= items.len()`** — некорректная политика не
+    /// сломает ни буфер, ни [`EvictionReport`]. Если в итоге жертв нет —
+    /// eviction не будет, buffer превысит capacity (в этом крае policy сама
+    /// берёт на себя ответственность).
     fn choose_victims(&mut self, items: &[T], target: usize) -> Vec<usize>;
 }
 
@@ -162,16 +309,14 @@ where
             let eb = b.len().saturating_sub(self.bucket_capacity);
             eb.cmp(&ea).then(b.len().cmp(&a.len()))
         });
-        let mut victims: Vec<usize> = Vec::with_capacity(target);
+        let mut victims: Vec<usize> = Vec::with_capacity(target.min(items.len()));
         for bucket in ranked {
             if victims.len() >= target {
                 break;
             }
             let want = target - victims.len();
             // Внутри группы индексы уже возрастают → берём самые старые.
-            for &idx in bucket.iter().take(want) {
-                victims.push(idx);
-            }
+            victims.extend(bucket.iter().take(want).copied());
         }
         victims.sort_unstable();
         victims
@@ -243,39 +388,43 @@ impl<T, P: EvictionPolicy<T>> RetentionBuffer<T, P> {
     pub fn push(&mut self, item: T) -> EvictionReport {
         let mut report = EvictionReport::empty();
         if self.data.len() >= self.capacity {
-            let target = self.batch_size;
-            let mut victims = self.policy.choose_victims(&self.data, target);
+            let len = self.data.len();
+            let mut victims = self.policy.choose_victims(&self.data, self.batch_size);
             victims.sort_unstable();
             victims.dedup();
-            report.len_before = self.data.len();
+            // Некорректная политика (индексы за границей) не должна ни
+            // паниковать в `drain`, ни портить отчёт/`remap_index`.
+            // Список отсортирован → выход за границу только в хвосте.
+            let in_range = victims.partition_point(|&v| v < len);
+            victims.truncate(in_range);
             if !victims.is_empty() {
                 self.remove_victims(&victims);
-                report.victims = victims;
+                report = EvictionReport::from_list(victims, len);
             }
         }
         self.data.push(item);
         report
     }
 
-    /// Удалить строки по отсортированному списку индексов. Оптимизировано
-    /// под contiguous run в начале (FIFO): один `drain`. Иначе `retain`.
+    /// Удалить строки по отсортированному (возрастание, без повторов, все
+    /// `< len`) списку индексов. Оптимизировано под contiguous run в начале
+    /// (FIFO): один `drain`. Иначе — один проход `retain` со слиянием.
     fn remove_victims(&mut self, sorted_asc: &[usize]) {
-        if sorted_asc.is_empty() {
+        let (Some(&first), Some(&last)) = (sorted_asc.first(), sorted_asc.last()) else {
             return;
-        }
-        // Быстрый путь: contiguous от 0 до N-1 → drain.
-        let contiguous_prefix = sorted_asc.iter().enumerate().all(|(i, &v)| v == i);
-        if contiguous_prefix {
+        };
+        // Строго возрастающий список от 0 до n−1 ⇔ contiguous префикс.
+        if first == 0 && last == sorted_asc.len() - 1 {
             self.data.drain(..sorted_asc.len());
             return;
         }
-        // Общий путь: retain со сверкой по set.
-        let victims: std::collections::HashSet<usize> = sorted_asc.iter().copied().collect();
-        let mut i = 0;
+        // Общий путь: retain со сверкой по сортированному списку.
+        let mut next = sorted_asc.iter().copied().peekable();
+        let mut i = 0usize;
         self.data.retain(|_| {
-            let keep = !victims.contains(&i);
+            let kill = next.next_if_eq(&i).is_some();
             i += 1;
-            keep
+            !kill
         });
     }
 
@@ -327,14 +476,12 @@ impl<T, P: EvictionPolicy<T>> RetentionBuffer<T, P> {
     }
 
     /// Полностью очистить. Возвращает eviction-репорт с ВСЕМИ индексами
-    /// как victims — потребитель может пере-map'ить UI-state.
+    /// как victims — потребитель может пере-map'ить UI-state. Отчёт хранит
+    /// диапазон — O(1) памяти при любом размере буфера.
     pub fn clear(&mut self) -> EvictionReport {
         let len = self.data.len();
         self.data.clear();
-        EvictionReport {
-            victims: (0..len).collect(),
-            len_before: len,
-        }
+        EvictionReport::from_range(0..len, len)
     }
 
     /// Заменить capacity (перекроит буфер по новому потолку). Возвращает
@@ -343,15 +490,11 @@ impl<T, P: EvictionPolicy<T>> RetentionBuffer<T, P> {
         let new_capacity = new_capacity.max(1);
         self.capacity = new_capacity;
         self.batch_size = self.batch_size.clamp(1, new_capacity);
-        if self.data.len() > new_capacity {
-            let excess = self.data.len() - new_capacity;
-            let victims: Vec<usize> = (0..excess).collect();
-            let report = EvictionReport {
-                len_before: self.data.len(),
-                victims,
-            };
+        let len = self.data.len();
+        if len > new_capacity {
+            let excess = len - new_capacity;
             self.data.drain(..excess);
-            report
+            EvictionReport::from_range(0..excess, len)
         } else {
             EvictionReport::empty()
         }
@@ -388,6 +531,7 @@ mod tests {
         }
         let r = buf.push(5);
         assert_eq!(r.victims(), &[0, 1]);
+        assert_eq!(r.len_before(), 5);
         assert_eq!(buf.as_slice(), &[2, 3, 4, 5]);
         // Ещё push — пока в пределах cap (len=4 < 5).
         assert!(buf.push(6).is_empty());
@@ -396,10 +540,7 @@ mod tests {
 
     #[test]
     fn remap_index_shifts_correctly() {
-        let r = EvictionReport {
-            victims: vec![1, 3, 5],
-            len_before: 10,
-        };
+        let r = EvictionReport::from_list(vec![1, 3, 5], 10);
         assert_eq!(r.remap_index(0), Some(0));
         assert_eq!(r.remap_index(1), None); // выкинут
         assert_eq!(r.remap_index(2), Some(1)); // −1 (за индекс 1)
@@ -411,10 +552,38 @@ mod tests {
     }
 
     #[test]
+    fn range_report_matches_list_report() {
+        let ranged = EvictionReport::from_range(2..6, 10);
+        let listed = EvictionReport::from_list(vec![2, 3, 4, 5], 10);
+        assert_eq!(ranged.len(), listed.len());
+        assert_eq!(ranged.victims(), listed.victims());
+        assert!(ranged.iter().eq(listed.iter()));
+        assert_eq!(ranged.iter().len(), 4);
+        for i in 0..=12 {
+            assert_eq!(ranged.remap_index(i), listed.remap_index(i), "remap {i}");
+            assert_eq!(ranged.contains(i), listed.contains(i), "contains {i}");
+            assert_eq!(ranged.count_below(i), listed.count_below(i), "below {i}");
+            assert_eq!(
+                ranged.count_at_or_below(i),
+                listed.count_at_or_below(i),
+                "at_or_below {i}"
+            );
+        }
+        assert_eq!(ranged.count_at_or_below(usize::MAX), 4);
+        assert_eq!(listed.count_at_or_below(usize::MAX), 4);
+    }
+
+    #[test]
     fn remap_empty_report_is_identity() {
         let r = EvictionReport::empty();
+        assert!(r.is_empty());
+        assert_eq!(r.len_before(), 0);
+        assert_eq!(r.iter().count(), 0);
         assert_eq!(r.remap_index(0), Some(0));
         assert_eq!(r.remap_index(9999), Some(9999));
+        let empty_range = EvictionReport::from_range(0..0, 0);
+        assert!(empty_range.is_empty());
+        assert_eq!(empty_range.remap_index(7), Some(7));
     }
 
     #[test]
@@ -451,7 +620,10 @@ mod tests {
         }
         let r = buf.set_capacity(4);
         assert_eq!(r.victims(), &[0, 1, 2, 3, 4, 5]);
+        assert_eq!(r.len_before(), 10);
+        assert_eq!(r.remap_index(6), Some(0));
         assert_eq!(buf.as_slice(), &[6, 7, 8, 9]);
+        assert!(buf.set_capacity(100).is_empty());
     }
 
     #[test]
@@ -461,8 +633,28 @@ mod tests {
             buf.push(v);
         }
         let r = buf.clear();
+        assert_eq!(r.len(), 3);
+        assert!(r.iter().eq(0..3));
         assert_eq!(r.victims(), &[0, 1, 2]);
+        assert_eq!(r.remap_index(2), None);
         assert!(buf.is_empty());
+    }
+
+    #[test]
+    fn clear_of_huge_buffer_reports_without_materializing() {
+        let mut buf: RetentionBuffer<u8> = RetentionBuffer::builder(1_000_000, 10, FifoOldest);
+        for _ in 0..1_000_000 {
+            buf.push(0);
+        }
+        let r = buf.clear();
+        assert_eq!(r.len(), 1_000_000);
+        assert!(matches!(r.victims, Victims::Range(_)));
+        assert!(
+            r.materialized.get().is_none(),
+            "срез не строится без запроса"
+        );
+        assert_eq!(r.remap_index(999_999), None);
+        assert_eq!(r.remap_index(1_000_000), Some(0));
     }
 
     #[test]
@@ -482,9 +674,68 @@ mod tests {
     }
 
     #[test]
+    fn custom_policy_out_of_range_indices_are_dropped() {
+        // Политика возвращает `0..k` с k > len — раньше это паниковало в
+        // `drain(..k)` и портило отчёт.
+        let mut buf: RetentionBuffer<i32, _> = RetentionBuffer::builder(
+            3,
+            3,
+            Custom::new(|items: &[i32], _target: usize| (0..items.len() + 5).collect()),
+        );
+        for v in 0..3 {
+            buf.push(v);
+        }
+        let r = buf.push(3);
+        assert_eq!(r.victims(), &[0, 1, 2]);
+        assert_eq!(r.len_before(), 3);
+        assert_eq!(buf.as_slice(), &[3]);
+        assert_eq!(r.remap_index(3), Some(0));
+    }
+
+    #[test]
+    fn custom_policy_only_garbage_means_no_eviction() {
+        let mut buf: RetentionBuffer<i32, _> = RetentionBuffer::builder(
+            2,
+            1,
+            Custom::new(|_items: &[i32], _target: usize| vec![usize::MAX, 99, 99]),
+        );
+        buf.push(0);
+        buf.push(1);
+        let r = buf.push(2);
+        assert!(r.is_empty());
+        assert_eq!(
+            buf.as_slice(),
+            &[0, 1, 2],
+            "политика без жертв — cap превышен"
+        );
+    }
+
+    #[test]
+    fn custom_policy_unsorted_with_duplicates() {
+        let mut buf: RetentionBuffer<i32, _> = RetentionBuffer::builder(
+            6,
+            3,
+            Custom::new(|_items: &[i32], _target: usize| vec![4, 1, 4, 10, 1, 2]),
+        );
+        for v in 0..6 {
+            buf.push(v);
+        }
+        let r = buf.push(6);
+        assert_eq!(r.victims(), &[1, 2, 4]);
+        assert_eq!(buf.as_slice(), &[0, 3, 5, 6]);
+        assert_eq!(r.remap_index(5), Some(2));
+    }
+
+    #[test]
     fn default_capacity_and_batch() {
         let buf: RetentionBuffer<i32> = RetentionBuffer::new();
         assert_eq!(buf.capacity(), 1_000_000);
         assert_eq!(buf.batch_size(), 10_000);
+    }
+
+    #[test]
+    fn report_is_send_and_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<EvictionReport>();
     }
 }

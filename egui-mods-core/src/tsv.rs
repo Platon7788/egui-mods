@@ -4,8 +4,6 @@
 //! В самих ячейках `\t`, `\n`, `\r` заменяются пробелом, чтобы не ломать
 //! колоночное выравнивание в Excel/Numbers.
 
-use std::fmt::Write;
-
 /// Собрать TSV-текст из строк.
 ///
 /// `rows` — итератор по строкам, каждая строка — итератор по строковым
@@ -33,16 +31,17 @@ where
 
 /// Записать одну ячейку с заменой управляющих символов на пробелы.
 ///
-/// Всегда `Ok` — `String` не отдаёт ошибок записи; результат `write!` игнорим
-/// только чтобы `clippy::write_literal` не ныл.
+/// Куски без `\t` / `\n` / `\r` копируются целиком (`push_str`), а не
+/// посимвольно.
 fn write_cell(out: &mut String, cell: &str) {
-    for ch in cell.chars() {
-        match ch {
-            '\t' | '\n' | '\r' => out.push(' '),
-            c => out.push(c),
-        }
+    let mut rest = cell;
+    while let Some(pos) = rest.find(['\t', '\n', '\r']) {
+        out.push_str(&rest[..pos]);
+        out.push(' ');
+        // Все три символа — однобайтовые ASCII, `pos + 1` — граница символа.
+        rest = &rest[pos + 1..];
     }
-    let _ = out.write_str("");
+    out.push_str(rest);
 }
 
 #[cfg(test)]
@@ -65,5 +64,11 @@ mod tests {
     fn tabs_and_newlines_are_replaced() {
         let rows = vec![vec!["hello\tworld", "line1\nline2"]];
         assert_eq!(write_tsv(rows), "hello world\tline1 line2\n");
+    }
+
+    #[test]
+    fn crlf_and_unicode_preserved_around_replacements() {
+        let rows = vec![vec!["\r\nпривет\tмир\r", "", "日本"]];
+        assert_eq!(write_tsv(rows), "  привет мир \t\t日本\n");
     }
 }

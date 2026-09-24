@@ -101,9 +101,9 @@ impl Bookmarks {
     /// следующей».
     #[must_use]
     pub fn next_after(&self, addr: u64) -> Option<u64> {
-        self.map
-            .range(addr + 1..)
-            .next()
+        // `addr == u64::MAX` — правее нет ничего, сразу циклический переход.
+        addr.checked_add(1)
+            .and_then(|from| self.map.range(from..).next())
             .or_else(|| self.map.iter().next())
             .map(|(a, _)| *a)
     }
@@ -142,5 +142,20 @@ mod tests {
         assert_eq!(v, vec![0x10, 0x20, 0x30]);
         assert_eq!(b.next_after(0x20), Some(0x30));
         assert_eq!(b.next_after(0x30), Some(0x10), "циклически");
+    }
+
+    #[test]
+    fn next_after_u64_max_does_not_overflow() {
+        let mut b = Bookmarks::new();
+        assert_eq!(b.next_after(u64::MAX), None);
+        b.toggle(u64::MAX, "top");
+        assert_eq!(
+            b.next_after(u64::MAX),
+            Some(u64::MAX),
+            "единственная — сама"
+        );
+        assert_eq!(b.next_after(u64::MAX - 1), Some(u64::MAX));
+        b.toggle(0x10, "low");
+        assert_eq!(b.next_after(u64::MAX), Some(0x10), "циклически к началу");
     }
 }

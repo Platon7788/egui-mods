@@ -1,9 +1,11 @@
 # egui-mods-core
 
-Fundament for `egui-vtable`, `egui-vtree`, `egui-hex` etc.
+Foundation shared by the widget crates of this workspace (`egui-vtable`,
+`egui-vtree`, `egui-listing`, `egui-graph`, `egui-hex`, `egui-tabs`,
+`egui-modal`, `egui-window`).
 
 Contains only what has proven necessary in at least two consumers — no
-premature abstractions.
+premature abstractions. The whole crate is `#![forbid(unsafe_code)]`.
 
 ## What's inside
 
@@ -16,20 +18,60 @@ Guarantees: never returns rows out of `[0, total)`, safe on `total = 0` and
 
 ### `MultiSelection`
 
-Multi-row selection over `usize` indices. `BTreeSet` inside so iteration is
-ordered. Anchor tracked separately so Shift-drag has a stable starting
-point independent of the current selection contents.
+Multi-row selection over `usize` indices, stored as ordered disjoint
+intervals — Shift+click or "select all" over a million rows costs O(1)
+memory, `len()` is O(1), per-frame `retain_below(total)` is O(log k).
+Iteration is ascending. Anchor tracked separately so Shift-drag has a stable
+starting point independent of the current selection contents. `generation()`
+changes only when the set of selected indices changes.
 
 ```rust
 let mut s = MultiSelection::new();
 s.single(3);            // click
 s.range_to(7);          // Shift+click → {3, 4, 5, 6, 7}
 s.toggle(1);            // Ctrl+click → adds/removes
+s.replace_range(0..n);  // select all, O(1)
 ```
+
+After the data store drops rows, keep indices glued to their data:
+`retain_below_shift()` after a `RingBuffer` eviction, `apply_eviction(&report)`
+after a `RetentionBuffer` batch drop.
 
 ### `Selection` enum
 
 `None` / `Single` / `Multi`.
+
+### `RingBuffer<T>`
+
+Fixed-capacity FIFO ring for streaming tables (logs, ticks, packets). One
+allocation in `new`; `push` is O(1) and never allocates, returning `true`
+when the oldest element was evicted. `get` / `get_mut` / `iter` / `iter_mut`
+by logical index (0 = oldest), `remove`, stable `sort_by` (temporary buffer)
+and allocation-free `sort_unstable_by`. Built on a pre-sized `VecDeque`, no
+`unsafe`; a panicking `Drop` of an element never causes a double drop.
+
+### `RetentionBuffer<T, P>` / `EvictionPolicy` / `EvictionReport`
+
+Contiguous store with a hard ceiling (default 1 000 000) and batch eviction
+(default 10 000 per overflow) chosen by a policy: `FifoOldest`,
+`BucketedFifo` (per-group quotas), `Custom` (closure). `push` / `clear` /
+`set_capacity` return an `EvictionReport` with `remap_index(old) → Option<new>` for UI
+state. Out-of-range / duplicate indices from a policy are sanitized.
+`clear()` / `set_capacity()` reports store a range — O(1) memory.
+
+### `NavigationHistory<A>` / `Anchor`
+
+Back/forward navigation stack (Alt+← / Alt+→), generic over the anchor type
+`A` (`push` needs `A: PartialEq` to drop consecutive duplicates). The default
+`A = Anchor` is keyed by **address**, not row index, plus the row offset inside
+the viewport — so plain `NavigationHistory` is the address-based history used by
+`egui-hex` / `egui-listing`; `egui-prof` stores time windows. Both stacks are
+capped; `peek_back` / `peek_forward` look without moving.
+
+### `Bookmarks` / `BookmarkEntry`
+
+Address-ordered bookmarks with optional unique quick slots `0–9` and cyclic
+`next_after(addr)`.
 
 ### `tsv::write_tsv`
 
@@ -37,13 +79,89 @@ s.toggle(1);            // Ctrl+click → adds/removes
 `\r` inside cells are collapsed to spaces so Excel/Numbers keep column
 alignment.
 
+### `color` — WCAG contrast and color mixing
+
+- Contrast: `relative_luminance`, `contrast_ratio`, `best_ink(bg, candidates)`,
+  `best_ink_on(bgs, candidates)` (best *worst-case* contrast over several fills —
+  rest/hover), `contrast_ink(bg)` (dark or white ink by **maximum contrast**, not
+  a luminance threshold), `readable_on`, constants `DARK_INK` / `LIGHT_INK` /
+  `AA_TEXT` / `AA_NON_TEXT`.
+- Mixing: `blend_opaque(base, over)` (opaque result, `over`'s alpha as the
+  mix share), `with_alpha(c, a)` (same sRGB color, new alpha),
+  `mix_toward(c, target, t)` (per-channel move towards `target`, keeps `c`'s
+  alpha; `t ≤ 0` / NaN → unchanged, `t > 1` → 1).
+
+### `text` — single-row text
+
+- `elided_job(text, format, max_width)` — one-row `LayoutJob` that egui
+  elides with `…` when it does not fit (`Galley::elided` is set).
+  `max_width = ∞` measures without eliding.
+- Vertical centering, two conventions (the module docs explain when to use
+  which):
+  - by **ink** — `ink_center_y(galley)` / `ink_centered(center, galley)`:
+    center of `Galley::mesh_bounds`; for single glyphs, icons and text in a
+    closed frame (button, pill, glyph-exact cells). A galley without visible
+    glyphs falls back to the row center instead of NaN;
+  - by **row metrics** — `line_center_y(galley)` / `line_centered(center,
+    galley)`: center of `Galley::rect`; for titles and labels that must share
+    a baseline whether or not they have descenders.
+- `zoomed_font_size(current, zoom_delta, min, max)` — Ctrl+wheel font zoom
+  step: rounded to 0.5 px, clamped, `None` when there is no zoom or the result
+  is not a number.
+- Galley-cache notes: the cache key is the whole `LayoutJob` including section
+  colors and wrap width — lay out with `Color32::PLACEHOLDER` and reuse the same
+  job for measuring and painting.
+
+### `sanitize` — numbers from public fields
+
+Generic over `f32` / `f64` (sealed `Real` trait):
+
+| function | finite `v` | NaN / ±∞ |
+|---|---|---|
+| `finite_or(v, d)` | `v` | `d` |
+| `non_negative_or(v, d)` | `max(v, 0)` | `d` |
+| `positive_or(v, d)` | `v` if `v > 0`, else `d` | `d` |
+| `clamp_or(v, lo, hi, d)` | `clamp(v, lo, hi)` | `d` |
+
+plus `is_positive_size(Vec2)` (both axes finite and `> 0`). The default is
+returned as is — it is the caller's constant.
+
+### `fmt` — hex bytes
+
+`push_hex_byte(out, b, upper)` and `push_hex_bytes(out, bytes, sep, upper)` —
+two hex digits per byte, byte-for-byte identical to `{b:02X}` / `{b:02x}`,
+without `fmt::Write`. Shared by `egui-hex` copy formats and `egui-listing`'s
+bytes column / copy.
+
+### `paint` — tiny painters
+
+`cross(painter, center, half, stroke)` — the "close" cross as two diagonals
+(same segment order everywhere). Sizes, stroke widths and colors stay with the
+calling crate.
+
+### `atlas_probe(painter, font) → u64`
+
+Fingerprint of glyph positions in egui's font atlas. When it changes between
+frames the atlas was rebuilt and any `Arc<Galley>` cached across frames is
+invalid. The atlas is only rebuilt in `Fonts::begin_pass`, so the value is
+memoized per pass (context memory, keyed by font, pass number, viewport and
+scale): the probe string is laid out once per pass per font, repeated calls in
+the same pass allocate nothing.
+
+## Dependencies
+
+Only `egui` (and `smol_str` for bookmark labels). The crate depends on no
+other workspace crate, so every widget crate can use it without cycles.
+
 ## Non-goals
 
-- Not tied to egui at the API level — types don't depend on egui — but the
-  crate depends on `egui` transitively via workspace conventions.
-- No fonts, no colors, no widgets — that all lives in the concrete crates.
+- No widgets, no themes, no fonts: `color`, `text` and `paint` are small
+  building blocks; styling decisions (sizes, colors, which centering
+  convention) stay in the concrete crates.
+- Nothing speculative: a helper lands here only after it was duplicated in at
+  least two crates.
 
 ## Version
 
 `0.1.0` — early. API may change between minor versions until a `1.0` is
-tagged.
+tagged. See [CHANGELOG.md](CHANGELOG.md).

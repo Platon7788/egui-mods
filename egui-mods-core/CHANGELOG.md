@@ -1,0 +1,101 @@
+# Changelog
+
+## Не выпущено
+
+### Изменено (профилировщик)
+
+- `history::NavigationHistory<A = Anchor>` обобщена по типу якоря: `A` —
+  любая точка (адрес, окно времени, путь в дереве); `push` требует
+  `A: PartialEq`, остальное — без ограничений. Параметр по умолчанию —
+  прежний адресный `Anchor`, поэтому `NavigationHistory` без параметра и
+  весь прежний код (`egui-hex`, `egui-listing`) компилируются без правок.
+  Новые методы: `capacity`, `peek_back`, `peek_forward`.
+- `glyphs::atlas_probe` запоминает отпечаток на проход контекста (память
+  `egui::Context` по шрифту, ключ — номер прохода, вьюпорт, масштаб):
+  атлас пересоздаётся только в `Fonts::begin_pass`, поэтому повторные
+  вызовы за проход отдают значение без раскладки зонда и без аллокаций;
+  раскладка — один раз на проход на шрифт. API прежний.
+
+### Добавлено
+
+- Модуль `text`: `elided_job` (однострочная `LayoutJob` с многоточием
+  средствами egui), вертикальное центрирование галлеи двумя способами —
+  по чернилам (`ink_center_y`, `ink_centered`; у галлеи без видимых
+  глифов — центр строки вместо `NaN`) и по метрикам строки
+  (`line_center_y`, `line_centered`), шаг масштаба шрифта
+  `zoomed_font_size`. Заменяет копии в `egui-tabs`, `egui-window`,
+  `egui-modal`, `egui-vtable`, `egui-listing`, `egui-hex`.
+- Модуль `sanitize`: `finite_or`, `non_negative_or`, `positive_or`,
+  `clamp_or` (обобщены по `f32`/`f64` через запечатанный трейт `Real`),
+  `is_positive_size`. Заменяют однострочные санитайзеры (`nonneg`, `fin`,
+  `secs`, `if v.is_finite() { … } else { … }`) в виджетах.
+- Модуль `fmt`: `push_hex_byte`, `push_hex_bytes` — hex-запись байтов
+  через разделитель без `fmt::Write` (общая для `egui-hex` и
+  `egui-listing`).
+- Модуль `paint`: `cross` — крестик «закрыть» двумя диагоналями (общий
+  для `egui-window`, `egui-modal`, `egui-tabs`).
+- `color`: `blend_opaque` (была копией в `egui-listing` и `egui-window`),
+  `with_alpha` (две копии в `egui-graph`), `mix_toward` (приглушение в
+  `egui-listing`, осветление пульса в `egui-graph`).
+- Модуль `color`: `relative_luminance`, `contrast_ratio` (WCAG 2.x),
+  `best_ink`, `best_ink_on`, `contrast_ink`, `readable_on`, константы
+  `DARK_INK`/`LIGHT_INK`/`AA_TEXT`/`AA_NON_TEXT`. Общий источник для
+  `egui-vtable`, `egui-tabs`, `egui-modal` (раньше — три копии, часть по
+  порогу BT.601).
+- `RingBuffer::sort_unstable_by` — сортировка без аллокаций.
+- `RingBuffer`: `impl Debug`, `IntoIterator` для `&RingBuffer` /
+  `&mut RingBuffer`; `Iter` / `IterMut` — `DoubleEndedIterator` и
+  `FusedIterator`, `Iter` — `Clone`.
+- `EvictionReport::len_before()`, `EvictionReport::iter()` (обход жертв без
+  аллокаций), `EvictionReport::contains(old)`.
+- `MultiSelection::replace_range(range)` — «выбрать всё» за O(1);
+  `MultiSelection::ranges()` — обход выделения сплошными отрезками.
+
+### Исправлено
+
+- `RingBuffer`: двойной drop (UB) при панике в `Drop` элемента. Паника во
+  время вытеснения в `push` или во время `clear` раскручивала стек в
+  `Drop for RingBuffer`, который дропал тот же слот повторно. Буфер
+  переписан без `unsafe` (см. «Изменено»); элемент теперь сначала
+  изымается и только потом дропается, буфер консистентен в момент паники.
+- `RetentionBuffer::push` с политикой (`Custom` и любой своей), вернувшей
+  индексы `>= len` (например `0..k` при `k > len`), паниковал в
+  `drain(..k)`, а выход за границу попадал в `EvictionReport` и портил
+  `remap_index` / `apply_eviction`. Такие индексы теперь отбрасываются
+  (вместе с сортировкой и удалением повторов).
+- `Bookmarks::next_after(u64::MAX)` — переполнение `addr + 1` (паника в
+  debug). Теперь сразу циклический переход к первой закладке.
+- `NavigationHistory::forward` не ограничивал стек «назад» по `cap`
+  (симметрично `back`).
+- Документация: `RingBuffer` обещал «ни одной аллокации кроме `new`», хотя
+  стабильная `sort_by` берёт временный буфер; неверная intra-doc ссылка
+  `TableState::shift_indices_for_eviction` в `RingBuffer::push`; описание
+  крейта упоминало несуществующий «кэш галлей». README утверждал, что
+  `atlas_probe` — единственная часть крейта на типах egui и что крейт «без
+  цветов» (модуль `color` уже работал с `Color32`); раздел про `color` был
+  написан по-русски среди английского текста; в разделе «Не выпущено» было
+  два подраздела «Добавлено».
+
+### Изменено
+
+- `RingBuffer` реализован на `VecDeque`, заранее выделенном под
+  `capacity`: при заполненном буфере `push` = `pop_front` + `push_back`,
+  перевыделения не бывает (покрыто тестом) — O(1) без аллокаций, как и
+  раньше. `remove` стал O(min(i, n − i)) вместо O(n). Ручные
+  `unsafe impl Send/Sync` убраны — auto traits выводятся сами (`IterMut`
+  теперь тоже `Send`/`Sync` при подходящем `T`).
+- Крейт целиком под `#![forbid(unsafe_code)]`.
+- `MultiSelection` хранит выделение интервалами (`BTreeMap<start, last>`)
+  вместо `BTreeSet<usize>`: Shift+click / «выбрать всё» на 1 млн строк —
+  O(1) памяти, `len` — O(1), `retain_below` (вызывается каждый кадр) —
+  O(log k) без обхода всего множества, `retain_below_shift` — O(k) вместо
+  O(n log n). Семантика всех публичных методов (порядок обхода, якорь,
+  поколение, возвращаемые флаги) сохранена и сверяется рандомизированным
+  тестом с прежней реализацией.
+- `EvictionReport` от `RetentionBuffer::clear` / `set_capacity` хранит
+  диапазон жертв, а не вектор: очистка 1 млн строк больше не выделяет 8 МБ.
+  `victims()` для таких отчётов материализует срез лениво при первом вызове.
+- `RetentionBuffer`: удаление произвольного набора жертв — один проход
+  `retain` со слиянием по сортированному списку вместо `HashSet`.
+- `tsv::write_cell` копирует куски без управляющих символов целиком.
+- Из зависимостей убраны неиспользуемые `epaint` и `emath`.

@@ -1,11 +1,16 @@
 //! История переходов (Alt+← / Alt+→, Esc/Backspace).
 //!
-//! Якорь — **адрес**, а не индекс строки: при стриминге/переанализе
-//! индексы плывут, адреса — нет. `viewport_offset` восстанавливает ту же
-//! визуальную позицию строки в окне, чтобы «назад» возвращал ровно ту
-//! картинку, с которой ушли.
+//! [`NavigationHistory<A>`] обобщена по типу якоря: адресные виджеты
+//! (`egui-hex`, `egui-listing`) хранят [`Anchor`] — он же параметр по
+//! умолчанию, поэтому `NavigationHistory` без параметра — прежний
+//! адресный API; профилировщик хранит окно времени, дерево — свой путь.
+//!
+//! Для адресных виджетов якорь — **адрес**, а не индекс строки: при
+//! стриминге/переанализе индексы плывут, адреса — нет. `viewport_offset`
+//! восстанавливает ту же визуальную позицию строки в окне, чтобы «назад»
+//! возвращал ровно ту картинку, с которой ушли.
 
-/// Точка истории.
+/// Адресная точка истории (якорь по умолчанию у [`NavigationHistory`]).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Anchor {
     pub address: u64,
@@ -13,33 +18,28 @@ pub struct Anchor {
     pub viewport_offset: usize,
 }
 
-/// Двусторонний стек с ограничением глубины.
+/// Двусторонний стек с ограничением глубины над якорем `A`.
+///
+/// `A` — любой тип точки: адрес ([`Anchor`], по умолчанию), окно времени,
+/// путь в дереве. [`Self::push`] (отсев повтора подряд) требует
+/// `PartialEq`; остальным методам ограничения не нужны.
 #[derive(Clone, Debug)]
-pub struct NavigationHistory {
-    back: Vec<Anchor>,
-    forward: Vec<Anchor>,
+pub struct NavigationHistory<A = Anchor> {
+    back: Vec<A>,
+    forward: Vec<A>,
     cap: usize,
 }
 
-impl Default for NavigationHistory {
+impl<A> Default for NavigationHistory<A> {
     fn default() -> Self {
         Self::new(100)
     }
 }
 
-impl NavigationHistory {
-    #[must_use]
-    pub fn new(cap: usize) -> Self {
-        Self {
-            back: Vec::new(),
-            forward: Vec::new(),
-            cap: cap.max(1),
-        }
-    }
-
+impl<A: PartialEq> NavigationHistory<A> {
     /// Запомнить точку, с которой уходим. Ветка «вперёд» сбрасывается —
     /// как в браузере.
-    pub fn push(&mut self, a: Anchor) {
+    pub fn push(&mut self, a: A) {
         // Не дублируем подряд одну и ту же точку (Enter-Enter на месте).
         if self.back.last() == Some(&a) {
             return;
@@ -51,9 +51,39 @@ impl NavigationHistory {
             self.back.drain(..excess);
         }
     }
+}
+
+impl<A> NavigationHistory<A> {
+    /// Пустая история глубиной `cap` в каждую сторону (`0` → `1`).
+    #[must_use]
+    pub fn new(cap: usize) -> Self {
+        Self {
+            back: Vec::new(),
+            forward: Vec::new(),
+            cap: cap.max(1),
+        }
+    }
+
+    /// Глубина истории в каждую сторону.
+    #[must_use]
+    pub fn capacity(&self) -> usize {
+        self.cap
+    }
+
+    /// Точка, куда вернёт [`Self::back`] (история не меняется).
+    #[must_use]
+    pub fn peek_back(&self) -> Option<&A> {
+        self.back.last()
+    }
+
+    /// Точка, куда вернёт [`Self::forward`] (история не меняется).
+    #[must_use]
+    pub fn peek_forward(&self) -> Option<&A> {
+        self.forward.last()
+    }
 
     /// Назад: текущая точка уходит во «вперёд», возвращается предыдущая.
-    pub fn back(&mut self, current: Anchor) -> Option<Anchor> {
+    pub fn back(&mut self, current: A) -> Option<A> {
         let prev = self.back.pop()?;
         self.forward.push(current);
         if self.forward.len() > self.cap {
@@ -63,10 +93,14 @@ impl NavigationHistory {
         Some(prev)
     }
 
-    /// Вперёд: симметрично `back`.
-    pub fn forward(&mut self, current: Anchor) -> Option<Anchor> {
+    /// Вперёд: симметрично `back` (включая обрезку `back` по `cap`).
+    pub fn forward(&mut self, current: A) -> Option<A> {
         let next = self.forward.pop()?;
         self.back.push(current);
+        if self.back.len() > self.cap {
+            let excess = self.back.len() - self.cap;
+            self.back.drain(..excess);
+        }
         Some(next)
     }
 
@@ -145,6 +179,68 @@ mod tests {
         assert_eq!(h.back(a(9)), Some(a(8)));
         assert_eq!(h.back(a(8)), Some(a(7)));
         assert_eq!(h.back(a(7)), None);
+    }
+
+    #[test]
+    fn both_stacks_never_exceed_cap() {
+        // Детерминированная «случайная» последовательность операций: ни
+        // `back`, ни `forward` не должны вырасти сверх cap.
+        let cap = 3;
+        let mut h = NavigationHistory::new(cap);
+        let mut x: u64 = 0x1234_5678;
+        for i in 0..2_000u64 {
+            x = x.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            match (x >> 33) % 3 {
+                0 => h.push(a(i)),
+                1 => {
+                    h.back(a(i));
+                }
+                _ => {
+                    h.forward(a(i));
+                }
+            }
+            assert!(h.back.len() <= cap, "back > cap на шаге {i}");
+            assert!(h.forward.len() <= cap, "forward > cap на шаге {i}");
+        }
+    }
+
+    #[test]
+    fn forward_trims_back_to_cap() {
+        // Через публичный API сумма стеков ≤ cap, поэтому переполнение
+        // `back` из `forward` моделируем прямой сборкой состояния.
+        let mut h = NavigationHistory::new(2);
+        h.back = vec![a(1), a(2)];
+        h.forward = vec![a(3)];
+        assert_eq!(h.forward(a(4)), Some(a(3)));
+        assert_eq!(h.back, vec![a(2), a(4)], "самая старая точка отброшена");
+    }
+
+    #[test]
+    fn generic_anchor_type_works_and_default_param_is_address() {
+        // Окно времени профилировщика: у `f64` только `PartialEq`.
+        #[derive(Copy, Clone, Debug, PartialEq)]
+        struct Win {
+            start: f64,
+            span: f64,
+        }
+        let w = |s: f64| Win {
+            start: s,
+            span: 10.0,
+        };
+        let mut h: NavigationHistory<Win> = NavigationHistory::new(4);
+        h.push(w(1.0));
+        h.push(w(1.0));
+        h.push(w(2.0));
+        assert_eq!(h.len(), 2, "повтор подряд отсеян");
+        assert_eq!(h.peek_back(), Some(&w(2.0)));
+        assert_eq!(h.back(w(3.0)), Some(w(2.0)));
+        assert_eq!(h.peek_forward(), Some(&w(3.0)));
+        assert_eq!(h.forward(w(2.0)), Some(w(3.0)));
+        assert_eq!(h.capacity(), 4);
+        // Параметр по умолчанию — адресный якорь: прежний код компилируется.
+        let legacy: NavigationHistory = NavigationHistory::default();
+        let _: &NavigationHistory<Anchor> = &legacy;
+        assert_eq!(legacy.capacity(), 100);
     }
 
     #[test]
