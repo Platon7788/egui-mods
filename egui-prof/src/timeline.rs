@@ -1,0 +1,1540 @@
+//! Таймлайн: линейка, дорожки потоков с LOD, отметки кадров, маркеры
+//! сообщений, дорожки графиков; ввод (колесо, щипок, перетаскивание,
+//! клавиши), попадание курсором, подсказки, контекстное меню.
+//!
+//! # LOD
+//!
+//! На каждой дорожке и глубине — двоичный поиск видимого диапазона
+//! (`Lane::zone_range`), затем проход слева направо. Зона уже
+//! `ProfConfig::lod_px` открывает «пачку»: `Lane::skip_until` одним
+//! галопирующим поиском перепрыгивает все зоны, кончившиеся до следующей
+//! границы в `lod_px`; пачка растёт, пока следующая зона тоже мелкая и
+//! начинается в пределах `lod_px`. Каждый шаг сдвигает правый край минимум
+//! на `lod_px`, поэтому число просмотренных зон — порядка
+//! `ширина / lod_px` на глубину, независимо от числа зон в окне
+//! (счётчик — [`crate::DebugStats::visited_zones`]).
+//!
+//! # Колесо
+//!
+//! Схема — [`crate::WheelMode`]. Прокрутка над таймлайном потребляется
+//! (`InputState::smooth_scroll_delta` обнуляется, как это делает
+//! `ScrollArea`), поэтому родительская `ScrollArea` не прокручивается.
+//! Масштаб: множитель окна `exp(-dy × k)` / `1 / zoom_delta` — сумма
+//! дельт не зависит от частоты кадров; момент под курсором остаётся под
+//! курсором точно.
+
+use std::collections::HashMap;
+use std::fmt::Write as _;
+use std::sync::Arc;
+
+use egui::epaint::{Galley, Mesh};
+use egui::{
+    Align2, Color32, CursorIcon, Id, Key, PointerButton, Pos2, Rect, RichText, Sense, Shape,
+    Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2,
+};
+use egui_mods_core::text::{elided_job, ink_center_y, line_center_y};
+use prof_core::{Capture, Lane, LocationId, SeriesKind, TimeRange, Zone, ZoneRef};
+
+use crate::config::{ProfConfig, WheelMode};
+use crate::events::{ProfEvents, SourceLink};
+use crate::fmt::{nice_step, tick_unit, write_duration, write_offset, write_timestamp};
+use crate::state::{Hit, LabelCache, LocInfo, ProfState, take_mesh};
+use crate::theme::ProfTheme;
+
+/// Ширина полосы прокрутки дорожек, px.
+pub(crate) const SCROLLBAR_W: f32 = 8.0;
+/// Отступ подписи внутри зоны, px.
+const LABEL_PAD: f32 = 3.0;
+/// Ведро ширины подписи, px: ширины квантуются, чтобы кэш галлей
+/// попадал между кадрами при плавном масштабе.
+const LABEL_BUCKET: f32 = 8.0;
+/// Наибольшая ширина одной пачки слитых зон, px: сплошной поток мелких
+/// зон рисуется цепочкой пачек, и клик по пачке приближает в десятки раз,
+/// а не ко всему окну.
+const MAX_RUN_PX: f32 = 24.0;
+
+/// Строка раскладки: дорожка потока или график.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct Row {
+    pub thread: Option<u32>,
+    pub series: Option<usize>,
+    /// Экранный верх (после прокрутки).
+    pub top: f32,
+    pub height: f32,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct LaneHeader {
+    name: Arc<Galley>,
+    count: Arc<Galley>,
+    count_value: usize,
+    at: f64,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PlotHeader {
+    name: Arc<Galley>,
+    value: Option<Arc<Galley>>,
+    value_bits: u64,
+    at: f64,
+}
+
+/// Кэши таймлайна: раскладка строк, сетка столбиков, галлеи заголовков и
+/// линейки.
+#[derive(Debug, Default)]
+pub(crate) struct TimelineCache {
+    pub rows: Vec<Row>,
+    mesh: Option<Arc<Mesh>>,
+    headers: HashMap<u32, LaneHeader>,
+    plots: Vec<Option<PlotHeader>>,
+    ticks: Vec<Option<Arc<Galley>>>,
+    tick_key: (u64, usize),
+    anchor: Option<(u64, Arc<Galley>)>,
+    frame_labels: HashMap<u64, Arc<Galley>>,
+}
+
+/// Отображение время ↔ x.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct Xf {
+    pub left: f32,
+    pub width: f32,
+    pub start: f64,
+    pub span: f64,
+}
+
+impl Xf {
+    pub fn new(rect: Rect, start: f64, span: f64) -> Self {
+        Self {
+            left: rect.left(),
+            width: rect.width().max(1.0),
+            start,
+            span: span.max(1e-9),
+        }
+    }
+
+    #[inline]
+    pub fn xf(&self, t: f64) -> f32 {
+        let v = (t - self.start) / self.span * f64::from(self.width);
+        (f64::from(self.left) + v.clamp(-1e7, 1e7)) as f32
+    }
+
+    #[inline]
+    pub fn x(&self, t: u64) -> f32 {
+        self.xf(t as f64)
+    }
+
+    #[inline]
+    pub fn t(&self, x: f32) -> f64 {
+        self.start + f64::from(x - self.left) / f64::from(self.width) * self.span
+    }
+
+    /// Момент под `x`, округлённый вверх до целых нс (≥ 0).
+    #[inline]
+    pub fn t_ceil(&self, x: f32) -> u64 {
+        let t = self.t(x);
+        if t <= 0.0 {
+            0
+        } else if t >= u64::MAX as f64 {
+            u64::MAX
+        } else {
+            t.ceil() as u64
+        }
+    }
+
+    /// Окно запросов.
+    pub fn range(&self) -> TimeRange {
+        let s = self.start.max(0.0).floor() as u64;
+        let e = (self.start + self.span).max(0.0).ceil() as u64;
+        TimeRange::new(s, e.max(s).saturating_add(1))
+    }
+}
+
+/// Нарисовать таймлайн в `rect`.
+pub(crate) fn show(
+    ui: &mut Ui,
+    id: Id,
+    rect: Rect,
+    cap: &Capture,
+    cfg: &ProfConfig,
+    theme: &ProfTheme,
+    st: &mut ProfState,
+    ev: &mut ProfEvents,
+) {
+    st.hover = None;
+    st.debug.visited_zones = 0;
+    st.debug.bars = 0;
+    st.debug.merged_runs = 0;
+    st.debug.dimmed_bars = 0;
+    st.debug.label_layouts = 0;
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 0.0, theme.lane_bg);
+    if rect.width() < 4.0 || rect.height() < cfg.ruler_h + 2.0 {
+        st.body_rect = Rect::NOTHING;
+        return;
+    }
+    let ruler = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + cfg.ruler_h));
+    let body = Rect::from_min_max(
+        pos2(rect.left(), ruler.bottom()),
+        pos2(rect.right() - SCROLLBAR_W, rect.bottom()),
+    );
+    let sb = Rect::from_min_max(pos2(body.right(), body.top()), rect.max);
+    st.body_rect = body;
+
+    // ── Раскладка строк (в координатах содержимого) ────────────────────
+    let total_h = layout_rows(cap, cfg, st);
+    let max_scroll = (total_h - body.height()).max(0.0);
+
+    // ── Ввод ────────────────────────────────────────────────────────────
+    let area = Rect::from_min_max(rect.min, pos2(body.right(), rect.bottom()));
+    let resp = ui.interact(area, id.with("timeline"), Sense::click_and_drag());
+    resp.widget_info(|| {
+        WidgetInfo::labeled(WidgetType::Other, true, theme.s_a11y_timeline.as_ref())
+    });
+    let window_before = (st.start_ns, st.span_ns);
+    handle_input(ui, &resp, body, cfg, st);
+    st.scroll_y = st.scroll_y.clamp(0.0, max_scroll);
+    scrollbar(ui, id, sb, body, total_h, theme, st);
+    st.scroll_y = st.scroll_y.clamp(0.0, max_scroll);
+    for row in &mut st.timeline.rows {
+        row.top += body.top() - st.scroll_y;
+    }
+    if (st.start_ns, st.span_ns) != window_before {
+        ev.window_changed = Some(st.window());
+    }
+
+    let xf = Xf::new(body, st.start_ns, st.span_ns);
+    let win = xf.range();
+    let now = cap.end_ns();
+    let pointer = resp
+        .hover_pos()
+        .filter(|p| body.contains(*p) && !resp.dragged());
+
+    // ── Фон, сетка, линейка ────────────────────────────────────────────
+    let body_painter = painter.with_clip_rect(body);
+    for (i, row) in st.timeline.rows.iter().enumerate() {
+        let r = Rect::from_min_size(pos2(body.left(), row.top), vec2(body.width(), row.height));
+        if r.bottom() < body.top() || r.top() > body.bottom() {
+            continue;
+        }
+        let bg = if i % 2 == 0 {
+            theme.lane_bg
+        } else {
+            theme.lane_bg_alt
+        };
+        body_painter.rect_filled(r, 0.0, bg);
+    }
+    ruler_and_grid(&painter, ruler, body, &xf, cap, cfg, theme, st);
+    frame_markers(&body_painter, body, &xf, cap, theme, st, false);
+
+    // ── Зоны ────────────────────────────────────────────────────────────
+    let mesh_idx = body_painter.add(Shape::Noop);
+    let mut mesh_arc = st.timeline.mesh.take().unwrap_or_default();
+    {
+        let mesh = take_mesh(&mut mesh_arc);
+        st.labels
+            .validate(&painter, &theme.font_label, cfg.max_label_cache);
+        let c = Ctx {
+            painter: &body_painter,
+            body,
+            xf,
+            win,
+            now,
+            pointer,
+            cfg,
+            theme,
+        };
+        let mut selected_rect = None;
+        for ri in 0..st.timeline.rows.len() {
+            let row = st.timeline.rows[ri];
+            if row.top > body.bottom() || row.top + row.height < body.top() {
+                continue;
+            }
+            if let Some(tid) = row.thread
+                && let Some(lane) = cap.lane(tid)
+            {
+                draw_lane(&c, cap, lane, row, mesh, st, &mut selected_rect);
+            } else if let Some(si) = row.series {
+                draw_plot(&c, cap, si, row, st);
+            }
+        }
+        if let Some(r) = selected_rect {
+            body_painter.rect_stroke(
+                r,
+                0.0,
+                Stroke::new(2.0, theme.selected_outline),
+                StrokeKind::Outside,
+            );
+        }
+        if let Some(Hit::Zone { rect: r, .. } | Hit::Run { rect: r, .. }) = st.hover {
+            body_painter.rect_stroke(
+                r,
+                0.0,
+                Stroke::new(1.0, theme.hover_outline),
+                StrokeKind::Outside,
+            );
+        }
+    }
+    body_painter.set(mesh_idx, Shape::mesh(Arc::clone(&mesh_arc)));
+    st.timeline.mesh = Some(mesh_arc);
+    frame_markers(&body_painter, body, &xf, cap, theme, st, true);
+
+    if cap.is_empty() {
+        painter.text(
+            body.center(),
+            Align2::CENTER_CENTER,
+            theme.s_empty.as_ref(),
+            theme.font_ui.clone(),
+            theme.text_weak,
+        );
+    }
+    if resp.has_focus() {
+        painter.rect_stroke(
+            area.shrink(1.0),
+            0.0,
+            Stroke::new(1.0, theme.accent),
+            StrokeKind::Inside,
+        );
+    }
+
+    // ── Клики, подсказки, меню ─────────────────────────────────────────
+    handle_clicks(ui, &resp, cap, cfg, theme, st, ev);
+}
+
+/// Раскладка строк в координатах содержимого; возвращает высоту.
+fn layout_rows(cap: &Capture, cfg: &ProfConfig, st: &mut ProfState) -> f32 {
+    let rows = &mut st.timeline.rows;
+    rows.clear();
+    let mut y = 0.0;
+    for &tid in &st.order {
+        let Some(lane) = cap.lane(tid) else { continue };
+        let collapsed = st
+            .lane_index
+            .get(&tid)
+            .is_some_and(|&i| st.lanes[i].collapsed);
+        let depth_h = if collapsed {
+            0.0
+        } else {
+            lane.max_depth().max(lane.depth_count()) as f32 * cfg.row_h
+        };
+        let h = cfg.lane_header_h + depth_h;
+        rows.push(Row {
+            thread: Some(tid),
+            series: None,
+            top: y,
+            height: h,
+        });
+        y += h + cfg.lane_gap;
+    }
+    if cfg.show_plots {
+        for si in 0..cap.series().len() {
+            rows.push(Row {
+                thread: None,
+                series: Some(si),
+                top: y,
+                height: cfg.plot_h,
+            });
+            y += cfg.plot_h + cfg.lane_gap;
+        }
+    }
+    y
+}
+
+fn handle_input(ui: &Ui, resp: &egui::Response, body: Rect, cfg: &ProfConfig, st: &mut ProfState) {
+    let width = f64::from(body.width().max(1.0));
+    let pointer = ui.input(|i| i.pointer.hover_pos());
+    let anchor_x = pointer
+        .filter(|p| body.x_range().contains(p.x))
+        .map_or(body.center().x, |p| p.x);
+    let frac = f64::from((anchor_x - body.left()) / body.width().max(1.0));
+
+    if resp.contains_pointer() {
+        let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta()));
+        let mut factor = 1.0 / f64::from(zoom.max(1e-6));
+        match cfg.wheel_mode {
+            WheelMode::ScrollLanes => st.scroll_y -= scroll.y,
+            WheelMode::Zoom => {
+                factor *= (-f64::from(scroll.y) * f64::from(cfg.wheel_zoom_speed)).exp();
+            }
+        }
+        if scroll.x != 0.0 {
+            st.pan(-f64::from(scroll.x) / width * st.span_ns);
+        }
+        if (factor - 1.0).abs() > 1e-9 {
+            let anchor_t = st.start_ns + frac * st.span_ns;
+            st.zoom_around(factor, anchor_t, frac, cfg);
+        }
+        if scroll != Vec2::ZERO {
+            // Как `ScrollArea`: родитель эту прокрутку уже не получит.
+            ui.input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
+        }
+    }
+
+    if resp.dragged_by(PointerButton::Primary) || resp.dragged_by(PointerButton::Middle) {
+        let d = resp.drag_delta();
+        if d.x != 0.0 {
+            st.pan(-f64::from(d.x) / width * st.span_ns);
+        }
+        st.scroll_y -= d.y;
+        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+    }
+    if resp.clicked() || resp.drag_started() {
+        resp.request_focus();
+    }
+    // Кнопки мыши «назад/вперёд» — история окон.
+    if resp.clicked_by(PointerButton::Extra1) {
+        st.navigate(true);
+    }
+    if resp.clicked_by(PointerButton::Extra2) {
+        st.navigate(false);
+    }
+
+    let keys_active =
+        resp.has_focus() || (resp.contains_pointer() && !ui.ctx().egui_wants_keyboard_input());
+    if !keys_active {
+        return;
+    }
+    let (back, fwd) = ui.input_mut(|i| {
+        (
+            i.consume_key(egui::Modifiers::ALT, Key::ArrowLeft),
+            i.consume_key(egui::Modifiers::ALT, Key::ArrowRight),
+        )
+    });
+    if back {
+        st.navigate(true);
+    }
+    if fwd {
+        st.navigate(false);
+    }
+    let (dt, w, s, a, d, left, right, up, down) = ui.input(|i| {
+        (
+            i.stable_dt.clamp(0.0, 0.1),
+            i.key_down(Key::W),
+            i.key_down(Key::S),
+            i.key_down(Key::A),
+            i.key_down(Key::D),
+            i.key_pressed(Key::ArrowLeft),
+            i.key_pressed(Key::ArrowRight),
+            i.key_pressed(Key::ArrowUp),
+            i.key_pressed(Key::ArrowDown),
+        )
+    });
+    let dt = f64::from(dt);
+    let anchor_t = st.start_ns + frac * st.span_ns;
+    let mut held = false;
+    if w != s {
+        let sign = if w { -1.0 } else { 1.0 };
+        st.zoom_around(
+            (sign * f64::from(cfg.key_zoom_rate) * dt).exp(),
+            anchor_t,
+            frac,
+            cfg,
+        );
+        held = true;
+    }
+    if a != d {
+        let sign = if a { -1.0 } else { 1.0 };
+        st.pan(sign * f64::from(cfg.key_pan_rate) * dt * st.span_ns);
+        held = true;
+    }
+    if left {
+        st.pan(-0.1 * st.span_ns);
+    }
+    if right {
+        st.pan(0.1 * st.span_ns);
+    }
+    if up || down {
+        let c = st.start_ns + 0.5 * st.span_ns;
+        st.zoom_around(if up { 0.8 } else { 1.25 }, c, 0.5, cfg);
+    }
+    if held {
+        ui.ctx().request_repaint();
+    }
+}
+
+fn scrollbar(
+    ui: &Ui,
+    id: Id,
+    sb: Rect,
+    body: Rect,
+    total_h: f32,
+    theme: &ProfTheme,
+    st: &mut ProfState,
+) {
+    let painter = ui.painter_at(sb);
+    painter.rect_filled(sb, 0.0, theme.scroll_track);
+    if total_h <= body.height() || sb.height() < 4.0 {
+        return;
+    }
+    let ratio = body.height() / total_h;
+    let thumb_h = (sb.height() * ratio).max(16.0).min(sb.height());
+    let travel = (sb.height() - thumb_h).max(1.0);
+    let max_scroll = (total_h - body.height()).max(1.0);
+    let resp = ui.interact(sb, id.with("vscroll"), Sense::click_and_drag());
+    if resp.dragged() {
+        st.scroll_y += resp.drag_delta().y * max_scroll / travel;
+    } else if resp.clicked()
+        && let Some(p) = resp.interact_pointer_pos()
+    {
+        let f = ((p.y - sb.top() - thumb_h / 2.0) / travel).clamp(0.0, 1.0);
+        st.scroll_y = f * max_scroll;
+    }
+    let y = sb.top() + (st.scroll_y / max_scroll).clamp(0.0, 1.0) * travel;
+    let thumb = Rect::from_min_size(pos2(sb.left() + 1.0, y), vec2(sb.width() - 2.0, thumb_h));
+    let color = if resp.hovered() || resp.dragged() {
+        theme.accent
+    } else {
+        theme.scroll_thumb
+    };
+    painter.rect_filled(thumb, 3.0, color);
+}
+
+// ── Линейка и сетка ─────────────────────────────────────────────────────
+
+#[allow(clippy::too_many_arguments)]
+fn ruler_and_grid(
+    painter: &egui::Painter,
+    ruler: Rect,
+    body: Rect,
+    xf: &Xf,
+    cap: &Capture,
+    cfg: &ProfConfig,
+    theme: &ProfTheme,
+    st: &mut ProfState,
+) {
+    painter.rect_filled(ruler, 0.0, theme.ruler_bg);
+    painter.hline(
+        ruler.x_range(),
+        ruler.bottom() - 0.5,
+        Stroke::new(1.0, theme.separator),
+    );
+    let min_step = xf.span / f64::from(xf.width) * f64::from(cfg.min_tick_px);
+    let step = nice_step(min_step);
+    let unit = tick_unit(step);
+    let key = (step.to_bits(), unit.decimals);
+    let tl = &mut st.timeline;
+    if tl.tick_key != key {
+        tl.tick_key = key;
+        tl.ticks.clear();
+    }
+    let anchor = (xf.start / step).floor() * step;
+    let px_step = step / xf.span * f64::from(xf.width);
+    let minor = if px_step >= 40.0 { 5 } else { 1 };
+    let right = f64::from(ruler.right());
+    let grid = Stroke::new(1.0, theme.grid);
+    let tick = Stroke::new(1.0, theme.ruler_tick);
+    let mut k = 0usize;
+    loop {
+        let t = anchor + k as f64 * step;
+        let x = xf.xf(t);
+        if f64::from(x) > right || k > 10_000 {
+            break;
+        }
+        for m in 1..minor {
+            let xm = xf.xf(t + step * m as f64 / minor as f64);
+            if xm >= ruler.left() && xm <= ruler.right() {
+                painter.vline(xm, (ruler.bottom() - 4.0)..=ruler.bottom(), tick);
+            }
+        }
+        if x >= ruler.left() {
+            painter.vline(x, (ruler.bottom() - 9.0)..=ruler.bottom(), tick);
+            painter.with_clip_rect(body).vline(x, body.y_range(), grid);
+            if k > 0 {
+                while tl.ticks.len() <= k {
+                    tl.ticks.push(None);
+                }
+                let g = tl.ticks[k].get_or_insert_with(|| {
+                    let mut s = String::new();
+                    write_offset(&mut s, k as f64 * step, unit);
+                    painter.layout_no_wrap(s, theme.font_small.clone(), Color32::PLACEHOLDER)
+                });
+                let g = Arc::clone(g);
+                if x + 3.0 + g.size().x < ruler.right() {
+                    let y = ruler.top() + (ruler.height() - 9.0) / 2.0 - line_center_y(&g);
+                    painter.galley(pos2(x + 3.0, y), g, theme.ruler_text);
+                }
+            }
+        }
+        k += 1;
+    }
+    // Абсолютное начало отсчёта подписей — слева.
+    let anchor_ns = anchor.max(0.0) as u64;
+    let rel = anchor_ns.saturating_sub(cap.start_ns().min(anchor_ns));
+    let g = match &tl.anchor {
+        Some((a, g)) if *a == rel => Arc::clone(g),
+        _ => {
+            let mut s = String::new();
+            write_timestamp(&mut s, rel);
+            let g = painter.layout_no_wrap(s, theme.font_small.clone(), Color32::PLACEHOLDER);
+            tl.anchor = Some((rel, Arc::clone(&g)));
+            g
+        }
+    };
+    let r = Rect::from_min_size(ruler.min, vec2(g.size().x + 8.0, ruler.height() - 9.0));
+    painter.rect_filled(r, 0.0, theme.ruler_bg);
+    let y = r.center().y - line_center_y(&g);
+    painter.galley(pos2(r.left() + 4.0, y), g, theme.frame_label);
+}
+
+/// Отметки кадров: `labels == false` — линии (под зонами), `true` —
+/// подписи «#n · длительность» у широких кадров (поверх дорожек).
+fn frame_markers(
+    painter: &egui::Painter,
+    body: Rect,
+    xf: &Xf,
+    cap: &Capture,
+    theme: &ProfTheme,
+    st: &mut ProfState,
+    labels: bool,
+) {
+    let Some(fs) = st.frames_of(cap) else { return };
+    // Отметки есть только у непрерывного набора; разрывный рисует полоса
+    // кадров.
+    let marks = fs.marks();
+    if marks.is_empty() {
+        return;
+    }
+    let stroke = Stroke::new(1.0, theme.frame_marker);
+    // С предыдущей отметки: кадр, начатый левее окна, тоже подписывается.
+    let mut i = marks
+        .partition_point(|&m| (m as f64) < xf.start)
+        .saturating_sub(usize::from(labels));
+    let end = xf.start + xf.span;
+    let cache = &mut st.timeline.frame_labels;
+    if cache.len() > 512 {
+        cache.clear();
+    }
+    while i < marks.len() && (marks[i] as f64) <= end {
+        let x = xf.x(marks[i]);
+        if !labels {
+            painter.vline(x, body.y_range(), stroke);
+        } else if let Some(&next) = marks.get(i + 1) {
+            let x_next = xf.x(next);
+            let (l, r) = (x.max(body.left()), x_next.min(body.right()));
+            if r - l >= 90.0 {
+                let n = fs.frame_number(i);
+                let g = cache.entry(n).or_insert_with(|| {
+                    let mut s = String::new();
+                    let _ = write!(s, "#{n} · ");
+                    write_duration(&mut s, next - marks[i]);
+                    painter.layout_no_wrap(s, theme.font_small.clone(), Color32::PLACEHOLDER)
+                });
+                if g.size().x + 10.0 < r - l {
+                    let at = pos2(l + 4.0, body.top() + 1.0);
+                    let bg = Rect::from_min_size(at - vec2(2.0, 0.0), g.size() + vec2(4.0, 0.0));
+                    painter.rect_filled(
+                        bg,
+                        2.0,
+                        egui_mods_core::color::with_alpha(theme.ruler_bg, 200),
+                    );
+                    painter.galley(at, Arc::clone(g), theme.frame_label);
+                }
+            }
+        }
+        // LOD: следующая отметка — не ближе 3 px (подписи — не ближе 90).
+        let t_next = xf.t(x + if labels { 90.0 } else { 3.0 });
+        let j = i + marks[i..].partition_point(|&m| (m as f64) < t_next);
+        i = j.max(i + 1);
+    }
+}
+
+// ── Дорожки ─────────────────────────────────────────────────────────────
+
+struct Ctx<'a> {
+    painter: &'a egui::Painter,
+    body: Rect,
+    xf: Xf,
+    win: TimeRange,
+    now: u64,
+    pointer: Option<Pos2>,
+    cfg: &'a ProfConfig,
+    theme: &'a ProfTheme,
+}
+
+fn draw_lane(
+    c: &Ctx<'_>,
+    cap: &Capture,
+    lane: &Lane,
+    row: Row,
+    mesh: &mut Mesh,
+    st: &mut ProfState,
+    selected_rect: &mut Option<Rect>,
+) {
+    let tid = lane.thread_id();
+    let header = Rect::from_min_size(
+        pos2(c.body.left(), row.top),
+        vec2(c.body.width(), c.cfg.lane_header_h),
+    );
+    let collapsed = st
+        .lane_index
+        .get(&tid)
+        .is_some_and(|&i| st.lanes[i].collapsed);
+    if header.bottom() >= c.body.top() {
+        c.painter.rect_filled(header, 0.0, c.theme.lane_header_bg);
+        draw_lane_header(c, lane, header, collapsed, st);
+        if c.cfg.show_messages {
+            draw_messages(c, lane, header, mesh, st);
+        }
+        if st.hover.is_none() && c.pointer.is_some_and(|p| header.contains(p)) {
+            st.hover = Some(Hit::LaneHeader { thread: tid });
+        }
+    }
+    if collapsed {
+        return;
+    }
+    let depths = lane.depth_count();
+    for depth in 0..depths {
+        let y0 = header.bottom() + depth as f32 * c.cfg.row_h;
+        if y0 > c.body.bottom() {
+            break;
+        }
+        if y0 + c.cfg.row_h < c.body.top() {
+            continue;
+        }
+        walk_depth(c, cap, lane, depth, y0, mesh, st, selected_rect);
+    }
+}
+
+fn draw_lane_header(c: &Ctx<'_>, lane: &Lane, header: Rect, collapsed: bool, st: &mut ProfState) {
+    let tid = lane.thread_id();
+    let throttle = f64::from(c.cfg.stats_throttle_ms) / 1000.0;
+    let now = st.now_time;
+    let font = &c.theme.font_ui;
+    let entry = st.timeline.headers.entry(tid);
+    let h = match entry {
+        std::collections::hash_map::Entry::Occupied(o) => {
+            let h = o.into_mut();
+            if h.name.job.text != lane.name() {
+                h.name = c.painter.layout_no_wrap(
+                    lane.name().to_owned(),
+                    font.clone(),
+                    Color32::PLACEHOLDER,
+                );
+            }
+            if h.count_value != lane.zone_count() && now - h.at >= throttle {
+                h.count = count_galley(c, lane.zone_count());
+                h.count_value = lane.zone_count();
+                h.at = now;
+            }
+            h
+        }
+        std::collections::hash_map::Entry::Vacant(v) => v.insert(LaneHeader {
+            name: c.painter.layout_no_wrap(
+                lane.name().to_owned(),
+                font.clone(),
+                Color32::PLACEHOLDER,
+            ),
+            count: count_galley(c, lane.zone_count()),
+            count_value: lane.zone_count(),
+            at: now,
+        }),
+    };
+    // Треугольник свёрнутости.
+    let cy = header.center().y;
+    let x = header.left() + 8.0;
+    let tri = if collapsed {
+        [
+            pos2(x - 2.0, cy - 4.0),
+            pos2(x - 2.0, cy + 4.0),
+            pos2(x + 3.0, cy),
+        ]
+    } else {
+        [
+            pos2(x - 4.0, cy - 2.0),
+            pos2(x + 4.0, cy - 2.0),
+            pos2(x, cy + 3.0),
+        ]
+    };
+    let stroke = Stroke::new(1.2, c.theme.text_weak);
+    c.painter.line_segment([tri[0], tri[1]], stroke);
+    c.painter.line_segment([tri[1], tri[2]], stroke);
+    c.painter.line_segment([tri[2], tri[0]], stroke);
+    let name_x = header.left() + 18.0;
+    let y = cy - line_center_y(&h.name);
+    let name_w = h.name.size().x;
+    let color = if lane.is_exited() {
+        c.theme.text_weak
+    } else {
+        c.theme.text
+    };
+    c.painter
+        .galley(pos2(name_x, y), Arc::clone(&h.name), color);
+    let y = cy - line_center_y(&h.count);
+    c.painter.galley(
+        pos2(name_x + name_w + 8.0, y),
+        Arc::clone(&h.count),
+        c.theme.text_weak,
+    );
+}
+
+fn count_galley(c: &Ctx<'_>, n: usize) -> Arc<Galley> {
+    let mut s = String::new();
+    write_count(&mut s, n);
+    s.push(' ');
+    s.push_str(&c.theme.s_zones);
+    c.painter
+        .layout_no_wrap(s, c.theme.font_small.clone(), Color32::PLACEHOLDER)
+}
+
+/// Число с разделителями разрядов: `12 345 678`.
+pub(crate) fn write_count(out: &mut String, n: usize) {
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    let mut v = n;
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (v % 10) as u8;
+        v /= 10;
+        if v == 0 {
+            break;
+        }
+    }
+    let digits = &buf[i..];
+    for (k, d) in digits.iter().enumerate() {
+        if k > 0 && (digits.len() - k) % 3 == 0 {
+            out.push('\u{202F}');
+        }
+        out.push(char::from(*d));
+    }
+}
+
+fn draw_messages(c: &Ctx<'_>, lane: &Lane, header: Rect, mesh: &mut Mesh, st: &mut ProfState) {
+    let all = lane.messages();
+    let from = all.partition_point(|m| m.time_ns < c.win.start_ns);
+    let to = from + all[from..].partition_point(|m| m.time_ns < c.win.end_ns);
+    let bottom = header.bottom() - 1.0;
+    let mut i = from;
+    while i < to {
+        let m = &all[i];
+        let x = c.xf.x(m.time_ns);
+        let color = c.theme.level_color(m.level);
+        let base = mesh.vertices.len() as u32;
+        mesh.colored_vertex(pos2(x - 4.0, bottom - 7.0), color);
+        mesh.colored_vertex(pos2(x + 4.0, bottom - 7.0), color);
+        mesh.colored_vertex(pos2(x, bottom), color);
+        mesh.add_triangle(base, base + 1, base + 2);
+        if let Some(p) = c.pointer
+            && (p.x - x).abs() <= 4.0
+            && p.y >= header.top()
+            && p.y <= header.bottom()
+        {
+            st.hover = Some(Hit::Message {
+                thread: lane.thread_id(),
+                index: i,
+            });
+        }
+        // LOD: следующий маркер — не ближе 3 px.
+        let t_next = c.xf.t(x + 3.0);
+        let j = i + all[i..to].partition_point(|m| (m.time_ns as f64) < t_next);
+        i = j.max(i + 1);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn walk_depth(
+    c: &Ctx<'_>,
+    cap: &Capture,
+    lane: &Lane,
+    depth: usize,
+    y0: f32,
+    mesh: &mut Mesh,
+    st: &mut ProfState,
+    selected_rect: &mut Option<Rect>,
+) {
+    let zones = lane.zones(depth);
+    let r = lane.zone_range(depth, c.win);
+    if r.is_empty() {
+        return;
+    }
+    let y1 = y0 + c.cfg.row_h - 1.0;
+    let hover_row = c.pointer.filter(|p| p.y >= y0 && p.y < y1);
+    let lod = c.cfg.lod_px;
+    let depth16 = u16::try_from(depth).unwrap_or(u16::MAX);
+    let tid = lane.thread_id();
+    let search = !st.search_lower.is_empty();
+    let clip_l = c.body.left() - 2.0;
+    let clip_r = c.body.right() + 2.0;
+    let mut i = r.start;
+    let mut visited = 0usize;
+    while i < r.end {
+        let z = &zones[i];
+        visited += 1;
+        let end = z.end_or(c.now);
+        let x0 = c.xf.x(z.start_ns);
+        let x1 = c.xf.x(end);
+        if x1 - x0 >= lod {
+            draw_zone(
+                c,
+                cap,
+                lane,
+                z,
+                i,
+                depth16,
+                x0,
+                x1,
+                y0,
+                y1,
+                hover_row,
+                mesh,
+                st,
+                selected_rect,
+            );
+            i += 1;
+            continue;
+        }
+        // Пачка субпиксельных зон.
+        let from = i;
+        let mut run_end = end;
+        let mut j = i;
+        loop {
+            let limit_x = c.xf.x(run_end).max(x0) + lod;
+            let limit_t = c.xf.t_ceil(limit_x);
+            let k = lane.skip_until(depth, j, limit_t).min(r.end);
+            visited += 1;
+            if k > j {
+                run_end = run_end.max(zones[k - 1].end_or(c.now));
+                j = k;
+            }
+            if j >= r.end || c.xf.x(run_end) - x0 >= MAX_RUN_PX {
+                break;
+            }
+            let n = &zones[j];
+            visited += 1;
+            let n_end = n.end_or(c.now);
+            if n.start_ns <= limit_t && c.xf.x(n_end) - c.xf.x(n.start_ns) < lod {
+                run_end = run_end.max(n_end);
+                j += 1;
+                continue;
+            }
+            break;
+        }
+        if j == from {
+            j = from + 1;
+        }
+        if j - from == 1 {
+            draw_zone(
+                c,
+                cap,
+                lane,
+                z,
+                from,
+                depth16,
+                x0,
+                x1,
+                y0,
+                y1,
+                hover_row,
+                mesh,
+                st,
+                selected_rect,
+            );
+        } else {
+            let rx0 = x0.max(clip_l);
+            let rx1 = c.xf.x(run_end).max(x0 + 1.0).min(clip_r).max(rx0 + 1.0);
+            let rect = Rect::from_min_max(pos2(rx0, y0), pos2(rx1, y1));
+            let dimmed = search && !st.matches(z.location);
+            let fill = if dimmed {
+                egui_mods_core::color::mix_toward(c.theme.bar_merged, c.theme.lane_bg, 0.6)
+            } else {
+                c.theme.bar_merged
+            };
+            mesh.add_colored_rect(rect, fill);
+            st.debug.merged_runs += 1;
+            if dimmed {
+                st.debug.dimmed_bars += 1;
+            }
+            if let Some(p) = hover_row
+                && p.x >= rect.left()
+                && p.x < rect.right()
+            {
+                st.hover = Some(Hit::Run {
+                    thread: tid,
+                    depth: depth16,
+                    from,
+                    to: j,
+                    t0: z.start_ns,
+                    t1: run_end,
+                    rect,
+                });
+            }
+        }
+        i = j;
+    }
+    st.debug.visited_zones += visited;
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_zone(
+    c: &Ctx<'_>,
+    cap: &Capture,
+    lane: &Lane,
+    z: &Zone,
+    index: usize,
+    depth: u16,
+    x0: f32,
+    x1: f32,
+    y0: f32,
+    y1: f32,
+    hover_row: Option<Pos2>,
+    mesh: &mut Mesh,
+    st: &mut ProfState,
+    selected_rect: &mut Option<Rect>,
+) {
+    let clip_l = c.body.left() - 2.0;
+    let clip_r = c.body.right() + 2.0;
+    let rx0 = x0.max(clip_l);
+    let mut rx1 = x1.max(x0 + 1.0).min(clip_r).max(rx0 + 1.0);
+    let full = Rect::from_min_max(pos2(rx0, y0), pos2(rx1, y1));
+    // Соседние зоны встык разделяет волосяной зазор.
+    if rx1 - rx0 >= 4.0 {
+        rx1 -= 1.0;
+    }
+    let rect = Rect::from_min_max(pos2(rx0, y0), pos2(rx1, y1));
+    let info = st.loc(z.location);
+    let dimmed = !st.search_lower.is_empty() && !st.matches(z.location);
+    let (fill, ink) = match info {
+        Some(LocInfo {
+            color,
+            dim,
+            ink,
+            dim_ink,
+            ..
+        }) => {
+            if dimmed {
+                (*dim, *dim_ink)
+            } else {
+                (*color, *ink)
+            }
+        }
+        None => (c.theme.bar_unknown, c.theme.text_on_light),
+    };
+    mesh.add_colored_rect(rect, fill);
+    st.debug.bars += 1;
+    if dimmed {
+        st.debug.dimmed_bars += 1;
+    }
+    if z.is_open() && x1 <= clip_r {
+        let m = Rect::from_min_max(pos2((rx1 - 2.0).max(rx0), y0), pos2(rx1, y1));
+        mesh.add_colored_rect(m, c.theme.open_marker);
+    }
+    let zref = ZoneRef {
+        thread_id: lane.thread_id(),
+        depth,
+        start_ns: z.start_ns,
+    };
+    if st.selected_zone == Some(zref) {
+        *selected_rect = Some(full);
+    }
+    if st.selected_location == Some(z.location) && st.selected_zone != Some(zref) {
+        c.painter.rect_stroke(
+            full,
+            0.0,
+            Stroke::new(1.0, c.theme.location_outline),
+            StrokeKind::Inside,
+        );
+    }
+    if let Some(p) = hover_row
+        && p.x >= full.left()
+        && p.x < full.right()
+    {
+        st.hover = Some(Hit::Zone {
+            zone: zref,
+            index,
+            rect: full,
+        });
+    }
+    // Подпись.
+    let vis_l = rx0.max(c.body.left());
+    let vis_r = rx1.min(c.body.right());
+    let avail = vis_r - vis_l - 2.0 * LABEL_PAD;
+    if vis_r - vis_l >= c.cfg.min_label_px && avail > 6.0 {
+        let name = cap
+            .location(z.location)
+            .map_or("?", |l| label_text(&l.name, &l.function));
+        if let Some(g) = label_galley(
+            c.painter,
+            &mut st.labels,
+            &mut st.debug.label_layouts,
+            z.location,
+            name,
+            avail,
+            &c.theme.font_label,
+        ) {
+            let y = (y0 + y1) * 0.5 - ink_center_y(&g);
+            c.painter.galley(pos2(vis_l + LABEL_PAD, y), g, ink);
+        }
+    }
+}
+
+/// Подпись колсайта: для `profile_function!` (имя = путь функции) —
+/// короткое имя `Type::method`.
+pub(crate) fn label_text<'a>(name: &'a str, function: &str) -> &'a str {
+    if name == function {
+        prof_core::short_function_name(name)
+    } else {
+        name
+    }
+}
+
+/// Галлея подписи шириной не больше `avail`: целиком, если влезает, иначе
+/// с многоточием по ведру ширины. `None` — места нет даже на «x…».
+pub(crate) fn label_galley(
+    painter: &egui::Painter,
+    cache: &mut LabelCache,
+    layouts: &mut usize,
+    loc: LocationId,
+    text: &str,
+    avail: f32,
+    font: &egui::FontId,
+) -> Option<Arc<Galley>> {
+    let full = cache
+        .map
+        .entry((loc.raw(), u16::MAX))
+        .or_insert_with(|| {
+            *layouts += 1;
+            painter.layout_no_wrap(text.to_owned(), font.clone(), Color32::PLACEHOLDER)
+        })
+        .clone();
+    if full.size().x <= avail {
+        return Some(full);
+    }
+    let bucket = (avail / LABEL_BUCKET).floor();
+    if bucket < 2.0 {
+        return None;
+    }
+    let key = (loc.raw(), bucket.min(f32::from(u16::MAX - 1)) as u16);
+    let g = cache.map.entry(key).or_insert_with(|| {
+        *layouts += 1;
+        let fmt = egui::TextFormat::simple(font.clone(), Color32::PLACEHOLDER);
+        painter.layout_job(elided_job(text, fmt, bucket * LABEL_BUCKET))
+    });
+    Some(Arc::clone(g))
+}
+
+// ── Графики ─────────────────────────────────────────────────────────────
+
+fn draw_plot(c: &Ctx<'_>, cap: &Capture, si: usize, row: Row, st: &mut ProfState) {
+    let Some(series) = cap.series().get(si) else {
+        return;
+    };
+    let rect = Rect::from_min_size(
+        pos2(c.body.left(), row.top),
+        vec2(c.body.width(), row.height),
+    );
+    let color = match series.kind() {
+        SeriesKind::Plot => c.theme.plot_line,
+        SeriesKind::Counter => c.theme.counter_line,
+    };
+    let pts = series.points_in(c.win);
+    let (mut vmin, mut vmax) = series.value_range().unwrap_or((0.0, 1.0));
+    if (vmax - vmin).abs() < f64::EPSILON {
+        let pad = vmin.abs().max(1.0) * 0.1;
+        vmin -= pad;
+        vmax += pad;
+    }
+    let top = rect.top() + 3.0;
+    let bottom = rect.bottom() - 2.0;
+    let y_of = |v: f64| -> f32 {
+        let f = if v.is_finite() {
+            ((v - vmin) / (vmax - vmin)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        bottom - f as f32 * (bottom - top)
+    };
+    let stroke = Stroke::new(1.5, color);
+    let fill = c.theme.plot_fill;
+    let step = series.kind() == SeriesKind::Counter;
+    // LOD: по пиксельным столбцам — min/max, первая и последняя точка.
+    // Точек в окне намного больше пикселей — берём не больше 16 на столбец
+    // с шагом (min/max тогда приблизительные).
+    let width = c.body.width().max(1.0);
+    let budget = (width as usize).saturating_mul(16).max(64);
+    let stride = (pts.len() / budget).max(1);
+    let mut prev: Option<(f32, f32)> = None;
+    let mut col: Option<(i32, f32, f32, f32, f32)> = None; // (px, first, min, max, last)
+    let flush = |col: (i32, f32, f32, f32, f32), prev: &mut Option<(f32, f32)>| {
+        let x = col.0 as f32 + 0.5;
+        if let Some((px, py)) = *prev {
+            if step {
+                c.painter.line_segment([pos2(px, py), pos2(x, py)], stroke);
+                c.painter
+                    .line_segment([pos2(x, py), pos2(x, col.1)], stroke);
+            } else {
+                c.painter
+                    .line_segment([pos2(px, py), pos2(x, col.1)], stroke);
+            }
+        }
+        if col.2 != col.3 {
+            c.painter
+                .line_segment([pos2(x, col.2), pos2(x, col.3)], stroke);
+        }
+        c.painter
+            .vline(x, col.3.max(col.1)..=bottom, Stroke::new(1.0, fill));
+        *prev = Some((x, col.4));
+    };
+    let mut k = 0;
+    while k < pts.len() {
+        let (t, v) = pts[k];
+        let x = c.xf.x(t).clamp(rect.left() - 1.0, rect.right() + 1.0);
+        let px = x.floor() as i32;
+        let y = y_of(v);
+        col = match col {
+            Some(cc) if cc.0 == px => Some((cc.0, cc.1, cc.2.min(y), cc.3.max(y), y)),
+            Some(cc) => {
+                flush(cc, &mut prev);
+                Some((px, y, y, y, y))
+            }
+            None => Some((px, y, y, y, y)),
+        };
+        k += stride;
+    }
+    if let Some(cc) = col {
+        flush(cc, &mut prev);
+    }
+    if step && let Some((px, py)) = prev {
+        let x_end = c.xf.x(c.now).min(rect.right());
+        if x_end > px {
+            c.painter
+                .line_segment([pos2(px, py), pos2(x_end, py)], stroke);
+        }
+    }
+    // Заголовок: имя и последнее значение в окне.
+    let throttle = f64::from(c.cfg.stats_throttle_ms) / 1000.0;
+    let now = st.now_time;
+    let plots = &mut st.timeline.plots;
+    if plots.len() <= si {
+        plots.resize(si + 1, None);
+    }
+    let last = pts.last().map(|p| p.1);
+    let h = plots[si].get_or_insert_with(|| PlotHeader {
+        name: c.painter.layout_no_wrap(
+            cap.location(series.location())
+                .map_or_else(|| "?".to_owned(), |l| l.name.to_string()),
+            c.theme.font_small.clone(),
+            Color32::PLACEHOLDER,
+        ),
+        value: None,
+        value_bits: u64::MAX,
+        at: f64::NEG_INFINITY,
+    });
+    let bits = last.map_or(u64::MAX - 1, f64::to_bits);
+    if bits != h.value_bits && now - h.at >= throttle {
+        h.value_bits = bits;
+        h.at = now;
+        h.value = last.map(|v| {
+            let mut s = String::new();
+            let _ = write!(s, "{}", Compact(v));
+            c.painter
+                .layout_no_wrap(s, c.theme.font_small.clone(), Color32::PLACEHOLDER)
+        });
+    }
+    let y = rect.top() + 2.0;
+    c.painter.galley(
+        pos2(rect.left() + 6.0, y),
+        Arc::clone(&h.name),
+        c.theme.text_weak,
+    );
+    if let Some(v) = &h.value {
+        c.painter.galley(
+            pos2(rect.left() + 12.0 + h.name.size().x, y),
+            Arc::clone(v),
+            color,
+        );
+    }
+}
+
+/// Значение графика: целые без дробной части, остальное — 4 значащие.
+struct Compact(f64);
+
+impl std::fmt::Display for Compact {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let v = self.0;
+        if v.fract() == 0.0 && v.abs() < 1e15 {
+            write!(f, "{v:.0}")
+        } else if v.abs() >= 1e4 || (v != 0.0 && v.abs() < 1e-3) {
+            write!(f, "{v:.3e}")
+        } else {
+            write!(f, "{v:.4}")
+        }
+    }
+}
+
+// ── Клики, подсказки, меню ─────────────────────────────────────────────
+
+fn handle_clicks(
+    ui: &Ui,
+    resp: &egui::Response,
+    cap: &Capture,
+    cfg: &ProfConfig,
+    theme: &ProfTheme,
+    st: &mut ProfState,
+    ev: &mut ProfEvents,
+) {
+    let hover = st.hover;
+    if resp.clicked() {
+        match hover {
+            Some(Hit::Zone { zone, .. }) => {
+                let loc = cap.find(zone).map(|(_, z)| z.location);
+                st.pick_zone(Some(zone), loc, ev);
+            }
+            Some(Hit::Run { t0, t1, .. }) => {
+                st.fit(t0, t1, 0.05, cfg);
+                ev.window_changed = Some(st.window());
+            }
+            Some(Hit::LaneHeader { thread }) => {
+                let c = st.lane(thread).is_some_and(|p| p.collapsed);
+                st.set_lane_collapsed(thread, !c);
+            }
+            Some(Hit::Message { .. }) => {}
+            None => st.pick_zone(None, None, ev),
+        }
+    }
+    if resp.double_clicked()
+        && let Some(Hit::Zone { zone, .. }) = hover
+        && let Some((_, z)) = cap.find(zone)
+    {
+        st.fit(z.start_ns, z.end_or(cap.end_ns()), 0.05, cfg);
+        ev.window_changed = Some(st.window());
+    }
+    let keys =
+        resp.has_focus() || (resp.contains_pointer() && !ui.ctx().egui_wants_keyboard_input());
+    if keys {
+        let (f, esc) = ui.input(|i| (i.key_pressed(Key::F), i.key_pressed(Key::Escape)));
+        if f && let Some(zone) = st.selected_zone
+            && let Some((_, z)) = cap.find(zone)
+        {
+            st.fit(z.start_ns, z.end_or(cap.end_ns()), 0.05, cfg);
+            ev.window_changed = Some(st.window());
+        }
+        if esc {
+            st.pick_zone(None, None, ev);
+        }
+    }
+    if resp.secondary_clicked() {
+        st.menu_target = hover;
+    }
+    if hover.is_some() && !resp.dragged() {
+        let resp = resp.clone();
+        let _ = resp.on_hover_ui_at_pointer(|ui| tooltip(ui, cap, theme, st));
+    }
+    let _ = resp.context_menu(|ui| context_menu(ui, cap, cfg, theme, st, ev));
+}
+
+fn tooltip(ui: &mut Ui, cap: &Capture, theme: &ProfTheme, st: &ProfState) {
+    let now = cap.end_ns();
+    let mut s = String::new();
+    match st.hover {
+        Some(Hit::Zone { zone, .. }) => {
+            let Some((lane, z)) = cap.find(zone) else {
+                return;
+            };
+            zone_tooltip(ui, cap, theme, st, lane, z, now);
+        }
+        Some(Hit::Run {
+            thread,
+            depth,
+            from,
+            to,
+            t0,
+            t1,
+            ..
+        }) => {
+            let Some(lane) = cap.lane(thread) else { return };
+            let n = to - from;
+            // Точная сумма за O(64): префиксные суммы `Lane::duration_sum`.
+            let sum = lane.duration_sum(usize::from(depth), from..to, now);
+            let _ = write!(s, "{n} {} · {} ", theme.s_merged, theme.s_sum);
+            write_duration(&mut s, sum);
+            ui.label(RichText::new(s.as_str()).strong());
+            s.clear();
+            write_duration(&mut s, t1.saturating_sub(t0));
+            let _ = write!(s, " · {} {}", theme.s_thread, lane.name());
+            ui.label(RichText::new(s.as_str()).color(theme.text_weak));
+        }
+        Some(Hit::Message { thread, index }) => {
+            let Some(lane) = cap.lane(thread) else { return };
+            let Some(m) = lane.messages().get(index) else {
+                return;
+            };
+            write_timestamp(&mut s, m.time_ns.saturating_sub(cap.start_ns()));
+            let _ = write!(s, " · {:?} · {}", m.level, lane.name());
+            ui.label(RichText::new(s.as_str()).color(theme.level_color(m.level)));
+            ui.label(lane.message_text(m));
+        }
+        Some(Hit::LaneHeader { thread }) => {
+            let Some(lane) = cap.lane(thread) else { return };
+            let _ = write!(s, "{} · #{} · ", lane.name(), lane.thread_id());
+            write_count(&mut s, lane.zone_count());
+            let _ = write!(s, " {}", theme.s_zones);
+            if lane.dropped_events() > 0 {
+                let _ = write!(s, " · {} {}", theme.s_dropped, lane.dropped_events());
+            }
+            ui.label(s.as_str());
+        }
+        None => {}
+    }
+}
+
+fn zone_tooltip(
+    ui: &mut Ui,
+    cap: &Capture,
+    theme: &ProfTheme,
+    st: &ProfState,
+    lane: &Lane,
+    z: &Zone,
+    now: u64,
+) {
+    let loc = cap.location(z.location);
+    let mut s = String::new();
+    ui.label(
+        RichText::new(loc.map_or("?", |l| l.name.as_ref()))
+            .strong()
+            .color(theme.text),
+    );
+    let dur = z.duration_or(now);
+    let _ = write!(s, "{} ", theme.s_total);
+    write_duration(&mut s, dur);
+    let _ = write!(s, " · {} ", theme.s_self);
+    write_duration(&mut s, z.self_ns(now));
+    // Доля кадра (если зона внутри кадра выбранного набора) или окна.
+    let frame = st.frames_of(cap).and_then(|fs| {
+        let i = fs.index_at(z.start_ns)?;
+        fs.duration(i)
+    });
+    let (denom, what) = match frame {
+        Some(f) if f > 0 => (f as f64, &theme.s_of_frame),
+        _ => (st.span_ns, &theme.s_of_window),
+    };
+    let _ = write!(s, " · {:.1}% {what}", dur as f64 / denom * 100.0);
+    ui.label(s.as_str());
+    if let Some(arg) = lane.arg(z) {
+        ui.label(RichText::new(format!("{}: {arg}", theme.s_arg)).color(theme.text_weak));
+    }
+    if let Some(l) = loc {
+        let fun = if l.function != l.name {
+            l.function.as_ref()
+        } else {
+            ""
+        };
+        let text = if fun.is_empty() {
+            format!("{}:{}", l.file, l.line)
+        } else {
+            format!("{}:{} · {fun}", l.file, l.line)
+        };
+        ui.label(RichText::new(text).color(theme.text_weak));
+        if !l.category.is_empty() {
+            ui.label(RichText::new(l.category.as_ref()).color(theme.text_weak));
+        }
+    }
+    ui.label(
+        RichText::new(format!(
+            "{} {} (#{})",
+            theme.s_thread,
+            lane.name(),
+            lane.thread_id()
+        ))
+        .color(theme.text_weak),
+    );
+    let flags = [
+        (z.is_open(), &theme.s_open),
+        (z.is_orphan(), &theme.s_orphan),
+        (z.is_recursive(), &theme.s_recursive),
+        (z.crossed_gap(), &theme.s_gap),
+    ];
+    for (on, text) in flags {
+        if on {
+            ui.label(RichText::new(text.as_ref()).color(theme.open_marker));
+        }
+    }
+}
+
+fn context_menu(
+    ui: &mut Ui,
+    cap: &Capture,
+    cfg: &ProfConfig,
+    theme: &ProfTheme,
+    st: &mut ProfState,
+    ev: &mut ProfEvents,
+) {
+    match st.menu_target {
+        Some(Hit::Zone { zone, .. }) => {
+            let Some((_, z)) = cap.find(zone) else {
+                ui.close();
+                return;
+            };
+            let z = *z;
+            if ui.button(theme.s_zoom_to.as_ref()).clicked() {
+                st.fit(z.start_ns, z.end_or(cap.end_ns()), 0.05, cfg);
+                ev.window_changed = Some(st.window());
+                ui.close();
+            }
+            if ui.button(theme.s_select_location.as_ref()).clicked() {
+                st.pick_zone(Some(zone), Some(z.location), ev);
+                ui.close();
+            }
+            if ui.button(theme.s_go_to_source.as_ref()).clicked() {
+                ev.go_to_source = source_link(cap, z.location);
+                ui.close();
+            }
+            ui.separator();
+            lane_menu(ui, theme, st, zone.thread_id);
+        }
+        Some(Hit::Run { t0, t1, thread, .. }) => {
+            if ui.button(theme.s_zoom_to.as_ref()).clicked() {
+                st.fit(t0, t1, 0.05, cfg);
+                ev.window_changed = Some(st.window());
+                ui.close();
+            }
+            ui.separator();
+            lane_menu(ui, theme, st, thread);
+        }
+        Some(Hit::LaneHeader { thread } | Hit::Message { thread, .. }) => {
+            lane_menu(ui, theme, st, thread);
+        }
+        None => {
+            ui.close();
+        }
+    }
+}
+
+fn lane_menu(ui: &mut Ui, theme: &ProfTheme, st: &mut ProfState, thread: u32) {
+    let p = st.lane(thread).unwrap_or(crate::LanePrefs {
+        thread_id: thread,
+        collapsed: false,
+        hidden: false,
+        pinned: false,
+    });
+    let collapse = if p.collapsed {
+        &theme.s_expand
+    } else {
+        &theme.s_collapse
+    };
+    if ui.button(collapse.as_ref()).clicked() {
+        st.set_lane_collapsed(thread, !p.collapsed);
+        ui.close();
+    }
+    let pin = if p.pinned {
+        &theme.s_unpin
+    } else {
+        &theme.s_pin
+    };
+    if ui.button(pin.as_ref()).clicked() {
+        st.set_lane_pinned(thread, !p.pinned);
+        ui.close();
+    }
+    if ui.button(theme.s_hide.as_ref()).clicked() {
+        st.set_lane_hidden(thread, true);
+        ui.close();
+    }
+}
+
+/// Ссылка на исходник колсайта.
+pub(crate) fn source_link(cap: &Capture, location: LocationId) -> Option<SourceLink> {
+    let l = cap.location(location)?;
+    Some(SourceLink {
+        location,
+        file: l.file.clone(),
+        line: l.line,
+        function: l.function.clone(),
+    })
+}

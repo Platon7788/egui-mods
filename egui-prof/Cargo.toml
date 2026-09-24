@@ -1,0 +1,31 @@
+[package]
+name         = "egui-prof"
+version      = "0.2.0"
+description  = "Панель профайлера для egui поверх prof-core: таймлайн потоков с LOD, полоса кадров, миникарта, статистика, дерево вызовов, флейм-граф, сообщения."
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+authors.workspace      = true
+publish.workspace      = true
+
+[dependencies]
+egui.workspace = true
+egui-mods-core = { path = "../egui-mods-core" }
+egui-vtable    = { path = "../egui-vtable" }
+egui-vtree     = { path = "../egui-vtree" }
+egui-tabs      = { path = "../egui-tabs" }
+# Соседний репозиторий: `useful-lib` должен лежать рядом с `egui-custom-mods`
+# (`../../useful-lib/prof-core` от этого файла). См. README.
+prof-core      = { path = "../../useful-lib/prof-core" }
+
+[dev-dependencies]
+egui-test-rig = { path = "../egui-test-rig" }
+eframe = { version = "0.36", default-features = false, features = ["glow", "default_fonts"] }
+
+[[example]]
+name = "prof-demo"
+path = "examples/demo.rs"
+
+[lints]
+workspace = true

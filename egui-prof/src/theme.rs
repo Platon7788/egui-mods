@@ -1,0 +1,664 @@
+//! Тема панели: все цвета, шрифты и строки интерфейса.
+//!
+//! Поля — простые `Color32` / `FontId` / `f32` / `Cow<'static, str>`,
+//! сгруппированные на «хром» (фон, текст, сетка, линейка) и «семантику»
+//! (зоны, кадры, сообщения, графики), чтобы мост палитры из
+//! `egui-theme-kit` отображал токены один в один. Вложенные темы
+//! [`TableTheme`] (статистика, дерево, сообщения) и [`TabTheme`]
+//! (переключатель видов) — те же, что у самостоятельных виджетов.
+//!
+//! Цвет колсайта ([`ProfTheme::location_color`]): явный
+//! `Location::color` важнее всего; иначе — стабильный хэш имени (или
+//! категории, если она задана) → тон, насыщенность и светлота — из темы.
+//! Хэш от строки, а не от `LocationId`, поэтому цвета одинаковы между
+//! запусками и между файлами.
+
+use std::borrow::Cow;
+
+use egui::{Color32, FontId};
+use egui_tabs::TabTheme;
+use egui_vtable::TableTheme;
+use prof_core::{Level, Location};
+
+/// Тема [`crate::prof_view`].
+#[derive(Clone, Debug)]
+pub struct ProfTheme {
+    // ── Хром ────────────────────────────────────────────────────────────
+    /// Фон панели.
+    pub bg: Color32,
+    /// Фон полос инструментов, заголовков видов и полосы кадров.
+    pub strip_bg: Color32,
+    /// Фон чётной дорожки.
+    pub lane_bg: Color32,
+    /// Фон нечётной дорожки.
+    pub lane_bg_alt: Color32,
+    /// Фон заголовка дорожки.
+    pub lane_header_bg: Color32,
+    /// Основной текст (имена дорожек, подписи).
+    pub text: Color32,
+    /// Второстепенный текст (числа, подсказки).
+    pub text_weak: Color32,
+    /// Вертикальная сетка линейки.
+    pub grid: Color32,
+    /// Разделители (между дорожками, видами).
+    pub separator: Color32,
+    /// Фон линейки времени.
+    pub ruler_bg: Color32,
+    /// Подписи линейки.
+    pub ruler_text: Color32,
+    /// Риски линейки.
+    pub ruler_tick: Color32,
+    /// Полоса прокрутки дорожек: дорожка.
+    pub scroll_track: Color32,
+    /// Полоса прокрутки дорожек: ползунок.
+    pub scroll_thumb: Color32,
+    /// Разделитель таймлайна и нижнего вида (под курсором — `accent`).
+    pub splitter: Color32,
+    /// Акцент: фокус, активный разделитель, выделенный диапазон.
+    pub accent: Color32,
+    /// Заливка диапазона, выделяемого перетаскиванием.
+    pub range_fill: Color32,
+
+    // ── Зоны ────────────────────────────────────────────────────────────
+    /// Насыщенность цветов колсайтов (HSL, `0..=1`).
+    pub bar_saturation: f32,
+    /// Светлота цветов колсайтов (HSL, `0..=1`).
+    pub bar_lightness: f32,
+    /// Разброс светлоты внутри одной категории (`0..=0.3`): зоны одной
+    /// категории одного тона, но различимы.
+    pub bar_lightness_jitter: f32,
+    /// Цвет колсайта без записи в таблице (`?`).
+    pub bar_unknown: Color32,
+    /// Слитая пачка субпиксельных зон.
+    pub bar_merged: Color32,
+    /// Скругление зон, px.
+    pub bar_rounding: u8,
+    /// Чернила подписи на светлой зоне (тёмные).
+    pub text_on_light: Color32,
+    /// Чернила подписи на тёмной зоне (светлые).
+    pub text_on_dark: Color32,
+    /// Контур зоны под курсором.
+    pub hover_outline: Color32,
+    /// Контур выделенной зоны.
+    pub selected_outline: Color32,
+    /// Контур зон выделенного колсайта.
+    pub location_outline: Color32,
+    /// Метка открытой (незакрытой) зоны — правый край.
+    pub open_marker: Color32,
+    /// Насколько гасить зоны, не прошедшие поиск: доля смешения с фоном
+    /// дорожки (`0..=1`).
+    pub search_dim: f32,
+
+    // ── Кадры ───────────────────────────────────────────────────────────
+    /// Линии отметок кадров на таймлайне.
+    pub frame_marker: Color32,
+    /// Подписи кадров на линейке.
+    pub frame_label: Color32,
+    /// Полоса кадров: фон.
+    pub frame_bar_bg: Color32,
+    /// Полоса кадров: кадр в бюджете.
+    pub frame_normal: Color32,
+    /// Полоса кадров: кадр сверх бюджета.
+    pub frame_over_budget: Color32,
+    /// Полоса кадров: кадры в текущем окне.
+    pub frame_in_window: Color32,
+    /// Полоса кадров: выделенный кадр / диапазон.
+    pub frame_selected: Color32,
+    /// Полоса кадров: линия бюджета.
+    pub budget_line: Color32,
+
+    // ── Миникарта ───────────────────────────────────────────────────────
+    /// Фон миникарты.
+    pub minimap_bg: Color32,
+    /// Активность потоков на миникарте.
+    pub minimap_activity: Color32,
+    /// Заливка окна на миникарте.
+    pub minimap_window: Color32,
+    /// Рамка окна на миникарте.
+    pub minimap_window_stroke: Color32,
+
+    // ── Графики и сообщения ─────────────────────────────────────────────
+    /// Линия графика (`profile_plot!`).
+    pub plot_line: Color32,
+    /// Заливка под графиком.
+    pub plot_fill: Color32,
+    /// Линия счётчика (`profile_counter!`).
+    pub counter_line: Color32,
+    /// Сообщение уровня Trace.
+    pub msg_trace: Color32,
+    /// Сообщение уровня Debug.
+    pub msg_debug: Color32,
+    /// Сообщение уровня Info.
+    pub msg_info: Color32,
+    /// Сообщение уровня Warn.
+    pub msg_warn: Color32,
+    /// Сообщение уровня Error.
+    pub msg_error: Color32,
+    /// Чернила бейджа уровня сообщения в таблице.
+    pub msg_badge_ink: Color32,
+
+    // ── Шрифты ──────────────────────────────────────────────────────────
+    /// Подписи зон и флейм-графа.
+    pub font_label: FontId,
+    /// Заголовки дорожек, подсказки.
+    pub font_ui: FontId,
+    /// Линейка, числа полосы кадров.
+    pub font_small: FontId,
+
+    // ── Вложенные темы ──────────────────────────────────────────────────
+    /// Таблицы (статистика, сообщения) и дерево вызовов.
+    pub table: TableTheme,
+    /// Переключатель видов.
+    pub tabs: TabTheme,
+
+    // ── Строки ──────────────────────────────────────────────────────────
+    /// Вкладка «Таймлайн».
+    pub s_view_timeline: Cow<'static, str>,
+    /// Вкладка «Флейм-граф».
+    pub s_view_flame: Cow<'static, str>,
+    /// Вкладка «Статистика».
+    pub s_view_stats: Cow<'static, str>,
+    /// Вкладка «Дерево вызовов».
+    pub s_view_tree: Cow<'static, str>,
+    /// Вкладка «Сообщения».
+    pub s_view_messages: Cow<'static, str>,
+    /// Кнопка паузы.
+    pub s_pause: Cow<'static, str>,
+    /// Кнопка продолжения записи.
+    pub s_resume: Cow<'static, str>,
+    /// Кнопка очистки.
+    pub s_clear: Cow<'static, str>,
+    /// Переключатель «следовать за хвостом».
+    pub s_follow: Cow<'static, str>,
+    /// Кнопка «вся история».
+    pub s_fit: Cow<'static, str>,
+    /// Кнопка сохранения `.prof`.
+    pub s_save: Cow<'static, str>,
+    /// Кнопка экспорта Chrome Trace.
+    pub s_export: Cow<'static, str>,
+    /// Подсказка поля поиска.
+    pub s_search_hint: Cow<'static, str>,
+    /// Меню потоков.
+    pub s_threads: Cow<'static, str>,
+    /// Пункт «показать все потоки».
+    pub s_show_all: Cow<'static, str>,
+    /// Пустой захват.
+    pub s_empty: Cow<'static, str>,
+    /// Суффикс числа зон дорожки.
+    pub s_zones: Cow<'static, str>,
+    /// Суффикс «потоков» в сводке.
+    pub s_threads_count: Cow<'static, str>,
+    /// «потеряно событий» в сводке.
+    pub s_dropped: Cow<'static, str>,
+    /// Подсказка пачки: «N зон».
+    pub s_merged: Cow<'static, str>,
+    /// «суммарно».
+    pub s_sum: Cow<'static, str>,
+    /// «всего» (total).
+    pub s_total: Cow<'static, str>,
+    /// «собственное» (self).
+    pub s_self: Cow<'static, str>,
+    /// «вызовов».
+    pub s_count: Cow<'static, str>,
+    /// «кадра».
+    pub s_of_frame: Cow<'static, str>,
+    /// «окна».
+    pub s_of_window: Cow<'static, str>,
+    /// «поток».
+    pub s_thread: Cow<'static, str>,
+    /// «аргумент».
+    pub s_arg: Cow<'static, str>,
+    /// «открыта».
+    pub s_open: Cow<'static, str>,
+    /// «без конца (потеря)».
+    pub s_orphan: Cow<'static, str>,
+    /// «рекурсия».
+    pub s_recursive: Cow<'static, str>,
+    /// «разрыв записи».
+    pub s_gap: Cow<'static, str>,
+    /// «Кадр».
+    pub s_frame: Cow<'static, str>,
+    /// «Кадры» — выбор набора кадров.
+    pub s_frame_set: Cow<'static, str>,
+    /// Меню: приблизить.
+    pub s_zoom_to: Cow<'static, str>,
+    /// Меню: к исходнику.
+    pub s_go_to_source: Cow<'static, str>,
+    /// Меню: выделить колсайт.
+    pub s_select_location: Cow<'static, str>,
+    /// Меню: свернуть дорожку.
+    pub s_collapse: Cow<'static, str>,
+    /// Меню: развернуть дорожку.
+    pub s_expand: Cow<'static, str>,
+    /// Меню: закрепить дорожку сверху.
+    pub s_pin: Cow<'static, str>,
+    /// Меню: открепить.
+    pub s_unpin: Cow<'static, str>,
+    /// Меню: скрыть дорожку.
+    pub s_hide: Cow<'static, str>,
+    /// Статистика: по окну.
+    pub s_scope_window: Cow<'static, str>,
+    /// Статистика: по всей истории.
+    pub s_scope_history: Cow<'static, str>,
+    /// «Все потоки».
+    pub s_all_threads: Cow<'static, str>,
+    /// Дерево: сверху вниз.
+    pub s_top_down: Cow<'static, str>,
+    /// Дерево: снизу вверх.
+    pub s_bottom_up: Cow<'static, str>,
+    /// Флейм-граф: сброс фокуса.
+    pub s_reset_focus: Cow<'static, str>,
+    /// Колонки: имя.
+    pub s_col_name: Cow<'static, str>,
+    /// Колонки: число вызовов.
+    pub s_col_count: Cow<'static, str>,
+    /// Колонки: total.
+    pub s_col_total: Cow<'static, str>,
+    /// Колонки: self.
+    pub s_col_self: Cow<'static, str>,
+    /// Колонки: доля self.
+    pub s_col_pct: Cow<'static, str>,
+    /// Колонки: среднее.
+    pub s_col_mean: Cow<'static, str>,
+    /// Колонки: минимум.
+    pub s_col_min: Cow<'static, str>,
+    /// Колонки: максимум.
+    pub s_col_max: Cow<'static, str>,
+    /// Колонки: p95.
+    pub s_col_p95: Cow<'static, str>,
+    /// Колонки: время.
+    pub s_col_time: Cow<'static, str>,
+    /// Колонки: поток.
+    pub s_col_thread: Cow<'static, str>,
+    /// Колонки: уровень.
+    pub s_col_level: Cow<'static, str>,
+    /// Колонки: текст.
+    pub s_col_text: Cow<'static, str>,
+    /// Имя дорожки таймлайна для AccessKit.
+    pub s_a11y_timeline: Cow<'static, str>,
+    /// Имя полосы кадров для AccessKit.
+    pub s_a11y_frames: Cow<'static, str>,
+    /// Имя миникарты для AccessKit.
+    pub s_a11y_minimap: Cow<'static, str>,
+    /// Имя флейм-графа для AccessKit.
+    pub s_a11y_flame: Cow<'static, str>,
+}
+
+impl Default for ProfTheme {
+    fn default() -> Self {
+        Self::dark()
+    }
+}
+
+fn b(s: &'static str) -> Cow<'static, str> {
+    Cow::Borrowed(s)
+}
+
+impl ProfTheme {
+    /// Тёмная тема.
+    #[must_use]
+    pub fn dark() -> Self {
+        Self {
+            bg: Color32::from_rgb(20, 21, 26),
+            strip_bg: Color32::from_rgb(28, 29, 36),
+            lane_bg: Color32::from_rgb(22, 23, 29),
+            lane_bg_alt: Color32::from_rgb(26, 27, 34),
+            lane_header_bg: Color32::from_rgb(33, 35, 44),
+            text: Color32::from_rgb(222, 224, 232),
+            text_weak: Color32::from_rgb(146, 150, 166),
+            grid: Color32::from_rgba_unmultiplied(255, 255, 255, 18),
+            separator: Color32::from_rgb(48, 50, 62),
+            ruler_bg: Color32::from_rgb(30, 31, 39),
+            ruler_text: Color32::from_rgb(170, 174, 190),
+            ruler_tick: Color32::from_rgb(88, 92, 110),
+            scroll_track: Color32::from_rgb(30, 31, 39),
+            scroll_thumb: Color32::from_rgb(78, 82, 100),
+            splitter: Color32::from_rgb(48, 50, 62),
+            accent: Color32::from_rgb(110, 168, 255),
+            range_fill: Color32::from_rgba_unmultiplied(110, 168, 255, 40),
+
+            bar_saturation: 0.50,
+            bar_lightness: 0.56,
+            bar_lightness_jitter: 0.08,
+            bar_unknown: Color32::from_rgb(120, 124, 138),
+            bar_merged: Color32::from_rgb(96, 100, 118),
+            bar_rounding: 2,
+            text_on_light: Color32::from_rgb(18, 18, 22),
+            text_on_dark: Color32::from_rgb(245, 246, 250),
+            hover_outline: Color32::from_rgb(255, 255, 255),
+            selected_outline: Color32::from_rgb(255, 208, 90),
+            location_outline: Color32::from_rgb(255, 160, 60),
+            open_marker: Color32::from_rgb(255, 110, 90),
+            search_dim: 0.78,
+
+            frame_marker: Color32::from_rgba_unmultiplied(255, 176, 72, 90),
+            frame_label: Color32::from_rgb(230, 170, 90),
+            frame_bar_bg: Color32::from_rgb(24, 25, 31),
+            frame_normal: Color32::from_rgb(92, 176, 120),
+            frame_over_budget: Color32::from_rgb(230, 96, 82),
+            frame_in_window: Color32::from_rgb(120, 170, 255),
+            frame_selected: Color32::from_rgb(255, 208, 90),
+            budget_line: Color32::from_rgba_unmultiplied(255, 208, 90, 150),
+
+            minimap_bg: Color32::from_rgb(24, 25, 31),
+            minimap_activity: Color32::from_rgb(92, 120, 170),
+            minimap_window: Color32::from_rgba_unmultiplied(110, 168, 255, 46),
+            minimap_window_stroke: Color32::from_rgb(110, 168, 255),
+
+            plot_line: Color32::from_rgb(120, 200, 255),
+            plot_fill: Color32::from_rgba_unmultiplied(120, 200, 255, 28),
+            counter_line: Color32::from_rgb(190, 150, 255),
+            msg_trace: Color32::from_rgb(130, 134, 150),
+            msg_debug: Color32::from_rgb(110, 170, 220),
+            msg_info: Color32::from_rgb(110, 200, 140),
+            msg_warn: Color32::from_rgb(240, 190, 70),
+            msg_error: Color32::from_rgb(240, 90, 80),
+            msg_badge_ink: Color32::from_rgb(16, 16, 20),
+
+            font_label: FontId::proportional(12.0),
+            font_ui: FontId::proportional(13.0),
+            font_small: FontId::proportional(11.0),
+
+            table: TableTheme::default(),
+            tabs: TabTheme::default(),
+
+            ..Self::strings_ru()
+        }
+    }
+
+    /// Светлая тема.
+    #[must_use]
+    pub fn light() -> Self {
+        let table = TableTheme {
+            bg: Color32::from_rgb(250, 250, 252),
+            fg: Color32::from_rgb(24, 26, 32),
+            fg_dim: Color32::from_rgb(100, 104, 118),
+            hair: Color32::from_black_alpha(28),
+            selection: Color32::from_rgba_unmultiplied(40, 110, 220, 60),
+            hover: Color32::from_rgba_unmultiplied(40, 110, 220, 26),
+            header_bg: Color32::from_rgb(236, 237, 242),
+            accent: Color32::from_rgb(40, 110, 220),
+            ..TableTheme::default()
+        };
+        Self {
+            bg: Color32::from_rgb(246, 247, 250),
+            strip_bg: Color32::from_rgb(234, 236, 242),
+            lane_bg: Color32::from_rgb(250, 250, 252),
+            lane_bg_alt: Color32::from_rgb(243, 244, 248),
+            lane_header_bg: Color32::from_rgb(228, 230, 238),
+            text: Color32::from_rgb(24, 26, 32),
+            text_weak: Color32::from_rgb(100, 104, 118),
+            grid: Color32::from_rgba_unmultiplied(0, 0, 0, 20),
+            separator: Color32::from_rgb(208, 211, 222),
+            ruler_bg: Color32::from_rgb(236, 237, 242),
+            ruler_text: Color32::from_rgb(70, 74, 88),
+            ruler_tick: Color32::from_rgb(160, 164, 180),
+            scroll_track: Color32::from_rgb(232, 234, 240),
+            scroll_thumb: Color32::from_rgb(170, 174, 190),
+            splitter: Color32::from_rgb(208, 211, 222),
+            accent: Color32::from_rgb(40, 110, 220),
+            range_fill: Color32::from_rgba_unmultiplied(40, 110, 220, 36),
+
+            bar_saturation: 0.58,
+            bar_lightness: 0.66,
+            bar_lightness_jitter: 0.08,
+            bar_unknown: Color32::from_rgb(170, 174, 186),
+            bar_merged: Color32::from_rgb(160, 164, 178),
+            bar_rounding: 2,
+            text_on_light: Color32::from_rgb(18, 18, 22),
+            text_on_dark: Color32::from_rgb(250, 250, 252),
+            hover_outline: Color32::from_rgb(20, 20, 24),
+            selected_outline: Color32::from_rgb(214, 120, 0),
+            location_outline: Color32::from_rgb(230, 90, 20),
+            open_marker: Color32::from_rgb(210, 50, 40),
+            search_dim: 0.75,
+
+            frame_marker: Color32::from_rgba_unmultiplied(214, 120, 0, 90),
+            frame_label: Color32::from_rgb(170, 90, 0),
+            frame_bar_bg: Color32::from_rgb(240, 241, 246),
+            frame_normal: Color32::from_rgb(70, 160, 100),
+            frame_over_budget: Color32::from_rgb(214, 70, 60),
+            frame_in_window: Color32::from_rgb(40, 110, 220),
+            frame_selected: Color32::from_rgb(214, 140, 0),
+            budget_line: Color32::from_rgba_unmultiplied(214, 120, 0, 170),
+
+            minimap_bg: Color32::from_rgb(240, 241, 246),
+            minimap_activity: Color32::from_rgb(120, 146, 196),
+            minimap_window: Color32::from_rgba_unmultiplied(40, 110, 220, 40),
+            minimap_window_stroke: Color32::from_rgb(40, 110, 220),
+
+            plot_line: Color32::from_rgb(20, 120, 200),
+            plot_fill: Color32::from_rgba_unmultiplied(20, 120, 200, 30),
+            counter_line: Color32::from_rgb(120, 70, 200),
+            msg_trace: Color32::from_rgb(140, 144, 156),
+            msg_debug: Color32::from_rgb(60, 130, 200),
+            msg_info: Color32::from_rgb(50, 150, 90),
+            msg_warn: Color32::from_rgb(210, 150, 20),
+            msg_error: Color32::from_rgb(210, 50, 40),
+            msg_badge_ink: Color32::from_rgb(255, 255, 255),
+
+            font_label: FontId::proportional(12.0),
+            font_ui: FontId::proportional(13.0),
+            font_small: FontId::proportional(11.0),
+
+            table,
+            tabs: TabTheme::default(),
+
+            ..Self::strings_ru()
+        }
+    }
+
+    /// Строки интерфейса (русский) поверх тёмной палитры-заглушки; сами
+    /// цвета заменяют [`ProfTheme::dark`] / [`ProfTheme::light`].
+    fn strings_ru() -> Self {
+        let c = Color32::PLACEHOLDER;
+        Self {
+            bg: c,
+            strip_bg: c,
+            lane_bg: c,
+            lane_bg_alt: c,
+            lane_header_bg: c,
+            text: c,
+            text_weak: c,
+            grid: c,
+            separator: c,
+            ruler_bg: c,
+            ruler_text: c,
+            ruler_tick: c,
+            scroll_track: c,
+            scroll_thumb: c,
+            splitter: c,
+            accent: c,
+            range_fill: c,
+            bar_saturation: 0.5,
+            bar_lightness: 0.5,
+            bar_lightness_jitter: 0.0,
+            bar_unknown: c,
+            bar_merged: c,
+            bar_rounding: 0,
+            text_on_light: c,
+            text_on_dark: c,
+            hover_outline: c,
+            selected_outline: c,
+            location_outline: c,
+            open_marker: c,
+            search_dim: 0.5,
+            frame_marker: c,
+            frame_label: c,
+            frame_bar_bg: c,
+            frame_normal: c,
+            frame_over_budget: c,
+            frame_in_window: c,
+            frame_selected: c,
+            budget_line: c,
+            minimap_bg: c,
+            minimap_activity: c,
+            minimap_window: c,
+            minimap_window_stroke: c,
+            plot_line: c,
+            plot_fill: c,
+            counter_line: c,
+            msg_trace: c,
+            msg_debug: c,
+            msg_info: c,
+            msg_warn: c,
+            msg_error: c,
+            msg_badge_ink: c,
+            font_label: FontId::proportional(12.0),
+            font_ui: FontId::proportional(13.0),
+            font_small: FontId::proportional(11.0),
+            table: TableTheme::default(),
+            tabs: TabTheme::default(),
+
+            s_view_timeline: b("Таймлайн"),
+            s_view_flame: b("Флейм-граф"),
+            s_view_stats: b("Статистика"),
+            s_view_tree: b("Дерево вызовов"),
+            s_view_messages: b("Сообщения"),
+            s_pause: b("Пауза"),
+            s_resume: b("Запись"),
+            s_clear: b("Очистить"),
+            s_follow: b("За хвостом"),
+            s_fit: b("Вся история"),
+            s_save: b("Сохранить…"),
+            s_export: b("Chrome Trace…"),
+            s_search_hint: b("фильтр зон"),
+            s_threads: b("Потоки"),
+            s_show_all: b("Показать все"),
+            s_empty: b("Нет данных. Включите запись и вызовите profile_scope!."),
+            s_zones: b("зон"),
+            s_threads_count: b("потоков"),
+            s_dropped: b("потеряно"),
+            s_merged: b("зон"),
+            s_sum: b("суммарно"),
+            s_total: b("всего"),
+            s_self: b("собственное"),
+            s_count: b("вызовов"),
+            s_of_frame: b("кадра"),
+            s_of_window: b("окна"),
+            s_thread: b("поток"),
+            s_arg: b("аргумент"),
+            s_open: b("открыта"),
+            s_orphan: b("без конца (потеря событий)"),
+            s_recursive: b("рекурсия"),
+            s_gap: b("разрыв записи"),
+            s_frame: b("Кадр"),
+            s_frame_set: b("Кадры"),
+            s_zoom_to: b("Приблизить"),
+            s_go_to_source: b("К исходнику"),
+            s_select_location: b("Выделить колсайт"),
+            s_collapse: b("Свернуть"),
+            s_expand: b("Развернуть"),
+            s_pin: b("Закрепить сверху"),
+            s_unpin: b("Открепить"),
+            s_hide: b("Скрыть"),
+            s_scope_window: b("Окно"),
+            s_scope_history: b("Вся история"),
+            s_all_threads: b("Все потоки"),
+            s_top_down: b("Сверху вниз"),
+            s_bottom_up: b("Снизу вверх"),
+            s_reset_focus: b("Сбросить фокус"),
+            s_col_name: b("Зона"),
+            s_col_count: b("Вызовов"),
+            s_col_total: b("Total"),
+            s_col_self: b("Self"),
+            s_col_pct: b("% self"),
+            s_col_mean: b("Среднее"),
+            s_col_min: b("Мин"),
+            s_col_max: b("Макс"),
+            s_col_p95: b("p95"),
+            s_col_time: b("Время"),
+            s_col_thread: b("Поток"),
+            s_col_level: b("Уровень"),
+            s_col_text: b("Текст"),
+            s_a11y_timeline: b("Таймлайн профайлера"),
+            s_a11y_frames: b("Полоса кадров"),
+            s_a11y_minimap: b("Миникарта истории"),
+            s_a11y_flame: b("Флейм-граф"),
+        }
+    }
+
+    /// Цвет колсайта: явный `Location::color`, иначе хэш имени (или
+    /// категории) → тон; насыщенность и светлота — из темы. `None` —
+    /// [`ProfTheme::bar_unknown`].
+    #[must_use]
+    pub fn location_color(&self, location: Option<&Location>) -> Color32 {
+        let Some(loc) = location else {
+            return self.bar_unknown;
+        };
+        if let Some(rgb) = loc.color {
+            let [_, r, g, b] = rgb.to_be_bytes();
+            return Color32::from_rgb(r, g, b);
+        }
+        let s = sanitize01(self.bar_saturation, 0.5);
+        let l = sanitize01(self.bar_lightness, 0.55);
+        let jitter = sanitize01(self.bar_lightness_jitter, 0.0).min(0.3);
+        let (key, l) = if loc.category.is_empty() {
+            (loc.name.as_ref(), l)
+        } else {
+            // Тон — от категории, светлота чуть гуляет по имени.
+            let n = fnv1a(loc.name.as_bytes());
+            let t = (n >> 11) as f32 / (1u64 << 53) as f32; // 0..1
+            (
+                loc.category.as_ref(),
+                (l + (t - 0.5) * 2.0 * jitter).clamp(0.05, 0.95),
+            )
+        };
+        let h = fnv1a(key.as_bytes());
+        // Тон — равномерно по кругу от старших 53 бит хэша.
+        let hue = ((h >> 11) as f64 / (1u64 << 53) as f64 * 360.0) as f32;
+        hsl(hue, s, l)
+    }
+
+    /// Цвет уровня сообщения.
+    #[must_use]
+    pub fn level_color(&self, level: Level) -> Color32 {
+        match level {
+            Level::Trace => self.msg_trace,
+            Level::Debug => self.msg_debug,
+            Level::Info => self.msg_info,
+            Level::Warn => self.msg_warn,
+            Level::Error => self.msg_error,
+        }
+    }
+}
+
+fn sanitize01(v: f32, default: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(0.0, 1.0)
+    } else {
+        default
+    }
+}
+
+/// FNV-1a 64: стабилен между запусками и платформами.
+pub(crate) fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    // Перемешивание хвоста: FNV слабо разводит старшие биты коротких строк.
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    h ^= h >> 33;
+    h
+}
+
+/// HSL → sRGB (`h` в градусах, `s`/`l` в `0..=1`).
+pub(crate) fn hsl(h: f32, s: f32, l: f32) -> Color32 {
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let hp = (h.rem_euclid(360.0)) / 60.0;
+    let x = c * (1.0 - (hp % 2.0 - 1.0).abs());
+    let (r, g, b) = match hp as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = l - c / 2.0;
+    let to = |v: f32| ((v + m).clamp(0.0, 1.0) * 255.0).round() as u8;
+    Color32::from_rgb(to(r), to(g), to(b))
+}

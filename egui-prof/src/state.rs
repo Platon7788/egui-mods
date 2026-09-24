@@ -1,0 +1,905 @@
+//! Состояние панели, которым владеет потребитель: окно времени,
+//! выделение, поиск с маской колсайтов, порядок и флаги дорожек, кэши и
+//! переиспользуемые буферы.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use egui::epaint::{Galley, Mesh};
+use egui::{Color32, FontId, Rect};
+use egui_mods_core::color::{best_ink, mix_toward};
+use egui_mods_core::history::NavigationHistory;
+use egui_tabs::{TabControl, TabControlConfig, TabId, TabItem};
+use prof_core::{Capture, FrameSet, Location, LocationId, TimeRange, ZoneRef};
+
+use crate::calltree::TreeView;
+use crate::config::ProfConfig;
+use crate::events::ProfView;
+use crate::flame::FlameView;
+use crate::framebar::FrameBar;
+use crate::messages::MsgView;
+use crate::minimap::Minimap;
+use crate::stats::StatsView;
+use crate::theme::ProfTheme;
+use crate::timeline::TimelineCache;
+
+/// Флаги дорожки потока. Порядок дорожек — порядок появления потоков
+/// (стабилен: поток, ушедший в простой, не перескакивает), закреплённые —
+/// сверху.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct LanePrefs {
+    /// Поток.
+    pub thread_id: u32,
+    /// Свёрнута: виден только заголовок.
+    pub collapsed: bool,
+    /// Скрыта (вернуть — меню «Потоки»).
+    pub hidden: bool,
+    /// Закреплена сверху.
+    pub pinned: bool,
+}
+
+/// Счётчики последнего кадра — для тестов и отладки производительности.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct DebugStats {
+    /// Зон, просмотренных таймлайном за кадр (с LOD — порядка
+    /// «пиксели × глубины», а не число зон в окне).
+    pub visited_zones: usize,
+    /// Нарисовано отдельных зон.
+    pub bars: usize,
+    /// Нарисовано слитых пачек.
+    pub merged_runs: usize,
+    /// Из них погашено поиском.
+    pub dimmed_bars: usize,
+    /// Подписей зон, разложенных заново (промахи кэша галлей).
+    pub label_layouts: usize,
+    /// Пересчётов статистики за всё время.
+    pub stats_rebuilds: u64,
+    /// Перестроек дерева вызовов.
+    pub tree_rebuilds: u64,
+    /// Перестроек флейм-графа.
+    pub flame_rebuilds: u64,
+    /// Пересборок журнала сообщений.
+    pub message_rebuilds: u64,
+    /// Пересчётов миникарты.
+    pub minimap_rebuilds: u64,
+    /// Пересчётов столбцов полосы кадров.
+    pub frame_bar_rebuilds: u64,
+}
+
+/// Кэш колсайта: цвета и строка для поиска. Считается один раз на
+/// колсайт (и заново при смене цветов темы).
+#[derive(Clone, Debug)]
+pub(crate) struct LocInfo {
+    pub color: Color32,
+    pub dim: Color32,
+    pub ink: Color32,
+    pub dim_ink: Color32,
+    /// Имя и категория в нижнем регистре.
+    pub hay: String,
+}
+
+/// Всё, от чего зависят цвета колсайтов.
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub(crate) struct ColorKey {
+    sat: u32,
+    light: u32,
+    jitter: u32,
+    dim: u32,
+    unknown: Color32,
+    lane_bg: Color32,
+    on_light: Color32,
+    on_dark: Color32,
+}
+
+impl ColorKey {
+    fn of(t: &ProfTheme) -> Self {
+        Self {
+            sat: t.bar_saturation.to_bits(),
+            light: t.bar_lightness.to_bits(),
+            jitter: t.bar_lightness_jitter.to_bits(),
+            dim: t.search_dim.to_bits(),
+            unknown: t.bar_unknown,
+            lane_bg: t.lane_bg,
+            on_light: t.text_on_light,
+            on_dark: t.text_on_dark,
+        }
+    }
+}
+
+/// Кэш подписей (галлей) по `(колсайт, ведро ширины)`. Сбрасывается при
+/// пересоздании атласа глифов, смене шрифта или масштаба.
+#[derive(Debug, Default)]
+pub(crate) struct LabelCache {
+    pub map: HashMap<(u32, u16), Arc<Galley>>,
+    pub font: Option<FontId>,
+    pub ppp: f32,
+    pub atlas_size: [usize; 2],
+    pub atlas_fill: f32,
+}
+
+impl LabelCache {
+    /// Проверить, что закэшированные галлеи ещё валидны: атлас не
+    /// пересоздан (его заполнение только растёт между пересозданиями),
+    /// шрифт и масштаб те же. Без аллокаций.
+    pub fn validate(&mut self, painter: &egui::Painter, font: &FontId, max: usize) {
+        let ppp = painter.pixels_per_point();
+        let (size, fill) = painter.fonts(|f| (f.font_image_size(), f.font_atlas_fill_ratio()));
+        let stale = self.font.as_ref() != Some(font)
+            || self.ppp.to_bits() != ppp.to_bits()
+            || self.atlas_size != size
+            || fill + 1e-6 < self.atlas_fill
+            || self.map.len() > max;
+        if stale {
+            self.map.clear();
+            self.font = Some(font.clone());
+            self.ppp = ppp;
+            self.atlas_size = size;
+        }
+        self.atlas_fill = fill;
+    }
+}
+
+/// Точка истории окон (Alt+←/→): видимое окно таймлайна.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct ViewWindow {
+    pub start_ns: f64,
+    pub span_ns: f64,
+}
+
+/// Вкладка переключателя видов.
+pub(crate) struct ViewTab {
+    pub view: ProfView,
+    pub title: String,
+}
+
+impl TabItem for ViewTab {
+    fn title(&self) -> &str {
+        &self.title
+    }
+    fn is_closable(&self) -> bool {
+        false
+    }
+}
+
+/// Цель попадания курсора на таймлайне.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) enum Hit {
+    /// Одна зона.
+    Zone {
+        zone: ZoneRef,
+        index: usize,
+        rect: Rect,
+    },
+    /// Пачка слитых субпиксельных зон `[from, to)` одной глубины.
+    Run {
+        thread: u32,
+        depth: u16,
+        from: usize,
+        to: usize,
+        t0: u64,
+        t1: u64,
+        rect: Rect,
+    },
+    /// Сообщение дорожки.
+    Message { thread: u32, index: usize },
+    /// Заголовок дорожки.
+    LaneHeader { thread: u32 },
+}
+
+/// Состояние [`crate::prof_view`]. Держите его у себя между кадрами — по
+/// одному на панель.
+pub struct ProfState {
+    // Окно времени (f64: плавный масштаб, точность нс до ~104 дней).
+    pub(crate) start_ns: f64,
+    pub(crate) span_ns: f64,
+    pub(crate) follow: bool,
+    pub(crate) window_init: bool,
+    pub(crate) paused: bool,
+
+    pub(crate) selected_zone: Option<ZoneRef>,
+    pub(crate) selected_location: Option<LocationId>,
+
+    // Поиск: маска по `LocationId::index`, пересчёт при смене строки и
+    // дозаполнение для новых колсайтов.
+    pub(crate) search: String,
+    pub(crate) search_lower: String,
+    pub(crate) search_dirty: bool,
+    pub(crate) mask: Vec<bool>,
+    pub(crate) mask_valid: usize,
+    pub(crate) mask_rev: u64,
+
+    pub(crate) scroll_y: f32,
+    pub(crate) lanes: Vec<LanePrefs>,
+    pub(crate) lane_index: HashMap<u32, usize>,
+    /// Порядок показа дорожек (потоки) — пересобирается на кадр в тот же
+    /// буфер.
+    pub(crate) order: Vec<u32>,
+
+    pub(crate) view: ProfView,
+    pub(crate) tabs: TabControl<ViewTab>,
+    pub(crate) tab_ids: [TabId; 5],
+    pub(crate) split: Option<f32>,
+    pub(crate) frame_set: Option<LocationId>,
+
+    pub(crate) locs: Vec<LocInfo>,
+    pub(crate) locs_key: ColorKey,
+    pub(crate) last_generation: u64,
+    pub(crate) last_change_time: f64,
+    pub(crate) now_time: f64,
+
+    pub(crate) labels: LabelCache,
+    pub(crate) timeline: TimelineCache,
+    pub(crate) stats: StatsView,
+    pub(crate) tree: TreeView,
+    pub(crate) flame: FlameView,
+    pub(crate) msgs: MsgView,
+    pub(crate) frames: FrameBar,
+    pub(crate) minimap: Minimap,
+    pub(crate) info: String,
+    pub(crate) info_key: (u64, usize),
+
+    pub(crate) hover: Option<Hit>,
+    pub(crate) menu_target: Option<Hit>,
+    pub(crate) debug: DebugStats,
+    pub(crate) body_rect: Rect,
+    pub(crate) detail_rect: Rect,
+    pub(crate) frame_bar_rect: Rect,
+    pub(crate) minimap_rect: Rect,
+    pub(crate) search_rect: Rect,
+    /// История окон: «назад/вперёд» после переходов (Alt+←/→).
+    pub(crate) history: NavigationHistory<ViewWindow>,
+}
+
+impl Default for ProfState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl std::fmt::Debug for ProfState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProfState")
+            .field("start_ns", &self.start_ns)
+            .field("span_ns", &self.span_ns)
+            .field("follow", &self.follow)
+            .field("paused", &self.paused)
+            .field("selected_zone", &self.selected_zone)
+            .field("selected_location", &self.selected_location)
+            .field("search", &self.search)
+            .field("view", &self.view)
+            .field("lanes", &self.lanes)
+            .field("debug", &self.debug)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ProfState {
+    /// Новое состояние: окно по умолчанию прижато к хвосту.
+    #[must_use]
+    pub fn new() -> Self {
+        let mut tabs = TabControl::with_config(
+            "egui-prof-views",
+            TabControlConfig {
+                show_status_dot: false,
+                ..TabControlConfig::segmented()
+            },
+        );
+        let mut tab_ids = [0; 5];
+        for (slot, view) in tab_ids.iter_mut().zip(ProfView::ALL) {
+            *slot = tabs.add(ViewTab {
+                view,
+                title: String::new(),
+            });
+        }
+        tabs.set_active(tab_ids[0]);
+        Self {
+            start_ns: 0.0,
+            span_ns: ProfConfig::default().default_span_ns,
+            follow: true,
+            window_init: false,
+            paused: false,
+            selected_zone: None,
+            selected_location: None,
+            search: String::new(),
+            search_lower: String::new(),
+            search_dirty: false,
+            mask: Vec::new(),
+            mask_valid: 0,
+            mask_rev: 0,
+            scroll_y: 0.0,
+            lanes: Vec::new(),
+            lane_index: HashMap::new(),
+            order: Vec::new(),
+            view: ProfView::Timeline,
+            tabs,
+            tab_ids,
+            split: None,
+            frame_set: None,
+            locs: Vec::new(),
+            locs_key: ColorKey::default(),
+            last_generation: 0,
+            last_change_time: f64::NEG_INFINITY,
+            now_time: 0.0,
+            labels: LabelCache::default(),
+            timeline: TimelineCache::default(),
+            stats: StatsView::default(),
+            tree: TreeView::default(),
+            flame: FlameView::default(),
+            msgs: MsgView::default(),
+            frames: FrameBar::default(),
+            minimap: Minimap::default(),
+            info: String::new(),
+            info_key: (u64::MAX, usize::MAX),
+            hover: None,
+            menu_target: None,
+            debug: DebugStats::default(),
+            body_rect: Rect::NOTHING,
+            detail_rect: Rect::NOTHING,
+            frame_bar_rect: Rect::NOTHING,
+            minimap_rect: Rect::NOTHING,
+            search_rect: Rect::NOTHING,
+            history: NavigationHistory::new(64),
+        }
+    }
+
+    // ── Окно ────────────────────────────────────────────────────────────
+
+    /// Видимое окно `[start, end)` в нс оси захвата (округлено наружу).
+    #[must_use]
+    pub fn window(&self) -> TimeRange {
+        let start = self.start_ns.max(0.0).floor();
+        let end = (self.start_ns + self.span_ns).max(0.0).ceil();
+        TimeRange::new(
+            start as u64,
+            (end as u64).max((start as u64).saturating_add(1)),
+        )
+    }
+
+    /// Начало окна и его длина, нс (без округления).
+    #[must_use]
+    pub fn window_f64(&self) -> (f64, f64) {
+        (self.start_ns, self.span_ns)
+    }
+
+    /// Показать окно `range` (снимает следование за хвостом). Пределы
+    /// масштаба применятся на следующем кадре.
+    pub fn set_window(&mut self, range: TimeRange) {
+        self.start_ns = range.start_ns as f64;
+        self.span_ns = (range.len() as f64).max(1.0);
+        self.follow = false;
+        self.window_init = true;
+    }
+
+    /// Следует ли окно за хвостом записи.
+    #[must_use]
+    pub fn is_following(&self) -> bool {
+        self.follow
+    }
+
+    /// Включить/выключить следование за хвостом.
+    pub fn set_following(&mut self, follow: bool) {
+        self.follow = follow;
+    }
+
+    /// Панель на паузе: окно заморожено, перерисовки нет. Сам коллектор
+    /// ставит на паузу приложение ([`crate::ProfEvents::pause_requested`])
+    /// или [`crate::ProfPanel`].
+    #[must_use]
+    pub fn is_paused(&self) -> bool {
+        self.paused
+    }
+
+    /// Поставить панель на паузу (только вид; коллектор — отдельно).
+    pub fn set_paused(&mut self, paused: bool) {
+        self.paused = paused;
+    }
+
+    /// Момент под экранной координатой `x` (по прямоугольнику таймлайна
+    /// последнего кадра). `None` до первого кадра.
+    #[must_use]
+    pub fn time_at_x(&self, x: f32) -> Option<f64> {
+        let r = self.body_rect;
+        (r.is_finite() && r.width() > 0.0)
+            .then(|| self.start_ns + f64::from((x - r.left()) / r.width()) * self.span_ns)
+    }
+
+    /// Экранная `x` момента `t_ns` (по прямоугольнику последнего кадра).
+    #[must_use]
+    pub fn x_at_time(&self, t_ns: f64) -> Option<f32> {
+        let r = self.body_rect;
+        (r.is_finite() && r.width() > 0.0).then(|| {
+            r.left() + ((t_ns - self.start_ns) / self.span_ns * f64::from(r.width())) as f32
+        })
+    }
+
+    /// Прямоугольник дорожек таймлайна (без линейки) последнего кадра.
+    #[must_use]
+    pub fn timeline_rect(&self) -> Rect {
+        self.body_rect
+    }
+
+    /// Прямоугольник нижнего вида (статистика, дерево…) последнего кадра;
+    /// `Rect::NOTHING`, если открыт только таймлайн.
+    #[must_use]
+    pub fn detail_rect(&self) -> Rect {
+        self.detail_rect
+    }
+
+    /// Прямоугольник полосы кадров последнего кадра.
+    #[must_use]
+    pub fn frame_bar_rect(&self) -> Rect {
+        self.frame_bar_rect
+    }
+
+    /// Прямоугольник миникарты последнего кадра.
+    #[must_use]
+    pub fn minimap_rect(&self) -> Rect {
+        self.minimap_rect
+    }
+
+    /// Прямоугольник поля поиска последнего кадра.
+    #[must_use]
+    pub fn search_rect(&self) -> Rect {
+        self.search_rect
+    }
+
+    // ── Выделение ───────────────────────────────────────────────────────
+
+    /// Выделенная зона.
+    #[must_use]
+    pub fn selected_zone(&self) -> Option<ZoneRef> {
+        self.selected_zone
+    }
+
+    /// Выделить зону (или снять выделение). Колсайт не меняется.
+    pub fn select_zone(&mut self, zone: Option<ZoneRef>) {
+        self.selected_zone = zone;
+    }
+
+    /// Выделенный колсайт (его зоны подсвечены, строка статистики
+    /// выделена).
+    #[must_use]
+    pub fn selected_location(&self) -> Option<LocationId> {
+        self.selected_location
+    }
+
+    /// Выделить колсайт (или снять).
+    pub fn select_location(&mut self, location: Option<LocationId>) {
+        self.selected_location = location;
+    }
+
+    /// Зона под курсором на последнем кадре.
+    #[must_use]
+    pub fn hovered_zone(&self) -> Option<ZoneRef> {
+        match self.hover {
+            Some(Hit::Zone { zone, .. }) => Some(zone),
+            _ => None,
+        }
+    }
+
+    /// Под курсором пачка слитых зон: их число.
+    #[must_use]
+    pub fn hovered_run_len(&self) -> Option<usize> {
+        match self.hover {
+            Some(Hit::Run { from, to, .. }) => Some(to - from),
+            _ => None,
+        }
+    }
+
+    // ── Поиск ───────────────────────────────────────────────────────────
+
+    /// Строка поиска.
+    #[must_use]
+    pub fn search(&self) -> &str {
+        &self.search
+    }
+
+    /// Задать строку поиска: маска колсайтов пересчитается до отрисовки
+    /// следующего кадра (а при вводе в поле панели — в том же кадре).
+    pub fn set_search(&mut self, needle: &str) {
+        if self.search != needle {
+            self.search.clear();
+            self.search.push_str(needle);
+            self.search_dirty = true;
+        }
+    }
+
+    /// Проходит ли колсайт поиск (пустой поиск — проходят все).
+    #[must_use]
+    pub fn matches(&self, location: LocationId) -> bool {
+        self.search_lower.is_empty()
+            || location
+                .index()
+                .and_then(|i| self.mask.get(i).copied())
+                .unwrap_or(false)
+    }
+
+    // ── Вид ─────────────────────────────────────────────────────────────
+
+    /// Открытый вид.
+    #[must_use]
+    pub fn view(&self) -> ProfView {
+        self.view
+    }
+
+    /// Открыть вид.
+    pub fn set_view(&mut self, view: ProfView) {
+        self.view = view;
+        if let Some(i) = ProfView::ALL.iter().position(|&v| v == view) {
+            self.tabs.set_active(self.tab_ids[i]);
+        }
+    }
+
+    /// Набор кадров полосы кадров и отметок (`None` — главный,
+    /// `Capture::main_frames`).
+    #[must_use]
+    pub fn frame_set(&self) -> Option<LocationId> {
+        self.frame_set
+    }
+
+    /// Выбрать набор кадров.
+    pub fn set_frame_set(&mut self, set: Option<LocationId>) {
+        self.frame_set = set;
+    }
+
+    // ── Дорожки ─────────────────────────────────────────────────────────
+
+    /// Потоки в порядке показа на последнем кадре (закреплённые сверху,
+    /// скрытые пропущены).
+    #[must_use]
+    pub fn lane_order(&self) -> &[u32] {
+        &self.order
+    }
+
+    /// Флаги всех известных дорожек в порядке появления.
+    #[must_use]
+    pub fn lane_prefs(&self) -> &[LanePrefs] {
+        &self.lanes
+    }
+
+    fn prefs_mut(&mut self, thread_id: u32) -> &mut LanePrefs {
+        let i = match self.lane_index.get(&thread_id) {
+            Some(&i) => i,
+            None => {
+                self.lanes.push(LanePrefs {
+                    thread_id,
+                    collapsed: false,
+                    hidden: false,
+                    pinned: false,
+                });
+                self.lane_index.insert(thread_id, self.lanes.len() - 1);
+                self.lanes.len() - 1
+            }
+        };
+        &mut self.lanes[i]
+    }
+
+    /// Свернуть/развернуть дорожку.
+    pub fn set_lane_collapsed(&mut self, thread_id: u32, collapsed: bool) {
+        self.prefs_mut(thread_id).collapsed = collapsed;
+    }
+
+    /// Скрыть/показать дорожку.
+    pub fn set_lane_hidden(&mut self, thread_id: u32, hidden: bool) {
+        self.prefs_mut(thread_id).hidden = hidden;
+    }
+
+    /// Закрепить дорожку сверху/открепить.
+    pub fn set_lane_pinned(&mut self, thread_id: u32, pinned: bool) {
+        self.prefs_mut(thread_id).pinned = pinned;
+    }
+
+    /// Флаги дорожки.
+    #[must_use]
+    pub fn lane(&self, thread_id: u32) -> Option<LanePrefs> {
+        self.lane_index.get(&thread_id).map(|&i| self.lanes[i])
+    }
+
+    /// Вертикальная прокрутка дорожек, px.
+    #[must_use]
+    pub fn scroll_y(&self) -> f32 {
+        self.scroll_y
+    }
+
+    /// Экранный верх заголовка дорожки на последнем кадре.
+    #[must_use]
+    pub fn lane_top(&self, thread_id: u32) -> Option<f32> {
+        self.timeline
+            .rows
+            .iter()
+            .find(|r| r.thread == Some(thread_id))
+            .map(|r| r.top)
+    }
+
+    // ── Отладка ─────────────────────────────────────────────────────────
+
+    /// Счётчики последнего кадра.
+    #[must_use]
+    pub fn debug(&self) -> &DebugStats {
+        &self.debug
+    }
+
+    /// Строки статистики, как их показывает таблица (исходный порядок).
+    pub fn stats_rows(&self) -> impl ExactSizeIterator<Item = &prof_core::ScopeStats> {
+        self.stats.rows.iter().map(|r| &r.stats)
+    }
+
+    /// Состояние таблицы статистики (выделение, сортировка).
+    #[must_use]
+    pub fn stats_table(&self) -> &egui_vtable::TableState {
+        &self.stats.table
+    }
+
+    /// Забыть все кэши, привязанные к захвату. Вызывайте при подмене
+    /// захвата (например, открыли файл вместо живой записи); панель и так
+    /// замечает уменьшение `generation` или числа колсайтов.
+    pub fn invalidate(&mut self) {
+        self.locs.clear();
+        self.mask.clear();
+        self.mask_valid = 0;
+        self.mask_rev += 1;
+        self.labels.map.clear();
+        self.timeline = TimelineCache::default();
+        self.stats.invalidate();
+        self.tree.invalidate();
+        self.flame.invalidate();
+        self.msgs.invalidate();
+        self.frames.invalidate();
+        self.minimap.invalidate();
+        self.info_key = (u64::MAX, usize::MAX);
+        self.selected_zone = None;
+        self.hover = None;
+        self.menu_target = None;
+        self.last_generation = 0;
+    }
+
+    // ── Внутреннее ──────────────────────────────────────────────────────
+
+    /// Подготовка кадра: кэши колсайтов, маска поиска, дорожки, окно.
+    pub(crate) fn sync(&mut self, cap: &Capture, cfg: &ProfConfig, theme: &ProfTheme, time: f64) {
+        self.now_time = time;
+        let generation = cap.generation();
+        if generation < self.last_generation || cap.locations().len() < self.locs.len() {
+            self.invalidate();
+        }
+        if generation != self.last_generation {
+            self.last_generation = generation;
+            self.last_change_time = time;
+        }
+        self.sync_locations(cap.locations(), theme);
+        self.update_mask();
+        self.sync_lanes(cap);
+        self.sync_window(cap, cfg);
+        if self
+            .selected_zone
+            .is_some_and(|z| cap.find(z).is_none() && !cap.is_empty())
+        {
+            // Зона ушла из истории (удержание) — выделение снимаем.
+            self.selected_zone = None;
+        }
+    }
+
+    fn sync_locations(&mut self, locations: &[Location], theme: &ProfTheme) {
+        let key = ColorKey::of(theme);
+        if key != self.locs_key {
+            self.locs.clear();
+            self.locs_key = key;
+        }
+        while self.locs.len() < locations.len() {
+            let loc = &locations[self.locs.len()];
+            self.locs.push(loc_info(Some(loc), theme));
+        }
+    }
+
+    pub(crate) fn update_mask(&mut self) {
+        if self.search_dirty {
+            self.search_dirty = false;
+            self.search_lower.clear();
+            for c in self.search.trim().chars().flat_map(char::to_lowercase) {
+                self.search_lower.push(c);
+            }
+            self.mask_valid = 0;
+            self.mask_rev += 1;
+        }
+        if self.search_lower.is_empty() {
+            return;
+        }
+        if self.mask.len() < self.locs.len() {
+            self.mask.resize(self.locs.len(), false);
+        }
+        if self.mask_valid < self.locs.len() {
+            for i in self.mask_valid..self.locs.len() {
+                self.mask[i] = self.locs[i].hay.contains(self.search_lower.as_str());
+            }
+            self.mask_valid = self.locs.len();
+            self.mask_rev += 1;
+        }
+    }
+
+    pub(crate) fn loc(&self, id: LocationId) -> Option<&LocInfo> {
+        self.locs.get(id.index()?)
+    }
+
+    fn sync_lanes(&mut self, cap: &Capture) {
+        for lane in cap.lanes() {
+            let _ = self.prefs_mut(lane.thread_id());
+        }
+        self.order.clear();
+        for pinned in [true, false] {
+            for p in &self.lanes {
+                if p.pinned == pinned && !p.hidden && cap.lane(p.thread_id).is_some() {
+                    self.order.push(p.thread_id);
+                }
+            }
+        }
+    }
+
+    fn sync_window(&mut self, cap: &Capture, cfg: &ProfConfig) {
+        if !self.span_ns.is_finite() || self.span_ns <= 0.0 {
+            self.span_ns = cfg.default_span_ns;
+        }
+        if !self.start_ns.is_finite() {
+            self.start_ns = 0.0;
+        }
+        if !self.window_init {
+            self.span_ns = cfg.default_span_ns;
+            if !cap.is_empty() {
+                self.window_init = true;
+            }
+        }
+        self.span_ns = self.span_ns.clamp(cfg.min_span_ns, cfg.max_span_ns);
+        if self.follow && !self.paused && !cap.is_empty() {
+            self.start_ns = cap.end_ns() as f64 - self.span_ns;
+        }
+        if !self.scroll_y.is_finite() {
+            self.scroll_y = 0.0;
+        }
+    }
+
+    /// Масштаб вокруг момента `anchor_t`, стоящего на доле `frac` окна:
+    /// `anchor_t` остаётся под той же точкой экрана.
+    pub(crate) fn zoom_around(&mut self, factor: f64, anchor_t: f64, frac: f64, cfg: &ProfConfig) {
+        if !factor.is_finite() || factor <= 0.0 || (factor - 1.0).abs() < 1e-12 {
+            return;
+        }
+        let span = (self.span_ns * factor).clamp(cfg.min_span_ns, cfg.max_span_ns);
+        self.start_ns = anchor_t - frac * span;
+        self.span_ns = span;
+        self.follow = false;
+    }
+
+    /// Сдвиг окна на `dt` нс.
+    pub(crate) fn pan(&mut self, dt: f64) {
+        if dt.is_finite() && dt != 0.0 {
+            self.start_ns += dt;
+            self.follow = false;
+        }
+    }
+
+    /// Якорь истории для текущего окна: начало и длина (нс) как есть, без
+    /// округления до целых.
+    fn anchor(&self) -> ViewWindow {
+        ViewWindow {
+            start_ns: self.start_ns.max(0.0),
+            span_ns: self.span_ns.max(1.0),
+        }
+    }
+
+    /// Запомнить окно перед переходом (приближение к зоне, кадру, клик по
+    /// миникарте, сообщению…).
+    pub(crate) fn remember(&mut self) {
+        let a = self.anchor();
+        self.history.push(a);
+    }
+
+    /// Назад (`back = true`) или вперёд по истории окон. `true` — окно
+    /// сменилось.
+    pub fn navigate(&mut self, back: bool) -> bool {
+        let cur = self.anchor();
+        let to = if back {
+            self.history.back(cur)
+        } else {
+            self.history.forward(cur)
+        };
+        match to {
+            Some(a) => {
+                self.start_ns = a.start_ns;
+                self.span_ns = a.span_ns.max(1.0);
+                self.follow = false;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Показать диапазон с полями `pad` доли по краям (переход: прошлое
+    /// окно уходит в историю).
+    pub(crate) fn fit(&mut self, t0: u64, t1: u64, pad: f64, cfg: &ProfConfig) {
+        if self.window_init {
+            self.remember();
+        }
+        let len = (t1.saturating_sub(t0) as f64).max(1.0);
+        let span = (len * (1.0 + 2.0 * pad)).clamp(cfg.min_span_ns, cfg.max_span_ns);
+        self.start_ns = t0 as f64 + len / 2.0 - span / 2.0;
+        self.span_ns = span;
+        self.follow = false;
+        self.window_init = true;
+    }
+
+    /// Выбранный набор кадров (или главный).
+    pub(crate) fn frames_of<'a>(&self, cap: &'a Capture) -> Option<&'a FrameSet> {
+        self.frame_set
+            .and_then(|l| cap.frames(l))
+            .or_else(|| cap.main_frames())
+    }
+
+    /// Выделить зону и её колсайт, отметить события.
+    pub(crate) fn pick_zone(
+        &mut self,
+        zone: Option<ZoneRef>,
+        location: Option<LocationId>,
+        ev: &mut crate::ProfEvents,
+    ) {
+        if self.selected_zone != zone {
+            self.selected_zone = zone;
+            ev.zone_selection_changed = true;
+        }
+        if zone.is_some() || location.is_none() {
+            self.pick_location(location, ev);
+        }
+    }
+
+    pub(crate) fn pick_location(
+        &mut self,
+        location: Option<LocationId>,
+        ev: &mut crate::ProfEvents,
+    ) {
+        if self.selected_location != location {
+            self.selected_location = location;
+            ev.location_selection_changed = true;
+        }
+    }
+}
+
+/// Цвета и строка поиска колсайта.
+pub(crate) fn loc_info(loc: Option<&Location>, theme: &ProfTheme) -> LocInfo {
+    let color = theme.location_color(loc);
+    let dim_t = if theme.search_dim.is_finite() {
+        theme.search_dim.clamp(0.0, 1.0)
+    } else {
+        0.75
+    };
+    let dim = mix_toward(color, theme.lane_bg, dim_t);
+    let inks = [theme.text_on_light, theme.text_on_dark];
+    let mut hay = String::new();
+    if let Some(loc) = loc {
+        hay.extend(loc.name.chars().flat_map(char::to_lowercase));
+        if !loc.category.is_empty() {
+            hay.push('\u{1}');
+            hay.extend(loc.category.chars().flat_map(char::to_lowercase));
+        }
+    }
+    LocInfo {
+        color,
+        dim,
+        ink: best_ink(color, &inks),
+        dim_ink: mix_toward(best_ink(dim, &inks), dim, 0.35),
+        hay,
+    }
+}
+
+/// Переиспользуемая сетка столбиков: `Arc<Mesh>` отдаётся egui на кадр и
+/// забирается обратно, когда egui его отпустил (ноль аллокаций в
+/// установившемся режиме).
+pub(crate) fn take_mesh(slot: &mut Arc<Mesh>) -> &mut Mesh {
+    if Arc::get_mut(slot).is_none() {
+        let cap = (slot.vertices.capacity(), slot.indices.capacity());
+        let mut m = Mesh::default();
+        m.vertices.reserve(cap.0);
+        m.indices.reserve(cap.1);
+        *slot = Arc::new(m);
+    }
+    let m = Arc::get_mut(slot).expect("единственный владелец");
+    m.clear();
+    m
+}

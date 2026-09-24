@@ -1,0 +1,140 @@
+//! Полоса инструментов: пауза, очистка, следование, «вся история»,
+//! поиск (маска пересчитывается в том же кадре, что и ввод), набор
+//! кадров, меню потоков, сохранение/экспорт, сводка.
+
+use std::fmt::Write as _;
+
+use egui::{Id, Layout, RichText, TextEdit, Ui};
+use prof_core::Capture;
+
+use crate::config::ProfConfig;
+use crate::events::ProfEvents;
+use crate::state::ProfState;
+use crate::theme::ProfTheme;
+use crate::timeline::{label_text, write_count};
+
+pub(crate) fn show(
+    ui: &mut Ui,
+    id: Id,
+    cap: &Capture,
+    cfg: &ProfConfig,
+    theme: &ProfTheme,
+    st: &mut ProfState,
+    ev: &mut ProfEvents,
+) {
+    ui.horizontal(|ui| {
+        let pause = if st.paused {
+            &theme.s_resume
+        } else {
+            &theme.s_pause
+        };
+        if ui.selectable_label(st.paused, pause.as_ref()).clicked() {
+            st.paused = !st.paused;
+            ev.pause_requested = Some(st.paused);
+        }
+        if ui.button(theme.s_clear.as_ref()).clicked() {
+            ev.clear_requested = true;
+            st.pick_zone(None, None, ev);
+        }
+        if ui
+            .selectable_label(st.follow, theme.s_follow.as_ref())
+            .clicked()
+        {
+            st.follow = !st.follow;
+        }
+        if ui.button(theme.s_fit.as_ref()).clicked() && !cap.is_empty() {
+            st.fit(cap.start_ns(), cap.end_ns(), 0.0, cfg);
+            ev.window_changed = Some(st.window());
+        }
+        ui.separator();
+        let r = ui.add(
+            TextEdit::singleline(&mut st.search)
+                .hint_text(theme.s_search_hint.to_string())
+                .desired_width(170.0),
+        );
+        st.search_rect = r.rect;
+        if r.changed() {
+            // Маска — сразу, до таймлайна этого кадра (и на паузе тоже).
+            st.search_dirty = true;
+            st.update_mask();
+            ui.ctx().request_repaint();
+        }
+        if cap.frame_sets().len() > 1 {
+            let current = st
+                .frames_of(cap)
+                .and_then(|f| cap.location(f.location()))
+                .map_or("—", |l| l.name.as_ref());
+            egui::ComboBox::from_id_salt(id.with("frame-set"))
+                .selected_text(format!("{}: {current}", theme.s_frame_set))
+                .show_ui(ui, |ui| {
+                    for fs in cap.frame_sets() {
+                        let name = cap.location(fs.location()).map_or("?", |l| l.name.as_ref());
+                        if ui
+                            .selectable_label(st.frame_set == Some(fs.location()), name)
+                            .clicked()
+                        {
+                            st.frame_set = Some(fs.location());
+                            st.frames.invalidate();
+                        }
+                    }
+                });
+        }
+        ui.menu_button(theme.s_threads.as_ref(), |ui| {
+            if ui.button(theme.s_show_all.as_ref()).clicked() {
+                for p in &mut st.lanes {
+                    p.hidden = false;
+                }
+            }
+            ui.separator();
+            for i in 0..st.lanes.len() {
+                let p = st.lanes[i];
+                let Some(lane) = cap.lane(p.thread_id) else {
+                    continue;
+                };
+                ui.horizontal(|ui| {
+                    let mut visible = !p.hidden;
+                    if ui.checkbox(&mut visible, lane.name()).changed() {
+                        st.lanes[i].hidden = !visible;
+                    }
+                    let mut pinned = p.pinned;
+                    if ui.toggle_value(&mut pinned, "📌").changed() {
+                        st.lanes[i].pinned = pinned;
+                    }
+                });
+            }
+        });
+        ui.separator();
+        if ui.button(theme.s_save.as_ref()).clicked() {
+            ev.save_requested = true;
+        }
+        if ui.button(theme.s_export.as_ref()).clicked() {
+            ev.export_requested = true;
+        }
+        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+            let key = (cap.generation(), cap.lanes().len());
+            if st.info_key != key {
+                st.info_key = key;
+                st.info.clear();
+                write_count(&mut st.info, cap.zone_count());
+                let _ = write!(
+                    st.info,
+                    " {} · {} {}",
+                    theme.s_zones,
+                    cap.lanes().len(),
+                    theme.s_threads_count
+                );
+                let dropped = cap.integrity().dropped_events;
+                if dropped > 0 {
+                    let _ = write!(st.info, " · {} {dropped}", theme.s_dropped);
+                }
+            }
+            ui.label(RichText::new(st.info.as_str()).color(theme.text_weak));
+            if let Some(loc) = st.selected_location.and_then(|l| cap.location(l)) {
+                ui.label(
+                    RichText::new(label_text(&loc.name, &loc.function))
+                        .color(theme.location_outline),
+                );
+            }
+        });
+    });
+}

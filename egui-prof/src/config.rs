@@ -1,0 +1,178 @@
+//! Настройки панели: размеры, пределы масштаба, частоты, троттлинг.
+//!
+//! Все поля открыты; перед использованием панель берёт
+//! [`ProfConfig::sanitized`] — `NaN`, `±∞`, ноль и отрицательные значения
+//! заменяются умолчаниями, пределы упорядочиваются. Конфиг `Copy` — копия
+//! на кадр не аллоцирует.
+
+use egui_mods_core::sanitize::{clamp_or, positive_or};
+
+/// Схема колеса мыши над таймлайном.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum WheelMode {
+    /// Как в puffin и в `ScrollArea` egui: колесо листает дорожки по
+    /// вертикали, Shift+колесо и горизонтальная прокрутка тачпада двигают
+    /// время, Ctrl+колесо и щипок масштабируют время вокруг курсора.
+    #[default]
+    ScrollLanes,
+    /// Как в Tracy: колесо масштабирует время вокруг курсора,
+    /// Ctrl+колесо (жест масштаба egui) — тоже; листать дорожки —
+    /// перетаскиванием или полосой прокрутки.
+    Zoom,
+}
+
+/// Настройки [`crate::prof_view`].
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct ProfConfig {
+    /// Высота строки одной глубины зон, px.
+    pub row_h: f32,
+    /// Высота заголовка дорожки потока (имя, число зон, сообщения), px.
+    pub lane_header_h: f32,
+    /// Зазор между дорожками, px.
+    pub lane_gap: f32,
+    /// Высота дорожки графика/счётчика, px.
+    pub plot_h: f32,
+    /// Высота линейки времени, px.
+    pub ruler_h: f32,
+    /// Высота полосы кадров, px (`0` — без полосы).
+    pub frame_bar_h: f32,
+    /// Высота миникарты, px (`0` — без миникарты).
+    pub minimap_h: f32,
+    /// Доля высоты под таймлайн, когда снизу открыт другой вид
+    /// (`0.1..=0.95`).
+    pub timeline_fraction: f32,
+    /// Зоны уже этого, px, сливаются в «пачку» (LOD).
+    pub lod_px: f32,
+    /// Минимальная ширина зоны для подписи, px.
+    pub min_label_px: f32,
+    /// Минимальное расстояние между подписями линейки, px.
+    pub min_tick_px: f32,
+    /// Наименьшее окно, нс (предел приближения).
+    pub min_span_ns: f64,
+    /// Наибольшее окно, нс (предел отдаления).
+    pub max_span_ns: f64,
+    /// Окно при первом показе, нс.
+    pub default_span_ns: f64,
+    /// Схема колеса мыши.
+    pub wheel_mode: WheelMode,
+    /// Скорость масштаба колесом: множитель окна `exp(-dy × k)` на точку
+    /// прокрутки (не зависит от частоты кадров — сумма дельт та же).
+    pub wheel_zoom_speed: f32,
+    /// Скорость масштаба клавишами W/S: `e`-кратно в секунду.
+    pub key_zoom_rate: f32,
+    /// Скорость сдвига клавишами A/D: окон в секунду.
+    pub key_pan_rate: f32,
+    /// Частота перерисовки при записи с новыми данными, кадров/с.
+    pub repaint_fps: f32,
+    /// Через сколько мс без новых данных запись считается простаивающей.
+    pub idle_after_ms: f32,
+    /// Период опроса простаивающей записи, мс.
+    pub idle_repaint_ms: f32,
+    /// Не чаще, чем раз в столько мс, пересчитывать статистику, дерево
+    /// вызовов, флейм-граф, сообщения и миникарту.
+    pub stats_throttle_ms: f32,
+    /// Бюджет кадра для полосы кадров, мс.
+    pub frame_budget_ms: f32,
+    /// Желаемая ширина столбика кадра в полосе кадров, px.
+    pub frame_bar_px: f32,
+    /// Рисовать графики и счётчики отдельными дорожками.
+    pub show_plots: bool,
+    /// Рисовать маркеры сообщений на дорожках.
+    pub show_messages: bool,
+    /// Данные живые (идёт запись): панель опрашивает перерисовку. Для
+    /// загруженного файла — `false`, перерисовки только по вводу.
+    pub live: bool,
+    /// Потолок кэша подписей зон (галлей); при переполнении кэш
+    /// очищается.
+    pub max_label_cache: usize,
+}
+
+impl Default for ProfConfig {
+    fn default() -> Self {
+        Self {
+            row_h: 18.0,
+            lane_header_h: 20.0,
+            lane_gap: 4.0,
+            plot_h: 44.0,
+            ruler_h: 22.0,
+            frame_bar_h: 56.0,
+            minimap_h: 26.0,
+            timeline_fraction: 0.6,
+            lod_px: 2.0,
+            min_label_px: 28.0,
+            min_tick_px: 80.0,
+            min_span_ns: 100.0,
+            max_span_ns: 3.6e12,
+            default_span_ns: 100e6,
+            wheel_mode: WheelMode::ScrollLanes,
+            wheel_zoom_speed: 0.004,
+            key_zoom_rate: 3.0,
+            key_pan_rate: 1.0,
+            repaint_fps: 30.0,
+            idle_after_ms: 1000.0,
+            idle_repaint_ms: 250.0,
+            stats_throttle_ms: 150.0,
+            frame_budget_ms: 1000.0 / 60.0,
+            frame_bar_px: 3.0,
+            show_plots: true,
+            show_messages: true,
+            live: true,
+            max_label_cache: 4096,
+        }
+    }
+}
+
+impl ProfConfig {
+    /// Копия с санитизированными полями: `NaN`/`±∞`/`0`/отрицательные —
+    /// умолчания, доли и скорости зажаты в разумные пределы,
+    /// `min_span_ns ≤ default_span_ns ≤ max_span_ns`.
+    #[must_use]
+    pub fn sanitized(&self) -> Self {
+        let d = Self::default();
+        let min_span = clamp_or(self.min_span_ns, 1.0, 1e15, d.min_span_ns);
+        let max_span = clamp_or(self.max_span_ns, 1.0, 1e15, d.max_span_ns);
+        let (min_span, max_span) = if min_span <= max_span {
+            (min_span, max_span)
+        } else {
+            (max_span, min_span)
+        };
+        let default_span =
+            positive_or(self.default_span_ns, d.default_span_ns).clamp(min_span, max_span);
+        Self {
+            row_h: clamp_or(self.row_h, 4.0, 200.0, d.row_h),
+            lane_header_h: clamp_or(self.lane_header_h, 8.0, 200.0, d.lane_header_h),
+            lane_gap: clamp_or(self.lane_gap, 0.0, 100.0, d.lane_gap),
+            plot_h: clamp_or(self.plot_h, 8.0, 1000.0, d.plot_h),
+            ruler_h: clamp_or(self.ruler_h, 8.0, 200.0, d.ruler_h),
+            frame_bar_h: clamp_or(self.frame_bar_h, 0.0, 1000.0, d.frame_bar_h),
+            minimap_h: clamp_or(self.minimap_h, 0.0, 1000.0, d.minimap_h),
+            timeline_fraction: clamp_or(self.timeline_fraction, 0.1, 0.95, d.timeline_fraction),
+            lod_px: clamp_or(self.lod_px, 0.25, 64.0, d.lod_px),
+            min_label_px: clamp_or(self.min_label_px, 4.0, 10_000.0, d.min_label_px),
+            min_tick_px: clamp_or(self.min_tick_px, 16.0, 10_000.0, d.min_tick_px),
+            min_span_ns: min_span,
+            max_span_ns: max_span,
+            default_span_ns: default_span,
+            wheel_mode: self.wheel_mode,
+            wheel_zoom_speed: clamp_or(self.wheel_zoom_speed, 1e-5, 1.0, d.wheel_zoom_speed),
+            key_zoom_rate: clamp_or(self.key_zoom_rate, 0.01, 100.0, d.key_zoom_rate),
+            key_pan_rate: clamp_or(self.key_pan_rate, 0.01, 100.0, d.key_pan_rate),
+            repaint_fps: clamp_or(self.repaint_fps, 0.5, 240.0, d.repaint_fps),
+            idle_after_ms: clamp_or(self.idle_after_ms, 0.0, 3.6e6, d.idle_after_ms),
+            idle_repaint_ms: clamp_or(self.idle_repaint_ms, 1.0, 3.6e6, d.idle_repaint_ms),
+            stats_throttle_ms: clamp_or(self.stats_throttle_ms, 0.0, 60_000.0, d.stats_throttle_ms),
+            frame_budget_ms: clamp_or(self.frame_budget_ms, 0.001, 1e6, d.frame_budget_ms),
+            frame_bar_px: clamp_or(self.frame_bar_px, 1.0, 100.0, d.frame_bar_px),
+            show_plots: self.show_plots,
+            show_messages: self.show_messages,
+            live: self.live,
+            max_label_cache: self.max_label_cache.clamp(16, 1 << 20),
+        }
+    }
+
+    /// Период перерисовки при записи, с.
+    #[must_use]
+    pub fn repaint_interval_secs(&self) -> f64 {
+        1.0 / f64::from(self.repaint_fps)
+    }
+}

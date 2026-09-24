@@ -1,0 +1,501 @@
+//! Виды и панель целиком: две панели, синхронизация таблицы и таймлайна,
+//! полоса кадров, пауза коллектора, флейм-граф, дерево, сообщения,
+//! перерисовка, AccessKit.
+
+mod common;
+
+use std::time::Duration;
+
+use common::{Slots, collect, frame, hover, manual, nest, zone};
+use egui::{Id, Modifiers, Rect, UiBuilder, pos2, vec2};
+use egui_prof::{ProfConfig, ProfPanel, ProfState, ProfTheme, ProfView, prof_view};
+use egui_test_rig::{Rig, ev};
+use prof_core::{Capture, Collector, Level, TimeRange};
+
+const MS: u64 = 1_000_000;
+
+fn simple() -> Capture {
+    let p = manual();
+    let mut s = Slots::default();
+    for _ in 0..2 {
+        nest(
+            &p,
+            &mut s,
+            "frame",
+            &[("alpha", 5 * MS), ("beta", 3 * MS)],
+            100_000,
+        );
+    }
+    collect(&p).capture().clone()
+}
+
+fn fit_all(st: &mut ProfState, cap: &Capture) {
+    st.set_window(TimeRange::new(cap.start_ns(), cap.end_ns()));
+}
+
+fn row_y(st: &ProfState, cap: &Capture, cfg: &ProfConfig, depth: usize) -> f32 {
+    let tid = cap.lanes().next().expect("дорожка").thread_id();
+    st.lane_top(tid).expect("дорожка видна")
+        + cfg.lane_header_h
+        + depth as f32 * cfg.row_h
+        + cfg.row_h / 2.0
+}
+
+#[test]
+fn two_panels_with_different_ids_do_not_collide() {
+    let cap = simple();
+    let cfg = ProfConfig::default();
+    let theme = ProfTheme::dark();
+    let rig = Rig::new([1400.0, 600.0]);
+    let mut a = ProfState::new();
+    let mut b = ProfState::new();
+    fit_all(&mut a, &cap);
+    fit_all(&mut b, &cap);
+    let draw = |events, a: &mut ProfState, b: &mut ProfState| {
+        rig.frame(events, |ui| {
+            let left = Rect::from_min_size(pos2(0.0, 0.0), vec2(700.0, 600.0));
+            let right = Rect::from_min_size(pos2(700.0, 0.0), vec2(700.0, 600.0));
+            ui.scope_builder(UiBuilder::new().max_rect(left), |ui| {
+                let _ = prof_view(ui, Id::new("panel-a"), &cap, &cfg, &theme, a);
+            });
+            ui.scope_builder(UiBuilder::new().max_rect(right), |ui| {
+                let _ = prof_view(ui, Id::new("panel-b"), &cap, &cfg, &theme, b);
+            });
+        })
+    };
+    let _ = draw(vec![], &mut a, &mut b);
+    let out = draw(vec![], &mut a, &mut b);
+    assert!(
+        !out.texts().iter().any(|t| t.contains('🔥')),
+        "egui не сообщает о коллизии id"
+    );
+    let x = a
+        .x_at_time(cap.start_ns() as f64 + 2.0 * MS as f64)
+        .unwrap();
+    let y = row_y(&a, &cap, &cfg, 1);
+    let _ = draw(common::hover(pos2(x, y)), &mut a, &mut b);
+    let _ = draw(ev::click(pos2(x, y), Modifiers::NONE), &mut a, &mut b);
+    assert!(a.selected_zone().is_some(), "клик выделил в панели A");
+    assert!(b.selected_zone().is_none(), "панель B не затронута");
+    assert!(a.timeline_rect().right() <= 700.0 && b.timeline_rect().left() >= 700.0);
+}
+
+#[test]
+fn stats_table_and_timeline_selection_are_synced_both_ways() {
+    let cap = simple();
+    let cfg = ProfConfig::default();
+    let rig = Rig::new([1000.0, 800.0]);
+    let mut st = ProfState::new();
+    st.set_paused(true);
+    st.set_view(ProfView::Stats);
+    fit_all(&mut st, &cap);
+    let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+    let (out, _) = frame(&rig, vec![], &cap, &cfg, &mut st);
+    assert!(st.detail_rect().is_positive());
+    assert_eq!(st.stats_rows().len(), 3, "frame, alpha, beta");
+
+    // Таймлайн → таблица: клик по alpha выделяет строку alpha.
+    let x = st
+        .x_at_time(cap.start_ns() as f64 + 2.0 * MS as f64)
+        .unwrap();
+    let y = row_y(&st, &cap, &cfg, 1);
+    let _ = frame(&rig, hover(pos2(x, y)), &cap, &cfg, &mut st);
+    let (_, ev1) = frame(
+        &rig,
+        ev::click(pos2(x, y), Modifiers::NONE),
+        &cap,
+        &cfg,
+        &mut st,
+    );
+    assert!(ev1.location_selection_changed);
+    let alpha = st.selected_location().expect("колсайт выделен");
+    let sel: Vec<usize> = st.stats_table().selected().collect();
+    assert_eq!(sel.len(), 1);
+    let row = st.stats_rows().nth(sel[0]).unwrap();
+    assert_eq!(row.location, alpha, "строка таблицы — та же зона");
+
+    // Таблица → таймлайн: клик по строке beta.
+    let detail = st.detail_rect();
+    let beta_hit = out
+        .text_hits()
+        .into_iter()
+        .find(|h| h.text == "beta" && h.pos.y > detail.top())
+        .expect("строка beta в таблице");
+    let p = beta_hit.pos + vec2(4.0, beta_hit.galley.size().y / 2.0);
+    let _ = frame(&rig, hover(p), &cap, &cfg, &mut st);
+    let (_, ev2) = frame(&rig, ev::click(p, Modifiers::NONE), &cap, &cfg, &mut st);
+    assert!(ev2.location_selection_changed);
+    let beta = st.selected_location().unwrap();
+    assert_ne!(beta, alpha);
+    assert_eq!(cap.location(beta).unwrap().name, "beta");
+
+    // Двойной клик — к исходнику.
+    let rig2 = Rig::new([1000.0, 800.0]).dt(0.05);
+    let _ = frame(&rig2, vec![], &cap, &cfg, &mut st);
+    let _ = frame(&rig2, hover(p), &cap, &cfg, &mut st);
+    let (_, ev3) = frame(
+        &rig2,
+        ev::double_click(p, Modifiers::NONE),
+        &cap,
+        &cfg,
+        &mut st,
+    );
+    let link = ev3.go_to_source.expect("go_to_source");
+    assert_eq!(link.location, beta);
+    assert_eq!(link.file, "tests/view.rs");
+}
+
+#[test]
+fn stats_are_throttled_and_keyed() {
+    let cap = simple();
+    let cfg = ProfConfig {
+        stats_throttle_ms: 10_000.0,
+        ..ProfConfig::default()
+    };
+    let rig = Rig::new([1000.0, 800.0]);
+    let mut st = ProfState::new();
+    st.set_paused(true);
+    st.set_view(ProfView::Stats);
+    fit_all(&mut st, &cap);
+    for _ in 0..10 {
+        let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+    }
+    assert_eq!(
+        st.debug().stats_rebuilds,
+        1,
+        "ключ не менялся — один пересчёт"
+    );
+    // Окно поменялось — пересчёт не раньше троттлинга.
+    st.set_window(TimeRange::new(cap.start_ns(), cap.start_ns() + 4 * MS));
+    let (out, _) = frame(&rig, vec![], &cap, &cfg, &mut st);
+    assert_eq!(st.debug().stats_rebuilds, 1);
+    assert!(
+        out.repaint_delay() <= Duration::from_secs(10),
+        "дозапрошен кадр после троттлинга"
+    );
+}
+
+#[test]
+fn frame_bar_click_selects_frame_and_fits_window() {
+    let p = manual();
+    let mut s = Slots::default();
+    let fid = s.id("frame");
+    for i in 0..10u64 {
+        p.frame(fid);
+        zone(&p, &mut s, "work", (i + 1) * MS);
+    }
+    p.frame(fid);
+    let cap = collect(&p).capture().clone();
+    let fs = cap.main_frames().expect("кадры");
+    assert_eq!(fs.len(), 10);
+    let cfg = ProfConfig::default();
+    let rig = Rig::new([1000.0, 600.0]);
+    let mut st = ProfState::new();
+    let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+    let bar = st.frame_bar_rect();
+    assert!(bar.is_positive(), "полоса кадров есть");
+    // Столбики прижаты вправо, по `frame_bar_px` на кадр.
+    let k = 6usize;
+    let x = bar.right() - (10 - k) as f32 * cfg.frame_bar_px + cfg.frame_bar_px / 2.0;
+    let pt = pos2(x, bar.bottom() - 3.0);
+    let _ = frame(&rig, hover(pt), &cap, &cfg, &mut st);
+    let (_, ev) = frame(&rig, ev::click(pt, Modifiers::NONE), &cap, &cfg, &mut st);
+    assert_eq!(ev.frame_selected, Some(fs.frame_number(k)));
+    let want = fs.frame(k).unwrap();
+    assert_eq!(st.window(), want, "окно — ровно кадр");
+    assert!(!st.is_following());
+}
+
+#[test]
+fn paused_panel_pauses_collector_and_history_does_not_grow() {
+    let p = manual();
+    let mut s = Slots::default();
+    zone(&p, &mut s, "work", MS);
+    let mut panel = ProfPanel::new(Id::new("panel")).with_collector(Collector::new(p.clone()));
+    let rig = Rig::new([1000.0, 600.0]);
+    let _ = rig.frame(vec![], |ui| {
+        let _ = panel.show(ui);
+    });
+    let out = rig.frame(vec![], |ui| {
+        let _ = panel.show(ui);
+    });
+    let zones0 = panel.collector().unwrap().capture().zone_count();
+    assert_eq!(zones0, 1);
+    let pause = out.find_text(&panel.theme.s_pause).expect("кнопка паузы");
+    let at = pause.pos + pause.galley.size() / 2.0;
+    let mut paused = None;
+    let out = rig.frame(ev::click(at, Modifiers::NONE), |ui| {
+        paused = panel.show(ui).pause_requested;
+    });
+    assert_eq!(paused, Some(true));
+    assert!(panel.collector().unwrap().is_paused());
+    assert!(panel.state.is_paused());
+    let _ = out;
+    // Кадр клика egui ещё дорисовывает (анимация кнопки); дальше — тишина.
+    let mut out = rig.frame(vec![], |ui| {
+        let _ = panel.show(ui);
+    });
+    for _ in 0..30 {
+        out = rig.frame(vec![], |ui| {
+            let _ = panel.show(ui);
+        });
+    }
+    assert_eq!(
+        out.repaint_delay(),
+        Duration::MAX,
+        "на паузе перерисовки нет"
+    );
+    for _ in 0..5 {
+        for _ in 0..100 {
+            zone(&p, &mut s, "work", 1000);
+        }
+        let _ = rig.frame(vec![], |ui| {
+            let _ = panel.show(ui);
+        });
+    }
+    let c = panel.collector().unwrap();
+    assert_eq!(c.capture().zone_count(), zones0, "история заморожена");
+    assert!(
+        c.stats().discarded_bytes > 0,
+        "профайлер сливается и выбрасывается"
+    );
+    assert_eq!(
+        p.recorder_stats().dropped_events,
+        0,
+        "буферы производителей не копятся"
+    );
+}
+
+#[test]
+fn repaint_only_while_recording() {
+    let cap = simple();
+    let rig = Rig::new([800.0, 500.0]);
+    let mut st = ProfState::new();
+    let live = ProfConfig::default();
+    let (out, _) = frame(&rig, vec![], &cap, &live, &mut st);
+    assert!(
+        out.repaint_delay() <= Duration::from_millis(40),
+        "запись: ~30 к/с"
+    );
+    // Данных нет дольше `idle_after_ms` — редкий опрос.
+    for _ in 0..70 {
+        let _ = frame(&rig, vec![], &cap, &live, &mut st);
+    }
+    let (out, _) = frame(&rig, vec![], &cap, &live, &mut st);
+    let d = out.repaint_delay();
+    assert!(
+        d > Duration::from_millis(100) && d <= Duration::from_millis(260),
+        "{d:?}"
+    );
+    st.set_paused(true);
+    let (out, _) = frame(&rig, vec![], &cap, &live, &mut st);
+    assert_eq!(out.repaint_delay(), Duration::MAX);
+    st.set_paused(false);
+    let file = ProfConfig {
+        live: false,
+        ..ProfConfig::default()
+    };
+    let (out, _) = frame(&rig, vec![], &cap, &file, &mut st);
+    assert_eq!(out.repaint_delay(), Duration::MAX, "файл — только по вводу");
+}
+
+#[test]
+fn flame_tree_and_messages_views_render_and_select() {
+    let p = manual();
+    let mut s = Slots::default();
+    let msg = s.id("message");
+    for i in 0..3 {
+        nest(
+            &p,
+            &mut s,
+            "root",
+            &[("child", 2 * MS), ("other", MS)],
+            1000,
+        );
+        p.message(
+            msg,
+            if i == 1 { Level::Warn } else { Level::Info },
+            format_args!("msg {i}"),
+        );
+    }
+    let cap = collect(&p).capture().clone();
+    let cfg = ProfConfig::default();
+    let rig = Rig::new([1100.0, 800.0]);
+    let mut st = ProfState::new();
+    st.set_paused(true);
+    fit_all(&mut st, &cap);
+
+    st.set_view(ProfView::Flame);
+    let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+    let (out, _) = frame(&rig, vec![], &cap, &cfg, &mut st);
+    assert_eq!(st.debug().flame_rebuilds, 1);
+    let detail = st.detail_rect();
+    let child = out
+        .text_hits()
+        .into_iter()
+        .find(|h| h.text == "child" && h.pos.y > detail.top())
+        .expect("узел child во флейм-графе");
+    let pt = child.pos + vec2(2.0, 4.0);
+    let _ = frame(&rig, hover(pt), &cap, &cfg, &mut st);
+    let (_, ev) = frame(&rig, ev::click(pt, Modifiers::NONE), &cap, &cfg, &mut st);
+    assert!(ev.location_selection_changed);
+    assert_eq!(
+        cap.location(st.selected_location().unwrap()).unwrap().name,
+        "child"
+    );
+
+    st.set_view(ProfView::CallTree);
+    let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+    let (out, _) = frame(&rig, vec![], &cap, &cfg, &mut st);
+    assert_eq!(st.debug().tree_rebuilds, 1);
+    assert!(out.has_text("root"), "корень дерева");
+    assert!(out.has_text("child"), "корни раскрыты по умолчанию");
+
+    st.set_view(ProfView::Messages);
+    let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+    let (out, _) = frame(&rig, vec![], &cap, &cfg, &mut st);
+    assert!(out.has_text("msg 1") && out.has_text("WARN"));
+    // Клик по сообщению центрирует окно на нём.
+    let m = out.find_text("msg 2").unwrap();
+    let pt = m.pos + vec2(3.0, 3.0);
+    let _ = frame(&rig, hover(pt), &cap, &cfg, &mut st);
+    let (_, ev) = frame(&rig, ev::click(pt, Modifiers::NONE), &cap, &cfg, &mut st);
+    assert!(ev.window_changed.is_some());
+    let t = cap.lanes().next().unwrap().messages()[2].time_ns as f64;
+    let (s0, span) = st.window_f64();
+    assert!((s0 + span / 2.0 - t).abs() < 1.0);
+}
+
+#[test]
+fn toolbar_requests_clear_save_export_and_view_switch() {
+    let cap = simple();
+    let cfg = ProfConfig::default();
+    let theme = ProfTheme::dark();
+    let rig = Rig::new([1300.0, 700.0]);
+    let mut st = ProfState::new();
+    let (out, _) = frame(&rig, vec![], &cap, &cfg, &mut st);
+    let click = |text: &str, st: &mut ProfState| {
+        let (out, _) = frame(&rig, vec![], &cap, &cfg, st);
+        let h = out
+            .find_text(text)
+            .unwrap_or_else(|| panic!("нет «{text}»"));
+        let at = h.pos + h.galley.size() / 2.0;
+        frame(&rig, ev::click(at, Modifiers::NONE), &cap, &cfg, st).1
+    };
+    let _ = out;
+    assert!(click(&theme.s_clear, &mut st).clear_requested);
+    assert!(click(&theme.s_save, &mut st).save_requested);
+    assert!(click(&theme.s_export, &mut st).export_requested);
+    let ev = click(&theme.s_view_stats, &mut st);
+    assert_eq!(ev.view_changed, Some(ProfView::Stats));
+    assert_eq!(st.view(), ProfView::Stats);
+}
+
+#[test]
+fn accesskit_labels_timeline() {
+    let cap = simple();
+    let cfg = ProfConfig::default();
+    let rig = Rig::new([900.0, 600.0]).with_accesskit();
+    let mut st = ProfState::new();
+    let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+    let (out, _) = frame(&rig, vec![], &cap, &cfg, &mut st);
+    let update = out.accesskit_update().expect("AccessKit");
+    let label = ProfTheme::dark().s_a11y_timeline.to_string();
+    assert!(
+        update
+            .nodes
+            .iter()
+            .any(|(_, n)| n.label().is_some_and(|l| l == label)),
+        "узел таймлайна с подписью"
+    );
+}
+
+#[test]
+fn minimap_click_centers_window_and_frame_bar_drag_selects_range() {
+    let p = manual();
+    let mut s = Slots::default();
+    let fid = s.id("frame");
+    for _ in 0..40u64 {
+        p.frame(fid);
+        zone(&p, &mut s, "work", MS);
+    }
+    p.frame(fid);
+    let cap = collect(&p).capture().clone();
+    let cfg = ProfConfig::default();
+    let rig = Rig::new([1000.0, 600.0]);
+    let mut st = ProfState::new();
+    st.set_window(TimeRange::new(cap.start_ns(), cap.start_ns() + 4 * MS));
+    let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+    let mm = st.minimap_rect();
+    assert!(mm.is_positive());
+    let pt = pos2(mm.left() + mm.width() * 0.75, mm.center().y);
+    let _ = frame(&rig, hover(pt), &cap, &cfg, &mut st);
+    let (_, ev) = frame(&rig, ev::click(pt, Modifiers::NONE), &cap, &cfg, &mut st);
+    assert!(ev.window_changed.is_some());
+    let (s0, span) = st.window_f64();
+    let want = cap.start_ns() as f64 + 0.75 * (cap.end_ns() - cap.start_ns()) as f64;
+    assert!((s0 + span / 2.0 - want).abs() < (cap.end_ns() - cap.start_ns()) as f64 / 500.0);
+    assert!((span - 4.0 * MS as f64).abs() < 1.0, "длина окна сохранена");
+
+    // Перетаскивание по полосе кадров: диапазон кадров 10..=19.
+    let bar = st.frame_bar_rect();
+    let fs = cap.main_frames().unwrap();
+    let x_of = |k: usize| bar.right() - (fs.len() - k) as f32 * cfg.frame_bar_px + 1.0;
+    let (a, b) = (
+        pos2(x_of(10), bar.bottom() - 4.0),
+        pos2(x_of(19), bar.bottom() - 4.0),
+    );
+    let _ = frame(&rig, hover(a), &cap, &cfg, &mut st);
+    let theme = ProfTheme::dark();
+    let mut last = egui_prof::ProfEvents::default();
+    let _ = rig.drag(a, b, 4, Modifiers::NONE, |ui| {
+        last = prof_view(ui, Id::new("prof"), &cap, &cfg, &theme, &mut st);
+    });
+    assert_eq!(last.frame_selected, Some(fs.frame_number(10)));
+    let w = st.window();
+    assert_eq!(w.start_ns, fs.frame(10).unwrap().start_ns);
+    assert_eq!(w.end_ns, fs.frame(19).unwrap().end_ns);
+}
+
+#[test]
+fn window_history_back_and_forward() {
+    let p = manual();
+    let mut s = Slots::default();
+    let fid = s.id("frame");
+    for i in 0..10u64 {
+        p.frame(fid);
+        zone(&p, &mut s, "work", (i + 1) * MS);
+    }
+    p.frame(fid);
+    let cap = collect(&p).capture().clone();
+    let cfg = ProfConfig::default();
+    let rig = Rig::new([1000.0, 600.0]);
+    let mut st = ProfState::new();
+    fit_all(&mut st, &cap);
+    let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+    let before = st.window();
+    let bar = st.frame_bar_rect();
+    let pt = pos2(bar.right() - 1.5, bar.bottom() - 3.0);
+    let _ = frame(&rig, hover(pt), &cap, &cfg, &mut st);
+    let _ = frame(&rig, ev::click(pt, Modifiers::NONE), &cap, &cfg, &mut st);
+    let framed = st.window();
+    assert_ne!(framed, before);
+    let body = st.timeline_rect();
+    let _ = frame(&rig, hover(body.center()), &cap, &cfg, &mut st);
+    let _ = frame(
+        &rig,
+        ev::key(egui::Key::ArrowLeft, Modifiers::ALT),
+        &cap,
+        &cfg,
+        &mut st,
+    );
+    assert_eq!(st.window(), before, "Alt+← — прежнее окно");
+    let _ = frame(
+        &rig,
+        ev::key(egui::Key::ArrowRight, Modifiers::ALT),
+        &cap,
+        &cfg,
+        &mut st,
+    );
+    assert_eq!(st.window(), framed, "Alt+→ — снова кадр");
+}

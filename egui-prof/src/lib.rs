@@ -1,0 +1,61 @@
+//! # egui-prof
+//!
+//! Панель профайлера для egui поверх [`prof_core`]: таймлайн потоков с
+//! LOD, полоса кадров, миникарта истории, таблица статистики
+//! (`egui-vtable`), дерево вызовов (`egui-vtree`), флейм-граф, журнал
+//! сообщений, переключатель видов (`egui-tabs`).
+//!
+//! Запись и анализ живут в `prof-core`; этот крейт только показывает
+//! [`prof_core::Capture`]. Живым захватом владеет приложение через
+//! [`prof_core::Collector`] — один слив профайлера на кадр, сколько
+//! угодно панелей читают один `&Capture`.
+//!
+//! ```no_run
+//! # fn demo(ui: &mut egui::Ui, collector: &mut prof_core::Collector,
+//! #         state: &mut egui_prof::ProfState) {
+//! use egui_prof::{ProfConfig, ProfTheme, prof_view};
+//!
+//! collector.update(); // раз в кадр
+//! let ev = prof_view(
+//!     ui,
+//!     egui::Id::new("profiler"),
+//!     collector.capture(),
+//!     &ProfConfig::default(),
+//!     &ProfTheme::dark(),
+//!     state,
+//! );
+//! if let Some(paused) = ev.pause_requested {
+//!     collector.set_paused(paused); // память не растёт, история замирает
+//! }
+//! if ev.clear_requested {
+//!     collector.clear();
+//! }
+//! # }
+//! ```
+//!
+//! Для одной панели «под ключ» — [`ProfPanel`].
+
+#![forbid(unsafe_code)]
+
+mod calltree;
+mod config;
+mod events;
+mod flame;
+pub mod fmt;
+mod framebar;
+mod messages;
+mod minimap;
+mod panel;
+mod state;
+mod stats;
+mod theme;
+mod timeline;
+mod toolbar;
+mod widget;
+
+pub use config::{ProfConfig, WheelMode};
+pub use events::{ProfEvents, ProfView, SourceLink};
+pub use panel::ProfPanel;
+pub use state::{DebugStats, LanePrefs, ProfState};
+pub use theme::ProfTheme;
+pub use widget::prof_view;
