@@ -7,10 +7,19 @@ rust-version.workspace = true
 license.workspace      = true
 repository.workspace   = true
 authors.workspace      = true
+publish.workspace      = true
 
 [dependencies]
 egui.workspace = true
-egui-theme = { path = "../egui-theme" }
+# Без фич ядра: декодер канвасов (`egui-theme/canvas`) включает потребитель
+# (kit — своей фичей `canvas`), пак поставляет только байты PNG.
+egui-theme = { path = "../egui-theme", default-features = false }
+
+[features]
+# Байты фонового PNG (`CANVAS_PNG`). Без фичи `PACK.canvas_png == None` и
+# картинка не попадает в бинарь.
+default = ["canvas"]
+canvas = []
 
 [lints]
 workspace = true

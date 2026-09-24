@@ -1,52 +1,65 @@
-//! **Dark Outlet** — near-black industrial chrome with a vivid blue accent.
+//! **Dark Outlet** — почти чёрный индустриальный хром с ярким синим
+//! акцентом.
 //!
-//! Palette sampled from the VCL Style Viewer "Dark Outlet Media" reference in
-//! `assets/reference.png`. Deeper than Night Rider; selection/CTA blue is
-//! brighter (`#3871B8`).
+//! Палитра снята с эталона VCL Style Viewer «Dark Outlet Media»
+//! (`assets/reference.png`). Глубже Night Rider; синий выделения и CTA
+//! ярче (`#3871B8`). Текстовые токены подняты до контраста WCAG AA
+//! (≥ 4.5:1 на `ground`/`surface`/`well`).
 //!
-//! Tileable backdrop: [`CANVAS_PNG`] (`assets/canvas.png`) — subtle charcoal
-//! micro-texture.
+//! Тайловый фон: `CANVAS_PNG` (`assets/canvas.png`, фича `canvas`, по
+//! умолчанию включена) — едва заметная угольная микротекстура.
 
 use egui_theme::{Rgba8, ThemePack, ThemePalette};
 
 pub use egui_theme::{apply as apply_palette, visuals};
 
-/// Display name for theme pickers.
+/// Имя для списков тем.
 pub const NAME: &str = "Dark Outlet";
 
-/// Tileable canvas PNG bytes (`assets/canvas.png`).
+/// Байты тайлового PNG (`assets/canvas.png`).
 ///
-/// Upload with `TextureOptions::LINEAR_REPEAT`.
+/// Загружайте с `TextureOptions::LINEAR_REPEAT`.
+#[cfg(feature = "canvas")]
 pub const CANVAS_PNG: &[u8] = include_bytes!("../assets/canvas.png");
 
-/// Dark Outlet Media semantic palette.
+#[cfg(feature = "canvas")]
+const CANVAS: Option<&[u8]> = Some(CANVAS_PNG);
+#[cfg(not(feature = "canvas"))]
+const CANVAS: Option<&[u8]> = None;
+
+/// Семантическая палитра Dark Outlet Media.
 pub const PALETTE: ThemePalette = ThemePalette {
     ground: Rgba8::rgb(0x14, 0x14, 0x14),
     surface: Rgba8::rgb(0x24, 0x24, 0x24),
     well: Rgba8::rgb(0x10, 0x10, 0x10),
     hair: Rgba8::rgb(0x30, 0x30, 0x30),
     ink: Rgba8::rgb(0xF0, 0xF0, 0xF0),
-    ink_dim: Rgba8::rgb(0x8C, 0x8C, 0x8C),
-    muted: Rgba8::rgb(0x68, 0x68, 0x68),
+    // Было `#8C8C8C`: поднято вслед за muted, чтобы ступени текста
+    // (ink > ink_dim > muted) остались различимы.
+    ink_dim: Rgba8::rgb(0xA1, 0xA1, 0xA1),
+    // Было `#686868` (2.79:1 на surface) — поднято до AA.
+    muted: Rgba8::rgb(0x8C, 0x8C, 0x8C),
     accent: Rgba8::rgb(0x38, 0x71, 0xB8),
+    selection_ink: Rgba8::rgb(0xE8, 0xF0, 0xFC),
     cta: Rgba8::rgb(0x38, 0x71, 0xB8),
     cta_ink: Rgba8::rgb(0xFF, 0xFF, 0xFF),
     ok: Rgba8::rgb(0x5C, 0xC0, 0x8A),
     warn: Rgba8::rgb(0xD0, 0xB0, 0x48),
-    danger: Rgba8::rgb(0xC8, 0x4A, 0x4A),
+    // Было `#C84A4A` (3.35:1 на surface) — тот же тон, светлее.
+    danger: Rgba8::rgb(0xD3, 0x6E, 0x6E),
     corner: 2.0,
     is_dark: true,
 };
 
-/// Pack descriptor for runtime pickers and settings (`id = "dark-outlet"`).
+/// Дескриптор пака для списков и настроек (`id = "dark-outlet"`).
 pub static PACK: ThemePack = ThemePack {
     id: "dark-outlet",
     name: NAME,
     palette: PALETTE,
-    canvas_png: Some(CANVAS_PNG),
+    canvas_png: CANVAS,
 };
 
-/// Apply Dark Outlet visuals to an egui context.
+/// Применить Dark Outlet к контексту egui.
 pub fn apply(ctx: &egui::Context) {
     egui_theme::apply(ctx, &PALETTE);
 }
@@ -57,7 +70,7 @@ mod tests {
 
     #[test]
     fn deeper_than_night_rider_ground() {
-        // Dark Outlet ground channel is darker than Night Rider's `#202020`.
+        // Фон Dark Outlet темнее `#202020` Night Rider.
         assert_eq!(PALETTE.ground, Rgba8::rgb(0x14, 0x14, 0x14));
     }
 
@@ -67,9 +80,17 @@ mod tests {
         assert_eq!(PALETTE.cta, PALETTE.accent);
     }
 
+    #[cfg(feature = "canvas")]
     #[test]
     fn canvas_is_png() {
         assert!(CANVAS_PNG.len() > 32);
         assert_eq!(&CANVAS_PNG[..8], b"\x89PNG\r\n\x1a\n");
+        assert_eq!(PACK.canvas_png, Some(CANVAS_PNG));
+    }
+
+    #[cfg(not(feature = "canvas"))]
+    #[test]
+    fn no_canvas_without_feature() {
+        assert!(PACK.canvas_png.is_none());
     }
 }

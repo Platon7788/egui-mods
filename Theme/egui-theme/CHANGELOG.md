@@ -1,0 +1,46 @@
+# Changelog
+
+## Не выпущено
+
+### Добавлено
+
+- Токен `ThemePalette::selection_ink` — цвет текста на выделении.
+- Производные цвета палитры (единый источник для `Visuals` и мостов
+  `egui-theme-kit`): `selection_alpha`, `selection_fill`, `hover_mix`,
+  `hover_fill`, `hover_overlay`, `active_mix`, `active_fill`, `link`.
+- Цветовые утилиты: `contrast_ratio` (WCAG 2.x), `readable_on`, `mix`,
+  `Rgba8::lerp`, `Rgba8::over`, `Rgba8::relative_luminance`.
+- `compact_spacing(&mut Style)` — прежние плотные отступы, отдельно от
+  `apply`.
+- Тест `tests/contrast.rs`: пороги WCAG для каждого пака.
+- README и этот журнал.
+
+### Исправлено
+
+- `selection.stroke` был акцентом: egui красит им выделенный текст, контраст
+  акцента на заливке выделения — 1.94…3.42:1. Теперь — `selection_ink`
+  (≥ 4.5:1).
+- `hyperlink_color` — `link()` (акцент, доведённый до 4.5:1), а не сырой
+  акцент (3.02…3.98:1 на фоне).
+- Заливка выделения светлой темы: альфа 60, как в мостах kit (было 48 в
+  `Visuals` и 60 в мостах).
+- Документация: README переведён на английский (как у остальных крейтов
+  workspace) и дополнен по коду — `ThemePack` и его методы,
+  `selection_alpha`/`hover_mix`/`active_mix`, API `Canvas`
+  (`load`, `from_pack`, `paint_tinted`, `uv`, `decode_png`); раздел о
+  контрасте уточнён по `tests/contrast.rs` (ссылка — среди текстовых
+  токенов, проверяются и текстовые слоты `Visuals`, `ok` — на
+  `ground`/`surface`).
+
+### Изменено (совместимость)
+
+- `apply` больше не подменяет весь `Style` на `Style::default()`: меняются
+  только `visuals`. Шрифты, отступы и `interaction` потребителя сохраняются;
+  прежние отступы — `compact_spacing`.
+- `ThemePalette` получил поле `selection_ink` — литералы палитры нужно
+  дополнить.
+
+## 0.1.0
+
+Первая версия: `Rgba8`, `ThemePalette`, `ThemePack`, `visuals`/`apply`,
+`Canvas`.

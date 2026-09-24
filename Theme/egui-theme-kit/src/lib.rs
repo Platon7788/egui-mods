@@ -2,7 +2,7 @@
 //!
 //! Собирает темы воедино: реестр паков для рантайма, мосты из палитры в темы
 //! виджетов (`egui-hex`, `egui-listing`, `egui-graph`, `egui-vtable`,
-//! `egui-tabs`) и опциональный безрамочный chrome.
+//! `egui-tabs`, `egui-window`, `egui-modal`) и опциональный безрамочный chrome.
 //!
 //! Зачем отдельный крейт: ядро [`egui_theme`] не может зависеть от паков
 //! (получился бы цикл), а виджетные крейты намеренно ничего не знают про
@@ -25,7 +25,7 @@
 //!
 //! **Chrome отдельный по замыслу.** Тема — это данные (цвета и метрики),
 //! безрамочное окно — поведение и платформа. Кому нужны только цвета, не
-//! должен тянуть реализацию окна, поэтому [`chrome`] — опциональная фича, а
+//! должен тянуть реализацию окна, поэтому `chrome` — опциональная фича, а
 //! не обязательный слой.
 
 pub use egui_theme::{Rgba8, ThemePack, ThemePalette, apply, visuals};
@@ -97,6 +97,13 @@ static PACKS: &[&ThemePack] = &[
 mod tests {
     use super::*;
 
+    /// Без единого пака реестр пуст, а `default_pack` паникует по
+    /// контракту — тест имеет смысл только с паками.
+    #[cfg(any(
+        feature = "night-rider",
+        feature = "dark-outlet",
+        feature = "day-rider"
+    ))]
     #[test]
     fn registry_is_addressable_by_id() {
         assert!(!packs().is_empty());
@@ -118,6 +125,43 @@ mod tests {
         assert_eq!(for_theme(egui::Theme::Light).map(|p| p.id), Some(l.id));
         assert!(d.visuals().dark_mode);
         assert!(!l.visuals().dark_mode);
+    }
+
+    #[cfg(not(any(
+        feature = "night-rider",
+        feature = "dark-outlet",
+        feature = "day-rider"
+    )))]
+    #[test]
+    fn registry_is_empty_without_packs() {
+        assert!(packs().is_empty());
+        assert!(by_id("night-rider").is_none());
+        assert!(first_dark().is_none() && first_light().is_none());
+        assert!(for_theme(egui::Theme::Dark).is_none());
+    }
+
+    /// Контраст WCAG 2.x для всех собранных паков: текст ≥ 4.5:1 на фонах,
+    /// где он рисуется (подробная проверка — `egui-theme/tests/contrast.rs`).
+    #[test]
+    fn packs_meet_wcag_text_contrast() {
+        use egui_theme::{Rgba8, contrast_ratio};
+        for pack in packs() {
+            let p = &pack.palette;
+            let text = [p.ink, p.ink_dim, p.muted, p.warn, p.danger, p.link()];
+            for fg in text {
+                for bg in [p.ground, p.surface, p.well] {
+                    let r = contrast_ratio(fg, bg);
+                    assert!(r >= 4.5, "{}: {fg:?} на {bg:?} = {r:.2}", pack.id);
+                }
+            }
+            assert!(contrast_ratio(p.cta_ink, p.cta) >= 4.5, "{}: cta", pack.id);
+            let sel = p.selection_fill().to_srgba_unmultiplied();
+            let sel = Rgba8(sel[0], sel[1], sel[2], sel[3]);
+            for bg in [p.ground, p.surface, p.well] {
+                let r = contrast_ratio(p.selection_ink, sel.over(bg));
+                assert!(r >= 4.5, "{}: selection_ink = {r:.2}", pack.id);
+            }
+        }
     }
 
     #[test]

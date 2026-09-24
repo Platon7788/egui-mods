@@ -8,31 +8,40 @@
 //!
 //! Мосты живут здесь, а не в виджетных крейтах, чтобы те ничего не знали о
 //! темах; из-за orphan rule это свободные функции, а не `impl From`.
+//!
+//! Производные цвета — выделение ([`ThemePalette::selection_fill`](egui_theme::ThemePalette::selection_fill)),
+//! подсветка hover ([`ThemePalette::hover_overlay`](egui_theme::ThemePalette::hover_overlay)), смешение
+//! ([`egui_theme::mix`]) — берутся из ядра, как и в `egui::Visuals`
+//! ([`egui_theme::visuals`]): один источник на все виджеты.
+//!
+//! Текст: основной — `ink`, вторичный (заголовки колонок, подписи) —
+//! `ink_dim`, приглушённый (адреса, байты) — `muted`; все три держат
+//! ≥ 4.5:1 на фонах паков.
 
-#![allow(dead_code)] // часть помощников используется только под фичами мостов
+#[cfg(any(
+    feature = "hex",
+    feature = "listing",
+    feature = "graph",
+    feature = "vtable",
+    feature = "tabs",
+    feature = "window",
+    feature = "modal"
+))]
+use egui_theme::ThemePalette;
 
-use egui_theme::{Rgba8, ThemePalette};
+#[cfg(feature = "tabs")]
+use egui_theme::mix;
 
 /// Цвет с заданной альфой.
+#[cfg(any(
+    feature = "hex",
+    feature = "graph",
+    feature = "vtable",
+    feature = "window"
+))]
 #[inline]
-fn a(c: Rgba8, alpha: u8) -> egui::Color32 {
+fn a(c: egui_theme::Rgba8, alpha: u8) -> egui::Color32 {
     c.alpha(alpha).to_color32()
-}
-
-/// Полупрозрачная заливка выделения из акцента.
-#[inline]
-fn selection(p: &ThemePalette) -> egui::Color32 {
-    a(p.accent, if p.is_dark { 70 } else { 60 })
-}
-
-/// Мягкая подсветка hover из ink.
-#[inline]
-fn hover(p: &ThemePalette) -> egui::Color32 {
-    if p.is_dark {
-        egui::Color32::from_white_alpha(14)
-    } else {
-        egui::Color32::from_black_alpha(10)
-    }
 }
 
 #[cfg(feature = "hex")]
@@ -52,11 +61,11 @@ pub fn hex_theme(p: &ThemePalette) -> egui_hex::HexTheme {
     t.header_bg = p.surface.to_color32();
     t.header_fg = p.muted.to_color32();
     t.addr = p.muted.to_color32();
-    t.selection = selection(p);
+    t.selection = p.selection_fill();
     t.selection_outline = a(p.accent, 200);
     t.cursor = a(p.accent, 150);
     t.cursor_inactive = a(p.accent, 60);
-    t.hover = hover(p);
+    t.hover = p.hover_overlay();
     t.text = p.ink.to_color32();
     t.overlay_bg = p.surface.to_color32();
     t.overlay_fg = p.ink.to_color32();
@@ -65,6 +74,9 @@ pub fn hex_theme(p: &ThemePalette) -> egui_hex::HexTheme {
     t.patched = p.warn.to_color32();
     t.hole = p.danger.to_color32();
     t.bookmark = p.warn.to_color32();
+    // Связанный диапазон (синхронизация с листингом) — мягкая подложка
+    // «ok»-тона, как в пресетах крейта; не спорит с выделением (accent).
+    t.linked = a(p.ok, if p.is_dark { 50 } else { 45 });
     t
 }
 
@@ -82,8 +94,8 @@ pub fn listing_theme(p: &ThemePalette) -> egui_listing::ListingTheme {
     t.fg_dim = p.ink_dim.to_color32();
     t.hair = p.hair.to_color32();
     t.accent = p.accent.to_color32();
-    t.selection = selection(p);
-    t.hover = hover(p);
+    t.selection = p.selection_fill();
+    t.hover = p.hover_overlay();
     t.sticky_bg = p.surface.to_color32();
     t.addr = p.muted.to_color32();
     t.bytes = p.muted.to_color32();
@@ -135,10 +147,10 @@ pub fn table_theme(p: &ThemePalette) -> egui_vtable::TableTheme {
     let mut t = egui_vtable::TableTheme::default();
     t.bg = p.ground.to_color32();
     t.fg = p.ink.to_color32();
-    t.fg_dim = p.muted.to_color32();
+    t.fg_dim = p.ink_dim.to_color32();
     t.hair = a(p.hair, 160);
-    t.selection = selection(p);
-    t.hover = hover(p);
+    t.selection = p.selection_fill();
+    t.hover = p.hover_overlay();
     t.header_bg = p.surface.to_color32();
     t.accent = p.accent.to_color32();
     t
@@ -172,20 +184,179 @@ pub fn tab_theme(p: &ThemePalette) -> egui_tabs::TabTheme {
     } else {
         egui::Color32::from_black_alpha(45)
     };
+    // «Мягкий» тег (`TabTheme::tag`): полупрозрачная подложка, контрастная
+    // к тексту вкладки (`ink`), — читается на любом `tab_color`. В тёмной
+    // теме подложка затемняет, в светлой — высветляет.
+    t.tag_fill = if p.is_dark {
+        egui::Color32::from_black_alpha(80)
+    } else {
+        egui::Color32::from_white_alpha(110)
+    };
+    t.tag_text = p.ink.to_color32();
     // «Мутность» неактивных зависит от темы: в тёмной паке нужен более
     // сильный контраст (сильнее desaturation), в светлой — мягче.
     t.inactive_saturation = if p.is_dark { 0.50 } else { 0.60 };
     t.inactive_darken = if p.is_dark { 0.40 } else { 0.20 };
     // Градиент осветляет верх на 20-30% — в тёмной теме заметнее.
     t.gradient_lighten = if p.is_dark { 0.28 } else { 0.20 };
+    // Автоконтраст заголовка на произвольном `tab_color`: тёмные и светлые
+    // чернила — из палитры, а не чистые чёрный/белый.
+    let (dark_ink, light_ink) = if p.is_dark {
+        (p.ground, p.ink)
+    } else {
+        (p.ink, p.ground)
+    };
+    t.text_on_light = dark_ink.to_color32();
+    t.text_on_dark = light_ink.to_color32();
+    // Превью содержимого вкладки: карточка `surface` с рамкой `hair`, радиус —
+    // как у палитры, тень плотнее в тёмной теме.
+    t.preview_bg = p.surface.to_color32();
+    t.preview_border = p.hair.to_color32();
+    t.preview_rounding = p.corner.max(4.0);
+    t.preview_shadow.color = if p.is_dark {
+        egui::Color32::from_black_alpha(110)
+    } else {
+        egui::Color32::from_black_alpha(50)
+    };
+    // Сегментированный стиль: неактивные — поверхность (наведение — как у
+    // кнопок ленты), рамка — `hair`, кольцо фокуса — как у остальных
+    // виджетов (`selection_ink`).
+    t.segment_bg = p.surface.to_color32();
+    t.segment_bg_hover = t.tab_bg_hover;
+    t.segment_border = p.hair.to_color32();
+    t.focus_ring = p.selection_ink.to_color32();
     t
 }
 
-/// Смешать два токена (`t` — доля второго).
-fn mix(x: Rgba8, y: Rgba8, t: f32) -> egui::Color32 {
-    let t = t.clamp(0.0, 1.0);
-    let f = |a: u8, b: u8| (f32::from(a) * (1.0 - t) + f32::from(b) * t).round() as u8;
-    egui::Color32::from_rgb(f(x.0, y.0), f(x.1, y.1), f(x.2, y.2))
+#[cfg(feature = "window")]
+/// Тема `egui-window` (плавающее tool-окно).
+///
+/// Поверхности и текст — из палитры: тело — `surface`, заголовок — `well`,
+/// разделитель и рамка — `hair`, текст — `ink`, стрелка сворачивания —
+/// `ink_dim` (hover — `ok`), «во весь экран» — `ink_dim` (hover — `accent`),
+/// кольцо фокуса — `selection_ink`, штриховка ресайза — `muted` (hover —
+/// `accent`). Крестик остаётся единым для workspace `rgb(220, 90, 90)`
+/// (как в `egui-tabs`), тень — по светлоте темы.
+#[must_use]
+pub fn window_theme(p: &ThemePalette) -> egui_window::WindowTheme {
+    let mut t = egui_window::WindowTheme::DEFAULT;
+    t.body_bg = Some(p.surface.to_color32());
+    t.title_bg = Some(p.well.to_color32());
+    t.title_separator = Some(p.hair.to_color32());
+    t.border = Some(p.hair.to_color32());
+    t.text = Some(p.ink.to_color32());
+    // Одна размытая тень (`Shadow::as_shape`): плотнее в тёмной теме.
+    t.shadow = if p.is_dark {
+        egui::Color32::from_black_alpha(96)
+    } else {
+        egui::Color32::from_black_alpha(48)
+    };
+    t.collapse = Some(p.ink_dim.to_color32());
+    t.collapse_hover = p.ok.to_color32();
+    t.maximize = Some(p.ink_dim.to_color32());
+    t.maximize_hover = p.accent.to_color32();
+    // Кольцо фокуса кнопок заголовка — как у модалки и `Visuals`.
+    t.focus = Some(p.selection_ink.to_color32());
+    t.resize_grip = Some(a(p.muted, 160));
+    t.resize_grip_hover = Some(p.accent.to_color32());
+    t
+}
+
+#[cfg(feature = "modal")]
+/// Тема `egui-modal`.
+///
+/// База — [`egui_modal::ModalTheme::from_visuals`] от `Visuals` палитры
+/// (карточка, тень, шрифты). Сверху: карточка — `ground`, линии — `hair`,
+/// заголовок — `ink`, обычная кнопка — `surface`/`ink_dim` (как виджеты
+/// egui в покое), основное действие — `cta`, опасное и иконка ошибки —
+/// `danger`, предупреждение — `warn`, успех — `ok`, информация — `accent`,
+/// вопрос — `muted`, кольцо фокуса — `selection_ink`. Чернила кнопок
+/// модалка выбирает сама по контрасту WCAG.
+#[must_use]
+pub fn modal_theme(p: &ThemePalette) -> egui_modal::ModalTheme {
+    let mut t = egui_modal::ModalTheme::from_visuals(&egui_theme::visuals(p));
+    t.card_fill = p.ground.to_color32();
+    t.card_stroke = egui::Stroke::new(1.0, p.hair.to_color32());
+    t.separator = p.hair.to_color32();
+    t.title_color = p.ink.to_color32();
+    t.default_fill = p.surface.to_color32();
+    t.default_ink = p.ink_dim.to_color32();
+    t.primary = p.cta.to_color32();
+    t.danger = p.danger.to_color32();
+    t.warn = p.warn.to_color32();
+    t.success = p.ok.to_color32();
+    t.info = p.accent.to_color32();
+    t.question = p.muted.to_color32();
+    t.focus_ring = egui::Stroke::new(1.5, p.selection_ink.to_color32());
+    t.backdrop = if p.is_dark {
+        egui::Color32::from_black_alpha(140)
+    } else {
+        egui::Color32::from_black_alpha(90)
+    };
+    t
+}
+
+#[cfg(feature = "prof")]
+/// Тема `egui-prof` (панель профайлера).
+///
+/// База — `ProfTheme::dark()`/`light()` по `palette.is_dark`: семантика
+/// (раскраска зон по имени, цвета графиков и уровней сообщений) остаётся
+/// из пресета. Палитра управляет хромом: фоны — `ground`/`surface`/`well`,
+/// текст — `ink`/`ink_dim`/`muted`, линии — `hair`, акцент и выделение —
+/// `accent`/`selection_fill`; бюджет кадра — `warn`, превышение — `danger`,
+/// чернила на полосах зон — как у вкладок (из палитры). Вложенные темы
+/// таблицы и вкладок строятся мостами [`table_theme`] и [`tab_theme`].
+#[must_use]
+pub fn prof_theme(p: &ThemePalette) -> egui_prof::ProfTheme {
+    let mut t = if p.is_dark {
+        egui_prof::ProfTheme::dark()
+    } else {
+        egui_prof::ProfTheme::light()
+    };
+    // Хром.
+    t.bg = p.ground.to_color32();
+    t.strip_bg = p.surface.to_color32();
+    t.lane_bg = p.ground.to_color32();
+    t.lane_bg_alt = mix(p.ground, p.surface, 0.5);
+    t.lane_header_bg = p.surface.to_color32();
+    t.text = p.ink.to_color32();
+    t.text_weak = p.ink_dim.to_color32();
+    t.grid = a(p.hair, 110);
+    t.separator = p.hair.to_color32();
+    t.ruler_bg = p.surface.to_color32();
+    t.ruler_text = p.muted.to_color32();
+    t.ruler_tick = p.hair.to_color32();
+    t.scroll_track = p.well.to_color32();
+    t.scroll_thumb = mix(p.hair, p.ink_dim, 0.5);
+    t.splitter = p.hair.to_color32();
+    t.accent = p.accent.to_color32();
+    t.range_fill = p.selection_fill();
+    // Выделение и контуры зон.
+    t.hover_outline = p.ink.to_color32();
+    t.selected_outline = p.accent.to_color32();
+    let (dark_ink, light_ink) = if p.is_dark {
+        (p.ground, p.ink)
+    } else {
+        (p.ink, p.ground)
+    };
+    t.text_on_light = dark_ink.to_color32();
+    t.text_on_dark = light_ink.to_color32();
+    // Кадры: бюджет — предупреждение, превышение — опасность.
+    t.frame_bar_bg = p.well.to_color32();
+    t.frame_over_budget = p.danger.to_color32();
+    t.frame_selected = p.accent.to_color32();
+    t.budget_line = p.warn.to_color32();
+    // Миникарта.
+    t.minimap_bg = p.well.to_color32();
+    t.minimap_window = a(p.accent, 40);
+    t.minimap_window_stroke = p.accent.to_color32();
+    // Уровни сообщений, которые совпадают по смыслу с палитрой.
+    t.msg_warn = p.warn.to_color32();
+    t.msg_error = p.danger.to_color32();
+    // Вложенные темы — теми же мостами, что и самостоятельные виджеты.
+    t.table = table_theme(p);
+    t.tabs = tab_theme(p);
+    t
 }
 
 #[cfg(test)]
@@ -193,8 +364,19 @@ mod tests {
     #![allow(unused_imports)]
     use super::*;
 
-    #[cfg(feature = "packs")]
-    fn each_palette(mut f: impl FnMut(&ThemePalette)) {
+    #[cfg(all(
+        feature = "packs",
+        any(
+            feature = "hex",
+            feature = "listing",
+            feature = "graph",
+            feature = "vtable",
+            feature = "tabs",
+            feature = "window",
+            feature = "modal"
+        )
+    ))]
+    fn each_palette(mut f: impl FnMut(&egui_theme::ThemePalette)) {
         for pack in crate::packs() {
             f(&pack.palette);
         }
@@ -255,6 +437,32 @@ mod tests {
             assert_eq!(t.bg, p.ground.to_color32());
             assert_eq!(t.header_bg, p.surface.to_color32());
             assert_ne!(t.hair, t.bg);
+            // Текст заголовков колонок — ink_dim, как у hex/listing, а не
+            // muted (~3:1 до правки).
+            assert_eq!(t.fg_dim, p.ink_dim.to_color32());
+            assert!(egui_theme::contrast_ratio(p.ink_dim, p.surface) >= 4.5);
+        });
+    }
+
+    /// Выделение и hover во всех мостах — те же, что в `egui::Visuals`
+    /// (один источник — методы `ThemePalette`).
+    #[cfg(all(
+        feature = "packs",
+        feature = "hex",
+        feature = "listing",
+        feature = "vtable"
+    ))]
+    #[test]
+    fn bridges_share_selection_and_hover_with_visuals() {
+        each_palette(|p| {
+            let v = egui_theme::visuals(p);
+            let (hex, listing, table) = (hex_theme(p), listing_theme(p), table_theme(p));
+            for sel in [hex.selection, listing.selection, table.selection] {
+                assert_eq!(sel, v.selection.bg_fill);
+            }
+            for hover in [hex.hover, listing.hover, table.hover] {
+                assert_eq!(hover, p.hover_overlay());
+            }
         });
     }
 
@@ -265,9 +473,94 @@ mod tests {
             let t = tab_theme(p);
             // Hover-состояние strip-кнопок отличается от базовой заливки.
             assert_ne!(t.tab_bg, t.tab_bg_hover);
+            // Hover кнопок strip'а совпадает с hover виджетов egui.
+            assert_eq!(t.tab_bg_hover, p.hover_fill());
             // Акцент палитры прокидывается как есть — это база активной
             // вкладки, когда `TabItem::tab_color()` = None.
             assert_eq!(t.accent, p.accent.to_color32());
+            // Пресет тега: полупрозрачная подложка, текст — чернила темы.
+            assert!(t.tag_fill.a() > 0 && t.tag_fill.a() < 255);
+            assert_eq!(t.tag("PE").text_color, p.ink.to_color32());
+            // Чернила автоконтраста читаются на своих полюсах.
+            let lum = |c: egui::Color32| egui::Rgba::from(c).intensity();
+            assert!(lum(t.text_on_light) < lum(t.text_on_dark));
+            assert_eq!(t.preview_bg, p.surface.to_color32());
+            // Сегменты: неактивный отличим от наведённого, рамка — `hair`.
+            assert_ne!(t.segment_bg, t.segment_bg_hover);
+            assert_eq!(t.segment_border, p.hair.to_color32());
+            assert_eq!(t.focus_ring, p.selection_ink.to_color32());
+        });
+    }
+
+    #[cfg(all(feature = "window", feature = "packs"))]
+    #[test]
+    fn window_bridge_uses_palette_surfaces_and_readable_title() {
+        each_palette(|p| {
+            let t = window_theme(p);
+            assert_eq!(t.body_bg, Some(p.surface.to_color32()));
+            assert_eq!(t.text, Some(p.ink.to_color32()));
+            assert_ne!(t.body_bg, t.title_bg, "заголовок отличим от тела");
+            // Текст заголовка читается на своём фоне (WCAG AA).
+            assert!(egui_theme::contrast_ratio(p.ink, p.well) >= 4.5);
+            assert_eq!(t.close, egui::Color32::from_rgb(220, 90, 90));
+        });
+    }
+
+    /// Кнопки модалки (обычная, основная, опасная) читаются в покое и под
+    /// курсором: ≥ 4.5:1 во всех паках и в стандартных `Visuals` egui.
+    #[cfg(feature = "modal")]
+    #[test]
+    fn modal_buttons_meet_wcag() {
+        use egui_modal::ButtonKind;
+        use egui_mods_core::color::contrast_ratio;
+        let check = |who: &str, t: &egui_modal::ModalTheme| {
+            for kind in [ButtonKind::Default, ButtonKind::Primary, ButtonKind::Danger] {
+                let c = t.button_colors(kind);
+                for (state, bg) in [("покой", c.fill), ("hover", c.hover)] {
+                    let r = contrast_ratio(c.ink, bg);
+                    assert!(r >= 4.5, "{who}: {kind:?} ({state}) — {r:.2}:1");
+                }
+            }
+        };
+        check(
+            "egui dark",
+            &egui_modal::ModalTheme::from_visuals(&egui::Visuals::dark()),
+        );
+        check(
+            "egui light",
+            &egui_modal::ModalTheme::from_visuals(&egui::Visuals::light()),
+        );
+        #[cfg(feature = "packs")]
+        each_palette(|p| {
+            let t = modal_theme(p);
+            check(
+                if p.is_dark {
+                    "тёмный пак"
+                } else {
+                    "светлый пак"
+                },
+                &t,
+            );
+            assert_eq!(t.primary, p.cta.to_color32());
+            assert_eq!(t.card_fill, p.ground.to_color32());
+        });
+    }
+
+    #[cfg(all(feature = "prof", feature = "packs"))]
+    #[test]
+    fn prof_bridge_maps_chrome_and_nested_themes() {
+        each_palette(|p| {
+            let t = prof_theme(p);
+            assert_eq!(t.bg, p.ground.to_color32());
+            assert_eq!(t.text, p.ink.to_color32());
+            assert_eq!(t.accent, p.accent.to_color32());
+            assert_eq!(t.frame_over_budget, p.danger.to_color32());
+            // Вложенные темы — те же, что дают самостоятельные мосты.
+            assert_eq!(t.table.bg, table_theme(p).bg);
+            assert_eq!(t.tabs.accent, tab_theme(p).accent);
+            // Текст панели читается на её фоне (WCAG AA).
+            assert!(egui_theme::contrast_ratio(p.ink, p.ground) >= 4.5);
+            assert!(egui_theme::contrast_ratio(p.muted, p.surface) >= 4.5);
         });
     }
 }

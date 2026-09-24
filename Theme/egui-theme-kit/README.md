@@ -1,37 +1,41 @@
 # egui-theme-kit
 
-Умбрелла над темами `egui-custom-mods`: реестр паков для рантайма, мосты
-«палитра → тема виджета» и опциональный безрамочный chrome. Всё включается
-фичами — платите только за то, что используете.
+Umbrella over the `egui-custom-mods` themes: a runtime pack registry,
+"palette → widget theme" bridges and an optional borderless chrome.
+Everything is behind features — pay only for what you use.
 
-## Зачем отдельный крейт
+## Why a separate crate
 
 ```
-egui-theme            ядро: Rgba8, ThemePalette, ThemePack, visuals/apply, Canvas
+egui-theme            core: Rgba8, ThemePalette, ThemePack, visuals/apply, Canvas
    ↑          ↑          ↑
-NightRider  DarkOutlet  DayRider          паки: PALETTE, PACK, CANVAS_PNG, apply()
+NightRider  DarkOutlet  DayRider          packs: PALETTE, PACK, NAME, CANVAS_PNG, apply()
    ↑          ↑          ↑
-            egui-theme-kit                реестр + мосты + chrome
+            egui-theme-kit                registry + bridges + chrome
    ↑
-приложение (VectRE, демо)
+application (VectRE, demos)
 ```
 
-- Ядро не может зависеть от паков — получился бы цикл.
-- Виджетные крейты (`egui-hex`, `egui-listing`, `egui-graph`, `egui-vtable`,
-  `egui-tabs`) намеренно ничего не знают про темы: их `*Theme` заполняет
-  потребитель. Kit — единственное место, где эти три мира встречаются.
-- Мосты — свободные функции, а не `impl From`: и палитра, и `HexTheme` для kit
-  чужие типы (orphan rule).
+- The core cannot depend on the packs — that would be a cycle.
+- Widget crates (`egui-hex`, `egui-listing`, `egui-graph`, `egui-vtable`,
+  `egui-tabs`, `egui-window`, `egui-modal`) deliberately know nothing about
+  themes: the consumer fills their `*Theme`. The kit is the only place where
+  these worlds meet.
+- Bridges are free functions, not `impl From`: both the palette and e.g.
+  `HexTheme` are foreign types for the kit (orphan rule).
 
-## Реестр паков
+The kit re-exports `Rgba8`, `ThemePack`, `ThemePalette`, `apply`, `visuals`
+and (with `canvas`) `Canvas` from `egui-theme`.
+
+## Pack registry
 
 ```rust
-// В настройках хранится строковый id, а не enum из трёх вариантов.
-let pack = egui_theme_kit::by_id(&settings.theme_id)
+// Settings store a string id, not a three-variant enum.
+let mut pack = egui_theme_kit::by_id(&settings.theme_id)
     .unwrap_or_else(egui_theme_kit::default_pack);
 pack.apply(ctx);
 
-// Переключатель тем — из списка, без match по крейтам:
+// Theme switcher from the list, no match over crates:
 for p in egui_theme_kit::packs() {
     if ui.selectable_label(p.id == pack.id, p.name).clicked() {
         pack = p;
@@ -39,41 +43,59 @@ for p in egui_theme_kit::packs() {
     }
 }
 
-// Следовать системной теме:
+// Follow the system theme:
 let pack = egui_theme_kit::for_theme(ctx.theme()).unwrap_or_else(egui_theme_kit::default_pack);
 ```
 
-## Мосты в виджеты
+`packs()` lists the packs compiled in (dark first, then light);
+`first_dark()` / `first_light()` pick by lightness. `default_pack()` panics
+when the crate is built without any pack feature.
+
+## Widget bridges
 
 ```rust
 use egui_theme_kit::widgets;
 
 let p = &pack.palette;
-let hex_theme     = widgets::hex_theme(p);      // фича "hex"
-let listing_theme = widgets::listing_theme(p);  // фича "listing"
-let graph_theme   = widgets::graph_theme(p);    // фича "graph"
-let table_theme   = widgets::table_theme(p);    // фича "vtable" (vtable и vtree)
-let tab_theme     = widgets::tab_theme(p);      // фича "tabs"
+let hex_theme     = widgets::hex_theme(p);      // feature "hex"
+let listing_theme = widgets::listing_theme(p);  // feature "listing"
+let graph_theme   = widgets::graph_theme(p);    // feature "graph"
+let table_theme   = widgets::table_theme(p);    // feature "vtable" (egui-vtable and egui-vtree)
+let tab_theme     = widgets::tab_theme(p);      // feature "tabs"
+let window_theme  = widgets::window_theme(p);   // feature "window": WindowPanel::theme(&window_theme)
+let modal_theme   = widgets::modal_theme(p);    // feature "modal": Modal::new(..).theme(&modal_theme)
+let prof_theme    = widgets::prof_theme(p);     // feature "prof" (+ vtable, tabs): prof_view(.., &prof_theme, ..)
 ```
 
-Принцип: **палитра управляет хромом** (фон, текст, линии, выделение, акцент),
-**пресет крейта — семантикой** (цвета токенов листинга, категорий байтов, видов
-рёбер графа). Мост берёт `*Theme::dark()`/`light()` по `palette.is_dark` и
-переопределяет только структурные цвета — смысловые остаются согласованными.
+Principle: **the palette drives the chrome** (backgrounds, text, lines,
+selection, accent), **the crate preset drives semantics** (listing token
+colors, byte categories, graph edge kinds). Bridges for crates with
+dark/light presets (`hex`, `listing`, `graph`) start from
+`*Theme::dark()`/`light()` by `palette.is_dark`; the others start from the
+crate's default (`TableTheme::default()`, `TabTheme::default()`,
+`WindowTheme::DEFAULT`, `ModalTheme::from_visuals` of the palette's
+`Visuals`). Only structural colors are overridden — semantic ones stay
+consistent with each other.
 
-## Фоновый канвас
+Selection, hover and mixing come from the core
+(`ThemePalette::selection_fill`, `hover_overlay`, `egui_theme::mix`) — the
+same values as in `egui::Visuals`. Text: `ink` — primary, `ink_dim` —
+secondary (column headers), `muted` — dimmed; all ≥ 4.5:1 on the pack
+backgrounds (test `packs_meet_wcag_text_contrast`).
+
+## Backdrop canvas
 
 ```rust
 let canvas = egui_theme_kit::Canvas::from_pack(ctx, pack).transpose()?;
 if let Some(c) = &canvas {
-    c.paint(ui.painter(), ui.max_rect()); // 1:1 пиксели, LINEAR_REPEAT
+    c.paint(ui.painter(), ui.max_rect()); // 1:1 pixels, LINEAR_REPEAT
 }
 ```
 
-## Chrome (borderless) — пресет, а не слой
+## Chrome (borderless) — a preset, not a layer
 
-Тема — данные, безрамочное окно — поведение и платформа. Кому нужны только
-цвета, фичу `chrome` не включает и не тянет реализацию окна.
+A theme is data; a borderless window is behavior and platform. Whoever needs
+only colors does not enable `chrome` and does not pull the window code.
 
 ```rust
 // main:
@@ -83,52 +105,60 @@ let opts = eframe::NativeOptions {
     ..Default::default()
 };
 
-// в кадре:
+// in the frame:
 let r = chrome::title_bar(ui, &pack.palette, &chrome::TitleBar::new("VectRE"));
 if r.close_clicked {
-    // закрытие — решение приложения (несохранённое, подтверждение)
+    // closing is the application's decision (unsaved data, confirmation)
 }
 ```
 
-Перетаскивание (`ViewportCommand::StartDrag`), двойной клик — разворот,
-кнопки свернуть/развернуть/закрыть. Закрытие только сообщается, всё остальное
-выполняется сразу.
+`viewport` makes the window borderless but resizable. `title_bar` drags the
+window (`ViewportCommand::StartDrag`) from empty space only, maximizes on
+double click (`TitleBar::double_click_maximizes`), has minimize / maximize /
+close buttons (`TitleBar::plain` — no buttons). Close is only reported
+(`TitleBarResponse::close_clicked`); minimize and maximize are executed right
+away (`minimize_clicked`, `maximize_toggled`), `dragging` reports an active
+drag.
 
-## Фичи
+## Features
 
-| Фича | Что включает |
+| Feature | Enables |
 |---|---|
-| `packs` *(по умолч.)* | `night-rider` + `dark-outlet` + `day-rider` |
-| `night-rider` / `dark-outlet` / `day-rider` | отдельный пак |
-| `canvas` *(по умолч.)* | `Canvas` (декод PNG + тайлинг) |
-| `hex` / `listing` / `graph` / `vtable` / `tabs` | мост в тему виджета |
-| `widgets` | все мосты сразу |
-| `chrome` | безрамочный заголовок |
+| `packs` *(default)* | `night-rider` + `dark-outlet` + `day-rider` |
+| `night-rider` / `dark-outlet` / `day-rider` | a single pack |
+| `canvas` *(default)* | `Canvas` (PNG decode + tiling, `egui-theme/canvas`) and the PNG bytes of the enabled packs; without it `canvas_png == None` |
+| `hex` / `listing` / `graph` / `vtable` / `tabs` / `window` / `modal` / `prof` | the bridge into that widget crate's theme |
+| `widgets` | all bridges |
+| `chrome` | the borderless title bar |
 
 ```toml
-# только палитры:
+# palettes only:
 egui-theme-kit = { path = "../egui-custom-mods/Theme/egui-theme-kit", default-features = false, features = ["packs"] }
-# всё:
+# everything:
 egui-theme-kit = { path = "../egui-custom-mods/Theme/egui-theme-kit", features = ["widgets", "chrome"] }
 ```
 
-## Демо
+`scripts/check.sh` builds the kit with no default features and with each
+feature separately.
+
+## Demo
 
 ```
 cargo run -p egui-theme-kit --example theme-kit-demo --features packs,canvas,chrome,widgets --release
 ```
 
-Безрамочное окно, переключение паков в рантайме, вкладки и `egui-hex` в цветах
-выбранной темы. Снимок изнутри приложения:
-`THEME_DEMO_SHOT=<png> THEME_DEMO_PACK=night-rider|dark-outlet|day-rider`.
+(`required-features` of the example.) Borderless window, runtime pack
+switching, tabs and `egui-hex` in the selected theme's colors. In-app
+screenshot: `THEME_DEMO_SHOT=<png> THEME_DEMO_PACK=night-rider|dark-outlet|day-rider`.
 
-## Тесты
+## Tests
 
 ```
 cargo test -p egui-theme-kit --features widgets,chrome
 ```
 
-Реестр (уникальные kebab-case id, тёмный/светлый, `for_theme`), мосты (хром из
-палитры, семантика из пресета, различимость состояний), chrome (borderless
-viewport, клики по кнопкам, `StartDrag` только по пустому месту, закрытие не
-исполняется само).
+Registry (unique kebab-case ids, dark/light, `for_theme`, empty registry
+without packs), bridges (chrome from the palette, semantics from the preset,
+distinguishable states, selection/hover shared with `Visuals`, WCAG of modal
+buttons), chrome (borderless viewport, button clicks, `StartDrag` only on
+empty space, close not executed by itself).

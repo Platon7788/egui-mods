@@ -1,28 +1,37 @@
-//! **Night Rider** — dense charcoal chrome with a muted steel-blue accent.
+//! **Night Rider** — плотный угольный хром с приглушённым стально-синим
+//! акцентом.
 //!
-//! Palette sampled from the VCL Style Viewer "Night Rider" reference in
-//! `assets/reference.png`.
+//! Палитра снята с эталона VCL Style Viewer «Night Rider»
+//! (`assets/reference.png`); текстовые токены подняты до контраста WCAG AA
+//! (≥ 4.5:1 на `ground`/`surface`/`well`).
 //!
-//! Tileable backdrop: [`CANVAS_PNG`] (`assets/canvas.png`) — pointy-top hex
-//! grid in muted steel (`#3A4E68`), regenerated via `scripts/gen_canvas.py`.
+//! Тайловый фон: `CANVAS_PNG` (`assets/canvas.png`, фича `canvas`, по
+//! умолчанию включена) — гексагональная сетка «pointy-top» приглушённой
+//! сталью (`#3A4E68`), генератор — `scripts/gen_canvas.py`.
 
 use egui_theme::{Rgba8, ThemePack, ThemePalette};
 
 pub use egui_theme::{apply as apply_palette, visuals};
 
-/// Display name for theme pickers.
+/// Имя для списков тем.
 pub const NAME: &str = "Night Rider";
 
-/// Tileable canvas PNG bytes (`assets/canvas.png`).
+/// Байты тайлового PNG (`assets/canvas.png`).
 ///
-/// Load with any PNG decoder, then upload with
-/// `TextureOptions::LINEAR_REPEAT` so the hex grid wraps seamlessly.
+/// Декодируйте любым PNG-декодером и загрузите с
+/// `TextureOptions::LINEAR_REPEAT`, чтобы сетка стыковалась без шва.
+#[cfg(feature = "canvas")]
 pub const CANVAS_PNG: &[u8] = include_bytes!("../assets/canvas.png");
 
-/// Night Rider semantic palette.
+#[cfg(feature = "canvas")]
+const CANVAS: Option<&[u8]> = Some(CANVAS_PNG);
+#[cfg(not(feature = "canvas"))]
+const CANVAS: Option<&[u8]> = None;
+
+/// Семантическая палитра Night Rider.
 ///
-/// Ground/surface sit in the `#20`–`#38` charcoal band; accent is the progress /
-/// active steel blue (`#476BA2`) from the reference.
+/// `ground`/`surface` — в угольной полосе `#20`–`#38`; акцент — стальной
+/// синий прогресса и активного хрома (`#476BA2`) с эталона.
 pub const PALETTE: ThemePalette = ThemePalette {
     ground: Rgba8::rgb(0x20, 0x20, 0x20),
     surface: Rgba8::rgb(0x30, 0x30, 0x30),
@@ -30,26 +39,29 @@ pub const PALETTE: ThemePalette = ThemePalette {
     hair: Rgba8::rgb(0x48, 0x48, 0x48),
     ink: Rgba8::rgb(0xC0, 0xC0, 0xC0),
     ink_dim: Rgba8::rgb(0xA8, 0xA8, 0xA8),
-    muted: Rgba8::rgb(0x78, 0x78, 0x78),
+    // Было `#787878` (2.99:1 на surface) — поднято до AA.
+    muted: Rgba8::rgb(0x99, 0x99, 0x99),
     accent: Rgba8::rgb(0x47, 0x6B, 0xA2),
+    selection_ink: Rgba8::rgb(0xE0, 0xE8, 0xF4),
     cta: Rgba8::rgb(0x47, 0x6B, 0xA2),
     cta_ink: Rgba8::rgb(0xF0, 0xF0, 0xF0),
     ok: Rgba8::rgb(0x6B, 0xB8, 0x8A),
     warn: Rgba8::rgb(0xC8, 0xA8, 0x50),
-    danger: Rgba8::rgb(0xC0, 0x60, 0x58),
+    // Было `#C06058` (3.18:1 на surface) — тот же тон, светлее.
+    danger: Rgba8::rgb(0xCF, 0x86, 0x80),
     corner: 2.0,
     is_dark: true,
 };
 
-/// Pack descriptor for runtime pickers and settings (`id = "night-rider"`).
+/// Дескриптор пака для списков и настроек (`id = "night-rider"`).
 pub static PACK: ThemePack = ThemePack {
     id: "night-rider",
     name: NAME,
     palette: PALETTE,
-    canvas_png: Some(CANVAS_PNG),
+    canvas_png: CANVAS,
 };
 
-/// Apply Night Rider visuals to an egui context.
+/// Применить Night Rider к контексту egui.
 pub fn apply(ctx: &egui::Context) {
     egui_theme::apply(ctx, &PALETTE);
 }
@@ -63,15 +75,23 @@ mod tests {
         assert_eq!(PALETTE.accent, Rgba8::rgb(0x47, 0x6B, 0xA2));
     }
 
+    #[cfg(feature = "canvas")]
     #[test]
     fn canvas_is_png() {
         assert!(CANVAS_PNG.len() > 32);
         assert_eq!(&CANVAS_PNG[..8], b"\x89PNG\r\n\x1a\n");
+        assert_eq!(PACK.canvas_png, Some(CANVAS_PNG));
+    }
+
+    #[cfg(not(feature = "canvas"))]
+    #[test]
+    fn no_canvas_without_feature() {
+        assert!(PACK.canvas_png.is_none());
     }
 
     #[test]
     fn ground_matches_canvas_intent() {
-        // Canvas generator fills with Night Rider ground `#202020`.
+        // Генератор канваса заливает фон цветом ground `#202020`.
         assert_eq!(PALETTE.ground, Rgba8::rgb(0x20, 0x20, 0x20));
     }
 }

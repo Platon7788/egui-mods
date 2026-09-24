@@ -1,0 +1,75 @@
+# Changelog
+
+## Не выпущено
+
+### Добавлено (сегменты вкладок)
+
+- Мост `tab_theme` заполняет новые поля `egui_tabs::TabTheme` для
+  `TabStyle::Segmented`: `segment_bg` — `surface`, `segment_bg_hover` — как
+  `tab_bg_hover`, `segment_border` — `hair`, `focus_ring` — `selection_ink`.
+  Проверка — в тесте `tab_bridge_distinguishes_states`.
+
+### Добавлено (мост профайлера)
+
+- Фича `prof` (входит в `widgets`, включает `vtable` и `tabs`) и
+  `widgets::prof_theme(&palette) -> egui_prof::ProfTheme`: база —
+  `ProfTheme::dark()/light()`, хром из палитры (фоны `ground`/`surface`/
+  `well`, текст `ink`/`ink_dim`/`muted`, линии `hair`, выделение
+  `selection_fill`, акцент `accent`), бюджет кадра — `warn`, превышение —
+  `danger`; вложенные `table`/`tabs` — мостами `table_theme`/`tab_theme`.
+  Тест `prof_bridge_maps_chrome_and_nested_themes`.
+
+### Добавлено
+
+- Фича `modal` (входит в `widgets`) и `widgets::modal_theme(&palette)` —
+  `egui_modal::ModalTheme` из палитры: карточка `ground`, линии `hair`,
+  primary — `cta`, опасное — `danger`, иконки — `warn`/`ok`/`accent`/`muted`,
+  кольцо фокуса — `selection_ink`.
+- Тест `modal_buttons_meet_wcag`: кнопки модалки (обычная, основная,
+  опасная; покой и hover) ≥ 4.5:1 во всех паках и в `Visuals::dark/light`.
+- `scripts/check.sh` проверяет фичу `modal` отдельно.
+- Мост `widgets::window_theme(p) -> egui_window::WindowTheme` (фича
+  `window`, входит в `widgets`): тело — `surface`, заголовок — `well`,
+  рамка/разделитель — `hair`, текст — `ink`, стрелка — `ink_dim`/`ok`,
+  «во весь экран» — `ink_dim`/`accent`, фокус — `selection_ink`, штриховка
+  ресайза — `muted`/`accent`, тень — одна размытая (`black α96/48`); крестик —
+  общий `rgb(220, 90, 90)`.
+- Мост `tab_theme`: пресет мягкого тега `tag_fill`/`tag_text` из палитры.
+- Тест `packs_meet_wcag_text_contrast`: пороги WCAG для всех собранных паков.
+- Этот журнал.
+
+### Исправлено
+
+- Мост `table_theme`: `fg_dim` (текст заголовков колонок) — `ink_dim`, как у
+  hex/listing, а не `muted` (~3:1).
+- Выделение и hover в мостах hex/listing/vtable берутся из ядра
+  (`ThemePalette::selection_fill`, `hover_overlay`) — те же, что в
+  `egui::Visuals`. Раньше: альфа выделения светлой темы 60 против 48 в
+  `Visuals`, hover — белая/чёрная дымка против подмеса акцента.
+- Локальный `mix` удалён — используется `egui_theme::mix` (вывод
+  `tab_theme` не изменился).
+- `cargo test --no-default-features` падал в
+  `registry_is_addressable_by_id` (реестр без паков пуст по контракту) —
+  тест включается только с паками; без паков проверяется пустой реестр.
+- Модульный `#![allow(dead_code)]` в `widgets` заменён точечными `cfg`.
+- Битая intra-doc-ссылка на `chrome` без фичи `chrome`.
+- Документация: README переведён на английский и сверен с кодом — в списке
+  виджетных крейтов не хватало `egui-window` и `egui-modal`; утверждение
+  «каждый мост берёт `*Theme::dark()`/`light()`» верно только для
+  hex/listing/graph (vtable/tabs — от `default()`, window — от
+  `WindowTheme::DEFAULT`, modal — от `ModalTheme::from_visuals`); пример
+  реестра переприсваивал неизменяемую `pack`; описаны `first_dark`/
+  `first_light`, реэкспорты ядра, поведение кнопок chrome (закрытие только
+  сообщается, свернуть/развернуть — сразу) и тест модалки. Дублирующиеся
+  разделы «Добавлено» в «Не выпущено» слиты в один.
+
+### Изменено
+
+- Фича `canvas` теперь включает и байты PNG паков (`<пак>?/canvas`); паки
+  подключаются с `default-features = false`. Без `canvas` картинки паков
+  (Day Rider — ~2.3 МБ) не попадают в бинарь, `canvas_png == None`.
+  Поведение по умолчанию прежнее.
+
+## 0.1.0
+
+Первая версия: реестр паков, мосты hex/listing/graph/vtable/tabs, chrome.

@@ -7,6 +7,7 @@ rust-version.workspace = true
 license.workspace      = true
 repository.workspace   = true
 authors.workspace      = true
+publish.workspace      = true
 
 [dependencies]
 egui.workspace = true
@@ -26,6 +27,8 @@ egui-theme-day-rider = { path = "../DayRider" }
 [[example]]
 name = "theme-demo"
 path = "examples/demo.rs"
+# Пример декодирует канвасы через `image` — только с фичей `canvas`.
+required-features = ["canvas"]
 
 [lints]
 workspace = true

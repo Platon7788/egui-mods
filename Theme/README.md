@@ -4,9 +4,9 @@ egui theme packs sampled from classic VCL Style Viewer references (plus Day Ride
 
 | Pack | Crate | Accent | Mode | Canvas |
 |------|-------|--------|------|--------|
-| **NightRider** | `egui-theme-night-rider` | muted steel `#476BA2` | dark | seamless pointy-top hex tile (`#3A4E68`) |
-| **DarkOutlet** | `egui-theme-dark-outlet` | vivid blue `#3871B8` | dark | seamless charcoal micro-texture |
-| **DayRider** | `egui-theme-day-rider` | sky blue `#3D7EB8` | light | full-sheet hex network (1920×1200, R=10), fixed 1:1 px |
+| **NightRider** | `egui-theme-night-rider` | muted steel `#476BA2` | dark | seamless pointy-top hex tile (`#3A4E68`, 96×56) |
+| **DarkOutlet** | `egui-theme-dark-outlet` | vivid blue `#3871B8` | dark | seamless charcoal micro-texture (128×128) |
+| **DayRider** | `egui-theme-day-rider` | sky blue `#3B7AB2` | light | full-sheet hex network (1920×1200, R=10), fixed 1:1 px |
 
 Shared types / applicator: [`egui-theme`](./egui-theme) (`ThemePalette`, `ThemePack`, `Canvas`).
 Runtime registry, widget bridges and optional borderless chrome:
@@ -21,16 +21,18 @@ let pack = egui_theme_kit::by_id("day-rider").unwrap_or_else(egui_theme_kit::def
 pack.apply(&ctx);
 
 // Фон: декод + LINEAR_REPEAT + UV = window_px / texture_px (1:1 клетки).
-let canvas = egui_theme_kit::Canvas::from_pack(&ctx, pack);
+// None — у пака нет канваса; Err — битый PNG.
+let canvas: Option<Result<egui_theme_kit::Canvas, String>> =
+    egui_theme_kit::Canvas::from_pack(&ctx, pack);
 
-// Темы виджетов из той же палитры (фичи hex/listing/graph/vtable/tabs):
+// Темы виджетов из той же палитры (фичи hex/listing/graph/vtable/tabs/window/modal):
 let hex_theme = egui_theme_kit::widgets::hex_theme(&pack.palette);
 ```
 
 Night Rider / Dark Outlet keep `assets/reference.png` (VCL samples) plus production
 `assets/canvas.png` (`CANVAS_PNG`). Day Rider ships the locked production canvas only.
 
-Regenerate canvases:
+Regenerate canvases (Dark Outlet ships its tile without a generator):
 
 ```bash
 python Theme/NightRider/scripts/gen_canvas.py
@@ -47,3 +49,6 @@ cargo run -p egui-theme-kit --example theme-kit-demo --features packs,canvas,chr
 
 Switch Night Rider / Dark Outlet / Day Rider. All canvases draw at **1:1 pixel
 scale** with UV repeat so cell size does not change when the window is resized.
+Text tokens of every pack meet WCAG AA (≥ 4.5:1 on ground/surface/well) —
+see `egui-theme/tests/contrast.rs`. Canvas bytes are behind each pack's
+`canvas` feature (default on; kit forwards its own `canvas` feature).

@@ -288,6 +288,7 @@ mod tests {
             ink_dim: egui_theme::Rgba8::rgb(0xA8, 0xA8, 0xA8),
             muted: egui_theme::Rgba8::rgb(0x78, 0x78, 0x78),
             accent: egui_theme::Rgba8::rgb(0x47, 0x6B, 0xA2),
+            selection_ink: egui_theme::Rgba8::rgb(0xE0, 0xE8, 0xF4),
             cta: egui_theme::Rgba8::rgb(0x47, 0x6B, 0xA2),
             cta_ink: egui_theme::Rgba8::rgb(0xF0, 0xF0, 0xF0),
             ok: egui_theme::Rgba8::rgb(0x6B, 0xB8, 0x8A),

@@ -1,8 +1,19 @@
-//! Shared theme tokens and an `egui::Visuals` applicator.
+//! # egui-theme
 //!
-//! Concrete packs (Night Rider, Dark Outlet, Day Rider, …) publish a
-//! [`ThemePalette`] constant, optional canvas PNG bytes, and a thin
-//! `apply(ctx)` wrapper.
+//! Ядро тем `egui-custom-mods`: токены палитры и применение их к
+//! `egui::Visuals`.
+//!
+//! Паки (Night Rider, Dark Outlet, Day Rider, …) публикуют константу
+//! [`ThemePalette`], дескриптор [`ThemePack`], необязательные байты
+//! фонового канваса и тонкую обёртку `apply(ctx)`.
+//!
+//! Производные цвета (заливка выделения, подсветка hover, читаемая ссылка)
+//! считаются **здесь** — методами [`ThemePalette`], — чтобы `Visuals` и мосты
+//! в темы виджетов (`egui-theme-kit`) брали их из одного источника.
+//!
+//! Контраст: текстовые токены паков держат ≥ 4.5:1 (WCAG 2.x, уровень AA)
+//! на `ground`/`surface`/`well`; проверка — [`contrast_ratio`], тест
+//! `tests/contrast.rs`.
 
 #[cfg(feature = "canvas")]
 pub mod canvas;
@@ -12,74 +23,235 @@ pub use canvas::Canvas;
 
 use egui::{Color32, CornerRadius, Stroke, Style, ThemePreference, Visuals};
 
-/// RGBA8 token used by theme packs (same shape as vpn-gui `Tokens`).
+/// RGBA8-токен палитры (альфа — не премультиплицированная).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rgba8(pub u8, pub u8, pub u8, pub u8);
 
 impl Rgba8 {
+    /// Непрозрачный цвет.
+    #[must_use]
     pub const fn rgb(r: u8, g: u8, b: u8) -> Self {
         Self(r, g, b, 255)
     }
 
+    /// Тот же цвет с другой альфой.
+    #[must_use]
     pub const fn alpha(self, a: u8) -> Self {
         Self(self.0, self.1, self.2, a)
     }
 
+    #[must_use]
     pub fn to_color32(self) -> Color32 {
         Color32::from_rgba_unmultiplied(self.0, self.1, self.2, self.3)
     }
+
+    /// Линейная интерполяция по каналам в гамма-пространстве sRGB
+    /// (`t` — доля `other`, зажимается в `0..=1`). Альфа интерполируется
+    /// так же.
+    #[must_use]
+    pub fn lerp(self, other: Self, t: f32) -> Self {
+        let t = if t.is_nan() { 0.0 } else { t.clamp(0.0, 1.0) };
+        let f = |a: u8, b: u8| (f32::from(a) * (1.0 - t) + f32::from(b) * t).round() as u8;
+        Self(
+            f(self.0, other.0),
+            f(self.1, other.1),
+            f(self.2, other.2),
+            f(self.3, other.3),
+        )
+    }
+
+    /// Наложить `self` (с его альфой) на непрозрачный `bg` — «source over»
+    /// в гамма-пространстве, как смешивает egui. Результат непрозрачен.
+    #[must_use]
+    pub fn over(self, bg: Self) -> Self {
+        let t = f32::from(self.3) / 255.0;
+        Self::rgb(bg.0, bg.1, bg.2).lerp(self.alpha(255), t)
+    }
+
+    /// Относительная яркость по WCAG 2.x (альфа игнорируется; для
+    /// полупрозрачного цвета сначала [`Self::over`]).
+    #[must_use]
+    pub fn relative_luminance(self) -> f32 {
+        fn lin(c: u8) -> f32 {
+            let c = f32::from(c) / 255.0;
+            if c <= 0.040_45 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        }
+        0.2126 * lin(self.0) + 0.7152 * lin(self.1) + 0.0722 * lin(self.2)
+    }
 }
 
-/// Semantic palette for an egui app chrome (dark or light).
+/// Контраст двух непрозрачных цветов по WCAG 2.x: `1.0..=21.0`.
+///
+/// Пороги: 4.5 — обычный текст (AA), 3.0 — крупный текст и нетекстовые
+/// элементы интерфейса.
+#[must_use]
+pub fn contrast_ratio(a: Rgba8, b: Rgba8) -> f32 {
+    let (la, lb) = (a.relative_luminance(), b.relative_luminance());
+    let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// Смешать два токена (`t` — доля второго) в непрозрачный `Color32`.
+///
+/// Единственная реализация на все темы: `Visuals`, мосты `egui-theme-kit`.
+#[must_use]
+pub fn mix(a: Rgba8, b: Rgba8, t: f32) -> Color32 {
+    let c = a.lerp(b, t);
+    Color32::from_rgb(c.0, c.1, c.2)
+}
+
+/// Ближайший к `fg` цвет, читаемый на **каждом** из фонов `bgs` с
+/// контрастом не ниже `min_ratio`.
+///
+/// `fg` сдвигается к белому или чёрному (что даёт больший запас на худшем
+/// фоне) шагами по 1/64 — тон сохраняется, насколько это возможно. Если
+/// порог недостижим, возвращается сам полюс. Результат непрозрачен.
+#[must_use]
+pub fn readable_on(fg: Rgba8, bgs: &[Rgba8], min_ratio: f32) -> Rgba8 {
+    let worst = |c: Rgba8| {
+        bgs.iter()
+            .map(|&bg| contrast_ratio(c, bg))
+            .fold(f32::INFINITY, f32::min)
+    };
+    let fg = fg.alpha(255);
+    let white = Rgba8::rgb(255, 255, 255);
+    let black = Rgba8::rgb(0, 0, 0);
+    let pole = if worst(white) >= worst(black) {
+        white
+    } else {
+        black
+    };
+    (0..=64)
+        .map(|i| fg.lerp(pole, i as f32 / 64.0))
+        .find(|&c| worst(c) >= min_ratio)
+        .unwrap_or(pole)
+}
+
+/// Семантическая палитра хрома egui-приложения (тёмная или светлая).
+///
+/// Текстовые токены (`ink`, `ink_dim`, `muted`, `warn`, `danger`) — это
+/// цвета **текста**: паки держат их ≥ 4.5:1 на `ground`, `surface` и `well`.
 #[derive(Debug, Clone, Copy)]
 pub struct ThemePalette {
-    /// Deepest window / panel fill.
+    /// Самая глубокая заливка: окна, панели.
     pub ground: Rgba8,
-    /// Raised panels, cards, sidebars.
+    /// Приподнятые панели, карточки, сайдбары; фон виджетов в покое.
     pub surface: Rgba8,
-    /// Recessed fields (edit, combo, list).
+    /// Утопленные поля (ввод, комбобокс, список).
     pub well: Rgba8,
-    /// Thin borders / hairlines.
+    /// Тонкие границы и разделители.
     pub hair: Rgba8,
-    /// Primary text.
+    /// Основной текст.
     pub ink: Rgba8,
-    /// Secondary text.
+    /// Вторичный текст (подписи интерактивных виджетов в покое).
     pub ink_dim: Rgba8,
-    /// Muted / disabled text.
+    /// Приглушённый текст (`ui.weak`, подсказки полей, адреса). Это текст,
+    /// а не декор: ≥ 4.5:1, но тусклее `ink_dim`.
     pub muted: Rgba8,
-    /// Accent (progress, selection, active chrome).
+    /// Акцент: прогресс, выделение, активный хром. Как текст напрямую не
+    /// используется — ссылки берут [`ThemePalette::link`].
     pub accent: Rgba8,
-    /// Primary CTA fill.
+    /// Текст на выделении (`Visuals::selection.stroke`): egui красит им
+    /// выделенный текст и выбранные `selectable_label`, а ещё рамку поля
+    /// ввода в фокусе. Должен читаться на [`ThemePalette::selection_fill`]
+    /// поверх `ground`/`surface`/`well`.
+    pub selection_ink: Rgba8,
+    /// Заливка основного действия (CTA). В `Visuals` слота нет — токен для
+    /// потребителя и мостов.
     pub cta: Rgba8,
-    /// Text on CTA.
+    /// Текст на `cta` (≥ 4.5:1).
     pub cta_ink: Rgba8,
+    /// «Успех». В `Visuals` слота нет — используют мосты (`graph` — вход,
+    /// `tabs` — точка активной вкладки) и потребитель.
     pub ok: Rgba8,
+    /// Предупреждение (`Visuals::warn_fg_color`), текст.
     pub warn: Rgba8,
+    /// Ошибка (`Visuals::error_fg_color`), текст.
     pub danger: Rgba8,
-    /// Widget corner radius (egui points).
+    /// Радиус скругления виджетов (точки egui).
     pub corner: f32,
-    /// When `true`, apply as a dark theme; otherwise light.
+    /// `true` — тёмная тема, иначе светлая.
     pub is_dark: bool,
 }
 
-/// A named theme pack: palette plus its optional tileable backdrop.
+impl ThemePalette {
+    /// Альфа заливки выделения поверх фона.
+    #[must_use]
+    pub fn selection_alpha(&self) -> u8 {
+        if self.is_dark { 70 } else { 60 }
+    }
+
+    /// Полупрозрачная заливка выделения из акцента — для `Visuals` и для
+    /// строк таблиц/листингов в мостах.
+    #[must_use]
+    pub fn selection_fill(&self) -> Color32 {
+        self.accent.alpha(self.selection_alpha()).to_color32()
+    }
+
+    /// Доля акцента в подсветке hover.
+    #[must_use]
+    pub fn hover_mix(&self) -> f32 {
+        if self.is_dark { 0.12 } else { 0.08 }
+    }
+
+    /// Доля акцента в заливке нажатого виджета.
+    #[must_use]
+    pub fn active_mix(&self) -> f32 {
+        if self.is_dark { 0.22 } else { 0.14 }
+    }
+
+    /// Непрозрачная заливка виджета под курсором: `surface` с долей акцента.
+    #[must_use]
+    pub fn hover_fill(&self) -> Color32 {
+        mix(self.surface, self.accent, self.hover_mix())
+    }
+
+    /// Полупрозрачная подсветка hover для строк и ячеек (кладётся поверх
+    /// их собственного фона). На `surface` даёт [`Self::hover_fill`] (с точностью
+    /// до округления альфы): акцент с альфой `hover_mix` — это и есть смешение.
+    #[must_use]
+    pub fn hover_overlay(&self) -> Color32 {
+        let a = (self.hover_mix() * 255.0).round() as u8;
+        self.accent.alpha(a).to_color32()
+    }
+
+    /// Непрозрачная заливка нажатого виджета.
+    #[must_use]
+    pub fn active_fill(&self) -> Color32 {
+        mix(self.surface, self.accent, self.active_mix())
+    }
+
+    /// Цвет ссылок: акцент, сдвинутый до 4.5:1 на `ground`, `surface` и
+    /// `well` ([`readable_on`]). Акцент хорош для заливок, но как текст на
+    /// фоне паков не дотягивает до AA.
+    #[must_use]
+    pub fn link(&self) -> Rgba8 {
+        readable_on(self.accent, &[self.ground, self.surface, self.well], 4.5)
+    }
+}
+
+/// Именованный пак: палитра и необязательный тайловый фон.
 ///
-/// Every pack crate exposes one `pub static PACK: ThemePack`, so hosts can
-/// keep `&'static ThemePack` in settings, list packs in a picker and switch at
-/// runtime without matching on crate names.
+/// Каждый крейт-пак публикует `pub static PACK: ThemePack`, так что хост
+/// хранит `&'static ThemePack` в настройках, показывает паки в списке и
+/// переключает их в рантайме без `match` по крейтам.
 #[derive(Debug, Clone, Copy)]
 pub struct ThemePack {
-    /// Stable identifier for settings files (`"night-rider"`).
+    /// Стабильный идентификатор для настроек (`"night-rider"`).
     pub id: &'static str,
-    /// Display name for pickers (`"Night Rider"`).
+    /// Отображаемое имя (`"Night Rider"`).
     pub name: &'static str,
     pub palette: ThemePalette,
-    /// Tileable backdrop PNG, if the pack ships one.
+    /// Тайловый PNG-фон, если пак его поставляет (фича `canvas` пака).
     pub canvas_png: Option<&'static [u8]>,
 }
 
-/// Packs are identified by [`ThemePack::id`]: comparing two packs compares
-/// identity, not the (float-carrying) palette.
+/// Паки сравниваются по [`ThemePack::id`]: это сравнение идентичности, а не
+/// палитры (в ней есть `f32`).
 impl PartialEq for ThemePack {
     fn eq(&self, other: &Self) -> bool {
         self.id == other.id
@@ -95,12 +267,12 @@ impl std::hash::Hash for ThemePack {
 }
 
 impl ThemePack {
-    /// Apply this pack's palette to the context.
+    /// Применить палитру пака к контексту (см. [`apply`]).
     pub fn apply(&self, ctx: &egui::Context) {
         apply(ctx, &self.palette);
     }
 
-    /// Build `Visuals` without touching the context.
+    /// Собрать `Visuals`, не трогая контекст.
     #[must_use]
     pub fn visuals(&self) -> Visuals {
         visuals(&self.palette)
@@ -112,24 +284,37 @@ impl ThemePack {
     }
 }
 
-/// Apply palette to the egui context (theme preference + widget visuals).
+/// Применить палитру к контексту: предпочтение темы + `Visuals`.
+///
+/// Меняется **только** `Style::visuals` (в тёмном и светлом стилях) —
+/// шрифты, отступы и настройки взаимодействия потребителя сохраняются.
+/// Плотные отступы паков — отдельно, [`compact_spacing`].
 pub fn apply(ctx: &egui::Context, t: &ThemePalette) {
-    let mut style = Style::default();
-    style.visuals = visuals(t);
-    style.spacing.item_spacing = egui::vec2(6.0, 4.0);
-    style.spacing.button_padding = egui::vec2(8.0, 4.0);
-    style.spacing.window_margin = egui::Margin::same(8);
-    style.interaction.tooltip_delay = 0.3;
-
+    let v = visuals(t);
     ctx.set_theme(if t.is_dark {
         ThemePreference::Dark
     } else {
         ThemePreference::Light
     });
-    ctx.all_styles_mut(|s| *s = style.clone());
+    ctx.all_styles_mut(|s| s.visuals = v.clone());
 }
 
-/// Build egui [`Visuals`] from a palette (no context mutation).
+/// Плотные отступы, под которые рисовались паки (раньше их ставил
+/// [`apply`], затирая стиль потребителя). Вызывайте явно:
+///
+/// ```
+/// # let ctx = egui::Context::default();
+/// ctx.all_styles_mut(egui_theme::compact_spacing);
+/// ```
+pub fn compact_spacing(style: &mut Style) {
+    style.spacing.item_spacing = egui::vec2(6.0, 4.0);
+    style.spacing.button_padding = egui::vec2(8.0, 4.0);
+    style.spacing.window_margin = egui::Margin::same(8);
+    style.interaction.tooltip_delay = 0.3;
+}
+
+/// Собрать [`Visuals`] из палитры (контекст не меняется).
+#[must_use]
 pub fn visuals(t: &ThemePalette) -> Visuals {
     let mut v = if t.is_dark {
         Visuals::dark()
@@ -144,14 +329,14 @@ pub fn visuals(t: &ThemePalette) -> Visuals {
     let ink_dim = t.ink_dim.to_color32();
     let muted = t.muted.to_color32();
     let accent = t.accent.to_color32();
+    // NaN не протекает: `clamp` NaN → NaN, `as u8` NaN → 0.
     let radius = CornerRadius::same(t.corner.round().clamp(0.0, 8.0) as u8);
-    let sel_a = if t.is_dark { 70 } else { 48 };
 
     v.dark_mode = t.is_dark;
-    // No global `override_text_color`: it would flatten text over every widget
-    // state (hover/active/disabled look identical) and shadow the per-state
-    // `fg_stroke` set below. Plain text comes from `noninteractive`, "weak"
-    // text from `weak_text_color`.
+    // Без глобального `override_text_color`: он сплющил бы текст во всех
+    // состояниях (hover/active/disabled одинаковы) и перекрыл бы `fg_stroke`
+    // по состояниям ниже. Обычный текст — из `noninteractive`, «слабый» —
+    // из `weak_text_color`.
     v.override_text_color = None;
     v.weak_text_color = Some(muted);
     v.panel_fill = ground;
@@ -162,11 +347,14 @@ pub fn visuals(t: &ThemePalette) -> Visuals {
     v.extreme_bg_color = well;
     v.faint_bg_color = surface;
     v.code_bg_color = well;
-    v.hyperlink_color = accent;
+    v.hyperlink_color = t.link().to_color32();
     v.warn_fg_color = t.warn.to_color32();
     v.error_fg_color = t.danger.to_color32();
-    v.selection.bg_fill = t.accent.alpha(sel_a).to_color32();
-    v.selection.stroke = Stroke::new(1.0, accent);
+    v.selection.bg_fill = t.selection_fill();
+    // `selection.stroke` — это цвет текста на выделении (и рамка поля в
+    // фокусе), а не акцентная линия: акцент на полупрозрачном акценте
+    // давал контраст ~2:1.
+    v.selection.stroke = Stroke::new(1.0, t.selection_ink.to_color32());
 
     for w in [
         &mut v.widgets.noninteractive,
@@ -182,31 +370,20 @@ pub fn visuals(t: &ThemePalette) -> Visuals {
         w.bg_stroke = Stroke::new(1.0, hair);
     }
 
-    // Plain labels and panel text.
+    // Обычные подписи и текст панелей.
     v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, ink);
-    // Idle interactive widgets are a touch dimmer, hover/active go full ink.
+    // Интерактивные в покое чуть тусклее, hover/active — полный ink.
     v.widgets.inactive.fg_stroke = Stroke::new(1.0, ink_dim);
     v.widgets.hovered.fg_stroke = Stroke::new(1.0, ink);
     v.widgets.active.fg_stroke = Stroke::new(1.0, ink);
     v.widgets.open.fg_stroke = Stroke::new(1.0, ink);
-    v.widgets.hovered.bg_fill = mix(surface, accent, if t.is_dark { 0.12 } else { 0.08 });
+    v.widgets.hovered.bg_fill = t.hover_fill();
     v.widgets.hovered.bg_stroke = Stroke::new(1.0, t.accent.alpha(160).to_color32());
-    v.widgets.active.bg_fill = mix(surface, accent, if t.is_dark { 0.22 } else { 0.14 });
+    v.widgets.active.bg_fill = t.active_fill();
     v.widgets.active.bg_stroke = Stroke::new(1.0, accent);
     v.widgets.open.bg_stroke = Stroke::new(1.0, accent);
 
     v
-}
-
-fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
-    let t = t.clamp(0.0, 1.0);
-    let lerp = |x: u8, y: u8| -> u8 { ((x as f32) * (1.0 - t) + (y as f32) * t).round() as u8 };
-    Color32::from_rgba_unmultiplied(
-        lerp(a.r(), b.r()),
-        lerp(a.g(), b.g()),
-        lerp(a.b(), b.b()),
-        255,
-    )
 }
 
 #[cfg(test)]
@@ -223,6 +400,7 @@ mod tests {
             ink_dim: Rgba8::rgb(0xAA, 0xAA, 0xAA),
             muted: Rgba8::rgb(0x66, 0x66, 0x66),
             accent: Rgba8::rgb(0, 0, 0xFF),
+            selection_ink: Rgba8::rgb(0xEE, 0xEE, 0xFF),
             cta: Rgba8::rgb(0, 0, 0xFF),
             cta_ink: Rgba8::rgb(0xFF, 0xFF, 0xFF),
             ok: Rgba8::rgb(0, 0xFF, 0),
@@ -242,6 +420,14 @@ mod tests {
         assert_eq!(v.widgets.noninteractive.fg_stroke.color, t.ink.to_color32());
         assert_eq!(v.widgets.inactive.fg_stroke.color, t.ink_dim.to_color32());
         assert_eq!(v.weak_text_color, Some(t.muted.to_color32()));
+    }
+
+    #[test]
+    fn selection_text_uses_selection_ink() {
+        let t = sample(true);
+        let v = visuals(&t);
+        assert_eq!(v.selection.stroke.color, t.selection_ink.to_color32());
+        assert_eq!(v.selection.bg_fill, t.selection_fill());
     }
 
     #[test]
@@ -284,5 +470,68 @@ mod tests {
     fn light_mode_flag() {
         let v = visuals(&sample(false));
         assert!(!v.dark_mode);
+    }
+
+    #[test]
+    fn apply_keeps_consumer_style() {
+        let ctx = egui::Context::default();
+        ctx.all_styles_mut(|s| {
+            s.spacing.item_spacing = egui::vec2(21.0, 13.0);
+            s.interaction.tooltip_delay = 1.5;
+            s.override_text_style = Some(egui::TextStyle::Monospace);
+        });
+        apply(&ctx, &sample(true));
+        ctx.all_styles_mut(|s| {
+            assert_eq!(s.spacing.item_spacing, egui::vec2(21.0, 13.0));
+            assert_eq!(s.interaction.tooltip_delay, 1.5);
+            assert_eq!(s.override_text_style, Some(egui::TextStyle::Monospace));
+            assert_eq!(s.visuals.panel_fill, Color32::BLACK, "visuals применены");
+        });
+    }
+
+    #[test]
+    fn wcag_reference_values() {
+        let white = Rgba8::rgb(255, 255, 255);
+        let black = Rgba8::rgb(0, 0, 0);
+        assert!((contrast_ratio(white, black) - 21.0).abs() < 1e-3);
+        assert!((contrast_ratio(white, white) - 1.0).abs() < 1e-6);
+        // Эталон: #767676 на белом — 4.54:1.
+        let gray = Rgba8::rgb(0x76, 0x76, 0x76);
+        assert!((contrast_ratio(gray, white) - 4.54).abs() < 0.01);
+        assert_eq!(contrast_ratio(gray, white), contrast_ratio(white, gray));
+    }
+
+    #[test]
+    fn over_and_mix_agree() {
+        // Акцент с альфой `hover_mix` поверх surface — это ровно hover_fill.
+        let t = sample(true);
+        let a = (t.hover_mix() * 255.0).round() as u8;
+        let composed = t.accent.alpha(a).over(t.surface);
+        let direct = t.hover_fill();
+        assert!((i16::from(composed.2) - i16::from(direct.b())).abs() <= 1);
+        assert_eq!(Rgba8::rgb(10, 20, 30).over(Rgba8::rgb(0, 0, 0)).3, 255);
+    }
+
+    #[test]
+    fn readable_on_reaches_threshold_or_pole() {
+        let bg = Rgba8::rgb(0x30, 0x30, 0x30);
+        let c = readable_on(Rgba8::rgb(0x47, 0x6B, 0xA2), &[bg], 4.5);
+        assert!(contrast_ratio(c, bg) >= 4.5);
+        // Уже читаемый цвет не трогаем.
+        let ink = Rgba8::rgb(0xF0, 0xF0, 0xF0);
+        assert_eq!(readable_on(ink, &[bg], 4.5), ink);
+        // Недостижимый порог — полюс.
+        assert_eq!(readable_on(ink, &[bg], 99.0), Rgba8::rgb(255, 255, 255));
+        // Пустой список фонов — любой цвет читаем.
+        assert_eq!(readable_on(ink, &[], 4.5), ink);
+    }
+
+    #[test]
+    fn mix_is_clamped_and_nan_safe() {
+        let a = Rgba8::rgb(0, 0, 0);
+        let b = Rgba8::rgb(200, 100, 50);
+        assert_eq!(mix(a, b, 2.0), Color32::from_rgb(200, 100, 50));
+        assert_eq!(mix(a, b, -1.0), Color32::BLACK);
+        assert_eq!(mix(a, b, f32::NAN), Color32::BLACK);
     }
 }
