@@ -144,7 +144,7 @@ fn draw_table<C: ?Sized, R: TableRowCtx<C>>(
     if let Some(src) = state.scroll_anchor.take()
         && let Some(pos) = view.position(src)
     {
-        state.scroll_row = pos as f32 + state.scroll_row.fract();
+        state.scroll_row = pos as f64 + state.scroll_row.fract();
     }
 
     // Отбраковать выделения, вышедшие за границу (строк стало меньше).
@@ -195,18 +195,18 @@ fn draw_table<C: ?Sized, R: TableRowCtx<C>>(
     {
         let rows_fitting = (body_h / row_h).floor().max(1.0);
         // Целая строка — иначе текст на дробных пикселях мылится.
-        state.scroll_row = ((pos as f32) - (rows_fitting / 2.0).floor()).max(0.0);
+        state.scroll_row = (pos as f64 - f64::from((rows_fitting / 2.0).floor())).max(0.0);
     }
 
     // ── (5) Прокрутка колесом. Ограничение диапазона. ───────────────────
     if ui.rect_contains_pointer(body_rect) {
         let dy = ui.input(|i| i.smooth_scroll_delta.y);
         if dy.abs() > 0.0 {
-            state.scroll_row -= dy / row_h;
+            state.scroll_row -= f64::from(dy / row_h);
         }
     }
     let rows_fitting = (body_h / row_h).floor().max(0.0);
-    let max_scroll_row = (n as f32 - rows_fitting).max(0.0);
+    let max_scroll_row = (n as f64 - f64::from(rows_fitting)).max(0.0);
 
     // Auto-scroll follow-newest: если пользователь на прошлом кадре был на
     // дне и число строк выросло (streaming append), догоняем.
@@ -223,8 +223,19 @@ fn draw_table<C: ?Sized, R: TableRowCtx<C>>(
     } else {
         state.scroll_row
     };
-    let scroll_y = draw_row * row_h;
-    let range = visible_rows(scroll_y, body_h, row_h, n);
+    // Целая верхняя строка `origin` + доля строки в px: Y на экране
+    // считается от `origin` малыми f32, а не `i * row_h` всей таблицы — у
+    // f32 на миллионах строк шаг значения доходит до десятков px, и строки
+    // съезжали и слипались (VECTRE-FEEDBACK 2026-09-24, egui-listing).
+    let origin = draw_row.floor() as usize;
+    let scroll_y = ((draw_row - origin as f64) * f64::from(row_h)) as f32;
+    let range = {
+        let r = visible_rows(scroll_y, body_h, row_h, n.saturating_sub(origin));
+        VisibleRange {
+            first: origin + r.first,
+            last: origin + r.last,
+        }
+    };
 
     // Отметить, был ли пользователь на дне В КОНЦЕ этого кадра —
     // для использования следующим кадром. Порог 0.5 строки, чтобы
@@ -265,7 +276,7 @@ fn draw_table<C: ?Sized, R: TableRowCtx<C>>(
     state.edit_drawn = false;
     draw_body(
         ui, id, &painter, body_rect, view, rows, ctx, &vis_cols, &col_xs, cols, cfg, theme, state,
-        row_h, range, scroll_y, events,
+        row_h, range, scroll_y, origin, events,
     );
     finish_undrawn_editor(view, rows, cols, state, range, events);
 
@@ -464,6 +475,7 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>>(
     row_h: f32,
     range: VisibleRange,
     scroll_y: f32,
+    origin: usize,
     events: &mut TableEvents,
 ) {
     let mut cell_buf = String::with_capacity(96);
@@ -481,7 +493,8 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>>(
         let Some(src_i) = view.get(display_i) else {
             continue;
         };
-        let y0 = rect.top() + display_i as f32 * row_h - scroll_y;
+        // От `origin` — малые числа при любом числе строк (display_i ≥ origin).
+        let y0 = rect.top() + (display_i - origin) as f32 * row_h - scroll_y;
         let y1 = y0 + row_h;
         if y1 <= rect.top() || y0 >= rect.bottom() {
             continue;
@@ -669,7 +682,7 @@ fn handle_keyboard<C: ?Sized, R: TableRowCtx<C>>(
     cfg: &TableConfig,
     state: &mut TableState,
     page_rows: usize,
-    max_scroll_row: f32,
+    max_scroll_row: f64,
     events: &mut TableEvents,
 ) {
     let n = view.len();
@@ -755,13 +768,13 @@ fn cursor_display(state: &mut TableState, view: ViewRef<'_>, generation: u64) ->
     Some(d)
 }
 
-fn ensure_visible(state: &mut TableState, disp: usize, page_rows: usize, max_scroll_row: f32) {
+fn ensure_visible(state: &mut TableState, disp: usize, page_rows: usize, max_scroll_row: f64) {
     let top = state.scroll_row;
-    let bottom = top + page_rows as f32 - 1.0;
-    if (disp as f32) < top {
-        state.scroll_row = (disp as f32).clamp(0.0, max_scroll_row);
-    } else if (disp as f32) > bottom {
-        state.scroll_row = ((disp as f32) - (page_rows as f32 - 1.0)).clamp(0.0, max_scroll_row);
+    let bottom = top + page_rows as f64 - 1.0;
+    if (disp as f64) < top {
+        state.scroll_row = (disp as f64).clamp(0.0, max_scroll_row);
+    } else if (disp as f64) > bottom {
+        state.scroll_row = ((disp as f64) - (page_rows as f64 - 1.0)).clamp(0.0, max_scroll_row);
     }
 }
 

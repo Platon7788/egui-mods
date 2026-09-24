@@ -272,17 +272,17 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
         && let Some(pos) = flat.iter().position(|r| r.node == target)
     {
         let rows_fitting = (body_h / row_h).floor().max(1.0);
-        state.scroll_row = ((pos as f32) - (rows_fitting / 2.0).floor()).max(0.0);
+        state.scroll_row = (pos as f64 - f64::from((rows_fitting / 2.0).floor())).max(0.0);
     }
 
     if ui.rect_contains_pointer(body_rect) {
         let dy = ui.input(|i| i.smooth_scroll_delta.y);
         if dy.abs() > 0.0 {
-            state.scroll_row -= dy / row_h;
+            state.scroll_row -= f64::from(dy / row_h);
         }
     }
     let rows_fitting = (body_h / row_h).floor().max(0.0);
-    let max_scroll_row = (n as f32 - rows_fitting).max(0.0);
+    let max_scroll_row = (n as f64 - f64::from(rows_fitting)).max(0.0);
     if cfg.auto_scroll_on_append && state.at_bottom && n > state.last_row_count {
         state.scroll_row = max_scroll_row;
     }
@@ -292,8 +292,19 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
     } else {
         state.scroll_row
     };
-    let scroll_y = draw_row * row_h;
-    let range = visible_rows(scroll_y, body_h, row_h, n);
+    // Целая верхняя строка `origin` + доля строки в px: Y на экране
+    // считается от `origin` малыми f32, а не `i * row_h` всего плоского
+    // вида — у f32 на миллионах узлов шаг значения доходит до десятков px,
+    // и строки съезжали и слипались (VECTRE-FEEDBACK 2026-09-24).
+    let origin = draw_row.floor() as usize;
+    let scroll_y = ((draw_row - origin as f64) * f64::from(row_h)) as f32;
+    let range = {
+        let r = visible_rows(scroll_y, body_h, row_h, n.saturating_sub(origin));
+        VisibleRange {
+            first: origin + r.first,
+            last: origin + r.last,
+        }
+    };
     state.at_bottom = state.scroll_row >= max_scroll_row - 0.5;
     state.last_row_count = n;
 
@@ -327,7 +338,7 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
     state.edit_drawn = false;
     let toggled = draw_body(
         ui, id, &painter, body_rect, flat, arena, ctx, &vis_cols, &col_xs, cols, cfg, theme, state,
-        row_h, range, scroll_y, events,
+        row_h, range, scroll_y, origin, events,
     );
     if let Some(nid) = toggled {
         set_expanded(arena, state, filtering, flat, nid, None, events);
@@ -454,6 +465,7 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
     row_h: f32,
     range: VisibleRange,
     scroll_y: f32,
+    origin: usize,
     events: &mut TreeEvents,
 ) -> Option<NodeId> {
     let mut cell_buf = String::with_capacity(96);
@@ -470,7 +482,8 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
         let Some(&row) = flat.get(display_i) else {
             continue;
         };
-        let y0 = body_rect.top() + display_i as f32 * row_h - scroll_y;
+        // От `origin` — малые числа при любом числе узлов (display_i ≥ origin).
+        let y0 = body_rect.top() + (display_i - origin) as f32 * row_h - scroll_y;
         let y1 = y0 + row_h;
         if y1 <= body_rect.top() || y0 >= body_rect.bottom() {
             continue;
@@ -761,7 +774,7 @@ fn move_cursor(
     disp: usize,
     shift: bool,
     page_rows: usize,
-    max_scroll_row: f32,
+    max_scroll_row: f64,
     events: &mut TreeEvents,
 ) {
     let Some(row) = flat.get(disp) else {
@@ -781,11 +794,11 @@ fn move_cursor(
     }
     state.cursor = Some(id);
     state.cursor_disp = Some((id, state.flat.generation, disp));
-    let d = disp as f32;
+    let d = disp as f64;
     if d < state.scroll_row {
         state.scroll_row = d.clamp(0.0, max_scroll_row);
-    } else if d > state.scroll_row + page_rows as f32 - 1.0 {
-        state.scroll_row = (d - (page_rows as f32 - 1.0)).clamp(0.0, max_scroll_row);
+    } else if d > state.scroll_row + page_rows as f64 - 1.0 {
+        state.scroll_row = (d - (page_rows as f64 - 1.0)).clamp(0.0, max_scroll_row);
     }
 }
 
@@ -799,7 +812,7 @@ fn handle_keys<C: ?Sized, T: TreeNodeCtx<C>>(
     state: &mut TreeState,
     flat: &[FlatRow],
     page_rows: usize,
-    max_scroll_row: f32,
+    max_scroll_row: f64,
     filtering: bool,
     events: &mut TreeEvents,
 ) {

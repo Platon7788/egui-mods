@@ -26,7 +26,9 @@ pub struct TableState {
     pub(crate) row_mask: Option<Arc<[bool]>>,
     /// Верхняя видимая строка (в позициях отображения) как float — так
     /// `scroll_to_row` даёт точный «прыжок», а колесо копится дробно.
-    pub(crate) scroll_row: f32,
+    /// `f64`: у `f32` на десятках миллионов строк шаг значения — несколько
+    /// строк, и малые шаги колеса и прыжки терялись.
+    pub(crate) scroll_row: f64,
     /// Одна отложенная команда «прокрутить к строке» — обрабатывается на
     /// ближайшем кадре и очищается.
     pub(crate) scroll_to: Option<usize>,
@@ -83,14 +85,14 @@ impl TableState {
     /// состояния после `row_h == 0`.
     #[must_use]
     #[doc(hidden)]
-    pub fn scroll_row_debug(&self) -> f32 {
+    pub fn scroll_row_debug(&self) -> f64 {
         self.scroll_row
     }
 
     /// Задать позицию прокрутки напрямую (в позициях отображения). Для
     /// тестов; потребителю — [`Self::scroll_to_row`].
     #[doc(hidden)]
-    pub fn set_scroll_row_debug(&mut self, row: f32) {
+    pub fn set_scroll_row_debug(&mut self, row: f64) {
         self.scroll_row = row;
     }
 
@@ -505,7 +507,7 @@ impl TableState {
             None => match self.index.view_ref() {
                 ViewRef::Identity(_) => {
                     let above = victims_before(top_i);
-                    self.scroll_row = (self.scroll_row - above as f32).max(0.0);
+                    self.scroll_row = (self.scroll_row - above as f64).max(0.0);
                     return;
                 }
                 v @ ViewRef::Mapped(..) => v.get(top_i),
@@ -622,7 +624,7 @@ mod tests {
             }
         }
         assert!(!rep.is_empty() && rep.victims().iter().all(|&v| v < 50));
-        let k = rep.len() as f32;
+        let k = rep.len() as f64;
         st.apply_eviction(&rep);
         assert_eq!(
             st.scroll_row,

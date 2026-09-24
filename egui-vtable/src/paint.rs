@@ -920,8 +920,8 @@ pub fn draw_scrollbar(
     total_rows: usize,
     rows_fitting: f32,
     theme: &TableTheme,
-    scroll_row: &mut f32,
-    max_scroll_row: f32,
+    scroll_row: &mut f64,
+    max_scroll_row: f64,
 ) {
     painter.rect_filled(
         rect,
@@ -934,7 +934,8 @@ pub fn draw_scrollbar(
     let track_h = rect.height();
     let thumb_ratio = (rows_fitting / total_rows as f32).clamp(0.05, 1.0);
     let thumb_h = (track_h * thumb_ratio).max(24.0).min(track_h);
-    let progress = (*scroll_row / max_scroll_row).clamp(0.0, 1.0);
+    // Доля — в `f64` (строки), на экран — уже малое `f32`.
+    let progress = (*scroll_row / max_scroll_row).clamp(0.0, 1.0) as f32;
     let thumb_top = rect.top() + progress * (track_h - thumb_h);
 
     // Дорожка регистрируется первой — ползунок поверх неё побеждает.
@@ -963,9 +964,9 @@ pub fn draw_scrollbar(
 
     if thumb_resp.dragged() {
         let dy = thumb_resp.drag_delta().y;
-        let pixels_per_row = (track_h - thumb_h) / max_scroll_row.max(1.0);
+        let pixels_per_row = f64::from(track_h - thumb_h) / max_scroll_row.max(1.0);
         if pixels_per_row > 0.0 && dy.abs() > 0.0 {
-            *scroll_row = (*scroll_row + dy / pixels_per_row).clamp(0.0, max_scroll_row);
+            *scroll_row = (*scroll_row + f64::from(dy) / pixels_per_row).clamp(0.0, max_scroll_row);
         }
     }
     // Клик по дорожке мимо ползунка — прыжок на страницу.
@@ -974,7 +975,8 @@ pub fn draw_scrollbar(
         && !thumb_rect.contains(p)
     {
         let dir = if p.y < thumb_top { -1.0 } else { 1.0 };
-        *scroll_row = (*scroll_row + dir * rows_fitting.max(1.0)).clamp(0.0, max_scroll_row);
+        *scroll_row =
+            (*scroll_row + dir * f64::from(rows_fitting.max(1.0))).clamp(0.0, max_scroll_row);
     }
 }
 

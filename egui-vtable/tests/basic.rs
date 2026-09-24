@@ -1067,3 +1067,87 @@ fn filtered_len_matches_rendered_rows_in_same_frame() {
         assert_eq!(state.visible_len(), n);
     }
 }
+
+// ─── Огромные таблицы: геометрия не зависит от числа строк ────────────
+
+/// Строка-номер: 4 байта, чтобы миллионы строк не стоили памяти.
+struct Num(u32);
+
+impl TableRow for Num {
+    fn cell(&self, _col: usize, out: &mut String) {
+        out.clear();
+        use std::fmt::Write;
+        let _ = write!(out, "{:08}", self.0);
+    }
+
+    fn compare(&self, other: &Self, _col: usize) -> Ordering {
+        self.0.cmp(&other.0)
+    }
+
+    fn matches(&self, _needle: &str) -> bool {
+        true
+    }
+}
+
+/// Регрессия (VECTRE-FEEDBACK 2026-09-24, та же в egui-listing): Y строки
+/// считался в f32 в пикселях всей таблицы (`i * row_h - scroll_y`), и на
+/// миллионах строк шаг f32 сдвигал строки на пиксели, а дальше клал их
+/// группами на один Y. Каждая видимая строка — на своём Y ровно через
+/// `row_h`, номера подряд, цель прокрутки нарисована.
+#[test]
+fn huge_table_far_scroll_paints_one_row_per_y() {
+    const N: u32 = 8_000_000;
+    let rows: Vec<Num> = (0..N).map(Num).collect();
+    let cols = vec![ColumnDef::new("n").fixed(120.0).mono(true)];
+    let cfg = TableConfig {
+        row_h: 18.0,
+        header: false,
+        ..Default::default()
+    };
+    let theme = theme();
+    let rig = rig(Vec2::new(400.0, 400.0));
+    for target in [7_654_321u32, N - 3, 1_000_003] {
+        let mut state = TableState::new();
+        state.scroll_to_row(target as usize);
+        let mut out = None;
+        for _ in 0..2 {
+            out = Some(rig.frame(vec![], |ui| {
+                virtual_table(
+                    ui,
+                    Id::new("huge"),
+                    &rows,
+                    0,
+                    &cols,
+                    &cfg,
+                    &theme,
+                    &mut state,
+                );
+            }));
+        }
+        let mut painted: Vec<(f32, u32)> = out
+            .unwrap()
+            .text_hits()
+            .into_iter()
+            .filter_map(|t| Some((t.pos.y, t.text.parse().ok()?)))
+            .collect();
+        painted.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert!(
+            painted.len() > 10,
+            "{target}: мало строк: {}",
+            painted.len()
+        );
+        for w in painted.windows(2) {
+            assert!(
+                (w[1].0 - w[0].0 - 18.0).abs() < 0.01 && w[1].1 == w[0].1 + 1,
+                "{target}: строки {:?} и {:?} — шаг {} px, ждали 18",
+                w[0],
+                w[1],
+                w[1].0 - w[0].0
+            );
+        }
+        assert!(
+            painted.iter().any(|&(_, v)| v == target),
+            "{target}: цель не нарисована"
+        );
+    }
+}

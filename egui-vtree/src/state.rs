@@ -21,7 +21,9 @@ pub struct TreeState {
     /// Кэш позиции курсора в плоском виде: `(курсор, поколение кэша,
     /// позиция)` — поиск O(n) только на клавишах навигации.
     pub(crate) cursor_disp: Option<(NodeId, u64, usize)>,
-    pub(crate) scroll_row: f32,
+    /// Верхняя видимая строка плоского вида (дробная — колесо). `f64`: у
+    /// `f32` на миллионах узлов шаг значения — доли и целые строки.
+    pub(crate) scroll_row: f64,
     pub(crate) scroll_to: Option<NodeId>,
     /// Ключ сортировки: `(колонка, по возрастанию)`. Сортируются братья
     /// внутри каждого родителя.
@@ -109,7 +111,7 @@ impl TreeState {
     /// состояния после плохого `row_h`.
     #[must_use]
     #[doc(hidden)]
-    pub fn debug_scroll_row(&self) -> f32 {
+    pub fn debug_scroll_row(&self) -> f64 {
         self.scroll_row
     }
 
