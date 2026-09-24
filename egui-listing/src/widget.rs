@@ -16,13 +16,16 @@ use crate::events::ListingEvents;
 use crate::keymap::KeyMap;
 use crate::source::ListingSource;
 use crate::state::GalleyKeys;
-use crate::state::{ListingState, PendingGoto};
+use crate::state::{LineAnchor, ListingState, PendingGoto, SelRun};
 use crate::theme::ListingTheme;
-use crate::types::{HintKind, Line, LineContext, LineKind, LineMark, TagKind, TokenClass};
+use crate::types::{HintKind, Line, LineContext, LineKind, LineMark, TagKind};
 use crate::xref::assign_lanes_into;
 use egui::epaint::Galley;
 use egui::epaint::text::{LayoutJob, TextFormat};
 use egui::{Color32, CornerRadius, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui_mods_core::color::blend_opaque;
+use egui_mods_core::sanitize::{clamp_or, finite_or, non_negative_or};
+use egui_mods_core::text::{ink_center_y, zoomed_font_size};
 use egui_mods_core::visible_rows;
 use std::sync::Arc;
 
@@ -48,11 +51,15 @@ const PROGRESS_H: f32 = 2.0;
 ///
 /// Y-функции ([`Geometry::row_y`], [`Geometry::line_at_y`],
 /// [`Geometry::row_rect`]) при выключенном `wrap_comments` — линейные по
-/// `line * row_h`. При включённом — консультируются с
-/// [`crate::state::LineCache::row_spans`] на видимом окне: строка
-/// [`crate::LineKind::Comment`] может занимать несколько базовых `row_h`
-/// подряд. Строки вне кэша ведут себя как span-1 (fallback), стрелки xref
-/// с концами за клипом приемлемо теряют пиксель-точность.
+/// `line * row_h`. При включённом — консультируются с префиксными суммами
+/// [`crate::state::LineCache::row_spans`] на видимом окне (O(1) / O(log k)):
+/// строка [`crate::LineKind::Comment`] может занимать несколько базовых
+/// `row_h` подряд. Строки вне кэша ведут себя как span-1 (fallback),
+/// стрелки xref с концами за клипом приемлемо теряют пиксель-точность.
+///
+/// Якорь многострочной строки — её **первая** visual-строка: там центр
+/// для текста колонок, гаттера, пилюли, тега, стрелок и хит-теста;
+/// продолжение комментария идёт вниз с шагом `row_h`.
 #[derive(Clone, Debug)]
 pub(crate) struct Geometry {
     pub body: Rect,
@@ -100,34 +107,27 @@ impl Geometry {
     /// Y верхней грани строки `line` при данной прокрутке.
     ///
     /// При wrapping учитывает суммарный row-span всех строк от верха
-    /// окна до `line`. Для строк ВНЕ кэша (курсор снаружи, поиск
-    /// адреса) — линейный fallback; на клипе это невидимо.
+    /// окна до `line` (префиксная сумма, O(1)). Для строк ВЫШЕ кэша —
+    /// линейный fallback, НИЖЕ — линейный с учётом всех лишних строк
+    /// кэша; на клипе это невидимо.
     #[inline]
     pub fn row_y(&self, scroll_y: f32, line: usize, cache: &crate::state::LineCache) -> f32 {
         let base = self.body.top() + line as f32 * self.row_h - scroll_y;
-        // Быстрая ветка: без wrapping. row_spans пустой ⇒ все =1 ⇒ delta 0.
-        if cache.row_spans.is_empty() {
-            return base;
-        }
-        let first = cache.first;
-        // За пределами кэша — fallback, чтобы стрелки/скролл не паниковали.
-        if line < first {
-            return base;
-        }
-        let end = first + cache.row_spans.len();
-        let stop = line.min(end);
-        // Дополнительные строки, накопленные wrapped-строками от first до line-1.
-        let mut extra: u32 = 0;
-        for k in 0..(stop - first) {
-            extra += cache.row_spans[k].saturating_sub(1);
-        }
-        base + extra as f32 * self.row_h
+        base + cache.extra_rows_before(line) as f32 * self.row_h
+    }
+
+    /// Центр по Y первой visual-строки `line` — общий якорь текста,
+    /// гаттера, стрелок и хит-теста.
+    #[inline]
+    pub fn anchor_y(&self, scroll_y: f32, line: usize, cache: &crate::state::LineCache) -> f32 {
+        self.row_y(scroll_y, line, cache) + self.row_h * 0.5
     }
 
     /// Индекс логической строки под координатой `y` (без проверки на `n`).
     ///
-    /// При wrapping идёт по кэшу инкрементально — клик по любой visual-
-    /// строке wrapped-комментария попадает в его логическую строку.
+    /// При wrapping ищет по префиксным суммам кэша (O(log k)) — клик по
+    /// любой visual-строке wrapped-комментария попадает в его логическую
+    /// строку.
     #[inline]
     pub fn line_at_y(
         &self,
@@ -139,25 +139,37 @@ impl Geometry {
             return None;
         }
         let rel = y - self.body.top() + scroll_y;
-        if rel < 0.0 {
+        if rel < 0.0 || self.row_h <= 0.0 {
             return None;
         }
-        if cache.row_spans.is_empty() {
-            return Some((rel / self.row_h).floor() as usize);
-        }
-        // Инкрементально ищем строку, чей visual-диапазон содержит rel.
+        // Visual-строка документа в линейной модели.
+        let v = (rel / self.row_h).floor() as usize;
         let first = cache.first;
-        let mut y0 = first as f32 * self.row_h;
-        for (k, &span) in cache.row_spans.iter().enumerate() {
-            let h = span.max(1) as f32 * self.row_h;
-            if rel < y0 + h {
-                return Some(first + k);
+        let Some(vr) = v.checked_sub(first) else {
+            // Выше кэша — линейно.
+            return Some(v);
+        };
+        let len = cache.row_spans.len();
+        // Visual-строка, с которой начинается слот k: k + лишние до него.
+        let top_of = |k: usize| k + cache.row_extra.get(k).copied().unwrap_or(0) as usize;
+        // Последний слот k ∈ [0, len], начинающийся не ниже vr: бинарный
+        // поиск по монотонной `top_of` (top_of(0) = 0 ≤ vr всегда).
+        let (mut lo, mut hi) = (0usize, len + 1);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if top_of(mid) <= vr {
+                lo = mid + 1;
+            } else {
+                hi = mid;
             }
-            y0 += h;
         }
-        // За пределами кэша — как обычная строка того же row_h.
-        let past = ((rel - y0) / self.row_h).floor() as usize;
-        Some(first + cache.row_spans.len() + past)
+        let k = lo.saturating_sub(1);
+        if k < len {
+            Some(first + k)
+        } else {
+            // За пределами кэша — как обычные строки того же row_h.
+            Some(first + len + (vr - top_of(len)))
+        }
     }
 
     /// Прямоугольник строки во всю ширину body (высота = span × row_h).
@@ -170,6 +182,35 @@ impl Geometry {
             Pos2::new(self.body.right(), y0 + span * self.row_h),
         )
     }
+
+    /// Прямоугольник только первой visual-строки `line` (высота `row_h`) —
+    /// для однострочных overlay (редактор).
+    #[inline]
+    pub fn first_row_rect(
+        &self,
+        scroll_y: f32,
+        line: usize,
+        cache: &crate::state::LineCache,
+    ) -> Rect {
+        let y0 = self.row_y(scroll_y, line, cache);
+        Rect::from_min_max(
+            Pos2::new(self.body.left(), y0),
+            Pos2::new(self.body.right(), y0 + self.row_h),
+        )
+    }
+}
+
+/// Размер шрифта по умолчанию, если в конфиге/состоянии не число.
+const FONT_FALLBACK: f32 = 13.0;
+
+/// Эффективный размер шрифта: пользовательский (Ctrl+wheel) приоритетнее
+/// конфига; NaN/∞ не проходят (`f32::clamp` пропускает NaN насквозь —
+/// дальше NaN-геометрия и пустой кадр).
+fn effective_font_size(state: &ListingState, cfg: &ListingConfig) -> f32 {
+    let f = state
+        .font_size
+        .map_or(cfg.font_size, |f| finite_or(f, cfg.font_size));
+    clamp_or(f, FONT_MIN, FONT_MAX, FONT_FALLBACK)
 }
 
 /// Отрисовать листинг и обработать ввод. Возвращает события за кадр.
@@ -206,25 +247,54 @@ pub fn listing(
     // Масштаб применяем ДО расчёта геометрии, чтобы кадр был согласован.
     if cfg.font_zoom && ui.rect_contains_pointer(outer_rect) {
         let z = ui.input(|i| i.zoom_delta());
-        if (z - 1.0).abs() > f32::EPSILON {
-            let cur = state.font_size.unwrap_or(cfg.font_size);
-            let next = ((cur * z) * 2.0).round() / 2.0;
-            state.font_size = Some(next.clamp(FONT_MIN, FONT_MAX));
+        let cur = effective_font_size(state, cfg);
+        if let Some(next) = zoomed_font_size(cur, z, FONT_MIN, FONT_MAX) {
+            state.font_size = Some(next);
         }
     }
-    let mut g = compute_geometry(ui, &painter, outer_rect, cfg, theme, state, n);
+    let font_size = effective_font_size(state, cfg);
+    let font = theme.font(font_size);
+    // Пересоздание атласа глифов epaint делает UV кэшированных галлей
+    // чужими — сбрасываем кэши по зонду. До геометрии: метрики шрифта
+    // кэшируются с отпечатком атласа (смена шрифтов пересоздаёт атлас).
+    let atlas = egui_mods_core::atlas_probe(&painter, &font);
+    if state.atlas_fp != atlas {
+        state.atlas_fp = atlas;
+        state.cache.invalidate_galleys();
+        if let Some(s) = state.sticky_scratch.as_mut() {
+            s.keys = [0; 3];
+        }
+        state.aux.pills.clear();
+        state.aux.glyphs.clear();
+        state.metrics = None;
+    }
+    let mut g = compute_geometry(ui, &painter, outer_rect, cfg, state, n, font, font_size);
     let body_h = g.body.height();
 
     // ── (2) Смена версии источника: перенос курсора/прокрутки по адресам.
     let ver = source.version();
     if state.seen_version != Some(ver) {
         if state.seen_version.is_some() {
-            on_version_bump(source, state, n);
+            on_version_bump(source, state, n, &mut events);
         }
         state.seen_version = Some(ver);
+        // Строки кэша — прежней версии: до пересборки (шаг 6) их нельзя
+        // отдавать как текущие (адрес строки для отложенного перехода).
+        state.cache.invalidate_lines();
         // Индексы строк поменялись — галлеи по слотам больше не про те
         // строки; ключи по тексту это поймают, но перестраховываемся.
         state.cache.invalidate_galleys();
+        if let Some(s) = state.sticky_scratch.as_mut() {
+            s.keys = [0; 3];
+        }
+        // Подсказка собрана по строке прежней версии.
+        state.hint_for = None;
+    }
+    // Семантический слой (`knowledge`: язык, ABI, подробность) поменялся —
+    // теги и подсказка пересчитываются.
+    if semantic_changed(cfg, state) {
+        state.semantic_gen = state.semantic_gen.wrapping_add(1);
+        state.hint_for = None;
     }
     // Индексы за границей (строк стало меньше) — отбраковать.
     if let Some(c) = state.cursor
@@ -251,7 +321,12 @@ pub fn listing(
         };
         match target {
             Some(l) => {
-                let addr = line_address(source, l, state);
+                // Переход по адресу — курсор на этом адресе (как `follow`),
+                // а не на адресе строки, найденной по нему.
+                let addr = match p {
+                    PendingGoto::Address(a) => Some(a),
+                    PendingGoto::Line(_) => line_address(source, l, state),
+                };
                 crate::input::navigate_to_line(state, l, addr, g.rows_fitting, push);
                 events.navigated = addr;
                 events.cursor_moved = Some(l);
@@ -281,7 +356,7 @@ pub fn listing(
     }
 
     // ── (5) Диапазон. ───────────────────────────────────────────────────
-    let max_scroll_row = (n as f32 - g.rows_fitting).max(0.0);
+    let max_scroll_row = max_scroll_row(source, cfg, &g, state, n, ver);
     if cfg.auto_scroll_on_append && state.at_bottom && n > state.last_line_count {
         state.scroll_row = max_scroll_row;
     }
@@ -298,22 +373,21 @@ pub fn listing(
 
     // ── (6) Кэш строк + галлеи. ─────────────────────────────────────────
     update_stripe_base(state, range.first);
-    state
-        .cache
-        .rebuild(source, range.first..range.last, cfg, ver, g.code_width_chars);
+    state.cache.rebuild(
+        source,
+        range.first..range.last,
+        cfg,
+        ver,
+        g.code_width_chars,
+    );
     compute_stripes(state);
-    state.top_address = state.cache.lines.iter().find_map(|l| l.address);
-    // Пересоздание атласа глифов epaint делает UV кэшированных галлей
-    // чужими — сбрасываем кэш по зонду.
-    let atlas = egui_mods_core::atlas_probe(&painter, &g.font);
-    if state.atlas_fp != atlas {
-        state.atlas_fp = atlas;
-        state.cache.invalidate_galleys();
-        if let Some(s) = state.sticky_scratch.as_mut() {
-            s.keys = [0; 3];
-        }
+    let fingerprint = galley_fingerprint(theme, g.font.size, g.row_h, cfg);
+    let aux_key = fingerprint ^ state.atlas_fp.rotate_left(17);
+    if state.aux.key != aux_key {
+        state.aux.key = aux_key;
+        state.aux.pills.clear();
+        state.aux.glyphs.clear();
     }
-    let fingerprint = galley_fingerprint(theme, g.font.size, cfg);
     build_galleys(&painter, &g, cfg, theme, state, fingerprint);
     if cfg.line_tags {
         compute_tags(source, cfg, state);
@@ -478,6 +552,7 @@ pub fn listing(
             flags,
             active_key,
             char_sel,
+            &mut state.aux,
         );
     }
 
@@ -539,6 +614,7 @@ pub fn listing(
             &mut events,
             n,
             max_scroll_row,
+            scroll_y,
         );
     }
 
@@ -550,7 +626,9 @@ pub fn listing(
         crate::popups::context_menu(ui, &base_resp, &g, source, cfg, theme, state, &mut events);
     }
 
-    // ── (13) Снимок адресов выделения — для переноса при смене версии.
+    // ── (13) Якоря позиции и выделения — для переноса при смене версии
+    //       (источник ещё в той версии, в которой построены индексы).
+    refresh_anchors(source, cfg, state, n, ver);
     if state.sel_snapshot_gen != Some(state.selection.generation()) {
         snapshot_selection(source, state);
     }
@@ -558,21 +636,150 @@ pub fn listing(
     events
 }
 
-/// Запомнить адреса выделенных строк (только имеющих адрес). Вызывается
-/// лишь при изменении состава выделения.
+/// Якорь строки `line` в текущей версии источника: адрес самой строки,
+/// а без него — ближайшей строки с адресом (сначала выше, потом ниже по
+/// кэшу окна), плюс смещение от строки, которую источник возвращает по
+/// этому адресу. Строка вне кэша строится в probe-скретч (одна).
+pub(crate) fn line_anchor(
+    source: &dyn ListingSource,
+    state: &mut ListingState,
+    line: usize,
+) -> Option<LineAnchor> {
+    let addr = match state.cache.slot(line) {
+        Some(k) => {
+            let ls = &state.cache.lines;
+            ls[..=k]
+                .iter()
+                .rev()
+                .chain(&ls[k + 1..])
+                .find_map(|l| l.address)
+        }
+        None => line_address(source, line, state),
+    }?;
+    anchor_for(source, addr, line)
+}
+
+/// Якорь строки `line` по известному адресу `addr`.
+fn anchor_for(source: &dyn ListingSource, addr: u64, line: usize) -> Option<LineAnchor> {
+    let base = source.find_by_address(addr)?;
+    Some(LineAnchor {
+        addr,
+        offset: (line as isize).wrapping_sub(base as isize),
+    })
+}
+
+/// Снять якоря курсора, редактора и верхней строки окна. Каждый
+/// пересчитывается, только если сменился его предмет или версия: в
+/// статичном кадре — ни одного обращения к источнику.
+fn refresh_anchors(
+    source: &dyn ListingSource,
+    cfg: &ListingConfig,
+    state: &mut ListingState,
+    n: usize,
+    ver: u64,
+) {
+    let fresh = state.anchors.version == Some(ver);
+    if !fresh {
+        state.anchors = crate::state::Anchors {
+            version: Some(ver),
+            ..Default::default()
+        };
+    }
+    // Курсор: по его адресу, а без адреса — по ближайшей строке с ним.
+    match state.cursor {
+        Some(c) if state.anchors.cursor.map(|(ac, _)| ac) != Some(c) => {
+            let a = match c.address {
+                Some(addr) => anchor_for(source, addr, c.line),
+                None => None,
+            }
+            .or_else(|| line_anchor(source, state, c.line));
+            state.anchors.cursor = a.map(|a| (c, a));
+        }
+        Some(_) => {}
+        None => state.anchors.cursor = None,
+    }
+    // Редактор: по адресу строки (без адреса — переносится по индексу).
+    match state.editing.as_ref().map(|e| (e.line, e.address)) {
+        Some((line, addr)) => {
+            let session = state.edit_session;
+            if state
+                .anchors
+                .editor
+                .is_none_or(|(s, l, _)| s != session || l != line)
+            {
+                state.anchors.editor = addr
+                    .and_then(|a| anchor_for(source, a, line))
+                    .map(|a| (session, line, a));
+            }
+        }
+        None => state.anchors.editor = None,
+    }
+    // Прокрутка: строка, которая будет верхней в следующем кадре.
+    if n == 0 {
+        state.anchors.top = None;
+        state.top_address = None;
+        return;
+    }
+    let top_f = if cfg.snap_scroll {
+        state.scroll_row.round()
+    } else {
+        state.scroll_row.floor()
+    };
+    let top = (top_f.max(0.0) as usize).min(n - 1);
+    state.anchors.top_delta = state.scroll_row - top as f32;
+    if state.anchors.top.map(|(l, _)| l) != Some(top) {
+        state.anchors.top = line_anchor(source, state, top).map(|a| (top, a));
+    }
+    state.top_address = state.anchors.top.map(|(_, a)| a.addr);
+}
+
+/// Снять отрезки выделения с якорями концов. Вызывается лишь при
+/// изменении состава выделения. Непрерывное выделение (drag, Shift,
+/// Ctrl+A) — один отрезок, найденный за O(log n) без обхода множества;
+/// источник строит не больше двух строк на отрезок (а не каждую
+/// выделенную, как раньше: Ctrl+A на 200k строк — 200k `build_line`).
 fn snapshot_selection(source: &dyn ListingSource, state: &mut ListingState) {
     state.sel_snapshot_gen = Some(state.selection.generation());
-    let lines: Vec<usize> = state
-        .selection
-        .iter()
-        .take(crate::clipboard::MAX_COPY_LINES)
-        .collect();
-    state.selection_addrs.clear();
-    for l in lines {
-        if let Some(a) = line_address(source, l, state) {
-            state.selection_addrs.push(a);
+    let mut runs = std::mem::take(&mut state.sel_runs);
+    runs.clear();
+    let sel = &state.selection;
+    if let (Some(lo), Some(hi)) = (sel.iter().next(), sel.iter().last()) {
+        let push = |runs: &mut Vec<SelRun>, lo, hi| {
+            runs.push(SelRun {
+                lo,
+                hi,
+                lo_anchor: None,
+                hi_anchor: None,
+            });
+        };
+        if hi - lo + 1 == sel.len() {
+            push(&mut runs, lo, hi);
+        } else {
+            let mut cur: Option<(usize, usize)> = None;
+            for l in sel.iter().take(crate::clipboard::MAX_COPY_LINES) {
+                cur = match cur {
+                    Some((a, b)) if l == b + 1 => Some((a, l)),
+                    Some((a, b)) => {
+                        push(&mut runs, a, b);
+                        Some((l, l))
+                    }
+                    None => Some((l, l)),
+                };
+            }
+            if let Some((a, b)) = cur {
+                push(&mut runs, a, b);
+            }
         }
     }
+    for r in &mut runs {
+        r.lo_anchor = line_anchor(source, state, r.lo);
+        r.hi_anchor = if r.hi == r.lo {
+            r.lo_anchor
+        } else {
+            line_anchor(source, state, r.hi)
+        };
+    }
+    state.sel_runs = runs;
 }
 
 /// Отпечаток темы и шрифта для ключей галлей: любая смена цвета токена
@@ -598,18 +805,32 @@ fn theme_fingerprint(theme: &ListingTheme, font_size: f32) -> u64 {
         theme.comment,
         theme.plain,
         theme.function,
+        theme.prefix,
+        // Приглушение смешивает с фоном; теги кэшируются по этому же
+        // отпечатку.
+        theme.bg,
+        theme.tag,
+        theme.tag_boundary,
+        theme.tag_warning,
     ] {
         c.to_array().hash(&mut h);
     }
+    theme.dim_mix.to_bits().hash(&mut h);
     theme.font_family.hash(&mut h);
     theme.mnemonic_flow.to_array().hash(&mut h);
     h.finish()
 }
 
-/// Отпечаток для галлей с учётом `knowledge` (раскраска мнемоник по
+/// Отпечаток для галлей с учётом высоты строки (шаг visual-строк
+/// перенесённого комментария) и `knowledge` (раскраска мнемоник по
 /// категории меняет цвета при том же тексте).
-fn galley_fingerprint(theme: &ListingTheme, font_size: f32, cfg: &ListingConfig) -> u64 {
-    let base = theme_fingerprint(theme, font_size);
+fn galley_fingerprint(
+    theme: &ListingTheme,
+    font_size: f32,
+    row_h: f32,
+    cfg: &ListingConfig,
+) -> u64 {
+    let base = theme_fingerprint(theme, font_size) ^ u64::from(row_h.to_bits()).rotate_left(29);
     #[cfg(feature = "knowledge")]
     {
         base ^ (u64::from(cfg.knowledge.is_some()) << 63)
@@ -621,8 +842,11 @@ fn galley_fingerprint(theme: &ListingTheme, font_size: f32, cfg: &ListingConfig)
     }
 }
 
-/// Ключ галлеи код-части: текст + классы токенов (один текст может
-/// токенизироваться по-разному) + отпечаток.
+/// Ключ галлеи код-части: текст + всё, от чего зависит раскраска
+/// токенов (класс, роль, явный цвет — один текст может токенизироваться
+/// и раскрашиваться по-разному) + отпечаток. Без явного цвета в ключе
+/// смена одного `Token::color` оставляла старую галлею (sticky header
+/// переживает и смену версии).
 fn code_key(code: &CodeText, line: &Line, fingerprint: u64) -> u64 {
     use std::hash::{BuildHasher, Hash, Hasher};
     let mut h = foldhash::fast::FixedState::with_seed(0xC0DE).build_hasher();
@@ -635,6 +859,7 @@ fn code_key(code: &CodeText, line: &Line, fingerprint: u64) -> u64 {
         if let Some(t) = code.token(line, sp.token) {
             (t.class as u8).hash(&mut h);
             t.editable.hash(&mut h);
+            t.color.map(|c| c.to_array()).hash(&mut h);
         }
     }
     // 0 зарезервирован под «нет галлеи».
@@ -654,28 +879,41 @@ fn text_key(text: &str, fingerprint: u64) -> u64 {
 
 // ─── Геометрия ────────────────────────────────────────────────────────
 
+#[allow(clippy::too_many_arguments)]
 fn compute_geometry(
     ui: &Ui,
     painter: &egui::Painter,
     outer: Rect,
     cfg: &ListingConfig,
-    theme: &ListingTheme,
     state: &mut ListingState,
     n: usize,
+    font: FontId,
+    font_size: f32,
 ) -> Geometry {
-    let font_size = state
-        .font_size
-        .unwrap_or(cfg.font_size)
-        .clamp(FONT_MIN, FONT_MAX);
-    let font = theme.font(font_size);
     let row_h = cfg.row_height(font_size);
 
     // Ширина символа и общий вертикальный сдвиг — по эталонной галлее, а
     // не по каждой строке: у mono-листинга одна базовая линия на все
     // колонки, иначе `0x1000` (без нижних выносных) и `sub_ppq` «прыгают».
-    let probe = painter.layout_no_wrap("Xg".to_owned(), font.clone(), theme.fg);
-    let char_w = probe.rect.width() * 0.5;
-    let text_dy = probe.mesh_bounds.center().y;
+    // Зонд раскладывается только при смене шрифта, DPI или атласа.
+    let metrics_key = {
+        use std::hash::{BuildHasher, Hash, Hasher};
+        let mut h = foldhash::fast::FixedState::with_seed(0x3E7).build_hasher();
+        font.size.to_bits().hash(&mut h);
+        font.family.hash(&mut h);
+        ui.ctx().pixels_per_point().to_bits().hash(&mut h);
+        state.atlas_fp.hash(&mut h);
+        h.finish()
+    };
+    let (char_w, text_dy) = match state.metrics {
+        Some((k, w, dy)) if k == metrics_key => (w, dy),
+        _ => {
+            let probe = painter.layout_no_wrap("Xg".to_owned(), font.clone(), Color32::PLACEHOLDER);
+            let m = (probe.rect.width() * 0.5, ink_center_y(&probe));
+            state.metrics = Some((metrics_key, m.0, m.1));
+            m
+        }
+    };
 
     let content_h = n as f32 * row_h;
     let need_bar = content_h > outer.height() + 0.5;
@@ -724,15 +962,15 @@ fn compute_geometry(
     };
     let code_x = bytes_x + bytes_w;
     let rows_fitting = (body.height() / row_h).floor().max(0.0);
-    // Полезная ширина code-области в моно-символах для wrap_comments.
-    // Резерв 2 символа под линейку скроллбара + запас на округление.
+    // Полезная ширина code-области в моно-символах для wrap_comments:
+    // от колонки кода до правого края body минус отступ `COL_PAD` (запас
+    // на округление ширины глифов). Полоса прокрутки уже вне body.
     let code_width_px = (body.right() - code_x - COL_PAD).max(0.0);
     let code_width_chars = if char_w > 0.0 {
         (code_width_px / char_w).floor().max(0.0) as usize
     } else {
         0
     };
-    let _ = ui; // резерв: DPI-зависимые поправки.
     Geometry {
         body,
         scroll,
@@ -760,41 +998,93 @@ fn compute_geometry(
 /// Смена версии источника: всё, что было по индексам, переразрешаем по
 /// адресам — курсор, прокрутку, выделение, редактор. Так живой анализ
 /// (version bump каждый кадр) не мешает работать с листингом.
-fn on_version_bump(source: &dyn ListingSource, state: &mut ListingState, n: usize) {
+///
+/// Всё переносится по якорям ([`LineAnchor`]: адрес + смещение от строки,
+/// которую источник возвращает по адресу), снятым в конце прошлого кадра:
+/// курсор на заголовке функции, делящем адрес с первой инструкцией, не
+/// сползает на неё, а верхняя строка без адреса не дёргает прокрутку.
+fn on_version_bump(
+    source: &dyn ListingSource,
+    state: &mut ListingState,
+    n: usize,
+    events: &mut ListingEvents,
+) {
     let old_cursor_line = state.cursor_line();
-    // Курсор — по адресу. Адрес исчез (функция удалена) — курсор снимаем,
-    // а не оставляем на чужой строке.
+    // Якоря валидны, только если сняты в прошлой версии (виджет рисовался
+    // каждый кадр) и предмет не менялся между кадрами (приложение могло
+    // поставить курсор/прокрутку само).
+    let anchors = state.anchors;
+    let valid = anchors.version.is_some() && anchors.version == state.seen_version;
+    // Курсор. Адрес исчез (функция удалена) — курсор снимаем, а не
+    // оставляем на чужой строке.
     if let Some(c) = state.cursor {
-        state.cursor = match c.address {
-            Some(a) => source
+        let anchor = anchors
+            .cursor
+            .filter(|(ac, _)| valid && *ac == c)
+            .map(|(_, a)| a);
+        state.cursor = match (anchor, c.address) {
+            (Some(a), _) => a
+                .resolve(source, n)
+                .map(|line| crate::state::Cursor { line, ..c })
+                .or_else(|| (c.address.is_none() && c.line < n).then_some(c)),
+            (None, Some(a)) => source
                 .find_by_address(a)
                 .filter(|&l| l < n)
-                .map(|l| crate::state::Cursor {
-                    line: l,
-                    address: Some(a),
-                }),
-            None => (c.line < n).then_some(c),
+                .map(|line| crate::state::Cursor { line, ..c }),
+            (None, None) => (c.line < n).then_some(c),
         };
     }
-    // Прокрутка — по адресу верхней строки, с сохранением дробной части.
-    if let Some(a) = state.top_address
-        && let Some(l) = source.find_by_address(a)
+    if let Some(l) = state.cursor_line()
+        && Some(l) != old_cursor_line
     {
-        state.scroll_row = l as f32 + state.scroll_row.fract();
+        events.cursor_moved = Some(l);
     }
-    // Выделение — из снимка адресов (строки без адреса выпадают).
-    let addrs = std::mem::take(&mut state.selection_addrs);
-    state.selection.replace(
-        addrs
-            .iter()
-            .filter_map(|&a| source.find_by_address(a))
-            .filter(|&l| l < n),
-    );
-    state.selection_addrs = addrs;
+    // Прокрутка — по якорю верхней строки, с сохранением доли строки.
+    if valid
+        && let Some((_, a)) = anchors.top
+        && let Some(l) = a.resolve(source, n)
+    {
+        state.scroll_row = (l as f32 + anchors.top_delta).max(0.0);
+    }
+    // Выделение — из снимка отрезков. Снимок устарел (приложение меняло
+    // выделение между кадрами) — индексы как есть.
+    if state.sel_snapshot_gen == Some(state.selection.generation()) {
+        let runs = std::mem::take(&mut state.sel_runs);
+        let mut moved = false;
+        let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(runs.len());
+        for r in &runs {
+            let lo = r.lo_anchor.and_then(|a| a.resolve(source, n));
+            let hi = r.hi_anchor.and_then(|a| a.resolve(source, n));
+            let range = match (lo, hi) {
+                (Some(a), Some(b)) => (a.min(b), a.max(b)),
+                (Some(a), None) | (None, Some(a)) => (a, a),
+                (None, None) => {
+                    moved = true;
+                    continue;
+                }
+            };
+            moved |= range != (r.lo, r.hi);
+            ranges.push(range);
+        }
+        // Ничего не сдвинулось (live-анализ без вставок) — множество не
+        // пересобираем: Ctrl+A на 200k строк иначе стоил бы 200k вставок
+        // в каждом кадре с bump.
+        if moved {
+            state.selection.replace(
+                ranges
+                    .iter()
+                    .flat_map(|&(a, b)| a..=b)
+                    .take(crate::clipboard::MAX_COPY_LINES),
+            );
+            events.selection_changed = true;
+        }
+        state.sel_runs = runs;
+    }
     if let Some(c) = state.cursor {
         state.selection.set_anchor(Some(c.line));
     }
-    state.sel_snapshot_gen = Some(state.selection.generation());
+    // Снимок — заново под новую версию (дёшево: по две строки на отрезок).
+    state.sel_snapshot_gen = None;
     // Char-selection ездит вместе с курсором, если была на его строке.
     state.char_sel = match (state.char_sel, old_cursor_line, state.cursor_line()) {
         (Some(cs), Some(old), Some(new)) if cs.line == old => {
@@ -802,16 +1092,96 @@ fn on_version_bump(source: &dyn ListingSource, state: &mut ListingState, n: usiz
         }
         _ => None,
     };
-    // Редактор — по адресу строки; адрес исчез — отмена.
+    // Редактор — по якорю строки; адрес исчез — отмена.
     if let Some(ed) = state.editing.as_mut() {
-        match ed.address.and_then(|a| source.find_by_address(a)) {
-            Some(l) if l < n => ed.line = l,
-            _ => state.editing = None,
+        let anchor = anchors
+            .editor
+            .filter(|&(s, l, _)| valid && s == state.edit_session && l == ed.line)
+            .map(|(_, _, a)| a);
+        let line = match (anchor, ed.address) {
+            (Some(a), _) => a.resolve(source, n),
+            (None, Some(a)) => source.find_by_address(a).filter(|&l| l < n),
+            (None, None) => (ed.line < n).then_some(ed.line),
+        };
+        match line {
+            Some(l) => ed.line = l,
+            None => state.editing = None,
         }
     }
     state.drag_anchor = None;
     state.drag_lines = false;
     state.stripe_base = false;
+}
+
+/// Изменился ли семантический конфиг (`knowledge`) с прошлого кадра.
+fn semantic_changed(cfg: &ListingConfig, state: &mut ListingState) -> bool {
+    #[cfg(feature = "knowledge")]
+    {
+        let now = Some(cfg.knowledge);
+        if state.knowledge_seen == now {
+            return false;
+        }
+        let first = state.knowledge_seen.is_none();
+        state.knowledge_seen = now;
+        !first
+    }
+    #[cfg(not(feature = "knowledge"))]
+    {
+        let _ = (cfg, state);
+        false
+    }
+}
+
+/// Предел прокрутки: верхняя строка, при которой последняя строка
+/// документа видна целиком. Без `wrap_comments` — `n - rows_fitting`.
+/// С переносом хвост может занимать больше visual-строк, чем строк, —
+/// линейный предел оставлял последние строки недостижимыми. Считается
+/// обходом хвоста снизу (≤ `rows_fitting` строк) и кэшируется по версии,
+/// раскладке и ширине.
+fn max_scroll_row(
+    source: &dyn ListingSource,
+    cfg: &ListingConfig,
+    g: &Geometry,
+    state: &mut ListingState,
+    n: usize,
+    ver: u64,
+) -> f32 {
+    let linear = (n as f32 - g.rows_fitting).max(0.0);
+    if !cfg.wrap_comments || n == 0 {
+        return linear;
+    }
+    let page = g.rows_fitting.max(1.0) as u32;
+    let key = {
+        use std::hash::{BuildHasher, Hash, Hasher};
+        let mut h = foldhash::fast::FixedState::with_seed(0x7A11).build_hasher();
+        ver.hash(&mut h);
+        n.hash(&mut h);
+        page.hash(&mut h);
+        g.code_width_chars.hash(&mut h);
+        crate::state::layout_key(cfg).hash(&mut h);
+        h.finish()
+    };
+    let t = match state.tail_fit {
+        Some((k, t)) if k == key => t,
+        _ => {
+            let mut t = n;
+            let mut acc = 0u32;
+            while t > 0 {
+                let s = state.line_span(source, cfg, g.code_width_chars, t - 1);
+                if acc.saturating_add(s) > page && t < n {
+                    break;
+                }
+                acc = acc.saturating_add(s);
+                t -= 1;
+                if acc >= page {
+                    break;
+                }
+            }
+            state.tail_fit = Some((key, t));
+            t
+        }
+    };
+    (t as f32).max(linear)
 }
 
 /// Адрес строки `idx` (строит строку во временный скретч).
@@ -889,51 +1259,42 @@ fn compute_stripes(state: &mut ListingState) {
 
 // ─── Галлеи ───────────────────────────────────────────────────────────
 
-/// Собрать `LayoutJob` код-части: секция на токен, паддинг — `fg_dim`.
+/// Собрать `LayoutJob` код-части: секция на токен, цвета — публичным
+/// API [`crate::color`] (тем же, что у мостов вроде `egui-graph`).
+///
+/// Перенесённый комментарий (`wrap_comments`) — единственный текст с
+/// `\n`: его visual-строки идут с шагом `row_h` (`line_height`), первая
+/// стоит там же, где текст однострочной строки. У прочих строк переводы
+/// строки не уважаются вовсе — однострочный слот не получит галлею на
+/// две строки, даже если источник обошёл санитизацию билдера.
 pub(crate) fn code_layout_job(
     code: &CodeText,
     line: &Line,
     font: &FontId,
     theme: &ListingTheme,
-    mnemonic_color: Option<Color32>,
+    cfg: &ListingConfig,
+    row_h: f32,
 ) -> LayoutJob {
     let mut job = LayoutJob::default();
-    // Для `wrap_comments` в текст комментария вставляются `\n; ` (см.
-    // `wrap_comment_in_place`), поэтому уважаем переводы строки. У прочих
-    // строк `\n` в code.text не встречается — поведение неизменно.
-    job.break_on_newline = true;
+    let wrapped = code.is_wrapped();
+    job.break_on_newline = wrapped;
     job.wrap.max_width = f32::INFINITY;
     let mut pos = 0usize;
-    let mix = if line.dim { theme.dim_mix } else { 0.0 };
     let base = TextFormat {
         font_id: font.clone(),
-        color: dimmed(theme.fg_dim, theme.bg, mix),
+        color: crate::color::gap_color(line, theme),
+        line_height: wrapped.then_some(row_h),
         ..Default::default()
     };
     for span in &code.spans {
         if span.byte_start > pos {
             job.append(&code.text[pos..span.byte_start], 0.0, base.clone());
         }
-        let tok = code.token(line, span.token);
         let mut fmt = base.clone();
-        fmt.color = match (line.kind, span.token, tok.map(|t| t.class)) {
-            (_, _, _) if tok.is_some_and(|t| t.color.is_some()) => {
-                tok.and_then(|t| t.color).unwrap_or(theme.fg)
-            }
-            (_, crate::compose::TokenRef::Mnemonic, _) if mnemonic_color.is_some() => {
-                mnemonic_color.unwrap_or(theme.mnemonic)
-            }
-            (LineKind::FunctionHeader, _, Some(TokenClass::Symbol)) => theme.function,
-            (LineKind::BlockLabel, _, Some(TokenClass::Symbol | TokenClass::Label)) => theme.label,
-            (_, _, Some(c)) => theme.color_for(c),
-            _ => theme.fg,
-        };
-        if matches!(line.kind, LineKind::FunctionHeader)
-            && tok.is_some_and(|t| t.editable == crate::types::EditableRole::Label)
-        {
-            fmt.underline = Stroke::new(1.0, theme.function);
+        fmt.color = crate::color::token_color(line, span.token, theme, cfg);
+        if let Some(u) = crate::color::token_underline(line, span.token, theme) {
+            fmt.underline = u;
         }
-        fmt.color = dimmed(fmt.color, theme.bg, mix);
         job.append(&code.text[span.byte_start..span.byte_end], 0.0, fmt);
         pos = span.byte_end;
     }
@@ -941,16 +1302,6 @@ pub(crate) fn code_layout_job(
         job.append(&code.text[pos..], 0.0, base);
     }
     job
-}
-
-/// Смешать цвет с фоном на долю `mix` (`0.0` — без изменений).
-pub(crate) fn dimmed(c: Color32, bg: Color32, mix: f32) -> Color32 {
-    if mix <= 0.0 {
-        return c;
-    }
-    let k = mix.clamp(0.0, 1.0);
-    let f = |a: u8, b: u8| (f32::from(a) * (1.0 - k) + f32::from(b) * k).round() as u8;
-    Color32::from_rgba_premultiplied(f(c.r(), bg.r()), f(c.g(), bg.g()), f(c.b(), bg.b()), c.a())
 }
 
 /// Галлеи трёх колонок для слота: пересобираются только при смене ключа
@@ -969,8 +1320,6 @@ fn build_galleys(
         let cache = &mut state.cache;
         let line = &cache.lines[k];
         let code = &cache.codes[k];
-        let mn_color = mnemonic_color(cfg, theme, line);
-        let dim_mix = if line.dim { theme.dim_mix } else { 0.0 };
         // Приглушение строки входит в отпечаток соседних колонок: иначе
         // адрес и байты остались бы яркими после смены флага.
         let fp = if line.dim {
@@ -988,17 +1337,20 @@ fn build_galleys(
             text_key(&cache.bytes[k], fp),
         ];
         let have = cache.keys[k];
+        // Раскраска (в т.ч. lookup мнемоники в `knowledge`) — только при
+        // промахе ключа: в статичном кадре здесь нет ни одного lookup-а.
         if want[0] != have[0] {
-            cache.galleys[k] = (want[0] != 0)
-                .then(|| painter.layout_job(code_layout_job(code, line, &g.font, theme, mn_color)));
+            cache.galleys[k] = (want[0] != 0).then(|| {
+                painter.layout_job(code_layout_job(code, line, &g.font, theme, cfg, g.row_h))
+            });
         }
         if want[1] != have[1] {
-            let c = dimmed(theme.addr, theme.bg, dim_mix);
+            let c = crate::color::dim_color(theme.addr, line, theme);
             cache.addr_galleys[k] = (want[1] != 0)
                 .then(|| painter.layout_no_wrap(cache.addrs[k].clone(), g.font.clone(), c));
         }
         if want[2] != have[2] {
-            let c = dimmed(theme.bytes, theme.bg, dim_mix);
+            let c = crate::color::dim_color(theme.bytes, line, theme);
             cache.bytes_galleys[k] = (want[2] != 0)
                 .then(|| painter.layout_no_wrap(cache.bytes[k].clone(), g.font.clone(), c));
         }
@@ -1010,23 +1362,6 @@ fn build_galleys(
     state.max_code_w = max_w;
 }
 
-/// Цвет мнемоники по категории (`knowledge`), если включено.
-fn mnemonic_color(cfg: &ListingConfig, theme: &ListingTheme, line: &Line) -> Option<Color32> {
-    #[cfg(feature = "knowledge")]
-    {
-        cfg.knowledge
-            .as_ref()
-            .and_then(|kn| kn.mnemonic_color(line.mnemonic_str(), theme))
-    }
-    #[cfg(not(feature = "knowledge"))]
-    {
-        let _ = (cfg, theme, line);
-        None
-    }
-}
-
-/// Inlay-теги видимых строк: источник, затем `knowledge`. Ключ — коды
-/// трёх соседних строк: тег пересчитывается только при их смене.
 /// Пересобрать галлеи inlay-тегов: только при смене текста, вида или
 /// отпечатка шрифта. Раньше `LayoutJob` строился каждый кадр на каждый
 /// видимый тег — на длинном листинге это заметно.
@@ -1077,13 +1412,19 @@ fn build_tag_galleys(
     }
 }
 
+/// Inlay-теги видимых строк: источник, затем `knowledge`. Ключ — коды
+/// трёх соседних строк и поколение семантического конфига (язык, ABI):
+/// тег пересчитывается только при их смене (смена версии сбрасывает
+/// ключи целиком).
 fn compute_tags(source: &dyn ListingSource, cfg: &ListingConfig, state: &mut ListingState) {
     let n = state.cache.len();
+    let semantic = state.semantic_gen;
     for k in 0..n {
         let keys = &state.cache.keys;
         let key = {
             use std::hash::{BuildHasher, Hash, Hasher};
             let mut h = foldhash::fast::FixedState::with_seed(0x7A6).build_hasher();
+            semantic.hash(&mut h);
             if k > 0 {
                 keys[k - 1][0].hash(&mut h);
             }
@@ -1169,14 +1510,14 @@ fn prepare_sticky(
         text_key(&scratch.bytes, fingerprint),
     ];
     if want[0] != scratch.keys[0] {
-        let mn_color = mnemonic_color(cfg, theme, &scratch.line);
         scratch.galley = (want[0] != 0).then(|| {
             painter.layout_job(code_layout_job(
                 &scratch.code,
                 &scratch.line,
                 &g.font,
                 theme,
-                mn_color,
+                cfg,
+                g.row_h,
             ))
         });
     }
@@ -1234,6 +1575,7 @@ fn paint_sticky(
         flags,
         None,
         None,
+        &mut state.aux,
     );
     p.hline(
         row.x_range(),
@@ -1302,8 +1644,12 @@ pub(crate) fn paint_row(
     flags: RowFlags,
     active_key: Option<u32>,
     char_sel: Option<(usize, usize)>,
+    aux: &mut crate::state::AuxGalleys,
 ) {
-    let cy = row.center().y;
+    // Якорь — первая visual-строка: у перенесённого комментария `row` —
+    // весь блок, но текст колонок, гаттер, пилюля и тег стоят на первой
+    // строке (там же, где хит-тест и стрелки), продолжение идёт вниз.
+    let cy = row.top() + g.row_h * 0.5;
 
     // Слои фона: striping → маркер → hover → cursor → selection.
     if flags.striped && !flags.sticky {
@@ -1348,26 +1694,27 @@ pub(crate) fn paint_row(
     // Гаттер: закладка (ромб, слева) и метка источника (справа) — в
     // разных точках, чтобы не накладывались.
     if flags.bookmarked {
+        // Ромб — квадрат с полудиагональю `r`, повёрнутый на 45°: без
+        // `Vec` точек на каждую строку каждого кадра.
         let c = Pos2::new(g.gutter_x + 5.0, cy);
         let r = (g.row_h * 0.22).clamp(3.0, 4.5);
-        p.add(egui::Shape::convex_polygon(
-            vec![
-                Pos2::new(c.x, c.y - r),
-                Pos2::new(c.x + r, c.y),
-                Pos2::new(c.x, c.y + r),
-                Pos2::new(c.x - r, c.y),
-            ],
-            theme.bookmark,
-            Stroke::NONE,
-        ));
+        let side = r * std::f32::consts::SQRT_2;
+        p.add(
+            egui::epaint::RectShape::filled(
+                Rect::from_center_size(c, Vec2::splat(side)),
+                CornerRadius::ZERO,
+                theme.bookmark,
+            )
+            .with_angle(std::f32::consts::FRAC_PI_4),
+        );
     }
     if let Some(m) = flags.mark {
         let c = Pos2::new(g.gutter_x + GUTTER_W - 5.0, cy);
         match m.glyph {
             Some(ch) => {
-                let gl = p.layout_no_wrap(ch.to_string(), g.font.clone(), m.color);
+                let gl = aux_glyph(aux, p, &g.font, ch);
                 let w = gl.rect.width();
-                let dy = gl.mesh_bounds.center().y;
+                let dy = ink_center_y(&gl);
                 p.galley(Pos2::new(c.x - w * 0.5, cy - dy), gl, m.color);
             }
             None => {
@@ -1412,15 +1759,17 @@ pub(crate) fn paint_row(
                 continue;
             };
             if tok.highlight_key == Some(key) {
-                let r = span_rect(galley, code_pos, span.start, span.end, row);
-                cp.rect_filled(r, CornerRadius::same(2), theme.highlight);
+                for_each_span_rect(galley, code_pos, span.start, span.end, row, g.row_h, |r| {
+                    cp.rect_filled(r, CornerRadius::same(2), theme.highlight);
+                });
             }
         }
     }
     // Char-selection.
     if let Some((a, b)) = char_sel {
-        let r = span_rect(galley, code_pos, a, b, row);
-        cp.rect_filled(r, CornerRadius::ZERO, theme.char_selection);
+        for_each_span_rect(galley, code_pos, a, b, row, g.row_h, |r| {
+            cp.rect_filled(r, CornerRadius::ZERO, theme.char_selection);
+        });
     }
     cp.galley(code_pos, galley.clone(), theme.fg);
 
@@ -1431,7 +1780,10 @@ pub(crate) fn paint_row(
         && flags.show_pill
         && !m.label.is_empty()
     {
-        let gl = p.layout_no_wrap(m.label.to_string(), g.font.clone(), Color32::BLACK);
+        // Галлея с цветом-заглушкой: цвет текста (по яркости пилюли)
+        // задаётся при отрисовке. Раньше галлея пеклась чёрной, и светлый
+        // текст на тёмной пилюле не получался никогда.
+        let gl = aux_pill(aux, p, &g.font, &m.label);
         let w = gl.rect.width() + 12.0;
         let h = (g.row_h - 4.0).max(10.0);
         let pill = Rect::from_min_max(
@@ -1447,7 +1799,7 @@ pub(crate) fn paint_row(
         );
         let text_color = pill_text_color(m.color);
         p.galley(
-            Pos2::new(pill.left() + 6.0, cy - gl.mesh_bounds.center().y),
+            Pos2::new(pill.left() + 6.0, cy - ink_center_y(&gl)),
             gl,
             text_color,
         );
@@ -1465,11 +1817,7 @@ pub(crate) fn paint_row(
         let code_end = code_pos.x + galley.rect.width();
         let x = right - w;
         if x >= code_end + 16.0 {
-            p.galley(
-                Pos2::new(x, cy - gl.mesh_bounds.center().y),
-                gl.clone(),
-                color,
-            );
+            p.galley(Pos2::new(x, cy - ink_center_y(gl)), gl.clone(), color);
         }
     }
 }
@@ -1484,8 +1832,48 @@ fn pill_text_color(bg: Color32) -> Color32 {
     }
 }
 
-/// Прямоугольник под char-диапазоном `[a, b)` галлеи, растянутый на
-/// высоту строки (с отступом 1 px).
+/// Галлея глифа гаттера из кэша (цвет — при отрисовке).
+fn aux_glyph(
+    aux: &mut crate::state::AuxGalleys,
+    p: &egui::Painter,
+    font: &FontId,
+    ch: char,
+) -> Arc<Galley> {
+    if let Some((_, gl)) = aux.glyphs.iter().find(|(c, _)| *c == ch) {
+        return gl.clone();
+    }
+    let gl = p.layout_no_wrap(ch.to_string(), font.clone(), Color32::PLACEHOLDER);
+    if aux.glyphs.len() >= AUX_CACHE_MAX {
+        aux.glyphs.clear();
+    }
+    aux.glyphs.push((ch, gl.clone()));
+    gl
+}
+
+/// Галлея подписи пилюли маркера из кэша (цвет — при отрисовке).
+fn aux_pill(
+    aux: &mut crate::state::AuxGalleys,
+    p: &egui::Painter,
+    font: &FontId,
+    label: &smol_str::SmolStr,
+) -> Arc<Galley> {
+    if let Some((_, gl)) = aux.pills.iter().find(|(l, _)| l == label) {
+        return gl.clone();
+    }
+    let gl = p.layout_no_wrap(label.to_string(), font.clone(), Color32::PLACEHOLDER);
+    if aux.pills.len() >= AUX_CACHE_MAX {
+        aux.pills.clear();
+    }
+    aux.pills.push((label.clone(), gl.clone()));
+    gl
+}
+
+/// Предел мелких кэшей галлей (пилюли, глифы): разных подписей на экране
+/// единицы; переполнение — просто сброс.
+const AUX_CACHE_MAX: usize = 64;
+
+/// Прямоугольник под char-диапазоном `[a, b)` однострочной галлеи,
+/// растянутый на высоту строки (с отступом 1 px).
 pub(crate) fn span_rect(galley: &Galley, pos: Pos2, a: usize, b: usize, row: Rect) -> Rect {
     use egui::epaint::text::cursor::CCursor;
     let x0 = galley.pos_from_cursor(CCursor::new(a)).min.x + pos.x;
@@ -1494,6 +1882,45 @@ pub(crate) fn span_rect(galley: &Galley, pos: Pos2, a: usize, b: usize, row: Rec
         Pos2::new(x0.min(x1), row.top() + 1.0),
         Pos2::new(x0.max(x1), row.bottom() - 1.0),
     )
+}
+
+/// Прямоугольники под char-диапазоном `[a, b)` галлеи — по одному на
+/// каждую её строку, которую задевает диапазон. Строка `i` галлеи
+/// перенесённого комментария — visual-строка `i` блока `row` (шаг
+/// `row_h`); однострочная галлея — как [`span_rect`] на весь `row`.
+pub(crate) fn for_each_span_rect(
+    galley: &Galley,
+    pos: Pos2,
+    a: usize,
+    b: usize,
+    row: Rect,
+    row_h: f32,
+    mut f: impl FnMut(Rect),
+) {
+    use egui::epaint::text::CharIndex;
+    let (a, b) = (a.min(b), a.max(b));
+    if galley.rows.len() <= 1 {
+        f(span_rect(galley, pos, a, b, row));
+        return;
+    }
+    let mut start = 0usize;
+    for (i, pr) in galley.rows.iter().enumerate() {
+        let end = start + pr.char_count_excluding_newline().0;
+        let (lo, hi) = (a.max(start), b.min(end));
+        if lo < hi {
+            let x0 = pos.x + pr.pos.x + pr.x_offset(CharIndex(lo - start));
+            let x1 = pos.x + pr.pos.x + pr.x_offset(CharIndex(hi - start));
+            let top = row.top() + i as f32 * row_h;
+            f(Rect::from_min_max(
+                Pos2::new(x0, top + 1.0),
+                Pos2::new(x1, top + row_h - 1.0),
+            ));
+        }
+        start += pr.char_count_including_newline().0;
+        if start >= b {
+            break;
+        }
+    }
 }
 
 // ─── Скроллбар ────────────────────────────────────────────────────────
@@ -1518,7 +1945,7 @@ fn draw_scrollbar(
     painter.rect_filled(
         rect,
         CornerRadius::ZERO,
-        blend(theme.bg, Color32::from_black_alpha(30)),
+        blend_opaque(theme.bg, Color32::from_black_alpha(30)),
     );
     if total_rows == 0 || max_scroll_row <= 0.0 {
         return;
@@ -1542,7 +1969,7 @@ fn draw_scrollbar(
     let color = if thumb_resp.dragged() {
         theme.accent
     } else if thumb_resp.hovered() {
-        blend(theme.fg_dim, Color32::from_white_alpha(60))
+        blend_opaque(theme.fg_dim, Color32::from_white_alpha(60))
     } else {
         theme.fg_dim
     };
@@ -1626,12 +2053,12 @@ fn draw_hscrollbar(
     painter.rect_filled(
         track,
         CornerRadius::same(3),
-        blend(theme.bg, Color32::from_black_alpha(40)),
+        blend_opaque(theme.bg, Color32::from_black_alpha(40)),
     );
     let color = if resp.dragged() {
         theme.accent
     } else if active {
-        blend(theme.fg_dim, Color32::from_white_alpha(60))
+        blend_opaque(theme.fg_dim, Color32::from_white_alpha(60))
     } else {
         Color32::from_rgba_unmultiplied(theme.fg_dim.r(), theme.fg_dim.g(), theme.fg_dim.b(), 170)
     };
@@ -1675,18 +2102,21 @@ fn show_tooltip(
             now
         }
     };
-    let delay = f64::from(cfg.tooltip_delay);
+    // NaN/∞/отрицательная задержка — не паника `Duration::from_secs_f64`.
+    let delay = non_negative_or(f64::from(cfg.tooltip_delay), 0.4);
     let elapsed = now - since;
     if elapsed < delay {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_secs_f64(delay - elapsed));
         return;
     }
+    // Кэш подсказки — по (строка, токен); смена версии и семантического
+    // конфига сбрасывает `hint_for` (см. шаг 2 `listing`).
     if state.hint_for != Some((line, tr)) {
-        state.hint_for = Some((line, tr));
         let Some(k) = state.cache.slot(line) else {
             return;
         };
+        state.hint_for = Some((line, tr));
         let cache = &state.cache;
         let hint = &mut state.hint_buf;
         hint.clear();
@@ -1702,6 +2132,13 @@ fn show_tooltip(
         #[cfg(feature = "knowledge")]
         if let Some(kn) = &cfg.knowledge {
             kn.hint(&ctx, hint);
+        }
+        // Значок предупреждения — один раз при сборке, а не `format!` в
+        // каждом кадре показа.
+        for l in &mut hint.lines {
+            if l.kind == HintKind::Warning {
+                l.text.insert_str(0, "⚠ ");
+            }
         }
     }
     if state.hint_buf.is_empty() {
@@ -1734,7 +2171,7 @@ fn show_tooltip(
                     ui.weak(&l.text);
                 }
                 HintKind::Warning => {
-                    ui.colored_label(theme.tag_warning, format!("⚠ {}", l.text));
+                    ui.colored_label(theme.tag_warning, &l.text);
                 }
             }
         }
@@ -1760,7 +2197,7 @@ fn draw_progress(
     painter.rect_filled(
         track,
         CornerRadius::ZERO,
-        blend(theme.bg, Color32::from_white_alpha(20)),
+        blend_opaque(theme.bg, Color32::from_white_alpha(20)),
     );
     let fill = Rect::from_min_max(
         track.left_top(),
@@ -1769,27 +2206,74 @@ fn draw_progress(
     painter.rect_filled(fill, CornerRadius::ZERO, theme.progress);
 }
 
-// ─── Утилиты ──────────────────────────────────────────────────────────
-
-pub(crate) fn blend(base: Color32, over: Color32) -> Color32 {
-    if over.a() == 0 {
-        return base;
-    }
-    let a = over.a() as f32 / 255.0;
-    let inv = 1.0 - a;
-    let mix = |b: u8, o: u8| ((b as f32 * inv) + (o as f32 * a)).round() as u8;
-    Color32::from_rgba_premultiplied(
-        mix(base.r(), over.r()),
-        mix(base.g(), over.g()),
-        mix(base.b(), over.b()),
-        255,
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::builder::LineBuilder;
+
+    fn geometry(row_h: f32) -> Geometry {
+        Geometry {
+            body: Rect::from_min_size(Pos2::new(0.0, 10.0), Vec2::new(500.0, 400.0)),
+            scroll: Rect::NOTHING,
+            gutter_x: 0.0,
+            arrows_end: 0.0,
+            addr_x: 0.0,
+            addr_w: 0.0,
+            bytes_x: 0.0,
+            bytes_w: 0.0,
+            code_x: 0.0,
+            row_h,
+            font: FontId::monospace(12.0),
+            char_w: 7.0,
+            text_dy: 0.0,
+            rows_fitting: 20.0,
+            need_bar: false,
+            scroll_x: 0.0,
+            sticky_h: 0.0,
+            code_width_chars: 60,
+        }
+    }
+
+    #[test]
+    fn row_y_and_line_at_y_agree_with_naive_span_sums() {
+        // Префиксные суммы (O(1)/O(log k)) дают те же Y, что прежний
+        // линейный проход по `row_spans`, и `line_at_y` обратна `row_y`
+        // на каждой visual-строке, в т.ч. выше и ниже кэша.
+        let g = geometry(20.0);
+        let mut c = crate::state::LineCache::default();
+        c.first = 7;
+        c.row_spans = vec![1, 3, 1, 1, 4, 2, 1];
+        c.row_extra = std::iter::once(0)
+            .chain(c.row_spans.iter().scan(0u32, |acc, &s| {
+                *acc += s - 1;
+                Some(*acc)
+            }))
+            .collect();
+        let scroll_y = 7.0 * 20.0;
+        let naive = |line: usize| -> f32 {
+            let mut y = g.body.top() + line as f32 * 20.0 - scroll_y;
+            if line >= c.first {
+                let stop = (line - c.first).min(c.row_spans.len());
+                y += c.row_spans[..stop].iter().map(|s| s - 1).sum::<u32>() as f32 * 20.0;
+            }
+            y
+        };
+        for line in 0..20 {
+            assert_eq!(g.row_y(scroll_y, line, &c), naive(line), "строка {line}");
+        }
+        for line in 7..20 {
+            let top = g.row_y(scroll_y, line, &c);
+            let span = c.row_spans.get(line - 7).copied().unwrap_or(1);
+            for v in 0..span {
+                let y = top + v as f32 * 20.0 + 10.0;
+                if y >= g.body.top() && y < g.body.bottom() {
+                    assert_eq!(g.line_at_y(scroll_y, y, &c), Some(line), "y {y}");
+                }
+            }
+        }
+        // Выше кэша — линейно.
+        assert_eq!(g.line_at_y(3.0 * 20.0, g.body.top() + 5.0, &c), Some(3));
+    }
 
     #[test]
     fn dim_moves_every_section_towards_background() {
@@ -1809,7 +2293,7 @@ mod tests {
             }
             let mut code = CodeText::default();
             crate::compose::compose_code(&line, &cfg, &mut code);
-            code_layout_job(&code, &line, &font, &theme, None)
+            code_layout_job(&code, &line, &font, &theme, &cfg, 19.0)
                 .sections
                 .iter()
                 .map(|s| s.format.color)

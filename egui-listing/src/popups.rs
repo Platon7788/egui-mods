@@ -686,7 +686,7 @@ fn line_items(
             let text = state
                 .cache
                 .get(line)
-                .map(|(_, c, _, _)| c.text.trim().to_owned())
+                .map(|(_, c, _, _)| c.unwrapped().trim().to_owned())
                 .unwrap_or_default();
             let added = state.bookmarks.toggle(a, &text);
             events.bookmark_toggled = Some((a, added));

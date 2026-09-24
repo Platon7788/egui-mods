@@ -8,7 +8,9 @@
 
 use crate::config::ListingConfig;
 use crate::types::{AddrFormat, Line, LineKind, Token};
+use egui_mods_core::fmt::push_hex_bytes;
 use smallvec::SmallVec;
+use std::borrow::Cow;
 use std::fmt::Write as _;
 
 /// Какой токен строки представляет спан.
@@ -39,7 +41,24 @@ impl TokenSpan {
     }
 }
 
+/// Что вставляется в текст на месте переноса `wrap_comments` вместо
+/// одного пробела: продолжение печатается под ведущим `;`.
+const WRAP_INSERT: &str = "\n; ";
+
 /// Код-часть строки: текст + спаны. Переиспользуется между кадрами.
+///
+/// Собирается [`compose_code`]; поля публичны для чтения (мосты вроде
+/// `egui-graph` читают `text` и `spans`). Инварианты, которые держит
+/// сборка и на которые опирается виджет: `chars == text.chars().count()`,
+/// спаны отсортированы, не пересекаются и лежат на границах символов
+/// `text`, `comment_start` — char-индекс внутри `text`. Меняйте поля
+/// только через [`compose_code`] / [`wrap_comment_in_place`].
+///
+/// При `wrap_comments` `text` — **отображаемый** текст: на местах
+/// переноса вместо пробела стоит `\n; `. Логический текст (для
+/// копирования, закладок) — [`Self::unwrapped`] и
+/// [`Self::logical_slice_chars`]: он не зависит от ширины окна и
+/// совпадает с текстом той же строки вне окна.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CodeText {
     pub text: String,
@@ -48,6 +67,10 @@ pub struct CodeText {
     pub comment_start: Option<usize>,
     /// Длина текста в символах.
     pub chars: usize,
+    /// Точки переноса `wrap_comments`: byte-индексы в `text` по
+    /// возрастанию, с каждого стоит [`WRAP_INSERT`] (3 байта, 3 символа)
+    /// вместо одного пробела логического текста. Пусто — без переноса.
+    wraps: SmallVec<[usize; 4]>,
 }
 
 impl CodeText {
@@ -56,6 +79,83 @@ impl CodeText {
         self.spans.clear();
         self.comment_start = None;
         self.chars = 0;
+        self.wraps.clear();
+    }
+
+    /// Перенесён ли текст (`wrap_comments`): в [`Self::text`] есть
+    /// вставленные `\n; `.
+    #[must_use]
+    pub fn is_wrapped(&self) -> bool {
+        !self.wraps.is_empty()
+    }
+
+    /// Логический текст — без вставок переноса (каждая `\n; ` снова
+    /// пробел). Без переноса — заимствование `text` без аллокации.
+    #[must_use]
+    pub fn unwrapped(&self) -> Cow<'_, str> {
+        if self.wraps.is_empty() {
+            return Cow::Borrowed(&self.text);
+        }
+        Cow::Owned(self.logical_bytes(0, self.text.len()))
+    }
+
+    /// Логическая подстрока по **отображаемому** char-диапазону `[a, b)`
+    /// (индексы галлеи, char-selection): вставки переноса в диапазоне
+    /// превращаются обратно в один пробел, даже если диапазон задевает
+    /// вставку частично. Без переноса — то же, что [`Self::slice_chars`].
+    #[must_use]
+    pub fn logical_slice_chars(&self, a: usize, b: usize) -> Cow<'_, str> {
+        if self.wraps.is_empty() {
+            return Cow::Borrowed(self.slice_chars(a, b));
+        }
+        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        Cow::Owned(self.logical_bytes(self.byte_at_char(a), self.byte_at_char(b)))
+    }
+
+    /// `text[ba..bb]` с заменой каждой задетой вставки переноса на пробел.
+    fn logical_bytes(&self, ba: usize, bb: usize) -> String {
+        let mut out = String::with_capacity(bb.saturating_sub(ba));
+        let mut cur = ba;
+        for &ws in &self.wraps {
+            let we = ws + WRAP_INSERT.len();
+            if we <= cur || ws >= bb {
+                continue;
+            }
+            if ws > cur {
+                out.push_str(&self.text[cur..ws]);
+            }
+            out.push(' ');
+            cur = we;
+        }
+        if cur < bb {
+            out.push_str(&self.text[cur..bb]);
+        }
+        out
+    }
+
+    /// Вернуть текст к логическому (снять перенос) — перед повторным
+    /// переносом под другую ширину.
+    fn unwrap_in_place(&mut self) {
+        if self.wraps.is_empty() {
+            return;
+        }
+        self.text = self.logical_bytes(0, self.text.len());
+        self.chars -= self.wraps.len() * (WRAP_INSERT.len() - 1);
+        self.wraps.clear();
+        self.reset_comment_span();
+    }
+
+    /// Строка-комментарий: один спан `Comment` на весь текст.
+    fn reset_comment_span(&mut self) {
+        self.comment_start = Some(0);
+        self.spans.clear();
+        self.spans.push(TokenSpan {
+            start: 0,
+            end: self.chars,
+            byte_start: 0,
+            byte_end: self.text.len(),
+            token: TokenRef::Comment,
+        });
     }
 
     /// Спан, содержащий char-позицию `ch`. O(log n) — спаны отсортированы
@@ -104,7 +204,9 @@ impl CodeText {
             .map_or(self.text.len(), |(b, _)| b)
     }
 
-    /// Подстрока по char-диапазону `[a, b)`.
+    /// Подстрока **отображаемого** текста по char-диапазону `[a, b)`. У
+    /// перенесённого комментария захватывает вставки `\n; `; для
+    /// копирования — [`Self::logical_slice_chars`].
     #[must_use]
     pub fn slice_chars(&self, a: usize, b: usize) -> &str {
         let (a, b) = if a <= b { (a, b) } else { (b, a) };
@@ -113,11 +215,27 @@ impl CodeText {
         &self.text[ba..bb]
     }
 
+    /// Дописать текст токена, заменив управляющие символы пробелом (см.
+    /// [`crate::LineBuilder`]: `\n` в однострочном слоте давал бы галлею
+    /// на две строки). Возвращает число символов.
+    fn push_clean(&mut self, s: &str) -> usize {
+        if s.chars().any(char::is_control) {
+            let mut n = 0;
+            for c in s.chars() {
+                self.text.push(if c.is_control() { ' ' } else { c });
+                n += 1;
+            }
+            n
+        } else {
+            self.text.push_str(s);
+            s.chars().count()
+        }
+    }
+
     fn push_token(&mut self, t: &Token, r: TokenRef) {
         let byte_start = self.text.len();
         let start = self.chars;
-        self.text.push_str(&t.text);
-        let n = t.text.chars().count();
+        let n = self.push_clean(&t.text);
         self.chars += n;
         self.spans.push(TokenSpan {
             start,
@@ -193,8 +311,7 @@ pub fn compose_code(line: &Line, cfg: &ListingConfig, out: &mut CodeText) {
         out.comment_start = Some(start);
         out.text.push_str("; ");
         out.chars += 2;
-        out.text.push_str(&c.text);
-        out.chars += c.text.chars().count();
+        out.chars += out.push_clean(&c.text);
         out.spans.push(TokenSpan {
             start,
             end: out.chars,
@@ -214,6 +331,12 @@ pub fn compose_code(line: &Line, cfg: &ListingConfig, out: &mut CodeText) {
 /// `TokenRef::Comment` на всё. Прочие строки этот проход не трогает
 /// (виджет и не должен звать его для них).
 ///
+/// Перенос — чистая вставка: один пробел исходного текста на месте
+/// разрыва заменяется на `\n; `, остальные символы (в том числе двойные
+/// пробелы) сохраняются. Поэтому логический текст восстанавливается
+/// точно ([`CodeText::unwrapped`]) — копирование не зависит от ширины
+/// окна. Повторный вызов переносит заново от логического текста.
+///
 /// Строка не переносится, если `max_chars < 4` (нечего резать) или
 /// уже помещается. Слово длиннее `max_chars - 2` не режется в
 /// середине — уезжает на свою строку целиком, чтобы не портить
@@ -222,55 +345,51 @@ pub fn compose_code(line: &Line, cfg: &ListingConfig, out: &mut CodeText) {
 /// Возвращает количество визуальных строк, полученных из одной
 /// логической (`1` — перенос не потребовался).
 pub fn wrap_comment_in_place(code: &mut CodeText, max_chars: usize) -> u32 {
+    code.unwrap_in_place();
     if max_chars < 4 || code.chars <= max_chars || !code.text.starts_with("; ") {
         return 1;
     }
-    // Оригинальный текст без ведущих `; `.
-    let body: String = code.text.chars().skip(2).collect();
-    let per_line_body = max_chars.saturating_sub(2).max(1);
-
-    let mut new_text = String::with_capacity(code.text.len() + code.text.len() / per_line_body + 4);
-    new_text.push_str("; ");
-    let mut current_body_chars = 0usize;
-
-    for (i, w) in body.split(' ').enumerate() {
-        let wl = w.chars().count();
-        if i == 0 {
-            new_text.push_str(w);
-            current_body_chars = wl;
-            continue;
+    let chars: Vec<char> = code.text.chars().collect();
+    let n = chars.len();
+    // Тело visual-строки — после её `; `, не длиннее `per` символов.
+    let per = max_chars - 2;
+    let mut breaks: SmallVec<[usize; 8]> = SmallVec::new();
+    // Char-индекс начала тела текущей visual-строки.
+    let mut s = 2usize;
+    while n - s > per {
+        let lim = s + per; // < n: тело `[s, q)` помещается при q ≤ lim
+        let q = (s + 1..=lim)
+            .rev()
+            .find(|&i| chars[i] == ' ')
+            // Слово длиннее строки — целиком, до первого пробела после.
+            .or_else(|| (lim + 1..n).find(|&i| chars[i] == ' '));
+        let Some(q) = q else { break };
+        if q + 1 >= n {
+            // Пробел в самом конце: продолжение было бы пустым.
+            break;
         }
-        // Добавляем ' ' + w, если помещается; иначе — переход на новую visual-строку.
-        let with_space = current_body_chars + 1 + wl;
-        if current_body_chars > 0 && with_space > per_line_body {
-            new_text.push_str("\n; ");
-            new_text.push_str(w);
-            current_body_chars = wl;
-        } else {
-            if current_body_chars > 0 {
-                new_text.push(' ');
-                current_body_chars += 1;
-            }
-            new_text.push_str(w);
-            current_body_chars += wl;
-        }
+        breaks.push(q);
+        s = q + 1;
+    }
+    if breaks.is_empty() {
+        return 1;
     }
 
-    let new_chars = new_text.chars().count();
-    let byte_len = new_text.len();
-    let visual_rows = 1 + new_text.chars().filter(|&c| c == '\n').count();
-    code.text = new_text;
-    code.chars = new_chars;
-    code.comment_start = Some(0);
-    code.spans.clear();
-    code.spans.push(TokenSpan {
-        start: 0,
-        end: new_chars,
-        byte_start: 0,
-        byte_end: byte_len,
-        token: TokenRef::Comment,
-    });
-    visual_rows.min(u32::MAX as usize) as u32
+    let mut text = String::with_capacity(code.text.len() + breaks.len() * 2);
+    let mut next = breaks.iter().copied().peekable();
+    for (i, &c) in chars.iter().enumerate() {
+        if next.peek() == Some(&i) {
+            next.next();
+            code.wraps.push(text.len());
+            text.push_str(WRAP_INSERT);
+        } else {
+            text.push(c);
+        }
+    }
+    code.text = text;
+    code.chars = n + breaks.len() * (WRAP_INSERT.len() - 1);
+    code.reset_comment_span();
+    u32::try_from(breaks.len() + 1).unwrap_or(u32::MAX)
 }
 
 /// Адрес по формату. `seg` пустой — сегмент не печатается.
@@ -294,9 +413,13 @@ pub fn format_address(seg: &str, addr: u64, fmt: AddrFormat, out: &mut String) {
     }
 }
 
-/// Число символов адреса в формате — для ширины колонки. Не зависит от
-/// значения: считаем по максимальной длине (16 hex-цифр) для стабильной
-/// раскладки при прокрутке.
+/// Число символов адреса в формате — для ширины колонки.
+///
+/// `SegOffset` от значения не зависит (ширина фиксирована `hex_digits`,
+/// плюс сегмент длиной `seg_len`). `Compact` и `Suffix` печатают адрес без
+/// ведущих нулей — их ширина считается по `max_addr` (наибольший адрес в
+/// окне); стабильность колонки при прокрутке обеспечивает виджет,
+/// запоминая максимум (high-water mark).
 #[must_use]
 pub fn address_width_chars(seg_len: usize, fmt: AddrFormat, max_addr: u64) -> usize {
     let digits = if max_addr == 0 {
@@ -325,12 +448,7 @@ pub fn format_bytes(bytes: &[u8], max: usize, out: &mut String) {
     } else {
         (bytes.len(), false)
     };
-    for (i, b) in bytes.iter().take(shown).enumerate() {
-        if i > 0 {
-            out.push(' ');
-        }
-        let _ = write!(out, "{b:02X}");
-    }
+    push_hex_bytes(out, &bytes[..shown], " ", true);
     if overflow {
         if shown > 0 {
             out.push(' ');
@@ -349,7 +467,7 @@ pub const fn bytes_width_chars(max: usize) -> usize {
 mod tests {
     use super::*;
     use crate::builder::LineBuilder;
-    use crate::types::SymbolId;
+    use crate::types::{SymbolId, Token};
 
     fn cfg() -> ListingConfig {
         ListingConfig {
@@ -507,7 +625,12 @@ mod tests {
     fn seg_offset_honors_hex_digits() {
         let mut s = String::new();
         // PE32: 8 цифр.
-        format_address(".text", 0x0040_1000, AddrFormat::seg_offset_bits(32), &mut s);
+        format_address(
+            ".text",
+            0x0040_1000,
+            AddrFormat::seg_offset_bits(32),
+            &mut s,
+        );
         assert_eq!(s, ".text:00401000");
         // Пустой сегмент — только адрес нужной ширины.
         format_address("", 0x1234, AddrFormat::SegOffset { hex_digits: 4 }, &mut s);
@@ -519,7 +642,12 @@ mod tests {
         format_address("", 0x1, AddrFormat::SegOffset { hex_digits: 0 }, &mut s);
         assert_eq!(s, "1");
         // Адрес шире hex_digits не обрезается (write! расширяет ширину).
-        format_address("", 0xFF_FFFF, AddrFormat::SegOffset { hex_digits: 4 }, &mut s);
+        format_address(
+            "",
+            0xFF_FFFF,
+            AddrFormat::SegOffset { hex_digits: 4 },
+            &mut s,
+        );
         assert_eq!(s, "FFFFFF");
     }
 
@@ -563,9 +691,9 @@ mod tests {
     #[test]
     fn wrap_comment_breaks_by_words_with_semicolon_continuation() {
         let mut l = Line::default();
-        LineBuilder::new(&mut l)
-            .kind(LineKind::Comment)
-            .comment("PE0064 scanned 5 data section(s) with 34 vtable(s) from a private type recovery");
+        LineBuilder::new(&mut l).kind(LineKind::Comment).comment(
+            "PE0064 scanned 5 data section(s) with 34 vtable(s) from a private type recovery",
+        );
         let mut c = CodeText::default();
         compose_code(&l, &cfg(), &mut c);
         // Ширина 30 символов принудит несколько разрывов.
@@ -616,19 +744,117 @@ mod tests {
         let before = c.text.clone();
         let rows = crate::compose::wrap_comment_in_place(&mut c, 3);
         assert_eq!(rows, 1);
-        assert_eq!(c.text, before, "при слишком узкой полосе wrap не применяется");
+        assert_eq!(
+            c.text, before,
+            "при слишком узкой полосе wrap не применяется"
+        );
+    }
+
+    #[test]
+    fn wrapped_comment_unwraps_to_exact_logical_text() {
+        // Копирование не должно зависеть от ширины окна: логический текст
+        // перенесённого комментария — байт в байт исходный, включая
+        // двойные пробелы, которые раньше терялись после разрыва.
+        let src = "alpha beta  gamma delta epsilon zeta eta theta iota kappa";
+        let mut l = Line::default();
+        LineBuilder::new(&mut l)
+            .kind(LineKind::Comment)
+            .comment(src);
+        let mut plain = CodeText::default();
+        compose_code(&l, &cfg(), &mut plain);
+        for width in [8, 12, 17, 25, 40] {
+            let mut c = plain.clone();
+            let rows = wrap_comment_in_place(&mut c, width);
+            assert!(rows >= 2, "ширина {width}: {rows}");
+            assert!(c.is_wrapped());
+            assert_eq!(c.chars, c.text.chars().count(), "инвариант chars");
+            assert_eq!(c.spans[0].byte_end, c.text.len());
+            assert_eq!(c.text.matches('\n').count() + 1, rows as usize);
+            assert_eq!(c.unwrapped(), plain.text, "ширина {width}");
+            assert_eq!(c.logical_slice_chars(0, c.chars), plain.text);
+            // Повторный перенос под другую ширину — от логического текста.
+            wrap_comment_in_place(&mut c, width + 7);
+            assert_eq!(c.unwrapped(), plain.text);
+        }
+        assert!(!plain.is_wrapped());
+        assert!(
+            matches!(plain.unwrapped(), Cow::Borrowed(_)),
+            "без аллокации"
+        );
+    }
+
+    #[test]
+    fn char_selection_across_wrap_does_not_capture_inserted_chars() {
+        let mut l = Line::default();
+        LineBuilder::new(&mut l)
+            .kind(LineKind::Comment)
+            .comment("aaaa bbbb cccc dddd");
+        let mut c = CodeText::default();
+        compose_code(&l, &cfg(), &mut c);
+        wrap_comment_in_place(&mut c, 8);
+        let nl = c.text.find('\n').expect("перенос есть");
+        let ch_nl = c.text[..nl].chars().count();
+        // Отображаемый срез захватывает `\n; `, логический — нет.
+        assert!(c.slice_chars(ch_nl - 2, ch_nl + 7).contains('\n'));
+        let s = c.logical_slice_chars(ch_nl - 2, ch_nl + 7);
+        assert!(!s.contains('\n') && !s.contains(';'), "{s:?}");
+        assert_eq!(s, "aa bbbb");
+        // Срез, начинающийся внутри вставки, даёт её пробел.
+        assert_eq!(c.logical_slice_chars(ch_nl + 1, ch_nl + 7), " bbbb");
+        // Обратный порядок концов — то же.
+        assert_eq!(c.logical_slice_chars(ch_nl + 7, ch_nl - 2), "aa bbbb");
+    }
+
+    #[test]
+    fn compose_replaces_control_chars_even_in_manual_lines() {
+        // Строку можно собрать и в обход билдера (`line_mut`, поля
+        // `Line` публичны): `\n` в тексте токена не должен давать галлею на
+        // две строки в однострочном слоте.
+        let mut l = Line::default();
+        l.mnemonic = Some(Token::new("mo\nv", crate::types::TokenClass::Mnemonic));
+        l.operands
+            .push(Token::new("r\tax", crate::types::TokenClass::Register));
+        l.comment = Some(Token::new("a\r\nb", crate::types::TokenClass::Comment));
+        let mut c = CodeText::default();
+        compose_code(&l, &cfg(), &mut c);
+        assert!(!c.text.chars().any(char::is_control), "{:?}", c.text);
+        assert_eq!(c.chars, c.text.chars().count());
+        assert_eq!(
+            c.slice_chars(c.spans[0].start, c.spans[0].end),
+            "mo v",
+            "спаны на тех же местах"
+        );
+        assert!(c.text.ends_with("; a  b"));
     }
 
     #[test]
     fn seg_offset_bits_maps_common_widths() {
-        assert_eq!(AddrFormat::seg_offset_bits(64), AddrFormat::SegOffset { hex_digits: 16 });
-        assert_eq!(AddrFormat::seg_offset_bits(32), AddrFormat::SegOffset { hex_digits: 8 });
-        assert_eq!(AddrFormat::seg_offset_bits(16), AddrFormat::SegOffset { hex_digits: 4 });
-        assert_eq!(AddrFormat::seg_offset_bits(8), AddrFormat::SegOffset { hex_digits: 2 });
+        assert_eq!(
+            AddrFormat::seg_offset_bits(64),
+            AddrFormat::SegOffset { hex_digits: 16 }
+        );
+        assert_eq!(
+            AddrFormat::seg_offset_bits(32),
+            AddrFormat::SegOffset { hex_digits: 8 }
+        );
+        assert_eq!(
+            AddrFormat::seg_offset_bits(16),
+            AddrFormat::SegOffset { hex_digits: 4 }
+        );
+        assert_eq!(
+            AddrFormat::seg_offset_bits(8),
+            AddrFormat::SegOffset { hex_digits: 2 }
+        );
         // Кламп нижней (0-bit).
-        assert_eq!(AddrFormat::seg_offset_bits(0), AddrFormat::SegOffset { hex_digits: 1 });
+        assert_eq!(
+            AddrFormat::seg_offset_bits(0),
+            AddrFormat::SegOffset { hex_digits: 1 }
+        );
         // Кламп верхней (>64-bit).
-        assert_eq!(AddrFormat::seg_offset_bits(255), AddrFormat::SegOffset { hex_digits: 16 });
+        assert_eq!(
+            AddrFormat::seg_offset_bits(255),
+            AddrFormat::SegOffset { hex_digits: 16 }
+        );
     }
 
     #[test]

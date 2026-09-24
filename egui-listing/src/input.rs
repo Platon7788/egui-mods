@@ -237,8 +237,11 @@ fn char_under(
     if pos.x < g.code_x {
         return None;
     }
-    let row_y = g.row_y(scroll_y, line, &state.cache);
-    let origin = Pos2::new(g.code_origin_x(), row_y + g.row_h * 0.5 - g.text_dy);
+    // Тот же якорь, что у отрисовки (`paint_row`): первая visual-строка.
+    let origin = Pos2::new(
+        g.code_origin_x(),
+        g.anchor_y(scroll_y, line, &state.cache) - g.text_dy,
+    );
     let rel = pos - origin;
     if rel.x < 0.0 || rel.x > galley.rect.width() {
         return None;
@@ -260,8 +263,10 @@ fn char_boundary(
 ) -> Option<usize> {
     let k = state.cache.slot(line)?;
     let galley = state.cache.galleys[k].as_ref()?;
-    let row_y = g.row_y(scroll_y, line, &state.cache);
-    let origin = Pos2::new(g.code_origin_x(), row_y + g.row_h * 0.5 - g.text_dy);
+    let origin = Pos2::new(
+        g.code_origin_x(),
+        g.anchor_y(scroll_y, line, &state.cache) - g.text_dy,
+    );
     let rel = pos - origin;
     if rel.x < 0.0 {
         return Some(0);
@@ -549,6 +554,7 @@ pub(crate) fn handle_keyboard(
     events: &mut ListingEvents,
     n: usize,
     max_scroll_row: f32,
+    scroll_y: f32,
 ) {
     // Overlay с текстовым полем/меню: Esc закрывает, остальное — их дело.
     if state.overlay_open() {
@@ -567,6 +573,12 @@ pub(crate) fn handle_keyboard(
     // Sticky header накрывает верхнюю строку окна — курсор под него не
     // прячем.
     let sticky = usize::from(g.sticky_h > 0.0);
+    let view = View {
+        page_rows: page,
+        sticky_rows: sticky,
+        max_scroll_row,
+        code_width_chars: g.code_width_chars,
+    };
 
     // ── Специфичные (с модификаторами) — первыми. ──────────────────────
     if cfg.copy_to_clipboard && pressed(ui, &km.copy_as) {
@@ -577,30 +589,10 @@ pub(crate) fn handle_keyboard(
         toggle_highlight(state);
     }
     if pressed(ui, &km.doc_home) && n > 0 {
-        move_cursor(
-            source,
-            state,
-            cfg,
-            0,
-            false,
-            page,
-            sticky,
-            max_scroll_row,
-            events,
-        );
+        move_cursor(source, state, cfg, 0, false, view, events);
     }
     if pressed(ui, &km.doc_end) && n > 0 {
-        move_cursor(
-            source,
-            state,
-            cfg,
-            n - 1,
-            false,
-            page,
-            sticky,
-            max_scroll_row,
-            events,
-        );
+        move_cursor(source, state, cfg, n - 1, false, view, events);
     }
     if pressed(ui, &km.scroll_up) {
         state.scroll_row = (state.scroll_row - 1.0).max(0.0);
@@ -669,92 +661,32 @@ pub(crate) fn handle_keyboard(
         // saturating_add: при застрявшем autorepeat `down` может быть
         // очень большим — обычное сложение переполнит usize.
         let next = cur.map_or(0, |c| c.saturating_add(down).min(n - 1));
-        move_cursor(
-            source,
-            state,
-            cfg,
-            next,
-            shift,
-            page,
-            sticky,
-            max_scroll_row,
-            events,
-        );
+        move_cursor(source, state, cfg, next, shift, view, events);
     }
     let up = pressed_count(ui, &km.up);
     if up > 0 && n > 0 {
         let next = cur.map_or(0, |c| c.saturating_sub(up));
-        move_cursor(
-            source,
-            state,
-            cfg,
-            next,
-            shift,
-            page,
-            sticky,
-            max_scroll_row,
-            events,
-        );
+        move_cursor(source, state, cfg, next, shift, view, events);
     }
     let pd = pressed_count(ui, &km.page_down);
     if pd > 0 && n > 0 {
         let step = page.saturating_mul(pd);
         let next = cur.map_or(0, |c| c.saturating_add(step).min(n - 1));
-        move_cursor(
-            source,
-            state,
-            cfg,
-            next,
-            shift,
-            page,
-            sticky,
-            max_scroll_row,
-            events,
-        );
+        move_cursor(source, state, cfg, next, shift, view, events);
     }
     let pu = pressed_count(ui, &km.page_up);
     if pu > 0 && n > 0 {
         let next = cur.map_or(0, |c| c.saturating_sub(page * pu));
-        move_cursor(
-            source,
-            state,
-            cfg,
-            next,
-            shift,
-            page,
-            sticky,
-            max_scroll_row,
-            events,
-        );
+        move_cursor(source, state, cfg, next, shift, view, events);
     }
     if pressed(ui, &km.home) && n > 0 {
         // Home/End — в пределах видимого окна (как PgUp/PgDn по IDA).
         let first = (state.cache.first + sticky).min(n - 1);
-        move_cursor(
-            source,
-            state,
-            cfg,
-            first,
-            shift,
-            page,
-            sticky,
-            max_scroll_row,
-            events,
-        );
+        move_cursor(source, state, cfg, first, shift, view, events);
     }
     if pressed(ui, &km.end) && n > 0 {
-        let last = state.cache.range().end.saturating_sub(1);
-        move_cursor(
-            source,
-            state,
-            cfg,
-            last,
-            shift,
-            page,
-            sticky,
-            max_scroll_row,
-            events,
-        );
+        let last = last_visible_line(state, cfg, page).min(n - 1);
+        move_cursor(source, state, cfg, last, shift, view, events);
     }
 
     // ── Действия по строке курсора. ────────────────────────────────────
@@ -771,7 +703,7 @@ pub(crate) fn handle_keyboard(
     }
     if cfg.editable && pressed(ui, &km.rename) {
         if let Some(line) = state.cursor_line() {
-            let tr = hovered_symbol_token(ui, g, state, line)
+            let tr = hovered_symbol_token(ui, g, state, line, scroll_y)
                 .or_else(|| first_symbol_token(state, line));
             if let Some(tr) = tr {
                 crate::edit::begin_edit(state, line, EditableRole::Label, Some(tr));
@@ -799,14 +731,17 @@ pub(crate) fn handle_keyboard(
     }
 }
 
+/// Символ под указателем на строке `line`. `scroll_y` — та же
+/// (с `snap_scroll` — округлённая) прокрутка, что у отрисовки кадра: по
+/// сырому `scroll_row` хит-тест промахивался на долю строки.
 fn hovered_symbol_token(
     ui: &Ui,
     g: &Geometry,
     state: &ListingState,
     line: usize,
+    scroll_y: f32,
 ) -> Option<TokenRef> {
     let p = ui.input(|i| i.pointer.hover_pos())?;
-    let scroll_y = state.scroll_row * g.row_h;
     let (l, tr) = hit_token(g, state, scroll_y, p)?;
     if l != line {
         return None;
@@ -849,20 +784,37 @@ fn toggle_highlight(state: &mut ListingState) {
     state.highlight.locked = key;
 }
 
+/// Окно для клавиатурной навигации: сколько visual-строк влезает, сколько
+/// накрыто sticky header, предел прокрутки, ширина переноса.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct View {
+    pub page_rows: usize,
+    pub sticky_rows: usize,
+    pub max_scroll_row: f32,
+    pub code_width_chars: usize,
+}
+
 /// Переместить курсор клавиатурой: выделение (Shift — растянуть),
 /// прокрутка «догоняет» курсор минимально.
-#[allow(clippy::too_many_arguments)]
+///
+/// «Влезает ли строка в окно» считается в visual-строках: перенесённый
+/// комментарий (`wrap_comments`) занимает несколько `row_h`, и счёт по
+/// одной строке на индекс уводил курсор за нижний край.
 pub(crate) fn move_cursor(
     source: &dyn ListingSource,
     state: &mut ListingState,
     cfg: &ListingConfig,
     line: usize,
     extend: bool,
-    page_rows: usize,
-    sticky_rows: usize,
-    max_scroll_row: f32,
+    view: View,
     events: &mut ListingEvents,
 ) {
+    let View {
+        page_rows,
+        sticky_rows,
+        max_scroll_row,
+        code_width_chars,
+    } = view;
     let changed = if extend && cfg.selection == Selection::Multi {
         state.selection.range_to(line)
     } else if cfg.selection == Selection::None {
@@ -880,12 +832,52 @@ pub(crate) fn move_cursor(
     state.char_sel = None;
     // Видимое окно для курсора: без строк под sticky header.
     let top = state.scroll_row + sticky_rows as f32;
-    let bottom = state.scroll_row + page_rows as f32 - 1.0;
     if (line as f32) < top {
         state.scroll_row = (line as f32 - sticky_rows as f32).clamp(0.0, max_scroll_row);
-    } else if (line as f32) > bottom {
-        state.scroll_row = ((line as f32) - (page_rows as f32 - 1.0)).clamp(0.0, max_scroll_row);
+        return;
     }
+    // Минимальная верхняя строка, при которой `line` видна целиком: идём
+    // от неё вверх, пока суммарная высота помещается в страницу. Без
+    // переноса — ровно `line - (page_rows - 1)`.
+    let page = u32::try_from(page_rows.max(1)).unwrap_or(u32::MAX);
+    let min_top = if cfg.wrap_comments {
+        let mut t = line;
+        let mut acc = state.line_span(source, cfg, code_width_chars, line);
+        while t > 0 && acc < page {
+            let s = state.line_span(source, cfg, code_width_chars, t - 1);
+            if acc.saturating_add(s) > page {
+                break;
+            }
+            acc += s;
+            t -= 1;
+        }
+        t
+    } else {
+        line.saturating_sub(page_rows.max(1) - 1)
+    };
+    if state.scroll_row < min_top as f32 {
+        state.scroll_row = (min_top as f32).clamp(0.0, max_scroll_row);
+    }
+}
+
+/// Последняя строка, чья первая visual-строка видна в окне кэша (`End`):
+/// с переносом комментариев кэш окна длиннее видимой части.
+fn last_visible_line(state: &ListingState, cfg: &ListingConfig, page_rows: usize) -> usize {
+    let c = &state.cache;
+    let end = c.range().end.saturating_sub(1);
+    if !cfg.wrap_comments {
+        return end;
+    }
+    let mut acc = 0usize;
+    let mut last = c.first;
+    for k in 0..c.len() {
+        if acc >= page_rows.max(1) {
+            break;
+        }
+        last = c.first + k;
+        acc += c.row_span(k) as usize;
+    }
+    last.min(end)
 }
 
 // ─── Копирование и закладки ───────────────────────────────────────────
@@ -905,8 +897,10 @@ pub(crate) fn copy_selection(
     if let Some(sel) = state.char_sel.filter(|s| !s.is_empty())
         && let Some((_, c, _, _)) = state.cache.get(sel.line)
     {
+        // Индексы — отображаемые (галлея); вставки переноса комментария в
+        // буфер обмена не попадают.
         let (a, b) = sel.normalized();
-        out.push_str(c.slice_chars(a, b));
+        out.push_str(&c.logical_slice_chars(a, b));
     } else if !state.selection.is_empty() || state.cursor_line().is_some() {
         let addr_w = state.addr_chars_hwm.max(4);
         let bytes_w = bytes_width_chars(cfg.bytes_max);
@@ -958,9 +952,10 @@ fn cursor_label(
     if state.cache.slot(line).is_none() {
         state.probe(source, line, cfg);
     }
+    // Логический текст: подпись закладки не зависит от ширины окна.
     match state.cache.get(line) {
-        Some((_, c, _, _)) => c.text.trim().to_owned(),
-        None => state.probe_code.text.trim().to_owned(),
+        Some((_, c, _, _)) => c.unwrapped().trim().to_owned(),
+        None => state.probe_code.unwrapped().trim().to_owned(),
     }
 }
 

@@ -30,8 +30,10 @@ use smol_str::SmolStr;
 pub use disasm_knowledge::abi::Abi;
 pub use disasm_knowledge::{HintVerbosity, Locale};
 
-/// Настройки семантического слоя.
-#[derive(Clone, Copy, Debug)]
+/// Настройки семантического слоя. Сравнимы (`PartialEq`): виджет по
+/// смене настроек (язык, ABI, подробность) пересчитывает теги и
+/// подсказки.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Knowledge {
     pub locale: Locale,
     /// Подробность подсказок (теги всегда `Compact`).

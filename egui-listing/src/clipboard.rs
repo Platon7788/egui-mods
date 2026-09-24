@@ -3,9 +3,12 @@
 use crate::compose::CodeText;
 use crate::config::CopyFormat;
 use crate::types::Line;
+use egui_mods_core::fmt::{push_hex_byte, push_hex_bytes};
 use std::fmt::Write as _;
 
-/// Одна строка для копирования: уже собранные представления.
+/// Одна строка для копирования: уже собранные представления. Код берётся
+/// логическим ([`CodeText::unwrapped`]): перенос комментария под ширину
+/// окна (`wrap_comments`) в буфер обмена не попадает.
 #[derive(Copy, Clone, Debug)]
 pub struct CopyRow<'a> {
     pub line: &'a Line,
@@ -65,7 +68,7 @@ impl<'o> CopyWriter<'o> {
                     // Строки без адреса (разделители) — отступ той же ширины.
                     let _ = write!(out, "{:<addr_w$}  {:<bytes_w$}  ", "", "");
                 }
-                out.push_str(r.code.text.trim_end());
+                out.push_str(r.code.unwrapped().trim_end());
             }
             CopyFormat::Address => {
                 if r.line.address.is_some() {
@@ -80,12 +83,7 @@ impl<'o> CopyWriter<'o> {
                     if !out.is_empty() {
                         out.push('\n');
                     }
-                    for (k, b) in r.line.bytes.iter().enumerate() {
-                        if k > 0 {
-                            out.push(' ');
-                        }
-                        let _ = write!(out, "{b:02X}");
-                    }
+                    push_hex_bytes(out, &r.line.bytes, " ", true);
                 }
             }
             CopyFormat::CArray => {
@@ -98,7 +96,8 @@ impl<'o> CopyWriter<'o> {
                             out.push(' ');
                         }
                     }
-                    let _ = write!(out, "0x{b:02X}");
+                    out.push_str("0x");
+                    push_hex_byte(out, *b, true);
                     self.carray_count += 1;
                 }
             }
@@ -107,14 +106,20 @@ impl<'o> CopyWriter<'o> {
                     if !out.is_empty() {
                         out.push('\n');
                     }
-                    out.push_str(r.code.text.trim_end());
+                    out.push_str(r.code.unwrapped().trim_end());
                 }
             }
             CopyFormat::IdaLine => {
                 if i > 0 {
                     out.push('\n');
                 }
-                let _ = write!(out, "{}\t{}\t{}", r.addr, r.bytes, r.code.text.trim_end());
+                let _ = write!(
+                    out,
+                    "{}\t{}\t{}",
+                    r.addr,
+                    r.bytes,
+                    r.code.unwrapped().trim_end()
+                );
             }
             CopyFormat::Assembly => {
                 let code = r.code.code_only();
@@ -276,5 +281,34 @@ mod tests {
         assert!(s.starts_with("0x1000\t48 89 E5\tmov"));
         render_copy(CopyFormat::Assembly, rows(&b), 8, 23, &mut s);
         assert_eq!(s, "mov     rbp, rsp\nret", "без комментария");
+    }
+
+    #[test]
+    fn wrapped_comment_copies_unwrapped_in_every_text_format() {
+        let cfg = ListingConfig::default();
+        let text = "one two three four five six seven eight nine ten";
+        let mut line = Line::default();
+        LineBuilder::new(&mut line)
+            .kind(crate::types::LineKind::Comment)
+            .comment(text);
+        let mut plain = CodeText::default();
+        compose_code(&line, &cfg, &mut plain);
+        let mut wrapped = plain.clone();
+        assert!(crate::compose::wrap_comment_in_place(&mut wrapped, 12) > 1);
+        for f in [CopyFormat::Line, CopyFormat::Code, CopyFormat::IdaLine] {
+            let mut a = String::new();
+            let mut b = String::new();
+            for (code, out) in [(&plain, &mut a), (&wrapped, &mut b)] {
+                let row = CopyRow {
+                    line: &line,
+                    code,
+                    addr: "",
+                    bytes: "",
+                };
+                render_copy(f, [row], 8, 23, out);
+            }
+            assert_eq!(a, b, "{f:?}: копия зависит от ширины окна");
+            assert!(!b.contains('\n') && b.contains(text), "{f:?}: {b:?}");
+        }
     }
 }

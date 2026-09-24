@@ -58,7 +58,7 @@ pub struct ListingConfig {
     /// Высота строки. `0.0` — авто: `font_size + 6`.
     pub row_h: f32,
     /// Базовый размер mono-шрифта. Пользовательский Ctrl+wheel хранится в
-    /// state и имеет приоритет.
+    /// state и имеет приоритет. Клампится в 9..=24; NaN/∞ — 13.
     pub font_size: f32,
     /// Число дорожек для xref-стрелок. Переполнение — в последнюю дорожку.
     pub arrow_lanes: usize,
@@ -172,10 +172,11 @@ impl Default for ListingConfig {
 impl ListingConfig {
     /// Эффективная высота строки для заданного размера шрифта. Явная
     /// `row_h` не может быть меньше `font_size + 2` — иначе строки
-    /// наезжают друг на друга.
+    /// наезжают друг на друга. Нечисловая/бесконечная `row_h` — как `0.0`
+    /// (авто).
     #[must_use]
     pub fn row_height(&self, font_size: f32) -> f32 {
-        if self.row_h > 0.0 {
+        if self.row_h.is_finite() && self.row_h > 0.0 {
             self.row_h.max((font_size + 2.0).round())
         } else {
             (font_size + 6.0).round()
@@ -211,6 +212,17 @@ mod tests {
             15.0,
             "row_h меньше шрифта клампится"
         );
+        for bad in [f32::NAN, f32::INFINITY] {
+            assert_eq!(
+                ListingConfig {
+                    row_h: bad,
+                    ..Default::default()
+                }
+                .row_height(13.0),
+                19.0,
+                "row_h = {bad} — авто"
+            );
+        }
     }
 
     #[test]

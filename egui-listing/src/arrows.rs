@@ -37,10 +37,10 @@ pub(crate) fn draw_arrows(
     }
     let x_edge = g.arrows_end - 1.0;
     let lane_x = |k: u8| g.arrows_end - ARROW_HEAD_W - (k as f32 + 0.5) * cfg.arrow_lane_w;
-    // Центр visual-строки: для wrap-строк «центр» — середина её первой
-    // визуальной строки (там, где семиколон «якоря»), чтобы стрелка
-    // приходилась на видимую позицию комментария, а не в его середину.
-    let center_y = |line: usize| g.row_y(scroll_y, line, cache) + g.row_h * 0.5;
+    // Y конца стрелки — центр ПЕРВОЙ visual-строки: у перенесённого
+    // комментария там же стоит его текст (продолжение идёт ниже), так же
+    // якорят строку отрисовка и хит-тест (`Geometry::anchor_y`).
+    let center_y = |line: usize| g.anchor_y(scroll_y, line, cache);
     let top = g.body.top();
     let bottom = g.body.bottom();
 

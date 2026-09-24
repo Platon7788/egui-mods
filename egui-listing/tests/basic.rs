@@ -1,11 +1,12 @@
 //! Headless-тесты: виджет рендерится без паник на пустом и большом
 //! источнике, кэширует только видимое, переносит курсор при смене версии.
 
-use egui::{Event, Id, Key, Modifiers, PointerButton, Pos2, Rect, Vec2};
+use egui::{Event, Id, Key, Modifiers, Pos2, Vec2};
 use egui_listing::{
     ArrowKind, JumpArrow, KeyMap, LineBuilder, LineKind, ListingConfig, ListingSource,
     ListingState, ListingTheme, SymbolId, listing,
 };
+use egui_test_rig::{FrameOutput, ModifierSync, Rig as TestRig, ev};
 
 /// Синтетический источник: `n` строк, адрес = base + 4*i, каждая 10-я —
 /// заголовок функции, каждая 5-я — jcc на +3.
@@ -97,10 +98,11 @@ impl ListingSource for Fake {
     }
 }
 
-/// Стенд: контекст + кадры с событиями. Возвращает команды платформы
-/// (в т.ч. `CopyText`).
+/// Стенд: `egui_test_rig::Rig` (часы 1/60 с, `ModifiersChanged` из первой
+/// клавиши кадра — как у настоящего бэкенда) + конфиг листинга. Возвращает
+/// команды платформы (в т.ч. `CopyText`).
 struct Rig {
-    ctx: egui::Context,
+    rig: TestRig,
     size: Vec2,
     cfg: ListingConfig,
     theme: ListingTheme,
@@ -108,8 +110,6 @@ struct Rig {
     /// Чекбокс над листингом — имитация тулбара приложения.
     toolbar: bool,
     toolbar_flag: std::cell::Cell<bool>,
-    /// Часы кадров (для задержки подсказок).
-    time: std::cell::Cell<f64>,
 }
 
 /// Высота имитации тулбара (checkbox + отступы).
@@ -118,15 +118,36 @@ const TOOLBAR_H: f32 = 30.0;
 impl Rig {
     fn new(size: Vec2) -> Self {
         Self {
-            ctx: egui::Context::default(),
+            rig: TestRig::new(size).sync_modifiers(ModifierSync::FromKeys),
             size,
             cfg: ListingConfig::default(),
             theme: ListingTheme::default(),
             keymap: KeyMap::default(),
             toolbar: false,
             toolbar_flag: std::cell::Cell::new(false),
-            time: std::cell::Cell::new(0.0),
         }
+    }
+
+    /// Кадр листинга с id `id`: (тулбар) + `listing`.
+    fn frame_out<S: ListingSource>(
+        &self,
+        id: Id,
+        src: &S,
+        state: &mut ListingState,
+        events: Vec<Event>,
+    ) -> (egui_listing::ListingEvents, FrameOutput) {
+        let mut ev = egui_listing::ListingEvents::default();
+        let out = self.rig.frame(events, |ui| {
+            if self.toolbar {
+                let mut f = self.toolbar_flag.get();
+                ui.allocate_ui(Vec2::new(self.size.x, TOOLBAR_H), |ui| {
+                    ui.checkbox(&mut f, "toolbar");
+                });
+                self.toolbar_flag.set(f);
+            }
+            ev = listing(ui, id, src, &self.cfg, &self.theme, &self.keymap, state);
+        });
+        (ev, out)
     }
 
     fn frame<S: ListingSource>(
@@ -135,8 +156,8 @@ impl Rig {
         state: &mut ListingState,
         events: Vec<Event>,
     ) -> (egui_listing::ListingEvents, Vec<egui::OutputCommand>) {
-        let (ev, cmds, _) = self.frame_full(src, state, events);
-        (ev, cmds)
+        let (ev, out) = self.frame_out(Id::new("t"), src, state, events);
+        (ev, out.platform_output.commands)
     }
 
     /// Как `frame`, но ещё и все тексты кадра (для проверки, что popup
@@ -151,59 +172,41 @@ impl Rig {
         Vec<egui::OutputCommand>,
         Vec<String>,
     ) {
-        // Реальный бэкенд шлёт `ModifiersChanged` синхронно с событиями
-        // клавиш — повторяем это, чтобы `InputState::modifiers` совпадал.
-        let modifiers = events
-            .iter()
-            .find_map(|e| match e {
-                Event::Key { modifiers, .. } => Some(*modifiers),
-                _ => None,
-            })
-            .unwrap_or_default();
-        let mut all = vec![Event::ModifiersChanged(modifiers)];
-        all.extend(events);
-        self.time.set(self.time.get() + 1.0 / 60.0);
-        let input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
-            events: all,
-            time: Some(self.time.get()),
-            ..Default::default()
-        };
-        let mut ev = egui_listing::ListingEvents::default();
-        let mut out = self.ctx.run_ui(input, |ui| {
-            if self.toolbar {
-                let mut f = self.toolbar_flag.get();
-                ui.allocate_ui(Vec2::new(self.size.x, TOOLBAR_H), |ui| {
-                    ui.checkbox(&mut f, "toolbar");
-                });
-                self.toolbar_flag.set(f);
-            }
-            ev = listing(
-                ui,
-                Id::new("t"),
-                src,
-                &self.cfg,
-                &self.theme,
-                &self.keymap,
-                state,
-            );
-        });
-        let cmds = std::mem::take(&mut out.platform_output.commands);
-        let mut texts = Vec::new();
-        for cs in &out.shapes {
-            collect_texts(&cs.shape, &mut texts);
-        }
-        out.drop_without_applying_deltas();
-        (ev, cmds, texts)
+        let (ev, out) = self.frame_out(Id::new("t"), src, state, events);
+        let texts = out.texts();
+        (ev, out.platform_output.commands, texts)
+    }
+
+    /// Кадр + все текстовые галлеи с позициями (для проверки раскладки).
+    fn frame_galleys<S: ListingSource>(
+        &self,
+        src: &S,
+        state: &mut ListingState,
+        events: Vec<Event>,
+    ) -> (
+        egui_listing::ListingEvents,
+        Vec<(Pos2, std::sync::Arc<egui::Galley>)>,
+    ) {
+        let (ev, out) = self.frame_out(Id::new("t"), src, state, events);
+        (ev, out.galleys())
     }
 }
 
-fn collect_texts(shape: &egui::Shape, out: &mut Vec<String>) {
-    match shape {
-        egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
-        egui::Shape::Vec(v) => v.iter().for_each(|s| collect_texts(s, out)),
-        _ => {}
-    }
+fn copied_text(cmds: &[egui::OutputCommand]) -> String {
+    cmds.iter()
+        .find_map(|c| match c {
+            egui::OutputCommand::CopyText(t) => Some(t.clone()),
+            _ => None,
+        })
+        .expect("CopyText")
+}
+
+/// Клик с модификаторами: явный `ModifiersChanged(modifiers)` перед
+/// кликом (синхронизация стенда по клавишам его не выставит).
+fn click_with(pos: Pos2, modifiers: Modifiers) -> Vec<Event> {
+    let mut v = vec![Event::ModifiersChanged(modifiers)];
+    v.extend(ev::click(pos, modifiers));
+    v
 }
 
 fn run_frames<S: ListingSource>(src: &S, state: &mut ListingState, frames: usize, size: Vec2) {
@@ -214,40 +217,11 @@ fn run_frames<S: ListingSource>(src: &S, state: &mut ListingState, frames: usize
 }
 
 fn click(pos: Pos2) -> Vec<Event> {
-    vec![
-        Event::PointerMoved(pos),
-        Event::PointerButton {
-            pos,
-            button: PointerButton::Primary,
-            pressed: true,
-            modifiers: Modifiers::NONE,
-        },
-        Event::PointerButton {
-            pos,
-            button: PointerButton::Primary,
-            pressed: false,
-            modifiers: Modifiers::NONE,
-        },
-    ]
+    ev::click(pos, Modifiers::NONE)
 }
 
 fn key(k: Key, modifiers: Modifiers) -> Vec<Event> {
-    vec![
-        Event::Key {
-            key: k,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers,
-        },
-        Event::Key {
-            key: k,
-            physical_key: None,
-            pressed: false,
-            repeat: false,
-            modifiers,
-        },
-    ]
+    ev::key(k, modifiers)
 }
 
 #[test]
@@ -443,27 +417,11 @@ fn xref_popup_survives_hover_frames() {
 }
 
 fn press(pos: Pos2) -> Vec<Event> {
-    vec![
-        Event::PointerMoved(pos),
-        Event::PointerButton {
-            pos,
-            button: PointerButton::Primary,
-            pressed: true,
-            modifiers: Modifiers::NONE,
-        },
-    ]
+    ev::press(pos, Modifiers::NONE)
 }
 
 fn release(pos: Pos2) -> Vec<Event> {
-    vec![
-        Event::PointerMoved(pos),
-        Event::PointerButton {
-            pos,
-            button: PointerButton::Primary,
-            pressed: false,
-            modifiers: Modifiers::NONE,
-        },
-    ]
+    ev::release(pos, Modifiers::NONE)
 }
 
 #[test]
@@ -553,18 +511,13 @@ fn xref_panel_survives_body_click() {
 }
 
 fn text_event(t: &str) -> Vec<Event> {
-    vec![Event::Text(t.to_owned())]
+    ev::text(t)
 }
 
 fn wheel(delta: Vec2, modifiers: Modifiers) -> Vec<Event> {
     vec![
         Event::ModifiersChanged(modifiers),
-        Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            delta,
-            phase: egui::TouchPhase::Move,
-            modifiers,
-        },
+        ev::wheel(delta, modifiers),
     ]
 }
 
@@ -648,7 +601,8 @@ fn hotkeys_survive_panel_click_and_toolbar_focus() {
     let p = st.xref_popup.as_ref().unwrap();
     assert_eq!(p.from.len(), 1);
     let area = rig
-        .ctx
+        .rig
+        .ctx()
         .memory(|m| m.area_rect(Id::new("t").with("xrefs")))
         .expect("панель нарисована");
     // Ищем кнопку-строку кликами сверху вниз внутри панели.
@@ -835,37 +789,11 @@ fn knowledge_tags_and_tooltip() {
     rig.cfg.tooltip_delay = 0.1;
     let mut st = ListingState::new();
     let src = Prolog;
-    let frame = |st: &mut ListingState, ev: Vec<Event>| {
-        let input = {
-            let modifiers = Modifiers::default();
-            let mut all = vec![Event::ModifiersChanged(modifiers)];
-            all.extend(ev);
-            rig.time.set(rig.time.get() + 1.0 / 60.0);
-            egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, rig.size)),
-                events: all,
-                time: Some(rig.time.get()),
-                ..Default::default()
-            }
-        };
-        let mut ev_out = egui_listing::ListingEvents::default();
-        let out = rig.ctx.run_ui(input, |ui| {
-            ev_out = listing(
-                ui,
-                Id::new("k"),
-                &src,
-                &rig.cfg,
-                &rig.theme,
-                &rig.keymap,
-                st,
-            );
-        });
-        let mut texts = Vec::new();
-        for cs in &out.shapes {
-            collect_texts(&cs.shape, &mut texts);
-        }
-        out.drop_without_applying_deltas();
-        (ev_out, texts)
+    // Отдельный id виджета («k»); тулбара нет — синхронизация стенда по
+    // клавишам даёт тот же `ModifiersChanged(NONE)`, что и раньше.
+    let frame = |st: &mut ListingState, events: Vec<Event>| {
+        let (ev_out, out) = rig.frame_out(Id::new("k"), &src, st, events);
+        (ev_out, out.texts())
     };
     frame(&mut st, vec![]);
     frame(&mut st, vec![]);
@@ -1020,10 +948,17 @@ fn wrap_comments_flag_wraps_banner_and_keeps_other_lines_intact() {
 
     // Строка 0 (баннер) — visual span > 1 после wrap.
     let span0 = state.visual_rows_of(0);
-    assert!(span0 >= 2, "баннер должен занимать >1 визуальной строки: {span0}");
+    assert!(
+        span0 >= 2,
+        "баннер должен занимать >1 визуальной строки: {span0}"
+    );
     // Остальные строки — 1.
     for line in state.cached_lines().skip(1) {
-        assert_eq!(state.visual_rows_of(line), 1, "инструкция {line} не должна wrap-иться");
+        assert_eq!(
+            state.visual_rows_of(line),
+            1,
+            "инструкция {line} не должна wrap-иться"
+        );
     }
 }
 
@@ -1148,4 +1083,635 @@ fn wrap_comments_survives_million_lines_stability() {
     rig.frame(&src, &mut state, vec![]);
     state.scroll_row = 999_990.0;
     rig.frame(&src, &mut state, vec![]);
+}
+
+// ─── Регрессии аудита ─────────────────────────────────────────────────
+
+/// Блоки по 10 строк: 0 — разделитель без адреса, 1 — заголовок функции,
+/// делящий адрес с первой инструкцией (строка 2), 2..9 — инструкции.
+/// `find_by_address` возвращает инструкцию (как у реальных баз). Перед
+/// блоками — `prefix` строк-«вставок» с адресами ниже.
+struct Shared {
+    n: usize,
+    prefix: usize,
+    version: u64,
+}
+
+impl Shared {
+    fn addr_of(&self, i: usize) -> Option<u64> {
+        if i < self.prefix {
+            return Some(0x100 + i as u64 * 4);
+        }
+        let j = i - self.prefix;
+        match j % 10 {
+            0 => None,
+            1 => Some(0x10000 + (j as u64 + 1) * 4),
+            _ => Some(0x10000 + j as u64 * 4),
+        }
+    }
+}
+
+impl ListingSource for Shared {
+    fn line_count(&self) -> usize {
+        self.n
+    }
+    fn build_line(&self, i: usize, out: &mut LineBuilder<'_>) {
+        if let Some(a) = self.addr_of(i) {
+            out.address(a);
+        }
+        let j = i.wrapping_sub(self.prefix);
+        if i >= self.prefix && j.is_multiple_of(10) {
+            out.kind(LineKind::Separator);
+        } else if i >= self.prefix && j % 10 == 1 {
+            out.kind(LineKind::FunctionHeader)
+                .label(&format!("fn_{j}"), SymbolId(j as u64))
+                .keyword(" proc near");
+        } else {
+            out.mnemonic("nop");
+        }
+    }
+    fn find_by_address(&self, a: u64) -> Option<usize> {
+        let i = if a < 0x10000 {
+            let i = (a.checked_sub(0x100)? / 4) as usize;
+            (i < self.prefix).then_some(i)?
+        } else {
+            let j = ((a - 0x10000) / 4) as usize;
+            if j % 10 < 2 {
+                return None;
+            }
+            self.prefix + j
+        };
+        (i < self.n).then_some(i)
+    }
+    fn version(&self) -> u64 {
+        self.version
+    }
+}
+
+#[test]
+fn version_bump_keeps_cursor_on_header_sharing_address_with_first_instruction() {
+    let mut src = Shared {
+        n: 1000,
+        prefix: 0,
+        version: 1,
+    };
+    let rig = Rig::new(Vec2::new(900.0, 600.0));
+    let mut st = ListingState::new();
+    st.scroll_to_line(11);
+    rig.frame(&src, &mut st, vec![]);
+    rig.frame(&src, &mut st, vec![]);
+    assert_eq!(st.cursor_line(), Some(11), "курсор на заголовке");
+    for v in 2..5 {
+        src.version = v;
+        let (ev, _) = rig.frame(&src, &mut st, vec![]);
+        assert_eq!(
+            st.cursor_line(),
+            Some(11),
+            "версия {v}: курсор сполз с заголовка"
+        );
+        assert_eq!(ev.cursor_moved, None, "строка не менялась — события нет");
+    }
+    // Сдвиг: курсор едет вместе с заголовком и сообщает об этом.
+    src.prefix = 10;
+    src.n += 10;
+    src.version = 9;
+    let (ev, _) = rig.frame(&src, &mut st, vec![]);
+    assert_eq!(st.cursor_line(), Some(21));
+    assert_eq!(ev.cursor_moved, Some(21), "перенос курсора — событие");
+}
+
+#[test]
+fn version_bump_keeps_scroll_when_top_line_has_no_address() {
+    let mut src = Shared {
+        n: 1000,
+        prefix: 0,
+        version: 1,
+    };
+    let rig = Rig::new(Vec2::new(900.0, 600.0));
+    let mut st = ListingState::new();
+    // Верхняя строка окна — разделитель 20 (без адреса), под ним
+    // заголовок с адресом строки 22.
+    st.scroll_row = 20.0;
+    rig.frame(&src, &mut st, vec![]);
+    rig.frame(&src, &mut st, vec![]);
+    assert_eq!(st.visible_range().start, 20);
+    src.prefix = 10;
+    src.n += 10;
+    src.version = 2;
+    rig.frame(&src, &mut st, vec![]);
+    assert_eq!(st.scroll_row, 30.0, "прокрутка прыгнула мимо разделителя");
+    rig.frame(&src, &mut st, vec![]);
+    assert_eq!(st.visible_range().start, 30);
+}
+
+#[test]
+fn pending_goto_after_version_bump_uses_fresh_line_address() {
+    let mut src = Fake::new(1000, 0x1000);
+    let rig = Rig::new(Vec2::new(900.0, 600.0));
+    let mut st = ListingState::new();
+    rig.frame(&src, &mut st, vec![]);
+    // Кэш окна — строки версии 1; в том же кадре, где видна версия 2,
+    // выполняется отложенный переход.
+    src.base = 0x9000;
+    src.version = 2;
+    st.scroll_to_line(5);
+    rig.frame(&src, &mut st, vec![]);
+    assert_eq!(st.cursor_line(), Some(5));
+    assert_eq!(
+        st.cursor_address(),
+        Some(0x9000 + 5 * 4),
+        "адрес взят из устаревшего кэша"
+    );
+    // Переход по адресу внутри инструкции — курсор на этом адресе.
+    let a = 0x9000 + 7 * 4 + 2;
+    st.goto_address(a);
+    rig.frame(&src, &mut st, vec![]);
+    assert_eq!(st.cursor_line(), Some(7));
+    assert_eq!(st.cursor_address(), Some(a));
+}
+
+/// Источник с подсказкой, зависящей от версии.
+struct HintSrc {
+    inner: Fake,
+}
+
+impl ListingSource for HintSrc {
+    fn line_count(&self) -> usize {
+        self.inner.line_count()
+    }
+    fn build_line(&self, i: usize, out: &mut LineBuilder<'_>) {
+        self.inner.build_line(i, out);
+    }
+    fn find_by_address(&self, a: u64) -> Option<usize> {
+        self.inner.find_by_address(a)
+    }
+    fn version(&self) -> u64 {
+        self.inner.version
+    }
+    fn hint(&self, _: &egui_listing::LineContext<'_>, out: &mut egui_listing::Hint) -> bool {
+        out.title(format!("hint-v{}", self.inner.version));
+        out.warning("careful");
+        true
+    }
+}
+
+/// Найти x над токеном строки `line` (колонка кода после адреса/байтов).
+fn hover_token_on_line<S: ListingSource>(
+    rig: &Rig,
+    src: &S,
+    st: &mut ListingState,
+    y: f32,
+    want: impl Fn((usize, egui_listing::TokenRef)) -> bool,
+) -> Pos2 {
+    for x in (100..900).step_by(4) {
+        let p = Pos2::new(x as f32, y);
+        let (ev, _) = rig.frame(src, st, vec![Event::PointerMoved(p)]);
+        if ev.hovered_token.is_some_and(&want) {
+            return p;
+        }
+    }
+    panic!("токен под указателем не найден (y = {y})");
+}
+
+#[test]
+fn tooltip_is_rebuilt_after_version_bump() {
+    let mut rig = Rig::new(Vec2::new(900.0, 400.0));
+    rig.cfg.tooltip_delay = 0.05;
+    let mut src = HintSrc {
+        inner: Fake::new(100, 0x1000),
+    };
+    let mut st = ListingState::new();
+    rig.frame(&src, &mut st, vec![]);
+    let row_h = rig.cfg.row_height(rig.cfg.font_size);
+    let p = hover_token_on_line(&rig, &src, &mut st, 1.5 * row_h, |(l, _)| l == 1);
+    let shown = |rig: &Rig, src: &HintSrc, st: &mut ListingState, want: &str| {
+        (0..30).any(|_| {
+            let (_, _, texts) = rig.frame_full(src, st, vec![Event::PointerMoved(p)]);
+            texts.iter().any(|t| t == want)
+        })
+    };
+    assert!(shown(&rig, &src, &mut st, "hint-v1"));
+    src.inner.version = 2;
+    assert!(
+        shown(&rig, &src, &mut st, "hint-v2"),
+        "подсказка осталась от прежней версии"
+    );
+    // Значок предупреждения добавлен один раз (не копится по кадрам).
+    let (_, _, texts) = rig.frame_full(&src, &mut st, vec![Event::PointerMoved(p)]);
+    assert!(texts.iter().any(|t| t == "⚠ careful"), "{texts:?}");
+}
+
+#[test]
+fn editor_keeps_focus_and_input_across_version_bump() {
+    let mut src = Fake::new(10_000, 0x1000);
+    let rig = Rig::new(Vec2::new(900.0, 600.0));
+    let mut st = ListingState::new();
+    rig.frame(&src, &mut st, vec![]);
+    let row_h = rig.cfg.row_height(rig.cfg.font_size);
+    rig.frame(&src, &mut st, click(Pos2::new(400.0, 4.5 * row_h)));
+    rig.frame(&src, &mut st, key(Key::Semicolon, Modifiers::NONE));
+    rig.frame(&src, &mut st, vec![]); // фокус в TextEdit
+    // Строка редактора переезжает: 1000 строк вставлено в начало.
+    src.base -= 1000 * 4;
+    src.n += 1000;
+    src.version = 2;
+    rig.frame(&src, &mut st, vec![]);
+    rig.frame(&src, &mut st, vec![]);
+    assert_eq!(st.editing.as_ref().map(|e| e.line), Some(1004));
+    rig.frame(&src, &mut st, text_event("abc"));
+    let (ev, _) = rig.frame(&src, &mut st, key(Key::Enter, Modifiers::NONE));
+    let c = ev
+        .comment_edited
+        .expect("ввод после смены версии дошёл до редактора");
+    assert_eq!(c.text, "abc");
+    assert_eq!(c.line, 1004);
+    assert!(st.editing.is_none());
+}
+
+/// Все строки, кроме последней, — длинные комментарии; последняя —
+/// инструкция с меткой `LAST`.
+struct WrappedTail {
+    n: usize,
+}
+
+impl ListingSource for WrappedTail {
+    fn line_count(&self) -> usize {
+        self.n
+    }
+    fn build_line(&self, i: usize, out: &mut LineBuilder<'_>) {
+        if i + 1 == self.n {
+            out.address(0x4000 + i as u64)
+                .mnemonic("nop")
+                .comment("LAST");
+        } else {
+            out.kind(LineKind::Comment)
+                .comment(&format!("{i} {}", "wrapped words here ".repeat(8)));
+        }
+    }
+    fn find_by_address(&self, a: u64) -> Option<usize> {
+        a.checked_sub(0x4000)
+            .map(|d| d as usize)
+            .filter(|&i| i < self.n)
+    }
+    fn version(&self) -> u64 {
+        1
+    }
+}
+
+#[test]
+fn wrap_comments_last_line_is_reachable_and_fully_visible() {
+    // Ширина — чтобы каждый комментарий занял 2–4 visual-строки.
+    let mut rig = Rig::new(Vec2::new(900.0, 300.0));
+    rig.cfg.wrap_comments = true;
+    let src = WrappedTail { n: 60 };
+    let mut st = ListingState::new();
+    rig.frame(&src, &mut st, vec![]);
+    let row_h = rig.cfg.row_height(rig.cfg.font_size);
+    rig.frame(&src, &mut st, click(Pos2::new(200.0, 0.5 * row_h)));
+    rig.frame(&src, &mut st, key(Key::End, Modifiers::COMMAND));
+    assert_eq!(st.cursor_line(), Some(59));
+    let (_, gl) = rig.frame_galleys(&src, &mut st, vec![]);
+    let (pos, g) = gl
+        .iter()
+        .find(|(_, g)| g.text().contains("LAST"))
+        .expect("последняя строка нарисована — предел прокрутки учёл перенос");
+    assert!(
+        pos.y + g.rect.max.y <= rig.size.y + 0.5,
+        "последняя строка ниже окна: {} > {}",
+        pos.y + g.rect.max.y,
+        rig.size.y
+    );
+    // ↑ по перенесённым строкам: курсор всегда в окне.
+    for _ in 0..10 {
+        rig.frame(&src, &mut st, key(Key::ArrowUp, Modifiers::NONE));
+    }
+    let cur = st.cursor_line().unwrap();
+    rig.frame(&src, &mut st, vec![]);
+    assert!(st.visible_range().contains(&cur));
+    // ↓ обратно до конца: курсор не уходит за нижний край.
+    for _ in 0..10 {
+        rig.frame(&src, &mut st, key(Key::ArrowDown, Modifiers::NONE));
+        let cur = st.cursor_line().unwrap();
+        let (_, gl) = rig.frame_galleys(&src, &mut st, vec![]);
+        let prefix = format!("; {cur} ");
+        if let Some((pos, g)) = gl.iter().find(|(_, g)| {
+            g.text().starts_with(&prefix) || (cur == 59 && g.text().contains("LAST"))
+        }) {
+            assert!(
+                pos.y + g.rect.max.y <= rig.size.y + 0.5,
+                "строка курсора {cur} за нижним краем"
+            );
+        } else {
+            panic!(
+                "строка курсора {cur} не нарисована: scroll {}, окно {:?}",
+                st.scroll_row,
+                st.visible_range()
+            );
+        }
+    }
+}
+
+#[test]
+fn wrap_comments_text_anchors_first_visual_row_and_steps_by_row_h() {
+    let mut rig = Rig::new(Vec2::new(900.0, 400.0));
+    rig.cfg.wrap_comments = true;
+    let banner = "word ".repeat(60);
+    let src = BannerFake::new(30, &banner);
+    let mut st = ListingState::new();
+    rig.frame(&src, &mut st, vec![]);
+    let (_, gl) = rig.frame_galleys(&src, &mut st, vec![]);
+    let span0 = st.visual_rows_of(0);
+    assert!(span0 >= 3, "span0={span0}");
+    let row_h = rig.cfg.row_height(rig.cfg.font_size);
+    let (bpos, bg) = gl
+        .iter()
+        .find(|(_, g)| g.text().starts_with("; word"))
+        .expect("баннер");
+    let (npos, _) = gl
+        .iter()
+        .find(|(_, g)| g.text() == "nop")
+        .expect("строка 1");
+    // Строка 1 начинается сразу под блоком баннера; текст обеих — на
+    // одинаковом смещении от верха своей первой visual-строки.
+    assert!(
+        ((npos.y - span0 as f32 * row_h) - bpos.y).abs() < 0.51,
+        "текст баннера не на первой visual-строке: {} vs {}",
+        bpos.y,
+        npos.y - span0 as f32 * row_h
+    );
+    assert_eq!(bg.rows.len(), span0 as usize);
+    for w in bg.rows.windows(2) {
+        assert!(
+            (w[1].pos.y - w[0].pos.y - row_h).abs() < 0.51,
+            "шаг visual-строк ≠ row_h"
+        );
+    }
+    // Хит-тест по второй visual-строке попадает в текст комментария.
+    let p = hover_token_on_line(&rig, &src, &mut st, 1.5 * row_h, |(l, _)| l == 0);
+    assert!(p.x > 0.0);
+}
+
+#[test]
+fn wrap_comments_copy_is_unwrapped_like_offscreen_line() {
+    let mut rig = Rig::new(Vec2::new(420.0, 300.0));
+    rig.cfg.wrap_comments = true;
+    let banner = "alpha beta  gamma ".repeat(10);
+    let src = BannerFake::new(30, &banner);
+    let mut st = ListingState::new();
+    rig.frame(&src, &mut st, vec![]);
+    let row_h = rig.cfg.row_height(rig.cfg.font_size);
+    rig.frame(&src, &mut st, click(Pos2::new(200.0, 0.5 * row_h)));
+    assert!(st.visual_rows_of(0) >= 2);
+    let (_, cmds) = rig.frame(&src, &mut st, key(Key::C, Modifiers::COMMAND));
+    let visible = copied_text(&cmds);
+    assert_eq!(visible.lines().count(), 1, "{visible:?}");
+    assert!(visible.contains(banner.trim_end()), "{visible:?}");
+    // Та же строка вне окна копируется так же (без переноса).
+    st.selection.replace([0, 29]);
+    st.scroll_row = 25.0;
+    rig.frame(&src, &mut st, vec![]);
+    let (_, cmds) = rig.frame(&src, &mut st, key(Key::C, Modifiers::COMMAND));
+    let offscreen = copied_text(&cmds);
+    assert_eq!(offscreen.lines().next(), Some(visible.as_str()));
+}
+
+#[test]
+fn selection_snapshot_does_not_build_every_selected_line() {
+    let mut src = Fake::new(100_000, 0x10_0000);
+    let rig = Rig::new(Vec2::new(900.0, 600.0));
+    let mut st = ListingState::new();
+    rig.frame(&src, &mut st, vec![]);
+    let row_h = rig.cfg.row_height(rig.cfg.font_size);
+    rig.frame(&src, &mut st, click(Pos2::new(400.0, 3.5 * row_h)));
+    let before = src.builds.get();
+    rig.frame(&src, &mut st, key(Key::A, Modifiers::COMMAND));
+    rig.frame(&src, &mut st, vec![]);
+    assert_eq!(st.selection.len(), 100_000);
+    let built = src.builds.get() - before;
+    assert!(built < 50, "снимок выделения построил {built} строк");
+    // Выделение переезжает по адресам целиком.
+    src.base -= 100 * 4;
+    src.n += 100;
+    src.version = 2;
+    rig.frame(&src, &mut st, vec![]);
+    assert_eq!(st.selection.len(), 100_000);
+    assert!(st.is_selected(100) && st.is_selected(100_099) && !st.is_selected(99));
+
+    // Разрозненное выделение (Ctrl+click) — строки по отдельности.
+    rig.frame(&src, &mut st, click(Pos2::new(400.0, 3.5 * row_h)));
+    rig.frame(
+        &src,
+        &mut st,
+        click_with(Pos2::new(400.0, 7.5 * row_h), Modifiers::COMMAND),
+    );
+    let first = st.visible_range().start;
+    let picked: Vec<usize> = st.selection.iter().collect();
+    assert_eq!(picked, vec![first + 3, first + 7]);
+    src.base -= 1000 * 4;
+    src.n += 1000;
+    src.version = 3;
+    let (ev, _) = rig.frame(&src, &mut st, vec![]);
+    let moved: Vec<usize> = st.selection.iter().collect();
+    assert_eq!(moved, vec![first + 1003, first + 1007]);
+    assert!(ev.selection_changed);
+}
+
+#[test]
+fn non_finite_font_and_row_height_fall_back_to_sane_geometry() {
+    let mut rig = Rig::new(Vec2::new(900.0, 400.0));
+    rig.cfg.font_size = f32::NAN;
+    rig.cfg.row_h = f32::INFINITY;
+    rig.cfg.tooltip_delay = f32::INFINITY;
+    let src = Fake::new(1000, 0x1000);
+    let mut st = ListingState::new();
+    st.font_size = Some(f32::NAN);
+    for _ in 0..3 {
+        rig.frame(
+            &src,
+            &mut st,
+            vec![Event::PointerMoved(Pos2::new(300.0, 50.0))],
+        );
+    }
+    let r = st.visible_range();
+    assert!(!r.is_empty() && r.len() < 100, "окно {r:?}");
+}
+
+/// Строки с двумя символами: `mov alpha_sym, beta_sym`.
+struct TwoSyms;
+
+impl ListingSource for TwoSyms {
+    fn line_count(&self) -> usize {
+        200
+    }
+    fn build_line(&self, i: usize, out: &mut LineBuilder<'_>) {
+        out.address(0x1000 + i as u64 * 4)
+            .mnemonic("mov")
+            .symbol_ref("alpha_sym", SymbolId(1), None)
+            .punct(", ")
+            .symbol_ref("beta_sym", SymbolId(2), None);
+    }
+    fn find_by_address(&self, a: u64) -> Option<usize> {
+        a.checked_sub(0x1000)
+            .map(|d| (d / 4) as usize)
+            .filter(|&i| i < 200)
+    }
+    fn version(&self) -> u64 {
+        1
+    }
+}
+
+#[test]
+fn rename_hotkey_uses_drawn_scroll_for_hovered_symbol() {
+    // snap_scroll: прокрутка 10.6 рисуется с 11-й строки. Хит-тест `N`
+    // по сырому `scroll_row` промахивался на 0.4 строки и брал соседнюю.
+    let rig = Rig::new(Vec2::new(900.0, 600.0));
+    let src = TwoSyms;
+    let mut st = ListingState::new();
+    st.scroll_row = 10.6;
+    rig.frame(&src, &mut st, vec![]);
+    let row_h = rig.cfg.row_height(rig.cfg.font_size);
+    let y = 4.2 * row_h; // верхняя часть строки 15 (15 - 11 = 4)
+    let p = hover_token_on_line(&rig, &src, &mut st, y, |(l, t)| {
+        l == 15 && t == egui_listing::TokenRef::Operand(2)
+    });
+    st.cursor = Some(egui_listing::Cursor {
+        line: 15,
+        address: Some(0x1000 + 15 * 4),
+    });
+    rig.frame(&src, &mut st, vec![Event::PointerMoved(p)]);
+    let mut ev = key(Key::N, Modifiers::NONE);
+    ev.insert(0, Event::PointerMoved(p));
+    rig.frame(&src, &mut st, ev);
+    let ed = st.editing.as_ref().expect("rename открыт");
+    assert_eq!(ed.line, 15);
+    assert_eq!(
+        ed.token,
+        Some(egui_listing::TokenRef::Operand(2)),
+        "rename взял не символ под мышью"
+    );
+    assert_eq!(ed.old, "beta_sym");
+}
+
+/// Заголовок функции каждые 20 строк; цвет имени зависит от версии.
+struct ColorHeader {
+    version: u64,
+}
+
+impl ColorHeader {
+    fn color(&self) -> egui::Color32 {
+        if self.version == 1 {
+            egui::Color32::from_rgb(200, 10, 10)
+        } else {
+            egui::Color32::from_rgb(10, 200, 10)
+        }
+    }
+}
+
+impl ListingSource for ColorHeader {
+    fn line_count(&self) -> usize {
+        100
+    }
+    fn build_line(&self, i: usize, out: &mut LineBuilder<'_>) {
+        out.address(0x1000 + i as u64 * 4);
+        if i.is_multiple_of(20) {
+            out.kind(LineKind::FunctionHeader)
+                .label(&format!("hdr_{i}"), SymbolId(i as u64))
+                .color_last(self.color())
+                .keyword(" proc near");
+        } else {
+            out.mnemonic("nop");
+        }
+    }
+    fn find_by_address(&self, a: u64) -> Option<usize> {
+        a.checked_sub(0x1000)
+            .map(|d| (d / 4) as usize)
+            .filter(|&i| i < 100)
+    }
+    fn version(&self) -> u64 {
+        self.version
+    }
+    fn function_header_line(&self, line: usize) -> Option<usize> {
+        Some(line - line % 20)
+    }
+}
+
+#[test]
+fn sticky_header_follows_token_color_change() {
+    let rig = Rig::new(Vec2::new(900.0, 300.0));
+    let mut src = ColorHeader { version: 1 };
+    let mut st = ListingState::new();
+    st.scroll_row = 5.0;
+    let sticky_color = |rig: &Rig, src: &ColorHeader, st: &mut ListingState| {
+        let (_, gl) = rig.frame_galleys(src, st, vec![]);
+        let (_, g) = gl
+            .iter()
+            .find(|(_, g)| g.text().starts_with("hdr_0 "))
+            .expect("sticky header нарисован");
+        g.job.sections[0].format.color
+    };
+    rig.frame(&src, &mut st, vec![]);
+    assert_eq!(sticky_color(&rig, &src, &mut st), src.color());
+    src.version = 2;
+    assert_eq!(
+        sticky_color(&rig, &src, &mut st),
+        src.color(),
+        "sticky header остался со старым цветом"
+    );
+}
+
+#[cfg(feature = "knowledge")]
+#[test]
+fn knowledge_locale_switch_retags_visible_lines() {
+    use egui_listing::knowledge::{Knowledge, Locale};
+    struct Prolog;
+    impl ListingSource for Prolog {
+        fn line_count(&self) -> usize {
+            3
+        }
+        fn build_line(&self, i: usize, out: &mut LineBuilder<'_>) {
+            out.address(0x1000 + i as u64);
+            match i {
+                0 => {
+                    out.mnemonic("push").register("rbp");
+                }
+                1 => {
+                    out.mnemonic("mov")
+                        .register("rbp")
+                        .punct(", ")
+                        .register("rsp");
+                }
+                _ => {
+                    out.mnemonic("ret");
+                }
+            }
+        }
+        fn find_by_address(&self, a: u64) -> Option<usize> {
+            a.checked_sub(0x1000).map(|d| d as usize).filter(|&i| i < 3)
+        }
+        fn version(&self) -> u64 {
+            1
+        }
+    }
+    let mut rig = Rig::new(Vec2::new(900.0, 400.0));
+    rig.cfg.knowledge = Some(Knowledge {
+        locale: Locale::En,
+        ..Knowledge::default()
+    });
+    let mut st = ListingState::new();
+    rig.frame(&Prolog, &mut st, vec![]);
+    let tags = |st: &ListingState| -> Vec<String> {
+        (0..3)
+            .filter_map(|l| st.visible_tag(l).map(|t| t.text.to_string()))
+            .collect()
+    };
+    let en = tags(&st);
+    assert!(!en.is_empty(), "пролог распознан");
+    rig.cfg.knowledge = Some(Knowledge {
+        locale: Locale::Ru,
+        ..Knowledge::default()
+    });
+    rig.frame(&Prolog, &mut st, vec![]);
+    let ru = tags(&st);
+    assert_eq!(ru.len(), en.len());
+    assert_ne!(ru, en, "теги остались на прежнем языке");
 }

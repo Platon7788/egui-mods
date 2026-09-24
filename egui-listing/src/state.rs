@@ -157,6 +157,11 @@ pub struct LineCache {
     /// всех прочих строк — 1. При `wrap_comments = false` всегда 1.
     /// Заполняется в `rebuild` после `compose_code`.
     pub row_spans: Vec<u32>,
+    /// Префиксные суммы «лишних» визуальных строк: `row_extra[k]` —
+    /// `Σ (row_spans[j] - 1)` по слотам `j < k`, длина `len + 1`. Даёт
+    /// Y строки за O(1) и строку под Y за O(log k) — без них
+    /// `Geometry::row_y` был O(k), а отрисовка окна и стрелок — O(k²).
+    pub(crate) row_extra: Vec<u32>,
     /// Ширина code-области в символах, под которую посчитан `row_spans`.
     /// Смена этой ширины (ресайз панели, разный шрифт) требует
     /// пересборки код-части — иначе перенос был бы под старую ширину.
@@ -242,14 +247,7 @@ impl LineCache {
                 src.build_line(idx, &mut b);
             }
             compose_code(line, cfg, &mut self.codes[k]);
-            let mut span: u32 = 1;
-            if cfg.wrap_comments
-                && matches!(line.kind, crate::types::LineKind::Comment)
-                && code_width_chars >= 4
-            {
-                span = wrap_comment_in_place(&mut self.codes[k], code_width_chars);
-            }
-            self.row_spans[k] = span;
+            self.row_spans[k] = wrap_for_layout(line, cfg, code_width_chars, &mut self.codes[k]);
             match line.address {
                 Some(a) => format_address(&line.segment, a, cfg.addr_format, &mut self.addrs[k]),
                 None => self.addrs[k].clear(),
@@ -257,6 +255,34 @@ impl LineCache {
             format_bytes(&line.bytes, cfg.bytes_max, &mut self.bytes[k]);
             self.filled[k] = true;
         }
+
+        self.row_extra.clear();
+        self.row_extra.reserve(n + 1);
+        let mut extra = 0u32;
+        self.row_extra.push(0);
+        for &s in &self.row_spans {
+            extra = extra.saturating_add(s.saturating_sub(1));
+            self.row_extra.push(extra);
+        }
+    }
+
+    /// Сколько «лишних» визуальных строк (сверх одной на строку) лежит
+    /// между началом кэша и строкой `line`. Для `line` за концом кэша —
+    /// все лишние строки кэша, для `line` выше кэша — `0`. O(1).
+    #[must_use]
+    pub(crate) fn extra_rows_before(&self, line: usize) -> u32 {
+        let Some(k) = line.checked_sub(self.first) else {
+            return 0;
+        };
+        let k = k.min(self.row_spans.len());
+        self.row_extra.get(k).copied().unwrap_or(0)
+    }
+
+    /// Посчитаны ли `row_spans` под эту раскладку и ширину — иначе число
+    /// визуальных строк надо брать не из кэша.
+    #[must_use]
+    pub(crate) fn spans_match(&self, cfg: &ListingConfig, code_width_chars: usize) -> bool {
+        self.cfg_key == layout_key(cfg) && self.code_width_chars == code_width_chars
     }
 
     /// Число визуальных строк базовой высоты, занимаемых слотом `k`
@@ -309,11 +335,14 @@ impl LineCache {
         self.first..self.first + self.lines.len()
     }
 
-    /// Слот кэша по индексу строки источника.
+    /// Слот кэша по индексу строки источника. Только **актуальные**
+    /// слоты: после смены версии (`invalidate_lines`) и до следующего
+    /// `rebuild` кэш хранит строки прежней версии — отдавать их как
+    /// текущие нельзя (адрес строки, текст для копирования).
     #[must_use]
     pub fn slot(&self, line: usize) -> Option<usize> {
         line.checked_sub(self.first)
-            .filter(|&k| k < self.lines.len())
+            .filter(|&k| k < self.lines.len() && self.filled.get(k).copied().unwrap_or(false))
     }
 
     #[must_use]
@@ -328,11 +357,29 @@ impl LineCache {
     }
 }
 
-/// Сдвинуть слоты на `shift` (положительный — диапазон ушёл вниз) и
-/// привести длину к `n`; выпавшие слоты получают `T::default()`.
+/// Перенести комментарий собранной строки под ширину code-области, если
+/// это строка [`crate::LineKind::Comment`] и `wrap_comments` включён.
+/// Возвращает число визуальных строк (`1` — без переноса). Единая точка
+/// для кэша окна и для строк вне его (предел прокрутки, курсор).
+fn wrap_for_layout(
+    line: &Line,
+    cfg: &ListingConfig,
+    code_width_chars: usize,
+    code: &mut CodeText,
+) -> u32 {
+    if cfg.wrap_comments
+        && matches!(line.kind, crate::types::LineKind::Comment)
+        && code_width_chars >= 4
+    {
+        wrap_comment_in_place(code, code_width_chars)
+    } else {
+        1
+    }
+}
+
 /// Отпечаток полей конфига, влияющих на текст строк: при их смене
 /// построенные строки нужно собрать заново.
-fn layout_key(cfg: &ListingConfig) -> u64 {
+pub(crate) fn layout_key(cfg: &ListingConfig) -> u64 {
     use std::hash::{BuildHasher, Hash, Hasher};
     let mut h = foldhash::fast::FixedState::with_seed(0x1A70).build_hasher();
     cfg.addr_format.hash(&mut h);
@@ -346,27 +393,128 @@ fn layout_key(cfg: &ListingConfig) -> u64 {
 /// Как [`realign`], но значения не выбрасываются, а переезжают на новое
 /// место вращением: `Line`/`CodeText`/`String` сохраняют ёмкость своих
 /// буферов. Актуальность слотов отслеживается отдельной маской.
+///
+/// Раскладка обязана совпадать с [`realign`] слот в слот: маска `filled`
+/// сдвигается им, и слот, помеченный актуальным, должен держать ту же
+/// строку. Раньше при прокрутке вверх с ростом окна (у конца документа)
+/// `realign` оставлял старые строки на `[len, len + d)`, а здесь их не
+/// было — слот считался построенным, но был пуст (строка пропадала).
 fn rotate_keep<T: Default>(v: &mut Vec<T>, shift: isize, n: usize) {
     let d = shift.unsigned_abs();
-    if d >= v.len() {
-        // Полностью новый диапазон — вращать нечего.
-    } else if shift > 0 {
-        v.rotate_left(d);
-    } else if shift < 0 {
-        v.rotate_right(d);
+    if shift > 0 {
+        if d < v.len() {
+            v.rotate_left(d);
+        }
+    } else if shift < 0 && d < n {
+        // Старые [0, keep) переезжают на [d, d + keep); в [0, d) —
+        // выпавшие значения (их ёмкость переиспользуется) или пустые.
+        let keep = v.len().min(n - d);
+        if v.len() < keep + d {
+            v.resize_with(keep + d, T::default);
+        }
+        v[..keep + d].rotate_right(d);
     }
     v.resize_with(n, T::default);
 }
 
+/// Сдвинуть слоты на `shift` (положительный — диапазон ушёл вниз) и
+/// привести длину к `n`; выпавшие слоты получают `T::default()`.
+///
+/// Прыжок дальше длины кэша или окна (Ctrl+Home со строки 5M) ничего не
+/// сохраняет — вектор просто очищается. Раньше при `shift < 0` сначала
+/// вставлялось `|shift|` пустых слотов и лишь потом всё обрезалось до
+/// `n`: сотни мегабайт на прыжок по каждому из десятка векторов кэша.
 fn realign<T: Default>(v: &mut Vec<T>, shift: isize, n: usize) {
+    let d = shift.unsigned_abs();
     if shift > 0 {
-        let d = (shift as usize).min(v.len());
-        v.drain(..d);
+        if d >= v.len() {
+            v.clear();
+        } else {
+            v.drain(..d);
+        }
     } else if shift < 0 {
-        let d = (-shift) as usize;
-        v.splice(0..0, std::iter::repeat_with(T::default).take(d));
+        if d >= v.len() || d >= n {
+            v.clear();
+        } else {
+            // Слот k нового окна — старый k - d: переживают старые
+            // [0, n - d), остальное выпадает ещё до вставки пустых.
+            v.truncate(n - d);
+            v.splice(0..0, std::iter::repeat_with(T::default).take(d));
+        }
     }
     v.resize_with(n, T::default);
+}
+
+/// Якорь строки для переноса через смену версии: адрес (самой строки
+/// или ближайшей к ней строки с адресом) и смещение от строки, которую
+/// источник возвращает по этому адресу.
+///
+/// Смещение нужно, когда адрес делят несколько строк (заголовок функции
+/// и её первая инструкция — `find_by_address` вернёт одну из них) или у
+/// самой строки адреса нет (разделитель, пустая строка): без него курсор
+/// на заголовке «сползал» на инструкцию, а прокрутка прыгала.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LineAnchor {
+    pub addr: u64,
+    pub offset: isize,
+}
+
+impl LineAnchor {
+    /// Строка якоря в текущей версии источника (клампится в `[0, n)`);
+    /// `None` — адрес исчез.
+    pub(crate) fn resolve(self, source: &dyn ListingSource, n: usize) -> Option<usize> {
+        let base = source.find_by_address(self.addr)?;
+        let last = n.checked_sub(1)?;
+        let l = (base as isize).saturating_add(self.offset).max(0) as usize;
+        Some(l.min(last))
+    }
+}
+
+/// Непрерывный отрезок выделения `[lo, hi]` и якоря его концов — снимок
+/// для переноса выделения при смене версии.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct SelRun {
+    pub lo: usize,
+    pub hi: usize,
+    pub lo_anchor: Option<LineAnchor>,
+    pub hi_anchor: Option<LineAnchor>,
+}
+
+/// Якоря позиции, снятые в конце кадра (источник ещё в той версии, в
+/// которой построены индексы) — для переноса при смене версии.
+#[derive(Copy, Clone, Debug, Default)]
+pub(crate) struct Anchors {
+    /// Версия источника, в которой сняты якоря.
+    pub version: Option<u64>,
+    /// Курсор на момент снятия + якорь его строки.
+    pub cursor: Option<(Cursor, LineAnchor)>,
+    /// `(сессия редактора, строка, якорь)`.
+    pub editor: Option<(u64, usize, LineAnchor)>,
+    /// `(верхняя строка окна, якорь)`.
+    pub top: Option<(usize, LineAnchor)>,
+    /// `scroll_row` минус верхняя строка окна (дробная часть, при
+    /// `snap_scroll` может быть отрицательной).
+    pub top_delta: f32,
+}
+
+/// Кэш мелких галлей, которые раньше собирались заново каждый кадр:
+/// подписи пилюль маркеров и глифы гаттера. Галлеи — с цветом
+/// `PLACEHOLDER` (цвет задаётся при отрисовке), ключ — текст. Сбрасывается
+/// при смене шрифта/темы/атласа (`key`).
+#[derive(Default)]
+pub(crate) struct AuxGalleys {
+    pub key: u64,
+    pub pills: Vec<(SmolStr, Arc<Galley>)>,
+    pub glyphs: Vec<(char, Arc<Galley>)>,
+}
+
+impl std::fmt::Debug for AuxGalleys {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuxGalleys")
+            .field("pills", &self.pills.len())
+            .field("glyphs", &self.glyphs.len())
+            .finish()
+    }
 }
 
 /// Скретч sticky header: строка-заголовок вне видимого диапазона.
@@ -407,8 +555,9 @@ pub struct ListingState {
     pub(crate) atlas_fp: u64,
     /// Горизонтальная прокрутка код-части, px (Shift+wheel).
     pub scroll_x: f32,
-    /// Адрес верхней видимой строки — якорь для восстановления прокрутки
-    /// при `version` bump.
+    /// Адрес-якорь верхней видимой строки (её собственный или ближайшей
+    /// строки с адресом) — по нему восстанавливается прокрутка при
+    /// `version` bump. Только для чтения: виджет обновляет его каждый кадр.
     pub top_address: Option<u64>,
     /// Пользовательский размер шрифта (Ctrl+wheel); `None` — из конфига.
     pub font_size: Option<f32>,
@@ -454,11 +603,32 @@ pub struct ListingState {
     pub(crate) stripe_pending_up: usize,
     /// Чётность полосы на слот кэша — считается один раз за кадр.
     pub(crate) stripes: Vec<bool>,
-    /// Адреса выделенных строк — снимок для переноса выделения при смене
-    /// `version()` источника. Обновляется, когда меняется
-    /// `selection.generation()`.
-    pub(crate) selection_addrs: Vec<u64>,
+    /// Отрезки выделения с якорями концов — снимок для переноса выделения
+    /// при смене `version()` источника. Обновляется, когда меняется
+    /// `selection.generation()`; стоит O(число отрезков) построений строк,
+    /// а не O(размер выделения).
+    pub(crate) sel_runs: Vec<SelRun>,
     pub(crate) sel_snapshot_gen: Option<u64>,
+    /// Якоря курсора/редактора/прокрутки на конец прошлого кадра.
+    pub(crate) anchors: Anchors,
+    /// Номер сессии инлайн-редактора: стабильный `Id` для `TextEdit`,
+    /// который не меняется, когда строка редактора переезжает при смене
+    /// версии (иначе фокус терялся, а редактор оставался открытым).
+    pub(crate) edit_session: u64,
+    /// Поколение «семантического» конфига (`knowledge`: язык, ABI,
+    /// подробность): входит в ключи тегов и сбрасывает кэш подсказки.
+    pub(crate) semantic_gen: u64,
+    #[cfg(feature = "knowledge")]
+    pub(crate) knowledge_seen: Option<Option<crate::knowledge::Knowledge>>,
+    /// Метрики моно-шрифта `(ключ, ширина символа, text_dy)` — зонд
+    /// раскладывается только при смене шрифта/DPI/атласа.
+    pub(crate) metrics: Option<(u64, f32, f32)>,
+    /// Галлеи пилюль маркеров и глифов гаттера.
+    pub(crate) aux: AuxGalleys,
+    /// `(ключ, строка)`: минимальная верхняя строка, при которой хвост
+    /// документа целиком помещается в окно с учётом перенесённых
+    /// комментариев (`wrap_comments`) — предел прокрутки.
+    pub(crate) tail_fit: Option<(u64, usize)>,
     /// Формат адреса, под который посчитан `addr_chars_hwm`.
     pub(crate) addr_fmt_seen: Option<crate::types::AddrFormat>,
     /// Скретч lane-packing стрелок.
@@ -526,8 +696,16 @@ impl ListingState {
             stripe_base: false,
             stripe_pending_up: 0,
             stripes: Vec::new(),
-            selection_addrs: Vec::new(),
+            sel_runs: Vec::new(),
             sel_snapshot_gen: None,
+            anchors: Anchors::default(),
+            edit_session: 0,
+            semantic_gen: 0,
+            #[cfg(feature = "knowledge")]
+            knowledge_seen: None,
+            metrics: None,
+            aux: AuxGalleys::default(),
+            tail_fit: None,
             addr_fmt_seen: None,
             lane_scratch: crate::xref::LaneScratch::default(),
             max_code_w: 0.0,
@@ -667,6 +845,41 @@ impl ListingState {
         format_bytes(&self.probe_line.bytes, cfg.bytes_max, &mut self.probe_bytes);
     }
 
+    /// Число визуальных строк строки `line` при текущей раскладке: из
+    /// кэша, если он посчитан под эту ширину, иначе — построением строки
+    /// в probe-скретч. Без `wrap_comments` — всегда `1` без обращений к
+    /// источнику.
+    pub(crate) fn line_span(
+        &mut self,
+        source: &dyn ListingSource,
+        cfg: &ListingConfig,
+        code_width_chars: usize,
+        line: usize,
+    ) -> u32 {
+        if !cfg.wrap_comments {
+            return 1;
+        }
+        if self.cache.spans_match(cfg, code_width_chars)
+            && let Some(k) = self.cache.slot(line)
+        {
+            return self.cache.row_span(k);
+        }
+        {
+            let mut b = crate::builder::LineBuilder::new(&mut self.probe_line);
+            source.build_line(line, &mut b);
+        }
+        if !matches!(self.probe_line.kind, crate::types::LineKind::Comment) {
+            return 1;
+        }
+        compose_code(&self.probe_line, cfg, &mut self.probe_code);
+        wrap_for_layout(
+            &self.probe_line,
+            cfg,
+            code_width_chars,
+            &mut self.probe_code,
+        )
+    }
+
     /// Поставить курсор без прокрутки и без истории (внутреннее).
     pub(crate) fn set_cursor(&mut self, line: usize, address: Option<u64>) -> bool {
         let new = Cursor { line, address };
@@ -714,6 +927,53 @@ mod tests {
         assert_eq!(v, vec![None, Some(2), Some(3), None]);
         realign(&mut v, 10, 2); // далеко — всё сброшено
         assert_eq!(v, vec![None, None]);
+        let mut v: Vec<Option<u32>> = vec![Some(0), Some(1), Some(2), Some(3)];
+        realign(&mut v, -2, 3); // вверх, окно короче: хвост выпал
+        assert_eq!(v, vec![None, None, Some(0)]);
+    }
+
+    #[test]
+    fn rotate_keep_matches_realign_slot_for_slot() {
+        // Слот, который `realign` (маска `filled`) считает переехавшим,
+        // должен держать ту же старую строку и после `rotate_keep`.
+        for len in 0..7usize {
+            for n in 0..9usize {
+                for shift in -12isize..=12 {
+                    let old: Vec<Option<usize>> = (0..len).map(Some).collect();
+                    let mut moved = old.clone();
+                    realign(&mut moved, shift, n);
+                    let mut kept = old.clone();
+                    rotate_keep(&mut kept, shift, n);
+                    assert_eq!(kept.len(), n);
+                    for k in 0..n {
+                        if moved[k].is_some() {
+                            assert_eq!(
+                                kept[k], moved[k],
+                                "len {len}, n {n}, shift {shift}, слот {k}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn realign_far_jump_up_does_not_allocate_jump_distance() {
+        // Ctrl+Home со строки 5M: раньше вставлялось 5M пустых слотов на
+        // каждый из векторов кэша, и лишь потом всё обрезалось до окна.
+        let mut v: Vec<Option<Arc<Galley>>> = (0..60).map(|_| None).collect();
+        realign(&mut v, -5_000_000, 60);
+        assert_eq!(v.len(), 60);
+        assert!(v.iter().all(Option::is_none));
+        assert!(
+            v.capacity() < 1024,
+            "ёмкость {} — вставлялась дистанция прыжка",
+            v.capacity()
+        );
+        let mut w: Vec<u64> = vec![1; 60];
+        realign(&mut w, 5_000_000, 60);
+        assert!(w.iter().all(|&x| x == 0) && w.capacity() < 1024);
     }
 
     #[test]
@@ -721,10 +981,64 @@ mod tests {
         let mut c = LineCache::default();
         c.first = 100;
         c.lines.resize_with(5, Line::default);
+        c.filled = vec![true; 5];
         assert_eq!(c.slot(100), Some(0));
         assert_eq!(c.slot(104), Some(4));
         assert_eq!(c.slot(105), None);
         assert_eq!(c.slot(99), None);
         assert_eq!(c.range(), 100..105);
+    }
+
+    #[test]
+    fn stale_cache_slots_are_not_served_after_invalidate() {
+        // Смена версии: до пересборки слоты хранят строки прежней версии —
+        // `get`/`slot` не должны отдавать их как текущие.
+        let mut c = LineCache::default();
+        c.first = 0;
+        c.lines.resize_with(3, Line::default);
+        c.codes.resize_with(3, CodeText::default);
+        c.addrs.resize_with(3, String::new);
+        c.bytes.resize_with(3, String::new);
+        c.filled = vec![true; 3];
+        assert!(c.get(1).is_some());
+        c.invalidate_lines();
+        assert!(c.get(1).is_none());
+        assert_eq!(c.slot(1), None);
+    }
+
+    #[test]
+    fn row_extra_prefix_sums_match_spans() {
+        let mut c = LineCache::default();
+        c.first = 10;
+        c.row_spans = vec![1, 3, 1, 2, 1];
+        c.row_extra = vec![0, 0, 2, 2, 3, 3];
+        assert_eq!(c.extra_rows_before(9), 0, "выше кэша");
+        assert_eq!(c.extra_rows_before(10), 0);
+        assert_eq!(c.extra_rows_before(12), 2);
+        assert_eq!(c.extra_rows_before(14), 3);
+        assert_eq!(c.extra_rows_before(1000), 3, "за кэшем — все лишние");
+    }
+
+    #[test]
+    fn line_anchor_resolve_clamps_into_document() {
+        struct S;
+        impl ListingSource for S {
+            fn line_count(&self) -> usize {
+                10
+            }
+            fn build_line(&self, _: usize, _: &mut crate::builder::LineBuilder<'_>) {}
+            fn find_by_address(&self, a: u64) -> Option<usize> {
+                (a < 10).then_some(a as usize)
+            }
+            fn version(&self) -> u64 {
+                1
+            }
+        }
+        let a = |addr, offset| LineAnchor { addr, offset };
+        assert_eq!(a(5, -1).resolve(&S, 10), Some(4));
+        assert_eq!(a(0, -3).resolve(&S, 10), Some(0), "кламп снизу");
+        assert_eq!(a(9, 5).resolve(&S, 10), Some(9), "кламп сверху");
+        assert_eq!(a(42, 0).resolve(&S, 10), None, "адрес исчез");
+        assert_eq!(a(5, 0).resolve(&S, 0), None, "пустой документ");
     }
 }

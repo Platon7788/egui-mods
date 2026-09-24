@@ -23,6 +23,36 @@
 use crate::types::{EditableRole, Line, LineKind, LinkTarget, SymbolId, Token, TokenClass};
 use smol_str::SmolStr;
 
+/// Есть ли в тексте управляющие символы (`\n`, `\r`, `\t`, C0/C1).
+#[inline]
+fn has_control(s: &str) -> bool {
+    s.chars().any(char::is_control)
+}
+
+/// Текст для строки листинга: управляющие символы → пробел (по одному на
+/// символ — позиции символов не сдвигаются). Строка листинга однострочна:
+/// `\n` из имени символа или комментария давал бы галлею на две строки в
+/// слоте высотой в одну, `\t` — непредсказуемую ширину. Без управляющих
+/// символов — как `SmolStr::new` (≤ 23 байт — без аллокации).
+fn clean(s: &str) -> SmolStr {
+    if has_control(s) {
+        s.chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect::<String>()
+            .into()
+    } else {
+        SmolStr::new(s)
+    }
+}
+
+/// Как [`clean`], но для уже созданного токена (escape hatch `token()`).
+fn clean_token(mut t: Token) -> Token {
+    if has_control(&t.text) {
+        t.text = clean(&t.text);
+    }
+    t
+}
+
 /// Заполнитель строки. Живёт ровно столько, сколько идёт `build_line`.
 pub struct LineBuilder<'a> {
     line: &'a mut Line,
@@ -52,7 +82,7 @@ impl<'a> LineBuilder<'a> {
     }
 
     pub fn segment(&mut self, s: &str) -> &mut Self {
-        self.line.segment = SmolStr::new(s);
+        self.line.segment = clean(s);
         self
     }
 
@@ -69,7 +99,7 @@ impl<'a> LineBuilder<'a> {
     }
 
     pub fn mnemonic(&mut self, m: &str) -> &mut Self {
-        self.line.mnemonic = Some(Token::new(m, TokenClass::Mnemonic));
+        self.line.mnemonic = Some(clean_token(Token::new(m, TokenClass::Mnemonic)));
         self
     }
 
@@ -78,7 +108,7 @@ impl<'a> LineBuilder<'a> {
     /// [`Line::mnemonic_str`] не входит: lookup-ы по мнемонике
     /// (`Knowledge::arrow_kind` и прочие) видят чистое `movsb`.
     pub fn prefix(&mut self, p: &str) -> &mut Self {
-        self.line.prefix = Some(Token::new(p, TokenClass::Prefix));
+        self.line.prefix = Some(clean_token(Token::new(p, TokenClass::Prefix)));
         self
     }
 
@@ -181,16 +211,20 @@ impl<'a> LineBuilder<'a> {
         )
     }
 
-    /// Комментарий строки — редактируемый.
+    /// Комментарий строки — редактируемый. Многострочный текст
+    /// сворачивается в одну строку (переводы строки → пробелы); перенос
+    /// длинного комментария — забота виджета (`wrap_comments`).
     pub fn comment(&mut self, s: &str) -> &mut Self {
-        self.line.comment =
-            Some(Token::new(s, TokenClass::Comment).with_editable(EditableRole::Comment));
+        self.line.comment = Some(clean_token(
+            Token::new(s, TokenClass::Comment).with_editable(EditableRole::Comment),
+        ));
         self
     }
 
-    /// Произвольный токен (escape hatch).
+    /// Произвольный токен (escape hatch). Управляющие символы текста, как
+    /// и во всех методах билдера, заменяются пробелами.
     pub fn token(&mut self, t: Token) -> &mut Self {
-        self.line.operands.push(t);
+        self.line.operands.push(clean_token(t));
         self
     }
 
@@ -299,6 +333,31 @@ mod tests {
         assert!(l.dim);
         LineBuilder::new(&mut l).mnemonic("nop");
         assert!(!l.dim, "clear() сбрасывает приглушение");
+    }
+
+    #[test]
+    fn builder_replaces_control_chars_with_spaces() {
+        let mut l = Line::default();
+        LineBuilder::new(&mut l)
+            .segment(".te\nxt")
+            .prefix("re\rp")
+            .mnemonic("mo\tv")
+            .symbol_ref("name\nwith\r\nbreaks", SymbolId(1), None)
+            .token(Token::new("x\u{7}y", TokenClass::Plain))
+            .comment("line1\nline2\tend");
+        assert_eq!(l.segment, ".te xt");
+        assert_eq!(l.prefix_str(), "re p");
+        assert_eq!(l.mnemonic_str(), "mo v");
+        assert_eq!(
+            l.operands[0].text, "name with  breaks",
+            "по пробелу на символ"
+        );
+        assert_eq!(l.operands[1].text, "x y");
+        assert_eq!(l.comment.as_ref().unwrap().text, "line1 line2 end");
+        // Чистый текст не трогается (и ≤ 23 байт остаётся inline).
+        LineBuilder::new(&mut l).mnemonic("mov");
+        assert_eq!(l.mnemonic_str(), "mov");
+        assert!(!l.mnemonic.as_ref().unwrap().text.is_heap_allocated());
     }
 
     #[test]

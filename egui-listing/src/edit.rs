@@ -69,6 +69,8 @@ pub(crate) fn begin_edit(
         EditableRole::None => return,
     };
     state.editing = Some(ctx);
+    // Новая сессия — новый `Id` для `TextEdit` (свежее состояние курсора).
+    state.edit_session = state.edit_session.wrapping_add(1);
 }
 
 /// Закоммитить редактирование как по Enter: положить событие
@@ -137,7 +139,9 @@ pub(crate) fn show_editor(
         }
         return;
     };
-    let row = g.row_rect(scroll_y, line, &state.cache);
+    // Однострочный редактор — на первой visual-строке (у перенесённого
+    // комментария — там, где начинается его текст), а не на весь блок.
+    let row = g.first_row_rect(scroll_y, line, &state.cache);
     if row.bottom() <= g.body.top() || row.top() >= g.body.bottom() {
         if let Some(ed) = state.editing.take() {
             commit_edit(ed, events);
@@ -185,7 +189,10 @@ pub(crate) fn show_editor(
     } else {
         theme.comment
     };
-    let edit_id = id.with(("edit", line));
+    // Id — по сессии редактора, а не по строке: при смене версии строка
+    // переезжает (`ed.line`), и Id по строке терял фокус — редактор
+    // оставался открытым и глушил хоткеи, а ввод уходил в никуда.
+    let edit_id = id.with(("edit", state.edit_session));
     let Some(ed) = state.editing.as_mut() else {
         return;
     };

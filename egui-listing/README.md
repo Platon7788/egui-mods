@@ -7,21 +7,22 @@ bookmarks, marks, and an IDA-compatible key map.
 
 The widget **does not own the data**: implement `ListingSource`, build
 lines through the zero-allocation `LineBuilder`, and the widget asks only
-for the ~50 lines that are visible.
+for the lines that enter the visible window (see [Performance](#performance)).
 
 ## Features
 
-- **Millions of lines** at 120 FPS: only visible lines are built per frame,
-  line scratch buffers (`SmallVec` + `SmolStr`) are reused, one
-  `LayoutJob` galley per line.
+- **Millions of lines**: only lines entering the window are built, line
+  scratch buffers (`SmallVec` + `SmolStr`) are reused, the code part of a
+  line is one `LayoutJob` galley (address and bytes have their own).
 - **Columns**: gutter (bookmarks, source marks) · xref arrow lanes ·
-  `seg:addr` (three formats) · bytes (overflow → `+`) · code (mnemonic
+  address (`AddrFormat`: `Compact`, `SegOffset { hex_digits }`, `Suffix`) ·
+  bytes (overflow → `+`) · code (mnemonic
   padded to a column, operands, `; comment` at a fixed column).
 - **Xref arrows** in the margin with greedy lane packing (short jumps
   inner, long outer), conditional / direct / loop colors, active arrow
   highlighted when the cursor is on either end, off-screen ends clipped.
-- **Tokens**: 11 classes with theme colors (`Mnemonic Register Immediate
-  Address Symbol Label String Keyword Punct Comment Plain`), links
+- **Tokens**: 12 classes with theme colors (`Prefix Mnemonic Register
+  Immediate Address Symbol Label String Keyword Punct Comment Plain`), links
   (`Address / Symbol / XrefList / StringLit`), editable roles, symbol ids.
 - **Symbol highlight**: hover any `rax` → every `rax` on screen lights up;
   `Shift+H` locks it.
@@ -65,7 +66,7 @@ for the ~50 lines that are visible.
 ## Semantic layer (`knowledge` feature)
 
 `disasm-knowledge` (sibling repo `useful-lib`) is a headless x86 catalogue:
-~126 mnemonic explanations with anti-RE "gotchas", idiom / function
+mnemonic explanations with anti-RE "gotchas", idiom / function
 boundary / anti-disasm / compiler-pattern detectors, ABI register roles,
 a structured operand parser, EN/RU, three verbosity tiers. With
 `--features knowledge` and `cfg.knowledge = Some(Knowledge { .. })` the
@@ -138,11 +139,11 @@ Run the demo: `cargo run -p egui-listing --example listing-demo --release`
 | `line_count` | yes | total lines |
 | `build_line(index, &mut LineBuilder)` | yes | fill one line (only visible ones are asked) |
 | `find_by_address(addr)` | yes | line index for goto / links / history — O(log n) expected |
-| `version` | yes | bump on any structural change; the widget re-anchors by address |
+| `version` | yes | bump on **any** visible change (lines, names, comments, token colors, tags, hints); the widget re-anchors cursor/scroll/selection/editor by address |
 | `resolve_symbol(name)` | | `Ctrl+G` by name, `LinkTarget::Symbol` |
 | `xrefs_to(addr, out)` | | "to" section of the `X` panel |
 | `xrefs_from(addr, out)` | | "from" section; default: derived from the line's linked tokens |
-| `line_arrows(range, out)` | | jump arrows touching the visible range |
+| `line_arrows(&VisibleLines, out)` | | jump arrows touching the visible window (`visible.lines` indices, `visible.addresses` range) |
 | `function_header_line(line)` | | sticky header |
 | `analysis_progress()` | | progress bar while analysis runs |
 | `line_mark(index)` | | gutter mark (breakpoint, coverage…) |
@@ -156,7 +157,7 @@ Run the demo: `cargo run -p egui-listing --example listing-demo --release`
 | `row_h` | `0` (auto = font + 6) | row height |
 | `font_size` | `13` | base mono size; `state.font_size` (Ctrl+wheel) overrides |
 | `arrow_lanes` / `arrow_lane_w` | `4` / `5.0` | xref margin |
-| `addr_format` | `Compact` | `0x140001000` · `.text:0000000140001000` · `140001000h` |
+| `addr_format` | `Compact` | `Compact` `0x140001000` · `SegOffset { hex_digits }` `.text:0000000140001000` (width 1..=16; `AddrFormat::seg_offset()` = 16, `seg_offset_bits(32)` = 8) · `Suffix` `140001000h` |
 | `bytes_max` | `8` | bytes shown before `+` |
 | `mnemonic_width` / `comment_column` | `8` / `40` | code layout in characters |
 | `selection` | `Multi` | `None` / `Single` / `Multi` |
@@ -174,7 +175,31 @@ Run the demo: `cargo run -p egui-listing --example listing-demo --release`
 | `keyboard_nav` | `true` | `false` disables **all** hotkeys, including copy — use `KeyMap` to rebind instead of disabling |
 | `line_tags` / `tooltips` / `tooltip_delay` | `true` / `true` / `0.4` | inlay tags and hover hints (source hooks and/or `knowledge`) |
 | `snap_scroll` | `true` | draw on whole rows (wheel accumulates fractionally) — crisp text |
+| `wrap_comments` | `false` | wrap long `LineKind::Comment` lines at word boundaries with a `; ` continuation (variable row heights) |
 | `knowledge` (feature) | `None` | `Some(Knowledge { locale, verbosity, abi, gotchas })` |
+
+## Token colors (for bridges)
+
+The widget paints the code column with the public functions in
+`egui_listing::color`. Bridges (e.g. `egui-graph` node bodies) should call
+them too, so their colors match the listing exactly:
+
+```rust
+pub fn token_color(line: &Line, token: TokenRef, theme: &ListingTheme, cfg: &ListingConfig) -> Color32;
+pub fn gap_color(line: &Line, theme: &ListingTheme) -> Color32;          // padding, `; ----` separator
+pub fn dim_color(color: Color32, line: &Line, theme: &ListingTheme) -> Color32; // `Line::dim` mixing
+pub fn token_underline(line: &Line, token: TokenRef, theme: &ListingTheme) -> Option<Stroke>;
+```
+
+`token_color` applies these rules, highest priority first: explicit
+`Token::color` → mnemonic color by category (`knowledge`, `mnemonic_flow`)
+→ function-header name (`function`) → block-label name (`label`) → class
+color. Line dimming is already applied.
+
+With `wrap_comments`, `CodeText::text` is the *displayed* text: `\n; ` is
+inserted at each break. Use `CodeText::unwrapped()` or
+`logical_slice_chars()` for the logical text. The widget copies that
+logical text, so copies don't depend on the window width.
 
 ## Hotkeys (default `KeyMap`, all rebindable)
 
@@ -234,8 +259,8 @@ line indices shift.
 - One `ui.interact` for the whole body; scrollbar and popups are the only
   extra interactions.
 - Address→line lookup lives in your source; the widget never scans.
-- Selection of 1 000 000 lines is capped for copy (`MAX_COPY_LINES`),
-  `Ctrl+A` above that selects the visible range.
+- Copy is capped at `MAX_COPY_LINES` (200 000) lines; `Ctrl+A` on a
+  longer listing selects only the lines currently in the window.
 
 ## Design decisions / non-goals (v1)
 
