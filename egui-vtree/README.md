@@ -3,43 +3,76 @@
 Virtual tree for [egui](https://github.com/emilk/egui) 0.36.
 
 Feature parity with [`egui-vtable`](../egui-vtable/) — same `CellKind`,
-same header, same sort of scrollbar, same inline text editing, same
-keyboard navigation. Only the first column is different: it holds a
-depth-based indent and an expand/collapse triangle when the node has
-children.
+same header (sort, hide menu, resize), same scrollbar, same inline text
+editing, same keyboard navigation, same filter/sort/selection API. The
+painting code is literally shared (`egui_vtable::paint` / `layout`), not
+copied. Only the first visible column is different: it holds a
+depth-based indent and an expand/collapse triangle.
 
 ## Model
 
 - `TreeArena<T>` — a generational-index arena. `NodeId = (index, generation)`;
   freed indices are reused with the generation bumped, so an old `NodeId`
   that pointed at a removed node **cannot** accidentally refer to a new
-  one. Same story as `slotmap`, without the extra dependency.
+  one. A slot that reaches generation `u32::MAX` is retired forever (no
+  wrap-around ABA). Same story as `slotmap`, without the extra dependency.
+- Structure ops: `add_root`, `add_child`, `insert_at`, `remove`,
+  `remove_many` (one pass per affected parent), `reparent` (rejects
+  cycles), `sort_children`, `clear`, `set_expanded`, `set_expandable`.
+  `len()` is O(1).
 - The widget renders from a **flat cache of visible rows**, rebuilt only
-  when `arena.version()` moves forward (i.e. after
-  `add_root` / `add_child` / `remove` / `toggle_expand`). No expand — no
-  rebuild — one steady-state frame is a single walk over the visible range.
+  when the key `(arena instance id, arena.version(), filter, mask, sort)`
+  changes. Every arena (and every clone) gets a unique instance id, so
+  swapping in another arena with an equal version can never show a stale
+  structure. One steady-state frame is a single walk over the visible
+  range.
 
 ## Features (mirrored from egui-vtable)
 
 - Same `CellKind` (`Text` / `Icon` / `Arrow` / `Checkbox` / `Button` /
   `Badge { fg, bg, corner_radius }`) with the same events
   (`cell_clicked`, `checkbox_toggled`).
+- **Sorting** — click a sortable header (or `state.set_sort(Some((col,
+  asc)))`): siblings are sorted **within each parent**, stably, by
+  `TreeNode::compare` / `compare_dir` (default: structure order);
+  `TreeEvents::sort_changed` fires. `compare` must be a total order.
+- **Filtering** — `state.set_filter("needle")` shows nodes whose
+  `TreeNode::matches` is true plus all their ancestors, auto-expanded
+  **without touching** the arena's `expanded` flags. Collapsing inside the
+  filtered view is local and resets with the filter.
+  `state.filtered_len(&arena, &cols)` gives the count for the current
+  frame (shares the cache with the widget).
+- **Node mask** — `state.set_node_mask(Some(Arc<[bool]>))` indexed by
+  `NodeId::slot()` (length `arena.slot_count()`; build it with
+  `arena.mask_where(|id, node| …)`): a node matches only if its slot is
+  `true`, AND-ed with the text filter; matches keep their ancestors exactly
+  like the text filter. Identified by the `Arc` pointer (same `Arc` — no
+  rebuild; new one — rebuild and reset of local collapses). Slots are reused
+  after removals, so rebuild the mask with the arena structure.
+- **Tree context** — `TreeNodeCtx<C>` + `virtual_tree_with(…, &ctx, …)`
+  (like `TableRowCtx` / `virtual_table_with`).
 - **Inline text editing** — `TreeConfig::text_editable = true` +
   `TreeNode::cell_editable(col) = true`. F2 or double-click opens a
-  `TextEdit`; Enter → `TreeEvents::cell_edit_committed`.
+  `TextEdit`; Enter or losing focus → `TreeEvents::cell_edit_committed`,
+  Esc cancels. An editor whose cell stops being drawn (parent collapsed,
+  scrolled away, column hidden, filtered out) commits; a removed node
+  cancels.
 - **Multi-column** layout using the same `ColumnDef` re-exported from
-  `egui-vtable` (`Fixed` / `Stretch(w)` / `Auto`; `Align`, `min`, `mono`,
-  `sortable`, `hideable`).
-- **Custom scrollbar** with hover focus effect (thumb scales on hover).
+  `egui-vtable` (`Fixed` / `Stretch(w)` / `Auto` / `Chars(n)`; `Align`,
+  `min`, `mono`, `sortable`, `hideable`, `sort_external`).
+- **Custom scrollbar** with hover focus effect; click on the track pages.
+- **Row styling** — `RowStyle { bg, fg, weak }` and `CellStyle`.
 - **Header** with resizable columns and hide/show context menu — same
   two-pass hit-test as vtable so `resize` never eats `click`.
 - **Selection**: `None` / `Single` / `Multi` with Shift-range (over the
-  flat view) and Ctrl-toggle.
-- **Keyboard**: ↑ ↓ Home End PgUp PgDn Enter, plus **←/→** to collapse
-  (or jump to parent when already collapsed) and expand. Gated by
-  `TreeConfig::keyboard_nav`.
-- **Ctrl+C** copies selected nodes as TSV with indent-prefixed names.
-  Gated by `TreeConfig::copy_to_clipboard`.
+  flat view), Ctrl-toggle, Ctrl+A; `state.remap_selection(f)` after
+  rebuilding the arena.
+- **Keyboard**: ↑ ↓ Home End PgUp PgDn Enter F2, plus **←** (collapse, or
+  jump to parent) and **→** (expand, or step into the first child). Gated
+  by `TreeConfig::keyboard_nav`.
+- **Ctrl+C** copies selected nodes (visible columns only) as TSV with
+  indent-prefixed names — works regardless of `keyboard_nav`, gated by
+  `TreeConfig::copy_to_clipboard`.
 - **Lazy subtrees** — `arena.set_expandable(id, true)` shows the expand
   triangle for a node with no children yet; materialize them when
   `TreeEvents::toggled_expand` fires.
@@ -50,7 +83,7 @@ children.
 ## Quick start
 
 ```rust
-use egui_vtable::{Align, ColumnDef, Selection, Sizing, TableTheme};
+use egui_vtable::{Align, ColumnDef, Selection, TableTheme};
 use egui_vtree::{TreeArena, TreeConfig, TreeNode, TreeState, virtual_tree};
 
 struct Item { name: String, size: u64 }
@@ -89,14 +122,19 @@ if let Some(id) = ev.toggled_expand { let _ = id; }
 
 Same defaults as `TableConfig` where applicable:
 
-- `row_h: 20.0`, `header: true`, `borders_outer: true`, `borders_inner_h: false`,
+- `row_h: 20.0`, `header: true`,
+  `borders: Borders { outer: true, inner_h: false, inner_v: false }`,
   `row_bg: false`, `selection: Multi`, `resizable: true`, `hover: true`,
-  `keyboard_nav: true`, `copy_to_clipboard: true`, `text_editable: false`.
+  `keyboard_nav: true`, `copy_to_clipboard: true`, `text_editable: false`,
+  `auto_scroll_on_append: false`, `snap_scroll: true`,
+  `columns_menu_title: "Колонки"`.
 
 ## Performance
 
 - Flat cache rebuilds are proportional to expanded-visible node count, not
-  total tree size.
+  total tree size (a non-empty filter or a node mask walks the whole tree
+  once per key change). Work buffers are reused.
+- The cursor position is searched only on navigation keys and cached.
 - No per-cell allocations in the hot path — same buffer reuse rule as
   `egui-vtable`.
 - The arena keeps a free-list so growing/shrinking a large tree does not
@@ -104,8 +142,7 @@ Same defaults as `TableConfig` where applicable:
 
 ## Known limitations
 
-- Sorting siblings inside a level is **not** built in yet. Structure = order.
-  If you need sort, sort your children when you build the arena.
-- Filtering hides text but not nodes; expected behavior for tree data is
-  either "keep parent chain visible" or "show only matched", which is an
-  application-specific decision and is left to the consumer.
+- No horizontal scroll (same as `egui-vtable`): overflowing columns are
+  clipped.
+- A non-empty filter re-walks the whole tree on every structural change —
+  fine for interactive trees, avoid for 100k-node trees mutated each frame.

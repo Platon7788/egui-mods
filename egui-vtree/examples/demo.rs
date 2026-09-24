@@ -1,5 +1,6 @@
 //! Демо `egui-vtree`: 500 корней × 3 уровня, мультиколонки, CellKind
-//! (Text/Icon/Checkbox/Button), инлайн-редактирование имени, FPS-метр.
+//! (Text/Icon/Checkbox/Button), инлайн-редактирование имени, сортировка
+//! братьев кликом по заголовку, фильтр с видимыми предками, FPS-метр.
 
 use eframe::egui;
 use eframe::egui::{Color32, FontId, Id};
@@ -40,6 +41,21 @@ impl TreeNode for Item {
     fn cell_editable(&self, col: usize) -> bool {
         col == 0 // Name редактируется
     }
+
+    // Сортировка кликом по заголовку: братья внутри каждого родителя.
+    fn compare(&self, other: &Self, col: usize) -> std::cmp::Ordering {
+        match col {
+            0 => self.name.cmp(&other.name),
+            1 => self.size.cmp(&other.size),
+            2 => self.checked.cmp(&other.checked),
+            _ => std::cmp::Ordering::Equal,
+        }
+    }
+
+    // Фильтр: совпавшие узлы + их предки (раскрыты автоматически).
+    fn matches(&self, needle: &str) -> bool {
+        self.name.contains(needle)
+    }
 }
 
 struct App {
@@ -50,6 +66,7 @@ struct App {
     state: TreeState,
     frame_times: std::collections::VecDeque<f32>,
     last_click: Option<(NodeId, usize)>,
+    filter: String,
 }
 
 impl App {
@@ -114,6 +131,7 @@ impl App {
             state: TreeState::new(),
             frame_times: std::collections::VecDeque::with_capacity(120),
             last_click: None,
+            filter: String::new(),
         }
     }
 }
@@ -143,6 +161,13 @@ impl eframe::App for App {
         egui::Panel::top("toolbar").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(format!("Узлов: {}", self.arena.len()));
+                ui.label("Фильтр:");
+                if ui.text_edit_singleline(&mut self.filter).changed() {
+                    self.state.set_filter(&self.filter);
+                }
+                // «Показано N» для текущего кадра — тот же кэш, что у виджета.
+                let shown = self.state.filtered_len(&self.arena, &self.cols);
+                ui.label(format!("Показано: {shown}"));
                 ui.label(format!("Выделено: {}", self.state.selected().count()));
                 ui.separator();
                 ui.colored_label(

@@ -1,39 +1,97 @@
-//! Состояние дерева между кадрами.
+//! Состояние дерева между кадрами и плоский кэш видимых строк.
 
-use crate::arena::NodeId;
+use crate::arena::{NodeId, TreeArena, TreeNode, TreeNodeCtx};
+use egui_vtable::ColumnDef;
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
-/// Состояние дерева. Выделение хранится как множество `NodeId` (без учёта
-/// generation-упаковки — `NodeId` сам сопоставим и хешируется, но `BTreeSet`
-/// нужен упорядоченный обход для `selected()`).
-#[derive(Default)]
+/// Состояние дерева: выделение, курсор, прокрутка, сортировка, фильтр,
+/// ширины/скрытие колонок, инлайн-редактор и плоский кэш видимых строк.
+///
+/// Выделение хранится как множество `NodeId` (упорядоченный обход для
+/// `selected()`); удалённые из арены узлы виджет вычищает сам.
+#[derive(Clone, Debug, Default)]
 pub struct TreeState {
     pub(crate) widths: Vec<Option<f32>>,
     pub(crate) hidden: Vec<bool>,
     pub(crate) selection: BTreeSet<NodeId>,
     pub(crate) anchor: Option<NodeId>,
     pub(crate) cursor: Option<NodeId>,
+    /// Кэш позиции курсора в плоском виде: `(курсор, поколение кэша,
+    /// позиция)` — поиск O(n) только на клавишах навигации.
+    pub(crate) cursor_disp: Option<(NodeId, u64, usize)>,
     pub(crate) scroll_row: f32,
     pub(crate) scroll_to: Option<NodeId>,
-    /// Кэш плоских видимых строк + версия дерева, на которой он собран.
-    pub(crate) flat_cache: Vec<FlatRow>,
-    pub(crate) flat_version: u64,
+    /// Ключ сортировки: `(колонка, по возрастанию)`. Сортируются братья
+    /// внутри каждого родителя.
+    pub(crate) sort: Option<(usize, bool)>,
+    /// Фильтр [`TreeNode::matches`]: видны совпавшие узлы и их предки.
+    pub(crate) filter: String,
+    /// Внешняя маска узлов по слотам ([`Self::set_node_mask`]).
+    pub(crate) node_mask: Option<Arc<[bool]>>,
+    /// Узлы, свёрнутые пользователем **в отфильтрованном виде**. Предки
+    /// совпадений там раскрыты автоматически, флаг `expanded` арены не
+    /// трогается; сворачивание в фильтре живёт здесь и сбрасывается со
+    /// сменой фильтра.
+    pub(crate) filter_collapsed: BTreeSet<NodeId>,
+    pub(crate) filter_collapsed_gen: u64,
+    /// Плоский кэш видимых строк и ключ, на котором он собран.
+    pub(crate) flat: FlatCache,
     /// Редактируемая сейчас ячейка `(NodeId, col)`.
     pub(crate) editing: Option<(NodeId, usize)>,
     /// Буфер редактируемого текста.
     pub(crate) edit_buf: String,
     /// На следующем кадре потребовать фокус на TextEdit'е.
     pub(crate) edit_focus_pending: bool,
+    /// Редактор нарисован в текущем кадре (служебный флаг виджета).
+    pub(crate) edit_drawn: bool,
+    /// Follow-newest (см. `TreeConfig::auto_scroll_on_append`).
+    pub(crate) at_bottom: bool,
+    pub(crate) last_row_count: usize,
+    /// `(арена, версия)` последней чистки выделения от мёртвых узлов.
+    pub(crate) pruned_for: Option<(u64, u64)>,
 }
 
-/// Строка плоского кэша: узел + глубина + флаг «последний ребёнок» (для
-/// отрисовки соединительных линий, если понадобится).
-#[derive(Copy, Clone, Debug)]
+/// Строка плоского кэша: узел, глубина и **эффективные** флаги раскрытия
+/// (в отфильтрованном виде они не совпадают с флагами арены).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FlatRow {
     pub node: NodeId,
     pub depth: u16,
-    #[allow(dead_code)] // задел под соединительные линии; уже вычисляется корректно
-    pub is_last_child: bool,
+    /// Показывать треугольник.
+    pub expandable: bool,
+    /// Треугольник «раскрыт».
+    pub expanded: bool,
+}
+
+/// Ключ плоского кэша: всё, от чего зависит состав и порядок строк.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FlatKey {
+    arena: u64,
+    version: u64,
+    filter: String,
+    /// Маска узлов (сравнивается по указателю `Arc`).
+    mask: Option<Arc<[bool]>>,
+    sort: Option<(usize, bool)>,
+    external: bool,
+    collapse_gen: u64,
+}
+
+/// Плоский кэш + рабочие буферы пересборки (переиспользуются — без
+/// аллокаций в установившемся режиме).
+#[derive(Clone, Debug, Default)]
+pub(crate) struct FlatCache {
+    pub(crate) rows: Vec<FlatRow>,
+    key: Option<FlatKey>,
+    /// Растёт при каждой пересборке — ключ кэша позиции курсора.
+    pub(crate) generation: u64,
+    /// Строки вынуты виджетом на кадр; не вернулись — пересобрать.
+    pub(crate) taken: bool,
+    stack: Vec<(NodeId, u16)>,
+    siblings: Vec<NodeId>,
+    order: Vec<NodeId>,
+    keep: Vec<bool>,
 }
 
 impl TreeState {
@@ -42,6 +100,7 @@ impl TreeState {
         Self::default()
     }
 
+    /// Прокрутить к узлу на ближайшем кадре (если он в плоском виде).
     pub fn scroll_to(&mut self, id: NodeId) {
         self.scroll_to = Some(id);
     }
@@ -74,9 +133,18 @@ impl TreeState {
         changed
     }
 
-    /// Диапазон от текущего якоря (Shift+click).
-    /// Для дерева «диапазон» — это подряд идущие строки *в плоском виде*,
-    /// поэтому этот метод обычно зовёт сам виджет с уже нужным списком id.
+    /// Заменить выделение произвольным набором узлов. Якорь — первый из
+    /// них, курсор не трогается.
+    pub fn replace_selection<I: IntoIterator<Item = NodeId>>(&mut self, ids: I) {
+        self.selection.clear();
+        self.selection.extend(ids);
+        if self.anchor.is_none_or(|a| !self.selection.contains(&a)) {
+            self.anchor = self.selection.first().copied();
+        }
+    }
+
+    /// Диапазон между `from` и `to` в плоском виде (Shift+click / Shift+↓).
+    /// Якорь остаётся `from`, курсор — `to`.
     pub(crate) fn range_select_via_flat(
         &mut self,
         flat: &[FlatRow],
@@ -90,14 +158,17 @@ impl TreeState {
             return false;
         };
         let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
-        let before = self.selection.clone();
-        self.selection.clear();
-        for r in &flat[lo..=hi] {
-            self.selection.insert(r.node);
+        let changed = self.selection.len() != hi - lo + 1
+            || flat[lo..=hi]
+                .iter()
+                .any(|r| !self.selection.contains(&r.node));
+        if changed {
+            self.selection.clear();
+            self.selection.extend(flat[lo..=hi].iter().map(|r| r.node));
         }
         self.anchor = Some(from);
         self.cursor = Some(to);
-        before != self.selection
+        changed
     }
 
     #[must_use]
@@ -109,10 +180,52 @@ impl TreeState {
         self.selection.iter().copied()
     }
 
+    /// Число выделенных узлов.
+    #[must_use]
+    pub fn selection_len(&self) -> usize {
+        self.selection.len()
+    }
+
+    /// Якорь Shift-диапазона.
+    #[must_use]
+    pub fn selection_anchor(&self) -> Option<NodeId> {
+        self.anchor
+    }
+
+    /// Курсор клавиатуры.
+    #[must_use]
+    pub fn cursor(&self) -> Option<NodeId> {
+        self.cursor
+    }
+
     pub fn clear_selection(&mut self) {
         self.selection.clear();
         self.anchor = None;
         self.cursor = None;
+    }
+
+    /// Перенести выделение, якорь, курсор, отложенный `scroll_to` и
+    /// редактируемую ячейку через отображение `старый id → новый`
+    /// (потребитель пересобрал арену). `None` — узел исчез; исчезнувший
+    /// редактируемый узел — отмена правки. Возвращает `true`, если
+    /// состав выделения изменился.
+    pub fn remap_selection(&mut self, mut f: impl FnMut(NodeId) -> Option<NodeId>) -> bool {
+        let after: BTreeSet<NodeId> = self.selection.iter().filter_map(|&i| f(i)).collect();
+        let changed = after != self.selection;
+        self.selection = after;
+        self.anchor = self.anchor.and_then(&mut f);
+        self.cursor = self.cursor.and_then(&mut f);
+        self.scroll_to = self.scroll_to.and_then(&mut f);
+        if let Some((node, col)) = self.editing {
+            match f(node) {
+                Some(n) => self.editing = Some((n, col)),
+                None => self.stop_editing(),
+            }
+        }
+        if self.anchor.is_none() {
+            self.anchor = self.cursor.or_else(|| self.selection.first().copied());
+        }
+        changed
     }
 
     #[must_use]
@@ -139,7 +252,71 @@ impl TreeState {
         self.widths[col] = Some(w);
     }
 
+    /// Текущий ключ сортировки `(колонка, по возрастанию)`.
+    #[must_use]
+    pub fn sort(&self) -> Option<(usize, bool)> {
+        self.sort
+    }
+
+    /// Программно установить сортировку (братья внутри каждого родителя,
+    /// устойчиво, по [`TreeNode::compare_dir`]). Структура арены не
+    /// меняется.
+    pub fn set_sort(&mut self, sort: Option<(usize, bool)>) {
+        self.sort = sort;
+    }
+
+    /// Текущий фильтр.
+    #[must_use]
+    pub fn filter(&self) -> &str {
+        &self.filter
+    }
+
+    /// Заменить фильтр. Пустой — обычный вид по флагам раскрытия арены;
+    /// иначе видны узлы с [`TreeNode::matches`] и все их предки (раскрытые
+    /// автоматически, без изменения `expanded` в арене).
+    pub fn set_filter(&mut self, s: &str) {
+        if self.filter != s {
+            self.filter.clear();
+            self.filter.push_str(s);
+            self.filter_collapsed.clear();
+        }
+    }
+
+    /// Внешняя маска узлов: узел совпал, только если `mask[id.slot()]`
+    /// ([`NodeId::slot`]); слоты за концом маски не совпадают. Как и со
+    /// строковым фильтром ([`Self::set_filter`], сочетание — по «и»),
+    /// видны совпавшие узлы и все их предки, раскрытые автоматически.
+    /// `None` — маски нет.
+    ///
+    /// Маска неизменяема, смена узнаётся по указателю `Arc`: тот же `Arc`
+    /// — без пересборки плоского вида, новый — пересборка и сброс
+    /// сворачиваний в отфильтрованном виде. Слоты переиспользуются после
+    /// удаления узлов — пересобирайте маску вместе со структурой арены
+    /// (удобно через [`TreeArena::mask_where`]).
+    pub fn set_node_mask(&mut self, mask: Option<Arc<[bool]>>) {
+        if !same_mask(self.node_mask.as_ref(), mask.as_ref()) {
+            self.filter_collapsed.clear();
+        }
+        self.node_mask = mask;
+    }
+
+    /// Текущая маска узлов ([`Self::set_node_mask`]).
+    #[must_use]
+    pub fn node_mask(&self) -> Option<&Arc<[bool]>> {
+        self.node_mask.as_ref()
+    }
+
     /// Программно запустить редактирование ячейки.
+    ///
+    /// Виджет на ближайшем кадре проверит условия (`text_editable`, узел
+    /// жив, колонка в пределах, `CellKind::Text`, `cell_editable`) — иначе
+    /// отмена. Узел не в плоском виде или колонка скрыта — отмена; просто
+    /// за экраном — дерево докрутит до него.
+    ///
+    /// Открытый редактор: Enter или уход фокуса — коммит
+    /// (`TreeEvents::cell_edit_committed`), Esc — отмена. Ячейка перестала
+    /// рисоваться (прокрутка, свёрнут родитель, скрыта колонка, фильтр) —
+    /// коммит; узел удалён из арены — отмена без события.
     pub fn start_editing(&mut self, node: NodeId, col: usize, initial: String) {
         self.editing = Some((node, col));
         self.edit_buf = initial;
@@ -163,5 +340,283 @@ impl TreeState {
     #[must_use]
     pub fn editing_cell(&self) -> Option<(NodeId, usize)> {
         self.editing
+    }
+
+    /// Число строк плоского вида на последнем кадре. Для текущего кадра
+    /// (после смены фильтра/раскрытия) — [`Self::filtered_len`].
+    #[must_use]
+    pub fn visible_len(&self) -> usize {
+        self.flat.rows.len()
+    }
+
+    /// Узлы плоского вида в порядке отрисовки (как на последнем кадре).
+    pub fn view(&self) -> impl ExactSizeIterator<Item = NodeId> + '_ {
+        self.flat.rows.iter().map(|r| r.node)
+    }
+
+    /// Число строк плоского вида **для текущего кадра**, до
+    /// [`crate::virtual_tree`]: пересобирает тот же кэш, что и виджет, так
+    /// что следующий кадр второго прохода не делает; при неизменном ключе —
+    /// O(1).
+    pub fn filtered_len<T: TreeNode>(&mut self, arena: &TreeArena<T>, cols: &[ColumnDef]) -> usize {
+        self.filtered_len_with(arena, &(), cols)
+    }
+
+    /// [`Self::filtered_len`] для узлов с контекстом ([`TreeNodeCtx`],
+    /// пара к [`crate::virtual_tree_with`]).
+    pub fn filtered_len_with<C: ?Sized, T: TreeNodeCtx<C>>(
+        &mut self,
+        arena: &TreeArena<T>,
+        ctx: &C,
+        cols: &[ColumnDef],
+    ) -> usize {
+        self.ensure_flat(arena, ctx, cols);
+        self.flat.rows.len()
+    }
+
+    /// Пересобрать плоский кэш, если сменился ключ `(экземпляр арены,
+    /// версия, фильтр, сортировка, сворачивания в фильтре)`.
+    pub(crate) fn ensure_flat<C: ?Sized, T: TreeNodeCtx<C>>(
+        &mut self,
+        arena: &TreeArena<T>,
+        ctx: &C,
+        cols: &[ColumnDef],
+    ) {
+        let external = self
+            .sort
+            .is_some_and(|(c, _)| cols.get(c).is_some_and(|d| d.sort_external));
+        let fresh = !self.flat.taken
+            && self.flat.key.as_ref().is_some_and(|k| {
+                k.arena == arena.instance_id()
+                    && k.version == arena.version()
+                    && k.filter == self.filter
+                    && same_mask(k.mask.as_ref(), self.node_mask.as_ref())
+                    && k.sort == self.sort
+                    && k.external == external
+                    && k.collapse_gen == self.filter_collapsed_gen
+            });
+        if fresh {
+            return;
+        }
+        let sort = if external { None } else { self.sort };
+        if self.filter.is_empty() && self.node_mask.is_none() {
+            self.flat.rebuild_plain(arena, ctx, sort);
+        } else {
+            self.flat.rebuild_filtered(
+                arena,
+                ctx,
+                &self.filter,
+                self.node_mask.as_deref(),
+                sort,
+                &self.filter_collapsed,
+            );
+        }
+        self.flat.key = Some(FlatKey {
+            arena: arena.instance_id(),
+            version: arena.version(),
+            filter: self.filter.clone(),
+            mask: self.node_mask.clone(),
+            sort: self.sort,
+            external,
+            collapse_gen: self.filter_collapsed_gen,
+        });
+        self.flat.generation = self.flat.generation.wrapping_add(1);
+        self.flat.taken = false;
+    }
+
+    /// Свернуть/раскрыть узел в отфильтрованном виде (флаг арены не
+    /// меняется). Возвращает новое состояние «раскрыт».
+    pub(crate) fn toggle_filter_collapse(&mut self, id: NodeId) -> bool {
+        let expanded = if self.filter_collapsed.remove(&id) {
+            true
+        } else {
+            self.filter_collapsed.insert(id);
+            false
+        };
+        self.filter_collapsed_gen = self.filter_collapsed_gen.wrapping_add(1);
+        expanded
+    }
+}
+
+impl FlatCache {
+    /// Обычный вид: DFS от корней по флагам раскрытия арены. O(видимых +
+    /// сортировка братьев раскрытых узлов).
+    fn rebuild_plain<C: ?Sized, T: TreeNodeCtx<C>>(
+        &mut self,
+        arena: &TreeArena<T>,
+        ctx: &C,
+        sort: Option<(usize, bool)>,
+    ) {
+        self.rows.clear();
+        self.stack.clear();
+        push_siblings(
+            &mut self.stack,
+            &mut self.siblings,
+            arena,
+            ctx,
+            arena.roots(),
+            0,
+            sort,
+            None,
+        );
+        // Итеративный обход через стек: рекурсия падала на реальных
+        // данных — цепочках PE-импортов, глубоких иерархиях ФС.
+        while let Some((id, depth)) = self.stack.pop() {
+            let Some(n) = arena.get(id) else {
+                continue;
+            };
+            let expanded = n.expanded();
+            self.rows.push(FlatRow {
+                node: id,
+                depth,
+                expandable: n.expandable(),
+                expanded,
+            });
+            if expanded {
+                let d = depth.saturating_add(1);
+                push_siblings(
+                    &mut self.stack,
+                    &mut self.siblings,
+                    arena,
+                    ctx,
+                    n.children(),
+                    d,
+                    sort,
+                    None,
+                );
+            }
+        }
+    }
+
+    /// Отфильтрованный вид: узел виден, если совпал сам или совпал кто-то
+    /// из потомков. Совпал — прошёл маску (если она есть; слот за концом
+    /// маски — нет) и строковый фильтр (если он не пуст). Предки совпадений
+    /// раскрыты автоматически (кроме свёрнутых пользователем в фильтре).
+    /// O(всех узлов) на пересборку.
+    fn rebuild_filtered<C: ?Sized, T: TreeNodeCtx<C>>(
+        &mut self,
+        arena: &TreeArena<T>,
+        ctx: &C,
+        filter: &str,
+        mask: Option<&[bool]>,
+        sort: Option<(usize, bool)>,
+        collapsed: &BTreeSet<NodeId>,
+    ) {
+        // 1. Прямой обход всех узлов (без учёта раскрытия).
+        self.order.clear();
+        self.stack.clear();
+        self.stack.extend(arena.roots().iter().map(|&r| (r, 0)));
+        while let Some((id, _)) = self.stack.pop() {
+            if let Some(n) = arena.get(id) {
+                self.order.push(id);
+                self.stack.extend(n.children().iter().map(|&c| (c, 0)));
+            }
+        }
+        // 2. Снизу вверх (обратный прямой обход — дети раньше родителей):
+        //    keep = совпал сам ∨ есть оставленный потомок.
+        self.keep.clear();
+        self.keep.resize(arena.slot_count(), false);
+        for &id in self.order.iter().rev() {
+            let i = id.index as usize;
+            let Some(n) = arena.get(id) else {
+                continue;
+            };
+            if !self.keep[i]
+                && mask.is_none_or(|m| m.get(i).copied().unwrap_or(false))
+                && (filter.is_empty() || n.data().matches(ctx, filter))
+            {
+                self.keep[i] = true;
+            }
+            if self.keep[i]
+                && let Some(p) = n.parent()
+            {
+                self.keep[p.index as usize] = true;
+            }
+        }
+        // 3. Плоский вид по оставленным узлам.
+        self.rows.clear();
+        self.stack.clear();
+        let keep = &self.keep;
+        push_siblings(
+            &mut self.stack,
+            &mut self.siblings,
+            arena,
+            ctx,
+            arena.roots(),
+            0,
+            sort,
+            Some(keep),
+        );
+        while let Some((id, depth)) = self.stack.pop() {
+            let Some(n) = arena.get(id) else {
+                continue;
+            };
+            let expandable = n.children().iter().any(|c| keep[c.index as usize]);
+            let expanded = expandable && !collapsed.contains(&id);
+            self.rows.push(FlatRow {
+                node: id,
+                depth,
+                expandable,
+                expanded,
+            });
+            if expanded {
+                let d = depth.saturating_add(1);
+                push_siblings(
+                    &mut self.stack,
+                    &mut self.siblings,
+                    arena,
+                    ctx,
+                    n.children(),
+                    d,
+                    sort,
+                    Some(keep),
+                );
+            }
+        }
+    }
+}
+
+/// Та же ли маска: обе отсутствуют или один и тот же `Arc`.
+fn same_mask(a: Option<&Arc<[bool]>>, b: Option<&Arc<[bool]>>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        _ => false,
+    }
+}
+
+/// Положить братьев на стек обхода (в обратном порядке — `pop` идёт с
+/// конца), отсортировав по `sort` устойчиво и отбросив не прошедших
+/// `keep`. `scratch` — переиспользуемый буфер.
+#[allow(clippy::too_many_arguments)]
+fn push_siblings<C: ?Sized, T: TreeNodeCtx<C>>(
+    stack: &mut Vec<(NodeId, u16)>,
+    scratch: &mut Vec<NodeId>,
+    arena: &TreeArena<T>,
+    ctx: &C,
+    ids: &[NodeId],
+    depth: u16,
+    sort: Option<(usize, bool)>,
+    keep: Option<&[bool]>,
+) {
+    let kept =
+        |id: &NodeId| keep.is_none_or(|k| k.get(id.index as usize).copied().unwrap_or(false));
+    match sort {
+        None => stack.extend(
+            ids.iter()
+                .rev()
+                .filter(|id| kept(id))
+                .map(|&id| (id, depth)),
+        ),
+        Some((col, asc)) => {
+            scratch.clear();
+            scratch.extend(ids.iter().copied().filter(|id| kept(id)));
+            // Устойчивая сортировка: равные остаются в порядке структуры.
+            scratch.sort_by(|&a, &b| match (arena.get(a), arena.get(b)) {
+                (Some(x), Some(y)) => x.data().compare_dir(ctx, y.data(), col, asc),
+                _ => Ordering::Equal,
+            });
+            stack.extend(scratch.iter().rev().map(|&id| (id, depth)));
+        }
     }
 }

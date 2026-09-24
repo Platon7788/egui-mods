@@ -1,7 +1,8 @@
 //! Headless-регрессии `egui-vtree` (из аудита egui-listing, 19.09.2026):
 //! фокус держится между кадрами, Enter коммитит инлайн-правку.
 
-use eframe::egui::{self, Id, Pos2, RawInput, Rect, Vec2};
+use eframe::egui::{self, Id, Modifiers, Pos2, Vec2};
+use egui_test_rig::{Rig, ev};
 use egui_vtable::{ColumnDef, Selection, TableTheme};
 use egui_vtree::{TreeArena, TreeConfig, TreeNode, TreeState, virtual_tree};
 
@@ -17,65 +18,17 @@ impl TreeNode for Item {
     }
 }
 
-struct Rig {
-    ctx: egui::Context,
-    size: Vec2,
-}
-
-impl Rig {
-    fn new(size: Vec2) -> Self {
-        let ctx = egui::Context::default();
-        let mut raw = RawInput::default();
-        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, size));
-        ctx.run_ui(raw, |_ui| {}).drop_without_applying_deltas();
-        Self { ctx, size }
-    }
-
-    fn frame<F: FnMut(&mut egui::Ui)>(&self, events: Vec<egui::Event>, mut ui_fn: F) {
-        let mut raw = RawInput::default();
-        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, self.size));
-        raw.events = events;
-        self.ctx
-            .run_ui(raw, |ui| ui_fn(ui))
-            .drop_without_applying_deltas();
-    }
+/// Стенд: прогревочный кадр, кадры без времени (`RawInput::time = None`).
+fn rig(size: Vec2) -> Rig {
+    Rig::new(size).warmed_up().untimed()
 }
 
 fn click_at(pos: Pos2) -> Vec<egui::Event> {
-    vec![
-        egui::Event::PointerMoved(pos),
-        egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed: true,
-            modifiers: egui::Modifiers::default(),
-        },
-        egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed: false,
-            modifiers: egui::Modifiers::default(),
-        },
-    ]
+    ev::click(pos, Modifiers::NONE)
 }
 
 fn key_press(key: egui::Key) -> Vec<egui::Event> {
-    vec![
-        egui::Event::Key {
-            key,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::default(),
-        },
-        egui::Event::Key {
-            key,
-            physical_key: None,
-            pressed: false,
-            repeat: false,
-            modifiers: egui::Modifiers::default(),
-        },
-    ]
+    ev::key(key, Modifiers::NONE)
 }
 
 fn arena(n: usize) -> TreeArena<Item> {
@@ -88,7 +41,7 @@ fn arena(n: usize) -> TreeArena<Item> {
 
 #[test]
 fn keyboard_nav_keeps_focus_across_frames() {
-    let rig = Rig::new(Vec2::new(400.0, 300.0));
+    let rig = rig(Vec2::new(400.0, 300.0));
     let mut arena = arena(30);
     let cols = vec![ColumnDef::new("name").fixed(200.0)];
     let cfg = TreeConfig {
@@ -119,7 +72,7 @@ fn keyboard_nav_keeps_focus_across_frames() {
 
 #[test]
 fn inline_edit_commits_on_enter() {
-    let rig = Rig::new(Vec2::new(400.0, 200.0));
+    let rig = rig(Vec2::new(400.0, 200.0));
     let mut arena = arena(3);
     let cols = vec![ColumnDef::new("name").fixed(200.0)];
     let cfg = TreeConfig {
@@ -175,7 +128,7 @@ fn inline_edit_commits_on_enter() {
 fn zero_or_nan_row_h_does_not_produce_nan_scroll() {
     // `cfg.row_h == 0.0` даёт `dy / 0 = inf/NaN`, `NaN.clamp = NaN` —
     // без sanity-check `scroll_row` заражался NaN навсегда.
-    let rig = Rig::new(Vec2::new(400.0, 300.0));
+    let rig = rig(Vec2::new(400.0, 300.0));
     let mut arena = arena(20);
     let cols = vec![ColumnDef::new("name").fixed(200.0)];
     let mut cfg = TreeConfig::default();
@@ -246,7 +199,7 @@ fn deep_tree_does_not_stack_overflow() {
         id = a.get(id).unwrap().children()[0];
     }
     // Один кадр — если push_subtree был бы рекурсивным, здесь SO.
-    let rig = Rig::new(Vec2::new(500.0, 400.0));
+    let rig = rig(Vec2::new(500.0, 400.0));
     let cols = vec![ColumnDef::new("name").fixed(300.0)];
     let cfg = TreeConfig::default();
     let theme = TableTheme::default();
