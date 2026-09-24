@@ -88,6 +88,21 @@ top (split ratio `ProfConfig::timeline_fraction`, draggable splitter):
 | Stats | `egui-vtable`: name, count, total, self, % self, mean, min, max, p95 — window or whole history, all threads or one; sortable |
 | Call tree | `egui-vtree`: top-down / bottom-up; expansion survives rebuilds (keyed by call-path hash); search filters by a node mask (`TreeState::set_node_mask`), matches keep their ancestors |
 | Messages | `egui-vtable`: time, thread, level badge, text; click centers the window on the message |
+| Insights | rule results of `prof_core::insights` (`ProfState::set_budgets`): severity badge, rule, title; the selected row shows the detail and evidence links (frame / window / call site / zone / thread) that jump on the timeline |
+| Find zone | every instance of the selected call site (or of names containing a substring), window or whole history, per thread: summary with p50/p90/p95/p99, log-scale duration histogram (drag selects a range, click clears), instance table (click → zone), ◀ / ▶ previous / next instance around the window centre |
+| Compare | history vs a baseline: frame line (mean, p95, hitches) and a call-site table (base, now, Δ, Δ %, Δ calls, verdict badge). Baseline — a loaded capture (`ProfEvents::baseline_requested` → `ProfState::set_baseline`) or **the current history in one click** (snapshots are cheap), so before / after works inside a live session |
+
+The three analysis views compute **in the background** on a snapshot of
+the history (`Capture::clone` shares the immutable zone chunks — 0.7–4.6 ms
+for 10 M zones) in an `egui-prof-jobs` thread: only the latest request of
+each kind is computed, the UI is woken when a result lands, live data is
+recomputed at most every `ProfConfig::analysis_refresh_ms` (a changed query
+recomputes at once). `ProfState::analysis_busy()` tells if a job runs.
+
+Zone context menu: "Find all instances" (opens Find zone), and — for live
+in-process data (`ProfConfig::live`) — "Do not record" / "Record 1 of 10" /
+"Record" for the call site: `ProfEvents::callsite_state`, applied by
+`ProfPanel` (or the app) with `prof_core::set_callsite_state`.
 
 Above the tabs: toolbar (pause, clear, follow, fit all, search, frame set,
 thread menu, save/export requests, summary), **frame bar** (frame times of

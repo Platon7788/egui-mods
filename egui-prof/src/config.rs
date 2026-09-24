@@ -71,6 +71,10 @@ pub struct ProfConfig {
     /// Не чаще, чем раз в столько мс, пересчитывать статистику, дерево
     /// вызовов, флейм-граф, сообщения и миникарту.
     pub stats_throttle_ms: f32,
+    /// Фоновые виды анализа (выводы, «найти зону», сравнение) при живой
+    /// записи пересчитываются не чаще, чем раз в столько мс (смена
+    /// запроса — сразу).
+    pub analysis_refresh_ms: f32,
     /// Бюджет кадра для полосы кадров, мс.
     pub frame_budget_ms: f32,
     /// Желаемая ширина столбика кадра в полосе кадров, px.
@@ -112,6 +116,7 @@ impl Default for ProfConfig {
             idle_after_ms: 1000.0,
             idle_repaint_ms: 250.0,
             stats_throttle_ms: 150.0,
+            analysis_refresh_ms: 2000.0,
             frame_budget_ms: 1000.0 / 60.0,
             frame_bar_px: 3.0,
             show_plots: true,
@@ -161,6 +166,12 @@ impl ProfConfig {
             idle_after_ms: clamp_or(self.idle_after_ms, 0.0, 3.6e6, d.idle_after_ms),
             idle_repaint_ms: clamp_or(self.idle_repaint_ms, 1.0, 3.6e6, d.idle_repaint_ms),
             stats_throttle_ms: clamp_or(self.stats_throttle_ms, 0.0, 60_000.0, d.stats_throttle_ms),
+            analysis_refresh_ms: clamp_or(
+                self.analysis_refresh_ms,
+                100.0,
+                3_600_000.0,
+                d.analysis_refresh_ms,
+            ),
             frame_budget_ms: clamp_or(self.frame_budget_ms, 0.001, 1e6, d.frame_budget_ms),
             frame_bar_px: clamp_or(self.frame_bar_px, 1.0, 100.0, d.frame_bar_px),
             show_plots: self.show_plots,

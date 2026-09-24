@@ -120,6 +120,23 @@ impl eframe::App for Demo {
             });
             self.status = format!("{}: {res:?}", path.display());
         }
+        if let Some((location, state)) = ev.callsite_state {
+            prof_core::set_callsite_state(location, state);
+        }
+        if ev.baseline_requested {
+            // Демо: база — последний сохранённый захват («Сохранить…»).
+            let path = std::env::temp_dir().join("egui-prof-demo.prof");
+            let loaded = std::fs::read(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|b| prof_core::export::load_capture(&b).map_err(|e| e.to_string()));
+            match loaded {
+                Ok(base) => self.state.set_baseline(Some((
+                    std::sync::Arc::new(base),
+                    path.display().to_string(),
+                ))),
+                Err(e) => self.status = format!("{}: {e}", path.display()),
+            }
+        }
         if let Some(link) = ev.go_to_source {
             self.status = format!("→ {}:{}", link.file, link.line);
         }

@@ -217,7 +217,7 @@ pub struct ProfState {
 
     pub(crate) view: ProfView,
     pub(crate) tabs: TabControl<ViewTab>,
-    pub(crate) tab_ids: [TabId; 5],
+    pub(crate) tab_ids: [TabId; ProfView::ALL.len()],
     pub(crate) split: Option<f32>,
     pub(crate) frame_set: Option<LocationId>,
 
@@ -233,6 +233,13 @@ pub struct ProfState {
     pub(crate) tree: TreeView,
     pub(crate) flame: FlameView,
     pub(crate) msgs: MsgView,
+    pub(crate) jobs: crate::jobs::Jobs,
+    pub(crate) budgets: prof_core::insights::Budgets,
+    pub(crate) baseline: Option<(std::sync::Arc<Capture>, String)>,
+    pub(crate) baseline_version: u64,
+    pub(crate) insights: crate::insights_view::InsightsView,
+    pub(crate) find: crate::find_view::FindView,
+    pub(crate) compare: crate::compare_view::CompareView,
     pub(crate) frames: FrameBar,
     pub(crate) minimap: Minimap,
     pub(crate) info: String,
@@ -286,7 +293,7 @@ impl ProfState {
                 ..TabControlConfig::segmented()
             },
         );
-        let mut tab_ids = [0; 5];
+        let mut tab_ids = [0; ProfView::ALL.len()];
         for (slot, view) in tab_ids.iter_mut().zip(ProfView::ALL) {
             *slot = tabs.add(ViewTab {
                 view,
@@ -328,6 +335,13 @@ impl ProfState {
             tree: TreeView::default(),
             flame: FlameView::default(),
             msgs: MsgView::default(),
+            jobs: crate::jobs::Jobs::default(),
+            budgets: prof_core::insights::Budgets::default(),
+            baseline: None,
+            baseline_version: 0,
+            insights: crate::insights_view::InsightsView::default(),
+            find: crate::find_view::FindView::default(),
+            compare: crate::compare_view::CompareView::default(),
             frames: FrameBar::default(),
             minimap: Minimap::default(),
             info: String::new(),
@@ -342,6 +356,80 @@ impl ProfState {
             minimap_rect: Rect::NOTHING,
             search_rect: Rect::NOTHING,
             history: NavigationHistory::new(64),
+        }
+    }
+
+    // ── Анализ ──────────────────────────────────────────────────────────
+
+    /// Бюджеты для вида «Выводы» (`prof_core::insights::Budgets`, из TOML
+    /// приложения); смена — пересчёт.
+    pub fn set_budgets(&mut self, budgets: prof_core::insights::Budgets) {
+        self.budgets = budgets;
+        self.insights = crate::insights_view::InsightsView::default();
+    }
+
+    /// Бюджеты вида «Выводы».
+    #[must_use]
+    pub fn budgets(&self) -> &prof_core::insights::Budgets {
+        &self.budgets
+    }
+
+    /// База для вида «Сравнение» и её подпись (`None` — убрать). Файл
+    /// приложение загружает по [`crate::ProfEvents::baseline_requested`].
+    pub fn set_baseline(&mut self, baseline: Option<(std::sync::Arc<Capture>, String)>) {
+        self.baseline = baseline;
+        self.baseline_version += 1;
+        self.compare.reset();
+    }
+
+    /// Текущая база сравнения.
+    #[must_use]
+    pub fn baseline(&self) -> Option<&Capture> {
+        self.baseline.as_ref().map(|b| &*b.0)
+    }
+
+    /// Последний отчёт вида «Выводы».
+    #[must_use]
+    pub fn insights_report(&self) -> Option<&prof_core::insights::Report> {
+        self.insights.report()
+    }
+
+    /// Последний результат вида «Найти зону».
+    #[must_use]
+    pub fn find_result(&self) -> Option<&prof_core::analysis::FindResult> {
+        self.find.result()
+    }
+
+    /// Последний результат вида «Сравнение».
+    #[must_use]
+    pub fn compare_diff(&self) -> Option<&prof_core::analysis::CaptureDiff> {
+        self.compare.diff()
+    }
+
+    /// Фоновые расчёты ещё идут (тесты, индикаторы приложения).
+    #[must_use]
+    pub fn analysis_busy(&self) -> bool {
+        self.jobs.any_busy()
+    }
+
+    /// «Найти зону» — искать выделенный колсайт (а не по имени).
+    pub(crate) fn find_by_selection(&mut self) {
+        self.find.by_selection();
+    }
+
+    /// Принять готовые фоновые расчёты (зовётся в начале кадра).
+    pub(crate) fn poll_jobs(&mut self) {
+        let now = self.now_time;
+        let mut done = Vec::new();
+        self.jobs.poll(|d| done.push(d));
+        for d in done {
+            match d.output {
+                crate::jobs::Output::Insights(r) => {
+                    self.insights.accept(r, d.generation, d.took, now)
+                }
+                crate::jobs::Output::Find(r) => self.find.accept(r, d.took),
+                crate::jobs::Output::Compare(r) => self.compare.accept(r, d.took),
+            }
         }
     }
 

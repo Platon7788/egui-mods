@@ -33,10 +33,10 @@ use egui::{
     Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2,
 };
 use egui_mods_core::text::{elided_job, ink_center_y, line_center_y};
-use prof_core::{Capture, Lane, LocationId, SeriesKind, TimeRange, Zone, ZoneRef};
+use prof_core::{CallsiteState, Capture, Lane, LocationId, SeriesKind, TimeRange, Zone, ZoneRef};
 
 use crate::config::{ProfConfig, WheelMode};
-use crate::events::{ProfEvents, SourceLink};
+use crate::events::{ProfEvents, ProfView, SourceLink};
 use crate::fmt::{nice_step, tick_unit, write_duration, write_offset, write_timestamp};
 use crate::state::{Hit, LabelCache, LocInfo, ProfState, take_mesh};
 use crate::theme::ProfTheme;
@@ -1617,6 +1617,31 @@ fn context_menu(
             if ui.button(theme.s_go_to_source.as_ref()).clicked() {
                 ev.go_to_source = source_link(cap, z.location);
                 ui.close();
+            }
+            if ui.button(theme.s_find_all.as_ref()).clicked() {
+                st.pick_zone(Some(zone), Some(z.location), ev);
+                st.find_by_selection();
+                if st.view != ProfView::FindZone {
+                    st.set_view(ProfView::FindZone);
+                    ev.view_changed = Some(ProfView::FindZone);
+                }
+                ui.close();
+            }
+            // Управление записью — только живой записи этого процесса.
+            if cfg.live {
+                ui.separator();
+                let state = cap.callsite_state(z.location);
+                let items = [
+                    (CallsiteState::Off, &theme.s_callsite_off),
+                    (CallsiteState::Sampled(10), &theme.s_callsite_sample),
+                    (CallsiteState::On, &theme.s_callsite_on),
+                ];
+                for (target, label) in items {
+                    if target != state && ui.button(label.as_ref()).clicked() {
+                        ev.callsite_state = Some((z.location, target));
+                        ui.close();
+                    }
+                }
             }
             ui.separator();
             lane_menu(ui, theme, st, zone.thread_id);

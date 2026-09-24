@@ -146,6 +146,7 @@ impl ProfPanel {
                 if ev.clear_requested {
                     collector.clear();
                 }
+                apply_callsite_state(&ev);
                 ev
             }
             Source::Live(live) => {
@@ -170,6 +171,7 @@ impl ProfPanel {
                 if ev.clear_requested {
                     live.clear();
                 }
+                apply_callsite_state(&ev);
                 ev
             }
         }
@@ -186,5 +188,13 @@ impl ProfPanel {
             &self.theme,
             &mut self.state,
         )
+    }
+}
+
+/// Запрос управления записью колсайта — в таблицу процесса (панель со
+/// своим коллектором показывает этот же процесс).
+fn apply_callsite_state(ev: &ProfEvents) {
+    if let Some((location, state)) = ev.callsite_state {
+        prof_core::set_callsite_state(location, state);
     }
 }

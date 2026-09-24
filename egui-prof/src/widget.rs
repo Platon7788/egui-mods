@@ -51,6 +51,7 @@ pub fn prof_view(
     let rect = Rect::from_min_size(avail.min, vec2(w.max(0.0), h.max(0.0)));
     let time = ui.input(|i| i.time);
     state.sync(capture, &cfg, theme, time);
+    state.poll_jobs();
     if !(rect.is_finite() && rect.width() >= 1.0 && rect.height() >= 1.0) {
         return ev;
     }
@@ -139,6 +140,9 @@ fn body(
             ProfView::Stats => &theme.s_view_stats,
             ProfView::CallTree => &theme.s_view_tree,
             ProfView::Messages => &theme.s_view_messages,
+            ProfView::Insights => &theme.s_view_insights,
+            ProfView::FindZone => &theme.s_view_find,
+            ProfView::Compare => &theme.s_view_compare,
         };
         if let Some(t) = st.tabs.get_mut(tab_id)
             && t.title != want.as_ref()
@@ -212,5 +216,10 @@ fn body(
         ProfView::Stats => stats::show(ui, id, bottom, cap, cfg, theme, st, ev),
         ProfView::CallTree => calltree::show(ui, id, bottom, cap, cfg, theme, st, ev),
         ProfView::Messages => messages::show(ui, id, bottom, cap, cfg, theme, st, ev),
+        ProfView::Insights => {
+            crate::insights_view::show(ui, id, bottom, cap, cfg, theme, st, ev);
+        }
+        ProfView::FindZone => crate::find_view::show(ui, id, bottom, cap, cfg, theme, st, ev),
+        ProfView::Compare => crate::compare_view::show(ui, id, bottom, cap, cfg, theme, st, ev),
     }
 }

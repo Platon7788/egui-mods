@@ -144,6 +144,14 @@ fn memory(label: &str, cap: &Capture) {
 
 fn run(label: &str, cap: &Capture) {
     memory(label, cap);
+    let t = Instant::now();
+    let snap = cap.clone();
+    println!(
+        "{label}: снимок истории (clone) {:?} для {} зон",
+        t.elapsed(),
+        snap.zone_count()
+    );
+    drop(snap);
     let cfg = ProfConfig::default();
     let rig = Rig::new([1920.0, 1080.0]);
     let (start, end) = (cap.start_ns(), cap.end_ns());

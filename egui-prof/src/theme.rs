@@ -314,6 +314,98 @@ pub struct ProfTheme {
     pub s_restricted_note: Cow<'static, str>,
     /// «и ещё» (далее число).
     pub s_and_more: Cow<'static, str>,
+    /// Вид: выводы правил (insights).
+    pub s_view_insights: Cow<'static, str>,
+    /// Вид: «найти зону».
+    pub s_view_find: Cow<'static, str>,
+    /// Вид: сравнение с базой.
+    pub s_view_compare: Cow<'static, str>,
+    /// Кнопка: пересчитать.
+    pub s_recompute: Cow<'static, str>,
+    /// Флажок: пересчитывать при новых данных.
+    pub s_auto: Cow<'static, str>,
+    /// Идёт фоновый расчёт.
+    pub s_computing: Cow<'static, str>,
+    /// «расчёт» (далее длительность).
+    pub s_took: Cow<'static, str>,
+    /// «с назад» (после числа секунд).
+    pub s_seconds_ago: Cow<'static, str>,
+    /// Данные неполные (потери).
+    pub s_incomplete: Cow<'static, str>,
+    /// Вид ещё не посчитан.
+    pub s_empty_view: Cow<'static, str>,
+    /// Выводов нет.
+    pub s_no_insights: Cow<'static, str>,
+    /// Колонки: уровень вывода.
+    pub s_col_severity: Cow<'static, str>,
+    /// Колонки: правило.
+    pub s_col_rule: Cow<'static, str>,
+    /// Колонки: вывод.
+    pub s_col_title: Cow<'static, str>,
+    /// «окно» (ссылка на интервал).
+    pub s_window: Cow<'static, str>,
+    /// «зона» (ссылка на зону).
+    pub s_zone: Cow<'static, str>,
+    /// «Найти зону»: искать выделенный колсайт.
+    pub s_find_selected: Cow<'static, str>,
+    /// «Найти зону»: искать по имени.
+    pub s_find_by_name: Cow<'static, str>,
+    /// «Найти зону»: подсказка поля имени.
+    pub s_find_hint: Cow<'static, str>,
+    /// «Найти зону»: колсайт не выделен.
+    pub s_find_none: Cow<'static, str>,
+    /// «Найти зону»: что сделать.
+    pub s_find_prompt: Cow<'static, str>,
+    /// Предыдущий экземпляр (до середины окна).
+    pub s_prev: Cow<'static, str>,
+    /// Следующий экземпляр (после середины окна).
+    pub s_next: Cow<'static, str>,
+    /// Колонки: длительность.
+    pub s_col_duration: Cow<'static, str>,
+    /// «экземпляров» (после числа).
+    pub s_instances: Cow<'static, str>,
+    /// «фризы».
+    pub s_hitches: Cow<'static, str>,
+    /// Сравнение: хуже.
+    pub s_verdict_regression: Cow<'static, str>,
+    /// Сравнение: лучше.
+    pub s_verdict_improvement: Cow<'static, str>,
+    /// Сравнение: в пределах шума.
+    pub s_verdict_unchanged: Cow<'static, str>,
+    /// Сравнение: только в новом.
+    pub s_verdict_added: Cow<'static, str>,
+    /// Сравнение: только в базе.
+    pub s_verdict_removed: Cow<'static, str>,
+    /// Метрика сравнения: на вызов.
+    pub s_metric_per_call: Cow<'static, str>,
+    /// Метрика сравнения: на кадр.
+    pub s_metric_per_frame: Cow<'static, str>,
+    /// Колонки: база.
+    pub s_col_base: Cow<'static, str>,
+    /// Колонки: сейчас.
+    pub s_col_new: Cow<'static, str>,
+    /// Колонки: Δ вызовов.
+    pub s_col_calls_delta: Cow<'static, str>,
+    /// Колонки: вывод сравнения.
+    pub s_col_verdict: Cow<'static, str>,
+    /// Кнопка: текущая история как база.
+    pub s_baseline_current: Cow<'static, str>,
+    /// Кнопка: загрузить базу.
+    pub s_baseline_load: Cow<'static, str>,
+    /// Кнопка: убрать базу.
+    pub s_baseline_clear: Cow<'static, str>,
+    /// Подпись базы-снимка.
+    pub s_baseline_snapshot: Cow<'static, str>,
+    /// Нет базы для сравнения.
+    pub s_baseline_prompt: Cow<'static, str>,
+    /// Меню: все экземпляры колсайта («Найти зону»).
+    pub s_find_all: Cow<'static, str>,
+    /// Меню: выключить запись колсайта.
+    pub s_callsite_off: Cow<'static, str>,
+    /// Меню: выборка колсайта.
+    pub s_callsite_sample: Cow<'static, str>,
+    /// Меню: снова записывать колсайт.
+    pub s_callsite_on: Cow<'static, str>,
 }
 
 impl Default for ProfTheme {
@@ -626,6 +718,52 @@ impl ProfTheme {
                 "Вызовов у этих колсайтов меньше, чем было: их время учтено в собственном времени родителей.",
             ),
             s_and_more: b("и ещё"),
+            s_view_insights: b("Выводы"),
+            s_view_find: b("Найти зону"),
+            s_view_compare: b("Сравнение"),
+            s_recompute: b("Пересчитать"),
+            s_auto: b("авто"),
+            s_computing: b("считается…"),
+            s_took: b("расчёт"),
+            s_seconds_ago: b("с назад"),
+            s_incomplete: b("данные неполные"),
+            s_empty_view: b("Нет данных"),
+            s_no_insights: b("Замечаний нет"),
+            s_col_severity: b("Уровень"),
+            s_col_rule: b("Правило"),
+            s_col_title: b("Вывод"),
+            s_window: b("окно"),
+            s_zone: b("зона"),
+            s_find_selected: b("Выделенный"),
+            s_find_by_name: b("По имени"),
+            s_find_hint: b("имя содержит…"),
+            s_find_none: b("— не выделен —"),
+            s_find_prompt: b("Выделите зону или строку статистики либо введите часть имени"),
+            s_prev: b("Предыдущий экземпляр"),
+            s_next: b("Следующий экземпляр"),
+            s_col_duration: b("Длительность"),
+            s_instances: b("экземпляров"),
+            s_hitches: b("фризы"),
+            s_verdict_regression: b("хуже"),
+            s_verdict_improvement: b("лучше"),
+            s_verdict_unchanged: b("шум"),
+            s_verdict_added: b("новый"),
+            s_verdict_removed: b("пропал"),
+            s_metric_per_call: b("на вызов"),
+            s_metric_per_frame: b("на кадр"),
+            s_col_base: b("База"),
+            s_col_new: b("Сейчас"),
+            s_col_calls_delta: b("Δ вызовов"),
+            s_col_verdict: b("Итог"),
+            s_baseline_current: b("Текущая как база"),
+            s_baseline_load: b("Загрузить базу…"),
+            s_baseline_clear: b("Убрать базу"),
+            s_baseline_snapshot: b("снимок истории"),
+            s_baseline_prompt: b("Нет базы: «Текущая как база» или «Загрузить базу…»"),
+            s_find_all: b("Найти все экземпляры"),
+            s_callsite_off: b("Не записывать колсайт"),
+            s_callsite_sample: b("Записывать 1 из 10"),
+            s_callsite_on: b("Записывать колсайт"),
         }
     }
 

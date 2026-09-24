@@ -2,7 +2,7 @@
 
 use std::borrow::Cow;
 
-use prof_core::{LocationId, TimeRange};
+use prof_core::{CallsiteState, LocationId, TimeRange};
 
 /// Вид панели (вкладка переключателя).
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -18,16 +18,25 @@ pub enum ProfView {
     CallTree,
     /// Таймлайн + журнал сообщений.
     Messages,
+    /// Таймлайн + выводы правил (insights).
+    Insights,
+    /// Таймлайн + «найти зону»: экземпляры колсайта, гистограмма.
+    FindZone,
+    /// Таймлайн + сравнение с базой.
+    Compare,
 }
 
 impl ProfView {
     /// Все виды в порядке вкладок.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 8] = [
         Self::Timeline,
         Self::Flame,
         Self::Stats,
         Self::CallTree,
         Self::Messages,
+        Self::Insights,
+        Self::FindZone,
+        Self::Compare,
     ];
 }
 
@@ -78,4 +87,11 @@ pub struct ProfEvents {
     /// Выбран кадр в полосе кадров: номер кадра с начала записи
     /// (`FrameSet::frame_number`).
     pub frame_selected: Option<u64>,
+    /// Запрошена загрузка базы для сравнения (вид «Сравнение»): откройте
+    /// файл и передайте его в [`crate::ProfState::set_baseline`].
+    pub baseline_requested: bool,
+    /// Запрошено управление записью колсайта (контекстное меню, только
+    /// при [`crate::ProfConfig::live`]): примените
+    /// `prof_core::set_callsite_state` (это делает [`crate::ProfPanel`]).
+    pub callsite_state: Option<(LocationId, CallsiteState)>,
 }

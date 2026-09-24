@@ -38,13 +38,18 @@
 #![forbid(unsafe_code)]
 
 mod calltree;
+mod compare_view;
 mod config;
 mod events;
+mod find_view;
 mod flame;
 pub mod fmt;
 mod framebar;
+mod insights_view;
+mod jobs;
 mod messages;
 mod minimap;
+mod nav;
 mod panel;
 mod recording;
 mod state;
