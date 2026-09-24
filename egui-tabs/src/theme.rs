@@ -5,7 +5,7 @@ use egui::{Color32, Shadow};
 use crate::Badge;
 
 /// Палитра цветов для tab strip.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TabTheme {
     /// Фон полосы вкладок (пространство под неактивными).
     pub strip_bg: Color32,

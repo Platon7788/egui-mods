@@ -120,6 +120,8 @@ pub(crate) const MIN_BODY_H: f32 = 1.0;
 /// Позиция первого показа без `default_pos` / `default_pos_centered`.
 const DEFAULT_POS: Pos2 = Pos2::new(120.0, 100.0);
 const DEFAULT_SIZE: Vec2 = Vec2::new(480.0, 360.0);
+/// Отступ тела по умолчанию ([`WindowPanel::body_margin`]).
+const DEFAULT_BODY_MARGIN: Margin = Margin::symmetric(10, 8);
 const DEFAULT_MIN_SIZE: Vec2 = Vec2::new(180.0, TITLE_H + 40.0);
 
 type TitleBarExtra<'a> = Box<dyn FnOnce(&mut Ui) + 'a>;
@@ -162,6 +164,8 @@ pub struct WindowPanel<'a> {
     constrain: Option<Rect>,
     /// Показывать мягкую тень.
     shadow: bool,
+    /// Внутренний отступ тела ([`WindowPanel::body_margin`]).
+    body_margin: Margin,
 }
 
 /// Ответ виджета за кадр.
@@ -244,6 +248,7 @@ impl<'a> WindowPanel<'a> {
             center_default: false,
             constrain: None,
             shadow: true,
+            body_margin: DEFAULT_BODY_MARGIN,
         }
     }
 
@@ -487,6 +492,14 @@ impl<'a> WindowPanel<'a> {
         self.center_default = true;
         self
     }
+    /// Внутренний отступ тела (между рамкой и содержимым). По умолчанию
+    /// `10×8`; `Margin::ZERO` — содержимое вплотную к рамке и заголовку
+    /// (например, лента вкладок `egui-tabs` в окне `egui-dock-lite`).
+    #[must_use]
+    pub fn body_margin(mut self, margin: impl Into<Margin>) -> Self {
+        self.body_margin = margin.into();
+        self
+    }
     #[must_use]
     pub fn shadow(mut self, on: bool) -> Self {
         self.shadow = on;
@@ -524,6 +537,7 @@ impl<'a> WindowPanel<'a> {
             center_default,
             constrain,
             shadow,
+            body_margin,
         } = self;
         let (min_size, max_size) = sanitize_limits(min_size, max_size, DEFAULT_MIN_SIZE);
         let default_size = clamp_size(
@@ -853,19 +867,20 @@ impl<'a> WindowPanel<'a> {
                     // Содержимое режется по телу: `new_child` наследует clip
                     // всей Area, и широкая таблица заезжала бы на соседей.
                     body_ui.set_clip_rect(body_rect.intersect(ui.clip_rect()));
-                    let inner_frame = egui::Frame::new()
-                        .inner_margin(Margin::symmetric(10, 8))
-                        .show(&mut body_ui, |ui| {
-                            if scroll {
-                                egui::ScrollArea::both()
-                                    .id_salt(id.with("scroll"))
-                                    .auto_shrink([false, auto_height])
-                                    .show(ui, content)
-                                    .inner
-                            } else {
-                                content(ui)
-                            }
-                        });
+                    let inner_frame =
+                        egui::Frame::new()
+                            .inner_margin(body_margin)
+                            .show(&mut body_ui, |ui| {
+                                if scroll {
+                                    egui::ScrollArea::both()
+                                        .id_salt(id.with("scroll"))
+                                        .auto_shrink([false, auto_height])
+                                        .show(ui, content)
+                                        .inner
+                                } else {
+                                    content(ui)
+                                }
+                            });
                     out.inner = Some(inner_frame.inner);
 
                     // auto_height: этот кадр рисуем по фактической высоте

@@ -133,6 +133,7 @@ if let Some(title) = &response.title {
 | `.min_size([w, h])`     | `180×66`   | resize floor |
 | `.max_size([w, h])`     | none       | resize ceiling |
 | `.shadow(bool)`         | `true`     | soft shadow |
+| `.body_margin(Margin)`  | `10×8`     | inner margin of the body; `Margin::ZERO` puts content flush with the frame (e.g. a tab strip) |
 
 Limits are normalized at `show`, so builder order does not matter:
 negative `min_size` → 0, `min_size.y` is at least title bar + 1 px,

@@ -169,6 +169,12 @@ returns the most significant action of the frame
 `TabResponse` also carries `deactivated()`, `hovered()`, `dragging()`,
 `preview()`, `context_menu_requested()` and `strip_rect()`.
 
+Hooks for external drag and drop (used by `egui-dock-lite` to tear a tab
+off the strip): `tabs.drag_source()` is the tab under an ongoing mouse drag
+— also before `drag_threshold` and for purely vertical movement, when
+`dragging()` is still `None`; `tabs.cancel_drag()` aborts the drag without a
+`Reordered` (a new drag needs a new press).
+
 To let the widget draw the body too (and get the hover preview for
 free), use `show_with_content`:
 

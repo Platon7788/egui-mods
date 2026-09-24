@@ -1628,3 +1628,33 @@ fn window_state_json_roundtrip_and_old_format_reads() {
     assert_eq!((old.pos, old.size, old.collapsed), (s.pos, s.size, true));
     assert!(!old.maximized, "новое поле — по умолчанию");
 }
+
+/// `body_margin`: по умолчанию тело с отступом 10×8, `Margin::ZERO` —
+/// содержимое вплотную к рамке и заголовку (лента вкладок в окне дока).
+#[test]
+fn body_margin_controls_content_inset() {
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let content_min = |margin: Option<egui::Margin>, salt: &str| {
+        let mut min = Pos2::ZERO;
+        let mut rect = Rect::ZERO;
+        for _ in 0..3 {
+            rig.frame(|ctx| {
+                let mut w = WindowPanel::new(salt)
+                    .title("t")
+                    .default_pos([100.0, 100.0])
+                    .default_size([200.0, 150.0]);
+                if let Some(m) = margin {
+                    w = w.body_margin(m);
+                }
+                let r = w.show(ctx, |ui| min = ui.max_rect().min);
+                rect = r.rect;
+            });
+        }
+        (min - rect.min, rect)
+    };
+    let (d, _) = content_min(None, "margin-default");
+    assert_eq!(d.x, 10.0, "{d:?}");
+    let (d, r) = content_min(Some(egui::Margin::ZERO), "margin-zero");
+    assert_eq!(d.x, 0.0, "{d:?}");
+    assert!(d.y > 0.0 && d.y < 30.0, "сразу под заголовком: {d:?} {r:?}");
+}

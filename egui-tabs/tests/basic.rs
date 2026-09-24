@@ -817,6 +817,48 @@ fn tab_removed_mid_drag_cancels_drag_without_reorder() {
     assert_eq!(tabs.order().collect::<Vec<_>>(), vec![ids[1], ids[2]]);
 }
 
+/// Хуки внешнего перетаскивания (докинг): `drag_source` видит вкладку и
+/// при вертикальном движении (порог перестановки не пройден), а
+/// `cancel_drag` прерывает drag без `Reordered`.
+#[test]
+fn drag_source_and_cancel_drag() {
+    let (mut tabs, ids) = tabs_of(&["a", "b", "c"], TabControlConfig::default());
+    let rig = warm_rig(Vec2::new(600.0, 300.0));
+    let from = Pos2::new(30.0, 12.0);
+    let mut r = TabResponse::default();
+    for ev in [
+        Vec::new(),
+        vec![mv(from), btn(from, egui::PointerButton::Primary, true)],
+        vec![mv(from + Vec2::new(0.0, 40.0))],
+        vec![mv(from + Vec2::new(0.0, 120.0))],
+    ] {
+        let _ = rig.full(ev, egui::Modifiers::NONE, |ui| r = tabs.show(ui));
+    }
+    assert_eq!(tabs.drag_source(), Some(ids[0]), "вертикальный drag");
+    assert_eq!(r.dragging(), None, "перестановка не началась");
+
+    tabs.cancel_drag();
+    assert_eq!(tabs.drag_source(), None);
+    let to = Pos2::new(400.0, 12.0);
+    for ev in [
+        vec![mv(to)],
+        vec![mv(to), btn(to, egui::PointerButton::Primary, false)],
+    ] {
+        let _ = rig.full(ev, egui::Modifiers::NONE, |ui| r = tabs.show(ui));
+        assert!(
+            r.actions()
+                .iter()
+                .all(|a| !matches!(a, TabAction::Reordered(_)))
+        );
+        assert_eq!(
+            tabs.drag_source(),
+            None,
+            "новый drag — только новым нажатием"
+        );
+    }
+    assert_eq!(tabs.order().collect::<Vec<_>>(), ids);
+}
+
 #[test]
 fn pinned_tab_does_not_start_drag() {
     let (mut tabs, ids) = tabs_of(&["p", "a", "b"], TabControlConfig::default());

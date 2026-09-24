@@ -244,7 +244,7 @@ pub enum CloseActivation {
 /// Все числа проверяются на входе каждого кадра: NaN / ∞ заменяются
 /// значением по умолчанию, отрицательные — нулём, `tab_max_width` не
 /// меньше `tab_min_width`. Паники от «плохой» конфигурации нет.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TabControlConfig {
     /// Визуальный стиль: трапеции (по умолчанию) или сегменты
     /// ([`TabStyle::Segmented`], пресет [`Self::segmented`]).
