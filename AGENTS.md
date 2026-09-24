@@ -1,13 +1,28 @@
 # egui-custom-mods
 
 ## Stack
-Not detected from marker files — add it here.
+- Rust stable 1.98, edition 2024, resolver 3; `egui`/`epaint`/`emath` 0.36 (consumer VectRE pins `=0.36.2`).
+- Windows-first; consumer VectRE uses these crates via `path`-deps (all crates `publish = false`).
+- `unsafe_code = "forbid"` workspace-wide — no `unsafe` anywhere.
 
 ## Build & test
-- Add the commands you actually run before calling work done.
+- Before calling work done: `bash scripts/check.sh` (fmt, clippy `-D warnings` with all/default features, tests, rustdoc `-D warnings`, theme-kit feature matrix, egui-window with `egui/persistence`). Fast loop: `bash scripts/check.sh --quick`.
+- Headless UI tests use the dev-only `egui-test-rig` (`Rig`: controllable clock, warm-up, modifier sync; `FrameOutput` queries; `ev::*` input builders). It clears texture deltas before returning, so asserts never panic inside `TexturesDelta::drop`. Don't write a new local `struct Rig`/`RawInput` loop — extend the rig if something is missing.
 
 ## Layout
-- `docs` — documentation
+- `egui-mods-core` — shared foundation (clipper, interval selection, ring/retention buffers, history, bookmarks, TSV, glyph-atlas probe) plus small shared helpers: `color` (WCAG contrast, `blend_opaque`/`with_alpha`/`mix_toward`), `text` (`elided_job`, ink/line vertical centering, font zoom step), `sanitize` (`finite_or`/`non_negative_or`/`positive_or`/`clamp_or`, `f32`+`f64`), `fmt` (hex bytes), `paint` (`cross`). Depends only on `egui` (+ `smol_str`).
+- `egui-test-rig` — dev-only headless test harness used by every widget crate's tests (`[dev-dependencies]` only).
+- `egui-vtable`, `egui-vtree` (parity + nesting; shares paint/layout via `egui_vtable::paint`/`layout`), `egui-listing`, `egui-graph` (`listing` feature bridge reuses the listing's public token colors `token_color`/`gap_color`/`token_underline`), `egui-hex`, `egui-tabs`, `egui-modal`, `egui-window`.
+- `egui-prof` — profiler panel over `../useful-lib/prof-core`.
+- `Theme/egui-theme` palette core; `Theme/egui-theme-kit` registry + widget-theme bridges (`widgets::*_theme`) + chrome; packs `NightRider`, `DarkOutlet`, `DayRider`.
+- `docs` — specs, porting plan, `VECTRE-FEEDBACK.md` (edited by the VectRE side too; never `git add -A` it blindly).
+
+## Rules
+- Every crate keeps an accurate `README.md` and a `CHANGELOG.md` (section «Не выпущено», Russian).
+- Colors are configurable through the crate's theme struct (`TabTheme`, `WindowTheme`, …); palette mapping lives in `egui-theme-kit` bridges, not in widget crates.
+- Code comments/docs in Russian; READMEs in English.
+- Text vertical centering: `egui_mods_core::text` — by ink (`ink_center_y`, `Galley::mesh_bounds`) for single glyphs/icons/text in a closed frame; by row metrics (`line_center_y`, `Galley::rect`) for titles/labels that must share a baseline.
+- Numbers from public config/theme/state fields go through `egui_mods_core::sanitize` (NaN/∞/negative); a helper moves to `egui-mods-core` only once it is duplicated in ≥ 2 crates.
 
 ## This project has an xflow brain
 

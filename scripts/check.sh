@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Полная проверка workspace перед коммитом. Любой сбой — ненулевой код выхода.
+#
+#   bash scripts/check.sh          # всё
+#   bash scripts/check.sh --quick  # fmt + clippy + тесты (без doc и матрицы фич)
+#   CHECK_EXCLUDE="egui-prof" bash scripts/check.sh  # временно исключить крейты в работе
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+quick=false
+[[ "${1:-}" == "--quick" ]] && quick=true
+
+ws=(--workspace)
+for c in ${CHECK_EXCLUDE:-}; do ws+=(--exclude "$c"); done
+
+step() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
+
+step "rustfmt"
+if [[ -z "${CHECK_EXCLUDE:-}" ]]; then
+    cargo fmt --all --check
+else
+    fmt_pkgs=()
+    for p in $(cargo metadata --no-deps --format-version 1 |
+        python -c "import json,sys; print(' '.join(p['name'] for p in json.load(sys.stdin)['packages']))"); do
+        [[ " $CHECK_EXCLUDE " == *" $p "* ]] || fmt_pkgs+=(-p "$p")
+    done
+    cargo fmt "${fmt_pkgs[@]}" --check
+fi
+
+step "clippy (все фичи)"
+cargo clippy "${ws[@]}" --all-targets --all-features -- -D warnings
+
+step "clippy (фичи по умолчанию)"
+cargo clippy "${ws[@]}" --all-targets -- -D warnings
+
+step "тесты (все фичи)"
+cargo test "${ws[@]}" --all-features
+
+$quick && { step "OK (quick)"; exit 0; }
+
+step "тесты (фичи по умолчанию)"
+cargo test "${ws[@]}"
+
+step "rustdoc без предупреждений"
+RUSTDOCFLAGS="-D warnings" cargo doc "${ws[@]}" --no-deps --all-features
+
+step "egui-theme-kit: каждая фича отдельно"
+cargo check -p egui-theme-kit --no-default-features
+for f in packs night-rider dark-outlet day-rider canvas hex listing graph vtable tabs window modal prof chrome; do
+    echo "  -- $f"
+    cargo check -p egui-theme-kit --no-default-features --features "$f"
+done
+
+step "egui-window с egui/persistence (фичи egui объединяются по дереву)"
+cargo check -p egui-window --features egui/persistence
+cargo check -p egui-window --features serde,egui/persistence
+
+if [[ -f deny.toml ]] && command -v cargo-deny >/dev/null; then
+    step "cargo deny"
+    cargo deny check
+fi
+
+step "OK"

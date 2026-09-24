@@ -1,0 +1,18 @@
+[package]
+name         = "egui-test-rig"
+version      = "0.1.0"
+description  = "Headless-стенд для тестов виджетов workspace: контекст egui, управляемые часы, кадры с синтетическим вводом, разбор вывода кадра"
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+authors.workspace      = true
+publish.workspace      = true
+
+# Только для `[dev-dependencies]` крейтов workspace. Зависит от одного egui,
+# поэтому его можно подключать куда угодно, не создавая циклов.
+[dependencies]
+egui.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,27 @@
+# Changelog
+
+## Не выпущено
+
+### Добавлено
+
+- Крейт `egui-test-rig` — общий headless-стенд тестов виджетов (только
+  `[dev-dependencies]`, зависит лишь от `egui`). Заменил копии `struct Rig`
+  в `egui-graph`, `egui-listing`, `egui-tabs` (`basic`, `preview`),
+  `egui-vtable` (`basic`, `lifecycle`), `egui-vtree` (`basic`, `parity`),
+  `egui-window`, а также стенды `egui-hex/tests/common` и
+  `egui-modal/src/tests.rs`.
+- `Rig`: экран, детерминированные часы (`dt`, `set_dt`, `frame_dt`,
+  `untimed`, `frame_untimed`), прогревочный кадр (`warmed_up`),
+  синхронизация модификаторов (`ModifierSync::{Off, FromKeys,
+  FromKeysAndPointer}`), AccessKit (`with_accesskit`), `resized`,
+  `settle`, `drag`, полный контроль `RawInput` (`run`, `input_at`);
+  свободная `run_frame` для тестов с собственным `Context`.
+- `FrameOutput` без дельт текстур (сброшены до возврата — упавший `assert!`
+  не превращается в панику внутри `TexturesDelta::drop`) и запросы к
+  кадру: `flat`, `flat_clipped`, `text_hits`, `texts`, `galleys`,
+  `find_text`, `has_text`, `rects`, `rects_with_fill`, `paths`,
+  `clip_rects`, `commands`, `copied_text`, `cursor_icon`,
+  `accesskit_update`, `repaint_delay`.
+- Модуль `ev`: `click`, `click_button`, `right_click`, `double_click`,
+  `press`, `release`, `key`, `text`, `pointer_button`, `key_event`,
+  `wheel`.

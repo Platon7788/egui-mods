@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "egui-mods-core",
+    "egui-test-rig",
     "Theme/egui-theme",
     "Theme/egui-theme-kit",
     "Theme/NightRider",
@@ -15,6 +16,7 @@ members = [
     "egui-listing",
     "egui-graph",
     "egui-hex",
+    "egui-prof",
 ]
 
 [workspace.package]
@@ -23,6 +25,9 @@ rust-version  = "1.98"
 license       = "MIT OR Apache-2.0"
 repository    = "https://github.com/Oleksandr/egui-custom-mods"
 authors       = ["Oleksandr <vteme777@gmail.com>"]
+# Крейты подключаются потребителями path-зависимостями (VectRE); без
+# `publish = false` cargo-deny считает такие path-deps wildcard-версиями.
+publish       = false
 
 [workspace.dependencies]
 egui   = "0.36"
@@ -41,11 +46,9 @@ smol_str            = "0.3"
 smallvec            = "1"
 
 [workspace.lints.rust]
-# `deny`, а не `forbid` — единственная точка исключения: `egui-mods-core::ring`
-# держит `MaybeUninit<T>` через `unsafe` для O(1) push без аллокаций (нужно
-# для стриминговых 100k+ pkt/sec сценариев). Всё остальное остаётся под
-# запретом.
-unsafe_code = "deny"
+# `unsafe` в workspace нет вовсе: `egui-mods-core::ring` (бывшее исключение)
+# переписан на `VecDeque` без потери O(1) push без аллокаций.
+unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }

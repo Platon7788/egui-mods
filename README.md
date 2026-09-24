@@ -1,48 +1,62 @@
 # egui-custom-mods
 
-Workspace with five focused UI components for **[egui](https://github.com/emilk/egui) 0.36**,
+Workspace of focused UI components for **[egui](https://github.com/emilk/egui) 0.36**,
 ported and rearchitected from a Dear ImGui codebase for a reverse-engineering
-tool (VectRE). Each crate is independent, has an `examples/demo.rs`, and can
-be pulled in via a `path`-dep without dragging the others along.
+tool (VectRE). Every crate has a README and a CHANGELOG; every widget crate
+also has an `examples/` demo. Crates are pulled in via `path`-deps (all are
+`publish = false`); a widget crate brings along only `egui-mods-core` plus the
+few siblings it builds on (`egui-vtree` → `egui-vtable`, `egui-tabs` →
+`egui-modal`; `egui-graph` → `egui-listing` only with its `listing` feature).
 
 | Crate | What it gives you |
 |-------|-------------------|
-| [`egui-mods-core`](egui-mods-core/) | Foundation: virtual-row clipper, multi-selection with anchor, TSV export |
-| [`egui-vtable`](egui-vtable/) | Virtual table: 100k+ rows, sort/filter/resize, `CellKind` (text/icon/checkbox/button), inline text editing |
-| [`egui-vtree`](egui-vtree/) | Virtual tree on a generational arena; same `CellKind` and editing story as `egui-vtable`, plus indent + expand triangle |
-| [`egui-modal`](egui-modal/) | Elegant modal dialog with backdrop, shadow, symmetric buttons |
-| [`egui-tabs`](egui-tabs/) | Tab strip: drag-reorder, overflow dropdown, pinned tabs, badges, status dots, confirm-close |
-| [`egui-window`](egui-window/) | Floating tool window: draggable, resizable, collapsible, hosts arbitrary content (e.g. `egui-vtable` inside) |
+| [`egui-mods-core`](egui-mods-core/) | Foundation: virtual-row clipper, interval-based multi-selection with anchor, ring/retention buffers with eviction reports, history, bookmarks, TSV export, glyph-atlas probe, WCAG contrast and color mixing, single-row text with ellipsis and vertical centering, number sanitizers, hex byte formatting, close-cross painter |
+| [`egui-test-rig`](egui-test-rig/) | Dev-only headless test harness shared by all widget tests: context with a controllable clock, frames with synthetic input, flattened frame output queries |
+| [`egui-vtable`](egui-vtable/) | Virtual table: 1M rows, sort/filter/resize, `CellKind` (text/icon/checkbox/button/badge/arrow), inline editing, same-frame `filtered_len` |
+| [`egui-vtree`](egui-vtree/) | Virtual tree on a generational arena; feature parity with `egui-vtable` (sort, filter keeping ancestors, editing) plus nesting |
+| [`egui-listing`](egui-listing/) | Disassembly listing for millions of lines: xref arrows, token-aware navigation, IDA hotkeys, wrapped comments, public token colors |
+| [`egui-graph`](egui-graph/) | Graph engine: Sugiyama layout, orthogonal routing, camera, minimap, LOD, DOT/SVG export, `listing` bridge for CFG nodes |
+| [`egui-hex`](egui-hex/) | Hex viewer/editor: read-only source + patch overlay, holes, regions, overview, inspector, masked search, grouped undo, goto expressions |
+| [`egui-modal`](egui-modal/) | Modal dialog with backdrop, shadow, focus trap, Enter/Esc |
+| [`egui-tabs`](egui-tabs/) | Tab strip: trapezoid tabs, drag-reorder, overflow dropdown, pinned tabs, badges, status dots, keyboard (Ctrl+Tab MRU), AccessKit |
+| [`egui-window`](egui-window/) | Floating tool window: drag, resize, collapse, snapping, themeable, persistable state |
+| [`egui-prof`](egui-prof/) | Instrumentation profiler panel over `useful-lib/prof-core`: thread lanes, self/total, search, pause |
+| [`Theme/`](Theme/) | `egui-theme` palette core + `egui-theme-kit` (registry, widget bridges, borderless chrome) + packs NightRider / DarkOutlet / DayRider (WCAG AA text contrast, tested) |
 
 ## Stack
 
 - Rust stable 1.98 (edition 2024, resolver 3)
-- `egui = "0.36"`, `epaint = "0.36"`, `emath = "0.36"`
-- `#![forbid(unsafe_code)]` in every crate
+- `egui = "0.36"`, `epaint = "0.36"`, `emath = "0.36"` (consumer pins `=0.36.2`)
+- `unsafe_code = "forbid"` for the whole workspace — there is no `unsafe` anywhere
 
-## Build
+## Build & check
 
 ```bash
-cargo fmt --all --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+bash scripts/check.sh          # fmt, clippy (all/default features), tests, rustdoc -D warnings,
+                               # theme-kit feature matrix, egui/persistence build
+bash scripts/check.sh --quick  # fmt + clippy + tests
 ```
 
 ## Run demos
 
 ```bash
-cargo run -p egui-vtable --example vtable-demo --release   # 100k rows, sort/filter/edit
-cargo run -p egui-vtree  --example vtree-demo  --release   # tree with checkboxes / buttons / edit
-cargo run -p egui-tabs   --example tabs-demo   --release   # drag-reorder, badges, confirm-close
-cargo run -p egui-modal  --example modal-demo  --release   # info / confirm / danger dialogs
-cargo run -p egui-window --example window-demo --release   # two floating windows, one hosts vtable
+cargo run -p egui-vtable  --example vtable-demo  --release
+cargo run -p egui-vtree   --example vtree-demo   --release
+cargo run -p egui-listing --example listing-demo --release
+cargo run -p egui-graph   --example graph-demo   --release
+cargo run -p egui-hex     --example hex-demo     --release
+cargo run -p egui-tabs    --example tabs-demo    --release
+cargo run -p egui-modal   --example modal-demo   --release
+cargo run -p egui-window  --example window-demo  --release
+cargo run -p egui-prof    --example prof-demo    --release
+cargo run -p egui-theme-kit --example theme-kit-demo --features packs,canvas,chrome,widgets --release
 ```
 
 ## Non-goals
 
 - We do **not** wrap `egui_extras::TableBuilder`; it does not scale to 100k+
   rows and does not draw grid lines or a real scrollbar.
-- We do **not** own row/tree data — the consumer's `Vec<Row>` /
-  `TreeArena<T>` is the source of truth. State the widget keeps
-  (selection, sort, scroll, editing buffer) is stored in a `TableState` /
-  `TreeState` you own too, so it survives your app's own restructuring.
+- We do **not** own row/tree/listing data — the consumer's storage is the
+  source of truth. State the widget keeps (selection, sort, scroll, editing
+  buffer) lives in a `*State` you own too, so it survives your app's own
+  restructuring.
