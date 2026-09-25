@@ -89,6 +89,8 @@ pub struct ProfTheme {
     /// отфильтрованы): текст пометок и подсказок — данные неполные
     /// намеренно.
     pub restricted: Color32,
+    /// Ожидание блокировки (полоса в заголовке дорожки, вид «Блокировки»).
+    pub lock_wait: Color32,
     /// Насколько гасить зоны, не прошедшие поиск: доля смешения с фоном
     /// дорожки (`0..=1`).
     pub search_dim: f32,
@@ -398,6 +400,42 @@ pub struct ProfTheme {
     pub s_baseline_snapshot: Cow<'static, str>,
     /// Нет базы для сравнения.
     pub s_baseline_prompt: Cow<'static, str>,
+    /// Ожидание блокировки (подсказка).
+    pub s_lock_wait: Cow<'static, str>,
+    /// «держал».
+    pub s_held_by: Cow<'static, str>,
+    /// Вид: блокировки.
+    pub s_view_locks: Cow<'static, str>,
+    /// Колонки: блокировка.
+    pub s_col_lock: Cow<'static, str>,
+    /// Колонки: захватов.
+    pub s_col_acquisitions: Cow<'static, str>,
+    /// Колонки: с ожиданием.
+    pub s_col_contended: Cow<'static, str>,
+    /// Колонки: ожидание Σ.
+    pub s_col_wait_total: Cow<'static, str>,
+    /// Колонки: ожидание max.
+    pub s_col_wait_max: Cow<'static, str>,
+    /// Колонки: удержание Σ.
+    pub s_col_hold_total: Cow<'static, str>,
+    /// Колонки: удержание max.
+    pub s_col_hold_max: Cow<'static, str>,
+    /// Группировка: по имени.
+    pub s_by_name: Cow<'static, str>,
+    /// Группировка: по экземплярам.
+    pub s_by_instance: Cow<'static, str>,
+    /// «с конкуренцией» (после числа).
+    pub s_with_contention: Cow<'static, str>,
+    /// Нет блокировок.
+    pub s_no_locks: Cow<'static, str>,
+    /// Худшее ожидание.
+    pub s_worst_wait: Cow<'static, str>,
+    /// Самое долгое удержание.
+    pub s_longest_hold: Cow<'static, str>,
+    /// Места захвата с ожиданием.
+    pub s_wait_sites: Cow<'static, str>,
+    /// Держатели, из-за которых ждали.
+    pub s_blockers: Cow<'static, str>,
     /// Меню: все экземпляры колсайта («Найти зону»).
     pub s_find_all: Cow<'static, str>,
     /// Меню: выключить запись колсайта.
@@ -454,6 +492,7 @@ impl ProfTheme {
             location_outline: Color32::from_rgb(255, 160, 60),
             open_marker: Color32::from_rgb(255, 110, 90),
             restricted: Color32::from_rgb(180, 160, 240),
+            lock_wait: Color32::from_rgb(235, 90, 80),
             search_dim: 0.78,
 
             frame_marker: Color32::from_rgba_unmultiplied(255, 176, 72, 90),
@@ -537,6 +576,7 @@ impl ProfTheme {
             location_outline: Color32::from_rgb(230, 90, 20),
             open_marker: Color32::from_rgb(210, 50, 40),
             restricted: Color32::from_rgb(98, 70, 180),
+            lock_wait: Color32::from_rgb(190, 35, 35),
             search_dim: 0.75,
 
             frame_marker: Color32::from_rgba_unmultiplied(214, 120, 0, 90),
@@ -609,6 +649,7 @@ impl ProfTheme {
             location_outline: c,
             open_marker: c,
             restricted: c,
+            lock_wait: c,
             search_dim: 0.5,
             frame_marker: c,
             frame_label: c,
@@ -761,6 +802,24 @@ impl ProfTheme {
             s_baseline_snapshot: b("снимок истории"),
             s_baseline_prompt: b("Нет базы: «Текущая как база» или «Загрузить базу…»"),
             s_find_all: b("Найти все экземпляры"),
+            s_lock_wait: b("ждёт"),
+            s_held_by: b("держал"),
+            s_view_locks: b("Блокировки"),
+            s_col_lock: b("Блокировка"),
+            s_col_acquisitions: b("Захватов"),
+            s_col_contended: b("С ожиданием"),
+            s_col_wait_total: b("Ожидание Σ"),
+            s_col_wait_max: b("Ожидание max"),
+            s_col_hold_total: b("Удержание Σ"),
+            s_col_hold_max: b("Удержание max"),
+            s_by_name: b("По имени"),
+            s_by_instance: b("По экземплярам"),
+            s_with_contention: b("с конкуренцией"),
+            s_no_locks: b("Блокировок нет: используйте prof_core::sync::{Mutex, RwLock}"),
+            s_worst_wait: b("Худшее ожидание"),
+            s_longest_hold: b("Самое долгое удержание"),
+            s_wait_sites: b("Где ждали"),
+            s_blockers: b("Из-за кого ждали"),
             s_callsite_off: b("Не записывать колсайт"),
             s_callsite_sample: b("Записывать 1 из 10"),
             s_callsite_on: b("Записывать колсайт"),

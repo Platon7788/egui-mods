@@ -91,8 +91,9 @@ top (split ratio `ProfConfig::timeline_fraction`, draggable splitter):
 | Insights | rule results of `prof_core::insights` (`ProfState::set_budgets`): severity badge, rule, title; the selected row shows the detail and evidence links (frame / window / call site / zone / thread) that jump on the timeline |
 | Find zone | every instance of the selected call site (or of names containing a substring), window or whole history, per thread: summary with p50/p90/p95/p99, log-scale duration histogram (drag selects a range, click clears), instance table (click → zone), ◀ / ▶ previous / next instance around the window centre |
 | Compare | history vs a baseline: frame line (mean, p95, hitches) and a call-site table (base, now, Δ, Δ %, Δ calls, verdict badge). Baseline — a loaded capture (`ProfEvents::baseline_requested` → `ProfState::set_baseline`) or **the current history in one click** (snapshots are cheap), so before / after works inside a live session |
+| Locks | `prof_core::sync::{Mutex, RwLock}` summary (`analysis::lock_report`), window or whole history, by name or per instance: acquisitions, contended (%), wait Σ / max, hold Σ / max; the selected row shows the worst wait (who waited, who held, where — a link to the timeline), the longest hold, acquiring call sites and blocking threads |
 
-The three analysis views compute **in the background** on a snapshot of
+The analysis views (Insights, Find zone, Compare, Locks) compute **in the background** on a snapshot of
 the history (`Capture::clone` shares the immutable zone chunks — 0.7–4.6 ms
 for 10 M zones) in an `egui-prof-jobs` thread: only the latest request of
 each kind is computed, the UI is woken when a result lands, live data is
@@ -116,6 +117,10 @@ Timeline: lanes in stable first-seen order (pinned first), height from
 show again), open zones extend to `capture.end_ns()` with a marker, frame
 markers (LOD-thinned, labelled when wide), message markers colored by
 level, plot/counter lanes (min/max per pixel, step lines for counters).
+Lock waits of a thread are a 3 px band (`ProfTheme::lock_wait`) at the
+bottom of its lane header: hover — lock, duration, holder, acquiring call
+site; click — window on the wait (binary search per lock instance, work
+∝ visible waits).
 
 **Recording restrictions** (SPEC §4.6, read by `prof-core` from the
 stream): call sites the producer switched off or samples (by API, a name

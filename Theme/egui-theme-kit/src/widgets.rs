@@ -355,6 +355,9 @@ pub fn prof_theme(p: &ThemePalette) -> egui_prof::ProfTheme {
     // Уровни сообщений, которые совпадают по смыслу с палитрой.
     t.msg_warn = p.warn.to_color32();
     t.msg_error = p.danger.to_color32();
+    // Ожидание блокировки — «опасность», читаемая (AA) на фонах панели: это
+    // и полоса, и ссылка в подробностях вида «Блокировки».
+    t.lock_wait = egui_theme::readable_on(p.danger, &[p.ground, p.surface], 4.5).to_color32();
     // Вложенные темы — теми же мостами, что и самостоятельные виджеты.
     t.table = table_theme(p);
     t.tabs = tab_theme(p);
@@ -604,6 +607,9 @@ mod tests {
             for (what, bg) in [("ground", p.ground), ("surface", p.surface)] {
                 let r = egui_mods_core::color::contrast_ratio(t.restricted, bg.to_color32());
                 assert!(r >= 4.5, "restricted на {what}: {r:.2}:1");
+                // Ожидание блокировки — и полоса, и ссылка в подробностях.
+                let r = egui_mods_core::color::contrast_ratio(t.lock_wait, bg.to_color32());
+                assert!(r >= 4.5, "lock_wait на {what}: {r:.2}:1");
             }
         });
     }

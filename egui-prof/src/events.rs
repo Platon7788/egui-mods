@@ -24,11 +24,13 @@ pub enum ProfView {
     FindZone,
     /// Таймлайн + сравнение с базой.
     Compare,
+    /// Таймлайн + блокировки (`prof_core::sync`).
+    Locks,
 }
 
 impl ProfView {
     /// Все виды в порядке вкладок.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Timeline,
         Self::Flame,
         Self::Stats,
@@ -37,6 +39,7 @@ impl ProfView {
         Self::Insights,
         Self::FindZone,
         Self::Compare,
+        Self::Locks,
     ];
 }
 

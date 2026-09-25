@@ -25,9 +25,10 @@ pub(crate) enum Kind {
     Insights = 0,
     Find = 1,
     Compare = 2,
+    Locks = 3,
 }
 
-const KINDS: usize = 3;
+const KINDS: usize = 4;
 
 /// Запрос.
 #[derive(Debug)]
@@ -35,6 +36,10 @@ pub(crate) enum Request {
     Insights(Box<Budgets>),
     Find(Box<FindQuery>),
     Compare(Arc<Capture>, Box<CompareOptions>),
+    Locks {
+        range: prof_core::TimeRange,
+        by_name: bool,
+    },
 }
 
 impl Request {
@@ -43,6 +48,7 @@ impl Request {
             Self::Insights(_) => Kind::Insights,
             Self::Find(_) => Kind::Find,
             Self::Compare(..) => Kind::Compare,
+            Self::Locks { .. } => Kind::Locks,
         }
     }
 }
@@ -53,6 +59,7 @@ pub(crate) enum Output {
     Insights(Report),
     Find(FindResult),
     Compare(CaptureDiff),
+    Locks(Vec<prof_core::analysis::LockSummary>),
 }
 
 /// Готовая задача.
@@ -148,6 +155,7 @@ impl Jobs {
                         Output::Insights(_) => Kind::Insights,
                         Output::Find(_) => Kind::Find,
                         Output::Compare(_) => Kind::Compare,
+                        Output::Locks(_) => Kind::Locks,
                     } as usize;
                     if done.id == self.latest[kind] {
                         self.busy[kind] = false;
@@ -171,7 +179,7 @@ impl Jobs {
 fn worker(rx: &Receiver<Job>, tx: &Sender<Done>, ctx: &egui::Context) {
     while let Ok(first) = rx.recv() {
         // Только последняя задача каждого вида.
-        let mut slots: [Option<Job>; KINDS] = [None, None, None];
+        let mut slots: [Option<Job>; KINDS] = [None, None, None, None];
         let mut put = |job: Job| {
             let k = job.request.kind() as usize;
             slots[k] = Some(job);
@@ -191,6 +199,9 @@ fn worker(rx: &Receiver<Job>, tx: &Sender<Done>, ctx: &egui::Context) {
                 Request::Compare(base, options) => {
                     Output::Compare(compare(&base, &job.capture, &options))
                 }
+                Request::Locks { range, by_name } => Output::Locks(
+                    prof_core::analysis::lock_report(&job.capture, range, by_name),
+                ),
             };
             let done = Done {
                 id: job.id,

@@ -47,6 +47,7 @@ pub mod fmt;
 mod framebar;
 mod insights_view;
 mod jobs;
+mod locks_view;
 mod messages;
 mod minimap;
 mod nav;

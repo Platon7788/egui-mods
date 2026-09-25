@@ -143,6 +143,7 @@ fn body(
             ProfView::Insights => &theme.s_view_insights,
             ProfView::FindZone => &theme.s_view_find,
             ProfView::Compare => &theme.s_view_compare,
+            ProfView::Locks => &theme.s_view_locks,
         };
         if let Some(t) = st.tabs.get_mut(tab_id)
             && t.title != want.as_ref()
@@ -221,5 +222,6 @@ fn body(
         }
         ProfView::FindZone => crate::find_view::show(ui, id, bottom, cap, cfg, theme, st, ev),
         ProfView::Compare => crate::compare_view::show(ui, id, bottom, cap, cfg, theme, st, ev),
+        ProfView::Locks => crate::locks_view::show(ui, id, bottom, cap, cfg, theme, st, ev),
     }
 }

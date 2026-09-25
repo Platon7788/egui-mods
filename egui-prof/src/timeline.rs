@@ -91,6 +91,41 @@ pub(crate) struct TimelineCache {
     tick_key: (u64, usize),
     anchor: Option<(u64, Arc<Galley>)>,
     frame_labels: HashMap<u64, Arc<Galley>>,
+    /// Ожидания блокировок в окне (перекладываются каждый кадр в тот же
+    /// буфер).
+    lock_waits: Vec<LockWaitRef>,
+}
+
+/// Видимое ожидание блокировки.
+#[derive(Copy, Clone, Debug)]
+struct LockWaitRef {
+    thread: u32,
+    track: usize,
+    wait: usize,
+    start: u64,
+    end: u64,
+}
+
+/// Ожидания блокировок, пересекающие окно: ожидания экземпляра
+/// упорядочены по захвату — двоичный поиск, работа ∝ видимому.
+fn collect_lock_waits(cap: &Capture, win: TimeRange, out: &mut Vec<LockWaitRef>) {
+    out.clear();
+    for (ti, track) in cap.locks().iter().enumerate() {
+        let waits = track.waits();
+        let from = waits.partition_point(|w| w.end_ns < win.start_ns);
+        for (wi, w) in waits.iter().enumerate().skip(from) {
+            if w.start_ns >= win.end_ns {
+                continue;
+            }
+            out.push(LockWaitRef {
+                thread: w.thread_id,
+                track: ti,
+                wait: wi,
+                start: w.start_ns,
+                end: w.end_ns,
+            });
+        }
+    }
 }
 
 /// Отображение время ↔ x.
@@ -244,6 +279,7 @@ pub(crate) fn show(
             theme,
         };
         let mut selected_rect = None;
+        collect_lock_waits(cap, win, &mut st.timeline.lock_waits);
         for ri in 0..st.timeline.rows.len() {
             let row = st.timeline.rows[ri];
             if row.top > body.bottom() || row.top + row.height < body.top() {
@@ -673,6 +709,35 @@ fn draw_lane(
         draw_lane_header(c, lane, header, collapsed, st);
         if c.cfg.show_messages {
             draw_messages(c, lane, header, mesh, st);
+        }
+        // Ожидания блокировок этим потоком — полоса внизу заголовка.
+        let band = Rect::from_min_max(
+            pos2(header.left(), header.bottom() - 3.0),
+            header.right_bottom(),
+        );
+        for i in 0..st.timeline.lock_waits.len() {
+            let w = st.timeline.lock_waits[i];
+            if w.thread != tid {
+                continue;
+            }
+            let x0 = c.xf.x(w.start).max(band.left());
+            let x1 = c.xf.x(w.end).min(band.right()).max(x0 + 2.0);
+            let r = Rect::from_min_max(pos2(x0, band.top()), pos2(x1, band.bottom()));
+            mesh.add_colored_rect(r, c.theme.lock_wait);
+            if c.pointer.is_some_and(|p| {
+                p.x >= r.left() - 2.0
+                    && p.x <= r.right() + 2.0
+                    && p.y >= r.top() - 4.0
+                    && p.y <= header.bottom()
+            }) {
+                st.hover = Some(Hit::LockWait {
+                    thread: tid,
+                    track: w.track,
+                    wait: w.wait,
+                    t0: w.start,
+                    t1: w.end,
+                });
+            }
         }
         if st.hover.is_none() && c.pointer.is_some_and(|p| header.contains(p)) {
             st.hover = Some(Hit::LaneHeader { thread: tid });
@@ -1418,7 +1483,7 @@ fn handle_clicks(
                 let loc = cap.find(zone).map(|(_, z)| z.location);
                 st.pick_zone(Some(zone), loc, ev);
             }
-            Some(Hit::Run { t0, t1, .. }) => {
+            Some(Hit::Run { t0, t1, .. } | Hit::LockWait { t0, t1, .. }) => {
                 st.fit(t0, t1, 0.05, cfg);
                 ev.window_changed = Some(st.window());
             }
@@ -1492,6 +1557,12 @@ fn tooltip(ui: &mut Ui, cap: &Capture, theme: &ProfTheme, st: &ProfState) {
             let _ = write!(s, " · {} {}", theme.s_thread, lane.name());
             ui.label(RichText::new(s.as_str()).color(theme.text_weak));
         }
+        Some(Hit::LockWait {
+            thread,
+            track,
+            wait,
+            ..
+        }) => lock_wait_tooltip(ui, cap, theme, thread, track, wait),
         Some(Hit::Message { thread, index }) => {
             let Some(lane) = cap.lane(thread) else { return };
             let Some(m) = lane.messages().get(index) else {
@@ -1513,6 +1584,37 @@ fn tooltip(ui: &mut Ui, cap: &Capture, theme: &ProfTheme, st: &ProfState) {
             ui.label(s.as_str());
         }
         None => {}
+    }
+}
+
+fn lock_wait_tooltip(
+    ui: &mut Ui,
+    cap: &Capture,
+    theme: &ProfTheme,
+    thread: u32,
+    track: usize,
+    wait: usize,
+) {
+    let Some(t) = cap.locks().get(track) else {
+        return;
+    };
+    let Some(w) = t.waits().get(wait) else { return };
+    let name = cap.location(t.key().lock).map_or("?", |l| l.name.as_ref());
+    let mut s = format!("{} «{name}» #{} · ", theme.s_lock_wait, t.key().instance);
+    write_duration(&mut s, w.duration());
+    ui.label(RichText::new(s).strong().color(theme.lock_wait));
+    let lane_name = |tid: u32| {
+        cap.lane(tid)
+            .map_or_else(|| format!("#{tid}"), |l| l.name().to_owned())
+    };
+    ui.label(
+        RichText::new(format!("{} {}", theme.s_thread, lane_name(thread))).color(theme.text_weak),
+    );
+    if let Some(h) = w.holder {
+        ui.label(RichText::new(format!("{}: {}", theme.s_held_by, lane_name(h))).color(theme.text));
+    }
+    if let Some(site) = w.site.and_then(|s| cap.location(s)) {
+        ui.label(RichText::new(format!("{}:{}", site.file, site.line)).color(theme.text_weak));
     }
 }
 
@@ -1655,7 +1757,9 @@ fn context_menu(
             ui.separator();
             lane_menu(ui, theme, st, thread);
         }
-        Some(Hit::LaneHeader { thread } | Hit::Message { thread, .. }) => {
+        Some(
+            Hit::LaneHeader { thread } | Hit::Message { thread, .. } | Hit::LockWait { thread, .. },
+        ) => {
             lane_menu(ui, theme, st, thread);
         }
         None => {

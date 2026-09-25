@@ -184,6 +184,14 @@ pub(crate) enum Hit {
     Message { thread: u32, index: usize },
     /// Заголовок дорожки.
     LaneHeader { thread: u32 },
+    /// Ожидание блокировки (полоса в заголовке дорожки).
+    LockWait {
+        thread: u32,
+        track: usize,
+        wait: usize,
+        t0: u64,
+        t1: u64,
+    },
 }
 
 /// Состояние [`crate::prof_view`]. Держите его у себя между кадрами — по
@@ -240,6 +248,7 @@ pub struct ProfState {
     pub(crate) insights: crate::insights_view::InsightsView,
     pub(crate) find: crate::find_view::FindView,
     pub(crate) compare: crate::compare_view::CompareView,
+    pub(crate) locks: crate::locks_view::LocksView,
     pub(crate) frames: FrameBar,
     pub(crate) minimap: Minimap,
     pub(crate) info: String,
@@ -342,6 +351,7 @@ impl ProfState {
             insights: crate::insights_view::InsightsView::default(),
             find: crate::find_view::FindView::default(),
             compare: crate::compare_view::CompareView::default(),
+            locks: crate::locks_view::LocksView::default(),
             frames: FrameBar::default(),
             minimap: Minimap::default(),
             info: String::new(),
@@ -406,6 +416,12 @@ impl ProfState {
         self.compare.diff()
     }
 
+    /// Последняя сводка вида «Блокировки».
+    #[must_use]
+    pub fn lock_summaries(&self) -> Option<&[prof_core::analysis::LockSummary]> {
+        self.locks.report()
+    }
+
     /// Фоновые расчёты ещё идут (тесты, индикаторы приложения).
     #[must_use]
     pub fn analysis_busy(&self) -> bool {
@@ -429,6 +445,7 @@ impl ProfState {
                 }
                 crate::jobs::Output::Find(r) => self.find.accept(r, d.took),
                 crate::jobs::Output::Compare(r) => self.compare.accept(r, d.took),
+                crate::jobs::Output::Locks(r) => self.locks.accept(r, d.took),
             }
         }
     }
