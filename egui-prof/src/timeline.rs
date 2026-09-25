@@ -877,10 +877,13 @@ fn walk_depth(
     let search = !st.search_lower.is_empty();
     let clip_l = c.body.left() - 2.0;
     let clip_r = c.body.right() + 2.0;
+    // Зоны окна читаются почти подряд: курсор держит текущий кусок
+    // хранилища и не спускается по очереди кусков на каждую зону.
+    let mut cur = zones.cursor();
     let mut i = r.start;
     let mut visited = 0usize;
     while i < r.end {
-        let z = &zones[i];
+        let Some(z) = cur.get(i) else { break };
         visited += 1;
         let end = z.end_or(c.now);
         let x0 = c.xf.x(z.start_ns);
@@ -912,16 +915,19 @@ fn walk_depth(
         loop {
             let limit_x = c.xf.x(run_end).max(x0) + lod;
             let limit_t = c.xf.t_ceil(limit_x);
-            let k = lane.skip_until(depth, j, limit_t).min(r.end);
+            // Тот же курсор: галоп и следующая зона — без нового поиска части.
+            let k = Lane::skip_until_with(&mut cur, j, limit_t).min(r.end);
             visited += 1;
             if k > j {
-                run_end = run_end.max(zones[k - 1].end_or(c.now));
+                if let Some(last) = cur.get(k - 1) {
+                    run_end = run_end.max(last.end_or(c.now));
+                }
                 j = k;
             }
             if j >= r.end || c.xf.x(run_end) - x0 >= MAX_RUN_PX {
                 break;
             }
-            let n = &zones[j];
+            let Some(n) = cur.get(j) else { break };
             visited += 1;
             let n_end = n.end_or(c.now);
             if n.start_ns <= limit_t && c.xf.x(n_end) - c.xf.x(n.start_ns) < lod {
@@ -1012,6 +1018,8 @@ fn walk_runs(
     let search = !st.search_lower.is_empty();
     let clip_l = c.body.left() - 2.0;
     let clip_r = c.body.right() + 2.0;
+    // Участки идут по возрастанию номеров зон: курсор (см. `walk_depth`).
+    let mut cur = zones.cursor();
     let mut visited = 0usize;
     let mut last = 0usize;
     for run in runs {
@@ -1021,7 +1029,7 @@ fn walk_runs(
         let x1 = c.xf.x(run.end_ns);
         if run.long || run.zones.len() == 1 {
             let i = run.zones.start;
-            if let Some(z) = zones.get(i) {
+            if let Some(z) = cur.get(i) {
                 draw_zone(
                     c,
                     cap,
@@ -1045,7 +1053,7 @@ fn walk_runs(
         let rx1 = x1.max(x0 + 1.0).min(clip_r).max(rx0 + 1.0);
         let rect = Rect::from_min_max(pos2(rx0, y0), pos2(rx1, y1));
         let dimmed = search
-            && zones
+            && cur
                 .get(run.zones.start)
                 .is_some_and(|z| !st.matches(z.location));
         let fill = if dimmed {
