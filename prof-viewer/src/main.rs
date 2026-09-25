@@ -23,6 +23,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
@@ -50,6 +51,9 @@ struct Tab {
     source: Source,
     state: ProfState,
     config: ProfConfig,
+    /// Вкладка на экране: только её публикации заказывают кадр — фоновые
+    /// сессии принимают данные без перерисовок.
+    shown: Arc<AtomicBool>,
 }
 
 impl TabItem for Tab {
@@ -71,6 +75,43 @@ impl TabItem for Tab {
 
     fn tooltip(&self) -> Option<&str> {
         Some(&self.tooltip)
+    }
+}
+
+impl Tab {
+    /// Вкладка файла (на экране: открытая вкладка становится активной).
+    fn file(title: String, tooltip: String, capture: Arc<Capture>) -> Self {
+        Self {
+            title,
+            tooltip,
+            source: Source::File(capture),
+            state: ProfState::new(),
+            config: ProfConfig {
+                live: false,
+                ..ProfConfig::default()
+            },
+            shown: Arc::new(AtomicBool::new(true)),
+        }
+    }
+}
+
+/// Обработчик публикации снимков сессии: кадр (не чаще [`LIVE_REPAINT`])
+/// — только пока вкладка на экране; фоновая сессия принимает данные без
+/// перерисовок.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn publish_repaint(ctx: egui::Context, shown: Arc<AtomicBool>) -> impl Fn() + Send + Sync {
+    move || {
+        if shown.load(Ordering::Relaxed) {
+            ctx.request_repaint_after(LIVE_REPAINT);
+        }
+    }
+}
+
+/// Отметить, какая вкладка на экране (её публикации заказывают кадры).
+fn mark_shown(tabs: &mut TabControl<Tab>) {
+    let active = tabs.active();
+    for (id, tab) in tabs.iter_mut() {
+        tab.shown.store(Some(id) == active, Ordering::Relaxed);
     }
 }
 
@@ -182,10 +223,12 @@ impl Viewer {
             }
         }
         for s in fresh {
-            let repaint = ctx.clone();
-            s.live().set_on_change(Some(Arc::new(move || {
-                repaint.request_repaint_after(LIVE_REPAINT);
-            })));
+            // Новая вкладка становится активной ниже.
+            let shown = Arc::new(AtomicBool::new(true));
+            s.live().set_on_change(Some(Arc::new(publish_repaint(
+                ctx.clone(),
+                Arc::clone(&shown),
+            ))));
             let config = ProfConfig {
                 live: true,
                 poll_repaint: false,
@@ -199,6 +242,7 @@ impl Viewer {
                 source: Source::Session(s),
                 state: ProfState::new(),
                 config,
+                shown,
             });
             self.tabs.set_active(id);
         }
@@ -266,23 +310,22 @@ impl Viewer {
                         || path.display().to_string(),
                         |n| n.to_string_lossy().into_owned(),
                     );
-                    let id = self.tabs.add(Tab {
+                    let id = self.tabs.add(Tab::file(
                         title,
-                        tooltip: path.display().to_string(),
-                        source: Source::File(Arc::from(capture)),
-                        state: ProfState::new(),
-                        config: ProfConfig {
-                            live: false,
-                            ..ProfConfig::default()
-                        },
-                    });
+                        path.display().to_string(),
+                        Arc::from(capture),
+                    ));
                     self.tabs.set_active(id);
                 }
                 Done::Loaded(path, Ok(capture), Purpose::Baseline(tab)) => {
                     let label = path.display().to_string();
-                    if let Some(tab) = self.tabs.get_mut(tab) {
-                        tab.state.set_baseline(Some((Arc::from(capture), label)));
-                    }
+                    self.status = match self.tabs.get_mut(tab) {
+                        Some(tab) => {
+                            tab.state.set_baseline(Some((Arc::from(capture), label)));
+                            format!("база сравнения: {}", path.display())
+                        }
+                        None => format!("база не применена — вкладка закрыта: {}", path.display()),
+                    };
                 }
                 Done::Loaded(path, Err(e), _) => {
                     self.status = format!("{}: {e}", path.display());
@@ -377,11 +420,12 @@ impl Viewer {
                 #[cfg(windows)]
                 if let (Source::Session(s), Some(server)) = (&tab.source, &self.server) {
                     s.live().set_on_change(None);
-                    server.remove_session(s.id());
+                    let _ = server.disconnect_session(s.id());
                 }
                 drop(tab);
             }
         }
+        mark_shown(&mut self.tabs);
         let Some(active) = self.tabs.active() else {
             ui.centered_and_justified(|ui| {
                 ui.label(
@@ -564,4 +608,64 @@ fn main() -> eframe::Result<()> {
         opts,
         Box::new(move |cc| Ok(Box::new(Viewer::new(&cc.egui_ctx, lobby, files)))),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicUsize;
+
+    use super::*;
+
+    /// Контекст, считающий заказанные кадры.
+    fn counting_ctx() -> (egui::Context, Arc<AtomicUsize>) {
+        let ctx = egui::Context::default();
+        let n = Arc::new(AtomicUsize::new(0));
+        let count = Arc::clone(&n);
+        ctx.set_request_repaint_callback(move |_| {
+            count.fetch_add(1, Ordering::Relaxed);
+        });
+        (ctx, n)
+    }
+
+    #[test]
+    fn background_tab_publication_requests_no_repaint() {
+        let (ctx, repaints) = counting_ctx();
+        let shown = Arc::new(AtomicBool::new(false));
+        let on_publish = publish_repaint(ctx, Arc::clone(&shown));
+        for _ in 0..100 {
+            on_publish();
+        }
+        assert_eq!(repaints.load(Ordering::Relaxed), 0, "фоновая вкладка");
+        shown.store(true, Ordering::Relaxed);
+        on_publish();
+        assert!(repaints.load(Ordering::Relaxed) >= 1, "вкладка на экране");
+    }
+
+    #[test]
+    fn only_the_active_tab_is_marked_shown() {
+        let mut tabs = TabControl::new("t");
+        let a = tabs.add(Tab::file(
+            "a".into(),
+            String::new(),
+            Arc::new(Capture::new()),
+        ));
+        let b = tabs.add(Tab::file(
+            "b".into(),
+            String::new(),
+            Arc::new(Capture::new()),
+        ));
+        tabs.set_active(b);
+        mark_shown(&mut tabs);
+        let shown =
+            |tabs: &TabControl<Tab>, id| tabs.get(id).unwrap().shown.load(Ordering::Relaxed);
+        assert!(!shown(&tabs, a) && shown(&tabs, b));
+        tabs.set_active(a);
+        mark_shown(&mut tabs);
+        assert!(shown(&tabs, a) && !shown(&tabs, b));
+        // Подписка фоновой вкладки молчит.
+        let (ctx, repaints) = counting_ctx();
+        let on_publish = publish_repaint(ctx, Arc::clone(&tabs.get(b).unwrap().shown));
+        on_publish();
+        assert_eq!(repaints.load(Ordering::Relaxed), 0);
+    }
 }

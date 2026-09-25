@@ -48,7 +48,9 @@ fn cfg() -> ProfConfig {
 fn settle(rig: &Rig, cap: &Capture, cfg: &ProfConfig, st: &mut ProfState) -> FrameOutput {
     let deadline = Instant::now() + Duration::from_secs(20);
     let _ = frame(rig, vec![], cap, cfg, st);
-    while st.analysis_busy() {
+    // Досчитано и пробуждение по результату уже заказано: последний кадр
+    // ниже его поглощает — дальше панель в простое.
+    while st.analysis_busy() || !st.analysis_quiescent() {
         assert!(Instant::now() < deadline, "фоновый расчёт завис");
         std::thread::sleep(Duration::from_millis(5));
         let _ = frame(rig, vec![], cap, cfg, st);
@@ -222,4 +224,181 @@ fn zone_menu_offers_callsite_control_only_for_live_data() {
             assert_eq!(state, CallsiteState::Off);
         }
     }
+}
+
+#[test]
+fn new_data_within_the_throttle_schedules_one_wakeup_not_silence() {
+    let mut cap = small(8, false);
+    let cfg = cfg();
+    let rig = Rig::new([1400.0, 900.0]);
+    let mut st = ProfState::new();
+    st.set_view(ProfView::Insights);
+    let _ = settle(&rig, &cap, &cfg, &mut st);
+    assert!(st.insights_report().is_some());
+    // Новые данные сразу после расчёта: пересчёт рано (троттлинг), но
+    // событийная панель не должна замолчать — разовый будильник.
+    cap.add_annotation(prof_core::Annotation {
+        start_ns: cap.start_ns(),
+        end_ns: cap.start_ns() + 1,
+        color: None,
+        text: "mark".into(),
+        thread_id: 0,
+        user: true,
+    });
+    let (out, _) = frame(&rig, vec![], &cap, &cfg, &mut st);
+    assert!(!st.analysis_busy(), "рано — не считаем");
+    let d = out.repaint_delay();
+    assert!(
+        d > Duration::ZERO && d <= Duration::from_millis(u64::from(cfg.analysis_refresh_ms as u32)),
+        "будильник к концу троттлинга: {d:?}"
+    );
+}
+
+#[test]
+fn invalidate_drops_analysis_of_the_previous_capture() {
+    let cap = small(9, false);
+    let cfg = cfg();
+    let rig = Rig::new([1400.0, 900.0]);
+    let mut st = ProfState::new();
+    st.set_view(ProfView::Insights);
+    let _ = settle(&rig, &cap, &cfg, &mut st);
+    assert!(st.insights_report().is_some());
+    st.invalidate();
+    assert!(
+        st.insights_report().is_none(),
+        "отчёт прежнего захвата сброшен"
+    );
+    assert!(!st.analysis_busy());
+}
+
+/// Бюджеты с двумя нарушенными порогами колсайта `draw`.
+fn draw_budgets() -> prof_core::insights::Budgets {
+    let mut b = prof_core::insights::Budgets::default();
+    b.zone.insert(
+        "draw".into(),
+        prof_core::insights::ZoneBudget {
+            mean_us: Some(0.001),
+            p95_us: Some(0.001),
+            ..Default::default()
+        },
+    );
+    b
+}
+
+#[test]
+fn set_budgets_every_frame_with_same_budgets_lets_insights_finish() {
+    let cap = small(10, false);
+    let cfg = cfg();
+    let rig = Rig::new([1400.0, 900.0]);
+    let mut st = ProfState::new();
+    st.set_view(ProfView::Insights);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    // Приложение отдаёт бюджеты каждый кадр (из своего конфига).
+    loop {
+        st.set_budgets(draw_budgets());
+        let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+        if st.insights_report().is_some() && !st.analysis_busy() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "«Выводы» не досчитались");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let r = st.insights_report().unwrap();
+    assert!(r.of_kind(InsightKind::ZoneBudget).count() >= 2);
+    // Другие бюджеты — пересчёт.
+    st.set_budgets(prof_core::insights::Budgets::default());
+    assert!(
+        st.insights_report().is_none(),
+        "смена бюджетов — сброс отчёта"
+    );
+}
+
+/// После расчёта при неизменных данных панель не заказывает кадров.
+fn assert_idle_after_settle(view: ProfView, prepare: impl FnOnce(&mut ProfState, &Capture)) {
+    let cap = small(11, false);
+    let cfg = cfg();
+    let rig = Rig::new([1400.0, 900.0]);
+    let mut st = ProfState::new();
+    st.set_view(view);
+    prepare(&mut st, &cap);
+    let _ = settle(&rig, &cap, &cfg, &mut st);
+    assert!(!st.analysis_busy());
+    let out = frame(&rig, vec![], &cap, &cfg, &mut st).0;
+    assert_eq!(
+        out.repaint_delay(),
+        Duration::MAX,
+        "{view:?}: кадр в простое после расчёта"
+    );
+    assert!(!st.analysis_busy(), "{view:?}: без нового расчёта");
+}
+
+#[test]
+fn analysis_views_are_idle_after_computing() {
+    assert_idle_after_settle(ProfView::Insights, |_, _| {});
+    assert_idle_after_settle(ProfView::FindZone, |st, cap| {
+        st.select_location(Some(id_of(cap, "draw")));
+    });
+    assert_idle_after_settle(ProfView::Compare, |st, _| {
+        st.set_baseline(Some((Arc::new(small(12, false)), "base".into())));
+    });
+}
+
+#[test]
+fn insight_selection_survives_recompute_with_new_numbers() {
+    let cap = small(13, false);
+    let cfg = cfg();
+    let theme = ProfTheme::dark();
+    let rig = Rig::new([1400.0, 900.0]);
+    let mut st = ProfState::new();
+    st.set_budgets(draw_budgets());
+    st.set_view(ProfView::Insights);
+    let _ = settle(&rig, &cap, &cfg, &mut st);
+    let report = st.insights_report().unwrap().clone();
+    // Два вывода zone.budget одного колсайта (mean и p95): разные ключи.
+    let draw: Vec<&prof_core::insights::Insight> = report
+        .of_kind(InsightKind::ZoneBudget)
+        .filter(|i| i.title.starts_with("draw:"))
+        .collect();
+    assert_eq!(draw.len(), 2, "{draw:#?}");
+    assert_ne!(draw[0].key(), draw[1].key());
+    // Выбрать второй — подробности именно его.
+    let second = draw[1].clone();
+    let _ = click_text(&rig, &cap, &cfg, &mut st, &second.title);
+    assert_eq!(st.selected_insight(), Some(&second.key()));
+    let (out, _) = frame(&rig, vec![], &cap, &cfg, &mut st);
+    let shown = out.texts().iter().filter(|t| **t == second.title).count();
+    assert_eq!(shown, 2, "строка таблицы и заголовок подробностей");
+
+    // Новая история с другими числами (draw медленнее): пересчёт. Поколение
+    // не меньше прежнего — это продолжение записи, а не другой захват.
+    let mut grown = small(13, true);
+    while grown.generation() <= cap.generation() {
+        grown.add_annotation(prof_core::Annotation {
+            start_ns: grown.start_ns(),
+            end_ns: grown.start_ns() + 1,
+            color: None,
+            text: "mark".into(),
+            thread_id: 0,
+            user: true,
+        });
+    }
+    let _ = frame(&rig, vec![], &grown, &cfg, &mut st);
+    let _ = click_text(&rig, &grown, &cfg, &mut st, &theme.s_recompute);
+    let out = settle(&rig, &grown, &cfg, &mut st);
+    let fresh = st
+        .insights_report()
+        .unwrap()
+        .insights
+        .iter()
+        .find(|i| i.key() == second.key())
+        .expect("тот же вывод в новом отчёте")
+        .clone();
+    assert_ne!(fresh.title, second.title, "числа изменились");
+    assert_eq!(
+        st.selected_insight(),
+        Some(&second.key()),
+        "выделение осталось"
+    );
+    let shown = out.texts().iter().filter(|t| **t == fresh.title).count();
+    assert_eq!(shown, 2, "подробности — того же вывода: {:?}", out.texts());
 }

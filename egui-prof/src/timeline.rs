@@ -14,6 +14,13 @@
 //! `ширина / lod_px` на глубину, независимо от числа зон в окне
 //! (счётчик — [`crate::DebugStats::visited_zones`]).
 //!
+//! Полоса ожиданий блокировок в заголовке дорожки — так же `O(пикселей)`:
+//! индекс ожиданий потока ([`prof_core::Capture::thread_waits`]) обходится
+//! с перескоком ([`prof_core::ThreadWaits::runs`]) — участок растёт
+//! двоичным поиском последнего ожидания в пределах `lod_px` от его конца,
+//! шагов порядка `ширина / lod_px` на дорожку, сколько бы ожиданий ни было
+//! в окне (счётчик — [`crate::DebugStats::lock_wait_steps`]).
+//!
 //! # Колесо
 //!
 //! Схема — [`crate::WheelMode`]. Прокрутка над таймлайном потребляется
@@ -33,7 +40,9 @@ use egui::{
     Stroke, StrokeKind, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2,
 };
 use egui_mods_core::text::{elided_job, ink_center_y, line_center_y};
-use prof_core::{CallsiteState, Capture, Lane, LocationId, SeriesKind, TimeRange, Zone, ZoneRef};
+use prof_core::{
+    CallsiteState, Capture, Lane, LocationId, LockKey, SeriesKind, TimeRange, Zone, ZoneRef,
+};
 
 use crate::config::{ProfConfig, WheelMode};
 use crate::events::{ProfEvents, ProfView, SourceLink};
@@ -91,41 +100,6 @@ pub(crate) struct TimelineCache {
     tick_key: (u64, usize),
     anchor: Option<(u64, Arc<Galley>)>,
     frame_labels: HashMap<u64, Arc<Galley>>,
-    /// Ожидания блокировок в окне (перекладываются каждый кадр в тот же
-    /// буфер).
-    lock_waits: Vec<LockWaitRef>,
-}
-
-/// Видимое ожидание блокировки.
-#[derive(Copy, Clone, Debug)]
-struct LockWaitRef {
-    thread: u32,
-    track: usize,
-    wait: usize,
-    start: u64,
-    end: u64,
-}
-
-/// Ожидания блокировок, пересекающие окно: ожидания экземпляра
-/// упорядочены по захвату — двоичный поиск, работа ∝ видимому.
-fn collect_lock_waits(cap: &Capture, win: TimeRange, out: &mut Vec<LockWaitRef>) {
-    out.clear();
-    for (ti, track) in cap.locks().iter().enumerate() {
-        let waits = track.waits();
-        let from = waits.partition_point(|w| w.end_ns < win.start_ns);
-        for (wi, w) in waits.iter().enumerate().skip(from) {
-            if w.start_ns >= win.end_ns {
-                continue;
-            }
-            out.push(LockWaitRef {
-                thread: w.thread_id,
-                track: ti,
-                wait: wi,
-                start: w.start_ns,
-                end: w.end_ns,
-            });
-        }
-    }
 }
 
 /// Отображение время ↔ x.
@@ -197,6 +171,7 @@ pub(crate) fn show(
 ) {
     st.hover = None;
     st.debug.visited_zones = 0;
+    st.debug.lock_wait_steps = 0;
     st.debug.bars = 0;
     st.debug.merged_runs = 0;
     st.debug.dimmed_bars = 0;
@@ -279,7 +254,6 @@ pub(crate) fn show(
             theme,
         };
         let mut selected_rect = None;
-        collect_lock_waits(cap, win, &mut st.timeline.lock_waits);
         for ri in 0..st.timeline.rows.len() {
             let row = st.timeline.rows[ri];
             if row.top > body.bottom() || row.top + row.height < body.top() {
@@ -668,7 +642,7 @@ fn frame_markers(
         }
         // LOD: следующая отметка — не ближе 3 px (подписи — не ближе 90).
         let t_next = xf.t(x + if labels { 90.0 } else { 3.0 });
-        let j = i + marks[i..].partition_point(|&m| (m as f64) < t_next);
+        let j = i + marks.tail(i).partition_point(|&m| (m as f64) < t_next);
         i = j.max(i + 1);
     }
 }
@@ -715,30 +689,7 @@ fn draw_lane(
             pos2(header.left(), header.bottom() - 3.0),
             header.right_bottom(),
         );
-        for i in 0..st.timeline.lock_waits.len() {
-            let w = st.timeline.lock_waits[i];
-            if w.thread != tid {
-                continue;
-            }
-            let x0 = c.xf.x(w.start).max(band.left());
-            let x1 = c.xf.x(w.end).min(band.right()).max(x0 + 2.0);
-            let r = Rect::from_min_max(pos2(x0, band.top()), pos2(x1, band.bottom()));
-            mesh.add_colored_rect(r, c.theme.lock_wait);
-            if c.pointer.is_some_and(|p| {
-                p.x >= r.left() - 2.0
-                    && p.x <= r.right() + 2.0
-                    && p.y >= r.top() - 4.0
-                    && p.y <= header.bottom()
-            }) {
-                st.hover = Some(Hit::LockWait {
-                    thread: tid,
-                    track: w.track,
-                    wait: w.wait,
-                    t0: w.start,
-                    t1: w.end,
-                });
-            }
-        }
+        draw_lock_waits(c, cap, tid, band, header.bottom(), mesh, st);
         if st.hover.is_none() && c.pointer.is_some_and(|p| header.contains(p)) {
             st.hover = Some(Hit::LaneHeader { thread: tid });
         }
@@ -865,7 +816,7 @@ pub(crate) fn write_count(out: &mut String, n: usize) {
 fn draw_messages(c: &Ctx<'_>, lane: &Lane, header: Rect, mesh: &mut Mesh, st: &mut ProfState) {
     let all = lane.messages();
     let from = all.partition_point(|m| m.time_ns < c.win.start_ns);
-    let to = from + all[from..].partition_point(|m| m.time_ns < c.win.end_ns);
+    let to = from + all.tail(from).partition_point(|m| m.time_ns < c.win.end_ns);
     let bottom = header.bottom() - 1.0;
     let mut i = from;
     while i < to {
@@ -889,7 +840,9 @@ fn draw_messages(c: &Ctx<'_>, lane: &Lane, header: Rect, mesh: &mut Mesh, st: &m
         }
         // LOD: следующий маркер — не ближе 3 px.
         let t_next = c.xf.t(x + 3.0);
-        let j = i + all[i..to].partition_point(|m| (m.time_ns as f64) < t_next);
+        let j = i + all
+            .slice(i..to)
+            .partition_point(|m| (m.time_ns as f64) < t_next);
         i = j.max(i + 1);
     }
 }
@@ -1559,10 +1512,11 @@ fn tooltip(ui: &mut Ui, cap: &Capture, theme: &ProfTheme, st: &ProfState) {
         }
         Some(Hit::LockWait {
             thread,
-            track,
-            wait,
+            key,
+            start_ns,
+            count,
             ..
-        }) => lock_wait_tooltip(ui, cap, theme, thread, track, wait),
+        }) => lock_wait_tooltip(ui, cap, theme, thread, key, start_ns, count),
         Some(Hit::Message { thread, index }) => {
             let Some(lane) = cap.lane(thread) else { return };
             let Some(m) = lane.messages().get(index) else {
@@ -1587,21 +1541,73 @@ fn tooltip(ui: &mut Ui, cap: &Capture, theme: &ProfTheme, st: &ProfState) {
     }
 }
 
+/// Полоса ожиданий потока `tid` в `band`: участки индекса ожиданий
+/// потока, слитые ближе `lod_px`, — обход с перескоком, `O(пикселей)`
+/// (см. модуль).
+fn draw_lock_waits(
+    c: &Ctx<'_>,
+    cap: &Capture,
+    tid: u32,
+    band: Rect,
+    bottom: f32,
+    mesh: &mut Mesh,
+    st: &mut ProfState,
+) {
+    let waits = cap.thread_waits(tid);
+    if waits.is_empty() {
+        return;
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let merge_ns = (f64::from(c.cfg.lod_px) * c.xf.span / f64::from(c.xf.width)) as u64;
+    let mut runs = waits.runs(c.win, merge_ns);
+    for run in runs.by_ref() {
+        // Идущее ожидание (взаимоблокировка, долгая конкуренция) — до
+        // конца истории.
+        let end_ns = run.end_ns.min(c.now);
+        let x0 = c.xf.x(run.start_ns).max(band.left());
+        let x1 = c.xf.x(end_ns).min(band.right()).max(x0 + 2.0);
+        let r = Rect::from_min_max(pos2(x0, band.top()), pos2(x1, band.bottom()));
+        mesh.add_colored_rect(r, c.theme.lock_wait);
+        if c.pointer.is_some_and(|p| {
+            p.x >= r.left() - 2.0 && p.x <= r.right() + 2.0 && p.y >= r.top() - 4.0 && p.y <= bottom
+        }) && let Some(w) = waits.get(run.longest)
+        {
+            st.hover = Some(Hit::LockWait {
+                thread: tid,
+                key: w.key,
+                start_ns: w.start_ns,
+                count: u32::try_from(run.count()).unwrap_or(u32::MAX),
+                t0: run.start_ns,
+                t1: end_ns.max(run.start_ns + 1),
+            });
+        }
+    }
+    st.debug.lock_wait_steps += runs.steps();
+}
+
 fn lock_wait_tooltip(
     ui: &mut Ui,
     cap: &Capture,
     theme: &ProfTheme,
     thread: u32,
-    track: usize,
-    wait: usize,
+    key: LockKey,
+    start_ns: u64,
+    count: u32,
 ) {
-    let Some(t) = cap.locks().get(track) else {
+    // Устойчивая ссылка: экземпляр + поток + начало (индексы в треке
+    // сдвигаются при удержании истории).
+    let Some(t) = cap.lock_track(key) else {
         return;
     };
-    let Some(w) = t.waits().get(wait) else { return };
+    let Some(w) = t.find_wait(thread, start_ns).and_then(|i| t.waits().get(i)) else {
+        return;
+    };
     let name = cap.location(t.key().lock).map_or("?", |l| l.name.as_ref());
     let mut s = format!("{} «{name}» #{} · ", theme.s_lock_wait, t.key().instance);
-    write_duration(&mut s, w.duration());
+    write_duration(&mut s, w.duration_or(cap.end_ns()));
+    if w.is_ongoing() {
+        let _ = write!(s, " · {}", theme.s_ongoing);
+    }
     ui.label(RichText::new(s).strong().color(theme.lock_wait));
     let lane_name = |tid: u32| {
         cap.lane(tid)
@@ -1615,6 +1621,15 @@ fn lock_wait_tooltip(
     }
     if let Some(site) = w.site.and_then(|s| cap.location(s)) {
         ui.label(RichText::new(format!("{}:{}", site.file, site.line)).color(theme.text_weak));
+    }
+    if count > 1 {
+        ui.label(
+            RichText::new(format!(
+                "{} {count} · {}",
+                theme.s_merged_waits, theme.s_click_to_zoom
+            ))
+            .color(theme.text_weak),
+        );
     }
 }
 

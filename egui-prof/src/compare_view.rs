@@ -49,11 +49,13 @@ impl CompareView {
         self.version += 1;
     }
 
+    /// Забыть результат, запрос и выделение (другая база, другой захват).
     pub fn reset(&mut self) {
         self.diff = None;
         self.requested = None;
         self.rows.clear();
         self.version += 1;
+        self.table.clear_selection();
     }
 
     pub fn diff(&self) -> Option<&CaptureDiff> {
@@ -230,6 +232,12 @@ pub(crate) fn show(
     let head = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + head_h));
     ui.painter().rect_filled(head, 0.0, theme.strip_bg);
     let busy = st.jobs.busy(Kind::Compare);
+    let status = crate::jobs::job_status(
+        theme,
+        busy,
+        st.job_error(Kind::Compare),
+        st.compare.diff.is_some(),
+    );
     let mut take_current = false;
     let mut recompute = false;
     ui.scope_builder(
@@ -255,9 +263,10 @@ pub(crate) fn show(
                 if let Some((_, name)) = &st.baseline {
                     let _ = write!(s, "{}: {name}", theme.s_col_base);
                 }
-                if busy {
-                    let _ = write!(s, " · {}", theme.s_computing);
-                } else if let Some(d) = &st.compare.diff {
+                // Идёт расчёт или он упал — вместо сводки подпись ниже.
+                if status.is_none()
+                    && let Some(d) = &st.compare.diff
+                {
                     let regress = d.regressions().count();
                     let improve = d.improvements().count();
                     let _ = write!(
@@ -271,6 +280,9 @@ pub(crate) fn show(
                     );
                 }
                 ui.label(RichText::new(s).color(theme.text_weak));
+                if let Some((s, color)) = status {
+                    ui.label(RichText::new(s).color(color));
+                }
             });
         },
     );
@@ -290,20 +302,31 @@ pub(crate) fn show(
     let key = (cap.generation(), base_version);
     let cv = &mut st.compare;
     let first = cv.requested.is_none_or(|(_, b)| b != base_version);
-    let refresh = f64::from(cfg.analysis_refresh_ms) / 1000.0;
-    let stale = cv.requested != Some(key) && !busy && now - cv.requested_at >= refresh;
+    let stale = crate::jobs::throttle(
+        ui.ctx(),
+        cfg.analysis_refresh_ms,
+        now,
+        cv.requested_at,
+        cv.requested != Some(key) && !busy,
+    );
     if recompute || first || stale {
         cv.requested = Some(key);
         cv.requested_at = now;
         if let Some((base, _)) = &st.baseline {
             let base = Arc::clone(base);
-            st.jobs
-                .submit(ui.ctx(), cap, Request::Compare(base, Box::default()));
+            st.submit_job(ui.ctx(), cap, Request::Compare(base, Box::default()));
         }
     }
+    let busy = st.jobs.busy(Kind::Compare);
+    let failed = st.job_error(Kind::Compare).map(str::to_owned);
     let cv = &mut st.compare;
     let Some(diff) = cv.diff.as_ref() else {
-        placeholder(ui, body, theme, &theme.s_computing);
+        placeholder(
+            ui,
+            body,
+            theme,
+            &crate::jobs::pending_text(theme, failed.as_deref(), busy),
+        );
         return;
     };
     // Кадры.

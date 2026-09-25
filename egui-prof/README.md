@@ -1,11 +1,12 @@
 # egui-prof
 
-> **Status:** base panel done; next is profiler Phase 3 (full panel) and Phase 4 (`prof-viewer`) — see [`docs/NEXT.md`](../docs/NEXT.md) and the spec [`prof-core/docs/SPEC.md`](../../useful-lib/prof-core/docs/SPEC.md).
+> **Status:** phases 3 (full panel), 4 (external [`prof-viewer`](../prof-viewer)) and 5a (locks) done; remaining — call graph, panel debts (SPEC §14), call stacks (5b) — see [`docs/NEXT.md`](../docs/NEXT.md), [`prof-core/docs/NEXT.md`](../../useful-lib/prof-core/docs/NEXT.md) and the spec [`prof-core/docs/SPEC.md`](../../useful-lib/prof-core/docs/SPEC.md).
 
 Profiler panel for [egui](https://github.com/emilk/egui) 0.36 on top of the
 headless [`prof-core`](../../useful-lib/prof-core): thread timeline with
 level-of-detail rendering, frame bar, history minimap, stats table, call
-tree, flame graph and message log. Recording and analysis live in
+tree, flame graph, message log and analysis views (insights, find zone,
+compare with a baseline, locks). Recording and analysis live in
 `prof-core`; this crate only draws a `prof_core::Capture`.
 
 Built for VectRE-sized loads (100k–1M zones/s, many threads): per-frame
@@ -67,6 +68,26 @@ One-liner: `ProfPanel::new(id).with_collector(Collector::new(p))` and
 itself. `ProfPanel::show_capture(ui, &capture)` draws a shared or loaded
 capture.
 
+**Event-driven (recommended for dense recording):**
+`ProfPanel::new(id).with_live(LiveCollector::new(p)?)` — ingest runs in the
+`prof-ingest` thread, the frame only reads an immutable snapshot
+(`LiveCollector::read` → `Arc<Capture>`, never waits for ingest), and the
+panel repaints **only** when a snapshot is published (`set_on_change`, at
+most `repaint_fps`): idle or paused — zero frames, no timers.
+`ProfPanel::live()` gives the collector (pause, retention, stats). The
+synchronous `with_collector` path is event-driven too: the panel
+subscribes to `Collector::set_on_data` — `update` drains everything and
+the profiler's collector goes to sleep without a timer; the first record
+written after that (by any thread except the UI thread) requests a frame.
+The tail after recording is switched off (ends of open zones) and
+recording switched on from code arrive the same way — no polling, zero
+frames when idle. Records of the panel's own UI thread never request a
+frame (`set_ignore_thread`): an app that profiles its own frame
+(`profile_frame!` in `App::ui`) would otherwise repaint itself forever.
+Repaints go to the panel's viewport (`request_repaint_after_for`), not the
+root one. An external window instead of an in-app panel: `prof-shm`
+(`ShmProducer`) + [`prof-viewer`](../prof-viewer).
+
 ### Pause
 
 Pause = `Collector::set_paused(true)`: the collector keeps draining the
@@ -99,6 +120,17 @@ for 10 M zones) in an `egui-prof-jobs` thread: only the latest request of
 each kind is computed, the UI is woken when a result lands, live data is
 recomputed at most every `ProfConfig::analysis_refresh_ms` (a changed query
 recomputes at once). `ProfState::analysis_busy()` tells if a job runs.
+The result wakes the viewport the job was submitted from. A failed job
+(a panic in the analysis) is reported in the view's header — over the
+previous result it is marked "result is stale" — and cleared as soon as a
+new job of that view is submitted. `set_budgets` with unchanged budgets is
+a no-op, so it can be called every frame. The Insights selection is keyed
+by `prof_core::insights::Insight::key` (rule + subject, no measured
+numbers) and survives recomputation (`ProfState::selected_insight`; Locks
+— `ProfState::selected_lock`). "Clear" and `ProfState::invalidate` drop
+results, requests and selections of the analysis views but keep their
+settings (Find zone text / mode / scope / thread, Locks grouping, Insights
+auto mode).
 
 Zone context menu: "Find all instances" (opens Find zone), and — for live
 in-process data (`ProfConfig::live`) — "Do not record" / "Record 1 of 10" /
@@ -119,8 +151,13 @@ markers (LOD-thinned, labelled when wide), message markers colored by
 level, plot/counter lanes (min/max per pixel, step lines for counters).
 Lock waits of a thread are a 3 px band (`ProfTheme::lock_wait`) at the
 bottom of its lane header: hover — lock, duration, holder, acquiring call
-site; click — window on the wait (binary search per lock instance, work
-∝ visible waits).
+site; click — window on the wait (or on a merged run). The band costs
+O(pixels), not O(waits): it walks the per-thread wait index of `prof-core`
+(`Capture::thread_waits`, `ThreadWaits::runs`) with jumps — each run grows
+by one binary search for the last wait starting within `lod_px` of its
+end, so steps ≈ `width / lod_px` per lane however many waits the window
+holds (tested with 1M waits on one thread: ~600 steps per frame at
+1200 px; `ProfState::debug().lock_wait_steps`).
 
 **Recording restrictions** (SPEC §4.6, read by `prof-core` from the
 stream): call sites the producer switched off or samples (by API, a name
@@ -187,9 +224,20 @@ independent — and anchored exactly at the cursor.
   scale change; lane headers, ruler labels, frame labels are cached;
   table cells are written into the table's buffer; search is a per-call-site
   mask rebuilt only when the needle or the call-site count changes.
-- **Repaint**: while live and not paused, `request_repaint_after(1/fps)`
-  (30 fps default); after `idle_after_ms` without new data, a slow poll
-  (`idle_repaint_ms`); paused or `live = false` — none.
+- **Repaint**: `ProfPanel::with_live` — only on the snapshot-publish
+  event, `ProfPanel::with_collector` — only on the "new data" event
+  (`Collector::set_on_data`); both at most `repaint_fps`, to the panel's
+  viewport, never for the UI thread's own records, and set
+  `poll_repaint = false`: zero frames idle (recording on or off) and
+  paused (`tests/panel_events.rs`). Polling (`poll_repaint`, default
+  `true`) is left only for a bare `prof_view` with `live` fed by app code:
+  while not paused, `request_repaint_after(1/fps)` (30 fps default); after
+  `idle_after_ms` without new data, a slow poll (`idle_repaint_ms`);
+  paused or `live = false` — none.
+- **Background analysis** wakes the UI when a result lands; a data change
+  within `analysis_refresh_ms` schedules exactly one wake-up at the end of
+  the throttle (never a timer loop). A panic inside an analysis is caught:
+  the view shows the error instead of "computing" forever.
 
 ## Theming
 
@@ -199,7 +247,7 @@ strings (`Cow<'static, str>`) are fields, grouped into chrome (`bg`,
 `splitter`, `accent`, `range_fill`) and semantics (bar palette parameters
 `bar_saturation` / `bar_lightness` / `bar_lightness_jitter`, `bar_unknown`,
 `bar_merged`, label inks `text_on_light` / `text_on_dark`, outlines,
-`open_marker`, `restricted`, `search_dim`, frame colors, minimap, plots, message levels),
+`open_marker`, `restricted`, `lock_wait`, `search_dim`, frame colors, minimap, plots, message levels),
 plus nested `table: TableTheme` and `tabs: TabTheme`. Call-site colors:
 explicit `Location::color` wins; otherwise a stable FNV hash of the name
 (or of the category, when set — same hue per category, lightness jitters
@@ -214,8 +262,11 @@ Heights (`row_h` 18, `lane_header_h` 20, `lane_gap` 4, `plot_h` 44,
 `max_span_ns` 1 h, `default_span_ns` 100 ms), `wheel_mode`,
 `wheel_zoom_speed` 0.004, `key_zoom_rate` 3/s, `key_pan_rate` 1/s,
 `repaint_fps` 30, `idle_after_ms` 1000, `idle_repaint_ms` 250,
-`stats_throttle_ms` 150, `frame_budget_ms` 16.67, `frame_bar_px` 3,
-`show_plots`, `show_messages`, `live`, `max_label_cache` 4096. NaN, ±∞,
+`stats_throttle_ms` 150, `analysis_refresh_ms` 2000 (insights / find /
+compare / locks recompute on new data at most this often),
+`frame_budget_ms` 16.67, `frame_bar_px` 3, `show_plots`, `show_messages`,
+`live`, `poll_repaint` (true; `with_live` turns it off),
+`max_label_cache` 4096. NaN, ±∞,
 zero and negative values fall back to defaults; limits are ordered.
 
 ## Events (`ProfEvents`, `#[must_use]`)
@@ -224,7 +275,9 @@ zero and negative values fall back to defaults; limits are ordered.
 (`SourceLink { location, file, line, function }`), `window_changed`,
 `pause_requested`, `clear_requested`, `save_requested`
 (`prof_core::export::save_capture`), `export_requested`
-(`write_chrome_trace`), `view_changed`, `frame_selected`.
+(`write_chrome_trace`), `view_changed`, `frame_selected`,
+`baseline_requested` (load a file → `ProfState::set_baseline`),
+`callsite_state` (call-site control from the zone menu while live).
 
 ## Demo
 
@@ -235,7 +288,8 @@ cargo run -p egui-prof --example prof-demo --release
 Worker pool with recursion, arguments, categories and explicit colors,
 200 tiny zones per job (LOD), plots, counters, messages of every level,
 two frame sets; dark/light switch; save and Chrome Trace export into the
-temp directory.
+temp directory. Runs on `LiveCollector` (event-driven). `-- --shm` also
+streams the recording to `prof-viewer` over shared memory.
 
 ## Tests
 
@@ -249,8 +303,14 @@ two panels with different ids, stats ↔ timeline selection sync, throttled
 stats, frame bar click/drag, minimap, window history, paused collector
 does not grow, repaint policy, flame / tree / messages, toolbar requests,
 AccessKit, recording restrictions (toolbar summary and its hover, stats
-row mark, zone tooltip); unit tests for duration formatting, ruler steps, config
-sanitization, call-site colors.
+row mark, zone tooltip); analysis views (`tests/analysis_views.rs`:
+background jobs, evidence links, find / compare, throttle wake-up,
+`invalidate`), locks (`tests/locks.rs`: real contention on
+`prof_core::sync::Mutex` — lane band, Locks view, links), live panel and
+event-driven repaint (`tests/views.rs`), recording restrictions
+(`tests/recording.rs`); measurements `tests/perf.rs` (`--ignored`); unit
+tests for duration formatting, ruler steps, config sanitization, call-site
+colors, job panic / cancel.
 
 ## Known limitations
 
@@ -258,5 +318,5 @@ sanitization, call-site colors.
   holds far more points (min/max then approximate).
 - Call tree shows the window only (`Capture::history_tree_into` in
   `prof-core` is ready; the view is not wired to it yet).
-- No zone-duration histogram / "find zone" view yet
-  (`Capture::duration_histogram` is ready).
+- `ProfPanel::with_collector` polls while recording (synchronous drain has
+  no event); use `with_live` for zero idle frames.

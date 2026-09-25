@@ -14,7 +14,7 @@ use egui_vtable::{
     Align, CellKind, ColumnDef, Selection, TableConfig, TableRowCtx, TableState, virtual_table_with,
 };
 use prof_core::Capture;
-use prof_core::insights::{Evidence, Insight, Report, Severity};
+use prof_core::insights::{Evidence, Insight, InsightKey, Report, Severity};
 
 use crate::config::ProfConfig;
 use crate::events::ProfEvents;
@@ -34,20 +34,46 @@ pub(crate) struct InsightsView {
     at: f64,
     /// Когда отправлена последняя задача (время UI).
     requested_at: f64,
-    requested_generation: Option<u64>,
+    pub(crate) requested_generation: Option<u64>,
     version: u64,
     rows: Vec<usize>,
     table: TableState,
     cols: Vec<ColumnDef>,
-    selected: Option<usize>,
+    /// Выбранный вывод — по устойчивому ключу `Insight::key` (правило +
+    /// предмет, без чисел): после пересчёта порядок и числа меняются.
+    selected: Option<InsightKey>,
     /// Пересчитывать при новых данных.
     pub manual: bool,
 }
 
+/// Ключ строки таблицы — хэш ключа вывода: таблица переносит подсветку
+/// выделения по нему при пересчёте.
+fn row_key(k: &InsightKey) -> u64 {
+    crate::theme::fnv1a(k.kind.id().as_bytes())
+        ^ crate::theme::fnv1a(k.subject.as_bytes()).rotate_left(29)
+}
+
 impl InsightsView {
+    /// Забыть результат, запрос и выделение (другой захват, новые
+    /// бюджеты); режим «авто» остаётся.
+    pub fn reset(&mut self) {
+        self.report = None;
+        self.generation = 0;
+        self.took = Duration::ZERO;
+        self.requested_generation = None;
+        self.rows.clear();
+        self.version += 1;
+        self.table.clear_selection();
+        self.selected = None;
+    }
+
+    /// Ключ выбранного вывода.
+    pub fn selected(&self) -> Option<&InsightKey> {
+        self.selected.as_ref()
+    }
+
     pub fn accept(&mut self, report: Report, generation: u64, took: Duration, now: f64) {
         self.rows = (0..report.insights.len()).collect();
-        self.selected = self.selected.filter(|&i| i < report.insights.len());
         self.report = Some(report);
         self.generation = generation;
         self.took = took;
@@ -124,8 +150,8 @@ impl TableRowCtx<Ctx<'_>> for usize {
         })
     }
 
-    fn key(&self, _ctx: &Ctx<'_>) -> Option<u64> {
-        Some(*self as u64)
+    fn key(&self, ctx: &Ctx<'_>) -> Option<u64> {
+        ctx.report.insights.get(*self).map(|i| row_key(&i.key()))
     }
 
     fn hover_text(&self, ctx: &Ctx<'_>, col: usize) -> Option<String> {
@@ -158,18 +184,23 @@ fn columns(theme: &ProfTheme) -> Vec<ColumnDef> {
     ]
 }
 
-/// Нужен ли новый расчёт.
-fn due(v: &InsightsView, cap: &Capture, cfg: &ProfConfig, now: f64, busy: bool) -> bool {
+/// Нужен ли новый расчёт (по новым данным — с троттлингом и будильником).
+fn due(
+    ctx: &egui::Context,
+    v: &InsightsView,
+    cap: &Capture,
+    cfg: &ProfConfig,
+    now: f64,
+    busy: bool,
+) -> bool {
     if busy {
         return false;
     }
     let Some(requested) = v.requested_generation else {
         return true;
     };
-    if v.manual || requested == cap.generation() {
-        return false;
-    }
-    now - v.requested_at >= f64::from(cfg.analysis_refresh_ms) / 1000.0
+    let pending = !v.manual && requested != cap.generation();
+    crate::jobs::throttle(ctx, cfg.analysis_refresh_ms, now, v.requested_at, pending)
 }
 
 pub(crate) fn show(
@@ -184,7 +215,10 @@ pub(crate) fn show(
 ) {
     let now = st.now_time;
     let busy = st.jobs.busy(Kind::Insights);
-    let mut recompute = due(&st.insights, cap, cfg, now, busy);
+    let mut recompute = due(ui.ctx(), &st.insights, cap, cfg, now, busy);
+    let failed = st.job_error(Kind::Insights).map(str::to_owned);
+    let status =
+        crate::jobs::job_status(theme, busy, failed.as_deref(), st.insights.report.is_some());
 
     // Шапка.
     let head_h = 24.0;
@@ -202,10 +236,12 @@ pub(crate) fn show(
                     st.insights.manual = !auto;
                 }
                 ui.separator();
+                if let Some((s, color)) = status {
+                    ui.label(RichText::new(s).color(color));
+                    return;
+                }
                 let mut s = String::new();
-                if busy {
-                    s.push_str(&theme.s_computing);
-                } else if let Some(r) = &st.insights.report {
+                if let Some(r) = &st.insights.report {
                     let _ = write!(
                         s,
                         "{} · {} {} · {} {} {:.0} {}",
@@ -231,22 +267,20 @@ pub(crate) fn show(
         st.insights.requested_at = now;
         st.insights.requested_generation = Some(cap.generation());
         let budgets = Box::new(st.budgets.clone());
-        st.jobs.submit(ui.ctx(), cap, Request::Insights(budgets));
+        st.submit_job(ui.ctx(), cap, Request::Insights(budgets));
     }
 
     let body = Rect::from_min_max(egui::pos2(rect.left(), head.bottom()), rect.max);
+    let busy = st.jobs.busy(Kind::Insights);
+    let failed = st.job_error(Kind::Insights).map(str::to_owned);
     let v = &mut st.insights;
     let Some(report) = v.report.as_ref() else {
-        placeholder(
-            ui,
-            body,
-            theme,
-            if busy {
-                &theme.s_computing
-            } else {
-                &theme.s_empty_view
-            },
-        );
+        let text = if busy || failed.is_some() {
+            crate::jobs::pending_text(theme, failed.as_deref(), busy)
+        } else {
+            theme.s_empty_view.to_string()
+        };
+        placeholder(ui, body, theme, &text);
         return;
     };
     if report.insights.is_empty() {
@@ -254,7 +288,11 @@ pub(crate) fn show(
         return;
     }
     // Таблица сверху, подробности снизу.
-    let detail_h = if v.selected.is_some() {
+    let selected = v
+        .selected
+        .as_ref()
+        .and_then(|k| report.insights.iter().position(|i| i.key() == *k));
+    let detail_h = if selected.is_some() {
         (body.height() * 0.4).clamp(60.0, 240.0)
     } else {
         0.0
@@ -286,10 +324,18 @@ pub(crate) fn show(
         })
         .inner;
     if let Some(i) = events.clicked.or(events.activated) {
-        v.selected = v.rows.get(i).copied();
+        v.selected = v
+            .rows
+            .get(i)
+            .and_then(|&r| report.insights.get(r))
+            .map(Insight::key);
     }
     let mut jump: Option<Evidence> = None;
-    if let Some(insight) = v.selected.and_then(|i| report.insights.get(i)) {
+    let selected = v
+        .selected
+        .as_ref()
+        .and_then(|k| report.insights.iter().find(|i| i.key() == *k));
+    if let Some(insight) = selected {
         let detail = Rect::from_min_max(egui::pos2(body.left(), table_rect.bottom()), body.max);
         ui.painter().rect_filled(detail, 0.0, theme.strip_bg);
         ui.scope_builder(UiBuilder::new().max_rect(detail.shrink(6.0)), |ui| {

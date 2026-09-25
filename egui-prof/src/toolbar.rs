@@ -36,6 +36,10 @@ pub(crate) fn show(
         if ui.button(theme.s_clear.as_ref()).clicked() {
             ev.clear_requested = true;
             st.pick_zone(None, None, ev);
+            // Очистка не уменьшает `generation` (он растёт при любом
+            // изменении): кэши и анализ прежней истории сбросить явно —
+            // в начале следующего кадра, когда очистка уже применена.
+            st.clear_pending = true;
         }
         if ui
             .selectable_label(st.follow, theme.s_follow.as_ref())

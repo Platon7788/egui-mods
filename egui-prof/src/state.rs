@@ -44,6 +44,10 @@ pub struct DebugStats {
     /// Зон, просмотренных таймлайном за кадр (с LOD — порядка
     /// «пиксели × глубины», а не число зон в окне).
     pub visited_zones: usize,
+    /// Шагов обхода полосы ожиданий блокировок за кадр (двоичных поисков
+    /// по индексу ожиданий потока; порядка `ширина / lod_px` на дорожку,
+    /// а не число ожиданий в окне).
+    pub lock_wait_steps: usize,
     /// Нарисовано отдельных зон.
     pub bars: usize,
     /// Нарисовано слитых пачек.
@@ -187,8 +191,12 @@ pub(crate) enum Hit {
     /// Ожидание блокировки (полоса в заголовке дорожки).
     LockWait {
         thread: u32,
-        track: usize,
-        wait: usize,
+        /// Представитель (самое долгое из слитых): экземпляр и начало —
+        /// устойчивая ссылка ([`prof_core::LockTrack::find_wait`]).
+        key: prof_core::LockKey,
+        start_ns: u64,
+        /// Сколько ожиданий слито в участок.
+        count: u32,
         t0: u64,
         t1: u64,
     },
@@ -249,6 +257,8 @@ pub struct ProfState {
     pub(crate) find: crate::find_view::FindView,
     pub(crate) compare: crate::compare_view::CompareView,
     pub(crate) locks: crate::locks_view::LocksView,
+    /// Ошибки фоновых задач по видам.
+    job_errors: [Option<String>; 4],
     pub(crate) frames: FrameBar,
     pub(crate) minimap: Minimap,
     pub(crate) info: String,
@@ -266,6 +276,8 @@ pub struct ProfState {
     pub(crate) search_rect: Rect,
     /// История окон: «назад/вперёд» после переходов (Alt+←/→).
     pub(crate) history: NavigationHistory<ViewWindow>,
+    /// Нажали «Очистить»: следующий кадр начнётся с [`Self::invalidate`].
+    pub(crate) clear_pending: bool,
 }
 
 impl Default for ProfState {
@@ -352,6 +364,7 @@ impl ProfState {
             find: crate::find_view::FindView::default(),
             compare: crate::compare_view::CompareView::default(),
             locks: crate::locks_view::LocksView::default(),
+            job_errors: Default::default(),
             frames: FrameBar::default(),
             minimap: Minimap::default(),
             info: String::new(),
@@ -366,16 +379,23 @@ impl ProfState {
             minimap_rect: Rect::NOTHING,
             search_rect: Rect::NOTHING,
             history: NavigationHistory::new(64),
+            clear_pending: false,
         }
     }
 
     // ── Анализ ──────────────────────────────────────────────────────────
 
     /// Бюджеты для вида «Выводы» (`prof_core::insights::Budgets`, из TOML
-    /// приложения); смена — пересчёт.
+    /// приложения); смена — пересчёт. Те же бюджеты — ничего не делает
+    /// (можно звать каждый кадр).
     pub fn set_budgets(&mut self, budgets: prof_core::insights::Budgets) {
+        if self.budgets == budgets {
+            return;
+        }
         self.budgets = budgets;
-        self.insights = crate::insights_view::InsightsView::default();
+        self.jobs.cancel(crate::jobs::Kind::Insights);
+        self.job_errors[crate::jobs::Kind::Insights as usize] = None;
+        self.insights.reset();
     }
 
     /// Бюджеты вида «Выводы».
@@ -389,6 +409,8 @@ impl ProfState {
     pub fn set_baseline(&mut self, baseline: Option<(std::sync::Arc<Capture>, String)>) {
         self.baseline = baseline;
         self.baseline_version += 1;
+        self.jobs.cancel(crate::jobs::Kind::Compare);
+        self.job_errors[crate::jobs::Kind::Compare as usize] = None;
         self.compare.reset();
     }
 
@@ -416,6 +438,19 @@ impl ProfState {
         self.compare.diff()
     }
 
+    /// Ключ выбранного вывода вида «Выводы» (`Insight::key`: переживает
+    /// пересчёт с новыми числами).
+    #[must_use]
+    pub fn selected_insight(&self) -> Option<&prof_core::insights::InsightKey> {
+        self.insights.selected()
+    }
+
+    /// Выбранная блокировка вида «Блокировки».
+    #[must_use]
+    pub fn selected_lock(&self) -> Option<prof_core::LockKey> {
+        self.locks.selected()
+    }
+
     /// Последняя сводка вида «Блокировки».
     #[must_use]
     pub fn lock_summaries(&self) -> Option<&[prof_core::analysis::LockSummary]> {
@@ -428,9 +463,34 @@ impl ProfState {
         self.jobs.any_busy()
     }
 
+    /// Фоновый поток анализа всё сделал, включая заказ пробуждения UI по
+    /// последнему результату (и отменённым задачам). Для тестов простоя:
+    /// после этого и ещё одного кадра новых кадров панель не просит.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn analysis_quiescent(&self) -> bool {
+        self.jobs.quiescent()
+    }
+
     /// «Найти зону» — искать выделенный колсайт (а не по имени).
     pub(crate) fn find_by_selection(&mut self) {
         self.find.by_selection();
+    }
+
+    /// Отправить фоновую задачу вида: прежняя ошибка вида снимается —
+    /// шапка показывает «вычисление», а не ошибку прошлых параметров.
+    pub(crate) fn submit_job(
+        &mut self,
+        ctx: &egui::Context,
+        cap: &Capture,
+        request: crate::jobs::Request,
+    ) {
+        self.job_errors[request.kind() as usize] = None;
+        self.jobs.submit(ctx, cap, request);
+        // Шапку вида этого кадра уже нарисовали по прежнему состоянию:
+        // один кадр — показать «вычисление» вместо старой сводки/ошибки
+        // (дальше кадров нет до готового результата).
+        ctx.request_repaint();
     }
 
     /// Принять готовые фоновые расчёты (зовётся в начале кадра).
@@ -439,14 +499,28 @@ impl ProfState {
         let mut done = Vec::new();
         self.jobs.poll(|d| done.push(d));
         for d in done {
-            match d.output {
-                crate::jobs::Output::Insights(r) => {
-                    self.insights.accept(r, d.generation, d.took, now)
+            use crate::jobs::{Kind, Output};
+            // Успех снимает прежнюю ошибку вида, паника — ставит.
+            let (kind, error) = match d.output {
+                Output::Insights(r) => {
+                    self.insights.accept(r, d.generation, d.took, now);
+                    (Kind::Insights, None)
                 }
-                crate::jobs::Output::Find(r) => self.find.accept(r, d.took),
-                crate::jobs::Output::Compare(r) => self.compare.accept(r, d.took),
-                crate::jobs::Output::Locks(r) => self.locks.accept(r, d.took),
-            }
+                Output::Find(r) => {
+                    self.find.accept(r, d.took);
+                    (Kind::Find, None)
+                }
+                Output::Compare(r) => {
+                    self.compare.accept(r, d.took);
+                    (Kind::Compare, None)
+                }
+                Output::Locks(r) => {
+                    self.locks.accept(r, d.took);
+                    (Kind::Locks, None)
+                }
+                Output::Failed(kind, msg) => (kind, Some(msg)),
+            };
+            self.job_errors[kind as usize] = error;
         }
     }
 
@@ -759,6 +833,21 @@ impl ProfState {
         self.hover = None;
         self.menu_target = None;
         self.last_generation = 0;
+        // Анализ — по прежнему захвату: задачи, результаты, запросы и
+        // выделение прочь (ключи видов — поколение, у другого захвата оно
+        // может совпасть); настройки видов (строка и режим поиска,
+        // область, группировка, «авто») остаются.
+        self.jobs = crate::jobs::Jobs::default();
+        self.job_errors = Default::default();
+        self.insights.reset();
+        self.find.reset();
+        self.compare.reset();
+        self.locks.reset();
+    }
+
+    /// Ошибка последней задачи вида (паника анализа).
+    pub(crate) fn job_error(&self, kind: crate::jobs::Kind) -> Option<&str> {
+        self.job_errors[kind as usize].as_deref()
     }
 
     // ── Внутреннее ──────────────────────────────────────────────────────
@@ -767,7 +856,10 @@ impl ProfState {
     pub(crate) fn sync(&mut self, cap: &Capture, cfg: &ProfConfig, theme: &ProfTheme, time: f64) {
         self.now_time = time;
         let generation = cap.generation();
-        if generation < self.last_generation || cap.locations().len() < self.locs.len() {
+        if std::mem::take(&mut self.clear_pending)
+            || generation < self.last_generation
+            || cap.locations().len() < self.locs.len()
+        {
             self.invalidate();
         }
         if generation != self.last_generation {
@@ -1010,4 +1102,198 @@ pub(crate) fn take_mesh(slot: &mut Arc<Mesh>) -> &mut Mesh {
     let m = Arc::get_mut(slot).expect("единственный владелец");
     m.clear();
     m
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use egui_test_rig::{FrameOutput, Rig};
+    use prof_core::analysis::synth::{SynthConfig, synth_capture};
+
+    use super::*;
+    use crate::events::ProfView;
+    use crate::jobs::{Kind, Request};
+
+    fn synth(frames: u32) -> Capture {
+        synth_capture(&SynthConfig {
+            frames,
+            ..SynthConfig::default()
+        })
+    }
+
+    fn frame(rig: &Rig, cap: &Capture, cfg: &ProfConfig, st: &mut ProfState) -> FrameOutput {
+        let theme = ProfTheme::dark();
+        rig.frame(vec![], |ui| {
+            let _ = crate::prof_view(ui, egui::Id::new("prof"), cap, cfg, &theme, st);
+        })
+    }
+
+    /// Кадры, пока фоновые расчёты не закончатся (и ещё один — принять).
+    fn settle(rig: &Rig, cap: &Capture, cfg: &ProfConfig, st: &mut ProfState) -> FrameOutput {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let _ = frame(rig, cap, cfg, st);
+        while st.analysis_busy() || !st.analysis_quiescent() {
+            assert!(Instant::now() < deadline, "фоновый расчёт завис");
+            std::thread::sleep(Duration::from_millis(2));
+            let _ = frame(rig, cap, cfg, st);
+        }
+        frame(rig, cap, cfg, st)
+    }
+
+    fn draw_count(cap: &Capture) -> usize {
+        let i = cap
+            .locations()
+            .iter()
+            .position(|l| l.name == "draw")
+            .expect("draw");
+        let id = prof_core::LocationId::from_raw(u32::try_from(i + 1).unwrap());
+        cap.history_stats_for(id).expect("draw").count as usize
+    }
+
+    #[test]
+    fn clear_keeps_view_settings_and_requeries_find() {
+        let before = synth(200);
+        let mut cleared = before.clone();
+        cleared.clear();
+        let cfg = ProfConfig {
+            live: true,
+            ..ProfConfig::default()
+        };
+        let rig = Rig::new([1400.0, 900.0]);
+        let mut st = ProfState::new();
+        st.set_view(ProfView::FindZone);
+        st.find.by_name = true;
+        st.find.name = "draw".into();
+        let tid = before.lanes().next().expect("поток").thread_id();
+        st.find.thread = Some(tid);
+        st.locks.per_instance = true;
+        st.locks.window_only = true;
+        st.insights.manual = true;
+        let _ = settle(&rig, &before, &cfg, &mut st);
+        assert!(st.find_result().is_some());
+
+        // «Очистить» при живой записи: приложение очищает историю после
+        // кадра, следующий кадр — уже по пустой.
+        let theme = ProfTheme::dark();
+        let out = frame(&rig, &before, &cfg, &mut st);
+        let h = out
+            .text_hits()
+            .into_iter()
+            .find(|h| h.text == theme.s_clear.as_ref())
+            .expect("кнопка «Очистить»");
+        let at = h.pos + h.galley.rect.center().to_vec2();
+        let _ = rig.frame(vec![egui::Event::PointerMoved(at)], |ui| {
+            let _ = crate::prof_view(ui, egui::Id::new("prof"), &before, &cfg, &theme, &mut st);
+        });
+        let mut ev = crate::ProfEvents::default();
+        let _ = rig.frame(egui_test_rig::ev::click(at, egui::Modifiers::NONE), |ui| {
+            ev = crate::prof_view(ui, egui::Id::new("prof"), &before, &cfg, &theme, &mut st);
+        });
+        assert!(ev.clear_requested);
+        let _ = frame(&rig, &cleared, &cfg, &mut st);
+        assert!(
+            st.find_result().is_none(),
+            "результат прежней истории сброшен"
+        );
+        assert!(st.analysis_busy(), "«Найти зону» перезапрошен сразу");
+        let _ = settle(&rig, &cleared, &cfg, &mut st);
+        assert!(
+            st.find.by_name && st.find.name == "draw",
+            "режим и строка поиска"
+        );
+        assert_eq!(st.find.thread, Some(tid), "фильтр потока");
+        assert!(
+            st.locks.per_instance && st.locks.window_only,
+            "настройки блокировок"
+        );
+        assert!(st.insights.manual, "режим «авто» выводов");
+        let r = st.find_result().expect("поиск по новой истории");
+        assert!(r.hits.is_empty(), "результат — пустой новой истории");
+        assert!(draw_count(&before) > 0);
+    }
+
+    #[test]
+    fn failed_job_is_shown_over_stale_result_and_cleared_on_resubmit() {
+        let cap = synth(60);
+        let cfg = ProfConfig {
+            live: false,
+            ..ProfConfig::default()
+        };
+        let theme = ProfTheme::dark();
+        let rig = Rig::new([1400.0, 900.0]);
+        let mut st = ProfState::new();
+        st.set_view(ProfView::FindZone);
+        st.find.by_name = true;
+        st.find.name = "draw".into();
+        let _ = settle(&rig, &cap, &cfg, &mut st);
+        assert!(st.find_result().is_some());
+
+        // Новый расчёт упал: прежний результат остаётся, но шапка говорит
+        // об ошибке и о том, что результат устарел.
+        let ctx = egui::Context::default();
+        st.submit_job(&ctx, &cap, Request::Panic(Kind::Find));
+        let out = settle(&rig, &cap, &cfg, &mut st);
+        assert!(st.job_error(Kind::Find).is_some());
+        let head = out
+            .texts()
+            .into_iter()
+            .find(|t| t.starts_with(theme.s_job_failed.as_ref()))
+            .unwrap_or_else(|| panic!("ошибка в шапке: {:?}", out.texts()));
+        assert!(head.contains(theme.s_result_stale.as_ref()), "{head}");
+
+        // Новые параметры — ошибка прежнего расчёта снята сразу, пока идёт
+        // новый — «вычисление», не ошибка.
+        st.find.name = "render".into();
+        let _ = frame(&rig, &cap, &cfg, &mut st);
+        assert!(
+            st.job_error(Kind::Find).is_none(),
+            "ошибка снята при отправке"
+        );
+        let out = frame(&rig, &cap, &cfg, &mut st);
+        assert!(
+            !out.texts()
+                .iter()
+                .any(|t| t.starts_with(theme.s_job_failed.as_ref())),
+            "старая ошибка не висит: {:?}",
+            out.texts()
+        );
+        let out = settle(&rig, &cap, &cfg, &mut st);
+        assert!(
+            !out.texts()
+                .iter()
+                .any(|t| t.contains(theme.s_result_stale.as_ref()))
+        );
+    }
+
+    #[test]
+    fn failed_job_without_result_shows_error_only_when_idle() {
+        let cap = synth(30);
+        let cfg = ProfConfig {
+            live: false,
+            ..ProfConfig::default()
+        };
+        let theme = ProfTheme::dark();
+        let rig = Rig::new([1400.0, 900.0]);
+        let mut st = ProfState::new();
+        st.set_view(ProfView::Insights);
+        st.insights.manual = true;
+        // Первый (автоматический) расчёт подменён паникой.
+        let ctx = egui::Context::default();
+        st.insights.requested_generation = Some(cap.generation());
+        st.submit_job(&ctx, &cap, Request::Panic(Kind::Insights));
+        let out = settle(&rig, &cap, &cfg, &mut st);
+        assert!(st.insights_report().is_none());
+        let failed: Vec<String> = out
+            .texts()
+            .into_iter()
+            .filter(|t| t.starts_with(theme.s_job_failed.as_ref()))
+            .collect();
+        assert_eq!(failed.len(), 2, "в шапке и в заглушке: {:?}", out.texts());
+        assert!(
+            failed
+                .iter()
+                .all(|t| !t.contains(theme.s_result_stale.as_ref()))
+        );
+    }
 }

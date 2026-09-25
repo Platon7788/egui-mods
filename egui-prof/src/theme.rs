@@ -404,6 +404,16 @@ pub struct ProfTheme {
     pub s_lock_wait: Cow<'static, str>,
     /// «держал».
     pub s_held_by: Cow<'static, str>,
+    /// Подсказка слитого участка ожиданий: «ожиданий слито» N.
+    pub s_merged_waits: Cow<'static, str>,
+    /// Подсказка: клик приближает.
+    pub s_click_to_zoom: Cow<'static, str>,
+    /// Ожидание идёт (не закончилось к концу истории).
+    pub s_ongoing: Cow<'static, str>,
+    /// Фоновый расчёт упал (перед текстом ошибки).
+    pub s_job_failed: Cow<'static, str>,
+    /// Шапка вида: новый расчёт не удался, показан прежний результат.
+    pub s_result_stale: Cow<'static, str>,
     /// Вид: блокировки.
     pub s_view_locks: Cow<'static, str>,
     /// Колонки: блокировка.
@@ -804,6 +814,11 @@ impl ProfTheme {
             s_find_all: b("Найти все экземпляры"),
             s_lock_wait: b("ждёт"),
             s_held_by: b("держал"),
+            s_job_failed: b("Расчёт не удался"),
+            s_ongoing: b("идёт"),
+            s_result_stale: b("результат устарел"),
+            s_merged_waits: b("ожиданий на участке:"),
+            s_click_to_zoom: b("клик — приблизить"),
             s_view_locks: b("Блокировки"),
             s_col_lock: b("Блокировка"),
             s_col_acquisitions: b("Захватов"),

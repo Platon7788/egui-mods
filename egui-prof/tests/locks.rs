@@ -18,6 +18,13 @@ use prof_core::{Capture, Profiler, TimeRange, install, profile_scope};
 
 /// Захват: поток «holder» держит «assets» 30 мс, главный поток ждёт.
 fn contended_capture() -> Capture {
+    let mut c = Capture::new();
+    contend(&mut c);
+    c
+}
+
+/// Ещё одна конкуренция за «assets» — в историю `c`.
+fn contend(c: &mut Capture) {
     static P: std::sync::OnceLock<Profiler> = std::sync::OnceLock::new();
     static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _serial = SERIAL
@@ -52,9 +59,7 @@ fn contended_capture() -> Capture {
         *m.lock().unwrap() += 1;
     }
     holder.join().unwrap();
-    let mut c = Capture::new();
     c.ingest(&p.sync());
-    c
 }
 
 fn cfg() -> ProfConfig {
@@ -80,7 +85,9 @@ fn wait_span(cap: &Capture) -> (u32, TimeRange) {
 fn settle(rig: &Rig, cap: &Capture, cfg: &ProfConfig, st: &mut ProfState) -> FrameOutput {
     let deadline = Instant::now() + Duration::from_secs(20);
     let _ = frame(rig, vec![], cap, cfg, st);
-    while st.analysis_busy() {
+    // Досчитано и пробуждение по результату уже заказано: последний кадр
+    // ниже его поглощает — дальше панель в простое.
+    while st.analysis_busy() || !st.analysis_quiescent() {
         assert!(Instant::now() < deadline, "фоновый расчёт завис");
         std::thread::sleep(Duration::from_millis(5));
         let _ = frame(rig, vec![], cap, cfg, st);
@@ -204,4 +211,122 @@ fn locks_view_without_locks_shows_hint() {
         out.texts()
     );
     assert!(!st.analysis_busy(), "без блокировок — без расчёта");
+}
+
+/// История: поток 1 миллион раз ждёт одну блокировку (ожидание 30–36 нс,
+/// шаг 100 нс), блоками по 10 000.
+fn million_waits() -> Capture {
+    use prof_core::LocationId;
+    use prof_core::format::{BlockWriter, LockOp};
+    let lock = LocationId::from_raw(20);
+    let zone = LocationId::from_raw(1);
+    let mut c = Capture::new();
+    let mut w = BlockWriter::new();
+    for seq in 0..100u64 {
+        w.begin(Vec::new(), 1, seq, 0);
+        let t0 = seq * 1_000_000;
+        w.zone_begin(t0, zone);
+        for k in 0..10_000u64 {
+            let t = t0 + k * 100;
+            w.lock(LockOp::Wait, t, lock, 1);
+            w.lock(LockOp::Obtain { shared: false }, t + 30 + k % 7, lock, 1);
+            w.lock(LockOp::Release, t + 40, lock, 1);
+        }
+        w.zone_end(t0 + 999_950, false);
+        c.ingest_block(&w.finish());
+    }
+    c
+}
+
+#[test]
+fn lock_wait_band_costs_pixels_not_waits_for_1m_waits() {
+    let cap = million_waits();
+    assert_eq!(cap.thread_waits(1).len(), 1_000_000);
+    let cfg = cfg();
+    let rig = Rig::new([1200.0, 500.0]);
+    let mut st = ProfState::new();
+    st.set_paused(true);
+    st.set_window(cap.time_range());
+    let t = Instant::now();
+    let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+    let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+    let elapsed = t.elapsed();
+    let width = st.timeline_rect().width();
+    let steps = st.debug().lock_wait_steps;
+    // Каждые два шага участок растёт больше чем на `lod_px`.
+    let bound = (width / cfg.lod_px) as usize * 2 + 8;
+    assert!(steps > 0, "полоса нарисована");
+    assert!(
+        steps <= bound,
+        "шагов обхода {steps} при ширине {width} (граница {bound})"
+    );
+    // Без release: два кадра над миллионом ожиданий — доли секунды, а не
+    // полный проход.
+    assert!(elapsed.as_secs_f64() < 5.0, "два кадра заняли {elapsed:?}");
+
+    // Наведение на полосу — участок; клик — окно на него.
+    let r = st.timeline_rect();
+    let y = st.lane_top(1).expect("дорожка") + cfg.lane_header_h - 1.5;
+    let at = pos2(r.left() + r.width() * 0.3, y);
+    let ev = click(&rig, &cap, &cfg, &mut st, at);
+    assert!(ev.window_changed.is_some(), "клик по полосе — окно");
+
+    // Приближение: промежутки шире `lod_px` — участки по одному ожиданию,
+    // шагов — не больше двух на участок.
+    let mid = cap.start_ns() + 50_000_000;
+    st.set_window(TimeRange::new(mid, mid + 20_000));
+    let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+    let steps = st.debug().lock_wait_steps;
+    assert!(steps > 0 && steps <= 2 * 201 + 2, "шагов {steps}");
+}
+
+#[test]
+fn locks_view_is_idle_after_computing_and_keeps_selection_on_recompute() {
+    let cap = contended_capture();
+    let cfg = cfg();
+    let rig = Rig::new([1400.0, 800.0]);
+    let mut st = ProfState::new();
+    st.set_paused(true);
+    st.set_view(ProfView::Locks);
+    let _ = settle(&rig, &cap, &cfg, &mut st);
+    let (out, _) = frame(&rig, vec![], &cap, &cfg, &mut st);
+    assert_eq!(out.repaint_delay(), Duration::MAX, "простой после расчёта");
+    assert!(!st.analysis_busy());
+
+    // Выбрать «assets».
+    let hit = out
+        .text_hits()
+        .into_iter()
+        .find(|h| h.text == "assets")
+        .unwrap_or_else(|| panic!("строка блокировки: {:?}", out.texts()));
+    let _ = click(
+        &rig,
+        &cap,
+        &cfg,
+        &mut st,
+        hit.pos + hit.galley.rect.center().to_vec2(),
+    );
+    let key = st.selected_lock().expect("блокировка выбрана");
+    let acquisitions = |st: &ProfState| {
+        st.lock_summaries()
+            .and_then(|r| r.iter().find(|s| s.key == key))
+            .map(|s| s.acquisitions)
+    };
+    let before = acquisitions(&st).unwrap();
+
+    // История выросла (ещё одна конкуренция): пересчёт с новыми числами
+    // (шаг часов — дольше троттлинга перезапроса).
+    let mut grown = cap.clone();
+    contend(&mut grown);
+    assert!(grown.generation() > cap.generation());
+    rig.set_dt(f64::from(cfg.analysis_refresh_ms) / 1000.0 + 0.1);
+    let out = settle(&rig, &grown, &cfg, &mut st);
+    assert!(acquisitions(&st).unwrap() > before, "числа пересчитаны");
+    assert_eq!(st.selected_lock(), Some(key), "выделение осталось");
+    let names = out
+        .texts()
+        .iter()
+        .filter(|t| t.starts_with("assets"))
+        .count();
+    assert_eq!(names, 2, "строка таблицы и подробности: {:?}", out.texts());
 }

@@ -44,12 +44,12 @@ struct Key {
 #[derive(Debug, Default)]
 pub(crate) struct FindView {
     /// Подстрока имени (когда колсайт не выбран или не «за выделением»).
-    name: String,
+    pub(crate) name: String,
     /// Искать выделенный колсайт.
-    by_name: bool,
+    pub(crate) by_name: bool,
     /// Только окно (иначе вся история).
-    window_only: bool,
-    thread: Option<u32>,
+    pub(crate) window_only: bool,
+    pub(crate) thread: Option<u32>,
     result: Option<FindResult>,
     result_key: Option<Key>,
     took: Duration,
@@ -81,6 +81,20 @@ impl FindView {
             }
         }
         self.version += 1;
+    }
+
+    /// Забыть результат, запрос, диапазон гистограммы и выделение (другой
+    /// захват); цель, строка имени, область и поток остаются.
+    pub fn reset(&mut self) {
+        self.result = None;
+        self.result_key = None;
+        self.took = Duration::ZERO;
+        self.requested = None;
+        self.range = None;
+        self.drag_from = None;
+        self.rows.clear();
+        self.version += 1;
+        self.table.clear_selection();
     }
 
     pub fn by_selection(&mut self) {
@@ -167,7 +181,13 @@ pub(crate) fn show(
 ) {
     let now = st.now_time;
     let (win_start, win_span) = st.window_f64();
-    // Шапка: цель, область, поток, навигация.
+    let status = crate::jobs::job_status(
+        theme,
+        st.jobs.busy(Kind::Find),
+        st.job_error(Kind::Find),
+        st.find.result.is_some(),
+    );
+    // Шапка: цель, область, поток, навигация, состояние расчёта.
     let head_h = 26.0;
     let head = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + head_h));
     ui.painter().rect_filled(head, 0.0, theme.strip_bg);
@@ -213,6 +233,10 @@ pub(crate) fn show(
                 {
                     step = Some(true);
                 }
+                if let Some((s, color)) = status {
+                    ui.separator();
+                    ui.label(RichText::new(s).color(color));
+                }
             });
         },
     );
@@ -229,7 +253,9 @@ pub(crate) fn show(
         placeholder(ui, body, theme, &theme.s_find_prompt);
         return;
     };
-    if st.find.thread.is_some_and(|t| cap.lane(t).is_none()) {
+    // Поток ушёл из истории — фильтр снимаем; пустую историю (только что
+    // очищена) не считаем: поток вернётся с новыми данными.
+    if !cap.is_empty() && st.find.thread.is_some_and(|t| cap.lane(t).is_none()) {
         st.find.thread = None;
     }
     let key = Key {
@@ -238,6 +264,8 @@ pub(crate) fn show(
         thread: st.find.thread,
     };
     let busy = st.jobs.busy(Kind::Find);
+    // Пока тянут окно — без пересчёта на каждый кадр: после отпускания.
+    let dragging = ui.ctx().input(|i| i.pointer.any_down());
     let fv = &mut st.find;
     let (changed_query, stale_data) = match &fv.requested {
         None => (true, false),
@@ -246,12 +274,19 @@ pub(crate) fn show(
             k.target != key.target
                 || k.thread != key.thread
                 || k.window.is_some() != key.window.is_some()
-                || (k.window != key.window && !st.follow),
+                || (k.window != key.window && !st.follow && !dragging),
             k.window != key.window || *g != cap.generation(),
         ),
     };
-    let refresh = f64::from(cfg.analysis_refresh_ms) / 1000.0;
-    if changed_query || (stale_data && !busy && now - fv.requested_at >= refresh) {
+    if changed_query
+        || crate::jobs::throttle(
+            ui.ctx(),
+            cfg.analysis_refresh_ms,
+            now,
+            fv.requested_at,
+            stale_data && !busy && !dragging,
+        )
+    {
         if changed_query {
             fv.range = None;
         }
@@ -266,12 +301,19 @@ pub(crate) fn show(
         q.now_ns = cap.end_ns();
         fv.requested = Some((key, cap.generation()));
         fv.requested_at = now;
-        st.jobs.submit(ui.ctx(), cap, Request::Find(Box::new(q)));
+        st.submit_job(ui.ctx(), cap, Request::Find(Box::new(q)));
     }
+    let busy = st.jobs.busy(Kind::Find);
 
+    let failed = st.job_error(Kind::Find).map(str::to_owned);
     let fv = &mut st.find;
     let Some(result) = fv.result.as_ref() else {
-        placeholder(ui, body, theme, &theme.s_computing);
+        placeholder(
+            ui,
+            body,
+            theme,
+            &crate::jobs::pending_text(theme, failed.as_deref(), busy),
+        );
         return;
     };
     // Сводка.

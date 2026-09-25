@@ -30,9 +30,9 @@ pub(crate) struct LocksView {
     report: Option<Vec<LockSummary>>,
     took: Duration,
     /// Сводка по экземплярам (иначе — по имени).
-    per_instance: bool,
+    pub(crate) per_instance: bool,
     /// Только окно (иначе вся история).
-    window_only: bool,
+    pub(crate) window_only: bool,
     requested: Option<(u64, Option<TimeRange>, bool)>,
     requested_at: f64,
     rows: Vec<usize>,
@@ -50,6 +50,23 @@ impl LocksView {
         self.report = Some(report);
         self.took = took;
         self.version += 1;
+    }
+
+    /// Забыть результат, запрос и выделение (другой захват); область и
+    /// группировка остаются.
+    pub fn reset(&mut self) {
+        self.report = None;
+        self.took = Duration::ZERO;
+        self.requested = None;
+        self.rows.clear();
+        self.version += 1;
+        self.table.clear_selection();
+        self.selected = None;
+    }
+
+    /// Ключ выбранной блокировки.
+    pub fn selected(&self) -> Option<LockKey> {
+        self.selected
     }
 
     pub fn report(&self) -> Option<&[LockSummary]> {
@@ -162,6 +179,12 @@ pub(crate) fn show(
     ui.painter().rect_filled(head, 0.0, theme.strip_bg);
     let busy = st.jobs.busy(Kind::Locks);
     let window = st.window();
+    let status = crate::jobs::job_status(
+        theme,
+        busy,
+        st.job_error(Kind::Locks),
+        st.locks.report.is_some(),
+    );
     ui.scope_builder(
         UiBuilder::new().max_rect(head.shrink2(vec2(6.0, 2.0))),
         |ui| {
@@ -173,10 +196,12 @@ pub(crate) fn show(
                 ui.selectable_value(&mut v.per_instance, false, theme.s_by_name.as_ref());
                 ui.selectable_value(&mut v.per_instance, true, theme.s_by_instance.as_ref());
                 ui.separator();
+                if let Some((s, color)) = status {
+                    ui.label(RichText::new(s).color(color));
+                    return;
+                }
                 let mut s = String::new();
-                if busy {
-                    s.push_str(&theme.s_computing);
-                } else if let Some(r) = &v.report {
+                if let Some(r) = &v.report {
                     let contended = r.iter().filter(|s| s.contended > 0).count();
                     let _ = write!(
                         s,
@@ -196,7 +221,9 @@ pub(crate) fn show(
         placeholder(ui, body, theme, &theme.s_no_locks);
         return;
     }
-    // Запрос: смена области / группировки — сразу, данные — с троттлингом.
+    // Запрос: смена области / группировки — сразу, данные — с троттлингом;
+    // пока тянут окно — после отпускания.
+    let dragging = ui.ctx().input(|i| i.pointer.any_down());
     let v = &mut st.locks;
     let key = (
         cap.generation(),
@@ -204,16 +231,20 @@ pub(crate) fn show(
         v.per_instance,
     );
     let changed = v.requested.is_none_or(|(_, w, p)| {
-        w.is_some() != key.1.is_some() || p != key.2 || (w != key.1 && !st.follow)
+        w.is_some() != key.1.is_some() || p != key.2 || (w != key.1 && !st.follow && !dragging)
     });
-    let stale = v.requested != Some(key)
-        && !busy
-        && now - v.requested_at >= f64::from(cfg.analysis_refresh_ms) / 1000.0;
+    let stale = crate::jobs::throttle(
+        ui.ctx(),
+        cfg.analysis_refresh_ms,
+        now,
+        v.requested_at,
+        v.requested != Some(key) && !busy && !dragging,
+    );
     if changed || stale {
         v.requested = Some(key);
         v.requested_at = now;
         let range = key.1.unwrap_or_else(|| cap.time_range());
-        st.jobs.submit(
+        st.submit_job(
             ui.ctx(),
             cap,
             Request::Locks {
@@ -222,9 +253,16 @@ pub(crate) fn show(
             },
         );
     }
+    let busy = st.jobs.busy(Kind::Locks);
+    let failed = st.job_error(Kind::Locks).map(str::to_owned);
     let v = &mut st.locks;
     let Some(report) = v.report.as_deref() else {
-        placeholder(ui, body, theme, &theme.s_computing);
+        placeholder(
+            ui,
+            body,
+            theme,
+            &crate::jobs::pending_text(theme, failed.as_deref(), busy),
+        );
         return;
     };
     let selected = v.selected.and_then(|k| report.iter().find(|s| s.key == k));

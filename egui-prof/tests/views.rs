@@ -584,9 +584,19 @@ fn live_panel_repaints_on_data_events_not_on_a_timer() {
         Duration::MAX,
         "нет новых данных — ни одного запланированного кадра"
     );
-    // Новые данные — событие «история изменилась» заказывает кадр.
+    // Новые данные — событие «история изменилась» заказывает кадр. Зона —
+    // в рабочем потоке: записи потока UI панели (этого) кадр не заказывают
+    // (самопрофилирование кадра не крутит кадры, см. tests/panel_events.rs).
     assert!(!rig.ctx().has_requested_repaint(), "до данных — тишина");
-    zone(&p, &mut s, "work", 1000);
+    {
+        let p = p.clone();
+        std::thread::spawn(move || {
+            let mut s = Slots::default();
+            zone(&p, &mut s, "work", 1000);
+        })
+        .join()
+        .unwrap();
+    }
     panel.live().unwrap().flush();
     assert!(
         rig.ctx().has_requested_repaint(),

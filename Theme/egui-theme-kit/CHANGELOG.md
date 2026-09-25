@@ -7,6 +7,9 @@
 - `prof_bridge_maps_chrome_and_nested_themes`: новый семантический цвет
   `ProfTheme::restricted` (пометки ограничений записи, из пресета)
   читается на `ground` и `surface` всех паков (WCAG AA ≥ 4.5:1).
+- Мост `prof_theme`: `lock_wait` (полоса ожиданий блокировок и ссылка в
+  виде «Блокировки») — `danger` палитры, доведённый `readable_on` до AA
+  на `ground` / `surface`; проверяется тем же тестом.
 
 ### Добавлено (мост дока)
 

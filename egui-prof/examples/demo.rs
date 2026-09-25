@@ -56,6 +56,11 @@ impl Demo {
         live.set_on_change(Some(Arc::new(move || {
             repaint.request_repaint_after(Duration::from_millis(33));
         })));
+        // Демо профилирует собственный кадр UI (`profile_frame!`, зона
+        // «ui» в `App::ui`): изменения только его дорожек кадр не заказывают,
+        // иначе кадр → зоны → публикация → кадр крутились бы вечно. Кадры
+        // идут от рабочих потоков и ввода. `new` зовётся на потоке UI.
+        live.set_ignore_thread(Some(prof_core::current_thread_id()));
         #[cfg(windows)]
         let shm = std::env::args()
             .any(|a| a == "--shm")
