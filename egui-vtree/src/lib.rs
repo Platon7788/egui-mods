@@ -13,11 +13,14 @@ mod widget;
 
 pub use arena::{Node, NodeId, TreeArena, TreeNode, TreeNodeCtx};
 pub use state::TreeState;
-pub use widget::{SCROLLBAR_W, TreeConfig, TreeEvents, virtual_tree, virtual_tree_with};
+pub use widget::{
+    SCROLLBAR_W, TreeConfig, TreeEvents, dragged_nodes, virtual_tree, virtual_tree_with,
+};
 
 // Реэкспорт общих типов из vtable, чтобы потребителю не пришлось
 // вручную выравнивать импорты. `CellKind`/`Dir` нужны для реализации
 // `TreeNode::cell_kind`, `Borders` — для `TreeConfig::borders`.
 pub use egui_vtable::{
-    Align, Borders, CellKind, CellStyle, ColumnDef, Dir, RowStyle, Selection, Sizing, TableTheme,
+    Align, Borders, CellKind, CellStyle, ColumnDef, Dir, DragItems, DropPosition, DropPositions,
+    RowDragPayload, RowStyle, Selection, Sizing, TableTheme,
 };

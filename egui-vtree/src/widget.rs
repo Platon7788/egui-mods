@@ -6,15 +6,18 @@
 //! [`CellKind`], инлайн-редактор, сетка, скроллбар. Разница — иерархия:
 //! первая видимая колонка держит отступ по глубине и треугольник
 //! expand/collapse. Кэш `state.flat` пересобирается только при смене
-//! ключа `(экземпляр арены, версия, фильтр, сортировка)`.
+//! ключа `(экземпляр арены, версия, фильтр, сортировка)`. Перетаскивание
+//! узлов (источник и цель) — общий код `egui_vtable::dnd`.
 
 use crate::arena::{NodeId, TreeArena, TreeNode, TreeNodeCtx};
-use crate::state::{FlatRow, TreeState};
-use egui::{Color32, CornerRadius, Id, Key, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use crate::state::{DragOrigin, FlatRow, TreeState};
+use egui::{Color32, CornerRadius, DragAndDrop, Id, Key, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use egui_mods_core::{clipper::VisibleRange, sanitize::finite_or, visible_rows};
+use egui_vtable::dnd::{self, DragItems, DropMark, DropPositions, RowDragPayload};
 use egui_vtable::layout::{accumulate_xs, compute_widths, sanitize_row_h};
 use egui_vtable::paint::{self, EditOutcome};
 use egui_vtable::{Borders, CELL_PAD_X, CellKind, ColumnDef, Selection, TableTheme};
+use std::sync::Arc;
 
 /// Ширина полосы прокрутки — как в `egui-vtable`.
 pub const SCROLLBAR_W: f32 = egui_vtable::SCROLLBAR_W;
@@ -54,6 +57,43 @@ pub struct TreeEvents {
     /// Сколько строк видно в плоском списке (после expand/collapse и
     /// фильтра).
     pub shown: usize,
+    /// Началось перетаскивание узла: нажатие на строке и сдвиг дальше
+    /// порога egui (`is_decidedly_dragging`). Только при
+    /// [`TreeConfig::drag_rows`]; нажатие на полосе прокрутки, заголовке или
+    /// ресайзере колонок drag не начинает.
+    pub drag_started: Option<NodeId>,
+    /// Идёт перетаскивание, начатое этим деревом (кнопка зажата, payload не
+    /// сброшен Esc).
+    pub dragging: bool,
+    /// Узел-цель под указателем во время **любого** перетаскивания с payload
+    /// `egui::DragAndDrop` (в том числе начатого в другом виджете) и
+    /// прямоугольник его строки. Только при `TreeConfig::accept_drops` и
+    /// только разрешённая цель: свои перетаскиваемые узлы с потомками и
+    /// узлы с `accepts_drop == false` целью не бывают.
+    pub drop_hover: Option<(NodeId, Rect)>,
+    /// Сброс (кнопка отпущена) на разрешённый узел. Esc во время
+    /// перетаскивания отменяет сброс.
+    pub dropped_on: Option<NodeId>,
+    /// Позиция сброса относительно `drop_hover` / `dropped_on`: перед
+    /// узлом, внутрь, после.
+    pub drop_position: Option<egui_vtable::DropPosition>,
+    /// Payload идёт над телом дерева и сброс здесь возможен (разрешённый
+    /// узел или пустое место под строками).
+    pub drop_over: bool,
+    /// Сброс над телом дерева — на узел (`dropped_on`) или в пустое место
+    /// (`dropped_on == None`).
+    pub dropped: bool,
+    /// Payload [`RowDragPayload`] во время `drop_over` / `dropped`.
+    pub drop_payload: Option<Arc<RowDragPayload>>,
+}
+
+/// Узлы из payload дерева (`None` — payload таблицы). Id имеют смысл только
+/// для арены дерева-источника (`payload.source`).
+#[must_use]
+pub fn dragged_nodes(payload: &RowDragPayload) -> Option<Vec<NodeId>> {
+    payload
+        .node_bits()
+        .map(|v| v.iter().filter_map(|&b| NodeId::from_u64(b)).collect())
 }
 
 /// Конфиг дерева. Флаги совпадают с `TableConfig`.
@@ -84,6 +124,29 @@ pub struct TreeConfig {
     /// Подпись контекстного меню заголовка; меню только при наличии
     /// скрываемых колонок.
     pub columns_menu_title: &'static str,
+    /// Двойной клик по раскрываемому узлу раскрывает/сворачивает его. При
+    /// `false` — только событие `double_clicked` (двойной клик = «открыть»).
+    /// По умолчанию `true`.
+    pub double_click_toggles: bool,
+    /// Узлы — источник перетаскивания (opt-in, как `text_editable`):
+    /// [`TreeEvents::drag_started`] + [`RowDragPayload`] с
+    /// [`DragItems::Nodes`]. Отдельные узлы запрещает
+    /// `TreeNode::draggable`. По умолчанию `false` — поведение и стоимость
+    /// кадра прежние.
+    pub drag_rows: bool,
+    /// Дерево — цель сброса [`RowDragPayload`] (из любого виджета):
+    /// `drop_hover`/`dropped_on`, подсветка, курсор, автопрокрутка у краёв.
+    /// Узлы/источники отсекает `TreeNode::accepts_drop`. По умолчанию
+    /// `false`.
+    pub accept_drops: bool,
+    /// Разрешённые позиции сброса и их зоны (см. [`DropPositions`]);
+    /// «внутрь» — только у узлов, которые могут содержать детей. По
+    /// умолчанию [`DropPositions::ALL`].
+    pub drop_positions: DropPositions,
+    /// Подсвечивать цель цветом `TableTheme::drop_target` (рамка строки или
+    /// линия «между» от отступа узла) и запрещённый узел —
+    /// `TableTheme::drop_denied`. По умолчанию `true`.
+    pub drop_highlight: bool,
 }
 
 impl Default for TreeConfig {
@@ -106,6 +169,11 @@ impl Default for TreeConfig {
             auto_scroll_on_append: false,
             snap_scroll: true,
             columns_menu_title: "Колонки",
+            double_click_toggles: true,
+            drag_rows: false,
+            accept_drops: false,
+            drop_positions: DropPositions::ALL,
+            drop_highlight: true,
         }
     }
 }
@@ -142,6 +210,11 @@ pub fn virtual_tree_with<C: ?Sized, T: TreeNodeCtx<C>>(
     state.scroll_row = finite_or(state.scroll_row, 0.0);
     prune_dead(arena, state, &mut events);
     validate_editor(arena, ctx, cols, cfg, state);
+    // Источник перетаскивания помним, только пока наш payload жив. Без
+    // drag — ни одного запроса.
+    if state.drag_origin.is_some() && dnd::own_payload(ui, id).is_none() {
+        state.drag_origin = None;
+    }
 
     let outer_size = ui
         .available_size_before_wrap()
@@ -287,6 +360,10 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
         state.scroll_row = max_scroll_row;
     }
     state.scroll_row = state.scroll_row.clamp(0.0, max_scroll_row);
+    // Автопрокрутка у краёв тела во время перетаскивания над деревом-целью.
+    if cfg.accept_drops {
+        dnd::autoscroll(ui, body_rect, row_h, &mut state.scroll_row, max_scroll_row);
+    }
     let draw_row = if cfg.snap_scroll {
         state.scroll_row.round()
     } else {
@@ -336,7 +413,7 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
     }
 
     state.edit_drawn = false;
-    let toggled = draw_body(
+    let (toggled, drag_from) = draw_body(
         ui, id, &painter, body_rect, flat, arena, ctx, &vis_cols, &col_xs, cols, cfg, theme, state,
         row_h, range, scroll_y, origin, events,
     );
@@ -344,6 +421,20 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
         set_expanded(arena, state, filtering, flat, nid, None, events);
     }
     finish_undrawn_editor(flat, arena, cols, state, range, events);
+    if let Some(node) = drag_from {
+        start_node_drag(ui, id, flat, state, node);
+        events.drag_started = Some(node);
+    }
+    events.dragging = cfg.drag_rows && dnd::own_drag_active(ui, id);
+    let mark = if cfg.accept_drops {
+        let indent_x0 = col_xs.first().copied().unwrap_or(body_rect.left()) + CELL_PAD_X;
+        drop_target(
+            ui, id, flat, arena, ctx, cfg, state, body_rect, row_h, origin, scroll_y, indent_x0,
+            events,
+        )
+    } else {
+        None
+    };
 
     paint::draw_grid(
         &painter,
@@ -361,6 +452,15 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
         &cfg.borders,
         theme.hair,
     );
+    // Подсветка цели сброса — поверх строк и сетки.
+    if let Some(mark) = mark {
+        dnd::paint_drop_mark(
+            &painter.with_clip_rect(body_rect),
+            mark,
+            theme.drop_target,
+            theme.drop_denied,
+        );
+    }
 
     if bar_w > 0.0 {
         paint::draw_scrollbar(
@@ -446,7 +546,7 @@ fn finish_undrawn_editor<T>(
 
 /// Тело: строки видимого диапазона. Возвращает узел, у которого просили
 /// переключить раскрытие (применяется после цикла — арена не меняется
-/// посреди отрисовки).
+/// посреди отрисовки), и узел, с которого началось перетаскивание.
 #[allow(clippy::too_many_arguments)]
 fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
     ui: &mut Ui,
@@ -467,7 +567,8 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
     scroll_y: f32,
     origin: usize,
     events: &mut TreeEvents,
-) -> Option<NodeId> {
+) -> (Option<NodeId>, Option<NodeId>) {
+    let mut drag_from = None;
     let mut cell_buf = String::with_capacity(96);
     let hover_pos = ui
         .rect_contains_pointer(body_rect)
@@ -518,6 +619,15 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
             handle_click(state, cfg.selection, row.node, mods, flat, events);
             events.clicked = Some(row.node);
         }
+        // Drag узла: opt-in, узел разрешает, и он не редактируется (в
+        // редакторе сдвиг мыши — выделение текста).
+        if cfg.drag_rows
+            && dnd::row_drag_started(ui, &row_resp, row_rect)
+            && state.editing.is_none_or(|(n, _)| n != row.node)
+            && data.draggable(ctx)
+        {
+            drag_from = Some(row.node);
+        }
         if row_resp.double_clicked() {
             events.double_clicked = Some(row.node);
             if cfg.text_editable
@@ -534,9 +644,10 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
                     state.edit_focus_pending = true;
                 }
             }
-            // Двойной клик вне редактора — раскрыть/свернуть. НЕ
-            // переключаем, если только что открыли инлайн-редактор.
-            if state.editing.is_none() && row.expandable {
+            // Двойной клик вне редактора — раскрыть/свернуть (если не
+            // выключено `double_click_toggles`). НЕ переключаем, если только
+            // что открыли инлайн-редактор.
+            if cfg.double_click_toggles && state.editing.is_none() && row.expandable {
                 toggled = Some(row.node);
             }
         }
@@ -660,7 +771,117 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
             }
         }
     }
-    toggled
+    (toggled, drag_from)
+}
+
+// ─── Перетаскивание узлов ─────────────────────────────────────────────
+
+/// Начать перетаскивание с узла `node`: payload — выделение (в порядке
+/// плоского вида, только видимые узлы), если узел взяли из него, иначе
+/// один этот узел.
+fn start_node_drag(ui: &Ui, id: Id, flat: &[FlatRow], state: &mut TreeState, node: NodeId) {
+    let (items, origin) = if state.is_selected(node) {
+        let v: Vec<u64> = flat
+            .iter()
+            .filter(|r| state.is_selected(r.node))
+            .map(|r| r.node.to_u64())
+            .collect();
+        (v, DragOrigin::Selection)
+    } else {
+        (vec![node.to_u64()], DragOrigin::Single(node))
+    };
+    state.drag_origin = Some(origin);
+    DragAndDrop::set_payload(
+        ui.ctx(),
+        RowDragPayload {
+            source: id,
+            items: DragItems::Nodes(items),
+        },
+    );
+}
+
+/// Узел перетаскивается этим деревом (по `drag_origin`, иначе — поиском в
+/// payload).
+fn is_dragged(state: &TreeState, own: &RowDragPayload, node: NodeId) -> bool {
+    match state.drag_origin {
+        Some(DragOrigin::Single(n)) => n == node,
+        Some(DragOrigin::Selection) => state.is_selected(node),
+        None => own.node_bits().is_some_and(|v| v.contains(&node.to_u64())),
+    }
+}
+
+/// Цель сброса над телом дерева: события `drop_*`, курсор, отметка для
+/// подсветки. «Внутрь» — только у раскрываемых узлов и
+/// `accepts_children`; нельзя сбросить на свой перетаскиваемый узел и его
+/// потомков (цикл) и на узел с `accepts_drop == false`.
+#[allow(clippy::too_many_arguments)]
+fn drop_target<C: ?Sized, T: TreeNodeCtx<C>>(
+    ui: &Ui,
+    id: Id,
+    flat: &[FlatRow],
+    arena: &TreeArena<T>,
+    ctx: &C,
+    cfg: &TreeConfig,
+    state: &TreeState,
+    body_rect: Rect,
+    row_h: f32,
+    origin: usize,
+    scroll_y: f32,
+    indent_x0: f32,
+    events: &mut TreeEvents,
+) -> Option<DropMark> {
+    let frame = dnd::probe_drop(ui, body_rect, row_h, origin, scroll_y, flat.len())?;
+    let payload = &*frame.payload;
+    let own = payload.source == id;
+    // Сам узел или любой его предок перетаскивается этим деревом.
+    let in_own_subtree = |node: NodeId| {
+        if !own {
+            return false;
+        }
+        let mut cur = Some(node);
+        while let Some(n) = cur {
+            if is_dragged(state, payload, n) {
+                return true;
+            }
+            cur = arena.get(n).and_then(|x| x.parent());
+        }
+        false
+    };
+    let target = match frame.probe {
+        None => None,
+        Some(probe) => {
+            let row = *flat.get(probe.display)?;
+            let node = arena.get(row.node)?;
+            let mut allowed = cfg.drop_positions;
+            allowed.into &= node.expandable() || node.data().accepts_children(ctx);
+            let pos = dnd::drop_position(allowed, probe.rect, probe.y);
+            let ok = pos.filter(|&p| {
+                !in_own_subtree(row.node) && node.data().accepts_drop(ctx, payload, p)
+            });
+            match ok {
+                Some(p) => Some((row, probe.rect, p)),
+                None => {
+                    dnd::set_drop_cursor(ui, false);
+                    return cfg.drop_highlight.then_some(DropMark::Denied(probe.rect));
+                }
+            }
+        }
+    };
+    dnd::set_drop_cursor(ui, true);
+    events.drop_over = true;
+    events.drop_payload = Some(frame.payload.clone());
+    if frame.released {
+        events.dropped = true;
+        events.dropped_on = target.map(|(r, _, _)| r.node);
+    }
+    let (row, rect, position) = target?;
+    events.drop_hover = Some((row.node, rect));
+    events.drop_position = Some(position);
+    cfg.drop_highlight.then_some(DropMark::Target {
+        rect,
+        position,
+        line_x0: indent_x0 + f32::from(row.depth) * INDENT_PX,
+    })
 }
 
 /// Раскрыть/свернуть узел. `expanded: None` — переключить. Обычный вид —

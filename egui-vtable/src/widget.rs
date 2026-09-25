@@ -4,6 +4,7 @@
 //! алгоритм, а не как ORM: (1) кэш индекса, (2) геометрия, (3) ширины,
 //! (4) вход прокрутки, (5) фокус, (6) заголовок, (7) видимые строки,
 //! (8) скроллбар, (9) сетка/рамка, (10) клавиатура, (11) Ctrl+A / Ctrl+C.
+//! Перетаскивание строк (источник и цель) — общий код [`crate::dnd`].
 //!
 //! Индексы во всех событиях наружу — **в исходном `rows`**, а не в
 //! отсортированном/отфильтрованном порядке.
@@ -11,11 +12,12 @@
 use crate::api::{
     CellKind, ColumnDef, Selection, TableConfig, TableEvents, TableRow, TableRowCtx, TableTheme,
 };
+use crate::dnd::{self, DragItems, DropMark, RowDragPayload};
 use crate::index::ViewRef;
 use crate::layout::{CELL_PAD_X, accumulate_xs, compute_widths, sanitize_row_h};
 use crate::paint::{self, EditOutcome, SCROLLBAR_W};
-use crate::state::TableState;
-use egui::{CornerRadius, Id, Key, Pos2, Rect, Sense, Ui, Vec2};
+use crate::state::{DragOrigin, TableState};
+use egui::{CornerRadius, DragAndDrop, Id, Key, Pos2, Rect, Sense, Ui, Vec2};
 use egui_mods_core::{clipper::VisibleRange, sanitize::finite_or, visible_rows};
 
 /// Отрисовать виджет и обработать ввод. Возвращает события за кадр.
@@ -68,6 +70,11 @@ pub fn virtual_table_with<C: ?Sized, R: TableRowCtx<C>>(
         state.cursor = None;
     }
     validate_editor(rows, ctx, cols, cfg, state);
+    // Источник перетаскивания помним, только пока наш payload жив (Esc,
+    // отпускание или чужой payload — забыть). Без drag — ни одного запроса.
+    if state.drag_origin.is_some() && dnd::own_payload(ui, id).is_none() {
+        state.drag_origin = None;
+    }
 
     // ── (0) Резервирование площади под весь виджет. ─────────────────────
     let outer_size = ui
@@ -215,6 +222,10 @@ fn draw_table<C: ?Sized, R: TableRowCtx<C>>(
         state.scroll_row = max_scroll_row;
     }
     state.scroll_row = state.scroll_row.clamp(0.0, max_scroll_row);
+    // Автопрокрутка у краёв тела во время перетаскивания над таблицей-целью.
+    if cfg.accept_drops {
+        dnd::autoscroll(ui, body_rect, row_h, &mut state.scroll_row, max_scroll_row);
+    }
 
     // Snap: колесо накапливается дробно в `scroll_row`, рисуем по целой
     // строке — строки на целых пикселях, текст не мылится (IDA-подобно).
@@ -274,11 +285,23 @@ fn draw_table<C: ?Sized, R: TableRowCtx<C>>(
 
     // ── (8) Видимые строки. ─────────────────────────────────────────────
     state.edit_drawn = false;
-    draw_body(
+    let drag_from = draw_body(
         ui, id, &painter, body_rect, view, rows, ctx, &vis_cols, &col_xs, cols, cfg, theme, state,
         row_h, range, scroll_y, origin, events,
     );
     finish_undrawn_editor(view, rows, cols, state, range, events);
+    if let Some(src) = drag_from {
+        start_row_drag(ui, id, view, state, src);
+        events.drag_started = Some(src);
+    }
+    events.dragging = cfg.drag_rows && dnd::own_drag_active(ui, id);
+    let mark = if cfg.accept_drops {
+        drop_target(
+            ui, id, view, rows, ctx, cfg, state, body_rect, row_h, origin, scroll_y, events,
+        )
+    } else {
+        None
+    };
 
     // ── (9) Сетка + рамка. Сетка знает scroll_y — иначе горизонтальные
     //       линии стоят статично, а строки уплывают на дробные пиксели.
@@ -298,6 +321,15 @@ fn draw_table<C: ?Sized, R: TableRowCtx<C>>(
         &cfg.borders,
         theme.hair,
     );
+    // Подсветка цели сброса — поверх строк и сетки.
+    if let Some(mark) = mark {
+        dnd::paint_drop_mark(
+            &painter.with_clip_rect(body_rect),
+            mark,
+            theme.drop_target,
+            theme.drop_denied,
+        );
+    }
 
     // ── (10) Скроллбар (по правой полоске). ─────────────────────────────
     if bar_w > 0.0 {
@@ -477,7 +509,8 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>>(
     scroll_y: f32,
     origin: usize,
     events: &mut TableEvents,
-) {
+) -> Option<usize> {
+    let mut drag_from = None;
     let mut cell_buf = String::with_capacity(96);
     let hover_pos = ui
         .rect_contains_pointer(rect)
@@ -523,6 +556,15 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>>(
         if row_resp.clicked() {
             handle_row_click(state, cfg.selection, src_i, modifiers, events);
             events.clicked = Some(src_i);
+        }
+        // Drag строки: opt-in, строка разрешает, и она не редактируется
+        // (в редакторе сдвиг мыши — выделение текста).
+        if cfg.drag_rows
+            && dnd::row_drag_started(ui, &row_resp, row_rect)
+            && state.editing.is_none_or(|(r, _)| r != src_i)
+            && row.draggable(ctx)
+        {
+            drag_from = Some(src_i);
         }
         if row_resp.double_clicked() {
             events.double_clicked = Some(src_i);
@@ -642,6 +684,105 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>>(
             }
         }
     }
+    drag_from
+}
+
+// ─── Перетаскивание строк ──────────────────────────────────────────────
+
+/// Начать перетаскивание со строки `src`: payload — выделение (в порядке
+/// отображения, только прошедшие фильтр строки), если строку взяли из
+/// него, иначе одна эта строка.
+fn start_row_drag(ui: &Ui, id: Id, view: ViewRef<'_>, state: &mut TableState, src: usize) {
+    let (items, origin) = if state.is_selected(src) {
+        let mut v = Vec::with_capacity(state.selection.len());
+        if view.is_ascending() {
+            v.extend(
+                state
+                    .selection
+                    .iter()
+                    .filter(|&i| view.position(i).is_some()),
+            );
+        } else {
+            v.extend(view.iter().filter(|&i| state.is_selected(i)));
+        }
+        (v, DragOrigin::Selection)
+    } else {
+        (vec![src], DragOrigin::Single(src))
+    };
+    state.drag_origin = Some(origin);
+    DragAndDrop::set_payload(
+        ui.ctx(),
+        RowDragPayload {
+            source: id,
+            items: DragItems::Rows(items),
+        },
+    );
+}
+
+/// Цель сброса над телом таблицы: события `drop_*`, курсор, отметка для
+/// подсветки. Нельзя сбросить на свою перетаскиваемую строку и на строку с
+/// `accepts_drop == false` (курсор `NoDrop`, отметка «нельзя»).
+#[allow(clippy::too_many_arguments)]
+fn drop_target<C: ?Sized, R: TableRowCtx<C>>(
+    ui: &Ui,
+    id: Id,
+    view: ViewRef<'_>,
+    rows: &[R],
+    ctx: &C,
+    cfg: &TableConfig,
+    state: &TableState,
+    body_rect: Rect,
+    row_h: f32,
+    origin: usize,
+    scroll_y: f32,
+    events: &mut TableEvents,
+) -> Option<DropMark> {
+    let frame = dnd::probe_drop(ui, body_rect, row_h, origin, scroll_y, view.len())?;
+    let payload = &*frame.payload;
+    let own = payload.source == id;
+    let is_own_row = |src: usize| {
+        own && match state.drag_origin {
+            Some(DragOrigin::Single(s)) => s == src,
+            Some(DragOrigin::Selection) => state.is_selected(src),
+            None => payload.rows().is_some_and(|r| r.contains(&src)),
+        }
+    };
+    // Строка под указателем: позиция по зонам, разрешение строкой.
+    let target = match frame.probe {
+        None => None,
+        Some(probe) => {
+            let src = view.get(probe.display)?;
+            let pos = dnd::drop_position(cfg.drop_positions, probe.rect, probe.y);
+            let ok = pos.filter(|&p| {
+                !is_own_row(src)
+                    && rows
+                        .get(src)
+                        .is_some_and(|r| r.accepts_drop(ctx, payload, p))
+            });
+            match ok {
+                Some(p) => Some((src, probe.rect, p)),
+                None => {
+                    dnd::set_drop_cursor(ui, false);
+                    return cfg.drop_highlight.then_some(DropMark::Denied(probe.rect));
+                }
+            }
+        }
+    };
+    dnd::set_drop_cursor(ui, true);
+    events.drop_over = true;
+    events.drop_payload = Some(frame.payload.clone());
+    if frame.released {
+        events.dropped = true;
+        events.dropped_on = target.map(|(src, _, _)| src);
+    }
+    let (src, rect, position) = target?;
+    events.drop_hover = Some((src, rect));
+    events.drop_position = Some(position);
+    cfg.drop_highlight.then_some(DropMark::Target {
+        rect,
+        position,
+        line_x0: rect.left(),
+    })
 }
 
 fn handle_row_click(

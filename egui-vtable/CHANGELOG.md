@@ -2,6 +2,50 @@
 
 ## Не выпущено
 
+### Добавлено (перетаскивание строк — заявка VectRE 25.09.2026)
+
+- Drag & drop строк, **opt-in** (как `text_editable`): при выключенных
+  флагах поведение и стоимость кадра прежние — ни payload, ни новых
+  hit-test, ни перерисовок.
+  - `TableConfig::drag_rows: bool` (`false`) — строки источник: нажатие и
+    сдвиг за порог egui (`is_decidedly_dragging`) кладут в
+    `egui::DragAndDrop` типизированный `RowDragPayload { source: Id, items:
+    DragItems }` — выделение (в порядке отображения, только прошедшие
+    фильтр), если строку взяли из него, иначе одна строка. Нажатие на полосе
+    прокрутки, заголовке, ресайзере и в редактируемой строке drag не
+    начинает (проверка `press_origin` внутри строки).
+  - `TableConfig::accept_drops: bool` (`false`) — таблица цель любого
+    `RowDragPayload` (своего, другой таблицы, дерева, потребителя).
+  - `TableConfig::drop_positions: DropPositions { before, into, after }`
+    (`BETWEEN`) — разрешённые позиции и зоны строки (с `into` и соседями —
+    четверти, без `into` — половины); `DropPosition::{Before, Into, After}`.
+  - `TableConfig::drop_highlight: bool` (`true`) — линия «между» / рамка с
+    заливкой цвета нового `TableTheme::drop_target`, рамка «нельзя» —
+    `TableTheme::drop_denied`.
+  - `TableRow`/`TableRowCtx`: `draggable()` (`true`) и
+    `accepts_drop(payload, pos)` (`true`) — запрет по строкам и фильтр
+    источников по `payload.source`.
+  - `TableEvents`: `drag_started: Option<usize>`, `dragging: bool`,
+    `drop_hover: Option<(usize, Rect)>`, `dropped_on: Option<usize>`,
+    `drop_position: Option<DropPosition>`, `drop_over: bool`,
+    `dropped: bool` (в т. ч. в пустое место под строками),
+    `drop_payload: Option<Arc<RowDragPayload>>`.
+  - Встроено: своя перетаскиваемая строка — не цель; запрещённая строка —
+    курсор `NoDrop`, без `dropped_on`; Esc отменяет; автопрокрутка у краёв
+    тела (4…30 строк/с, кадры просятся только пока едет); после drag — ни
+    одного лишнего кадра.
+- Модуль `egui_vtable::dnd` — общий код с `egui-vtree`: `drop_position`,
+  `paint_drop_highlight`, `paint_drop_denied`, константы подсветки и
+  автопрокрутки.
+- Демо: флажок «drag & drop» — перенос строк и мультивыделения
+  «перед»/«после».
+- Тесты `tests/dnd.rs` (16): флаги по умолчанию выключены и ничего не
+  меняют, порог drag, полоса прокрутки/заголовок/ресайзер, `draggable`,
+  цель и сброс в одной таблице, пустое место, зоны позиций, `accepts_drop`
+  (запрет, отметка «нельзя», фильтр источника), мультивыделение, подсветка
+  цветом темы, автопрокрутка, тишина после drag (сверка с эталоном без
+  флагов), Esc, редактор/двойной клик/выделение.
+
 ### Добавлено (внешняя маска строк)
 
 - `TableState::set_row_mask(Option<Arc<[bool]>>)` / `row_mask()` — внешняя

@@ -155,6 +155,9 @@ pub fn table_theme(p: &ThemePalette) -> egui_vtable::TableTheme {
     t.hover = p.hover_overlay();
     t.header_bg = p.surface.to_color32();
     t.accent = p.accent.to_color32();
+    // Цель перетаскивания строк — акцент, «сюда нельзя» — danger палитры.
+    t.drop_target = p.accent.to_color32();
+    t.drop_denied = p.danger.to_color32();
     t
 }
 
@@ -479,6 +482,28 @@ mod tests {
             // muted (~3:1 до правки).
             assert_eq!(t.fg_dim, p.ink_dim.to_color32());
             assert!(egui_theme::contrast_ratio(p.ink_dim, p.surface) >= 4.5);
+        });
+    }
+
+    /// Подсветка цели сброса строк (рамка/линия) и отметка «нельзя» —
+    /// графика, не текст: ≥ 3:1 к фону таблицы (WCAG 1.4.11), и они
+    /// различимы между собой.
+    #[cfg(all(feature = "vtable", feature = "packs"))]
+    #[test]
+    fn table_bridge_drop_colors_are_visible() {
+        use egui_mods_core::color::{AA_NON_TEXT, contrast_ratio};
+        each_palette(|p| {
+            let t = table_theme(p);
+            assert_eq!(t.drop_target, p.accent.to_color32());
+            assert_eq!(t.drop_denied, p.danger.to_color32());
+            for (what, c) in [
+                ("drop_target", t.drop_target),
+                ("drop_denied", t.drop_denied),
+            ] {
+                let r = contrast_ratio(c, t.bg);
+                assert!(r >= AA_NON_TEXT, "{what} {r:.2}:1 (dark={})", p.is_dark);
+            }
+            assert_ne!(t.drop_target, t.drop_denied);
         });
     }
 

@@ -1,16 +1,29 @@
 //! Демо `egui-vtree`: 500 корней × 3 уровня, мультиколонки, CellKind
 //! (Text/Icon/Checkbox/Button), инлайн-редактирование имени, сортировка
 //! братьев кликом по заголовку, фильтр с видимыми предками, FPS-метр.
+//!
+//! Drag & drop (флажок «drag & drop»): узлы переносятся внутри дерева
+//! (перед/внутрь/после, «внутрь» — только в модули и классы) и в таблицу
+//! «Свободные» справа и обратно — через общий payload `RowDragPayload`,
+//! без посредника между виджетами.
 
 use eframe::egui;
 use eframe::egui::{Color32, FontId, Id};
-use egui_vtable::{Align, CellKind, ColumnDef, Selection, Sizing, TableTheme};
-use egui_vtree::{NodeId, TreeArena, TreeConfig, TreeNode, TreeState, virtual_tree};
+use egui_vtable::{
+    Align, CellKind, ColumnDef, DropPosition, RowDragPayload, Selection, Sizing, TableConfig,
+    TableRow, TableState, TableTheme, virtual_table,
+};
+use egui_vtree::{NodeId, TreeArena, TreeConfig, TreeNode, TreeState, dragged_nodes, virtual_tree};
+
+const TREE_ID: &str = "demo_tree";
+const FREE_ID: &str = "demo_free";
 
 struct Item {
     name: String,
     size: u64,
     checked: bool,
+    /// Модуль/класс — принимает детей сбросом «внутрь»; метод — лист.
+    container: bool,
 }
 
 impl TreeNode for Item {
@@ -56,6 +69,40 @@ impl TreeNode for Item {
     fn matches(&self, needle: &str) -> bool {
         self.name.contains(needle)
     }
+
+    // «Внутрь» — только в контейнеры (у листа середина строки делится на
+    // «перед»/«после»).
+    fn accepts_children(&self) -> bool {
+        self.container
+    }
+}
+
+/// Строка таблицы «Свободные» — узлы, вынесенные из дерева.
+struct Free {
+    name: String,
+    size: u64,
+}
+
+impl TableRow for Free {
+    fn cell(&self, col: usize, out: &mut String) {
+        use std::fmt::Write;
+        out.clear();
+        match col {
+            0 => out.push_str(&self.name),
+            _ => {
+                let _ = write!(out, "{}", self.size);
+            }
+        }
+    }
+    fn compare(&self, other: &Self, col: usize) -> std::cmp::Ordering {
+        match col {
+            0 => self.name.cmp(&other.name),
+            _ => self.size.cmp(&other.size),
+        }
+    }
+    fn matches(&self, needle: &str) -> bool {
+        self.name.contains(needle)
+    }
 }
 
 struct App {
@@ -67,6 +114,14 @@ struct App {
     frame_times: std::collections::VecDeque<f32>,
     last_click: Option<(NodeId, usize)>,
     filter: String,
+    /// Таблица «Свободные» — вторая сторона переноса.
+    free: Vec<Free>,
+    free_version: u64,
+    free_cols: Vec<ColumnDef>,
+    free_cfg: TableConfig,
+    free_state: TableState,
+    /// Drag & drop включён (оба виджета — источник и цель).
+    dnd: bool,
 }
 
 impl App {
@@ -77,6 +132,7 @@ impl App {
                 name: format!("module_{i:03}"),
                 size: 0,
                 checked: false,
+                container: true,
             });
             for j in 0..8 {
                 let sub = arena
@@ -86,6 +142,7 @@ impl App {
                             name: format!("class_{j:02}"),
                             size: (j * 100) as u64,
                             checked: false,
+                            container: true,
                         },
                     )
                     .unwrap();
@@ -97,6 +154,7 @@ impl App {
                                 name: format!("method_{k}"),
                                 size: (k * 10) as u64,
                                 checked: false,
+                                container: false,
                             },
                         )
                         .unwrap();
@@ -132,6 +190,23 @@ impl App {
             frame_times: std::collections::VecDeque::with_capacity(120),
             last_click: None,
             filter: String::new(),
+            free: (0..5)
+                .map(|i| Free {
+                    name: format!("loose_{i}"),
+                    size: i * 7,
+                })
+                .collect(),
+            free_version: 0,
+            free_cols: vec![
+                ColumnDef::new("Свободные").sizing(Sizing::Stretch(1.0)),
+                ColumnDef::new("Size")
+                    .fixed(70.0)
+                    .mono(true)
+                    .align(Align::Right),
+            ],
+            free_cfg: TableConfig::default(),
+            free_state: TableState::new(),
+            dnd: false,
         }
     }
 }
@@ -192,15 +267,47 @@ impl eframe::App for App {
                         let _ = self.arena.set_expanded(id, false);
                     }
                 }
+                ui.separator();
+                // Drag & drop — opt-in: оба виджета и источник, и цель.
+                if ui.checkbox(&mut self.dnd, "drag & drop").changed() {
+                    self.cfg.drag_rows = self.dnd;
+                    self.cfg.accept_drops = self.dnd;
+                    self.free_cfg.drag_rows = self.dnd;
+                    self.free_cfg.accept_drops = self.dnd;
+                }
+                ui.checkbox(
+                    &mut self.cfg.double_click_toggles,
+                    "двойной клик раскрывает",
+                );
                 if let Some((nid, c)) = self.last_click {
                     ui.colored_label(Color32::GOLD, format!("btn node={:?} c={c}", nid.to_u64()));
                 }
             });
         });
+        let free_ev = egui::Panel::right("free")
+            .default_size(280.0)
+            .show(ui, |ui| {
+                virtual_table(
+                    ui,
+                    Id::new(FREE_ID),
+                    &self.free,
+                    self.free_version,
+                    &self.free_cols,
+                    &self.free_cfg,
+                    &self.theme,
+                    &mut self.free_state,
+                )
+            })
+            .inner;
+        if free_ev.dropped
+            && let Some(p) = &free_ev.drop_payload
+        {
+            drop_on_free(self, p, free_ev.dropped_on, free_ev.drop_position);
+        }
         egui::CentralPanel::default().show(ui, |ui| {
             let ev = virtual_tree(
                 ui,
-                Id::new("demo_tree"),
+                Id::new(TREE_ID),
                 &mut self.arena,
                 &self.cols,
                 &self.cfg,
@@ -222,8 +329,109 @@ impl eframe::App for App {
                     node.data_mut().name = new_val;
                 }
             }
+            if ev.dropped
+                && let Some(p) = &ev.drop_payload
+            {
+                drop_on_tree(self, p, ev.dropped_on, ev.drop_position);
+            }
         });
     }
+}
+
+/// Сброс на дерево: узлы дерева — перенос `TreeArena::move_node`
+/// (цепочкой, чтобы пачка сохранила порядок); строки «Свободных» —
+/// новые узлы в той же позиции. Пустое место — в конец корней.
+fn drop_on_tree(
+    app: &mut App,
+    p: &RowDragPayload,
+    target: Option<NodeId>,
+    pos: Option<DropPosition>,
+) {
+    if let Some(nodes) = dragged_nodes(p) {
+        let (mut anchor, pos) = match (target, pos) {
+            (Some(t), Some(pos)) => (Some(t), pos),
+            _ => (None, DropPosition::After),
+        };
+        for n in nodes {
+            let moved = match anchor {
+                Some(a) => app.arena.move_node(n, a, pos),
+                None => app.arena.reparent(n, None),
+            };
+            // «После» — следующий встаёт за только что перенесённым; «перед»
+            // и «внутрь» сохраняют порядок пачки сами.
+            if moved && pos == DropPosition::After {
+                anchor = Some(n);
+            }
+        }
+    } else if let Some(rows) = p.rows() {
+        let mut rows = rows.to_vec();
+        for &r in &rows {
+            let Some(f) = app.free.get(r) else { continue };
+            let item = Item {
+                name: f.name.clone(),
+                size: f.size,
+                checked: false,
+                container: false,
+            };
+            let id = app.arena.add_root(item);
+            if let (Some(t), Some(pos)) = (target, pos) {
+                let _ = app.arena.move_node(id, t, pos);
+            }
+        }
+        rows.sort_unstable_by(|a, b| b.cmp(a));
+        for r in rows {
+            if r < app.free.len() {
+                app.free.remove(r);
+            }
+        }
+        app.free_state.clear_selection();
+        app.free_version += 1;
+    }
+}
+
+/// Сброс на «Свободные»: узлы дерева уходят из арены в таблицу; свои
+/// строки — переупорядочивание «перед»/«после».
+fn drop_on_free(
+    app: &mut App,
+    p: &RowDragPayload,
+    target: Option<usize>,
+    pos: Option<DropPosition>,
+) {
+    let at = match (target, pos) {
+        (Some(t), Some(DropPosition::After)) => t + 1,
+        (Some(t), _) => t,
+        (None, _) => app.free.len(),
+    };
+    let mut taken: Vec<Free> = Vec::new();
+    let mut at = at;
+    if let Some(nodes) = dragged_nodes(p) {
+        for n in nodes {
+            if let Some(node) = app.arena.get(n) {
+                taken.push(Free {
+                    name: node.data().name.clone(),
+                    size: node.data().size,
+                });
+            }
+        }
+        app.arena.remove_many(dragged_nodes(p).unwrap_or_default());
+        app.state.clear_selection();
+    } else if let Some(rows) = p.rows() {
+        let mut rows = rows.to_vec();
+        rows.sort_unstable();
+        for &r in rows.iter().rev() {
+            if r < app.free.len() {
+                taken.push(app.free.remove(r));
+                if r < at {
+                    at -= 1;
+                }
+            }
+        }
+        taken.reverse();
+        app.free_state.clear_selection();
+    }
+    let at = at.min(app.free.len());
+    app.free.splice(at..at, taken);
+    app.free_version += 1;
 }
 
 fn collect_all(arena: &TreeArena<Item>) -> Vec<NodeId> {

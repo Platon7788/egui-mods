@@ -73,6 +73,18 @@ pub struct TableState {
     /// `(поколение выделения, rows.len())` последней проверки выделения на
     /// выход за границу источника.
     pub(crate) sel_checked: Option<(u64, usize)>,
+    /// Что взято в перетаскивание этой таблицей: для отбраковки своих строк
+    /// как цели сброса без поиска по payload (O(1) вместо O(k)).
+    pub(crate) drag_origin: Option<DragOrigin>,
+}
+
+/// Источник текущего перетаскивания таблицы.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum DragOrigin {
+    /// Одна строка вне выделения.
+    Single(usize),
+    /// Выделение целиком.
+    Selection,
 }
 
 impl TableState {
