@@ -1,0 +1,32 @@
+[package]
+name        = "prof-viewer"
+version     = "0.1.0"
+description = "External profiler viewer: live sessions of applications over shared memory (prof-shm), .prof files, egui-prof views in tabs."
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+authors.workspace      = true
+publish.workspace      = true
+
+[[bin]]
+name = "prof-viewer"
+path = "src/main.rs"
+
+[dependencies]
+eframe         = { version = "0.36", default-features = false, features = ["glow", "default_fonts"] }
+egui.workspace = true
+egui-prof      = { path = "../egui-prof" }
+egui-tabs      = { path = "../egui-tabs" }
+egui-theme-kit = { path = "../Theme/egui-theme-kit", features = ["prof", "tabs"] }
+# Соседний репозиторий (как у egui-prof): useful-lib рядом с egui-custom-mods.
+prof-core      = { path = "../../useful-lib/prof-core" }
+rfd            = "0.17"
+# Проверочный снимок окна в PNG (`PROF_VIEWER_SCREENSHOT`).
+image          = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(windows)'.dependencies]
+prof-shm = { path = "../../useful-lib/prof-shm" }
+
+[lints]
+workspace = true

@@ -5,6 +5,7 @@
 //!
 //! ```text
 //! cargo run -p egui-prof --example prof-demo --release
+//! cargo run -p egui-prof --example prof-demo --release -- --shm   # и во внешний prof-viewer
 //! ```
 
 use std::sync::Arc;
@@ -20,6 +21,10 @@ use prof_core::{
 };
 
 struct Demo {
+    /// `--shm`: запись уходит и во внешний `prof-viewer` (лобби
+    /// `PROF_SHM_LOBBY` / `prof.lobby`).
+    #[cfg(windows)]
+    _shm: Option<prof_shm::ShmProducer>,
     live: LiveCollector,
     state: ProfState,
     config: ProfConfig,
@@ -51,7 +56,14 @@ impl Demo {
         live.set_on_change(Some(Arc::new(move || {
             repaint.request_repaint_after(Duration::from_millis(33));
         })));
+        #[cfg(windows)]
+        let shm = std::env::args()
+            .any(|a| a == "--shm")
+            .then(|| prof_shm::ShmProducer::start(&profiler, prof_shm::ShmConfig::default()).ok())
+            .flatten();
         Self {
+            #[cfg(windows)]
+            _shm: shm,
             live,
             state: ProfState::new(),
             config: ProfConfig {

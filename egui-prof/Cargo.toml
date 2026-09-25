@@ -23,6 +23,10 @@ prof-core      = { path = "../../useful-lib/prof-core" }
 egui-test-rig = { path = "../egui-test-rig" }
 eframe = { version = "0.36", default-features = false, features = ["glow", "default_fonts"] }
 
+[target.'cfg(windows)'.dev-dependencies]
+# Демо с `--shm`: запись уходит и во внешний `prof-viewer`.
+prof-shm = { path = "../../useful-lib/prof-shm" }
+
 [[example]]
 name = "prof-demo"
 path = "examples/demo.rs"
