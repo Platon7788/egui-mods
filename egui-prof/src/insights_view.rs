@@ -395,6 +395,8 @@ fn evidence_label(theme: &ProfTheme, e: &Evidence) -> String {
             crate::fmt::duration(end_ns.saturating_sub(*start_ns))
         ),
         Evidence::Zone { thread_id, .. } => format!("{} #{thread_id}", theme.s_zone),
+        // Стек выделения (prof-alloc): адреса как module+0xoffset.
+        Evidence::Callstack { text, .. } => text.clone(),
     }
 }
 

@@ -79,5 +79,7 @@ pub(crate) fn goto_evidence(
             st.set_lane_collapsed(*id, false);
             st.set_lane_pinned(*id, true);
         }
+        // Стек выделения: перехода нет до вида «Память».
+        Evidence::Callstack { .. } => {}
     }
 }
