@@ -123,6 +123,10 @@ if let Some(i) = ev.clicked { println!("clicked row {i}"); }
 | `snap_scroll`       | `true`  | draw on whole rows (wheel still accumulates fractionally) — crisp text, IDA-like |
 | `auto_scroll_on_append` | `false` | follow the tail while the user stays at the bottom |
 | `columns_menu_title`| `"Колонки"` | header context-menu title; the menu appears only if some column is `hideable` |
+| `drag_rows`         | `false` | rows are a drag source (see [Drag & drop](#drag--drop)) |
+| `accept_drops`      | `false` | the table is a drop target |
+| `drop_positions`    | `DropPositions::BETWEEN` | allowed drop positions: before / into / after |
+| `drop_highlight`    | `true`  | paint the drop target (`TableTheme::drop_target`) and the "no drop" mark (`drop_denied`) |
 
 ## Rows with a table context (`TableRowCtx<C>` + `virtual_table_with`)
 
@@ -173,6 +177,78 @@ Indices are **always** in the original `rows[]` order, not the sorted view.
 - `cell_edit_committed: Option<(row, col, String)>` — apply to your model
 - `hovered: Option<(row, col)>` — cell under the pointer
 - `shown: usize` — rows that passed the filter ("shown N of M")
+- drag & drop: `drag_started`, `dragging`, `drop_hover`, `dropped_on`,
+  `drop_position`, `drop_over`, `dropped`, `drop_payload` — see below
+
+## Drag & drop
+
+Opt-in, like inline editing: with `drag_rows` and `accept_drops` off (the
+default) the table behaves and costs exactly as before — no extra
+hit-tests, no payload, no repaints. Both sides use one typed payload in
+`egui::DragAndDrop`, so dragging **between widgets** (table ↔ table,
+`egui-vtree` ↔ table) needs no glue code.
+
+| Option | Default | Meaning |
+|--------|---------|---------|
+| `TableConfig::drag_rows` | `false` | pressing a row and moving past egui's drag threshold starts a drag of that row — or of the whole selection if the row is selected |
+| `TableConfig::accept_drops` | `false` | the table reacts to any `RowDragPayload` (from itself, another table, a tree or your own code) |
+| `TableConfig::drop_positions` | `BETWEEN` | `DropPositions { before, into, after }`; zones: with `into` + neighbours — top quarter *before*, bottom quarter *after*, middle *into*; without `into` — top/bottom half |
+| `TableConfig::drop_highlight` | `true` | insertion line / target frame in `TableTheme::drop_target`, forbidden row frame in `TableTheme::drop_denied` |
+| `TableRow::draggable()` | `true` | per-row veto for starting a drag |
+| `TableRow::accepts_drop(payload, pos)` | `true` | per-row veto for a drop; the place to filter sources by `payload.source` |
+
+Payload: `RowDragPayload { source: Id, items: DragItems }`, where `source`
+is the `id` passed to `virtual_table` / `virtual_tree` and `items` is
+`DragItems::Rows(Vec<usize>)` (source indices, in display order) or
+`DragItems::Nodes(Vec<u64>)` (tree `NodeId::to_u64()`; convert back with
+`egui_vtree::dragged_nodes`).
+
+Events (`TableEvents`):
+
+- `drag_started: Option<usize>` — one frame, when the drag begins. A press
+  on the scrollbar, the header or a column resizer never starts a row drag;
+  neither does a row being edited inline.
+- `dragging: bool` — a drag started by this table is in progress (button
+  held, not cancelled by Esc).
+- `drop_hover: Option<(usize, Rect)>` + `drop_position:
+  Option<DropPosition>` — allowed target row under the pointer during any
+  `RowDragPayload` drag, with its screen rect and `Before` / `Into` /
+  `After`.
+- `dropped_on: Option<usize>` — released over an allowed row (same frame
+  as `drop_position`); `dropped: bool` — released over the table body (a
+  row or the empty space below the rows, then `dropped_on == None`).
+- `drop_over: bool` — a drop is possible here (e.g. to highlight the whole
+  panel); `drop_payload: Option<Arc<RowDragPayload>>` — the payload during
+  `drop_over` / `dropped`.
+
+Built-in rules: a row that is being dragged by this very table is never a
+target; a row whose `accepts_drop` says `false` shows the "no drop" frame,
+the `NoDrop` cursor and never yields `dropped_on`. Esc cancels the drag (no
+drop). Near the top/bottom edge of the body the table autoscrolls (faster
+closer to the edge); it requests frames only while it actually scrolls, and
+not a single extra frame after the drag ends.
+
+```rust
+// Only samples dragged from the "projects" tree may be dropped here.
+impl TableRow for Sample {
+    // …
+    fn accepts_drop(&self, p: &RowDragPayload, _pos: DropPosition) -> bool {
+        p.source == egui::Id::new("projects")
+    }
+}
+
+let cfg = TableConfig { drag_rows: true, accept_drops: true, ..Default::default() };
+let ev = virtual_table(ui, egui::Id::new("free-samples"), &rows, ver, &cols, &cfg, &theme, &mut st);
+if ev.dropped
+    && let Some(p) = &ev.drop_payload
+    && let Some(nodes) = egui_vtree::dragged_nodes(p)
+{
+    // move `nodes` out of the tree into the table at `ev.dropped_on` / `ev.drop_position`
+}
+```
+
+`examples/demo.rs` has a "drag & drop" toggle (reordering rows, including a
+multi-selection); `egui-vtree/examples/demo.rs` shows tree ↔ table.
 
 ## Performance notes
 

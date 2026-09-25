@@ -53,6 +53,18 @@ pub struct TreeState {
     pub(crate) last_row_count: usize,
     /// `(арена, версия)` последней чистки выделения от мёртвых узлов.
     pub(crate) pruned_for: Option<(u64, u64)>,
+    /// Что взято в перетаскивание этим деревом: для отбраковки своих узлов
+    /// (и их потомков) как цели сброса без поиска по payload.
+    pub(crate) drag_origin: Option<DragOrigin>,
+}
+
+/// Источник текущего перетаскивания дерева.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum DragOrigin {
+    /// Один узел вне выделения.
+    Single(NodeId),
+    /// Выделение целиком.
+    Selection,
 }
 
 /// Строка плоского кэша: узел, глубина и **эффективные** флаги раскрытия

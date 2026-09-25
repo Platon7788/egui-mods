@@ -2,7 +2,9 @@
 //! события. Отражает §4.1 плана `docs/PORTING-PLAN.md` — сигнатуры *ровно
 //! эти*, потребитель (VectRE) на них рассчитывает.
 
-use egui::{Color32, FontId, Pos2};
+use crate::dnd::{DropPosition, DropPositions, RowDragPayload};
+use egui::{Color32, FontId, Pos2, Rect};
+use std::sync::Arc;
 
 /// Одна строка в источнике данных.
 ///
@@ -92,6 +94,23 @@ pub trait TableRow {
     fn cell_texture(&self, _col: usize) -> Option<egui::TextureId> {
         None
     }
+
+    /// Можно ли начать перетаскивание с этой строки (при
+    /// [`TableConfig::drag_rows`]). По умолчанию — да. Строка, которую не
+    /// тащат, ведёт себя как без drag: нажатие и сдвиг ничего не начинают.
+    fn draggable(&self) -> bool {
+        true
+    }
+
+    /// Принимает ли строка сброс `payload` в позицию `pos` (при
+    /// [`TableConfig::accept_drops`]). `false` — строка подсвечивается как
+    /// «нельзя», курсор `NoDrop`, `dropped_on` не приходит.
+    ///
+    /// Здесь же — фильтр источников: `payload.source` — `id` виджета, из
+    /// которого тащат (например, «только из дерева проектов»).
+    fn accepts_drop(&self, _payload: &RowDragPayload, _pos: DropPosition) -> bool {
+        true
+    }
 }
 
 /// Строка с **контекстом таблицы** — то же, что [`TableRow`], но каждый
@@ -139,6 +158,14 @@ pub trait TableRowCtx<C: ?Sized> {
     fn cell_texture(&self, _ctx: &C, _col: usize) -> Option<egui::TextureId> {
         None
     }
+    /// См. [`TableRow::draggable`].
+    fn draggable(&self, _ctx: &C) -> bool {
+        true
+    }
+    /// См. [`TableRow::accepts_drop`].
+    fn accepts_drop(&self, _ctx: &C, _payload: &RowDragPayload, _pos: DropPosition) -> bool {
+        true
+    }
 }
 
 impl<R: TableRow> TableRowCtx<()> for R {
@@ -174,6 +201,12 @@ impl<R: TableRow> TableRowCtx<()> for R {
     }
     fn cell_texture(&self, _ctx: &(), col: usize) -> Option<egui::TextureId> {
         TableRow::cell_texture(self, col)
+    }
+    fn draggable(&self, _ctx: &()) -> bool {
+        TableRow::draggable(self)
+    }
+    fn accepts_drop(&self, _ctx: &(), payload: &RowDragPayload, pos: DropPosition) -> bool {
+        TableRow::accepts_drop(self, payload, pos)
     }
 }
 
@@ -389,6 +422,26 @@ pub struct TableConfig {
     /// Подпись контекстного меню заголовка (список скрываемых колонок).
     /// Меню не показывается, если ни одна колонка не `hideable`.
     pub columns_menu_title: &'static str,
+    /// Строки — источник перетаскивания (opt-in, как `text_editable`):
+    /// нажатие на строке и сдвиг дальше порога egui дают
+    /// [`TableEvents::drag_started`] и кладут [`RowDragPayload`] в
+    /// `egui::DragAndDrop` (выделение, если строку взяли из него, иначе одна
+    /// строка). Отдельные строки запрещает [`TableRow::draggable`].
+    /// По умолчанию `false` — поведение и стоимость кадра прежние.
+    pub drag_rows: bool,
+    /// Таблица — цель сброса [`RowDragPayload`] (из любого виджета):
+    /// `drop_hover`/`dropped_on`, подсветка, курсор, автопрокрутка у краёв.
+    /// Отдельные строки/источники отсекает [`TableRow::accepts_drop`].
+    /// По умолчанию `false`.
+    pub accept_drops: bool,
+    /// Разрешённые позиции сброса на строку и их зоны (см.
+    /// [`DropPositions`]). По умолчанию [`DropPositions::BETWEEN`] — только
+    /// «перед»/«после».
+    pub drop_positions: DropPositions,
+    /// Подсвечивать цель цветом [`TableTheme::drop_target`] (рамка с
+    /// заливкой для `Into`, линия для `Before`/`After`) и запрещённую
+    /// строку — [`TableTheme::drop_denied`]. По умолчанию `true`.
+    pub drop_highlight: bool,
 }
 
 impl Default for TableConfig {
@@ -409,6 +462,10 @@ impl Default for TableConfig {
             auto_scroll_on_append: false,
             snap_scroll: true,
             columns_menu_title: "Колонки",
+            drag_rows: false,
+            accept_drops: false,
+            drop_positions: DropPositions::BETWEEN,
+            drop_highlight: true,
         }
     }
 }
@@ -430,6 +487,12 @@ pub struct TableTheme {
     pub header_bg: Color32,
     /// Акцентный цвет (стрелки сортировки, drag-handle).
     pub accent: Color32,
+    /// Подсветка цели сброса при перетаскивании строк: рамка и линия —
+    /// этим цветом, заливка строки `Into` — им же с малой альфой.
+    pub drop_target: Color32,
+    /// Рамка строки, на которую сбросить нельзя (`accepts_drop == false`,
+    /// своя перетаскиваемая строка).
+    pub drop_denied: Color32,
     pub font_mono: FontId,
     pub font_ui: FontId,
 }
@@ -452,6 +515,8 @@ impl Default for TableTheme {
             hover: Color32::from_rgba_unmultiplied(88, 156, 240, 38),
             header_bg: Color32::from_gray(36),
             accent: Color32::from_rgb(120, 170, 255),
+            drop_target: Color32::from_rgb(120, 170, 255),
+            drop_denied: Color32::from_rgb(235, 90, 90),
             font_mono: FontId::monospace(12.0),
             font_ui: FontId::proportional(13.0),
         }
@@ -491,6 +556,34 @@ pub struct TableEvents {
     pub hovered: Option<(usize, usize)>,
     /// Сколько строк прошло фильтр (для «показано N из M»).
     pub shown: usize,
+    /// Началось перетаскивание строки (номер в `rows`): нажатие на строке и
+    /// сдвиг дальше порога egui (`is_decidedly_dragging`). Только при
+    /// [`TableConfig::drag_rows`]; нажатие на полосе прокрутки, заголовке
+    /// или ресайзере колонок drag строки не начинает.
+    pub drag_started: Option<usize>,
+    /// Идёт перетаскивание, начатое этой таблицей (кнопка зажата, payload
+    /// не сброшен Esc).
+    pub dragging: bool,
+    /// Строка-цель под указателем во время **любого** перетаскивания с
+    /// payload `egui::DragAndDrop` (в том числе начатого в другом виджете) и
+    /// её прямоугольник на экране. Только при `TableConfig::accept_drops`
+    /// и только разрешённая цель: свои перетаскиваемые строки и строки с
+    /// `accepts_drop == false` целью не бывают.
+    pub drop_hover: Option<(usize, Rect)>,
+    /// Сброс (кнопка отпущена) на разрешённую строку — номер в `rows`. Esc
+    /// во время перетаскивания отменяет сброс.
+    pub dropped_on: Option<usize>,
+    /// Позиция сброса относительно `drop_hover` / `dropped_on`.
+    pub drop_position: Option<DropPosition>,
+    /// Payload идёт над телом таблицы и сброс здесь возможен (разрешённая
+    /// строка или пустое место под строками) — например, чтобы подсветить
+    /// панель целиком.
+    pub drop_over: bool,
+    /// Сброс над телом таблицы — на строку (`dropped_on`) или в пустое место
+    /// под строками (`dropped_on == None`).
+    pub dropped: bool,
+    /// Payload [`RowDragPayload`] во время `drop_over` / `dropped`.
+    pub drop_payload: Option<Arc<RowDragPayload>>,
 }
 
 /// Тип содержимого ячейки. Виджет диспатчит рендер по этому значению.

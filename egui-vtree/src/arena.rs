@@ -9,6 +9,7 @@
 //! жизни (ABA). Аналогично `slotmap`, но без внешней зависимости и с
 //! минимально нужным API.
 
+use egui_vtable::{DropPosition, RowDragPayload};
 use std::cmp::Ordering;
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -77,6 +78,30 @@ pub trait TreeNode {
     fn cell_texture(&self, _col: usize) -> Option<egui::TextureId> {
         None
     }
+
+    /// Можно ли начать перетаскивание с этого узла (при
+    /// `TreeConfig::drag_rows`). По умолчанию — да.
+    fn draggable(&self) -> bool {
+        true
+    }
+
+    /// Может ли узел принять детей сбросом «внутрь»
+    /// ([`DropPosition::Into`]), даже если он не раскрываемый. Раскрываемые
+    /// узлы (есть дети или [`TreeArena::set_expandable`]) принимают всегда;
+    /// лист по умолчанию — нет: его середина делится между «перед» и
+    /// «после». Верните `true` у контейнеров без детей (пустой проект).
+    fn accepts_children(&self) -> bool {
+        false
+    }
+
+    /// Принимает ли узел сброс `payload` в позицию `pos` (при
+    /// `TreeConfig::accept_drops`). `false` — отметка «нельзя», курсор
+    /// `NoDrop`, `dropped_on` не приходит. Фильтр источников — по
+    /// `payload.source` (`id` виджета, из которого тащат). Сброс узла в
+    /// себя или своего потомка отсекается виджетом сам.
+    fn accepts_drop(&self, _payload: &RowDragPayload, _pos: DropPosition) -> bool {
+        true
+    }
 }
 
 /// Узел с **контекстом дерева** — то же, что [`TreeNode`], но каждый метод
@@ -124,6 +149,18 @@ pub trait TreeNodeCtx<C: ?Sized> {
     fn cell_texture(&self, _ctx: &C, _col: usize) -> Option<egui::TextureId> {
         None
     }
+    /// См. [`TreeNode::draggable`].
+    fn draggable(&self, _ctx: &C) -> bool {
+        true
+    }
+    /// См. [`TreeNode::accepts_children`].
+    fn accepts_children(&self, _ctx: &C) -> bool {
+        false
+    }
+    /// См. [`TreeNode::accepts_drop`].
+    fn accepts_drop(&self, _ctx: &C, _payload: &RowDragPayload, _pos: DropPosition) -> bool {
+        true
+    }
 }
 
 impl<T: TreeNode> TreeNodeCtx<()> for T {
@@ -156,6 +193,15 @@ impl<T: TreeNode> TreeNodeCtx<()> for T {
     }
     fn cell_texture(&self, _ctx: &(), col: usize) -> Option<egui::TextureId> {
         TreeNode::cell_texture(self, col)
+    }
+    fn draggable(&self, _ctx: &()) -> bool {
+        TreeNode::draggable(self)
+    }
+    fn accepts_children(&self, _ctx: &()) -> bool {
+        TreeNode::accepts_children(self)
+    }
+    fn accepts_drop(&self, _ctx: &(), payload: &RowDragPayload, pos: DropPosition) -> bool {
+        TreeNode::accepts_drop(self, payload, pos)
     }
 }
 
@@ -500,22 +546,87 @@ impl<T> TreeArena<T> {
     /// цикл (`new_parent` — сам узел или его потомок); ничего не меняется.
     #[must_use = "false — перенос отклонён; структура не изменилась"]
     pub fn reparent(&mut self, id: NodeId, new_parent: Option<NodeId>) -> bool {
-        let Some(old_parent) = self.get(id).map(|n| n.parent) else {
+        self.reparent_at(id, new_parent, usize::MAX)
+    }
+
+    /// Перенести узел (с поддеревом) на позицию `index` среди детей
+    /// `new_parent` (`None` — среди корней); `index` считается **после**
+    /// снятия узла со старого места, больше числа детей — в конец.
+    ///
+    /// `false` — как у [`Self::reparent`]: мёртвый узел/родитель или цикл.
+    #[must_use = "false — перенос отклонён; структура не изменилась"]
+    pub fn reparent_at(&mut self, id: NodeId, new_parent: Option<NodeId>, index: usize) -> bool {
+        if !self.can_move_under(id, new_parent) {
+            return false;
+        }
+        self.detach(id);
+        self.attach(id, new_parent, index);
+        true
+    }
+
+    /// Перенести узел (с поддеревом) относительно `target` — ровно то, что
+    /// просит сброс перетаскивания (`TreeEvents::dropped_on` +
+    /// `drop_position`): `Before`/`After` — соседом перед/после `target`,
+    /// `Into` — последним ребёнком `target`.
+    ///
+    /// `false` — узел или цель мертвы, `id == target`, либо перенос создал
+    /// бы цикл (цель — в поддереве узла); ничего не меняется.
+    #[must_use = "false — перенос отклонён; структура не изменилась"]
+    pub fn move_node(&mut self, id: NodeId, target: NodeId, pos: DropPosition) -> bool {
+        if id == target {
+            return false;
+        }
+        let Some(parent) = self.get(target).map(|n| n.parent) else {
             return false;
         };
-        if let Some(np) = new_parent {
-            // Подъём от нового родителя к корню: встретили `id` — цикл.
-            let mut cur = Some(np);
-            while let Some(c) = cur {
-                if c == id {
-                    return false;
-                }
-                let Some(n) = self.get(c) else {
-                    return false; // мёртвый новый родитель
-                };
-                cur = n.parent;
-            }
+        let parent = match pos {
+            DropPosition::Into => Some(target),
+            DropPosition::Before | DropPosition::After => parent,
+        };
+        if !self.can_move_under(id, parent) {
+            return false;
         }
+        self.detach(id);
+        let index = match pos {
+            DropPosition::Into => usize::MAX,
+            DropPosition::Before | DropPosition::After => {
+                let list = match parent {
+                    Some(p) => self.get(p).map_or(&[][..], |n| &n.children),
+                    None => &self.roots,
+                };
+                let at = list.iter().position(|&c| c == target).unwrap_or(list.len());
+                at + usize::from(pos == DropPosition::After)
+            }
+        };
+        self.attach(id, parent, index);
+        true
+    }
+
+    /// Можно ли повесить живой `id` под `new_parent`: родитель жив и не
+    /// лежит в поддереве `id` (подъём от родителя к корню не встречает
+    /// `id`).
+    fn can_move_under(&self, id: NodeId, new_parent: Option<NodeId>) -> bool {
+        if !self.contains(id) {
+            return false;
+        }
+        let mut cur = new_parent;
+        while let Some(c) = cur {
+            if c == id {
+                return false;
+            }
+            let Some(n) = self.get(c) else {
+                return false; // мёртвый новый родитель
+            };
+            cur = n.parent;
+        }
+        true
+    }
+
+    /// Снять живой `id` со списка детей его родителя (или корней).
+    fn detach(&mut self, id: NodeId) {
+        let Some(old_parent) = self.get(id).map(|n| n.parent) else {
+            return;
+        };
         let old_list = match old_parent {
             Some(p) => self.get_mut(p).map(|n| &mut n.children),
             None => Some(&mut self.roots),
@@ -525,19 +636,22 @@ impl<T> TreeArena<T> {
         {
             list.remove(pos);
         }
-        match new_parent {
-            Some(np) => {
-                if let Some(n) = self.get_mut(np) {
-                    n.children.push(id);
-                }
-            }
-            None => self.roots.push(id),
+    }
+
+    /// Вставить снятый `id` на позицию `index` среди детей `parent` (или
+    /// корней) и сменить ему родителя; бамп версии.
+    fn attach(&mut self, id: NodeId, parent: Option<NodeId>, index: usize) {
+        let list = match parent {
+            Some(np) => self.get_mut(np).map(|n| &mut n.children),
+            None => Some(&mut self.roots),
+        };
+        if let Some(list) = list {
+            list.insert(index.min(list.len()), id);
         }
         if let Some(n) = self.get_mut(id) {
-            n.parent = new_parent;
+            n.parent = parent;
         }
         self.bump();
-        true
     }
 
     /// Устойчиво отсортировать детей `parent` (`None` — корни) по данным
@@ -868,6 +982,42 @@ mod tests {
         assert!(a.reparent(c, None));
         assert_eq!(a.roots(), &[r1, r2, c]);
         assert_eq!(a.get(c).unwrap().parent(), None);
+    }
+
+    #[test]
+    fn reparent_at_and_move_node() {
+        use egui_vtable::DropPosition::{After, Before, Into};
+        let mut a: TreeArena<S> = TreeArena::new();
+        let p = a.add_root(S("p".into()));
+        let x = a.add_child(p, S("x".into())).unwrap();
+        let y = a.add_child(p, S("y".into())).unwrap();
+        let z = a.add_child(p, S("z".into())).unwrap();
+        let q = a.add_root(S("q".into()));
+        // Индекс — после снятия со старого места.
+        assert!(a.reparent_at(z, Some(p), 0));
+        assert_eq!(a.get(p).unwrap().children(), &[z, x, y]);
+        assert!(a.move_node(z, y, After));
+        assert_eq!(a.get(p).unwrap().children(), &[x, y, z]);
+        assert!(a.move_node(z, x, Before));
+        assert_eq!(a.get(p).unwrap().children(), &[z, x, y]);
+        let v = a.version();
+        assert!(a.move_node(x, q, Into));
+        assert!(a.version() > v);
+        assert_eq!(a.get(q).unwrap().children(), &[x]);
+        assert_eq!(a.get(x).unwrap().parent(), Some(q));
+        // Соседом корня — в корни.
+        assert!(a.move_node(y, q, Before));
+        assert_eq!(a.roots(), &[p, y, q]);
+        assert_eq!(a.get(y).unwrap().parent(), None);
+        // Отказы: в себя, в своё поддерево, мёртвые id.
+        assert!(!a.move_node(q, q, Into));
+        assert!(!a.move_node(q, x, Into), "в своего ребёнка — цикл");
+        assert!(!a.move_node(q, x, After), "соседом своего ребёнка — цикл");
+        assert!(!a.reparent_at(p, Some(z), 0), "в своего ребёнка — цикл");
+        assert!(a.remove(z));
+        assert!(!a.move_node(z, q, Into), "мёртвый узел");
+        assert!(!a.move_node(q, z, Before), "мёртвая цель");
+        assert_eq!(a.roots(), &[p, y, q], "отказы структуру не меняют");
     }
 
     #[test]

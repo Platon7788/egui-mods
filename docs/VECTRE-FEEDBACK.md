@@ -1167,3 +1167,108 @@ and will un-ignore it when the crate fix lands.
 Проверено и на стороне VectRE (без правок её файлов):
 `cargo test -p vect-ui --lib far_jump_into_a_huge -- --ignored` → ok. Можно
 снимать `#[ignore]`.
+
+## ☑ 2026-09-25 — egui-vtree / egui-vtable: перетаскивание строк (хаб проекта VectRE)
+
+**Контекст.** Хаб «Проект» в VectRE (`crates/vect-ui/src/project_hub/`) —
+дерево `egui-vtree` (проекты → семплы) и таблица `egui-vtable` (свободные
+семплы). Семплы переносят мышью: дерево ↔ таблица и между проектами дерева.
+Ни у дерева, ни у таблицы нет drag-and-drop строк.
+
+**Просьбы (по важности).**
+1. ☑ *(25.09.2026)* **Начало перетаскивания строки.** `TreeEvents::drag_started: Option<NodeId>`
+   / `TableEvents::drag_started: Option<usize>` — строка, на которой нажали и
+   сдвинули указатель дальше порога egui (`is_decidedly_dragging`); плюс
+   `dragging: bool` пока кнопка держится. Сейчас строка уже регистрирует
+   `Sense::click_and_drag`, но ответ наружу не отдаётся.
+2. ☑ *(25.09.2026)* **Цель сброса.** `TreeEvents::drop_hover: Option<(NodeId, Rect)>` /
+   `TableEvents::drop_hover: Option<(usize, Rect)>` — строка под указателем
+   во время *любого* перетаскивания (в т.ч. начатого в другом виджете), с её
+   прямоугольником, и `dropped_on: Option<NodeId | usize>` на отпускании.
+   Лучше — через `egui::DragAndDrop` payload, тогда перенос между деревом и
+   таблицей работает без посредника.
+3. ☑ *(25.09.2026)* **Подсветка цели.** Опция `TreeConfig::drop_highlight` — рамка/заливка
+   `theme.accent` вокруг строки-цели (или «вставить между» линией), чтобы
+   потребитель не угадывал геометрию строк.
+4. ☑ *(25.09.2026)* **Двойной клик по раскрываемому узлу.** Сейчас он и раскрывает узел, и
+   даёт `double_clicked`. В хабе двойной клик по проекту = «открыть» —
+   нужен флаг `TreeConfig::double_click_toggles: bool` (по умолчанию `true`).
+
+**Обход в VectRE (пока нет API).** Нажатие ловится по `primary_pressed` +
+`events.hovered` (строка под указателем в этом кадре), перетаскивание
+начинается после сдвига на 6 px, цель — строка из `hovered` дерева (её
+проект) или вся таблица; подсвечивается рамкой вся панель-цель, у указателя
+— подпись «N → проект». Работает, но строку-цель не выделить, и начало
+drag определяется вне виджета (нажатие на полосе прокрутки отсекается только
+тем, что `hovered` там пуст).
+
+**Сделано (egui-custom-mods, 2026-09-25).** Ветка `feat/rows-dnd`.
+Перетаскивание — **opt-in** (как `text_editable`): по умолчанию выключено и
+как источник, и как цель; без флагов поведение и стоимость кадра прежние.
+**Что включить в хабе:** у дерева проектов и у таблицы свободных семплов —
+`drag_rows: true` (строки тащатся) и `accept_drops: true` (принимает сброс);
+у дерева ещё `double_click_toggles: false`.
+
+- ☑ 1. **Начало drag.** `TableConfig::drag_rows` / `TreeConfig::drag_rows`
+  (`false`). `TableEvents::drag_started: Option<usize>` /
+  `TreeEvents::drag_started: Option<NodeId>` — один кадр, после порога egui
+  (`Response::drag_started`, т. е. `is_decidedly_dragging`) и только если
+  нажатие было внутри строки: полоса прокрутки, заголовок, ресайзер колонок и
+  редактируемая строка drag не начинают. `dragging: bool` — пока кнопка
+  зажата (Esc снимает). Запрет по строкам — `TableRow::draggable()` /
+  `TreeNode::draggable()` (по умолчанию `true`), в хабе — `false` у проектов,
+  если их не переносят.
+- ☑ 2. **Цель сброса через `egui::DragAndDrop`.** Источник кладёт
+  `egui_vtable::RowDragPayload { source: Id, items: DragItems }`
+  (`DragItems::Rows(Vec<usize>)` — индексы `rows` в порядке отображения;
+  `DragItems::Nodes(Vec<u64>)` — `NodeId::to_u64()`, обратно —
+  `egui_vtree::dragged_nodes(&p)`); если строку взяли из выделения —
+  тащится всё выделение (только видимые строки/узлы). Цель
+  (`accept_drops: true`) видит payload **любого** источника — дерево ↔
+  таблица без посредника. События цели: `drop_hover: Option<(id, Rect)>`,
+  `drop_position: Option<DropPosition>`, `dropped_on: Option<id>` (на
+  отпускании), `drop_over: bool` (сброс здесь возможен — можно подсветить
+  панель), `dropped: bool` (отпустили над телом; `dropped_on == None` —
+  пустое место под строками), `drop_payload: Option<Arc<RowDragPayload>>`.
+  Фильтр источников и запрет строк — `accepts_drop(&payload, pos) -> bool`
+  у `TableRow`/`TreeNode` (`payload.source` — `id` виджета-источника):
+  запрещённая строка — отметка «нельзя», курсор `NoDrop`, `dropped_on` не
+  приходит. Своя перетаскиваемая строка — не цель; у дерева — ещё и своё
+  поддерево (цикл). Автопрокрутка у краёв тела; кадры — только пока едет,
+  после drag — ни одного лишнего.
+- ☑ 3. **Подсветка и позиция.** `drop_highlight: bool` (`true`),
+  `drop_positions: DropPositions { before, into, after }` — у таблицы
+  `BETWEEN`, у дерева `ALL`. Зоны: с `into` и соседями — верхняя/нижняя
+  четверть «перед»/«после», середина «внутрь»; без `into` — половины.
+  «Внутрь» у дерева — только раскрываемым узлам или
+  `TreeNode::accepts_children() == true` (пустой проект); у листа середина
+  делится на «перед»/«после». Цвета — новые `TableTheme::drop_target`
+  (рамка+заливка / линия «между», у дерева линия от отступа узла) и
+  `TableTheme::drop_denied`; мост `egui_theme_kit::widgets::table_theme`
+  берёт `accent` / `danger` (≥ 3:1 к фону во всех паках).
+  Применить сброс в дереве — `TreeArena::move_node(id, target, pos)`
+  (соседом перед/после или последним ребёнком; цикл — `false`) или
+  `reparent_at(id, parent, index)`.
+- ☑ 4. **`TreeConfig::double_click_toggles: bool`** (`true`): при `false`
+  двойной клик по раскрываемому узлу даёт только `double_clicked`;
+  треугольник и ←/→ раскрывают по-прежнему.
+
+**Как VectRE убрать обход.** В `crates/vect-ui/src/project_hub/`:
+1. Удалить ручное начало drag (`primary_pressed` + `events.hovered` + порог
+   6 px) и своё хранение «что тащим» — источник теперь `drag_started` /
+   `dragging`, данные — `ev.drop_payload` (или
+   `egui::DragAndDrop::payload::<RowDragPayload>(ctx)`).
+2. Включить `drag_rows: true`, `accept_drops: true` у дерева и таблицы; у
+   дерева `double_click_toggles: false` (двойной клик по проекту = «открыть»).
+3. Цель — не «строка из `hovered`», а `ev.dropped_on` + `ev.drop_position`
+   (дерево: сброс семпла на проект — `Into`; `accepts_children() == true` у
+   проектов, чтобы и пустой принимал; таблица: `ev.dropped`, в т. ч. в пустое
+   место). Какой источник разрешён — в `accepts_drop` по `payload.source`
+   (например, таблица принимает только `Id` дерева проектов).
+4. Убрать рамку всей панели-цели и подпись у указателя, если хватит
+   встроенной подсветки строки (`drop_highlight`); подсветить панель
+   целиком можно по `ev.drop_over`.
+Тесты крейтов: `egui-vtable/tests/dnd.rs` (16), `egui-vtree/tests/dnd.rs`
+(12, включая дерево → таблица и таблица → дерево в одном кадре-сценарии),
+`egui-vtree` `reparent_at_and_move_node`, мост —
+`table_bridge_drop_colors_are_visible`.

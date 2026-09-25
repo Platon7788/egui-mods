@@ -128,6 +128,63 @@ Same defaults as `TableConfig` where applicable:
   `keyboard_nav: true`, `copy_to_clipboard: true`, `text_editable: false`,
   `auto_scroll_on_append: false`, `snap_scroll: true`,
   `columns_menu_title: "Колонки"`.
+- `double_click_toggles: true` — a double click on an expandable node
+  toggles it; with `false` it only reports `double_clicked` (double click =
+  "open"), the triangle and ←/→ still toggle.
+- Drag & drop (off by default): `drag_rows: false`, `accept_drops: false`,
+  `drop_positions: DropPositions::ALL`, `drop_highlight: true`.
+
+## Drag & drop
+
+Same model as in `egui-vtable` (see its README): opt-in, one typed payload
+`RowDragPayload` in `egui::DragAndDrop`, so tree ↔ table and tree ↔ tree
+work without glue code.
+
+| Option | Default | Meaning |
+|--------|---------|---------|
+| `TreeConfig::drag_rows` | `false` | nodes are a drag source (the selection if the pressed node is selected); payload `DragItems::Nodes`, in flat-view order |
+| `TreeConfig::accept_drops` | `false` | the tree is a drop target for any `RowDragPayload` |
+| `TreeConfig::drop_positions` | `ALL` | `before` / `into` / `after`; the before/after line starts at the node's indent |
+| `TreeConfig::drop_highlight` | `true` | target frame / line in `TableTheme::drop_target`, forbidden node in `drop_denied` |
+| `TreeNode::draggable()` | `true` | per-node veto for starting a drag |
+| `TreeNode::accepts_children()` | `false` | a non-expandable node may still take *into* drops (an empty container) |
+| `TreeNode::accepts_drop(payload, pos)` | `true` | per-node veto; filter sources by `payload.source` |
+
+Built-in rules: *into* is offered only for expandable nodes (children or
+`set_expandable(true)`) or `accepts_children()` — on a leaf the row is split
+into *before* / *after* halves; a node can never be dropped on itself or
+inside its own subtree (cycle); Esc cancels. Autoscroll near the edges,
+`NoDrop` cursor on forbidden nodes, no frames after the drag ends.
+
+Events (`TreeEvents`): `drag_started: Option<NodeId>`, `dragging`,
+`drop_hover: Option<(NodeId, Rect)>`, `drop_position`, `dropped_on:
+Option<NodeId>`, `drop_over`, `dropped`, `drop_payload`. Applying a drop is
+one call — `TreeArena::move_node(id, target, pos)` (before/after = sibling,
+into = last child; refuses cycles); `TreeArena::reparent_at(id, parent,
+index)` for arbitrary positions. `dragged_nodes(&payload)` turns the
+payload back into `NodeId`s.
+
+```rust
+// Tree of projects ↔ table of free samples. Projects take samples only.
+impl TreeNode for Entry {
+    // …
+    fn accepts_children(&self) -> bool { self.is_project() }      // empty projects too
+    fn draggable(&self) -> bool { !self.is_project() }            // only samples move
+}
+
+let cfg = TreeConfig { drag_rows: true, accept_drops: true, double_click_toggles: false, ..Default::default() };
+let ev = virtual_tree(ui, egui::Id::new("projects"), &mut arena, &cols, &cfg, &theme, &mut st);
+if let (Some(target), Some(pos), Some(p)) = (ev.dropped_on, ev.drop_position, &ev.drop_payload) {
+    if let Some(nodes) = dragged_nodes(p) {
+        for n in nodes { let _ = arena.move_node(n, target, pos); }
+    } else if let Some(rows) = p.rows() {
+        // samples from the free table → new nodes under/around `target`
+    }
+}
+```
+
+`examples/demo.rs` — toggle "drag & drop": move nodes inside the tree and
+to/from the "Свободные" table on the right.
 
 ## Performance
 

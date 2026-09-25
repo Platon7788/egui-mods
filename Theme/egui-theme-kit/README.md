@@ -82,7 +82,9 @@ Selection, hover and mixing come from the core
 (`ThemePalette::selection_fill`, `hover_overlay`, `egui_theme::mix`) — the
 same values as in `egui::Visuals`. Text: `ink` — primary, `ink_dim` —
 secondary (column headers), `muted` — dimmed; all ≥ 4.5:1 on the pack
-backgrounds (test `packs_meet_wcag_text_contrast`).
+backgrounds (test `packs_meet_wcag_text_contrast`). Table/tree row
+drag & drop: `drop_target` — `accent`, `drop_denied` — `danger`, both
+≥ 3:1 on the table background (test `table_bridge_drop_colors_are_visible`).
 
 ## Backdrop canvas
 

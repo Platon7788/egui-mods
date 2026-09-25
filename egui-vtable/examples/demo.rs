@@ -1,13 +1,17 @@
 //! Демо `egui-vtable`: 100 000 строк, сортировка, фильтр, ресайз колонок,
 //! разные типы ячеек (Text / Icon / Checkbox / Button), измеритель FPS.
+//!
+//! Drag & drop (флажок «drag & drop», opt-in): строки — и мультивыделение
+//! — перетаскиваются и вставляются «перед»/«после» строки-цели (линия
+//! цвета `TableTheme::drop_target`), у краёв таблица прокручивается сама.
 
 use std::cmp::Ordering;
 
 use eframe::egui;
 use egui::{Color32, FontId, Id};
 use egui_vtable::{
-    Align, CellKind, ColumnDef, RowStyle, Selection, Sizing, TableConfig, TableEvents, TableRow,
-    TableState, TableTheme, virtual_table,
+    Align, CellKind, ColumnDef, DropPosition, RowStyle, Selection, Sizing, TableConfig,
+    TableEvents, TableRow, TableState, TableTheme, virtual_table,
 };
 
 #[derive(Clone)]
@@ -255,6 +259,12 @@ impl eframe::App for App {
                 ui.checkbox(&mut self.cfg.resizable, "resize");
                 ui.checkbox(&mut self.cfg.hover, "hover");
                 ui.checkbox(&mut self.cfg.row_bg, "zebra");
+                // Перетаскивание — opt-in: источник и цель включаются вместе.
+                let mut dnd = self.cfg.drag_rows;
+                if ui.checkbox(&mut dnd, "drag & drop").changed() {
+                    self.cfg.drag_rows = dnd;
+                    self.cfg.accept_drops = dnd;
+                }
                 if let Some(ev) = &self.last {
                     if let Some(i) = ev.clicked {
                         ui.colored_label(Color32::LIGHT_BLUE, format!("click #{i}"));
@@ -297,9 +307,41 @@ impl eframe::App for App {
                     self.version = self.version.wrapping_add(1);
                 }
             }
+            // Сброс своих строк: перенос пачки перед/после цели (пустое
+            // место под строками — в конец).
+            if ev.dropped
+                && let Some(moved) = ev.drop_payload.as_deref().and_then(|p| p.rows())
+            {
+                let at = match (ev.dropped_on, ev.drop_position) {
+                    (Some(t), Some(DropPosition::After)) => t + 1,
+                    (Some(t), _) => t,
+                    (None, _) => self.rows.len(),
+                };
+                move_rows(&mut self.rows, moved, at);
+                self.state.clear_selection();
+                self.version = self.version.wrapping_add(1);
+            }
             self.last = Some(ev);
         });
     }
+}
+
+/// Перенести строки `moved` (индексы источника, в порядке пачки) на
+/// место перед исходной строкой `at` (`at == len` — в конец).
+fn move_rows(rows: &mut Vec<Row>, moved: &[usize], at: usize) {
+    let mut take: Vec<usize> = moved.iter().copied().filter(|&i| i < rows.len()).collect();
+    take.sort_unstable();
+    take.dedup();
+    // Место вставки после изъятия: минус изъятые строки выше `at`.
+    let at = at.min(rows.len()) - take.iter().filter(|&&i| i < at).count();
+    let mut block: Vec<(usize, Row)> = Vec::with_capacity(take.len());
+    for &i in take.iter().rev() {
+        block.push((i, rows.remove(i)));
+    }
+    // Порядок пачки — как в payload (порядок отображения).
+    block.sort_by_key(|(i, _)| moved.iter().position(|m| m == i));
+    let at = at.min(rows.len());
+    rows.splice(at..at, block.into_iter().map(|(_, r)| r));
 }
 
 fn main() -> eframe::Result<()> {

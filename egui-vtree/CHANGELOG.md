@@ -2,6 +2,42 @@
 
 ## Не выпущено
 
+### Добавлено (перетаскивание узлов — заявка VectRE 25.09.2026)
+
+- Drag & drop узлов на общем коде `egui_vtable::dnd`, **opt-in**:
+  `TreeConfig::drag_rows` / `accept_drops` (`false`), `drop_positions`
+  (`DropPositions::ALL`), `drop_highlight` (`true`). Payload —
+  `RowDragPayload` с `DragItems::Nodes` (выделение в порядке плоского вида
+  или один узел), поэтому перенос дерево ↔ таблица и дерево ↔ дерево
+  работает без посредника.
+- `TreeEvents`: `drag_started: Option<NodeId>`, `dragging`,
+  `drop_hover: Option<(NodeId, Rect)>`, `dropped_on: Option<NodeId>`,
+  `drop_position: Option<DropPosition>`, `drop_over`, `dropped`,
+  `drop_payload`.
+- `TreeNode`/`TreeNodeCtx`: `draggable()` (`true`), `accepts_children()`
+  (`false`; «внутрь» разрешено раскрываемым узлам и контейнерам без детей),
+  `accepts_drop(payload, pos)` (`true`).
+- Встроено: «внутрь» листа нет — его строка делится на «перед»/«после»;
+  узел нельзя сбросить в себя и своё поддерево (цикл); линия «между»
+  начинается от отступа узла; `NoDrop` на запрещённых; Esc; автопрокрутка у
+  краёв; ни одного кадра после drag.
+- `dragged_nodes(&RowDragPayload) -> Option<Vec<NodeId>>`.
+- `TreeArena::move_node(id, target, DropPosition)` — применить сброс одной
+  строкой (соседом перед/после, последним ребёнком), с отказом на цикл;
+  `TreeArena::reparent_at(id, parent, index)` — перенос на позицию.
+  `reparent` — через него же (поведение прежнее).
+- `TreeConfig::double_click_toggles: bool` (`true`): при `false` двойной
+  клик по раскрываемому узлу даёт только `double_clicked`, треугольник и
+  ←/→ по-прежнему раскрывают.
+- Реэкспорт `DragItems`, `DropPosition`, `DropPositions`, `RowDragPayload`.
+- Демо: флажки «drag & drop» и «двойной клик раскрывает»; таблица
+  «Свободные» справа — перенос дерево ↔ таблица.
+- Тесты `tests/dnd.rs` (12): умолчания, флаги выключены — без изменений,
+  порог drag и payload узлов, `draggable`, зоны и «внутрь» только у
+  контейнеров, защита от циклов, фильтр источников, дерево → таблица и
+  таблица → дерево, мультивыделение, линия от отступа, `double_click_toggles`,
+  автопрокрутка + Esc + тишина; `reparent_at_and_move_node` в арене.
+
 ### Добавлено (внешняя маска узлов)
 
 - `TreeState::set_node_mask(Option<Arc<[bool]>>)` / `node_mask()` — паритет
