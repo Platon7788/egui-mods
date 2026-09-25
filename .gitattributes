@@ -1,0 +1,10 @@
+# Рабочие файлы — всегда LF, независимо от глобального core.autocrlf:
+# rustfmt.toml требует newline_style = "Unix", а autocrlf=true писал CRLF
+# при каждом переключении ветки/слиянии и ронял `cargo fmt --check`.
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.ico binary
+*.ttf binary
+*.otf binary
+*.prof binary
