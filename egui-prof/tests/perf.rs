@@ -8,9 +8,16 @@
 //!
 //! Время кадра — `Context::run` панели (раскладка, отрисовка в список
 //! фигур); тесселяция и GPU — забота приложения и в замер не входят.
+//!
+//! Замеры идут строго по одному (общий замок [`serial`]): параллельно
+//! (по умолчанию тесты одного бинарника идут в несколько потоков) они
+//! делят ядра и память и показывают в разы худшие числа — так однажды
+//! «приём 7 с» и «таймлайн 6 мс» приняли за регрессию, хотя по одному
+//! было ≈ 1,2 с и ≈ 0,6 мс.
 
 mod common;
 
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use common::frame;
@@ -121,6 +128,12 @@ fn hot_thread(zones: u32) -> Capture {
     cap
 }
 
+/// Замок замеров: держится весь тест, чтобы замеры не шли параллельно.
+fn serial() -> MutexGuard<'static, ()> {
+    static SERIAL: Mutex<()> = Mutex::new(());
+    SERIAL.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 fn median(mut v: Vec<Duration>) -> Duration {
     v.sort_unstable();
     v[v.len() / 2]
@@ -209,6 +222,7 @@ fn run(label: &str, cap: &Capture) {
 #[test]
 #[ignore = "замер: release, --ignored --nocapture"]
 fn ten_million_zones_sixteen_busy_threads_1080p() {
+    let _serial = serial();
     let t = Instant::now();
     let cap = busy_capture(16, 60, 10_000);
     println!(
@@ -223,6 +237,7 @@ fn ten_million_zones_sixteen_busy_threads_1080p() {
 #[test]
 #[ignore = "замер: release, --ignored --nocapture"]
 fn ten_million_zones_in_one_hot_thread_1080p() {
+    let _serial = serial();
     let t = Instant::now();
     let cap = hot_thread(10_000_000);
     println!("1 поток: {} зон, приём {:?}", cap.zone_count(), t.elapsed());
@@ -236,6 +251,7 @@ fn ten_million_zones_in_one_hot_thread_1080p() {
 #[test]
 #[ignore = "замер: release, --ignored --nocapture"]
 fn live_ingest_with_retention_per_frame() {
+    let _serial = serial();
     use prof_core::Retention;
     let threads = 16u32;
     let leaves = 10_000u32;
@@ -350,6 +366,7 @@ fn busy_blocks(threads: u32, leaves_per_frame: u32) -> impl FnMut(u32) -> Vec<Ve
 #[test]
 #[ignore = "замер: release, --ignored --nocapture"]
 fn live_collector_keeps_ui_frames_short_under_load() {
+    let _serial = serial();
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
