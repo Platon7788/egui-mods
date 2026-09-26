@@ -2,7 +2,11 @@
 //! `#[global_allocator]` показывает свою же запись в панели — выделения
 //! самой панели (кадр `prof_view` / `ProfPanel::show`, фоновые расчёты
 //! видов) в учёт памяти программы не попадают: кадр идёт под
-//! `prof_core::mem::quiet()`, поток `egui-prof-jobs` «тихий».
+//! `prof_core::mem::quiet()`, поток `egui-prof-jobs` «тихий». И учёт
+//! цел: освобождения пишутся всегда (и на «тихом» участке, и потоком
+//! анализа), выделения панели — внутренние блоки, их освобождение молчит
+//! — ни «освобождений без выделения», ни потерянных освобождений
+//! (`MemIntegrity`, аудит фазы 6).
 //!
 //! Отдельный бинарь: глобальный аллокатор и `install` — один на процесс.
 
@@ -35,6 +39,18 @@ fn panel_frames_write_no_memory_events() {
     let p = Profiler::new();
     p.set_enabled(true);
     let p = install(p).expect("install");
+    // Сценарий — на потоке, созданном после установки: блоки харнесса,
+    // выделенные до неё, он освобождает только на старте (см. прогрев), и
+    // счётчики целостности считают панель.
+    std::thread::Builder::new()
+        .name("quiet-test".into())
+        .spawn(move || scenario(&p))
+        .expect("поток")
+        .join()
+        .expect("без паники");
+}
+
+fn scenario(p: &Profiler) {
     let mut coll = Collector::new(p.clone());
     let _ = coll.update();
 
@@ -56,6 +72,11 @@ fn panel_frames_write_no_memory_events() {
     st.set_view(ProfView::Memory);
     let mut panel = ProfPanel::new(Id::new("panel")).with_collector(Collector::new(p.clone()));
     panel.state.set_view(ProfView::Memory);
+    // Счётчики целостности — после прогрева (первые кадры): блоки,
+    // выделенные до установки профайлера (учёт ещё не писал), освобождаются
+    // на старте потока и засчитываются «освобождениями до начала учёта»
+    // с задержкой рубежа (два целых слива) — это не про панель.
+    let mut before = None;
 
     // Id — до зоны: `Id::new` в отладочной сборке egui хранит строку
     // (выделение программы, а не панели).
@@ -77,7 +98,13 @@ fn panel_frames_write_no_memory_events() {
             std::hint::black_box(vec![7u8; 4096]);
         });
         frames += 1;
-        if frames >= 5 && !st.analysis_busy() && st.analysis_quiescent() {
+        // Живая история, как у приложения: слив на кадр (рубеж сирот
+        // движется целыми сливами).
+        let _ = coll.update();
+        if frames == 3 {
+            before = Some(coll.capture().mem().integrity());
+        }
+        if frames >= 8 && !st.analysis_busy() && st.analysis_quiescent() {
             break;
         }
         assert!(Instant::now() < deadline, "фоновый расчёт завис");
@@ -85,6 +112,7 @@ fn panel_frames_write_no_memory_events() {
     }
     assert!(st.memory_report().is_some(), "отчёт посчитан в фоне");
 
+    let _ = coll.update();
     let _ = coll.update();
     let c = coll.capture();
     let control = location(c, "control").expect("зона control");
@@ -95,16 +123,19 @@ fn panel_frames_write_no_memory_events() {
         in_control >= 2 * frames,
         "контроль записан: {in_control} событий за {frames} кадров"
     );
+    // Выделений в кадре панели нет (внутренние блоки). Освобождения там
+    // быть могут и должны писаться: блоки программы (egui, контекст),
+    // которые кадр панели освобождает, иначе остались бы ложными утечками.
     let in_panel: Vec<_> = m
         .events()
         .iter()
-        .filter(|e| e.callsite == panel_zone)
+        .filter(|e| e.callsite == panel_zone && e.is_alloc())
         .take(8)
         .copied()
         .collect();
     assert!(
         in_panel.is_empty(),
-        "кадр панели пишет память: {in_panel:?}"
+        "кадр панели пишет выделения: {in_panel:?}"
     );
     // Поток фоновых расчётов — «тихий»: его записей нет вовсе.
     for lane in c.lanes() {
@@ -114,4 +145,19 @@ fn panel_frames_write_no_memory_events() {
         c.lane(e.thread)
             .is_none_or(|l| l.name() != "egui-prof-jobs")
     }));
+    // Целостность учёта: панель и поток анализа не дают ни освобождений
+    // без выделения (их блоки — внутренние, освобождение молчит), ни
+    // потерянных освобождений.
+    let before = before.expect("прогрев");
+    let after = m.integrity();
+    assert_eq!(
+        after.unknown_frees - before.unknown_frees,
+        0,
+        "освобождения без выделения: {after:?}"
+    );
+    assert_eq!(
+        after.missed_frees - before.missed_frees,
+        0,
+        "потерянные освобождения: {after:?}"
+    );
 }
