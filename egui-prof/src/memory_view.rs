@@ -1101,10 +1101,11 @@ fn pool_combo(ui: &mut Ui, id: Id, cap: &Capture, theme: &ProfTheme, pool: &mut 
 /// Потери, делающие запись памяти неполной: `(событий, блоков)`
 /// потеряно; `None` — запись полная. Утечки и итоги при потерях неточны:
 /// освобождение могло потеряться, а выделение — остаться «живым».
-pub(crate) fn mem_loss(cap: &Capture, r: &MemoryReport) -> Option<(u64, u64)> {
-    let _ = r;
-    let i = cap.integrity();
-    (i.dropped_events > 0 || i.lost_blocks > 0).then_some((i.dropped_events, i.lost_blocks))
+pub(crate) fn mem_loss(_cap: &Capture, r: &MemoryReport) -> Option<(u64, u64)> {
+    // Только потери, задевшие учёт памяти (кончившиеся не раньше его
+    // первого события): потери зон до включения учёта утечкам не вредят.
+    let s = &r.summary;
+    (!s.recording_complete()).then_some((s.dropped_events, s.lost_blocks))
 }
 
 /// Текст предупреждения «запись неполная — N событий потеряно, утечки и
