@@ -1175,11 +1175,34 @@ fn summary_ui(
                 bytes(s.sample_bytes)
             )));
         }
+        // Освобождения блоков, выделенных до начала учёта (инициализация
+        // до `install`, пауза учёта), — не аномалия: нейтрально, мелко.
+        // Надпись не рвётся посреди строки: целиком переносится на
+        // следующую.
+        if s.pre_start_frees > 0 {
+            ui.add(
+                egui::Label::new(
+                    weak(format!(
+                        "{} {}",
+                        theme.s_mem_pre_start_frees, s.pre_start_frees
+                    ))
+                    .small(),
+                )
+                .extend(),
+            )
+            .on_hover_text(theme.s_mem_pre_start_frees_hint.as_ref());
+        }
+        // Аномалия: адрес уже встречался с начала учёта, а выделение
+        // блока не записано.
         if s.unknown_frees > 0 {
-            ui.label(weak(format!(
-                "{} {}",
-                theme.s_mem_unknown_frees, s.unknown_frees
-            )));
+            ui.add(
+                egui::Label::new(
+                    RichText::new(format!("{} {}", theme.s_mem_unknown_frees, s.unknown_frees))
+                        .color(theme.msg_warn),
+                )
+                .extend(),
+            )
+            .on_hover_text(theme.s_mem_unknown_frees_hint.as_ref());
         }
         if s.missed_frees > 0 {
             ui.label(weak(format!(

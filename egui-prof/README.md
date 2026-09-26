@@ -128,7 +128,23 @@ shows how to enable them and computes nothing.
   growth without return ("floor" of the last 120 frames) — a link to the
   run; "unknown fate", "unknown because of losses" (blocks of a thread
   that lost events — neither leaks nor live memory), byte sampling and
-  integrity notes when present.
+  integrity notes when present. Frees without a recorded allocation are
+  split in two:
+  - "freed, allocated before accounting started" (small, neutral,
+    `MemIntegrity::pre_start_frees`) — blocks allocated before `install`,
+    during a pause of accounting or before the start of the received
+    history (window, fonts, the profiler's own startup state) and freed
+    later. Not an error; their size is unknown, so they are skipped;
+  - "frees without an allocation" (warning color,
+    `MemIntegrity::unknown_frees`) — an anomaly: the address was already
+    seen after accounting started, so the block was allocated while
+    accounting was on and its allocation is missing (or the free is a
+    double free). A thread that lost events counts separately ("frees
+    without an allocation after losses").
+  The split follows the address history (SPEC §5.6): a block alive when
+  accounting starts occupies its address until its free, so before that
+  free the address is never seen; a never-seen address can therefore not
+  prove an anomaly and is counted as "before start" (no false anomalies).
 - **Zones** (`egui-vtable`, sortable): per call site — allocations,
   allocated, frees, freed, net (colored by sign), live count and bytes at
   the end of the window, max allocations in one frame. The selected row
@@ -433,11 +449,11 @@ colors (contrast), job panic / cancel.
   `prof-core` is ready; the view is not wired to it yet).
 - Memory stacks are shown as `module+0xoffset` until the viewer-side
   symbolization (phase 5b).
-- A block allocated by the application and freed or reallocated inside
-  the panel's frame (e.g. an egui buffer grown during `prof_view`) is not
-  seen as freed — the frame is quiet — and stays "live" until its address
-  is reused (then counted as a missed free). The other direction —
-  blocks allocated in the quiet frame and freed after it (egui drops the
-  frame's shapes after `prof_view` returns) — shows up only as "frees
-  without an allocation" (`MemIntegrity::unknown_frees`, skipped by the
-  analysis).
+- Frees of blocks allocated before accounting started cannot be sized
+  (the allocation was never recorded): they are counted
+  (`pre_start_frees`) and skipped. An anomaly at an address never seen
+  since the start (an allocation lost the very first time its address is
+  used) is indistinguishable from them and is counted there too.
+  (Blocks of the quiet panel frame are internal: their frees on any
+  thread are silent, and application blocks freed inside the frame are
+  recorded — `tests/quiet.rs`.)

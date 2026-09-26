@@ -506,8 +506,16 @@ pub struct ProfTheme {
     pub s_mem_uncertain: Cow<'static, str>,
     /// Учёт по выборке: «семплинг, шаг» (далее байты).
     pub s_mem_sampled: Cow<'static, str>,
-    /// Целостность: освобождений без выделения.
+    /// Целостность: освобождений без выделения после начала учёта
+    /// (аномалия; далее число).
     pub s_mem_unknown_frees: Cow<'static, str>,
+    /// Подсказка к [`ProfTheme::s_mem_unknown_frees`].
+    pub s_mem_unknown_frees_hint: Cow<'static, str>,
+    /// Целостность: освобождений блоков, выделенных до начала учёта (не
+    /// аномалия; далее число).
+    pub s_mem_pre_start_frees: Cow<'static, str>,
+    /// Подсказка к [`ProfTheme::s_mem_pre_start_frees`].
+    pub s_mem_pre_start_frees_hint: Cow<'static, str>,
     /// Целостность: потерянных освобождений.
     pub s_mem_missed_frees: Cow<'static, str>,
     /// Фильтр: все пулы.
@@ -1080,6 +1088,16 @@ impl ProfTheme {
             s_mem_uncertain: b("неизвестной судьбы"),
             s_mem_sampled: b("выборка, шаг"),
             s_mem_unknown_frees: b("освобождений без выделения"),
+            s_mem_unknown_frees_hint: b(
+                "Адрес уже встречался после начала учёта, а выделение блока не записано \
+                 (или освобождение повторное) — аномалия учёта. Такие освобождения пропущены.",
+            ),
+            s_mem_pre_start_frees: b("освобождено выделенных до начала учёта"),
+            s_mem_pre_start_frees_hint: b(
+                "Блоки выделены до начала учёта (до install, в паузе учёта, до начала \
+                 принятой истории) и освобождены при учёте: размер неизвестен, в ряды \
+                 и сводку не входят. Не ошибка.",
+            ),
             s_mem_missed_frees: b("потерянных освобождений"),
             s_all_pools: b("Все пулы"),
             s_mem_tab_callsites: b("Зоны"),

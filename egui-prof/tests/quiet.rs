@@ -147,11 +147,14 @@ fn scenario(p: &Profiler) {
     }));
     // Целостность учёта: панель и поток анализа не дают ни освобождений
     // без выделения (их блоки — внутренние, освобождение молчит), ни
-    // потерянных освобождений.
+    // потерянных освобождений. Оба вида сирот: записанное освобождение
+    // внутреннего блока по новому адресу выглядит как освобождение блока,
+    // выделенного до начала учёта (`pre_start_frees`).
     let before = before.expect("прогрев");
     let after = m.integrity();
     assert_eq!(
-        after.unknown_frees - before.unknown_frees,
+        (after.unknown_frees - before.unknown_frees)
+            + (after.pre_start_frees - before.pre_start_frees),
         0,
         "освобождения без выделения: {after:?}"
     );
