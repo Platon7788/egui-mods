@@ -2,6 +2,12 @@
 
 ## Не выпущено
 
+- `table_theme`: подпись у указателя при перетаскивании строк/узлов
+  (`drag_label` в `egui-vtable`/`egui-vtree`) рисуется существующими
+  цветами (`fg` на `bg`, рамка `drop_target`/`drop_denied`) — новых полей
+  нет; контраст проверяет `table_bridge_drag_label_is_readable` (текст
+  ≥ 4.5:1, рамка ≥ 3:1 во всех паках).
+
 - `prof_theme`: строки панели вынесены из цветов темы в
   `egui_prof::ProfStrings` (`ProfTheme::strings`); мост их не трогает —
   язык выбирает приложение (`prof_theme(p).with_strings(ProfStrings::en())`

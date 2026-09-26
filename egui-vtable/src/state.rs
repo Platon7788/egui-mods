@@ -75,7 +75,21 @@ pub struct TableState {
     pub(crate) sel_checked: Option<(u64, usize)>,
     /// Что взято в перетаскивание этой таблицей: для отбраковки своих строк
     /// как цели сброса без поиска по payload (O(1) вместо O(k)).
-    pub(crate) drag_origin: Option<DragOrigin>,
+    pub(crate) drag_origin: Option<OwnDrag>,
+}
+
+/// Перетаскивание, начатое этой таблицей.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OwnDrag {
+    /// Откуда взяты строки — верно, пока `rows_version` тот же.
+    pub(crate) origin: DragOrigin,
+    /// `rows_version` на начало drag. Сменился — индексы `origin` и
+    /// payload указывают на другие строки; свои узнаются по `keys`.
+    pub(crate) version: u64,
+    /// Ключи ([`crate::TableRow::key`]) перетаскиваемых строк; `None` —
+    /// ключи есть не у всех: после смены версии своих строк не узнать, и
+    /// отбраковку решает `accepts_drop` потребителя.
+    pub(crate) keys: Option<crate::dnd::DragKeys>,
 }
 
 /// Источник текущего перетаскивания таблицы.

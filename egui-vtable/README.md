@@ -146,7 +146,9 @@ Row-level hooks (both traits):
 - `key()` — stable row key (id, address): when `rows_version` changes the
   selection and the cursor are re-resolved by key, so collapsing a group or
   an external filter never moves the selection to a foreign row.
-  `TableState::remap_selection(f)` does it manually for any mapping.
+  `TableState::remap_selection(f)` does it manually for any mapping. The
+  same key recognises the table's own dragged rows if `rows_version`
+  changes mid-drag (see [Drag & drop](#drag--drop)).
 - `hover_text(col)` — tooltip for a cell; `TableEvents::hovered` reports
   the `(row, col)` under the pointer either way.
 
@@ -196,6 +198,8 @@ hit-tests, no payload, no repaints. Both sides use one typed payload in
 | `TableConfig::drop_highlight` | `true` | insertion line / target frame in `TableTheme::drop_target`, forbidden row frame in `TableTheme::drop_denied` |
 | `TableRow::draggable()` | `true` | per-row veto for starting a drag |
 | `TableRow::accepts_drop(payload, pos)` | `true` | per-row veto for a drop; the place to filter sources by `payload.source` |
+| `TableRow::accepts_drop_empty(payload)` | `true` | veto for a drop into the **empty space below the rows** (an associated fn — there is no row; `TableRowCtx` gets `ctx`) |
+| `TableRow::drag_label(payload, hover)` | `None` | text next to the pointer while dragging over this table (off by default) |
 
 Payload: `RowDragPayload { source: Id, items: DragItems }`, where `source`
 is the `id` passed to `virtual_table` / `virtual_tree` and `items` is
@@ -215,8 +219,9 @@ Events (`TableEvents`):
   `RowDragPayload` drag, with its screen rect and `Before` / `Into` /
   `After`.
 - `dropped_on: Option<usize>` — released over an allowed row (same frame
-  as `drop_position`); `dropped: bool` — released over the table body (a
-  row or the empty space below the rows, then `dropped_on == None`).
+  as `drop_position`); `dropped: bool` — released over an allowed place in
+  the table body (a row, or the empty space below the rows — then
+  `dropped_on == None`).
 - `drop_over: bool` — a drop is possible here (e.g. to highlight the whole
   panel); `drop_payload: Option<Arc<RowDragPayload>>` — the payload during
   `drop_over` / `dropped`.
@@ -227,6 +232,64 @@ the `NoDrop` cursor and never yields `dropped_on`. Esc cancels the drag (no
 drop). Near the top/bottom edge of the body the table autoscrolls (faster
 closer to the edge); it requests frames only while it actually scrolls, and
 not a single extra frame after the drag ends.
+
+**Empty space below the rows** (or the whole body of an empty table) is a
+target of its own, ruled by `accepts_drop_empty(payload)` (in
+`TableRowCtx<C>` — `accepts_drop_empty(ctx, payload)`; an associated
+function, since there is no row there):
+
+- `true` (the default) — the empty zone, from the bottom of the last row to
+  the bottom of the body, gets the `drop_target` frame (with
+  `drop_highlight`), the cursor is `Grabbing`, `drop_over` is set and a
+  release gives `dropped` with `dropped_on == None`;
+- `false` — the zone gets the `drop_denied` frame, the cursor is `NoDrop`,
+  and neither `drop_over` nor `dropped` is reported.
+
+The default is "allowed" on purpose: that is how the empty space behaved
+before the hook existed, and consumers already handle `dropped` with
+`dropped_on == None` as "append to the end". A "denied" default would
+silently turn those drops into no-ops; the widget cannot know the rule, so
+the veto is the consumer's opt-out.
+
+**Rebuilding `rows` during a drag.** The table remembers where its own drag
+came from (a single row index or "the selection") together with the
+`rows_version` at drag start and the `key()`s of the dragged rows. While
+`rows_version` is unchanged, own rows are recognised by that origin (O(1)).
+Once `rows_version` changes (the rows were rebuilt, indices may now point to
+other rows), own rows are recognised **by key**: a row is "own" iff its
+`key()` is among the keys captured at drag start. Rows without `key()` can't
+be recognised after a rebuild — no row is rejected as "own" then, and
+`accepts_drop` decides. Note that the payload (`DragItems::Rows`) still
+holds the indices of the rows **at drag start**; if you rebuild during a
+drag, map them through your own model (e.g. capture ids on
+`drag_started`).
+
+**Label next to the pointer** — `drag_label(payload, hover) ->
+Option<String>` (`TableRowCtx`: `drag_label(ctx, payload, hover)`), `None`
+by default. `hover: DropHover<'_, Self, usize>` tells what is under the
+pointer: `row: Option<(&row, index)>` (`None` — the empty space),
+`position: Option<DropPosition>` and `allowed: bool`. The label is painted
+by the target table on the `Tooltip` layer, below-right of the pointer and
+kept inside the window: background `TableTheme::bg`, text
+`TableTheme::fg` in `font_ui`, border `drop_target` / `drop_denied` by
+`allowed` — no new theme colors. It is shown only while the button is held
+over the table body.
+
+```rust
+fn drag_label(ctx: &Hub, p: &RowDragPayload, hover: DropHover<'_, Self, usize>) -> Option<String> {
+    Some(match (hover.allowed, hover.row) {
+        (false, _) => "can't drop here".into(),
+        (true, Some((row, _))) => format!("{} → {}", p.len(), row.name(ctx)),
+        (true, None) => format!("{} → free samples", p.len()),
+    })
+}
+```
+
+**Known platform limitation — files from the OS file manager.** egui's
+`hovered_files` / `dropped_files` are not routed through this machinery:
+on Windows winit sends no `CursorMoved` during an OLE drag, so the row under
+the pointer is unknown while files hover over the window. Handle external
+files yourself (e.g. drop into the selected row).
 
 ```rust
 // Only samples dragged from the "projects" tree may be dropped here.

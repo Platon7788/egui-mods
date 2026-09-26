@@ -19,7 +19,7 @@ pub use api::{
     Align, Borders, CellKind, CellStyle, ColumnDef, Dir, RowStyle, Selection, Sizing, TableConfig,
     TableEvents, TableRow, TableRowCtx, TableTheme,
 };
-pub use dnd::{DragItems, DropPosition, DropPositions, RowDragPayload};
+pub use dnd::{DragItems, DropHover, DropPosition, DropPositions, RowDragPayload};
 pub use index::IndexCache;
 pub use layout::{CELL_PAD_X, SORT_ARROW_W};
 pub use paint::{

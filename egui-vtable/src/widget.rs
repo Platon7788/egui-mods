@@ -12,11 +12,11 @@
 use crate::api::{
     CellKind, ColumnDef, Selection, TableConfig, TableEvents, TableRow, TableRowCtx, TableTheme,
 };
-use crate::dnd::{self, DragItems, DropMark, RowDragPayload};
+use crate::dnd::{self, DragItems, DragKeys, DropHover, DropMark, DropPosition, RowDragPayload};
 use crate::index::ViewRef;
 use crate::layout::{CELL_PAD_X, accumulate_xs, compute_widths, sanitize_row_h};
 use crate::paint::{self, EditOutcome, SCROLLBAR_W};
-use crate::state::{DragOrigin, TableState};
+use crate::state::{DragOrigin, OwnDrag, TableState};
 use egui::{CornerRadius, DragAndDrop, Id, Key, Pos2, Rect, Sense, Ui, Vec2};
 use egui_mods_core::{clipper::VisibleRange, sanitize::finite_or, visible_rows};
 
@@ -291,13 +291,13 @@ fn draw_table<C: ?Sized, R: TableRowCtx<C>>(
     );
     finish_undrawn_editor(view, rows, cols, state, range, events);
     if let Some(src) = drag_from {
-        start_row_drag(ui, id, view, state, src);
+        start_row_drag(ui, id, view, rows, ctx, state, src);
         events.drag_started = Some(src);
     }
     events.dragging = cfg.drag_rows && dnd::own_drag_active(ui, id);
     let mark = if cfg.accept_drops {
         drop_target(
-            ui, id, view, rows, ctx, cfg, state, body_rect, row_h, origin, scroll_y, events,
+            ui, id, view, rows, ctx, cfg, theme, state, body_rect, row_h, origin, scroll_y, events,
         )
     } else {
         None
@@ -691,8 +691,17 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>>(
 
 /// Начать перетаскивание со строки `src`: payload — выделение (в порядке
 /// отображения, только прошедшие фильтр строки), если строку взяли из
-/// него, иначе одна эта строка.
-fn start_row_drag(ui: &Ui, id: Id, view: ViewRef<'_>, state: &mut TableState, src: usize) {
+/// него, иначе одна эта строка. Запоминает происхождение, версию строк и
+/// ключи перетаскиваемых (для пересборки строк посреди drag).
+fn start_row_drag<C: ?Sized, R: TableRowCtx<C>>(
+    ui: &Ui,
+    id: Id,
+    view: ViewRef<'_>,
+    rows: &[R],
+    ctx: &C,
+    state: &mut TableState,
+    src: usize,
+) {
     let (items, origin) = if state.is_selected(src) {
         let mut v = Vec::with_capacity(state.selection.len());
         if view.is_ascending() {
@@ -709,7 +718,13 @@ fn start_row_drag(ui: &Ui, id: Id, view: ViewRef<'_>, state: &mut TableState, sr
     } else {
         (vec![src], DragOrigin::Single(src))
     };
-    state.drag_origin = Some(origin);
+    // Первая строка без ключа обрывает сбор — у таблиц без `key` это O(1).
+    let keys = DragKeys::collect(items.iter().map(|&i| rows.get(i).and_then(|r| r.key(ctx))));
+    state.drag_origin = Some(OwnDrag {
+        origin,
+        version: state.seen_version.unwrap_or_default(),
+        keys,
+    });
     DragAndDrop::set_payload(
         ui.ctx(),
         RowDragPayload {
@@ -719,9 +734,39 @@ fn start_row_drag(ui: &Ui, id: Id, view: ViewRef<'_>, state: &mut TableState, sr
     );
 }
 
-/// Цель сброса над телом таблицы: события `drop_*`, курсор, отметка для
-/// подсветки. Нельзя сбросить на свою перетаскиваемую строку и на строку с
-/// `accepts_drop == false` (курсор `NoDrop`, отметка «нельзя»).
+/// Строка `src` перетаскивается этой таблицей (`own` — payload наш).
+///
+/// Пока `rows_version` тот же, что на начало drag, — по происхождению
+/// (O(1)); сменился (потребитель пересобрал строки) — индексы уже чужие,
+/// своё узнаётся по ключам [`TableRowCtx::key`], а без ключей не
+/// узнаётся вовсе. Payload, положенный от имени таблицы кодом
+/// потребителя (происхождения нет), — поиском в payload.
+fn is_own_row<C: ?Sized, R: TableRowCtx<C>>(
+    state: &TableState,
+    rows: &[R],
+    ctx: &C,
+    payload: &RowDragPayload,
+    src: usize,
+) -> bool {
+    match &state.drag_origin {
+        Some(d) if state.seen_version == Some(d.version) => match d.origin {
+            DragOrigin::Single(s) => s == src,
+            DragOrigin::Selection => state.is_selected(src),
+        },
+        Some(d) => d.keys.as_ref().is_some_and(|keys| {
+            rows.get(src)
+                .and_then(|r| r.key(ctx))
+                .is_some_and(|k| keys.contains(k))
+        }),
+        None => payload.rows().is_some_and(|r| r.contains(&src)),
+    }
+}
+
+/// Цель сброса над телом таблицы: события `drop_*`, курсор, подпись у
+/// указателя, отметка для подсветки. Нельзя сбросить на свою
+/// перетаскиваемую строку, на строку с `accepts_drop == false` и в пустое
+/// место при `accepts_drop_empty == false` (курсор `NoDrop`, отметка
+/// «нельзя», ни `drop_over`, ни `dropped`).
 #[allow(clippy::too_many_arguments)]
 fn drop_target<C: ?Sized, R: TableRowCtx<C>>(
     ui: &Ui,
@@ -730,6 +775,7 @@ fn drop_target<C: ?Sized, R: TableRowCtx<C>>(
     rows: &[R],
     ctx: &C,
     cfg: &TableConfig,
+    theme: &TableTheme,
     state: &TableState,
     body_rect: Rect,
     row_h: f32,
@@ -740,45 +786,67 @@ fn drop_target<C: ?Sized, R: TableRowCtx<C>>(
     let frame = dnd::probe_drop(ui, body_rect, row_h, origin, scroll_y, view.len())?;
     let payload = &*frame.payload;
     let own = payload.source == id;
-    let is_own_row = |src: usize| {
-        own && match state.drag_origin {
-            Some(DragOrigin::Single(s)) => s == src,
-            Some(DragOrigin::Selection) => state.is_selected(src),
-            None => payload.rows().is_some_and(|r| r.contains(&src)),
-        }
-    };
-    // Строка под указателем: позиция по зонам, разрешение строкой.
-    let target = match frame.probe {
-        None => None,
+    // Под указателем: строка (позиция по зонам, разрешение строкой) или
+    // пустое место (разрешение типом строки).
+    let (row, position, rect, allowed) = match frame.probe {
+        None => (None, None, frame.empty, R::accepts_drop_empty(ctx, payload)),
         Some(probe) => {
             let src = view.get(probe.display)?;
             let pos = dnd::drop_position(cfg.drop_positions, probe.rect, probe.y);
             let ok = pos.filter(|&p| {
-                !is_own_row(src)
+                !(own && is_own_row(state, rows, ctx, payload, src))
                     && rows
                         .get(src)
                         .is_some_and(|r| r.accepts_drop(ctx, payload, p))
             });
-            match ok {
-                Some(p) => Some((src, probe.rect, p)),
-                None => {
-                    dnd::set_drop_cursor(ui, false);
-                    return cfg.drop_highlight.then_some(DropMark::Denied(probe.rect));
-                }
-            }
+            (Some(src), ok, probe.rect, ok.is_some())
         }
     };
-    dnd::set_drop_cursor(ui, true);
+    // Подпись у указателя — пока кнопка зажата (в кадре сброса не нужна).
+    if !frame.released
+        && let Some(text) = R::drag_label(
+            ctx,
+            payload,
+            DropHover {
+                row: row.and_then(|s| rows.get(s).map(|r| (r, s))),
+                position,
+                allowed,
+            },
+        )
+        && let Some(p) = ui.input(|i| i.pointer.hover_pos())
+    {
+        dnd::paint_drag_label(
+            ui.ctx(),
+            id,
+            p,
+            text,
+            theme.font_ui.clone(),
+            theme.fg,
+            theme.bg,
+            if allowed {
+                theme.drop_target
+            } else {
+                theme.drop_denied
+            },
+        );
+    }
+    dnd::set_drop_cursor(ui, allowed);
+    if !allowed {
+        return cfg.drop_highlight.then_some(DropMark::Denied(rect));
+    }
     events.drop_over = true;
     events.drop_payload = Some(frame.payload.clone());
     if frame.released {
         events.dropped = true;
-        events.dropped_on = target.map(|(src, _, _)| src);
+        events.dropped_on = row;
     }
-    let (src, rect, position) = target?;
-    events.drop_hover = Some((src, rect));
-    events.drop_position = Some(position);
-    cfg.drop_highlight.then_some(DropMark::Target {
+    // Пустое место — рамка с заливкой по всей пустой зоне (как «внутрь»).
+    let position = position.unwrap_or(DropPosition::Into);
+    if let Some(src) = row {
+        events.drop_hover = Some((src, rect));
+        events.drop_position = Some(position);
+    }
+    (cfg.drop_highlight && rect.height() > 0.0).then_some(DropMark::Target {
         rect,
         position,
         line_x0: rect.left(),

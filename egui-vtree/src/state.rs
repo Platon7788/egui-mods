@@ -55,7 +55,21 @@ pub struct TreeState {
     pub(crate) pruned_for: Option<(u64, u64)>,
     /// Что взято в перетаскивание этим деревом: для отбраковки своих узлов
     /// (и их потомков) как цели сброса без поиска по payload.
-    pub(crate) drag_origin: Option<DragOrigin>,
+    pub(crate) drag_origin: Option<OwnDrag>,
+}
+
+/// Перетаскивание, начатое этим деревом.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct OwnDrag {
+    /// Откуда взяты узлы — верно, пока экземпляр арены тот же (`NodeId`
+    /// генерационные: правки той же арены чужих узлов под ними не дают).
+    pub(crate) origin: DragOrigin,
+    /// `TreeArena::instance_id` на начало drag. Сменился — арену
+    /// пересобрали, те же `NodeId` у других узлов; свои — по `keys`.
+    pub(crate) arena: u64,
+    /// Ключи (`TreeNode::key`) перетаскиваемых узлов; `None` — ключи есть
+    /// не у всех.
+    pub(crate) keys: Option<egui_vtable::dnd::DragKeys>,
 }
 
 /// Источник текущего перетаскивания дерева.

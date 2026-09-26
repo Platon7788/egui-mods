@@ -2,7 +2,7 @@
 //! события. Отражает §4.1 плана `docs/PORTING-PLAN.md` — сигнатуры *ровно
 //! эти*, потребитель (VectRE) на них рассчитывает.
 
-use crate::dnd::{DropPosition, DropPositions, RowDragPayload};
+use crate::dnd::{DropHover, DropPosition, DropPositions, RowDragPayload};
 use egui::{Color32, FontId, Pos2, Rect};
 use std::sync::Arc;
 
@@ -71,7 +71,9 @@ pub trait TableRow {
     /// Устойчивый ключ строки (id объекта, адрес). Если задан, при смене
     /// `rows_version` виджет переносит выделение и курсор по ключам, а не по
     /// номерам строк — сворачивание группы или внешний фильтр не уводят
-    /// выделение на чужую строку.
+    /// выделение на чужую строку. Тот же ключ узнаёт свои перетаскиваемые
+    /// строки, если `rows_version` сменился посреди drag (см. README,
+    /// «Drag & drop»).
     fn key(&self) -> Option<u64> {
         None
     }
@@ -110,6 +112,36 @@ pub trait TableRow {
     /// которого тащат (например, «только из дерева проектов»).
     fn accepts_drop(&self, _payload: &RowDragPayload, _pos: DropPosition) -> bool {
         true
+    }
+
+    /// Принимает ли таблица сброс `payload` в **пустое место под строками**
+    /// (при [`TableConfig::accept_drops`]; строки там нет — решает тип
+    /// строки). `true` — подсветка пустой зоны цветом
+    /// [`TableTheme::drop_target`], курсор `Grabbing`, `drop_over` и
+    /// `dropped` с `dropped_on == None`; `false` — отметка «нельзя»
+    /// ([`TableTheme::drop_denied`]), курсор `NoDrop`, ни `drop_over`, ни
+    /// `dropped`.
+    ///
+    /// По умолчанию — `true`: так было до появления метода, и сброс «в
+    /// конец списка» у существующих потребителей не ломается.
+    fn accepts_drop_empty(_payload: &RowDragPayload) -> bool
+    where
+        Self: Sized,
+    {
+        true
+    }
+
+    /// Подпись у указателя во время перетаскивания над таблицей-целью
+    /// (слой `Tooltip`, фон `TableTheme::bg`, текст
+    /// `TableTheme::fg`, рамка `drop_target` / `drop_denied` по
+    /// `hover.allowed`). `hover` — строка под указателем (или пустое место)
+    /// и разрешён ли сброс. `None` — подписи нет; по умолчанию — `None`
+    /// (выключено).
+    fn drag_label(_payload: &RowDragPayload, _hover: DropHover<'_, Self, usize>) -> Option<String>
+    where
+        Self: Sized,
+    {
+        None
     }
 }
 
@@ -166,6 +198,24 @@ pub trait TableRowCtx<C: ?Sized> {
     fn accepts_drop(&self, _ctx: &C, _payload: &RowDragPayload, _pos: DropPosition) -> bool {
         true
     }
+    /// См. [`TableRow::accepts_drop_empty`].
+    fn accepts_drop_empty(_ctx: &C, _payload: &RowDragPayload) -> bool
+    where
+        Self: Sized,
+    {
+        true
+    }
+    /// См. [`TableRow::drag_label`].
+    fn drag_label(
+        _ctx: &C,
+        _payload: &RowDragPayload,
+        _hover: DropHover<'_, Self, usize>,
+    ) -> Option<String>
+    where
+        Self: Sized,
+    {
+        None
+    }
 }
 
 impl<R: TableRow> TableRowCtx<()> for R {
@@ -207,6 +257,16 @@ impl<R: TableRow> TableRowCtx<()> for R {
     }
     fn accepts_drop(&self, _ctx: &(), payload: &RowDragPayload, pos: DropPosition) -> bool {
         TableRow::accepts_drop(self, payload, pos)
+    }
+    fn accepts_drop_empty(_ctx: &(), payload: &RowDragPayload) -> bool {
+        <R as TableRow>::accepts_drop_empty(payload)
+    }
+    fn drag_label(
+        _ctx: &(),
+        payload: &RowDragPayload,
+        hover: DropHover<'_, Self, usize>,
+    ) -> Option<String> {
+        <R as TableRow>::drag_label(payload, hover)
     }
 }
 
@@ -576,11 +636,12 @@ pub struct TableEvents {
     /// Позиция сброса относительно `drop_hover` / `dropped_on`.
     pub drop_position: Option<DropPosition>,
     /// Payload идёт над телом таблицы и сброс здесь возможен (разрешённая
-    /// строка или пустое место под строками) — например, чтобы подсветить
+    /// строка или пустое место под строками при
+    /// [`TableRow::accepts_drop_empty`]) — например, чтобы подсветить
     /// панель целиком.
     pub drop_over: bool,
-    /// Сброс над телом таблицы — на строку (`dropped_on`) или в пустое место
-    /// под строками (`dropped_on == None`).
+    /// Сброс над телом таблицы — на разрешённую строку (`dropped_on`) или в
+    /// разрешённое пустое место под строками (`dropped_on == None`).
     pub dropped: bool,
     /// Payload [`RowDragPayload`] во время `drop_over` / `dropped`.
     pub drop_payload: Option<Arc<RowDragPayload>>,

@@ -12,7 +12,10 @@
 //! этого типа от **любого** источника (другая таблица/дерево или код
 //! потребителя, положивший `RowDragPayload` со своим `source`).
 
-use egui::{Color32, CornerRadius, DragAndDrop, Id, Painter, Pos2, Rect, Stroke, StrokeKind, Ui};
+use egui::{
+    Color32, CornerRadius, DragAndDrop, FontId, Id, LayerId, Order, Painter, Pos2, Rect, Stroke,
+    StrokeKind, Ui, Vec2,
+};
 use egui_mods_core::color::with_alpha;
 use std::sync::Arc;
 
@@ -60,7 +63,8 @@ impl DropPositions {
         into: true,
         after: false,
     };
-    /// Ни одной позиции (строки не цели; сброс в пустое место — можно).
+    /// Ни одной позиции (строки не цели; сброс в пустое место под
+    /// строками — по `accepts_drop_empty`, по умолчанию можно).
     pub const NONE: Self = Self {
         before: false,
         into: false,
@@ -199,6 +203,9 @@ pub struct DropFrame {
     pub released: bool,
     /// Строка под указателем (`None` — пустое место под строками).
     pub probe: Option<DropProbe>,
+    /// Пустая зона тела под последней строкой (до низа тела; нулевой
+    /// высоты, если строки заполняют тело).
+    pub empty: Rect,
     /// Payload.
     pub payload: Arc<RowDragPayload>,
 }
@@ -242,11 +249,118 @@ pub fn probe_drop(
             }
         }
     }
+    // Низ последней строки: от `origin` — малые f32 (как в цикле строк).
+    let rows_bottom = body.top() + n.saturating_sub(origin) as f32 * row_h - scroll_y;
+    let empty = Rect::from_min_max(
+        Pos2::new(body.left(), rows_bottom.clamp(body.top(), body.bottom())),
+        body.right_bottom(),
+    );
     Some(DropFrame {
         released,
         probe,
+        empty,
         payload,
     })
+}
+
+/// Что под указателем во время перетаскивания над виджетом-целью —
+/// аргумент подписи у указателя (`TableRowCtx::drag_label` /
+/// `TreeNodeCtx::drag_label`).
+///
+/// `R` — тип строки/узла, `I` — её идентификатор: индекс в исходном `rows`
+/// у таблицы, `NodeId` у дерева.
+pub struct DropHover<'a, R, I> {
+    /// Строка под указателем и её идентификатор; `None` — пустое место
+    /// тела под строками.
+    pub row: Option<(&'a R, I)>,
+    /// Позиция сброса на строку (`None` — пустое место или строка не дала
+    /// разрешённой позиции).
+    pub position: Option<DropPosition>,
+    /// Сброс сюда разрешён — то же, что `drop_over` события.
+    pub allowed: bool,
+}
+
+impl<R, I: Copy> Clone for DropHover<'_, R, I> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<R, I: Copy> Copy for DropHover<'_, R, I> {}
+
+impl<R, I: std::fmt::Debug> std::fmt::Debug for DropHover<'_, R, I> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DropHover")
+            .field("row", &self.row.as_ref().map(|(_, i)| i))
+            .field("position", &self.position)
+            .field("allowed", &self.allowed)
+            .finish()
+    }
+}
+
+/// Ключи перетаскиваемых строк/узлов (`TableRow::key` / `TreeNode::key`),
+/// снятые при начале drag: по ним виджет-источник узнаёт «свои» строки
+/// после пересборки данных посреди перетаскивания, когда индексы и
+/// `NodeId` уже указывают на другие строки. Отсортированы, без повторов.
+#[doc(hidden)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DragKeys(Vec<u64>);
+
+impl DragKeys {
+    /// Собрать ключи; `None`, если хоть у одного элемента ключа нет —
+    /// тогда своих после пересборки не распознать.
+    #[must_use]
+    pub fn collect(keys: impl IntoIterator<Item = Option<u64>>) -> Option<Self> {
+        let mut v = keys.into_iter().collect::<Option<Vec<u64>>>()?;
+        v.sort_unstable();
+        v.dedup();
+        Some(Self(v))
+    }
+
+    /// Есть ли ключ `k` среди перетаскиваемых.
+    #[must_use]
+    pub fn contains(&self, k: u64) -> bool {
+        self.0.binary_search(&k).is_ok()
+    }
+}
+
+/// Сдвиг подписи от указателя (вправо-вниз, мимо курсора).
+pub const DRAG_LABEL_OFFSET: Vec2 = Vec2::new(14.0, 18.0);
+/// Внутренние поля подписи у указателя.
+pub const DRAG_LABEL_PAD: Vec2 = Vec2::new(6.0, 3.0);
+
+/// Нарисовать подпись `text` у указателя `pointer` на слое `Tooltip`
+/// (поверх всех окон): фон `bg`, текст `fg`, рамка `border`. Подпись не
+/// выходит за край окна.
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn paint_drag_label(
+    ctx: &egui::Context,
+    id: Id,
+    pointer: Pos2,
+    text: String,
+    font: FontId,
+    fg: Color32,
+    bg: Color32,
+    border: Color32,
+) {
+    let painter = ctx.layer_painter(LayerId::new(Order::Tooltip, id.with("drag_label")));
+    let galley = painter.layout_no_wrap(text, font, fg);
+    let size = galley.size() + DRAG_LABEL_PAD * 2.0;
+    let screen = ctx.content_rect();
+    let mut min = pointer + DRAG_LABEL_OFFSET;
+    // У правого/нижнего края — прижать внутрь окна.
+    min.x = min.x.min(screen.right() - size.x).max(screen.left());
+    min.y = min.y.min(screen.bottom() - size.y).max(screen.top());
+    let rect = Rect::from_min_size(min, size);
+    painter.rect(
+        rect,
+        CornerRadius::same(3),
+        bg,
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+    painter.galley(rect.min + DRAG_LABEL_PAD, galley, fg);
 }
 
 /// Альфа заливки строки-цели `Into` (рамка — непрозрачная).

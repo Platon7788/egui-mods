@@ -10,10 +10,12 @@
 //! узлов (источник и цель) — общий код `egui_vtable::dnd`.
 
 use crate::arena::{NodeId, TreeArena, TreeNode, TreeNodeCtx};
-use crate::state::{DragOrigin, FlatRow, TreeState};
+use crate::state::{DragOrigin, FlatRow, OwnDrag, TreeState};
 use egui::{Color32, CornerRadius, DragAndDrop, Id, Key, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use egui_mods_core::{clipper::VisibleRange, sanitize::finite_or, visible_rows};
-use egui_vtable::dnd::{self, DragItems, DropMark, DropPositions, RowDragPayload};
+use egui_vtable::dnd::{
+    self, DragItems, DragKeys, DropHover, DropMark, DropPosition, DropPositions, RowDragPayload,
+};
 use egui_vtable::layout::{accumulate_xs, compute_widths, sanitize_row_h};
 use egui_vtable::paint::{self, EditOutcome};
 use egui_vtable::{Borders, CELL_PAD_X, CellKind, ColumnDef, Selection, TableTheme};
@@ -78,10 +80,10 @@ pub struct TreeEvents {
     /// узлом, внутрь, после.
     pub drop_position: Option<egui_vtable::DropPosition>,
     /// Payload идёт над телом дерева и сброс здесь возможен (разрешённый
-    /// узел или пустое место под строками).
+    /// узел или пустое место под строками при `TreeNode::accepts_drop_empty`).
     pub drop_over: bool,
-    /// Сброс над телом дерева — на узел (`dropped_on`) или в пустое место
-    /// (`dropped_on == None`).
+    /// Сброс над телом дерева — на разрешённый узел (`dropped_on`) или в
+    /// разрешённое пустое место (`dropped_on == None`).
     pub dropped: bool,
     /// Payload [`RowDragPayload`] во время `drop_over` / `dropped`.
     pub drop_payload: Option<Arc<RowDragPayload>>,
@@ -422,15 +424,15 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
     }
     finish_undrawn_editor(flat, arena, cols, state, range, events);
     if let Some(node) = drag_from {
-        start_node_drag(ui, id, flat, state, node);
+        start_node_drag(ui, id, flat, arena, ctx, state, node);
         events.drag_started = Some(node);
     }
     events.dragging = cfg.drag_rows && dnd::own_drag_active(ui, id);
     let mark = if cfg.accept_drops {
         let indent_x0 = col_xs.first().copied().unwrap_or(body_rect.left()) + CELL_PAD_X;
         drop_target(
-            ui, id, flat, arena, ctx, cfg, state, body_rect, row_h, origin, scroll_y, indent_x0,
-            events,
+            ui, id, flat, arena, ctx, cfg, theme, state, body_rect, row_h, origin, scroll_y,
+            indent_x0, events,
         )
     } else {
         None
@@ -778,8 +780,17 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
 
 /// Начать перетаскивание с узла `node`: payload — выделение (в порядке
 /// плоского вида, только видимые узлы), если узел взяли из него, иначе
-/// один этот узел.
-fn start_node_drag(ui: &Ui, id: Id, flat: &[FlatRow], state: &mut TreeState, node: NodeId) {
+/// один этот узел. Запоминает происхождение, экземпляр арены и ключи
+/// перетаскиваемых (для пересборки арены посреди drag).
+fn start_node_drag<C: ?Sized, T: TreeNodeCtx<C>>(
+    ui: &Ui,
+    id: Id,
+    flat: &[FlatRow],
+    arena: &TreeArena<T>,
+    ctx: &C,
+    state: &mut TreeState,
+    node: NodeId,
+) {
     let (items, origin) = if state.is_selected(node) {
         let v: Vec<u64> = flat
             .iter()
@@ -790,7 +801,17 @@ fn start_node_drag(ui: &Ui, id: Id, flat: &[FlatRow], state: &mut TreeState, nod
     } else {
         (vec![node.to_u64()], DragOrigin::Single(node))
     };
-    state.drag_origin = Some(origin);
+    // Первый узел без ключа обрывает сбор — у деревьев без `key` это O(1).
+    let keys = DragKeys::collect(items.iter().map(|&b| {
+        NodeId::from_u64(b)
+            .and_then(|n| arena.get(n))
+            .and_then(|n| n.data().key(ctx))
+    }));
+    state.drag_origin = Some(OwnDrag {
+        origin,
+        arena: arena.instance_id(),
+        keys,
+    });
     DragAndDrop::set_payload(
         ui.ctx(),
         RowDragPayload {
@@ -800,12 +821,30 @@ fn start_node_drag(ui: &Ui, id: Id, flat: &[FlatRow], state: &mut TreeState, nod
     );
 }
 
-/// Узел перетаскивается этим деревом (по `drag_origin`, иначе — поиском в
-/// payload).
-fn is_dragged(state: &TreeState, own: &RowDragPayload, node: NodeId) -> bool {
-    match state.drag_origin {
-        Some(DragOrigin::Single(n)) => n == node,
-        Some(DragOrigin::Selection) => state.is_selected(node),
+/// Узел перетаскивается этим деревом (payload `own` — наш).
+///
+/// Пока экземпляр арены тот же, что на начало drag, — по происхождению;
+/// арену пересобрали (те же `NodeId` у других узлов) — по ключам
+/// [`TreeNodeCtx::key`], без ключей своё не узнаётся. Payload, положенный
+/// от имени дерева кодом потребителя, — поиском в payload.
+fn is_dragged<C: ?Sized, T: TreeNodeCtx<C>>(
+    state: &TreeState,
+    arena: &TreeArena<T>,
+    ctx: &C,
+    own: &RowDragPayload,
+    node: NodeId,
+) -> bool {
+    match &state.drag_origin {
+        Some(d) if d.arena == arena.instance_id() => match d.origin {
+            DragOrigin::Single(n) => n == node,
+            DragOrigin::Selection => state.is_selected(node),
+        },
+        Some(d) => d.keys.as_ref().is_some_and(|keys| {
+            arena
+                .get(node)
+                .and_then(|n| n.data().key(ctx))
+                .is_some_and(|k| keys.contains(k))
+        }),
         None => own.node_bits().is_some_and(|v| v.contains(&node.to_u64())),
     }
 }
@@ -822,6 +861,7 @@ fn drop_target<C: ?Sized, T: TreeNodeCtx<C>>(
     arena: &TreeArena<T>,
     ctx: &C,
     cfg: &TreeConfig,
+    theme: &TableTheme,
     state: &TreeState,
     body_rect: Rect,
     row_h: f32,
@@ -840,47 +880,81 @@ fn drop_target<C: ?Sized, T: TreeNodeCtx<C>>(
         }
         let mut cur = Some(node);
         while let Some(n) = cur {
-            if is_dragged(state, payload, n) {
+            if is_dragged(state, arena, ctx, payload, n) {
                 return true;
             }
             cur = arena.get(n).and_then(|x| x.parent());
         }
         false
     };
-    let target = match frame.probe {
-        None => None,
+    // Под указателем: узел (позиция по зонам, разрешение узлом) или пустое
+    // место (разрешение типом узла).
+    let (row, position, rect, allowed) = match frame.probe {
+        None => (None, None, frame.empty, T::accepts_drop_empty(ctx, payload)),
         Some(probe) => {
             let row = *flat.get(probe.display)?;
             let node = arena.get(row.node)?;
-            let mut allowed = cfg.drop_positions;
-            allowed.into &= node.expandable() || node.data().accepts_children(ctx);
-            let pos = dnd::drop_position(allowed, probe.rect, probe.y);
+            let mut zones = cfg.drop_positions;
+            zones.into &= node.expandable() || node.data().accepts_children(ctx);
+            let pos = dnd::drop_position(zones, probe.rect, probe.y);
             let ok = pos.filter(|&p| {
                 !in_own_subtree(row.node) && node.data().accepts_drop(ctx, payload, p)
             });
-            match ok {
-                Some(p) => Some((row, probe.rect, p)),
-                None => {
-                    dnd::set_drop_cursor(ui, false);
-                    return cfg.drop_highlight.then_some(DropMark::Denied(probe.rect));
-                }
-            }
+            (Some(row), ok, probe.rect, ok.is_some())
         }
     };
-    dnd::set_drop_cursor(ui, true);
+    // Подпись у указателя — пока кнопка зажата (в кадре сброса не нужна).
+    if !frame.released
+        && let Some(text) = T::drag_label(
+            ctx,
+            payload,
+            DropHover {
+                row: row.and_then(|r| arena.get(r.node).map(|n| (n.data(), r.node))),
+                position,
+                allowed,
+            },
+        )
+        && let Some(p) = ui.input(|i| i.pointer.hover_pos())
+    {
+        dnd::paint_drag_label(
+            ui.ctx(),
+            id,
+            p,
+            text,
+            theme.font_ui.clone(),
+            theme.fg,
+            theme.bg,
+            if allowed {
+                theme.drop_target
+            } else {
+                theme.drop_denied
+            },
+        );
+    }
+    dnd::set_drop_cursor(ui, allowed);
+    if !allowed {
+        return cfg.drop_highlight.then_some(DropMark::Denied(rect));
+    }
     events.drop_over = true;
     events.drop_payload = Some(frame.payload.clone());
     if frame.released {
         events.dropped = true;
-        events.dropped_on = target.map(|(r, _, _)| r.node);
+        events.dropped_on = row.map(|r| r.node);
     }
-    let (row, rect, position) = target?;
-    events.drop_hover = Some((row.node, rect));
-    events.drop_position = Some(position);
-    cfg.drop_highlight.then_some(DropMark::Target {
+    // Пустое место — рамка с заливкой по всей пустой зоне (как «внутрь»).
+    let position = position.unwrap_or(DropPosition::Into);
+    let line_x0 = match row {
+        Some(r) => {
+            events.drop_hover = Some((r.node, rect));
+            events.drop_position = Some(position);
+            indent_x0 + f32::from(r.depth) * INDENT_PX
+        }
+        None => rect.left(),
+    };
+    (cfg.drop_highlight && rect.height() > 0.0).then_some(DropMark::Target {
         rect,
         position,
-        line_x0: indent_x0 + f32::from(row.depth) * INDENT_PX,
+        line_x0,
     })
 }
 

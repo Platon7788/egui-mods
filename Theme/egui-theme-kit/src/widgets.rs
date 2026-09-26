@@ -555,6 +555,27 @@ mod tests {
         });
     }
 
+    /// Подпись у указателя при перетаскивании (`drag_label` таблицы и
+    /// дерева) рисуется цветами темы: текст `fg` на `bg` — ≥ 4.5:1,
+    /// рамка `drop_target` / `drop_denied` на `bg` — ≥ 3:1.
+    #[cfg(all(feature = "vtable", feature = "packs"))]
+    #[test]
+    fn table_bridge_drag_label_is_readable() {
+        use egui_mods_core::color::{AA_NON_TEXT, contrast_ratio};
+        each_palette(|p| {
+            let t = table_theme(p);
+            let r = contrast_ratio(t.fg, t.bg);
+            assert!(r >= 4.5, "fg/bg {r:.2}:1 (dark={})", p.is_dark);
+            for (what, c) in [
+                ("drop_target", t.drop_target),
+                ("drop_denied", t.drop_denied),
+            ] {
+                let r = contrast_ratio(c, t.bg);
+                assert!(r >= AA_NON_TEXT, "{what} {r:.2}:1 (dark={})", p.is_dark);
+            }
+        });
+    }
+
     /// Выделение и hover во всех мостах — те же, что в `egui::Visuals`
     /// (один источник — методы `ThemePalette`).
     #[cfg(all(

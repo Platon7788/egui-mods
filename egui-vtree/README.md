@@ -149,12 +149,40 @@ work without glue code.
 | `TreeNode::draggable()` | `true` | per-node veto for starting a drag |
 | `TreeNode::accepts_children()` | `false` | a non-expandable node may still take *into* drops (an empty container) |
 | `TreeNode::accepts_drop(payload, pos)` | `true` | per-node veto; filter sources by `payload.source` |
+| `TreeNode::accepts_drop_empty(payload)` | `true` | veto for a drop into the empty space below the rows (associated fn; `TreeNodeCtx` gets `ctx`) |
+| `TreeNode::key()` | `None` | stable model id; recognises the tree's own dragged nodes after the arena is rebuilt mid-drag |
+| `TreeNode::drag_label(payload, hover)` | `None` | text next to the pointer while dragging over this tree (off by default) |
 
 Built-in rules: *into* is offered only for expandable nodes (children or
 `set_expandable(true)`) or `accepts_children()` — on a leaf the row is split
 into *before* / *after* halves; a node can never be dropped on itself or
 inside its own subtree (cycle); Esc cancels. Autoscroll near the edges,
 `NoDrop` cursor on forbidden nodes, no frames after the drag ends.
+
+Empty space below the rows and the pointer label work exactly as in
+`egui-vtable` (see its README): `accepts_drop_empty` defaults to "allowed"
+(the pre-existing behaviour — `dropped` with `dropped_on == None`), the
+allowed zone gets the `drop_target` frame, a vetoed one the `drop_denied`
+frame, the `NoDrop` cursor and no `drop_over` / `dropped`. `drag_label` gets
+`DropHover<'_, Self, NodeId>` and is painted on the `Tooltip` layer in
+`TableTheme` colors (`bg`, `fg`, border `drop_target` /
+`drop_denied`).
+
+**Rebuilding the arena during a drag.** `NodeId`s are generational, so
+edits of the *same* arena (add, remove, move, `clear()`) never make a
+foreign node look like a dragged one — the drag origin stays valid. A
+**new** arena (a fresh `TreeArena` or a clone — a new `instance_id()`)
+reuses the same `NodeId`s for other nodes; the tree detects the instance
+change and from then on recognises its own dragged nodes (and their
+subtrees, for the cycle rule) **by `key()`**, captured at drag start. Nodes
+without `key()` can't be recognised after such a rebuild — none is rejected
+as "own", `accepts_drop` decides. The payload (`DragItems::Nodes`) keeps
+the `NodeId`s of the arena **at drag start**; if you rebuild mid-drag, map
+them through your own model (e.g. capture ids on `drag_started`).
+
+Files dragged from the OS file manager are not handled here (on Windows
+winit sends no `CursorMoved` during an OLE drag, so the node under the
+pointer is unknown) — see the `egui-vtable` README.
 
 Events (`TreeEvents`): `drag_started: Option<NodeId>`, `dragging`,
 `drop_hover: Option<(NodeId, Rect)>`, `drop_position`, `dropped_on:

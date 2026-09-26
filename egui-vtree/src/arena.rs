@@ -9,7 +9,7 @@
 //! жизни (ABA). Аналогично `slotmap`, но без внешней зависимости и с
 //! минимально нужным API.
 
-use egui_vtable::{DropPosition, RowDragPayload};
+use egui_vtable::{DropHover, DropPosition, RowDragPayload};
 use std::cmp::Ordering;
 use std::num::NonZeroU32;
 use std::sync::Arc;
@@ -102,6 +102,39 @@ pub trait TreeNode {
     fn accepts_drop(&self, _payload: &RowDragPayload, _pos: DropPosition) -> bool {
         true
     }
+
+    /// Устойчивый ключ узла (id объекта модели). Сейчас нужен одному
+    /// перетаскиванию: если потребитель **пересобрал арену** посреди drag
+    /// (новый экземпляр — те же `NodeId` у других узлов), дерево-источник
+    /// узнаёт свои перетаскиваемые узлы и их потомков по ключам, снятым при
+    /// начале drag. Без ключа после пересборки свои узлы не узнаются, и
+    /// отбраковку решает [`Self::accepts_drop`]. По умолчанию — `None`.
+    fn key(&self) -> Option<u64> {
+        None
+    }
+
+    /// Принимает ли дерево сброс `payload` в **пустое место под строками**
+    /// (при `TreeConfig::accept_drops`). `true` — подсветка пустой зоны,
+    /// курсор `Grabbing`, `drop_over` и `dropped` с `dropped_on == None`;
+    /// `false` — отметка «нельзя», курсор `NoDrop`, ни `drop_over`, ни
+    /// `dropped`. По умолчанию `true` — как до появления метода.
+    fn accepts_drop_empty(_payload: &RowDragPayload) -> bool
+    where
+        Self: Sized,
+    {
+        true
+    }
+
+    /// Подпись у указателя во время перетаскивания над деревом-целью
+    /// (слой `Tooltip`, стиль — `TableTheme`: фон `bg`, текст `fg`,
+    /// рамка `drop_target` / `drop_denied`). `None` — подписи нет; по
+    /// умолчанию выключено. Контракт — `egui_vtable::TableRow::drag_label`.
+    fn drag_label(_payload: &RowDragPayload, _hover: DropHover<'_, Self, NodeId>) -> Option<String>
+    where
+        Self: Sized,
+    {
+        None
+    }
 }
 
 /// Узел с **контекстом дерева** — то же, что [`TreeNode`], но каждый метод
@@ -161,6 +194,28 @@ pub trait TreeNodeCtx<C: ?Sized> {
     fn accepts_drop(&self, _ctx: &C, _payload: &RowDragPayload, _pos: DropPosition) -> bool {
         true
     }
+    /// См. [`TreeNode::key`].
+    fn key(&self, _ctx: &C) -> Option<u64> {
+        None
+    }
+    /// См. [`TreeNode::accepts_drop_empty`].
+    fn accepts_drop_empty(_ctx: &C, _payload: &RowDragPayload) -> bool
+    where
+        Self: Sized,
+    {
+        true
+    }
+    /// См. [`TreeNode::drag_label`].
+    fn drag_label(
+        _ctx: &C,
+        _payload: &RowDragPayload,
+        _hover: DropHover<'_, Self, NodeId>,
+    ) -> Option<String>
+    where
+        Self: Sized,
+    {
+        None
+    }
 }
 
 impl<T: TreeNode> TreeNodeCtx<()> for T {
@@ -202,6 +257,19 @@ impl<T: TreeNode> TreeNodeCtx<()> for T {
     }
     fn accepts_drop(&self, _ctx: &(), payload: &RowDragPayload, pos: DropPosition) -> bool {
         TreeNode::accepts_drop(self, payload, pos)
+    }
+    fn key(&self, _ctx: &()) -> Option<u64> {
+        TreeNode::key(self)
+    }
+    fn accepts_drop_empty(_ctx: &(), payload: &RowDragPayload) -> bool {
+        <T as TreeNode>::accepts_drop_empty(payload)
+    }
+    fn drag_label(
+        _ctx: &(),
+        payload: &RowDragPayload,
+        hover: DropHover<'_, Self, NodeId>,
+    ) -> Option<String> {
+        <T as TreeNode>::drag_label(payload, hover)
     }
 }
 

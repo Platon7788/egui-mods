@@ -2,6 +2,40 @@
 
 ## Не выпущено
 
+### Добавлено / исправлено (перетаскивание — заявка VectRE 26.09.2026)
+
+- Сброс в **пустое место под строками** (и в тело пустой таблицы) теперь
+  решает `TableRow::accepts_drop_empty(payload) -> bool` /
+  `TableRowCtx::accepts_drop_empty(ctx, payload) -> bool` (ассоциированная
+  функция — строки там нет; `where Self: Sized`). `true` — рамка
+  `drop_target` с заливкой по пустой зоне (от низа последней строки до низа
+  тела, при `drop_highlight`), курсор `Grabbing`, `drop_over`, `dropped` с
+  `dropped_on == None`; `false` — рамка `drop_denied`, курсор `NoDrop`, ни
+  `drop_over`, ни `dropped`, ни `drop_payload`. Раньше пустое место
+  принимало любой payload без подсветки.
+  - **Умолчание — «разрешено»**: так пустое место работало до метода, и
+    потребители уже обрабатывают `dropped` без `dropped_on` как «в конец»;
+    умолчание «запрещено» молча превратило бы такие сбросы в no-op.
+  - Новое видимое поведение при `accept_drops` + `drop_highlight`:
+    разрешённая пустая зона теперь подсвечивается.
+- Своё перетаскивание **после пересборки строк** посреди drag: таблица
+  помнит `rows_version` на начало drag и ключи (`key()`) перетаскиваемых
+  строк. Пока версия та же — «своё» по происхождению (O(1)); сменилась —
+  по ключам, а без ключей никакая строка своей не считается (решает
+  `accepts_drop`). Раньше `Single(index)` отбраковывал чужую строку,
+  оказавшуюся под старым индексом.
+- Подпись у указателя: `TableRow::drag_label(payload, hover) ->
+  Option<String>` / `TableRowCtx::drag_label(ctx, payload, hover)`, по
+  умолчанию `None` (выключено). `dnd::DropHover<'_, R, I> { row:
+  Option<(&R, I)>, position: Option<DropPosition>, allowed: bool }`
+  (реэкспорт в корне). Рисуется целью на слое `Tooltip` у указателя, не
+  выходя за окно; стиль — из `TableTheme` (`bg`, `fg`, `font_ui`,
+  рамка `drop_target`/`drop_denied`), новых цветов нет.
+- Служебное (`#[doc(hidden)]`): `dnd::DropFrame::empty`, `dnd::DragKeys`,
+  `dnd::paint_drag_label`, константы `DRAG_LABEL_OFFSET`/`DRAG_LABEL_PAD`.
+- README: известное ограничение — файлы из проводника (winit на Windows не
+  шлёт `CursorMoved` во время OLE-drag) через этот механизм не идут.
+
 ### Добавлено (перетаскивание строк — заявка VectRE 25.09.2026)
 
 - Drag & drop строк, **opt-in** (как `text_editable`): при выключенных

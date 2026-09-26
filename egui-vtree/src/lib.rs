@@ -21,6 +21,6 @@ pub use widget::{
 // вручную выравнивать импорты. `CellKind`/`Dir` нужны для реализации
 // `TreeNode::cell_kind`, `Borders` — для `TreeConfig::borders`.
 pub use egui_vtable::{
-    Align, Borders, CellKind, CellStyle, ColumnDef, Dir, DragItems, DropPosition, DropPositions,
-    RowDragPayload, RowStyle, Selection, Sizing, TableTheme,
+    Align, Borders, CellKind, CellStyle, ColumnDef, Dir, DragItems, DropHover, DropPosition,
+    DropPositions, RowDragPayload, RowStyle, Selection, Sizing, TableTheme,
 };
