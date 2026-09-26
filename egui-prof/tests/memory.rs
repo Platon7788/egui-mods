@@ -10,7 +10,7 @@
 
 mod common;
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use common::frame;
 use egui::{Modifiers, Pos2};
@@ -37,14 +37,7 @@ fn cfg() -> ProfConfig {
 }
 
 fn settle(rig: &Rig, cap: &Capture, cfg: &ProfConfig, st: &mut ProfState) -> FrameOutput {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    let _ = frame(rig, vec![], cap, cfg, st);
-    while st.analysis_busy() || !st.analysis_quiescent() {
-        assert!(Instant::now() < deadline, "фоновый расчёт завис");
-        std::thread::sleep(Duration::from_millis(5));
-        let _ = frame(rig, vec![], cap, cfg, st);
-    }
-    frame(rig, vec![], cap, cfg, st).0
+    common::settle(rig, cap, cfg, st)
 }
 
 /// Середина надписи по чернилам: у надписей в строке с переносом
@@ -412,4 +405,199 @@ fn capture_without_memory_shows_hint_and_submits_nothing() {
     );
     assert!(!st.analysis_busy(), "расчёт не нужен");
     assert_eq!(out.repaint_delay(), Duration::MAX);
+}
+
+// ── Паритет с Tracy: дерево стеков и список выделений ─────────────────
+
+#[test]
+fn stacks_tab_builds_tree_both_directions_and_goes_idle() {
+    let cap = cap(40);
+    let cfg = cfg();
+    let theme = ProfTheme::dark();
+    let rig = Rig::new([1500.0, 1000.0]);
+    let mut st = memory_state();
+    st.set_memory_tab(MemoryTab::Stacks);
+    let out = settle(&rig, &cap, &cfg, &mut st);
+    let r = st.memory_report().expect("отчёт");
+    let t = st.memory_stack_tree().expect("дерево стеков посчитано");
+    assert!(!t.options().bottom_up);
+    // Сумма корней = итоги окна (каждый стек — в одном корне).
+    let roots: u64 = t
+        .roots()
+        .iter()
+        .map(|&i| t.node(i).expect("корень").mem.alloc_bytes)
+        .sum();
+    assert_eq!(roots, r.summary.alloc_bytes);
+    assert_eq!(t.total().alloc_bytes, r.summary.alloc_bytes);
+    // Сверху вниз: корень — внешний кадр `ntdll.dll+…`, раскрыт горячий
+    // путь до кадров `synth.exe`.
+    assert!(
+        hit_in_detail(&out, &st, |s| s.starts_with("ntdll.dll+0x")).is_some(),
+        "корень: {:?}",
+        out.texts()
+    );
+    assert!(
+        hit_in_detail(&out, &st, |s| s.starts_with("synth.exe+0x")).is_some(),
+        "горячий путь раскрыт: {:?}",
+        out.texts()
+    );
+    assert!(out.has_text(theme.s_col_frame.as_ref()));
+    // Событийность: дерево принято — простой.
+    assert_eq!(out.repaint_delay(), Duration::MAX, "простой после расчёта");
+    // Снизу вверх: корни — места выделения, пересчёт сразу.
+    let up = hit_in_detail(&out, &st, |s| s == theme.s_bottom_up.as_ref()).expect("снизу вверх");
+    let _ = click(&rig, &cap, &cfg, &mut st, center(&up));
+    let out = settle(&rig, &cap, &cfg, &mut st);
+    let t = st.memory_stack_tree().expect("дерево");
+    assert!(t.options().bottom_up);
+    let leak_site = t
+        .roots()
+        .iter()
+        .filter_map(|&i| t.node(i))
+        .find(|n| n.frame == 0x1_4001_2340 || n.stack == 1);
+    assert!(leak_site.is_some(), "место утечки — корень снизу вверх");
+    assert_eq!(out.repaint_delay(), Duration::MAX);
+    // Только живые: итог — живые байты окна.
+    st.set_memory_stacks_live(true);
+    let _ = settle(&rig, &cap, &cfg, &mut st);
+    let t = st.memory_stack_tree().expect("дерево");
+    let r = st.memory_report().expect("отчёт");
+    assert!(t.options().live_only);
+    assert_eq!(t.total().live_bytes, r.leak_bytes_total);
+}
+
+#[test]
+fn allocations_tab_lists_filters_jumps_and_draws_only_visible_rows() {
+    let cap = cap(120);
+    let cfg = cfg();
+    let theme = ProfTheme::dark();
+    let rig = Rig::new([1500.0, 1000.0]);
+    let mut st = memory_state();
+    st.set_memory_tab(MemoryTab::Allocations);
+    let out = settle(&rig, &cap, &cfg, &mut st);
+    let allocs = cap.mem().events().iter().filter(|e| e.is_alloc()).count();
+    assert!(allocs > 3000, "{allocs}");
+    assert_eq!(st.memory_alloc_count(), Some(allocs));
+    // Кадр рисует только видимые строки: ячейки — десятки строк × 9
+    // колонок, а не тысячи выделений.
+    let cells = st.debug().mem_list_cells;
+    assert!(cells > 0 && cells < 60 * 9, "ячеек за кадр: {cells}");
+    assert_eq!(out.repaint_delay(), Duration::MAX, "простой после расчёта");
+    // Живые: столько же, сколько утечек отчёта.
+    st.set_memory_allocs_live(true);
+    let _ = settle(&rig, &cap, &cfg, &mut st);
+    let r = st.memory_report().expect("отчёт");
+    assert_eq!(
+        st.memory_alloc_count().map(|n| n as u64),
+        Some(r.leak_count_total)
+    );
+    // Мин. размер: только текстуры пула (256 КиБ).
+    st.set_memory_allocs_live(false);
+    st.set_memory_allocs_min_size(128 << 10);
+    let out = settle(&rig, &cap, &cfg, &mut st);
+    let big = cap
+        .mem()
+        .events()
+        .iter()
+        .filter(|e| e.is_alloc() && e.size >= 128 << 10)
+        .count();
+    assert!(big > 0);
+    assert_eq!(st.memory_alloc_count(), Some(big));
+    // Строка → подробности: к моменту на таймлайне и к стеку в дереве.
+    let row = hit_in_detail(&out, &st, |s| {
+        s == theme.s_alloc_live.as_ref() || s == theme.s_alloc_freed.as_ref()
+    })
+    .unwrap_or_else(|| panic!("строка выделения: {:?}", out.texts()));
+    let _ = click(&rig, &cap, &cfg, &mut st, center(&row));
+    let (out, _) = frame(&rig, vec![], &cap, &cfg, &mut st);
+    let moment = hit_in_detail(&out, &st, |s| s == theme.s_goto_moment.as_ref())
+        .unwrap_or_else(|| panic!("к моменту: {:?}", out.texts()));
+    let before = st.window();
+    let ev = click(&rig, &cap, &cfg, &mut st, center(&moment));
+    assert!(ev.window_changed.is_some(), "окно — на момент выделения");
+    assert_ne!(st.window(), before);
+    let (out, _) = frame(&rig, vec![], &cap, &cfg, &mut st);
+    let to_tree = hit_in_detail(&out, &st, |s| s == theme.s_stack_in_tree.as_ref())
+        .unwrap_or_else(|| panic!("стек в дереве: {:?}", out.texts()));
+    let _ = click(&rig, &cap, &cfg, &mut st, center(&to_tree));
+    assert_eq!(st.memory_tab(), MemoryTab::Stacks);
+    let out = settle(&rig, &cap, &cfg, &mut st);
+    assert!(st.memory_stack_tree().is_some());
+    // Стек текстуры (3): путь раскрыт до места выделения.
+    assert!(
+        hit_in_detail(&out, &st, |s| s.starts_with("synth.exe+0x")).is_some(),
+        "{:?}",
+        out.texts()
+    );
+    assert_eq!(out.repaint_delay(), Duration::MAX);
+}
+
+#[test]
+fn leak_totals_show_all_groups_before_truncation() {
+    let cap = cap(30);
+    let cfg = cfg();
+    let theme = ProfTheme::dark();
+    let rig = Rig::new([1500.0, 1000.0]);
+    let mut st = memory_state();
+    st.set_memory_tab(MemoryTab::Leaks);
+    let out = settle(&rig, &cap, &cfg, &mut st);
+    let r = st.memory_report().expect("отчёт");
+    assert!(r.leak_groups_total >= 1);
+    assert_eq!(r.leak_groups_total, r.leaks.len(), "меньше предела — все");
+    let want = format!(
+        "{} {}, {}",
+        r.leak_groups_total,
+        theme.s_leak_groups,
+        egui_prof::fmt::bytes(r.leak_bytes_total)
+    );
+    assert!(out.has_text(&want), "{want}: {:?}", out.texts());
+}
+
+#[test]
+fn transport_loss_is_shown_as_unknown_fate_in_summary() {
+    use prof_core::format::{AllocRecord, BlockWriter};
+    let mut c = Capture::new();
+    let mut w = BlockWriter::new();
+    let alloc = |ptr: u64, size: u64| AllocRecord {
+        ptr,
+        size,
+        align: 8,
+        ..AllocRecord::default()
+    };
+    w.begin(Vec::new(), 1, 0, 0);
+    w.mem_alloc(100, &alloc(0x10, 100));
+    w.mem_alloc(110, &alloc(0x20, 50));
+    c.ingest_block(&w.finish());
+    w.begin(Vec::new(), 2, 0, 0);
+    w.mem_alloc(120, &alloc(0x30, 7));
+    c.ingest_block(&w.finish());
+    // Блок 1 потока 1 потерян (разрыв `seq`).
+    w.begin(Vec::new(), 1, 2, 0);
+    w.mem_alloc(310, &alloc(0x50, 1));
+    c.ingest_block(&w.finish());
+    // Конец партии: отложенные события применены.
+    c.set_settle_ns(0);
+    c.begin_batch();
+    let lost = c.mem().lost();
+    assert!(lost.0 > 0, "потеря учтена: {lost:?}");
+    let cfg = cfg();
+    let theme = ProfTheme::dark();
+    let rig = Rig::new([1500.0, 1000.0]);
+    let mut st = memory_state();
+    let out = settle(&rig, &c, &cfg, &mut st);
+    let r = st.memory_report().expect("отчёт");
+    assert_eq!(r.summary.lost, lost);
+    let want = format!(
+        "{} {} ({})",
+        theme.s_mem_lost,
+        lost.0,
+        egui_prof::fmt::bytes(lost.1)
+    );
+    assert!(out.has_text(&want), "{want}: {:?}", out.texts());
+    // Не утечки: только известной судьбы.
+    assert!(r.leak_bytes_total <= c.mem().live_bytes());
+    assert!(
+        r.leak_bytes_total < 150,
+        "блоки потока с потерей — не утечки"
+    );
 }

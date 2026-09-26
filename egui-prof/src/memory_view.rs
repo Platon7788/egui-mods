@@ -11,15 +11,26 @@
 //!   по зоне; стек текстом `модуль+смещение` с копированием), кадры (churn:
 //!   столбики выделений на кадр, кадры окна подсвечены, клик — окно на
 //!   кадр), распределение размеров (по числу или байтам), пулы (двойной
-//!   клик — фильтр пула).
+//!   клик — фильтр пула), стеки (дерево стеков выделений `egui-vtree`
+//!   сверху вниз или снизу вверх, все или живые; кадры `модуль+смещение`),
+//!   выделения (виртуальная таблица отдельных выделений окна: время,
+//!   поток, зона, пул, размер, адрес, стек, состояние и время жизни;
+//!   фильтры «живые», мин. размер, пул и поток вида; переход к моменту на
+//!   таймлайне и к стеку в дереве).
 //!
 //! Расчёт — в фоне на снимке истории ([`crate::jobs`], вид
-//! `Kind::Memory`): смена области, пула, потока, набора кадров или
-//! группировки — сразу, новые данные — не чаще
-//! `ProfConfig::analysis_refresh_ms`. Выделение строк — по устойчивым
-//! ключам (колсайт, группа утечек, пул): переживает пересчёт.
+//! `Kind::Memory`): смена области, пула, потока, набора кадров,
+//! группировки или режима открытого раздела — сразу, новые данные — не
+//! чаще `ProfConfig::analysis_refresh_ms`; отчёт досчитывается (поток
+//! задач держит `MemoryReportCache`). Дерево стеков и список выделений
+//! считаются только для открытого раздела. Список — индексы событий
+//! снимка: таблица рисует `O(видимых строк)`, события не копируются.
+//! Выделение строк — по устойчивым ключам (колсайт, группа утечек, пул,
+//! путь стека, момент и адрес выделения): переживает пересчёт.
 
+use std::cell::Cell;
 use std::cmp::Ordering;
+use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,16 +44,19 @@ use egui_vtable::{
     Align, CellStyle, ColumnDef, Selection, TableConfig, TableRowCtx, TableState,
     virtual_table_with,
 };
+use egui_vtree::{NodeId, TreeArena, TreeConfig, TreeNodeCtx, TreeState, virtual_tree_with};
 use prof_core::analysis::{
-    CallsiteMemRow, DEFAULT_LEAK_FRAMES, FrameMem, LeakGroup, MemoryQuery, MemoryReport, PoolMemRow,
+    ALLOC_LIVE, AllocList, AllocListQuery, AllocRow, CallsiteMemRow, DEFAULT_LEAK_FRAMES, FrameMem,
+    LeakGroup, MemoryCacheStats, MemoryQuery, MemoryReport, NoSymbols, PoolMemRow, StackMemRow,
+    StackTree, StackTreeOptions, write_frame_label,
 };
-use prof_core::{Capture, LocationId, SizeHistogram, TimeRange};
+use prof_core::{Capture, LocationId, MemEvent, SizeHistogram, TimeRange};
 
 use crate::config::ProfConfig;
 use crate::events::{ProfEvents, ProfView};
-use crate::fmt::{write_bytes, write_bytes_signed, write_timestamp};
+use crate::fmt::{write_bytes, write_bytes_signed, write_duration, write_timestamp};
 use crate::insights_view::placeholder;
-use crate::jobs::{Kind, Request};
+use crate::jobs::{Kind, MemoryJob, MemoryOut, Request};
 use crate::nav;
 use crate::state::{ProfState, take_mesh};
 use crate::theme::ProfTheme;
@@ -65,13 +79,19 @@ pub enum MemoryTab {
     Sizes,
     /// Пулы: занято, пики, выделения.
     Pools,
+    /// Дерево стеков выделений (сверху вниз или снизу вверх).
+    Stacks,
+    /// Отдельные выделения окна.
+    Allocations,
 }
 
 impl MemoryTab {
     /// Все разделы в порядке переключателя.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::Callsites,
         Self::Leaks,
+        Self::Stacks,
+        Self::Allocations,
         Self::Frames,
         Self::Sizes,
         Self::Pools,
@@ -84,6 +104,8 @@ impl MemoryTab {
             Self::Frames => &theme.s_mem_tab_frames,
             Self::Sizes => &theme.s_mem_tab_sizes,
             Self::Pools => &theme.s_mem_tab_pools,
+            Self::Stacks => &theme.s_mem_tab_stacks,
+            Self::Allocations => &theme.s_mem_tab_allocs,
         }
     }
 }
@@ -193,16 +215,94 @@ pub(crate) struct MemoryView {
     /// будет готов.
     focus_stack: Option<u32>,
     churn: ChurnCache,
+    /// Стеки: снизу вверх (иначе сверху вниз).
+    pub(crate) stacks_bottom_up: bool,
+    /// Стеки: только живые на конец окна.
+    pub(crate) stacks_live: bool,
+    /// Выделения: только живые на конец окна.
+    pub(crate) allocs_live: bool,
+    /// Выделения: размер не меньше, байт.
+    pub(crate) allocs_min_size: u64,
+    /// Дерево стеков последнего расчёта (с параметрами сборки).
+    tree: Option<Box<(StackTreeOptions, StackTree)>>,
+    tree_version: u64,
+    stack_view: StackTreeView,
+    /// Раскрыть и выделить стек в дереве, когда оно будет готово.
+    focus_tree_stack: Option<u32>,
+    /// Список выделений последнего расчёта.
+    list: Option<Box<AllocListOut>>,
+    list_version: u64,
+    allocs: Table,
+    /// Выбранное выделение: `(момент, адрес)`.
+    selected_alloc: Option<(u64, u64)>,
+    /// Что просили у последней задачи: дерево и `(живые, мин. размер)`
+    /// списка.
+    requested_extra: Extra,
+    /// Счётчики досчёта отчёта (поток задач).
+    cache: MemoryCacheStats,
+}
+
+/// Необязательные части расчёта — для открытого раздела.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+struct Extra {
+    tree: Option<StackTreeOptions>,
+    list: Option<(bool, u64)>,
 }
 
 impl MemoryView {
-    pub fn accept(&mut self, report: Box<MemoryReport>, took: Duration) {
+    pub fn accept(&mut self, out: Box<MemoryOut>, took: Duration) {
+        let MemoryOut {
+            report,
+            tree,
+            list,
+            cache,
+        } = *out;
         self.sites.rows = (0..report.callsites.len()).collect();
         self.pools.rows = (0..report.pools.len()).collect();
-        self.report = Some(report);
+        self.report = Some(Box::new(report));
         self.took = took;
         self.version += 1;
         self.leaks_for = None;
+        self.cache = cache;
+        self.tree = tree.map(Box::new);
+        self.tree_version += 1;
+        self.list = list.map(|(q, l, cap)| Box::new(AllocListOut::new(q, l, cap)));
+        self.list_version += 1;
+    }
+
+    /// Параметры дерева стеков по режимам раздела.
+    fn tree_options(&self) -> StackTreeOptions {
+        StackTreeOptions {
+            bottom_up: self.stacks_bottom_up,
+            live_only: self.stacks_live,
+        }
+    }
+
+    /// Что посчитать сверх отчёта: для открытого раздела.
+    fn wanted_extra(&self) -> Extra {
+        Extra {
+            tree: (self.tab == MemoryTab::Stacks).then(|| self.tree_options()),
+            list: (self.tab == MemoryTab::Allocations)
+                .then_some((self.allocs_live, self.allocs_min_size)),
+        }
+    }
+
+    pub fn stack_tree(&self) -> Option<&StackTree> {
+        self.tree.as_deref().map(|(_, t)| t)
+    }
+
+    pub fn alloc_rows(&self) -> Option<usize> {
+        self.list.as_deref().map(|l| l.rows.len())
+    }
+
+    pub fn cache_stats(&self) -> MemoryCacheStats {
+        self.cache
+    }
+
+    /// Показать стек в дереве стеков (раздел «Стеки»).
+    pub fn show_stack_in_tree(&mut self, stack: u32) {
+        self.tab = MemoryTab::Stacks;
+        self.focus_tree_stack = Some(stack);
     }
 
     /// Забыть результат, запрос и выделение (другой захват); область,
@@ -213,7 +313,12 @@ impl MemoryView {
         self.requested = None;
         self.version += 1;
         self.leaks_for = None;
-        for t in [&mut self.sites, &mut self.leaks, &mut self.pools] {
+        for t in [
+            &mut self.sites,
+            &mut self.leaks,
+            &mut self.pools,
+            &mut self.allocs,
+        ] {
             t.rows.clear();
             t.state.clear_selection();
         }
@@ -222,6 +327,16 @@ impl MemoryView {
         self.selected_pool = None;
         self.focus_stack = None;
         self.churn.key = None;
+        self.tree = None;
+        self.tree_version += 1;
+        self.stack_view.state.clear_selection();
+        self.stack_view.selected = None;
+        self.focus_tree_stack = None;
+        self.list = None;
+        self.list_version += 1;
+        self.selected_alloc = None;
+        self.requested_extra = Extra::default();
+        self.cache = MemoryCacheStats::default();
     }
 
     pub fn report(&self) -> Option<&MemoryReport> {
@@ -300,6 +415,20 @@ impl MemoryView {
         self.leaks.state.select(pos);
         self.leaks.state.scroll_to_row(pos);
     }
+}
+
+/// «N групп, X — показаны первые K» (полные итоги до усечения групп).
+fn leak_totals_text(theme: &ProfTheme, r: &MemoryReport) -> String {
+    let mut s = format!(
+        "{} {}, {}",
+        r.leak_groups_total,
+        theme.s_leak_groups,
+        bytes(r.leak_bytes_total)
+    );
+    if r.leaks.len() < r.leak_groups_total {
+        let _ = write!(s, " — {} {}", theme.s_shown_first, r.leaks.len());
+    }
+    s
 }
 
 /// Группы утечек отчёта: рост без возврата или живые на конец окна.
@@ -690,6 +819,8 @@ enum Act {
     Source(LocationId),
     /// Фильтр пула.
     Pool(Option<u32>),
+    /// Стек в дереве стеков.
+    StackInTree(u32),
 }
 
 fn apply(act: Act, cap: &Capture, cfg: &ProfConfig, st: &mut ProfState, ev: &mut ProfEvents) {
@@ -739,6 +870,7 @@ fn apply(act: Act, cap: &Capture, cfg: &ProfConfig, st: &mut ProfState, ev: &mut
         }
         Act::Source(loc) => ev.go_to_source = crate::timeline::source_link(cap, loc),
         Act::Pool(p) => st.memory.pool = p,
+        Act::StackInTree(stack) => st.memory.show_stack_in_tree(stack),
     }
 }
 
@@ -755,6 +887,7 @@ pub(crate) fn show(
     ev: &mut ProfEvents,
 ) {
     let now = st.now_time;
+    st.debug.mem_list_cells = 0;
     let head_h = 26.0;
     let head = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + head_h));
     ui.painter().rect_filled(head, 0.0, theme.strip_bg);
@@ -812,14 +945,20 @@ pub(crate) fn show(
         frame_set,
         by_callsite: v.by_callsite,
     };
-    let changed = v.requested.is_none_or(|k| {
-        k.window.is_some() != key.window.is_some()
-            || k.pool != key.pool
-            || k.thread != key.thread
-            || k.frame_set != key.frame_set
-            || k.by_callsite != key.by_callsite
-            || (k.window != key.window && !follow && !dragging)
-    });
+    // Открытый раздел просит дерево или список, которых ещё не просили
+    // с этими режимами, — сразу.
+    let extra = v.wanted_extra();
+    let extra_missing = (extra.tree.is_some() && extra.tree != v.requested_extra.tree)
+        || (extra.list.is_some() && extra.list != v.requested_extra.list);
+    let changed = extra_missing
+        || v.requested.is_none_or(|k| {
+            k.window.is_some() != key.window.is_some()
+                || k.pool != key.pool
+                || k.thread != key.thread
+                || k.frame_set != key.frame_set
+                || k.by_callsite != key.by_callsite
+                || (k.window != key.window && !follow && !dragging)
+        });
     let stale = crate::jobs::throttle(
         ui.ctx(),
         cfg.analysis_refresh_ms,
@@ -830,8 +969,10 @@ pub(crate) fn show(
     if changed || stale {
         v.requested = Some(key);
         v.requested_at = now;
+        v.requested_extra = extra;
+        let range = key.window.unwrap_or_else(|| cap.time_range());
         let query = MemoryQuery {
-            range: key.window.unwrap_or_else(|| cap.time_range()),
+            range,
             frame_set: key.frame_set,
             pool: key.pool,
             thread: key.thread,
@@ -839,7 +980,19 @@ pub(crate) fn show(
             max_leak_groups: MAX_LEAK_GROUPS,
             by_callsite: key.by_callsite,
         };
-        st.submit_job(ui.ctx(), cap, Request::Memory(Box::new(query)));
+        let list = extra.list.map(|(live_only, min_size)| AllocListQuery {
+            range,
+            pool: key.pool,
+            thread: key.thread,
+            live_only,
+            min_size,
+        });
+        let job = MemoryJob {
+            query,
+            tree: extra.tree,
+            list,
+        };
+        st.submit_job(ui.ctx(), cap, Request::Memory(Box::new(job)));
     }
     let busy = st.jobs.busy(Kind::Memory);
     let failed = st.job_error(Kind::Memory).map(str::to_owned);
@@ -853,6 +1006,9 @@ pub(crate) fn show(
         return;
     }
     st.memory.apply_focus();
+    // Дерево или список ещё считаются (или расчёт упал).
+    let pending = crate::jobs::pending_text(theme, failed.as_deref(), busy);
+    let mut cells = 0usize;
 
     // Сводка и переключатель разделов.
     let frames = st.frames_of(cap);
@@ -891,8 +1047,13 @@ pub(crate) fn show(
             MemoryTab::Pools => {
                 pools_ui(ui, id, content, cap, theme, &st.search_lower, v, &mut act)
             }
+            MemoryTab::Stacks => stacks_ui(ui, id, content, cap, theme, v, &pending),
+            MemoryTab::Allocations => {
+                cells = allocs_ui(ui, id, content, cap, theme, v, &pending, &mut act);
+            }
         }
     }
+    st.debug.mem_list_cells = cells;
     if let Some(a) = act {
         apply(a, cap, cfg, st, ev);
     }
@@ -1026,6 +1187,23 @@ fn summary_ui(
                 theme.s_mem_missed_frees, s.missed_frees
             )));
         }
+        if s.lost.0 > 0 {
+            ui.label(
+                RichText::new(format!(
+                    "{} {} ({})",
+                    theme.s_mem_lost,
+                    s.lost.0,
+                    bytes(s.lost.1)
+                ))
+                .color(theme.mem_unknown),
+            );
+        }
+        if s.lost_frees > 0 {
+            ui.label(
+                RichText::new(format!("{} {}", theme.s_mem_lost_frees, s.lost_frees))
+                    .color(theme.mem_unknown),
+            );
+        }
         if s.incomplete {
             ui.label(RichText::new(theme.s_incomplete.as_ref()).color(theme.msg_warn));
         }
@@ -1157,6 +1335,13 @@ fn leaks_ui(
                 ui.separator();
                 ui.selectable_value(&mut v.by_callsite, false, theme.s_group_stack.as_ref());
                 ui.selectable_value(&mut v.by_callsite, true, theme.s_group_callsite.as_ref());
+                if !v.leaks_growth
+                    && let Some(r) = v.report.as_deref()
+                    && r.leak_groups_total > 0
+                {
+                    ui.separator();
+                    ui.label(RichText::new(leak_totals_text(theme, r)).color(theme.mem_leak));
+                }
                 if v.leaks_growth
                     && let Some(g) = v.report.as_deref().and_then(|r| r.growth.as_ref())
                 {
@@ -1634,4 +1819,647 @@ fn sizes_ui(ui: &mut Ui, id: Id, rect: Rect, theme: &ProfTheme, v: &mut MemoryVi
             ));
         });
     }
+}
+
+// ── Дерево стеков ──────────────────────────────────────────────────────
+
+/// Строка дерева стеков (узел `StackTree`).
+#[derive(Clone, Debug)]
+pub(crate) struct StackRow {
+    frame: u64,
+    no_stack: bool,
+    mem: StackMemRow,
+    self_bytes: u64,
+    stacks: u32,
+    /// Хэш пути от корня — ключ раскрытия, переживает пересборку.
+    path: u64,
+}
+
+/// Арена дерева стеков вида: пересобирается при новом дереве.
+#[derive(Default)]
+pub(crate) struct StackTreeView {
+    arena: TreeArena<StackRow>,
+    /// Узел арены по номеру узла `StackTree`.
+    ids: Vec<Option<NodeId>>,
+    state: TreeState,
+    cols: Vec<ColumnDef>,
+    /// Версия дерева, по которой собрана арена.
+    built: Option<u64>,
+    /// Пути, чьё раскрытие отличается от умолчания.
+    toggled: HashSet<u64>,
+    /// Выделенный путь (переживает пересборку).
+    selected: Option<u64>,
+}
+
+impl std::fmt::Debug for StackTreeView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StackTreeView")
+            .field("nodes", &self.arena.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Хэш пути: родитель + кадр.
+fn mix_path(parent: u64, frame: u64, no_stack: bool) -> u64 {
+    let mut h = parent ^ frame.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ u64::from(no_stack);
+    h ^= h >> 31;
+    h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    h ^ (h >> 29)
+}
+
+impl StackTreeView {
+    /// Собрать арену по дереву: по умолчанию раскрыты корни и «горячий
+    /// путь» — старший ребёнок, если в нём не меньше половины веса.
+    fn rebuild(&mut self, tree: &StackTree) {
+        self.arena.clear();
+        self.ids.clear();
+        self.ids.resize(tree.len(), None);
+        let live = tree.options().live_only;
+        let weight = |m: &StackMemRow| if live { m.live_bytes } else { m.alloc_bytes };
+        // (узел, родитель в арене, путь родителя, раскрыт ли по умолчанию)
+        let mut stack: Vec<(u32, Option<NodeId>, u64, bool)> = tree
+            .roots()
+            .iter()
+            .rev()
+            .map(|&r| (r, None, 0, true))
+            .collect();
+        let mut selected = None;
+        while let Some((i, parent, parent_path, default_open)) = stack.pop() {
+            let Some(n) = tree.node(i) else { continue };
+            let path = mix_path(parent_path, n.frame, n.no_stack);
+            let row = StackRow {
+                frame: n.frame,
+                no_stack: n.no_stack,
+                mem: n.mem,
+                self_bytes: if live {
+                    n.self_live_bytes
+                } else {
+                    n.self_bytes
+                },
+                stacks: n.stacks,
+                path,
+            };
+            let id = match parent {
+                None => self.arena.add_root(row),
+                Some(p) => match self.arena.add_child(p, row) {
+                    Some(id) => id,
+                    None => continue,
+                },
+            };
+            self.ids[i as usize] = Some(id);
+            if self.selected == Some(path) {
+                selected = Some(id);
+            }
+            let kids = tree.children(i);
+            if !kids.is_empty() {
+                let open = default_open != self.toggled.contains(&path);
+                let _ = self.arena.set_expandable(id, true);
+                let _ = self.arena.set_expanded(id, open);
+                let w = weight(&n.mem);
+                for (k, &c) in kids.iter().enumerate().rev() {
+                    let hot =
+                        k == 0 && open && tree.node(c).is_some_and(|c| weight(&c.mem) * 2 >= w);
+                    stack.push((c, Some(id), path, hot));
+                }
+            }
+        }
+        match selected {
+            Some(id) => self.state.select(id),
+            None => self.state.clear_selection(),
+        }
+    }
+
+    /// Раскрыть путь стека и выделить его лист.
+    fn focus(&mut self, tree: &StackTree, cap: &Capture, stack: u32) -> bool {
+        let path = tree.path_of(cap, stack);
+        let Some(&last) = path.last() else {
+            return false;
+        };
+        for &n in &path[..path.len() - 1] {
+            if let Some(id) = self.ids.get(n as usize).copied().flatten()
+                && self.arena.get(id).is_some_and(|x| !x.expanded())
+            {
+                let _ = self.arena.set_expanded(id, true);
+                if let Some(p) = self.arena.get(id).map(|x| x.data().path)
+                    && !self.toggled.remove(&p)
+                {
+                    self.toggled.insert(p);
+                }
+            }
+        }
+        let Some(id) = self.ids.get(last as usize).copied().flatten() else {
+            return false;
+        };
+        self.selected = self.arena.get(id).map(|x| x.data().path);
+        self.state.select(id);
+        self.state.scroll_to(id);
+        true
+    }
+}
+
+struct StackCtx<'a> {
+    cap: &'a Capture,
+    theme: &'a ProfTheme,
+    total: u64,
+    live: bool,
+}
+
+impl TreeNodeCtx<StackCtx<'_>> for StackRow {
+    fn cell(&self, ctx: &StackCtx<'_>, col: usize, out: &mut String) {
+        out.clear();
+        match col {
+            0 => {
+                if self.no_stack {
+                    out.push_str(&ctx.theme.s_no_stack_node);
+                } else {
+                    write_frame_label(out, ctx.cap, self.frame, &NoSymbols);
+                }
+            }
+            1 => write_bytes(out, self.mem.alloc_bytes),
+            2 => {
+                let _ = write!(out, "{}", self.mem.allocs);
+            }
+            3 => write_bytes(out, self.mem.live_bytes),
+            4 => write_bytes_signed(out, self.mem.net()),
+            5 => write_bytes(out, self.self_bytes),
+            6 => {
+                let w = if ctx.live {
+                    self.mem.live_bytes
+                } else {
+                    self.mem.alloc_bytes
+                };
+                let _ = write!(out, "{:.1}%", w as f64 / ctx.total.max(1) as f64 * 100.0);
+            }
+            _ => {}
+        }
+    }
+
+    fn cell_style(&self, ctx: &StackCtx<'_>, col: usize) -> Option<CellStyle> {
+        let fg = match col {
+            3 if self.mem.live_bytes > 0 => ctx.theme.mem_live,
+            4 => match self.mem.net().cmp(&0) {
+                Ordering::Greater => ctx.theme.mem_leak,
+                Ordering::Less => ctx.theme.mem_free,
+                Ordering::Equal => return None,
+            },
+            _ => return None,
+        };
+        Some(CellStyle {
+            fg: Some(fg),
+            bg: None,
+        })
+    }
+
+    fn compare(&self, _ctx: &StackCtx<'_>, other: &Self, col: usize) -> Ordering {
+        match col {
+            1 => self.mem.alloc_bytes.cmp(&other.mem.alloc_bytes),
+            2 => self.mem.allocs.cmp(&other.mem.allocs),
+            3 => self.mem.live_bytes.cmp(&other.mem.live_bytes),
+            4 => self.mem.net().cmp(&other.mem.net()),
+            5 => self.self_bytes.cmp(&other.self_bytes),
+            6 => self.mem.alloc_bytes.cmp(&other.mem.alloc_bytes),
+            _ => Ordering::Equal,
+        }
+    }
+
+    fn hover_text(&self, ctx: &StackCtx<'_>, col: usize) -> Option<String> {
+        (col == 0 && !self.no_stack).then(|| {
+            let mut s = format!("0x{:X}", self.frame);
+            let _ = write!(
+                s,
+                " · {} {}",
+                self.stacks,
+                ctx.theme.s_col_stack.to_lowercase()
+            );
+            s
+        })
+    }
+}
+
+fn stack_columns(theme: &ProfTheme) -> Vec<ColumnDef> {
+    let num = |s: &str| ColumnDef::new(s).fixed(92.0).align(Align::Right).mono(true);
+    vec![
+        ColumnDef::new(theme.s_col_frame.as_ref())
+            .stretch(1.0)
+            .min(180.0)
+            .mono(true)
+            .sortable(false),
+        num(&theme.s_col_alloc_bytes),
+        num(&theme.s_col_allocs),
+        num(&theme.s_col_live_bytes).fixed(108.0),
+        num(&theme.s_col_net),
+        num(&theme.s_col_self_bytes),
+        num("%").fixed(64.0),
+    ]
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stacks_ui(
+    ui: &mut Ui,
+    id: Id,
+    rect: Rect,
+    cap: &Capture,
+    theme: &ProfTheme,
+    v: &mut MemoryView,
+    pending: &str,
+) {
+    let bar_h = 24.0;
+    let bar = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + bar_h));
+    ui.scope_builder(
+        UiBuilder::new().max_rect(bar.shrink2(vec2(6.0, 1.0))),
+        |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.selectable_value(&mut v.stacks_bottom_up, false, theme.s_top_down.as_ref());
+                ui.selectable_value(&mut v.stacks_bottom_up, true, theme.s_bottom_up.as_ref());
+                ui.separator();
+                ui.selectable_value(&mut v.stacks_live, false, theme.s_allocs_all.as_ref());
+                ui.selectable_value(&mut v.stacks_live, true, theme.s_allocs_live.as_ref());
+                if let Some((_, t)) = v.tree.as_deref() {
+                    ui.separator();
+                    let total = t.total();
+                    let text = format!(
+                        "{} · {} {} · {} {}",
+                        bytes(total.alloc_bytes),
+                        total.allocs,
+                        theme.s_mem_allocs,
+                        bytes(total.live_bytes),
+                        theme.s_col_live.to_lowercase(),
+                    );
+                    ui.label(RichText::new(text).color(theme.text_weak));
+                }
+            });
+        },
+    );
+    let rect = Rect::from_min_max(pos2(rect.left(), bar.bottom()), rect.max);
+    let want = v.tree_options();
+    let Some((opts, tree)) = v.tree.as_deref().filter(|(o, _)| *o == want) else {
+        placeholder(ui, rect, theme, pending);
+        return;
+    };
+    if tree.is_empty() {
+        placeholder(ui, rect, theme, &theme.s_no_stacks);
+        return;
+    }
+    let live = opts.live_only;
+    let tv = &mut v.stack_view;
+    if tv.built != Some(v.tree_version) {
+        tv.built = Some(v.tree_version);
+        tv.rebuild(tree);
+    }
+    if let Some(stack) = v.focus_tree_stack.take() {
+        let _ = tv.focus(tree, cap, stack);
+    }
+    if tv.cols.len() != 7 || tv.cols[0].name != theme.s_col_frame.as_ref() {
+        tv.cols = stack_columns(theme);
+    }
+    let total = if live {
+        tree.total().live_bytes
+    } else {
+        tree.total().alloc_bytes
+    };
+    let ctx = StackCtx {
+        cap,
+        theme,
+        total,
+        live,
+    };
+    let tcfg = TreeConfig {
+        selection: Selection::Single,
+        ..TreeConfig::default()
+    };
+    let events = ui
+        .scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+            virtual_tree_with(
+                ui,
+                id.with("mem-stacks"),
+                &mut tv.arena,
+                &ctx,
+                &tv.cols,
+                &tcfg,
+                &theme.table,
+                &mut tv.state,
+            )
+        })
+        .inner;
+    if let Some(n) = events.toggled_expand
+        && let Some(node) = tv.arena.get(n)
+    {
+        let path = node.data().path;
+        if !tv.toggled.remove(&path) {
+            tv.toggled.insert(path);
+        }
+    }
+    if let Some(n) = events.clicked.or(events.activated)
+        && let Some(node) = tv.arena.get(n)
+    {
+        tv.selected = Some(node.data().path);
+    }
+}
+
+// ── Список выделений ───────────────────────────────────────────────────
+
+/// Строка списка выделений: индекс события снимка (см. `AllocList`).
+#[derive(Copy, Clone, Debug)]
+#[repr(transparent)]
+pub(crate) struct ListRow(pub AllocRow);
+
+/// Список выделений вида: запрос, строки и снимок, по которому они
+/// записаны.
+#[derive(Debug)]
+pub(crate) struct AllocListOut {
+    pub query: AllocListQuery,
+    pub rows: Vec<ListRow>,
+    pub cap: Capture,
+}
+
+impl AllocListOut {
+    pub(crate) fn new(query: AllocListQuery, list: AllocList, cap: Capture) -> Self {
+        Self {
+            query,
+            rows: list.rows.into_iter().map(ListRow).collect(),
+            cap,
+        }
+    }
+}
+
+struct ListCtx<'a> {
+    /// Снимок списка (события, стеки).
+    cap: &'a Capture,
+    theme: &'a ProfTheme,
+    /// Начало оси времени панели.
+    origin: u64,
+    /// Конец истории снимка (время жизни живых — «не меньше»).
+    end_ns: u64,
+    /// Ячеек отдано за кадр (проверка `O(видимых строк)`).
+    cells: Cell<usize>,
+}
+
+impl ListCtx<'_> {
+    fn event(&self, r: &ListRow) -> Option<&MemEvent> {
+        self.cap.mem().events().get(r.0.event)
+    }
+}
+
+impl TableRowCtx<ListCtx<'_>> for ListRow {
+    fn cell(&self, ctx: &ListCtx<'_>, col: usize, out: &mut String) {
+        out.clear();
+        ctx.cells.set(ctx.cells.get() + 1);
+        let Some(e) = ctx.event(self) else {
+            return;
+        };
+        match col {
+            0 => write_timestamp(out, e.time_ns.saturating_sub(ctx.origin)),
+            1 => out.push_str(ctx.cap.lane(e.thread).map_or("?", |l| l.name())),
+            2 => out.push_str(site_name(ctx.cap, ctx.theme, e.callsite)),
+            3 => write_pool(out, ctx.cap, ctx.theme, e.pool),
+            4 => write_bytes(out, e.size),
+            5 => {
+                let _ = write!(out, "0x{:X}", e.ptr);
+            }
+            6 => match ctx.cap.mem().callstack(e.stack).and_then(|f| f.first()) {
+                Some(&a) => write_frame_label(out, ctx.cap, a, &NoSymbols),
+                None => out.push('—'),
+            },
+            7 => out.push_str(if self.0.unknown_fate {
+                &ctx.theme.s_alloc_unknown
+            } else if self.0.freed_ns == ALLOC_LIVE {
+                &ctx.theme.s_alloc_live
+            } else {
+                &ctx.theme.s_alloc_freed
+            }),
+            8 => {
+                if self.0.freed_ns == ALLOC_LIVE {
+                    out.push('≥');
+                    write_duration(out, ctx.end_ns.saturating_sub(e.time_ns));
+                } else {
+                    write_duration(out, self.0.freed_ns.saturating_sub(e.time_ns));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn cell_style(&self, ctx: &ListCtx<'_>, col: usize) -> Option<CellStyle> {
+        let fg = match col {
+            7 | 8 if self.0.unknown_fate => ctx.theme.mem_unknown,
+            7 | 8 if self.0.freed_ns == ALLOC_LIVE => ctx.theme.mem_live,
+            _ => return None,
+        };
+        Some(CellStyle {
+            fg: Some(fg),
+            bg: None,
+        })
+    }
+
+    fn compare(&self, _ctx: &ListCtx<'_>, other: &Self, _col: usize) -> Ordering {
+        self.0.event.cmp(&other.0.event)
+    }
+
+    fn matches(&self, _ctx: &ListCtx<'_>, _needle: &str) -> bool {
+        true
+    }
+
+    fn key(&self, ctx: &ListCtx<'_>) -> Option<u64> {
+        ctx.event(self).map(|e| alloc_key(e.time_ns, e.ptr))
+    }
+}
+
+/// Устойчивый ключ выделения (переживает пересчёт и удержание).
+fn alloc_key(time_ns: u64, ptr: u64) -> u64 {
+    time_ns ^ ptr.rotate_left(29)
+}
+
+fn alloc_columns(theme: &ProfTheme) -> Vec<ColumnDef> {
+    let col = |s: &str| ColumnDef::new(s).sortable(false);
+    vec![
+        col(&theme.s_col_time).fixed(96.0).mono(true),
+        col(&theme.s_col_thread).fixed(96.0),
+        col(&theme.s_col_name).fixed(120.0),
+        col(&theme.s_col_pool).fixed(80.0),
+        col(&theme.s_col_size)
+            .fixed(84.0)
+            .align(Align::Right)
+            .mono(true),
+        col(&theme.s_col_address).fixed(120.0).mono(true),
+        col(&theme.s_col_stack).stretch(1.0).min(140.0).mono(true),
+        col(&theme.s_col_state).fixed(96.0),
+        col(&theme.s_col_lifetime)
+            .fixed(92.0)
+            .align(Align::Right)
+            .mono(true),
+    ]
+}
+
+#[allow(clippy::too_many_arguments)]
+fn allocs_ui(
+    ui: &mut Ui,
+    id: Id,
+    rect: Rect,
+    cap: &Capture,
+    theme: &ProfTheme,
+    v: &mut MemoryView,
+    pending: &str,
+    act: &mut Option<Act>,
+) -> usize {
+    let bar_h = 24.0;
+    let bar = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + bar_h));
+    ui.scope_builder(
+        UiBuilder::new().max_rect(bar.shrink2(vec2(6.0, 1.0))),
+        |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.selectable_value(&mut v.allocs_live, false, theme.s_allocs_all.as_ref());
+                ui.selectable_value(&mut v.allocs_live, true, theme.s_allocs_live.as_ref());
+                ui.separator();
+                ui.label(RichText::new(theme.s_min_size.as_ref()).color(theme.text_weak));
+                ui.add(
+                    egui::DragValue::new(&mut v.allocs_min_size)
+                        .range(0..=u64::MAX / 2)
+                        .speed(16.0),
+                );
+                if let Some(l) = v.list.as_deref() {
+                    ui.separator();
+                    ui.label(
+                        RichText::new(format!("{} {}", l.rows.len(), theme.s_mem_allocs))
+                            .color(theme.text_weak),
+                    );
+                }
+            });
+        },
+    );
+    let rect = Rect::from_min_max(pos2(rect.left(), bar.bottom()), rect.max);
+    let want = (v.allocs_live, v.allocs_min_size);
+    let Some(list) = v
+        .list
+        .as_deref()
+        .filter(|l| (l.query.live_only, l.query.min_size) == want)
+    else {
+        placeholder(ui, rect, theme, pending);
+        return 0;
+    };
+    if list.rows.is_empty() {
+        placeholder(ui, rect, theme, &theme.s_no_allocs);
+        return 0;
+    }
+    let ctx = ListCtx {
+        cap: &list.cap,
+        theme,
+        origin: cap.start_ns(),
+        end_ns: list.cap.end_ns(),
+        cells: Cell::new(0),
+    };
+    // Выбранное выделение — по ключу (момент, адрес) в снимке списка.
+    let selected = v.selected_alloc.and_then(|(t, ptr)| {
+        let ev = list.cap.mem().events();
+        let i = list.rows.partition_point(|r| {
+            ev.get(r.0.event)
+                .is_some_and(|e| (e.time_ns, e.ptr) < (t, ptr))
+        });
+        list.rows
+            .get(i)
+            .and_then(|r| ev.get(r.0.event).map(|e| (*r, *e)))
+            .filter(|(_, e)| (e.time_ns, e.ptr) == (t, ptr))
+    });
+    let detail_h = if selected.is_some() {
+        (rect.height() * 0.4).clamp(70.0, 220.0)
+    } else {
+        0.0
+    };
+    let (table_rect, detail) = split(rect, detail_h);
+    let t = &mut v.allocs;
+    if t.cols.len() != 9 || t.cols[0].name != theme.s_col_time.as_ref() {
+        t.cols = alloc_columns(theme);
+    }
+    let events = ui
+        .scope_builder(UiBuilder::new().max_rect(table_rect), |ui| {
+            virtual_table_with(
+                ui,
+                id.with("mem-allocs"),
+                &list.rows,
+                &ctx,
+                v.list_version,
+                &t.cols,
+                &table_config(),
+                &theme.table,
+                &mut t.state,
+            )
+        })
+        .inner;
+    let ev = list.cap.mem().events();
+    let pick = |i: usize| {
+        list.rows
+            .get(i)
+            .and_then(|r| ev.get(r.0.event))
+            .map(|e| (e.time_ns, e.ptr))
+    };
+    if let Some(k) = events.clicked.and_then(pick) {
+        v.selected_alloc = Some(k);
+    }
+    if let Some(k) = events.activated.and_then(pick) {
+        v.selected_alloc = Some(k);
+        *act = Some(Act::Moment(k.0));
+    }
+    if let Some((row, e)) = selected {
+        ui.painter().rect_filled(detail, 0.0, theme.strip_bg);
+        ui.scope_builder(UiBuilder::new().max_rect(detail.shrink(6.0)), |ui| {
+            alloc_detail(ui, id, &list.cap, cap.start_ns(), theme, row.0, &e, act);
+        });
+    }
+    ctx.cells.get()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn alloc_detail(
+    ui: &mut Ui,
+    id: Id,
+    cap: &Capture,
+    origin: u64,
+    theme: &ProfTheme,
+    row: AllocRow,
+    e: &MemEvent,
+    act: &mut Option<Act>,
+) {
+    ScrollArea::vertical()
+        .id_salt(id.with("mem-alloc-detail"))
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let mut head = String::new();
+                write_bytes(&mut head, e.size);
+                let _ = write!(head, " @ 0x{:X} · ", e.ptr);
+                head.push_str(site_name(cap, theme, e.callsite));
+                head.push_str(" · ");
+                write_pool(&mut head, cap, theme, e.pool);
+                head.push_str(" · ");
+                write_timestamp(&mut head, e.time_ns.saturating_sub(origin));
+                if row.freed_ns != ALLOC_LIVE {
+                    let _ = write!(head, " → {} ", theme.s_alloc_freed);
+                    write_timestamp(&mut head, row.freed_ns.saturating_sub(origin));
+                }
+                ui.label(RichText::new(head).strong().color(theme.text));
+                if ui.button(theme.s_goto_moment.as_ref()).clicked() {
+                    *act = Some(Act::Moment(e.time_ns));
+                }
+                if row.freed_ns != ALLOC_LIVE && ui.link(theme.s_alloc_freed.as_ref()).clicked() {
+                    *act = Some(Act::Moment(row.freed_ns));
+                }
+                if e.stack != 0 && ui.button(theme.s_stack_in_tree.as_ref()).clicked() {
+                    *act = Some(Act::StackInTree(e.stack));
+                }
+            });
+            let frames = cap.mem().callstack(e.stack).filter(|f| !f.is_empty());
+            let Some(frames) = frames else {
+                ui.label(RichText::new(theme.s_no_stack.as_ref()).color(theme.text_weak));
+                return;
+            };
+            if ui.button(theme.s_copy_stack.as_ref()).clicked() {
+                ui.ctx().copy_text(stack_text(cap, e.stack));
+            }
+            let mut line = String::new();
+            for (i, &a) in frames.iter().enumerate() {
+                line.clear();
+                let _ = write!(line, "{i:>2}  ");
+                write_frame(&mut line, cap, a);
+                ui.label(RichText::new(line.as_str()).monospace().color(theme.text));
+            }
+        });
 }

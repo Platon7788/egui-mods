@@ -126,7 +126,9 @@ shows how to enable them and computes nothing.
   frame holding the peak; allocations / frees / reallocations and bytes;
   allocations per frame (mean / p95 / max — a link to the worst frame);
   growth without return ("floor" of the last 120 frames) — a link to the
-  run; "unknown fate", byte sampling and integrity notes when present.
+  run; "unknown fate", "unknown because of losses" (blocks of a thread
+  that lost events — neither leaks nor live memory), byte sampling and
+  integrity notes when present.
 - **Zones** (`egui-vtable`, sortable): per call site — allocations,
   allocated, frees, freed, net (colored by sign), live count and bytes at
   the end of the window, max allocations in one frame. The selected row
@@ -134,13 +136,33 @@ shows how to enable them and computes nothing.
   (outlined on the timeline) and "Go to source".
 - **Leaks**: allocations of the window still live at its end, or the
   growth-without-return run; grouped by call stack (`module+0xoffset`,
-  symbolization is phase 5b) or by allocating zone. The selected group
+  symbolization is phase 5b) or by allocating zone. The bar shows the full
+  totals before the group limit: "N groups, X — first K shown". The
+  selected group
   shows its stack one frame per line with **Copy stack**, a link to its
   allocations on the timeline and "Find zone".
 - **Frames**: allocations per frame of the chosen frame set as bars (max
   per pixel column), frames of the current window highlighted, the worst
   frame marked, the mean as a line; click — window on that frame (the
   frame bar selects it too).
+- **Stacks**: the allocation stack tree (`egui-vtree`) — top-down (root
+  is the outermost frame, leaves are allocation sites) or bottom-up, all
+  allocations of the window or only those live at its end; per node:
+  allocated, count, live bytes, net, self and share; the hot path (a child
+  holding at least half of its parent) is expanded by default, expansion
+  and selection survive recomputation (keyed by the frame path). Built in
+  the background from deduplicated stacks (`StackTree::build`,
+  `O(stacks × depth)`).
+- **Allocations**: individual allocations of the window in a virtual
+  table (`egui-vtable`) over event indices of the snapshot — time, thread,
+  zone, pool, size, address, stack (top frame), state (live / freed /
+  unknown fate) and lifetime; filters "live only" and minimum size (plus
+  the view's pool and thread). A frame formats only the visible rows
+  (`DebugStats::mem_list_cells`); no sorting or text search (millions of
+  rows). The selected allocation shows its stack with **Copy stack**,
+  **Go to moment** (timeline window on the allocation, also double-click
+  / Enter), a link to the free and **Stack in tree** (opens Stacks with
+  that path expanded and selected).
 - **Sizes**: power-of-two size histogram, by count or by bytes.
 - **Pools**: in use at the end / start, window and all-time peaks,
   allocations, unknown fate; double-click (or the button) filters the
@@ -152,7 +174,16 @@ leak group `(stack | zone, pool)`, pool) and survive recomputation. Public
 state: `ProfState::memory_report`, `memory_tab` / `set_memory_tab`
 (`MemoryTab`), `memory_pool` / `set_memory_pool`, `memory_window_only` /
 `set_memory_window_only`, `selected_memory_callsite`,
-`selected_memory_leak_stack`, `show_memory_stack`.
+`selected_memory_leak_stack`, `show_memory_stack`, `memory_stack_tree`,
+`memory_alloc_count`, `memory_cache_stats`, `set_memory_stacks_bottom_up`,
+`set_memory_stacks_live`, `set_memory_allocs_live`,
+`set_memory_allocs_min_size`, `show_memory_stack_in_tree`.
+
+The report is recomputed **incrementally**: the background job thread
+keeps `prof_core::analysis::MemoryReportCache`, so a refresh during a live
+recording only scans the new events (and subtracts what retention cut) —
+≈ 0.1 ms instead of ≈ 50 ms for 2M events. The stack tree and the
+allocation list are computed only for the open section.
 
 **Memory lanes** on the timeline (`ProfConfig::show_memory`, on by default,
 drawn only when the capture has memory records): one lane per pool plus
@@ -266,7 +297,10 @@ independent — and anchored exactly at the cursor.
   289k live): `memory_report` over the whole history 55 ms in the
   background (the UI keeps drawing), a Memory view frame 0.5 ms in every
   section, the timeline with memory lanes 0.48 ms (whole history) /
-  0.26 ms (1 % pan), 1912 envelope buckets per frame.
+  0.26 ms (1 % pan), 1912 envelope buckets per frame. Allocations section
+  with 1.15M rows: the list is built in the background in ≈ 0.2 s
+  together with the report, a frame formats 108 cells (12 visible rows ×
+  9 columns); Stacks: tree with the report ≈ 20 ms in the background.
 - **LOD pyramid** (`Lane::lod_runs` in `prof-core`): at coarse zoom the
   lane reads precomputed merged runs (levels 1 µs · 4^k) sequentially
   instead of jumping through hundreds of megabytes of zones; the zones of
@@ -311,9 +345,9 @@ strings (`Cow<'static, str>`) are fields, grouped into chrome (`bg`,
 `bar_saturation` / `bar_lightness` / `bar_lightness_jitter`, `bar_unknown`,
 `bar_merged`, label inks `text_on_light` / `text_on_dark`, outlines,
 `open_marker`, `restricted`, `lock_wait`, `search_dim`, frame colors, minimap, plots, message levels,
-memory: `mem_line` / `mem_fill` (lanes), `mem_peak`, `mem_leak`, `mem_free`
-(readable text), `mem_alloc` (bars), `mem_pools` (six lane colors, cycled
-by `pool_color`)),
+memory: `mem_line` / `mem_fill` (lanes), `mem_peak`, `mem_leak`, `mem_free`,
+`mem_live`, `mem_unknown` (readable text), `mem_alloc` (bars), `mem_pools`
+(six lane colors, cycled by `pool_color`)),
 plus nested `table: TableTheme` and `tabs: TabTheme`. Call-site colors:
 explicit `Location::color` wins; otherwise a stable FNV hash of the name
 (or of the category, when set — same hue per category, lightness jitters

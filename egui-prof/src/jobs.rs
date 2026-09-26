@@ -11,8 +11,14 @@
 //! из которого задачу отправили (`Context::request_repaint_of`), — а не
 //! корневой: панель может жить в отдельном окне. Паника анализа не убивает поток: задача
 //! завершается [`Output::Failed`] — вид показывает ошибку, а не вечное
-//! «вычисление». Поток «тихий» для учёта памяти (`prof_core::mem`):
-//! выделения анализа — не память программы, которую профилируют.
+//! «вычисление». Поток «тихий» для учёта памяти (`prof_core::mem`,
+//! создаётся `mem::spawn_internal`): выделения анализа и служебные блоки
+//! его запуска — не память программы, которую профилируют.
+//!
+//! Отчёт по памяти поток считает досчётом: он держит
+//! `prof_core::analysis::MemoryReportCache` между задачами, и при живой
+//! записи каждый пересчёт проходит только новые события (плюс срезанное
+//! удержанием), а не всю историю.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -21,7 +27,9 @@ use std::time::{Duration, Instant};
 
 use prof_core::Capture;
 use prof_core::analysis::{
-    CaptureDiff, CompareOptions, FindQuery, FindResult, compare, find_zones,
+    AllocList, AllocListQuery, CaptureDiff, CompareOptions, FindQuery, FindResult,
+    MemoryCacheStats, MemoryQuery, MemoryReport, MemoryReportCache, StackTree, StackTreeOptions,
+    alloc_list, compare, find_zones,
 };
 use prof_core::insights::{self, Budgets, Report};
 
@@ -42,6 +50,28 @@ const THREAD_NAME: &str = "egui-prof-jobs";
 /// Видов задач (слотов «последней»).
 pub(crate) const KINDS: usize = 5;
 
+/// Задача вида «Память»: отчёт и, для открытых разделов, дерево стеков и
+/// список выделений.
+#[derive(Clone, Debug)]
+pub(crate) struct MemoryJob {
+    pub query: MemoryQuery,
+    /// Дерево стеков (раздел «Стеки» открыт).
+    pub tree: Option<StackTreeOptions>,
+    /// Список выделений (раздел «Выделения» открыт).
+    pub list: Option<AllocListQuery>,
+}
+
+/// Результат вида «Память».
+#[derive(Debug)]
+pub(crate) struct MemoryOut {
+    pub report: MemoryReport,
+    pub tree: Option<(StackTreeOptions, StackTree)>,
+    /// Список и снимок, индексами событий которого он записан.
+    pub list: Option<(AllocListQuery, AllocList, Capture)>,
+    /// Счётчики досчёта отчёта (после этой задачи).
+    pub cache: MemoryCacheStats,
+}
+
 /// Запрос.
 #[derive(Debug)]
 pub(crate) enum Request {
@@ -52,7 +82,7 @@ pub(crate) enum Request {
         range: prof_core::TimeRange,
         by_name: bool,
     },
-    Memory(Box<prof_core::analysis::MemoryQuery>),
+    Memory(Box<MemoryJob>),
     /// Тест: паника внутри расчёта вида.
     #[cfg(test)]
     Panic(Kind),
@@ -79,7 +109,7 @@ pub(crate) enum Output {
     Find(FindResult),
     Compare(CaptureDiff),
     Locks(Vec<prof_core::analysis::LockSummary>),
-    Memory(Box<prof_core::analysis::MemoryReport>),
+    Memory(Box<MemoryOut>),
     /// Расчёт упал (паника анализа) — текст паники.
     Failed(Kind, String),
 }
@@ -187,12 +217,14 @@ impl Jobs {
         self.finished = Arc::new(AtomicU64::new(0));
         self.sent = 0;
         let finished = Arc::clone(&self.finished);
-        // Поток — внутренний для учёта памяти с первого выделения (`std`
-        // выделяет на старте потока раньше, чем `worker` станет «тихим»).
-        prof_core::mem::register_internal_thread(THREAD_NAME);
-        let spawned = std::thread::Builder::new()
-            .name(THREAD_NAME.into())
-            .spawn(move || worker(&rx, &dtx, &ctx, &finished));
+        // Поток — внутренний для учёта памяти с первого выделения:
+        // служебные блоки `std` на его запуск (в этом потоке) и всё, что он
+        // выделит сам (снимки, отчёты), — не память программы
+        // (`spawn_internal`: запуск под `quiet`, поток — `quiet_thread`).
+        let spawned = prof_core::mem::spawn_internal(
+            std::thread::Builder::new().name(THREAD_NAME.into()),
+            move || worker(&rx, &dtx, &ctx, &finished),
+        );
         // Задачи прежнего потока (если он был) не вернутся.
         self.busy = [false; KINDS];
         if spawned.is_ok() && tx.send(job).is_ok() {
@@ -275,7 +307,9 @@ pub(crate) fn throttle(
         return false;
     }
     let left = f64::from(refresh_ms) / 1000.0 - (now - requested_at);
-    if left <= 0.0 {
+    // Меньше миллисекунды — уже пора: будильник на остаток округлился бы
+    // до нуля (немедленная перерисовка вместо пересчёта).
+    if left < 1e-3 {
         return true;
     }
     ctx.request_repaint_after(Duration::from_secs_f64(left));
@@ -316,10 +350,28 @@ pub(crate) fn job_status(
     Some((s, theme.msg_error))
 }
 
+/// Отчёт по памяти досчётом, дерево стеков и список выделений.
+fn memory_job(cache: &mut MemoryReportCache, capture: &Capture, job: &MemoryJob) -> MemoryOut {
+    let report = cache.report(capture, &job.query);
+    let tree = job
+        .tree
+        .map(|o| (o, StackTree::build(capture, &report.stacks, o)));
+    let list = job
+        .list
+        .map(|q| (q, alloc_list(capture, &q), capture.clone()));
+    MemoryOut {
+        report,
+        tree,
+        list,
+        cache: cache.stats(),
+    }
+}
+
 fn worker(rx: &Receiver<Job>, tx: &Sender<Done>, ctx: &egui::Context, finished: &AtomicU64) {
-    // Поток анализа панели — не работа программы: его выделения (снимки,
-    // отчёты) в учёт памяти не попадают.
-    prof_core::mem::quiet_thread();
+    // Поток «тихий» с первой строки (`spawn_internal`): выделения анализа
+    // в учёт памяти программы не попадают.
+    // Досчёт отчёта по памяти между задачами (см. модуль).
+    let mut mem_cache = MemoryReportCache::new();
     while let Ok(first) = rx.recv() {
         // Только последняя задача каждого вида.
         let mut slots: [Option<Job>; KINDS] = std::array::from_fn(|_| None);
@@ -350,13 +402,15 @@ fn worker(rx: &Receiver<Job>, tx: &Sender<Done>, ctx: &egui::Context, finished: 
                 Request::Locks { range, by_name } => Output::Locks(
                     prof_core::analysis::lock_report(&job.capture, range, by_name),
                 ),
-                Request::Memory(query) => Output::Memory(Box::new(
-                    prof_core::analysis::memory_report(&job.capture, &query),
-                )),
+                Request::Memory(m) => {
+                    Output::Memory(Box::new(memory_job(&mut mem_cache, &job.capture, &m)))
+                }
                 #[cfg(test)]
                 Request::Panic(_) => panic!("сбой анализа"),
             });
             let output = std::panic::catch_unwind(run).unwrap_or_else(|p| {
+                // Паника посреди досчёта могла оставить кэш в середине.
+                mem_cache.clear();
                 let msg = p
                     .downcast_ref::<&str>()
                     .map(|s| (*s).to_owned())

@@ -46,16 +46,7 @@ fn cfg() -> ProfConfig {
 
 /// Кадры, пока фоновые расчёты не закончатся (и ещё один — принять).
 fn settle(rig: &Rig, cap: &Capture, cfg: &ProfConfig, st: &mut ProfState) -> FrameOutput {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let _ = frame(rig, vec![], cap, cfg, st);
-    // Досчитано и пробуждение по результату уже заказано: последний кадр
-    // ниже его поглощает — дальше панель в простое.
-    while st.analysis_busy() || !st.analysis_quiescent() {
-        assert!(Instant::now() < deadline, "фоновый расчёт завис");
-        std::thread::sleep(Duration::from_millis(5));
-        let _ = frame(rig, vec![], cap, cfg, st);
-    }
-    frame(rig, vec![], cap, cfg, st).0
+    common::settle(rig, cap, cfg, st)
 }
 
 fn click_text(

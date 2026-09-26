@@ -600,8 +600,30 @@ fn memory_view_on_two_million_events_1080p() {
     assert!(st.memory_report().is_some());
     for tab in egui_prof::MemoryTab::ALL {
         st.set_memory_tab(tab);
+        // Дерево стеков и список выделений — фоновым расчётом раздела.
+        let t = Instant::now();
+        let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+        while st.analysis_busy() || !st.analysis_quiescent() {
+            std::thread::sleep(Duration::from_millis(1));
+            let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+        }
+        let job = t.elapsed();
         for _ in 0..3 {
             let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+        }
+        match tab {
+            egui_prof::MemoryTab::Stacks => println!(
+                "вид «Память» · стеки: расчёт с отчётом {job:?}, узлов {}, досчёт {:?}",
+                st.memory_stack_tree()
+                    .map_or(0, prof_core::analysis::StackTree::len),
+                st.memory_cache_stats()
+            ),
+            egui_prof::MemoryTab::Allocations => println!(
+                "вид «Память» · выделения: расчёт с отчётом {job:?}, строк {:?}, ячеек за кадр {}",
+                st.memory_alloc_count(),
+                st.debug().mem_list_cells
+            ),
+            _ => {}
         }
         let mut times = Vec::new();
         for _ in 0..20 {
@@ -614,6 +636,10 @@ fn memory_view_on_two_million_events_1080p() {
             "вид «Память» · {tab:?}: кадр медиана {:?}, макс {max:?}",
             median(times)
         );
+        if tab == egui_prof::MemoryTab::Allocations {
+            let cells = st.debug().mem_list_cells;
+            assert!(cells > 0 && cells < 100 * 9, "O(видимых строк): {cells}");
+        }
     }
     // Таймлайн с дорожками памяти: вся история и прокрутка 1 %.
     st.set_view(ProfView::Timeline);

@@ -598,6 +598,14 @@ fn live_panel_repaints_on_data_events_not_on_a_timer() {
         .unwrap();
     }
     panel.live().unwrap().flush();
+    // `flush` принимает всё записанное, но обработчик «история
+    // изменилась» мог в этот момент выполняться в потоке приёма (он забрал
+    // данные раньше) — тогда кадр заказывает он, чуть позже. Ждём события
+    // (с пределом), не кадр по таймеру.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !rig.ctx().has_requested_repaint() && std::time::Instant::now() < deadline {
+        std::thread::yield_now();
+    }
     assert!(
         rig.ctx().has_requested_repaint(),
         "данные пришли — кадр заказан событием, без таймера"

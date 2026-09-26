@@ -160,6 +160,12 @@ pub struct ProfTheme {
     pub mem_free: Color32,
     /// Линии пулов на таймлайне — по кругу в порядке появления пулов.
     pub mem_pools: [Color32; 6],
+    /// Живые выделения: «живо» в списке выделений, живые байты в дереве
+    /// стеков (текст, читаемый на фонах панели и таблицы).
+    pub mem_live: Color32,
+    /// Судьба неизвестна (до перезапуска учёта, потери событий): список
+    /// выделений, сводка «неизвестно из-за потерь» (текст, читаемый).
+    pub mem_unknown: Color32,
 
     // ── Шрифты ──────────────────────────────────────────────────────────
     /// Подписи зон и флейм-графа.
@@ -584,6 +590,52 @@ pub struct ProfTheme {
     pub s_mem_empty_window: Cow<'static, str>,
     /// Кнопка: фильтр вида «Память» — только этот пул.
     pub s_mem_only_pool: Cow<'static, str>,
+    /// Раздел: дерево стеков выделений.
+    pub s_mem_tab_stacks: Cow<'static, str>,
+    /// Раздел: список отдельных выделений.
+    pub s_mem_tab_allocs: Cow<'static, str>,
+    /// Сводка: живые «судьба неизвестна из-за потерь» (далее число).
+    pub s_mem_lost: Cow<'static, str>,
+    /// Сводка: освобождений без выделения в потоке с потерями.
+    pub s_mem_lost_frees: Cow<'static, str>,
+    /// Утечки: «групп» (после числа).
+    pub s_leak_groups: Cow<'static, str>,
+    /// Утечки: «показаны первые» (далее число групп).
+    pub s_shown_first: Cow<'static, str>,
+    /// Фильтр: все выделения.
+    pub s_allocs_all: Cow<'static, str>,
+    /// Фильтр: только живые на конец окна.
+    pub s_allocs_live: Cow<'static, str>,
+    /// Фильтр: минимальный размер выделения.
+    pub s_min_size: Cow<'static, str>,
+    /// Узел дерева стеков без записанного стека.
+    pub s_no_stack_node: Cow<'static, str>,
+    /// Колонки: кадр стека.
+    pub s_col_frame: Cow<'static, str>,
+    /// Колонки: байт выделено стеками, кончающимися на узле.
+    pub s_col_self_bytes: Cow<'static, str>,
+    /// Колонки: размер блока.
+    pub s_col_size: Cow<'static, str>,
+    /// Колонки: адрес блока.
+    pub s_col_address: Cow<'static, str>,
+    /// Колонки: состояние выделения.
+    pub s_col_state: Cow<'static, str>,
+    /// Колонки: время жизни выделения.
+    pub s_col_lifetime: Cow<'static, str>,
+    /// Состояние: живо на конец истории.
+    pub s_alloc_live: Cow<'static, str>,
+    /// Состояние: освобождено.
+    pub s_alloc_freed: Cow<'static, str>,
+    /// Состояние: судьба неизвестна.
+    pub s_alloc_unknown: Cow<'static, str>,
+    /// Кнопка: окно таймлайна на момент.
+    pub s_goto_moment: Cow<'static, str>,
+    /// Кнопка: показать стек в дереве стеков.
+    pub s_stack_in_tree: Cow<'static, str>,
+    /// Нет выделений по фильтру.
+    pub s_no_allocs: Cow<'static, str>,
+    /// Нет стеков по фильтру.
+    pub s_no_stacks: Cow<'static, str>,
 }
 
 impl Default for ProfTheme {
@@ -673,6 +725,8 @@ impl ProfTheme {
                 Color32::from_rgb(230, 205, 90),
                 Color32::from_rgb(110, 200, 225),
             ],
+            mem_live: Color32::from_rgb(120, 180, 250),
+            mem_unknown: Color32::from_rgb(225, 175, 95),
 
             font_label: FontId::proportional(12.0),
             font_ui: FontId::proportional(13.0),
@@ -772,6 +826,8 @@ impl ProfTheme {
                 Color32::from_rgb(140, 110, 0),
                 Color32::from_rgb(0, 120, 150),
             ],
+            mem_live: Color32::from_rgb(30, 95, 185),
+            mem_unknown: Color32::from_rgb(145, 90, 0),
 
             font_label: FontId::proportional(12.0),
             font_ui: FontId::proportional(13.0),
@@ -849,6 +905,8 @@ impl ProfTheme {
             mem_alloc: c,
             mem_free: c,
             mem_pools: [c; 6],
+            mem_live: c,
+            mem_unknown: c,
             font_label: FontId::proportional(12.0),
             font_ui: FontId::proportional(13.0),
             font_small: FontId::proportional(11.0),
@@ -1033,7 +1091,7 @@ impl ProfTheme {
             s_col_alloc_bytes: b("Выделено"),
             s_col_frees: b("Освобождений"),
             s_col_free_bytes: b("Освобождено"),
-            s_col_net: b("Net"),
+            s_col_net: b("Прирост"),
             s_col_live: b("Живых"),
             s_col_live_bytes: b("Живых байт"),
             s_col_per_frame_max: b("Макс/кадр"),
@@ -1063,6 +1121,29 @@ impl ProfTheme {
             s_open_memory: b("Открыть «Память» по пулу"),
             s_mem_empty_window: b("В окне нет событий памяти"),
             s_mem_only_pool: b("Только этот пул"),
+            s_mem_tab_stacks: b("Стеки"),
+            s_mem_tab_allocs: b("Выделения"),
+            s_mem_lost: b("неизвестно из-за потерь"),
+            s_mem_lost_frees: b("освобождений без выделения при потерях"),
+            s_leak_groups: b("групп"),
+            s_shown_first: b("показаны первые"),
+            s_allocs_all: b("Все"),
+            s_allocs_live: b("Живые"),
+            s_min_size: b("от, байт"),
+            s_no_stack_node: b("[без стека]"),
+            s_col_frame: b("Кадр стека"),
+            s_col_self_bytes: b("Своё"),
+            s_col_size: b("Размер"),
+            s_col_address: b("Адрес"),
+            s_col_state: b("Состояние"),
+            s_col_lifetime: b("Жизнь"),
+            s_alloc_live: b("живо"),
+            s_alloc_freed: b("освобождено"),
+            s_alloc_unknown: b("неизвестно"),
+            s_goto_moment: b("К моменту"),
+            s_stack_in_tree: b("Стек в дереве"),
+            s_no_allocs: b("Нет выделений по фильтру"),
+            s_no_stacks: b("Нет стеков по фильтру"),
         }
     }
 

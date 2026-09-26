@@ -310,8 +310,9 @@ pub fn modal_theme(p: &ThemePalette) -> egui_modal::ModalTheme {
 /// текст — `ink`/`ink_dim`/`muted`, линии — `hair`, акцент и выделение —
 /// `accent`/`selection_fill`; бюджет кадра — `warn`, превышение — `danger`,
 /// чернила на полосах зон — как у вкладок (из палитры). Память: пик —
-/// `warn`, утечки — `danger` (оба доведены до читаемого текста, AA 4.5:1
-/// на `ground`/`surface`), линии пулов — `accent`, `ok`, `warn`, `danger`
+/// `warn`, утечки — `danger`, «живо» — `accent`, «судьба неизвестна» —
+/// `warn`↔`ink_dim` (все доведены до читаемого текста, AA 4.5:1 на
+/// `ground`/`surface`; таблица — на `ground`), линии пулов — `accent`, `ok`, `warn`, `danger`
 /// и их смеси `accent`↔`danger`, `accent`↔`ok` (не ниже 3:1 — графика), столбики выделений —
 /// `accent`, освобождения — `ok` (текст, AA). Вложенные темы таблицы и
 /// вкладок строятся мостами [`table_theme`] и [`tab_theme`].
@@ -373,6 +374,10 @@ pub fn prof_theme(p: &ThemePalette) -> egui_prof::ProfTheme {
     t.mem_peak = text(p.warn);
     t.mem_leak = text(p.danger);
     t.mem_free = text(p.ok);
+    // Список выделений и дерево стеков: «живо» — акцент, «судьба
+    // неизвестна» — предупреждение (текст, AA; таблица — на `ground`).
+    t.mem_live = text(p.accent);
+    t.mem_unknown = text(p.warn.lerp(p.ink_dim, 0.25));
     t.mem_alloc = p.accent.to_color32();
     t.mem_line = line(p.accent);
     t.mem_fill = a(p.accent, 36);
@@ -665,6 +670,8 @@ mod tests {
                     ("mem_peak", t.mem_peak),
                     ("mem_leak", t.mem_leak),
                     ("mem_free", t.mem_free),
+                    ("mem_live", t.mem_live),
+                    ("mem_unknown", t.mem_unknown),
                 ] {
                     let r = egui_mods_core::color::contrast_ratio(c, bg.to_color32());
                     assert!(r >= 4.5, "{name} на {what}: {r:.2}:1");

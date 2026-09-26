@@ -14,7 +14,9 @@
 //!   теми же блоками, стеки и модули — определениями `DEFS`.
 //!
 //! Вид новых вкладок — `PROF_VIEWER_VIEW` (`timeline`, `flame`, `stats`,
-//! `tree`, `messages`, `insights`, `find`, `compare`, `locks`, `memory`).
+//! `tree`, `messages`, `insights`, `find`, `compare`, `locks`, `memory`);
+//! раздел вида «Память» — `PROF_VIEWER_MEMORY_TAB` (`callsites`, `leaks`,
+//! `stacks`, `allocations`, `frames`, `sizes`, `pools`).
 //!
 //! Всё по событиям: кадр рисуется, когда появилась сессия, опубликован
 //! снимок, закончилась фоновая загрузка или пришёл ввод; в простое — ни
@@ -34,7 +36,7 @@ use std::time::Duration;
 
 use eframe::egui;
 use egui::{Id, RichText};
-use egui_prof::{ProfConfig, ProfEvents, ProfState, ProfTheme, ProfView, prof_view};
+use egui_prof::{MemoryTab, ProfConfig, ProfEvents, ProfState, ProfTheme, ProfView, prof_view};
 use egui_tabs::{TabControl, TabControlConfig, TabItem, TabStatus};
 use egui_theme_kit::ThemePack;
 use prof_core::Capture;
@@ -100,7 +102,22 @@ fn view_by_name(name: &str) -> Option<ProfView> {
     })
 }
 
-/// Состояние панели новой вкладки: вид — из `PROF_VIEWER_VIEW`.
+/// Раздел вида «Память» по имени (`PROF_VIEWER_MEMORY_TAB`).
+fn memory_tab_by_name(name: &str) -> Option<MemoryTab> {
+    Some(match name.trim().to_ascii_lowercase().as_str() {
+        "callsites" | "zones" => MemoryTab::Callsites,
+        "leaks" => MemoryTab::Leaks,
+        "stacks" => MemoryTab::Stacks,
+        "allocations" | "allocs" => MemoryTab::Allocations,
+        "frames" => MemoryTab::Frames,
+        "sizes" => MemoryTab::Sizes,
+        "pools" => MemoryTab::Pools,
+        _ => return None,
+    })
+}
+
+/// Состояние панели новой вкладки: вид — из `PROF_VIEWER_VIEW`, раздел
+/// «Памяти» — из `PROF_VIEWER_MEMORY_TAB`.
 fn new_state() -> ProfState {
     let mut state = ProfState::new();
     if let Some(view) = std::env::var("PROF_VIEWER_VIEW")
@@ -108,6 +125,12 @@ fn new_state() -> ProfState {
         .and_then(|v| view_by_name(&v))
     {
         state.set_view(view);
+    }
+    if let Some(tab) = std::env::var("PROF_VIEWER_MEMORY_TAB")
+        .ok()
+        .and_then(|v| memory_tab_by_name(&v))
+    {
+        state.set_memory_tab(tab);
     }
     state
 }
@@ -287,17 +310,27 @@ impl Viewer {
         self.busy += 1;
         self.status = format!("загрузка {}…", path.display());
         let (tx, ctx) = (self.done_tx.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let res = std::fs::read(&path)
-                .map_err(|e| e.to_string())
-                .and_then(|b| {
-                    prof_core::export::load_capture(&b)
-                        .map(Box::new)
-                        .map_err(|e| e.to_string())
-                });
-            let _ = tx.send(Done::Loaded(path, res, purpose));
-            ctx.request_repaint();
-        });
+        let shown = path.display().to_string();
+        // Поток вьюера — внутренний для учёта памяти (вьюер, собранный с
+        // `prof-alloc`, не пишет себя в свой учёт — как и его кадр).
+        let spawned = prof_core::mem::spawn_internal(
+            std::thread::Builder::new().name("prof-viewer-load".into()),
+            move || {
+                let res = std::fs::read(&path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|b| {
+                        prof_core::export::load_capture(&b)
+                            .map(Box::new)
+                            .map_err(|e| e.to_string())
+                    });
+                let _ = tx.send(Done::Loaded(path, res, purpose));
+                ctx.request_repaint();
+            },
+        );
+        if let Err(e) = spawned {
+            self.busy -= 1;
+            self.status = format!("загрузка {shown}: {e}");
+        }
     }
 
     /// Сохранить снимок в фоне (`.prof` или Chrome Trace).
@@ -318,20 +351,28 @@ impl Viewer {
         self.busy += 1;
         self.status = format!("сохранение {}…", path.display());
         let (tx, ctx) = (self.done_tx.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let res = std::fs::File::create(&path)
-                .and_then(|f| {
-                    let mut w = std::io::BufWriter::new(f);
-                    if chrome {
-                        prof_core::export::write_chrome_trace(&capture, &mut w)
-                    } else {
-                        prof_core::export::save_capture(&capture, &mut w)
-                    }
-                })
-                .map_err(|e| e.to_string());
-            let _ = tx.send(Done::Saved(path, res));
-            ctx.request_repaint();
-        });
+        let shown = path.display().to_string();
+        let spawned = prof_core::mem::spawn_internal(
+            std::thread::Builder::new().name("prof-viewer-save".into()),
+            move || {
+                let res = std::fs::File::create(&path)
+                    .and_then(|f| {
+                        let mut w = std::io::BufWriter::new(f);
+                        if chrome {
+                            prof_core::export::write_chrome_trace(&capture, &mut w)
+                        } else {
+                            prof_core::export::save_capture(&capture, &mut w)
+                        }
+                    })
+                    .map_err(|e| e.to_string());
+                let _ = tx.send(Done::Saved(path, res));
+                ctx.request_repaint();
+            },
+        );
+        if let Err(e) = spawned {
+            self.busy -= 1;
+            self.status = format!("сохранение {shown}: {e}");
+        }
     }
 
     fn poll_done(&mut self) {
@@ -670,6 +711,9 @@ mod tests {
         assert_eq!(view_by_name(" Locks "), Some(ProfView::Locks));
         assert_eq!(view_by_name("tree"), Some(ProfView::CallTree));
         assert_eq!(view_by_name("nope"), None);
+        assert_eq!(memory_tab_by_name("Stacks"), Some(MemoryTab::Stacks));
+        assert_eq!(memory_tab_by_name("allocs"), Some(MemoryTab::Allocations));
+        assert_eq!(memory_tab_by_name("nope"), None);
     }
 
     #[test]

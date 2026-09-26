@@ -190,11 +190,13 @@ fn location_color_is_stable_by_name_explicit_wins_category_shares_hue() {
 fn memory_colors_are_readable_on_panel_backgrounds() {
     use egui_mods_core::color::contrast_ratio;
     for (name, t) in [("dark", ProfTheme::dark()), ("light", ProfTheme::light())] {
-        for bg in [t.bg, t.strip_bg, t.lane_bg, t.lane_bg_alt] {
+        for bg in [t.bg, t.strip_bg, t.lane_bg, t.lane_bg_alt, t.table.bg] {
             for (what, c) in [
                 ("peak", t.mem_peak),
                 ("leak", t.mem_leak),
                 ("free", t.mem_free),
+                ("live", t.mem_live),
+                ("unknown", t.mem_unknown),
             ] {
                 let r = contrast_ratio(c, bg);
                 assert!(r >= 4.5, "{name}: mem_{what} {r:.2}:1");

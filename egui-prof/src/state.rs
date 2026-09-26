@@ -72,6 +72,10 @@ pub struct DebugStats {
     pub minimap_rebuilds: u64,
     /// Пересчётов столбцов полосы кадров.
     pub frame_bar_rebuilds: u64,
+    /// Ячеек, отданных списком выделений вида «Память» за кадр (по
+    /// видимым строкам — `O(видимых строк × колонок)`, а не число
+    /// выделений).
+    pub mem_list_cells: usize,
 }
 
 /// Кэш колсайта: цвета и строка для поиска. Считается один раз на
@@ -511,6 +515,51 @@ impl ProfState {
     #[must_use]
     pub fn selected_memory_callsite(&self) -> Option<LocationId> {
         self.memory.selected_site()
+    }
+
+    /// Дерево стеков выделений последнего расчёта (раздел «Стеки»).
+    #[must_use]
+    pub fn memory_stack_tree(&self) -> Option<&prof_core::analysis::StackTree> {
+        self.memory.stack_tree()
+    }
+
+    /// Строк списка выделений последнего расчёта (раздел «Выделения»).
+    #[must_use]
+    pub fn memory_alloc_count(&self) -> Option<usize> {
+        self.memory.alloc_rows()
+    }
+
+    /// Счётчики досчёта отчёта по памяти (полные пересчёты, досчёты,
+    /// пройдено событий) — по последнему результату.
+    #[must_use]
+    pub fn memory_cache_stats(&self) -> prof_core::analysis::MemoryCacheStats {
+        self.memory.cache_stats()
+    }
+
+    /// Дерево стеков: снизу вверх (иначе сверху вниз).
+    pub fn set_memory_stacks_bottom_up(&mut self, bottom_up: bool) {
+        self.memory.stacks_bottom_up = bottom_up;
+    }
+
+    /// Дерево стеков: только живые на конец окна.
+    pub fn set_memory_stacks_live(&mut self, live: bool) {
+        self.memory.stacks_live = live;
+    }
+
+    /// Список выделений: только живые на конец окна.
+    pub fn set_memory_allocs_live(&mut self, live: bool) {
+        self.memory.allocs_live = live;
+    }
+
+    /// Список выделений: размер не меньше, байт.
+    pub fn set_memory_allocs_min_size(&mut self, bytes: u64) {
+        self.memory.allocs_min_size = bytes;
+    }
+
+    /// Показать стек в дереве стеков вида «Память».
+    pub fn show_memory_stack_in_tree(&mut self, stack: u32) {
+        self.memory.show_stack_in_tree(stack);
+        self.set_view(ProfView::Memory);
     }
 
     /// Стек выбранной группы утечек вида «Память» (0 — группа без стека).

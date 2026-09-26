@@ -65,6 +65,9 @@ top bar; the panel and the tab strip use the kit's bridges (`prof_theme`,
 `PROF_VIEWER_VIEW` opens new tabs in a view: `timeline` (default),
 `flame`, `stats`, `tree`, `messages`, `insights`, `find`, `compare`,
 `locks`, `memory` — handy together with the screenshot below.
+`PROF_VIEWER_MEMORY_TAB` picks the section of the Memory view:
+`callsites`, `leaks`, `stacks`, `allocations`, `frames`, `sizes`,
+`pools`.
 
 ## Checking without a human
 
