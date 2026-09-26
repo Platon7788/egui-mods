@@ -29,6 +29,16 @@ finished session stays for analysis and saving until the tab is closed.
 "Do not record" / "Record 1 of 10" in a zone's context menu is sent to the
 application (`prof_shm::Control`); pause / clear act on the session's history.
 
+Memory accounting of the application (`prof_alloc::ProfAlloc` as its
+global allocator, or `prof_core::pool!` pools) arrives in the same data
+blocks; call stacks and modules come as definitions in `DEFS` (all of
+them, from the start — also for a viewer that connects late), so the
+Memory view and the memory lanes of the panel work for live sessions and
+files alike: `cargo run -p egui-prof --example prof-demo --release --
+--alloc --shm`. The viewer's own frame runs under
+`prof_core::mem::quiet()` (a viewer built with `prof-alloc` does not
+record itself).
+
 ## Files
 
 "Open…" (native dialog, `rfd`) or file arguments; loading runs in the
@@ -49,6 +59,12 @@ save finished, or input arrived. Idle — no frames at all.
 Theme packs of `egui-theme-kit` (Night Rider, Dark Outlet, Day Rider) in the
 top bar; the panel and the tab strip use the kit's bridges (`prof_theme`,
 `tab_theme`).
+
+## Views of new tabs
+
+`PROF_VIEWER_VIEW` opens new tabs in a view: `timeline` (default),
+`flame`, `stats`, `tree`, `messages`, `insights`, `find`, `compare`,
+`locks`, `memory` — handy together with the screenshot below.
 
 ## Checking without a human
 

@@ -454,3 +454,196 @@ fn live_collector_keeps_ui_frames_short_under_load() {
         stats.ingest_ns as f64 / 1e6
     );
 }
+
+/// Учёт памяти: `threads` потоков, в каждом кадре — зоны `parse` / `mesh`
+/// / `cache` с `per_frame` выделениями (размеры 16 Б–4 КиБ, стеки по
+/// кругу из 8), три четверти освобождаются в следующем кадре, четверть
+/// живёт до конца (утечка); кадры — отметками первого потока. Партия
+/// приёма — кадр: блоки всех потоков одним снимком, как слив коллектора
+/// (`Capture::ingest` сортирует партию по времени).
+fn memory_capture(threads: u32, frames: u32, per_frame: u32) -> Capture {
+    use prof_core::format::AllocRecord;
+    let mut cap = Capture::new();
+    let names = ["frame", "parse", "mesh", "cache"];
+    let mut sys = BlockWriter::new();
+    sys.begin(Vec::new(), 0, 0, 0);
+    for (i, n) in names.iter().enumerate() {
+        let mut loc = Location::new(n, "bench.rs", 10 + i as u32, n);
+        if i == 0 {
+            loc = loc.with_role(prof_core::Role::Frame);
+        }
+        sys.def_callsite(LocationId::from_raw(i as u32 + 1), &loc);
+    }
+    for t in 0..threads {
+        sys.def_thread(t + 1, u64::from(t) + 100, &format!("worker {t}"));
+    }
+    let base = 0x7FF6_0000_0000u64;
+    sys.def_module(1, base, 0x100_0000, r"C:\bench\app.exe");
+    for s in 0..8u64 {
+        sys.def_callstack(
+            s as u32 + 1,
+            &[
+                base + 0x1000 + s * 0x100,
+                base + 0x2000 + s * 0x40,
+                base + 0x3000,
+            ],
+        );
+    }
+    cap.ingest_block(&sys.finish());
+    let id = |i: u32| LocationId::from_raw(i);
+    let mut seq = vec![0u64; threads as usize];
+    // Освободить в следующем кадре: по потокам.
+    let mut pending: Vec<Vec<u64>> = vec![Vec::new(); threads as usize];
+    let mut next_ptr = 0x10_0000u64;
+    for f in 0..frames {
+        let f0 = 1_000_000 + u64::from(f) * FRAME_NS;
+        let mut snap = prof_core::Snapshot::new();
+        for t in 0..threads {
+            let ti = t as usize;
+            let mut w = BlockWriter::new();
+            w.begin(Vec::new(), t + 1, seq[ti], 0);
+            seq[ti] += 1;
+            let mut now = f0 + u64::from(t) * 1_000;
+            if t == 0 {
+                w.frame_mark(f0, id(1));
+            }
+            for p in pending[ti].drain(..) {
+                w.mem_free(now, p, 0, 0);
+                now += 50;
+            }
+            let per_zone = per_frame / 3;
+            for z in 0..3u32 {
+                w.zone_begin(now, id(2 + z));
+                for k in 0..per_zone {
+                    let size = 16u64 << (k % 9);
+                    let ptr = next_ptr;
+                    next_ptr += 0x1000;
+                    now += 100;
+                    w.mem_alloc(
+                        now,
+                        &AllocRecord {
+                            ptr,
+                            size,
+                            align: 8,
+                            callstack: (k % 8) + 1,
+                            ..AllocRecord::default()
+                        },
+                    );
+                    if k % 4 != 0 {
+                        pending[ti].push(ptr);
+                    }
+                }
+                now += 100;
+                w.zone_end(now, false);
+            }
+            snap.blocks.push(prof_core::WireBlock {
+                stream_id: t + 1,
+                bytes: w.finish(),
+                ..prof_core::WireBlock::default()
+            });
+        }
+        cap.ingest(&snap);
+    }
+    cap
+}
+
+#[test]
+#[ignore = "замер: release, --ignored --nocapture"]
+fn memory_view_on_two_million_events_1080p() {
+    let _serial = serial();
+    let t = Instant::now();
+    let cap = memory_capture(4, 600, 480);
+    let m = cap.mem();
+    println!(
+        "память: {} событий, живых {}, пулов {}, приём {:?}",
+        m.events().len(),
+        m.live_len(),
+        m.pools().len(),
+        t.elapsed()
+    );
+    let t = Instant::now();
+    let r = prof_core::analysis::memory_report(
+        &cap,
+        &prof_core::analysis::MemoryQuery::new(cap.time_range()),
+    );
+    println!(
+        "memory_report по всей истории: {:?} (зон {}, групп утечек {}, кадров {})",
+        t.elapsed(),
+        r.callsites.len(),
+        r.leaks.len(),
+        r.frames.len()
+    );
+    let cfg = ProfConfig {
+        live: false,
+        ..ProfConfig::default()
+    };
+    let rig = Rig::new([1920.0, 1080.0]);
+    let mut st = ProfState::new();
+    st.set_paused(true);
+    st.set_view(ProfView::Memory);
+    st.set_window(cap.time_range());
+    // Расчёт в фоне: от запроса до принятого отчёта (кадры идут, UI не
+    // ждёт).
+    let t = Instant::now();
+    let mut frames = 0;
+    let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+    while st.analysis_busy() || !st.analysis_quiescent() {
+        std::thread::sleep(Duration::from_millis(1));
+        let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+        frames += 1;
+    }
+    let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+    println!(
+        "вид «Память»: отчёт в фоне за {:?} ({frames} кадров UI за это время)",
+        t.elapsed()
+    );
+    assert!(st.memory_report().is_some());
+    for tab in egui_prof::MemoryTab::ALL {
+        st.set_memory_tab(tab);
+        for _ in 0..3 {
+            let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+        }
+        let mut times = Vec::new();
+        for _ in 0..20 {
+            let t = Instant::now();
+            let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+            times.push(t.elapsed());
+        }
+        let max = *times.iter().max().unwrap();
+        println!(
+            "вид «Память» · {tab:?}: кадр медиана {:?}, макс {max:?}",
+            median(times)
+        );
+    }
+    // Таймлайн с дорожками памяти: вся история и прокрутка 1 %.
+    st.set_view(ProfView::Timeline);
+    let (start, end) = (cap.start_ns(), cap.end_ns());
+    let span = end - start;
+    for (what, windows) in [
+        ("вся история", vec![TimeRange::new(start, end); 20]),
+        (
+            "прокрутка 1 %",
+            (0..40)
+                .map(|i| {
+                    let a = start + (span - span / 100) * i / 39;
+                    TimeRange::new(a, a + span / 100)
+                })
+                .collect(),
+        ),
+    ] {
+        let mut times = Vec::new();
+        let mut buckets = 0;
+        for w in &windows {
+            st.set_window(*w);
+            let t = Instant::now();
+            let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+            times.push(t.elapsed());
+            buckets = buckets.max(st.debug().mem_buckets);
+        }
+        let max = *times.iter().max().unwrap();
+        println!(
+            "таймлайн с памятью · {what}: кадр медиана {:?}, макс {max:?}; корзин ≤ {buckets}",
+            median(times)
+        );
+    }
+}

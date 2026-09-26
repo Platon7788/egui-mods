@@ -1,4 +1,5 @@
-//! Фоновые расчёты тяжёлых видов (insights, «найти зону», сравнение).
+//! Фоновые расчёты тяжёлых видов (insights, «найти зону», сравнение,
+//! блокировки, память).
 //!
 //! На 10 млн зон такой расчёт — сотни миллисекунд; в кадре UI он
 //! заморозил бы панель. Задача получает **снимок** истории
@@ -10,7 +11,8 @@
 //! из которого задачу отправили (`Context::request_repaint_of`), — а не
 //! корневой: панель может жить в отдельном окне. Паника анализа не убивает поток: задача
 //! завершается [`Output::Failed`] — вид показывает ошибку, а не вечное
-//! «вычисление».
+//! «вычисление». Поток «тихий» для учёта памяти (`prof_core::mem`):
+//! выделения анализа — не память программы, которую профилируют.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -31,9 +33,14 @@ pub(crate) enum Kind {
     Find = 1,
     Compare = 2,
     Locks = 3,
+    Memory = 4,
 }
 
-const KINDS: usize = 4;
+/// Имя потока фоновых расчётов.
+const THREAD_NAME: &str = "egui-prof-jobs";
+
+/// Видов задач (слотов «последней»).
+pub(crate) const KINDS: usize = 5;
 
 /// Запрос.
 #[derive(Debug)]
@@ -45,6 +52,7 @@ pub(crate) enum Request {
         range: prof_core::TimeRange,
         by_name: bool,
     },
+    Memory(Box<prof_core::analysis::MemoryQuery>),
     /// Тест: паника внутри расчёта вида.
     #[cfg(test)]
     Panic(Kind),
@@ -57,6 +65,7 @@ impl Request {
             Self::Find(_) => Kind::Find,
             Self::Compare(..) => Kind::Compare,
             Self::Locks { .. } => Kind::Locks,
+            Self::Memory(_) => Kind::Memory,
             #[cfg(test)]
             Self::Panic(k) => *k,
         }
@@ -70,6 +79,7 @@ pub(crate) enum Output {
     Find(FindResult),
     Compare(CaptureDiff),
     Locks(Vec<prof_core::analysis::LockSummary>),
+    Memory(Box<prof_core::analysis::MemoryReport>),
     /// Расчёт упал (паника анализа) — текст паники.
     Failed(Kind, String),
 }
@@ -81,6 +91,7 @@ impl Output {
             Self::Find(_) => Kind::Find,
             Self::Compare(_) => Kind::Compare,
             Self::Locks(_) => Kind::Locks,
+            Self::Memory(_) => Kind::Memory,
             Self::Failed(k, _) => *k,
         }
     }
@@ -176,8 +187,11 @@ impl Jobs {
         self.finished = Arc::new(AtomicU64::new(0));
         self.sent = 0;
         let finished = Arc::clone(&self.finished);
+        // Поток — внутренний для учёта памяти с первого выделения (`std`
+        // выделяет на старте потока раньше, чем `worker` станет «тихим»).
+        prof_core::mem::register_internal_thread(THREAD_NAME);
         let spawned = std::thread::Builder::new()
-            .name("egui-prof-jobs".into())
+            .name(THREAD_NAME.into())
             .spawn(move || worker(&rx, &dtx, &ctx, &finished));
         // Задачи прежнего потока (если он был) не вернутся.
         self.busy = [false; KINDS];
@@ -303,9 +317,12 @@ pub(crate) fn job_status(
 }
 
 fn worker(rx: &Receiver<Job>, tx: &Sender<Done>, ctx: &egui::Context, finished: &AtomicU64) {
+    // Поток анализа панели — не работа программы: его выделения (снимки,
+    // отчёты) в учёт памяти не попадают.
+    prof_core::mem::quiet_thread();
     while let Ok(first) = rx.recv() {
         // Только последняя задача каждого вида.
-        let mut slots: [Option<Job>; KINDS] = [None, None, None, None];
+        let mut slots: [Option<Job>; KINDS] = std::array::from_fn(|_| None);
         let mut put = |job: Job| {
             let k = job.request.kind() as usize;
             if slots[k].replace(job).is_some() {
@@ -333,6 +350,9 @@ fn worker(rx: &Receiver<Job>, tx: &Sender<Done>, ctx: &egui::Context, finished: 
                 Request::Locks { range, by_name } => Output::Locks(
                     prof_core::analysis::lock_report(&job.capture, range, by_name),
                 ),
+                Request::Memory(query) => Output::Memory(Box::new(
+                    prof_core::analysis::memory_report(&job.capture, &query),
+                )),
                 #[cfg(test)]
                 Request::Panic(_) => panic!("сбой анализа"),
             });

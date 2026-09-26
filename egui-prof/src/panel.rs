@@ -192,6 +192,9 @@ impl ProfPanel {
     /// данные выбрасываются — память не растёт, история замирает; событий
     /// перерисовки на паузе нет.
     pub fn show(&mut self, ui: &mut Ui) -> ProfEvents {
+        // Слив коллектора, подписка и кадр панели — работа профайлера, не
+        // программы: их выделения в учёт памяти не пишутся.
+        let _quiet = prof_core::mem::quiet();
         let paused = self.state.is_paused();
         match &mut self.source {
             Source::None => {
@@ -268,6 +271,7 @@ impl ProfPanel {
     /// Нарисовать панель над чужим захватом (общий коллектор приложения,
     /// загруженный файл). Запросы паузы/очистки — вызывающему.
     pub fn show_capture(&mut self, ui: &mut Ui, capture: &Capture) -> ProfEvents {
+        let _quiet = prof_core::mem::quiet();
         prof_view(
             ui,
             self.id,

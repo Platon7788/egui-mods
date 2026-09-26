@@ -152,6 +152,61 @@ pub fn write_offset(out: &mut String, offset_ns: f64, unit: TickUnit) {
     let _ = write!(out, "+{v:.d$} {}", unit.suffix);
 }
 
+/// Дописать объём памяти: `512 B`, `1.50 KiB`, `12.0 MiB`, `3.25 GiB`
+/// (три значащие цифры, как `prof_core::analysis::fmt_bytes`).
+pub fn write_bytes(out: &mut String, bytes: u64) {
+    write_bytes_f(out, bytes as f64);
+}
+
+/// Как [`write_bytes`] со знаком (прирост `net`): `+1.50 KiB`, `−512 B`.
+pub fn write_bytes_signed(out: &mut String, bytes: i64) {
+    match bytes.signum() {
+        1 => out.push('+'),
+        -1 => out.push('−'),
+        _ => {}
+    }
+    write_bytes_f(out, bytes.unsigned_abs() as f64);
+}
+
+fn write_bytes_f(out: &mut String, bytes: f64) {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    if !bytes.is_finite() || bytes < 0.0 {
+        out.push('—');
+        return;
+    }
+    if bytes < 1024.0 {
+        let _ = write!(out, "{bytes:.0} B");
+        return;
+    }
+    let mut v = bytes;
+    let mut unit = 0;
+    while v >= 1024.0 && unit + 1 < UNITS.len() {
+        v /= 1024.0;
+        unit += 1;
+    }
+    // Округление, переходящее в следующую единицу (1023.9 KiB → 1.00 MiB).
+    if v >= 999.5 && unit + 1 < UNITS.len() {
+        v /= 1024.0;
+        unit += 1;
+    }
+    let digits = if v >= 99.95 {
+        0
+    } else if v >= 9.995 {
+        1
+    } else {
+        2
+    };
+    let _ = write!(out, "{v:.digits$} {}", UNITS[unit]);
+}
+
+/// Объём памяти строкой (подсказки, тесты).
+#[must_use]
+pub fn bytes(n: u64) -> String {
+    let mut s = String::new();
+    write_bytes(&mut s, n);
+    s
+}
+
 /// Поиск подстроки без учёта регистра без аллокаций: `needle_lower` уже в
 /// нижнем регистре.
 #[must_use]
@@ -188,6 +243,22 @@ mod tests {
         assert!(contains_ci("ПАРСЕР", "парс"));
         assert!(!contains_ci("abc", "abd"));
         assert!(contains_ci("abc", ""));
+    }
+
+    #[test]
+    fn bytes_are_human_and_do_not_overflow_units() {
+        assert_eq!(bytes(0), "0 B");
+        assert_eq!(bytes(1023), "1023 B");
+        assert_eq!(bytes(1536), "1.50 KiB");
+        assert_eq!(bytes(12 << 20), "12.0 MiB");
+        assert_eq!(bytes(1023 * 1024 + 1000), "1.00 MiB");
+        assert_eq!(bytes(u64::MAX), "16777216 TiB");
+        let mut s = String::new();
+        write_bytes_signed(&mut s, -2048);
+        assert_eq!(s, "−2.00 KiB");
+        s.clear();
+        write_bytes_signed(&mut s, 100);
+        assert_eq!(s, "+100 B");
     }
 
     #[test]

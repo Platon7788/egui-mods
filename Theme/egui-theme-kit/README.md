@@ -78,6 +78,14 @@ crate's default (`TableTheme::default()`, `TabTheme::default()`,
 `Visuals`). Only structural colors are overridden — semantic ones stay
 consistent with each other.
 
+The profiler bridge (`prof_theme`) also maps status semantics that read as
+text or thin lines on the panel, lifting them to a minimum contrast on
+`ground` / `surface` with `readable_on`: `lock_wait` and the memory
+colors `mem_leak` (`danger`), `mem_peak` (`warn`), `mem_free` (`ok`) —
+WCAG AA 4.5:1 as text; memory lanes `mem_line` (`accent`) and the six
+`mem_pools` (`accent`, `ok`, `warn`, `danger` and two mixes) — 3:1 as
+graphics; `mem_alloc` bars — `accent`. The test checks every pack.
+
 Selection, hover and mixing come from the core
 (`ThemePalette::selection_fill`, `hover_overlay`, `egui_theme::mix`) — the
 same values as in `egui::Visuals`. Text: `ink` — primary, `ink_dim` —

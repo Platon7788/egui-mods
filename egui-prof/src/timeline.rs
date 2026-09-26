@@ -21,6 +21,12 @@
 //! шагов порядка `ширина / lod_px` на дорожку, сколько бы ожиданий ни было
 //! в окне (счётчик — [`crate::DebugStats::lock_wait_steps`]).
 //!
+//! Дорожки памяти (`ProfConfig::show_memory`, только при учёте памяти в
+//! захвате) — тоже `O(пикселей)`: огибающая ряда занятой памяти
+//! (`MemSeries::envelope_into`) на одну корзину на пиксель ширины, каждая —
+//! `O(log n)` по пирамиде min/max ряда, сколько бы событий ни было в окне
+//! (счётчик — [`crate::DebugStats::mem_buckets`]); пик — маркером.
+//!
 //! # Колесо
 //!
 //! Схема — [`crate::WheelMode`]. Прокрутка над таймлайном потребляется
@@ -41,7 +47,8 @@ use egui::{
 };
 use egui_mods_core::text::{elided_job, ink_center_y, line_center_y};
 use prof_core::{
-    CallsiteState, Capture, Lane, LocationId, LockKey, SeriesKind, TimeRange, Zone, ZoneRef,
+    CallsiteState, Capture, Lane, LocationId, LockKey, MemBucket, MemSeries, SeriesKind, TimeRange,
+    Zone, ZoneRef,
 };
 
 use crate::config::{ProfConfig, WheelMode};
@@ -62,11 +69,21 @@ const LABEL_BUCKET: f32 = 8.0;
 /// а не ко всему окну.
 const MAX_RUN_PX: f32 = 24.0;
 
-/// Строка раскладки: дорожка потока или график.
+/// Дорожка памяти: сумма пулов или один пул.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum MemRow {
+    /// Вся память (есть, только когда пулов несколько).
+    Total,
+    /// Пул (id колсайта пула; 0 — общий пул кучи).
+    Pool(u32),
+}
+
+/// Строка раскладки: дорожка потока, график или память.
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct Row {
     pub thread: Option<u32>,
     pub series: Option<usize>,
+    pub mem: Option<MemRow>,
     /// Экранный верх (после прокрутки).
     pub top: f32,
     pub height: f32,
@@ -96,6 +113,9 @@ pub(crate) struct TimelineCache {
     mesh: Option<Arc<Mesh>>,
     headers: HashMap<u32, LaneHeader>,
     plots: Vec<Option<PlotHeader>>,
+    mem_headers: HashMap<MemRow, PlotHeader>,
+    /// Огибающая ряда памяти текущей дорожки (буфер на кадр).
+    mem_env: Vec<MemBucket>,
     ticks: Vec<Option<Arc<Galley>>>,
     tick_key: (u64, usize),
     anchor: Option<(u64, Arc<Galley>)>,
@@ -172,6 +192,7 @@ pub(crate) fn show(
     st.hover = None;
     st.debug.visited_zones = 0;
     st.debug.lock_wait_steps = 0;
+    st.debug.mem_buckets = 0;
     st.debug.bars = 0;
     st.debug.merged_runs = 0;
     st.debug.dimmed_bars = 0;
@@ -265,6 +286,8 @@ pub(crate) fn show(
                 draw_lane(&c, cap, lane, row, mesh, st, &mut selected_rect);
             } else if let Some(si) = row.series {
                 draw_plot(&c, cap, si, row, st);
+            } else if let Some(m) = row.mem {
+                draw_mem(&c, cap, m, row, mesh, st);
             }
         }
         if let Some(r) = selected_rect {
@@ -330,6 +353,7 @@ fn layout_rows(cap: &Capture, cfg: &ProfConfig, st: &mut ProfState) -> f32 {
         rows.push(Row {
             thread: Some(tid),
             series: None,
+            mem: None,
             top: y,
             height: h,
         });
@@ -340,10 +364,26 @@ fn layout_rows(cap: &Capture, cfg: &ProfConfig, st: &mut ProfState) -> f32 {
             rows.push(Row {
                 thread: None,
                 series: Some(si),
+                mem: None,
                 top: y,
                 height: cfg.plot_h,
             });
             y += cfg.plot_h + cfg.lane_gap;
+        }
+    }
+    let m = cap.mem();
+    if cfg.show_memory && !m.is_empty() {
+        let total = (m.pools().len() > 1).then_some(MemRow::Total);
+        let pools = m.pools().iter().map(|p| MemRow::Pool(p.id()));
+        for mem in total.into_iter().chain(pools) {
+            rows.push(Row {
+                thread: None,
+                series: None,
+                mem: Some(mem),
+                top: y,
+                height: cfg.memory_h,
+            });
+            y += cfg.memory_h + cfg.lane_gap;
         }
     }
     y
@@ -1410,6 +1450,156 @@ fn draw_plot(c: &Ctx<'_>, cap: &Capture, si: usize, row: Row, st: &mut ProfState
     }
 }
 
+/// Ряд и цвет дорожки памяти.
+fn mem_series<'a>(
+    cap: &'a Capture,
+    theme: &ProfTheme,
+    which: MemRow,
+) -> Option<(&'a MemSeries, Color32)> {
+    let m = cap.mem();
+    match which {
+        MemRow::Total => Some((m.total(), theme.mem_line)),
+        MemRow::Pool(id) => {
+            let i = m.pools().iter().position(|p| p.id() == id)?;
+            Some((m.pools()[i].series(), theme.pool_color(i)))
+        }
+    }
+}
+
+fn mem_row_name(cap: &Capture, theme: &ProfTheme, which: MemRow) -> String {
+    match which {
+        MemRow::Total => theme.s_mem_total.to_string(),
+        MemRow::Pool(id) => crate::memory_view::pool_label(cap, theme, id),
+    }
+}
+
+/// Дорожка занятой памяти: огибающая на пиксель (min…max столбиком,
+/// заливка под максимумом), маркер пика, заголовок с именем и значением
+/// на конец окна. `O(пикселей × log n)`.
+fn draw_mem(
+    c: &Ctx<'_>,
+    cap: &Capture,
+    which: MemRow,
+    row: Row,
+    mesh: &mut Mesh,
+    st: &mut ProfState,
+) {
+    let Some((series, color)) = mem_series(cap, c.theme, which) else {
+        return;
+    };
+    let rect = Rect::from_min_size(
+        pos2(c.body.left(), row.top),
+        vec2(c.body.width(), row.height),
+    );
+    // Одна корзина на пиксель; правее конца истории данных нет.
+    let columns = (rect.width().ceil() as usize).max(1);
+    let mut env = std::mem::take(&mut st.timeline.mem_env);
+    series.envelope_into(c.win, columns, &mut env);
+    st.debug.mem_buckets += env.len();
+    let vmax = env
+        .iter()
+        .filter(|b| b.start_ns <= c.now)
+        .map(|b| b.max)
+        .max()
+        .unwrap_or(0)
+        .max(1);
+    let top = rect.top() + 14.0;
+    let bottom = rect.bottom() - 2.0;
+    let y_of = |v: u64| -> f32 {
+        let f = (v as f64 / vmax as f64).min(1.0) as f32;
+        bottom - f * (bottom - top).max(1.0)
+    };
+    let x_end = c.xf.x(c.now).min(rect.right());
+    let col_w = rect.width() / env.len().max(1) as f32;
+    for (i, b) in env.iter().enumerate() {
+        let xa = rect.left() + i as f32 * col_w;
+        if xa >= x_end || b.start_ns > c.now {
+            break;
+        }
+        let xb = (xa + col_w).min(x_end).max(xa + 0.5);
+        let (y_max, y_min) = (y_of(b.max), y_of(b.min));
+        if b.max > 0 {
+            mesh.add_colored_rect(
+                Rect::from_min_max(pos2(xa, y_max), pos2(xb, bottom)),
+                c.theme.mem_fill,
+            );
+        }
+        // Размах корзины (min…max), не тоньше полутора пикселей.
+        mesh.add_colored_rect(
+            Rect::from_min_max(pos2(xa, y_max - 0.75), pos2(xb, y_min.max(y_max) + 0.75)),
+            color,
+        );
+    }
+    st.timeline.mem_env = env;
+    // Пик за всё время — маркер, если он в окне.
+    if let Some((peak, t)) = series.peak()
+        && t >= c.win.start_ns
+        && t < c.win.end_ns
+    {
+        let x = c.xf.x(t);
+        c.painter.vline(
+            x,
+            rect.top()..=rect.bottom(),
+            Stroke::new(1.0, c.theme.mem_peak),
+        );
+        let y = y_of(peak);
+        c.painter.add(Shape::convex_polygon(
+            vec![pos2(x - 4.0, y - 6.0), pos2(x + 4.0, y - 6.0), pos2(x, y)],
+            c.theme.mem_peak,
+            Stroke::NONE,
+        ));
+    }
+    // Заголовок: имя и занято на конец окна (не дальше конца истории).
+    let throttle = f64::from(c.cfg.stats_throttle_ms) / 1000.0;
+    let now = st.now_time;
+    let value = series.value_at(c.win.end_ns.min(c.now));
+    let h = st
+        .timeline
+        .mem_headers
+        .entry(which)
+        .or_insert_with(|| PlotHeader {
+            name: c.painter.layout_no_wrap(
+                mem_row_name(cap, c.theme, which),
+                c.theme.font_small.clone(),
+                Color32::PLACEHOLDER,
+            ),
+            value: None,
+            value_bits: u64::MAX,
+            at: f64::NEG_INFINITY,
+        });
+    if value != h.value_bits && now - h.at >= throttle {
+        h.value_bits = value;
+        h.at = now;
+        h.value = Some(c.painter.layout_no_wrap(
+            crate::fmt::bytes(value),
+            c.theme.font_small.clone(),
+            Color32::PLACEHOLDER,
+        ));
+    }
+    let y = rect.top() + 2.0;
+    c.painter.galley(
+        pos2(rect.left() + 6.0, y),
+        Arc::clone(&h.name),
+        c.theme.text_weak,
+    );
+    if let Some(v) = &h.value {
+        c.painter.galley(
+            pos2(rect.left() + 12.0 + h.name.size().x, y),
+            Arc::clone(v),
+            color,
+        );
+    }
+    if st.hover.is_none()
+        && let Some(p) = c.pointer
+        && rect.contains(p)
+    {
+        st.hover = Some(Hit::Memory {
+            row: which,
+            t: c.xf.t_ceil(p.x),
+        });
+    }
+}
+
 /// Значение графика: целые без дробной части, остальное — 4 значащие.
 struct Compact(f64);
 
@@ -1452,7 +1642,7 @@ fn handle_clicks(
                 let c = st.lane(thread).is_some_and(|p| p.collapsed);
                 st.set_lane_collapsed(thread, !c);
             }
-            Some(Hit::Message { .. }) => {}
+            Some(Hit::Message { .. } | Hit::Memory { .. }) => {}
             None => st.pick_zone(None, None, ev),
         }
     }
@@ -1534,6 +1724,25 @@ fn tooltip(ui: &mut Ui, cap: &Capture, theme: &ProfTheme, st: &ProfState) {
             let _ = write!(s, " · {:?} · {}", m.level, lane.name());
             ui.label(RichText::new(s.as_str()).color(theme.level_color(m.level)));
             ui.label(lane.message_text(m));
+        }
+        Some(Hit::Memory { row, t }) => {
+            let Some((series, color)) = mem_series(cap, theme, row) else {
+                return;
+            };
+            let t = t.min(now);
+            s.push_str(&mem_row_name(cap, theme, row));
+            s.push_str(": ");
+            crate::fmt::write_bytes(&mut s, series.value_at(t));
+            ui.label(RichText::new(s.as_str()).strong().color(color));
+            s.clear();
+            write_timestamp(&mut s, t.saturating_sub(cap.start_ns()));
+            if let Some((peak, at)) = series.peak() {
+                let _ = write!(s, " · {} ", theme.s_mem_peak_all);
+                crate::fmt::write_bytes(&mut s, peak);
+                s.push_str(" @ ");
+                write_timestamp(&mut s, at.saturating_sub(cap.start_ns()));
+            }
+            ui.label(RichText::new(s.as_str()).color(theme.text_weak));
         }
         Some(Hit::LaneHeader { thread }) => {
             let Some(lane) = cap.lane(thread) else { return };
@@ -1784,6 +1993,28 @@ fn context_menu(
             Hit::LaneHeader { thread } | Hit::Message { thread, .. } | Hit::LockWait { thread, .. },
         ) => {
             lane_menu(ui, theme, st, thread);
+        }
+        Some(Hit::Memory { row, .. }) => {
+            if ui.button(theme.s_open_memory.as_ref()).clicked() {
+                st.set_memory_pool(match row {
+                    MemRow::Total => None,
+                    MemRow::Pool(id) => Some(id),
+                });
+                if st.view != ProfView::Memory {
+                    st.set_view(ProfView::Memory);
+                    ev.view_changed = Some(ProfView::Memory);
+                }
+                ui.close();
+            }
+            if let Some((series, _)) = mem_series(cap, theme, row)
+                && let Some((_, t)) = series.peak()
+                && ui.button(theme.s_mem_peak_all.as_ref()).clicked()
+            {
+                let half = (st.span_ns / 2.0).max(1.0) as u64;
+                st.fit(t.saturating_sub(half), t.saturating_add(half), 0.0, cfg);
+                ev.window_changed = Some(st.window());
+                ui.close();
+            }
         }
         None => {
             ui.close();

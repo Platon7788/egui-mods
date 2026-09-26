@@ -26,11 +26,14 @@ pub enum ProfView {
     Compare,
     /// Таймлайн + блокировки (`prof_core::sync`).
     Locks,
+    /// Таймлайн + память (`prof_core::mem`, `prof-alloc`): сводка, зоны,
+    /// утечки, churn по кадрам, размеры, пулы.
+    Memory,
 }
 
 impl ProfView {
     /// Все виды в порядке вкладок.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Timeline,
         Self::Flame,
         Self::Stats,
@@ -40,6 +43,7 @@ impl ProfView {
         Self::FindZone,
         Self::Compare,
         Self::Locks,
+        Self::Memory,
     ];
 }
 

@@ -83,6 +83,13 @@ pub struct ProfConfig {
     pub show_plots: bool,
     /// Рисовать маркеры сообщений на дорожках.
     pub show_messages: bool,
+    /// Дорожки занятой памяти на таймлайне (по пулам; при нескольких пулах
+    /// — ещё и «вся память»), с маркером пика. Рисуются, только если в
+    /// захвате есть учёт памяти (`Capture::mem`), — захват без памяти
+    /// выглядит как прежде.
+    pub show_memory: bool,
+    /// Высота дорожки памяти, px.
+    pub memory_h: f32,
     /// Данные живые (идёт запись): панель опрашивает перерисовку. Для
     /// загруженного файла — `false`, перерисовки только по вводу.
     pub live: bool,
@@ -129,6 +136,8 @@ impl Default for ProfConfig {
             frame_bar_px: 3.0,
             show_plots: true,
             show_messages: true,
+            show_memory: true,
+            memory_h: 52.0,
             live: true,
             poll_repaint: true,
             max_label_cache: 4096,
@@ -185,6 +194,8 @@ impl ProfConfig {
             frame_bar_px: clamp_or(self.frame_bar_px, 1.0, 100.0, d.frame_bar_px),
             show_plots: self.show_plots,
             show_messages: self.show_messages,
+            show_memory: self.show_memory,
+            memory_h: clamp_or(self.memory_h, 8.0, 1000.0, d.memory_h),
             live: self.live,
             poll_repaint: self.poll_repaint,
             max_label_cache: self.max_label_cache.clamp(16, 1 << 20),

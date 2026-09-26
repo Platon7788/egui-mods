@@ -3,11 +3,22 @@
 //! кадров. `LiveCollector` принадлежит приложению: приём — в потоке
 //! `prof-ingest`, кадр UI только читает историю.
 //!
+//! Учёт памяти — `prof_alloc::ProfAlloc` как `#[global_allocator]` (стеки
+//! глубиной 12), включается флагом `--alloc` (без него — одна загрузка
+//! флага на выделение): рабочие потоки дают churn (строки и векторы на
+//! каждое задание), утечку («кэш без выселения», до 64 МиБ) и пул
+//! `textures` (текстура живёт три задания). Вид «Память» и дорожки памяти
+//! таймлайна показывают всё это; собственные выделения панели в учёт не
+//! попадают.
+//!
 //! ```text
 //! cargo run -p egui-prof --example prof-demo --release
-//! cargo run -p egui-prof --example prof-demo --release -- --shm   # и во внешний prof-viewer
+//! cargo run -p egui-prof --example prof-demo --release -- --alloc        # с учётом памяти
+//! cargo run -p egui-prof --example prof-demo --release -- --alloc --shm  # и во внешний prof-viewer
 //! ```
 
+use std::alloc::System;
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
@@ -15,10 +26,24 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 use egui_prof::{ProfConfig, ProfState, ProfTheme, prof_view};
+use prof_alloc::{Config, ProfAlloc};
 use prof_core::{
     LiveCollector, Profiler, install, profile_counter, profile_frame, profile_function,
     profile_message, profile_plot, profile_scope, set_thread_name,
 };
+
+/// Учёт памяти демо: включается `--alloc` (см. модуль).
+#[global_allocator]
+static ALLOC: ProfAlloc<System> = ProfAlloc::new(
+    System,
+    Config {
+        callstack_depth: 12,
+        sample_bytes: 0,
+    },
+);
+
+/// Предел «утечки» демо, байт.
+const LEAK_LIMIT: u64 = 64 << 20;
 
 struct Demo {
     /// `--shm`: запись уходит и во внешний `prof-viewer` (лобби
@@ -38,6 +63,10 @@ struct Demo {
 
 impl Demo {
     fn new(ctx: &egui::Context) -> Self {
+        // До установки профайлера: без `--alloc` ни одно выделение не
+        // пишется.
+        let alloc = std::env::args().any(|a| a == "--alloc");
+        prof_alloc::set_enabled(alloc);
         let profiler = Profiler::new();
         profiler.set_enabled(true);
         let profiler = install(profiler).expect("один install на процесс");
@@ -47,7 +76,7 @@ impl Demo {
             let (queue, stop) = (Arc::clone(&queue), Arc::clone(&stop));
             thread::Builder::new()
                 .name(format!("worker-{w}"))
-                .spawn(move || worker(w, &queue, &stop))
+                .spawn(move || worker(w, &queue, &stop, alloc))
                 .expect("поток");
         }
         let live = LiveCollector::new(profiler.clone()).expect("поток приёма");
@@ -176,9 +205,11 @@ fn ui_work() {
     burn_us(300);
 }
 
-fn worker(w: u64, queue: &AtomicU64, stop: &AtomicBool) {
+fn worker(w: u64, queue: &AtomicU64, stop: &AtomicBool, alloc: bool) {
     set_thread_name(format!("worker-{w}"));
     let mut job = 0u64;
+    let mut textures: VecDeque<Vec<u8>> = VecDeque::new();
+    let mut leaked = 0u64;
     while !stop.load(Ordering::Relaxed) {
         profile_frame!("jobs");
         job += 1;
@@ -197,6 +228,9 @@ fn worker(w: u64, queue: &AtomicU64, stop: &AtomicBool) {
                 let _io = profile_scope!("write", category = "io");
                 burn_us(120);
             }
+            if alloc {
+                memory_work(w, job, &mut textures, &mut leaked);
+            }
             // Много мелких зон — проверка LOD.
             for i in 0..200 {
                 let _tiny = profile_scope!("tiny", i);
@@ -212,6 +246,32 @@ fn worker(w: u64, queue: &AtomicU64, stop: &AtomicBool) {
             _ => {}
         }
         thread::sleep(Duration::from_millis(4 + w * 2));
+    }
+}
+
+/// Нагрузка учёта памяти: churn, утечка, пул (см. модуль).
+fn memory_work(w: u64, job: u64, textures: &mut VecDeque<Vec<u8>>, leaked: &mut u64) {
+    {
+        // Churn: короткоживущие строки и вектор на каждое задание.
+        let _z = profile_scope!("parse", category = "mem");
+        let words: Vec<String> = (0..48).map(|i| format!("token-{job}-{i}")).collect();
+        std::hint::black_box(words.iter().map(String::len).sum::<usize>());
+    }
+    if job.is_multiple_of(16) && *leaked < LEAK_LIMIT {
+        // Утечка: «кэш без выселения» — 4 КиБ раз в 16 заданий.
+        let _z = profile_scope!("cache_insert", category = "mem");
+        std::hint::black_box(Box::leak(vec![w as u8; 4096].into_boxed_slice()));
+        *leaked += 4096;
+    }
+    if w == 0 {
+        // Пул: текстура живёт три задания.
+        let _z = profile_scope!("upload_texture", category = "mem");
+        let pool = prof_alloc::pool!("textures");
+        let _in_pool = pool.scope();
+        textures.push_back(vec![0u8; (128 << 10) + (job % 5) as usize * 4096]);
+        if textures.len() > 3 {
+            textures.pop_front();
+        }
     }
 }
 

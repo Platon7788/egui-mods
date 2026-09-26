@@ -8,8 +8,13 @@
 //! - **Файлы** `.prof`: «Открыть…» или аргументы командной строки;
 //!   загрузка — в фоне.
 //! - В каждой вкладке — панель `egui-prof` (таймлайн, флейм-граф,
-//!   статистика, дерево, сообщения, выводы, «найти зону», сравнение).
-//!   Управление записью колсайта из меню зоны уходит в приложение по shm.
+//!   статистика, дерево, сообщения, выводы, «найти зону», сравнение,
+//!   блокировки, память). Управление записью колсайта из меню зоны уходит
+//!   в приложение по shm. Учёт памяти приложения (`prof-alloc`) приходит
+//!   теми же блоками, стеки и модули — определениями `DEFS`.
+//!
+//! Вид новых вкладок — `PROF_VIEWER_VIEW` (`timeline`, `flame`, `stats`,
+//! `tree`, `messages`, `insights`, `find`, `compare`, `locks`, `memory`).
 //!
 //! Всё по событиям: кадр рисуется, когда появилась сессия, опубликован
 //! снимок, закончилась фоновая загрузка или пришёл ввод; в простое — ни
@@ -29,7 +34,7 @@ use std::time::Duration;
 
 use eframe::egui;
 use egui::{Id, RichText};
-use egui_prof::{ProfConfig, ProfEvents, ProfState, ProfTheme, prof_view};
+use egui_prof::{ProfConfig, ProfEvents, ProfState, ProfTheme, ProfView, prof_view};
 use egui_tabs::{TabControl, TabControlConfig, TabItem, TabStatus};
 use egui_theme_kit::ThemePack;
 use prof_core::Capture;
@@ -78,6 +83,35 @@ impl TabItem for Tab {
     }
 }
 
+/// Вид новых вкладок по имени (`PROF_VIEWER_VIEW`).
+fn view_by_name(name: &str) -> Option<ProfView> {
+    Some(match name.trim().to_ascii_lowercase().as_str() {
+        "timeline" => ProfView::Timeline,
+        "flame" => ProfView::Flame,
+        "stats" => ProfView::Stats,
+        "tree" => ProfView::CallTree,
+        "messages" => ProfView::Messages,
+        "insights" => ProfView::Insights,
+        "find" => ProfView::FindZone,
+        "compare" => ProfView::Compare,
+        "locks" => ProfView::Locks,
+        "memory" => ProfView::Memory,
+        _ => return None,
+    })
+}
+
+/// Состояние панели новой вкладки: вид — из `PROF_VIEWER_VIEW`.
+fn new_state() -> ProfState {
+    let mut state = ProfState::new();
+    if let Some(view) = std::env::var("PROF_VIEWER_VIEW")
+        .ok()
+        .and_then(|v| view_by_name(&v))
+    {
+        state.set_view(view);
+    }
+    state
+}
+
 impl Tab {
     /// Вкладка файла (на экране: открытая вкладка становится активной).
     fn file(title: String, tooltip: String, capture: Arc<Capture>) -> Self {
@@ -85,7 +119,7 @@ impl Tab {
             title,
             tooltip,
             source: Source::File(capture),
-            state: ProfState::new(),
+            state: new_state(),
             config: ProfConfig {
                 live: false,
                 ..ProfConfig::default()
@@ -240,7 +274,7 @@ impl Viewer {
                 title,
                 tooltip,
                 source: Source::Session(s),
-                state: ProfState::new(),
+                state: new_state(),
                 config,
                 shown,
             });
@@ -544,6 +578,9 @@ impl Viewer {
 
 impl eframe::App for Viewer {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // Вьюер, собранный с `prof-alloc` (например, чтобы профилировать
+        // его самого), не пишет свой кадр в учёт памяти.
+        let _quiet = prof_core::mem::quiet();
         self.screenshot(&ui.ctx().clone());
         self.poll_done();
         #[cfg(windows)]
@@ -625,6 +662,14 @@ mod tests {
             count.fetch_add(1, Ordering::Relaxed);
         });
         (ctx, n)
+    }
+
+    #[test]
+    fn view_names_map_to_views() {
+        assert_eq!(view_by_name("memory"), Some(ProfView::Memory));
+        assert_eq!(view_by_name(" Locks "), Some(ProfView::Locks));
+        assert_eq!(view_by_name("tree"), Some(ProfView::CallTree));
+        assert_eq!(view_by_name("nope"), None);
     }
 
     #[test]

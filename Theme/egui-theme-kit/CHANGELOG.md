@@ -2,6 +2,18 @@
 
 ## Не выпущено
 
+### Добавлено (мост профайлера: память)
+
+- `prof_theme` заполняет цвета вида «Память» и дорожек памяти
+  `egui-prof`: `mem_leak` / `mem_peak` / `mem_free` — `danger` /
+  `warn` / `ok`, доведённые `readable_on` до AA (4.5:1) на `ground` и
+  `surface` (это текст сводки и таблиц); `mem_line` и шесть
+  `mem_pools` (`accent`, `ok`, `warn`, `danger`, смеси
+  `accent`↔`danger` и `accent`↔`ok`) — не ниже 3:1 (графика);
+  `mem_alloc` — `accent`, `mem_fill` — `accent` с альфой 36.
+- `prof_bridge_maps_chrome_and_nested_themes` проверяет контраст этих
+  цветов во всех паках и что цвета пулов различимы.
+
 ### Проверено (мост профайлера)
 
 - `prof_bridge_maps_chrome_and_nested_themes`: новый семантический цвет

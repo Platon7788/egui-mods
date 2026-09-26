@@ -49,6 +49,12 @@ impl FrameBar {
         self.drag_from = None;
     }
 
+    /// Отметить выбранные кадры `[a, b]` (номера с начала записи) — выбор
+    /// кадра из другого вида («Память», churn по кадрам).
+    pub fn select(&mut self, a: u64, b: u64) {
+        self.selected = Some((a.min(b), a.max(b)));
+    }
+
     fn rebuild(&mut self, fs: &FrameSet, width: f32, cfg: &ProfConfig) {
         self.cols.clear();
         let n = fs.len();

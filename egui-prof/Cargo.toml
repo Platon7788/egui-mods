@@ -22,6 +22,8 @@ prof-core      = { path = "../../useful-lib/prof-core" }
 [dev-dependencies]
 egui-test-rig = { path = "../egui-test-rig" }
 eframe = { version = "0.36", default-features = false, features = ["glow", "default_fonts"] }
+# Учёт памяти: демо с `--alloc` и тест «кадр панели не пишет память».
+prof-alloc    = { path = "../../useful-lib/prof-alloc" }
 
 [target.'cfg(windows)'.dev-dependencies]
 # Демо с `--shm`: запись уходит и во внешний `prof-viewer`.

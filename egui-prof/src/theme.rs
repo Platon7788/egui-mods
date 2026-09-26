@@ -143,6 +143,24 @@ pub struct ProfTheme {
     /// Чернила бейджа уровня сообщения в таблице.
     pub msg_badge_ink: Color32,
 
+    // ── Память ──────────────────────────────────────────────────────────
+    /// Линия занятой памяти (дорожка «вся память» на таймлайне).
+    pub mem_line: Color32,
+    /// Заливка под графиком занятой памяти.
+    pub mem_fill: Color32,
+    /// Пик занятой памяти: маркер на дорожке, ссылка в сводке вида
+    /// «Память» (текст — читаемый на фонах панели).
+    pub mem_peak: Color32,
+    /// Утечки и рост без возврата: текст сводки, `net > 0` в таблице
+    /// (читаемый на фонах панели).
+    pub mem_leak: Color32,
+    /// Столбики выделений (churn по кадрам, гистограмма размеров).
+    pub mem_alloc: Color32,
+    /// Освобождения (`net < 0` в таблице — текст, читаемый на фонах).
+    pub mem_free: Color32,
+    /// Линии пулов на таймлайне — по кругу в порядке появления пулов.
+    pub mem_pools: [Color32; 6],
+
     // ── Шрифты ──────────────────────────────────────────────────────────
     /// Подписи зон и флейм-графа.
     pub font_label: FontId,
@@ -454,6 +472,118 @@ pub struct ProfTheme {
     pub s_callsite_sample: Cow<'static, str>,
     /// Меню: снова записывать колсайт.
     pub s_callsite_on: Cow<'static, str>,
+    /// Вид: память.
+    pub s_view_memory: Cow<'static, str>,
+    /// Нет записей памяти.
+    pub s_no_memory: Cow<'static, str>,
+    /// Сводка: занятая память на конец окна.
+    pub s_mem_live: Cow<'static, str>,
+    /// Сводка: «на начало» (занятая память на начало окна).
+    pub s_mem_at_start: Cow<'static, str>,
+    /// Сводка: пик окна (ссылка на момент).
+    pub s_mem_peak: Cow<'static, str>,
+    /// Сводка: пик за всё время приёма.
+    pub s_mem_peak_all: Cow<'static, str>,
+    /// «выделений» (после числа).
+    pub s_mem_allocs: Cow<'static, str>,
+    /// «освобождений» (после числа).
+    pub s_mem_frees: Cow<'static, str>,
+    /// «перевыделений» (после числа).
+    pub s_mem_reallocs: Cow<'static, str>,
+    /// «выделено» (перед байтами).
+    pub s_mem_allocated: Cow<'static, str>,
+    /// «освобождено» (перед байтами).
+    pub s_mem_freed: Cow<'static, str>,
+    /// Churn: «выделений на кадр».
+    pub s_mem_per_frame: Cow<'static, str>,
+    /// Живое «неизвестной судьбы» (до перезапуска учёта).
+    pub s_mem_uncertain: Cow<'static, str>,
+    /// Учёт по выборке: «семплинг, шаг» (далее байты).
+    pub s_mem_sampled: Cow<'static, str>,
+    /// Целостность: освобождений без выделения.
+    pub s_mem_unknown_frees: Cow<'static, str>,
+    /// Целостность: потерянных освобождений.
+    pub s_mem_missed_frees: Cow<'static, str>,
+    /// Фильтр: все пулы.
+    pub s_all_pools: Cow<'static, str>,
+    /// Раздел: колсайты зон.
+    pub s_mem_tab_callsites: Cow<'static, str>,
+    /// Раздел: утечки.
+    pub s_mem_tab_leaks: Cow<'static, str>,
+    /// Раздел: кадры (churn).
+    pub s_mem_tab_frames: Cow<'static, str>,
+    /// Раздел: распределение размеров.
+    pub s_mem_tab_sizes: Cow<'static, str>,
+    /// Раздел: пулы.
+    pub s_mem_tab_pools: Cow<'static, str>,
+    /// Колонки: выделений.
+    pub s_col_allocs: Cow<'static, str>,
+    /// Колонки: выделено байт.
+    pub s_col_alloc_bytes: Cow<'static, str>,
+    /// Колонки: освобождений.
+    pub s_col_frees: Cow<'static, str>,
+    /// Колонки: освобождено байт.
+    pub s_col_free_bytes: Cow<'static, str>,
+    /// Колонки: выделено − освобождено.
+    pub s_col_net: Cow<'static, str>,
+    /// Колонки: живых выделений на конец.
+    pub s_col_live: Cow<'static, str>,
+    /// Колонки: живых байт на конец.
+    pub s_col_live_bytes: Cow<'static, str>,
+    /// Колонки: наибольшее число выделений в одном кадре.
+    pub s_col_per_frame_max: Cow<'static, str>,
+    /// Колонки: стек (или зона) группы утечек.
+    pub s_col_stack: Cow<'static, str>,
+    /// Колонки: пул.
+    pub s_col_pool: Cow<'static, str>,
+    /// Колонки: байт.
+    pub s_col_bytes: Cow<'static, str>,
+    /// Колонки: старейшее выделение группы.
+    pub s_col_oldest: Cow<'static, str>,
+    /// Колонки: занято на конец окна.
+    pub s_col_live_end: Cow<'static, str>,
+    /// Колонки: пик окна.
+    pub s_col_peak: Cow<'static, str>,
+    /// Утечки: выделения окна, живые на его конец.
+    pub s_leaks_live: Cow<'static, str>,
+    /// Утечки: рост без возврата по последним кадрам.
+    pub s_leaks_growth: Cow<'static, str>,
+    /// Группировка утечек: по стеку.
+    pub s_group_stack: Cow<'static, str>,
+    /// Группировка утечек: по зоне выделения.
+    pub s_group_callsite: Cow<'static, str>,
+    /// «рост без возврата» (сводка, далее байты).
+    pub s_growth: Cow<'static, str>,
+    /// «растёт в» (далее число кадров).
+    pub s_growth_rising: Cow<'static, str>,
+    /// Утечек нет.
+    pub s_no_leaks: Cow<'static, str>,
+    /// Роста без возврата нет.
+    pub s_no_growth: Cow<'static, str>,
+    /// Кнопка: копировать стек.
+    pub s_copy_stack: Cow<'static, str>,
+    /// У выделения нет стека (как включить).
+    pub s_no_stack: Cow<'static, str>,
+    /// Ссылка: к старейшему выделению группы.
+    pub s_goto_alloc: Cow<'static, str>,
+    /// Размеры: считать по числу выделений.
+    pub s_by_count: Cow<'static, str>,
+    /// Размеры: считать по байтам.
+    pub s_by_bytes: Cow<'static, str>,
+    /// Выделения вне зон.
+    pub s_outside_zones: Cow<'static, str>,
+    /// Имя общего пула кучи (пул 0).
+    pub s_heap: Cow<'static, str>,
+    /// Дорожка таймлайна: вся память (сумма пулов).
+    pub s_mem_total: Cow<'static, str>,
+    /// Подсказка: клик — окно на кадр.
+    pub s_click_frame: Cow<'static, str>,
+    /// Меню дорожки памяти: открыть вид «Память» по этому пулу.
+    pub s_open_memory: Cow<'static, str>,
+    /// Пустой раздел («нет данных в окне»).
+    pub s_mem_empty_window: Cow<'static, str>,
+    /// Кнопка: фильтр вида «Память» — только этот пул.
+    pub s_mem_only_pool: Cow<'static, str>,
 }
 
 impl Default for ProfTheme {
@@ -528,6 +658,21 @@ impl ProfTheme {
             msg_warn: Color32::from_rgb(240, 190, 70),
             msg_error: Color32::from_rgb(240, 90, 80),
             msg_badge_ink: Color32::from_rgb(16, 16, 20),
+
+            mem_line: Color32::from_rgb(120, 210, 170),
+            mem_fill: Color32::from_rgba_unmultiplied(120, 210, 170, 34),
+            mem_peak: Color32::from_rgb(255, 196, 80),
+            mem_leak: Color32::from_rgb(240, 110, 90),
+            mem_alloc: Color32::from_rgb(110, 170, 240),
+            mem_free: Color32::from_rgb(120, 200, 140),
+            mem_pools: [
+                Color32::from_rgb(120, 210, 170),
+                Color32::from_rgb(110, 168, 255),
+                Color32::from_rgb(235, 150, 90),
+                Color32::from_rgb(200, 140, 235),
+                Color32::from_rgb(230, 205, 90),
+                Color32::from_rgb(110, 200, 225),
+            ],
 
             font_label: FontId::proportional(12.0),
             font_ui: FontId::proportional(13.0),
@@ -613,6 +758,21 @@ impl ProfTheme {
             msg_error: Color32::from_rgb(210, 50, 40),
             msg_badge_ink: Color32::from_rgb(255, 255, 255),
 
+            mem_line: Color32::from_rgb(20, 130, 95),
+            mem_fill: Color32::from_rgba_unmultiplied(20, 130, 95, 34),
+            mem_peak: Color32::from_rgb(140, 80, 0),
+            mem_leak: Color32::from_rgb(190, 50, 40),
+            mem_alloc: Color32::from_rgb(40, 110, 210),
+            mem_free: Color32::from_rgb(30, 120, 65),
+            mem_pools: [
+                Color32::from_rgb(20, 130, 95),
+                Color32::from_rgb(40, 100, 210),
+                Color32::from_rgb(190, 90, 20),
+                Color32::from_rgb(140, 60, 190),
+                Color32::from_rgb(140, 110, 0),
+                Color32::from_rgb(0, 120, 150),
+            ],
+
             font_label: FontId::proportional(12.0),
             font_ui: FontId::proportional(13.0),
             font_small: FontId::proportional(11.0),
@@ -682,6 +842,13 @@ impl ProfTheme {
             msg_warn: c,
             msg_error: c,
             msg_badge_ink: c,
+            mem_line: c,
+            mem_fill: c,
+            mem_peak: c,
+            mem_leak: c,
+            mem_alloc: c,
+            mem_free: c,
+            mem_pools: [c; 6],
             font_label: FontId::proportional(12.0),
             font_ui: FontId::proportional(13.0),
             font_small: FontId::proportional(11.0),
@@ -838,6 +1005,64 @@ impl ProfTheme {
             s_callsite_off: b("Не записывать колсайт"),
             s_callsite_sample: b("Записывать 1 из 10"),
             s_callsite_on: b("Записывать колсайт"),
+            s_view_memory: b("Память"),
+            s_no_memory: b(
+                "Записей памяти нет: prof_alloc::ProfAlloc как #[global_allocator] или пулы prof_core::pool!",
+            ),
+            s_mem_live: b("Занято"),
+            s_mem_at_start: b("на начало"),
+            s_mem_peak: b("пик"),
+            s_mem_peak_all: b("пик за всё время"),
+            s_mem_allocs: b("выделений"),
+            s_mem_frees: b("освобождений"),
+            s_mem_reallocs: b("перевыделений"),
+            s_mem_allocated: b("выделено"),
+            s_mem_freed: b("освобождено"),
+            s_mem_per_frame: b("выделений на кадр"),
+            s_mem_uncertain: b("неизвестной судьбы"),
+            s_mem_sampled: b("выборка, шаг"),
+            s_mem_unknown_frees: b("освобождений без выделения"),
+            s_mem_missed_frees: b("потерянных освобождений"),
+            s_all_pools: b("Все пулы"),
+            s_mem_tab_callsites: b("Зоны"),
+            s_mem_tab_leaks: b("Утечки"),
+            s_mem_tab_frames: b("Кадры"),
+            s_mem_tab_sizes: b("Размеры"),
+            s_mem_tab_pools: b("Пулы"),
+            s_col_allocs: b("Выделений"),
+            s_col_alloc_bytes: b("Выделено"),
+            s_col_frees: b("Освобождений"),
+            s_col_free_bytes: b("Освобождено"),
+            s_col_net: b("Net"),
+            s_col_live: b("Живых"),
+            s_col_live_bytes: b("Живых байт"),
+            s_col_per_frame_max: b("Макс/кадр"),
+            s_col_stack: b("Стек / зона"),
+            s_col_pool: b("Пул"),
+            s_col_bytes: b("Байт"),
+            s_col_oldest: b("Старейшее"),
+            s_col_live_end: b("Занято"),
+            s_col_peak: b("Пик"),
+            s_leaks_live: b("Живые на конец"),
+            s_leaks_growth: b("Рост без возврата"),
+            s_group_stack: b("По стеку"),
+            s_group_callsite: b("По зоне"),
+            s_growth: b("рост без возврата"),
+            s_growth_rising: b("растёт в кадрах:"),
+            s_no_leaks: b("Утечек нет: выделения окна освобождены"),
+            s_no_growth: b("Роста без возврата нет"),
+            s_copy_stack: b("Копировать стек"),
+            s_no_stack: b("Стека нет: prof_alloc::Config::callstack_depth > 0"),
+            s_goto_alloc: b("к выделению"),
+            s_by_count: b("По числу"),
+            s_by_bytes: b("По байтам"),
+            s_outside_zones: b("вне зон"),
+            s_heap: b("куча"),
+            s_mem_total: b("вся память"),
+            s_click_frame: b("клик — окно на кадр"),
+            s_open_memory: b("Открыть «Память» по пулу"),
+            s_mem_empty_window: b("В окне нет событий памяти"),
+            s_mem_only_pool: b("Только этот пул"),
         }
     }
 
@@ -883,6 +1108,13 @@ impl ProfTheme {
             Level::Warn => self.msg_warn,
             Level::Error => self.msg_error,
         }
+    }
+
+    /// Цвет пула учёта памяти по его номеру в порядке появления
+    /// (`MemTrack::pools`): [`ProfTheme::mem_pools`] по кругу.
+    #[must_use]
+    pub fn pool_color(&self, index: usize) -> Color32 {
+        self.mem_pools[index % self.mem_pools.len()]
     }
 }
 

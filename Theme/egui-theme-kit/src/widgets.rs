@@ -309,8 +309,12 @@ pub fn modal_theme(p: &ThemePalette) -> egui_modal::ModalTheme {
 /// из пресета. Палитра управляет хромом: фоны — `ground`/`surface`/`well`,
 /// текст — `ink`/`ink_dim`/`muted`, линии — `hair`, акцент и выделение —
 /// `accent`/`selection_fill`; бюджет кадра — `warn`, превышение — `danger`,
-/// чернила на полосах зон — как у вкладок (из палитры). Вложенные темы
-/// таблицы и вкладок строятся мостами [`table_theme`] и [`tab_theme`].
+/// чернила на полосах зон — как у вкладок (из палитры). Память: пик —
+/// `warn`, утечки — `danger` (оба доведены до читаемого текста, AA 4.5:1
+/// на `ground`/`surface`), линии пулов — `accent`, `ok`, `warn`, `danger`
+/// и их смеси `accent`↔`danger`, `accent`↔`ok` (не ниже 3:1 — графика), столбики выделений —
+/// `accent`, освобождения — `ok` (текст, AA). Вложенные темы таблицы и
+/// вкладок строятся мостами [`table_theme`] и [`tab_theme`].
 #[must_use]
 pub fn prof_theme(p: &ThemePalette) -> egui_prof::ProfTheme {
     let mut t = if p.is_dark {
@@ -361,6 +365,26 @@ pub fn prof_theme(p: &ThemePalette) -> egui_prof::ProfTheme {
     // Ожидание блокировки — «опасность», читаемая (AA) на фонах панели: это
     // и полоса, и ссылка в подробностях вида «Блокировки».
     t.lock_wait = egui_theme::readable_on(p.danger, &[p.ground, p.surface], 4.5).to_color32();
+    // Память: текст (пик, утечки, освобождения) — AA на фонах панели;
+    // линии графиков — не ниже 3:1 (WCAG для графики).
+    let bgs = [p.ground, p.surface];
+    let text = |c| egui_theme::readable_on(c, &bgs, 4.5).to_color32();
+    let line = |c| egui_theme::readable_on(c, &bgs, 3.0).to_color32();
+    t.mem_peak = text(p.warn);
+    t.mem_leak = text(p.danger);
+    t.mem_free = text(p.ok);
+    t.mem_alloc = p.accent.to_color32();
+    t.mem_line = line(p.accent);
+    t.mem_fill = a(p.accent, 36);
+    t.mem_pools = [
+        p.accent,
+        p.ok,
+        p.warn,
+        p.danger,
+        p.accent.lerp(p.danger, 0.5),
+        p.accent.lerp(p.ok, 0.5),
+    ]
+    .map(line);
     // Вложенные темы — теми же мостами, что и самостоятельные виджеты.
     t.table = table_theme(p);
     t.tabs = tab_theme(p);
@@ -635,6 +659,26 @@ mod tests {
                 // Ожидание блокировки — и полоса, и ссылка в подробностях.
                 let r = egui_mods_core::color::contrast_ratio(t.lock_wait, bg.to_color32());
                 assert!(r >= 4.5, "lock_wait на {what}: {r:.2}:1");
+                // Память: пик, утечки и освобождения — текст (AA), линии
+                // дорожек памяти — графика (3:1).
+                for (name, c) in [
+                    ("mem_peak", t.mem_peak),
+                    ("mem_leak", t.mem_leak),
+                    ("mem_free", t.mem_free),
+                ] {
+                    let r = egui_mods_core::color::contrast_ratio(c, bg.to_color32());
+                    assert!(r >= 4.5, "{name} на {what}: {r:.2}:1");
+                }
+                for (i, c) in std::iter::once(t.mem_line).chain(t.mem_pools).enumerate() {
+                    let r = egui_mods_core::color::contrast_ratio(c, bg.to_color32());
+                    assert!(r >= 3.0, "линия памяти #{i} на {what}: {r:.2}:1");
+                }
+            }
+            // Пулы различимы между собой.
+            for (i, a) in t.mem_pools.iter().enumerate() {
+                for b in &t.mem_pools[i + 1..] {
+                    assert_ne!(a, b, "цвета пулов совпали");
+                }
             }
         });
     }

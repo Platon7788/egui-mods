@@ -48,6 +48,10 @@ pub struct DebugStats {
     /// по индексу ожиданий потока; порядка `ширина / lod_px` на дорожку,
     /// а не число ожиданий в окне).
     pub lock_wait_steps: usize,
+    /// Корзин огибающей, запрошенных дорожками памяти за кадр (по одной
+    /// на пиксель ширины на дорожку — `O(пикселей)`, а не число событий
+    /// памяти в окне).
+    pub mem_buckets: usize,
     /// Нарисовано отдельных зон.
     pub bars: usize,
     /// Нарисовано слитых пачек.
@@ -188,6 +192,11 @@ pub(crate) enum Hit {
     Message { thread: u32, index: usize },
     /// Заголовок дорожки.
     LaneHeader { thread: u32 },
+    /// Дорожка памяти: момент под курсором.
+    Memory {
+        row: crate::timeline::MemRow,
+        t: u64,
+    },
     /// Ожидание блокировки (полоса в заголовке дорожки).
     LockWait {
         thread: u32,
@@ -257,8 +266,9 @@ pub struct ProfState {
     pub(crate) find: crate::find_view::FindView,
     pub(crate) compare: crate::compare_view::CompareView,
     pub(crate) locks: crate::locks_view::LocksView,
+    pub(crate) memory: crate::memory_view::MemoryView,
     /// Ошибки фоновых задач по видам.
-    job_errors: [Option<String>; 4],
+    job_errors: [Option<String>; crate::jobs::KINDS],
     pub(crate) frames: FrameBar,
     pub(crate) minimap: Minimap,
     pub(crate) info: String,
@@ -364,6 +374,7 @@ impl ProfState {
             find: crate::find_view::FindView::default(),
             compare: crate::compare_view::CompareView::default(),
             locks: crate::locks_view::LocksView::default(),
+            memory: crate::memory_view::MemoryView::default(),
             job_errors: Default::default(),
             frames: FrameBar::default(),
             minimap: Minimap::default(),
@@ -457,6 +468,64 @@ impl ProfState {
         self.locks.report()
     }
 
+    /// Последний отчёт вида «Память».
+    #[must_use]
+    pub fn memory_report(&self) -> Option<&prof_core::analysis::MemoryReport> {
+        self.memory.report()
+    }
+
+    /// Раздел вида «Память».
+    #[must_use]
+    pub fn memory_tab(&self) -> crate::MemoryTab {
+        self.memory.tab
+    }
+
+    /// Открыть раздел вида «Память».
+    pub fn set_memory_tab(&mut self, tab: crate::MemoryTab) {
+        self.memory.tab = tab;
+    }
+
+    /// Фильтр пула вида «Память» (`None` — все пулы; 0 — общий пул кучи).
+    #[must_use]
+    pub fn memory_pool(&self) -> Option<u32> {
+        self.memory.pool
+    }
+
+    /// Задать фильтр пула вида «Память» (пересчёт — на следующем кадре).
+    pub fn set_memory_pool(&mut self, pool: Option<u32>) {
+        self.memory.pool = pool;
+    }
+
+    /// Вид «Память» считает по окну (`true`) или по всей истории.
+    #[must_use]
+    pub fn memory_window_only(&self) -> bool {
+        self.memory.window_only
+    }
+
+    /// Область вида «Память»: окно (`true`) или вся история.
+    pub fn set_memory_window_only(&mut self, window_only: bool) {
+        self.memory.window_only = window_only;
+    }
+
+    /// Колсайт, выбранный в разделе «Зоны» вида «Память».
+    #[must_use]
+    pub fn selected_memory_callsite(&self) -> Option<LocationId> {
+        self.memory.selected_site()
+    }
+
+    /// Стек выбранной группы утечек вида «Память» (0 — группа без стека).
+    #[must_use]
+    pub fn selected_memory_leak_stack(&self) -> Option<u32> {
+        self.memory.selected_leak_stack()
+    }
+
+    /// Показать в виде «Память» группу утечек со стеком `stack` (как
+    /// переход по `Evidence::Callstack` из «Выводов»).
+    pub fn show_memory_stack(&mut self, stack: u32) {
+        self.memory.focus_stack(stack);
+        self.set_view(ProfView::Memory);
+    }
+
     /// Фоновые расчёты ещё идут (тесты, индикаторы приложения).
     #[must_use]
     pub fn analysis_busy(&self) -> bool {
@@ -517,6 +586,10 @@ impl ProfState {
                 Output::Locks(r) => {
                     self.locks.accept(r, d.took);
                     (Kind::Locks, None)
+                }
+                Output::Memory(r) => {
+                    self.memory.accept(r, d.took);
+                    (Kind::Memory, None)
                 }
                 Output::Failed(kind, msg) => (kind, Some(msg)),
             };
@@ -843,6 +916,7 @@ impl ProfState {
         self.find.reset();
         self.compare.reset();
         self.locks.reset();
+        self.memory.reset();
     }
 
     /// Ошибка последней задачи вида (паника анализа).

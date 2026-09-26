@@ -3,7 +3,12 @@
 //! Панель профайлера для egui поверх [`prof_core`]: таймлайн потоков с
 //! LOD, полоса кадров, миникарта истории, таблица статистики
 //! (`egui-vtable`), дерево вызовов (`egui-vtree`), флейм-граф, журнал
-//! сообщений, переключатель видов (`egui-tabs`).
+//! сообщений, переключатель видов (`egui-tabs`), виды анализа (выводы,
+//! «найти зону», сравнение, блокировки, память) с расчётом в фоне.
+//!
+//! Собственные выделения панели в учёт памяти программы не попадают:
+//! кадр [`prof_view`] идёт под `prof_core::mem::quiet()`, поток фоновых
+//! расчётов «тихий».
 //!
 //! Запись и анализ живут в `prof-core`; этот крейт только показывает
 //! [`prof_core::Capture`]. Живым захватом владеет приложение через
@@ -48,6 +53,7 @@ mod framebar;
 mod insights_view;
 mod jobs;
 mod locks_view;
+mod memory_view;
 mod messages;
 mod minimap;
 mod nav;
@@ -62,6 +68,7 @@ mod widget;
 
 pub use config::{ProfConfig, WheelMode};
 pub use events::{ProfEvents, ProfView, SourceLink};
+pub use memory_view::MemoryTab;
 pub use panel::ProfPanel;
 pub use state::{DebugStats, LanePrefs, ProfState};
 pub use theme::ProfTheme;

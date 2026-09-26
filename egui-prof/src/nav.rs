@@ -79,7 +79,10 @@ pub(crate) fn goto_evidence(
             st.set_lane_collapsed(*id, false);
             st.set_lane_pinned(*id, true);
         }
-        // Стек выделения: перехода нет до вида «Память».
-        Evidence::Callstack { .. } => {}
+        // Стек выделения — группа утечек с этим стеком в виде «Память».
+        Evidence::Callstack { id, .. } => {
+            st.show_memory_stack(*id);
+            ev.view_changed = Some(crate::ProfView::Memory);
+        }
     }
 }

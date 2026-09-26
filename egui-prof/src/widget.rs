@@ -35,6 +35,10 @@ pub fn prof_view(
     theme: &ProfTheme,
     state: &mut ProfState,
 ) -> ProfEvents {
+    // Выделения панели — не память программы: без этого кадр панели
+    // писал бы в учёт памяти свои строки, сетки и снимки (`prof-alloc`),
+    // а при живой записи ещё и порождал бы новые события на каждый кадр.
+    let _quiet = prof_core::mem::quiet();
     let mut ev = ProfEvents::default();
     let cfg = config.sanitized();
     let avail = ui.available_rect_before_wrap();
@@ -144,6 +148,7 @@ fn body(
             ProfView::FindZone => &theme.s_view_find,
             ProfView::Compare => &theme.s_view_compare,
             ProfView::Locks => &theme.s_view_locks,
+            ProfView::Memory => &theme.s_view_memory,
         };
         if let Some(t) = st.tabs.get_mut(tab_id)
             && t.title != want.as_ref()
@@ -223,5 +228,6 @@ fn body(
         ProfView::FindZone => crate::find_view::show(ui, id, bottom, cap, cfg, theme, st, ev),
         ProfView::Compare => crate::compare_view::show(ui, id, bottom, cap, cfg, theme, st, ev),
         ProfView::Locks => crate::locks_view::show(ui, id, bottom, cap, cfg, theme, st, ev),
+        ProfView::Memory => crate::memory_view::show(ui, id, bottom, cap, cfg, theme, st, ev),
     }
 }

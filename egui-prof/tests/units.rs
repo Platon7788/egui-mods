@@ -104,6 +104,7 @@ fn config_sanitizes_nan_inf_zero_negative() {
         frame_budget_ms: 0.0,
         frame_bar_px: f32::NAN,
         max_label_cache: 0,
+        memory_h: f32::NAN,
         ..ProfConfig::default()
     };
     let c = bad.sanitized();
@@ -128,12 +129,13 @@ fn config_sanitizes_nan_inf_zero_negative() {
         c.stats_throttle_ms,
         c.frame_budget_ms,
         c.frame_bar_px,
+        c.memory_h,
     ];
     for v in fs {
         assert!(v.is_finite() && v >= 0.0, "{v}");
     }
     assert!(c.row_h > 0.0 && c.lod_px > 0.0 && c.repaint_fps > 0.0);
-    assert!(c.frame_budget_ms > 0.0 && c.frame_bar_px >= 1.0);
+    assert!(c.frame_budget_ms > 0.0 && c.frame_bar_px >= 1.0 && c.memory_h >= 8.0);
     assert!((0.1..=0.95).contains(&c.timeline_fraction));
     assert!(c.min_span_ns.is_finite() && c.max_span_ns.is_finite());
     assert!(c.min_span_ns >= 1.0 && c.min_span_ns <= c.max_span_ns);
@@ -180,4 +182,32 @@ fn location_color_is_stable_by_name_explicit_wins_category_shares_hue() {
     let l = ProfTheme::light();
     assert_ne!(l.location_color(Some(&a1)), t.location_color(Some(&a1)));
     let _: &Cow<'static, str> = &t.s_view_stats;
+}
+
+/// Цвета памяти пресетов: текст (пик, утечки, освобождения) читается на
+/// фонах панели (AA 4.5:1), линии пулов — графика (3:1), пулы различимы.
+#[test]
+fn memory_colors_are_readable_on_panel_backgrounds() {
+    use egui_mods_core::color::contrast_ratio;
+    for (name, t) in [("dark", ProfTheme::dark()), ("light", ProfTheme::light())] {
+        for bg in [t.bg, t.strip_bg, t.lane_bg, t.lane_bg_alt] {
+            for (what, c) in [
+                ("peak", t.mem_peak),
+                ("leak", t.mem_leak),
+                ("free", t.mem_free),
+            ] {
+                let r = contrast_ratio(c, bg);
+                assert!(r >= 4.5, "{name}: mem_{what} {r:.2}:1");
+            }
+            for (i, c) in std::iter::once(t.mem_line).chain(t.mem_pools).enumerate() {
+                let r = contrast_ratio(c, bg);
+                assert!(r >= 3.0, "{name}: линия памяти #{i} {r:.2}:1");
+            }
+        }
+        for (i, a) in t.mem_pools.iter().enumerate() {
+            assert!(!t.mem_pools[i + 1..].contains(a), "{name}: пулы различимы");
+            assert_eq!(t.pool_color(i), *a);
+            assert_eq!(t.pool_color(i + t.mem_pools.len()), *a, "по кругу");
+        }
+    }
 }

@@ -1,0 +1,1637 @@
+//! Вид «Память» (SPEC §5.6, §8.2): отчёт `prof_core::analysis::memory_report`
+//! по окну или всей истории, с фильтром пула и потока.
+//!
+//! - **Сводка**: занятая память на конец и начало окна, пик окна и за всё
+//!   время (ссылки — окно на момент пика), выделения, освобождения,
+//!   перевыделения и байты, churn по кадрам (ссылка на худший кадр), рост
+//!   без возврата, выборка и целостность учёта.
+//! - **Разделы** (переключатель): зоны («дельта по зоне», `egui-vtable` с
+//!   сортировкой; колсайт → «Найти зону», выделение на таймлайне, исходник),
+//!   утечки (живые на конец окна или рост без возврата; группы по стеку или
+//!   по зоне; стек текстом `модуль+смещение` с копированием), кадры (churn:
+//!   столбики выделений на кадр, кадры окна подсвечены, клик — окно на
+//!   кадр), распределение размеров (по числу или байтам), пулы (двойной
+//!   клик — фильтр пула).
+//!
+//! Расчёт — в фоне на снимке истории ([`crate::jobs`], вид
+//! `Kind::Memory`): смена области, пула, потока, набора кадров или
+//! группировки — сразу, новые данные — не чаще
+//! `ProfConfig::analysis_refresh_ms`. Выделение строк — по устойчивым
+//! ключам (колсайт, группа утечек, пул): переживает пересчёт.
+
+use std::cmp::Ordering;
+use std::fmt::Write as _;
+use std::sync::Arc;
+use std::time::Duration;
+
+use egui::epaint::Mesh;
+use egui::{
+    Align2, Id, Rect, RichText, ScrollArea, Sense, Shape, Stroke, StrokeKind, Ui, UiBuilder, pos2,
+    vec2,
+};
+use egui_vtable::{
+    Align, CellStyle, ColumnDef, Selection, TableConfig, TableRowCtx, TableState,
+    virtual_table_with,
+};
+use prof_core::analysis::{
+    CallsiteMemRow, DEFAULT_LEAK_FRAMES, FrameMem, LeakGroup, MemoryQuery, MemoryReport, PoolMemRow,
+};
+use prof_core::{Capture, LocationId, SizeHistogram, TimeRange};
+
+use crate::config::ProfConfig;
+use crate::events::{ProfEvents, ProfView};
+use crate::fmt::{write_bytes, write_bytes_signed, write_timestamp};
+use crate::insights_view::placeholder;
+use crate::jobs::{Kind, Request};
+use crate::nav;
+use crate::state::{ProfState, take_mesh};
+use crate::theme::ProfTheme;
+
+/// Групп утечек в отчёте не больше (таблица виртуальная, но отчёт
+/// копится в памяти вьюера).
+const MAX_LEAK_GROUPS: usize = 10_000;
+
+/// Раздел вида «Память».
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum MemoryTab {
+    /// Колсайты зон: выделения, освобождения, `net`, живые.
+    #[default]
+    Callsites,
+    /// Утечки: живые на конец окна или рост без возврата.
+    Leaks,
+    /// Churn: выделения по кадрам.
+    Frames,
+    /// Распределение размеров выделений.
+    Sizes,
+    /// Пулы: занято, пики, выделения.
+    Pools,
+}
+
+impl MemoryTab {
+    /// Все разделы в порядке переключателя.
+    pub const ALL: [Self; 5] = [
+        Self::Callsites,
+        Self::Leaks,
+        Self::Frames,
+        Self::Sizes,
+        Self::Pools,
+    ];
+
+    fn title(self, theme: &ProfTheme) -> &str {
+        match self {
+            Self::Callsites => &theme.s_mem_tab_callsites,
+            Self::Leaks => &theme.s_mem_tab_leaks,
+            Self::Frames => &theme.s_mem_tab_frames,
+            Self::Sizes => &theme.s_mem_tab_sizes,
+            Self::Pools => &theme.s_mem_tab_pools,
+        }
+    }
+}
+
+/// Ключ запроса: смена — новый расчёт.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct Key {
+    generation: u64,
+    window: Option<TimeRange>,
+    pool: Option<u32>,
+    thread: Option<u32>,
+    frame_set: Option<LocationId>,
+    by_callsite: bool,
+}
+
+/// Устойчивый ключ группы утечек — тот же, по которому группирует анализ.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct LeakKey {
+    stack: u32,
+    callsite: u32,
+    pool: u32,
+}
+
+impl LeakKey {
+    fn of(g: &LeakGroup, by_callsite: bool) -> Self {
+        if g.stack != 0 && !by_callsite {
+            Self {
+                stack: g.stack,
+                callsite: 0,
+                pool: g.pool,
+            }
+        } else {
+            Self {
+                stack: 0,
+                callsite: g.callsite.raw(),
+                pool: g.pool,
+            }
+        }
+    }
+
+    fn row_key(self) -> u64 {
+        let h = u64::from(self.stack) << 32 | u64::from(self.callsite);
+        h ^ u64::from(self.pool).rotate_left(17)
+    }
+}
+
+/// Столбец графика churn: кадры `[first, last]` (номера в отчёте) и
+/// худший по числу выделений.
+#[derive(Copy, Clone, Debug, Default)]
+struct ChurnCol {
+    first: u32,
+    last: u32,
+    worst: u32,
+    max: u64,
+}
+
+/// Столбцы churn — пересчёт при новом отчёте или ширине (`O(кадров)`
+/// один раз, кадр рисует `O(столбцов)`).
+#[derive(Debug, Default)]
+struct ChurnCache {
+    key: Option<(u64, u32)>,
+    cols: Vec<ChurnCol>,
+    bar_w: f32,
+    y_max: u64,
+    mesh: Option<Arc<Mesh>>,
+}
+
+/// Таблица раздела: строки (индексы в отчёте), состояние, колонки.
+#[derive(Debug, Default)]
+struct Table {
+    rows: Vec<usize>,
+    state: TableState,
+    cols: Vec<ColumnDef>,
+}
+
+/// Состояние вида.
+#[derive(Debug, Default)]
+pub(crate) struct MemoryView {
+    report: Option<Box<MemoryReport>>,
+    took: Duration,
+    /// Только окно (иначе вся история).
+    pub(crate) window_only: bool,
+    /// Фильтр пула (`None` — все).
+    pub(crate) pool: Option<u32>,
+    /// Фильтр потока (`None` — все).
+    pub(crate) thread: Option<u32>,
+    /// Открытый раздел.
+    pub(crate) tab: MemoryTab,
+    /// Утечки: рост без возврата (иначе живые на конец окна).
+    pub(crate) leaks_growth: bool,
+    /// Утечки группами по зоне (иначе по стеку).
+    pub(crate) by_callsite: bool,
+    /// Размеры: по байтам (иначе по числу).
+    pub(crate) sizes_by_bytes: bool,
+    requested: Option<Key>,
+    requested_at: f64,
+    version: u64,
+    sites: Table,
+    leaks: Table,
+    /// Для какого списка (`version`, рост) собраны строки утечек.
+    leaks_for: Option<(u64, bool)>,
+    pools: Table,
+    selected_site: Option<LocationId>,
+    selected_leak: Option<LeakKey>,
+    selected_pool: Option<u32>,
+    /// Показать группу со стеком (переход из «Выводов»), когда отчёт
+    /// будет готов.
+    focus_stack: Option<u32>,
+    churn: ChurnCache,
+}
+
+impl MemoryView {
+    pub fn accept(&mut self, report: Box<MemoryReport>, took: Duration) {
+        self.sites.rows = (0..report.callsites.len()).collect();
+        self.pools.rows = (0..report.pools.len()).collect();
+        self.report = Some(report);
+        self.took = took;
+        self.version += 1;
+        self.leaks_for = None;
+    }
+
+    /// Забыть результат, запрос и выделение (другой захват); область,
+    /// фильтры и режимы остаются.
+    pub fn reset(&mut self) {
+        self.report = None;
+        self.took = Duration::ZERO;
+        self.requested = None;
+        self.version += 1;
+        self.leaks_for = None;
+        for t in [&mut self.sites, &mut self.leaks, &mut self.pools] {
+            t.rows.clear();
+            t.state.clear_selection();
+        }
+        self.selected_site = None;
+        self.selected_leak = None;
+        self.selected_pool = None;
+        self.focus_stack = None;
+        self.churn.key = None;
+    }
+
+    pub fn report(&self) -> Option<&MemoryReport> {
+        self.report.as_deref()
+    }
+
+    pub fn selected_site(&self) -> Option<LocationId> {
+        self.selected_site
+    }
+
+    /// Стек выбранной группы утечек (0 — группа без стека).
+    pub fn selected_leak_stack(&self) -> Option<u32> {
+        let key = self.selected_leak?;
+        let list = self.leak_list()?;
+        list.iter()
+            .find(|g| LeakKey::of(g, self.by_callsite) == key)
+            .map(|g| g.stack)
+    }
+
+    /// Показать группу утечек со стеком `stack` (переход по
+    /// `Evidence::Callstack`): раздел «Утечки», вся история, рост без
+    /// возврата (правило `alloc.leak` — о нём), группы по стеку.
+    pub fn focus_stack(&mut self, stack: u32) {
+        self.tab = MemoryTab::Leaks;
+        self.window_only = false;
+        self.by_callsite = false;
+        self.leaks_growth = true;
+        self.focus_stack = Some(stack);
+    }
+
+    /// Список групп утечек текущего режима.
+    fn leak_list(&self) -> Option<&[LeakGroup]> {
+        leak_list(self.report.as_deref()?, self.leaks_growth)
+    }
+
+    fn sync_leak_rows(&mut self) {
+        let want = (self.version, self.leaks_growth);
+        if self.leaks_for == Some(want) {
+            return;
+        }
+        self.leaks_for = Some(want);
+        let n = self.leak_list().map_or(0, <[LeakGroup]>::len);
+        self.leaks.rows = (0..n).collect();
+    }
+
+    /// Выделить группу со стеком из перехода, когда отчёт готов (если в
+    /// росте без возврата её нет, а в живых на конец есть — переключить).
+    fn apply_focus(&mut self) {
+        let Some(stack) = self.focus_stack else {
+            return;
+        };
+        let Some(r) = self.report.as_deref() else {
+            return;
+        };
+        let in_growth = r
+            .growth
+            .as_ref()
+            .and_then(|g| g.groups.iter().position(|x| x.stack == stack));
+        let in_live = r.leaks.iter().position(|x| x.stack == stack);
+        let (growth, pos, key) = match (in_growth, in_live) {
+            (Some(i), _) => {
+                let g = &r.growth.as_ref().expect("есть рост").groups[i];
+                (true, i, LeakKey::of(g, false))
+            }
+            (None, Some(i)) => (false, i, LeakKey::of(&r.leaks[i], false)),
+            (None, None) => {
+                self.focus_stack = None;
+                return;
+            }
+        };
+        self.focus_stack = None;
+        self.leaks_growth = growth;
+        self.selected_leak = Some(key);
+        self.sync_leak_rows();
+        self.leaks.state.clear_selection();
+        self.leaks.state.select(pos);
+        self.leaks.state.scroll_to_row(pos);
+    }
+}
+
+/// Группы утечек отчёта: рост без возврата или живые на конец окна.
+fn leak_list(r: &MemoryReport, growth: bool) -> Option<&[LeakGroup]> {
+    Some(if growth {
+        r.growth.as_ref().map_or(&[][..], |g| &g.groups[..])
+    } else {
+        &r.leaks[..]
+    })
+}
+
+// ── Подписи ────────────────────────────────────────────────────────────
+
+/// Имя колсайта зоны (`NONE` — «вне зон»).
+fn site_name<'a>(cap: &'a Capture, theme: &'a ProfTheme, id: LocationId) -> &'a str {
+    if id.is_none() {
+        return &theme.s_outside_zones;
+    }
+    cap.location(id).map_or("?", |l| l.name.as_ref())
+}
+
+/// Имя пула (0 — общий пул кучи).
+fn write_pool(out: &mut String, cap: &Capture, theme: &ProfTheme, pool: u32) {
+    if pool == 0 {
+        out.push_str(&theme.s_heap);
+    } else if let Some(l) = cap.location(LocationId::from_raw(pool)) {
+        out.push_str(&l.name);
+    } else {
+        let _ = write!(out, "#{pool}");
+    }
+}
+
+pub(crate) fn pool_label(cap: &Capture, theme: &ProfTheme, pool: u32) -> String {
+    let mut s = String::new();
+    write_pool(&mut s, cap, theme, pool);
+    s
+}
+
+/// Кадр стека `модуль+0xсмещение` (без модуля — абсолютный адрес).
+fn write_frame(out: &mut String, cap: &Capture, addr: u64) {
+    match cap.mem().module_of(addr) {
+        Some((m, off)) => {
+            let _ = write!(out, "{}+0x{off:X}", m.file_name());
+        }
+        None => {
+            let _ = write!(out, "0x{addr:X}");
+        }
+    }
+}
+
+/// Стек целиком: кадр на строку (для копирования).
+fn stack_text(cap: &Capture, stack: u32) -> String {
+    let mut s = String::new();
+    if let Some(frames) = cap.mem().callstack(stack) {
+        for (i, &a) in frames.iter().enumerate() {
+            if i > 0 {
+                s.push('\n');
+            }
+            write_frame(&mut s, cap, a);
+        }
+    }
+    s
+}
+
+fn bytes(n: u64) -> String {
+    crate::fmt::bytes(n)
+}
+
+fn stamp(cap: &Capture, t: u64) -> String {
+    let mut s = String::new();
+    write_timestamp(&mut s, t.saturating_sub(cap.start_ns()));
+    s
+}
+
+// ── Таблица колсайтов ──────────────────────────────────────────────────
+
+struct SiteCtx<'a> {
+    cap: &'a Capture,
+    theme: &'a ProfTheme,
+    rows: &'a [CallsiteMemRow],
+}
+
+impl TableRowCtx<SiteCtx<'_>> for usize {
+    fn cell(&self, ctx: &SiteCtx<'_>, col: usize, out: &mut String) {
+        out.clear();
+        let Some(r) = ctx.rows.get(*self) else {
+            return;
+        };
+        match col {
+            0 => out.push_str(site_name(ctx.cap, ctx.theme, r.callsite)),
+            1 => {
+                let _ = write!(out, "{}", r.allocs);
+            }
+            2 => write_bytes(out, r.alloc_bytes),
+            3 => {
+                let _ = write!(out, "{}", r.frees);
+            }
+            4 => write_bytes(out, r.free_bytes),
+            5 => write_bytes_signed(out, r.net()),
+            6 => {
+                let _ = write!(out, "{}", r.live);
+            }
+            7 => write_bytes(out, r.live_bytes),
+            8 => {
+                let _ = write!(out, "{}", r.max_allocs_per_frame);
+            }
+            _ => {}
+        }
+    }
+
+    fn cell_style(&self, ctx: &SiteCtx<'_>, col: usize) -> Option<CellStyle> {
+        let r = ctx.rows.get(*self)?;
+        let fg = match col {
+            5 => match r.net().cmp(&0) {
+                Ordering::Greater => ctx.theme.mem_leak,
+                Ordering::Less => ctx.theme.mem_free,
+                Ordering::Equal => return None,
+            },
+            7 if r.live_bytes > 0 => ctx.theme.mem_leak,
+            _ => return None,
+        };
+        Some(CellStyle {
+            fg: Some(fg),
+            bg: None,
+        })
+    }
+
+    fn compare(&self, ctx: &SiteCtx<'_>, other: &Self, col: usize) -> Ordering {
+        let (Some(a), Some(b)) = (ctx.rows.get(*self), ctx.rows.get(*other)) else {
+            return Ordering::Equal;
+        };
+        match col {
+            0 => site_name(ctx.cap, ctx.theme, a.callsite)
+                .cmp(site_name(ctx.cap, ctx.theme, b.callsite)),
+            1 => a.allocs.cmp(&b.allocs),
+            2 => a.alloc_bytes.cmp(&b.alloc_bytes),
+            3 => a.frees.cmp(&b.frees),
+            4 => a.free_bytes.cmp(&b.free_bytes),
+            5 => a.net().cmp(&b.net()),
+            6 => a.live.cmp(&b.live),
+            7 => a.live_bytes.cmp(&b.live_bytes),
+            8 => a.max_allocs_per_frame.cmp(&b.max_allocs_per_frame),
+            _ => Ordering::Equal,
+        }
+        .then(self.cmp(other))
+    }
+
+    fn matches(&self, ctx: &SiteCtx<'_>, needle: &str) -> bool {
+        ctx.rows.get(*self).is_some_and(|r| {
+            crate::fmt::contains_ci(site_name(ctx.cap, ctx.theme, r.callsite), needle)
+        })
+    }
+
+    fn key(&self, ctx: &SiteCtx<'_>) -> Option<u64> {
+        ctx.rows.get(*self).map(|r| u64::from(r.callsite.raw()))
+    }
+
+    fn hover_text(&self, ctx: &SiteCtx<'_>, col: usize) -> Option<String> {
+        let r = ctx.rows.get(*self)?;
+        if col != 0 {
+            return None;
+        }
+        let l = ctx.cap.location(r.callsite)?;
+        Some(format!(
+            "{}\n{}:{}\n{} {} · {} {}",
+            l.function,
+            l.file,
+            l.line,
+            r.frames_with_allocs,
+            ctx.theme.s_mem_tab_frames.to_lowercase(),
+            r.max_allocs_per_frame,
+            ctx.theme.s_col_per_frame_max.to_lowercase(),
+        ))
+    }
+}
+
+fn site_columns(theme: &ProfTheme) -> Vec<ColumnDef> {
+    let num = |s: &str| ColumnDef::new(s).fixed(92.0).align(Align::Right).mono(true);
+    vec![
+        ColumnDef::new(theme.s_col_name.as_ref())
+            .stretch(1.0)
+            .min(140.0),
+        num(&theme.s_col_allocs),
+        num(&theme.s_col_alloc_bytes),
+        num(&theme.s_col_frees).fixed(124.0),
+        num(&theme.s_col_free_bytes).fixed(116.0),
+        num(&theme.s_col_net),
+        num(&theme.s_col_live).fixed(70.0),
+        num(&theme.s_col_live_bytes).fixed(108.0),
+        num(&theme.s_col_per_frame_max).fixed(100.0),
+    ]
+}
+
+// ── Таблица утечек ─────────────────────────────────────────────────────
+
+struct LeakCtx<'a> {
+    cap: &'a Capture,
+    theme: &'a ProfTheme,
+    rows: &'a [LeakGroup],
+    by_callsite: bool,
+}
+
+impl TableRowCtx<LeakCtx<'_>> for usize {
+    fn cell(&self, ctx: &LeakCtx<'_>, col: usize, out: &mut String) {
+        out.clear();
+        let Some(g) = ctx.rows.get(*self) else {
+            return;
+        };
+        match col {
+            0 => {
+                // Группа по стеку — верхний кадр и глубина, иначе зона.
+                let frames = (g.stack != 0 && !ctx.by_callsite)
+                    .then(|| ctx.cap.mem().callstack(g.stack))
+                    .flatten();
+                match frames {
+                    Some(f) if !f.is_empty() => {
+                        write_frame(out, ctx.cap, f[0]);
+                        if f.len() > 1 {
+                            let _ = write!(out, " ← … ({})", f.len());
+                        }
+                    }
+                    _ => out.push_str(site_name(ctx.cap, ctx.theme, g.callsite)),
+                }
+            }
+            1 => out.push_str(site_name(ctx.cap, ctx.theme, g.callsite)),
+            2 => write_pool(out, ctx.cap, ctx.theme, g.pool),
+            3 => {
+                let _ = write!(out, "{}", g.count);
+            }
+            4 => write_bytes(out, g.bytes),
+            5 => write_timestamp(out, g.oldest_ns.saturating_sub(ctx.cap.start_ns())),
+            6 => out.push_str(ctx.cap.lane(g.thread).map_or("?", |l| l.name())),
+            _ => {}
+        }
+    }
+
+    fn cell_style(&self, ctx: &LeakCtx<'_>, col: usize) -> Option<CellStyle> {
+        (col == 4).then_some(CellStyle {
+            fg: Some(ctx.theme.mem_leak),
+            bg: None,
+        })
+    }
+
+    fn compare(&self, ctx: &LeakCtx<'_>, other: &Self, col: usize) -> Ordering {
+        let (Some(a), Some(b)) = (ctx.rows.get(*self), ctx.rows.get(*other)) else {
+            return Ordering::Equal;
+        };
+        match col {
+            0 => a.stack.cmp(&b.stack),
+            1 => site_name(ctx.cap, ctx.theme, a.callsite)
+                .cmp(site_name(ctx.cap, ctx.theme, b.callsite)),
+            2 => a.pool.cmp(&b.pool),
+            3 => a.count.cmp(&b.count),
+            4 => a.bytes.cmp(&b.bytes),
+            5 => a.oldest_ns.cmp(&b.oldest_ns),
+            6 => a.thread.cmp(&b.thread),
+            _ => Ordering::Equal,
+        }
+        .then(self.cmp(other))
+    }
+
+    fn matches(&self, ctx: &LeakCtx<'_>, needle: &str) -> bool {
+        ctx.rows.get(*self).is_some_and(|g| {
+            crate::fmt::contains_ci(site_name(ctx.cap, ctx.theme, g.callsite), needle)
+        })
+    }
+
+    fn key(&self, ctx: &LeakCtx<'_>) -> Option<u64> {
+        ctx.rows
+            .get(*self)
+            .map(|g| LeakKey::of(g, ctx.by_callsite).row_key())
+    }
+}
+
+fn leak_columns(theme: &ProfTheme) -> Vec<ColumnDef> {
+    let num = |s: &str| ColumnDef::new(s).fixed(90.0).align(Align::Right).mono(true);
+    vec![
+        ColumnDef::new(theme.s_col_stack.as_ref())
+            .stretch(1.0)
+            .min(160.0)
+            .mono(true),
+        ColumnDef::new(theme.s_col_name.as_ref()).fixed(130.0),
+        ColumnDef::new(theme.s_col_pool.as_ref()).fixed(90.0),
+        num(&theme.s_col_allocs),
+        num(&theme.s_col_bytes),
+        num(&theme.s_col_oldest).fixed(110.0),
+        ColumnDef::new(theme.s_col_thread.as_ref()).fixed(100.0),
+    ]
+}
+
+// ── Таблица пулов ──────────────────────────────────────────────────────
+
+struct PoolCtx<'a> {
+    cap: &'a Capture,
+    theme: &'a ProfTheme,
+    rows: &'a [PoolMemRow],
+}
+
+impl TableRowCtx<PoolCtx<'_>> for usize {
+    fn cell(&self, ctx: &PoolCtx<'_>, col: usize, out: &mut String) {
+        out.clear();
+        let Some(p) = ctx.rows.get(*self) else {
+            return;
+        };
+        match col {
+            0 => write_pool(out, ctx.cap, ctx.theme, p.pool),
+            1 => write_bytes(out, p.live_end),
+            2 => write_bytes(out, p.live_start),
+            3 => write_bytes(out, p.peak.map_or(0, |x| x.0)),
+            4 => write_bytes(out, p.peak_all.map_or(0, |x| x.0)),
+            5 => {
+                let _ = write!(out, "{}", p.allocs);
+            }
+            6 => write_bytes(out, p.alloc_bytes),
+            7 => {
+                let _ = write!(out, "{}", p.frees);
+            }
+            8 => write_bytes(out, p.uncertain.1),
+            _ => {}
+        }
+    }
+
+    fn compare(&self, ctx: &PoolCtx<'_>, other: &Self, col: usize) -> Ordering {
+        let (Some(a), Some(b)) = (ctx.rows.get(*self), ctx.rows.get(*other)) else {
+            return Ordering::Equal;
+        };
+        match col {
+            0 => a.pool.cmp(&b.pool),
+            1 => a.live_end.cmp(&b.live_end),
+            2 => a.live_start.cmp(&b.live_start),
+            3 => a.peak.map(|x| x.0).cmp(&b.peak.map(|x| x.0)),
+            4 => a.peak_all.map(|x| x.0).cmp(&b.peak_all.map(|x| x.0)),
+            5 => a.allocs.cmp(&b.allocs),
+            6 => a.alloc_bytes.cmp(&b.alloc_bytes),
+            7 => a.frees.cmp(&b.frees),
+            8 => a.uncertain.1.cmp(&b.uncertain.1),
+            _ => Ordering::Equal,
+        }
+        .then(self.cmp(other))
+    }
+
+    fn matches(&self, ctx: &PoolCtx<'_>, needle: &str) -> bool {
+        ctx.rows.get(*self).is_some_and(|p| {
+            crate::fmt::contains_ci(&pool_label(ctx.cap, ctx.theme, p.pool), needle)
+        })
+    }
+
+    fn key(&self, ctx: &PoolCtx<'_>) -> Option<u64> {
+        ctx.rows.get(*self).map(|p| u64::from(p.pool))
+    }
+}
+
+fn pool_columns(theme: &ProfTheme) -> Vec<ColumnDef> {
+    let num = |s: &str| ColumnDef::new(s).fixed(92.0).align(Align::Right).mono(true);
+    vec![
+        ColumnDef::new(theme.s_col_pool.as_ref())
+            .stretch(1.0)
+            .min(120.0),
+        num(&theme.s_col_live_end),
+        num(&theme.s_mem_at_start),
+        num(&theme.s_col_peak),
+        num(&theme.s_mem_peak_all).fixed(120.0),
+        num(&theme.s_col_allocs),
+        num(&theme.s_col_alloc_bytes),
+        num(&theme.s_col_frees).fixed(124.0),
+        num(&theme.s_mem_uncertain).fixed(150.0),
+    ]
+}
+
+// ── Переходы ───────────────────────────────────────────────────────────
+
+/// Что сделать после отрисовки (вид держит `st.memory` на время рисования).
+#[derive(Copy, Clone, Debug)]
+enum Act {
+    /// Окно на отрезок.
+    Range(u64, u64),
+    /// Окно на момент: кадр, в который он попал, иначе текущая ширина
+    /// вокруг момента.
+    Moment(u64),
+    /// Окно на кадр (его окно из отчёта: номер в наборе у живой истории
+    /// сдвигается удержанием, окно — нет).
+    Frame(TimeRange),
+    /// «Найти зону» по колсайту.
+    Find(LocationId),
+    /// Выделить колсайт (контуры на таймлайне).
+    Select(LocationId),
+    /// К исходнику колсайта.
+    Source(LocationId),
+    /// Фильтр пула.
+    Pool(Option<u32>),
+}
+
+fn apply(act: Act, cap: &Capture, cfg: &ProfConfig, st: &mut ProfState, ev: &mut ProfEvents) {
+    match act {
+        Act::Range(a, b) => nav::goto_range(st, cfg, ev, a, b),
+        Act::Moment(t) => {
+            if let Some(fs) = st.frames_of(cap)
+                && let Some(i) = fs.index_at(t)
+                && let Some(r) = fs.frame(i)
+            {
+                let n = fs.frame_number(i);
+                st.frames.select(n, n);
+                st.fit(r.start_ns, r.end_ns, 0.05, cfg);
+            } else {
+                let span = st.window_f64().1;
+                let half = (span / 2.0).max(1.0) as u64;
+                st.fit(t.saturating_sub(half), t.saturating_add(half), 0.0, cfg);
+            }
+            ev.window_changed = Some(st.window());
+        }
+        Act::Frame(r) => {
+            if let Some(fs) = st.frames_of(cap)
+                && let Some(i) = fs.index_at(r.start_ns)
+            {
+                let n = fs.frame_number(i);
+                st.frames.select(n, n);
+                ev.frame_selected = Some(n);
+            }
+            st.fit(r.start_ns, r.end_ns, 0.0, cfg);
+            ev.window_changed = Some(st.window());
+        }
+        Act::Find(loc) => {
+            if loc.is_none() {
+                return;
+            }
+            st.pick_location(Some(loc), ev);
+            st.find_by_selection();
+            if st.view != ProfView::FindZone {
+                st.set_view(ProfView::FindZone);
+                ev.view_changed = Some(ProfView::FindZone);
+            }
+        }
+        Act::Select(loc) => {
+            if !loc.is_none() {
+                nav::select_location(st, ev, loc);
+            }
+        }
+        Act::Source(loc) => ev.go_to_source = crate::timeline::source_link(cap, loc),
+        Act::Pool(p) => st.memory.pool = p,
+    }
+}
+
+// ── Вид ────────────────────────────────────────────────────────────────
+
+pub(crate) fn show(
+    ui: &mut Ui,
+    id: Id,
+    rect: Rect,
+    cap: &Capture,
+    cfg: &ProfConfig,
+    theme: &ProfTheme,
+    st: &mut ProfState,
+    ev: &mut ProfEvents,
+) {
+    let now = st.now_time;
+    let head_h = 26.0;
+    let head = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + head_h));
+    ui.painter().rect_filled(head, 0.0, theme.strip_bg);
+    let busy = st.jobs.busy(Kind::Memory);
+    let window = st.window();
+    let status = crate::jobs::job_status(
+        theme,
+        busy,
+        st.job_error(Kind::Memory),
+        st.memory.report.is_some(),
+    );
+    ui.scope_builder(
+        UiBuilder::new().max_rect(head.shrink2(vec2(6.0, 2.0))),
+        |ui| {
+            ui.horizontal_centered(|ui| {
+                let v = &mut st.memory;
+                ui.selectable_value(&mut v.window_only, true, theme.s_scope_window.as_ref());
+                ui.selectable_value(&mut v.window_only, false, theme.s_scope_history.as_ref());
+                ui.separator();
+                pool_combo(ui, id.with("mem-pool"), cap, theme, &mut v.pool);
+                crate::stats::thread_combo(ui, id.with("mem-thread"), cap, theme, &mut v.thread);
+                ui.separator();
+                if let Some((s, color)) = status {
+                    ui.label(RichText::new(s).color(color));
+                    return;
+                }
+                if v.report.is_some() {
+                    let mut s = format!("{} ", theme.s_took);
+                    crate::fmt::write_duration(
+                        &mut s,
+                        u64::try_from(v.took.as_nanos()).unwrap_or(u64::MAX),
+                    );
+                    ui.label(RichText::new(s).color(theme.text_weak));
+                }
+            });
+        },
+    );
+    let body = Rect::from_min_max(pos2(rect.left(), head.bottom()), rect.max);
+    if cap.mem().is_empty() {
+        placeholder(ui, body, theme, &theme.s_no_memory);
+        return;
+    }
+
+    // Запрос: смена параметров — сразу, новые данные — с троттлингом;
+    // пока тянут окно — после отпускания.
+    let dragging = ui.ctx().input(|i| i.pointer.any_down());
+    let frame_set = st.frame_set;
+    let follow = st.follow;
+    let v = &mut st.memory;
+    let key = Key {
+        generation: cap.generation(),
+        window: v.window_only.then_some(window),
+        pool: v.pool,
+        thread: v.thread,
+        frame_set,
+        by_callsite: v.by_callsite,
+    };
+    let changed = v.requested.is_none_or(|k| {
+        k.window.is_some() != key.window.is_some()
+            || k.pool != key.pool
+            || k.thread != key.thread
+            || k.frame_set != key.frame_set
+            || k.by_callsite != key.by_callsite
+            || (k.window != key.window && !follow && !dragging)
+    });
+    let stale = crate::jobs::throttle(
+        ui.ctx(),
+        cfg.analysis_refresh_ms,
+        now,
+        v.requested_at,
+        v.requested != Some(key) && !busy && !dragging,
+    );
+    if changed || stale {
+        v.requested = Some(key);
+        v.requested_at = now;
+        let query = MemoryQuery {
+            range: key.window.unwrap_or_else(|| cap.time_range()),
+            frame_set: key.frame_set,
+            pool: key.pool,
+            thread: key.thread,
+            leak_frames: DEFAULT_LEAK_FRAMES,
+            max_leak_groups: MAX_LEAK_GROUPS,
+            by_callsite: key.by_callsite,
+        };
+        st.submit_job(ui.ctx(), cap, Request::Memory(Box::new(query)));
+    }
+    let busy = st.jobs.busy(Kind::Memory);
+    let failed = st.job_error(Kind::Memory).map(str::to_owned);
+    if st.memory.report.is_none() {
+        placeholder(
+            ui,
+            body,
+            theme,
+            &crate::jobs::pending_text(theme, failed.as_deref(), busy),
+        );
+        return;
+    }
+    st.memory.apply_focus();
+
+    // Сводка и переключатель разделов.
+    let frames = st.frames_of(cap);
+    let mut act: Option<Act> = None;
+    let top = ui
+        .scope_builder(
+            UiBuilder::new().max_rect(body.shrink2(vec2(6.0, 3.0))),
+            |ui| {
+                let v = &mut st.memory;
+                let report = v.report.as_deref().expect("отчёт есть");
+                summary_ui(ui, cap, theme, report, &mut act);
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    for tab in MemoryTab::ALL {
+                        ui.selectable_value(&mut v.tab, tab, tab.title(theme));
+                    }
+                });
+            },
+        )
+        .response
+        .rect;
+    let content = Rect::from_min_max(pos2(body.left(), top.bottom() + 3.0), body.max);
+    if content.height() >= 24.0 {
+        let v = &mut st.memory;
+        match v.tab {
+            MemoryTab::Callsites => {
+                sites_ui(ui, id, content, cap, theme, &st.search_lower, v, &mut act)
+            }
+            MemoryTab::Leaks => {
+                leaks_ui(ui, id, content, cap, theme, &st.search_lower, v, &mut act)
+            }
+            MemoryTab::Frames => {
+                frames_ui(ui, id, content, cfg, theme, v, window, frames, &mut act);
+            }
+            MemoryTab::Sizes => sizes_ui(ui, id, content, theme, v),
+            MemoryTab::Pools => {
+                pools_ui(ui, id, content, cap, theme, &st.search_lower, v, &mut act)
+            }
+        }
+    }
+    if let Some(a) = act {
+        apply(a, cap, cfg, st, ev);
+    }
+}
+
+fn pool_combo(ui: &mut Ui, id: Id, cap: &Capture, theme: &ProfTheme, pool: &mut Option<u32>) {
+    let current = pool.map_or_else(
+        || theme.s_all_pools.to_string(),
+        |p| pool_label(cap, theme, p),
+    );
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(current)
+        .show_ui(ui, |ui| {
+            ui.selectable_value(pool, None, theme.s_all_pools.as_ref());
+            for p in cap.mem().pools() {
+                ui.selectable_value(pool, Some(p.id()), pool_label(cap, theme, p.id()));
+            }
+        });
+}
+
+fn summary_ui(
+    ui: &mut Ui,
+    cap: &Capture,
+    theme: &ProfTheme,
+    r: &MemoryReport,
+    act: &mut Option<Act>,
+) {
+    let s = &r.summary;
+    let weak = |t: String| RichText::new(t).color(theme.text_weak);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        ui.label(
+            RichText::new(format!("{}: {}", theme.s_mem_live, bytes(s.live_end)))
+                .strong()
+                .color(theme.text),
+        );
+        ui.label(weak(format!(
+            "{} {}",
+            theme.s_mem_at_start,
+            bytes(s.live_start)
+        )));
+        if let Some((b, t)) = s.peak {
+            let text = format!("{} {} @ {}", theme.s_mem_peak, bytes(b), stamp(cap, t));
+            if ui.link(RichText::new(text).color(theme.mem_peak)).clicked() {
+                *act = Some(Act::Moment(t));
+            }
+        }
+        if let Some((b, t)) = s.peak_all
+            && s.peak_all != s.peak
+        {
+            let text = format!("{} {} @ {}", theme.s_mem_peak_all, bytes(b), stamp(cap, t));
+            if ui.link(RichText::new(text).color(theme.mem_peak)).clicked() {
+                *act = Some(Act::Moment(t));
+            }
+        }
+        if s.uncertain.0 > 0 {
+            ui.label(weak(format!(
+                "{} {} ({})",
+                theme.s_mem_uncertain,
+                s.uncertain.0,
+                bytes(s.uncertain.1)
+            )));
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        ui.label(weak(format!(
+            "{} {} · {} {} · {} {}",
+            s.allocs,
+            theme.s_mem_allocs,
+            s.frees,
+            theme.s_mem_frees,
+            s.reallocs,
+            theme.s_mem_reallocs
+        )));
+        ui.label(weak(format!(
+            "{} {} · {} {}",
+            theme.s_mem_allocated,
+            bytes(s.alloc_bytes),
+            theme.s_mem_freed,
+            bytes(s.free_bytes)
+        )));
+        let c = &r.churn;
+        if c.frames > 0 {
+            let text = format!(
+                "{} {:.1} / p95 {} / max {}",
+                theme.s_mem_per_frame, c.mean_allocs, c.p95_allocs, c.max_allocs
+            );
+            match c.max_frame.and_then(|i| r.frames.get(i)) {
+                Some(f) => {
+                    if ui.link(RichText::new(text).color(theme.text)).clicked() {
+                        *act = Some(Act::Frame(f.range));
+                    }
+                }
+                None => {
+                    ui.label(weak(text));
+                }
+            }
+        }
+        if let Some(g) = &r.growth
+            && g.retained > 0
+        {
+            let text = format!(
+                "{} +{} · {} {}/{}",
+                theme.s_growth,
+                bytes(g.retained),
+                theme.s_growth_rising,
+                g.rising_frames,
+                g.frames
+            );
+            if ui.link(RichText::new(text).color(theme.mem_leak)).clicked() {
+                *act = Some(Act::Range(g.range.start_ns, g.range.end_ns));
+            }
+        }
+        if s.sampled {
+            ui.label(weak(format!(
+                "{} {}",
+                theme.s_mem_sampled,
+                bytes(s.sample_bytes)
+            )));
+        }
+        if s.unknown_frees > 0 {
+            ui.label(weak(format!(
+                "{} {}",
+                theme.s_mem_unknown_frees, s.unknown_frees
+            )));
+        }
+        if s.missed_frees > 0 {
+            ui.label(weak(format!(
+                "{} {}",
+                theme.s_mem_missed_frees, s.missed_frees
+            )));
+        }
+        if s.incomplete {
+            ui.label(RichText::new(theme.s_incomplete.as_ref()).color(theme.msg_warn));
+        }
+    });
+}
+
+/// Таблица сверху, панель выбранного снизу: прямоугольники.
+fn split(rect: Rect, detail_h: f32) -> (Rect, Rect) {
+    let h = detail_h.min(rect.height() * 0.6);
+    let table = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - h));
+    let detail = Rect::from_min_max(pos2(rect.left(), table.bottom()), rect.max);
+    (table, detail)
+}
+
+fn table_config() -> TableConfig {
+    TableConfig {
+        selection: Selection::Single,
+        ..TableConfig::default()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sites_ui(
+    ui: &mut Ui,
+    id: Id,
+    rect: Rect,
+    cap: &Capture,
+    theme: &ProfTheme,
+    search: &str,
+    v: &mut MemoryView,
+    act: &mut Option<Act>,
+) {
+    let report = v.report.as_deref().expect("отчёт есть");
+    if report.callsites.is_empty() {
+        placeholder(ui, rect, theme, &theme.s_mem_empty_window);
+        return;
+    }
+    let selected = v
+        .selected_site
+        .and_then(|s| report.callsites.iter().find(|r| r.callsite == s));
+    let (table_rect, detail) = split(rect, if selected.is_some() { 30.0 } else { 0.0 });
+    let t = &mut v.sites;
+    if t.cols.len() != 9 || t.cols[0].name != theme.s_col_name.as_ref() {
+        t.cols = site_columns(theme);
+    }
+    t.state.set_filter(search);
+    let ctx = SiteCtx {
+        cap,
+        theme,
+        rows: &report.callsites,
+    };
+    let events = ui
+        .scope_builder(UiBuilder::new().max_rect(table_rect), |ui| {
+            virtual_table_with(
+                ui,
+                id.with("mem-sites"),
+                &t.rows,
+                &ctx,
+                v.version,
+                &t.cols,
+                &table_config(),
+                &theme.table,
+                &mut t.state,
+            )
+        })
+        .inner;
+    let pick = |i: usize| {
+        t.rows
+            .get(i)
+            .and_then(|&r| report.callsites.get(r))
+            .map(|r| r.callsite)
+    };
+    if let Some(site) = events.clicked.and_then(pick) {
+        v.selected_site = Some(site);
+    }
+    if let Some(site) = events.activated.and_then(pick) {
+        v.selected_site = Some(site);
+        *act = Some(Act::Find(site));
+    }
+    if let Some(r) = selected {
+        ui.painter().rect_filled(detail, 0.0, theme.strip_bg);
+        ui.scope_builder(
+            UiBuilder::new().max_rect(detail.shrink2(vec2(6.0, 3.0))),
+            |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.label(
+                        RichText::new(site_name(cap, theme, r.callsite))
+                            .strong()
+                            .color(theme.text),
+                    );
+                    if r.callsite.is_none() {
+                        return;
+                    }
+                    if ui.button(theme.s_view_find.as_ref()).clicked() {
+                        *act = Some(Act::Find(r.callsite));
+                    }
+                    if ui.button(theme.s_select_location.as_ref()).clicked() {
+                        *act = Some(Act::Select(r.callsite));
+                    }
+                    if ui.button(theme.s_go_to_source.as_ref()).clicked() {
+                        *act = Some(Act::Source(r.callsite));
+                    }
+                });
+            },
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn leaks_ui(
+    ui: &mut Ui,
+    id: Id,
+    rect: Rect,
+    cap: &Capture,
+    theme: &ProfTheme,
+    search: &str,
+    v: &mut MemoryView,
+    act: &mut Option<Act>,
+) {
+    // Режимы.
+    let bar_h = 24.0;
+    let bar = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + bar_h));
+    ui.scope_builder(
+        UiBuilder::new().max_rect(bar.shrink2(vec2(6.0, 1.0))),
+        |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.selectable_value(&mut v.leaks_growth, false, theme.s_leaks_live.as_ref());
+                ui.selectable_value(&mut v.leaks_growth, true, theme.s_leaks_growth.as_ref());
+                ui.separator();
+                ui.selectable_value(&mut v.by_callsite, false, theme.s_group_stack.as_ref());
+                ui.selectable_value(&mut v.by_callsite, true, theme.s_group_callsite.as_ref());
+                if v.leaks_growth
+                    && let Some(g) = v.report.as_deref().and_then(|r| r.growth.as_ref())
+                {
+                    ui.separator();
+                    let text = format!(
+                        "+{} · {} {}/{}",
+                        bytes(g.retained),
+                        theme.s_growth_rising,
+                        g.rising_frames,
+                        g.frames
+                    );
+                    if ui.link(RichText::new(text).color(theme.mem_leak)).clicked() {
+                        *act = Some(Act::Range(g.range.start_ns, g.range.end_ns));
+                    }
+                }
+            });
+        },
+    );
+    let rect = Rect::from_min_max(pos2(rect.left(), bar.bottom()), rect.max);
+    v.sync_leak_rows();
+    let by_callsite = v.by_callsite;
+    let list = v
+        .report
+        .as_deref()
+        .and_then(|r| leak_list(r, v.leaks_growth))
+        .unwrap_or(&[]);
+    // Группы, посчитанные другой группировкой (идёт пересчёт), не
+    // показываем как текущие: ключ не совпал бы.
+    if list.is_empty() {
+        let empty = if v.leaks_growth {
+            &theme.s_no_growth
+        } else {
+            &theme.s_no_leaks
+        };
+        placeholder(ui, rect, theme, empty);
+        return;
+    }
+    let selected = v
+        .selected_leak
+        .and_then(|k| list.iter().find(|g| LeakKey::of(g, by_callsite) == k));
+    let detail_h = if selected.is_some() {
+        (rect.height() * 0.45).clamp(80.0, 260.0)
+    } else {
+        0.0
+    };
+    let (table_rect, detail) = split(rect, detail_h);
+    let t = &mut v.leaks;
+    if t.cols.len() != 7 || t.cols[0].name != theme.s_col_stack.as_ref() {
+        t.cols = leak_columns(theme);
+    }
+    t.state.set_filter(search);
+    let ctx = LeakCtx {
+        cap,
+        theme,
+        rows: list,
+        by_callsite,
+    };
+    let version = v.version << 1 | u64::from(v.leaks_growth);
+    let events = ui
+        .scope_builder(UiBuilder::new().max_rect(table_rect), |ui| {
+            virtual_table_with(
+                ui,
+                id.with("mem-leaks"),
+                &t.rows,
+                &ctx,
+                version,
+                &t.cols,
+                &table_config(),
+                &theme.table,
+                &mut t.state,
+            )
+        })
+        .inner;
+    if let Some(i) = events.clicked.or(events.activated)
+        && let Some(g) = t.rows.get(i).and_then(|&r| list.get(r))
+    {
+        v.selected_leak = Some(LeakKey::of(g, by_callsite));
+    }
+    if let Some(g) = selected {
+        ui.painter().rect_filled(detail, 0.0, theme.strip_bg);
+        ui.scope_builder(UiBuilder::new().max_rect(detail.shrink(6.0)), |ui| {
+            leak_detail(ui, id, cap, theme, g, act);
+        });
+    }
+}
+
+fn leak_detail(
+    ui: &mut Ui,
+    id: Id,
+    cap: &Capture,
+    theme: &ProfTheme,
+    g: &LeakGroup,
+    act: &mut Option<Act>,
+) {
+    ScrollArea::vertical()
+        .id_salt(id.with("mem-leak-detail"))
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let mut head = String::new();
+                head.push_str(site_name(cap, theme, g.callsite));
+                head.push_str(" · ");
+                write_pool(&mut head, cap, theme, g.pool);
+                let _ = write!(head, " · {} {} · ", g.count, theme.s_mem_allocs);
+                write_bytes(&mut head, g.bytes);
+                ui.label(RichText::new(head).strong().color(theme.mem_leak));
+                let link = format!("{} {}", theme.s_goto_alloc, stamp(cap, g.oldest_ns));
+                if ui.link(link).clicked() {
+                    *act = Some(Act::Range(g.oldest_ns, g.newest_ns.max(g.oldest_ns + 1)));
+                }
+                if !g.callsite.is_none() && ui.button(theme.s_view_find.as_ref()).clicked() {
+                    *act = Some(Act::Find(g.callsite));
+                }
+            });
+            let frames = cap.mem().callstack(g.stack).filter(|f| !f.is_empty());
+            let Some(frames) = frames else {
+                ui.label(RichText::new(theme.s_no_stack.as_ref()).color(theme.text_weak));
+                return;
+            };
+            if ui.button(theme.s_copy_stack.as_ref()).clicked() {
+                ui.ctx().copy_text(stack_text(cap, g.stack));
+            }
+            let mut line = String::new();
+            for (i, &a) in frames.iter().enumerate() {
+                line.clear();
+                let _ = write!(line, "{i:>2}  ");
+                write_frame(&mut line, cap, a);
+                ui.label(RichText::new(line.as_str()).monospace().color(theme.text));
+            }
+        });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pools_ui(
+    ui: &mut Ui,
+    id: Id,
+    rect: Rect,
+    cap: &Capture,
+    theme: &ProfTheme,
+    search: &str,
+    v: &mut MemoryView,
+    act: &mut Option<Act>,
+) {
+    let report = v.report.as_deref().expect("отчёт есть");
+    if report.pools.is_empty() {
+        placeholder(ui, rect, theme, &theme.s_mem_empty_window);
+        return;
+    }
+    let selected = v
+        .selected_pool
+        .and_then(|p| report.pools.iter().find(|r| r.pool == p));
+    let (table_rect, detail) = split(rect, if selected.is_some() { 30.0 } else { 0.0 });
+    let t = &mut v.pools;
+    if t.cols.len() != 9 || t.cols[0].name != theme.s_col_pool.as_ref() {
+        t.cols = pool_columns(theme);
+    }
+    t.state.set_filter(search);
+    let ctx = PoolCtx {
+        cap,
+        theme,
+        rows: &report.pools,
+    };
+    let events = ui
+        .scope_builder(UiBuilder::new().max_rect(table_rect), |ui| {
+            virtual_table_with(
+                ui,
+                id.with("mem-pools"),
+                &t.rows,
+                &ctx,
+                v.version,
+                &t.cols,
+                &table_config(),
+                &theme.table,
+                &mut t.state,
+            )
+        })
+        .inner;
+    let pick = |i: usize| {
+        t.rows
+            .get(i)
+            .and_then(|&r| report.pools.get(r))
+            .map(|p| p.pool)
+    };
+    if let Some(p) = events.clicked.and_then(pick) {
+        v.selected_pool = Some(p);
+    }
+    if let Some(p) = events.activated.and_then(pick) {
+        v.selected_pool = Some(p);
+        *act = Some(Act::Pool(Some(p)));
+    }
+    if let Some(p) = selected {
+        ui.painter().rect_filled(detail, 0.0, theme.strip_bg);
+        ui.scope_builder(
+            UiBuilder::new().max_rect(detail.shrink2(vec2(6.0, 3.0))),
+            |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.label(
+                        RichText::new(pool_label(cap, theme, p.pool))
+                            .strong()
+                            .color(theme.text),
+                    );
+                    if v.pool != Some(p.pool) && ui.button(theme.s_mem_only_pool.as_ref()).clicked()
+                    {
+                        *act = Some(Act::Pool(Some(p.pool)));
+                    }
+                    if v.pool.is_some() && ui.button(theme.s_all_pools.as_ref()).clicked() {
+                        *act = Some(Act::Pool(None));
+                    }
+                    if let Some((b, t)) = p.peak {
+                        let text = format!("{} {} @ {}", theme.s_mem_peak, bytes(b), stamp(cap, t));
+                        if ui.link(RichText::new(text).color(theme.mem_peak)).clicked() {
+                            *act = Some(Act::Moment(t));
+                        }
+                    }
+                });
+            },
+        );
+    }
+}
+
+// ── Churn по кадрам ────────────────────────────────────────────────────
+
+impl ChurnCache {
+    fn rebuild(&mut self, frames: &[FrameMem], width: f32, bar_px: f32) {
+        self.cols.clear();
+        let n = frames.len();
+        if n == 0 || width < 1.0 {
+            return;
+        }
+        let max_cols = ((width / bar_px).floor() as usize).max(1);
+        let n_cols = n.min(max_cols);
+        self.bar_w = width / n_cols as f32;
+        self.y_max = 1;
+        for c in 0..n_cols {
+            let first = c * n / n_cols;
+            let last = ((c + 1) * n / n_cols).max(first + 1) - 1;
+            let (worst, f) = frames[first..=last]
+                .iter()
+                .enumerate()
+                .max_by_key(|(i, f)| (f.allocs, std::cmp::Reverse(*i)))
+                .expect("непустой столбец");
+            self.y_max = self.y_max.max(f.allocs);
+            self.cols.push(ChurnCol {
+                first: first as u32,
+                last: last as u32,
+                worst: (first + worst) as u32,
+                max: f.allocs,
+            });
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn frames_ui(
+    ui: &mut Ui,
+    id: Id,
+    rect: Rect,
+    cfg: &ProfConfig,
+    theme: &ProfTheme,
+    v: &mut MemoryView,
+    window: TimeRange,
+    set: Option<&prof_core::FrameSet>,
+    act: &mut Option<Act>,
+) {
+    let report = v.report.as_deref().expect("отчёт есть");
+    let frames = &report.frames;
+    if frames.is_empty() {
+        placeholder(ui, rect, theme, &theme.s_mem_empty_window);
+        return;
+    }
+    let chart = rect.shrink2(vec2(6.0, 4.0));
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(chart, 0.0, theme.frame_bar_bg);
+    let resp = ui.interact(chart, id.with("mem-churn"), Sense::click());
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Other,
+            true,
+            theme.s_mem_tab_frames.as_ref(),
+        )
+    });
+    let key = (v.version, chart.width().to_bits());
+    let cache = &mut v.churn;
+    if cache.key != Some(key) {
+        cache.key = Some(key);
+        cache.rebuild(frames, chart.width(), cfg.frame_bar_px);
+    }
+    if cache.cols.is_empty() {
+        return;
+    }
+    let inner = chart.shrink2(vec2(0.0, 2.0));
+    let y_of = |n: u64| -> f32 {
+        let f = (n as f64 / cache.y_max as f64).min(1.0) as f32;
+        inner.bottom() - f * inner.height()
+    };
+    let col_at = |x: f32| -> Option<usize> {
+        let c = ((x - chart.left()) / cache.bar_w).floor();
+        (c >= 0.0 && (c as usize) < cache.cols.len()).then_some(c as usize)
+    };
+    let hover = resp.hover_pos().and_then(|p| col_at(p.x));
+    let max_frame = report.churn.max_frame;
+    let mut mesh_arc = cache.mesh.take().unwrap_or_default();
+    {
+        let mesh = take_mesh(&mut mesh_arc);
+        let gap = if cache.bar_w >= 3.0 { 1.0 } else { 0.0 };
+        for (c, col) in cache.cols.iter().enumerate() {
+            let xa = chart.left() + c as f32 * cache.bar_w;
+            let xb = (xa + cache.bar_w - gap).max(xa + 0.5);
+            let (f, l) = (col.first as usize, col.last as usize);
+            let (a, b) = (frames[f].range.start_ns, frames[l].range.end_ns);
+            let color = if max_frame.is_some_and(|m| m >= f && m <= l) {
+                theme.mem_peak
+            } else if a < window.end_ns && b > window.start_ns {
+                theme.frame_in_window
+            } else {
+                theme.mem_alloc
+            };
+            let top = y_of(col.max).min(inner.bottom() - 1.0);
+            mesh.add_colored_rect(
+                Rect::from_min_max(pos2(xa, top), pos2(xb, inner.bottom())),
+                color,
+            );
+        }
+    }
+    painter.add(Shape::mesh(Arc::clone(&mesh_arc)));
+    cache.mesh = Some(mesh_arc);
+    // Среднее — линией.
+    let mean = report.churn.mean_allocs;
+    if mean.is_finite() && mean > 0.0 {
+        let y = inner.bottom() - (mean / cache.y_max as f64).min(1.0) as f32 * inner.height();
+        painter.hline(chart.x_range(), y, Stroke::new(1.0, theme.budget_line));
+    }
+    let Some(c) = hover else {
+        return;
+    };
+    let col = cache.cols[c];
+    let xa = chart.left() + c as f32 * cache.bar_w;
+    painter.rect_stroke(
+        Rect::from_min_max(
+            pos2(xa, inner.top()),
+            pos2(xa + cache.bar_w, inner.bottom()),
+        ),
+        0.0,
+        Stroke::new(1.0, theme.hover_outline),
+        StrokeKind::Inside,
+    );
+    let worst = frames[col.worst as usize];
+    if resp.clicked() {
+        *act = Some(Act::Frame(worst.range));
+    }
+    let number = set
+        .and_then(|fs| {
+            fs.index_at(worst.range.start_ns)
+                .map(|i| fs.frame_number(i))
+        })
+        .unwrap_or(worst.index as u64);
+    let _ = resp.on_hover_ui_at_pointer(|ui| {
+        let mut s = format!(
+            "{} #{number} · {} {} (",
+            theme.s_frame, worst.allocs, theme.s_mem_allocs
+        );
+        write_bytes(&mut s, worst.alloc_bytes);
+        let _ = write!(s, ") · {} {}", worst.frees, theme.s_mem_frees);
+        ui.label(RichText::new(s).strong());
+        let mut s = format!("{} ", theme.s_mem_live);
+        write_bytes(&mut s, worst.live_min);
+        s.push_str(" … ");
+        write_bytes(&mut s, worst.live_max);
+        ui.label(RichText::new(s).color(theme.text_weak));
+        ui.label(RichText::new(theme.s_click_frame.as_ref()).color(theme.text_weak));
+    });
+}
+
+// ── Размеры ────────────────────────────────────────────────────────────
+
+fn sizes_ui(ui: &mut Ui, id: Id, rect: Rect, theme: &ProfTheme, v: &mut MemoryView) {
+    let bar_h = 24.0;
+    let bar = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + bar_h));
+    ui.scope_builder(
+        UiBuilder::new().max_rect(bar.shrink2(vec2(6.0, 1.0))),
+        |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.selectable_value(&mut v.sizes_by_bytes, false, theme.s_by_count.as_ref());
+                ui.selectable_value(&mut v.sizes_by_bytes, true, theme.s_by_bytes.as_ref());
+            });
+        },
+    );
+    let report = v.report.as_deref().expect("отчёт есть");
+    let h: &SizeHistogram = &report.sizes;
+    let values = if v.sizes_by_bytes {
+        &h.bytes
+    } else {
+        &h.counts
+    };
+    let (Some(lo), Some(hi)) = (
+        values.iter().position(|&x| x > 0),
+        values.iter().rposition(|&x| x > 0),
+    ) else {
+        placeholder(
+            ui,
+            Rect::from_min_max(pos2(rect.left(), bar.bottom()), rect.max),
+            theme,
+            &theme.s_mem_empty_window,
+        );
+        return;
+    };
+    let label_h = 16.0;
+    let chart = Rect::from_min_max(
+        pos2(rect.left() + 6.0, bar.bottom() + 4.0),
+        pos2(rect.right() - 6.0, rect.bottom() - label_h - 4.0),
+    );
+    if chart.height() < 8.0 || chart.width() < 8.0 {
+        return;
+    }
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(chart, 0.0, theme.frame_bar_bg);
+    let n = hi - lo + 1;
+    let w = chart.width() / n as f32;
+    let y_max = values[lo..=hi].iter().copied().max().unwrap_or(1).max(1);
+    let resp = ui.interact(chart, id.with("mem-sizes"), Sense::hover());
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Other,
+            true,
+            theme.s_mem_tab_sizes.as_ref(),
+        )
+    });
+    let hover = resp
+        .hover_pos()
+        .map(|p| ((p.x - chart.left()) / w).floor() as usize);
+    let gap = if w >= 4.0 { 1.0 } else { 0.0 };
+    // Подписи — не чаще, чем через ~64 px.
+    let every = ((64.0 / w).ceil() as usize).max(1);
+    for i in 0..n {
+        let b = lo + i;
+        let xa = chart.left() + i as f32 * w;
+        let f = (values[b] as f64 / y_max as f64) as f32;
+        let top = chart.bottom() - f * chart.height();
+        let color = if hover == Some(i) {
+            theme.accent
+        } else {
+            theme.mem_alloc
+        };
+        if values[b] > 0 {
+            painter.rect_filled(
+                Rect::from_min_max(
+                    pos2(xa, top.min(chart.bottom() - 1.0)),
+                    pos2(xa + w - gap, chart.bottom()),
+                ),
+                0.0,
+                color,
+            );
+        }
+        if i % every == 0 {
+            let (lo_b, _) = SizeHistogram::bounds(b);
+            painter.text(
+                pos2(xa, chart.bottom() + 2.0),
+                Align2::LEFT_TOP,
+                bytes(lo_b),
+                theme.font_small.clone(),
+                theme.text_weak,
+            );
+        }
+    }
+    if let Some(i) = hover.filter(|&i| i < n) {
+        let b = lo + i;
+        let (a, z) = SizeHistogram::bounds(b);
+        let _ = resp.on_hover_ui_at_pointer(|ui| {
+            ui.label(RichText::new(format!("{} … {}", bytes(a), bytes(z))).strong());
+            ui.label(format!(
+                "{} {} · {}",
+                h.counts[b],
+                theme.s_mem_allocs,
+                bytes(h.bytes[b])
+            ));
+        });
+    }
+}
