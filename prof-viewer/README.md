@@ -27,7 +27,7 @@ The tab dot: green — streaming, grey — the application exited, red — its
 process died (noticed by xshm within milliseconds). The history of a
 finished session stays for analysis and saving until the tab is closed.
 "Do not record" / "Record 1 of 10" in a zone's context menu is sent to the
-application (`prof_shm::Control`); pause / clear act on the session's history.
+application (`prof_shm::Control`); "Stop recording" / "Clear" act on the session's history, while the panel's live view ("● Live", `End`, hover hold, detaching on zoom / selection) freezes only the picture — the session keeps recording. Files open fitted to their whole history.
 
 Memory accounting of the application (`prof_alloc::ProfAlloc` as its
 global allocator, or `prof_core::pool!` pools) arrives in the same data

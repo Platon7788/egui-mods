@@ -194,9 +194,10 @@ fn frame_bar_click_selects_frame_and_fits_window() {
     let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
     let bar = st.frame_bar_rect();
     assert!(bar.is_positive(), "полоса кадров есть");
-    // Столбики прижаты вправо, по `frame_bar_px` на кадр.
+    // Столбики стоят от левого края (по номерам кадров), по
+    // `frame_bar_px` на кадр.
     let k = 6usize;
-    let x = bar.right() - (10 - k) as f32 * cfg.frame_bar_px + cfg.frame_bar_px / 2.0;
+    let x = bar.left() + k as f32 * cfg.frame_bar_px + cfg.frame_bar_px / 2.0;
     let pt = pos2(x, bar.bottom() - 3.0);
     let _ = frame(&rig, hover(pt), &cap, &cfg, &mut st);
     let (_, ev) = frame(&rig, ev::click(pt, Modifiers::NONE), &cap, &cfg, &mut st);
@@ -442,7 +443,7 @@ fn minimap_click_centers_window_and_frame_bar_drag_selects_range() {
     // Перетаскивание по полосе кадров: диапазон кадров 10..=19.
     let bar = st.frame_bar_rect();
     let fs = cap.main_frames().unwrap();
-    let x_of = |k: usize| bar.right() - (fs.len() - k) as f32 * cfg.frame_bar_px + 1.0;
+    let x_of = |k: usize| bar.left() + k as f32 * cfg.frame_bar_px + 1.0;
     let (a, b) = (
         pos2(x_of(10), bar.bottom() - 4.0),
         pos2(x_of(19), bar.bottom() - 4.0),
@@ -477,7 +478,10 @@ fn window_history_back_and_forward() {
     let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
     let before = st.window();
     let bar = st.frame_bar_rect();
-    let pt = pos2(bar.right() - 1.5, bar.bottom() - 3.0);
+    let pt = pos2(
+        bar.left() + 9.0 * cfg.frame_bar_px + 1.5,
+        bar.bottom() - 3.0,
+    );
     let _ = frame(&rig, hover(pt), &cap, &cfg, &mut st);
     let _ = frame(&rig, ev::click(pt, Modifiers::NONE), &cap, &cfg, &mut st);
     let framed = st.window();

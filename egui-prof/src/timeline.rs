@@ -51,12 +51,13 @@ use prof_core::{
     Zone, ZoneRef,
 };
 
-use crate::config::{ProfConfig, WheelMode};
+use crate::config::{PlotScale, ProfConfig, WheelMode};
 use crate::events::{ProfEvents, ProfView, SourceLink};
 use crate::fmt::{nice_step, tick_unit, write_duration, write_offset, write_timestamp};
 use crate::state::{Hit, LabelCache, LocInfo, ProfState, take_mesh};
 use crate::theme::ProfTheme;
-use crate::{HotStacksQuery, StackSubject};
+use crate::yscale::YScale;
+use crate::{HotStacksQuery, LiveView, StackSubject};
 
 /// Ширина полосы прокрутки дорожек, px.
 pub(crate) const SCROLLBAR_W: f32 = 8.0;
@@ -121,6 +122,50 @@ pub(crate) struct TimelineCache {
     tick_key: (u64, usize),
     anchor: Option<(u64, Arc<Galley>)>,
     frame_labels: HashMap<u64, Arc<Galley>>,
+    /// Устойчивые шкалы дорожек памяти и графиков.
+    mem_scales: HashMap<MemRow, YScale>,
+    plot_scales: Vec<YScale>,
+    /// Подписи осей Y: `(дорожка, край) → (значение, галлея)`.
+    axis_labels: HashMap<(AxisRow, bool), (u64, Arc<Galley>)>,
+}
+
+/// Дорожка с осью Y (ключ кэша подписей).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+enum AxisRow {
+    Mem(MemRow),
+    Plot(usize),
+}
+
+impl TimelineCache {
+    /// Подпись оси `(row, top)` для значения `bits` (галлея — заново,
+    /// только когда значение сменилось).
+    fn axis_label(
+        &mut self,
+        painter: &egui::Painter,
+        theme: &ProfTheme,
+        row: AxisRow,
+        top: bool,
+        bits: u64,
+        text: impl FnOnce() -> String,
+    ) -> Arc<Galley> {
+        let e = self.axis_labels.entry((row, top)).or_insert_with(|| {
+            (
+                bits ^ 1,
+                painter.layout_no_wrap(
+                    String::new(),
+                    theme.font_small.clone(),
+                    Color32::PLACEHOLDER,
+                ),
+            )
+        });
+        if e.0 != bits {
+            *e = (
+                bits,
+                painter.layout_no_wrap(text(), theme.font_small.clone(), Color32::PLACEHOLDER),
+            );
+        }
+        Arc::clone(&e.1)
+    }
 }
 
 /// Отображение время ↔ x.
@@ -202,8 +247,10 @@ pub(crate) fn show(
     painter.rect_filled(rect, 0.0, theme.lane_bg);
     if rect.width() < 4.0 || rect.height() < cfg.ruler_h + 2.0 {
         st.body_rect = Rect::NOTHING;
+        st.timeline_area = Rect::NOTHING;
         return;
     }
+    st.timeline_area = rect;
     let ruler = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + cfg.ruler_h));
     let body = Rect::from_min_max(
         pos2(rect.left(), ruler.bottom()),
@@ -228,6 +275,7 @@ pub(crate) fn show(
     });
     let window_before = (st.start_ns, st.span_ns);
     handle_input(ui, &resp, body, cfg, st);
+    st.debug.mem_scale = 0;
     st.scroll_y = st.scroll_y.clamp(0.0, max_scroll);
     scrollbar(ui, id, sb, body, total_h, theme, st);
     st.scroll_y = st.scroll_y.clamp(0.0, max_scroll);
@@ -334,6 +382,9 @@ pub(crate) fn show(
             StrokeKind::Inside,
         );
     }
+
+    // ── Живой вид: плашки «К живому» / «удержано», «окно вне истории» ─
+    live_overlay(ui, id, body, cap, cfg, theme, st, ev);
 
     // ── Клики, подсказки, меню ─────────────────────────────────────────
     handle_clicks(ui, &resp, cap, cfg, theme, st, ev);
@@ -460,6 +511,9 @@ fn handle_input(ui: &Ui, resp: &egui::Response, body: Rect, cfg: &ProfConfig, st
     }
     if fwd {
         st.navigate(false);
+    }
+    if cfg.live && ui.input(|i| i.key_pressed(Key::End)) {
+        st.go_live();
     }
     let (dt, w, s, a, d, left, right, up, down) = ui.input(|i| {
         (
@@ -1376,7 +1430,38 @@ fn draw_plot(c: &Ctx<'_>, cap: &Capture, si: usize, row: Row, st: &mut ProfState
         SeriesKind::Counter => c.theme.counter_line,
     };
     let pts = series.points_in(c.win);
-    let (mut vmin, mut vmax) = series.value_range().unwrap_or((0.0, 1.0));
+    // LOD: по пиксельным столбцам — min/max, первая и последняя точка.
+    // Точек в окне намного больше пикселей — берём не больше 16 на столбец
+    // с шагом (min/max тогда приблизительные).
+    let width = c.body.width().max(1.0);
+    let budget = (width as usize).saturating_mul(16).max(64);
+    let stride = (pts.len() / budget).max(1);
+    let (mut vmin, mut vmax) = match c.cfg.plot_scale {
+        PlotScale::History => series.value_range().unwrap_or((0.0, 1.0)),
+        PlotScale::Fixed(lo, hi) => (lo, hi),
+        PlotScale::Window => {
+            // Видимые значения (те же точки, что рисуются) → устойчивая
+            // шкала: рост сразу, сжатие с задержкой.
+            let mut obs: Option<(f64, f64)> = None;
+            let mut k = 0;
+            while k < pts.len() {
+                let v = pts[k].1;
+                if v.is_finite() {
+                    obs = Some(obs.map_or((v, v), |(a, b)| (a.min(v), b.max(v))));
+                }
+                k += stride;
+            }
+            let scales = &mut st.timeline.plot_scales;
+            if scales.len() <= si {
+                scales.resize(si + 1, YScale::default());
+            }
+            let hold = f64::from(c.cfg.axis_shrink_ms) / 1000.0;
+            match obs {
+                Some((a, b)) => scales[si].update(a, b, st.now_time, hold),
+                None => scales[si].current(),
+            }
+        }
+    };
     if (vmax - vmin).abs() < f64::EPSILON {
         let pad = vmin.abs().max(1.0) * 0.1;
         vmin -= pad;
@@ -1392,15 +1477,33 @@ fn draw_plot(c: &Ctx<'_>, cap: &Capture, si: usize, row: Row, st: &mut ProfState
         };
         bottom - f as f32 * (bottom - top)
     };
+    // Ось: края шкалы — линии сетки и подписи справа.
+    let grid = Stroke::new(1.0, c.theme.axis_grid);
+    c.painter.hline(rect.x_range(), top, grid);
+    c.painter.hline(rect.x_range(), bottom, grid);
+    for (edge_top, v) in [(true, vmax), (false, vmin)] {
+        let g = st.timeline.axis_label(
+            c.painter,
+            c.theme,
+            AxisRow::Plot(si),
+            edge_top,
+            v.to_bits(),
+            || Compact(v).to_string(),
+        );
+        let y = if edge_top {
+            rect.top() + 2.0
+        } else {
+            bottom - g.size().y
+        };
+        c.painter.galley(
+            pos2(rect.right() - 4.0 - g.size().x, y),
+            g,
+            c.theme.axis_text,
+        );
+    }
     let stroke = Stroke::new(1.5, color);
     let fill = c.theme.plot_fill;
     let step = series.kind() == SeriesKind::Counter;
-    // LOD: по пиксельным столбцам — min/max, первая и последняя точка.
-    // Точек в окне намного больше пикселей — берём не больше 16 на столбец
-    // с шагом (min/max тогда приблизительные).
-    let width = c.body.width().max(1.0);
-    let budget = (width as usize).saturating_mul(16).max(64);
-    let stride = (pts.len() / budget).max(1);
     let mut prev: Option<(f32, f32)> = None;
     let mut col: Option<(i32, f32, f32, f32, f32)> = None; // (px, first, min, max, last)
     let flush = |col: (i32, f32, f32, f32, f32), prev: &mut Option<(f32, f32)>| {
@@ -1540,15 +1643,40 @@ fn draw_mem(
     let mut env = std::mem::take(&mut st.timeline.mem_env);
     series.envelope_into(c.win, columns, &mut env);
     st.debug.mem_buckets += env.len();
-    let vmax = env
+    let observed = env
         .iter()
         .filter(|b| b.start_ns <= c.now)
         .map(|b| b.max)
-        .max()
-        .unwrap_or(0)
-        .max(1);
+        .max();
+    // Устойчивая шкала: пан, следование и выброс, мелькнувший в окне,
+    // её не дёргают (рост — сразу, сжатие — с задержкой).
+    let hold = f64::from(c.cfg.axis_shrink_ms) / 1000.0;
+    let now_t = st.now_time;
+    let scale = st.timeline.mem_scales.entry(which).or_default();
+    let (_, hi) = match observed {
+        Some(m) => scale.update(0.0, m as f64, now_t, hold),
+        None => scale.current(),
+    };
+    let vmax = (hi.max(1.0) as u64).max(1);
+    if st.debug.mem_scale == 0 {
+        st.debug.mem_scale = vmax;
+    }
     let top = rect.top() + 14.0;
     let bottom = rect.bottom() - 2.0;
+    // Ось: верх шкалы и середина — линии сетки, верх подписан справа.
+    let grid = Stroke::new(1.0, c.theme.axis_grid);
+    c.painter.hline(rect.x_range(), top, grid);
+    c.painter.hline(rect.x_range(), (top + bottom) * 0.5, grid);
+    let g = st
+        .timeline
+        .axis_label(c.painter, c.theme, AxisRow::Mem(which), true, vmax, || {
+            crate::fmt::bytes(vmax)
+        });
+    c.painter.galley(
+        pos2(rect.right() - 4.0 - g.size().x, rect.top() + 2.0),
+        g,
+        c.theme.axis_text,
+    );
     let y_of = |v: u64| -> f32 {
         let f = (v as f64 / vmax as f64).min(1.0) as f32;
         bottom - f * (bottom - top).max(1.0)
@@ -1677,6 +1805,10 @@ fn handle_clicks(
             Some(Hit::Zone { zone, .. }) => {
                 let loc = cap.find(zone).map(|(_, z)| z.location);
                 st.pick_zone(Some(zone), loc, ev);
+                // Выбранная зона не уезжает: вид отцепляется от хвоста.
+                if cfg.live && cfg.detach_on_select {
+                    st.detach();
+                }
             }
             Some(Hit::Run { t0, t1, .. } | Hit::LockWait { t0, t1, .. }) => {
                 st.fit(t0, t1, 0.05, cfg);
@@ -1719,6 +1851,181 @@ fn handle_clicks(
         let _ = resp.on_hover_ui_at_pointer(|ui| tooltip(ui, cap, theme, st));
     }
     let _ = resp.context_menu(|ui| context_menu(ui, cap, cfg, theme, st, ev));
+}
+
+/// Плашка-кнопка: скруглённый прямоугольник, необязательная точка и
+/// части текста. Возвращает прямоугольник.
+fn pill(
+    painter: &egui::Painter,
+    at: Pos2,
+    right_aligned: bool,
+    parts: &[Arc<Galley>],
+    dot: bool,
+    fill: Color32,
+    ink: Color32,
+    stroke: Stroke,
+) -> Rect {
+    const PAD: f32 = 8.0;
+    const GAP: f32 = 5.0;
+    const DOT: f32 = 7.0;
+    let h = parts
+        .iter()
+        .map(|g| g.size().y)
+        .fold(0.0f32, f32::max)
+        .max(DOT)
+        + 6.0;
+    let text_w: f32 =
+        parts.iter().map(|g| g.size().x).sum::<f32>() + GAP * parts.len().saturating_sub(1) as f32;
+    let w = PAD * 2.0 + text_w + if dot { DOT + GAP } else { 0.0 };
+    let min = if right_aligned {
+        pos2(at.x - w, at.y)
+    } else {
+        at
+    };
+    let r = Rect::from_min_size(min, vec2(w, h));
+    painter.rect(r, h / 2.0, fill, stroke, StrokeKind::Inside);
+    let mut x = r.left() + PAD;
+    let cy = r.center().y;
+    if dot {
+        painter.circle_filled(pos2(x + DOT / 2.0, cy), DOT / 2.0, ink);
+        x += DOT + GAP;
+    }
+    for g in parts {
+        painter.galley(pos2(x, cy - line_center_y(g)), Arc::clone(g), ink);
+        x += g.size().x + GAP;
+    }
+    r
+}
+
+/// Живой вид поверх дорожек: в отцеплённом — плашка «К живому +Δ»
+/// (клик — к хвосту), удержанном — «Живой — удержано»; окно целиком вне
+/// хранимой истории — плашка с «К живому» и «Вся история».
+#[allow(clippy::too_many_arguments)]
+fn live_overlay(
+    ui: &Ui,
+    id: Id,
+    body: Rect,
+    cap: &Capture,
+    cfg: &ProfConfig,
+    theme: &ProfTheme,
+    st: &mut ProfState,
+    ev: &mut ProfEvents,
+) {
+    if cap.is_empty() || body.width() < 80.0 || body.height() < 30.0 {
+        return;
+    }
+    let painter = ui.painter_at(body);
+    let text = |s: String| painter.layout_no_wrap(s, theme.font_ui.clone(), Color32::PLACEHOLDER);
+    let corner = pos2(body.right() - 8.0, body.top() + 6.0);
+    if cfg.live && !st.evicted {
+        match st.live_view() {
+            LiveView::Detached => {
+                let mut parts = vec![text(theme.strings.go_live.to_string())];
+                let ahead = cap.end_ns().saturating_sub(st.window().end_ns);
+                if ahead > 0 {
+                    let mut s = String::from("+");
+                    write_duration(&mut s, ahead);
+                    parts.push(text(s));
+                }
+                let r = pill(
+                    &painter,
+                    corner,
+                    true,
+                    &parts,
+                    true,
+                    theme.live_badge,
+                    theme.live_badge_ink,
+                    Stroke::NONE,
+                );
+                let resp = ui
+                    .interact(r, id.with("go-live"), Sense::click())
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .on_hover_text(theme.strings.go_live_hint.as_ref());
+                if resp.clicked() {
+                    st.go_live();
+                }
+            }
+            LiveView::Held => {
+                let parts = [text(theme.strings.live_held.to_string())];
+                let _ = pill(
+                    &painter,
+                    corner,
+                    true,
+                    &parts,
+                    true,
+                    theme.live_badge,
+                    theme.live_badge_ink,
+                    Stroke::NONE,
+                );
+            }
+            LiveView::Following => {}
+        }
+    }
+    if !st.evicted {
+        return;
+    }
+    // Окно вне хранимой истории: пояснение и два выхода.
+    let msg = text(theme.strings.window_evicted.to_string());
+    let live_g = cfg.live.then(|| text(theme.strings.go_live.to_string()));
+    let fit_g = text(theme.strings.fit.to_string());
+    let h = msg.size().y + 44.0;
+    let w = msg
+        .size()
+        .x
+        .max(live_g.as_ref().map_or(0.0, |g| g.size().x + 40.0) + fit_g.size().x + 40.0)
+        + 32.0;
+    let panel = Rect::from_center_size(body.center(), vec2(w, h));
+    painter.rect(
+        panel,
+        6.0,
+        theme.lane_header_bg,
+        Stroke::new(1.0, theme.separator),
+        StrokeKind::Inside,
+    );
+    painter.galley(
+        pos2(panel.center().x - msg.size().x / 2.0, panel.top() + 8.0),
+        Arc::clone(&msg),
+        theme.text,
+    );
+    let row_y = panel.top() + 14.0 + msg.size().y;
+    let mut x = panel.center().x
+        - (live_g.as_ref().map_or(0.0, |g| g.size().x + 23.0 + 8.0) + fit_g.size().x + 16.0) / 2.0;
+    if let Some(g) = live_g {
+        let r = pill(
+            &painter,
+            pos2(x, row_y),
+            false,
+            &[g],
+            true,
+            theme.live_badge,
+            theme.live_badge_ink,
+            Stroke::NONE,
+        );
+        x = r.right() + 8.0;
+        let resp = ui
+            .interact(r, id.with("evicted-live"), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
+        if resp.clicked() {
+            st.go_live();
+        }
+    }
+    let r = pill(
+        &painter,
+        pos2(x, row_y),
+        false,
+        &[fit_g],
+        false,
+        theme.strip_bg,
+        theme.text,
+        Stroke::new(1.0, theme.separator),
+    );
+    let resp = ui
+        .interact(r, id.with("evicted-fit"), Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+    if resp.clicked() {
+        st.fit(cap.start_ns(), cap.end_ns(), 0.0, cfg);
+        ev.window_changed = Some(st.window());
+    }
 }
 
 fn tooltip(ui: &mut Ui, cap: &Capture, theme: &ProfTheme, st: &ProfState) {

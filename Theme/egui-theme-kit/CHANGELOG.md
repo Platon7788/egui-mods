@@ -2,6 +2,11 @@
 
 ## Не выпущено
 
+- `prof_theme`: живой вид и оси панели — `live_badge` (`danger`,
+  доведённый до AA с чернилами `live_badge_ink` = `ink` или `ground`),
+  `axis_text` (`ink_dim`, AA на фонах), `axis_grid` (`hair`),
+  `frame_clipped` (`ink`); контраст — в `prof_bridge_maps_chrome_and_nested_themes`.
+
 - `table_theme`: подпись у указателя при перетаскивании строк/узлов
   (`drag_label` в `egui-vtable`/`egui-vtree`) рисуется существующими
   цветами (`fg` на `bg`, рамка `drop_target`/`drop_denied`) — новых полей

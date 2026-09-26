@@ -402,6 +402,22 @@ pub fn prof_theme(p: &ThemePalette) -> egui_prof::ProfTheme {
     // Стеки и исходник: подписи кадров и счётчики — текст (AA на фонах
     // панели и таблицы), фон строки кадра в исходнике — тёплая подсветка,
     // на которой текст таблицы читается.
+    // Живой вид: плашки «К живому» / «удержано» и точка кнопки «Живой» —
+    // «опасность» (идёт запись), доведённая до читаемых на ней чернил
+    // (AA); подписи осей Y — текст (AA на фонах панели), сетка — `hair`,
+    // засечка «обрезано» на полосе кадров — `ink`.
+    let badge_ink = if egui_theme::contrast_ratio(p.ink, p.danger)
+        >= egui_theme::contrast_ratio(p.ground, p.danger)
+    {
+        p.ink
+    } else {
+        p.ground
+    };
+    t.live_badge = egui_theme::readable_on(p.danger, &[badge_ink], 4.5).to_color32();
+    t.live_badge_ink = badge_ink.to_color32();
+    t.axis_text = text(p.ink_dim);
+    t.axis_grid = a(p.hair, 140);
+    t.frame_clipped = p.ink.to_color32();
     t.stack_inline = text(p.accent.lerp(p.ok, 0.35));
     t.stack_unresolved = text(p.ink_dim);
     t.source_count = text(p.warn);
@@ -740,6 +756,21 @@ mod tests {
                     assert!(r >= 4.5, "{name} на {what}: {r:.2}:1");
                 }
             }
+            // Живой вид и оси: чернила плашек читаются на плашке, подписи
+            // осей — на фонах дорожек, засечка «обрезано» видна на фоне
+            // полосы кадров.
+            let r = egui_mods_core::color::contrast_ratio(t.live_badge_ink, t.live_badge);
+            assert!(r >= 4.5, "чернила плашки живого вида: {r:.2}:1");
+            for (what, bg) in [
+                ("lane_bg", t.lane_bg),
+                ("lane_bg_alt", t.lane_bg_alt),
+                ("frame_bar_bg", t.frame_bar_bg),
+            ] {
+                let r = egui_mods_core::color::contrast_ratio(t.axis_text, bg);
+                assert!(r >= 4.5, "axis_text на {what}: {r:.2}:1");
+            }
+            let r = egui_mods_core::color::contrast_ratio(t.frame_clipped, t.frame_bar_bg);
+            assert!(r >= 3.0, "засечка «обрезано»: {r:.2}:1");
             let r = egui_mods_core::color::contrast_ratio(t.table.fg, t.source_line_bg);
             assert!(r >= 4.5, "текст таблицы на подсветке строки: {r:.2}:1");
             assert_ne!(t.source_line_bg, t.table.bg);

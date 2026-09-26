@@ -76,9 +76,10 @@ mod theme;
 mod timeline;
 mod toolbar;
 mod widget;
+mod yscale;
 
-pub use config::{ProfConfig, WheelMode};
-pub use events::{ProfEvents, ProfView, SourceJump, SourceLink};
+pub use config::{FrameBarScale, PlotScale, ProfConfig, WheelMode};
+pub use events::{LiveView, ProfEvents, ProfView, SourceJump, SourceLink};
 pub use frame_tail::{
     EGUI_FRAME_POOL, FrameTailPlugin, close_frame_tail, open_frame_tail_guards,
     show_viewport_immediate,

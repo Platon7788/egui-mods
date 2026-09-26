@@ -136,13 +136,83 @@ captures) use `ProfIo<T>` directly: `save` / `export_chrome_trace` / `load`
 with a caller tag `T`, `set_repaint(ctx, viewport)` (or `set_on_done`) for
 the completion event, `take_done()` in the frame, `busy()`.
 
-### Pause
+### Stop recording
 
-Pause = `Collector::set_paused(true)`: the collector keeps draining the
+"Stop recording" (`ProfEvents::pause_requested`, `ProfState::is_paused`)
+= `Collector::set_paused(true)`: the collector keeps draining the
 profiler (producer buffers never fill, memory does not grow) and discards
 the data; the history and the view freeze; the panel stops requesting
 repaints. Retention (`Collector::set_retention`) is the collector's job —
-the view never drops data.
+the view never drops data. To freeze the *picture* without losing data,
+detach the live view (below).
+
+### Live view: nothing slips away
+
+While recording, the view is in one of three states
+(`ProfState::live_view() -> LiveView`, change events
+`ProfEvents::live_view_changed`); recording goes on in all of them:
+
+| State | Window | Enters |
+|-------|--------|--------|
+| `Following` | right edge = the recording's tail | start; "● Live" button, `End`, the "Go live" pill, `ProfState::go_live()` |
+| `Held` | stays while the pointer is over the timeline or the frame bar — the zone under a still pointer and its tooltip do not change | hovering (`ProfConfig::live_hold_on_hover`, default `true`); leaving returns to `Following` in the same frame |
+| `Detached` | stays until you go live | any deliberate action on the view: zoom, pan, clicking a zone (`detach_on_select`, default `true`), a frame, the minimap, a message, jumps from views, "Whole history", `set_window`, "● Live" pressed while following ("freeze the view") |
+
+- The toolbar's "● Live" toggle shows the state (lit while following or
+  held) and freezes / resumes the view; in `Detached` a pill "Go live +Δ"
+  in the timeline's top-right corner says how far the recording has run
+  ahead and goes live on click; `Held` shows "Live — held". `End` over the
+  timeline goes live too. Going live with the pointer over the timeline
+  does not re-hold until the pointer leaves.
+- When retention drops the data under a stopped window (or it is panned
+  outside the history), a banner "The window is outside the stored
+  history" offers "Go live" and "Whole history"
+  (`ProfState::window_evicted()`).
+- **Frame bar bound to frame numbers.** A column is a range of frame
+  *numbers* (`FrameSet::frame_number`), not "the n-th slice of whatever is
+  stored": level 0 is one frame per `frame_bar_px` column, level `j ≥ 1`
+  packs `2^(j-1)` frames into a 1 px column (column = `number /
+  frames_per_column`, max of the column). Columns start at the left edge,
+  so new frames append on the right and never move the bars or change
+  which frame is under the pointer. While following (and for files) the bar
+  fits the whole stored history (level grows at once when the history
+  doubles, drops only with room to spare); held or detached it stays put
+  and re-centres only when the timeline window is entirely off the bar.
+  The timeline window is outlined on the bar.
+- **Stable Y scales.** Memory lanes, plot/counter lanes and the frame bar
+  (`FrameBarScale::Auto`) use 1-2-5 "nice" bounds that grow at once and
+  shrink only after the data stays below 40 % of the scale for
+  `axis_shrink_ms` (2 s); shrinking happens on frames that are drawn
+  anyway (no timer). Axes are labelled (memory: scale top; plots: top and
+  bottom; frame bar: budget and scale top) with faint grid lines. The
+  frame bar defaults to a fixed scale of 2 × budget
+  (`FrameBarScale::Budget(2.0)`): a longer frame is drawn to the top with
+  a "clipped" notch (`frame_clipped`), its duration is in the tooltip.
+  Plots default to the window's values (`PlotScale::Window`); an outlier
+  outside the window no longer flattens the line.
+- **Files open fitted** to the whole history, not following
+  (`fit_on_open`, only for `live == false`).
+- **Views below do not churn.** Flame graph, call tree, stats (window
+  scope) and the window-scoped analysis views (find zone, locks, memory,
+  hot stacks) are keyed by the *window's* data generation: a stopped
+  window whose data has settled (`Capture::settle_ns` past its end, not
+  being evicted) is not recomputed by recording beyond its edge.
+
+**Changed defaults — each one is a single field away from the old
+behaviour:**
+
+| Default | Old behaviour |
+|---------|---------------|
+| hover holds the live window | `live_hold_on_hover: false` |
+| clicking a zone detaches | `detach_on_select: false` |
+| frame bar scale 2 × budget | `frame_bar_scale: FrameBarScale::Auto` |
+| plot scale by window | `plot_scale: PlotScale::History` |
+| files open fitted | `fit_on_open: false` |
+
+Frame bar columns now start at the left edge (by frame number) instead of
+being right-aligned — there is no switch for the old, shifting layout.
+The "Follow" toggle became "● Live"; the pause button reads "Stop
+recording" / "Resume recording" (`ProfStrings::pause` / `resume`).
 
 ## Views
 
@@ -472,7 +542,9 @@ pass closes it.
 | Ctrl+wheel, pinch (`zoom_delta`) | Zoom time around the cursor |
 | `WheelMode::Zoom` | Tracy-like: plain wheel zooms |
 | Drag (left/middle) | Pan time and lanes |
-| Click | Select zone (and its call site); click on empty space clears |
+| Hover (live) | Hold the live window (`live_hold_on_hover`) |
+| Click | Select zone (and its call site; detaches the live view); click on empty space clears |
+| End | Go live (window back to the recording's tail) |
 | Double-click / F | Zoom to zone |
 | Click on a merged run | Zoom to the run |
 | W / S, A / D | Zoom / pan (continuous, rate per second) |
@@ -528,9 +600,14 @@ independent — and anchored exactly at the cursor.
   `poll_repaint = false`: zero frames idle (recording on or off) and
   paused (`tests/panel_events.rs`). Polling (`poll_repaint`, default
   `true`) is left only for a bare `prof_view` with `live` fed by app code:
-  while not paused, `request_repaint_after(1/fps)` (30 fps default); after
-  `idle_after_ms` without new data, a slow poll (`idle_repaint_ms`);
-  paused or `live = false` — none.
+  while not paused and new data is visible (the live view is following, or
+  the stopped window still touches the tail), `request_repaint_after(1/fps)`
+  (30 fps default); after `idle_after_ms` without new data, a slow poll
+  (`idle_repaint_ms`); paused, `live = false` or a held / detached window
+  in the past — none. A frozen live view with a collector repaints only on
+  the collector's data events (the "Go live +Δ" pill, the minimap and the
+  toolbar count show the new data) and goes quiet after them
+  (`tests/live_view.rs`).
 - **Background analysis** wakes the UI when a result lands; a data change
   within `analysis_refresh_ms` schedules exactly one wake-up at the end of
   the throttle (never a timer loop). A panic inside an analysis is caught:
@@ -566,6 +643,9 @@ fields (UI strings — `strings: ProfStrings`, see «Language»), grouped into c
 `bar_saturation` / `bar_lightness` / `bar_lightness_jitter`, `bar_unknown`,
 `bar_merged`, label inks `text_on_light` / `text_on_dark`, outlines,
 `open_marker`, `restricted`, `lock_wait`, `search_dim`, frame colors, minimap, plots, message levels,
+live view and axes: `live_badge` / `live_badge_ink` (the "● Live" dot,
+"Go live" / "held" pills; ink is AA on the badge), `axis_text` (readable
+axis labels), `axis_grid`, `frame_clipped` (frame bar "clipped" notch),
 memory: `mem_line` / `mem_fill` (lanes), `mem_peak`, `mem_leak`, `mem_free`,
 `mem_live`, `mem_unknown` (readable text), `mem_alloc` (bars), `mem_pools`
 (six lane colors, cycled by `pool_color`); stacks and source:
@@ -591,7 +671,11 @@ compare / locks / memory recompute on new data at most this often),
 `show_memory` (true; lanes only when the capture has memory), `memory_h` 52,
 `live`, `poll_repaint` (true; `with_live` turns it off),
 `max_label_cache` 4096, `own_viewport` (false; see «Memory of the panel
-itself»). NaN, ±∞,
+itself»), live view: `live_hold_on_hover` (true), `detach_on_select`
+(true), `frame_bar_scale` (`FrameBarScale::Budget(2.0)` — multiplier
+clamped to 1…100; `Auto`), `plot_scale` (`PlotScale::Window`; `History`,
+`Fixed(min, max)` — an invalid range falls back to `Window`),
+`fit_on_open` (true, files only), `axis_shrink_ms` 2000. NaN, ±∞,
 zero and negative values fall back to defaults; limits are ordered.
 
 ## Events (`ProfEvents`, `#[must_use]`)
@@ -605,7 +689,8 @@ zero and negative values fall back to defaults; limits are ordered.
 `frame_selected`, `baseline_requested` (`ProfPanel::load_baseline`, or load
 a file → `ProfState::set_baseline`), `callsite_state` (call-site control
 from the zone menu while live), `io` (finished background save / export /
-baseline load of `ProfPanel`).
+baseline load of `ProfPanel`), `live_view_changed` (`Some(LiveView)` when
+the live view changed; only while `live`).
 
 ## Demo
 
@@ -645,6 +730,17 @@ capture, tiny / zero-size `Ui`, stable lane order and height, keyboard,
 two panels with different ids, stats ↔ timeline selection sync, throttled
 stats, frame bar click/drag, minimap, window history, paused collector
 does not grow, repaint policy, flame / tree / messages, toolbar requests,
+live view (`tests/live_view.rs`: the audit's proof tests inverted — a
+clicked zone stays in view while recording, a still pointer keeps its
+zone while data arrives and leaving resumes following, the frame bar does
+not shift under the pointer (also compressed to 3000 frames), a file
+opens fitted, zoom detaches with a "Go live +Δ" pill and the pill / `End`
+/ "● Live" go live; the evicted-window banner; no polling for a window in
+the past; views below do not rebuild for a frozen window; a frozen panel
+with a collector repaints only on data events and goes quiet; memory lane
+scale stable under pan, grows at once, shrinks after the hold; frame bar
+2 × budget ignores outliers; plot scale by window vs `History` /
+`Fixed`),
 AccessKit, recording restrictions (toolbar summary and its hover, stats
 row mark, zone tooltip); analysis views (`tests/analysis_views.rs`:
 background jobs, evidence links, find / compare, throttle wake-up,
@@ -687,7 +783,10 @@ request cleared by error and reset), stack-tree cut of internal frames
 ## Known limitations
 
 - Plot lanes sample at most 16 points per pixel column when the window
-  holds far more points (min/max then approximate).
+  holds far more points (min/max and the window Y scale then approximate).
+- The frame bar has no zoom / pan of its own yet (levels are chosen to fit
+  the history), and view changes are instant (no animation): both come
+  with the axis camera (audit stage 2).
 - Call tree shows the window only (`Capture::history_tree_into` in
   `prof-core` is ready; the view is not wired to it yet).
 - PDB has no columns (`SourceJump::column` is `None` for PDB builds);

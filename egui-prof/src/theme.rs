@@ -123,6 +123,20 @@ pub struct ProfTheme {
     /// Рамка окна на миникарте.
     pub minimap_window_stroke: Color32,
 
+    // ── Живой вид и оси ─────────────────────────────────────────────────
+    /// Живой вид: точка кнопки «Живой», фон плашек «К живому» и
+    /// «удержано».
+    pub live_badge: Color32,
+    /// Текст на [`ProfTheme::live_badge`] (читаемый, AA).
+    pub live_badge_ink: Color32,
+    /// Подписи осей Y (дорожки памяти, графики, полоса кадров) — текст,
+    /// читаемый на фонах дорожек.
+    pub axis_text: Color32,
+    /// Линии сетки осей Y.
+    pub axis_grid: Color32,
+    /// Полоса кадров: засечка «обрезано» на столбике выше шкалы.
+    pub frame_clipped: Color32,
+
     // ── Графики и сообщения ─────────────────────────────────────────────
     /// Линия графика (`profile_plot!`).
     pub plot_line: Color32,
@@ -261,6 +275,12 @@ impl ProfTheme {
             minimap_window: Color32::from_rgba_unmultiplied(110, 168, 255, 46),
             minimap_window_stroke: Color32::from_rgb(110, 168, 255),
 
+            live_badge: Color32::from_rgb(200, 56, 48),
+            live_badge_ink: Color32::from_rgb(255, 255, 255),
+            axis_text: Color32::from_rgb(160, 164, 180),
+            axis_grid: Color32::from_rgba_unmultiplied(255, 255, 255, 22),
+            frame_clipped: Color32::from_rgb(250, 250, 255),
+
             plot_line: Color32::from_rgb(120, 200, 255),
             plot_fill: Color32::from_rgba_unmultiplied(120, 200, 255, 28),
             counter_line: Color32::from_rgb(190, 150, 255),
@@ -366,6 +386,12 @@ impl ProfTheme {
             minimap_activity: Color32::from_rgb(120, 146, 196),
             minimap_window: Color32::from_rgba_unmultiplied(40, 110, 220, 40),
             minimap_window_stroke: Color32::from_rgb(40, 110, 220),
+
+            live_badge: Color32::from_rgb(196, 40, 34),
+            live_badge_ink: Color32::from_rgb(255, 255, 255),
+            axis_text: Color32::from_rgb(88, 92, 106),
+            axis_grid: Color32::from_rgba_unmultiplied(0, 0, 0, 24),
+            frame_clipped: Color32::from_rgb(20, 20, 24),
 
             plot_line: Color32::from_rgb(20, 120, 200),
             plot_fill: Color32::from_rgba_unmultiplied(20, 120, 200, 30),

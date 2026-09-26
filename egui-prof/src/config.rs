@@ -21,6 +21,41 @@ pub enum WheelMode {
     Zoom,
 }
 
+/// Шкала по вертикали полосы кадров.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum FrameBarScale {
+    /// Неизменная шкала: `k` × бюджет кадра (`k` ≥ 1, по умолчанию 2).
+    /// Кадр длиннее — столбик до верха с засечкой «обрезано»
+    /// ([`crate::ProfTheme::frame_clipped`]), длительность — в подсказке.
+    /// Выброс, вошедший в историю или ушедший из неё, масштаб не меняет.
+    Budget(f32),
+    /// По видимым столбикам: «красивый» шаг 1-2-5, рост — сразу, сжатие —
+    /// только если данные ниже 40 % шкалы дольше
+    /// [`ProfConfig::axis_shrink_ms`].
+    Auto,
+}
+
+impl Default for FrameBarScale {
+    fn default() -> Self {
+        Self::Budget(2.0)
+    }
+}
+
+/// Шкала Y дорожек графиков и счётчиков (`profile_plot!`,
+/// `profile_counter!`).
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub enum PlotScale {
+    /// По значениям в окне: «красивые» границы 1-2-5, рост — сразу,
+    /// сжатие — с задержкой [`ProfConfig::axis_shrink_ms`]. Выброс вне
+    /// окна график не сплющивает.
+    #[default]
+    Window,
+    /// По всей истории (`Series::value_range`) — прежнее поведение.
+    History,
+    /// Постоянные границы `(min, max)`, `min < max`.
+    Fixed(f64, f64),
+}
+
 /// Настройки [`crate::prof_view`].
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct ProfConfig {
@@ -113,6 +148,29 @@ pub struct ProfConfig {
     /// Для точных цифр памяти приложения держите панель в отдельном
     /// вьюпорте. См. [`crate::FrameTailPlugin`].
     pub own_viewport: bool,
+    /// Живой вид: пока курсор над таймлайном или полосой кадров, окно не
+    /// едет за хвостом (состояние [`crate::LiveView::Held`]); запись идёт.
+    /// Уход курсора возвращает к хвосту. `false` — окно едет и под
+    /// курсором (прежнее поведение).
+    pub live_hold_on_hover: bool,
+    /// Живой вид: клик по зоне (выделение) отцепляет окно от хвоста
+    /// ([`crate::LiveView::Detached`]) — выбранная зона не уезжает.
+    /// `false` — выделение следование не снимает (прежнее поведение).
+    pub detach_on_select: bool,
+    /// Шкала по вертикали полосы кадров (по умолчанию `Budget(2.0)`;
+    /// прежняя «по видимым» — [`FrameBarScale::Auto`]).
+    pub frame_bar_scale: FrameBarScale,
+    /// Шкала Y графиков и счётчиков (по умолчанию по окну; прежняя «по
+    /// всей истории» — [`PlotScale::History`]).
+    pub plot_scale: PlotScale,
+    /// Файл (`live == false`) открывается всей историей, без следования
+    /// за хвостом. `false` — хвостом в `default_span_ns` (прежнее
+    /// поведение). На живую запись не влияет.
+    pub fit_on_open: bool,
+    /// Устойчивые шкалы Y (дорожки памяти, графики, полоса кадров в
+    /// [`FrameBarScale::Auto`]): через сколько мс данных ниже 40 % шкалы
+    /// она сжимается. Рост — сразу.
+    pub axis_shrink_ms: f32,
 }
 
 impl Default for ProfConfig {
@@ -151,6 +209,12 @@ impl Default for ProfConfig {
             poll_repaint: true,
             max_label_cache: 4096,
             own_viewport: false,
+            live_hold_on_hover: true,
+            detach_on_select: true,
+            frame_bar_scale: FrameBarScale::Budget(2.0),
+            plot_scale: PlotScale::Window,
+            fit_on_open: true,
+            axis_shrink_ms: 2000.0,
         }
     }
 }
@@ -210,6 +274,21 @@ impl ProfConfig {
             poll_repaint: self.poll_repaint,
             max_label_cache: self.max_label_cache.clamp(16, 1 << 20),
             own_viewport: self.own_viewport,
+            live_hold_on_hover: self.live_hold_on_hover,
+            detach_on_select: self.detach_on_select,
+            frame_bar_scale: match self.frame_bar_scale {
+                FrameBarScale::Budget(k) => FrameBarScale::Budget(clamp_or(k, 1.0, 100.0, 2.0)),
+                FrameBarScale::Auto => FrameBarScale::Auto,
+            },
+            plot_scale: match self.plot_scale {
+                PlotScale::Fixed(lo, hi) if lo.is_finite() && hi.is_finite() && lo < hi => {
+                    PlotScale::Fixed(lo, hi)
+                }
+                PlotScale::Fixed(..) => d.plot_scale,
+                other => other,
+            },
+            fit_on_open: self.fit_on_open,
+            axis_shrink_ms: clamp_or(self.axis_shrink_ms, 0.0, 3_600_000.0, d.axis_shrink_ms),
         }
     }
 

@@ -236,3 +236,45 @@ fn stack_and_source_colors_are_readable() {
         assert_ne!(t.source_line_bg, t.table.bg, "{name}: подсветка видна");
     }
 }
+
+/// Живой вид и оси (аудит UI, этап 1): чернила плашек читаются на
+/// плашке, подписи осей — на фонах дорожек и полосы кадров, засечка
+/// «обрезано» видна — в обеих встроенных темах (паки — тест моста
+/// `egui-theme-kit`).
+#[test]
+fn live_view_and_axis_colors_are_readable_in_builtin_themes() {
+    use egui_mods_core::color::contrast_ratio;
+    for t in [ProfTheme::dark(), ProfTheme::light()] {
+        let r = contrast_ratio(t.live_badge_ink, t.live_badge);
+        assert!(r >= 4.5, "чернила плашки: {r:.2}:1");
+        for bg in [t.lane_bg, t.lane_bg_alt, t.frame_bar_bg] {
+            let r = contrast_ratio(t.axis_text, bg);
+            assert!(r >= 4.5, "axis_text: {r:.2}:1");
+        }
+        assert!(contrast_ratio(t.frame_clipped, t.frame_bar_bg) >= 3.0);
+        assert!(
+            contrast_ratio(t.live_badge, t.strip_bg) >= 3.0,
+            "точка «Живой»"
+        );
+    }
+}
+
+/// Новые поля конфига санитизируются: множитель бюджета и границы
+/// фиксированной шкалы.
+#[test]
+fn live_view_config_is_sanitized() {
+    use egui_prof::{FrameBarScale, PlotScale};
+    let c = ProfConfig {
+        frame_bar_scale: FrameBarScale::Budget(f32::NAN),
+        plot_scale: PlotScale::Fixed(5.0, 1.0),
+        axis_shrink_ms: -1.0,
+        ..ProfConfig::default()
+    }
+    .sanitized();
+    assert_eq!(c.frame_bar_scale, FrameBarScale::Budget(2.0));
+    assert_eq!(c.plot_scale, PlotScale::Window);
+    assert!(c.axis_shrink_ms >= 0.0);
+    let d = ProfConfig::default();
+    assert!(d.live_hold_on_hover && d.detach_on_select && d.fit_on_open);
+    assert_eq!(d.frame_bar_scale, FrameBarScale::Budget(2.0));
+}

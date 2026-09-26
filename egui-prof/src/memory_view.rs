@@ -929,9 +929,10 @@ pub(crate) fn show(
     let dragging = ui.ctx().input(|i| i.pointer.any_down());
     let frame_set = st.frame_set;
     let follow = st.follow;
+    let data_gen = st.data_gen(cap, st.memory.window_only);
     let v = &mut st.memory;
     let key = Key {
-        generation: cap.generation(),
+        generation: data_gen,
         window: v.window_only.then_some(window),
         pool: v.pool,
         thread: v.thread,

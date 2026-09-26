@@ -52,6 +52,23 @@ impl ProfView {
     ];
 }
 
+/// Состояние живого вида (не записи: запись идёт во всех трёх).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum LiveView {
+    /// Окно едет за хвостом записи: правый край — последнее событие.
+    #[default]
+    Following,
+    /// Удержано наведением ([`crate::ProfConfig::live_hold_on_hover`]):
+    /// курсор над таймлайном или полосой кадров — окно стоит, под
+    /// курсором те же зоны. Уход курсора — снова [`LiveView::Following`].
+    Held,
+    /// Отцеплено действием пользователя (масштаб, сдвиг, выбор зоны или
+    /// кадра, переход из вида, «вся история», «заморозить вид»): окно
+    /// стоит, пока не вернуть к живому ([`crate::ProfState::go_live`],
+    /// кнопка «Живой», клавиша End, плашка «К живому»).
+    Detached,
+}
+
 /// Ссылка на исходник колсайта (`go_to_source`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceLink {
@@ -129,4 +146,7 @@ pub struct ProfEvents {
     /// [`crate::ProfPanel::load_baseline`] (только у [`crate::ProfPanel`];
     /// загруженная база уже применена). Покажите итог или ошибку.
     pub io: Vec<crate::IoDone>,
+    /// Сменилось состояние живого вида ([`crate::ProfState::live_view`]):
+    /// новое состояние.
+    pub live_view_changed: Option<LiveView>,
 }

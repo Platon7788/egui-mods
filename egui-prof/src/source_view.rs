@@ -1444,9 +1444,10 @@ pub(crate) fn show(
     // данные — с троттлингом (как у других видов анализа).
     let hot_busy = st.jobs.busy(Kind::Hot);
     if let Some(query) = st.source.hot_query {
+        let data_gen = st.data_gen(cap, st.source.hot_window_only);
         let v = &mut st.source;
         let key = HotKey {
-            generation: cap.generation(),
+            generation: data_gen,
             window: v.hot_window_only.then_some(window),
             query,
             symbols: nkey.0,

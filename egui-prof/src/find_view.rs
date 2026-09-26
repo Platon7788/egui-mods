@@ -272,6 +272,7 @@ pub(crate) fn show(
         thread: st.find.thread,
     };
     let busy = st.jobs.busy(Kind::Find);
+    let data_gen = st.data_gen(cap, st.find.window_only);
     // Пока тянут окно — без пересчёта на каждый кадр: после отпускания.
     let dragging = ui.ctx().input(|i| i.pointer.any_down());
     let fv = &mut st.find;
@@ -283,7 +284,7 @@ pub(crate) fn show(
                 || k.thread != key.thread
                 || k.window.is_some() != key.window.is_some()
                 || (k.window != key.window && !st.follow && !dragging),
-            k.window != key.window || *g != cap.generation(),
+            k.window != key.window || *g != data_gen,
         ),
     };
     if changed_query
@@ -307,7 +308,7 @@ pub(crate) fn show(
         q.thread = key.thread;
         q.include_open = true;
         q.now_ns = cap.end_ns();
-        fv.requested = Some((key, cap.generation()));
+        fv.requested = Some((key, data_gen));
         fv.requested_at = now;
         st.submit_job(ui.ctx(), cap, Request::Find(Box::new(q)));
     }

@@ -1,14 +1,15 @@
-//! Полоса инструментов: пауза, очистка, следование, «вся история»,
+//! Полоса инструментов: пауза записи, очистка, «● Живой» (следование /
+//! заморозка вида), «вся история»,
 //! поиск (маска пересчитывается в том же кадре, что и ввод), набор
 //! кадров, меню потоков, сохранение/экспорт, сводка.
 
 use std::fmt::Write as _;
 
-use egui::{Id, Layout, RichText, TextEdit, Ui};
+use egui::{Id, Layout, RichText, Sense, TextEdit, Ui, vec2};
 use prof_core::Capture;
 
 use crate::config::ProfConfig;
-use crate::events::ProfEvents;
+use crate::events::{LiveView, ProfEvents};
 use crate::recording;
 use crate::state::ProfState;
 use crate::theme::ProfTheme;
@@ -41,11 +42,37 @@ pub(crate) fn show(
             // в начале следующего кадра, когда очистка уже применена.
             st.clear_pending = true;
         }
-        if ui
-            .selectable_label(st.follow, theme.strings.follow.as_ref())
-            .clicked()
-        {
-            st.follow = !st.follow;
+        if cfg.live {
+            // «● Живой»: горит, пока окно следует за хвостом (или удержано
+            // наведением); нажатие — заморозить вид (запись идёт) или
+            // вернуться к живому.
+            let on = st.live_view() != LiveView::Detached;
+            let (dot, _) = ui.allocate_exact_size(vec2(10.0, 14.0), Sense::hover());
+            ui.painter().circle_filled(
+                dot.center(),
+                4.0,
+                if on {
+                    theme.live_badge
+                } else {
+                    theme.text_weak
+                },
+            );
+            let hint = if on {
+                &theme.strings.freeze_view
+            } else {
+                &theme.strings.go_live_hint
+            };
+            if ui
+                .selectable_label(on, theme.strings.follow.as_ref())
+                .on_hover_text(hint.as_ref())
+                .clicked()
+            {
+                if on {
+                    st.detach();
+                } else {
+                    st.go_live();
+                }
+            }
         }
         if ui.button(theme.strings.fit.as_ref()).clicked() && !cap.is_empty() {
             st.fit(cap.start_ns(), cap.end_ns(), 0.0, cfg);

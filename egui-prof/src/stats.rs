@@ -243,7 +243,7 @@ pub(crate) fn show(
         st.stats.thread = None;
     }
     let key = Key {
-        generation: cap.generation(),
+        generation: st.data_gen(cap, st.stats.scope == Scope::Window),
         range: (st.stats.scope == Scope::Window).then(|| st.window()),
         thread: st.stats.thread,
         mask: if st.search_lower.is_empty() {

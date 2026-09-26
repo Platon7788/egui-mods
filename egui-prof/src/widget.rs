@@ -53,10 +53,10 @@ pub fn prof_view(
         FALLBACK.y
     };
     let rect = Rect::from_min_size(avail.min, vec2(w.max(0.0), h.max(0.0)));
-    let time = ui.input(|i| i.time);
+    let (time, pointer) = ui.input(|i| (i.time, i.pointer.hover_pos()));
     // Хвост кадра (тесселяция после прохода) — в учёт по правилам панели.
     crate::frame_tail::mark(ui.ctx(), cfg.own_viewport);
-    state.sync(capture, &cfg, theme, time);
+    state.sync(capture, &cfg, theme, time, pointer);
     state.poll_jobs();
     // Символы будят вьюпорт панели событием «готовы» (без таймера).
     if let Some(s) = &state.symbols {
@@ -72,9 +72,22 @@ pub fn prof_view(
         body(ui, id, rect, capture, &cfg, theme, state, &mut ev);
     });
 
-    // Перерисовка: только пока идёт запись. Новые данные — с частотой
+    let live_view = state.live_view();
+    if live_view != state.prev_live_view {
+        state.prev_live_view = live_view;
+        if cfg.live {
+            ev.live_view_changed = Some(live_view);
+        }
+    }
+
+    // Перерисовка опросом: только пока идёт запись и новые данные видны —
+    // окно едет за хвостом или стоит на самом хвосте (растут открытые
+    // зоны). Стоящее окно в прошлом (удержано, отцеплено) опроса не
+    // требует: кадры — только по вводу. Новые данные — с частотой
     // `repaint_fps`; простой — редкий опрос; пауза — никакой.
-    if cfg.live && cfg.poll_repaint && !state.paused {
+    let tail_visible =
+        live_view == crate::LiveView::Following || state.window().end_ns >= capture.end_ns();
+    if cfg.live && cfg.poll_repaint && !state.paused && tail_visible {
         let idle = time - state.last_change_time > f64::from(cfg.idle_after_ms) / 1000.0;
         let secs = if idle {
             f64::from(cfg.idle_repaint_ms) / 1000.0

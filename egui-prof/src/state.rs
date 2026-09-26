@@ -14,7 +14,7 @@ use prof_core::{Capture, FrameSet, Location, LocationId, TimeRange, ZoneRef};
 
 use crate::calltree::TreeView;
 use crate::config::ProfConfig;
-use crate::events::ProfView;
+use crate::events::{LiveView, ProfView};
 use crate::flame::FlameView;
 use crate::framebar::FrameBar;
 use crate::messages::MsgView;
@@ -76,6 +76,12 @@ pub struct DebugStats {
     /// видимым строкам — `O(видимых строк × колонок)`, а не число
     /// выделений).
     pub mem_list_cells: usize,
+    /// Верх шкалы первой нарисованной дорожки памяти за кадр, байт (0 —
+    /// дорожек памяти нет). Шкала устойчивая: пан на пиксель её не
+    /// меняет.
+    pub mem_scale: u64,
+    /// Верх шкалы полосы кадров за кадр, нс (0 — полосы нет).
+    pub frame_bar_scale_ns: u64,
 }
 
 /// Кэш колсайта: цвета и строка для поиска. Считается один раз на
@@ -221,7 +227,25 @@ pub struct ProfState {
     // Окно времени (f64: плавный масштаб, точность нс до ~104 дней).
     pub(crate) start_ns: f64,
     pub(crate) span_ns: f64,
+    /// Живой вид: окно следует за хвостом (намерение пользователя;
+    /// `false` — [`LiveView::Detached`]).
     pub(crate) follow: bool,
+    /// Удержано наведением в этом кадре ([`LiveView::Held`]).
+    pub(crate) held: bool,
+    /// Удержание наведением взведено: «к живому» при курсоре над видом
+    /// его снимает (иначе End под курсором ничего бы не сдвинул), уход
+    /// курсора — взводит.
+    pub(crate) hold_armed: bool,
+    /// Живой вид прошлого кадра — для
+    /// [`crate::ProfEvents::live_view_changed`].
+    pub(crate) prev_live_view: LiveView,
+    /// Поколение данных окна: идёт за поколением захвата, пока окно едет
+    /// или данные в нём ещё могут меняться (у хвоста, под удержанием
+    /// истории); у стоящего окна в «осевшей» истории стоит — нижние виды
+    /// по окну не пересчитываются от записи за его краем.
+    pub(crate) window_gen: u64,
+    /// Окно целиком вне хранимой истории (плашка).
+    pub(crate) evicted: bool,
     pub(crate) window_init: bool,
     pub(crate) paused: bool,
 
@@ -302,6 +326,9 @@ pub struct ProfState {
     pub(crate) menu_target: Option<Hit>,
     pub(crate) debug: DebugStats,
     pub(crate) body_rect: Rect,
+    /// Весь таймлайн (линейка и дорожки) последнего кадра — зона
+    /// удержания наведением.
+    pub(crate) timeline_area: Rect,
     pub(crate) detail_rect: Rect,
     pub(crate) frame_bar_rect: Rect,
     pub(crate) minimap_rect: Rect,
@@ -358,6 +385,11 @@ impl ProfState {
             start_ns: 0.0,
             span_ns: ProfConfig::default().default_span_ns,
             follow: true,
+            held: false,
+            hold_armed: true,
+            prev_live_view: LiveView::Following,
+            window_gen: u64::MAX,
+            evicted: false,
             window_init: false,
             paused: false,
             selected_zone: None,
@@ -414,6 +446,7 @@ impl ProfState {
             menu_target: None,
             debug: DebugStats::default(),
             body_rect: Rect::NOTHING,
+            timeline_area: Rect::NOTHING,
             detail_rect: Rect::NOTHING,
             frame_bar_rect: Rect::NOTHING,
             minimap_rect: Rect::NOTHING,
@@ -856,8 +889,9 @@ impl ProfState {
         (self.start_ns, self.span_ns)
     }
 
-    /// Показать окно `range` (снимает следование за хвостом). Пределы
-    /// масштаба применятся на следующем кадре.
+    /// Показать окно `range` (отцепляет от хвоста —
+    /// [`LiveView::Detached`]). Пределы масштаба применятся на следующем
+    /// кадре.
     pub fn set_window(&mut self, range: TimeRange) {
         self.start_ns = range.start_ns as f64;
         self.span_ns = (range.len() as f64).max(1.0);
@@ -865,20 +899,60 @@ impl ProfState {
         self.window_init = true;
     }
 
-    /// Следует ли окно за хвостом записи.
+    /// Следует ли окно за хвостом записи: [`LiveView::Following`] или
+    /// [`LiveView::Held`] (удержание наведением временное — уход курсора
+    /// вернёт окно к хвосту). `false` — [`LiveView::Detached`].
     #[must_use]
     pub fn is_following(&self) -> bool {
         self.follow
     }
 
-    /// Включить/выключить следование за хвостом.
+    /// `true` — к живому ([`Self::go_live`]), `false` — отцепить
+    /// ([`LiveView::Detached`]: окно стоит, запись идёт).
     pub fn set_following(&mut self, follow: bool) {
-        self.follow = follow;
+        if follow {
+            self.go_live();
+        } else {
+            self.detach();
+        }
     }
 
-    /// Панель на паузе: окно заморожено, перерисовки нет. Сам коллектор
-    /// ставит на паузу приложение ([`crate::ProfEvents::pause_requested`])
-    /// или [`crate::ProfPanel`].
+    /// Состояние живого вида на последнем кадре (у загруженного файла
+    /// смысла нет: он не растёт).
+    #[must_use]
+    pub fn live_view(&self) -> LiveView {
+        if !self.follow {
+            LiveView::Detached
+        } else if self.held {
+            LiveView::Held
+        } else {
+            LiveView::Following
+        }
+    }
+
+    /// К живому: окно — к хвосту записи и едет за ним (со следующего
+    /// кадра). Удержание наведением снова взводится, когда курсор уйдёт с
+    /// таймлайна и полосы кадров, — иначе окно под курсором не сдвинулось
+    /// бы.
+    pub fn go_live(&mut self) {
+        self.follow = true;
+        self.held = false;
+        self.hold_armed = false;
+    }
+
+    /// Окно целиком вне хранимой истории на последнем кадре (удержание
+    /// записи выбросило его данные или окно уведено за край): панель
+    /// показывает плашку с «К живому» и «Вся история».
+    #[must_use]
+    pub fn window_evicted(&self) -> bool {
+        self.evicted
+    }
+
+    /// Пауза записи: коллектор выбрасывает данные, история замирает,
+    /// перерисовки нет (заморозить картинку, не теряя запись, —
+    /// [`Self::set_following`]`(false)`). Сам коллектор ставит на паузу
+    /// приложение ([`crate::ProfEvents::pause_requested`]) или
+    /// [`crate::ProfPanel`].
     #[must_use]
     pub fn is_paused(&self) -> bool {
         self.paused
@@ -1146,6 +1220,7 @@ impl ProfState {
         self.hover = None;
         self.menu_target = None;
         self.last_generation = 0;
+        self.window_gen = u64::MAX;
         // Анализ — по прежнему захвату: задачи, результаты, запросы и
         // выделение прочь (ключи видов — поколение, у другого захвата оно
         // может совпасть); настройки видов (строка и режим поиска,
@@ -1168,7 +1243,14 @@ impl ProfState {
     // ── Внутреннее ──────────────────────────────────────────────────────
 
     /// Подготовка кадра: кэши колсайтов, маска поиска, дорожки, окно.
-    pub(crate) fn sync(&mut self, cap: &Capture, cfg: &ProfConfig, theme: &ProfTheme, time: f64) {
+    pub(crate) fn sync(
+        &mut self,
+        cap: &Capture,
+        cfg: &ProfConfig,
+        theme: &ProfTheme,
+        time: f64,
+        pointer: Option<egui::Pos2>,
+    ) {
         self.now_time = time;
         let generation = cap.generation();
         if std::mem::take(&mut self.clear_pending)
@@ -1184,7 +1266,16 @@ impl ProfState {
         self.sync_locations(cap.locations(), theme);
         self.update_mask();
         self.sync_lanes(cap);
+        // Удержание наведением — по прямоугольникам прошлого кадра и
+        // курсору этого: окно не сдвигается уже в кадре входа курсора.
+        let over = pointer
+            .is_some_and(|p| self.timeline_area.contains(p) || self.frame_bar_rect.contains(p));
+        if !over {
+            self.hold_armed = true;
+        }
+        self.held = cfg.live && cfg.live_hold_on_hover && self.follow && over && self.hold_armed;
         self.sync_window(cap, cfg);
+        self.sync_window_gen(cap, cfg);
         if self
             .selected_zone
             .is_some_and(|z| cap.find(z).is_none() && !cap.is_empty())
@@ -1260,15 +1351,54 @@ impl ProfState {
             self.span_ns = cfg.default_span_ns;
             if !cap.is_empty() {
                 self.window_init = true;
+                if !cfg.live && cfg.fit_on_open {
+                    // Файл — вся история, без следования.
+                    self.span_ns = (cap.end_ns().saturating_sub(cap.start_ns()) as f64).max(1.0);
+                    self.start_ns = cap.start_ns() as f64;
+                    self.follow = false;
+                }
             }
         }
         self.span_ns = self.span_ns.clamp(cfg.min_span_ns, cfg.max_span_ns);
-        if self.follow && !self.paused && !cap.is_empty() {
+        if self.follow && !self.held && !self.paused && !cap.is_empty() {
             self.start_ns = cap.end_ns() as f64 - self.span_ns;
         }
         if !self.scroll_y.is_finite() {
             self.scroll_y = 0.0;
         }
+    }
+
+    /// Поколение данных окна (см. [`Self::window_gen`]) и плашка «окно
+    /// вне истории».
+    fn sync_window_gen(&mut self, cap: &Capture, cfg: &ProfConfig) {
+        let w = self.window();
+        let moving = self.follow && !self.held && !self.paused;
+        // Данные окна ещё могут прийти (отстающие потоки; память — до
+        // водяного знака `settle_ns`) или уходят удержанием истории.
+        let unsettled =
+            cap.end_ns() < w.end_ns.saturating_add(cap.settle_ns()) || cap.start_ns() > w.start_ns;
+        if moving || unsettled || self.window_gen == u64::MAX {
+            self.window_gen = cap.generation();
+        }
+        self.evicted = !cap.is_empty()
+            && !(cfg.live && self.follow)
+            && (w.end_ns <= cap.start_ns() || w.start_ns >= cap.end_ns());
+    }
+
+    /// Поколение данных для ключа вида: по окну (`windowed`) — поколение
+    /// данных окна, по всей истории — поколение захвата.
+    pub(crate) fn data_gen(&self, cap: &Capture, windowed: bool) -> u64 {
+        if windowed {
+            self.window_gen
+        } else {
+            cap.generation()
+        }
+    }
+
+    /// Отцепить живой вид ([`LiveView::Detached`]).
+    pub(crate) fn detach(&mut self) {
+        self.follow = false;
+        self.held = false;
     }
 
     /// Масштаб вокруг момента `anchor_t`, стоящего на доле `frac` окна:

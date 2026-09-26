@@ -222,7 +222,7 @@ pub(crate) fn show(
         st.tree.thread = None;
     }
     let key = Key {
-        generation: cap.generation(),
+        generation: st.data_gen(cap, true),
         range: st.window(),
         thread: st.tree.thread,
         bottom_up: st.tree.bottom_up,
