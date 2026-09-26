@@ -93,7 +93,7 @@ pub(crate) fn show(
                 );
                 if !st.flame.focus.is_empty() {
                     ui.separator();
-                    reset = ui.button(theme.s_reset_focus.as_ref()).clicked();
+                    reset = ui.button(theme.strings.reset_focus.as_ref()).clicked();
                     let mut s = String::new();
                     for (i, l) in st.flame.focus.iter().enumerate() {
                         if i > 0 {
@@ -154,7 +154,9 @@ pub(crate) fn show(
     }
 
     let resp = ui.interact(canvas, id.with("flame"), Sense::click());
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Other, true, theme.s_a11y_flame.as_ref()));
+    resp.widget_info(|| {
+        WidgetInfo::labeled(WidgetType::Other, true, theme.strings.a11y_flame.as_ref())
+    });
     if resp.contains_pointer() {
         let dy = ui.input(|i| i.smooth_scroll_delta.y);
         if dy != 0.0 {
@@ -315,15 +317,15 @@ pub(crate) fn show(
                     .strong(),
             );
             let mut s = String::new();
-            let _ = write!(s, "{} ", theme.s_total);
+            let _ = write!(s, "{} ", theme.strings.total);
             write_duration(&mut s, node.total_ns);
-            let _ = write!(s, " · {} ", theme.s_self);
+            let _ = write!(s, " · {} ", theme.strings.self_time);
             write_duration(&mut s, node.self_ns);
             let _ = write!(s, " · {:.1}%", node.total_ns as f64 / total as f64 * 100.0);
             ui.label(s.as_str());
             s.clear();
             write_count(&mut s, usize::try_from(node.count).unwrap_or(usize::MAX));
-            let _ = write!(s, " {}", theme.s_count);
+            let _ = write!(s, " {}", theme.strings.count);
             ui.label(RichText::new(s).color(theme.text_weak));
             if let Some(l) = cap.location(node.location) {
                 ui.label(RichText::new(format!("{}:{}", l.file, l.line)).color(theme.text_weak));
@@ -332,21 +334,21 @@ pub(crate) fn show(
     }
     let _ = resp.context_menu(|ui| {
         let Some(node) = st.flame.menu.and_then(|n| st.flame.tree.node(n)).copied() else {
-            if ui.button(theme.s_reset_focus.as_ref()).clicked() {
+            if ui.button(theme.strings.reset_focus.as_ref()).clicked() {
                 st.flame.focus.clear();
                 ui.close();
             }
             return;
         };
-        if ui.button(theme.s_go_to_source.as_ref()).clicked() {
+        if ui.button(theme.strings.go_to_source.as_ref()).clicked() {
             ev.go_to_source = source_link(cap, node.location);
             ui.close();
         }
-        if ui.button(theme.s_select_location.as_ref()).clicked() {
+        if ui.button(theme.strings.select_location.as_ref()).clicked() {
             st.pick_location(Some(node.location), ev);
             ui.close();
         }
-        if ui.button(theme.s_reset_focus.as_ref()).clicked() {
+        if ui.button(theme.strings.reset_focus.as_ref()).clicked() {
             st.flame.focus.clear();
             ui.close();
         }

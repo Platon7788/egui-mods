@@ -100,14 +100,14 @@ fn memory_view_computes_in_background_and_shows_summary_and_callsites() {
     let texts = out.texts();
     let live = format!(
         "{}: {}",
-        theme.s_mem_live,
+        theme.strings.mem_live,
         egui_prof::fmt::bytes(r.summary.live_end)
     );
     assert!(texts.contains(&live), "сводка: {texts:?}");
     assert!(
         texts
             .iter()
-            .any(|t| t.starts_with(theme.s_mem_peak.as_ref())),
+            .any(|t| t.starts_with(theme.strings.mem_peak.as_ref())),
         "пик: {texts:?}"
     );
     // Зоны: `physics` (churn) и `ai` (утечка) — строками таблицы.
@@ -141,7 +141,7 @@ fn callsite_row_leads_to_find_zone_and_selection_survives_recompute() {
     st.set_window(TimeRange::new(cap.start_ns(), cap.end_ns()));
     let out = settle(&rig, &cap, &cfg, &mut st);
     assert_eq!(st.selected_memory_callsite(), Some(physics));
-    let find = hit_in_detail(&out, &st, |t| t == theme.s_view_find.as_ref())
+    let find = hit_in_detail(&out, &st, |t| t == theme.strings.view_find.as_ref())
         .expect("кнопка «Найти зону» у выбранной зоны");
     let ev = click(&rig, &cap, &cfg, &mut st, center(&find));
     assert_eq!(ev.view_changed, Some(ProfView::FindZone));
@@ -165,8 +165,10 @@ fn peak_link_moves_the_window_to_the_peak() {
         .memory_report()
         .and_then(|r| r.summary.peak)
         .expect("пик окна");
-    let link = hit_in_detail(&out, &st, |t| t.starts_with(theme.s_mem_peak.as_ref()))
-        .expect("ссылка на пик");
+    let link = hit_in_detail(&out, &st, |t| {
+        t.starts_with(theme.strings.mem_peak.as_ref())
+    })
+    .expect("ссылка на пик");
     let ev = click(&rig, &cap, &cfg, &mut st, center(&link));
     assert!(ev.window_changed.is_some(), "переход по ссылке");
     let w = st.window();
@@ -268,7 +270,8 @@ fn leak_group_shows_its_stack_as_module_offsets_and_copies_it() {
             out.texts()
         );
     }
-    let copy = hit_in_detail(&out, &st, |t| t == theme.s_copy_stack.as_ref()).expect("копировать");
+    let copy =
+        hit_in_detail(&out, &st, |t| t == theme.strings.copy_stack.as_ref()).expect("копировать");
     let _ = frame(&rig, common::hover(center(&copy)), &cap, &cfg, &mut st);
     let copied = rig.frame(ev::click(center(&copy), Modifiers::NONE), |ui| {
         let _ = egui_prof::prof_view(ui, egui::Id::new("prof"), &cap, &cfg, &theme, &mut st);
@@ -278,7 +281,7 @@ fn leak_group_shows_its_stack_as_module_offsets_and_copies_it() {
         Some("synth.exe+0x12340\nsynth.exe+0x20010\nsynth.exe+0x30100\nntdll.dll+0x51234")
     );
     // Группы по зоне: та же утечка — строкой зоны `ai`.
-    let by_zone = hit_in_detail(&out, &st, |t| t == theme.s_group_callsite.as_ref())
+    let by_zone = hit_in_detail(&out, &st, |t| t == theme.strings.group_callsite.as_ref())
         .expect("группировка по зоне");
     let _ = click(&rig, &cap, &cfg, &mut st, center(&by_zone));
     let out = settle(&rig, &cap, &cfg, &mut st);
@@ -360,12 +363,12 @@ fn memory_lanes_cost_pixels_not_events_and_are_opt_out() {
     assert_eq!(b, a, "в 10 раз больше событий — те же корзины");
     let theme = ProfTheme::dark();
     assert!(
-        out.has_text(theme.s_mem_total.as_ref()),
+        out.has_text(theme.strings.mem_total.as_ref()),
         "{:?}",
         out.texts()
     );
     assert!(out.has_text("textures"));
-    assert!(out.has_text(theme.s_heap.as_ref()));
+    assert!(out.has_text(theme.strings.heap.as_ref()));
     // Выключено — дорожек нет.
     let off = ProfConfig {
         show_memory: false,
@@ -373,7 +376,7 @@ fn memory_lanes_cost_pixels_not_events_and_are_opt_out() {
     };
     let (n, _, out) = run(&big, &off);
     assert_eq!(n, 0);
-    assert!(!out.has_text(theme.s_mem_total.as_ref()));
+    assert!(!out.has_text(theme.strings.mem_total.as_ref()));
     // Захват без памяти — дорожек нет и при включённой настройке.
     let plain = synth_capture(&SynthConfig {
         frames: 40,
@@ -399,7 +402,7 @@ fn capture_without_memory_shows_hint_and_submits_nothing() {
     }
     let (out, _) = frame(&rig, vec![], &cap, &cfg, &mut st);
     assert!(
-        out.has_text(theme.s_no_memory.as_ref()),
+        out.has_text(theme.strings.no_memory.as_ref()),
         "{:?}",
         out.texts()
     );
@@ -441,11 +444,12 @@ fn stacks_tab_builds_tree_both_directions_and_goes_idle() {
         "горячий путь раскрыт: {:?}",
         out.texts()
     );
-    assert!(out.has_text(theme.s_col_frame.as_ref()));
+    assert!(out.has_text(theme.strings.col_frame.as_ref()));
     // Событийность: дерево принято — простой.
     assert_eq!(out.repaint_delay(), Duration::MAX, "простой после расчёта");
     // Снизу вверх: корни — места выделения, пересчёт сразу.
-    let up = hit_in_detail(&out, &st, |s| s == theme.s_bottom_up.as_ref()).expect("снизу вверх");
+    let up =
+        hit_in_detail(&out, &st, |s| s == theme.strings.bottom_up.as_ref()).expect("снизу вверх");
     let _ = click(&rig, &cap, &cfg, &mut st, center(&up));
     let out = settle(&rig, &cap, &cfg, &mut st);
     let t = st.memory_stack_tree().expect("дерево");
@@ -505,19 +509,19 @@ fn allocations_tab_lists_filters_jumps_and_draws_only_visible_rows() {
     assert_eq!(st.memory_alloc_count(), Some(big));
     // Строка → подробности: к моменту на таймлайне и к стеку в дереве.
     let row = hit_in_detail(&out, &st, |s| {
-        s == theme.s_alloc_live.as_ref() || s == theme.s_alloc_freed.as_ref()
+        s == theme.strings.alloc_live.as_ref() || s == theme.strings.alloc_freed.as_ref()
     })
     .unwrap_or_else(|| panic!("строка выделения: {:?}", out.texts()));
     let _ = click(&rig, &cap, &cfg, &mut st, center(&row));
     let (out, _) = frame(&rig, vec![], &cap, &cfg, &mut st);
-    let moment = hit_in_detail(&out, &st, |s| s == theme.s_goto_moment.as_ref())
+    let moment = hit_in_detail(&out, &st, |s| s == theme.strings.goto_moment.as_ref())
         .unwrap_or_else(|| panic!("к моменту: {:?}", out.texts()));
     let before = st.window();
     let ev = click(&rig, &cap, &cfg, &mut st, center(&moment));
     assert!(ev.window_changed.is_some(), "окно — на момент выделения");
     assert_ne!(st.window(), before);
     let (out, _) = frame(&rig, vec![], &cap, &cfg, &mut st);
-    let to_tree = hit_in_detail(&out, &st, |s| s == theme.s_stack_in_tree.as_ref())
+    let to_tree = hit_in_detail(&out, &st, |s| s == theme.strings.stack_in_tree.as_ref())
         .unwrap_or_else(|| panic!("стек в дереве: {:?}", out.texts()));
     let _ = click(&rig, &cap, &cfg, &mut st, center(&to_tree));
     assert_eq!(st.memory_tab(), MemoryTab::Stacks);
@@ -547,7 +551,7 @@ fn leak_totals_show_all_groups_before_truncation() {
     let want = format!(
         "{} {}, {}",
         r.leak_groups_total,
-        theme.s_leak_groups,
+        theme.strings.leak_groups,
         egui_prof::fmt::bytes(r.leak_bytes_total)
     );
     assert!(out.has_text(&want), "{want}: {:?}", out.texts());
@@ -589,7 +593,7 @@ fn transport_loss_is_shown_as_unknown_fate_in_summary() {
     assert_eq!(r.summary.lost, lost);
     let want = format!(
         "{} {} ({})",
-        theme.s_mem_lost,
+        theme.strings.mem_lost,
         lost.0,
         egui_prof::fmt::bytes(lost.1)
     );
@@ -600,4 +604,50 @@ fn transport_loss_is_shown_as_unknown_fate_in_summary() {
         r.leak_bytes_total < 150,
         "блоки потока с потерей — не утечки"
     );
+}
+
+#[test]
+fn incomplete_memory_recording_is_warned_in_summary_and_leaks() {
+    use prof_core::format::{AllocRecord, BlockWriter};
+    let mut c = Capture::new();
+    let mut w = BlockWriter::new();
+    let alloc = |ptr: u64, size: u64| AllocRecord {
+        ptr,
+        size,
+        align: 8,
+        ..AllocRecord::default()
+    };
+    w.begin(Vec::new(), 1, 0, 0);
+    w.mem_alloc(100, &alloc(0x10, 100));
+    c.ingest_block(&w.finish());
+    // Кольцо потока переполнилось: 1234 события потеряны после начала
+    // учёта (освобождение 0x10 могло быть среди них).
+    w.begin(Vec::new(), 1, 1, 1234);
+    w.mem_alloc(300, &alloc(0x20, 10));
+    c.ingest_block(&w.finish());
+    c.set_settle_ns(0);
+    c.begin_batch();
+    let cfg = cfg();
+    let theme = ProfTheme::dark();
+    let rig = Rig::new([1500.0, 1000.0]);
+    let mut st = memory_state();
+    let out = settle(&rig, &c, &cfg, &mut st);
+    let head = format!("⚠ {} 1234", theme.strings.mem_incomplete);
+    let warned = |out: &FrameOutput| {
+        out.texts().into_iter().find(|t| {
+            t.starts_with(&head) && t.contains(theme.strings.mem_incomplete_note.as_ref())
+        })
+    };
+    assert!(warned(&out).is_some(), "сводка: {:?}", out.texts());
+    // И прямо над утечками.
+    st.set_memory_tab(MemoryTab::Leaks);
+    let out = settle(&rig, &c, &cfg, &mut st);
+    let n = out.texts().iter().filter(|t| t.starts_with(&head)).count();
+    assert_eq!(n, 2, "сводка и утечки: {:?}", out.texts());
+
+    // Полная запись — без предупреждения.
+    let full = cap(10);
+    let mut st = memory_state();
+    let out = settle(&rig, &full, &cfg, &mut st);
+    assert!(warned(&out).is_none(), "{:?}", out.texts());
 }

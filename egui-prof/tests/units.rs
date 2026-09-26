@@ -181,7 +181,7 @@ fn location_color_is_stable_by_name_explicit_wins_category_shares_hue() {
     // Светлая тема — те же тона, другая светлота.
     let l = ProfTheme::light();
     assert_ne!(l.location_color(Some(&a1)), t.location_color(Some(&a1)));
-    let _: &Cow<'static, str> = &t.s_view_stats;
+    let _: &Cow<'static, str> = &t.strings.view_stats;
 }
 
 /// Цвета памяти пресетов: текст (пик, утечки, освобождения) читается на

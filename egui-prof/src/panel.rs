@@ -11,24 +11,56 @@
 //! событием. Записи самого потока UI событий не дают: приложение,
 //! профилирующее собственный кадр, иначе крутило бы кадр → зоны → событие
 //! → кадр вечно.
+//!
+//! Скрытая панель ([`ProfPanel::set_visible`]) с [`LiveCollector`]
+//! отсоединяет историю от профайлера: история остаётся, но не пишется и
+//! не будит ни поток приёма, ни UI.
+//!
+//! Сохранение, экспорт и база сравнения — в фоне
+//! ([`ProfPanel::save_to`], [`ProfPanel::export_chrome_trace`],
+//! [`ProfPanel::load_baseline`]; итоги — [`ProfEvents::io`]): приложению
+//! остаётся выбрать путь.
 
 use egui::{Context, Id, Ui, ViewportId};
 use prof_core::{Capture, Collector, LiveCollector};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use crate::config::ProfConfig;
 use crate::events::ProfEvents;
+use crate::io::{IoOp, IoTicket, ProfIo};
 use crate::state::ProfState;
 use crate::theme::ProfTheme;
 use crate::widget::prof_view;
 
 /// Панель «под ключ». С коллектором [`ProfPanel::show`] выполняет запросы
 /// паузы и очистки ([`Collector`] ещё и сливает профайлер раз в кадр,
-/// [`LiveCollector`] принимает сам в своём потоке); сохранение и экспорт
-/// остаются приложению ([`ProfEvents::save_requested`],
-/// [`ProfEvents::export_requested`]).
+/// [`LiveCollector`] принимает сам в своём потоке). Сохранение, экспорт и
+/// загрузку базы по запросам ([`ProfEvents::save_requested`],
+/// [`ProfEvents::export_requested`], [`ProfEvents::baseline_requested`])
+/// делают помощники [`ProfPanel::save_to`],
+/// [`ProfPanel::export_chrome_trace`], [`ProfPanel::load_baseline`] —
+/// приложению остаётся выбрать путь:
+///
+/// ```no_run
+/// # fn pick() -> Option<std::path::PathBuf> { None }
+/// # fn demo(ui: &mut egui::Ui, panel: &mut egui_prof::ProfPanel) {
+/// let ev = panel.show(ui);
+/// if ev.save_requested && let Some(path) = pick() {
+///     let _ = panel.save_to(path); // фоновый поток; итог — в `ev.io` позже
+/// }
+/// if ev.baseline_requested && let Some(path) = pick() {
+///     let _ = panel.load_baseline(path); // загрузится — станет базой сама
+/// }
+/// for done in &ev.io {
+///     if let Some(e) = done.error() {
+///         eprintln!("{}: {e}", done.path.display());
+///     }
+/// }
+/// # }
+/// ```
 ///
 /// Несколько панелей над одним профайлером: держите один [`Collector`] в
 /// приложении и зовите [`ProfPanel::show_capture`] с его захватом —
@@ -44,6 +76,10 @@ pub struct ProfPanel {
     pub theme: ProfTheme,
     id: Id,
     source: Source,
+    io: ProfIo,
+    /// Вьюпорт, которому заказывается кадр по готовности `io` (`None` —
+    /// панель ещё не рисовалась).
+    io_viewport: Option<ViewportId>,
 }
 
 /// Откуда панель берёт историю. `Option<Arc<Repaint>>` — событийная
@@ -124,6 +160,8 @@ impl ProfPanel {
             theme: ProfTheme::default(),
             id,
             source: Source::None,
+            io: ProfIo::new(),
+            io_viewport: None,
         }
     }
 
@@ -196,6 +234,111 @@ impl ProfPanel {
         }
     }
 
+    /// Скрыть (`false`) или показать панель. С [`LiveCollector`] скрытая
+    /// панель отсоединяет историю от профайлера
+    /// ([`LiveCollector::detach`]): история остаётся (её можно показать,
+    /// сохранить), но профайлер в неё не пишет — в режиме «по требованию»
+    /// без других синков запись выключается, — а поток приёма и UI не
+    /// просыпаются. Показ подключает снова ([`LiveCollector::attach`]);
+    /// разрыв помечается в истории осознанно — не потеря и не утечки.
+    /// [`ProfPanel::show`] состояние не меняет: скрытая панель, если её
+    /// всё же нарисовать, показывает замершую историю с пометкой
+    /// «скрыта: не пишется».
+    ///
+    /// Возвращает, поддерживает ли источник скрытие: без коллектора и с
+    /// [`Collector`] (он принимает только в [`ProfPanel::show`] — без
+    /// кадров не растёт) — `false`, ничего не делается.
+    #[allow(clippy::must_use_candidate)]
+    pub fn set_visible(&mut self, visible: bool) -> bool {
+        match &self.source {
+            Source::Live(live, _) => {
+                live.set_attached(visible);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Панель показана: история подключена к профайлеру (без
+    /// [`LiveCollector`] — всегда `true`).
+    #[must_use]
+    pub fn is_visible(&self) -> bool {
+        match &self.source {
+            Source::Live(live, _) => live.is_attached(),
+            _ => true,
+        }
+    }
+
+    /// Сохранить историю панели в `.prof` в фоне (снимок — на момент
+    /// вызова). Итог — в [`ProfEvents::io`] кадра после завершения (кадр
+    /// заказывается событием готовности, без опроса).
+    ///
+    /// # Errors
+    ///
+    /// У панели нет своей истории (панель без коллектора: свой захват
+    /// сохраняйте через [`ProfIo`]) или поток не создан.
+    pub fn save_to(&mut self, path: impl Into<PathBuf>) -> std::io::Result<IoTicket> {
+        let capture = self.capture_arc()?;
+        self.io.save(capture, path, ())
+    }
+
+    /// Экспортировать историю панели в Chrome Trace JSON в фоне (см.
+    /// [`ProfPanel::save_to`]).
+    ///
+    /// # Errors
+    ///
+    /// Как у [`ProfPanel::save_to`].
+    pub fn export_chrome_trace(&mut self, path: impl Into<PathBuf>) -> std::io::Result<IoTicket> {
+        let capture = self.capture_arc()?;
+        self.io.export_chrome_trace(capture, path, ())
+    }
+
+    /// Загрузить `.prof` в фоне и сделать базой сравнения
+    /// ([`crate::ProfState::set_baseline`], подпись — путь). Итог (и
+    /// ошибка) — в [`ProfEvents::io`].
+    ///
+    /// # Errors
+    ///
+    /// Поток не создан.
+    pub fn load_baseline(&mut self, path: impl Into<PathBuf>) -> std::io::Result<IoTicket> {
+        self.io.load(path, ())
+    }
+
+    /// Фоновых операций в работе (сохранение, экспорт, загрузка базы).
+    #[must_use]
+    pub fn io_busy(&self) -> usize {
+        self.io.busy()
+    }
+
+    /// Снимок истории панели для фоновой записи.
+    fn capture_arc(&self) -> std::io::Result<Arc<Capture>> {
+        match &self.source {
+            Source::Live(live, _) => Ok(live.read()),
+            // Клон дешёв: куски хранилищ общие.
+            Source::Sync(c, _) => Ok(Arc::new(c.capture().clone())),
+            Source::None => Err(std::io::ErrorKind::NotFound.into()),
+        }
+    }
+
+    /// Итоги фоновых операций — в события кадра; загруженная база —
+    /// сразу в состояние. Кадр по готовности — вьюпорту панели.
+    fn finish_io(&mut self, ui: &Ui, ev: &mut ProfEvents) {
+        let viewport = ui.ctx().viewport_id();
+        if self.io_viewport != Some(viewport) {
+            self.io_viewport = Some(viewport);
+            self.io.set_repaint(ui.ctx(), viewport);
+        }
+        for done in self.io.take_done() {
+            if done.op == IoOp::Load
+                && let Some(capture) = done.capture()
+            {
+                self.state
+                    .set_baseline(Some((Arc::clone(capture), done.path.display().to_string())));
+            }
+            ev.io.push(done);
+        }
+    }
+
     /// Нарисовать панель (с [`Collector`] — сперва слить профайлер).
     ///
     /// Пауза панели — пауза коллектора: профайлер продолжает сливаться,
@@ -206,8 +349,9 @@ impl ProfPanel {
         // программы: их выделения в учёт памяти не пишутся.
         let _quiet = prof_core::mem::quiet();
         let paused = self.state.is_paused();
-        match &mut self.source {
+        let mut ev = match &mut self.source {
             Source::None => {
+                self.state.detached = false;
                 let empty = Capture::new();
                 prof_view(
                     ui,
@@ -227,6 +371,7 @@ impl ProfPanel {
                     collector.set_on_data(Some(hook));
                 });
                 let _ = collector.update();
+                self.state.detached = false;
                 self.config.live = true;
                 self.config.poll_repaint = false;
                 let ev = prof_view(
@@ -254,6 +399,7 @@ impl ProfPanel {
                     live.set_ignore_thread(Some(ui_thread));
                     live.set_on_change(Some(hook));
                 });
+                self.state.detached = !live.is_attached();
                 // Снимок истории (`Arc`): приём его не ждёт и не блокирует.
                 let ev = {
                     let capture = live.read();
@@ -275,21 +421,27 @@ impl ProfPanel {
                 apply_callsite_state(&ev);
                 ev
             }
-        }
+        };
+        self.finish_io(ui, &mut ev);
+        ev
     }
 
     /// Нарисовать панель над чужим захватом (общий коллектор приложения,
-    /// загруженный файл). Запросы паузы/очистки — вызывающему.
+    /// загруженный файл). Запросы паузы/очистки — вызывающему; база,
+    /// загруженная [`ProfPanel::load_baseline`], применяется.
     pub fn show_capture(&mut self, ui: &mut Ui, capture: &Capture) -> ProfEvents {
         let _quiet = prof_core::mem::quiet();
-        prof_view(
+        self.state.detached = false;
+        let mut ev = prof_view(
             ui,
             self.id,
             capture,
             &self.config,
             &self.theme,
             &mut self.state,
-        )
+        );
+        self.finish_io(ui, &mut ev);
+        ev
     }
 }
 

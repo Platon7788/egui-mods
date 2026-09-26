@@ -124,7 +124,7 @@ fn scenario(p: &Profiler) {
     let copy = out
         .text_hits()
         .into_iter()
-        .rfind(|h| h.text == theme.s_copy_stack.as_ref())
+        .rfind(|h| h.text == theme.strings.copy_stack.as_ref())
         .expect("кнопка копирования");
     let at = copy.pos + copy.galley.rect.center().to_vec2();
     let _ = frame(&mut st, common::hover(at));

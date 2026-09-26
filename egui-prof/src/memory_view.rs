@@ -103,13 +103,13 @@ impl MemoryTab {
 
     fn title(self, theme: &ProfTheme) -> &str {
         match self {
-            Self::Callsites => &theme.s_mem_tab_callsites,
-            Self::Leaks => &theme.s_mem_tab_leaks,
-            Self::Frames => &theme.s_mem_tab_frames,
-            Self::Sizes => &theme.s_mem_tab_sizes,
-            Self::Pools => &theme.s_mem_tab_pools,
-            Self::Stacks => &theme.s_mem_tab_stacks,
-            Self::Allocations => &theme.s_mem_tab_allocs,
+            Self::Callsites => &theme.strings.mem_tab_callsites,
+            Self::Leaks => &theme.strings.mem_tab_leaks,
+            Self::Frames => &theme.strings.mem_tab_frames,
+            Self::Sizes => &theme.strings.mem_tab_sizes,
+            Self::Pools => &theme.strings.mem_tab_pools,
+            Self::Stacks => &theme.strings.mem_tab_stacks,
+            Self::Allocations => &theme.strings.mem_tab_allocs,
         }
     }
 }
@@ -426,11 +426,11 @@ fn leak_totals_text(theme: &ProfTheme, r: &MemoryReport) -> String {
     let mut s = format!(
         "{} {}, {}",
         r.leak_groups_total,
-        theme.s_leak_groups,
+        theme.strings.leak_groups,
         bytes(r.leak_bytes_total)
     );
     if r.leaks.len() < r.leak_groups_total {
-        let _ = write!(s, " — {} {}", theme.s_shown_first, r.leaks.len());
+        let _ = write!(s, " — {} {}", theme.strings.shown_first, r.leaks.len());
     }
     s
 }
@@ -449,7 +449,7 @@ fn leak_list(r: &MemoryReport, growth: bool) -> Option<&[LeakGroup]> {
 /// Имя колсайта зоны (`NONE` — «вне зон»).
 fn site_name<'a>(cap: &'a Capture, theme: &'a ProfTheme, id: LocationId) -> &'a str {
     if id.is_none() {
-        return &theme.s_outside_zones;
+        return &theme.strings.outside_zones;
     }
     cap.location(id).map_or("?", |l| l.name.as_ref())
 }
@@ -457,7 +457,7 @@ fn site_name<'a>(cap: &'a Capture, theme: &'a ProfTheme, id: LocationId) -> &'a 
 /// Имя пула (0 — общий пул кучи).
 fn write_pool(out: &mut String, cap: &Capture, theme: &ProfTheme, pool: u32) {
     if pool == 0 {
-        out.push_str(&theme.s_heap);
+        out.push_str(&theme.strings.heap);
     } else if let Some(l) = cap.location(LocationId::from_raw(pool)) {
         out.push_str(&l.name);
     } else {
@@ -576,9 +576,9 @@ impl TableRowCtx<SiteCtx<'_>> for usize {
             l.file,
             l.line,
             r.frames_with_allocs,
-            ctx.theme.s_mem_tab_frames.to_lowercase(),
+            ctx.theme.strings.mem_tab_frames.to_lowercase(),
             r.max_allocs_per_frame,
-            ctx.theme.s_col_per_frame_max.to_lowercase(),
+            ctx.theme.strings.col_per_frame_max.to_lowercase(),
         ))
     }
 }
@@ -586,17 +586,17 @@ impl TableRowCtx<SiteCtx<'_>> for usize {
 fn site_columns(theme: &ProfTheme) -> Vec<ColumnDef> {
     let num = |s: &str| ColumnDef::new(s).fixed(92.0).align(Align::Right).mono(true);
     vec![
-        ColumnDef::new(theme.s_col_name.as_ref())
+        ColumnDef::new(theme.strings.col_name.as_ref())
             .stretch(1.0)
             .min(140.0),
-        num(&theme.s_col_allocs),
-        num(&theme.s_col_alloc_bytes),
-        num(&theme.s_col_frees).fixed(124.0),
-        num(&theme.s_col_free_bytes).fixed(116.0),
-        num(&theme.s_col_net),
-        num(&theme.s_col_live).fixed(70.0),
-        num(&theme.s_col_live_bytes).fixed(108.0),
-        num(&theme.s_col_per_frame_max).fixed(100.0),
+        num(&theme.strings.col_allocs),
+        num(&theme.strings.col_alloc_bytes),
+        num(&theme.strings.col_frees).fixed(124.0),
+        num(&theme.strings.col_free_bytes).fixed(116.0),
+        num(&theme.strings.col_net),
+        num(&theme.strings.col_live).fixed(70.0),
+        num(&theme.strings.col_live_bytes).fixed(108.0),
+        num(&theme.strings.col_per_frame_max).fixed(100.0),
     ]
 }
 
@@ -686,16 +686,16 @@ impl TableRowCtx<LeakCtx<'_>> for usize {
 fn leak_columns(theme: &ProfTheme) -> Vec<ColumnDef> {
     let num = |s: &str| ColumnDef::new(s).fixed(90.0).align(Align::Right).mono(true);
     vec![
-        ColumnDef::new(theme.s_col_stack.as_ref())
+        ColumnDef::new(theme.strings.col_stack.as_ref())
             .stretch(1.0)
             .min(160.0)
             .mono(true),
-        ColumnDef::new(theme.s_col_name.as_ref()).fixed(130.0),
-        ColumnDef::new(theme.s_col_pool.as_ref()).fixed(90.0),
-        num(&theme.s_col_allocs),
-        num(&theme.s_col_bytes),
-        num(&theme.s_col_oldest).fixed(110.0),
-        ColumnDef::new(theme.s_col_thread.as_ref()).fixed(100.0),
+        ColumnDef::new(theme.strings.col_name.as_ref()).fixed(130.0),
+        ColumnDef::new(theme.strings.col_pool.as_ref()).fixed(90.0),
+        num(&theme.strings.col_allocs),
+        num(&theme.strings.col_bytes),
+        num(&theme.strings.col_oldest).fixed(110.0),
+        ColumnDef::new(theme.strings.col_thread.as_ref()).fixed(100.0),
     ]
 }
 
@@ -764,17 +764,17 @@ impl TableRowCtx<PoolCtx<'_>> for usize {
 fn pool_columns(theme: &ProfTheme) -> Vec<ColumnDef> {
     let num = |s: &str| ColumnDef::new(s).fixed(92.0).align(Align::Right).mono(true);
     vec![
-        ColumnDef::new(theme.s_col_pool.as_ref())
+        ColumnDef::new(theme.strings.col_pool.as_ref())
             .stretch(1.0)
             .min(120.0),
-        num(&theme.s_col_live_end),
-        num(&theme.s_mem_at_start),
-        num(&theme.s_col_peak),
-        num(&theme.s_mem_peak_all).fixed(120.0),
-        num(&theme.s_col_allocs),
-        num(&theme.s_col_alloc_bytes),
-        num(&theme.s_col_frees).fixed(124.0),
-        num(&theme.s_mem_uncertain).fixed(150.0),
+        num(&theme.strings.col_live_end),
+        num(&theme.strings.mem_at_start),
+        num(&theme.strings.col_peak),
+        num(&theme.strings.mem_peak_all).fixed(120.0),
+        num(&theme.strings.col_allocs),
+        num(&theme.strings.col_alloc_bytes),
+        num(&theme.strings.col_frees).fixed(124.0),
+        num(&theme.strings.mem_uncertain).fixed(150.0),
     ]
 }
 
@@ -889,8 +889,16 @@ pub(crate) fn show(
         |ui| {
             ui.horizontal_centered(|ui| {
                 let v = &mut st.memory;
-                ui.selectable_value(&mut v.window_only, true, theme.s_scope_window.as_ref());
-                ui.selectable_value(&mut v.window_only, false, theme.s_scope_history.as_ref());
+                ui.selectable_value(
+                    &mut v.window_only,
+                    true,
+                    theme.strings.scope_window.as_ref(),
+                );
+                ui.selectable_value(
+                    &mut v.window_only,
+                    false,
+                    theme.strings.scope_history.as_ref(),
+                );
                 ui.separator();
                 pool_combo(ui, id.with("mem-pool"), cap, theme, &mut v.pool);
                 crate::stats::thread_combo(ui, id.with("mem-thread"), cap, theme, &mut v.thread);
@@ -900,7 +908,7 @@ pub(crate) fn show(
                     return;
                 }
                 if v.report.is_some() {
-                    let mut s = format!("{} ", theme.s_took);
+                    let mut s = format!("{} ", theme.strings.took);
                     crate::fmt::write_duration(
                         &mut s,
                         u64::try_from(v.took.as_nanos()).unwrap_or(u64::MAX),
@@ -912,7 +920,7 @@ pub(crate) fn show(
     );
     let body = Rect::from_min_max(pos2(rect.left(), head.bottom()), rect.max);
     if cap.mem().is_empty() {
-        placeholder(ui, body, theme, &theme.s_no_memory);
+        placeholder(ui, body, theme, &theme.strings.no_memory);
         return;
     }
 
@@ -1017,7 +1025,7 @@ pub(crate) fn show(
                     // Служебные кадры (аллокатор учёта, захват стека) —
                     // во всех стеках вида; мгновенно, без пересимволизации.
                     if ui
-                        .checkbox(&mut st.show_internal, theme.s_show_internal.as_ref())
+                        .checkbox(&mut st.show_internal, theme.strings.show_internal.as_ref())
                         .changed()
                     {
                         ui.ctx().request_repaint();
@@ -1077,17 +1085,50 @@ pub(crate) fn show(
 
 fn pool_combo(ui: &mut Ui, id: Id, cap: &Capture, theme: &ProfTheme, pool: &mut Option<u32>) {
     let current = pool.map_or_else(
-        || theme.s_all_pools.to_string(),
+        || theme.strings.all_pools.to_string(),
         |p| pool_label(cap, theme, p),
     );
     egui::ComboBox::from_id_salt(id)
         .selected_text(current)
         .show_ui(ui, |ui| {
-            ui.selectable_value(pool, None, theme.s_all_pools.as_ref());
+            ui.selectable_value(pool, None, theme.strings.all_pools.as_ref());
             for p in cap.mem().pools() {
                 ui.selectable_value(pool, Some(p.id()), pool_label(cap, theme, p.id()));
             }
         });
+}
+
+/// Потери, делающие запись памяти неполной: `(событий, блоков)`
+/// потеряно; `None` — запись полная. Утечки и итоги при потерях неточны:
+/// освобождение могло потеряться, а выделение — остаться «живым».
+pub(crate) fn mem_loss(cap: &Capture, r: &MemoryReport) -> Option<(u64, u64)> {
+    let _ = r;
+    let i = cap.integrity();
+    (i.dropped_events > 0 || i.lost_blocks > 0).then_some((i.dropped_events, i.lost_blocks))
+}
+
+/// Текст предупреждения «запись неполная — N событий потеряно, утечки и
+/// итоги неточны».
+pub(crate) fn mem_loss_text(theme: &ProfTheme, (events, blocks): (u64, u64)) -> String {
+    let mut t = format!("⚠ {} {events}", theme.strings.mem_incomplete);
+    if blocks > 0 {
+        let _ = write!(t, " · {} {blocks}", theme.strings.mem_lost_blocks);
+    }
+    let _ = write!(t, " — {}", theme.strings.mem_incomplete_note);
+    t
+}
+
+/// Заметное предупреждение о неполной записи памяти (сводка, утечки).
+fn mem_loss_ui(ui: &mut Ui, theme: &ProfTheme, loss: (u64, u64)) {
+    ui.add(
+        egui::Label::new(
+            RichText::new(mem_loss_text(theme, loss))
+                .strong()
+                .color(theme.msg_warn),
+        )
+        .extend(),
+    )
+    .on_hover_text(theme.strings.mem_incomplete_hint.as_ref());
 }
 
 fn summary_ui(
@@ -1099,20 +1140,29 @@ fn summary_ui(
 ) {
     let s = &r.summary;
     let weak = |t: String| RichText::new(t).color(theme.text_weak);
+    let loss = mem_loss(cap, r);
+    if let Some(loss) = loss {
+        mem_loss_ui(ui, theme, loss);
+    }
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
         ui.label(
-            RichText::new(format!("{}: {}", theme.s_mem_live, bytes(s.live_end)))
+            RichText::new(format!("{}: {}", theme.strings.mem_live, bytes(s.live_end)))
                 .strong()
                 .color(theme.text),
         );
         ui.label(weak(format!(
             "{} {}",
-            theme.s_mem_at_start,
+            theme.strings.mem_at_start,
             bytes(s.live_start)
         )));
         if let Some((b, t)) = s.peak {
-            let text = format!("{} {} @ {}", theme.s_mem_peak, bytes(b), stamp(cap, t));
+            let text = format!(
+                "{} {} @ {}",
+                theme.strings.mem_peak,
+                bytes(b),
+                stamp(cap, t)
+            );
             if ui.link(RichText::new(text).color(theme.mem_peak)).clicked() {
                 *act = Some(Act::Moment(t));
             }
@@ -1120,7 +1170,12 @@ fn summary_ui(
         if let Some((b, t)) = s.peak_all
             && s.peak_all != s.peak
         {
-            let text = format!("{} {} @ {}", theme.s_mem_peak_all, bytes(b), stamp(cap, t));
+            let text = format!(
+                "{} {} @ {}",
+                theme.strings.mem_peak_all,
+                bytes(b),
+                stamp(cap, t)
+            );
             if ui.link(RichText::new(text).color(theme.mem_peak)).clicked() {
                 *act = Some(Act::Moment(t));
             }
@@ -1128,7 +1183,7 @@ fn summary_ui(
         if s.uncertain.0 > 0 {
             ui.label(weak(format!(
                 "{} {} ({})",
-                theme.s_mem_uncertain,
+                theme.strings.mem_uncertain,
                 s.uncertain.0,
                 bytes(s.uncertain.1)
             )));
@@ -1139,24 +1194,24 @@ fn summary_ui(
         ui.label(weak(format!(
             "{} {} · {} {} · {} {}",
             s.allocs,
-            theme.s_mem_allocs,
+            theme.strings.mem_allocs,
             s.frees,
-            theme.s_mem_frees,
+            theme.strings.mem_frees,
             s.reallocs,
-            theme.s_mem_reallocs
+            theme.strings.mem_reallocs
         )));
         ui.label(weak(format!(
             "{} {} · {} {}",
-            theme.s_mem_allocated,
+            theme.strings.mem_allocated,
             bytes(s.alloc_bytes),
-            theme.s_mem_freed,
+            theme.strings.mem_freed,
             bytes(s.free_bytes)
         )));
         let c = &r.churn;
         if c.frames > 0 {
             let text = format!(
                 "{} {:.1} / p95 {} / max {}",
-                theme.s_mem_per_frame, c.mean_allocs, c.p95_allocs, c.max_allocs
+                theme.strings.mem_per_frame, c.mean_allocs, c.p95_allocs, c.max_allocs
             );
             match c.max_frame.and_then(|i| r.frames.get(i)) {
                 Some(f) => {
@@ -1174,9 +1229,9 @@ fn summary_ui(
         {
             let text = format!(
                 "{} +{} · {} {}/{}",
-                theme.s_growth,
+                theme.strings.growth,
                 bytes(g.retained),
-                theme.s_growth_rising,
+                theme.strings.growth_rising,
                 g.rising_frames,
                 g.frames
             );
@@ -1187,7 +1242,7 @@ fn summary_ui(
         if s.sampled {
             ui.label(weak(format!(
                 "{} {}",
-                theme.s_mem_sampled,
+                theme.strings.mem_sampled,
                 bytes(s.sample_bytes)
             )));
         }
@@ -1200,37 +1255,40 @@ fn summary_ui(
                 egui::Label::new(
                     weak(format!(
                         "{} {}",
-                        theme.s_mem_pre_start_frees, s.pre_start_frees
+                        theme.strings.mem_pre_start_frees, s.pre_start_frees
                     ))
                     .small(),
                 )
                 .extend(),
             )
-            .on_hover_text(theme.s_mem_pre_start_frees_hint.as_ref());
+            .on_hover_text(theme.strings.mem_pre_start_frees_hint.as_ref());
         }
         // Аномалия: адрес уже встречался с начала учёта, а выделение
         // блока не записано.
         if s.unknown_frees > 0 {
             ui.add(
                 egui::Label::new(
-                    RichText::new(format!("{} {}", theme.s_mem_unknown_frees, s.unknown_frees))
-                        .color(theme.msg_warn),
+                    RichText::new(format!(
+                        "{} {}",
+                        theme.strings.mem_unknown_frees, s.unknown_frees
+                    ))
+                    .color(theme.msg_warn),
                 )
                 .extend(),
             )
-            .on_hover_text(theme.s_mem_unknown_frees_hint.as_ref());
+            .on_hover_text(theme.strings.mem_unknown_frees_hint.as_ref());
         }
         if s.missed_frees > 0 {
             ui.label(weak(format!(
                 "{} {}",
-                theme.s_mem_missed_frees, s.missed_frees
+                theme.strings.mem_missed_frees, s.missed_frees
             )));
         }
         if s.lost.0 > 0 {
             ui.label(
                 RichText::new(format!(
                     "{} {} ({})",
-                    theme.s_mem_lost,
+                    theme.strings.mem_lost,
                     s.lost.0,
                     bytes(s.lost.1)
                 ))
@@ -1239,12 +1297,12 @@ fn summary_ui(
         }
         if s.lost_frees > 0 {
             ui.label(
-                RichText::new(format!("{} {}", theme.s_mem_lost_frees, s.lost_frees))
+                RichText::new(format!("{} {}", theme.strings.mem_lost_frees, s.lost_frees))
                     .color(theme.mem_unknown),
             );
         }
-        if s.incomplete {
-            ui.label(RichText::new(theme.s_incomplete.as_ref()).color(theme.msg_warn));
+        if s.incomplete && loss.is_none() {
+            ui.label(RichText::new(theme.strings.incomplete.as_ref()).color(theme.msg_warn));
         }
     });
 }
@@ -1277,7 +1335,7 @@ fn sites_ui(
 ) {
     let report = v.report.as_deref().expect("отчёт есть");
     if report.callsites.is_empty() {
-        placeholder(ui, rect, theme, &theme.s_mem_empty_window);
+        placeholder(ui, rect, theme, &theme.strings.mem_empty_window);
         return;
     }
     let selected = v
@@ -1285,7 +1343,7 @@ fn sites_ui(
         .and_then(|s| report.callsites.iter().find(|r| r.callsite == s));
     let (table_rect, detail) = split(rect, if selected.is_some() { 30.0 } else { 0.0 });
     let t = &mut v.sites;
-    if t.cols.len() != 9 || t.cols[0].name != theme.s_col_name.as_ref() {
+    if t.cols.len() != 9 || t.cols[0].name != theme.strings.col_name.as_ref() {
         t.cols = site_columns(theme);
     }
     t.state.set_filter(search);
@@ -1336,13 +1394,13 @@ fn sites_ui(
                     if r.callsite.is_none() {
                         return;
                     }
-                    if ui.button(theme.s_view_find.as_ref()).clicked() {
+                    if ui.button(theme.strings.view_find.as_ref()).clicked() {
                         *act = Some(Act::Find(r.callsite));
                     }
-                    if ui.button(theme.s_select_location.as_ref()).clicked() {
+                    if ui.button(theme.strings.select_location.as_ref()).clicked() {
                         *act = Some(Act::Select(r.callsite));
                     }
-                    if ui.button(theme.s_go_to_source.as_ref()).clicked() {
+                    if ui.button(theme.strings.go_to_source.as_ref()).clicked() {
                         *act = Some(Act::Source(r.callsite));
                     }
                 });
@@ -1363,6 +1421,19 @@ fn leaks_ui(
     act: &mut Option<Act>,
 ) {
     let cap = names.cap();
+    // Неполная запись — прямо над утечками: они при потерях врут.
+    let rect = match v.report.as_deref().and_then(|r| mem_loss(cap, r)) {
+        Some(loss) => {
+            let warn_h = 20.0;
+            let warn = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + warn_h));
+            ui.scope_builder(
+                UiBuilder::new().max_rect(warn.shrink2(vec2(6.0, 1.0))),
+                |ui| mem_loss_ui(ui, theme, loss),
+            );
+            Rect::from_min_max(pos2(rect.left(), warn.bottom()), rect.max)
+        }
+        None => rect,
+    };
     // Режимы.
     let bar_h = 24.0;
     let bar = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + bar_h));
@@ -1370,11 +1441,27 @@ fn leaks_ui(
         UiBuilder::new().max_rect(bar.shrink2(vec2(6.0, 1.0))),
         |ui| {
             ui.horizontal_centered(|ui| {
-                ui.selectable_value(&mut v.leaks_growth, false, theme.s_leaks_live.as_ref());
-                ui.selectable_value(&mut v.leaks_growth, true, theme.s_leaks_growth.as_ref());
+                ui.selectable_value(
+                    &mut v.leaks_growth,
+                    false,
+                    theme.strings.leaks_live.as_ref(),
+                );
+                ui.selectable_value(
+                    &mut v.leaks_growth,
+                    true,
+                    theme.strings.leaks_growth.as_ref(),
+                );
                 ui.separator();
-                ui.selectable_value(&mut v.by_callsite, false, theme.s_group_stack.as_ref());
-                ui.selectable_value(&mut v.by_callsite, true, theme.s_group_callsite.as_ref());
+                ui.selectable_value(
+                    &mut v.by_callsite,
+                    false,
+                    theme.strings.group_stack.as_ref(),
+                );
+                ui.selectable_value(
+                    &mut v.by_callsite,
+                    true,
+                    theme.strings.group_callsite.as_ref(),
+                );
                 if !v.leaks_growth
                     && let Some(r) = v.report.as_deref()
                     && r.leak_groups_total > 0
@@ -1389,7 +1476,7 @@ fn leaks_ui(
                     let text = format!(
                         "+{} · {} {}/{}",
                         bytes(g.retained),
-                        theme.s_growth_rising,
+                        theme.strings.growth_rising,
                         g.rising_frames,
                         g.frames
                     );
@@ -1412,9 +1499,9 @@ fn leaks_ui(
     // показываем как текущие: ключ не совпал бы.
     if list.is_empty() {
         let empty = if v.leaks_growth {
-            &theme.s_no_growth
+            &theme.strings.no_growth
         } else {
-            &theme.s_no_leaks
+            &theme.strings.no_leaks
         };
         placeholder(ui, rect, theme, empty);
         return;
@@ -1429,7 +1516,7 @@ fn leaks_ui(
     };
     let (table_rect, detail) = split(rect, detail_h);
     let t = &mut v.leaks;
-    if t.cols.len() != 7 || t.cols[0].name != theme.s_col_stack.as_ref() {
+    if t.cols.len() != 7 || t.cols[0].name != theme.strings.col_stack.as_ref() {
         t.cols = leak_columns(theme);
     }
     t.state.set_filter(search);
@@ -1487,14 +1574,14 @@ fn leak_detail(
                 head.push_str(site_name(cap, theme, g.callsite));
                 head.push_str(" · ");
                 write_pool(&mut head, cap, theme, g.pool);
-                let _ = write!(head, " · {} {} · ", g.count, theme.s_mem_allocs);
+                let _ = write!(head, " · {} {} · ", g.count, theme.strings.mem_allocs);
                 write_bytes(&mut head, g.bytes);
                 ui.label(RichText::new(head).strong().color(theme.mem_leak));
-                let link = format!("{} {}", theme.s_goto_alloc, stamp(cap, g.oldest_ns));
+                let link = format!("{} {}", theme.strings.goto_alloc, stamp(cap, g.oldest_ns));
                 if ui.link(link).clicked() {
                     *act = Some(Act::Range(g.oldest_ns, g.newest_ns.max(g.oldest_ns + 1)));
                 }
-                if !g.callsite.is_none() && ui.button(theme.s_view_find.as_ref()).clicked() {
+                if !g.callsite.is_none() && ui.button(theme.strings.view_find.as_ref()).clicked() {
                     *act = Some(Act::Find(g.callsite));
                 }
             });
@@ -1512,14 +1599,14 @@ fn stack_detail(
     act: &mut Option<Act>,
 ) {
     if names.frames(stack).is_empty() {
-        ui.label(RichText::new(theme.s_no_stack.as_ref()).color(theme.text_weak));
+        ui.label(RichText::new(theme.strings.no_stack.as_ref()).color(theme.text_weak));
         return;
     }
     ui.horizontal(|ui| {
-        if ui.button(theme.s_copy_stack.as_ref()).clicked() {
+        if ui.button(theme.strings.copy_stack.as_ref()).clicked() {
             ui.ctx().copy_text(stack_text(names, theme, stack));
         }
-        if ui.button(theme.s_open_stack.as_ref()).clicked() {
+        if ui.button(theme.strings.open_stack.as_ref()).clicked() {
             *act = Some(Act::OpenStack(stack));
         }
     });
@@ -1541,7 +1628,7 @@ fn pools_ui(
 ) {
     let report = v.report.as_deref().expect("отчёт есть");
     if report.pools.is_empty() {
-        placeholder(ui, rect, theme, &theme.s_mem_empty_window);
+        placeholder(ui, rect, theme, &theme.strings.mem_empty_window);
         return;
     }
     let selected = v
@@ -1549,7 +1636,7 @@ fn pools_ui(
         .and_then(|p| report.pools.iter().find(|r| r.pool == p));
     let (table_rect, detail) = split(rect, if selected.is_some() { 30.0 } else { 0.0 });
     let t = &mut v.pools;
-    if t.cols.len() != 9 || t.cols[0].name != theme.s_col_pool.as_ref() {
+    if t.cols.len() != 9 || t.cols[0].name != theme.strings.col_pool.as_ref() {
         t.cols = pool_columns(theme);
     }
     t.state.set_filter(search);
@@ -1597,15 +1684,21 @@ fn pools_ui(
                             .strong()
                             .color(theme.text),
                     );
-                    if v.pool != Some(p.pool) && ui.button(theme.s_mem_only_pool.as_ref()).clicked()
+                    if v.pool != Some(p.pool)
+                        && ui.button(theme.strings.mem_only_pool.as_ref()).clicked()
                     {
                         *act = Some(Act::Pool(Some(p.pool)));
                     }
-                    if v.pool.is_some() && ui.button(theme.s_all_pools.as_ref()).clicked() {
+                    if v.pool.is_some() && ui.button(theme.strings.all_pools.as_ref()).clicked() {
                         *act = Some(Act::Pool(None));
                     }
                     if let Some((b, t)) = p.peak {
-                        let text = format!("{} {} @ {}", theme.s_mem_peak, bytes(b), stamp(cap, t));
+                        let text = format!(
+                            "{} {} @ {}",
+                            theme.strings.mem_peak,
+                            bytes(b),
+                            stamp(cap, t)
+                        );
                         if ui.link(RichText::new(text).color(theme.mem_peak)).clicked() {
                             *act = Some(Act::Moment(t));
                         }
@@ -1663,7 +1756,7 @@ fn frames_ui(
     let report = v.report.as_deref().expect("отчёт есть");
     let frames = &report.frames;
     if frames.is_empty() {
-        placeholder(ui, rect, theme, &theme.s_mem_empty_window);
+        placeholder(ui, rect, theme, &theme.strings.mem_empty_window);
         return;
     }
     let chart = rect.shrink2(vec2(6.0, 4.0));
@@ -1674,7 +1767,7 @@ fn frames_ui(
         egui::WidgetInfo::labeled(
             egui::WidgetType::Other,
             true,
-            theme.s_mem_tab_frames.as_ref(),
+            theme.strings.mem_tab_frames.as_ref(),
         )
     });
     let key = (v.version, chart.width().to_bits());
@@ -1755,17 +1848,17 @@ fn frames_ui(
     let _ = resp.on_hover_ui_at_pointer(|ui| {
         let mut s = format!(
             "{} #{number} · {} {} (",
-            theme.s_frame, worst.allocs, theme.s_mem_allocs
+            theme.strings.frame, worst.allocs, theme.strings.mem_allocs
         );
         write_bytes(&mut s, worst.alloc_bytes);
-        let _ = write!(s, ") · {} {}", worst.frees, theme.s_mem_frees);
+        let _ = write!(s, ") · {} {}", worst.frees, theme.strings.mem_frees);
         ui.label(RichText::new(s).strong());
-        let mut s = format!("{} ", theme.s_mem_live);
+        let mut s = format!("{} ", theme.strings.mem_live);
         write_bytes(&mut s, worst.live_min);
         s.push_str(" … ");
         write_bytes(&mut s, worst.live_max);
         ui.label(RichText::new(s).color(theme.text_weak));
-        ui.label(RichText::new(theme.s_click_frame.as_ref()).color(theme.text_weak));
+        ui.label(RichText::new(theme.strings.click_frame.as_ref()).color(theme.text_weak));
     });
 }
 
@@ -1778,8 +1871,12 @@ fn sizes_ui(ui: &mut Ui, id: Id, rect: Rect, theme: &ProfTheme, v: &mut MemoryVi
         UiBuilder::new().max_rect(bar.shrink2(vec2(6.0, 1.0))),
         |ui| {
             ui.horizontal_centered(|ui| {
-                ui.selectable_value(&mut v.sizes_by_bytes, false, theme.s_by_count.as_ref());
-                ui.selectable_value(&mut v.sizes_by_bytes, true, theme.s_by_bytes.as_ref());
+                ui.selectable_value(
+                    &mut v.sizes_by_bytes,
+                    false,
+                    theme.strings.by_count.as_ref(),
+                );
+                ui.selectable_value(&mut v.sizes_by_bytes, true, theme.strings.by_bytes.as_ref());
             });
         },
     );
@@ -1798,7 +1895,7 @@ fn sizes_ui(ui: &mut Ui, id: Id, rect: Rect, theme: &ProfTheme, v: &mut MemoryVi
             ui,
             Rect::from_min_max(pos2(rect.left(), bar.bottom()), rect.max),
             theme,
-            &theme.s_mem_empty_window,
+            &theme.strings.mem_empty_window,
         );
         return;
     };
@@ -1820,7 +1917,7 @@ fn sizes_ui(ui: &mut Ui, id: Id, rect: Rect, theme: &ProfTheme, v: &mut MemoryVi
         egui::WidgetInfo::labeled(
             egui::WidgetType::Other,
             true,
-            theme.s_mem_tab_sizes.as_ref(),
+            theme.strings.mem_tab_sizes.as_ref(),
         )
     });
     let hover = resp
@@ -1868,7 +1965,7 @@ fn sizes_ui(ui: &mut Ui, id: Id, rect: Rect, theme: &ProfTheme, v: &mut MemoryVi
             ui.label(format!(
                 "{} {} · {}",
                 h.counts[b],
-                theme.s_mem_allocs,
+                theme.strings.mem_allocs,
                 bytes(h.bytes[b])
             ));
         });
@@ -2116,7 +2213,7 @@ impl TreeNodeCtx<StackCtx<'_>> for StackRow {
         match col {
             0 => {
                 if self.no_stack {
-                    out.push_str(&ctx.theme.s_no_stack_node);
+                    out.push_str(&ctx.theme.strings.no_stack_node);
                 } else {
                     ctx.names.write_label(out, self.frame);
                 }
@@ -2192,14 +2289,14 @@ impl TreeNodeCtx<StackCtx<'_>> for StackRow {
                 " · 0x{:X} · {} {}",
                 self.frame,
                 self.stacks,
-                ctx.theme.s_col_stack.to_lowercase()
+                ctx.theme.strings.col_stack.to_lowercase()
             );
             if let Some(r) = crate::symbols::reason(ctx.theme, &sym) {
                 s.push('\n');
                 s.push_str(&r);
             }
             s.push('\n');
-            s.push_str(&ctx.theme.s_open_stack_hint);
+            s.push_str(&ctx.theme.strings.open_stack_hint);
             s
         })
     }
@@ -2208,16 +2305,16 @@ impl TreeNodeCtx<StackCtx<'_>> for StackRow {
 fn stack_columns(theme: &ProfTheme) -> Vec<ColumnDef> {
     let num = |s: &str| ColumnDef::new(s).fixed(92.0).align(Align::Right).mono(true);
     vec![
-        ColumnDef::new(theme.s_col_frame.as_ref())
+        ColumnDef::new(theme.strings.col_frame.as_ref())
             .stretch(1.0)
             .min(180.0)
             .mono(true)
             .sortable(false),
-        num(&theme.s_col_alloc_bytes),
-        num(&theme.s_col_allocs),
-        num(&theme.s_col_live_bytes).fixed(108.0),
-        num(&theme.s_col_net),
-        num(&theme.s_col_self_bytes),
+        num(&theme.strings.col_alloc_bytes),
+        num(&theme.strings.col_allocs),
+        num(&theme.strings.col_live_bytes).fixed(108.0),
+        num(&theme.strings.col_net),
+        num(&theme.strings.col_self_bytes),
         num("%").fixed(64.0),
     ]
 }
@@ -2240,11 +2337,19 @@ fn stacks_ui(
         UiBuilder::new().max_rect(bar.shrink2(vec2(6.0, 1.0))),
         |ui| {
             ui.horizontal_centered(|ui| {
-                ui.selectable_value(&mut v.stacks_bottom_up, false, theme.s_top_down.as_ref());
-                ui.selectable_value(&mut v.stacks_bottom_up, true, theme.s_bottom_up.as_ref());
+                ui.selectable_value(
+                    &mut v.stacks_bottom_up,
+                    false,
+                    theme.strings.top_down.as_ref(),
+                );
+                ui.selectable_value(
+                    &mut v.stacks_bottom_up,
+                    true,
+                    theme.strings.bottom_up.as_ref(),
+                );
                 ui.separator();
-                ui.selectable_value(&mut v.stacks_live, false, theme.s_allocs_all.as_ref());
-                ui.selectable_value(&mut v.stacks_live, true, theme.s_allocs_live.as_ref());
+                ui.selectable_value(&mut v.stacks_live, false, theme.strings.allocs_all.as_ref());
+                ui.selectable_value(&mut v.stacks_live, true, theme.strings.allocs_live.as_ref());
                 if let Some((_, t)) = v.tree.as_deref() {
                     ui.separator();
                     let total = t.total();
@@ -2252,9 +2357,9 @@ fn stacks_ui(
                         "{} · {} {} · {} {}",
                         bytes(total.alloc_bytes),
                         total.allocs,
-                        theme.s_mem_allocs,
+                        theme.strings.mem_allocs,
                         bytes(total.live_bytes),
-                        theme.s_col_live.to_lowercase(),
+                        theme.strings.col_live.to_lowercase(),
                     );
                     ui.label(RichText::new(text).color(theme.text_weak));
                 }
@@ -2268,7 +2373,7 @@ fn stacks_ui(
         return;
     };
     if tree.is_empty() {
-        placeholder(ui, rect, theme, &theme.s_no_stacks);
+        placeholder(ui, rect, theme, &theme.strings.no_stacks);
         return;
     }
     let live = opts.live_only;
@@ -2286,7 +2391,7 @@ fn stacks_ui(
     if let Some(stack) = v.focus_tree_stack.take() {
         let _ = tv.focus(tree, cap, stack);
     }
-    if tv.cols.len() != 7 || tv.cols[0].name != theme.s_col_frame.as_ref() {
+    if tv.cols.len() != 7 || tv.cols[0].name != theme.strings.col_frame.as_ref() {
         tv.cols = stack_columns(theme);
     }
     let total = if live {
@@ -2407,11 +2512,11 @@ impl TableRowCtx<ListCtx<'_>> for ListRow {
                 None => out.push('—'),
             },
             7 => out.push_str(if self.0.unknown_fate {
-                &ctx.theme.s_alloc_unknown
+                &ctx.theme.strings.alloc_unknown
             } else if self.0.freed_ns == ALLOC_LIVE {
-                &ctx.theme.s_alloc_live
+                &ctx.theme.strings.alloc_live
             } else {
-                &ctx.theme.s_alloc_freed
+                &ctx.theme.strings.alloc_freed
             }),
             8 => {
                 if self.0.freed_ns == ALLOC_LIVE {
@@ -2458,18 +2563,21 @@ fn alloc_key(time_ns: u64, ptr: u64) -> u64 {
 fn alloc_columns(theme: &ProfTheme) -> Vec<ColumnDef> {
     let col = |s: &str| ColumnDef::new(s).sortable(false);
     vec![
-        col(&theme.s_col_time).fixed(96.0).mono(true),
-        col(&theme.s_col_thread).fixed(96.0),
-        col(&theme.s_col_name).fixed(120.0),
-        col(&theme.s_col_pool).fixed(80.0),
-        col(&theme.s_col_size)
+        col(&theme.strings.col_time).fixed(96.0).mono(true),
+        col(&theme.strings.col_thread).fixed(96.0),
+        col(&theme.strings.col_name).fixed(120.0),
+        col(&theme.strings.col_pool).fixed(80.0),
+        col(&theme.strings.col_size)
             .fixed(84.0)
             .align(Align::Right)
             .mono(true),
-        col(&theme.s_col_address).fixed(120.0).mono(true),
-        col(&theme.s_col_stack).stretch(1.0).min(140.0).mono(true),
-        col(&theme.s_col_state).fixed(96.0),
-        col(&theme.s_col_lifetime)
+        col(&theme.strings.col_address).fixed(120.0).mono(true),
+        col(&theme.strings.col_stack)
+            .stretch(1.0)
+            .min(140.0)
+            .mono(true),
+        col(&theme.strings.col_state).fixed(96.0),
+        col(&theme.strings.col_lifetime)
             .fixed(92.0)
             .align(Align::Right)
             .mono(true),
@@ -2495,10 +2603,10 @@ fn allocs_ui(
         UiBuilder::new().max_rect(bar.shrink2(vec2(6.0, 1.0))),
         |ui| {
             ui.horizontal_centered(|ui| {
-                ui.selectable_value(&mut v.allocs_live, false, theme.s_allocs_all.as_ref());
-                ui.selectable_value(&mut v.allocs_live, true, theme.s_allocs_live.as_ref());
+                ui.selectable_value(&mut v.allocs_live, false, theme.strings.allocs_all.as_ref());
+                ui.selectable_value(&mut v.allocs_live, true, theme.strings.allocs_live.as_ref());
                 ui.separator();
-                ui.label(RichText::new(theme.s_min_size.as_ref()).color(theme.text_weak));
+                ui.label(RichText::new(theme.strings.min_size.as_ref()).color(theme.text_weak));
                 ui.add(
                     egui::DragValue::new(&mut v.allocs_min_size)
                         .range(0..=u64::MAX / 2)
@@ -2507,7 +2615,7 @@ fn allocs_ui(
                 if let Some(l) = v.list.as_deref() {
                     ui.separator();
                     ui.label(
-                        RichText::new(format!("{} {}", l.rows.len(), theme.s_mem_allocs))
+                        RichText::new(format!("{} {}", l.rows.len(), theme.strings.mem_allocs))
                             .color(theme.text_weak),
                     );
                 }
@@ -2525,7 +2633,7 @@ fn allocs_ui(
         return 0;
     };
     if list.rows.is_empty() {
-        placeholder(ui, rect, theme, &theme.s_no_allocs);
+        placeholder(ui, rect, theme, &theme.strings.no_allocs);
         return 0;
     }
     let names = Names::new(&list.cap, symbols).show_internal(show_internal);
@@ -2556,7 +2664,7 @@ fn allocs_ui(
     };
     let (table_rect, detail) = split(rect, detail_h);
     let t = &mut v.allocs;
-    if t.cols.len() != 9 || t.cols[0].name != theme.s_col_time.as_ref() {
+    if t.cols.len() != 9 || t.cols[0].name != theme.strings.col_time.as_ref() {
         t.cols = alloc_columns(theme);
     }
     let events = ui
@@ -2623,17 +2731,19 @@ fn alloc_detail(
                 head.push_str(" · ");
                 write_timestamp(&mut head, e.time_ns.saturating_sub(origin));
                 if row.freed_ns != ALLOC_LIVE {
-                    let _ = write!(head, " → {} ", theme.s_alloc_freed);
+                    let _ = write!(head, " → {} ", theme.strings.alloc_freed);
                     write_timestamp(&mut head, row.freed_ns.saturating_sub(origin));
                 }
                 ui.label(RichText::new(head).strong().color(theme.text));
-                if ui.button(theme.s_goto_moment.as_ref()).clicked() {
+                if ui.button(theme.strings.goto_moment.as_ref()).clicked() {
                     *act = Some(Act::Moment(e.time_ns));
                 }
-                if row.freed_ns != ALLOC_LIVE && ui.link(theme.s_alloc_freed.as_ref()).clicked() {
+                if row.freed_ns != ALLOC_LIVE
+                    && ui.link(theme.strings.alloc_freed.as_ref()).clicked()
+                {
                     *act = Some(Act::Moment(row.freed_ns));
                 }
-                if e.stack != 0 && ui.button(theme.s_stack_in_tree.as_ref()).clicked() {
+                if e.stack != 0 && ui.button(theme.strings.stack_in_tree.as_ref()).clicked() {
                     *act = Some(Act::StackInTree(e.stack));
                 }
             });

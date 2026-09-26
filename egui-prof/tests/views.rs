@@ -221,7 +221,9 @@ fn paused_panel_pauses_collector_and_history_does_not_grow() {
     });
     let zones0 = panel.collector().unwrap().capture().zone_count();
     assert_eq!(zones0, 1);
-    let pause = out.find_text(&panel.theme.s_pause).expect("кнопка паузы");
+    let pause = out
+        .find_text(&panel.theme.strings.pause)
+        .expect("кнопка паузы");
     let at = pause.pos + pause.galley.size() / 2.0;
     let mut paused = None;
     let out = rig.frame(ev::click(at, Modifiers::NONE), |ui| {
@@ -383,10 +385,10 @@ fn toolbar_requests_clear_save_export_and_view_switch() {
         frame(&rig, ev::click(at, Modifiers::NONE), &cap, &cfg, st).1
     };
     let _ = out;
-    assert!(click(&theme.s_clear, &mut st).clear_requested);
-    assert!(click(&theme.s_save, &mut st).save_requested);
-    assert!(click(&theme.s_export, &mut st).export_requested);
-    let ev = click(&theme.s_view_stats, &mut st);
+    assert!(click(&theme.strings.clear, &mut st).clear_requested);
+    assert!(click(&theme.strings.save, &mut st).save_requested);
+    assert!(click(&theme.strings.export, &mut st).export_requested);
+    let ev = click(&theme.strings.view_stats, &mut st);
     assert_eq!(ev.view_changed, Some(ProfView::Stats));
     assert_eq!(st.view(), ProfView::Stats);
 }
@@ -400,7 +402,7 @@ fn accesskit_labels_timeline() {
     let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
     let (out, _) = frame(&rig, vec![], &cap, &cfg, &mut st);
     let update = out.accesskit_update().expect("AccessKit");
-    let label = ProfTheme::dark().s_a11y_timeline.to_string();
+    let label = ProfTheme::dark().strings.a11y_timeline.to_string();
     assert!(
         update
             .nodes
@@ -520,7 +522,9 @@ fn live_panel_reads_background_ingest_pauses_and_clears() {
     assert!(panel.collector().is_none());
 
     // Пауза панели — пауза живого коллектора: новые зоны выбрасываются.
-    let pause = out.find_text(&panel.theme.s_pause).expect("кнопка паузы");
+    let pause = out
+        .find_text(&panel.theme.strings.pause)
+        .expect("кнопка паузы");
     let at = pause.pos + pause.galley.size() / 2.0;
     let mut paused = None;
     let _ = rig.frame(ev::click(at, Modifiers::NONE), |ui| {
@@ -547,7 +551,9 @@ fn live_panel_reads_background_ingest_pauses_and_clears() {
     zone(&p, &mut s, "work", 1000);
     panel.live().unwrap().flush();
     assert_eq!(panel.live().unwrap().read().zone_count(), 2);
-    let clear = out.find_text(&panel.theme.s_clear).expect("кнопка очистки");
+    let clear = out
+        .find_text(&panel.theme.strings.clear)
+        .expect("кнопка очистки");
     let at = clear.pos + clear.galley.size() / 2.0;
     let mut cleared = false;
     let _ = rig.frame(ev::click(at, Modifiers::NONE), |ui| {

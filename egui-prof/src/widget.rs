@@ -145,17 +145,17 @@ fn body(
     // Переключатель видов.
     for (tab_id, view) in st.tab_ids.into_iter().zip(ProfView::ALL) {
         let want = match view {
-            ProfView::Timeline => &theme.s_view_timeline,
-            ProfView::Flame => &theme.s_view_flame,
-            ProfView::Stats => &theme.s_view_stats,
-            ProfView::CallTree => &theme.s_view_tree,
-            ProfView::Messages => &theme.s_view_messages,
-            ProfView::Insights => &theme.s_view_insights,
-            ProfView::FindZone => &theme.s_view_find,
-            ProfView::Compare => &theme.s_view_compare,
-            ProfView::Locks => &theme.s_view_locks,
-            ProfView::Memory => &theme.s_view_memory,
-            ProfView::Source => &theme.s_view_source,
+            ProfView::Timeline => &theme.strings.view_timeline,
+            ProfView::Flame => &theme.strings.view_flame,
+            ProfView::Stats => &theme.strings.view_stats,
+            ProfView::CallTree => &theme.strings.view_tree,
+            ProfView::Messages => &theme.strings.view_messages,
+            ProfView::Insights => &theme.strings.view_insights,
+            ProfView::FindZone => &theme.strings.view_find,
+            ProfView::Compare => &theme.strings.view_compare,
+            ProfView::Locks => &theme.strings.view_locks,
+            ProfView::Memory => &theme.strings.view_memory,
+            ProfView::Source => &theme.strings.view_source,
         };
         if let Some(t) = st.tabs.get_mut(tab_id)
             && t.title != want.as_ref()

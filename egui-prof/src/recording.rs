@@ -24,19 +24,19 @@ pub(crate) fn is_restricted(cap: &Capture, id: LocationId) -> bool {
 pub(crate) fn write_state(out: &mut String, theme: &ProfTheme, state: CallsiteState) {
     match state {
         CallsiteState::On => {}
-        CallsiteState::Off => out.push_str(&theme.s_state_off),
+        CallsiteState::Off => out.push_str(&theme.strings.state_off),
         CallsiteState::Sampled(n) => {
-            let _ = write!(out, "{} 1/{n}", theme.s_state_sampled);
+            let _ = write!(out, "{} 1/{n}", theme.strings.state_sampled);
         }
     }
 }
 
 fn reason_text(theme: &ProfTheme, reason: StateReason) -> &str {
     match reason {
-        StateReason::Api => &theme.s_reason_api,
-        StateReason::Rule => &theme.s_reason_rule,
-        StateReason::AutoMute => &theme.s_reason_auto,
-        StateReason::Snapshot => &theme.s_reason_snapshot,
+        StateReason::Api => &theme.strings.reason_api,
+        StateReason::Rule => &theme.strings.reason_rule,
+        StateReason::AutoMute => &theme.strings.reason_auto,
+        StateReason::Snapshot => &theme.strings.reason_snapshot,
     }
 }
 
@@ -57,10 +57,10 @@ pub(crate) fn write_control(
     if let Some(rate) = c.rate {
         out.push_str(" · ");
         write_count(out, rate.max(0.0).round() as usize);
-        let _ = write!(out, " {}", theme.s_calls_per_s);
+        let _ = write!(out, " {}", theme.strings.calls_per_s);
     }
     if let Some(mean) = c.mean_ns {
-        let _ = write!(out, " · {} ", theme.s_mean);
+        let _ = write!(out, " · {} ", theme.strings.mean);
         write_duration_f(out, mean);
     }
     true
@@ -76,11 +76,11 @@ pub(crate) fn write_filtered(
     let Some(f) = cap.filtered_zones(id).filter(|f| f.count > 0) else {
         return false;
     };
-    let _ = write!(out, "{} ", theme.s_filtered);
+    let _ = write!(out, "{} ", theme.strings.filtered);
     write_count(out, usize::try_from(f.count).unwrap_or(usize::MAX));
-    let _ = write!(out, " · {} ", theme.s_sum);
+    let _ = write!(out, " · {} ", theme.strings.sum);
     write_duration(out, f.total_ns);
-    let _ = write!(out, " · {} ", theme.s_col_max);
+    let _ = write!(out, " · {} ", theme.strings.col_max);
     write_duration(out, f.max_ns);
     true
 }
@@ -117,7 +117,7 @@ pub(crate) fn summary_tooltip(ui: &mut Ui, theme: &ProfTheme, cap: &Capture) {
     let mut s = String::new();
     if !restricted.is_empty() {
         ui.label(
-            RichText::new(theme.s_restricted_title.as_ref())
+            RichText::new(theme.strings.restricted_title.as_ref())
                 .strong()
                 .color(theme.text),
         );
@@ -132,7 +132,7 @@ pub(crate) fn summary_tooltip(ui: &mut Ui, theme: &ProfTheme, cap: &Capture) {
     let total = cap.filtered_zones_total();
     if total.count > 0 {
         s.clear();
-        s.push_str(&theme.s_filtered_title);
+        s.push_str(&theme.strings.filtered_title);
         if let Some(min) = cap
             .recording_settings()
             .map(|r| r.min_zone_ns)
@@ -153,13 +153,14 @@ pub(crate) fn summary_tooltip(ui: &mut Ui, theme: &ProfTheme, cap: &Capture) {
         }
         more(ui, theme, per.len(), MAX_ROWS);
     }
-    ui.label(RichText::new(theme.s_restricted_note.as_ref()).color(theme.text_weak));
+    ui.label(RichText::new(theme.strings.restricted_note.as_ref()).color(theme.text_weak));
 }
 
 fn more(ui: &mut Ui, theme: &ProfTheme, len: usize, shown: usize) {
     if len > shown {
         ui.label(
-            RichText::new(format!("{} {}", theme.s_and_more, len - shown)).color(theme.text_weak),
+            RichText::new(format!("{} {}", theme.strings.and_more, len - shown))
+                .color(theme.text_weak),
         );
     }
 }

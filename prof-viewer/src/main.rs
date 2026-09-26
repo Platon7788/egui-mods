@@ -29,6 +29,12 @@
 //!   ждёт; старая символизация после «Применить» освобождается тоже в
 //!   фоне.
 //!
+//! - **Язык** интерфейса — RU/EN (переключатель в верхней полосе, ключ
+//!   `language` в настройках): строки вьюера ([`lang`], `tr!`) и панели
+//!   (`egui_prof::ProfStrings`).
+//! - Загрузка, сохранение и экспорт — в фоне через `egui_prof::ProfIo`
+//!   (итог — событием готовности).
+//!
 //! Вид новых вкладок — `PROF_VIEWER_VIEW` (`timeline`, `flame`, `stats`,
 //! `tree`, `messages`, `insights`, `find`, `compare`, `locks`, `memory`,
 //! `source`); раздел вида «Память» — `PROF_VIEWER_MEMORY_TAB`
@@ -46,6 +52,7 @@
 
 #![forbid(unsafe_code)]
 
+mod lang;
 mod settings;
 
 use std::path::{Path, PathBuf};
@@ -56,6 +63,7 @@ use std::time::Duration;
 
 use eframe::egui;
 use egui::{Id, RichText};
+use egui_prof::ProfIo;
 use egui_prof::prof_symbols::{ErrorKind, ModuleState, SymbolError, SymbolSource};
 use egui_prof::{
     HotStacksQuery, MemoryTab, ProfConfig, ProfEvents, ProfState, ProfSymbols, ProfTheme, ProfView,
@@ -63,6 +71,7 @@ use egui_prof::{
 };
 use egui_tabs::{TabControl, TabControlConfig, TabItem, TabStatus};
 use egui_theme_kit::ThemePack;
+use lang::Lang;
 use prof_core::Capture;
 use settings::Settings;
 
@@ -226,51 +235,67 @@ fn stacked_zone(cap: &Capture, name: &str) -> Option<(prof_core::ZoneRef, prof_c
     best.map(|z| (z, loc))
 }
 
-/// Состояние символов модуля по-русски (строка статуса и диалог).
-fn module_state_text(state: &ModuleState) -> (String, bool) {
+/// Состояние символов модуля (строка статуса и диалог).
+fn module_state_text(state: &ModuleState, l: Lang) -> (String, bool) {
     match state {
-        ModuleState::Pending => ("загружается".to_owned(), true),
+        ModuleState::Pending => (tr!(l, "загружается", "loading").to_owned(), true),
         ModuleState::Loaded { source, note } => {
             let mut s = match source {
                 SymbolSource::Pdb(p) => format!("PDB {p}"),
                 SymbolSource::Dwarf(p) => format!("DWARF {p}"),
-                SymbolSource::Exports => "только экспорт".to_owned(),
-                SymbolSource::SymbolTable(p) => format!("таблица символов {p}"),
+                SymbolSource::Exports => tr!(l, "только экспорт", "exports only").to_owned(),
+                SymbolSource::SymbolTable(p) => {
+                    format!("{} {p}", tr!(l, "таблица символов", "symbol table"))
+                }
                 other => format!("{other:?}"),
             };
             if let Some(n) = note {
                 s.push_str(" · ");
-                s.push_str(&symbol_error_text(n));
+                s.push_str(&symbol_error_text(n, l));
             }
             (s, note.is_none())
         }
-        ModuleState::Failed(e) => (symbol_error_text(e), false),
+        ModuleState::Failed(e) => (symbol_error_text(e, l), false),
         other => (format!("{other:?}"), false),
     }
 }
 
 /// Идентичность сборки модуля из записи (`DefModule`): `pdb:<GUID+age>`,
 /// `build-id:<hex>` — по ней ищутся символы именно этой сборки.
-fn identity_text(id: &prof_core::ModuleIdentity) -> String {
+fn identity_text(id: &prof_core::ModuleIdentity, l: Lang) -> String {
     if id.is_known() {
-        format!("сборка {id}")
+        format!("{} {id}", tr!(l, "сборка", "build"))
     } else {
-        "сборка неизвестна".to_owned()
+        tr!(l, "сборка неизвестна", "build unknown").to_owned()
     }
 }
 
-/// Причина без символов по-русски, с путём.
-fn symbol_error_text(e: &SymbolError) -> String {
+/// Причина без символов, с путём.
+fn symbol_error_text(e: &SymbolError, l: Lang) -> String {
     let head = match e.kind() {
-        ErrorKind::ModuleNotFound => "файл модуля не найден",
-        ErrorKind::ModuleMismatch => "файл модуля — другая сборка",
-        ErrorKind::PdbNotFound => "PDB не найден",
-        ErrorKind::PdbMismatch => "PDB не совпадает (GUID/age)",
-        ErrorKind::BuildMismatch => "файл символов — другая сборка",
-        ErrorKind::PathRejected => "путь из записи отвергнут (сеть/устройство)",
-        ErrorKind::NoDebugInfo => "нет отладочной информации",
-        ErrorKind::NoSymbol => "нет символа",
-        _ => "ошибка символов",
+        ErrorKind::ModuleNotFound => tr!(l, "файл модуля не найден", "module file not found"),
+        ErrorKind::ModuleMismatch => {
+            tr!(
+                l,
+                "файл модуля — другая сборка",
+                "module file is a different build"
+            )
+        }
+        ErrorKind::PdbNotFound => tr!(l, "PDB не найден", "PDB not found"),
+        ErrorKind::PdbMismatch => tr!(l, "PDB не совпадает (GUID/age)", "PDB mismatch (GUID/age)"),
+        ErrorKind::BuildMismatch => tr!(
+            l,
+            "файл символов — другая сборка",
+            "symbol file is a different build"
+        ),
+        ErrorKind::PathRejected => tr!(
+            l,
+            "путь из записи отвергнут (сеть/устройство)",
+            "path from the recording rejected (network/device)"
+        ),
+        ErrorKind::NoDebugInfo => tr!(l, "нет отладочной информации", "no debug info"),
+        ErrorKind::NoSymbol => tr!(l, "нет символа", "no symbol"),
+        _ => tr!(l, "ошибка символов", "symbol error"),
     };
     let detail = match e {
         SymbolError::ModuleNotFound { path }
@@ -308,10 +333,8 @@ fn mark_shown(tabs: &mut TabControl<Tab>) {
     }
 }
 
-/// Итог фоновой операции.
+/// Итог диалога выбора файла (загрузки и сохранения — `ProfIo`).
 enum Done {
-    Loaded(PathBuf, Result<Box<Capture>, String>, Purpose),
-    Saved(PathBuf, Result<(), String>),
     /// Диалог выбора файла закрыт (`None` — отмена).
     Picked(Pick, Option<PathBuf>),
 }
@@ -371,13 +394,15 @@ fn drop_in_background<T: Send + 'static>(value: T) {
     }
 }
 
-/// Зачем загружали файл.
-#[derive(Copy, Clone, PartialEq, Eq)]
+/// Зачем фоновая операция `ProfIo` (метка итога).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Purpose {
-    /// Новая вкладка.
+    /// Загрузка: новая вкладка.
     Open,
-    /// База сравнения для вкладки.
+    /// Загрузка: база сравнения для вкладки.
     Baseline(egui_tabs::TabId),
+    /// Сохранение или экспорт.
+    Save,
 }
 
 /// Действие диалога «Пути символов».
@@ -420,7 +445,8 @@ struct Viewer {
     theme: ProfTheme,
     done_tx: Sender<Done>,
     done_rx: Receiver<Done>,
-    busy: usize,
+    /// Фоновые загрузка, сохранение и экспорт; метка — зачем.
+    io: ProfIo<Purpose>,
     status: String,
     /// Проверочный снимок окна: путь и момент (`ctx` time).
     screenshot: Option<(PathBuf, f64)>,
@@ -440,10 +466,26 @@ impl Viewer {
             Ok(s) => (s, None),
             Err(e) => (Settings::default(), Some(e)),
         };
+        let l = settings.language;
         let status = settings_error
             .as_ref()
-            .map(|e| format!("настройки не прочитаны (по умолчанию): {e}"))
+            .map(|e| {
+                format!(
+                    "{}: {}",
+                    tr!(
+                        l,
+                        "настройки не прочитаны (по умолчанию)",
+                        "settings not read (defaults)"
+                    ),
+                    e.message(l)
+                )
+            })
             .unwrap_or_default();
+        let settings_error = settings_error.map(|e| e.message(l));
+        // Итоги загрузок и сохранений — кадр корневого вьюпорта (вкладки
+        // рисуются в нём).
+        let io = ProfIo::new();
+        io.set_repaint(ctx, egui::ViewportId::ROOT);
         let mut v = Self {
             #[cfg(windows)]
             server: None,
@@ -463,10 +505,11 @@ impl Viewer {
             #[cfg(windows)]
             known: std::collections::HashSet::new(),
             pack,
-            theme: egui_theme_kit::widgets::prof_theme(&pack.palette),
+            theme: egui_theme_kit::widgets::prof_theme(&pack.palette)
+                .with_strings(l.prof_strings()),
             done_tx,
             done_rx,
-            busy: 0,
+            io,
             status,
             screenshot: std::env::var_os("PROF_VIEWER_SCREENSHOT").map(|p| {
                 let after = std::env::var("PROF_VIEWER_SCREENSHOT_AFTER_MS")
@@ -480,9 +523,63 @@ impl Viewer {
         v.rebuild_symbols();
         v.start_server(ctx);
         for f in files {
-            v.load(ctx, f, Purpose::Open);
+            v.load(f, Purpose::Open);
         }
         v
+    }
+
+    /// Язык интерфейса.
+    fn lang(&self) -> Lang {
+        self.settings.language
+    }
+
+    /// Сменить язык: вьюер и строки панели сразу, в файл настроек — тоже
+    /// сразу (атомарно; ошибка — в статус).
+    fn set_lang(&mut self, lang: Lang) {
+        if lang == self.settings.language {
+            return;
+        }
+        self.settings.language = lang;
+        if let Some(d) = &mut self.dialog {
+            d.language = lang;
+        }
+        self.theme = egui_theme_kit::widgets::prof_theme(&self.pack.palette)
+            .with_strings(lang.prof_strings());
+        self.persist_settings();
+    }
+
+    /// Записать настройки в файл (непрочитанный прежний — сперва в
+    /// `.bak`); итог — в статус.
+    fn persist_settings(&mut self) {
+        let l = self.lang();
+        let saved = if self.settings_error.is_some() {
+            self.settings.save_replacing(&self.settings_path)
+        } else {
+            self.settings.save(&self.settings_path).map(|()| None)
+        };
+        self.status = match saved {
+            Ok(bak) => {
+                self.settings_error = None;
+                match bak {
+                    Some(b) => format!(
+                        "{}: {} ({} — {})",
+                        tr!(l, "настройки", "settings"),
+                        self.settings_path.display(),
+                        tr!(l, "прежний файл", "previous file"),
+                        b.display()
+                    ),
+                    None => format!(
+                        "{}: {}",
+                        tr!(l, "настройки", "settings"),
+                        self.settings_path.display()
+                    ),
+                }
+            }
+            Err(e) => format!(
+                "{}: {e}",
+                tr!(l, "настройки не сохранены", "settings not saved")
+            ),
+        };
     }
 
     /// Символизация по настройкам — всем вкладкам. Прежняя освобождается в
@@ -519,7 +616,9 @@ impl Viewer {
         }
         match spawn_picker(ctx, self.done_tx.clone(), pick) {
             Ok(()) => self.picking = true,
-            Err(e) => self.status = format!("диалог: {e}"),
+            Err(e) => {
+                self.status = format!("{}: {e}", tr!(self.lang(), "диалог", "dialog"));
+            }
         }
     }
 
@@ -543,14 +642,23 @@ impl Viewer {
 
     #[cfg(not(windows))]
     fn start_server(&mut self, _ctx: &egui::Context) {
-        self.lobby_error = Some("живые сессии — только Windows (xshm)".into());
+        self.lobby_error = Some(
+            tr!(
+                self.lang(),
+                "живые сессии — только Windows (xshm)",
+                "live sessions — Windows only (xshm)"
+            )
+            .into(),
+        );
     }
 
     fn set_pack(&mut self, ctx: &egui::Context, pack: &'static ThemePack) {
         self.pack = pack;
         pack.apply(ctx);
         self.tabs.theme = egui_theme_kit::widgets::tab_theme(&pack.palette);
-        self.theme = egui_theme_kit::widgets::prof_theme(&pack.palette);
+        // Мост палитры строки не трогает: язык ставит вьюер.
+        self.theme = egui_theme_kit::widgets::prof_theme(&pack.palette)
+            .with_strings(self.lang().prof_strings());
     }
 
     /// Новые сессии лобби — вкладками (подписка на публикацию снимков).
@@ -577,7 +685,13 @@ impl Viewer {
                 ..ProfConfig::default()
             };
             let title = format!("{} · {}", s.name(), s.pid());
-            let tooltip = format!("{}\nPID {} · лобби {}", s.name(), s.pid(), self.lobby);
+            let tooltip = format!(
+                "{}\nPID {} · {} {}",
+                s.name(),
+                s.pid(),
+                tr!(self.lang(), "лобби", "lobby"),
+                self.lobby
+            );
             let state = self.tab_state();
             let id = self.tabs.add(Tab {
                 title,
@@ -592,31 +706,13 @@ impl Viewer {
         }
     }
 
-    /// Загрузить файл в фоне.
-    fn load(&mut self, ctx: &egui::Context, path: PathBuf, purpose: Purpose) {
-        self.busy += 1;
-        self.status = format!("загрузка {}…", path.display());
-        let (tx, ctx) = (self.done_tx.clone(), ctx.clone());
-        let shown = path.display().to_string();
-        // Поток вьюера — внутренний для учёта памяти (вьюер, собранный с
-        // `prof-alloc`, не пишет себя в свой учёт — как и его кадр).
-        let spawned = prof_core::mem::spawn_internal(
-            std::thread::Builder::new().name("prof-viewer-load".into()),
-            move || {
-                let res = std::fs::read(&path)
-                    .map_err(|e| e.to_string())
-                    .and_then(|b| {
-                        prof_core::export::load_capture(&b)
-                            .map(Box::new)
-                            .map_err(|e| e.to_string())
-                    });
-                let _ = tx.send(Done::Loaded(path, res, purpose));
-                ctx.request_repaint();
-            },
-        );
-        if let Err(e) = spawned {
-            self.busy -= 1;
-            self.status = format!("загрузка {shown}: {e}");
+    /// Загрузить файл в фоне (`egui_prof::ProfIo`; итог — событием
+    /// готовности, [`Viewer::poll_done`]).
+    fn load(&mut self, path: PathBuf, purpose: Purpose) {
+        let l = self.lang();
+        self.status = format!("{} {}…", tr!(l, "загрузка", "loading"), path.display());
+        if let Err(e) = self.io.load(path.clone(), purpose) {
+            self.status = format!("{} {}: {e}", tr!(l, "загрузка", "loading"), path.display());
         }
     }
 
@@ -626,89 +722,78 @@ impl Viewer {
     }
 
     /// Записать снимок в `path` в фоне (`.prof` или Chrome Trace).
-    fn save_to(&mut self, ctx: &egui::Context, path: PathBuf, capture: Arc<Capture>, chrome: bool) {
-        self.busy += 1;
-        self.status = format!("сохранение {}…", path.display());
-        let (tx, ctx) = (self.done_tx.clone(), ctx.clone());
-        let shown = path.display().to_string();
-        let spawned = prof_core::mem::spawn_internal(
-            std::thread::Builder::new().name("prof-viewer-save".into()),
-            move || {
-                let res = std::fs::File::create(&path)
-                    .and_then(|f| {
-                        let mut w = std::io::BufWriter::new(f);
-                        if chrome {
-                            prof_core::export::write_chrome_trace(&capture, &mut w)
-                        } else {
-                            prof_core::export::save_capture(&capture, &mut w)
-                        }
-                    })
-                    .map_err(|e| e.to_string());
-                let _ = tx.send(Done::Saved(path, res));
-                ctx.request_repaint();
-            },
-        );
-        if let Err(e) = spawned {
-            self.busy -= 1;
-            self.status = format!("сохранение {shown}: {e}");
+    fn save_to(&mut self, path: PathBuf, capture: Arc<Capture>, chrome: bool) {
+        let l = self.lang();
+        self.status = format!("{} {}…", tr!(l, "сохранение", "saving"), path.display());
+        let started = if chrome {
+            self.io
+                .export_chrome_trace(capture, path.clone(), Purpose::Save)
+        } else {
+            self.io.save(capture, path.clone(), Purpose::Save)
+        };
+        if let Err(e) = started {
+            self.status = format!("{} {}: {e}", tr!(l, "сохранение", "saving"), path.display());
         }
     }
 
-    fn poll_done(&mut self, ctx: &egui::Context) {
-        while let Ok(done) = self.done_rx.try_recv() {
-            if let Done::Picked(pick, path) = done {
-                self.picking = false;
-                self.picked(ctx, pick, path);
+    /// Итоги в кадре, заказанном событием: закрытые диалоги выбора файла
+    /// и завершённые загрузки / сохранения (`ProfIo::take_done`).
+    fn poll_done(&mut self) {
+        while let Ok(Done::Picked(pick, path)) = self.done_rx.try_recv() {
+            self.picking = false;
+            self.picked(pick, path);
+        }
+        let l = self.lang();
+        for done in self.io.take_done() {
+            let shown = done.path.display().to_string();
+            if let Some(e) = done.error() {
+                self.status = format!("{shown}: {e}");
                 continue;
             }
-            self.busy = self.busy.saturating_sub(1);
-            match done {
-                Done::Loaded(path, Ok(capture), Purpose::Open) => {
-                    self.status = format!("открыт {}", path.display());
-                    let title = path.file_name().map_or_else(
-                        || path.display().to_string(),
-                        |n| n.to_string_lossy().into_owned(),
-                    );
+            match (done.tag, done.capture()) {
+                (Purpose::Open, Some(capture)) => {
+                    self.status = format!("{} {shown}", tr!(l, "открыт", "opened"));
+                    let title = done
+                        .path
+                        .file_name()
+                        .map_or_else(|| shown.clone(), |n| n.to_string_lossy().into_owned());
                     let state = self.tab_state();
-                    let id = self.tabs.add(Tab::file(
-                        title,
-                        path.display().to_string(),
-                        Arc::from(capture),
-                        state,
-                    ));
+                    let id = self
+                        .tabs
+                        .add(Tab::file(title, shown, Arc::clone(capture), state));
                     self.tabs.set_active(id);
                 }
-                Done::Loaded(path, Ok(capture), Purpose::Baseline(tab)) => {
-                    let label = path.display().to_string();
+                (Purpose::Baseline(tab), Some(capture)) => {
                     self.status = match self.tabs.get_mut(tab) {
                         Some(tab) => {
-                            tab.state.set_baseline(Some((Arc::from(capture), label)));
-                            format!("база сравнения: {}", path.display())
+                            tab.state
+                                .set_baseline(Some((Arc::clone(capture), shown.clone())));
+                            format!("{}: {shown}", tr!(l, "база сравнения", "baseline"))
                         }
-                        None => format!("база не применена — вкладка закрыта: {}", path.display()),
+                        None => format!(
+                            "{}: {shown}",
+                            tr!(
+                                l,
+                                "база не применена — вкладка закрыта",
+                                "baseline not applied — the tab is closed"
+                            )
+                        ),
                     };
                 }
-                Done::Loaded(path, Err(e), _) => {
-                    self.status = format!("{}: {e}", path.display());
+                _ => {
+                    self.status = format!("{} {shown}", tr!(l, "сохранён", "saved"));
                 }
-                Done::Saved(path, res) => {
-                    self.status = match res {
-                        Ok(()) => format!("сохранён {}", path.display()),
-                        Err(e) => format!("{}: {e}", path.display()),
-                    };
-                }
-                Done::Picked(..) => {}
             }
         }
     }
 
     /// Итог диалога выбора файла.
-    fn picked(&mut self, ctx: &egui::Context, pick: Pick, path: Option<PathBuf>) {
+    fn picked(&mut self, pick: Pick, path: Option<PathBuf>) {
         let Some(path) = path else { return };
         match pick {
-            Pick::Open => self.load(ctx, path, Purpose::Open),
-            Pick::Baseline(tab) => self.load(ctx, path, Purpose::Baseline(tab)),
-            Pick::Save(capture, chrome) => self.save_to(ctx, path, capture, chrome),
+            Pick::Open => self.load(path, Purpose::Open),
+            Pick::Baseline(tab) => self.load(path, Purpose::Baseline(tab)),
+            Pick::Save(capture, chrome) => self.save_to(path, capture, chrome),
             Pick::CacheDir => {
                 if let Some(d) = &mut self.dialog {
                     d.cache_dir = path.display().to_string();
@@ -724,16 +809,20 @@ impl Viewer {
 
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        let l = self.lang();
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(!self.picking, egui::Button::new("Открыть…"))
+                .add_enabled(
+                    !self.picking,
+                    egui::Button::new(tr!(l, "Открыть…", "Open…")),
+                )
                 .clicked()
             {
                 self.pick(&ctx, Pick::Open);
             }
             let active = self.active_capture();
             ui.add_enabled_ui(active.is_some() && !self.picking, |ui| {
-                if ui.button("Сохранить…").clicked()
+                if ui.button(tr!(l, "Сохранить…", "Save…")).clicked()
                     && let Some(c) = active.clone()
                 {
                     self.save(&ctx, c, false);
@@ -769,12 +858,21 @@ impl Viewer {
             if let Some(tip) = self.modules_tooltip() {
                 resp.on_hover_text(tip);
             }
-            if ui.button("Пути символов…").clicked() {
+            if ui
+                .button(tr!(l, "Пути символов…", "Symbol paths…"))
+                .clicked()
+            {
                 self.dialog = Some(self.settings.clone());
             }
             ui.separator();
+            // Язык: вьюер и панель; сохраняется в настройки сразу.
+            let mut lang = l;
+            ui.selectable_value(&mut lang, Lang::Ru, "RU");
+            ui.selectable_value(&mut lang, Lang::En, "EN");
+            self.set_lang(lang);
+            ui.separator();
             ui.label(RichText::new(self.lobby_line()).color(self.theme.text_weak));
-            if self.busy > 0 {
+            if self.io.busy() > 0 {
                 ui.spinner();
             }
             ui.label(RichText::new(&self.status).color(self.theme.text_weak));
@@ -784,9 +882,13 @@ impl Viewer {
     /// Строка статуса символов: модули, ошибки, очередь; `false` — есть
     /// модули без символов.
     fn symbols_line(&self) -> (String, bool) {
+        let l = self.lang();
         let Some(s) = &self.symbols else {
-            let e = self.symbols_error.as_deref().unwrap_or("выключены");
-            return (format!("символы: {e}"), false);
+            let e = self
+                .symbols_error
+                .as_deref()
+                .unwrap_or(tr!(l, "выключены", "off"));
+            return (format!("{}: {e}", tr!(l, "символы", "symbols")), false);
         };
         let modules = s.modules();
         let loaded = modules
@@ -797,12 +899,24 @@ impl Viewer {
             .iter()
             .filter(|m| matches!(m.state, ModuleState::Failed(_)))
             .count();
-        let mut line = format!("символы: {loaded}/{} модулей", modules.len());
+        let mut line = format!(
+            "{}: {loaded}/{} {}",
+            tr!(l, "символы", "symbols"),
+            modules.len(),
+            tr!(l, "модулей", "modules")
+        );
         if failed > 0 {
-            line.push_str(&format!(" · без символов {failed}"));
+            line.push_str(&format!(
+                " · {} {failed}",
+                tr!(l, "без символов", "without symbols")
+            ));
         }
         if s.pending() > 0 {
-            line.push_str(&format!(" · в очереди {}", s.pending()));
+            line.push_str(&format!(
+                " · {} {}",
+                tr!(l, "в очереди", "queued"),
+                s.pending()
+            ));
         }
         (line, failed == 0)
     }
@@ -814,17 +928,22 @@ impl Viewer {
         if modules.is_empty() {
             return None;
         }
+        let l = self.lang();
         let mut t = String::new();
         for m in modules.iter().take(40) {
-            let (state, _) = module_state_text(&m.state);
+            let (state, _) = module_state_text(&m.state, l);
             t.push_str(&format!(
                 "{} — {state} · {}\n",
                 m.module.file_name(),
-                identity_text(&m.module.identity)
+                identity_text(&m.module.identity, l)
             ));
         }
         if modules.len() > 40 {
-            t.push_str(&format!("… ещё {}", modules.len() - 40));
+            t.push_str(&format!(
+                "… {} {}",
+                tr!(l, "ещё", "more"),
+                modules.len() - 40
+            ));
         }
         Some(t)
     }
@@ -842,7 +961,9 @@ impl Viewer {
             .as_ref()
             .map(|s| s.modules())
             .unwrap_or_default();
-        egui::Window::new("Пути символов")
+        let l = self.lang();
+        egui::Window::new(tr!(l, "Пути символов", "Symbol paths"))
+            .id(egui::Id::new("prof-viewer-symbol-paths"))
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
@@ -855,31 +976,18 @@ impl Viewer {
                     &self.settings_path,
                     self.settings_error.as_deref(),
                     self.picking,
+                    l,
                 );
             });
         match action {
             DialogAction::Apply => {
-                self.settings = draft.clone().cleaned();
+                // Язык — текущий (переключатель полосы), не черновика.
+                self.settings = Settings {
+                    language: self.settings.language,
+                    ..draft.clone().cleaned()
+                };
                 // Непрочитанный файл не затирается молча: сперва копия.
-                let saved = if self.settings_error.is_some() {
-                    self.settings.save_replacing(&self.settings_path)
-                } else {
-                    self.settings.save(&self.settings_path).map(|()| None)
-                };
-                self.status = match saved {
-                    Ok(bak) => {
-                        self.settings_error = None;
-                        match bak {
-                            Some(b) => format!(
-                                "настройки: {} (прежний файл — {})",
-                                self.settings_path.display(),
-                                b.display()
-                            ),
-                            None => format!("настройки: {}", self.settings_path.display()),
-                        }
-                    }
-                    Err(e) => format!("настройки не сохранены: {e}"),
-                };
+                self.persist_settings();
                 self.rebuild_symbols();
                 self.dialog = Some(self.settings.clone());
             }
@@ -905,7 +1013,7 @@ impl Viewer {
 
     fn lobby_line(&self) -> String {
         if let Some(e) = &self.lobby_error {
-            return format!("лобби {}: {e}", self.lobby);
+            return format!("{} {}: {e}", tr!(self.lang(), "лобби", "lobby"), self.lobby);
         }
         #[cfg(windows)]
         if let Some(s) = &self.server {
@@ -914,7 +1022,13 @@ impl Viewer {
                 .iter()
                 .filter(|x| x.status() == prof_shm::SessionStatus::Streaming)
                 .count();
-            return format!("лобби {} · приложений {live}", self.lobby);
+            let l = self.lang();
+            return format!(
+                "{} {} · {} {live}",
+                tr!(l, "лобби", "lobby"),
+                self.lobby,
+                tr!(l, "приложений", "apps")
+            );
         }
         String::new()
     }
@@ -945,10 +1059,21 @@ impl Viewer {
         mark_shown(&mut self.tabs);
         let Some(active) = self.tabs.active() else {
             ui.centered_and_justified(|ui| {
+                let l = self.lang();
                 ui.label(
                     RichText::new(format!(
-                        "Нет вкладок.\nПриложение с prof_shm::ShmProducer (лобби «{}») появится здесь само;\nили «Открыть…» файл .prof.",
-                        self.lobby
+                        "{}{}{}",
+                        tr!(
+                            l,
+                            "Нет вкладок.\nПриложение с prof_shm::ShmProducer (лобби «",
+                            "No tabs.\nAn app with prof_shm::ShmProducer (lobby “"
+                        ),
+                        self.lobby,
+                        tr!(
+                            l,
+                            "») появится здесь само;\nили «Открыть…» файл .prof.",
+                            "”) appears here by itself;\nor “Open…” a .prof file."
+                        )
                     ))
                     .color(self.theme.text_weak),
                 );
@@ -1010,7 +1135,10 @@ impl Viewer {
             if let Some((id, state)) = ev.callsite_state
                 && let Err(e) = s.send_control(prof_shm::Control::CallsiteState(id, state))
             {
-                self.status = format!("команда не отправлена: {e}");
+                self.status = format!(
+                    "{}: {e}",
+                    tr!(self.lang(), "команда не отправлена", "command not sent")
+                );
             }
         }
         if let Some(jump) = &ev.source_jump
@@ -1019,6 +1147,7 @@ impl Viewer {
                 &jump.file,
                 jump.line,
                 jump.column,
+                self.lang(),
             )
         {
             self.status = format!("IDE: {e}");
@@ -1080,7 +1209,7 @@ impl eframe::App for Viewer {
         // его самого), не пишет свой кадр в учёт памяти.
         let _quiet = prof_core::mem::quiet();
         self.screenshot(&ui.ctx().clone());
-        self.poll_done(&ui.ctx().clone());
+        self.poll_done();
         #[cfg(windows)]
         self.sync_sessions(&ui.ctx().clone());
         egui::Frame::new()
@@ -1100,12 +1229,19 @@ fn settings_ui(
     settings_path: &Path,
     load_error: Option<&str>,
     picking: bool,
+    l: Lang,
 ) -> DialogAction {
     let mut action = DialogAction::None;
     if let Some(e) = load_error {
         ui.label(
             RichText::new(format!(
-                "Файл настроек не прочитан: {e}. Показаны умолчания; «Применить» сохранит прежний файл рядом (.bak) и перезапишет его."
+                "{}: {e}. {}",
+                tr!(l, "Файл настроек не прочитан", "Settings file not read"),
+                tr!(
+                    l,
+                    "Показаны умолчания; «Применить» сохранит прежний файл рядом (.bak) и перезапишет его.",
+                    "Showing defaults; “Apply” keeps the previous file alongside (.bak) and overwrites it."
+                )
             ))
             .color(ui.visuals().warn_fg_color),
         );
@@ -1115,41 +1251,71 @@ fn settings_ui(
         .auto_shrink([false, true])
         .max_height(ui.available_height() - 36.0)
         .show(ui, |ui| {
-            ui.strong("Каталоги символов");
+            ui.strong(tr!(l, "Каталоги символов", "Symbol directories"));
             ui.label(
-                RichText::new(
+                RichText::new(tr!(
+                    l,
                     "PDB ищется по пути из модуля, рядом с модулем, затем здесь (плоско и symbol store) и в кэше",
-                )
+                    "A PDB is looked up at the path from the module, next to the module, then here (flat and symbol store) and in the cache"
+                ))
                 .weak(),
             );
-            if edit_list(ui, "sym-path", &mut draft.symbol_paths, Some(picking)) {
+            if edit_list(ui, "sym-path", &mut draft.symbol_paths, Some(picking), l) {
                 action = DialogAction::PickSymbolDir;
             }
             ui.horizontal(|ui| {
-                ui.label("Кэш символов");
+                ui.label(tr!(l, "Кэш символов", "Symbol cache"));
                 ui.add(egui::TextEdit::singleline(&mut draft.cache_dir).desired_width(420.0));
                 if ui
-                    .add_enabled(!picking, egui::Button::new("Выбрать…"))
+                    .add_enabled(!picking, egui::Button::new(tr!(l, "Выбрать…", "Choose…")))
                     .clicked()
                 {
                     action = DialogAction::PickCacheDir;
                 }
             });
-            ui.checkbox(&mut draft.use_env, "_NT_SYMBOL_PATH (только локальные каталоги)");
+            ui.checkbox(
+                &mut draft.use_env,
+                tr!(
+                    l,
+                    "_NT_SYMBOL_PATH (только локальные каталоги)",
+                    "_NT_SYMBOL_PATH (local directories only)"
+                ),
+            );
             ui.separator();
             let available = cfg!(feature = "symbol-server");
             ui.add_enabled_ui(available, |ui| {
-                ui.checkbox(&mut draft.symbol_server, "Symbol server (сеть, загрузка PDB в кэш)");
+                ui.checkbox(
+                    &mut draft.symbol_server,
+                    tr!(
+                        l,
+                        "Symbol server (сеть, загрузка PDB в кэш)",
+                        "Symbol server (network, downloads PDBs to the cache)"
+                    ),
+                );
                 if draft.symbol_server {
-                    let _ = edit_list(ui, "sym-server", &mut draft.servers, None);
+                    let _ = edit_list(ui, "sym-server", &mut draft.servers, None, l);
                 }
             });
             if !available {
-                ui.label(RichText::new("собрано без фичи symbol-server — сеть недоступна").weak());
+                ui.label(
+                    RichText::new(tr!(
+                        l,
+                        "собрано без фичи symbol-server — сеть недоступна",
+                        "built without the symbol-server feature — no network"
+                    ))
+                    .weak(),
+                );
             }
             ui.separator();
-            ui.strong("Переотображение путей исходников");
-            ui.label(RichText::new("сборка с другой машины: префикс пути в символах → каталог здесь").weak());
+            ui.strong(tr!(l, "Переотображение путей исходников", "Source path remapping"));
+            ui.label(
+                RichText::new(tr!(
+                    l,
+                    "сборка с другой машины: префикс пути в символах → каталог здесь",
+                    "a build from another machine: path prefix in the symbols → directory here"
+                ))
+                .weak(),
+            );
             let mut remove = None;
             for (i, (from, to)) in draft.source_map.iter_mut().enumerate() {
                 ui.horizontal(|ui| {
@@ -1164,41 +1330,48 @@ fn settings_ui(
             if let Some(i) = remove {
                 draft.source_map.remove(i);
             }
-            if ui.button("+ правило").clicked() {
+            if ui.button(tr!(l, "+ правило", "+ rule")).clicked() {
                 draft.source_map.push((String::new(), String::new()));
             }
             ui.separator();
             ui.horizontal(|ui| {
-                ui.label("Команда IDE");
+                ui.label(tr!(l, "Команда IDE", "IDE command"));
                 ui.add(
                     egui::TextEdit::singleline(&mut draft.ide_command)
                         .desired_width(420.0)
-                        .hint_text("code -g {file}:{line}:{column} — пусто: системная ассоциация"),
+                        .hint_text(tr!(
+                            l,
+                            "code -g {file}:{line}:{column} — пусто: системная ассоциация",
+                            "code -g {file}:{line}:{column} — empty: system association"
+                        )),
                 );
             });
             ui.separator();
-            ui.strong(format!("Модули ({})", modules.len()));
+            ui.strong(format!("{} ({})", tr!(l, "Модули", "Modules"), modules.len()));
             egui::Grid::new("sym-modules").striped(true).show(ui, |ui| {
                 for m in modules {
-                    let (state, ok) = module_state_text(&m.state);
+                    let (state, ok) = module_state_text(&m.state, l);
                     ui.label(m.module.file_name());
                     let text = RichText::new(state);
                     ui.label(if ok { text } else { text.color(ui.visuals().warn_fg_color) })
                         .on_hover_text(m.module.path.as_ref());
-                    ui.label(RichText::new(identity_text(&m.module.identity)).weak());
+                    ui.label(RichText::new(identity_text(&m.module.identity, l)).weak());
                     ui.end_row();
                 }
             });
         });
     ui.separator();
     ui.horizontal(|ui| {
-        if ui.button("Применить").clicked() {
+        if ui.button(tr!(l, "Применить", "Apply")).clicked() {
             action = DialogAction::Apply;
         }
-        if ui.button("Сбросить кэш символов").clicked() {
+        if ui
+            .button(tr!(l, "Сбросить кэш символов", "Clear symbol cache"))
+            .clicked()
+        {
             action = DialogAction::ClearCache;
         }
-        if ui.button("Закрыть").clicked() {
+        if ui.button(tr!(l, "Закрыть", "Close")).clicked() {
             action = DialogAction::Close;
         }
         ui.label(RichText::new(settings_path.display().to_string()).weak());
@@ -1213,6 +1386,7 @@ fn edit_list(
     salt: &str,
     items: &mut Vec<String>,
     folders: Option<bool>,
+    l: Lang,
 ) -> bool {
     let mut pick = false;
     let mut remove = None;
@@ -1235,7 +1409,10 @@ fn edit_list(
         }
         if let Some(picking) = folders
             && ui
-                .add_enabled(!picking, egui::Button::new("Добавить каталог…"))
+                .add_enabled(
+                    !picking,
+                    egui::Button::new(tr!(l, "Добавить каталог…", "Add directory…")),
+                )
                 .clicked()
         {
             pick = true;
@@ -1318,21 +1495,29 @@ mod tests {
     #[test]
     fn module_identity_is_shown_in_status() {
         assert_eq!(
-            identity_text(&prof_core::ModuleIdentity::Unknown),
+            identity_text(&prof_core::ModuleIdentity::Unknown, Lang::Ru),
             "сборка неизвестна"
+        );
+        assert_eq!(
+            identity_text(&prof_core::ModuleIdentity::Unknown, Lang::En),
+            "build unknown"
         );
         let id = prof_core::ModuleIdentity::Pdb {
             guid: [0x11; 16],
             age: 3,
         };
-        let t = identity_text(&id);
+        let t = identity_text(&id, Lang::Ru);
         assert!(t.starts_with("сборка pdb:") && t.ends_with('3'), "{t}");
         let e = SymbolError::BuildMismatch {
             path: r"C:\app\app.pdb".into(),
         };
         assert_eq!(
-            symbol_error_text(&e),
+            symbol_error_text(&e, Lang::Ru),
             r"файл символов — другая сборка: C:\app\app.pdb"
+        );
+        assert_eq!(
+            symbol_error_text(&e, Lang::En),
+            r"symbol file is a different build: C:\app\app.pdb"
         );
     }
 
@@ -1496,7 +1681,7 @@ mod tests {
         let mut action = DialogAction::None;
         let mut frame = |rig: &Rig, draft: &mut Settings, events| {
             rig.frame(events, |ui| {
-                action = settings_ui(ui, draft, &modules, &path, None, false);
+                action = settings_ui(ui, draft, &modules, &path, None, false, Lang::Ru);
             })
         };
         let out = frame(&rig, &mut draft, vec![]);
@@ -1535,5 +1720,83 @@ mod tests {
         assert_eq!(action, DialogAction::Apply);
         // Пустой каталог уходит при применении.
         assert!(draft.clone().cleaned().symbol_paths.is_empty());
+    }
+
+    /// Английский диалог «Пути символов»: ни одной кириллической подписи.
+    #[test]
+    fn english_symbols_dialog_has_no_cyrillic() {
+        use egui_prof::prof_symbols::{ModuleInfo, ModuleStatus};
+        use egui_test_rig::Rig;
+
+        let rig = Rig::new([900.0, 900.0]);
+        let mut draft = Settings {
+            source_map: vec![("C:/a".into(), "D:/b".into())],
+            ..Settings::default()
+        };
+        let modules = vec![ModuleStatus {
+            module: ModuleInfo::new(r"C:\app\app.exe", 0x1000, 0x100),
+            state: ModuleState::Failed(SymbolError::PdbNotFound {
+                name: "app.pdb".into(),
+            }),
+        }];
+        let path = PathBuf::from("settings.txt");
+        let out = rig.frame(vec![], |ui| {
+            let _ = settings_ui(ui, &mut draft, &modules, &path, Some("x"), false, Lang::En);
+        });
+        assert!(out.has_text("Apply"), "{:?}", out.texts());
+        assert!(out.has_text("PDB not found: app.pdb"), "{:?}", out.texts());
+        for t in out.texts() {
+            assert!(lang::no_cyrillic(&t), "{t}");
+        }
+    }
+
+    /// Смена языка: строки панели сразу, настройка — в файл.
+    #[test]
+    fn language_switch_updates_panel_strings_and_persists() {
+        let ctx = egui::Context::default();
+        let dir = std::env::temp_dir().join(format!("prof-viewer-lang-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut v = Viewer::new(&ctx, "prof-viewer-test-lobby-lang".into(), Vec::new());
+        v.settings_path = dir.join("settings.txt");
+        v.settings_error = None;
+        // Язык из настроек пользователя может быть любым: сперва — русский.
+        v.set_lang(Lang::Ru);
+        assert_eq!(v.theme.strings, egui_prof::ProfStrings::ru());
+        v.set_lang(Lang::En);
+        assert_eq!(v.theme.strings, egui_prof::ProfStrings::en());
+        assert_eq!(Settings::load(&v.settings_path).unwrap().language, Lang::En);
+        // Смена пакета тем язык не сбрасывает (мост строки не трогает).
+        let pack = egui_theme_kit::packs()[0];
+        v.set_pack(&ctx, pack);
+        assert_eq!(v.theme.strings, egui_prof::ProfStrings::en());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Загрузка файла — через `ProfIo`: событие готовности заказывает
+    /// кадр, кадр забирает итог и открывает вкладку.
+    #[test]
+    fn file_load_arrives_by_event_and_opens_a_tab() {
+        let (ctx, repaints) = counting_ctx();
+        let dir = std::env::temp_dir().join(format!("prof-viewer-io-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let file = dir.join("a.prof");
+        {
+            let mut f = std::fs::File::create(&file).unwrap();
+            prof_core::export::save_capture(&Capture::new(), &mut f).unwrap();
+        }
+        let mut v = Viewer::new(&ctx, "prof-viewer-test-lobby-io".into(), Vec::new());
+        let before = repaints.load(Ordering::Relaxed);
+        v.load(file.clone(), Purpose::Open);
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while v.io.busy() > 0 {
+            if repaints.load(Ordering::Relaxed) > before {
+                v.poll_done();
+            }
+            assert!(std::time::Instant::now() < deadline, "итог не пришёл");
+            std::thread::yield_now();
+        }
+        assert!(repaints.load(Ordering::Relaxed) > before, "кадр по событию");
+        assert_eq!(v.tabs.iter().count(), 1, "{}", v.status);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

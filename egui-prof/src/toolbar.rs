@@ -25,15 +25,15 @@ pub(crate) fn show(
 ) {
     ui.horizontal(|ui| {
         let pause = if st.paused {
-            &theme.s_resume
+            &theme.strings.resume
         } else {
-            &theme.s_pause
+            &theme.strings.pause
         };
         if ui.selectable_label(st.paused, pause.as_ref()).clicked() {
             st.paused = !st.paused;
             ev.pause_requested = Some(st.paused);
         }
-        if ui.button(theme.s_clear.as_ref()).clicked() {
+        if ui.button(theme.strings.clear.as_ref()).clicked() {
             ev.clear_requested = true;
             st.pick_zone(None, None, ev);
             // Очистка не уменьшает `generation` (он растёт при любом
@@ -42,19 +42,19 @@ pub(crate) fn show(
             st.clear_pending = true;
         }
         if ui
-            .selectable_label(st.follow, theme.s_follow.as_ref())
+            .selectable_label(st.follow, theme.strings.follow.as_ref())
             .clicked()
         {
             st.follow = !st.follow;
         }
-        if ui.button(theme.s_fit.as_ref()).clicked() && !cap.is_empty() {
+        if ui.button(theme.strings.fit.as_ref()).clicked() && !cap.is_empty() {
             st.fit(cap.start_ns(), cap.end_ns(), 0.0, cfg);
             ev.window_changed = Some(st.window());
         }
         ui.separator();
         let r = ui.add(
             TextEdit::singleline(&mut st.search)
-                .hint_text(theme.s_search_hint.to_string())
+                .hint_text(theme.strings.search_hint.to_string())
                 .desired_width(170.0),
         );
         st.search_rect = r.rect;
@@ -70,7 +70,7 @@ pub(crate) fn show(
                 .and_then(|f| cap.location(f.location()))
                 .map_or("—", |l| l.name.as_ref());
             egui::ComboBox::from_id_salt(id.with("frame-set"))
-                .selected_text(format!("{}: {current}", theme.s_frame_set))
+                .selected_text(format!("{}: {current}", theme.strings.frame_set))
                 .show_ui(ui, |ui| {
                     for fs in cap.frame_sets() {
                         let name = cap.location(fs.location()).map_or("?", |l| l.name.as_ref());
@@ -84,8 +84,8 @@ pub(crate) fn show(
                     }
                 });
         }
-        ui.menu_button(theme.s_threads.as_ref(), |ui| {
-            if ui.button(theme.s_show_all.as_ref()).clicked() {
+        ui.menu_button(theme.strings.threads.as_ref(), |ui| {
+            if ui.button(theme.strings.show_all.as_ref()).clicked() {
                 for p in &mut st.lanes {
                     p.hidden = false;
                 }
@@ -109,14 +109,20 @@ pub(crate) fn show(
             }
         });
         ui.separator();
-        if ui.button(theme.s_save.as_ref()).clicked() {
+        if ui.button(theme.strings.save.as_ref()).clicked() {
             ev.save_requested = true;
         }
-        if ui.button(theme.s_export.as_ref()).clicked() {
+        if ui.button(theme.strings.export.as_ref()).clicked() {
             ev.export_requested = true;
         }
         ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-            let key = (cap.generation(), cap.lanes().len());
+            // Набор строк — по адресу одной из них: смена языка (другой
+            // набор) пересобирает сводку.
+            let key = (
+                cap.generation(),
+                cap.lanes().len(),
+                theme.strings.zones.as_ptr() as usize,
+            );
             if st.info_key != key {
                 st.info_key = key;
                 st.info.clear();
@@ -124,21 +130,21 @@ pub(crate) fn show(
                 let _ = write!(
                     st.info,
                     " {} · {} {}",
-                    theme.s_zones,
+                    theme.strings.zones,
                     cap.lanes().len(),
-                    theme.s_threads_count
+                    theme.strings.threads_count
                 );
                 let dropped = cap.integrity().dropped_events;
                 if dropped > 0 {
-                    let _ = write!(st.info, " · {} {dropped}", theme.s_dropped);
+                    let _ = write!(st.info, " · {} {dropped}", theme.strings.dropped);
                 }
                 let (restricted, filtered) = recording::summary(cap);
                 st.info_restricted = restricted > 0 || filtered > 0;
                 if restricted > 0 {
-                    let _ = write!(st.info, " · {restricted} {}", theme.s_restricted);
+                    let _ = write!(st.info, " · {restricted} {}", theme.strings.restricted);
                 }
                 if filtered > 0 {
-                    let _ = write!(st.info, " · {} ", theme.s_filtered);
+                    let _ = write!(st.info, " · {} ", theme.strings.filtered);
                     write_count(
                         &mut st.info,
                         usize::try_from(filtered).unwrap_or(usize::MAX),
@@ -146,6 +152,9 @@ pub(crate) fn show(
                 }
             }
             let info = ui.label(RichText::new(st.info.as_str()).color(theme.text_weak));
+            if st.detached {
+                ui.label(RichText::new(theme.strings.panel_hidden.as_ref()).color(theme.msg_warn));
+            }
             if st.info_restricted {
                 info.on_hover_ui(|ui| recording::summary_tooltip(ui, theme, cap));
             }

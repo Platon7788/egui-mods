@@ -408,7 +408,7 @@ fn empty_capture_shows_placeholder() {
     let rig = Rig::new([800.0, 500.0]);
     let mut st = ProfState::new();
     let (out, ev) = frame(&rig, vec![], &cap, &cfg, &mut st);
-    assert!(out.has_text(&ProfTheme::dark().s_empty));
+    assert!(out.has_text(&ProfTheme::dark().strings.empty));
     assert_eq!(ev, egui_prof::ProfEvents::default());
     let _ = frame(&rig, hover(pos2(400.0, 300.0)), &cap, &cfg, &mut st);
 }

@@ -90,6 +90,52 @@ Repaints go to the panel's viewport (`request_repaint_after_for`), not the
 root one. An external window instead of an in-app panel: `prof-shm`
 (`ShmProducer`) + [`prof-viewer`](../prof-viewer).
 
+**Hide the panel without losing the history:** `panel.set_visible(false)`
+(with `with_live`) detaches the history from the profiler
+(`LiveCollector::detach`): the history stays (it can still be shown and
+saved), the profiler stops writing into it (an `on_demand` profiler with no
+other sink stops recording; `prof-shm` keeps receiving), and neither the
+ingest thread nor the UI wake up. `set_visible(true)` reattaches; the gap
+is marked on purpose — no lost blocks, no dangling zones, no false leaks —
+and shown on the timeline as a dimmed "history detached" band.
+`show` does not change the state; a hidden panel that is drawn anyway shows
+the frozen history with a "hidden: not recording" note. `is_visible()`;
+`set_visible` returns `false` (and does nothing) without a live collector.
+
+**Save / export / baseline in the background:** `panel.save_to(path)`
+(`.prof`), `panel.export_chrome_trace(path)` and `panel.load_baseline(path)`
+(becomes the comparison baseline by itself) run on a `prof-io` thread and
+return an `IoTicket`; the result (`IoDone { ticket, op, path, result }`)
+arrives in `ProfEvents::io` of the frame that the finished operation
+requested — no polling. The app only picks a path:
+
+```rust,no_run
+# fn pick() -> Option<std::path::PathBuf> { None }
+# fn demo(ui: &mut egui::Ui, panel: &mut egui_prof::ProfPanel) {
+let ev = panel.show(ui);
+if ev.save_requested && let Some(path) = pick() {
+    let _ = panel.save_to(path);
+}
+if ev.export_requested && let Some(path) = pick() {
+    let _ = panel.export_chrome_trace(path);
+}
+if ev.baseline_requested && let Some(path) = pick() {
+    let _ = panel.load_baseline(path);
+}
+for done in &ev.io {
+    if let Some(e) = done.error() {
+        eprintln!("{}: {e}", done.path.display());
+    }
+}
+# }
+```
+
+Writes go to `<path>.part` and are renamed over the target, so a failed
+save keeps the previous file. Without `ProfPanel` (several tabs, your own
+captures) use `ProfIo<T>` directly: `save` / `export_chrome_trace` / `load`
+with a caller tag `T`, `set_repaint(ctx, viewport)` (or `set_on_done`) for
+the completion event, `take_done()` in the frame, `busy()`.
+
 ### Pause
 
 Pause = `Collector::set_paused(true)`: the collector keeps draining the
@@ -131,7 +177,11 @@ shows how to enable them and computes nothing.
   growth without return ("floor" of the last 120 frames) — a link to the
   run; "unknown fate", "unknown because of losses" (blocks of a thread
   that lost events — neither leaks nor live memory), byte sampling and
-  integrity notes when present. Frees without a recorded allocation are
+  integrity notes when present. When memory events were lost (a thread's
+  ring overflowed, blocks lost in transport) a prominent warning heads the
+  summary and the Leaks tab — "Recording incomplete — events lost: N ·
+  leaks and totals are inaccurate" (hover: why and how to enlarge the
+  ring). Frees without a recorded allocation are
   split in two:
   - "freed, allocated before accounting started" (small, neutral,
     `MemIntegrity::pre_start_frees`) — blocks allocated before `install`,
@@ -486,10 +536,31 @@ independent — and anchored exactly at the cursor.
   the throttle (never a timer loop). A panic inside an analysis is caught:
   the view shows the error instead of "computing" forever.
 
+## Language
+
+UI strings live in `ProfStrings` (`ProfTheme::strings`), a Russian set
+`ProfStrings::ru()` (default) and a complete English one
+`ProfStrings::en()`: `ProfTheme::dark().english()` or
+`theme.with_strings(ProfStrings::en())`. Every field is a
+`Cow<'static, str>` (own translations:
+`ProfStrings { save: "Speichern…".into(), ..ProfStrings::en() }`); numbers,
+names and separators are inserted by the panel, names are quoted with the
+set's `quote_open` / `quote_close` (`quoted`). One macro declares each
+string with both translations, so a string without a translation does not
+compile; `ProfStrings::iter()` lists `(field, text)`. The palette bridge
+`egui_theme_kit::widgets::prof_theme` does not touch the strings. Tests:
+the English set has no Cyrillic, every view of the English panel paints no
+Cyrillic, and the crate's UI code has no Cyrillic literals outside the set
+(`tests/strings.rs`).
+
+**Migration:** the former `ProfTheme::s_*` fields moved to
+`ProfTheme::strings` without the prefix (`theme.s_save` →
+`theme.strings.save`; `s_self` → `strings.self_time`).
+
 ## Theming
 
-`ProfTheme::dark()` / `ProfTheme::light()`. All colors, fonts and UI
-strings (`Cow<'static, str>`) are fields, grouped into chrome (`bg`,
+`ProfTheme::dark()` / `ProfTheme::light()`. All colors and fonts are
+fields (UI strings — `strings: ProfStrings`, see «Language»), grouped into chrome (`bg`,
 `strip_bg`, `lane_*`, `text*`, `grid`, `separator`, `ruler_*`, `scroll_*`,
 `splitter`, `accent`, `range_fill`) and semantics (bar palette parameters
 `bar_saturation` / `bar_lightness` / `bar_lightness_jitter`, `bar_unknown`,
@@ -529,10 +600,12 @@ zero and negative values fall back to defaults; limits are ordered.
 (`SourceLink { location, file, line, function }`), `source_jump`
 (`SourceJump { file, line, column }` — open in an IDE), `window_changed`,
 `pause_requested`, `clear_requested`, `save_requested`
-(`prof_core::export::save_capture`), `export_requested`
-(`write_chrome_trace`), `view_changed`, `frame_selected`,
-`baseline_requested` (load a file → `ProfState::set_baseline`),
-`callsite_state` (call-site control from the zone menu while live).
+(`ProfPanel::save_to`, or `prof_core::export::save_capture`),
+`export_requested` (`ProfPanel::export_chrome_trace`), `view_changed`,
+`frame_selected`, `baseline_requested` (`ProfPanel::load_baseline`, or load
+a file → `ProfState::set_baseline`), `callsite_state` (call-site control
+from the zone menu while live), `io` (finished background save / export /
+baseline load of `ProfPanel`).
 
 ## Demo
 
@@ -543,8 +616,11 @@ cargo run -p egui-prof --example prof-demo --profile release-pdb -- --alloc   # 
 
 Worker pool with recursion, arguments, categories and explicit colors,
 200 tiny zones per job (LOD), plots, counters, messages of every level,
-two frame sets; dark/light switch; save and Chrome Trace export into the
-temp directory. Runs on `LiveCollector` (event-driven). `-- --shm` also
+two frame sets; dark/light switch, RU/EN switch (`ProfStrings`) and
+"Hide" (`ProfPanel::set_visible`: the history is detached, the gap shows as
+a band); save, Chrome Trace export and baseline load through the panel's
+background helpers into / from the temp directory. Runs on `ProfPanel`
+with `LiveCollector` (event-driven). `-- --shm` also
 streams the recording to `prof-viewer` over shared memory. `-- --alloc`
 turns on memory accounting (`prof_alloc::ProfAlloc` is the demo's global
 allocator with 12-frame stacks; without the flag each allocation costs one

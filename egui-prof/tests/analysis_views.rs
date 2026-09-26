@@ -93,7 +93,7 @@ fn insights_view_computes_in_background_and_links_jump() {
     let link = out
         .text_hits()
         .into_iter()
-        .find(|h| h.text.starts_with(theme.s_frame.as_ref()) && h.text.contains('#'))
+        .find(|h| h.text.starts_with(theme.strings.frame.as_ref()) && h.text.contains('#'))
         .unwrap_or_else(|| panic!("ссылка на кадр: {:?}", out.texts()));
     let before = st.window();
     let at = link.pos + link.galley.rect.center().to_vec2();
@@ -150,7 +150,7 @@ fn compare_view_finds_the_slowed_callsite_and_takes_current_as_baseline() {
     assert!(
         out.texts()
             .iter()
-            .any(|t| t == theme.s_baseline_prompt.as_ref()),
+            .any(|t| t == theme.strings.baseline_prompt.as_ref()),
         "без базы — подсказка"
     );
     st.set_baseline(Some((Arc::new(base), "base".into())));
@@ -165,11 +165,11 @@ fn compare_view_finds_the_slowed_callsite_and_takes_current_as_baseline() {
     assert!(
         out.texts()
             .iter()
-            .any(|t| t == theme.s_verdict_regression.as_ref())
+            .any(|t| t == theme.strings.verdict_regression.as_ref())
     );
 
     // «Текущая как база»: сравнение с самим собой — без регрессий.
-    let _ = click_text(&rig, &cap, &cfg, &mut st, &theme.s_baseline_current);
+    let _ = click_text(&rig, &cap, &cfg, &mut st, &theme.strings.baseline_current);
     assert!(st.baseline().is_some());
     let _ = settle(&rig, &cap, &cfg, &mut st);
     let diff = st.compare_diff().expect("пересчитано");
@@ -207,10 +207,10 @@ fn zone_menu_offers_callsite_control_only_for_live_data() {
         let has = out
             .texts()
             .iter()
-            .any(|t| t == theme.s_callsite_off.as_ref());
+            .any(|t| t == theme.strings.callsite_off.as_ref());
         assert_eq!(has, live, "управление записью — только для живых данных");
         if live {
-            let ev = click_text(&rig, &cap, &cfg, &mut st, &theme.s_callsite_off);
+            let ev = click_text(&rig, &cap, &cfg, &mut st, &theme.strings.callsite_off);
             let (_, state) = ev.callsite_state.expect("запрос управления");
             assert_eq!(state, CallsiteState::Off);
         }
@@ -374,7 +374,7 @@ fn insight_selection_survives_recompute_with_new_numbers() {
         });
     }
     let _ = frame(&rig, vec![], &grown, &cfg, &mut st);
-    let _ = click_text(&rig, &grown, &cfg, &mut st, &theme.s_recompute);
+    let _ = click_text(&rig, &grown, &cfg, &mut st, &theme.strings.recompute);
     let out = settle(&rig, &grown, &cfg, &mut st);
     let fresh = st
         .insights_report()

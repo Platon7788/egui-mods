@@ -98,7 +98,7 @@ pub(crate) fn show(
     }
     let resp = ui.interact(rect, id.with("minimap"), Sense::click_and_drag());
     resp.widget_info(|| {
-        WidgetInfo::labeled(WidgetType::Other, true, theme.s_a11y_minimap.as_ref())
+        WidgetInfo::labeled(WidgetType::Other, true, theme.strings.a11y_minimap.as_ref())
     });
     let full = TimeRange::new(cap.start_ns(), cap.end_ns().max(cap.start_ns() + 1));
     let xf = Xf::new(rect, full.start_ns as f64, full.len() as f64);

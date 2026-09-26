@@ -180,14 +180,14 @@ impl TreeNodeCtx<Ctx<'_>> for CallRow {
 fn columns(theme: &ProfTheme) -> Vec<ColumnDef> {
     let num = |s: &str| ColumnDef::new(s).fixed(80.0).align(Align::Right).mono(true);
     vec![
-        ColumnDef::new(theme.s_col_name.as_ref())
+        ColumnDef::new(theme.strings.col_name.as_ref())
             .stretch(1.0)
             .min(160.0)
             .sortable(false),
-        num(&theme.s_col_total),
-        num(&theme.s_col_self),
-        num(&theme.s_col_count),
-        num(&theme.s_col_pct).fixed(64.0),
+        num(&theme.strings.col_total),
+        num(&theme.strings.col_self),
+        num(&theme.strings.col_count),
+        num(&theme.strings.col_pct).fixed(64.0),
     ]
 }
 
@@ -209,8 +209,8 @@ pub(crate) fn show(
         |ui| {
             ui.horizontal_centered(|ui| {
                 let tv = &mut st.tree;
-                ui.selectable_value(&mut tv.bottom_up, false, theme.s_top_down.as_ref());
-                ui.selectable_value(&mut tv.bottom_up, true, theme.s_bottom_up.as_ref());
+                ui.selectable_value(&mut tv.bottom_up, false, theme.strings.top_down.as_ref());
+                ui.selectable_value(&mut tv.bottom_up, true, theme.strings.bottom_up.as_ref());
                 ui.separator();
                 crate::stats::thread_combo(ui, id.with("tree-thread"), cap, theme, &mut tv.thread);
             });
@@ -258,7 +258,7 @@ pub(crate) fn show(
         }
     }
     let tv = &mut st.tree;
-    if tv.cols.is_empty() || tv.cols[0].name != theme.s_col_name.as_ref() {
+    if tv.cols.is_empty() || tv.cols[0].name != theme.strings.col_name.as_ref() {
         tv.cols = columns(theme);
     }
     // Поиск: маска узлов из маски колсайтов (предков совпадений оставляет

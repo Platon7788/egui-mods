@@ -2,6 +2,11 @@
 
 ## Не выпущено
 
+- `prof_theme`: строки панели вынесены из цветов темы в
+  `egui_prof::ProfStrings` (`ProfTheme::strings`); мост их не трогает —
+  язык выбирает приложение (`prof_theme(p).with_strings(ProfStrings::en())`
+  или `.english()`). Проверка в `prof_bridge_maps_chrome_and_nested_themes`.
+
 - `prof_theme`: цвета стеков и исходника — `stack_inline`
   (`accent`↔`ok`), `stack_unresolved` (`ink_dim`), `source_count`
   (`warn`) — текст AA на `ground`/`surface`/фоне таблицы;

@@ -230,6 +230,8 @@ pub(crate) enum SourceError {
     Remote(PathBuf),
     /// Файл больше [`MAX_SOURCE_BYTES`].
     TooBig(PathBuf, u64),
+    /// Путь — не обычный файл (каталог, FIFO, устройство).
+    NotAFile(PathBuf),
     /// Ошибка чтения.
     Io(PathBuf, String),
 }
@@ -325,19 +327,19 @@ pub(crate) fn load_source(
         if !std::fs::metadata(p).is_ok_and(|m| m.is_file()) {
             continue;
         }
-        let read = || -> std::io::Result<Result<Vec<u8>, u64>> {
+        let read = || -> std::io::Result<Result<Vec<u8>, Option<u64>>> {
             let f = std::fs::File::open(p)?;
             let meta = f.metadata()?;
             if !meta.is_file() {
-                return Err(std::io::Error::other("не обычный файл"));
+                return Ok(Err(None));
             }
             if meta.len() > MAX_SOURCE_BYTES {
-                return Ok(Err(meta.len()));
+                return Ok(Err(Some(meta.len())));
             }
             let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
             f.take(MAX_SOURCE_BYTES + 1).read_to_end(&mut bytes)?;
             if bytes.len() as u64 > MAX_SOURCE_BYTES {
-                return Ok(Err(bytes.len() as u64));
+                return Ok(Err(Some(bytes.len() as u64)));
             }
             Ok(Ok(bytes))
         };
@@ -348,7 +350,8 @@ pub(crate) fn load_source(
                 f.canonical = canonical_for_ide(p, allow_remote || !c.from_data);
                 Ok(Arc::new(f))
             }
-            Ok(Err(n)) => Err(SourceError::TooBig(p.clone(), n)),
+            Ok(Err(Some(n))) => Err(SourceError::TooBig(p.clone(), n)),
+            Ok(Err(None)) => Err(SourceError::NotAFile(p.clone())),
             Err(e) => Err(SourceError::Io(p.clone(), e.to_string())),
         };
     }
@@ -768,23 +771,24 @@ fn loc_name(cap: &Capture, id: LocationId) -> &str {
 /// Заголовок объекта.
 fn subject_title(cap: &Capture, theme: &ProfTheme, s: StackSubject) -> String {
     match s {
-        StackSubject::Stack(id) => format!("{} #{id}", theme.s_src_subject_stack),
+        StackSubject::Stack(id) => format!("{} #{id}", theme.strings.src_subject_stack),
         StackSubject::Zone(z) => {
             let name = cap
                 .find(z)
                 .map_or("?", |(_, zone)| loc_name(cap, zone.location));
             format!(
-                "{} «{name}» · {} {}",
-                theme.s_src_subject_zone,
-                theme.s_thread,
+                "{} {} · {} {}",
+                theme.strings.src_subject_zone,
+                theme.strings.quoted(name),
+                theme.strings.thread,
                 lane_name(cap, z.thread_id)
             )
         }
         StackSubject::Message { thread_id, time_ns } => {
             let mut s = format!(
                 "{} · {} {}",
-                theme.s_src_subject_message,
-                theme.s_thread,
+                theme.strings.src_subject_message,
+                theme.strings.thread,
                 lane_name(cap, thread_id)
             );
             if let (Some(lane), Some(m)) =
@@ -800,11 +804,11 @@ fn subject_title(cap: &Capture, theme: &ProfTheme, s: StackSubject) -> String {
             s
         }
         StackSubject::LockWait { key, thread_id, .. } => format!(
-            "{} «{}» #{} · {} {}",
-            theme.s_src_subject_wait,
-            loc_name(cap, key.lock),
+            "{} {} #{} · {} {}",
+            theme.strings.src_subject_wait,
+            theme.strings.quoted(loc_name(cap, key.lock)),
             key.instance,
-            theme.s_thread,
+            theme.strings.thread,
             lane_name(cap, thread_id)
         ),
     }
@@ -813,22 +817,34 @@ fn subject_title(cap: &Capture, theme: &ProfTheme, s: StackSubject) -> String {
 /// Заголовок горячих стеков.
 fn hot_title(cap: &Capture, theme: &ProfTheme, q: HotStacksQuery) -> String {
     match q {
-        HotStacksQuery::Zone(loc) => format!("{} «{}»", theme.s_hot_stacks, loc_name(cap, loc)),
+        HotStacksQuery::Zone(loc) => format!(
+            "{} {}",
+            theme.strings.hot_stacks,
+            theme.strings.quoted(loc_name(cap, loc))
+        ),
         HotStacksQuery::Messages { callsite, .. } => match callsite {
-            Some(c) => format!("{} «{}»", theme.s_hot_messages, loc_name(cap, c)),
-            None => theme.s_hot_messages.to_string(),
+            Some(c) => format!(
+                "{} {}",
+                theme.strings.hot_messages,
+                theme.strings.quoted(loc_name(cap, c))
+            ),
+            None => theme.strings.hot_messages.to_string(),
         },
         HotStacksQuery::LockWaits { lock } => match lock {
             Some(k) if k.instance == 0 => {
-                format!("{} «{}»", theme.s_hot_waits, loc_name(cap, k.lock))
+                format!(
+                    "{} {}",
+                    theme.strings.hot_waits,
+                    theme.strings.quoted(loc_name(cap, k.lock))
+                )
             }
             Some(k) => format!(
-                "{} «{}» #{}",
-                theme.s_hot_waits,
-                loc_name(cap, k.lock),
+                "{} {} #{}",
+                theme.strings.hot_waits,
+                theme.strings.quoted(loc_name(cap, k.lock)),
                 k.instance
             ),
-            None => theme.s_hot_waits.to_string(),
+            None => theme.strings.hot_waits.to_string(),
         },
     }
 }
@@ -1123,7 +1139,7 @@ impl TableRowCtx<FrameCtx<'_>> for usize {
         };
         match col {
             0 => match l.inline {
-                Some(_) => out.push_str(&ctx.theme.s_inline),
+                Some(_) => out.push_str(&ctx.theme.strings.inline),
                 None => {
                     let _ = write!(out, "{}", l.depth);
                 }
@@ -1168,7 +1184,7 @@ impl TableRowCtx<FrameCtx<'_>> for usize {
         let mut s = hover_hint(ctx.names, ctx.theme, l);
         if l.pos().is_some() {
             s.push('\n');
-            s.push_str(&ctx.theme.s_ide_hint);
+            s.push_str(&ctx.theme.strings.ide_hint);
         }
         Some(s)
     }
@@ -1181,14 +1197,14 @@ fn frame_columns(theme: &ProfTheme) -> Vec<ColumnDef> {
             .align(Align::Right)
             .mono(true)
             .sortable(false),
-        ColumnDef::new(theme.s_col_function.as_ref())
+        ColumnDef::new(theme.strings.col_function.as_ref())
             .stretch(1.0)
             .min(160.0)
             .sortable(false),
-        ColumnDef::new(theme.s_col_location.as_ref())
+        ColumnDef::new(theme.strings.col_location.as_ref())
             .fixed(150.0)
             .sortable(false),
-        ColumnDef::new(theme.s_col_module.as_ref())
+        ColumnDef::new(theme.strings.col_module.as_ref())
             .fixed(150.0)
             .mono(true)
             .sortable(false),
@@ -1283,14 +1299,14 @@ impl TableRowCtx<HotCtx<'_>> for usize {
 fn hot_columns(theme: &ProfTheme) -> Vec<ColumnDef> {
     let num = |s: &str| ColumnDef::new(s).fixed(84.0).align(Align::Right).mono(true);
     vec![
-        ColumnDef::new(theme.s_col_stack.as_ref())
+        ColumnDef::new(theme.strings.col_stack.as_ref())
             .stretch(1.0)
             .min(160.0),
-        num(&theme.s_col_events).fixed(86.0),
-        num(&theme.s_col_total),
-        num(&theme.s_col_max),
-        num(&theme.s_col_threads).fixed(80.0),
-        num(&theme.s_col_share).fixed(70.0),
+        num(&theme.strings.col_events).fixed(86.0),
+        num(&theme.strings.col_total),
+        num(&theme.strings.col_max),
+        num(&theme.strings.col_threads).fixed(80.0),
+        num(&theme.strings.col_share).fixed(70.0),
     ]
 }
 
@@ -1327,8 +1343,13 @@ impl TableRowCtx<SrcCtx<'_>> for u32 {
 
     fn hover_text(&self, ctx: &SrcCtx<'_>, col: usize) -> Option<String> {
         let full = ctx.file.line(*self as usize);
-        (col == 2 && full.len() > MAX_SHOWN_LINE)
-            .then(|| format!("{} {}", ctx.theme.s_src_line_cut, full.chars().count()))
+        (col == 2 && full.len() > MAX_SHOWN_LINE).then(|| {
+            format!(
+                "{} {}",
+                ctx.theme.strings.src_line_cut,
+                full.chars().count()
+            )
+        })
     }
 
     fn row_style(&self, ctx: &SrcCtx<'_>) -> Option<RowStyle> {
@@ -1364,17 +1385,17 @@ impl TableRowCtx<SrcCtx<'_>> for u32 {
 
 fn source_columns(theme: &ProfTheme) -> Vec<ColumnDef> {
     vec![
-        ColumnDef::new(theme.s_col_hits.as_ref())
+        ColumnDef::new(theme.strings.col_hits.as_ref())
             .fixed(56.0)
             .align(Align::Right)
             .mono(true)
             .sortable(false),
-        ColumnDef::new(theme.s_col_line.as_ref())
+        ColumnDef::new(theme.strings.col_line.as_ref())
             .fixed(72.0)
             .align(Align::Right)
             .mono(true)
             .sortable(false),
-        ColumnDef::new(theme.s_view_source.as_ref())
+        ColumnDef::new(theme.strings.view_source.as_ref())
             .stretch(1.0)
             .min(200.0)
             .mono(true)
@@ -1555,7 +1576,7 @@ pub(crate) fn show(
             ui.horizontal_centered(|ui| {
                 let title = match (v.subject, &v.manual) {
                     (Some(s), _) => subject_title(cap, theme, s),
-                    (None, Some(_)) => theme.s_src_subject_file.to_string(),
+                    (None, Some(_)) => theme.strings.src_subject_file.to_string(),
                     (None, None) => String::new(),
                 };
                 if !title.is_empty() {
@@ -1563,24 +1584,28 @@ pub(crate) fn show(
                 }
                 if stack != 0 {
                     ui.label(
-                        RichText::new(format!("{} {}", names.frames(stack).len(), theme.s_frames))
-                            .color(theme.text_weak),
+                        RichText::new(format!(
+                            "{} {}",
+                            names.frames(stack).len(),
+                            theme.strings.frames
+                        ))
+                        .color(theme.text_weak),
                     );
-                    if ui.button(theme.s_copy_stack.as_ref()).clicked() {
+                    if ui.button(theme.strings.copy_stack.as_ref()).clicked() {
                         act = Some(Act::Copy(stack));
                     }
                 }
                 if let Some(pos) = v.target.clone() {
                     let found = v.ide_path(&pos.file, map_version).is_some();
                     let b = ui
-                        .add_enabled(found, egui::Button::new(theme.s_open_in_ide.as_ref()))
-                        .on_disabled_hover_text(theme.s_ide_needs_file.as_ref());
+                        .add_enabled(found, egui::Button::new(theme.strings.open_in_ide.as_ref()))
+                        .on_disabled_hover_text(theme.strings.ide_needs_file.as_ref());
                     if b.clicked() {
                         act = Some(Act::Jump(pos));
                     }
                 }
                 if ui
-                    .checkbox(show_internal, theme.s_show_internal.as_ref())
+                    .checkbox(show_internal, theme.strings.show_internal.as_ref())
                     .changed()
                 {
                     ui.ctx().request_repaint();
@@ -1590,19 +1615,19 @@ pub(crate) fn show(
                     ui.selectable_value(
                         &mut v.hot_window_only,
                         true,
-                        theme.s_scope_window.as_ref(),
+                        theme.strings.scope_window.as_ref(),
                     );
                     ui.selectable_value(
                         &mut v.hot_window_only,
                         false,
-                        theme.s_scope_history.as_ref(),
+                        theme.strings.scope_history.as_ref(),
                     );
                 }
                 ui.separator();
                 let sym = match symbols.as_deref() {
-                    None => Some(theme.s_sym_off.to_string()),
+                    None => Some(theme.strings.sym_off.to_string()),
                     Some(s) if s.pending() > 0 => {
-                        Some(format!("{} {}", theme.s_sym_pending, s.pending()))
+                        Some(format!("{} {}", theme.strings.sym_pending, s.pending()))
                     }
                     Some(_) => None,
                 };
@@ -1614,7 +1639,7 @@ pub(crate) fn show(
     );
     let body = Rect::from_min_max(pos2(rect.left(), head.bottom()), rect.max);
     if v.subject.is_none() && v.manual.is_none() && v.hot_query.is_none() {
-        placeholder(ui, body, theme, &theme.s_src_no_subject);
+        placeholder(ui, body, theme, &theme.strings.src_no_subject);
         return;
     }
 
@@ -1728,11 +1753,11 @@ fn hot_ui(
                         "{} · {:.0}% {} · {} {}",
                         h.hot.rows.len(),
                         h.hot.coverage() * 100.0,
-                        theme.s_hot_coverage,
+                        theme.strings.hot_coverage,
                         h.hot.without_stack,
-                        theme.s_hot_without
+                        theme.strings.hot_without
                     );
-                    let _ = write!(s, " · {} ", theme.s_took);
+                    let _ = write!(s, " · {} ", theme.strings.took);
                     write_duration(&mut s, u64::try_from(v.hot_took.as_nanos()).unwrap_or(0));
                     ui.label(RichText::new(s).color(theme.text_weak));
                     if h.counted.partial() {
@@ -1755,10 +1780,10 @@ fn hot_ui(
         return;
     };
     if out.hot.rows.is_empty() {
-        placeholder(ui, rect, theme, &theme.s_hot_none);
+        placeholder(ui, rect, theme, &theme.strings.hot_none);
         return;
     }
-    if v.hot_cols.len() != 6 || v.hot_cols[0].name != theme.s_col_stack.as_ref() {
+    if v.hot_cols.len() != 6 || v.hot_cols[0].name != theme.strings.col_stack.as_ref() {
         v.hot_cols = hot_columns(theme);
     }
     let ctx = HotCtx {
@@ -1797,7 +1822,11 @@ pub(crate) fn counted_text(theme: &ProfTheme, c: &Counted) -> String {
     };
     format!(
         "{} {} / {} {} · {share:.1}% {}",
-        theme.s_hot_counted, c.groups, c.of_groups, theme.s_hot_groups, theme.s_hot_events
+        theme.strings.hot_counted,
+        c.groups,
+        c.of_groups,
+        theme.strings.hot_groups,
+        theme.strings.hot_events
     )
 }
 
@@ -1815,16 +1844,16 @@ fn frames_ui(
 ) {
     if stack == 0 {
         let text = match subject {
-            Some((_, Resolved::Gone)) => theme.s_src_gone.as_ref(),
-            Some((StackSubject::Message { .. }, _)) => theme.s_msg_no_stack.as_ref(),
-            Some((StackSubject::LockWait { .. }, _)) => theme.s_wait_no_stack.as_ref(),
-            Some(_) => theme.s_src_no_stack.as_ref(),
-            None => theme.s_src_no_subject.as_ref(),
+            Some((_, Resolved::Gone)) => theme.strings.src_gone.as_ref(),
+            Some((StackSubject::Message { .. }, _)) => theme.strings.msg_no_stack.as_ref(),
+            Some((StackSubject::LockWait { .. }, _)) => theme.strings.wait_no_stack.as_ref(),
+            Some(_) => theme.strings.src_no_stack.as_ref(),
+            None => theme.strings.src_no_subject.as_ref(),
         };
         placeholder(ui, rect, theme, text);
         return;
     }
-    if v.frame_cols.len() != 4 || v.frame_cols[1].name != theme.s_col_function.as_ref() {
+    if v.frame_cols.len() != 4 || v.frame_cols[1].name != theme.strings.col_function.as_ref() {
         v.frame_cols = frame_columns(theme);
     }
     let ctx = FrameCtx {
@@ -1900,7 +1929,7 @@ fn source_ui(
 ) {
     let Some(pos) = v.target.clone() else {
         let text = if v.shown_stack != 0 {
-            theme.s_src_no_file.as_ref()
+            theme.strings.src_no_file.as_ref()
         } else {
             ""
         };
@@ -1922,16 +1951,16 @@ fn source_ui(
                 let path = loaded
                     .and_then(|i| v.files[i].result.as_ref().ok())
                     .map_or_else(|| pos.file.to_string(), |f| f.path.display().to_string());
-                let mut s = format!("{path} · {} {}", theme.s_src_line, pos.line);
+                let mut s = format!("{path} · {} {}", theme.strings.src_line, pos.line);
                 if let Some(c) = pos.column {
                     let _ = write!(s, ":{c}");
                 }
                 if !v.counts.is_empty() {
                     s.push_str(" · ");
                     s.push_str(if v.counts_from_hot {
-                        &theme.s_src_counts_hot
+                        &theme.strings.src_counts_hot
                     } else {
-                        &theme.s_src_counts_stack
+                        &theme.strings.src_counts_stack
                     });
                 }
                 ui.add(egui::Label::new(RichText::new(s).color(theme.text_weak)).truncate());
@@ -1941,9 +1970,9 @@ fn source_ui(
     let rect = Rect::from_min_max(pos2(rect.left(), bar.bottom()), rect.max);
     let Some(i) = loaded else {
         let text = if busy {
-            theme.s_src_loading.to_string()
+            theme.strings.src_loading.to_string()
         } else {
-            theme.s_computing.to_string()
+            theme.strings.computing.to_string()
         };
         placeholder(ui, rect, theme, &text);
         return;
@@ -1965,7 +1994,7 @@ fn source_ui(
     if std::mem::take(&mut v.scroll_pending) && pos.line > 0 {
         v.src_table.scroll_to_row(pos.line as usize - 1);
     }
-    if v.src_cols.len() != 3 || v.src_cols[1].name != theme.s_col_line.as_ref() {
+    if v.src_cols.len() != 3 || v.src_cols[1].name != theme.strings.col_line.as_ref() {
         v.src_cols = source_columns(theme);
     }
     let ctx = SrcCtx {
@@ -2002,19 +2031,28 @@ fn not_found_ui(ui: &mut Ui, rect: Rect, theme: &ProfTheme, file: &str, e: &Sour
     let mut s = String::new();
     match e {
         SourceError::NotFound(tried) => {
-            let _ = writeln!(s, "{}: {file}", theme.s_src_not_found);
-            let _ = writeln!(s, "{}:", theme.s_src_tried);
+            let _ = writeln!(s, "{}: {file}", theme.strings.src_not_found);
+            let _ = writeln!(s, "{}:", theme.strings.src_tried);
             for p in tried {
                 let _ = writeln!(s, "  {}", p.display());
             }
-            s.push_str(&theme.s_src_map_hint);
+            s.push_str(&theme.strings.src_map_hint);
         }
         SourceError::Remote(p) => {
-            let _ = writeln!(s, "{}: {}", theme.s_src_remote, p.display());
-            s.push_str(&theme.s_src_map_hint);
+            let _ = writeln!(s, "{}: {}", theme.strings.src_remote, p.display());
+            s.push_str(&theme.strings.src_map_hint);
         }
         SourceError::TooBig(p, n) => {
-            let _ = write!(s, "{}: {} ({} B)", theme.s_src_too_big, p.display(), n);
+            let _ = write!(
+                s,
+                "{}: {} ({} B)",
+                theme.strings.src_too_big,
+                p.display(),
+                n
+            );
+        }
+        SourceError::NotAFile(p) => {
+            let _ = write!(s, "{}: {}", p.display(), theme.strings.not_a_file);
         }
         SourceError::Io(p, m) => {
             let _ = write!(s, "{}: {m}", p.display());

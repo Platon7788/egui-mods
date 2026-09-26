@@ -78,6 +78,11 @@ crate's default (`TableTheme::default()`, `TabTheme::default()`,
 `Visuals`). Only structural colors are overridden — semantic ones stay
 consistent with each other.
 
+The profiler bridge (`prof_theme`) maps colors only: the panel's UI strings
+(`ProfTheme::strings`, the language) are not part of the palette and are left
+at their default (Russian). Pick the language in the app:
+`prof_theme(p).with_strings(egui_prof::ProfStrings::en())` (or `.english()`).
+
 The profiler bridge (`prof_theme`) also maps status semantics that read as
 text or thin lines on the panel, lifting them to a minimum contrast on
 `ground` / `surface` with `readable_on`: `lock_wait` and the memory

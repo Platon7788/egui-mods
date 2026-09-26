@@ -220,7 +220,11 @@ pub(crate) fn show(
     let area = Rect::from_min_max(rect.min, pos2(body.right(), rect.bottom()));
     let resp = ui.interact(area, id.with("timeline"), Sense::click_and_drag());
     resp.widget_info(|| {
-        WidgetInfo::labeled(WidgetType::Other, true, theme.s_a11y_timeline.as_ref())
+        WidgetInfo::labeled(
+            WidgetType::Other,
+            true,
+            theme.strings.a11y_timeline.as_ref(),
+        )
     });
     let window_before = (st.start_ns, st.span_ns);
     handle_input(ui, &resp, body, cfg, st);
@@ -256,6 +260,7 @@ pub(crate) fn show(
         body_painter.rect_filled(r, 0.0, bg);
     }
     ruler_and_grid(&painter, ruler, body, &xf, cap, cfg, theme, st);
+    detached_bands(&body_painter, body, &xf, cap, theme);
     frame_markers(&body_painter, body, &xf, cap, theme, st, false);
 
     // ── Зоны ────────────────────────────────────────────────────────────
@@ -316,7 +321,7 @@ pub(crate) fn show(
         painter.text(
             body.center(),
             Align2::CENTER_CENTER,
-            theme.s_empty.as_ref(),
+            theme.strings.empty.as_ref(),
             theme.font_ui.clone(),
             theme.text_weak,
         );
@@ -626,6 +631,44 @@ fn ruler_and_grid(
     painter.galley(pos2(r.left() + 4.0, y), g, theme.frame_label);
 }
 
+/// Разрывы «история отсоединена» (`LiveCollector::detach`, аннотация
+/// [`prof_core::LiveCollector::DETACHED_ANNOTATION`]): приглушённая полоса
+/// во всю высоту с подписью — пропуск осознанный, не потеря данных.
+fn detached_bands(painter: &egui::Painter, body: Rect, xf: &Xf, cap: &Capture, theme: &ProfTheme) {
+    let end = xf.start + xf.span;
+    for a in cap.annotations() {
+        if a.user || a.text != prof_core::LiveCollector::DETACHED_ANNOTATION {
+            continue;
+        }
+        if (a.end_ns as f64) < xf.start || (a.start_ns as f64) > end {
+            continue;
+        }
+        let (l, r) = (
+            xf.x(a.start_ns).max(body.left()),
+            xf.x(a.end_ns).min(body.right()),
+        );
+        // Узкий разрыв — хотя бы линия.
+        let band = Rect::from_x_y_ranges(l..=r.max(l + 2.0), body.y_range());
+        painter.rect_filled(
+            band,
+            0.0,
+            egui_mods_core::color::with_alpha(theme.text_weak, 36),
+        );
+        let g = painter.layout_no_wrap(
+            theme.strings.detached.to_string(),
+            theme.font_small.clone(),
+            theme.text_weak,
+        );
+        if g.size().x + 8.0 <= band.width() {
+            painter.galley(
+                pos2(band.left() + 4.0, body.top() + 2.0),
+                g,
+                theme.text_weak,
+            );
+        }
+    }
+}
+
 /// Отметки кадров: `labels == false` — линии (под зонами), `true` —
 /// подписи «#n · длительность» у широких кадров (поверх дорожек).
 fn frame_markers(
@@ -827,7 +870,7 @@ fn count_galley(c: &Ctx<'_>, n: usize) -> Arc<Galley> {
     let mut s = String::new();
     write_count(&mut s, n);
     s.push(' ');
-    s.push_str(&c.theme.s_zones);
+    s.push_str(&c.theme.strings.zones);
     c.painter
         .layout_no_wrap(s, c.theme.font_small.clone(), Color32::PLACEHOLDER)
 }
@@ -1469,7 +1512,7 @@ fn mem_series<'a>(
 
 fn mem_row_name(cap: &Capture, theme: &ProfTheme, which: MemRow) -> String {
     match which {
-        MemRow::Total => theme.s_mem_total.to_string(),
+        MemRow::Total => theme.strings.mem_total.to_string(),
         MemRow::Pool(id) => crate::memory_view::pool_label(cap, theme, id),
     }
 }
@@ -1701,12 +1744,12 @@ fn tooltip(ui: &mut Ui, cap: &Capture, theme: &ProfTheme, st: &ProfState) {
             let n = to - from;
             // Точная сумма за O(64): префиксные суммы `Lane::duration_sum`.
             let sum = lane.duration_sum(usize::from(depth), from..to, now);
-            let _ = write!(s, "{n} {} · {} ", theme.s_merged, theme.s_sum);
+            let _ = write!(s, "{n} {} · {} ", theme.strings.merged, theme.strings.sum);
             write_duration(&mut s, sum);
             ui.label(RichText::new(s.as_str()).strong());
             s.clear();
             write_duration(&mut s, t1.saturating_sub(t0));
-            let _ = write!(s, " · {} {}", theme.s_thread, lane.name());
+            let _ = write!(s, " · {} {}", theme.strings.thread, lane.name());
             ui.label(RichText::new(s.as_str()).color(theme.text_weak));
         }
         Some(Hit::LockWait {
@@ -1739,7 +1782,7 @@ fn tooltip(ui: &mut Ui, cap: &Capture, theme: &ProfTheme, st: &ProfState) {
             s.clear();
             write_timestamp(&mut s, t.saturating_sub(cap.start_ns()));
             if let Some((peak, at)) = series.peak() {
-                let _ = write!(s, " · {} ", theme.s_mem_peak_all);
+                let _ = write!(s, " · {} ", theme.strings.mem_peak_all);
                 crate::fmt::write_bytes(&mut s, peak);
                 s.push_str(" @ ");
                 write_timestamp(&mut s, at.saturating_sub(cap.start_ns()));
@@ -1750,9 +1793,9 @@ fn tooltip(ui: &mut Ui, cap: &Capture, theme: &ProfTheme, st: &ProfState) {
             let Some(lane) = cap.lane(thread) else { return };
             let _ = write!(s, "{} · #{} · ", lane.name(), lane.thread_id());
             write_count(&mut s, lane.zone_count());
-            let _ = write!(s, " {}", theme.s_zones);
+            let _ = write!(s, " {}", theme.strings.zones);
             if lane.dropped_events() > 0 {
-                let _ = write!(s, " · {} {}", theme.s_dropped, lane.dropped_events());
+                let _ = write!(s, " · {} {}", theme.strings.dropped, lane.dropped_events());
             }
             ui.label(s.as_str());
         }
@@ -1829,7 +1872,7 @@ fn stack_tooltip_line(
     } else {
         theme.stack_unresolved
     };
-    ui.label(RichText::new(format!("{}: {text}", theme.s_stack)).color(color));
+    ui.label(RichText::new(format!("{}: {text}", theme.strings.stack)).color(color));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1852,10 +1895,15 @@ fn lock_wait_tooltip(
         return;
     };
     let name = cap.location(t.key().lock).map_or("?", |l| l.name.as_ref());
-    let mut s = format!("{} «{name}» #{} · ", theme.s_lock_wait, t.key().instance);
+    let mut s = format!(
+        "{} {} #{} · ",
+        theme.strings.lock_wait,
+        theme.strings.quoted(name),
+        t.key().instance
+    );
     write_duration(&mut s, w.duration_or(cap.end_ns()));
     if w.is_ongoing() {
-        let _ = write!(s, " · {}", theme.s_ongoing);
+        let _ = write!(s, " · {}", theme.strings.ongoing);
     }
     ui.label(RichText::new(s).strong().color(theme.lock_wait));
     let lane_name = |tid: u32| {
@@ -1863,10 +1911,13 @@ fn lock_wait_tooltip(
             .map_or_else(|| format!("#{tid}"), |l| l.name().to_owned())
     };
     ui.label(
-        RichText::new(format!("{} {}", theme.s_thread, lane_name(thread))).color(theme.text_weak),
+        RichText::new(format!("{} {}", theme.strings.thread, lane_name(thread)))
+            .color(theme.text_weak),
     );
     if let Some(h) = w.holder {
-        ui.label(RichText::new(format!("{}: {}", theme.s_held_by, lane_name(h))).color(theme.text));
+        ui.label(
+            RichText::new(format!("{}: {}", theme.strings.held_by, lane_name(h))).color(theme.text),
+        );
     }
     if let Some(site) = w.site.and_then(|s| cap.location(s)) {
         ui.label(RichText::new(format!("{}:{}", site.file, site.line)).color(theme.text_weak));
@@ -1876,7 +1927,7 @@ fn lock_wait_tooltip(
         ui.label(
             RichText::new(format!(
                 "{} {count} · {}",
-                theme.s_merged_waits, theme.s_click_to_zoom
+                theme.strings.merged_waits, theme.strings.click_to_zoom
             ))
             .color(theme.text_weak),
         );
@@ -1900,9 +1951,9 @@ fn zone_tooltip(
             .color(theme.text),
     );
     let dur = z.duration_or(now);
-    let _ = write!(s, "{} ", theme.s_total);
+    let _ = write!(s, "{} ", theme.strings.total);
     write_duration(&mut s, dur);
-    let _ = write!(s, " · {} ", theme.s_self);
+    let _ = write!(s, " · {} ", theme.strings.self_time);
     write_duration(&mut s, z.self_ns(now));
     // Доля кадра (если зона внутри кадра выбранного набора) или окна.
     let frame = st.frames_of(cap).and_then(|fs| {
@@ -1910,13 +1961,13 @@ fn zone_tooltip(
         fs.duration(i)
     });
     let (denom, what) = match frame {
-        Some(f) if f > 0 => (f as f64, &theme.s_of_frame),
-        _ => (st.span_ns, &theme.s_of_window),
+        Some(f) if f > 0 => (f as f64, &theme.strings.of_frame),
+        _ => (st.span_ns, &theme.strings.of_window),
     };
     let _ = write!(s, " · {:.1}% {what}", dur as f64 / denom * 100.0);
     ui.label(s.as_str());
     if let Some(arg) = lane.arg(z) {
-        ui.label(RichText::new(format!("{}: {arg}", theme.s_arg)).color(theme.text_weak));
+        ui.label(RichText::new(format!("{}: {arg}", theme.strings.arg)).color(theme.text_weak));
     }
     if let Some(l) = loc {
         let fun = if l.function != l.name {
@@ -1945,17 +1996,17 @@ fn zone_tooltip(
     ui.label(
         RichText::new(format!(
             "{} {} (#{})",
-            theme.s_thread,
+            theme.strings.thread,
             lane.name(),
             lane.thread_id()
         ))
         .color(theme.text_weak),
     );
     let flags = [
-        (z.is_open(), &theme.s_open),
-        (z.is_orphan(), &theme.s_orphan),
-        (z.is_recursive(), &theme.s_recursive),
-        (z.crossed_gap(), &theme.s_gap),
+        (z.is_open(), &theme.strings.open),
+        (z.is_orphan(), &theme.strings.orphan),
+        (z.is_recursive(), &theme.strings.recursive),
+        (z.crossed_gap(), &theme.strings.gap),
     ];
     for (on, text) in flags {
         if on {
@@ -1979,20 +2030,20 @@ fn context_menu(
                 return;
             };
             let z = *z;
-            if ui.button(theme.s_zoom_to.as_ref()).clicked() {
+            if ui.button(theme.strings.zoom_to.as_ref()).clicked() {
                 st.fit(z.start_ns, z.end_or(cap.end_ns()), 0.05, cfg);
                 ev.window_changed = Some(st.window());
                 ui.close();
             }
-            if ui.button(theme.s_select_location.as_ref()).clicked() {
+            if ui.button(theme.strings.select_location.as_ref()).clicked() {
                 st.pick_zone(Some(zone), Some(z.location), ev);
                 ui.close();
             }
-            if ui.button(theme.s_go_to_source.as_ref()).clicked() {
+            if ui.button(theme.strings.go_to_source.as_ref()).clicked() {
                 ev.go_to_source = source_link(cap, z.location);
                 ui.close();
             }
-            if ui.button(theme.s_find_all.as_ref()).clicked() {
+            if ui.button(theme.strings.find_all.as_ref()).clicked() {
                 st.pick_zone(Some(zone), Some(z.location), ev);
                 st.find_by_selection();
                 if st.view != ProfView::FindZone {
@@ -2003,13 +2054,17 @@ fn context_menu(
             }
             // Стеки: стек этой зоны и «откуда вызывается» колсайт.
             if cap.zone_callstack(zone).is_some()
-                && ui.button(theme.s_stack_of_zone.as_ref()).clicked()
+                && ui.button(theme.strings.stack_of_zone.as_ref()).clicked()
             {
                 st.pick_zone(Some(zone), Some(z.location), ev);
                 crate::nav::open_stack(st, ev, Some(StackSubject::Zone(zone)), None);
                 ui.close();
             }
-            if has_stacks(cap) && ui.button(format!("{}…", theme.s_hot_stacks)).clicked() {
+            if has_stacks(cap)
+                && ui
+                    .button(format!("{}…", theme.strings.hot_stacks))
+                    .clicked()
+            {
                 st.pick_zone(Some(zone), Some(z.location), ev);
                 crate::nav::open_stack(
                     st,
@@ -2024,9 +2079,9 @@ fn context_menu(
                 ui.separator();
                 let state = cap.callsite_state(z.location);
                 let items = [
-                    (CallsiteState::Off, &theme.s_callsite_off),
-                    (CallsiteState::Sampled(10), &theme.s_callsite_sample),
-                    (CallsiteState::On, &theme.s_callsite_on),
+                    (CallsiteState::Off, &theme.strings.callsite_off),
+                    (CallsiteState::Sampled(10), &theme.strings.callsite_sample),
+                    (CallsiteState::On, &theme.strings.callsite_on),
                 ];
                 for (target, label) in items {
                     if target != state && ui.button(label.as_ref()).clicked() {
@@ -2039,7 +2094,7 @@ fn context_menu(
             lane_menu(ui, theme, st, zone.thread_id);
         }
         Some(Hit::Run { t0, t1, thread, .. }) => {
-            if ui.button(theme.s_zoom_to.as_ref()).clicked() {
+            if ui.button(theme.strings.zoom_to.as_ref()).clicked() {
                 st.fit(t0, t1, 0.05, cfg);
                 ev.window_changed = Some(st.window());
                 ui.close();
@@ -2057,12 +2112,16 @@ fn context_menu(
                     time_ns: m.time_ns,
                 };
                 if m.callstack != prof_core::CallstackId::NONE
-                    && ui.button(theme.s_stack_of_message.as_ref()).clicked()
+                    && ui.button(theme.strings.stack_of_message.as_ref()).clicked()
                 {
                     crate::nav::open_stack(st, ev, Some(subject), None);
                     ui.close();
                 }
-                if has_stacks(cap) && ui.button(format!("{}…", theme.s_hot_messages)).clicked() {
+                if has_stacks(cap)
+                    && ui
+                        .button(format!("{}…", theme.strings.hot_messages))
+                        .clicked()
+                {
                     let hot = HotStacksQuery::Messages {
                         min_level: prof_core::Level::Trace,
                         callsite: Some(m.location),
@@ -2089,11 +2148,11 @@ fn context_menu(
             };
             let has_own = crate::source_view::find_wait(cap, key, thread, start_ns)
                 .is_some_and(|w| w.callstack != prof_core::CallstackId::NONE);
-            if has_own && ui.button(theme.s_stack_of_wait.as_ref()).clicked() {
+            if has_own && ui.button(theme.strings.stack_of_wait.as_ref()).clicked() {
                 crate::nav::open_stack(st, ev, Some(subject), None);
                 ui.close();
             }
-            if has_stacks(cap) && ui.button(format!("{}…", theme.s_hot_waits)).clicked() {
+            if has_stacks(cap) && ui.button(format!("{}…", theme.strings.hot_waits)).clicked() {
                 let hot = HotStacksQuery::LockWaits { lock: Some(key) };
                 crate::nav::open_stack(st, ev, Some(subject), Some(hot));
                 ui.close();
@@ -2107,7 +2166,7 @@ fn context_menu(
             lane_menu(ui, theme, st, thread);
         }
         Some(Hit::Memory { row, .. }) => {
-            if ui.button(theme.s_open_memory.as_ref()).clicked() {
+            if ui.button(theme.strings.open_memory.as_ref()).clicked() {
                 st.set_memory_pool(match row {
                     MemRow::Total => None,
                     MemRow::Pool(id) => Some(id),
@@ -2120,7 +2179,7 @@ fn context_menu(
             }
             if let Some((series, _)) = mem_series(cap, theme, row)
                 && let Some((_, t)) = series.peak()
-                && ui.button(theme.s_mem_peak_all.as_ref()).clicked()
+                && ui.button(theme.strings.mem_peak_all.as_ref()).clicked()
             {
                 let half = (st.span_ns / 2.0).max(1.0) as u64;
                 st.fit(t.saturating_sub(half), t.saturating_add(half), 0.0, cfg);
@@ -2142,24 +2201,24 @@ fn lane_menu(ui: &mut Ui, theme: &ProfTheme, st: &mut ProfState, thread: u32) {
         pinned: false,
     });
     let collapse = if p.collapsed {
-        &theme.s_expand
+        &theme.strings.expand
     } else {
-        &theme.s_collapse
+        &theme.strings.collapse
     };
     if ui.button(collapse.as_ref()).clicked() {
         st.set_lane_collapsed(thread, !p.collapsed);
         ui.close();
     }
     let pin = if p.pinned {
-        &theme.s_unpin
+        &theme.strings.unpin
     } else {
-        &theme.s_pin
+        &theme.strings.pin
     };
     if ui.button(pin.as_ref()).clicked() {
         st.set_lane_pinned(thread, !p.pinned);
         ui.close();
     }
-    if ui.button(theme.s_hide.as_ref()).clicked() {
+    if ui.button(theme.strings.hide.as_ref()).clicked() {
         st.set_lane_hidden(thread, true);
         ui.close();
     }

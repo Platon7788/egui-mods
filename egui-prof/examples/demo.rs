@@ -1,7 +1,13 @@
 //! Живая нагрузка: пул рабочих потоков (рекурсия, аргументы, категории и
 //! цвета), UI-кадр, графики, счётчики, сообщения всех уровней, два набора
-//! кадров. `LiveCollector` принадлежит приложению: приём — в потоке
-//! `prof-ingest`, кадр UI только читает историю.
+//! кадров. Панель — `ProfPanel` с `LiveCollector`: приём — в потоке
+//! `prof-ingest`, кадр UI только читает историю. Сверху — тема, язык
+//! панели (RU/EN, `ProfStrings`) и «Скрыть» (`ProfPanel::set_visible`:
+//! история отсоединяется от профайлера — не пишется и не будит UI; разрыв
+//! виден на таймлайне полосой «история отсоединена»). «Сохранить…»,
+//! «Chrome Trace…» и «Загрузить базу…» — помощники панели в фоне
+//! (`save_to`, `export_chrome_trace`, `load_baseline`), файлы — во
+//! временном каталоге.
 //!
 //! Учёт памяти — `prof_alloc::ProfAlloc` как `#[global_allocator]` (стеки
 //! глубиной 12), включается флагом `--alloc` (без него — одна загрузка
@@ -34,7 +40,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use egui_prof::{ProfConfig, ProfState, ProfSymbols, ProfTheme, prof_view};
+use egui_prof::{ProfPanel, ProfStrings, ProfSymbols, ProfTheme};
 use prof_alloc::{Config, ProfAlloc};
 use prof_core::sync::Mutex;
 use prof_core::{
@@ -64,19 +70,27 @@ struct Demo {
     /// `PROF_SHM_LOBBY` / `prof.lobby`).
     #[cfg(windows)]
     _shm: Option<prof_shm::ShmProducer>,
-    live: LiveCollector,
-    state: ProfState,
-    config: ProfConfig,
+    /// Панель «под ключ»: живая история (`LiveCollector`, приём в потоке
+    /// `prof-ingest`), событийная перерисовка, фоновые сохранение,
+    /// экспорт и база сравнения.
+    panel: ProfPanel,
     dark: bool,
-    dark_theme: ProfTheme,
-    light_theme: ProfTheme,
+    english: bool,
+    /// `(dark, english)` темы панели.
+    theme_key: (bool, bool),
     status: String,
     queue: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
 }
 
+/// Файлы демо: сохранение, экспорт и база — без диалога, во временном
+/// каталоге (приложение выбрало бы путь диалогом).
+fn demo_path(ext: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("egui-prof-demo.{ext}"))
+}
+
 impl Demo {
-    fn new(ctx: &egui::Context) -> Self {
+    fn new() -> Self {
         // До установки профайлера: без `--alloc` ни одно выделение не
         // пишется.
         let alloc = std::env::args().any(|a| a == "--alloc");
@@ -101,40 +115,28 @@ impl Demo {
                 .spawn(move || worker(w, &queue, &stop, alloc))
                 .expect("поток");
         }
+        // Перерисовка — по событию «история изменилась», не таймером;
+        // изменения только дорожек потока UI (демо профилирует свой кадр)
+        // кадр не заказывают — это делает панель.
         let live = LiveCollector::new(profiler.clone()).expect("поток приёма");
-        // Перерисовка — по событию «история изменилась», не таймером.
-        let repaint = ctx.clone();
-        live.set_on_change(Some(Arc::new(move || {
-            repaint.request_repaint_after(Duration::from_millis(33));
-        })));
-        // Демо профилирует собственный кадр UI (`profile_frame!`, зона
-        // «ui» в `App::ui`): изменения только его дорожек кадр не заказывают,
-        // иначе кадр → зоны → публикация → кадр крутились бы вечно. Кадры
-        // идут от рабочих потоков и ввода. `new` зовётся на потоке UI.
-        live.set_ignore_thread(Some(prof_core::current_thread_id()));
         #[cfg(windows)]
         let shm = std::env::args()
             .any(|a| a == "--shm")
             .then(|| prof_shm::ShmProducer::start(&profiler, prof_shm::ShmConfig::default()).ok())
             .flatten();
+        let mut panel = ProfPanel::new(egui::Id::new("demo-profiler")).with_live(live);
         // Символы стеков: локально (PDB рядом с exe), событийно.
-        let mut state = ProfState::new();
         match ProfSymbols::local() {
-            Ok(s) => state.set_symbols(Some(Arc::new(s))),
+            Ok(s) => panel.state.set_symbols(Some(Arc::new(s))),
             Err(e) => eprintln!("символы: {e}"),
         }
         Self {
             #[cfg(windows)]
             _shm: shm,
-            live,
-            state,
-            config: ProfConfig {
-                poll_repaint: false,
-                ..ProfConfig::default()
-            },
+            panel,
             dark: true,
-            dark_theme: ProfTheme::dark(),
-            light_theme: ProfTheme::light(),
+            english: false,
+            theme_key: (true, false),
             status: String::new(),
             queue,
             stop,
@@ -157,68 +159,64 @@ impl eframe::App for Demo {
         }
         profile_plot!("queue", self.queue.load(Ordering::Relaxed) as f64);
 
+        let mut hidden = !self.panel.is_visible();
         ui.horizontal(|ui| {
-            if ui.selectable_label(self.dark, "Тёмная").clicked() {
-                self.dark = true;
-            }
-            if ui.selectable_label(!self.dark, "Светлая").clicked() {
-                self.dark = false;
-            }
+            ui.selectable_value(&mut self.dark, true, "Тёмная / Dark");
+            ui.selectable_value(&mut self.dark, false, "Светлая / Light");
+            ui.separator();
+            ui.selectable_value(&mut self.english, false, "RU");
+            ui.selectable_value(&mut self.english, true, "EN");
+            ui.separator();
+            // Скрытая панель: история отсоединена — не пишется и не будит
+            // ни приём, ни UI; показ подключает снова.
+            ui.checkbox(&mut hidden, "Скрыть / Hide");
             ui.label(&self.status);
         });
-        let theme = if self.dark {
-            &self.dark_theme
-        } else {
-            &self.light_theme
-        };
-        // Блокировка чтения — только на кадр панели (приём тем временем
-        // ждёт); очистка — после, иначе взаимоблокировка.
-        let ev = prof_view(
-            ui,
-            egui::Id::new("demo-profiler"),
-            &self.live.read(),
-            &self.config,
-            theme,
-            &mut self.state,
-        );
-        if let Some(paused) = ev.pause_requested {
-            self.live.set_paused(paused);
+        // Тема и язык — только при смене (не пересобирать каждый кадр).
+        if self.theme_key != (self.dark, self.english) {
+            self.theme_key = (self.dark, self.english);
+            let theme = if self.dark {
+                ProfTheme::dark()
+            } else {
+                ProfTheme::light()
+            };
+            let strings = if self.english {
+                ProfStrings::en()
+            } else {
+                ProfStrings::ru()
+            };
+            self.panel.theme = theme.with_strings(strings);
         }
-        if ev.clear_requested {
-            self.live.clear();
+        if hidden == self.panel.is_visible() {
+            let _ = self.panel.set_visible(!hidden);
         }
+        if hidden {
+            // Демо просто не рисует скрытую панель.
+            return;
+        }
+        let ev = self.panel.show(ui);
+        // Приложению — только выбор пути; запись и загрузка — в фоне.
         if ev.save_requested {
-            let path = std::env::temp_dir().join("egui-prof-demo.prof");
-            let res = std::fs::File::create(&path).and_then(|f| {
-                let mut w = std::io::BufWriter::new(f);
-                prof_core::export::save_capture(&self.live.read(), &mut w)
-            });
-            self.status = format!("{}: {res:?}", path.display());
+            report(&mut self.status, self.panel.save_to(demo_path("prof")));
         }
         if ev.export_requested {
-            let path = std::env::temp_dir().join("egui-prof-demo.json");
-            let res = std::fs::File::create(&path).and_then(|f| {
-                let mut w = std::io::BufWriter::new(f);
-                prof_core::export::write_chrome_trace(&self.live.read(), &mut w)
-            });
-            self.status = format!("{}: {res:?}", path.display());
-        }
-        if let Some((location, state)) = ev.callsite_state {
-            prof_core::set_callsite_state(location, state);
+            report(
+                &mut self.status,
+                self.panel.export_chrome_trace(demo_path("json")),
+            );
         }
         if ev.baseline_requested {
             // Демо: база — последний сохранённый захват («Сохранить…»).
-            let path = std::env::temp_dir().join("egui-prof-demo.prof");
-            let loaded = std::fs::read(&path)
-                .map_err(|e| e.to_string())
-                .and_then(|b| prof_core::export::load_capture(&b).map_err(|e| e.to_string()));
-            match loaded {
-                Ok(base) => self.state.set_baseline(Some((
-                    std::sync::Arc::new(base),
-                    path.display().to_string(),
-                ))),
-                Err(e) => self.status = format!("{}: {e}", path.display()),
-            }
+            report(
+                &mut self.status,
+                self.panel.load_baseline(demo_path("prof")),
+            );
+        }
+        for done in &ev.io {
+            self.status = match done.error() {
+                Some(e) => format!("{}: {e}", done.path.display()),
+                None => format!("{:?} → {}", done.op, done.path.display()),
+            };
         }
         if let Some(link) = ev.go_to_source {
             self.status = format!("→ {}:{}", link.file, link.line);
@@ -228,6 +226,13 @@ impl eframe::App for Demo {
             // показывает место.
             self.status = format!("IDE → {}:{}", jump.file, jump.line);
         }
+    }
+}
+
+/// Запуск фоновой операции: ошибка — в строку статуса сразу.
+fn report(status: &mut String, started: std::io::Result<egui_prof::IoTicket>) {
+    if let Err(e) = started {
+        *status = e.to_string();
     }
 }
 
@@ -373,7 +378,7 @@ fn main() -> eframe::Result<()> {
         opts,
         Box::new(|cc| {
             install_fonts(&cc.egui_ctx);
-            Ok(Box::new(Demo::new(&cc.egui_ctx)))
+            Ok(Box::new(Demo::new()))
         }),
     )
 }

@@ -172,13 +172,13 @@ pub(crate) fn severity_color(theme: &ProfTheme, s: Severity) -> egui::Color32 {
 
 fn columns(theme: &ProfTheme) -> Vec<ColumnDef> {
     vec![
-        ColumnDef::new(theme.s_col_severity.as_ref())
+        ColumnDef::new(theme.strings.col_severity.as_ref())
             .fixed(70.0)
             .align(Align::Center),
-        ColumnDef::new(theme.s_col_rule.as_ref())
+        ColumnDef::new(theme.strings.col_rule.as_ref())
             .fixed(170.0)
             .mono(true),
-        ColumnDef::new(theme.s_col_title.as_ref())
+        ColumnDef::new(theme.strings.col_title.as_ref())
             .stretch(1.0)
             .min(160.0),
     ]
@@ -228,11 +228,14 @@ pub(crate) fn show(
         UiBuilder::new().max_rect(head.shrink2(egui::vec2(6.0, 2.0))),
         |ui| {
             ui.horizontal_centered(|ui| {
-                if ui.button(theme.s_recompute.as_ref()).clicked() {
+                if ui.button(theme.strings.recompute.as_ref()).clicked() {
                     recompute = true;
                 }
                 let mut auto = !st.insights.manual;
-                if ui.checkbox(&mut auto, theme.s_auto.as_ref()).changed() {
+                if ui
+                    .checkbox(&mut auto, theme.strings.auto.as_ref())
+                    .changed()
+                {
                     st.insights.manual = !auto;
                 }
                 ui.separator();
@@ -248,15 +251,15 @@ pub(crate) fn show(
                         r.insights.len(),
                         r.count(Severity::Error),
                         severity_label(Severity::Error).to_lowercase(),
-                        theme.s_took,
+                        theme.strings.took,
                         crate::fmt::duration(
                             u64::try_from(st.insights.took.as_nanos()).unwrap_or(u64::MAX)
                         ),
                         (now - st.insights.at).max(0.0),
-                        theme.s_seconds_ago
+                        theme.strings.seconds_ago
                     );
                     if r.incomplete {
-                        let _ = write!(s, " · {}", theme.s_incomplete);
+                        let _ = write!(s, " · {}", theme.strings.incomplete);
                     }
                 }
                 ui.label(RichText::new(s).color(theme.text_weak));
@@ -278,13 +281,13 @@ pub(crate) fn show(
         let text = if busy || failed.is_some() {
             crate::jobs::pending_text(theme, failed.as_deref(), busy)
         } else {
-            theme.s_empty_view.to_string()
+            theme.strings.empty_view.to_string()
         };
         placeholder(ui, body, theme, &text);
         return;
     };
     if report.insights.is_empty() {
-        placeholder(ui, body, theme, &theme.s_no_insights);
+        placeholder(ui, body, theme, &theme.strings.no_insights);
         return;
     }
     // Таблица сверху, подробности снизу.
@@ -299,7 +302,7 @@ pub(crate) fn show(
     };
     let table_rect =
         Rect::from_min_max(body.min, egui::pos2(body.right(), body.bottom() - detail_h));
-    if v.cols.is_empty() || v.cols[2].name != theme.s_col_title.as_ref() {
+    if v.cols.is_empty() || v.cols[2].name != theme.strings.col_title.as_ref() {
         v.cols = columns(theme);
     }
     v.table.set_filter(&st.search_lower);
@@ -385,7 +388,7 @@ fn detail_ui(
                         jump = Some(e.clone());
                     }
                     if let Evidence::Callstack { id, .. } = e
-                        && ui.small_button(theme.s_open_stack.as_ref()).clicked()
+                        && ui.small_button(theme.strings.open_stack.as_ref()).clicked()
                     {
                         open_stack = Some(*id);
                     }
@@ -402,11 +405,11 @@ fn evidence_label(theme: &ProfTheme, names: &crate::symbols::Names<'_>, e: &Evid
     match e {
         Evidence::Range { start_ns, end_ns } => format!(
             "{} {}",
-            theme.s_window,
+            theme.strings.window,
             crate::fmt::duration(end_ns.saturating_sub(*start_ns))
         ),
         Evidence::Callsite { name, .. } => name.clone(),
-        Evidence::Thread { name, .. } => format!("{} {name}", theme.s_thread),
+        Evidence::Thread { name, .. } => format!("{} {name}", theme.strings.thread),
         Evidence::Frame {
             number,
             start_ns,
@@ -414,10 +417,10 @@ fn evidence_label(theme: &ProfTheme, names: &crate::symbols::Names<'_>, e: &Evid
             ..
         } => format!(
             "{} #{number} ({})",
-            theme.s_frame,
+            theme.strings.frame,
             crate::fmt::duration(end_ns.saturating_sub(*start_ns))
         ),
-        Evidence::Zone { thread_id, .. } => format!("{} #{thread_id}", theme.s_zone),
+        Evidence::Zone { thread_id, .. } => format!("{} #{thread_id}", theme.strings.zone),
         // Стек выделения (prof-alloc): имена функций (символы — из кэша или
         // очереди), без символов — `модуль+0xсмещение`; стека нет в
         // захвате — текст правила.

@@ -188,7 +188,7 @@ fn locks_view_summarizes_in_background_and_links_worst_wait() {
     let link = out
         .text_hits()
         .into_iter()
-        .find(|h| h.text.starts_with(theme.s_worst_wait.as_ref()))
+        .find(|h| h.text.starts_with(theme.strings.worst_wait.as_ref()))
         .unwrap_or_else(|| panic!("худшее ожидание в подробностях: {:?}", out.texts()));
     assert!(
         link.text.contains("holder"),
@@ -223,7 +223,9 @@ fn locks_view_without_locks_shows_hint() {
     st.set_view(ProfView::Locks);
     let (out, _) = frame(&rig, vec![], &cap, &cfg, &mut st);
     assert!(
-        out.texts().iter().any(|t| t == theme.s_no_locks.as_ref()),
+        out.texts()
+            .iter()
+            .any(|t| t == theme.strings.no_locks.as_ref()),
         "подсказка: {:?}",
         out.texts()
     );

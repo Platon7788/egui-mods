@@ -95,7 +95,7 @@ fn toolbar_summary_counts_restrictions_and_explains_on_hover() {
     let summary = out
         .text_hits()
         .into_iter()
-        .find(|h| h.text.contains(theme.s_restricted.as_ref()))
+        .find(|h| h.text.contains(theme.strings.restricted.as_ref()))
         .unwrap_or_else(|| panic!("сводка с ограничениями: {:?}", out.texts()));
     assert!(
         summary.text.ends_with(" · 1 огранич. · отфильтровано 3"),
@@ -109,7 +109,7 @@ fn toolbar_summary_counts_restrictions_and_explains_on_hover() {
     let out = hold(&rig, at, cap, &cfg, &mut st);
     let texts = out.texts();
     let has = |needle: &str| texts.iter().any(|t| t == needle);
-    assert!(has(&theme.s_restricted_title), "{texts:?}");
+    assert!(has(&theme.strings.restricted_title), "{texts:?}");
     assert!(has("bar.sampled — выборка 1/4 · вручную"), "{texts:?}");
     assert!(has("Короткие зоны не записаны (< 100 ns)"), "{texts:?}");
     assert!(

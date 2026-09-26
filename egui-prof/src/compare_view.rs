@@ -70,11 +70,11 @@ struct Ctx<'a> {
 
 fn verdict_text(theme: &ProfTheme, v: Verdict) -> &str {
     match v {
-        Verdict::Regression => &theme.s_verdict_regression,
-        Verdict::Improvement => &theme.s_verdict_improvement,
-        Verdict::Unchanged => &theme.s_verdict_unchanged,
-        Verdict::Added => &theme.s_verdict_added,
-        Verdict::Removed => &theme.s_verdict_removed,
+        Verdict::Regression => &theme.strings.verdict_regression,
+        Verdict::Improvement => &theme.strings.verdict_improvement,
+        Verdict::Unchanged => &theme.strings.verdict_unchanged,
+        Verdict::Added => &theme.strings.verdict_added,
+        Verdict::Removed => &theme.strings.verdict_removed,
     }
 }
 
@@ -199,19 +199,19 @@ impl TableRowCtx<Ctx<'_>> for usize {
 fn columns(theme: &ProfTheme, metric: CompareMetric) -> Vec<ColumnDef> {
     let num = |s: &str| ColumnDef::new(s).fixed(88.0).align(Align::Right).mono(true);
     let metric_name = match metric {
-        CompareMetric::MeanPerCall => theme.s_metric_per_call.as_ref(),
-        CompareMetric::TimePerFrame => theme.s_metric_per_frame.as_ref(),
+        CompareMetric::MeanPerCall => theme.strings.metric_per_call.as_ref(),
+        CompareMetric::TimePerFrame => theme.strings.metric_per_frame.as_ref(),
     };
     vec![
-        ColumnDef::new(format!("{} ({metric_name})", theme.s_col_name))
+        ColumnDef::new(format!("{} ({metric_name})", theme.strings.col_name))
             .stretch(1.0)
             .min(140.0),
-        num(&theme.s_col_base),
-        num(&theme.s_col_new),
+        num(&theme.strings.col_base),
+        num(&theme.strings.col_new),
         num("Δ"),
         num("Δ %").fixed(70.0),
-        num(&theme.s_col_calls_delta),
-        ColumnDef::new(theme.s_col_verdict.as_ref())
+        num(&theme.strings.col_calls_delta),
+        ColumnDef::new(theme.strings.col_verdict.as_ref())
             .fixed(80.0)
             .align(Align::Center),
     ]
@@ -244,24 +244,24 @@ pub(crate) fn show(
         UiBuilder::new().max_rect(head.shrink2(vec2(6.0, 2.0))),
         |ui| {
             ui.horizontal_centered(|ui| {
-                if ui.button(theme.s_baseline_current.as_ref()).clicked() {
+                if ui.button(theme.strings.baseline_current.as_ref()).clicked() {
                     take_current = true;
                 }
-                if ui.button(theme.s_baseline_load.as_ref()).clicked() {
+                if ui.button(theme.strings.baseline_load.as_ref()).clicked() {
                     ev.baseline_requested = true;
                 }
                 if st.baseline.is_some() {
-                    if ui.button(theme.s_recompute.as_ref()).clicked() {
+                    if ui.button(theme.strings.recompute.as_ref()).clicked() {
                         recompute = true;
                     }
-                    if ui.button(theme.s_baseline_clear.as_ref()).clicked() {
+                    if ui.button(theme.strings.baseline_clear.as_ref()).clicked() {
                         st.set_baseline(None);
                     }
                 }
                 ui.separator();
                 let mut s = String::new();
                 if let Some((_, name)) = &st.baseline {
-                    let _ = write!(s, "{}: {name}", theme.s_col_base);
+                    let _ = write!(s, "{}: {name}", theme.strings.col_base);
                 }
                 // Идёт расчёт или он упал — вместо сводки подпись ниже.
                 if status.is_none()
@@ -272,7 +272,9 @@ pub(crate) fn show(
                     let _ = write!(
                         s,
                         " · {regress} {} · {improve} {} · {} ",
-                        theme.s_verdict_regression, theme.s_verdict_improvement, theme.s_took
+                        theme.strings.verdict_regression,
+                        theme.strings.verdict_improvement,
+                        theme.strings.took
                     );
                     write_duration(
                         &mut s,
@@ -289,14 +291,14 @@ pub(crate) fn show(
     if take_current && !cap.is_empty() {
         let label = format!(
             "{} ({})",
-            theme.s_baseline_snapshot,
+            theme.strings.baseline_snapshot,
             crate::fmt::duration(cap.time_range().len())
         );
         st.set_baseline(Some((Arc::new(cap.clone()), label)));
     }
     let body = Rect::from_min_max(pos2(rect.left(), head.bottom()), rect.max);
     let Some(base_version) = st.baseline.as_ref().map(|_| st.baseline_version) else {
-        placeholder(ui, body, theme, &theme.s_baseline_prompt);
+        placeholder(ui, body, theme, &theme.strings.baseline_prompt);
         return;
     };
     let key = (cap.generation(), base_version);
@@ -333,7 +335,11 @@ pub(crate) fn show(
     let line_h = 20.0;
     let frames = Rect::from_min_max(body.min, pos2(body.right(), body.top() + line_h));
     if let Some(f) = &diff.frames {
-        let mut s = format!("{} «{}»: ", theme.s_frame_set, f.name);
+        let mut s = format!(
+            "{} {}: ",
+            theme.strings.frame_set,
+            theme.strings.quoted(&f.name)
+        );
         write_duration_f(&mut s, f.base.mean_ns);
         s.push_str(" → ");
         write_duration_f(&mut s, f.new.mean_ns);
@@ -344,7 +350,7 @@ pub(crate) fn show(
         let _ = write!(
             s,
             " · {} {} → {}",
-            theme.s_hitches, f.base_hitches, f.new_hitches
+            theme.strings.hitches, f.base_hitches, f.new_hitches
         );
         let color = if f.delta_mean_ns() > 0.0 {
             theme.frame_over_budget
@@ -370,7 +376,7 @@ pub(crate) fn show(
         ),
         body.max,
     );
-    if cv.cols.len() != 7 || cv.cols[1].name != theme.s_col_base.as_ref() {
+    if cv.cols.len() != 7 || cv.cols[1].name != theme.strings.col_base.as_ref() {
         cv.cols = columns(theme, diff.metric);
     }
     cv.table.set_filter(&st.search_lower);

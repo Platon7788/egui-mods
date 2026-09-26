@@ -11,7 +11,7 @@ use common::{Slots, manual, zone};
 use egui::Id;
 use egui_prof::ProfPanel;
 use egui_test_rig::{FrameOutput, Rig};
-use prof_core::{Collector, LiveCollector, Profiler};
+use prof_core::{Capture, Collector, LiveCollector, Profiler};
 
 const MS: u64 = 1_000_000;
 
@@ -198,4 +198,130 @@ fn self_profiling_ui_does_not_spin_the_live_panel() {
     wait_for("чужая зона заказала кадр", || {
         rig.ctx().has_requested_repaint()
     });
+}
+
+/// Пройти кадры, пока панель не затихнет (без записи новых данных).
+fn quiet(rig: &Rig, panel: &mut ProfPanel) {
+    let out = show(rig, panel);
+    run_event_loop(rig, panel, out, || {});
+}
+
+#[test]
+fn hidden_live_panel_detaches_history_and_stays_asleep() {
+    let p = manual();
+    let live = LiveCollector::new(p.clone()).expect("поток приёма");
+    let sinks = p.sink_count();
+    let mut panel = ProfPanel::new(Id::new("live-hidden")).with_live(live);
+    let rig = Rig::new([1000.0, 600.0]);
+    let _ = show(&rig, &mut panel);
+    zone_elsewhere(&p);
+    wait_for("зона принята", || {
+        panel.live().unwrap().read().zone_count() == 1
+    });
+    quiet(&rig, &mut panel);
+    assert!(panel.is_visible());
+
+    assert!(panel.set_visible(false), "живой коллектор скрывается");
+    assert!(!panel.is_visible());
+    assert_eq!(p.sink_count(), sinks - 1, "история отсоединена");
+    let version = panel.live().unwrap().version();
+    zone_elsewhere(&p);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(
+        !rig.ctx().has_requested_repaint(),
+        "скрытая панель не просыпается"
+    );
+    assert_eq!(panel.live().unwrap().version(), version, "и не принимает");
+    assert_eq!(panel.live().unwrap().read().zone_count(), 1, "история цела");
+    // Скрытую всё же нарисовали — замершая история с пометкой.
+    let out = show(&rig, &mut panel);
+    assert!(
+        out.has_text(panel.theme.strings.panel_hidden.as_ref()),
+        "{:?}",
+        out.texts()
+    );
+
+    assert!(panel.set_visible(true));
+    assert!(panel.is_visible());
+    assert_eq!(p.sink_count(), sinks);
+    zone_elsewhere(&p);
+    wait_for("приём продолжился", || {
+        panel.live().unwrap().read().zone_count() == 2
+    });
+    wait_for("показанная — просыпается", || {
+        rig.ctx().has_requested_repaint()
+    });
+    let out = show(&rig, &mut panel);
+    assert!(!out.has_text(panel.theme.strings.panel_hidden.as_ref()));
+    let c = panel.live().unwrap().read();
+    assert_eq!(c.integrity().lost_blocks, 0, "разрыв — не потеря");
+    assert!(
+        c.annotations()
+            .iter()
+            .any(|a| a.text == LiveCollector::DETACHED_ANNOTATION),
+        "разрыв отмечен"
+    );
+
+    // Без живого коллектора скрывать нечего.
+    let mut sync = ProfPanel::new(Id::new("sync-hidden")).with_collector(Collector::new(p));
+    assert!(!sync.set_visible(false));
+    assert!(sync.is_visible());
+}
+
+#[test]
+fn panel_saves_exports_and_loads_a_baseline_in_background() {
+    let p = manual();
+    let mut s = Slots::default();
+    for _ in 0..3 {
+        zone(&p, &mut s, "work", MS);
+    }
+    let mut panel = ProfPanel::new(Id::new("io")).with_collector(Collector::new(p));
+    let rig = Rig::new([1000.0, 600.0]);
+    let _ = show(&rig, &mut panel);
+    quiet(&rig, &mut panel);
+    let dir = std::env::temp_dir().join(format!("egui-prof-panel-io-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (prof, json) = (dir.join("c.prof"), dir.join("c.json"));
+
+    // Итог — событием: кадр заказан потоком операции, без опроса.
+    let run = |panel: &mut ProfPanel, n: usize| {
+        let mut got = Vec::new();
+        while got.len() < n {
+            wait_for("итог операции заказал кадр", || {
+                rig.ctx().has_requested_repaint()
+            });
+            let mut ev = None;
+            let _ = rig.frame(vec![], |ui| ev = Some(panel.show(ui)));
+            got.extend(ev.unwrap().io);
+        }
+        got
+    };
+    let t1 = panel.save_to(&prof).unwrap();
+    let t2 = panel.export_chrome_trace(&json).unwrap();
+    assert_eq!(panel.io_busy(), 2);
+    let done = run(&mut panel, 2);
+    assert_eq!(panel.io_busy(), 0);
+    assert!(done.iter().all(|d| d.error().is_none()), "{done:?}");
+    let mut tickets: Vec<_> = done.iter().map(|d| d.ticket).collect();
+    tickets.sort();
+    assert_eq!(tickets, vec![t1, t2]);
+    assert!(std::fs::read_to_string(&json).unwrap().contains("work"));
+
+    assert!(panel.state.baseline().is_none());
+    let t3 = panel.load_baseline(&prof).unwrap();
+    let done = run(&mut panel, 1);
+    assert_eq!(done[0].ticket, t3);
+    let base = panel.state.baseline().expect("база применена панелью");
+    assert_eq!(base.zone_count(), 3);
+
+    // Ошибка — итогом.
+    let _ = panel.load_baseline(dir.join("missing.prof")).unwrap();
+    let done = run(&mut panel, 1);
+    assert!(done[0].error().is_some());
+    assert_eq!(panel.state.baseline().map(Capture::zone_count), Some(3));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // Панели без своей истории сохранять нечего.
+    let mut empty = ProfPanel::new(Id::new("io-empty"));
+    assert!(empty.save_to(dir.join("x.prof")).is_err());
 }

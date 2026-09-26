@@ -41,7 +41,10 @@
 //! # }
 //! ```
 //!
-//! Для одной панели «под ключ» — [`ProfPanel`].
+//! Для одной панели «под ключ» — [`ProfPanel`] (скрытие без потери
+//! истории, фоновые сохранение, экспорт и база сравнения). Подписи —
+//! [`ProfStrings`] (русский и английский наборы, `ProfTheme::strings`);
+//! фоновые файловые операции без панели — [`ProfIo`].
 
 #![forbid(unsafe_code)]
 
@@ -55,6 +58,7 @@ pub mod fmt;
 mod frame_tail;
 mod framebar;
 mod insights_view;
+mod io;
 mod jobs;
 mod locks_view;
 mod memory_view;
@@ -66,6 +70,7 @@ mod recording;
 mod source_view;
 mod state;
 mod stats;
+mod strings;
 mod symbols;
 mod theme;
 mod timeline;
@@ -78,6 +83,7 @@ pub use frame_tail::{
     EGUI_FRAME_POOL, FrameTailPlugin, close_frame_tail, open_frame_tail_guards,
     show_viewport_immediate,
 };
+pub use io::{IoDone, IoOp, IoOutput, IoTicket, ProfIo};
 pub use memory_view::MemoryTab;
 pub use panel::ProfPanel;
 /// Символизация стеков (`SymbolConfig`, `Symbolizer`, `ModuleStatus`…) —
@@ -85,6 +91,7 @@ pub use panel::ProfPanel;
 pub use prof_symbols;
 pub use source_view::{HotStacksQuery, StackSubject};
 pub use state::{DebugStats, LanePrefs, ProfState};
+pub use strings::ProfStrings;
 pub use symbols::ProfSymbols;
 pub use theme::ProfTheme;
 pub use widget::prof_view;

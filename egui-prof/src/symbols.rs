@@ -400,7 +400,7 @@ impl<'a> Names<'a> {
         let mut s = String::new();
         self.write_label(&mut s, top);
         if frames.len() > 1 {
-            let _ = write!(s, " · {} {}", theme.s_stack_more, frames.len() - 1);
+            let _ = write!(s, " · {} {}", theme.strings.stack_more, frames.len() - 1);
         }
         Some(s)
     }
@@ -419,11 +419,11 @@ impl FrameNames for Names<'_> {
 /// Почему у кадра нет имени (или чем имя неточно) — для подсказки.
 pub(crate) fn reason(theme: &ProfTheme, sym: &Sym) -> Option<String> {
     Some(match sym {
-        Sym::Ready(f) if f.precision == Precision::Export => theme.s_sym_export.to_string(),
+        Sym::Ready(f) if f.precision == Precision::Export => theme.strings.sym_export.to_string(),
         Sym::Ready(_) => return None,
-        Sym::Pending => theme.s_sym_resolving.to_string(),
-        Sym::Off => theme.s_sym_off.to_string(),
-        Sym::Outside => theme.s_sym_outside.to_string(),
+        Sym::Pending => theme.strings.sym_resolving.to_string(),
+        Sym::Off => theme.strings.sym_off.to_string(),
+        Sym::Outside => theme.strings.sym_outside.to_string(),
         Sym::Failed(e) => error_text(theme, e),
     })
 }
@@ -431,16 +431,16 @@ pub(crate) fn reason(theme: &ProfTheme, sym: &Sym) -> Option<String> {
 /// Причина неудачи символизации — строка темы и подробность (путь).
 pub(crate) fn error_text(theme: &ProfTheme, e: &SymbolError) -> String {
     let head = match e.kind() {
-        ErrorKind::ModuleNotFound => &theme.s_sym_module_not_found,
-        ErrorKind::ModuleMismatch => &theme.s_sym_module_mismatch,
-        ErrorKind::PdbNotFound => &theme.s_sym_pdb_not_found,
-        ErrorKind::PdbMismatch => &theme.s_sym_pdb_mismatch,
-        ErrorKind::BuildMismatch => &theme.s_sym_build_mismatch,
-        ErrorKind::PathRejected => &theme.s_sym_path_rejected,
-        ErrorKind::NoDebugInfo => &theme.s_sym_no_debug_info,
-        ErrorKind::NoSymbol => &theme.s_sym_no_symbol,
-        ErrorKind::OutsideModule => &theme.s_sym_outside,
-        _ => &theme.s_sym_error,
+        ErrorKind::ModuleNotFound => &theme.strings.sym_module_not_found,
+        ErrorKind::ModuleMismatch => &theme.strings.sym_module_mismatch,
+        ErrorKind::PdbNotFound => &theme.strings.sym_pdb_not_found,
+        ErrorKind::PdbMismatch => &theme.strings.sym_pdb_mismatch,
+        ErrorKind::BuildMismatch => &theme.strings.sym_build_mismatch,
+        ErrorKind::PathRejected => &theme.strings.sym_path_rejected,
+        ErrorKind::NoDebugInfo => &theme.strings.sym_no_debug_info,
+        ErrorKind::NoSymbol => &theme.strings.sym_no_symbol,
+        ErrorKind::OutsideModule => &theme.strings.sym_outside,
+        _ => &theme.strings.sym_error,
     };
     let detail = match e {
         SymbolError::ModuleNotFound { path }
@@ -585,7 +585,7 @@ pub(crate) fn stack_text(names: &Names<'_>, theme: &ProfTheme, stack: u32) -> St
             s.push('\n');
         }
         if l.inline.is_some() {
-            let _ = write!(s, "    [{}] ", theme.s_inline);
+            let _ = write!(s, "    [{}] ", theme.strings.inline);
         }
         l.write_function(names, &mut s);
         let mut loc = String::new();
@@ -621,7 +621,7 @@ pub(crate) fn stack_lines_ui(
         text.clear();
         match l.inline {
             Some(_) => {
-                let _ = write!(text, "    [{}] ", theme.s_inline);
+                let _ = write!(text, "    [{}] ", theme.strings.inline);
             }
             None => {
                 let _ = write!(text, "{:>2}  ", l.depth);
@@ -656,8 +656,12 @@ pub(crate) fn stack_lines_ui(
     }
     if lines.len() > shown {
         ui.label(
-            egui::RichText::new(format!("… {} {}", theme.s_stack_more, lines.len() - shown))
-                .color(theme.text_weak),
+            egui::RichText::new(format!(
+                "… {} {}",
+                theme.strings.stack_more,
+                lines.len() - shown
+            ))
+            .color(theme.text_weak),
         );
     }
     clicked
@@ -673,7 +677,7 @@ pub(crate) fn hover_hint(names: &Names<'_>, theme: &ProfTheme, l: &StackLine) ->
     }
     l.write_module(names, &mut s);
     if l.inline.is_some() {
-        let _ = write!(s, " · {}", theme.s_inline);
+        let _ = write!(s, " · {}", theme.strings.inline);
     }
     if let Some(r) = reason(theme, &l.sym) {
         s.push('\n');

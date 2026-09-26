@@ -1,0 +1,741 @@
+//! Строки интерфейса панели: [`ProfStrings`] — русский набор
+//! ([`ProfStrings::ru`], по умолчанию) и английский ([`ProfStrings::en`]).
+//!
+//! Набор живёт в теме ([`crate::ProfTheme::strings`]), но к палитре не
+//! относится: мост палитры (`egui_theme_kit::widgets::prof_theme`) его не
+//! трогает, язык выбирает приложение ([`crate::ProfTheme::with_strings`],
+//! [`crate::ProfTheme::english`]). Поля задаёт один макрос, у каждой
+//! строки — и русский, и английский текст: строка без перевода не
+//! соберётся. Строки — части фраз: числа, имена и разделители панель
+//! подставляет сама (`«N» потеряно` → `N dropped`), порядок частей в
+//! обоих языках одинаков.
+
+use std::borrow::Cow;
+
+/// Поля [`ProfStrings`], [`ProfStrings::ru`], [`ProfStrings::en`] и
+/// [`ProfStrings::iter`] из одного списка `имя: "ru", "en";`.
+macro_rules! prof_strings {
+    ($( $(#[$meta:meta])* $name:ident: $ru:expr, $en:expr; )*) => {
+        /// Строки интерфейса панели (см. модуль). Поля — `Cow<'static,
+        /// str>`: свой перевод можно собрать из любого набора
+        /// (`ProfStrings { save: "Speichern…".into(), ..ProfStrings::en() }`).
+        #[derive(Clone, Debug, PartialEq, Eq)]
+        pub struct ProfStrings {
+            $( $(#[$meta])* pub $name: Cow<'static, str>, )*
+        }
+
+        impl ProfStrings {
+            /// Русский набор (по умолчанию).
+            #[must_use]
+            pub fn ru() -> Self {
+                Self { $( $name: Cow::Borrowed($ru), )* }
+            }
+
+            /// Английский набор.
+            #[must_use]
+            pub fn en() -> Self {
+                Self { $( $name: Cow::Borrowed($en), )* }
+            }
+
+            /// Все строки набора: `(имя поля, текст)` в порядке объявления
+            /// (проверки полноты перевода, поиск по подписям).
+            pub fn iter(&self) -> impl Iterator<Item = (&'static str, &str)> + '_ {
+                [$( (stringify!($name), self.$name.as_ref()), )*].into_iter()
+            }
+        }
+    };
+}
+
+impl ProfStrings {
+    /// Имя в кавычках набора (`«имя»` / `“name”`).
+    #[must_use]
+    pub fn quoted(&self, name: &str) -> String {
+        format!("{}{name}{}", self.quote_open, self.quote_close)
+    }
+}
+
+impl Default for ProfStrings {
+    fn default() -> Self {
+        Self::ru()
+    }
+}
+
+prof_strings! {
+    // ── Общее ───────────────────────────────────────────────────────────
+    /// Вкладка «Таймлайн».
+    view_timeline: "Таймлайн", "Timeline";
+    /// Вкладка «Флейм-граф».
+    view_flame: "Флейм-граф", "Flame graph";
+    /// Вкладка «Статистика».
+    view_stats: "Статистика", "Statistics";
+    /// Вкладка «Дерево вызовов».
+    view_tree: "Дерево вызовов", "Call tree";
+    /// Вкладка «Сообщения».
+    view_messages: "Сообщения", "Messages";
+    /// Кнопка паузы.
+    pause: "Пауза", "Pause";
+    /// Кнопка продолжения записи.
+    resume: "Запись", "Record";
+    /// Кнопка очистки.
+    clear: "Очистить", "Clear";
+    /// Переключатель «следовать за хвостом».
+    follow: "За хвостом", "Follow";
+    /// Кнопка «вся история».
+    fit: "Вся история", "Whole history";
+    /// Кнопка сохранения `.prof`.
+    save: "Сохранить…", "Save…";
+    /// Кнопка экспорта Chrome Trace.
+    export: "Chrome Trace…", "Chrome Trace…";
+    /// Подсказка поля поиска.
+    search_hint: "фильтр зон", "filter zones";
+    /// Меню потоков.
+    threads: "Потоки", "Threads";
+    /// Пункт «показать все потоки».
+    show_all: "Показать все", "Show all";
+    /// Пустой захват.
+    empty:
+        "Нет данных. Включите запись и вызовите profile_scope!.",
+        "No data. Enable recording and call profile_scope!.";
+    /// Суффикс числа зон дорожки.
+    zones: "зон", "zones";
+    /// Суффикс «потоков» в сводке.
+    threads_count: "потоков", "threads";
+    /// «потеряно событий» в сводке.
+    dropped: "потеряно", "dropped";
+    /// Подсказка пачки: «N зон».
+    merged: "зон", "zones";
+    /// «суммарно».
+    sum: "суммарно", "total";
+    /// «всего» (total).
+    total: "всего", "total";
+    /// «собственное» (self).
+    self_time: "собственное", "self";
+    /// «вызовов».
+    count: "вызовов", "calls";
+    /// «кадра».
+    of_frame: "кадра", "of frame";
+    /// «окна».
+    of_window: "окна", "of window";
+    /// «поток».
+    thread: "поток", "thread";
+    /// «аргумент».
+    arg: "аргумент", "argument";
+    /// «открыта».
+    open: "открыта", "open";
+    /// «без конца (потеря)».
+    orphan: "без конца (потеря событий)", "no end (events lost)";
+    /// «рекурсия».
+    recursive: "рекурсия", "recursion";
+    /// «разрыв записи».
+    gap: "разрыв записи", "recording gap";
+    /// «Кадр».
+    frame: "Кадр", "Frame";
+    /// «Кадры» — выбор набора кадров.
+    frame_set: "Кадры", "Frames";
+    /// Меню: приблизить.
+    zoom_to: "Приблизить", "Zoom to";
+    /// Меню: к исходнику.
+    go_to_source: "К исходнику", "Go to source";
+    /// Меню: выделить колсайт.
+    select_location: "Выделить колсайт", "Select callsite";
+    /// Меню: свернуть дорожку.
+    collapse: "Свернуть", "Collapse";
+    /// Меню: развернуть дорожку.
+    expand: "Развернуть", "Expand";
+    /// Меню: закрепить дорожку сверху.
+    pin: "Закрепить сверху", "Pin to top";
+    /// Меню: открепить.
+    unpin: "Открепить", "Unpin";
+    /// Меню: скрыть дорожку.
+    hide: "Скрыть", "Hide";
+    /// Статистика: по окну.
+    scope_window: "Окно", "Window";
+    /// Статистика: по всей истории.
+    scope_history: "Вся история", "Whole history";
+    /// «Все потоки».
+    all_threads: "Все потоки", "All threads";
+    /// Дерево: сверху вниз.
+    top_down: "Сверху вниз", "Top-down";
+    /// Дерево: снизу вверх.
+    bottom_up: "Снизу вверх", "Bottom-up";
+    /// Флейм-граф: сброс фокуса.
+    reset_focus: "Сбросить фокус", "Reset focus";
+    /// Колонки: имя.
+    col_name: "Зона", "Zone";
+    /// Колонки: число вызовов.
+    col_count: "Вызовов", "Calls";
+    /// Колонки: total.
+    col_total: "Total", "Total";
+    /// Колонки: self.
+    col_self: "Self", "Self";
+    /// Колонки: доля self.
+    col_pct: "% self", "% self";
+    /// Колонки: среднее.
+    col_mean: "Среднее", "Mean";
+    /// Колонки: минимум.
+    col_min: "Мин", "Min";
+    /// Колонки: максимум.
+    col_max: "Макс", "Max";
+    /// Колонки: p95.
+    col_p95: "p95", "p95";
+    /// Колонки: время.
+    col_time: "Время", "Time";
+    /// Колонки: поток.
+    col_thread: "Поток", "Thread";
+    /// Колонки: уровень.
+    col_level: "Уровень", "Level";
+    /// Колонки: текст.
+    col_text: "Текст", "Text";
+    /// Имя дорожки таймлайна для AccessKit.
+    a11y_timeline: "Таймлайн профайлера", "Profiler timeline";
+    /// Имя полосы кадров для AccessKit.
+    a11y_frames: "Полоса кадров", "Frame bar";
+    /// Имя миникарты для AccessKit.
+    a11y_minimap: "Миникарта истории", "History minimap";
+    /// Имя флейм-графа для AccessKit.
+    a11y_flame: "Флейм-граф", "Flame graph";
+    /// Колсайт выключен.
+    state_off: "выкл", "off";
+    /// Колсайт прорежен (далее «1/N»).
+    state_sampled: "выборка", "sampled";
+    /// Причина ограничения: вызов API.
+    reason_api: "вручную", "manual";
+    /// Причина ограничения: правило по маске имени.
+    reason_rule: "по правилу", "by rule";
+    /// Причина ограничения: авто-приглушение.
+    reason_auto: "авто-приглушение", "auto-muted";
+    /// Причина ограничения: задано до подключения (снимок).
+    reason_snapshot: "задано до подключения", "set before connecting";
+    /// Единица частоты вызовов.
+    calls_per_s: "выз/с", "calls/s";
+    /// «среднее».
+    mean: "среднее", "mean";
+    /// Выброшено фильтром коротких зон (далее число).
+    filtered: "отфильтровано", "filtered";
+    /// Сводка: колсайтов с ограничениями (после числа).
+    restricted: "огранич.", "restricted";
+    /// Заголовок подсказки: ограниченные колсайты.
+    restricted_title: "Запись ограничена", "Recording restricted";
+    /// Заголовок подсказки: отфильтрованные короткие зоны.
+    filtered_title: "Короткие зоны не записаны", "Short zones not recorded";
+    /// Пояснение: что значат ограничения для статистики.
+    restricted_note:
+        "Вызовов у этих колсайтов меньше, чем было: их время учтено в собственном времени родителей.",
+        "These callsites have fewer calls than actually happened: their time is counted in their parents' self time.";
+    /// «и ещё» (далее число).
+    and_more: "и ещё", "and more";
+    /// Вид: выводы правил (insights).
+    view_insights: "Выводы", "Insights";
+    /// Вид: «найти зону».
+    view_find: "Найти зону", "Find zone";
+    /// Вид: сравнение с базой.
+    view_compare: "Сравнение", "Compare";
+    /// Кнопка: пересчитать.
+    recompute: "Пересчитать", "Recompute";
+    /// Флажок: пересчитывать при новых данных.
+    auto: "авто", "auto";
+    /// Идёт фоновый расчёт.
+    computing: "считается…", "computing…";
+    /// «расчёт» (далее длительность).
+    took: "расчёт", "took";
+    /// «с назад» (после числа секунд).
+    seconds_ago: "с назад", "s ago";
+    /// Данные неполные (потери).
+    incomplete: "данные неполные", "incomplete data";
+    /// Вид ещё не посчитан.
+    empty_view: "Нет данных", "No data";
+    /// Выводов нет.
+    no_insights: "Замечаний нет", "No findings";
+    /// Колонки: уровень вывода.
+    col_severity: "Уровень", "Severity";
+    /// Колонки: правило.
+    col_rule: "Правило", "Rule";
+    /// Колонки: вывод.
+    col_title: "Вывод", "Finding";
+    /// «окно» (ссылка на интервал).
+    window: "окно", "window";
+    /// «зона» (ссылка на зону).
+    zone: "зона", "zone";
+    /// «Найти зону»: искать выделенный колсайт.
+    find_selected: "Выделенный", "Selected";
+    /// «Найти зону»: искать по имени.
+    find_by_name: "По имени", "By name";
+    /// «Найти зону»: подсказка поля имени.
+    find_hint: "имя содержит…", "name contains…";
+    /// «Найти зону»: колсайт не выделен.
+    find_none: "— не выделен —", "— none selected —";
+    /// «Найти зону»: что сделать.
+    find_prompt:
+        "Выделите зону или строку статистики либо введите часть имени",
+        "Select a zone or a statistics row, or type part of a name";
+    /// Предыдущий экземпляр (до середины окна).
+    prev: "Предыдущий экземпляр", "Previous instance";
+    /// Следующий экземпляр (после середины окна).
+    next: "Следующий экземпляр", "Next instance";
+    /// Колонки: длительность.
+    col_duration: "Длительность", "Duration";
+    /// «экземпляров» (после числа).
+    instances: "экземпляров", "instances";
+    /// «фризы».
+    hitches: "фризы", "hitches";
+    /// Сравнение: хуже.
+    verdict_regression: "хуже", "worse";
+    /// Сравнение: лучше.
+    verdict_improvement: "лучше", "better";
+    /// Сравнение: в пределах шума.
+    verdict_unchanged: "шум", "noise";
+    /// Сравнение: только в новом.
+    verdict_added: "новый", "new";
+    /// Сравнение: только в базе.
+    verdict_removed: "пропал", "gone";
+    /// Метрика сравнения: на вызов.
+    metric_per_call: "на вызов", "per call";
+    /// Метрика сравнения: на кадр.
+    metric_per_frame: "на кадр", "per frame";
+    /// Колонки: база.
+    col_base: "База", "Baseline";
+    /// Колонки: сейчас.
+    col_new: "Сейчас", "Now";
+    /// Колонки: Δ вызовов.
+    col_calls_delta: "Δ вызовов", "Δ calls";
+    /// Колонки: вывод сравнения.
+    col_verdict: "Итог", "Verdict";
+    /// Кнопка: текущая история как база.
+    baseline_current: "Текущая как база", "Current as baseline";
+    /// Кнопка: загрузить базу.
+    baseline_load: "Загрузить базу…", "Load baseline…";
+    /// Кнопка: убрать базу.
+    baseline_clear: "Убрать базу", "Clear baseline";
+    /// Подпись базы-снимка.
+    baseline_snapshot: "снимок истории", "history snapshot";
+    /// Нет базы для сравнения.
+    baseline_prompt:
+        "Нет базы: «Текущая как база» или «Загрузить базу…»",
+        "No baseline: “Current as baseline” or “Load baseline…”";
+    /// Ожидание блокировки (подсказка).
+    lock_wait: "ждёт", "waits";
+    /// «держал».
+    held_by: "держал", "held by";
+    /// Подсказка слитого участка ожиданий: «ожиданий слито» N.
+    merged_waits: "ожиданий на участке:", "waits in span:";
+    /// Подсказка: клик приближает.
+    click_to_zoom: "клик — приблизить", "click to zoom";
+    /// Ожидание идёт (не закончилось к концу истории).
+    ongoing: "идёт", "ongoing";
+    /// Фоновый расчёт упал (перед текстом ошибки).
+    job_failed: "Расчёт не удался", "Computation failed";
+    /// Шапка вида: новый расчёт не удался, показан прежний результат.
+    result_stale: "результат устарел", "result is stale";
+    /// Вид: блокировки.
+    view_locks: "Блокировки", "Locks";
+    /// Колонки: блокировка.
+    col_lock: "Блокировка", "Lock";
+    /// Колонки: захватов.
+    col_acquisitions: "Захватов", "Acquisitions";
+    /// Колонки: с ожиданием.
+    col_contended: "С ожиданием", "Contended";
+    /// Колонки: ожидание Σ.
+    col_wait_total: "Ожидание Σ", "Wait Σ";
+    /// Колонки: ожидание max.
+    col_wait_max: "Ожидание max", "Wait max";
+    /// Колонки: удержание Σ.
+    col_hold_total: "Удержание Σ", "Hold Σ";
+    /// Колонки: удержание max.
+    col_hold_max: "Удержание max", "Hold max";
+    /// Группировка: по имени.
+    by_name: "По имени", "By name";
+    /// Группировка: по экземплярам.
+    by_instance: "По экземплярам", "By instance";
+    /// «с конкуренцией» (после числа).
+    with_contention: "с конкуренцией", "contended";
+    /// Нет блокировок.
+    no_locks:
+        "Блокировок нет: используйте prof_core::sync::{Mutex, RwLock}",
+        "No locks: use prof_core::sync::{Mutex, RwLock}";
+    /// Худшее ожидание.
+    worst_wait: "Худшее ожидание", "Worst wait";
+    /// Самое долгое удержание.
+    longest_hold: "Самое долгое удержание", "Longest hold";
+    /// Места захвата с ожиданием.
+    wait_sites: "Где ждали", "Where it waited";
+    /// Держатели, из-за которых ждали.
+    blockers: "Из-за кого ждали", "Who it waited for";
+    /// Меню: все экземпляры колсайта («Найти зону»).
+    find_all: "Найти все экземпляры", "Find all instances";
+    /// Меню: выключить запись колсайта.
+    callsite_off: "Не записывать колсайт", "Stop recording callsite";
+    /// Меню: выборка колсайта.
+    callsite_sample: "Записывать 1 из 10", "Record 1 in 10";
+    /// Меню: снова записывать колсайт.
+    callsite_on: "Записывать колсайт", "Record callsite";
+    /// Вид: память.
+    view_memory: "Память", "Memory";
+    /// Нет записей памяти.
+    no_memory:
+        "Записей памяти нет: prof_alloc::ProfAlloc как #[global_allocator] или пулы prof_core::pool!",
+        "No memory records: prof_alloc::ProfAlloc as #[global_allocator] or prof_core::pool! pools";
+    /// Сводка: занятая память на конец окна.
+    mem_live: "Занято", "In use";
+    /// Сводка: «на начало» (занятая память на начало окна).
+    mem_at_start: "на начало", "at start";
+    /// Сводка: пик окна (ссылка на момент).
+    mem_peak: "пик", "peak";
+    /// Сводка: пик за всё время приёма.
+    mem_peak_all: "пик за всё время", "all-time peak";
+    /// «выделений» (после числа).
+    mem_allocs: "выделений", "allocations";
+    /// «освобождений» (после числа).
+    mem_frees: "освобождений", "frees";
+    /// «перевыделений» (после числа).
+    mem_reallocs: "перевыделений", "reallocations";
+    /// «выделено» (перед байтами).
+    mem_allocated: "выделено", "allocated";
+    /// «освобождено» (перед байтами).
+    mem_freed: "освобождено", "freed";
+    /// Churn: «выделений на кадр».
+    mem_per_frame: "выделений на кадр", "allocations per frame";
+    /// Живое «неизвестной судьбы» (до перезапуска учёта).
+    mem_uncertain: "неизвестной судьбы", "of unknown fate";
+    /// Учёт по выборке: «семплинг, шаг» (далее байты).
+    mem_sampled: "выборка, шаг", "sampled, step";
+    /// Целостность: освобождений без выделения после начала учёта
+    /// (аномалия; далее число).
+    mem_unknown_frees: "освобождений без выделения", "frees without allocation";
+    /// Подсказка к [`ProfStrings::mem_unknown_frees`].
+    mem_unknown_frees_hint:
+        "Адрес уже встречался после начала учёта, а выделение блока не записано \
+                 (или освобождение повторное) — аномалия учёта. Такие освобождения пропущены.",
+        "The address was already seen after accounting started, but the block's allocation was not recorded (or the free is a double free): an accounting anomaly. Such frees are skipped.";
+    /// Целостность: освобождений блоков, выделенных до начала учёта (не
+    /// аномалия; далее число).
+    mem_pre_start_frees:
+        "освобождено выделенных до начала учёта",
+        "freed blocks allocated before accounting started";
+    /// Подсказка к [`ProfStrings::mem_pre_start_frees`].
+    mem_pre_start_frees_hint:
+        "Блоки выделены до начала учёта (до install, в паузе учёта, до начала \
+                 принятой истории) и освобождены при учёте: размер неизвестен, в ряды \
+                 и сводку не входят. Не ошибка.",
+        "The blocks were allocated before accounting started (before install, while accounting was paused, before the start of the received history) and freed while accounting: their size is unknown, they are not in the series or the summary. Not an error.";
+    /// Целостность: потерянных освобождений.
+    mem_missed_frees: "потерянных освобождений", "missed frees";
+    /// Фильтр: все пулы.
+    all_pools: "Все пулы", "All pools";
+    /// Раздел: колсайты зон.
+    mem_tab_callsites: "Зоны", "Zones";
+    /// Раздел: утечки.
+    mem_tab_leaks: "Утечки", "Leaks";
+    /// Раздел: кадры (churn).
+    mem_tab_frames: "Кадры", "Frames";
+    /// Раздел: распределение размеров.
+    mem_tab_sizes: "Размеры", "Sizes";
+    /// Раздел: пулы.
+    mem_tab_pools: "Пулы", "Pools";
+    /// Колонки: выделений.
+    col_allocs: "Выделений", "Allocations";
+    /// Колонки: выделено байт.
+    col_alloc_bytes: "Выделено", "Allocated";
+    /// Колонки: освобождений.
+    col_frees: "Освобождений", "Frees";
+    /// Колонки: освобождено байт.
+    col_free_bytes: "Освобождено", "Freed";
+    /// Колонки: выделено − освобождено.
+    col_net: "Прирост", "Net";
+    /// Колонки: живых выделений на конец.
+    col_live: "Живых", "Live";
+    /// Колонки: живых байт на конец.
+    col_live_bytes: "Живых байт", "Live bytes";
+    /// Колонки: наибольшее число выделений в одном кадре.
+    col_per_frame_max: "Макс/кадр", "Max/frame";
+    /// Колонки: стек (или зона) группы утечек.
+    col_stack: "Стек / зона", "Stack / zone";
+    /// Колонки: пул.
+    col_pool: "Пул", "Pool";
+    /// Колонки: байт.
+    col_bytes: "Байт", "Bytes";
+    /// Колонки: старейшее выделение группы.
+    col_oldest: "Старейшее", "Oldest";
+    /// Колонки: занято на конец окна.
+    col_live_end: "Занято", "In use";
+    /// Колонки: пик окна.
+    col_peak: "Пик", "Peak";
+    /// Утечки: выделения окна, живые на его конец.
+    leaks_live: "Живые на конец", "Live at end";
+    /// Утечки: рост без возврата по последним кадрам.
+    leaks_growth: "Рост без возврата", "Growth without release";
+    /// Группировка утечек: по стеку.
+    group_stack: "По стеку", "By stack";
+    /// Группировка утечек: по зоне выделения.
+    group_callsite: "По зоне", "By zone";
+    /// «рост без возврата» (сводка, далее байты).
+    growth: "рост без возврата", "growth without release";
+    /// «растёт в» (далее число кадров).
+    growth_rising: "растёт в кадрах:", "rising in frames:";
+    /// Утечек нет.
+    no_leaks:
+        "Утечек нет: выделения окна освобождены",
+        "No leaks: the window's allocations were freed";
+    /// Роста без возврата нет.
+    no_growth: "Роста без возврата нет", "No growth without release";
+    /// Кнопка: копировать стек.
+    copy_stack: "Копировать стек", "Copy stack";
+    /// У выделения нет стека (как включить).
+    no_stack:
+        "Стека нет: prof_alloc::Config::callstack_depth > 0",
+        "No stack: prof_alloc::Config::callstack_depth > 0";
+    /// Ссылка: к старейшему выделению группы.
+    goto_alloc: "к выделению", "to allocation";
+    /// Размеры: считать по числу выделений.
+    by_count: "По числу", "By count";
+    /// Размеры: считать по байтам.
+    by_bytes: "По байтам", "By bytes";
+    /// Выделения вне зон.
+    outside_zones: "вне зон", "outside zones";
+    /// Имя общего пула кучи (пул 0).
+    heap: "куча", "heap";
+    /// Дорожка таймлайна: вся память (сумма пулов).
+    mem_total: "вся память", "all memory";
+    /// Подсказка: клик — окно на кадр.
+    click_frame: "клик — окно на кадр", "click — window to frame";
+    /// Меню дорожки памяти: открыть вид «Память» по этому пулу.
+    open_memory: "Открыть «Память» по пулу", "Open “Memory” for pool";
+    /// Пустой раздел («нет данных в окне»).
+    mem_empty_window: "В окне нет событий памяти", "No memory events in the window";
+    /// Кнопка: фильтр вида «Память» — только этот пул.
+    mem_only_pool: "Только этот пул", "Only this pool";
+    /// Раздел: дерево стеков выделений.
+    mem_tab_stacks: "Стеки", "Stacks";
+    /// Раздел: список отдельных выделений.
+    mem_tab_allocs: "Выделения", "Allocations";
+    /// Сводка: живые «судьба неизвестна из-за потерь» (далее число).
+    mem_lost: "неизвестно из-за потерь", "unknown due to losses";
+    /// Сводка: освобождений без выделения в потоке с потерями.
+    mem_lost_frees:
+        "освобождений без выделения при потерях",
+        "frees without allocation during losses";
+    /// Утечки: «групп» (после числа).
+    leak_groups: "групп", "groups";
+    /// Утечки: «показаны первые» (далее число групп).
+    shown_first: "показаны первые", "showing first";
+    /// Фильтр: все выделения.
+    allocs_all: "Все", "All";
+    /// Фильтр: только живые на конец окна.
+    allocs_live: "Живые", "Live";
+    /// Фильтр: минимальный размер выделения.
+    min_size: "от, байт", "min, bytes";
+    /// Узел дерева стеков без записанного стека.
+    no_stack_node: "[без стека]", "[no stack]";
+    /// Колонки: кадр стека.
+    col_frame: "Кадр стека", "Stack frame";
+    /// Колонки: байт выделено стеками, кончающимися на узле.
+    col_self_bytes: "Своё", "Self";
+    /// Колонки: размер блока.
+    col_size: "Размер", "Size";
+    /// Колонки: адрес блока.
+    col_address: "Адрес", "Address";
+    /// Колонки: состояние выделения.
+    col_state: "Состояние", "State";
+    /// Колонки: время жизни выделения.
+    col_lifetime: "Жизнь", "Lifetime";
+    /// Состояние: живо на конец истории.
+    alloc_live: "живо", "live";
+    /// Состояние: освобождено.
+    alloc_freed: "освобождено", "freed";
+    /// Состояние: судьба неизвестна.
+    alloc_unknown: "неизвестно", "unknown";
+    /// Кнопка: окно таймлайна на момент.
+    goto_moment: "К моменту", "To moment";
+    /// Кнопка: показать стек в дереве стеков.
+    stack_in_tree: "Стек в дереве", "Stack in tree";
+    /// Нет выделений по фильтру.
+    no_allocs: "Нет выделений по фильтру", "No allocations match the filter";
+    /// Нет стеков по фильтру.
+    no_stacks: "Нет стеков по фильтру", "No stacks match the filter";
+
+    // ── Стек / Исходник ───────────────────────────────────────────────────
+    /// Вкладка: стек выбранного объекта и исходник.
+    view_source: "Стек / Исходник", "Stack / Source";
+    /// Вид «Стек / Исходник» без выбора — как выбрать.
+    src_no_subject:
+        "Выберите объект со стеком: зона (меню «Стек зоны»), сообщение, ожидание блокировки, выделение или утечка",
+        "Pick something with a stack: a zone (menu “Zone stack”), a message, a lock wait, an allocation or a leak";
+    /// У объекта нет стека — как включить.
+    src_no_stack:
+        "Стека нет: колсайт со стеком — profile_scope!(\"…\", callstack); сообщения и ожидания — CallstackConfig; выделения — prof_alloc::Config::callstack_depth",
+        "No stack: a callsite with a stack — profile_scope!(\"…\", callstack); messages and waits — CallstackConfig; allocations — prof_alloc::Config::callstack_depth";
+    /// Заголовок: стек по id.
+    src_subject_stack: "Стек", "Stack";
+    /// Заголовок: стек зоны.
+    src_subject_zone: "Зона", "Zone";
+    /// Заголовок: стек сообщения.
+    src_subject_message: "Сообщение", "Message";
+    /// Заголовок: стек ожидания блокировки.
+    src_subject_wait: "Ожидание", "Wait";
+    /// Заголовок: только файл исходника (без стека).
+    src_subject_file: "Исходник", "Source";
+    /// Объект ушёл из истории (удержание) или не найден.
+    src_gone: "Объект ушёл из истории", "The object has left the history";
+    /// Горячие стеки: откуда вызывается (меню, кнопки, заголовок).
+    hot_stacks: "Стеки вызова", "Call stacks";
+    /// Горячие стеки сообщений (заголовок).
+    hot_messages: "Стеки сообщений", "Message stacks";
+    /// Горячие стеки ожиданий блокировок (заголовок).
+    hot_waits: "Стеки ожиданий", "Wait stacks";
+    /// Горячих стеков нет (у событий нет стеков).
+    hot_none: "У событий нет стеков", "The events have no stacks";
+    /// «со стеком» (доля событий со стеком).
+    hot_coverage: "со стеком", "with stack";
+    /// «без стека» (событий без стека).
+    hot_without: "без стека", "without stack";
+    /// Меню / кнопка: стек зоны.
+    stack_of_zone: "Стек зоны", "Zone stack";
+    /// Меню / кнопка: стек сообщения.
+    stack_of_message: "Стек сообщения", "Message stack";
+    /// Меню / кнопка: стек ожидания.
+    stack_of_wait: "Стек ожидания", "Wait stack";
+    /// Кнопка: открыть в «Стек / Исходник».
+    open_stack: "Стек / Исходник", "Stack / Source";
+    /// Кнопка: открыть файл в IDE ([`crate::ProfEvents::source_jump`]).
+    open_in_ide: "Открыть в IDE", "Open in IDE";
+    /// Переключатель: показать служебные кадры профайлера в стеках.
+    show_internal: "Показать служебные", "Show internal";
+    /// Подсказка: «Открыть в IDE» недоступно — файл не найден на диске.
+    ide_needs_file:
+        "файл не найден на диске — открыть в IDE нечего",
+        "file not found on disk — nothing to open in the IDE";
+    /// Горячие стеки: «учтено» (далее «N из M групп · X % событий») —
+    /// счётчики строк исходника по самым тяжёлым группам.
+    hot_counted: "счётчики строк: учтено", "line counters: counted";
+    /// … «групп».
+    hot_groups: "групп", "groups";
+    /// … «событий».
+    hot_events: "событий", "events";
+    /// Исходник: путь из данных — сетевой (UNC) или устройство, не читается
+    /// без разрешения ([`crate::ProfState::set_allow_remote_sources`]).
+    src_remote:
+        "Сетевой путь или устройство из данных записи — не читается (SMB/NTLM). Переотобразите путь на локальный каталог",
+        "A network path or device from the recorded data is not read (SMB/NTLM). Remap the path to a local directory";
+    /// Исходник: строка обрезана при показе (далее — длина).
+    src_line_cut: "строка обрезана при показе, символов", "line truncated for display, characters";
+    /// Подсказка к кадру: двойной клик — в IDE.
+    ide_hint: "двойной клик — открыть в IDE", "double-click — open in IDE";
+    /// Подсказка к узлу дерева стеков: двойной клик — «Стек / Исходник».
+    open_stack_hint: "двойной клик — «Стек / Исходник»", "double-click — “Stack / Source”";
+    /// Колонки: функция кадра.
+    col_function: "Функция", "Function";
+    /// Колонки: файл и строка кадра.
+    col_location: "Файл:строка", "File:line";
+    /// Колонки: модуль кадра.
+    col_module: "Модуль", "Module";
+    /// Колонки: событий со стеком.
+    col_events: "Событий", "Events";
+    /// Колонки: доля.
+    col_share: "Доля", "Share";
+    /// Колонки: потоков.
+    col_threads: "Потоков", "Threads";
+    /// Колонки: строка исходника (номер).
+    col_line: "Строка", "Line";
+    /// Колонки: счётчик строки исходника.
+    col_hits: "Раз", "Hits";
+    /// Пометка встроенного кадра.
+    inline: "inline", "inline";
+    /// «ещё» (далее — число кадров стека).
+    stack_more: "ещё", "more";
+    /// «кадров» (после числа).
+    frames: "кадров", "frames";
+    /// Подпись строки стека в подсказке («стек»).
+    stack: "стек", "stack";
+    /// Файл исходника не найден (далее путь).
+    src_not_found: "Файл исходника не найден", "Source file not found";
+    /// «Искали:» (далее пути поиска).
+    src_tried: "Искали", "Tried";
+    /// Подсказка: переотображение путей для сборок с другой машины.
+    src_map_hint:
+        "Сборка с другой машины — задайте переотображение путей (ProfState::set_source_path_map)",
+        "A build from another machine — set a path remapping (ProfState::set_source_path_map)";
+    /// У кадра нет файла (нет символов или строк).
+    src_no_file:
+        "У кадра нет файла исходника (нет символов или строк)",
+        "The frame has no source file (no symbols or line info)";
+    /// Исходник читается.
+    src_loading: "Загрузка исходника…", "Loading source…";
+    /// Файл больше предела просмотра.
+    src_too_big: "Файл больше предела просмотра", "The file exceeds the viewer limit";
+    /// Счётчики строк — по горячим стекам.
+    src_counts_hot: "счётчики — горячие стеки", "counters — hot stacks";
+    /// Счётчики строк — по одному стеку.
+    src_counts_stack: "счётчики — стек", "counters — stack";
+    /// «строка» (заголовок исходника).
+    src_line: "строка", "line";
+    /// Символизация не подключена: кадры — `модуль+смещение`.
+    sym_off:
+        "символизация выключена: кадры — модуль+смещение",
+        "symbolization off: frames are module+offset";
+    /// Символы в очереди (далее число адресов).
+    sym_pending: "символы: в очереди", "symbols: queued";
+    /// Кадр ждёт символов.
+    sym_resolving: "символ загружается…", "loading symbol…";
+    /// Причина: файл модуля не найден.
+    sym_module_not_found: "Файл модуля не найден", "Module file not found";
+    /// Причина: файл модуля — другая сборка.
+    sym_module_mismatch:
+        "Файл модуля — другая сборка (размер образа)",
+        "Module file is a different build (image size)";
+    /// Причина: PDB не найден.
+    sym_pdb_not_found: "PDB не найден", "PDB not found";
+    /// Причина: PDB не совпадает с модулем.
+    sym_pdb_mismatch:
+        "PDB не совпадает с модулем (GUID/age)",
+        "PDB does not match the module (GUID/age)";
+    /// Символы: найденный модуль или PDB — другая сборка (идентичность из
+    /// записи не совпала).
+    sym_build_mismatch:
+        "Файл символов — другая сборка (не та, что в записи)",
+        "Symbol file is a different build (not the recorded one)";
+    /// Символы: путь из данных отвергнут (сетевой, устройство).
+    sym_path_rejected:
+        "Путь из записи отвергнут (сетевой или устройство)",
+        "Path from the recording rejected (network or device)";
+    /// Причина: нет отладочной информации.
+    sym_no_debug_info: "Нет отладочной информации", "No debug info";
+    /// Причина: нет символа по адресу.
+    sym_no_symbol: "Нет символа по адресу", "No symbol at the address";
+    /// Причина: адрес вне модулей записи.
+    sym_outside: "Адрес вне модулей записи", "Address outside the recorded modules";
+    /// Причина: прочая ошибка (далее текст).
+    sym_error: "Ошибка символов", "Symbol error";
+    /// Имя — ближайший экспорт (может быть неточным).
+    sym_export:
+        "имя — ближайший экспорт (может быть неточным)",
+        "name is the nearest export (may be inaccurate)";
+    /// У сообщения нет стека — как включить.
+    msg_no_stack:
+        "Стека нет: CallstackConfig::messages (уровень сообщений со стеком)",
+        "No stack: CallstackConfig::messages (level of messages with a stack)";
+    /// У ожидания нет стека — как включить.
+    wait_no_stack:
+        "Стека нет: CallstackConfig::lock_waits",
+        "No stack: CallstackConfig::lock_waits";
+
+    // ── Добавлено с выносом строк ──────────────────────────────────────
+    /// Открывающая кавычка вокруг имени в заголовках («имя»).
+    quote_open: "«", "“";
+    /// Закрывающая кавычка вокруг имени в заголовках.
+    quote_close: "»", "”";
+    /// Исходник: путь — не обычный файл.
+    not_a_file: "не обычный файл", "not a regular file";
+    /// Отметка разрыва: история была отсоединена от профайлера (`LiveCollector::detach`).
+    detached: "история отсоединена", "history detached";
+    /// Сводка панели: история отсоединена от профайлера — запись в неё не идёт.
+    panel_hidden: "скрыта: не пишется", "hidden: not recording";
+    /// Вид «Память»: запись неполная (далее число потерянных событий).
+    mem_incomplete: "Запись неполная — потеряно событий:", "Recording incomplete — events lost:";
+    /// Вид «Память»: потеряно блоков транспортом (далее число).
+    mem_lost_blocks: "потеряно блоков:", "blocks lost:";
+    /// Вид «Память»: что значит неполная запись.
+    mem_incomplete_note: "утечки и итоги неточны", "leaks and totals are inaccurate";
+    /// Подсказка к предупреждению о неполной записи памяти.
+    mem_incomplete_hint:
+        "Кольца потоков переполнялись, события памяти потеряны: выделения без освобождений могут оказаться ложными утечками, суммы — меньше настоящих. Увеличьте кольцо (ProfilerBuilder::ring_bytes) для потоков, пишущих память.",
+        "Thread rings overflowed and memory events were lost: allocations without frees may be false leaks, totals are lower than real. Increase the ring (ProfilerBuilder::ring_bytes) for threads that record memory.";
+}

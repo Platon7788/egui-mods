@@ -159,11 +159,11 @@ impl TableRowCtx<Ctx<'_>> for usize {
 fn columns(theme: &ProfTheme) -> Vec<ColumnDef> {
     let num = |s: &str| ColumnDef::new(s).fixed(92.0).align(Align::Right).mono(true);
     vec![
-        num(&theme.s_col_time).fixed(110.0),
-        num(&theme.s_col_duration),
-        num(&theme.s_col_self),
-        ColumnDef::new(theme.s_col_thread.as_ref()).fixed(120.0),
-        ColumnDef::new(theme.s_col_text.as_ref())
+        num(&theme.strings.col_time).fixed(110.0),
+        num(&theme.strings.col_duration),
+        num(&theme.strings.col_self),
+        ColumnDef::new(theme.strings.col_thread.as_ref()).fixed(120.0),
+        ColumnDef::new(theme.strings.col_text.as_ref())
             .stretch(1.0)
             .min(80.0),
     ]
@@ -197,38 +197,46 @@ pub(crate) fn show(
         |ui| {
             ui.horizontal_centered(|ui| {
                 let fv = &mut st.find;
-                ui.selectable_value(&mut fv.by_name, false, theme.s_find_selected.as_ref());
-                ui.selectable_value(&mut fv.by_name, true, theme.s_find_by_name.as_ref());
+                ui.selectable_value(&mut fv.by_name, false, theme.strings.find_selected.as_ref());
+                ui.selectable_value(&mut fv.by_name, true, theme.strings.find_by_name.as_ref());
                 if fv.by_name {
                     ui.add(
                         TextEdit::singleline(&mut fv.name)
-                            .hint_text(theme.s_find_hint.to_string())
+                            .hint_text(theme.strings.find_hint.to_string())
                             .desired_width(160.0),
                     );
                 } else {
                     let name = st
                         .selected_location
                         .and_then(|l| cap.location(l))
-                        .map_or(theme.s_find_none.as_ref(), |l| l.name.as_ref());
+                        .map_or(theme.strings.find_none.as_ref(), |l| l.name.as_ref());
                     ui.label(RichText::new(name).color(theme.location_outline));
                 }
                 ui.separator();
                 let fv = &mut st.find;
-                ui.selectable_value(&mut fv.window_only, true, theme.s_scope_window.as_ref());
-                ui.selectable_value(&mut fv.window_only, false, theme.s_scope_history.as_ref());
+                ui.selectable_value(
+                    &mut fv.window_only,
+                    true,
+                    theme.strings.scope_window.as_ref(),
+                );
+                ui.selectable_value(
+                    &mut fv.window_only,
+                    false,
+                    theme.strings.scope_history.as_ref(),
+                );
                 ui.separator();
                 thread_combo(ui, id.with("find-thread"), cap, theme, &mut fv.thread);
                 ui.separator();
                 if ui
                     .button("◀")
-                    .on_hover_text(theme.s_prev.as_ref())
+                    .on_hover_text(theme.strings.prev.as_ref())
                     .clicked()
                 {
                     step = Some(false);
                 }
                 if ui
                     .button("▶")
-                    .on_hover_text(theme.s_next.as_ref())
+                    .on_hover_text(theme.strings.next.as_ref())
                     .clicked()
                 {
                     step = Some(true);
@@ -250,7 +258,7 @@ pub(crate) fn show(
     };
     let body = Rect::from_min_max(pos2(rect.left(), head.bottom()), rect.max);
     let Some(target) = target else {
-        placeholder(ui, body, theme, &theme.s_find_prompt);
+        placeholder(ui, body, theme, &theme.strings.find_prompt);
         return;
     };
     // Поток ушёл из истории — фильтр снимаем; пустую историю (только что
@@ -321,7 +329,11 @@ pub(crate) fn show(
     let summary = Rect::from_min_max(body.min, pos2(body.right(), body.top() + line_h));
     let mut s = String::new();
     let sm = &result.summary;
-    let _ = write!(s, "{} {} · {} ", sm.count, theme.s_instances, theme.s_sum);
+    let _ = write!(
+        s,
+        "{} {} · {} ",
+        sm.count, theme.strings.instances, theme.strings.sum
+    );
     write_duration(&mut s, sm.total_ns);
     for (label, v) in [
         ("min", sm.min_ns),
@@ -335,7 +347,7 @@ pub(crate) fn show(
         write_duration(&mut s, v);
     }
     if busy {
-        let _ = write!(s, " · {}", theme.s_computing);
+        let _ = write!(s, " · {}", theme.strings.computing);
     }
     ui.painter().text(
         summary.left_center() + vec2(6.0, 0.0),
@@ -360,7 +372,7 @@ pub(crate) fn show(
     };
     // Экземпляры.
     let table_rect = Rect::from_min_max(pos2(body.left(), hist.bottom() + 4.0), body.max);
-    if fv.cols.is_empty() || fv.cols[1].name != theme.s_col_duration.as_ref() {
+    if fv.cols.is_empty() || fv.cols[1].name != theme.strings.col_duration.as_ref() {
         fv.cols = columns(theme);
     }
     let tcfg = TableConfig {

@@ -355,8 +355,8 @@ pub(crate) fn pending_text(
     busy: bool,
 ) -> String {
     match error {
-        Some(e) if !busy => format!("{}: {e}", theme.s_job_failed),
-        _ => theme.s_computing.to_string(),
+        Some(e) if !busy => format!("{}: {e}", theme.strings.job_failed),
+        _ => theme.strings.computing.to_string(),
     }
 }
 
@@ -370,13 +370,13 @@ pub(crate) fn job_status(
     has_result: bool,
 ) -> Option<(String, egui::Color32)> {
     if busy {
-        return Some((theme.s_computing.to_string(), theme.text_weak));
+        return Some((theme.strings.computing.to_string(), theme.text_weak));
     }
     let e = error?;
-    let mut s = format!("{}: {e}", theme.s_job_failed);
+    let mut s = format!("{}: {e}", theme.strings.job_failed);
     if has_result {
         s.push_str(" · ");
-        s.push_str(&theme.s_result_stale);
+        s.push_str(&theme.strings.result_stale);
     }
     Some((s, theme.msg_error))
 }
@@ -577,15 +577,15 @@ mod tests {
         let theme = crate::theme::ProfTheme::dark();
         assert_eq!(
             pending_text(&theme, Some("x"), true),
-            theme.s_computing.as_ref()
+            theme.strings.computing.as_ref()
         );
-        assert!(pending_text(&theme, Some("x"), false).contains(theme.s_job_failed.as_ref()));
+        assert!(pending_text(&theme, Some("x"), false).contains(theme.strings.job_failed.as_ref()));
         let (s, _) = job_status(&theme, false, Some("x"), true).unwrap();
-        assert!(s.contains(theme.s_result_stale.as_ref()), "{s}");
+        assert!(s.contains(theme.strings.result_stale.as_ref()), "{s}");
         let (s, _) = job_status(&theme, false, Some("x"), false).unwrap();
-        assert!(!s.contains(theme.s_result_stale.as_ref()), "{s}");
+        assert!(!s.contains(theme.strings.result_stale.as_ref()), "{s}");
         assert!(job_status(&theme, false, None, true).is_none());
         let (s, _) = job_status(&theme, true, Some("x"), true).unwrap();
-        assert_eq!(s, theme.s_computing.as_ref());
+        assert_eq!(s, theme.strings.computing.as_ref());
     }
 }

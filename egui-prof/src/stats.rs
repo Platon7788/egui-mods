@@ -171,31 +171,31 @@ impl TableRowCtx<Ctx<'_>> for StatRow {
 fn columns(theme: &ProfTheme) -> Vec<ColumnDef> {
     let num = |s: &str| ColumnDef::new(s).fixed(76.0).align(Align::Right).mono(true);
     vec![
-        ColumnDef::new(theme.s_col_name.as_ref())
+        ColumnDef::new(theme.strings.col_name.as_ref())
             .stretch(1.0)
             .min(120.0),
-        num(&theme.s_col_count),
-        num(&theme.s_col_total),
-        num(&theme.s_col_self),
-        num(&theme.s_col_pct).fixed(64.0),
-        num(&theme.s_col_mean),
-        num(&theme.s_col_min),
-        num(&theme.s_col_max),
-        num(&theme.s_col_p95),
+        num(&theme.strings.col_count),
+        num(&theme.strings.col_total),
+        num(&theme.strings.col_self),
+        num(&theme.strings.col_pct).fixed(64.0),
+        num(&theme.strings.col_mean),
+        num(&theme.strings.col_min),
+        num(&theme.strings.col_max),
+        num(&theme.strings.col_p95),
     ]
 }
 
 fn columns_stale(cols: &[ColumnDef], theme: &ProfTheme) -> bool {
     let names = [
-        &theme.s_col_name,
-        &theme.s_col_count,
-        &theme.s_col_total,
-        &theme.s_col_self,
-        &theme.s_col_pct,
-        &theme.s_col_mean,
-        &theme.s_col_min,
-        &theme.s_col_max,
-        &theme.s_col_p95,
+        &theme.strings.col_name,
+        &theme.strings.col_count,
+        &theme.strings.col_total,
+        &theme.strings.col_self,
+        &theme.strings.col_pct,
+        &theme.strings.col_mean,
+        &theme.strings.col_min,
+        &theme.strings.col_max,
+        &theme.strings.col_p95,
     ];
     cols.len() != names.len() || cols.iter().zip(names).any(|(c, n)| c.name != n.as_ref())
 }
@@ -219,11 +219,15 @@ pub(crate) fn show(
         |ui| {
             ui.horizontal_centered(|ui| {
                 let sv = &mut st.stats;
-                ui.selectable_value(&mut sv.scope, Scope::Window, theme.s_scope_window.as_ref());
+                ui.selectable_value(
+                    &mut sv.scope,
+                    Scope::Window,
+                    theme.strings.scope_window.as_ref(),
+                );
                 ui.selectable_value(
                     &mut sv.scope,
                     Scope::History,
-                    theme.s_scope_history.as_ref(),
+                    theme.strings.scope_history.as_ref(),
                 );
                 if sv.scope == Scope::Window {
                     ui.separator();
@@ -362,11 +366,11 @@ pub(crate) fn thread_combo(
 ) {
     let current = thread
         .and_then(|t| cap.lane(t))
-        .map_or(theme.s_all_threads.as_ref(), |l| l.name());
+        .map_or(theme.strings.all_threads.as_ref(), |l| l.name());
     egui::ComboBox::from_id_salt(id)
         .selected_text(current)
         .show_ui(ui, |ui| {
-            ui.selectable_value(thread, None, theme.s_all_threads.as_ref());
+            ui.selectable_value(thread, None, theme.strings.all_threads.as_ref());
             for lane in cap.lanes() {
                 ui.selectable_value(thread, Some(lane.thread_id()), lane.name());
             }

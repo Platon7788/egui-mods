@@ -320,6 +320,11 @@ pub fn modal_theme(p: &ThemePalette) -> egui_modal::ModalTheme {
 /// подсветка строки исходника — `ground`↔`warn` 22 % (текст таблицы `ink`
 /// на ней — AA). Вложенные темы таблицы и
 /// вкладок строятся мостами [`table_theme`] и [`tab_theme`].
+///
+/// Строки панели (`ProfTheme::strings`, язык) мост не трогает: они — не
+/// палитра. Результат несёт русский набор по умолчанию; язык ставит
+/// приложение — `prof_theme(p).with_strings(egui_prof::ProfStrings::en())`
+/// (или `.english()`).
 #[must_use]
 pub fn prof_theme(p: &ThemePalette) -> egui_prof::ProfTheme {
     let mut t = if p.is_dark {
@@ -657,6 +662,11 @@ mod tests {
     fn prof_bridge_maps_chrome_and_nested_themes() {
         each_palette(|p| {
             let t = prof_theme(p);
+            // Строки — не палитра: мост их не трогает, язык — у приложения.
+            assert_eq!(t.strings, egui_prof::ProfStrings::ru());
+            let en = prof_theme(p).with_strings(egui_prof::ProfStrings::en());
+            assert_eq!(en.strings, egui_prof::ProfStrings::en());
+            assert_eq!(en.bg, t.bg);
             assert_eq!(t.bg, p.ground.to_color32());
             assert_eq!(t.text, p.ink.to_color32());
             assert_eq!(t.accent, p.accent.to_color32());

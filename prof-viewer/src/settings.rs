@@ -1,6 +1,8 @@
 //! Настройки вьюера, которые переживают перезапуск: пути символов, кэш,
 //! symbol server (выключен по умолчанию), переотображение путей
-//! исходников, команда IDE. Файл — простой текст `ключ = значение`
+//! исходников, команда IDE, язык интерфейса (`language = ru|en`, по
+//! умолчанию `ru`; неизвестное значение — `ru`). Файл — простой текст
+//! `ключ = значение`
 //! (списки — повтором ключа), без сторонних форматов:
 //!
 //! ```text
@@ -11,6 +13,7 @@
 //! server = https://msdl.microsoft.com/download/symbols
 //! source_map = C:\agent\build => D:\src
 //! ide_command = code -g {file}:{line}:{column}
+//! language = en
 //! ```
 //!
 //! Где лежит — [`settings_path`]: `PROF_VIEWER_SETTINGS`, иначе каталог
@@ -33,6 +36,9 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use egui_prof::prof_symbols::SymbolConfig;
+
+use crate::lang::Lang;
+use crate::tr;
 
 /// Разделитель пары переотображения путей.
 const MAP_ARROW: &str = "=>";
@@ -57,6 +63,28 @@ pub struct Settings {
     /// Команда IDE: `{file}`, `{line}`, `{column}`; пусто — открыть файл
     /// системной ассоциацией.
     pub ide_command: String,
+    /// Язык интерфейса (вьюер и панель).
+    pub language: Lang,
+}
+
+/// Файл настроек есть, но не прочитан ([`Settings::load`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoadError {
+    /// Не UTF-8.
+    NotUtf8(PathBuf),
+    /// Ошибка чтения (текст ОС).
+    Io(PathBuf, String),
+}
+
+impl LoadError {
+    /// Текст ошибки на языке `lang`.
+    #[must_use]
+    pub fn message(&self, lang: Lang) -> String {
+        match self {
+            Self::NotUtf8(p) => format!("{}: {}", p.display(), tr!(lang, "не UTF-8", "not UTF-8")),
+            Self::Io(p, e) => format!("{}: {e}", p.display()),
+        }
+    }
 }
 
 impl Default for Settings {
@@ -69,6 +97,7 @@ impl Default for Settings {
             servers: vec!["https://msdl.microsoft.com/download/symbols".to_owned()],
             source_map: Vec::new(),
             ide_command: String::new(),
+            language: Lang::Ru,
         }
     }
 }
@@ -121,6 +150,7 @@ impl Settings {
                     }
                 }
                 "ide_command" => value.clone_into(&mut s.ide_command),
+                "language" => s.language = Lang::from_code(value).unwrap_or_default(),
                 _ => {}
             }
         }
@@ -133,7 +163,7 @@ impl Settings {
     /// Текст файла настроек.
     #[must_use]
     pub fn to_text(&self) -> String {
-        let mut out = String::from("# prof-viewer: символы, исходники, IDE\n");
+        let mut out = String::from("# prof-viewer: symbols, sources, IDE, language\n");
         for p in &self.symbol_paths {
             let _ = writeln!(out, "symbol_path = {p}");
         }
@@ -150,6 +180,7 @@ impl Settings {
             let _ = writeln!(out, "source_map = {from} {MAP_ARROW} {to}");
         }
         let _ = writeln!(out, "ide_command = {}", self.ide_command);
+        let _ = writeln!(out, "language = {}", self.language.code());
         out
     }
 
@@ -159,14 +190,14 @@ impl Settings {
     ///
     /// Файл есть, но не читается (доступ, не UTF-8) — текст ошибки. Такой
     /// файл нельзя молча затирать: см. [`Settings::save_replacing`].
-    pub fn load(path: &Path) -> Result<Self, String> {
+    pub fn load(path: &Path) -> Result<Self, LoadError> {
         match std::fs::read(path) {
             Ok(bytes) => match String::from_utf8(bytes) {
                 Ok(t) => Ok(Self::parse(&t)),
-                Err(_) => Err(format!("{}: не UTF-8", path.display())),
+                Err(_) => Err(LoadError::NotUtf8(path.to_path_buf())),
             },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(format!("{}: {e}", path.display())),
+            Err(e) => Err(LoadError::Io(path.to_path_buf(), e.to_string())),
         }
     }
 
@@ -318,24 +349,32 @@ pub const SOURCE_EXTENSIONS: &[&str] = &[
 /// # Errors
 ///
 /// Почему путь не годится.
-pub fn check_jump_target(file: &str) -> std::io::Result<PathBuf> {
+pub fn check_jump_target(file: &str, lang: Lang) -> std::io::Result<PathBuf> {
     use std::io::{Error, ErrorKind};
     let bad = |m: &str| Error::new(ErrorKind::InvalidInput, format!("{m}: {file}"));
     if file.starts_with('-') {
-        return Err(bad("путь похож на опцию"));
+        return Err(bad(tr!(
+            lang,
+            "путь похож на опцию",
+            "path looks like an option"
+        )));
     }
     let b = file.as_bytes();
     let sep = |c: u8| c == b'\\' || c == b'/';
     if b.len() >= 2 && sep(b[0]) && sep(b[1]) {
-        return Err(bad("сетевой путь или устройство"));
+        return Err(bad(tr!(
+            lang,
+            "сетевой путь или устройство",
+            "network path or device"
+        )));
     }
     let path = PathBuf::from(file);
     if !path.is_absolute() {
-        return Err(bad("путь не абсолютный"));
+        return Err(bad(tr!(lang, "путь не абсолютный", "path is not absolute")));
     }
     let meta = std::fs::metadata(&path)?;
     if !meta.is_file() {
-        return Err(bad("не обычный файл"));
+        return Err(bad(tr!(lang, "не обычный файл", "not a regular file")));
     }
     Ok(path)
 }
@@ -351,6 +390,7 @@ pub fn ide_args(
     file: &str,
     line: u32,
     column: Option<u32>,
+    lang: Lang,
 ) -> Option<Result<Vec<String>, String>> {
     let mut words = Vec::new();
     let mut cur = String::new();
@@ -378,7 +418,10 @@ pub fn ide_args(
         return None;
     }
     if file.starts_with('-') {
-        return Some(Err(format!("путь похож на опцию: {file}")));
+        return Some(Err(format!(
+            "{}: {file}",
+            tr!(lang, "путь похож на опцию", "path looks like an option")
+        )));
     }
     let line = line.max(1).to_string();
     let column = column.unwrap_or(1).max(1).to_string();
@@ -405,10 +448,11 @@ pub fn open_in_ide(
     file: &str,
     line: u32,
     column: Option<u32>,
+    lang: Lang,
 ) -> std::io::Result<()> {
     use std::io::{Error, ErrorKind};
-    let path = check_jump_target(file)?;
-    let mut cmd = match ide_args(template, file, line, column) {
+    let path = check_jump_target(file, lang)?;
+    let mut cmd = match ide_args(template, file, line, column, lang) {
         Some(Ok(args)) => {
             let mut c = std::process::Command::new(&args[0]);
             c.args(&args[1..]);
@@ -420,8 +464,14 @@ pub fn open_in_ide(
                 return Err(Error::new(
                     ErrorKind::InvalidInput,
                     format!(
-                        "системная ассоциация — только для исходников ({}); задайте команду IDE: {file}",
-                        SOURCE_EXTENSIONS.join(", ")
+                        "{} ({}); {}: {file}",
+                        tr!(
+                            lang,
+                            "системная ассоциация — только для исходников",
+                            "system association is for source files only"
+                        ),
+                        SOURCE_EXTENSIONS.join(", "),
+                        tr!(lang, "задайте команду IDE", "set an IDE command")
                     ),
                 ));
             }
@@ -470,6 +520,7 @@ mod tests {
             servers: vec!["https://a/s".into(), "https://b/s".into()],
             source_map: vec![(r"C:\agent\build".into(), r"D:\src".into())],
             ide_command: r#"code -g "{file}:{line}:{column}""#.into(),
+            language: Lang::En,
         };
         assert_eq!(Settings::parse(&s.to_text()), s);
         // Пустой список серверов тоже переживает сохранение.
@@ -477,6 +528,23 @@ mod tests {
             servers: Vec::new(),
             ..Settings::default()
         };
+        assert_eq!(Settings::parse(&s.to_text()), s);
+    }
+
+    #[test]
+    fn language_defaults_to_russian_and_survives_saving() {
+        assert_eq!(Settings::default().language, Lang::Ru);
+        assert_eq!(Settings::parse("language = EN\n").language, Lang::En);
+        assert_eq!(
+            Settings::parse("language = de\n").language,
+            Lang::Ru,
+            "неизвестный — ru"
+        );
+        let s = Settings {
+            language: Lang::En,
+            ..Settings::default()
+        };
+        assert!(s.to_text().contains("language = en\n"));
         assert_eq!(Settings::parse(&s.to_text()), s);
     }
 
@@ -534,13 +602,18 @@ mod tests {
 
     #[test]
     fn ide_template_substitutes_and_respects_quotes() {
-        assert_eq!(ide_args("  ", "f.rs", 3, None), None, "пусто — ассоциация");
+        assert_eq!(
+            ide_args("  ", "f.rs", 3, None, Lang::Ru),
+            None,
+            "пусто — ассоциация"
+        );
         assert_eq!(
             ide_args(
                 "code -g {file}:{line}:{column}",
                 r"C:\a b\f.rs",
                 12,
-                Some(5)
+                Some(5),
+                Lang::Ru
             )
             .unwrap()
             .unwrap(),
@@ -551,14 +624,15 @@ mod tests {
                 r#""C:\Program Files\IDE\ide.exe" --line {line} "{file}""#,
                 "x.rs",
                 0,
-                None
+                None,
+                Lang::Ru
             )
             .unwrap()
             .unwrap(),
             vec![r"C:\Program Files\IDE\ide.exe", "--line", "1", "x.rs"]
         );
         assert_eq!(
-            ide_args(r#"ide "" {file}"#, "x.rs", 1, None)
+            ide_args(r#"ide "" {file}"#, "x.rs", 1, None, Lang::Ru)
                 .unwrap()
                 .unwrap(),
             vec!["ide", "", "x.rs"],
@@ -573,10 +647,11 @@ mod tests {
             "--extensionDevelopmentPath=C:/evil",
             1,
             None,
+            Lang::Ru,
         )
         .unwrap();
         assert!(r.is_err(), "{r:?}");
-        let e = open_in_ide("code -g {file}", "-x", 1, None).unwrap_err();
+        let e = open_in_ide("code -g {file}", "-x", 1, None, Lang::Ru).unwrap_err();
         assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput);
     }
 
@@ -597,12 +672,17 @@ mod tests {
             dir.join("missing.rs").display().to_string(),
             dir.display().to_string(),
         ] {
-            assert!(check_jump_target(&bad).is_err(), "{bad}");
+            assert!(check_jump_target(&bad, Lang::Ru).is_err(), "{bad}");
         }
-        assert_eq!(check_jump_target(&src.display().to_string()).unwrap(), src);
+        let e = check_jump_target("relative/a.rs", Lang::En).unwrap_err();
+        assert!(e.to_string().starts_with("path is not absolute"), "{e}");
+        assert_eq!(
+            check_jump_target(&src.display().to_string(), Lang::Ru).unwrap(),
+            src
+        );
         // Без команды IDE — ассоциация только для исходников: `.exe` не
         // запускается (ошибка до `spawn`).
-        let e = open_in_ide("", &exe.display().to_string(), 1, None).unwrap_err();
+        let e = open_in_ide("", &exe.display().to_string(), 1, None, Lang::Ru).unwrap_err();
         assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{e}");
         for (f, ok) in [
             ("a.rs", true),
@@ -628,7 +708,9 @@ mod tests {
         // Не UTF-8: ошибка, а не молчаливые умолчания.
         std::fs::write(&path, b"symbol_path = D:/x\n\xFF\xFE").unwrap();
         let e = Settings::load(&path).unwrap_err();
-        assert!(e.contains("UTF-8"), "{e}");
+        assert_eq!(e, LoadError::NotUtf8(path.clone()));
+        assert!(e.message(Lang::Ru).contains("не UTF-8"));
+        assert!(e.message(Lang::En).contains("not UTF-8"));
         // Перезапись сохраняет прежний файл рядом.
         let s = Settings::default();
         let bak = s.save_replacing(&path).unwrap().expect("копия");

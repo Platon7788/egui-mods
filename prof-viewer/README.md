@@ -89,7 +89,7 @@ key): `%APPDATA%\prof-viewer\settings.txt`
 Writes are atomic (a temporary file next to it, `sync`, rename over). A
 settings file that exists but cannot be read (access denied, not UTF-8)
 is not silently replaced: the viewer starts with defaults, shows the error
-in the status line and in the dialog, and «Применить» first copies the
+in the status line and in the dialog, and "Apply" first copies the
 old file to `settings.txt.bak`.
 
 ```text
@@ -105,7 +105,9 @@ cache directories) runs on its own thread — the UI frame keeps drawing
 while it is open, one dialog at a time. "Save…" writes the active tab's history as `.prof`, "Chrome
 Trace…" as JSON for Perfetto / chrome://tracing — both from a snapshot in
 the background. The Compare view's "Load baseline…" opens a file as the
-baseline of the active tab.
+baseline of the active tab. Loading, saving and exporting go through
+`egui_prof::ProfIo` (one background thread per operation, the result
+arrives as an event; saves write `<file>.part` and rename it over).
 
 ## Event-driven
 
@@ -113,6 +115,17 @@ A frame is drawn only when something happened: a session appeared or
 changed state (`ShmServer::set_on_change`), a snapshot was published
 (`LiveCapture::set_on_change`, at most 30 per second), a background load or
 save finished, or input arrived. Idle — no frames at all.
+
+## Language
+
+The RU / EN switch in the top bar changes the whole interface at once:
+the viewer's own strings (buttons, status line, the "Symbol paths"
+dialog, symbol failure reasons) and the panel's (`egui_prof::ProfStrings`,
+set with `ProfTheme::with_strings` — the palette bridge `prof_theme`
+never touches strings). The choice is saved to the settings file right
+away as `language = ru|en` (default `ru`; an unknown value reads as
+`ru`). Every English string is checked at build time for Cyrillic
+(`tr!` macro).
 
 ## Themes
 

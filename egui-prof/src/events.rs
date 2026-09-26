@@ -123,4 +123,10 @@ pub struct ProfEvents {
     /// при [`crate::ProfConfig::live`]): примените
     /// `prof_core::set_callsite_state` (это делает [`crate::ProfPanel`]).
     pub callsite_state: Option<(LocationId, CallsiteState)>,
+    /// Завершились фоновые сохранение, экспорт или загрузка базы,
+    /// запущенные [`crate::ProfPanel::save_to`] /
+    /// [`crate::ProfPanel::export_chrome_trace`] /
+    /// [`crate::ProfPanel::load_baseline`] (только у [`crate::ProfPanel`];
+    /// загруженная база уже применена). Покажите итог или ошибку.
+    pub io: Vec<crate::IoDone>,
 }

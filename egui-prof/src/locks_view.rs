@@ -151,15 +151,15 @@ impl TableRowCtx<Ctx<'_>> for usize {
 fn columns(theme: &ProfTheme) -> Vec<ColumnDef> {
     let num = |s: &str| ColumnDef::new(s).fixed(96.0).align(Align::Right).mono(true);
     vec![
-        ColumnDef::new(theme.s_col_lock.as_ref())
+        ColumnDef::new(theme.strings.col_lock.as_ref())
             .stretch(1.0)
             .min(140.0),
-        num(&theme.s_col_acquisitions),
-        num(&theme.s_col_contended).fixed(110.0),
-        num(&theme.s_col_wait_total),
-        num(&theme.s_col_wait_max),
-        num(&theme.s_col_hold_total),
-        num(&theme.s_col_hold_max),
+        num(&theme.strings.col_acquisitions),
+        num(&theme.strings.col_contended).fixed(110.0),
+        num(&theme.strings.col_wait_total),
+        num(&theme.strings.col_wait_max),
+        num(&theme.strings.col_hold_total),
+        num(&theme.strings.col_hold_max),
     ]
 }
 
@@ -190,11 +190,23 @@ pub(crate) fn show(
         |ui| {
             ui.horizontal_centered(|ui| {
                 let v = &mut st.locks;
-                ui.selectable_value(&mut v.window_only, true, theme.s_scope_window.as_ref());
-                ui.selectable_value(&mut v.window_only, false, theme.s_scope_history.as_ref());
+                ui.selectable_value(
+                    &mut v.window_only,
+                    true,
+                    theme.strings.scope_window.as_ref(),
+                );
+                ui.selectable_value(
+                    &mut v.window_only,
+                    false,
+                    theme.strings.scope_history.as_ref(),
+                );
                 ui.separator();
-                ui.selectable_value(&mut v.per_instance, false, theme.s_by_name.as_ref());
-                ui.selectable_value(&mut v.per_instance, true, theme.s_by_instance.as_ref());
+                ui.selectable_value(&mut v.per_instance, false, theme.strings.by_name.as_ref());
+                ui.selectable_value(
+                    &mut v.per_instance,
+                    true,
+                    theme.strings.by_instance.as_ref(),
+                );
                 ui.separator();
                 if let Some((s, color)) = status {
                     ui.label(RichText::new(s).color(color));
@@ -207,8 +219,8 @@ pub(crate) fn show(
                         s,
                         "{} · {contended} {} · {} ",
                         r.len(),
-                        theme.s_with_contention,
-                        theme.s_took
+                        theme.strings.with_contention,
+                        theme.strings.took
                     );
                     write_duration(&mut s, u64::try_from(v.took.as_nanos()).unwrap_or(0));
                 }
@@ -218,7 +230,7 @@ pub(crate) fn show(
     );
     let body = Rect::from_min_max(pos2(rect.left(), head.bottom()), rect.max);
     if cap.locks().is_empty() {
-        placeholder(ui, body, theme, &theme.s_no_locks);
+        placeholder(ui, body, theme, &theme.strings.no_locks);
         return;
     }
     // Запрос: смена области / группировки — сразу, данные — с троттлингом;
@@ -272,7 +284,7 @@ pub(crate) fn show(
         0.0
     };
     let table_rect = Rect::from_min_max(body.min, pos2(body.right(), body.bottom() - detail_h));
-    if v.cols.is_empty() || v.cols[0].name != theme.s_col_lock.as_ref() {
+    if v.cols.is_empty() || v.cols[0].name != theme.strings.col_lock.as_ref() {
         v.cols = columns(theme);
     }
     v.table.set_filter(&st.search_lower);
@@ -358,7 +370,7 @@ fn detail_ui(
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(name(cap, s)).strong().color(theme.text));
                 if crate::timeline::has_stacks(cap)
-                    && ui.button(format!("{}…", theme.s_hot_waits)).clicked()
+                    && ui.button(format!("{}…", theme.strings.hot_waits)).clicked()
                 {
                     let subject = s.worst_wait.map(|w| wait_subject(s.key, &w));
                     jump = Some(Jump::Stack(
@@ -368,11 +380,11 @@ fn detail_ui(
                 }
             });
             if let Some(w) = s.worst_wait {
-                let mut t = format!("{}: ", theme.s_worst_wait);
+                let mut t = format!("{}: ", theme.strings.worst_wait);
                 write_duration(&mut t, w.duration());
-                let _ = write!(t, " · {} {}", theme.s_thread, lane(w.thread_id));
+                let _ = write!(t, " · {} {}", theme.strings.thread, lane(w.thread_id));
                 if let Some(h) = w.holder {
-                    let _ = write!(t, " · {} {}", theme.s_held_by, lane(h));
+                    let _ = write!(t, " · {} {}", theme.strings.held_by, lane(h));
                 }
                 if let Some(site) = w.site.and_then(|x| cap.location(x)) {
                     let _ = write!(t, " · {}:{}", site.file, site.line);
@@ -382,7 +394,7 @@ fn detail_ui(
                 }
                 // Стек места ожидания (фаза 5b): имена функций.
                 if w.callstack != prof_core::CallstackId::NONE {
-                    let open = ui.button(theme.s_stack_of_wait.as_ref()).clicked()
+                    let open = ui.button(theme.strings.stack_of_wait.as_ref()).clicked()
                         | crate::symbols::stack_lines_ui(ui, names, theme, w.callstack.raw(), 8)
                             .is_some();
                     if open {
@@ -391,16 +403,16 @@ fn detail_ui(
                 }
             }
             if let Some(h) = s.longest_hold {
-                let mut t = format!("{}: ", theme.s_longest_hold);
+                let mut t = format!("{}: ", theme.strings.longest_hold);
                 write_duration(&mut t, s.hold_max_ns);
-                let _ = write!(t, " · {} {}", theme.s_thread, lane(h.thread_id));
+                let _ = write!(t, " · {} {}", theme.strings.thread, lane(h.thread_id));
                 if ui.link(t).clicked() {
                     jump = Some(Jump::Range(h.start_ns, h.start_ns + s.hold_max_ns));
                 }
             }
             if !s.sites.is_empty() {
                 ui.label(
-                    RichText::new(theme.s_wait_sites.as_ref())
+                    RichText::new(theme.strings.wait_sites.as_ref())
                         .strong()
                         .color(theme.text),
                 );
@@ -416,7 +428,7 @@ fn detail_ui(
             }
             if !s.blockers.is_empty() {
                 ui.label(
-                    RichText::new(theme.s_blockers.as_ref())
+                    RichText::new(theme.strings.blockers.as_ref())
                         .strong()
                         .color(theme.text),
                 );

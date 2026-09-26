@@ -130,15 +130,15 @@ impl TableRowCtx<Ctx<'_>> for MsgRow {
 
 fn columns(theme: &ProfTheme) -> Vec<ColumnDef> {
     vec![
-        ColumnDef::new(theme.s_col_time.as_ref())
+        ColumnDef::new(theme.strings.col_time.as_ref())
             .fixed(110.0)
             .mono(true)
             .align(Align::Right),
-        ColumnDef::new(theme.s_col_thread.as_ref()).fixed(120.0),
-        ColumnDef::new(theme.s_col_level.as_ref())
+        ColumnDef::new(theme.strings.col_thread.as_ref()).fixed(120.0),
+        ColumnDef::new(theme.strings.col_level.as_ref())
             .fixed(70.0)
             .align(Align::Center),
-        ColumnDef::new(theme.s_col_text.as_ref())
+        ColumnDef::new(theme.strings.col_text.as_ref())
             .stretch(1.0)
             .min(120.0),
     ]
@@ -184,7 +184,7 @@ pub(crate) fn show(
         }
     }
     let mv = &mut st.msgs;
-    if mv.cols.is_empty() || mv.cols[3].name != theme.s_col_text.as_ref() {
+    if mv.cols.is_empty() || mv.cols[3].name != theme.strings.col_text.as_ref() {
         mv.cols = columns(theme);
     }
     mv.table.set_filter(&st.search_lower);
@@ -283,11 +283,14 @@ fn detail_ui(
                         .color(theme.level_color(m.level)),
                 );
                 if m.callstack != CallstackId::NONE
-                    && ui.button(theme.s_open_stack.as_ref()).clicked()
+                    && ui.button(theme.strings.open_stack.as_ref()).clicked()
                 {
                     open = Some(false);
                 }
-                if ui.button(format!("{}…", theme.s_hot_messages)).clicked() {
+                if ui
+                    .button(format!("{}…", theme.strings.hot_messages))
+                    .clicked()
+                {
                     open = Some(true);
                 }
             });
@@ -295,7 +298,7 @@ fn detail_ui(
                 ui.label(RichText::new(lane.message_text(m)).color(theme.text));
             }
             if m.callstack == CallstackId::NONE {
-                ui.label(RichText::new(theme.s_msg_no_stack.as_ref()).color(theme.text_weak));
+                ui.label(RichText::new(theme.strings.msg_no_stack.as_ref()).color(theme.text_weak));
                 return;
             }
             if crate::symbols::stack_lines_ui(ui, &names, theme, m.callstack.raw(), 24).is_some() {

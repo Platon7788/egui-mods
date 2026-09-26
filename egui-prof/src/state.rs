@@ -289,7 +289,12 @@ pub struct ProfState {
     pub(crate) frames: FrameBar,
     pub(crate) minimap: Minimap,
     pub(crate) info: String,
-    pub(crate) info_key: (u64, usize),
+    /// Ключ сводки: поколение истории, число дорожек, набор строк (смена
+    /// языка — новая сводка).
+    pub(crate) info_key: (u64, usize, usize),
+    /// История отсоединена от профайлера ([`crate::ProfPanel::set_visible`]):
+    /// пометка в сводке.
+    pub(crate) detached: bool,
     /// В сводке есть ограничения записи — подсказка при наведении.
     pub(crate) info_restricted: bool,
 
@@ -402,7 +407,8 @@ impl ProfState {
             frames: FrameBar::default(),
             minimap: Minimap::default(),
             info: String::new(),
-            info_key: (u64::MAX, usize::MAX),
+            info_key: (u64::MAX, usize::MAX, 0),
+            detached: false,
             info_restricted: false,
             hover: None,
             menu_target: None,
@@ -1135,7 +1141,7 @@ impl ProfState {
         self.msgs.invalidate();
         self.frames.invalidate();
         self.minimap.invalidate();
-        self.info_key = (u64::MAX, usize::MAX);
+        self.info_key = (u64::MAX, usize::MAX, 0);
         self.selected_zone = None;
         self.hover = None;
         self.menu_target = None;
@@ -1489,7 +1495,7 @@ mod tests {
         let h = out
             .text_hits()
             .into_iter()
-            .find(|h| h.text == theme.s_clear.as_ref())
+            .find(|h| h.text == theme.strings.clear.as_ref())
             .expect("кнопка «Очистить»");
         let at = h.pos + h.galley.rect.center().to_vec2();
         let _ = rig.frame(vec![egui::Event::PointerMoved(at)], |ui| {
@@ -1547,9 +1553,9 @@ mod tests {
         let head = out
             .texts()
             .into_iter()
-            .find(|t| t.starts_with(theme.s_job_failed.as_ref()))
+            .find(|t| t.starts_with(theme.strings.job_failed.as_ref()))
             .unwrap_or_else(|| panic!("ошибка в шапке: {:?}", out.texts()));
-        assert!(head.contains(theme.s_result_stale.as_ref()), "{head}");
+        assert!(head.contains(theme.strings.result_stale.as_ref()), "{head}");
 
         // Новые параметры — ошибка прежнего расчёта снята сразу, пока идёт
         // новый — «вычисление», не ошибка.
@@ -1563,7 +1569,7 @@ mod tests {
         assert!(
             !out.texts()
                 .iter()
-                .any(|t| t.starts_with(theme.s_job_failed.as_ref())),
+                .any(|t| t.starts_with(theme.strings.job_failed.as_ref())),
             "старая ошибка не висит: {:?}",
             out.texts()
         );
@@ -1571,7 +1577,7 @@ mod tests {
         assert!(
             !out.texts()
                 .iter()
-                .any(|t| t.contains(theme.s_result_stale.as_ref()))
+                .any(|t| t.contains(theme.strings.result_stale.as_ref()))
         );
     }
 
@@ -1596,13 +1602,13 @@ mod tests {
         let failed: Vec<String> = out
             .texts()
             .into_iter()
-            .filter(|t| t.starts_with(theme.s_job_failed.as_ref()))
+            .filter(|t| t.starts_with(theme.strings.job_failed.as_ref()))
             .collect();
         assert_eq!(failed.len(), 2, "в шапке и в заглушке: {:?}", out.texts());
         assert!(
             failed
                 .iter()
-                .all(|t| !t.contains(theme.s_result_stale.as_ref()))
+                .all(|t| !t.contains(theme.strings.result_stale.as_ref()))
         );
     }
 }

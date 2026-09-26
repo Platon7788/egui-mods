@@ -131,7 +131,9 @@ pub(crate) fn show(
         return;
     }
     let resp = ui.interact(rect, id.with("framebar"), Sense::click_and_drag());
-    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Other, true, theme.s_a11y_frames.as_ref()));
+    resp.widget_info(|| {
+        WidgetInfo::labeled(WidgetType::Other, true, theme.strings.a11y_frames.as_ref())
+    });
     let Some(fs) = st.frames_of(cap) else { return };
     let key = (
         cap.generation(),
@@ -263,10 +265,10 @@ pub(crate) fn show(
             let mut s = String::new();
             let a = fs.frame_number(col.first as usize);
             if col.first == col.last {
-                let _ = write!(s, "{} #{a} · ", theme.s_frame);
+                let _ = write!(s, "{} #{a} · ", theme.strings.frame);
             } else {
                 let b = fs.frame_number(col.last as usize);
-                let _ = write!(s, "{} #{a}–#{b} · max ", theme.s_frame);
+                let _ = write!(s, "{} #{a}–#{b} · max ", theme.strings.frame);
             }
             write_duration(&mut s, col.max);
             ui.label(RichText::new(s).strong());

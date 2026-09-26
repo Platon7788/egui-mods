@@ -317,7 +317,7 @@ fn source_view_opens_this_file_and_highlights_the_line() {
     assert!(
         out.texts()
             .iter()
-            .any(|t| t.contains(theme.s_src_counts_stack.as_ref()))
+            .any(|t| t.contains(theme.strings.src_counts_stack.as_ref()))
     );
 }
 
@@ -380,7 +380,7 @@ fn double_click_on_a_frame_emits_source_jump() {
     // Кнопка «Открыть в IDE» — то же место.
     let theme = ProfTheme::dark();
     let out = settle(&rig, cap, &mut st);
-    let btn = find(&out, |t| t == theme.s_open_in_ide.as_ref()).expect("кнопка");
+    let btn = find(&out, |t| t == theme.strings.open_in_ide.as_ref()).expect("кнопка");
     let _ = frame(&rig, common::hover(center(&btn)), cap, &cfg(), &mut st);
     let (_, ev) = frame(
         &rig,
@@ -421,7 +421,7 @@ fn hot_stacks_of_a_callsite_are_computed_in_background_and_navigable() {
     assert!(
         out.texts()
             .iter()
-            .any(|t| t.contains(theme.s_src_counts_hot.as_ref())),
+            .any(|t| t.contains(theme.strings.src_counts_hot.as_ref())),
         "счётчики по горячим стекам"
     );
     assert!(
@@ -502,7 +502,10 @@ fn missing_source_file_shows_a_placeholder_with_the_path() {
     let out = settle(&rig, cap, &mut st);
     assert!(st.source_path().is_none());
     let texts = out.texts().join("\n");
-    assert!(texts.contains(theme.s_src_not_found.as_ref()), "{texts}");
+    assert!(
+        texts.contains(theme.strings.src_not_found.as_ref()),
+        "{texts}"
+    );
     assert!(texts.contains("Z:/nowhere/missing_source.rs"), "{texts}");
 }
 
@@ -516,7 +519,7 @@ fn without_symbols_frames_stay_module_offsets() {
     let out = settle(&rig, cap, &mut st);
     assert!(find(&out, |t| t.contains(".exe+0x")).is_some());
     assert!(find(&out, |t| t.ends_with("::stacked_zone_here")).is_none());
-    assert!(find(&out, |t| t == theme.s_sym_off.as_ref()).is_some());
+    assert!(find(&out, |t| t == theme.strings.sym_off.as_ref()).is_some());
     assert_eq!(out.repaint_delay(), Duration::MAX);
 }
 
@@ -544,7 +547,7 @@ fn internal_frames_are_hidden_by_default_and_shown_instantly() {
     );
     assert!(find(&out, |t| t.ends_with("::stacked_zone_here")).is_some());
     // Копирование — по текущему режиму.
-    let copy = find(&out, |t| t == theme.s_copy_stack.as_ref()).expect("кнопка копирования");
+    let copy = find(&out, |t| t == theme.strings.copy_stack.as_ref()).expect("кнопка копирования");
     let (out, _) = frame(
         &rig,
         ev::click(center(&copy), Modifiers::NONE),
@@ -573,7 +576,7 @@ fn internal_frames_are_hidden_by_default_and_shown_instantly() {
 
     // Переключатель: мгновенно, по тем же символам.
     let generation = sym.generation();
-    let toggle = find(&out, |t| t == theme.s_show_internal.as_ref()).expect("переключатель");
+    let toggle = find(&out, |t| t == theme.strings.show_internal.as_ref()).expect("переключатель");
     let _ = frame(
         &rig,
         ev::click(center(&toggle), Modifiers::NONE),
@@ -590,7 +593,7 @@ fn internal_frames_are_hidden_by_default_and_shown_instantly() {
     );
     assert_eq!(sym.generation(), generation, "без пересимволизации");
     assert_eq!(sym.pending(), 0);
-    let copy = find(&out, |t| t == theme.s_copy_stack.as_ref()).expect("кнопка копирования");
+    let copy = find(&out, |t| t == theme.strings.copy_stack.as_ref()).expect("кнопка копирования");
     let (out, _) = frame(
         &rig,
         ev::click(center(&copy), Modifiers::NONE),
