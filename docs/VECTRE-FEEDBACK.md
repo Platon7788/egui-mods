@@ -1272,3 +1272,219 @@ drag определяется вне виджета (нажатие на пол�
 (12, включая дерево → таблица и таблица → дерево в одном кадре-сценарии),
 `egui-vtree` `reparent_at_and_move_node`, мост —
 `table_bridge_drop_colors_are_visible`.
+
+## ☑ 2026-09-26 · egui-prof / prof-core / prof-alloc / prof-shm — интеграция в VectRE (замена puffin)
+
+VectRE подключил стек профайлера (ветка `stage-quality-hardening`): F11 — окно с
+`ProfPanel::with_live(LiveCollector)`, зоны в `vect-db` (запросы salsa) и в пуле
+воркера, `prof_core::sync` для очереди пула / карты слотов / кольца журнала,
+`prof_alloc::ProfAlloc<System>` — глобальный аллокатор `vect-ui` (учёт выключен,
+флажок в окне), `prof-shm` по `VECTRE_PROF_SHM=1`, `vectre --prof <file>` в CLI.
+Описание у нас — `VectRE/docs/profiling.md`. Работает; ниже — что мешало.
+
+- ☑ 1. *(26.09.2026)* **`Profiler::new` / `builder().build()` блокирует до 200 мс (часы TSC).**
+  `quanta::Clock::new()` калибруется на потоке-создателе до
+  `MAXIMUM_CAL_TIME_NS` = 200 мс, и на i7-11700 / Windows 11 всегда упирается в
+  предел (замер: первый `build()` — 200,09 мс, следующие — 8–10 мкс;
+  `ClockSource::Instant` — 13 мкс). В VectRE это было +200 мс CPU от запуска до
+  первого кадра, поэтому профайлер теперь ставится лениво — на первом F11 (разовая
+  пауза окна). Просьба: калибровать в фоне (писать по `Instant`/сырым тикам и
+  досчитать пересчёт, когда калибровка готова, — пары калибровки в заголовке уже
+  есть) или хотя бы дать `ClockSource::TscDeferred`; и строку в README о цене
+  создания.
+- ☑ 2. *(26.09.2026)* **`prof_core::sync` — не совсем drop-in для `std::sync`.** Нет `Debug` у
+  `Mutex` / `RwLock` / `Condvar` и их гардов (у `std` есть — `#[derive(Debug)]`
+  структур с замком ломается), нет `Default` у `Condvar` (у `std` есть —
+  `#[derive(Default)]` у `Slots` пришлось заменить ручным `impl`). Просьба:
+  `impl Debug` (как у `std`: `Mutex { data: .., poisoned: .. }`) и
+  `impl Default for Condvar`.
+- ☑ 3. *(26.09.2026)* **Кольцо 256 КиБ теряет события `prof-alloc` на многопоточной нагрузке.**
+  Автоанализ kernel32 в VectRE (8 потоков пула, salsa, стеки 16) с кольцом по
+  умолчанию терял ~360–450 тыс. событий памяти за прогон
+  (`RecorderStats::dropped_events`), с `ring_bytes(4 << 20)` — 0. Для зон
+  256 КиБ хватает с запасом. Просьба: либо рекомендация размера кольца в README
+  `prof-alloc` (и в доке `ProfilerBuilder::ring_bytes`), либо отдельный
+  (больший) размер кольца для потоков, пишущих память; и заметное
+  предупреждение о потерях в виде «Память» — утечки по неполной записи врут.
+- ☑ 4. *(26.09.2026)* **Скрыть панель, не отключая историю от записи.** VectRE: закрытое окно
+  = запись выключена, история остаётся до следующего F11. С
+  `VECTRE_PROF_SHM` (профайлер `on_demand`, запись запрошена всегда) скрытая
+  история `LiveCollector` остаётся синком, и профайлер продолжает писать в неё,
+  даже когда внешний вьюер не подключён. Просьба: `LiveCollector::detach()` /
+  `set_attached(false)` — снять синк, сохранив историю (и `attach()` обратно).
+- ☑ 5. *(26.09.2026)* **Строки панели только по-русски.** `ProfTheme` несёт подписи
+  (`Cow<'static, str>`), но набора на английском нет; у VectRE локаль RU/EN, при
+  EN панель остаётся русской. Просьба: `ProfTheme::english()` или отдельная
+  `ProfStrings { ru(), en() }`, которую мост `prof_theme` не трогает.
+- ☑ 6. *(26.09.2026)* **`profile_scope!` не сочетает `category`/`color` с аргументом.** Формы
+  `("имя", category = ..)` и `("имя", "{:#x}", a)` — разные ветки; зона запроса
+  с адресом функции не может нести категорию `db`. Просьба:
+  `profile_scope!("db::high", category = "db", "{:#x}", entry)`.
+- ☑ 7. *(26.09.2026)* (низкий) **Сохранение / экспорт / база — одинаковый код у каждого
+  приложения.** Диалог, поток записи `save_capture` / `write_chrome_trace`,
+  `load_capture` → `set_baseline`: VectRE написал то же, что демо. Помог бы
+  помощник в `egui-prof` (например, `ProfPanel::save_to(path) -> JoinHandle` и
+  `load_baseline(path)`), приложению оставался бы только выбор пути.
+- ☑ 8. *(26.09.2026)* (к сведению) Во время интеграции в рабочих деревьях `useful-lib`
+  (`prof-core/src/{live,mem,profiler}.rs`, `prof-shm/src/producer.rs`,
+  `prof-alloc/*`) и `egui-custom-mods` (`egui-prof/src/{jobs,memory_view,state,
+  theme}.rs`, мост `widgets.rs`) были незакоммиченные правки — VectRE собран и
+  замерен на этом состоянии. Живой path-dep воспроизводим только от коммита;
+  просьба закоммитить.
+- ☑ 9. *(26.09.2026)* **`cargo deny` у потребителя: `wildcard` на path-dep крейтов `useful-lib`.**
+  `prof-core`, `prof-alloc`, `prof-shm` (и `prof-fast`, `prof-core-macros`) без
+  `publish = false`: для публикуемых крейтов `allow-wildcard-paths` не действует,
+  и `bans` у VectRE падает (`found N wildcard dependencies for crate 'prof-core'`).
+  То же, что T2 для `egui-custom-mods`: `publish = false` (в `[workspace.package]`
+  + `publish.workspace = true`) во всех манифестах `useful-lib` (и `xshm`, если
+  он тоже только path-dep).
+
+**Ответ (26.09.2026, всё в `master` useful-lib / egui-custom-mods / xshm, отправлено в origin).**
+
+1. Калибровка TSC больше не блокирует: `quanta` убран, TSC читается напрямую,
+   отношение тики→нс считается по двум парам (tick, время ОС) — при создании
+   первого профайлера и не раньше чем через `CALIBRATION_WINDOW` (50 мс), когда
+   впервые нужен заголовок потока. Запись идёт сразу, события до окончания
+   калибровки пересчитываются по итоговому отношению. Первый `build()` —
+   30–95 мкс (было 200 мс). Подождать остаток окна могут только
+   `stream_info*`, `now_ns`, `sync` и сливы в синки. Новое:
+   `clock_calibrated()`, `Profiler::is_clock_calibrated`,
+   `Profiler::clock_kind`. *VectRE:* ленивую установку на первом F11 можно
+   убрать (ставить профайлер при старте).
+2. `prof_core::sync`: `Debug` как у `std` (`Mutex { data: .., poisoned: .., .. }`,
+   `"<locked>"` при занятом; через `try_lock`, без ожидания и без событий
+   профайлера), `Debug`/`Display` у гардов, `Condvar` — `{ .. }`,
+   `Default` у всех, `From<T>` у `Mutex`/`RwLock`; `Send`/`Sync`/`UnwindSafe`
+   как у `std` (тест). *VectRE:* ручной `impl Default for Slots` можно
+   вернуть на `#[derive(Default)]`.
+3. Потоки, пишущие память, получают большое кольцо:
+   `ProfilerBuilder::mem_ring_bytes` (по умолчанию 4 МиБ) — первое событие
+   памяти переводит поток на большое кольцо из бюджета без разрыва потока;
+   поток, созданный при включённом учёте, получает его сразу
+   (`RecorderStats::grown_rings`). 8 потоков × 20 000 выделений со стеками
+   глубины 16 — 0 потерь с настройками по умолчанию (256 КиБ — 127 тыс.).
+   Совет по бюджету — README `prof-alloc` и доки `ring_bytes` /
+   `mem_ring_bytes`. В виде «Память» — заметное «⚠ Запись неполная — потеряно
+   событий: N · утечки и итоги неточны» (сводка и «Утечки»); признак —
+   `MemSummary::recording_complete()` / `MemIntegrity::is_complete()`, считает
+   только потери, задевшие учёт памяти. *VectRE:* `ring_bytes(4 << 20)` можно
+   убрать.
+4. `LiveCollector::detach()` / `attach()` / `set_attached(bool)` /
+   `is_attached()`: `detach` принимает записанное и снимает синк (при
+   `on_demand` без других синков запись выключается), поток приёма и
+   `on_change` не просыпаются; разрыв помечен (зоны/удержания закрыты,
+   учёт памяти перезапущен — без ложных утечек, скачок номеров блоков не
+   считается потерей, аннотация `LiveCollector::DETACHED_ANNOTATION`,
+   определения — в преамбуле нового синка). Панель:
+   `ProfPanel::set_visible(bool)` / `is_visible()` (только с `with_live`).
+   *VectRE:* закрытое окно F11 → `set_visible(false)`, открытое → `true`.
+5. Строки вынесены в `ProfStrings { ru(), en() }` (`ProfTheme::strings`);
+   `ProfTheme::english()` / `with_strings(..)`; мост `prof_theme` строк не
+   трогает. **Ломающее:** поля `ProfTheme::s_*` → `ProfTheme::strings.*` без
+   префикса (`s_self` → `self_time`); VectRE их не использовал. Полнота
+   перевода проверяется компиляцией (один макрос, обе локали); тест: в
+   английской панели нет кириллицы. *VectRE:* при EN —
+   `theme.with_strings(ProfStrings::en())`.
+6. `profile_scope!("db::high", category = "db", "{:#x}", entry)` — именованные
+   `category` / `color` / `callstack` в любом порядке перед текстом;
+   `profile_function!` — то же без имени; `#[profile(arg = expr)]`. Горячий
+   путь не изменился.
+7. `ProfPanel::save_to(path)`, `export_chrome_trace(path)`,
+   `load_baseline(path)` → `IoTicket`; результат — `ProfEvents::io`
+   (`IoDone { ticket, op, path, tag, result }`) в кадре, заказанном
+   завершением задачи (без опроса); база применяется сама; запись через
+   `<path>.part` + rename. Отдельно — `ProfIo<T>`. *VectRE:* свой поток
+   сохранения/экспорта/загрузки базы можно заменить.
+8. Закоммичено и отправлено: useful-lib, egui-custom-mods, xshm — все на
+   `master`, синхронны с origin.
+9. `publish = false` во всех крейтах useful-lib (`[workspace.package]` +
+   `publish.workspace = true`) и в xshm — `cargo deny bans` не должен больше
+   считать path-dep «wildcard».
+
+## ☑ 2026-09-26 · egui-vtree / egui-vtable · DnD: хаб VectRE переведён на родной drag & drop — что осталось обходом
+
+**Контекст.** Хаб «Проект» (`crates/vect-ui/src/project_hub/dnd.rs`, ветка
+VectRE `stage-quality-hardening`) перешёл на `drag_rows` / `accept_drops` /
+`RowDragPayload` (ответ 2026-09-25 выше). Самодельный drag (нажатие +
+`hovered` + порог 6 px, рамка всей панели) удалён. Дерево:
+`drop_positions: INTO`, `accepts_children() == true` у всех строк (семпл и
+заметка — цель «за свой проект»), `double_click_toggles: false`; таблица
+свободных: `INTO`. Правила — в `accepts_drop` через `virtual_tree_with` /
+`virtual_table_with` (контекст — захваченный drag + проекция). Работает;
+ниже — чего не хватило, и минимальные обходы в VectRE.
+
+**Просьбы (по важности).**
+☑ 1. *(26.09.2026)* **Сброс в пустое место под строками без вето и без подсветки.** Над
+   пустым местом тела `drop_over = true`, курсор `Grabbing` и `dropped` для
+   **любого** payload — `accepts_drop` там не спрашивается (строки нет), и
+   подсветки нет никакой. У хаба таблица «свободные» — цель целиком (сброс
+   под строками законен), а для payload из неё же самой — нет.
+   Предложение: `TableConfig::accepts_empty: Option<fn(&RowDragPayload) -> bool>`
+   (или метод контекста `TableRowCtx`-уровня, например
+   `accepts_drop_empty(ctx, payload)`) + подсветка пустой зоны
+   (рамка `drop_target` от последней строки до низа тела) при `true`, курсор
+   `NoDrop` и `drop_over = false` при `false`. То же у дерева.
+   *Обход VectRE:* `dropped` проверяется правилами ещё раз; курсор
+   перебивается на `NoDrop` после виджетов; при сбросе в пустое место
+   рисуется рамка всего списка (`dnd::feedback`).
+☑ 2. *(26.09.2026)* **`drag_origin` после пересборки арены/строк.** Потребитель, который
+   пересобирает `TreeArena` целиком (хаб строит арену из проекции заново),
+   получает в новой арене те же `NodeId` у других узлов — и
+   `DragOrigin::Single(id)` начинает отбраковывать чужую строку как «свою»
+   (у таблицы — `Single(index)` после смены `rows`). Предложение: сбрасывать
+   `drag_origin` (и считать своё по payload) при смене id/версии арены
+   (`pruned_for` уже знает `(arena, version)`) / `rows_version`, либо
+   документировать «не пересобирать во время drag».
+   *Обход VectRE:* пока идёт перетаскивание, пересборка строк хаба
+   откладывается до кадра после сброса/Esc.
+☑ 3. *(26.09.2026)* *(низкий)* **Подпись у указателя.** Хаб рисует сам «N → «проект»» /
+   «сюда нельзя» у указателя (слой Tooltip) по `drop_hover`. Если такая
+   подпись нужна не только нам — опция `drag_label` (колбэк
+   `Fn(&RowDragPayload, Option<target>) -> Option<String>`) в виджете.
+☑ 4. *(26.09.2026)* *(к сведению, не просьба)* **Файлы из проводника.** Цель-строку под
+   указателем для `hovered_files` выбрать нельзя: winit на Windows во время
+   OLE-перетаскивания не шлёт `CursorMoved`. Хаб кладёт файлы в выделенный
+   проект (или в свободные) и пишет цель в строке состояния, пока файлы
+   над окном. Если когда-нибудь позиция появится — хотелось бы тот же
+   `accept_drops` для внешних файлов (payload с путями).
+
+Тесты VectRE: `project_hub::tests::dnd_ui` (7, на `egui-test-rig`).
+
+**Ответ (26.09.2026, коммит `07a7205` в `master` egui-custom-mods, отправлен в origin).**
+
+1. Пустое место под строками (и тело пустой таблицы/дерева):
+   `TableRow::accepts_drop_empty(payload) -> bool` /
+   `TableRowCtx::accepts_drop_empty(ctx, payload)`, то же у `TreeNode` /
+   `TreeNodeCtx` (ассоциированные, `where Self: Sized`). `true` — зона от низа
+   последней строки до низа тела в рамке `drop_target` (+ заливка при
+   `drop_highlight`), курсор `Grabbing`, `drop_over`, сброс → `dropped` с
+   `dropped_on == None`. `false` — рамка `drop_denied`, курсор `NoDrop`, нет
+   `drop_over` / `dropped` / `drop_payload`. **По умолчанию `true`** (прежнее
+   поведение, чтобы у потребителей «в конец» не пропало молча); видимое
+   изменение — разрешённая пустая зона теперь подсвечена.
+   *VectRE:* повторную проверку `dropped`, перебивку курсора и рамку списка в
+   `dnd::feedback` можно убрать — `accepts_drop_empty(ctx, payload)` (напр.
+   `false` для payload из самой таблицы «свободных»).
+2. Своё после пересборки. Таблица запоминает при начале drag `rows_version`
+   и `key()` перетаскиваемых строк: при той же версии своё — как раньше, после
+   смены — только по ключам (без `key()` своих нет, решает `accepts_drop`).
+   Дерево: новый `TreeNode::key()` / `TreeNodeCtx::key(ctx)` (по умолчанию
+   `None`); запоминается `instance_id()` арены — правки той же арены (вкл.
+   `clear()`) происхождение не ломают (генерационные `NodeId`), новая арена —
+   свои узлы и их поддеревья (запрет циклов) по ключам. Payload не
+   переписывается: индексы/`NodeId` в нём — на момент начала drag.
+   *VectRE:* откладывать пересборку хаба на время drag не нужно — отдавать
+   `key()` у строк и узлов, id из payload сопоставлять со своей моделью.
+3. `TableRow::drag_label(payload, hover: DropHover<'_, Self, usize>) ->
+   Option<String>` (`TableRowCtx::drag_label(ctx, payload, hover)`), у дерева
+   — с `DropHover<'_, Self, NodeId>`. `DropHover { row: Option<(&R, I)>,
+   position: Option<DropPosition>, allowed: bool }` (`row: None` — пустое
+   место), `egui_vtable::DropHover`, реэкспорт в `egui_vtree`. По умолчанию
+   `None`. Рисует виджет-цель на слое Tooltip справа-снизу от указателя, в
+   пределах окна, пока кнопка зажата; цвета — `TableTheme` (`bg`, `fg`,
+   `font_ui`, рамка `drop_target`/`drop_denied`), контраст проверен во всех
+   паках (`table_bridge_drag_label_is_readable`). *VectRE:* самописную подпись
+   можно заменить.
+4. Принято к сведению: в README обоих крейтов — известное ограничение
+   (winit/Windows без `CursorMoved` при OLE-drag).
+
