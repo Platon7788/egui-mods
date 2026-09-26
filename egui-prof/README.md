@@ -1,13 +1,15 @@
 # egui-prof
 
-> **Status:** phases 3 (full panel), 4 (external [`prof-viewer`](../prof-viewer)), 5a (locks) and 6 (memory view) done; remaining — call graph, panel debts (SPEC §14), call stacks (5b) — see [`docs/NEXT.md`](../docs/NEXT.md), [`prof-core/docs/NEXT.md`](../../useful-lib/prof-core/docs/NEXT.md) and the spec [`prof-core/docs/SPEC.md`](../../useful-lib/prof-core/docs/SPEC.md).
+> **Status:** phases 3 (full panel), 4 (external [`prof-viewer`](../prof-viewer)), 5a (locks), 5b (call stacks with symbols, Stack / Source view) and 6 (memory view) done; remaining — call graph, panel debts (SPEC §14) — see [`docs/NEXT.md`](../docs/NEXT.md), [`prof-core/docs/NEXT.md`](../../useful-lib/prof-core/docs/NEXT.md) and the spec [`prof-core/docs/SPEC.md`](../../useful-lib/prof-core/docs/SPEC.md).
 
 Profiler panel for [egui](https://github.com/emilk/egui) 0.36 on top of the
 headless [`prof-core`](../../useful-lib/prof-core): thread timeline with
 level-of-detail rendering, frame bar, history minimap, stats table, call
 tree, flame graph, message log and analysis views (insights, find zone,
-compare with a baseline, locks, memory). Recording and analysis live in
-`prof-core`; this crate only draws a `prof_core::Capture`.
+compare with a baseline, locks, memory, call stack / source with symbols).
+Recording and analysis live in `prof-core`; this crate only draws a
+`prof_core::Capture`; stack symbolization (PDB / DWARF / exports) runs in
+the background through [`prof-symbols`](../../useful-lib/prof-symbols).
 
 Built for VectRE-sized loads (100k–1M zones/s, many threads): per-frame
 work is bounded by pixels, not by zones.
@@ -15,8 +17,8 @@ work is bounded by pixels, not by zones.
 ## Requirements
 
 - Rust 1.98+, edition 2024, egui 0.36.
-- **Sibling checkout**: `prof-core` is a path dependency
-  (`../../useful-lib/prof-core`), so `useful-lib` must sit next to
+- **Sibling checkout**: `prof-core` and `prof-symbols` are path
+  dependencies (`../../useful-lib/…`), so `useful-lib` must sit next to
   `egui-custom-mods`:
 
   ```text
@@ -114,6 +116,7 @@ top (split ratio `ProfConfig::timeline_fraction`, draggable splitter):
 | Compare | history vs a baseline: frame line (mean, p95, hitches) and a call-site table (base, now, Δ, Δ %, Δ calls, verdict badge). Baseline — a loaded capture (`ProfEvents::baseline_requested` → `ProfState::set_baseline`) or **the current history in one click** (snapshots are cheap), so before / after works inside a live session |
 | Locks | `prof_core::sync::{Mutex, RwLock}` summary (`analysis::lock_report`), window or whole history, by name or per instance: acquisitions, contended (%), wait Σ / max, hold Σ / max; the selected row shows the worst wait (who waited, who held, where — a link to the timeline), the longest hold, acquiring call sites and blocking threads |
 | Memory | memory accounting of `prof_core::mem` / `prof-alloc` (`analysis::memory_report`), window or whole history, all pools or one, all threads or one — see below |
+| Stack / Source | the call stack of the selected object (zone, message, lock wait, allocation, leak group) with function names, `file:line` and inline frames; hot stacks of a call site / messages / lock waits; the source file from disk with the frame's line highlighted and per-line counters — see [Call stacks and source](#call-stacks-and-source) |
 
 ### Memory view
 
@@ -279,6 +282,79 @@ all bars, the stats row is selected and scrolled to, the tree node too;
 click a stats row / tree node / flame node → bars of that call site are
 outlined.
 
+## Call stacks and source
+
+Stacks come from `prof-core` phase 5b: zones of call sites with a stack
+(`profile_scope!("…", callstack)`, `#[profile(callstack)]`,
+`set_callsite_stack*`), messages from a level and lock waits
+(`CallstackConfig`), allocations (`prof-alloc`). All of them share one
+process stack table (`DefCallstack`) and the module list (`DefModule`).
+
+**Symbols are opt-in** (they cost a thread, file I/O and memory): without
+them frames read `module+0xoffset`. Turn them on with one shared
+`ProfSymbols` (any number of panels / tabs):
+
+```rust
+use std::sync::Arc;
+use egui_prof::{ProfPanel, ProfSymbols};
+use egui_prof::prof_symbols::SymbolConfig;
+
+let symbols = Arc::new(ProfSymbols::new(SymbolConfig::new().with_env())?); // or ProfSymbols::local()
+state.set_symbols(Some(Arc::clone(&symbols)));             // ProfState
+let panel = ProfPanel::new(id).with_symbols(symbols);     // or the panel
+```
+
+- **Event-driven, never blocking the frame.** The frame asks only the
+  symbol cache or queues the address (`SymbolService::lookup`, priority
+  «visible»): pending frames show `module+0xoffset`; the background thread
+  `prof-symbols` (internal to memory accounting — its allocations are not
+  the application's) resolves batches and fires «symbols ready», which
+  requests a repaint of the viewport where the panel was drawn
+  (`request_repaint_of`). No timers: idle — zero frames
+  (`tests/symbols.rs`).
+- **Where names appear**: Memory (stack tree, allocation list, leak table
+  and details, copied stacks — `function (full/path.rs:line)  module+0x…`,
+  inline frames marked), zone tooltips on the timeline (top frame + «N
+  more»), lock-wait tooltips and the Locks view (worst wait's stack),
+  Messages (details of the selected message when the capture has stacks),
+  Insights (`Evidence::Callstack` labels + «Stack / Source» button). Compact
+  one-line labels name the **physical** function (for inlined code — the
+  call site in the program's code); inline chains are separate rows in
+  Stack / Source and in tooltips. Frames without symbols stay
+  `module+0xoffset` in a muted color with the reason on hover («PDB not
+  found», «PDB does not match the module», «module file not found»…).
+- **Stack / Source view** (`ProfView::Source`): `ProfState::show_stack(StackSubject::{Zone, Message,
+  LockWait, Stack})` or the menus («Zone stack», «Call stacks…» on a zone;
+  «Message stack» / «Message stacks…», «Wait stack» / «Wait stacks…» on
+  lane markers; buttons in Messages, Locks, Memory, Insights; double click
+  on a stack-tree node). Frames table (`#`, function, `file:line`, module;
+  inline rows first, then their physical frame); a click opens the source
+  of that frame; the first physical frame with a file opens by default.
+- **Hot stacks** (`ProfState::show_hot_stacks(HotStacksQuery::{Zone,
+  Messages, LockWaits})`): `analysis::zone_stacks` / `message_stacks` /
+  `lock_wait_stacks` in the background job thread, window or whole
+  history; table stack (place and nearest callers) → events, total, max,
+  threads, share; a click shows that stack; the object's own group is
+  preselected. Lock waits «by name» merge every instance of the lock.
+- **Source**: read from disk in the background (as recorded in the
+  symbols, then with prefix remapping `ProfState::set_source_path_map(vec![(from,
+  to)])` for builds from another machine — component boundary, `\` = `/`,
+  case-insensitive on Windows; mapped candidates first); virtualized table
+  (`egui-vtable`, O(visible rows)) with line numbers, monospace text (tabs
+  expanded), the frame's line highlighted (`source_line_bg`) and
+  scrolled to the centre; per-line counters — how many events of the
+  selected hot stacks pass through that `file:line` (computed with the
+  symbols in the job thread), otherwise occurrences in the shown stack.
+  File not found — a placeholder with every path tried and the remap hint;
+  files over 64 MiB are not shown.
+- **IDE**: double click on a frame or a source line, «Open in IDE» →
+  `ProfEvents::source_jump: Option<SourceJump { file, line, column }>`
+  (the file found on disk, otherwise as recorded). `prof-viewer` runs a
+  configurable command (`code -g {file}:{line}:{column}`) or the system
+  association.
+- Network: only with the crate feature `symbol-server` **and** a
+  non-empty `SymbolConfig::servers` (and a cache dir) — off by default.
+
 ## Controls
 
 | Input | Action |
@@ -363,7 +439,9 @@ strings (`Cow<'static, str>`) are fields, grouped into chrome (`bg`,
 `open_marker`, `restricted`, `lock_wait`, `search_dim`, frame colors, minimap, plots, message levels,
 memory: `mem_line` / `mem_fill` (lanes), `mem_peak`, `mem_leak`, `mem_free`,
 `mem_live`, `mem_unknown` (readable text), `mem_alloc` (bars), `mem_pools`
-(six lane colors, cycled by `pool_color`)),
+(six lane colors, cycled by `pool_color`); stacks and source:
+`stack_inline`, `stack_unresolved`, `source_count` (readable text),
+`source_line_bg` (highlighted source line; table text reads on it)),
 plus nested `table: TableTheme` and `tabs: TabTheme`. Call-site colors:
 explicit `Location::color` wins; otherwise a stable FNV hash of the name
 (or of the category, when set — same hue per category, lightness jitters
@@ -389,7 +467,8 @@ zero and negative values fall back to defaults; limits are ordered.
 ## Events (`ProfEvents`, `#[must_use]`)
 
 `zone_selection_changed`, `location_selection_changed`, `go_to_source`
-(`SourceLink { location, file, line, function }`), `window_changed`,
+(`SourceLink { location, file, line, function }`), `source_jump`
+(`SourceJump { file, line, column }` — open in an IDE), `window_changed`,
 `pause_requested`, `clear_requested`, `save_requested`
 (`prof_core::export::save_capture`), `export_requested`
 (`write_chrome_trace`), `view_changed`, `frame_selected`,
@@ -400,6 +479,7 @@ zero and negative values fall back to defaults; limits are ordered.
 
 ```bash
 cargo run -p egui-prof --example prof-demo --release
+cargo run -p egui-prof --example prof-demo --profile release-pdb -- --alloc   # release + PDB: names in stacks
 ```
 
 Worker pool with recursion, arguments, categories and explicit colors,
@@ -411,7 +491,13 @@ turns on memory accounting (`prof_alloc::ProfAlloc` is the demo's global
 allocator with 12-frame stacks; without the flag each allocation costs one
 flag load): workers produce churn (strings per job), a leak (a 4 KiB
 "cache insert" every 16 jobs, capped at 64 MiB) and a `textures` pool —
-see the Memory view and the memory lanes.
+see the Memory view and the memory lanes. Call stacks: zones `checksum`
+(`profile_scope!(…, callstack)`) and `compress_block`
+(`#[profile(callstack)]`), `Warn`+ messages and waits on the contended
+`shared_cache` lock carry stacks (`CallstackConfig`); symbols —
+`ProfSymbols::local()`, in `dev` and in the workspace profile
+`release-pdb` (release + debug info, no strip). Right-click a `checksum`
+zone → «Call stacks…».
 
 ## Tests
 
@@ -439,7 +525,19 @@ with `prof_alloc::ProfAlloc` as the global allocator, panel frames and the
 jobs thread write no memory events, while the app's own allocations do);
 measurements `tests/perf.rs` (`--ignored`); unit tests for duration and
 byte formatting, ruler steps, config sanitization, call-site and memory
-colors (contrast), job panic / cancel.
+colors (contrast), job panic / cancel. Symbols and source
+(`tests/symbols.rs`, Windows MSVC — a real recording of this process with
+zone / message / lock-wait stacks, symbolized from the test exe's PDB):
+placeholders are replaced on the «symbols ready» event (a frame is
+requested, then `repaint_delay == MAX`, including an idle panel woken by
+the event); Stack / Source shows the test function's name and line, opens
+this very file with the line highlighted; `source_path_map`;
+`SourceJump` (double click, button); hot stacks of a call site (background
+job, table, per-line counters, navigation); message and lock-wait stacks;
+missing file placeholder; no symbols → `module+offset`.
+`tests/symbols_memory.rs` (with `prof_alloc::ProfAlloc`): a leak's stack
+is named in the copied stack and in the stack tree, and symbolization
+writes no memory events (panel frames, `prof-symbols`, jobs threads).
 
 ## Known limitations
 
@@ -447,8 +545,12 @@ colors (contrast), job panic / cancel.
   holds far more points (min/max then approximate).
 - Call tree shows the window only (`Capture::history_tree_into` in
   `prof-core` is ready; the view is not wired to it yet).
-- Memory stacks are shown as `module+0xoffset` until the viewer-side
-  symbolization (phase 5b).
+- PDB has no columns (`SourceJump::column` is `None` for PDB builds);
+  Rust type names from PDB are MSVC-style (`impl$4`, `closure$0`).
+- Per-line counters of hot stacks use the 4096 heaviest groups; without
+  symbols there are no counters for hot stacks.
+- Source remapping is by prefix; relative `file!()` paths of call sites
+  (`SourceLink`) are the application's to resolve.
 - Frees of blocks allocated before accounting started cannot be sized
   (the allocation was never recorded): they are counted
   (`pre_start_frees`) and skipped. An anomaly at an address never seen

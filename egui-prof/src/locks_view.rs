@@ -299,17 +299,42 @@ pub(crate) fn show(
     if let Some(i) = events.clicked.or(events.activated) {
         v.selected = v.rows.get(i).and_then(|&r| report.get(r)).map(|s| s.key);
     }
-    let mut jump: Option<(u64, u64)> = None;
+    let mut jump: Option<Jump> = None;
     if let Some(s) = selected {
         let detail = Rect::from_min_max(pos2(body.left(), table_rect.bottom()), body.max);
         ui.painter().rect_filled(detail, 0.0, theme.strip_bg);
+        let names = crate::symbols::Names::new(cap, st.symbols.as_deref());
         ui.scope_builder(UiBuilder::new().max_rect(detail.shrink(6.0)), |ui| {
-            jump = detail_ui(ui, id, cap, theme, s);
+            jump = detail_ui(ui, id, cap, theme, &names, s);
         });
     }
-    if let Some((a, b)) = jump {
-        nav::goto_range(st, cfg, ev, a, b);
+    match jump {
+        Some(Jump::Range(a, b)) => nav::goto_range(st, cfg, ev, a, b),
+        Some(Jump::Stack(subject, hot)) => nav::open_stack(st, ev, subject, hot),
+        None => {}
     }
+}
+
+/// Объект «Стек / Исходник» для ожидания сводки: у сводки по имени
+/// (`instance == 0`) экземпляр ожидания неизвестен — стек по id.
+fn wait_subject(key: LockKey, w: &prof_core::LockWaitSpan) -> crate::StackSubject {
+    if key.instance == 0 {
+        crate::StackSubject::Stack(w.callstack.raw())
+    } else {
+        crate::StackSubject::LockWait {
+            key,
+            thread_id: w.thread_id,
+            start_ns: w.start_ns,
+        }
+    }
+}
+
+/// Переход из подробностей блокировки.
+enum Jump {
+    /// Окно на отрезок.
+    Range(u64, u64),
+    /// «Стек / Исходник»: стек ожидания и (или) горячие стеки ожиданий.
+    Stack(Option<crate::StackSubject>, Option<crate::HotStacksQuery>),
 }
 
 fn detail_ui(
@@ -317,8 +342,9 @@ fn detail_ui(
     id: Id,
     cap: &Capture,
     theme: &ProfTheme,
+    names: &crate::symbols::Names<'_>,
     s: &LockSummary,
-) -> Option<(u64, u64)> {
+) -> Option<Jump> {
     let lane = |t: u32| {
         cap.lane(t)
             .map_or_else(|| format!("#{t}"), |l| l.name().to_owned())
@@ -328,7 +354,18 @@ fn detail_ui(
         .id_salt(id.with("lock-detail"))
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            ui.label(RichText::new(name(cap, s)).strong().color(theme.text));
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(name(cap, s)).strong().color(theme.text));
+                if crate::timeline::has_stacks(cap)
+                    && ui.button(format!("{}…", theme.s_hot_waits)).clicked()
+                {
+                    let subject = s.worst_wait.map(|w| wait_subject(s.key, &w));
+                    jump = Some(Jump::Stack(
+                        subject,
+                        Some(crate::HotStacksQuery::LockWaits { lock: Some(s.key) }),
+                    ));
+                }
+            });
             if let Some(w) = s.worst_wait {
                 let mut t = format!("{}: ", theme.s_worst_wait);
                 write_duration(&mut t, w.duration());
@@ -340,7 +377,16 @@ fn detail_ui(
                     let _ = write!(t, " · {}:{}", site.file, site.line);
                 }
                 if ui.link(RichText::new(t).color(theme.lock_wait)).clicked() {
-                    jump = Some((w.start_ns, w.end_ns));
+                    jump = Some(Jump::Range(w.start_ns, w.end_ns));
+                }
+                // Стек места ожидания (фаза 5b): имена функций.
+                if w.callstack != prof_core::CallstackId::NONE {
+                    let open = ui.button(theme.s_stack_of_wait.as_ref()).clicked()
+                        | crate::symbols::stack_lines_ui(ui, names, theme, w.callstack.raw(), 8)
+                            .is_some();
+                    if open {
+                        jump = Some(Jump::Stack(Some(wait_subject(s.key, &w)), None));
+                    }
                 }
             }
             if let Some(h) = s.longest_hold {
@@ -348,7 +394,7 @@ fn detail_ui(
                 write_duration(&mut t, s.hold_max_ns);
                 let _ = write!(t, " · {} {}", theme.s_thread, lane(h.thread_id));
                 if ui.link(t).clicked() {
-                    jump = Some((h.start_ns, h.start_ns + s.hold_max_ns));
+                    jump = Some(Jump::Range(h.start_ns, h.start_ns + s.hold_max_ns));
                 }
             }
             if !s.sites.is_empty() {

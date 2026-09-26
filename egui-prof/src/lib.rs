@@ -59,17 +59,24 @@ mod minimap;
 mod nav;
 mod panel;
 mod recording;
+mod source_view;
 mod state;
 mod stats;
+mod symbols;
 mod theme;
 mod timeline;
 mod toolbar;
 mod widget;
 
 pub use config::{ProfConfig, WheelMode};
-pub use events::{ProfEvents, ProfView, SourceLink};
+pub use events::{ProfEvents, ProfView, SourceJump, SourceLink};
 pub use memory_view::MemoryTab;
 pub use panel::ProfPanel;
+/// Символизация стеков (`SymbolConfig`, `Symbolizer`, `ModuleStatus`…) —
+/// тот же крейт, что использует панель.
+pub use prof_symbols;
+pub use source_view::{HotStacksQuery, StackSubject};
 pub use state::{DebugStats, LanePrefs, ProfState};
+pub use symbols::ProfSymbols;
 pub use theme::ProfTheme;
 pub use widget::prof_view;

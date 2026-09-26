@@ -335,20 +335,34 @@ pub(crate) fn show(
         .selected
         .as_ref()
         .and_then(|k| report.insights.iter().find(|i| i.key() == *k));
+    let mut open_stack: Option<u32> = None;
     if let Some(insight) = selected {
         let detail = Rect::from_min_max(egui::pos2(body.left(), table_rect.bottom()), body.max);
         ui.painter().rect_filled(detail, 0.0, theme.strip_bg);
+        let names = crate::symbols::Names::new(cap, st.symbols.as_deref());
         ui.scope_builder(UiBuilder::new().max_rect(detail.shrink(6.0)), |ui| {
-            jump = detail_ui(ui, id, theme, insight);
+            (jump, open_stack) = detail_ui(ui, id, theme, &names, insight);
         });
     }
     if let Some(e) = jump {
         nav::goto_evidence(cap, st, cfg, ev, &e);
     }
+    if let Some(stack) = open_stack {
+        nav::open_stack(st, ev, Some(crate::StackSubject::Stack(stack)), None);
+    }
 }
 
-fn detail_ui(ui: &mut Ui, id: Id, theme: &ProfTheme, i: &Insight) -> Option<Evidence> {
+/// Подробности вывода: ссылки на доказательства; у стека
+/// (`Evidence::Callstack`) — ещё и «Стек / Исходник».
+fn detail_ui(
+    ui: &mut Ui,
+    id: Id,
+    theme: &ProfTheme,
+    names: &crate::symbols::Names<'_>,
+    i: &Insight,
+) -> (Option<Evidence>, Option<u32>) {
     let mut jump = None;
+    let mut open_stack = None;
     ScrollArea::vertical()
         .id_salt(id.with("insight-detail"))
         .auto_shrink([false, false])
@@ -366,16 +380,24 @@ fn detail_ui(ui: &mut Ui, id: Id, theme: &ProfTheme, i: &Insight) -> Option<Evid
             }
             ui.horizontal_wrapped(|ui| {
                 for e in &i.evidence {
-                    if ui.link(evidence_label(theme, e)).clicked() {
+                    if ui.link(evidence_label(theme, names, e)).clicked() {
                         jump = Some(e.clone());
+                    }
+                    if let Evidence::Callstack { id, .. } = e
+                        && ui.small_button(theme.s_open_stack.as_ref()).clicked()
+                    {
+                        open_stack = Some(*id);
                     }
                 }
             });
         });
-    jump
+    (jump, open_stack)
 }
 
-fn evidence_label(theme: &ProfTheme, e: &Evidence) -> String {
+/// Кадров стека в подписи доказательства.
+const EVIDENCE_FRAMES: usize = 3;
+
+fn evidence_label(theme: &ProfTheme, names: &crate::symbols::Names<'_>, e: &Evidence) -> String {
     match e {
         Evidence::Range { start_ns, end_ns } => format!(
             "{} {}",
@@ -395,8 +417,16 @@ fn evidence_label(theme: &ProfTheme, e: &Evidence) -> String {
             crate::fmt::duration(end_ns.saturating_sub(*start_ns))
         ),
         Evidence::Zone { thread_id, .. } => format!("{} #{thread_id}", theme.s_zone),
-        // Стек выделения (prof-alloc): адреса как module+0xoffset.
-        Evidence::Callstack { text, .. } => text.clone(),
+        // Стек выделения (prof-alloc): имена функций (символы — из кэша или
+        // очереди), без символов — `модуль+0xсмещение`; стека нет в
+        // захвате — текст правила.
+        Evidence::Callstack { id, text } => {
+            if names.frames(*id).is_empty() {
+                text.clone()
+            } else {
+                prof_core::analysis::callstack_text_with(names.cap(), *id, EVIDENCE_FRAMES, names)
+            }
+        }
     }
 }
 

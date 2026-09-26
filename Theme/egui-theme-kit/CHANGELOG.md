@@ -2,6 +2,12 @@
 
 ## Не выпущено
 
+- `prof_theme`: цвета стеков и исходника — `stack_inline`
+  (`accent`↔`ok`), `stack_unresolved` (`ink_dim`), `source_count`
+  (`warn`) — текст AA на `ground`/`surface`/фоне таблицы;
+  `source_line_bg` — `ground`↔`warn` 22 % (текст таблицы на нём — AA).
+  Тест контраста в `prof_bridge_maps_chrome_and_nested_themes`.
+
 ### Добавлено (мост профайлера: стеки и выделения)
 
 - `prof_theme`: `mem_live` («живо» в списке выделений, живые байты в

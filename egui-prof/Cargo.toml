@@ -18,16 +18,28 @@ egui-tabs      = { path = "../egui-tabs" }
 # Соседний репозиторий: `useful-lib` должен лежать рядом с `egui-custom-mods`
 # (`../../useful-lib/prof-core` от этого файла). См. README.
 prof-core      = { path = "../../useful-lib/prof-core" }
+# Символизация стеков (PDB / DWARF / экспорт) в фоне: имена кадров в видах
+# «Память», «Стек / Исходник», подсказках. Включается в рантайме
+# (`ProfState::set_symbols`, `ProfPanel::with_symbols`); сеть — только
+# фичей `symbol-server` и явным списком серверов.
+prof-symbols   = { path = "../../useful-lib/prof-symbols" }
 
 [dev-dependencies]
 egui-test-rig = { path = "../egui-test-rig" }
 eframe = { version = "0.36", default-features = false, features = ["glow", "default_fonts"] }
 # Учёт памяти: демо с `--alloc` и тест «кадр панели не пишет память».
 prof-alloc    = { path = "../../useful-lib/prof-alloc" }
+# Стеки зон, сообщений и ожиданий блокировок в демо и тестах символов.
+prof-core     = { path = "../../useful-lib/prof-core", features = ["callstack"] }
 
 [target.'cfg(windows)'.dev-dependencies]
 # Демо с `--shm`: запись уходит и во внешний `prof-viewer`.
 prof-shm = { path = "../../useful-lib/prof-shm" }
+
+[features]
+# Загрузка PDB с symbol server (HTTP) — только с этой фичей и явным списком
+# серверов в `SymbolConfig::servers` (по умолчанию пуст).
+symbol-server = ["prof-symbols/symbol-server"]
 
 [[example]]
 name = "prof-demo"

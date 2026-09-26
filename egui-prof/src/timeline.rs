@@ -56,6 +56,7 @@ use crate::events::{ProfEvents, ProfView, SourceLink};
 use crate::fmt::{nice_step, tick_unit, write_duration, write_offset, write_timestamp};
 use crate::state::{Hit, LabelCache, LocInfo, ProfState, take_mesh};
 use crate::theme::ProfTheme;
+use crate::{HotStacksQuery, StackSubject};
 
 /// Ширина полосы прокрутки дорожек, px.
 pub(crate) const SCROLLBAR_W: f32 = 8.0;
@@ -1714,7 +1715,7 @@ fn tooltip(ui: &mut Ui, cap: &Capture, theme: &ProfTheme, st: &ProfState) {
             start_ns,
             count,
             ..
-        }) => lock_wait_tooltip(ui, cap, theme, thread, key, start_ns, count),
+        }) => lock_wait_tooltip(ui, cap, theme, st, thread, key, start_ns, count),
         Some(Hit::Message { thread, index }) => {
             let Some(lane) = cap.lane(thread) else { return };
             let Some(m) = lane.messages().get(index) else {
@@ -1724,6 +1725,7 @@ fn tooltip(ui: &mut Ui, cap: &Capture, theme: &ProfTheme, st: &ProfState) {
             let _ = write!(s, " · {:?} · {}", m.level, lane.name());
             ui.label(RichText::new(s.as_str()).color(theme.level_color(m.level)));
             ui.label(lane.message_text(m));
+            stack_tooltip_line(ui, cap, theme, st, m.callstack);
         }
         Some(Hit::Memory { row, t }) => {
             let Some((series, color)) = mem_series(cap, theme, row) else {
@@ -1802,10 +1804,39 @@ fn draw_lock_waits(
     st.debug.lock_wait_steps += runs.steps();
 }
 
+/// Строка подсказки «стек: верхний кадр · ещё N» (имя — из кэша символов
+/// или очереди: плейсхолдер `модуль+смещение` подменится по событию).
+fn stack_tooltip_line(
+    ui: &mut Ui,
+    cap: &Capture,
+    theme: &ProfTheme,
+    st: &ProfState,
+    stack: prof_core::CallstackId,
+) {
+    if stack == prof_core::CallstackId::NONE {
+        return;
+    }
+    let names = crate::symbols::Names::new(cap, st.symbols.as_deref());
+    let Some(top) = names.frames(stack.raw()).first().copied() else {
+        return;
+    };
+    let Some(text) = names.top_text(theme, stack.raw()) else {
+        return;
+    };
+    let color = if names.lookup(top).frame().is_some() {
+        theme.text
+    } else {
+        theme.stack_unresolved
+    };
+    ui.label(RichText::new(format!("{}: {text}", theme.s_stack)).color(color));
+}
+
+#[allow(clippy::too_many_arguments)]
 fn lock_wait_tooltip(
     ui: &mut Ui,
     cap: &Capture,
     theme: &ProfTheme,
+    st: &ProfState,
     thread: u32,
     key: LockKey,
     start_ns: u64,
@@ -1816,7 +1847,7 @@ fn lock_wait_tooltip(
     let Some(t) = cap.lock_track(key) else {
         return;
     };
-    let Some(w) = t.find_wait(thread, start_ns).and_then(|i| t.waits().get(i)) else {
+    let Some(w) = crate::source_view::find_wait(cap, key, thread, start_ns) else {
         return;
     };
     let name = cap.location(t.key().lock).map_or("?", |l| l.name.as_ref());
@@ -1839,6 +1870,7 @@ fn lock_wait_tooltip(
     if let Some(site) = w.site.and_then(|s| cap.location(s)) {
         ui.label(RichText::new(format!("{}:{}", site.file, site.line)).color(theme.text_weak));
     }
+    stack_tooltip_line(ui, cap, theme, st, w.callstack);
     if count > 1 {
         ui.label(
             RichText::new(format!(
@@ -1902,6 +1934,13 @@ fn zone_tooltip(
         }
     }
     crate::recording::callsite_notes(ui, theme, cap, z.location);
+    stack_tooltip_line(
+        ui,
+        cap,
+        theme,
+        st,
+        lane.zone_callstack(z).unwrap_or_default(),
+    );
     ui.label(
         RichText::new(format!(
             "{} {} (#{})",
@@ -1961,6 +2000,24 @@ fn context_menu(
                 }
                 ui.close();
             }
+            // Стеки: стек этой зоны и «откуда вызывается» колсайт.
+            if cap.zone_callstack(zone).is_some()
+                && ui.button(theme.s_stack_of_zone.as_ref()).clicked()
+            {
+                st.pick_zone(Some(zone), Some(z.location), ev);
+                crate::nav::open_stack(st, ev, Some(StackSubject::Zone(zone)), None);
+                ui.close();
+            }
+            if has_stacks(cap) && ui.button(format!("{}…", theme.s_hot_stacks)).clicked() {
+                st.pick_zone(Some(zone), Some(z.location), ev);
+                crate::nav::open_stack(
+                    st,
+                    ev,
+                    Some(StackSubject::Zone(zone)),
+                    Some(HotStacksQuery::Zone(z.location)),
+                );
+                ui.close();
+            }
             // Управление записью — только живой записи этого процесса.
             if cfg.live {
                 ui.separator();
@@ -1989,9 +2046,63 @@ fn context_menu(
             ui.separator();
             lane_menu(ui, theme, st, thread);
         }
-        Some(
-            Hit::LaneHeader { thread } | Hit::Message { thread, .. } | Hit::LockWait { thread, .. },
-        ) => {
+        Some(Hit::Message { thread, index }) => {
+            let m = cap
+                .lane(thread)
+                .and_then(|l| l.messages().get(index).copied());
+            if let Some(m) = m {
+                let subject = StackSubject::Message {
+                    thread_id: thread,
+                    time_ns: m.time_ns,
+                };
+                if m.callstack != prof_core::CallstackId::NONE
+                    && ui.button(theme.s_stack_of_message.as_ref()).clicked()
+                {
+                    crate::nav::open_stack(st, ev, Some(subject), None);
+                    ui.close();
+                }
+                if has_stacks(cap) && ui.button(format!("{}…", theme.s_hot_messages)).clicked() {
+                    let hot = HotStacksQuery::Messages {
+                        min_level: prof_core::Level::Trace,
+                        callsite: Some(m.location),
+                    };
+                    crate::nav::open_stack(st, ev, Some(subject), Some(hot));
+                    ui.close();
+                }
+                if has_stacks(cap) {
+                    ui.separator();
+                }
+            }
+            lane_menu(ui, theme, st, thread);
+        }
+        Some(Hit::LockWait {
+            thread,
+            key,
+            start_ns,
+            ..
+        }) => {
+            let subject = StackSubject::LockWait {
+                key,
+                thread_id: thread,
+                start_ns,
+            };
+            let has_own = crate::source_view::find_wait(cap, key, thread, start_ns)
+                .is_some_and(|w| w.callstack != prof_core::CallstackId::NONE);
+            if has_own && ui.button(theme.s_stack_of_wait.as_ref()).clicked() {
+                crate::nav::open_stack(st, ev, Some(subject), None);
+                ui.close();
+            }
+            if has_stacks(cap) && ui.button(format!("{}…", theme.s_hot_waits)).clicked() {
+                let hot = HotStacksQuery::LockWaits { lock: Some(key) };
+                crate::nav::open_stack(st, ev, Some(subject), Some(hot));
+                ui.close();
+            }
+            if has_stacks(cap) {
+                ui.separator();
+            }
+            lane_menu(ui, theme, st, thread);
+        }
+        Some(Hit::LaneHeader { thread }) => {
             lane_menu(ui, theme, st, thread);
         }
         Some(Hit::Memory { row, .. }) => {
@@ -2051,6 +2162,11 @@ fn lane_menu(ui: &mut Ui, theme: &ProfTheme, st: &mut ProfState, thread: u32) {
         st.set_lane_hidden(thread, true);
         ui.close();
     }
+}
+
+/// В захвате есть стеки (`DefCallstack`): пункты «Стеки…» имеют смысл.
+pub(crate) fn has_stacks(cap: &Capture) -> bool {
+    cap.mem().callstack_count() > 0
 }
 
 /// Ссылка на исходник колсайта.

@@ -29,11 +29,15 @@ pub enum ProfView {
     /// Таймлайн + память (`prof_core::mem`, `prof-alloc`): сводка, зоны,
     /// утечки, churn по кадрам, размеры, пулы.
     Memory,
+    /// Таймлайн + «Стек / Исходник»: стек выбранного объекта (зона,
+    /// сообщение, ожидание блокировки, выделение, утечка) с именами
+    /// функций, горячие стеки колсайта и исходник с подсветкой строки.
+    Source,
 }
 
 impl ProfView {
     /// Все виды в порядке вкладок.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Timeline,
         Self::Flame,
         Self::Stats,
@@ -44,6 +48,7 @@ impl ProfView {
         Self::Compare,
         Self::Locks,
         Self::Memory,
+        Self::Source,
     ];
 }
 
@@ -58,6 +63,19 @@ pub struct SourceLink {
     pub line: u32,
     /// Путь функции.
     pub function: Cow<'static, str>,
+}
+
+/// Открыть место в исходнике во внешнем редакторе (IDE): кадр стека или
+/// строка вида «Стек / Исходник» ([`ProfEvents::source_jump`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceJump {
+    /// Путь файла: найденный на диске (с переотображением путей
+    /// `ProfState::set_source_path_map`), иначе — как записан в символах.
+    pub file: String,
+    /// Строка (с 1).
+    pub line: u32,
+    /// Столбец (DWARF; в PDB столбцов нет).
+    pub column: Option<u32>,
 }
 
 /// Что произошло за кадр [`crate::prof_view`]. Всё, что меняет данные
@@ -76,6 +94,10 @@ pub struct ProfEvents {
     /// Пользователь попросил открыть исходник (двойной клик в
     /// статистике/дереве, пункт контекстного меню).
     pub go_to_source: Option<SourceLink>,
+    /// Пользователь попросил открыть место исходника в IDE (двойной клик
+    /// по кадру или строке вида «Стек / Исходник», кнопка «Открыть в
+    /// IDE»).
+    pub source_jump: Option<SourceJump>,
     /// Пользователь сдвинул или масштабировал окно (не следование за
     /// хвостом). Новое окно — [`crate::ProfState::window`].
     pub window_changed: Option<TimeRange>,

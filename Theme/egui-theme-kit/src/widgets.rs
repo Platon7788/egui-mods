@@ -314,7 +314,11 @@ pub fn modal_theme(p: &ThemePalette) -> egui_modal::ModalTheme {
 /// `warn`↔`ink_dim` (все доведены до читаемого текста, AA 4.5:1 на
 /// `ground`/`surface`; таблица — на `ground`), линии пулов — `accent`, `ok`, `warn`, `danger`
 /// и их смеси `accent`↔`danger`, `accent`↔`ok` (не ниже 3:1 — графика), столбики выделений —
-/// `accent`, освобождения — `ok` (текст, AA). Вложенные темы таблицы и
+/// `accent`, освобождения — `ok` (текст, AA). Стеки и исходник (вид «Стек /
+/// Исходник»): встроенные кадры — `accent`↔`ok`, кадры без символов —
+/// `ink_dim`, счётчики строк — `warn` (текст, AA на `ground`/`surface`),
+/// подсветка строки исходника — `ground`↔`warn` 22 % (текст таблицы `ink`
+/// на ней — AA). Вложенные темы таблицы и
 /// вкладок строятся мостами [`table_theme`] и [`tab_theme`].
 #[must_use]
 pub fn prof_theme(p: &ThemePalette) -> egui_prof::ProfTheme {
@@ -390,6 +394,13 @@ pub fn prof_theme(p: &ThemePalette) -> egui_prof::ProfTheme {
         p.accent.lerp(p.ok, 0.5),
     ]
     .map(line);
+    // Стеки и исходник: подписи кадров и счётчики — текст (AA на фонах
+    // панели и таблицы), фон строки кадра в исходнике — тёплая подсветка,
+    // на которой текст таблицы читается.
+    t.stack_inline = text(p.accent.lerp(p.ok, 0.35));
+    t.stack_unresolved = text(p.ink_dim);
+    t.source_count = text(p.warn);
+    t.source_line_bg = mix(p.ground, p.warn, 0.22);
     // Вложенные темы — теми же мостами, что и самостоятельные виджеты.
     t.table = table_theme(p);
     t.tabs = tab_theme(p);
@@ -681,6 +692,27 @@ mod tests {
                     assert!(r >= 3.0, "линия памяти #{i} на {what}: {r:.2}:1");
                 }
             }
+            // Стеки и исходник: подписи кадров и счётчики строк читаются на
+            // фонах панели и таблицы; текст таблицы — на подсветке строки;
+            // подсветка отлична от фона и выделения таблицы.
+            for (what, bg) in [
+                ("ground", p.ground.to_color32()),
+                ("surface", p.surface.to_color32()),
+                ("table.bg", t.table.bg),
+            ] {
+                for (name, c) in [
+                    ("stack_inline", t.stack_inline),
+                    ("stack_unresolved", t.stack_unresolved),
+                    ("source_count", t.source_count),
+                ] {
+                    let r = egui_mods_core::color::contrast_ratio(c, bg);
+                    assert!(r >= 4.5, "{name} на {what}: {r:.2}:1");
+                }
+            }
+            let r = egui_mods_core::color::contrast_ratio(t.table.fg, t.source_line_bg);
+            assert!(r >= 4.5, "текст таблицы на подсветке строки: {r:.2}:1");
+            assert_ne!(t.source_line_bg, t.table.bg);
+            assert_ne!(t.stack_inline, t.table.fg, "встроенные кадры отличимы");
             // Пулы различимы между собой.
             for (i, a) in t.mem_pools.iter().enumerate() {
                 for b in &t.mem_pools[i + 1..] {

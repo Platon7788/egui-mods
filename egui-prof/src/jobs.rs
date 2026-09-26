@@ -1,5 +1,5 @@
 //! Фоновые расчёты тяжёлых видов (insights, «найти зону», сравнение,
-//! блокировки, память).
+//! блокировки, память, горячие стеки) и чтение исходников с диска.
 //!
 //! На 10 млн зон такой расчёт — сотни миллисекунд; в кадре UI он
 //! заморозил бы панель. Задача получает **снимок** истории
@@ -42,13 +42,18 @@ pub(crate) enum Kind {
     Compare = 2,
     Locks = 3,
     Memory = 4,
+    /// Горячие стеки колсайта / сообщений / ожиданий (вид «Стек /
+    /// Исходник»).
+    Hot = 5,
+    /// Файл исходника с диска.
+    Source = 6,
 }
 
 /// Имя потока фоновых расчётов.
 const THREAD_NAME: &str = "egui-prof-jobs";
 
 /// Видов задач (слотов «последней»).
-pub(crate) const KINDS: usize = 5;
+pub(crate) const KINDS: usize = 7;
 
 /// Задача вида «Память»: отчёт и, для открытых разделов, дерево стеков и
 /// список выделений.
@@ -72,6 +77,44 @@ pub(crate) struct MemoryOut {
     pub cache: MemoryCacheStats,
 }
 
+/// Задача горячих стеков: группы и, если есть символизатор, счётчики
+/// строк исходника (сколько раз `файл:строка` в горячих стеках, по числу
+/// событий).
+#[derive(Clone, Debug)]
+pub(crate) struct HotJob {
+    pub query: crate::source_view::HotStacksQuery,
+    pub range: prof_core::TimeRange,
+    /// Символы для счётчиков строк (синхронно, в этом потоке).
+    pub symbolizer: Option<Arc<prof_symbols::Symbolizer>>,
+}
+
+/// Результат горячих стеков.
+#[derive(Debug)]
+pub(crate) struct HotOut {
+    pub query: crate::source_view::HotStacksQuery,
+    pub hot: prof_core::analysis::HotStacks,
+    /// Счётчики строк по файлам (как записаны в символах).
+    pub lines: crate::source_view::LineCounts,
+}
+
+/// Задача чтения исходника: первый существующий путь из кандидатов.
+#[derive(Clone, Debug)]
+pub(crate) struct SourceJob {
+    /// Файл, как записан в символах (ключ).
+    pub file: Arc<str>,
+    /// Версия переотображения путей, по которой построены кандидаты.
+    pub map_version: u64,
+    pub candidates: Vec<std::path::PathBuf>,
+}
+
+/// Результат чтения исходника.
+#[derive(Debug)]
+pub(crate) struct SourceOut {
+    pub file: Arc<str>,
+    pub map_version: u64,
+    pub result: Result<Arc<crate::source_view::SourceFile>, crate::source_view::SourceError>,
+}
+
 /// Запрос.
 #[derive(Debug)]
 pub(crate) enum Request {
@@ -83,6 +126,8 @@ pub(crate) enum Request {
         by_name: bool,
     },
     Memory(Box<MemoryJob>),
+    Hot(Box<HotJob>),
+    Source(Box<SourceJob>),
     /// Тест: паника внутри расчёта вида.
     #[cfg(test)]
     Panic(Kind),
@@ -96,6 +141,8 @@ impl Request {
             Self::Compare(..) => Kind::Compare,
             Self::Locks { .. } => Kind::Locks,
             Self::Memory(_) => Kind::Memory,
+            Self::Hot(_) => Kind::Hot,
+            Self::Source(_) => Kind::Source,
             #[cfg(test)]
             Self::Panic(k) => *k,
         }
@@ -110,6 +157,8 @@ pub(crate) enum Output {
     Compare(CaptureDiff),
     Locks(Vec<prof_core::analysis::LockSummary>),
     Memory(Box<MemoryOut>),
+    Hot(Box<HotOut>),
+    Source(Box<SourceOut>),
     /// Расчёт упал (паника анализа) — текст паники.
     Failed(Kind, String),
 }
@@ -122,6 +171,8 @@ impl Output {
             Self::Compare(_) => Kind::Compare,
             Self::Locks(_) => Kind::Locks,
             Self::Memory(_) => Kind::Memory,
+            Self::Hot(_) => Kind::Hot,
+            Self::Source(_) => Kind::Source,
             Self::Failed(k, _) => *k,
         }
     }
@@ -405,6 +456,14 @@ fn worker(rx: &Receiver<Job>, tx: &Sender<Done>, ctx: &egui::Context, finished: 
                 Request::Memory(m) => {
                     Output::Memory(Box::new(memory_job(&mut mem_cache, &job.capture, &m)))
                 }
+                Request::Hot(h) => {
+                    Output::Hot(Box::new(crate::source_view::hot_job(&job.capture, &h)))
+                }
+                Request::Source(s) => Output::Source(Box::new(SourceOut {
+                    result: crate::source_view::load_source(&s.candidates),
+                    file: s.file,
+                    map_version: s.map_version,
+                })),
                 #[cfg(test)]
                 Request::Panic(_) => panic!("сбой анализа"),
             });

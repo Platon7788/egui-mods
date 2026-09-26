@@ -8,11 +8,14 @@
 //! - **Разделы** (переключатель): зоны («дельта по зоне», `egui-vtable` с
 //!   сортировкой; колсайт → «Найти зону», выделение на таймлайне, исходник),
 //!   утечки (живые на конец окна или рост без возврата; группы по стеку или
-//!   по зоне; стек текстом `модуль+смещение` с копированием), кадры (churn:
+//!   по зоне; стек с именами функций и `файл:строка` — символы
+//!   `crate::ProfState::set_symbols`, без них `модуль+смещение` — с
+//!   копированием и переходом в «Стек / Исходник»), кадры (churn:
 //!   столбики выделений на кадр, кадры окна подсвечены, клик — окно на
 //!   кадр), распределение размеров (по числу или байтам), пулы (двойной
 //!   клик — фильтр пула), стеки (дерево стеков выделений `egui-vtree`
-//!   сверху вниз или снизу вверх, все или живые; кадры `модуль+смещение`),
+//!   сверху вниз или снизу вверх, все или живые; кадры — имена функций,
+//!   без символов `модуль+смещение`; двойной клик — «Стек / Исходник»),
 //!   выделения (виртуальная таблица отдельных выделений окна: время,
 //!   поток, зона, пул, размер, адрес, стек, состояние и время жизни;
 //!   фильтры «живые», мин. размер, пул и поток вида; переход к моменту на
@@ -47,8 +50,8 @@ use egui_vtable::{
 use egui_vtree::{NodeId, TreeArena, TreeConfig, TreeNodeCtx, TreeState, virtual_tree_with};
 use prof_core::analysis::{
     ALLOC_LIVE, AllocList, AllocListQuery, AllocRow, CallsiteMemRow, DEFAULT_LEAK_FRAMES, FrameMem,
-    LeakGroup, MemoryCacheStats, MemoryQuery, MemoryReport, NoSymbols, PoolMemRow, StackMemRow,
-    StackTree, StackTreeOptions, write_frame_label,
+    LeakGroup, MemoryCacheStats, MemoryQuery, MemoryReport, PoolMemRow, StackMemRow, StackTree,
+    StackTreeOptions,
 };
 use prof_core::{Capture, LocationId, MemEvent, SizeHistogram, TimeRange};
 
@@ -59,6 +62,7 @@ use crate::insights_view::placeholder;
 use crate::jobs::{Kind, MemoryJob, MemoryOut, Request};
 use crate::nav;
 use crate::state::{ProfState, take_mesh};
+use crate::symbols::{Names, stack_lines_ui, stack_text};
 use crate::theme::ProfTheme;
 
 /// Групп утечек в отчёте не больше (таблица виртуальная, но отчёт
@@ -467,32 +471,6 @@ pub(crate) fn pool_label(cap: &Capture, theme: &ProfTheme, pool: u32) -> String 
     s
 }
 
-/// Кадр стека `модуль+0xсмещение` (без модуля — абсолютный адрес).
-fn write_frame(out: &mut String, cap: &Capture, addr: u64) {
-    match cap.mem().module_of(addr) {
-        Some((m, off)) => {
-            let _ = write!(out, "{}+0x{off:X}", m.file_name());
-        }
-        None => {
-            let _ = write!(out, "0x{addr:X}");
-        }
-    }
-}
-
-/// Стек целиком: кадр на строку (для копирования).
-fn stack_text(cap: &Capture, stack: u32) -> String {
-    let mut s = String::new();
-    if let Some(frames) = cap.mem().callstack(stack) {
-        for (i, &a) in frames.iter().enumerate() {
-            if i > 0 {
-                s.push('\n');
-            }
-            write_frame(&mut s, cap, a);
-        }
-    }
-    s
-}
-
 fn bytes(n: u64) -> String {
     crate::fmt::bytes(n)
 }
@@ -626,6 +604,7 @@ fn site_columns(theme: &ProfTheme) -> Vec<ColumnDef> {
 
 struct LeakCtx<'a> {
     cap: &'a Capture,
+    names: &'a Names<'a>,
     theme: &'a ProfTheme,
     rows: &'a [LeakGroup],
     by_callsite: bool,
@@ -645,7 +624,7 @@ impl TableRowCtx<LeakCtx<'_>> for usize {
                     .flatten();
                 match frames {
                     Some(f) if !f.is_empty() => {
-                        write_frame(out, ctx.cap, f[0]);
+                        ctx.names.write_label(out, f[0]);
                         if f.len() > 1 {
                             let _ = write!(out, " ← … ({})", f.len());
                         }
@@ -821,6 +800,8 @@ enum Act {
     Pool(Option<u32>),
     /// Стек в дереве стеков.
     StackInTree(u32),
+    /// Стек в «Стек / Исходник».
+    OpenStack(u32),
 }
 
 fn apply(act: Act, cap: &Capture, cfg: &ProfConfig, st: &mut ProfState, ev: &mut ProfEvents) {
@@ -871,6 +852,9 @@ fn apply(act: Act, cap: &Capture, cfg: &ProfConfig, st: &mut ProfState, ev: &mut
         Act::Source(loc) => ev.go_to_source = crate::timeline::source_link(cap, loc),
         Act::Pool(p) => st.memory.pool = p,
         Act::StackInTree(stack) => st.memory.show_stack_in_tree(stack),
+        Act::OpenStack(stack) => {
+            nav::open_stack(st, ev, Some(crate::StackSubject::Stack(stack)), None);
+        }
     }
 }
 
@@ -1010,6 +994,9 @@ pub(crate) fn show(
     let pending = crate::jobs::pending_text(theme, failed.as_deref(), busy);
     let mut cells = 0usize;
 
+    // Имена кадров (символы — из кэша или очереди).
+    let symbols = st.symbols.clone();
+    let names = Names::new(cap, symbols.as_deref());
     // Сводка и переключатель разделов.
     let frames = st.frames_of(cap);
     let mut act: Option<Act> = None;
@@ -1037,9 +1024,16 @@ pub(crate) fn show(
             MemoryTab::Callsites => {
                 sites_ui(ui, id, content, cap, theme, &st.search_lower, v, &mut act)
             }
-            MemoryTab::Leaks => {
-                leaks_ui(ui, id, content, cap, theme, &st.search_lower, v, &mut act)
-            }
+            MemoryTab::Leaks => leaks_ui(
+                ui,
+                id,
+                content,
+                &names,
+                theme,
+                &st.search_lower,
+                v,
+                &mut act,
+            ),
             MemoryTab::Frames => {
                 frames_ui(ui, id, content, cfg, theme, v, window, frames, &mut act);
             }
@@ -1047,9 +1041,19 @@ pub(crate) fn show(
             MemoryTab::Pools => {
                 pools_ui(ui, id, content, cap, theme, &st.search_lower, v, &mut act)
             }
-            MemoryTab::Stacks => stacks_ui(ui, id, content, cap, theme, v, &pending),
+            MemoryTab::Stacks => stacks_ui(ui, id, content, &names, theme, v, &pending, &mut act),
             MemoryTab::Allocations => {
-                cells = allocs_ui(ui, id, content, cap, theme, v, &pending, &mut act);
+                cells = allocs_ui(
+                    ui,
+                    id,
+                    content,
+                    cap,
+                    symbols.as_deref(),
+                    theme,
+                    v,
+                    &pending,
+                    &mut act,
+                );
             }
         }
     }
@@ -1340,12 +1344,13 @@ fn leaks_ui(
     ui: &mut Ui,
     id: Id,
     rect: Rect,
-    cap: &Capture,
+    names: &Names<'_>,
     theme: &ProfTheme,
     search: &str,
     v: &mut MemoryView,
     act: &mut Option<Act>,
 ) {
+    let cap = names.cap();
     // Режимы.
     let bar_h = 24.0;
     let bar = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + bar_h));
@@ -1418,6 +1423,7 @@ fn leaks_ui(
     t.state.set_filter(search);
     let ctx = LeakCtx {
         cap,
+        names,
         theme,
         rows: list,
         by_callsite,
@@ -1446,7 +1452,7 @@ fn leaks_ui(
     if let Some(g) = selected {
         ui.painter().rect_filled(detail, 0.0, theme.strip_bg);
         ui.scope_builder(UiBuilder::new().max_rect(detail.shrink(6.0)), |ui| {
-            leak_detail(ui, id, cap, theme, g, act);
+            leak_detail(ui, id, names, theme, g, act);
         });
     }
 }
@@ -1454,11 +1460,12 @@ fn leaks_ui(
 fn leak_detail(
     ui: &mut Ui,
     id: Id,
-    cap: &Capture,
+    names: &Names<'_>,
     theme: &ProfTheme,
     g: &LeakGroup,
     act: &mut Option<Act>,
 ) {
+    let cap = names.cap();
     ScrollArea::vertical()
         .id_salt(id.with("mem-leak-detail"))
         .auto_shrink([false, false])
@@ -1479,22 +1486,34 @@ fn leak_detail(
                     *act = Some(Act::Find(g.callsite));
                 }
             });
-            let frames = cap.mem().callstack(g.stack).filter(|f| !f.is_empty());
-            let Some(frames) = frames else {
-                ui.label(RichText::new(theme.s_no_stack.as_ref()).color(theme.text_weak));
-                return;
-            };
-            if ui.button(theme.s_copy_stack.as_ref()).clicked() {
-                ui.ctx().copy_text(stack_text(cap, g.stack));
-            }
-            let mut line = String::new();
-            for (i, &a) in frames.iter().enumerate() {
-                line.clear();
-                let _ = write!(line, "{i:>2}  ");
-                write_frame(&mut line, cap, a);
-                ui.label(RichText::new(line.as_str()).monospace().color(theme.text));
-            }
+            stack_detail(ui, names, theme, g.stack, act);
         });
+}
+
+/// Стек в подробностях (утечка, выделение): кнопки «Копировать стек» и
+/// «Стек / Исходник», строки кадров с именами (клик — «Стек / Исходник»).
+fn stack_detail(
+    ui: &mut Ui,
+    names: &Names<'_>,
+    theme: &ProfTheme,
+    stack: u32,
+    act: &mut Option<Act>,
+) {
+    if names.frames(stack).is_empty() {
+        ui.label(RichText::new(theme.s_no_stack.as_ref()).color(theme.text_weak));
+        return;
+    }
+    ui.horizontal(|ui| {
+        if ui.button(theme.s_copy_stack.as_ref()).clicked() {
+            ui.ctx().copy_text(stack_text(names, theme, stack));
+        }
+        if ui.button(theme.s_open_stack.as_ref()).clicked() {
+            *act = Some(Act::OpenStack(stack));
+        }
+    });
+    if stack_lines_ui(ui, names, theme, stack, 64).is_some() {
+        *act = Some(Act::OpenStack(stack));
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1852,6 +1871,8 @@ pub(crate) struct StackRow {
     frame: u64,
     no_stack: bool,
     mem: StackMemRow,
+    /// Стек-образец через узел (первый по порядку строк).
+    stack: u32,
     self_bytes: u64,
     stacks: u32,
     /// Хэш пути от корня — ключ раскрытия, переживает пересборку.
@@ -1914,6 +1935,7 @@ impl StackTreeView {
                 frame: n.frame,
                 no_stack: n.no_stack,
                 mem: n.mem,
+                stack: n.stack,
                 self_bytes: if live {
                     n.self_live_bytes
                 } else {
@@ -1981,7 +2003,7 @@ impl StackTreeView {
 }
 
 struct StackCtx<'a> {
-    cap: &'a Capture,
+    names: &'a Names<'a>,
     theme: &'a ProfTheme,
     total: u64,
     live: bool,
@@ -1995,7 +2017,7 @@ impl TreeNodeCtx<StackCtx<'_>> for StackRow {
                 if self.no_stack {
                     out.push_str(&ctx.theme.s_no_stack_node);
                 } else {
-                    write_frame_label(out, ctx.cap, self.frame, &NoSymbols);
+                    ctx.names.write_label(out, self.frame);
                 }
             }
             1 => write_bytes(out, self.mem.alloc_bytes),
@@ -2019,6 +2041,9 @@ impl TreeNodeCtx<StackCtx<'_>> for StackRow {
 
     fn cell_style(&self, ctx: &StackCtx<'_>, col: usize) -> Option<CellStyle> {
         let fg = match col {
+            0 if !self.no_stack && ctx.names.lookup(self.frame).frame().is_none() => {
+                ctx.theme.stack_unresolved
+            }
             3 if self.mem.live_bytes > 0 => ctx.theme.mem_live,
             4 => match self.mem.net().cmp(&0) {
                 Ordering::Greater => ctx.theme.mem_leak,
@@ -2047,13 +2072,32 @@ impl TreeNodeCtx<StackCtx<'_>> for StackRow {
 
     fn hover_text(&self, ctx: &StackCtx<'_>, col: usize) -> Option<String> {
         (col == 0 && !self.no_stack).then(|| {
-            let mut s = format!("0x{:X}", self.frame);
+            let mut s = String::new();
+            let sym = ctx.names.lookup(self.frame);
+            if let Some(f) = sym.frame() {
+                f.write_label(
+                    &mut s,
+                    prof_symbols::LabelStyle {
+                        full_paths: true,
+                        ..prof_symbols::LabelStyle::default()
+                    },
+                );
+                s.push('\n');
+            }
+            ctx.names.write_module(&mut s, self.frame);
             let _ = write!(
                 s,
-                " · {} {}",
+                " · 0x{:X} · {} {}",
+                self.frame,
                 self.stacks,
                 ctx.theme.s_col_stack.to_lowercase()
             );
+            if let Some(r) = crate::symbols::reason(ctx.theme, &sym) {
+                s.push('\n');
+                s.push_str(&r);
+            }
+            s.push('\n');
+            s.push_str(&ctx.theme.s_open_stack_hint);
             s
         })
     }
@@ -2081,11 +2125,13 @@ fn stacks_ui(
     ui: &mut Ui,
     id: Id,
     rect: Rect,
-    cap: &Capture,
+    names: &Names<'_>,
     theme: &ProfTheme,
     v: &mut MemoryView,
     pending: &str,
+    act: &mut Option<Act>,
 ) {
+    let cap = names.cap();
     let bar_h = 24.0;
     let bar = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + bar_h));
     ui.scope_builder(
@@ -2141,7 +2187,7 @@ fn stacks_ui(
         tree.total().alloc_bytes
     };
     let ctx = StackCtx {
-        cap,
+        names,
         theme,
         total,
         live,
@@ -2177,6 +2223,13 @@ fn stacks_ui(
     {
         tv.selected = Some(node.data().path);
     }
+    // Двойной клик — стек-образец узла в «Стек / Исходник».
+    if let Some(n) = events.double_clicked.or(events.activated)
+        && let Some(node) = tv.arena.get(n)
+        && !node.data().no_stack
+    {
+        *act = Some(Act::OpenStack(node.data().stack));
+    }
 }
 
 // ── Список выделений ───────────────────────────────────────────────────
@@ -2208,6 +2261,8 @@ impl AllocListOut {
 struct ListCtx<'a> {
     /// Снимок списка (события, стеки).
     cap: &'a Capture,
+    /// Имена кадров по снимку списка.
+    names: &'a Names<'a>,
     theme: &'a ProfTheme,
     /// Начало оси времени панели.
     origin: u64,
@@ -2240,7 +2295,7 @@ impl TableRowCtx<ListCtx<'_>> for ListRow {
                 let _ = write!(out, "0x{:X}", e.ptr);
             }
             6 => match ctx.cap.mem().callstack(e.stack).and_then(|f| f.first()) {
-                Some(&a) => write_frame_label(out, ctx.cap, a, &NoSymbols),
+                Some(&a) => ctx.names.write_label(out, a),
                 None => out.push('—'),
             },
             7 => out.push_str(if self.0.unknown_fate {
@@ -2319,6 +2374,7 @@ fn allocs_ui(
     id: Id,
     rect: Rect,
     cap: &Capture,
+    symbols: Option<&crate::symbols::ProfSymbols>,
     theme: &ProfTheme,
     v: &mut MemoryView,
     pending: &str,
@@ -2363,8 +2419,10 @@ fn allocs_ui(
         placeholder(ui, rect, theme, &theme.s_no_allocs);
         return 0;
     }
+    let names = Names::new(&list.cap, symbols);
     let ctx = ListCtx {
         cap: &list.cap,
+        names: &names,
         theme,
         origin: cap.start_ns(),
         end_ns: list.cap.end_ns(),
@@ -2424,7 +2482,7 @@ fn allocs_ui(
     if let Some((row, e)) = selected {
         ui.painter().rect_filled(detail, 0.0, theme.strip_bg);
         ui.scope_builder(UiBuilder::new().max_rect(detail.shrink(6.0)), |ui| {
-            alloc_detail(ui, id, &list.cap, cap.start_ns(), theme, row.0, &e, act);
+            alloc_detail(ui, id, &names, cap.start_ns(), theme, row.0, &e, act);
         });
     }
     ctx.cells.get()
@@ -2434,13 +2492,14 @@ fn allocs_ui(
 fn alloc_detail(
     ui: &mut Ui,
     id: Id,
-    cap: &Capture,
+    names: &Names<'_>,
     origin: u64,
     theme: &ProfTheme,
     row: AllocRow,
     e: &MemEvent,
     act: &mut Option<Act>,
 ) {
+    let cap = names.cap();
     ScrollArea::vertical()
         .id_salt(id.with("mem-alloc-detail"))
         .auto_shrink([false, false])
@@ -2469,20 +2528,6 @@ fn alloc_detail(
                     *act = Some(Act::StackInTree(e.stack));
                 }
             });
-            let frames = cap.mem().callstack(e.stack).filter(|f| !f.is_empty());
-            let Some(frames) = frames else {
-                ui.label(RichText::new(theme.s_no_stack.as_ref()).color(theme.text_weak));
-                return;
-            };
-            if ui.button(theme.s_copy_stack.as_ref()).clicked() {
-                ui.ctx().copy_text(stack_text(cap, e.stack));
-            }
-            let mut line = String::new();
-            for (i, &a) in frames.iter().enumerate() {
-                line.clear();
-                let _ = write!(line, "{i:>2}  ");
-                write_frame(&mut line, cap, a);
-                ui.label(RichText::new(line.as_str()).monospace().color(theme.text));
-            }
+            stack_detail(ui, names, theme, e.stack, act);
         });
 }

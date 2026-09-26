@@ -39,6 +39,43 @@ files alike: `cargo run -p egui-prof --example prof-demo --release --
 `prof_core::mem::quiet()` (a viewer built with `prof-alloc` does not
 record itself).
 
+## Symbols and source
+
+Stack symbolization is **on by default** — one background
+`egui_prof::ProfSymbols` for all tabs: frames of zones, messages, lock
+waits and allocations read `function (file:line)` with inline frames
+instead of `module+0xoffset` (Memory, Stack / Source, tooltips, Locks,
+Messages, Insights). Live sessions run on the same machine, so module
+paths from `DefModule` point at the real binaries and their PDBs (the
+path recorded in the module, next to it); files `.prof` from another
+machine need symbol directories. Only local files by default:
+
+- the top bar shows «символы: loaded/total modules · without symbols N ·
+  queued N», the tooltip lists every module with its source (PDB path,
+  exports only) or the reason (PDB not found / does not match, module
+  not found);
+- **«Пути символов…»** (symbol paths dialog): symbol directories (flat or
+  symbol-store layout), a cache directory, local directories from
+  `_NT_SYMBOL_PATH`, symbol server (off; available only in a build with
+  the `symbol-server` feature — then the servers download PDBs into the
+  cache), source path remapping for builds from another machine
+  (`C:\agent\build → D:\src`), the IDE command, and the module list
+  with reasons. «Применить» rebuilds the symbolizer and hands it to every
+  tab without a restart; «Сбросить кэш символов» forgets resolved frames.
+- Double click on a frame or a source line / «Открыть в IDE» runs the
+  IDE command — `code -g {file}:{line}:{column}` (quotes group
+  arguments; `{column}` is 1 when unknown), empty — the system file
+  association.
+
+Settings persist in a small text file (`key = value`, lists repeat the
+key): `%APPDATA%\prof-viewer\settings.txt`
+(`$XDG_CONFIG_HOME/prof-viewer/…` elsewhere), or `PROF_VIEWER_SETTINGS`.
+
+```text
+cargo run -p prof-viewer --release --features symbol-server   # allow symbol servers
+cargo run -p egui-prof --example prof-demo --profile release-pdb -- --alloc --shm
+```
+
 ## Files
 
 "Open…" (native dialog, `rfd`) or file arguments; loading runs in the
@@ -64,17 +101,25 @@ top bar; the panel and the tab strip use the kit's bridges (`prof_theme`,
 
 `PROF_VIEWER_VIEW` opens new tabs in a view: `timeline` (default),
 `flame`, `stats`, `tree`, `messages`, `insights`, `find`, `compare`,
-`locks`, `memory` — handy together with the screenshot below.
+`locks`, `memory`, `source` — handy together with the screenshot below.
 `PROF_VIEWER_MEMORY_TAB` picks the section of the Memory view:
 `callsites`, `leaks`, `stacks`, `allocations`, `frames`, `sizes`,
-`pools`.
+`pools`. `PROF_VIEWER_HOT_ZONE=name` opens Stack / Source with the hot
+stacks of that call site as soon as one of its zones has a stack.
 
 ## Checking without a human
 
 `PROF_VIEWER_SCREENSHOT=out.png` (and `PROF_VIEWER_SCREENSHOT_AFTER_MS`,
 default 3000): the viewer takes a screenshot of its own window through egui
 (`ViewportCommand::Screenshot`), saves it as PNG and exits — used to verify
-the live path end to end (demo with `--shm` + viewer).
+the live path end to end (demo with `--shm` + viewer). For example, the
+Stack / Source view with names from the demo's PDB:
+
+```text
+set PROF_VIEWER_VIEW=source & set PROF_VIEWER_HOT_ZONE=checksum
+set PROF_VIEWER_SCREENSHOT=target\prof-viewer-source.png & set PROF_VIEWER_SCREENSHOT_AFTER_MS=14000
+target\release-pdb\prof-viewer.exe      (then: target\release-pdb\examples\prof-demo.exe --alloc --shm)
+```
 
 ## Platforms
 

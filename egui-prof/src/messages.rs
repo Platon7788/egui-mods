@@ -2,14 +2,19 @@
 //! уровень (бейдж цвета уровня), текст. Фильтр — строка поиска панели.
 //! Клик по строке центрирует окно на сообщении. Строки пересобираются при
 //! смене поколения захвата, не чаще `ProfConfig::stats_throttle_ms`.
+//!
+//! Если в захвате есть стеки (фаза 5b), выбранное сообщение показывается
+//! подробно: текст и стек места сообщения с именами функций (символы —
+//! [`crate::ProfState::set_symbols`]), переход в «Стек / Исходник» и к
+//! горячим стекам сообщений этого колсайта.
 
 use std::cmp::Ordering;
 
-use egui::{Id, Rect, Ui, UiBuilder};
+use egui::{Id, Rect, RichText, ScrollArea, Ui, UiBuilder, pos2};
 use egui_vtable::{
     Align, CellKind, ColumnDef, Selection, TableConfig, TableRowCtx, TableState, virtual_table_with,
 };
-use prof_core::{Capture, Level};
+use prof_core::{CallstackId, Capture, Level};
 
 use crate::config::ProfConfig;
 use crate::events::ProfEvents;
@@ -33,6 +38,8 @@ pub(crate) struct MsgView {
     version: u64,
     table: TableState,
     cols: Vec<ColumnDef>,
+    /// Выбранное сообщение: поток и момент (устойчиво к удержанию).
+    selected: Option<(u32, u64)>,
 }
 
 impl MsgView {
@@ -187,8 +194,20 @@ pub(crate) fn show(
         ..TableConfig::default()
     };
     let ctx = Ctx { cap, theme };
+    // Подробности — только если в захвате есть стеки: без них журнал как
+    // прежде.
+    let selected = mv
+        .selected
+        .filter(|_| crate::timeline::has_stacks(cap))
+        .and_then(|(t, ns)| crate::source_view::find_message(cap, t, ns).map(|m| (t, *m)));
+    let detail_h = if selected.is_some() {
+        (rect.height() * 0.42).clamp(80.0, 260.0)
+    } else {
+        0.0
+    };
+    let table_rect = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - detail_h));
     let events = ui
-        .scope_builder(UiBuilder::new().max_rect(rect), |ui| {
+        .scope_builder(UiBuilder::new().max_rect(table_rect), |ui| {
             virtual_table_with(
                 ui,
                 id.with("messages"),
@@ -205,10 +224,82 @@ pub(crate) fn show(
     if let Some(i) = events.clicked.or(events.activated)
         && let Some(row) = mv.rows.get(i).copied()
     {
+        mv.selected = Some((row.thread, row.time_ns));
         st.remember();
         st.start_ns = row.time_ns as f64 - st.span_ns / 2.0;
         st.follow = false;
         ev.window_changed = Some(st.window());
         ui.ctx().request_repaint();
     }
+    if let Some((thread, m)) = selected {
+        let detail = Rect::from_min_max(pos2(rect.left(), table_rect.bottom()), rect.max);
+        ui.painter().rect_filled(detail, 0.0, theme.strip_bg);
+        let mut open = None;
+        ui.scope_builder(UiBuilder::new().max_rect(detail.shrink(6.0)), |ui| {
+            open = detail_ui(ui, id, cap, theme, st, thread, &m);
+        });
+        if let Some(hot) = open {
+            let subject = crate::StackSubject::Message {
+                thread_id: thread,
+                time_ns: m.time_ns,
+            };
+            let hot = hot.then_some(crate::HotStacksQuery::Messages {
+                min_level: Level::Trace,
+                callsite: Some(m.location),
+            });
+            crate::nav::open_stack(st, ev, Some(subject), hot);
+        }
+    }
+}
+
+/// Подробности сообщения: текст и стек. `Some(false)` — открыть стек в
+/// «Стек / Исходник», `Some(true)` — горячие стеки сообщений колсайта.
+fn detail_ui(
+    ui: &mut Ui,
+    id: Id,
+    cap: &Capture,
+    theme: &ProfTheme,
+    st: &ProfState,
+    thread: u32,
+    m: &prof_core::MessageEvent,
+) -> Option<bool> {
+    let mut open = None;
+    let names = crate::symbols::Names::new(cap, st.symbols.as_deref());
+    ScrollArea::vertical()
+        .id_salt(id.with("msg-detail"))
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                let mut head = String::new();
+                write_timestamp(&mut head, m.time_ns.saturating_sub(cap.start_ns()));
+                head.push_str(" · ");
+                head.push_str(level_name(m.level));
+                head.push_str(" · ");
+                head.push_str(cap.lane(thread).map_or("?", |l| l.name()));
+                ui.label(
+                    RichText::new(head)
+                        .strong()
+                        .color(theme.level_color(m.level)),
+                );
+                if m.callstack != CallstackId::NONE
+                    && ui.button(theme.s_open_stack.as_ref()).clicked()
+                {
+                    open = Some(false);
+                }
+                if ui.button(format!("{}…", theme.s_hot_messages)).clicked() {
+                    open = Some(true);
+                }
+            });
+            if let Some(lane) = cap.lane(thread) {
+                ui.label(RichText::new(lane.message_text(m)).color(theme.text));
+            }
+            if m.callstack == CallstackId::NONE {
+                ui.label(RichText::new(theme.s_msg_no_stack.as_ref()).color(theme.text_weak));
+                return;
+            }
+            if crate::symbols::stack_lines_ui(ui, &names, theme, m.callstack.raw(), 24).is_some() {
+                open = Some(false);
+            }
+        });
+    open
 }

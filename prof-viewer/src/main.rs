@@ -9,14 +9,28 @@
 //!   загрузка — в фоне.
 //! - В каждой вкладке — панель `egui-prof` (таймлайн, флейм-граф,
 //!   статистика, дерево, сообщения, выводы, «найти зону», сравнение,
-//!   блокировки, память). Управление записью колсайта из меню зоны уходит
-//!   в приложение по shm. Учёт памяти приложения (`prof-alloc`) приходит
-//!   теми же блоками, стеки и модули — определениями `DEFS`.
+//!   блокировки, память, стек / исходник). Управление записью колсайта из
+//!   меню зоны уходит в приложение по shm. Учёт памяти приложения
+//!   (`prof-alloc`) приходит теми же блоками, стеки и модули —
+//!   определениями `DEFS`.
+//! - **Символы** стеков — одна фоновая символизация на все вкладки
+//!   (`egui_prof::ProfSymbols`), включена по умолчанию: PDB по пути из
+//!   модуля и рядом с ним (живая сессия — процесс на этой машине, пути
+//!   модулей из `DefModule`), каталоги символов и кэш из настроек,
+//!   `_NT_SYMBOL_PATH` (локальные каталоги). Symbol server — выключен;
+//!   только сборка с фичей `symbol-server` и переключатель в «Пути
+//!   символов…». Строка статуса — модули и причины (PDB не найден / не
+//!   совпадает); «Пути символов…» применяются без перезапуска.
+//! - **Исходник в IDE**: двойной клик по кадру или «Открыть в IDE» —
+//!   команда из настроек (`code -g {file}:{line}:{column}`), пусто —
+//!   системная ассоциация. Настройки — [`settings::settings_path`].
 //!
 //! Вид новых вкладок — `PROF_VIEWER_VIEW` (`timeline`, `flame`, `stats`,
-//! `tree`, `messages`, `insights`, `find`, `compare`, `locks`, `memory`);
-//! раздел вида «Память» — `PROF_VIEWER_MEMORY_TAB` (`callsites`, `leaks`,
-//! `stacks`, `allocations`, `frames`, `sizes`, `pools`).
+//! `tree`, `messages`, `insights`, `find`, `compare`, `locks`, `memory`,
+//! `source`); раздел вида «Память» — `PROF_VIEWER_MEMORY_TAB`
+//! (`callsites`, `leaks`, `stacks`, `allocations`, `frames`, `sizes`,
+//! `pools`); `PROF_VIEWER_HOT_ZONE=имя` — открыть «Стек / Исходник» с
+//! горячими стеками колсайта, как только у него появится зона со стеком.
 //!
 //! Всё по событиям: кадр рисуется, когда появилась сессия, опубликован
 //! снимок, закончилась фоновая загрузка или пришёл ввод; в простое — ни
@@ -28,6 +42,8 @@
 
 #![forbid(unsafe_code)]
 
+mod settings;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,10 +52,15 @@ use std::time::Duration;
 
 use eframe::egui;
 use egui::{Id, RichText};
-use egui_prof::{MemoryTab, ProfConfig, ProfEvents, ProfState, ProfTheme, ProfView, prof_view};
+use egui_prof::prof_symbols::{ErrorKind, ModuleState, SymbolError, SymbolSource};
+use egui_prof::{
+    HotStacksQuery, MemoryTab, ProfConfig, ProfEvents, ProfState, ProfSymbols, ProfTheme, ProfView,
+    StackSubject, prof_view,
+};
 use egui_tabs::{TabControl, TabControlConfig, TabItem, TabStatus};
 use egui_theme_kit::ThemePack;
 use prof_core::Capture;
+use settings::Settings;
 
 /// Кадр по событию «опубликован снимок» — не чаще 30 раз в секунду.
 const LIVE_REPAINT: Duration = Duration::from_millis(33);
@@ -61,6 +82,8 @@ struct Tab {
     /// Вкладка на экране: только её публикации заказывают кадр — фоновые
     /// сессии принимают данные без перерисовок.
     shown: Arc<AtomicBool>,
+    /// `PROF_VIEWER_HOT_ZONE` уже применён к вкладке.
+    auto_hot: bool,
 }
 
 impl TabItem for Tab {
@@ -98,6 +121,7 @@ fn view_by_name(name: &str) -> Option<ProfView> {
         "compare" => ProfView::Compare,
         "locks" => ProfView::Locks,
         "memory" => ProfView::Memory,
+        "source" | "stack" => ProfView::Source,
         _ => return None,
     })
 }
@@ -117,9 +141,12 @@ fn memory_tab_by_name(name: &str) -> Option<MemoryTab> {
 }
 
 /// Состояние панели новой вкладки: вид — из `PROF_VIEWER_VIEW`, раздел
-/// «Памяти» — из `PROF_VIEWER_MEMORY_TAB`.
-fn new_state() -> ProfState {
+/// «Памяти» — из `PROF_VIEWER_MEMORY_TAB`; символы и переотображение путей
+/// исходников — общие вьюера.
+fn new_state(symbols: Option<&Arc<ProfSymbols>>, source_map: &[(String, String)]) -> ProfState {
     let mut state = ProfState::new();
+    state.set_symbols(symbols.cloned());
+    state.set_source_path_map(source_map.to_vec());
     if let Some(view) = std::env::var("PROF_VIEWER_VIEW")
         .ok()
         .and_then(|v| view_by_name(&v))
@@ -137,18 +164,106 @@ fn new_state() -> ProfState {
 
 impl Tab {
     /// Вкладка файла (на экране: открытая вкладка становится активной).
-    fn file(title: String, tooltip: String, capture: Arc<Capture>) -> Self {
+    fn file(title: String, tooltip: String, capture: Arc<Capture>, state: ProfState) -> Self {
         Self {
             title,
             tooltip,
             source: Source::File(capture),
-            state: new_state(),
+            state,
             config: ProfConfig {
                 live: false,
                 ..ProfConfig::default()
             },
             shown: Arc::new(AtomicBool::new(true)),
+            auto_hot: false,
         }
+    }
+}
+
+/// Символы и переотображение путей — во все вкладки (после «Применить»
+/// в «Пути символов…»: без перезапуска, имена запросятся заново).
+fn apply_to_tabs(
+    tabs: &mut TabControl<Tab>,
+    symbols: Option<&Arc<ProfSymbols>>,
+    source_map: &[(String, String)],
+) {
+    for (_, tab) in tabs.iter_mut() {
+        tab.state.set_symbols(symbols.cloned());
+        tab.state.set_source_path_map(source_map.to_vec());
+    }
+}
+
+/// Зона колсайта `name` со стеком (последняя по времени) — для
+/// `PROF_VIEWER_HOT_ZONE`.
+fn stacked_zone(cap: &Capture, name: &str) -> Option<(prof_core::ZoneRef, prof_core::LocationId)> {
+    let i = cap.locations().iter().position(|l| l.name == name)?;
+    let loc = prof_core::LocationId::from_raw(u32::try_from(i + 1).ok()?);
+    let mut best: Option<prof_core::ZoneRef> = None;
+    for lane in cap.lanes() {
+        for depth in 0..lane.depth_count() {
+            let zones = lane.zones_in(depth, cap.time_range());
+            if let Some(z) = zones
+                .iter()
+                .rev()
+                .find(|z| z.location == loc && lane.zone_callstack(z).is_some())
+                && best.is_none_or(|b| b.start_ns < z.start_ns)
+            {
+                best = Some(prof_core::ZoneRef {
+                    thread_id: lane.thread_id(),
+                    depth: u16::try_from(depth).unwrap_or(u16::MAX),
+                    start_ns: z.start_ns,
+                });
+            }
+        }
+    }
+    best.map(|z| (z, loc))
+}
+
+/// Состояние символов модуля по-русски (строка статуса и диалог).
+fn module_state_text(state: &ModuleState) -> (String, bool) {
+    match state {
+        ModuleState::Pending => ("загружается".to_owned(), true),
+        ModuleState::Loaded { source, note } => {
+            let mut s = match source {
+                SymbolSource::Pdb(p) => format!("PDB {p}"),
+                SymbolSource::Dwarf(p) => format!("DWARF {p}"),
+                SymbolSource::Exports => "только экспорт".to_owned(),
+                SymbolSource::SymbolTable(p) => format!("таблица символов {p}"),
+                other => format!("{other:?}"),
+            };
+            if let Some(n) = note {
+                s.push_str(" · ");
+                s.push_str(&symbol_error_text(n));
+            }
+            (s, note.is_none())
+        }
+        ModuleState::Failed(e) => (symbol_error_text(e), false),
+        other => (format!("{other:?}"), false),
+    }
+}
+
+/// Причина без символов по-русски, с путём.
+fn symbol_error_text(e: &SymbolError) -> String {
+    let head = match e.kind() {
+        ErrorKind::ModuleNotFound => "файл модуля не найден",
+        ErrorKind::ModuleMismatch => "файл модуля — другая сборка",
+        ErrorKind::PdbNotFound => "PDB не найден",
+        ErrorKind::PdbMismatch => "PDB не совпадает (GUID/age)",
+        ErrorKind::NoDebugInfo => "нет отладочной информации",
+        ErrorKind::NoSymbol => "нет символа",
+        _ => "ошибка символов",
+    };
+    let detail = match e {
+        SymbolError::ModuleNotFound { path }
+        | SymbolError::PdbMismatch { path }
+        | SymbolError::ModuleMismatch { path, .. } => Some(path.to_string()),
+        SymbolError::PdbNotFound { name } => Some(name.to_string()),
+        SymbolError::NoDebugInfo | SymbolError::NoSymbol => None,
+        other => Some(other.to_string()),
+    };
+    match detail {
+        Some(d) => format!("{head}: {d}"),
+        None => head.to_owned(),
     }
 }
 
@@ -187,9 +302,28 @@ enum Purpose {
     Baseline(egui_tabs::TabId),
 }
 
+/// Действие диалога «Пути символов».
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum DialogAction {
+    None,
+    Apply,
+    ClearCache,
+    Close,
+}
+
 struct Viewer {
     #[cfg(windows)]
     server: Option<prof_shm::ShmServer>,
+    /// Настройки (символы, исходники, IDE) и их файл.
+    settings: Settings,
+    settings_path: PathBuf,
+    /// Общая символизация вкладок.
+    symbols: Option<Arc<ProfSymbols>>,
+    symbols_error: Option<String>,
+    /// Открытый диалог «Пути символов»: черновик настроек.
+    dialog: Option<Settings>,
+    /// `PROF_VIEWER_HOT_ZONE`.
+    hot_zone: Option<String>,
     lobby: String,
     lobby_error: Option<String>,
     tabs: TabControl<Tab>,
@@ -214,9 +348,19 @@ impl Viewer {
         let (done_tx, done_rx) = channel();
         let mut tabs = TabControl::with_config("prof-viewer-tabs", TabControlConfig::default());
         tabs.theme = egui_theme_kit::widgets::tab_theme(&pack.palette);
+        let settings_path = settings::settings_path();
+        let settings = Settings::load(&settings_path);
         let mut v = Self {
             #[cfg(windows)]
             server: None,
+            settings,
+            settings_path,
+            symbols: None,
+            symbols_error: None,
+            dialog: None,
+            hot_zone: std::env::var("PROF_VIEWER_HOT_ZONE")
+                .ok()
+                .filter(|s| !s.trim().is_empty()),
             lobby,
             lobby_error: None,
             tabs,
@@ -237,11 +381,40 @@ impl Viewer {
             }),
             screenshot_requested: false,
         };
+        v.rebuild_symbols();
         v.start_server(ctx);
         for f in files {
             v.load(ctx, f, Purpose::Open);
         }
         v
+    }
+
+    /// Символизация по настройкам — всем вкладкам (прежняя остановится,
+    /// когда вкладки её отпустят).
+    fn rebuild_symbols(&mut self) {
+        let config = self
+            .settings
+            .symbol_config(&settings::default_cache_dir(&self.settings_path));
+        match ProfSymbols::new(config) {
+            Ok(s) => {
+                self.symbols = Some(Arc::new(s));
+                self.symbols_error = None;
+            }
+            Err(e) => {
+                self.symbols = None;
+                self.symbols_error = Some(e.to_string());
+            }
+        }
+        apply_to_tabs(
+            &mut self.tabs,
+            self.symbols.as_ref(),
+            &self.settings.source_map,
+        );
+    }
+
+    /// Состояние новой вкладки.
+    fn tab_state(&self) -> ProfState {
+        new_state(self.symbols.as_ref(), &self.settings.source_map)
     }
 
     #[cfg(windows)]
@@ -293,13 +466,15 @@ impl Viewer {
             };
             let title = format!("{} · {}", s.name(), s.pid());
             let tooltip = format!("{}\nPID {} · лобби {}", s.name(), s.pid(), self.lobby);
+            let state = self.tab_state();
             let id = self.tabs.add(Tab {
                 title,
                 tooltip,
                 source: Source::Session(s),
-                state: new_state(),
+                state,
                 config,
                 shown,
+                auto_hot: false,
             });
             self.tabs.set_active(id);
         }
@@ -385,10 +560,12 @@ impl Viewer {
                         || path.display().to_string(),
                         |n| n.to_string_lossy().into_owned(),
                     );
+                    let state = self.tab_state();
                     let id = self.tabs.add(Tab::file(
                         title,
                         path.display().to_string(),
                         Arc::from(capture),
+                        state,
                     ));
                     self.tabs.set_active(id);
                 }
@@ -453,12 +630,114 @@ impl Viewer {
                     }
                 });
             ui.separator();
+            let (sym, ok) = self.symbols_line();
+            let color = if ok {
+                self.theme.text_weak
+            } else {
+                self.theme.msg_warn
+            };
+            let resp = ui.label(RichText::new(sym).color(color));
+            if let Some(tip) = self.modules_tooltip() {
+                resp.on_hover_text(tip);
+            }
+            if ui.button("Пути символов…").clicked() {
+                self.dialog = Some(self.settings.clone());
+            }
+            ui.separator();
             ui.label(RichText::new(self.lobby_line()).color(self.theme.text_weak));
             if self.busy > 0 {
                 ui.spinner();
             }
             ui.label(RichText::new(&self.status).color(self.theme.text_weak));
         });
+    }
+
+    /// Строка статуса символов: модули, ошибки, очередь; `false` — есть
+    /// модули без символов.
+    fn symbols_line(&self) -> (String, bool) {
+        let Some(s) = &self.symbols else {
+            let e = self.symbols_error.as_deref().unwrap_or("выключены");
+            return (format!("символы: {e}"), false);
+        };
+        let modules = s.modules();
+        let loaded = modules
+            .iter()
+            .filter(|m| matches!(m.state, ModuleState::Loaded { .. }))
+            .count();
+        let failed = modules
+            .iter()
+            .filter(|m| matches!(m.state, ModuleState::Failed(_)))
+            .count();
+        let mut line = format!("символы: {loaded}/{} модулей", modules.len());
+        if failed > 0 {
+            line.push_str(&format!(" · без символов {failed}"));
+        }
+        if s.pending() > 0 {
+            line.push_str(&format!(" · в очереди {}", s.pending()));
+        }
+        (line, failed == 0)
+    }
+
+    /// Подсказка строки символов: модуль → состояние.
+    fn modules_tooltip(&self) -> Option<String> {
+        let s = self.symbols.as_ref()?;
+        let modules = s.modules();
+        if modules.is_empty() {
+            return None;
+        }
+        let mut t = String::new();
+        for m in modules.iter().take(40) {
+            let (state, _) = module_state_text(&m.state);
+            t.push_str(&format!("{} — {state}\n", m.module.file_name()));
+        }
+        if modules.len() > 40 {
+            t.push_str(&format!("… ещё {}", modules.len() - 40));
+        }
+        Some(t)
+    }
+
+    /// Диалог «Пути символов»: черновик настроек, модули, применение без
+    /// перезапуска.
+    fn symbols_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut draft) = self.dialog.take() else {
+            return;
+        };
+        let mut open = true;
+        let mut action = DialogAction::None;
+        let modules = self
+            .symbols
+            .as_ref()
+            .map(|s| s.modules())
+            .unwrap_or_default();
+        egui::Window::new("Пути символов")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_size([720.0, 560.0])
+            .show(ctx, |ui| {
+                action = settings_ui(ui, &mut draft, &modules, &self.settings_path);
+            });
+        match action {
+            DialogAction::Apply => {
+                self.settings = draft.clone().cleaned();
+                if let Err(e) = self.settings.save(&self.settings_path) {
+                    self.status = format!("настройки не сохранены: {e}");
+                } else {
+                    self.status = format!("настройки: {}", self.settings_path.display());
+                }
+                self.rebuild_symbols();
+                self.dialog = Some(self.settings.clone());
+            }
+            DialogAction::ClearCache => {
+                if let Some(s) = &self.symbols {
+                    s.clear_cache();
+                }
+                self.dialog = Some(draft);
+            }
+            DialogAction::Close => {}
+            DialogAction::None if open => self.dialog = Some(draft),
+            DialogAction::None => {}
+        }
     }
 
     fn lobby_line(&self) -> String {
@@ -515,6 +794,7 @@ impl Viewer {
         };
         let ctx = ui.ctx().clone();
         let theme = &self.theme;
+        let hot_zone = self.hot_zone.as_deref();
         let Some(tab) = self.tabs.get_mut(active) else {
             return;
         };
@@ -527,6 +807,14 @@ impl Viewer {
                 }
                 Source::File(c) => Arc::clone(c),
             };
+            if let Some(name) = hot_zone
+                && !tab.auto_hot
+                && let Some((zone, loc)) = stacked_zone(&capture, name)
+            {
+                tab.auto_hot = true;
+                tab.state.show_stack(StackSubject::Zone(zone));
+                tab.state.show_hot_stacks(HotStacksQuery::Zone(loc));
+            }
             let ev = prof_view(
                 ui,
                 Id::new(("prof-viewer-panel", active)),
@@ -561,6 +849,16 @@ impl Viewer {
             {
                 self.status = format!("команда не отправлена: {e}");
             }
+        }
+        if let Some(jump) = &ev.source_jump
+            && let Err(e) = settings::open_in_ide(
+                &self.settings.ide_command,
+                &jump.file,
+                jump.line,
+                jump.column,
+            )
+        {
+            self.status = format!("IDE: {e}");
         }
         if ev.save_requested {
             self.save(ctx, Arc::clone(&capture), false);
@@ -631,7 +929,137 @@ impl eframe::App for Viewer {
             .inner_margin(egui::Margin::symmetric(8, 4))
             .show(ui, |ui| self.top_bar(ui));
         self.body(ui);
+        self.symbols_dialog(&ui.ctx().clone());
     }
+}
+
+/// Содержимое диалога «Пути символов» (черновик правится на месте).
+fn settings_ui(
+    ui: &mut egui::Ui,
+    draft: &mut Settings,
+    modules: &[egui_prof::prof_symbols::ModuleStatus],
+    settings_path: &Path,
+) -> DialogAction {
+    let mut action = DialogAction::None;
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, true])
+        .max_height(ui.available_height() - 36.0)
+        .show(ui, |ui| {
+            ui.strong("Каталоги символов");
+            ui.label(
+                RichText::new(
+                    "PDB ищется по пути из модуля, рядом с модулем, затем здесь (плоско и symbol store) и в кэше",
+                )
+                .weak(),
+            );
+            edit_list(ui, "sym-path", &mut draft.symbol_paths, true);
+            ui.horizontal(|ui| {
+                ui.label("Кэш символов");
+                ui.add(egui::TextEdit::singleline(&mut draft.cache_dir).desired_width(420.0));
+                if ui.button("Выбрать…").clicked()
+                    && let Some(p) = rfd::FileDialog::new().pick_folder()
+                {
+                    draft.cache_dir = p.display().to_string();
+                }
+            });
+            ui.checkbox(&mut draft.use_env, "_NT_SYMBOL_PATH (только локальные каталоги)");
+            ui.separator();
+            let available = cfg!(feature = "symbol-server");
+            ui.add_enabled_ui(available, |ui| {
+                ui.checkbox(&mut draft.symbol_server, "Symbol server (сеть, загрузка PDB в кэш)");
+                if draft.symbol_server {
+                    edit_list(ui, "sym-server", &mut draft.servers, false);
+                }
+            });
+            if !available {
+                ui.label(RichText::new("собрано без фичи symbol-server — сеть недоступна").weak());
+            }
+            ui.separator();
+            ui.strong("Переотображение путей исходников");
+            ui.label(RichText::new("сборка с другой машины: префикс пути в символах → каталог здесь").weak());
+            let mut remove = None;
+            for (i, (from, to)) in draft.source_map.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(from).desired_width(280.0).hint_text("C:\\agent\\build"));
+                    ui.label("→");
+                    ui.add(egui::TextEdit::singleline(to).desired_width(280.0).hint_text("D:\\src"));
+                    if ui.small_button("✕").clicked() {
+                        remove = Some(i);
+                    }
+                });
+            }
+            if let Some(i) = remove {
+                draft.source_map.remove(i);
+            }
+            if ui.button("+ правило").clicked() {
+                draft.source_map.push((String::new(), String::new()));
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.label("Команда IDE");
+                ui.add(
+                    egui::TextEdit::singleline(&mut draft.ide_command)
+                        .desired_width(420.0)
+                        .hint_text("code -g {file}:{line}:{column} — пусто: системная ассоциация"),
+                );
+            });
+            ui.separator();
+            ui.strong(format!("Модули ({})", modules.len()));
+            egui::Grid::new("sym-modules").striped(true).show(ui, |ui| {
+                for m in modules {
+                    let (state, ok) = module_state_text(&m.state);
+                    ui.label(m.module.file_name());
+                    let text = RichText::new(state);
+                    ui.label(if ok { text } else { text.color(ui.visuals().warn_fg_color) })
+                        .on_hover_text(m.module.path.as_ref());
+                    ui.end_row();
+                }
+            });
+        });
+    ui.separator();
+    ui.horizontal(|ui| {
+        if ui.button("Применить").clicked() {
+            action = DialogAction::Apply;
+        }
+        if ui.button("Сбросить кэш символов").clicked() {
+            action = DialogAction::ClearCache;
+        }
+        if ui.button("Закрыть").clicked() {
+            action = DialogAction::Close;
+        }
+        ui.label(RichText::new(settings_path.display().to_string()).weak());
+    });
+    action
+}
+
+/// Список строк с удалением и добавлением (`folders` — ещё «Добавить
+/// каталог…»).
+fn edit_list(ui: &mut egui::Ui, salt: &str, items: &mut Vec<String>, folders: bool) {
+    let mut remove = None;
+    for (i, item) in items.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.push_id((salt, i), |ui| {
+                ui.add(egui::TextEdit::singleline(item).desired_width(560.0));
+                if ui.small_button("✕").clicked() {
+                    remove = Some(i);
+                }
+            });
+        });
+    }
+    if let Some(i) = remove {
+        items.remove(i);
+    }
+    ui.horizontal(|ui| {
+        if ui.button("+").clicked() {
+            items.push(String::new());
+        }
+        if folders
+            && ui.button("Добавить каталог…").clicked()
+            && let Some(p) = rfd::FileDialog::new().pick_folder()
+        {
+            items.push(p.display().to_string());
+        }
+    });
 }
 
 /// Segoe UI (Windows) для пропорционального шрифта, если есть.
@@ -710,6 +1138,7 @@ mod tests {
         assert_eq!(view_by_name("memory"), Some(ProfView::Memory));
         assert_eq!(view_by_name(" Locks "), Some(ProfView::Locks));
         assert_eq!(view_by_name("tree"), Some(ProfView::CallTree));
+        assert_eq!(view_by_name("source"), Some(ProfView::Source));
         assert_eq!(view_by_name("nope"), None);
         assert_eq!(memory_tab_by_name("Stacks"), Some(MemoryTab::Stacks));
         assert_eq!(memory_tab_by_name("allocs"), Some(MemoryTab::Allocations));
@@ -737,11 +1166,13 @@ mod tests {
             "a".into(),
             String::new(),
             Arc::new(Capture::new()),
+            ProfState::new(),
         ));
         let b = tabs.add(Tab::file(
             "b".into(),
             String::new(),
             Arc::new(Capture::new()),
+            ProfState::new(),
         ));
         tabs.set_active(b);
         mark_shown(&mut tabs);
@@ -756,5 +1187,96 @@ mod tests {
         let on_publish = publish_repaint(ctx, Arc::clone(&tabs.get(b).unwrap().shown));
         on_publish();
         assert_eq!(repaints.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn applied_symbols_and_source_map_reach_every_tab_without_restart() {
+        let mut tabs = TabControl::new("t");
+        let old = Arc::new(ProfSymbols::new(Default::default()).unwrap());
+        let a = tabs.add(Tab::file(
+            "a".into(),
+            String::new(),
+            Arc::new(Capture::new()),
+            new_state(Some(&old), &[]),
+        ));
+        let b = tabs.add(Tab::file(
+            "b".into(),
+            String::new(),
+            Arc::new(Capture::new()),
+            new_state(None, &[]),
+        ));
+        let new = Arc::new(ProfSymbols::new(Default::default()).unwrap());
+        let map = vec![("C:/agent".to_owned(), "D:/src".to_owned())];
+        apply_to_tabs(&mut tabs, Some(&new), &map);
+        for id in [a, b] {
+            let st = &tabs.get(id).unwrap().state;
+            assert!(Arc::ptr_eq(st.symbols().unwrap(), &new), "новые символы");
+            assert_eq!(st.source_path_map(), &map[..]);
+        }
+        apply_to_tabs(&mut tabs, None, &[]);
+        assert!(tabs.get(a).unwrap().state.symbols().is_none());
+    }
+
+    /// Диалог «Пути символов»: «+» добавляет каталог, «✕» удаляет правило,
+    /// «Применить» / «Закрыть» — действия; модули — строками с причиной.
+    #[test]
+    fn symbols_dialog_edits_the_draft() {
+        use egui_prof::prof_symbols::{ModuleInfo, ModuleStatus};
+        use egui_test_rig::{Rig, ev};
+
+        let rig = Rig::new([900.0, 900.0]);
+        let mut draft = Settings {
+            source_map: vec![("C:/a".into(), "D:/b".into())],
+            ..Settings::default()
+        };
+        let modules = vec![ModuleStatus {
+            module: ModuleInfo::new(r"C:\app\app.exe", 0x1000, 0x100),
+            state: ModuleState::Failed(SymbolError::PdbNotFound {
+                name: "app.pdb".into(),
+            }),
+        }];
+        let path = PathBuf::from("settings.txt");
+        let mut action = DialogAction::None;
+        let mut frame = |rig: &Rig, draft: &mut Settings, events| {
+            rig.frame(events, |ui| {
+                action = settings_ui(ui, draft, &modules, &path);
+            })
+        };
+        let out = frame(&rig, &mut draft, vec![]);
+        assert!(out.has_text("app.exe"), "{:?}", out.texts());
+        assert!(
+            out.texts().iter().any(|t| t == "PDB не найден: app.pdb"),
+            "причина модуля: {:?}",
+            out.texts()
+        );
+        let click = |out: &egui_test_rig::FrameOutput, text: &str| {
+            let h = out
+                .find_text(text)
+                .unwrap_or_else(|| panic!("{text}: {:?}", out.texts()));
+            ev::click(
+                h.pos + h.galley.rect.center().to_vec2(),
+                egui::Modifiers::NONE,
+            )
+        };
+        // «+» у каталогов символов — пустая строка в черновике.
+        let events = click(&out, "+");
+        let _ = frame(&rig, &mut draft, events);
+        assert_eq!(draft.symbol_paths, vec![String::new()]);
+        let out = frame(&rig, &mut draft, vec![]);
+        // «✕» у правила путей (первый ✕ — у каталога, второй — у правила).
+        let x: Vec<_> = out
+            .text_hits()
+            .into_iter()
+            .filter(|h| h.text == "✕")
+            .collect();
+        assert_eq!(x.len(), 2, "{:?}", out.texts());
+        let at = x[1].pos + x[1].galley.rect.center().to_vec2();
+        let out = frame(&rig, &mut draft, ev::click(at, egui::Modifiers::NONE));
+        assert!(draft.source_map.is_empty(), "правило удалено");
+        let events = click(&out, "Применить");
+        let _ = frame(&rig, &mut draft, events);
+        assert_eq!(action, DialogAction::Apply);
+        // Пустой каталог уходит при применении.
+        assert!(draft.clone().cleaned().symbol_paths.is_empty());
     }
 }

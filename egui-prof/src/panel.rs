@@ -147,6 +147,16 @@ impl ProfPanel {
         self
     }
 
+    /// С символизацией стеков: имена функций, `файл:строка` и встроенные
+    /// функции вместо `модуль+смещение` ([`crate::ProfState::set_symbols`]).
+    /// Символы приходят событием из потока `prof-symbols` — панель
+    /// перерисовывается по нему, без опроса.
+    #[must_use]
+    pub fn with_symbols(mut self, symbols: Arc<crate::ProfSymbols>) -> Self {
+        self.state.set_symbols(Some(symbols));
+        self
+    }
+
     /// С темой.
     #[must_use]
     pub fn with_theme(mut self, theme: ProfTheme) -> Self {

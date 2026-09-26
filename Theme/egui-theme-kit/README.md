@@ -84,7 +84,11 @@ text or thin lines on the panel, lifting them to a minimum contrast on
 colors `mem_leak` (`danger`), `mem_peak` (`warn`), `mem_free` (`ok`) —
 WCAG AA 4.5:1 as text; memory lanes `mem_line` (`accent`) and the six
 `mem_pools` (`accent`, `ok`, `warn`, `danger` and two mixes) — 3:1 as
-graphics; `mem_alloc` bars — `accent`. The test checks every pack.
+graphics; `mem_alloc` bars — `accent`; call stacks and source —
+`stack_inline` (`accent`↔`ok`), `stack_unresolved` (`ink_dim`),
+`source_count` (`warn`) as AA text on the panel and table backgrounds,
+`source_line_bg` (`ground`↔`warn` 22 %, the table text reads on it). The
+test checks every pack.
 
 Selection, hover and mixing come from the core
 (`ThemePalette::selection_fill`, `hover_overlay`, `egui_theme::mix`) — the

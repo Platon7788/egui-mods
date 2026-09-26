@@ -11,10 +11,19 @@
 //! таймлайна показывают всё это; собственные выделения панели в учёт не
 //! попадают.
 //!
+//! Стеки вызовов (фаза 5b): зоны `checksum` (`profile_scope!(…,
+//! callstack)`) и `compress_block` (`#[profile(callstack)]`), сообщения
+//! `Warn` и выше (`CallstackConfig::messages`), ожидания блокировки
+//! `shared_cache` (`prof_core::sync::Mutex`, `CallstackConfig::lock_waits`).
+//! Символы — `ProfSymbols::local()` (PDB рядом с exe, `_NT_SYMBOL_PATH`):
+//! имена функций в подсказках, виде «Стек / Исходник» (меню зоны «Стек
+//! зоны» / «Стеки вызова…»), «Памяти», сообщениях и блокировках.
+//!
 //! ```text
 //! cargo run -p egui-prof --example prof-demo --release
 //! cargo run -p egui-prof --example prof-demo --release -- --alloc        # с учётом памяти
 //! cargo run -p egui-prof --example prof-demo --release -- --alloc --shm  # и во внешний prof-viewer
+//! cargo run -p egui-prof --example prof-demo --profile release-pdb       # release с символами
 //! ```
 
 use std::alloc::System;
@@ -25,11 +34,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use egui_prof::{ProfConfig, ProfState, ProfTheme, prof_view};
+use egui_prof::{ProfConfig, ProfState, ProfSymbols, ProfTheme, prof_view};
 use prof_alloc::{Config, ProfAlloc};
+use prof_core::sync::Mutex;
 use prof_core::{
-    LiveCollector, Profiler, install, profile_counter, profile_frame, profile_function,
-    profile_message, profile_plot, profile_scope, set_thread_name,
+    CallstackConfig, Level, LiveCollector, Profiler, install, profile_counter, profile_frame,
+    profile_function, profile_message, profile_plot, profile_scope, set_thread_name,
 };
 
 /// Учёт памяти демо: включается `--alloc` (см. модуль).
@@ -44,6 +54,10 @@ static ALLOC: ProfAlloc<System> = ProfAlloc::new(
 
 /// Предел «утечки» демо, байт.
 const LEAK_LIMIT: u64 = 64 << 20;
+
+/// Общий кэш рабочих потоков: короткие захваты с конкуренцией — ожидания
+/// со стеком места ожидания.
+static SHARED_CACHE: Mutex<u64> = Mutex::named("shared_cache", 0);
 
 struct Demo {
     /// `--shm`: запись уходит и во внешний `prof-viewer` (лобби
@@ -67,8 +81,16 @@ impl Demo {
         // пишется.
         let alloc = std::env::args().any(|a| a == "--alloc");
         prof_alloc::set_enabled(alloc);
-        let profiler = Profiler::new();
-        profiler.set_enabled(true);
+        // Стеки: колсайты со стеком — в макросах; сообщения от Warn и
+        // ожидания блокировок — настройкой.
+        let profiler = Profiler::builder()
+            .enabled(true)
+            .callstacks(CallstackConfig {
+                messages: Some(Level::Warn),
+                lock_waits: true,
+                ..CallstackConfig::DEFAULT
+            })
+            .build();
         let profiler = install(profiler).expect("один install на процесс");
         let queue = Arc::new(AtomicU64::new(0));
         let stop = Arc::new(AtomicBool::new(false));
@@ -95,11 +117,17 @@ impl Demo {
             .any(|a| a == "--shm")
             .then(|| prof_shm::ShmProducer::start(&profiler, prof_shm::ShmConfig::default()).ok())
             .flatten();
+        // Символы стеков: локально (PDB рядом с exe), событийно.
+        let mut state = ProfState::new();
+        match ProfSymbols::local() {
+            Ok(s) => state.set_symbols(Some(Arc::new(s))),
+            Err(e) => eprintln!("символы: {e}"),
+        }
         Self {
             #[cfg(windows)]
             _shm: shm,
             live,
-            state: ProfState::new(),
+            state,
             config: ProfConfig {
                 poll_repaint: false,
                 ..ProfConfig::default()
@@ -195,6 +223,11 @@ impl eframe::App for Demo {
         if let Some(link) = ev.go_to_source {
             self.status = format!("→ {}:{}", link.file, link.line);
         }
+        if let Some(jump) = ev.source_jump {
+            // Приложение открыло бы IDE (`code -g файл:строка`); демо —
+            // показывает место.
+            self.status = format!("IDE → {}:{}", jump.file, jump.line);
+        }
     }
 }
 
@@ -219,6 +252,13 @@ fn worker(w: u64, queue: &AtomicU64, stop: &AtomicBool, alloc: bool) {
             decode(job);
             let depth = (job % 5) as u32 + 2;
             let _ = fib_zone(depth);
+            // Зоны со стеком: откуда вызываются — «Стеки вызова…».
+            if job.is_multiple_of(3) {
+                std::hint::black_box(checksum(job));
+            } else {
+                std::hint::black_box(compress_block(job));
+            }
+            touch_shared_cache(job);
             if job.is_multiple_of(7) {
                 let _io = profile_scope!("read", category = "io");
                 burn_us(200 + (job % 4) * 150);
@@ -273,6 +313,33 @@ fn memory_work(w: u64, job: u64, textures: &mut VecDeque<Vec<u8>>, leaked: &mut 
             textures.pop_front();
         }
     }
+}
+
+/// Зона со стеком (макрос): стек — у каждой зоны.
+#[inline(never)]
+fn checksum(job: u64) -> u64 {
+    let _z = profile_scope!("checksum", callstack);
+    burn_us(30 + job % 20);
+    job.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+}
+
+/// Зона со стеком (атрибут).
+#[prof_core::profile(callstack)]
+#[inline(never)]
+fn compress_block(job: u64) -> u64 {
+    burn_us(40 + job % 30);
+    job.rotate_left(7)
+}
+
+/// Короткий захват общего кэша: под нагрузкой потоки ждут друг друга —
+/// ожидания со стеком на дорожке и в виде «Блокировки».
+#[inline(never)]
+fn touch_shared_cache(job: u64) {
+    let mut g = SHARED_CACHE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *g = g.wrapping_add(job);
+    burn_us(60 + job % 90);
 }
 
 fn decode(job: u64) {

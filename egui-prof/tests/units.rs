@@ -213,3 +213,26 @@ fn memory_colors_are_readable_on_panel_backgrounds() {
         }
     }
 }
+
+/// Цвета стеков и исходника пресетов: встроенные кадры, кадры без
+/// символов и счётчики строк читаются на фонах панели и таблицы (AA);
+/// текст таблицы — на подсветке строки исходника.
+#[test]
+fn stack_and_source_colors_are_readable() {
+    use egui_mods_core::color::contrast_ratio;
+    for (name, t) in [("dark", ProfTheme::dark()), ("light", ProfTheme::light())] {
+        for bg in [t.bg, t.strip_bg, t.table.bg] {
+            for (what, c) in [
+                ("stack_inline", t.stack_inline),
+                ("stack_unresolved", t.stack_unresolved),
+                ("source_count", t.source_count),
+            ] {
+                let r = contrast_ratio(c, bg);
+                assert!(r >= 4.5, "{name}: {what} {r:.2}:1");
+            }
+        }
+        let r = contrast_ratio(t.table.fg, t.source_line_bg);
+        assert!(r >= 4.5, "{name}: текст на подсветке строки {r:.2}:1");
+        assert_ne!(t.source_line_bg, t.table.bg, "{name}: подсветка видна");
+    }
+}

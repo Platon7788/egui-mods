@@ -45,6 +45,26 @@ pub(crate) fn select_location(st: &mut ProfState, ev: &mut ProfEvents, location:
     st.pick_location(Some(location), ev);
 }
 
+/// Открыть вид «Стек / Исходник» со стеком объекта и (если задано)
+/// горячими стеками.
+pub(crate) fn open_stack(
+    st: &mut ProfState,
+    ev: &mut ProfEvents,
+    subject: Option<crate::StackSubject>,
+    hot: Option<crate::HotStacksQuery>,
+) {
+    let before = st.view();
+    if let Some(s) = subject {
+        st.show_stack(s);
+    }
+    if let Some(q) = hot {
+        st.show_hot_stacks(q);
+    }
+    if st.view() != before {
+        ev.view_changed = Some(crate::ProfView::Source);
+    }
+}
+
 /// Перейти по ссылке вывода insights.
 pub(crate) fn goto_evidence(
     cap: &Capture,

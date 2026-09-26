@@ -271,6 +271,14 @@ pub struct ProfState {
     pub(crate) compare: crate::compare_view::CompareView,
     pub(crate) locks: crate::locks_view::LocksView,
     pub(crate) memory: crate::memory_view::MemoryView,
+    /// Вид «Стек / Исходник».
+    pub(crate) source: crate::source_view::SourceView,
+    /// Символизация стеков (`None` — кадры `модуль+смещение`).
+    pub(crate) symbols: Option<Arc<crate::symbols::ProfSymbols>>,
+    /// Переотображение префиксов путей исходников: `(с, на)`.
+    pub(crate) source_map: Vec<(String, String)>,
+    /// Версия [`Self::source_map`] (прочитанные исходники — по ней).
+    pub(crate) source_map_version: u64,
     /// Ошибки фоновых задач по видам.
     job_errors: [Option<String>; crate::jobs::KINDS],
     pub(crate) frames: FrameBar,
@@ -379,6 +387,10 @@ impl ProfState {
             compare: crate::compare_view::CompareView::default(),
             locks: crate::locks_view::LocksView::default(),
             memory: crate::memory_view::MemoryView::default(),
+            source: crate::source_view::SourceView::default(),
+            symbols: None,
+            source_map: Vec::new(),
+            source_map_version: 0,
             job_errors: Default::default(),
             frames: FrameBar::default(),
             minimap: Minimap::default(),
@@ -575,6 +587,120 @@ impl ProfState {
         self.set_view(ProfView::Memory);
     }
 
+    // ── Символы и исходники ─────────────────────────────────────────────
+
+    /// Символизация стеков: имена функций, `файл:строка` и встроенные
+    /// функции в видах «Память», «Стек / Исходник», подсказках таймлайна,
+    /// сообщениях, блокировках, «Выводах». `None` (по умолчанию) — кадры
+    /// `модуль+смещение`. Смена — имена запросятся заново (кэши видов
+    /// сверяются с экземпляром и поколением символов).
+    pub fn set_symbols(&mut self, symbols: Option<Arc<crate::symbols::ProfSymbols>>) {
+        let same = match (&self.symbols, &symbols) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            self.symbols = symbols;
+            self.jobs.cancel(crate::jobs::Kind::Hot);
+            self.job_errors[crate::jobs::Kind::Hot as usize] = None;
+        }
+    }
+
+    /// Символизация стеков панели.
+    #[must_use]
+    pub fn symbols(&self) -> Option<&Arc<crate::symbols::ProfSymbols>> {
+        self.symbols.as_ref()
+    }
+
+    /// Переотображение префиксов путей исходников для сборок с другой
+    /// машины: `(префикс в символах, каталог здесь)` — `C:\agent\build` →
+    /// `D:\src`, `/rustc/<hash>` → `…/lib/rustlib/src/rust`. Сравнение —
+    /// по границе компонента пути, разделители `\` и `/` равны, на
+    /// Windows без регистра. Файл ищется по переотображениям по порядку,
+    /// затем как записан.
+    pub fn set_source_path_map(&mut self, map: Vec<(String, String)>) {
+        if self.source_map != map {
+            self.source_map = map;
+            self.source_map_version += 1;
+        }
+    }
+
+    /// Переотображение путей исходников.
+    #[must_use]
+    pub fn source_path_map(&self) -> &[(String, String)] {
+        &self.source_map
+    }
+
+    /// Показать стек объекта в виде «Стек / Исходник» (вид открывается).
+    pub fn show_stack(&mut self, subject: crate::source_view::StackSubject) {
+        self.source.set_subject(Some(subject));
+        self.set_view(ProfView::Source);
+    }
+
+    /// Показать горячие стеки (откуда вызывается колсайт, пишутся
+    /// сообщения, ждут блокировку) в виде «Стек / Исходник»; объект,
+    /// показанный до этого, остаётся (его группа выделится).
+    pub fn show_hot_stacks(&mut self, query: crate::source_view::HotStacksQuery) {
+        self.source.set_hot(Some(query));
+        self.set_view(ProfView::Source);
+    }
+
+    /// Открыть файл исходника на строке `line` (без стека) в виде «Стек /
+    /// Исходник» — например, место колсайта [`crate::SourceLink`].
+    pub fn show_source(&mut self, file: &str, line: u32) {
+        self.source.set_manual(crate::symbols::SourcePos {
+            file: file.into(),
+            line,
+            column: None,
+        });
+        self.set_view(ProfView::Source);
+    }
+
+    /// Объект вида «Стек / Исходник».
+    #[must_use]
+    pub fn stack_subject(&self) -> Option<crate::source_view::StackSubject> {
+        self.source.subject()
+    }
+
+    /// Запрос горячих стеков вида «Стек / Исходник».
+    #[must_use]
+    pub fn hot_stacks_query(&self) -> Option<crate::source_view::HotStacksQuery> {
+        self.source.hot_query()
+    }
+
+    /// Последний результат горячих стеков.
+    #[must_use]
+    pub fn hot_stacks(&self) -> Option<&prof_core::analysis::HotStacks> {
+        self.source.hot()
+    }
+
+    /// Выбранная группа горячих стеков (id стека).
+    #[must_use]
+    pub fn selected_hot_stack(&self) -> Option<u32> {
+        self.source.selected_hot()
+    }
+
+    /// Стек, показанный видом «Стек / Исходник» на последнем кадре.
+    #[must_use]
+    pub fn shown_stack(&self) -> Option<u32> {
+        self.source.shown_stack()
+    }
+
+    /// Место исходника вида «Стек / Исходник»: файл (как в символах) и
+    /// строка.
+    #[must_use]
+    pub fn source_target(&self) -> Option<(&str, u32)> {
+        self.source.target().map(|p| (&*p.file, p.line))
+    }
+
+    /// Найденный на диске файл исходника цели (`None` — ещё читается или
+    /// не найден).
+    #[must_use]
+    pub fn source_path(&self) -> Option<&std::path::Path> {
+        self.source.source_path(self.source_map_version)
+    }
+
     /// Фоновые расчёты ещё идут (тесты, индикаторы приложения).
     #[must_use]
     pub fn analysis_busy(&self) -> bool {
@@ -639,6 +765,14 @@ impl ProfState {
                 Output::Memory(r) => {
                     self.memory.accept(r, d.took);
                     (Kind::Memory, None)
+                }
+                Output::Hot(r) => {
+                    self.source.accept_hot(r, d.took);
+                    (Kind::Hot, None)
+                }
+                Output::Source(r) => {
+                    self.source.accept_source(*r);
+                    (Kind::Source, None)
                 }
                 Output::Failed(kind, msg) => (kind, Some(msg)),
             };
@@ -966,6 +1100,7 @@ impl ProfState {
         self.compare.reset();
         self.locks.reset();
         self.memory.reset();
+        self.source.reset();
     }
 
     /// Ошибка последней задачи вида (паника анализа).

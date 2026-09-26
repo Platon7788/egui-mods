@@ -56,6 +56,10 @@ pub fn prof_view(
     let time = ui.input(|i| i.time);
     state.sync(capture, &cfg, theme, time);
     state.poll_jobs();
+    // Символы будят вьюпорт панели событием «готовы» (без таймера).
+    if let Some(s) = &state.symbols {
+        s.watch(ui.ctx());
+    }
     if !(rect.is_finite() && rect.width() >= 1.0 && rect.height() >= 1.0) {
         return ev;
     }
@@ -149,6 +153,7 @@ fn body(
             ProfView::Compare => &theme.s_view_compare,
             ProfView::Locks => &theme.s_view_locks,
             ProfView::Memory => &theme.s_view_memory,
+            ProfView::Source => &theme.s_view_source,
         };
         if let Some(t) = st.tabs.get_mut(tab_id)
             && t.title != want.as_ref()
@@ -229,5 +234,6 @@ fn body(
         ProfView::Compare => crate::compare_view::show(ui, id, bottom, cap, cfg, theme, st, ev),
         ProfView::Locks => crate::locks_view::show(ui, id, bottom, cap, cfg, theme, st, ev),
         ProfView::Memory => crate::memory_view::show(ui, id, bottom, cap, cfg, theme, st, ev),
+        ProfView::Source => crate::source_view::show(ui, id, bottom, cap, cfg, theme, st, ev),
     }
 }

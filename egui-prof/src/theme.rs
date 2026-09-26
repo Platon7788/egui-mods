@@ -167,6 +167,20 @@ pub struct ProfTheme {
     /// выделений, сводка «неизвестно из-за потерь» (текст, читаемый).
     pub mem_unknown: Color32,
 
+    // ── Стеки и исходник ────────────────────────────────────────────────
+    /// Фон строки исходника, на которую указывает кадр (вид «Стек /
+    /// Исходник»); текст таблицы (`table.fg`) на нём читается.
+    pub source_line_bg: Color32,
+    /// Счётчики на строках исходника (сколько раз строка в горячих стеках
+    /// выбора) — текст, читаемый на фонах таблицы.
+    pub source_count: Color32,
+    /// Встроенные (inline) кадры стека — текст, читаемый на фонах панели и
+    /// таблицы.
+    pub stack_inline: Color32,
+    /// Кадры без символов (`модуль+смещение`, причина — в подсказке) —
+    /// текст, читаемый на фонах панели и таблицы.
+    pub stack_unresolved: Color32,
+
     // ── Шрифты ──────────────────────────────────────────────────────────
     /// Подписи зон и флейм-графа.
     pub font_label: FontId,
@@ -644,6 +658,122 @@ pub struct ProfTheme {
     pub s_no_allocs: Cow<'static, str>,
     /// Нет стеков по фильтру.
     pub s_no_stacks: Cow<'static, str>,
+
+    // ── Стек / Исходник ─────────────────────────────────────────────────
+    /// Вкладка: стек выбранного объекта и исходник.
+    pub s_view_source: Cow<'static, str>,
+    /// Вид «Стек / Исходник» без выбора — как выбрать.
+    pub s_src_no_subject: Cow<'static, str>,
+    /// У объекта нет стека — как включить.
+    pub s_src_no_stack: Cow<'static, str>,
+    /// Заголовок: стек по id.
+    pub s_src_subject_stack: Cow<'static, str>,
+    /// Заголовок: стек зоны.
+    pub s_src_subject_zone: Cow<'static, str>,
+    /// Заголовок: стек сообщения.
+    pub s_src_subject_message: Cow<'static, str>,
+    /// Заголовок: стек ожидания блокировки.
+    pub s_src_subject_wait: Cow<'static, str>,
+    /// Заголовок: только файл исходника (без стека).
+    pub s_src_subject_file: Cow<'static, str>,
+    /// Объект ушёл из истории (удержание) или не найден.
+    pub s_src_gone: Cow<'static, str>,
+    /// Горячие стеки: откуда вызывается (меню, кнопки, заголовок).
+    pub s_hot_stacks: Cow<'static, str>,
+    /// Горячие стеки сообщений (заголовок).
+    pub s_hot_messages: Cow<'static, str>,
+    /// Горячие стеки ожиданий блокировок (заголовок).
+    pub s_hot_waits: Cow<'static, str>,
+    /// Горячих стеков нет (у событий нет стеков).
+    pub s_hot_none: Cow<'static, str>,
+    /// «со стеком» (доля событий со стеком).
+    pub s_hot_coverage: Cow<'static, str>,
+    /// «без стека» (событий без стека).
+    pub s_hot_without: Cow<'static, str>,
+    /// Меню / кнопка: стек зоны.
+    pub s_stack_of_zone: Cow<'static, str>,
+    /// Меню / кнопка: стек сообщения.
+    pub s_stack_of_message: Cow<'static, str>,
+    /// Меню / кнопка: стек ожидания.
+    pub s_stack_of_wait: Cow<'static, str>,
+    /// Кнопка: открыть в «Стек / Исходник».
+    pub s_open_stack: Cow<'static, str>,
+    /// Кнопка: открыть файл в IDE ([`crate::ProfEvents::source_jump`]).
+    pub s_open_in_ide: Cow<'static, str>,
+    /// Подсказка к кадру: двойной клик — в IDE.
+    pub s_ide_hint: Cow<'static, str>,
+    /// Подсказка к узлу дерева стеков: двойной клик — «Стек / Исходник».
+    pub s_open_stack_hint: Cow<'static, str>,
+    /// Колонки: функция кадра.
+    pub s_col_function: Cow<'static, str>,
+    /// Колонки: файл и строка кадра.
+    pub s_col_location: Cow<'static, str>,
+    /// Колонки: модуль кадра.
+    pub s_col_module: Cow<'static, str>,
+    /// Колонки: событий со стеком.
+    pub s_col_events: Cow<'static, str>,
+    /// Колонки: доля.
+    pub s_col_share: Cow<'static, str>,
+    /// Колонки: потоков.
+    pub s_col_threads: Cow<'static, str>,
+    /// Колонки: строка исходника (номер).
+    pub s_col_line: Cow<'static, str>,
+    /// Колонки: счётчик строки исходника.
+    pub s_col_hits: Cow<'static, str>,
+    /// Пометка встроенного кадра.
+    pub s_inline: Cow<'static, str>,
+    /// «ещё» (далее — число кадров стека).
+    pub s_stack_more: Cow<'static, str>,
+    /// «кадров» (после числа).
+    pub s_frames: Cow<'static, str>,
+    /// Подпись строки стека в подсказке («стек»).
+    pub s_stack: Cow<'static, str>,
+    /// Файл исходника не найден (далее путь).
+    pub s_src_not_found: Cow<'static, str>,
+    /// «Искали:» (далее пути поиска).
+    pub s_src_tried: Cow<'static, str>,
+    /// Подсказка: переотображение путей для сборок с другой машины.
+    pub s_src_map_hint: Cow<'static, str>,
+    /// У кадра нет файла (нет символов или строк).
+    pub s_src_no_file: Cow<'static, str>,
+    /// Исходник читается.
+    pub s_src_loading: Cow<'static, str>,
+    /// Файл больше предела просмотра.
+    pub s_src_too_big: Cow<'static, str>,
+    /// Счётчики строк — по горячим стекам.
+    pub s_src_counts_hot: Cow<'static, str>,
+    /// Счётчики строк — по одному стеку.
+    pub s_src_counts_stack: Cow<'static, str>,
+    /// «строка» (заголовок исходника).
+    pub s_src_line: Cow<'static, str>,
+    /// Символизация не подключена: кадры — `модуль+смещение`.
+    pub s_sym_off: Cow<'static, str>,
+    /// Символы в очереди (далее число адресов).
+    pub s_sym_pending: Cow<'static, str>,
+    /// Кадр ждёт символов.
+    pub s_sym_resolving: Cow<'static, str>,
+    /// Причина: файл модуля не найден.
+    pub s_sym_module_not_found: Cow<'static, str>,
+    /// Причина: файл модуля — другая сборка.
+    pub s_sym_module_mismatch: Cow<'static, str>,
+    /// Причина: PDB не найден.
+    pub s_sym_pdb_not_found: Cow<'static, str>,
+    /// Причина: PDB не совпадает с модулем.
+    pub s_sym_pdb_mismatch: Cow<'static, str>,
+    /// Причина: нет отладочной информации.
+    pub s_sym_no_debug_info: Cow<'static, str>,
+    /// Причина: нет символа по адресу.
+    pub s_sym_no_symbol: Cow<'static, str>,
+    /// Причина: адрес вне модулей записи.
+    pub s_sym_outside: Cow<'static, str>,
+    /// Причина: прочая ошибка (далее текст).
+    pub s_sym_error: Cow<'static, str>,
+    /// Имя — ближайший экспорт (может быть неточным).
+    pub s_sym_export: Cow<'static, str>,
+    /// У сообщения нет стека — как включить.
+    pub s_msg_no_stack: Cow<'static, str>,
+    /// У ожидания нет стека — как включить.
+    pub s_wait_no_stack: Cow<'static, str>,
 }
 
 impl Default for ProfTheme {
@@ -735,6 +865,11 @@ impl ProfTheme {
             ],
             mem_live: Color32::from_rgb(120, 180, 250),
             mem_unknown: Color32::from_rgb(225, 175, 95),
+
+            source_line_bg: Color32::from_rgb(70, 58, 22),
+            source_count: Color32::from_rgb(255, 196, 80),
+            stack_inline: Color32::from_rgb(140, 200, 250),
+            stack_unresolved: Color32::from_rgb(150, 152, 166),
 
             font_label: FontId::proportional(12.0),
             font_ui: FontId::proportional(13.0),
@@ -837,6 +972,11 @@ impl ProfTheme {
             mem_live: Color32::from_rgb(30, 95, 185),
             mem_unknown: Color32::from_rgb(145, 90, 0),
 
+            source_line_bg: Color32::from_rgb(255, 236, 170),
+            source_count: Color32::from_rgb(150, 88, 0),
+            stack_inline: Color32::from_rgb(30, 90, 175),
+            stack_unresolved: Color32::from_rgb(100, 102, 116),
+
             font_label: FontId::proportional(12.0),
             font_ui: FontId::proportional(13.0),
             font_small: FontId::proportional(11.0),
@@ -915,6 +1055,10 @@ impl ProfTheme {
             mem_pools: [c; 6],
             mem_live: c,
             mem_unknown: c,
+            source_line_bg: c,
+            source_count: c,
+            stack_inline: c,
+            stack_unresolved: c,
             font_label: FontId::proportional(12.0),
             font_ui: FontId::proportional(13.0),
             font_small: FontId::proportional(11.0),
@@ -1162,6 +1306,70 @@ impl ProfTheme {
             s_stack_in_tree: b("Стек в дереве"),
             s_no_allocs: b("Нет выделений по фильтру"),
             s_no_stacks: b("Нет стеков по фильтру"),
+
+            s_view_source: b("Стек / Исходник"),
+            s_src_no_subject: b(
+                "Выберите объект со стеком: зона (меню «Стек зоны»), сообщение, ожидание блокировки, выделение или утечка",
+            ),
+            s_src_no_stack: b(
+                "Стека нет: колсайт со стеком — profile_scope!(\"…\", callstack); сообщения и ожидания — CallstackConfig; выделения — prof_alloc::Config::callstack_depth",
+            ),
+            s_src_subject_stack: b("Стек"),
+            s_src_subject_zone: b("Зона"),
+            s_src_subject_message: b("Сообщение"),
+            s_src_subject_wait: b("Ожидание"),
+            s_src_subject_file: b("Исходник"),
+            s_src_gone: b("Объект ушёл из истории"),
+            s_hot_stacks: b("Стеки вызова"),
+            s_hot_messages: b("Стеки сообщений"),
+            s_hot_waits: b("Стеки ожиданий"),
+            s_hot_none: b("У событий нет стеков"),
+            s_hot_coverage: b("со стеком"),
+            s_hot_without: b("без стека"),
+            s_stack_of_zone: b("Стек зоны"),
+            s_stack_of_message: b("Стек сообщения"),
+            s_stack_of_wait: b("Стек ожидания"),
+            s_open_stack: b("Стек / Исходник"),
+            s_open_in_ide: b("Открыть в IDE"),
+            s_ide_hint: b("двойной клик — открыть в IDE"),
+            s_open_stack_hint: b("двойной клик — «Стек / Исходник»"),
+            s_col_function: b("Функция"),
+            s_col_location: b("Файл:строка"),
+            s_col_module: b("Модуль"),
+            s_col_events: b("Событий"),
+            s_col_share: b("Доля"),
+            s_col_threads: b("Потоков"),
+            s_col_line: b("Строка"),
+            s_col_hits: b("Раз"),
+            s_inline: b("inline"),
+            s_stack_more: b("ещё"),
+            s_frames: b("кадров"),
+            s_stack: b("стек"),
+            s_src_not_found: b("Файл исходника не найден"),
+            s_src_tried: b("Искали"),
+            s_src_map_hint: b(
+                "Сборка с другой машины — задайте переотображение путей (ProfState::set_source_path_map)",
+            ),
+            s_src_no_file: b("У кадра нет файла исходника (нет символов или строк)"),
+            s_src_loading: b("Загрузка исходника…"),
+            s_src_too_big: b("Файл больше предела просмотра"),
+            s_src_counts_hot: b("счётчики — горячие стеки"),
+            s_src_counts_stack: b("счётчики — стек"),
+            s_src_line: b("строка"),
+            s_sym_off: b("символизация выключена: кадры — модуль+смещение"),
+            s_sym_pending: b("символы: в очереди"),
+            s_sym_resolving: b("символ загружается…"),
+            s_sym_module_not_found: b("Файл модуля не найден"),
+            s_sym_module_mismatch: b("Файл модуля — другая сборка (размер образа)"),
+            s_sym_pdb_not_found: b("PDB не найден"),
+            s_sym_pdb_mismatch: b("PDB не совпадает с модулем (GUID/age)"),
+            s_sym_no_debug_info: b("Нет отладочной информации"),
+            s_sym_no_symbol: b("Нет символа по адресу"),
+            s_sym_outside: b("Адрес вне модулей записи"),
+            s_sym_error: b("Ошибка символов"),
+            s_sym_export: b("имя — ближайший экспорт (может быть неточным)"),
+            s_msg_no_stack: b("Стека нет: CallstackConfig::messages (уровень сообщений со стеком)"),
+            s_wait_no_stack: b("Стека нет: CallstackConfig::lock_waits"),
         }
     }
 

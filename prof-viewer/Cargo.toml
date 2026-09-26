@@ -28,5 +28,13 @@ image          = { version = "0.25", default-features = false, features = ["png"
 [target.'cfg(windows)'.dependencies]
 prof-shm = { path = "../../useful-lib/prof-shm" }
 
+[dev-dependencies]
+egui-test-rig = { path = "../egui-test-rig" }
+
+[features]
+# Загрузка PDB с symbol server (сеть). Без фичи переключатель «Symbol
+# server» в «Пути символов…» недоступен; с фичей — выключен по умолчанию.
+symbol-server = ["egui-prof/symbol-server"]
+
 [lints]
 workspace = true

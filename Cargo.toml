@@ -77,3 +77,11 @@ op_ref                    = "allow"
 lto           = "thin"
 codegen-units = 1
 strip         = "symbols"
+
+# Release с отладочной информацией (PDB рядом с exe, без strip): имена
+# функций в стеках `egui-prof` / `prof-viewer` —
+# `cargo run -p egui-prof --profile release-pdb --example prof-demo`.
+[profile.release-pdb]
+inherits = "release"
+debug    = "limited"
+strip    = "none"
