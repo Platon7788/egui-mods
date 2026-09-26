@@ -14,21 +14,32 @@
 //!   откуда пишутся сообщения, где ждут блокировку — группы по стеку
 //!   (событий, всего, макс, потоков, доля) считаются в фоне
 //!   ([`crate::jobs`], `Kind::Hot`); клик — стек группы в списке кадров.
-//! - **Исходник**: файл кадра читается с диска в фоне (`Kind::Source`) —
-//!   как записан в символах и с переотображением префикса путей
-//!   ([`crate::ProfState::set_source_path_map`], сборки с другой машины);
-//!   таблица строк виртуальная (`O(видимых строк)`), моноширинный шрифт,
-//!   номера строк, строка кадра подсвечена и прокручена в центр; счётчики
-//!   на строках — сколько раз `файл:строка` встречается в горячих стеках
-//!   выбора (по числу событий), иначе — в показанном стеке. Файл не найден
-//!   — заглушка с путями поиска.
+//! - **Исходник**: файл кадра читается с диска своим потоком на файл
+//!   ([`SourceReader`], не очередью анализа: недоступный диск не держит
+//!   другие виды) — с переотображением префикса путей
+//!   ([`crate::ProfState::set_source_path_map`], сборки с другой машины) и
+//!   как записан в символах. Путь из данных записи — сетевой (UNC) или
+//!   устройство — не читается (SMB/NTLM по щелчку в чужом стеке), если
+//!   приложение не разрешило ([`crate::ProfState::set_allow_remote_sources`]).
+//!   Размер проверяется по открытому дескриптору и ограничен при чтении;
+//!   разметка строк — потоком по смещениям; кэш прочитанных — по байтам.
+//!   Таблица строк виртуальная (`O(видимых строк)`), моноширинный шрифт,
+//!   номера строк, строка кадра подсвечена и прокручена в центр; очень
+//!   длинная строка обрезается при показе. Счётчики на строках — в скольких
+//!   событиях горячих стеков выбора встречается `файл:строка` (рекурсия
+//!   считается один раз на стек), иначе — в показанном стеке. Файл не
+//!   найден — заглушка с путями поиска.
 //! - **IDE**: двойной клик по кадру или строке, кнопка «Открыть в IDE» —
-//!   событие [`crate::ProfEvents::source_jump`].
+//!   событие [`crate::ProfEvents::source_jump`] — только для файла,
+//!   найденного на диске (канонический путь обычного файла).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::io::Read as _;
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 use egui::{Id, Rect, RichText, Ui, UiBuilder, pos2, vec2};
@@ -46,7 +57,7 @@ use crate::config::ProfConfig;
 use crate::events::{ProfEvents, SourceJump};
 use crate::fmt::write_duration;
 use crate::insights_view::placeholder;
-use crate::jobs::{HotJob, HotOut, Kind, Request, SourceJob, SourceOut};
+use crate::jobs::{HotJob, HotOut, Kind, Request};
 use crate::state::ProfState;
 use crate::symbols::{Names, SourcePos, StackLine, expand, hover_hint, names_key, stack_text};
 use crate::theme::ProfTheme;
@@ -57,10 +68,18 @@ pub(crate) type LineCounts = HashMap<Arc<str>, HashMap<u32, u64>>;
 
 /// Файл исходника больше — не показывается.
 const MAX_SOURCE_BYTES: u64 = 64 << 20;
-/// Горячих стеков для счётчиков строк не больше (самые тяжёлые).
+/// Горячих стеков для счётчиков строк не больше (группы с наибольшим
+/// числом событий — счётчики тоже по событиям).
 const MAX_COUNTED_STACKS: usize = 4096;
-/// Прочитанных исходников в памяти вида.
-const SOURCE_CACHE: usize = 6;
+/// Прочитанные исходники в памяти вида — не больше стольких байт текста
+/// (текущий файл остаётся всегда).
+const SOURCE_CACHE_BYTES: usize = 96 << 20;
+/// Потоков чтения исходников одновременно (зависший на медленном диске
+/// поток не множит новые без предела).
+const MAX_READERS: usize = 4;
+/// Строка исходника длиннее — обрезается при показе (байт; раскладка
+/// каждого кадра — `O(показанного)`).
+pub(crate) const MAX_SHOWN_LINE: usize = 2048;
 /// Кадров в подписи группы горячих стеков.
 const HOT_LABEL_FRAMES: usize = 3;
 /// Ширина табуляции при показе.
@@ -120,8 +139,11 @@ pub enum HotStacksQuery {
 /// Прочитанный файл исходника: текст (табуляции развёрнуты) и строки.
 #[derive(Debug)]
 pub(crate) struct SourceFile {
-    /// Найденный путь.
+    /// Найденный путь (кандидат, как искали).
     pub path: PathBuf,
+    /// Канонический путь найденного файла для IDE (`None` — не получен или
+    /// сетевой/устройство без разрешения: переход в IDE недоступен).
+    pub canonical: Option<PathBuf>,
     text: String,
     /// Строки: `[начало, конец)` в `text`.
     lines: Vec<(u32, u32)>,
@@ -129,17 +151,19 @@ pub(crate) struct SourceFile {
 
 impl SourceFile {
     /// Разобрать байты файла: UTF-8 (с заменой ошибок), без BOM, `\r\n` и
-    /// `\n`, табуляции — пробелами до ширины [`TAB`].
+    /// `\n`, табуляции — пробелами до ширины [`TAB`]. Строки размечаются
+    /// потоком (смещения в тексте), без промежуточного списка срезов.
     pub(crate) fn parse(path: PathBuf, bytes: &[u8]) -> Self {
         let raw = String::from_utf8_lossy(bytes);
         let raw = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
         let mut text = String::with_capacity(raw.len());
         let mut lines = Vec::new();
-        let mut parts: Vec<&str> = raw.split('\n').collect();
-        if parts.len() > 1 && parts.last().is_some_and(|l| l.is_empty()) {
-            parts.pop();
-        }
-        for part in parts {
+        let mut parts = raw.split('\n').peekable();
+        while let Some(part) = parts.next() {
+            // Завершающий `\n` не начинает пустую строку.
+            if part.is_empty() && parts.peek().is_none() && !lines.is_empty() {
+                break;
+            }
             let line = part.strip_suffix('\r').unwrap_or(part);
             let start = text.len();
             let mut col = 0usize;
@@ -153,10 +177,20 @@ impl SourceFile {
                     col += 1;
                 }
             }
-            #[allow(clippy::cast_possible_truncation)] // файл ≤ MAX_SOURCE_BYTES
-            lines.push((start as u32, text.len() as u32));
+            let at = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+            lines.push((at(start), at(text.len())));
         }
-        Self { path, text, lines }
+        Self {
+            path,
+            canonical: None,
+            text,
+            lines,
+        }
+    }
+
+    /// Байт текста в памяти (кэш видов считает по ним).
+    pub(crate) fn bytes(&self) -> usize {
+        self.text.len() + self.lines.len() * std::mem::size_of::<(u32, u32)>()
     }
 
     /// Строк.
@@ -168,7 +202,22 @@ impl SourceFile {
     pub(crate) fn line(&self, i: usize) -> &str {
         self.lines
             .get(i)
-            .map_or("", |&(a, b)| &self.text[a as usize..b as usize])
+            .and_then(|&(a, b)| self.text.get(a as usize..b as usize))
+            .unwrap_or("")
+    }
+
+    /// Строка `i` для показа: не длиннее [`MAX_SHOWN_LINE`] байт (по
+    /// границе символа) и признак обрезки.
+    pub(crate) fn shown_line(&self, i: usize) -> (&str, bool) {
+        let l = self.line(i);
+        if l.len() <= MAX_SHOWN_LINE {
+            return (l, false);
+        }
+        let mut cut = MAX_SHOWN_LINE;
+        while !l.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        (&l[..cut], true)
     }
 }
 
@@ -177,30 +226,233 @@ impl SourceFile {
 pub(crate) enum SourceError {
     /// Ни один путь не существует.
     NotFound(Vec<PathBuf>),
+    /// Путь из данных — сетевой или устройство; не читался.
+    Remote(PathBuf),
     /// Файл больше [`MAX_SOURCE_BYTES`].
     TooBig(PathBuf, u64),
     /// Ошибка чтения.
     Io(PathBuf, String),
 }
 
-/// Прочитать первый существующий файл из кандидатов (поток задач).
-pub(crate) fn load_source(candidates: &[PathBuf]) -> Result<Arc<SourceFile>, SourceError> {
-    for p in candidates {
-        let Ok(meta) = std::fs::metadata(p) else {
+/// Кандидат пути исходника.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Candidate {
+    pub path: PathBuf,
+    /// Путь пришёл из данных записи (как записан в символах), а не из
+    /// переотображения пользователя: сетевой путь или устройство без
+    /// разрешения не открывается.
+    pub from_data: bool,
+}
+
+/// Зарезервированные имена устройств Windows (`CON`, `NUL.txt`, …).
+fn is_dos_device_name(name: &std::ffi::OsStr) -> bool {
+    let name = name.to_string_lossy();
+    let stem = name.split('.').next().unwrap_or("").trim_end();
+    let upper = stem.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" | "CLOCK$"
+    ) || ((upper.starts_with("COM") || upper.starts_with("LPT"))
+        && upper.len() == 4
+        && upper.as_bytes()[3].is_ascii_digit())
+}
+
+/// Путь сетевой (UNC `\\сервер\share`, `\\?\UNC\…`) или устройство
+/// (`\\.\…`, `\\?\GLOBALROOT…`, имя устройства DOS): открытие такого
+/// пути из чужих данных — сетевой запрос (SMB, NTLM) или обращение к
+/// устройству. Проверка — только по тексту пути, без обращения к диску.
+pub(crate) fn is_remote_or_device(path: &Path) -> bool {
+    let s = path.as_os_str().to_string_lossy();
+    if cfg!(windows) || s.contains('\\') {
+        let b = s.as_bytes();
+        // `\\`, `//`, `\/`… — UNC и пространства имён NT.
+        let sep = |c: u8| c == b'\\' || c == b'/';
+        if b.len() >= 2 && sep(b[0]) && sep(b[1]) {
+            // Единственное исключение — локальный диск `\\?\C:\`.
+            let local_verbatim = b.len() >= 6
+                && b[2] == b'?'
+                && sep(b[3])
+                && b[4].is_ascii_alphabetic()
+                && b[5] == b':';
+            return !local_verbatim;
+        }
+    }
+    for c in path.components() {
+        match c {
+            Component::Prefix(p) => match p.kind() {
+                Prefix::Disk(_) | Prefix::VerbatimDisk(_) => {}
+                _ => return true,
+            },
+            Component::Normal(n) if cfg!(windows) && is_dos_device_name(n) => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Канонический путь для внешних программ (IDE): без `\\?\` у локального
+/// диска; сетевой — `None`, если не разрешено.
+pub(crate) fn canonical_for_ide(path: &Path, allow_remote: bool) -> Option<PathBuf> {
+    let c = std::fs::canonicalize(path).ok()?;
+    let s = c.to_string_lossy();
+    let plain = match s.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        Some(rest) if rest.starts_with("UNC\\") => PathBuf::from(format!(r"\\{}", &rest[4..])),
+        _ => c.clone(),
+    };
+    if !allow_remote && is_remote_or_device(&plain) {
+        return None;
+    }
+    Some(plain)
+}
+
+/// Прочитать первый существующий обычный файл из кандидатов (поток
+/// чтения). Размер проверяется по открытому дескриптору, чтение ограничено
+/// пределом (файл, растущий между проверкой и чтением, не обходит его).
+pub(crate) fn load_source(
+    candidates: &[Candidate],
+    allow_remote: bool,
+) -> Result<Arc<SourceFile>, SourceError> {
+    let mut remote = None;
+    for c in candidates {
+        let p = &c.path;
+        if c.from_data && !allow_remote && is_remote_or_device(p) {
+            remote.get_or_insert_with(|| p.clone());
             continue;
+        }
+        // Не обычный файл (каталог, FIFO, устройство) — не открывать:
+        // открытие FIFO на чтение ждало бы писателя.
+        if !std::fs::metadata(p).is_ok_and(|m| m.is_file()) {
+            continue;
+        }
+        let read = || -> std::io::Result<Result<Vec<u8>, u64>> {
+            let f = std::fs::File::open(p)?;
+            let meta = f.metadata()?;
+            if !meta.is_file() {
+                return Err(std::io::Error::other("не обычный файл"));
+            }
+            if meta.len() > MAX_SOURCE_BYTES {
+                return Ok(Err(meta.len()));
+            }
+            let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
+            f.take(MAX_SOURCE_BYTES + 1).read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > MAX_SOURCE_BYTES {
+                return Ok(Err(bytes.len() as u64));
+            }
+            Ok(Ok(bytes))
         };
-        if !meta.is_file() {
-            continue;
-        }
-        if meta.len() > MAX_SOURCE_BYTES {
-            return Err(SourceError::TooBig(p.clone(), meta.len()));
-        }
-        return match std::fs::read(p) {
-            Ok(bytes) => Ok(Arc::new(SourceFile::parse(p.clone(), &bytes))),
+        return match read() {
+            Ok(Ok(bytes)) => {
+                let mut f = SourceFile::parse(p.clone(), &bytes);
+                drop(bytes);
+                f.canonical = canonical_for_ide(p, allow_remote || !c.from_data);
+                Ok(Arc::new(f))
+            }
+            Ok(Err(n)) => Err(SourceError::TooBig(p.clone(), n)),
             Err(e) => Err(SourceError::Io(p.clone(), e.to_string())),
         };
     }
-    Err(SourceError::NotFound(candidates.to_vec()))
+    match remote {
+        Some(p) => Err(SourceError::Remote(p)),
+        None => Err(SourceError::NotFound(
+            candidates.iter().map(|c| c.path.clone()).collect(),
+        )),
+    }
+}
+
+/// Задача чтения исходника.
+#[derive(Clone, Debug)]
+pub(crate) struct SourceJob {
+    /// Файл, как записан в символах (ключ).
+    pub file: Arc<str>,
+    /// Версия переотображения путей, по которой построены кандидаты.
+    pub map_version: u64,
+    pub candidates: Vec<Candidate>,
+    /// Разрешены сетевые пути и устройства из данных.
+    pub allow_remote: bool,
+}
+
+/// Результат чтения исходника.
+#[derive(Debug)]
+pub(crate) struct SourceOut {
+    pub file: Arc<str>,
+    pub map_version: u64,
+    pub result: Result<Arc<SourceFile>, SourceError>,
+}
+
+/// Чтение исходников: свой внутренний поток (`prof_core::mem`) на файл,
+/// не очередь анализа — файл на недоступном диске или медленной сети
+/// держит только свой поток, другие виды и следующие файлы считаются.
+/// Готовый файл будит вьюпорт, откуда его просили. Одновременно — не
+/// больше [`MAX_READERS`] потоков: остальные запросы ждут, пока освободится
+/// место (по событию «файл прочитан»).
+#[derive(Debug)]
+pub(crate) struct SourceReader {
+    tx: Sender<SourceOut>,
+    rx: Receiver<SourceOut>,
+    /// Потоков чтения, ещё не отдавших результат (и пробуждение).
+    in_flight: Arc<AtomicUsize>,
+}
+
+impl Default for SourceReader {
+    fn default() -> Self {
+        let (tx, rx) = channel();
+        Self {
+            tx,
+            rx,
+            in_flight: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+}
+
+impl SourceReader {
+    /// Начать чтение; `false` — потоков уже [`MAX_READERS`], позже.
+    pub(crate) fn start(&self, ctx: &egui::Context, job: SourceJob) -> bool {
+        if self.in_flight.load(Ordering::Acquire) >= MAX_READERS {
+            return false;
+        }
+        self.in_flight.fetch_add(1, Ordering::AcqRel);
+        let (tx, n) = (self.tx.clone(), Arc::clone(&self.in_flight));
+        let (ctx, viewport) = (ctx.clone(), ctx.viewport_id());
+        let (file, map_version) = (job.file.clone(), job.map_version);
+        let spawned = prof_core::mem::spawn_internal(
+            std::thread::Builder::new().name("egui-prof-source".into()),
+            move || {
+                let run =
+                    std::panic::AssertUnwindSafe(|| load_source(&job.candidates, job.allow_remote));
+                let result = std::panic::catch_unwind(run)
+                    .unwrap_or_else(|_| Err(SourceError::Io(PathBuf::new(), "panic".to_owned())));
+                let _ = tx.send(SourceOut {
+                    file: job.file,
+                    map_version: job.map_version,
+                    result,
+                });
+                ctx.request_repaint_of(viewport);
+                // Последним: «нет потоков» значит «результат отдан и
+                // пробуждение заказано».
+                n.fetch_sub(1, Ordering::AcqRel);
+            },
+        );
+        if let Err(e) = spawned {
+            self.in_flight.fetch_sub(1, Ordering::AcqRel);
+            let _ = self.tx.send(SourceOut {
+                file,
+                map_version,
+                result: Err(SourceError::Io(PathBuf::new(), e.to_string())),
+            });
+        }
+        true
+    }
+
+    /// Потоков чтения ещё работает.
+    pub(crate) fn in_flight(&self) -> usize {
+        self.in_flight.load(Ordering::Acquire)
+    }
+
+    /// Готовые результаты.
+    fn poll(&self) -> impl Iterator<Item = SourceOut> + '_ {
+        self.rx.try_iter()
+    }
 }
 
 /// Путь в сравнимом виде: `/` вместо `\`, на Windows — без регистра.
@@ -239,26 +491,42 @@ fn strip_dir_prefix<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
 }
 
 /// Кандидаты пути исходника: переотображения префикса (по порядку), затем
-/// путь как записан. Дубликаты убраны.
-pub(crate) fn source_candidates(file: &str, map: &[(String, String)]) -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = Vec::new();
+/// путь как записан. Дубликаты убраны. Остаток пути после префикса — из
+/// данных: компонент `..`, `.` или с `:` (диск, поток NTFS) делает
+/// переотображение недействительным — выйти из каталога пользователя им
+/// нельзя.
+pub(crate) fn source_candidates(file: &str, map: &[(String, String)]) -> Vec<Candidate> {
+    let mut out: Vec<Candidate> = Vec::new();
     for (from, to) in map {
         if to.trim().is_empty() {
             continue;
         }
         if let Some(rest) = strip_dir_prefix(file, from.trim()) {
+            let parts: Vec<&str> = rest.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
+            if parts
+                .iter()
+                .any(|s| *s == ".." || *s == "." || s.contains(':'))
+            {
+                continue;
+            }
             let mut p = PathBuf::from(to.trim());
-            for part in rest.split(['/', '\\']).filter(|s| !s.is_empty()) {
+            for part in parts {
                 p.push(part);
             }
-            if !out.contains(&p) {
-                out.push(p);
+            if !out.iter().any(|c| c.path == p) {
+                out.push(Candidate {
+                    path: p,
+                    from_data: false,
+                });
             }
         }
     }
     let p = PathBuf::from(file);
-    if !out.contains(&p) {
-        out.push(p);
+    if !out.iter().any(|c| c.path == p) {
+        out.push(Candidate {
+            path: p,
+            from_data: true,
+        });
     }
     out
 }
@@ -333,41 +601,84 @@ fn lock_name_stacks(cap: &Capture, lock: LocationId, range: TimeRange) -> HotSta
     out
 }
 
-/// Счётчики строк: каждый кадр каждого горячего стека (и его встроенные
-/// функции) добавляет число событий группы своей строке. Символы —
-/// синхронно (поток задач), по адресу один раз.
-fn line_counts(cap: &Capture, sym: &prof_symbols::Symbolizer, hot: &HotStacks) -> LineCounts {
+/// Сколько горячих стеков учтено в счётчиках строк.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Counted {
+    /// Групп учтено.
+    pub groups: usize,
+    /// Групп всего.
+    pub of_groups: usize,
+    /// Событий в учтённых группах.
+    pub events: u64,
+    /// Событий со стеком всего.
+    pub of_events: u64,
+}
+
+impl Counted {
+    /// Учтены не все группы.
+    pub(crate) fn partial(&self) -> bool {
+        self.groups < self.of_groups
+    }
+}
+
+/// Счётчики строк: `файл:строка` получает число событий группы, если
+/// встречается в её стеке (кадр или встроенная функция) — **один раз на
+/// группу**: рекурсия (строка на нескольких кадрах) не умножает события.
+/// Учитываются [`MAX_COUNTED_STACKS`] групп с наибольшим числом событий
+/// (счётчик — тоже по событиям). Символы — синхронно (поток задач), по
+/// адресу один раз.
+fn line_counts(
+    cap: &Capture,
+    sym: &prof_symbols::Symbolizer,
+    hot: &HotStacks,
+) -> (LineCounts, Counted) {
     let names = prof_symbols::CaptureSymbols::new(cap, sym);
     let mut memo: HashMap<u64, Option<Arc<prof_symbols::Frame>>> = HashMap::new();
     let mut out = LineCounts::new();
-    let mut add = |file: &Option<Arc<str>>, line: Option<u32>, n: u64| {
-        if let (Some(file), Some(line)) = (file, line) {
-            *out.entry(file.clone())
-                .or_default()
-                .entry(line)
-                .or_default() += n;
-        }
+    // Самые частые группы: счётчики — по событиям.
+    let mut order: Vec<usize> = (0..hot.rows.len()).collect();
+    order.sort_by(|&a, &b| {
+        let (x, y) = (&hot.rows[a], &hot.rows[b]);
+        y.count.cmp(&x.count).then(x.stack.cmp(&y.stack))
+    });
+    order.truncate(MAX_COUNTED_STACKS);
+    let mut counted = Counted {
+        groups: order.len(),
+        of_groups: hot.rows.len(),
+        events: 0,
+        of_events: hot.rows.iter().map(|r| r.count).sum(),
     };
-    for row in hot.rows.iter().take(MAX_COUNTED_STACKS) {
+    let mut seen: HashSet<(Arc<str>, u32)> = HashSet::new();
+    for i in order {
+        let row = &hot.rows[i];
+        counted.events += row.count;
+        seen.clear();
         for &a in cap.callstack(row.stack).unwrap_or(&[]) {
             let f = memo
                 .entry(a)
                 .or_insert_with(|| names.resolve(a).and_then(|(_, r)| r.ok()));
-            if let Some(f) = f {
-                add(&f.file, f.line, row.count);
-                for i in &f.inlined {
-                    add(&i.file, i.line, row.count);
+            let Some(f) = f else { continue };
+            let places = std::iter::once((&f.file, f.line))
+                .chain(f.inlined.iter().map(|i| (&i.file, i.line)));
+            for (file, line) in places {
+                if let (Some(file), Some(line)) = (file, line)
+                    && seen.insert((file.clone(), line))
+                {
+                    *out.entry(file.clone())
+                        .or_default()
+                        .entry(line)
+                        .or_default() += row.count;
                 }
             }
         }
     }
-    out
+    (out, counted)
 }
 
 /// Задача горячих стеков (поток задач).
 pub(crate) fn hot_job(cap: &Capture, job: &HotJob) -> HotOut {
     let hot = hot_stacks(cap, job.query, job.range);
-    let lines = job
+    let (lines, counted) = job
         .symbolizer
         .as_deref()
         .map(|s| line_counts(cap, s, &hot))
@@ -376,6 +687,7 @@ pub(crate) fn hot_job(cap: &Capture, job: &HotJob) -> HotOut {
         query: job.query,
         hot,
         lines,
+        counted,
     }
 }
 
@@ -567,7 +879,8 @@ pub(crate) struct SourceView {
     shown_stack: u32,
     /// Строки показанного стека.
     lines: Vec<StackLine>,
-    lines_key: Option<(u32, (u64, u64))>,
+    /// Ключ строк: стек, имена, служебные спрятаны.
+    lines_key: Option<(u32, (u64, u64), bool)>,
     lines_rows: Vec<usize>,
     lines_version: u64,
     frame_table: TableState,
@@ -579,9 +892,13 @@ pub(crate) struct SourceView {
 
     /// Место, которое показывает исходник.
     target: Option<SourcePos>,
-    /// Прочитанные исходники (последние — первыми).
+    /// Прочитанные исходники (последние — первыми), не больше
+    /// [`SOURCE_CACHE_BYTES`] текста.
     files: Vec<Loaded>,
+    /// Файл цели читается (ключ запроса).
     source_requested: Option<(Arc<str>, u64)>,
+    /// Потоки чтения исходников.
+    reader: SourceReader,
     src_rows: Vec<u32>,
     /// Файл, для которого собраны `src_rows` (путь найденного).
     src_rows_for: Option<PathBuf>,
@@ -643,6 +960,8 @@ impl SourceView {
     }
 
     /// Забыть объект и результаты (другой захват); область остаётся.
+    /// Идущее чтение исходника забывается: его результат (если придёт)
+    /// ляжет в кэш, но вид не ждёт его вечно.
     pub(crate) fn reset(&mut self) {
         self.set_subject(None);
         self.lines.clear();
@@ -650,6 +969,25 @@ impl SourceView {
         self.lines_version += 1;
         self.shown_stack = 0;
         self.counts_key = None;
+        self.source_requested = None;
+    }
+
+    /// Исходник цели ещё читается.
+    pub(crate) fn source_busy(&self) -> bool {
+        self.source_requested.is_some()
+    }
+
+    /// Потоки чтения всё отдали (и заказали пробуждение).
+    pub(crate) fn source_quiescent(&self) -> bool {
+        self.reader.in_flight() == 0
+    }
+
+    /// Принять прочитанные исходники (начало кадра).
+    pub(crate) fn poll_sources(&mut self) {
+        let done: Vec<SourceOut> = self.reader.poll().collect();
+        for out in done {
+            self.accept_source(out);
+        }
     }
 
     pub(crate) fn subject(&self) -> Option<StackSubject> {
@@ -672,6 +1010,10 @@ impl SourceView {
         (self.shown_stack != 0).then_some(self.shown_stack)
     }
 
+    pub(crate) fn line_hits(&self, line: u32) -> Option<u64> {
+        self.counts.get(&line).copied()
+    }
+
     pub(crate) fn target(&self) -> Option<&SourcePos> {
         self.target.as_ref()
     }
@@ -683,6 +1025,12 @@ impl SourceView {
             Ok(f) => Some(&f.path),
             Err(_) => None,
         }
+    }
+
+    /// Канонический путь прочитанного файла для IDE.
+    fn ide_path(&self, file: &Arc<str>, map_version: u64) -> Option<&Path> {
+        let f = self.loaded(file, map_version)?.result.as_ref().ok()?;
+        f.canonical.as_deref()
     }
 
     fn loaded(&self, file: &Arc<str>, map_version: u64) -> Option<&Loaded> {
@@ -712,6 +1060,9 @@ impl SourceView {
     }
 
     pub(crate) fn accept_source(&mut self, out: SourceOut) {
+        if self.source_requested.as_ref() == Some(&(out.file.clone(), out.map_version)) {
+            self.source_requested = None;
+        }
         self.files
             .retain(|l| !(l.file == out.file && l.map_version == out.map_version));
         self.files.insert(
@@ -722,7 +1073,17 @@ impl SourceView {
                 result: out.result,
             },
         );
-        self.files.truncate(SOURCE_CACHE);
+        // Кэш — по байтам: первый (только что прочитанный) остаётся всегда.
+        let mut total = 0usize;
+        let mut keep = 0usize;
+        for (i, l) in self.files.iter().enumerate() {
+            total += l.result.as_ref().map_or(0, |f| f.bytes());
+            if i > 0 && total > SOURCE_CACHE_BYTES {
+                break;
+            }
+            keep = i + 1;
+        }
+        self.files.truncate(keep);
         self.scroll_pending = true;
     }
 
@@ -953,9 +1314,21 @@ impl TableRowCtx<SrcCtx<'_>> for u32 {
             1 => {
                 let _ = write!(out, "{line}");
             }
-            2 => out.push_str(ctx.file.line(*self as usize)),
+            2 => {
+                let (line, cut) = ctx.file.shown_line(*self as usize);
+                out.push_str(line);
+                if cut {
+                    out.push('…');
+                }
+            }
             _ => {}
         }
+    }
+
+    fn hover_text(&self, ctx: &SrcCtx<'_>, col: usize) -> Option<String> {
+        let full = ctx.file.line(*self as usize);
+        (col == 2 && full.len() > MAX_SHOWN_LINE)
+            .then(|| format!("{} {}", ctx.theme.s_src_line_cut, full.chars().count()))
     }
 
     fn row_style(&self, ctx: &SrcCtx<'_>) -> Option<RowStyle> {
@@ -1036,12 +1409,14 @@ pub(crate) fn show(
     ev: &mut ProfEvents,
 ) {
     let symbols = st.symbols.clone();
-    let names = Names::new(cap, symbols.as_deref());
+    let names = Names::new(cap, symbols.as_deref()).show_internal(st.show_internal);
     let nkey = names_key(symbols.as_deref());
     let now = st.now_time;
     let window = st.window();
     let follow = st.follow;
     let map_version = st.source_map_version;
+    let allow_remote = st.allow_remote_sources;
+    let hide = names.hides_internal();
     let dragging = ui.ctx().input(|i| i.pointer.any_down());
 
     // Горячие стеки: запрос — смена запроса/области/символов сразу, новые
@@ -1118,8 +1493,8 @@ pub(crate) fn show(
             v.hot_table.scroll_to_row(i);
         }
     }
-    if v.lines_key != Some((stack, nkey)) {
-        v.lines_key = Some((stack, nkey));
+    if v.lines_key != Some((stack, nkey, hide)) {
+        v.lines_key = Some((stack, nkey, hide));
         expand(&names, names.frames(stack), &mut v.lines);
         v.lines_rows = (0..v.lines.len()).collect();
         v.lines_version += 1;
@@ -1148,22 +1523,26 @@ pub(crate) fn show(
         }
     }
 
-    // Исходник цели: прочитать в фоне, если ещё нет.
+    // Исходник цели: прочитать своим потоком, если ещё нет (потоков
+    // чтения заняты все — повтор по событию «файл прочитан»).
     if let Some(pos) = v.target.clone()
         && v.loaded(&pos.file, map_version).is_none()
         && v.source_requested.as_ref() != Some(&(pos.file.clone(), map_version))
     {
-        v.source_requested = Some((pos.file.clone(), map_version));
         let job = SourceJob {
             candidates: source_candidates(&pos.file, &st.source_map),
-            file: pos.file,
+            file: pos.file.clone(),
             map_version,
+            allow_remote,
         };
-        st.submit_job(ui.ctx(), cap, Request::Source(Box::new(job)));
+        if v.reader.start(ui.ctx(), job) {
+            v.source_requested = Some((pos.file, map_version));
+        }
     }
 
     let mut act: Option<Act> = None;
     let hot_failed = st.job_error(Kind::Hot).map(str::to_owned);
+    let show_internal = &mut st.show_internal;
     let v = &mut st.source;
 
     // ── Шапка ──
@@ -1191,10 +1570,20 @@ pub(crate) fn show(
                         act = Some(Act::Copy(stack));
                     }
                 }
-                if let Some(pos) = v.target.clone()
-                    && ui.button(theme.s_open_in_ide.as_ref()).clicked()
+                if let Some(pos) = v.target.clone() {
+                    let found = v.ide_path(&pos.file, map_version).is_some();
+                    let b = ui
+                        .add_enabled(found, egui::Button::new(theme.s_open_in_ide.as_ref()))
+                        .on_disabled_hover_text(theme.s_ide_needs_file.as_ref());
+                    if b.clicked() {
+                        act = Some(Act::Jump(pos));
+                    }
+                }
+                if ui
+                    .checkbox(show_internal, theme.s_show_internal.as_ref())
+                    .changed()
                 {
-                    act = Some(Act::Jump(pos));
+                    ui.ctx().request_repaint();
                 }
                 if v.hot_query.is_some() {
                     ui.separator();
@@ -1281,38 +1670,29 @@ pub(crate) fn show(
             &mut act,
         );
     }
-    source_ui(
-        ui,
-        id,
-        right,
-        theme,
-        &names,
-        map_version,
-        st.jobs.busy(Kind::Source),
-        v,
-        &mut act,
-    );
+    let busy = v.source_busy();
+    source_ui(ui, id, right, theme, &names, map_version, busy, v, &mut act);
 
     match act {
         Some(Act::Jump(pos)) => {
-            ev.source_jump = Some(jump_of(&st.source, &pos, map_version));
+            ev.source_jump = jump_of(&st.source, &pos, map_version);
         }
         Some(Act::Copy(stack)) => ui.ctx().copy_text(stack_text(&names, theme, stack)),
         None => {}
     }
 }
 
-/// Событие «открыть в IDE»: путь найденного файла, иначе — как записан.
-fn jump_of(v: &SourceView, pos: &SourcePos, map_version: u64) -> SourceJump {
-    let file = v
-        .loaded(&pos.file, map_version)
-        .and_then(|l| l.result.as_ref().ok())
-        .map_or_else(|| pos.file.to_string(), |f| f.path.display().to_string());
-    SourceJump {
-        file,
+/// Событие «открыть в IDE» — только для файла, найденного на диске:
+/// канонический путь обычного файла (не сетевой без разрешения). Путь,
+/// как записан в символах, наружу не уходит: по двойному клику внешняя
+/// программа открыла бы что угодно из чужих данных.
+fn jump_of(v: &SourceView, pos: &SourcePos, map_version: u64) -> Option<SourceJump> {
+    let file = v.ide_path(&pos.file, map_version)?;
+    Some(SourceJump {
+        file: file.display().to_string(),
         line: pos.line,
         column: pos.column,
-    }
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1355,6 +1735,11 @@ fn hot_ui(
                     let _ = write!(s, " · {} ", theme.s_took);
                     write_duration(&mut s, u64::try_from(v.hot_took.as_nanos()).unwrap_or(0));
                     ui.label(RichText::new(s).color(theme.text_weak));
+                    if h.counted.partial() {
+                        ui.label(
+                            RichText::new(counted_text(theme, &h.counted)).color(theme.msg_warn),
+                        );
+                    }
                 }
             });
         },
@@ -1401,6 +1786,19 @@ fn hot_ui(
     {
         v.selected_hot = Some(r.stack.raw());
     }
+}
+
+/// «счётчики строк: учтено N из M групп · X % событий».
+pub(crate) fn counted_text(theme: &ProfTheme, c: &Counted) -> String {
+    let share = if c.of_events > 0 {
+        c.events as f64 / c.of_events as f64 * 100.0
+    } else {
+        100.0
+    };
+    format!(
+        "{} {} / {} {} · {share:.1}% {}",
+        theme.s_hot_counted, c.groups, c.of_groups, theme.s_hot_groups, theme.s_hot_events
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1456,6 +1854,8 @@ fn frames_ui(
         && let Some(pos) = v.lines.get(i).and_then(StackLine::pos)
     {
         v.pick_line(i);
+        // Файл ещё не прочитан — событие уйдёт, когда он найдётся (иначе
+        // — никогда: путь из символов наружу не отдаётся).
         *act = Some(Act::Jump(pos));
     }
 }
@@ -1609,6 +2009,10 @@ fn not_found_ui(ui: &mut Ui, rect: Rect, theme: &ProfTheme, file: &str, e: &Sour
             }
             s.push_str(&theme.s_src_map_hint);
         }
+        SourceError::Remote(p) => {
+            let _ = writeln!(s, "{}: {}", theme.s_src_remote, p.display());
+            s.push_str(&theme.s_src_map_hint);
+        }
         SourceError::TooBig(p, n) => {
             let _ = write!(s, "{}: {} ({} B)", theme.s_src_too_big, p.display(), n);
         }
@@ -1648,7 +2052,10 @@ mod tests {
             (r"C:\build\agent".to_owned(), r"D:\src".to_owned()),
             ("/rustc/abc".to_owned(), "/opt/rust".to_owned()),
         ];
-        let c = source_candidates(r"C:\build\agent\app\src\main.rs", &map);
+        let c: Vec<PathBuf> = source_candidates(r"C:\build\agent\app\src\main.rs", &map)
+            .into_iter()
+            .map(|c| c.path)
+            .collect();
         assert_eq!(
             c,
             vec![
@@ -1661,10 +2068,11 @@ mod tests {
         );
         // Граница компонента: `agent2` — не префикс `agent`.
         let c = source_candidates(r"C:\build\agent2\x.rs", &map);
-        assert_eq!(c, vec![PathBuf::from(r"C:\build\agent2\x.rs")]);
+        assert_eq!(c, vec![data(r"C:\build\agent2\x.rs")]);
         let c = source_candidates("/rustc/abc/library/core/src/ops.rs", &map);
+        assert!(!c[0].from_data, "переотображение — путь пользователя");
         assert_eq!(
-            c[0],
+            c[0].path,
             PathBuf::from("/opt/rust")
                 .join("library")
                 .join("core")
@@ -1676,7 +2084,7 @@ mod tests {
             "x.rs",
             &[(String::new(), "y".into()), ("x".into(), " ".into())],
         );
-        assert_eq!(c, vec![PathBuf::from("x.rs")]);
+        assert_eq!(c, vec![data("x.rs")]);
     }
 
     #[cfg(windows)]
@@ -1684,15 +2092,212 @@ mod tests {
     fn path_map_is_case_and_separator_insensitive_on_windows() {
         let map = vec![("c:/BUILD/".to_owned(), r"D:\src".to_owned())];
         let c = source_candidates(r"C:\build\m.rs", &map);
-        assert_eq!(c[0], PathBuf::from(r"D:\src").join("m.rs"));
+        assert_eq!(c[0].path, PathBuf::from(r"D:\src").join("m.rs"));
+    }
+
+    fn data(p: &str) -> Candidate {
+        Candidate {
+            path: PathBuf::from(p),
+            from_data: true,
+        }
     }
 
     #[test]
     fn missing_file_lists_the_candidates() {
-        let tried = vec![PathBuf::from("Z:/nope/a.rs"), PathBuf::from("nope/a.rs")];
+        let tried = vec![data("Z:/nope/a.rs"), data("nope/a.rs")];
         assert_eq!(
-            load_source(&tried).unwrap_err(),
-            SourceError::NotFound(tried)
+            load_source(&tried, false).unwrap_err(),
+            SourceError::NotFound(tried.iter().map(|c| c.path.clone()).collect())
         );
+    }
+
+    #[test]
+    fn remote_and_device_paths_are_recognized_by_text() {
+        for p in [
+            r"\\server\share\a.rs",
+            "//server/share/a.rs",
+            r"\\?\UNC\server\share\a.rs",
+            r"\\.\PhysicalDrive0",
+            r"\\?\GLOBALROOT\Device\x",
+            r"\/server/share/a.rs",
+        ] {
+            assert!(is_remote_or_device(Path::new(p)), "{p}");
+        }
+        for p in [
+            r"C:\src\a.rs",
+            r"\\?\C:\src\a.rs",
+            "src/a.rs",
+            "/home/u/a.rs",
+        ] {
+            assert!(!is_remote_or_device(Path::new(p)), "{p}");
+        }
+        #[cfg(windows)]
+        for p in [
+            r"C:\src\con.rs",
+            r"C:\src\NUL",
+            r"C:\src\com1.txt",
+            r"C:\x\LPT9",
+        ] {
+            assert!(is_remote_or_device(Path::new(p)), "{p}");
+        }
+        #[cfg(windows)]
+        assert!(!is_remote_or_device(Path::new(r"C:\src\console.rs")));
+    }
+
+    /// Путь UNC из данных не открывается вовсе (ни `metadata`, ни чтение):
+    /// сразу «сетевой путь», даже если хост доступен.
+    #[test]
+    fn remote_path_from_data_is_not_opened() {
+        let c = vec![data(r"\\127.0.0.1\c$\Windows\win.ini")];
+        assert!(matches!(
+            load_source(&c, false),
+            Err(SourceError::Remote(_))
+        ));
+    }
+
+    #[test]
+    fn mapped_rest_cannot_escape_the_target_dir() {
+        let map = vec![(r"C:\build".to_owned(), r"D:\src".to_owned())];
+        for f in [
+            r"C:\build\..\..\Windows\a.rs",
+            r"C:\build\x\C:\Windows\a.rs",
+            r"C:\build\.\a.rs",
+        ] {
+            let c = source_candidates(f, &map);
+            assert_eq!(c.len(), 1, "{f}: только путь как записан");
+            assert!(c[0].from_data);
+        }
+    }
+
+    #[test]
+    fn size_limit_is_checked_on_the_open_handle_and_while_reading() {
+        let dir = std::env::temp_dir().join(format!("egui-prof-src-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let big = dir.join("big.rs");
+        let f = std::fs::File::create(&big).unwrap();
+        f.set_len(MAX_SOURCE_BYTES + 1).unwrap();
+        drop(f);
+        let c = vec![Candidate {
+            path: big.clone(),
+            from_data: true,
+        }];
+        assert!(matches!(
+            load_source(&c, false),
+            Err(SourceError::TooBig(_, n)) if n == MAX_SOURCE_BYTES + 1
+        ));
+        let small = dir.join("small.rs");
+        std::fs::write(&small, "fn main() {}\n").unwrap();
+        let c = vec![Candidate {
+            path: small.clone(),
+            from_data: true,
+        }];
+        let f = load_source(&c, false).unwrap();
+        assert_eq!(f.line(0), "fn main() {}");
+        let canon = f.canonical.clone().expect("канонический путь");
+        assert!(canon.is_absolute() && !canon.to_string_lossy().starts_with(r"\\"));
+        // Каталог — не файл.
+        let c = vec![Candidate {
+            path: dir.clone(),
+            from_data: true,
+        }];
+        assert!(matches!(
+            load_source(&c, false),
+            Err(SourceError::NotFound(_))
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Чтение, которое так и не вернулось (или вернулось ошибкой), не
+    /// оставляет вид навсегда «вычисляется»: ошибка снимает запрос, смена
+    /// захвата (`reset`) — тоже.
+    #[test]
+    fn source_request_is_cleared_by_error_and_reset() {
+        let mut v = SourceView::default();
+        let file: Arc<str> = "a.rs".into();
+        v.source_requested = Some((file.clone(), 0));
+        assert!(v.source_busy());
+        v.accept_source(SourceOut {
+            file: file.clone(),
+            map_version: 0,
+            result: Err(SourceError::Io(PathBuf::from("a.rs"), "x".into())),
+        });
+        assert!(!v.source_busy(), "ошибка — не вечное «вычисляется»");
+        v.source_requested = Some((file, 0));
+        v.reset();
+        assert!(!v.source_busy(), "reset забывает запрос");
+    }
+
+    /// Кэш прочитанных исходников — по байтам текста: большой файл
+    /// вытесняет прежние, текущий остаётся всегда.
+    #[test]
+    fn source_cache_is_bounded_by_bytes() {
+        let mut v = SourceView::default();
+        let big = "x".repeat(SOURCE_CACHE_BYTES / 2 + 1);
+        for i in 0..4 {
+            v.accept_source(SourceOut {
+                file: format!("f{i}.rs").into(),
+                map_version: 0,
+                result: Ok(Arc::new(SourceFile::parse(
+                    PathBuf::from("f.rs"),
+                    big.as_bytes(),
+                ))),
+            });
+        }
+        assert_eq!(v.files.len(), 1, "два больших не помещаются");
+        assert_eq!(&*v.files[0].file, "f3.rs", "текущий остаётся");
+        for i in 0..20 {
+            v.accept_source(SourceOut {
+                file: format!("s{i}.rs").into(),
+                map_version: 0,
+                result: Ok(Arc::new(SourceFile::parse(
+                    PathBuf::from("s.rs"),
+                    b"fn a() {}",
+                ))),
+            });
+        }
+        assert!(v.files.len() >= 20, "маленьких — много");
+    }
+
+    /// Чтение идёт своим потоком, не очередью анализа: результат приходит
+    /// в вид, поток затихает.
+    #[test]
+    fn reader_threads_deliver_and_quiesce() {
+        let ctx = egui::Context::default();
+        let mut v = SourceView::default();
+        let job = SourceJob {
+            file: "nope.rs".into(),
+            map_version: 0,
+            candidates: vec![Candidate {
+                path: std::env::temp_dir()
+                    .join("egui-prof-no-such-dir")
+                    .join("nope.rs"),
+                from_data: true,
+            }],
+            allow_remote: false,
+        };
+        assert!(v.reader.start(&ctx, job));
+        v.source_requested = Some(("nope.rs".into(), 0));
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while v.source_busy() {
+            assert!(std::time::Instant::now() < deadline, "чтение зависло");
+            std::thread::sleep(Duration::from_millis(1));
+            v.poll_sources();
+        }
+        assert!(matches!(v.files[0].result, Err(SourceError::NotFound(_))));
+        while !v.source_quiescent() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn long_lines_are_cut_for_display_on_a_char_boundary() {
+        let line = "й".repeat(MAX_SHOWN_LINE);
+        let f = SourceFile::parse(PathBuf::from("a.rs"), line.as_bytes());
+        let (shown, cut) = f.shown_line(0);
+        assert!(cut && shown.len() <= MAX_SHOWN_LINE && shown.len() >= MAX_SHOWN_LINE - 1);
+        assert_eq!(f.line(0).len(), line.len(), "полная строка — для поиска");
+        let f = SourceFile::parse(PathBuf::from("b.rs"), b"short");
+        assert_eq!(f.shown_line(0), ("short", false));
     }
 }

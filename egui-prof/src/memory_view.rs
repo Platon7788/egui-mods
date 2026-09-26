@@ -33,7 +33,7 @@
 
 use std::cell::Cell;
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
@@ -621,7 +621,8 @@ impl TableRowCtx<LeakCtx<'_>> for usize {
                 // Группа по стеку — верхний кадр и глубина, иначе зона.
                 let frames = (g.stack != 0 && !ctx.by_callsite)
                     .then(|| ctx.cap.mem().callstack(g.stack))
-                    .flatten();
+                    .flatten()
+                    .map(|f| ctx.names.trim(f));
                 match frames {
                     Some(f) if !f.is_empty() => {
                         ctx.names.write_label(out, f[0]);
@@ -996,7 +997,7 @@ pub(crate) fn show(
 
     // Имена кадров (символы — из кэша или очереди).
     let symbols = st.symbols.clone();
-    let names = Names::new(cap, symbols.as_deref());
+    let names = Names::new(cap, symbols.as_deref()).show_internal(st.show_internal);
     // Сводка и переключатель разделов.
     let frames = st.frames_of(cap);
     let mut act: Option<Act> = None;
@@ -1012,6 +1013,15 @@ pub(crate) fn show(
                     for tab in MemoryTab::ALL {
                         ui.selectable_value(&mut v.tab, tab, tab.title(theme));
                     }
+                    ui.separator();
+                    // Служебные кадры (аллокатор учёта, захват стека) —
+                    // во всех стеках вида; мгновенно, без пересимволизации.
+                    if ui
+                        .checkbox(&mut st.show_internal, theme.s_show_internal.as_ref())
+                        .changed()
+                    {
+                        ui.ctx().request_repaint();
+                    }
                 });
             },
         )
@@ -1019,6 +1029,7 @@ pub(crate) fn show(
         .rect;
     let content = Rect::from_min_max(pos2(body.left(), top.bottom() + 3.0), body.max);
     if content.height() >= 24.0 {
+        let show_internal = st.show_internal;
         let v = &mut st.memory;
         match v.tab {
             MemoryTab::Callsites => {
@@ -1049,6 +1060,7 @@ pub(crate) fn show(
                     content,
                     cap,
                     symbols.as_deref(),
+                    show_internal,
                     theme,
                     v,
                     &pending,
@@ -1865,6 +1877,16 @@ fn sizes_ui(ui: &mut Ui, id: Id, rect: Rect, theme: &ProfTheme, v: &mut MemoryVi
 
 // ── Дерево стеков ──────────────────────────────────────────────────────
 
+/// Сложить строки памяти стеков (слияние узлов после среза служебных).
+fn add_mem(a: &mut StackMemRow, b: &StackMemRow) {
+    a.allocs += b.allocs;
+    a.alloc_bytes += b.alloc_bytes;
+    a.frees += b.frees;
+    a.free_bytes += b.free_bytes;
+    a.live += b.live;
+    a.live_bytes += b.live_bytes;
+}
+
 /// Строка дерева стеков (узел `StackTree`).
 #[derive(Clone, Debug)]
 pub(crate) struct StackRow {
@@ -1887,8 +1909,9 @@ pub(crate) struct StackTreeView {
     ids: Vec<Option<NodeId>>,
     state: TreeState,
     cols: Vec<ColumnDef>,
-    /// Версия дерева, по которой собрана арена.
-    built: Option<u64>,
+    /// Версия дерева, по которой собрана арена, и режим служебных кадров
+    /// (при срезе — и ключ имён: служебность узла известна по символу).
+    built: Option<(u64, bool, (u64, u64))>,
     /// Пути, чьё раскрытие отличается от умолчания.
     toggled: HashSet<u64>,
     /// Выделенный путь (переживает пересборку).
@@ -1914,48 +1937,115 @@ fn mix_path(parent: u64, frame: u64, no_stack: bool) -> u64 {
 impl StackTreeView {
     /// Собрать арену по дереву: по умолчанию раскрыты корни и «горячий
     /// путь» — старший ребёнок, если в нём не меньше половины веса.
-    fn rebuild(&mut self, tree: &StackTree) {
+    ///
+    /// Служебные кадры спрятаны (`hide`, служебность кадра —
+    /// `is_internal`, по символу: [`Names::is_internal`]) — срез при
+    /// показе, по известным символам, без пересчёта дерева:
+    /// - снизу вверх служебные — ведущие узлы от корня (аллокатор учёта,
+    ///   `__rust_alloc`): узел пропускается, его дети встают на его место;
+    ///   одинаковые пути, сошедшиеся после среза, сливаются (байты
+    ///   складываются), дети пересортировываются по весу;
+    /// - сверху вниз служебные — хвосты к листьям: узел, у которого он и все
+    ///   потомки служебные, пропускается, его вес — «сам» родителя.
+    ///
+    /// Стек целиком из служебных кадров остаётся как есть.
+    fn rebuild(&mut self, tree: &StackTree, hide: bool, is_internal: &dyn Fn(u64) -> bool) {
         self.arena.clear();
         self.ids.clear();
         self.ids.resize(tree.len(), None);
         let live = tree.options().live_only;
+        let bottom_up = tree.options().bottom_up;
         let weight = |m: &StackMemRow| if live { m.live_bytes } else { m.alloc_bytes };
-        // (узел, родитель в арене, путь родителя, раскрыт ли по умолчанию)
-        let mut stack: Vec<(u32, Option<NodeId>, u64, bool)> = tree
+        let internal = |i: u32| {
+            tree.node(i)
+                .is_some_and(|n| !n.no_stack && is_internal(n.frame))
+        };
+        // Сверху вниз: срезаемые хвосты (узел и все потомки служебные).
+        let mut tail = Vec::new();
+        if hide && !bottom_up {
+            tail.resize(tree.len(), false);
+            // Потомки в `StackTree` идут после предков — обратный порядок
+            // номеров — пост-порядок.
+            for i in (0..tree.len()).rev() {
+                let i = u32::try_from(i).unwrap_or(u32::MAX);
+                tail[i as usize] = internal(i)
+                    && tree
+                        .children(i)
+                        .iter()
+                        .all(|&c| tail.get(c as usize).copied().unwrap_or(false));
+            }
+        }
+        // Узел арены по пути (слияние путей после среза).
+        let mut by_path: HashMap<u64, NodeId> = HashMap::new();
+        let mut merged = false;
+        // (узел, родитель в арене, путь родителя, раскрыт по умолчанию,
+        // ведущий — ещё может срезаться снизу вверх)
+        let mut stack: Vec<(u32, Option<NodeId>, u64, bool, bool)> = tree
             .roots()
             .iter()
             .rev()
-            .map(|&r| (r, None, 0, true))
+            .map(|&r| (r, None, 0, true, true))
             .collect();
         let mut selected = None;
-        while let Some((i, parent, parent_path, default_open)) = stack.pop() {
+        while let Some((i, parent, parent_path, default_open, lead)) = stack.pop() {
             let Some(n) = tree.node(i) else { continue };
+            let kids = tree.children(i);
+            if hide && bottom_up && lead && !kids.is_empty() && internal(i) {
+                for &c in kids.iter().rev() {
+                    stack.push((c, parent, parent_path, default_open, true));
+                }
+                continue;
+            }
+            if hide
+                && !bottom_up
+                && tail.get(i as usize).copied().unwrap_or(false)
+                && let Some(p) = parent
+            {
+                if let Some(pn) = self.arena.get_mut(p) {
+                    pn.data_mut().self_bytes += weight(&n.mem);
+                }
+                continue;
+            }
             let path = mix_path(parent_path, n.frame, n.no_stack);
-            let row = StackRow {
-                frame: n.frame,
-                no_stack: n.no_stack,
-                mem: n.mem,
-                stack: n.stack,
-                self_bytes: if live {
-                    n.self_live_bytes
-                } else {
-                    n.self_bytes
-                },
-                stacks: n.stacks,
-                path,
+            let self_bytes = if live {
+                n.self_live_bytes
+            } else {
+                n.self_bytes
             };
-            let id = match parent {
-                None => self.arena.add_root(row),
-                Some(p) => match self.arena.add_child(p, row) {
-                    Some(id) => id,
-                    None => continue,
-                },
+            let id = if let Some(&id) = by_path.get(&path) {
+                // Тот же путь после среза — слить.
+                merged = true;
+                if let Some(x) = self.arena.get_mut(id) {
+                    let d = x.data_mut();
+                    add_mem(&mut d.mem, &n.mem);
+                    d.self_bytes += self_bytes;
+                    d.stacks += n.stacks;
+                }
+                id
+            } else {
+                let row = StackRow {
+                    frame: n.frame,
+                    no_stack: n.no_stack,
+                    mem: n.mem,
+                    stack: n.stack,
+                    self_bytes,
+                    stacks: n.stacks,
+                    path,
+                };
+                let id = match parent {
+                    None => self.arena.add_root(row),
+                    Some(p) => match self.arena.add_child(p, row) {
+                        Some(id) => id,
+                        None => continue,
+                    },
+                };
+                by_path.insert(path, id);
+                id
             };
             self.ids[i as usize] = Some(id);
             if self.selected == Some(path) {
                 selected = Some(id);
             }
-            let kids = tree.children(i);
             if !kids.is_empty() {
                 let open = default_open != self.toggled.contains(&path);
                 let _ = self.arena.set_expandable(id, true);
@@ -1964,8 +2054,17 @@ impl StackTreeView {
                 for (k, &c) in kids.iter().enumerate().rev() {
                     let hot =
                         k == 0 && open && tree.node(c).is_some_and(|c| weight(&c.mem) * 2 >= w);
-                    stack.push((c, Some(id), path, hot));
+                    stack.push((c, Some(id), path, hot, false));
                 }
+            }
+        }
+        if merged {
+            // Слитые узлы — снова по убыванию веса.
+            let order = |a: &StackRow, b: &StackRow| weight(&b.mem).cmp(&weight(&a.mem));
+            let mut parents: Vec<Option<NodeId>> = vec![None];
+            parents.extend(by_path.values().copied().map(Some));
+            for p in parents {
+                let _ = self.arena.sort_children(p, order);
             }
         }
         match selected {
@@ -1976,7 +2075,9 @@ impl StackTreeView {
 
     /// Раскрыть путь стека и выделить его лист.
     fn focus(&mut self, tree: &StackTree, cap: &Capture, stack: u32) -> bool {
-        let path = tree.path_of(cap, stack);
+        let mut path = tree.path_of(cap, stack);
+        // Срезанные узлы (служебные кадры) в арене не показаны.
+        path.retain(|&n| self.ids.get(n as usize).copied().flatten().is_some());
         let Some(&last) = path.last() else {
             return false;
         };
@@ -2079,6 +2180,7 @@ impl TreeNodeCtx<StackCtx<'_>> for StackRow {
                     &mut s,
                     prof_symbols::LabelStyle {
                         full_paths: true,
+                        hide_internal: ctx.names.hides_internal(),
                         ..prof_symbols::LabelStyle::default()
                     },
                 );
@@ -2171,9 +2273,15 @@ fn stacks_ui(
     }
     let live = opts.live_only;
     let tv = &mut v.stack_view;
-    if tv.built != Some(v.tree_version) {
-        tv.built = Some(v.tree_version);
-        tv.rebuild(tree);
+    let hide = names.hides_internal();
+    let key = (
+        v.tree_version,
+        hide,
+        if hide { names.key() } else { (0, 0) },
+    );
+    if tv.built != Some(key) {
+        tv.built = Some(key);
+        tv.rebuild(tree, hide, &|a| names.is_internal(a));
     }
     if let Some(stack) = v.focus_tree_stack.take() {
         let _ = tv.focus(tree, cap, stack);
@@ -2294,7 +2402,7 @@ impl TableRowCtx<ListCtx<'_>> for ListRow {
             5 => {
                 let _ = write!(out, "0x{:X}", e.ptr);
             }
-            6 => match ctx.cap.mem().callstack(e.stack).and_then(|f| f.first()) {
+            6 => match ctx.names.frames(e.stack).first() {
                 Some(&a) => ctx.names.write_label(out, a),
                 None => out.push('—'),
             },
@@ -2375,6 +2483,7 @@ fn allocs_ui(
     rect: Rect,
     cap: &Capture,
     symbols: Option<&crate::symbols::ProfSymbols>,
+    show_internal: bool,
     theme: &ProfTheme,
     v: &mut MemoryView,
     pending: &str,
@@ -2419,7 +2528,7 @@ fn allocs_ui(
         placeholder(ui, rect, theme, &theme.s_no_allocs);
         return 0;
     }
-    let names = Names::new(&list.cap, symbols);
+    let names = Names::new(&list.cap, symbols).show_internal(show_internal);
     let ctx = ListCtx {
         cap: &list.cap,
         names: &names,
@@ -2530,4 +2639,100 @@ fn alloc_detail(
             });
             stack_detail(ui, names, theme, e.stack, act);
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use prof_core::analysis::synth::{SynthConfig, synth_capture};
+    use prof_core::analysis::{MemoryQuery, memory_report};
+
+    use super::*;
+
+    /// Адреса синтетических стеков (`prof_core::analysis::synth`): место
+    /// выделения у стеков 0 и 1 разное, дальше — общий путь.
+    const BASE: u64 = 0x7FF6_0000_0000;
+    const SITE_A: u64 = BASE + 0x1_2340;
+    const SITE_B: u64 = BASE + 0x4_0200;
+    const SHARED: u64 = BASE + 0x2_0010;
+
+    fn tree(bottom_up: bool) -> StackTree {
+        let cap = synth_capture(&SynthConfig {
+            frames: 30,
+            memory: true,
+            ..SynthConfig::default()
+        });
+        let report = memory_report(&cap, &MemoryQuery::new(cap.time_range()));
+        StackTree::build(
+            &cap,
+            &report.stacks,
+            StackTreeOptions {
+                bottom_up,
+                live_only: false,
+            },
+        )
+    }
+
+    fn roots(tv: &StackTreeView) -> Vec<(u64, u64)> {
+        tv.arena
+            .roots()
+            .iter()
+            .filter_map(|&r| tv.arena.get(r))
+            .map(|n| (n.data().frame, n.data().mem.alloc_bytes))
+            .collect()
+    }
+
+    /// Снизу вверх служебные места выделения срезаются, их вызывающие
+    /// встают корнями и сливаются по пути (байты складываются); без среза —
+    /// дерево как есть.
+    #[test]
+    fn bottom_up_internal_roots_are_cut_and_merged() {
+        let t = tree(true);
+        let internal = |a: u64| a == SITE_A || a == SITE_B;
+        let mut tv = StackTreeView::default();
+        tv.rebuild(&t, false, &internal);
+        let raw = roots(&tv);
+        assert!(raw.iter().any(|r| r.0 == SITE_A) && raw.iter().any(|r| r.0 == SITE_B));
+        let bytes = |f: u64| raw.iter().find(|r| r.0 == f).map_or(0, |r| r.1);
+        let (a, b) = (bytes(SITE_A), bytes(SITE_B));
+
+        tv.rebuild(&t, true, &internal);
+        let cut = roots(&tv);
+        assert!(
+            !cut.iter().any(|r| r.0 == SITE_A || r.0 == SITE_B),
+            "служебные корни срезаны: {cut:x?}"
+        );
+        let merged: Vec<_> = cut.iter().filter(|r| r.0 == SHARED).collect();
+        assert_eq!(merged.len(), 1, "один путь — один узел: {cut:x?}");
+        assert_eq!(merged[0].1, a + b, "байты слиты");
+        // Итог не меняется: корни в сумме — всё дерево.
+        let sum = |v: &[(u64, u64)]| v.iter().map(|r| r.1).sum::<u64>();
+        assert_eq!(sum(&cut), sum(&raw));
+        // Корни — по убыванию веса.
+        assert!(cut.windows(2).all(|w| w[0].1 >= w[1].1), "{cut:x?}");
+    }
+
+    /// Сверху вниз служебные — листья: срезанный хвост — «своё» родителя.
+    #[test]
+    fn top_down_internal_leaves_fold_into_parent_self() {
+        let t = tree(false);
+        let internal = |a: u64| a == SITE_A || a == SITE_B;
+        let mut tv = StackTreeView::default();
+        tv.rebuild(&t, true, &internal);
+        let mut seen_shared = false;
+        let mut stack: Vec<NodeId> = tv.arena.roots().to_vec();
+        while let Some(id) = stack.pop() {
+            let n = tv.arena.get(id).expect("узел");
+            assert!(n.data().frame != SITE_A && n.data().frame != SITE_B);
+            if n.data().frame == SHARED {
+                seen_shared = true;
+                assert_eq!(
+                    n.data().self_bytes,
+                    n.data().mem.alloc_bytes,
+                    "срезанные листья — «своё» родителя"
+                );
+            }
+            stack.extend_from_slice(n.children());
+        }
+        assert!(seen_shared);
+    }
 }

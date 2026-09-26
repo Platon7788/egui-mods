@@ -330,30 +330,88 @@ let panel = ProfPanel::new(id).with_symbols(symbols);     // or the panel
   on a stack-tree node). Frames table (`#`, function, `file:line`, module;
   inline rows first, then their physical frame); a click opens the source
   of that frame; the first physical frame with a file opens by default.
+- **Profiler-internal frames are hidden by default** — the zone / stack
+  capture code inlined into the program's function, the accounting
+  allocator (`prof_alloc`), the `__rust_alloc` shims
+  (`prof_symbols::is_internal_function`): leading internal physical
+  frames are cut and leading internal inline frames are skipped in every
+  view (Stack / Source, Memory — stack tree, allocations, leaks —
+  tooltips, copied stacks). In the bottom-up stack tree the cut roots'
+  callers take their place (equal paths merge, bytes add up); top-down,
+  cut tails become the parent's «self». A stack made only of internal
+  frames stays as is. The «Show internal» checkbox (Stack / Source
+  header, Memory tabs row; `ProfState::set_show_internal_frames`) switches
+  instantly — it filters the already-known symbols, no re-symbolization.
 - **Hot stacks** (`ProfState::show_hot_stacks(HotStacksQuery::{Zone,
   Messages, LockWaits})`): `analysis::zone_stacks` / `message_stacks` /
   `lock_wait_stacks` in the background job thread, window or whole
   history; table stack (place and nearest callers) → events, total, max,
   threads, share; a click shows that stack; the object's own group is
   preselected. Lock waits «by name» merge every instance of the lock.
-- **Source**: read from disk in the background (as recorded in the
-  symbols, then with prefix remapping `ProfState::set_source_path_map(vec![(from,
-  to)])` for builds from another machine — component boundary, `\` = `/`,
-  case-insensitive on Windows; mapped candidates first); virtualized table
-  (`egui-vtable`, O(visible rows)) with line numbers, monospace text (tabs
-  expanded), the frame's line highlighted (`source_line_bg`) and
-  scrolled to the centre; per-line counters — how many events of the
-  selected hot stacks pass through that `file:line` (computed with the
-  symbols in the job thread), otherwise occurrences in the shown stack.
-  File not found — a placeholder with every path tried and the remap hint;
-  files over 64 MiB are not shown.
+  Per-line counters use the 4096 groups with the most events (they count
+  events); when some groups are left out the header says so — «counted N
+  of M groups · X % of events».
+- **Source**: read from disk by its own reader thread per file (at most
+  4 at once), not by the analysis job thread — a file on an unreachable
+  disk or host never stalls the other views. Candidates: prefix remapping
+  `ProfState::set_source_path_map(vec![(from, to)])` for builds from
+  another machine (component boundary, `\` = `/`, case-insensitive on
+  Windows; the remainder after the prefix may not contain `..`, `.` or
+  `:`), then the path as recorded. A path **from the capture's data** that
+  is a network (UNC) path or a device is not opened at all (merely opening
+  the view must not talk SMB / leak NTLM or hang on a dead host) unless
+  `ProfState::set_allow_remote_sources(true)`; remapped targets are the
+  user's own choice and are always read. The size limit (64 MiB) is
+  checked on the opened handle and enforced while reading, lines are
+  indexed by offsets in one pass, the cache of read files is bounded by
+  bytes. Virtualized table (`egui-vtable`, O(visible rows)) with line
+  numbers, monospace text (tabs expanded), very long lines cut for
+  display (full length on hover), the frame's line highlighted
+  (`source_line_bg`) and scrolled to the centre; per-line counters — how
+  many events of the selected hot stacks have that `file:line` in their
+  stack (once per stack: recursion does not multiply), computed with the
+  symbols in the job thread; otherwise occurrences in the shown stack.
+  File not found — a placeholder with every path tried and the remap hint.
 - **IDE**: double click on a frame or a source line, «Open in IDE» →
-  `ProfEvents::source_jump: Option<SourceJump { file, line, column }>`
-  (the file found on disk, otherwise as recorded). `prof-viewer` runs a
-  configurable command (`code -g {file}:{line}:{column}`) or the system
-  association.
+  `ProfEvents::source_jump: Option<SourceJump { file, line, column }>` —
+  only for a file found on disk: `file` is the canonical path of a regular
+  file (local; a network path only with `set_allow_remote_sources`); the
+  path as recorded in the symbols never leaves the panel. `prof-viewer`
+  runs a configurable command (`code -g {file}:{line}:{column}`) or the
+  system association for source extensions only.
 - Network: only with the crate feature `symbol-server` **and** a
   non-empty `SymbolConfig::servers` (and a cache dir) — off by default.
+
+## Memory of the panel itself (frame tail)
+
+The panel's own frame runs under `prof_core::mem::quiet()` and its
+background threads are internal, but egui tessellates and paints the frame
+**after** the pass (eframe calls `Context::tessellate` after `run_ui`) —
+with tens of thousands of shapes that is tens of MiB of
+`epaint::tessellator` allocations per minute. The egui plugin
+`FrameTailPlugin` (registered by the first `prof_view`) covers that tail:
+its `output_hook` (end of the pass, before tessellation) opens a guard when
+the panel was drawn in that viewport's pass; the `input_hook` of the next
+pass closes it.
+
+- `ProfConfig::own_viewport = true` — the panel is the only content of its
+  viewport (a profiler window, an external viewer): the tail is the
+  profiler's work and is not recorded (`quiet`).
+- `own_viewport = false` (default, embedded panel) — the application's UI
+  is tessellated in the same mesh, hiding it silently would be dishonest:
+  the tail goes to the separate pool **`egui-frame`**
+  (`EGUI_FRAME_POOL`), visible and filterable in Memory (pool filter,
+  Pools tab).
+- **For exact numbers of the application's memory keep the panel in its
+  own viewport.**
+- Immediate viewports: egui does not report the return to the parent's
+  code, so an immediate viewport's tail is covered only when it is shown
+  through `egui_prof::show_viewport_immediate` (closes its guards on
+  return); a plain `Context::show_viewport_immediate` leaves it recorded.
+- Between passes eframe also handles window events and swaps buffers —
+  that lands under the same guard (it is UI frame work too). A minimized
+  window gets `App::logic` without a pass: an app doing real work there
+  calls `egui_prof::close_frame_tail()` first.
 
 ## Controls
 
@@ -461,7 +519,8 @@ compare / locks / memory recompute on new data at most this often),
 `frame_budget_ms` 16.67, `frame_bar_px` 3, `show_plots`, `show_messages`,
 `show_memory` (true; lanes only when the capture has memory), `memory_h` 52,
 `live`, `poll_repaint` (true; `with_live` turns it off),
-`max_label_cache` 4096. NaN, ±∞,
+`max_label_cache` 4096, `own_viewport` (false; see «Memory of the panel
+itself»). NaN, ±∞,
 zero and negative values fall back to defaults; limits are ordered.
 
 ## Events (`ProfEvents`, `#[must_use]`)
@@ -534,10 +593,20 @@ the event); Stack / Source shows the test function's name and line, opens
 this very file with the line highlighted; `source_path_map`;
 `SourceJump` (double click, button); hot stacks of a call site (background
 job, table, per-line counters, navigation); message and lock-wait stacks;
-missing file placeholder; no symbols → `module+offset`.
+missing file placeholder; no symbols → `module+offset`; internal frames
+hidden by default and shown instantly (list and copied stack, same symbol
+generation); recursion counts a source line once per event.
 `tests/symbols_memory.rs` (with `prof_alloc::ProfAlloc`): a leak's stack
 is named in the copied stack and in the stack tree, and symbolization
 writes no memory events (panel frames, `prof-symbols`, jobs threads).
+`tests/frame_tail.rs` (with `prof_alloc::ProfAlloc`): tessellation after
+the pass of an embedded panel lands in the `egui-frame` pool, of a panel
+in its own viewport is not recorded, the application's allocations of the
+next pass stay in the heap pool. Unit tests: source reading (size limit on
+the open handle, UNC / device paths from data never opened, remap cannot
+escape its directory, reader threads, byte-bounded cache, long lines cut,
+request cleared by error and reset), stack-tree cut of internal frames
+(bottom-up merge, top-down fold into «self»).
 
 ## Known limitations
 
@@ -547,8 +616,12 @@ writes no memory events (panel frames, `prof-symbols`, jobs threads).
   `prof-core` is ready; the view is not wired to it yet).
 - PDB has no columns (`SourceJump::column` is `None` for PDB builds);
   Rust type names from PDB are MSVC-style (`impl$4`, `closure$0`).
-- Per-line counters of hot stacks use the 4096 heaviest groups; without
-  symbols there are no counters for hot stacks.
+- Per-line counters of hot stacks use the 4096 groups with the most
+  events (the header says when groups are left out); without symbols
+  there are no counters for hot stacks.
+- Internal frames are recognized by name (`prof_core::`, `prof_alloc::`,
+  `prof_stack::`, `prof_fast::`, `prof_shm::`, allocator shims): a frame
+  whose symbol is not known yet stops the cut until the name arrives.
 - Source remapping is by prefix; relative `file!()` paths of call sites
   (`SourceLink`) are the application's to resolve.
 - Frees of blocks allocated before accounting started cannot be sized

@@ -264,7 +264,8 @@ fn detail_ui(
     m: &prof_core::MessageEvent,
 ) -> Option<bool> {
     let mut open = None;
-    let names = crate::symbols::Names::new(cap, st.symbols.as_deref());
+    let names =
+        crate::symbols::Names::new(cap, st.symbols.as_deref()).show_internal(st.show_internal);
     ScrollArea::vertical()
         .id_salt(id.with("msg-detail"))
         .auto_shrink([false, false])

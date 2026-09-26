@@ -23,7 +23,11 @@
 //!   совпадает); «Пути символов…» применяются без перезапуска.
 //! - **Исходник в IDE**: двойной клик по кадру или «Открыть в IDE» —
 //!   команда из настроек (`code -g {file}:{line}:{column}`), пусто —
-//!   системная ассоциация. Настройки — [`settings::settings_path`].
+//!   системная ассоциация (только расширения исходников); только файл,
+//!   найденный на диске. Настройки — [`settings::settings_path`].
+//! - Диалоги выбора файлов (`rfd`) — в фоновом потоке: кадр UI их не
+//!   ждёт; старая символизация после «Применить» освобождается тоже в
+//!   фоне.
 //!
 //! Вид новых вкладок — `PROF_VIEWER_VIEW` (`timeline`, `flame`, `stats`,
 //! `tree`, `messages`, `insights`, `find`, `compare`, `locks`, `memory`,
@@ -172,6 +176,9 @@ impl Tab {
             state,
             config: ProfConfig {
                 live: false,
+                // Панель — всё окно вьюера: хвост кадра — не память
+                // программы.
+                own_viewport: true,
                 ..ProfConfig::default()
             },
             shown: Arc::new(AtomicBool::new(true)),
@@ -242,6 +249,16 @@ fn module_state_text(state: &ModuleState) -> (String, bool) {
     }
 }
 
+/// Идентичность сборки модуля из записи (`DefModule`): `pdb:<GUID+age>`,
+/// `build-id:<hex>` — по ней ищутся символы именно этой сборки.
+fn identity_text(id: &prof_core::ModuleIdentity) -> String {
+    if id.is_known() {
+        format!("сборка {id}")
+    } else {
+        "сборка неизвестна".to_owned()
+    }
+}
+
 /// Причина без символов по-русски, с путём.
 fn symbol_error_text(e: &SymbolError) -> String {
     let head = match e.kind() {
@@ -249,6 +266,8 @@ fn symbol_error_text(e: &SymbolError) -> String {
         ErrorKind::ModuleMismatch => "файл модуля — другая сборка",
         ErrorKind::PdbNotFound => "PDB не найден",
         ErrorKind::PdbMismatch => "PDB не совпадает (GUID/age)",
+        ErrorKind::BuildMismatch => "файл символов — другая сборка",
+        ErrorKind::PathRejected => "путь из записи отвергнут (сеть/устройство)",
         ErrorKind::NoDebugInfo => "нет отладочной информации",
         ErrorKind::NoSymbol => "нет символа",
         _ => "ошибка символов",
@@ -256,6 +275,8 @@ fn symbol_error_text(e: &SymbolError) -> String {
     let detail = match e {
         SymbolError::ModuleNotFound { path }
         | SymbolError::PdbMismatch { path }
+        | SymbolError::BuildMismatch { path }
+        | SymbolError::PathRejected { path }
         | SymbolError::ModuleMismatch { path, .. } => Some(path.to_string()),
         SymbolError::PdbNotFound { name } => Some(name.to_string()),
         SymbolError::NoDebugInfo | SymbolError::NoSymbol => None,
@@ -291,6 +312,63 @@ fn mark_shown(tabs: &mut TabControl<Tab>) {
 enum Done {
     Loaded(PathBuf, Result<Box<Capture>, String>, Purpose),
     Saved(PathBuf, Result<(), String>),
+    /// Диалог выбора файла закрыт (`None` — отмена).
+    Picked(Pick, Option<PathBuf>),
+}
+
+/// Зачем открыт диалог выбора файла.
+enum Pick {
+    /// Открыть `.prof` новой вкладкой.
+    Open,
+    /// База сравнения вкладки.
+    Baseline(egui_tabs::TabId),
+    /// Сохранить снимок (`.prof` или Chrome Trace).
+    Save(Arc<Capture>, bool),
+    /// Каталог кэша символов (диалог «Пути символов»).
+    CacheDir,
+    /// Каталог символов (диалог «Пути символов»).
+    SymbolDir,
+}
+
+/// Диалог выбора файла в фоновом потоке: `rfd` модален и блокирует поток,
+/// который его показал, — кадр UI его не ждёт. Итог — `Done::Picked` и
+/// кадр.
+fn spawn_picker(ctx: &egui::Context, tx: Sender<Done>, pick: Pick) -> std::io::Result<()> {
+    let ctx = ctx.clone();
+    prof_core::mem::spawn_internal(
+        std::thread::Builder::new().name("prof-viewer-dialog".into()),
+        move || {
+            let d = rfd::FileDialog::new();
+            let path = match &pick {
+                Pick::Open | Pick::Baseline(_) => d.add_filter("prof", &["prof"]).pick_file(),
+                Pick::Save(_, true) => d
+                    .add_filter("Chrome Trace", &["json"])
+                    .set_file_name("trace.json")
+                    .save_file(),
+                Pick::Save(_, false) => d
+                    .add_filter("prof", &["prof"])
+                    .set_file_name("capture.prof")
+                    .save_file(),
+                Pick::CacheDir | Pick::SymbolDir => d.pick_folder(),
+            };
+            let _ = tx.send(Done::Picked(pick, path));
+            ctx.request_repaint();
+        },
+    )
+    .map(drop)
+}
+
+/// Освободить значение в фоновом потоке: последний `Arc` старой
+/// символизации останавливает её поток — кадр UI этого не ждёт (поток не
+/// создался — освобождение здесь же).
+fn drop_in_background<T: Send + 'static>(value: T) {
+    let spawned = prof_core::mem::spawn_internal(
+        std::thread::Builder::new().name("prof-viewer-release".into()),
+        move || drop(value),
+    );
+    if let Err(e) = spawned {
+        eprintln!("prof-viewer: поток освобождения: {e}");
+    }
 }
 
 /// Зачем загружали файл.
@@ -309,6 +387,10 @@ enum DialogAction {
     Apply,
     ClearCache,
     Close,
+    /// Выбрать каталог кэша (диалог в фоне).
+    PickCacheDir,
+    /// Добавить каталог символов (диалог в фоне).
+    PickSymbolDir,
 }
 
 struct Viewer {
@@ -317,6 +399,11 @@ struct Viewer {
     /// Настройки (символы, исходники, IDE) и их файл.
     settings: Settings,
     settings_path: PathBuf,
+    /// Файл настроек есть, но не прочитан: текст ошибки. «Применить» тогда
+    /// сперва сохраняет прежний файл в `.bak`.
+    settings_error: Option<String>,
+    /// Диалог выбора файла открыт (в фоне): второй не открываем.
+    picking: bool,
     /// Общая символизация вкладок.
     symbols: Option<Arc<ProfSymbols>>,
     symbols_error: Option<String>,
@@ -349,12 +436,21 @@ impl Viewer {
         let mut tabs = TabControl::with_config("prof-viewer-tabs", TabControlConfig::default());
         tabs.theme = egui_theme_kit::widgets::tab_theme(&pack.palette);
         let settings_path = settings::settings_path();
-        let settings = Settings::load(&settings_path);
+        let (settings, settings_error) = match Settings::load(&settings_path) {
+            Ok(s) => (s, None),
+            Err(e) => (Settings::default(), Some(e)),
+        };
+        let status = settings_error
+            .as_ref()
+            .map(|e| format!("настройки не прочитаны (по умолчанию): {e}"))
+            .unwrap_or_default();
         let mut v = Self {
             #[cfg(windows)]
             server: None,
             settings,
             settings_path,
+            settings_error,
+            picking: false,
             symbols: None,
             symbols_error: None,
             dialog: None,
@@ -371,7 +467,7 @@ impl Viewer {
             done_tx,
             done_rx,
             busy: 0,
-            status: String::new(),
+            status,
             screenshot: std::env::var_os("PROF_VIEWER_SCREENSHOT").map(|p| {
                 let after = std::env::var("PROF_VIEWER_SCREENSHOT_AFTER_MS")
                     .ok()
@@ -389,27 +485,42 @@ impl Viewer {
         v
     }
 
-    /// Символизация по настройкам — всем вкладкам (прежняя остановится,
-    /// когда вкладки её отпустят).
+    /// Символизация по настройкам — всем вкладкам. Прежняя освобождается в
+    /// фоне ([`drop_in_background`]): её последний `Arc` останавливает
+    /// поток символизации — кадр UI этого не ждёт.
     fn rebuild_symbols(&mut self) {
         let config = self
             .settings
             .symbol_config(&settings::default_cache_dir(&self.settings_path));
-        match ProfSymbols::new(config) {
+        let old = match ProfSymbols::new(config) {
             Ok(s) => {
-                self.symbols = Some(Arc::new(s));
                 self.symbols_error = None;
+                self.symbols.replace(Arc::new(s))
             }
             Err(e) => {
-                self.symbols = None;
                 self.symbols_error = Some(e.to_string());
+                self.symbols.take()
             }
-        }
+        };
         apply_to_tabs(
             &mut self.tabs,
             self.symbols.as_ref(),
             &self.settings.source_map,
         );
+        if let Some(old) = old {
+            drop_in_background(old);
+        }
+    }
+
+    /// Открыть диалог выбора файла в фоне (второй — не открывается).
+    fn pick(&mut self, ctx: &egui::Context, pick: Pick) {
+        if self.picking {
+            return;
+        }
+        match spawn_picker(ctx, self.done_tx.clone(), pick) {
+            Ok(()) => self.picking = true,
+            Err(e) => self.status = format!("диалог: {e}"),
+        }
     }
 
     /// Состояние новой вкладки.
@@ -462,6 +573,7 @@ impl Viewer {
             let config = ProfConfig {
                 live: true,
                 poll_repaint: false,
+                own_viewport: true,
                 ..ProfConfig::default()
             };
             let title = format!("{} · {}", s.name(), s.pid());
@@ -508,21 +620,13 @@ impl Viewer {
         }
     }
 
-    /// Сохранить снимок в фоне (`.prof` или Chrome Trace).
+    /// Сохранить снимок: диалог в фоне, затем запись в фоне.
     fn save(&mut self, ctx: &egui::Context, capture: Arc<Capture>, chrome: bool) {
-        let dialog = rfd::FileDialog::new();
-        let dialog = if chrome {
-            dialog
-                .add_filter("Chrome Trace", &["json"])
-                .set_file_name("trace.json")
-        } else {
-            dialog
-                .add_filter("prof", &["prof"])
-                .set_file_name("capture.prof")
-        };
-        let Some(path) = dialog.save_file() else {
-            return;
-        };
+        self.pick(ctx, Pick::Save(capture, chrome));
+    }
+
+    /// Записать снимок в `path` в фоне (`.prof` или Chrome Trace).
+    fn save_to(&mut self, ctx: &egui::Context, path: PathBuf, capture: Arc<Capture>, chrome: bool) {
         self.busy += 1;
         self.status = format!("сохранение {}…", path.display());
         let (tx, ctx) = (self.done_tx.clone(), ctx.clone());
@@ -550,8 +654,13 @@ impl Viewer {
         }
     }
 
-    fn poll_done(&mut self) {
+    fn poll_done(&mut self, ctx: &egui::Context) {
         while let Ok(done) = self.done_rx.try_recv() {
+            if let Done::Picked(pick, path) = done {
+                self.picking = false;
+                self.picked(ctx, pick, path);
+                continue;
+            }
             self.busy = self.busy.saturating_sub(1);
             match done {
                 Done::Loaded(path, Ok(capture), Purpose::Open) => {
@@ -588,6 +697,27 @@ impl Viewer {
                         Err(e) => format!("{}: {e}", path.display()),
                     };
                 }
+                Done::Picked(..) => {}
+            }
+        }
+    }
+
+    /// Итог диалога выбора файла.
+    fn picked(&mut self, ctx: &egui::Context, pick: Pick, path: Option<PathBuf>) {
+        let Some(path) = path else { return };
+        match pick {
+            Pick::Open => self.load(ctx, path, Purpose::Open),
+            Pick::Baseline(tab) => self.load(ctx, path, Purpose::Baseline(tab)),
+            Pick::Save(capture, chrome) => self.save_to(ctx, path, capture, chrome),
+            Pick::CacheDir => {
+                if let Some(d) = &mut self.dialog {
+                    d.cache_dir = path.display().to_string();
+                }
+            }
+            Pick::SymbolDir => {
+                if let Some(d) = &mut self.dialog {
+                    d.symbol_paths.push(path.display().to_string());
+                }
             }
         }
     }
@@ -595,15 +725,14 @@ impl Viewer {
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         ui.horizontal(|ui| {
-            if ui.button("Открыть…").clicked()
-                && let Some(path) = rfd::FileDialog::new()
-                    .add_filter("prof", &["prof"])
-                    .pick_file()
+            if ui
+                .add_enabled(!self.picking, egui::Button::new("Открыть…"))
+                .clicked()
             {
-                self.load(&ctx, path, Purpose::Open);
+                self.pick(&ctx, Pick::Open);
             }
             let active = self.active_capture();
-            ui.add_enabled_ui(active.is_some(), |ui| {
+            ui.add_enabled_ui(active.is_some() && !self.picking, |ui| {
                 if ui.button("Сохранить…").clicked()
                     && let Some(c) = active.clone()
                 {
@@ -688,7 +817,11 @@ impl Viewer {
         let mut t = String::new();
         for m in modules.iter().take(40) {
             let (state, _) = module_state_text(&m.state);
-            t.push_str(&format!("{} — {state}\n", m.module.file_name()));
+            t.push_str(&format!(
+                "{} — {state} · {}\n",
+                m.module.file_name(),
+                identity_text(&m.module.identity)
+            ));
         }
         if modules.len() > 40 {
             t.push_str(&format!("… ещё {}", modules.len() - 40));
@@ -715,18 +848,48 @@ impl Viewer {
             .resizable(true)
             .default_size([720.0, 560.0])
             .show(ctx, |ui| {
-                action = settings_ui(ui, &mut draft, &modules, &self.settings_path);
+                action = settings_ui(
+                    ui,
+                    &mut draft,
+                    &modules,
+                    &self.settings_path,
+                    self.settings_error.as_deref(),
+                    self.picking,
+                );
             });
         match action {
             DialogAction::Apply => {
                 self.settings = draft.clone().cleaned();
-                if let Err(e) = self.settings.save(&self.settings_path) {
-                    self.status = format!("настройки не сохранены: {e}");
+                // Непрочитанный файл не затирается молча: сперва копия.
+                let saved = if self.settings_error.is_some() {
+                    self.settings.save_replacing(&self.settings_path)
                 } else {
-                    self.status = format!("настройки: {}", self.settings_path.display());
-                }
+                    self.settings.save(&self.settings_path).map(|()| None)
+                };
+                self.status = match saved {
+                    Ok(bak) => {
+                        self.settings_error = None;
+                        match bak {
+                            Some(b) => format!(
+                                "настройки: {} (прежний файл — {})",
+                                self.settings_path.display(),
+                                b.display()
+                            ),
+                            None => format!("настройки: {}", self.settings_path.display()),
+                        }
+                    }
+                    Err(e) => format!("настройки не сохранены: {e}"),
+                };
                 self.rebuild_symbols();
                 self.dialog = Some(self.settings.clone());
+            }
+            DialogAction::PickCacheDir => {
+                self.dialog = Some(draft);
+                self.pick(ctx, Pick::CacheDir);
+            }
+            DialogAction::PickSymbolDir => {
+                self.dialog = Some(draft);
+                self.pick(ctx, Pick::SymbolDir);
             }
             DialogAction::ClearCache => {
                 if let Some(s) = &self.symbols {
@@ -866,12 +1029,8 @@ impl Viewer {
         if ev.export_requested {
             self.save(ctx, capture, true);
         }
-        if ev.baseline_requested
-            && let Some(path) = rfd::FileDialog::new()
-                .add_filter("prof", &["prof"])
-                .pick_file()
-        {
-            self.load(ctx, path, Purpose::Baseline(active));
+        if ev.baseline_requested {
+            self.pick(ctx, Pick::Baseline(active));
         }
     }
 }
@@ -921,7 +1080,7 @@ impl eframe::App for Viewer {
         // его самого), не пишет свой кадр в учёт памяти.
         let _quiet = prof_core::mem::quiet();
         self.screenshot(&ui.ctx().clone());
-        self.poll_done();
+        self.poll_done(&ui.ctx().clone());
         #[cfg(windows)]
         self.sync_sessions(&ui.ctx().clone());
         egui::Frame::new()
@@ -939,8 +1098,19 @@ fn settings_ui(
     draft: &mut Settings,
     modules: &[egui_prof::prof_symbols::ModuleStatus],
     settings_path: &Path,
+    load_error: Option<&str>,
+    picking: bool,
 ) -> DialogAction {
     let mut action = DialogAction::None;
+    if let Some(e) = load_error {
+        ui.label(
+            RichText::new(format!(
+                "Файл настроек не прочитан: {e}. Показаны умолчания; «Применить» сохранит прежний файл рядом (.bak) и перезапишет его."
+            ))
+            .color(ui.visuals().warn_fg_color),
+        );
+        ui.separator();
+    }
     egui::ScrollArea::vertical()
         .auto_shrink([false, true])
         .max_height(ui.available_height() - 36.0)
@@ -952,14 +1122,17 @@ fn settings_ui(
                 )
                 .weak(),
             );
-            edit_list(ui, "sym-path", &mut draft.symbol_paths, true);
+            if edit_list(ui, "sym-path", &mut draft.symbol_paths, Some(picking)) {
+                action = DialogAction::PickSymbolDir;
+            }
             ui.horizontal(|ui| {
                 ui.label("Кэш символов");
                 ui.add(egui::TextEdit::singleline(&mut draft.cache_dir).desired_width(420.0));
-                if ui.button("Выбрать…").clicked()
-                    && let Some(p) = rfd::FileDialog::new().pick_folder()
+                if ui
+                    .add_enabled(!picking, egui::Button::new("Выбрать…"))
+                    .clicked()
                 {
-                    draft.cache_dir = p.display().to_string();
+                    action = DialogAction::PickCacheDir;
                 }
             });
             ui.checkbox(&mut draft.use_env, "_NT_SYMBOL_PATH (только локальные каталоги)");
@@ -968,7 +1141,7 @@ fn settings_ui(
             ui.add_enabled_ui(available, |ui| {
                 ui.checkbox(&mut draft.symbol_server, "Symbol server (сеть, загрузка PDB в кэш)");
                 if draft.symbol_server {
-                    edit_list(ui, "sym-server", &mut draft.servers, false);
+                    let _ = edit_list(ui, "sym-server", &mut draft.servers, None);
                 }
             });
             if !available {
@@ -1012,6 +1185,7 @@ fn settings_ui(
                     let text = RichText::new(state);
                     ui.label(if ok { text } else { text.color(ui.visuals().warn_fg_color) })
                         .on_hover_text(m.module.path.as_ref());
+                    ui.label(RichText::new(identity_text(&m.module.identity)).weak());
                     ui.end_row();
                 }
             });
@@ -1033,8 +1207,14 @@ fn settings_ui(
 }
 
 /// Список строк с удалением и добавлением (`folders` — ещё «Добавить
-/// каталог…»).
-fn edit_list(ui: &mut egui::Ui, salt: &str, items: &mut Vec<String>, folders: bool) {
+/// каталог…», `Some(диалог уже открыт)`). `true` — просят выбрать каталог.
+fn edit_list(
+    ui: &mut egui::Ui,
+    salt: &str,
+    items: &mut Vec<String>,
+    folders: Option<bool>,
+) -> bool {
+    let mut pick = false;
     let mut remove = None;
     for (i, item) in items.iter_mut().enumerate() {
         ui.horizontal(|ui| {
@@ -1053,13 +1233,15 @@ fn edit_list(ui: &mut egui::Ui, salt: &str, items: &mut Vec<String>, folders: bo
         if ui.button("+").clicked() {
             items.push(String::new());
         }
-        if folders
-            && ui.button("Добавить каталог…").clicked()
-            && let Some(p) = rfd::FileDialog::new().pick_folder()
+        if let Some(picking) = folders
+            && ui
+                .add_enabled(!picking, egui::Button::new("Добавить каталог…"))
+                .clicked()
         {
-            items.push(p.display().to_string());
+            pick = true;
         }
     });
+    pick
 }
 
 /// Segoe UI (Windows) для пропорционального шрифта, если есть.
@@ -1131,6 +1313,27 @@ mod tests {
             count.fetch_add(1, Ordering::Relaxed);
         });
         (ctx, n)
+    }
+
+    #[test]
+    fn module_identity_is_shown_in_status() {
+        assert_eq!(
+            identity_text(&prof_core::ModuleIdentity::Unknown),
+            "сборка неизвестна"
+        );
+        let id = prof_core::ModuleIdentity::Pdb {
+            guid: [0x11; 16],
+            age: 3,
+        };
+        let t = identity_text(&id);
+        assert!(t.starts_with("сборка pdb:") && t.ends_with('3'), "{t}");
+        let e = SymbolError::BuildMismatch {
+            path: r"C:\app\app.pdb".into(),
+        };
+        assert_eq!(
+            symbol_error_text(&e),
+            r"файл символов — другая сборка: C:\app\app.pdb"
+        );
     }
 
     #[test]
@@ -1217,6 +1420,60 @@ mod tests {
         assert!(tabs.get(a).unwrap().state.symbols().is_none());
     }
 
+    /// Старая символизация освобождается не в кадре: `drop_in_background`
+    /// возвращается сразу, даже когда освобождение (последний `Arc`,
+    /// остановка потока) держит свой поток.
+    #[test]
+    fn releasing_old_symbols_does_not_block_the_frame() {
+        struct Slow(std::sync::mpsc::Receiver<()>, Sender<()>);
+        impl Drop for Slow {
+            fn drop(&mut self) {
+                // Ждёт, пока тест не отпустит, — как join потока.
+                let _ = self.0.recv();
+                let _ = self.1.send(());
+            }
+        }
+        let (release, rx) = channel();
+        let (done_tx, done) = channel();
+        drop_in_background(Slow(rx, done_tx));
+        // Вернулись, пока освобождение ещё ждёт: кадр не блокирован.
+        assert!(done.try_recv().is_err(), "освобождение ещё идёт");
+        release.send(()).unwrap();
+        done.recv_timeout(Duration::from_secs(10))
+            .expect("освобождено в фоне");
+    }
+
+    /// «Применить» в «Путях символов» не держит кадр: прежняя символизация
+    /// уходит в фон (вкладки уже на новой), UI-поток не последний
+    /// владелец.
+    #[test]
+    fn applying_symbol_settings_releases_the_old_service_off_thread() {
+        let ctx = egui::Context::default();
+        let dir = std::env::temp_dir().join(format!("prof-viewer-apply-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut v = Viewer::new(&ctx, "prof-viewer-test-lobby".into(), Vec::new());
+        v.settings_path = dir.join("settings.txt");
+        let old = Arc::downgrade(v.symbols.as_ref().expect("символы"));
+        let t = std::time::Instant::now();
+        v.rebuild_symbols();
+        assert!(
+            t.elapsed() < Duration::from_secs(2),
+            "применение держало кадр: {:?}",
+            t.elapsed()
+        );
+        assert!(v.symbols.is_some());
+        // Прежняя символизация освобождается (в фоне), не утекает.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while old.strong_count() > 0 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "старый сервис не освобождён"
+            );
+            std::thread::yield_now();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Диалог «Пути символов»: «+» добавляет каталог, «✕» удаляет правило,
     /// «Применить» / «Закрыть» — действия; модули — строками с причиной.
     #[test]
@@ -1239,7 +1496,7 @@ mod tests {
         let mut action = DialogAction::None;
         let mut frame = |rig: &Rig, draft: &mut Settings, events| {
             rig.frame(events, |ui| {
-                action = settings_ui(ui, draft, &modules, &path);
+                action = settings_ui(ui, draft, &modules, &path, None, false);
             })
         };
         let out = frame(&rig, &mut draft, vec![]);

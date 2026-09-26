@@ -1816,7 +1816,8 @@ fn stack_tooltip_line(
     if stack == prof_core::CallstackId::NONE {
         return;
     }
-    let names = crate::symbols::Names::new(cap, st.symbols.as_deref());
+    let names =
+        crate::symbols::Names::new(cap, st.symbols.as_deref()).show_internal(st.show_internal);
     let Some(top) = names.frames(stack.raw()).first().copied() else {
         return;
     };

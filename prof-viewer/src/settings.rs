@@ -16,8 +16,20 @@
 //! Где лежит — [`settings_path`]: `PROF_VIEWER_SETTINGS`, иначе каталог
 //! настроек пользователя (`%APPDATA%\prof-viewer\settings.txt`,
 //! `$XDG_CONFIG_HOME/prof-viewer/settings.txt`, `~/.config/…`).
+//!
+//! Запись атомарна: временный файл рядом, `sync`, переименование поверх.
+//! Файл, который есть, но не читается (нет доступа, не UTF-8), не
+//! подменяется молча умолчаниями: [`Settings::load`] возвращает ошибку,
+//! вьюер показывает её, а перезапись по «Применить» сперва сохраняет
+//! прежний файл рядом (`settings.txt.bak`, [`Settings::save_replacing`]).
+//!
+//! Переход в IDE ([`open_in_ide`]) — только к существующему обычному файлу
+//! с абсолютным локальным путём; системная ассоциация — только для
+//! расширений исходников из белого списка ([`SOURCE_EXTENSIONS`]): двойной
+//! клик по кадру не должен запускать программу из чужих символов.
 
 use std::fmt::Write as _;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use egui_prof::prof_symbols::SymbolConfig;
@@ -141,22 +153,64 @@ impl Settings {
         out
     }
 
-    /// Прочитать настройки; нет файла или ошибка — по умолчанию.
-    #[must_use]
-    pub fn load(path: &Path) -> Self {
-        std::fs::read_to_string(path).map_or_else(|_| Self::default(), |t| Self::parse(&t))
+    /// Прочитать настройки: нет файла — по умолчанию.
+    ///
+    /// # Errors
+    ///
+    /// Файл есть, но не читается (доступ, не UTF-8) — текст ошибки. Такой
+    /// файл нельзя молча затирать: см. [`Settings::save_replacing`].
+    pub fn load(path: &Path) -> Result<Self, String> {
+        match std::fs::read(path) {
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Ok(t) => Ok(Self::parse(&t)),
+                Err(_) => Err(format!("{}: не UTF-8", path.display())),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        }
     }
 
-    /// Сохранить (каталог создаётся).
+    /// Сохранить атомарно (каталог создаётся): временный файл рядом,
+    /// `sync_all`, переименование поверх — оборванная запись не оставит
+    /// полфайла.
     ///
     /// # Errors
     ///
     /// Ошибка записи.
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(dir) = path.parent() {
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::write(path, self.to_text())
+        let tmp = sibling(path, ".tmp");
+        let res = (|| {
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(self.to_text().as_bytes())?;
+            f.sync_all()?;
+            drop(f);
+            std::fs::rename(&tmp, path)
+        })();
+        if res.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        res
+    }
+
+    /// Сохранить поверх файла, который не прочитался ([`Settings::load`]
+    /// вернул ошибку): прежний файл сперва копируется в `<файл>.bak`.
+    /// Возвращает путь копии (`None` — прежнего файла нет).
+    ///
+    /// # Errors
+    ///
+    /// Копия или запись не удались (тогда прежний файл не тронут).
+    pub fn save_replacing(&self, path: &Path) -> std::io::Result<Option<PathBuf>> {
+        let bak = sibling(path, ".bak");
+        let backed = match std::fs::copy(path, &bak) {
+            Ok(_) => Some(bak),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        self.save(path)?;
+        Ok(backed)
     }
 
     /// Убрать пустые записи списков (после правки в диалоге).
@@ -226,6 +280,16 @@ fn config_dir() -> PathBuf {
     }
 }
 
+/// `path` с добавленным суффиксом имени (`settings.txt` → `settings.txt.bak`).
+fn sibling(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path
+        .file_name()
+        .map(std::ffi::OsStr::to_os_string)
+        .unwrap_or_default();
+    name.push(suffix);
+    path.with_file_name(name)
+}
+
 /// Кэш символов по умолчанию (для symbol server без своего кэша).
 #[must_use]
 pub fn default_cache_dir(settings: &Path) -> PathBuf {
@@ -235,11 +299,59 @@ pub fn default_cache_dir(settings: &Path) -> PathBuf {
         .join("symcache")
 }
 
+/// Расширения исходников, которые можно открыть системной ассоциацией
+/// (команда IDE не задана). Только то, что по умолчанию открывается
+/// редактором: скрипты, которые ассоциация **исполняет** (`.py` — Python
+/// launcher, `.js`/`.vbs`/`.wsf` — Windows Script Host, `.bat`/`.cmd`/
+/// `.ps1`), `.exe`/`.lnk`/`.url` и прочее — нет: для них задайте команду
+/// IDE.
+pub const SOURCE_EXTENSIONS: &[&str] = &[
+    "rs", "c", "cc", "cpp", "cxx", "c++", "h", "hh", "hpp", "hxx", "h++", "inl", "ipp", "tpp",
+    "cs", "go", "zig", "d", "m", "mm", "swift", "java", "kt", "f", "f90", "asm", "s", "hlsl",
+    "glsl", "wgsl",
+];
+
+/// Место, которое можно отдать внешней программе: абсолютный локальный
+/// путь существующего обычного файла; не опция (`-…`), не сетевой путь
+/// (UNC) и не устройство.
+///
+/// # Errors
+///
+/// Почему путь не годится.
+pub fn check_jump_target(file: &str) -> std::io::Result<PathBuf> {
+    use std::io::{Error, ErrorKind};
+    let bad = |m: &str| Error::new(ErrorKind::InvalidInput, format!("{m}: {file}"));
+    if file.starts_with('-') {
+        return Err(bad("путь похож на опцию"));
+    }
+    let b = file.as_bytes();
+    let sep = |c: u8| c == b'\\' || c == b'/';
+    if b.len() >= 2 && sep(b[0]) && sep(b[1]) {
+        return Err(bad("сетевой путь или устройство"));
+    }
+    let path = PathBuf::from(file);
+    if !path.is_absolute() {
+        return Err(bad("путь не абсолютный"));
+    }
+    let meta = std::fs::metadata(&path)?;
+    if !meta.is_file() {
+        return Err(bad("не обычный файл"));
+    }
+    Ok(path)
+}
+
 /// Аргументы команды IDE: шаблон разбит на слова (кавычки `"…"`
 /// группируют), подстановки `{file}`, `{line}`, `{column}` (столбца нет —
-/// 1). Пустой шаблон — `None` (системная ассоциация).
+/// 1). Пустой шаблон — `None` (системная ассоциация). Путь, начинающийся
+/// с `-`, не подставляется (`Some(Err)`): в начале слова IDE прочла бы его
+/// как опцию (VS Code `--extensionDevelopmentPath` исполняет код).
 #[must_use]
-pub fn ide_args(template: &str, file: &str, line: u32, column: Option<u32>) -> Option<Vec<String>> {
+pub fn ide_args(
+    template: &str,
+    file: &str,
+    line: u32,
+    column: Option<u32>,
+) -> Option<Result<Vec<String>, String>> {
     let mut words = Vec::new();
     let mut cur = String::new();
     let mut quoted = false;
@@ -265,39 +377,56 @@ pub fn ide_args(template: &str, file: &str, line: u32, column: Option<u32>) -> O
     if words.is_empty() {
         return None;
     }
+    if file.starts_with('-') {
+        return Some(Err(format!("путь похож на опцию: {file}")));
+    }
     let line = line.max(1).to_string();
     let column = column.unwrap_or(1).max(1).to_string();
-    Some(
-        words
-            .into_iter()
-            .map(|w| {
-                w.replace("{file}", file)
-                    .replace("{line}", &line)
-                    .replace("{column}", &column)
-            })
-            .collect(),
-    )
+    Some(Ok(words
+        .into_iter()
+        .map(|w| {
+            w.replace("{file}", file)
+                .replace("{line}", &line)
+                .replace("{column}", &column)
+        })
+        .collect()))
 }
 
 /// Открыть место в IDE (команда настроек) или файл системной
-/// ассоциацией. Процесс не ждём.
+/// ассоциацией — только существующий локальный обычный файл
+/// ([`check_jump_target`]); ассоциация — только для
+/// [`SOURCE_EXTENSIONS`]. Процесс не ждём.
 ///
 /// # Errors
 ///
-/// Процесс не запустился.
+/// Путь не годится, расширение не из списка, процесс не запустился.
 pub fn open_in_ide(
     template: &str,
     file: &str,
     line: u32,
     column: Option<u32>,
 ) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    let path = check_jump_target(file)?;
     let mut cmd = match ide_args(template, file, line, column) {
-        Some(args) => {
+        Some(Ok(args)) => {
             let mut c = std::process::Command::new(&args[0]);
             c.args(&args[1..]);
             c
         }
-        None => system_open(file),
+        Some(Err(e)) => return Err(Error::new(ErrorKind::InvalidInput, e)),
+        None => {
+            if !is_source_file(&path) {
+                return Err(Error::new(
+                    ErrorKind::InvalidInput,
+                    format!(
+                        "системная ассоциация — только для исходников ({}); задайте команду IDE: {file}",
+                        SOURCE_EXTENSIONS.join(", ")
+                    ),
+                ));
+            }
+            system_open(&path)
+        }
     };
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -305,8 +434,16 @@ pub fn open_in_ide(
     cmd.spawn().map(drop)
 }
 
+/// Расширение файла — из [`SOURCE_EXTENSIONS`] (без регистра).
+#[must_use]
+pub fn is_source_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| SOURCE_EXTENSIONS.iter().any(|x| x.eq_ignore_ascii_case(e)))
+}
+
 /// Открыть файл программой по умолчанию.
-fn system_open(file: &str) -> std::process::Command {
+fn system_open(file: &Path) -> std::process::Command {
     let tool = if cfg!(windows) {
         "explorer"
     } else if cfg!(target_os = "macos") {
@@ -405,6 +542,7 @@ mod tests {
                 12,
                 Some(5)
             )
+            .unwrap()
             .unwrap(),
             vec!["code", "-g", r"C:\a b\f.rs:12:5"]
         );
@@ -415,14 +553,94 @@ mod tests {
                 0,
                 None
             )
+            .unwrap()
             .unwrap(),
             vec![r"C:\Program Files\IDE\ide.exe", "--line", "1", "x.rs"]
         );
         assert_eq!(
-            ide_args(r#"ide "" {file}"#, "x.rs", 1, None).unwrap(),
+            ide_args(r#"ide "" {file}"#, "x.rs", 1, None)
+                .unwrap()
+                .unwrap(),
             vec!["ide", "", "x.rs"],
             "пустой аргумент в кавычках сохраняется"
         );
+    }
+
+    #[test]
+    fn option_like_path_is_never_substituted() {
+        let r = ide_args(
+            "code -g {file}",
+            "--extensionDevelopmentPath=C:/evil",
+            1,
+            None,
+        )
+        .unwrap();
+        assert!(r.is_err(), "{r:?}");
+        let e = open_in_ide("code -g {file}", "-x", 1, None).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn jump_target_must_be_an_existing_local_regular_file() {
+        let dir = std::env::temp_dir().join(format!("prof-viewer-ide-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("tool.exe");
+        std::fs::write(&exe, b"MZ").unwrap();
+        let src = dir.join("main.rs");
+        std::fs::write(&src, b"fn main() {}").unwrap();
+        // Отвергаются до запуска чего-либо.
+        for bad in [
+            r"\\server\share\a.rs".to_owned(),
+            "//server/share/a.rs".to_owned(),
+            "relative/a.rs".to_owned(),
+            "-flag".to_owned(),
+            dir.join("missing.rs").display().to_string(),
+            dir.display().to_string(),
+        ] {
+            assert!(check_jump_target(&bad).is_err(), "{bad}");
+        }
+        assert_eq!(check_jump_target(&src.display().to_string()).unwrap(), src);
+        // Без команды IDE — ассоциация только для исходников: `.exe` не
+        // запускается (ошибка до `spawn`).
+        let e = open_in_ide("", &exe.display().to_string(), 1, None).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{e}");
+        for (f, ok) in [
+            ("a.rs", true),
+            ("a.CPP", true),
+            ("a.hpp", true),
+            ("a.py", false),
+            ("a.js", false),
+            ("a.bat", false),
+            ("a.lnk", false),
+            ("a.url", false),
+            ("a", false),
+        ] {
+            assert_eq!(is_source_file(Path::new(f)), ok, "{f}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unreadable_settings_are_reported_and_backed_up_before_overwrite() {
+        let dir = std::env::temp_dir().join(format!("prof-viewer-bad-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.txt");
+        // Не UTF-8: ошибка, а не молчаливые умолчания.
+        std::fs::write(&path, b"symbol_path = D:/x\n\xFF\xFE").unwrap();
+        let e = Settings::load(&path).unwrap_err();
+        assert!(e.contains("UTF-8"), "{e}");
+        // Перезапись сохраняет прежний файл рядом.
+        let s = Settings::default();
+        let bak = s.save_replacing(&path).unwrap().expect("копия");
+        assert_eq!(bak, dir.join("settings.txt.bak"));
+        assert_eq!(
+            std::fs::read(&bak).unwrap(),
+            b"symbol_path = D:/x\n\xFF\xFE"
+        );
+        assert_eq!(Settings::load(&path).unwrap(), s);
+        // Временного файла не осталось.
+        assert!(!dir.join("settings.txt.tmp").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -434,9 +652,16 @@ mod tests {
             ..Settings::default()
         };
         s.save(&path).unwrap();
-        assert_eq!(Settings::load(&path), s);
+        assert_eq!(Settings::load(&path).unwrap(), s);
+        // Перезапись — атомарная, поверх существующего.
+        let t = Settings {
+            ide_command: "code -g {file}".into(),
+            ..s.clone()
+        };
+        t.save(&path).unwrap();
+        assert_eq!(Settings::load(&path).unwrap(), t);
         assert_eq!(
-            Settings::load(&dir.join("missing.txt")),
+            Settings::load(&dir.join("missing.txt")).unwrap(),
             Settings::default()
         );
         let _ = std::fs::remove_dir_all(&dir);

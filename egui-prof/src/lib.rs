@@ -8,7 +8,10 @@
 //!
 //! Собственные выделения панели в учёт памяти программы не попадают:
 //! кадр [`prof_view`] идёт под `prof_core::mem::quiet()`, поток фоновых
-//! расчётов «тихий».
+//! расчётов «тихий». Хвост кадра egui после прохода (тесселяция,
+//! отрисовка) — плагин [`FrameTailPlugin`]: панель в своём вьюпорте
+//! ([`ProfConfig::own_viewport`]) — не пишется, встроенная — пул
+//! `egui-frame` ([`EGUI_FRAME_POOL`]).
 //!
 //! Запись и анализ живут в `prof-core`; этот крейт только показывает
 //! [`prof_core::Capture`]. Живым захватом владеет приложение через
@@ -49,6 +52,7 @@ mod events;
 mod find_view;
 mod flame;
 pub mod fmt;
+mod frame_tail;
 mod framebar;
 mod insights_view;
 mod jobs;
@@ -70,6 +74,10 @@ mod widget;
 
 pub use config::{ProfConfig, WheelMode};
 pub use events::{ProfEvents, ProfView, SourceJump, SourceLink};
+pub use frame_tail::{
+    EGUI_FRAME_POOL, FrameTailPlugin, close_frame_tail, open_frame_tail_guards,
+    show_viewport_immediate,
+};
 pub use memory_view::MemoryTab;
 pub use panel::ProfPanel;
 /// Символизация стеков (`SymbolConfig`, `Symbolizer`, `ModuleStatus`…) —

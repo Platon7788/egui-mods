@@ -104,6 +104,15 @@ pub struct ProfConfig {
     /// Потолок кэша подписей зон (галлей); при переполнении кэш
     /// очищается.
     pub max_label_cache: usize,
+    /// Панель — единственное содержимое своего вьюпорта (окно профайлера,
+    /// внешний вьюер). Хвост кадра egui после прохода — тесселяция и
+    /// отрисовка — тогда работа профайлера и в учёт памяти не пишется;
+    /// встроенная панель (`false`, по умолчанию) делит сетку кадра с UI
+    /// приложения — хвост пишется в пул `egui-frame`
+    /// ([`crate::EGUI_FRAME_POOL`]), виден и отфильтровывается в «Памяти».
+    /// Для точных цифр памяти приложения держите панель в отдельном
+    /// вьюпорте. См. [`crate::FrameTailPlugin`].
+    pub own_viewport: bool,
 }
 
 impl Default for ProfConfig {
@@ -141,6 +150,7 @@ impl Default for ProfConfig {
             live: true,
             poll_repaint: true,
             max_label_cache: 4096,
+            own_viewport: false,
         }
     }
 }
@@ -199,6 +209,7 @@ impl ProfConfig {
             live: self.live,
             poll_repaint: self.poll_repaint,
             max_label_cache: self.max_label_cache.clamp(16, 1 << 20),
+            own_viewport: self.own_viewport,
         }
     }
 

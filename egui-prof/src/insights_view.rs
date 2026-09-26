@@ -339,7 +339,8 @@ pub(crate) fn show(
     if let Some(insight) = selected {
         let detail = Rect::from_min_max(egui::pos2(body.left(), table_rect.bottom()), body.max);
         ui.painter().rect_filled(detail, 0.0, theme.strip_bg);
-        let names = crate::symbols::Names::new(cap, st.symbols.as_deref());
+        let names =
+            crate::symbols::Names::new(cap, st.symbols.as_deref()).show_internal(st.show_internal);
         ui.scope_builder(UiBuilder::new().max_rect(detail.shrink(6.0)), |ui| {
             (jump, open_stack) = detail_ui(ui, id, theme, &names, insight);
         });
@@ -424,7 +425,7 @@ fn evidence_label(theme: &ProfTheme, names: &crate::symbols::Names<'_>, e: &Evid
             if names.frames(*id).is_empty() {
                 text.clone()
             } else {
-                prof_core::analysis::callstack_text_with(names.cap(), *id, EVIDENCE_FRAMES, names)
+                names.chain_text(*id, EVIDENCE_FRAMES)
             }
         }
     }

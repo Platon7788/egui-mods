@@ -54,6 +54,8 @@ pub fn prof_view(
     };
     let rect = Rect::from_min_size(avail.min, vec2(w.max(0.0), h.max(0.0)));
     let time = ui.input(|i| i.time);
+    // Хвост кадра (тесселяция после прохода) — в учёт по правилам панели.
+    crate::frame_tail::mark(ui.ctx(), cfg.own_viewport);
     state.sync(capture, &cfg, theme, time);
     state.poll_jobs();
     // Символы будят вьюпорт панели событием «готовы» (без таймера).

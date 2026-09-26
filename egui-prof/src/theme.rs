@@ -700,6 +700,22 @@ pub struct ProfTheme {
     pub s_open_stack: Cow<'static, str>,
     /// Кнопка: открыть файл в IDE ([`crate::ProfEvents::source_jump`]).
     pub s_open_in_ide: Cow<'static, str>,
+    /// Переключатель: показать служебные кадры профайлера в стеках.
+    pub s_show_internal: Cow<'static, str>,
+    /// Подсказка: «Открыть в IDE» недоступно — файл не найден на диске.
+    pub s_ide_needs_file: Cow<'static, str>,
+    /// Горячие стеки: «учтено» (далее «N из M групп · X % событий») —
+    /// счётчики строк исходника по самым тяжёлым группам.
+    pub s_hot_counted: Cow<'static, str>,
+    /// … «групп».
+    pub s_hot_groups: Cow<'static, str>,
+    /// … «событий».
+    pub s_hot_events: Cow<'static, str>,
+    /// Исходник: путь из данных — сетевой (UNC) или устройство, не читается
+    /// без разрешения ([`crate::ProfState::set_allow_remote_sources`]).
+    pub s_src_remote: Cow<'static, str>,
+    /// Исходник: строка обрезана при показе (далее — длина).
+    pub s_src_line_cut: Cow<'static, str>,
     /// Подсказка к кадру: двойной клик — в IDE.
     pub s_ide_hint: Cow<'static, str>,
     /// Подсказка к узлу дерева стеков: двойной клик — «Стек / Исходник».
@@ -760,6 +776,11 @@ pub struct ProfTheme {
     pub s_sym_pdb_not_found: Cow<'static, str>,
     /// Причина: PDB не совпадает с модулем.
     pub s_sym_pdb_mismatch: Cow<'static, str>,
+    /// Символы: найденный модуль или PDB — другая сборка (идентичность из
+    /// записи не совпала).
+    pub s_sym_build_mismatch: Cow<'static, str>,
+    /// Символы: путь из данных отвергнут (сетевой, устройство).
+    pub s_sym_path_rejected: Cow<'static, str>,
     /// Причина: нет отладочной информации.
     pub s_sym_no_debug_info: Cow<'static, str>,
     /// Причина: нет символа по адресу.
@@ -1331,6 +1352,15 @@ impl ProfTheme {
             s_stack_of_wait: b("Стек ожидания"),
             s_open_stack: b("Стек / Исходник"),
             s_open_in_ide: b("Открыть в IDE"),
+            s_show_internal: b("Показать служебные"),
+            s_ide_needs_file: b("файл не найден на диске — открыть в IDE нечего"),
+            s_hot_counted: b("счётчики строк: учтено"),
+            s_hot_groups: b("групп"),
+            s_hot_events: b("событий"),
+            s_src_remote: b(
+                "Сетевой путь или устройство из данных записи — не читается (SMB/NTLM). Переотобразите путь на локальный каталог",
+            ),
+            s_src_line_cut: b("строка обрезана при показе, символов"),
             s_ide_hint: b("двойной клик — открыть в IDE"),
             s_open_stack_hint: b("двойной клик — «Стек / Исходник»"),
             s_col_function: b("Функция"),
@@ -1363,6 +1393,8 @@ impl ProfTheme {
             s_sym_module_mismatch: b("Файл модуля — другая сборка (размер образа)"),
             s_sym_pdb_not_found: b("PDB не найден"),
             s_sym_pdb_mismatch: b("PDB не совпадает с модулем (GUID/age)"),
+            s_sym_build_mismatch: b("Файл символов — другая сборка (не та, что в записи)"),
+            s_sym_path_rejected: b("Путь из записи отвергнут (сетевой или устройство)"),
             s_sym_no_debug_info: b("Нет отладочной информации"),
             s_sym_no_symbol: b("Нет символа по адресу"),
             s_sym_outside: b("Адрес вне модулей записи"),

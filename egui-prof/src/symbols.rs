@@ -240,9 +240,27 @@ impl Sym {
 const COMPACT: LabelStyle = LabelStyle {
     inline: InlineLabel::Physical,
     full_paths: false,
+    hide_internal: true,
 };
 
+/// Все функции кадра (физическая и встроенные) — служебные функции
+/// профайлера ([`prof_symbols::is_internal_function`]): такой кадр в начале
+/// стека срезается при показе (как `prof_symbols::trim_internal`).
+pub(crate) fn frame_is_internal(f: &Frame) -> bool {
+    prof_symbols::is_internal_function(&f.function)
+        && f.inlined
+            .iter()
+            .all(|i| prof_symbols::is_internal_function(&i.function))
+}
+
 /// Имена кадров в кадре UI (см. модуль).
+///
+/// Служебные кадры профайлера (зона, захват стека, аллокатор учёта памяти —
+/// [`prof_symbols::is_internal_function`]) по умолчанию спрятаны: ведущие
+/// служебные физические кадры срезаются ([`Names::frames`]), ведущие
+/// служебные встроенные — в подписях и развёрнутом стеке. Срез — при
+/// показе, по уже известным символам: переключение мгновенное, без
+/// пересимволизации ([`crate::ProfState::set_show_internal_frames`]).
 #[derive(Clone, Copy)]
 pub(crate) struct Names<'a> {
     cap: &'a Capture,
@@ -251,12 +269,38 @@ pub(crate) struct Names<'a> {
 }
 
 impl<'a> Names<'a> {
-    /// Имена по модулям захвата `cap`.
+    /// Имена по модулям захвата `cap` (служебные кадры спрятаны).
     pub(crate) fn new(cap: &'a Capture, symbols: Option<&'a ProfSymbols>) -> Self {
         Self {
             cap,
             symbols,
             style: COMPACT,
+        }
+    }
+
+    /// Показывать служебные кадры (`true`) или прятать (по умолчанию).
+    #[must_use]
+    pub(crate) fn show_internal(mut self, show: bool) -> Self {
+        self.style.hide_internal = !show;
+        self
+    }
+
+    /// Ключ имён для кэшей видов ([`names_key`]).
+    pub(crate) fn key(&self) -> (u64, u64) {
+        names_key(self.symbols)
+    }
+
+    /// Служебные кадры спрятаны.
+    pub(crate) fn hides_internal(&self) -> bool {
+        self.style.hide_internal
+    }
+
+    /// Сколько ведущих встроенных функций кадра прятать.
+    pub(crate) fn inline_skip(&self, f: &Frame) -> usize {
+        if self.style.hide_internal {
+            prof_symbols::internal_inline_prefix(f)
+        } else {
+            0
         }
     }
 
@@ -302,9 +346,51 @@ impl<'a> Names<'a> {
         }
     }
 
-    /// Адреса стека `id` (пусто — стека нет).
-    pub(crate) fn frames(&self, stack: u32) -> &'a [u64] {
+    /// Адреса стека `id` как записаны (пусто — стека нет).
+    pub(crate) fn raw_frames(&self, stack: u32) -> &'a [u64] {
         self.cap.mem().callstack(stack).unwrap_or(&[])
+    }
+
+    /// Адреса стека `id` для показа: без ведущих служебных кадров, если они
+    /// спрятаны (кадр без символа — ещё не известен или ошибка —
+    /// останавливает срез; служебные все — стек как есть).
+    pub(crate) fn frames(&self, stack: u32) -> &'a [u64] {
+        self.trim(self.raw_frames(stack))
+    }
+
+    /// [`Self::frames`] для готового среза адресов.
+    pub(crate) fn trim(&self, raw: &'a [u64]) -> &'a [u64] {
+        if !self.style.hide_internal {
+            return raw;
+        }
+        let n = raw.iter().take_while(|&&a| self.is_internal(a)).count();
+        if n == raw.len() { raw } else { &raw[n..] }
+    }
+
+    /// Служебный ли кадр (символ уже известен).
+    pub(crate) fn is_internal(&self, addr: u64) -> bool {
+        matches!(self.lookup(addr), Sym::Ready(f) if frame_is_internal(&f))
+    }
+
+    /// Цепочка подписей `кадр ← кадр ← …` (не больше `max`, остаток —
+    /// `… +N`) — как `prof_core::analysis::callstack_text_with`, но по
+    /// кадрам для показа ([`Self::frames`]).
+    pub(crate) fn chain_text(&self, stack: u32, max: usize) -> String {
+        let frames = self.frames(stack);
+        let mut out = String::new();
+        for (i, &a) in frames.iter().take(max).enumerate() {
+            if i > 0 {
+                out.push_str(" ← ");
+            }
+            self.write_label(&mut out, a);
+        }
+        if frames.len() > max {
+            if !out.is_empty() {
+                out.push_str(" ← ");
+            }
+            let _ = write!(out, "… +{}", frames.len() - max);
+        }
+        out
     }
 
     /// Строка «верхний кадр · ещё N» для подсказок.
@@ -349,15 +435,18 @@ pub(crate) fn error_text(theme: &ProfTheme, e: &SymbolError) -> String {
         ErrorKind::ModuleMismatch => &theme.s_sym_module_mismatch,
         ErrorKind::PdbNotFound => &theme.s_sym_pdb_not_found,
         ErrorKind::PdbMismatch => &theme.s_sym_pdb_mismatch,
+        ErrorKind::BuildMismatch => &theme.s_sym_build_mismatch,
+        ErrorKind::PathRejected => &theme.s_sym_path_rejected,
         ErrorKind::NoDebugInfo => &theme.s_sym_no_debug_info,
         ErrorKind::NoSymbol => &theme.s_sym_no_symbol,
         ErrorKind::OutsideModule => &theme.s_sym_outside,
         _ => &theme.s_sym_error,
     };
     let detail = match e {
-        SymbolError::ModuleNotFound { path } | SymbolError::PdbMismatch { path } => {
-            Some(path.to_string())
-        }
+        SymbolError::ModuleNotFound { path }
+        | SymbolError::PdbMismatch { path }
+        | SymbolError::BuildMismatch { path }
+        | SymbolError::PathRejected { path } => Some(path.to_string()),
         SymbolError::PdbNotFound { name } => Some(name.to_string()),
         SymbolError::NoDebugInfo | SymbolError::NoSymbol | SymbolError::OutsideModule => None,
         other => Some(other.to_string()),
@@ -465,7 +554,9 @@ pub(crate) fn expand(names: &Names<'_>, frames: &[u64], out: &mut Vec<StackLine>
     for (depth, &addr) in frames.iter().enumerate() {
         let sym = names.lookup(addr);
         let inlined = sym.frame().map_or(0, |f| f.inlined.len());
-        for i in 0..inlined {
+        // Ведущие служебные встроенные (зона, захват стека) — спрятаны.
+        let skip = sym.frame().map_or(0, |f| names.inline_skip(f));
+        for i in skip..inlined {
             out.push(StackLine {
                 depth,
                 addr,

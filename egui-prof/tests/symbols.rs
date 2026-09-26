@@ -42,6 +42,20 @@ fn stacked_zone_here(n: u32) {
 }
 const LAST_LINE: u32 = line!();
 
+/// Строка рекурсивного вызова: в стеке зоны `sym.rec` она — на нескольких
+/// кадрах.
+const REC_CALL_LINE: u32 = line!() + 7;
+#[inline(never)]
+fn recurse_here(n: u32) {
+    if n == 0 {
+        let _z = profile_scope!("sym.rec", callstack);
+        black_box(n);
+    } else {
+        recurse_here(black_box(n - 1));
+    }
+    black_box(());
+}
+
 #[inline(never)]
 fn wait_here(m: &Mutex<u32>) {
     let mut g = m.lock().unwrap();
@@ -68,6 +82,10 @@ fn capture() -> &'static Capture {
         col.update();
         for n in 0..3 {
             stacked_zone_here(n);
+        }
+        // Два события с рекурсией: строка вызова — на трёх кадрах стека.
+        for _ in 0..2 {
+            recurse_here(3);
         }
         record_lock_wait();
         col.update();
@@ -500,4 +518,109 @@ fn without_symbols_frames_stay_module_offsets() {
     assert!(find(&out, |t| t.ends_with("::stacked_zone_here")).is_none());
     assert!(find(&out, |t| t == theme.s_sym_off.as_ref()).is_some());
     assert_eq!(out.repaint_delay(), Duration::MAX);
+}
+
+/// Служебные кадры профайлера (здесь — встроенная в функцию теста
+/// `prof_core::__private::scope_stack` захвата стека зоны) по умолчанию
+/// спрятаны в списке кадров и в копировании стека; «Показать служебные»
+/// показывает их мгновенно — без пересимволизации (поколение символов то же,
+/// очереди нет).
+#[test]
+fn internal_frames_are_hidden_by_default_and_shown_instantly() {
+    let cap = capture();
+    let theme = ProfTheme::dark();
+    let rig = Rig::new([1600.0, 1000.0]);
+    let mut st = ProfState::new();
+    let sym = symbols();
+    st.set_symbols(Some(Arc::clone(&sym)));
+    st.show_stack(StackSubject::Zone(zone_of(cap, "sym.zone")));
+    assert!(!st.show_internal_frames(), "по умолчанию спрятаны");
+    let out = settle(&rig, cap, &mut st);
+    let internal = |t: &str| t.starts_with("prof_core::") || t.starts_with("prof_alloc::");
+    assert!(
+        find(&out, internal).is_none(),
+        "служебные кадры спрятаны: {:?}",
+        out.texts()
+    );
+    assert!(find(&out, |t| t.ends_with("::stacked_zone_here")).is_some());
+    // Копирование — по текущему режиму.
+    let copy = find(&out, |t| t == theme.s_copy_stack.as_ref()).expect("кнопка копирования");
+    let (out, _) = frame(
+        &rig,
+        ev::click(center(&copy), Modifiers::NONE),
+        cap,
+        &cfg(),
+        &mut st,
+    );
+    let text = out.copied_text().expect("стек скопирован");
+    // Функция строки: без отступа и пометки встроенной.
+    let functions = |text: &str| -> Vec<String> {
+        text.lines()
+            .map(|l| {
+                let l = l.trim_start();
+                l.split_once("] ").map_or(l, |(_, f)| f).to_owned()
+            })
+            .collect()
+    };
+    assert!(!functions(&text).iter().any(|f| internal(f)), "{text}");
+    assert!(
+        text.lines()
+            .next()
+            .unwrap_or("")
+            .contains("stacked_zone_here"),
+        "{text}"
+    );
+
+    // Переключатель: мгновенно, по тем же символам.
+    let generation = sym.generation();
+    let toggle = find(&out, |t| t == theme.s_show_internal.as_ref()).expect("переключатель");
+    let _ = frame(
+        &rig,
+        ev::click(center(&toggle), Modifiers::NONE),
+        cap,
+        &cfg(),
+        &mut st,
+    );
+    assert!(st.show_internal_frames());
+    let out = still_frame(&rig, cap, &cfg(), &mut st);
+    assert!(
+        find(&out, internal).is_some(),
+        "служебные кадры показаны: {:?}",
+        out.texts()
+    );
+    assert_eq!(sym.generation(), generation, "без пересимволизации");
+    assert_eq!(sym.pending(), 0);
+    let copy = find(&out, |t| t == theme.s_copy_stack.as_ref()).expect("кнопка копирования");
+    let (out, _) = frame(
+        &rig,
+        ev::click(center(&copy), Modifiers::NONE),
+        cap,
+        &cfg(),
+        &mut st,
+    );
+    let text = out.copied_text().expect("стек скопирован");
+    assert!(functions(&text).iter().any(|f| internal(f)), "{text}");
+}
+
+/// Счётчик строки исходника в горячих стеках — события, в чьём стеке она
+/// есть, **один раз на стек**: рекурсия (строка на трёх кадрах) не
+/// утраивает «Раз».
+#[test]
+fn recursion_counts_a_line_once_per_event() {
+    let cap = capture();
+    let rig = Rig::new([1600.0, 1000.0]);
+    let mut st = ProfState::new();
+    st.set_symbols(Some(symbols()));
+    st.show_stack(StackSubject::Zone(zone_of(cap, "sym.rec")));
+    st.show_hot_stacks(HotStacksQuery::Zone(location(cap, "sym.rec")));
+    let _ = settle(&rig, cap, &mut st);
+    let hot = st.hot_stacks().expect("горячие стеки");
+    assert_eq!(hot.total, 2, "два события");
+    let (file, _) = st.source_target().expect("место исходника");
+    assert!(file.ends_with("symbols.rs"), "{file}");
+    assert_eq!(
+        st.source_line_hits(REC_CALL_LINE),
+        Some(2),
+        "строка рекурсивного вызова — по разу на событие"
+    );
 }

@@ -303,7 +303,8 @@ pub(crate) fn show(
     if let Some(s) = selected {
         let detail = Rect::from_min_max(pos2(body.left(), table_rect.bottom()), body.max);
         ui.painter().rect_filled(detail, 0.0, theme.strip_bg);
-        let names = crate::symbols::Names::new(cap, st.symbols.as_deref());
+        let names =
+            crate::symbols::Names::new(cap, st.symbols.as_deref()).show_internal(st.show_internal);
         ui.scope_builder(UiBuilder::new().max_rect(detail.shrink(6.0)), |ui| {
             jump = detail_ui(ui, id, cap, theme, &names, s);
         });

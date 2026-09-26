@@ -146,6 +146,28 @@ fn scenario(p: &Profiler) {
         out.texts()
     );
 
+    // Служебные кадры в дереве снизу вверх (корни — место выделения)
+    // спрятаны; переключатель — без пересимволизации. (Стек `prof_alloc`
+    // здесь начинается уже с `alloc::alloc`: захват пропускает свои кадры
+    // и шимы аллокатора, — срез дерева проверяет модульный тест.)
+    let internal = |t: &str| {
+        let t = t.trim_start_matches('<');
+        t.starts_with("prof_alloc::") || t.starts_with("prof_core::") || t.starts_with("__rust_")
+    };
+    st.set_memory_stacks_bottom_up(true);
+    let out = settle(&mut st);
+    assert!(
+        !out.texts().iter().any(|t| internal(t)),
+        "служебные кадры в дереве: {:?}",
+        out.texts()
+    );
+    let generation = sym.generation();
+    st.set_show_internal_frames(true);
+    let _ = frame(&mut st, vec![]);
+    st.set_show_internal_frames(false);
+    let _ = frame(&mut st, vec![]);
+    assert_eq!(sym.generation(), generation, "без пересимволизации");
+
     // Тишина: символизация и кадры панели не пишут выделений программы.
     let _ = coll.update();
     let _ = coll.update();

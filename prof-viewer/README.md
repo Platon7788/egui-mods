@@ -61,15 +61,36 @@ machine need symbol directories. Only local files by default:
   cache), source path remapping for builds from another machine
   (`C:\agent\build → D:\src`), the IDE command, and the module list
   with reasons. «Применить» rebuilds the symbolizer and hands it to every
-  tab without a restart; «Сбросить кэш символов» forgets resolved frames.
+  tab without a restart (the old symbolizer is released on a background
+  thread — the frame never waits for its thread to stop); «Сбросить кэш
+  символов» forgets resolved frames.
 - Double click on a frame or a source line / «Открыть в IDE» runs the
   IDE command — `code -g {file}:{line}:{column}` (quotes group
   arguments; `{column}` is 1 when unknown), empty — the system file
-  association.
+  association. **Only a file found on disk** is opened: an absolute local
+  path of an existing regular file (the panel hands out its canonical
+  path; a network path, a relative path or a directory is refused). A path
+  starting with `-` is never substituted into the command (an IDE would
+  read it as an option — VS Code `--extensionDevelopmentPath` runs code).
+  The system association is used only for source extensions (`rs`, `c`,
+  `cc`, `cpp`, `cxx`, `h`, `hpp`, `hxx`, `inl`, `cs`, `go`, `zig`, `swift`,
+  `java`, `kt`, …); scripts that the association *executes* (`py`, `js`,
+  `vbs`, `bat`, `ps1`), `exe`, `lnk`, `url` and anything else need an IDE
+  command.
+- Profiler-internal frames (zone capture, the accounting allocator) are
+  hidden in every view; «Показать служебные» shows them instantly.
+- The viewer's panels are the whole window (`ProfConfig::own_viewport`):
+  if the viewer itself is built with `prof-alloc`, its frame tail
+  (tessellation, painting) is not recorded either.
 
 Settings persist in a small text file (`key = value`, lists repeat the
 key): `%APPDATA%\prof-viewer\settings.txt`
 (`$XDG_CONFIG_HOME/prof-viewer/…` elsewhere), or `PROF_VIEWER_SETTINGS`.
+Writes are atomic (a temporary file next to it, `sync`, rename over). A
+settings file that exists but cannot be read (access denied, not UTF-8)
+is not silently replaced: the viewer starts with defaults, shows the error
+in the status line and in the dialog, and «Применить» first copies the
+old file to `settings.txt.bak`.
 
 ```text
 cargo run -p prof-viewer --release --features symbol-server   # allow symbol servers
@@ -79,7 +100,9 @@ cargo run -p egui-prof --example prof-demo --profile release-pdb -- --alloc --sh
 ## Files
 
 "Open…" (native dialog, `rfd`) or file arguments; loading runs in the
-background. "Save…" writes the active tab's history as `.prof`, "Chrome
+background. Every file / folder dialog (open, save, baseline, symbol and
+cache directories) runs on its own thread — the UI frame keeps drawing
+while it is open, one dialog at a time. "Save…" writes the active tab's history as `.prof`, "Chrome
 Trace…" as JSON for Perfetto / chrome://tracing — both from a snapshot in
 the background. The Compare view's "Load baseline…" opens a file as the
 baseline of the active tab.

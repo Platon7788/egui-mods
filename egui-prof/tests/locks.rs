@@ -5,7 +5,6 @@
 
 mod common;
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -36,30 +35,51 @@ fn contend(c: &mut Capture) {
         install(p).expect("install")
     });
     let _ = p.sync();
-    let m = Arc::new(Mutex::named("assets", 0u64));
-    let held = Arc::new(AtomicBool::new(false));
-    let holder = {
-        let (m, held) = (Arc::clone(&m), Arc::clone(&held));
-        std::thread::Builder::new()
+    let m = Mutex::named("assets", 0u64);
+    let held = AtomicBool::new(false);
+    // Прежде «holder» держал блокировку фиксированные 30 мс: если главный
+    // поток вытесняли дольше между «захвачено» и своим `lock` (параллельные
+    // тесты, загруженная машина), `try_lock` проходил без ожидания — в
+    // истории не было ни одного ожидания (флак). Теперь «holder» отпускает
+    // блокировку только после того, как ожидание главного потока уже
+    // записано (идущее ожидание в истории), и ещё через 30 мс.
+    std::thread::scope(|s| {
+        let holder = std::thread::Builder::new()
             .name("holder".into())
-            .spawn(move || {
+            .spawn_scoped(s, || {
                 let _zone = profile_scope!("load");
                 let mut g = m.lock().unwrap();
                 held.store(true, Ordering::Release);
+                let deadline = Instant::now() + Duration::from_secs(30);
+                while !waiting_on_assets(c) {
+                    assert!(Instant::now() < deadline, "ожидание не записано");
+                    std::thread::sleep(Duration::from_millis(1));
+                    c.ingest(&p.sync());
+                }
+                // Ожидание уже идёт: ещё 30 мс — его длительность в
+                // проверках не зависит от планировщика (≥ 30 мс).
                 std::thread::sleep(Duration::from_millis(30));
                 *g += 1;
             })
-            .unwrap()
-    };
-    while !held.load(Ordering::Acquire) {
-        std::thread::yield_now();
-    }
-    {
-        let _zone = profile_scope!("use");
-        *m.lock().unwrap() += 1;
-    }
-    holder.join().unwrap();
+            .unwrap();
+        while !held.load(Ordering::Acquire) {
+            std::thread::yield_now();
+        }
+        {
+            let _zone = profile_scope!("use");
+            *m.lock().unwrap() += 1;
+        }
+        holder.join().unwrap();
+    });
     c.ingest(&p.sync());
+}
+
+/// В истории есть идущее ожидание блокировки «assets».
+fn waiting_on_assets(c: &Capture) -> bool {
+    c.locks().iter().any(|t| {
+        !t.ongoing_waits().is_empty()
+            && c.location(t.key().lock).is_some_and(|l| l.name == "assets")
+    })
 }
 
 fn cfg() -> ProfConfig {
@@ -145,11 +165,11 @@ fn locks_view_summarizes_in_background_and_links_worst_wait() {
         .find(|s| cap.location(s.key.lock).is_some_and(|l| l.name == "assets"))
         .expect("assets в сводке");
     assert!(s.acquisitions >= 2 && s.contended >= 1, "{s:?}");
-    // Держатель спит 30 мс, но под нагрузкой ожидающий поток встаёт в
-    // очередь позже — сколько он прождал, зависит от планировщика; важно,
-    // что ожидание записано и держатель — второй поток.
+    // Держатель отпускает блокировку через 30 мс после того, как ожидание
+    // записано (см. `contend`): ожидание не короче 30 мс, держатель —
+    // второй поток.
     assert!(
-        s.wait_max_ns >= 1_000_000 && !s.blockers.is_empty(),
+        s.wait_max_ns >= 30_000_000 && !s.blockers.is_empty(),
         "ждали держателя: {s:?}"
     );
     let row = out

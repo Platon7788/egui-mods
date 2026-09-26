@@ -279,6 +279,11 @@ pub struct ProfState {
     pub(crate) source_map: Vec<(String, String)>,
     /// Версия [`Self::source_map`] (прочитанные исходники — по ней).
     pub(crate) source_map_version: u64,
+    /// Показывать служебные кадры профайлера в стеках (по умолчанию —
+    /// спрятаны).
+    pub(crate) show_internal: bool,
+    /// Читать исходники по сетевым путям и устройствам из данных записи.
+    pub(crate) allow_remote_sources: bool,
     /// Ошибки фоновых задач по видам.
     job_errors: [Option<String>; crate::jobs::KINDS],
     pub(crate) frames: FrameBar,
@@ -391,6 +396,8 @@ impl ProfState {
             symbols: None,
             source_map: Vec::new(),
             source_map_version: 0,
+            show_internal: false,
+            allow_remote_sources: false,
             job_errors: Default::default(),
             frames: FrameBar::default(),
             minimap: Minimap::default(),
@@ -632,6 +639,44 @@ impl ProfState {
         &self.source_map
     }
 
+    /// Показывать служебные кадры профайлера в стеках — зону, захват
+    /// стека, аллокатор учёта памяти (`prof_symbols::is_internal_function`).
+    /// По умолчанию `false`: ведущие служебные кадры срезаются во всех
+    /// видах (стек, исходник, память, подсказки, копирование стека).
+    /// Переключение мгновенное — по уже известным символам, без
+    /// пересимволизации.
+    pub fn set_show_internal_frames(&mut self, show: bool) {
+        self.show_internal = show;
+    }
+
+    /// Разрешить чтение исходника по сетевому пути (UNC) или устройству,
+    /// записанному в данных (символах) записи. По умолчанию `false`: путь
+    /// из чужих данных не открывается — простое открытие вида «Стек /
+    /// Исходник» не должно ходить по SMB (утечка NTLM) и ждать недоступный
+    /// хост. Переотображение путей
+    /// ([`Self::set_source_path_map`]) — выбор пользователя, его сетевые
+    /// каталоги читаются всегда.
+    pub fn set_allow_remote_sources(&mut self, allow: bool) {
+        if self.allow_remote_sources != allow {
+            self.allow_remote_sources = allow;
+            // Прочитанное с прежним правилом — заново.
+            self.source_map_version += 1;
+        }
+    }
+
+    /// Разрешены ли сетевые пути исходников из данных.
+    #[must_use]
+    pub fn allow_remote_sources(&self) -> bool {
+        self.allow_remote_sources
+    }
+
+    /// Показываются ли служебные кадры (см.
+    /// [`Self::set_show_internal_frames`]).
+    #[must_use]
+    pub fn show_internal_frames(&self) -> bool {
+        self.show_internal
+    }
+
     /// Показать стек объекта в виде «Стек / Исходник» (вид открывается).
     pub fn show_stack(&mut self, subject: crate::source_view::StackSubject) {
         self.source.set_subject(Some(subject));
@@ -701,10 +746,19 @@ impl ProfState {
         self.source.source_path(self.source_map_version)
     }
 
+    /// Счётчик строки `line` файла цели вида «Стек / Исходник» (колонка
+    /// «Раз»): событий горячих стеков, где есть эта строка, иначе — кадров
+    /// показанного стека. Для тестов.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn source_line_hits(&self, line: u32) -> Option<u64> {
+        self.source.line_hits(line)
+    }
+
     /// Фоновые расчёты ещё идут (тесты, индикаторы приложения).
     #[must_use]
     pub fn analysis_busy(&self) -> bool {
-        self.jobs.any_busy()
+        self.jobs.any_busy() || self.source.source_busy()
     }
 
     /// Фоновый поток анализа всё сделал, включая заказ пробуждения UI по
@@ -713,7 +767,7 @@ impl ProfState {
     #[doc(hidden)]
     #[must_use]
     pub fn analysis_quiescent(&self) -> bool {
-        self.jobs.quiescent()
+        self.jobs.quiescent() && self.source.source_quiescent()
     }
 
     /// «Найти зону» — искать выделенный колсайт (а не по имени).
@@ -740,6 +794,7 @@ impl ProfState {
     /// Принять готовые фоновые расчёты (зовётся в начале кадра).
     pub(crate) fn poll_jobs(&mut self) {
         let now = self.now_time;
+        self.source.poll_sources();
         let mut done = Vec::new();
         self.jobs.poll(|d| done.push(d));
         for d in done {
@@ -769,10 +824,6 @@ impl ProfState {
                 Output::Hot(r) => {
                     self.source.accept_hot(r, d.took);
                     (Kind::Hot, None)
-                }
-                Output::Source(r) => {
-                    self.source.accept_source(*r);
-                    (Kind::Source, None)
                 }
                 Output::Failed(kind, msg) => (kind, Some(msg)),
             };
