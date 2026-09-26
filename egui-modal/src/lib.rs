@@ -677,9 +677,17 @@ fn body_and_footer<R>(
             let scroll = egui::ScrollArea::vertical()
                 .id_salt(card_id.with("body"))
                 .max_height(body_max)
+                // Иначе egui не даст прокрутке стать ниже 64 px (умолчание
+                // `min_scrolled_height`): при `body_max` < 64 тело выше
+                // предсказанного — футер не сходится, проход отбрасывается
+                // каждый кадр, карточка вылезает за экран.
+                .min_scrolled_height(MIN_BODY_H)
                 .auto_shrink([false, true])
                 .show(ui, |ui| content(ui, &mut mediator));
-            let shown = scroll.inner_rect.height();
+            // `inner_rect` у `ScrollArea::show` — до `auto_shrink`: при теле
+            // короче `body_max` он во всю высоту, и без `min` раскладка
+            // «сдвигалась» каждый кадр (лишний проход на каждом кадре).
+            let shown = scroll.inner_rect.height().min(scroll.content_size.y);
             let footer_h = match mediator.footer_ui.take() {
                 Some(f) if mediator.footer_used => f.min_rect().height() + gap,
                 _ => 0.0,
@@ -692,6 +700,12 @@ fn body_and_footer<R>(
             st.footer_h = footer_h;
             if moved && !ui.ctx().will_discard() {
                 ui.ctx().request_discard("egui-modal: раскладка футера");
+                // Проходов больше нет (`max_passes` исчерпан или = 1): egui
+                // молча покажет этот кадр, а событийное приложение не
+                // перерисуется до ввода — досчитать следующим кадром.
+                if !ui.ctx().will_discard() {
+                    ui.ctx().request_repaint();
+                }
             }
             (scroll.inner, mediator.actions)
         })

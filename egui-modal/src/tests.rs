@@ -296,6 +296,148 @@ fn tall_content_scrolls_and_footer_stays_visible() {
     assert_eq!(seen.action, Some(ModalAction::Primary));
 }
 
+/// Низкий экран: тело ниже 64 px (умолчание `min_scrolled_height` у
+/// egui) — раскладка футера сходится за один кадр, дальше проход один,
+/// карточка и футер в экране. Раньше проход отбрасывался каждый кадр, а
+/// карточка вылезала за верх экрана.
+#[test]
+fn short_screen_footer_converges_without_discard_loop() {
+    for h in [200.0_f32, 160.0] {
+        let ctx = Context::default();
+        let mut open = true;
+        let mut passes = Vec::new();
+        let mut ok_rect = Rect::NOTHING;
+        for _ in 0..4 {
+            let mut n = 0;
+            let _ = Rig::with_context(ctx.clone(), Vec2::new(800.0, h))
+                .untimed()
+                .frame(vec![], |ui| {
+                    let o =
+                        Modal::new("short")
+                            .title("Т")
+                            .open(&mut open)
+                            .show(ui.ctx(), |ui, m| {
+                                n += 1;
+                                for i in 0..40 {
+                                    ui.label(format!("строка {i}"));
+                                }
+                                let mut r = Rect::NOTHING;
+                                m.footer(
+                                    ui,
+                                    |_, _| {},
+                                    |ui, s| {
+                                        r = s.button(ui, "Ок", ButtonKind::Primary).primary().rect;
+                                    },
+                                );
+                                r
+                            });
+                    ok_rect = o.value.unwrap_or(Rect::NOTHING);
+                });
+            passes.push(n);
+        }
+        assert_eq!(
+            &passes[1..],
+            [1, 1, 1],
+            "h={h}: проходов по кадрам {passes:?}"
+        );
+        let card = area_rect(&ctx, "short");
+        assert!(
+            card.top() >= 0.0 && card.bottom() <= h,
+            "h={h}: карточка в экране: {card:?}"
+        );
+        assert!(
+            card.contains_rect(ok_rect),
+            "h={h}: футер внутри карточки: {ok_rect:?} в {card:?}"
+        );
+    }
+}
+
+/// Тело короче доступной высоты: после первого кадра — один проход на
+/// кадр. Раньше `inner_rect` прокрутки (до `auto_shrink`) давал «сдвиг»
+/// каждый кадр, и каждый кадр с открытой модалкой считался дважды.
+#[test]
+fn short_body_footer_one_pass_per_frame() {
+    let ctx = Context::default();
+    let mut open = true;
+    let rig = Rig::with_context(ctx.clone(), SCREEN);
+    let mut passes = Vec::new();
+    for _ in 0..4 {
+        let mut n = 0;
+        let _ = rig.frame(vec![], |ui| {
+            let _ = Modal::new("short-body")
+                .open(&mut open)
+                .show(ui.ctx(), |ui, m| {
+                    n += 1;
+                    ui.label("текст");
+                    m.footer(
+                        ui,
+                        |_, _| {},
+                        |ui, s| {
+                            let _ = s.button(ui, "Ок", ButtonKind::Primary).primary();
+                        },
+                    );
+                });
+        });
+        passes.push(n);
+    }
+    assert_eq!(&passes[1..], [1, 1, 1], "проходов по кадрам {passes:?}");
+}
+
+/// `max_passes = 1`: второго прохода нет — сдвиг футера (выросло тело)
+/// досчитывается следующим кадром по заказанной перерисовке, а не ждёт
+/// ввода; сошлось — перерисовок больше нет.
+#[test]
+fn single_pass_footer_shift_requests_repaint() {
+    use std::time::Duration;
+    let ctx = Context::default();
+    ctx.options_mut(|o| o.max_passes = 1.try_into().unwrap());
+    let mut open = true;
+    // Один стенд на все кадры: часы идут, анимация открытия заканчивается.
+    let rig = Rig::with_context(ctx.clone(), SCREEN);
+    let mut run = |lines: usize| {
+        rig.frame(vec![], |ui| {
+            let _ = Modal::new("single")
+                .open(&mut open)
+                .show(ui.ctx(), |ui, m| {
+                    for i in 0..lines {
+                        ui.label(format!("строка {i}"));
+                    }
+                    m.footer(
+                        ui,
+                        |_, _| {},
+                        |ui, s| {
+                            let _ = s.button(ui, "Ок", ButtonKind::Primary).primary();
+                        },
+                    );
+                });
+        })
+        .repaint_delay()
+    };
+    // Прогрев: анимация открытия закончилась, раскладка сошлась.
+    let mut delay = run(1);
+    for _ in 0..20 {
+        if delay == Duration::MAX {
+            break;
+        }
+        delay = run(1);
+    }
+    assert_eq!(
+        delay,
+        Duration::MAX,
+        "прогрев: простой ({delay:?}) {:?}",
+        ctx.repaint_causes()
+    );
+    assert_eq!(
+        run(5),
+        Duration::ZERO,
+        "футер сдвинулся одним проходом — перерисовка заказана"
+    );
+    // egui после `request_repaint` даёт ещё один кадр; дальше — простой
+    // (раскладка сошлась, новых заказов нет).
+    let _ = run(5);
+    assert_eq!(run(5), Duration::MAX, "сошлось — простой");
+}
+
 #[test]
 fn long_title_wraps_within_card() {
     let ctx = Context::default();
