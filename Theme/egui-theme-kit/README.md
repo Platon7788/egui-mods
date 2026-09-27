@@ -24,15 +24,59 @@ application (VectRE, demos)
 - Bridges are free functions, not `impl From`: both the palette and e.g.
   `HexTheme` are foreign types for the kit (orphan rule).
 
-The kit re-exports `Rgba8`, `ThemePack`, `ThemePalette`, `apply`, `visuals`
-and (with `canvas`) `Canvas` from `egui-theme`.
+The kit re-exports `Rgba8`, `ThemePack`, `ThemePalette`, `apply`, `visuals`,
+`style`, `style_onto`, `preference` and (with `canvas`) `Canvas` from
+`egui-theme`.
+
+## Active theme: pick, apply, switch — one object
+
+`ActiveTheme` is the single path for an application: restore the saved
+choice, apply it to the `egui::Context`, load the pack's canvas, build every
+enabled widget theme from the **same** palette, and switch at runtime without
+a restart. It needs only a `Context` — eframe or a custom winit + wgpu loop.
+
+```rust
+use egui_theme_kit::ActiveTheme;
+
+// Startup: the id saved in settings (unknown or None -> default pack).
+let mut theme = ActiveTheme::restore(ctx, settings.theme_id.as_deref());
+
+// Theme switcher in a menu:
+ui.menu_button("Theme", |ui| {
+    if theme.picker(ui) {                       // one selectable_label per pack
+        settings.theme_id = Some(theme.id().to_owned()); // persist the string id
+    }
+    ui.separator();
+    if ui.button("Dark / light").clicked() {
+        theme.toggle_dark_light(ui.ctx());     // first pack of the other lightness
+    }
+});
+
+// Anywhere else (hotkey, settings file, IPC):
+theme.switch_to_id(ctx, "slate-rider");        // false for an unknown id
+
+// Every frame:
+theme.paint_backdrop(ui.painter(), ui.max_rect()); // canvas 1:1, or ground
+let w = theme.widgets();                        // WidgetThemes: w.table, w.tabs, w.window, ...
+```
+
+Switching to the pack that is already active does nothing (no style write,
+no texture reload, no repaint). A real switch applies the palette, replaces
+the canvas — the previous texture is freed together with its handle, so
+switching back and forth does not grow the texture set (test
+`repeated_switching_does_not_leak_textures`) — rebuilds `WidgetThemes` and
+requests exactly one repaint. Hosts that own their `Style` can call
+`egui_theme_kit::style(theme.palette())` after a switch and layer their tweaks
+on top (see `egui-theme`).
+
+`widgets::WidgetThemes::from_palette(p)` is also usable on its own: one call
+builds all enabled bridges (fields exist per feature).
 
 ## Pack registry
 
 ```rust
-// Settings store a string id, not a three-variant enum.
-let mut pack = egui_theme_kit::by_id(&settings.theme_id)
-    .unwrap_or_else(egui_theme_kit::default_pack);
+// Settings store a string id, not an enum over crates.
+let mut pack = egui_theme_kit::by_id_or_default(settings.theme_id.as_deref());
 pack.apply(ctx);
 
 // Theme switcher from the list, no match over crates:
@@ -47,9 +91,13 @@ for p in egui_theme_kit::packs() {
 let pack = egui_theme_kit::for_theme(ctx.theme()).unwrap_or_else(egui_theme_kit::default_pack);
 ```
 
-`packs()` lists the packs compiled in (dark first, then light);
-`first_dark()` / `first_light()` pick by lightness. `default_pack()` panics
-when the crate is built without any pack feature.
+`packs()` lists the packs compiled in, in a stable order: dark first, then
+light (`night-rider`, `dark-outlet`, `slate-rider`, `day-rider`); `by_id`
+finds one, `by_id_or_default` restores a saved id with a fallback.
+`first_dark()` / `first_light()` pick by lightness, `opposite(pack)` gives
+the first pack of the other lightness. Pack ids are stable kebab-case strings
+— persist them as plain strings. `default_pack()` panics when the crate is
+built without any pack feature.
 
 ## Widget bridges
 

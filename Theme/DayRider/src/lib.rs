@@ -113,4 +113,10 @@ mod tests {
     fn no_canvas_without_feature() {
         assert!(PACK.canvas_png.is_none());
     }
+
+    #[test]
+    fn ground_matches_canvas_intent() {
+        // Генератор канваса заливает лист цветом ground `#F4F6F9`.
+        assert_eq!(PALETTE.ground, Rgba8::rgb(0xF4, 0xF6, 0xF9));
+    }
 }

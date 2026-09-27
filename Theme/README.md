@@ -35,10 +35,11 @@ Night Rider / Dark Outlet keep `assets/reference.png` (VCL samples) plus product
 `assets/canvas.png` (`CANVAS_PNG`). Day Rider and Slate Rider ship the production canvas only (Slate Rider
 has no reference screenshot: its source is the NxT Dear ImGui theme code).
 
-Regenerate canvases (Dark Outlet ships its tile without a generator):
+Regenerate canvases (every pack has a deterministic generator; Pillow):
 
 ```bash
 python Theme/NightRider/scripts/gen_canvas.py
+python Theme/DarkOutlet/scripts/gen_canvas.py
 python Theme/SlateRider/scripts/gen_canvas.py
 python Theme/DayRider/scripts/gen_canvas.py
 ```

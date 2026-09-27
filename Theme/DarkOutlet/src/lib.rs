@@ -93,4 +93,10 @@ mod tests {
     fn no_canvas_without_feature() {
         assert!(PACK.canvas_png.is_none());
     }
+
+    #[test]
+    fn ground_matches_canvas_intent() {
+        // Ячейка 4×4 генератора в среднем даёт ground `#141414`.
+        assert_eq!(PALETTE.ground, Rgba8::rgb(0x14, 0x14, 0x14));
+    }
 }

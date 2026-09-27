@@ -28,7 +28,9 @@
 //! должен тянуть реализацию окна, поэтому `chrome` — опциональная фича, а
 //! не обязательный слой.
 
-pub use egui_theme::{Rgba8, ThemePack, ThemePalette, apply, visuals};
+pub use egui_theme::{
+    Rgba8, ThemePack, ThemePalette, apply, preference, style, style_onto, visuals,
+};
 
 #[cfg(feature = "canvas")]
 pub use egui_theme::Canvas;
@@ -37,6 +39,9 @@ pub use egui_theme::Canvas;
 pub mod chrome;
 
 pub mod widgets;
+
+mod active;
+pub use active::ActiveTheme;
 
 /// Все паки, собранные в сборке (порядок стабилен: тёмные, затем светлые).
 #[must_use]
@@ -48,6 +53,26 @@ pub fn packs() -> &'static [&'static ThemePack] {
 #[must_use]
 pub fn by_id(id: &str) -> Option<&'static ThemePack> {
     PACKS.iter().copied().find(|p| p.id == id)
+}
+
+/// Пак из настроек: сохранённый id, а если его нет (`None`, пак убран из
+/// сборки, опечатка) — [`default_pack`].
+///
+/// # Panics
+/// Если крейт собран без единой фичи-пака (как [`default_pack`]).
+#[must_use]
+pub fn by_id_or_default(id: Option<&str>) -> &'static ThemePack {
+    id.and_then(by_id).unwrap_or_else(default_pack)
+}
+
+/// Первый пак противоположной светлоты (для «тёмная ↔ светлая»): у тёмного —
+/// первый светлый, у светлого — первый тёмный.
+#[must_use]
+pub fn opposite(pack: &ThemePack) -> Option<&'static ThemePack> {
+    PACKS
+        .iter()
+        .copied()
+        .find(|p| p.palette.is_dark != pack.palette.is_dark)
 }
 
 /// Пак по умолчанию — первый доступный.
@@ -116,6 +141,52 @@ mod tests {
         }
         assert!(by_id("нет такого").is_none());
         assert_eq!(default_pack().id, packs()[0].id);
+    }
+
+    #[cfg(all(feature = "night-rider", feature = "day-rider"))]
+    #[test]
+    fn opposite_pairs_dark_and_light() {
+        for p in packs() {
+            let o = opposite(p).expect("есть пара");
+            assert_ne!(o.palette.is_dark, p.palette.is_dark, "{}", p.id);
+        }
+        assert_eq!(opposite(first_dark().unwrap()), first_light());
+        assert_eq!(opposite(first_light().unwrap()), first_dark());
+    }
+
+    #[cfg(any(
+        feature = "night-rider",
+        feature = "dark-outlet",
+        feature = "slate-rider",
+        feature = "day-rider"
+    ))]
+    #[test]
+    fn by_id_or_default_restores_saved_choice() {
+        assert_eq!(by_id_or_default(None), default_pack());
+        assert_eq!(by_id_or_default(Some("нет такого")), default_pack());
+        for p in packs() {
+            assert_eq!(by_id_or_default(Some(p.id)), *p);
+        }
+    }
+
+    /// Порядок реестра стабилен: тёмные, затем светлые, внутри — порядок
+    /// фич; id уникальны.
+    #[test]
+    fn registry_order_is_dark_then_light() {
+        let flags: Vec<bool> = packs().iter().map(|p| p.palette.is_dark).collect();
+        assert!(flags.windows(2).all(|w| w[0] || !w[1]), "{flags:?}");
+        let expected: &[&str] = &[
+            #[cfg(feature = "night-rider")]
+            "night-rider",
+            #[cfg(feature = "dark-outlet")]
+            "dark-outlet",
+            #[cfg(feature = "slate-rider")]
+            "slate-rider",
+            #[cfg(feature = "day-rider")]
+            "day-rider",
+        ];
+        let ids: Vec<&str> = packs().iter().map(|p| p.id).collect();
+        assert_eq!(ids, expected);
     }
 
     #[cfg(all(feature = "night-rider", feature = "day-rider"))]

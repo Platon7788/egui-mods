@@ -16,7 +16,9 @@ egui_theme_dark_outlet::PACK.apply(&ctx);
   `apply(ctx)`; re-exports `egui_theme::apply` as `apply_palette` and
   `egui_theme::visuals`.
 - `CANVAS_PNG` — seamless charcoal micro-texture (128×128 px),
-  `assets/canvas.png`. The pack ships no generator script.
+  `assets/canvas.png`: a 4×4 cell of three greys (`#0C0C0C` / `#101010` /
+  `#242424`, averaging to `ground`) repeated; generator —
+  `scripts/gen_canvas.py` (reproduces the shipped tile pixel for pixel).
 
 ## Features
 

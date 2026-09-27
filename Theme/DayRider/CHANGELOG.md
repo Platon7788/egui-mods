@@ -8,6 +8,7 @@
   попадают в бинарь, `PACK.canvas_png == None`.
 - Токен `selection_ink = #12304F` (текст на выделении, 8.61:1 и выше).
 - README и этот журнал.
+- Тест `ground_matches_canvas_intent` — как у остальных паков.
 
 ### Исправлено
 

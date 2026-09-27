@@ -475,6 +475,77 @@ pub fn dock_theme(p: &ThemePalette) -> egui_dock_lite::DockTheme {
     t
 }
 
+/// Темы всех виджетов, для которых включены мосты, — из **одной** палитры
+/// одним вызовом.
+///
+/// Поля есть только у включённых фич (`hex`, `listing`, …); без мостов
+/// структура пуста. Держите её рядом с активным паком и пересобирайте при
+/// смене темы ([`crate::ActiveTheme`] делает это сам) — так ни один виджет
+/// не останется в цветах прежней палитры.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct WidgetThemes {
+    #[cfg(feature = "hex")]
+    pub hex: egui_hex::HexTheme,
+    #[cfg(feature = "listing")]
+    pub listing: egui_listing::ListingTheme,
+    #[cfg(feature = "graph")]
+    pub graph: egui_graph::GraphTheme,
+    /// `egui-vtable` и `egui-vtree`.
+    #[cfg(feature = "vtable")]
+    pub table: egui_vtable::TableTheme,
+    #[cfg(feature = "tabs")]
+    pub tabs: egui_tabs::TabTheme,
+    #[cfg(feature = "window")]
+    pub window: egui_window::WindowTheme,
+    #[cfg(feature = "modal")]
+    pub modal: egui_modal::ModalTheme,
+    #[cfg(feature = "prof")]
+    pub prof: egui_prof::ProfTheme,
+    #[cfg(feature = "dock")]
+    pub dock: egui_dock_lite::DockTheme,
+}
+
+impl WidgetThemes {
+    /// Собрать все включённые мосты из палитры.
+    #[must_use]
+    #[cfg_attr(
+        not(any(
+            feature = "hex",
+            feature = "listing",
+            feature = "graph",
+            feature = "vtable",
+            feature = "tabs",
+            feature = "window",
+            feature = "modal",
+            feature = "dock"
+        )),
+        allow(unused_variables)
+    )]
+    pub fn from_palette(p: &egui_theme::ThemePalette) -> Self {
+        Self {
+            #[cfg(feature = "hex")]
+            hex: hex_theme(p),
+            #[cfg(feature = "listing")]
+            listing: listing_theme(p),
+            #[cfg(feature = "graph")]
+            graph: graph_theme(p),
+            #[cfg(feature = "vtable")]
+            table: table_theme(p),
+            #[cfg(feature = "tabs")]
+            tabs: tab_theme(p),
+            #[cfg(feature = "window")]
+            window: window_theme(p),
+            #[cfg(feature = "modal")]
+            modal: modal_theme(p),
+            #[cfg(feature = "prof")]
+            prof: prof_theme(p),
+            #[cfg(feature = "dock")]
+            dock: dock_theme(p),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(unused_imports)]
@@ -847,6 +918,31 @@ mod tests {
             // Вложенные темы — те же, что дают самостоятельные мосты.
             assert_eq!(t.tabs.accent, tab_theme(p).accent);
             assert_eq!(t.window.body_bg, window_theme(p).body_bg);
+        });
+    }
+
+    /// Набор мостов — ровно то, что дают самостоятельные функции той же
+    /// палитры: рассинхрона между виджетами нет.
+    #[cfg(all(feature = "widgets", feature = "packs"))]
+    #[test]
+    fn widget_themes_bundle_matches_individual_bridges() {
+        let dbg = |x: &dyn std::fmt::Debug| format!("{x:?}");
+        each_palette(|p| {
+            let w = WidgetThemes::from_palette(p);
+            assert_eq!(dbg(&w.hex), dbg(&hex_theme(p)));
+            assert_eq!(dbg(&w.listing), dbg(&listing_theme(p)));
+            assert_eq!(dbg(&w.graph), dbg(&graph_theme(p)));
+            assert_eq!(dbg(&w.table), dbg(&table_theme(p)));
+            assert_eq!(w.tabs, tab_theme(p));
+            assert_eq!(w.window, window_theme(p));
+            assert_eq!(w.modal, modal_theme(p));
+            assert_eq!(dbg(&w.prof), dbg(&prof_theme(p)));
+            assert_eq!(dbg(&w.dock), dbg(&dock_theme(p)));
+            // Все мосты — из одной палитры: акцент один и тот же.
+            let accent = p.accent.to_color32();
+            assert_eq!(w.hex.accent, accent);
+            assert_eq!(w.tabs.accent, accent);
+            assert_eq!(w.dock.splitter_active, accent);
         });
     }
 }

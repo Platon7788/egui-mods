@@ -10,9 +10,8 @@
 
 use eframe::egui::{self, Color32, Id, Vec2};
 use egui_theme_kit::{
-    Canvas, ThemePack,
+    ActiveTheme,
     chrome::{self, TitleBar},
-    widgets,
 };
 
 /// Вкладка демо.
@@ -36,9 +35,8 @@ struct Shot {
 }
 
 struct App {
-    pack: &'static ThemePack,
-    canvas: Option<Canvas>,
-    canvas_error: Option<String>,
+    /// Пак + холст + темы виджетов — один объект, переключение на лету.
+    theme: ActiveTheme,
     show_canvas: bool,
     // Данные демо-виджетов.
     hex: egui_hex::HexState,
@@ -64,18 +62,9 @@ fn demo_bytes() -> Vec<u8> {
 
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        // Как id из настроек: неизвестный или отсутствующий — пак по умолчанию.
         let wanted = std::env::var("THEME_DEMO_PACK").ok();
-        let pack = wanted
-            .as_deref()
-            .and_then(egui_theme_kit::by_id)
-            .unwrap_or_else(egui_theme_kit::default_pack);
-        pack.apply(&cc.egui_ctx);
-
-        let (canvas, canvas_error) = match Canvas::from_pack(&cc.egui_ctx, pack) {
-            Some(Ok(c)) => (Some(c), None),
-            Some(Err(e)) => (None, Some(e)),
-            None => (None, None),
-        };
+        let theme = ActiveTheme::restore(&cc.egui_ctx, wanted.as_deref());
 
         let mut hex_regions = egui_hex::HexRegions::new();
         hex_regions.add(
@@ -92,9 +81,7 @@ impl App {
         hex_cfg.overview = egui_hex::OverviewMode::Regions;
 
         Self {
-            pack,
-            canvas,
-            canvas_error,
+            theme,
             show_canvas: true,
             hex: egui_hex::HexState::new(),
             hex_src: egui_hex::BytesSource::new(demo_bytes(), 0x1_4000_0000),
@@ -117,18 +104,6 @@ impl App {
                 requested: false,
             }),
         }
-    }
-
-    fn switch(&mut self, ctx: &egui::Context, pack: &'static ThemePack) {
-        self.pack = pack;
-        pack.apply(ctx);
-        let (canvas, err) = match Canvas::from_pack(ctx, pack) {
-            Some(Ok(c)) => (Some(c), None),
-            Some(Err(e)) => (None, Some(e)),
-            None => (None, None),
-        };
-        self.canvas = canvas;
-        self.canvas_error = err;
     }
 
     fn shot_tick(&mut self, ctx: &egui::Context) {
@@ -158,8 +133,8 @@ impl App {
 impl eframe::App for App {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         let g = self
-            .pack
-            .palette
+            .theme
+            .palette()
             .ground
             .to_color32()
             .to_normalized_gamma_f32();
@@ -167,9 +142,13 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        ui.ctx().request_repaint();
+        // Событийно: перерисовка только по вводу/анимации egui. Непрерывно —
+        // лишь в режиме снимка (ждём кадр со скриншотом).
+        if self.shot.is_some() {
+            ui.ctx().request_repaint();
+        }
         self.shot_tick(ui.ctx());
-        let p = self.pack.palette;
+        let p = *self.theme.palette();
 
         // Безрамочный заголовок — пресет kit'а.
         egui::Panel::top("chrome").show(ui, |ui| {
@@ -182,30 +161,23 @@ impl eframe::App for App {
         egui::Panel::top("toolbar").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Тема:");
-                let mut switch_to = None;
-                for pack in egui_theme_kit::packs() {
-                    if ui
-                        .selectable_label(pack.id == self.pack.id, pack.name)
-                        .clicked()
-                    {
-                        switch_to = Some(*pack);
-                    }
-                }
-                if let Some(pack) = switch_to {
-                    self.switch(ui.ctx(), pack);
+                // Переключатель из реестра; в настройки ушёл бы `theme.id()`.
+                self.theme.picker(ui);
+                if ui.button("тёмная ↔ светлая").clicked() {
+                    self.theme.toggle_dark_light(ui.ctx());
                 }
                 ui.separator();
                 ui.checkbox(&mut self.show_canvas, "фон-канвас");
-                if let Some(c) = &self.canvas {
+                if let Some(c) = self.theme.canvas() {
                     ui.weak(format!("{}×{}", c.size()[0], c.size()[1]));
-                } else if let Some(e) = &self.canvas_error {
+                } else if let Some(e) = self.theme.canvas_error() {
                     ui.colored_label(p.danger.to_color32(), e);
                 }
             });
         });
 
         // Вкладки — тема из той же палитры.
-        self.tabs.theme = widgets::tab_theme(&p);
+        self.tabs.theme = self.theme.widgets().tabs.clone();
         egui::Panel::top("tabs").show(ui, |ui| {
             if self.tabs.render(ui).is_some() {
                 // Действия вкладок демо не нужны — важен только внешний вид.
@@ -221,21 +193,18 @@ impl eframe::App for App {
             .frame(egui::Frame::NONE)
             .show(ui, |ui| {
                 let rect = ui.max_rect();
-                if self.show_canvas
-                    && let Some(c) = &self.canvas
-                {
-                    c.paint(ui.painter(), rect);
+                if self.show_canvas {
+                    self.theme.paint_backdrop(ui.painter(), rect);
                 }
                 match self.active_tab {
                     0 => {
-                        let hex_theme = widgets::hex_theme(&p);
                         egui_hex::hex_view(
                             ui,
                             Id::new("hex"),
                             &self.hex_src,
                             &self.hex_regions,
                             &self.hex_cfg,
-                            &hex_theme,
+                            &self.theme.widgets().hex,
                             &self.hex_keymap,
                             &mut self.hex,
                             &egui_hex::NoView,

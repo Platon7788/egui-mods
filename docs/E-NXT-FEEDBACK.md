@@ -103,9 +103,44 @@
   Генератор — `Theme/SlateRider/scripts/gen_canvas.py` (детерминированный). Скриншота-эталона нет:
   источник палитры — код темы.
 
-- ☐ 2. **`egui_theme::apply` и хост со своим `Style`.** Мелочь, не блокирует. E-NxT применяет палитру
+- ☑ 2. **`egui_theme::apply` и хост со своим `Style`.** *(закрыт 2026-09-27)* Мелочь, не блокирует. E-NxT применяет палитру
   своей функцией (`e_nxt_theme::style::apply`), потому что добавляет `text_options.subpixel_binning =
   false` (аналог `pixel_snap_h(true)` оригинала), `tooltip_delay = 0.3`, `item_spacing 6×6`. Было бы
   удобно получать от kit готовый `Visuals`/`Style` и накладывать свои правки поверх:
   `egui_theme::visuals(p)` уже есть; не хватает `style(p) -> Style`, чтобы не повторять раскладку
   радиусов и обводок виджетов.
+
+  **Сделано (2026-09-27):** в `egui-theme` (и реэкспортом в `egui-theme-kit`):
+  - `style(&palette) -> egui::Style` — `Style::default()` с `visuals(p)`: вся раскладка темы (заливки, радиусы
+    `corner`, обводки `hair`/акцента, текст виджетов по состояниям, окна, меню, выделение) живёт в
+    `Style::visuals`; отступы/шрифты/взаимодействие — по умолчанию egui, их хост правит сам;
+  - `style_onto(&mut Style, &palette)` — заменить только visuals в уже настроенном стиле хоста (ровно то, что
+    `apply` делает с каждым стилем контекста);
+  - `preference(&palette) -> ThemePreference` — `Dark`/`Light` под палитру; `ThemePack::style()`.
+
+  `apply` не изменился: тест `style_matches_apply_on_default_context` — `apply(ctx, p)` ≡
+  `ctx.set_theme(preference(p)); ctx.all_styles_mut(|s| *s = style(p))` на контексте по умолчанию.
+  Нюанс: `subpixel_binning` в egui 0.36 — поле `Visuals::text_options`, поэтому правки visuals — **после**
+  `style(p)` и заново при каждом переключении скина (палитра заменяет visuals целиком):
+
+  ```rust
+  fn host_style(p: &egui_theme::ThemePalette) -> egui::Style {
+      let mut style = egui_theme_kit::style(p);
+      style.visuals.text_options.subpixel_binning = false; // аналог pixel_snap_h(true)
+      style.interaction.tooltip_delay = 0.3;
+      style.spacing.item_spacing = egui::vec2(6.0, 6.0);
+      style
+  }
+
+  // старт и каждая смена скина:
+  ctx.set_theme(egui_theme_kit::preference(p));
+  let style = host_style(p);
+  ctx.all_styles_mut(|s| *s = style.clone());
+  ```
+
+  Заодно (аудит тем, только добавления — существующие вызовы не ломаются): в kit появился
+  `egui_theme_kit::ActiveTheme` — «восстановить id из настроек → применить → переключить на лету» одним объектом
+  (`restore(ctx, saved_id)`, `switch_to_id`, `picker(ui)` для меню, `toggle_dark_light`, `paint_backdrop`,
+  `widgets()` — все включённые мосты из одной палитры через `widgets::WidgetThemes`). Смена пака освобождает
+  прежнюю текстуру холста и просит одну перерисовку, тот же пак — без действий. Для `Skin` E-NxT: после
+  `theme.switch…` → `host_style(theme.palette())`, как выше.
