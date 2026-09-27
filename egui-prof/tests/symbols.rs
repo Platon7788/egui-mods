@@ -325,7 +325,9 @@ fn source_view_opens_this_file_and_highlights_the_line() {
 fn source_path_map_redirects_to_another_tree() {
     let cap = capture();
     let rig = Rig::new([1600.0, 1000.0]);
-    let dir = std::env::temp_dir().join(format!("egui-prof-srcmap-{}", std::process::id()));
+    // Каталог цели сборки, а не системный temp (см. panel_events.rs).
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("egui-prof-srcmap-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::copy(this_file(), dir.join("symbols.rs")).unwrap();
     let mut st = ProfState::new();

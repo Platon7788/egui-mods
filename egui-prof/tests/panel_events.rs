@@ -279,7 +279,10 @@ fn panel_saves_exports_and_loads_a_baseline_in_background() {
     let rig = Rig::new([1000.0, 600.0]);
     let _ = show(&rig, &mut panel);
     quiet(&rig, &mut panel);
-    let dir = std::env::temp_dir().join(format!("egui-prof-panel-io-{}", std::process::id()));
+    // Каталог цели сборки, а не системный temp: тест не зависит от
+    // свободного места на системном диске (падал при переполненном C:).
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("egui-prof-panel-io-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (prof, json) = (dir.join("c.prof"), dir.join("c.json"));
 
