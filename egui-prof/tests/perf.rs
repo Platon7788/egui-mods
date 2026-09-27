@@ -673,3 +673,68 @@ fn memory_view_on_two_million_events_1080p() {
         );
     }
 }
+
+/// Анимированный масштаб колесом (камера, аудит UI этап 2) на ~1 млн зон,
+/// 16 потоков, 1080p: кадры анимации не дороже кадра без неё (LOD —
+/// `O(пикселей)` на каждом промежуточном окне), число кадров конечно.
+#[test]
+#[ignore = "замер: release, --ignored --nocapture"]
+fn animated_zoom_on_a_million_zones_1080p() {
+    let _serial = serial();
+    let cap = busy_capture(16, 6, 10_000);
+    let cfg = ProfConfig::default();
+    let rig = Rig::new([1920.0, 1080.0]);
+    let mut st = ProfState::new();
+    st.set_paused(true);
+    st.set_window(TimeRange::new(cap.start_ns(), cap.end_ns()));
+    for _ in 0..3 {
+        let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+    }
+    let mut still = Vec::new();
+    for _ in 0..20 {
+        let t = Instant::now();
+        let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+        still.push(t.elapsed());
+    }
+    let p = st.timeline_rect().center();
+    let (mut anim, mut visited, mut rounds_frames) = (Vec::new(), 0, Vec::new());
+    for round in 0..8 {
+        // Щелчки колеса: четыре раза ближе, затем обратно.
+        let dy = if round < 4 { 120.0 } else { -120.0 };
+        let _ = frame(
+            &rig,
+            vec![
+                egui::Event::PointerMoved(p),
+                egui_test_rig::ev::wheel(egui::vec2(0.0, dy), egui::Modifiers::NONE),
+            ],
+            &cap,
+            &cfg,
+            &mut st,
+        );
+        let mut n = 0;
+        while st.is_animating() {
+            let t = Instant::now();
+            let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+            anim.push(t.elapsed());
+            visited = visited.max(st.debug().visited_zones);
+            n += 1;
+            assert!(n < 120, "анимация конечна");
+        }
+        rounds_frames.push(n);
+    }
+    let (still_med, anim_med) = (median(still), median(anim.clone()));
+    let anim_max = *anim.iter().max().unwrap();
+    println!(
+        "анимированный масштаб: {} зон, кадр без анимации медиана {still_med:?}, \
+         анимации медиана {anim_med:?} / макс {anim_max:?}; кадров на щелчок {rounds_frames:?}; \
+         визитов ≤ {visited}",
+        cap.zone_count()
+    );
+    // O(пикселей): столбцы × глубины × потоки (с запасом вдвое).
+    let bound = (1920.0 / cfg.lod_px) as usize * 4 * 16 * 2;
+    assert!(visited <= bound, "визитов {visited} > {bound}");
+    assert!(
+        anim_med <= still_med * 3 + Duration::from_millis(1),
+        "кадр анимации дороже прежнего бюджета: {anim_med:?} vs {still_med:?}"
+    );
+}

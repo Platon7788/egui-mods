@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{Slots, collect, ctrl, frame, hover, manual, nest, zone};
+use common::{Slots, collect, ctrl, finish, frame, hover, manual, nest, zone};
 use egui::{Event, Id, Modifiers, Pos2, Rect, UiBuilder, Vec2, pos2, vec2};
 use egui_prof::{ProfConfig, ProfState, ProfTheme, WheelMode, prof_view};
 use egui_test_rig::{Rig, ev};
@@ -221,12 +221,13 @@ fn hit_test_under_ruler_after_scroll_is_filtered() {
     fit_all(&mut st, &cap);
     let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
     let body = st.timeline_rect();
-    // Прокрутка колесом на 30 px.
+    // Прокрутка дорожек Alt+колесом (колесо по умолчанию — масштаб).
     let _ = frame(
         &rig,
         vec![
+            Event::ModifiersChanged(Modifiers::ALT),
             Event::PointerMoved(body.center()),
-            ev::wheel(vec2(0.0, -7.0), Modifiers::NONE),
+            ev::wheel(vec2(0.0, -7.0), Modifiers::ALT),
         ],
         &cap,
         &cfg,
@@ -329,6 +330,7 @@ fn merged_run_is_interactive_tooltip_and_click_zooms() {
     let _ = out;
     let span0 = st.window_f64().1;
     let _ = frame(&rig, ev::click(pt, Modifiers::NONE), cap, &cfg, &mut st);
+    let _ = finish(&rig, cap, &cfg, &mut st);
     assert!(
         st.window_f64().1 < span0 / 10.0,
         "клик по пачке приближает к ней"
@@ -579,6 +581,7 @@ fn keyboard_zoom_pan_escape_and_f() {
         &cfg,
         &mut st,
     );
+    let _ = finish(&rig, &cap, &cfg, &mut st);
     let (_, z) = cap.find(sel).unwrap();
     let span_f = st.window_f64().1;
     assert!(span_f < span0 && span_f >= (z.end_ns - z.start_ns) as f64);
@@ -590,6 +593,7 @@ fn keyboard_zoom_pan_escape_and_f() {
         &cfg,
         &mut st,
     );
+    let _ = finish(&rig, &cap, &cfg, &mut st);
     assert!(st.window_f64().0 > s0, "→ сдвигает вправо");
     let _ = frame(
         &rig,
@@ -598,6 +602,7 @@ fn keyboard_zoom_pan_escape_and_f() {
         &cfg,
         &mut st,
     );
+    let _ = finish(&rig, &cap, &cfg, &mut st);
     assert!(st.window_f64().1 < span_f, "↑ приближает");
     let _ = frame(
         &rig,
@@ -631,6 +636,7 @@ fn double_click_zooms_to_zone_and_click_empty_clears() {
         &mut st,
     );
     let sel = st.selected_zone().expect("клик выделил");
+    let _ = finish(&rig, &cap, &cfg, &mut st);
     let (_, z) = cap.find(sel).unwrap();
     let (s, span) = st.window_f64();
     assert!(s <= z.start_ns as f64 && s + span >= z.end_ns as f64);

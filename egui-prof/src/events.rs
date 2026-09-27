@@ -116,8 +116,14 @@ pub struct ProfEvents {
     /// IDE»).
     pub source_jump: Option<SourceJump>,
     /// Пользователь сдвинул или масштабировал окно (не следование за
-    /// хвостом). Новое окно — [`crate::ProfState::window`].
+    /// хвостом): окно, к которому идёт камера
+    /// ([`crate::ProfState::window_target`]; без анимации — оно же
+    /// [`crate::ProfState::window`]).
     pub window_changed: Option<TimeRange>,
+    /// Камера окна или полосы кадров ещё движется (анимация масштаба,
+    /// перехода, бросок) — [`crate::ProfState::is_animating`]; панель
+    /// сама заказывает кадры, пока это `true`.
+    pub window_animating: bool,
     /// Запрошена пауза (`Some(true)`) или продолжение записи
     /// (`Some(false)`): вызовите `Collector::set_paused`.
     pub pause_requested: Option<bool>,

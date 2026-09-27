@@ -52,6 +52,11 @@ Frames — every one returns a `FrameOutput`:
 - `settle(n, ..)` — `n` empty frames, output of the last one;
 - `drag(from, to, steps, modifiers, ..)` — press frame, `steps` move frames
   (`ModifiersChanged` + `PointerMoved`), release frame;
+- `fling(from, velocity, steps, modifiers, ..)` — a throw: press frame,
+  `steps` frames moving at a constant `velocity` (points per second of the
+  rig clock), then a release frame that still moves, so
+  `PointerState::velocity` at release equals `velocity` (kinetic panning
+  tests);
 - `run(raw_input, ..)` / `input_at(time, events)` — full control over
   `RawInput`;
 - free function `run_frame(&ctx, raw_input, ..)` for tests that own a bare

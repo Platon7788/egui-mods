@@ -285,6 +285,49 @@ impl Rig {
         self.frame(ev::release(to, m), ui_fn)
     }
 
+    /// Бросок основной кнопкой: кадр [`ev::press`] в `from`, `steps` кадров
+    /// движения с постоянной скоростью `velocity` (точек в секунду, по
+    /// шагу часов [`Rig::dt`]) и кадр отпускания **в движении** — ещё один
+    /// шаг `PointerMoved` и отпускание в том же кадре, так что
+    /// `PointerState::velocity` при отпускании равна `velocity` (у
+    /// [`Rig::drag`] последний кадр стоит на месте и скорость ниже).
+    /// Модификаторы `m` — в каждом кадре. Вывод кадра отпускания.
+    pub fn fling(
+        &self,
+        from: Pos2,
+        velocity: Vec2,
+        steps: usize,
+        m: Modifiers,
+        mut ui_fn: impl FnMut(&mut Ui),
+    ) -> FrameOutput {
+        let _ = self.frame(
+            vec![
+                Event::ModifiersChanged(m),
+                Event::PointerMoved(from),
+                ev::pointer_button(from, egui::PointerButton::Primary, true, m),
+            ],
+            &mut ui_fn,
+        );
+        let step = velocity * self.dt.get() as f32;
+        let mut p = from;
+        for _ in 0..steps {
+            p += step;
+            let _ = self.frame(
+                vec![Event::ModifiersChanged(m), Event::PointerMoved(p)],
+                &mut ui_fn,
+            );
+        }
+        p += step;
+        self.frame(
+            vec![
+                Event::ModifiersChanged(m),
+                Event::PointerMoved(p),
+                ev::pointer_button(p, egui::PointerButton::Primary, false, m),
+            ],
+            ui_fn,
+        )
+    }
+
     /// `RawInput` кадра: экран стенда, время `time`, модификаторы по
     /// [`ModifierSync`] и `events`. Часы не трогает.
     #[must_use]
@@ -324,6 +367,35 @@ pub fn run_frame(ctx: &Context, input: RawInput, ui_fn: impl FnMut(&mut Ui)) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fling_releases_with_the_requested_velocity() {
+        let rig = Rig::new([400.0, 300.0]);
+        let seen = std::cell::Cell::new(Vec2::ZERO);
+        let stopped = std::cell::Cell::new(false);
+        let show = |ui: &mut egui::Ui| {
+            let r = ui.allocate_rect(ui.max_rect(), egui::Sense::drag());
+            if r.drag_stopped() {
+                stopped.set(true);
+                seen.set(ui.input(|i| i.pointer.velocity()));
+            }
+        };
+        // Кадр раскладки: hover и нажатие — по прямоугольникам прошлого кадра.
+        let _ = rig.frame(vec![], show);
+        let _ = rig.fling(
+            Pos2::new(50.0, 100.0),
+            Vec2::new(600.0, 0.0),
+            8,
+            Modifiers::NONE,
+            show,
+        );
+        assert!(stopped.get(), "перетаскивание отпущено");
+        let v = seen.get();
+        assert!(
+            (v.x - 600.0).abs() < 600.0 * 0.02,
+            "скорость при отпускании: {v:?}"
+        );
+    }
 
     #[test]
     fn clock_steps_and_untimed() {

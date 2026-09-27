@@ -236,7 +236,7 @@ pub(crate) fn show(
     // Запрос: смена области / группировки — сразу, данные — с троттлингом;
     // пока тянут окно — после отпускания.
     let data_gen = st.data_gen(cap, st.locks.window_only);
-    let dragging = ui.ctx().input(|i| i.pointer.any_down());
+    let dragging = ui.ctx().input(|i| i.pointer.any_down()) || st.cam.is_animating();
     let v = &mut st.locks;
     let key = (data_gen, v.window_only.then_some(window), v.per_instance);
     let changed = v.requested.is_none_or(|(_, w, p)| {

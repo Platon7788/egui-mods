@@ -72,6 +72,13 @@ pub fn prof_view(
         body(ui, id, rect, capture, &cfg, theme, state, &mut ev);
     });
 
+    // Анимация камер — единственный источник кадров без событий: только
+    // пока они движутся; по окончании — ни одного.
+    ev.window_animating = state.is_animating();
+    if ev.window_animating {
+        ui.ctx().request_repaint();
+    }
+
     let live_view = state.live_view();
     if live_view != state.prev_live_view {
         state.prev_live_view = live_view;
@@ -143,6 +150,7 @@ fn body(
         y = (r.bottom() + 1.0).min(rect.bottom());
     } else {
         st.frame_bar_rect = Rect::NOTHING;
+        st.frames.hidden();
     }
     if cfg.minimap_h > 0.0 && !cap.is_empty() {
         let r = Rect::from_min_max(

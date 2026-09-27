@@ -15,6 +15,7 @@ use egui_vtable::{
 use prof_core::analysis::{FindQuery, FindResult, ZoneMatcher};
 use prof_core::{Capture, LocationId, TimeRange};
 
+use crate::camera::{Anim, AxisCamera, ChartAxis, DragMode, chart_axis};
 use crate::config::ProfConfig;
 use crate::events::ProfEvents;
 use crate::fmt::{write_duration, write_timestamp};
@@ -58,6 +59,12 @@ pub(crate) struct FindView {
     /// Выбранный диапазон длительностей гистограммы.
     range: Option<(u64, u64)>,
     drag_from: Option<f32>,
+    /// Камера оси гистограммы (логарифм длительности) и «пользователь её
+    /// трогал» (иначе — весь результат).
+    hist_cam: AxisCamera,
+    hist_manual: bool,
+    /// Прямоугольник гистограммы последнего кадра (тесты).
+    hist_rect: Option<Rect>,
     rows: Vec<usize>,
     version: u64,
     table: TableState,
@@ -70,6 +77,20 @@ impl FindView {
         self.result_key = self.requested.as_ref().map(|r| r.0.clone());
         self.took = took;
         self.refilter();
+    }
+
+    /// Окно камеры гистограммы `(start, span)` в логарифме длительности
+    /// и прямоугольник гистограммы последнего кадра.
+    pub fn hist_view(&self) -> ((f64, f64), Rect) {
+        (
+            (self.hist_cam.start, self.hist_cam.span),
+            self.hist_rect.unwrap_or(Rect::NOTHING),
+        )
+    }
+
+    /// Выбранный диапазон длительностей гистограммы, нс.
+    pub fn range(&self) -> Option<(u64, u64)> {
+        self.range
     }
 
     fn refilter(&mut self) {
@@ -274,7 +295,7 @@ pub(crate) fn show(
     let busy = st.jobs.busy(Kind::Find);
     let data_gen = st.data_gen(cap, st.find.window_only);
     // Пока тянут окно — без пересчёта на каждый кадр: после отпускания.
-    let dragging = ui.ctx().input(|i| i.pointer.any_down());
+    let dragging = ui.ctx().input(|i| i.pointer.any_down()) || st.cam.is_animating();
     let fv = &mut st.find;
     let (changed_query, stale_data) = match &fv.requested {
         None => (true, false),
@@ -315,6 +336,7 @@ pub(crate) fn show(
     let busy = st.jobs.busy(Kind::Find);
 
     let failed = st.job_error(Kind::Find).map(str::to_owned);
+    let anim = Anim::of(st);
     let fv = &mut st.find;
     let Some(result) = fv.result.as_ref() else {
         placeholder(
@@ -363,7 +385,7 @@ pub(crate) fn show(
         pos2(body.left() + 6.0, summary.bottom()),
         pos2(body.right() - 6.0, summary.bottom() + hist_h),
     );
-    let selection_changed = histogram(ui, id, hist, theme, fv);
+    let selection_changed = histogram(ui, id, hist, cfg, theme, fv, anim);
     if selection_changed {
         fv.refilter();
     }
@@ -417,8 +439,18 @@ pub(crate) fn show(
 }
 
 /// Лог-гистограмма длительностей; перетаскивание выбирает диапазон,
-/// клик без перетаскивания — сбрасывает. `true` — диапазон сменился.
-fn histogram(ui: &mut Ui, id: Id, rect: Rect, theme: &ProfTheme, fv: &mut FindView) -> bool {
+/// клик без перетаскивания — сбрасывает; колесо — масштаб оси к курсору,
+/// Shift+колесо и средняя кнопка — сдвиг, двойной клик — весь результат.
+/// `true` — диапазон сменился.
+fn histogram(
+    ui: &mut Ui,
+    id: Id,
+    rect: Rect,
+    cfg: &ProfConfig,
+    theme: &ProfTheme,
+    fv: &mut FindView,
+    anim: Anim,
+) -> bool {
     let Some(result) = &fv.result else {
         return false;
     };
@@ -431,10 +463,28 @@ fn histogram(ui: &mut Ui, id: Id, rect: Rect, theme: &ProfTheme, fv: &mut FindVi
     let lo = h.min_bound().max(1) as f64;
     let hi = (h.max_bound().max(h.min_bound() + 1)) as f64;
     let (llo, lhi) = (lo.ln(), hi.ln().max(lo.ln() + 1e-9));
-    let x_of =
-        |ns: f64| rect.left() + ((ns.max(1.0).ln() - llo) / (lhi - llo)) as f32 * rect.width();
-    let ns_of =
-        |x: f32| ((llo + f64::from((x - rect.left()) / rect.width()) * (lhi - llo)).exp()) as u64;
+    let resp = ui.interact(rect, id.with("find-hist"), Sense::click_and_drag());
+    fv.hist_rect = Some(rect);
+    // Камера оси в логарифме длительности.
+    chart_axis(
+        ui,
+        &resp,
+        rect,
+        &mut fv.hist_cam,
+        &mut fv.hist_manual,
+        ChartAxis {
+            bounds: (llo, lhi),
+            auto: (llo, lhi - llo),
+            min_span: 0.05,
+            drag: DragMode::Custom,
+            zoom_speed: cfg.wheel_zoom_speed,
+        },
+        anim,
+    );
+    let (cs, cl) = (fv.hist_cam.start, fv.hist_cam.span.max(1e-9));
+    let p = p.with_clip_rect(rect.intersect(p.clip_rect()));
+    let x_of = |ns: f64| rect.left() + ((ns.max(1.0).ln() - cs) / cl) as f32 * rect.width();
+    let ns_of = |x: f32| ((cs + f64::from((x - rect.left()) / rect.width()) * cl).exp()) as u64;
     let max_count = h.buckets().map(|b| b.2).max().unwrap_or(1).max(1) as f32;
     for (low, width, count) in h.buckets() {
         let x0 = x_of(low as f64);
@@ -467,7 +517,6 @@ fn histogram(ui: &mut Ui, id: Id, rect: Rect, theme: &ProfTheme, fv: &mut FindVi
         );
         p.rect_filled(r, 0.0, theme.range_fill);
     }
-    let resp = ui.interact(rect, id.with("find-hist"), Sense::click_and_drag());
     let mut changed = false;
     if resp.drag_started()
         && let Some(pos) = resp.interact_pointer_pos()

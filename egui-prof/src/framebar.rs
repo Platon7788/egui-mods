@@ -1,27 +1,30 @@
 //! Полоса кадров: гистограмма длительностей кадров выбранного набора
 //! (`Capture::main_frames` по умолчанию), клик выбирает кадр и подгоняет
-//! окно, перетаскивание — диапазон кадров.
+//! окно; колесо — масштаб полосы к курсору, перетаскивание — сдвиг с
+//! броском, Shift+перетаскивание — диапазон кадров
+//! ([`crate::FrameBarDrag`] меняет их местами), двойной клик — снова вся
+//! история.
 //!
-//! # Привязка к номерам кадров
+//! # Камера в домене номеров кадров
 //!
-//! Столбец — диапазон **номеров** кадров (`FrameSet::frame_number`, не
-//! сдвигается удержанием истории): уровень `0` — кадр на столбец шириной
-//! `ProfConfig::frame_bar_px`, уровень `j ≥ 1` — `2^(j-1)` кадров на
-//! столбец в 1 px (столбец `floor(номер / кадров_на_столбец)`, LOD —
-//! максимум столбца). Новый кадр не меняет ни границ столбцов, ни того,
-//! какой кадр под курсором: столбцы стоят от левого края.
+//! Ось полосы — своя [`AxisCamera`] в домене **номеров** кадров
+//! (`FrameSet::frame_number`, не сдвигается удержанием истории): окно
+//! `[start, start + span)` номеров, ширина кадра `ширина / span` px.
+//! Столбец — диапазон номеров: при кадре уже пикселя кадры группируются
+//! по `2^k` на столбец (столбец `floor(номер / кадров_на_столбец)`, LOD —
+//! максимум столбца), так что новый кадр не меняет ни границ столбцов, ни
+//! того, какой кадр под курсором.
 //!
-//! Пока живой вид следует за хвостом ([`crate::LiveView::Following`]) или
-//! показан файл, полоса вписывает всю хранимую историю: уровень растёт
-//! сразу (история удвоилась), падает — когда история поместится с
-//! запасом; левый край — первый хранимый кадр. Удержано или отцеплено —
-//! уровень и положение стоят (новые кадры уходят за правый край), пока
-//! окно таймлайна не окажется целиком вне полосы (переход пользователя):
-//! тогда полоса встаёт на окно.
-//!
-//! Уровень и левый край — упрощённая камера оси в домене номеров кадров:
-//! этап 2 (плавная камера, `camera.rs`) заменит их `AxisCamera` с зумом
-//! и паном, не трогая привязку к номерам и модель живого вида.
+//! Пока пользователь полосу не трогал, она «авто»: живой вид следует за
+//! хвостом ([`crate::LiveView::Following`]) или показан файл — полоса
+//! вписывает всю хранимую историю от первого кадра (уровень `0` — кадр в
+//! `ProfConfig::frame_bar_px`, уровень `j ≥ 1` — `2^(j-1)` кадров в
+//! столбце в 1 px; уровень растёт сразу, падает — когда история
+//! поместится с запасом); удержано или отцеплено — стоит. Масштаб или
+//! сдвиг полосы делают её «ручной»: при следовании она едет за последним
+//! кадром, только если её правый край у последнего кадра. Когда окно
+//! таймлайна по действию пользователя уходит с полосы целиком, полоса
+//! анимированно подъезжает к нему.
 //!
 //! Шкала по вертикали — [`crate::FrameBarScale`]: по умолчанию
 //! неизменная `2 ×` бюджет, выше — столбик до верха с засечкой
@@ -36,13 +39,16 @@ use egui::{
 };
 use prof_core::{Capture, FrameSet, LocationId};
 
-use crate::config::{FrameBarScale, ProfConfig};
+use crate::camera::{AxisCamera, Bins, DragMode, axis_input};
+use crate::config::{FrameBarDrag, FrameBarScale, ProfConfig};
 use crate::events::{LiveView, ProfEvents};
 use crate::fmt::write_duration;
 use crate::state::{ProfState, take_mesh};
 use crate::theme::ProfTheme;
-use crate::timeline::Xf;
 use crate::yscale::YScale;
+
+/// Наибольшая ширина кадра при масштабе полосы, px.
+const MAX_BAR_PX: f32 = 32.0;
 
 /// Столбец полосы: кадры `[first, last]` (индексы в наборе) и самый
 /// длинный из них.
@@ -54,33 +60,42 @@ pub(crate) struct Col {
     last: u32,
 }
 
-/// Ключ столбцов: поколение, набор, ширина, число кадров, уровень, левый
-/// столбец.
-type Key = (u64, LocationId, u32, usize, u32, i64);
+/// Ключ столбцов: поколение, набор, число кадров, кадров на столбец,
+/// первый столбец, число столбцов.
+type Key = (u64, LocationId, usize, u64, i64, usize);
 
 #[derive(Debug, Default)]
 pub(crate) struct FrameBar {
     /// Видимые столбцы слева направо (`None` — кадров в столбце нет).
     cols: Vec<Option<Col>>,
     key: Option<Key>,
-    /// Уровень LOD (см. модуль).
+    /// Камера оси (номера кадров).
+    cam: AxisCamera,
+    /// Пользователь масштабировал или сдвигал полосу (не «авто»).
+    manual: bool,
+    /// Уровень LOD «авто» (см. модуль).
     level: u32,
-    /// Номер столбца у левого края.
-    left_col: i64,
-    /// Уровень и положение заданы.
+    /// Положение задано.
     placed: bool,
+    /// Окно таймлайна прошлого кадра (номера кадров) — подъезд полосы к
+    /// окну только при его смене.
+    last_win: Option<(u64, u64)>,
+    /// Конец истории (последний номер + 1) прошлого кадра.
+    prev_end: f64,
     /// Шкала [`FrameBarScale::Auto`].
     y_scale: YScale,
     mesh: Option<Arc<Mesh>>,
-    /// Начало перетаскивания: номер столбца.
+    /// Начало перетаскивания диапазона: номер столбца.
     drag_from: Option<i64>,
+    /// Жест перетаскивания — сдвиг (иначе диапазон).
+    drag_pans: bool,
     /// Выбранный диапазон: номера кадров с начала записи.
     selected: Option<(u64, u64)>,
     /// Подписи оси: бюджет и верх шкалы — `(значение, галлея)`.
     labels: [Option<(u64, Arc<Galley>)>; 2],
 }
 
-/// Кадров на столбец и ширина столбца, px, уровня `level`.
+/// Кадров на столбец и ширина столбца, px, уровня «авто» `level`.
 fn geometry(level: u32, bar_px: f32) -> (u64, f32) {
     if level == 0 {
         (1, bar_px)
@@ -93,9 +108,28 @@ impl FrameBar {
     pub fn invalidate(&mut self) {
         self.key = None;
         self.placed = false;
+        self.manual = false;
+        self.cam.stop();
+        self.last_win = None;
         self.selected = None;
         self.drag_from = None;
         self.y_scale = YScale::default();
+    }
+
+    /// Полоса не нарисована (нет кадров, скрыта): её камера не шагает —
+    /// остановить, чтобы не заказывать кадры впустую.
+    pub fn hidden(&mut self) {
+        self.cam.stop();
+    }
+
+    /// Камера полосы движется (анимация или бросок).
+    pub fn is_animating(&self) -> bool {
+        self.cam.is_animating()
+    }
+
+    /// Окно камеры полосы: `(первый номер кадра, число кадров)`.
+    pub fn view(&self) -> (f64, f64) {
+        (self.cam.start, self.cam.span)
     }
 
     /// Отметить выбранные кадры `[a, b]` (номера с начала записи) — выбор
@@ -104,14 +138,10 @@ impl FrameBar {
         self.selected = Some((a.min(b), a.max(b)));
     }
 
-    /// Уровень и левый край: вписать всю историю (`fit`) или оставить
-    /// как есть, но показать кадры окна `win` (индексы набора), если они
-    /// целиком вне полосы.
-    fn place(&mut self, fs: &FrameSet, width: f32, bar_px: f32, fit: bool, win: (usize, usize)) {
+    /// «Авто»: вписать всю историю (уровень с гистерезисом, левый край —
+    /// первый кадр). Возвращает окно камеры.
+    fn auto_view(&mut self, fs: &FrameSet, width: f32, bar_px: f32) -> (f64, f64) {
         let n = fs.len();
-        if n == 0 {
-            return;
-        }
         let (first, last) = (fs.frame_number(0), fs.frame_number(n - 1));
         let span_cols = |level: u32| {
             let (fpc, _) = geometry(level, bar_px);
@@ -121,59 +151,42 @@ impl FrameBar {
             let (_, w) = geometry(level, bar_px);
             (width / w).floor().max(1.0) as u64
         };
-        if fit || !self.placed {
-            let mut needed = 0;
-            while needed < 62 && span_cols(needed) > vis(needed) {
-                needed += 1;
-            }
-            // Рост — сразу, спад — когда история помещается с запасом
-            // (иначе полоса прыгала бы туда-сюда на границе).
-            if !self.placed
-                || needed > self.level
-                || (needed < self.level && span_cols(needed) * 4 <= vis(needed) * 3)
-            {
-                self.level = needed;
-            }
-            let (fpc, _) = geometry(self.level, bar_px);
-            self.left_col = i64::try_from(first / fpc).unwrap_or(i64::MAX);
-            self.placed = true;
-            return;
+        let mut needed = 0;
+        while needed < 62 && span_cols(needed) > vis(needed) {
+            needed += 1;
         }
-        // Стоящая полоса: окно таймлайна целиком вне её — встать на окно.
-        let (a, b) = win;
-        if a >= b {
-            return;
+        // Рост — сразу, спад — когда история помещается с запасом (иначе
+        // полоса прыгала бы туда-сюда на границе).
+        if !self.placed
+            || needed > self.level
+            || (needed < self.level && span_cols(needed) * 4 <= vis(needed) * 3)
+        {
+            self.level = needed;
         }
-        let (fpc, _) = geometry(self.level, bar_px);
-        let col = |i: usize| i64::try_from(fs.frame_number(i) / fpc).unwrap_or(i64::MAX);
-        let right = self.left_col + i64::try_from(vis(self.level)).unwrap_or(i64::MAX);
-        if col(b - 1) < self.left_col || col(a) >= right {
-            let v = i64::try_from(vis(self.level)).unwrap_or(1);
-            self.left_col = (col(a) + col(b - 1)) / 2 - v / 2;
-        }
+        let (fpc, w) = geometry(self.level, bar_px);
+        let start = (first / fpc * fpc) as f64;
+        (start, f64::from(width) / f64::from(w) * fpc as f64)
     }
 
-    fn rebuild(&mut self, fs: &FrameSet, width: f32, bar_px: f32) {
+    fn rebuild(&mut self, fs: &FrameSet, g: &Bins, n_cols: usize) {
         self.cols.clear();
         let n = fs.len();
         if n == 0 {
             return;
         }
-        let (fpc, w) = geometry(self.level, bar_px);
-        let vis = (width / w).floor().max(1.0) as usize;
         let first = fs.frame_number(0);
         let dur = |i: usize| fs.duration(i).unwrap_or(0);
         let to32 = |i: usize| u32::try_from(i).unwrap_or(u32::MAX);
-        for s in 0..vis {
-            let c = self.left_col + s as i64;
+        for s in 0..n_cols {
+            let c = g.c_first + s as i64;
             let Ok(c) = u64::try_from(c) else {
                 self.cols.push(None);
                 continue;
             };
-            let a = c.saturating_mul(fpc).max(first);
+            let a = c.saturating_mul(g.fpc).max(first);
             let b = c
                 .saturating_add(1)
-                .saturating_mul(fpc)
+                .saturating_mul(g.fpc)
                 .min(first + n as u64);
             if a >= b {
                 self.cols.push(None);
@@ -222,6 +235,63 @@ fn budget_ns(cfg: &ProfConfig) -> u64 {
     (f64::from(cfg.frame_budget_ms) * 1e6).max(1.0) as u64
 }
 
+/// Положение камеры полосы на этот кадр: шаг анимации, «авто», следование
+/// за последним кадром, подъезд к окну таймлайна.
+fn place(rect: Rect, fs: &FrameSet, cfg: &ProfConfig, st: &mut ProfState) {
+    let width = rect.width().max(1.0);
+    let n = fs.len();
+    let first = fs.frame_number(0) as f64;
+    let end = fs.frame_number(n - 1) as f64 + 1.0;
+    let following = st.live_view() == LiveView::Following;
+    let fit = !cfg.live || following;
+    let win = fs.range_in(st.window_target());
+    let win_nums = (win.start < win.end)
+        .then(|| (fs.frame_number(win.start), fs.frame_number(win.end - 1) + 1));
+    let p = st.cam_params;
+    let dt = st.frame_dt;
+    let fb = &mut st.frames;
+    let auto = fb.auto_view(fs, width, cfg.frame_bar_px);
+    fb.cam.set_limits(
+        f64::from(width / MAX_BAR_PX),
+        auto.1
+            .max((end - first) * 1.25)
+            .max(f64::from(width / cfg.frame_bar_px)),
+    );
+    fb.cam.bounds = Some((first, end));
+    fb.cam.tick(dt, width, &p);
+    if !fb.manual && (fit || !fb.placed) {
+        if fb.cam.is_animating() && fb.placed {
+            fb.cam.retarget(auto.0, auto.1, &p);
+        } else {
+            fb.cam.set(auto.0, auto.1);
+        }
+        fb.placed = true;
+    } else if fb.manual
+        && following
+        && !fb.cam.is_animating()
+        && end > fb.prev_end
+        && fb.cam.start + fb.cam.span >= fb.prev_end - 0.5
+    {
+        // Ручная полоса у последнего кадра — едет за новыми кадрами.
+        let (s, l) = (fb.cam.start + (end - fb.prev_end), fb.cam.span);
+        fb.cam.set(s, l);
+    }
+    // Окно таймлайна сменилось по действию пользователя и целиком вне
+    // полосы — подъехать к нему.
+    if !fit
+        && win_nums != fb.last_win
+        && let Some((a, b)) = win_nums
+    {
+        let (gs, gl) = fb.cam.goal();
+        if (b as f64) <= gs || (a as f64) >= gs + gl {
+            let c = (a as f64 + b as f64) / 2.0;
+            fb.cam.fit_exact(c - gl / 2.0, gl, true, &p);
+        }
+    }
+    fb.last_win = win_nums;
+    fb.prev_end = end;
+}
+
 #[allow(clippy::too_many_lines)]
 pub(crate) fn show(
     ui: &mut Ui,
@@ -238,43 +308,72 @@ pub(crate) fn show(
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, theme.frame_bar_bg);
     if rect.width() < 4.0 || rect.height() < 4.0 {
+        st.frames.hidden();
         return;
     }
     let resp = ui.interact(rect, id.with("framebar"), Sense::click_and_drag());
     resp.widget_info(|| {
         WidgetInfo::labeled(WidgetType::Other, true, theme.strings.a11y_frames.as_ref())
     });
-    let Some(fs) = st.frames_of(cap) else { return };
-    let win = Xf::new(rect, st.start_ns, st.span_ns).range();
-    let in_win = fs.range_in(win);
-    // Живой вид следует за хвостом или показан файл — вписать историю;
-    // удержано / отцеплено — полоса стоит.
-    let fit = !cfg.live || st.live_view() == LiveView::Following;
-    st.frames.place(
-        fs,
-        rect.width(),
-        cfg.frame_bar_px,
-        fit,
-        (in_win.start, in_win.end),
+    let Some(fs) = st.frames_of(cap).filter(|f| !f.is_empty()) else {
+        st.frames.hidden();
+        return;
+    };
+    place(rect, fs, cfg, st);
+
+    // ── Ввод камеры: колесо, сдвиг, бросок, двойной клик ────────────────
+    let p = st.cam_params;
+    if resp.drag_started() {
+        let shift = ui.input(|i| i.modifiers.shift);
+        st.frames.drag_pans = match cfg.frame_bar_drag {
+            FrameBarDrag::Pan => !shift,
+            FrameBarDrag::Select => shift,
+        };
+    }
+    let mode = if st.frames.drag_pans {
+        DragMode::Pan
+    } else {
+        DragMode::Custom
+    };
+    let input = axis_input(
+        ui,
+        &resp,
+        rect,
+        &mut st.frames.cam,
+        mode,
+        cfg.wheel_zoom_speed,
+        &p,
     );
+    if input.moved {
+        st.frames.manual = true;
+    }
+    if input.fit_all {
+        // Снова «авто»: вся история (анимированно).
+        let fb = &mut st.frames;
+        fb.manual = false;
+        let (s, l) = fb.auto_view(fs, rect.width().max(1.0), cfg.frame_bar_px);
+        fb.cam.fit_exact(s, l, true, &p);
+    }
+
+    let g = Bins::new(&st.frames.cam, rect);
+    let col_w = g.col_w();
+    let n_cols = g.n_cols;
     let key = (
         cap.generation(),
         fs.location(),
-        rect.width().to_bits(),
         fs.len(),
-        st.frames.level,
-        st.frames.left_col,
+        g.fpc,
+        g.c_first,
+        n_cols,
     );
     if st.frames.key != Some(key) {
         st.frames.key = Some(key);
-        st.frames.rebuild(fs, rect.width(), cfg.frame_bar_px);
+        st.frames.rebuild(fs, &g, n_cols);
         st.debug.frame_bar_rebuilds += 1;
     }
     if st.frames.cols.is_empty() {
         return;
     }
-    let (_, bar_w) = geometry(st.frames.level, cfg.frame_bar_px);
-    let n_cols = st.frames.cols.len();
     let budget = budget_ns(cfg);
     let y_max = match cfg.frame_bar_scale {
         FrameBarScale::Budget(k) => (budget as f64 * f64::from(k)).max(1.0) as u64,
@@ -294,27 +393,23 @@ pub(crate) fn show(
         let f = (d as f64 / y_max as f64).min(1.0) as f32;
         inner.bottom() - f * inner.height()
     };
-    let x0 = rect.left();
-    let slot_at = |x: f32| -> Option<usize> {
-        let c = ((x - x0) / bar_w).floor();
-        (c >= 0.0 && (c as usize) < n_cols).then_some(c as usize)
-    };
+    let n_vis = st.frames.cols.len();
+    let slot_of =
+        |c: i64| -> Option<usize> { usize::try_from(c - g.c_first).ok().filter(|&s| s < n_vis) };
     let hover_slot = resp
         .hover_pos()
-        .and_then(|p| slot_at(p.x))
+        .filter(|p| rect.contains(*p))
+        .and_then(|p| slot_of(g.col_at(p.x)))
         .filter(|&s| st.frames.cols[s].is_some());
 
-    // Перетаскивание — диапазон кадров, клик — один кадр.
+    // Диапазон кадров — перетаскиванием (по схеме), клик — один кадр.
     let mut pick: Option<(usize, usize)> = None;
     {
         let fb = &mut st.frames;
-        let left = fb.left_col;
-        // Столбец (абсолютный) под x, прижатый к занятым столбцам.
-        let abs_at = |x: f32| -> i64 {
-            let s = ((x - x0) / bar_w).floor().clamp(0.0, (n_cols - 1) as f32) as i64;
-            left + s
-        };
+        // Столбец (абсолютный) под x, прижатый к видимым столбцам.
+        let abs_at = |x: f32| -> i64 { g.col_at(x).clamp(g.c_first, g.c_first + n_vis as i64 - 1) };
         if resp.drag_started()
+            && !fb.drag_pans
             && let Some(p) = ui
                 .input(|i| i.pointer.press_origin())
                 .or_else(|| resp.interact_pointer_pos())
@@ -325,9 +420,8 @@ pub(crate) fn show(
             let b = abs_at(p.x);
             let (lo, hi) = (a.min(b), a.max(b));
             // Крайние занятые столбцы диапазона (в видимых).
-            let slot = |c: i64| usize::try_from(c - left).ok().filter(|&s| s < n_cols);
             let occupied: Vec<usize> = (lo..=hi)
-                .filter_map(slot)
+                .filter_map(slot_of)
                 .filter(|&s| fb.cols[s].is_some())
                 .collect();
             if let (Some(&sa), Some(&sb)) = (occupied.first(), occupied.last()) {
@@ -343,9 +437,10 @@ pub(crate) fn show(
                     pick = Some((sa, sb));
                 }
             }
-            if resp.drag_stopped() {
-                fb.drag_from = None;
-            }
+        }
+        if resp.drag_stopped() {
+            fb.drag_from = None;
+            fb.drag_pans = false;
         }
         if resp.clicked()
             && let Some(s) = hover_slot
@@ -366,13 +461,12 @@ pub(crate) fn show(
             st.frames.selected = Some((fs.frame_number(first), fs.frame_number(last)));
             ev.frame_selected = Some(fs.frame_number(first));
             st.fit(a.start_ns, b.end_ns, 0.0, cfg);
-            ev.window_changed = Some(st.window());
+            ev.window_changed = Some(st.window_target());
         }
     }
 
     // Отрисовка.
-    let win = Xf::new(rect, st.start_ns, st.span_ns).range();
-    let in_win = fs.range_in(win);
+    let in_win = fs.range_in(st.window());
     let first_number = fs.frame_number(0);
     let fb = &mut st.frames;
     let sel = fb.selected.map(|(a, b)| {
@@ -385,15 +479,18 @@ pub(crate) fn show(
     let mut mesh_arc = fb.mesh.take().unwrap_or_default();
     {
         let mesh = take_mesh(&mut mesh_arc);
-        let gap = if bar_w >= 3.0 { 1.0 } else { 0.0 };
+        let gap = if col_w >= 3.0 { 1.0 } else { 0.0 };
         for (s, col) in fb.cols.iter().enumerate() {
             let Some(col) = col else { continue };
-            let xa = x0 + s as f32 * bar_w;
-            let xb = (xa + bar_w - gap).max(xa + 0.5);
+            let xa = g.x(g.c_first + s as i64);
+            if xa > rect.right() || xa + col_w < rect.left() {
+                continue;
+            }
+            let xb = (xa + col_w - gap).max(xa + 0.5);
             let (f, l) = (col.first as usize, col.last as usize);
             let in_window = f < in_win.end && l >= in_win.start;
             if in_window {
-                win_x = Some(win_x.map_or((xa, xa + bar_w), |(a, _)| (a, xa + bar_w)));
+                win_x = Some(win_x.map_or((xa, xa + col_w), |(a, _)| (a, xa + col_w)));
             }
             let color = if sel.is_some_and(|(a, b)| f <= b && l >= a) {
                 theme.frame_selected
@@ -448,10 +545,11 @@ pub(crate) fn show(
     }
     if let Some(s) = hover_slot
         && let Some(col) = fb.cols[s]
+        && !resp.dragged()
     {
-        let xa = x0 + s as f32 * bar_w;
+        let xa = g.x(g.c_first + s as i64);
         painter.rect_stroke(
-            Rect::from_min_max(pos2(xa, inner.top()), pos2(xa + bar_w, inner.bottom())),
+            Rect::from_min_max(pos2(xa, inner.top()), pos2(xa + col_w, inner.bottom())),
             0.0,
             Stroke::new(1.0, theme.hover_outline),
             StrokeKind::Inside,

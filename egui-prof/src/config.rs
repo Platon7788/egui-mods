@@ -8,17 +8,34 @@
 use egui_mods_core::sanitize::{clamp_or, positive_or};
 
 /// Схема колеса мыши над таймлайном.
+///
+/// В обеих схемах: Ctrl+колесо и щипок тачпада — масштаб времени к
+/// курсору; Shift+колесо и горизонтальная прокрутка тачпада — сдвиг
+/// времени; Alt+колесо и колесо над полосой прокрутки дорожек — прокрутка
+/// дорожек по вертикали. Масштаб и сдвиг колесом анимированы
+/// ([`ProfConfig::animate`]).
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum WheelMode {
     /// Как в puffin и в `ScrollArea` egui: колесо листает дорожки по
-    /// вертикали, Shift+колесо и горизонтальная прокрутка тачпада двигают
-    /// время, Ctrl+колесо и щипок масштабируют время вокруг курсора.
-    #[default]
+    /// вертикали (прежнее умолчание).
     ScrollLanes,
-    /// Как в Tracy: колесо масштабирует время вокруг курсора,
-    /// Ctrl+колесо (жест масштаба egui) — тоже; листать дорожки —
-    /// перетаскиванием или полосой прокрутки.
+    /// Как в Tracy и по SPEC §8.3 (по умолчанию): колесо масштабирует
+    /// время вокруг курсора; листать дорожки — Alt+колесом, колесом над
+    /// полосой прокрутки, перетаскиванием.
+    #[default]
     Zoom,
+}
+
+/// Что делает перетаскивание основной кнопкой по полосе кадров.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum FrameBarDrag {
+    /// Сдвиг полосы (с броском); Shift+перетаскивание — диапазон кадров
+    /// (по умолчанию).
+    #[default]
+    Pan,
+    /// Диапазон кадров (прежнее поведение); сдвиг — Shift+перетаскиванием
+    /// и средней кнопкой.
+    Select,
 }
 
 /// Шкала по вертикали полосы кадров.
@@ -88,7 +105,8 @@ pub struct ProfConfig {
     pub max_span_ns: f64,
     /// Окно при первом показе, нс.
     pub default_span_ns: f64,
-    /// Схема колеса мыши.
+    /// Схема колеса мыши (по умолчанию [`WheelMode::Zoom`]; прежняя —
+    /// [`WheelMode::ScrollLanes`]).
     pub wheel_mode: WheelMode,
     /// Скорость масштаба колесом: множитель окна `exp(-dy × k)` на точку
     /// прокрутки (не зависит от частоты кадров — сумма дельт та же).
@@ -171,6 +189,27 @@ pub struct ProfConfig {
     /// [`FrameBarScale::Auto`]): через сколько мс данных ниже 40 % шкалы
     /// она сжимается. Рост — сразу.
     pub axis_shrink_ms: f32,
+    /// Анимировать масштаб и сдвиг колесом, клавиши ←/→/↑/↓, переходы
+    /// (вписать зону, кадр, историю, «к живому», история окон). `false` —
+    /// всё мгновенно (прежнее поведение).
+    pub animate: bool,
+    /// Постоянная времени анимации масштаба и сдвига колесом, мс (`0` —
+    /// мгновенно).
+    pub zoom_anim_ms: f32,
+    /// Длительность анимированных переходов (вписать зону, кадр,
+    /// историю, «к живому», история окон, возврат в границы), мс; переход
+    /// замедляется к концу и кончается точно в срок (`0` — мгновенно).
+    pub fit_anim_ms: f32,
+    /// Инерция: брошенное перетаскиванием окно (таймлайн, полоса кадров,
+    /// графики) продолжает движение с затуханием. `false` — окно встаёт
+    /// при отпускании (прежнее поведение).
+    pub fling: bool,
+    /// Постоянная затухания броска, мс: весь путь броска — скорость
+    /// отпускания × это время.
+    pub fling_decay_ms: f32,
+    /// Перетаскивание по полосе кадров (по умолчанию сдвиг; прежнее «выбор
+    /// диапазона» — [`FrameBarDrag::Select`]).
+    pub frame_bar_drag: FrameBarDrag,
 }
 
 impl Default for ProfConfig {
@@ -190,7 +229,7 @@ impl Default for ProfConfig {
             min_span_ns: 100.0,
             max_span_ns: 3.6e12,
             default_span_ns: 100e6,
-            wheel_mode: WheelMode::ScrollLanes,
+            wheel_mode: WheelMode::Zoom,
             wheel_zoom_speed: 0.004,
             key_zoom_rate: 3.0,
             key_pan_rate: 1.0,
@@ -215,6 +254,12 @@ impl Default for ProfConfig {
             plot_scale: PlotScale::Window,
             fit_on_open: true,
             axis_shrink_ms: 2000.0,
+            animate: true,
+            zoom_anim_ms: 70.0,
+            fit_anim_ms: 250.0,
+            fling: true,
+            fling_decay_ms: 250.0,
+            frame_bar_drag: FrameBarDrag::Pan,
         }
     }
 }
@@ -289,6 +334,12 @@ impl ProfConfig {
             },
             fit_on_open: self.fit_on_open,
             axis_shrink_ms: clamp_or(self.axis_shrink_ms, 0.0, 3_600_000.0, d.axis_shrink_ms),
+            animate: self.animate,
+            zoom_anim_ms: clamp_or(self.zoom_anim_ms, 0.0, 5_000.0, d.zoom_anim_ms),
+            fit_anim_ms: clamp_or(self.fit_anim_ms, 0.0, 5_000.0, d.fit_anim_ms),
+            fling: self.fling,
+            fling_decay_ms: clamp_or(self.fling_decay_ms, 10.0, 10_000.0, d.fling_decay_ms),
+            frame_bar_drag: self.frame_bar_drag,
         }
     }
 

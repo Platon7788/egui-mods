@@ -8,75 +8,18 @@
 
 mod common;
 
-use std::collections::HashMap;
 use std::time::Duration;
 
-use common::{Slots, ctrl, frame, hover, manual, zone};
+use common::{Live, Slots, ctrl, frame, hover, manual, zone};
 use egui::{Event, Id, Modifiers, Pos2, pos2, vec2};
 use egui_prof::{
     FrameBarScale, LiveView, PlotScale, ProfConfig, ProfPanel, ProfState, ProfTheme, ProfView,
 };
 use egui_test_rig::{FrameOutput, Rig, ev};
 use prof_core::format::{AllocRecord, BlockWriter};
-use prof_core::{
-    Capture, Collector, Location, LocationId, LocationSlot, Profiler, Retention, TimeRange,
-};
+use prof_core::{Capture, Collector, Location, LocationId, Retention, TimeRange};
 
 const MS: u64 = 1_000_000;
-
-#[derive(Default)]
-struct Names(HashMap<&'static str, Box<LocationSlot>>);
-
-impl Names {
-    fn id(&mut self, name: &'static str) -> LocationId {
-        self.0
-            .entry(name)
-            .or_insert_with(|| Box::new(LocationSlot::new()))
-            .get_or_intern(|| Location::new(name, "live_view.rs", 1, "live"))
-    }
-}
-
-/// Живая запись на ручных часах: кадр 16 мс = frame { work 10 ms }.
-struct Live {
-    p: Profiler,
-    c: Collector,
-    s: Names,
-}
-
-impl Live {
-    fn new() -> Self {
-        let p = manual();
-        let c = Collector::new(p.clone());
-        Self {
-            p,
-            c,
-            s: Names::default(),
-        }
-    }
-
-    fn frames(&mut self, n: usize) {
-        for _ in 0..n {
-            let f = self.s.id("frame");
-            let w = self.s.id("work");
-            self.p.frame(f);
-            {
-                let _g = self.p.zone_id(f);
-                self.p.advance(MS);
-                {
-                    let _w = self.p.zone_id(w);
-                    self.p.advance(10 * MS);
-                }
-                self.p.advance(5 * MS);
-            }
-        }
-        self.p.frame(self.s.id("frame"));
-        let _ = self.c.update();
-    }
-
-    fn cap(&self) -> &Capture {
-        self.c.capture()
-    }
-}
 
 fn draw(
     rig: &Rig,
@@ -356,6 +299,8 @@ fn d6_zoom_detaches_with_indicator_and_end_or_pill_goes_live() {
         &mut st,
     );
     assert_eq!(st.live_view(), LiveView::Detached);
+    // Масштаб анимирован — дождаться цели.
+    let _ = common::finish(&rig, live.cap(), &cfg, &mut st);
     let w = st.window_f64();
     live.frames(30);
     let (out, _) = draw(&rig, vec![], &live, &cfg, &mut st);
@@ -371,9 +316,11 @@ fn d6_zoom_detaches_with_indicator_and_end_or_pill_goes_live() {
     // Клик по плашке — к живому.
     let at = pill.pos + pill.galley.size() / 2.0;
     let _ = click_at(&rig, at, &live, &cfg, &mut st);
-    // Окно встаёт к хвосту со следующего кадра; курсор всё ещё над
-    // таймлайном, но «к живому» удержание снимает.
+    // Окно едет к хвосту анимированно (со следующего кадра); курсор всё
+    // ещё над таймлайном, но «к живому» удержание снимает.
     let _ = draw(&rig, vec![], &live, &cfg, &mut st);
+    assert!(st.is_animating(), "переход «к живому» анимирован");
+    let _ = common::finish(&rig, live.cap(), &cfg, &mut st);
     assert_eq!(
         st.live_view(),
         LiveView::Following,
@@ -404,7 +351,7 @@ fn d6_zoom_detaches_with_indicator_and_end_or_pill_goes_live() {
         &cfg,
         &mut st,
     );
-    let _ = draw(&rig, vec![], &live, &cfg, &mut st);
+    let _ = common::finish(&rig, live.cap(), &cfg, &mut st);
     assert_eq!(st.live_view(), LiveView::Following);
     assert!(tail_gap(&st, live.cap()) < 1.0);
 }

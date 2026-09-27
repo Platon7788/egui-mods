@@ -49,6 +49,7 @@
 #![forbid(unsafe_code)]
 
 mod calltree;
+mod camera;
 mod compare_view;
 mod config;
 mod events;
@@ -78,7 +79,7 @@ mod toolbar;
 mod widget;
 mod yscale;
 
-pub use config::{FrameBarScale, PlotScale, ProfConfig, WheelMode};
+pub use config::{FrameBarDrag, FrameBarScale, PlotScale, ProfConfig, WheelMode};
 pub use events::{LiveView, ProfEvents, ProfView, SourceJump, SourceLink};
 pub use frame_tail::{
     EGUI_FRAME_POOL, FrameTailPlugin, close_frame_tail, open_frame_tail_guards,

@@ -100,6 +100,22 @@ prof_strings! {
     window_evicted: "Окно вне хранимой истории", "The window is outside the stored history";
     /// Кнопка «вся история».
     fit: "Вся история", "Whole history";
+    /// Подсказка кнопки «+»: приблизить окно (колесо, W).
+    zoom_in:
+        "Приблизить (колесо, W)",
+        "Zoom in (wheel, W)";
+    /// Подсказка кнопки «−»: отдалить окно (колесо, S).
+    zoom_out:
+        "Отдалить (колесо, S)",
+        "Zoom out (wheel, S)";
+    /// Кнопка: вписать выделенную зону (F).
+    fit_selection: "К зоне", "Fit zone";
+    /// Индикатор длины окна (далее — длина).
+    window_len: "Окно", "Window";
+    /// Подсказка индикатора длины окна.
+    window_len_hint:
+        "Длина окна: выбрать из списка",
+        "Window length: pick a preset";
     /// Кнопка сохранения `.prof`.
     save: "Сохранить…", "Save…";
     /// Кнопка экспорта Chrome Trace.

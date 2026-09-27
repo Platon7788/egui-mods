@@ -13,6 +13,7 @@ use egui_tabs::{TabControl, TabControlConfig, TabId, TabItem};
 use prof_core::{Capture, FrameSet, Location, LocationId, TimeRange, ZoneRef};
 
 use crate::calltree::TreeView;
+use crate::camera::{AxisCamera, CamParams};
 use crate::config::ProfConfig;
 use crate::events::{LiveView, ProfView};
 use crate::flame::FlameView;
@@ -224,9 +225,21 @@ pub(crate) enum Hit {
 /// Состояние [`crate::prof_view`]. Держите его у себя между кадрами — по
 /// одному на панель.
 pub struct ProfState {
-    // Окно времени (f64: плавный масштаб, точность нс до ~104 дней).
-    pub(crate) start_ns: f64,
-    pub(crate) span_ns: f64,
+    /// Камера окна времени (f64: плавный масштаб, точность нс до ~104
+    /// дней): текущее окно, анимация, бросок, мягкие границы.
+    pub(crate) cam: AxisCamera,
+    /// Параметры анимации последнего кадра (для API без конфига:
+    /// [`Self::zoom_in`], [`Self::go_live`]).
+    pub(crate) cam_params: CamParams,
+    /// Время прошлого кадра (шаг анимаций), с.
+    pub(crate) last_frame_time: Option<f64>,
+    /// Шаг анимаций этого кадра, с.
+    pub(crate) frame_dt: f64,
+    /// «К живому» запрошено: переход к хвосту анимируется со следующего
+    /// кадра.
+    pub(crate) live_anim: bool,
+    /// Сколько секунд держат W/S/A/D (разгон).
+    pub(crate) key_hold: f64,
     /// Живой вид: окно следует за хвостом (намерение пользователя;
     /// `false` — [`LiveView::Detached`]).
     pub(crate) follow: bool,
@@ -348,8 +361,8 @@ impl Default for ProfState {
 impl std::fmt::Debug for ProfState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ProfState")
-            .field("start_ns", &self.start_ns)
-            .field("span_ns", &self.span_ns)
+            .field("start_ns", &self.cam.start)
+            .field("span_ns", &self.cam.span)
             .field("follow", &self.follow)
             .field("paused", &self.paused)
             .field("selected_zone", &self.selected_zone)
@@ -382,8 +395,12 @@ impl ProfState {
         }
         tabs.set_active(tab_ids[0]);
         Self {
-            start_ns: 0.0,
-            span_ns: ProfConfig::default().default_span_ns,
+            cam: AxisCamera::new(0.0, ProfConfig::default().default_span_ns),
+            cam_params: CamParams::default(),
+            last_frame_time: None,
+            frame_dt: 0.0,
+            live_anim: false,
+            key_hold: 0.0,
             follow: true,
             held: false,
             hold_armed: true,
@@ -794,6 +811,30 @@ impl ProfState {
         self.source.line_hits(line)
     }
 
+    /// Окно камеры оси графика `(start, span)` и прямоугольник графика
+    /// последнего кадра — для тестов: `"frames"` — полоса кадров (номера
+    /// кадров), `"churn"` — churn «Памяти» (кадры отчёта), `"sizes"` —
+    /// гистограмма размеров (корзины), `"find"` — гистограмма «Найти зону»
+    /// (логарифм длительности).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn axis_view(&self, axis: &str) -> Option<((f64, f64), Rect)> {
+        match axis {
+            "frames" => Some((self.frames.view(), self.frame_bar_rect)),
+            "churn" => Some(self.memory.churn_view()),
+            "sizes" => Some(self.memory.sizes_view()),
+            "find" => Some(self.find.hist_view()),
+            _ => None,
+        }
+    }
+
+    /// Выбранный диапазон длительностей гистограммы «Найти зону», нс.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn find_duration_range(&self) -> Option<(u64, u64)> {
+        self.find.range()
+    }
+
     /// Фоновые расчёты ещё идут (тесты, индикаторы приложения).
     #[must_use]
     pub fn analysis_busy(&self) -> bool {
@@ -873,30 +914,97 @@ impl ProfState {
     // ── Окно ────────────────────────────────────────────────────────────
 
     /// Видимое окно `[start, end)` в нс оси захвата (округлено наружу).
+    /// Во время анимации камеры ([`Self::is_animating`]) — промежуточное
+    /// окно этого кадра; куда оно придёт — [`Self::window_target`].
     #[must_use]
     pub fn window(&self) -> TimeRange {
-        let start = self.start_ns.max(0.0).floor();
-        let end = (self.start_ns + self.span_ns).max(0.0).ceil();
-        TimeRange::new(
-            start as u64,
-            (end as u64).max((start as u64).saturating_add(1)),
-        )
+        range_of(self.cam.start, self.cam.span)
     }
 
-    /// Начало окна и его длина, нс (без округления).
+    /// Окно, к которому идёт анимация камеры (без анимации — текущее
+    /// [`Self::window`]).
+    #[must_use]
+    pub fn window_target(&self) -> TimeRange {
+        let (s, l) = self.cam.goal();
+        range_of(s, l)
+    }
+
+    /// Начало окна и его длина, нс (без округления; во время анимации —
+    /// промежуточные).
     #[must_use]
     pub fn window_f64(&self) -> (f64, f64) {
-        (self.start_ns, self.span_ns)
+        (self.cam.start, self.cam.span)
     }
 
-    /// Показать окно `range` (отцепляет от хвоста —
+    /// Показать окно `range` сразу, без анимации (отцепляет от хвоста —
     /// [`LiveView::Detached`]). Пределы масштаба применятся на следующем
     /// кадре.
     pub fn set_window(&mut self, range: TimeRange) {
-        self.start_ns = range.start_ns as f64;
-        self.span_ns = (range.len() as f64).max(1.0);
+        self.cam
+            .set(range.start_ns as f64, (range.len() as f64).max(1.0));
         self.follow = false;
+        self.live_anim = false;
         self.window_init = true;
+    }
+
+    /// Показать окно `range` анимированным переходом
+    /// ([`crate::ProfConfig::animate`], [`crate::ProfConfig::fit_anim_ms`]);
+    /// прежнее окно уходит в историю (Alt+←). Отцепляет от хвоста.
+    pub fn set_window_animated(&mut self, range: TimeRange) {
+        if self.window_init {
+            self.remember();
+        }
+        let p = self.cam_params;
+        let animate = self.window_init;
+        self.cam.fit_exact(
+            range.start_ns as f64,
+            (range.len() as f64).max(1.0),
+            animate,
+            &p,
+        );
+        self.detach();
+        self.window_init = true;
+    }
+
+    /// Приблизить окно в 1.5 раза вокруг его середины (анимированно;
+    /// кнопка «+» панели). Отцепляет от хвоста.
+    pub fn zoom_in(&mut self) {
+        self.zoom_center(1.0 / ZOOM_STEP);
+    }
+
+    /// Отдалить окно в 1.5 раза вокруг его середины (анимированно; кнопка
+    /// «−» панели). Отцепляет от хвоста.
+    pub fn zoom_out(&mut self) {
+        self.zoom_center(ZOOM_STEP);
+    }
+
+    fn zoom_center(&mut self, factor: f64) {
+        let p = self.cam_params;
+        self.cam.zoom_at_frac(factor, 0.5, &p);
+        self.detach();
+        self.window_init = true;
+    }
+
+    /// Задать длину окна `span_ns` (меню длины окна панели): при
+    /// следовании за хвостом правый край остаётся у хвоста и следование
+    /// не снимается, иначе — вокруг середины окна. Анимированно.
+    pub fn set_window_len(&mut self, span_ns: f64) {
+        if !span_ns.is_finite() || span_ns <= 0.0 {
+            return;
+        }
+        let p = self.cam_params;
+        let factor = span_ns / self.cam.goal().1;
+        let frac = if self.follow { 1.0 } else { 0.5 };
+        self.cam.zoom_at_frac(factor, frac, &p);
+        self.window_init = true;
+    }
+
+    /// Камера окна или полосы кадров ещё движется: анимация масштаба,
+    /// перехода или бросок. Панель в это время сама заказывает кадры
+    /// (`request_repaint`), по окончании — ни одного.
+    #[must_use]
+    pub fn is_animating(&self) -> bool {
+        self.cam.is_animating() || self.live_anim || self.frames.is_animating()
     }
 
     /// Следует ли окно за хвостом записи: [`LiveView::Following`] или
@@ -935,6 +1043,10 @@ impl ProfState {
     /// таймлайна и полосы кадров, — иначе окно под курсором не сдвинулось
     /// бы.
     pub fn go_live(&mut self) {
+        if !self.follow {
+            // Переход к хвосту — анимированный (со следующего кадра).
+            self.live_anim = true;
+        }
         self.follow = true;
         self.held = false;
         self.hold_armed = false;
@@ -969,7 +1081,7 @@ impl ProfState {
     pub fn time_at_x(&self, x: f32) -> Option<f64> {
         let r = self.body_rect;
         (r.is_finite() && r.width() > 0.0)
-            .then(|| self.start_ns + f64::from((x - r.left()) / r.width()) * self.span_ns)
+            .then(|| self.cam.start + f64::from((x - r.left()) / r.width()) * self.cam.span)
     }
 
     /// Экранная `x` момента `t_ns` (по прямоугольнику последнего кадра).
@@ -977,7 +1089,7 @@ impl ProfState {
     pub fn x_at_time(&self, t_ns: f64) -> Option<f32> {
         let r = self.body_rect;
         (r.is_finite() && r.width() > 0.0).then(|| {
-            r.left() + ((t_ns - self.start_ns) / self.span_ns * f64::from(r.width())) as f32
+            r.left() + ((t_ns - self.cam.start) / self.cam.span * f64::from(r.width())) as f32
         })
     }
 
@@ -1252,6 +1364,11 @@ impl ProfState {
         pointer: Option<egui::Pos2>,
     ) {
         self.now_time = time;
+        self.frame_dt = self
+            .last_frame_time
+            .map_or(0.0, |t| (time - t).clamp(0.0, crate::camera::MAX_DT));
+        self.last_frame_time = Some(time);
+        self.cam_params = CamParams::of(cfg);
         let generation = cap.generation();
         if std::mem::take(&mut self.clear_pending)
             || generation < self.last_generation
@@ -1341,27 +1458,45 @@ impl ProfState {
     }
 
     fn sync_window(&mut self, cap: &Capture, cfg: &ProfConfig) {
-        if !self.span_ns.is_finite() || self.span_ns <= 0.0 {
-            self.span_ns = cfg.default_span_ns;
-        }
-        if !self.start_ns.is_finite() {
-            self.start_ns = 0.0;
-        }
+        self.cam.sanitize(cfg.default_span_ns);
+        self.cam.set_limits(cfg.min_span_ns, cfg.max_span_ns);
+        self.cam.bounds = (!cap.is_empty()).then(|| (cap.start_ns() as f64, cap.end_ns() as f64));
         if !self.window_init {
-            self.span_ns = cfg.default_span_ns;
+            self.cam.set(self.cam.start, cfg.default_span_ns);
             if !cap.is_empty() {
                 self.window_init = true;
                 if !cfg.live && cfg.fit_on_open {
                     // Файл — вся история, без следования.
-                    self.span_ns = (cap.end_ns().saturating_sub(cap.start_ns()) as f64).max(1.0);
-                    self.start_ns = cap.start_ns() as f64;
+                    let len = (cap.end_ns().saturating_sub(cap.start_ns()) as f64).max(1.0);
+                    self.cam.set(cap.start_ns() as f64, len);
                     self.follow = false;
                 }
             }
         }
-        self.span_ns = self.span_ns.clamp(cfg.min_span_ns, cfg.max_span_ns);
+        if !(cfg.min_span_ns..=cfg.max_span_ns).contains(&self.cam.span) {
+            let (s, l) = (self.cam.start, self.cam.span);
+            self.cam.set(s, l);
+        }
+        // Шаг анимации и броска — до следования (цель у хвоста обновляется
+        // ниже).
+        let width = if self.body_rect.is_finite() {
+            self.body_rect.width()
+        } else {
+            1.0
+        };
+        let p = self.cam_params;
+        self.cam.tick(self.frame_dt, width, &p);
+        // «К живому» запрошено — переход начинается в этом кадре (или не
+        // начинается вовсе: пауза, удержание, пустая история).
+        let live_anim = std::mem::take(&mut self.live_anim);
         if self.follow && !self.held && !self.paused && !cap.is_empty() {
-            self.start_ns = cap.end_ns() as f64 - self.span_ns;
+            let end = cap.end_ns() as f64;
+            if live_anim && p.animate {
+                let span = self.cam.goal().1;
+                self.cam.animate_to_end(end, span, &p);
+            } else {
+                self.cam.follow_end(end);
+            }
         }
         if !self.scroll_y.is_finite() {
             self.scroll_y = 0.0;
@@ -1372,7 +1507,7 @@ impl ProfState {
     /// вне истории».
     fn sync_window_gen(&mut self, cap: &Capture, cfg: &ProfConfig) {
         let w = self.window();
-        let moving = self.follow && !self.held && !self.paused;
+        let moving = (self.follow && !self.held && !self.paused) || self.cam.is_animating();
         // Данные окна ещё могут прийти (отстающие потоки; память — до
         // водяного знака `settle_ns`) или уходят удержанием истории.
         let unsettled =
@@ -1399,34 +1534,44 @@ impl ProfState {
     pub(crate) fn detach(&mut self) {
         self.follow = false;
         self.held = false;
+        self.live_anim = false;
     }
 
-    /// Масштаб вокруг момента `anchor_t`, стоящего на доле `frac` окна:
-    /// `anchor_t` остаётся под той же точкой экрана.
-    pub(crate) fn zoom_around(&mut self, factor: f64, anchor_t: f64, frac: f64, cfg: &ProfConfig) {
+    /// Масштаб вокруг момента под долей `frac` окна: момент остаётся под
+    /// той же точкой экрана на каждом кадре анимации. Отцепляет вид.
+    pub(crate) fn zoom_at_frac(&mut self, factor: f64, frac: f64) {
         if !factor.is_finite() || factor <= 0.0 || (factor - 1.0).abs() < 1e-12 {
             return;
         }
-        let span = (self.span_ns * factor).clamp(cfg.min_span_ns, cfg.max_span_ns);
-        self.start_ns = anchor_t - frac * span;
-        self.span_ns = span;
-        self.follow = false;
+        let p = self.cam_params;
+        self.cam.zoom_at_frac(factor, frac, &p);
+        self.detach();
     }
 
-    /// Сдвиг окна на `dt` нс.
-    pub(crate) fn pan(&mut self, dt: f64) {
+    /// Сдвиг окна на `dt` нс (сразу или анимированно). Отцепляет вид.
+    pub(crate) fn pan(&mut self, dt: f64, animate: bool) {
         if dt.is_finite() && dt != 0.0 {
-            self.start_ns += dt;
-            self.follow = false;
+            let p = self.cam_params;
+            self.cam.pan(dt, animate, &p);
+            self.detach();
         }
     }
 
-    /// Якорь истории для текущего окна: начало и длина (нс) как есть, без
-    /// округления до целых.
+    /// Встать окном с началом `start` (длина прежняя) сразу. Отцепляет вид.
+    pub(crate) fn set_start(&mut self, start: f64) {
+        let span = self.cam.goal().1;
+        self.cam.set(start, span);
+        self.detach();
+        self.window_init = true;
+    }
+
+    /// Якорь истории для текущего окна (куда идёт анимация): начало и
+    /// длина (нс) как есть, без округления до целых.
     fn anchor(&self) -> ViewWindow {
+        let (s, l) = self.cam.goal();
         ViewWindow {
-            start_ns: self.start_ns.max(0.0),
-            span_ns: self.span_ns.max(1.0),
+            start_ns: s.max(0.0),
+            span_ns: l.max(1.0),
         }
     }
 
@@ -1448,9 +1593,9 @@ impl ProfState {
         };
         match to {
             Some(a) => {
-                self.start_ns = a.start_ns;
-                self.span_ns = a.span_ns.max(1.0);
-                self.follow = false;
+                let p = self.cam_params;
+                self.cam.fit_exact(a.start_ns, a.span_ns.max(1.0), true, &p);
+                self.detach();
                 true
             }
             None => false,
@@ -1465,9 +1610,11 @@ impl ProfState {
         }
         let len = (t1.saturating_sub(t0) as f64).max(1.0);
         let span = (len * (1.0 + 2.0 * pad)).clamp(cfg.min_span_ns, cfg.max_span_ns);
-        self.start_ns = t0 as f64 + len / 2.0 - span / 2.0;
-        self.span_ns = span;
-        self.follow = false;
+        let start = t0 as f64 + len / 2.0 - span / 2.0;
+        let p = CamParams::of(cfg);
+        let animate = self.window_init;
+        self.cam.fit_exact(start, span, animate, &p);
+        self.detach();
         self.window_init = true;
     }
 
@@ -1504,6 +1651,16 @@ impl ProfState {
             ev.location_selection_changed = true;
         }
     }
+}
+
+/// Шаг кнопок «+» / «−».
+const ZOOM_STEP: f64 = 1.5;
+
+/// Окно `[start, start + span)` в целых нс (округлено наружу).
+fn range_of(start: f64, span: f64) -> TimeRange {
+    let s = start.max(0.0).floor();
+    let e = (start + span).max(0.0).ceil();
+    TimeRange::new(s as u64, (e as u64).max((s as u64).saturating_add(1)))
 }
 
 /// Цвета и строка поиска колсайта.

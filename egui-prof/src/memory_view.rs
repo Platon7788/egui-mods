@@ -55,6 +55,7 @@ use prof_core::analysis::{
 };
 use prof_core::{Capture, LocationId, MemEvent, SizeHistogram, TimeRange};
 
+use crate::camera::{Anim, AxisCamera, Bins, ChartAxis, DragMode, chart_axis};
 use crate::config::ProfConfig;
 use crate::events::{ProfEvents, ProfView};
 use crate::fmt::{write_bytes, write_bytes_signed, write_duration, write_timestamp};
@@ -166,16 +167,28 @@ struct ChurnCol {
     max: u64,
 }
 
-/// Столбцы churn — пересчёт при новом отчёте или ширине (`O(кадров)`
-/// один раз, кадр рисует `O(столбцов)`).
+/// Столбцы churn — камера оси в домене номеров кадров отчёта
+/// ([`AxisCamera`]; колесо — масштаб к курсору, перетаскивание — сдвиг,
+/// двойной клик — все кадры): столбец — `2^k` кадров по номеру, пересчёт
+/// при новом отчёте, масштабе или сдвиге на столбец (`O(видимых кадров)`),
+/// кадр рисует `O(столбцов)`. Шкала Y — по всем кадрам отчёта: сдвиг её
+/// не меняет.
 #[derive(Debug, Default)]
 struct ChurnCache {
-    key: Option<(u64, u32)>,
-    cols: Vec<ChurnCol>,
-    bar_w: f32,
-    y_max: u64,
+    /// Ключ столбцов: версия отчёта, кадров на столбец, первый столбец,
+    /// число столбцов.
+    key: Option<(u64, u64, i64, usize)>,
+    cols: Vec<Option<ChurnCol>>,
+    /// Шкала Y отчёта `(версия, максимум)`.
+    y_max: Option<(u64, u64)>,
+    cam: AxisCamera,
+    /// Пользователь масштабировал или сдвигал график (иначе — все кадры).
+    manual: bool,
     mesh: Option<Arc<Mesh>>,
 }
+
+/// Кадр в `px` px при «все кадры»; наибольший — [`CHURN_MAX_BAR_PX`].
+const CHURN_MAX_BAR_PX: f32 = 32.0;
 
 /// Таблица раздела: строки (индексы в отчёте), состояние, колонки.
 #[derive(Debug, Default)]
@@ -219,6 +232,13 @@ pub(crate) struct MemoryView {
     /// будет готов.
     focus_stack: Option<u32>,
     churn: ChurnCache,
+    /// Камера оси гистограммы размеров (корзины) и «пользователь её
+    /// трогал».
+    sizes_cam: AxisCamera,
+    sizes_manual: bool,
+    /// Прямоугольники графиков churn и размеров последнего кадра (тесты).
+    churn_rect: Option<Rect>,
+    sizes_rect: Option<Rect>,
     /// Стеки: снизу вверх (иначе сверху вниз).
     pub(crate) stacks_bottom_up: bool,
     /// Стеки: только живые на конец окна.
@@ -311,6 +331,24 @@ impl MemoryView {
 
     /// Забыть результат, запрос и выделение (другой захват); область,
     /// фильтры и режимы остаются.
+    /// Окно камеры графика churn `(start, span)` в номерах кадров отчёта
+    /// и прямоугольник графика последнего кадра.
+    pub fn churn_view(&self) -> ((f64, f64), Rect) {
+        (
+            (self.churn.cam.start, self.churn.cam.span),
+            self.churn_rect.unwrap_or(Rect::NOTHING),
+        )
+    }
+
+    /// Окно камеры гистограммы размеров `(start, span)` в корзинах и
+    /// прямоугольник гистограммы последнего кадра.
+    pub fn sizes_view(&self) -> ((f64, f64), Rect) {
+        (
+            (self.sizes_cam.start, self.sizes_cam.span),
+            self.sizes_rect.unwrap_or(Rect::NOTHING),
+        )
+    }
+
     pub fn reset(&mut self) {
         self.report = None;
         self.took = Duration::ZERO;
@@ -821,7 +859,7 @@ fn apply(act: Act, cap: &Capture, cfg: &ProfConfig, st: &mut ProfState, ev: &mut
                 let half = (span / 2.0).max(1.0) as u64;
                 st.fit(t.saturating_sub(half), t.saturating_add(half), 0.0, cfg);
             }
-            ev.window_changed = Some(st.window());
+            ev.window_changed = Some(st.window_target());
         }
         Act::Frame(r) => {
             if let Some(fs) = st.frames_of(cap)
@@ -832,7 +870,7 @@ fn apply(act: Act, cap: &Capture, cfg: &ProfConfig, st: &mut ProfState, ev: &mut
                 ev.frame_selected = Some(n);
             }
             st.fit(r.start_ns, r.end_ns, 0.0, cfg);
-            ev.window_changed = Some(st.window());
+            ev.window_changed = Some(st.window_target());
         }
         Act::Find(loc) => {
             if loc.is_none() {
@@ -926,7 +964,7 @@ pub(crate) fn show(
 
     // Запрос: смена параметров — сразу, новые данные — с троттлингом;
     // пока тянут окно — после отпускания.
-    let dragging = ui.ctx().input(|i| i.pointer.any_down());
+    let dragging = ui.ctx().input(|i| i.pointer.any_down()) || st.cam.is_animating();
     let frame_set = st.frame_set;
     let follow = st.follow;
     let data_gen = st.data_gen(cap, st.memory.window_only);
@@ -1039,6 +1077,10 @@ pub(crate) fn show(
     let content = Rect::from_min_max(pos2(body.left(), top.bottom() + 3.0), body.max);
     if content.height() >= 24.0 {
         let show_internal = st.show_internal;
+        let anim = Anim {
+            p: st.cam_params,
+            dt: st.frame_dt,
+        };
         let v = &mut st.memory;
         match v.tab {
             MemoryTab::Callsites => {
@@ -1055,9 +1097,11 @@ pub(crate) fn show(
                 &mut act,
             ),
             MemoryTab::Frames => {
-                frames_ui(ui, id, content, cfg, theme, v, window, frames, &mut act);
+                frames_ui(
+                    ui, id, content, cfg, theme, v, window, frames, anim, &mut act,
+                );
             }
-            MemoryTab::Sizes => sizes_ui(ui, id, content, theme, v),
+            MemoryTab::Sizes => sizes_ui(ui, id, content, cfg, theme, v, anim),
             MemoryTab::Pools => {
                 pools_ui(ui, id, content, cap, theme, &st.search_lower, v, &mut act)
             }
@@ -1714,31 +1758,26 @@ fn pools_ui(
 // ── Churn по кадрам ────────────────────────────────────────────────────
 
 impl ChurnCache {
-    fn rebuild(&mut self, frames: &[FrameMem], width: f32, bar_px: f32) {
+    fn rebuild(&mut self, frames: &[FrameMem], g: &Bins) {
         self.cols.clear();
-        let n = frames.len();
-        if n == 0 || width < 1.0 {
-            return;
-        }
-        let max_cols = ((width / bar_px).floor() as usize).max(1);
-        let n_cols = n.min(max_cols);
-        self.bar_w = width / n_cols as f32;
-        self.y_max = 1;
-        for c in 0..n_cols {
-            let first = c * n / n_cols;
-            let last = ((c + 1) * n / n_cols).max(first + 1) - 1;
+        let n = frames.len() as u64;
+        for s in 0..g.n_cols {
+            let Some((a, b)) = g.items(g.c_first + s as i64, n) else {
+                self.cols.push(None);
+                continue;
+            };
+            let (first, last) = (a as usize, b as usize - 1);
             let (worst, f) = frames[first..=last]
                 .iter()
                 .enumerate()
                 .max_by_key(|(i, f)| (f.allocs, std::cmp::Reverse(*i)))
                 .expect("непустой столбец");
-            self.y_max = self.y_max.max(f.allocs);
-            self.cols.push(ChurnCol {
+            self.cols.push(Some(ChurnCol {
                 first: first as u32,
                 last: last as u32,
                 worst: (first + worst) as u32,
                 max: f.allocs,
-            });
+            }));
         }
     }
 }
@@ -1753,6 +1792,7 @@ fn frames_ui(
     v: &mut MemoryView,
     window: TimeRange,
     set: Option<&prof_core::FrameSet>,
+    anim: Anim,
     act: &mut Option<Act>,
 ) {
     let report = v.report.as_deref().expect("отчёт есть");
@@ -1764,7 +1804,7 @@ fn frames_ui(
     let chart = rect.shrink2(vec2(6.0, 4.0));
     let painter = ui.painter_at(rect);
     painter.rect_filled(chart, 0.0, theme.frame_bar_bg);
-    let resp = ui.interact(chart, id.with("mem-churn"), Sense::click());
+    let resp = ui.interact(chart, id.with("mem-churn"), Sense::click_and_drag());
     resp.widget_info(|| {
         egui::WidgetInfo::labeled(
             egui::WidgetType::Other,
@@ -1772,33 +1812,58 @@ fn frames_ui(
             theme.strings.mem_tab_frames.as_ref(),
         )
     });
-    let key = (v.version, chart.width().to_bits());
+    v.churn_rect = Some(chart);
+    let n = frames.len() as f64;
+    // «Все кадры» — во всю ширину (как прежде).
+    let auto_span = n.max(1.0);
     let cache = &mut v.churn;
+    chart_axis(
+        ui,
+        &resp,
+        chart,
+        &mut cache.cam,
+        &mut cache.manual,
+        ChartAxis {
+            bounds: (0.0, n),
+            auto: (0.0, auto_span),
+            min_span: f64::from(chart.width() / CHURN_MAX_BAR_PX).min(auto_span),
+            drag: DragMode::Pan,
+            zoom_speed: cfg.wheel_zoom_speed,
+        },
+        anim,
+    );
+    let g = Bins::new(&cache.cam, chart);
+    let key = (v.version, g.fpc, g.c_first, g.n_cols);
     if cache.key != Some(key) {
         cache.key = Some(key);
-        cache.rebuild(frames, chart.width(), cfg.frame_bar_px);
+        cache.rebuild(frames, &g);
     }
-    if cache.cols.is_empty() {
-        return;
+    if cache.y_max.is_none_or(|(ver, _)| ver != v.version) {
+        let m = frames.iter().map(|f| f.allocs).max().unwrap_or(1).max(1);
+        cache.y_max = Some((v.version, m));
     }
+    let y_max = cache.y_max.map_or(1, |(_, m)| m);
+    let painter = painter.with_clip_rect(chart.intersect(painter.clip_rect()));
     let inner = chart.shrink2(vec2(0.0, 2.0));
     let y_of = |n: u64| -> f32 {
-        let f = (n as f64 / cache.y_max as f64).min(1.0) as f32;
+        let f = (n as f64 / y_max as f64).min(1.0) as f32;
         inner.bottom() - f * inner.height()
     };
-    let col_at = |x: f32| -> Option<usize> {
-        let c = ((x - chart.left()) / cache.bar_w).floor();
-        (c >= 0.0 && (c as usize) < cache.cols.len()).then_some(c as usize)
-    };
-    let hover = resp.hover_pos().and_then(|p| col_at(p.x));
+    let col_w = g.col_w();
+    let hover = resp
+        .hover_pos()
+        .filter(|p| chart.contains(*p) && !resp.dragged())
+        .and_then(|p| usize::try_from(g.col_at(p.x) - g.c_first).ok())
+        .filter(|&s| cache.cols.get(s).is_some_and(Option::is_some));
     let max_frame = report.churn.max_frame;
     let mut mesh_arc = cache.mesh.take().unwrap_or_default();
     {
         let mesh = take_mesh(&mut mesh_arc);
-        let gap = if cache.bar_w >= 3.0 { 1.0 } else { 0.0 };
+        let gap = if col_w >= 3.0 { 1.0 } else { 0.0 };
         for (c, col) in cache.cols.iter().enumerate() {
-            let xa = chart.left() + c as f32 * cache.bar_w;
-            let xb = (xa + cache.bar_w - gap).max(xa + 0.5);
+            let Some(col) = col else { continue };
+            let xa = g.x(g.c_first + c as i64);
+            let xb = (xa + col_w - gap).max(xa + 0.5);
             let (f, l) = (col.first as usize, col.last as usize);
             let (a, b) = (frames[f].range.start_ns, frames[l].range.end_ns);
             let color = if max_frame.is_some_and(|m| m >= f && m <= l) {
@@ -1820,19 +1885,18 @@ fn frames_ui(
     // Среднее — линией.
     let mean = report.churn.mean_allocs;
     if mean.is_finite() && mean > 0.0 {
-        let y = inner.bottom() - (mean / cache.y_max as f64).min(1.0) as f32 * inner.height();
+        let y = inner.bottom() - (mean / y_max as f64).min(1.0) as f32 * inner.height();
         painter.hline(chart.x_range(), y, Stroke::new(1.0, theme.budget_line));
     }
     let Some(c) = hover else {
         return;
     };
-    let col = cache.cols[c];
-    let xa = chart.left() + c as f32 * cache.bar_w;
+    let Some(col) = cache.cols[c] else {
+        return;
+    };
+    let xa = g.x(g.c_first + c as i64);
     painter.rect_stroke(
-        Rect::from_min_max(
-            pos2(xa, inner.top()),
-            pos2(xa + cache.bar_w, inner.bottom()),
-        ),
+        Rect::from_min_max(pos2(xa, inner.top()), pos2(xa + col_w, inner.bottom())),
         0.0,
         Stroke::new(1.0, theme.hover_outline),
         StrokeKind::Inside,
@@ -1866,7 +1930,15 @@ fn frames_ui(
 
 // ── Размеры ────────────────────────────────────────────────────────────
 
-fn sizes_ui(ui: &mut Ui, id: Id, rect: Rect, theme: &ProfTheme, v: &mut MemoryView) {
+fn sizes_ui(
+    ui: &mut Ui,
+    id: Id,
+    rect: Rect,
+    cfg: &ProfConfig,
+    theme: &ProfTheme,
+    v: &mut MemoryView,
+    anim: Anim,
+) {
     let bar_h = 24.0;
     let bar = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + bar_h));
     ui.scope_builder(
@@ -1912,9 +1984,8 @@ fn sizes_ui(ui: &mut Ui, id: Id, rect: Rect, theme: &ProfTheme, v: &mut MemoryVi
     let painter = ui.painter_at(rect);
     painter.rect_filled(chart, 0.0, theme.frame_bar_bg);
     let n = hi - lo + 1;
-    let w = chart.width() / n as f32;
     let y_max = values[lo..=hi].iter().copied().max().unwrap_or(1).max(1);
-    let resp = ui.interact(chart, id.with("mem-sizes"), Sense::hover());
+    let resp = ui.interact(chart, id.with("mem-sizes"), Sense::click_and_drag());
     resp.widget_info(|| {
         egui::WidgetInfo::labeled(
             egui::WidgetType::Other,
@@ -1922,15 +1993,46 @@ fn sizes_ui(ui: &mut Ui, id: Id, rect: Rect, theme: &ProfTheme, v: &mut MemoryVi
             theme.strings.mem_tab_sizes.as_ref(),
         )
     });
+    v.sizes_rect = Some(chart);
+    // Камера оси корзин `[0, n)` (корзина `lo + i`): колесо, сдвиг,
+    // двойной клик — все корзины.
+    chart_axis(
+        ui,
+        &resp,
+        chart,
+        &mut v.sizes_cam,
+        &mut v.sizes_manual,
+        ChartAxis {
+            bounds: (0.0, n as f64),
+            auto: (0.0, n as f64),
+            min_span: 2.0f64.min(n as f64),
+            drag: DragMode::Pan,
+            zoom_speed: cfg.wheel_zoom_speed,
+        },
+        anim,
+    );
+    let cam = &v.sizes_cam;
+    let w = (f64::from(chart.width()) / cam.span.max(1e-9)) as f32;
+    let x_of = |i: usize| chart.left() + ((i as f64 - cam.start) * f64::from(w)) as f32;
+    let first = (cam.start.floor().max(0.0) as usize).min(n);
+    let last = ((cam.start + cam.span).ceil().max(0.0) as usize).min(n);
+    let painter = painter.with_clip_rect(
+        Rect::from_min_max(chart.min, pos2(chart.right(), rect.bottom()))
+            .intersect(painter.clip_rect()),
+    );
     let hover = resp
         .hover_pos()
-        .map(|p| ((p.x - chart.left()) / w).floor() as usize);
+        .filter(|p| chart.contains(*p) && !resp.dragged())
+        .map(|p| (cam.start + f64::from((p.x - chart.left()) / w)).floor())
+        .filter(|&i| i >= 0.0)
+        .map(|i| i as usize);
     let gap = if w >= 4.0 { 1.0 } else { 0.0 };
-    // Подписи — не чаще, чем через ~64 px.
+    // Подписи — не чаще, чем через ~64 px (шаг по номеру корзины: при
+    // сдвиге подписи едут вместе с корзинами).
     let every = ((64.0 / w).ceil() as usize).max(1);
-    for i in 0..n {
+    for i in first..last {
         let b = lo + i;
-        let xa = chart.left() + i as f32 * w;
+        let xa = x_of(i);
         let f = (values[b] as f64 / y_max as f64) as f32;
         let top = chart.bottom() - f * chart.height();
         let color = if hover == Some(i) {

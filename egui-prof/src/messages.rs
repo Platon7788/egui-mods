@@ -225,10 +225,15 @@ pub(crate) fn show(
         && let Some(row) = mv.rows.get(i).copied()
     {
         mv.selected = Some((row.thread, row.time_ns));
-        st.remember();
-        st.start_ns = row.time_ns as f64 - st.span_ns / 2.0;
-        st.follow = false;
-        ev.window_changed = Some(st.window());
+        // Сообщение — в середину окна той же длины (анимированный переход).
+        let half = (st.cam.goal().1 / 2.0).max(1.0) as u64;
+        st.fit(
+            row.time_ns.saturating_sub(half),
+            row.time_ns.saturating_add(half),
+            0.0,
+            cfg,
+        );
+        ev.window_changed = Some(st.window_target());
         ui.ctx().request_repaint();
     }
     if let Some((thread, m)) = selected {

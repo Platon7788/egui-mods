@@ -170,15 +170,16 @@ While recording, the view is in one of three states
   (`ProfState::window_evicted()`).
 - **Frame bar bound to frame numbers.** A column is a range of frame
   *numbers* (`FrameSet::frame_number`), not "the n-th slice of whatever is
-  stored": level 0 is one frame per `frame_bar_px` column, level `j ≥ 1`
-  packs `2^(j-1)` frames into a 1 px column (column = `number /
-  frames_per_column`, max of the column). Columns start at the left edge,
-  so new frames append on the right and never move the bars or change
-  which frame is under the pointer. While following (and for files) the bar
-  fits the whole stored history (level grows at once when the history
-  doubles, drops only with room to spare); held or detached it stays put
-  and re-centres only when the timeline window is entirely off the bar.
-  The timeline window is outlined on the bar.
+  stored": frames narrower than a pixel are packed `2^k` per column
+  (column = `number / frames_per_column`, max of the column). Columns are
+  anchored to numbers, so new frames append on the right and never move
+  the bars or change which frame is under the pointer. Until you touch
+  the bar, while following (and for files) it fits the whole stored
+  history (level 0 = one frame per `frame_bar_px`; the level grows at once
+  when the history doubles, drops only with room to spare); held or
+  detached it stays put. The bar has its own camera (see «Camera»); when
+  the timeline window is moved entirely off the bar by a user action, the
+  bar glides to it. The timeline window is outlined on the bar.
 - **Stable Y scales.** Memory lanes, plot/counter lanes and the frame bar
   (`FrameBarScale::Auto`) use 1-2-5 "nice" bounds that grow at once and
   shrink only after the data stays below 40 % of the scale for
@@ -213,6 +214,77 @@ Frame bar columns now start at the left edge (by frame number) instead of
 being right-aligned — there is no switch for the old, shifting layout.
 The "Follow" toggle became "● Live"; the pause button reads "Stop
 recording" / "Resume recording" (`ProfStrings::pause` / `resume`).
+
+### Camera: smooth zoom and pan everywhere
+
+Every horizontal axis — the timeline (with memory and plot lanes), the
+frame bar (domain: frame numbers), the Memory view's churn chart and
+size histogram, the Find zone histogram (log of the duration) — is driven
+by one axis camera:
+
+- **Zoom to the cursor without drift.** The wheel (default
+  `WheelMode::Zoom`), Ctrl+wheel and pinch accumulate factors into a
+  target; the camera approaches it exponentially (`zoom_anim_ms`, 70 ms)
+  keeping the invariant «time under the cursor, fraction of the window» —
+  the point under the cursor stays put on **every** animation frame, and
+  the result does not depend on the frame rate or on how the scroll was
+  split into events (raw wheel events, smoothed by the camera only).
+- **Pan** by dragging, 1:1 with the pointer; Shift+wheel and horizontal
+  trackpad scroll pan too (a wheel notch — animated, trackpad —
+  immediate).
+- **Inertia.** Released above 300 px/s, the view keeps moving and decays
+  (`fling_decay_ms`, 250 ms: the whole throw is `v · τ`); a press catches
+  it at once; stopping before release throws nothing.
+- **Animated transitions** — fit a zone / run / frame / message / memory
+  moment / whole history, window history (Alt+←/→), `set_window_animated`,
+  "Go live" — take `fit_anim_ms` (250 ms) with an ease-out around the
+  fixed point of the old → new window map: both edges arrive together,
+  exactly on time.
+- **Soft bounds.** User panning never goes more than half a window past
+  the data; after a release or a throw the view glides back to the data's
+  edge (no spring while dragging).
+- **Minimap brush.** The window frame on the minimap can be dragged
+  (moves the window), its edges resized (the other edge stays), a click
+  outside glides the window there, double-click shows the whole history,
+  the wheel zooms the timeline window.
+- **Frame bar, churn, histograms.** Wheel zooms around the item under the
+  cursor, drag pans (frame bar: `frame_bar_drag`, default `Pan`;
+  Shift+drag selects a frame range — `FrameBarDrag::Select` swaps them;
+  Find zone: drag selects a duration range, middle drag / Shift+wheel
+  pan), double-click returns to «everything». A zoomed frame bar keeps
+  riding the last frame while following only if its right edge is at the
+  last frame. The Find zone range and zoom survive recomputation.
+- **Toolbar:** `−` / `+` (zoom ×1.5 around the centre,
+  `ProfState::zoom_out` / `zoom_in`), "Fit zone", and the window length
+  indicator ("Window 12.4 ms") — click for presets 1 ms … 10 s
+  (`set_window_len`; while following, the right edge stays at the tail).
+- **Keys** (timeline hovered or focused): W / S zoom, A / D pan with
+  acceleration (×1 → ×4 over half a second of holding), ← / → pan 10 %,
+  ↑ / ↓ zoom — animated steps.
+- **Live view:** any camera action detaches (`LiveView::Detached`);
+  "Go live" / `End` is an animated transition to the tail that keeps
+  tracking the tail while it runs.
+- **Event-driven.** An animation or a throw is the only source of frames
+  without input: `request_repaint` only while something moves
+  (`ProfState::is_animating`, `ProfEvents::window_animating`); when it
+  ends — not a single frame (`repaint_delay() == MAX`, tested).
+  Analysis views keyed by the window wait for the animation to end, like
+  for a drag.
+
+**Changed defaults — each one is a single field away from the old
+behaviour:**
+
+| Default | Old behaviour |
+|---------|---------------|
+| plain wheel zooms the timeline (`WheelMode::Zoom`) | `wheel_mode: WheelMode::ScrollLanes` |
+| zoom, wheel pan and transitions are animated | `animate: false` |
+| thrown views keep moving | `fling: false` |
+| dragging the frame bar pans (Shift+drag — range) | `frame_bar_drag: FrameBarDrag::Select` |
+
+`ProfEvents::window_changed` reports where the camera is going
+(`ProfState::window_target`); during an animation `ProfState::window` /
+`window_f64` / `time_at_x` / `x_at_time` describe the intermediate window
+of the current frame.
 
 ## Views
 
@@ -537,25 +609,29 @@ pass closes it.
 
 | Input | Action |
 |-------|--------|
-| Wheel | Scroll lanes vertically (`WheelMode::ScrollLanes`, default) |
+| Wheel | Zoom time around the cursor, animated (`WheelMode::Zoom`, default) |
+| Ctrl+wheel, pinch | Zoom time around the cursor (both schemes) |
 | Shift+wheel, trackpad horizontal | Pan time |
-| Ctrl+wheel, pinch (`zoom_delta`) | Zoom time around the cursor |
-| `WheelMode::Zoom` | Tracy-like: plain wheel zooms |
-| Drag (left/middle) | Pan time and lanes |
+| Alt+wheel, wheel over the lane scrollbar | Scroll lanes vertically |
+| `WheelMode::ScrollLanes` | Old scheme: plain wheel scrolls lanes |
+| Drag (left/middle) | Pan time and lanes; a throw keeps moving (`fling`) |
 | Hover (live) | Hold the live window (`live_hold_on_hover`) |
 | Click | Select zone (and its call site; detaches the live view); click on empty space clears |
 | End | Go live (window back to the recording's tail) |
 | Double-click / F | Zoom to zone |
 | Click on a merged run | Zoom to the run |
-| W / S, A / D | Zoom / pan (continuous, rate per second) |
-| ← / →, ↑ / ↓ | Pan 10 % / zoom |
+| W / S, A / D | Zoom / pan (continuous, accelerating ×1 → ×4) |
+| ← / →, ↑ / ↓ | Pan 10 % / zoom (animated) |
+| Frame bar: wheel / drag / Shift+drag / double-click | Zoom / pan / select frames / whole history |
+| Minimap: drag the frame / its edges / click / wheel | Move / resize the window / glide there / zoom |
 | Alt+← / Alt+→, mouse back/forward | Window history (every jump is recorded) |
 | Esc | Clear selection |
 
 The wheel over the timeline is consumed like `ScrollArea` does
 (`smooth_scroll_delta` is zeroed), so a parent `ScrollArea` does not
-scroll. Zoom factor is `exp(-dy·k)` / `1/zoom_delta` — frame-rate
-independent — and anchored exactly at the cursor.
+scroll. Zoom factor is `exp(-dy·k)` per raw wheel point (Ctrl+wheel: egui's
+`scroll_zoom_speed`; pinch: `1/zoom`) — frame-rate independent — and
+anchored exactly at the cursor on every animation frame.
 
 ## Performance
 
@@ -642,7 +718,9 @@ fields (UI strings — `strings: ProfStrings`, see «Language»), grouped into c
 `splitter`, `accent`, `range_fill`) and semantics (bar palette parameters
 `bar_saturation` / `bar_lightness` / `bar_lightness_jitter`, `bar_unknown`,
 `bar_merged`, label inks `text_on_light` / `text_on_dark`, outlines,
-`open_marker`, `restricted`, `lock_wait`, `search_dim`, frame colors, minimap, plots, message levels,
+`open_marker`, `restricted`, `lock_wait`, `search_dim`, frame colors,
+minimap (`minimap_handle` — the window frame's edge handles, ≥ 3:1 on the
+minimap), plots, message levels,
 live view and axes: `live_badge` / `live_badge_ink` (the "● Live" dot,
 "Go live" / "held" pills; ink is AA on the badge), `axis_text` (readable
 axis labels), `axis_grid`, `frame_clipped` (frame bar "clipped" notch),
@@ -675,8 +753,12 @@ itself»), live view: `live_hold_on_hover` (true), `detach_on_select`
 (true), `frame_bar_scale` (`FrameBarScale::Budget(2.0)` — multiplier
 clamped to 1…100; `Auto`), `plot_scale` (`PlotScale::Window`; `History`,
 `Fixed(min, max)` — an invalid range falls back to `Window`),
-`fit_on_open` (true, files only), `axis_shrink_ms` 2000. NaN, ±∞,
-zero and negative values fall back to defaults; limits are ordered.
+`fit_on_open` (true, files only), `axis_shrink_ms` 2000, camera:
+`animate` (true), `zoom_anim_ms` 70 (time constant of the wheel zoom /
+pan approach), `fit_anim_ms` 250 (duration of transitions), `fling`
+(true), `fling_decay_ms` 250, `frame_bar_drag` (`FrameBarDrag::Pan`;
+`Select`). NaN, ±∞, zero and negative values fall back to defaults;
+limits are ordered.
 
 ## Events (`ProfEvents`, `#[must_use]`)
 
@@ -690,7 +772,8 @@ zero and negative values fall back to defaults; limits are ordered.
 a file → `ProfState::set_baseline`), `callsite_state` (call-site control
 from the zone menu while live), `io` (finished background save / export /
 baseline load of `ProfPanel`), `live_view_changed` (`Some(LiveView)` when
-the live view changed; only while `live`).
+the live view changed; only while `live`), `window_animating` (the window
+or frame bar camera is still moving; the panel requests frames itself).
 
 ## Demo
 
@@ -740,7 +823,22 @@ the past; views below do not rebuild for a frozen window; a frozen panel
 with a collector repaints only on data events and goes quiet; memory lane
 scale stable under pan, grows at once, shrinks after the hold; frame bar
 2 × budget ignores outliers; plot scale by window vs `History` /
-`Fixed`),
+`Fixed`), camera (`tests/camera.rs`: the audit's `d3` inverted — the plain
+wheel zooms by default, `ScrollLanes` keeps the old scheme; Alt+wheel and
+the scrollbar scroll lanes, Shift+wheel pans; the point under the cursor
+stays put on every animation frame and the result is the same at
+30 / 60 / 144 Hz and for any split of the scroll; animations finish in a
+bounded number of frames and then the panel requests none (checked by
+egui's repaint causes); a throw travels `v·τ` ±10 % and decays, a press
+catches it, a stop before release throws nothing, `fling: false`; soft
+bounds — at most half a window past the data, then back to the edge;
+frame bar zoom around the frame under the cursor, pan, double-click fit,
+a zoomed bar stays away from the edge while following and rides it at
+the edge; minimap brush edges / body / click / double-click; churn and
+size histograms zoom / pan / fit; the Find zone range and zoom survive a
+recompute; every camera action detaches, "Go live" is animated and keeps
+following; toolbar `−` / `+` / "Fit zone" / window length, glyphs present
+in the font),
 AccessKit, recording restrictions (toolbar summary and its hover, stats
 row mark, zone tooltip); analysis views (`tests/analysis_views.rs`:
 background jobs, evidence links, find / compare, throttle wake-up,
@@ -784,9 +882,13 @@ request cleared by error and reset), stack-tree cut of internal frames
 
 - Plot lanes sample at most 16 points per pixel column when the window
   holds far more points (min/max and the window Y scale then approximate).
-- The frame bar has no zoom / pan of its own yet (levels are chosen to fit
-  the history), and view changes are instant (no animation): both come
-  with the axis camera (audit stage 2).
+- Following the tail is not smoothed: data arrives in portions and the
+  window steps with them (the "Go live" transition is animated).
+- Range selection and measuring (Shift+drag on the timeline), box zoom,
+  a shared time cursor and flags come with audit stage 3.
+- Chart cameras of the analysis views (churn, sizes, Find zone) animate
+  only while their view is shown; they are not part of
+  `ProfState::is_animating`.
 - Call tree shows the window only (`Capture::history_tree_into` in
   `prof-core` is ready; the view is not wired to it yet).
 - PDB has no columns (`SourceJump::column` is `None` for PDB builds);

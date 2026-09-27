@@ -4,6 +4,11 @@
 
 ### Добавлено
 
+- `Rig::fling(from, velocity, steps, modifiers, ..)` — бросок: нажатие,
+  `steps` кадров движения с постоянной скоростью (точек в секунду по
+  часам стенда) и отпускание в движении — `PointerState::velocity` при
+  отпускании равна заданной (тесты инерции `egui-prof`).
+
 - Крейт `egui-test-rig` — общий headless-стенд тестов виджетов (только
   `[dev-dependencies]`, зависит лишь от `egui`). Заменил копии `struct Rig`
   в `egui-graph`, `egui-listing`, `egui-tabs` (`basic`, `preview`),

@@ -1438,7 +1438,7 @@ pub(crate) fn show(
     let map_version = st.source_map_version;
     let allow_remote = st.allow_remote_sources;
     let hide = names.hides_internal();
-    let dragging = ui.ctx().input(|i| i.pointer.any_down());
+    let dragging = ui.ctx().input(|i| i.pointer.any_down()) || st.cam.is_animating();
 
     // Горячие стеки: запрос — смена запроса/области/символов сразу, новые
     // данные — с троттлингом (как у других видов анализа).

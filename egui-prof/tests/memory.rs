@@ -54,7 +54,10 @@ fn click(
     at: Pos2,
 ) -> egui_prof::ProfEvents {
     let _ = frame(rig, common::hover(at), cap, cfg, st);
-    frame(rig, ev::click(at, Modifiers::NONE), cap, cfg, st).1
+    let ev = frame(rig, ev::click(at, Modifiers::NONE), cap, cfg, st).1;
+    // Переход окна анимирован — дождаться цели.
+    let _ = common::finish(rig, cap, cfg, st);
+    ev
 }
 
 /// Текст внутри нижнего вида (не на таймлайне и не в полосах сверху).

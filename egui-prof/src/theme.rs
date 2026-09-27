@@ -122,6 +122,9 @@ pub struct ProfTheme {
     pub minimap_window: Color32,
     /// Рамка окна на миникарте.
     pub minimap_window_stroke: Color32,
+    /// Ручки краёв рамки окна на миникарте (тянуть — длина окна); видны
+    /// на фоне миникарты (≥ 3:1).
+    pub minimap_handle: Color32,
 
     // ── Живой вид и оси ─────────────────────────────────────────────────
     /// Живой вид: точка кнопки «Живой», фон плашек «К живому» и
@@ -274,6 +277,7 @@ impl ProfTheme {
             minimap_activity: Color32::from_rgb(92, 120, 170),
             minimap_window: Color32::from_rgba_unmultiplied(110, 168, 255, 46),
             minimap_window_stroke: Color32::from_rgb(110, 168, 255),
+            minimap_handle: Color32::from_rgb(200, 222, 255),
 
             live_badge: Color32::from_rgb(200, 56, 48),
             live_badge_ink: Color32::from_rgb(255, 255, 255),
@@ -386,6 +390,7 @@ impl ProfTheme {
             minimap_activity: Color32::from_rgb(120, 146, 196),
             minimap_window: Color32::from_rgba_unmultiplied(40, 110, 220, 40),
             minimap_window_stroke: Color32::from_rgb(40, 110, 220),
+            minimap_handle: Color32::from_rgb(24, 78, 170),
 
             live_badge: Color32::from_rgb(196, 40, 34),
             live_badge_ink: Color32::from_rgb(255, 255, 255),

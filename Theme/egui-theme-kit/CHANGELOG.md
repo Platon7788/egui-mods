@@ -2,6 +2,10 @@
 
 ## Не выпущено
 
+- `widgets::prof_theme`: `minimap_handle` (ручки рамки окна миникарты
+  `egui-prof`, этап 2 аудита UI) — акцент, сдвинутый к чернилам и
+  доведённый до ≥ 3:1 на фоне миникарты; тест контраста во всех паках.
+
 - `prof_theme`: живой вид и оси панели — `live_badge` (`danger`,
   доведённый до AA с чернилами `live_badge_ink` = `ink` или `ground`),
   `axis_text` (`ink_dim`, AA на фонах), `axis_grid` (`hair`),

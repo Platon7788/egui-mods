@@ -91,11 +91,16 @@ pub fn frame(
 /// в простое или с будильником троттлинга (задержка > 0).
 pub fn settle(rig: &Rig, cap: &Capture, cfg: &ProfConfig, st: &mut ProfState) -> FrameOutput {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    let mut out = frame(rig, vec![], cap, cfg, st).0;
+    let mut out = finish(rig, cap, cfg, st);
     while st.analysis_busy()
         || !st.analysis_quiescent()
         || out.repaint_delay() == std::time::Duration::ZERO
     {
+        if st.is_animating() {
+            // Анимация камеры идёт по часам стенда (кадры с шагом).
+            out = finish(rig, cap, cfg, st);
+            continue;
+        }
         assert!(
             std::time::Instant::now() < deadline,
             "фоновый расчёт завис или панель не затихает: {:?}",
@@ -107,6 +112,20 @@ pub fn settle(rig: &Rig, cap: &Capture, cfg: &ProfConfig, st: &mut ProfState) ->
         out = still_frame(rig, cap, cfg, st);
     }
     out
+}
+
+/// Кадры с шагом часов, пока камера окна или полосы кадров анимируется
+/// (переход, масштаб, бросок); вывод последнего. Анимация конечна —
+/// иначе тест падает.
+pub fn finish(rig: &Rig, cap: &Capture, cfg: &ProfConfig, st: &mut ProfState) -> FrameOutput {
+    let mut out = frame(rig, vec![], cap, cfg, st).0;
+    for _ in 0..240 {
+        if !st.is_animating() {
+            return out;
+        }
+        out = frame(rig, vec![], cap, cfg, st).0;
+    }
+    panic!("анимация камеры не кончилась за 240 кадров");
 }
 
 /// Кадр без шага часов (ожидание рабочего потока — не время панели).
@@ -135,5 +154,56 @@ pub fn ctrl() -> Modifiers {
         ctrl: true,
         command: true,
         ..Modifiers::NONE
+    }
+}
+
+/// Живая запись на ручных часах: кадр 16 мс = frame { work 10 ms }
+/// (`frames` — записать и слить в коллектор).
+pub struct Live {
+    pub p: Profiler,
+    pub c: Collector,
+    pub s: Slots,
+}
+
+impl Default for Live {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Live {
+    pub fn new() -> Self {
+        let p = manual();
+        let c = Collector::new(p.clone());
+        Self {
+            p,
+            c,
+            s: Slots::default(),
+        }
+    }
+
+    /// `n` кадров по 16 мс.
+    pub fn frames(&mut self, n: usize) {
+        let ms = 1_000_000;
+        for _ in 0..n {
+            let f = self.s.id("frame");
+            let w = self.s.id("work");
+            self.p.frame(f);
+            {
+                let _g = self.p.zone_id(f);
+                self.p.advance(ms);
+                {
+                    let _w = self.p.zone_id(w);
+                    self.p.advance(10 * ms);
+                }
+                self.p.advance(5 * ms);
+            }
+        }
+        self.p.frame(self.s.id("frame"));
+        let _ = self.c.update();
+    }
+
+    pub fn cap(&self) -> &Capture {
+        self.c.capture()
     }
 }

@@ -369,6 +369,9 @@ pub fn prof_theme(p: &ThemePalette) -> egui_prof::ProfTheme {
     t.minimap_bg = p.well.to_color32();
     t.minimap_window = a(p.accent, 40);
     t.minimap_window_stroke = p.accent.to_color32();
+    // Ручки рамки окна — графика, видимая на фоне миникарты (≥ 3:1).
+    t.minimap_handle =
+        egui_theme::readable_on(p.accent.lerp(p.ink, 0.35), &[p.well], 3.0).to_color32();
     // Уровни сообщений, которые совпадают по смыслу с палитрой.
     t.msg_warn = p.warn.to_color32();
     t.msg_error = p.danger.to_color32();
@@ -771,6 +774,9 @@ mod tests {
             }
             let r = egui_mods_core::color::contrast_ratio(t.frame_clipped, t.frame_bar_bg);
             assert!(r >= 3.0, "засечка «обрезано»: {r:.2}:1");
+            // Камера: ручки рамки окна миникарты видны на её фоне.
+            let r = egui_mods_core::color::contrast_ratio(t.minimap_handle, t.minimap_bg);
+            assert!(r >= 3.0, "ручки рамки миникарты: {r:.2}:1");
             let r = egui_mods_core::color::contrast_ratio(t.table.fg, t.source_line_bg);
             assert!(r >= 4.5, "текст таблицы на подсветке строки: {r:.2}:1");
             assert_ne!(t.source_line_bg, t.table.bg);

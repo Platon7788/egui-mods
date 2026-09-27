@@ -27,14 +27,17 @@
 //! `O(log n)` по пирамиде min/max ряда, сколько бы событий ни было в окне
 //! (счётчик — [`crate::DebugStats::mem_buckets`]); пик — маркером.
 //!
-//! # Колесо
+//! # Колесо и камера
 //!
 //! Схема — [`crate::WheelMode`]. Прокрутка над таймлайном потребляется
 //! (`InputState::smooth_scroll_delta` обнуляется, как это делает
 //! `ScrollArea`), поэтому родительская `ScrollArea` не прокручивается.
-//! Масштаб: множитель окна `exp(-dy × k)` / `1 / zoom_delta` — сумма
-//! дельт не зависит от частоты кадров; момент под курсором остаётся под
-//! курсором точно.
+//! Окно — камера оси ([`crate::camera::AxisCamera`]): масштаб — множитель
+//! окна `exp(-dy × k)` по сырым событиям колеса (сглаживает только
+//! камера), копится в цели и анимируется к ней; момент под курсором стоит
+//! под курсором на каждом кадре анимации. Перетаскивание сдвигает окно
+//! 1:1, бросок продолжает движение с затуханием; сдвиг пользователем не
+//! уводит окно дальше полуокна за край истории.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -51,6 +54,7 @@ use prof_core::{
     Zone, ZoneRef,
 };
 
+use crate::camera::{Wheel, consume_scroll, drag_step};
 use crate::config::{PlotScale, ProfConfig, WheelMode};
 use crate::events::{ProfEvents, ProfView, SourceLink};
 use crate::fmt::{nice_step, tick_unit, write_duration, write_offset, write_timestamp};
@@ -66,6 +70,8 @@ const LABEL_PAD: f32 = 3.0;
 /// Ведро ширины подписи, px: ширины квантуются, чтобы кэш галлей
 /// попадал между кадрами при плавном масштабе.
 const LABEL_BUCKET: f32 = 8.0;
+/// За столько секунд удержания W/S/A/D скорость доходит до ×4.
+const KEY_RAMP_S: f64 = 0.5;
 /// Наибольшая ширина одной пачки слитых зон, px: сплошной поток мелких
 /// зон рисуется цепочкой пачек, и клик по пачке приближает в десятки раз,
 /// а не ко всему окну.
@@ -273,7 +279,7 @@ pub(crate) fn show(
             theme.strings.a11y_timeline.as_ref(),
         )
     });
-    let window_before = (st.start_ns, st.span_ns);
+    let window_before = st.cam.goal();
     handle_input(ui, &resp, body, cfg, st);
     st.debug.mem_scale = 0;
     st.scroll_y = st.scroll_y.clamp(0.0, max_scroll);
@@ -282,11 +288,11 @@ pub(crate) fn show(
     for row in &mut st.timeline.rows {
         row.top += body.top() - st.scroll_y;
     }
-    if (st.start_ns, st.span_ns) != window_before {
-        ev.window_changed = Some(st.window());
+    if st.cam.goal() != window_before {
+        ev.window_changed = Some(st.window_target());
     }
 
-    let xf = Xf::new(body, st.start_ns, st.span_ns);
+    let xf = Xf::new(body, st.cam.start, st.cam.span);
     let win = xf.range();
     let now = cap.end_ns();
     let pointer = resp
@@ -447,42 +453,60 @@ fn layout_rows(cap: &Capture, cfg: &ProfConfig, st: &mut ProfState) -> f32 {
 }
 
 fn handle_input(ui: &Ui, resp: &egui::Response, body: Rect, cfg: &ProfConfig, st: &mut ProfState) {
-    let width = f64::from(body.width().max(1.0));
+    let width = body.width().max(1.0);
+    let p = st.cam_params;
     let pointer = ui.input(|i| i.pointer.hover_pos());
     let anchor_x = pointer
         .filter(|p| body.x_range().contains(p.x))
         .map_or(body.center().x, |p| p.x);
-    let frac = f64::from((anchor_x - body.left()) / body.width().max(1.0));
+    let frac = f64::from((anchor_x - body.left()) / width);
 
     if resp.contains_pointer() {
-        let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta()));
-        let mut factor = 1.0 / f64::from(zoom.max(1e-6));
-        match cfg.wheel_mode {
-            WheelMode::ScrollLanes => st.scroll_y -= scroll.y,
-            WheelMode::Zoom => {
-                factor *= (-f64::from(scroll.y) * f64::from(cfg.wheel_zoom_speed)).exp();
-            }
+        let wheel = Wheel::read(ui);
+        let (smooth, mods) = ui.input(|i| (i.smooth_scroll_delta, i.modifiers));
+        // Прокрутка дорожек — сглаженной дельтой egui (Alt+колесо egui
+        // сам делает вертикальным).
+        let lanes = mods.alt
+            || (cfg.wheel_mode == WheelMode::ScrollLanes
+                && !(mods.ctrl || mods.command || mods.shift));
+        if lanes {
+            st.scroll_y -= smooth.y;
         }
-        if scroll.x != 0.0 {
-            st.pan(-f64::from(scroll.x) / width * st.span_ns);
+        let mut factor = wheel.ctrl_factor();
+        if cfg.wheel_mode == WheelMode::Zoom {
+            factor *= (-f64::from(wheel.plain_y) * f64::from(cfg.wheel_zoom_speed)).exp();
+        }
+        if wheel.pan_x != 0.0 {
+            let d = -f64::from(wheel.pan_x) / f64::from(width) * st.cam.span;
+            st.pan(d, wheel.pan_animated());
         }
         if (factor - 1.0).abs() > 1e-9 {
-            let anchor_t = st.start_ns + frac * st.span_ns;
-            st.zoom_around(factor, anchor_t, frac, cfg);
+            st.zoom_at_frac(factor, frac);
         }
-        if scroll != Vec2::ZERO {
+        if wheel.any() || smooth != Vec2::ZERO {
             // Как `ScrollArea`: родитель эту прокрутку уже не получит.
-            ui.input_mut(|i| i.smooth_scroll_delta = Vec2::ZERO);
+            consume_scroll(ui);
+        }
+        if ui.input(|i| i.pointer.any_pressed()) {
+            // Нажатие ловит брошенное окно.
+            st.cam.stop_fling();
         }
     }
 
-    if resp.dragged_by(PointerButton::Primary) || resp.dragged_by(PointerButton::Middle) {
-        let d = resp.drag_delta();
+    let dragging =
+        resp.dragged_by(PointerButton::Primary) || resp.dragged_by(PointerButton::Middle);
+    if dragging {
+        let d = drag_step(ui, resp);
         if d.x != 0.0 {
-            st.pan(-f64::from(d.x) / width * st.span_ns);
+            st.pan(-f64::from(d.x) / f64::from(width) * st.cam.span, false);
         }
         st.scroll_y -= d.y;
         ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+    }
+    if resp.drag_stopped_by(PointerButton::Primary) || resp.drag_stopped_by(PointerButton::Middle) {
+        // Бросок: скорость отпускания; иначе — мягкая граница.
+        let v = ui.input(|i| i.pointer.velocity()).x;
+        st.cam.fling(v, width, &p);
     }
     if resp.clicked() || resp.drag_started() {
         resp.request_focus();
@@ -498,6 +522,7 @@ fn handle_input(ui: &Ui, resp: &egui::Response, body: Rect, cfg: &ProfConfig, st
     let keys_active =
         resp.has_focus() || (resp.contains_pointer() && !ui.ctx().egui_wants_keyboard_input());
     if !keys_active {
+        st.key_hold = 0.0;
         return;
     }
     let (back, fwd) = ui.input_mut(|i| {
@@ -529,32 +554,36 @@ fn handle_input(ui: &Ui, resp: &egui::Response, body: Rect, cfg: &ProfConfig, st
         )
     });
     let dt = f64::from(dt);
-    let anchor_t = st.start_ns + frac * st.span_ns;
+    // W/S/A/D (как в Tracy) — с разгоном: ×1 … ×4 за полсекунды
+    // удержания.
     let mut held = false;
+    let boost = 1.0 + 3.0 * (st.key_hold / KEY_RAMP_S).min(1.0);
     if w != s {
         let sign = if w { -1.0 } else { 1.0 };
-        st.zoom_around(
-            (sign * f64::from(cfg.key_zoom_rate) * dt).exp(),
-            anchor_t,
+        st.zoom_at_frac(
+            (sign * f64::from(cfg.key_zoom_rate) * boost * dt).exp(),
             frac,
-            cfg,
         );
         held = true;
     }
     if a != d {
         let sign = if a { -1.0 } else { 1.0 };
-        st.pan(sign * f64::from(cfg.key_pan_rate) * dt * st.span_ns);
+        st.pan(
+            sign * f64::from(cfg.key_pan_rate) * boost * dt * st.cam.span,
+            false,
+        );
         held = true;
     }
+    st.key_hold = if held { st.key_hold + dt } else { 0.0 };
+    // Стрелки — шагами, анимированно.
     if left {
-        st.pan(-0.1 * st.span_ns);
+        st.pan(-0.1 * st.cam.goal().1, true);
     }
     if right {
-        st.pan(0.1 * st.span_ns);
+        st.pan(0.1 * st.cam.goal().1, true);
     }
     if up || down {
-        let c = st.start_ns + 0.5 * st.span_ns;
-        st.zoom_around(if up { 0.8 } else { 1.25 }, c, 0.5, cfg);
+        st.zoom_at_frac(if up { 0.8 } else { 1.25 }, 0.5);
     }
     if held {
         ui.ctx().request_repaint();
@@ -580,6 +609,14 @@ fn scrollbar(
     let travel = (sb.height() - thumb_h).max(1.0);
     let max_scroll = (total_h - body.height()).max(1.0);
     let resp = ui.interact(sb, id.with("vscroll"), Sense::click_and_drag());
+    if resp.contains_pointer() {
+        // Колесо над полосой прокрутки листает дорожки при любой схеме.
+        let d = ui.input(|i| i.smooth_scroll_delta.y);
+        if d != 0.0 {
+            st.scroll_y -= d;
+            consume_scroll(ui);
+        }
+    }
     if resp.dragged() {
         st.scroll_y += resp.drag_delta().y * max_scroll / travel;
     } else if resp.clicked()
@@ -1812,7 +1849,7 @@ fn handle_clicks(
             }
             Some(Hit::Run { t0, t1, .. } | Hit::LockWait { t0, t1, .. }) => {
                 st.fit(t0, t1, 0.05, cfg);
-                ev.window_changed = Some(st.window());
+                ev.window_changed = Some(st.window_target());
             }
             Some(Hit::LaneHeader { thread }) => {
                 let c = st.lane(thread).is_some_and(|p| p.collapsed);
@@ -1827,7 +1864,7 @@ fn handle_clicks(
         && let Some((_, z)) = cap.find(zone)
     {
         st.fit(z.start_ns, z.end_or(cap.end_ns()), 0.05, cfg);
-        ev.window_changed = Some(st.window());
+        ev.window_changed = Some(st.window_target());
     }
     let keys =
         resp.has_focus() || (resp.contains_pointer() && !ui.ctx().egui_wants_keyboard_input());
@@ -1837,7 +1874,7 @@ fn handle_clicks(
             && let Some((_, z)) = cap.find(zone)
         {
             st.fit(z.start_ns, z.end_or(cap.end_ns()), 0.05, cfg);
-            ev.window_changed = Some(st.window());
+            ev.window_changed = Some(st.window_target());
         }
         if esc {
             st.pick_zone(None, None, ev);
@@ -2024,7 +2061,7 @@ fn live_overlay(
         .on_hover_cursor(CursorIcon::PointingHand);
     if resp.clicked() {
         st.fit(cap.start_ns(), cap.end_ns(), 0.0, cfg);
-        ev.window_changed = Some(st.window());
+        ev.window_changed = Some(st.window_target());
     }
 }
 
@@ -2269,7 +2306,7 @@ fn zone_tooltip(
     });
     let (denom, what) = match frame {
         Some(f) if f > 0 => (f as f64, &theme.strings.of_frame),
-        _ => (st.span_ns, &theme.strings.of_window),
+        _ => (st.cam.span, &theme.strings.of_window),
     };
     let _ = write!(s, " · {:.1}% {what}", dur as f64 / denom * 100.0);
     ui.label(s.as_str());
@@ -2339,7 +2376,7 @@ fn context_menu(
             let z = *z;
             if ui.button(theme.strings.zoom_to.as_ref()).clicked() {
                 st.fit(z.start_ns, z.end_or(cap.end_ns()), 0.05, cfg);
-                ev.window_changed = Some(st.window());
+                ev.window_changed = Some(st.window_target());
                 ui.close();
             }
             if ui.button(theme.strings.select_location.as_ref()).clicked() {
@@ -2403,7 +2440,7 @@ fn context_menu(
         Some(Hit::Run { t0, t1, thread, .. }) => {
             if ui.button(theme.strings.zoom_to.as_ref()).clicked() {
                 st.fit(t0, t1, 0.05, cfg);
-                ev.window_changed = Some(st.window());
+                ev.window_changed = Some(st.window_target());
                 ui.close();
             }
             ui.separator();
@@ -2488,9 +2525,9 @@ fn context_menu(
                 && let Some((_, t)) = series.peak()
                 && ui.button(theme.strings.mem_peak_all.as_ref()).clicked()
             {
-                let half = (st.span_ns / 2.0).max(1.0) as u64;
+                let half = (st.cam.goal().1 / 2.0).max(1.0) as u64;
                 st.fit(t.saturating_sub(half), t.saturating_add(half), 0.0, cfg);
-                ev.window_changed = Some(st.window());
+                ev.window_changed = Some(st.window_target());
                 ui.close();
             }
         }

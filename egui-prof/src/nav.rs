@@ -17,7 +17,7 @@ pub(crate) fn goto_range(
     t1: u64,
 ) {
     st.fit(t0, t1.max(t0 + 1), 0.05, cfg);
-    ev.window_changed = Some(st.window());
+    ev.window_changed = Some(st.window_target());
 }
 
 /// Выделить зону (и её колсайт) и показать её.

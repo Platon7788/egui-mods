@@ -202,6 +202,12 @@ fn frame_bar_click_selects_frame_and_fits_window() {
     let _ = frame(&rig, hover(pt), &cap, &cfg, &mut st);
     let (_, ev) = frame(&rig, ev::click(pt, Modifiers::NONE), &cap, &cfg, &mut st);
     assert_eq!(ev.frame_selected, Some(fs.frame_number(k)));
+    assert_eq!(
+        ev.window_changed,
+        Some(fs.frame(k).unwrap()),
+        "цель перехода"
+    );
+    let _ = common::finish(&rig, &cap, &cfg, &mut st);
     let want = fs.frame(k).unwrap();
     assert_eq!(st.window(), want, "окно — ровно кадр");
     assert!(!st.is_following());
@@ -364,6 +370,7 @@ fn flame_tree_and_messages_views_render_and_select() {
     let _ = frame(&rig, hover(pt), &cap, &cfg, &mut st);
     let (_, ev) = frame(&rig, ev::click(pt, Modifiers::NONE), &cap, &cfg, &mut st);
     assert!(ev.window_changed.is_some());
+    let _ = common::finish(&rig, &cap, &cfg, &mut st);
     let t = cap.lanes().next().unwrap().messages()[2].time_ns as f64;
     let (s0, span) = st.window_f64();
     assert!((s0 + span / 2.0 - t).abs() < 1.0);
@@ -435,12 +442,14 @@ fn minimap_click_centers_window_and_frame_bar_drag_selects_range() {
     let _ = frame(&rig, hover(pt), &cap, &cfg, &mut st);
     let (_, ev) = frame(&rig, ev::click(pt, Modifiers::NONE), &cap, &cfg, &mut st);
     assert!(ev.window_changed.is_some());
+    let _ = common::finish(&rig, &cap, &cfg, &mut st);
     let (s0, span) = st.window_f64();
     let want = cap.start_ns() as f64 + 0.75 * (cap.end_ns() - cap.start_ns()) as f64;
     assert!((s0 + span / 2.0 - want).abs() < (cap.end_ns() - cap.start_ns()) as f64 / 500.0);
     assert!((span - 4.0 * MS as f64).abs() < 1.0, "длина окна сохранена");
 
-    // Перетаскивание по полосе кадров: диапазон кадров 10..=19.
+    // Shift+перетаскивание по полосе кадров: диапазон кадров 10..=19
+    // (без Shift — сдвиг полосы, `FrameBarDrag::Pan`).
     let bar = st.frame_bar_rect();
     let fs = cap.main_frames().unwrap();
     let x_of = |k: usize| bar.left() + k as f32 * cfg.frame_bar_px + 1.0;
@@ -451,10 +460,11 @@ fn minimap_click_centers_window_and_frame_bar_drag_selects_range() {
     let _ = frame(&rig, hover(a), &cap, &cfg, &mut st);
     let theme = ProfTheme::dark();
     let mut last = egui_prof::ProfEvents::default();
-    let _ = rig.drag(a, b, 4, Modifiers::NONE, |ui| {
+    let _ = rig.drag(a, b, 4, Modifiers::SHIFT, |ui| {
         last = prof_view(ui, Id::new("prof"), &cap, &cfg, &theme, &mut st);
     });
     assert_eq!(last.frame_selected, Some(fs.frame_number(10)));
+    let _ = common::finish(&rig, &cap, &cfg, &mut st);
     let w = st.window();
     assert_eq!(w.start_ns, fs.frame(10).unwrap().start_ns);
     assert_eq!(w.end_ns, fs.frame(19).unwrap().end_ns);
@@ -484,6 +494,7 @@ fn window_history_back_and_forward() {
     );
     let _ = frame(&rig, hover(pt), &cap, &cfg, &mut st);
     let _ = frame(&rig, ev::click(pt, Modifiers::NONE), &cap, &cfg, &mut st);
+    let _ = common::finish(&rig, &cap, &cfg, &mut st);
     let framed = st.window();
     assert_ne!(framed, before);
     let body = st.timeline_rect();
@@ -495,6 +506,7 @@ fn window_history_back_and_forward() {
         &cfg,
         &mut st,
     );
+    let _ = common::finish(&rig, &cap, &cfg, &mut st);
     assert_eq!(st.window(), before, "Alt+← — прежнее окно");
     let _ = frame(
         &rig,
@@ -503,6 +515,7 @@ fn window_history_back_and_forward() {
         &cfg,
         &mut st,
     );
+    let _ = common::finish(&rig, &cap, &cfg, &mut st);
     assert_eq!(st.window(), framed, "Alt+→ — снова кадр");
 }
 

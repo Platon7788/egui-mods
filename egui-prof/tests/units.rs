@@ -252,6 +252,9 @@ fn live_view_and_axis_colors_are_readable_in_builtin_themes() {
             assert!(r >= 4.5, "axis_text: {r:.2}:1");
         }
         assert!(contrast_ratio(t.frame_clipped, t.frame_bar_bg) >= 3.0);
+        // Камера (этап 2): ручки рамки окна миникарты видны на её фоне.
+        let r = contrast_ratio(t.minimap_handle, t.minimap_bg);
+        assert!(r >= 3.0, "ручки рамки миникарты: {r:.2}:1");
         assert!(
             contrast_ratio(t.live_badge, t.strip_bg) >= 3.0,
             "точка «Живой»"
@@ -277,4 +280,33 @@ fn live_view_config_is_sanitized() {
     let d = ProfConfig::default();
     assert!(d.live_hold_on_hover && d.detach_on_select && d.fit_on_open);
     assert_eq!(d.frame_bar_scale, FrameBarScale::Budget(2.0));
+}
+
+/// Поля камеры (этап 2) санитизируются; умолчания — колесо-масштаб,
+/// анимация, инерция, сдвиг полосы кадров перетаскиванием.
+#[test]
+fn camera_config_is_sanitized() {
+    use egui_prof::{FrameBarDrag, WheelMode};
+    let c = ProfConfig {
+        zoom_anim_ms: f32::NAN,
+        fit_anim_ms: -5.0,
+        fling_decay_ms: f32::INFINITY,
+        ..ProfConfig::default()
+    }
+    .sanitized();
+    let d = ProfConfig::default();
+    assert_eq!(c.zoom_anim_ms, d.zoom_anim_ms);
+    assert!(c.fit_anim_ms >= 0.0 && c.fit_anim_ms.is_finite());
+    assert!(c.fling_decay_ms.is_finite() && c.fling_decay_ms > 0.0);
+    // Ноль — «мгновенно» (не подменяется умолчанием).
+    let z = ProfConfig {
+        zoom_anim_ms: 0.0,
+        fit_anim_ms: 0.0,
+        ..ProfConfig::default()
+    }
+    .sanitized();
+    assert_eq!((z.zoom_anim_ms, z.fit_anim_ms), (0.0, 0.0));
+    assert_eq!(d.wheel_mode, WheelMode::Zoom);
+    assert!(d.animate && d.fling);
+    assert_eq!(d.frame_bar_drag, FrameBarDrag::Pan);
 }

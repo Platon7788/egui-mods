@@ -1,6 +1,11 @@
 //! Миникарта всей хранимой истории: активность потоков по столбцам
-//! (доля потоков с зоной глубины 0 в столбце) и рамка текущего окна.
-//! Клик и перетаскивание ставят центр окна под курсор.
+//! (доля потоков с зоной глубины 0 в столбце) и рамка текущего окна —
+//! «brush»: тело рамки тянется (сдвиг окна), края растягиваются (длина
+//! окна, другой край стоит), клик вне рамки ведёт окно туда
+//! анимированно, перетаскивание вне рамки ставит центр окна под курсор.
+//! Колесо над миникартой — масштаб окна таймлайна (к курсору, если он в
+//! рамке, иначе к середине окна), Shift+колесо — сдвиг; двойной клик —
+//! вся история.
 //!
 //! Активность считается LOD-проходом глубины 0 (`Lane::skip_until`) —
 //! `O(потоки × ширина)` — и только при смене поколения захвата или
@@ -9,14 +14,33 @@
 use std::sync::Arc;
 
 use egui::epaint::Mesh;
-use egui::{Id, Rect, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType, pos2};
+use egui::{
+    CursorIcon, Id, Rect, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType, pos2,
+};
 use prof_core::{Capture, TimeRange};
 
+use crate::camera::{Wheel, consume_scroll};
 use crate::config::ProfConfig;
 use crate::events::ProfEvents;
 use crate::state::{ProfState, take_mesh};
 use crate::theme::ProfTheme;
 use crate::timeline::Xf;
+
+/// Ширина захвата края рамки, px.
+const EDGE_GRAB: f32 = 5.0;
+
+/// Что тянут в миникарте.
+#[derive(Copy, Clone, Debug, PartialEq)]
+enum Grab {
+    /// Тело рамки: `(момент под курсором − начало окна)` при нажатии.
+    Body(f64),
+    /// Левый край (правый стоит).
+    Left,
+    /// Правый край (левый стоит).
+    Right,
+    /// Вне рамки: центр окна под курсор.
+    Center,
+}
 
 #[derive(Debug, Default)]
 pub(crate) struct Minimap {
@@ -24,6 +48,7 @@ pub(crate) struct Minimap {
     key: Option<(u64, u32)>,
     last: f64,
     mesh: Option<Arc<Mesh>>,
+    grab: Option<Grab>,
 }
 
 impl Minimap {
@@ -119,17 +144,111 @@ pub(crate) fn show(
         }
     }
 
-    // Навигация: центр окна — под курсор (начало жеста — в историю).
-    if resp.clicked() || resp.drag_started() {
-        st.remember();
+    // ── Рамка окна (brush) ──────────────────────────────────────────────
+    let (ws, wl) = (st.cam.start, st.cam.span);
+    let (bx0, bx1) = (xf.xf(ws), xf.xf(ws + wl));
+    let edges = bx1 - bx0 >= 3.0 * EDGE_GRAB;
+    let grab_at = |x: f32| -> Grab {
+        if edges && (x - bx0).abs() <= EDGE_GRAB {
+            Grab::Left
+        } else if edges && (x - bx1).abs() <= EDGE_GRAB {
+            Grab::Right
+        } else if x >= bx0 && x <= bx1 {
+            Grab::Body(xf.t(x) - ws)
+        } else {
+            Grab::Center
+        }
+    };
+    if let Some(p) = resp.hover_pos() {
+        let icon = match st.minimap.grab.unwrap_or_else(|| grab_at(p.x)) {
+            Grab::Left | Grab::Right => CursorIcon::ResizeHorizontal,
+            Grab::Body(_) if resp.dragged() => CursorIcon::Grabbing,
+            Grab::Body(_) => CursorIcon::Grab,
+            Grab::Center => CursorIcon::PointingHand,
+        };
+        ui.ctx().set_cursor_icon(icon);
     }
-    if (resp.clicked() || resp.dragged())
-        && let Some(p) = resp.interact_pointer_pos()
+    let p = st.cam_params;
+    let min_span = st.cam.min_span;
+    let mut moved = false;
+    if resp.drag_started()
+        && let Some(o) = ui
+            .input(|i| i.pointer.press_origin())
+            .or_else(|| resp.interact_pointer_pos())
     {
-        let t = xf.t(p.x.clamp(rect.left(), rect.right()));
-        st.start_ns = t - st.span_ns / 2.0;
-        st.follow = false;
-        ev.window_changed = Some(st.window());
+        // Начало жеста — в историю окон.
+        st.remember();
+        st.minimap.grab = Some(grab_at(o.x));
+    }
+    if resp.dragged()
+        && let (Some(g), Some(pos)) = (st.minimap.grab, resp.interact_pointer_pos())
+    {
+        let t = xf.t(pos.x.clamp(rect.left(), rect.right()));
+        let (gs, gl) = st.cam.goal();
+        match g {
+            Grab::Body(off) => st.set_start(t - off),
+            Grab::Center => st.set_start(t - gl / 2.0),
+            Grab::Left => {
+                let end = gs + gl;
+                let a = t.min(end - min_span);
+                st.cam.set(a, end - a);
+                st.detach();
+            }
+            Grab::Right => {
+                let b = t.max(gs + min_span);
+                st.cam.set(gs, b - gs);
+                st.detach();
+            }
+        }
+        moved = true;
+    }
+    if resp.drag_stopped() {
+        st.minimap.grab = None;
+    }
+    if resp.clicked()
+        && let Some(pos) = resp.interact_pointer_pos()
+        && grab_at(pos.x) == Grab::Center
+    {
+        // Клик вне рамки — окно туда, анимированно.
+        let t = xf.t(pos.x.clamp(rect.left(), rect.right()));
+        let gl = st.cam.goal().1;
+        st.remember();
+        st.cam.fit_exact(t - gl / 2.0, gl, true, &p);
+        st.detach();
+        moved = true;
+    }
+    if resp.double_clicked() {
+        st.fit(cap.start_ns(), cap.end_ns(), 0.0, cfg);
+        moved = true;
+    }
+    if resp.contains_pointer() {
+        let w = Wheel::read(ui);
+        if w.any() {
+            consume_scroll(ui);
+            // Масштаб окна: к моменту под курсором, если он в рамке.
+            let frac = resp
+                .hover_pos()
+                .map(|q| xf.t(q.x))
+                .filter(|&t| t >= ws && t <= ws + wl)
+                .map_or(0.5, |t| (t - ws) / wl);
+            let factor =
+                (-f64::from(w.plain_y) * f64::from(cfg.wheel_zoom_speed)).exp() * w.ctrl_factor();
+            if (factor - 1.0).abs() > 1e-9 {
+                st.zoom_at_frac(factor, frac);
+                moved = true;
+            }
+            if w.pan_x != 0.0 {
+                // Как на таймлайне: содержимое таймлайна едет на столько же px.
+                let bw = f64::from(st.body_rect.width().max(1.0));
+                let d = -f64::from(w.pan_x) / bw * st.cam.span;
+                st.pan(d, w.pan_animated());
+                moved = true;
+            }
+        }
+    }
+    if moved {
+        st.window_init = true;
+        ev.window_changed = Some(st.window_target());
     }
 
     let mm = &mut st.minimap;
@@ -153,8 +272,8 @@ pub(crate) fn show(
     painter.add(Shape::mesh(Arc::clone(&mesh_arc)));
     mm.mesh = Some(mesh_arc);
 
-    let x0 = xf.xf(st.start_ns).max(rect.left());
-    let x1 = xf.xf(st.start_ns + st.span_ns).min(rect.right());
+    let x0 = xf.xf(st.cam.start).max(rect.left());
+    let x1 = xf.xf(st.cam.start + st.cam.span).min(rect.right());
     let w = Rect::from_min_max(
         pos2(x0.min(x1 - 2.0), rect.top()),
         pos2(x1.max(x0 + 2.0), rect.bottom()),
@@ -166,4 +285,15 @@ pub(crate) fn show(
         Stroke::new(1.0, theme.minimap_window_stroke),
         StrokeKind::Inside,
     );
+    // Ручки краёв рамки (если рамка не слишком узкая).
+    if w.width() >= 3.0 * EDGE_GRAB {
+        let hh = (rect.height() * 0.5).max(4.0);
+        for x in [w.left() + 1.5, w.right() - 1.5] {
+            painter.rect_filled(
+                Rect::from_center_size(pos2(x, rect.center().y), egui::vec2(3.0, hh)),
+                1.0,
+                theme.minimap_handle,
+            );
+        }
+    }
 }

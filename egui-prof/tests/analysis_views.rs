@@ -100,6 +100,7 @@ fn insights_view_computes_in_background_and_links_jump() {
     let _ = frame(&rig, common::hover(at), &cap, &cfg, &mut st);
     let (_, ev) = frame(&rig, ev::click(at, Modifiers::NONE), &cap, &cfg, &mut st);
     assert!(ev.window_changed.is_some(), "переход по ссылке");
+    let _ = common::finish(&rig, &cap, &cfg, &mut st);
     assert_ne!(st.window(), before);
     assert!(
         st.window().len() < cap.time_range().len() / 10,

@@ -10,10 +10,80 @@ use prof_core::Capture;
 
 use crate::config::ProfConfig;
 use crate::events::{LiveView, ProfEvents};
+use crate::fmt::write_duration;
 use crate::recording;
 use crate::state::ProfState;
 use crate::theme::ProfTheme;
 use crate::timeline::{label_text, write_count};
+
+/// Пресеты длины окна, нс: 1 мс, 16 мс, 100 мс, 1 с, 10 с.
+const WINDOW_PRESETS: [u64; 5] = [
+    1_000_000,
+    16_000_000,
+    100_000_000,
+    1_000_000_000,
+    10_000_000_000,
+];
+
+/// Камера окна: «−», «+», «вписать выделенную зону», длина окна (клик —
+/// пресеты).
+fn camera_controls(
+    ui: &mut Ui,
+    cap: &Capture,
+    cfg: &ProfConfig,
+    theme: &ProfTheme,
+    st: &mut ProfState,
+    ev: &mut ProfEvents,
+) {
+    if ui
+        .button("\u{2212}")
+        .on_hover_text(theme.strings.zoom_out.as_ref())
+        .clicked()
+    {
+        st.zoom_out();
+        ev.window_changed = Some(st.window_target());
+    }
+    if ui
+        .button("+")
+        .on_hover_text(theme.strings.zoom_in.as_ref())
+        .clicked()
+    {
+        st.zoom_in();
+        ev.window_changed = Some(st.window_target());
+    }
+    let zone = st
+        .selected_zone
+        .and_then(|z| cap.find(z))
+        .map(|(_, z)| (z.start_ns, z.end_or(cap.end_ns())));
+    if ui
+        .add_enabled(
+            zone.is_some(),
+            egui::Button::new(theme.strings.fit_selection.as_ref()),
+        )
+        .clicked()
+        && let Some((a, b)) = zone
+    {
+        st.fit(a, b, 0.05, cfg);
+        ev.window_changed = Some(st.window_target());
+    }
+    // Длина окна — куда идёт камера (не промежуточная длина анимации).
+    let mut label = String::new();
+    let _ = write!(label, "{} ", theme.strings.window_len);
+    write_duration(&mut label, st.cam.goal().1.max(1.0) as u64);
+    ui.menu_button(label, |ui| {
+        for ns in WINDOW_PRESETS {
+            let mut s = String::new();
+            write_duration(&mut s, ns);
+            if ui.button(s).clicked() {
+                st.set_window_len(ns as f64);
+                ev.window_changed = Some(st.window_target());
+                ui.close();
+            }
+        }
+    })
+    .response
+    .on_hover_text(theme.strings.window_len_hint.as_ref());
+}
 
 pub(crate) fn show(
     ui: &mut Ui,
@@ -76,8 +146,9 @@ pub(crate) fn show(
         }
         if ui.button(theme.strings.fit.as_ref()).clicked() && !cap.is_empty() {
             st.fit(cap.start_ns(), cap.end_ns(), 0.0, cfg);
-            ev.window_changed = Some(st.window());
+            ev.window_changed = Some(st.window_target());
         }
+        camera_controls(ui, cap, cfg, theme, st, ev);
         ui.separator();
         let r = ui.add(
             TextEdit::singleline(&mut st.search)
