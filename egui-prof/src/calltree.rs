@@ -15,8 +15,10 @@ use egui_vtree::{
 use prof_core::{CallTree, Capture, LocationId, NO_NODE, TimeRange, TreeQuery};
 
 use crate::config::ProfConfig;
-use crate::events::ProfEvents;
+use crate::events::{ProfEvents, ViewScope};
+use crate::flame::window_or_selection;
 use crate::fmt::write_duration;
+use crate::range_jobs::{Output, Slot, Task};
 use crate::state::ProfState;
 use crate::theme::ProfTheme;
 use crate::timeline::{label_text, source_link, write_count};
@@ -37,6 +39,7 @@ struct Key {
     range: TimeRange,
     thread: Option<u32>,
     bottom_up: bool,
+    scope: ViewScope,
 }
 
 #[derive(Default)]
@@ -48,6 +51,8 @@ pub(crate) struct TreeView {
     ids: Vec<(NodeId, LocationId)>,
     stack: Vec<(u32, Option<NodeId>, u64)>,
     key: Option<Key>,
+    /// Дерево выделения в фоне (id задачи).
+    pending: Option<u64>,
     last: f64,
     pub bottom_up: bool,
     pub thread: Option<u32>,
@@ -76,7 +81,17 @@ impl std::fmt::Debug for TreeView {
 impl TreeView {
     pub fn invalidate(&mut self) {
         self.key = None;
+        self.pending = None;
         self.last = f64::NEG_INFINITY;
+        self.synced = None;
+    }
+
+    /// Готово дерево сверху вниз `top`: снизу вверх (если нужно) и арена.
+    fn finish_rebuild(&mut self) {
+        if self.bottom_up {
+            self.bottom.build_bottom_up(&self.top);
+        }
+        self.rebuild();
         self.synced = None;
     }
 
@@ -204,15 +219,25 @@ pub(crate) fn show(
     let head_h = 24.0;
     let head = Rect::from_min_max(rect.min, egui::pos2(rect.right(), rect.top() + head_h));
     ui.painter().rect_filled(head, 0.0, theme.strip_bg);
+    let busy = st.range_jobs.busy(Slot::Tree) && st.tree.pending.is_some();
     ui.scope_builder(
         UiBuilder::new().max_rect(head.shrink2(egui::vec2(6.0, 2.0))),
         |ui| {
             ui.horizontal_centered(|ui| {
+                crate::flame::scope_switch(ui, theme, &mut st.tree_scope);
+                ui.separator();
                 let tv = &mut st.tree;
                 ui.selectable_value(&mut tv.bottom_up, false, theme.strings.top_down.as_ref());
                 ui.selectable_value(&mut tv.bottom_up, true, theme.strings.bottom_up.as_ref());
                 ui.separator();
                 crate::stats::thread_combo(ui, id.with("tree-thread"), cap, theme, &mut tv.thread);
+                if busy {
+                    ui.separator();
+                    ui.label(
+                        egui::RichText::new(theme.strings.computing.as_ref())
+                            .color(theme.text_weak),
+                    );
+                }
             });
         },
     );
@@ -221,41 +246,82 @@ pub(crate) fn show(
     if st.tree.thread.is_some_and(|t| cap.lane(t).is_none()) {
         st.tree.thread = None;
     }
-    let key = Key {
-        generation: st.data_gen(cap, true),
-        range: st.window(),
+    let scope = window_or_selection(st.tree_scope);
+    let range = st.scope_range(scope);
+    let key = range.map(|range| Key {
+        generation: st.scope_gen(cap, scope),
+        range,
         thread: st.tree.thread,
         bottom_up: st.tree.bottom_up,
-    };
+        scope,
+    });
     let throttle = f64::from(cfg.stats_throttle_ms) / 1000.0;
     let tv = &mut st.tree;
-    if tv.key != Some(key) {
+    if tv.key != key {
         let elapsed = st.now_time - tv.last;
-        let urgent = tv
-            .key
-            .is_none_or(|k| k.thread != key.thread || k.bottom_up != key.bottom_up);
-        if urgent || elapsed >= throttle {
-            let q = TreeQuery {
-                range: key.range,
-                thread: key.thread,
-                include_open: true,
-                now_ns: cap.end_ns(),
-            };
-            cap.call_tree_into(&q, &mut tv.top);
-            if tv.bottom_up {
-                tv.bottom.build_bottom_up(&tv.top);
+        let urgent = match (tv.key, key) {
+            (Some(a), Some(b)) => {
+                a.thread != b.thread
+                    || a.bottom_up != b.bottom_up
+                    || a.scope != b.scope
+                    || (scope == ViewScope::Selection && a.range != b.range)
             }
-            tv.rebuild();
-            tv.key = Some(key);
+            _ => true,
+        };
+        if urgent || elapsed >= throttle {
+            tv.pending = None;
+            match key {
+                Some(k) if scope == ViewScope::Selection => {
+                    // Выделение — в фоне; дерево прежнее до результата.
+                    let task = Task::Tree {
+                        range: k.range,
+                        thread: k.thread,
+                    };
+                    tv.pending = Some(st.range_jobs.submit(ui.ctx(), cap, Slot::Tree, task));
+                }
+                Some(k) => {
+                    let q = TreeQuery {
+                        range: k.range,
+                        thread: k.thread,
+                        include_open: true,
+                        now_ns: cap.end_ns(),
+                    };
+                    cap.call_tree_into(&q, &mut tv.top);
+                    tv.finish_rebuild();
+                    st.debug.tree_rebuilds += 1;
+                }
+                None => {
+                    tv.top = CallTree::default();
+                    tv.finish_rebuild();
+                    st.debug.tree_rebuilds += 1;
+                }
+            }
+            tv.key = key;
             tv.last = st.now_time;
-            tv.synced = None;
-            st.debug.tree_rebuilds += 1;
         } else {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_secs_f64(
                     (throttle - elapsed).max(0.0),
                 ));
         }
+    }
+    if let Some(id) = tv.pending
+        && let Some(Output::Tree(tree)) = st.range_jobs.take(Slot::Tree, id)
+    {
+        tv.top = tree;
+        tv.pending = None;
+        tv.finish_rebuild();
+        st.debug.tree_rebuilds += 1;
+    }
+    if scope == ViewScope::Selection && range.is_none() {
+        ui.painter().text(
+            body.center(),
+            egui::Align2::CENTER_CENTER,
+            theme.strings.no_selection.as_ref(),
+            theme.font_ui.clone(),
+            theme.text_weak,
+        );
+        return;
     }
     let tv = &mut st.tree;
     if tv.cols.is_empty() || tv.cols[0].name != theme.strings.col_name.as_ref() {

@@ -35,6 +35,20 @@ fn camera_controls(
     st: &mut ProfState,
     ev: &mut ProfEvents,
 ) {
+    // История окон: назад / вперёд (Alt+←/→).
+    for (back, glyph, hint) in [
+        (true, "\u{25C0}", &theme.strings.nav_back),
+        (false, "\u{25B6}", &theme.strings.nav_forward),
+    ] {
+        if ui
+            .add_enabled(st.can_navigate(back), egui::Button::new(glyph))
+            .on_hover_text(hint.as_ref())
+            .clicked()
+            && st.navigate(back)
+        {
+            ev.window_changed = Some(st.window_target());
+        }
+    }
     if ui
         .button("\u{2212}")
         .on_hover_text(theme.strings.zoom_out.as_ref())
@@ -66,6 +80,16 @@ fn camera_controls(
         st.fit(a, b, 0.05, cfg);
         ev.window_changed = Some(st.window_target());
     }
+    // «К выделению» — только при выделении (панель и так тесная).
+    if st.selection.is_some()
+        && ui
+            .button(theme.strings.fit_range.as_ref())
+            .on_hover_text(theme.strings.fit_range_hint.as_ref())
+            .clicked()
+        && st.fit_selection()
+    {
+        ev.window_changed = Some(st.window_target());
+    }
     // Длина окна — куда идёт камера (не промежуточная длина анимации).
     let mut label = String::new();
     let _ = write!(label, "{} ", theme.strings.window_len);
@@ -83,6 +107,122 @@ fn camera_controls(
     })
     .response
     .on_hover_text(theme.strings.window_len_hint.as_ref());
+}
+
+/// Обход совпадений поиска: Enter / Shift+Enter и F3 / Shift+F3 в поле,
+/// кнопки «▲» / «▼», счётчик «k/N» (считается в фоне).
+fn search_controls(
+    ui: &mut Ui,
+    field: &egui::Response,
+    cap: &Capture,
+    theme: &ProfTheme,
+    st: &mut ProfState,
+    ev: &mut ProfEvents,
+) {
+    let (enter, f3, shift) = ui.input(|i| {
+        let enter = crate::timeline::key_press(i, egui::Key::Enter);
+        let f3 = crate::timeline::key_press(i, egui::Key::F3);
+        (
+            enter.is_some(),
+            f3.is_some(),
+            enter.or(f3).is_some_and(|m| m.shift) || i.modifiers.shift,
+        )
+    });
+    let mut step = None;
+    if field.lost_focus() && enter {
+        // Enter снимает фокус с однострочного поля — вернуть, чтобы
+        // следующий Enter шёл дальше.
+        field.request_focus();
+        step = Some(!shift);
+    } else if field.has_focus() && f3 {
+        step = Some(!shift);
+    }
+    if !st.search_lower.is_empty() {
+        for (forward, glyph, hint) in [
+            (false, "\u{25B2}", &theme.strings.search_prev),
+            (true, "\u{25BC}", &theme.strings.search_next),
+        ] {
+            if ui
+                .small_button(glyph)
+                .on_hover_text(hint.as_ref())
+                .clicked()
+            {
+                step = Some(forward);
+            }
+        }
+    }
+    if let Some(forward) = step
+        && crate::search_nav::step(cap, st, ev, forward).is_some()
+    {
+        ev.window_changed = Some(st.window_target());
+    }
+    crate::search_nav::sync_counter(ui.ctx(), cap, st);
+    if let Some((k, total)) = st.search_counter() {
+        let text = if total == 0 {
+            theme.strings.search_none.to_string()
+        } else {
+            match k {
+                Some(k) => format!("{k}/{total}"),
+                None => format!("\u{2013}/{total}"),
+            }
+        };
+        ui.label(RichText::new(text).color(theme.text_weak));
+    }
+}
+
+/// Меню флажков-закладок времени: подпись (правится), момент, переход,
+/// удаление.
+fn flags_menu(
+    ui: &mut Ui,
+    cap: &Capture,
+    cfg: &ProfConfig,
+    theme: &ProfTheme,
+    st: &mut ProfState,
+    ev: &mut ProfEvents,
+) {
+    // Меню — только когда флажки есть (ставятся клавишей M и меню
+    // линейки).
+    let n = st.flags.len();
+    if n == 0 {
+        return;
+    }
+    let clock = crate::timeline::RulerClock::of(cap, cfg, st);
+    ui.menu_button(format!("{} ({n})", theme.strings.flags), |ui| {
+        let (mut go, mut remove) = (None, None);
+        for i in 0..n {
+            ui.horizontal(|ui| {
+                let mut label = st.flags[i].label.clone();
+                if ui
+                    .add(TextEdit::singleline(&mut label).desired_width(90.0))
+                    .changed()
+                {
+                    st.rename_flag(i, label);
+                }
+                let mut s = String::new();
+                clock.write(&mut s, st.flags[i].time_ns as f64, 1_000.0, true);
+                ui.label(RichText::new(s).color(theme.text_weak));
+                if ui.button(theme.strings.flag_go.as_ref()).clicked() {
+                    go = Some(i);
+                }
+                if ui.button(theme.strings.flag_remove.as_ref()).clicked() {
+                    remove = Some(i);
+                }
+            });
+        }
+        ui.separator();
+        if ui.button(theme.strings.flags_clear.as_ref()).clicked() {
+            st.set_flags(Vec::new());
+            ui.close();
+        }
+        if let Some(i) = go {
+            st.go_to_flag(i);
+            ev.window_changed = Some(st.window_target());
+            ui.close();
+        }
+        if let Some(i) = remove {
+            st.remove_flag(i);
+        }
+    });
 }
 
 pub(crate) fn show(
@@ -162,6 +302,7 @@ pub(crate) fn show(
             st.update_mask();
             ui.ctx().request_repaint();
         }
+        search_controls(ui, &r, cap, theme, st, ev);
         if cap.frame_sets().len() > 1 {
             let current = st
                 .frames_of(cap)
@@ -206,12 +347,20 @@ pub(crate) fn show(
                 });
             }
         });
+        flags_menu(ui, cap, cfg, theme, st, ev);
         ui.separator();
         if ui.button(theme.strings.save.as_ref()).clicked() {
             ev.save_requested = true;
         }
         if ui.button(theme.strings.export.as_ref()).clicked() {
             ev.export_requested = true;
+        }
+        if ui
+            .selectable_label(st.help_open, "?")
+            .on_hover_text(theme.strings.help.as_ref())
+            .clicked()
+        {
+            st.help_open = !st.help_open;
         }
         ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
             // Набор строк — по адресу одной из них: смена языка (другой

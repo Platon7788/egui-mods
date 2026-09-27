@@ -58,6 +58,7 @@ mod flame;
 pub mod fmt;
 mod frame_tail;
 mod framebar;
+mod help;
 mod insights_view;
 mod io;
 mod jobs;
@@ -67,7 +68,9 @@ mod messages;
 mod minimap;
 mod nav;
 mod panel;
+mod range_jobs;
 mod recording;
+mod search_nav;
 mod source_view;
 mod state;
 mod stats;
@@ -79,8 +82,8 @@ mod toolbar;
 mod widget;
 mod yscale;
 
-pub use config::{FrameBarDrag, FrameBarScale, PlotScale, ProfConfig, WheelMode};
-pub use events::{LiveView, ProfEvents, ProfView, SourceJump, SourceLink};
+pub use config::{FrameBarDrag, FrameBarScale, PlotScale, ProfConfig, RulerMode, WheelMode};
+pub use events::{LiveView, ProfEvents, ProfView, SourceJump, SourceLink, TimeFlag, ViewScope};
 pub use frame_tail::{
     EGUI_FRAME_POOL, FrameTailPlugin, close_frame_tail, open_frame_tail_guards,
     show_viewport_immediate,

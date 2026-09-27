@@ -262,6 +262,44 @@ fn live_view_and_axis_colors_are_readable_in_builtin_themes() {
     }
 }
 
+/// Выделение и навигация (этап 3): края выделения и курсор времени видны
+/// на фонах дорожек, полосы кадров и миникарты (≥ 3:1), флажки читаются
+/// на линейке (AA), текст плашки измерения — на её фоне; заливка
+/// выделения прозрачна.
+#[test]
+fn selection_and_navigation_colors_are_readable_in_builtin_themes() {
+    use egui_mods_core::color::contrast_ratio;
+    for t in [ProfTheme::dark(), ProfTheme::light()] {
+        for bg in [t.lane_bg, t.lane_bg_alt, t.frame_bar_bg, t.minimap_bg] {
+            for c in [t.selection_edge, t.cursor_line] {
+                let r = contrast_ratio(c, bg);
+                assert!(r >= 3.0, "{c:?} на {bg:?}: {r:.2}:1");
+            }
+        }
+        let r = contrast_ratio(t.flag, t.ruler_bg);
+        assert!(r >= 4.5, "флажки на линейке: {r:.2}:1");
+        let r = contrast_ratio(t.text, t.lane_header_bg);
+        assert!(r >= 4.5, "плашка измерения: {r:.2}:1");
+        assert!(t.selection_fill.a() < 255);
+    }
+}
+
+/// Поля конфига этапа 3 санитизируются.
+#[test]
+fn selection_config_is_sanitized() {
+    let c = ProfConfig {
+        coalesce_history_ms: f32::NAN,
+        wall_clock_utc_offset_min: 100_000,
+        ..ProfConfig::default()
+    }
+    .sanitized();
+    assert_eq!(c.coalesce_history_ms, 400.0);
+    assert_eq!(c.wall_clock_utc_offset_min, 1440);
+    let d = ProfConfig::default();
+    assert!(d.range_select && d.zoom_box);
+    assert_eq!(d.ruler_mode, egui_prof::RulerMode::FromStart);
+}
+
 /// Новые поля конфига санитизируются: множитель бюджета и границы
 /// фиксированной шкалы.
 #[test]

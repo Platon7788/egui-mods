@@ -47,6 +47,34 @@ macro_rules! prof_strings {
 }
 
 impl ProfStrings {
+    /// Строки справки по управлению (окно «?»): «жест\tдействие».
+    #[must_use]
+    pub fn help_rows(&self) -> [&str; 21] {
+        [
+            &*self.help_wheel,
+            &*self.help_pan_wheel,
+            &*self.help_lanes,
+            &*self.help_drag,
+            &*self.help_select,
+            &*self.help_zoom_box,
+            &*self.help_double,
+            &*self.help_wasd,
+            &*self.help_arrows,
+            &*self.help_frames,
+            &*self.help_home_end,
+            &*self.help_fit,
+            &*self.help_fit_all,
+            &*self.help_history,
+            &*self.help_search,
+            &*self.help_flags,
+            &*self.help_esc,
+            &*self.help_ruler_menu,
+            &*self.help_frame_bar,
+            &*self.help_minimap,
+            &*self.help_help,
+        ]
+    }
+
     /// Имя в кавычках набора (`«имя»` / `“name”`).
     #[must_use]
     pub fn quoted(&self, name: &str) -> String {
@@ -116,6 +144,135 @@ prof_strings! {
     window_len_hint:
         "Длина окна: выбрать из списка",
         "Window length: pick a preset";
+    // ── Выделение и навигация ───────────────────────────────────────────
+    /// Подсказка кнопки «◀»: назад по истории окон.
+    nav_back: "Назад по истории окон (Alt+←)", "Back in window history (Alt+←)";
+    /// Подсказка кнопки «▶»: вперёд по истории окон.
+    nav_forward: "Вперёд по истории окон (Alt+→)", "Forward in window history (Alt+→)";
+    /// Кнопка: вписать выделенный диапазон времени.
+    fit_range: "К выделению", "Fit selection";
+    /// Подсказка кнопки «К выделению».
+    fit_range_hint:
+        "Вписать выделенный диапазон (F, двойной клик по выделению)",
+        "Fit the selected range (F, double click on the selection)";
+    /// Пункт меню: приблизить окно к выделенному диапазону.
+    zoom_to_selection: "Приблизить к выделению", "Zoom to selection";
+    /// Пункт меню: снять выделение диапазона.
+    clear_selection: "Снять выделение (Esc)", "Clear selection (Esc)";
+    /// Пункт меню: статистика по выделенному диапазону.
+    stats_of_selection: "Статистика по выделению", "Statistics of the selection";
+    /// Пункт меню: флейм-граф по выделенному диапазону.
+    flame_of_selection: "Флейм-граф по выделению", "Flame graph of the selection";
+    /// Пункт меню: дерево вызовов по выделенному диапазону.
+    tree_of_selection: "Дерево вызовов по выделению", "Call tree of the selection";
+    /// Область видов: выделенный диапазон времени.
+    scope_selection: "Выделение", "Selection";
+    /// Вид по выделению без выделения.
+    no_selection:
+        "Нет выделения: Shift+перетаскивание по таймлайну или перетаскивание по линейке",
+        "No selection: Shift+drag on the timeline or drag on the ruler";
+    /// Суффикс числа кадров в диапазоне.
+    frames_suffix: "кадров", "frames";
+    /// Подсказка кнопки «▲»: предыдущее совпадение поиска.
+    search_prev:
+        "Предыдущее совпадение (Shift+Enter, Shift+F3)",
+        "Previous match (Shift+Enter, Shift+F3)";
+    /// Подсказка кнопки «▼»: следующее совпадение поиска.
+    search_next: "Следующее совпадение (Enter, F3)", "Next match (Enter, F3)";
+    /// Поиск: совпадений нет.
+    search_none: "нет совпадений", "no matches";
+    /// Меню флажков-закладок времени.
+    flags: "Флажки", "Flags";
+    /// Флажок: перейти к нему.
+    flag_go: "Перейти", "Go to";
+    /// Флажок: удалить.
+    flag_remove: "Удалить", "Remove";
+    /// Удалить все флажки.
+    flags_clear: "Удалить все", "Remove all";
+    /// Пункт меню линейки: поставить флажок здесь.
+    flag_here: "Флажок здесь (M)", "Flag here (M)";
+    /// Меню линейки: время от начала записи.
+    ruler_from_start: "Время от начала записи", "Time since recording start";
+    /// Меню линейки: стенные часы.
+    ruler_wall_clock: "Стенные часы", "Wall clock";
+    /// Меню линейки: смещения от метки (прежние подписи).
+    ruler_offsets: "Смещения от метки", "Offsets from a mark";
+    /// Подсказка кнопки «?».
+    help: "Справка по управлению (?)", "Controls help (?)";
+    /// Заголовок справки.
+    help_title: "Управление", "Controls";
+    /// Кнопка закрытия справки.
+    help_close: "Закрыть", "Close";
+    /// Справка: жест и действие через табуляцию.
+    help_wheel: "Колесо\tмасштаб к курсору", "Wheel\tzoom at the cursor";
+    /// Справка.
+    help_pan_wheel:
+        "Shift+колесо, горизонтальная прокрутка\tсдвиг по времени",
+        "Shift+wheel, horizontal scroll\tpan in time";
+    /// Справка.
+    help_lanes:
+        "Alt+колесо, колесо над полосой прокрутки\tлистать дорожки",
+        "Alt+wheel, wheel over the scrollbar\tscroll lanes";
+    /// Справка.
+    help_drag:
+        "Перетаскивание\tсдвиг (бросок — с инерцией)",
+        "Drag\tpan (flick for inertia)";
+    /// Справка.
+    help_select:
+        "Shift+перетаскивание, перетаскивание по линейке\tвыделить диапазон и измерить",
+        "Shift+drag, drag on the ruler\tselect and measure a range";
+    /// Справка.
+    help_zoom_box:
+        "Ctrl+перетаскивание, средняя кнопка\tмасштаб рамкой",
+        "Ctrl+drag, middle button drag\tzoom to a box";
+    /// Справка.
+    help_double:
+        "Двойной клик\tзона или выделение — вписать, пусто — отдалить ×4",
+        "Double click\tzone or selection — fit, empty space — zoom out ×4";
+    /// Справка.
+    help_wasd:
+        "W / S, A / D\tмасштаб и сдвиг с разгоном",
+        "W / S, A / D\tzoom and pan, accelerating";
+    /// Справка.
+    help_arrows: "← → ↑ ↓\tшаг сдвига и масштаба", "← → ↑ ↓\tpan and zoom step";
+    /// Справка.
+    help_frames: "[ / ]\tпредыдущий / следующий кадр", "[ / ]\tprevious / next frame";
+    /// Справка.
+    help_home_end:
+        "Home / End\tначало истории / к живому (конец)",
+        "Home / End\tstart of history / go live (end)";
+    /// Справка.
+    help_fit: "F\tвписать выделенную зону или диапазон", "F\tfit the selected zone or range";
+    /// Справка.
+    help_fit_all: "Z\tвся история", "Z\twhole history";
+    /// Справка.
+    help_history:
+        "Alt+← / Alt+→, кнопки мыши 4 / 5, ◀ ▶\tистория окон",
+        "Alt+← / Alt+→, mouse buttons 4 / 5, ◀ ▶\twindow history";
+    /// Справка.
+    help_search:
+        "Enter / Shift+Enter, F3 / Shift+F3\tследующее / предыдущее совпадение поиска",
+        "Enter / Shift+Enter, F3 / Shift+F3\tnext / previous search match";
+    /// Справка.
+    help_flags:
+        "M\tфлажок в момент курсора; клик по флажку на линейке — переход",
+        "M\tflag at the cursor; click a flag on the ruler to go to it";
+    /// Справка.
+    help_esc: "Esc\tснять выделение зоны и диапазона", "Esc\tclear the zone and range selection";
+    /// Справка.
+    help_ruler_menu:
+        "Правый клик по линейке\tподписи времени, флажок, выделение",
+        "Right click on the ruler\ttime labels, flag, selection";
+    /// Справка.
+    help_frame_bar:
+        "Полоса кадров: колесо, перетаскивание, Shift+перетаскивание\tмасштаб, сдвиг, диапазон кадров",
+        "Frame bar: wheel, drag, Shift+drag\tzoom, pan, frame range";
+    /// Справка.
+    help_minimap:
+        "Миникарта: рамка, края рамки, колесо\tсдвиг, длина окна, масштаб",
+        "Minimap: frame body, its edges, wheel\tpan, window length, zoom";
+    /// Справка.
+    help_help: "?\tэта справка", "?\tthis help";
     /// Кнопка сохранения `.prof`.
     save: "Сохранить…", "Save…";
     /// Кнопка экспорта Chrome Trace.

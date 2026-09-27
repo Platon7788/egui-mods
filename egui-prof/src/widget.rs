@@ -69,8 +69,21 @@ pub fn prof_view(
         ui.expand_to_include_rect(rect);
         ui.set_clip_rect(rect.intersect(ui.clip_rect()));
         ui.painter().rect_filled(rect, 0.0, theme.bg);
+        crate::help::keys(ui, rect, state);
         body(ui, id, rect, capture, &cfg, theme, state, &mut ev);
+        crate::help::show(ui, id, rect, theme, state);
     });
+
+    // Выделение и флажки — событиями (любая правка: жест, меню, клавиши,
+    // API).
+    if state.selection != state.prev_selection {
+        state.prev_selection = state.selection;
+        ev.selection_changed = Some(state.selection);
+    }
+    if state.flags_rev != state.prev_flags_rev {
+        state.prev_flags_rev = state.flags_rev;
+        ev.flags_changed = true;
+    }
 
     // Анимация камер — единственный источник кадров без событий: только
     // пока они движутся; по окончании — ни одного.

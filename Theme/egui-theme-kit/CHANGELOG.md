@@ -2,6 +2,12 @@
 
 ## Не выпущено
 
+- `widgets::prof_theme`: выделение и навигация `egui-prof` (этап 3 аудита
+  UI) — `selection_fill` (выделение палитры), `selection_edge` (акцент) и
+  `cursor_line` (`ink_dim`) доведены до ≥ 3:1 на `ground` / `surface` /
+  `well` (дорожки, полоса кадров, миникарта), `flag` (`ok`, текст AA на
+  фонах панели); контраст — в `prof_bridge_maps_chrome_and_nested_themes`.
+
 - `widgets::prof_theme`: `minimap_handle` (ручки рамки окна миникарты
   `egui-prof`, этап 2 аудита UI) — акцент, сдвинутый к чернилам и
   доведённый до ≥ 3:1 на фоне миникарты; тест контраста во всех паках.

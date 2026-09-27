@@ -1,32 +1,27 @@
-//! Таблица статистики колсайтов на `egui-vtable`: окно или вся история,
-//! все потоки или один, фильтр — маской поиска. Строки пересобираются
-//! только при смене ключа `(поколение, окно, поток, маска)` и не чаще
-//! `ProfConfig::stats_throttle_ms`; ячейки пишутся в буфер таблицы без
-//! аллокаций. Выделение синхронно с таймлайном в обе стороны.
+//! Таблица статистики колсайтов на `egui-vtable`: окно, выделенный
+//! диапазон (расчёт в фоне, [`crate::range_jobs`]) или вся история, все
+//! потоки или один, фильтр — маской поиска. Строки пересчитываются только
+//! при смене ключа `(поколение, область, диапазон, поток)` и не чаще
+//! `ProfConfig::stats_throttle_ms`, смена поиска — только фильтр готовых
+//! строк; ячейки пишутся в буфер таблицы без аллокаций. Выделение
+//! синхронно с таймлайном в обе стороны.
 
 use std::cmp::Ordering;
 
-use egui::{Id, Rect, Ui, UiBuilder};
+use egui::{Id, Rect, RichText, Ui, UiBuilder};
 use egui_vtable::{
     Align, ColumnDef, RowStyle, Selection, TableConfig, TableRowCtx, TableState, virtual_table_with,
 };
 use prof_core::{Capture, ScopeStats, StatsOrder, StatsQuery, StatsScratch, TimeRange};
 
 use crate::config::ProfConfig;
-use crate::events::ProfEvents;
+use crate::events::{ProfEvents, ViewScope};
 use crate::fmt::write_duration;
+use crate::range_jobs::{Output, Slot, Task};
 use crate::recording;
 use crate::state::ProfState;
 use crate::theme::ProfTheme;
 use crate::timeline::{label_text, source_link, write_count};
-
-/// Область статистики.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Scope {
-    #[default]
-    Window,
-    History,
-}
 
 #[derive(Clone, Debug)]
 pub(crate) struct StatRow {
@@ -39,7 +34,7 @@ struct Key {
     generation: u64,
     range: Option<TimeRange>,
     thread: Option<u32>,
-    mask: u64,
+    scope: ViewScope,
 }
 
 #[derive(Debug, Default)]
@@ -48,11 +43,15 @@ pub(crate) struct StatsView {
     raw: Vec<ScopeStats>,
     scratch: StatsScratch,
     key: Option<Key>,
+    /// Маска поиска, по которой отфильтрованы строки.
+    mask: Option<u64>,
+    /// Задача статистики выделения в фоне (id).
+    pending: Option<u64>,
     last: f64,
     version: u64,
     pub table: TableState,
     cols: Vec<ColumnDef>,
-    pub scope: Scope,
+    pub scope: ViewScope,
     pub thread: Option<u32>,
     synced: Option<Option<prof_core::LocationId>>,
 }
@@ -60,6 +59,8 @@ pub(crate) struct StatsView {
 impl StatsView {
     pub fn invalidate(&mut self) {
         self.key = None;
+        self.mask = None;
+        self.pending = None;
         self.last = f64::NEG_INFINITY;
         self.synced = None;
     }
@@ -214,24 +215,28 @@ pub(crate) fn show(
     let head_h = 24.0;
     let head = Rect::from_min_max(rect.min, egui::pos2(rect.right(), rect.top() + head_h));
     ui.painter().rect_filled(head, 0.0, theme.strip_bg);
+    let busy = st.range_jobs.busy(Slot::Stats) && st.stats.pending.is_some();
     ui.scope_builder(
         UiBuilder::new().max_rect(head.shrink2(egui::vec2(6.0, 2.0))),
         |ui| {
             ui.horizontal_centered(|ui| {
                 let sv = &mut st.stats;
-                ui.selectable_value(
-                    &mut sv.scope,
-                    Scope::Window,
-                    theme.strings.scope_window.as_ref(),
-                );
-                ui.selectable_value(
-                    &mut sv.scope,
-                    Scope::History,
-                    theme.strings.scope_history.as_ref(),
-                );
-                if sv.scope == Scope::Window {
+                for (scope, label) in [
+                    (ViewScope::Window, &theme.strings.scope_window),
+                    (ViewScope::Selection, &theme.strings.scope_selection),
+                    (ViewScope::History, &theme.strings.scope_history),
+                ] {
+                    ui.selectable_value(&mut sv.scope, scope, label.as_ref());
+                }
+                if sv.scope != ViewScope::History {
                     ui.separator();
                     thread_combo(ui, id.with("stats-thread"), cap, theme, &mut sv.thread);
+                }
+                if busy {
+                    ui.separator();
+                    ui.label(
+                        RichText::new(theme.strings.computing.as_ref()).color(theme.text_weak),
+                    );
                 }
             });
         },
@@ -242,28 +247,48 @@ pub(crate) fn show(
     if st.stats.thread.is_some_and(|t| cap.lane(t).is_none()) {
         st.stats.thread = None;
     }
+    let scope = st.stats.scope;
+    let range = st.scope_range(scope);
     let key = Key {
-        generation: st.data_gen(cap, st.stats.scope == Scope::Window),
-        range: (st.stats.scope == Scope::Window).then(|| st.window()),
+        generation: st.scope_gen(cap, scope),
+        range,
         thread: st.stats.thread,
-        mask: if st.search_lower.is_empty() {
-            0
-        } else {
-            st.mask_rev
-        },
+        scope,
+    };
+    let mask = if st.search_lower.is_empty() {
+        0
+    } else {
+        st.mask_rev
     };
     let throttle = f64::from(cfg.stats_throttle_ms) / 1000.0;
+    let mut refilter = st.stats.mask != Some(mask);
     let sv = &mut st.stats;
     if sv.key != Some(key) {
         let elapsed = st.now_time - sv.last;
-        // Смена по воле пользователя (область, поток, поиск) — сразу;
+        // Смена по воле пользователя (область, поток, выделение) — сразу;
         // поток данных и следующее за хвостом окно — с троттлингом.
         let urgent = sv.key.is_none_or(|k| {
-            k.thread != key.thread || k.mask != key.mask || k.range.is_some() != key.range.is_some()
+            k.thread != key.thread
+                || k.scope != key.scope
+                || (scope == ViewScope::Selection && k.range != key.range)
         });
         if urgent || elapsed >= throttle {
-            match key.range {
-                Some(range) => {
+            sv.pending = None;
+            match (scope, range) {
+                (ViewScope::Selection, Some(range)) => {
+                    // Выделение может накрывать миллионы зон — в фоне;
+                    // таблица показывает прежние строки до результата.
+                    let task = Task::Stats {
+                        range,
+                        thread: key.thread,
+                    };
+                    sv.pending = Some(st.range_jobs.submit(ui.ctx(), cap, Slot::Stats, task));
+                }
+                (ViewScope::Selection, None) => {
+                    sv.raw.clear();
+                    refilter = true;
+                }
+                (_, Some(range)) => {
                     let q = StatsQuery {
                         range,
                         thread: key.thread,
@@ -272,36 +297,61 @@ pub(crate) fn show(
                         order: StatsOrder::SelfDesc,
                     };
                     cap.stats_into(&q, &mut sv.scratch, &mut sv.raw);
+                    refilter = true;
                 }
-                None => sv.raw = cap.history_stats(StatsOrder::SelfDesc),
-            }
-            let search = !st.search_lower.is_empty();
-            let sum: u64 = sv.raw.iter().map(|s| s.self_ns).sum::<u64>().max(1);
-            sv.rows.clear();
-            for s in &sv.raw {
-                let pass = !search
-                    || s.location
-                        .index()
-                        .and_then(|i| st.mask.get(i).copied())
-                        .unwrap_or(false);
-                if pass {
-                    sv.rows.push(StatRow {
-                        stats: s.clone(),
-                        pct: (s.self_ns as f64 / sum as f64 * 100.0) as f32,
-                    });
+                (_, None) => {
+                    sv.raw = cap.history_stats(StatsOrder::SelfDesc);
+                    refilter = true;
                 }
             }
             sv.key = Some(key);
             sv.last = st.now_time;
-            sv.version += 1;
-            sv.synced = None;
-            st.debug.stats_rebuilds += 1;
         } else {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_secs_f64(
                     (throttle - elapsed).max(0.0),
                 ));
         }
+    }
+    if let Some(id) = sv.pending
+        && let Some(Output::Stats(raw)) = st.range_jobs.take(Slot::Stats, id)
+    {
+        sv.raw = raw;
+        sv.pending = None;
+        refilter = true;
+    }
+    if refilter {
+        let search = !st.search_lower.is_empty();
+        let sum: u64 = sv.raw.iter().map(|s| s.self_ns).sum::<u64>().max(1);
+        sv.rows.clear();
+        for s in &sv.raw {
+            let pass = !search
+                || s.location
+                    .index()
+                    .and_then(|i| st.mask.get(i).copied())
+                    .unwrap_or(false);
+            if pass {
+                sv.rows.push(StatRow {
+                    stats: s.clone(),
+                    pct: (s.self_ns as f64 / sum as f64 * 100.0) as f32,
+                });
+            }
+        }
+        sv.mask = Some(mask);
+        sv.version += 1;
+        sv.synced = None;
+        st.debug.stats_rebuilds += 1;
+    }
+    if scope == ViewScope::Selection && range.is_none() {
+        // Выделения нет — подсказка, как выделить.
+        ui.painter().text(
+            body.center(),
+            egui::Align2::CENTER_CENTER,
+            theme.strings.no_selection.as_ref(),
+            theme.font_ui.clone(),
+            theme.text_weak,
+        );
+        return;
     }
     let sv = &mut st.stats;
     if sv.cols.is_empty() || columns_stale(&sv.cols, theme) {

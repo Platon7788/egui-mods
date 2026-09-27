@@ -1534,3 +1534,22 @@ VectRE `stage-quality-hardening`) перешёл на `drag_rows` / `accept_drop
 (`frame_bar_drag: FrameBarDrag::Select`). `ProfEvents::window_changed`
 сообщает окно, к которому идёт камера (`ProfState::window_target`);
 `window()` во время анимации — промежуточное.
+
+**Этап 3 (выделение и навигация), 2026-09-27.** Четыре смены умолчаний,
+каждая — одним полем `ProfConfig`: Shift+перетаскивание и перетаскивание
+по линейке выделяют диапазон времени (было — сдвиг; `range_select:
+false`); средняя кнопка и Ctrl+перетаскивание — масштаб рамкой (было —
+сдвиг; `zoom_box: false`); подписи линейки — время от начала записи
+(были смещения от метки; `ruler_mode: RulerMode::Offsets`); шаги колеса /
+сдвига / клавиш пишутся в историю окон слиянием серии в одну запись
+(`coalesce_history_ms: 0.0` — как раньше, только переходы). Новое без
+переключателей: двойной клик по пустому месту — отдалить ×4, `[` / `]`,
+Home, Z, M (флажки), F3, «?» (справка), общий курсор времени, ◀ ▶ на
+панели. Новое в API: `ProfState::selection` / `set_selection` /
+`fit_selection`, `flags` / `add_flag` / `set_flags` (флажки живут в
+состоянии панели — сохранять их VectRE, если нужно, по
+`ProfEvents::flags_changed`), `hover_time`, `set_ruler_mode`,
+`set_stats_scope` / `set_flame_scope` / `set_tree_scope` (`ViewScope`),
+`search_step` / `search_counter`, `can_navigate`; события
+`selection_changed`, `flags_changed`; цвета темы `selection_fill`,
+`selection_edge`, `flag`, `cursor_line` (мост `prof_theme` задаёт).

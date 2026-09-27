@@ -55,8 +55,8 @@ use prof_core::{
 };
 
 use crate::camera::{Wheel, consume_scroll, drag_step};
-use crate::config::{PlotScale, ProfConfig, WheelMode};
-use crate::events::{ProfEvents, ProfView, SourceLink};
+use crate::config::{PlotScale, ProfConfig, RulerMode, WheelMode};
+use crate::events::{ProfEvents, ProfView, SourceLink, ViewScope};
 use crate::fmt::{nice_step, tick_unit, write_duration, write_offset, write_timestamp};
 use crate::state::{Hit, LabelCache, LocInfo, ProfState, take_mesh};
 use crate::theme::ProfTheme;
@@ -76,6 +76,25 @@ const KEY_RAMP_S: f64 = 0.5;
 /// зон рисуется цепочкой пачек, и клик по пачке приближает в десятки раз,
 /// а не ко всему окну.
 const MAX_RUN_PX: f32 = 24.0;
+
+/// Новых абсолютных подписей линейки, раскладываемых целиком за кадр,
+/// пока окно едет (остальные — из галлей символов, см. `ruler_and_grid`).
+const MAX_NEW_LABELS: usize = 1;
+/// Флажок на линейке ловит клик ближе стольких пикселей.
+const FLAG_GRAB: f32 = 6.0;
+/// Рамка масштаба уже стольких пикселей — не масштаб (случайный жест).
+const MIN_BOX_PX: f32 = 4.0;
+
+/// Жест перетаскивания таймлайна (выбирается в начале касания).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) enum Gesture {
+    /// Сдвиг окна (и дорожек), бросок.
+    Pan,
+    /// Выделение диапазона от момента нажатия `t0`.
+    Select { t0: f64 },
+    /// Рамка масштаба от момента нажатия `t0`.
+    ZoomBox { t0: f64 },
+}
 
 /// Дорожка памяти: сумма пулов или один пул.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -127,6 +146,18 @@ pub(crate) struct TimelineCache {
     ticks: Vec<Option<Arc<Galley>>>,
     tick_key: (u64, usize),
     anchor: Option<(u64, Arc<Galley>)>,
+    /// Абсолютные подписи линейки целиком по номеру отметки (`t / шаг`);
+    /// ключ — шаг, режим, единица, база стенных часов.
+    abs_ticks: HashMap<i64, Arc<Galley>>,
+    abs_key: (u64, u8, bool, i128),
+    /// Окно прошлого кадра (стоит ли окно).
+    abs_window: (f64, f64),
+    /// Галлеи отдельных символов абсолютных подписей линейки.
+    glyphs: GlyphCache,
+    /// Буфер текста подписи.
+    label_buf: String,
+    /// Фигуры подписей из символов за кадр (буфер).
+    glyph_shapes: Vec<Shape>,
     frame_labels: HashMap<u64, Arc<Galley>>,
     /// Устойчивые шкалы дорожек памяти и графиков.
     mem_scales: HashMap<MemRow, YScale>,
@@ -268,6 +299,17 @@ pub(crate) fn show(
     // ── Раскладка строк (в координатах содержимого) ────────────────────
     let total_h = layout_rows(cap, cfg, st);
     let max_scroll = (total_h - body.height()).max(0.0);
+    // Переход к зоне (поиск ▲▼): её строка — в видимой части дорожек.
+    if let Some((tid, depth)) = st.scroll_to.take()
+        && let Some(row) = st.timeline.rows.iter().find(|r| r.thread == Some(tid))
+    {
+        let y = row.top + cfg.lane_header_h + f32::from(depth) * cfg.row_h;
+        if y - cfg.lane_header_h < st.scroll_y {
+            st.scroll_y = y - cfg.lane_header_h;
+        } else if y + cfg.row_h > st.scroll_y + body.height() {
+            st.scroll_y = y + cfg.row_h - body.height() + 4.0;
+        }
+    }
 
     // ── Ввод ────────────────────────────────────────────────────────────
     let area = Rect::from_min_max(rect.min, pos2(body.right(), rect.bottom()));
@@ -280,7 +322,7 @@ pub(crate) fn show(
         )
     });
     let window_before = st.cam.goal();
-    handle_input(ui, &resp, body, cfg, st);
+    handle_input(ui, &resp, body, cfg, st, ev);
     st.debug.mem_scale = 0;
     st.scroll_y = st.scroll_y.clamp(0.0, max_scroll);
     scrollbar(ui, id, sb, body, total_h, theme, st);
@@ -370,6 +412,16 @@ pub(crate) fn show(
     body_painter.set(mesh_idx, Shape::mesh(Arc::clone(&mesh_arc)));
     st.timeline.mesh = Some(mesh_arc);
     frame_markers(&body_painter, body, &xf, cap, theme, st, true);
+    // Линейка под курсором — флажки и меню линейки.
+    if st.hover.is_none()
+        && !resp.dragged()
+        && let Some(p) = resp.hover_pos()
+        && ruler.contains(p)
+        && p.x <= body.right()
+    {
+        st.hover = Some(Hit::Ruler { t: xf.t_ceil(p.x) });
+    }
+    overlays(&painter, ruler, body, &xf, cap, cfg, theme, st);
 
     if cap.is_empty() {
         painter.text(
@@ -393,7 +445,7 @@ pub(crate) fn show(
     live_overlay(ui, id, body, cap, cfg, theme, st, ev);
 
     // ── Клики, подсказки, меню ─────────────────────────────────────────
-    handle_clicks(ui, &resp, cap, cfg, theme, st, ev);
+    handle_clicks(ui, &resp, body, cap, cfg, theme, st, ev);
 }
 
 /// Раскладка строк в координатах содержимого; возвращает высоту.
@@ -452,7 +504,15 @@ fn layout_rows(cap: &Capture, cfg: &ProfConfig, st: &mut ProfState) -> f32 {
     y
 }
 
-fn handle_input(ui: &Ui, resp: &egui::Response, body: Rect, cfg: &ProfConfig, st: &mut ProfState) {
+#[allow(clippy::too_many_lines)]
+fn handle_input(
+    ui: &Ui,
+    resp: &egui::Response,
+    body: Rect,
+    cfg: &ProfConfig,
+    st: &mut ProfState,
+    ev: &mut ProfEvents,
+) {
     let width = body.width().max(1.0);
     let p = st.cam_params;
     let pointer = ui.input(|i| i.pointer.hover_pos());
@@ -476,6 +536,10 @@ fn handle_input(ui: &Ui, resp: &egui::Response, body: Rect, cfg: &ProfConfig, st
         if cfg.wheel_mode == WheelMode::Zoom {
             factor *= (-f64::from(wheel.plain_y) * f64::from(cfg.wheel_zoom_speed)).exp();
         }
+        if wheel.pan_x != 0.0 || (factor - 1.0).abs() > 1e-9 {
+            // Серия шагов колеса — одна запись истории окон.
+            st.nav_step(cfg);
+        }
         if wheel.pan_x != 0.0 {
             let d = -f64::from(wheel.pan_x) / f64::from(width) * st.cam.span;
             st.pan(d, wheel.pan_animated());
@@ -493,23 +557,114 @@ fn handle_input(ui: &Ui, resp: &egui::Response, body: Rect, cfg: &ProfConfig, st
         }
     }
 
+    // Жест перетаскивания — по кнопке, модификаторам и месту нажатия:
+    // рамка масштаба (средняя кнопка, Ctrl), выделение диапазона (Shift,
+    // линейка), иначе сдвиг.
+    let t_at = |st: &ProfState, x: f32| {
+        let x = x.clamp(body.left(), body.right());
+        st.cam.start + f64::from((x - body.left()) / width) * st.cam.span
+    };
+    if resp.drag_started() {
+        let origin = ui
+            .input(|i| i.pointer.press_origin())
+            .or_else(|| resp.interact_pointer_pos());
+        let mods = ui.input(|i| i.modifiers);
+        let t0 = origin.map_or(st.cam.start, |o| t_at(st, o.x));
+        let on_ruler = origin.is_some_and(|o| o.y < body.top());
+        let middle = resp.dragged_by(PointerButton::Middle);
+        st.gesture = Some(if cfg.zoom_box && (middle || mods.ctrl || mods.command) {
+            Gesture::ZoomBox { t0 }
+        } else if cfg.range_select && !middle && (mods.shift || on_ruler) {
+            Gesture::Select { t0 }
+        } else {
+            Gesture::Pan
+        });
+        if st.gesture == Some(Gesture::Pan) {
+            st.nav_step(cfg);
+        }
+    }
     let dragging =
         resp.dragged_by(PointerButton::Primary) || resp.dragged_by(PointerButton::Middle);
-    if dragging {
-        let d = drag_step(ui, resp);
-        if d.x != 0.0 {
-            st.pan(-f64::from(d.x) / f64::from(width) * st.cam.span, false);
+    let at = resp.interact_pointer_pos();
+    match st.gesture {
+        Some(Gesture::Select { t0 }) if dragging => {
+            if let Some(p) = at {
+                let t = t_at(st, p.x);
+                let (a, b) = (t0.min(t).max(0.0), t0.max(t).max(0.0));
+                let (a, b) = (a.floor() as u64, b.ceil() as u64);
+                st.set_selection(Some(TimeRange::new(a, b.max(a + 1))));
+                if cfg.live && cfg.detach_on_select {
+                    st.detach();
+                }
+            }
+            ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
         }
-        st.scroll_y -= d.y;
-        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+        Some(Gesture::ZoomBox { t0 }) if dragging => {
+            if let Some(p) = at {
+                let t = t_at(st, p.x);
+                st.zoom_box = Some((t0.min(t), t0.max(t)));
+            }
+            ui.ctx().set_cursor_icon(CursorIcon::ZoomIn);
+        }
+        _ if dragging => {
+            let d = drag_step(ui, resp);
+            if d.x != 0.0 {
+                st.pan(-f64::from(d.x) / f64::from(width) * st.cam.span, false);
+            }
+            st.scroll_y -= d.y;
+            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+        }
+        _ => {}
     }
     if resp.drag_stopped_by(PointerButton::Primary) || resp.drag_stopped_by(PointerButton::Middle) {
-        // Бросок: скорость отпускания; иначе — мягкая граница.
-        let v = ui.input(|i| i.pointer.velocity()).x;
-        st.cam.fling(v, width, &p);
+        match st.gesture.take() {
+            Some(Gesture::ZoomBox { .. }) => {
+                if let Some((a, b)) = st.zoom_box.take()
+                    && ((b - a) / st.cam.span * f64::from(width)) as f32 >= MIN_BOX_PX
+                {
+                    st.fit_raw(a.max(0.0) as u64, b.max(0.0).ceil() as u64, 0.0);
+                    ev.window_changed = Some(st.window_target());
+                }
+            }
+            Some(Gesture::Select { .. }) => {}
+            Some(Gesture::Pan) | None => {
+                // Бросок: скорость отпускания; иначе — мягкая граница.
+                let v = ui.input(|i| i.pointer.velocity()).x;
+                st.cam.fling(v, width, &p);
+            }
+        }
     }
     if resp.clicked() || resp.drag_started() {
         resp.request_focus();
+    }
+    if resp.has_focus() {
+        // Стрелки — сдвиг и масштаб окна, а не переход фокуса к соседним
+        // виджетам панели (кнопки над таймлайном). Фильтр действует со
+        // следующего кадра после получения фокуса; в этом кадре переход,
+        // уже назначенный egui, отменяется.
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                resp.id,
+                egui::EventFilter {
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    ..egui::EventFilter::default()
+                },
+            );
+        });
+        let arrow = ui.input(|i| {
+            [
+                Key::ArrowUp,
+                Key::ArrowDown,
+                Key::ArrowLeft,
+                Key::ArrowRight,
+            ]
+            .iter()
+            .any(|&k| i.key_pressed(k))
+        });
+        if arrow {
+            ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+        }
     }
     // Кнопки мыши «назад/вперёд» — история окон.
     if resp.clicked_by(PointerButton::Extra1) {
@@ -537,9 +692,6 @@ fn handle_input(ui: &Ui, resp: &egui::Response, body: Rect, cfg: &ProfConfig, st
     if fwd {
         st.navigate(false);
     }
-    if cfg.live && ui.input(|i| i.key_pressed(Key::End)) {
-        st.go_live();
-    }
     let (dt, w, s, a, d, left, right, up, down) = ui.input(|i| {
         (
             i.stable_dt.clamp(0.0, 0.1),
@@ -554,6 +706,10 @@ fn handle_input(ui: &Ui, resp: &egui::Response, body: Rect, cfg: &ProfConfig, st
         )
     });
     let dt = f64::from(dt);
+    if w != s || a != d || left || right || up || down {
+        // Серия шагов клавишами — одна запись истории окон.
+        st.nav_step(cfg);
+    }
     // W/S/A/D (как в Tracy) — с разгоном: ×1 … ×4 за полсекунды
     // удержания.
     let mut held = false;
@@ -657,18 +813,40 @@ fn ruler_and_grid(
     let min_step = xf.span / f64::from(xf.width) * f64::from(cfg.min_tick_px);
     let step = nice_step(min_step);
     let unit = tick_unit(step);
-    let key = (step.to_bits(), unit.decimals);
+    let clock = RulerClock::of(cap, cfg, st);
     let tl = &mut st.timeline;
+    let key = (step.to_bits(), unit.decimals);
     if tl.tick_key != key {
         tl.tick_key = key;
         tl.ticks.clear();
     }
+    let big = clock.big(xf);
+    // Абсолютные подписи — из галлей отдельных символов (кэш по символу):
+    // при сдвиге окна новые отметки не раскладывают текст заново.
+    let stale = tl.glyphs.validate(painter, &theme.font_small);
+    let abs_key = (step.to_bits(), clock.mode as u8, big, clock.base());
+    if stale || tl.abs_key != abs_key || tl.abs_ticks.len() > 256 {
+        // Шаг, режим или атлас сменились — подписи заново.
+        tl.abs_key = abs_key;
+        tl.abs_ticks.clear();
+    }
+    // Окно стоит — недостающие подписи раскладываются все (разово, дальше
+    // из кэша); окно едет — не больше `MAX_NEW_LABELS` за кадр.
+    let moved = tl.abs_window != (xf.start, xf.span);
+    tl.abs_window = (xf.start, xf.span);
+    let max_new = if moved { MAX_NEW_LABELS } else { usize::MAX };
+    let mut new_labels = 0;
+    let mut buf = std::mem::take(&mut tl.label_buf);
+    let mut glyph_shapes = std::mem::take(&mut tl.glyph_shapes);
     let anchor = (xf.start / step).floor() * step;
     let px_step = step / xf.span * f64::from(xf.width);
     let minor = if px_step >= 40.0 { 5 } else { 1 };
     let right = f64::from(ruler.right());
     let grid = Stroke::new(1.0, theme.grid);
     let tick = Stroke::new(1.0, theme.ruler_tick);
+    let label_y = |g: &Galley| ruler.top() + (ruler.height() - 9.0) / 2.0 - line_center_y(g);
+    // Правый край последней подписи: подписи не наползают друг на друга.
+    let mut last_right = f32::NEG_INFINITY;
     let mut k = 0usize;
     loop {
         let t = anchor + k as f64 * step;
@@ -685,23 +863,79 @@ fn ruler_and_grid(
         if x >= ruler.left() {
             painter.vline(x, (ruler.bottom() - 9.0)..=ruler.bottom(), tick);
             painter.with_clip_rect(body).vline(x, body.y_range(), grid);
-            if k > 0 {
-                while tl.ticks.len() <= k {
-                    tl.ticks.push(None);
+            if clock.mode == RulerMode::Offsets {
+                if k > 0 {
+                    while tl.ticks.len() <= k {
+                        tl.ticks.push(None);
+                    }
+                    let g = tl.ticks[k].get_or_insert_with(|| {
+                        let mut s = String::new();
+                        write_offset(&mut s, k as f64 * step, unit);
+                        painter.layout_no_wrap(s, theme.font_small.clone(), Color32::PLACEHOLDER)
+                    });
+                    let g = Arc::clone(g);
+                    if x + 3.0 + g.size().x < ruler.right() {
+                        let y = label_y(&g);
+                        painter.galley(pos2(x + 3.0, y), g, theme.ruler_text);
+                    }
                 }
-                let g = tl.ticks[k].get_or_insert_with(|| {
-                    let mut s = String::new();
-                    write_offset(&mut s, k as f64 * step, unit);
-                    painter.layout_no_wrap(s, theme.font_small.clone(), Color32::PLACEHOLDER)
-                });
-                let g = Arc::clone(g);
-                if x + 3.0 + g.size().x < ruler.right() {
-                    let y = ruler.top() + (ruler.height() - 9.0) / 2.0 - line_center_y(&g);
-                    painter.galley(pos2(x + 3.0, y), g, theme.ruler_text);
+            } else {
+                // Номер отметки на оси — подпись не зависит от окна: целая
+                // галлея из кэша; новых подписей за кадр раскладывается не
+                // больше `MAX_NEW_LABELS`, остальные (скачок окна) — из
+                // галлей символов, без раскладки текста.
+                let n = (t / step).round();
+                let key = n as i64;
+                let cached = match tl.abs_ticks.get(&key) {
+                    Some(g) => Some(Arc::clone(g)),
+                    None if new_labels < max_new => {
+                        new_labels += 1;
+                        let mut s = String::new();
+                        clock.write(&mut s, n * step, step, big);
+                        let g = painter.layout_no_wrap(
+                            s,
+                            theme.font_small.clone(),
+                            Color32::PLACEHOLDER,
+                        );
+                        tl.abs_ticks.insert(key, Arc::clone(&g));
+                        Some(g)
+                    }
+                    None => None,
+                };
+                if let Some(g) = cached {
+                    if x + 3.0 + g.size().x < ruler.right() && x + 3.0 >= last_right + 6.0 {
+                        last_right = x + 3.0 + g.size().x;
+                        let y = label_y(&g);
+                        painter.galley(pos2(x + 3.0, y), g, theme.ruler_text);
+                    }
+                    k += 1;
+                    continue;
+                }
+                buf.clear();
+                clock.write(&mut buf, n * step, step, big);
+                let w = tl.glyphs.width(painter, &theme.font_small, &buf);
+                if x + 3.0 + w < ruler.right() && x + 3.0 >= last_right + 6.0 {
+                    last_right = x + 3.0 + w;
+                    let y = label_y(tl.glyphs.get(painter, &theme.font_small, '0'));
+                    tl.glyphs.shapes(
+                        painter,
+                        &theme.font_small,
+                        &buf,
+                        x + 3.0,
+                        y,
+                        theme.ruler_text,
+                        &mut glyph_shapes,
+                    );
                 }
             }
         }
         k += 1;
+    }
+    tl.label_buf = buf;
+    painter.extend(glyph_shapes.drain(..));
+    tl.glyph_shapes = glyph_shapes;
+    if clock.mode != RulerMode::Offsets {
+        return;
     }
     // Абсолютное начало отсчёта подписей — слева.
     let anchor_ns = anchor.max(0.0) as u64;
@@ -720,6 +954,155 @@ fn ruler_and_grid(
     painter.rect_filled(r, 0.0, theme.ruler_bg);
     let y = r.center().y - line_center_y(&g);
     painter.galley(pos2(r.left() + 4.0, y), g, theme.frame_label);
+}
+
+/// Галлеи отдельных символов (подписи линейки из символов): ASCII — по
+/// индексу, прочие (`µ`, `–`) — по символу; сбрасываются вместе с
+/// атласом глифов, шрифтом и масштабом.
+#[derive(Debug, Default)]
+pub(crate) struct GlyphCache {
+    check: LabelCache,
+    ascii: Vec<Option<Arc<Galley>>>,
+    other: HashMap<char, Arc<Galley>>,
+}
+
+impl GlyphCache {
+    /// Сверить с атласом и шрифтом; `true` — кэш сброшен.
+    fn validate(&mut self, painter: &egui::Painter, font: &egui::FontId) -> bool {
+        let stale = self.check.validate(painter, font, usize::MAX) || self.ascii.is_empty();
+        if stale {
+            self.ascii.clear();
+            self.ascii.resize(128, None);
+            self.other.clear();
+        }
+        stale
+    }
+
+    fn get(&mut self, painter: &egui::Painter, font: &egui::FontId, c: char) -> &Arc<Galley> {
+        let make = || painter.layout_no_wrap(c.to_string(), font.clone(), Color32::PLACEHOLDER);
+        match usize::try_from(u32::from(c)).ok().filter(|&i| i < 128) {
+            Some(i) => self.ascii[i].get_or_insert_with(make),
+            None => self.other.entry(c).or_insert_with(make),
+        }
+    }
+
+    /// Ширина текста, px.
+    fn width(&mut self, painter: &egui::Painter, font: &egui::FontId, text: &str) -> f32 {
+        text.chars()
+            .map(|c| self.get(painter, font, c).size().x)
+            .sum()
+    }
+
+    /// Фигуры текста с левого края `x` на высоте `y` — в `out` (все
+    /// символы одного шрифта — одна строка; пробелы не рисуются). Фигуры
+    /// кадра отдаются художнику одной пачкой (`Painter::extend`).
+    fn shapes(
+        &mut self,
+        painter: &egui::Painter,
+        font: &egui::FontId,
+        text: &str,
+        mut x: f32,
+        y: f32,
+        color: Color32,
+        out: &mut Vec<Shape>,
+    ) {
+        for c in text.chars() {
+            let g = self.get(painter, font, c);
+            let w = g.size().x;
+            if c != ' ' {
+                out.push(Shape::galley(pos2(x, y), Arc::clone(g), color));
+            }
+            x += w;
+        }
+    }
+}
+
+/// Часы линейки: режим подписей и база стенных часов.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct RulerClock {
+    pub mode: RulerMode,
+    /// Стенные часы: настенное время нуля оси, нс от UNIX-эпохи, и сдвиг
+    /// от UTC, мин.
+    wall: Option<(u64, i32)>,
+}
+
+impl RulerClock {
+    /// Режим панели (меню линейки) или конфига; стенные часы без
+    /// настенного времени записи — время от начала.
+    pub fn of(cap: &Capture, cfg: &ProfConfig, st: &ProfState) -> Self {
+        let mode = st.ruler_mode.unwrap_or(cfg.ruler_mode);
+        let wall = cap
+            .info()
+            .map(|i| i.wall_unix_ns)
+            .filter(|&w| w > 0)
+            .map(|w| (w, cfg.wall_clock_utc_offset_min));
+        match (mode, wall) {
+            (RulerMode::WallClock, None) => Self {
+                mode: RulerMode::FromStart,
+                wall: None,
+            },
+            _ => Self { mode, wall },
+        }
+    }
+
+    /// Ключ базы (для кэша подписей).
+    fn base(&self) -> i128 {
+        match (self.mode, self.wall) {
+            (RulerMode::WallClock, Some((w, off))) => {
+                i128::from(w) + i128::from(off) * 60_000_000_000
+            }
+            _ => 0,
+        }
+    }
+
+    /// Подписи окна в секундах (иначе — в единицах шага).
+    pub fn big(&self, xf: &Xf) -> bool {
+        xf.start.abs().max((xf.start + xf.span).abs()) >= 1e9
+    }
+
+    /// Дописать момент `t` (нс оси захвата) с точностью шага `step`:
+    /// время от начала записи (ноль оси) — `12.34 s` / `250 ms`, стенные
+    /// часы — `14:03:12.25`. Смещения — как время от начала.
+    pub fn write(&self, out: &mut String, t: f64, step: f64, big: bool) {
+        if let (RulerMode::WallClock, Some(_)) = (self.mode, self.wall) {
+            let ns = self.base() + t.round() as i128;
+            let tod = ns.rem_euclid(86_400_000_000_000) as u64;
+            let d = frac_digits(step);
+            let div = 10u64.pow(9 - d as u32);
+            let units = tod / div;
+            let per_sec = 10u64.pow(d as u32);
+            let secs = units / per_sec;
+            let _ = write!(
+                out,
+                "{:02}:{:02}:{:02}",
+                secs / 3600,
+                (secs / 60) % 60,
+                secs % 60
+            );
+            if d > 0 {
+                let _ = write!(out, ".{:0d$}", units % per_sec);
+            }
+            return;
+        }
+        if big {
+            let d = frac_digits(step);
+            let _ = write!(out, "{:.d$} s", t / 1e9);
+        } else {
+            let u = tick_unit(step);
+            let _ = write!(out, "{:.d$} {}", t / u.div, u.suffix, d = u.decimals);
+        }
+    }
+}
+
+/// Знаков после запятой в секундах для шага `step_ns` (0…9).
+fn frac_digits(step_ns: f64) -> usize {
+    if !step_ns.is_finite() || step_ns >= 1e9 * (1.0 - 1e-9) {
+        0
+    } else {
+        (-(step_ns.max(1.0) / 1e9).log10() - 1e-9)
+            .ceil()
+            .clamp(0.0, 9.0) as usize
+    }
 }
 
 /// Разрывы «история отсоединена» (`LiveCollector::detach`, аннотация
@@ -1827,9 +2210,11 @@ impl std::fmt::Display for Compact {
 
 // ── Клики, подсказки, меню ─────────────────────────────────────────────
 
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn handle_clicks(
     ui: &Ui,
     resp: &egui::Response,
+    body: Rect,
     cap: &Capture,
     cfg: &ProfConfig,
     theme: &ProfTheme,
@@ -1837,6 +2222,11 @@ fn handle_clicks(
     ev: &mut ProfEvents,
 ) {
     let hover = st.hover;
+    // Момент под курсором (двойной клик по выделению или пустому месту).
+    let pointer_t = resp
+        .interact_pointer_pos()
+        .or_else(|| resp.hover_pos())
+        .and_then(|p| st.time_at_x(p.x));
     if resp.clicked() {
         match hover {
             Some(Hit::Zone { zone, .. }) => {
@@ -1855,39 +2245,359 @@ fn handle_clicks(
                 let c = st.lane(thread).is_some_and(|p| p.collapsed);
                 st.set_lane_collapsed(thread, !c);
             }
+            Some(Hit::Ruler { .. }) => {
+                // Клик по флажку — к нему.
+                if let Some(i) = flag_at(st, resp, body) {
+                    st.go_to_flag(i);
+                    ev.window_changed = Some(st.window_target());
+                }
+            }
             Some(Hit::Message { .. } | Hit::Memory { .. }) => {}
             None => st.pick_zone(None, None, ev),
         }
     }
-    if resp.double_clicked()
-        && let Some(Hit::Zone { zone, .. }) = hover
-        && let Some((_, z)) = cap.find(zone)
-    {
-        st.fit(z.start_ns, z.end_or(cap.end_ns()), 0.05, cfg);
-        ev.window_changed = Some(st.window_target());
+    if resp.double_clicked() {
+        let in_selection = st
+            .selection
+            .zip(pointer_t)
+            .is_some_and(|(r, t)| t >= r.start_ns as f64 && t <= r.end_ns as f64);
+        match hover {
+            Some(Hit::Zone { zone, .. }) => {
+                if let Some((_, z)) = cap.find(zone) {
+                    st.fit(z.start_ns, z.end_or(cap.end_ns()), 0.05, cfg);
+                    ev.window_changed = Some(st.window_target());
+                }
+            }
+            Some(Hit::Run { .. } | Hit::LaneHeader { .. } | Hit::Message { .. }) => {}
+            _ if in_selection => {
+                st.fit_selection();
+                ev.window_changed = Some(st.window_target());
+            }
+            None | Some(Hit::Ruler { .. }) => {
+                // Пустое место — отдалить в 4 раза вокруг курсора.
+                let frac = pointer_t.map_or(0.5, |t| {
+                    let (s, l) = (st.cam.start, st.cam.span);
+                    ((t - s) / l).clamp(0.0, 1.0)
+                });
+                st.remember();
+                st.zoom_at_frac(4.0, frac);
+                ev.window_changed = Some(st.window_target());
+            }
+            Some(_) => {}
+        }
     }
     let keys =
         resp.has_focus() || (resp.contains_pointer() && !ui.ctx().egui_wants_keyboard_input());
     if keys {
-        let (f, esc) = ui.input(|i| (i.key_pressed(Key::F), i.key_pressed(Key::Escape)));
-        if f && let Some(zone) = st.selected_zone
-            && let Some((_, z)) = cap.find(zone)
-        {
-            st.fit(z.start_ns, z.end_or(cap.end_ns()), 0.05, cfg);
-            ev.window_changed = Some(st.window_target());
-        }
-        if esc {
-            st.pick_zone(None, None, ev);
-        }
+        timeline_keys(ui, cap, cfg, st, ev);
     }
     if resp.secondary_clicked() {
         st.menu_target = hover;
     }
-    if hover.is_some() && !resp.dragged() {
+    if hover.is_some_and(|h| !matches!(h, Hit::Ruler { .. })) && !resp.dragged() {
         let resp = resp.clone();
         let _ = resp.on_hover_ui_at_pointer(|ui| tooltip(ui, cap, theme, st));
     }
     let _ = resp.context_menu(|ui| context_menu(ui, cap, cfg, theme, st, ev));
+}
+
+/// Флажок под курсором на линейке (ближе [`FLAG_GRAB`] px).
+fn flag_at(st: &ProfState, resp: &egui::Response, body: Rect) -> Option<usize> {
+    let p = resp.interact_pointer_pos().or_else(|| resp.hover_pos())?;
+    let (s, l) = (st.cam.start, st.cam.span);
+    let w = f64::from(body.width().max(1.0));
+    st.flags
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            let x = body.left() + ((f.time_ns as f64 - s) / l * w) as f32;
+            (i, (x - p.x).abs())
+        })
+        .filter(|&(_, d)| d <= FLAG_GRAB)
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(i, _)| i)
+}
+
+/// Клавиши таймлайна (фокус или курсор над ним): F, Esc, Home/End,
+/// `[`/`]`, M, Z, F3.
+fn timeline_keys(
+    ui: &Ui,
+    cap: &Capture,
+    cfg: &ProfConfig,
+    st: &mut ProfState,
+    ev: &mut ProfEvents,
+) {
+    let (f, esc, home, end, prev, next, m, z, f3, shift) = ui.input(|i| {
+        (
+            i.key_pressed(Key::F),
+            i.key_pressed(Key::Escape),
+            i.key_pressed(Key::Home),
+            i.key_pressed(Key::End),
+            i.key_pressed(Key::OpenBracket),
+            i.key_pressed(Key::CloseBracket),
+            i.key_pressed(Key::M) && !i.modifiers.any(),
+            i.key_pressed(Key::Z) && !i.modifiers.any(),
+            i.key_pressed(Key::F3),
+            key_press(i, Key::F3).is_some_and(|m| m.shift) || i.modifiers.shift,
+        )
+    });
+    if f {
+        if let Some(zone) = st.selected_zone
+            && let Some((_, z)) = cap.find(zone)
+        {
+            st.fit(z.start_ns, z.end_or(cap.end_ns()), 0.05, cfg);
+            ev.window_changed = Some(st.window_target());
+        } else if st.fit_selection() {
+            ev.window_changed = Some(st.window_target());
+        }
+    }
+    if esc {
+        st.pick_zone(None, None, ev);
+        st.set_selection(None);
+        st.gesture = None;
+        st.zoom_box = None;
+    }
+    if home && !cap.is_empty() {
+        let span = st.cam.goal().1;
+        st.center_on(cap.start_ns() as f64 + span / 2.0);
+        ev.window_changed = Some(st.window_target());
+    }
+    if end && !cap.is_empty() {
+        if cfg.live {
+            st.go_live();
+        } else {
+            let span = st.cam.goal().1;
+            st.center_on(cap.end_ns() as f64 - span / 2.0);
+            ev.window_changed = Some(st.window_target());
+        }
+    }
+    if prev || next {
+        step_frame(cap, cfg, st, ev, if next { 1 } else { -1 });
+    }
+    if m {
+        let t = st
+            .hover_time
+            .unwrap_or_else(|| st.cam.start + st.cam.span / 2.0)
+            .max(0.0);
+        st.add_flag(t.round() as u64, String::new());
+    }
+    if z && !cap.is_empty() {
+        st.fit(cap.start_ns(), cap.end_ns(), 0.0, cfg);
+        ev.window_changed = Some(st.window_target());
+    }
+    if f3 && crate::search_nav::step(cap, st, ev, !shift).is_some() {
+        ev.window_changed = Some(st.window_target());
+    }
+}
+
+/// Модификаторы нажатия клавиши `key` в этом кадре — из самого события
+/// (как их прислал бэкенд вместе с клавишей); `None` — не нажата.
+pub(crate) fn key_press(i: &egui::InputState, key: Key) -> Option<egui::Modifiers> {
+    i.events.iter().find_map(|e| match e {
+        egui::Event::Key {
+            key: k,
+            pressed: true,
+            modifiers,
+            ..
+        } if *k == key => Some(*modifiers),
+        _ => None,
+    })
+}
+
+/// Предыдущий (`dir < 0`) или следующий кадр выбранного набора: окно —
+/// кадр. От окна, равного кадру, — соседний; иначе — кадр посередине
+/// окна.
+fn step_frame(cap: &Capture, cfg: &ProfConfig, st: &mut ProfState, ev: &mut ProfEvents, dir: i64) {
+    let Some(fs) = st.frames_of(cap).filter(|f| !f.is_empty()) else {
+        return;
+    };
+    let n = fs.len();
+    let (s, l) = st.cam.goal();
+    let mid = (s + l / 2.0).max(0.0) as u64;
+    let target = match fs.index_at(mid) {
+        Some(i) => {
+            let f = fs.frame(i).unwrap_or(TimeRange::new(0, 1));
+            let tol = (f.len() as f64 * 0.01).max(1.0);
+            let exact = (s - f.start_ns as f64).abs() <= tol && (l - f.len() as f64).abs() <= tol;
+            if exact { i as i64 + dir } else { i as i64 }
+        }
+        None => {
+            let from = fs.range_in(TimeRange::new(mid, mid + 1)).start as i64;
+            if dir > 0 { from } else { from - 1 }
+        }
+    };
+    let Ok(i) = usize::try_from(target.clamp(0, n as i64 - 1)) else {
+        return;
+    };
+    let Some(f) = fs.frame(i) else { return };
+    let number = fs.frame_number(i);
+    st.frames.select(number, number);
+    ev.frame_selected = Some(number);
+    st.fit(f.start_ns, f.end_ns, 0.0, cfg);
+    ev.window_changed = Some(st.window_target());
+}
+
+/// Поверх дорожек и линейки: флажки, выделенный диапазон с измерением,
+/// рамка масштаба, общий курсор времени с подписью на линейке.
+#[allow(clippy::too_many_arguments)]
+fn overlays(
+    painter: &egui::Painter,
+    ruler: Rect,
+    body: Rect,
+    xf: &Xf,
+    cap: &Capture,
+    cfg: &ProfConfig,
+    theme: &ProfTheme,
+    st: &mut ProfState,
+) {
+    let bp = painter.with_clip_rect(body);
+    let rp = painter.with_clip_rect(ruler);
+    let clock = RulerClock::of(cap, cfg, st);
+    let big = clock.big(xf);
+    // Точность подписей моментов — на разряд мельче шага линейки.
+    let fine = nice_step(xf.span / f64::from(xf.width) * f64::from(cfg.min_tick_px)) / 10.0;
+    let small =
+        |s: String| painter.layout_no_wrap(s, theme.font_small.clone(), Color32::PLACEHOLDER);
+    let visible = |x: f32| x >= body.left() - 1.0 && x <= body.right() + 1.0;
+
+    // Флажки: линия через дорожки, значок и подпись на линейке.
+    let flag_line = Stroke::new(1.0, egui_mods_core::color::with_alpha(theme.flag, 120));
+    for f in &st.flags {
+        let x = xf.x(f.time_ns);
+        if !visible(x) {
+            continue;
+        }
+        bp.vline(x, body.y_range(), flag_line);
+        let top = ruler.top() + 2.0;
+        rp.vline(x, top..=ruler.bottom(), Stroke::new(1.5, theme.flag));
+        rp.add(Shape::convex_polygon(
+            vec![pos2(x, top), pos2(x + 8.0, top + 4.0), pos2(x, top + 8.0)],
+            theme.flag,
+            Stroke::NONE,
+        ));
+        let g = small(f.label.clone());
+        let at = pos2(x + 10.0, top - 1.0);
+        rp.rect_filled(
+            Rect::from_min_size(at - vec2(2.0, 0.0), g.size() + vec2(4.0, 0.0)),
+            2.0,
+            theme.ruler_bg,
+        );
+        rp.galley(at, g, theme.flag);
+    }
+
+    // Выделенный диапазон: заливка, края, измерение.
+    if let Some(r) = st.selection {
+        let (a, b) = (xf.x(r.start_ns), xf.x(r.end_ns));
+        if b >= body.left() && a <= body.right() {
+            let (ca, cb) = (
+                a.max(body.left()),
+                b.min(body.right()).max(a.max(body.left()) + 1.0),
+            );
+            bp.rect_filled(
+                Rect::from_x_y_ranges(ca..=cb, body.y_range()),
+                0.0,
+                theme.selection_fill,
+            );
+            rp.rect_filled(
+                Rect::from_x_y_ranges(ca..=cb, ruler.y_range()),
+                0.0,
+                theme.selection_fill,
+            );
+            let edge = Stroke::new(1.0, theme.selection_edge);
+            for x in [a, b] {
+                if visible(x) {
+                    painter.vline(x, ruler.top()..=body.bottom(), edge);
+                }
+            }
+            let (zones, frames) = st.selection_summary(cap, r);
+            let mut s = String::new();
+            write_duration(&mut s, r.len());
+            let dur = small(std::mem::take(&mut s));
+            clock.write(&mut s, r.start_ns as f64, fine, big);
+            s.push_str(" – ");
+            clock.write(&mut s, r.end_ns as f64, fine, big);
+            let span = small(std::mem::take(&mut s));
+            write_count(&mut s, zones);
+            let _ = write!(s, " {}", theme.strings.zones);
+            if st.frames_of(cap).is_some() {
+                let _ = write!(s, " · ");
+                write_count(&mut s, frames);
+                let _ = write!(s, " {}", theme.strings.frames_suffix);
+            }
+            let counts = small(s);
+            let parts = [dur, span, counts];
+            let size = pill_size(&parts, false);
+            let cx = ((ca + cb) / 2.0 - size.x / 2.0)
+                .min(body.right() - size.x - 4.0)
+                .max(body.left() + 4.0);
+            let _ = pill(
+                &bp,
+                pos2(cx, (body.bottom() - size.y - 6.0).max(body.top() + 4.0)),
+                false,
+                &parts,
+                false,
+                theme.lane_header_bg,
+                theme.text,
+                edge,
+            );
+        }
+    }
+
+    // Рамка масштаба (средняя кнопка, Ctrl+перетаскивание).
+    if let Some((a, b)) = st.zoom_box {
+        let (xa, xb) = (xf.xf(a), xf.xf(b));
+        let r = Rect::from_x_y_ranges(xa..=xb.max(xa + 1.0), ruler.top()..=body.bottom());
+        painter.with_clip_rect(ruler.union(body)).rect(
+            r,
+            0.0,
+            theme.selection_fill,
+            Stroke::new(1.0, theme.selection_edge),
+            StrokeKind::Inside,
+        );
+    }
+
+    // Общий курсор времени: линия через дорожки и момент на линейке.
+    if let Some(t) = st.hover_time {
+        let x = xf.xf(t);
+        if body.x_range().contains(x) {
+            bp.vline(x, body.y_range(), Stroke::new(1.0, theme.cursor_line));
+            let mut s = String::new();
+            clock.write(&mut s, t, fine, big);
+            let g = small(s);
+            let size = g.size() + vec2(8.0, 2.0);
+            let left = (x - size.x / 2.0)
+                .min(ruler.right() - size.x)
+                .max(ruler.left());
+            let r = Rect::from_min_size(pos2(left, ruler.top() + 1.0), size);
+            rp.rect(
+                r,
+                2.0,
+                theme.ruler_bg,
+                Stroke::new(1.0, theme.cursor_line),
+                StrokeKind::Inside,
+            );
+            let y = r.center().y - line_center_y(&g);
+            rp.galley(pos2(r.left() + 4.0, y), g, theme.text);
+        }
+    }
+}
+
+const PILL_PAD: f32 = 8.0;
+const PILL_GAP: f32 = 5.0;
+const PILL_DOT: f32 = 7.0;
+
+/// Размер плашки [`pill`].
+fn pill_size(parts: &[Arc<Galley>], dot: bool) -> Vec2 {
+    let h = parts
+        .iter()
+        .map(|g| g.size().y)
+        .fold(0.0f32, f32::max)
+        .max(PILL_DOT)
+        + 6.0;
+    let text_w: f32 = parts.iter().map(|g| g.size().x).sum::<f32>()
+        + PILL_GAP * parts.len().saturating_sub(1) as f32;
+    let w = PILL_PAD * 2.0 + text_w + if dot { PILL_DOT + PILL_GAP } else { 0.0 };
+    vec2(w, h)
 }
 
 /// Плашка-кнопка: скруглённый прямоугольник, необязательная точка и
@@ -1902,18 +2612,7 @@ fn pill(
     ink: Color32,
     stroke: Stroke,
 ) -> Rect {
-    const PAD: f32 = 8.0;
-    const GAP: f32 = 5.0;
-    const DOT: f32 = 7.0;
-    let h = parts
-        .iter()
-        .map(|g| g.size().y)
-        .fold(0.0f32, f32::max)
-        .max(DOT)
-        + 6.0;
-    let text_w: f32 =
-        parts.iter().map(|g| g.size().x).sum::<f32>() + GAP * parts.len().saturating_sub(1) as f32;
-    let w = PAD * 2.0 + text_w + if dot { DOT + GAP } else { 0.0 };
+    let Vec2 { x: w, y: h } = pill_size(parts, dot);
     let min = if right_aligned {
         pos2(at.x - w, at.y)
     } else {
@@ -1921,15 +2620,15 @@ fn pill(
     };
     let r = Rect::from_min_size(min, vec2(w, h));
     painter.rect(r, h / 2.0, fill, stroke, StrokeKind::Inside);
-    let mut x = r.left() + PAD;
+    let mut x = r.left() + PILL_PAD;
     let cy = r.center().y;
     if dot {
-        painter.circle_filled(pos2(x + DOT / 2.0, cy), DOT / 2.0, ink);
-        x += DOT + GAP;
+        painter.circle_filled(pos2(x + PILL_DOT / 2.0, cy), PILL_DOT / 2.0, ink);
+        x += PILL_DOT + PILL_GAP;
     }
     for g in parts {
         painter.galley(pos2(x, cy - line_center_y(g)), Arc::clone(g), ink);
-        x += g.size().x + GAP;
+        x += g.size().x + PILL_GAP;
     }
     r
 }
@@ -2143,7 +2842,7 @@ fn tooltip(ui: &mut Ui, cap: &Capture, theme: &ProfTheme, st: &ProfState) {
             }
             ui.label(s.as_str());
         }
-        None => {}
+        Some(Hit::Ruler { .. }) | None => {}
     }
 }
 
@@ -2531,9 +3230,69 @@ fn context_menu(
                 ui.close();
             }
         }
+        Some(Hit::Ruler { t }) => {
+            // Подписи линейки, флажок, выделение.
+            let current = RulerClock::of(cap, cfg, st).mode;
+            for (mode, label) in [
+                (RulerMode::FromStart, &theme.strings.ruler_from_start),
+                (RulerMode::WallClock, &theme.strings.ruler_wall_clock),
+                (RulerMode::Offsets, &theme.strings.ruler_offsets),
+            ] {
+                if ui.radio(current == mode, label.as_ref()).clicked() {
+                    st.set_ruler_mode(Some(mode));
+                    ui.close();
+                }
+            }
+            ui.separator();
+            if ui.button(theme.strings.flag_here.as_ref()).clicked() {
+                st.add_flag(t, String::new());
+                ui.close();
+            }
+            if st.selection.is_some() {
+                ui.separator();
+                selection_menu(ui, st, ev, theme);
+            }
+        }
+        None if st.selection.is_some() => selection_menu(ui, st, ev, theme),
         None => {
             ui.close();
         }
+    }
+}
+
+/// Пункты меню выделенного диапазона: приблизить, виды по выделению,
+/// снять.
+fn selection_menu(ui: &mut Ui, st: &mut ProfState, ev: &mut ProfEvents, theme: &ProfTheme) {
+    if ui
+        .button(theme.strings.zoom_to_selection.as_ref())
+        .clicked()
+    {
+        st.fit_selection();
+        ev.window_changed = Some(st.window_target());
+        ui.close();
+    }
+    let views = [
+        (ProfView::Stats, &theme.strings.stats_of_selection),
+        (ProfView::Flame, &theme.strings.flame_of_selection),
+        (ProfView::CallTree, &theme.strings.tree_of_selection),
+    ];
+    for (view, label) in views {
+        if ui.button(label.as_ref()).clicked() {
+            match view {
+                ProfView::Stats => st.set_stats_scope(ViewScope::Selection),
+                ProfView::Flame => st.set_flame_scope(ViewScope::Selection),
+                _ => st.set_tree_scope(ViewScope::Selection),
+            }
+            if st.view != view {
+                st.set_view(view);
+                ev.view_changed = Some(view);
+            }
+            ui.close();
+        }
+    }
+    if ui.button(theme.strings.clear_selection.as_ref()).clicked() {
+        st.set_selection(None);
+        ui.close();
     }
 }
 

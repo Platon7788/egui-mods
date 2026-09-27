@@ -286,6 +286,95 @@ behaviour:**
 `window_f64` / `time_at_x` / `x_at_time` describe the intermediate window
 of the current frame.
 
+### Selection, measurement and navigation
+
+- **Range selection with measurement.** Shift+drag over the lanes or a
+  plain drag on the ruler selects a time range (`range_select`): a
+  translucent band over the lanes, the ruler, the frame bar and the
+  minimap, and a pill with the duration, start – end (in the ruler's
+  time) and the number of zones and frames that intersect it
+  (`O(threads × depths × log n)`). Esc or the menu clears it; in the live
+  view selecting detaches. API: `ProfState::selection` /
+  `set_selection` / `fit_selection`, `ProfEvents::selection_changed`.
+- **Zoom box.** Middle-button drag or Ctrl+drag draws a box; on release
+  the window becomes the box (animated, the previous window goes to the
+  history) — `zoom_box`.
+- **Double click:** on a zone — fit the zone; inside the selection —
+  fit the selection; on empty space or the ruler — zoom out ×4 around the
+  cursor. `F` fits the selected zone, otherwise the selection; the
+  toolbar shows "Fit selection" while there is one; the ruler / empty
+  space context menu has "Zoom to selection", "Statistics / Flame graph /
+  Call tree of the selection" and "Clear selection".
+- **Views of the selection.** Statistics (Window / **Selection** /
+  History), the flame graph and the call tree (Window / **Selection**)
+  can be computed over the selected range (`ViewScope`,
+  `ProfState::set_stats_scope` / `set_flame_scope` / `set_tree_scope`).
+  A selection may cover millions of zones, so it is computed on a
+  background thread (`egui-prof-range`, a cheap `Capture` snapshot, only
+  the latest request per view): UI frames never wait for it (measured:
+  `tests/perf.rs`), the header says "computing…" meanwhile, and the
+  previous rows stay until the result arrives. Without a selection the
+  view says how to make one.
+- **Shared time cursor.** A thin vertical line under the pointer runs
+  through the timeline (lanes, plots, memory lanes), the frame bar and
+  the minimap — wherever the pointer is — with the time on the ruler
+  (`ProfState::hover_time`, theme `cursor_line`). It is computed at the
+  start of the frame from the previous frame's rectangles, so every view
+  draws it in the same frame; it adds no frames of its own — only pointer
+  motion repaints (tested: `repaint_delay() == MAX` once the pointer
+  stops).
+- **Absolute ruler.** Tick labels show the time since the start of the
+  recording (the capture's time zero) with precision following the tick
+  step (`1.25 s`, `250 ms`); a tick keeps its label while you pan. The
+  ruler's context menu switches between "Time since recording start",
+  "Wall clock" (`14:03:12.25`, from the stream's wall time plus
+  `wall_clock_utc_offset_min`) and the old "Offsets from a mark"
+  (`ruler_mode`, `ProfState::set_ruler_mode`).
+- **Window history** records camera steps too: wheel, drag, W/S/A/D and
+  arrow steps closer than `coalesce_history_ms` (400 ms) merge into one
+  entry, so Alt+← returns to the view before a zoom gesture. Toolbar
+  ◀ ▶ buttons; `ProfState::can_navigate`, `navigate`.
+- **Frames and ends.** `[` / `]` — previous / next frame of the selected
+  frame set (window = frame; from a window that is not a frame — the frame
+  under its centre); `Home` — start of the history; `End` — go live (a
+  file: end of the history); `Z` — whole history.
+- **Search: next / previous match.** Enter / Shift+Enter in the search
+  field, F3 / Shift+F3 over the timeline, or ▲ ▼ next to the field walk
+  the matching zones in time order (start, thread, depth; wrapping around)
+  over the visible lanes: the zone is selected, the window glides to it
+  (same length if it fits), the lane scrolls into view, the live view
+  detaches. The counter "k/N" is counted in the background
+  (`ProfState::search_step`, `search_counter`). The walk only reads the
+  zones between the current match and the next one.
+- **Flags.** `M` drops a flag at the cursor (or the window centre); flags
+  are drawn on the ruler with their labels and as lines through the
+  lanes; clicking a flag on the ruler centres the window on it; the
+  "Flags (N)" menu lists them with editable labels, "Go to" and
+  "Remove". Flags live in `ProfState` (the panel has no persistence of its
+  own): `flags`, `add_flag`, `remove_flag`, `rename_flag`, `set_flags`
+  (restore), `go_to_flag`; `ProfEvents::flags_changed` tells you when to
+  save them. They are not written to `.prof`.
+- **Help.** `?` over the panel (or the "?" button) opens an overlay with
+  every gesture and key in the current language
+  (`ProfStrings::help_rows`); `?`, Esc or "Close" hide it
+  (`ProfState::help_open` / `set_help_open`).
+
+While the timeline has keyboard focus the arrow keys pan and zoom instead
+of moving egui's focus to neighbouring buttons.
+
+**Changed defaults — each one is a single field away from the old
+behaviour:**
+
+| Default | Old behaviour |
+|---------|---------------|
+| Shift+drag and a drag on the ruler select a range | `range_select: false` (both pan) |
+| middle-button drag and Ctrl+drag draw a zoom box | `zoom_box: false` (both pan) |
+| ruler labels are absolute (time since start) | `ruler_mode: RulerMode::Offsets` |
+| wheel / drag / key steps are recorded in the window history (merged) | `coalesce_history_ms: 0.0` |
+
+New gestures on previously unused input (double click on empty space,
+`[` `]` `Home` `Z` `M` `F3` `?`) need no switch.
+
 ## Views
 
 A segmented tab strip (`egui-tabs`, `TabControlConfig::segmented()`; ← / →
@@ -614,18 +703,29 @@ pass closes it.
 | Shift+wheel, trackpad horizontal | Pan time |
 | Alt+wheel, wheel over the lane scrollbar | Scroll lanes vertically |
 | `WheelMode::ScrollLanes` | Old scheme: plain wheel scrolls lanes |
-| Drag (left/middle) | Pan time and lanes; a throw keeps moving (`fling`) |
+| Drag | Pan time and lanes; a throw keeps moving (`fling`) |
+| Shift+drag, drag on the ruler | Select a time range and measure it (`range_select`) |
+| Middle-button drag, Ctrl+drag | Zoom box (`zoom_box`) |
 | Hover (live) | Hold the live window (`live_hold_on_hover`) |
+| Hover anywhere on the timeline / frame bar / minimap | Shared time cursor with the time on the ruler |
 | Click | Select zone (and its call site; detaches the live view); click on empty space clears |
-| End | Go live (window back to the recording's tail) |
-| Double-click / F | Zoom to zone |
+| Click on a flag on the ruler | Centre the window on it |
+| Right click on the ruler | Ruler labels (since start / wall clock / offsets), flag here, selection actions |
+| Home / End | Start of the history / go live (a file: end of the history) |
+| Double-click | Zone — fit; selection — fit; empty space — zoom out ×4 |
+| F | Fit the selected zone, otherwise the selected range |
+| Z | Whole history |
+| `[` / `]` | Previous / next frame |
+| M | Flag at the cursor |
+| Enter / Shift+Enter (search field), F3 / Shift+F3, ▲ ▼ | Next / previous search match |
+| ? | Controls help overlay |
 | Click on a merged run | Zoom to the run |
 | W / S, A / D | Zoom / pan (continuous, accelerating ×1 → ×4) |
 | ← / →, ↑ / ↓ | Pan 10 % / zoom (animated) |
 | Frame bar: wheel / drag / Shift+drag / double-click | Zoom / pan / select frames / whole history |
 | Minimap: drag the frame / its edges / click / wheel | Move / resize the window / glide there / zoom |
-| Alt+← / Alt+→, mouse back/forward | Window history (every jump is recorded) |
-| Esc | Clear selection |
+| Alt+← / Alt+→, mouse back/forward, ◀ ▶ | Window history (jumps, and camera steps merged by `coalesce_history_ms`) |
+| Esc | Clear the zone and range selection |
 
 The wheel over the timeline is consumed like `ScrollArea` does
 (`smooth_scroll_delta` is zeroed), so a parent `ScrollArea` does not
@@ -724,6 +824,10 @@ minimap), plots, message levels,
 live view and axes: `live_badge` / `live_badge_ink` (the "● Live" dot,
 "Go live" / "held" pills; ink is AA on the badge), `axis_text` (readable
 axis labels), `axis_grid`, `frame_clipped` (frame bar "clipped" notch),
+selection and navigation: `selection_fill` (translucent range / zoom box
+fill), `selection_edge` and `cursor_line` (range edges and the shared time
+cursor, ≥ 3:1 on the lane, frame bar and minimap backgrounds), `flag`
+(flags on the ruler, readable text),
 memory: `mem_line` / `mem_fill` (lanes), `mem_peak`, `mem_leak`, `mem_free`,
 `mem_live`, `mem_unknown` (readable text), `mem_alloc` (bars), `mem_pools`
 (six lane colors, cycled by `pool_color`); stacks and source:
@@ -757,8 +861,11 @@ clamped to 1…100; `Auto`), `plot_scale` (`PlotScale::Window`; `History`,
 `animate` (true), `zoom_anim_ms` 70 (time constant of the wheel zoom /
 pan approach), `fit_anim_ms` 250 (duration of transitions), `fling`
 (true), `fling_decay_ms` 250, `frame_bar_drag` (`FrameBarDrag::Pan`;
-`Select`). NaN, ±∞, zero and negative values fall back to defaults;
-limits are ordered.
+`Select`), selection and navigation: `range_select` (true), `zoom_box`
+(true), `ruler_mode` (`RulerMode::FromStart`; `WallClock`, `Offsets`),
+`wall_clock_utc_offset_min` 0 (clamped to ±1440), `coalesce_history_ms`
+400 (0 — camera steps are not recorded). NaN, ±∞, zero and negative
+values fall back to defaults; limits are ordered.
 
 ## Events (`ProfEvents`, `#[must_use]`)
 
@@ -773,7 +880,9 @@ a file → `ProfState::set_baseline`), `callsite_state` (call-site control
 from the zone menu while live), `io` (finished background save / export /
 baseline load of `ProfPanel`), `live_view_changed` (`Some(LiveView)` when
 the live view changed; only while `live`), `window_animating` (the window
-or frame bar camera is still moving; the panel requests frames itself).
+or frame bar camera is still moving; the panel requests frames itself),
+`selection_changed` (`Some(Option<TimeRange>)` — the time range selection
+changed), `flags_changed` (flags added, removed or renamed).
 
 ## Demo
 
@@ -838,7 +947,20 @@ the edge; minimap brush edges / body / click / double-click; churn and
 size histograms zoom / pan / fit; the Find zone range and zoom survive a
 recompute; every camera action detaches, "Go live" is animated and keeps
 following; toolbar `−` / `+` / "Fit zone" / window length, glyphs present
-in the font),
+in the font), selection and navigation (`tests/selection.rs`: Shift+drag
+selects exactly the range under the pointer with a duration pill and
+Esc clears, `range_select: false` pans; a drag on the ruler selects and
+detaches the live view; middle / Ctrl zoom box with a history entry,
+`zoom_box: false` pans; double click on empty space zooms out ×4 around
+the cursor, on the selection fits it; statistics of the selection equal
+`Capture::stats(range)` and are computed in the background, flame graph
+and call tree follow the selection; the shared time cursor is drawn on the
+timeline, frame bar and minimap and the panel goes quiet once the pointer
+stops; absolute ruler labels stay put while panning, `Offsets` and the
+menu override; Enter walks search matches in time with a "k/N" counter,
+Shift+Enter / F3; ten wheel steps make one history entry, a pause makes
+two, `coalesce_history_ms: 0` none; `[` / `]` / Home / End; `M` flags,
+click on a flag; `?` help in both languages),
 AccessKit, recording restrictions (toolbar summary and its hover, stats
 row mark, zone tooltip); analysis views (`tests/analysis_views.rs`:
 background jobs, evidence links, find / compare, throttle wake-up,

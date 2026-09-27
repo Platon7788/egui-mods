@@ -14,12 +14,13 @@ use prof_core::{Capture, FrameSet, Location, LocationId, TimeRange, ZoneRef};
 
 use crate::calltree::TreeView;
 use crate::camera::{AxisCamera, CamParams};
-use crate::config::ProfConfig;
-use crate::events::{LiveView, ProfView};
+use crate::config::{ProfConfig, RulerMode};
+use crate::events::{LiveView, ProfView, TimeFlag, ViewScope};
 use crate::flame::FlameView;
 use crate::framebar::FrameBar;
 use crate::messages::MsgView;
 use crate::minimap::Minimap;
+use crate::range_jobs::{MatchKey, RangeJobs};
 use crate::stats::StatsView;
 use crate::theme::ProfTheme;
 use crate::timeline::TimelineCache;
@@ -139,8 +140,8 @@ pub(crate) struct LabelCache {
 impl LabelCache {
     /// Проверить, что закэшированные галлеи ещё валидны: атлас не
     /// пересоздан (его заполнение только растёт между пересозданиями),
-    /// шрифт и масштаб те же. Без аллокаций.
-    pub fn validate(&mut self, painter: &egui::Painter, font: &FontId, max: usize) {
+    /// шрифт и масштаб те же. Без аллокаций. `true` — кэш сброшен.
+    pub fn validate(&mut self, painter: &egui::Painter, font: &FontId, max: usize) -> bool {
         let ppp = painter.pixels_per_point();
         let (size, fill) = painter.fonts(|f| (f.font_image_size(), f.font_atlas_fill_ratio()));
         let stale = self.font.as_ref() != Some(font)
@@ -155,6 +156,7 @@ impl LabelCache {
             self.atlas_size = size;
         }
         self.atlas_fill = fill;
+        stale
     }
 }
 
@@ -208,6 +210,8 @@ pub(crate) enum Hit {
         row: crate::timeline::MemRow,
         t: u64,
     },
+    /// Линейка: момент под курсором (флажки, меню линейки).
+    Ruler { t: u64 },
     /// Ожидание блокировки (полоса в заголовке дорожки).
     LockWait {
         thread: u32,
@@ -350,6 +354,54 @@ pub struct ProfState {
     pub(crate) history: NavigationHistory<ViewWindow>,
     /// Нажали «Очистить»: следующий кадр начнётся с [`Self::invalidate`].
     pub(crate) clear_pending: bool,
+
+    // ── Выделение диапазона и навигация ────────────────────────────────
+    /// Выделенный диапазон времени.
+    pub(crate) selection: Option<TimeRange>,
+    /// Выделение прошлого кадра — для
+    /// [`crate::ProfEvents::selection_changed`].
+    pub(crate) prev_selection: Option<TimeRange>,
+    /// Поколение данных выделения (как [`Self::window_gen`] для окна).
+    pub(crate) sel_gen: u64,
+    /// Жест перетаскивания таймлайна, начатый в этом касании.
+    pub(crate) gesture: Option<crate::timeline::Gesture>,
+    /// Рамка масштаба `(начало, конец)` во время жеста, нс.
+    pub(crate) zoom_box: Option<(f64, f64)>,
+    /// Общий курсор времени: момент под указателем (таймлайн, полоса
+    /// кадров, миникарта) — считается в начале кадра.
+    pub(crate) hover_time: Option<f64>,
+    /// Флажки-закладки времени (по возрастанию времени).
+    pub(crate) flags: Vec<TimeFlag>,
+    /// Номер для подписи следующего флажка.
+    pub(crate) flag_seq: u32,
+    /// Версия флажков (любая правка) и версия прошлого кадра — для
+    /// [`crate::ProfEvents::flags_changed`].
+    pub(crate) flags_rev: u64,
+    pub(crate) prev_flags_rev: u64,
+    /// Время последнего шага камеры пользователем (слияние шагов в одну
+    /// запись истории окон).
+    pub(crate) last_nav_step: f64,
+    /// Окно справки «?» открыто.
+    pub(crate) help_open: bool,
+    /// Режим подписей линейки, выбранный в меню линейки (`None` — из
+    /// конфига).
+    pub(crate) ruler_mode: Option<RulerMode>,
+    /// Области видов по диапазону.
+    pub(crate) flame_scope: ViewScope,
+    pub(crate) tree_scope: ViewScope,
+    /// Текущее совпадение поиска (обход ▲▼ / F3).
+    pub(crate) search_cur: Option<MatchKey>,
+    /// Счётчик поиска: `(всего, номер текущего)`.
+    pub(crate) search_count: Option<(u64, Option<u64>)>,
+    /// Задача счётчика и её ключ `(версия маски, текущее)`.
+    pub(crate) search_count_id: u64,
+    pub(crate) search_count_key: Option<(u64, Option<MatchKey>)>,
+    /// Прокрутить дорожки к `(поток, глубина)` на следующем кадре.
+    pub(crate) scroll_to: Option<(u32, u16)>,
+    /// Фоновые расчёты по диапазону (виды по выделению, счётчик поиска).
+    pub(crate) range_jobs: RangeJobs,
+    /// Сводка выделения: `(диапазон, поколение, зон, кадров)`.
+    pub(crate) sel_summary: Option<(TimeRange, u64, usize, usize)>,
 }
 
 impl Default for ProfState {
@@ -470,6 +522,28 @@ impl ProfState {
             search_rect: Rect::NOTHING,
             history: NavigationHistory::new(64),
             clear_pending: false,
+            selection: None,
+            prev_selection: None,
+            sel_gen: u64::MAX,
+            gesture: None,
+            zoom_box: None,
+            hover_time: None,
+            flags: Vec::new(),
+            flag_seq: 0,
+            flags_rev: 0,
+            prev_flags_rev: 0,
+            last_nav_step: f64::NEG_INFINITY,
+            help_open: false,
+            ruler_mode: None,
+            flame_scope: ViewScope::Window,
+            tree_scope: ViewScope::Window,
+            search_cur: None,
+            search_count: None,
+            search_count_id: 0,
+            search_count_key: None,
+            scroll_to: None,
+            range_jobs: RangeJobs::default(),
+            sel_summary: None,
         }
     }
 
@@ -838,7 +912,7 @@ impl ProfState {
     /// Фоновые расчёты ещё идут (тесты, индикаторы приложения).
     #[must_use]
     pub fn analysis_busy(&self) -> bool {
-        self.jobs.any_busy() || self.source.source_busy()
+        self.jobs.any_busy() || self.source.source_busy() || self.range_jobs.any_busy()
     }
 
     /// Фоновый поток анализа всё сделал, включая заказ пробуждения UI по
@@ -847,7 +921,7 @@ impl ProfState {
     #[doc(hidden)]
     #[must_use]
     pub fn analysis_quiescent(&self) -> bool {
-        self.jobs.quiescent() && self.source.source_quiescent()
+        self.jobs.quiescent() && self.source.source_quiescent() && self.range_jobs.quiescent()
     }
 
     /// «Найти зону» — искать выделенный колсайт (а не по имени).
@@ -874,6 +948,18 @@ impl ProfState {
     /// Принять готовые фоновые расчёты (зовётся в начале кадра).
     pub(crate) fn poll_jobs(&mut self) {
         let now = self.now_time;
+        self.range_jobs.poll();
+        if let Some(crate::range_jobs::Output::Search { total, before }) = self
+            .range_jobs
+            .take(crate::range_jobs::Slot::Search, self.search_count_id)
+        {
+            // Номер — только если посчитан для текущего совпадения.
+            let ordinal = match self.search_count_key {
+                Some((_, k)) if k == self.search_cur => self.search_cur.map(|_| before + 1),
+                _ => None,
+            };
+            self.search_count = Some((total, ordinal));
+        }
         self.source.poll_sources();
         let mut done = Vec::new();
         self.jobs.poll(|d| done.push(d));
@@ -1167,6 +1253,191 @@ impl ProfState {
         }
     }
 
+    // ── Диапазон времени, флажки, курсор ───────────────────────────────
+
+    /// Выделенный диапазон времени (Shift+перетаскивание по таймлайну,
+    /// перетаскивание по линейке): измерение, виды по выделению
+    /// ([`ViewScope::Selection`]).
+    #[must_use]
+    pub fn selection(&self) -> Option<TimeRange> {
+        self.selection
+    }
+
+    /// Выделить диапазон (`None` или пустой — снять). Окно не меняется.
+    pub fn set_selection(&mut self, range: Option<TimeRange>) {
+        let range = range.filter(|r| !r.is_empty());
+        if self.selection != range {
+            self.selection = range;
+            self.sel_gen = u64::MAX;
+        }
+    }
+
+    /// Вписать выделенный диапазон в окно (анимированно, прежнее окно — в
+    /// историю; отцепляет от хвоста). `false` — выделения нет.
+    pub fn fit_selection(&mut self) -> bool {
+        let Some(r) = self.selection else {
+            return false;
+        };
+        self.fit_raw(r.start_ns, r.end_ns, 0.0);
+        true
+    }
+
+    /// Момент под указателем (нс оси захвата) на последнем кадре: общий
+    /// курсор времени таймлайна, полосы кадров и миникарты. `None` —
+    /// указатель не над ними.
+    #[must_use]
+    pub fn hover_time(&self) -> Option<f64> {
+        self.hover_time
+    }
+
+    /// Флажки-закладки времени по возрастанию времени (клавиша M, меню
+    /// «Флажки»). Живут в состоянии панели; сохранить между запусками —
+    /// [`Self::set_flags`] при загрузке и [`crate::ProfEvents::flags_changed`].
+    #[must_use]
+    pub fn flags(&self) -> &[TimeFlag] {
+        &self.flags
+    }
+
+    /// Поставить флажок в момент `time_ns` с подписью `label` (пустая —
+    /// порядковый номер); возвращает его индекс в [`Self::flags`].
+    pub fn add_flag(&mut self, time_ns: u64, label: impl Into<String>) -> usize {
+        let mut label = label.into();
+        self.flag_seq += 1;
+        if label.trim().is_empty() {
+            label = self.flag_seq.to_string();
+        }
+        let i = self.flags.partition_point(|f| f.time_ns <= time_ns);
+        self.flags.insert(i, TimeFlag { time_ns, label });
+        self.flags_rev += 1;
+        i
+    }
+
+    /// Удалить флажок `index`.
+    pub fn remove_flag(&mut self, index: usize) -> Option<TimeFlag> {
+        (index < self.flags.len()).then(|| {
+            self.flags_rev += 1;
+            self.flags.remove(index)
+        })
+    }
+
+    /// Заменить все флажки (восстановить сохранённые).
+    pub fn set_flags(&mut self, mut flags: Vec<TimeFlag>) {
+        flags.sort_by_key(|f| f.time_ns);
+        if self.flags != flags {
+            self.flags = flags;
+            self.flags_rev += 1;
+        }
+    }
+
+    /// Переименовать флажок `index`.
+    pub fn rename_flag(&mut self, index: usize, label: impl Into<String>) {
+        if let Some(f) = self.flags.get_mut(index) {
+            let label = label.into();
+            if f.label != label {
+                f.label = label;
+                self.flags_rev += 1;
+            }
+        }
+    }
+
+    /// Перейти к флажку `index`: окно (той же длины) — с флажком
+    /// посередине, анимированно; прежнее окно — в историю. Отцепляет от
+    /// хвоста.
+    pub fn go_to_flag(&mut self, index: usize) -> bool {
+        let Some(t) = self.flags.get(index).map(|f| f.time_ns) else {
+            return false;
+        };
+        self.center_on(t as f64);
+        true
+    }
+
+    /// Режим подписей линейки, выбранный в меню линейки (`None` — из
+    /// конфига, [`crate::ProfConfig::ruler_mode`]).
+    #[must_use]
+    pub fn ruler_mode(&self) -> Option<RulerMode> {
+        self.ruler_mode
+    }
+
+    /// Задать режим подписей линейки панели (`None` — из конфига).
+    pub fn set_ruler_mode(&mut self, mode: Option<RulerMode>) {
+        self.ruler_mode = mode;
+    }
+
+    /// Окно справки по управлению («?») открыто.
+    #[must_use]
+    pub fn help_open(&self) -> bool {
+        self.help_open
+    }
+
+    /// Открыть или закрыть окно справки по управлению.
+    pub fn set_help_open(&mut self, open: bool) {
+        self.help_open = open;
+    }
+
+    /// Есть куда идти по истории окон: назад (`back = true`) или вперёд.
+    #[must_use]
+    pub fn can_navigate(&self, back: bool) -> bool {
+        if back {
+            self.history.can_back()
+        } else {
+            self.history.can_forward()
+        }
+    }
+
+    /// Область таблицы статистики: окно, выделение или вся история.
+    #[must_use]
+    pub fn stats_scope(&self) -> ViewScope {
+        self.stats.scope
+    }
+
+    /// Задать область таблицы статистики.
+    pub fn set_stats_scope(&mut self, scope: ViewScope) {
+        self.stats.scope = scope;
+    }
+
+    /// Область флейм-графа: окно или выделение ([`ViewScope::History`] —
+    /// как окно).
+    #[must_use]
+    pub fn flame_scope(&self) -> ViewScope {
+        self.flame_scope
+    }
+
+    /// Задать область флейм-графа.
+    pub fn set_flame_scope(&mut self, scope: ViewScope) {
+        self.flame_scope = scope;
+    }
+
+    /// Область дерева вызовов: окно или выделение ([`ViewScope::History`]
+    /// — как окно).
+    #[must_use]
+    pub fn tree_scope(&self) -> ViewScope {
+        self.tree_scope
+    }
+
+    /// Задать область дерева вызовов.
+    pub fn set_tree_scope(&mut self, scope: ViewScope) {
+        self.tree_scope = scope;
+    }
+
+    /// Счётчик поиска: `(номер текущего совпадения, всего)` (номер —
+    /// после перехода ▲▼ / F3; считается в фоне). `None` — поиска нет или
+    /// счёт ещё не готов.
+    #[must_use]
+    pub fn search_counter(&self) -> Option<(Option<u64>, u64)> {
+        if self.search_lower.is_empty() {
+            return None;
+        }
+        self.search_count.map(|(total, k)| (k, total))
+    }
+
+    /// К следующему (`forward = true`) или предыдущему совпадению поиска
+    /// по времени (по кругу): зона выделяется, окно анимированно
+    /// показывает её, вид отцепляется от хвоста. `None` — совпадений нет.
+    pub fn search_step(&mut self, cap: &Capture, forward: bool) -> Option<ZoneRef> {
+        let mut ev = crate::ProfEvents::default();
+        crate::search_nav::step(cap, self, &mut ev, forward)
+    }
+
     // ── Поиск ───────────────────────────────────────────────────────────
 
     /// Строка поиска.
@@ -1345,6 +1616,16 @@ impl ProfState {
         self.locks.reset();
         self.memory.reset();
         self.source.reset();
+        // Виды по диапазону и счётчик поиска — по прежнему захвату;
+        // выделение и флажки — время, их выбор пользователя остаётся.
+        self.range_jobs.reset();
+        self.sel_gen = u64::MAX;
+        self.sel_summary = None;
+        self.search_cur = None;
+        self.search_count = None;
+        self.search_count_key = None;
+        self.gesture = None;
+        self.zoom_box = None;
     }
 
     /// Ошибка последней задачи вида (паника анализа).
@@ -1393,6 +1674,8 @@ impl ProfState {
         self.held = cfg.live && cfg.live_hold_on_hover && self.follow && over && self.hold_armed;
         self.sync_window(cap, cfg);
         self.sync_window_gen(cap, cfg);
+        self.sync_sel_gen(cap);
+        self.sync_hover_time(cap, pointer);
         if self
             .selected_zone
             .is_some_and(|z| cap.find(z).is_none() && !cap.is_empty())
@@ -1423,6 +1706,10 @@ impl ProfState {
             }
             self.mask_valid = 0;
             self.mask_rev += 1;
+            // Новый поиск — обход и счётчик заново.
+            self.search_cur = None;
+            self.search_count = None;
+            self.search_count_key = None;
         }
         if self.search_lower.is_empty() {
             return;
@@ -1616,6 +1903,133 @@ impl ProfState {
         self.cam.fit_exact(start, span, animate, &p);
         self.detach();
         self.window_init = true;
+    }
+
+    /// Показать `[t0, t1)` с полями `pad` доли (как [`Self::fit`], пределы
+    /// длины — камеры, без конфига).
+    pub(crate) fn fit_raw(&mut self, t0: u64, t1: u64, pad: f64) {
+        if self.window_init {
+            self.remember();
+        }
+        let len = (t1.saturating_sub(t0) as f64).max(1.0);
+        let span = len * (1.0 + 2.0 * pad);
+        let start = t0 as f64 + len / 2.0 - span / 2.0;
+        let p = self.cam_params;
+        let animate = self.window_init;
+        self.cam.fit_exact(start, span, animate, &p);
+        self.detach();
+        self.window_init = true;
+    }
+
+    /// Окно той же длины с моментом `t` посередине (анимированно; прежнее
+    /// окно — в историю). Отцепляет вид.
+    pub(crate) fn center_on(&mut self, t: f64) {
+        if !t.is_finite() {
+            return;
+        }
+        if self.window_init {
+            self.remember();
+        }
+        let span = self.cam.goal().1;
+        let p = self.cam_params;
+        let animate = self.window_init;
+        self.cam.fit_exact(t - span / 2.0, span, animate, &p);
+        self.detach();
+        self.window_init = true;
+    }
+
+    /// Шаг камеры пользователем (колесо, сдвиг, клавиши): первый шаг
+    /// серии пишет окно до неё в историю, следующие ближе
+    /// [`ProfConfig::coalesce_history_ms`] — копятся в ту же запись.
+    pub(crate) fn nav_step(&mut self, cfg: &ProfConfig) {
+        let gap = f64::from(cfg.coalesce_history_ms) / 1000.0;
+        if gap <= 0.0 || !self.window_init {
+            return;
+        }
+        if self.now_time - self.last_nav_step > gap {
+            self.remember();
+        }
+        self.last_nav_step = self.now_time;
+    }
+
+    /// Диапазон области вида (`None` — вся история или выделения нет).
+    pub(crate) fn scope_range(&self, scope: ViewScope) -> Option<TimeRange> {
+        match scope {
+            ViewScope::Window => Some(self.window()),
+            ViewScope::Selection => self.selection,
+            ViewScope::History => None,
+        }
+    }
+
+    /// Поколение данных области вида.
+    pub(crate) fn scope_gen(&self, cap: &Capture, scope: ViewScope) -> u64 {
+        match scope {
+            ViewScope::Window => self.window_gen,
+            ViewScope::Selection => self.sel_gen,
+            ViewScope::History => cap.generation(),
+        }
+    }
+
+    /// Поколение данных выделения: идёт за захватом, пока данные в нём
+    /// могут меняться (у хвоста, под удержанием истории).
+    fn sync_sel_gen(&mut self, cap: &Capture) {
+        let Some(s) = self.selection else {
+            self.sel_gen = u64::MAX;
+            return;
+        };
+        let unsettled =
+            cap.end_ns() < s.end_ns.saturating_add(cap.settle_ns()) || cap.start_ns() > s.start_ns;
+        if unsettled || self.sel_gen == u64::MAX {
+            self.sel_gen = cap.generation();
+        }
+    }
+
+    /// Общий курсор времени: момент под указателем по прямоугольникам
+    /// прошлого кадра — таймлайн (линейка и дорожки), полоса кадров,
+    /// миникарта. Все виды рисуют линию уже в этом кадре.
+    fn sync_hover_time(&mut self, cap: &Capture, pointer: Option<egui::Pos2>) {
+        self.hover_time = None;
+        let Some(p) = pointer else { return };
+        let body = self.body_rect;
+        if self.timeline_area.contains(p) && body.is_positive() && body.x_range().contains(p.x) {
+            self.hover_time = self.time_at_x(p.x);
+        } else if self.frame_bar_rect.contains(p)
+            && self.frame_bar_rect.is_positive()
+            && let Some(fs) = self.frames_of(cap).filter(|f| !f.is_empty())
+        {
+            self.hover_time =
+                crate::framebar::time_at(fs, self.frames.view(), self.frame_bar_rect, p.x);
+        } else if self.minimap_rect.contains(p)
+            && self.minimap_rect.is_positive()
+            && !cap.is_empty()
+        {
+            let r = self.minimap_rect;
+            let len = cap.end_ns().saturating_sub(cap.start_ns()).max(1) as f64;
+            let f = f64::from(((p.x - r.left()) / r.width()).clamp(0.0, 1.0));
+            self.hover_time = Some(cap.start_ns() as f64 + f * len);
+        }
+    }
+
+    /// Сводка выделения: зон (пересекающих диапазон, все потоки и
+    /// глубины) и кадров выбранного набора. `O(потоки × глубины × log n)`,
+    /// кэш по диапазону и поколению.
+    pub(crate) fn selection_summary(&mut self, cap: &Capture, r: TimeRange) -> (usize, usize) {
+        let generation = cap.generation();
+        if let Some((sr, g, z, f)) = self.sel_summary
+            && sr == r
+            && g == generation
+        {
+            return (z, f);
+        }
+        let mut zones = 0usize;
+        for lane in cap.lanes() {
+            for depth in 0..lane.depth_count() {
+                zones += lane.zone_range(depth, r).len();
+            }
+        }
+        let frames = self.frames_of(cap).map_or(0, |fs| fs.range_in(r).len());
+        self.sel_summary = Some((r, generation, zones, frames));
+        (zones, frames)
     }
 
     /// Выбранный набор кадров (или главный).

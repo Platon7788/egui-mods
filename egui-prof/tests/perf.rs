@@ -738,3 +738,81 @@ fn animated_zoom_on_a_million_zones_1080p() {
         "кадр анимации дороже прежнего бюджета: {anim_med:?} vs {still_med:?}"
     );
 }
+
+/// Виды по выделению (аудит UI, этап 3) на ~1 млн зон, 16 потоков,
+/// 1080p: статистика, флейм-граф и дерево вызовов выделения считаются в
+/// фоне — кадры UI за время расчёта не ждут его (для сравнения —
+/// тот же расчёт в кадре).
+#[test]
+#[ignore = "замер: release, --ignored --nocapture"]
+fn selection_views_on_a_million_zones_in_background() {
+    use egui_prof::ViewScope;
+    let _serial = serial();
+    let cap = busy_capture(16, 6, 10_000);
+    let range = TimeRange::new(cap.start_ns(), cap.end_ns());
+    let t = Instant::now();
+    let rows = cap.stats(range);
+    let sync_stats = t.elapsed();
+    let t = Instant::now();
+    let mut tree = prof_core::CallTree::default();
+    cap.call_tree_into(
+        &prof_core::TreeQuery {
+            range,
+            thread: None,
+            include_open: true,
+            now_ns: cap.end_ns(),
+        },
+        &mut tree,
+    );
+    let sync_tree = t.elapsed();
+    println!(
+        "выделение: {} зон; тот же расчёт в кадре — статистика {sync_stats:?} ({} строк), дерево {sync_tree:?}",
+        cap.zone_count(),
+        rows.len()
+    );
+    let cfg = ProfConfig {
+        timeline_fraction: 0.5,
+        ..ProfConfig::default()
+    };
+    let rig = Rig::new([1920.0, 1080.0]);
+    for view in [ProfView::Stats, ProfView::Flame, ProfView::CallTree] {
+        let mut st = ProfState::new();
+        st.set_paused(true);
+        st.set_view(view);
+        st.set_stats_scope(ViewScope::Selection);
+        st.set_flame_scope(ViewScope::Selection);
+        st.set_tree_scope(ViewScope::Selection);
+        st.set_window(range);
+        for _ in 0..3 {
+            let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+        }
+        st.set_selection(Some(range));
+        let started = Instant::now();
+        let mut times = Vec::new();
+        loop {
+            let t = Instant::now();
+            let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+            times.push(t.elapsed());
+            if !st.analysis_busy() && st.analysis_quiescent() {
+                break;
+            }
+            assert!(started.elapsed() < Duration::from_secs(30), "расчёт завис");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let t = Instant::now();
+        let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+        let accept = t.elapsed();
+        let total = started.elapsed();
+        let max = *times.iter().max().unwrap();
+        println!(
+            "выделение · {view:?}: в фоне {total:?} ({} кадров UI, кадр медиана {:?} / макс {max:?}); кадр с готовым результатом {accept:?}",
+            times.len(),
+            median(times.clone())
+        );
+        // Кадры во время расчёта не ждут его: не дольше кадра 60 Гц.
+        assert!(
+            max < Duration::from_millis(16),
+            "{view:?}: кадр ждал расчёта ({max:?})"
+        );
+    }
+}

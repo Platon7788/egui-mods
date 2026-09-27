@@ -3,7 +3,9 @@
 //! рисуются (вместе с поддеревом), так что работа ограничена пикселями.
 //! Клик — фокус на узле (он занимает всю ширину), двойной клик — к
 //! исходнику, ПКМ — меню. Пересборка — по ключу `(поколение, окно,
-//! поток)` с троттлингом.
+//! поток)` с троттлингом. Область — окно или выделенный диапазон
+//! ([`crate::ViewScope`]; выделение считается в фоне,
+//! [`crate::range_jobs`]).
 
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -17,8 +19,9 @@ use egui_mods_core::text::ink_center_y;
 use prof_core::{CallTree, Capture, LocationId, TimeRange, TreeQuery};
 
 use crate::config::ProfConfig;
-use crate::events::ProfEvents;
+use crate::events::{ProfEvents, ViewScope};
 use crate::fmt::write_duration;
+use crate::range_jobs::{Output, Slot, Task};
 use crate::state::{ProfState, take_mesh};
 use crate::theme::ProfTheme;
 use crate::timeline::{label_galley, label_text, source_link, write_count};
@@ -28,12 +31,42 @@ struct Key {
     generation: u64,
     range: TimeRange,
     thread: Option<u32>,
+    scope: ViewScope,
+}
+
+/// Область флейм-графа и дерева вызовов: окно или выделение (вся история
+/// — как окно).
+pub(crate) fn window_or_selection(scope: ViewScope) -> ViewScope {
+    match scope {
+        ViewScope::Selection => ViewScope::Selection,
+        ViewScope::Window | ViewScope::History => ViewScope::Window,
+    }
+}
+
+/// Переключатель области «Окно / Выделение» в шапке вида.
+pub(crate) fn scope_switch(ui: &mut Ui, theme: &ProfTheme, scope: &mut ViewScope) {
+    let mut s = window_or_selection(*scope);
+    ui.selectable_value(
+        &mut s,
+        ViewScope::Window,
+        theme.strings.scope_window.as_ref(),
+    );
+    ui.selectable_value(
+        &mut s,
+        ViewScope::Selection,
+        theme.strings.scope_selection.as_ref(),
+    );
+    if s != window_or_selection(*scope) {
+        *scope = s;
+    }
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct FlameView {
     tree: CallTree,
     key: Option<Key>,
+    /// Дерево выделения в фоне (id задачи).
+    pending: Option<u64>,
     last: f64,
     /// Путь колсайтов узла в фокусе (переживает пересборку).
     focus: Vec<LocationId>,
@@ -47,6 +80,7 @@ pub(crate) struct FlameView {
 impl FlameView {
     pub fn invalidate(&mut self) {
         self.key = None;
+        self.pending = None;
         self.last = f64::NEG_INFINITY;
         self.menu = None;
     }
@@ -80,10 +114,19 @@ pub(crate) fn show(
     let head = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + head_h));
     ui.painter().rect_filled(head, 0.0, theme.strip_bg);
     let mut reset = false;
+    let busy = st.range_jobs.busy(Slot::Flame) && st.flame.pending.is_some();
     ui.scope_builder(
         UiBuilder::new().max_rect(head.shrink2(vec2(6.0, 2.0))),
         |ui| {
             ui.horizontal_centered(|ui| {
+                scope_switch(ui, theme, &mut st.flame_scope);
+                ui.separator();
+                if busy {
+                    ui.label(
+                        RichText::new(theme.strings.computing.as_ref()).color(theme.text_weak),
+                    );
+                    ui.separator();
+                }
                 crate::stats::thread_combo(
                     ui,
                     id.with("flame-thread"),
@@ -123,34 +166,79 @@ pub(crate) fn show(
     if st.flame.thread.is_some_and(|t| cap.lane(t).is_none()) {
         st.flame.thread = None;
     }
-    let key = Key {
-        generation: st.data_gen(cap, true),
-        range: st.window(),
+    let scope = window_or_selection(st.flame_scope);
+    let range = st.scope_range(scope);
+    let key = range.map(|range| Key {
+        generation: st.scope_gen(cap, scope),
+        range,
         thread: st.flame.thread,
-    };
+        scope,
+    });
     let throttle = f64::from(cfg.stats_throttle_ms) / 1000.0;
     let fv = &mut st.flame;
-    if fv.key != Some(key) {
+    if fv.key != key {
         let elapsed = st.now_time - fv.last;
-        let urgent = fv.key.is_none_or(|k| k.thread != key.thread);
+        let urgent = match (fv.key, key) {
+            (Some(a), Some(b)) => {
+                a.thread != b.thread
+                    || a.scope != b.scope
+                    || (scope == ViewScope::Selection && a.range != b.range)
+            }
+            _ => true,
+        };
         if urgent || elapsed >= throttle {
-            let q = TreeQuery {
-                range: key.range,
-                thread: key.thread,
-                include_open: true,
-                now_ns: cap.end_ns(),
-            };
-            cap.call_tree_into(&q, &mut fv.tree);
-            fv.key = Some(key);
+            fv.pending = None;
+            match key {
+                Some(k) if scope == ViewScope::Selection => {
+                    // Выделение — в фоне; граф прежний до результата.
+                    let task = Task::Tree {
+                        range: k.range,
+                        thread: k.thread,
+                    };
+                    fv.pending = Some(st.range_jobs.submit(ui.ctx(), cap, Slot::Flame, task));
+                }
+                Some(k) => {
+                    let q = TreeQuery {
+                        range: k.range,
+                        thread: k.thread,
+                        include_open: true,
+                        now_ns: cap.end_ns(),
+                    };
+                    cap.call_tree_into(&q, &mut fv.tree);
+                    st.debug.flame_rebuilds += 1;
+                }
+                None => {
+                    fv.tree = CallTree::default();
+                    st.debug.flame_rebuilds += 1;
+                }
+            }
+            fv.key = key;
             fv.last = st.now_time;
             fv.menu = None;
-            st.debug.flame_rebuilds += 1;
         } else {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_secs_f64(
                     (throttle - elapsed).max(0.0),
                 ));
         }
+    }
+    if let Some(id) = fv.pending
+        && let Some(Output::Tree(tree)) = st.range_jobs.take(Slot::Flame, id)
+    {
+        fv.tree = tree;
+        fv.pending = None;
+        fv.menu = None;
+        st.debug.flame_rebuilds += 1;
+    }
+    if scope == ViewScope::Selection && range.is_none() {
+        painter.text(
+            canvas.center(),
+            egui::Align2::CENTER_CENTER,
+            theme.strings.no_selection.as_ref(),
+            theme.font_ui.clone(),
+            theme.text_weak,
+        );
+        return;
     }
 
     let resp = ui.interact(canvas, id.with("flame"), Sense::click());

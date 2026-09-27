@@ -233,6 +233,10 @@ pub(crate) fn show(
                 .map_or(0.5, |t| (t - ws) / wl);
             let factor =
                 (-f64::from(w.plain_y) * f64::from(cfg.wheel_zoom_speed)).exp() * w.ctrl_factor();
+            if (factor - 1.0).abs() > 1e-9 || w.pan_x != 0.0 {
+                // Серия шагов колеса — одна запись истории окон.
+                st.nav_step(cfg);
+            }
             if (factor - 1.0).abs() > 1e-9 {
                 st.zoom_at_frac(factor, frac);
                 moved = true;
@@ -285,6 +289,25 @@ pub(crate) fn show(
         Stroke::new(1.0, theme.minimap_window_stroke),
         StrokeKind::Inside,
     );
+    // Выделенный диапазон времени и общий курсор времени.
+    if let Some(r) = st.selection {
+        let (a, b) = (
+            xf.x(r.start_ns).max(rect.left()),
+            xf.x(r.end_ns).min(rect.right()),
+        );
+        if b >= a {
+            let band = Rect::from_x_y_ranges(a..=b.max(a + 1.0), rect.y_range());
+            painter.rect_filled(band, 0.0, theme.selection_fill);
+            painter.vline(a, rect.y_range(), Stroke::new(1.0, theme.selection_edge));
+            painter.vline(b, rect.y_range(), Stroke::new(1.0, theme.selection_edge));
+        }
+    }
+    if let Some(t) = st.hover_time {
+        let x = xf.xf(t);
+        if rect.x_range().contains(x) {
+            painter.vline(x, rect.y_range(), Stroke::new(1.0, theme.cursor_line));
+        }
+    }
     // Ручки краёв рамки (если рамка не слишком узкая).
     if w.width() >= 3.0 * EDGE_GRAB {
         let hh = (rect.height() * 0.5).max(4.0);

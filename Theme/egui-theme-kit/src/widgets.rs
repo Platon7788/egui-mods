@@ -421,6 +421,14 @@ pub fn prof_theme(p: &ThemePalette) -> egui_prof::ProfTheme {
     t.axis_text = text(p.ink_dim);
     t.axis_grid = a(p.hair, 140);
     t.frame_clipped = p.ink.to_color32();
+    // Выделение и навигация: заливка выделенного диапазона — выделение
+    // палитры; его края и общий курсор времени — графика (≥ 3:1) на фонах
+    // дорожек, полосы кадров и миникарты; флажки — текст (AA) на линейке.
+    let tracks = [p.ground, p.surface, p.well];
+    t.selection_fill = p.selection_fill();
+    t.selection_edge = egui_theme::readable_on(p.accent, &tracks, 3.0).to_color32();
+    t.cursor_line = egui_theme::readable_on(p.ink_dim, &tracks, 3.0).to_color32();
+    t.flag = text(p.ok);
     t.stack_inline = text(p.accent.lerp(p.ok, 0.35));
     t.stack_unresolved = text(p.ink_dim);
     t.source_count = text(p.warn);
@@ -777,6 +785,26 @@ mod tests {
             // Камера: ручки рамки окна миникарты видны на её фоне.
             let r = egui_mods_core::color::contrast_ratio(t.minimap_handle, t.minimap_bg);
             assert!(r >= 3.0, "ручки рамки миникарты: {r:.2}:1");
+            // Выделение и навигация: края выделения и курсор времени видны
+            // на фонах дорожек, полосы кадров и миникарты; флажки читаются
+            // на линейке.
+            for (what, bg) in [
+                ("lane_bg", t.lane_bg),
+                ("lane_bg_alt", t.lane_bg_alt),
+                ("frame_bar_bg", t.frame_bar_bg),
+                ("minimap_bg", t.minimap_bg),
+            ] {
+                for (name, c) in [
+                    ("selection_edge", t.selection_edge),
+                    ("cursor_line", t.cursor_line),
+                ] {
+                    let r = egui_mods_core::color::contrast_ratio(c, bg);
+                    assert!(r >= 3.0, "{name} на {what}: {r:.2}:1");
+                }
+            }
+            let r = egui_mods_core::color::contrast_ratio(t.flag, t.ruler_bg);
+            assert!(r >= 4.5, "флажки на линейке: {r:.2}:1");
+            assert!(t.selection_fill.a() < 255, "заливка выделения прозрачна");
             let r = egui_mods_core::color::contrast_ratio(t.table.fg, t.source_line_bg);
             assert!(r >= 4.5, "текст таблицы на подсветке строки: {r:.2}:1");
             assert_ne!(t.source_line_bg, t.table.bg);

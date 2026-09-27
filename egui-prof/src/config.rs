@@ -73,6 +73,24 @@ pub enum PlotScale {
     Fixed(f64, f64),
 }
 
+/// Подписи линейки времени.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum RulerMode {
+    /// Время от начала записи у каждой отметки (`1.250 s`, `1.260 s`),
+    /// точность — по шагу отметок (по умолчанию): подписи не «едут» при
+    /// сдвиге окна.
+    #[default]
+    FromStart,
+    /// Стенные часы: время суток по настенному времени записи
+    /// (`StreamInfo::wall_unix_ns`) со сдвигом
+    /// [`ProfConfig::wall_clock_utc_offset_min`] — `14:03:12.250`. Запись без
+    /// настенного времени подписывается как [`RulerMode::FromStart`].
+    WallClock,
+    /// Смещения от метки слева (`+10 ms`, `+20 ms`), абсолютное время —
+    /// только у метки (прежнее поведение).
+    Offsets,
+}
+
 /// Настройки [`crate::prof_view`].
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct ProfConfig {
@@ -210,6 +228,28 @@ pub struct ProfConfig {
     /// Перетаскивание по полосе кадров (по умолчанию сдвиг; прежнее «выбор
     /// диапазона» — [`FrameBarDrag::Select`]).
     pub frame_bar_drag: FrameBarDrag,
+    /// Выделение диапазона времени: Shift+перетаскивание по дорожкам и
+    /// перетаскивание по линейке выделяют диапазон (длительность, зоны,
+    /// кадры; статистика, флейм и дерево по нему). `false` — оба жеста
+    /// сдвигают окно (прежнее поведение); выделение — только
+    /// [`crate::ProfState::set_selection`].
+    pub range_select: bool,
+    /// Масштаб рамкой: перетаскивание средней кнопкой и Ctrl+перетаскивание
+    /// по таймлайну показывают отмеченный диапазон (как в Tracy). `false` —
+    /// оба жеста сдвигают окно (прежнее поведение).
+    pub zoom_box: bool,
+    /// Подписи линейки (по умолчанию [`RulerMode::FromStart`]; прежние
+    /// смещения — [`RulerMode::Offsets`]). Меню линейки (правый клик)
+    /// меняет режим панели ([`crate::ProfState::set_ruler_mode`]).
+    pub ruler_mode: RulerMode,
+    /// Сдвиг стенных часов линейки от UTC, минуты (`0` — UTC;
+    /// `-1440..=1440`).
+    pub wall_clock_utc_offset_min: i32,
+    /// История окон (Alt+←/→, кнопки ◀ ▶): шаги колеса, сдвига и клавиш
+    /// W/S/A/D/стрелок, идущие чаще, чем раз в столько мс, копятся в одну
+    /// запись («назад» — к виду до серии шагов). `0` — шаги камеры в
+    /// историю не пишутся, только переходы (прежнее поведение).
+    pub coalesce_history_ms: f32,
 }
 
 impl Default for ProfConfig {
@@ -260,6 +300,11 @@ impl Default for ProfConfig {
             fling: true,
             fling_decay_ms: 250.0,
             frame_bar_drag: FrameBarDrag::Pan,
+            range_select: true,
+            zoom_box: true,
+            ruler_mode: RulerMode::FromStart,
+            wall_clock_utc_offset_min: 0,
+            coalesce_history_ms: 400.0,
         }
     }
 }
@@ -340,6 +385,16 @@ impl ProfConfig {
             fling: self.fling,
             fling_decay_ms: clamp_or(self.fling_decay_ms, 10.0, 10_000.0, d.fling_decay_ms),
             frame_bar_drag: self.frame_bar_drag,
+            range_select: self.range_select,
+            zoom_box: self.zoom_box,
+            ruler_mode: self.ruler_mode,
+            wall_clock_utc_offset_min: self.wall_clock_utc_offset_min.clamp(-1440, 1440),
+            coalesce_history_ms: clamp_or(
+                self.coalesce_history_ms,
+                0.0,
+                60_000.0,
+                d.coalesce_history_ms,
+            ),
         }
     }
 

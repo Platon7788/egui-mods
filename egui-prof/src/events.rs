@@ -69,6 +69,30 @@ pub enum LiveView {
     Detached,
 }
 
+/// Область, по которой считают статистика, флейм-граф и дерево вызовов.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ViewScope {
+    /// Видимое окно таймлайна (по умолчанию).
+    #[default]
+    Window,
+    /// Выделенный диапазон времени ([`crate::ProfState::selection`]):
+    /// считается в фоне, кадр UI не ждёт расчёта. Без выделения вид пуст
+    /// и подсказывает, как выделить.
+    Selection,
+    /// Вся хранимая история (только статистика; флейм-граф и дерево
+    /// считают её как [`ViewScope::Window`]).
+    History,
+}
+
+/// Флажок-закладка времени на линейке (клавиша M, меню «Флажки»).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct TimeFlag {
+    /// Момент, нс оси захвата.
+    pub time_ns: u64,
+    /// Подпись (по умолчанию — порядковый номер).
+    pub label: String,
+}
+
 /// Ссылка на исходник колсайта (`go_to_source`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceLink {
@@ -155,4 +179,10 @@ pub struct ProfEvents {
     /// Сменилось состояние живого вида ([`crate::ProfState::live_view`]):
     /// новое состояние.
     pub live_view_changed: Option<LiveView>,
+    /// Сменилось выделение диапазона времени
+    /// ([`crate::ProfState::selection`]): новое (`None` — снято).
+    pub selection_changed: Option<Option<TimeRange>>,
+    /// Флажки времени поставлены, удалены или переименованы
+    /// ([`crate::ProfState::flags`]) — сохраните их, если нужно.
+    pub flags_changed: bool,
 }

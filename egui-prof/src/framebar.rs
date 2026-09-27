@@ -37,7 +37,7 @@ use egui::epaint::{Galley, Mesh};
 use egui::{
     Color32, Id, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo, WidgetType, pos2,
 };
-use prof_core::{Capture, FrameSet, LocationId};
+use prof_core::{Capture, FrameSet, LocationId, TimeRange};
 
 use crate::camera::{AxisCamera, Bins, DragMode, axis_input};
 use crate::config::{FrameBarDrag, FrameBarScale, ProfConfig};
@@ -229,6 +229,47 @@ impl FrameBar {
             }
         }
     }
+}
+
+/// Момент под `x` полосы кадров с окном камеры `view` (номера кадров):
+/// кадр под `x` и доля внутри него (за краями истории — край).
+pub(crate) fn time_at(fs: &FrameSet, view: (f64, f64), rect: Rect, x: f32) -> Option<f64> {
+    let n = fs.len();
+    if n == 0 || !rect.is_positive() {
+        return None;
+    }
+    let first = fs.frame_number(0) as f64;
+    let num = view.0 + f64::from((x - rect.left()) / rect.width()) * view.1;
+    let rel = (num - first).clamp(0.0, n as f64 - 1e-9);
+    let i = rel.floor() as usize;
+    let f = fs.frame(i.min(n - 1))?;
+    Some(f.start_ns as f64 + (rel - i as f64) * f.len() as f64)
+}
+
+/// Экранная `x` момента `t` на полосе кадров с окном `view`: номер кадра
+/// с `t` и доля внутри него (между кадрами — начало следующего).
+pub(crate) fn x_of_time(fs: &FrameSet, view: (f64, f64), rect: Rect, t: f64) -> Option<f32> {
+    let n = fs.len();
+    if n == 0 || !t.is_finite() || !rect.is_positive() || view.1 <= 0.0 {
+        return None;
+    }
+    let tu = t.max(0.0) as u64;
+    let num = match fs.index_at(tu) {
+        Some(i) => {
+            let f = fs.frame(i)?;
+            let frac = ((t - f.start_ns as f64) / f.len().max(1) as f64).clamp(0.0, 1.0);
+            fs.frame_number(i) as f64 + frac
+        }
+        None => {
+            let from = fs.range_in(TimeRange::new(tu, tu.saturating_add(1))).start;
+            if from < n {
+                fs.frame_number(from) as f64
+            } else {
+                fs.frame_number(n - 1) as f64 + 1.0
+            }
+        }
+    };
+    Some(rect.left() + ((num - view.0) / view.1 * f64::from(rect.width())) as f32)
 }
 
 fn budget_ns(cfg: &ProfConfig) -> u64 {
@@ -525,6 +566,28 @@ pub(crate) fn show(
             Stroke::new(1.0, theme.minimap_window_stroke),
             StrokeKind::Inside,
         );
+    }
+    // Выделенный диапазон времени — полосой, общий курсор времени — линией.
+    let view = (fb.cam.start, fb.cam.span);
+    if let Some(r) = st.selection
+        && let (Some(a), Some(b)) = (
+            x_of_time(fs, view, rect, r.start_ns as f64),
+            x_of_time(fs, view, rect, r.end_ns as f64),
+        )
+    {
+        let (a, b) = (a.max(rect.left()), b.min(rect.right()));
+        if b >= a {
+            let band = Rect::from_x_y_ranges(a..=b.max(a + 1.0), rect.y_range());
+            painter.rect_filled(band, 0.0, theme.selection_fill);
+            painter.vline(a, rect.y_range(), Stroke::new(1.0, theme.selection_edge));
+            painter.vline(b, rect.y_range(), Stroke::new(1.0, theme.selection_edge));
+        }
+    }
+    if let Some(t) = st.hover_time
+        && let Some(x) = x_of_time(fs, view, rect, t)
+        && rect.x_range().contains(x)
+    {
+        painter.vline(x, rect.y_range(), Stroke::new(1.0, theme.cursor_line));
     }
     // Ось: бюджет — линия и подпись, верх шкалы — подпись.
     let label_x = |g: &Arc<Galley>| rect.right() - 4.0 - g.size().x;

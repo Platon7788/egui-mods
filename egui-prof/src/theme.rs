@@ -140,6 +140,20 @@ pub struct ProfTheme {
     /// Полоса кадров: засечка «обрезано» на столбике выше шкалы.
     pub frame_clipped: Color32,
 
+    // ── Выделение и навигация ───────────────────────────────────────────
+    /// Заливка выделенного диапазона времени и рамки масштаба
+    /// (полупрозрачная, поверх зон).
+    pub selection_fill: Color32,
+    /// Края выделенного диапазона и рамки масштаба — графика, видимая на
+    /// фонах дорожек (≥ 3:1).
+    pub selection_edge: Color32,
+    /// Флажки-закладки времени: значок и подпись на линейке (текст,
+    /// читаемый на фоне линейки, AA), линия через дорожки.
+    pub flag: Color32,
+    /// Общий курсор времени: линия под указателем на таймлайне, полосе
+    /// кадров и миникарте (≥ 3:1 на их фонах).
+    pub cursor_line: Color32,
+
     // ── Графики и сообщения ─────────────────────────────────────────────
     /// Линия графика (`profile_plot!`).
     pub plot_line: Color32,
@@ -285,6 +299,11 @@ impl ProfTheme {
             axis_grid: Color32::from_rgba_unmultiplied(255, 255, 255, 22),
             frame_clipped: Color32::from_rgb(250, 250, 255),
 
+            selection_fill: Color32::from_rgba_unmultiplied(110, 168, 255, 38),
+            selection_edge: Color32::from_rgb(140, 190, 255),
+            flag: Color32::from_rgb(120, 220, 150),
+            cursor_line: Color32::from_rgb(232, 234, 244),
+
             plot_line: Color32::from_rgb(120, 200, 255),
             plot_fill: Color32::from_rgba_unmultiplied(120, 200, 255, 28),
             counter_line: Color32::from_rgb(190, 150, 255),
@@ -397,6 +416,11 @@ impl ProfTheme {
             axis_text: Color32::from_rgb(88, 92, 106),
             axis_grid: Color32::from_rgba_unmultiplied(0, 0, 0, 24),
             frame_clipped: Color32::from_rgb(20, 20, 24),
+
+            selection_fill: Color32::from_rgba_unmultiplied(40, 110, 220, 34),
+            selection_edge: Color32::from_rgb(30, 90, 200),
+            flag: Color32::from_rgb(20, 116, 60),
+            cursor_line: Color32::from_rgb(36, 38, 48),
 
             plot_line: Color32::from_rgb(20, 120, 200),
             plot_fill: Color32::from_rgba_unmultiplied(20, 120, 200, 30),
