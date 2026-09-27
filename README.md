@@ -24,7 +24,7 @@ few siblings it builds on (`egui-vtree` → `egui-vtable`, `egui-tabs` →
 | [`egui-dock-lite`](egui-dock-lite/) | IDE-style docking on `egui-tabs` + `egui-window`: split tree with tab groups, floating windows, drag & drop with drop targets and preview, maximize, serializable layout; docking is opt-in (off by default, per-panel deny) |
 | [`egui-prof`](egui-prof/) | Instrumentation profiler panel over `useful-lib/prof-core`: LOD timeline for 10M+ zones, frame bar, minimap, stats, call tree, flame graph, messages, insights, find zone, compare, locks; event-driven live mode (`with_live`) |
 | [`prof-viewer`](prof-viewer/) | Standalone profiler window: live sessions of other processes over shared memory (`prof-shm`), `.prof` files, tabs, theme packs |
-| [`Theme/`](Theme/) | `egui-theme` palette core + `egui-theme-kit` (registry, widget bridges, borderless chrome) + packs NightRider / DarkOutlet / DayRider (WCAG AA text contrast, tested) |
+| [`Theme/`](Theme/) | `egui-theme` palette core + `egui-theme-kit` (registry, widget bridges, borderless chrome) + packs NightRider / DarkOutlet / SlateRider / DayRider (WCAG AA text contrast, tested) |
 
 ## Stack
 

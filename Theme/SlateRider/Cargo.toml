@@ -1,0 +1,29 @@
+[package]
+name         = "egui-theme-slate-rider"
+version      = "0.1.0"
+description  = "Slate Rider — native NxT slate-blue dark theme (Dear ImGui original, WCAG AA)"
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+authors.workspace      = true
+publish.workspace      = true
+
+[dependencies]
+egui.workspace = true
+# Без фич ядра: декодер канвасов (`egui-theme/canvas`) включает потребитель
+# (kit — своей фичей `canvas`), пак поставляет только байты PNG.
+egui-theme = { path = "../egui-theme", default-features = false }
+
+[dev-dependencies]
+# Тесты тайла декодируют PNG (тот же `image`, что у `egui-theme/canvas`).
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[features]
+# Байты фонового PNG (`CANVAS_PNG`). Без фичи `PACK.canvas_png == None` и
+# картинка не попадает в бинарь.
+default = ["canvas"]
+canvas = []
+
+[lints]
+workspace = true

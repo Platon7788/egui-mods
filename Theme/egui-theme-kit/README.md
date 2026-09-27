@@ -8,9 +8,9 @@ Everything is behind features — pay only for what you use.
 
 ```
 egui-theme            core: Rgba8, ThemePalette, ThemePack, visuals/apply, Canvas
-   ↑          ↑          ↑
-NightRider  DarkOutlet  DayRider          packs: PALETTE, PACK, NAME, CANVAS_PNG, apply()
-   ↑          ↑          ↑
+   ↑          ↑          ↑           ↑
+NightRider  DarkOutlet  SlateRider  DayRider    packs: PALETTE, PACK, NAME, CANVAS_PNG, apply()
+   ↑          ↑          ↑           ↑
             egui-theme-kit                registry + bridges + chrome
    ↑
 application (VectRE, demos)
@@ -144,8 +144,8 @@ drag.
 
 | Feature | Enables |
 |---|---|
-| `packs` *(default)* | `night-rider` + `dark-outlet` + `day-rider` |
-| `night-rider` / `dark-outlet` / `day-rider` | a single pack |
+| `packs` *(default)* | `night-rider` + `dark-outlet` + `slate-rider` + `day-rider` |
+| `night-rider` / `dark-outlet` / `slate-rider` / `day-rider` | a single pack |
 | `canvas` *(default)* | `Canvas` (PNG decode + tiling, `egui-theme/canvas`) and the PNG bytes of the enabled packs; without it `canvas_png == None` |
 | `hex` / `listing` / `graph` / `vtable` / `tabs` / `window` / `modal` / `prof` / `dock` | the bridge into that widget crate's theme (`prof` also enables `vtable` + `tabs`, `dock` — `tabs` + `window`) |
 | `widgets` | all bridges |
@@ -169,7 +169,7 @@ cargo run -p egui-theme-kit --example theme-kit-demo --features packs,canvas,chr
 
 (`required-features` of the example.) Borderless window, runtime pack
 switching, tabs and `egui-hex` in the selected theme's colors. In-app
-screenshot: `THEME_DEMO_SHOT=<png> THEME_DEMO_PACK=night-rider|dark-outlet|day-rider`.
+screenshot: `THEME_DEMO_SHOT=<png> THEME_DEMO_PACK=night-rider|dark-outlet|slate-rider|day-rider`.
 
 ## Tests
 

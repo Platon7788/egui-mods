@@ -11,10 +11,11 @@ use egui_theme::{Rgba8, ThemePack, ThemePalette, contrast_ratio, visuals};
 const TEXT: f32 = 4.5;
 const NON_TEXT: f32 = 3.0;
 
-fn packs() -> [&'static ThemePack; 3] {
+fn packs() -> [&'static ThemePack; 4] {
     [
         &egui_theme_night_rider::PACK,
         &egui_theme_dark_outlet::PACK,
+        &egui_theme_slate_rider::PACK,
         &egui_theme_day_rider::PACK,
     ]
 }

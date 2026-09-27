@@ -4,6 +4,7 @@
 
 ### Добавлено
 
+- `tests/contrast.rs` и пример `theme-demo` охватывают пак Slate Rider.
 - Токен `ThemePalette::selection_ink` — цвет текста на выделении.
 - Производные цвета палитры (единый источник для `Visuals` и мостов
   `egui-theme-kit`): `selection_alpha`, `selection_fill`, `hover_mix`,

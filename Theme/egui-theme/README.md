@@ -2,7 +2,8 @@
 
 Theme core of `egui-custom-mods` for egui 0.36: palette tokens, the pack
 descriptor and the palette → `egui::Visuals` applicator. The packs
-(`egui-theme-night-rider`, `egui-theme-dark-outlet`, `egui-theme-day-rider`)
+(`egui-theme-night-rider`, `egui-theme-dark-outlet`, `egui-theme-slate-rider`,
+`egui-theme-day-rider`)
 publish `PALETTE` and `PACK`; the runtime registry, widget-theme bridges and
 chrome live in [`egui-theme-kit`](../egui-theme-kit).
 

@@ -129,7 +129,7 @@ away as `language = ru|en` (default `ru`; an unknown value reads as
 
 ## Themes
 
-Theme packs of `egui-theme-kit` (Night Rider, Dark Outlet, Day Rider) in the
+Theme packs of `egui-theme-kit` (Night Rider, Dark Outlet, Slate Rider, Day Rider) in the
 top bar; the panel and the tab strip use the kit's bridges (`prof_theme`,
 `tab_theme`).
 

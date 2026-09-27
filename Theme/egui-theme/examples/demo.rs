@@ -1,4 +1,4 @@
-//! Theme pack demo: switch Night Rider / Dark Outlet / Day Rider and preview canvases.
+//! Theme pack demo: switch Night Rider / Dark Outlet / Slate Rider / Day Rider and preview canvases.
 //!
 //! ```text
 //! cargo run -p egui-theme --example theme-demo
@@ -12,6 +12,7 @@ use std::io::Cursor;
 enum Pack {
     NightRider,
     DarkOutlet,
+    SlateRider,
     DayRider,
 }
 
@@ -20,6 +21,7 @@ impl Pack {
         match self {
             Self::NightRider => egui_theme_night_rider::NAME,
             Self::DarkOutlet => egui_theme_dark_outlet::NAME,
+            Self::SlateRider => egui_theme_slate_rider::NAME,
             Self::DayRider => egui_theme_day_rider::NAME,
         }
     }
@@ -28,6 +30,7 @@ impl Pack {
         match self {
             Self::NightRider => egui_theme_night_rider::apply(ctx),
             Self::DarkOutlet => egui_theme_dark_outlet::apply(ctx),
+            Self::SlateRider => egui_theme_slate_rider::apply(ctx),
             Self::DayRider => egui_theme_day_rider::apply(ctx),
         }
     }
@@ -36,6 +39,7 @@ impl Pack {
         match self {
             Self::NightRider => egui_theme_night_rider::CANVAS_PNG,
             Self::DarkOutlet => egui_theme_dark_outlet::CANVAS_PNG,
+            Self::SlateRider => egui_theme_slate_rider::CANVAS_PNG,
             Self::DayRider => egui_theme_day_rider::CANVAS_PNG,
         }
     }
@@ -45,6 +49,7 @@ struct App {
     pack: Pack,
     night_tex: Option<TextureHandle>,
     outlet_tex: Option<TextureHandle>,
+    slate_tex: Option<TextureHandle>,
     day_tex: Option<TextureHandle>,
     name: String,
     volume: f32,
@@ -59,17 +64,22 @@ impl App {
 
         let night = load_canvas(&cc.egui_ctx, "night-rider-canvas", Pack::NightRider);
         let outlet = load_canvas(&cc.egui_ctx, "dark-outlet-canvas", Pack::DarkOutlet);
+        let slate = load_canvas(&cc.egui_ctx, "slate-rider-canvas", Pack::SlateRider);
         let day = load_canvas(&cc.egui_ctx, "day-rider-canvas", Pack::DayRider);
 
-        let (night_tex, outlet_tex, day_tex, load_error) = match (night, outlet, day) {
-            (Ok(n), Ok(o), Ok(d)) => (Some(n), Some(o), Some(d), None),
-            (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => (None, None, None, Some(e)),
-        };
+        let (night_tex, outlet_tex, slate_tex, day_tex, load_error) =
+            match (night, outlet, slate, day) {
+                (Ok(n), Ok(o), Ok(s), Ok(d)) => (Some(n), Some(o), Some(s), Some(d), None),
+                (Err(e), _, _, _) | (_, Err(e), _, _) | (_, _, Err(e), _) | (_, _, _, Err(e)) => {
+                    (None, None, None, None, Some(e))
+                }
+            };
 
         Self {
             pack,
             night_tex,
             outlet_tex,
+            slate_tex,
             day_tex,
             name: pack.name().to_owned(),
             volume: 0.65,
@@ -82,6 +92,7 @@ impl App {
         match self.pack {
             Pack::NightRider => self.night_tex.as_ref(),
             Pack::DarkOutlet => self.outlet_tex.as_ref(),
+            Pack::SlateRider => self.slate_tex.as_ref(),
             Pack::DayRider => self.day_tex.as_ref(),
         }
     }
@@ -114,6 +125,9 @@ impl eframe::App for App {
                     .changed();
                 changed |= ui
                     .selectable_value(&mut self.pack, Pack::DarkOutlet, Pack::DarkOutlet.name())
+                    .changed();
+                changed |= ui
+                    .selectable_value(&mut self.pack, Pack::SlateRider, Pack::SlateRider.name())
                     .changed();
                 changed |= ui
                     .selectable_value(&mut self.pack, Pack::DayRider, Pack::DayRider.name())

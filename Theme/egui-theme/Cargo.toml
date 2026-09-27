@@ -22,6 +22,7 @@ canvas = ["dep:image"]
 eframe = { version = "0.36", default-features = false, features = ["glow", "default_fonts"] }
 egui-theme-night-rider = { path = "../NightRider" }
 egui-theme-dark-outlet = { path = "../DarkOutlet" }
+egui-theme-slate-rider = { path = "../SlateRider" }
 egui-theme-day-rider = { path = "../DayRider" }
 
 [[example]]

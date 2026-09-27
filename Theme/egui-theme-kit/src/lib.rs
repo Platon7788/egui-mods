@@ -54,7 +54,7 @@ pub fn by_id(id: &str) -> Option<&'static ThemePack> {
 ///
 /// # Panics
 /// Если крейт собран без единой фичи-пака (`default-features = false` и ни
-/// одного `night-rider`/`dark-outlet`/`day-rider`).
+/// одного `night-rider`/`dark-outlet`/`slate-rider`/`day-rider`).
 #[must_use]
 pub fn default_pack() -> &'static ThemePack {
     PACKS
@@ -89,6 +89,8 @@ static PACKS: &[&ThemePack] = &[
     &egui_theme_night_rider::PACK,
     #[cfg(feature = "dark-outlet")]
     &egui_theme_dark_outlet::PACK,
+    #[cfg(feature = "slate-rider")]
+    &egui_theme_slate_rider::PACK,
     #[cfg(feature = "day-rider")]
     &egui_theme_day_rider::PACK,
 ];
@@ -102,6 +104,7 @@ mod tests {
     #[cfg(any(
         feature = "night-rider",
         feature = "dark-outlet",
+        feature = "slate-rider",
         feature = "day-rider"
     ))]
     #[test]
@@ -130,6 +133,7 @@ mod tests {
     #[cfg(not(any(
         feature = "night-rider",
         feature = "dark-outlet",
+        feature = "slate-rider",
         feature = "day-rider"
     )))]
     #[test]

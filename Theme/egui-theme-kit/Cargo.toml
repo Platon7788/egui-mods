@@ -17,6 +17,7 @@ egui-theme = { path = "../egui-theme", default-features = false }
 # `default-features = false`: байты канвасов паков включает фича `canvas`.
 egui-theme-night-rider = { path = "../NightRider", optional = true, default-features = false }
 egui-theme-dark-outlet = { path = "../DarkOutlet", optional = true, default-features = false }
+egui-theme-slate-rider = { path = "../SlateRider", optional = true, default-features = false }
 egui-theme-day-rider   = { path = "../DayRider", optional = true, default-features = false }
 
 # Мосты в темы виджетов — по фиче на крейт; сами виджеты про темы не знают.
@@ -33,9 +34,10 @@ egui-dock-lite = { path = "../../egui-dock-lite", optional = true }
 [features]
 # По умолчанию — все паки и canvas; мосты и chrome включаются явно.
 default = ["packs", "canvas"]
-packs = ["night-rider", "dark-outlet", "day-rider"]
+packs = ["night-rider", "dark-outlet", "slate-rider", "day-rider"]
 night-rider = ["dep:egui-theme-night-rider"]
 dark-outlet = ["dep:egui-theme-dark-outlet"]
+slate-rider = ["dep:egui-theme-slate-rider"]
 day-rider = ["dep:egui-theme-day-rider"]
 # Декодер `Canvas` + байты PNG включённых паков. Без фичи картинки паков
 # (Day Rider — ~2.3 МБ) в бинарь не попадают, `canvas_png == None`.
@@ -43,6 +45,7 @@ canvas = [
     "egui-theme/canvas",
     "egui-theme-night-rider?/canvas",
     "egui-theme-dark-outlet?/canvas",
+    "egui-theme-slate-rider?/canvas",
     "egui-theme-day-rider?/canvas",
 ]
 
