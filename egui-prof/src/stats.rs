@@ -272,7 +272,8 @@ pub(crate) fn show(
                 || k.scope != key.scope
                 || (scope == ViewScope::Selection && k.range != key.range)
         });
-        if urgent || elapsed >= throttle {
+        // Допуск — кадр (см. `ProfState::wake_slack`).
+        if urgent || elapsed >= throttle - st.wake_slack {
             sv.pending = None;
             match (scope, range) {
                 (ViewScope::Selection, Some(range)) => {

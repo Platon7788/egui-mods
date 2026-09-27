@@ -159,7 +159,8 @@ pub(crate) fn show(
     let key = cap.generation();
     if mv.key != Some(key) {
         let elapsed = st.now_time - mv.last;
-        if mv.key.is_none() || elapsed >= throttle {
+        // Допуск — кадр (см. `ProfState::wake_slack`).
+        if mv.key.is_none() || elapsed >= throttle - st.wake_slack {
             mv.rows.clear();
             for lane in cap.lanes() {
                 for (i, m) in lane.messages().iter().enumerate() {

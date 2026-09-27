@@ -23,9 +23,18 @@
 //!
 //! Дорожки памяти (`ProfConfig::show_memory`, только при учёте памяти в
 //! захвате) — тоже `O(пикселей)`: огибающая ряда занятой памяти
-//! (`MemSeries::envelope_into`) на одну корзину на пиксель ширины, каждая —
-//! `O(log n)` по пирамиде min/max ряда, сколько бы событий ни было в окне
-//! (счётчик — [`crate::DebugStats::mem_buckets`]); пик — маркером.
+//! (`MemSeries::envelope_aligned_into`) на одну корзину на пиксель ширины,
+//! каждая — `O(log n)` по пирамиде min/max ряда, сколько бы событий ни было
+//! в окне (счётчик — [`crate::DebugStats::mem_buckets`]); пик — маркером.
+//!
+//! Графики и счётчики — так же: огибающая `Series::envelope_into`
+//! (min/max, первая и последняя точка корзины; счётчик —
+//! [`crate::DebugStats::plot_buckets`]), линия — одна `PathShape`, размах
+//! корзин и заливка под линией — в общей сетке кадра. Корзины обеих
+//! огибающих — сетка времени шириной степень двойки нс: граница корзины
+//! не зависит от начала окна, поэтому при прокрутке пик в одну точку не
+//! пропадает и линия не мерцает (фаза окна относительно точек не влияет
+//! на корзины; ширина корзины меняется ступенями ×2 только при масштабе).
 //!
 //! # Колесо и камера
 //!
@@ -50,12 +59,12 @@ use egui::{
 };
 use egui_mods_core::text::{elided_job, ink_center_y, line_center_y};
 use prof_core::{
-    CallsiteState, Capture, Lane, LocationId, LockKey, MemBucket, MemSeries, SeriesKind, TimeRange,
-    Zone, ZoneRef,
+    CallsiteState, Capture, Lane, LocationId, LockKey, MemBucket, MemSeries, SeriesBucket,
+    SeriesKind, TimeRange, Zone, ZoneRef,
 };
 
 use crate::camera::{Wheel, consume_scroll, drag_step};
-use crate::config::{PlotScale, ProfConfig, RulerMode, WheelMode};
+use crate::config::{Density, PlotScale, ProfConfig, RulerMode, WheelMode};
 use crate::events::{ProfEvents, ProfView, SourceLink, ViewScope};
 use crate::fmt::{nice_step, tick_unit, write_duration, write_offset, write_timestamp};
 use crate::state::{Hit, LabelCache, LocInfo, ProfState, take_mesh};
@@ -77,9 +86,6 @@ const KEY_RAMP_S: f64 = 0.5;
 /// а не ко всему окну.
 const MAX_RUN_PX: f32 = 24.0;
 
-/// Новых абсолютных подписей линейки, раскладываемых целиком за кадр,
-/// пока окно едет (остальные — из галлей символов, см. `ruler_and_grid`).
-const MAX_NEW_LABELS: usize = 1;
 /// Флажок на линейке ловит клик ближе стольких пикселей.
 const FLAG_GRAB: f32 = 6.0;
 /// Рамка масштаба уже стольких пикселей — не масштаб (случайный жест).
@@ -94,6 +100,47 @@ pub(crate) enum Gesture {
     Select { t0: f64 },
     /// Рамка масштаба от момента нажатия `t0`.
     ZoomBox { t0: f64 },
+    /// Перенос дорожки `thread` за заголовок ([`ProfConfig::lane_drag`]):
+    /// куда встанет — рядом с дорожкой `drop.0` (после неё — `drop.1`).
+    LaneMove {
+        thread: u32,
+        drop: Option<(u32, bool)>,
+    },
+}
+
+/// Дорожка потока, чей заголовок под точкой `p` (строки — в координатах
+/// содержимого, до прокрутки).
+fn header_at(st: &ProfState, cfg: &ProfConfig, body: Rect, p: Pos2) -> Option<u32> {
+    if !body.contains(p) {
+        return None;
+    }
+    let y = p.y - body.top() + st.scroll_y;
+    st.timeline
+        .rows
+        .iter()
+        .find(|r| r.thread.is_some() && y >= r.top && y < r.top + cfg.lane_header_h)
+        .and_then(|r| r.thread)
+}
+
+/// Куда встанет переносимая дорожка `thread` под точкой `p`: рядом с
+/// дорожкой своей группы (закреплённые / остальные) под курсором — перед
+/// ней в верхней половине, после — в нижней.
+fn lane_drop(st: &ProfState, body: Rect, thread: u32, p: Pos2) -> Option<(u32, bool)> {
+    let pinned = st.lane(thread)?.pinned;
+    let y = p.y - body.top() + st.scroll_y;
+    let rows = st.timeline.rows.iter().filter(|r| {
+        r.thread
+            .is_some_and(|t| st.lane(t).is_some_and(|q| q.pinned == pinned))
+    });
+    let mut last = None;
+    for r in rows {
+        let t = r.thread?;
+        if y < r.top + r.height * 0.5 {
+            return (t != thread).then_some((t, false));
+        }
+        last = Some(t);
+    }
+    last.filter(|&t| t != thread).map(|t| (t, true))
 }
 
 /// Дорожка памяти: сумма пулов или один пул.
@@ -143,21 +190,30 @@ pub(crate) struct TimelineCache {
     mem_headers: HashMap<MemRow, PlotHeader>,
     /// Огибающая ряда памяти текущей дорожки (буфер на кадр).
     mem_env: Vec<MemBucket>,
+    /// Огибающие графиков по индексу ряда и их ключи `(поколение
+    /// захвата, окно, корзин)`: окно и данные стоят — огибающая та же.
+    plot_envs: Vec<(PlotEnvKey, Vec<SeriesBucket>)>,
+    /// Галлеи длительностей подписей зон (по длительности, округлённой
+    /// до трёх значащих цифр); сбрасываются вместе с кэшем подписей.
+    durations: HashMap<u64, Arc<Galley>>,
+    /// Анимация высоты дорожек потоков.
+    lane_heights: HashMap<u32, LaneAnim>,
     ticks: Vec<Option<Arc<Galley>>>,
     tick_key: (u64, usize),
     anchor: Option<(u64, Arc<Galley>)>,
-    /// Абсолютные подписи линейки целиком по номеру отметки (`t / шаг`);
-    /// ключ — шаг, режим, единица, база стенных часов.
-    abs_ticks: HashMap<i64, Arc<Galley>>,
-    abs_key: (u64, u8, bool, i128),
-    /// Окно прошлого кадра (стоит ли окно).
-    abs_window: (f64, f64),
     /// Галлеи отдельных символов абсолютных подписей линейки.
     glyphs: GlyphCache,
+    /// Плашка «К живому +Δ»: подпись, галлеи символов шрифта панели и
+    /// «+Δ» по округлённому значению.
+    go_live: Option<Arc<Galley>>,
+    pill_glyphs: GlyphCache,
+    pill_ahead: Option<(u64, Arc<Galley>)>,
     /// Буфер текста подписи.
     label_buf: String,
-    /// Фигуры подписей из символов за кадр (буфер).
-    glyph_shapes: Vec<Shape>,
+    /// Абсолютные подписи линейки по номеру отметки (`t / шаг`); ключ —
+    /// шаг, режим, единица, база стенных часов.
+    abs_ticks: HashMap<i64, Arc<Galley>>,
+    abs_key: (u64, u8, bool, i128),
     frame_labels: HashMap<u64, Arc<Galley>>,
     /// Устойчивые шкалы дорожек памяти и графиков.
     mem_scales: HashMap<MemRow, YScale>,
@@ -165,6 +221,19 @@ pub(crate) struct TimelineCache {
     /// Подписи осей Y: `(дорожка, край) → (значение, галлея)`.
     axis_labels: HashMap<(AxisRow, bool), (u64, Arc<Galley>)>,
 }
+
+/// Высота дорожки потока: от `from` к `to` с момента `t0` (часы
+/// панели); `cur` — на этом кадре.
+#[derive(Copy, Clone, Debug)]
+struct LaneAnim {
+    from: f32,
+    to: f32,
+    t0: f64,
+    cur: f32,
+}
+
+/// Ключ огибающей графика: поколение захвата, окно, корзин.
+type PlotEnvKey = (u64, u64, u64, usize);
 
 /// Дорожка с осью Y (ключ кэша подписей).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -273,9 +342,12 @@ pub(crate) fn show(
     ev: &mut ProfEvents,
 ) {
     st.hover = None;
+    st.debug.lanes_animating = 0;
     st.debug.visited_zones = 0;
     st.debug.lock_wait_steps = 0;
     st.debug.mem_buckets = 0;
+    st.debug.plot_buckets = 0;
+    st.debug.duration_labels = 0;
     st.debug.bars = 0;
     st.debug.merged_runs = 0;
     st.debug.dimmed_bars = 0;
@@ -364,8 +436,14 @@ pub(crate) fn show(
     let mut mesh_arc = st.timeline.mesh.take().unwrap_or_default();
     {
         let mesh = take_mesh(&mut mesh_arc);
-        st.labels
-            .validate(&painter, &theme.font_label, cfg.max_label_cache);
+        let font_label = cfg.density.label_font(&theme.font_label);
+        if st
+            .labels
+            .validate(&painter, &font_label, cfg.max_label_cache)
+            || st.timeline.durations.len() > cfg.max_label_cache
+        {
+            st.timeline.durations.clear();
+        }
         let c = Ctx {
             painter: &body_painter,
             body,
@@ -375,6 +453,7 @@ pub(crate) fn show(
             pointer,
             cfg,
             theme,
+            font_label,
         };
         let mut selected_rect = None;
         for ri in 0..st.timeline.rows.len() {
@@ -387,7 +466,7 @@ pub(crate) fn show(
             {
                 draw_lane(&c, cap, lane, row, mesh, st, &mut selected_rect);
             } else if let Some(si) = row.series {
-                draw_plot(&c, cap, si, row, st);
+                draw_plot(&c, cap, si, row, mesh, st);
             } else if let Some(m) = row.mem {
                 draw_mem(&c, cap, m, row, mesh, st);
             }
@@ -395,7 +474,7 @@ pub(crate) fn show(
         if let Some(r) = selected_rect {
             body_painter.rect_stroke(
                 r,
-                0.0,
+                f32::from(theme.bar_rounding),
                 Stroke::new(2.0, theme.selected_outline),
                 StrokeKind::Outside,
             );
@@ -403,7 +482,7 @@ pub(crate) fn show(
         if let Some(Hit::Zone { rect: r, .. } | Hit::Run { rect: r, .. }) = st.hover {
             body_painter.rect_stroke(
                 r,
-                0.0,
+                f32::from(theme.bar_rounding),
                 Stroke::new(1.0, theme.hover_outline),
                 StrokeKind::Outside,
             );
@@ -412,6 +491,20 @@ pub(crate) fn show(
     body_painter.set(mesh_idx, Shape::mesh(Arc::clone(&mesh_arc)));
     st.timeline.mesh = Some(mesh_arc);
     frame_markers(&body_painter, body, &xf, cap, theme, st, true);
+    // Перенос дорожки: линия места вставки.
+    if let Some(Gesture::LaneMove {
+        drop: Some((t, after)),
+        ..
+    }) = st.gesture
+        && let Some(r) = st.timeline.rows.iter().find(|r| r.thread == Some(t))
+    {
+        let y = if after {
+            r.top + r.height + cfg.lane_gap * 0.5
+        } else {
+            r.top - cfg.lane_gap * 0.5
+        };
+        body_painter.hline(body.x_range(), y, Stroke::new(2.0, theme.selection_edge));
+    }
     // Линейка под курсором — флажки и меню линейки.
     if st.hover.is_none()
         && !resp.dragged()
@@ -452,6 +545,16 @@ pub(crate) fn show(
 fn layout_rows(cap: &Capture, cfg: &ProfConfig, st: &mut ProfState) -> f32 {
     let rows = &mut st.timeline.rows;
     rows.clear();
+    // Высота дорожки доезжает до цели за `lane_anim_ms` (замедление к
+    // концу): свернуть / развернуть, новая глубина, смена плотности.
+    let dur = if cfg.animate {
+        f64::from(cfg.lane_anim_ms) / 1000.0
+    } else {
+        0.0
+    };
+    let now = st.now_time;
+    let heights = &mut st.timeline.lane_heights;
+    let mut animating = 0;
     let mut y = 0.0;
     for &tid in &st.order {
         let Some(lane) = cap.lane(tid) else { continue };
@@ -464,7 +567,30 @@ fn layout_rows(cap: &Capture, cfg: &ProfConfig, st: &mut ProfState) -> f32 {
         } else {
             lane.max_depth().max(lane.depth_count()) as f32 * cfg.row_h
         };
-        let h = cfg.lane_header_h + depth_h;
+        let target = cfg.lane_header_h + depth_h;
+        let a = heights.entry(tid).or_insert(LaneAnim {
+            from: target,
+            to: target,
+            t0: now,
+            cur: target,
+        });
+        if a.to != target {
+            *a = LaneAnim {
+                from: a.cur,
+                to: target,
+                t0: now,
+                cur: a.cur,
+            };
+        }
+        let s = if dur > 0.0 { (now - a.t0) / dur } else { 1.0 };
+        if s >= 1.0 || (a.to - a.from).abs() < 0.5 {
+            a.cur = a.to;
+            a.from = a.to;
+        } else {
+            a.cur = a.from + (a.to - a.from) * crate::camera::ease_out(s) as f32;
+            animating += 1;
+        }
+        let h = a.cur;
         rows.push(Row {
             thread: Some(tid),
             series: None,
@@ -501,6 +627,7 @@ fn layout_rows(cap: &Capture, cfg: &ProfConfig, st: &mut ProfState) -> f32 {
             y += cfg.memory_h + cfg.lane_gap;
         }
     }
+    st.debug.lanes_animating = animating;
     y
 }
 
@@ -526,14 +653,17 @@ fn handle_input(
         let (smooth, mods) = ui.input(|i| (i.smooth_scroll_delta, i.modifiers));
         // Прокрутка дорожек — сглаженной дельтой egui (Alt+колесо egui
         // сам делает вертикальным).
-        let lanes = mods.alt
-            || (cfg.wheel_mode == WheelMode::ScrollLanes
-                && !(mods.ctrl || mods.command || mods.shift));
+        // Колесо над заголовком дорожки листает дорожки при любой схеме.
+        let plain = !(mods.ctrl || mods.command || mods.shift);
+        let over_header = plain
+            && cfg.header_wheel_scrolls
+            && pointer.is_some_and(|p| header_at(st, cfg, body, p).is_some());
+        let lanes = mods.alt || over_header || (cfg.wheel_mode == WheelMode::ScrollLanes && plain);
         if lanes {
             st.scroll_y -= smooth.y;
         }
         let mut factor = wheel.ctrl_factor();
-        if cfg.wheel_mode == WheelMode::Zoom {
+        if cfg.wheel_mode == WheelMode::Zoom && !over_header {
             factor *= (-f64::from(wheel.plain_y) * f64::from(cfg.wheel_zoom_speed)).exp();
         }
         if wheel.pan_x != 0.0 || (factor - 1.0).abs() > 1e-9 {
@@ -572,7 +702,12 @@ fn handle_input(
         let t0 = origin.map_or(st.cam.start, |o| t_at(st, o.x));
         let on_ruler = origin.is_some_and(|o| o.y < body.top());
         let middle = resp.dragged_by(PointerButton::Middle);
-        st.gesture = Some(if cfg.zoom_box && (middle || mods.ctrl || mods.command) {
+        let header = origin
+            .filter(|_| cfg.lane_drag && !middle && !mods.any())
+            .and_then(|o| header_at(st, cfg, body, o));
+        st.gesture = Some(if let Some(thread) = header {
+            Gesture::LaneMove { thread, drop: None }
+        } else if cfg.zoom_box && (middle || mods.ctrl || mods.command) {
             Gesture::ZoomBox { t0 }
         } else if cfg.range_select && !middle && (mods.shift || on_ruler) {
             Gesture::Select { t0 }
@@ -606,6 +741,11 @@ fn handle_input(
             }
             ui.ctx().set_cursor_icon(CursorIcon::ZoomIn);
         }
+        Some(Gesture::LaneMove { thread, .. }) if dragging => {
+            let drop = at.and_then(|p| lane_drop(st, body, thread, p));
+            st.gesture = Some(Gesture::LaneMove { thread, drop });
+            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+        }
         _ if dragging => {
             let d = drag_step(ui, resp);
             if d.x != 0.0 {
@@ -627,6 +767,11 @@ fn handle_input(
                 }
             }
             Some(Gesture::Select { .. }) => {}
+            Some(Gesture::LaneMove { thread, drop }) => {
+                if let Some((target, after)) = drop {
+                    st.move_lane_to(thread, target, after);
+                }
+            }
             Some(Gesture::Pan) | None => {
                 // Бросок: скорость отпускания; иначе — мягкая граница.
                 let v = ui.input(|i| i.pointer.velocity()).x;
@@ -793,7 +938,7 @@ fn scrollbar(
 
 // ── Линейка и сетка ─────────────────────────────────────────────────────
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn ruler_and_grid(
     painter: &egui::Painter,
     ruler: Rect,
@@ -821,23 +966,21 @@ fn ruler_and_grid(
         tl.ticks.clear();
     }
     let big = clock.big(xf);
-    // Абсолютные подписи — из галлей отдельных символов (кэш по символу):
-    // при сдвиге окна новые отметки не раскладывают текст заново.
-    let stale = tl.glyphs.validate(painter, &theme.font_small);
-    let abs_key = (step.to_bits(), clock.mode as u8, big, clock.base());
-    if stale || tl.abs_key != abs_key || tl.abs_ticks.len() > 256 {
-        // Шаг, режим или атлас сменились — подписи заново.
-        tl.abs_key = abs_key;
-        tl.abs_ticks.clear();
+    // Абсолютные подписи — кэш по номеру отметки (`t / шаг`): подпись
+    // не зависит от окна. Новая подпись собирается из галлей отдельных
+    // символов (кэш по символу) без раскладки текста — сколько бы новых
+    // отметок ни въехало в окно (сдвиг, бросок, скачок окна).
+    let absolute = clock.mode != RulerMode::Offsets;
+    if absolute {
+        let stale = tl.glyphs.validate(painter, &theme.font_small);
+        let abs_key = (step.to_bits(), clock.mode as u8, big, clock.base());
+        if stale || tl.abs_key != abs_key || tl.abs_ticks.len() > 512 {
+            // Шаг, режим, атлас или шрифт сменились — подписи заново.
+            tl.abs_key = abs_key;
+            tl.abs_ticks.clear();
+        }
     }
-    // Окно стоит — недостающие подписи раскладываются все (разово, дальше
-    // из кэша); окно едет — не больше `MAX_NEW_LABELS` за кадр.
-    let moved = tl.abs_window != (xf.start, xf.span);
-    tl.abs_window = (xf.start, xf.span);
-    let max_new = if moved { MAX_NEW_LABELS } else { usize::MAX };
-    let mut new_labels = 0;
     let mut buf = std::mem::take(&mut tl.label_buf);
-    let mut glyph_shapes = std::mem::take(&mut tl.glyph_shapes);
     let anchor = (xf.start / step).floor() * step;
     let px_step = step / xf.span * f64::from(xf.width);
     let minor = if px_step >= 40.0 { 5 } else { 1 };
@@ -845,6 +988,7 @@ fn ruler_and_grid(
     let grid = Stroke::new(1.0, theme.grid);
     let tick = Stroke::new(1.0, theme.ruler_tick);
     let label_y = |g: &Galley| ruler.top() + (ruler.height() - 9.0) / 2.0 - line_center_y(g);
+    let body_painter = painter.with_clip_rect(body);
     // Правый край последней подписи: подписи не наползают друг на друга.
     let mut last_right = f32::NEG_INFINITY;
     let mut k = 0usize;
@@ -862,79 +1006,46 @@ fn ruler_and_grid(
         }
         if x >= ruler.left() {
             painter.vline(x, (ruler.bottom() - 9.0)..=ruler.bottom(), tick);
-            painter.with_clip_rect(body).vline(x, body.y_range(), grid);
-            if clock.mode == RulerMode::Offsets {
-                if k > 0 {
-                    while tl.ticks.len() <= k {
-                        tl.ticks.push(None);
-                    }
-                    let g = tl.ticks[k].get_or_insert_with(|| {
-                        let mut s = String::new();
-                        write_offset(&mut s, k as f64 * step, unit);
-                        painter.layout_no_wrap(s, theme.font_small.clone(), Color32::PLACEHOLDER)
-                    });
-                    let g = Arc::clone(g);
-                    if x + 3.0 + g.size().x < ruler.right() {
-                        let y = label_y(&g);
-                        painter.galley(pos2(x + 3.0, y), g, theme.ruler_text);
-                    }
-                }
-            } else {
-                // Номер отметки на оси — подпись не зависит от окна: целая
-                // галлея из кэша; новых подписей за кадр раскладывается не
-                // больше `MAX_NEW_LABELS`, остальные (скачок окна) — из
-                // галлей символов, без раскладки текста.
+            body_painter.vline(x, body.y_range(), grid);
+            if absolute {
+                // Номер отметки на оси: подпись не зависит от окна.
                 let n = (t / step).round();
-                let key = n as i64;
-                let cached = match tl.abs_ticks.get(&key) {
-                    Some(g) => Some(Arc::clone(g)),
-                    None if new_labels < max_new => {
-                        new_labels += 1;
-                        let mut s = String::new();
-                        clock.write(&mut s, n * step, step, big);
-                        let g = painter.layout_no_wrap(
-                            s,
-                            theme.font_small.clone(),
-                            Color32::PLACEHOLDER,
-                        );
-                        tl.abs_ticks.insert(key, Arc::clone(&g));
-                        Some(g)
+                let g = match tl.abs_ticks.get(&(n as i64)) {
+                    Some(g) => Arc::clone(g),
+                    None => {
+                        buf.clear();
+                        clock.write(&mut buf, n * step, step, big);
+                        let g = tl.glyphs.compose(painter, &theme.font_small, &buf);
+                        tl.abs_ticks.insert(n as i64, Arc::clone(&g));
+                        g
                     }
-                    None => None,
                 };
-                if let Some(g) = cached {
-                    if x + 3.0 + g.size().x < ruler.right() && x + 3.0 >= last_right + 6.0 {
-                        last_right = x + 3.0 + g.size().x;
-                        let y = label_y(&g);
-                        painter.galley(pos2(x + 3.0, y), g, theme.ruler_text);
-                    }
-                    k += 1;
-                    continue;
-                }
-                buf.clear();
-                clock.write(&mut buf, n * step, step, big);
-                let w = tl.glyphs.width(painter, &theme.font_small, &buf);
+                let w = g.size().x;
                 if x + 3.0 + w < ruler.right() && x + 3.0 >= last_right + 6.0 {
                     last_right = x + 3.0 + w;
-                    let y = label_y(tl.glyphs.get(painter, &theme.font_small, '0'));
-                    tl.glyphs.shapes(
-                        painter,
-                        &theme.font_small,
-                        &buf,
-                        x + 3.0,
-                        y,
-                        theme.ruler_text,
-                        &mut glyph_shapes,
-                    );
+                    let y = label_y(&g);
+                    painter.galley(pos2(x + 3.0, y), g, theme.ruler_text);
+                }
+            } else if k > 0 {
+                while tl.ticks.len() <= k {
+                    tl.ticks.push(None);
+                }
+                let g = tl.ticks[k].get_or_insert_with(|| {
+                    let mut s = String::new();
+                    write_offset(&mut s, k as f64 * step, unit);
+                    painter.layout_no_wrap(s, theme.font_small.clone(), Color32::PLACEHOLDER)
+                });
+                let g = Arc::clone(g);
+                if x + 3.0 + g.size().x < ruler.right() {
+                    let y = label_y(&g);
+                    painter.galley(pos2(x + 3.0, y), g, theme.ruler_text);
                 }
             }
         }
         k += 1;
     }
     tl.label_buf = buf;
-    painter.extend(glyph_shapes.drain(..));
-    tl.glyph_shapes = glyph_shapes;
-    if clock.mode != RulerMode::Offsets {
+    if absolute {
         return;
     }
     // Абсолютное начало отсчёта подписей — слева.
@@ -986,34 +1097,43 @@ impl GlyphCache {
         }
     }
 
-    /// Ширина текста, px.
-    fn width(&mut self, painter: &egui::Painter, font: &egui::FontId, text: &str) -> f32 {
-        text.chars()
-            .map(|c| self.get(painter, font, c).size().x)
-            .sum()
-    }
-
-    /// Фигуры текста с левого края `x` на высоте `y` — в `out` (все
-    /// символы одного шрифта — одна строка; пробелы не рисуются). Фигуры
-    /// кадра отдаются художнику одной пачкой (`Painter::extend`).
-    fn shapes(
-        &mut self,
-        painter: &egui::Painter,
-        font: &egui::FontId,
-        text: &str,
-        mut x: f32,
-        y: f32,
-        color: Color32,
-        out: &mut Vec<Shape>,
-    ) {
+    /// Галлея текста из галлей отдельных символов — без раскладки
+    /// текста: строки символов со сдвигом (до целого пикселя, как у
+    /// отдельной галлеи в тесселяторе egui) в копии галлеи первого символа.
+    fn compose(&mut self, painter: &egui::Painter, font: &egui::FontId, text: &str) -> Arc<Galley> {
+        let ppp = painter.pixels_per_point();
+        let first = text.chars().next().unwrap_or(' ');
+        let mut g: Galley = (**self.get(painter, font, first)).clone();
+        g.rows.clear();
+        let (mut x, mut h) = (0.0f32, 0.0f32);
+        let (mut nv, mut ni) = (0, 0);
+        let mut bounds = Rect::NOTHING;
         for c in text.chars() {
-            let g = self.get(painter, font, c);
-            let w = g.size().x;
+            let cg = self.get(painter, font, c);
+            let dx = (x * ppp).round() / ppp;
             if c != ' ' {
-                out.push(Shape::galley(pos2(x, y), Arc::clone(g), color));
+                for r in &cg.rows {
+                    let mut pr = r.clone();
+                    pr.pos.x += dx;
+                    bounds = bounds.union(r.visuals.mesh_bounds.translate(pr.pos.to_vec2()));
+                    nv += r.visuals.mesh.vertices.len();
+                    ni += r.visuals.mesh.indices.len();
+                    g.rows.push(pr);
+                }
             }
-            x += w;
+            x += cg.size().x;
+            h = h.max(cg.size().y);
         }
+        g.rect = Rect::from_min_size(Pos2::ZERO, vec2(x, h));
+        g.mesh_bounds = bounds;
+        g.num_vertices = nv;
+        g.num_indices = ni;
+        g.job = Arc::new(egui::text::LayoutJob::simple_singleline(
+            text.to_owned(),
+            font.clone(),
+            Color32::PLACEHOLDER,
+        ));
+        Arc::new(g)
     }
 }
 
@@ -1084,14 +1204,46 @@ impl RulerClock {
             }
             return;
         }
-        if big {
-            let d = frac_digits(step);
-            let _ = write!(out, "{:.d$} s", t / 1e9);
+        let (div, d, suffix) = if big {
+            (1e9, frac_digits(step), "s")
         } else {
             let u = tick_unit(step);
-            let _ = write!(out, "{:.d$} {}", t / u.div, u.suffix, d = u.decimals);
+            (u.div, u.decimals, u.suffix)
+        };
+        // Целыми: число в единицах последнего знака — без форматирования
+        // дробных (подписи линейки пишутся на каждом кадре).
+        let scaled = t / div * 10f64.powi(d as i32);
+        if scaled.is_finite() && scaled.abs() < 9e15 {
+            write_fixed(out, scaled.round() as i64, d);
+            out.push(' ');
+            out.push_str(suffix);
+        } else {
+            let _ = write!(out, "{:.d$} {suffix}", t / div);
         }
     }
+}
+
+/// Целое `v` в единицах `10^-d` — десятичной записью с `d` знаками после
+/// точки (`write_fixed(1234, 2)` → `12.34`).
+fn write_fixed(out: &mut String, v: i64, d: usize) {
+    if v < 0 {
+        out.push('-');
+    }
+    let mut a = v.unsigned_abs();
+    let mut buf = [b'0'; 24];
+    let mut i = buf.len();
+    let mut digits = 0;
+    while a > 0 || digits <= d {
+        if digits == d && d > 0 {
+            i -= 1;
+            buf[i] = b'.';
+        }
+        i -= 1;
+        buf[i] = b'0' + (a % 10) as u8;
+        a /= 10;
+        digits += 1;
+    }
+    out.extend(buf[i..].iter().map(|&b| char::from(b)));
 }
 
 /// Знаков после запятой в секундах для шага `step_ns` (0…9).
@@ -1216,6 +1368,8 @@ struct Ctx<'a> {
     pointer: Option<Pos2>,
     cfg: &'a ProfConfig,
     theme: &'a ProfTheme,
+    /// Шрифт подписей зон (плотность строк).
+    font_label: egui::FontId,
 }
 
 fn draw_lane(
@@ -1252,13 +1406,17 @@ fn draw_lane(
             st.hover = Some(Hit::LaneHeader { thread: tid });
         }
     }
-    if collapsed {
+    // Свёрнута (и анимация сворачивания кончилась) — только заголовок.
+    let lane_bottom = row.top + row.height;
+    if collapsed && lane_bottom <= header.bottom() + 0.5 {
         return;
     }
     let depths = lane.depth_count();
     for depth in 0..depths {
         let y0 = header.bottom() + depth as f32 * c.cfg.row_h;
-        if y0 > c.body.bottom() {
+        // Высота дорожки анимируется — строки, ещё не вошедшие целиком,
+        // не рисуются (дорожки ниже едут плавно, строки появляются по одной).
+        if y0 > c.body.bottom() || y0 + c.cfg.row_h > lane_bottom + 0.5 {
             break;
         }
         if y0 + c.cfg.row_h < c.body.top() {
@@ -1714,6 +1872,7 @@ fn draw_zone(
         rx1 -= 1.0;
     }
     let rect = Rect::from_min_max(pos2(rx0, y0), pos2(rx1, y1));
+    let end_ns = z.end_or(c.now);
     let info = st.loc(z.location);
     let dimmed = !st.search_lower.is_empty() && !st.matches(z.location);
     let (fill, ink) = match info {
@@ -1732,7 +1891,7 @@ fn draw_zone(
         }
         None => (c.theme.bar_unknown, c.theme.text_on_light),
     };
-    mesh.add_colored_rect(rect, fill);
+    fill_bar(mesh, rect, f32::from(c.theme.bar_rounding), fill);
     st.debug.bars += 1;
     if dimmed {
         st.debug.dimmed_bars += 1;
@@ -1752,7 +1911,7 @@ fn draw_zone(
     if st.selected_location == Some(z.location) && st.selected_zone != Some(zref) {
         c.painter.rect_stroke(
             full,
-            0.0,
+            f32::from(c.theme.bar_rounding),
             Stroke::new(1.0, c.theme.location_outline),
             StrokeKind::Inside,
         );
@@ -1771,22 +1930,106 @@ fn draw_zone(
     let vis_l = rx0.max(c.body.left());
     let vis_r = rx1.min(c.body.right());
     let avail = vis_r - vis_l - 2.0 * LABEL_PAD;
-    if vis_r - vis_l >= c.cfg.min_label_px && avail > 6.0 {
+    // Строка обрезана (анимация высоты дорожки) — без подписи.
+    let full_row = y1 - y0 >= c.cfg.row_h - 1.5;
+    if vis_r - vis_l >= c.cfg.min_label_px && avail > 6.0 && full_row {
         let name = cap
             .location(z.location)
             .map_or("?", |l| label_text(&l.name, &l.function));
-        if let Some(g) = label_galley(
+        if let Some((g, whole)) = label_galley_full(
             c.painter,
             &mut st.labels,
             &mut st.debug.label_layouts,
             z.location,
             name,
             avail,
-            &c.theme.font_label,
+            &c.font_label,
         ) {
             let y = (y0 + y1) * 0.5 - ink_center_y(&g);
+            let name_w = g.size().x;
             c.painter.galley(pos2(vis_l + LABEL_PAD, y), g, ink);
+            // Длительность — после имени, если имя целиком и место есть
+            // («имя  1.23 ms», как в Tracy и Perfetto).
+            if c.cfg.zone_duration_labels && whole && avail - name_w > DURATION_GAP + 16.0 {
+                let d = duration_galley(
+                    c.painter,
+                    &mut st.timeline.durations,
+                    &c.font_label,
+                    end_ns.saturating_sub(z.start_ns),
+                );
+                if name_w + DURATION_GAP + d.size().x <= avail {
+                    let y = (y0 + y1) * 0.5 - ink_center_y(&d);
+                    c.painter
+                        .galley(pos2(vis_l + LABEL_PAD + name_w + DURATION_GAP, y), d, ink);
+                    st.debug.duration_labels += 1;
+                }
+            }
         }
+    }
+}
+
+/// Зоны уже стольких px — без скругления углов.
+const ROUND_MIN_PX: f32 = 32.0;
+
+/// Зазор между именем и длительностью в подписи зоны, px.
+const DURATION_GAP: f32 = 6.0;
+
+/// Галлея длительности подписи зоны из кэша: длительность округлена до
+/// трёх значащих цифр (как её пишет [`write_duration`]), ключ — это
+/// округлённое значение: раскладка — только для новых значений.
+fn duration_galley(
+    painter: &egui::Painter,
+    cache: &mut HashMap<u64, Arc<Galley>>,
+    font: &egui::FontId,
+    ns: u64,
+) -> Arc<Galley> {
+    let q = round_sig3(ns);
+    Arc::clone(cache.entry(q).or_insert_with(|| {
+        let mut s = String::new();
+        write_duration(&mut s, q);
+        painter.layout_no_wrap(s, font.clone(), Color32::PLACEHOLDER)
+    }))
+}
+
+/// Округление до трёх значащих цифр (целые нс).
+pub(crate) fn round_sig3(ns: u64) -> u64 {
+    if ns < 1000 {
+        return ns;
+    }
+    let mut p = 1u64;
+    while ns / p >= 1000 {
+        p *= 10;
+    }
+    // Половина — вверх; перенос в новый разряд (999.6 → 1000) даёт 1000·p.
+    (ns + p / 2) / p * p
+}
+
+/// Залить прямоугольник зоны в сетку: со скруглением `r` (фаской углов —
+/// 8 вершин), если зона шире [`ROUND_MIN_PX`] (у узкой скругление не
+/// видно, а вершин вдвое больше), иначе — обычный прямоугольник. Слитые
+/// пачки LOD рисуются прямоугольниками.
+#[inline]
+pub(crate) fn fill_bar(mesh: &mut Mesh, rect: Rect, r: f32, color: Color32) {
+    if r < 0.5 || rect.width() < ROUND_MIN_PX.max(4.0 * r) || rect.height() < 2.0 * r + 2.0 {
+        mesh.add_colored_rect(rect, color);
+        return;
+    }
+    let (l, t, rr, b) = (rect.left(), rect.top(), rect.right(), rect.bottom());
+    let base = mesh.vertices.len() as u32;
+    for p in [
+        pos2(l + r, t),
+        pos2(rr - r, t),
+        pos2(rr, t + r),
+        pos2(rr, b - r),
+        pos2(rr - r, b),
+        pos2(l + r, b),
+        pos2(l, b - r),
+        pos2(l, t + r),
+    ] {
+        mesh.colored_vertex(p, color);
+    }
+    for k in 1..7 {
+        mesh.add_triangle(base, base + k, base + k + 1);
     }
 }
 
@@ -1811,6 +2054,19 @@ pub(crate) fn label_galley(
     avail: f32,
     font: &egui::FontId,
 ) -> Option<Arc<Galley>> {
+    label_galley_full(painter, cache, layouts, loc, text, avail, font).map(|(g, _)| g)
+}
+
+/// [`label_galley`] и признак «подпись целиком» (без многоточия).
+pub(crate) fn label_galley_full(
+    painter: &egui::Painter,
+    cache: &mut LabelCache,
+    layouts: &mut usize,
+    loc: LocationId,
+    text: &str,
+    avail: f32,
+    font: &egui::FontId,
+) -> Option<(Arc<Galley>, bool)> {
     let full = cache
         .map
         .entry((loc.raw(), u16::MAX))
@@ -1820,7 +2076,7 @@ pub(crate) fn label_galley(
         })
         .clone();
     if full.size().x <= avail {
-        return Some(full);
+        return Some((full, true));
     }
     let bucket = (avail / LABEL_BUCKET).floor();
     if bucket < 2.0 {
@@ -1832,12 +2088,20 @@ pub(crate) fn label_galley(
         let fmt = egui::TextFormat::simple(font.clone(), Color32::PLACEHOLDER);
         painter.layout_job(elided_job(text, fmt, bucket * LABEL_BUCKET))
     });
-    Some(Arc::clone(g))
+    Some((Arc::clone(g), false))
 }
 
 // ── Графики ─────────────────────────────────────────────────────────────
 
-fn draw_plot(c: &Ctx<'_>, cap: &Capture, si: usize, row: Row, st: &mut ProfState) {
+/// Дорожка графика или счётчика: огибающая ряда по корзинам сетки
+/// (`Series::envelope_into`, корзина на пиксель) — линия одной
+/// `PathShape` через первую и последнюю точку каждой корзины, размах
+/// корзины (min…max) и заливка под линией — в общей сетке кадра. Границы
+/// корзин не зависят от начала окна: пик в одну точку виден при любом
+/// сдвиге и масштабе, линия не мерцает при прокрутке. `O(пикселей ×
+/// log n)`, сколько бы точек ни было в окне.
+#[allow(clippy::too_many_lines)]
+fn draw_plot(c: &Ctx<'_>, cap: &Capture, si: usize, row: Row, mesh: &mut Mesh, st: &mut ProfState) {
     let Some(series) = cap.series().get(si) else {
         return;
     };
@@ -1849,27 +2113,29 @@ fn draw_plot(c: &Ctx<'_>, cap: &Capture, si: usize, row: Row, st: &mut ProfState
         SeriesKind::Plot => c.theme.plot_line,
         SeriesKind::Counter => c.theme.counter_line,
     };
-    let pts = series.points_in(c.win);
-    // LOD: по пиксельным столбцам — min/max, первая и последняя точка.
-    // Точек в окне намного больше пикселей — берём не больше 16 на столбец
-    // с шагом (min/max тогда приблизительные).
-    let width = c.body.width().max(1.0);
-    let budget = (width as usize).saturating_mul(16).max(64);
-    let stride = (pts.len() / budget).max(1);
-    let (mut vmin, mut vmax) = match c.cfg.plot_scale {
+    let columns = (rect.width().ceil() as usize).max(1);
+    let envs = &mut st.timeline.plot_envs;
+    if envs.len() <= si {
+        envs.resize_with(si + 1, Default::default);
+    }
+    let (key, mut env) = std::mem::take(&mut envs[si]);
+    let want = (cap.generation(), c.win.start_ns, c.win.end_ns, columns);
+    if key != want || env.is_empty() {
+        series.envelope_into(c.win, columns, &mut env);
+    }
+    st.debug.plot_buckets += env.len();
+    let (mut vmin, mut vmax) = match st.plot_scale_of(si, c.cfg) {
         PlotScale::History => series.value_range().unwrap_or((0.0, 1.0)),
         PlotScale::Fixed(lo, hi) => (lo, hi),
         PlotScale::Window => {
-            // Видимые значения (те же точки, что рисуются) → устойчивая
-            // шкала: рост сразу, сжатие с задержкой.
+            // Видимые корзины → устойчивая шкала: рост сразу, сжатие с
+            // задержкой. Корзины — те же при любом сдвиге окна.
             let mut obs: Option<(f64, f64)> = None;
-            let mut k = 0;
-            while k < pts.len() {
-                let v = pts[k].1;
-                if v.is_finite() {
-                    obs = Some(obs.map_or((v, v), |(a, b)| (a.min(v), b.max(v))));
+            for b in &env {
+                if b.end_ns <= c.win.start_ns || b.start_ns >= c.win.end_ns || b.min.is_nan() {
+                    continue;
                 }
-                k += stride;
+                obs = Some(obs.map_or((b.min, b.max), |(a, z)| (a.min(b.min), z.max(b.max))));
             }
             let scales = &mut st.timeline.plot_scales;
             if scales.len() <= si {
@@ -1921,65 +2187,98 @@ fn draw_plot(c: &Ctx<'_>, cap: &Capture, si: usize, row: Row, st: &mut ProfState
             c.theme.axis_text,
         );
     }
-    let stroke = Stroke::new(1.5, color);
-    let fill = c.theme.plot_fill;
+    // Линия: точные x (f64) с отсечением по краям дорожки — соседние
+    // корзины за окном дают наклон у края, а не зажатую координату.
     let step = series.kind() == SeriesKind::Counter;
-    let mut prev: Option<(f32, f32)> = None;
-    let mut col: Option<(i32, f32, f32, f32, f32)> = None; // (px, first, min, max, last)
-    let flush = |col: (i32, f32, f32, f32, f32), prev: &mut Option<(f32, f32)>| {
-        let x = col.0 as f32 + 0.5;
-        if let Some((px, py)) = *prev {
-            if step {
-                c.painter.line_segment([pos2(px, py), pos2(x, py)], stroke);
-                c.painter
-                    .line_segment([pos2(x, py), pos2(x, col.1)], stroke);
-            } else {
-                c.painter
-                    .line_segment([pos2(px, py), pos2(x, col.1)], stroke);
-            }
-        }
-        if col.2 != col.3 {
-            c.painter
-                .line_segment([pos2(x, col.2), pos2(x, col.3)], stroke);
-        }
-        c.painter
-            .vline(x, col.3.max(col.1)..=bottom, Stroke::new(1.0, fill));
-        *prev = Some((x, col.4));
+    let x_of = |t: u64| -> f64 {
+        f64::from(c.xf.left) + (t as f64 - c.xf.start) / c.xf.span * f64::from(c.xf.width)
     };
-    let mut k = 0;
-    while k < pts.len() {
-        let (t, v) = pts[k];
-        let x = c.xf.x(t).clamp(rect.left() - 1.0, rect.right() + 1.0);
-        let px = x.floor() as i32;
-        let y = y_of(v);
-        col = match col {
-            Some(cc) if cc.0 == px => Some((cc.0, cc.1, cc.2.min(y), cc.3.max(y), y)),
-            Some(cc) => {
-                flush(cc, &mut prev);
-                Some((px, y, y, y, y))
-            }
-            None => Some((px, y, y, y, y)),
-        };
-        k += stride;
-    }
-    if let Some(cc) = col {
-        flush(cc, &mut prev);
-    }
-    if step && let Some((px, py)) = prev {
-        let x_end = c.xf.x(c.now).min(rect.right());
-        if x_end > px {
-            c.painter
-                .line_segment([pos2(px, py), pos2(x_end, py)], stroke);
+    let mut line = ClipLine::new(
+        f64::from(rect.left()) - 2.0,
+        f64::from(rect.right()) + 2.0,
+        env.len() * 2 + 4,
+    );
+    let mut prev_y: Option<f32> = None;
+    for b in &env {
+        let (x0, y0) = (x_of(b.first.0), y_of(b.first.1));
+        if step && let Some(py) = prev_y {
+            line.push(x0, py);
         }
+        line.push(x0, y0);
+        let (x1, y1) = (x_of(b.last.0), y_of(b.last.1));
+        if b.count > 1 {
+            line.push(x1, y1);
+            // Размах корзины (min…max), не тоньше полутора пикселей; у
+            // корзины из двух точек размах — сама линия.
+            if b.count > 2
+                && b.min < b.max
+                && x1 >= f64::from(rect.left()) - 2.0
+                && x0 <= f64::from(rect.right()) + 2.0
+            {
+                let xa = x0.max(f64::from(rect.left()) - 2.0) as f32;
+                let xb = (x1.min(f64::from(rect.right()) + 2.0) as f32).max(xa + 1.0);
+                mesh.add_colored_rect(
+                    Rect::from_min_max(pos2(xa, y_of(b.max) - 0.75), pos2(xb, y_of(b.min) + 0.75)),
+                    color,
+                );
+            }
+        }
+        prev_y = Some(y1);
+    }
+    if step && let Some(py) = prev_y {
+        // Счётчик держит значение до конца истории.
+        line.push(x_of(c.now).min(f64::from(rect.right())), py);
+    }
+    let points = line.finish();
+    // Заливка под линией — полоса трапеций до низа дорожки: по две
+    // вершины на точку линии (общие у соседних трапеций).
+    let fill = c.theme.plot_fill;
+    let base = mesh.vertices.len() as u32;
+    mesh.reserve_vertices(points.len() * 2);
+    mesh.reserve_triangles(points.len().saturating_sub(1) * 2);
+    for (k, p) in points.iter().enumerate() {
+        mesh.colored_vertex(*p, fill);
+        mesh.colored_vertex(pos2(p.x, bottom), fill);
+        if k > 0 {
+            let (a, b) = (base + 2 * (k as u32 - 1), base + 2 * k as u32);
+            mesh.add_triangle(a, b, b + 1);
+            mesh.add_triangle(a, b + 1, a + 1);
+        }
+    }
+    if points.len() >= 2 {
+        c.painter.add(Shape::line(points, Stroke::new(1.5, color)));
+    }
+    // Значение под курсором: точка на линии и подсказка.
+    if st.hover.is_none()
+        && let Some(p) = c.pointer
+        && rect.contains(p)
+    {
+        let t = c.xf.t_ceil(p.x);
+        if let Some((pt, v)) = series_value_at(series, t) {
+            let x = c.xf.x(pt).clamp(rect.left(), rect.right());
+            c.painter.circle_filled(pos2(x, y_of(v)), 3.0, color);
+        }
+        st.hover = Some(Hit::Plot { series: si, t });
     }
     // Заголовок: имя и последнее значение в окне.
+    let last = env
+        .iter()
+        .rev()
+        .find(|b| b.first.0 < c.win.end_ns)
+        .map(|b| {
+            if b.last.0 < c.win.end_ns {
+                b.last.1
+            } else {
+                b.first.1
+            }
+        });
+    st.timeline.plot_envs[si] = (want, env);
     let throttle = f64::from(c.cfg.stats_throttle_ms) / 1000.0;
     let now = st.now_time;
     let plots = &mut st.timeline.plots;
     if plots.len() <= si {
         plots.resize(si + 1, None);
     }
-    let last = pts.last().map(|p| p.1);
     let h = plots[si].get_or_insert_with(|| PlotHeader {
         name: c.painter.layout_no_wrap(
             cap.location(series.location())
@@ -2017,7 +2316,76 @@ fn draw_plot(c: &Ctx<'_>, cap: &Capture, si: usize, row: Row, st: &mut ProfState
     }
 }
 
-/// Ряд и цвет дорожки памяти.
+/// Последняя точка ряда не позже `t`: `(время, значение)`.
+pub(crate) fn series_value_at(series: &prof_core::Series, t: u64) -> Option<(u64, f64)> {
+    let pts = series.points();
+    let i = pts.partition_point(|p| p.0 <= t).checked_sub(1)?;
+    pts.get(i).copied()
+}
+
+/// Ломаная, отсечённая по вертикальным краям `[l, r]` (x по порядку):
+/// отрезок, выходящий за край, обрезается в точке пересечения — наклон
+/// у края дорожки верный, координаты не уходят в миллионы пикселей.
+struct ClipLine {
+    l: f64,
+    r: f64,
+    prev: Option<(f64, f32)>,
+    out: Vec<Pos2>,
+}
+
+impl ClipLine {
+    fn new(l: f64, r: f64, cap: usize) -> Self {
+        Self {
+            l,
+            r,
+            prev: None,
+            out: Vec::with_capacity(cap),
+        }
+    }
+
+    fn put(&mut self, x: f64, y: f64) {
+        let p = pos2(x as f32, y as f32);
+        if self.out.last() != Some(&p) {
+            self.out.push(p);
+        }
+    }
+
+    fn push(&mut self, x: f64, y: f32) {
+        let Some((px, py)) = self.prev.replace((x, y)) else {
+            if (self.l..=self.r).contains(&x) {
+                self.put(x, f64::from(y));
+            }
+            return;
+        };
+        let (py, y) = (f64::from(py), f64::from(y));
+        let dx = x - px;
+        if dx.abs() < 1e-9 {
+            if (self.l..=self.r).contains(&x) {
+                self.put(px, py);
+                self.put(x, y);
+            }
+            return;
+        }
+        // Параметры входа и выхода отрезка в полосу [l, r].
+        let (ta, tb) = ((self.l - px) / dx, (self.r - px) / dx);
+        let t0 = ta.min(tb).max(0.0);
+        let t1 = ta.max(tb).min(1.0);
+        if t0 > t1 {
+            return;
+        }
+        let at = |t: f64| (px + dx * t, py + (y - py) * t);
+        let (ax, ay) = at(t0);
+        let (bx, by) = at(t1);
+        self.put(ax, ay);
+        self.put(bx, by);
+    }
+
+    fn finish(self) -> Vec<Pos2> {
+        self.out
+    }
+}
+
+// Ряд и цвет дорожки памяти.
 fn mem_series<'a>(
     cap: &'a Capture,
     theme: &ProfTheme,
@@ -2058,10 +2426,12 @@ fn draw_mem(
         pos2(c.body.left(), row.top),
         vec2(c.body.width(), row.height),
     );
-    // Одна корзина на пиксель; правее конца истории данных нет.
+    // Одна корзина на пиксель по сетке времени (границы не зависят от
+    // начала окна — пик не мерцает при прокрутке); правее конца истории
+    // данных нет.
     let columns = (rect.width().ceil() as usize).max(1);
     let mut env = std::mem::take(&mut st.timeline.mem_env);
-    series.envelope_into(c.win, columns, &mut env);
+    series.envelope_aligned_into(c.win, columns, &mut env);
     st.debug.mem_buckets += env.len();
     let observed = env
         .iter()
@@ -2102,13 +2472,12 @@ fn draw_mem(
         bottom - f * (bottom - top).max(1.0)
     };
     let x_end = c.xf.x(c.now).min(rect.right());
-    let col_w = rect.width() / env.len().max(1) as f32;
-    for (i, b) in env.iter().enumerate() {
-        let xa = rect.left() + i as f32 * col_w;
+    for b in &env {
+        let xa = c.xf.x(b.start_ns).max(rect.left());
         if xa >= x_end || b.start_ns > c.now {
             break;
         }
-        let xb = (xa + col_w).min(x_end).max(xa + 0.5);
+        let xb = c.xf.x(b.end_ns).min(x_end).max(xa + 0.5);
         let (y_max, y_min) = (y_of(b.max), y_of(b.min));
         if b.max > 0 {
             mesh.add_colored_rect(
@@ -2252,7 +2621,7 @@ fn handle_clicks(
                     ev.window_changed = Some(st.window_target());
                 }
             }
-            Some(Hit::Message { .. } | Hit::Memory { .. }) => {}
+            Some(Hit::Message { .. } | Hit::Memory { .. } | Hit::Plot { .. }) => {}
             None => st.pick_zone(None, None, ev),
         }
     }
@@ -2268,7 +2637,13 @@ fn handle_clicks(
                     ev.window_changed = Some(st.window_target());
                 }
             }
-            Some(Hit::Run { .. } | Hit::LaneHeader { .. } | Hit::Message { .. }) => {}
+            Some(Hit::Run { t0, t1, .. }) => {
+                // Пачка — вписать (первый клик уже приблизил к ней; второй
+                // вписывает пачку точно, а не кусок под курсором).
+                st.fit(t0, t1, 0.05, cfg);
+                ev.window_changed = Some(st.window_target());
+            }
+            Some(Hit::LaneHeader { .. } | Hit::Message { .. }) => {}
             _ if in_selection => {
                 st.fit_selection();
                 ev.window_changed = Some(st.window_target());
@@ -2327,7 +2702,7 @@ fn timeline_keys(
     st: &mut ProfState,
     ev: &mut ProfEvents,
 ) {
-    let (f, esc, home, end, prev, next, m, z, f3, shift) = ui.input(|i| {
+    let (f, esc, home, end, prev, next, m, z, shift_z, f3, shift) = ui.input(|i| {
         (
             i.key_pressed(Key::F),
             i.key_pressed(Key::Escape),
@@ -2335,8 +2710,9 @@ fn timeline_keys(
             i.key_pressed(Key::End),
             i.key_pressed(Key::OpenBracket),
             i.key_pressed(Key::CloseBracket),
-            i.key_pressed(Key::M) && !i.modifiers.any(),
-            i.key_pressed(Key::Z) && !i.modifiers.any(),
+            key_press(i, Key::M).is_some_and(|m| !m.any()),
+            key_press(i, Key::Z).is_some_and(|m| !m.any()),
+            key_press(i, Key::Z).is_some_and(|m| m.shift_only()),
             i.key_pressed(Key::F3),
             key_press(i, Key::F3).is_some_and(|m| m.shift) || i.modifiers.shift,
         )
@@ -2383,6 +2759,10 @@ fn timeline_keys(
     }
     if z && !cap.is_empty() {
         st.fit(cap.start_ns(), cap.end_ns(), 0.0, cfg);
+        ev.window_changed = Some(st.window_target());
+    }
+    // Shift+Z — прежнее окно (история окон назад, как Alt+←).
+    if shift_z && st.navigate(true) {
         ev.window_changed = Some(st.window_target());
     }
     if f3 && crate::search_nav::step(cap, st, ev, !shift).is_some() {
@@ -2656,12 +3036,37 @@ fn live_overlay(
     if cfg.live && !st.evicted {
         match st.live_view() {
             LiveView::Detached => {
-                let mut parts = vec![text(theme.strings.go_live.to_string())];
+                // Подпись — из кэша, «+Δ» — из галлей символов (без
+                // раскладки текста: при прокрутке Δ меняется каждый кадр).
+                let tl = &mut st.timeline;
+                let go = match &tl.go_live {
+                    Some(g) if g.job.text == theme.strings.go_live.as_ref() => Arc::clone(g),
+                    _ => {
+                        let g = text(theme.strings.go_live.to_string());
+                        tl.go_live = Some(Arc::clone(&g));
+                        g
+                    }
+                };
+                let mut parts = vec![go];
                 let ahead = cap.end_ns().saturating_sub(st.window().end_ns);
                 if ahead > 0 {
-                    let mut s = String::from("+");
-                    write_duration(&mut s, ahead);
-                    parts.push(text(s));
+                    let tl = &mut st.timeline;
+                    let stale = tl.pill_glyphs.validate(&painter, &theme.font_ui);
+                    let q = round_sig3(ahead);
+                    let g = match &tl.pill_ahead {
+                        Some((v, g)) if *v == q && !stale => Arc::clone(g),
+                        _ => {
+                            tl.label_buf.clear();
+                            tl.label_buf.push('+');
+                            write_duration(&mut tl.label_buf, q);
+                            let g = tl
+                                .pill_glyphs
+                                .compose(&painter, &theme.font_ui, &tl.label_buf);
+                            tl.pill_ahead = Some((q, Arc::clone(&g)));
+                            g
+                        }
+                    };
+                    parts.push(g);
                 }
                 let r = pill(
                     &painter,
@@ -2830,6 +3235,33 @@ fn tooltip(ui: &mut Ui, cap: &Capture, theme: &ProfTheme, st: &ProfState) {
                 s.push_str(" @ ");
                 write_timestamp(&mut s, at.saturating_sub(cap.start_ns()));
             }
+            ui.label(RichText::new(s.as_str()).color(theme.text_weak));
+        }
+        Some(Hit::Plot { series, t }) => {
+            let Some(ser) = cap.series().get(series) else {
+                return;
+            };
+            let color = match ser.kind() {
+                SeriesKind::Plot => theme.plot_line,
+                SeriesKind::Counter => theme.counter_line,
+            };
+            if let Some(l) = cap.location(ser.location()) {
+                s.push_str(&l.name);
+                s.push_str(": ");
+            }
+            let at = match series_value_at(ser, t) {
+                Some((at, v)) => {
+                    let _ = write!(s, "{}", Compact(v));
+                    at
+                }
+                None => {
+                    s.push('\u{2014}');
+                    t
+                }
+            };
+            ui.label(RichText::new(s.as_str()).strong().color(color));
+            s.clear();
+            write_timestamp(&mut s, at.saturating_sub(cap.start_ns()));
             ui.label(RichText::new(s.as_str()).color(theme.text_weak));
         }
         Some(Hit::LaneHeader { thread }) => {
@@ -3230,6 +3662,23 @@ fn context_menu(
                 ui.close();
             }
         }
+        Some(Hit::Plot { series, .. }) => {
+            // Шкала Y этой дорожки: по окну или по всей истории.
+            let current = st.plot_scale_of(series, cfg);
+            for (scale, label) in [
+                (PlotScale::Window, &theme.strings.plot_scale_window),
+                (PlotScale::History, &theme.strings.plot_scale_history),
+            ] {
+                if ui.radio(current == scale, label.as_ref()).clicked() {
+                    st.set_plot_scale(series, Some(scale));
+                    ui.close();
+                }
+            }
+            if st.selection.is_some() {
+                ui.separator();
+                selection_menu(ui, st, ev, theme);
+            }
+        }
         Some(Hit::Ruler { t }) => {
             // Подписи линейки, флажок, выделение.
             let current = RulerClock::of(cap, cfg, st).mode;
@@ -3253,9 +3702,12 @@ fn context_menu(
                 selection_menu(ui, st, ev, theme);
             }
         }
-        None if st.selection.is_some() => selection_menu(ui, st, ev, theme),
         None => {
-            ui.close();
+            if st.selection.is_some() {
+                selection_menu(ui, st, ev, theme);
+                ui.separator();
+            }
+            density_menu(ui, cfg, theme, st);
         }
     }
 }
@@ -3290,9 +3742,35 @@ fn selection_menu(ui: &mut Ui, st: &mut ProfState, ev: &mut ProfEvents, theme: &
             ui.close();
         }
     }
+    if ui
+        .button(theme.strings.find_in_selection.as_ref())
+        .clicked()
+    {
+        st.set_find_scope(ViewScope::Selection);
+        if st.view != ProfView::FindZone {
+            st.set_view(ProfView::FindZone);
+            ev.view_changed = Some(ProfView::FindZone);
+        }
+        ui.close();
+    }
     if ui.button(theme.strings.clear_selection.as_ref()).clicked() {
         st.set_selection(None);
         ui.close();
+    }
+}
+
+/// Пункты плотности строк (меню пустого места таймлайна).
+fn density_menu(ui: &mut Ui, cfg: &ProfConfig, theme: &ProfTheme, st: &mut ProfState) {
+    ui.label(RichText::new(theme.strings.density.as_ref()).color(theme.text_weak));
+    for (d, label) in Density::ALL.into_iter().zip([
+        &theme.strings.density_compact,
+        &theme.strings.density_normal,
+        &theme.strings.density_comfortable,
+    ]) {
+        if ui.radio(cfg.density == d, label.as_ref()).clicked() {
+            st.set_density(Some(d));
+            ui.close();
+        }
     }
 }
 
@@ -3323,6 +3801,29 @@ fn lane_menu(ui: &mut Ui, theme: &ProfTheme, st: &mut ProfState, thread: u32) {
     }
     if ui.button(theme.strings.hide.as_ref()).clicked() {
         st.set_lane_hidden(thread, true);
+        ui.close();
+    }
+    ui.horizontal(|ui| {
+        if ui
+            .button(format!("\u{25B2} {}", theme.strings.lane_up))
+            .clicked()
+        {
+            st.move_lane(thread, true);
+        }
+        if ui
+            .button(format!("\u{25BC} {}", theme.strings.lane_down))
+            .clicked()
+        {
+            st.move_lane(thread, false);
+        }
+    });
+    ui.separator();
+    if ui.button(theme.strings.collapse_all.as_ref()).clicked() {
+        st.set_all_lanes_collapsed(true);
+        ui.close();
+    }
+    if ui.button(theme.strings.expand_all.as_ref()).clicked() {
+        st.set_all_lanes_collapsed(false);
         ui.close();
     }
 }

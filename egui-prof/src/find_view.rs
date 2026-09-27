@@ -25,6 +25,7 @@ use crate::nav;
 use crate::state::ProfState;
 use crate::stats::thread_combo;
 use crate::theme::ProfTheme;
+use crate::yscale::YScale;
 
 /// Что ищем.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,6 +51,11 @@ pub(crate) struct FindView {
     pub(crate) by_name: bool,
     /// Только окно (иначе вся история).
     pub(crate) window_only: bool,
+    /// Только выделенный диапазон ([`crate::ProfState::selection`]; без
+    /// выделения — как `window_only`).
+    pub(crate) in_selection: bool,
+    /// Гистограмма по линейной оси длительностей (иначе — логарифм).
+    pub(crate) linear: bool,
     pub(crate) thread: Option<u32>,
     result: Option<FindResult>,
     result_key: Option<Key>,
@@ -63,6 +69,13 @@ pub(crate) struct FindView {
     /// трогал» (иначе — весь результат).
     hist_cam: AxisCamera,
     hist_manual: bool,
+    /// Ось камеры гистограммы — линейная (смена оси — камера заново).
+    cam_linear: bool,
+    /// Столбики кадра `(x0, x1, от, до, число)` (буфер).
+    bars: Vec<(f32, f32, u64, u64, u64)>,
+    /// Устойчивая шкала числа экземпляров и её верх на последнем кадре.
+    y_scale: YScale,
+    y_max: f64,
     /// Прямоугольник гистограммы последнего кадра (тесты).
     hist_rect: Option<Rect>,
     rows: Vec<usize>,
@@ -86,6 +99,11 @@ impl FindView {
             (self.hist_cam.start, self.hist_cam.span),
             self.hist_rect.unwrap_or(Rect::NOTHING),
         )
+    }
+
+    /// Верх шкалы Y гистограммы на последнем кадре.
+    pub fn hist_scale(&self) -> f64 {
+        self.y_max
     }
 
     /// Выбранный диапазон длительностей гистограммы, нс.
@@ -234,17 +252,36 @@ pub(crate) fn show(
                     ui.label(RichText::new(name).color(theme.location_outline));
                 }
                 ui.separator();
+                let has_sel = st.selection.is_some();
                 let fv = &mut st.find;
-                ui.selectable_value(
-                    &mut fv.window_only,
-                    true,
-                    theme.strings.scope_window.as_ref(),
-                );
-                ui.selectable_value(
-                    &mut fv.window_only,
-                    false,
-                    theme.strings.scope_history.as_ref(),
-                );
+                let sel = fv.in_selection && has_sel;
+                if ui
+                    .selectable_label(fv.window_only && !sel, theme.strings.scope_window.as_ref())
+                    .clicked()
+                {
+                    fv.window_only = true;
+                    fv.in_selection = false;
+                }
+                if has_sel
+                    && ui
+                        .selectable_label(sel, theme.strings.scope_selection.as_ref())
+                        .clicked()
+                {
+                    fv.in_selection = true;
+                }
+                if ui
+                    .selectable_label(
+                        !fv.window_only && !sel,
+                        theme.strings.scope_history.as_ref(),
+                    )
+                    .clicked()
+                {
+                    fv.window_only = false;
+                    fv.in_selection = false;
+                }
+                ui.separator();
+                ui.checkbox(&mut fv.linear, theme.strings.hist_linear.as_ref())
+                    .on_hover_text(theme.strings.hist_linear_hint.as_ref());
                 ui.separator();
                 thread_combo(ui, id.with("find-thread"), cap, theme, &mut fv.thread);
                 ui.separator();
@@ -287,13 +324,19 @@ pub(crate) fn show(
     if !cap.is_empty() && st.find.thread.is_some_and(|t| cap.lane(t).is_none()) {
         st.find.thread = None;
     }
+    // Область: выделение, окно или вся история.
+    let selection = st.selection.filter(|_| st.find.in_selection);
     let key = Key {
         target: target.clone(),
-        window: st.find.window_only.then(|| st.window()),
+        window: selection.or_else(|| st.find.window_only.then(|| st.window())),
         thread: st.find.thread,
     };
     let busy = st.jobs.busy(Kind::Find);
-    let data_gen = st.data_gen(cap, st.find.window_only);
+    let data_gen = if selection.is_some() {
+        st.sel_gen
+    } else {
+        st.data_gen(cap, st.find.window_only)
+    };
     // Пока тянут окно — без пересчёта на каждый кадр: после отпускания.
     let dragging = ui.ctx().input(|i| i.pointer.any_down()) || st.cam.is_animating();
     let fv = &mut st.find;
@@ -337,6 +380,7 @@ pub(crate) fn show(
 
     let failed = st.job_error(Kind::Find).map(str::to_owned);
     let anim = Anim::of(st);
+    let now_t = st.now_time;
     let fv = &mut st.find;
     let Some(result) = fv.result.as_ref() else {
         placeholder(
@@ -385,7 +429,7 @@ pub(crate) fn show(
         pos2(body.left() + 6.0, summary.bottom()),
         pos2(body.right() - 6.0, summary.bottom() + hist_h),
     );
-    let selection_changed = histogram(ui, id, hist, cfg, theme, fv, anim);
+    let selection_changed = histogram(ui, id, hist, cfg, theme, fv, anim, now_t);
     if selection_changed {
         fv.refilter();
     }
@@ -438,10 +482,13 @@ pub(crate) fn show(
     }
 }
 
-/// Лог-гистограмма длительностей; перетаскивание выбирает диапазон,
-/// клик без перетаскивания — сбрасывает; колесо — масштаб оси к курсору,
-/// Shift+колесо и средняя кнопка — сдвиг, двойной клик — весь результат.
-/// `true` — диапазон сменился.
+/// Гистограмма длительностей (ось — логарифм или, по переключателю,
+/// линейная); перетаскивание выбирает диапазон, клик без перетаскивания —
+/// сбрасывает; колесо — масштаб оси к курсору, Shift+колесо и средняя
+/// кнопка — сдвиг, двойной клик — весь результат. Ось Y — устойчивая
+/// шкала числа экземпляров (рост сразу, сжатие с задержкой) с подписью
+/// верха; ось X — подписи длительностей. `true` — диапазон сменился.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn histogram(
     ui: &mut Ui,
     id: Id,
@@ -450,6 +497,7 @@ fn histogram(
     theme: &ProfTheme,
     fv: &mut FindView,
     anim: Anim,
+    now: f64,
 ) -> bool {
     let Some(result) = &fv.result else {
         return false;
@@ -460,12 +508,29 @@ fn histogram(
     if h.is_empty() {
         return false;
     }
+    // Смена оси (лог ↔ линейная) — камера заново «всё».
+    if fv.cam_linear != fv.linear {
+        fv.cam_linear = fv.linear;
+        fv.hist_manual = false;
+    }
+    let linear = fv.linear;
+    let fwd = move |ns: f64| {
+        if linear {
+            ns.max(0.0)
+        } else {
+            ns.max(1.0).ln()
+        }
+    };
+    let back = move |v: f64| if linear { v.max(0.0) } else { v.exp() };
     let lo = h.min_bound().max(1) as f64;
     let hi = (h.max_bound().max(h.min_bound() + 1)) as f64;
-    let (llo, lhi) = (lo.ln(), hi.ln().max(lo.ln() + 1e-9));
+    let (llo, lhi) = if linear {
+        (0.0, hi.max(1.0))
+    } else {
+        (lo.ln(), hi.ln().max(lo.ln() + 1e-9))
+    };
     let resp = ui.interact(rect, id.with("find-hist"), Sense::click_and_drag());
     fv.hist_rect = Some(rect);
-    // Камера оси в логарифме длительности.
     chart_axis(
         ui,
         &resp,
@@ -475,7 +540,7 @@ fn histogram(
         ChartAxis {
             bounds: (llo, lhi),
             auto: (llo, lhi - llo),
-            min_span: 0.05,
+            min_span: if linear { 10.0 } else { 0.05 },
             drag: DragMode::Custom,
             zoom_speed: cfg.wheel_zoom_speed,
         },
@@ -483,24 +548,115 @@ fn histogram(
     );
     let (cs, cl) = (fv.hist_cam.start, fv.hist_cam.span.max(1e-9));
     let p = p.with_clip_rect(rect.intersect(p.clip_rect()));
-    let x_of = |ns: f64| rect.left() + ((ns.max(1.0).ln() - cs) / cl) as f32 * rect.width();
-    let ns_of = |x: f32| ((cs + f64::from((x - rect.left()) / rect.width()) * cl).exp()) as u64;
-    let max_count = h.buckets().map(|b| b.2).max().unwrap_or(1).max(1) as f32;
-    for (low, width, count) in h.buckets() {
-        let x0 = x_of(low as f64);
-        let x1 = x_of((low + width) as f64).max(x0 + 1.0);
-        let y = rect.bottom() - (count as f32 / max_count) * (rect.height() - 4.0);
-        let in_range = fv.range.is_none_or(|(a, b)| low + width > a && low <= b);
+    // Место под подписи оси X снизу.
+    let axis_h = 13.0;
+    let plot = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - axis_h));
+    let x_of = |ns: f64| plot.left() + ((fwd(ns) - cs) / cl) as f32 * plot.width();
+    let ns_of = |x: f32| back(cs + f64::from((x - plot.left()) / plot.width()) * cl) as u64;
+    // Столбики: лог — корзины гистограммы; линейная ось — столбцы по 3 px
+    // (число экземпляров между границами столбца).
+    fv.bars.clear();
+    if linear {
+        let cols = ((plot.width() / 3.0).floor() as usize).max(1);
+        for k in 0..cols {
+            let x0 = plot.left() + k as f32 * 3.0;
+            let (a, b) = (ns_of(x0), ns_of(x0 + 3.0));
+            if b <= a {
+                continue;
+            }
+            let n = h.count_between(a, b.saturating_sub(1));
+            if n > 0 {
+                fv.bars.push((x0, x0 + 3.0, a, b, n));
+            }
+        }
+    } else {
+        for (low, width, count) in h.buckets() {
+            let x0 = x_of(low as f64);
+            let x1 = x_of((low + width) as f64).max(x0 + 1.0);
+            if x1 < plot.left() || x0 > plot.right() {
+                continue;
+            }
+            fv.bars.push((x0, x1, low, low + width, u64::from(count)));
+        }
+    }
+    // Устойчивая шкала Y по видимым столбикам.
+    let observed = fv.bars.iter().map(|b| b.4).max().unwrap_or(0) as f64;
+    let hold = f64::from(cfg.axis_shrink_ms) / 1000.0;
+    let (_, y_max) = if observed > 0.0 {
+        fv.y_scale.update(0.0, observed, now, hold)
+    } else {
+        fv.y_scale.current()
+    };
+    let y_max = y_max.max(1.0);
+    fv.y_max = y_max;
+    let top = plot.top() + 12.0;
+    let grid = Stroke::new(1.0, theme.axis_grid);
+    p.hline(plot.x_range(), top, grid);
+    for &(x0, x1, low, high, count) in &fv.bars {
+        let y = plot.bottom() - (count as f64 / y_max).min(1.0) as f32 * (plot.bottom() - top);
+        let in_range = fv.range.is_none_or(|(a, b)| high > a && low <= b);
         let color = if in_range {
             theme.accent
         } else {
             theme.text_weak.gamma_multiply(0.4)
         };
         p.rect_filled(
-            Rect::from_min_max(pos2(x0, y), pos2(x1, rect.bottom())),
+            Rect::from_min_max(pos2(x0, y), pos2(x1.max(x0 + 1.0), plot.bottom())),
             0.0,
             color,
         );
+    }
+    // Подпись верха шкалы Y — справа вверху.
+    p.text(
+        pos2(plot.right() - 4.0, plot.top() + 1.0),
+        egui::Align2::RIGHT_TOP,
+        format!("{y_max:.0}"),
+        theme.font_small.clone(),
+        theme.axis_text,
+    );
+    // Ось X: отметки длительностей (лог — степени десяти, линейная —
+    // «красивый» шаг), подписи не ближе 70 px.
+    let (a_ns, b_ns) = (back(cs), back(cs + cl));
+    let mut ticks = [0f64; 24];
+    let mut n = 0;
+    if linear {
+        let step = crate::yscale::nice_step((b_ns - a_ns) / 6.0).max(1.0);
+        let mut t = (a_ns / step).ceil() * step;
+        while t <= b_ns && n < ticks.len() {
+            ticks[n] = t;
+            n += 1;
+            t += step;
+        }
+    } else {
+        let mut t = 10f64.powf(a_ns.max(1.0).log10().ceil());
+        while t <= b_ns && n < ticks.len() {
+            ticks[n] = t;
+            n += 1;
+            t *= 10.0;
+        }
+    }
+    let mut last_right = f32::NEG_INFINITY;
+    for &t in &ticks[..n] {
+        let x = x_of(t);
+        if x < plot.left() || x > plot.right() || x < last_right + 8.0 {
+            continue;
+        }
+        p.vline(
+            x,
+            plot.bottom()..=plot.bottom() + 3.0,
+            Stroke::new(1.0, theme.axis_text),
+        );
+        let g = p.layout_no_wrap(
+            crate::fmt::duration(t as u64),
+            theme.font_small.clone(),
+            theme.axis_text,
+        );
+        let gx = (x - g.size().x / 2.0).clamp(plot.left(), plot.right() - g.size().x);
+        if gx < last_right + 8.0 {
+            continue;
+        }
+        last_right = gx + g.size().x;
+        p.galley(pos2(gx, plot.bottom() + 1.0), g, theme.axis_text);
     }
     for (v, c) in [
         (result.summary.p50_ns, theme.text),
@@ -508,12 +664,12 @@ fn histogram(
         (result.summary.p99_ns, theme.msg_error),
     ] {
         let x = x_of(v as f64);
-        p.vline(x, rect.y_range(), Stroke::new(1.0, c));
+        p.vline(x, plot.y_range(), Stroke::new(1.0, c));
     }
     if let Some((a, b)) = fv.range {
         let r = Rect::from_min_max(
-            pos2(x_of(a as f64), rect.top()),
-            pos2(x_of(b as f64), rect.bottom()),
+            pos2(x_of(a as f64), plot.top()),
+            pos2(x_of(b as f64), plot.bottom()),
         );
         p.rect_filled(r, 0.0, theme.range_fill);
     }

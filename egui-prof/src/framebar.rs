@@ -91,11 +91,20 @@ pub(crate) struct FrameBar {
     drag_pans: bool,
     /// Выбранный диапазон: номера кадров с начала записи.
     selected: Option<(u64, u64)>,
+    /// Края окна таймлайна на полосе последнего кадра, x (ручки).
+    win_edges: Option<(f32, f32)>,
+    /// Тянется ручка окна: `true` — левая (начало), `false` — правая.
+    edge: Option<bool>,
     /// Подписи оси: бюджет и верх шкалы — `(значение, галлея)`.
     labels: [Option<(u64, Arc<Galley>)>; 2],
 }
 
 /// Кадров на столбец и ширина столбца, px, уровня «авто» `level`.
+/// Ручка окна на полосе кадров ловит перетаскивание ближе стольких px.
+const EDGE_GRAB: f32 = 5.0;
+/// Высота ушка ручки окна у верха полосы кадров, px.
+const HANDLE_H: f32 = 10.0;
+
 fn geometry(level: u32, bar_px: f32) -> (u64, f32) {
     if level == 0 {
         (1, bar_px)
@@ -362,14 +371,76 @@ pub(crate) fn show(
     };
     place(rect, fs, cfg, st);
 
+    // ── Ручки окна таймлайна: край рамки тянет начало или конец окна ────
+    let edges = st.frames.win_edges.filter(|_| cfg.frame_bar_handles);
+    // Ручки — ушки у верха полосы: ниже перетаскивание сдвигает полосу.
+    let tab = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + HANDLE_H));
+    let near_edge = |p: egui::Pos2| -> Option<bool> {
+        let (a, b) = edges?;
+        if !tab.expand2(egui::vec2(0.0, 2.0)).y_range().contains(p.y) {
+            return None;
+        }
+        let x = p.x;
+        if (x - a).abs() <= EDGE_GRAB && (x - a).abs() <= (x - b).abs() {
+            Some(true)
+        } else if (x - b).abs() <= EDGE_GRAB {
+            Some(false)
+        } else {
+            None
+        }
+    };
+    if resp.drag_started() {
+        let origin = ui
+            .input(|i| i.pointer.press_origin())
+            .or_else(|| resp.interact_pointer_pos());
+        st.frames.edge = origin
+            .filter(|_| resp.dragged_by(egui::PointerButton::Primary))
+            .and_then(near_edge);
+        if st.frames.edge.is_some() {
+            // Окно до правки ручкой — в историю (Alt+←).
+            st.remember();
+        }
+    }
+    if let Some(left) = st.frames.edge {
+        if resp.dragged()
+            && let Some(ptr) = resp.interact_pointer_pos()
+            && let Some(t) = time_at(fs, (st.frames.cam.start, st.frames.cam.span), rect, ptr.x)
+        {
+            let (s0, l0) = st.cam.goal();
+            let (a, b) = (s0, s0 + l0);
+            let min = cfg.min_span_ns;
+            let (na, nb) = if left {
+                (t.min(b - min).max(0.0), b)
+            } else {
+                (a, t.max(a + min))
+            };
+            st.set_window(TimeRange::new(
+                na as u64,
+                (nb.ceil() as u64).max(na as u64 + 1),
+            ));
+            ev.window_changed = Some(st.window_target());
+        }
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    } else if resp
+        .hover_pos()
+        .is_some_and(|h| near_edge(h).is_some() && !resp.dragged())
+    {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+    let edge_drag = st.frames.edge.is_some();
+    if resp.drag_stopped() {
+        st.frames.edge = None;
+    }
+
     // ── Ввод камеры: колесо, сдвиг, бросок, двойной клик ────────────────
     let p = st.cam_params;
     if resp.drag_started() {
         let shift = ui.input(|i| i.modifiers.shift);
-        st.frames.drag_pans = match cfg.frame_bar_drag {
-            FrameBarDrag::Pan => !shift,
-            FrameBarDrag::Select => shift,
-        };
+        st.frames.drag_pans = !edge_drag
+            && match cfg.frame_bar_drag {
+                FrameBarDrag::Pan => !shift,
+                FrameBarDrag::Select => shift,
+            };
     }
     let mode = if st.frames.drag_pans {
         DragMode::Pan
@@ -451,6 +522,7 @@ pub(crate) fn show(
         let abs_at = |x: f32| -> i64 { g.col_at(x).clamp(g.c_first, g.c_first + n_vis as i64 - 1) };
         if resp.drag_started()
             && !fb.drag_pans
+            && !edge_drag
             && let Some(p) = ui
                 .input(|i| i.pointer.press_origin())
                 .or_else(|| resp.interact_pointer_pos())
@@ -567,8 +639,27 @@ pub(crate) fn show(
             StrokeKind::Inside,
         );
     }
-    // Выделенный диапазон времени — полосой, общий курсор времени — линией.
+    // Ручки окна — у точных краёв окна (тянутся, см. ввод).
     let view = (fb.cam.start, fb.cam.span);
+    let (ws, wl) = st.cam.goal();
+    fb.win_edges = x_of_time(fs, view, rect, ws)
+        .zip(x_of_time(fs, view, rect, ws + wl))
+        .filter(|&(a, b)| b >= rect.left() && a <= rect.right());
+    if let Some((a, b)) = fb.win_edges.filter(|_| cfg.frame_bar_handles) {
+        for x in [a, b] {
+            if rect.x_range().contains(x) {
+                painter.rect_filled(
+                    Rect::from_min_max(
+                        pos2(x - 2.0, rect.top()),
+                        pos2(x + 2.0, rect.top() + HANDLE_H),
+                    ),
+                    1.0,
+                    theme.minimap_handle,
+                );
+            }
+        }
+    }
+    // Выделенный диапазон времени — полосой, общий курсор времени — линией.
     if let Some(r) = st.selection
         && let (Some(a), Some(b)) = (
             x_of_time(fs, view, rect, r.start_ns as f64),

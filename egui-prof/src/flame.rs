@@ -186,7 +186,8 @@ pub(crate) fn show(
             }
             _ => true,
         };
-        if urgent || elapsed >= throttle {
+        // Допуск — кадр (см. `ProfState::wake_slack`).
+        if urgent || elapsed >= throttle - st.wake_slack {
             fv.pending = None;
             match key {
                 Some(k) if scope == ViewScope::Selection => {
@@ -265,8 +266,9 @@ pub(crate) fn show(
     let mut hovered: Option<(u32, Rect)> = None;
     let mut max_depth = 0usize;
     let top = canvas.top() - st.flame.scroll_y;
+    let font_label = cfg.density.label_font(&theme.font_label);
     st.labels
-        .validate(&painter, &theme.font_label, cfg.max_label_cache);
+        .validate(&painter, &font_label, cfg.max_label_cache);
     {
         let mesh = take_mesh(&mut mesh_arc);
         let fv = &mut st.flame;
@@ -334,7 +336,7 @@ pub(crate) fn show(
                         node.location,
                         name,
                         avail,
-                        &theme.font_label,
+                        &font_label,
                     ) {
                         let y = r.center().y - ink_center_y(&g);
                         painter.galley(pos2(r.left() + 3.0, y), g, ink);

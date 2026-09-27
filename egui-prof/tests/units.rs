@@ -348,3 +348,53 @@ fn camera_config_is_sanitized() {
     assert!(d.animate && d.fling);
     assert_eq!(d.frame_bar_drag, FrameBarDrag::Pan);
 }
+
+/// Полировка (этап 4): ручки окна на полосе кадров видны на её фоне,
+/// линии графиков и счётчиков и
+/// точка значения под курсором — на фонах дорожек (≥ 3:1); подписи осей
+/// гистограмм «Памяти» и «Найти зону» — на фоне графиков (AA).
+#[test]
+fn polish_colors_are_readable_in_builtin_themes() {
+    use egui_mods_core::color::contrast_ratio;
+    for t in [ProfTheme::dark(), ProfTheme::light()] {
+        let r = contrast_ratio(t.minimap_handle, t.frame_bar_bg);
+        assert!(r >= 3.0, "ручки окна на полосе кадров: {r:.2}:1");
+        for bg in [t.lane_bg, t.lane_bg_alt] {
+            for (name, c) in [("plot_line", t.plot_line), ("counter_line", t.counter_line)] {
+                let r = contrast_ratio(c, bg);
+                assert!(r >= 3.0, "{name} на {bg:?}: {r:.2}:1");
+            }
+        }
+        let r = contrast_ratio(t.axis_text, t.frame_bar_bg);
+        assert!(r >= 4.5, "подписи осей гистограмм: {r:.2}:1");
+    }
+}
+
+/// Поля конфига этапа 4 санитизируются; плотность `Normal` — поля как
+/// заданы, пресеты — свои размеры.
+#[test]
+fn polish_config_is_sanitized() {
+    use egui_prof::Density;
+    let c = ProfConfig {
+        lane_anim_ms: f32::NAN,
+        ..ProfConfig::default()
+    }
+    .sanitized();
+    assert_eq!(c.lane_anim_ms, 120.0);
+    let d = ProfConfig::default();
+    assert!(d.zone_duration_labels && d.header_wheel_scrolls && d.frame_bar_handles);
+    assert!(!d.lane_drag, "перенос дорожек — по выбору");
+    assert_eq!(d.density, Density::Normal);
+    let custom = ProfConfig {
+        row_h: 30.0,
+        ..ProfConfig::default()
+    };
+    assert_eq!(custom.sanitized().row_h, 30.0, "Normal — поле как задано");
+    let compact = ProfConfig {
+        row_h: 30.0,
+        density: Density::Compact,
+        ..ProfConfig::default()
+    }
+    .sanitized();
+    assert_eq!((compact.row_h, compact.lane_header_h), (14.0, 16.0));
+}

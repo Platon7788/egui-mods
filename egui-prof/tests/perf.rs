@@ -816,3 +816,111 @@ fn selection_views_on_a_million_zones_in_background() {
         );
     }
 }
+
+/// Графики на огибающей ядра (аудит UI, этап 4): 4 графика по 2,5 млн
+/// точек (10 млн всего) и счётчик, 1080p — кадр таймлайна со всеми
+/// дорожками графиков на всей истории, прокрутке и приближении
+/// укладывается в бюджет SPEC §8.4 (≤ 4 мс); корзин — `O(пикселей)`,
+/// сколько бы точек ни было в окне.
+#[test]
+#[ignore = "замер: release, --ignored --nocapture"]
+fn plots_on_ten_million_samples_1080p() {
+    let _serial = serial();
+    let t = Instant::now();
+    let mut cap = Capture::new();
+    let mut sys = BlockWriter::new();
+    sys.begin(Vec::new(), 0, 0, 0);
+    for (i, name) in ["plot0", "plot1", "plot2", "plot3", "counter"]
+        .into_iter()
+        .enumerate()
+    {
+        let loc = Location::new(name, "bench.rs", 1, "bench");
+        sys.def_callsite(LocationId::from_raw(i as u32 + 1), &loc);
+    }
+    sys.def_thread(1, 1, "main");
+    cap.ingest_block(&sys.finish());
+    let per = 2_500_000u64;
+    let mut w = BlockWriter::new();
+    let mut seq = 0;
+    w.begin(Vec::new(), 1, seq, 0);
+    let mut rng = 0x2545_F491_4F6C_DD1Du64;
+    for k in 0..per {
+        let now = 1_000 + k * 100;
+        for p in 0..4u32 {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            let v = (k % 1000) as f64 + (rng % 50) as f64 + f64::from(p) * 10.0;
+            w.plot(now + u64::from(p), LocationId::from_raw(p + 1), v, false);
+        }
+        if k % 16 == 0 {
+            w.plot(now, LocationId::from_raw(5), 1.0, true);
+        }
+        if w.len() > MAX_BLOCK_BYTES - 4096 {
+            cap.ingest_block(&w.finish());
+            seq += 1;
+            w.begin(Vec::new(), 1, seq, 0);
+        }
+    }
+    cap.ingest_block(&w.finish());
+    let points: usize = cap.series().iter().map(|s| s.points().len()).sum();
+    println!(
+        "графики: {} рядов, {points} точек, приём {:?}",
+        cap.series().len(),
+        t.elapsed()
+    );
+    let cfg = ProfConfig {
+        plot_h: 60.0,
+        ..ProfConfig::default()
+    };
+    let rig = Rig::new([1920.0, 1080.0]);
+    let mut st = ProfState::new();
+    st.set_paused(true);
+    let (start, end) = (cap.start_ns(), cap.end_ns());
+    let span = end - start;
+    let report = |what: &str, st: &mut ProfState, windows: &[TimeRange]| {
+        for w in windows.iter().take(3) {
+            st.set_window(*w);
+            let _ = frame(&rig, vec![], &cap, &cfg, st);
+        }
+        let mut times = Vec::new();
+        let mut buckets = 0;
+        for w in windows {
+            st.set_window(*w);
+            let t = Instant::now();
+            let _ = frame(&rig, vec![], &cap, &cfg, st);
+            times.push(t.elapsed());
+            buckets = buckets.max(st.debug().plot_buckets);
+        }
+        let med = median(times.clone());
+        let max = *times.iter().max().unwrap();
+        println!("графики · {what}: медиана {med:?}, макс {max:?}; корзин ≤ {buckets}");
+        let width = st.timeline_rect().width().ceil() as usize;
+        assert!(buckets <= 5 * (width + 3), "корзин {buckets}: O(пикселей)");
+        assert!(
+            med < Duration::from_millis(4),
+            "кадр в бюджете SPEC §8.4: {med:?}"
+        );
+    };
+    let all: Vec<_> = (0..20).map(|_| TimeRange::new(start, end)).collect();
+    report("вся история", &mut st, &all);
+    // Окно стоит — огибающая из кэша; здесь окно каждый кадр другое на
+    // 1 нс: огибающая всей истории считается заново на каждом кадре.
+    let moving: Vec<_> = (0..20)
+        .map(|i| TimeRange::new(start, end - i % 2))
+        .collect();
+    report("вся история, пересчёт каждый кадр", &mut st, &moving);
+    let w = span / 100;
+    let pan: Vec<_> = (0..40)
+        .map(|i| {
+            let a = start + (span - w) * i / 39;
+            TimeRange::new(a, a + w)
+        })
+        .collect();
+    report("прокрутка 1 %", &mut st, &pan);
+    let mid = start + span / 2;
+    let zoom: Vec<_> = (0..20)
+        .map(|i| TimeRange::new(mid + i * 7_919, mid + i * 7_919 + 200_000))
+        .collect();
+    report("окно 200 мкс", &mut st, &zoom);
+}

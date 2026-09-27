@@ -211,8 +211,8 @@ prof_strings! {
         "Shift+wheel, horizontal scroll\tpan in time";
     /// Справка.
     help_lanes:
-        "Alt+колесо, колесо над полосой прокрутки\tлистать дорожки",
-        "Alt+wheel, wheel over the scrollbar\tscroll lanes";
+        "Alt+колесо, колесо над заголовком дорожки или полосой прокрутки\tлистать дорожки",
+        "Alt+wheel, wheel over a lane header or the scrollbar\tscroll lanes";
     /// Справка.
     help_drag:
         "Перетаскивание\tсдвиг (бросок — с инерцией)",
@@ -244,15 +244,17 @@ prof_strings! {
     /// Справка.
     help_fit: "F\tвписать выделенную зону или диапазон", "F\tfit the selected zone or range";
     /// Справка.
-    help_fit_all: "Z\tвся история", "Z\twhole history";
+    help_fit_all:
+        "Z / Shift+Z\tвся история / прежнее окно",
+        "Z / Shift+Z\twhole history / previous window";
     /// Справка.
     help_history:
         "Alt+← / Alt+→, кнопки мыши 4 / 5, ◀ ▶\tистория окон",
         "Alt+← / Alt+→, mouse buttons 4 / 5, ◀ ▶\twindow history";
     /// Справка.
     help_search:
-        "Enter / Shift+Enter, F3 / Shift+F3\tследующее / предыдущее совпадение поиска",
-        "Enter / Shift+Enter, F3 / Shift+F3\tnext / previous search match";
+        "Ctrl+F; Enter / Shift+Enter, F3 / Shift+F3\tпоиск; следующее / предыдущее совпадение",
+        "Ctrl+F; Enter / Shift+Enter, F3 / Shift+F3\tsearch; next / previous match";
     /// Справка.
     help_flags:
         "M\tфлажок в момент курсора; клик по флажку на линейке — переход",
@@ -929,4 +931,35 @@ prof_strings! {
     mem_incomplete_hint:
         "Кольца потоков переполнялись, события памяти потеряны: выделения без освобождений могут оказаться ложными утечками, суммы — меньше настоящих. Увеличьте кольцо (ProfilerBuilder::ring_bytes) для потоков, пишущих память.",
         "Thread rings overflowed and memory events were lost: allocations without frees may be false leaks, totals are lower than real. Increase the ring (ProfilerBuilder::ring_bytes) for threads that record memory.";
+    // ── Аудит UI, этап 4: полировка ──────────────────────────────────────
+    /// Меню дорожки графика: шкала Y по значениям в окне.
+    plot_scale_window: "Шкала по окну", "Scale to the window";
+    /// Меню дорожки графика: шкала Y по всей истории.
+    plot_scale_history: "Шкала по всей истории", "Scale to the whole history";
+    /// Меню таймлайна: плотность строк.
+    density: "Плотность строк", "Row density";
+    /// Плотность: компактно.
+    density_compact: "Компактно", "Compact";
+    /// Плотность: обычно.
+    density_normal: "Обычно", "Normal";
+    /// Плотность: просторно.
+    density_comfortable: "Просторно", "Comfortable";
+    /// Меню «Потоки»: свернуть все дорожки.
+    collapse_all: "Свернуть все", "Collapse all";
+    /// Меню «Потоки»: развернуть все дорожки.
+    expand_all: "Развернуть все", "Expand all";
+    /// Меню «Потоки»: подсказка поля фильтра по имени.
+    lanes_filter: "Фильтр по имени…", "Filter by name…";
+    /// Меню «Потоки» и дорожки: поднять дорожку.
+    lane_up: "Выше", "Move up";
+    /// Меню «Потоки» и дорожки: опустить дорожку.
+    lane_down: "Ниже", "Move down";
+    /// Меню выделения: вид «Найти зону» по выделенному диапазону.
+    find_in_selection: "Найти зону в выделении", "Find zone in the selection";
+    /// Гистограмма «Найти зону»: линейная ось длительностей (иначе — логарифм).
+    hist_linear: "Линейная ось", "Linear axis";
+    /// Подсказка переключателя шкалы гистограммы «Найти зону».
+    hist_linear_hint:
+        "Длительности по линейной оси (иначе — по логарифмической)",
+        "Durations on a linear axis (otherwise logarithmic)";
 }

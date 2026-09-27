@@ -157,7 +157,7 @@ fn fixed_point(a: (f64, f64), b: (f64, f64)) -> Option<(f64, f64)> {
 }
 
 /// Замедление к концу (кубическое): `0 → 0`, `1 → 1`.
-fn ease_out(s: f64) -> f64 {
+pub(crate) fn ease_out(s: f64) -> f64 {
     let s = s.clamp(0.0, 1.0);
     1.0 - (1.0 - s).powi(3)
 }

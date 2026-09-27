@@ -359,11 +359,16 @@ fn memory_lanes_cost_pixels_not_events_and_are_opt_out() {
     let (a, width, out) = run(&small, &cfg);
     let (b, _, _) = run(&big, &cfg);
     // Два пула (куча и textures) и «вся память» — три дорожки по корзине
-    // на пиксель, сколько бы событий ни было.
+    // сетки на 1–2 пикселя (ширина корзины — степень двойки нс, не меньше
+    // окна / ширины), сколько бы событий ни было.
     let lanes = 3;
     let per_lane = width.ceil() as usize;
-    assert_eq!(a, lanes * per_lane, "корзин: {a}");
-    assert_eq!(b, a, "в 10 раз больше событий — те же корзины");
+    for n in [a, b] {
+        assert!(
+            n <= lanes * (per_lane + 1) && n >= lanes * per_lane / 2,
+            "корзин: {n} на {lanes} × {per_lane} px"
+        );
+    }
     let theme = ProfTheme::dark();
     assert!(
         out.has_text(theme.strings.mem_total.as_ref()),

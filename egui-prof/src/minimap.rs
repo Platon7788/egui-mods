@@ -132,7 +132,10 @@ pub(crate) fn show(
     let throttle = f64::from(cfg.stats_throttle_ms) / 1000.0;
     let mm = &mut st.minimap;
     if mm.key != Some(key) {
-        if mm.key.is_none() || st.now_time - mm.last >= throttle {
+        // Допуск — кадр: egui будит раньше срока на длительность кадра
+        // (`request_repaint_after` вычитает предсказанный кадр), без допуска
+        // до срока крутились бы холостые кадры с будильником 0.
+        if mm.key.is_none() || st.now_time - mm.last >= throttle - st.wake_slack {
             mm.rebuild(cap, full, rect.width());
             mm.key = Some(key);
             mm.last = st.now_time;

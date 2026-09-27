@@ -40,7 +40,12 @@ pub fn prof_view(
     // а при живой записи ещё и порождал бы новые события на каждый кадр.
     let _quiet = prof_core::mem::quiet();
     let mut ev = ProfEvents::default();
-    let cfg = config.sanitized();
+    // Плотность, выбранная в меню панели, — вместо плотности конфига (до
+    // санитизации: пресеты считаются от полей конфига).
+    let cfg = match state.density {
+        Some(density) => ProfConfig { density, ..*config }.sanitized(),
+        None => config.sanitized(),
+    };
     let avail = ui.available_rect_before_wrap();
     let w = if avail.width().is_finite() {
         avail.width()
@@ -53,7 +58,8 @@ pub fn prof_view(
         FALLBACK.y
     };
     let rect = Rect::from_min_size(avail.min, vec2(w.max(0.0), h.max(0.0)));
-    let (time, pointer) = ui.input(|i| (i.time, i.pointer.hover_pos()));
+    let (time, pointer, predicted) = ui.input(|i| (i.time, i.pointer.hover_pos(), i.predicted_dt));
+    state.wake_slack = f64::from(predicted).clamp(1e-3, 0.1);
     // Хвост кадра (тесселяция после прохода) — в учёт по правилам панели.
     crate::frame_tail::mark(ui.ctx(), cfg.own_viewport);
     state.sync(capture, &cfg, theme, time, pointer);

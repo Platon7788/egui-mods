@@ -375,6 +375,80 @@ behaviour:**
 New gestures on previously unused input (double click on empty space,
 `[` `]` `Home` `Z` `M` `F3` `?`) need no switch.
 
+### Polish: plots, labels, density and lanes
+
+- **Plots and counters on the core envelope.** A plot lane asks
+  `prof_core::Series::envelope_into` for one bucket per pixel: min, max,
+  first and last point of each bucket, from the series' min/max pyramid
+  (`O(pixels × log n)`, however many samples the window holds;
+  `DebugStats::plot_buckets`). Buckets sit on a fixed time grid (a
+  power-of-two width), so a one-sample spike is drawn at any pan and zoom
+  and the line does not flicker while the window scrolls. The line is one
+  `PathShape` clipped at the lane edges; bucket ranges and the fill under
+  the line go into the frame mesh; a standing window reuses its envelope.
+  Memory lanes use the same grid (`MemSeries::envelope_aligned_into`).
+- **Value under the cursor** on plot lanes: a dot on the line and a
+  tooltip "name: value, time". The lane menu switches its Y scale between
+  the window and the whole history (`ProfState::plot_scale_of` /
+  `set_plot_scale`); the whole-history range is exact after retention.
+- **Duration in zone labels**: "name  1.23 ms" when the whole name and
+  the duration fit, otherwise the name alone (elided if needed) —
+  `zone_duration_labels`. Duration galleys are cached by the value rounded
+  to three significant digits.
+- **Rounded zones**: `ProfTheme::bar_rounding` (2) is now used — zones
+  wider than 32 px get chamfered corners, selection / hover outlines the
+  same radius; narrow zones and merged LOD runs stay rectangles.
+- **Row density**: `ProfConfig::density` — `Density::Compact` (rows 14 px,
+  headers 16 px, labels 1 px smaller), `Normal` (the config's own sizes,
+  default), `Comfortable` (22 / 24 px, labels 1 px larger); the timeline's
+  empty-space menu switches the panel's density (`ProfState::set_density`).
+- **Lane height animation**: collapsing / expanding a lane, a new nesting
+  depth or a density change move the lanes below smoothly over
+  `lane_anim_ms` (120) instead of jumping; frames are requested only while
+  it runs (`DebugStats::lanes_animating`).
+- **Lane order**: the Threads menu has a name filter, "Collapse all /
+  Expand all" and ▲ ▼ per lane; the lane menu — "Move up / Move down" and
+  "Collapse all / Expand all" (`ProfState::move_lane`, `move_lane_to`,
+  `set_all_lanes_collapsed`). Dragging a lane header to reorder is opt-in
+  (`lane_drag`; by default a drag on a header pans, as before).
+- **Wheel over a lane header** scrolls the lanes in any wheel scheme, like
+  the scrollbar (`header_wheel_scrolls`).
+- **Window handles on the frame bar**: small tabs at the top of the frame
+  bar mark the timeline window's edges; dragging one moves the window's
+  start or end (the previous window goes to the history); below the tabs
+  a drag still pans the bar (`frame_bar_handles`).
+- **Axes of the Memory and Find zone charts**: churn per frame, the size
+  histogram and the Find zone histogram get a stable Y scale (nice bounds,
+  grows at once, shrinks after `axis_shrink_ms`) over the visible bars with
+  the top labelled; the Find zone histogram also labels durations on X and
+  has a "Linear axis" toggle (logarithmic by default;
+  `ProfState::set_find_hist_linear`).
+- **Find zone in the selection**: a "Selection" scope next to "Window" /
+  "Whole history" and the selection menu item "Find zone in the selection"
+  (`ProfState::find_scope` / `set_find_scope`).
+- **Keys**: Shift+Z — previous window; Ctrl+F over the panel — focus the
+  search field; double click on a merged run — fit the run. Z and M react
+  only when pressed without modifiers.
+- **Smooth following** (opt-in): `follow_smooth_ms` lets the live window
+  glide after each portion of data instead of stepping; it costs frames
+  between data portions, hence off by default.
+- **Throttles without idle spinning**: the minimap, statistics, flame
+  graph, call tree, messages and background analyses treat a deadline less
+  than a frame away as reached (egui wakes a frame early:
+  `request_repaint_after` subtracts the predicted frame time) — no burst of
+  zero-delay frames after data stops.
+
+**Changed defaults — each one is a single field away from the old
+behaviour:**
+
+| Default | Old behaviour |
+|---------|---------------|
+| zone labels show the duration when it fits | `zone_duration_labels: false` |
+| lane heights animate (120 ms) | `lane_anim_ms: 0.0` (or `animate: false`) |
+| wheel over a lane header scrolls lanes | `header_wheel_scrolls: false` |
+| frame bar has draggable window-edge tabs | `frame_bar_handles: false` |
+| wide zones have rounded corners | `ProfTheme { bar_rounding: 0, .. }` |
+
 ## Views
 
 A segmented tab strip (`egui-tabs`, `TabControlConfig::segmented()`; ← / →
@@ -701,7 +775,7 @@ pass closes it.
 | Wheel | Zoom time around the cursor, animated (`WheelMode::Zoom`, default) |
 | Ctrl+wheel, pinch | Zoom time around the cursor (both schemes) |
 | Shift+wheel, trackpad horizontal | Pan time |
-| Alt+wheel, wheel over the lane scrollbar | Scroll lanes vertically |
+| Alt+wheel, wheel over the lane scrollbar or a lane header | Scroll lanes vertically (`header_wheel_scrolls`) |
 | `WheelMode::ScrollLanes` | Old scheme: plain wheel scrolls lanes |
 | Drag | Pan time and lanes; a throw keeps moving (`fling`) |
 | Shift+drag, drag on the ruler | Select a time range and measure it (`range_select`) |
@@ -714,15 +788,20 @@ pass closes it.
 | Home / End | Start of the history / go live (a file: end of the history) |
 | Double-click | Zone — fit; selection — fit; empty space — zoom out ×4 |
 | F | Fit the selected zone, otherwise the selected range |
-| Z | Whole history |
+| Z / Shift+Z | Whole history / previous window |
+| Ctrl+F (pointer over the panel) | Focus the search field |
+| Drag a lane header (`lane_drag`) | Reorder lanes (by default: pan) |
+| Right click on empty space | Row density, selection actions |
+| Hover a plot lane | Value under the cursor (dot and tooltip) |
 | `[` / `]` | Previous / next frame |
 | M | Flag at the cursor |
 | Enter / Shift+Enter (search field), F3 / Shift+F3, ▲ ▼ | Next / previous search match |
 | ? | Controls help overlay |
-| Click on a merged run | Zoom to the run |
+| Click or double click on a merged run | Zoom to the run |
 | W / S, A / D | Zoom / pan (continuous, accelerating ×1 → ×4) |
 | ← / →, ↑ / ↓ | Pan 10 % / zoom (animated) |
 | Frame bar: wheel / drag / Shift+drag / double-click | Zoom / pan / select frames / whole history |
+| Frame bar: drag a window tab (top edge) | Move the window's start / end (`frame_bar_handles`) |
 | Minimap: drag the frame / its edges / click / wheel | Move / resize the window / glide there / zoom |
 | Alt+← / Alt+→, mouse back/forward, ◀ ▶ | Window history (jumps, and camera steps merged by `coalesce_history_ms`) |
 | Esc | Clear the zone and range selection |
@@ -762,7 +841,23 @@ anchored exactly at the cursor on every animation frame.
 - **Throttled analysis**: stats, call tree, flame graph, messages and the
   minimap rebuild only when their key `(generation, window, thread,
   search mask)` changes, at most every `stats_throttle_ms` (user-driven key
-  changes rebuild immediately); only the visible view computes.
+  changes rebuild immediately); only the visible view computes. A deadline
+  less than a frame away counts as reached, so the one wake-up at the end
+  of a throttle is one frame, not a burst (`tests/polish.rs`).
+- **Plots** (`tests/perf.rs`, release, 1080p, 5 series, 10.2M samples):
+  the whole history 0.93 ms per frame (envelope reused while the
+  window stands), 3.4–3.6 ms when every frame recomputes the envelope of
+  the whole history, 0.8 ms while panning a 1 % window, 0.27 ms for a
+  200 µs window; ≤ width + 3 buckets per lane. The core envelope of a
+  2.5M-sample series on 1908 buckets takes 224 µs
+  (`prof-core` bench `series_envelope_2_5m`).
+- **Ruler**: a tick label is one cached galley keyed by the tick number;
+  a new one is assembled from per-character galleys without text layout
+  (numbers written with integer math), so a jumping window costs no text
+  layout at all. Ruler per frame (10M zones, one thread, 1080p): standing
+  3.5 µs, panning 1 % 11.3 µs, a 1 ms window moving 10 µs per frame
+  4.6 µs — as before the absolute ruler (3.3 / 11.8 / 4.2 µs), where
+  stage 3 had cost 3.7 / 17.5 / 15 µs.
 - **No per-frame allocation on hot paths**: bars are one `Mesh` per frame
   whose `Arc` is reclaimed from egui; zone labels are cached galleys keyed
   by `(location, width bucket)` and invalidated on atlas rebuild / font /
@@ -820,7 +915,9 @@ fields (UI strings — `strings: ProfStrings`, see «Language»), grouped into c
 `bar_merged`, label inks `text_on_light` / `text_on_dark`, outlines,
 `open_marker`, `restricted`, `lock_wait`, `search_dim`, frame colors,
 minimap (`minimap_handle` — the window frame's edge handles, ≥ 3:1 on the
-minimap), plots, message levels,
+minimap and on the frame bar, where it marks the window tabs), plots
+(`plot_line`, `counter_line` ≥ 3:1 on the lanes; `plot_fill`), message
+levels,
 live view and axes: `live_badge` / `live_badge_ink` (the "● Live" dot,
 "Go live" / "held" pills; ink is AA on the badge), `axis_text` (readable
 axis labels), `axis_grid`, `frame_clipped` (frame bar "clipped" notch),
@@ -837,7 +934,9 @@ plus nested `table: TableTheme` and `tabs: TabTheme`. Call-site colors:
 explicit `Location::color` wins; otherwise a stable FNV hash of the name
 (or of the category, when set — same hue per category, lightness jitters
 by name) → hue, with the theme's saturation/lightness. Label ink is chosen
-by WCAG contrast. Palette bridging belongs to `egui-theme-kit`.
+by WCAG contrast (the duration in a zone label uses the same ink).
+`bar_rounding` rounds zones wider than 32 px (0 — square). Palette bridging
+belongs to `egui-theme-kit`.
 
 ## Config (`ProfConfig`, all sanitized)
 
@@ -864,8 +963,13 @@ pan approach), `fit_anim_ms` 250 (duration of transitions), `fling`
 `Select`), selection and navigation: `range_select` (true), `zoom_box`
 (true), `ruler_mode` (`RulerMode::FromStart`; `WallClock`, `Offsets`),
 `wall_clock_utc_offset_min` 0 (clamped to ±1440), `coalesce_history_ms`
-400 (0 — camera steps are not recorded). NaN, ±∞, zero and negative
-values fall back to defaults; limits are ordered.
+400 (0 — camera steps are not recorded), polish: `density`
+(`Density::Normal`; `Compact` / `Comfortable` override `row_h`,
+`lane_header_h`, `lane_gap`, `plot_h`, `memory_h` and the zone label font),
+`zone_duration_labels` (true), `lane_anim_ms` 120 (0 — instant),
+`lane_drag` (false), `header_wheel_scrolls` (true), `frame_bar_handles`
+(true), `follow_smooth_ms` 0 (off). NaN, ±∞, zero and negative values
+fall back to defaults; limits are ordered.
 
 ## Events (`ProfEvents`, `#[must_use]`)
 
@@ -960,7 +1064,20 @@ stops; absolute ruler labels stay put while panning, `Offsets` and the
 menu override; Enter walks search matches in time with a "k/N" counter,
 Shift+Enter / F3; ten wheel steps make one history entry, a pause makes
 two, `coalesce_history_ms: 0` none; `[` / `]` / Home / End; `M` flags,
-click on a flag; `?` help in both languages),
+click on a flag; `?` help in both languages), polish (`tests/polish.rs`: a
+one-sample plot spike is drawn at 72 shifts on three zoom levels and does
+not move in y, the line is one `PathShape`, buckets ≤ width + 3; the value
+dot under the cursor and the per-lane scale; duration in labels exactly
+when it fits, elided names; density presets and the panel override;
+rounded zones; lane height animation — an intermediate height, ≤ 10
+frames, then `repaint_delay == MAX` with no repaint cause from the panel,
+`animate: false` instant; lane order by API and by header drag with
+`lane_drag` (a pan without it); wheel over a header; Z / Shift+Z / mouse
+buttons 4 / 5; W/S/A/D acceleration; Ctrl+F; freezing the live view while
+recording continues; "Find zone in the selection" from the menu and the
+histogram axes; frame bar window tabs; Memory chart axes; the minimap while
+recording and after it (at most three wake-ups, then quiet); tabular
+digits; smooth following),
 AccessKit, recording restrictions (toolbar summary and its hover, stats
 row mark, zone tooltip); analysis views (`tests/analysis_views.rs`:
 background jobs, evidence links, find / compare, throttle wake-up,
@@ -1002,12 +1119,11 @@ request cleared by error and reset), stack-tree cut of internal frames
 
 ## Known limitations
 
-- Plot lanes sample at most 16 points per pixel column when the window
-  holds far more points (min/max and the window Y scale then approximate).
-- Following the tail is not smoothed: data arrives in portions and the
-  window steps with them (the "Go live" transition is animated).
-- Range selection and measuring (Shift+drag on the timeline), box zoom,
-  a shared time cursor and flags come with audit stage 3.
+- Following the tail steps with each portion of data by default; smooth
+  following (`follow_smooth_ms`) is opt-in because it requests frames
+  between data portions (the "Go live" transition is always animated).
+- Flags live in `ProfState` and are not written to `.prof` (the core has
+  no annotation section for them yet).
 - Chart cameras of the analysis views (churn, sizes, Find zone) animate
   only while their view is shown; they are not part of
   `ProfState::is_animating`.

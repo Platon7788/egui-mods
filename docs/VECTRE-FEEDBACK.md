@@ -1553,3 +1553,27 @@ Home, Z, M (флажки), F3, «?» (справка), общий курсор �
 `search_step` / `search_counter`, `can_navigate`; события
 `selection_changed`, `flags_changed`; цвета темы `selection_fill`,
 `selection_edge`, `flag`, `cursor_line` (мост `prof_theme` задаёт).
+
+**Этап 4 (полировка), 2026-09-27.** Пять смен умолчаний, каждая — одним
+полем: длительность в подписи зоны, когда помещается («имя  1.23 ms»;
+`zone_duration_labels: false`); высота дорожек анимируется при
+сворачивании / новой глубине (`lane_anim_ms: 0.0`); колесо над
+заголовком дорожки листает дорожки при любой схеме колеса
+(`header_wheel_scrolls: false`); ушки ручек окна у верха полосы кадров
+тянут начало / конец окна (`frame_bar_handles: false`); зоны шире 32 px
+скруглены — `ProfTheme::bar_rounding` теперь используется
+(`bar_rounding: 0` — прежний вид; мост `prof_theme` поле не трогает).
+Без переключателя (исправления): графики и счётчики рисуются по огибающей
+ядра (`Series::envelope_into` — пик в одну точку не пропадает, линия не
+мерцает), дорожки памяти — по той же сетке корзин, оси гистограмм
+«Памяти» и «Найти зону» устойчивые, Z / M — только без модификаторов в
+самом нажатии. По выбору (выключено): перенос дорожек перетаскиванием
+заголовка (`lane_drag`), сглаженное следование (`follow_smooth_ms`),
+плотность `Density::Compact` / `Comfortable`. Новое в API:
+`Density`, `ProfState::set_density`, `move_lane` / `move_lane_to` /
+`set_all_lanes_collapsed`, `plot_scale_of` / `set_plot_scale`,
+`find_scope` / `set_find_scope`, `set_find_hist_linear`;
+`DebugStats::{plot_buckets, duration_labels, lanes_animating}`; в
+prof-core — `SeriesBucket`, `envelope_bucket_ns`,
+`Series::value_range_in`, `MemSeries::envelope_aligned_into`;
+`Series::value_range` теперь честный после удержания.

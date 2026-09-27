@@ -91,6 +91,62 @@ pub enum RulerMode {
     Offsets,
 }
 
+/// Плотность строк таймлайна: высоты строки глубины, заголовка дорожки,
+/// зазора, дорожек графиков и памяти и размер шрифта подписей зон.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum Density {
+    /// Компактно: строка 14 px, заголовок 16 px, подписи на 1 px мельче —
+    /// больше дорожек на экране.
+    Compact,
+    /// Как задано полями конфига (`row_h`, `lane_header_h`, `lane_gap`,
+    /// `plot_h`, `memory_h`) и шрифтом темы — по умолчанию.
+    #[default]
+    Normal,
+    /// Просторно: строка 22 px, заголовок 24 px, подписи на 1 px крупнее.
+    Comfortable,
+}
+
+impl Density {
+    /// Все значения по порядку (меню).
+    pub const ALL: [Self; 3] = [Self::Compact, Self::Normal, Self::Comfortable];
+
+    /// Конфиг с размерами этой плотности (`Normal` — без изменений).
+    #[must_use]
+    pub fn apply(self, cfg: &ProfConfig) -> ProfConfig {
+        let mut c = *cfg;
+        match self {
+            Self::Normal => {}
+            Self::Compact => {
+                c.row_h = 14.0;
+                c.lane_header_h = 16.0;
+                c.lane_gap = 2.0;
+                c.plot_h = 34.0;
+                c.memory_h = 40.0;
+            }
+            Self::Comfortable => {
+                c.row_h = 22.0;
+                c.lane_header_h = 24.0;
+                c.lane_gap = 6.0;
+                c.plot_h = 54.0;
+                c.memory_h = 62.0;
+            }
+        }
+        c.density = self;
+        c
+    }
+
+    /// Шрифт подписей зон этой плотности из шрифта темы.
+    #[must_use]
+    pub fn label_font(self, font: &egui::FontId) -> egui::FontId {
+        let d = match self {
+            Self::Compact => -1.0,
+            Self::Normal => 0.0,
+            Self::Comfortable => 1.0,
+        };
+        egui::FontId::new((font.size + d).max(6.0), font.family.clone())
+    }
+}
+
 /// Настройки [`crate::prof_view`].
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct ProfConfig {
@@ -250,6 +306,39 @@ pub struct ProfConfig {
     /// запись («назад» — к виду до серии шагов). `0` — шаги камеры в
     /// историю не пишутся, только переходы (прежнее поведение).
     pub coalesce_history_ms: f32,
+    /// Плотность строк таймлайна (по умолчанию [`Density::Normal`] — поля
+    /// размеров как заданы). Меню пустого места таймлайна меняет плотность
+    /// панели ([`crate::ProfState::set_density`]).
+    pub density: Density,
+    /// Длительность в подписи зоны, когда помещается целиком после имени
+    /// («имя  1.23 ms», как в Tracy и Perfetto); иначе — только имя (с
+    /// многоточием). `false` — только имя (прежнее поведение).
+    pub zone_duration_labels: bool,
+    /// Анимация высоты дорожек (свернуть / развернуть, новая глубина
+    /// вложенности): дорожки ниже доезжают плавно за столько мс; кадры
+    /// просятся, только пока анимация идёт. `0` или `animate == false` —
+    /// сразу (прежнее поведение).
+    pub lane_anim_ms: f32,
+    /// Перетаскивание заголовка дорожки меняет порядок дорожек (в своей
+    /// группе: закреплённые / остальные). По умолчанию выключено —
+    /// перетаскивание по заголовку сдвигает окно, как по дорожке; порядок
+    /// меняют и кнопки ▲ ▼ меню «Потоки» ([`crate::ProfState::move_lane`]).
+    pub lane_drag: bool,
+    /// Колесо над заголовком дорожки листает дорожки по вертикали при
+    /// любой схеме колеса (как над полосой прокрутки). `false` — над
+    /// заголовком колесо делает то же, что над дорожками (прежнее
+    /// поведение).
+    pub header_wheel_scrolls: bool,
+    /// Ручки окна таймлайна на полосе кадров: перетаскивание края рамки
+    /// окна у верха полосы (ушко) меняет начало или конец окна. `false` —
+    /// перетаскивание там сдвигает полосу, как везде (прежнее поведение).
+    pub frame_bar_handles: bool,
+    /// Сглаженное следование за хвостом: порция данных не сдвигает окно
+    /// скачком, окно догоняет хвост экспоненциально с этой постоянной
+    /// времени, мс. Кадры просятся, пока окно догоняет, — при записи это
+    /// кадры сверх событий данных (до частоты экрана), поэтому по умолчанию
+    /// `0` — окно встаёт к хвосту с каждой порцией (прежнее поведение).
+    pub follow_smooth_ms: f32,
 }
 
 impl Default for ProfConfig {
@@ -305,6 +394,13 @@ impl Default for ProfConfig {
             ruler_mode: RulerMode::FromStart,
             wall_clock_utc_offset_min: 0,
             coalesce_history_ms: 400.0,
+            density: Density::Normal,
+            zone_duration_labels: true,
+            lane_anim_ms: 120.0,
+            lane_drag: false,
+            header_wheel_scrolls: true,
+            frame_bar_handles: true,
+            follow_smooth_ms: 0.0,
         }
     }
 }
@@ -395,7 +491,20 @@ impl ProfConfig {
                 60_000.0,
                 d.coalesce_history_ms,
             ),
+            density: self.density,
+            zone_duration_labels: self.zone_duration_labels,
+            lane_anim_ms: clamp_or(self.lane_anim_ms, 0.0, 5_000.0, d.lane_anim_ms),
+            lane_drag: self.lane_drag,
+            header_wheel_scrolls: self.header_wheel_scrolls,
+            frame_bar_handles: self.frame_bar_handles,
+            follow_smooth_ms: clamp_or(self.follow_smooth_ms, 0.0, 5_000.0, d.follow_smooth_ms),
         }
+        .with_density()
+    }
+
+    /// Размеры плотности [`ProfConfig::density`] (после санитизации).
+    fn with_density(self) -> Self {
+        self.density.apply(&self)
     }
 
     /// Период перерисовки при записи, с.

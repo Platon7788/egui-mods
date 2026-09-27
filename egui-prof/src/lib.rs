@@ -82,7 +82,9 @@ mod toolbar;
 mod widget;
 mod yscale;
 
-pub use config::{FrameBarDrag, FrameBarScale, PlotScale, ProfConfig, RulerMode, WheelMode};
+pub use config::{
+    Density, FrameBarDrag, FrameBarScale, PlotScale, ProfConfig, RulerMode, WheelMode,
+};
 pub use events::{LiveView, ProfEvents, ProfView, SourceJump, SourceLink, TimeFlag, ViewScope};
 pub use frame_tail::{
     EGUI_FRAME_POOL, FrameTailPlugin, close_frame_tail, open_frame_tail_guards,

@@ -14,7 +14,7 @@ use prof_core::{Capture, FrameSet, Location, LocationId, TimeRange, ZoneRef};
 
 use crate::calltree::TreeView;
 use crate::camera::{AxisCamera, CamParams};
-use crate::config::{ProfConfig, RulerMode};
+use crate::config::{Density, PlotScale, ProfConfig, RulerMode};
 use crate::events::{LiveView, ProfView, TimeFlag, ViewScope};
 use crate::flame::FlameView;
 use crate::framebar::FrameBar;
@@ -54,6 +54,15 @@ pub struct DebugStats {
     /// на пиксель ширины на дорожку — `O(пикселей)`, а не число событий
     /// памяти в окне).
     pub mem_buckets: usize,
+    /// Корзин огибающей, отданных дорожками графиков и счётчиков за кадр
+    /// (`Series::envelope_into`: не больше ширины + 3 на дорожку —
+    /// `O(пикселей)`, а не число точек в окне).
+    pub plot_buckets: usize,
+    /// Подписей зон с длительностью за кадр («имя · 1.23 ms»).
+    pub duration_labels: usize,
+    /// Дорожек, чья высота анимируется в этом кадре (свернуть /
+    /// развернуть, новая глубина); `0` — анимации нет.
+    pub lanes_animating: usize,
     /// Нарисовано отдельных зон.
     pub bars: usize,
     /// Нарисовано слитых пачек.
@@ -210,6 +219,8 @@ pub(crate) enum Hit {
         row: crate::timeline::MemRow,
         t: u64,
     },
+    /// Дорожка графика или счётчика: момент под курсором.
+    Plot { series: usize, t: u64 },
     /// Линейка: момент под курсором (флажки, меню линейки).
     Ruler { t: u64 },
     /// Ожидание блокировки (полоса в заголовке дорожки).
@@ -242,6 +253,10 @@ pub struct ProfState {
     /// «К живому» запрошено: переход к хвосту анимируется со следующего
     /// кадра.
     pub(crate) live_anim: bool,
+    /// Сглаженное следование ([`crate::ProfConfig::follow_smooth_ms`]):
+    /// отставание окна от хвоста, нс (затухает), и хвост прошлого кадра.
+    pub(crate) follow_lag: f64,
+    pub(crate) follow_prev_end: Option<f64>,
     /// Сколько секунд держат W/S/A/D (разгон).
     pub(crate) key_hold: f64,
     /// Живой вид: окно следует за хвостом (намерение пользователя;
@@ -296,6 +311,10 @@ pub struct ProfState {
     pub(crate) last_generation: u64,
     pub(crate) last_change_time: f64,
     pub(crate) now_time: f64,
+    /// Допуск будильников троттлинга, с: предсказанная длительность кадра
+    /// egui (`request_repaint_after` будит раньше срока на неё) — срок,
+    /// до которого осталось меньше кадра, считается наступившим.
+    pub(crate) wake_slack: f64,
 
     pub(crate) labels: LabelCache,
     pub(crate) timeline: TimelineCache,
@@ -386,6 +405,13 @@ pub struct ProfState {
     /// Режим подписей линейки, выбранный в меню линейки (`None` — из
     /// конфига).
     pub(crate) ruler_mode: Option<RulerMode>,
+    /// Шкала Y дорожек графиков, выбранная в меню дорожки (по индексу
+    /// ряда; `None` — из конфига).
+    pub(crate) plot_scales: Vec<Option<PlotScale>>,
+    /// Плотность строк, выбранная в меню таймлайна (`None` — из конфига).
+    pub(crate) density: Option<Density>,
+    /// Фильтр по имени в меню «Потоки».
+    pub(crate) lanes_filter: String,
     /// Области видов по диапазону.
     pub(crate) flame_scope: ViewScope,
     pub(crate) tree_scope: ViewScope,
@@ -452,6 +478,8 @@ impl ProfState {
             last_frame_time: None,
             frame_dt: 0.0,
             live_anim: false,
+            follow_lag: 0.0,
+            follow_prev_end: None,
             key_hold: 0.0,
             follow: true,
             held: false,
@@ -483,6 +511,7 @@ impl ProfState {
             last_generation: 0,
             last_change_time: f64::NEG_INFINITY,
             now_time: 0.0,
+            wake_slack: 0.0,
             labels: LabelCache::default(),
             timeline: TimelineCache::default(),
             stats: StatsView::default(),
@@ -535,6 +564,9 @@ impl ProfState {
             last_nav_step: f64::NEG_INFINITY,
             help_open: false,
             ruler_mode: None,
+            plot_scales: Vec::new(),
+            density: None,
+            lanes_filter: String::new(),
             flame_scope: ViewScope::Window,
             tree_scope: ViewScope::Window,
             search_cur: None,
@@ -902,6 +934,21 @@ impl ProfState {
         }
     }
 
+    /// Верх устойчивой шкалы Y графика на последнем кадре — для тестов:
+    /// `"churn"` (выделений за кадр), `"sizes"` (штук или байт корзины),
+    /// `"find"` (экземпляров в столбике). Шкала «красивая» (1-2-5), растёт
+    /// сразу, сжимается после `axis_shrink_ms`.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn axis_scale(&self, axis: &str) -> Option<f64> {
+        match axis {
+            "churn" => Some(self.memory.churn_scale()),
+            "sizes" => Some(self.memory.sizes_scale()),
+            "find" => Some(self.find.hist_scale()),
+            _ => None,
+        }
+    }
+
     /// Выбранный диапазон длительностей гистограммы «Найти зону», нс.
     #[doc(hidden)]
     #[must_use]
@@ -1085,12 +1132,17 @@ impl ProfState {
         self.window_init = true;
     }
 
-    /// Камера окна или полосы кадров ещё движется: анимация масштаба,
-    /// перехода или бросок. Панель в это время сама заказывает кадры
-    /// (`request_repaint`), по окончании — ни одного.
+    /// Камера окна или полосы кадров ещё движется (анимация масштаба,
+    /// перехода или бросок) или высота дорожки доезжает до новой
+    /// ([`crate::ProfConfig::lane_anim_ms`]). Панель в это время сама
+    /// заказывает кадры (`request_repaint`), по окончании — ни одного.
     #[must_use]
     pub fn is_animating(&self) -> bool {
-        self.cam.is_animating() || self.live_anim || self.frames.is_animating()
+        self.cam.is_animating()
+            || self.live_anim
+            || self.frames.is_animating()
+            || self.debug.lanes_animating > 0
+            || self.follow_lag > 0.0
     }
 
     /// Следует ли окно за хвостом записи: [`LiveView::Following`] или
@@ -1363,6 +1415,80 @@ impl ProfState {
         self.ruler_mode = mode;
     }
 
+    /// Шкала Y дорожки графика `series` (индекс в `Capture::series`):
+    /// выбранная в меню дорожки или [`crate::ProfConfig::plot_scale`].
+    #[must_use]
+    pub fn plot_scale_of(&self, series: usize, cfg: &ProfConfig) -> PlotScale {
+        self.plot_scales
+            .get(series)
+            .copied()
+            .flatten()
+            .unwrap_or(cfg.plot_scale)
+    }
+
+    /// Задать шкалу Y дорожки графика `series` (`None` — из конфига).
+    /// Постоянные границы `Fixed(min, max)` с `min ≥ max` или не конечными
+    /// числами не принимаются.
+    pub fn set_plot_scale(&mut self, series: usize, scale: Option<PlotScale>) {
+        if let Some(PlotScale::Fixed(lo, hi)) = scale
+            && !(lo.is_finite() && hi.is_finite() && lo < hi)
+        {
+            return;
+        }
+        if self.plot_scales.len() <= series {
+            if scale.is_none() {
+                return;
+            }
+            self.plot_scales.resize(series + 1, None);
+        }
+        self.plot_scales[series] = scale;
+    }
+
+    /// Область вида «Найти зону»: окно, выделение
+    /// ([`ViewScope::Selection`] — без выделения считается по окну) или
+    /// вся история.
+    #[must_use]
+    pub fn find_scope(&self) -> ViewScope {
+        if self.find.in_selection {
+            ViewScope::Selection
+        } else if self.find.window_only {
+            ViewScope::Window
+        } else {
+            ViewScope::History
+        }
+    }
+
+    /// Задать область вида «Найти зону» (меню выделения — «Найти зону в
+    /// выделении»).
+    pub fn set_find_scope(&mut self, scope: ViewScope) {
+        self.find.in_selection = scope == ViewScope::Selection;
+        self.find.window_only = scope != ViewScope::History;
+    }
+
+    /// Гистограмма «Найти зону» по линейной оси длительностей (иначе —
+    /// логарифмической, по умолчанию).
+    #[must_use]
+    pub fn find_hist_linear(&self) -> bool {
+        self.find.linear
+    }
+
+    /// Переключить ось гистограммы «Найти зону» (лин / лог).
+    pub fn set_find_hist_linear(&mut self, linear: bool) {
+        self.find.linear = linear;
+    }
+
+    /// Плотность строк, выбранная в меню таймлайна (`None` — из
+    /// конфига, [`crate::ProfConfig::density`]).
+    #[must_use]
+    pub fn density(&self) -> Option<Density> {
+        self.density
+    }
+
+    /// Задать плотность строк панели (`None` — из конфига).
+    pub fn set_density(&mut self, density: Option<Density>) {
+        self.density = density;
+    }
+
     /// Окно справки по управлению («?») открыто.
     #[must_use]
     pub fn help_open(&self) -> bool {
@@ -1539,6 +1665,73 @@ impl ProfState {
     /// Закрепить дорожку сверху/открепить.
     pub fn set_lane_pinned(&mut self, thread_id: u32, pinned: bool) {
         self.prefs_mut(thread_id).pinned = pinned;
+    }
+
+    /// Свернуть или развернуть все дорожки.
+    pub fn set_all_lanes_collapsed(&mut self, collapsed: bool) {
+        for p in &mut self.lanes {
+            p.collapsed = collapsed;
+        }
+    }
+
+    /// Сдвинуть дорожку на одно место вверх (`up`) или вниз среди видимых
+    /// дорожек своей группы (закреплённые / остальные). `false` — сдвигать
+    /// некуда.
+    pub fn move_lane(&mut self, thread_id: u32, up: bool) -> bool {
+        let Some(p) = self.lane(thread_id) else {
+            return false;
+        };
+        let Some(k) = self.order.iter().position(|&t| t == thread_id) else {
+            return false;
+        };
+        let neighbour = if up {
+            k.checked_sub(1).map(|j| self.order[j])
+        } else {
+            self.order.get(k + 1).copied()
+        };
+        match neighbour {
+            Some(t) if self.lane(t).is_some_and(|q| q.pinned == p.pinned) => {
+                self.move_lane_to(thread_id, t, !up)
+            }
+            _ => false,
+        }
+    }
+
+    /// Поставить дорожку `thread_id` рядом с дорожкой `target` (после неё
+    /// — `after`, иначе перед ней). Закреплённость дорожки не меняется:
+    /// порядок показа — закреплённые сверху. `false` — дорожек нет или это
+    /// одна дорожка.
+    pub fn move_lane_to(&mut self, thread_id: u32, target: u32, after: bool) -> bool {
+        if thread_id == target {
+            return false;
+        }
+        let (Some(&from), Some(_)) = (
+            self.lane_index.get(&thread_id),
+            self.lane_index.get(&target),
+        ) else {
+            return false;
+        };
+        let p = self.lanes.remove(from);
+        let at = self
+            .lanes
+            .iter()
+            .position(|q| q.thread_id == target)
+            .map_or(self.lanes.len(), |i| i + usize::from(after));
+        self.lanes.insert(at, p);
+        self.lane_index.clear();
+        for (i, q) in self.lanes.iter().enumerate() {
+            self.lane_index.insert(q.thread_id, i);
+        }
+        // Порядок показа — сразу (те же видимые дорожки, новый порядок).
+        let visible = std::mem::take(&mut self.order);
+        for pinned in [true, false] {
+            for q in &self.lanes {
+                if q.pinned == pinned && visible.contains(&q.thread_id) {
+                    self.order.push(q.thread_id);
+                }
+            }
+        }
+        true
     }
 
     /// Флаги дорожки.
@@ -1744,6 +1937,33 @@ impl ProfState {
         }
     }
 
+    /// Сглаженное следование: порция данных сдвигает хвост скачком, окно
+    /// догоняет его экспоненциально за `follow_smooth_ms` — отставание
+    /// копится и затухает, пока камера сама не анимируется (масштаб,
+    /// переход). Меньше четверти пикселя — догнало, кадров больше не надо.
+    fn smooth_follow(&mut self, end: f64, cfg: &ProfConfig, width: f32) {
+        let tau = f64::from(cfg.follow_smooth_ms) / 1000.0;
+        if !(cfg.animate && tau > 0.0) || self.cam.is_animating() {
+            self.follow_lag = 0.0;
+            return;
+        }
+        let span = self.cam.span.max(1.0);
+        if let Some(prev) = self.follow_prev_end {
+            let d = end - prev;
+            // Скачок больше окна (догонять нечего) — сразу.
+            if d > 0.0 && d < span {
+                self.follow_lag += d;
+            } else if d >= span {
+                self.follow_lag = 0.0;
+            }
+        }
+        self.follow_lag *= (-self.frame_dt / tau).exp();
+        if self.follow_lag / span * f64::from(width.max(1.0)) < 0.25 {
+            self.follow_lag = 0.0;
+        }
+        self.cam.start -= self.follow_lag;
+    }
+
     fn sync_window(&mut self, cap: &Capture, cfg: &ProfConfig) {
         self.cam.sanitize(cfg.default_span_ns);
         self.cam.set_limits(cfg.min_span_ns, cfg.max_span_ns);
@@ -1781,9 +2001,15 @@ impl ProfState {
             if live_anim && p.animate {
                 let span = self.cam.goal().1;
                 self.cam.animate_to_end(end, span, &p);
+                self.follow_lag = 0.0;
             } else {
                 self.cam.follow_end(end);
+                self.smooth_follow(end, cfg, width);
             }
+            self.follow_prev_end = Some(end);
+        } else {
+            self.follow_lag = 0.0;
+            self.follow_prev_end = None;
         }
         if !self.scroll_y.is_finite() {
             self.scroll_y = 0.0;

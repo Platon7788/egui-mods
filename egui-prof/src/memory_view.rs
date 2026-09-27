@@ -65,6 +65,7 @@ use crate::nav;
 use crate::state::{ProfState, take_mesh};
 use crate::symbols::{Names, stack_lines_ui, stack_text};
 use crate::theme::ProfTheme;
+use crate::yscale::YScale;
 
 /// Групп утечек в отчёте не больше (таблица виртуальная, но отчёт
 /// копится в памяти вьюера).
@@ -179,8 +180,9 @@ struct ChurnCache {
     /// число столбцов.
     key: Option<(u64, u64, i64, usize)>,
     cols: Vec<Option<ChurnCol>>,
-    /// Шкала Y отчёта `(версия, максимум)`.
-    y_max: Option<(u64, u64)>,
+    /// Устойчивая шкала Y по видимым столбцам и её верх на кадре.
+    y_scale: YScale,
+    y_max: f64,
     cam: AxisCamera,
     /// Пользователь масштабировал или сдвигал график (иначе — все кадры).
     manual: bool,
@@ -236,6 +238,11 @@ pub(crate) struct MemoryView {
     /// трогал».
     sizes_cam: AxisCamera,
     sizes_manual: bool,
+    /// Устойчивая шкала Y гистограммы размеров (по видимым корзинам;
+    /// заново при смене «штуки / байты») и её верх на кадре.
+    sizes_scale: YScale,
+    sizes_scale_bytes: bool,
+    sizes_y_max: f64,
     /// Прямоугольники графиков churn и размеров последнего кадра (тесты).
     churn_rect: Option<Rect>,
     sizes_rect: Option<Rect>,
@@ -338,6 +345,16 @@ impl MemoryView {
             (self.churn.cam.start, self.churn.cam.span),
             self.churn_rect.unwrap_or(Rect::NOTHING),
         )
+    }
+
+    /// Верх шкалы Y churn на последнем кадре.
+    pub fn churn_scale(&self) -> f64 {
+        self.churn.y_max
+    }
+
+    /// Верх шкалы Y гистограммы размеров на последнем кадре.
+    pub fn sizes_scale(&self) -> f64 {
+        self.sizes_y_max
     }
 
     /// Окно камеры гистограммы размеров `(start, span)` в корзинах и
@@ -1081,6 +1098,7 @@ pub(crate) fn show(
             p: st.cam_params,
             dt: st.frame_dt,
         };
+        let now_t = st.now_time;
         let v = &mut st.memory;
         match v.tab {
             MemoryTab::Callsites => {
@@ -1098,10 +1116,10 @@ pub(crate) fn show(
             ),
             MemoryTab::Frames => {
                 frames_ui(
-                    ui, id, content, cfg, theme, v, window, frames, anim, &mut act,
+                    ui, id, content, cfg, theme, v, window, frames, anim, now_t, &mut act,
                 );
             }
-            MemoryTab::Sizes => sizes_ui(ui, id, content, cfg, theme, v, anim),
+            MemoryTab::Sizes => sizes_ui(ui, id, content, cfg, theme, v, anim, now_t),
             MemoryTab::Pools => {
                 pools_ui(ui, id, content, cap, theme, &st.search_lower, v, &mut act)
             }
@@ -1793,6 +1811,7 @@ fn frames_ui(
     window: TimeRange,
     set: Option<&prof_core::FrameSet>,
     anim: Anim,
+    now: f64,
     act: &mut Option<Act>,
 ) {
     let report = v.report.as_deref().expect("отчёт есть");
@@ -1838,11 +1857,23 @@ fn frames_ui(
         cache.key = Some(key);
         cache.rebuild(frames, &g);
     }
-    if cache.y_max.is_none_or(|(ver, _)| ver != v.version) {
-        let m = frames.iter().map(|f| f.allocs).max().unwrap_or(1).max(1);
-        cache.y_max = Some((v.version, m));
-    }
-    let y_max = cache.y_max.map_or(1, |(_, m)| m);
+    // Устойчивая шкала по видимым столбцам: новый отчёт (раз в 2 с в живой
+    // записи) и выброс вне экрана её не дёргают.
+    let observed = cache
+        .cols
+        .iter()
+        .flatten()
+        .map(|c| c.max)
+        .max()
+        .unwrap_or(0);
+    let hold = f64::from(cfg.axis_shrink_ms) / 1000.0;
+    let (_, top_v) = if observed > 0 {
+        cache.y_scale.update(0.0, observed as f64, now, hold)
+    } else {
+        cache.y_scale.current()
+    };
+    cache.y_max = top_v.max(1.0);
+    let y_max = cache.y_max.ceil() as u64;
     let painter = painter.with_clip_rect(chart.intersect(painter.clip_rect()));
     let inner = chart.shrink2(vec2(0.0, 2.0));
     let y_of = |n: u64| -> f32 {
@@ -1888,6 +1919,14 @@ fn frames_ui(
         let y = inner.bottom() - (mean / y_max as f64).min(1.0) as f32 * inner.height();
         painter.hline(chart.x_range(), y, Stroke::new(1.0, theme.budget_line));
     }
+    // Ось: верх шкалы — подпись справа вверху.
+    painter.text(
+        pos2(chart.right() - 4.0, chart.top() + 1.0),
+        Align2::RIGHT_TOP,
+        format!("{y_max} {}", theme.strings.mem_allocs),
+        theme.font_small.clone(),
+        theme.axis_text,
+    );
     let Some(c) = hover else {
         return;
     };
@@ -1938,6 +1977,7 @@ fn sizes_ui(
     theme: &ProfTheme,
     v: &mut MemoryView,
     anim: Anim,
+    now: f64,
 ) {
     let bar_h = 24.0;
     let bar = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + bar_h));
@@ -1984,7 +2024,6 @@ fn sizes_ui(
     let painter = ui.painter_at(rect);
     painter.rect_filled(chart, 0.0, theme.frame_bar_bg);
     let n = hi - lo + 1;
-    let y_max = values[lo..=hi].iter().copied().max().unwrap_or(1).max(1);
     let resp = ui.interact(chart, id.with("mem-sizes"), Sense::click_and_drag());
     resp.widget_info(|| {
         egui::WidgetInfo::labeled(
@@ -2026,6 +2065,37 @@ fn sizes_ui(
         .map(|p| (cam.start + f64::from((p.x - chart.left()) / w)).floor())
         .filter(|&i| i >= 0.0)
         .map(|i| i as usize);
+    // Устойчивая шкала по видимым корзинам (смена «штуки / байты» —
+    // заново).
+    if v.sizes_scale_bytes != v.sizes_by_bytes {
+        v.sizes_scale_bytes = v.sizes_by_bytes;
+        v.sizes_scale = YScale::default();
+    }
+    let observed = values[lo + first.min(n)..lo + last.min(n)]
+        .iter()
+        .copied()
+        .max()
+        .unwrap_or(0);
+    let hold = f64::from(cfg.axis_shrink_ms) / 1000.0;
+    let (_, top_v) = if observed > 0 {
+        v.sizes_scale.update(0.0, observed as f64, now, hold)
+    } else {
+        v.sizes_scale.current()
+    };
+    v.sizes_y_max = top_v.max(1.0);
+    let y_max = v.sizes_y_max.ceil() as u64;
+    let axis_label = if v.sizes_by_bytes {
+        bytes(y_max)
+    } else {
+        format!("{y_max} {}", theme.strings.mem_allocs)
+    };
+    painter.text(
+        pos2(chart.right() - 4.0, chart.top() + 1.0),
+        Align2::RIGHT_TOP,
+        axis_label,
+        theme.font_small.clone(),
+        theme.axis_text,
+    );
     let gap = if w >= 4.0 { 1.0 } else { 0.0 };
     // Подписи — не чаще, чем через ~64 px (шаг по номеру корзины: при
     // сдвиге подписи едут вместе с корзинами).
@@ -2033,7 +2103,7 @@ fn sizes_ui(
     for i in first..last {
         let b = lo + i;
         let xa = x_of(i);
-        let f = (values[b] as f64 / y_max as f64) as f32;
+        let f = (values[b] as f64 / y_max as f64).min(1.0) as f32;
         let top = chart.bottom() - f * chart.height();
         let color = if hover == Some(i) {
             theme.accent

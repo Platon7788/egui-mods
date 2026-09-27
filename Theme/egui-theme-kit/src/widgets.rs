@@ -809,6 +809,16 @@ mod tests {
             assert!(r >= 4.5, "текст таблицы на подсветке строки: {r:.2}:1");
             assert_ne!(t.source_line_bg, t.table.bg);
             assert_ne!(t.stack_inline, t.table.fg, "встроенные кадры отличимы");
+            // Полировка (этап 4): ручки окна на полосе кадров, линии графиков и счётчиков (и
+            // точка значения под курсором) видны на фонах дорожек.
+            let r = egui_mods_core::color::contrast_ratio(t.minimap_handle, t.frame_bar_bg);
+            assert!(r >= 3.0, "ручки окна на полосе кадров: {r:.2}:1");
+            for (what, bg) in [("lane_bg", t.lane_bg), ("lane_bg_alt", t.lane_bg_alt)] {
+                for (name, c) in [("plot_line", t.plot_line), ("counter_line", t.counter_line)] {
+                    let r = egui_mods_core::color::contrast_ratio(c, bg);
+                    assert!(r >= 3.0, "{name} на {what}: {r:.2}:1");
+                }
+            }
             // Пулы различимы между собой.
             for (i, a) in t.mem_pools.iter().enumerate() {
                 for b in &t.mem_pools[i + 1..] {

@@ -2,6 +2,14 @@
 
 ## Не выпущено
 
+- `widgets::prof_theme`: полировка `egui-prof` (этап 4 аудита UI) —
+  новые применения цветов проверены во всех паках: `minimap_handle` —
+  ушки ручек окна на полосе кадров (≥ 3:1 на `frame_bar_bg`),
+  `plot_line` / `counter_line` — линия графика и точка значения под
+  курсором (≥ 3:1 на фонах дорожек); линия места переноса дорожки — цвет
+  `selection_edge` (уже ≥ 3:1). Контраст — в
+  `prof_bridge_maps_chrome_and_nested_themes`.
+
 - `widgets::prof_theme`: выделение и навигация `egui-prof` (этап 3 аудита
   UI) — `selection_fill` (выделение палитры), `selection_edge` (акцент) и
   `cursor_line` (`ink_dim`) доведены до ≥ 3:1 на `ground` / `surface` /

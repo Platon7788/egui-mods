@@ -225,6 +225,80 @@ fn flags_menu(
     });
 }
 
+/// Меню «Потоки»: фильтр по имени, показать все, свернуть / развернуть
+/// все; по дорожке — видимость, закрепление, порядок ▲ ▼.
+fn threads_menu(ui: &mut Ui, cap: &Capture, theme: &ProfTheme, st: &mut ProfState) {
+    ui.add(
+        TextEdit::singleline(&mut st.lanes_filter)
+            .hint_text(theme.strings.lanes_filter.to_string())
+            .desired_width(200.0),
+    );
+    ui.horizontal(|ui| {
+        if ui.button(theme.strings.show_all.as_ref()).clicked() {
+            for p in &mut st.lanes {
+                p.hidden = false;
+            }
+        }
+        if ui.button(theme.strings.collapse_all.as_ref()).clicked() {
+            st.set_all_lanes_collapsed(true);
+        }
+        if ui.button(theme.strings.expand_all.as_ref()).clicked() {
+            st.set_all_lanes_collapsed(false);
+        }
+    });
+    ui.separator();
+    let filter = st.lanes_filter.trim().to_lowercase();
+    // Порядок — как на таймлайне (закреплённые сверху), скрытые — в конце.
+    let mut rows: Vec<u32> = st.lane_order().to_vec();
+    for p in &st.lanes {
+        if p.hidden && cap.lane(p.thread_id).is_some() {
+            rows.push(p.thread_id);
+        }
+    }
+    let mut action: Option<(u32, bool)> = None;
+    egui::ScrollArea::vertical()
+        .max_height(360.0)
+        .show(ui, |ui| {
+            for tid in rows {
+                let (Some(lane), Some(p)) = (cap.lane(tid), st.lane(tid)) else {
+                    continue;
+                };
+                if !filter.is_empty() && !lane.name().to_lowercase().contains(&filter) {
+                    continue;
+                }
+                ui.horizontal(|ui| {
+                    let mut visible = !p.hidden;
+                    if ui.checkbox(&mut visible, lane.name()).changed() {
+                        st.set_lane_hidden(tid, !visible);
+                    }
+                    let mut pinned = p.pinned;
+                    if ui.toggle_value(&mut pinned, "📌").changed() {
+                        st.set_lane_pinned(tid, pinned);
+                    }
+                    if !p.hidden {
+                        if ui
+                            .small_button("\u{25B2}")
+                            .on_hover_text(theme.strings.lane_up.as_ref())
+                            .clicked()
+                        {
+                            action = Some((tid, true));
+                        }
+                        if ui
+                            .small_button("\u{25BC}")
+                            .on_hover_text(theme.strings.lane_down.as_ref())
+                            .clicked()
+                        {
+                            action = Some((tid, false));
+                        }
+                    }
+                });
+            }
+        });
+    if let Some((tid, up)) = action {
+        st.move_lane(tid, up);
+    }
+}
+
 pub(crate) fn show(
     ui: &mut Ui,
     id: Id,
@@ -290,11 +364,31 @@ pub(crate) fn show(
         }
         camera_controls(ui, cap, cfg, theme, st, ev);
         ui.separator();
+        // Ctrl+F над панелью — фокус в поиск (строка выделяется целиком).
+        let search_id = id.with("search");
+        let over_panel = ui
+            .ctx()
+            .pointer_hover_pos()
+            .is_some_and(|p| ui.clip_rect().contains(p));
+        let ctrl_f =
+            over_panel && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F));
         let r = ui.add(
             TextEdit::singleline(&mut st.search)
+                .id(search_id)
                 .hint_text(theme.strings.search_hint.to_string())
                 .desired_width(170.0),
         );
+        if ctrl_f {
+            r.request_focus();
+            if let Some(mut te) = egui::TextEdit::load_state(ui.ctx(), search_id) {
+                let all = egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(0),
+                    egui::text::CCursor::new(st.search.chars().count()),
+                );
+                te.cursor.set_char_range(Some(all));
+                te.store(ui.ctx(), search_id);
+            }
+        }
         st.search_rect = r.rect;
         if r.changed() {
             // Маска — сразу, до таймлайна этого кадра (и на паузе тоже).
@@ -324,28 +418,7 @@ pub(crate) fn show(
                 });
         }
         ui.menu_button(theme.strings.threads.as_ref(), |ui| {
-            if ui.button(theme.strings.show_all.as_ref()).clicked() {
-                for p in &mut st.lanes {
-                    p.hidden = false;
-                }
-            }
-            ui.separator();
-            for i in 0..st.lanes.len() {
-                let p = st.lanes[i];
-                let Some(lane) = cap.lane(p.thread_id) else {
-                    continue;
-                };
-                ui.horizontal(|ui| {
-                    let mut visible = !p.hidden;
-                    if ui.checkbox(&mut visible, lane.name()).changed() {
-                        st.lanes[i].hidden = !visible;
-                    }
-                    let mut pinned = p.pinned;
-                    if ui.toggle_value(&mut pinned, "📌").changed() {
-                        st.lanes[i].pinned = pinned;
-                    }
-                });
-            }
+            threads_menu(ui, cap, theme, st)
         });
         flags_menu(ui, cap, cfg, theme, st, ev);
         ui.separator();
