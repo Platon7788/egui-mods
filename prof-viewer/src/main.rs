@@ -70,7 +70,7 @@ use egui_prof::{
     StackSubject, prof_view,
 };
 use egui_tabs::{TabControl, TabControlConfig, TabItem, TabStatus};
-use egui_theme_kit::ThemePack;
+use egui_theme_kit::{ActiveTheme, ThemePack};
 use lang::Lang;
 use prof_core::Capture;
 use settings::Settings;
@@ -441,7 +441,8 @@ struct Viewer {
     tabs: TabControl<Tab>,
     #[cfg(windows)]
     known: std::collections::HashSet<u32>,
-    pack: &'static ThemePack,
+    /// Активный пак темы (выбор сохраняется в настройках, `theme`).
+    active: ActiveTheme,
     theme: ProfTheme,
     done_tx: Sender<Done>,
     done_rx: Receiver<Done>,
@@ -456,16 +457,17 @@ struct Viewer {
 impl Viewer {
     fn new(ctx: &egui::Context, lobby: String, files: Vec<PathBuf>) -> Self {
         install_fonts(ctx);
-        let pack = egui_theme_kit::default_pack();
-        pack.apply(ctx);
-        let (done_tx, done_rx) = channel();
-        let mut tabs = TabControl::with_config("prof-viewer-tabs", TabControlConfig::default());
-        tabs.theme = egui_theme_kit::widgets::tab_theme(&pack.palette);
         let settings_path = settings::settings_path();
         let (settings, settings_error) = match Settings::load(&settings_path) {
             Ok(s) => (s, None),
             Err(e) => (Settings::default(), Some(e)),
         };
+        // Пак из настроек; нет или неизвестен (пак убран из сборки) — по
+        // умолчанию.
+        let active = ActiveTheme::restore(ctx, Some(settings.theme.as_str()));
+        let (done_tx, done_rx) = channel();
+        let mut tabs = TabControl::with_config("prof-viewer-tabs", TabControlConfig::default());
+        tabs.theme = active.widgets().tabs.clone();
         let l = settings.language;
         let status = settings_error
             .as_ref()
@@ -504,9 +506,8 @@ impl Viewer {
             tabs,
             #[cfg(windows)]
             known: std::collections::HashSet::new(),
-            pack,
-            theme: egui_theme_kit::widgets::prof_theme(&pack.palette)
-                .with_strings(l.prof_strings()),
+            theme: active.widgets().prof.clone().with_strings(l.prof_strings()),
+            active,
             done_tx,
             done_rx,
             io,
@@ -543,7 +544,11 @@ impl Viewer {
         if let Some(d) = &mut self.dialog {
             d.language = lang;
         }
-        self.theme = egui_theme_kit::widgets::prof_theme(&self.pack.palette)
+        self.theme = self
+            .active
+            .widgets()
+            .prof
+            .clone()
             .with_strings(lang.prof_strings());
         self.persist_settings();
     }
@@ -652,13 +657,22 @@ impl Viewer {
         );
     }
 
+    /// Сменить пак: палитра, темы вкладок и панели — сразу, выбор — в
+    /// файл настроек. Тот же пак — ничего (ни перерисовки, ни записи).
     fn set_pack(&mut self, ctx: &egui::Context, pack: &'static ThemePack) {
-        self.pack = pack;
-        pack.apply(ctx);
-        self.tabs.theme = egui_theme_kit::widgets::tab_theme(&pack.palette);
+        if !self.active.switch(ctx, pack) {
+            return;
+        }
+        self.tabs.theme = self.active.widgets().tabs.clone();
         // Мост палитры строки не трогает: язык ставит вьюер.
-        self.theme = egui_theme_kit::widgets::prof_theme(&pack.palette)
+        self.theme = self
+            .active
+            .widgets()
+            .prof
+            .clone()
             .with_strings(self.lang().prof_strings());
+        self.settings.theme = self.active.id().to_owned();
+        self.persist_settings();
     }
 
     /// Новые сессии лобби — вкладками (подписка на публикацию снимков).
@@ -834,7 +848,7 @@ impl Viewer {
                 }
             });
             ui.separator();
-            let current = self.pack;
+            let current = self.active.pack();
             egui::ComboBox::from_id_salt("prof-viewer-pack")
                 .selected_text(current.name)
                 .show_ui(ui, |ui| {
@@ -1766,9 +1780,20 @@ mod tests {
         assert_eq!(v.theme.strings, egui_prof::ProfStrings::en());
         assert_eq!(Settings::load(&v.settings_path).unwrap().language, Lang::En);
         // Смена пакета тем язык не сбрасывает (мост строки не трогает).
-        let pack = egui_theme_kit::packs()[0];
+        let pack = *egui_theme_kit::packs()
+            .iter()
+            .find(|p| p.id != v.active.id())
+            .expect("в сборке больше одного пака");
         v.set_pack(&ctx, pack);
         assert_eq!(v.theme.strings, egui_prof::ProfStrings::en());
+        // Выбор пака — в файл; при следующем запуске восстанавливается.
+        let saved = Settings::load(&v.settings_path).unwrap();
+        assert_eq!(saved.theme, pack.id);
+        assert_eq!(saved.language, Lang::En, "язык не потерян");
+        assert_eq!(
+            ActiveTheme::restore(&ctx, Some(saved.theme.as_str())).id(),
+            pack.id
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

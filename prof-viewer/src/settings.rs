@@ -1,7 +1,9 @@
 //! Настройки вьюера, которые переживают перезапуск: пути символов, кэш,
 //! symbol server (выключен по умолчанию), переотображение путей
 //! исходников, команда IDE, язык интерфейса (`language = ru|en`, по
-//! умолчанию `ru`; неизвестное значение — `ru`). Файл — простой текст
+//! умолчанию `ru`; неизвестное значение — `ru`), пак темы (`theme = <id>`
+//! из `egui_theme_kit::packs()`; нет или неизвестен — пак по
+//! умолчанию). Файл — простой текст
 //! `ключ = значение`
 //! (списки — повтором ключа), без сторонних форматов:
 //!
@@ -14,6 +16,7 @@
 //! source_map = C:\agent\build => D:\src
 //! ide_command = code -g {file}:{line}:{column}
 //! language = en
+//! theme = slate-rider
 //! ```
 //!
 //! Где лежит — [`settings_path`]: `PROF_VIEWER_SETTINGS`, иначе каталог
@@ -65,6 +68,9 @@ pub struct Settings {
     pub ide_command: String,
     /// Язык интерфейса (вьюер и панель).
     pub language: Lang,
+    /// Id пака темы (`egui_theme_kit::ThemePack::id`); пусто — по
+    /// умолчанию.
+    pub theme: String,
 }
 
 /// Файл настроек есть, но не прочитан ([`Settings::load`]).
@@ -98,6 +104,7 @@ impl Default for Settings {
             source_map: Vec::new(),
             ide_command: String::new(),
             language: Lang::Ru,
+            theme: String::new(),
         }
     }
 }
@@ -151,6 +158,7 @@ impl Settings {
                 }
                 "ide_command" => value.clone_into(&mut s.ide_command),
                 "language" => s.language = Lang::from_code(value).unwrap_or_default(),
+                "theme" => value.clone_into(&mut s.theme),
                 _ => {}
             }
         }
@@ -181,6 +189,9 @@ impl Settings {
         }
         let _ = writeln!(out, "ide_command = {}", self.ide_command);
         let _ = writeln!(out, "language = {}", self.language.code());
+        if !self.theme.is_empty() {
+            let _ = writeln!(out, "theme = {}", self.theme);
+        }
         out
     }
 
@@ -521,6 +532,7 @@ mod tests {
             source_map: vec![(r"C:\agent\build".into(), r"D:\src".into())],
             ide_command: r#"code -g "{file}:{line}:{column}""#.into(),
             language: Lang::En,
+            theme: "slate-rider".into(),
         };
         assert_eq!(Settings::parse(&s.to_text()), s);
         // Пустой список серверов тоже переживает сохранение.

@@ -131,7 +131,9 @@ away as `language = ru|en` (default `ru`; an unknown value reads as
 
 Theme packs of `egui-theme-kit` (Night Rider, Dark Outlet, Slate Rider, Day Rider) in the
 top bar; the panel and the tab strip use the kit's bridges (`prof_theme`,
-`tab_theme`).
+`tab_theme`) through `egui_theme_kit::ActiveTheme`. The chosen pack is
+saved in the settings file as `theme = <pack id>` and restored on the next
+start (missing or unknown id — the kit's default pack).
 
 ## Views of new tabs
 
