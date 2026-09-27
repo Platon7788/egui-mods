@@ -278,6 +278,12 @@ impl ThemePack {
         visuals(&self.palette)
     }
 
+    /// Собрать готовый `Style` пака (см. [`style`]), не трогая контекст.
+    #[must_use]
+    pub fn style(&self) -> Style {
+        style(&self.palette)
+    }
+
     #[must_use]
     pub fn is_dark(&self) -> bool {
         self.palette.is_dark
@@ -288,15 +294,59 @@ impl ThemePack {
 ///
 /// Меняется **только** `Style::visuals` (в тёмном и светлом стилях) —
 /// шрифты, отступы и настройки взаимодействия потребителя сохраняются.
-/// Плотные отступы паков — отдельно, [`compact_spacing`].
+/// Плотные отступы паков — отдельно, [`compact_spacing`]. Хосту со своим
+/// `Style` удобнее [`style`] / [`style_onto`].
 pub fn apply(ctx: &egui::Context, t: &ThemePalette) {
     let v = visuals(t);
-    ctx.set_theme(if t.is_dark {
+    ctx.set_theme(preference(t));
+    ctx.all_styles_mut(|s| s.visuals = v.clone());
+}
+
+/// Предпочтение темы egui под палитру (`Dark` / `Light`) — то, что ставит
+/// [`apply`].
+#[must_use]
+pub fn preference(t: &ThemePalette) -> ThemePreference {
+    if t.is_dark {
         ThemePreference::Dark
     } else {
         ThemePreference::Light
-    });
-    ctx.all_styles_mut(|s| s.visuals = v.clone());
+    }
+}
+
+/// Готовый [`Style`] палитры: `Style::default()` с [`visuals`] палитры.
+///
+/// Вся раскладка темы — заливки, радиусы, обводки и цвет текста виджетов
+/// по состояниям, окна, меню, выделение — живёт в `Style::visuals`;
+/// отступы, шрифты и взаимодействие остаются по умолчанию egui. Хост
+/// берёт готовый стиль и накладывает свои правки, не повторяя раскладку:
+///
+/// ```
+/// # let ctx = egui::Context::default();
+/// # let palette = &egui_theme_slate_rider::PALETTE;
+/// let mut style = egui_theme::style(palette);
+/// // `Visuals::text_options` — часть visuals: правки visuals — после `style`.
+/// style.visuals.text_options.subpixel_binning = false;
+/// style.interaction.tooltip_delay = 0.3;
+/// style.spacing.item_spacing = egui::vec2(6.0, 6.0);
+/// ctx.set_theme(egui_theme::preference(palette));
+/// ctx.all_styles_mut(|s| *s = style.clone());
+/// ```
+///
+/// Так применённый стиль совпадает с [`apply`] на контексте со стилем по
+/// умолчанию (тест `style_matches_apply_on_default_context`). Чтобы
+/// сохранить уже настроенный стиль хоста — [`style_onto`].
+#[must_use]
+pub fn style(t: &ThemePalette) -> Style {
+    let mut s = Style::default();
+    style_onto(&mut s, t);
+    s
+}
+
+/// Наложить палитру на существующий стиль: меняется только
+/// `Style::visuals` — ровно то, что [`apply`] делает с каждым стилем
+/// контекста.
+pub fn style_onto(style: &mut Style, t: &ThemePalette) {
+    style.visuals = visuals(t);
 }
 
 /// Плотные отступы, под которые рисовались паки (раньше их ставил
@@ -487,6 +537,53 @@ mod tests {
             assert_eq!(s.override_text_style, Some(egui::TextStyle::Monospace));
             assert_eq!(s.visuals.panel_fill, Color32::BLACK, "visuals применены");
         });
+    }
+
+    #[test]
+    fn style_matches_apply_on_default_context() {
+        for dark in [true, false] {
+            let t = sample(dark);
+            let applied = egui::Context::default();
+            apply(&applied, &t);
+            let manual = egui::Context::default();
+            manual.set_theme(preference(&t));
+            let s = style(&t);
+            manual.all_styles_mut(|m| *m = s.clone());
+            assert_eq!(applied.theme(), manual.theme());
+            for theme in [egui::Theme::Dark, egui::Theme::Light] {
+                // `Style: PartialEq` сравнивает `number_formatter` (замыкание
+                // в `Arc`) по указателю — два `Style::default()` не равны.
+                // Поэтому — по всем полям через Debug, visuals — напрямую.
+                let (a, m) = (applied.style_of(theme), manual.style_of(theme));
+                assert_eq!(a.visuals, m.visuals, "{theme:?}, dark = {dark}");
+                assert_eq!(
+                    format!("{a:?}"),
+                    format!("{m:?}"),
+                    "{theme:?}, dark = {dark}"
+                );
+            }
+            assert_eq!(s.visuals, visuals(&t));
+        }
+    }
+
+    #[test]
+    fn style_onto_keeps_host_settings() {
+        let t = sample(true);
+        let mut s = Style::default();
+        s.spacing.item_spacing = egui::vec2(6.0, 6.0);
+        s.interaction.tooltip_delay = 0.3;
+        style_onto(&mut s, &t);
+        assert_eq!(s.spacing.item_spacing, egui::vec2(6.0, 6.0));
+        assert_eq!(s.interaction.tooltip_delay, 0.3);
+        assert_eq!(s.visuals, visuals(&t));
+        // Раскладка радиусов и обводок — из палитры.
+        let r = CornerRadius::same(2);
+        assert_eq!(s.visuals.widgets.inactive.corner_radius, r);
+        assert_eq!(s.visuals.window_corner_radius, r);
+        assert_eq!(
+            s.visuals.widgets.inactive.bg_stroke.color,
+            t.hair.to_color32()
+        );
     }
 
     #[test]

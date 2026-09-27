@@ -4,6 +4,11 @@
 
 ### Добавлено
 
+- `style(&palette) -> Style` — готовый стиль палитры (`Style::default()` +
+  `visuals`), `style_onto(&mut Style, &palette)` — только visuals поверх
+  стиля хоста, `preference(&palette)` — `ThemePreference` под палитру,
+  `ThemePack::style()`. `apply` не изменился (тест
+  `style_matches_apply_on_default_context`). Заявка E-NxT, п. 2.
 - `tests/contrast.rs` и пример `theme-demo` охватывают пак Slate Rider.
 - Токен `ThemePalette::selection_ink` — цвет текста на выделении.
 - Производные цвета палитры (единый источник для `Visuals` и мостов

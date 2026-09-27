@@ -19,10 +19,15 @@ chrome live in [`egui-theme-kit`](../egui-theme-kit).
   `selection_alpha()`, `selection_fill()`, `hover_mix()`, `hover_fill()`,
   `hover_overlay()`, `active_mix()`, `active_fill()`, `link()`.
 - `ThemePack` — `id`, `name`, `palette`, `canvas_png`; methods `apply(ctx)`,
-  `visuals()`, `is_dark()`.
+  `visuals()`, `style()`, `is_dark()`.
 - `visuals(&palette)` builds an `egui::Visuals`; `apply(ctx, &palette)`
   applies it (only `Style::visuals` changes — the consumer's fonts, spacing
   and interaction settings are kept).
+- `style(&palette)` — a ready `egui::Style` (`Style::default()` with the
+  palette's visuals: fills, corner radii, strokes and text of every widget
+  state) for hosts that own their style; `style_onto(&mut style, &palette)`
+  swaps only the visuals of an existing style (what `apply` does to each
+  context style); `preference(&palette)` — the matching `ThemePreference`.
 - `compact_spacing(&mut Style)` — the packs' dense spacing, opt-in.
 - `contrast_ratio`, `readable_on`, `mix` — color utilities.
 - `Canvas` (feature `canvas`, on by default) — decode a pack's PNG backdrop
@@ -34,6 +39,25 @@ chrome live in [`egui-theme-kit`](../egui-theme-kit).
 let pack = &egui_theme_night_rider::PACK;
 pack.apply(ctx);
 ctx.all_styles_mut(egui_theme::compact_spacing); // optional
+```
+
+A host with its own `Style` (e.g. a custom winit + wgpu loop) takes the ready
+style and layers its tweaks on top — no need to repeat the widget layout.
+Re-run it on every theme switch: the palette replaces `Style::visuals`
+wholesale, including `visuals.text_options`.
+
+```rust
+fn host_style(palette: &egui_theme::ThemePalette) -> egui::Style {
+    let mut style = egui_theme::style(palette);
+    style.visuals.text_options.subpixel_binning = false; // lives in Visuals
+    style.interaction.tooltip_delay = 0.3;
+    style.spacing.item_spacing = egui::vec2(6.0, 6.0);
+    style
+}
+
+ctx.set_theme(egui_theme::preference(palette));
+let style = host_style(palette);
+ctx.all_styles_mut(|s| *s = style.clone());
 ```
 
 ## Contrast
