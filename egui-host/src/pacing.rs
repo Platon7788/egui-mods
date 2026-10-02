@@ -280,11 +280,25 @@ impl Pacer {
             self.redraw_at = None;
             due = true;
         }
-        if self.deferred.is_some_and(|t| now >= t) {
+        if self.deferred_due_at().is_some_and(|t| now >= t) {
             self.deferred = None;
             due = true;
         }
         due
+    }
+
+    /// Срок отложенного кадра с учётом пола темпа. Пол применяется при чтении,
+    /// а не при записи: в `deferred` остаётся исходный абсолютный срок, и он
+    /// без искажений переходит между `bg_at` и кадром при скрытии/показе.
+    /// `checked_add`: вне отрисовки `floor()` равен `Duration::MAX`.
+    fn deferred_due_at(&self) -> Option<Instant> {
+        let d = self.deferred?;
+        Some(
+            match self.last_paint.and_then(|l| l.checked_add(self.floor())) {
+                Some(f) => d.max(f),
+                None => d,
+            },
+        )
     }
 
     /// Пора выполнить фоновую работу (срок потребляется).
@@ -300,7 +314,7 @@ impl Pacer {
     /// Ближайший срок: кадр или фоновая работа.
     #[must_use]
     pub fn deadline(&self) -> Option<Instant> {
-        [self.redraw_at, self.deferred, self.bg_at]
+        [self.redraw_at, self.deferred_due_at(), self.bg_at]
             .into_iter()
             .flatten()
             .min()
@@ -613,6 +627,7 @@ mod tests {
         let t = Instant::now();
         let mut p = painted(t);
         p.request_deadline(t + 100 * MS);
+        p.begin_paint(t + 50 * MS);
         assert_eq!(p.deadline(), Some(t + 100 * MS));
         assert!(!p.take_due(t + 99 * MS));
         assert!(p.take_due(t + 100 * MS));
@@ -645,6 +660,49 @@ mod tests {
         p.request_deadline(t + 5 * MS);
         p.begin_paint(t + 5 * MS);
         assert_eq!(p.deadline(), None);
+    }
+
+    /// Кадров за секунду при `wake_after(1 мс)` на каждом шаге.
+    fn frames_with_1ms_deadlines(mut p: Pacer, t: Instant) -> u64 {
+        let mut frames = 0;
+        for i in 1..=1000u32 {
+            let now = t + i * MS;
+            p.request_deadline(now + MS);
+            if p.take_due(now) {
+                p.begin_paint(now);
+                frames += 1;
+            }
+        }
+        frames
+    }
+
+    #[test]
+    fn deferred_deadline_obeys_focused_floor() {
+        let t = Instant::now();
+        let p = painted(t);
+        let max = Duration::from_secs(1).as_nanos() / p.floor().as_nanos() + 1;
+        let n = frames_with_1ms_deadlines(p, t);
+        assert!(u128::from(n) <= max, "{n} > {max}");
+    }
+
+    #[test]
+    fn deferred_deadline_obeys_background_floor() {
+        let t = Instant::now();
+        let mut p = painted(t);
+        p.set_focused(false, t);
+        let max = Duration::from_secs(1).as_nanos() / p.floor().as_nanos() + 1;
+        let n = frames_with_1ms_deadlines(p, t);
+        assert!(u128::from(n) <= max, "{n} > {max}");
+    }
+
+    #[test]
+    fn deferred_deadline_is_reported_at_the_floor() {
+        let t = Instant::now();
+        let mut p = painted(t);
+        p.request_deadline(t + MS);
+        assert_eq!(p.deadline(), Some(t + p.floor()));
+        assert!(!p.take_due(t + MS));
+        assert!(p.take_due(t + p.floor()));
     }
 
     #[test]

@@ -200,7 +200,9 @@ impl Waker {
     }
 
     /// Просит цикл проснуться не позже чем через `d`. Из нескольких сроков
-    /// остаётся ближайший.
+    /// остаётся ближайший. Видимое окно получает кадр в этот срок, но не чаще
+    /// пола темпа; для скрытого окна срок запускает `HostApp::background`
+    /// без ограничения пола — частоту выбирает приложение.
     pub fn wake_after(&self, d: Duration) {
         let st = &self.state;
         let since_base = st.now_instant().saturating_duration_since(st.base);

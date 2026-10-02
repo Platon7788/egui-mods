@@ -197,3 +197,24 @@ fn close_returns_app_decision() {
     let mut h = Harness::new(|_, _, _| Ask);
     assert_eq!(h.close(), CloseDecision::Pending);
 }
+
+#[test] // Pacer: wake_after в каждом кадре не обходит пол
+fn wake_after_every_frame_respects_the_floor() {
+    struct Spam(Option<Waker>);
+    impl HostApp for Spam {
+        type Msg = ();
+        fn ui(&mut self, _: &mut egui::Ui, _: &mut Frame) {
+            if let Some(w) = &self.0 {
+                w.wake_after(Duration::from_millis(1));
+            }
+        }
+    }
+    let mut h = Harness::new(|_, w, _| Spam(Some(w)));
+    h.advance(S);
+    let f = h.frames();
+    h.advance(S);
+    let n = h.frames() - f;
+    let max = (S.as_nanos() / h.floor().as_nanos()) as u64 + 2;
+    assert!(n <= max, "{n} > {max}");
+    assert!(n > 10, "кадры идут: {n}");
+}

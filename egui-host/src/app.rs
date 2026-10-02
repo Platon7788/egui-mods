@@ -42,6 +42,9 @@ pub trait HostApp: 'static {
     /// (`Waker::wake`) и по сроку `Waker::wake_after`, пока окно не рисует
     /// кадры (скрыто или рендер неисправен); у видимого окна вместо этого
     /// рисуется кадр и вызывается `ui`. `ctx` — контекст egui без прохода UI.
+    ///
+    /// Фоновая работа скрытого окна не ограничена полом темпа кадров:
+    /// частоту выбирает приложение через `Waker::wake_after`.
     fn background(&mut self, ctx: &egui::Context, win: &mut WindowCtl) {
         let _ = (ctx, win);
     }
