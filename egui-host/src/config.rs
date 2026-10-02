@@ -30,7 +30,8 @@ impl std::error::Error for IconError {}
 /// Иконка окна/трея в формате RGBA8.
 #[derive(Debug, Clone)]
 pub struct Icon {
-    #[allow(dead_code)] // читается окном/треем в следующих задачах
+    #[expect(dead_code, reason = "читается окном/треем в следующих задачах")]
+    // читается окном/треем в следующих задачах
     pub(crate) rgba: Vec<u8>,
     pub(crate) width: u32,
     pub(crate) height: u32,
@@ -52,24 +53,38 @@ impl Icon {
         })
     }
 
-    /// Иконка из `.ico`: берётся самый большой кадр со стороной не более 256.
+    /// Иконка из `.ico`: берётся кадр наибольшей площади со стороной не более 256.
+    /// Записи, которые не удалось декодировать, пропускаются.
     pub fn from_ico(bytes: &[u8]) -> Result<Self, IconError> {
         let dir =
             ico::IconDir::read(Cursor::new(bytes)).map_err(|e| IconError::Decode(e.to_string()))?;
         let mut best: Option<ico::IconImage> = None;
+        let mut last_err: Option<String> = None;
+        let mut decoded_any = false;
         for entry in dir.entries() {
-            let img = entry
-                .decode()
-                .map_err(|e| IconError::Decode(e.to_string()))?;
+            let img = match entry.decode() {
+                Ok(img) => img,
+                Err(e) => {
+                    last_err = Some(e.to_string());
+                    continue;
+                }
+            };
+            decoded_any = true;
             if img.width() > 256 || img.height() > 256 {
                 continue;
             }
-            if best.as_ref().is_none_or(|b| img.width() > b.width()) {
+            let area = |i: &ico::IconImage| u64::from(i.width()) * u64::from(i.height());
+            if best.as_ref().is_none_or(|b| area(&img) > area(b)) {
                 best = Some(img);
             }
         }
-        let img = best.ok_or(IconError::Empty)?;
-        Self::from_rgba(img.rgba_data().to_vec(), img.width(), img.height())
+        match (best, decoded_any, last_err) {
+            (Some(img), _, _) => {
+                Self::from_rgba(img.rgba_data().to_vec(), img.width(), img.height())
+            }
+            (None, false, Some(e)) => Err(IconError::Decode(e)),
+            (None, _, _) => Err(IconError::Empty),
+        }
     }
 
     /// Ширина в пикселях.
@@ -158,6 +173,7 @@ pub struct TrayConfig {
 
 impl TrayConfig {
     /// Трей с подписями меню по умолчанию («Показать» / «Выход»).
+    #[must_use]
     pub fn new(mode: TrayMode, tooltip: impl Into<String>) -> Self {
         Self {
             mode,
@@ -171,21 +187,33 @@ impl TrayConfig {
 /// Полная конфигурация хоста.
 #[derive(Debug, Clone)]
 pub struct HostConfig {
+    /// Заголовок окна.
     pub title: String,
+    /// Иконка окна и трея.
     pub icon: Option<Icon>,
+    /// Начальный размер клиентской области, логические пиксели.
     pub size: egui::Vec2,
+    /// Минимальный размер окна, логические пиксели.
     pub min_size: Option<egui::Vec2>,
+    /// Можно ли менять размер окна.
     pub resizable: bool,
+    /// Прозрачный фон окна.
     pub transparent: bool,
+    /// Цвет очистки кадра.
     pub clear_color: egui::Color32,
+    /// Оформление рамки.
     pub chrome: ChromeConfig,
+    /// Трей; `None` — без значка.
     pub tray: Option<TrayConfig>,
+    /// Темп кадров.
     pub pacing: PacingConfig,
+    /// Настройки GPU.
     pub gpu: GpuConfig,
 }
 
 impl HostConfig {
     /// Конфигурация по умолчанию с заданным заголовком.
+    #[must_use]
     pub fn new(title: impl Into<String>) -> Self {
         Self {
             title: title.into(),
@@ -202,46 +230,57 @@ impl HostConfig {
         }
     }
 
+    #[must_use]
     pub fn title(mut self, v: impl Into<String>) -> Self {
         self.title = v.into();
         self
     }
-    pub fn icon(mut self, v: Option<Icon>) -> Self {
-        self.icon = v;
+    #[must_use]
+    pub fn icon(mut self, v: Icon) -> Self {
+        self.icon = Some(v);
         self
     }
+    #[must_use]
     pub fn size(mut self, v: egui::Vec2) -> Self {
         self.size = v;
         self
     }
-    pub fn min_size(mut self, v: Option<egui::Vec2>) -> Self {
-        self.min_size = v;
+    #[must_use]
+    pub fn min_size(mut self, v: egui::Vec2) -> Self {
+        self.min_size = Some(v);
         self
     }
+    #[must_use]
     pub fn resizable(mut self, v: bool) -> Self {
         self.resizable = v;
         self
     }
+    #[must_use]
     pub fn transparent(mut self, v: bool) -> Self {
         self.transparent = v;
         self
     }
+    #[must_use]
     pub fn clear_color(mut self, v: egui::Color32) -> Self {
         self.clear_color = v;
         self
     }
+    #[must_use]
     pub fn chrome(mut self, v: ChromeConfig) -> Self {
         self.chrome = v;
         self
     }
+    #[must_use]
     pub fn tray(mut self, v: TrayConfig) -> Self {
         self.tray = Some(v);
         self
     }
+    #[must_use]
     pub fn pacing(mut self, v: PacingConfig) -> Self {
         self.pacing = v;
         self
     }
+    #[must_use]
     pub fn gpu(mut self, v: GpuConfig) -> Self {
         self.gpu = v;
         self
@@ -289,5 +328,45 @@ mod tests {
         let icon = Icon::from_ico(&bytes).unwrap();
         assert_eq!((icon.width(), icon.height()), (48, 48));
         assert!(matches!(Icon::from_ico(b"junk"), Err(IconError::Decode(_))));
+    }
+
+    fn ico_bytes(sides: &[u32]) -> Vec<u8> {
+        let mut dir = ico::IconDir::new(ico::ResourceType::Icon);
+        for &side in sides {
+            let img =
+                ico::IconImage::from_rgba_data(side, side, vec![255; (side * side * 4) as usize]);
+            dir.add_entry(ico::IconDirEntry::encode(&img).unwrap());
+        }
+        let mut bytes = Vec::new();
+        dir.write(&mut bytes).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn ico_ignores_frames_over_256() {
+        let icon = Icon::from_ico(&ico_bytes(&[16, 32, 48, 512])).unwrap();
+        assert_eq!((icon.width(), icon.height()), (48, 48));
+        assert!(matches!(
+            Icon::from_ico(&ico_bytes(&[512])),
+            Err(IconError::Empty)
+        ));
+    }
+
+    #[test]
+    fn ico_skips_corrupt_entries() {
+        let mut bytes = ico_bytes(&[16, 32]);
+        // Запись каталога: 6 байт заголовка + 16 на запись; размер данных — смещение 8,
+        // смещение данных — 12. Портим данные первой записи (16x16).
+        let size = u32::from_le_bytes(bytes[14..18].try_into().unwrap()) as usize;
+        let off = u32::from_le_bytes(bytes[18..22].try_into().unwrap()) as usize;
+        bytes[off..off + size].fill(0xFF);
+        let icon = Icon::from_ico(&bytes).unwrap();
+        assert_eq!((icon.width(), icon.height()), (32, 32));
+        // Все записи битые и ни одна не подошла -> Decode.
+        let mut all = ico_bytes(&[16]);
+        let size = u32::from_le_bytes(all[14..18].try_into().unwrap()) as usize;
+        let off = u32::from_le_bytes(all[18..22].try_into().unwrap()) as usize;
+        all[off..off + size].fill(0xFF);
+        assert!(matches!(Icon::from_ico(&all), Err(IconError::Decode(_))));
     }
 }

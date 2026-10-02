@@ -51,17 +51,29 @@ impl Default for GpuInfo {
 /// Счётчики и тайминги хоста.
 #[derive(Debug, Clone)]
 pub struct HostStats {
+    /// Кадров нарисовано.
     pub frames: u64,
+    /// Пачек пробуждений обработано.
     pub wakes: u64,
+    /// Сообщений Win32 отправлено.
     pub posted: u64,
+    /// Холостых пробуждений по сроку без кадра и без фоновой работы.
     pub timer_wakes: u64,
+    /// Кадров пропущено из-за ошибок поверхности.
     pub skipped: u64,
+    /// Запусков фоновой работы.
     pub background_runs: u64,
+    /// Длительность фазы получения кадра поверхности (последний кадр).
     pub acquire: Duration,
+    /// Длительность фазы построения UI (последний кадр).
     pub ui: Duration,
+    /// Длительность фазы тесселяции (последний кадр).
     pub tessellate: Duration,
+    /// Длительность фазы GPU (последний кадр).
     pub gpu: Duration,
+    /// Текущее состояние присутствия.
     pub presence: Presence,
+    /// Период обновления монитора.
     pub refresh: Duration,
 }
 
