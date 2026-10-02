@@ -134,6 +134,11 @@ pub trait HostApp: 'static {
 
     /// Перед уничтожением окна (окно уже скрыто, §6). Под catch_unwind.
     fn on_exit(&mut self) {}
+
+    /// GPU-устройство пересоздано (TDR, обновление драйвера). Атлас шрифтов
+    /// хост восстановил сам и вызвал `ctx.forget_all_images()`; приложение
+    /// пересоздаёт свои `TextureHandle` и ресурсы paint-callback.
+    fn on_device_lost(&mut self, ctx: &egui::Context) {}
 }
 
 pub enum CloseDecision { Close, Pending }   // Pending: приложение покажет подтверждение
@@ -345,7 +350,7 @@ egui-host/src/
   (DirectComposition; обычная HWND-swapchain DX12 умеет только `Opaque`),
   `alpha_mode = PreMultiplied` (egui выдаёт premultiplied), тень DWM выключена.
 - **Кадр:** **захват поверхности → ввод → `run_ui`** (catch_unwind) → команды →
-  platform output → tessellate → `update_texture` → render → free → submit →
+  platform output → tessellate → `update_texture` → render → submit → free →
   `pre_present_notify` → present. Захват первым: ожидание vsync (latency waitable)
   происходит *до* снятия ввода (K7), а неудачный захват не стоит прохода UI.
 - **`clear_color`** — `Color32` → `to_normalized_gamma_f32()` (поверхность не-sRGB:
