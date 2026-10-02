@@ -26,10 +26,6 @@ pub(crate) enum Next {
 /// Результат кадра.
 pub(crate) struct FrameOut {
     pub output: egui::FullOutput,
-    #[cfg_attr(
-        all(not(test), feature = "testing"),
-        expect(dead_code, reason = "выполняет Host в задаче 10")
-    )]
     pub commands: Vec<Command>,
 }
 
@@ -63,7 +59,7 @@ fn guarded<R>(f: impl FnOnce() -> R) -> Result<R, String> {
     catch_unwind(AssertUnwindSafe(f)).map_err(|p| panic_message(p.as_ref()))
 }
 
-fn panic_message(p: &(dyn Any + Send)) -> String {
+pub(crate) fn panic_message(p: &(dyn Any + Send)) -> String {
     if let Some(s) = p.downcast_ref::<&'static str>() {
         (*s).to_owned()
     } else if let Some(s) = p.downcast_ref::<String>() {
@@ -144,7 +140,6 @@ impl<A: HostApp> Driver<A> {
         &self.pacer
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "использует Host в задаче 10"))]
     pub fn state_mut(&mut self) -> &mut WindowState {
         &mut self.state
     }
@@ -251,7 +246,6 @@ impl<A: HostApp> Driver<A> {
     }
 
     /// Сообщает приложению о пересоздании устройства GPU (`on_device_lost`).
-    #[cfg_attr(not(test), expect(dead_code, reason = "вызывает Host в задаче 10"))]
     pub fn device_lost(&mut self) {
         if self.poisoned.is_some() {
             return;
@@ -266,7 +260,6 @@ impl<A: HostApp> Driver<A> {
     }
 
     /// Забирает платформенный вывод фоновых запусков `background()`.
-    #[cfg_attr(not(test), expect(dead_code, reason = "применяет Host в задаче 10"))]
     pub fn take_platform_output(&mut self) -> egui::PlatformOutput {
         std::mem::take(&mut self.platform_output)
     }
@@ -344,7 +337,6 @@ impl<A: HostApp> Driver<A> {
     }
 
     /// Выход: закрывает канал пробуждений, зовёт `on_exit`, возвращает приложение.
-    #[cfg_attr(not(test), expect(dead_code, reason = "вызывает Host в задаче 10"))]
     pub fn exit(&mut self) -> Option<A> {
         self.wake.close();
         if let Some(app) = self.app.as_mut() {
@@ -364,6 +356,11 @@ impl<A: HostApp> Driver<A> {
 
     pub fn stats(&self) -> &HostStats {
         &self.stats
+    }
+
+    /// Счётчики для записи Host'ом: `skipped`, `timer_wakes` и тайминги фаз.
+    pub fn stats_mut(&mut self) -> &mut HostStats {
+        &mut self.stats
     }
 
     /// Приложение (для `Harness::app`).

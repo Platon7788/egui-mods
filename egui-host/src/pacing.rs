@@ -107,7 +107,6 @@ impl Pacer {
 
     /// Интервал обновления монитора (из `refresh_rate_millihertz`). Бессмысленные
     /// значения игнорируются: битый EDID не должен ни стопорить, ни топить цикл.
-    #[cfg_attr(not(test), expect(dead_code, reason = "вызывает Host в задаче 10"))]
     pub fn set_refresh(&mut self, interval: Duration) {
         if (Duration::from_millis(2)..=Duration::from_millis(100)).contains(&interval) {
             self.refresh = interval;
@@ -131,19 +130,16 @@ impl Pacer {
     }
 
     /// Окно убрано в трей / показано.
-    #[cfg_attr(not(test), expect(dead_code, reason = "вызывает Host в задаче 10"))]
     pub fn set_in_tray(&mut self, v: bool, now: Instant) {
         self.update(now, |p| p.in_tray = v);
     }
 
     /// Сессия заблокирована или дисплей выключен / снова доступны.
-    #[cfg_attr(not(test), expect(dead_code, reason = "вызывает Host в задаче 10"))]
     pub fn set_session_hidden(&mut self, v: bool, now: Instant) {
         self.update(now, |p| p.session_hidden = v);
     }
 
     /// Рендер неисправен / восстановлен.
-    #[cfg_attr(not(test), expect(dead_code, reason = "вызывает Host в задаче 10"))]
     pub fn set_broken(&mut self, v: bool, now: Instant) {
         self.update(now, |p| p.broken = v);
     }

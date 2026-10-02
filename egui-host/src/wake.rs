@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 pub(crate) type Transport = Arc<dyn Fn() + Send + Sync>;
 
 /// Источник текущего времени для `wake_after` (подмена в тестах).
-#[cfg(any(test, feature = "testing"))]
+#[cfg(feature = "testing")]
 pub(crate) type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
 
 /// Значение `after_ns`, означающее «срока нет».
@@ -55,7 +55,7 @@ pub(crate) struct WakeState {
     posts: AtomicU64,
     transport: Transport,
     /// Подменяемые часы (виртуальное время `Harness`); `None` — `Instant::now`.
-    #[cfg(any(test, feature = "testing"))]
+    #[cfg(feature = "testing")]
     clock: Option<Clock>,
     /// Тестовый перехват между сбросом `posted` и чтением `now`/срока в `take`.
     #[cfg(test)]
@@ -78,7 +78,6 @@ pub(crate) struct Taken {
 
 impl WakeState {
     /// Создаёт состояние с заданным транспортом.
-    #[cfg_attr(not(test), expect(dead_code, reason = "создаёт Host в задаче 10"))]
     pub(crate) fn new(transport: Transport) -> Arc<Self> {
         Arc::new(Self {
             posted: AtomicBool::new(false),
@@ -88,7 +87,7 @@ impl WakeState {
             closed: AtomicBool::new(false),
             posts: AtomicU64::new(0),
             transport,
-            #[cfg(any(test, feature = "testing"))]
+            #[cfg(feature = "testing")]
             clock: None,
             #[cfg(test)]
             between: Mutex::new(None),
@@ -97,7 +96,7 @@ impl WakeState {
 
     /// Состояние с подменёнными часами: `wake_after` отсчитывает срок от них,
     /// а не от системного времени (виртуальные часы `Harness`).
-    #[cfg(any(test, feature = "testing"))]
+    #[cfg(feature = "testing")]
     pub(crate) fn with_clock(transport: Transport, clock: Clock) -> Arc<Self> {
         Arc::new(Self {
             posted: AtomicBool::new(false),
@@ -115,7 +114,7 @@ impl WakeState {
 
     /// Текущее время по часам состояния.
     fn now_instant(&self) -> Instant {
-        #[cfg(any(test, feature = "testing"))]
+        #[cfg(feature = "testing")]
         if let Some(clock) = &self.clock {
             return clock();
         }
@@ -145,10 +144,6 @@ impl WakeState {
     }
 
     /// Решение о выходе: дальнейшие `send` возвращают `Err(Closed)`.
-    #[cfg_attr(
-        not(any(test, feature = "testing")),
-        expect(dead_code, reason = "вызывается Driver::exit, а он — Host в задаче 10")
-    )]
     pub(crate) fn close(&self) {
         // Release: отправитель с Acquire увидит закрытие.
         self.closed.store(true, Ordering::Release);
@@ -161,10 +156,6 @@ impl WakeState {
     }
 
     /// Сколько сообщений отправлено транспортом.
-    #[cfg_attr(
-        not(any(test, feature = "testing")),
-        expect(dead_code, reason = "читает Host/Harness для HostStats::posted")
-    )]
     pub(crate) fn posted_count(&self) -> u64 {
         // Relaxed: чисто статистический счётчик.
         self.posts.load(Ordering::Relaxed)

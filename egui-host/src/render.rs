@@ -4,8 +4,9 @@
 //! модульными тестами. [`Render`] — тонкая обёртка над wgpu/egui-wgpu; без GPU
 //! её не проверить, она покрывается оконными тестами `Host`.
 //!
-//! Конвейер кадра: `acquire` → `draw` (или `skip`, если кадр не рисуется, но
-//! `TexturesDelta` надо погасить — egui паникует, если дельта потеряна).
+//! Конвейер кадра: `acquire` → `draw`. Захват поверхности идёт до прохода UI,
+//! поэтому кадр без отрисовки с непогашенной `TexturesDelta` не возникает
+//! (egui паникует в debug-сборке, если дельта потеряна).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -437,11 +438,6 @@ impl Render {
         true
     }
 
-    /// Текущий размер поверхности в пикселях.
-    pub fn size(&self) -> (u32, u32) {
-        (self.config.width, self.config.height)
-    }
-
     /// Максимальная сторона текстуры устройства.
     pub fn max_texture_side(&self) -> usize {
         self.device.limits().max_texture_dimension_2d as usize
@@ -571,10 +567,16 @@ impl Render {
             return;
         };
         let t0 = Instant::now();
-        let jobs = ctx.tessellate(shapes, pixels_per_point);
+        let jobs = {
+            #[cfg(feature = "prof")]
+            let _zone = prof_core::profile_scope!("tessellate");
+            ctx.tessellate(shapes, pixels_per_point)
+        };
         self.last_tess = t0.elapsed();
 
         let t1 = Instant::now();
+        #[cfg(feature = "prof")]
+        let _zone = prof_core::profile_scope!("gpu");
         apply_set(renderer, &self.device, &self.queue, &mut textures_delta);
         let view = frame
             .texture
@@ -622,18 +624,6 @@ impl Render {
         window.pre_present_notify();
         self.queue.present(frame);
         self.last_gpu = t1.elapsed();
-    }
-
-    /// Применяет и очищает `TexturesDelta` для кадра, который не рисуется.
-    pub fn skip(&mut self, textures: &mut egui::TexturesDelta) {
-        let Some(renderer) = self.renderer.as_mut() else {
-            textures.clear();
-            return;
-        };
-        apply_set(renderer, &self.device, &self.queue, textures);
-        apply_free(renderer, textures);
-        // Пустой submit сбрасывает очередь write_texture, иначе staging растёт.
-        self.queue.submit(std::iter::empty());
     }
 
     /// Явный порядок освобождения: рендерер → поверхность → ожидание GPU →

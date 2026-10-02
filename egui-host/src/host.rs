@@ -1,0 +1,1240 @@
+//! `Host` — адаптер winit: склеивает ядро цикла (`Driver`), отрисовку
+//! (`Render`), платформенный слой Win32 и трей в рабочий цикл окна.
+//!
+//! Цикл событийный: `ControlFlow::Wait` либо `WaitUntil(срок Pacer)`; ни
+//! опроса, ни таймеров. Кадр планирует только `Pacer` (ввод, `repaint_delay`
+//! egui, пробуждения из потоков), а `Host` лишь исполняет его решения.
+//!
+//! Порядок в `paint`: сбои GPU → захват поверхности → ввод → `run_ui` →
+//! platform output → отрисовка → команды окна. Захват идёт первым: ожидание
+//! vsync происходит до снятия ввода, а неудачный захват не стоит прохода UI.
+
+use std::collections::VecDeque;
+use std::fmt;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use egui::{Color32, Pos2, Vec2, ViewportId, vec2};
+use winit::application::ApplicationHandler;
+use winit::dpi::{LogicalSize, PhysicalPosition};
+use winit::event::{StartCause, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::monitor::MonitorHandle;
+use winit::platform::windows::EventLoopBuilderExtWindows;
+use winit::window::{ResizeDirection, UserAttentionType, Window, WindowAttributes, WindowId};
+
+use crate::app::HostApp;
+use crate::config::{HostConfig, Icon};
+use crate::ctl::{Command, ResizeDir};
+use crate::driver::{CloseOutcome, Driver, Next, panic_message};
+use crate::info::GpuInfo;
+use crate::platform::win32::{self, SysEvent, SysWatch};
+use crate::render::{Render, SurfaceAction, SurfaceHealth, SurfaceStatus};
+#[cfg(feature = "tray")]
+use crate::tray::{Tray, TrayEvent};
+use crate::wake::{Inbox, Sender, WakeState, Waker, channel, waker};
+
+/// Отступ от краёв монитора при ограничении размера окна (логические
+/// пиксели): запас под панель задач и рамку.
+const SCREEN_MARGIN: f32 = 60.0;
+
+/// Хост уже запускался в этом процессе (`Host::new` — один раз).
+static RAN: AtomicBool = AtomicBool::new(false);
+
+/// Ошибка запуска или работы хоста.
+///
+/// `A` — тип приложения: `run` возвращает `HostError<A>`, `Host::new` —
+/// `HostError<()>`.
+#[derive(Debug)]
+pub enum HostError<A = ()> {
+    /// Не удалось запустить: цикл событий, окно, GPU (вся цепочка
+    /// «аппаратный → WARP») или паника в `create`. Хост сам ничего не
+    /// показывает: решает вызывающий (MessageBox, режим без окна).
+    Boot(String),
+    /// Паника в `HostApp` (`ui`, `on_message`, `background` и т. д.). Окно
+    /// закрыто, `on_exit` отработал; приложение возвращается, если его
+    /// состояние ещё доступно.
+    Panicked {
+        /// Текст паники.
+        message: String,
+        /// Приложение после выхода.
+        app: Option<A>,
+    },
+    /// Второй `Host::new` в одном процессе.
+    AlreadyRan,
+}
+
+impl<A> fmt::Display for HostError<A> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Boot(e) => write!(f, "не удалось запустить хост: {e}"),
+            Self::Panicked { message, .. } => write!(f, "паника в приложении: {message}"),
+            Self::AlreadyRan => f.write_str("Host уже создавался в этом процессе"),
+        }
+    }
+}
+
+impl<A: fmt::Debug> std::error::Error for HostError<A> {}
+
+/// Событие, которое потоки и обработчики шлют циклу winit.
+#[derive(Debug)]
+enum HostEvent {
+    /// Пробуждение из `Waker`/`Sender`/`Published`: одно на пачку.
+    Wake,
+    /// В очереди системных событий окна появилась запись (сеанс, дисплей).
+    Sys,
+    /// Пользователь тронул значок или меню трея.
+    #[cfg(feature = "tray")]
+    Tray(TrayEvent),
+}
+
+/// Прокси цикла, разделяемый потоками. `EventLoopProxy` — `Send`, но не
+/// `Sync`, поэтому за мьютексом; замок держится только на время `send_event`
+/// (это `PostMessage`, обратного входа в оконную процедуру нет).
+type SharedProxy = Arc<Mutex<EventLoopProxy<HostEvent>>>;
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Отправляет событие циклу; закрытый цикл игнорируется.
+fn post(proxy: &SharedProxy, ev: HostEvent) {
+    let _ = lock(proxy).send_event(ev);
+}
+
+/// Контекст создания приложения: всё, что нужно приложению до первого кадра.
+pub struct CreationContext<'a, M> {
+    /// Контекст egui (шрифты и стили можно настроить сразу).
+    pub egui_ctx: &'a egui::Context,
+    /// Ручка пробуждения цикла; клонируется и раздаётся потокам.
+    pub waker: Waker,
+    /// Отправитель сообщений приложению (`HostApp::on_message`).
+    pub sender: Sender<M>,
+    /// Сведения о выбранном GPU.
+    pub gpu: &'a GpuInfo,
+    hwnd: isize,
+}
+
+impl<M> CreationContext<'_, M> {
+    /// Дескриптор окна Win32 (`HWND` как `isize`) — для интеграции с ОС
+    /// (например, регистрации уведомлений приложения).
+    pub fn hwnd(&self) -> isize {
+        self.hwnd
+    }
+}
+
+/// Хост: цикл событий и общие примитивы пробуждения. Окна ещё нет — оно
+/// создаётся в [`Host::run`]; `waker` и `sender` можно раздать потокам заранее.
+pub struct Host<M: Send + 'static> {
+    event_loop: EventLoop<HostEvent>,
+    proxy: SharedProxy,
+    wake: Arc<WakeState>,
+    inbox: Inbox<M>,
+    sender: Sender<M>,
+}
+
+impl<M: Send + 'static> Host<M> {
+    /// Создаёт цикл событий, прокси и (с фичей `tray`) ставит глобальные
+    /// обработчики трея. Второй вызов в процессе — `HostError::AlreadyRan`;
+    /// ошибка цикла событий — `HostError::Boot`.
+    pub fn new() -> Result<Self, HostError<()>> {
+        if RAN.swap(true, Ordering::AcqRel) {
+            return Err(HostError::AlreadyRan);
+        }
+        Self::build().map_err(|e| {
+            // Неудачная попытка не расходует «единственный» запуск.
+            RAN.store(false, Ordering::Release);
+            HostError::Boot(e)
+        })
+    }
+
+    fn build() -> Result<Self, String> {
+        // На Windows цикл событий допустим в любом потоке: поток, создавший
+        // цикл, и есть поток окна (подкласс окна и значок трея привязаны к
+        // нему же). Предупреждение winit касается macOS; без этого `Host`
+        // нельзя было бы запустить ни из тестового потока, ни из рабочего.
+        let event_loop = EventLoop::<HostEvent>::with_user_event()
+            .with_any_thread(true)
+            .build()
+            .map_err(|e| format!("EventLoop: {e}"))?;
+        event_loop.set_control_flow(ControlFlow::Wait);
+        let proxy: SharedProxy = Arc::new(Mutex::new(event_loop.create_proxy()));
+        let wake = {
+            let proxy = Arc::clone(&proxy);
+            WakeState::new(Arc::new(move || post(&proxy, HostEvent::Wake)))
+        };
+        let (sender, inbox) = channel::<M>(&wake);
+        #[cfg(feature = "tray")]
+        {
+            let proxy = Arc::clone(&proxy);
+            crate::tray::install_handlers(Arc::new(move |e| post(&proxy, HostEvent::Tray(e))));
+        }
+        Ok(Self {
+            event_loop,
+            proxy,
+            wake,
+            inbox,
+            sender,
+        })
+    }
+
+    /// Ручка пробуждения цикла.
+    pub fn waker(&self) -> Waker {
+        waker(&self.wake)
+    }
+
+    /// Отправитель сообщений приложению.
+    pub fn sender(&self) -> Sender<M> {
+        self.sender.clone()
+    }
+
+    /// Запускает цикл и блокирует поток до закрытия окна.
+    ///
+    /// `create` вызывается один раз, когда окно и GPU готовы, но до первого
+    /// кадра; сообщения и пробуждения, пришедшие раньше, доставляются сразу
+    /// после него. Возвращает приложение после `on_exit`.
+    ///
+    /// # Errors
+    /// `HostError::Boot` — окно, GPU или паника в `create`;
+    /// `HostError::Panicked` — паника в приложении (окно закрыто, `on_exit`
+    /// отработал).
+    pub fn run<A, F>(self, config: HostConfig, create: F) -> Result<A, HostError<A>>
+    where
+        A: HostApp<Msg = M>,
+        F: FnOnce(&CreationContext<'_, M>) -> A,
+    {
+        let Self {
+            event_loop,
+            proxy,
+            wake,
+            inbox,
+            sender,
+        } = self;
+        let ctx = egui::Context::default();
+        let driver = Driver::new(ctx.clone(), Arc::clone(&wake), inbox, &config.pacing);
+        let mut runner = Runner {
+            clear: config.clear_color,
+            min_size: config.min_size,
+            config,
+            create: Some(create),
+            ctx,
+            waker: waker(&wake),
+            sender,
+            proxy,
+            driver,
+            health: SurfaceHealth::new(),
+            sys_queue: Arc::new(Mutex::new(VecDeque::new())),
+            window: None,
+            hwnd: 0,
+            render: None,
+            egui_state: None,
+            sys_watch: None,
+            #[cfg(feature = "tray")]
+            tray: None,
+            monitor: None,
+            locked: false,
+            display_off: false,
+            last_cursor: None,
+            last_cursor_icon: egui::CursorIcon::Default,
+            last_ime: None,
+            viewport_inited: false,
+            started: false,
+            boot_error: None,
+            app: None,
+            probe: TimerProbe::default(),
+        };
+        let result = event_loop.run_app(&mut runner);
+        // `exiting` уже отработал; повтор безопасен и нужен, если цикл
+        // завершился ошибкой, не дойдя до него.
+        runner.teardown();
+        if let Err(e) = result {
+            runner
+                .boot_error
+                .get_or_insert_with(|| format!("цикл событий: {e}"));
+        }
+        if let Some(e) = runner.boot_error.take() {
+            return Err(HostError::Boot(e));
+        }
+        let app = runner.app.take();
+        if let Some(message) = runner.driver.poisoned() {
+            return Err(HostError::Panicked {
+                message: message.to_owned(),
+                app,
+            });
+        }
+        app.ok_or_else(|| HostError::Boot("окно не было создано".to_owned()))
+    }
+}
+
+/// Признаки «холостого» пробуждения по сроку (`HostStats::timer_wakes`).
+#[derive(Default)]
+struct TimerProbe {
+    /// Проход начался с `StartCause::ResumeTimeReached`.
+    armed: bool,
+    frames: u64,
+    background_runs: u64,
+}
+
+/// Состояние цикла winit.
+struct Runner<A: HostApp, F> {
+    config: HostConfig,
+    create: Option<F>,
+    ctx: egui::Context,
+    waker: Waker,
+    sender: Sender<A::Msg>,
+    proxy: SharedProxy,
+    driver: Driver<A>,
+    health: SurfaceHealth,
+    /// Системные события окна: подкласс окна кладёт, цикл разбирает.
+    sys_queue: Arc<Mutex<VecDeque<SysEvent>>>,
+    window: Option<Arc<Window>>,
+    hwnd: isize,
+    render: Option<Render>,
+    egui_state: Option<egui_winit::State>,
+    sys_watch: Option<SysWatch>,
+    #[cfg(feature = "tray")]
+    tray: Option<Tray>,
+    monitor: Option<MonitorHandle>,
+    min_size: Option<Vec2>,
+    clear: Color32,
+    /// Сеанс заблокирован.
+    locked: bool,
+    /// Дисплей выключен.
+    display_off: bool,
+    /// Последняя позиция курсора (физические пиксели).
+    last_cursor: Option<PhysicalPosition<f64>>,
+    /// Курсор и IME последнего кадра: платформенный вывод фоновых запусков
+    /// не должен их сбрасывать.
+    last_cursor_icon: egui::CursorIcon,
+    last_ime: Option<egui::output::IMEOutput>,
+    /// Информация о окне для egui уже передавалась (`is_init`).
+    viewport_inited: bool,
+    /// `resumed` уже отработал.
+    started: bool,
+    boot_error: Option<String>,
+    /// Приложение после `driver.exit()`.
+    app: Option<A>,
+    probe: TimerProbe,
+}
+
+impl<A, F> Runner<A, F>
+where
+    A: HostApp,
+    F: FnOnce(&CreationContext<'_, A::Msg>) -> A,
+{
+    /// Поднимает окно, GPU, egui, трей и приложение. Всё созданное сразу
+    /// кладётся в поля, чтобы `teardown` освободил его при любой ошибке.
+    fn boot(&mut self, el: &ActiveEventLoop) -> Result<(), String> {
+        let size = self.config.size;
+        let mut attrs = WindowAttributes::default()
+            .with_title(self.config.title.clone())
+            .with_visible(false)
+            .with_decorations(false)
+            .with_transparent(self.config.transparent)
+            .with_resizable(self.config.resizable)
+            .with_inner_size(LogicalSize::new(f64::from(size.x), f64::from(size.y)));
+        if let Some(m) = self.config.min_size {
+            attrs = attrs.with_min_inner_size(LogicalSize::new(f64::from(m.x), f64::from(m.y)));
+        }
+        if let Some(icon) = self.config.icon.as_ref().and_then(window_icon) {
+            attrs = attrs.with_window_icon(Some(icon));
+        }
+        let window = Arc::new(
+            el.create_window(attrs)
+                .map_err(|e| format!("create_window: {e}"))?,
+        );
+        self.window = Some(Arc::clone(&window));
+        center_window(&window, f64::from(size.x), f64::from(size.y));
+
+        let hwnd = win32::hwnd_of(&window)
+            .ok_or_else(|| "дескриптор окна не относится к Win32".to_owned())?;
+        self.hwnd = hwnd;
+        win32::apply_dwm(hwnd, &self.config.chrome, self.config.transparent);
+
+        let (render, gpu) = Render::new(
+            Arc::clone(&window),
+            &self.config.gpu,
+            self.config.transparent,
+        )?;
+        let max_side = render.max_texture_side();
+        self.render = Some(render);
+
+        let scale = window.scale_factor() as f32;
+        let mut state = egui_winit::State::new(
+            self.ctx.clone(),
+            ViewportId::ROOT,
+            &*window,
+            Some(scale),
+            window.theme(),
+            Some(max_side),
+        );
+        // `focused` egui-winit берёт из событий; начальное состояние — по факту.
+        state.egui_input_mut().focused = window.has_focus();
+        self.egui_state = Some(state);
+
+        // Системные события: подкласс окна. Приёмник выполняется внутри
+        // диспетчеризации winit, поэтому он лишь записывает событие и будит цикл.
+        let queue = Arc::clone(&self.sys_queue);
+        let proxy = Arc::clone(&self.proxy);
+        self.sys_watch = Some(win32::install(
+            hwnd,
+            Box::new(move |ev| {
+                lock(&queue).push_back(ev);
+                post(&proxy, HostEvent::Sys);
+            }),
+        ));
+
+        self.init_tray();
+
+        self.sync_monitor(true);
+        {
+            let st = self.driver.state_mut();
+            st.gpu = gpu.clone();
+            st.focused = window.has_focus();
+            st.maximized = window.is_maximized();
+        }
+
+        let cc = CreationContext {
+            egui_ctx: &self.ctx,
+            waker: self.waker.clone(),
+            sender: self.sender.clone(),
+            gpu: &gpu,
+            hwnd,
+        };
+        let create = self
+            .create
+            .take()
+            .ok_or_else(|| "create уже вызывался".to_owned())?;
+        let app = catch_unwind(AssertUnwindSafe(|| create(&cc)))
+            .map_err(|p| format!("паника в create: {}", panic_message(p.as_ref())))?;
+        let cmds = self.driver.set_app(app, Instant::now());
+        self.apply(el, cmds);
+        Ok(())
+    }
+
+    #[cfg(feature = "tray")]
+    fn init_tray(&mut self) {
+        if let Some(cfg) = self.config.tray.clone() {
+            self.tray = Some(Tray::new(cfg, self.config.icon.as_ref()));
+        }
+    }
+
+    #[cfg(not(feature = "tray"))]
+    fn init_tray(&mut self) {
+        if self.config.tray.is_some() {
+            tracing::warn!("HostConfig::tray задан, но фича `tray` выключена: трея не будет");
+        }
+    }
+
+    /// Освобождает всё в порядке выхода (идемпотентно): скрыть окно →
+    /// `driver.exit()` (закрывает `Sender`, зовёт `on_exit`) → трей →
+    /// `SysWatch` → GPU → окно.
+    fn teardown(&mut self) {
+        if let Some(w) = &self.window {
+            w.set_visible(false);
+        }
+        if let Some(app) = self.driver.exit() {
+            self.app = Some(app);
+        }
+        #[cfg(feature = "tray")]
+        {
+            self.tray = None;
+        }
+        // Подкласс снимается до уничтожения окна.
+        self.sys_watch = None;
+        if let Some(render) = self.render.take() {
+            render.shutdown();
+        }
+        self.egui_state = None;
+        self.window = None;
+    }
+
+    // ---------------------------------------------------------------- кадр
+
+    /// Рисует кадр. Вызывается из `resumed` (первый кадр до показа окна),
+    /// `RedrawRequested`, `Resized` и из `about_to_wait` для невидимого окна.
+    fn paint(&mut self, el: &ActiveEventLoop) {
+        #[cfg(feature = "prof")]
+        prof_core::profile_frame!();
+        let now = Instant::now();
+        if self.driver.poisoned().is_some() || self.driver.pacer_ref().is_not_painting() {
+            return;
+        }
+        let Some(window) = self.window.clone() else {
+            return;
+        };
+        if self.render.is_none() || self.egui_state.is_none() {
+            return;
+        }
+
+        // Сбои GPU, о которых сообщили обработчики wgpu.
+        let Some(fault) = self.check_gpu_flags(now) else {
+            return;
+        };
+
+        let acquired = match self.render.as_mut() {
+            Some(r) => r.acquire(),
+            None => return,
+        };
+        let tex = match acquired {
+            Ok(t) => t,
+            Err(status) => {
+                self.on_acquire_failure(status, now);
+                return;
+            }
+        };
+        if !fault {
+            // Сбой wgpu в этом проходе не должен гаситься удачным захватом:
+            // устойчивые сбои обязаны довести счётчик до `Broken`.
+            self.health.reset();
+        }
+
+        // Ввод.
+        self.sync_predicted_dt();
+        let input = {
+            let Some(state) = self.egui_state.as_mut() else {
+                return;
+            };
+            let info = state
+                .egui_input_mut()
+                .viewports
+                .entry(ViewportId::ROOT)
+                .or_default();
+            egui_winit::update_viewport_info(info, &self.ctx, &window, !self.viewport_inited);
+            self.viewport_inited = true;
+            state.take_egui_input(&window)
+        };
+
+        // UI.
+        let t_ui = Instant::now();
+        let out = {
+            #[cfg(feature = "prof")]
+            let _zone = prof_core::profile_scope!("ui");
+            self.driver.frame(input, now)
+        };
+        let ui_time = t_ui.elapsed();
+        let Some(mut out) = out else {
+            // Отравлен (или окно перестало рисовать): текстура не нужна.
+            drop(tex);
+            return;
+        };
+
+        // Платформенный вывод кадра.
+        let platform_output = std::mem::take(&mut out.output.platform_output);
+        self.last_cursor_icon = platform_output.cursor_icon;
+        self.last_ime = platform_output.ime;
+        if let Some(state) = self.egui_state.as_mut() {
+            state.handle_platform_output(&window, platform_output);
+        }
+
+        // Отрисовка.
+        match self.render.as_mut() {
+            Some(render) => {
+                render.draw(tex, &self.ctx, out.output, self.clear, &window);
+                let stats = self.driver.stats_mut();
+                stats.acquire = render.last_acquire;
+                stats.tessellate = render.last_tess;
+                stats.gpu = render.last_gpu;
+                stats.ui = ui_time;
+            }
+            None => {
+                out.output.textures_delta.clear();
+                drop(tex);
+            }
+        }
+
+        self.apply(el, out.commands);
+        self.flush_background_output(&window);
+    }
+
+    /// Обрабатывает флаги потери устройства и сбоев wgpu. Потеря устройства
+    /// равна `RecreateDevice`, сбой — неудаче в `SurfaceHealth`. `None` — кадр
+    /// рисовать нельзя (рендер неисправен или приложение отравлено), иначе
+    /// `Some(был ли сбой)`.
+    fn check_gpu_flags(&mut self, now: Instant) -> Option<bool> {
+        let render = self.render.as_ref()?;
+        let (lost, fault) = (render.take_lost(), render.take_fault());
+        if lost && !self.recreate_device(now) {
+            return None;
+        }
+        if fault {
+            tracing::warn!("неперехваченная ошибка wgpu учтена как сбой поверхности");
+            if self.health.on_status(SurfaceStatus::Other) == SurfaceAction::Broken {
+                self.set_broken(now);
+                return None;
+            }
+        }
+        self.driver.poisoned().is_none().then_some(fault)
+    }
+
+    /// Неудача `acquire`: действие по `SurfaceHealth`; повтор — в следующем
+    /// слоте (`begin_paint` взводит пол темпа, мгновенных повторов нет).
+    fn on_acquire_failure(&mut self, status: SurfaceStatus, now: Instant) {
+        let action = self.health.on_status(status);
+        self.driver.stats_mut().skipped += 1;
+        self.driver.pacer().begin_paint(now);
+        match action {
+            SurfaceAction::Draw | SurfaceAction::RetryNextSlot => self.driver.request_frame(now),
+            SurfaceAction::Reconfigure | SurfaceAction::RecreateSurface => {
+                let r = self.render.as_mut().map(|r| r.recover(action));
+                match r {
+                    Some(Ok(())) => self.driver.request_frame(now),
+                    Some(Err(e)) => {
+                        tracing::error!("восстановление поверхности не удалось: {e}");
+                        self.set_broken(now);
+                    }
+                    None => self.set_broken(now),
+                }
+            }
+            SurfaceAction::RecreateDevice => {
+                self.recreate_device(now);
+            }
+            SurfaceAction::Broken => self.set_broken(now),
+        }
+    }
+
+    /// Пересоздаёт устройство GPU и сообщает приложению. `false` — не удалось
+    /// (рендер помечен неисправным).
+    fn recreate_device(&mut self, now: Instant) -> bool {
+        let Some(render) = self.render.as_mut() else {
+            return false;
+        };
+        if let Err(e) = render.recover(SurfaceAction::RecreateDevice) {
+            tracing::error!("пересоздание устройства GPU не удалось: {e}");
+            self.set_broken(now);
+            return false;
+        }
+        // Шрифты egui существуют только после первого кадра.
+        if self.driver.stats().frames > 0 {
+            render.restore_textures(&self.ctx);
+        }
+        self.driver.state_mut().gpu = render.gpu_info().clone();
+        self.health.reset();
+        self.driver.device_lost();
+        self.driver.request_frame(now);
+        true
+    }
+
+    fn set_broken(&mut self, now: Instant) {
+        tracing::error!("рендер неисправен: кадры только по событиям окна");
+        self.driver.pacer().set_broken(true, now);
+    }
+
+    /// Применяет платформенный вывод фоновых запусков `background()`.
+    /// Курсор и IME берутся от последнего кадра: пустые значения вывода,
+    /// где кадра не было, иначе сбросили бы их.
+    fn flush_background_output(&mut self, window: &Window) {
+        let bg = self.driver.take_platform_output();
+        if bg.commands.is_empty() {
+            return;
+        }
+        let output = egui::PlatformOutput {
+            commands: bg.commands,
+            cursor_icon: self.last_cursor_icon,
+            ime: self.last_ime,
+            ..Default::default()
+        };
+        if let Some(state) = self.egui_state.as_mut() {
+            state.handle_platform_output(window, output);
+        }
+    }
+
+    /// `predicted_dt` egui — ожидаемый интервал кадра текущего присутствия.
+    /// Значение переносится между кадрами (`RawInput::take` его не трогает).
+    fn sync_predicted_dt(&mut self) {
+        let dt = self.driver.pacer_ref().predicted_dt().as_secs_f32();
+        if let Some(state) = self.egui_state.as_mut() {
+            state.egui_input_mut().predicted_dt = dt;
+        }
+    }
+
+    /// Перечитывает монитор окна и его частоту обновления. `force` — даже если
+    /// монитор тот же (смена режима дисплея).
+    fn sync_monitor(&mut self, force: bool) {
+        let Some(window) = &self.window else {
+            return;
+        };
+        let monitor = window.current_monitor();
+        if !force && monitor == self.monitor {
+            return;
+        }
+        if let Some(d) =
+            refresh_interval(monitor.as_ref().and_then(|m| m.refresh_rate_millihertz()))
+        {
+            self.driver.pacer().set_refresh(d);
+        }
+        self.monitor = monitor;
+    }
+
+    // ------------------------------------------------------------- команды
+
+    /// Исполняет команды окна.
+    fn apply(&mut self, el: &ActiveEventLoop, cmds: Vec<Command>) {
+        let Some(window) = self.window.clone() else {
+            return;
+        };
+        let now = Instant::now();
+        for cmd in cmds {
+            match cmd {
+                Command::Show => {
+                    window.set_visible(true);
+                    self.on_shown(now);
+                }
+                Command::Restore => {
+                    window.set_visible(true);
+                    window.set_minimized(false);
+                    window.focus_window();
+                    self.on_shown(now);
+                }
+                Command::Focus => window.focus_window(),
+                Command::Minimize => window.set_minimized(true),
+                Command::HideToTray => {
+                    if self.hide_to_tray() {
+                        window.set_visible(false);
+                        self.driver.pacer().set_in_tray(true, now);
+                    } else {
+                        window.set_minimized(true);
+                    }
+                }
+                Command::SetMaximized(v) => window.set_maximized(v),
+                Command::ToggleMaximize => window.set_maximized(!window.is_maximized()),
+                Command::RequestAttention => {
+                    window.request_user_attention(Some(UserAttentionType::Informational));
+                }
+                Command::SetTrayLabels { restore, quit } => self.set_tray_labels(restore, quit),
+                Command::Close => win32::close_self(self.hwnd),
+                Command::Exit => el.exit(),
+                Command::ResizeTo { size, center } => self.resize_to(&window, size, center),
+                Command::SetMinSize(size) => {
+                    self.min_size = size;
+                    window.set_min_inner_size(
+                        size.map(|s| LogicalSize::new(f64::from(s.x), f64::from(s.y))),
+                    );
+                }
+                Command::SetClearColor(c) => self.clear = c,
+                Command::SetTitle(t) => window.set_title(&t),
+                Command::BeginDrag => {
+                    let r = window.drag_window();
+                    self.after_system_drag(r.is_ok(), now);
+                    if let Err(e) = r {
+                        tracing::debug!("drag_window отклонён: {e}");
+                    }
+                }
+                Command::BeginResize(dir) => {
+                    let r = window.drag_resize_window(to_winit_resize(dir));
+                    self.after_system_drag(r.is_ok(), now);
+                    if let Err(e) = r {
+                        tracing::debug!("drag_resize_window отклонён: {e}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Окно показано: значок OnHide убирается, присутствие «в трее» снимается.
+    fn on_shown(&mut self, now: Instant) {
+        self.tray_on_show();
+        self.driver.pacer().set_in_tray(false, now);
+    }
+
+    /// `ResizeTo`: размер ограничивается монитором (минус поля) и минимумом.
+    fn resize_to(&mut self, window: &Window, size: Vec2, center: bool) {
+        let monitor = window
+            .current_monitor()
+            .or_else(|| window.primary_monitor())
+            .map(|m| {
+                let s = m.size().to_logical::<f64>(window.scale_factor());
+                vec2(s.width as f32, s.height as f32)
+            });
+        let want = compute_default_main_size(size, monitor, self.min_size);
+        let _ = window.request_inner_size(LogicalSize::new(f64::from(want.x), f64::from(want.y)));
+        if center {
+            center_window(window, f64::from(want.x), f64::from(want.y));
+        }
+    }
+
+    /// Модальный цикл ОС (перетаскивание/изменение размера) поглощает
+    /// отпускание кнопки: egui иначе считал бы её нажатой и следующий щелчок
+    /// принял бы за отпускание. Подаём синтетическое отпускание.
+    fn after_system_drag(&mut self, started: bool, now: Instant) {
+        if !started {
+            return;
+        }
+        let ppp = self.ctx.pixels_per_point().max(f32::EPSILON);
+        let pos = self
+            .last_cursor
+            .map(|p| Pos2::new(p.x as f32 / ppp, p.y as f32 / ppp));
+        if let Some(state) = self.egui_state.as_mut() {
+            state.egui_input_mut().events.extend(release_events(pos));
+        }
+        self.driver.request_frame(now);
+    }
+
+    // ---------------------------------------------------------------- трей
+
+    /// Прячет окно в трей: `true` — значок есть и зарегистрирован, окно можно
+    /// скрыть; `false` — свернуть обычным способом (значок OnHide при этом
+    /// отбрасывается).
+    #[cfg(feature = "tray")]
+    fn hide_to_tray(&mut self) -> bool {
+        let Some(tray) = self.tray.as_mut() else {
+            return false;
+        };
+        tray.on_hide();
+        if tray.is_shown() {
+            true
+        } else {
+            tray.on_show();
+            false
+        }
+    }
+
+    #[cfg(not(feature = "tray"))]
+    fn hide_to_tray(&mut self) -> bool {
+        false
+    }
+
+    #[cfg(feature = "tray")]
+    fn tray_on_show(&mut self) {
+        if let Some(t) = self.tray.as_mut() {
+            t.on_show();
+        }
+    }
+
+    #[cfg(not(feature = "tray"))]
+    fn tray_on_show(&mut self) {}
+
+    #[cfg(feature = "tray")]
+    fn set_tray_labels(&mut self, restore: String, quit: String) {
+        if let Some(t) = self.tray.as_mut() {
+            t.set_labels(restore, quit);
+        }
+    }
+
+    #[cfg(not(feature = "tray"))]
+    fn set_tray_labels(&mut self, _restore: String, _quit: String) {}
+
+    /// Событие трея. Принимается, только пока значок существует; кадры оно
+    /// само не планирует.
+    #[cfg(feature = "tray")]
+    fn on_tray_event(&mut self, el: &ActiveEventLoop, ev: TrayEvent) {
+        if !self.tray.as_ref().is_some_and(Tray::accepts_events) {
+            return;
+        }
+        self.apply(el, vec![Command::Restore]);
+        if ev == TrayEvent::Quit {
+            // Подтверждение выхода должно быть видно: окно уже восстановлено.
+            self.request_close(el);
+        }
+    }
+
+    // ------------------------------------------------------------- события
+
+    /// Запрос закрытия: приложение решает, закрыть или отложить.
+    fn request_close(&mut self, el: &ActiveEventLoop) {
+        match self.driver.close_requested() {
+            CloseOutcome::Close => el.exit(),
+            CloseOutcome::Pending(cmds) => {
+                self.apply(el, cmds);
+                self.driver.request_frame(Instant::now());
+            }
+        }
+    }
+
+    /// Разбирает очередь системных событий окна. Замок отпускается до
+    /// действий: вызовы окна могут повторно войти в приёмник подкласса.
+    fn process_sys_events(&mut self) {
+        let events: Vec<SysEvent> = lock(&self.sys_queue).drain(..).collect();
+        if events.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        for ev in events {
+            match ev {
+                SysEvent::SessionLocked => self.locked = true,
+                SysEvent::SessionUnlocked => self.locked = false,
+                SysEvent::DisplayOff => self.display_off = true,
+                SysEvent::DisplayOn => self.display_off = false,
+                SysEvent::DisplayChanged => self.sync_monitor(true),
+            }
+        }
+        let hidden = self.locked || self.display_off;
+        self.driver.pacer().set_session_hidden(hidden, now);
+    }
+
+    fn on_resized(&mut self, el: &ActiveEventLoop, w: u32, h: u32) {
+        let now = Instant::now();
+        if w == 0 || h == 0 {
+            self.driver.pacer().set_minimized(true, now);
+            return;
+        }
+        self.driver.pacer().set_minimized(false, now);
+        self.driver.pacer().set_broken(false, now);
+        if let Some(window) = &self.window {
+            self.driver.state_mut().maximized = window.is_maximized();
+        }
+        let resized = self.render.as_mut().is_some_and(|r| r.resize(w, h));
+        if resized {
+            self.health.reset();
+            // Модальный цикл ресайза Windows не обслуживает отложенный
+            // redraw: кадр рисуется сразу.
+            self.paint(el);
+        } else {
+            // Восстановление с тем же размером: `Resized` и следующий
+            // `Focused(true)` сливаются в один кадр.
+            self.driver.request_frame(now);
+        }
+    }
+}
+
+impl<A, F> ApplicationHandler<HostEvent> for Runner<A, F>
+where
+    A: HostApp,
+    F: FnOnce(&CreationContext<'_, A::Msg>) -> A,
+{
+    fn new_events(&mut self, _el: &ActiveEventLoop, cause: StartCause) {
+        let stats = self.driver.stats();
+        self.probe = TimerProbe {
+            armed: matches!(cause, StartCause::ResumeTimeReached { .. }),
+            frames: stats.frames,
+            background_runs: stats.background_runs,
+        };
+    }
+
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        if self.started {
+            return;
+        }
+        self.started = true;
+        if let Err(e) = self.boot(el) {
+            self.boot_error = Some(e);
+            el.exit();
+            return;
+        }
+        // Невидимое окно `RedrawRequested` на Windows не получает
+        // (egui#5229), поэтому первый кадр рисуется прямым вызовом, а окно
+        // показывается при любом его исходе: несостоявшийся кадр
+        // планируется заново.
+        self.paint(el);
+        if let Some(window) = &self.window {
+            window.set_visible(true);
+        }
+    }
+
+    fn user_event(&mut self, el: &ActiveEventLoop, event: HostEvent) {
+        match event {
+            HostEvent::Wake => {
+                self.process_sys_events();
+                let now = Instant::now();
+                let _ = self.check_gpu_flags(now);
+                let cmds = self.driver.on_wake(now);
+                self.apply(el, cmds);
+            }
+            HostEvent::Sys => self.process_sys_events(),
+            #[cfg(feature = "tray")]
+            HostEvent::Tray(ev) => self.on_tray_event(el, ev),
+        }
+    }
+
+    fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        let Some(window) = self.window.clone() else {
+            return;
+        };
+        // Отравленный хост закрывается без вопроса и ничего больше не
+        // обрабатывает: egui после паники остаётся посреди прохода.
+        if self.driver.poisoned().is_some() {
+            if matches!(event, WindowEvent::CloseRequested) {
+                el.exit();
+            }
+            return;
+        }
+        let response = match self.egui_state.as_mut() {
+            Some(state) => state.on_window_event(&window, &event),
+            None => return,
+        };
+        let now = Instant::now();
+        match event {
+            WindowEvent::Resized(size) => self.on_resized(el, size.width, size.height),
+            WindowEvent::RedrawRequested => {
+                self.driver.pacer().set_broken(false, now);
+                self.paint(el);
+            }
+            WindowEvent::Focused(focused) => {
+                self.driver.state_mut().focused = focused;
+                let pacer = self.driver.pacer();
+                if focused {
+                    pacer.set_broken(false, now);
+                }
+                pacer.set_focused(focused, now);
+                self.driver.request_frame(now);
+            }
+            WindowEvent::Moved(_) => self.sync_monitor(false),
+            WindowEvent::ScaleFactorChanged { .. } => {
+                self.sync_monitor(false);
+                self.driver.request_frame(now);
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.last_cursor = Some(position);
+                if response.repaint {
+                    self.driver.request_frame(now);
+                }
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.last_cursor = None;
+                if response.repaint {
+                    self.driver.request_frame(now);
+                }
+            }
+            WindowEvent::CloseRequested => self.request_close(el),
+            _ => {
+                if response.repaint {
+                    self.driver.request_frame(now);
+                }
+            }
+        }
+    }
+
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        if self.window.is_none() {
+            return;
+        }
+        let now = Instant::now();
+        let (next, cmds) = self.driver.about_to_wait(now);
+        self.apply(el, cmds);
+        if let Some(window) = self.window.clone() {
+            self.flush_background_output(&window);
+        }
+
+        // Холостое пробуждение по сроку: ни кадра, ни фоновой работы.
+        if std::mem::take(&mut self.probe.armed) {
+            let stats = self.driver.stats();
+            let idle = next != Next::Paint
+                && stats.frames == self.probe.frames
+                && stats.background_runs == self.probe.background_runs;
+            if idle {
+                self.driver.stats_mut().timer_wakes += 1;
+            }
+        }
+
+        if next == Next::Paint {
+            match self.window.as_ref() {
+                // Невидимому окну `RedrawRequested` не придёт.
+                Some(w) if w.is_visible() == Some(false) => self.paint(el),
+                Some(w) => w.request_redraw(),
+                None => {}
+            }
+        }
+        let flow = match self.driver.pacer_ref().deadline() {
+            Some(t) => ControlFlow::WaitUntil(t),
+            None => ControlFlow::Wait,
+        };
+        el.set_control_flow(flow);
+    }
+
+    fn exiting(&mut self, _el: &ActiveEventLoop) {
+        self.teardown();
+    }
+}
+
+// ------------------------------------------------------------ чистые функции
+
+/// Размер основного окна с учётом монитора: не больше монитора минус поля
+/// ([`SCREEN_MARGIN`]), но не меньше минимума. Без сведений о мониторе
+/// размер не ограничивается сверху. Перенос `compute_default_main_size` из
+/// E-NxT (`shell/src/event_loop.rs`).
+fn compute_default_main_size(want: Vec2, monitor: Option<Vec2>, min: Option<Vec2>) -> Vec2 {
+    let m = monitor.unwrap_or(Vec2::splat(f32::MAX));
+    let floor = min.unwrap_or(Vec2::ZERO);
+    vec2(
+        want.x.min(m.x - SCREEN_MARGIN).max(floor.x).max(1.0),
+        want.y.min(m.y - SCREEN_MARGIN).max(floor.y).max(1.0),
+    )
+}
+
+/// Левый верхний угол окна размера `win` (физические пиксели), центрированного
+/// на мониторе с позицией `mpos` и размером `msize`.
+fn centered_position(mpos: (i32, i32), msize: (u32, u32), win: (f64, f64)) -> (i32, i32) {
+    let x = mpos.0 + ((f64::from(msize.0) - win.0) / 2.0).round() as i32;
+    let y = mpos.1 + ((f64::from(msize.1) - win.1) / 2.0).round() as i32;
+    (x, y)
+}
+
+/// Центрирует окно на текущем мониторе для логического размера. Размер
+/// пересчитывается в физический по масштабу окна (внешний размер до
+/// применения `request_inner_size` ещё не обновился).
+fn center_window(window: &Window, logical_w: f64, logical_h: f64) {
+    let Some(monitor) = window.current_monitor() else {
+        return;
+    };
+    let scale = window.scale_factor();
+    let msize = monitor.size();
+    let mpos = monitor.position();
+    let (x, y) = centered_position(
+        (mpos.x, mpos.y),
+        (msize.width, msize.height),
+        (logical_w * scale, logical_h * scale),
+    );
+    window.set_outer_position(PhysicalPosition::new(x, y));
+}
+
+/// Интервал обновления по частоте монитора в миллигерцах; нулевая или
+/// отсутствующая частота — `None`.
+fn refresh_interval(millihertz: Option<u32>) -> Option<Duration> {
+    let mhz = millihertz.filter(|&m| m > 0)?;
+    Some(Duration::from_secs_f64(1000.0 / f64::from(mhz)))
+}
+
+fn to_winit_resize(dir: ResizeDir) -> ResizeDirection {
+    match dir {
+        ResizeDir::North => ResizeDirection::North,
+        ResizeDir::South => ResizeDirection::South,
+        ResizeDir::East => ResizeDirection::East,
+        ResizeDir::West => ResizeDirection::West,
+        ResizeDir::NorthEast => ResizeDirection::NorthEast,
+        ResizeDir::NorthWest => ResizeDirection::NorthWest,
+        ResizeDir::SouthEast => ResizeDirection::SouthEast,
+        ResizeDir::SouthWest => ResizeDirection::SouthWest,
+    }
+}
+
+/// События egui, снимающие «зависшее» нажатие после модального цикла ОС:
+/// отпускание основной кнопки в последней известной позиции; без позиции —
+/// `PointerGone`.
+fn release_events(pos: Option<Pos2>) -> Vec<egui::Event> {
+    match pos {
+        Some(pos) => vec![egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        }],
+        None => vec![egui::Event::PointerGone],
+    }
+}
+
+/// Иконка окна winit из `Icon`; битая иконка — без иконки.
+fn window_icon(icon: &Icon) -> Option<winit::window::Icon> {
+    winit::window::Icon::from_rgba(icon.rgba.clone(), icon.width, icon.height).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn main_size_keeps_want_on_a_huge_monitor() {
+        let s = compute_default_main_size(vec2(1200.0, 800.0), Some(vec2(3840.0, 2160.0)), None);
+        assert_eq!(s, vec2(1200.0, 800.0));
+    }
+
+    #[test]
+    fn main_size_shrinks_leaving_a_margin() {
+        let s = compute_default_main_size(vec2(1200.0, 800.0), Some(vec2(1024.0, 768.0)), None);
+        assert_eq!(s, vec2(1024.0 - SCREEN_MARGIN, 768.0 - SCREEN_MARGIN));
+    }
+
+    #[test]
+    fn main_size_never_goes_below_min() {
+        let s = compute_default_main_size(
+            vec2(1200.0, 800.0),
+            Some(vec2(800.0, 600.0)),
+            Some(vec2(850.0, 700.0)),
+        );
+        assert_eq!(s, vec2(850.0, 700.0));
+    }
+
+    #[test]
+    fn main_size_without_monitor_is_unbounded_and_without_min_positive() {
+        assert_eq!(
+            compute_default_main_size(vec2(1200.0, 800.0), None, None),
+            vec2(1200.0, 800.0)
+        );
+        // Крошечный монитор без минимума не даёт нулевого окна.
+        let s = compute_default_main_size(vec2(100.0, 100.0), Some(vec2(10.0, 10.0)), None);
+        assert_eq!(s, vec2(1.0, 1.0));
+    }
+
+    #[test]
+    fn centering_accounts_for_monitor_origin() {
+        assert_eq!(
+            centered_position((0, 0), (1920, 1080), (800.0, 600.0)),
+            (560, 240)
+        );
+        // Второй монитор слева от основного: отрицательное начало.
+        assert_eq!(
+            centered_position((-1920, 0), (1920, 1080), (800.0, 600.0)),
+            (-1360, 240)
+        );
+        // Окно больше монитора уходит в минус, но симметрично.
+        assert_eq!(
+            centered_position((0, 0), (1000, 1000), (1200.0, 1000.0)),
+            (-100, 0)
+        );
+    }
+
+    #[test]
+    fn refresh_from_millihertz() {
+        assert_eq!(
+            refresh_interval(Some(60_000)),
+            Some(Duration::from_secs_f64(1.0 / 60.0))
+        );
+        assert_eq!(
+            refresh_interval(Some(144_000)).map(|d| d.as_micros()),
+            Some(6944)
+        );
+        assert_eq!(refresh_interval(Some(0)), None);
+        assert_eq!(refresh_interval(None), None);
+    }
+
+    #[test]
+    fn resize_directions_map_one_to_one() {
+        use ResizeDir::*;
+        let all = [
+            (North, ResizeDirection::North),
+            (South, ResizeDirection::South),
+            (East, ResizeDirection::East),
+            (West, ResizeDirection::West),
+            (NorthEast, ResizeDirection::NorthEast),
+            (NorthWest, ResizeDirection::NorthWest),
+            (SouthEast, ResizeDirection::SouthEast),
+            (SouthWest, ResizeDirection::SouthWest),
+        ];
+        for (ours, theirs) in all {
+            assert_eq!(to_winit_resize(ours), theirs);
+        }
+    }
+
+    #[test]
+    fn release_after_modal_drag_uses_last_pointer() {
+        let ev = release_events(Some(Pos2::new(3.0, 4.0)));
+        assert!(matches!(
+            ev.as_slice(),
+            [egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                ..
+            }] if *pos == Pos2::new(3.0, 4.0)
+        ));
+        assert!(matches!(
+            release_events(None).as_slice(),
+            [egui::Event::PointerGone]
+        ));
+    }
+
+    #[test]
+    fn host_error_display_is_informative() {
+        let boot: HostError = HostError::Boot("нет GPU".into());
+        assert!(boot.to_string().contains("нет GPU"));
+        let p: HostError<u8> = HostError::Panicked {
+            message: "boom".into(),
+            app: Some(1),
+        };
+        assert!(p.to_string().contains("boom"));
+        assert!(HostError::<()>::AlreadyRan.to_string().contains("Host"));
+        let e: &dyn std::error::Error = &boot;
+        assert!(e.source().is_none());
+    }
+}
