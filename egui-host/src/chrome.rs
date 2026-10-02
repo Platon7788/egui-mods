@@ -20,7 +20,7 @@ use crate::ctl::{Frame, ResizeDir};
 const REST_DIM: f32 = 0.7;
 
 /// Внешний вид рамки: размеры и цвета заголовка и зон ресайза.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ChromeStyle {
     /// Высота полосы заголовка, точки.
     pub height: f32,
@@ -76,6 +76,7 @@ impl Default for ChromeStyle {
 }
 
 /// Параметры заголовка окна.
+#[derive(Clone, Copy)]
 pub struct TitleBar<'a> {
     /// Текст заголовка; не влезающий в полосу обрезается с «…».
     pub title: &'a str,
@@ -104,6 +105,9 @@ enum WinButton {
 /// движением на пустой части — `begin_drag()`, двойной клик по ней —
 /// `toggle_maximize()`. Кнопки перетаскивание не начинают. Возвращает отклик
 /// всей полосы (только hover).
+///
+/// Если заголовок кладут в `Panel::top`, контейнеру нужен `Frame::NONE`:
+/// отступы рамки по умолчанию дают двухцветный край вокруг полосы.
 pub fn title_bar(ui: &mut Ui, frame: &mut Frame, bar: &TitleBar<'_>) -> Response {
     let style = bar.style;
     let size = vec2(ui.available_width(), style.height);
@@ -280,6 +284,13 @@ fn draw_minimize(p: &Painter, c: Pos2, r: f32, stroke: Stroke) {
 /// лежит в слое `Foreground`, поэтому крайняя полоска перехватывает нажатие у
 /// виджетов под ней (например, у переноса окна по верху заголовка). При
 /// развёрнутом окне ничего не делает.
+///
+/// Вызывать нужно ПОСЛЕ остального содержимого кадра: курсор ставится через
+/// `set_cursor_icon`, где побеждает последняя запись.
+///
+/// Пока окно не развёрнуто, зона северо-восточного угла и верхние `edge` px
+/// перекрывают кнопку «закрыть»: нажатие там меняет размер, а не закрывает
+/// (так же в E-NxT и в нативных окнах Windows).
 pub fn resize_zones(ui: &mut Ui, frame: &mut Frame, window_rect: Rect, style: &ChromeStyle) {
     if frame.maximized() {
         return;
@@ -298,6 +309,8 @@ pub fn resize_zones(ui: &mut Ui, frame: &mut Frame, window_rect: Rect, style: &C
         .order(Order::Foreground)
         .fixed_pos(hit.min)
         .interactable(true)
+        // Зона ничего не рисует: fade_in только просил бы лишние перерисовки.
+        .fade_in(false)
         .show(&ctx, |ui| ui.allocate_rect(hit, Sense::drag()))
         .inner;
     if resp.is_pointer_button_down_on() && ctx.input(|i| i.pointer.primary_pressed()) {
@@ -574,6 +587,92 @@ mod tests {
             );
         }
         assert_eq!(press_on_zone(pos2(200., 150.), false), vec![]);
+    }
+
+    /// Курсор, который зона ставит при наведении на `p`.
+    fn cursor_on_zone(p: Pos2) -> egui::CursorIcon {
+        let (rig, style) = setup();
+        let mut frame = Frame::new(WindowState::default());
+        let win = rig.screen_rect();
+        let mut icon = egui::CursorIcon::Default;
+        for _ in 0..2 {
+            icon = rig
+                .frame(vec![Event::PointerMoved(p)], |ui| {
+                    resize_zones(ui, &mut frame, win, &style);
+                })
+                .cursor_icon();
+        }
+        icon
+    }
+
+    #[test]
+    fn resize_zone_sets_cursor_per_direction() {
+        use egui::CursorIcon as C;
+        let cases = [
+            (pos2(200., 2.), C::ResizeNorth),
+            (pos2(200., 298.), C::ResizeSouth),
+            (pos2(2., 150.), C::ResizeWest),
+            (pos2(398., 150.), C::ResizeEast),
+            (pos2(3., 3.), C::ResizeNorthWest),
+            (pos2(397., 3.), C::ResizeNorthEast),
+            (pos2(3., 297.), C::ResizeSouthWest),
+            (pos2(397., 297.), C::ResizeSouthEast),
+            (pos2(200., 150.), C::Default),
+        ];
+        for (p, icon) in cases {
+            assert_eq!(cursor_on_zone(p), icon, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn hover_animation_settles_to_idle() {
+        let (rig, style) = setup();
+        let mut frame = Frame::new(WindowState::default());
+        let bar = TitleBar {
+            title: "t",
+            icon: None,
+            style: &style,
+        };
+        bar_frame(&rig, &mut frame, &style, vec![]);
+        bar_frame(
+            &rig,
+            &mut frame,
+            &style,
+            vec![Event::PointerMoved(pos2(400. - 10., 10.))],
+        );
+        let out = rig.settle(30, |ui| {
+            title_bar(ui, &mut frame, &bar);
+        });
+        assert_eq!(out.repaint_delay(), std::time::Duration::MAX);
+    }
+
+    #[test]
+    fn pointer_resting_in_resize_zone_is_idle() {
+        let (rig, style) = setup();
+        let mut frame = Frame::new(WindowState::default());
+        let win = rig.screen_rect();
+        // Появление Area и её проход размеров вправе просить перерисовку (два
+        // кадра); дальше, без fade_in (~83 мс анимации), зона обязана молчать.
+        rig.frame(vec![Event::PointerMoved(pos2(2., 150.))], |ui| {
+            resize_zones(ui, &mut frame, win, &style);
+        });
+        for _ in 0..2 {
+            rig.frame(vec![], |ui| {
+                resize_zones(ui, &mut frame, win, &style);
+            });
+        }
+        let next = rig.frame(vec![], |ui| {
+            resize_zones(ui, &mut frame, win, &style);
+        });
+        assert_eq!(
+            next.repaint_delay(),
+            std::time::Duration::MAX,
+            "кадр после появления зоны"
+        );
+        let out = rig.settle(30, |ui| {
+            resize_zones(ui, &mut frame, win, &style);
+        });
+        assert_eq!(out.repaint_delay(), std::time::Duration::MAX);
     }
 
     #[test]
