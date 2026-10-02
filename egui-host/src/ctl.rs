@@ -50,13 +50,25 @@ pub(crate) enum Command {
 }
 
 /// Снимок состояния окна, доступный UI на время кадра.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub(crate) struct WindowState {
     pub focused: bool,
     pub maximized: bool,
     pub presence: Presence,
     pub gpu: GpuInfo,
     pub stats: HostStats,
+}
+
+impl Default for WindowState {
+    fn default() -> Self {
+        Self {
+            focused: false,
+            maximized: false,
+            presence: Presence::Focused,
+            gpu: GpuInfo::default(),
+            stats: HostStats::default(),
+        }
+    }
 }
 
 /// Управление окном из UI: чтение состояния и постановка команд.
@@ -108,7 +120,7 @@ impl WindowCtl {
         self.cmds.push(Command::Show);
     }
 
-    /// Восстанавливает окно после сворачивания.
+    /// Показывает окно, разворачивает его из свёрнутого состояния и даёт фокус.
     pub fn restore(&mut self) {
         self.cmds.push(Command::Restore);
     }
@@ -123,7 +135,8 @@ impl WindowCtl {
         self.cmds.push(Command::Minimize);
     }
 
-    /// Прячет окно в трей.
+    /// Прячет окно в трей. Без трея (или если иконку создать нельзя) — обычное
+    /// сворачивание.
     pub fn hide_to_tray(&mut self) {
         self.cmds.push(Command::HideToTray);
     }
@@ -146,12 +159,14 @@ impl WindowCtl {
         });
     }
 
-    /// Закрывает окно (с учётом политики трея).
+    /// Закрывает окно: запрос идёт через `CloseRequested` в
+    /// `HostApp::on_close_requested`, приложение может отложить закрытие
+    /// (`CloseDecision::Pending`) — тот же путь, что у Alt+F4.
     pub fn close(&mut self) {
         self.cmds.push(Command::Close);
     }
 
-    /// Завершает приложение независимо от трея; поглощает `close`.
+    /// Подтверждённый выход без вопроса, независимо от трея; поглощает `close`.
     pub fn exit(&mut self) {
         self.cmds.push(Command::Exit);
     }
@@ -306,6 +321,32 @@ mod tests {
     }
 
     #[test]
+    fn normalize_exact_cases() {
+        assert_eq!(normalize(vec![]), vec![]);
+        assert_eq!(
+            normalize(vec![Command::Close, Command::Exit]),
+            vec![Command::Exit]
+        );
+        assert_eq!(
+            normalize(vec![Command::Exit, Command::Exit]),
+            vec![Command::Exit]
+        );
+        let r = Command::ResizeTo {
+            size: vec2(1.0, 1.0),
+            center: false,
+        };
+        assert_eq!(
+            normalize(vec![
+                Command::Minimize,
+                r.clone(),
+                Command::Restore,
+                Command::Minimize
+            ]),
+            vec![r, Command::Restore, Command::Minimize]
+        );
+    }
+
+    #[test]
     fn two_toggles_collapse_to_one() {
         let out = normalize(vec![Command::ToggleMaximize, Command::ToggleMaximize]);
         assert_eq!(out, vec![Command::ToggleMaximize]);
@@ -316,6 +357,7 @@ mod tests {
         let out = normalize(vec![Command::Exit, Command::Minimize, Command::Close]);
         assert_eq!(out.last(), Some(&Command::Exit));
         assert!(!out.contains(&Command::Close), "Exit поглощает Close");
+        assert_eq!(out, vec![Command::Minimize, Command::Exit]);
     }
 
     #[test]
