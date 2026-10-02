@@ -223,6 +223,22 @@ impl Pacer {
         self.redraw_at = Some(self.redraw_at.map_or(at, |t| t.min(at)));
     }
 
+    /// Абсолютный срок, выданный `wake_after`. Видимое окно получает кадр в
+    /// этот момент; срок живёт в слоте `deferred`, поэтому при скрытии он
+    /// переходит в фоновую работу, а при показе снова становится кадром.
+    /// Скрытое окно кладёт срок сразу в `bg_at`. Сливается с более ранним.
+    pub fn request_deadline(&mut self, at: Instant) {
+        if self.poisoned {
+            return;
+        }
+        let slot = if self.is_not_painting() {
+            &mut self.bg_at
+        } else {
+            &mut self.deferred
+        };
+        *slot = Some(slot.map_or(at, |t| t.min(at)));
+    }
+
     /// Запросить срок фоновой работы (кадр не рисуется; для скрытого окна).
     pub fn request_background(&mut self, delay: Duration, now: Instant) {
         if self.poisoned {
@@ -238,12 +254,11 @@ impl Pacer {
     pub fn begin_paint(&mut self, now: Instant) {
         self.last_paint = Some(now);
         self.redraw_at = None;
-        // Отложенный кадр тоже не раньше пола от этого кадра.
-        if let Some(d) = self
-            .deferred
-            .and_then(|d| Some(d.max(now.checked_add(self.floor())?)))
-        {
-            self.deferred = Some(d);
+        // Отложенный срок — абсолютный: уже наступивший покрывается этим
+        // кадром, будущий остаётся как есть (take_due выдаёт его в свой час,
+        // темп держит сам срок, а не пол).
+        if self.deferred.is_some_and(|d| d <= now) {
+            self.deferred = None;
         }
     }
 
@@ -579,6 +594,57 @@ mod tests {
         assert!(!p.take_background_due(t + Duration::from_secs(20)));
         assert!(p.take_due(t + Duration::from_secs(10)));
         assert!(!p.take_due(t + Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn visible_wake_after_survives_hide() {
+        let t = Instant::now();
+        let mut p = painted(t);
+        p.request_deadline(t + 500 * MS);
+        p.set_minimized(true, t + 100 * MS);
+        assert!(!p.take_due(t + Duration::from_secs(1)));
+        assert_eq!(p.deadline(), Some(t + 500 * MS));
+        assert!(!p.take_background_due(t + 499 * MS));
+        assert!(p.take_background_due(t + 500 * MS));
+    }
+
+    #[test]
+    fn visible_wake_after_fires_a_frame_at_its_time() {
+        let t = Instant::now();
+        let mut p = painted(t);
+        p.request_deadline(t + 100 * MS);
+        assert_eq!(p.deadline(), Some(t + 100 * MS));
+        assert!(!p.take_due(t + 99 * MS));
+        assert!(p.take_due(t + 100 * MS));
+        assert!(!p.take_due(t + 100 * MS));
+    }
+
+    #[test]
+    fn request_deadline_merges_earliest_and_respects_poison_and_hidden() {
+        let t = Instant::now();
+        let mut p = painted(t);
+        p.request_deadline(t + 300 * MS);
+        p.request_deadline(t + 200 * MS);
+        p.request_deadline(t + 400 * MS);
+        assert_eq!(p.deadline(), Some(t + 200 * MS));
+        let mut h = painted(t);
+        h.set_minimized(true, t);
+        h.request_deadline(t + 50 * MS);
+        assert!(!h.take_due(t + MS * 60));
+        assert!(h.take_background_due(t + 50 * MS));
+        let mut x = painted(t);
+        x.poison();
+        x.request_deadline(t + MS);
+        assert_eq!(x.deadline(), None);
+    }
+
+    #[test]
+    fn painting_drops_a_covered_deferred_deadline() {
+        let t = Instant::now();
+        let mut p = painted(t);
+        p.request_deadline(t + 5 * MS);
+        p.begin_paint(t + 5 * MS);
+        assert_eq!(p.deadline(), None);
     }
 
     #[test]

@@ -53,6 +53,9 @@ pub(crate) struct Driver<A: HostApp> {
     background_pending: bool,
     poisoned: Option<String>,
     stats: HostStats,
+    /// Платформенный вывод фоновых запусков (буфер обмена, курсор и т. п.),
+    /// который Host применяет после прохода (`take_platform_output`).
+    platform_output: egui::PlatformOutput,
 }
 
 /// Выполняет `f`, превращая панику в текст сообщения.
@@ -101,6 +104,7 @@ impl<A: HostApp> Driver<A> {
             background_pending: false,
             poisoned: None,
             stats: HostStats::default(),
+            platform_output: egui::PlatformOutput::default(),
         }
     }
 
@@ -108,6 +112,9 @@ impl<A: HostApp> Driver<A> {
         tracing::error!(panic = %msg, "паника в приложении: хост отравлен");
         self.pacer.poison();
         self.poisoned = Some(msg);
+        // Отправители получают `Closed`, накопленное не доставляется.
+        self.wake.close();
+        drop(self.inbox.drain());
     }
 
     /// Состояние окна для `WindowCtl`/`Frame` с актуальными счётчиками.
@@ -130,6 +137,11 @@ impl<A: HostApp> Driver<A> {
 
     pub fn pacer(&mut self) -> &mut Pacer {
         &mut self.pacer
+    }
+
+    /// Pacer только для чтения.
+    pub fn pacer_ref(&self) -> &Pacer {
+        &self.pacer
     }
 
     #[cfg_attr(not(test), expect(dead_code, reason = "использует Host в задаче 10"))]
@@ -179,8 +191,8 @@ impl<A: HostApp> Driver<A> {
                 self.pacer.request(Duration::ZERO, now);
             }
             if let Some(at) = t.after {
-                let d = at.saturating_duration_since(now);
-                self.pacer.request(d, now);
+                // Абсолютный срок переживает скрытие окна.
+                self.pacer.request_deadline(at);
             }
         }
         cmds
@@ -227,6 +239,7 @@ impl<A: HostApp> Driver<A> {
         let mut cmds = ctl.take_commands();
         match r {
             Ok(out) => {
+                self.platform_output.append(out.platform_output);
                 map_viewport_commands(out.viewport_commands.values().flatten(), &mut cmds);
                 normalize(cmds)
             }
@@ -237,6 +250,12 @@ impl<A: HostApp> Driver<A> {
         }
     }
 
+    /// Забирает платформенный вывод фоновых запусков `background()`.
+    #[cfg_attr(not(test), expect(dead_code, reason = "применяет Host в задаче 10"))]
+    pub fn take_platform_output(&mut self) -> egui::PlatformOutput {
+        std::mem::take(&mut self.platform_output)
+    }
+
     /// Ввод или событие окна: нужен кадр.
     pub fn request_frame(&mut self, now: Instant) {
         self.pacer.request(Duration::ZERO, now);
@@ -244,15 +263,19 @@ impl<A: HostApp> Driver<A> {
 
     /// Рисует кадр UI. `None` — хост отравлен (или приложения нет).
     pub fn frame(&mut self, input: egui::RawInput, now: Instant) -> Option<FrameOut> {
-        if self.poisoned.is_some() || self.app.is_none() {
+        // Контракт HostApp::ui: скрытому окну (и окну с неисправным рендером)
+        // UI не строится.
+        if self.poisoned.is_some() || self.app.is_none() || self.pacer.is_not_painting() {
             return None;
         }
         self.pacer.begin_paint(now);
         let mut frame = Frame::new(self.snapshot());
         let app = self.app.as_mut()?;
         let ctx = &self.ctx;
+        // После паники в `run_ui` контекст egui остаётся посреди прохода и
+        // больше не запускается: это гарантирует отравление.
         let r = guarded(|| ctx.run_ui(input, |ui| app.ui(ui, &mut frame)));
-        let output = match r {
+        let mut output = match r {
             Ok(o) => o,
             Err(msg) => {
                 self.poison(msg);
@@ -269,6 +292,8 @@ impl<A: HostApp> Driver<A> {
         let anim = match guarded(|| app.animation()) {
             Ok(a) => a,
             Err(msg) => {
+                // Незабранные дельты текстур в debug-сборке роняют процесс.
+                output.textures_delta.clear();
                 self.poison(msg);
                 return None;
             }
@@ -310,6 +335,9 @@ impl<A: HostApp> Driver<A> {
         if let Some(app) = self.app.as_mut() {
             if let Err(msg) = guarded(|| app.on_exit()) {
                 tracing::error!(panic = %msg, "паника в on_exit");
+                if self.poisoned.is_none() {
+                    self.poisoned = Some(msg);
+                }
             }
         }
         self.app.take()
@@ -340,6 +368,9 @@ mod tests {
         title: bool,
         panic_msg: bool,
         panic_bg: bool,
+        panic_anim: bool,
+        panic_exit: bool,
+        bg_copy: bool,
         pending_close: bool,
         exited: bool,
         saw_focus: Option<bool>,
@@ -364,8 +395,11 @@ mod tests {
                 std::panic::panic_any(String::from("msg-boom"));
             }
         }
-        fn background(&mut self, _: &egui::Context, _: &mut WindowCtl) {
+        fn background(&mut self, c: &egui::Context, _: &mut WindowCtl) {
             self.bg += 1;
+            if self.bg_copy {
+                c.copy_text("x".into());
+            }
             if self.panic_bg {
                 std::panic::panic_any(7_u8);
             }
@@ -379,6 +413,15 @@ mod tests {
         }
         fn on_exit(&mut self) {
             self.exited = true;
+            if self.panic_exit {
+                panic!("exit-boom");
+            }
+        }
+        fn animation(&self) -> Option<Duration> {
+            if self.panic_anim {
+                panic!("anim-boom");
+            }
+            None
         }
     }
 
@@ -472,5 +515,60 @@ mod tests {
         let app = d.exit().unwrap();
         assert!(app.exited);
         assert!(tx.send(1).is_err(), "после выхода send отказывает");
+    }
+
+    #[test]
+    fn animation_panic_does_not_abort_on_unapplied_textures() {
+        let (mut d, _tx, now) = driver(App {
+            panic_anim: true,
+            ..App::default()
+        });
+        assert!(d.frame(egui::RawInput::default(), now).is_none());
+        assert_eq!(d.poisoned(), Some("anim-boom"));
+    }
+
+    #[test]
+    fn poison_closes_the_channel() {
+        let (mut d, tx, now) = driver(App {
+            panic_msg: true,
+            ..App::default()
+        });
+        tx.send(1).unwrap();
+        let _ = d.on_wake(now);
+        assert!(d.poisoned().is_some());
+        assert!(tx.send(2).is_err());
+    }
+
+    #[test]
+    fn on_exit_panic_is_recorded() {
+        let (mut d, _tx, _now) = driver(App {
+            panic_exit: true,
+            ..App::default()
+        });
+        assert!(d.exit().is_some());
+        assert_eq!(d.poisoned(), Some("exit-boom"));
+    }
+
+    #[test]
+    fn hidden_window_never_runs_ui() {
+        let (mut d, _tx, now) = driver(App::default());
+        d.pacer().set_minimized(true, now);
+        assert!(d.frame(egui::RawInput::default(), now).is_none());
+        assert_eq!(d.app().unwrap().saw_focus, None);
+        assert_eq!(d.stats().frames, 0);
+    }
+
+    #[test]
+    fn background_platform_output_is_kept_for_the_host() {
+        let (mut d, _tx, now) = driver(App {
+            bg_copy: true,
+            ..App::default()
+        });
+        d.pacer().set_minimized(true, now);
+        d.background_pending = true;
+        let _ = d.about_to_wait(now);
+        let out = d.take_platform_output();
+        assert!(!out.commands.is_empty());
+        assert!(d.take_platform_output().commands.is_empty());
     }
 }

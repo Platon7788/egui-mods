@@ -146,7 +146,7 @@ impl WakeState {
 
     /// Решение о выходе: дальнейшие `send` возвращают `Err(Closed)`.
     #[cfg_attr(
-        not(test),
+        not(any(test, feature = "testing")),
         expect(dead_code, reason = "вызывается Driver::exit, а он — Host в задаче 10")
     )]
     pub(crate) fn close(&self) {

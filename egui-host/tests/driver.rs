@@ -1,5 +1,5 @@
 #![cfg(feature = "testing")]
-use egui_host::{CloseDecision, Frame, HostApp, Published, WindowCtl, testing::Harness};
+use egui_host::{CloseDecision, Frame, HostApp, Published, Waker, WindowCtl, testing::Harness};
 use std::time::Duration;
 
 const S: Duration = Duration::from_secs(1);
@@ -12,12 +12,15 @@ struct Probe {
     value: Option<Published<u32>>,
     shown: u32,
     panic: bool,
+    ui_calls: u32,
+    rearm: Option<Waker>,
 }
 
 impl HostApp for Probe {
     type Msg = u32;
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut Frame) {
-        if self.panic {
+        self.ui_calls += 1;
+        if std::mem::take(&mut self.panic) {
             panic!("boom");
         }
         if let Some(p) = &self.value {
@@ -30,6 +33,9 @@ impl HostApp for Probe {
     }
     fn background(&mut self, _c: &egui::Context, _w: &mut WindowCtl) {
         self.bg += 1;
+        if let Some(w) = &self.rearm {
+            w.wake_after(Duration::from_millis(250));
+        }
     }
     fn animation(&self) -> Option<Duration> {
         self.anim
@@ -45,6 +51,7 @@ fn idle() -> Harness<Probe> {
 #[test] // K1
 fn idle_focused_and_background_paint_nothing() {
     let mut h = idle();
+    assert!(h.frames() > 0, "прогрев нарисовал кадры");
     let f = h.frames();
     h.advance(10 * S);
     assert_eq!(h.frames(), f);
@@ -71,7 +78,7 @@ fn minimized_paints_nothing_but_handles_messages() {
 #[test] // K3
 fn restore_paints_exactly_once() {
     let mut h = idle();
-    h.minimize(true);
+    h.minimize_like_windows();
     h.waker().wake();
     h.advance(S);
     let f = h.frames();
@@ -146,9 +153,35 @@ fn panic_in_ui_stops_painting() {
     h.advance(S);
     assert!(h.poisoned().unwrap().contains("boom"));
     let f = h.frames();
+    let calls = h.app().ui_calls;
+    assert_eq!(calls, 1);
     h.input(vec![egui::Event::PointerMoved(egui::pos2(1.0, 1.0))]);
     h.advance(S);
     assert_eq!(h.frames(), f);
+    assert_eq!(h.app().ui_calls, calls, "ui после отравления не зовётся");
+}
+
+#[test] // I1
+fn wake_posted_by_background_is_not_lost() {
+    let mut h = Harness::<Probe>::new(|_, w, _| Probe {
+        rearm: Some(w),
+        ..Default::default()
+    });
+    h.advance(S);
+    h.minimize(true);
+    h.waker().wake_after(Duration::from_millis(250));
+    h.advance(S);
+    assert_eq!(h.app().bg, 4);
+}
+
+#[test] // I2
+fn visible_wake_after_survives_hide() {
+    let mut h = idle();
+    h.waker().wake_after(Duration::from_millis(500));
+    h.advance(Duration::from_millis(100));
+    h.minimize(true);
+    h.advance(S);
+    assert_eq!(h.app().bg, 1);
 }
 
 #[test]

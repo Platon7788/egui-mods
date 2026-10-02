@@ -168,6 +168,12 @@ impl<A: HostApp> Harness<A> {
                     }
                 }
                 Next::Sleep(deadline) => {
+                    // Пробуждение, отправленное самим приложением во время
+                    // прохода, обрабатываем сразу, а не при следующем advance.
+                    if self.posted.load(Ordering::Acquire) {
+                        deadline_wake = false;
+                        continue;
+                    }
                     if deadline_wake && !ran_background {
                         self.timer_wakes += 1;
                     }
@@ -221,6 +227,13 @@ impl<A: HostApp> Harness<A> {
         self.sync();
     }
 
+    /// Сворачивание так, как его видит Windows: потеря фокуса, затем
+    /// `Resized(0, 0)`.
+    pub fn minimize_like_windows(&mut self) {
+        self.set_focused(false);
+        self.minimize(true);
+    }
+
     /// Восстановление окна с тем же размером: `Resized(тот же)` и
     /// `Focused(true)` дают ровно один кадр.
     pub fn restore_same_size(&mut self) {
@@ -242,8 +255,8 @@ impl<A: HostApp> Harness<A> {
     }
 
     /// Минимальный интервал между кадрами при текущем присутствии.
-    pub fn floor(&mut self) -> Duration {
-        self.driver.pacer().floor()
+    pub fn floor(&self) -> Duration {
+        self.driver.pacer_ref().floor()
     }
 
     /// Сколько кадров нарисовано.
