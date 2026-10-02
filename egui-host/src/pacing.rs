@@ -1,0 +1,465 @@
+//! Политика темпа кадров — *когда* хост рисует. Не зависит от winit/wgpu,
+//! поэтому тестируется модульными тестами.
+//!
+//! Цикл событийный: кадр рисуется, только если его кто-то запросил (ввод,
+//! собственный `repaint_delay` egui, пробуждение из фонового потока). Pacer
+//! решает лишь, как скоро кадр может состояться:
+//!
+//! | presence     | темп                                                      |
+//! |--------------|-----------------------------------------------------------|
+//! | `Focused`    | частота монитора — реальный темп задаёт vsync (`Fifo`);   |
+//! |              | пол здесь — страховка в ¾ интервала                       |
+//! | `Background` | не чаще `background_interval` (~30 fps): живые данные и   |
+//! |              | анимации двигаются, но медленнее                          |
+//! | `Hidden`     | никогда: свёрнуто, в трее или сессия заблокирована;       |
+//! |              | запросы запоминаются, при показе рисуется один кадр       |
+//! | `Broken`     | никогда: рендер неисправен; выход — один кадр             |
+//!
+//! Простой (`repaint_delay == MAX`, ничего не анимируется) паркуется в любом
+//! состоянии — таймера «сердцебиения» нет. Отдельный срок фоновой работы
+//! (`request_background`) срабатывает и у скрытого окна, но кадр не рисует.
+
+use std::time::{Duration, Instant};
+
+use crate::config::PacingConfig;
+use crate::info::Presence;
+
+/// Интервал обновления, пока монитор его не сообщил (60 Гц).
+const FALLBACK_REFRESH: Duration = Duration::from_micros(16_667);
+
+/// Политика темпа кадров.
+#[derive(Debug)]
+#[allow(dead_code, reason = "используется Driver в задаче 5")]
+pub(crate) struct Pacer {
+    /// Интервал обновления монитора, на котором стоит окно.
+    refresh: Duration,
+    /// Самый медленный темп видимого окна без фокуса.
+    background: Duration,
+    focused: bool,
+    /// Свёрнуто (`Resized(0, 0)`).
+    minimized: bool,
+    in_tray: bool,
+    /// Блокировка сессии или выключенный дисплей.
+    session_hidden: bool,
+    /// Рендер неисправен — кадры не рисуются.
+    broken: bool,
+    /// Отравлен: ничего больше не планировать.
+    poisoned: bool,
+    /// Когда рисовать следующий кадр. `None` — парковка до события.
+    redraw_at: Option<Instant>,
+    /// Срок фоновой работы (кадр не рисуется).
+    bg_at: Option<Instant>,
+    /// Начало последнего кадра; от него отсчитываются полы.
+    last_paint: Option<Instant>,
+    /// Кадр запрошен, пока окно не рисовало, — нарисовать один при показе.
+    pending_while_hidden: bool,
+}
+
+#[allow(dead_code, reason = "используется Driver в задаче 5")]
+impl Pacer {
+    /// Новый Pacer: окно в фокусе, ничего не запланировано.
+    #[must_use]
+    pub fn new(cfg: &PacingConfig) -> Self {
+        Self {
+            refresh: FALLBACK_REFRESH,
+            background: cfg.background_interval,
+            focused: true,
+            minimized: false,
+            in_tray: false,
+            session_hidden: false,
+            broken: false,
+            poisoned: false,
+            redraw_at: None,
+            bg_at: None,
+            last_paint: None,
+            pending_while_hidden: false,
+        }
+    }
+
+    /// Текущее присутствие: `Broken` > `Hidden` > `Focused` > `Background`.
+    #[must_use]
+    pub fn presence(&self) -> Presence {
+        if self.broken {
+            Presence::Broken
+        } else if self.minimized || self.in_tray || self.session_hidden {
+            Presence::Hidden
+        } else if self.focused {
+            Presence::Focused
+        } else {
+            Presence::Background
+        }
+    }
+
+    /// Окно скрыто (`Hidden`).
+    #[must_use]
+    pub fn is_hidden(&self) -> bool {
+        self.presence() == Presence::Hidden
+    }
+
+    /// Окно не рисует кадры (`Hidden` или `Broken`).
+    fn is_not_painting(&self) -> bool {
+        matches!(self.presence(), Presence::Hidden | Presence::Broken)
+    }
+
+    /// Интервал обновления монитора (из `refresh_rate_millihertz`). Бессмысленные
+    /// значения игнорируются: битый EDID не должен ни стопорить, ни топить цикл.
+    pub fn set_refresh(&mut self, interval: Duration) {
+        if (Duration::from_millis(2)..=Duration::from_millis(100)).contains(&interval) {
+            self.refresh = interval;
+        }
+    }
+
+    /// Текущий интервал обновления монитора.
+    #[must_use]
+    pub fn refresh(&self) -> Duration {
+        self.refresh
+    }
+
+    /// Фокус окна изменился.
+    pub fn set_focused(&mut self, v: bool, now: Instant) {
+        self.update(now, |p| p.focused = v);
+    }
+
+    /// Окно свёрнуто / развёрнуто.
+    pub fn set_minimized(&mut self, v: bool, now: Instant) {
+        self.update(now, |p| p.minimized = v);
+    }
+
+    /// Окно убрано в трей / показано.
+    pub fn set_in_tray(&mut self, v: bool, now: Instant) {
+        self.update(now, |p| p.in_tray = v);
+    }
+
+    /// Сессия заблокирована или дисплей выключен / снова доступны.
+    pub fn set_session_hidden(&mut self, v: bool, now: Instant) {
+        self.update(now, |p| p.session_hidden = v);
+    }
+
+    /// Рендер неисправен / восстановлен.
+    pub fn set_broken(&mut self, v: bool, now: Instant) {
+        self.update(now, |p| p.broken = v);
+    }
+
+    /// Отравить Pacer: больше ничего не планировать.
+    pub fn poison(&mut self) {
+        self.poisoned = true;
+        self.redraw_at = None;
+        self.bg_at = None;
+    }
+
+    /// Применить смену присутствия. Переход в «не рисует» сбрасывает расписание
+    /// (запомнив его); возврат рисует один кадр, чтобы окно не показало
+    /// устаревшее содержимое.
+    fn update(&mut self, now: Instant, change: impl FnOnce(&mut Self)) {
+        let was = self.is_not_painting();
+        change(self);
+        match (was, self.is_not_painting()) {
+            (false, true) => {
+                self.pending_while_hidden |= self.redraw_at.take().is_some();
+            }
+            (true, false) => {
+                self.pending_while_hidden = false;
+                self.request(Duration::ZERO, now);
+            }
+            _ => {}
+        }
+    }
+
+    /// Минимальный интервал между началами кадров в текущем присутствии.
+    #[must_use]
+    pub fn floor(&self) -> Duration {
+        match self.presence() {
+            // ¾ интервала: стационарный темп держит vsync, запас не даёт
+            // дрожащему пробуждению пропустить целый vblank.
+            Presence::Focused => self.refresh * 3 / 4,
+            Presence::Background => self.background.max(self.refresh),
+            Presence::Hidden | Presence::Broken => Duration::MAX,
+        }
+    }
+
+    /// Ожидаемая длительность кадра для `predicted_dt` egui.
+    #[must_use]
+    pub fn predicted_dt(&self) -> Duration {
+        match self.presence() {
+            Presence::Background => self.background.max(self.refresh),
+            _ => self.refresh,
+        }
+    }
+
+    /// Запросить кадр через `delay` (`ZERO` — как только позволит пол,
+    /// `MAX` — egui простаивает, ничего не делать). Сливается с более ранним.
+    pub fn request(&mut self, delay: Duration, now: Instant) {
+        if self.poisoned {
+            return;
+        }
+        // Задержка, переполняющая `Instant` (egui шлёт `MAX - predicted_dt`),
+        // означает «никогда», как и `MAX`.
+        let Some(mut at) = now.checked_add(delay) else {
+            return;
+        };
+        if self.is_not_painting() {
+            self.pending_while_hidden = true;
+            return;
+        }
+        if let Some(last) = self.last_paint {
+            at = at.max(last + self.floor());
+        }
+        self.redraw_at = Some(self.redraw_at.map_or(at, |t| t.min(at)));
+    }
+
+    /// Запросить срок фоновой работы (кадр не рисуется; для скрытого окна).
+    pub fn request_background(&mut self, delay: Duration, now: Instant) {
+        if self.poisoned {
+            return;
+        }
+        let Some(at) = now.checked_add(delay) else {
+            return;
+        };
+        self.bg_at = Some(self.bg_at.map_or(at, |t| t.min(at)));
+    }
+
+    /// Кадр начинается: отметить его и потребить расписание.
+    pub fn begin_paint(&mut self, now: Instant) {
+        self.last_paint = Some(now);
+        self.redraw_at = None;
+    }
+
+    /// После кадра: запланировать продолжение, которое просил egui, либо
+    /// темп анимации хоста (`animation` — период непрерывной анимации).
+    pub fn end_paint(&mut self, egui_delay: Duration, animation: Option<Duration>, now: Instant) {
+        let delay = match animation {
+            Some(d) => d.min(egui_delay),
+            None => egui_delay,
+        };
+        self.request(delay, now);
+    }
+
+    /// Цикл засыпает: `true` — рисовать сейчас (срок потребляется). Иначе спать
+    /// до [`Self::deadline`] или парковаться при `None`.
+    pub fn take_due(&mut self, now: Instant) -> bool {
+        if self.redraw_at.is_some_and(|t| now >= t) {
+            self.redraw_at = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Пора выполнить фоновую работу (срок потребляется).
+    pub fn take_background_due(&mut self, now: Instant) -> bool {
+        if self.bg_at.is_some_and(|t| now >= t) {
+            self.bg_at = None;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Ближайший срок: кадр или фоновая работа.
+    #[must_use]
+    pub fn deadline(&self) -> Option<Instant> {
+        match (self.redraw_at, self.bg_at) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::config::PacingConfig;
+    use crate::info::Presence;
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    const MS: Duration = Duration::from_millis(1);
+
+    fn cfg() -> PacingConfig {
+        PacingConfig::default()
+    }
+
+    fn painted(now: Instant) -> Pacer {
+        let mut p = Pacer::new(&cfg());
+        p.begin_paint(now);
+        p
+    }
+
+    #[test]
+    fn idle_parks_with_no_deadline() {
+        let t = Instant::now();
+        let mut p = painted(t);
+        p.end_paint(Duration::MAX, None, t);
+        assert_eq!(p.deadline(), None);
+        assert!(!p.take_due(t + Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn focused_follows_the_monitor_not_a_fixed_60() {
+        let t = Instant::now();
+        let mut p = painted(t);
+        p.set_refresh(Duration::from_micros(6_944)); // 144 Гц
+        p.end_paint(Duration::ZERO, Some(Duration::ZERO), t);
+        let gap = p.deadline().unwrap() - t;
+        assert!(gap < Duration::from_micros(6_944), "{gap:?}");
+        assert!(gap > 4 * MS, "{gap:?}");
+    }
+
+    #[test]
+    fn background_is_slower_but_never_frozen() {
+        let t = Instant::now();
+        let mut p = painted(t);
+        p.set_focused(false, t);
+        p.end_paint(Duration::ZERO, Some(Duration::ZERO), t);
+        assert_eq!(p.deadline(), Some(t + cfg().background_interval));
+    }
+
+    #[test]
+    fn hidden_never_schedules_and_paints_once_on_show() {
+        let t = Instant::now();
+        let mut p = painted(t);
+        p.set_minimized(true, t);
+        for i in 0..100 {
+            p.request(Duration::ZERO, t + i * MS);
+            p.end_paint(Duration::ZERO, Some(Duration::ZERO), t + i * MS);
+        }
+        assert_eq!(p.deadline(), None, "no frame while minimised");
+        let shown = t + Duration::from_secs(5);
+        p.set_minimized(false, shown);
+        assert!(p.take_due(shown));
+        assert!(!p.take_due(shown), "exactly one frame");
+    }
+
+    #[test]
+    fn showing_paints_even_when_nothing_was_pending() {
+        let t = Instant::now();
+        let mut p = painted(t);
+        p.set_in_tray(true, t);
+        p.set_in_tray(false, t + MS);
+        assert!(p.deadline().is_some());
+    }
+
+    #[test]
+    fn huge_delay_is_treated_as_idle_not_now() {
+        let t = Instant::now();
+        let huge = Duration::MAX - 16 * MS;
+        let mut p = painted(t);
+        p.request(huge, t);
+        assert_eq!(p.deadline(), None);
+
+        p.set_minimized(true, t);
+        p.request(huge, t);
+        let shown = t + Duration::from_secs(5);
+        p.set_minimized(false, shown);
+        assert!(p.take_due(shown));
+        assert!(!p.take_due(shown), "exactly one frame");
+    }
+
+    #[test]
+    fn occluded_surface_does_not_spin() {
+        let t = Instant::now();
+        let mut p = painted(t);
+        p.set_session_hidden(true, t);
+        p.request(Duration::ZERO, t);
+        assert!(!p.take_due(t + Duration::from_secs(1)));
+        p.set_session_hidden(false, t + Duration::from_secs(1));
+        assert!(p.deadline().is_some());
+    }
+
+    #[test]
+    fn delayed_request_is_honoured_and_merged_with_earlier_one() {
+        let t = Instant::now();
+        let mut p = painted(t);
+        p.request(500 * MS, t + 20 * MS);
+        p.request(200 * MS, t + 20 * MS);
+        assert_eq!(p.deadline(), Some(t + 220 * MS));
+    }
+
+    #[test]
+    fn input_burst_is_capped_by_the_floor() {
+        let t = Instant::now();
+        let mut p = painted(t);
+        // Мышь 1 кГц: 10 событий за кадр → один срок.
+        for i in 0..10 {
+            p.request(Duration::ZERO, t + i * MS / 2);
+        }
+        assert_eq!(p.deadline(), Some(t + p.floor()));
+    }
+
+    #[test]
+    fn bogus_refresh_rates_are_ignored() {
+        let mut p = Pacer::new(&cfg());
+        p.set_refresh(Duration::ZERO);
+        p.set_refresh(Duration::from_secs(1));
+        assert_eq!(p.floor(), Duration::from_micros(16_667) * 3 / 4);
+    }
+
+    #[test]
+    fn animation_every_paces_continuous_frames() {
+        let t = Instant::now();
+        let mut p = Pacer::new(&cfg());
+        p.begin_paint(t);
+        p.end_paint(Duration::MAX, Some(100 * MS), t);
+        assert_eq!(p.deadline(), Some(t + 100 * MS));
+    }
+
+    #[test]
+    fn background_deadline_fires_while_hidden() {
+        let t = Instant::now();
+        let mut p = Pacer::new(&cfg());
+        p.begin_paint(t);
+        p.set_minimized(true, t);
+        p.request_background(250 * MS, t);
+        assert_eq!(p.deadline(), Some(t + 250 * MS));
+        assert!(!p.take_background_due(t + 249 * MS));
+        assert!(p.take_background_due(t + 250 * MS));
+        assert_eq!(p.deadline(), None);
+        assert!(!p.take_due(t + 250 * MS), "фон не рисует кадр");
+    }
+
+    #[test]
+    fn broken_ignores_requests_until_cleared() {
+        let t = Instant::now();
+        let mut p = Pacer::new(&cfg());
+        p.begin_paint(t);
+        p.set_broken(true, t);
+        assert_eq!(p.presence(), Presence::Broken);
+        p.request(Duration::ZERO, t);
+        p.end_paint(Duration::ZERO, Some(MS), t);
+        assert_eq!(p.deadline(), None);
+        p.set_broken(false, t + MS);
+        assert!(p.deadline().is_some(), "выход из Broken — один кадр");
+    }
+
+    #[test]
+    fn poisoned_never_schedules_again() {
+        let t = Instant::now();
+        let mut p = Pacer::new(&cfg());
+        p.poison();
+        p.request(Duration::ZERO, t);
+        p.request_background(MS, t);
+        p.set_minimized(true, t);
+        p.set_minimized(false, t);
+        assert_eq!(p.deadline(), None);
+    }
+
+    #[test]
+    fn session_lock_hides() {
+        let t = Instant::now();
+        let mut p = Pacer::new(&cfg());
+        p.set_session_hidden(true, t);
+        assert!(p.is_hidden());
+        p.request(Duration::ZERO, t);
+        assert_eq!(p.deadline(), None);
+    }
+
+    #[test]
+    fn predicted_dt_follows_presence() {
+        let t = Instant::now();
+        let mut p = Pacer::new(&cfg());
+        p.set_refresh(Duration::from_micros(6_944));
+        assert_eq!(p.predicted_dt(), Duration::from_micros(6_944));
+        p.set_focused(false, t);
+        assert_eq!(p.predicted_dt(), Duration::from_micros(33_333));
+    }
+}

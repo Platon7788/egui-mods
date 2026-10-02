@@ -4,6 +4,7 @@
 
 mod config;
 mod info;
+mod pacing;
 
 pub use config::{
     ChromeConfig, GpuConfig, GpuPower, HostConfig, Icon, IconError, PacingConfig, TrayConfig,
