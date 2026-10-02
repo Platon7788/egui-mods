@@ -50,6 +50,9 @@ pub(crate) struct WakeState {
     /// Сколько сообщений реально отправлено транспортом (для статистики).
     posts: AtomicU64,
     transport: Transport,
+    /// Тестовый перехват между сбросом `posted` и чтением `now`/срока в `take`.
+    #[cfg(test)]
+    between: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 /// Что накопилось с прошлого `take`.
@@ -85,6 +88,8 @@ impl WakeState {
             closed: AtomicBool::new(false),
             posts: AtomicU64::new(0),
             transport,
+            #[cfg(test)]
+            between: Mutex::new(None),
         })
     }
 
@@ -96,6 +101,10 @@ impl WakeState {
         // над `posted`, поэтому синхронизируются; см. модульную документацию.
         // Свапы ниже с AcqRel забирают записи, сделанные до `post`.
         self.posted.swap(false, Ordering::AcqRel);
+        #[cfg(test)]
+        if let Some(hook) = lock(&self.between).take() {
+            hook();
+        }
         let now = self.now.swap(false, Ordering::AcqRel);
         let ns = self.after_ns.swap(NO_DEADLINE, Ordering::AcqRel);
         let after = if ns == NO_DEADLINE {
@@ -110,6 +119,12 @@ impl WakeState {
     pub(crate) fn close(&self) {
         // Release: отправитель с Acquire увидит закрытие.
         self.closed.store(true, Ordering::Release);
+    }
+
+    /// Тест: однократный перехват между сбросом `posted` и чтением в `take`.
+    #[cfg(test)]
+    fn set_between(&self, hook: impl FnOnce() + Send + 'static) {
+        *lock(&self.between) = Some(Box::new(hook));
     }
 
     /// Сколько сообщений отправлено транспортом.
@@ -594,7 +609,52 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_wakes_are_never_lost() {
+    fn wake_between_reset_and_read_is_not_lost() {
+        let (s, posts) = state();
+        let w = waker(&s);
+        w.wake(); // posted == true, now == true
+        let w2 = w.clone();
+        s.set_between(move || w2.wake());
+        let t = s.take();
+        let mut observed = t.now;
+        if !observed {
+            // Пробуждение не попало в этот take — обязан быть новый пост.
+            assert_eq!(posts.load(Ordering::Relaxed), 2, "пробуждение потеряно");
+            observed = s.take().now;
+        }
+        assert!(observed, "пробуждение между сбросом и чтением потеряно");
+        let last = s.take();
+        assert!(
+            !last.now && last.after.is_none(),
+            "в состоянии остался мусор"
+        );
+    }
+
+    #[test]
+    fn wake_after_between_reset_and_read_is_not_lost() {
+        let (s, posts) = state();
+        let w = waker(&s);
+        w.wake();
+        let w2 = w.clone();
+        s.set_between(move || w2.wake_after(Duration::from_secs(5)));
+        let mut observed = s.take().after.is_some();
+        if !observed {
+            assert_eq!(posts.load(Ordering::Relaxed), 2, "срок потерян");
+            observed = s.take().after.is_some();
+        }
+        assert!(observed, "срок между сбросом и чтением потерян");
+        let last = s.take();
+        assert!(
+            !last.now && last.after.is_none(),
+            "в состоянии остался мусор"
+        );
+    }
+
+    /// Дымовой тест: гонку детерминированно НЕ ловит (окно слишком узкое);
+    /// порядок `take` проверяют `wake_between_reset_and_read_is_not_lost` и
+    /// `wake_after_between_reset_and_read_is_not_lost`.
+    #[test]
+    fn concurrent_wakes_smoke() {
         use std::sync::atomic::AtomicUsize;
         use std::time::Instant;
 
