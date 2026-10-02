@@ -1,0 +1,112 @@
+# Переход на egui-host
+
+Пути ниже — относительно корня репозитория потребителя (`E-NxT/`, `VectRE/`,
+`Vectcore/`); номера строк не указаны намеренно. Общие правила для всех трёх
+приложений:
+
+- **Удалить свой код трея.** `egui-host` владеет процессными обработчиками
+  `TrayIconEvent` и `MenuEvent` (`OnceCell` в `tray-icon` / `muda`): второй
+  `set_event_handler` или опрос `receiver()` конфликтует с ним (чужое событие
+  до установки фиксирует обработчик как `None`). Значки и меню `muda` до
+  `Host::new` не создавать. Трей настраивается `HostConfig::tray(TrayConfig)`,
+  события приходят как «показать» / «выйти» без участия приложения.
+- **Удалить свой цикл событий, темп кадров, GPU и рамку:** их заменяют `Host`,
+  `Pacer` внутри хоста, `render` внутри хоста и модуль `egui_host::chrome`.
+- Любая передача данных из потока в UI — через `Waker` / `Sender` /
+  `Published` / `Interest`, **не через голый `Arc<Mutex<T>>`** (см. README,
+  «Правило пробуждения»).
+- Приложение реализует `HostApp`; `Host::new()` — один раз, до создания окна,
+  чтобы `waker()` и `sender()` можно было раздать потокам заранее.
+- После перехода — замер CPU (README, «Замер CPU») для фокуса, фона и
+  свёрнутого окна: ожидание ≈ 0 % в простое.
+
+---
+
+## E-NxT
+
+| Было | Стало |
+|------|-------|
+| `crates/shell/src/event_loop.rs` (цикл winit, `UserEvent`) | `Host::new` + `Host::run(config, create)` |
+| `crates/shell/src/gpu.rs` (wgpu, выбор адаптера) | внутри хоста: DX12 → WARP, `GpuConfig` (`LowPower` по умолчанию), `GpuInfo` в `CreationContext::gpu` |
+| `crates/shell/src/pacing.rs` (Focused / Background / Hidden) | внутри хоста: `Pacer`; тот же набор presence + `Broken`, `HostApp::animation()` |
+| `crates/shell/src/tray.rs` (`set_event_handler`, значок) | `HostConfig::tray(TrayConfig)`; код трея удалить |
+| `crates/shell/src/chrome/` (`titlebar.rs`, `resize.rs`, `win32.rs`) | `egui_host::chrome::{title_bar, resize_zones, ChromeStyle}`, `ChromeConfig` для DWM |
+| `App` | `impl HostApp for App` (`ui`, `on_message`, `background`, `animation`, `on_close_requested`, `on_exit`) |
+| `UserEvent::Repaint` из лицензии / движка (`event_loop.rs`) | `Waker::wake()` для «перерисуй»; данные — `Sender<Msg>` → `on_message` |
+| `LogRing::arm_wake` (`crates/shell/src/logs.rs`, `console.rs`) | `Interest::observe` в кадре консоли + `Interest::notify` после записи в кольцо (данные — до `notify`) |
+| ручная пересылка команд окну (свернуть / развернуть / показать) | `WindowCtl` / `Frame` (`minimize`, `restore`, `hide_to_tray`, `begin_drag`, `begin_resize`, `toggle_maximize`) |
+
+Чек-лист E-NxT:
+
+- [ ] удалить `set_event_handler`-код из `crates/shell/src/tray.rs` и всё,
+      что читает события трея;
+- [ ] удалить `event_loop.rs`, `gpu.rs`, `pacing.rs`, `chrome/`;
+- [ ] `Host::new()` в самом начале `main`; лицензия, логи, движок получают
+      `Waker` / `Sender` оттуда;
+- [ ] консоль: `Interest` вместо `arm_wake`; запись данных строго до `notify()`;
+- [ ] заголовок и зоны ресайза — `chrome::title_bar` в начале кадра и
+      `chrome::resize_zones` после остального содержимого; контейнер заголовка
+      с `Frame::NONE`.
+
+Заметка: текущий темп кадров E-NxT (коммит `f743602`) распознаёт сворачивание
+только по `Resized(0, 0)`, а безрамочное окно Windows сворачивает в
+`Resized(160×28)` — такое окно считается видимым и крутит кадры. Хост
+определяет свёртку через `is_minimized`; ошибка исчезает с переходом.
+
+---
+
+## VectRE
+
+| Было | Стало |
+|------|-------|
+| `crates/vect-ui/src/event_loop.rs`, `event_loop/host.rs` | `Host::run`; `UserEvent` исчезает |
+| `crates/vect-ui/src/gpu.rs` | внутри хоста (`GpuConfig`, `GpuInfo`) |
+| `crates/vect-ui/src/chrome/` | `egui_host::chrome` |
+| `crates/vect-ui/src/tray.rs` (свои обработчики событий) | `HostConfig::tray(TrayConfig)`; код трея удалить |
+| `tick_hidden` + `HIDDEN_TICK` (опрос раз в 250 мс при скрытом окне) | `HostApp::background()` + `Waker::wake_after(d)`: фон просыпается ровно по сроку, кадры не рисуются |
+| `UserEvent::Forward` (пересылка запуска второго экземпляра) | `Sender<Forwarded>` (создаётся в `Host::new` до окна, отдаётся модулю `single_instance`); обработка — `HostApp::on_message` |
+| `restore_window` | `WindowCtl::restore()` (и `show()` / `focus()`) прямо в `on_message` |
+| `SURFACE_RETRY` | убрать: ошибки поверхности и повторы ведёт хост (`SurfaceHealth`, `Broken`) |
+| `crates/vect-ui/src/harness.rs` (парковка 20 мс) | парковаться на `Waker` (`wake` / `wake_after`) вместо таймера |
+| ответы MCP-хоста (`crates/vect-ui/src/mcp_host/link.rs`) в UI | `Sender<Msg>` / `Published<T>` |
+
+Чек-лист VectRE:
+
+- [ ] удалить обработчики и опрос трея в `crates/vect-ui/src/tray.rs`;
+- [ ] удалить собственные цикл событий, темп кадров, GPU, рамку;
+- [ ] `tick_hidden` / `HIDDEN_TICK` → `background()` с `wake_after`
+      (помните: фон скрытого окна полом кадров не ограничен — выбирайте период
+      сами);
+- [ ] второй экземпляр: `Sender<Forwarded>` до окна; `restore` — в `on_message`
+      (`on_message` вызывается и при скрытом окне);
+- [ ] убрать `SURFACE_RETRY`;
+- [ ] `harness.rs` — на `Waker`;
+- [ ] «удалить нечего» проверить поиском: `set_event_handler`, `receiver()`
+      не должны остаться нигде в приложении.
+
+---
+
+## Vectcore
+
+| Было | Стало |
+|------|-------|
+| `eframe::run_native` (`crates/launcher-shell/src/lib.rs`) | `Host::new()` + `Host::run(HostConfig, create)` |
+| `raw_input_hook` с `predicted_dt = 0.0` (`lib.rs`) | убрать: хост выставляет `predicted_dt` сам (`refresh` в фокусе, `max(background_interval, refresh)` в фоне) |
+| `Cadence::decide(focused, occluded, minimized)` (`crates/launcher-shell/src/pacing.rs`) | убрать: темп задаёт `Pacer` по presence; анимация — `HostApp::animation()` |
+| `Tray::poll` / `receiver()` (`crates/launcher-shell/src/tray.rs`) + `request_repaint_after(500 мс)` | убрать вместе: хост получает события трея без опроса и таймеров |
+| `Mutex<Phase>` (фаза загрузки, `crates/launcher-core/src/drive.rs`) | `Published<Phase>`: поток делает `set`, UI — `read(frame, ..)`; пробуждение встроено |
+| `ViewportCommand` заголовка (`lib.rs`: `ctx.send_viewport_cmd`) | продолжает работать как есть: хост переводит команды (`Visible`, `Minimized`, `Maximized`, `Close`, `StartDrag`, …) в `WindowCtl`; не поддержанные пишутся в журнал на уровне debug |
+| `with_transparent(true)` | `HostConfig::transparent(true)` (DirectComposition; тень DWM не включается) |
+| `vendor/eframe` | удалить **после** K10 (холодный старт не хуже glow на той же машине, замер `examples/startup.rs`) |
+
+Чек-лист Vectcore:
+
+- [ ] удалить опрос `receiver()` в `crates/launcher-shell/src/tray.rs`
+      (`OnceCell` обработчики принадлежат хосту) и 500 мс-пробуждение;
+- [ ] удалить `raw_input_hook` (`predicted_dt = 0`), `Cadence`, свой `dt`;
+- [ ] `Mutex<Phase>` → `Published<Phase>`; все потоки, которые писали
+      в `Mutex` и затем будили UI вручную, — на `set` / `update`;
+- [ ] заголовок на `ViewportCommand` не переписывать;
+- [ ] `with_transparent` → `HostConfig::transparent`; подложку со скруглением
+      рисовать самому;
+- [ ] до удаления `vendor/eframe` — замер K10 рядом с glow на той же машине.

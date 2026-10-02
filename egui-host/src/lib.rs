@@ -1,5 +1,4 @@
-//! Общий Windows-хост egui. См. README и
-//! `docs/superpowers/specs/2026-10-02-egui-host-design.md`.
+#![doc = include_str!("../README.md")]
 #![cfg(windows)]
 
 mod app;
