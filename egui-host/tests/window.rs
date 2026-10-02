@@ -127,13 +127,8 @@ fn idle_window_paints_nothing() {
     }
     let (a, b) = (app.causes_at_first_wake, app.causes_at_end);
     // Эти причины недопустимы в простое ни при каких условиях.
-    assert!(
-        b.os_redraw - a.os_redraw <= 1,
-        "перерисовка по требованию ОС"
-    );
     assert_eq!(b.retry - a.retry, 0, "повторы после сбоев поверхности");
     assert_eq!(b.animation - a.animation, 0, "анимация в простое");
-    assert_eq!(b.focus - a.focus, 0, "смена фокуса");
     assert_eq!(app.timer_wakes, 0, "холостые пробуждения по сроку");
     assert!(app.got_early_message, "сообщение до run доставлено");
     assert!(app.exited, "on_exit вызван");
@@ -145,5 +140,13 @@ fn idle_window_paints_nothing() {
         );
         return;
     }
+    // Чистый простой: единственный кадр за окно измерения — кадр срока
+    // `wake_after` (первое пробуждение), и ничего больше.
+    assert_eq!(b.wake - a.wake, 1, "кадр срока записан как wake: {b:?}");
+    assert_eq!(b.os_redraw - a.os_redraw, 0, "перерисовка по требованию ОС");
+    assert_eq!(b.focus - a.focus, 0, "смена фокуса");
+    assert_eq!(b.input - a.input, 0, "ввод");
+    assert_eq!(b.other - a.other, 0, "нераспознанная причина");
+    assert_eq!(b.egui_repaint - a.egui_repaint, 0, "продолжения egui");
     assert_eq!(app.ok, Some(true), "простой рисует не больше двух кадров");
 }

@@ -740,4 +740,20 @@ mod tests {
         assert_eq!(status_of(&C::Lost), S::Lost);
         assert_eq!(status_of(&C::Validation), S::Other);
     }
+
+    #[test]
+    fn persistent_loss_reaches_broken_without_external_resets() {
+        // Протокол хоста: `Lost` -> RecreateSurface/RecreateDevice, счётчик не
+        // сбрасывается (его сбрасывает только удачный захват).
+        let mut h = SurfaceHealth::new();
+        let mut steps = 0;
+        loop {
+            steps += 1;
+            if h.on_status(S::Lost) == Broken {
+                break;
+            }
+            assert!(steps < 10, "бесконечная череда потерь");
+        }
+        assert!(steps <= 3, "Broken за {steps} шагов");
+    }
 }

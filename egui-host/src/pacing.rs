@@ -29,6 +29,15 @@ use crate::info::Presence;
 /// Интервал обновления, пока монитор его не сообщил (60 Гц).
 const FALLBACK_REFRESH: Duration = Duration::from_micros(16_667);
 
+/// Какие слоты кадра сработали в `take_due_slots`.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DueSlots {
+    /// Запрошенный кадр (`request`).
+    pub redraw: bool,
+    /// Абсолютный срок приложения (`wake_after`).
+    pub deferred: bool,
+}
+
 /// Политика темпа кадров.
 #[derive(Debug)]
 pub(crate) struct Pacer {
@@ -270,15 +279,23 @@ impl Pacer {
 
     /// Цикл засыпает: `true` — рисовать сейчас (срок потребляется). Иначе спать
     /// до [`Self::deadline`] или парковаться при `None`.
+    #[cfg(test)]
     pub fn take_due(&mut self, now: Instant) -> bool {
-        let mut due = false;
+        let due = self.take_due_slots(now);
+        due.redraw || due.deferred
+    }
+
+    /// Как [`Self::take_due`], но сообщает, какой слот сработал: запрос кадра
+    /// (`redraw_at`) или абсолютный срок приложения (`deferred`).
+    pub fn take_due_slots(&mut self, now: Instant) -> DueSlots {
+        let mut due = DueSlots::default();
         if self.redraw_at.is_some_and(|t| now >= t) {
             self.redraw_at = None;
-            due = true;
+            due.redraw = true;
         }
         if self.deferred_due_at().is_some_and(|t| now >= t) {
             self.deferred = None;
-            due = true;
+            due.deferred = true;
         }
         due
     }
@@ -712,5 +729,29 @@ mod tests {
         assert!(p.is_not_painting());
         assert!(p.take_background_due(t + 250 * MS));
         assert_eq!(p.deadline(), None);
+    }
+
+    #[test]
+    fn take_due_slots_tells_deadline_from_request() {
+        let t = Instant::now();
+        let mut p = painted(t);
+        p.request_deadline(t + 100 * MS);
+        p.request(Duration::from_secs(5), t);
+        let due = p.take_due_slots(t + 100 * MS);
+        assert_eq!(
+            due,
+            DueSlots {
+                redraw: false,
+                deferred: true
+            }
+        );
+        let due = p.take_due_slots(t + Duration::from_secs(6));
+        assert_eq!(
+            due,
+            DueSlots {
+                redraw: true,
+                deferred: false
+            }
+        );
     }
 }

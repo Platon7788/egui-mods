@@ -253,3 +253,60 @@ fn frames_are_attributed_to_causes_and_idle_adds_none() {
     assert!(c.focus > base.focus, "фокус: {c:?}");
     assert_eq!(sum(c), h.stats().frames);
 }
+
+/// Приложение для проверки причин кадров: по сообщению просит продолжение
+/// egui через 500 мс и срок `wake_after` через 100 мс.
+struct Causes {
+    waker: Waker,
+    arm: bool,
+}
+
+impl HostApp for Causes {
+    type Msg = u32;
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut Frame) {
+        ui.label("causes");
+        if std::mem::take(&mut self.arm) {
+            ui.ctx().request_repaint_after(Duration::from_millis(500));
+            self.waker.wake_after(Duration::from_millis(100));
+        }
+    }
+    fn on_message(&mut self, _msg: u32, _w: &mut WindowCtl) {
+        self.arm = true;
+    }
+}
+
+#[test]
+fn deadline_frame_counts_as_wake_even_with_an_egui_continuation_pending() {
+    let mut h = Harness::new(|_, w, _| Causes {
+        waker: w,
+        arm: false,
+    });
+    h.advance(S);
+    h.sender().send(1).unwrap();
+    h.advance(Duration::from_millis(20));
+    let before = h.stats().frames_by_cause;
+    h.advance(Duration::from_millis(200));
+    let after = h.stats().frames_by_cause;
+    assert_eq!(after.wake, before.wake + 1, "кадр срока: {after:?}");
+    assert_eq!(after.egui_repaint, before.egui_repaint, "{after:?}");
+    assert_eq!(after.other, before.other, "{after:?}");
+}
+
+#[test]
+fn hidden_period_leaves_no_stale_cause() {
+    let mut h = idle();
+    let base = h.stats().frames_by_cause;
+    h.minimize(true);
+    // Ввод скрытому окну кадра не даёт и причины не оставляет.
+    h.input(vec![egui::Event::PointerMoved(egui::pos2(1.0, 1.0))]);
+    h.advance(S);
+    assert_eq!(h.stats().frames_by_cause, base);
+    h.restore_same_size();
+    h.advance(S);
+    let c = h.stats().frames_by_cause;
+    assert_eq!(
+        c.input, base.input,
+        "ввод не просочился в кадр показа: {c:?}"
+    );
+    assert_eq!(c.show, base.show + 1, "{c:?}");
+}

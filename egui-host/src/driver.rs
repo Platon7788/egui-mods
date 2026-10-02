@@ -49,8 +49,13 @@ pub(crate) struct Driver<A: HostApp> {
     background_pending: bool,
     poisoned: Option<String>,
     stats: HostStats,
-    /// Причина ближайшего кадра (побеждает первая запрошенная).
+    /// Причина кадра, запрошенного в слоте `redraw_at` (побеждает первая).
+    /// Живёт только пока окно рисует: у скрытого окна запросы отбрасываются.
     pending_cause: Option<FrameCause>,
+    /// Причина кадра, уже признанного наступившим в `about_to_wait`.
+    due_cause: Option<FrameCause>,
+    /// Принудительная причина (перерисовка по требованию ОС).
+    forced_cause: Option<FrameCause>,
     /// Платформенный вывод фоновых запусков (буфер обмена, курсор и т. п.),
     /// который Host применяет после прохода (`take_platform_output`).
     platform_output: egui::PlatformOutput,
@@ -103,6 +108,8 @@ impl<A: HostApp> Driver<A> {
             poisoned: None,
             stats: HostStats::default(),
             pending_cause: None,
+            due_cause: None,
+            forced_cause: None,
             platform_output: egui::PlatformOutput::default(),
         }
     }
@@ -189,7 +196,6 @@ impl<A: HostApp> Driver<A> {
                 self.request_frame(FrameCause::Wake, now);
             }
             if let Some(at) = t.after {
-                self.pending_cause.get_or_insert(FrameCause::Wake);
                 // Абсолютный срок переживает скрытие окна.
                 self.pacer.request_deadline(at);
             }
@@ -216,7 +222,22 @@ impl<A: HostApp> Driver<A> {
         if self.poisoned.is_some() {
             return (Next::Sleep(None), cmds);
         }
-        if self.pacer.take_due(now) {
+        if self.pacer.is_not_painting() {
+            self.pending_cause = None;
+            self.due_cause = None;
+        }
+        let due = self.pacer.take_due_slots(now);
+        if due.redraw || due.deferred {
+            // Причина — по сработавшему слоту: срок приложения — `Wake`,
+            // запрошенный кадр — то, что запросили.
+            self.due_cause = if due.redraw {
+                self.pending_cause
+                    .take()
+                    .or(due.deferred.then_some(FrameCause::Wake))
+            } else {
+                self.pending_cause = None;
+                Some(FrameCause::Wake)
+            };
             (Next::Paint, cmds)
         } else {
             (Next::Sleep(self.pacer.deadline()), cmds)
@@ -270,13 +291,30 @@ impl<A: HostApp> Driver<A> {
 
     /// Ввод или событие окна: нужен кадр.
     pub fn request_frame(&mut self, cause: FrameCause, now: Instant) {
-        self.pending_cause.get_or_insert(cause);
+        self.note_cause(cause);
         self.pacer.request(Duration::ZERO, now);
     }
 
-    /// Помечает причину ближайшего кадра, не запрашивая его (кадр уже идёт).
+    /// Помечает причину ближайшего кадра, не запрашивая его. У окна, которое
+    /// не рисует, запрос отбрасывается — причина не должна «протухнуть».
     pub fn note_cause(&mut self, cause: FrameCause) {
-        self.pending_cause.get_or_insert(cause);
+        if self.poisoned.is_none() && !self.pacer.is_not_painting() {
+            self.pending_cause.get_or_insert(cause);
+        }
+    }
+
+    /// Задаёт (или снимает) причину, перекрывающую остальные, — для кадра,
+    /// который рисуется прямо сейчас.
+    pub fn force_cause(&mut self, cause: Option<FrameCause>) {
+        self.forced_cause = cause;
+    }
+
+    /// Кадр начат, но не состоялся (неудачный захват): расписание сдвигается
+    /// на пол темпа, причины сбрасываются.
+    pub fn abort_paint(&mut self, now: Instant) {
+        self.pacer.begin_paint(now);
+        self.pending_cause = None;
+        self.due_cause = None;
     }
 
     /// Рисует кадр UI. `None` — хост отравлен (или приложения нет).
@@ -287,7 +325,12 @@ impl<A: HostApp> Driver<A> {
             return None;
         }
         self.pacer.begin_paint(now);
-        let cause = self.pending_cause.take().unwrap_or(FrameCause::Other);
+        let (due, pending) = (self.due_cause.take(), self.pending_cause.take());
+        let cause = self
+            .forced_cause
+            .or(due)
+            .or(pending)
+            .unwrap_or(FrameCause::Other);
         let mut frame = Frame::new(self.snapshot());
         let app = self.app.as_mut()?;
         let ctx = &self.ctx;

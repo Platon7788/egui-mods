@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use egui::{Color32, Pos2, Vec2, ViewportId, vec2};
+use egui::{Color32, Vec2, ViewportId, vec2};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition};
 use winit::event::{StartCause, WindowEvent};
@@ -236,11 +236,12 @@ impl<M: Send + 'static> Host<M> {
             monitor: None,
             locked: false,
             display_off: false,
-            last_cursor: None,
+            session_hidden: false,
             last_cursor_icon: egui::CursorIcon::Default,
             last_ime: None,
             viewport_inited: false,
             started: false,
+            shown: false,
             boot_error: None,
             app: None,
             probe: TimerProbe::default(),
@@ -304,8 +305,8 @@ struct Runner<A: HostApp, F> {
     locked: bool,
     /// Дисплей выключен.
     display_off: bool,
-    /// Последняя позиция курсора (физические пиксели).
-    last_cursor: Option<PhysicalPosition<f64>>,
+    /// Итог `locked || display_off` на прошлом разборе.
+    session_hidden: bool,
     /// Курсор и IME последнего кадра: платформенный вывод фоновых запусков
     /// не должен их сбрасывать.
     last_cursor_icon: egui::CursorIcon,
@@ -314,6 +315,8 @@ struct Runner<A: HostApp, F> {
     viewport_inited: bool,
     /// `resumed` уже отработал.
     started: bool,
+    /// Первый показ окна состоялся (после первого кадра).
+    shown: bool,
     boot_error: Option<String>,
     /// Приложение после `driver.exit()`.
     app: Option<A>,
@@ -459,12 +462,12 @@ where
     /// Рисует кадр. Вызывается из `resumed` (первый кадр до показа окна),
     /// `RedrawRequested`, `Resized` и из `about_to_wait` для невидимого окна.
     fn paint(&mut self, el: &ActiveEventLoop) {
-        #[cfg(feature = "prof")]
-        prof_core::profile_frame!();
         let now = Instant::now();
         if self.driver.poisoned().is_some() || self.driver.pacer_ref().is_not_painting() {
             return;
         }
+        #[cfg(feature = "prof")]
+        prof_core::profile_frame!();
         let Some(window) = self.window.clone() else {
             return;
         };
@@ -557,10 +560,21 @@ where
     /// рисовать нельзя (рендер неисправен или приложение отравлено), иначе
     /// `Some(был ли сбой)`.
     fn check_gpu_flags(&mut self, now: Instant) -> Option<bool> {
+        if self.driver.poisoned().is_some() {
+            return None;
+        }
         let render = self.render.as_ref()?;
         let (lost, fault) = (render.take_lost(), render.take_fault());
-        if lost && !self.recreate_device(now) {
-            return None;
+        if lost {
+            // Потеря устройства — сбой в счёте `SurfaceHealth`, иначе
+            // бесконечная череда потерь не дошла бы до `Broken`.
+            if self.health.on_status(SurfaceStatus::Lost) == SurfaceAction::Broken {
+                self.set_broken(now);
+                return None;
+            }
+            if !self.recreate_device(now) {
+                return None;
+            }
         }
         if fault {
             tracing::warn!("неперехваченная ошибка wgpu учтена как сбой поверхности");
@@ -577,7 +591,7 @@ where
     fn on_acquire_failure(&mut self, status: SurfaceStatus, now: Instant) {
         let action = self.health.on_status(status);
         self.driver.stats_mut().skipped += 1;
-        self.driver.pacer().begin_paint(now);
+        self.driver.abort_paint(now);
         match action {
             SurfaceAction::Draw | SurfaceAction::RetryNextSlot => {
                 self.driver.request_frame(FrameCause::Retry, now);
@@ -603,6 +617,10 @@ where
     /// Пересоздаёт устройство GPU и сообщает приложению. `false` — не удалось
     /// (рендер помечен неисправным).
     fn recreate_device(&mut self, now: Instant) -> bool {
+        // Паника приложения: контекст egui остался посреди прохода, GPU не трогаем.
+        if self.driver.poisoned().is_some() {
+            return false;
+        }
         let Some(render) = self.render.as_mut() else {
             return false;
         };
@@ -616,7 +634,13 @@ where
             render.restore_textures(&self.ctx);
         }
         self.driver.state_mut().gpu = render.gpu_info().clone();
-        self.health.reset();
+        // Предел текстуры у нового устройства может быть другим.
+        let max_side = render.max_texture_side();
+        if let Some(state) = self.egui_state.as_mut() {
+            state.set_max_texture_side(max_side);
+        }
+        // `health` здесь НЕ сбрасывается: устойчивая потеря поверхности обязана
+        // дойти до `Broken`. Сбрасывает только удачный захват.
         self.driver.device_lost();
         self.driver.request_frame(FrameCause::Retry, now);
         true
@@ -684,11 +708,16 @@ where
         for cmd in cmds {
             match cmd {
                 Command::Show => {
-                    window.set_visible(true);
+                    // До первого кадра окно показывает `resumed` (без белой вспышки).
+                    if self.shown {
+                        window.set_visible(true);
+                    }
                     self.on_shown(now);
                 }
                 Command::Restore => {
-                    window.set_visible(true);
+                    if self.shown {
+                        window.set_visible(true);
+                    }
                     window.set_minimized(false);
                     window.focus_window();
                     self.on_shown(now);
@@ -720,17 +749,18 @@ where
                 }
                 Command::SetClearColor(c) => self.clear = c,
                 Command::SetTitle(t) => window.set_title(&t),
+                // Отпускание кнопки после модального цикла ОС egui не теряет и
+                // без нашей помощи: `drag_window` лишь ПОСТИТ `WM_NCLBUTTONDOWN`
+                // (winit-0.30.13 platform_impl/windows/window.rs:516-518), а на
+                // `WM_EXITSIZEMOVE` сам winit постит `WM_LBUTTONUP`
+                // (event_loop.rs:1208-1213), который egui видит как отпускание.
                 Command::BeginDrag => {
-                    let r = window.drag_window();
-                    self.after_system_drag(r.is_ok(), now);
-                    if let Err(e) = r {
+                    if let Err(e) = window.drag_window() {
                         tracing::debug!("drag_window отклонён: {e}");
                     }
                 }
                 Command::BeginResize(dir) => {
-                    let r = window.drag_resize_window(to_winit_resize(dir));
-                    self.after_system_drag(r.is_ok(), now);
-                    if let Err(e) = r {
+                    if let Err(e) = window.drag_resize_window(to_winit_resize(dir)) {
                         tracing::debug!("drag_resize_window отклонён: {e}");
                     }
                 }
@@ -740,9 +770,9 @@ where
 
     /// Окно показано: значок OnHide убирается, присутствие «в трее» снимается.
     fn on_shown(&mut self, now: Instant) {
-        self.driver.note_cause(FrameCause::Show);
         self.tray_on_show();
         self.driver.pacer().set_in_tray(false, now);
+        self.driver.note_cause(FrameCause::Show);
     }
 
     /// `ResizeTo`: размер ограничивается монитором (минус поля) и минимумом.
@@ -759,23 +789,6 @@ where
         if center {
             center_window(window, f64::from(want.x), f64::from(want.y));
         }
-    }
-
-    /// Модальный цикл ОС (перетаскивание/изменение размера) поглощает
-    /// отпускание кнопки: egui иначе считал бы её нажатой и следующий щелчок
-    /// принял бы за отпускание. Подаём синтетическое отпускание.
-    fn after_system_drag(&mut self, started: bool, now: Instant) {
-        if !started {
-            return;
-        }
-        let ppp = self.ctx.pixels_per_point().max(f32::EPSILON);
-        let pos = self
-            .last_cursor
-            .map(|p| Pos2::new(p.x as f32 / ppp, p.y as f32 / ppp));
-        if let Some(state) = self.egui_state.as_mut() {
-            state.egui_input_mut().events.extend(release_events(pos));
-        }
-        self.driver.request_frame(FrameCause::Input, now);
     }
 
     // ---------------------------------------------------------------- трей
@@ -866,9 +879,14 @@ where
                 SysEvent::DisplayChanged => self.sync_monitor(true),
             }
         }
-        self.driver.note_cause(FrameCause::Show);
+        let was_hidden = self.session_hidden;
         let hidden = self.locked || self.display_off;
+        self.session_hidden = hidden;
         self.driver.pacer().set_session_hidden(hidden, now);
+        if was_hidden && !hidden {
+            // Кадр показа после разблокировки/включения дисплея.
+            self.driver.note_cause(FrameCause::Show);
+        }
     }
 
     fn on_resized(&mut self, el: &ActiveEventLoop, w: u32, h: u32) {
@@ -877,9 +895,9 @@ where
             self.driver.pacer().set_minimized(true, now);
             return;
         }
-        self.driver.note_cause(FrameCause::Resize);
         self.driver.pacer().set_minimized(false, now);
         self.driver.pacer().set_broken(false, now);
+        self.driver.note_cause(FrameCause::Resize);
         if let Some(window) = &self.window {
             self.driver.state_mut().maximized = window.is_maximized();
         }
@@ -926,8 +944,14 @@ where
         // показывается при любом его исходе: несостоявшийся кадр
         // планируется заново.
         self.paint(el);
+        self.shown = true;
+        // «Старт в трее»/свёрнутым (`HideToTray` из `on_message` или первого
+        // `ui`) уже скрыл окно: показывать его нельзя.
+        let hidden = self.driver.pacer_ref().is_hidden();
         if let Some(window) = &self.window {
-            window.set_visible(true);
+            if show_after_first_paint(hidden) {
+                window.set_visible(true);
+            }
         }
     }
 
@@ -973,15 +997,15 @@ where
             WindowEvent::Resized(size) => self.on_resized(el, size.width, size.height),
             WindowEvent::RedrawRequested => {
                 self.driver.pacer().set_broken(false, now);
-                if !std::mem::take(&mut self.redraw_ours) {
-                    // Не наш запрос: перерисовка по требованию ОС.
-                    self.driver.note_cause(FrameCause::OsRedraw);
-                }
+                // Не наш запрос — перерисовка по требованию ОС.
+                let ours = std::mem::take(&mut self.redraw_ours);
+                self.driver
+                    .force_cause((!ours).then_some(FrameCause::OsRedraw));
                 self.paint(el);
+                self.driver.force_cause(None);
             }
             WindowEvent::Focused(focused) => {
                 self.driver.state_mut().focused = focused;
-                self.driver.note_cause(FrameCause::Focus);
                 let pacer = self.driver.pacer();
                 if focused {
                     pacer.set_broken(false, now);
@@ -993,18 +1017,6 @@ where
             WindowEvent::ScaleFactorChanged { .. } => {
                 self.sync_monitor(false);
                 self.driver.request_frame(FrameCause::Resize, now);
-            }
-            WindowEvent::CursorMoved { position, .. } => {
-                self.last_cursor = Some(position);
-                if response.repaint {
-                    self.driver.request_frame(FrameCause::Input, now);
-                }
-            }
-            WindowEvent::CursorLeft { .. } => {
-                self.last_cursor = None;
-                if response.repaint {
-                    self.driver.request_frame(FrameCause::Input, now);
-                }
             }
             WindowEvent::CloseRequested => self.request_close(el),
             _ => {
@@ -1021,6 +1033,10 @@ where
         }
         let now = Instant::now();
         let (next, cmds) = self.driver.about_to_wait(now);
+        if self.driver.pacer_ref().is_not_painting() {
+            // Запрошенная перерисовка не придёт: окно перестало рисовать.
+            self.redraw_ours = false;
+        }
         self.apply(el, cmds);
         if let Some(window) = self.window.clone() {
             self.flush_background_output(&window);
@@ -1061,6 +1077,12 @@ where
 }
 
 // ------------------------------------------------------------ чистые функции
+
+/// Показывать ли окно после первого кадра: нет, если оно уже спрятано
+/// (в трей, свёрнуто, сеанс заблокирован) командой, пришедшей до показа.
+fn show_after_first_paint(presence_hidden: bool) -> bool {
+    !presence_hidden
+}
 
 /// Размер основного окна с учётом монитора: не больше монитора минус поля
 /// ([`SCREEN_MARGIN`]), но не меньше минимума. Без сведений о мониторе
@@ -1118,21 +1140,6 @@ fn to_winit_resize(dir: ResizeDir) -> ResizeDirection {
         ResizeDir::NorthWest => ResizeDirection::NorthWest,
         ResizeDir::SouthEast => ResizeDirection::SouthEast,
         ResizeDir::SouthWest => ResizeDirection::SouthWest,
-    }
-}
-
-/// События egui, снимающие «зависшее» нажатие после модального цикла ОС:
-/// отпускание основной кнопки в последней известной позиции; без позиции —
-/// `PointerGone`.
-fn release_events(pos: Option<Pos2>) -> Vec<egui::Event> {
-    match pos {
-        Some(pos) => vec![egui::Event::PointerButton {
-            pos,
-            button: egui::PointerButton::Primary,
-            pressed: false,
-            modifiers: egui::Modifiers::NONE,
-        }],
-        None => vec![egui::Event::PointerGone],
     }
 }
 
@@ -1251,21 +1258,12 @@ mod tests {
     }
 
     #[test]
-    fn release_after_modal_drag_uses_last_pointer() {
-        let ev = release_events(Some(Pos2::new(3.0, 4.0)));
-        assert!(matches!(
-            ev.as_slice(),
-            [egui::Event::PointerButton {
-                pos,
-                button: egui::PointerButton::Primary,
-                pressed: false,
-                ..
-            }] if *pos == Pos2::new(3.0, 4.0)
-        ));
-        assert!(matches!(
-            release_events(None).as_slice(),
-            [egui::Event::PointerGone]
-        ));
+    fn start_hidden_is_not_shown_after_first_paint() {
+        assert!(show_after_first_paint(false));
+        assert!(
+            !show_after_first_paint(true),
+            "старт в трее остаётся в трее"
+        );
     }
 
     #[test]
