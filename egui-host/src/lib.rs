@@ -15,6 +15,11 @@ mod info;
 mod pacing;
 #[cfg_attr(
     any(test, feature = "testing"),
+    expect(dead_code, reason = "Host подключает платформенный слой в задаче 10")
+)]
+mod platform;
+#[cfg_attr(
+    any(test, feature = "testing"),
     expect(dead_code, reason = "Host подключает отрисовку в задаче 10")
 )]
 mod render;
