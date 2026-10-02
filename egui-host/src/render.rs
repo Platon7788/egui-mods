@@ -46,13 +46,19 @@ pub(crate) enum SurfaceAction {
     Broken,
 }
 
-/// Счётчик подряд идущих сбоев поверхности. Три сбоя подряд — `Broken`,
-/// чтобы не было бесконечных повторов.
+/// Счётчики сбоев поверхности. Три сбоя подряд — `Broken`; пересозданий
+/// устройства без единого удачного захвата — не больше [`MAX_RECREATIONS`]:
+/// бесконечных повторов нет.
 #[derive(Debug, Default)]
 pub(crate) struct SurfaceHealth {
     failures: u32,
     lost_in_row: u32,
+    /// Пересозданий устройства с последнего удачного захвата.
+    recreations: u32,
 }
+
+/// Сколько раз подряд (без удачного захвата) можно пересоздавать устройство.
+const MAX_RECREATIONS: u32 = 2;
 
 /// Число сбоев подряд, после которого рендер считается неисправным.
 const MAX_FAILURES: u32 = 3;
@@ -76,7 +82,7 @@ impl SurfaceHealth {
             SurfaceStatus::Lost => {
                 self.lost_in_row += 1;
                 if self.lost_in_row >= 2 {
-                    SurfaceAction::RecreateDevice
+                    self.recreate_or_break()
                 } else {
                     SurfaceAction::RecreateSurface
                 }
@@ -92,10 +98,31 @@ impl SurfaceHealth {
         }
     }
 
-    /// Сбрасывает счётчики (после успешного кадра или внешнего события окна).
+    /// Сообщение wgpu о потере устройства. Устройство пересоздаётся ВСЕГДА
+    /// (счёт обычных сбоев на это решение не влияет: иначе два `Timeout`
+    /// перед потерей привели бы к `Broken` без пересоздания); повторы без
+    /// удачного захвата ограничены — после [`MAX_RECREATIONS`] это `Broken`.
+    pub fn on_device_lost(&mut self) -> SurfaceAction {
+        self.recreate_or_break()
+    }
+
+    fn recreate_or_break(&mut self) -> SurfaceAction {
+        self.recreations += 1;
+        if self.recreations > MAX_RECREATIONS {
+            SurfaceAction::Broken
+        } else {
+            SurfaceAction::RecreateDevice
+        }
+    }
+
+    /// Сбрасывает все счётчики. Зовут: удачный захват (`on_status(Ok)`) и
+    /// внешние события окна, выводящие из `Broken` (`Focused(true)`,
+    /// `RedrawRequested` не от нас, `Resized` с ненулевым размером) — новая
+    /// попытка снова идёт по всей лестнице восстановления.
     pub fn reset(&mut self) {
         self.failures = 0;
         self.lost_in_row = 0;
+        self.recreations = 0;
     }
 }
 
@@ -755,5 +782,60 @@ mod tests {
             assert!(steps < 10, "бесконечная череда потерь");
         }
         assert!(steps <= 3, "Broken за {steps} шагов");
+    }
+
+    #[test]
+    fn device_lost_after_two_timeouts_recreates_instead_of_breaking() {
+        let mut h = SurfaceHealth::new();
+        assert_eq!(h.on_status(S::Timeout), RetryNextSlot);
+        assert_eq!(h.on_status(S::Timeout), RetryNextSlot);
+        assert_eq!(h.on_device_lost(), RecreateDevice);
+    }
+
+    #[test]
+    fn repeated_device_loss_without_success_breaks() {
+        let mut h = SurfaceHealth::new();
+        assert_eq!(h.on_device_lost(), RecreateDevice);
+        assert_eq!(h.on_device_lost(), RecreateDevice);
+        assert_eq!(h.on_device_lost(), Broken);
+    }
+
+    #[test]
+    fn successful_acquire_clears_the_recreation_budget() {
+        let mut h = SurfaceHealth::new();
+        assert_eq!(h.on_device_lost(), RecreateDevice);
+        assert_eq!(h.on_device_lost(), RecreateDevice);
+        assert_eq!(h.on_status(S::Ok), Draw);
+        assert_eq!(h.on_device_lost(), RecreateDevice);
+    }
+
+    #[test]
+    fn external_reset_restarts_the_ladder_after_broken() {
+        let mut h = SurfaceHealth::new();
+        h.on_status(S::Timeout);
+        h.on_status(S::Other);
+        assert_eq!(h.on_status(S::Outdated), Broken);
+        // Внешнее событие окна выводит из Broken.
+        h.reset();
+        assert_eq!(h.on_status(S::Lost), RecreateSurface);
+        assert_eq!(h.on_status(S::Lost), RecreateDevice);
+    }
+
+    #[test]
+    fn transient_timeout_after_good_recovery_is_not_broken() {
+        let mut h = SurfaceHealth::new();
+        h.on_status(S::Timeout);
+        assert_eq!(h.on_device_lost(), RecreateDevice);
+        assert_eq!(h.on_status(S::Ok), Draw);
+        assert_eq!(h.on_status(S::Timeout), RetryNextSlot);
+    }
+
+    #[test]
+    fn lost_twice_through_acquire_counts_toward_the_recreation_budget() {
+        let mut h = SurfaceHealth::new();
+        assert_eq!(h.on_status(S::Lost), RecreateSurface);
+        assert_eq!(h.on_status(S::Lost), RecreateDevice);
+        assert_eq!(h.on_device_lost(), RecreateDevice);
+        assert_eq!(h.on_device_lost(), Broken);
     }
 }

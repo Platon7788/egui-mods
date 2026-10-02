@@ -566,9 +566,9 @@ where
         let render = self.render.as_ref()?;
         let (lost, fault) = (render.take_lost(), render.take_fault());
         if lost {
-            // Потеря устройства — сбой в счёте `SurfaceHealth`, иначе
-            // бесконечная череда потерь не дошла бы до `Broken`.
-            if self.health.on_status(SurfaceStatus::Lost) == SurfaceAction::Broken {
+            // Потеря устройства ВСЕГДА пересоздаёт устройство; бесконечная
+            // череда потерь без удачного захвата ограничена отдельным счётчиком.
+            if self.health.on_device_lost() == SurfaceAction::Broken {
                 self.set_broken(now);
                 return None;
             }
@@ -901,9 +901,10 @@ where
         if let Some(window) = &self.window {
             self.driver.state_mut().maximized = window.is_maximized();
         }
+        // Внешнее событие: из `Broken` — на полную лестницу восстановления.
+        self.health.reset();
         let resized = self.render.as_mut().is_some_and(|r| r.resize(w, h));
         if resized {
-            self.health.reset();
             // Модальный цикл ресайза Windows не обслуживает отложенный
             // redraw: кадр рисуется сразу.
             self.paint(el);
@@ -999,6 +1000,9 @@ where
                 self.driver.pacer().set_broken(false, now);
                 // Не наш запрос — перерисовка по требованию ОС.
                 let ours = std::mem::take(&mut self.redraw_ours);
+                if !ours {
+                    self.health.reset();
+                }
                 self.driver
                     .force_cause((!ours).then_some(FrameCause::OsRedraw));
                 self.paint(el);
@@ -1009,6 +1013,7 @@ where
                 let pacer = self.driver.pacer();
                 if focused {
                     pacer.set_broken(false, now);
+                    self.health.reset();
                 }
                 pacer.set_focused(focused, now);
                 self.driver.request_frame(FrameCause::Focus, now);
