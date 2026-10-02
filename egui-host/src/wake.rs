@@ -10,9 +10,13 @@
 //! и только потом забирает `now`/срок. Простого `store` недостаточно (шаблон
 //! store-buffering: отправитель мог бы прочитать устаревшее `true`, а `take` —
 //! устаревшее `now == false`). Когда обе стороны — RMW над `posted`, они
-//! упорядочены по его истории модификаций: `swap` отправителя, прочитавший
-//! `true`, предшествует сбросу в `take`, и записи `now`/срока этим отправителем
-//! видны `take`; иначе отправитель увидит `false` и отправит новое сообщение.
+//! упорядочены в его порядке модификаций. Случай 1: `swap(true)` отправителя
+//! стоит ДО сброса в `take` — он синхронизируется со сбросом (release-
+//! последовательность), и записи `now`/срока этим отправителем видны `take`.
+//! Случай 2: `swap(true)` стоит ПОСЛЕ сброса — он прочитает `false` и отправит
+//! новое сообщение. Если отправитель прочитал `true`, записанное другим
+//! отправителем уже после сброса, это тоже безопасно: тот отправитель
+//! отправил сообщение, и цикл сделает ещё один `take`.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -592,37 +596,53 @@ mod tests {
     #[test]
     fn concurrent_wakes_are_never_lost() {
         use std::sync::atomic::AtomicUsize;
-        let (s, _) = state();
-        let done = Arc::new(AtomicUsize::new(0));
-        let handles: Vec<_> = (0..4)
-            .map(|_| {
+        use std::time::Instant;
+
+        /// Увеличивает счётчик завершения при выходе, даже при панике.
+        struct Done<'a>(&'a AtomicUsize);
+        impl Drop for Done<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let (s, posts) = state();
+        let done = AtomicUsize::new(0);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
                 let w = waker(&s);
-                let done = done.clone();
-                std::thread::spawn(move || {
+                let done = &done;
+                scope.spawn(move || {
+                    let _guard = Done(done);
                     for _ in 0..10_000 {
                         w.wake();
                     }
-                    done.fetch_add(1, Ordering::SeqCst);
-                })
-            })
-            .collect();
-        let mut seen = 0u64;
-        while done.load(Ordering::SeqCst) < 4 {
-            if s.take().now {
-                seen += 1;
+                });
             }
-            std::thread::yield_now();
-        }
-        for h in handles {
-            h.join().unwrap();
-        }
-        // Все wake завершены: последний из них обязан быть виден — либо уже
-        // забран циклом выше, либо лежит в `now`.
+            // Событийный потребитель: `take` только когда транспорт отправил
+            // новое сообщение. Потерянное пробуждение здесь не маскируется
+            // опросом: оно осталось бы в `now` без нового поста.
+            let mut handled = 0;
+            loop {
+                let finished = done.load(Ordering::SeqCst) == 4;
+                let p = posts.load(Ordering::SeqCst);
+                if p > handled {
+                    s.take();
+                    handled = p;
+                    continue;
+                }
+                if finished {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "потребитель завис");
+                std::hint::spin_loop();
+                std::thread::yield_now();
+            }
+        });
+        // Каждый `wake` доставлен каким-то постом: накопленного не осталось.
         let last = s.take();
-        assert!(seen > 0 || last.now);
-        // После финального take пробуждение снова доставляется.
-        let before = s.posted_count();
-        waker(&s).wake();
-        assert_eq!(s.posted_count(), before + 1);
+        assert!(!last.now, "потерянное пробуждение: now остался взведён");
+        assert!(last.after.is_none());
     }
 }
