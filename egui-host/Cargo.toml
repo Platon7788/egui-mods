@@ -71,3 +71,7 @@ op_ref                      = "allow"
 [[test]]
 name              = "driver"
 required-features = ["testing"]
+
+[[example]]
+name              = "demo"
+required-features = ["tray"]
