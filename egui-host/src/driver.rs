@@ -250,6 +250,21 @@ impl<A: HostApp> Driver<A> {
         }
     }
 
+    /// Сообщает приложению о пересоздании устройства GPU (`on_device_lost`).
+    #[cfg_attr(not(test), expect(dead_code, reason = "вызывает Host в задаче 10"))]
+    pub fn device_lost(&mut self) {
+        if self.poisoned.is_some() {
+            return;
+        }
+        let Some(app) = self.app.as_mut() else {
+            return;
+        };
+        let ctx = &self.ctx;
+        if let Err(msg) = guarded(|| app.on_device_lost(ctx)) {
+            self.poison(msg);
+        }
+    }
+
     /// Забирает платформенный вывод фоновых запусков `background()`.
     #[cfg_attr(not(test), expect(dead_code, reason = "применяет Host в задаче 10"))]
     pub fn take_platform_output(&mut self) -> egui::PlatformOutput {
@@ -370,6 +385,8 @@ mod tests {
         panic_bg: bool,
         panic_anim: bool,
         panic_exit: bool,
+        panic_lost: bool,
+        lost: u32,
         bg_copy: bool,
         pending_close: bool,
         exited: bool,
@@ -409,6 +426,12 @@ mod tests {
                 CloseDecision::Pending
             } else {
                 CloseDecision::Close
+            }
+        }
+        fn on_device_lost(&mut self, _: &egui::Context) {
+            self.lost += 1;
+            if self.panic_lost {
+                panic!("lost-boom");
             }
         }
         fn on_exit(&mut self) {
@@ -465,6 +488,27 @@ mod tests {
         assert!(d.frame(egui::RawInput::default(), now).is_none());
         assert_eq!(d.about_to_wait(now).0, Next::Sleep(None));
         assert_eq!(d.close_requested(), CloseOutcome::Close);
+    }
+
+    #[test]
+    fn device_lost_hook_called_once() {
+        let (mut d, _tx, _now) = driver(App::default());
+        d.device_lost();
+        assert_eq!(d.app().unwrap().lost, 1);
+        assert!(d.poisoned().is_none());
+    }
+
+    #[test]
+    fn device_lost_panic_poisons() {
+        let (mut d, _tx, now) = driver(App {
+            panic_lost: true,
+            ..App::default()
+        });
+        d.device_lost();
+        assert_eq!(d.poisoned(), Some("lost-boom"));
+        d.device_lost();
+        assert_eq!(d.app().unwrap().lost, 1);
+        assert!(d.frame(egui::RawInput::default(), now).is_none());
     }
 
     #[test]

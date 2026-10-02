@@ -63,6 +63,14 @@ pub trait HostApp: 'static {
         CloseDecision::Close
     }
 
+    /// Устройство GPU пересоздано (потеря устройства). Атлас шрифтов egui
+    /// хост уже восстановил и вызвал `ctx.forget_all_images()`; приложение
+    /// должно заново создать собственные `TextureHandle` (`ctx.load_texture`)
+    /// и ресурсы paint-callback'ов. Паника отравляет хост, как в других методах.
+    fn on_device_lost(&mut self, ctx: &egui::Context) {
+        let _ = ctx;
+    }
+
     /// Окно закрыто окончательно; последний вызов перед выходом.
     fn on_exit(&mut self) {}
 }

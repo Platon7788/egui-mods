@@ -8,6 +8,7 @@
 //! `TexturesDelta` надо погасить — egui паникует, если дельта потеряна).
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use egui_wgpu::{RendererOptions, ScreenDescriptor};
@@ -141,25 +142,87 @@ fn make_instance(transparent: bool) -> wgpu::Instance {
     wgpu::Instance::new(desc)
 }
 
-/// Всё, что даёт одна успешная инициализация GPU.
-struct Up {
-    instance: wgpu::Instance,
-    surface: wgpu::Surface<'static>,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    config: wgpu::SurfaceConfiguration,
-    renderer: egui_wgpu::Renderer,
-    info: GpuInfo,
+/// Применима ли дельта текстуры: частичное обновление (`pos`) требует уже
+/// существующей текстуры. После пересоздания устройства новых текстур нет, а
+/// egui ещё может прислать «заплатку» — пропускаем, а не паникуем.
+fn delta_applicable(has_pos: bool, texture_exists: bool) -> bool {
+    !has_pos || texture_exists
 }
 
-/// Поднимает instance, поверхность, адаптер (цепочка `tier_order`), устройство
-/// и рендерер egui. Размер берётся из `size` (не меньше 1x1).
-fn bring_up(
+/// Применяет `textures_delta.set` (с опустошением).
+fn apply_set(
+    renderer: &mut egui_wgpu::Renderer,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    textures_delta: &mut egui::TexturesDelta,
+) {
+    for (id, deltas) in textures_delta.set.drain() {
+        for delta in deltas {
+            if !delta_applicable(delta.pos.is_some(), renderer.texture(&id).is_some()) {
+                tracing::warn!("пропущено частичное обновление отсутствующей текстуры {id:?}");
+                continue;
+            }
+            renderer.update_texture(device, queue, id, &delta);
+        }
+    }
+}
+
+/// Освобождает `textures_delta.free` (с опустошением).
+fn apply_free(renderer: &mut egui_wgpu::Renderer, textures_delta: &mut egui::TexturesDelta) {
+    for id in textures_delta.free.drain() {
+        renderer.free_texture(&id);
+    }
+}
+
+/// Флаги, выставляемые обработчиками wgpu (могут вызываться из любого
+/// потока). Свои на каждое устройство: поздние вызовы старого устройства
+/// после пересоздания новые флаги не трогают.
+#[derive(Debug, Default, Clone)]
+struct Flags {
+    fault: Arc<AtomicBool>,
+    lost: Arc<AtomicBool>,
+}
+
+impl Flags {
+    fn install(&self, device: &wgpu::Device) {
+        let fault = Arc::clone(&self.fault);
+        device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| {
+            tracing::error!("ошибка wgpu: {e}");
+            fault.store(true, Ordering::Release);
+        }));
+        let lost = Arc::clone(&self.lost);
+        device.set_device_lost_callback(move |reason, msg| {
+            tracing::error!("устройство wgpu потеряно ({reason:?}): {msg}");
+            lost.store(true, Ordering::Release);
+        });
+    }
+}
+
+/// Результат первой фазы: всё, кроме настройки поверхности. Создание
+/// поверхности HWND не занимает, поэтому фаза безопасна, пока старая
+/// поверхность ещё жива.
+struct Acquired {
+    surface: wgpu::Surface<'static>,
+    adapter: wgpu::Adapter,
+    tier: GpuTier,
+    start: Instant,
+}
+
+/// Долгоживущие объекты GPU, не зависящие от настройки поверхности.
+struct Core {
+    instance: wgpu::Instance,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    flags: Flags,
+}
+
+/// Фаза 1: instance, поверхность (без `configure`), адаптер по цепочке
+/// `tier_order`, устройство и очередь, обработчики ошибок.
+fn acquire_gpu(
     window: &Arc<Window>,
     gpu: &GpuConfig,
     transparent: bool,
-    size: (u32, u32),
-) -> Result<Up, String> {
+) -> Result<(Core, Acquired), String> {
     let start = Instant::now();
     let instance = make_instance(transparent);
     let surface = instance
@@ -204,11 +267,38 @@ fn bring_up(
     let Some((adapter, device, queue, tier)) = picked else {
         return Err(format!("нет подходящего GPU ({})", errors.join("; ")));
     };
+    let flags = Flags::default();
+    flags.install(&device);
+    Ok((
+        Core {
+            instance,
+            device,
+            queue,
+            flags,
+        },
+        Acquired {
+            surface,
+            adapter,
+            tier,
+            start,
+        },
+    ))
+}
 
-    let mut config = surface
-        .get_default_config(&adapter, size.0.max(1), size.1.max(1))
+/// Фаза 2: конфигурация поверхности и рендерер egui. Возвращает конфигурацию,
+/// рендерер и сведения о GPU. Старая поверхность к этому моменту должна быть
+/// уже освобождена (один swapchain на HWND).
+fn configure_gpu(
+    a: &Acquired,
+    device: &wgpu::Device,
+    transparent: bool,
+    size: (u32, u32),
+) -> Result<(wgpu::SurfaceConfiguration, egui_wgpu::Renderer, GpuInfo), String> {
+    let mut config = a
+        .surface
+        .get_default_config(&a.adapter, size.0.max(1), size.1.max(1))
         .ok_or_else(|| "поверхность не поддерживается адаптером".to_owned())?;
-    let caps = surface.get_capabilities(&adapter);
+    let caps = a.surface.get_capabilities(&a.adapter);
     config.present_mode = wgpu::PresentMode::AutoVsync;
     // Один кадр в полёте: UI дешёвый, второй кадр лишь добавляет задержку.
     config.desired_maximum_frame_latency = 1;
@@ -232,38 +322,43 @@ fn bring_up(
             wgpu::CompositeAlphaMode::Opaque
         };
     }
-    surface.configure(&device, &config);
+    a.surface.configure(device, &config);
 
-    let renderer = egui_wgpu::Renderer::new(&device, config.format, RendererOptions::default());
-    let ai = adapter.get_info();
+    let renderer = egui_wgpu::Renderer::new(device, config.format, RendererOptions::default());
+    let ai = a.adapter.get_info();
     let info = GpuInfo {
         backend: backend_name(ai.backend),
         adapter: ai.name,
-        tier,
-        init: start.elapsed(),
+        tier: a.tier,
+        init: a.start.elapsed(),
     };
-    Ok(Up {
-        instance,
-        surface,
-        device,
-        queue,
-        config,
-        renderer,
-        info,
-    })
+    tracing::info!(
+        "GPU: {} / {} / {:?}, инициализация {} мс",
+        info.backend,
+        info.adapter,
+        info.tier,
+        info.init.as_millis()
+    );
+    Ok((config, renderer, info))
 }
 
 /// Слой отрисовки: wgpu-поверхность + рендерер egui.
+///
+/// `renderer` и `surface` — `Option` лишь на время `recover(RecreateDevice)`:
+/// если пересоздание не удалось, они остаются `None`, хост переходит в
+/// `Broken`, а `acquire`/`draw` вырождаются в безопасные no-op.
 pub(crate) struct Render {
     window: Arc<Window>,
     gpu: GpuConfig,
     transparent: bool,
     instance: wgpu::Instance,
-    surface: wgpu::Surface<'static>,
+    surface: Option<wgpu::Surface<'static>>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
-    renderer: egui_wgpu::Renderer,
+    renderer: Option<egui_wgpu::Renderer>,
+    flags: Flags,
+    info: GpuInfo,
     /// Длительность тесселяции последнего кадра.
     pub(crate) last_tess: Duration,
     /// Длительность GPU-фазы (буферы, проход, submit, present) последнего кадра.
@@ -280,25 +375,52 @@ impl Render {
         transparent: bool,
     ) -> Result<(Self, GpuInfo), String> {
         let s = window.inner_size();
-        let up = bring_up(&window, gpu, transparent, (s.width, s.height))?;
-        let info = up.info.clone();
+        let (core, a) = acquire_gpu(&window, gpu, transparent)?;
+        let (config, renderer, info) =
+            configure_gpu(&a, &core.device, transparent, (s.width, s.height))?;
+        let Core {
+            instance,
+            device,
+            queue,
+            flags,
+        } = core;
+        let surface = a.surface;
         Ok((
             Self {
                 window,
                 gpu: *gpu,
                 transparent,
-                instance: up.instance,
-                surface: up.surface,
-                device: up.device,
-                queue: up.queue,
-                config: up.config,
-                renderer: up.renderer,
+                instance,
+                surface: Some(surface),
+                device,
+                queue,
+                config,
+                renderer: Some(renderer),
+                flags,
+                info: info.clone(),
                 last_tess: Duration::ZERO,
                 last_gpu: Duration::ZERO,
                 last_acquire: Duration::ZERO,
             },
             info,
         ))
+    }
+
+    /// Сведения о текущем GPU (обновляются после `RecreateDevice`).
+    pub fn gpu_info(&self) -> &GpuInfo {
+        &self.info
+    }
+
+    /// Был ли с прошлого вызова неперехваченный сбой wgpu (валидация и т. п.).
+    /// Хост учитывает его как сбой в `SurfaceHealth`.
+    pub fn take_fault(&self) -> bool {
+        self.flags.fault.swap(false, Ordering::AcqRel)
+    }
+
+    /// Было ли с прошлого вызова потеряно устройство. Хост отвечает
+    /// `recover(RecreateDevice)`.
+    pub fn take_lost(&self) -> bool {
+        self.flags.lost.swap(false, Ordering::AcqRel)
     }
 
     /// Меняет размер поверхности. `true` — размер действительно изменился.
@@ -309,7 +431,9 @@ impl Render {
         }
         self.config.width = w;
         self.config.height = h;
-        self.surface.configure(&self.device, &self.config);
+        if let Some(s) = &self.surface {
+            s.configure(&self.device, &self.config);
+        }
         true
     }
 
@@ -325,8 +449,11 @@ impl Render {
 
     /// Берёт текстуру поверхности или сообщает статус.
     pub fn acquire(&mut self) -> Result<wgpu::SurfaceTexture, SurfaceStatus> {
+        let Some(surface) = &self.surface else {
+            return Err(SurfaceStatus::Other);
+        };
         let t0 = Instant::now();
-        let got = self.surface.get_current_texture();
+        let got = surface.get_current_texture();
         self.last_acquire = t0.elapsed();
         let status = status_of(&got);
         match got {
@@ -337,14 +464,25 @@ impl Render {
     }
 
     /// Восстановление по действию `SurfaceHealth`. Прочие действия — no-op.
-    /// При `RecreateDevice` старое устройство живёт, пока не готово новое;
-    /// ошибка — `Err` (хост переходит в `Broken`). Текстуры egui после
-    /// пересоздания устройства потеряны: хост обязан заставить egui прислать
-    /// их заново.
+    ///
+    /// * `Reconfigure` — `configure` на текущем размере.
+    /// * `RecreateSurface` — новая поверхность присваивается в `self.surface`
+    ///   (старая освобождается и снимает свой swapchain с HWND) и только
+    ///   затем настраивается.
+    /// * `RecreateDevice` — сначала `acquire_gpu` (HWND не трогает; при ошибке
+    ///   старое остаётся нетронутым), затем освобождение старого в порядке
+    ///   рендерер → поверхность → ожидание GPU → очередь → устройство, и
+    ///   лишь потом настройка новой поверхности. Сведения о новом GPU — в
+    ///   [`Self::gpu_info`]. Текстуры egui потеряны: хост вызывает
+    ///   [`Self::restore_textures`] и `Driver::device_lost`.
+    ///
+    /// Ошибка — `Err`; хост переходит в `Broken`.
     pub fn recover(&mut self, action: SurfaceAction) -> Result<(), String> {
         match action {
             SurfaceAction::Reconfigure => {
-                self.surface.configure(&self.device, &self.config);
+                if let Some(s) = &self.surface {
+                    s.configure(&self.device, &self.config);
+                }
                 Ok(())
             }
             SurfaceAction::RecreateSurface => {
@@ -352,28 +490,68 @@ impl Render {
                     .instance
                     .create_surface(Arc::clone(&self.window))
                     .map_err(|e| format!("create_surface: {e}"))?;
-                surface.configure(&self.device, &self.config);
-                self.surface = surface;
+                // Присваивание освобождает старую поверхность до `configure`.
+                self.surface = Some(surface);
+                if let Some(s) = &self.surface {
+                    s.configure(&self.device, &self.config);
+                }
                 Ok(())
             }
             SurfaceAction::RecreateDevice => {
                 let size = (self.config.width, self.config.height);
-                let up = bring_up(&self.window, &self.gpu, self.transparent, size)?;
-                // Порядок освобождения старого: рендерер → поверхность → устройство.
-                self.renderer = up.renderer;
-                self.surface = up.surface;
-                let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
-                self.device = up.device;
-                self.queue = up.queue;
-                self.config = up.config;
-                self.instance = up.instance;
+                let (core, a) = acquire_gpu(&self.window, &self.gpu, self.transparent)?;
+                // Новое готово — освобождаем старое.
+                self.renderer = None;
+                self.surface = None;
+                if let Err(e) = self.device.poll(wgpu::PollType::wait_indefinitely()) {
+                    tracing::debug!("poll перед пересозданием: {e}");
+                }
+                let Core {
+                    instance,
+                    device,
+                    queue,
+                    flags,
+                } = core;
+                // Очередь раньше устройства; старые объекты освобождаются здесь.
+                self.queue = queue;
+                self.device = device;
+                self.instance = instance;
+                self.flags = flags;
+                let (config, renderer, info) =
+                    configure_gpu(&a, &self.device, self.transparent, size)?;
+                self.surface = Some(a.surface);
+                self.config = config;
+                self.renderer = Some(renderer);
+                self.info = info;
                 Ok(())
             }
             _ => Ok(()),
         }
     }
 
+    /// Заново загружает атлас шрифтов egui в новый рендерер (после
+    /// `RecreateDevice`) и сбрасывает кэш картинок egui. Собственные текстуры
+    /// приложения восстанавливает `HostApp::on_device_lost`.
+    pub fn restore_textures(&mut self, ctx: &egui::Context) {
+        let Some(renderer) = self.renderer.as_mut() else {
+            return;
+        };
+        ctx.forget_all_images();
+        let image = ctx.fonts(|f| f.image());
+        let delta = egui::epaint::ImageDelta::full(image, egui::TextureOptions::LINEAR);
+        renderer.update_texture(
+            &self.device,
+            &self.queue,
+            egui::TextureId::Managed(0),
+            &delta,
+        );
+    }
+
     /// Рисует кадр и показывает его.
+    ///
+    /// Порядок: дельты текстур → буферы → проход → `submit` → освобождение
+    /// текстур (после `submit`, пока команды их ещё используют) →
+    /// `pre_present_notify` → `present`. `TexturesDelta` гасится целиком.
     pub fn draw(
         &mut self,
         frame: wgpu::SurfaceTexture,
@@ -382,17 +560,22 @@ impl Render {
         clear: egui::Color32,
         window: &Window,
     ) {
+        let egui::FullOutput {
+            shapes,
+            mut textures_delta,
+            pixels_per_point,
+            ..
+        } = out;
+        let Some(renderer) = self.renderer.as_mut() else {
+            textures_delta.clear();
+            return;
+        };
         let t0 = Instant::now();
-        let jobs = ctx.tessellate(out.shapes, out.pixels_per_point);
+        let jobs = ctx.tessellate(shapes, pixels_per_point);
         self.last_tess = t0.elapsed();
 
         let t1 = Instant::now();
-        for (id, deltas) in &out.textures_delta.set {
-            for delta in deltas {
-                self.renderer
-                    .update_texture(&self.device, &self.queue, *id, delta);
-            }
-        }
+        apply_set(renderer, &self.device, &self.queue, &mut textures_delta);
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
@@ -403,11 +586,10 @@ impl Render {
             });
         let screen = ScreenDescriptor {
             size_in_pixels: [self.config.width, self.config.height],
-            pixels_per_point: out.pixels_per_point,
+            pixels_per_point,
         };
         let user_cmds =
-            self.renderer
-                .update_buffers(&self.device, &self.queue, &mut encoder, &jobs, &screen);
+            renderer.update_buffers(&self.device, &self.queue, &mut encoder, &jobs, &screen);
         let [r, g, b, a] = clear.to_normalized_gamma_f32();
         {
             let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -432,13 +614,11 @@ impl Render {
                 multiview_mask: None,
             });
             let mut pass = pass.forget_lifetime();
-            self.renderer.render(&mut pass, &jobs, &screen);
-        }
-        for id in &out.textures_delta.free {
-            self.renderer.free_texture(id);
+            renderer.render(&mut pass, &jobs, &screen);
         }
         self.queue
             .submit(user_cmds.into_iter().chain([encoder.finish()]));
+        apply_free(renderer, &mut textures_delta);
         window.pre_present_notify();
         self.queue.present(frame);
         self.last_gpu = t1.elapsed();
@@ -446,16 +626,14 @@ impl Render {
 
     /// Применяет и очищает `TexturesDelta` для кадра, который не рисуется.
     pub fn skip(&mut self, textures: &mut egui::TexturesDelta) {
-        for (id, deltas) in &textures.set {
-            for delta in deltas {
-                self.renderer
-                    .update_texture(&self.device, &self.queue, *id, delta);
-            }
-        }
-        for id in &textures.free {
-            self.renderer.free_texture(id);
-        }
-        textures.clear();
+        let Some(renderer) = self.renderer.as_mut() else {
+            textures.clear();
+            return;
+        };
+        apply_set(renderer, &self.device, &self.queue, textures);
+        apply_free(renderer, textures);
+        // Пустой submit сбрасывает очередь write_texture, иначе staging растёт.
+        self.queue.submit(std::iter::empty());
     }
 
     /// Явный порядок освобождения: рендерер → поверхность → ожидание GPU →
@@ -553,6 +731,14 @@ mod tests {
             tier_order(&cfg),
             vec![(false, GpuTier::Hardware), (true, GpuTier::Warp)]
         );
+    }
+
+    #[test]
+    fn delta_applicable_guards_patches_of_missing_textures() {
+        assert!(delta_applicable(false, false));
+        assert!(delta_applicable(true, true));
+        assert!(delta_applicable(false, true));
+        assert!(!delta_applicable(true, false));
     }
 
     #[test]
