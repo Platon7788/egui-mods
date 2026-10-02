@@ -8,6 +8,7 @@
 )]
 
 mod app;
+pub mod chrome;
 mod config;
 mod ctl;
 mod driver;

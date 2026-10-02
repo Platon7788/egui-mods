@@ -1,0 +1,583 @@
+//! Рамка окна без системных декораций: заголовок с кнопками и зоны
+//! изменения размера. Модуль только рисует и ставит команды во [`Frame`] —
+//! к окну ОС он не прикасается (типов winit здесь нет).
+//!
+//! Кнопки системы нарисованы линиями (не глифами шрифта) в стиле рамки
+//! E-NxT: крест / квадрат / «восстановить» / черта в квадрате `[-r, +r]`,
+//! координаты привязаны к физическим пикселям, чтобы штрих 1.5 px оставался
+//! чётким при любом масштабе. Закрашенного прямоугольника под курсором нет:
+//! наведение приподнимает значок (небольшой zoom) и делает его ярче, а
+//! значок «закрыть» уходит в цвет опасности.
+
+use egui::{
+    Area, Color32, CornerRadius, CursorIcon, FontId, Id, Order, Painter, Pos2, Rect, Response,
+    Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+};
+
+use crate::ctl::{Frame, ResizeDir};
+
+/// Насколько приглушён значок кнопки в покое относительно `fg`.
+const REST_DIM: f32 = 0.7;
+
+/// Внешний вид рамки: размеры и цвета заголовка и зон ресайза.
+#[derive(Debug, Clone)]
+pub struct ChromeStyle {
+    /// Высота полосы заголовка, точки.
+    pub height: f32,
+    /// Ширина одной кнопки системы, точки.
+    pub button_width: f32,
+    /// Фон полосы заголовка.
+    pub bg: Color32,
+    /// Цвет текста заголовка; значки кнопок в покое — его приглушённый вариант.
+    pub fg: Color32,
+    /// Цвет значка под курсором (кроме «закрыть»).
+    pub hover: Color32,
+    /// Цвет значка «закрыть» под курсором (цвет опасности).
+    pub close_hover: Color32,
+    /// Длительность плавного перехода наведения, секунды.
+    pub hover_fade: f32,
+    /// Толщина зон изменения размера вдоль краёв, точки.
+    pub edge: f32,
+    /// Сторона квадратных зон в углах, точки (больше `edge`: в угол легче попасть).
+    pub corner: f32,
+    /// Половина стороны квадрата значка, точки.
+    pub icon_radius: f32,
+    /// Во сколько раз значок вырастает под курсором (1.0 — без подъёма).
+    pub hover_zoom: f32,
+}
+
+impl ChromeStyle {
+    /// Стиль из визуала egui: фон — `panel_fill`, текст и подсветка — цвета
+    /// текста, «закрыть» — `error_fg_color`. Размеры по умолчанию: высота 28,
+    /// кнопка 46, переход 0.08 с, край 6, угол 14, значок 6, подъём 1.20.
+    #[must_use]
+    pub fn from_visuals(v: &egui::Visuals) -> Self {
+        Self {
+            height: 28.0,
+            button_width: 46.0,
+            bg: v.panel_fill,
+            fg: v.text_color(),
+            hover: v.strong_text_color(),
+            close_hover: v.error_fg_color,
+            hover_fade: 0.08,
+            edge: 6.0,
+            corner: 14.0,
+            icon_radius: 6.0,
+            hover_zoom: 1.20,
+        }
+    }
+}
+
+impl Default for ChromeStyle {
+    /// Стиль тёмной темы egui.
+    fn default() -> Self {
+        Self::from_visuals(&egui::Visuals::dark())
+    }
+}
+
+/// Параметры заголовка окна.
+pub struct TitleBar<'a> {
+    /// Текст заголовка; не влезающий в полосу обрезается с «…».
+    pub title: &'a str,
+    /// Необязательная иконка слева от текста.
+    pub icon: Option<&'a egui::TextureHandle>,
+    /// Внешний вид.
+    pub style: &'a ChromeStyle,
+}
+
+/// Какую кнопку системы рисовать.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WinButton {
+    Minimize,
+    Maximize,
+    Restore,
+    Close,
+}
+
+/// Рисует заголовок окна в `ui`: полоса во всю доступную ширину высотой
+/// `style.height`, слева иконка и название, справа кнопки «свернуть»,
+/// «развернуть/восстановить», «закрыть».
+///
+/// Действия пользователя уходят командами во `frame`: «свернуть» —
+/// `minimize()` (про трей приложение решает само, перехватив кнопку),
+/// «развернуть» — `toggle_maximize()`, «закрыть» — `close()`; нажатие с
+/// движением на пустой части — `begin_drag()`, двойной клик по ней —
+/// `toggle_maximize()`. Кнопки перетаскивание не начинают. Возвращает отклик
+/// всей полосы (только hover).
+pub fn title_bar(ui: &mut Ui, frame: &mut Frame, bar: &TitleBar<'_>) -> Response {
+    let style = bar.style;
+    let size = vec2(ui.available_width(), style.height);
+    let (strip, strip_resp) = ui.allocate_exact_size(size, Sense::hover());
+    let painter = ui.painter_at(strip);
+    painter.rect_filled(strip, CornerRadius::ZERO, style.bg);
+
+    // Кнопки справа налево: закрыть, развернуть, свернуть.
+    let bw = style.button_width;
+    let button_rect = |i: f32| {
+        Rect::from_min_max(
+            pos2(strip.right() - bw * (i + 1.0), strip.top()),
+            pos2(strip.right() - bw * i, strip.bottom()),
+        )
+    };
+    let mid = if frame.maximized() {
+        WinButton::Restore
+    } else {
+        WinButton::Maximize
+    };
+    let base = ui.id().with("egui_host_titlebar");
+    if window_button(
+        ui,
+        base.with("close"),
+        button_rect(0.0),
+        WinButton::Close,
+        style,
+    )
+    .clicked()
+    {
+        frame.close();
+    }
+    if window_button(ui, base.with("max"), button_rect(1.0), mid, style).clicked() {
+        frame.toggle_maximize();
+    }
+    if window_button(
+        ui,
+        base.with("min"),
+        button_rect(2.0),
+        WinButton::Minimize,
+        style,
+    )
+    .clicked()
+    {
+        frame.minimize();
+    }
+
+    // Пустая часть — всё левее кнопок. Двойной клик важнее начала переноса.
+    let drag_rect = Rect::from_min_max(strip.min, pos2(strip.right() - bw * 3.0, strip.bottom()));
+    if drag_rect.width() > 0.0 {
+        let drag = ui.interact(drag_rect, base.with("drag"), Sense::click_and_drag());
+        if drag.double_clicked() {
+            frame.toggle_maximize();
+        } else if drag.drag_started_by(egui::PointerButton::Primary) {
+            frame.begin_drag();
+        }
+    }
+
+    paint_title(&painter, drag_rect, bar);
+    strip_resp
+}
+
+/// Иконка и название слева; текст обрезается «…» по границе `area`.
+fn paint_title(painter: &Painter, area: Rect, bar: &TitleBar<'_>) {
+    let style = bar.style;
+    let mut x = area.left() + 10.0;
+    if let Some(tex) = bar.icon {
+        let side = (style.height * 0.6).round();
+        let r = Rect::from_min_size(pos2(x, area.center().y - side / 2.0), Vec2::splat(side));
+        painter.image(
+            tex.id(),
+            r,
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+        x += side + 8.0;
+    }
+    let wrap = area.right() - 8.0 - x;
+    if wrap <= 0.0 || bar.title.is_empty() {
+        return;
+    }
+    let mut job = egui::text::LayoutJob::simple(
+        bar.title.to_owned(),
+        FontId::proportional(13.0),
+        style.fg,
+        wrap,
+    );
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    let galley = painter.layout_job(job);
+    let y = area.center().y - galley.size().y / 2.0;
+    painter.galley(pos2(x, y), galley, style.fg);
+}
+
+fn window_button(
+    ui: &mut Ui,
+    id: Id,
+    rect: Rect,
+    kind: WinButton,
+    style: &ChromeStyle,
+) -> Response {
+    let resp = ui.interact(rect, id, Sense::click());
+    // animate_bool_with_time сама просит перерисовку, пока значение движется.
+    let t = ui
+        .ctx()
+        .animate_bool_with_time(id, resp.hovered(), style.hover_fade);
+    let painter = ui.painter_at(rect);
+    let center = snap_pos(rect.center(), painter.pixels_per_point());
+
+    // Наведение: значок приподнимается и светлеет; «закрыть» уходит в цвет
+    // опасности вместо красной плашки.
+    let r = style.icon_radius * (1.0 + (style.hover_zoom - 1.0) * t);
+    let is_close = kind == WinButton::Close;
+    let rest = style.fg.gamma_multiply(REST_DIM);
+    let hot = if is_close {
+        style.close_hover
+    } else {
+        style.hover
+    };
+    let col = rest.lerp_to_gamma(hot, t);
+    let stroke = Stroke::new(if is_close { 1.8 } else { 1.5 }, col);
+    match kind {
+        WinButton::Minimize => draw_minimize(&painter, center, r, stroke),
+        WinButton::Maximize => draw_maximize(&painter, center, r, stroke),
+        WinButton::Restore => draw_restore(&painter, center, r, stroke, col),
+        WinButton::Close => draw_close(&painter, center, r, stroke),
+    }
+    resp
+}
+
+/// Привязывает точку к середине физического пикселя: штрих по центру ложится
+/// на одну строку/столбец, а не на две.
+fn snap_pos(p: Pos2, ppp: f32) -> Pos2 {
+    let snap = |v: f32| ((v * ppp).floor() + 0.5) / ppp;
+    pos2(snap(p.x), snap(p.y))
+}
+
+fn draw_close(p: &Painter, c: Pos2, r: f32, stroke: Stroke) {
+    let s = r * 0.65;
+    p.line_segment([pos2(c.x - s, c.y - s), pos2(c.x + s, c.y + s)], stroke);
+    p.line_segment([pos2(c.x + s, c.y - s), pos2(c.x - s, c.y + s)], stroke);
+}
+
+fn draw_maximize(p: &Painter, c: Pos2, r: f32, stroke: Stroke) {
+    let h = r * 0.72;
+    p.rect_stroke(
+        Rect::from_center_size(c, Vec2::splat(h * 2.0)),
+        CornerRadius::ZERO,
+        stroke,
+        StrokeKind::Middle,
+    );
+}
+
+/// «Восстановить»: контур окна с тонкой закрашенной полосой вдоль верхней
+/// кромки (как в E-NxT), а не каскад из двух квадратов.
+fn draw_restore(p: &Painter, c: Pos2, r: f32, stroke: Stroke, fill: Color32) {
+    let h = r * 0.72;
+    let rect = Rect::from_center_size(c, Vec2::splat(h * 2.0));
+    p.rect_stroke(rect, CornerRadius::ZERO, stroke, StrokeKind::Middle);
+    let bar = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.min.y + r * 0.30));
+    p.rect_filled(bar, CornerRadius::ZERO, fill);
+}
+
+fn draw_minimize(p: &Painter, c: Pos2, r: f32, stroke: Stroke) {
+    let h = r * 0.72;
+    p.line_segment([pos2(c.x - h, c.y), pos2(c.x + h, c.y)], stroke);
+}
+
+/// Зоны изменения размера по краям и углам окна.
+///
+/// `window_rect` — полный прямоугольник окна в точках (брать до того, как
+/// панели его сузят). Под курсором в зоне ставится соответствующий курсор, а
+/// нажатие основной кнопки отдаёт ресайз ОС: `frame.begin_resize(dir)`. Зона
+/// лежит в слое `Foreground`, поэтому крайняя полоска перехватывает нажатие у
+/// виджетов под ней (например, у переноса окна по верху заголовка). При
+/// развёрнутом окне ничего не делает.
+pub fn resize_zones(ui: &mut Ui, frame: &mut Frame, window_rect: Rect, style: &ChromeStyle) {
+    if frame.maximized() {
+        return;
+    }
+    let ctx = ui.ctx().clone();
+    let Some(pointer) = ctx.pointer_latest_pos() else {
+        return;
+    };
+    let Some(dir) = hit_zone(window_rect, pointer, style.edge, style.corner) else {
+        return;
+    };
+    ctx.set_cursor_icon(cursor_for(dir));
+
+    let hit = zone_rect(window_rect, dir, style.edge, style.corner);
+    let resp = Area::new(Id::new("egui_host_resize_zone"))
+        .order(Order::Foreground)
+        .fixed_pos(hit.min)
+        .interactable(true)
+        .show(&ctx, |ui| ui.allocate_rect(hit, Sense::drag()))
+        .inner;
+    if resp.is_pointer_button_down_on() && ctx.input(|i| i.pointer.primary_pressed()) {
+        frame.begin_resize(dir);
+    }
+}
+
+/// Какой край или угол окна `rect` занимает точка `p`. Углы приоритетнее и
+/// используют большую зону `corner`; прямые края — полосы шириной `edge`.
+/// Точка вне окна и внутренняя область — `None`.
+pub(crate) fn hit_zone(rect: Rect, p: Pos2, edge: f32, corner: f32) -> Option<ResizeDir> {
+    if !rect.contains(p) {
+        return None;
+    }
+    let near_l = p.x <= rect.left() + corner;
+    let near_r = p.x >= rect.right() - corner;
+    let near_t = p.y <= rect.top() + corner;
+    let near_b = p.y >= rect.bottom() - corner;
+    match (near_t, near_b, near_l, near_r) {
+        (true, _, true, _) => return Some(ResizeDir::NorthWest),
+        (true, _, _, true) => return Some(ResizeDir::NorthEast),
+        (_, true, true, _) => return Some(ResizeDir::SouthWest),
+        (_, true, _, true) => return Some(ResizeDir::SouthEast),
+        _ => {}
+    }
+    if p.y <= rect.top() + edge {
+        Some(ResizeDir::North)
+    } else if p.y >= rect.bottom() - edge {
+        Some(ResizeDir::South)
+    } else if p.x <= rect.left() + edge {
+        Some(ResizeDir::West)
+    } else if p.x >= rect.right() - edge {
+        Some(ResizeDir::East)
+    } else {
+        None
+    }
+}
+
+/// Прямоугольник зоны для направления; совпадает с `hit_zone`.
+fn zone_rect(r: Rect, dir: ResizeDir, edge: f32, corner: f32) -> Rect {
+    match dir {
+        ResizeDir::North => Rect::from_min_max(r.min, pos2(r.right(), r.top() + edge)),
+        ResizeDir::South => Rect::from_min_max(pos2(r.left(), r.bottom() - edge), r.max),
+        ResizeDir::West => Rect::from_min_max(r.min, pos2(r.left() + edge, r.bottom())),
+        ResizeDir::East => Rect::from_min_max(pos2(r.right() - edge, r.top()), r.max),
+        ResizeDir::NorthWest => {
+            Rect::from_min_max(r.min, pos2(r.left() + corner, r.top() + corner))
+        }
+        ResizeDir::NorthEast => Rect::from_min_max(
+            pos2(r.right() - corner, r.top()),
+            pos2(r.right(), r.top() + corner),
+        ),
+        ResizeDir::SouthWest => Rect::from_min_max(
+            pos2(r.left(), r.bottom() - corner),
+            pos2(r.left() + corner, r.bottom()),
+        ),
+        ResizeDir::SouthEast => {
+            Rect::from_min_max(pos2(r.right() - corner, r.bottom() - corner), r.max)
+        }
+    }
+}
+
+fn cursor_for(dir: ResizeDir) -> CursorIcon {
+    match dir {
+        ResizeDir::North => CursorIcon::ResizeNorth,
+        ResizeDir::South => CursorIcon::ResizeSouth,
+        ResizeDir::East => CursorIcon::ResizeEast,
+        ResizeDir::West => CursorIcon::ResizeWest,
+        ResizeDir::NorthEast => CursorIcon::ResizeNorthEast,
+        ResizeDir::NorthWest => CursorIcon::ResizeNorthWest,
+        ResizeDir::SouthEast => CursorIcon::ResizeSouthEast,
+        ResizeDir::SouthWest => CursorIcon::ResizeSouthWest,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ctl::{Command, WindowState};
+    use egui::{Event, PointerButton, Pos2, Rect, pos2, vec2};
+    use egui_test_rig::Rig;
+
+    fn press(p: Pos2) -> Vec<Event> {
+        vec![
+            Event::PointerMoved(p),
+            Event::PointerButton {
+                pos: p,
+                button: PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            },
+        ]
+    }
+
+    fn release(p: Pos2) -> Vec<Event> {
+        vec![Event::PointerButton {
+            pos: p,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        }]
+    }
+
+    fn setup() -> (Rig, ChromeStyle) {
+        (
+            Rig::new([400., 300.]).warmed_up(),
+            ChromeStyle::from_visuals(&egui::Visuals::dark()),
+        )
+    }
+
+    fn bar_frame(rig: &Rig, frame: &mut Frame, style: &ChromeStyle, ev: Vec<Event>) {
+        let bar = TitleBar {
+            title: "t",
+            icon: None,
+            style,
+        };
+        rig.frame(ev, |ui| {
+            title_bar(ui, frame, &bar);
+        });
+    }
+
+    /// Кадр раскладки (egui считает hover по прошлому кадру), наведение, клик.
+    fn click_on_bar(x: f32, y: f32, maximized: bool) -> Vec<Command> {
+        let (rig, style) = setup();
+        let mut frame = Frame::new(WindowState {
+            maximized,
+            ..WindowState::default()
+        });
+        let p = pos2(x, y);
+        bar_frame(&rig, &mut frame, &style, vec![]);
+        bar_frame(&rig, &mut frame, &style, vec![Event::PointerMoved(p)]);
+        bar_frame(&rig, &mut frame, &style, press(p));
+        bar_frame(&rig, &mut frame, &style, release(p));
+        bar_frame(&rig, &mut frame, &style, vec![]);
+        frame.take_commands()
+    }
+
+    #[test]
+    fn hit_zone_edges_and_corners() {
+        let r = Rect::from_min_max(pos2(0., 0.), pos2(100., 100.));
+        assert_eq!(hit_zone(r, pos2(1., 50.), 6., 14.), Some(ResizeDir::West));
+        assert_eq!(hit_zone(r, pos2(99., 50.), 6., 14.), Some(ResizeDir::East));
+        assert_eq!(hit_zone(r, pos2(50., 1.), 6., 14.), Some(ResizeDir::North));
+        assert_eq!(hit_zone(r, pos2(50., 99.), 6., 14.), Some(ResizeDir::South));
+        assert_eq!(
+            hit_zone(r, pos2(2., 2.), 6., 14.),
+            Some(ResizeDir::NorthWest)
+        );
+        assert_eq!(
+            hit_zone(r, pos2(98., 2.), 6., 14.),
+            Some(ResizeDir::NorthEast)
+        );
+        assert_eq!(
+            hit_zone(r, pos2(2., 98.), 6., 14.),
+            Some(ResizeDir::SouthWest)
+        );
+        assert_eq!(
+            hit_zone(r, pos2(98., 98.), 6., 14.),
+            Some(ResizeDir::SouthEast)
+        );
+        // Угол шире края: 10 px по обеим осям — всё ещё угол.
+        assert_eq!(
+            hit_zone(r, pos2(10., 10.), 6., 14.),
+            Some(ResizeDir::NorthWest)
+        );
+        assert_eq!(hit_zone(r, pos2(50., 50.), 6., 14.), None);
+        assert_eq!(hit_zone(r, pos2(-1., 50.), 6., 14.), None);
+    }
+
+    #[test]
+    fn close_button_click_sends_close() {
+        assert_eq!(click_on_bar(400. - 10., 10., false), vec![Command::Close]);
+    }
+
+    #[test]
+    fn minimize_button_sends_minimize() {
+        // Третья кнопка справа: x от 400-138 до 400-92.
+        assert_eq!(
+            click_on_bar(400. - 115., 10., false),
+            vec![Command::Minimize]
+        );
+    }
+
+    #[test]
+    fn maximize_button_toggles() {
+        assert_eq!(
+            click_on_bar(400. - 69., 10., false),
+            vec![Command::ToggleMaximize]
+        );
+        // В развёрнутом состоянии та же кнопка («восстановить») тоже переключает.
+        assert_eq!(
+            click_on_bar(400. - 69., 10., true),
+            vec![Command::ToggleMaximize]
+        );
+    }
+
+    #[test]
+    fn double_click_empty_area_toggles_maximize() {
+        let (rig, style) = setup();
+        let mut frame = Frame::new(WindowState::default());
+        let p = pos2(150., 10.);
+        bar_frame(&rig, &mut frame, &style, vec![]);
+        bar_frame(&rig, &mut frame, &style, vec![Event::PointerMoved(p)]);
+        for _ in 0..2 {
+            bar_frame(&rig, &mut frame, &style, press(p));
+            bar_frame(&rig, &mut frame, &style, release(p));
+        }
+        bar_frame(&rig, &mut frame, &style, vec![]);
+        assert_eq!(frame.take_commands(), vec![Command::ToggleMaximize]);
+    }
+
+    #[test]
+    fn drag_on_empty_area_begins_drag_but_not_on_buttons() {
+        let drag_from = |x: f32| {
+            let (rig, style) = setup();
+            let mut frame = Frame::new(WindowState::default());
+            let a = pos2(x, 10.);
+            bar_frame(&rig, &mut frame, &style, vec![]);
+            bar_frame(&rig, &mut frame, &style, vec![Event::PointerMoved(a)]);
+            bar_frame(&rig, &mut frame, &style, press(a));
+            for dy in [12., 20.] {
+                let ev = vec![Event::PointerMoved(a + vec2(0., dy))];
+                bar_frame(&rig, &mut frame, &style, ev);
+            }
+            bar_frame(&rig, &mut frame, &style, release(a + vec2(0., 20.)));
+            bar_frame(&rig, &mut frame, &style, vec![]);
+            frame.take_commands()
+        };
+        assert_eq!(drag_from(150.), vec![Command::BeginDrag]);
+        // Ни одна из трёх кнопок перенос не начинает.
+        for x in [400. - 115., 400. - 69., 400. - 23.] {
+            assert_eq!(drag_from(x), vec![], "кнопка на x={x}");
+        }
+    }
+
+    fn zones_frame(rig: &Rig, frame: &mut Frame, style: &ChromeStyle, ev: Vec<Event>) {
+        let win = rig.screen_rect();
+        rig.frame(ev, |ui| {
+            resize_zones(ui, frame, win, style);
+        });
+    }
+
+    fn press_on_zone(p: Pos2, maximized: bool) -> Vec<Command> {
+        let (rig, style) = setup();
+        let mut frame = Frame::new(WindowState {
+            maximized,
+            ..WindowState::default()
+        });
+        zones_frame(&rig, &mut frame, &style, vec![Event::PointerMoved(p)]);
+        zones_frame(&rig, &mut frame, &style, vec![Event::PointerMoved(p)]);
+        zones_frame(&rig, &mut frame, &style, press(p));
+        zones_frame(&rig, &mut frame, &style, release(p));
+        zones_frame(&rig, &mut frame, &style, vec![]);
+        frame.take_commands()
+    }
+
+    #[test]
+    fn resize_zone_press_begins_resize_with_direction() {
+        let cases = [
+            (pos2(200., 2.), ResizeDir::North),
+            (pos2(200., 298.), ResizeDir::South),
+            (pos2(2., 150.), ResizeDir::West),
+            (pos2(398., 150.), ResizeDir::East),
+            (pos2(3., 3.), ResizeDir::NorthWest),
+            (pos2(397., 3.), ResizeDir::NorthEast),
+            (pos2(3., 297.), ResizeDir::SouthWest),
+            (pos2(397., 297.), ResizeDir::SouthEast),
+        ];
+        for (p, dir) in cases {
+            assert_eq!(
+                press_on_zone(p, false),
+                vec![Command::BeginResize(dir)],
+                "{p:?}"
+            );
+        }
+        assert_eq!(press_on_zone(pos2(200., 150.), false), vec![]);
+    }
+
+    #[test]
+    fn resize_zones_inactive_when_maximized() {
+        assert_eq!(press_on_zone(pos2(2., 150.), true), vec![]);
+    }
+}
