@@ -393,6 +393,10 @@ mod tests {
             Some(Command::SetMaximized(true))
         );
         assert_eq!(
+            map_viewport_command(&ViewportCommand::Maximized(false)),
+            Some(Command::SetMaximized(false))
+        );
+        assert_eq!(
             map_viewport_command(&ViewportCommand::Focus),
             Some(Command::Focus)
         );
