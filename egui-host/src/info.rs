@@ -3,9 +3,10 @@
 use std::time::Duration;
 
 /// Состояние окна с точки зрения темпа кадров.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Presence {
     /// Окно в фокусе.
+    #[default]
     Focused,
     /// Окно видно, но без фокуса.
     Background,

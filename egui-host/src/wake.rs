@@ -345,21 +345,19 @@ impl<T> Published<T> {
     }
 
     /// Снимает `pending` — шаг 1 чтения.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "используется Published::read в задаче 4")
-    )]
     pub(crate) fn clear_pending(&self) {
         // AcqRel: `pending` снимается ДО чтения значения; запись после этого
         // снова взведёт его и разбудит цикл.
         self.inner.pending.swap(false, Ordering::AcqRel);
     }
 
+    /// Чтение из UI: снимает флаг «ждёт чтения» ДО чтения — запись между
+    /// ними снова разбудит цикл. `frame` подтверждает, что это кадр UI.
+    pub fn read<R>(&self, _frame: &crate::Frame, f: impl FnOnce(&T) -> R) -> R {
+        self.read_unchecked(f)
+    }
+
     /// Чтение без проверки кадра: `clear_pending`, затем `peek`.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "используется Published::read в задаче 4")
-    )]
     pub(crate) fn read_unchecked<R>(&self, f: impl FnOnce(&T) -> R) -> R {
         self.clear_pending();
         self.peek(f)
@@ -515,6 +513,18 @@ mod tests {
             2,
             "новое значение обязано разбудить"
         );
+    }
+
+    #[test]
+    fn read_via_frame_clears_pending() {
+        let (s, posts) = state();
+        let p = Published::new(0u32, waker(&s));
+        let frame = crate::Frame::new(crate::ctl::WindowState::default());
+        p.set(1);
+        s.take();
+        assert_eq!(p.read(&frame, |v| *v), 1);
+        p.set(2);
+        assert_eq!(posts.load(Ordering::Relaxed), 2);
     }
 
     #[test]
