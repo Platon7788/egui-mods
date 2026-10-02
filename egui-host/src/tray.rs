@@ -1,0 +1,291 @@
+//! Трей на обработчиках событий (`tray-icon`/`muda`): без опроса и таймеров.
+//! Хост спит, пока пользователь не тронет значок.
+
+use std::sync::{Arc, Mutex, Once};
+
+use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem};
+use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+
+use crate::config::{Icon, TrayConfig, TrayMode};
+
+const RESTORE_ID: &str = "egui-host-restore";
+const QUIT_ID: &str = "egui-host-quit";
+
+/// Что пользователь попросил у трея.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TrayEvent {
+    Restore,
+    Quit,
+}
+
+/// Приёмник событий трея; вызывается из потока обработчика `tray-icon`.
+pub(crate) type TraySink = Arc<dyn Fn(TrayEvent) + Send + Sync>;
+
+static SLOT: Mutex<Option<TraySink>> = Mutex::new(None);
+static INSTALL: Once = Once::new();
+
+/// Заменяет приёмник в глобальном слоте.
+fn set_sink(sink: TraySink) {
+    *SLOT.lock().unwrap_or_else(|p| p.into_inner()) = Some(sink);
+}
+
+/// Передаёт событие приёмнику. Замок отпускается до вызова: приёмник
+/// произвольный и не должен держать слот.
+fn forward(ev: TrayEvent) {
+    let sink = SLOT.lock().unwrap_or_else(|p| p.into_inner()).clone();
+    if let Some(sink) = sink {
+        sink(ev);
+    }
+}
+
+/// Ставит обработчики событий `tray-icon` и `muda`.
+///
+/// Обработчики глобальны для процесса и устанавливаются один раз (`OnceCell`
+/// в библиотеках); повторный вызов лишь ЗАМЕНЯЕТ приёмник. Поэтому в процессе
+/// существует ровно один `Host`. Обработчики дешёвые и не блокируют: лишние
+/// события (наведение, правая кнопка, двойной клик) отсеиваются внутри, хост
+/// не будится.
+pub(crate) fn install_handlers(sink: TraySink) {
+    set_sink(sink);
+    INSTALL.call_once(|| {
+        TrayIconEvent::set_event_handler(Some(|e: TrayIconEvent| {
+            if let Some(ev) = filter_icon_event(&e) {
+                forward(ev);
+            }
+        }));
+        MenuEvent::set_event_handler(Some(|e: MenuEvent| {
+            if let Some(ev) = menu_event_action(&e.id) {
+                forward(ev);
+            }
+        }));
+    });
+}
+
+/// Восстановление — только отпускание ЛЕВОЙ кнопки. `DoubleClick`
+/// игнорируется: `Up` второго нажатия уже восстановил окно. Наведение и
+/// движение — без пробуждения.
+pub(crate) fn filter_icon_event(e: &TrayIconEvent) -> Option<TrayEvent> {
+    match e {
+        TrayIconEvent::Click {
+            button: MouseButton::Left,
+            button_state: MouseButtonState::Up,
+            ..
+        } => Some(TrayEvent::Restore),
+        _ => None,
+    }
+}
+
+/// Соответствие id пункта меню событию.
+pub(crate) fn menu_event_action(id: &MenuId) -> Option<TrayEvent> {
+    match id.0.as_str() {
+        RESTORE_ID => Some(TrayEvent::Restore),
+        QUIT_ID => Some(TrayEvent::Quit),
+        _ => None,
+    }
+}
+
+/// Значок трея. `!Send` (`tray_icon::TrayIcon` привязан к потоку): живёт
+/// только в главном потоке, где создан.
+pub(crate) struct Tray {
+    cfg: TrayConfig,
+    icon: Option<Icon>,
+    live: Option<Live>,
+}
+
+struct Live {
+    _tray: TrayIcon,
+    restore: MenuItem,
+    quit: MenuItem,
+}
+
+impl Tray {
+    /// `Always` — значок строится сразу; `OnHide` — при `on_hide`.
+    /// Без иконки окна трей не строится (предупреждение).
+    pub fn new(cfg: TrayConfig, icon: Option<&Icon>) -> Self {
+        let mut t = Self {
+            cfg,
+            icon: icon.cloned(),
+            live: None,
+        };
+        if t.cfg.mode == TrayMode::Always {
+            t.build();
+        }
+        t
+    }
+
+    /// OnHide: создать значок.
+    pub fn on_hide(&mut self) {
+        if self.cfg.mode == TrayMode::OnHide {
+            self.build();
+        }
+    }
+
+    /// OnHide: удалить значок.
+    pub fn on_show(&mut self) {
+        if self.cfg.mode == TrayMode::OnHide {
+            self.live = None;
+        }
+    }
+
+    /// Новые подписи меню; живому значку применяются сразу.
+    pub fn set_labels(&mut self, restore: String, quit: String) {
+        self.cfg.restore_label = restore;
+        self.cfg.quit_label = quit;
+        if let Some(l) = &self.live {
+            l.restore.set_text(&self.cfg.restore_label);
+            l.quit.set_text(&self.cfg.quit_label);
+        }
+    }
+
+    /// Always — да; OnHide — только пока значок есть.
+    pub fn accepts_events(&self) -> bool {
+        self.cfg.mode == TrayMode::Always || self.live.is_some()
+    }
+
+    pub fn is_shown(&self) -> bool {
+        self.live.is_some()
+    }
+
+    /// Сбой (киоск/RDP, нет иконки) — `warn!`, `is_shown() == false`.
+    fn build(&mut self) {
+        if self.live.is_some() {
+            return;
+        }
+        let Some(icon) = &self.icon else {
+            tracing::warn!("трей не создан: у окна нет иконки");
+            return;
+        };
+        match build_live(&self.cfg, icon) {
+            Ok(l) => self.live = Some(l),
+            Err(e) => tracing::warn!("трей не создан: {e}"),
+        }
+    }
+}
+
+fn build_live(cfg: &TrayConfig, icon: &Icon) -> Result<Live, String> {
+    let ti = tray_icon::Icon::from_rgba(icon.rgba.clone(), icon.width, icon.height)
+        .map_err(|e| e.to_string())?;
+    let restore = MenuItem::with_id(RESTORE_ID, &cfg.restore_label, true, None);
+    let quit = MenuItem::with_id(QUIT_ID, &cfg.quit_label, true, None);
+    let menu = Menu::new();
+    menu.append(&restore).map_err(|e| e.to_string())?;
+    menu.append(&quit).map_err(|e| e.to_string())?;
+    let tray = TrayIconBuilder::new()
+        .with_tooltip(&cfg.tooltip)
+        .with_icon(ti)
+        .with_menu(Box::new(menu))
+        .with_menu_on_left_click(false)
+        .build()
+        .map_err(|e| e.to_string())?;
+    Ok(Live {
+        _tray: tray,
+        restore,
+        quit,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tray_icon::{Rect, TrayIconId};
+
+    fn click(button: MouseButton, state: MouseButtonState) -> TrayIconEvent {
+        TrayIconEvent::Click {
+            id: TrayIconId::new("t"),
+            position: Default::default(),
+            rect: Rect::default(),
+            button,
+            button_state: state,
+        }
+    }
+
+    #[test]
+    fn left_up_restores_everything_else_ignored() {
+        assert_eq!(
+            filter_icon_event(&click(MouseButton::Left, MouseButtonState::Up)),
+            Some(TrayEvent::Restore)
+        );
+        assert_eq!(
+            filter_icon_event(&click(MouseButton::Left, MouseButtonState::Down)),
+            None
+        );
+        assert_eq!(
+            filter_icon_event(&click(MouseButton::Right, MouseButtonState::Up)),
+            None
+        );
+        assert_eq!(
+            filter_icon_event(&click(MouseButton::Middle, MouseButtonState::Up)),
+            None
+        );
+    }
+
+    #[test]
+    fn hover_and_double_click_ignored() {
+        let id = TrayIconId::new("t");
+        let (position, rect) = (Default::default(), Rect::default());
+        for e in [
+            TrayIconEvent::DoubleClick {
+                id: id.clone(),
+                position,
+                rect,
+                button: MouseButton::Left,
+            },
+            TrayIconEvent::Enter {
+                id: id.clone(),
+                position,
+                rect,
+            },
+            TrayIconEvent::Move {
+                id: id.clone(),
+                position,
+                rect,
+            },
+            TrayIconEvent::Leave { id, position, rect },
+        ] {
+            assert_eq!(filter_icon_event(&e), None);
+        }
+    }
+
+    #[test]
+    fn menu_ids_map_to_events() {
+        assert_eq!(
+            menu_event_action(&MenuId::new("egui-host-restore")),
+            Some(TrayEvent::Restore)
+        );
+        assert_eq!(
+            menu_event_action(&MenuId::new("egui-host-quit")),
+            Some(TrayEvent::Quit)
+        );
+        assert_eq!(menu_event_action(&MenuId::new("other")), None);
+    }
+
+    #[test]
+    fn second_install_replaces_sink() {
+        let (a, b) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let sink = |c: &Arc<AtomicUsize>| -> TraySink {
+            let c = c.clone();
+            Arc::new(move |_| {
+                c.fetch_add(1, Ordering::SeqCst);
+            })
+        };
+        install_handlers(sink(&a));
+        forward(TrayEvent::Restore);
+        install_handlers(sink(&b));
+        forward(TrayEvent::Quit);
+        forward(TrayEvent::Restore);
+        assert_eq!((a.load(Ordering::SeqCst), b.load(Ordering::SeqCst)), (1, 2));
+    }
+
+    #[test]
+    fn without_icon_tray_is_not_shown() {
+        let mut t = Tray::new(TrayConfig::new(TrayMode::OnHide, "x"), None);
+        assert!(!t.accepts_events());
+        t.on_hide();
+        assert!(!t.is_shown());
+        t.on_show();
+        assert!(!t.accepts_events());
+        let always = Tray::new(TrayConfig::new(TrayMode::Always, "x"), None);
+        assert!(always.accepts_events() && !always.is_shown());
+    }
+}

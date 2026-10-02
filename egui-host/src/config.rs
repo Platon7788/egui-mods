@@ -30,8 +30,10 @@ impl std::error::Error for IconError {}
 /// Иконка окна/трея в формате RGBA8.
 #[derive(Debug, Clone)]
 pub struct Icon {
-    #[expect(dead_code, reason = "читается окном/треем в следующих задачах")]
-    // читается окном/треем в следующих задачах
+    #[cfg_attr(
+        not(feature = "tray"),
+        expect(dead_code, reason = "читается треем; окном — в задаче 10")
+    )]
     pub(crate) rgba: Vec<u8>,
     pub(crate) width: u32,
     pub(crate) height: u32,

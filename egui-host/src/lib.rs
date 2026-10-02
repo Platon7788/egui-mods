@@ -26,6 +26,12 @@ mod platform;
 mod render;
 #[cfg(feature = "testing")]
 pub mod testing;
+#[cfg(feature = "tray")]
+#[cfg_attr(
+    any(test, feature = "testing"),
+    expect(dead_code, reason = "Host подключает трей в задаче 10")
+)]
+mod tray;
 mod wake;
 
 pub use app::{CloseDecision, HostApp};
