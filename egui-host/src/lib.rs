@@ -1,13 +1,23 @@
 //! Общий Windows-хост egui. См. README и
 //! `docs/superpowers/specs/2026-10-02-egui-host-design.md`.
 #![cfg(windows)]
+// До `Host` (задача 10) ядро цикла живёт только в тестах и в `Harness`.
+#![cfg_attr(
+    not(any(test, feature = "testing")),
+    expect(dead_code, reason = "Host подключает ядро цикла в задаче 10")
+)]
 
+mod app;
 mod config;
 mod ctl;
+mod driver;
 mod info;
 mod pacing;
+#[cfg(feature = "testing")]
+pub mod testing;
 mod wake;
 
+pub use app::{CloseDecision, HostApp};
 pub use config::{
     ChromeConfig, GpuConfig, GpuPower, HostConfig, Icon, IconError, PacingConfig, TrayConfig,
     TrayMode,

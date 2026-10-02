@@ -1,0 +1,166 @@
+#![cfg(feature = "testing")]
+use egui_host::{CloseDecision, Frame, HostApp, Published, WindowCtl, testing::Harness};
+use std::time::Duration;
+
+const S: Duration = Duration::from_secs(1);
+
+#[derive(Default)]
+struct Probe {
+    anim: Option<Duration>,
+    msgs: Vec<u32>,
+    bg: u32,
+    value: Option<Published<u32>>,
+    shown: u32,
+    panic: bool,
+}
+
+impl HostApp for Probe {
+    type Msg = u32;
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut Frame) {
+        if self.panic {
+            panic!("boom");
+        }
+        if let Some(p) = &self.value {
+            self.shown = p.read(frame, |v| *v);
+        }
+        ui.label("probe");
+    }
+    fn on_message(&mut self, msg: u32, _w: &mut WindowCtl) {
+        self.msgs.push(msg);
+    }
+    fn background(&mut self, _c: &egui::Context, _w: &mut WindowCtl) {
+        self.bg += 1;
+    }
+    fn animation(&self) -> Option<Duration> {
+        self.anim
+    }
+}
+
+fn idle() -> Harness<Probe> {
+    let mut h = Harness::new(|_, _, _| Probe::default());
+    h.advance(S); // прогрев: egui сам рисует несколько первых кадров
+    h
+}
+
+#[test] // K1
+fn idle_focused_and_background_paint_nothing() {
+    let mut h = idle();
+    let f = h.frames();
+    h.advance(10 * S);
+    assert_eq!(h.frames(), f);
+    h.set_focused(false);
+    let f = h.frames();
+    h.advance(10 * S);
+    assert!(h.frames() <= f + 1, "смена фокуса — не больше одного кадра");
+    assert_eq!(h.stats().timer_wakes, 0);
+}
+
+#[test] // K2
+fn minimized_paints_nothing_but_handles_messages() {
+    let mut h = idle();
+    h.minimize(true);
+    let f = h.frames();
+    h.sender().send(7).unwrap();
+    h.waker().wake();
+    h.advance(5 * S);
+    assert_eq!(h.frames(), f);
+    assert_eq!(h.app().msgs, vec![7]);
+    assert_eq!(h.app().bg, 1, "background() один раз на пачку пробуждений");
+}
+
+#[test] // K3
+fn restore_paints_exactly_once() {
+    let mut h = idle();
+    h.minimize(true);
+    h.waker().wake();
+    h.advance(S);
+    let f = h.frames();
+    h.restore_same_size();
+    h.advance(S);
+    assert_eq!(h.frames(), f + 1);
+}
+
+#[test] // K5
+fn background_animation_is_capped() {
+    let mut h = Harness::new(|_, _, _| Probe {
+        anim: Some(Duration::ZERO),
+        ..Default::default()
+    });
+    h.set_focused(false);
+    let f = h.frames();
+    h.advance(S);
+    let n = h.frames() - f;
+    assert!((25..=31).contains(&n), "≈30 к/с в фоне, получили {n}");
+}
+
+#[test] // K6
+fn publisher_at_1khz_costs_at_most_one_frame_per_interval() {
+    let mut h = Harness::new(|_, w, _| Probe {
+        value: Some(Published::new(0, w)),
+        ..Default::default()
+    });
+    h.advance(S);
+    let p = h.app().value.clone().unwrap();
+    let f = h.frames();
+    for i in 1..=1000u32 {
+        p.set(i);
+        h.advance(Duration::from_millis(1));
+    }
+    h.advance(S);
+    let n = h.frames() - f;
+    // Окно ~2 с (1000 × 1 мс + 1 с); пол Focused — ¾ интервала обновления.
+    let floor = h.floor();
+    let max = (Duration::from_secs(2).as_nanos() / floor.as_nanos()) as u64 + 2;
+    assert!(n <= max, "≤ 1 кадр на пол {floor:?}: {n} > {max}");
+    assert_eq!(h.app().shown, 1000, "последнее значение на экране");
+    assert!(h.stats().posted <= n + 2);
+}
+
+#[test] // Review Focus 3
+fn hidden_wake_after_runs_background_on_time() {
+    let mut h = idle();
+    h.minimize(true);
+    h.waker().wake_after(Duration::from_millis(250));
+    h.advance(Duration::from_millis(249));
+    assert_eq!(h.app().bg, 0);
+    h.advance(Duration::from_millis(2));
+    assert_eq!(h.app().bg, 1);
+}
+
+#[test] // Review Focus 4
+fn messages_before_create_are_delivered() {
+    let h = Harness::<Probe>::early(|_, tx| {
+        tx.send(1).unwrap();
+        tx.send(2).unwrap();
+    })
+    .create(|_, _, _| Probe::default());
+    assert_eq!(h.app().msgs, vec![1, 2]);
+}
+
+#[test] // K8 / Review Focus 5
+fn panic_in_ui_stops_painting() {
+    let mut h = Harness::new(|_, _, _| Probe {
+        panic: true,
+        ..Default::default()
+    });
+    h.advance(S);
+    assert!(h.poisoned().unwrap().contains("boom"));
+    let f = h.frames();
+    h.input(vec![egui::Event::PointerMoved(egui::pos2(1.0, 1.0))]);
+    h.advance(S);
+    assert_eq!(h.frames(), f);
+}
+
+#[test]
+fn close_returns_app_decision() {
+    struct Ask;
+    impl HostApp for Ask {
+        type Msg = ();
+        fn ui(&mut self, _: &mut egui::Ui, _: &mut Frame) {}
+        fn on_close_requested(&mut self, _: &mut WindowCtl) -> CloseDecision {
+            CloseDecision::Pending
+        }
+    }
+    let mut h = Harness::new(|_, _, _| Ask);
+    assert_eq!(h.close(), CloseDecision::Pending);
+}

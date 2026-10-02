@@ -27,6 +27,10 @@ use std::time::{Duration, Instant};
 /// Отправка одного сообщения в цикл событий (внедряется хостом).
 pub(crate) type Transport = Arc<dyn Fn() + Send + Sync>;
 
+/// Источник текущего времени для `wake_after` (подмена в тестах).
+#[cfg(any(test, feature = "testing"))]
+pub(crate) type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
+
 /// Значение `after_ns`, означающее «срока нет».
 const NO_DEADLINE: u64 = u64::MAX;
 
@@ -50,6 +54,9 @@ pub(crate) struct WakeState {
     /// Сколько сообщений реально отправлено транспортом (для статистики).
     posts: AtomicU64,
     transport: Transport,
+    /// Подменяемые часы (виртуальное время `Harness`); `None` — `Instant::now`.
+    #[cfg(any(test, feature = "testing"))]
+    clock: Option<Clock>,
     /// Тестовый перехват между сбросом `posted` и чтением `now`/срока в `take`.
     #[cfg(test)]
     between: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -62,10 +69,6 @@ pub(crate) struct WakeState {
 /// потребителя — no-op. `after` может оказаться в прошлом. `take` сбрасывает
 /// срок, поэтому потребитель хранит собственный минимальный срок.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "используется Driver/Host в задачах 5/10")
-)]
 pub(crate) struct Taken {
     /// Требуется немедленный проход.
     pub now: bool,
@@ -73,12 +76,9 @@ pub(crate) struct Taken {
     pub after: Option<Instant>,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "используется Driver/Host в задачах 5/10")
-)]
 impl WakeState {
     /// Создаёт состояние с заданным транспортом.
+    #[cfg_attr(not(test), expect(dead_code, reason = "создаёт Host в задаче 10"))]
     pub(crate) fn new(transport: Transport) -> Arc<Self> {
         Arc::new(Self {
             posted: AtomicBool::new(false),
@@ -88,9 +88,38 @@ impl WakeState {
             closed: AtomicBool::new(false),
             posts: AtomicU64::new(0),
             transport,
+            #[cfg(any(test, feature = "testing"))]
+            clock: None,
             #[cfg(test)]
             between: Mutex::new(None),
         })
+    }
+
+    /// Состояние с подменёнными часами: `wake_after` отсчитывает срок от них,
+    /// а не от системного времени (виртуальные часы `Harness`).
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn with_clock(transport: Transport, clock: Clock) -> Arc<Self> {
+        Arc::new(Self {
+            posted: AtomicBool::new(false),
+            now: AtomicBool::new(false),
+            after_ns: AtomicU64::new(NO_DEADLINE),
+            base: clock(),
+            closed: AtomicBool::new(false),
+            posts: AtomicU64::new(0),
+            transport,
+            clock: Some(clock),
+            #[cfg(test)]
+            between: Mutex::new(None),
+        })
+    }
+
+    /// Текущее время по часам состояния.
+    fn now_instant(&self) -> Instant {
+        #[cfg(any(test, feature = "testing"))]
+        if let Some(clock) = &self.clock {
+            return clock();
+        }
+        Instant::now()
     }
 
     /// Забирает накопленное. Порядок важен: СНАЧАЛА `posted = false`, потом
@@ -116,6 +145,10 @@ impl WakeState {
     }
 
     /// Решение о выходе: дальнейшие `send` возвращают `Err(Closed)`.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "вызывается Driver::exit, а он — Host в задаче 10")
+    )]
     pub(crate) fn close(&self) {
         // Release: отправитель с Acquire увидит закрытие.
         self.closed.store(true, Ordering::Release);
@@ -128,6 +161,10 @@ impl WakeState {
     }
 
     /// Сколько сообщений отправлено транспортом.
+    #[cfg_attr(
+        not(any(test, feature = "testing")),
+        expect(dead_code, reason = "читает Host/Harness для HostStats::posted")
+    )]
     pub(crate) fn posted_count(&self) -> u64 {
         // Relaxed: чисто статистический счётчик.
         self.posts.load(Ordering::Relaxed)
@@ -166,7 +203,7 @@ impl Waker {
     /// остаётся ближайший.
     pub fn wake_after(&self, d: Duration) {
         let st = &self.state;
-        let since_base = Instant::now().saturating_duration_since(st.base);
+        let since_base = st.now_instant().saturating_duration_since(st.base);
         let ns = since_base
             .as_nanos()
             .saturating_add(d.as_nanos())
@@ -178,10 +215,6 @@ impl Waker {
 }
 
 /// Создаёт `Waker` над общим состоянием.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "используется Driver/Host в задачах 5/10")
-)]
 pub(crate) fn waker(state: &Arc<WakeState>) -> Waker {
     Waker {
         state: Arc::clone(state),
@@ -247,19 +280,11 @@ impl<M: Send> Sender<M> {
 }
 
 /// Приёмная сторона очереди сообщений; живёт в цикле хоста.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "используется Driver/Host в задачах 5/10")
-)]
 pub(crate) struct Inbox<M> {
     queue: Arc<Mutex<VecDeque<M>>>,
 }
 
 /// Создаёт пару отправитель/приёмник над общим состоянием.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "используется Driver/Host в задачах 5/10")
-)]
 pub(crate) fn channel<M>(state: &Arc<WakeState>) -> (Sender<M>, Inbox<M>) {
     let queue = Arc::new(Mutex::new(VecDeque::new()));
     (
@@ -271,10 +296,6 @@ pub(crate) fn channel<M>(state: &Arc<WakeState>) -> (Sender<M>, Inbox<M>) {
     )
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "используется Driver/Host в задачах 5/10")
-)]
 impl<M> Inbox<M> {
     /// Забирает все накопленные сообщения в порядке отправки.
     pub(crate) fn drain(&self) -> VecDeque<M> {

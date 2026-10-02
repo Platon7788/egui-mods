@@ -82,7 +82,6 @@ pub struct WindowCtl {
 }
 
 impl WindowCtl {
-    #[cfg_attr(not(test), expect(dead_code, reason = "создаётся Driver в задаче 5"))]
     pub(crate) fn new(state: WindowState) -> Self {
         Self {
             state,
@@ -192,7 +191,6 @@ impl WindowCtl {
     }
 
     /// Забирает накопленные команды в нормализованном виде.
-    #[cfg_attr(not(test), expect(dead_code, reason = "вызывается Driver в задаче 5"))]
     pub(crate) fn take_commands(&mut self) -> Vec<Command> {
         normalize(std::mem::take(&mut self.cmds))
     }
@@ -219,7 +217,6 @@ impl DerefMut for Frame {
 }
 
 impl Frame {
-    #[cfg_attr(not(test), expect(dead_code, reason = "создаётся Driver в задаче 5"))]
     pub(crate) fn new(state: WindowState) -> Self {
         Self {
             ctl: WindowCtl::new(state),
@@ -245,10 +242,6 @@ impl Frame {
 /// Сливает команды нескольких проходов: остаётся последняя команда каждого
 /// вида, порядок — по последним вхождениям; `Exit` поглощает `Close` и
 /// ставится последним.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "вызывается через take_commands")
-)]
 pub(crate) fn normalize(cmds: Vec<Command>) -> Vec<Command> {
     let has_exit = cmds.contains(&Command::Exit);
     let mut seen = Vec::new();
@@ -271,7 +264,6 @@ pub(crate) fn normalize(cmds: Vec<Command>) -> Vec<Command> {
 }
 
 /// Переводит `ViewportCommand` egui в команду окна; неподдерживаемые — `None`.
-#[cfg_attr(not(test), expect(dead_code, reason = "вызывается Driver в задаче 5"))]
 pub(crate) fn map_viewport_command(cmd: &egui::ViewportCommand) -> Option<Command> {
     use egui::ViewportCommand as V;
     Some(match cmd {

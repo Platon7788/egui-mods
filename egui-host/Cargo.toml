@@ -65,3 +65,7 @@ useless_let_if_seq          = "allow"
 new_without_default         = "allow"
 let_and_return              = "allow"
 op_ref                      = "allow"
+
+[[test]]
+name              = "driver"
+required-features = ["testing"]
