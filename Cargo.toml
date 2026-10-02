@@ -14,6 +14,7 @@ members = [
     "egui-modal",
     "egui-tabs",
     "egui-window",
+    "egui-host",
     "egui-dock-lite",
     "egui-listing",
     "egui-graph",

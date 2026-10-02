@@ -1,0 +1,293 @@
+//! Конфигурация хоста: окно, рамка, трей, темп кадров, GPU, иконка.
+
+use std::fmt;
+use std::io::Cursor;
+use std::time::Duration;
+
+/// Ошибка создания иконки.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IconError {
+    /// Размер буфера не равен `w*h*4` или сторона нулевая.
+    BadSize,
+    /// Не удалось разобрать `.ico`.
+    Decode(String),
+    /// В `.ico` нет подходящих кадров.
+    Empty,
+}
+
+impl fmt::Display for IconError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BadSize => f.write_str("неверный размер RGBA-буфера иконки"),
+            Self::Decode(e) => write!(f, "ошибка разбора .ico: {e}"),
+            Self::Empty => f.write_str("в .ico нет подходящих кадров"),
+        }
+    }
+}
+
+impl std::error::Error for IconError {}
+
+/// Иконка окна/трея в формате RGBA8.
+#[derive(Debug, Clone)]
+pub struct Icon {
+    #[allow(dead_code)] // читается окном/треем в следующих задачах
+    pub(crate) rgba: Vec<u8>,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
+impl Icon {
+    /// Иконка из сырых RGBA-байт.
+    pub fn from_rgba(rgba: Vec<u8>, width: u32, height: u32) -> Result<Self, IconError> {
+        let expected = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|n| n.checked_mul(4));
+        if width == 0 || height == 0 || expected != Some(rgba.len()) {
+            return Err(IconError::BadSize);
+        }
+        Ok(Self {
+            rgba,
+            width,
+            height,
+        })
+    }
+
+    /// Иконка из `.ico`: берётся самый большой кадр со стороной не более 256.
+    pub fn from_ico(bytes: &[u8]) -> Result<Self, IconError> {
+        let dir =
+            ico::IconDir::read(Cursor::new(bytes)).map_err(|e| IconError::Decode(e.to_string()))?;
+        let mut best: Option<ico::IconImage> = None;
+        for entry in dir.entries() {
+            let img = entry
+                .decode()
+                .map_err(|e| IconError::Decode(e.to_string()))?;
+            if img.width() > 256 || img.height() > 256 {
+                continue;
+            }
+            if best.as_ref().is_none_or(|b| img.width() > b.width()) {
+                best = Some(img);
+            }
+        }
+        let img = best.ok_or(IconError::Empty)?;
+        Self::from_rgba(img.rgba_data().to_vec(), img.width(), img.height())
+    }
+
+    /// Ширина в пикселях.
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// Высота в пикселях.
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+}
+
+/// Оформление окна без системных декораций.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChromeConfig {
+    pub shadow: bool,
+    pub dark_mode: bool,
+    pub round_corners: bool,
+}
+
+impl Default for ChromeConfig {
+    fn default() -> Self {
+        Self {
+            shadow: true,
+            dark_mode: true,
+            round_corners: true,
+        }
+    }
+}
+
+/// Темп кадров.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PacingConfig {
+    /// Интервал кадров в фоне.
+    pub background_interval: Duration,
+}
+
+impl Default for PacingConfig {
+    fn default() -> Self {
+        Self {
+            background_interval: Duration::from_micros(33_333),
+        }
+    }
+}
+
+/// Предпочтение при выборе адаптера.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GpuPower {
+    LowPower,
+    HighPerformance,
+}
+
+/// Настройки GPU.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GpuConfig {
+    pub power: GpuPower,
+    /// Разрешить программный WARP, если нет аппаратного адаптера.
+    pub allow_warp: bool,
+}
+
+impl Default for GpuConfig {
+    fn default() -> Self {
+        Self {
+            power: GpuPower::LowPower,
+            allow_warp: true,
+        }
+    }
+}
+
+/// Когда показывать значок в трее.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrayMode {
+    Always,
+    OnHide,
+}
+
+/// Настройки трея.
+#[derive(Debug, Clone)]
+pub struct TrayConfig {
+    pub mode: TrayMode,
+    pub tooltip: String,
+    pub restore_label: String,
+    pub quit_label: String,
+}
+
+impl TrayConfig {
+    /// Трей с подписями меню по умолчанию («Показать» / «Выход»).
+    pub fn new(mode: TrayMode, tooltip: impl Into<String>) -> Self {
+        Self {
+            mode,
+            tooltip: tooltip.into(),
+            restore_label: "Показать".into(),
+            quit_label: "Выход".into(),
+        }
+    }
+}
+
+/// Полная конфигурация хоста.
+#[derive(Debug, Clone)]
+pub struct HostConfig {
+    pub title: String,
+    pub icon: Option<Icon>,
+    pub size: egui::Vec2,
+    pub min_size: Option<egui::Vec2>,
+    pub resizable: bool,
+    pub transparent: bool,
+    pub clear_color: egui::Color32,
+    pub chrome: ChromeConfig,
+    pub tray: Option<TrayConfig>,
+    pub pacing: PacingConfig,
+    pub gpu: GpuConfig,
+}
+
+impl HostConfig {
+    /// Конфигурация по умолчанию с заданным заголовком.
+    pub fn new(title: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            icon: None,
+            size: egui::vec2(480.0, 360.0),
+            min_size: None,
+            resizable: true,
+            transparent: false,
+            clear_color: egui::Color32::from_rgb(12, 16, 22),
+            chrome: ChromeConfig::default(),
+            tray: None,
+            pacing: PacingConfig::default(),
+            gpu: GpuConfig::default(),
+        }
+    }
+
+    pub fn title(mut self, v: impl Into<String>) -> Self {
+        self.title = v.into();
+        self
+    }
+    pub fn icon(mut self, v: Option<Icon>) -> Self {
+        self.icon = v;
+        self
+    }
+    pub fn size(mut self, v: egui::Vec2) -> Self {
+        self.size = v;
+        self
+    }
+    pub fn min_size(mut self, v: Option<egui::Vec2>) -> Self {
+        self.min_size = v;
+        self
+    }
+    pub fn resizable(mut self, v: bool) -> Self {
+        self.resizable = v;
+        self
+    }
+    pub fn transparent(mut self, v: bool) -> Self {
+        self.transparent = v;
+        self
+    }
+    pub fn clear_color(mut self, v: egui::Color32) -> Self {
+        self.clear_color = v;
+        self
+    }
+    pub fn chrome(mut self, v: ChromeConfig) -> Self {
+        self.chrome = v;
+        self
+    }
+    pub fn tray(mut self, v: TrayConfig) -> Self {
+        self.tray = Some(v);
+        self
+    }
+    pub fn pacing(mut self, v: PacingConfig) -> Self {
+        self.pacing = v;
+        self
+    }
+    pub fn gpu(mut self, v: GpuConfig) -> Self {
+        self.gpu = v;
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_match_spec() {
+        let c = HostConfig::new("x");
+        assert_eq!(c.pacing.background_interval, Duration::from_micros(33_333));
+        assert_eq!(c.gpu.power, GpuPower::LowPower);
+        assert!(
+            c.gpu.allow_warp && c.chrome.shadow && c.chrome.dark_mode && c.chrome.round_corners
+        );
+        assert!(c.tray.is_none() && !c.transparent && c.resizable);
+    }
+
+    #[test]
+    fn rgba_icon_checks_size() {
+        assert!(Icon::from_rgba(vec![0; 16], 2, 2).is_ok());
+        assert!(matches!(
+            Icon::from_rgba(vec![0; 15], 2, 2),
+            Err(IconError::BadSize)
+        ));
+        assert!(matches!(
+            Icon::from_rgba(vec![], 0, 0),
+            Err(IconError::BadSize)
+        ));
+    }
+
+    #[test]
+    fn ico_picks_largest_frame_up_to_256() {
+        let mut dir = ico::IconDir::new(ico::ResourceType::Icon);
+        for side in [16u32, 32, 48] {
+            let img =
+                ico::IconImage::from_rgba_data(side, side, vec![255; (side * side * 4) as usize]);
+            dir.add_entry(ico::IconDirEntry::encode(&img).unwrap());
+        }
+        let mut bytes = Vec::new();
+        dir.write(&mut bytes).unwrap();
+        let icon = Icon::from_ico(&bytes).unwrap();
+        assert_eq!((icon.width(), icon.height()), (48, 48));
+        assert!(matches!(Icon::from_ico(b"junk"), Err(IconError::Decode(_))));
+    }
+}
