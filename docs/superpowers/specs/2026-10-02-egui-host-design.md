@@ -274,7 +274,7 @@ egui-host/src/
   render.rs         — wgpu: цепочка адаптеров, поверхность, ошибки, отрисовка (внутр.)
   chrome.rs         — title_bar, resize_zones, ChromeStyle
   tray.rs           — флаг "tray"
-  platform/win32.rs — DWM, PostMessage, msg hook (сеанс, дисплей); единственный unsafe
+  platform/win32.rs — DWM, PostMessage, сабклассинг окна (сеанс, дисплей); единственный unsafe
   stats.rs          — HostStats
   testing.rs        — Harness (флаг "testing")
 ```
@@ -288,14 +288,14 @@ egui-host/src/
 
 | Presence | Пол между кадрами | Как определяется |
 |---|---|---|
-| `Focused` | ¾ интервала монитора | `refresh_rate_millihertz` текущего монитора, кламп 2–100 мс; перечитывается при смене монитора (`Moved`/`ScaleFactorChanged`, сравнение `MonitorHandle`) и на `WM_DISPLAYCHANGE` (msg hook) |
+| `Focused` | ¾ интервала монитора | `refresh_rate_millihertz` текущего монитора, кламп 2–100 мс; перечитывается при смене монитора (`Moved`/`ScaleFactorChanged`, сравнение `MonitorHandle`) и на `WM_DISPLAYCHANGE` (сабклассинг окна) |
 | `Background` | `max(background_interval, refresh)` | `PacingConfig` |
 | `Hidden` | кадров нет | свёрнуто (`Resized(0,0)`), в трее, сеанс заблокирован (`WM_WTSSESSION_CHANGE`), дисплей выключен (`GUID_CONSOLE_DISPLAY_STATE`) |
 | `Broken` | кадр только по событию окна | устойчивая ошибка поверхности (§5) |
 
 - Сеанс и дисплей: `WTSRegisterSessionNotification` +
   `RegisterPowerSettingNotification` на HWND; сообщения ловит
-  `EventLoopBuilderExtWindows::with_msg_hook`. winit 0.30 на Windows `Occluded` не шлёт,
+  сабклассинг окна (`SetWindowSubclass`, `platform::win32::SysWatch`): `WM_POWERBROADCAST` и `WM_DISPLAYCHANGE` *отправляются* в оконную процедуру, поэтому `with_msg_hook` (только очередь `PeekMessage`) их не видит (ред. 3, ревью Т7). winit 0.30 на Windows `Occluded` не шлёт,
   а DX12 глотает `DXGI_STATUS_OCCLUDED` — без этого блокировка экрана не видна, а
   захват кадра на DX12 может блокироваться до 1 с.
 - Запросы кадра во время `Hidden` запоминаются; при показе — один кадр (K3).
@@ -367,7 +367,7 @@ egui-host/src/
 
 ## 6. Жизненный цикл окна
 
-1. `Host::new`: event loop (с msg hook), прокси, обработчики трея.
+1. `Host::new`: event loop, прокси, обработчики трея; после создания окна — `SysWatch` (сабклассинг + уведомления), удаляется ДО окна.
 2. `run`: окно создаётся **скрытым**, размером `config.size`, по центру монитора;
    DWM-атрибуты; регистрация уведомлений сеанса/дисплея.
 3. GPU (цепочка §5), egui `Context` (`predicted_dt`), `egui_winit::State`.
@@ -454,7 +454,7 @@ K3, K5, K6. Интеграционный стенд VectRE (`harness.rs`: пул
 | Показ после первой попытки кадра убирает мигание | `examples/startup.rs` визуально + время до окна |
 | WARP работает в RDP и ВМ без 3D | запуск под RDP; `GpuInfo::tier` в логе |
 | `DxgiFromVisual` + `PreMultiplied` даёт прозрачность и на WARP | `examples/demo.rs --transparent` с `force_fallback_adapter` |
-| Уведомления сеанса/дисплея доходят через `with_msg_hook` | Win+L и выключение дисплея в демо; `presence` в HUD |
+| Уведомления сеанса/дисплея доходят через сабклассинг окна | Win+L и выключение дисплея в демо; `presence` в HUD |
 | wgpu холодный старт ≈ 3× glow (замер Vectcore); `LowPower` помогает | K10; если не догоним — §1 «glow» |
 
 ## 12. Переход потребителей (после v1, отдельными задачами)
