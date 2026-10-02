@@ -13,7 +13,9 @@
 //! |              | анимации двигаются, но медленнее                          |
 //! | `Hidden`     | никогда: свёрнуто, в трее или сессия заблокирована;       |
 //! |              | запросы запоминаются, при показе рисуется один кадр       |
-//! | `Broken`     | никогда: рендер неисправен; выход — один кадр             |
+//! | `Broken`     | никогда: рендер неисправен (только у видимого окна); кадр |
+//! |              | только по событию окна (Resized / Focused /               |
+//! |              | RedrawRequested) — Driver снимает Broken и запрашивает кадр |
 //!
 //! Простой (`repaint_delay == MAX`, ничего не анимируется) паркуется в любом
 //! состоянии — таймера «сердцебиения» нет. Отдельный срок фоновой работы
@@ -29,7 +31,10 @@ const FALLBACK_REFRESH: Duration = Duration::from_micros(16_667);
 
 /// Политика темпа кадров.
 #[derive(Debug)]
-#[allow(dead_code, reason = "используется Driver в задаче 5")]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "используется Driver в задаче 5")
+)]
 pub(crate) struct Pacer {
     /// Интервал обновления монитора, на котором стоит окно.
     refresh: Duration,
@@ -51,11 +56,12 @@ pub(crate) struct Pacer {
     bg_at: Option<Instant>,
     /// Начало последнего кадра; от него отсчитываются полы.
     last_paint: Option<Instant>,
-    /// Кадр запрошен, пока окно не рисовало, — нарисовать один при показе.
-    pending_while_hidden: bool,
 }
 
-#[allow(dead_code, reason = "используется Driver в задаче 5")]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "используется Driver в задаче 5")
+)]
 impl Pacer {
     /// Новый Pacer: окно в фокусе, ничего не запланировано.
     #[must_use]
@@ -72,17 +78,16 @@ impl Pacer {
             redraw_at: None,
             bg_at: None,
             last_paint: None,
-            pending_while_hidden: false,
         }
     }
 
-    /// Текущее присутствие: `Broken` > `Hidden` > `Focused` > `Background`.
+    /// Текущее присутствие: `Hidden` > `Broken` > `Focused` > `Background`.
     #[must_use]
     pub fn presence(&self) -> Presence {
-        if self.broken {
-            Presence::Broken
-        } else if self.minimized || self.in_tray || self.session_hidden {
+        if self.minimized || self.in_tray || self.session_hidden {
             Presence::Hidden
+        } else if self.broken {
+            Presence::Broken
         } else if self.focused {
             Presence::Focused
         } else {
@@ -155,10 +160,11 @@ impl Pacer {
         change(self);
         match (was, self.is_not_painting()) {
             (false, true) => {
-                self.pending_while_hidden |= self.redraw_at.take().is_some();
+                self.redraw_at = None;
             }
             (true, false) => {
-                self.pending_while_hidden = false;
+                // Кадр показа покрывает и устаревший срок фона.
+                self.bg_at = None;
                 self.request(Duration::ZERO, now);
             }
             _ => {}
@@ -198,7 +204,6 @@ impl Pacer {
             return;
         };
         if self.is_not_painting() {
-            self.pending_while_hidden = true;
             return;
         }
         if let Some(last) = self.last_paint {
@@ -267,10 +272,6 @@ impl Pacer {
 
 #[cfg(test)]
 mod tests {
-    use crate::config::PacingConfig;
-    use crate::info::Presence;
-    use std::time::{Duration, Instant};
-
     use super::*;
 
     const MS: Duration = Duration::from_millis(1);
@@ -336,7 +337,7 @@ mod tests {
         let mut p = painted(t);
         p.set_in_tray(true, t);
         p.set_in_tray(false, t + MS);
-        assert!(p.deadline().is_some());
+        assert_eq!(p.deadline(), Some(t + p.floor()));
     }
 
     #[test]
@@ -363,7 +364,7 @@ mod tests {
         p.request(Duration::ZERO, t);
         assert!(!p.take_due(t + Duration::from_secs(1)));
         p.set_session_hidden(false, t + Duration::from_secs(1));
-        assert!(p.deadline().is_some());
+        assert_eq!(p.deadline(), Some(t + Duration::from_secs(1)));
     }
 
     #[test]
@@ -391,6 +392,7 @@ mod tests {
         let mut p = Pacer::new(&cfg());
         p.set_refresh(Duration::ZERO);
         p.set_refresh(Duration::from_secs(1));
+        assert_eq!(p.refresh(), Duration::from_micros(16_667));
         assert_eq!(p.floor(), Duration::from_micros(16_667) * 3 / 4);
     }
 
@@ -428,14 +430,22 @@ mod tests {
         p.end_paint(Duration::ZERO, Some(MS), t);
         assert_eq!(p.deadline(), None);
         p.set_broken(false, t + MS);
-        assert!(p.deadline().is_some(), "выход из Broken — один кадр");
+        assert_eq!(
+            p.deadline(),
+            Some(t + p.floor()),
+            "выход из Broken — один кадр"
+        );
     }
 
     #[test]
     fn poisoned_never_schedules_again() {
         let t = Instant::now();
         let mut p = Pacer::new(&cfg());
+        p.request(Duration::ZERO, t);
+        p.request_background(MS, t);
+        assert!(p.deadline().is_some());
         p.poison();
+        assert_eq!(p.deadline(), None);
         p.request(Duration::ZERO, t);
         p.request_background(MS, t);
         p.set_minimized(true, t);
@@ -461,5 +471,76 @@ mod tests {
         assert_eq!(p.predicted_dt(), Duration::from_micros(6_944));
         p.set_focused(false, t);
         assert_eq!(p.predicted_dt(), Duration::from_micros(33_333));
+    }
+
+    #[test]
+    fn show_drops_stale_background_deadline() {
+        let t = Instant::now();
+        let mut p = painted(t);
+        p.set_minimized(true, t);
+        p.request_background(250 * MS, t);
+        let shown = t + Duration::from_secs(1);
+        p.set_minimized(false, shown);
+        assert_eq!(p.deadline(), Some(shown.max(t + p.floor())));
+        assert!(!p.take_background_due(t + Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn hidden_wins_over_broken() {
+        let t = Instant::now();
+        let mut p = painted(t);
+        p.set_broken(true, t);
+        p.set_minimized(true, t);
+        assert_eq!(p.presence(), Presence::Hidden);
+        p.set_minimized(false, t + MS);
+        assert_eq!(p.presence(), Presence::Broken);
+        assert_eq!(p.deadline(), None);
+        p.set_broken(false, t + 2 * MS);
+        assert!(p.take_due(t + Duration::from_secs(1)));
+        assert!(!p.take_due(t + Duration::from_secs(1)), "ровно один кадр");
+    }
+
+    #[test]
+    fn broken_to_hidden_to_visible_is_one_frame() {
+        let t = Instant::now();
+        let mut p = painted(t);
+        p.set_broken(true, t);
+        p.set_minimized(true, t);
+        p.set_broken(false, t + MS);
+        assert_eq!(p.presence(), Presence::Hidden);
+        let shown = t + Duration::from_secs(1);
+        p.set_minimized(false, shown);
+        assert!(p.take_due(shown));
+        assert!(!p.take_due(shown));
+    }
+
+    #[test]
+    fn request_background_merges_to_earliest() {
+        let t = Instant::now();
+        let mut p = Pacer::new(&cfg());
+        p.request_background(500 * MS, t);
+        p.request_background(200 * MS, t);
+        assert_eq!(p.deadline(), Some(t + 200 * MS));
+    }
+
+    #[test]
+    fn deadline_picks_earlier_of_frame_and_background() {
+        let t = Instant::now();
+        let mut p = painted(t);
+        p.request(100 * MS, t);
+        p.request_background(300 * MS, t);
+        assert_eq!(p.deadline(), Some(t + 100 * MS));
+        let mut q = painted(t);
+        q.request_background(50 * MS, t);
+        q.request(100 * MS, t);
+        assert_eq!(q.deadline(), Some(t + 50 * MS));
+    }
+
+    #[test]
+    fn animation_does_not_delay_earlier_egui_request() {
+        let t = Instant::now();
+        let mut p = painted(t);
+        p.end_paint(20 * MS, Some(100 * MS), t);
+        assert_eq!(p.deadline(), Some(t + (20 * MS).max(p.floor())));
     }
 }
