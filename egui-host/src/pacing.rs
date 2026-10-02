@@ -54,6 +54,9 @@ pub(crate) struct Pacer {
     redraw_at: Option<Instant>,
     /// Срок фоновой работы (кадр не рисуется).
     bg_at: Option<Instant>,
+    /// Будущий срок фона, доставшийся окну при показе: становится кадром
+    /// (второй слот кадра, чтобы не затираться кадром показа).
+    deferred: Option<Instant>,
     /// Начало последнего кадра; от него отсчитываются полы.
     last_paint: Option<Instant>,
 }
@@ -77,6 +80,7 @@ impl Pacer {
             poisoned: false,
             redraw_at: None,
             bg_at: None,
+            deferred: None,
             last_paint: None,
         }
     }
@@ -101,8 +105,11 @@ impl Pacer {
         self.presence() == Presence::Hidden
     }
 
-    /// Окно не рисует кадры (`Hidden` или `Broken`).
-    fn is_not_painting(&self) -> bool {
+    /// Окно не рисует кадры (`Hidden` или `Broken`). Driver выполняет
+    /// `background()` / `take_background_due` всякий раз, когда это `true`,
+    /// поэтому `bg_at`, перенесённый из `Hidden` в видимое `Broken` окно,
+    /// потребляется и не может зациклить цикл.
+    pub fn is_not_painting(&self) -> bool {
         matches!(self.presence(), Presence::Hidden | Presence::Broken)
     }
 
@@ -150,22 +157,30 @@ impl Pacer {
         self.poisoned = true;
         self.redraw_at = None;
         self.bg_at = None;
+        self.deferred = None;
     }
 
-    /// Применить смену присутствия. Переход в «не рисует» сбрасывает расписание
-    /// (запомнив его); возврат рисует один кадр, чтобы окно не показало
-    /// устаревшее содержимое.
+    /// Применить смену присутствия. Переход в «не рисует» сбрасывает запрошенные
+    /// кадры (отложенный срок фона возвращается в `bg_at`); возврат рисует один
+    /// кадр, чтобы окно не показало устаревшее содержимое. Просроченный срок
+    /// фона при показе отбрасывается (его покрывает кадр показа), будущий —
+    /// становится отложенным кадром.
     fn update(&mut self, now: Instant, change: impl FnOnce(&mut Self)) {
         let was = self.is_not_painting();
         change(self);
         match (was, self.is_not_painting()) {
             (false, true) => {
                 self.redraw_at = None;
+                if let Some(d) = self.deferred.take() {
+                    self.bg_at = Some(self.bg_at.map_or(d, |t| t.min(d)));
+                }
             }
             (true, false) => {
-                // Кадр показа покрывает и устаревший срок фона.
-                self.bg_at = None;
+                let bg = self.bg_at.take();
                 self.request(Duration::ZERO, now);
+                if let Some(b) = bg.filter(|&b| b > now && !self.poisoned) {
+                    self.deferred = Some(b);
+                }
             }
             _ => {}
         }
@@ -227,6 +242,13 @@ impl Pacer {
     pub fn begin_paint(&mut self, now: Instant) {
         self.last_paint = Some(now);
         self.redraw_at = None;
+        // Отложенный кадр тоже не раньше пола от этого кадра.
+        if let Some(d) = self
+            .deferred
+            .and_then(|d| Some(d.max(now.checked_add(self.floor())?)))
+        {
+            self.deferred = Some(d);
+        }
     }
 
     /// После кадра: запланировать продолжение, которое просил egui, либо
@@ -242,12 +264,16 @@ impl Pacer {
     /// Цикл засыпает: `true` — рисовать сейчас (срок потребляется). Иначе спать
     /// до [`Self::deadline`] или парковаться при `None`.
     pub fn take_due(&mut self, now: Instant) -> bool {
+        let mut due = false;
         if self.redraw_at.is_some_and(|t| now >= t) {
             self.redraw_at = None;
-            true
-        } else {
-            false
+            due = true;
         }
+        if self.deferred.is_some_and(|t| now >= t) {
+            self.deferred = None;
+            due = true;
+        }
+        due
     }
 
     /// Пора выполнить фоновую работу (срок потребляется).
@@ -263,10 +289,10 @@ impl Pacer {
     /// Ближайший срок: кадр или фоновая работа.
     #[must_use]
     pub fn deadline(&self) -> Option<Instant> {
-        match (self.redraw_at, self.bg_at) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        [self.redraw_at, self.deferred, self.bg_at]
+            .into_iter()
+            .flatten()
+            .min()
     }
 }
 
@@ -542,5 +568,33 @@ mod tests {
         let mut p = painted(t);
         p.end_paint(20 * MS, Some(100 * MS), t);
         assert_eq!(p.deadline(), Some(t + (20 * MS).max(p.floor())));
+    }
+
+    #[test]
+    fn show_turns_future_background_deadline_into_frame() {
+        let t = Instant::now();
+        let mut p = painted(t);
+        p.set_minimized(true, t);
+        p.request_background(10 * Duration::from_secs(1), t);
+        let shown = t + Duration::from_secs(1);
+        p.set_minimized(false, shown);
+        assert!(p.take_due(shown), "кадр показа");
+        assert_eq!(p.deadline(), Some(t + Duration::from_secs(10)));
+        assert!(!p.take_background_due(t + Duration::from_secs(20)));
+        assert!(p.take_due(t + Duration::from_secs(10)));
+        assert!(!p.take_due(t + Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn background_deadline_fires_in_broken_too() {
+        let t = Instant::now();
+        let mut p = painted(t);
+        p.set_minimized(true, t);
+        p.request_background(250 * MS, t);
+        p.set_broken(true, t);
+        p.set_minimized(false, t + MS);
+        assert!(p.is_not_painting());
+        assert!(p.take_background_due(t + 250 * MS));
+        assert_eq!(p.deadline(), None);
     }
 }
