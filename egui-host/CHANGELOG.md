@@ -26,7 +26,7 @@
 
 **Темп кадров**
 - Событийный цикл без опроса и таймеров простоя: `Focused` (частота монитора,
-  пол ¾ интервала), `Background` (`max(30 к/с, refresh)`), `Hidden`, `Broken`.
+  пол ¾ интервала), `Background` (`max(background_interval = 33.3 мс, refresh)`, т. е. больший из периодов), `Hidden`, `Broken`.
 - `predicted_dt` выставляется по presence; сроки (`wake_after`,
   `request_repaint_after` egui) подчиняются полу кадра; запросы скрытого окна
   запоминаются — при показе ровно один кадр.

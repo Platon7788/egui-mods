@@ -27,12 +27,12 @@
 | K5 | Анимация в фоне | не чаще `1 / background_interval` (30 к/с) | авто: `background_animation_is_capped` |
 | K6 | Поток публикует 1000 раз/с | ≤ 1 кадр на интервал; ≤ 1 posted-сообщение до обработки; последнее значение на экране | авто: `publisher_at_1khz_costs_at_most_one_frame_per_interval`, тесты `wake`; ручной: `demo --scenario data` |
 | K7 | Ввод → кадр | одна смена кадра (`desired_maximum_frame_latency = 1`) | по построению (`render`); ручной замер задержки |
-| K8 | Паника в `ui` / `on_message` / `background` | процесс жив, кадры прекращены, выход без подтверждения | авто: `panic_in_ui_stops_painting`; остальные методы идут через тот же флаг отравления |
+| K8 | Паника в `ui` / `on_message` / `background` | процесс жив, кадры прекращены, выход без подтверждения | авто: `panic_in_ui_stops_painting`, `message_panic_poisons_everything`, `background_panic_with_unknown_payload`, `device_lost_panic_poisons` (`tests`-модуль `driver.rs`) |
 | K9 | Нет GPU / RDP / ВМ без 3D | окно открывается (DX12 → WARP), иначе `Err`, не паника | авто: порядок цепочки адаптеров (`tier_order`); ручной: RDP, ВМ |
 | K10 | Холодный старт | фазы замерены | ручной: `examples/startup.rs` |
-| K11 | Окно при старте | показывается, даже если первый кадр не удался | авто: `exit_from_first_ui_draws_one_frame` (выход из первого кадра не показывает окно); ручной: `startup --shown` |
+| K11 | Окно при старте | показывается, даже если первый кадр не удался | авто: `start_hidden_is_not_shown_after_first_paint` (решение `show_after_first_paint` в `host.rs`: окно показывается после первой попытки кадра при любом её исходе, кроме «спрятано в трей» и «выход»); отдельно `exit_from_first_ui_draws_one_frame` (`#[ignore]`-стенд с окном) доказывает только, что выход из первого кадра рисует ровно один кадр; ручной: `startup --shown` |
 | K12 | Прозрачное окно | скруглённая подложка поверх прозрачного фона на DX12 и WARP | ручной: `demo --transparent` |
-| K13 | Устойчивая ошибка поверхности / потеря устройства | не крутит кадры: восстановление или парковка до события окна | авто: решение об эскалации (`SurfaceHealth`, чистая функция с тестами последовательностей) и `Broken` в `Pacer`; ручной: реальная потеря устройства |
+| K13 | Устойчивая ошибка поверхности / потеря устройства | не крутит кадры: восстановление или парковка до события окна | авто: `device_lost_after_two_timeouts_recreates_instead_of_breaking`, `successful_acquire_clears_the_recreation_budget` (`render.rs`, эскалация `SurfaceHealth`); `broken_ignores_requests_until_cleared`, `hidden_wins_over_broken` (`pacing.rs`); ручной: реальная потеря устройства |
 
 ## Быстрый старт
 
@@ -96,8 +96,8 @@ fn main() -> Result<(), String> {
 | Примитив | Для чего |
 |----------|----------|
 | `Waker` | `wake()` — кадр как можно скорее; `wake_after(d)` — не позже чем через `d` (из нескольких сроков остаётся ближайший). Дёшево клонируется, `Send + Sync` |
-| `Sender<M>` | сообщения в `HostApp::on_message`; после закрытия хоста `send` возвращает `Err(Closed(msg))` |
-| `Published<T>` | значение, которое поток публикует для UI: `set` / `update` будят, `peek` — чтение без пробуждения, `read(frame, ..)` — чтение внутри кадра |
+| `Sender<M>` | сообщения в `HostApp::on_message`; `Err(Closed(msg))` возвращается с момента **решения** о выходе (до `on_exit`). Гонка «проверил → отправил» остаётся: параллельный `send` может вернуть `Ok`, а сообщение так и не будет доставлено; гарантированная доставка — только через подтверждение на уровне приложения |
+| `Published<T>` | значение, которое поток публикует для UI: `set` / `update` будят цикл, только если с прошлого чтения значение ещё не объявлено (иначе пробуждение уже в очереди); `peek` — чтение без пробуждения, `read(frame, ..)` — чтение внутри кадра |
 | `Interest` | наблюдатели часто меняющихся данных (логи, консоль): будит, только пока кто-то смотрит, и не чаще раза за `coalesce` |
 
 Слияние: сколько бы раз ни вызвали `wake`, `send` или `set`, пока цикл не
@@ -297,6 +297,9 @@ $p = Get-Process <exe>; $a = $p.CPU; Start-Sleep 10; $p.Refresh(); "{0:N2}% CPU"
   через `Pacer`, `wake` и `egui::Context` на виртуальных часах, без окна и GPU
   (`advance`, `input`, `set_focused`, `minimize_like_windows`,
   `restore_same_size`, `stats`).
+- Тесты с настоящим окном помечены `#[ignore]` и запускаются вручную:
+  `cargo test -p egui-host --all-features --test window -- --ignored --test-threads=1`
+  и `cargo test -p egui-host --all-features --test exit_first -- --ignored --test-threads=1`.
 - Ручные проверки (Win+L, выключение дисплея, RDP, `--transparent` на WARP)
   требуют живого окна.
 
