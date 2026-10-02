@@ -119,9 +119,6 @@ pub(crate) fn close_self(hwnd: isize) {
     }
 }
 
-/// Идентификатор сабкласса (произвольный, уникален в пределах процедуры).
-const SUBCLASS_ID: usize = 1;
-
 type Sink = Box<dyn Fn(SysEvent)>;
 
 /// Подписка окна на события сеанса и дисплея; `Drop` отписывает.
@@ -154,6 +151,12 @@ impl std::fmt::Debug for SysWatch {
 /// `sink` вызывается повторно-входимо внутри диспетчеризации winit (из
 /// оконной процедуры): он обязан лишь записать состояние и запросить
 /// пробуждение (очередь + событие), но не обращаться к `ApplicationHandler`.
+/// Приёмник не должен паниковать (паника не может пройти через `extern "system"`
+/// и иначе уронила бы процесс; она перехватывается и логируется) и не должен
+/// держать блокировку поверх вызовов окна.
+///
+/// Вызывать только на потоке окна (как и `Drop`). Идентификатор сабкласса —
+/// адрес приёмника, поэтому несколько подписок независимы.
 pub(crate) fn install(hwnd: isize, sink: Box<dyn Fn(SysEvent)>) -> SysWatch {
     let h = to_hwnd(hwnd);
     // SAFETY: только FFI-вызов с дескриптором окна и флагом; без указателей.
@@ -177,7 +180,7 @@ pub(crate) fn install(hwnd: isize, sink: Box<dyn Fn(SysEvent)>) -> SysWatch {
     // SAFETY: `subclass_proc` имеет требуемую сигнатуру; `sink` — валидный
     // указатель, который охранник освободит только после `RemoveWindowSubclass`
     // (или после `WM_NCDESTROY`, когда процедура уже снята).
-    let ok = unsafe { SetWindowSubclass(h, Some(subclass_proc), SUBCLASS_ID, sink as usize) };
+    let ok = unsafe { SetWindowSubclass(h, Some(subclass_proc), sink as usize, sink as usize) };
     if ok == 0 {
         tracing::warn!("SetWindowSubclass не удалось");
     }
@@ -205,12 +208,21 @@ impl Drop for SysWatch {
         // SAFETY: идентичная пара (процедура, id), что при установке; если
         // процедура уже сняла себя на `WM_NCDESTROY`, вызов — безвредный
         // отказ.
-        unsafe { RemoveWindowSubclass(h, Some(subclass_proc), SUBCLASS_ID) };
+        unsafe { RemoveWindowSubclass(h, Some(subclass_proc), self.sink as usize) };
         // SAFETY: указатель создан `Box::into_raw` в `install` и не
         // освобождался; процедура снята (здесь или на `WM_NCDESTROY`), так
         // что после этого её вызовов с этим `dwRefData` не будет.
         drop(unsafe { Box::from_raw(self.sink) });
     }
+}
+/// Вызывает приёмник, не пропуская панику наружу: через границу
+/// `extern "system"` она вела бы к аварийному завершению процесса.
+fn guarded_call(sink: &Sink, event: SysEvent) -> bool {
+    let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sink(event))).is_ok();
+    if !ok {
+        tracing::error!(?event, "паника в приёмнике системных событий");
+    }
+    ok
 }
 
 /// Оконная процедура сабкласса: распознаёт сообщения, зовёт приёмник и
@@ -220,7 +232,7 @@ unsafe extern "system" fn subclass_proc(
     msg: u32,
     wparam: WPARAM,
     lparam: LPARAM,
-    _id: usize,
+    id: usize,
     ref_data: usize,
 ) -> LRESULT {
     let event = match msg {
@@ -237,11 +249,11 @@ unsafe extern "system" fn subclass_proc(
         // SAFETY: `ref_data` — указатель из `install`; он жив, пока
         // процедура установлена (охранник освобождает его после снятия).
         let sink = unsafe { &*(ref_data as *const Sink) };
-        sink(event);
+        guarded_call(sink, event);
     }
     if msg == WM_NCDESTROY {
         // SAFETY: стандартная схема: снять сабкласс до пересылки уничтожения.
-        unsafe { RemoveWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID) };
+        unsafe { RemoveWindowSubclass(hwnd, Some(subclass_proc), id) };
     }
     // SAFETY: пересылка исходных аргументов следующей процедуре цепочки.
     unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
@@ -379,5 +391,13 @@ mod tests {
             unsafe { decode_power(PBT_POWERSETTINGCHANGE as usize, 0) },
             None
         );
+    }
+
+    #[test]
+    fn sink_panic_is_contained() {
+        let ok: Sink = Box::new(|_| {});
+        assert!(guarded_call(&ok, SysEvent::DisplayOn));
+        let bad: Sink = Box::new(|_| panic!("тестовая паника"));
+        assert!(!guarded_call(&bad, SysEvent::DisplayOn));
     }
 }
