@@ -463,7 +463,11 @@ where
     /// `RedrawRequested`, `Resized` и из `about_to_wait` для невидимого окна.
     fn paint(&mut self, el: &ActiveEventLoop) {
         let now = Instant::now();
-        if self.driver.poisoned().is_some() || self.driver.pacer_ref().is_not_painting() {
+        // После `exit()` winit дорабатывает пачку событий: кадров больше нет.
+        if el.exiting()
+            || self.driver.poisoned().is_some()
+            || self.driver.pacer_ref().is_not_painting()
+        {
             return;
         }
         #[cfg(feature = "prof")]
@@ -739,7 +743,11 @@ where
                 }
                 Command::SetTrayLabels { restore, quit } => self.set_tray_labels(restore, quit),
                 Command::Close => win32::close_self(self.hwnd),
-                Command::Exit => el.exit(),
+                Command::Exit => {
+                    el.exit();
+                    // Остальные команды пачки после выхода не исполняются.
+                    break;
+                }
                 Command::ResizeTo { size, center } => self.resize_to(&window, size, center),
                 Command::SetMinSize(size) => {
                     self.min_size = size;
@@ -891,7 +899,10 @@ where
 
     fn on_resized(&mut self, el: &ActiveEventLoop, w: u32, h: u32) {
         let now = Instant::now();
-        if w == 0 || h == 0 {
+        // Свёрнутое безрамочное окно приходит как `Resized(160x28)` (размер
+        // значка), а не 0x0: смотрим ещё и на состояние окна в ОС.
+        let os_minimized = self.window.as_ref().and_then(|win| win.is_minimized());
+        if is_minimized_resize(w, h, os_minimized) {
             self.driver.pacer().set_minimized(true, now);
             return;
         }
@@ -950,7 +961,7 @@ where
         // `ui`) уже скрыл окно: показывать его нельзя.
         let hidden = self.driver.pacer_ref().is_hidden();
         if let Some(window) = &self.window {
-            if show_after_first_paint(hidden) {
+            if show_after_first_paint(hidden, el.exiting()) {
                 window.set_visible(true);
             }
         }
@@ -1033,7 +1044,7 @@ where
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
-        if self.window.is_none() {
+        if self.window.is_none() || el.exiting() {
             return;
         }
         let now = Instant::now();
@@ -1085,8 +1096,15 @@ where
 
 /// Показывать ли окно после первого кадра: нет, если оно уже спрятано
 /// (в трей, свёрнуто, сеанс заблокирован) командой, пришедшей до показа.
-fn show_after_first_paint(presence_hidden: bool) -> bool {
-    !presence_hidden
+/// Свёрнуто ли окно по событию `Resized`: нулевой размер или ОС говорит, что
+/// окно свёрнуто (размер значка в панели задач — не нулевой).
+fn is_minimized_resize(w: u32, h: u32, os_minimized: Option<bool>) -> bool {
+    w == 0 || h == 0 || os_minimized == Some(true)
+}
+
+/// Не показывать и после `exit()` из первого кадра.
+fn show_after_first_paint(presence_hidden: bool, exiting: bool) -> bool {
+    !presence_hidden && !exiting
 }
 
 /// Размер основного окна с учётом монитора: не больше монитора минус поля
@@ -1263,11 +1281,26 @@ mod tests {
     }
 
     #[test]
-    fn start_hidden_is_not_shown_after_first_paint() {
-        assert!(show_after_first_paint(false));
+    fn minimized_is_detected_by_os_state_not_only_zero_size() {
+        assert!(is_minimized_resize(0, 0, None));
         assert!(
-            !show_after_first_paint(true),
+            is_minimized_resize(160, 28, Some(true)),
+            "значок свёрнутого окна"
+        );
+        assert!(!is_minimized_resize(760, 520, Some(false)));
+        assert!(!is_minimized_resize(760, 520, None));
+    }
+
+    #[test]
+    fn start_hidden_is_not_shown_after_first_paint() {
+        assert!(show_after_first_paint(false, false));
+        assert!(
+            !show_after_first_paint(true, false),
             "старт в трее остаётся в трее"
+        );
+        assert!(
+            !show_after_first_paint(false, true),
+            "после exit() из первого кадра окно не показывается"
         );
     }
 
