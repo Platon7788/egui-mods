@@ -6,14 +6,17 @@
 //! внедряется снаружи и не зависит от winit — это замыкание, которое
 //! отправляет ровно одно сообщение в цикл событий.
 //!
-//! Потерянных пробуждений нет: `take()` сначала сбрасывает `posted`, и только
-//! потом забирает `now`/срок. Любой `wake` после сброса увидит `posted == false`
-//! и отправит новое сообщение; любой `wake` до сброса успел записать `now`/срок
-//! раньше, чем `take` их прочитал.
+//! Потерянных пробуждений нет: `take()` сбрасывает `posted` через `swap(AcqRel)`,
+//! и только потом забирает `now`/срок. Простого `store` недостаточно (шаблон
+//! store-buffering: отправитель мог бы прочитать устаревшее `true`, а `take` —
+//! устаревшее `now == false`). Когда обе стороны — RMW над `posted`, они
+//! упорядочены по его истории модификаций: `swap` отправителя, прочитавший
+//! `true`, предшествует сбросу в `take`, и записи `now`/срока этим отправителем
+//! видны `take`; иначе отправитель увидит `false` и отправит новое сообщение.
 
 use std::collections::VecDeque;
 use std::fmt;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -46,6 +49,11 @@ pub(crate) struct WakeState {
 }
 
 /// Что накопилось с прошлого `take`.
+///
+/// Пустой результат (`now == false`, `after == None`) возможен (например,
+/// сообщение отправлено, а накопленное уже забрал предыдущий `take`) и для
+/// потребителя — no-op. `after` может оказаться в прошлом. `take` сбрасывает
+/// срок, поэтому потребитель хранит собственный минимальный срок.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(
     not(test),
@@ -78,10 +86,12 @@ impl WakeState {
 
     /// Забирает накопленное. Порядок важен: СНАЧАЛА `posted = false`, потом
     /// чтение `now`/срока — иначе `wake` между чтением и сбросом потерялся бы.
+    /// Результат может быть пустым и `after` — в прошлом, см. [`Taken`].
     pub(crate) fn take(&self) -> Taken {
-        // Release: сброс виден отправителям не позже последующих чтений;
-        // swap'ы ниже с AcqRel забирают записи, сделанные до их `post`.
-        self.posted.store(false, Ordering::Release);
+        // AcqRel RMW (не простой store): сброс и `post` отправителя — оба RMW
+        // над `posted`, поэтому синхронизируются; см. модульную документацию.
+        // Свапы ниже с AcqRel забирают записи, сделанные до `post`.
+        self.posted.swap(false, Ordering::AcqRel);
         let now = self.now.swap(false, Ordering::AcqRel);
         let ns = self.after_ns.swap(NO_DEADLINE, Ordering::AcqRel);
         let after = if ns == NO_DEADLINE {
@@ -199,6 +209,11 @@ impl<M> Clone for Sender<M> {
 
 impl<M: Send> Sender<M> {
     /// Кладёт сообщение в очередь и будит цикл.
+    ///
+    /// После `close()` конкурентный `send` всё ещё может вернуть `Ok`, а
+    /// сообщение останется недоставленным; гарантированная доставка требует
+    /// прикладного подтверждения. Транспорт может вызываться и после `close`:
+    /// хост обязан игнорировать закрытый цикл.
     pub fn send(&self, msg: M) -> Result<(), Closed<M>> {
         // Acquire: парно к Release в `close`.
         if self.state.closed.load(Ordering::Acquire) {
@@ -286,18 +301,26 @@ impl<T> Published<T> {
     }
 
     /// Заменяет значение и будит цикл, если нужно.
+    ///
+    /// Повторный вход (вызов `set`/`update` внутри замыкания `peek`/`read`)
+    /// приводит к взаимной блокировке.
     pub fn set(&self, value: T) {
         *lock(&self.inner.value) = value;
         self.announce();
     }
 
     /// Изменяет значение на месте и будит цикл, если нужно.
+    ///
+    /// Повторный вход (`peek`/`set`/`update` внутри `f`) — взаимная блокировка.
     pub fn update(&self, f: impl FnOnce(&mut T)) {
         f(&mut lock(&self.inner.value));
         self.announce();
     }
 
     /// Читает значение, не снимая `pending` (не «потребляет» пробуждение).
+    ///
+    /// Повторный вход (`set`/`update` внутри `f`, `peek` внутри `update`) —
+    /// взаимная блокировка.
     pub fn peek<R>(&self, f: impl FnOnce(&T) -> R) -> R {
         f(&lock(&self.inner.value))
     }
@@ -338,7 +361,18 @@ impl<T> Published<T> {
 /// Правило: `observe` взводит интерес; первый `notify` после этого будит
 /// цикл через `coalesce` (`wake_after`), последующие — нет, пока не будет
 /// нового `observe`. Без наблюдателя `notify` ничего не делает.
+///
+/// Контракт производителя: СНАЧАЛА записать данные, ПОТОМ вызвать `notify()`.
+/// Забор `SeqCst` в `observe` (между взведением и чтением) и в `notify` (между
+/// записью данных и проверкой `armed`) исключает шаблон store-buffering:
+/// либо `notify` увидит взведение, либо `observe` прочитает уже новые данные.
+/// Клонируется (общее состояние): UI и производитель делят один интерес.
+#[derive(Clone)]
 pub struct Interest {
+    inner: Arc<InterestInner>,
+}
+
+struct InterestInner {
     armed: AtomicBool,
     waker: Waker,
     coalesce: Duration,
@@ -348,24 +382,32 @@ impl Interest {
     /// Создаёт интерес со сроком коалесценции `coalesce`.
     pub fn new(waker: Waker, coalesce: Duration) -> Self {
         Self {
-            armed: AtomicBool::new(false),
-            waker,
-            coalesce,
+            inner: Arc::new(InterestInner {
+                armed: AtomicBool::new(false),
+                waker,
+                coalesce,
+            }),
         }
     }
 
-    /// Выполняет `f` (чтение значения в кадре) и взводит интерес.
+    /// Взводит интерес и выполняет `f` (чтение значения в кадре).
     pub fn observe<R>(&self, f: impl FnOnce() -> R) -> R {
-        // Release: взведение предшествует чтению, которое делает `f`.
-        self.armed.store(true, Ordering::Release);
+        self.inner.armed.store(true, Ordering::Release);
+        // SeqCst-забор: взведение не переупорядочивается с чтением в `f`.
+        fence(Ordering::SeqCst);
         f()
     }
 
-    /// Сообщает об изменении; будит цикл, если интерес взведён.
+    /// Сообщает об изменении; будит цикл, если интерес взведён. Данные должны
+    /// быть записаны ДО вызова (см. контракт на [`Interest`]).
     pub fn notify(&self) {
+        // SeqCst-забор: запись данных не переупорядочивается с чтением `armed`.
+        fence(Ordering::SeqCst);
         // Быстрый Acquire-путь без записи; swap гарантирует один пробуждающий.
-        if self.armed.load(Ordering::Acquire) && self.armed.swap(false, Ordering::AcqRel) {
-            self.waker.wake_after(self.coalesce);
+        if self.inner.armed.load(Ordering::Acquire)
+            && self.inner.armed.swap(false, Ordering::AcqRel)
+        {
+            self.inner.waker.wake_after(self.inner.coalesce);
         }
     }
 }
@@ -485,5 +527,102 @@ mod tests {
             s.take().after.is_some(),
             "Interest будит со сроком коалесценции"
         );
+    }
+
+    fn assert_send_sync<T: Send + Sync>() {}
+
+    #[test]
+    fn primitives_are_send_sync() {
+        assert_send_sync::<Waker>();
+        assert_send_sync::<Sender<u32>>();
+        assert_send_sync::<Published<u32>>();
+        assert_send_sync::<Interest>();
+    }
+
+    #[test]
+    fn published_update_mutates_and_wakes() {
+        let (s, posts) = state();
+        let p = Published::new(1u32, waker(&s));
+        p.update(|v| *v += 10);
+        p.update(|v| *v += 100);
+        assert_eq!(p.peek(|v| *v), 111);
+        assert_eq!(posts.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn interest_rearms_after_observe() {
+        let (s, posts) = state();
+        let i = Interest::new(waker(&s), Duration::from_millis(10));
+        i.observe(|| ());
+        i.notify();
+        s.take();
+        i.notify(); // не взведён — тишина
+        assert_eq!(posts.load(Ordering::Relaxed), 1);
+        i.observe(|| ());
+        i.notify();
+        assert_eq!(posts.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn interest_contract_write_then_notify() {
+        let (s, posts) = state();
+        let data = AtomicU64::new(1);
+        let i = Interest::new(waker(&s), Duration::from_millis(10));
+        assert_eq!(i.observe(|| data.load(Ordering::Acquire)), 1);
+        data.store(2, Ordering::Release); // сначала данные
+        i.notify(); // потом notify
+        assert_eq!(posts.load(Ordering::Relaxed), 1);
+        s.take();
+        assert_eq!(i.observe(|| data.load(Ordering::Acquire)), 2);
+    }
+
+    #[test]
+    fn all_primitives_share_one_post() {
+        let (s, posts) = state();
+        let w = waker(&s);
+        let (tx, _rx) = channel::<u32>(&s);
+        let p = Published::new(0u32, w.clone());
+        tx.send(1).unwrap();
+        w.wake();
+        p.set(1);
+        assert_eq!(posts.load(Ordering::Relaxed), 1);
+        assert_eq!(s.posted_count(), 1);
+    }
+
+    #[test]
+    fn concurrent_wakes_are_never_lost() {
+        use std::sync::atomic::AtomicUsize;
+        let (s, _) = state();
+        let done = Arc::new(AtomicUsize::new(0));
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let w = waker(&s);
+                let done = done.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..10_000 {
+                        w.wake();
+                    }
+                    done.fetch_add(1, Ordering::SeqCst);
+                })
+            })
+            .collect();
+        let mut seen = 0u64;
+        while done.load(Ordering::SeqCst) < 4 {
+            if s.take().now {
+                seen += 1;
+            }
+            std::thread::yield_now();
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        // Все wake завершены: последний из них обязан быть виден — либо уже
+        // забран циклом выше, либо лежит в `now`.
+        let last = s.take();
+        assert!(seen > 0 || last.now);
+        // После финального take пробуждение снова доставляется.
+        let before = s.posted_count();
+        waker(&s).wake();
+        assert_eq!(s.posted_count(), before + 1);
     }
 }
