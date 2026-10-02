@@ -5,9 +5,11 @@
 mod config;
 mod info;
 mod pacing;
+mod wake;
 
 pub use config::{
     ChromeConfig, GpuConfig, GpuPower, HostConfig, Icon, IconError, PacingConfig, TrayConfig,
     TrayMode,
 };
 pub use info::{GpuInfo, GpuTier, HostStats, Presence};
+pub use wake::{Closed, Interest, Published, Sender, Waker};
