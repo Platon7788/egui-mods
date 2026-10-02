@@ -25,5 +25,5 @@ pub use config::{
 };
 pub use ctl::{Frame, ResizeDir, WindowCtl};
 pub use host::{CreationContext, Host, HostError};
-pub use info::{GpuInfo, GpuTier, HostStats, Presence};
+pub use info::{FrameCauses, GpuInfo, GpuTier, HostStats, Presence};
 pub use wake::{Closed, Interest, Published, Sender, Waker};

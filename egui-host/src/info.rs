@@ -48,11 +48,75 @@ impl Default for GpuInfo {
     }
 }
 
+/// Причина кадра: почему был запрошен срок, по которому он нарисован.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FrameCause {
+    Input,
+    Wake,
+    EguiRepaint,
+    Animation,
+    OsRedraw,
+    Resize,
+    Focus,
+    Show,
+    Retry,
+    Other,
+}
+
+/// Сколько кадров нарисовано по каждой причине (сумма равна `HostStats::frames`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FrameCauses {
+    /// Ввод пользователя (мышь, клавиатура, прочие события окна с `repaint`).
+    pub input: u64,
+    /// Пробуждение из потока (`Waker`, `Sender`, `Published`) или срок `wake_after`.
+    pub wake: u64,
+    /// Продолжение, которого попросил сам egui (`repaint_delay` < MAX).
+    pub egui_repaint: u64,
+    /// Непрерывная анимация приложения (`HostApp::animation`).
+    pub animation: u64,
+    /// `RedrawRequested` от ОС (`WM_PAINT`), который хост сам не запрашивал.
+    pub os_redraw: u64,
+    /// Изменение размера или масштаба окна.
+    pub resize: u64,
+    /// Смена фокуса.
+    pub focus: u64,
+    /// Показ окна: возврат из трея, свёрнутого состояния, блокировки сеанса.
+    pub show: u64,
+    /// Повтор после неудачного захвата поверхности.
+    pub retry: u64,
+    /// Прочее: первый кадр и нераспознанные запросы.
+    pub other: u64,
+}
+
+impl FrameCauses {
+    pub(crate) fn add(&mut self, c: FrameCause) {
+        let slot = match c {
+            FrameCause::Input => &mut self.input,
+            FrameCause::Wake => &mut self.wake,
+            FrameCause::EguiRepaint => &mut self.egui_repaint,
+            FrameCause::Animation => &mut self.animation,
+            FrameCause::OsRedraw => &mut self.os_redraw,
+            FrameCause::Resize => &mut self.resize,
+            FrameCause::Focus => &mut self.focus,
+            FrameCause::Show => &mut self.show,
+            FrameCause::Retry => &mut self.retry,
+            FrameCause::Other => &mut self.other,
+        };
+        *slot += 1;
+    }
+}
+
 /// Счётчики и тайминги хоста.
 #[derive(Debug, Clone)]
 pub struct HostStats {
     /// Кадров нарисовано.
     pub frames: u64,
+    /// Кадры по причинам запроса.
+    pub frames_by_cause: FrameCauses,
+    /// Событий окна winit получено, кроме `RedrawRequested` (отладочный
+    /// счётчик простоя: рост значит, что окно кто-то трогает — например,
+    /// указатель мыши над окном, и кадры по таким событиям законны).
+    pub events: u64,
     /// Пачек пробуждений обработано.
     pub wakes: u64,
     /// Сообщений Win32 отправлено.
@@ -81,6 +145,8 @@ impl Default for HostStats {
     fn default() -> Self {
         Self {
             frames: 0,
+            frames_by_cause: FrameCauses::default(),
+            events: 0,
             wakes: 0,
             posted: 0,
             timer_wakes: 0,

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use crate::app::{CloseDecision, HostApp};
 use crate::config::PacingConfig;
 use crate::driver::{CloseOutcome, Driver, Next};
-use crate::info::HostStats;
+use crate::info::{FrameCause, HostStats};
 use crate::wake::{Inbox, Sender, WakeState, Waker, channel, waker};
 
 /// Защита от зацикливания: предел проходов цикла за один `advance`.
@@ -208,7 +208,7 @@ impl<A: HostApp> Harness<A> {
     pub fn input(&mut self, events: Vec<egui::Event>) {
         self.events.extend(events);
         let now = self.now();
-        self.driver.request_frame(now);
+        self.driver.request_frame(FrameCause::Input, now);
         self.sync();
     }
 
@@ -216,7 +216,7 @@ impl<A: HostApp> Harness<A> {
     pub fn set_focused(&mut self, v: bool) {
         let now = self.now();
         self.driver.pacer().set_focused(v, now);
-        self.driver.request_frame(now);
+        self.driver.request_frame(FrameCause::Focus, now);
         self.sync();
     }
 
@@ -240,7 +240,7 @@ impl<A: HostApp> Harness<A> {
         let now = self.now();
         self.driver.pacer().set_minimized(false, now);
         self.driver.pacer().set_focused(true, now);
-        self.driver.request_frame(now);
+        self.driver.request_frame(FrameCause::Show, now);
         self.sync();
     }
 

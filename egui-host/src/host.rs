@@ -29,7 +29,7 @@ use crate::app::HostApp;
 use crate::config::{HostConfig, Icon};
 use crate::ctl::{Command, ResizeDir};
 use crate::driver::{CloseOutcome, Driver, Next, panic_message};
-use crate::info::GpuInfo;
+use crate::info::{FrameCause, GpuInfo};
 use crate::platform::win32::{self, SysEvent, SysWatch};
 use crate::render::{Render, SurfaceAction, SurfaceHealth, SurfaceStatus};
 #[cfg(feature = "tray")]
@@ -244,6 +244,7 @@ impl<M: Send + 'static> Host<M> {
             boot_error: None,
             app: None,
             probe: TimerProbe::default(),
+            redraw_ours: false,
         };
         let result = event_loop.run_app(&mut runner);
         // `exiting` уже отработал; повтор безопасен и нужен, если цикл
@@ -317,6 +318,8 @@ struct Runner<A: HostApp, F> {
     /// Приложение после `driver.exit()`.
     app: Option<A>,
     probe: TimerProbe,
+    /// Мы вызвали `request_redraw` и ждём `RedrawRequested`.
+    redraw_ours: bool,
 }
 
 impl<A, F> Runner<A, F>
@@ -576,11 +579,13 @@ where
         self.driver.stats_mut().skipped += 1;
         self.driver.pacer().begin_paint(now);
         match action {
-            SurfaceAction::Draw | SurfaceAction::RetryNextSlot => self.driver.request_frame(now),
+            SurfaceAction::Draw | SurfaceAction::RetryNextSlot => {
+                self.driver.request_frame(FrameCause::Retry, now);
+            }
             SurfaceAction::Reconfigure | SurfaceAction::RecreateSurface => {
                 let r = self.render.as_mut().map(|r| r.recover(action));
                 match r {
-                    Some(Ok(())) => self.driver.request_frame(now),
+                    Some(Ok(())) => self.driver.request_frame(FrameCause::Retry, now),
                     Some(Err(e)) => {
                         tracing::error!("восстановление поверхности не удалось: {e}");
                         self.set_broken(now);
@@ -613,7 +618,7 @@ where
         self.driver.state_mut().gpu = render.gpu_info().clone();
         self.health.reset();
         self.driver.device_lost();
-        self.driver.request_frame(now);
+        self.driver.request_frame(FrameCause::Retry, now);
         true
     }
 
@@ -735,6 +740,7 @@ where
 
     /// Окно показано: значок OnHide убирается, присутствие «в трее» снимается.
     fn on_shown(&mut self, now: Instant) {
+        self.driver.note_cause(FrameCause::Show);
         self.tray_on_show();
         self.driver.pacer().set_in_tray(false, now);
     }
@@ -769,7 +775,7 @@ where
         if let Some(state) = self.egui_state.as_mut() {
             state.egui_input_mut().events.extend(release_events(pos));
         }
-        self.driver.request_frame(now);
+        self.driver.request_frame(FrameCause::Input, now);
     }
 
     // ---------------------------------------------------------------- трей
@@ -838,7 +844,7 @@ where
             CloseOutcome::Close => el.exit(),
             CloseOutcome::Pending(cmds) => {
                 self.apply(el, cmds);
-                self.driver.request_frame(Instant::now());
+                self.driver.request_frame(FrameCause::Show, Instant::now());
             }
         }
     }
@@ -860,6 +866,7 @@ where
                 SysEvent::DisplayChanged => self.sync_monitor(true),
             }
         }
+        self.driver.note_cause(FrameCause::Show);
         let hidden = self.locked || self.display_off;
         self.driver.pacer().set_session_hidden(hidden, now);
     }
@@ -870,6 +877,7 @@ where
             self.driver.pacer().set_minimized(true, now);
             return;
         }
+        self.driver.note_cause(FrameCause::Resize);
         self.driver.pacer().set_minimized(false, now);
         self.driver.pacer().set_broken(false, now);
         if let Some(window) = &self.window {
@@ -884,7 +892,7 @@ where
         } else {
             // Восстановление с тем же размером: `Resized` и следующий
             // `Focused(true)` сливаются в один кадр.
-            self.driver.request_frame(now);
+            self.driver.request_frame(FrameCause::Resize, now);
         }
     }
 }
@@ -950,6 +958,12 @@ where
             }
             return;
         }
+        // `RedrawRequested` — следствие, а не раздражитель: в простое
+        // (ни ввода, ни пробуждений) счётчик стоит на месте.
+        if !matches!(event, WindowEvent::RedrawRequested) {
+            self.driver.stats_mut().events += 1;
+        }
+        tracing::trace!(kind = event_kind(&event), "событие окна");
         let response = match self.egui_state.as_mut() {
             Some(state) => state.on_window_event(&window, &event),
             None => return,
@@ -959,38 +973,43 @@ where
             WindowEvent::Resized(size) => self.on_resized(el, size.width, size.height),
             WindowEvent::RedrawRequested => {
                 self.driver.pacer().set_broken(false, now);
+                if !std::mem::take(&mut self.redraw_ours) {
+                    // Не наш запрос: перерисовка по требованию ОС.
+                    self.driver.note_cause(FrameCause::OsRedraw);
+                }
                 self.paint(el);
             }
             WindowEvent::Focused(focused) => {
                 self.driver.state_mut().focused = focused;
+                self.driver.note_cause(FrameCause::Focus);
                 let pacer = self.driver.pacer();
                 if focused {
                     pacer.set_broken(false, now);
                 }
                 pacer.set_focused(focused, now);
-                self.driver.request_frame(now);
+                self.driver.request_frame(FrameCause::Focus, now);
             }
             WindowEvent::Moved(_) => self.sync_monitor(false),
             WindowEvent::ScaleFactorChanged { .. } => {
                 self.sync_monitor(false);
-                self.driver.request_frame(now);
+                self.driver.request_frame(FrameCause::Resize, now);
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.last_cursor = Some(position);
                 if response.repaint {
-                    self.driver.request_frame(now);
+                    self.driver.request_frame(FrameCause::Input, now);
                 }
             }
             WindowEvent::CursorLeft { .. } => {
                 self.last_cursor = None;
                 if response.repaint {
-                    self.driver.request_frame(now);
+                    self.driver.request_frame(FrameCause::Input, now);
                 }
             }
             WindowEvent::CloseRequested => self.request_close(el),
             _ => {
                 if response.repaint {
-                    self.driver.request_frame(now);
+                    self.driver.request_frame(FrameCause::Input, now);
                 }
             }
         }
@@ -1022,7 +1041,10 @@ where
             match self.window.as_ref() {
                 // Невидимому окну `RedrawRequested` не придёт.
                 Some(w) if w.is_visible() == Some(false) => self.paint(el),
-                Some(w) => w.request_redraw(),
+                Some(w) => {
+                    self.redraw_ours = true;
+                    w.request_redraw();
+                }
                 None => {}
             }
         }
@@ -1111,6 +1133,28 @@ fn release_events(pos: Option<Pos2>) -> Vec<egui::Event> {
             modifiers: egui::Modifiers::NONE,
         }],
         None => vec![egui::Event::PointerGone],
+    }
+}
+
+/// Короткое имя вида события окна (для журнала простоя).
+fn event_kind(e: &WindowEvent) -> &'static str {
+    match e {
+        WindowEvent::Resized(_) => "Resized",
+        WindowEvent::Moved(_) => "Moved",
+        WindowEvent::RedrawRequested => "RedrawRequested",
+        WindowEvent::Focused(_) => "Focused",
+        WindowEvent::CursorMoved { .. } => "CursorMoved",
+        WindowEvent::CursorEntered { .. } => "CursorEntered",
+        WindowEvent::CursorLeft { .. } => "CursorLeft",
+        WindowEvent::MouseInput { .. } => "MouseInput",
+        WindowEvent::MouseWheel { .. } => "MouseWheel",
+        WindowEvent::KeyboardInput { .. } => "KeyboardInput",
+        WindowEvent::ModifiersChanged(_) => "ModifiersChanged",
+        WindowEvent::Occluded(_) => "Occluded",
+        WindowEvent::ThemeChanged(_) => "ThemeChanged",
+        WindowEvent::ScaleFactorChanged { .. } => "ScaleFactorChanged",
+        WindowEvent::CloseRequested => "CloseRequested",
+        _ => "other",
     }
 }
 

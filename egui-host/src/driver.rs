@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use crate::app::{CloseDecision, HostApp};
 use crate::config::PacingConfig;
 use crate::ctl::{Command, Frame, WindowCtl, WindowState, map_viewport_command, normalize};
-use crate::info::HostStats;
+use crate::info::{FrameCause, HostStats};
 use crate::pacing::Pacer;
 use crate::wake::{Inbox, WakeState};
 
@@ -49,6 +49,8 @@ pub(crate) struct Driver<A: HostApp> {
     background_pending: bool,
     poisoned: Option<String>,
     stats: HostStats,
+    /// Причина ближайшего кадра (побеждает первая запрошенная).
+    pending_cause: Option<FrameCause>,
     /// Платформенный вывод фоновых запусков (буфер обмена, курсор и т. п.),
     /// который Host применяет после прохода (`take_platform_output`).
     platform_output: egui::PlatformOutput,
@@ -100,6 +102,7 @@ impl<A: HostApp> Driver<A> {
             background_pending: false,
             poisoned: None,
             stats: HostStats::default(),
+            pending_cause: None,
             platform_output: egui::PlatformOutput::default(),
         }
     }
@@ -183,9 +186,10 @@ impl<A: HostApp> Driver<A> {
             }
         } else {
             if t.now {
-                self.pacer.request(Duration::ZERO, now);
+                self.request_frame(FrameCause::Wake, now);
             }
             if let Some(at) = t.after {
+                self.pending_cause.get_or_insert(FrameCause::Wake);
                 // Абсолютный срок переживает скрытие окна.
                 self.pacer.request_deadline(at);
             }
@@ -265,8 +269,14 @@ impl<A: HostApp> Driver<A> {
     }
 
     /// Ввод или событие окна: нужен кадр.
-    pub fn request_frame(&mut self, now: Instant) {
+    pub fn request_frame(&mut self, cause: FrameCause, now: Instant) {
+        self.pending_cause.get_or_insert(cause);
         self.pacer.request(Duration::ZERO, now);
+    }
+
+    /// Помечает причину ближайшего кадра, не запрашивая его (кадр уже идёт).
+    pub fn note_cause(&mut self, cause: FrameCause) {
+        self.pending_cause.get_or_insert(cause);
     }
 
     /// Рисует кадр UI. `None` — хост отравлен (или приложения нет).
@@ -277,6 +287,7 @@ impl<A: HostApp> Driver<A> {
             return None;
         }
         self.pacer.begin_paint(now);
+        let cause = self.pending_cause.take().unwrap_or(FrameCause::Other);
         let mut frame = Frame::new(self.snapshot());
         let app = self.app.as_mut()?;
         let ctx = &self.ctx;
@@ -307,7 +318,17 @@ impl<A: HostApp> Driver<A> {
             }
         };
         self.pacer.end_paint(delay, anim, now);
+        // Продолжение после кадра: либо анимация приложения, либо запрос egui.
+        if delay != Duration::MAX || anim.is_some() {
+            self.pending_cause
+                .get_or_insert(if anim.is_some_and(|a| a <= delay) {
+                    FrameCause::Animation
+                } else {
+                    FrameCause::EguiRepaint
+                });
+        }
         self.stats.frames += 1;
+        self.stats.frames_by_cause.add(cause);
         Some(FrameOut { output, commands })
     }
 

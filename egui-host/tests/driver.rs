@@ -218,3 +218,38 @@ fn wake_after_every_frame_respects_the_floor() {
     assert!(n <= max, "{n} > {max}");
     assert!(n > 10, "кадры идут: {n}");
 }
+
+#[test]
+fn frames_are_attributed_to_causes_and_idle_adds_none() {
+    let mut h = idle();
+    h.advance(S);
+    let base = h.stats().frames_by_cause;
+    let sum = |c: egui_host::FrameCauses| {
+        c.input
+            + c.wake
+            + c.egui_repaint
+            + c.animation
+            + c.os_redraw
+            + c.resize
+            + c.focus
+            + c.show
+            + c.retry
+            + c.other
+    };
+    assert_eq!(sum(base), h.stats().frames, "каждый кадр имеет причину");
+    // Простой без ввода и пробуждений: ни одного кадра, ни одной причины.
+    h.advance(Duration::from_secs(10));
+    assert_eq!(h.stats().frames_by_cause, base);
+    // Ввод, пробуждение и фокус попадают в свои счётчики.
+    h.input(vec![egui::Event::PointerMoved(egui::pos2(5.0, 5.0))]);
+    h.advance(S);
+    h.waker().wake();
+    h.advance(S);
+    h.set_focused(false);
+    h.advance(S);
+    let c = h.stats().frames_by_cause;
+    assert!(c.input > base.input, "ввод: {c:?}");
+    assert!(c.wake > base.wake, "пробуждение: {c:?}");
+    assert!(c.focus > base.focus, "фокус: {c:?}");
+    assert_eq!(sum(c), h.stats().frames);
+}
