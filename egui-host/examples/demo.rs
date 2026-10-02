@@ -9,6 +9,7 @@
 //!   --minimize-after <S>  свернуть окно на S-й секунде
 //!   --tray-after <S>      спрятать в трей на S-й секунде
 //!   --restore-after <S>   восстановить окно на S-й секунде
+//!   --no-panel            без панели статистики (STATS показывает panel=0)
 //! ```
 //!
 //! Строки на stdout (разбираются машиной): `DEMO ...` при старте и
@@ -16,15 +17,15 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use egui::{Color32, Stroke};
 use egui_host::chrome::{self, ChromeStyle, TitleBar};
 use egui_host::{
-    ChromeConfig, Frame, Host, HostApp, HostConfig, HostStats, Published, TrayConfig, TrayMode,
-    Waker, WindowCtl,
+    ChromeConfig, Frame, Host, HostApp, HostConfig, HostStats, Presence, Published, TrayConfig,
+    TrayMode, Waker, WindowCtl,
 };
 
 /// Предел «кольца» строк таблицы.
@@ -75,6 +76,7 @@ struct Cli {
     minimize_after: Option<f64>,
     tray_after: Option<f64>,
     restore_after: Option<f64>,
+    no_panel: bool,
 }
 
 fn usage(msg: &str) -> ! {
@@ -82,7 +84,7 @@ fn usage(msg: &str) -> ! {
     eprintln!(
         "использование: demo [--scenario idle|anim|anim-every|data|table|interactive] \
          [--seconds N] [--transparent] [--tray] [--minimize-after S] [--tray-after S] \
-         [--restore-after S]"
+         [--restore-after S] [--no-panel]"
     );
     std::process::exit(2);
 }
@@ -102,6 +104,7 @@ fn parse_cli() -> Cli {
         minimize_after: None,
         tray_after: None,
         restore_after: None,
+        no_panel: false,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -123,6 +126,7 @@ fn parse_cli() -> Cli {
             }
             "--transparent" => cli.transparent = true,
             "--tray" => cli.tray = true,
+            "--no-panel" => cli.no_panel = true,
             other => usage(&format!("неизвестный аргумент «{other}»")),
         }
     }
@@ -146,10 +150,25 @@ enum Action {
     Exit,
 }
 
+impl Action {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Minimize => "minimize",
+            Self::HideToTray => "tray",
+            Self::Restore => "restore",
+            Self::Exit => "exit",
+        }
+    }
+}
+
 /// Фоновый поток с включателем: выключенный спит в `park` (без опроса).
 struct Worker {
     enabled: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
+    /// Сколько раз поток опубликовал значение.
+    published: Arc<AtomicU64>,
+    /// Время во включённом состоянии, нс (итог готов после `shutdown`).
+    active_ns: Arc<AtomicU64>,
     handle: Option<JoinHandle<()>>,
 }
 
@@ -158,21 +177,37 @@ impl Worker {
     fn spawn(enabled: bool, period: Duration, mut tick: impl FnMut(u64) + Send + 'static) -> Self {
         let enabled = Arc::new(AtomicBool::new(enabled));
         let stop = Arc::new(AtomicBool::new(false));
-        let (e, s) = (enabled.clone(), stop.clone());
+        let published = Arc::new(AtomicU64::new(0));
+        let active_ns = Arc::new(AtomicU64::new(0));
+        let (e, s, pubs, act) = (
+            enabled.clone(),
+            stop.clone(),
+            published.clone(),
+            active_ns.clone(),
+        );
         let handle = thread::spawn(move || {
             let start = Instant::now();
+            let mut active_since: Option<Instant> = None;
+            let close_active = |since: &mut Option<Instant>| {
+                if let Some(a) = since.take() {
+                    act.fetch_add(a.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                }
+            };
             let ticks_now =
                 |start: Instant| (start.elapsed().as_nanos() / period.as_nanos().max(1)) as u64;
             let mut n: u64 = 0;
             while !s.load(Ordering::Acquire) {
                 if !e.load(Ordering::Acquire) {
+                    close_active(&mut active_since);
                     thread::park();
                     // После паузы отсчёт ведётся от текущего момента.
                     n = ticks_now(start);
                     continue;
                 }
+                active_since.get_or_insert_with(Instant::now);
                 n += 1;
                 tick(n);
+                pubs.fetch_add(1, Ordering::Relaxed);
                 let due = start + period * u32::try_from(n).unwrap_or(u32::MAX);
                 let now = Instant::now();
                 if due > now {
@@ -182,10 +217,13 @@ impl Worker {
                     n = ticks_now(start);
                 }
             }
+            close_active(&mut active_since);
         });
         Self {
             enabled,
             stop,
+            published,
+            active_ns,
             handle: Some(handle),
         }
     }
@@ -197,6 +235,13 @@ impl Worker {
                 h.thread().unpark();
             }
         }
+    }
+
+    /// (публикаций, герц за время во включённом состоянии).
+    fn rate(&self) -> (u64, f64) {
+        let n = self.published.load(Ordering::Relaxed);
+        let secs = self.active_ns.load(Ordering::Relaxed) as f64 / 1e9;
+        (n, if secs > 0.0 { n as f64 / secs } else { 0.0 })
     }
 
     fn shutdown(&mut self) {
@@ -217,6 +262,10 @@ struct PhaseSums {
     ui: Duration,
     tess: Duration,
     gpu: Duration,
+    max_acquire: Duration,
+    max_ui: Duration,
+    max_tess: Duration,
+    max_gpu: Duration,
 }
 
 impl PhaseSums {
@@ -230,6 +279,10 @@ impl PhaseSums {
             self.ui += s.ui;
             self.tess += s.tessellate;
             self.gpu += s.gpu;
+            self.max_acquire = self.max_acquire.max(s.acquire);
+            self.max_ui = self.max_ui.max(s.ui);
+            self.max_tess = self.max_tess.max(s.tessellate);
+            self.max_gpu = self.max_gpu.max(s.gpu);
         }
     }
 
@@ -260,6 +313,23 @@ struct Demo {
     last_stats: HostStats,
     sums: PhaseSums,
     gpu_line: String,
+    panel: bool,
+    // Доказательства скрытых состояний.
+    ui_calls: u64,
+    last_el: Duration,
+    exit_el: Option<Duration>,
+    /// Начало скрытия и число кадров на момент, когда скрытие впервые увидели.
+    hidden_since: Option<(Instant, Option<u64>)>,
+    hidden: Duration,
+    frames_while_hidden: u64,
+}
+
+impl std::fmt::Debug for Demo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Demo")
+            .field("scenario", &self.scenario.name())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Demo {
@@ -275,6 +345,8 @@ impl Demo {
             }
         };
         let el = t0.elapsed();
+        self.last_el = el;
+        self.track_hidden(win);
         let mut fired = false;
         while let Some((at, act)) = self.script.get(self.next).copied() {
             if el < at {
@@ -282,15 +354,48 @@ impl Demo {
             }
             self.next += 1;
             fired = true;
+            println!(
+                "ACTION t_ms={} act={} presence={:?}",
+                el.as_millis(),
+                act.name(),
+                win.presence()
+            );
+            if matches!(act, Action::Exit) {
+                self.exit_el = Some(el);
+            }
             match act {
-                Action::Minimize => win.minimize(),
-                Action::HideToTray => win.hide_to_tray(),
+                Action::Minimize | Action::HideToTray => {
+                    if self.hidden_since.is_none() {
+                        self.hidden_since = Some((Instant::now(), None));
+                    }
+                    if matches!(act, Action::Minimize) {
+                        win.minimize();
+                    } else {
+                        win.hide_to_tray();
+                    }
+                }
                 Action::Restore => win.restore(),
                 Action::Exit => win.exit(),
             }
         }
         if fired {
             self.arm(el);
+        }
+    }
+
+    /// Учёт скрытого состояния: время и кадры, нарисованные пока окно скрыто.
+    fn track_hidden(&mut self, win: &WindowCtl) {
+        let hidden = win.presence() == Presence::Hidden;
+        let frames = win.stats().frames;
+        match (hidden, self.hidden_since.as_mut()) {
+            (true, None) => self.hidden_since = Some((Instant::now(), Some(frames))),
+            (true, Some((_, f0 @ None))) => *f0 = Some(frames),
+            (false, Some(&mut (since, Some(f0)))) => {
+                self.hidden += since.elapsed();
+                self.frames_while_hidden += frames.saturating_sub(f0);
+                self.hidden_since = None;
+            }
+            _ => {}
         }
     }
 
@@ -346,18 +451,24 @@ impl Demo {
 
     fn table(&self, ui: &mut egui::Ui, frame: &Frame) {
         let row_h = ui.text_style_height(&egui::TextStyle::Monospace);
-        self.rows.read(frame, |rows| {
-            ui.label(format!("строк в кольце: {}", rows.len()));
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .stick_to_bottom(true)
-                .show_rows(ui, row_h, rows.len(), |ui, range| {
-                    for i in range {
-                        let r = &rows[i];
-                        ui.monospace(format!("{:>8}  {:>9} мс  {:>10.4}", r.id, r.ts_ms, r.value));
-                    }
+        // Замок держим только на короткие снимки, не на время раскладки.
+        let len = self.rows.read(frame, |rows| rows.len());
+        ui.label(format!("строк в кольце: {len}"));
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .stick_to_bottom(true)
+            .show_rows(ui, row_h, len, |ui, range| {
+                let visible: Vec<Row> = self.rows.peek(|rows| {
+                    rows.iter()
+                        .skip(range.start)
+                        .take(range.len())
+                        .cloned()
+                        .collect()
                 });
-        });
+                for r in visible {
+                    ui.monospace(format!("{:>8}  {:>9} мс  {:>10.4}", r.id, r.ts_ms, r.value));
+                }
+            });
     }
 }
 
@@ -365,6 +476,7 @@ impl HostApp for Demo {
     type Msg = ();
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut Frame) {
+        self.ui_calls += 1;
         self.tick(frame);
         let stats = frame.stats().clone();
         self.sums.observe(&stats);
@@ -395,9 +507,11 @@ impl HostApp for Demo {
                 );
             });
 
-        egui::Panel::bottom("stats")
-            .frame(egui::Frame::NONE.inner_margin(8))
-            .show(ui, |ui| self.stats_panel(ui, &stats));
+        if self.panel {
+            egui::Panel::bottom("stats")
+                .frame(egui::Frame::NONE.inner_margin(8))
+                .show(ui, |ui| self.stats_panel(ui, &stats));
+        }
 
         let fill = if self.transparent {
             Color32::TRANSPARENT
@@ -499,8 +613,10 @@ fn main() {
     add(cli.seconds, Action::Exit);
     // Сортировка стабильная: при равных сроках выход остаётся последним.
     script.sort_by_key(|(d, _)| *d);
+    validate_script(&cli);
 
     let transparent = cli.transparent;
+    let panel = !cli.no_panel;
     let result = host.run(config, move |cc| {
         let data_on = sc == Scenario::Data;
         let table_on = sc == Scenario::Table;
@@ -526,10 +642,12 @@ fn main() {
 
         let gpu_line = format!("{}/{:?}/{}", cc.gpu.backend, cc.gpu.tier, cc.gpu.adapter);
         println!(
-            "DEMO pid={} scenario={} gpu={} init_ms={}",
+            "DEMO pid={} scenario={} backend={} tier={:?} adapter={} init_ms={}",
             std::process::id(),
             sc.name(),
-            gpu_line,
+            cc.gpu.backend,
+            cc.gpu.tier,
+            underscored(&cc.gpu.adapter),
             cc.gpu.init.as_millis()
         );
         Demo {
@@ -551,40 +669,128 @@ fn main() {
             last_stats: HostStats::default(),
             sums: PhaseSums::default(),
             gpu_line,
+            panel,
+            ui_calls: 0,
+            last_el: Duration::ZERO,
+            exit_el: None,
+            hidden_since: None,
+            hidden: Duration::ZERO,
+            frames_while_hidden: 0,
         }
     });
-    let seconds = main_start.elapsed().as_secs_f64();
+    let total_s = main_start.elapsed().as_secs_f64();
 
     match result {
-        Ok(app) => {
-            let s = &app.last_stats;
-            let p = &app.sums;
-            println!(
-                "STATS frames={} wakes={} posted={} timer_wakes={} skipped={} background_runs={} \
-                 events={} causes={:?} acquire_us={} ui_us={} tess_us={} gpu_us={} \
-                 avg_acquire_us={} avg_ui_us={} avg_tess_us={} avg_gpu_us={} seconds={:.2}",
-                s.frames,
-                s.wakes,
-                s.posted,
-                s.timer_wakes,
-                s.skipped,
-                s.background_runs,
-                s.events,
-                s.frames_by_cause,
-                s.acquire.as_micros(),
-                s.ui.as_micros(),
-                s.tessellate.as_micros(),
-                s.gpu.as_micros(),
-                p.avg_us(p.acquire),
-                p.avg_us(p.ui),
-                p.avg_us(p.tess),
-                p.avg_us(p.gpu),
-                seconds
-            );
-        }
-        Err(_) => {
-            eprintln!("demo: хост завершился с ошибкой");
+        Ok(app) => print_stats(&app, total_s),
+        Err(e) => {
+            println!("STATS status=error error={}", underscored(&e.to_string()));
             std::process::exit(1);
         }
     }
+}
+
+/// Пробелы в значениях ключ=значение заменяются на `_`.
+fn underscored(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join("_")
+}
+
+/// Предупреждения о бессмысленном порядке сценария (в stderr).
+fn validate_script(cli: &Cli) {
+    let first_hide = match (cli.minimize_after, cli.tray_after) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    };
+    if let Some(r) = cli.restore_after {
+        match first_hide {
+            None => eprintln!("demo: предупреждение: --restore-after без сворачивания"),
+            Some(h) if r < h => {
+                eprintln!("demo: предупреждение: restore ({r} с) раньше сворачивания ({h} с)");
+            }
+            _ => {}
+        }
+    }
+    if let Some(end) = cli.seconds {
+        for (name, t) in [
+            ("minimize-after", cli.minimize_after),
+            ("tray-after", cli.tray_after),
+            ("restore-after", cli.restore_after),
+        ] {
+            if t.is_some_and(|t| t > end) {
+                eprintln!("demo: предупреждение: --{name} позже --seconds, не сработает");
+            }
+        }
+    } else if cli.minimize_after.is_some() || cli.tray_after.is_some() {
+        if cli.restore_after.is_none() {
+            eprintln!("demo: предупреждение: окно скрыто без --restore-after и --seconds");
+        }
+    }
+}
+
+fn print_stats(app: &Demo, total_s: f64) {
+    let s = &app.last_stats;
+    let p = &app.sums;
+    let c = &s.frames_by_cause;
+    let (data_pub, data_hz) = app.counter_worker.rate();
+    let (table_pub, table_hz) = app.table_worker.rate();
+    let hidden = app.hidden
+        + app
+            .hidden_since
+            .map_or(Duration::ZERO, |(since, _)| since.elapsed());
+    let run_s = app.exit_el.unwrap_or(app.last_el).as_secs_f64();
+    println!(
+        "STATS status=ok scenario={} pid={} panel={} presence={:?} refresh_us={} \
+         frames={} frames_seen={} wakes={} posted={} timer_wakes={} skipped={} \
+         background_runs={} events={} \
+         cause_input={} cause_wake={} cause_egui_repaint={} cause_animation={} \
+         cause_os_redraw={} cause_resize={} cause_focus={} cause_show={} cause_retry={} \
+         cause_other={} \
+         acquire_us={} ui_us={} tess_us={} gpu_us={} \
+         avg_acquire_us={} avg_ui_us={} avg_tess_us={} avg_gpu_us={} \
+         max_acquire_us={} max_ui_us={} max_tess_us={} max_gpu_us={} \
+         data_pub={} data_hz={:.1} table_pub={} table_hz={:.1} \
+         hidden_ms={} frames_while_hidden={} run_s={:.2} total_s={:.2}",
+        app.scenario.name(),
+        std::process::id(),
+        u8::from(app.panel),
+        s.presence,
+        s.refresh.as_micros(),
+        s.frames,
+        app.ui_calls,
+        s.wakes,
+        s.posted,
+        s.timer_wakes,
+        s.skipped,
+        s.background_runs,
+        s.events,
+        c.input,
+        c.wake,
+        c.egui_repaint,
+        c.animation,
+        c.os_redraw,
+        c.resize,
+        c.focus,
+        c.show,
+        c.retry,
+        c.other,
+        s.acquire.as_micros(),
+        s.ui.as_micros(),
+        s.tessellate.as_micros(),
+        s.gpu.as_micros(),
+        p.avg_us(p.acquire),
+        p.avg_us(p.ui),
+        p.avg_us(p.tess),
+        p.avg_us(p.gpu),
+        p.max_acquire.as_micros(),
+        p.max_ui.as_micros(),
+        p.max_tess.as_micros(),
+        p.max_gpu.as_micros(),
+        data_pub,
+        data_hz,
+        table_pub,
+        table_hz,
+        hidden.as_millis(),
+        app.frames_while_hidden,
+        run_s,
+        total_s
+    );
 }
