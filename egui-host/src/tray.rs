@@ -1,5 +1,10 @@
 //! Трей на обработчиках событий (`tray-icon`/`muda`): без опроса и таймеров.
 //! Хост спит, пока пользователь не тронет значок.
+//!
+//! Замечание: сама `tray-icon` на время наведения на значок запускает
+//! внутренний `SetTimer` (15 мс). Это внутреннее дело библиотеки: наш
+//! обработчик такие события (`Enter`/`Move`/`Leave`) отфильтровывает, кадры
+//! они не планируют и хост не будят.
 
 use std::sync::{Arc, Mutex, Once};
 
@@ -26,7 +31,11 @@ static INSTALL: Once = Once::new();
 
 /// Заменяет приёмник в глобальном слоте.
 fn set_sink(sink: TraySink) {
-    *SLOT.lock().unwrap_or_else(|p| p.into_inner()) = Some(sink);
+    let mut guard = SLOT.lock().unwrap_or_else(|p| p.into_inner());
+    let old = guard.replace(sink);
+    // Старый приёмник уничтожается уже без замка: его Drop может быть любым.
+    drop(guard);
+    drop(old);
 }
 
 /// Передаёт событие приёмнику. Замок отпускается до вызова: приёмник
@@ -45,6 +54,13 @@ fn forward(ev: TrayEvent) {
 /// существует ровно один `Host`. Обработчики дешёвые и не блокируют: лишние
 /// события (наведение, правая кнопка, двойной клик) отсеиваются внутри, хост
 /// не будится.
+///
+/// Владение глобальными обработчиками: `egui-host` владеет общепроцессными
+/// обработчиками `TrayIconEvent` и `MenuEvent` (`OnceCell` в `tray-icon`/`muda`).
+/// Приложение не должно ставить свои обработчики и пользоваться `receiver()`,
+/// а также создавать собственные значки трея и меню `muda` до `Host::new`:
+/// чужое событие до установки фиксирует обработчик как `None`. События меню
+/// с чужими id отбрасываются.
 pub(crate) fn install_handlers(sink: TraySink) {
     set_sink(sink);
     INSTALL.call_once(|| {
@@ -113,7 +129,9 @@ impl Tray {
         t
     }
 
-    /// OnHide: создать значок.
+    /// OnHide: создать значок. Если оболочки нет (киоск, ранний старт), значок
+    /// не регистрируется и `is_shown()` остаётся `false` — вызывающий обязан
+    /// проверить его и свернуть окно обычным способом, а не прятать в трей.
     pub fn on_hide(&mut self) {
         if self.cfg.mode == TrayMode::OnHide {
             self.build();
@@ -137,11 +155,14 @@ impl Tray {
         }
     }
 
-    /// Always — да; OnHide — только пока значок есть.
+    /// Принимать ли события трея: только пока значок реально есть (в обоих
+    /// режимах; `Always` без значка не принимает ничего).
     pub fn accepts_events(&self) -> bool {
-        self.cfg.mode == TrayMode::Always || self.live.is_some()
+        self.live.is_some()
     }
 
+    /// Значок создан И зарегистрирован оболочкой (проверено через `rect()`).
+    /// `false` — хост сворачивает окно обычным способом.
     pub fn is_shown(&self) -> bool {
         self.live.is_some()
     }
@@ -177,6 +198,13 @@ fn build_live(cfg: &TrayConfig, icon: &Icon) -> Result<Live, String> {
         .with_menu_on_left_click(false)
         .build()
         .map_err(|e| e.to_string())?;
+    // `TrayIcon::new` игнорирует неудачную регистрацию и ждёт `TaskbarCreated`
+    // (tray-icon platform_impl/windows/mod.rs:159-162), поэтому `Ok` ещё не
+    // значит, что значок есть: проверяем `Shell_NotifyIconGetRect`. При
+    // `None` `tray` уничтожается при выходе из функции.
+    if tray.rect().is_none() {
+        return Err("оболочка не зарегистрировала значок".into());
+    }
     Ok(Live {
         _tray: tray,
         restore,
@@ -286,6 +314,6 @@ mod tests {
         t.on_show();
         assert!(!t.accepts_events());
         let always = Tray::new(TrayConfig::new(TrayMode::Always, "x"), None);
-        assert!(always.accepts_events() && !always.is_shown());
+        assert!(!always.accepts_events() && !always.is_shown());
     }
 }

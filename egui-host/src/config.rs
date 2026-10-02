@@ -165,6 +165,12 @@ pub enum TrayMode {
 }
 
 /// Настройки трея.
+///
+/// `egui-host` владеет общепроцессными обработчиками `TrayIconEvent` и
+/// `MenuEvent` (`OnceCell` в `tray-icon`/`muda`). Приложение не должно ставить
+/// свои обработчики, пользоваться `receiver()`, а также создавать собственные
+/// значки трея и меню `muda` до `Host::new`: чужое событие до установки
+/// фиксирует обработчик как `None`. События меню с чужими id отбрасываются.
 #[derive(Debug, Clone)]
 pub struct TrayConfig {
     pub mode: TrayMode,
@@ -205,7 +211,8 @@ pub struct HostConfig {
     pub clear_color: egui::Color32,
     /// Оформление рамки.
     pub chrome: ChromeConfig,
-    /// Трей; `None` — без значка.
+    /// Трей; `None` — без значка. Владение глобальными обработчиками событий —
+    /// см. [`TrayConfig`].
     pub tray: Option<TrayConfig>,
     /// Темп кадров.
     pub pacing: PacingConfig,
