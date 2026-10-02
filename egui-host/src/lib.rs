@@ -13,6 +13,11 @@ mod ctl;
 mod driver;
 mod info;
 mod pacing;
+#[cfg_attr(
+    any(test, feature = "testing"),
+    expect(dead_code, reason = "Host подключает отрисовку в задаче 10")
+)]
+mod render;
 #[cfg(feature = "testing")]
 pub mod testing;
 mod wake;
