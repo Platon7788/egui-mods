@@ -278,8 +278,7 @@ impl<A: HostApp> Driver<A> {
                     due.deferred.then_some(FrameCause::Wake),
                 )
             } else {
-                self.pending_cause = None;
-                Some(FrameCause::Wake)
+                FrameCause::merge(self.pending_cause.take(), Some(FrameCause::Wake))
             };
             (Next::Paint, cmds)
         } else {
@@ -352,7 +351,7 @@ impl<A: HostApp> Driver<A> {
         }
     }
 
-    /// Задаёт (или снимает) причину, перекрывающую остальные, — для кадра,
+    /// Задаёт (или снимает) причину кадра, участвующую в выборе сильнейшей, — для кадра,
     /// который рисуется прямо сейчас.
     pub fn force_cause(&mut self, cause: Option<FrameCause>) {
         self.forced_cause = cause;
@@ -375,12 +374,10 @@ impl<A: HostApp> Driver<A> {
         }
         self.pacer.begin_paint(now);
         let (due, pending) = (self.due_cause.take(), self.pending_cause.take());
-        // Принудительная причина перекрывает всё; иначе — сильнейшая из причин
-        // срока и накопленных запросов (ввод, пришедший к уже наступившему
-        // сроку, не должен прятаться за `EguiRepaint`).
-        let cause = self
-            .forced_cause
-            .or(FrameCause::merge(due, pending))
+        // Сильнейшая из причин: принудительной, срока и накопленных запросов
+        // (ввод, пришедший к уже наступившему сроку, не должен прятаться за
+        // `EguiRepaint`, а `OsRedraw` — за `Show`).
+        let cause = FrameCause::merge(self.forced_cause, FrameCause::merge(due, pending))
             .unwrap_or(FrameCause::Other);
         let mut frame = Frame::new(self.snapshot());
         let app = self.app.as_mut()?;

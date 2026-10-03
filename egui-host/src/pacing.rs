@@ -274,14 +274,15 @@ impl Pacer {
     ///
     /// Кадр по сроку (`take_due_slots`) привязывает отсчёт пола к сроку, а не
     /// к моменту пробуждения: иначе каждый интервал удлинялся бы на задержку
-    /// пробуждения и погрешность таймера. Опоздание на интервал и больше
-    /// (длинная пауза) — повторная привязка к `now`, без пачки догоняющих
-    /// кадров. Кадр без срока (прямой) привязан к `now`.
+    /// пробуждения и погрешность таймера. Опоздание на пол/2 и больше —
+    /// повторная привязка к `now`: иначе пробуждение чуть меньше чем на пол
+    /// позже срока дало бы два кадра подряд через несколько миллисекунд (и
+    /// длинная пауза не рождает пачку догоняющих кадров). Кадр без срока (прямой) привязан к `now`.
     pub fn begin_paint(&mut self, now: Instant) {
         let anchor = self
             .due_anchor
             .take()
-            .filter(|&due| due <= now && now - due < self.floor());
+            .filter(|&due| due <= now && now - due < self.floor() / 2);
         self.last_paint = Some(anchor.unwrap_or(now));
         self.redraw_at = None;
         // Отложенный срок — абсолютный: уже наступивший покрывается этим
@@ -831,6 +832,22 @@ mod tests {
         p.end_paint(Duration::ZERO, None, stalled);
         assert!(!p.take_due(stalled + MS), "пачки догоняющих кадров нет");
         assert_eq!(p.deadline(), Some(stalled + floor), "привязка к now");
+    }
+
+    #[test]
+    fn very_late_wake_does_not_produce_two_close_paints() {
+        let t = Instant::now();
+        let mut p = painted(t);
+        p.set_focused(false, t);
+        let floor = p.floor();
+        p.end_paint(Duration::ZERO, None, t);
+        // Пробуждение на 0,9 пола позже срока.
+        let now = t + floor + floor * 9 / 10;
+        assert!(p.take_due(now));
+        p.begin_paint(now);
+        p.end_paint(Duration::ZERO, None, now);
+        let next = p.deadline().unwrap();
+        assert!(next - now >= floor / 2, "{:?}", next - now);
     }
 
     #[test]

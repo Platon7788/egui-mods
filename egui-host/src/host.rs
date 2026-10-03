@@ -243,6 +243,7 @@ impl<M: Send + 'static> Host<M> {
             last_cursor_icon: egui::CursorIcon::Default,
             last_ime: None,
             viewport_inited: false,
+            phases_warmup: false,
             started: false,
             shown: false,
             boot_error: None,
@@ -318,6 +319,8 @@ struct Runner<A: HostApp, F> {
     last_ime: Option<egui::output::IMEOutput>,
     /// Информация о окне для egui уже передавалась (`is_init`).
     viewport_inited: bool,
+    /// Следующий кадр первый после пересоздания устройства (`phases_outlier`).
+    phases_warmup: bool,
     /// `resumed` уже отработал.
     started: bool,
     /// Первый показ окна состоялся (после первого кадра).
@@ -480,8 +483,6 @@ where
         {
             return;
         }
-        #[cfg(feature = "prof")]
-        prof_core::profile_frame!();
         let Some(window) = self.window.clone() else {
             return;
         };
@@ -514,6 +515,10 @@ where
             // устойчивые сбои обязаны довести счётчик до `Broken`.
             self.health.reset();
         }
+
+        // Метка кадра: после ранних выходов и неудачного захвата.
+        #[cfg(feature = "prof")]
+        prof_core::profile_frame!();
 
         // Ввод.
         #[cfg(feature = "prof")]
@@ -570,6 +575,8 @@ where
                 stats.tessellate = render.last_tess;
                 stats.gpu = render.last_gpu;
                 stats.ui = ui_time;
+                stats.phases_outlier = stats.frames == 1 || self.phases_warmup;
+                self.phases_warmup = false;
                 if stats.frames == 1 {
                     // Первый кадр (атлас шрифтов) отдельно: потребители
                     // считают среднее и максимум без него.
@@ -684,6 +691,8 @@ where
         // `health` здесь НЕ сбрасывается: устойчивая потеря поверхности обязана
         // дойти до `Broken`. Сбрасывает только удачный захват.
         self.driver.device_lost();
+        // Первый кадр на новом устройстве дорог (атлас, ресурсы): не в среднее.
+        self.phases_warmup = true;
         self.driver.request_frame(FrameCause::Retry, now);
         true
     }

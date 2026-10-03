@@ -286,13 +286,13 @@ impl PhaseSums {
     /// Фазы в `HostStats` — значения предыдущего кадра; учитываем каждый
     /// кадр один раз, когда счётчик вырос.
     ///
-    /// Первый кадр (сборка атласа шрифтов) в среднее и максимум не входит:
-    /// его фазы лежат в `HostStats::first_frame`.
+    /// Первый кадр (атлас шрифтов) и первый после пересоздания устройства
+    /// (`HostStats::phases_outlier`) в среднее и максимум не входят; фазы
+    /// первого лежат в `HostStats::first_frame`.
     fn observe(&mut self, s: &HostStats) {
         if s.frames > self.last_frames {
-            let first = self.last_frames == 0;
             self.last_frames = s.frames;
-            if first {
+            if s.phases_outlier {
                 return;
             }
             self.frames += 1;
@@ -608,9 +608,21 @@ impl HostApp for Demo {
 static ALLOC: prof_alloc::ProfAlloc<std::alloc::System> =
     prof_alloc::ProfAlloc::new(std::alloc::System, prof_alloc::Config::DEFAULT);
 
-/// Профайлер, пишущий в `path` (`--prof`); `shutdown` закрывает файл с футером.
+/// Сторож профайлера: `Drop` вызывает `shutdown`, поэтому футер файла пишется и
+/// при панике после старта записи.
 #[cfg(feature = "prof")]
-fn start_profiler(path: &str) -> prof_core::Profiler {
+struct ProfGuard(prof_core::Profiler);
+
+#[cfg(feature = "prof")]
+impl Drop for ProfGuard {
+    fn drop(&mut self) {
+        self.0.shutdown();
+    }
+}
+
+/// Профайлер, пишущий в `path` (`--prof`).
+#[cfg(feature = "prof")]
+fn start_profiler(path: &str) -> ProfGuard {
     let profiler = prof_core::Profiler::builder()
         .app_info("egui-host demo")
         .background_collector()
@@ -621,7 +633,7 @@ fn start_profiler(path: &str) -> prof_core::Profiler {
     if let Err(e) = profiler.record_to_file(path) {
         usage(&format!("не удалось создать {path}: {e}"));
     }
-    profiler
+    ProfGuard(profiler)
 }
 
 fn main() {
@@ -731,18 +743,15 @@ fn main() {
         Ok(app) => print_stats(&app, total_s),
         Err(e) => {
             println!("STATS status=error error={}", underscored(&e.to_string()));
+            // `exit` не запускает деструкторы: закрываем файл явно.
             #[cfg(feature = "prof")]
-            if let Some(p) = &profiler {
-                p.shutdown();
-            }
+            drop(profiler);
             std::process::exit(1);
         }
     }
-    // Футер файла: без `shutdown` запись читается, но без индекса.
+    // Футер файла пишет `Drop` сторожа (в конце `main` и при панике).
     #[cfg(feature = "prof")]
-    if let Some(p) = &profiler {
-        p.shutdown();
-    }
+    drop(profiler);
 }
 
 /// Пробелы в значениях ключ=значение заменяются на `_`.

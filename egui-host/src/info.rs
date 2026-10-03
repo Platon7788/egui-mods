@@ -193,6 +193,10 @@ pub struct HostStats {
     /// заметно дороже остальных). Среднее и максимум по кадрам считаются без него:
     /// потребитель берёт `acquire`/`ui`/`tessellate`/`gpu` со второго кадра.
     pub first_frame: PhaseTimes,
+    /// Фазы последнего кадра выбивающиеся: самый первый кадр или первый после
+    /// пересоздания устройства GPU (пересборка атласа и ресурсов). В среднее и
+    /// максимум по кадрам такой кадр не включают.
+    pub phases_outlier: bool,
     /// Текущее состояние присутствия.
     pub presence: Presence,
     /// Период обновления монитора.
@@ -215,6 +219,7 @@ impl Default for HostStats {
             tessellate: Duration::ZERO,
             gpu: Duration::ZERO,
             first_frame: PhaseTimes::default(),
+            phases_outlier: false,
             presence: Presence::Focused,
             refresh: Duration::from_micros(16_667),
         }

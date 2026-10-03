@@ -257,7 +257,7 @@ present`. Потеря устройства всегда пересоздаёт 
 | Поле | Смысл |
 |------|-------|
 | `frames` | кадров нарисовано |
-| `frames_by_cause: FrameCauses` | кадры по причине, **определённой в момент срабатывания срока** (`input`, `wake`, `egui_repaint`, `animation`, `os_redraw`, `resize`, `focus`, `show`, `retry`, `other`); сумма равна `frames`. Если кадр запрошен несколькими причинами, побеждает сильнейшая: `show > resize > focus > input > os_redraw > wake > retry > animation > egui_repaint > other` |
+| `frames_by_cause: FrameCauses` | кадры по причине, **определённой в момент срабатывания срока** (`input`, `wake`, `egui_repaint`, `animation`, `os_redraw`, `resize`, `focus`, `show`, `retry`, `other`); сумма равна `frames`. Если кадр запрошен несколькими причинами (включая принудительную `os_redraw`), побеждает сильнейшая: `show > resize > focus > input > os_redraw > wake > retry > animation > egui_repaint > other` |
 | `events` | событий окна winit, кроме `RedrawRequested`. Растёт, когда окно кто-то трогает (в т. ч. курсор над окном) — кадры по таким событиям законны |
 | `wakes` | пачек пробуждений обработано |
 | `posted` | сообщений Win32 отправлено (из-за слияния их на порядки меньше числа `wake()`) |
@@ -265,7 +265,7 @@ present`. Потеря устройства всегда пересоздаёт 
 | `skipped` | кадров пропущено из-за ошибок поверхности |
 | `background_runs` | запусков `background()` |
 | `acquire` / `ui` / `tessellate` / `gpu` | фазы последнего кадра |
-| `first_frame: PhaseTimes` | фазы самого первого кадра (сборка атласа шрифтов делает его в разы дороже). Среднее и максимум по фазам считайте **без него**: `demo` пропускает первый кадр и печатает его отдельно (`first_ui_us`, `first_tess_us`, `first_gpu_us`) |
+| `first_frame: PhaseTimes` | фазы самого первого кадра (сборка атласа шрифтов делает его в разы дороже). Среднее и максимум по фазам считайте **без него**: `demo` пропускает первый кадр и первый кадр после пересоздания устройства (`phases_outlier == true` для последнего кадра) и печатает первый отдельно (`first_ui_us`, `first_tess_us`, `first_gpu_us`) |
 | `presence`, `refresh` | текущее присутствие, период обновления монитора |
 
 ## Известные ограничения
