@@ -126,7 +126,8 @@
 | `raw_input_hook` с `predicted_dt = 0.0` (`lib.rs`) | убрать: хост выставляет `predicted_dt` сам (`refresh` в фокусе, `max(background_interval, refresh)` в фоне) |
 | `Cadence::decide(focused, occluded, minimized)` (`crates/launcher-shell/src/pacing.rs`) | убрать: темп задаёт `Pacer` по presence; анимация — `HostApp::animation()` |
 | `Tray::poll` / `receiver()` (`crates/launcher-shell/src/tray.rs`) + `request_repaint_after(500 мс)` | убрать вместе: хост получает события трея без опроса и таймеров |
-| `Mutex<Phase>` (фаза загрузки, `crates/launcher-core/src/drive.rs`) | `Published<Phase>`: поток делает `set`, UI — `read(frame, ..)`; пробуждение встроено |
+| `Mutex<Phase>` (фаза загрузки, `crates/launcher-core/src/drive.rs`) | остаётся: `launcher-core` безголовый (без egui и без `egui-host`), его типов хоста не знает. Вместо `Published<Phase>` хук `Driver::set_notify`: оболочка отдаёт драйверу замыкание `move \|\| waker.wake()` (`wake_on_publish` в `launcher-shell`), `Publisher` зовёт его после записи данных (новая фаза, смена `Status`, счётчики байт не чаще 4 раз в секунду). Окно просыпается только по публикации |
+| текстуры скина (эмблема), загруженные в egui | `HostApp::on_device_lost`: `skin.forget_textures()`, следующий кадр загрузит их заново |
 | `set_request_repaint_callback` (`lib.rs`) и `ctx.request_repaint()` из потоков | callback удалить: хост ставит свой до `create`; вызовы из потоков **продолжают работать без изменений** |
 | `ViewportCommand` заголовка (`lib.rs`: `ctx.send_viewport_cmd`) | продолжает работать как есть: хост переводит команды (`Visible`, `Minimized`, `Maximized`, `Close`, `StartDrag`, …) в `WindowCtl`; не поддержанные пишутся в журнал на уровне debug |
 | `with_transparent(true)` | `HostConfig::transparent(true)` (DirectComposition; тень DWM не включается) |
@@ -137,8 +138,33 @@
 - [ ] удалить опрос `receiver()` в `crates/launcher-shell/src/tray.rs`
       (`OnceCell` обработчики принадлежат хосту) и 500 мс-пробуждение;
 - [ ] удалить `raw_input_hook` (`predicted_dt = 0`), `Cadence`, свой `dt`;
-- [ ] `Mutex<Phase>` → `Published<Phase>`; все потоки, которые писали
-      в `Mutex` и затем будили UI вручную, — на `set` / `update`;
+- [ ] `launcher-core` остаётся безголовым: `Mutex<Phase>` не заменять на
+      `Published<Phase>`, а подключить `Driver::set_notify` к `Waker` хоста
+      (`driver.set_notify(Arc::new(move || waker.wake()))` до `run`); ручные
+      пробуждения UI из потоков удалить;
+- [ ] **не будить скрытое окно данными, которые `background()` не потребляет.**
+      Каждая публикация при `Hidden` вызывает `background()` (кадров нет, но цикл
+      просыпается): счётчики загрузки и прочее, что нужно только на экране,
+      не должны давать `wake` в трей; пробуждение только для того, что читает
+      `background()` (ответ повышенной установки, запрос закрытия);
+- [ ] `ui`: первой строкой `profiling::finish_frame!();` (для feature `puffin`
+      граница кадра иначе не отмечается: хост кадры не размечает за приложение);
+- [ ] `animation()`: период по закешированному `Presence` (30 Гц в фокусе, 1 Гц в
+      фоне, `None` скрытому), `on_presence` обновляет кеш; начальное значение
+      `Presence::Focused`, кеш обновляется и из `frame.presence()`;
+- [ ] `on_device_lost`: `skin.forget_textures()`;
+- [ ] доступность: feature `accesskit` у `egui-host` (Narrator/UIA; скрытое окно
+      ради запросов не просыпается), включить, если лаунчеру нужна доступность;
+- [ ] `Host::with_gpu(gpu, transparent)` вместо `Host::new()` только если работа
+      до `run` (чтение конфигурации, подготовка скина, сеть) занимает
+      заметно больше ~210 мс: тогда с ней перекрывается и перечисление
+      адаптеров, и устройство с рендерером (~70 мс). Короче этого `with_gpu` не
+      лучше `new`; `gpu`/`transparent` обязаны совпасть с `HostConfig`;
+- [ ] паника в `create` теперь `HostError::Panicked { app: None }`, а не `Boot`:
+      `ShellError::NoWindow` для неё не подходит (хост не должен идти в режим
+      без окна, как при ошибке цикла или GPU);
+- [ ] прозрачность: после `run` смотреть `GpuInfo::transparent` — `false`
+      значит откат на непрозрачное окно, скруглённую подложку не рисовать;
 - [ ] убрать `set_request_repaint_callback` (`lib.rs`); `ctx.request_repaint()`
       из потоков остаётся как есть;
 - [ ] заголовок на `ViewportCommand` не переписывать;

@@ -56,7 +56,8 @@ static RAN: AtomicBool = AtomicBool::new(false);
 #[derive(Debug)]
 pub enum HostError<A = ()> {
     /// Не удалось запустить: цикл событий, окно, GPU (вся цепочка
-    /// «аппаратный → WARP») или паника в `create`. Хост сам ничего не
+    /// «аппаратный → WARP»). Паника в `create` сюда не относится: это
+    /// `Panicked { app: None }`. Хост сам ничего не
     /// показывает: решает вызывающий (MessageBox, режим без окна).
     Boot(String),
     /// Паника в `HostApp` (`ui`, `on_message`, `background` и т. д.). Окно
@@ -121,7 +122,15 @@ struct AccessKitReaction {
 }
 
 #[cfg(feature = "accesskit")]
-fn accesskit_reaction(ev: &egui_winit::accesskit_winit::WindowEvent) -> AccessKitReaction {
+///
+/// `painting` — окно сейчас рисует (пейсер не в состоянии «не рисуем»). Запрос
+/// действия, пока окно не рисует (скрыто, трей, сворачивание), в egui не
+/// передаётся: его выполнил бы первый кадр после показа, уже против
+/// изменившегося интерфейса (не тот элемент под `NodeId`).
+fn accesskit_reaction(
+    ev: &egui_winit::accesskit_winit::WindowEvent,
+    painting: bool,
+) -> AccessKitReaction {
     use egui_winit::accesskit_winit::WindowEvent as Ak;
     let none = AccessKitReaction {
         enable: false,
@@ -137,7 +146,7 @@ fn accesskit_reaction(ev: &egui_winit::accesskit_winit::WindowEvent) -> AccessKi
             ..none
         },
         Ak::ActionRequested(_) => AccessKitReaction {
-            forward_action: true,
+            forward_action: painting,
             frame: true,
             ..none
         },
@@ -360,6 +369,7 @@ impl<M: Send + 'static> Host<M> {
             started: false,
             shown: false,
             boot_error: None,
+            create_panic: None,
             app: None,
             probe: TimerProbe::default(),
             redraw_ours: false,
@@ -375,8 +385,8 @@ impl<M: Send + 'static> Host<M> {
                 .boot_error
                 .get_or_insert_with(|| format!("цикл событий: {e}"));
         }
-        if let Some(e) = runner.boot_error.take() {
-            return Err(HostError::Boot(e));
+        if let Some(e) = boot_failure(runner.boot_error.take(), runner.create_panic.take()) {
+            return Err(e);
         }
         let app = runner.app.take();
         if let Some(message) = runner.driver.poisoned() {
@@ -386,6 +396,16 @@ impl<M: Send + 'static> Host<M> {
             });
         }
         app.ok_or_else(|| HostError::Boot("окно не было создано".to_owned()))
+    }
+}
+
+/// Ошибка запуска: паника в `create` — `Panicked` без приложения, любой другой
+/// сбой запуска — `Boot`.
+fn boot_failure<A>(boot: Option<String>, create_panic: Option<String>) -> Option<HostError<A>> {
+    match (create_panic, boot) {
+        (Some(message), _) => Some(HostError::Panicked { message, app: None }),
+        (None, Some(e)) => Some(HostError::Boot(e)),
+        (None, None) => None,
     }
 }
 
@@ -444,6 +464,8 @@ struct Runner<A: HostApp, F> {
     /// Первый показ окна состоялся (после первого кадра).
     shown: bool,
     boot_error: Option<String>,
+    /// Паника в `create` (приложения нет): итог `run` — `Panicked`, не `Boot`.
+    create_panic: Option<String>,
     /// Приложение после `driver.exit()`.
     app: Option<Box<A>>,
     probe: TimerProbe,
@@ -549,8 +571,13 @@ where
             .create
             .take()
             .ok_or_else(|| "create уже вызывался".to_owned())?;
-        let app = catch_unwind(AssertUnwindSafe(|| Box::new(create(&cc))))
-            .map_err(|p| format!("паника в create: {}", panic_message(p.as_ref())))?;
+        let app = catch_unwind(AssertUnwindSafe(|| Box::new(create(&cc)))).map_err(|p| {
+            // Паника в `create` — не ошибка запуска: вызывающий не должен
+            // уходить в «режим без окна» (см. `boot_failure`).
+            let message = format!("паника в create: {}", panic_message(p.as_ref()));
+            self.create_panic = Some(message.clone());
+            message
+        })?;
         let cmds = self.driver.set_app(app, Instant::now());
         self.apply(el, cmds);
         Ok(())
@@ -600,7 +627,12 @@ where
         {
             self.tray = None;
         }
-        // Подкласс снимается до уничтожения окна.
+        // Подкласс снимается до уничтожения окна. Порядок важен: wndproc окна
+        // образует стек (LIFO). `SysWatch` (подкласс comctl) ставится позже
+        // адаптера AccessKit, который живёт в `egui_state` и тоже подменяет
+        // `GWLP_WNDPROC`. Поэтому сначала `sys_watch`, затем `egui_state` и
+        // только потом окно: иначе снятие подкласса оставило бы висеть
+        // указатель на уже снятую оконную процедуру.
         self.sys_watch = None;
         if let Some(render) = self.render.take() {
             render.shutdown();
@@ -951,6 +983,11 @@ where
             commands: bg.commands,
             cursor_icon: self.last_cursor_icon,
             ime: self.last_ime,
+            // Фоновый проход строит дерево только из корня: передав его, мы
+            // свернули бы дерево UI Automation до пустого окна. Дерево уходит
+            // лишь с настоящим кадром.
+            #[cfg(feature = "accesskit")]
+            accesskit_update: None,
             ..Default::default()
         };
         if let Some(state) = self.egui_state.as_mut() {
@@ -1187,7 +1224,7 @@ where
         if self.driver.poisoned().is_some() {
             return;
         }
-        let react = accesskit_reaction(ev);
+        let react = accesskit_reaction(ev, !self.driver.pacer_ref().is_not_painting());
         if react.enable {
             self.ctx.enable_accesskit();
         }
@@ -1861,7 +1898,7 @@ mod tests {
             frame,
         };
         assert_eq!(
-            accesskit_reaction(&Ak::InitialTreeRequested),
+            accesskit_reaction(&Ak::InitialTreeRequested, true),
             r(true, false, false, true)
         );
         let req = ActionRequest {
@@ -1871,13 +1908,29 @@ mod tests {
             data: None,
         };
         assert_eq!(
-            accesskit_reaction(&Ak::ActionRequested(req)),
+            accesskit_reaction(&Ak::ActionRequested(req.clone()), true),
             r(false, false, true, true)
         );
+        // Не рисуем: действие не передаётся (иначе выполнится позже, против
+        // изменившегося интерфейса), кадр запрашивается как раньше.
         assert_eq!(
-            accesskit_reaction(&Ak::AccessibilityDeactivated),
+            accesskit_reaction(&Ak::ActionRequested(req), false),
+            r(false, false, false, true)
+        );
+        assert_eq!(
+            accesskit_reaction(&Ak::AccessibilityDeactivated, true),
             r(false, true, false, false)
         );
+    }
+
+    #[test]
+    fn create_panic_is_panicked_not_boot() {
+        let msg = "паника в create: x".to_owned();
+        let e = boot_failure::<u8>(Some(msg.clone()), Some(msg));
+        assert!(matches!(e, Some(HostError::Panicked { app: None, .. })));
+        let e = boot_failure::<u8>(Some("нет GPU".into()), None);
+        assert!(matches!(e, Some(HostError::Boot(_))));
+        assert!(boot_failure::<u8>(None, None).is_none());
     }
 
     #[test]

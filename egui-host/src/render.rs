@@ -234,6 +234,27 @@ fn make_instance(transparent: bool) -> wgpu::Instance {
     wgpu::Instance::new(desc)
 }
 
+/// Режим альфы прозрачного окна: `PreMultiplied`, если поддержан, иначе
+/// `Opaque`. Второе значение — окно действительно компонуется с альфой.
+fn choose_alpha(supported: &[wgpu::CompositeAlphaMode]) -> (wgpu::CompositeAlphaMode, bool) {
+    if supported.contains(&wgpu::CompositeAlphaMode::PreMultiplied) {
+        (wgpu::CompositeAlphaMode::PreMultiplied, true)
+    } else {
+        (wgpu::CompositeAlphaMode::Opaque, false)
+    }
+}
+
+/// Предупреждение об откате на непрозрачное окно: один раз за процесс
+/// (`configure_gpu` вызывается и при пересоздании устройства).
+fn warn_opaque_fallback() {
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    if !WARNED.swap(true, Ordering::Relaxed) {
+        tracing::warn!(
+            "PreMultiplied не поддерживается: окно будет непрозрачным (GpuInfo::transparent = false)"
+        );
+    }
+}
+
 /// Применима ли дельта текстуры: частичное обновление (`pos`) требует уже
 /// существующей текстуры. После пересоздания устройства новых текстур нет, а
 /// egui ещё может прислать «заплатку» — пропускаем, а не паникуем.
@@ -714,16 +735,14 @@ fn configure_gpu(
             config.format = f;
         }
     }
+    let mut composes_alpha = false;
     if transparent {
-        config.alpha_mode = if caps
-            .alpha_modes
-            .contains(&wgpu::CompositeAlphaMode::PreMultiplied)
-        {
-            wgpu::CompositeAlphaMode::PreMultiplied
-        } else {
-            tracing::warn!("PreMultiplied не поддерживается: окно будет непрозрачным");
-            wgpu::CompositeAlphaMode::Opaque
-        };
+        let (mode, premultiplied) = choose_alpha(&caps.alpha_modes);
+        config.alpha_mode = mode;
+        composes_alpha = premultiplied;
+        if !premultiplied {
+            warn_opaque_fallback();
+        }
     }
     a.surface.configure(device, &config);
 
@@ -746,6 +765,7 @@ fn configure_gpu(
         tier: a.tier,
         init: init_elapsed(a.start, Instant::now()),
         prewarm_ms: a.prewarm_ms,
+        transparent: composes_alpha,
     };
     tracing::info!(
         "GPU: {} / {} / {:?}, инициализация {} мс",
@@ -1270,6 +1290,20 @@ mod tests {
     use super::*;
     use SurfaceAction::*;
     use SurfaceStatus as S;
+
+    #[test]
+    fn alpha_falls_back_to_opaque_without_premultiplied() {
+        use wgpu::CompositeAlphaMode as M;
+        assert_eq!(
+            choose_alpha(&[M::Opaque, M::PreMultiplied]),
+            (M::PreMultiplied, true)
+        );
+        assert_eq!(
+            choose_alpha(&[M::Opaque, M::PostMultiplied]),
+            (M::Opaque, false)
+        );
+        assert_eq!(choose_alpha(&[]), (M::Opaque, false));
+    }
 
     #[test]
     fn ok_resets_and_draws() {

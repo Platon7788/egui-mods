@@ -26,7 +26,11 @@ pub enum GpuTier {
 }
 
 /// Сведения о GPU после инициализации.
+///
+/// `#[non_exhaustive]`: поля добавляются (12j: `prewarm_ms`, 12k:
+/// `transparent`), снаружи структуру не собирают литералом.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct GpuInfo {
     /// Имя бэкенда wgpu.
     pub backend: &'static str,
@@ -42,6 +46,11 @@ pub struct GpuInfo {
     /// закончившийся раньше, даёт там около нуля, и эта цифра честно
     /// показывает, сколько GPU стоил на самом деле.
     pub prewarm_ms: u64,
+    /// Окно на деле компонуется с премультиплицированной альфой (DComp и
+    /// `PreMultiplied`). `false` — прозрачность не запрашивалась либо
+    /// запрошена, но адаптер/поверхность откатились на непрозрачное окно:
+    /// приложение может тогда не рисовать скруглённые углы поверх чёрного.
+    pub transparent: bool,
 }
 
 impl Default for GpuInfo {
@@ -52,6 +61,7 @@ impl Default for GpuInfo {
             tier: GpuTier::Hardware,
             init: Duration::ZERO,
             prewarm_ms: 0,
+            transparent: false,
         }
     }
 }
@@ -263,5 +273,10 @@ mod tests {
             "общая строка, не копия"
         );
         assert_eq!(&*b.adapter, "Test GPU");
+    }
+
+    #[test]
+    fn gpu_info_is_opaque_by_default() {
+        assert!(!GpuInfo::default().transparent);
     }
 }
