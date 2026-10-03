@@ -163,8 +163,18 @@ pub struct PhaseTimes {
 /// Счётчики и тайминги хоста.
 #[derive(Debug, Clone)]
 pub struct HostStats {
-    /// Кадров нарисовано.
+    /// Проходов UI (кадров построено). Часть из них могла не дойти до экрана:
+    /// см. [`Self::presents`] и [`Self::unchanged`].
     pub frames: u64,
+    /// Кадров показано на экране (GPU-работа выполнена, `present` вызван).
+    pub presents: u64,
+    /// Проходов UI, пропущенных как неотличимых от уже показанного кадра:
+    /// ни тесселяции, ни загрузки буферов, ни `submit`, ни `present`.
+    pub unchanged: u64,
+    /// Последний проход дошёл до GPU. `false` — он пропущен как неизменный
+    /// (или не показан из-за сбоя): `tessellate`, `gpu` и `acquire` равны нулю,
+    /// и в среднее по этим фазам такой проход входить не должен.
+    pub drawn: bool,
     /// Кадры по причинам запроса.
     pub frames_by_cause: FrameCauses,
     /// Событий окна winit получено, кроме `RedrawRequested` (отладочный
@@ -207,6 +217,9 @@ impl Default for HostStats {
     fn default() -> Self {
         Self {
             frames: 0,
+            presents: 0,
+            unchanged: 0,
+            drawn: false,
             frames_by_cause: FrameCauses::default(),
             events: 0,
             wakes: 0,

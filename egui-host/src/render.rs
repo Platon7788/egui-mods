@@ -4,9 +4,33 @@
 //! модульными тестами. [`Render`] — тонкая обёртка над wgpu/egui-wgpu; без GPU
 //! её не проверить, она покрывается оконными тестами `Host`.
 //!
-//! Конвейер кадра: `acquire` → `draw`. Захват поверхности идёт до прохода UI,
-//! поэтому кадр без отрисовки с непогашенной `TexturesDelta` не возникает
-//! (egui паникует в debug-сборке, если дельта потеряна).
+//! Конвейер кадра: проход UI → решение «кадр неизменен?» ([`Render::unchanged`])
+//! → `acquire` → `draw`. Неизменный кадр не стоит GPU вовсе: ни тесселяции, ни
+//! буферов, ни `submit`, ни `present`.
+//!
+//! # Почему `acquire` после прохода UI (решение 12e)
+//!
+//! Раньше поверхность захватывалась ДО прохода UI (ожидание vsync до снятия
+//! ввода). Но пропуск кадра после такого захвата некорректен на DX12:
+//!
+//! * wgpu-30.0.1 `SurfaceTexture::drop` без `present` зовёт `texture_discard` →
+//!   `wgpu-core present.rs:381 Surface::discard` → HAL `discard_texture`
+//!   (wgpu-hal-30.0.1 `dx12/mod.rs:1764`), который лишь уменьшает
+//!   `acquired_count`. Сам по себе сброс валиден и ошибок не даёт.
+//! * Но `acquire_texture` (`dx12/mod.rs:1726`) при умолчании
+//!   `Dx12UseFrameLatencyWaitableObject::Wait` (wgpu-types-30.0.1
+//!   `backend.rs:867`) ждёт waitable-объект цепочки (`SwapChain::wait`,
+//!   `dx12/mod.rs:1424`; результат `Ok(false)` по таймауту игнорируется).
+//!   DXGI возвращает семафор только когда кадр, поставленный `Present`,
+//!   дошёл до экрана. Захват без `present` «съедает» слот навсегда: при
+//!   `desired_maximum_frame_latency = 1` следующий захват простоит весь
+//!   таймаут wgpu (секунду) на каждом пропуске.
+//!
+//! Поэтому захват делается только для кадров, которые будут рисоваться. Цена:
+//! ввод снимается и UI строится до ожидания vsync, а не после (устаревание
+//! ввода не больше интервала между кадрами — столько занимает ожидание, когда
+//! оно есть). Неудачный захват теперь случается после прохода UI: `TexturesDelta`
+//! такого кадра применяется без поверхности ([`Render::apply_textures_only`]).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,6 +41,7 @@ use winit::window::Window;
 
 use crate::config::{GpuConfig, GpuPower};
 use crate::info::{GpuInfo, GpuTier};
+use crate::memo::{FrameKey, PaintMemo, Shown};
 
 /// Результат попытки получить текстуру поверхности.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -416,6 +441,8 @@ pub(crate) struct Render {
     pub(crate) last_gpu: Duration,
     /// Длительность последнего `acquire`.
     pub(crate) last_acquire: Duration,
+    /// Что сейчас на экране (для пропуска неизменных кадров).
+    memo: PaintMemo,
 }
 
 impl Render {
@@ -453,6 +480,7 @@ impl Render {
                 last_tess: Duration::ZERO,
                 last_gpu: Duration::ZERO,
                 last_acquire: Duration::ZERO,
+                memo: PaintMemo::default(),
             },
             info,
         ))
@@ -494,6 +522,7 @@ impl Render {
         }
         self.config.width = w;
         self.config.height = h;
+        self.memo.invalidate();
         if let Some(s) = &self.surface {
             s.configure(&self.device, &self.config);
         }
@@ -507,6 +536,15 @@ impl Render {
 
     /// Берёт текстуру поверхности или сообщает статус.
     pub fn acquire(&mut self) -> Result<wgpu::SurfaceTexture, SurfaceStatus> {
+        let r = self.acquire_inner();
+        if r.is_err() {
+            // Кадр не состоится: что на экране, неизвестно.
+            self.memo.invalidate();
+        }
+        r
+    }
+
+    fn acquire_inner(&mut self) -> Result<wgpu::SurfaceTexture, SurfaceStatus> {
         if let Some(status) = forced_status(self.is_dead(), self.surface.is_some()) {
             return Err(status);
         }
@@ -539,6 +577,7 @@ impl Render {
     ///
     /// Ошибка — `Err`; хост переходит в `Broken`.
     pub fn recover(&mut self, action: SurfaceAction) -> Result<(), String> {
+        self.memo.invalidate();
         match action {
             SurfaceAction::Reconfigure => {
                 if let Some(s) = &self.surface {
@@ -601,6 +640,7 @@ impl Render {
     /// `RecreateDevice`) и сбрасывает кэш картинок egui. Собственные текстуры
     /// приложения восстанавливает `HostApp::on_device_lost`.
     pub fn restore_textures(&mut self, ctx: &egui::Context) {
+        self.memo.invalidate();
         let Some(renderer) = self.renderer.as_mut() else {
             return;
         };
@@ -613,6 +653,44 @@ impl Render {
             egui::TextureId::Managed(0),
             &delta,
         );
+    }
+
+    /// Забывает показанный кадр: следующий рисуется обязательно (первый кадр,
+    /// показ окна, `Occluded`, смена темы или масштаба, любое сомнение).
+    pub fn invalidate(&mut self) {
+        self.memo.invalidate();
+    }
+
+    /// Совпадает ли кадр с показанным (см. [`crate::memo`]). `true` — GPU не
+    /// трогать. Дельта текстур должна быть пуста, иначе кадр не совпадает.
+    pub fn unchanged(&self, out: &egui::FullOutput, clear: egui::Color32) -> bool {
+        let textures_changed = !out.textures_delta.is_empty();
+        self.renderer.is_some()
+            && self.memo.unchanged(
+                &out.shapes,
+                self.key(out.pixels_per_point, clear),
+                textures_changed,
+            )
+    }
+
+    fn key(&self, pixels_per_point: f32, clear: egui::Color32) -> FrameKey {
+        FrameKey {
+            pixels_per_point,
+            size: [self.config.width, self.config.height],
+            clear,
+        }
+    }
+
+    /// Применяет дельты текстур без поверхности: проход UI уже состоялся, а
+    /// захват не удался. Без этого дельта пропала бы (в debug egui паникует).
+    pub fn apply_textures_only(&mut self, textures_delta: &mut egui::TexturesDelta) {
+        self.memo.invalidate();
+        let Some(renderer) = self.renderer.as_mut() else {
+            textures_delta.clear();
+            return;
+        };
+        apply_set(renderer, &self.device, &self.queue, textures_delta);
+        apply_free(renderer, textures_delta);
     }
 
     /// Рисует кадр и показывает его.
@@ -634,6 +712,10 @@ impl Render {
             pixels_per_point,
             ..
         } = out;
+        // Пока кадр не показан, помнить о прежнем нельзя: любой выход отсюда
+        // оставляет память пустой.
+        self.memo.invalidate();
+        let pending = Shown::capture(&shapes, self.key(pixels_per_point, clear));
         let Some(renderer) = self.renderer.as_mut() else {
             textures_delta.clear();
             return;
@@ -718,6 +800,7 @@ impl Render {
             let _zone = prof_core::profile_scope!("present");
             self.queue.present(frame);
         }
+        self.memo.presented(pending);
         self.last_gpu = t1.elapsed();
     }
 

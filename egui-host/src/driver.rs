@@ -27,6 +27,9 @@ pub(crate) enum Next {
 pub(crate) struct FrameOut {
     pub output: egui::FullOutput,
     pub commands: Vec<Command>,
+    /// Сильнейшая причина этого прохода (хост по ней решает, годится ли
+    /// показанный ранее кадр для сравнения).
+    pub cause: FrameCause,
 }
 
 /// Итог запроса закрытия.
@@ -423,7 +426,11 @@ impl<A: HostApp> Driver<A> {
         }
         self.stats.frames += 1;
         self.stats.frames_by_cause.add(cause);
-        Some(FrameOut { output, commands })
+        Some(FrameOut {
+            output,
+            commands,
+            cause,
+        })
     }
 
     /// Запрос закрытия окна.

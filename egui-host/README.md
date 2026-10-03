@@ -262,7 +262,10 @@ present`. Потеря устройства всегда пересоздаёт 
 
 | Поле | Смысл |
 |------|-------|
-| `frames` | кадров нарисовано |
+| `frames` | проходов UI (кадров построено); сумма `presents + unchanged + skipped` |
+| `presents` | кадров показано на экране (GPU-работа выполнена, `present` вызван) |
+| `unchanged` | проходов, пропущенных как неотличимых от уже показанного кадра: ни тесселяции, ни буферов, ни `submit`, ни `present`. Платформенный вывод, команды, расписание, причины и статистика обработаны как у обычного кадра. Кадр с `Shape::Callback`, непустой `TexturesDelta`, другим `pixels_per_point`/размером/цветом очистки, первый кадр и кадр после показа/ресайза/пересоздания поверхности или устройства/`Occluded`/сбоя не пропускаются никогда («сомнение — рисовать») |
+| `drawn` | последний проход дошёл до GPU; `false` у неизменного кадра: его `acquire`/`tessellate`/`gpu` равны нулю и в среднее по ним не входят |
 | `frames_by_cause: FrameCauses` | кадры по причине, **определённой в момент срабатывания срока** (`input`, `wake`, `egui_repaint`, `animation`, `os_redraw`, `resize`, `focus`, `show`, `retry`, `other`); сумма равна `frames`. Если кадр запрошен несколькими причинами (включая принудительную `os_redraw`), побеждает сильнейшая: `show > resize > focus > input > os_redraw > wake > retry > animation > egui_repaint > other` |
 | `events` | событий окна winit, кроме `RedrawRequested`. Растёт, когда окно кто-то трогает (в т. ч. курсор над окном) — кадры по таким событиям законны |
 | `wakes` | пачек пробуждений обработано |
@@ -329,7 +332,7 @@ prof stats a.prof
 
 - `DEMO pid=.. scenario=.. backend=.. tier=.. adapter=.. init_ms=..` — при старте;
 - `ACTION t_ms=.. act=.. presence=..` — каждое сценарное действие;
-- `STATS status=ok scenario=.. frames=.. cause_*=.. timer_wakes=.. hidden_ms=..
+- `STATS status=ok scenario=.. frames=.. presents=.. unchanged=.. cause_*=.. timer_wakes=.. hidden_ms=..
   frames_while_hidden=.. run_s=.. ...` — при выходе: поля `HostStats`, причины
   кадров, фазы (последнее / среднее / максимальное значение без первого
   кадра, `first_*_us` отдельно), частоты публикаций.

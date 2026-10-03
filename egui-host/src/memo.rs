@@ -1,0 +1,459 @@
+//! Память о последнем показанном кадре: решение «кадр совпадает с тем, что
+//! уже на экране, GPU можно не трогать».
+//!
+//! Чистая логика без GPU, целиком покрыта модульными тестами. Правило
+//! корректности одно: **сомнение — рисовать**. Ложный пропуск оставляет на
+//! экране устаревшие пиксели, а лишний кадр стоит только процессора.
+//!
+//! # Ключ тождественности
+//!
+//! Кадр совпадает с показанным, только если совпадает всё, от чего зависят
+//! пиксели:
+//!
+//! * `FullOutput::shapes` — `Vec<ClippedShape>`. `ClippedShape`, `Shape`,
+//!   `TextShape`, `Galley`, `Mesh` реализуют `PartialEq` (epaint-0.36.2,
+//!   `lib.rs:116`, `shapes/shape.rs:26`, `shapes/text_shape.rs:10`,
+//!   `text/text_layout_types.rs:734`, `mesh.rs:58`), поэтому сравнение идёт на
+//!   уровне фигур и тесселяция тоже пропускается. Сравнение — собственное
+//!   ([`shape_eq`]): `Arc<Galley>` и `Arc<Mesh>` сперва сверяются по указателю
+//!   (неизменяемые данные за одним `Arc` совпадают заведомо), и только потом
+//!   глубоко. Разный указатель при равном содержимом даёт `true` глубоким
+//!   сравнением; `NaN` даёт `false` (рисуем).
+//! * `Shape::Callback` — кадр с обратным вызовом не совпадает никогда: обратный
+//!   вызов рисует сам и может менять картинку при тех же фигурах
+//!   (`PaintCallback::eq` сверяет лишь `Arc::ptr_eq`).
+//! * `pixels_per_point`, размер поверхности, цвет очистки.
+//! * Любая непустая `TexturesDelta` (`set` или `free`) — кадр не совпадает и
+//!   дельта применяется как обычно.
+//! * Валидность памяти: [`PaintMemo::invalidate`] зовут первый кадр, показ окна,
+//!   ресайз, переконфигурация, пересоздание поверхности и устройства, неудачный
+//!   захват или показ, `Occluded`, смена темы и масштаба.
+//!
+//! Неучтённое: собственные нативные текстуры `egui_wgpu` (`register_native_texture`)
+//! меняют содержимое без `TexturesDelta`; `HostApp` доступа к рендереру не
+//! имеет, так что хост такие текстуры не создаёт.
+
+use egui::Color32;
+use egui::epaint::{ClippedShape, Shape, TextShape};
+
+use crate::info::FrameCause;
+
+/// Причины кадра, после которых показанному ранее кадру верить нельзя: окно
+/// показали или восстановили, изменили размер или масштаб, ОС просит
+/// перерисовать (`WM_PAINT`), повтор после сбоя, первый кадр и неопознанное.
+/// Остальные (ввод, пробуждение, продолжение egui, анимация, фокус) пиксели
+/// окна сами по себе не портят: их разницу видно по фигурам.
+pub(crate) fn cause_invalidates(c: FrameCause) -> bool {
+    matches!(
+        c,
+        FrameCause::Show
+            | FrameCause::Resize
+            | FrameCause::OsRedraw
+            | FrameCause::Retry
+            | FrameCause::Other
+    )
+}
+
+/// Всё, что определяет пиксели кадра, кроме самих фигур.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct FrameKey {
+    pub pixels_per_point: f32,
+    pub size: [u32; 2],
+    pub clear: Color32,
+}
+
+/// Снимок показанного кадра.
+#[derive(Debug, Clone)]
+pub(crate) struct Shown {
+    shapes: Vec<ClippedShape>,
+    key: FrameKey,
+}
+
+impl Shown {
+    /// Снимок кадра, который сейчас будет нарисован. `None` — кадр запомнить
+    /// нельзя (в нём обратный вызов). Клонирование дёшево: тяжёлые данные
+    /// (галеи, меши) лежат за `Arc`.
+    pub fn capture(shapes: &[ClippedShape], key: FrameKey) -> Option<Self> {
+        if shapes.iter().any(|c| has_callback(&c.shape)) {
+            return None;
+        }
+        Some(Self {
+            shapes: shapes.to_vec(),
+            key,
+        })
+    }
+}
+
+/// Память о последнем показанном кадре.
+#[derive(Debug, Default)]
+pub(crate) struct PaintMemo {
+    shown: Option<Shown>,
+}
+
+impl PaintMemo {
+    /// Забыть показанный кадр: следующий обязательно рисуется.
+    pub fn invalidate(&mut self) {
+        self.shown = None;
+    }
+
+    /// Запомнить кадр, который только что показан.
+    pub fn presented(&mut self, shown: Option<Shown>) {
+        self.shown = shown;
+    }
+
+    /// Помнит ли память показанный кадр.
+    #[cfg(test)]
+    pub fn is_valid(&self) -> bool {
+        self.shown.is_some()
+    }
+
+    /// `true` — кадр совпадает с показанным, рисовать не нужно.
+    ///
+    /// `textures_changed` — `TexturesDelta` не пуста.
+    pub fn unchanged(
+        &self,
+        shapes: &[ClippedShape],
+        key: FrameKey,
+        textures_changed: bool,
+    ) -> bool {
+        let Some(shown) = &self.shown else {
+            return false;
+        };
+        if textures_changed || shown.key != key {
+            return false;
+        }
+        shapes_eq(&shown.shapes, shapes)
+    }
+}
+
+fn shapes_eq(a: &[ClippedShape], b: &[ClippedShape]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(x, y)| x.clip_rect == y.clip_rect && shape_eq(&x.shape, &y.shape))
+}
+
+fn has_callback(s: &Shape) -> bool {
+    match s {
+        Shape::Callback(_) => true,
+        Shape::Vec(v) => v.iter().any(has_callback),
+        _ => false,
+    }
+}
+
+/// Сравнение фигур. Обратный вызов никогда не равен; `Arc` с данными сперва
+/// сверяется по указателю.
+fn shape_eq(a: &Shape, b: &Shape) -> bool {
+    match (a, b) {
+        (Shape::Callback(_), _) | (_, Shape::Callback(_)) => false,
+        (Shape::Vec(x), Shape::Vec(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(p, q)| shape_eq(p, q))
+        }
+        (Shape::Mesh(x), Shape::Mesh(y)) => std::sync::Arc::ptr_eq(x, y) || x == y,
+        (Shape::Text(x), Shape::Text(y)) => text_eq(x, y),
+        _ => a == b,
+    }
+}
+
+fn text_eq(a: &TextShape, b: &TextShape) -> bool {
+    // Без `..`: новое поле `TextShape` не скомпилируется молча мимо сравнения.
+    let TextShape {
+        pos,
+        galley,
+        underline,
+        fallback_color,
+        override_text_color,
+        opacity_factor,
+        angle,
+    } = a;
+    *pos == b.pos
+        && (std::sync::Arc::ptr_eq(galley, &b.galley) || *galley == b.galley)
+        && *underline == b.underline
+        && *fallback_color == b.fallback_color
+        && *override_text_color == b.override_text_color
+        && *opacity_factor == b.opacity_factor
+        && *angle == b.angle
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use egui::epaint::{Mesh, PaintCallback, RectShape};
+    use egui::{Rect, Stroke, pos2, vec2};
+
+    use super::*;
+
+    fn key() -> FrameKey {
+        FrameKey {
+            pixels_per_point: 1.0,
+            size: [800, 600],
+            clear: Color32::BLACK,
+        }
+    }
+
+    fn rect(color: Color32, x: f32) -> ClippedShape {
+        ClippedShape {
+            clip_rect: Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0)),
+            shape: Shape::Rect(RectShape::filled(
+                Rect::from_min_size(pos2(x, 10.0), vec2(50.0, 20.0)),
+                0,
+                color,
+            )),
+        }
+    }
+
+    fn shown(shapes: &[ClippedShape]) -> PaintMemo {
+        let mut m = PaintMemo::default();
+        m.presented(Shown::capture(shapes, key()));
+        m
+    }
+
+    /// Фигуры UI с одной подписью; несколько проходов, чтобы раскладка устоялась.
+    fn ui_shapes(ctx: &egui::Context, text: &str) -> Vec<ClippedShape> {
+        let mut out = Vec::new();
+        for _ in 0..3 {
+            let mut o = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.label(text);
+            });
+            o.textures_delta.clear();
+            out = std::mem::take(&mut o.shapes);
+        }
+        out
+    }
+
+    #[test]
+    fn causes_that_distrust_the_screen() {
+        use FrameCause as C;
+        for c in [C::Show, C::Resize, C::OsRedraw, C::Retry, C::Other] {
+            assert!(cause_invalidates(c), "{c:?}");
+        }
+        for c in [C::Input, C::Wake, C::EguiRepaint, C::Animation, C::Focus] {
+            assert!(!cause_invalidates(c), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn first_frame_paints() {
+        let m = PaintMemo::default();
+        assert!(!m.unchanged(&[rect(Color32::RED, 0.0)], key(), false));
+    }
+
+    #[test]
+    fn identical_shapes_skip() {
+        let s = vec![rect(Color32::RED, 0.0), rect(Color32::BLUE, 100.0)];
+        let m = shown(&s);
+        assert!(m.unchanged(&s.clone(), key(), false));
+    }
+
+    #[test]
+    fn empty_frame_equals_empty_frame() {
+        let m = shown(&[]);
+        assert!(m.unchanged(&[], key(), false));
+    }
+
+    #[test]
+    fn differing_color_paints() {
+        let m = shown(&[rect(Color32::RED, 0.0)]);
+        assert!(!m.unchanged(&[rect(Color32::GREEN, 0.0)], key(), false));
+    }
+
+    #[test]
+    fn differing_position_paints() {
+        let m = shown(&[rect(Color32::RED, 0.0)]);
+        assert!(!m.unchanged(&[rect(Color32::RED, 1.0)], key(), false));
+    }
+
+    #[test]
+    fn extra_or_missing_shape_paints() {
+        let one = vec![rect(Color32::RED, 0.0)];
+        let two = vec![rect(Color32::RED, 0.0), rect(Color32::RED, 60.0)];
+        assert!(!shown(&one).unchanged(&two, key(), false));
+        assert!(!shown(&two).unchanged(&one, key(), false));
+    }
+
+    #[test]
+    fn differing_clip_rect_paints() {
+        let a = rect(Color32::RED, 0.0);
+        let mut b = a.clone();
+        b.clip_rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(10.0, 10.0));
+        assert!(!shown(&[a]).unchanged(&[b], key(), false));
+    }
+
+    #[test]
+    fn differing_shape_order_paints() {
+        let a = rect(Color32::RED, 0.0);
+        let b = rect(Color32::BLUE, 0.0);
+        let m = shown(&[a.clone(), b.clone()]);
+        assert!(!m.unchanged(&[b, a], key(), false));
+    }
+
+    #[test]
+    fn nested_vec_compares_deeply() {
+        let mk = |c| ClippedShape {
+            clip_rect: Rect::EVERYTHING,
+            shape: Shape::Vec(vec![rect(c, 0.0).shape, Shape::Noop]),
+        };
+        let m = shown(&[mk(Color32::RED)]);
+        assert!(m.unchanged(&[mk(Color32::RED)], key(), false));
+        assert!(!m.unchanged(&[mk(Color32::BLUE)], key(), false));
+    }
+
+    #[test]
+    fn nan_geometry_paints() {
+        let s = vec![ClippedShape {
+            clip_rect: Rect::EVERYTHING,
+            shape: Shape::circle_filled(pos2(0.0, 0.0), f32::NAN, Color32::RED),
+        }];
+        let m = shown(&s);
+        assert!(!m.unchanged(&s.clone(), key(), false), "NaN != NaN: рисуем");
+    }
+
+    #[test]
+    fn mesh_by_pointer_or_by_value() {
+        let mut mesh = Mesh::default();
+        mesh.add_colored_rect(
+            Rect::from_min_size(pos2(0.0, 0.0), vec2(5.0, 5.0)),
+            Color32::RED,
+        );
+        let arc = Arc::new(mesh.clone());
+        let mk = |m: Arc<Mesh>| ClippedShape {
+            clip_rect: Rect::EVERYTHING,
+            shape: Shape::Mesh(m),
+        };
+        let m = shown(&[mk(arc.clone())]);
+        assert!(m.unchanged(&[mk(arc)], key(), false), "тот же Arc");
+        assert!(
+            m.unchanged(&[mk(Arc::new(mesh.clone()))], key(), false),
+            "равный меш"
+        );
+        let mut other = mesh;
+        other.add_colored_rect(
+            Rect::from_min_size(pos2(9.0, 9.0), vec2(5.0, 5.0)),
+            Color32::RED,
+        );
+        assert!(!m.unchanged(&[mk(Arc::new(other))], key(), false));
+    }
+
+    #[test]
+    fn differing_pixels_per_point_paints() {
+        let s = vec![rect(Color32::RED, 0.0)];
+        let m = shown(&s);
+        let k = FrameKey {
+            pixels_per_point: 1.5,
+            ..key()
+        };
+        assert!(!m.unchanged(&s, k, false));
+    }
+
+    #[test]
+    fn differing_size_paints() {
+        let s = vec![rect(Color32::RED, 0.0)];
+        let m = shown(&s);
+        let k = FrameKey {
+            size: [801, 600],
+            ..key()
+        };
+        assert!(!m.unchanged(&s, k, false));
+    }
+
+    #[test]
+    fn differing_clear_color_paints() {
+        let s = vec![rect(Color32::RED, 0.0)];
+        let m = shown(&s);
+        let k = FrameKey {
+            clear: Color32::WHITE,
+            ..key()
+        };
+        assert!(!m.unchanged(&s, k, false));
+    }
+
+    #[test]
+    fn texture_delta_paints() {
+        let s = vec![rect(Color32::RED, 0.0)];
+        let m = shown(&s);
+        assert!(!m.unchanged(&s, key(), true));
+    }
+
+    #[test]
+    fn callback_never_skips_and_is_never_remembered() {
+        let cb = ClippedShape {
+            clip_rect: Rect::EVERYTHING,
+            shape: Shape::Callback(PaintCallback {
+                rect: Rect::from_min_size(pos2(0.0, 0.0), vec2(10.0, 10.0)),
+                callback: Arc::new(()),
+            }),
+        };
+        let nested = ClippedShape {
+            clip_rect: Rect::EVERYTHING,
+            shape: Shape::Vec(vec![cb.shape.clone()]),
+        };
+        // Снимок кадра с обратным вызовом не создаётся (прямой и вложенный).
+        assert!(Shown::capture(std::slice::from_ref(&cb), key()).is_none());
+        assert!(Shown::capture(std::slice::from_ref(&nested), key()).is_none());
+        // Даже если в памяти лежит обычный кадр, кадр с обратным вызовом рисуется.
+        let m = shown(&[rect(Color32::RED, 0.0)]);
+        assert!(!m.unchanged(std::slice::from_ref(&cb), key(), false));
+        assert!(!m.unchanged(&[nested], key(), false));
+        // И память после такого кадра пуста.
+        let mut m = shown(&[rect(Color32::RED, 0.0)]);
+        m.presented(Shown::capture(&[cb], key()));
+        assert!(!m.is_valid());
+    }
+
+    #[test]
+    fn invalidate_forces_paint() {
+        // Показ окна, ресайз, пересоздание поверхности/устройства, `Occluded`,
+        // неудачный захват или показ — всё это `invalidate`.
+        let s = vec![rect(Color32::RED, 0.0)];
+        let mut m = shown(&s);
+        assert!(m.unchanged(&s, key(), false));
+        m.invalidate();
+        assert!(!m.is_valid());
+        assert!(!m.unchanged(&s, key(), false));
+    }
+
+    #[test]
+    fn presented_none_leaves_memory_empty() {
+        let mut m = shown(&[rect(Color32::RED, 0.0)]);
+        m.presented(None);
+        assert!(!m.unchanged(&[rect(Color32::RED, 0.0)], key(), false));
+    }
+
+    #[test]
+    fn real_text_shapes_compare_by_content() {
+        let ctx = egui::Context::default();
+        let a = ui_shapes(&ctx, "привет");
+        let m = shown(&a);
+        assert!(!a.is_empty());
+        assert!(m.unchanged(&ui_shapes(&ctx, "привет"), key(), false));
+        assert!(!m.unchanged(&ui_shapes(&ctx, "пока"), key(), false));
+    }
+
+    #[test]
+    fn text_with_other_color_paints() {
+        let mk = |c: Color32| {
+            let ctx = egui::Context::default();
+            for _ in 0..3 {
+                let mut o = ctx.run_ui(egui::RawInput::default(), |_| {});
+                o.textures_delta.clear();
+            }
+            let galley = ctx.fonts_mut(|f| {
+                f.layout_no_wrap("x".into(), egui::FontId::default(), Color32::WHITE)
+            });
+            ClippedShape {
+                clip_rect: Rect::EVERYTHING,
+                shape: Shape::Text(TextShape::new(pos2(0.0, 0.0), galley, c)),
+            }
+        };
+        let a = mk(Color32::RED);
+        let mut b = a.clone();
+        if let Shape::Text(t) = &mut b.shape {
+            t.opacity_factor = 0.5;
+        }
+        let m = shown(std::slice::from_ref(&a));
+        assert!(m.unchanged(&[a], key(), false));
+        assert!(!m.unchanged(&[b], key(), false));
+        let _ = Stroke::NONE;
+    }
+}

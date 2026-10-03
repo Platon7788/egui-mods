@@ -5,9 +5,10 @@
 //! опроса, ни таймеров. Кадр планирует только `Pacer` (ввод, `repaint_delay`
 //! egui, пробуждения из потоков), а `Host` лишь исполняет его решения.
 //!
-//! Порядок в `paint`: сбои GPU → захват поверхности → ввод → `run_ui` →
-//! platform output → отрисовка → команды окна. Захват идёт первым: ожидание
-//! vsync происходит до снятия ввода, а неудачный захват не стоит прохода UI.
+//! Порядок в `paint`: сбои GPU → ввод → `run_ui` → platform output → «кадр
+//! неизменен?» → захват поверхности → отрисовка → команды окна. Захват идёт
+//! после прохода UI и только для рисуемых кадров (почему — в `render.rs`);
+//! неизменный кадр не стоит GPU вовсе.
 
 use std::collections::VecDeque;
 use std::fmt;
@@ -28,8 +29,9 @@ use winit::window::{ResizeDirection, UserAttentionType, Window, WindowAttributes
 use crate::app::HostApp;
 use crate::config::{HostConfig, Icon};
 use crate::ctl::{Command, ResizeDir};
-use crate::driver::{CloseOutcome, Driver, Next, panic_message};
+use crate::driver::{CloseOutcome, Driver, FrameOut, Next, panic_message};
 use crate::info::{FrameCause, GpuInfo, PhaseTimes};
+use crate::memo::cause_invalidates;
 use crate::platform::win32::{self, SysEvent, SysWatch};
 use crate::render::{Render, SurfaceAction, SurfaceHealth, SurfaceStatus};
 #[cfg(feature = "tray")]
@@ -517,28 +519,7 @@ where
             return;
         };
 
-        let acquired = {
-            #[cfg(feature = "prof")]
-            let _zone = prof_core::profile_scope!("acquire");
-            match self.render.as_mut() {
-                Some(r) => r.acquire(),
-                None => return,
-            }
-        };
-        let tex = match acquired {
-            Ok(t) => t,
-            Err(status) => {
-                self.on_acquire_failure(status, now);
-                return;
-            }
-        };
-        if !fault {
-            // Сбой wgpu в этом проходе не должен гаситься удачным захватом:
-            // устойчивые сбои обязаны довести счётчик до `Broken`.
-            self.health.reset();
-        }
-
-        // Метка кадра: после ранних выходов и неудачного захвата.
+        // Метка кадра: после ранних выходов.
         #[cfg(feature = "prof")]
         prof_core::profile_frame!();
 
@@ -571,8 +552,7 @@ where
         };
         let ui_time = t_ui.elapsed();
         let Some(mut out) = out else {
-            // Отравлен (или окно перестало рисовать): текстура не нужна.
-            drop(tex);
+            // Отравлен (или окно перестало рисовать): рисовать нечего.
             return;
         };
 
@@ -588,40 +568,110 @@ where
         #[cfg(feature = "prof")]
         drop(zone_platform);
 
-        // Отрисовка.
-        match self.render.as_mut() {
-            Some(render) => {
-                render.draw(tex, &self.ctx, out.output, self.clear, &window);
-                let stats = self.driver.stats_mut();
-                stats.acquire = render.last_acquire;
-                stats.tessellate = render.last_tess;
-                stats.gpu = render.last_gpu;
-                stats.ui = ui_time;
-                stats.phases_outlier = stats.frames == 1 || self.phases_warmup;
-                self.phases_warmup = false;
-                if stats.frames == 1 {
-                    // Первый кадр (атлас шрифтов) отдельно: потребители
-                    // считают среднее и максимум без него.
-                    stats.first_frame = PhaseTimes {
-                        acquire: stats.acquire,
-                        ui: stats.ui,
-                        tessellate: stats.tessellate,
-                        gpu: stats.gpu,
-                    };
-                }
-            }
-            None => {
-                out.output.textures_delta.clear();
-                drop(tex);
-                // Кадр посчитан, а фазы остались от предыдущего: не агрегировать.
-                self.driver.stats_mut().phases_outlier = true;
-            }
+        // Отрисовка. Захват поверхности идёт ПОСЛЕ прохода UI и только для
+        // кадров, которые будут рисоваться (обоснование — в `render.rs`).
+        if self.render.is_none() {
+            out.output.textures_delta.clear();
+            // Кадр посчитан, а фазы остались от предыдущего: не агрегировать.
+            self.driver.stats_mut().phases_outlier = true;
+        } else {
+            self.draw_or_skip(now, fault, ui_time, &mut out);
         }
 
         #[cfg(feature = "prof")]
         let _zone_commands = prof_core::profile_scope!("platform_output");
         self.apply(el, out.commands);
         self.flush_background_output(&window);
+    }
+
+    /// Забывает показанный кадр: следующий проход рисуется обязательно.
+    fn invalidate_screen(&mut self) {
+        if let Some(render) = self.render.as_mut() {
+            render.invalidate();
+        }
+    }
+
+    /// Вторая половина `paint`: пропустить неизменный кадр либо захватить
+    /// поверхность и нарисовать. `fault` — в этом проходе был сбой wgpu.
+    fn draw_or_skip(&mut self, now: Instant, fault: bool, ui_time: Duration, out: &mut FrameOut) {
+        let Some(window) = self.window.clone() else {
+            out.output.textures_delta.clear();
+            return;
+        };
+        let Some(render) = self.render.as_mut() else {
+            return;
+        };
+        if cause_invalidates(out.cause) {
+            render.invalidate();
+        }
+
+        // Кадр, неотличимый от показанного: ни тесселяции, ни GPU. Платформенный
+        // вывод, команды, расписание и причины обработаны как у нарисованного.
+        if render.unchanged(&out.output, self.clear) {
+            // Дельта пуста (иначе кадр не совпал бы); очистка — на случай
+            // изменения контракта.
+            out.output.textures_delta.clear();
+            let stats = self.driver.stats_mut();
+            stats.unchanged += 1;
+            stats.drawn = false;
+            stats.acquire = Duration::ZERO;
+            stats.tessellate = Duration::ZERO;
+            stats.gpu = Duration::ZERO;
+            stats.ui = ui_time;
+            stats.phases_outlier = false;
+            return;
+        }
+
+        let acquired = {
+            #[cfg(feature = "prof")]
+            let _zone = prof_core::profile_scope!("acquire");
+            render.acquire()
+        };
+        let tex = match acquired {
+            Ok(t) => t,
+            Err(status) => {
+                // Проход UI уже был: дельты текстур применяем без поверхности.
+                render.apply_textures_only(&mut out.output.textures_delta);
+                let stats = self.driver.stats_mut();
+                stats.drawn = false;
+                stats.ui = ui_time;
+                stats.phases_outlier = true;
+                self.on_acquire_failure(status, now);
+                return;
+            }
+        };
+        if !fault {
+            // Сбой wgpu в этом проходе не должен гаситься удачным захватом:
+            // устойчивые сбои обязаны довести счётчик до `Broken`.
+            self.health.reset();
+        }
+
+        let output = std::mem::take(&mut out.output);
+        let Some(render) = self.render.as_mut() else {
+            return;
+        };
+        render.draw(tex, &self.ctx, output, self.clear, &window);
+        let stats = self.driver.stats_mut();
+        stats.presents += 1;
+        stats.drawn = true;
+        stats.acquire = render.last_acquire;
+        stats.tessellate = render.last_tess;
+        stats.gpu = render.last_gpu;
+        stats.ui = ui_time;
+        // Первый ПОКАЗАННЫЙ кадр (не первый проход: захват мог не удаться).
+        let first = stats.presents == 1;
+        stats.phases_outlier = first || self.phases_warmup;
+        self.phases_warmup = false;
+        if first {
+            // Первый кадр (атлас шрифтов) отдельно: потребители
+            // считают среднее и максимум без него.
+            stats.first_frame = PhaseTimes {
+                acquire: stats.acquire,
+                ui: stats.ui,
+                tessellate: stats.tessellate,
+                gpu: stats.gpu,
+            };
+        }
     }
 
     /// Обрабатывает флаги потери устройства и сбоев wgpu. Потеря устройства
@@ -632,8 +682,12 @@ where
         if self.driver.poisoned().is_some() {
             return None;
         }
-        let render = self.render.as_ref()?;
+        let render = self.render.as_mut()?;
         let (lost, fault) = (render.take_lost(), render.take_fault());
+        if lost || fault {
+            // Что на экране после сбоя, неизвестно.
+            render.invalidate();
+        }
         if lost {
             // Потеря устройства ВСЕГДА пересоздаёт устройство; бесконечная
             // череда потерь без удачного захвата ограничена отдельным счётчиком.
@@ -793,6 +847,14 @@ where
         };
         let now = Instant::now();
         for cmd in cmds {
+            // Показ, восстановление, сворачивание и скрытие меняют то, что
+            // видно на экране: прежнему кадру больше не верим.
+            if matches!(
+                cmd,
+                Command::Show | Command::Restore | Command::Minimize | Command::HideToTray
+            ) {
+                self.invalidate_screen();
+            }
             match cmd {
                 Command::Show => {
                     // До первого кадра окно показывает `resumed` (без белой вспышки).
@@ -1152,6 +1214,17 @@ where
         }
         if let WindowEvent::CursorMoved { position, .. } = &event {
             self.last_cursor = Some(*position);
+        }
+        // События, после которых показанному кадру верить нельзя (сомнение —
+        // рисовать): размер, масштаб, тема, перекрытие окна.
+        if matches!(
+            event,
+            WindowEvent::Resized(_)
+                | WindowEvent::ScaleFactorChanged { .. }
+                | WindowEvent::ThemeChanged(_)
+                | WindowEvent::Occluded(_)
+        ) {
+            self.invalidate_screen();
         }
         match event {
             WindowEvent::Resized(size) => self.on_resized(el, size.width, size.height),

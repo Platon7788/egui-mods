@@ -8,6 +8,7 @@ mod ctl;
 mod driver;
 mod host;
 mod info;
+mod memo;
 mod pacing;
 mod platform;
 mod render;

@@ -271,6 +271,9 @@ impl Worker {
 #[derive(Default)]
 struct PhaseSums {
     frames: u64,
+    /// Проходы, дошедшие до GPU (у неизменных кадров нет фаз захвата,
+    /// тесселяции и GPU).
+    drawn: u64,
     last_frames: u64,
     acquire: Duration,
     ui: Duration,
@@ -296,19 +299,24 @@ impl PhaseSums {
                 return;
             }
             self.frames += 1;
-            self.acquire += s.acquire;
             self.ui += s.ui;
-            self.tess += s.tessellate;
-            self.gpu += s.gpu;
-            self.max_acquire = self.max_acquire.max(s.acquire);
             self.max_ui = self.max_ui.max(s.ui);
-            self.max_tess = self.max_tess.max(s.tessellate);
-            self.max_gpu = self.max_gpu.max(s.gpu);
+            if s.drawn {
+                self.drawn += 1;
+                self.acquire += s.acquire;
+                self.tess += s.tessellate;
+                self.gpu += s.gpu;
+                self.max_acquire = self.max_acquire.max(s.acquire);
+                self.max_tess = self.max_tess.max(s.tessellate);
+                self.max_gpu = self.max_gpu.max(s.gpu);
+            }
         }
     }
 
-    fn avg_us(&self, d: Duration) -> u128 {
-        d.as_micros() / u128::from(self.frames.max(1))
+    /// Среднее по проходам (для UI) или по нарисованным (для остальных фаз).
+    fn avg_us(&self, d: Duration, per_drawn: bool) -> u128 {
+        let n = if per_drawn { self.drawn } else { self.frames };
+        d.as_micros() / u128::from(n.max(1))
     }
 }
 
@@ -434,8 +442,8 @@ impl Demo {
 
     fn stats_panel(&self, ui: &mut egui::Ui, s: &HostStats) {
         ui.label(format!(
-            "кадров: {}   пробуждений: {}   сообщений: {}   по сроку вхолостую: {}",
-            s.frames, s.wakes, s.posted, s.timer_wakes
+            "кадров: {} (показано {}, неизменных {})   пробуждений: {}   сообщений: {}   по сроку вхолостую: {}",
+            s.frames, s.presents, s.unchanged, s.wakes, s.posted, s.timer_wakes
         ));
         ui.label(format!(
             "пропущено: {}   фоновых запусков: {}   событий окна: {}   присутствие: {:?}",
@@ -804,7 +812,7 @@ fn print_stats(app: &Demo, total_s: f64) {
     let run_s = app.exit_el.unwrap_or(app.last_el).as_secs_f64();
     println!(
         "STATS status=ok scenario={} pid={} panel={} presence={:?} refresh_us={} \
-         frames={} frames_seen={} wakes={} posted={} timer_wakes={} skipped={} \
+         frames={} presents={} unchanged={} frames_seen={} wakes={} posted={} timer_wakes={} skipped={} \
          background_runs={} events={} \
          cause_input={} cause_wake={} cause_egui_repaint={} cause_animation={} \
          cause_os_redraw={} cause_resize={} cause_focus={} cause_show={} cause_retry={} \
@@ -821,6 +829,8 @@ fn print_stats(app: &Demo, total_s: f64) {
         s.presence,
         s.refresh.as_micros(),
         s.frames,
+        s.presents,
+        s.unchanged,
         app.ui_calls,
         s.wakes,
         s.posted,
@@ -842,10 +852,10 @@ fn print_stats(app: &Demo, total_s: f64) {
         s.ui.as_micros(),
         s.tessellate.as_micros(),
         s.gpu.as_micros(),
-        p.avg_us(p.acquire),
-        p.avg_us(p.ui),
-        p.avg_us(p.tess),
-        p.avg_us(p.gpu),
+        p.avg_us(p.acquire, true),
+        p.avg_us(p.ui, false),
+        p.avg_us(p.tess, true),
+        p.avg_us(p.gpu, true),
         p.max_acquire.as_micros(),
         p.max_ui.as_micros(),
         p.max_tess.as_micros(),
