@@ -3,6 +3,7 @@
 //! проверяется на виртуальных часах (`testing::Harness`).
 
 use std::any::Any;
+use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -13,6 +14,7 @@ use crate::ctl::{Command, Frame, WindowCtl, WindowState, map_viewport_command, n
 use crate::info::{FrameCause, HostStats, Presence};
 use crate::memo::cause_invalidates;
 use crate::pacing::Pacer;
+use crate::volume::VolumeChange;
 use crate::wake::{Inbox, WakeState};
 
 /// Что делать циклу после прохода `about_to_wait`.
@@ -70,6 +72,9 @@ pub(crate) struct Driver<A: HostApp> {
     /// Платформенный вывод фоновых запусков (буфер обмена, курсор и т. п.),
     /// который Host применяет после прохода (`take_platform_output`).
     platform_output: egui::PlatformOutput,
+    /// Изменения томов, ещё не доставленные в `on_volume` (в порядке прихода,
+    /// без слияния).
+    volumes: VecDeque<VolumeChange>,
     /// Присутствие, о котором приложению уже сообщено (`on_presence`).
     reported: Presence,
     /// Пробуждение пришло, пока рендер `Broken`: нужна попытка восстановления
@@ -133,16 +138,25 @@ impl<A: HostApp> Driver<A> {
             forced_cause: None,
             screen_dirty: false,
             platform_output: egui::PlatformOutput::default(),
+            volumes: VecDeque::new(),
             reported: Presence::Focused,
             recovery_now: false,
             trial: false,
         }
     }
 
-    /// Сообщает приложению о смене присутствия (`on_presence`), если она была
-    /// с прошлого прохода. Возвращает команды хука. Вызывается до работы
-    /// приложения в проходе: `on_wake`, `about_to_wait`, `frame`.
+    /// Хуки системных изменений, накопленных с прошлого прохода: смена
+    /// присутствия (`on_presence`), затем тома (`on_volume`). Возвращает команды
+    /// хуков. Вызывается до работы приложения в проходе: `on_wake`,
+    /// `about_to_wait`, `frame`.
     fn sync_presence(&mut self) -> Vec<Command> {
+        let mut cmds = self.presence_hook();
+        cmds.extend(self.volume_hooks());
+        cmds
+    }
+
+    /// Сообщает приложению о смене присутствия (`on_presence`), если она была.
+    fn presence_hook(&mut self) -> Vec<Command> {
         // Попытка решилась (снова `Broken`) или окно скрыто: маска не нужна.
         if matches!(self.pacer.presence(), Presence::Broken | Presence::Hidden) {
             self.trial = false;
@@ -167,6 +181,42 @@ impl<A: HostApp> Driver<A> {
             self.poison(msg);
         }
         ctl.take_commands()
+    }
+
+    /// Ставит изменение тома в очередь `on_volume`; хук вызывается на ближайшем
+    /// проходе (`sync_presence`).
+    pub fn push_volume(&mut self, change: VolumeChange) {
+        if self.poisoned.is_none() {
+            self.volumes.push_back(change);
+        }
+    }
+
+    /// Раздаёт накопленные изменения томов (`on_volume`) по одному, в порядке
+    /// прихода. Пока приложения нет — очередь ждёт; у отравлённого хоста
+    /// сбрасывается. Паника хука отравляет хост, остаток не доставляется.
+    fn volume_hooks(&mut self) -> Vec<Command> {
+        if self.poisoned.is_some() {
+            self.volumes.clear();
+            return Vec::new();
+        }
+        if self.app.is_none() || self.volumes.is_empty() {
+            return Vec::new();
+        }
+        let mut cmds = Vec::new();
+        while let Some(change) = self.volumes.pop_front() {
+            let mut ctl = WindowCtl::new(self.snapshot());
+            let Some(app) = self.app.as_mut() else {
+                break;
+            };
+            let r = guarded(|| app.on_volume(change, &mut ctl));
+            cmds.extend(ctl.take_commands());
+            if let Err(msg) = r {
+                self.poison(msg);
+                self.volumes.clear();
+                break;
+            }
+        }
+        cmds
     }
 
     fn poison(&mut self, msg: String) {
@@ -615,6 +665,7 @@ impl<A: HostApp> Driver<A> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::volume::{Drives, VolumeKind};
     use crate::wake::channel;
 
     #[derive(Default)]
@@ -633,6 +684,9 @@ mod tests {
         bg: u32,
         pres: Vec<Presence>,
         seen: Vec<Presence>,
+        vols: Vec<(VolumeChange, Presence)>,
+        panic_vol: bool,
+        order: Vec<&'static str>,
     }
 
     impl HostApp for App {
@@ -650,6 +704,7 @@ mod tests {
         }
         fn on_message(&mut self, _: u32, w: &mut WindowCtl) {
             self.seen.push(w.presence());
+            self.order.push("message");
             if self.panic_msg {
                 std::panic::panic_any(String::from("msg-boom"));
             }
@@ -663,8 +718,16 @@ mod tests {
                 std::panic::panic_any(7_u8);
             }
         }
+        fn on_volume(&mut self, c: VolumeChange, w: &mut WindowCtl) {
+            self.vols.push((c, w.presence()));
+            self.order.push("volume");
+            if self.panic_vol {
+                panic!("vol-boom");
+            }
+        }
         fn on_presence(&mut self, p: Presence, _: &mut WindowCtl) {
             self.pres.push(p);
+            self.order.push("presence");
         }
         fn on_close_requested(&mut self, _: &mut WindowCtl) -> CloseDecision {
             if self.pending_close {
@@ -1133,6 +1196,103 @@ mod tests {
         assert!(
             !host_step(&mut d, t0 + 7 * SEC),
             "устаревший срок не стреляет"
+        );
+    }
+
+    fn vol(kind: VolumeKind, letter: char) -> VolumeChange {
+        VolumeChange {
+            kind,
+            drives: Drives::from_mask(1 << (letter as u32 - 'A' as u32)),
+            network: false,
+        }
+    }
+
+    #[test]
+    fn volume_changes_arrive_in_order_and_are_not_merged() {
+        let (mut d, _tx, t0) = driver(App::default());
+        let a = vol(VolumeKind::Arrived, 'E');
+        let r = vol(VolumeKind::Removed, 'E');
+        // Прибыл, исчез, снова прибыл между двумя проходами: ничего не слито.
+        d.push_volume(a);
+        d.push_volume(r);
+        d.push_volume(a);
+        let _ = d.about_to_wait(t0);
+        let got: Vec<_> = d.app().unwrap().vols.iter().map(|v| v.0).collect();
+        assert_eq!(got, [a, r, a]);
+        let _ = d.about_to_wait(t0);
+        assert_eq!(
+            d.app().unwrap().vols.len(),
+            3,
+            "каждое доставлено ровно раз"
+        );
+    }
+
+    #[test]
+    fn volume_hook_runs_after_presence_and_before_messages() {
+        let (mut d, tx, t0) = driver(App::default());
+        d.pacer().set_minimized(true, t0); // Focused -> Hidden
+        d.push_volume(vol(VolumeKind::Arrived, 'F'));
+        tx.send(1).unwrap();
+        let _ = d.on_wake(t0);
+        assert_eq!(d.app().unwrap().order, ["presence", "volume", "message"]);
+        assert_eq!(
+            d.app().unwrap().vols[0].1,
+            Presence::Hidden,
+            "ctl.presence() хука — текущее"
+        );
+    }
+
+    #[test]
+    fn volume_hook_runs_for_a_hidden_window_without_a_frame() {
+        let (mut d, _tx, t0) = driver(App::default());
+        d.pacer().set_minimized(true, t0);
+        let _ = d.about_to_wait(t0);
+        d.push_volume(vol(VolumeKind::Removed, 'G'));
+        let (next, _) = d.about_to_wait(t0 + SEC);
+        assert_eq!(d.app().unwrap().vols.len(), 1);
+        assert!(
+            matches!(next, Next::Sleep(_)),
+            "кадр скрытому окну не нужен"
+        );
+        assert_eq!(d.stats().frames, 0);
+    }
+
+    #[test]
+    fn volume_hook_panic_poisons_and_drops_the_rest() {
+        let (mut d, _tx, t0) = driver(App {
+            panic_vol: true,
+            ..App::default()
+        });
+        d.push_volume(vol(VolumeKind::Arrived, 'E'));
+        d.push_volume(vol(VolumeKind::Removed, 'E'));
+        let _ = d.about_to_wait(t0);
+        assert_eq!(d.poisoned(), Some("vol-boom"));
+        assert_eq!(d.app().unwrap().vols.len(), 1, "после паники хук молчит");
+        d.push_volume(vol(VolumeKind::Arrived, 'H'));
+        let _ = d.about_to_wait(t0);
+        assert_eq!(d.app().unwrap().vols.len(), 1);
+        assert!(d.frame(egui::RawInput::default(), t0).is_none());
+    }
+
+    #[test]
+    fn volume_changes_before_the_app_exists_are_not_lost_or_delivered_early() {
+        let wake = WakeState::new(Arc::new(|| {}));
+        let (_tx, inbox) = channel(&wake);
+        let mut d: Driver<App> = Driver::new(
+            egui::Context::default(),
+            wake,
+            inbox,
+            &PacingConfig::default(),
+        );
+        let now = Instant::now();
+        d.push_volume(vol(VolumeKind::Arrived, 'E'));
+        let _ = d.about_to_wait(now);
+        d.set_app(Box::new(App::default()), now);
+        let _ = d.about_to_wait(now);
+        assert_eq!(
+            d.app().unwrap().vols.len(),
+            1,
+            "событие до `create` доставлено после него"
         );
     }
 }

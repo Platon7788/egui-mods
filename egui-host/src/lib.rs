@@ -17,6 +17,7 @@ mod session;
 pub mod testing;
 #[cfg(feature = "tray")]
 mod tray;
+mod volume;
 mod wake;
 
 pub use app::{CloseDecision, HostApp};
@@ -27,4 +28,5 @@ pub use config::{
 pub use ctl::{Frame, ResizeDir, WindowCtl};
 pub use host::{CreationContext, Host, HostError};
 pub use info::{FrameCauses, GpuInfo, GpuTier, HostStats, PhaseTimes, Presence};
+pub use volume::{Drives, VolumeChange, VolumeKind};
 pub use wake::{Closed, Interest, Published, Sender, Waker};

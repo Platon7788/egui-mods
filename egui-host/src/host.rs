@@ -340,7 +340,7 @@ struct Runner<A: HostApp, F> {
     monitor: Option<MonitorHandle>,
     min_size: Option<Vec2>,
     clear: Color32,
-    /// Блокировка и дисплей консоли (с поправкой на удалённый сеанс).
+    /// Блокировка и дисплей сеанса.
     session: SessionState,
     /// Ограничитель частоты сверок скрытого сеанса с системой.
     recheck: RecheckGate,
@@ -1135,16 +1135,12 @@ where
         let now = Instant::now();
         for ev in events {
             match ev {
-                SysEvent::DisplayOff => {
-                    // Дисплей консоли говорит о пользователе только в сеансе
-                    // консоли; в RDP он ложно «скрыл» бы окно.
-                    let applies = win32::display_state_applies();
-                    self.session.apply(ev, applies);
-                }
                 SysEvent::SessionLocked
                 | SysEvent::SessionUnlocked
                 | SysEvent::SessionConnected
-                | SysEvent::DisplayOn => self.session.apply(ev, true),
+                | SysEvent::DisplayOff
+                | SysEvent::DisplayOn => self.session.apply(ev),
+                SysEvent::Volume(change) => self.driver.push_volume(change),
                 SysEvent::DisplayChanged => {
                     // Режим дисплея или композиция сменились: показанному
                     // кадру не верим.
@@ -1163,16 +1159,17 @@ where
         }
     }
 
-    /// Цикл собирается заснуть (после пробуждения), а сеанс считается скрытым:
-    /// сверка с системой (удалённый сеанс, пропущенный `Unlock`), иначе данные
+    /// Цикл собирается заснуть (после пробуждения), а сеанс считается
+    /// заблокированным: сверка с системой (пропущенный `Unlock`), иначе данные
     /// не дойдут до экрана без ввода. Событийно, без таймеров, и не чаще раза в
     /// `SESSION_RECHECK_INTERVAL`: при быстром источнике и реально
     /// заблокированном сеансе это не тысяча запросов в секунду. Пропущенная
     /// сверка оставляет один фоновый срок, чтобы единичное событие не оставило
-    /// ложное скрытие. Блокировка запрашивается, только если она
-    /// предполагается: дисплей консоли запросом не снять.
+    /// ложное скрытие. Скрытие одним выключенным дисплеем не сверяется:
+    /// `GUID_SESSION_DISPLAY_STATUS` — уведомление о сеансе, а запросить
+    /// состояние дисплея нельзя (защита от пропущенного `DisplayOn` — ввод).
     fn recheck_session(&mut self, now: Instant) {
-        if !self.session_hidden {
+        if !self.session_hidden || !self.session.needs_lock_query() {
             return;
         }
         match self.recheck.poll(now, SESSION_RECHECK_INTERVAL) {
@@ -1183,16 +1180,11 @@ where
             }
             Recheck::Skip => return,
         }
-        let applies = win32::display_state_applies();
-        let locked = self
-            .session
-            .needs_lock_query()
-            .then(win32::session_locked)
-            .flatten();
-        if !self.session.reconcile(applies, locked) {
+        let locked = win32::session_locked();
+        if !self.session.reconcile(locked) {
             return;
         }
-        tracing::debug!(applies, ?locked, "сеанс не скрыт: сверка с системой");
+        tracing::debug!(?locked, "сеанс не скрыт: сверка с системой");
         self.session_hidden = false;
         self.driver.pacer().set_session_hidden(false, now);
         self.driver.note_cause(FrameCause::Show);

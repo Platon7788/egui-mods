@@ -21,23 +21,24 @@ use windows_sys::Win32::System::Power::{
     UnregisterPowerSettingNotification,
 };
 use windows_sys::Win32::System::RemoteDesktop::{
-    NOTIFY_FOR_THIS_SESSION, ProcessIdToSessionId, WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION,
-    WTS_SESSIONSTATE_LOCK, WTS_SESSIONSTATE_UNLOCK, WTSFreeMemory, WTSGetActiveConsoleSessionId,
-    WTSINFOEXW, WTSQuerySessionInformationW, WTSRegisterSessionNotification, WTSSessionInfoEx,
-    WTSUnRegisterSessionNotification,
+    NOTIFY_FOR_THIS_SESSION, WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK,
+    WTS_SESSIONSTATE_UNLOCK, WTSFreeMemory, WTSINFOEXW, WTSQuerySessionInformationW,
+    WTSRegisterSessionNotification, WTSSessionInfoEx, WTSUnRegisterSessionNotification,
 };
-use windows_sys::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
+use windows_sys::Win32::System::SystemServices::GUID_SESSION_DISPLAY_STATUS;
 use windows_sys::Win32::UI::Controls::MARGINS;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DEVICE_NOTIFY_WINDOW_HANDLE, GetSystemMetrics, PBT_POWERSETTINGCHANGE, PostMessageW,
-    SM_REMOTESESSION, WM_CLOSE, WM_DISPLAYCHANGE, WM_NCDESTROY, WM_POWERBROADCAST,
+    BROADCAST_QUERY_DENY, DBT_DEVICEQUERYREMOVE, DBT_DEVTYP_VOLUME, DEV_BROADCAST_HDR,
+    DEV_BROADCAST_VOLUME, DEVICE_NOTIFY_WINDOW_HANDLE, PBT_POWERSETTINGCHANGE, PostMessageW,
+    WM_CLOSE, WM_DEVICECHANGE, WM_DISPLAYCHANGE, WM_NCDESTROY, WM_POWERBROADCAST,
     WM_WTSSESSION_CHANGE, WTS_CONSOLE_CONNECT, WTS_REMOTE_CONNECT, WTS_SESSION_LOCK,
     WTS_SESSION_UNLOCK,
 };
 use windows_sys::core::GUID;
 
 use crate::config::ChromeConfig;
+use crate::volume::VolumeChange;
 
 /// Системное событие, распознанное в сабклассе окна.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +51,8 @@ pub(crate) enum SysEvent {
     DisplayOff,
     DisplayOn,
     DisplayChanged,
+    /// Изменение тома (`WM_DEVICECHANGE`, `DBT_DEVTYP_VOLUME`).
+    Volume(VolumeChange),
 }
 
 fn to_hwnd(hwnd: isize) -> HWND {
@@ -127,6 +130,12 @@ pub(crate) fn close_self(hwnd: isize) {
     }
 }
 
+/// Какое уведомление о дисплее слушаем: `GUID_SESSION_DISPLAY_STATUS` —
+/// дисплей **сеанса** приложения (Windows 8+; Microsoft: «все приложения
+/// интерактивного сеанса должны использовать именно его»). Консольный
+/// `GUID_CONSOLE_DISPLAY_STATE` описывает монитор консоли и в RDP врал бы.
+const DISPLAY_GUID: GUID = GUID_SESSION_DISPLAY_STATUS;
+
 type Sink = Box<dyn Fn(SysEvent)>;
 
 /// Подписка окна на события сеанса и дисплея; `Drop` отписывает.
@@ -172,15 +181,10 @@ pub(crate) fn install(hwnd: isize, sink: Box<dyn Fn(SysEvent)>) -> SysWatch {
     if !session {
         tracing::warn!("WTSRegisterSessionNotification не удалось");
     }
-    // SAFETY: `GUID_CONSOLE_DISPLAY_STATE` — константа, живущая весь вызов;
+    // SAFETY: `DISPLAY_GUID` — константа, живущая весь вызов;
     // с DEVICE_NOTIFY_WINDOW_HANDLE получатель — HWND (передан как HANDLE).
-    let power = unsafe {
-        RegisterPowerSettingNotification(
-            h,
-            &GUID_CONSOLE_DISPLAY_STATE,
-            DEVICE_NOTIFY_WINDOW_HANDLE,
-        )
-    };
+    let power =
+        unsafe { RegisterPowerSettingNotification(h, &DISPLAY_GUID, DEVICE_NOTIFY_WINDOW_HANDLE) };
     if power == 0 {
         tracing::warn!("RegisterPowerSettingNotification не удалось");
     }
@@ -251,6 +255,12 @@ unsafe extern "system" fn subclass_proc(
             // не даёт это отличить, поэтому `decode_power` проверяет длину.
             unsafe { decode_power(wparam, lparam) }
         }
+        WM_DEVICECHANGE => {
+            // SAFETY: для рассылок `WM_DEVICECHANGE` `lParam` указывает на
+            // `DEV_BROADCAST_HDR` либо равен 0 (контракт Win32); остаточный риск
+            // чужой отправки закрыт проверкой `dbch_size` в `decode_device_change`.
+            unsafe { decode_device_change(wparam, lparam) }
+        }
         _ => classify(msg, wparam, lparam),
     };
     if let Some(event) = event {
@@ -264,30 +274,12 @@ unsafe extern "system" fn subclass_proc(
         unsafe { RemoveWindowSubclass(hwnd, Some(subclass_proc), id) };
     }
     // SAFETY: пересылка исходных аргументов следующей процедуре цепочки.
-    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
-}
-
-/// Относится ли состояние дисплея консоли (`GUID_CONSOLE_DISPLAY_STATE`) к
-/// этому процессу: только если он в активном сеансе консоли и сеанс не
-/// удалённый. Чистое решение; запросы к системе — в `display_state_applies`.
-/// `own` — сеанс процесса (`None`, если запрос не удался: тогда не доверяем).
-pub(crate) fn display_state_applies_for(own: Option<u32>, console: u32, remote: bool) -> bool {
-    const NO_CONSOLE: u32 = u32::MAX;
-    !remote && console != NO_CONSOLE && own == Some(console)
-}
-
-/// Применимо ли сейчас состояние дисплея консоли к этому процессу (см.
-/// `display_state_applies_for`). В удалённом сеансе уведомления о дисплее
-/// консоли ничего не говорят о том, что видит пользователь.
-pub(crate) fn display_state_applies() -> bool {
-    let mut own_id = 0u32;
-    // SAFETY: `own_id` живёт весь вызов; идентификатор — собственный процесс.
-    let ok = unsafe { ProcessIdToSessionId(std::process::id(), &mut own_id) } != 0;
-    // SAFETY: вызов без аргументов и указателей.
-    let console = unsafe { WTSGetActiveConsoleSessionId() };
-    // SAFETY: вызов с константой индекса, без указателей.
-    let remote = unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0;
-    display_state_applies_for(ok.then_some(own_id), console, remote)
+    let forwarded = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
+    if msg == WM_DEVICECHANGE {
+        device_change_reply(wparam, forwarded)
+    } else {
+        forwarded
+    }
 }
 
 /// Расшифровывает `WTSINFOEX_LEVEL1.SessionFlags`: `Some(true)` — сеанс
@@ -342,6 +334,61 @@ pub(crate) fn session_locked() -> Option<bool> {
     flags.and_then(decode_session_flags)
 }
 
+/// Разбирает `WM_DEVICECHANGE`: рассылку тома (`DEV_BROADCAST_VOLUME`).
+/// Тома приходят окнам верхнего уровня без регистрации; дескрипторные
+/// уведомления (`DBT_DEVTYP_HANDLE`) требуют `RegisterDeviceNotification` и
+/// здесь не разбираются.
+///
+/// # Safety
+/// `lparam` должен быть 0 либо адресом буфера, начинающегося с
+/// `DEV_BROADCAST_HDR`, длиной не меньше `dbch_size` (контракт Win32).
+/// Остаточный риск, как у `decode_power`: любой процесс может послать
+/// сообщение окну; поэтому поля тома читаются только в пределах заявленного
+/// `dbch_size`.
+unsafe fn decode_device_change(wparam: usize, lparam: isize) -> Option<SysEvent> {
+    // Минимальный размер до конца `dbcv_flags` (без хвостового выравнивания).
+    const MIN_VOLUME: u32 = (std::mem::offset_of!(DEV_BROADCAST_VOLUME, dbcv_flags) + 2) as u32;
+    if lparam == 0 {
+        return None;
+    }
+    let hdr = lparam as *const DEV_BROADCAST_HDR;
+    // SAFETY: по контракту буфер начинается с заголовка; поля читаются через
+    // `addr_of!`/`read_unaligned`, без ссылок.
+    let (size, devtype) = unsafe {
+        (
+            std::ptr::addr_of!((*hdr).dbch_size).read_unaligned(),
+            std::ptr::addr_of!((*hdr).dbch_devicetype).read_unaligned(),
+        )
+    };
+    if devtype != DBT_DEVTYP_VOLUME || size < MIN_VOLUME {
+        return None;
+    }
+    let vol = lparam as *const DEV_BROADCAST_VOLUME;
+    // SAFETY: `size >= MIN_VOLUME` — в буфере есть `dbcv_unitmask` и
+    // `dbcv_flags`.
+    let (mask, flags) = unsafe {
+        (
+            std::ptr::addr_of!((*vol).dbcv_unitmask).read_unaligned(),
+            std::ptr::addr_of!((*vol).dbcv_flags).read_unaligned(),
+        )
+    };
+    crate::volume::decode_volume(wparam, devtype, mask, flags).map(SysEvent::Volume)
+}
+
+/// Ответ на `WM_DEVICECHANGE` после пересылки по цепочке. Запрос съёма
+/// (`DBT_DEVICEQUERYREMOVE`) хост не отклоняет никогда: ответ «согласен»
+/// (`TRUE`), если только предыдущая процедура цепочки явно не отказала
+/// (`BROADCAST_QUERY_DENY`). Для остальных событий ответ не используется.
+fn device_change_reply(wparam: usize, forwarded: LRESULT) -> LRESULT {
+    if u32::try_from(wparam) == Ok(DBT_DEVICEQUERYREMOVE)
+        && forwarded != BROADCAST_QUERY_DENY as LRESULT
+    {
+        1
+    } else {
+        forwarded
+    }
+}
+
 fn guid_eq(a: &GUID, b: &GUID) -> bool {
     a.data1 == b.data1 && a.data2 == b.data2 && a.data3 == b.data3 && a.data4 == b.data4
 }
@@ -361,7 +408,7 @@ pub(crate) fn classify(msg: u32, wparam: usize, _lparam: isize) -> Option<SysEve
     }
 }
 
-/// Распознаёт `PBT_POWERSETTINGCHANGE` для `GUID_CONSOLE_DISPLAY_STATE`
+/// Распознаёт `PBT_POWERSETTINGCHANGE` для `DISPLAY_GUID`
 /// (данные — DWORD): 0 — выкл., 1 и 2 (затемнён) — вкл.
 ///
 /// # Safety
@@ -380,7 +427,7 @@ unsafe fn decode_power(wparam: usize, lparam: isize) -> Option<SysEvent> {
             std::ptr::addr_of!((*setting).DataLength).read_unaligned(),
         )
     };
-    if !guid_eq(&guid, &GUID_CONSOLE_DISPLAY_STATE) || len < 4 {
+    if !guid_eq(&guid, &DISPLAY_GUID) || len < 4 {
         return None;
     }
     // SAFETY: `DataLength >= 4` — в буфере есть полный DWORD с адреса `Data`.
@@ -400,6 +447,13 @@ unsafe fn decode_power(wparam: usize, lparam: isize) -> Option<SysEvent> {
 mod tests {
     use super::*;
     use std::mem::offset_of;
+    use windows_sys::Win32::System::SystemServices::{
+        GUID_CONSOLE_DISPLAY_STATE, GUID_SESSION_DISPLAY_STATUS,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        BROADCAST_QUERY_DENY, DBT_DEVICEARRIVAL, DBT_DEVICEQUERYREMOVE, DBT_DEVICEREMOVECOMPLETE,
+        DBT_DEVTYP_DEVICEINTERFACE, DBT_DEVTYP_VOLUME, DBTF_NET, DEV_BROADCAST_VOLUME,
+    };
 
     const DATA_OFF: usize = offset_of!(POWERBROADCAST_SETTING, Data);
 
@@ -424,7 +478,7 @@ mod tests {
 
     fn display(data_len: u32, state: u32) -> Option<SysEvent> {
         decode(
-            GUID_CONSOLE_DISPLAY_STATE,
+            GUID_SESSION_DISPLAY_STATUS,
             data_len,
             state,
             PBT_POWERSETTINGCHANGE,
@@ -470,22 +524,6 @@ mod tests {
     }
 
     #[test]
-    fn display_state_applies_only_to_the_local_console_session() {
-        const NONE: u32 = u32::MAX;
-        assert!(display_state_applies_for(Some(1), 1, false));
-        assert!(!display_state_applies_for(Some(1), 1, true), "RDP");
-        assert!(!display_state_applies_for(Some(2), 1, false), "не консоль");
-        assert!(
-            !display_state_applies_for(Some(1), NONE, false),
-            "консоли нет"
-        );
-        assert!(
-            !display_state_applies_for(None, 1, false),
-            "запрос не удался"
-        );
-    }
-
-    #[test]
     fn session_flags_decode() {
         assert_eq!(
             decode_session_flags(WTS_SESSIONSTATE_LOCK as i32),
@@ -523,15 +561,243 @@ mod tests {
         assert_eq!(display(0, 0), None);
         let other = GUID {
             data1: 1,
-            ..GUID_CONSOLE_DISPLAY_STATE
+            ..GUID_SESSION_DISPLAY_STATUS
         };
         assert_eq!(decode(other, 4, 0, PBT_POWERSETTINGCHANGE), None);
-        assert_eq!(decode(GUID_CONSOLE_DISPLAY_STATE, 4, 0, 0x0004), None);
+        assert_eq!(decode(GUID_SESSION_DISPLAY_STATUS, 4, 0, 0x0004), None);
         // SAFETY: нулевой `lparam` допустим по контракту.
         assert_eq!(
             unsafe { decode_power(PBT_POWERSETTINGCHANGE as usize, 0) },
             None
         );
+    }
+
+    /// Строит `DEV_BROADCAST_VOLUME` в выровненном буфере и декодирует
+    /// `WM_DEVICECHANGE`. `size` — значение `dbcv_size`.
+    fn volume_msg(wparam: u32, size: u32, devtype: u32, mask: u32, flags: u16) -> Option<SysEvent> {
+        let v = DEV_BROADCAST_VOLUME {
+            dbcv_size: size,
+            dbcv_devicetype: devtype,
+            dbcv_reserved: 0,
+            dbcv_unitmask: mask,
+            dbcv_flags: flags,
+        };
+        // SAFETY: `v` живёт весь вызов, поля заполнены, как у настоящей
+        // рассылки.
+        unsafe { decode_device_change(wparam as usize, std::ptr::from_ref(&v) as isize) }
+    }
+
+    const VOL_SIZE: u32 = size_of::<DEV_BROADCAST_VOLUME>() as u32;
+
+    #[test]
+    fn device_change_decodes_a_real_volume_struct() {
+        let ev = volume_msg(
+            DBT_DEVICEARRIVAL,
+            VOL_SIZE,
+            DBT_DEVTYP_VOLUME,
+            1 << 3,
+            DBTF_NET,
+        );
+        let Some(SysEvent::Volume(c)) = ev else {
+            panic!("ожидался Volume, получено {ev:?}");
+        };
+        assert_eq!(c.kind, crate::VolumeKind::Arrived);
+        assert_eq!(c.drives.iter().collect::<Vec<_>>(), ['D']);
+        assert!(c.network);
+    }
+
+    #[test]
+    fn device_change_ignores_foreign_or_malformed_broadcasts() {
+        // Не том (интерфейс устройства).
+        assert_eq!(
+            volume_msg(
+                DBT_DEVICEARRIVAL,
+                VOL_SIZE,
+                DBT_DEVTYP_DEVICEINTERFACE,
+                1,
+                0
+            ),
+            None
+        );
+        // Заголовок короче заявленного типом: поля маски нет в буфере.
+        assert_eq!(
+            volume_msg(DBT_DEVICEARRIVAL, 12, DBT_DEVTYP_VOLUME, 1, 0),
+            None
+        );
+        assert_eq!(
+            volume_msg(DBT_DEVICEARRIVAL, 0, DBT_DEVTYP_VOLUME, 1, 0),
+            None
+        );
+        // Событие без данных тома (DBT_DEVNODES_CHANGED шлётся с lParam 0).
+        // SAFETY: нулевой `lparam` допустим по контракту.
+        assert_eq!(unsafe { decode_device_change(0x0007, 0) }, None);
+        assert_eq!(
+            unsafe { decode_device_change(DBT_DEVICEARRIVAL as usize, 0) },
+            None
+        );
+    }
+
+    #[test]
+    fn query_remove_is_granted_unless_the_chain_denied_it() {
+        let deny = BROADCAST_QUERY_DENY as LRESULT;
+        assert_eq!(device_change_reply(DBT_DEVICEQUERYREMOVE as usize, 0), 1);
+        assert_eq!(device_change_reply(DBT_DEVICEQUERYREMOVE as usize, 1), 1);
+        assert_eq!(
+            device_change_reply(DBT_DEVICEQUERYREMOVE as usize, deny),
+            deny,
+            "чужой отказ не перебиваем"
+        );
+        // Остальные события ответа не требуют: возвращаем то, что дала цепочка.
+        assert_eq!(device_change_reply(DBT_DEVICEARRIVAL as usize, 5), 5);
+        assert_eq!(device_change_reply(DBT_DEVICEREMOVECOMPLETE as usize, 0), 0);
+    }
+
+    /// Окно без отображения и без фокуса (message-only): на нём проверяется
+    /// настоящий сабкласс — установка, доставка в приёмник, ответ системе.
+    struct MsgWindow(HWND);
+
+    impl MsgWindow {
+        fn new() -> Self {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, HWND_MESSAGE};
+            let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+            // SAFETY: предопределённый класс STATIC, родитель HWND_MESSAGE
+            // даёт окно только для сообщений; остальные аргументы нулевые.
+            let h = unsafe {
+                CreateWindowExW(
+                    0,
+                    class.as_ptr(),
+                    std::ptr::null(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    HWND_MESSAGE,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                )
+            };
+            assert!(!h.is_null(), "CreateWindowExW");
+            Self(h)
+        }
+    }
+
+    impl Drop for MsgWindow {
+        fn drop(&mut self) {
+            // SAFETY: окно создано здесь же, в этом потоке.
+            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(self.0) };
+        }
+    }
+
+    #[test]
+    fn subclass_delivers_volume_broadcast_and_grants_query_remove() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW;
+        let win = MsgWindow::new();
+        let got: Rc<RefCell<Vec<SysEvent>>> = Rc::default();
+        let sink = Rc::clone(&got);
+        let watch = install(
+            win.0 as isize,
+            Box::new(move |ev| sink.borrow_mut().push(ev)),
+        );
+        let v = DEV_BROADCAST_VOLUME {
+            dbcv_size: VOL_SIZE,
+            dbcv_devicetype: DBT_DEVTYP_VOLUME,
+            dbcv_reserved: 0,
+            dbcv_unitmask: 1 << 7,
+            dbcv_flags: 0,
+        };
+        let lp = std::ptr::from_ref(&v) as isize;
+        // SAFETY: окно живёт в этом потоке; `v` живёт весь вызов.
+        let reply =
+            unsafe { SendMessageW(win.0, WM_DEVICECHANGE, DBT_DEVICEQUERYREMOVE as usize, lp) };
+        assert_eq!(reply, 1, "запрос съёма принят");
+        // SAFETY: как выше.
+        unsafe { SendMessageW(win.0, WM_DEVICECHANGE, DBT_DEVICEARRIVAL as usize, lp) };
+        // Рассылка без данных не должна ничего доставлять и падать.
+        // SAFETY: lParam 0 допустим.
+        unsafe { SendMessageW(win.0, WM_DEVICECHANGE, 0x0007, 0) };
+        let kinds: Vec<_> = got
+            .borrow()
+            .iter()
+            .map(|e| match e {
+                SysEvent::Volume(c) => (c.kind, c.drives.mask()),
+                other => panic!("лишнее событие {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                (crate::VolumeKind::RemovePending, 1 << 7),
+                (crate::VolumeKind::Arrived, 1 << 7)
+            ]
+        );
+        drop(watch);
+    }
+
+    #[test]
+    fn registers_the_session_scoped_display_guid() {
+        // 2B84C20E-AD23-4DDF-93DB-05FFBD7EFCA5 — по документации Microsoft
+        // («Power Setting GUIDs»), не по константе windows-sys.
+        let doc = GUID::from_u128(0x2b84c20e_ad23_4ddf_93db_05ffbd7efca5);
+        assert!(guid_eq(&DISPLAY_GUID, &doc));
+        assert!(!guid_eq(&DISPLAY_GUID, &GUID_CONSOLE_DISPLAY_STATE));
+    }
+
+    #[test]
+    fn console_display_state_is_no_longer_ours() {
+        let console = decode(GUID_CONSOLE_DISPLAY_STATE, 4, 0, PBT_POWERSETTINGCHANGE);
+        assert_eq!(console, None, "уведомление консоли — не про наш сеанс");
+    }
+
+    #[test]
+    fn subclass_delivers_session_display_status_including_dim_as_on() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW;
+        let win = MsgWindow::new();
+        let got: Rc<RefCell<Vec<SysEvent>>> = Rc::default();
+        let sink = Rc::clone(&got);
+        let watch = install(
+            win.0 as isize,
+            Box::new(move |ev| sink.borrow_mut().push(ev)),
+        );
+        let send = |guid: GUID, state: u32| {
+            #[repr(C, align(8))]
+            struct Buf([u8; 64]);
+            let mut buf = Buf([0; 64]);
+            let p = buf.0.as_mut_ptr();
+            // SAFETY: буфер выровнен и вмещает структуру плюс DWORD; запись
+            // в границах; `SendMessageW` синхронна и буфер переживает вызов.
+            unsafe {
+                p.cast::<GUID>().write(guid);
+                p.add(offset_of!(POWERBROADCAST_SETTING, DataLength))
+                    .cast::<u32>()
+                    .write(4);
+                p.add(DATA_OFF).cast::<u32>().write_unaligned(state);
+                SendMessageW(
+                    win.0,
+                    WM_POWERBROADCAST,
+                    PBT_POWERSETTINGCHANGE as usize,
+                    p as isize,
+                )
+            }
+        };
+        send(GUID_SESSION_DISPLAY_STATUS, 0);
+        send(GUID_SESSION_DISPLAY_STATUS, 2);
+        send(GUID_SESSION_DISPLAY_STATUS, 1);
+        send(GUID_CONSOLE_DISPLAY_STATE, 0);
+        assert_eq!(
+            *got.borrow(),
+            [
+                SysEvent::DisplayOff,
+                SysEvent::DisplayOn,
+                SysEvent::DisplayOn
+            ]
+        );
+        drop(watch);
     }
 
     #[test]

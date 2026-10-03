@@ -8,6 +8,25 @@
 
 ### Остальное
 
+- 12h: `HostApp::on_volume(change, win)` — тома (логические диски) для
+  приложений, которые следят за каталогами (E-NxT). Подкласс окна ловит
+  `WM_DEVICECHANGE` (`DBT_DEVTYP_VOLUME`; рассылка томов приходит окнам верхнего
+  уровня без регистрации — документация `RegisterDeviceNotification`):
+  `VolumeKind::{Arrived, RemovePending, RemoveCancelled, Removed}`, буквы дисков
+  из `dbcv_unitmask` (`Drives`), `network` из `DBTF_NET`. Приёмник подкласса
+  лишь записывает событие и будит цикл; хук идёт на следующем проходе, по одному
+  на сообщение, в порядке прихода, без слияния, после `on_presence`, до кадра,
+  `background()` и сообщений; вызывается и для скрытого окна. На
+  `DBT_DEVICEQUERYREMOVE` хост отвечает системе «согласен» сразу (цепочка
+  подклассов может отказать сама), хук синхронным не бывает; дескрипторные
+  уведомления (`DBT_DEVTYP_HANDLE`) вне объёма — подробности и границы в README,
+  «Тома и устройства». `testing::Harness::volume_change`, `Drives::from_letters`.
+- 12h: дисплей сеанса — `GUID_SESSION_DISPLAY_STATUS` (Windows 8+) вместо
+  `GUID_CONSOLE_DISPLAY_STATE`: уведомление уже про сеанс процесса, фильтр по
+  консоли/RDP (`ProcessIdToSessionId`, `WTSGetActiveConsoleSessionId`,
+  `SM_REMOTESESSION`) удалён; затемнение (2) по-прежнему «виден»; сверка скрытого
+  сеанса с системой делается только при предполагаемой блокировке. Поведение в
+  RDP по документации, не проверено вручную.
 - 12g: ложное «сеанс скрыт» не замораживает экран. Состояние дисплея консоли
   учитывается только в активном сеансе консоли без RDP
   (`ProcessIdToSessionId`, `WTSGetActiveConsoleSessionId`, `SM_REMOTESESSION`);

@@ -12,6 +12,7 @@ use crate::app::{CloseDecision, HostApp};
 use crate::config::PacingConfig;
 use crate::driver::{CloseOutcome, Driver, Next};
 use crate::info::{FrameCause, HostStats};
+use crate::volume::VolumeChange;
 use crate::wake::{Inbox, Sender, WakeState, Waker, channel, install_repaint_callback, waker};
 
 /// Защита от зацикливания: предел проходов цикла за один `advance`.
@@ -249,6 +250,14 @@ impl<A: HostApp> Harness<A> {
         self.driver.pacer().set_minimized(false, now);
         self.driver.pacer().set_focused(true, now);
         self.driver.request_frame(FrameCause::Show, now);
+        self.sync();
+    }
+
+    /// Изменение тома, как если бы его прислала система: `on_volume` получит
+    /// его на ближайшем проходе (`advance`), раньше кадра, фона и сообщений.
+    /// Каждое изменение доставляется отдельно, в порядке вызовов.
+    pub fn volume_change(&mut self, change: VolumeChange) {
+        self.driver.push_volume(change);
         self.sync();
     }
 

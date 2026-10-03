@@ -1,6 +1,7 @@
 #![cfg(feature = "testing")]
 use egui_host::{
-    CloseDecision, Frame, HostApp, Presence, Published, Waker, WindowCtl, testing::Harness,
+    CloseDecision, Drives, Frame, HostApp, Presence, Published, VolumeChange, VolumeKind, Waker,
+    WindowCtl, testing::Harness,
 };
 use std::time::Duration;
 
@@ -25,6 +26,10 @@ struct Probe {
     /// `ui` и `background` к этому моменту).
     presences: Vec<(Presence, Presence, u32, u32)>,
     panic_in_presence: bool,
+    /// Журнал `on_volume`: (изменение, присутствие по `ctl`, число `ui`,
+    /// `background` и сообщений к этому моменту).
+    volumes: Vec<(VolumeChange, Presence, u32, u32, usize)>,
+    panic_in_volume: bool,
 }
 
 impl HostApp for Probe {
@@ -58,6 +63,18 @@ impl HostApp for Probe {
     }
     fn animation(&self) -> Option<Duration> {
         self.anim
+    }
+    fn on_volume(&mut self, change: VolumeChange, ctl: &mut WindowCtl) {
+        self.volumes.push((
+            change,
+            ctl.presence(),
+            self.ui_calls,
+            self.bg,
+            self.msgs.len(),
+        ));
+        if self.panic_in_volume {
+            panic!("volume-boom");
+        }
     }
     fn on_presence(&mut self, presence: Presence, ctl: &mut WindowCtl) {
         self.presences
@@ -657,4 +674,80 @@ fn on_presence_panic_poisons() {
     h.set_focused(false);
     h.advance(S);
     assert_eq!(h.poisoned(), Some("presence-boom"));
+}
+
+fn volume(kind: VolumeKind, letter: char, network: bool) -> VolumeChange {
+    VolumeChange {
+        kind,
+        drives: Drives::from_letters([letter]),
+        network,
+    }
+}
+
+#[test] // 12h: порядок, без слияния, раньше кадра, фона и сообщений
+fn on_volume_delivers_each_change_in_order_before_frame_background_and_messages() {
+    let mut h = idle();
+    let ui = h.app().ui_calls;
+    let a = volume(VolumeKind::Arrived, 'E', false);
+    let r = volume(VolumeKind::Removed, 'E', false);
+    let n = volume(VolumeKind::Arrived, 'Z', true);
+    h.volume_change(a);
+    h.volume_change(r);
+    h.volume_change(a);
+    h.volume_change(n);
+    h.sender().send(1).unwrap();
+    h.waker().wake();
+    h.advance(S);
+    let got: Vec<_> = h.app().volumes.iter().map(|v| v.0).collect();
+    assert_eq!(got, [a, r, a, n], "ни одно не слито");
+    for (_, _, ui_at, bg_at, msgs_at) in &h.app().volumes {
+        assert_eq!(*bg_at, 0, "раньше фона");
+        assert_eq!(*msgs_at, 0, "раньше сообщений");
+        assert_eq!(*ui_at, ui, "раньше кадра");
+    }
+    assert_eq!(h.app().msgs, [1]);
+}
+
+#[test] // 12h: скрытое окно получает том без кадра и без таймеров
+fn on_volume_reaches_a_hidden_window_without_frames_or_timers() {
+    let mut h = idle();
+    h.minimize(true);
+    h.advance(S);
+    let f = h.frames();
+    h.volume_change(volume(VolumeKind::Removed, 'F', false));
+    h.advance(60 * S);
+    assert_eq!(h.app().volumes.len(), 1);
+    assert_eq!(h.app().volumes[0].1, Presence::Hidden);
+    assert_eq!(h.frames(), f, "кадр скрытому окну не нужен");
+    assert_eq!(h.stats().timer_wakes, 0, "никакого опроса");
+    h.advance(600 * S);
+    assert_eq!(h.app().volumes.len(), 1, "повторов нет");
+}
+
+#[test] // 12h: событие не будит холостые проходы и не рисует кадры у видимого окна
+fn on_volume_adds_no_frames_and_no_timer_wakes() {
+    let mut h = idle();
+    let f = h.frames();
+    h.volume_change(volume(VolumeKind::Arrived, 'G', false));
+    h.advance(60 * S);
+    assert_eq!(h.app().volumes.len(), 1);
+    assert_eq!(h.frames(), f);
+    assert_eq!(h.stats().timer_wakes, 0);
+}
+
+#[test] // 12h: паника в on_volume отравляет хост, остаток не доставляется
+fn on_volume_panic_poisons() {
+    let mut h = Harness::new(|_, _, _| Probe {
+        panic_in_volume: true,
+        ..Probe::default()
+    });
+    h.advance(S);
+    h.volume_change(volume(VolumeKind::Arrived, 'E', false));
+    h.volume_change(volume(VolumeKind::Removed, 'E', false));
+    h.advance(S);
+    assert_eq!(h.poisoned(), Some("volume-boom"));
+    assert_eq!(h.app().volumes.len(), 1);
+    h.volume_change(volume(VolumeKind::Arrived, 'H', false));
+    h.advance(S);
+    assert_eq!(h.app().volumes.len(), 1, "отравленный хост молчит");
 }
