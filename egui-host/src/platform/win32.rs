@@ -29,7 +29,8 @@ use windows_sys::Win32::System::SystemServices::GUID_SESSION_DISPLAY_STATUS;
 use windows_sys::Win32::UI::Controls::MARGINS;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BROADCAST_QUERY_DENY, DBT_DEVICEQUERYREMOVE, DBT_DEVTYP_VOLUME, DEV_BROADCAST_HDR,
+    BROADCAST_QUERY_DENY, DBT_DEVICEARRIVAL, DBT_DEVICEQUERYREMOVE, DBT_DEVICEQUERYREMOVEFAILED,
+    DBT_DEVICEREMOVECOMPLETE, DBT_DEVICEREMOVEPENDING, DBT_DEVTYP_VOLUME, DEV_BROADCAST_HDR,
     DEV_BROADCAST_VOLUME, DEVICE_NOTIFY_WINDOW_HANDLE, PBT_POWERSETTINGCHANGE, PostMessageW,
     WM_CLOSE, WM_DEVICECHANGE, WM_DISPLAYCHANGE, WM_NCDESTROY, WM_POWERBROADCAST,
     WM_WTSSESSION_CHANGE, WTS_CONSOLE_CONNECT, WTS_REMOTE_CONNECT, WTS_SESSION_LOCK,
@@ -204,6 +205,33 @@ pub(crate) fn install(hwnd: isize, sink: Box<dyn Fn(SysEvent)>) -> SysWatch {
     }
 }
 
+impl SysWatch {
+    /// Заново регистрирует уведомление о дисплее сеанса и возвращает, удалось
+    /// ли это. Вызывается на `SessionConnected`: состояние дисплея после
+    /// подключения неизвестно, а запросить его нельзя. Это попытка «в меру
+    /// возможного»: Windows обычно присылает текущее значение сразу после
+    /// регистрации, но это наблюдаемое поведение, а не документированная
+    /// гарантия; без него остаётся защита вводом. Событийно, без таймеров.
+    pub(crate) fn renew_display(&mut self) -> bool {
+        let h = to_hwnd(self.hwnd);
+        if self.power != 0 {
+            // SAFETY: `power` получен из `RegisterPowerSettingNotification` и
+            // освобождается только здесь или в `Drop`, один раз (после
+            // освобождения обнуляется).
+            unsafe { UnregisterPowerSettingNotification(self.power) };
+            self.power = 0;
+        }
+        // SAFETY: как в `install`: константа GUID и дескриптор окна.
+        self.power = unsafe {
+            RegisterPowerSettingNotification(h, &DISPLAY_GUID, DEVICE_NOTIFY_WINDOW_HANDLE)
+        };
+        if self.power == 0 {
+            tracing::warn!("RegisterPowerSettingNotification (повтор) не удалось");
+        }
+        self.power != 0
+    }
+}
+
 impl Drop for SysWatch {
     fn drop(&mut self) {
         let h = to_hwnd(self.hwnd);
@@ -256,9 +284,12 @@ unsafe extern "system" fn subclass_proc(
             unsafe { decode_power(wparam, lparam) }
         }
         WM_DEVICECHANGE => {
-            // SAFETY: для рассылок `WM_DEVICECHANGE` `lParam` указывает на
-            // `DEV_BROADCAST_HDR` либо равен 0 (контракт Win32); остаточный риск
-            // чужой отправки закрыт проверкой `dbch_size` в `decode_device_change`.
+            // SAFETY: для пяти событий тома `lParam` указывает на
+            // `DEV_BROADCAST_HDR` либо равен 0 (контракт Win32); для остальных
+            // `wParam` `decode_device_change` `lParam` не читает. Остаточный риск:
+            // чужой процесс может послать событие тома с битым `lParam`;
+            // `dbch_size` его не закрывает (он из того же буфера), сужает
+            // только фильтр по `wParam`.
             unsafe { decode_device_change(wparam, lparam) }
         }
         _ => classify(msg, wparam, lparam),
@@ -334,21 +365,42 @@ pub(crate) fn session_locked() -> Option<bool> {
     flags.and_then(decode_session_flags)
 }
 
+/// События `WM_DEVICECHANGE`, чей `lParam` — `DEV_BROADCAST_*` и которые
+/// `decode_volume` умеет разбирать. Для остальных `lParam` читать нельзя:
+/// `DBT_DEVNODES_CHANGED` и `DBT_CONFIG*` идут с `lParam == 0`.
+fn carries_volume_struct(wparam: usize) -> bool {
+    matches!(
+        u32::try_from(wparam),
+        Ok(DBT_DEVICEARRIVAL
+            | DBT_DEVICEQUERYREMOVE
+            | DBT_DEVICEQUERYREMOVEFAILED
+            | DBT_DEVICEREMOVEPENDING
+            | DBT_DEVICEREMOVECOMPLETE)
+    )
+}
+
 /// Разбирает `WM_DEVICECHANGE`: рассылку тома (`DEV_BROADCAST_VOLUME`).
 /// Тома приходят окнам верхнего уровня без регистрации; дескрипторные
 /// уведомления (`DBT_DEVTYP_HANDLE`) требуют `RegisterDeviceNotification` и
 /// здесь не разбираются.
 ///
 /// # Safety
-/// `lparam` должен быть 0 либо адресом буфера, начинающегося с
-/// `DEV_BROADCAST_HDR`, длиной не меньше `dbch_size` (контракт Win32).
-/// Остаточный риск, как у `decode_power`: любой процесс может послать
-/// сообщение окну; поэтому поля тома читаются только в пределах заявленного
-/// `dbch_size`.
+/// Для пяти событий тома (`DBT_DEVICEARRIVAL`, `QUERYREMOVE`,
+/// `QUERYREMOVEFAILED`, `REMOVEPENDING`, `REMOVECOMPLETE`) `lparam` должен быть
+/// 0 либо адресом буфера, начинающегося с `DEV_BROADCAST_HDR`, длиной не
+/// меньше `dbch_size` (контракт Win32). Для любого другого `wparam` функция
+/// `lparam` не читает.
+///
+/// Остаточный риск: любой процесс может послать окну `WM_DEVICECHANGE` с
+/// произвольным `lParam`, а нарушение доступа не перехватывает `catch_unwind`.
+/// `dbch_size` читается из того же чужого буфера и этот риск не закрывает;
+/// сужает его только фильтр по `wParam` (структуру несут лишь события
+/// `0x8000..=0x8006` и `0xFFFF`). Как у `decode_power`, остаётся подложное
+/// событие тома с битым `lParam`.
 unsafe fn decode_device_change(wparam: usize, lparam: isize) -> Option<SysEvent> {
     // Минимальный размер до конца `dbcv_flags` (без хвостового выравнивания).
     const MIN_VOLUME: u32 = (std::mem::offset_of!(DEV_BROADCAST_VOLUME, dbcv_flags) + 2) as u32;
-    if lparam == 0 {
+    if lparam == 0 || !carries_volume_struct(wparam) {
         return None;
     }
     let hdr = lparam as *const DEV_BROADCAST_HDR;
@@ -607,6 +659,33 @@ mod tests {
     }
 
     #[test]
+    fn device_change_without_a_struct_never_reads_lparam() {
+        // DBT_DEVNODES_CHANGED (0x0007), CONFIGCHANGED (0x0018) и прочие
+        // события без структуры несут lParam 0; чужой отправитель может
+        // подложить мусор: читать по нему нельзя.
+        // SAFETY: функция обязана вернуть `None` до любого чтения; адрес 0x10
+        // не отображён в память, любое чтение было бы нарушением доступа.
+        unsafe {
+            for w in [
+                0x0007usize,
+                0x0017,
+                0x0018,
+                0x0019,
+                0x8005,
+                0x8006,
+                0xFFFF,
+                0,
+                usize::MAX,
+            ] {
+                let got = decode_device_change(w, 0x10);
+                // 0x8005/0x8006/0xFFFF структуру несут, но это не события
+                // тома: отбрасываются по wParam так же, до чтения.
+                assert_eq!(got, None, "wparam {w:#x}");
+            }
+        }
+    }
+
+    #[test]
     fn device_change_ignores_foreign_or_malformed_broadcasts() {
         // Не том (интерфейс устройства).
         assert_eq!(
@@ -797,6 +876,43 @@ mod tests {
                 SysEvent::DisplayOn
             ]
         );
+        drop(watch);
+    }
+
+    #[test]
+    fn display_registration_can_be_renewed_and_still_delivers() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW;
+        let win = MsgWindow::new();
+        let got: Rc<RefCell<Vec<SysEvent>>> = Rc::default();
+        let sink = Rc::clone(&got);
+        let mut watch = install(
+            win.0 as isize,
+            Box::new(move |ev| sink.borrow_mut().push(ev)),
+        );
+        assert!(watch.renew_display(), "перерегистрация удалась");
+        assert!(watch.renew_display(), "и повторно");
+        #[repr(C, align(8))]
+        struct Buf([u8; 64]);
+        let mut buf = Buf([0; 64]);
+        let p = buf.0.as_mut_ptr();
+        // SAFETY: буфер выровнен и вмещает структуру плюс DWORD; запись в
+        // границах; `SendMessageW` синхронна.
+        unsafe {
+            p.cast::<GUID>().write(GUID_SESSION_DISPLAY_STATUS);
+            p.add(offset_of!(POWERBROADCAST_SETTING, DataLength))
+                .cast::<u32>()
+                .write(4);
+            p.add(DATA_OFF).cast::<u32>().write_unaligned(0);
+            SendMessageW(
+                win.0,
+                WM_POWERBROADCAST,
+                PBT_POWERSETTINGCHANGE as usize,
+                p as isize,
+            );
+        }
+        assert!(got.borrow().contains(&SysEvent::DisplayOff));
         drop(watch);
     }
 

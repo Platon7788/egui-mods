@@ -38,6 +38,7 @@ impl Drives {
         l.is_ascii_uppercase() && self.0 & (1 << (l as u32 - 'A' as u32)) != 0
     }
 
+    /// Нет ни одной буквы.
     pub fn is_empty(self) -> bool {
         self.0 == 0
     }
@@ -51,12 +52,21 @@ impl Drives {
 }
 
 /// Что случилось с томом.
+///
+/// Порядок событий для одного съёма не гарантирован и не обязательно полон:
+/// после `RemovePending` может прийти `RemoveCancelled` (если это был
+/// запрос `DBT_DEVICEQUERYREMOVE`, который кто-то отклонил) или `Removed`;
+/// `Removed` может прийти и без предшествующего `RemovePending` (система
+/// вправе снять устройство без запроса).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum VolumeKind {
     /// Том появился и доступен (`DBT_DEVICEARRIVAL`).
     Arrived,
-    /// Съём запрошен или неизбежен (`DBT_DEVICEQUERYREMOVE`,
-    /// `DBT_DEVICEREMOVEPENDING`): приложению пора закрыть свои дескрипторы.
+    /// Съём запрошен или неизбежен: `DBT_DEVICEQUERYREMOVE` (отменяемый:
+    /// дальше возможен `RemoveCancelled`) либо `DBT_DEVICEREMOVEPENDING`
+    /// (окончательный, отказать нельзя). Различить их по этому значению
+    /// нельзя; приложению пора закрыть свои дескрипторы.
     RemovePending,
     /// Запрошенный съём отменён (`DBT_DEVICEQUERYREMOVEFAILED`): дескрипторы
     /// можно открыть заново.
@@ -65,14 +75,27 @@ pub enum VolumeKind {
     Removed,
 }
 
-/// Изменение тома, доставляемое `HostApp::on_volume`.
+/// Изменение тома, доставляемое `HostApp::on_volume`. Создаётся хостом;
+/// тестам приложения — `VolumeChange::new` (структура `#[non_exhaustive]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct VolumeChange {
     pub kind: VolumeKind,
     /// Затронутые буквы дисков (может быть несколько в одном сообщении).
     pub drives: Drives,
     /// Сетевой том (`DBTF_NET`).
     pub network: bool,
+}
+
+impl VolumeChange {
+    /// Для тестов приложений (`testing::Harness::volume_change`).
+    pub fn new(kind: VolumeKind, drives: Drives, network: bool) -> Self {
+        Self {
+            kind,
+            drives,
+            network,
+        }
+    }
 }
 
 /// Разбор `WM_DEVICECHANGE`: `wparam` — событие, остальное — поля

@@ -677,11 +677,7 @@ fn on_presence_panic_poisons() {
 }
 
 fn volume(kind: VolumeKind, letter: char, network: bool) -> VolumeChange {
-    VolumeChange {
-        kind,
-        drives: Drives::from_letters([letter]),
-        network,
-    }
+    VolumeChange::new(kind, Drives::from_letters([letter]), network)
 }
 
 #[test] // 12h: порядок, без слияния, раньше кадра, фона и сообщений

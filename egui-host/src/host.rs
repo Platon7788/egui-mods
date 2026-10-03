@@ -1135,9 +1135,19 @@ where
         let now = Instant::now();
         for ev in events {
             match ev {
+                SysEvent::SessionConnected => {
+                    self.session.apply(ev);
+                    // Состояние дисплея после подключения неизвестно, а
+                    // запросить его нельзя: перерегистрация обычно приводит
+                    // к немедленному уведомлению с текущим значением. Это
+                    // наблюдаемое поведение, не гарантия документации:
+                    // попытка в меру возможного (запасной путь — ввод).
+                    if let Some(w) = self.sys_watch.as_mut() {
+                        w.renew_display();
+                    }
+                }
                 SysEvent::SessionLocked
                 | SysEvent::SessionUnlocked
-                | SysEvent::SessionConnected
                 | SysEvent::DisplayOff
                 | SysEvent::DisplayOn => self.session.apply(ev),
                 SysEvent::Volume(change) => self.driver.push_volume(change),
