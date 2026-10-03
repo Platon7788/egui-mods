@@ -33,8 +33,10 @@
 //! меняют содержимое без `TexturesDelta`; `HostApp` доступа к рендереру не
 //! имеет, так что хост такие текстуры не создаёт.
 
+use std::time::{Duration, Instant};
+
 use egui::Color32;
-use egui::epaint::{ClippedShape, Shape, TextShape};
+use egui::epaint::{ClippedShape, Shape, TessellationOptions, TextShape};
 
 use crate::info::FrameCause;
 
@@ -60,51 +62,91 @@ pub(crate) struct FrameKey {
     pub pixels_per_point: f32,
     pub size: [u32; 2],
     pub clear: Color32,
+    /// Параметры тесселяции (`Context::tessellate` читает их из настроек egui):
+    /// сглаживание, округление текста, отладочная раскраска, грубая отсечка.
+    /// Те же фигуры с другими параметрами дают другие пиксели.
+    pub tessellation: TessellationOptions,
 }
 
-/// Снимок показанного кадра.
-#[derive(Debug, Clone)]
-pub(crate) struct Shown {
-    shapes: Vec<ClippedShape>,
-    key: FrameKey,
-}
+/// Сколько кадров подряд должны оказаться изменёнными, чтобы перестать их
+/// сравнивать (и копировать фигуры): постоянно меняющийся UI платит за
+/// сравнение зря.
+pub(crate) const BACKOFF_AFTER: u32 = 8;
 
-impl Shown {
-    /// Снимок кадра, который сейчас будет нарисован. `None` — кадр запомнить
-    /// нельзя (в нём обратный вызов). Клонирование дёшево: тяжёлые данные
-    /// (галеи, меши) лежат за `Arc`.
-    pub fn capture(shapes: &[ClippedShape], key: FrameKey) -> Option<Self> {
-        if shapes.iter().any(|c| has_callback(&c.shape)) {
-            return None;
-        }
-        Some(Self {
-            shapes: shapes.to_vec(),
-            key,
-        })
-    }
-}
+/// Пауза без кадров, после которой сравнение возобновляется.
+pub(crate) const BACKOFF_IDLE: Duration = Duration::from_secs(1);
 
 /// Память о последнем показанном кадре.
 #[derive(Debug, Default)]
 pub(crate) struct PaintMemo {
-    shown: Option<Shown>,
+    /// Фигуры последнего показанного кадра; буфер переиспользуется.
+    shapes: Vec<ClippedShape>,
+    key: Option<FrameKey>,
+    /// Ключ кадра, который сейчас рисуется (становится `key` после показа).
+    pending: Option<FrameKey>,
+    /// Подряд нарисованных (изменённых) кадров.
+    streak: u32,
+    /// Когда был последний проход (для паузы).
+    last_pass: Option<Instant>,
 }
 
 impl PaintMemo {
-    /// Забыть показанный кадр: следующий обязательно рисуется.
+    /// Забыть показанный кадр: следующий обязательно рисуется. Сбрасывает и
+    /// отказ от сравнения.
     pub fn invalidate(&mut self) {
-        self.shown = None;
+        self.key = None;
+        self.pending = None;
+        self.streak = 0;
     }
 
-    /// Запомнить кадр, который только что показан.
-    pub fn presented(&mut self, shown: Option<Shown>) {
-        self.shown = shown;
+    /// Отмечает проход в момент `now`; пауза дольше [`BACKOFF_IDLE`] снимает
+    /// отказ от сравнения.
+    pub fn tick(&mut self, now: Instant) {
+        if self
+            .last_pass
+            .is_some_and(|t| now.saturating_duration_since(t) > BACKOFF_IDLE)
+        {
+            self.streak = 0;
+        }
+        self.last_pass = Some(now);
+    }
+
+    /// Сравнивать ли кадры (нет — слишком долго всё менялось).
+    pub fn comparing(&self) -> bool {
+        self.streak < BACKOFF_AFTER
+    }
+
+    /// Кадр пропущен как неизменный: отказ от сравнения снимается.
+    pub fn note_skip(&mut self) {
+        self.streak = 0;
+    }
+
+    /// Начало отрисовки кадра: прежнее содержимое больше не соответствует
+    /// экрану, снимок нового запоминается (если можно и если сравнение не
+    /// отключено). Показ подтверждается [`Self::presented`].
+    pub fn begin_draw(&mut self, shapes: &[ClippedShape], key: FrameKey) {
+        self.key = None;
+        self.pending = None;
+        self.streak = self.streak.saturating_add(1);
+        if self.streak > BACKOFF_AFTER || shapes.iter().any(|c| has_callback(&c.shape)) {
+            return;
+        }
+        // Клонирование дёшево (галеи и меши за `Arc`); буфер не пересоздаётся.
+        self.shapes.clear();
+        self.shapes.extend_from_slice(shapes);
+        self.pending = Some(key);
+    }
+
+    /// Кадр показан (`true`) либо нет: запоминается только показанный.
+    pub fn presented(&mut self, ok: bool) {
+        self.key = if ok { self.pending.take() } else { None };
+        self.pending = None;
     }
 
     /// Помнит ли память показанный кадр.
     #[cfg(test)]
     pub fn is_valid(&self) -> bool {
-        self.shown.is_some()
+        self.key.is_some()
     }
 
     /// `true` — кадр совпадает с показанным, рисовать не нужно.
@@ -116,13 +158,13 @@ impl PaintMemo {
         key: FrameKey,
         textures_changed: bool,
     ) -> bool {
-        let Some(shown) = &self.shown else {
+        let Some(shown) = &self.key else {
             return false;
         };
-        if textures_changed || shown.key != key {
+        if textures_changed || *shown != key {
             return false;
         }
-        shapes_eq(&shown.shapes, shapes)
+        shapes_eq(&self.shapes, shapes)
     }
 }
 
@@ -189,6 +231,7 @@ mod tests {
             pixels_per_point: 1.0,
             size: [800, 600],
             clear: Color32::BLACK,
+            tessellation: TessellationOptions::default(),
         }
     }
 
@@ -205,7 +248,8 @@ mod tests {
 
     fn shown(shapes: &[ClippedShape]) -> PaintMemo {
         let mut m = PaintMemo::default();
-        m.presented(Shown::capture(shapes, key()));
+        m.begin_draw(shapes, key());
+        m.presented(true);
         m
     }
 
@@ -231,6 +275,88 @@ mod tests {
         for c in [C::Input, C::Wake, C::EguiRepaint, C::Animation, C::Focus] {
             assert!(!cause_invalidates(c), "{c:?}");
         }
+    }
+
+    #[test]
+    fn toggled_tessellation_options_force_a_paint() {
+        let s = vec![rect(Color32::RED, 0.0)];
+        let m = shown(&s);
+        let mut k = key();
+        k.tessellation.feathering = !k.tessellation.feathering;
+        assert!(!m.unchanged(&s, k, false), "feathering");
+        let mut k = key();
+        k.tessellation.round_text_to_pixels = !k.tessellation.round_text_to_pixels;
+        assert!(!m.unchanged(&s, k, false), "round_text_to_pixels");
+        assert!(m.unchanged(&s, key(), false));
+    }
+
+    #[test]
+    fn real_context_tessellation_options_reach_the_key() {
+        let ctx = egui::Context::default();
+        let a = ctx.tessellation_options(|o| *o);
+        ctx.tessellation_options_mut(|o| o.feathering = !o.feathering);
+        let b = ctx.tessellation_options(|o| *o);
+        assert_ne!(a, b);
+    }
+
+    /// Изменённые кадры подряд: после `BACKOFF_AFTER` сравнение отключается и
+    /// фигуры больше не копируются.
+    fn paint_changed(m: &mut PaintMemo, n: u32) {
+        for i in 0..n {
+            let s = [rect(Color32::RED, i as f32)];
+            m.begin_draw(&s, key());
+            m.presented(true);
+        }
+    }
+
+    #[test]
+    fn backoff_after_k_changed_frames_stops_comparing_and_copying() {
+        let mut m = PaintMemo::default();
+        assert!(m.comparing());
+        paint_changed(&mut m, BACKOFF_AFTER - 1);
+        assert!(m.comparing());
+        paint_changed(&mut m, 1);
+        assert!(!m.comparing(), "K кадров подряд изменились");
+        // Дальше снимок не делается: память пуста, пропуск невозможен.
+        paint_changed(&mut m, 1);
+        assert!(!m.is_valid());
+    }
+
+    #[test]
+    fn backoff_resumes_after_idle_invalidate_or_skip() {
+        let t = Instant::now();
+        // Пауза дольше секунды.
+        let mut m = PaintMemo::default();
+        m.tick(t);
+        paint_changed(&mut m, BACKOFF_AFTER);
+        assert!(!m.comparing());
+        m.tick(t + BACKOFF_IDLE / 2);
+        assert!(!m.comparing(), "короткая пауза не снимает отказ");
+        m.tick(t + BACKOFF_IDLE / 2 + BACKOFF_IDLE + Duration::from_millis(1));
+        assert!(m.comparing(), "после простоя сравнение возобновлено");
+        // invalidate.
+        let mut m = PaintMemo::default();
+        paint_changed(&mut m, BACKOFF_AFTER);
+        m.invalidate();
+        assert!(m.comparing());
+        // Пропуск.
+        let mut m = PaintMemo::default();
+        paint_changed(&mut m, BACKOFF_AFTER - 1);
+        m.note_skip();
+        paint_changed(&mut m, BACKOFF_AFTER - 1);
+        assert!(m.comparing(), "пропуск обнулил счётчик");
+    }
+
+    #[test]
+    fn buffer_is_reused_between_painted_frames() {
+        let mut m = PaintMemo::default();
+        let s: Vec<_> = (0..50).map(|i| rect(Color32::RED, i as f32)).collect();
+        m.begin_draw(&s, key());
+        let cap = m.shapes.capacity();
+        let ptr = m.shapes.as_ptr();
+        m.begin_draw(&s, key());
+        assert_eq!(m.shapes.capacity(), cap);
+        assert_eq!(m.shapes.as_ptr(), ptr, "тот же буфер");
     }
 
     #[test]
@@ -389,15 +515,20 @@ mod tests {
             shape: Shape::Vec(vec![cb.shape.clone()]),
         };
         // Снимок кадра с обратным вызовом не создаётся (прямой и вложенный).
-        assert!(Shown::capture(std::slice::from_ref(&cb), key()).is_none());
-        assert!(Shown::capture(std::slice::from_ref(&nested), key()).is_none());
+        for s in [&cb, &nested] {
+            let mut m = PaintMemo::default();
+            m.begin_draw(std::slice::from_ref(s), key());
+            m.presented(true);
+            assert!(!m.is_valid());
+        }
         // Даже если в памяти лежит обычный кадр, кадр с обратным вызовом рисуется.
         let m = shown(&[rect(Color32::RED, 0.0)]);
         assert!(!m.unchanged(std::slice::from_ref(&cb), key(), false));
         assert!(!m.unchanged(&[nested], key(), false));
         // И память после такого кадра пуста.
         let mut m = shown(&[rect(Color32::RED, 0.0)]);
-        m.presented(Shown::capture(&[cb], key()));
+        m.begin_draw(&[cb], key());
+        m.presented(true);
         assert!(!m.is_valid());
     }
 
@@ -414,9 +545,10 @@ mod tests {
     }
 
     #[test]
-    fn presented_none_leaves_memory_empty() {
-        let mut m = shown(&[rect(Color32::RED, 0.0)]);
-        m.presented(None);
+    fn not_presented_leaves_memory_empty() {
+        let mut m = PaintMemo::default();
+        m.begin_draw(&[rect(Color32::RED, 0.0)], key());
+        m.presented(false);
         assert!(!m.unchanged(&[rect(Color32::RED, 0.0)], key(), false));
     }
 

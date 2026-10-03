@@ -41,7 +41,7 @@ use winit::window::Window;
 
 use crate::config::{GpuConfig, GpuPower};
 use crate::info::{GpuInfo, GpuTier};
-use crate::memo::{FrameKey, PaintMemo, Shown};
+use crate::memo::{FrameKey, PaintMemo};
 
 /// Результат попытки получить текстуру поверхности.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -663,21 +663,36 @@ impl Render {
 
     /// Совпадает ли кадр с показанным (см. [`crate::memo`]). `true` — GPU не
     /// трогать. Дельта текстур должна быть пуста, иначе кадр не совпадает.
-    pub fn unchanged(&self, out: &egui::FullOutput, clear: egui::Color32) -> bool {
-        let textures_changed = !out.textures_delta.is_empty();
-        self.renderer.is_some()
-            && self.memo.unchanged(
-                &out.shapes,
-                self.key(out.pixels_per_point, clear),
-                textures_changed,
-            )
+    ///
+    /// Каждый вызов — проход UI в момент `now` (нужен паузе отказа от
+    /// сравнения, см. [`crate::memo::BACKOFF_AFTER`]).
+    pub fn unchanged(
+        &mut self,
+        ctx: &egui::Context,
+        out: &egui::FullOutput,
+        clear: egui::Color32,
+        now: Instant,
+    ) -> bool {
+        self.memo.tick(now);
+        if self.renderer.is_none() || !self.memo.comparing() {
+            return false;
+        }
+        let key = self.key(ctx, out.pixels_per_point, clear);
+        let same = self
+            .memo
+            .unchanged(&out.shapes, key, !out.textures_delta.is_empty());
+        if same {
+            self.memo.note_skip();
+        }
+        same
     }
 
-    fn key(&self, pixels_per_point: f32, clear: egui::Color32) -> FrameKey {
+    fn key(&self, ctx: &egui::Context, pixels_per_point: f32, clear: egui::Color32) -> FrameKey {
         FrameKey {
             pixels_per_point,
             size: [self.config.width, self.config.height],
             clear,
+            tessellation: ctx.tessellation_options(|o| *o),
         }
     }
 
@@ -698,6 +713,7 @@ impl Render {
     /// Порядок: дельты текстур → буферы → проход → `submit` → освобождение
     /// текстур (после `submit`, пока команды их ещё используют) →
     /// `pre_present_notify` → `present`. `TexturesDelta` гасится целиком.
+    /// `true` — кадр показан (`present` вызван).
     pub fn draw(
         &mut self,
         frame: wgpu::SurfaceTexture,
@@ -705,21 +721,22 @@ impl Render {
         out: egui::FullOutput,
         clear: egui::Color32,
         window: &Window,
-    ) {
+    ) -> bool {
         let egui::FullOutput {
             shapes,
             mut textures_delta,
             pixels_per_point,
             ..
         } = out;
-        // Пока кадр не показан, помнить о прежнем нельзя: любой выход отсюда
-        // оставляет память пустой.
-        self.memo.invalidate();
-        let pending = Shown::capture(&shapes, self.key(pixels_per_point, clear));
+        // Пока кадр не показан, помнить о прежнем нельзя: `begin_draw` сбрасывает
+        // память, а любой выход до `present` оставляет её пустой.
+        let key = self.key(ctx, pixels_per_point, clear);
         let Some(renderer) = self.renderer.as_mut() else {
+            self.memo.invalidate();
             textures_delta.clear();
-            return;
+            return false;
         };
+        self.memo.begin_draw(&shapes, key);
         let t0 = Instant::now();
         let jobs = {
             #[cfg(feature = "prof")]
@@ -800,8 +817,9 @@ impl Render {
             let _zone = prof_core::profile_scope!("present");
             self.queue.present(frame);
         }
-        self.memo.presented(pending);
+        self.memo.presented(true);
         self.last_gpu = t1.elapsed();
+        true
     }
 
     /// Явный порядок освобождения: рендерер → поверхность → ожидание GPU →

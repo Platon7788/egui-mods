@@ -11,6 +11,7 @@ use crate::app::{CloseDecision, HostApp};
 use crate::config::PacingConfig;
 use crate::ctl::{Command, Frame, WindowCtl, WindowState, map_viewport_command, normalize};
 use crate::info::{FrameCause, HostStats};
+use crate::memo::cause_invalidates;
 use crate::pacing::Pacer;
 use crate::wake::{Inbox, WakeState};
 
@@ -30,6 +31,10 @@ pub(crate) struct FrameOut {
     /// Сильнейшая причина этого прохода (хост по ней решает, годится ли
     /// показанный ранее кадр для сравнения).
     pub cause: FrameCause,
+    /// За время накопления запросов хоть одна причина требовала перерисовать
+    /// окно с нуля (`memo::cause_invalidates`), даже если сильнейшая причина
+    /// другая (`Focus`/`Input` затирают `OsRedraw`/`Show` при слиянии).
+    pub screen_dirty: bool,
 }
 
 /// Итог запроса закрытия.
@@ -59,6 +64,9 @@ pub(crate) struct Driver<A: HostApp> {
     due_cause: Option<FrameCause>,
     /// Принудительная причина (перерисовка по требованию ОС).
     forced_cause: Option<FrameCause>,
+    /// Липкий признак «показанному кадру верить нельзя»: взводится любой
+    /// причиной из `cause_invalidates`, потребляется в `frame()`.
+    screen_dirty: bool,
     /// Платформенный вывод фоновых запусков (буфер обмена, курсор и т. п.),
     /// который Host применяет после прохода (`take_platform_output`).
     platform_output: egui::PlatformOutput,
@@ -113,6 +121,7 @@ impl<A: HostApp> Driver<A> {
             pending_cause: None,
             due_cause: None,
             forced_cause: None,
+            screen_dirty: false,
             platform_output: egui::PlatformOutput::default(),
         }
     }
@@ -351,6 +360,7 @@ impl<A: HostApp> Driver<A> {
     pub fn note_cause(&mut self, cause: FrameCause) {
         if self.poisoned.is_none() && !self.pacer.is_not_painting() {
             self.pending_cause = FrameCause::merge(self.pending_cause, Some(cause));
+            self.screen_dirty |= cause_invalidates(cause);
         }
     }
 
@@ -358,12 +368,14 @@ impl<A: HostApp> Driver<A> {
     /// который рисуется прямо сейчас.
     pub fn force_cause(&mut self, cause: Option<FrameCause>) {
         self.forced_cause = cause;
+        self.screen_dirty |= cause.is_some_and(cause_invalidates);
     }
 
-    /// Кадр начат, но не состоялся (неудачный захват): расписание сдвигается
-    /// на пол темпа, причины сбрасываются.
-    pub fn abort_paint(&mut self, now: Instant) {
-        self.pacer.begin_paint(now);
+    /// Проход UI состоялся, а кадр нет (неудачный захват): причины
+    /// сбрасываются, расписание `end_paint` не трогается (повтор запрашивает
+    /// вызывающий через `request_frame(Retry)`). Повторный `begin_paint` здесь
+    /// стёр бы расписание продолжения и сдвинул привязку пола.
+    pub fn fail_paint(&mut self) {
         self.pending_cause = None;
         self.due_cause = None;
     }
@@ -383,6 +395,7 @@ impl<A: HostApp> Driver<A> {
         }
         self.pacer.begin_paint(now);
         let (due, pending) = (self.due_cause.take(), self.pending_cause.take());
+        let screen_dirty = std::mem::take(&mut self.screen_dirty);
         // Сильнейшая из причин: принудительной, срока и накопленных запросов
         // (ввод, пришедший к уже наступившему сроку, не должен прятаться за
         // `EguiRepaint`, а `OsRedraw` — за `Show`).
@@ -436,6 +449,7 @@ impl<A: HostApp> Driver<A> {
             output,
             commands,
             cause,
+            screen_dirty,
         })
     }
 
@@ -599,6 +613,59 @@ mod tests {
         assert_eq!(out.commands, vec![Command::SetTitle("b".into())]);
         assert_eq!(d.app().unwrap().saw_focus, Some(true));
         assert_eq!(d.stats().frames, 1);
+    }
+
+    fn dirty_after(causes: &[FrameCause], force: Option<FrameCause>) -> bool {
+        let (mut d, _tx, now) = driver(App::default());
+        let mut first = d.frame(egui::RawInput::default(), now).unwrap();
+        first.output.textures_delta.clear();
+        for &c in causes {
+            d.request_frame(c, now);
+        }
+        d.force_cause(force);
+        let mut out = d.frame(egui::RawInput::default(), now).unwrap();
+        out.output.textures_delta.clear();
+        let dirty = out.screen_dirty;
+        d.force_cause(None);
+        // Признак потребляется кадром.
+        let mut next = d.frame(egui::RawInput::default(), now).unwrap();
+        next.output.textures_delta.clear();
+        assert!(!next.screen_dirty, "потребляется в frame()");
+        dirty
+    }
+
+    #[test]
+    fn merged_cause_keeps_the_screen_invalidation() {
+        use FrameCause as C;
+        // Сильнейшая причина — Focus/Input, но OsRedraw/Show тоже были.
+        assert!(dirty_after(&[C::OsRedraw, C::Focus], None));
+        assert!(dirty_after(&[C::Focus, C::OsRedraw], None));
+        assert!(dirty_after(&[C::Input, C::Show], None));
+        assert!(dirty_after(&[C::Show, C::Input], None));
+        assert!(dirty_after(&[C::Input], Some(C::OsRedraw)));
+        assert!(dirty_after(&[C::Input, C::Retry], None));
+        // Без таких причин кадр не грязный.
+        assert!(!dirty_after(&[C::Focus, C::Input, C::Wake], None));
+        assert!(!dirty_after(&[], None));
+    }
+
+    #[test]
+    fn fail_paint_keeps_the_schedule_and_clears_causes() {
+        let (mut d, _tx, now) = driver(App::default());
+        let mut out = d.frame(egui::RawInput::default(), now).unwrap();
+        out.output.textures_delta.clear();
+        d.pacer().request(Duration::from_millis(50), now);
+        let before = d.pacer_ref().deadline();
+        d.request_frame(FrameCause::Input, now);
+        d.fail_paint();
+        // Продолжение, запрошенное в проходе, не стёрто (`begin_paint` стёр бы).
+        assert!(d.pacer_ref().deadline().is_some());
+        assert!(d.pacer_ref().deadline() <= before);
+        // Причины сброшены: следующий кадр без запроса идёт как `Other`.
+        d.request_frame(FrameCause::Retry, now);
+        let mut next = d.frame(egui::RawInput::default(), now).unwrap();
+        next.output.textures_delta.clear();
+        assert_eq!(next.cause, FrameCause::Retry);
     }
 
     #[test]

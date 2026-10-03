@@ -572,8 +572,12 @@ where
         // кадров, которые будут рисоваться (обоснование — в `render.rs`).
         if self.render.is_none() {
             out.output.textures_delta.clear();
-            // Кадр посчитан, а фазы остались от предыдущего: не агрегировать.
-            self.driver.stats_mut().phases_outlier = true;
+            // Кадр посчитан, но не показан: учёт `frames = presents +
+            // unchanged + skipped`. Фазы остались от предыдущего: не агрегировать.
+            let stats = self.driver.stats_mut();
+            stats.skipped += 1;
+            stats.drawn = false;
+            stats.phases_outlier = true;
         } else {
             self.draw_or_skip(now, fault, ui_time, &mut out);
         }
@@ -594,20 +598,23 @@ where
     /// Вторая половина `paint`: пропустить неизменный кадр либо захватить
     /// поверхность и нарисовать. `fault` — в этом проходе был сбой wgpu.
     fn draw_or_skip(&mut self, now: Instant, fault: bool, ui_time: Duration, out: &mut FrameOut) {
-        let Some(window) = self.window.clone() else {
+        let (Some(window), true) = (self.window.clone(), self.render.is_some()) else {
             out.output.textures_delta.clear();
+            let stats = self.driver.stats_mut();
+            stats.skipped += 1;
+            stats.drawn = false;
             return;
         };
         let Some(render) = self.render.as_mut() else {
             return;
         };
-        if cause_invalidates(out.cause) {
+        if out.screen_dirty || cause_invalidates(out.cause) {
             render.invalidate();
         }
 
         // Кадр, неотличимый от показанного: ни тесселяции, ни GPU. Платформенный
         // вывод, команды, расписание и причины обработаны как у нарисованного.
-        if render.unchanged(&out.output, self.clear) {
+        if render.unchanged(&self.ctx, &out.output, self.clear, now) {
             // Дельта пуста (иначе кадр не совпал бы); очистка — на случай
             // изменения контракта.
             out.output.textures_delta.clear();
@@ -649,10 +656,17 @@ where
 
         let output = std::mem::take(&mut out.output);
         let Some(render) = self.render.as_mut() else {
+            self.driver.stats_mut().skipped += 1;
             return;
         };
-        render.draw(tex, &self.ctx, output, self.clear, &window);
+        let presented = render.draw(tex, &self.ctx, output, self.clear, &window);
         let stats = self.driver.stats_mut();
+        if !presented {
+            stats.skipped += 1;
+            stats.drawn = false;
+            stats.phases_outlier = true;
+            return;
+        }
         stats.presents += 1;
         stats.drawn = true;
         stats.acquire = render.last_acquire;
@@ -719,7 +733,7 @@ where
         let dead = self.render.as_ref().is_some_and(Render::is_dead);
         let action = self.health.on_status_with(status, dead);
         self.driver.stats_mut().skipped += 1;
-        self.driver.abort_paint(now);
+        self.driver.fail_paint();
         match action {
             SurfaceAction::Draw | SurfaceAction::RetryNextSlot => {
                 self.driver.request_frame(FrameCause::Retry, now);
@@ -1081,7 +1095,12 @@ where
                 SysEvent::SessionUnlocked => self.locked = false,
                 SysEvent::DisplayOff => self.display_off = true,
                 SysEvent::DisplayOn => self.display_off = false,
-                SysEvent::DisplayChanged => self.sync_monitor(true),
+                SysEvent::DisplayChanged => {
+                    // Режим дисплея или композиция сменились: показанному
+                    // кадру не верим.
+                    self.invalidate_screen();
+                    self.sync_monitor(true);
+                }
             }
         }
         let was_hidden = self.session_hidden;
@@ -1233,6 +1252,12 @@ where
                 // Не наш запрос — перерисовка по требованию ОС: она выводит
                 // из `Broken`; наш собственный запрос — нет.
                 let ours = std::mem::take(&mut self.redraw_ours);
+                // Перерисовка по требованию ОС: показанному кадру не верим.
+                // (`WM_PAINT`, слившийся с нашим запросом, winit отличить не
+                // даёт: такой кадр считается нашим.)
+                if !ours {
+                    self.invalidate_screen();
+                }
                 if ours {
                     self.driver.pacer().set_broken(false, now);
                 } else {

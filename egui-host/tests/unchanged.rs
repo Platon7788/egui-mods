@@ -86,6 +86,11 @@ fn identical_frames_skip_the_gpu() {
         "показано немного: presents={}",
         before.presents
     );
+    assert_eq!(
+        after.frames,
+        after.presents + after.unchanged + after.skipped,
+        "инвариант frames = presents + unchanged + skipped"
+    );
     assert_eq!(after.skipped, 0, "ошибок поверхности нет");
     assert!(
         after.presents > before.presents,
