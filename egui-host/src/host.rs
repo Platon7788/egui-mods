@@ -60,7 +60,7 @@ pub enum HostError<A = ()> {
         /// Текст паники.
         message: String,
         /// Приложение после выхода.
-        app: Option<A>,
+        app: Option<Box<A>>,
     },
     /// Второй `Host::new` в одном процессе.
     AlreadyRan,
@@ -196,11 +196,17 @@ impl<M: Send + 'static> Host<M> {
     /// кадра; сообщения и пробуждения, пришедшие раньше, доставляются сразу
     /// после него. Возвращает приложение после `on_exit`.
     ///
+    /// Приложение лежит в `Box` с момента, как `create` вернул значение:
+    /// хост не перекладывает `A` по стеку, а возвращаемый `Box<A>` не
+    /// заставляет вызывающего держать `A` в кадре `main`. Приложению любого
+    /// размера не нужен большой стек (кроме самого `create`: он возвращает `A`
+    /// по значению, и этот кадр за вызывающим).
+    ///
     /// # Errors
     /// `HostError::Boot` — окно, GPU или паника в `create`;
     /// `HostError::Panicked` — паника в приложении (окно закрыто, `on_exit`
     /// отработал).
-    pub fn run<A, F>(self, config: HostConfig, create: F) -> Result<A, HostError<A>>
+    pub fn run<A, F>(self, config: HostConfig, create: F) -> Result<Box<A>, HostError<A>>
     where
         A: HostApp<Msg = M>,
         F: FnOnce(&CreationContext<'_, M>) -> A,
@@ -327,7 +333,7 @@ struct Runner<A: HostApp, F> {
     shown: bool,
     boot_error: Option<String>,
     /// Приложение после `driver.exit()`.
-    app: Option<A>,
+    app: Option<Box<A>>,
     probe: TimerProbe,
     /// Мы вызвали `request_redraw` и ждём `RedrawRequested`.
     redraw_ours: bool,
@@ -426,7 +432,7 @@ where
             .create
             .take()
             .ok_or_else(|| "create уже вызывался".to_owned())?;
-        let app = catch_unwind(AssertUnwindSafe(|| create(&cc)))
+        let app = catch_unwind(AssertUnwindSafe(|| Box::new(create(&cc))))
             .map_err(|p| format!("паника в create: {}", panic_message(p.as_ref())))?;
         let cmds = self.driver.set_app(app, Instant::now());
         self.apply(el, cmds);
@@ -1545,7 +1551,7 @@ mod tests {
         assert!(boot.to_string().contains("нет GPU"));
         let p: HostError<u8> = HostError::Panicked {
             message: "boom".into(),
-            app: Some(1),
+            app: Some(Box::new(1)),
         };
         assert!(p.to_string().contains("boom"));
         assert!(HostError::<()>::AlreadyRan.to_string().contains("Host"));

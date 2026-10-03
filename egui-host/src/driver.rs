@@ -40,7 +40,7 @@ pub(crate) enum CloseOutcome {
 /// Ядро цикла: приложение, темп кадров, пробуждения.
 pub(crate) struct Driver<A: HostApp> {
     ctx: egui::Context,
-    app: Option<A>,
+    app: Option<Box<A>>,
     pacer: Pacer,
     wake: Arc<WakeState>,
     inbox: Inbox<A::Msg>,
@@ -134,7 +134,7 @@ impl<A: HostApp> Driver<A> {
     }
 
     /// Ставит приложение и доставляет сообщения, пришедшие до его создания.
-    pub fn set_app(&mut self, app: A, now: Instant) -> Vec<Command> {
+    pub fn set_app(&mut self, app: Box<A>, now: Instant) -> Vec<Command> {
         self.app = Some(app);
         let cmds = self.deliver();
         self.pacer.request(Duration::ZERO, now);
@@ -452,7 +452,7 @@ impl<A: HostApp> Driver<A> {
     }
 
     /// Выход: закрывает канал пробуждений, зовёт `on_exit`, возвращает приложение.
-    pub fn exit(&mut self) -> Option<A> {
+    pub fn exit(&mut self) -> Option<Box<A>> {
         self.wake.close();
         if let Some(app) = self.app.as_mut() {
             if let Err(msg) = guarded(|| app.on_exit()) {
@@ -481,7 +481,7 @@ impl<A: HostApp> Driver<A> {
     /// Приложение (для `Harness::app`).
     #[cfg(any(test, feature = "testing"))]
     pub fn app(&self) -> Option<&A> {
-        self.app.as_ref()
+        self.app.as_deref()
     }
 }
 
@@ -570,7 +570,7 @@ mod tests {
             &PacingConfig::default(),
         );
         let now = Instant::now();
-        d.set_app(app, now);
+        d.set_app(Box::new(app), now);
         (d, tx, now)
     }
 

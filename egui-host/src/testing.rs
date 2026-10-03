@@ -41,7 +41,7 @@ impl<A: HostApp> HarnessBuilder<A> {
         // Тот же обратный вызов, что ставит `Host::run`: поток, собравший
         // `Harness`, считается потоком цикла.
         install_repaint_callback(&ctx, &self.wake);
-        let app = create(&ctx, waker(&self.wake), self.sender.clone());
+        let app = Box::new(create(&ctx, waker(&self.wake), self.sender.clone()));
         let driver = Driver::new(
             ctx,
             Arc::clone(&self.wake),
