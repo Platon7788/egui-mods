@@ -522,3 +522,38 @@ fn input_after_a_pending_egui_repaint_counts_as_input() {
     let after = h.stats().frames_by_cause;
     assert_eq!(after.input, before.input + 1, "кадр ввода: {after:?}");
 }
+
+#[test] // 12d: пробуждение до создания приложения не глушит кадры
+fn early_wake_before_create_keeps_the_animation_running() {
+    let mut h = Harness::<Probe>::early(|w, _| {
+        w.wake();
+        w.wake_after(Duration::from_millis(100));
+    })
+    .create(|_, _, _| Probe {
+        anim: Some(Duration::ZERO),
+        ..Probe::default()
+    });
+    h.advance(S);
+    let f = h.frames();
+    assert!(f > 30, "анимация идёт после раннего пробуждения: {f}");
+    h.advance(S);
+    assert!(h.frames() > f + 30, "и дальше: {} -> {}", f, h.frames());
+    // Поздние пробуждения по-прежнему доходят.
+    let w = h.waker();
+    w.wake();
+    h.advance(Duration::from_millis(50));
+    assert!(h.stats().wakes >= 2, "wakes = {}", h.stats().wakes);
+}
+
+#[test] // 12d: раннее пробуждение скрытого окна — фоновая работа, затем обычная жизнь
+fn early_wake_then_hide_runs_background_and_later_wakes_work() {
+    let mut h = Harness::<Probe>::early(|w, _| w.wake()).create(|_, _, _| Probe::default());
+    h.advance(S);
+    h.minimize(true);
+    h.waker().wake();
+    h.advance(Duration::from_millis(50));
+    assert_eq!(h.app().bg, 1, "фон после раннего и позднего пробуждений");
+    h.waker().wake();
+    h.advance(Duration::from_millis(50));
+    assert_eq!(h.app().bg, 2, "каждое новое пробуждение доходит");
+}
