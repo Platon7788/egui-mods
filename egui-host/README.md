@@ -217,6 +217,10 @@ let config = HostConfig::new("App")
   спрятано командой `hide_to_tray()`.
 - Меню: «Показать» / «Выход» (подписи — `TrayConfig` или `set_tray_labels`).
   События меню с чужими id отбрасываются.
+- «Выход» по умолчанию (`quit_confirms: true`) восстанавливает окно и
+  спрашивает `on_close_requested`. `TrayConfig::quit_confirms(false)` — выход
+  сразу, без показа окна и без `on_close_requested` (`on_exit` вызывается,
+  порядок выхода обычный).
 - **Хост владеет процессными обработчиками** `TrayIconEvent` и `MenuEvent`
   (`OnceCell` в `tray-icon` / `muda`). Приложение **не должно** ставить свои
   обработчики, опрашивать `receiver()` и создавать собственные значки и меню
@@ -305,7 +309,10 @@ cargo run -p egui-host --release --all-features --example demo -- [опции]
 `tessellate`, `gpu` (внутри — `textures`, `buffers`, `encode`, `submit`,
 `present`), в цикле — `wake` и `background`. Разбор: `prof stats FILE`
 (`prof-cli` из useful-lib); имена `textures` и `platform_output` встречаются
-дважды (разные места вызова), складывайте по имени.
+дважды (разные места вызова), складывайте по имени. Зона `acquire` в записи
+относится к ПРЕДЫДУЩЕМУ кадру: метка кадра ставится после захвата текстуры
+(неудачный захват кадра не создаёт), а в prof-core нет зон с явными
+временными метками, чтобы приписать её своему кадру.
 
 ```text
 cargo run -p egui-host --example demo --release --features prof -- --scenario anim --seconds 5 --prof a.prof

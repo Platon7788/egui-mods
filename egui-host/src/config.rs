@@ -187,6 +187,10 @@ pub struct TrayConfig {
     pub restore_label: String,
     /// Подпись пункта меню «выход».
     pub quit_label: String,
+    /// Пункт «Выход» трея: `true` (по умолчанию) — окно восстанавливается и
+    /// решает `HostApp::on_close_requested`; `false` — выход сразу, без показа
+    /// окна и без `on_close_requested` (`on_exit` при этом вызывается).
+    pub quit_confirms: bool,
 }
 
 impl TrayConfig {
@@ -198,7 +202,15 @@ impl TrayConfig {
             tooltip: tooltip.into(),
             restore_label: "Показать".into(),
             quit_label: "Выход".into(),
+            quit_confirms: true,
         }
+    }
+
+    /// Задаёт [`TrayConfig::quit_confirms`].
+    #[must_use]
+    pub fn quit_confirms(mut self, v: bool) -> Self {
+        self.quit_confirms = v;
+        self
     }
 }
 

@@ -41,6 +41,8 @@
 
 Чек-лист E-NxT:
 
+- [ ] трей: «Выход» завершает работу сразу — `TrayConfig::new(..).quit_confirms(false)`
+      (по умолчанию окно восстанавливается и спрашивает `on_close_requested`);
 - [ ] удалить `set_event_handler`-код из `crates/shell/src/tray.rs` и всё,
       что читает события трея;
 - [ ] удалить `event_loop.rs`, `gpu.rs`, `pacing.rs`, `chrome/`;

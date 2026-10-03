@@ -447,6 +447,20 @@ where
         }
     }
 
+    /// Выход из цикла: `el.exit()` плюс пробуждение через прокси.
+    ///
+    /// winit 0.30 на Windows читает код выхода (`exit_code()`) только после
+    /// обработки сообщения: `loop { wait_for_messages(None); if
+    /// exit_code().is_some() { break } dispatch_peeked_messages(); ... }`
+    /// (winit-0.30.13 platform_impl/windows/event_loop.rs:269-282). `exit()`
+    /// из `about_to_wait` (фоновая работа скрытого окна) оставил бы цикл
+    /// спать в `GetMessage` до постороннего сообщения. Событие `Sys` будит
+    /// цикл; ошибка отправки (цикл уже закрыт) безвредна.
+    fn exit_loop(&self, el: &ActiveEventLoop) {
+        el.exit();
+        post(&self.proxy, HostEvent::Sys);
+    }
+
     /// Освобождает всё в порядке выхода (идемпотентно): скрыть окно →
     /// `driver.exit()` (закрывает `Sender`, зовёт `on_exit`) → трей →
     /// `SysWatch` → GPU → окно.
@@ -591,6 +605,8 @@ where
             None => {
                 out.output.textures_delta.clear();
                 drop(tex);
+                // Кадр посчитан, а фазы остались от предыдущего: не агрегировать.
+                self.driver.stats_mut().phases_outlier = true;
             }
         }
 
@@ -807,7 +823,7 @@ where
                 Command::SetTrayLabels { restore, quit } => self.set_tray_labels(restore, quit),
                 Command::Close => win32::close_self(self.hwnd),
                 Command::Exit => {
-                    el.exit();
+                    self.exit_loop(el);
                     // Остальные команды пачки после выхода не исполняются.
                     break;
                 }
@@ -953,10 +969,17 @@ where
         if !self.tray.as_ref().is_some_and(Tray::accepts_events) {
             return;
         }
-        self.apply(el, vec![Command::Restore]);
-        if ev == TrayEvent::Quit {
-            // Подтверждение выхода должно быть видно: окно уже восстановлено.
-            self.request_close(el);
+        let quit_confirms = self.config.tray.as_ref().is_none_or(|t| t.quit_confirms);
+        match tray_action(ev, quit_confirms) {
+            TrayAction::Restore => self.apply(el, vec![Command::Restore]),
+            TrayAction::ConfirmQuit => {
+                self.apply(el, vec![Command::Restore]);
+                // Подтверждение выхода должно быть видно: окно уже восстановлено.
+                self.request_close(el);
+            }
+            // Без показа окна и без `on_close_requested`; `on_exit` зовёт
+            // `teardown` в обычном порядке выхода.
+            TrayAction::QuitNow => self.exit_loop(el),
         }
     }
 
@@ -965,7 +988,7 @@ where
     /// Запрос закрытия: приложение решает, закрыть или отложить.
     fn request_close(&mut self, el: &ActiveEventLoop) {
         match self.driver.close_requested() {
-            CloseOutcome::Close => el.exit(),
+            CloseOutcome::Close => self.exit_loop(el),
             CloseOutcome::Pending(cmds) => {
                 self.apply(el, cmds);
                 self.driver.request_frame(FrameCause::Show, Instant::now());
@@ -1059,7 +1082,7 @@ where
         self.started = true;
         if let Err(e) = self.boot(el) {
             self.boot_error = Some(e);
-            el.exit();
+            self.exit_loop(el);
             return;
         }
         // Невидимое окно `RedrawRequested` на Windows не получает
@@ -1101,7 +1124,7 @@ where
         // обрабатывает: egui после паники остаётся посреди прохода.
         if self.driver.poisoned().is_some() {
             if matches!(event, WindowEvent::CloseRequested) {
-                el.exit();
+                self.exit_loop(el);
             }
             return;
         }
@@ -1230,6 +1253,26 @@ fn proves_session_live(e: &WindowEvent, last_cursor: Option<PhysicalPosition<f64
         | WindowEvent::Focused(true) => true,
         WindowEvent::CursorMoved { position, .. } => last_cursor != Some(*position),
         _ => false,
+    }
+}
+
+/// Что делать с событием трея.
+#[cfg(feature = "tray")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrayAction {
+    Restore,
+    /// Восстановить окно и спросить `on_close_requested`.
+    ConfirmQuit,
+    /// Выйти сразу.
+    QuitNow,
+}
+
+#[cfg(feature = "tray")]
+fn tray_action(ev: TrayEvent, quit_confirms: bool) -> TrayAction {
+    match (ev, quit_confirms) {
+        (TrayEvent::Restore, _) => TrayAction::Restore,
+        (TrayEvent::Quit, true) => TrayAction::ConfirmQuit,
+        (TrayEvent::Quit, false) => TrayAction::QuitNow,
     }
 }
 
@@ -1432,6 +1475,26 @@ mod tests {
         assert!(
             !show_after_first_paint(false, true),
             "после exit() из первого кадра окно не показывается"
+        );
+    }
+
+    #[cfg(feature = "tray")]
+    #[test]
+    fn tray_quit_follows_quit_confirms() {
+        assert_eq!(
+            tray_action(TrayEvent::Quit, true),
+            TrayAction::ConfirmQuit,
+            "по умолчанию: Restore и on_close_requested"
+        );
+        assert_eq!(tray_action(TrayEvent::Quit, false), TrayAction::QuitNow);
+        for c in [true, false] {
+            assert_eq!(tray_action(TrayEvent::Restore, c), TrayAction::Restore);
+        }
+        assert!(crate::config::TrayConfig::new(crate::config::TrayMode::Always, "x").quit_confirms);
+        assert!(
+            !crate::config::TrayConfig::new(crate::config::TrayMode::Always, "x")
+                .quit_confirms(false)
+                .quit_confirms
         );
     }
 

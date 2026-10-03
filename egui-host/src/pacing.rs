@@ -851,6 +851,28 @@ mod tests {
     }
 
     #[test]
+    fn wake_just_under_half_floor_late_keeps_the_anchor() {
+        let t = Instant::now();
+        let mut p = painted(t);
+        p.set_focused(false, t);
+        let floor = p.floor();
+        p.end_paint(Duration::ZERO, None, t);
+        // Срок = t + floor; пробуждение на floor/2 - 1 мс позже срока.
+        let due = t + floor;
+        let now = due + floor / 2 - MS;
+        assert!(p.take_due(now));
+        p.begin_paint(now);
+        p.end_paint(Duration::ZERO, None, now);
+        assert_eq!(
+            p.deadline(),
+            Some(due + floor),
+            "привязка к сроку сохранена"
+        );
+        let next = p.deadline().unwrap();
+        assert!(next - now >= floor / 2, "{:?}", next - now);
+    }
+
+    #[test]
     fn direct_paint_anchors_at_now() {
         let t = Instant::now();
         let mut p = painted(t);
