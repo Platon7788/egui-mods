@@ -98,6 +98,19 @@ impl SurfaceHealth {
         }
     }
 
+    /// Как [`Self::on_status`], но с учётом «устройство мертво» (потеряно или
+    /// не пересоздалось): любой сбой — сразу `RecreateDevice`, без лестницы
+    /// `RecreateSurface` на заведомо негодном устройстве. Бюджет пересозданий
+    /// тот же: после [`MAX_RECREATIONS`] — `Broken`, а внешнее событие окна
+    /// (`reset`) открывает его заново.
+    pub fn on_status_with(&mut self, s: SurfaceStatus, device_dead: bool) -> SurfaceAction {
+        if device_dead && s != SurfaceStatus::Ok {
+            self.lost_in_row = 0;
+            return self.recreate_or_break();
+        }
+        self.on_status(s)
+    }
+
     /// Сообщение wgpu о потере устройства. Устройство пересоздаётся ВСЕГДА
     /// (счёт обычных сбоев на это решение не влияет: иначе два `Timeout`
     /// перед потерей привели бы к `Broken` без пересоздания); повторы без
@@ -138,6 +151,13 @@ pub(crate) fn status_of(t: &wgpu::CurrentSurfaceTexture) -> SurfaceStatus {
         C::Lost => SurfaceStatus::Lost,
         C::Validation => SurfaceStatus::Other,
     }
+}
+
+/// Статус, которым `acquire` отвечает, не трогая поверхность: устройство
+/// мертво или поверхности нет (пересоздание не довели до конца). `Lost` ведёт
+/// `SurfaceHealth` к `RecreateDevice`, а не к бесконечным повторам.
+fn forced_status(device_dead: bool, has_surface: bool) -> Option<SurfaceStatus> {
+    (device_dead || !has_surface).then_some(SurfaceStatus::Lost)
 }
 
 /// Порядок попыток выбора адаптера: `(force_fallback_adapter, класс)`.
@@ -356,7 +376,7 @@ fn configure_gpu(
     let ai = a.adapter.get_info();
     let info = GpuInfo {
         backend: backend_name(ai.backend),
-        adapter: ai.name,
+        adapter: ai.name.into(),
         tier: a.tier,
         init: a.start.elapsed(),
     };
@@ -387,6 +407,9 @@ pub(crate) struct Render {
     renderer: Option<egui_wgpu::Renderer>,
     flags: Flags,
     info: GpuInfo,
+    /// Устройство потеряно или не пересоздалось: держится, пока
+    /// `RecreateDevice` не удастся (см. [`forced_status`]).
+    dead: AtomicBool,
     /// Длительность тесселяции последнего кадра.
     pub(crate) last_tess: Duration,
     /// Длительность GPU-фазы (буферы, проход, submit, present) последнего кадра.
@@ -426,6 +449,7 @@ impl Render {
                 renderer: Some(renderer),
                 flags,
                 info: info.clone(),
+                dead: AtomicBool::new(false),
                 last_tess: Duration::ZERO,
                 last_gpu: Duration::ZERO,
                 last_acquire: Duration::ZERO,
@@ -448,7 +472,18 @@ impl Render {
     /// Было ли с прошлого вызова потеряно устройство. Хост отвечает
     /// `recover(RecreateDevice)`.
     pub fn take_lost(&self) -> bool {
-        self.flags.lost.swap(false, Ordering::AcqRel)
+        let lost = self.flags.lost.swap(false, Ordering::AcqRel);
+        if lost {
+            // Флаг потери разовый, а само устройство мертво, пока его не
+            // пересоздали: запоминаем это отдельно.
+            self.dead.store(true, Ordering::Release);
+        }
+        lost
+    }
+
+    /// Устройство мертво (потеряно или не пересоздалось).
+    pub fn is_dead(&self) -> bool {
+        self.dead.load(Ordering::Acquire)
     }
 
     /// Меняет размер поверхности. `true` — размер действительно изменился.
@@ -472,8 +507,11 @@ impl Render {
 
     /// Берёт текстуру поверхности или сообщает статус.
     pub fn acquire(&mut self) -> Result<wgpu::SurfaceTexture, SurfaceStatus> {
+        if let Some(status) = forced_status(self.is_dead(), self.surface.is_some()) {
+            return Err(status);
+        }
         let Some(surface) = &self.surface else {
-            return Err(SurfaceStatus::Other);
+            return Err(SurfaceStatus::Lost);
         };
         let t0 = Instant::now();
         let got = surface.get_current_texture();
@@ -521,35 +559,42 @@ impl Render {
                 Ok(())
             }
             SurfaceAction::RecreateDevice => {
-                let size = (self.config.width, self.config.height);
-                let (core, a) = acquire_gpu(&self.window, &self.gpu, self.transparent)?;
-                // Новое готово — освобождаем старое.
-                self.renderer = None;
-                self.surface = None;
-                if let Err(e) = self.device.poll(wgpu::PollType::wait_indefinitely()) {
-                    tracing::debug!("poll перед пересозданием: {e}");
-                }
-                let Core {
-                    instance,
-                    device,
-                    queue,
-                    flags,
-                } = core;
-                // Очередь раньше устройства; старые объекты освобождаются здесь.
-                self.queue = queue;
-                self.device = device;
-                self.instance = instance;
-                self.flags = flags;
-                let (config, renderer, info) =
-                    configure_gpu(&a, &self.device, self.transparent, size)?;
-                self.surface = Some(a.surface);
-                self.config = config;
-                self.renderer = Some(renderer);
-                self.info = info;
-                Ok(())
+                let r = self.recreate_device();
+                // Пока пересоздание не удалось, устройство считается мёртвым:
+                // следующий `acquire` снова приведёт к `RecreateDevice`.
+                self.dead.store(r.is_err(), Ordering::Release);
+                r
             }
             _ => Ok(()),
         }
+    }
+
+    fn recreate_device(&mut self) -> Result<(), String> {
+        let size = (self.config.width, self.config.height);
+        let (core, a) = acquire_gpu(&self.window, &self.gpu, self.transparent)?;
+        // Новое готово — освобождаем старое.
+        self.renderer = None;
+        self.surface = None;
+        if let Err(e) = self.device.poll(wgpu::PollType::wait_indefinitely()) {
+            tracing::debug!("poll перед пересозданием: {e}");
+        }
+        let Core {
+            instance,
+            device,
+            queue,
+            flags,
+        } = core;
+        // Очередь раньше устройства; старые объекты освобождаются здесь.
+        self.queue = queue;
+        self.device = device;
+        self.instance = instance;
+        self.flags = flags;
+        let (config, renderer, info) = configure_gpu(&a, &self.device, self.transparent, size)?;
+        self.surface = Some(a.surface);
+        self.config = config;
+        self.renderer = Some(renderer);
+        self.info = info;
+        Ok(())
     }
 
     /// Заново загружает атлас шрифтов egui в новый рендерер (после
@@ -819,6 +864,49 @@ mod tests {
         h.reset();
         assert_eq!(h.on_status(S::Lost), RecreateSurface);
         assert_eq!(h.on_status(S::Lost), RecreateDevice);
+    }
+
+    #[test]
+    fn forced_status_is_lost_when_dead_or_surfaceless() {
+        assert_eq!(forced_status(false, true), None);
+        assert_eq!(forced_status(true, true), Some(S::Lost));
+        assert_eq!(forced_status(false, false), Some(S::Lost));
+        assert_eq!(forced_status(true, false), Some(S::Lost));
+    }
+
+    #[test]
+    fn dead_device_escalates_to_recreate_on_the_first_failure() {
+        let mut h = SurfaceHealth::new();
+        // Любой статус, не только `Lost`: сразу на пересоздание устройства.
+        assert_eq!(h.on_status_with(S::Other, true), RecreateDevice);
+        assert_eq!(h.on_status_with(S::Lost, true), RecreateDevice);
+        // Бюджет исчерпан — Broken, а не вечный цикл.
+        assert_eq!(h.on_status_with(S::Lost, true), Broken);
+    }
+
+    #[test]
+    fn broken_after_failed_recreations_retries_after_an_external_reset() {
+        let mut h = SurfaceHealth::new();
+        // Сценарий I2: пересоздание устройства не удаётся, устройство мертво.
+        let mut steps = Vec::new();
+        for _ in 0..3 {
+            steps.push(h.on_status_with(S::Lost, true));
+        }
+        assert_eq!(steps, vec![RecreateDevice, RecreateDevice, Broken]);
+        // Внешнее событие окна выводит из Broken: первая же неудача снова
+        // ведёт к пересозданию устройства (а не к `Other` x3 -> Broken).
+        h.reset();
+        assert_eq!(h.on_status_with(S::Lost, true), RecreateDevice);
+        // Удачный захват на живом устройстве возвращает обычную лестницу.
+        assert_eq!(h.on_status_with(S::Ok, false), Draw);
+        assert_eq!(h.on_status_with(S::Timeout, false), RetryNextSlot);
+    }
+
+    #[test]
+    fn live_device_keeps_the_ordinary_ladder() {
+        let mut h = SurfaceHealth::new();
+        assert_eq!(h.on_status_with(S::Lost, false), RecreateSurface);
+        assert_eq!(h.on_status_with(S::Outdated, false), Reconfigure);
     }
 
     #[test]

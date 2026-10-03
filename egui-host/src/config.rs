@@ -99,8 +99,13 @@ impl Icon {
 /// Оформление окна без системных декораций.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChromeConfig {
+    /// Системная тень вокруг окна без декораций (DWM). У прозрачного окна
+    /// (`HostConfig::transparent`) не включается: тень, если нужна, рисует
+    /// приложение.
     pub shadow: bool,
+    /// Тёмный режим системных элементов окна (`DWMWA_USE_IMMERSIVE_DARK_MODE`).
     pub dark_mode: bool,
+    /// Скруглённые углы окна Windows 11 (`DWMWCP_ROUND`).
     pub round_corners: bool,
 }
 
@@ -132,13 +137,16 @@ impl Default for PacingConfig {
 /// Предпочтение при выборе адаптера.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GpuPower {
+    /// Предпочесть энергоэффективный адаптер (встроенный GPU).
     LowPower,
+    /// Предпочесть производительный адаптер (дискретный GPU).
     HighPerformance,
 }
 
 /// Настройки GPU.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GpuConfig {
+    /// Предпочтение при выборе адаптера.
     pub power: GpuPower,
     /// Разрешить программный WARP, если нет аппаратного адаптера.
     pub allow_warp: bool,
@@ -156,7 +164,9 @@ impl Default for GpuConfig {
 /// Когда показывать значок в трее.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayMode {
+    /// Значок живёт всё время работы хоста.
     Always,
+    /// Значок создаётся, когда окно прячется в трей, и удаляется при показе.
     OnHide,
 }
 
@@ -169,9 +179,13 @@ pub enum TrayMode {
 /// фиксирует обработчик как `None`. События меню с чужими id отбрасываются.
 #[derive(Debug, Clone)]
 pub struct TrayConfig {
+    /// Когда показывать значок.
     pub mode: TrayMode,
+    /// Подсказка при наведении на значок.
     pub tooltip: String,
+    /// Подпись пункта меню «показать окно».
     pub restore_label: String,
+    /// Подпись пункта меню «выход».
     pub quit_label: String,
 }
 
@@ -197,7 +211,8 @@ pub struct HostConfig {
     pub icon: Option<Icon>,
     /// Начальный размер клиентской области, логические пиксели.
     pub size: egui::Vec2,
-    /// Минимальный размер окна, логические пиксели.
+    /// Минимальный размер клиентской области (`min_inner_size`), логические
+    /// пиксели.
     pub min_size: Option<egui::Vec2>,
     /// Можно ли менять размер окна.
     pub resizable: bool,
@@ -235,56 +250,67 @@ impl HostConfig {
         }
     }
 
+    /// Задаёт заголовок окна.
     #[must_use]
     pub fn title(mut self, v: impl Into<String>) -> Self {
         self.title = v.into();
         self
     }
+    /// Задаёт иконку окна и трея.
     #[must_use]
     pub fn icon(mut self, v: Icon) -> Self {
         self.icon = Some(v);
         self
     }
+    /// Задаёт начальный размер клиентской области (логические пиксели).
     #[must_use]
     pub fn size(mut self, v: egui::Vec2) -> Self {
         self.size = v;
         self
     }
+    /// Задаёт минимальный размер клиентской области (логические пиксели).
     #[must_use]
     pub fn min_size(mut self, v: egui::Vec2) -> Self {
         self.min_size = Some(v);
         self
     }
+    /// Разрешает или запрещает менять размер окна.
     #[must_use]
     pub fn resizable(mut self, v: bool) -> Self {
         self.resizable = v;
         self
     }
+    /// Включает прозрачный фон окна (презентация через DirectComposition).
     #[must_use]
     pub fn transparent(mut self, v: bool) -> Self {
         self.transparent = v;
         self
     }
+    /// Задаёт цвет очистки кадра.
     #[must_use]
     pub fn clear_color(mut self, v: egui::Color32) -> Self {
         self.clear_color = v;
         self
     }
+    /// Задаёт оформление рамки.
     #[must_use]
     pub fn chrome(mut self, v: ChromeConfig) -> Self {
         self.chrome = v;
         self
     }
+    /// Включает трей с заданными настройками.
     #[must_use]
     pub fn tray(mut self, v: TrayConfig) -> Self {
         self.tray = Some(v);
         self
     }
+    /// Задаёт темп кадров.
     #[must_use]
     pub fn pacing(mut self, v: PacingConfig) -> Self {
         self.pacing = v;
         self
     }
+    /// Задаёт настройки GPU.
     #[must_use]
     pub fn gpu(mut self, v: GpuConfig) -> Self {
         self.gpu = v;

@@ -100,6 +100,13 @@ impl Pacer {
         }
     }
 
+    /// Рендер помечен неисправным (даже если окно сейчас скрыто и presence —
+    /// `Hidden`).
+    #[must_use]
+    pub fn is_broken(&self) -> bool {
+        self.broken
+    }
+
     /// Окно скрыто (`Hidden`).
     #[must_use]
     pub fn is_hidden(&self) -> bool {
@@ -229,7 +236,8 @@ impl Pacer {
     }
 
     /// Абсолютный срок, выданный `wake_after`. Видимое окно получает кадр в
-    /// этот момент; срок живёт в слоте `deferred`, поэтому при скрытии он
+    /// этот момент, но не раньше пола темпа (`floor`, применяется при чтении
+    /// срока, см. `deferred_due_at`); срок живёт в слоте `deferred`, поэтому при скрытии он
     /// переходит в фоновую работу, а при показе снова становится кадром.
     /// Скрытое окно кладёт срок сразу в `bg_at`. Сливается с более ранним.
     pub fn request_deadline(&mut self, at: Instant) {
@@ -261,7 +269,7 @@ impl Pacer {
         self.redraw_at = None;
         // Отложенный срок — абсолютный: уже наступивший покрывается этим
         // кадром, будущий остаётся как есть (take_due выдаёт его в свой час,
-        // темп держит сам срок, а не пол).
+        // не раньше пола: пол применяет `deferred_due_at`).
         if self.deferred.is_some_and(|d| d <= now) {
             self.deferred = None;
         }
@@ -547,6 +555,22 @@ mod tests {
         p.set_minimized(false, shown);
         assert_eq!(p.deadline(), Some(shown.max(t + p.floor())));
         assert!(!p.take_background_due(t + Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn is_broken_reports_the_flag_even_when_hidden() {
+        let t = Instant::now();
+        let mut p = painted(t);
+        assert!(!p.is_broken());
+        p.set_broken(true, t);
+        p.set_minimized(true, t);
+        assert_eq!(p.presence(), Presence::Hidden);
+        assert!(
+            p.is_broken(),
+            "выход из Broken должен видеть и скрытое окно"
+        );
+        p.set_broken(false, t);
+        assert!(!p.is_broken());
     }
 
     #[test]

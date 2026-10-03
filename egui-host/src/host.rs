@@ -596,7 +596,11 @@ where
     /// Неудача `acquire`: действие по `SurfaceHealth`; повтор — в следующем
     /// слоте (`begin_paint` взводит пол темпа, мгновенных повторов нет).
     fn on_acquire_failure(&mut self, status: SurfaceStatus, now: Instant) {
-        let action = self.health.on_status(status);
+        // Мёртвое устройство (потеряно или не пересоздалось) сразу ведёт к
+        // `RecreateDevice`: иначе после неудачного пересоздания окно оставалось
+        // бы пустым до исчерпания лестницы на негодном устройстве.
+        let dead = self.render.as_ref().is_some_and(Render::is_dead);
+        let action = self.health.on_status_with(status, dead);
         self.driver.stats_mut().skipped += 1;
         self.driver.abort_paint(now);
         match action {
@@ -651,6 +655,18 @@ where
         self.driver.device_lost();
         self.driver.request_frame(FrameCause::Retry, now);
         true
+    }
+
+    /// Внешнее событие окна (ввод, фокус, размер, перерисовка ОС) выводит из
+    /// `Broken`: счётчики сбоев сбрасываются, и восстановление идёт заново по
+    /// всей лестнице. Вне `Broken` счётчики не трогаются: иначе поток
+    /// `Resized` при перетаскивании края окна вечно держал бы лестницу на
+    /// нижней ступени и она не доходила бы до `RecreateDevice`.
+    fn leave_broken(&mut self, now: Instant) {
+        if self.driver.pacer_ref().is_broken() {
+            self.health.reset();
+        }
+        self.driver.pacer().set_broken(false, now);
     }
 
     fn set_broken(&mut self, now: Instant) {
@@ -716,15 +732,11 @@ where
             match cmd {
                 Command::Show => {
                     // До первого кадра окно показывает `resumed` (без белой вспышки).
-                    if self.shown {
-                        window.set_visible(true);
-                    }
+                    self.reveal(el, &window, now);
                     self.on_shown(now);
                 }
                 Command::Restore => {
-                    if self.shown {
-                        window.set_visible(true);
-                    }
+                    self.reveal(el, &window, now);
                     window.set_minimized(false);
                     window.focus_window();
                     self.on_shown(now);
@@ -777,6 +789,24 @@ where
                 }
             }
         }
+    }
+
+    /// Показывает окно: выводит из свёрнутого состояния и делает видимым. Если
+    /// кадр ещё ни разу не рисовался (старт в трее), он рисуется до показа,
+    /// иначе первый показ выдал бы незакрашенное содержимое.
+    fn reveal(&mut self, el: &ActiveEventLoop, window: &Window, now: Instant) {
+        if !self.shown {
+            return;
+        }
+        if self.driver.stats().frames == 0 {
+            // Без этого `paint` отказался бы рисовать скрытое окно.
+            self.driver.pacer().set_in_tray(false, now);
+            self.paint(el);
+        }
+        if window.is_minimized() == Some(true) {
+            window.set_minimized(false);
+        }
+        window.set_visible(true);
     }
 
     /// Окно показано: значок OnHide убирается, присутствие «в трее» снимается.
@@ -900,6 +930,16 @@ where
         }
     }
 
+    /// Ввод пользователя доказывает, что сеанс и дисплей живы (пропущенное
+    /// `DisplayOn`, RDP): скрытие по состоянию сеанса снимается.
+    fn clear_session_hidden(&mut self, now: Instant) {
+        self.locked = false;
+        self.display_off = false;
+        self.session_hidden = false;
+        self.driver.pacer().set_session_hidden(false, now);
+        self.driver.note_cause(FrameCause::Show);
+    }
+
     fn on_resized(&mut self, el: &ActiveEventLoop, w: u32, h: u32) {
         let now = Instant::now();
         // Свёрнутое безрамочное окно приходит как `Resized(160x28)` (размер
@@ -910,13 +950,11 @@ where
             return;
         }
         self.driver.pacer().set_minimized(false, now);
-        self.driver.pacer().set_broken(false, now);
+        self.leave_broken(now);
         self.driver.note_cause(FrameCause::Resize);
         if let Some(window) = &self.window {
             self.driver.state_mut().maximized = window.is_maximized();
         }
-        // Внешнее событие: из `Broken` — на полную лестницу восстановления.
-        self.health.reset();
         let resized = self.render.as_mut().is_some_and(|r| r.resize(w, h));
         if resized {
             // Модальный цикл ресайза Windows не обслуживает отложенный
@@ -1008,14 +1046,19 @@ where
             None => return,
         };
         let now = Instant::now();
+        if self.session_hidden && proves_session_live(&event) {
+            self.clear_session_hidden(now);
+        }
         match event {
             WindowEvent::Resized(size) => self.on_resized(el, size.width, size.height),
             WindowEvent::RedrawRequested => {
-                self.driver.pacer().set_broken(false, now);
-                // Не наш запрос — перерисовка по требованию ОС.
+                // Не наш запрос — перерисовка по требованию ОС: она выводит
+                // из `Broken`; наш собственный запрос — нет.
                 let ours = std::mem::take(&mut self.redraw_ours);
-                if !ours {
-                    self.health.reset();
+                if ours {
+                    self.driver.pacer().set_broken(false, now);
+                } else {
+                    self.leave_broken(now);
                 }
                 self.driver
                     .force_cause((!ours).then_some(FrameCause::OsRedraw));
@@ -1024,12 +1067,10 @@ where
             }
             WindowEvent::Focused(focused) => {
                 self.driver.state_mut().focused = focused;
-                let pacer = self.driver.pacer();
                 if focused {
-                    pacer.set_broken(false, now);
-                    self.health.reset();
+                    self.leave_broken(now);
                 }
-                pacer.set_focused(focused, now);
+                self.driver.pacer().set_focused(focused, now);
                 self.driver.request_frame(FrameCause::Focus, now);
             }
             WindowEvent::Moved(_) => self.sync_monitor(false),
@@ -1103,6 +1144,18 @@ where
 /// окно свёрнуто (размер значка в панели задач — не нулевой).
 fn is_minimized_resize(w: u32, h: u32, os_minimized: Option<bool>) -> bool {
     w == 0 || h == 0 || os_minimized == Some(true)
+}
+
+/// Событие, которое возможно только при живом сеансе и включённом дисплее:
+/// ввод пользователя или получение фокуса.
+fn proves_session_live(e: &WindowEvent) -> bool {
+    matches!(
+        e,
+        WindowEvent::KeyboardInput { .. }
+            | WindowEvent::MouseInput { .. }
+            | WindowEvent::CursorMoved { .. }
+            | WindowEvent::Focused(true)
+    )
 }
 
 /// Не показывать и после `exit()` из первого кадра.
@@ -1305,6 +1358,29 @@ mod tests {
             !show_after_first_paint(false, true),
             "после exit() из первого кадра окно не показывается"
         );
+    }
+
+    #[test]
+    fn input_and_focus_prove_the_session_is_live() {
+        use winit::dpi::PhysicalPosition;
+        use winit::event::{DeviceId, ElementState, MouseButton};
+        let device_id = DeviceId::dummy();
+        assert!(proves_session_live(&WindowEvent::CursorMoved {
+            device_id,
+            position: PhysicalPosition::new(1.0, 2.0),
+        }));
+        assert!(proves_session_live(&WindowEvent::MouseInput {
+            device_id,
+            state: ElementState::Pressed,
+            button: MouseButton::Left,
+        }));
+        assert!(proves_session_live(&WindowEvent::Focused(true)));
+        // `KeyboardInput` собрать нельзя (`KeyEvent` непрозрачен), он входит в
+        // тот же `matches!`.
+        assert!(!proves_session_live(&WindowEvent::Focused(false)));
+        assert!(!proves_session_live(&WindowEvent::CursorLeft { device_id }));
+        assert!(!proves_session_live(&WindowEvent::RedrawRequested));
+        assert!(!proves_session_live(&WindowEvent::Occluded(true)));
     }
 
     #[test]

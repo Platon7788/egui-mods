@@ -1,5 +1,6 @@
 //! Информационные типы хоста: состояние присутствия, сведения о GPU, счётчики.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Состояние окна с точки зрения темпа кадров.
@@ -29,8 +30,9 @@ pub enum GpuTier {
 pub struct GpuInfo {
     /// Имя бэкенда wgpu.
     pub backend: &'static str,
-    /// Имя адаптера.
-    pub adapter: String,
+    /// Имя адаптера. `Arc<str>`: снимок состояния окна копируется на каждом
+    /// кадре, и копия не должна выделять память.
+    pub adapter: Arc<str>,
     /// Класс адаптера.
     pub tier: GpuTier,
     /// Время инициализации.
@@ -41,7 +43,7 @@ impl Default for GpuInfo {
     fn default() -> Self {
         Self {
             backend: "none",
-            adapter: String::new(),
+            adapter: Arc::from(""),
             tier: GpuTier::Hardware,
             init: Duration::ZERO,
         }
@@ -159,5 +161,24 @@ impl Default for HostStats {
             presence: Presence::Focused,
             refresh: Duration::from_micros(16_667),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cloning_gpu_info_does_not_copy_the_adapter_name() {
+        let a = GpuInfo {
+            adapter: Arc::from("Test GPU"),
+            ..GpuInfo::default()
+        };
+        let b = a.clone();
+        assert!(
+            Arc::ptr_eq(&a.adapter, &b.adapter),
+            "общая строка, не копия"
+        );
+        assert_eq!(&*b.adapter, "Test GPU");
     }
 }
