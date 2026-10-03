@@ -231,29 +231,93 @@ fn delta_applicable(has_pos: bool, texture_exists: bool) -> bool {
     !has_pos || texture_exists
 }
 
+/// Бюджет дескрипторов CBV/SRV/UAV устройства (`max_non_sampler_bindings`,
+/// см. [`device_limits`]): одна привязка на каждую живую текстуру egui плюс всё,
+/// что привяжут `Shape::Callback`.
+const DESCRIPTOR_BUDGET: u32 = 65_536;
+
+/// Счёт живых текстур egui против [`DESCRIPTOR_BUDGET`]. Число меняется только
+/// при установке и освобождении текстур, поэтому проверка не стоит ничего.
+#[derive(Debug, Default)]
+struct TextureBudget {
+    live: usize,
+    warned: bool,
+}
+
+impl TextureBudget {
+    fn added(&mut self) {
+        self.live += 1;
+    }
+
+    fn freed(&mut self) {
+        self.live = self.live.saturating_sub(1);
+    }
+
+    /// `true` один раз: когда живых текстур стало не меньше 80% лимита.
+    fn take_warning(&mut self, limit: u32) -> bool {
+        if self.warned || self.live * 5 < limit as usize * 4 {
+            return false;
+        }
+        self.warned = true;
+        true
+    }
+}
+
 /// Применяет `textures_delta.set` (с опустошением).
 fn apply_set(
     renderer: &mut egui_wgpu::Renderer,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     textures_delta: &mut egui::TexturesDelta,
+    budget: &mut TextureBudget,
 ) {
     for (id, deltas) in textures_delta.set.drain() {
         for delta in deltas {
-            if !delta_applicable(delta.pos.is_some(), renderer.texture(&id).is_some()) {
+            let existed = renderer.texture(&id).is_some();
+            if !delta_applicable(delta.pos.is_some(), existed) {
                 tracing::warn!("пропущено частичное обновление отсутствующей текстуры {id:?}");
                 continue;
             }
             renderer.update_texture(device, queue, id, &delta);
+            if !existed {
+                budget.added();
+            }
         }
+    }
+    if budget.take_warning(DESCRIPTOR_BUDGET) {
+        tracing::warn!(
+            "живых текстур egui {} из бюджета дескрипторов {DESCRIPTOR_BUDGET}: при \
+             исчерпании wgpu потеряет устройство (OutOfMemory)",
+            budget.live
+        );
     }
 }
 
 /// Освобождает `textures_delta.free` (с опустошением).
-fn apply_free(renderer: &mut egui_wgpu::Renderer, textures_delta: &mut egui::TexturesDelta) {
+fn apply_free(
+    renderer: &mut egui_wgpu::Renderer,
+    textures_delta: &mut egui::TexturesDelta,
+    budget: &mut TextureBudget,
+) {
     for id in textures_delta.free.drain() {
+        if renderer.texture(&id).is_some() {
+            budget.freed();
+        }
         renderer.free_texture(&id);
     }
+}
+
+/// Похоже ли сообщение о потере устройства на исчерпание дескрипторов/памяти.
+fn is_descriptor_exhaustion(reason: &str, msg: &str) -> bool {
+    let text = format!("{reason} {msg}").to_lowercase();
+    ["outofmemory", "out of memory", "descriptor"]
+        .iter()
+        .any(|k| text.contains(k))
+}
+
+/// Сколько прошло с момента запроса окна. Часы не идут назад.
+fn init_elapsed(start: Instant, now: Instant) -> Duration {
+    now.saturating_duration_since(start)
 }
 
 /// Флаги, выставляемые обработчиками wgpu (могут вызываться из любого
@@ -275,6 +339,13 @@ impl Flags {
         let lost = Arc::clone(&self.lost);
         device.set_device_lost_callback(move |reason, msg| {
             tracing::error!("устройство wgpu потеряно ({reason:?}): {msg}");
+            if is_descriptor_exhaustion(&format!("{reason:?}"), &msg) {
+                tracing::error!(
+                    "похоже на исчерпание бюджета дескрипторов ({DESCRIPTOR_BUDGET}): \
+                     по одному на живую текстуру egui плюс привязки paint-callback; \
+                     освободите ненужные текстуры"
+                );
+            }
             lost.store(true, Ordering::Release);
         });
     }
@@ -300,24 +371,38 @@ struct Core {
 
 /// Диагностический переключатель: принудительный WARP (аппаратный адаптер не
 /// пробуется). Нужен, чтобы проверять и измерять путь отката; в обычной работе
-/// не задан. Действует только вместе с `GpuConfig::allow_warp`.
+/// не задан. Действует только вместе с `GpuConfig::allow_warp`. Пока он задан,
+/// отказ WARP — ошибка `Boot` без повтора на железе, в том числе при
+/// пересоздании устройства.
 pub(crate) const FORCE_WARP_ENV: &str = "EGUI_HOST_FORCE_WARP";
 
 fn force_warp_from_env() -> bool {
-    std::env::var_os(FORCE_WARP_ENV).is_some_and(|v| !v.is_empty() && v != "0")
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    let on = std::env::var_os(FORCE_WARP_ENV).is_some_and(|v| !v.is_empty() && v != "0");
+    if on {
+        WARNED.call_once(|| {
+            tracing::warn!("{FORCE_WARP_ENV} задан: аппаратный адаптер не используется");
+        });
+    }
+    on
 }
 
 /// Лимиты устройства: умолчания wgpu, но с меньшим `max_non_sampler_bindings`.
 ///
 /// wgpu-hal-30.0.1 `dx12/device.rs:119` заводит по этому лимиту
 /// shader-visible кучу дескрипторов CBV/SRV/UAV (`descriptor.rs:48`,
-/// `CreateDescriptorHeap`): при умолчании в 1 000 000 это куча на миллион
-/// дескрипторов (десятки МБ) и лишние миллисекунды на каждом запуске.
-/// Интерфейсу egui нужны единицы привязок; 65 536 — большой запас для
-/// пользовательских `Shape::Callback`.
+/// `CreateDescriptorHeap`): размер кучи примерно 32 Б × лимит. При умолчании
+/// в 1 000 000 это около 32 МБ и лишние миллисекунды на каждом запуске, при
+/// [`DESCRIPTOR_BUDGET`] = 65 536 — около 2 МБ.
+///
+/// **Бюджет:** одна привязка на каждую живую текстуру egui плюс всё, что
+/// привяжут `Shape::Callback`. Исчерпание заставляет wgpu записать в `log`
+/// «Unable to allocate descriptors», вернуть OutOfMemory и потерять устройство
+/// (пересоздание, загрузка заново, `Broken`). Поэтому [`TextureBudget`]
+/// предупреждает на 80%, а обработчик потери устройства подсказывает причину.
 fn device_limits() -> wgpu::Limits {
     wgpu::Limits {
-        max_non_sampler_bindings: 65_536,
+        max_non_sampler_bindings: DESCRIPTOR_BUDGET,
         ..wgpu::Limits::default()
     }
 }
@@ -366,13 +451,15 @@ fn select_gpu(
 }
 
 /// Фаза 1: instance, поверхность (без `configure`), адаптер по цепочке
-/// `tier_order`, устройство и очередь, обработчики ошибок.
+/// `tier_order`, устройство и очередь, обработчики ошибок. `start` — момент
+/// запроса окна (для `GpuInfo::init`; при откате с прогрева часы не
+/// перезапускаются).
 fn acquire_gpu(
     window: &Arc<Window>,
     gpu: &GpuConfig,
     transparent: bool,
+    start: Instant,
 ) -> Result<(Core, Acquired), String> {
-    let start = Instant::now();
     let instance = make_instance(transparent);
     let surface = instance
         .create_surface(Arc::clone(window))
@@ -434,70 +521,102 @@ struct WarmRequest {
 /// создаётся заново (способ презентации задаётся только при создании instance).
 /// Поток разовый, опроса нет: `finish` ждёт его конца `join`. Если `Host`
 /// отброшен без `run`, `recv` возвращает ошибку и поток завершается сам.
+///
+/// `Drop` один раз дожидается конца потока (`join`): иначе `ExitProcess` мог бы
+/// убить поток посреди `DllMain` драйвера и повиснуть на выходе. Ожидание
+/// ограничено оставшейся работой потока (сотни мс на холодном драйвере).
+///
+/// **Цена:** `Host`, который держат без `run`, удерживает по одному пробному
+/// `ID3D12Device` на каждый адаптер (иначе драйвер выгрузился бы). Создавайте
+/// `Host` после ранних выходов (`--help`, проверки аргументов).
 pub(crate) struct Prewarm {
-    tx: std::sync::mpsc::Sender<WarmRequest>,
-    handle: std::thread::JoinHandle<Result<Warm, String>>,
+    tx: Option<std::sync::mpsc::Sender<WarmRequest>>,
+    handle: Option<std::thread::JoinHandle<Result<Warm, String>>>,
+}
+
+impl Drop for Prewarm {
+    fn drop(&mut self) {
+        // Сначала закрываем канал: поток, ждущий настроек, выйдет сам.
+        drop(self.tx.take());
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
 }
 
 impl Prewarm {
     /// Запускает прогрев. `None` — поток не стартовал (хост пойдёт обычным
     /// путём).
     pub fn spawn() -> Option<Self> {
+        Self::with_worker(|rx| {
+            let mut instance = make_instance(false);
+            // Холодная часть: драйвер грузится и пробуется здесь. Адаптеры
+            // держим живыми до конца: пока жив пробный `ID3D12Device`,
+            // драйвер остаётся загруженным, и повторное перечисление
+            // (`request_adapter`, а для прозрачного окна ещё и новый
+            // instance) стоит около миллисекунды, а не заново сотни.
+            let keepalive = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::DX12));
+            let req = rx
+                .recv()
+                .map_err(|_| "хост отброшен до run: прогрев не нужен".to_owned())?;
+            if req.transparent {
+                instance = make_instance(true);
+            }
+            let (adapter, device, queue, tier) = select_gpu(&instance, &req.gpu, None)?;
+            let flags = Flags::default();
+            flags.install(&device);
+            let renderer =
+                egui_wgpu::Renderer::new(&device, WARM_FORMAT, RendererOptions::default());
+            drop(keepalive);
+            Ok(Warm {
+                instance,
+                adapter,
+                device,
+                queue,
+                tier,
+                flags,
+                renderer,
+                start: req.requested,
+            })
+        })
+    }
+
+    /// Запускает рабочий поток с телом `work` (в тестах подставляется своё).
+    fn with_worker(
+        work: impl FnOnce(std::sync::mpsc::Receiver<WarmRequest>) -> Result<Warm, String>
+        + Send
+        + 'static,
+    ) -> Option<Self> {
         let (tx, rx) = std::sync::mpsc::channel::<WarmRequest>();
         std::thread::Builder::new()
             .name("egui-host-gpu".to_owned())
-            .spawn(move || {
-                let mut instance = make_instance(false);
-                // Холодная часть: драйвер грузится и пробуется здесь. Адаптеры
-                // держим живыми до конца: пока жив пробный `ID3D12Device`,
-                // драйвер остаётся загруженным, и повторное перечисление
-                // (`request_adapter`, а для прозрачного окна ещё и новый
-                // instance) стоит около миллисекунды, а не заново сотни.
-                let keepalive =
-                    pollster::block_on(instance.enumerate_adapters(wgpu::Backends::DX12));
-                let req = rx
-                    .recv()
-                    .map_err(|_| "хост отброшен до run: прогрев не нужен".to_owned())?;
-                if req.transparent {
-                    instance = make_instance(true);
-                }
-                let (adapter, device, queue, tier) = select_gpu(&instance, &req.gpu, None)?;
-                let flags = Flags::default();
-                flags.install(&device);
-                let renderer =
-                    egui_wgpu::Renderer::new(&device, WARM_FORMAT, RendererOptions::default());
-                drop(keepalive);
-                Ok(Warm {
-                    instance,
-                    adapter,
-                    device,
-                    queue,
-                    tier,
-                    flags,
-                    renderer,
-                    start: req.requested,
-                })
-            })
+            .spawn(move || work(rx))
             .map_err(|e| tracing::warn!("поток прогрева GPU не запущен: {e}"))
             .ok()
-            .map(|handle| Self { tx, handle })
+            .map(|handle| Self {
+                tx: Some(tx),
+                handle: Some(handle),
+            })
     }
 
     /// Сообщает прогреву настройки (`Host::run`). Ошибка отправки значит, что
     /// поток уже завершился; `finish` вернёт `None`.
-    pub fn request(&self, gpu: &GpuConfig, transparent: bool) {
-        let _ = self.tx.send(WarmRequest {
-            gpu: *gpu,
-            transparent,
-            requested: Instant::now(),
-        });
+    pub fn request(&self, gpu: &GpuConfig, transparent: bool, requested: Instant) {
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(WarmRequest {
+                gpu: *gpu,
+                transparent,
+                requested,
+            });
+        }
     }
 
     /// Дожидается прогрева. `None` при любой неудаче (ошибка, паника):
     /// вызывающий строит GPU заново обычным путём и получит ту же ошибку, если
     /// она настоящая.
-    fn finish(self) -> Option<Warm> {
-        match self.handle.join() {
+    fn finish(mut self) -> Option<Warm> {
+        let handle = self.handle.take()?;
+        match handle.join() {
             Ok(Ok(w)) => Some(w),
             Ok(Err(e)) => {
                 tracing::warn!("прогрев GPU не удался: {e}");
@@ -568,7 +687,7 @@ fn configure_gpu(
         backend: backend_name(ai.backend),
         adapter: ai.name.into(),
         tier: a.tier,
-        init: a.start.elapsed(),
+        init: init_elapsed(a.start, Instant::now()),
     };
     tracing::info!(
         "GPU: {} / {} / {:?}, инициализация {} мс",
@@ -608,10 +727,15 @@ pub(crate) struct Render {
     pub(crate) last_acquire: Duration,
     /// Что сейчас на экране (для пропуска неизменных кадров).
     memo: PaintMemo,
+    /// Живые текстуры egui против бюджета дескрипторов.
+    budget: TextureBudget,
 }
 
 impl Render {
     /// Поднимает GPU для окна по цепочке «аппаратный → WARP».
+    ///
+    /// `requested` — момент вызова `Host::run`: от него считается
+    /// `GpuInfo::init` на любом пути (прогрев или откат).
     ///
     /// `prewarm` — GPU, поднятый заранее в рабочем потоке: его ждёт блокирующий
     /// `join` (разовое ожидание, не опрос). Если прогрев не удался или его
@@ -622,6 +746,7 @@ impl Render {
         gpu: &GpuConfig,
         transparent: bool,
         prewarm: Option<Prewarm>,
+        requested: Instant,
     ) -> Result<(Self, GpuInfo), String> {
         let s = window.inner_size();
         let size = (s.width, s.height);
@@ -632,7 +757,7 @@ impl Render {
                 if let Some(Err(e)) = other {
                     tracing::warn!("прогретый GPU не подошёл окну: {e}");
                 }
-                let (core, a) = acquire_gpu(&window, gpu, transparent)?;
+                let (core, a) = acquire_gpu(&window, gpu, transparent, requested)?;
                 (core, a, None)
             }
         };
@@ -663,6 +788,7 @@ impl Render {
                 last_gpu: Duration::ZERO,
                 last_acquire: Duration::ZERO,
                 memo: PaintMemo::default(),
+                budget: TextureBudget::default(),
             },
             info,
         ))
@@ -832,7 +958,7 @@ impl Render {
 
     fn recreate_device(&mut self) -> Result<(), String> {
         let size = (self.config.width, self.config.height);
-        let (core, a) = acquire_gpu(&self.window, &self.gpu, self.transparent)?;
+        let (core, a) = acquire_gpu(&self.window, &self.gpu, self.transparent, Instant::now())?;
         // Новое готово — освобождаем старое.
         self.renderer = None;
         self.surface = None;
@@ -856,6 +982,8 @@ impl Render {
         self.config = config;
         self.renderer = Some(renderer);
         self.info = info;
+        // Новый рендерер: текстур в нём нет, атлас загрузит `restore_textures`.
+        self.budget = TextureBudget::default();
         Ok(())
     }
 
@@ -927,8 +1055,14 @@ impl Render {
             textures_delta.clear();
             return;
         };
-        apply_set(renderer, &self.device, &self.queue, textures_delta);
-        apply_free(renderer, textures_delta);
+        apply_set(
+            renderer,
+            &self.device,
+            &self.queue,
+            textures_delta,
+            &mut self.budget,
+        );
+        apply_free(renderer, textures_delta, &mut self.budget);
     }
 
     /// Рисует кадр и показывает его.
@@ -974,7 +1108,13 @@ impl Render {
         {
             #[cfg(feature = "prof")]
             let _zone = prof_core::profile_scope!("textures");
-            apply_set(renderer, &self.device, &self.queue, &mut textures_delta);
+            apply_set(
+                renderer,
+                &self.device,
+                &self.queue,
+                &mut textures_delta,
+                &mut self.budget,
+            );
         }
         let view = frame
             .texture
@@ -1032,7 +1172,7 @@ impl Render {
         {
             #[cfg(feature = "prof")]
             let _zone = prof_core::profile_scope!("textures");
-            apply_free(renderer, &mut textures_delta);
+            apply_free(renderer, &mut textures_delta, &mut self.budget);
         }
         window.pre_present_notify();
         {
@@ -1297,5 +1437,70 @@ mod tests {
         assert_eq!(h.on_status(S::Lost), RecreateDevice);
         assert_eq!(h.on_device_lost(), RecreateDevice);
         assert_eq!(h.on_device_lost(), Broken);
+    }
+
+    #[test]
+    fn init_is_measured_from_the_window_request_not_from_a_restart() {
+        // Откат на обычный путь не должен перезапускать часы: время ожидания
+        // считается от `requested`, а не от момента, когда начался откат.
+        let requested = Instant::now();
+        let later = requested + Duration::from_millis(250);
+        assert_eq!(init_elapsed(requested, later), Duration::from_millis(250));
+        // Часы не идут назад.
+        assert_eq!(init_elapsed(later, requested), Duration::ZERO);
+    }
+
+    #[test]
+    fn descriptor_exhaustion_is_recognised_in_device_lost_reports() {
+        assert!(is_descriptor_exhaustion(
+            "Unknown",
+            "Unable to allocate descriptors"
+        ));
+        assert!(is_descriptor_exhaustion("OutOfMemory", ""));
+        assert!(is_descriptor_exhaustion("Unknown", "ran out of memory"));
+        assert!(!is_descriptor_exhaustion("Destroyed", "device removed"));
+    }
+
+    #[test]
+    fn texture_budget_warns_once_at_eighty_percent() {
+        let mut b = TextureBudget::default();
+        for _ in 0..79 {
+            b.added();
+        }
+        assert!(!b.take_warning(100));
+        b.added();
+        assert!(b.take_warning(100), "80 из 100: предупреждение");
+        assert!(!b.take_warning(100), "второй раз не предупреждаем");
+        b.freed();
+        b.added();
+        assert!(!b.take_warning(100), "после освобождения тоже один раз");
+        assert_eq!(b.live, 80);
+    }
+
+    #[test]
+    fn texture_budget_free_never_underflows() {
+        let mut b = TextureBudget::default();
+        b.freed();
+        assert_eq!(b.live, 0);
+    }
+
+    #[test]
+    fn prewarm_drop_joins_the_worker() {
+        use std::sync::atomic::AtomicBool;
+        let done = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&done);
+        let p = Prewarm::with_worker(move |rx| {
+            // Хост отброшен: `recv` вернёт ошибку, затем «долгая» работа.
+            let _ = rx.recv();
+            std::thread::sleep(Duration::from_millis(150));
+            flag.store(true, Ordering::Release);
+            Err("тест".to_owned())
+        })
+        .expect("поток");
+        drop(p);
+        assert!(
+            done.load(Ordering::Acquire),
+            "Drop обязан дождаться конца рабочего потока"
+        );
     }
 }

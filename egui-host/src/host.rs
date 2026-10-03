@@ -228,9 +228,11 @@ impl<M: Send + 'static> Host<M> {
             sender,
             prewarm,
         } = self;
+        // Отсюда считается `GpuInfo::init` на любом пути.
+        let gpu_requested = Instant::now();
         // Прогрев GPU идёт с `Host::new`; здесь он узнаёт настройки.
         if let Some(p) = &prewarm {
-            p.request(&config.gpu, config.transparent);
+            p.request(&config.gpu, config.transparent, gpu_requested);
         }
         let ctx = egui::Context::default();
         // До `create`: потоки, запущенные в нём, уже могут звать
@@ -253,6 +255,7 @@ impl<M: Send + 'static> Host<M> {
             hwnd: 0,
             render: None,
             prewarm,
+            gpu_requested,
             egui_state: None,
             sys_watch: None,
             #[cfg(feature = "tray")]
@@ -324,6 +327,8 @@ struct Runner<A: HostApp, F> {
     /// GPU, поднимающийся в рабочем потоке, пока создаётся окно; забирает
     /// `boot`.
     prewarm: Option<Prewarm>,
+    /// Момент вызова `Host::run` (начало отсчёта `GpuInfo::init`).
+    gpu_requested: Instant,
     egui_state: Option<egui_winit::State>,
     sys_watch: Option<SysWatch>,
     #[cfg(feature = "tray")]
@@ -401,6 +406,7 @@ where
             &self.config.gpu,
             self.config.transparent,
             self.prewarm.take(),
+            self.gpu_requested,
         )?;
         let max_side = render.max_texture_side();
         self.render = Some(render);
