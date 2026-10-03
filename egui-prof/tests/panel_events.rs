@@ -41,7 +41,7 @@ fn run_event_loop(
     rig: &Rig,
     panel: &mut ProfPanel,
     mut out: FrameOutput,
-    mut ui_frame: impl FnMut(),
+    mut ui_frame: impl FnMut(&ProfPanel),
 ) {
     let mut frames = 0;
     while out.repaint_delay() != Duration::MAX {
@@ -52,16 +52,18 @@ fn run_event_loop(
             out.repaint_delay()
         );
         let dt = out.repaint_delay().as_secs_f64().max(1.0 / 60.0);
-        ui_frame();
+        ui_frame(panel);
         out = rig.frame_dt(dt, vec![], |ui| {
             let _ = panel.show(ui);
         });
     }
 }
 
-/// Ждать `cond` не дольше 5 с.
+/// Ждать `cond`; срок — только страховка от зависания, а не ожидание
+/// «успеет за N мс»: под нагрузкой (параллельные сборки) поток фона может
+/// не получать процессор секундами, тест от этого не должен краснеть.
 fn wait_for(what: &str, mut cond: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while !cond() {
         assert!(Instant::now() < deadline, "не дождались: {what}");
         std::thread::sleep(Duration::from_millis(2));
@@ -154,7 +156,7 @@ fn self_profiling_ui_does_not_spin_the_collector_panel() {
         out = show(&rig, &mut panel);
     }
     // Ввод кончился: кадры — только заказанные.
-    run_event_loop(&rig, &mut panel, out, || zone(&p, &mut s, "ui", 1_000));
+    run_event_loop(&rig, &mut panel, out, |_| zone(&p, &mut s, "ui", 1_000));
     assert!(
         !rig.ctx().has_requested_repaint(),
         "свои зоны кадра новый кадр не заказывают"
@@ -183,13 +185,19 @@ fn self_profiling_ui_does_not_spin_the_live_panel() {
         let _ = show(&rig, &mut panel);
     }
     let out = show(&rig, &mut panel);
-    run_event_loop(&rig, &mut panel, out, || {
+    let mut n = 20u64;
+    run_event_loop(&rig, &mut panel, out, |panel| {
         zone(&p, &mut s, "ui", 1_000);
-        // Приём и публикация (≤ 16 мс) успевают до кадра.
-        std::thread::sleep(Duration::from_millis(30));
+        n += 1;
+        // Приём и публикация идут сами; кадр — после того, как зона
+        // принята (по событию приёма, а не по таймеру).
+        wait_for("зона кадра принята", || {
+            panel.live().unwrap().read().zone_count() as u64 == n
+        });
     });
-    // Поздние публикации дорожек UI тоже кадр не заказывают.
-    std::thread::sleep(Duration::from_millis(100));
+    // Поздние публикации дорожек UI тоже кадр не заказывают: принять и
+    // опубликовать всё, что осталось, синхронно (а не «подождать 100 мс»).
+    panel.live().unwrap().flush();
     assert!(
         !rig.ctx().has_requested_repaint(),
         "публикации только дорожек UI кадр не заказывают — панель затихла"
@@ -203,7 +211,7 @@ fn self_profiling_ui_does_not_spin_the_live_panel() {
 /// Пройти кадры, пока панель не затихнет (без записи новых данных).
 fn quiet(rig: &Rig, panel: &mut ProfPanel) {
     let out = show(rig, panel);
-    run_event_loop(rig, panel, out, || {});
+    run_event_loop(rig, panel, out, |_| {});
 }
 
 #[test]
@@ -218,6 +226,10 @@ fn hidden_live_panel_detaches_history_and_stays_asleep() {
     wait_for("зона принята", || {
         panel.live().unwrap().read().zone_count() == 1
     });
+    // Приём публикует с задержкой (≤ 16 мс): поздняя публикация зоны могла
+    // бы заказать кадр уже после «затишья» и сойти за пробуждение скрытой
+    // панели. Принять и опубликовать всё синхронно, затем затихнуть.
+    panel.live().unwrap().flush();
     quiet(&rig, &mut panel);
     assert!(panel.is_visible());
 
@@ -226,7 +238,9 @@ fn hidden_live_panel_detaches_history_and_stays_asleep() {
     assert_eq!(p.sink_count(), sinks - 1, "история отсоединена");
     let version = panel.live().unwrap().version();
     zone_elsewhere(&p);
-    std::thread::sleep(Duration::from_millis(100));
+    // Скрытая история ничего не получает: синхронный приём (вместо
+    // «подождать 100 мс») принял бы запись, будь синк ещё подключён.
+    panel.live().unwrap().flush();
     assert!(
         !rig.ctx().has_requested_repaint(),
         "скрытая панель не просыпается"
