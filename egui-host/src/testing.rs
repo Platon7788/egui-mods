@@ -12,7 +12,7 @@ use crate::app::{CloseDecision, HostApp};
 use crate::config::PacingConfig;
 use crate::driver::{CloseOutcome, Driver, Next};
 use crate::info::{FrameCause, HostStats};
-use crate::wake::{Inbox, Sender, WakeState, Waker, channel, waker};
+use crate::wake::{Inbox, Sender, WakeState, Waker, channel, install_repaint_callback, waker};
 
 /// Защита от зацикливания: предел проходов цикла за один `advance`.
 const MAX_ITERATIONS: u32 = 1_000_000;
@@ -38,6 +38,9 @@ impl<A: HostApp> HarnessBuilder<A> {
         create: impl FnOnce(&egui::Context, Waker, Sender<A::Msg>) -> A,
     ) -> Harness<A> {
         let ctx = egui::Context::default();
+        // Тот же обратный вызов, что ставит `Host::run`: поток, собравший
+        // `Harness`, считается потоком цикла.
+        install_repaint_callback(&ctx, waker(&self.wake));
         let app = create(&ctx, waker(&self.wake), self.sender.clone());
         let driver = Driver::new(
             ctx,

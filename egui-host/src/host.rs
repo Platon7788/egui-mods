@@ -34,7 +34,7 @@ use crate::platform::win32::{self, SysEvent, SysWatch};
 use crate::render::{Render, SurfaceAction, SurfaceHealth, SurfaceStatus};
 #[cfg(feature = "tray")]
 use crate::tray::{Tray, TrayEvent};
-use crate::wake::{Inbox, Sender, WakeState, Waker, channel, waker};
+use crate::wake::{Inbox, Sender, WakeState, Waker, channel, install_repaint_callback, waker};
 
 /// Отступ от краёв монитора при ограничении размера окна (логические
 /// пиксели): запас под панель задач и рамку.
@@ -213,6 +213,9 @@ impl<M: Send + 'static> Host<M> {
             sender,
         } = self;
         let ctx = egui::Context::default();
+        // До `create`: потоки, запущенные в нём, уже могут звать
+        // `ctx.request_repaint()`. Этот поток и есть поток цикла.
+        install_repaint_callback(&ctx, waker(&wake));
         let driver = Driver::new(ctx.clone(), Arc::clone(&wake), inbox, &config.pacing);
         let mut runner = Runner {
             clear: config.clear_color,

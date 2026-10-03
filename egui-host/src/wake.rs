@@ -214,6 +214,53 @@ pub(crate) fn waker(state: &Arc<WakeState>) -> Waker {
     }
 }
 
+/// Что делать с запросом перерисовки, пришедшим от egui.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RepaintWake {
+    /// Ничего: запрос чужого окна или из потока цикла (срок перерисовки
+    /// после прохода хост и так читает из `FullOutput`).
+    Ignore,
+    /// Разбудить цикл сейчас (`Waker::wake`).
+    Now,
+    /// Разбудить цикл не позже чем через срок (`Waker::wake_after`).
+    After(Duration),
+}
+
+/// Решение по `RequestRepaintInfo` egui. Запросы из потока цикла и от окон,
+/// кроме корневого, игнорируются; из прочих потоков нулевая задержка — это
+/// `wake`, ненулевая — `wake_after` (а продолжение планирует `repaint_delay`
+/// следующего прохода).
+pub(crate) fn repaint_wake(
+    on_loop_thread: bool,
+    viewport: egui::ViewportId,
+    delay: Duration,
+) -> RepaintWake {
+    if on_loop_thread || viewport != egui::ViewportId::ROOT {
+        RepaintWake::Ignore
+    } else if delay.is_zero() {
+        RepaintWake::Now
+    } else {
+        RepaintWake::After(delay)
+    }
+}
+
+/// Ставит обратный вызов egui: `ctx.request_repaint*()` из рабочих потоков
+/// будит цикл через `waker` (с тем же слиянием, что и у `Waker::wake`).
+/// Вызывать в потоке цикла до создания приложения: он и считается потоком
+/// цикла. Обратный вызов исполняется под замком контекста egui, но `wake`
+/// трогает только атомики и прокси цикла.
+pub(crate) fn install_repaint_callback(ctx: &egui::Context, waker: Waker) {
+    let loop_thread = std::thread::current().id();
+    ctx.set_request_repaint_callback(move |info| {
+        let here = std::thread::current().id() == loop_thread;
+        match repaint_wake(here, info.viewport_id, info.delay) {
+            RepaintWake::Ignore => {}
+            RepaintWake::Now => waker.wake(),
+            RepaintWake::After(d) => waker.wake_after(d),
+        }
+    });
+}
+
 /// Сообщение не доставлено: цикл хоста закрыт. Возвращает сообщение обратно.
 pub struct Closed<M>(pub M);
 
@@ -459,6 +506,22 @@ mod tests {
             })),
             posts,
         )
+    }
+
+    #[test]
+    fn repaint_requests_are_filtered_by_thread_and_viewport() {
+        use egui::ViewportId;
+        let z = Duration::ZERO;
+        let d = Duration::from_millis(40);
+        assert_eq!(repaint_wake(true, ViewportId::ROOT, z), RepaintWake::Ignore);
+        assert_eq!(repaint_wake(true, ViewportId::ROOT, d), RepaintWake::Ignore);
+        let other = ViewportId::from_hash_of("other");
+        assert_eq!(repaint_wake(false, other, z), RepaintWake::Ignore);
+        assert_eq!(repaint_wake(false, ViewportId::ROOT, z), RepaintWake::Now);
+        assert_eq!(
+            repaint_wake(false, ViewportId::ROOT, d),
+            RepaintWake::After(d)
+        );
     }
 
     #[test]

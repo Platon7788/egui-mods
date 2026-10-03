@@ -14,6 +14,9 @@ struct Probe {
     panic: bool,
     ui_calls: u32,
     rearm: Option<Waker>,
+    ctx: Option<egui::Context>,
+    /// Звать `ctx.request_repaint()` из `ui` (поток цикла).
+    repaint_in_ui: bool,
 }
 
 impl HostApp for Probe {
@@ -25,6 +28,9 @@ impl HostApp for Probe {
         }
         if let Some(p) = &self.value {
             self.shown = p.read(frame, |v| *v);
+        }
+        if self.repaint_in_ui {
+            ui.ctx().request_repaint();
         }
         ui.label("probe");
     }
@@ -309,4 +315,73 @@ fn hidden_period_leaves_no_stale_cause() {
         "ввод не просочился в кадр показа: {c:?}"
     );
     assert_eq!(c.show, base.show + 1, "{c:?}");
+}
+
+fn idle_with_ctx() -> (Harness<Probe>, egui::Context) {
+    let mut h = Harness::new(|ctx, _, _| Probe {
+        ctx: Some(ctx.clone()),
+        ..Probe::default()
+    });
+    h.advance(S);
+    let ctx = h.app().ctx.clone().expect("ctx сохранён в create");
+    (h, ctx)
+}
+
+#[test] // C1
+fn request_repaint_from_a_thread_wakes_the_host_once() {
+    let (mut h, ctx) = idle_with_ctx();
+    let before = h.stats().clone();
+    std::thread::spawn(move || {
+        for _ in 0..10_000 {
+            ctx.request_repaint();
+        }
+    })
+    .join()
+    .unwrap();
+    h.advance(S);
+    let after = h.stats();
+    assert_eq!(
+        after.posted,
+        before.posted + 1,
+        "пачка слита в одно сообщение"
+    );
+    assert_eq!(after.wakes, before.wakes + 1);
+    assert_eq!(
+        after.frames_by_cause.wake,
+        before.frames_by_cause.wake + 1,
+        "один кадр по пробуждению: {:?}",
+        after.frames_by_cause
+    );
+    // Дальше снова тишина.
+    let f = after.frames;
+    h.advance(10 * S);
+    assert_eq!(h.frames(), f);
+}
+
+#[test] // C1
+fn delayed_request_repaint_from_a_thread_gives_a_frame() {
+    let (mut h, ctx) = idle_with_ctx();
+    let before = h.stats().clone();
+    std::thread::spawn(move || ctx.request_repaint_after(Duration::from_millis(200)))
+        .join()
+        .unwrap();
+    h.advance(S);
+    let after = h.stats();
+    assert_eq!(after.posted, before.posted + 1);
+    assert!(after.frames > before.frames, "кадр по сроку egui");
+    let f = after.frames;
+    h.advance(10 * S);
+    assert_eq!(h.frames(), f);
+}
+
+#[test] // C1
+fn request_repaint_on_the_loop_thread_posts_nothing() {
+    let mut h = Harness::new(|_, _, _| Probe {
+        repaint_in_ui: true,
+        ..Probe::default()
+    });
+    h.advance(Duration::from_millis(500));
+    assert!(h.frames() > 3, "ui просит перерисовку каждый кадр");
+    assert_eq!(h.stats().posted, 0, "запросы из потока цикла не будят");
+    assert_eq!(h.stats().wakes, 0);
 }
