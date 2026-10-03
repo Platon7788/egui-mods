@@ -15,6 +15,8 @@ struct Probe {
     ui_calls: u32,
     rearm: Option<Waker>,
     ctx: Option<egui::Context>,
+    /// Звать `ctx.request_repaint()` из `on_message` (поток цикла, вне прохода).
+    repaint_in_message: bool,
     /// Звать `ctx.request_repaint()` из `ui` (поток цикла).
     repaint_in_ui: bool,
 }
@@ -36,6 +38,11 @@ impl HostApp for Probe {
     }
     fn on_message(&mut self, msg: u32, _w: &mut WindowCtl) {
         self.msgs.push(msg);
+        if self.repaint_in_message {
+            if let Some(c) = &self.ctx {
+                c.request_repaint();
+            }
+        }
     }
     fn background(&mut self, _c: &egui::Context, _w: &mut WindowCtl) {
         self.bg += 1;
@@ -384,4 +391,76 @@ fn request_repaint_on_the_loop_thread_posts_nothing() {
     assert!(h.frames() > 3, "ui просит перерисовку каждый кадр");
     assert_eq!(h.stats().posted, 0, "запросы из потока цикла не будят");
     assert_eq!(h.stats().wakes, 0);
+}
+
+fn kick(ctx: &egui::Context) {
+    let c = ctx.clone();
+    std::thread::spawn(move || c.request_repaint())
+        .join()
+        .unwrap();
+}
+
+#[test] // C1 round 2
+fn hidden_window_does_not_swallow_spaced_worker_repaints() {
+    let (mut h, ctx) = idle_with_ctx();
+    h.minimize(true);
+    h.advance(S);
+    let bg0 = h.app().bg;
+    for i in 1..=3 {
+        kick(&ctx);
+        h.advance(S);
+        assert_eq!(h.app().bg, bg0 + i, "вызов {i} дал запуск background");
+    }
+    // Пустые проходы не считаются ни кадрами, ни запусками.
+    assert_eq!(h.stats().background_runs, u64::from(bg0 + 3));
+    let f = h.frames();
+    h.advance(10 * S);
+    assert_eq!(h.frames(), f);
+    assert_eq!(h.app().bg, bg0 + 3, "тишина после");
+}
+
+#[test] // C1 round 2
+fn visible_window_gets_a_frame_for_each_spaced_worker_repaint() {
+    let (mut h, ctx) = idle_with_ctx();
+    for _ in 0..3 {
+        let f = h.frames();
+        kick(&ctx);
+        h.advance(S);
+        assert!(h.frames() > f, "кадр на вызов потока");
+    }
+}
+
+#[test] // C1 round 2, minor 1
+fn request_repaint_in_on_message_gives_a_frame() {
+    let mut h = Harness::new(|ctx, _, _| Probe {
+        ctx: Some(ctx.clone()),
+        repaint_in_message: true,
+        ..Probe::default()
+    });
+    h.advance(S);
+    let f = h.frames();
+    // Сообщение само будит цикл; кадр даёт и запрос из `on_message`.
+    h.sender().send(1).unwrap();
+    h.advance(S);
+    assert!(h.frames() > f);
+    let f = h.frames();
+    h.advance(10 * S);
+    assert_eq!(h.frames(), f);
+}
+
+#[test] // C1 round 2, minor 1
+fn loop_thread_request_after_a_message_does_not_block_later_worker_calls() {
+    let mut h = Harness::new(|ctx, _, _| Probe {
+        ctx: Some(ctx.clone()),
+        repaint_in_message: true,
+        ..Probe::default()
+    });
+    h.advance(S);
+    h.sender().send(1).unwrap();
+    h.advance(S);
+    let ctx = h.app().ctx.clone().unwrap();
+    let f = h.frames();
+    kick(&ctx);
+    h.advance(S);
+    assert!(h.frames() > f, "вызов потока после запроса из on_message");
 }

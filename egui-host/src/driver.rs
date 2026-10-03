@@ -175,7 +175,37 @@ impl<A: HostApp> Driver<A> {
         if let Err(msg) = r {
             self.poison(msg);
         }
-        ctl.take_commands()
+        let mut cmds = ctl.take_commands();
+        if self.rearm_repaint_gate(&mut cmds) {
+            cmds = normalize(cmds);
+        }
+        cmds
+    }
+
+    /// Пока окно не рисует, `request_repaint()` рабочего потока не должен
+    /// теряться: egui зовёт обратный вызов, только если задержка меньше
+    /// накопленной `repaint_delay`, а она сбрасывается лишь проходом, и после
+    /// кода приложения (`outstanding > 0`) остаётся нулевой. Пустые проходы
+    /// `run_logic` (без кода приложения, не кадры и не `background`) возвращают
+    /// её в `MAX`; обычно хватает двух, цикл ограничен тремя. Вывод проходов
+    /// (буфер обмена, команды окна) не теряется. `true` — в `cmds` добавлены
+    /// команды.
+    fn rearm_repaint_gate(&mut self, cmds: &mut Vec<Command>) -> bool {
+        if !self.pacer.is_not_painting() {
+            return false;
+        }
+        let before = cmds.len();
+        for _ in 0..3 {
+            if !self.ctx.has_requested_repaint() {
+                break;
+            }
+            self.wake.set_in_pass(true);
+            let out = self.ctx.run_logic(&egui::RawInput::default(), |_| {});
+            self.wake.set_in_pass(false);
+            self.platform_output.append(out.platform_output);
+            map_viewport_commands(out.viewport_commands.values().flatten(), cmds);
+        }
+        cmds.len() != before
     }
 
     /// Обрабатывает пользовательское событие пробуждения.
@@ -251,16 +281,20 @@ impl<A: HostApp> Driver<A> {
             return Vec::new();
         };
         let ctx = &self.ctx;
+        let wake = &self.wake;
+        wake.set_in_pass(true);
         let r = guarded(|| {
             ctx.run_logic(&egui::RawInput::default(), |ctx| {
                 app.background(ctx, &mut ctl);
             })
         });
+        wake.set_in_pass(false);
         let mut cmds = ctl.take_commands();
         match r {
             Ok(out) => {
                 self.platform_output.append(out.platform_output);
                 map_viewport_commands(out.viewport_commands.values().flatten(), &mut cmds);
+                self.rearm_repaint_gate(&mut cmds);
                 normalize(cmds)
             }
             Err(msg) => {
@@ -336,7 +370,10 @@ impl<A: HostApp> Driver<A> {
         let ctx = &self.ctx;
         // После паники в `run_ui` контекст egui остаётся посреди прохода и
         // больше не запускается: это гарантирует отравление.
+        let wake = &self.wake;
+        wake.set_in_pass(true);
         let r = guarded(|| ctx.run_ui(input, |ui| app.ui(ui, &mut frame)));
+        wake.set_in_pass(false);
         let mut output = match r {
             Ok(o) => o,
             Err(msg) => {

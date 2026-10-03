@@ -53,6 +53,8 @@ pub(crate) struct WakeState {
     closed: AtomicBool,
     /// Сколько сообщений реально отправлено транспортом (для статистики).
     posts: AtomicU64,
+    /// Поток цикла сейчас внутри прохода egui (`run_ui` / `run_logic`).
+    in_pass: AtomicBool,
     transport: Transport,
     /// Подменяемые часы (виртуальное время `Harness`); `None` — `Instant::now`.
     #[cfg(feature = "testing")]
@@ -86,6 +88,7 @@ impl WakeState {
             base: Instant::now(),
             closed: AtomicBool::new(false),
             posts: AtomicU64::new(0),
+            in_pass: AtomicBool::new(false),
             transport,
             #[cfg(feature = "testing")]
             clock: None,
@@ -105,6 +108,7 @@ impl WakeState {
             base: clock(),
             closed: AtomicBool::new(false),
             posts: AtomicU64::new(0),
+            in_pass: AtomicBool::new(false),
             transport,
             clock: Some(clock),
             #[cfg(test)]
@@ -141,6 +145,15 @@ impl WakeState {
             self.base.checked_add(Duration::from_nanos(ns))
         };
         Taken { now, after }
+    }
+
+    /// Поток цикла входит в проход egui (`true`) или выходит из него.
+    pub(crate) fn set_in_pass(&self, v: bool) {
+        self.in_pass.store(v, Ordering::Release);
+    }
+
+    fn in_pass(&self) -> bool {
+        self.in_pass.load(Ordering::Acquire)
     }
 
     /// Решение о выходе: дальнейшие `send` возвращают `Err(Closed)`.
@@ -217,8 +230,8 @@ pub(crate) fn waker(state: &Arc<WakeState>) -> Waker {
 /// Что делать с запросом перерисовки, пришедшим от egui.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RepaintWake {
-    /// Ничего: запрос чужого окна или из потока цикла (срок перерисовки
-    /// после прохода хост и так читает из `FullOutput`).
+    /// Ничего: запрос чужого окна или из потока цикла внутри прохода egui
+    /// (срок перерисовки после прохода хост и так читает из `FullOutput`).
     Ignore,
     /// Разбудить цикл сейчас (`Waker::wake`).
     Now,
@@ -226,16 +239,18 @@ pub(crate) enum RepaintWake {
     After(Duration),
 }
 
-/// Решение по `RequestRepaintInfo` egui. Запросы из потока цикла и от окон,
-/// кроме корневого, игнорируются; из прочих потоков нулевая задержка — это
-/// `wake`, ненулевая — `wake_after` (а продолжение планирует `repaint_delay`
-/// следующего прохода).
+/// Решение по `RequestRepaintInfo` egui. Игнорируются запросы окон, кроме
+/// корневого, и запросы потока цикла ВНУТРИ прохода egui. Остальные (из других
+/// потоков и из потока цикла вне прохода — `on_message`, `animation`,
+/// `on_exit`): нулевая задержка — это `wake`, ненулевая — `wake_after` (а
+/// продолжение планирует `repaint_delay` следующего прохода).
 pub(crate) fn repaint_wake(
     on_loop_thread: bool,
+    in_pass: bool,
     viewport: egui::ViewportId,
     delay: Duration,
 ) -> RepaintWake {
-    if on_loop_thread || viewport != egui::ViewportId::ROOT {
+    if (on_loop_thread && in_pass) || viewport != egui::ViewportId::ROOT {
         RepaintWake::Ignore
     } else if delay.is_zero() {
         RepaintWake::Now
@@ -249,11 +264,13 @@ pub(crate) fn repaint_wake(
 /// Вызывать в потоке цикла до создания приложения: он и считается потоком
 /// цикла. Обратный вызов исполняется под замком контекста egui, но `wake`
 /// трогает только атомики и прокси цикла.
-pub(crate) fn install_repaint_callback(ctx: &egui::Context, waker: Waker) {
+pub(crate) fn install_repaint_callback(ctx: &egui::Context, state: &Arc<WakeState>) {
     let loop_thread = std::thread::current().id();
+    let state = Arc::clone(state);
+    let waker = waker(&state);
     ctx.set_request_repaint_callback(move |info| {
         let here = std::thread::current().id() == loop_thread;
-        match repaint_wake(here, info.viewport_id, info.delay) {
+        match repaint_wake(here, state.in_pass(), info.viewport_id, info.delay) {
             RepaintWake::Ignore => {}
             RepaintWake::Now => waker.wake(),
             RepaintWake::After(d) => waker.wake_after(d),
@@ -513,15 +530,18 @@ mod tests {
         use egui::ViewportId;
         let z = Duration::ZERO;
         let d = Duration::from_millis(40);
-        assert_eq!(repaint_wake(true, ViewportId::ROOT, z), RepaintWake::Ignore);
-        assert_eq!(repaint_wake(true, ViewportId::ROOT, d), RepaintWake::Ignore);
+        let root = ViewportId::ROOT;
+        // Поток цикла внутри прохода — игнор.
+        assert_eq!(repaint_wake(true, true, root, z), RepaintWake::Ignore);
+        assert_eq!(repaint_wake(true, true, root, d), RepaintWake::Ignore);
+        // Поток цикла вне прохода — обычный путь.
+        assert_eq!(repaint_wake(true, false, root, z), RepaintWake::Now);
+        assert_eq!(repaint_wake(true, false, root, d), RepaintWake::After(d));
         let other = ViewportId::from_hash_of("other");
-        assert_eq!(repaint_wake(false, other, z), RepaintWake::Ignore);
-        assert_eq!(repaint_wake(false, ViewportId::ROOT, z), RepaintWake::Now);
-        assert_eq!(
-            repaint_wake(false, ViewportId::ROOT, d),
-            RepaintWake::After(d)
-        );
+        assert_eq!(repaint_wake(false, false, other, z), RepaintWake::Ignore);
+        assert_eq!(repaint_wake(false, true, root, z), RepaintWake::Now);
+        assert_eq!(repaint_wake(false, false, root, z), RepaintWake::Now);
+        assert_eq!(repaint_wake(false, false, root, d), RepaintWake::After(d));
     }
 
     #[test]

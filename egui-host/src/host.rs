@@ -215,7 +215,7 @@ impl<M: Send + 'static> Host<M> {
         let ctx = egui::Context::default();
         // До `create`: потоки, запущенные в нём, уже могут звать
         // `ctx.request_repaint()`. Этот поток и есть поток цикла.
-        install_repaint_callback(&ctx, waker(&wake));
+        install_repaint_callback(&ctx, &wake);
         let driver = Driver::new(ctx.clone(), Arc::clone(&wake), inbox, &config.pacing);
         let mut runner = Runner {
             clear: config.clear_color,
@@ -249,6 +249,7 @@ impl<M: Send + 'static> Host<M> {
             app: None,
             probe: TimerProbe::default(),
             redraw_ours: false,
+            last_cursor: None,
         };
         let result = event_loop.run_app(&mut runner);
         // `exiting` уже отработал; повтор безопасен и нужен, если цикл
@@ -326,6 +327,8 @@ struct Runner<A: HostApp, F> {
     probe: TimerProbe,
     /// Мы вызвали `request_redraw` и ждём `RedrawRequested`.
     redraw_ours: bool,
+    /// Последняя известная позиция курсора (физические пиксели).
+    last_cursor: Option<PhysicalPosition<f64>>,
 }
 
 impl<A, F> Runner<A, F>
@@ -732,11 +735,15 @@ where
             match cmd {
                 Command::Show => {
                     // До первого кадра окно показывает `resumed` (без белой вспышки).
-                    self.reveal(el, &window, now);
+                    if self.reveal(el, &window, now) {
+                        continue;
+                    }
                     self.on_shown(now);
                 }
                 Command::Restore => {
-                    self.reveal(el, &window, now);
+                    if self.reveal(el, &window, now) {
+                        continue;
+                    }
                     window.set_minimized(false);
                     window.focus_window();
                     self.on_shown(now);
@@ -794,19 +801,32 @@ where
     /// Показывает окно: выводит из свёрнутого состояния и делает видимым. Если
     /// кадр ещё ни разу не рисовался (старт в трее), он рисуется до показа,
     /// иначе первый показ выдал бы незакрашенное содержимое.
-    fn reveal(&mut self, el: &ActiveEventLoop, window: &Window, now: Instant) {
+    ///
+    /// `true` — показ отменён: первый `ui` (нарисованный здесь) снова спрятал
+    /// окно (`HideToTray`) или запросил выход; вызывающий не должен считать
+    /// окно показанным.
+    fn reveal(&mut self, el: &ActiveEventLoop, window: &Window, now: Instant) -> bool {
         if !self.shown {
-            return;
+            return false;
         }
         if self.driver.stats().frames == 0 {
-            // Без этого `paint` отказался бы рисовать скрытое окно.
+            // Без этого `paint` отказался бы рисовать скрытое окно: «в трее» и
+            // «свёрнуто» (старт свёрнутым) снимаются до кадра.
             self.driver.pacer().set_in_tray(false, now);
+            if window.is_minimized() == Some(true) {
+                window.set_minimized(false);
+                self.driver.pacer().set_minimized(false, now);
+            }
             self.paint(el);
+            if el.exiting() || self.driver.pacer_ref().is_hidden() {
+                return true;
+            }
         }
         if window.is_minimized() == Some(true) {
             window.set_minimized(false);
         }
         window.set_visible(true);
+        false
     }
 
     /// Окно показано: значок OnHide убирается, присутствие «в трее» снимается.
@@ -1046,8 +1066,11 @@ where
             None => return,
         };
         let now = Instant::now();
-        if self.session_hidden && proves_session_live(&event) {
+        if self.session_hidden && proves_session_live(&event, self.last_cursor) {
             self.clear_session_hidden(now);
+        }
+        if let WindowEvent::CursorMoved { position, .. } = &event {
+            self.last_cursor = Some(*position);
         }
         match event {
             WindowEvent::Resized(size) => self.on_resized(el, size.width, size.height),
@@ -1147,15 +1170,17 @@ fn is_minimized_resize(w: u32, h: u32, os_minimized: Option<bool>) -> bool {
 }
 
 /// Событие, которое возможно только при живом сеансе и включённом дисплее:
-/// ввод пользователя или получение фокуса.
-fn proves_session_live(e: &WindowEvent) -> bool {
-    matches!(
-        e,
+/// ввод пользователя или получение фокуса. `CursorMoved` с той же позицией, что
+/// и раньше, — синтетический (Windows шлёт их и без движения мыши) и ничего не
+/// доказывает.
+fn proves_session_live(e: &WindowEvent, last_cursor: Option<PhysicalPosition<f64>>) -> bool {
+    match e {
         WindowEvent::KeyboardInput { .. }
-            | WindowEvent::MouseInput { .. }
-            | WindowEvent::CursorMoved { .. }
-            | WindowEvent::Focused(true)
-    )
+        | WindowEvent::MouseInput { .. }
+        | WindowEvent::Focused(true) => true,
+        WindowEvent::CursorMoved { position, .. } => last_cursor != Some(*position),
+        _ => false,
+    }
 }
 
 /// Не показывать и после `exit()` из первого кадра.
@@ -1365,22 +1390,38 @@ mod tests {
         use winit::dpi::PhysicalPosition;
         use winit::event::{DeviceId, ElementState, MouseButton};
         let device_id = DeviceId::dummy();
-        assert!(proves_session_live(&WindowEvent::CursorMoved {
+        let at = PhysicalPosition::new(1.0, 2.0);
+        let moved = WindowEvent::CursorMoved {
             device_id,
-            position: PhysicalPosition::new(1.0, 2.0),
-        }));
-        assert!(proves_session_live(&WindowEvent::MouseInput {
-            device_id,
-            state: ElementState::Pressed,
-            button: MouseButton::Left,
-        }));
-        assert!(proves_session_live(&WindowEvent::Focused(true)));
+            position: at,
+        };
+        assert!(proves_session_live(&moved, None), "первая позиция");
+        assert!(proves_session_live(
+            &moved,
+            Some(PhysicalPosition::new(5.0, 5.0))
+        ));
+        assert!(
+            !proves_session_live(&moved, Some(at)),
+            "та же позиция — синтетическое событие"
+        );
+        assert!(proves_session_live(
+            &WindowEvent::MouseInput {
+                device_id,
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+            },
+            None
+        ));
+        assert!(proves_session_live(&WindowEvent::Focused(true), None));
         // `KeyboardInput` собрать нельзя (`KeyEvent` непрозрачен), он входит в
         // тот же `matches!`.
-        assert!(!proves_session_live(&WindowEvent::Focused(false)));
-        assert!(!proves_session_live(&WindowEvent::CursorLeft { device_id }));
-        assert!(!proves_session_live(&WindowEvent::RedrawRequested));
-        assert!(!proves_session_live(&WindowEvent::Occluded(true)));
+        assert!(!proves_session_live(&WindowEvent::Focused(false), None));
+        assert!(!proves_session_live(
+            &WindowEvent::CursorLeft { device_id },
+            None
+        ));
+        assert!(!proves_session_live(&WindowEvent::RedrawRequested, None));
+        assert!(!proves_session_live(&WindowEvent::Occluded(true), None));
     }
 
     #[test]
