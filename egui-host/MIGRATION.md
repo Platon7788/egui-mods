@@ -122,7 +122,7 @@
 
 | Было | Стало |
 |------|-------|
-| `eframe::run_native` (`crates/launcher-shell/src/lib.rs`) | `Host::new()` + `Host::run(HostConfig, create)`; если до `run` готовится дольше ~200 мс, `Host::with_gpu(gpu, transparent)` вместо `new` (те же `gpu`/`transparent`, что в `HostConfig`) |
+| `eframe::run_native` (`crates/launcher-shell/src/lib.rs`) | `Host::new()` + `Host::run(HostConfig, create)`; рекомендуемый вызов `Host::with_gpu(gpu, transparent)` вместо `new` (те же `gpu`/`transparent`, что в `HostConfig`); польза зависит от работы до `run`, см. порог в чек-листе |
 | `raw_input_hook` с `predicted_dt = 0.0` (`lib.rs`) | убрать: хост выставляет `predicted_dt` сам (`refresh` в фокусе, `max(background_interval, refresh)` в фоне) |
 | `Cadence::decide(focused, occluded, minimized)` (`crates/launcher-shell/src/pacing.rs`) | убрать: темп задаёт `Pacer` по presence; анимация — `HostApp::animation()` |
 | `Tray::poll` / `receiver()` (`crates/launcher-shell/src/tray.rs`) + `request_repaint_after(500 мс)` | убрать вместе: хост получает события трея без опроса и таймеров |
@@ -147,19 +147,23 @@
       просыпается): счётчики загрузки и прочее, что нужно только на экране,
       не должны давать `wake` в трей; пробуждение только для того, что читает
       `background()` (ответ повышенной установки, запрос закрытия);
-- [ ] `ui`: первой строкой `profiling::finish_frame!();` (для feature `puffin`
-      граница кадра иначе не отмечается: хост кадры не размечает за приложение);
+- [x] `ui`: первой строкой `profiling::finish_frame!();` (feature `profile`;
+      граница кадра иначе не отмечается: хост кадры не размечает за приложение).
+      Уже сделано в Vectcore;
 - [ ] `animation()`: период по закешированному `Presence` (30 Гц в фокусе, 1 Гц в
       фоне, `None` скрытому), `on_presence` обновляет кеш; начальное значение
       `Presence::Focused`, кеш обновляется и из `frame.presence()`;
 - [ ] `on_device_lost`: `skin.forget_textures()`;
-- [ ] доступность: feature `accesskit` у `egui-host` (Narrator/UIA; скрытое окно
-      ради запросов не просыпается), включить, если лаунчеру нужна доступность;
-- [ ] `Host::with_gpu(gpu, transparent)` вместо `Host::new()` только если работа
-      до `run` (чтение конфигурации, подготовка скина, сеть) занимает
-      заметно больше ~210 мс: тогда с ней перекрывается и перечисление
-      адаптеров, и устройство с рендерером (~70 мс). Короче этого `with_gpu` не
-      лучше `new`; `gpu`/`transparent` обязаны совпасть с `HostConfig`;
+- [x] доступность: feature `accesskit` у `egui-host` (Narrator/UIA; скрытое окно
+      ради запросов не просыпается). Уже включена в Vectcore (features
+      workspace `["tray", "accesskit"]`);
+- [ ] `Host::with_gpu(gpu, transparent)` вместо `Host::new()` — рекомендуемый
+      вызов (внедряется в финальном раунде Vectcore; `gpu`/`transparent`
+      обязаны совпасть с `HostConfig`). Порог пользы по работе до `run`
+      (чтение конфигурации, подготовка скина, сеть): **до ~210 мс выигрыша нет;
+      между ~210 и ~280 мс перекрытие частичное; от ~280 мс полное** (замер:
+      300 мс дали `gpu_init` 13 мс). Медианы при 0/100/200 мс определяются
+      шумом;
 - [ ] паника в `create` теперь `HostError::Panicked { app: None }`, а не `Boot`:
       `ShellError::NoWindow` для неё не подходит (хост не должен идти в режим
       без окна, как при ошибке цикла или GPU);

@@ -158,6 +158,15 @@ fn accesskit_reaction(
     }
 }
 
+/// Реакция на событие AccessKit с учётом того, рисует ли окно сейчас.
+#[cfg(feature = "accesskit")]
+fn accesskit_reaction_for(
+    pacer: &crate::pacing::Pacer,
+    ev: &egui_winit::accesskit_winit::WindowEvent,
+) -> AccessKitReaction {
+    accesskit_reaction(ev, !pacer.is_not_painting())
+}
+
 /// Прокси цикла, разделяемый потоками. `EventLoopProxy` — `Send`, но не
 /// `Sync`, поэтому за мьютексом; замок держится только на время `send_event`
 /// (это `PostMessage`, обратного входа в оконную процедуру нет).
@@ -302,7 +311,8 @@ impl<M: Send + 'static> Host<M> {
     /// по значению, и этот кадр за вызывающим).
     ///
     /// # Errors
-    /// `HostError::Boot` — окно, GPU или паника в `create`;
+    /// `HostError::Boot` — окно или GPU;
+    /// `HostError::Panicked { app: None }` — паника в `create`;
     /// `HostError::Panicked` — паника в приложении (окно закрыто, `on_exit`
     /// отработал).
     pub fn run<A, F>(self, config: HostConfig, create: F) -> Result<Box<A>, HostError<A>>
@@ -397,6 +407,17 @@ impl<M: Send + 'static> Host<M> {
         }
         app.ok_or_else(|| HostError::Boot("окно не было создано".to_owned()))
     }
+}
+
+/// Вызывает `create` под `catch_unwind`. Паника записывается в `slot` (итог
+/// `run` — `Panicked`, не `Boot`, см. `boot_failure`: вызывающий не должен
+/// уходить в «режим без окна») и возвращается текстом для `boot_error`.
+fn run_create<A>(create: impl FnOnce() -> A, slot: &mut Option<String>) -> Result<Box<A>, String> {
+    catch_unwind(AssertUnwindSafe(|| Box::new(create()))).map_err(|p| {
+        let message = format!("паника в create: {}", panic_message(p.as_ref()));
+        *slot = Some(message.clone());
+        message
+    })
 }
 
 /// Ошибка запуска: паника в `create` — `Panicked` без приложения, любой другой
@@ -571,13 +592,7 @@ where
             .create
             .take()
             .ok_or_else(|| "create уже вызывался".to_owned())?;
-        let app = catch_unwind(AssertUnwindSafe(|| Box::new(create(&cc)))).map_err(|p| {
-            // Паника в `create` — не ошибка запуска: вызывающий не должен
-            // уходить в «режим без окна» (см. `boot_failure`).
-            let message = format!("паника в create: {}", panic_message(p.as_ref()));
-            self.create_panic = Some(message.clone());
-            message
-        })?;
+        let app = run_create(|| create(&cc), &mut self.create_panic)?;
         let cmds = self.driver.set_app(app, Instant::now());
         self.apply(el, cmds);
         Ok(())
@@ -1224,7 +1239,7 @@ where
         if self.driver.poisoned().is_some() {
             return;
         }
-        let react = accesskit_reaction(ev, !self.driver.pacer_ref().is_not_painting());
+        let react = accesskit_reaction_for(self.driver.pacer_ref(), ev);
         if react.enable {
             self.ctx.enable_accesskit();
         }
@@ -1921,6 +1936,40 @@ mod tests {
             accesskit_reaction(&Ak::AccessibilityDeactivated, true),
             r(false, true, false, false)
         );
+    }
+
+    #[cfg(feature = "accesskit")]
+    #[test]
+    fn hidden_window_does_not_forward_accesskit_actions() {
+        use crate::config::PacingConfig;
+        use crate::pacing::Pacer;
+        use egui::accesskit::{Action, ActionRequest, NodeId, TreeId};
+        use egui_winit::accesskit_winit::WindowEvent as Ak;
+        let ev = Ak::ActionRequested(ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: NodeId(1),
+            data: None,
+        });
+        let mut pacer = Pacer::new(&PacingConfig::default());
+        assert!(accesskit_reaction_for(&pacer, &ev).forward_action);
+        pacer.set_minimized(true, Instant::now());
+        assert!(pacer.is_not_painting());
+        let r = accesskit_reaction_for(&pacer, &ev);
+        assert!(!r.forward_action, "скрытому окну действие не передаётся");
+        assert!(r.frame);
+    }
+
+    #[test]
+    fn create_panic_is_recorded_and_not_propagated() {
+        let mut slot = None;
+        let r = run_create::<u8>(|| panic!("create-boom"), &mut slot);
+        assert!(r.is_err());
+        assert!(slot.as_deref().is_some_and(|m| m.contains("create-boom")));
+        let mut slot = None;
+        let r = run_create(|| 7u8, &mut slot);
+        assert_eq!(r.map(|b| *b), Ok(7));
+        assert!(slot.is_none());
     }
 
     #[test]

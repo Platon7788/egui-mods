@@ -244,6 +244,11 @@ fn choose_alpha(supported: &[wgpu::CompositeAlphaMode]) -> (wgpu::CompositeAlpha
     }
 }
 
+/// `GpuInfo::transparent`: прозрачность запрошена И выбран `PreMultiplied`.
+fn gpu_transparent(requested: bool, chosen: wgpu::CompositeAlphaMode) -> bool {
+    requested && chosen == wgpu::CompositeAlphaMode::PreMultiplied
+}
+
 /// Предупреждение об откате на непрозрачное окно: один раз за процесс
 /// (`configure_gpu` вызывается и при пересоздании устройства).
 fn warn_opaque_fallback() {
@@ -735,11 +740,9 @@ fn configure_gpu(
             config.format = f;
         }
     }
-    let mut composes_alpha = false;
     if transparent {
         let (mode, premultiplied) = choose_alpha(&caps.alpha_modes);
         config.alpha_mode = mode;
-        composes_alpha = premultiplied;
         if !premultiplied {
             warn_opaque_fallback();
         }
@@ -765,7 +768,7 @@ fn configure_gpu(
         tier: a.tier,
         init: init_elapsed(a.start, Instant::now()),
         prewarm_ms: a.prewarm_ms,
-        transparent: composes_alpha,
+        transparent: gpu_transparent(transparent, config.alpha_mode),
     };
     tracing::info!(
         "GPU: {} / {} / {:?}, инициализация {} мс",
@@ -1061,7 +1064,10 @@ impl Render {
         self.surface = Some(a.surface);
         self.config = config;
         self.renderer = Some(renderer);
-        self.info = info;
+        // `prewarm_ms` — длительность прогрева при запуске: пересоздание её
+        // не меняет, значение переносится (иначе после пересоздания был бы 0).
+        let prewarm_ms = self.info.prewarm_ms;
+        self.info = GpuInfo { prewarm_ms, ..info };
         // Новый рендерер: текстур в нём нет, атлас загрузит `restore_textures`.
         self.budget = TextureBudget::default();
         Ok(())
@@ -1290,6 +1296,15 @@ mod tests {
     use super::*;
     use SurfaceAction::*;
     use SurfaceStatus as S;
+
+    #[test]
+    fn transparent_means_premultiplied_was_chosen() {
+        use wgpu::CompositeAlphaMode as M;
+        assert!(gpu_transparent(true, M::PreMultiplied));
+        assert!(!gpu_transparent(true, M::Opaque), "откат на непрозрачное");
+        assert!(!gpu_transparent(false, M::PreMultiplied));
+        assert!(!gpu_transparent(false, M::Opaque));
+    }
 
     #[test]
     fn alpha_falls_back_to_opaque_without_premultiplied() {
