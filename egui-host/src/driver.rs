@@ -191,7 +191,7 @@ impl<A: HostApp> Driver<A> {
     /// (буфер обмена, команды окна) не теряется. `true` — в `cmds` добавлены
     /// команды.
     fn rearm_repaint_gate(&mut self, cmds: &mut Vec<Command>) -> bool {
-        if !self.pacer.is_not_painting() {
+        if self.poisoned.is_some() || !self.pacer.is_not_painting() {
             return false;
         }
         let before = cmds.len();
@@ -251,6 +251,16 @@ impl<A: HostApp> Driver<A> {
         }
         if self.poisoned.is_some() {
             return (Next::Sleep(None), cmds);
+        }
+        // Окно перестало рисовать сразу после кадра с вводом: шлюз egui ещё
+        // закрыт (`outstanding == 1`), и первый запрос потока был бы
+        // проглочен. Событийно: проход только когда цикл собирается заснуть, а
+        // при открытом шлюзе это одно чтение. Зацикливания нет: пустой проход
+        // отдаёт лишь накопленные команды (они потребляются), кода приложения
+        // нет, обратный вызов egui в проходе игнорируется (`in_pass`), а после
+        // прохода шлюз открыт и повторные проходы не запускаются.
+        if self.rearm_repaint_gate(&mut cmds) {
+            cmds = normalize(cmds);
         }
         if self.pacer.is_not_painting() {
             self.pending_cause = None;

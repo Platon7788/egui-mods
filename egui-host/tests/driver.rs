@@ -419,6 +419,32 @@ fn hidden_window_does_not_swallow_spaced_worker_repaints() {
     assert_eq!(h.app().bg, bg0 + 3, "тишина после");
 }
 
+#[test] // C1 round 3
+fn window_hidden_right_after_input_does_not_swallow_the_first_worker_repaint() {
+    let (mut h, ctx) = idle_with_ctx();
+    // Кадр с вводом оставляет шлюз egui закрытым; сразу после него — скрытие.
+    h.input(vec![egui::Event::PointerMoved(egui::pos2(10.0, 10.0))]);
+    let f = h.frames();
+    h.advance(Duration::from_millis(1)); // ровно кадр с вводом, без «успокаивающих»
+    assert_eq!(h.frames(), f + 1);
+    h.minimize(true);
+    h.advance(S);
+    let (bg0, f0) = (h.app().bg, h.frames());
+    kick(&ctx);
+    h.advance(S);
+    assert_eq!(h.app().bg, bg0 + 1, "ровно один запуск background");
+    // Нет зацикливания: тишина, `advance` завершается, ничего не растёт.
+    let (runs, wakes) = (h.stats().background_runs, h.stats().wakes);
+    h.advance(10 * S);
+    assert_eq!(h.stats().background_runs, runs);
+    assert_eq!(h.stats().wakes, wakes);
+    assert_eq!(h.frames(), f0);
+    // И следующий запрос тоже доходит.
+    kick(&ctx);
+    h.advance(S);
+    assert_eq!(h.app().bg, bg0 + 2);
+}
+
 #[test] // C1 round 2
 fn visible_window_gets_a_frame_for_each_spaced_worker_repaint() {
     let (mut h, ctx) = idle_with_ctx();

@@ -250,6 +250,7 @@ impl<M: Send + 'static> Host<M> {
             probe: TimerProbe::default(),
             redraw_ours: false,
             last_cursor: None,
+            minimized_by_app: false,
         };
         let result = event_loop.run_app(&mut runner);
         // `exiting` уже отработал; повтор безопасен и нужен, если цикл
@@ -329,6 +330,9 @@ struct Runner<A: HostApp, F> {
     redraw_ours: bool,
     /// Последняя известная позиция курсора (физические пиксели).
     last_cursor: Option<PhysicalPosition<f64>>,
+    /// Применена команда сворачивания (флаг сбрасывает `reveal` перед кадром,
+    /// чтобы узнать, свернул ли окно первый `ui`).
+    minimized_by_app: bool,
 }
 
 impl<A, F> Runner<A, F>
@@ -749,12 +753,16 @@ where
                     self.on_shown(now);
                 }
                 Command::Focus => window.focus_window(),
-                Command::Minimize => window.set_minimized(true),
+                Command::Minimize => {
+                    self.minimized_by_app = true;
+                    window.set_minimized(true);
+                }
                 Command::HideToTray => {
                     if self.hide_to_tray() {
                         window.set_visible(false);
                         self.driver.pacer().set_in_tray(true, now);
                     } else {
+                        self.minimized_by_app = true;
                         window.set_minimized(true);
                     }
                 }
@@ -802,9 +810,9 @@ where
     /// кадр ещё ни разу не рисовался (старт в трее), он рисуется до показа,
     /// иначе первый показ выдал бы незакрашенное содержимое.
     ///
-    /// `true` — показ отменён: первый `ui` (нарисованный здесь) снова спрятал
-    /// окно (`HideToTray`) или запросил выход; вызывающий не должен считать
-    /// окно показанным.
+    /// `true` — показ завершён здесь, вызывающий ничего не доделывает: первый
+    /// `ui` (нарисованный здесь) снова спрятал окно (`HideToTray`), запросил
+    /// выход или свернул окно (тогда окно видимо, но свёрнуто).
     fn reveal(&mut self, el: &ActiveEventLoop, window: &Window, now: Instant) -> bool {
         if !self.shown {
             return false;
@@ -817,8 +825,17 @@ where
                 window.set_minimized(false);
                 self.driver.pacer().set_minimized(false, now);
             }
+            self.minimized_by_app = false;
             self.paint(el);
             if el.exiting() || self.driver.pacer_ref().is_hidden() {
+                return true;
+            }
+            if std::mem::take(&mut self.minimized_by_app) {
+                // Первый `ui` сам свернул окно: оно остаётся свёрнутым, но
+                // видимым (в панели задач), как при обычном сворачивании.
+                // Присутствие «свёрнуто» хост узнает по `Resized`.
+                window.set_visible(true);
+                self.on_shown(now);
                 return true;
             }
         }
