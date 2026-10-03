@@ -23,6 +23,9 @@
 - `Waker` (`wake`, `wake_after`), `Sender<M>` (`Closed`), `Published<T>`,
   `Interest`. Слияние: любое число пробуждений до обработки — одно
   сообщение Win32.
+- `ctx.request_repaint()` / `request_repaint_after` из рабочих потоков будят
+  хост (обратный вызов egui, ставится до `create`); запросы из потока цикла и
+  чужих окон игнорируются.
 
 **Темп кадров**
 - Событийный цикл без опроса и таймеров простоя: `Focused` (частота монитора,
@@ -34,7 +37,8 @@
   через сабклассинг окна.
 
 **Окно и отрисовка**
-- Рамка без системных декораций: `chrome::title_bar`, `chrome::resize_zones`,
+- Рамка без системных декораций: `chrome::title_bar` (кнопка «свернуть» —
+  `MinimizeAction::Minimize` или `HideToTray`), `chrome::resize_zones`,
   `ChromeStyle`; тень, тёмный режим и скругление DWM (`ChromeConfig`).
 - Прозрачное окно: DirectComposition (`DxgiFromVisual`, `PreMultiplied`).
 - wgpu: DX12 на аппаратном адаптере → WARP, `LowPower` по умолчанию,

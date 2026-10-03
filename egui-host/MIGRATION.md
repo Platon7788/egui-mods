@@ -35,6 +35,9 @@
 | `UserEvent::Repaint` из лицензии / движка (`event_loop.rs`) | `Waker::wake()` для «перерисуй»; данные — `Sender<Msg>` → `on_message` |
 | `LogRing::arm_wake` (`crates/shell/src/logs.rs`, `console.rs`) | `Interest::observe` в кадре консоли + `Interest::notify` после записи в кольцо (данные — до `notify`) |
 | ручная пересылка команд окну (свернуть / развернуть / показать) | `WindowCtl` / `Frame` (`minimize`, `restore`, `hide_to_tray`, `begin_drag`, `begin_resize`, `toggle_maximize`) |
+| `ctx.set_request_repaint_callback` (`shell/event_loop.rs`) и `ctx.request_repaint()` из потоков (`process_icons.rs`) | callback удалить: хост ставит свой до `create`. Вызовы `ctx.request_repaint()` из потоков **продолжают работать без изменений** |
+| кнопка «свернуть» заголовка прячет окно в трей (`shell/event_loop.rs`) | `TitleBar { minimize: MinimizeAction::HideToTray, .. }` (без трея хост сворачивает обычным способом) |
+| заставка (splash): `ExitDecision::Immediate` для закрытия заставки, `Pending` для главного окна | заставка — `CloseDecision::Close`; главное окно возвращает `CloseDecision::Pending` и подтверждает выход сам: `WindowCtl::exit()` |
 
 Чек-лист E-NxT:
 
@@ -44,6 +47,12 @@
 - [ ] `Host::new()` в самом начале `main`; лицензия, логи, движок получают
       `Waker` / `Sender` оттуда;
 - [ ] консоль: `Interest` вместо `arm_wake`; запись данных строго до `notify()`;
+- [ ] убрать `set_request_repaint_callback`; `ctx.request_repaint()` из потоков
+      (`process_icons.rs`) переписывать не нужно;
+- [ ] заголовок: `TitleBar { minimize: MinimizeAction::HideToTray, .. }` вместо
+      перехвата кнопки «свернуть»;
+- [ ] заставка: `ExitDecision::Immediate` → `CloseDecision::Close`, главное окно —
+      `CloseDecision::Pending` + `exit()`;
 - [ ] заголовок и зоны ресайза — `chrome::title_bar` в начале кадра и
       `chrome::resize_zones` после остального содержимого; контейнер заголовка
       с `Frame::NONE`.
@@ -66,6 +75,7 @@
 | `tick_hidden` + `HIDDEN_TICK` (опрос раз в 250 мс при скрытом окне) | `HostApp::background()` + `Waker::wake_after(d)`: фон просыпается ровно по сроку, кадры не рисуются |
 | `UserEvent::Forward` (пересылка запуска второго экземпляра) | `Sender<Forwarded>` (создаётся в `Host::new` до окна, отдаётся модулю `single_instance`); обработка — `HostApp::on_message` |
 | `restore_window` | `WindowCtl::restore()` (и `show()` / `focus()`) прямо в `on_message` |
+| `set_request_repaint_callback` (`event_loop/host.rs`) и `ctx.request_repaint()` из потоков (`dialogs.rs`, `project_hub/probe.rs`, поток шрифтов-замен) | callback удалить: хост ставит свой до `create`. Вызовы из потоков **продолжают работать без изменений** |
 | `SURFACE_RETRY` | убрать: ошибки поверхности и повторы ведёт хост (`SurfaceHealth`, `Broken`) |
 | `crates/vect-ui/src/harness.rs` (парковка 20 мс) | парковаться на `Waker` (`wake` / `wake_after`) вместо таймера |
 | ответы MCP-хоста (`crates/vect-ui/src/mcp_host/link.rs`) в UI | `Sender<Msg>` / `Published<T>` |
@@ -80,6 +90,9 @@
 - [ ] второй экземпляр: `Sender<Forwarded>` до окна; `restore` — в `on_message`
       (`on_message` вызывается и при скрытом окне);
 - [ ] убрать `SURFACE_RETRY`;
+- [ ] убрать `set_request_repaint_callback` (`event_loop/host.rs`); вызовы
+      `ctx.request_repaint()` в `dialogs.rs`, `project_hub/probe.rs` и потоке
+      шрифтов-замен менять не нужно;
 - [ ] `harness.rs` — на `Waker`;
 - [ ] «удалить нечего» проверить поиском: `set_event_handler`, `receiver()`
       не должны остаться нигде в приложении.
@@ -95,6 +108,7 @@
 | `Cadence::decide(focused, occluded, minimized)` (`crates/launcher-shell/src/pacing.rs`) | убрать: темп задаёт `Pacer` по presence; анимация — `HostApp::animation()` |
 | `Tray::poll` / `receiver()` (`crates/launcher-shell/src/tray.rs`) + `request_repaint_after(500 мс)` | убрать вместе: хост получает события трея без опроса и таймеров |
 | `Mutex<Phase>` (фаза загрузки, `crates/launcher-core/src/drive.rs`) | `Published<Phase>`: поток делает `set`, UI — `read(frame, ..)`; пробуждение встроено |
+| `set_request_repaint_callback` (`lib.rs`) и `ctx.request_repaint()` из потоков | callback удалить: хост ставит свой до `create`; вызовы из потоков **продолжают работать без изменений** |
 | `ViewportCommand` заголовка (`lib.rs`: `ctx.send_viewport_cmd`) | продолжает работать как есть: хост переводит команды (`Visible`, `Minimized`, `Maximized`, `Close`, `StartDrag`, …) в `WindowCtl`; не поддержанные пишутся в журнал на уровне debug |
 | `with_transparent(true)` | `HostConfig::transparent(true)` (DirectComposition; тень DWM не включается) |
 | `vendor/eframe` | удалить **после** K10 (холодный старт не хуже glow на той же машине, замер `examples/startup.rs`) |
@@ -106,6 +120,8 @@
 - [ ] удалить `raw_input_hook` (`predicted_dt = 0`), `Cadence`, свой `dt`;
 - [ ] `Mutex<Phase>` → `Published<Phase>`; все потоки, которые писали
       в `Mutex` и затем будили UI вручную, — на `set` / `update`;
+- [ ] убрать `set_request_repaint_callback` (`lib.rs`); `ctx.request_repaint()`
+      из потоков остаётся как есть;
 - [ ] заголовок на `ViewportCommand` не переписывать;
 - [ ] `with_transparent` → `HostConfig::transparent`; подложку со скруглением
       рисовать самому;

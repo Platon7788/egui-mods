@@ -267,7 +267,8 @@ impl<A: HostApp> Harness<A> {
         self.view.frames
     }
 
-    /// Счётчики хоста (обновляются после каждой операции `Harness`).
+    /// Счётчики хоста: снимок, обновляемый после каждой операции `Harness`
+    /// (`advance`, `input`, …); результат прошлого вызова с тех пор не меняется.
     pub fn stats(&self) -> &HostStats {
         &self.view
     }

@@ -406,8 +406,9 @@ egui-host/src/
 
 ## 8. Статистика (`HostStats`)
 
-`frames`, `wakes`, `posted` (сообщений Win32), `timer_wakes` (сработавшие
-`WaitUntil`), `skipped` (ошибки поверхности), `background_runs`, фазы последнего кадра
+`frames`, `wakes`, `posted` (сообщений Win32), `timer_wakes` (холостые
+пробуждения: сработал срок `WaitUntil`, а кадра и запуска `background` не было — ruling 14),
+`skipped` (ошибки поверхности), `background_runs`, фазы последнего кадра
 (`acquire`, `ui`, `tessellate`, `gpu`), `presence`, `refresh`. Нужна HUD-ам и тестам
 K1–K6, K13.
 
