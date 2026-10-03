@@ -21,14 +21,19 @@ use windows_sys::Win32::System::Power::{
     UnregisterPowerSettingNotification,
 };
 use windows_sys::Win32::System::RemoteDesktop::{
-    NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
+    NOTIFY_FOR_THIS_SESSION, ProcessIdToSessionId, WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION,
+    WTS_SESSIONSTATE_LOCK, WTS_SESSIONSTATE_UNLOCK, WTSFreeMemory, WTSGetActiveConsoleSessionId,
+    WTSINFOEXW, WTSQuerySessionInformationW, WTSRegisterSessionNotification, WTSSessionInfoEx,
+    WTSUnRegisterSessionNotification,
 };
 use windows_sys::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
 use windows_sys::Win32::UI::Controls::MARGINS;
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DEVICE_NOTIFY_WINDOW_HANDLE, PBT_POWERSETTINGCHANGE, PostMessageW, WM_CLOSE, WM_DISPLAYCHANGE,
-    WM_NCDESTROY, WM_POWERBROADCAST, WM_WTSSESSION_CHANGE, WTS_SESSION_LOCK, WTS_SESSION_UNLOCK,
+    DEVICE_NOTIFY_WINDOW_HANDLE, GetSystemMetrics, PBT_POWERSETTINGCHANGE, PostMessageW,
+    SM_REMOTESESSION, WM_CLOSE, WM_DISPLAYCHANGE, WM_NCDESTROY, WM_POWERBROADCAST,
+    WM_WTSSESSION_CHANGE, WTS_CONSOLE_CONNECT, WTS_REMOTE_CONNECT, WTS_SESSION_LOCK,
+    WTS_SESSION_UNLOCK,
 };
 use windows_sys::core::GUID;
 
@@ -39,6 +44,9 @@ use crate::config::ChromeConfig;
 pub(crate) enum SysEvent {
     SessionLocked,
     SessionUnlocked,
+    /// Сеанс подключён к консоли или удалённо (`WTS_CONSOLE_CONNECT`,
+    /// `WTS_REMOTE_CONNECT`): прежнее состояние дисплея устарело.
+    SessionConnected,
     DisplayOff,
     DisplayOn,
     DisplayChanged,
@@ -259,6 +267,79 @@ unsafe extern "system" fn subclass_proc(
     unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
 }
 
+/// Относится ли состояние дисплея консоли (`GUID_CONSOLE_DISPLAY_STATE`) к
+/// этому процессу: только если он в активном сеансе консоли и сеанс не
+/// удалённый. Чистое решение; запросы к системе — в `display_state_applies`.
+/// `own` — сеанс процесса (`None`, если запрос не удался: тогда не доверяем).
+pub(crate) fn display_state_applies_for(own: Option<u32>, console: u32, remote: bool) -> bool {
+    const NO_CONSOLE: u32 = u32::MAX;
+    !remote && console != NO_CONSOLE && own == Some(console)
+}
+
+/// Применимо ли сейчас состояние дисплея консоли к этому процессу (см.
+/// `display_state_applies_for`). В удалённом сеансе уведомления о дисплее
+/// консоли ничего не говорят о том, что видит пользователь.
+pub(crate) fn display_state_applies() -> bool {
+    let mut own_id = 0u32;
+    // SAFETY: `own_id` живёт весь вызов; идентификатор — собственный процесс.
+    let ok = unsafe { ProcessIdToSessionId(std::process::id(), &mut own_id) } != 0;
+    // SAFETY: вызов без аргументов и указателей.
+    let console = unsafe { WTSGetActiveConsoleSessionId() };
+    // SAFETY: вызов с константой индекса, без указателей.
+    let remote = unsafe { GetSystemMetrics(SM_REMOTESESSION) } != 0;
+    display_state_applies_for(ok.then_some(own_id), console, remote)
+}
+
+/// Расшифровывает `WTSINFOEX_LEVEL1.SessionFlags`: `Some(true)` — сеанс
+/// заблокирован.
+pub(crate) fn decode_session_flags(flags: i32) -> Option<bool> {
+    match flags as u32 {
+        WTS_SESSIONSTATE_LOCK => Some(true),
+        WTS_SESSIONSTATE_UNLOCK => Some(false),
+        _ => None,
+    }
+}
+
+/// Заблокирован ли сеанс процесса (`WTSSessionInfoEx`). `None` — запрос не
+/// удался или ответ неожиданного вида.
+pub(crate) fn session_locked() -> Option<bool> {
+    let mut buf: *mut u16 = std::ptr::null_mut();
+    let mut bytes = 0u32;
+    // SAFETY: выходные указатели живут весь вызов; сервер текущей машины и
+    // текущий сеанс — константы API. Буфер освобождается `WTSFreeMemory` ниже.
+    let ok = unsafe {
+        WTSQuerySessionInformationW(
+            WTS_CURRENT_SERVER_HANDLE,
+            WTS_CURRENT_SESSION,
+            WTSSessionInfoEx,
+            &mut buf,
+            &mut bytes,
+        )
+    } != 0;
+    if !ok || buf.is_null() {
+        return None;
+    }
+    let info = buf.cast::<WTSINFOEXW>();
+    let flags = if bytes as usize >= size_of::<WTSINFOEXW>() {
+        // SAFETY: буфер выделен системой, в нём не меньше `size_of::<WTSINFOEXW>()`
+        // байт; поля читаются через `addr_of!`/`read_unaligned` без ссылок
+        // (выравнивание буфера не гарантировано). Читается `Level`, затем (для
+        // уровня 1) вариант объединения `WTSInfoExLevel1`.
+        unsafe {
+            let level = std::ptr::addr_of!((*info).Level).read_unaligned();
+            (level == 1).then(|| {
+                std::ptr::addr_of!((*info).Data.WTSInfoExLevel1.SessionFlags).read_unaligned()
+            })
+        }
+    } else {
+        None
+    };
+    // SAFETY: `buf` получен от `WTSQuerySessionInformationW` и освобождается
+    // один раз; после этого не используется.
+    unsafe { WTSFreeMemory(buf.cast::<c_void>()) };
+    flags.and_then(decode_session_flags)
+}
+
 fn guid_eq(a: &GUID, b: &GUID) -> bool {
     a.data1 == b.data1 && a.data2 == b.data2 && a.data3 == b.data3 && a.data4 == b.data4
 }
@@ -270,6 +351,7 @@ pub(crate) fn classify(msg: u32, wparam: usize, _lparam: isize) -> Option<SysEve
         WM_WTSSESSION_CHANGE => match wparam as u32 {
             WTS_SESSION_LOCK => Some(SysEvent::SessionLocked),
             WTS_SESSION_UNLOCK => Some(SysEvent::SessionUnlocked),
+            WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT => Some(SysEvent::SessionConnected),
             _ => None,
         },
         WM_DISPLAYCHANGE => Some(SysEvent::DisplayChanged),
@@ -357,13 +439,70 @@ mod tests {
             classify(WM_WTSSESSION_CHANGE, WTS_SESSION_UNLOCK as usize, 0),
             Some(SysEvent::SessionUnlocked)
         );
-        assert_eq!(classify(WM_WTSSESSION_CHANGE, 1, 0), None);
+        assert_eq!(
+            classify(WM_WTSSESSION_CHANGE, 5, 0),
+            None,
+            "LOGON — не наше"
+        );
         assert_eq!(
             classify(WM_DISPLAYCHANGE, 0, 0),
             Some(SysEvent::DisplayChanged)
         );
         assert_eq!(classify(0x0200, 0, 0), None);
         assert_eq!(classify(WM_POWERBROADCAST, 0, 0), None);
+    }
+
+    #[test]
+    fn connect_messages_are_recognized() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            WTS_CONSOLE_CONNECT, WTS_REMOTE_CONNECT,
+        };
+        assert_eq!(
+            classify(WM_WTSSESSION_CHANGE, WTS_REMOTE_CONNECT as usize, 0),
+            Some(SysEvent::SessionConnected)
+        );
+        assert_eq!(
+            classify(WM_WTSSESSION_CHANGE, WTS_CONSOLE_CONNECT as usize, 0),
+            Some(SysEvent::SessionConnected)
+        );
+    }
+
+    #[test]
+    fn display_state_applies_only_to_the_local_console_session() {
+        const NONE: u32 = u32::MAX;
+        assert!(display_state_applies_for(Some(1), 1, false));
+        assert!(!display_state_applies_for(Some(1), 1, true), "RDP");
+        assert!(!display_state_applies_for(Some(2), 1, false), "не консоль");
+        assert!(
+            !display_state_applies_for(Some(1), NONE, false),
+            "консоли нет"
+        );
+        assert!(
+            !display_state_applies_for(None, 1, false),
+            "запрос не удался"
+        );
+    }
+
+    #[test]
+    fn session_flags_decode() {
+        assert_eq!(
+            decode_session_flags(WTS_SESSIONSTATE_LOCK as i32),
+            Some(true)
+        );
+        assert_eq!(
+            decode_session_flags(WTS_SESSIONSTATE_UNLOCK as i32),
+            Some(false)
+        );
+        assert_eq!(decode_session_flags(-1), None);
+        assert_eq!(decode_session_flags(7), None);
+    }
+
+    /// Живой запрос: в интерактивном разблокированном сеансе блокировки нет.
+    /// Не в общем прогоне: в службе или на заблокированном столе результат другой.
+    #[test]
+    #[ignore = "нужен интерактивный разблокированный сеанс"]
+    fn live_session_is_unlocked() {
+        assert_eq!(session_locked(), Some(false));
     }
 
     #[test]

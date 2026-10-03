@@ -34,6 +34,7 @@ use crate::info::{FrameCause, GpuInfo, PhaseTimes};
 use crate::memo::cause_invalidates;
 use crate::platform::win32::{self, SysEvent, SysWatch};
 use crate::render::{Prewarm, Render, SurfaceAction, SurfaceHealth, SurfaceStatus};
+use crate::session::SessionState;
 #[cfg(feature = "tray")]
 use crate::tray::{Tray, TrayEvent};
 use crate::wake::{Inbox, Sender, WakeState, Waker, channel, install_repaint_callback, waker};
@@ -261,8 +262,7 @@ impl<M: Send + 'static> Host<M> {
             #[cfg(feature = "tray")]
             tray: None,
             monitor: None,
-            locked: false,
-            display_off: false,
+            session: SessionState::default(),
             session_hidden: false,
             last_cursor_icon: egui::CursorIcon::Default,
             last_ime: None,
@@ -336,11 +336,9 @@ struct Runner<A: HostApp, F> {
     monitor: Option<MonitorHandle>,
     min_size: Option<Vec2>,
     clear: Color32,
-    /// Сеанс заблокирован.
-    locked: bool,
-    /// Дисплей выключен.
-    display_off: bool,
-    /// Итог `locked || display_off` на прошлом разборе.
+    /// Блокировка и дисплей консоли (с поправкой на удалённый сеанс).
+    session: SessionState,
+    /// Итог `session.hidden()` на прошлом разборе.
     session_hidden: bool,
     /// Курсор и IME последнего кадра: платформенный вывод фоновых запусков
     /// не должен их сбрасывать.
@@ -675,6 +673,7 @@ where
             // Сбой wgpu в этом проходе не должен гаситься удачным захватом:
             // устойчивые сбои обязаны довести счётчик до `Broken`.
             self.health.reset();
+            self.driver.note_render_ok();
         }
 
         let output = std::mem::take(&mut out.output);
@@ -825,8 +824,20 @@ where
         self.driver.pacer().set_broken(false, now);
     }
 
+    /// Данные при `Broken` — попытка восстановления (с откатом, см.
+    /// `Pacer::note_wake_broken`): лестница сбоев заново, как после события окна.
+    fn recover_on_data(&mut self, now: Instant) {
+        if self.driver.take_recovery(now) {
+            tracing::debug!("попытка восстановления рендера по данным");
+            self.health.reset();
+            self.driver.begin_recovery(now);
+        }
+    }
+
     fn set_broken(&mut self, now: Instant) {
-        tracing::error!("рендер неисправен: кадры только по событиям окна");
+        tracing::error!(
+            "рендер неисправен: кадры по событиям окна и по данным (с откатом 1..30 с)"
+        );
         self.driver.pacer().set_broken(true, now);
     }
 
@@ -1114,10 +1125,16 @@ where
         let now = Instant::now();
         for ev in events {
             match ev {
-                SysEvent::SessionLocked => self.locked = true,
-                SysEvent::SessionUnlocked => self.locked = false,
-                SysEvent::DisplayOff => self.display_off = true,
-                SysEvent::DisplayOn => self.display_off = false,
+                SysEvent::DisplayOff => {
+                    // Дисплей консоли говорит о пользователе только в сеансе
+                    // консоли; в RDP он ложно «скрыл» бы окно.
+                    let applies = win32::display_state_applies();
+                    self.session.apply(ev, applies);
+                }
+                SysEvent::SessionLocked
+                | SysEvent::SessionUnlocked
+                | SysEvent::SessionConnected
+                | SysEvent::DisplayOn => self.session.apply(ev, true),
                 SysEvent::DisplayChanged => {
                     // Режим дисплея или композиция сменились: показанному
                     // кадру не верим.
@@ -1127,7 +1144,7 @@ where
             }
         }
         let was_hidden = self.session_hidden;
-        let hidden = self.locked || self.display_off;
+        let hidden = self.session.hidden();
         self.session_hidden = hidden;
         self.driver.pacer().set_session_hidden(hidden, now);
         if was_hidden && !hidden {
@@ -1136,11 +1153,28 @@ where
         }
     }
 
+    /// Пришло пробуждение, а сеанс считается скрытым: сверка с системой
+    /// (удалённый сеанс, пропущенный `Unlock`), иначе данные не дойдут до
+    /// экрана без ввода. Событийно: только на пробуждении, без таймеров.
+    fn recheck_session(&mut self, now: Instant) {
+        if !self.session_hidden {
+            return;
+        }
+        let applies = win32::display_state_applies();
+        let locked = win32::session_locked();
+        if !self.session.reconcile(applies, locked) {
+            return;
+        }
+        tracing::debug!(applies, ?locked, "сеанс не скрыт: сверка с системой");
+        self.session_hidden = false;
+        self.driver.pacer().set_session_hidden(false, now);
+        self.driver.note_cause(FrameCause::Show);
+    }
+
     /// Ввод пользователя доказывает, что сеанс и дисплей живы (пропущенное
     /// `DisplayOn`, RDP): скрытие по состоянию сеанса снимается.
     fn clear_session_hidden(&mut self, now: Instant) {
-        self.locked = false;
-        self.display_off = false;
+        self.session = SessionState::default();
         self.session_hidden = false;
         self.driver.pacer().set_session_hidden(false, now);
         self.driver.note_cause(FrameCause::Show);
@@ -1219,6 +1253,7 @@ where
             HostEvent::Wake => {
                 self.process_sys_events();
                 let now = Instant::now();
+                self.recheck_session(now);
                 let _ = self.check_gpu_flags(now);
                 let cmds = self.driver.on_wake(now);
                 self.apply(el, cmds);
@@ -1318,6 +1353,7 @@ where
             return;
         }
         let now = Instant::now();
+        self.recover_on_data(now);
         let (next, cmds) = self.driver.about_to_wait(now);
         if self.driver.pacer_ref().is_not_painting() {
             // Запрошенная перерисовка не придёт: окно перестало рисовать.

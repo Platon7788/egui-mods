@@ -29,6 +29,11 @@ use crate::info::Presence;
 /// Интервал обновления, пока монитор его не сообщил (60 Гц).
 const FALLBACK_REFRESH: Duration = Duration::from_micros(16_667);
 
+/// Первый откат попыток восстановления рендера по данным.
+const RECOVERY_BACKOFF_MIN: Duration = Duration::from_secs(1);
+/// Потолок отката (1, 2, 4, 8, 16, 30, 30 ... с).
+const RECOVERY_BACKOFF_MAX: Duration = Duration::from_secs(30);
+
 /// Какие слоты кадра сработали в `take_due_slots`.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DueSlots {
@@ -71,6 +76,12 @@ pub(crate) struct Pacer {
     /// Последний проход не показан (кадр неизменен): пол в фокусе — полный
     /// интервал монитора, а не ¾. Vsync такой проход не притормаживает.
     last_unchanged: bool,
+    /// Откат следующей попытки восстановления по данным (при `Broken`).
+    recovery_backoff: Duration,
+    /// Раньше этого момента данные попытку не запускают (`None` — можно сразу).
+    retry_at: Option<Instant>,
+    /// Данные пришли в окне отката: попытка по сроку `retry_at`.
+    retry_pending: bool,
 }
 
 impl Pacer {
@@ -92,6 +103,9 @@ impl Pacer {
             last_paint: None,
             due_anchor: None,
             last_unchanged: false,
+            recovery_backoff: RECOVERY_BACKOFF_MIN,
+            retry_at: None,
+            retry_pending: false,
         }
     }
 
@@ -166,7 +180,68 @@ impl Pacer {
 
     /// Рендер неисправен / восстановлен.
     pub fn set_broken(&mut self, v: bool, now: Instant) {
+        if !v {
+            // Срок отложенной попытки относится к состоянию `Broken`.
+            self.retry_pending = false;
+        }
         self.update(now, |p| p.broken = v);
+    }
+
+    /// Пробуждение с данными при `Broken` (видимое окно): `true` — попытку
+    /// восстановления можно начать сейчас; `false` — идёт откат, попытка
+    /// запомнена и наступит по сроку (`deadline`), без опроса.
+    pub fn note_wake_broken(&mut self, now: Instant) -> bool {
+        if self.poisoned || self.presence() != Presence::Broken {
+            return false;
+        }
+        match self.retry_at {
+            Some(t) if now < t => {
+                self.retry_pending = true;
+                false
+            }
+            _ => true,
+        }
+    }
+
+    /// Попытка восстановления по данным началась: следующая — не раньше чем
+    /// через текущий откат, который удваивается (до потолка).
+    pub fn begin_recovery(&mut self, now: Instant) {
+        self.retry_at = now.checked_add(self.recovery_backoff);
+        self.recovery_backoff = (self.recovery_backoff * 2).min(RECOVERY_BACKOFF_MAX);
+        self.retry_pending = false;
+    }
+
+    /// Рендер снова рисует (удачный захват): откат сбрасывается.
+    pub fn reset_recovery(&mut self) {
+        self.recovery_backoff = RECOVERY_BACKOFF_MIN;
+        self.retry_at = None;
+        self.retry_pending = false;
+    }
+
+    /// Наступил срок отложенной попытки (потребляется). Вне `Broken`
+    /// устаревший запрос отбрасывается.
+    pub fn take_retry_due(&mut self, now: Instant) -> bool {
+        if !self.retry_pending {
+            return false;
+        }
+        if self.presence() != Presence::Broken {
+            self.retry_pending = false;
+            return false;
+        }
+        if self.retry_at.is_none_or(|t| now >= t) {
+            self.retry_pending = false;
+            return true;
+        }
+        false
+    }
+
+    /// Срок отложенной попытки восстановления, пока она актуальна.
+    fn retry_deadline(&self) -> Option<Instant> {
+        if self.retry_pending && self.presence() == Presence::Broken {
+            self.retry_at
+        } else {
+            None
+        }
     }
 
     /// Отравить Pacer: больше ничего не планировать.
@@ -379,10 +454,15 @@ impl Pacer {
     /// Ближайший срок: кадр или фоновая работа.
     #[must_use]
     pub fn deadline(&self) -> Option<Instant> {
-        [self.redraw_at, self.deferred_due_at(), self.bg_at]
-            .into_iter()
-            .flatten()
-            .min()
+        [
+            self.redraw_at,
+            self.deferred_due_at(),
+            self.bg_at,
+            self.retry_deadline(),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 }
 
@@ -870,6 +950,36 @@ mod tests {
         assert_eq!(p.deadline(), Some(t + p.floor()));
         assert!(!p.take_due(t + MS));
         assert!(p.take_due(t + p.floor()));
+    }
+
+    #[test]
+    fn recovery_backoff_doubles_to_the_cap_and_resets() {
+        let t0 = Instant::now();
+        let mut p = Pacer::new(&cfg());
+        p.set_broken(true, t0);
+        let mut gaps = Vec::new();
+        for _ in 0..8 {
+            let at = p.retry_at.unwrap_or(t0);
+            assert!(p.note_wake_broken(at), "в срок попытка разрешена");
+            p.begin_recovery(at);
+            gaps.push(p.retry_at.unwrap() - at);
+        }
+        let s = Duration::from_secs;
+        assert_eq!(gaps, [s(1), s(2), s(4), s(8), s(16), s(30), s(30), s(30)]);
+        p.reset_recovery();
+        assert!(p.note_wake_broken(t0), "после успеха снова сразу");
+        p.begin_recovery(t0);
+        assert_eq!(p.retry_at, Some(t0 + s(1)));
+    }
+
+    #[test]
+    fn recovery_does_not_apply_when_not_broken_presence() {
+        let t0 = Instant::now();
+        let mut p = Pacer::new(&cfg());
+        assert!(!p.note_wake_broken(t0), "Focused");
+        p.set_broken(true, t0);
+        p.set_minimized(true, t0);
+        assert!(!p.note_wake_broken(t0), "Hidden поверх Broken");
     }
 
     #[test]

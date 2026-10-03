@@ -12,6 +12,7 @@ mod memo;
 mod pacing;
 mod platform;
 mod render;
+mod session;
 #[cfg(feature = "testing")]
 pub mod testing;
 #[cfg(feature = "tray")]

@@ -1,5 +1,7 @@
 #![cfg(feature = "testing")]
-use egui_host::{CloseDecision, Frame, HostApp, Published, Waker, WindowCtl, testing::Harness};
+use egui_host::{
+    CloseDecision, Frame, HostApp, Presence, Published, Waker, WindowCtl, testing::Harness,
+};
 use std::time::Duration;
 
 const S: Duration = Duration::from_secs(1);
@@ -19,6 +21,10 @@ struct Probe {
     repaint_in_message: bool,
     /// Звать `ctx.request_repaint()` из `ui` (поток цикла).
     repaint_in_ui: bool,
+    /// Журнал `on_presence`: (новое присутствие, присутствие по `ctl`, число
+    /// `ui` и `background` к этому моменту).
+    presences: Vec<(Presence, Presence, u32, u32)>,
+    panic_in_presence: bool,
 }
 
 impl HostApp for Probe {
@@ -52,6 +58,13 @@ impl HostApp for Probe {
     }
     fn animation(&self) -> Option<Duration> {
         self.anim
+    }
+    fn on_presence(&mut self, presence: Presence, ctl: &mut WindowCtl) {
+        self.presences
+            .push((presence, ctl.presence(), self.ui_calls, self.bg));
+        if self.panic_in_presence {
+            panic!("presence-boom");
+        }
     }
 }
 
@@ -573,4 +586,75 @@ fn harness_frames_count_as_presents() {
         "инвариант frames = presents + unchanged + skipped: {s:?}"
     );
     assert_eq!(s.presents, s.frames, "кадр стенда считается нарисованным");
+}
+
+fn presence_names(h: &Harness<Probe>) -> Vec<Presence> {
+    h.app().presences.iter().map(|p| p.0).collect()
+}
+
+#[test] // 12g: on_presence — ровно по одному вызову на смену
+fn on_presence_reports_each_change_once() {
+    let mut h = idle();
+    h.advance(10 * S);
+    assert!(h.app().presences.is_empty(), "в простое хук молчит");
+    h.set_focused(false);
+    h.advance(S);
+    assert_eq!(presence_names(&h), [Presence::Background]);
+    h.minimize(true);
+    h.advance(S);
+    h.advance(S);
+    assert_eq!(
+        presence_names(&h),
+        [Presence::Background, Presence::Hidden],
+        "повторных вызовов нет"
+    );
+    h.restore_same_size();
+    h.advance(S);
+    assert_eq!(
+        presence_names(&h),
+        [Presence::Background, Presence::Hidden, Presence::Focused]
+    );
+    for (new, via_ctl, ..) in &h.app().presences {
+        assert_eq!(new, via_ctl, "ctl.presence() уже новое");
+    }
+}
+
+#[test] // 12g: хук раньше кадра показа и раньше фона
+fn on_presence_runs_before_the_next_frame_or_background() {
+    let mut h = idle();
+    h.minimize(true);
+    h.waker().wake();
+    h.advance(S);
+    let (p, _, _, bg_at_hook) = h.app().presences[0];
+    assert_eq!(p, Presence::Hidden);
+    assert_eq!(bg_at_hook, 0, "хук раньше первого фонового запуска");
+    assert_eq!(h.app().bg, 1);
+    let ui_before = h.app().ui_calls;
+    h.restore_same_size();
+    h.advance(S);
+    assert!(h.app().ui_calls > ui_before);
+    let (p, _, ui_at_hook, _) = h.app().presences[1];
+    assert_eq!(p, Presence::Focused);
+    assert_eq!(ui_at_hook, ui_before, "хук раньше кадра показа");
+}
+
+#[test] // 12g: смена туда и обратно между проходами не видна
+fn on_presence_skips_a_net_zero_change() {
+    let mut h = idle();
+    h.minimize(true);
+    h.minimize(false);
+    h.advance(S);
+    assert!(h.app().presences.is_empty());
+}
+
+#[test] // 12g: паника в on_presence отравляет хост
+fn on_presence_panic_poisons() {
+    let mut h = Harness::new(|_, _, _| Probe {
+        panic_in_presence: true,
+        ..Probe::default()
+    });
+    h.advance(S);
+    h.set_focused(false);
+    h.advance(S);
+    assert_eq!(h.poisoned(), Some("presence-boom"));
 }

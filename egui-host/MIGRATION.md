@@ -56,6 +56,10 @@
       перехвата кнопки «свернуть»;
 - [ ] заставка: `ExitDecision::Immediate` → `CloseDecision::Close`, главное окно —
       `CloseDecision::Pending` + `exit()`;
+- [ ] монитор процессов: `HostApp::on_presence(Presence::Hidden, ..)` — отправить
+      `StopProcessMonitor`, на `Focused`/`Background` — `StartProcessMonitor`
+      (раньше монитор работал и скрытым, будя `background()` на каждую дельту);
+- [ ] консоль закрыта — `Interest::disarm()` (следующая строка лога не будит цикл);
 - [ ] заголовок и зоны ресайза — `chrome::title_bar` в начале кадра и
       `chrome::resize_zones` после остального содержимого; контейнер заголовка
       с `Frame::NONE`.

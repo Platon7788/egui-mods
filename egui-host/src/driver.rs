@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use crate::app::{CloseDecision, HostApp};
 use crate::config::PacingConfig;
 use crate::ctl::{Command, Frame, WindowCtl, WindowState, map_viewport_command, normalize};
-use crate::info::{FrameCause, HostStats};
+use crate::info::{FrameCause, HostStats, Presence};
 use crate::memo::cause_invalidates;
 use crate::pacing::Pacer;
 use crate::wake::{Inbox, WakeState};
@@ -70,6 +70,16 @@ pub(crate) struct Driver<A: HostApp> {
     /// Платформенный вывод фоновых запусков (буфер обмена, курсор и т. п.),
     /// который Host применяет после прохода (`take_platform_output`).
     platform_output: egui::PlatformOutput,
+    /// Присутствие, о котором приложению уже сообщено (`on_presence`).
+    reported: Presence,
+    /// Пробуждение пришло, пока рендер `Broken`: нужна попытка восстановления
+    /// сейчас (`take_recovery`).
+    recovery_now: bool,
+    /// Идёт пробная попытка восстановления: `Broken` снят временно, и
+    /// `on_presence` не должен мигать `Focused`/`Background` при каждой
+    /// неудаче. Сбрасывается итогом попытки (`Broken` снова, успех, неизменный
+    /// кадр).
+    trial: bool,
 }
 
 /// Выполняет `f`, превращая панику в текст сообщения.
@@ -123,7 +133,43 @@ impl<A: HostApp> Driver<A> {
             forced_cause: None,
             screen_dirty: false,
             platform_output: egui::PlatformOutput::default(),
+            reported: Presence::Focused,
+            recovery_now: false,
+            trial: false,
         }
+    }
+
+    /// Сообщает приложению о смене присутствия (`on_presence`), если она была
+    /// с прошлого прохода. Возвращает команды хука. Вызывается до работы
+    /// приложения в проходе: `on_wake`, `about_to_wait`, `frame`.
+    fn sync_presence(&mut self) -> Vec<Command> {
+        let mut now_presence = self.pacer.presence();
+        if self.trial {
+            match now_presence {
+                Presence::Broken => self.trial = false,
+                Presence::Focused | Presence::Background => now_presence = Presence::Broken,
+                Presence::Hidden => {}
+            }
+        }
+        if now_presence == self.reported {
+            return Vec::new();
+        }
+        self.reported = now_presence;
+        if self.poisoned.is_some() {
+            return Vec::new();
+        }
+        if self.app.is_none() {
+            return Vec::new();
+        }
+        let mut ctl = WindowCtl::new(self.snapshot());
+        let Some(app) = self.app.as_mut() else {
+            return Vec::new();
+        };
+        let r = guarded(|| app.on_presence(now_presence, &mut ctl));
+        if let Err(msg) = r {
+            self.poison(msg);
+        }
+        ctl.take_commands()
     }
 
     fn poison(&mut self, msg: String) {
@@ -148,6 +194,7 @@ impl<A: HostApp> Driver<A> {
     /// Ставит приложение и доставляет сообщения, пришедшие до его создания.
     pub fn set_app(&mut self, app: Box<A>, now: Instant) -> Vec<Command> {
         self.app = Some(app);
+        self.reported = self.pacer.presence();
         let cmds = self.deliver();
         self.pacer.request(Duration::ZERO, now);
         cmds
@@ -226,8 +273,17 @@ impl<A: HostApp> Driver<A> {
         let _zone = prof_core::profile_scope!("wake");
         self.stats.wakes += 1;
         let t = self.wake.take();
-        let cmds = self.deliver();
+        let mut cmds = self.sync_presence();
+        cmds.extend(self.deliver());
+        if !cmds.is_empty() {
+            cmds = normalize(cmds);
+        }
         if self.pacer.is_not_painting() {
+            if (t.now || t.after.is_some()) && self.pacer.presence() == Presence::Broken {
+                // Данные при неисправном рендере — попытка восстановления
+                // (с откатом), а не только `background()`.
+                self.recovery_now |= self.pacer.note_wake_broken(now);
+            }
             if t.now {
                 self.background_pending = true;
             }
@@ -249,7 +305,7 @@ impl<A: HostApp> Driver<A> {
 
     /// Цикл собирается заснуть: фоновая работа, затем кадр или срок.
     pub fn about_to_wait(&mut self, now: Instant) -> (Next, Vec<Command>) {
-        let mut cmds = Vec::new();
+        let mut cmds = self.sync_presence();
         if self.poisoned.is_some() {
             return (Next::Sleep(None), cmds);
         }
@@ -258,7 +314,8 @@ impl<A: HostApp> Driver<A> {
             let due = self.pacer.take_background_due(now);
             if (self.background_pending || due) && self.app.is_some() {
                 self.background_pending = false;
-                cmds = self.run_background();
+                cmds.extend(self.run_background());
+                cmds = normalize(cmds);
             }
         } else {
             self.background_pending = false;
@@ -330,6 +387,29 @@ impl<A: HostApp> Driver<A> {
         }
     }
 
+    /// Нужна ли попытка восстановления рендера по данным (`Broken`): пробуждение
+    /// пришло вне отката либо наступил срок отложенной попытки. Потребляется.
+    pub fn take_recovery(&mut self, now: Instant) -> bool {
+        let flag = std::mem::take(&mut self.recovery_now);
+        let due = self.pacer.take_retry_due(now);
+        self.poisoned.is_none() && ((flag && self.pacer.presence() == Presence::Broken) || due)
+    }
+
+    /// Начинает попытку: фиксирует откат, снимает `Broken` и просит кадр
+    /// (`Retry`). Счётчики лестницы сбрасывает Host.
+    pub fn begin_recovery(&mut self, now: Instant) {
+        self.pacer.begin_recovery(now);
+        self.trial = true;
+        self.pacer.set_broken(false, now);
+        self.request_frame(FrameCause::Retry, now);
+    }
+
+    /// Захват поверхности удался: откат попыток сбрасывается.
+    pub fn note_render_ok(&mut self) {
+        self.trial = false;
+        self.pacer.reset_recovery();
+    }
+
     /// Сообщает приложению о пересоздании устройства GPU (`on_device_lost`).
     pub fn device_lost(&mut self) {
         if self.poisoned.is_some() {
@@ -383,6 +463,7 @@ impl<A: HostApp> Driver<A> {
     /// Проход только что завершённого кадра не показан (неизменен): пол
     /// следующего — полный интервал монитора (см. `Pacer::note_unchanged`).
     pub fn note_unchanged(&mut self) {
+        self.trial = false;
         self.pacer.note_unchanged();
     }
 
@@ -391,6 +472,10 @@ impl<A: HostApp> Driver<A> {
         // Контракт HostApp::ui: скрытому окну (и окну с неисправным рендером)
         // UI не строится.
         if self.poisoned.is_some() || self.app.is_none() || self.pacer.is_not_painting() {
+            return None;
+        }
+        let presence_cmds = self.sync_presence();
+        if self.poisoned.is_some() {
             return None;
         }
         self.pacer.begin_paint(now);
@@ -419,7 +504,8 @@ impl<A: HostApp> Driver<A> {
         };
         let root = output.viewport_output.get(&egui::ViewportId::ROOT);
         let delay = root.map_or(Duration::MAX, |v| v.repaint_delay);
-        let mut commands = frame.ctl.take_commands();
+        let mut commands = presence_cmds;
+        commands.extend(frame.ctl.take_commands());
         if let Some(v) = root {
             map_viewport_commands(&v.commands, &mut commands);
         }
@@ -531,6 +617,7 @@ mod tests {
         exited: bool,
         saw_focus: Option<bool>,
         bg: u32,
+        pres: Vec<Presence>,
     }
 
     impl HostApp for App {
@@ -559,6 +646,9 @@ mod tests {
             if self.panic_bg {
                 std::panic::panic_any(7_u8);
             }
+        }
+        fn on_presence(&mut self, p: Presence, _: &mut WindowCtl) {
+            self.pres.push(p);
         }
         fn on_close_requested(&mut self, _: &mut WindowCtl) -> CloseDecision {
             if self.pending_close {
@@ -806,5 +896,180 @@ mod tests {
         let out = d.take_platform_output();
         assert!(!out.commands.is_empty());
         assert!(d.take_platform_output().commands.is_empty());
+    }
+    // ------------------------------------------------ 12g: Broken и данные
+
+    const SEC: Duration = Duration::from_secs(1);
+
+    /// Один шаг «хоста» при Broken: попытка восстановления по данным. Попытка
+    /// неудачна — лестница снова доходит до `Broken`.
+    fn host_step(d: &mut Driver<App>, now: Instant) -> bool {
+        if !d.take_recovery(now) {
+            return false;
+        }
+        d.begin_recovery(now);
+        assert!(!d.pacer_ref().is_broken(), "попытка снимает Broken");
+        let mut out = d
+            .frame(egui::RawInput::default(), now)
+            .expect("кадр попытки");
+        out.output.textures_delta.clear();
+        assert_eq!(out.cause, FrameCause::Retry, "попытка считается Retry");
+        d.pacer().set_broken(true, now);
+        true
+    }
+
+    fn broken_driver() -> (Driver<App>, Instant) {
+        let (mut d, _tx, t0) = driver(App::default());
+        let mut out = d.frame(egui::RawInput::default(), t0).unwrap();
+        out.output.textures_delta.clear();
+        d.pacer().set_broken(true, t0);
+        (d, t0)
+    }
+
+    fn wake_storm_attempts(d: &mut Driver<App>, t0: Instant, total: Duration) -> Vec<Duration> {
+        let mut attempts = Vec::new();
+        let mut t = Duration::ZERO;
+        while t <= total {
+            let now = t0 + t;
+            crate::wake::waker(&d.wake).wake();
+            let _ = d.on_wake(now);
+            if host_step(d, now) {
+                attempts.push(t);
+            }
+            let _ = d.about_to_wait(now);
+            if host_step(d, now) {
+                attempts.push(t);
+            }
+            t += Duration::from_millis(50);
+        }
+        attempts
+    }
+
+    #[test]
+    fn broken_wake_storm_retries_only_at_backoff_instants() {
+        let (mut d, t0) = broken_driver();
+        let attempts = wake_storm_attempts(&mut d, t0, Duration::from_secs(70));
+        let expect: Vec<Duration> = [0, 1, 3, 7, 15, 31, 61].map(|s| s * SEC).to_vec();
+        assert_eq!(attempts, expect, "1, 2, 4, 8, 16, 30 с между попытками");
+        assert_eq!(d.stats().frames_by_cause.retry, expect.len() as u64);
+    }
+
+    #[test]
+    fn broken_pending_wake_fires_at_the_backoff_deadline_without_more_wakes() {
+        let (mut d, t0) = broken_driver();
+        crate::wake::waker(&d.wake).wake();
+        let _ = d.on_wake(t0);
+        assert!(host_step(&mut d, t0), "первая попытка сразу");
+        // Данные пришли в окне отката: ждём срока, а не спим вечно.
+        let t_wake = t0 + SEC / 2;
+        crate::wake::waker(&d.wake).wake();
+        let _ = d.on_wake(t_wake);
+        assert!(!host_step(&mut d, t_wake));
+        let (next, _) = d.about_to_wait(t_wake);
+        assert_eq!(
+            next,
+            Next::Sleep(Some(t0 + SEC)),
+            "WaitUntil на срок отката"
+        );
+        assert!(host_step(&mut d, t0 + SEC), "попытка по сроку");
+        // Больше данных нет: ни срока, ни попыток.
+        let (next, _) = d.about_to_wait(t0 + SEC);
+        assert_eq!(next, Next::Sleep(None));
+        assert!(!host_step(&mut d, t0 + 100 * SEC));
+    }
+
+    #[test]
+    fn broken_without_data_stays_parked() {
+        let (mut d, t0) = broken_driver();
+        let (next, _) = d.about_to_wait(t0 + 10 * SEC);
+        assert_eq!(next, Next::Sleep(None));
+        assert!(!host_step(&mut d, t0 + 10 * SEC));
+    }
+
+    #[test]
+    fn broken_success_resets_the_backoff() {
+        let (mut d, t0) = broken_driver();
+        let attempts = wake_storm_attempts(&mut d, t0, Duration::from_secs(4));
+        assert_eq!(attempts, [0, 1, 3].map(|s| s * SEC));
+        d.note_render_ok();
+        let t1 = t0 + 10 * SEC;
+        d.pacer().set_broken(true, t1);
+        crate::wake::waker(&d.wake).wake();
+        let _ = d.on_wake(t1);
+        assert!(
+            host_step(&mut d, t1),
+            "после успеха первая попытка снова сразу"
+        );
+        let t2 = t1 + SEC;
+        crate::wake::waker(&d.wake).wake();
+        let _ = d.on_wake(t2);
+        assert!(host_step(&mut d, t2), "и снова откат начинается с 1 с");
+    }
+
+    #[test]
+    fn recovery_trial_does_not_flap_presence() {
+        let (mut d, t0) = broken_driver();
+        let _ = d.about_to_wait(t0);
+        assert_eq!(d.app().unwrap().pres, [Presence::Broken]);
+        for i in 0..3u64 {
+            let now = t0 + 40 * (i as u32 + 1) * SEC; // за пределами отката
+            crate::wake::waker(&d.wake).wake();
+            let _ = d.on_wake(now);
+            assert!(d.take_recovery(now));
+            d.begin_recovery(now);
+            // Цикл заходит в about_to_wait между снятием Broken и кадром.
+            let _ = d.about_to_wait(now);
+            let mut out = d.frame(egui::RawInput::default(), now).unwrap();
+            out.output.textures_delta.clear();
+            d.pacer().set_broken(true, now);
+            let _ = d.about_to_wait(now);
+        }
+        assert_eq!(
+            d.app().unwrap().pres,
+            [Presence::Broken],
+            "неудачные попытки не мигают присутствием"
+        );
+        // Успех — настоящая смена.
+        let now = t0 + 200 * SEC;
+        crate::wake::waker(&d.wake).wake();
+        let _ = d.on_wake(now);
+        assert!(d.take_recovery(now));
+        d.begin_recovery(now);
+        let _ = d.about_to_wait(now);
+        let mut out = d.frame(egui::RawInput::default(), now).unwrap();
+        out.output.textures_delta.clear();
+        d.note_render_ok();
+        let _ = d.about_to_wait(now);
+        assert_eq!(d.app().unwrap().pres, [Presence::Broken, Presence::Focused]);
+    }
+
+    #[test]
+    fn hidden_broken_window_does_not_recover_on_data() {
+        let (mut d, t0) = broken_driver();
+        d.pacer().set_minimized(true, t0);
+        crate::wake::waker(&d.wake).wake();
+        let _ = d.on_wake(t0);
+        assert!(!host_step(&mut d, t0));
+        let _ = d.about_to_wait(t0);
+        assert!(!host_step(&mut d, t0 + 100 * SEC));
+    }
+
+    #[test]
+    fn stale_retry_is_dropped_when_the_window_leaves_broken() {
+        let (mut d, t0) = broken_driver();
+        crate::wake::waker(&d.wake).wake();
+        let _ = d.on_wake(t0);
+        assert!(host_step(&mut d, t0));
+        crate::wake::waker(&d.wake).wake();
+        let _ = d.on_wake(t0 + SEC / 2); // отложено до t0 + 1 с
+        // Событие окна выводит из Broken до срока.
+        d.pacer().set_broken(false, t0 + SEC / 2);
+        let (next, _) = d.about_to_wait(t0 + 5 * SEC);
+        assert!(matches!(next, Next::Paint | Next::Sleep(None)));
+        d.pacer().set_broken(true, t0 + 6 * SEC);
+        assert!(
+            !host_step(&mut d, t0 + 7 * SEC),
+            "устаревший срок не стреляет"
+        );
     }
 }

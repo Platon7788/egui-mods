@@ -463,6 +463,7 @@ impl<T> Published<T> {
 /// Забор `SeqCst` в `observe` (между взведением и чтением) и в `notify` (между
 /// записью данных и проверкой `armed`) исключает шаблон store-buffering:
 /// либо `notify` увидит взведение, либо `observe` прочитает уже новые данные.
+/// `disarm` снимает взведение без чтения (см. его порядок): наблюдатель ушёл.
 /// Клонируется (общее состояние): UI и производитель делят один интерес.
 #[derive(Clone)]
 pub struct Interest {
@@ -493,6 +494,22 @@ impl Interest {
         // SeqCst-забор: взведение не переупорядочивается с чтением в `f`.
         fence(Ordering::SeqCst);
         f()
+    }
+
+    /// Снимает взведение: следующий `notify` не будит цикл, пока не будет
+    /// нового `observe` (консоль закрыта — наблюдателя больше нет).
+    ///
+    /// Порядок: `disarm` ничего не читает и ничего не защищает, поэтому ему
+    /// не нужен `SeqCst`-забор, хватает `Release`-записи. Протокол
+    /// «взвёл, затем прочитал» относится только к `observe`; здесь читать
+    /// нечего. Гонка с `notify` безвредна: `notify`, уже увидевший взведение,
+    /// разбудит цикл один раз зря (пустой проход), а `notify`, который
+    /// начался после возврата `disarm` в happens-before (через канал, мьютекс),
+    /// увидит `false` (когерентность одной переменной). Одновременный
+    /// `observe` из другого потока исхода не определяет: побеждает последняя
+    /// запись, как у любых двух взводов подряд.
+    pub fn disarm(&self) {
+        self.inner.armed.store(false, Ordering::Release);
     }
 
     /// Сообщает об изменении; будит цикл, если интерес взведён. Данные должны
@@ -689,6 +706,49 @@ mod tests {
         i.observe(|| ());
         i.notify();
         assert_eq!(posts.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn interest_disarm_stops_the_next_notify() {
+        let (s, posts) = state();
+        let i = Interest::new(waker(&s), Duration::from_millis(10));
+        i.observe(|| ());
+        i.disarm();
+        i.notify();
+        assert_eq!(
+            posts.load(Ordering::Relaxed),
+            0,
+            "после disarm notify молчит"
+        );
+        assert!(!s.take().now);
+        // Повторный observe взводит заново.
+        i.observe(|| ());
+        i.notify();
+        assert_eq!(posts.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn interest_disarm_without_observe_is_a_noop() {
+        let (s, posts) = state();
+        let i = Interest::new(waker(&s), Duration::from_millis(10));
+        i.disarm();
+        i.disarm();
+        i.notify();
+        assert_eq!(posts.load(Ordering::Relaxed), 0);
+        i.observe(|| ());
+        i.notify();
+        assert_eq!(posts.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn interest_disarm_is_shared_between_clones() {
+        let (s, posts) = state();
+        let ui = Interest::new(waker(&s), Duration::from_millis(10));
+        let producer = ui.clone();
+        ui.observe(|| ());
+        ui.disarm();
+        producer.notify();
+        assert_eq!(posts.load(Ordering::Relaxed), 0);
     }
 
     #[test]
