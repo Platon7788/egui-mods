@@ -75,6 +75,17 @@ impl Default for ChromeStyle {
     }
 }
 
+/// Что делает кнопка «свернуть» заголовка.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MinimizeAction {
+    /// Свернуть окно на панель задач (`Frame::minimize`).
+    #[default]
+    Minimize,
+    /// Спрятать окно в трей (`Frame::hide_to_tray`). Без трея (или если значок
+    /// создать нельзя) хост сворачивает окно обычным способом.
+    HideToTray,
+}
+
 /// Параметры заголовка окна.
 #[derive(Clone, Copy)]
 pub struct TitleBar<'a> {
@@ -84,6 +95,8 @@ pub struct TitleBar<'a> {
     pub icon: Option<&'a egui::TextureHandle>,
     /// Внешний вид.
     pub style: &'a ChromeStyle,
+    /// Действие кнопки «свернуть» (по умолчанию — обычное сворачивание).
+    pub minimize: MinimizeAction,
 }
 
 /// Какую кнопку системы рисовать.
@@ -100,7 +113,7 @@ enum WinButton {
 /// «развернуть/восстановить», «закрыть».
 ///
 /// Действия пользователя уходят командами во `frame`: «свернуть» —
-/// `minimize()` (про трей приложение решает само, перехватив кнопку),
+/// `minimize()` либо, при `TitleBar::minimize == HideToTray`, `hide_to_tray()`,
 /// «развернуть» — `toggle_maximize()`, «закрыть» — `close()`; нажатие с
 /// движением на пустой части — `begin_drag()`, двойной клик по ней —
 /// `toggle_maximize()`. Кнопки перетаскивание не начинают. Возвращает отклик
@@ -152,7 +165,10 @@ pub fn title_bar(ui: &mut Ui, frame: &mut Frame, bar: &TitleBar<'_>) -> Response
     )
     .clicked()
     {
-        frame.minimize();
+        match bar.minimize {
+            MinimizeAction::Minimize => frame.minimize(),
+            MinimizeAction::HideToTray => frame.hide_to_tray(),
+        }
     }
 
     // Пустая часть — всё левее кнопок. Двойной клик важнее начала переноса.
@@ -422,10 +438,21 @@ mod tests {
     }
 
     fn bar_frame(rig: &Rig, frame: &mut Frame, style: &ChromeStyle, ev: Vec<Event>) {
+        bar_frame_with(rig, frame, style, MinimizeAction::Minimize, ev);
+    }
+
+    fn bar_frame_with(
+        rig: &Rig,
+        frame: &mut Frame,
+        style: &ChromeStyle,
+        minimize: MinimizeAction,
+        ev: Vec<Event>,
+    ) {
         let bar = TitleBar {
             title: "t",
             icon: None,
             style,
+            minimize,
         };
         rig.frame(ev, |ui| {
             title_bar(ui, frame, &bar);
@@ -434,17 +461,21 @@ mod tests {
 
     /// Кадр раскладки (egui считает hover по прошлому кадру), наведение, клик.
     fn click_on_bar(x: f32, y: f32, maximized: bool) -> Vec<Command> {
+        click_on_bar_with(x, y, maximized, MinimizeAction::Minimize)
+    }
+
+    fn click_on_bar_with(x: f32, y: f32, maximized: bool, m: MinimizeAction) -> Vec<Command> {
         let (rig, style) = setup();
         let mut frame = Frame::new(WindowState {
             maximized,
             ..WindowState::default()
         });
         let p = pos2(x, y);
-        bar_frame(&rig, &mut frame, &style, vec![]);
-        bar_frame(&rig, &mut frame, &style, vec![Event::PointerMoved(p)]);
-        bar_frame(&rig, &mut frame, &style, press(p));
-        bar_frame(&rig, &mut frame, &style, release(p));
-        bar_frame(&rig, &mut frame, &style, vec![]);
+        bar_frame_with(&rig, &mut frame, &style, m, vec![]);
+        bar_frame_with(&rig, &mut frame, &style, m, vec![Event::PointerMoved(p)]);
+        bar_frame_with(&rig, &mut frame, &style, m, press(p));
+        bar_frame_with(&rig, &mut frame, &style, m, release(p));
+        bar_frame_with(&rig, &mut frame, &style, m, vec![]);
         frame.take_commands()
     }
 
@@ -491,6 +522,20 @@ mod tests {
         assert_eq!(
             click_on_bar(400. - 115., 10., false),
             vec![Command::Minimize]
+        );
+    }
+
+    #[test]
+    fn minimize_button_can_hide_to_tray() {
+        assert_eq!(MinimizeAction::default(), MinimizeAction::Minimize);
+        assert_eq!(
+            click_on_bar_with(400. - 115., 10., false, MinimizeAction::HideToTray),
+            vec![Command::HideToTray]
+        );
+        // Другие кнопки от выбора не зависят.
+        assert_eq!(
+            click_on_bar_with(400. - 10., 10., false, MinimizeAction::HideToTray),
+            vec![Command::Close]
         );
     }
 
@@ -632,6 +677,7 @@ mod tests {
             title: "t",
             icon: None,
             style: &style,
+            minimize: MinimizeAction::Minimize,
         };
         bar_frame(&rig, &mut frame, &style, vec![]);
         bar_frame(
