@@ -157,6 +157,16 @@ impl SurfaceHealth {
         }
     }
 
+    /// Сброс для попытки восстановления по ДАННЫМ: счётчики сбоев чисты, а
+    /// бюджет пересозданий устройства (`recreations`) сохраняется. Иначе
+    /// мёртвое устройство пересоздавалось бы заново (и звало `on_device_lost`
+    /// приложения) на каждой попытке, пока идут данные. Событие окна
+    /// открывает бюджет полностью (`reset`).
+    pub fn reset_for_retry(&mut self) {
+        self.failures = 0;
+        self.lost_in_row = 0;
+    }
+
     /// Сбрасывает все счётчики. Зовут: удачный захват (`on_status(Ok)`) и
     /// внешние события окна, выводящие из `Broken` (`Focused(true)`,
     /// `RedrawRequested` не от нас, `Resized` с ненулевым размером) — новая
@@ -1243,6 +1253,33 @@ mod tests {
     #[test]
     fn occluded_counts_as_failure_but_not_broken_alone() {
         assert_eq!(SurfaceHealth::new().on_status(S::Occluded), RetryNextSlot);
+    }
+
+    #[test]
+    fn reset_for_retry_keeps_the_recreation_budget() {
+        let mut h = SurfaceHealth::new();
+        // Бюджет пересозданий исчерпан: следующий отказ — сразу Broken.
+        for _ in 0..3 {
+            h.on_device_lost();
+        }
+        h.on_status(S::Lost);
+        h.reset_for_retry();
+        assert_eq!(
+            h.on_device_lost(),
+            Broken,
+            "попытка по данным не открывает бюджет заново"
+        );
+        assert_eq!(
+            h.on_status(S::Lost),
+            RecreateSurface,
+            "счётчики сбоев чисты"
+        );
+        h.reset();
+        assert_eq!(
+            h.on_device_lost(),
+            RecreateDevice,
+            "полный сброс — как раньше"
+        );
     }
 
     #[test]

@@ -143,14 +143,11 @@ impl<A: HostApp> Driver<A> {
     /// с прошлого прохода. Возвращает команды хука. Вызывается до работы
     /// приложения в проходе: `on_wake`, `about_to_wait`, `frame`.
     fn sync_presence(&mut self) -> Vec<Command> {
-        let mut now_presence = self.pacer.presence();
-        if self.trial {
-            match now_presence {
-                Presence::Broken => self.trial = false,
-                Presence::Focused | Presence::Background => now_presence = Presence::Broken,
-                Presence::Hidden => {}
-            }
+        // Попытка решилась (снова `Broken`) или окно скрыто: маска не нужна.
+        if matches!(self.pacer.presence(), Presence::Broken | Presence::Hidden) {
+            self.trial = false;
         }
+        let now_presence = self.effective_presence();
         if now_presence == self.reported {
             return Vec::new();
         }
@@ -183,7 +180,7 @@ impl<A: HostApp> Driver<A> {
 
     /// Состояние окна для `WindowCtl`/`Frame` с актуальными счётчиками.
     fn snapshot(&mut self) -> WindowState {
-        self.stats.presence = self.pacer.presence();
+        self.stats.presence = self.effective_presence();
         self.stats.refresh = self.pacer.refresh();
         self.stats.posted = self.wake.posted_count();
         self.state.presence = self.stats.presence;
@@ -404,6 +401,23 @@ impl<A: HostApp> Driver<A> {
         self.request_frame(FrameCause::Retry, now);
     }
 
+    /// Событие окна вывело из `Broken` (`Resized`, `Focused`, перерисовка ОС):
+    /// пробная попытка, как `begin_recovery`, но без отката данных. Присутствие
+    /// для приложения остаётся `Broken`, пока попытка не решилась.
+    pub fn begin_window_retry(&mut self, now: Instant) {
+        self.trial = true;
+        self.pacer.set_broken(false, now);
+    }
+
+    /// Присутствие для приложения: на пробной попытке `Broken`, а не временное
+    /// `Focused`/`Background`.
+    fn effective_presence(&self) -> Presence {
+        match self.pacer.presence() {
+            Presence::Focused | Presence::Background if self.trial => Presence::Broken,
+            p => p,
+        }
+    }
+
     /// Захват поверхности удался: откат попыток сбрасывается.
     pub fn note_render_ok(&mut self) {
         self.trial = false;
@@ -618,6 +632,7 @@ mod tests {
         saw_focus: Option<bool>,
         bg: u32,
         pres: Vec<Presence>,
+        seen: Vec<Presence>,
     }
 
     impl HostApp for App {
@@ -633,7 +648,8 @@ mod tests {
                     .send_viewport_cmd(egui::ViewportCommand::Transparent(true));
             }
         }
-        fn on_message(&mut self, _: u32, _: &mut WindowCtl) {
+        fn on_message(&mut self, _: u32, w: &mut WindowCtl) {
+            self.seen.push(w.presence());
             if self.panic_msg {
                 std::panic::panic_any(String::from("msg-boom"));
             }
@@ -1041,6 +1057,53 @@ mod tests {
         d.note_render_ok();
         let _ = d.about_to_wait(now);
         assert_eq!(d.app().unwrap().pres, [Presence::Broken, Presence::Focused]);
+    }
+
+    #[test]
+    fn window_event_retry_does_not_flap_presence() {
+        let (mut d, t0) = broken_driver();
+        let _ = d.about_to_wait(t0);
+        let now = t0 + SEC;
+        d.begin_window_retry(now);
+        let _ = d.about_to_wait(now);
+        let mut out = d.frame(egui::RawInput::default(), now).unwrap();
+        out.output.textures_delta.clear();
+        d.pacer().set_broken(true, now);
+        let _ = d.about_to_wait(now);
+        assert_eq!(d.app().unwrap().pres, [Presence::Broken]);
+    }
+
+    #[test]
+    fn app_code_sees_the_same_presence_as_the_hook_during_a_trial() {
+        let (mut d, tx, t0) = driver(App::default());
+        let mut out = d.frame(egui::RawInput::default(), t0).unwrap();
+        out.output.textures_delta.clear();
+        d.pacer().set_broken(true, t0);
+        let _ = d.about_to_wait(t0);
+        d.begin_window_retry(t0 + SEC);
+        tx.send(1).unwrap();
+        let _ = d.on_wake(t0 + SEC);
+        assert_eq!(
+            d.app().unwrap().seen,
+            [Presence::Broken],
+            "ctl.presence() маскируется, как и хук"
+        );
+    }
+
+    #[test]
+    fn trial_is_dropped_when_the_window_hides() {
+        let (mut d, t0) = broken_driver();
+        let _ = d.about_to_wait(t0);
+        d.begin_window_retry(t0 + SEC);
+        d.pacer().set_minimized(true, t0 + SEC);
+        let _ = d.about_to_wait(t0 + SEC);
+        d.pacer().set_minimized(false, t0 + 2 * SEC);
+        let _ = d.about_to_wait(t0 + 2 * SEC);
+        assert_eq!(
+            d.app().unwrap().pres.last(),
+            Some(&Presence::Focused),
+            "после скрытия пробная маска не липнет"
+        );
     }
 
     #[test]

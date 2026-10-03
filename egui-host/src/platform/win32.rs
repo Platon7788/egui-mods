@@ -293,6 +293,8 @@ pub(crate) fn display_state_applies() -> bool {
 /// Расшифровывает `WTSINFOEX_LEVEL1.SessionFlags`: `Some(true)` — сеанс
 /// заблокирован.
 pub(crate) fn decode_session_flags(flags: i32) -> Option<bool> {
+    // Инверсия LOCK/UNLOCK у Win7 / 2008 R2 здесь неприменима: tier-1 msvc-цели
+    // Rust — Windows 10+, документированные значения верны.
     match flags as u32 {
         WTS_SESSIONSTATE_LOCK => Some(true),
         WTS_SESSIONSTATE_UNLOCK => Some(false),

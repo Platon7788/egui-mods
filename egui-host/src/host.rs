@@ -34,7 +34,10 @@ use crate::info::{FrameCause, GpuInfo, PhaseTimes};
 use crate::memo::cause_invalidates;
 use crate::platform::win32::{self, SysEvent, SysWatch};
 use crate::render::{Prewarm, Render, SurfaceAction, SurfaceHealth, SurfaceStatus};
-use crate::session::SessionState;
+use crate::session::{Recheck, RecheckGate, SessionState};
+
+/// Не чаще раза за этот срок сверяем скрытый сеанс с системой.
+const SESSION_RECHECK_INTERVAL: Duration = Duration::from_secs(1);
 #[cfg(feature = "tray")]
 use crate::tray::{Tray, TrayEvent};
 use crate::wake::{Inbox, Sender, WakeState, Waker, channel, install_repaint_callback, waker};
@@ -263,6 +266,7 @@ impl<M: Send + 'static> Host<M> {
             tray: None,
             monitor: None,
             session: SessionState::default(),
+            recheck: RecheckGate::default(),
             session_hidden: false,
             last_cursor_icon: egui::CursorIcon::Default,
             last_ime: None,
@@ -338,6 +342,8 @@ struct Runner<A: HostApp, F> {
     clear: Color32,
     /// Блокировка и дисплей консоли (с поправкой на удалённый сеанс).
     session: SessionState,
+    /// Ограничитель частоты сверок скрытого сеанса с системой.
+    recheck: RecheckGate,
     /// Итог `session.hidden()` на прошлом разборе.
     session_hidden: bool,
     /// Курсор и IME последнего кадра: платформенный вывод фоновых запусков
@@ -820,8 +826,10 @@ where
     fn leave_broken(&mut self, now: Instant) {
         if self.driver.pacer_ref().is_broken() {
             self.health.reset();
+            self.driver.begin_window_retry(now);
+        } else {
+            self.driver.pacer().set_broken(false, now);
         }
-        self.driver.pacer().set_broken(false, now);
     }
 
     /// Данные при `Broken` — попытка восстановления (с откатом, см.
@@ -829,7 +837,9 @@ where
     fn recover_on_data(&mut self, now: Instant) {
         if self.driver.take_recovery(now) {
             tracing::debug!("попытка восстановления рендера по данным");
-            self.health.reset();
+            // Бюджет пересозданий устройства не открываем: мёртвое устройство
+            // не должно пересоздаваться на каждой попытке по данным.
+            self.health.reset_for_retry();
             self.driver.begin_recovery(now);
         }
     }
@@ -1153,15 +1163,32 @@ where
         }
     }
 
-    /// Пришло пробуждение, а сеанс считается скрытым: сверка с системой
-    /// (удалённый сеанс, пропущенный `Unlock`), иначе данные не дойдут до
-    /// экрана без ввода. Событийно: только на пробуждении, без таймеров.
+    /// Цикл собирается заснуть (после пробуждения), а сеанс считается скрытым:
+    /// сверка с системой (удалённый сеанс, пропущенный `Unlock`), иначе данные
+    /// не дойдут до экрана без ввода. Событийно, без таймеров, и не чаще раза в
+    /// `SESSION_RECHECK_INTERVAL`: при быстром источнике и реально
+    /// заблокированном сеансе это не тысяча запросов в секунду. Пропущенная
+    /// сверка оставляет один фоновый срок, чтобы единичное событие не оставило
+    /// ложное скрытие. Блокировка запрашивается, только если она
+    /// предполагается: дисплей консоли запросом не снять.
     fn recheck_session(&mut self, now: Instant) {
         if !self.session_hidden {
             return;
         }
+        match self.recheck.poll(now, SESSION_RECHECK_INTERVAL) {
+            Recheck::Run => {}
+            Recheck::Defer(d) => {
+                self.driver.pacer().request_background(d, now);
+                return;
+            }
+            Recheck::Skip => return,
+        }
         let applies = win32::display_state_applies();
-        let locked = win32::session_locked();
+        let locked = self
+            .session
+            .needs_lock_query()
+            .then(win32::session_locked)
+            .flatten();
         if !self.session.reconcile(applies, locked) {
             return;
         }
@@ -1253,7 +1280,6 @@ where
             HostEvent::Wake => {
                 self.process_sys_events();
                 let now = Instant::now();
-                self.recheck_session(now);
                 let _ = self.check_gpu_flags(now);
                 let cmds = self.driver.on_wake(now);
                 self.apply(el, cmds);
@@ -1353,6 +1379,7 @@ where
             return;
         }
         let now = Instant::now();
+        self.recheck_session(now);
         self.recover_on_data(now);
         let (next, cmds) = self.driver.about_to_wait(now);
         if self.driver.pacer_ref().is_not_painting() {

@@ -4,6 +4,49 @@
 
 use crate::platform::win32::SysEvent;
 
+use std::time::{Duration, Instant};
+
+/// Решение ограничителя сверок с системой.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Recheck {
+    /// Сверять сейчас.
+    Run,
+    /// Рано: попросить фоновый срок через это время (один раз на окно).
+    Defer(Duration),
+    /// Рано, срок уже запрошен.
+    Skip,
+}
+
+/// Ограничитель частоты сверок: не чаще раза за интервал, без таймеров.
+/// Решение принимается на приходящем событии; пропущенная сверка оставляет
+/// один фоновый срок, чтобы единичное событие не оставило ложное скрытие.
+#[derive(Debug, Default)]
+pub(crate) struct RecheckGate {
+    last: Option<Instant>,
+    deferred: bool,
+}
+
+impl RecheckGate {
+    pub fn poll(&mut self, now: Instant, interval: Duration) -> Recheck {
+        let next = self.last.and_then(|l| l.checked_add(interval));
+        match next {
+            Some(t) if now < t => {
+                if self.deferred {
+                    Recheck::Skip
+                } else {
+                    self.deferred = true;
+                    Recheck::Defer(t - now)
+                }
+            }
+            _ => {
+                self.last = Some(now);
+                self.deferred = false;
+                Recheck::Run
+            }
+        }
+    }
+}
+
 /// Что хост знает о сеансе: заблокирован ли он, выключен ли дисплей консоли.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SessionState {
@@ -12,6 +55,13 @@ pub(crate) struct SessionState {
 }
 
 impl SessionState {
+    /// Нужен ли запрос блокировки к системе: только если блокировка
+    /// предполагается (дисплей консоли запросом не проверить, `reconcile` его
+    /// не снимет).
+    pub fn needs_lock_query(&self) -> bool {
+        self.locked
+    }
+
     /// Скрыт ли сеанс (блокировка или выключенный дисплей).
     pub fn hidden(&self) -> bool {
         self.locked || self.display_off
@@ -54,6 +104,51 @@ impl SessionState {
 mod tests {
     use super::*;
     use crate::platform::win32::SysEvent;
+
+    #[test]
+    fn lock_query_only_when_a_lock_is_believed() {
+        let mut s = SessionState::default();
+        s.apply(SysEvent::DisplayOff, true);
+        assert!(!s.needs_lock_query(), "дисплей консоли запросом не снять");
+        s.apply(SysEvent::SessionLocked, true);
+        assert!(s.needs_lock_query());
+    }
+
+    #[test]
+    fn recheck_gate_limits_a_wake_storm_and_defers_once() {
+        use std::time::{Duration, Instant};
+        let ms = Duration::from_millis(1);
+        let t0 = Instant::now();
+        let limit = Duration::from_secs(1);
+        let mut gate = RecheckGate::default();
+        let (mut runs, mut defers) = (Vec::new(), Vec::new());
+        // Источник 1 кГц, 5 с виртуального времени.
+        for i in 0..=5000u32 {
+            let now = t0 + i * ms;
+            match gate.poll(now, limit) {
+                Recheck::Run => runs.push(i),
+                Recheck::Defer(d) => defers.push((i, d)),
+                Recheck::Skip => {}
+            }
+        }
+        assert_eq!(
+            runs,
+            [0, 1000, 2000, 3000, 4000, 5000],
+            "не чаще раза в секунду"
+        );
+        assert_eq!(defers.len(), 5, "одно отложенное пробуждение на окно");
+        assert_eq!(defers[0], (1, 999 * ms), "срок — остаток окна");
+    }
+
+    #[test]
+    fn recheck_gate_allows_the_first_check_at_once() {
+        use std::time::{Duration, Instant};
+        let mut gate = RecheckGate::default();
+        assert_eq!(
+            gate.poll(Instant::now(), Duration::from_secs(1)),
+            Recheck::Run
+        );
+    }
 
     #[test]
     fn remote_session_ignores_display_state() {
