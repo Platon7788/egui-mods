@@ -131,7 +131,7 @@
 | `set_request_repaint_callback` (`lib.rs`) и `ctx.request_repaint()` из потоков | callback удалить: хост ставит свой до `create`; вызовы из потоков **продолжают работать без изменений** |
 | `ViewportCommand` заголовка (`lib.rs`: `ctx.send_viewport_cmd`) | продолжает работать как есть: хост переводит команды (`Visible`, `Minimized`, `Maximized`, `Close`, `StartDrag`, …) в `WindowCtl`; не поддержанные пишутся в журнал на уровне debug |
 | `with_transparent(true)` | `HostConfig::transparent(true)` (DirectComposition; тень DWM не включается) |
-| `vendor/eframe` | удалить **после** K10 (холодный старт не хуже glow на той же машине, замер `examples/startup.rs`) |
+| `vendor/eframe` | **удалён** (Vectcore, коммит `9a84a6a`): `eframe`, glow, `[patch.crates-io]`, `examples/bare.rs`, зависимости `tray-icon` и `Win32_Graphics_Dwm`. Холодный старт K10 хуже glow: окно показывается на ~107 мс позже (медианы `shown_ms` в безопасном режиме: glow 182.7, wgpu 290.2; RTX 3060, DX12, `with_gpu`; создание устройства D3D12 в драйвере). Владелец принял разрыв |
 
 Чек-лист Vectcore:
 
@@ -174,4 +174,9 @@
 - [ ] заголовок на `ViewportCommand` не переписывать;
 - [ ] `with_transparent` → `HostConfig::transparent`; подложку со скруглением
       рисовать самому;
-- [ ] до удаления `vendor/eframe` — замер K10 рядом с glow на той же машине.
+- [ ] счётчик скорости загрузки считать по **реальному** времени между кадрами
+      (`Instant`), не по `unstable_dt.min(0.1)`: при 1 кадре/с в фоне
+      заниженный `dt` завышает скорость в 10 раз; разрыв дольше самого
+      медленного такта (скрытое окно) сбрасывает счётчик и прошлый итог;
+- [x] до удаления `vendor/eframe` — замер K10 рядом с glow на той же машине
+      (сделан, разрыв принят владельцем; см. строку про `vendor/eframe`).
