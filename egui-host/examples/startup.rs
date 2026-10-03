@@ -11,12 +11,15 @@
 //! `Host::new` и `Host::run` (GPU поднимается уже с `new`, поэтому задержка
 //! не должна добавляться к показу окна). Опция `--transparent` включает
 //! прозрачное окно (прогрев перестраивает instance).
+//! Опция `--with-gpu` строит хост через `Host::with_gpu` (устройство и
+//! рендерер поднимаются сразу, а не после `run`) с теми же настройками, что
+//! будут в `run`.
 //! Принудительный WARP для замера пути отката: `EGUI_HOST_FORCE_WARP=1`.
 //! Запуск: `cargo run -p egui-host --release --example startup [-- --shown]`.
 
 use std::time::Instant;
 
-use egui_host::{Frame, GpuInfo, Host, HostApp, HostConfig, Waker};
+use egui_host::{Frame, GpuConfig, GpuInfo, Host, HostApp, HostConfig, Waker};
 
 struct Startup {
     start: Instant,
@@ -36,9 +39,10 @@ impl HostApp for Startup {
         if self.ui_calls == 1 {
             println!("STARTUP phase=first_frame ms={ms:.1}");
             println!(
-                "STARTUP tier={:?} gpu_init_ms={}",
+                "STARTUP tier={:?} gpu_init_ms={} prewarm_ms={}",
                 self.gpu.tier,
-                self.gpu.init.as_millis()
+                self.gpu.init.as_millis(),
+                self.gpu.prewarm_ms
             );
             if self.shown {
                 // Второй кадр придёт уже после показа окна.
@@ -59,7 +63,11 @@ fn main() {
         .find_map(|a| a.strip_prefix("--pre-delay-ms=")?.parse::<u64>().ok())
         .unwrap_or(0);
     let transparent = std::env::args().any(|a| a == "--transparent");
-    let host = Host::<()>::new().expect("Host::new");
+    let host = if std::env::args().any(|a| a == "--with-gpu") {
+        Host::<()>::with_gpu(GpuConfig::default(), transparent).expect("Host::with_gpu")
+    } else {
+        Host::<()>::new().expect("Host::new")
+    };
     let waker = host.waker();
     if pre_delay > 0 {
         std::thread::sleep(std::time::Duration::from_millis(pre_delay));

@@ -27,7 +27,7 @@ use winit::platform::windows::EventLoopBuilderExtWindows;
 use winit::window::{ResizeDirection, UserAttentionType, Window, WindowAttributes, WindowId};
 
 use crate::app::HostApp;
-use crate::config::{HostConfig, Icon};
+use crate::config::{GpuConfig, HostConfig, Icon};
 use crate::ctl::{Command, ResizeDir};
 use crate::driver::{CloseOutcome, Driver, FrameOut, Next, panic_message};
 use crate::info::{FrameCause, GpuInfo, PhaseTimes};
@@ -204,18 +204,42 @@ impl<M: Send + 'static> Host<M> {
         if RAN.swap(true, Ordering::AcqRel) {
             return Err(HostError::AlreadyRan);
         }
-        Self::build().map_err(|e| {
+        Self::build(Prewarm::spawn()).map_err(|e| {
             // Неудачная попытка не расходует «единственный» запуск.
             RAN.store(false, Ordering::Release);
             HostError::Boot(e)
         })
     }
 
-    fn build() -> Result<Self, String> {
-        // GPU поднимается с первой же строки: драйвер грузится, пока строится
-        // цикл событий, создаётся окно и готовится приложение. Настройки
-        // (`GpuConfig`, прозрачность) прогрев получает в `run`.
-        let prewarm = Prewarm::spawn();
+    /// Как [`Host::new`], но GPU целиком (instance, адаптер, устройство,
+    /// очередь, рендерер egui) поднимается в рабочем потоке сразу, по
+    /// настройкам, известным заранее. `Host::new` успевает лишь загрузить
+    /// драйвер и перечислить адаптеры: устройство ждёт `GpuConfig` и
+    /// прозрачность из `run`. Если приложению до `run` нужно заметное время
+    /// на свою подготовку, `with_gpu` перекрывает с ней всю инициализацию GPU.
+    ///
+    /// В `run` те же `config.gpu` и `config.transparent` берут готовый (или
+    /// ещё достраиваемый: одно блокирующее ожидание) прогрев. Если они
+    /// отличаются, прогрев отбрасывается (с ограниченным ожиданием его
+    /// потока), GPU строится обычным путём: цена только впустую потраченные
+    /// ресурсы. Остальные свойства те же, что у `new`.
+    ///
+    /// # Errors
+    /// Как у [`Host::new`].
+    pub fn with_gpu(gpu: GpuConfig, transparent: bool) -> Result<Self, HostError<()>> {
+        if RAN.swap(true, Ordering::AcqRel) {
+            return Err(HostError::AlreadyRan);
+        }
+        Self::build(Prewarm::spawn_with(gpu, transparent)).map_err(|e| {
+            RAN.store(false, Ordering::Release);
+            HostError::Boot(e)
+        })
+    }
+
+    fn build(prewarm: Option<Prewarm>) -> Result<Self, String> {
+        // GPU поднимается с первой же строки (аргумент собран до цикла
+        // событий): драйвер грузится, пока строится цикл, создаётся окно и
+        // готовится приложение. Настройки `new` прогрев получает в `run`.
         // На Windows цикл событий допустим в любом потоке: поток, создавший
         // цикл, и есть поток окна (подкласс окна и значок трея привязаны к
         // нему же). Предупреждение winit касается macOS; без этого `Host`
@@ -287,9 +311,17 @@ impl<M: Send + 'static> Host<M> {
         } = self;
         // Отсюда считается `GpuInfo::init` на любом пути.
         let gpu_requested = Instant::now();
-        // Прогрев GPU идёт с `Host::new`; здесь он узнаёт настройки.
+        // Прогрев GPU идёт с `Host::new`/`with_gpu`. Прогрев `with_gpu` с
+        // другими настройками бесполезен: отбрасываем (`Drop` ждёт поток).
+        let prewarm = prewarm.filter(|p| {
+            let ok = p.accepts(&config.gpu, config.transparent);
+            if !ok {
+                tracing::debug!("настройки GPU в run отличаются от with_gpu: прогрев отброшен");
+            }
+            ok
+        });
         if let Some(p) = &prewarm {
-            p.request(&config.gpu, config.transparent, gpu_requested);
+            p.request(&config.gpu, config.transparent);
         }
         let ctx = egui::Context::default();
         // До `create`: потоки, запущенные в нём, уже могут звать

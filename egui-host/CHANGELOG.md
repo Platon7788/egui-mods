@@ -8,6 +8,7 @@
 
 ### Остальное
 
+- 12j: `Host::with_gpu(gpu, transparent)` — полный прогрев GPU с момента создания хоста (instance с `DxgiFromVisual` для прозрачного окна, адаптер, устройство, очередь, рендерер egui для `WARM_FORMAT`). `Host::new` без изменений. `Host::run` использует прогрев, если `config.gpu` и `config.transparent` совпали (чистая `prewarm_matches`), иначе отбрасывает его (debug-запись, ограниченный `Drop`) и строит GPU обычным путём. `GpuInfo::init` по-прежнему считает ожидание от `run`; новое поле `GpuInfo::prewarm_ms` — длительность работы прогрева (0 без прогрева; поле добавлено в публичную структуру). Пример `startup` получил `--with-gpu`. Выигрыш появляется, когда подготовка приложения до `run` длиннее цепочки перечисления (около 210 мс); замеры в `.superpowers/sdd/2026-10-02-egui-host/task-12j-report.md`.
 - 12i: feature `accesskit` (opt-in, `egui-winit/accesskit`): `init_accesskit` при создании невидимого окна; InitialTreeRequested включает дерево и просит кадр, ActionRequested уходит в egui-winit и просит кадр, AccessibilityDeactivated выключает дерево (как `on_accesskit_window_event` eframe). Запросы кадра идут обычным путём `request_frame(Input)`: скрытое окно и отравленный хост их отбрасывают. Обновление дерева применяется в `handle_platform_output` и на кадрах, пропущенных как неизменные.
 - 12h: `HostApp::on_volume(change, win)` — тома (логические диски) для
   приложений, которые следят за каталогами (E-NxT). Подкласс окна ловит

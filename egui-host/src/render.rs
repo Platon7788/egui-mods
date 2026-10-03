@@ -369,6 +369,8 @@ struct Acquired {
     adapter: wgpu::Adapter,
     tier: GpuTier,
     start: Instant,
+    /// Собственная длительность работы прогрева (0 без прогрева).
+    prewarm_ms: u64,
 }
 
 /// Долгоживущие объекты GPU, не зависящие от настройки поверхности.
@@ -489,6 +491,7 @@ fn acquire_gpu(
             adapter,
             tier,
             start,
+            prewarm_ms: 0,
         },
     ))
 }
@@ -507,15 +510,46 @@ struct Warm {
     tier: GpuTier,
     flags: Flags,
     renderer: egui_wgpu::Renderer,
-    start: Instant,
+    /// Собственная длительность работы потока (без ожидания настроек).
+    took: Duration,
 }
 
 /// Запрос к прогреву: настройки, известные лишь в `Host::run`.
 struct WarmRequest {
     gpu: GpuConfig,
     transparent: bool,
-    /// Когда окно было запрошено: от этого момента считается `GpuInfo::init`.
-    requested: Instant,
+}
+
+/// Подходит ли прогрев с настройками `pre` (`GpuConfig`, прозрачность) окну с
+/// настройками `gpu`/`transparent`. Прогрев `with_gpu` строит instance,
+/// адаптер и устройство сразу, поэтому при расхождении он бесполезен.
+pub(crate) fn prewarm_matches(pre: (&GpuConfig, bool), gpu: &GpuConfig, transparent: bool) -> bool {
+    pre.0 == gpu && pre.1 == transparent
+}
+
+/// Адаптер, устройство, очередь и рендерер egui по готовому instance.
+/// `keepalive` держит пробные адаптеры живыми до готовности устройства.
+fn build_warm(
+    instance: wgpu::Instance,
+    keepalive: Vec<wgpu::Adapter>,
+    gpu: &GpuConfig,
+    t0: Instant,
+) -> Result<Warm, String> {
+    let (adapter, device, queue, tier) = select_gpu(&instance, gpu, None)?;
+    let flags = Flags::default();
+    flags.install(&device);
+    let renderer = egui_wgpu::Renderer::new(&device, WARM_FORMAT, RendererOptions::default());
+    drop(keepalive);
+    Ok(Warm {
+        instance,
+        adapter,
+        device,
+        queue,
+        tier,
+        flags,
+        renderer,
+        took: t0.elapsed(),
+    })
 }
 
 /// Прогрев GPU в рабочем потоке, начатый в `Host::new`, пока приложение
@@ -540,6 +574,9 @@ struct WarmRequest {
 /// `ID3D12Device` на каждый адаптер (иначе драйвер выгрузился бы). Создавайте
 /// `Host` после ранних выходов (`--help`, проверки аргументов).
 pub(crate) struct Prewarm {
+    /// Настройки, с которыми поток уже работает (`with_gpu`); `None` — поток
+    /// ждёт их в `request`.
+    preset: Option<(GpuConfig, bool)>,
     tx: Option<std::sync::mpsc::Sender<WarmRequest>>,
     handle: Option<std::thread::JoinHandle<Result<Warm, String>>>,
 }
@@ -558,7 +595,8 @@ impl Prewarm {
     /// Запускает прогрев. `None` — поток не стартовал (хост пойдёт обычным
     /// путём).
     pub fn spawn() -> Option<Self> {
-        Self::with_worker(|rx| {
+        Self::with_worker(None, |rx| {
+            let t0 = Instant::now();
             let mut instance = make_instance(false);
             // Холодная часть: драйвер грузится и пробуется здесь. Адаптеры
             // держим живыми до конца: пока жив пробный `ID3D12Device`,
@@ -566,33 +604,42 @@ impl Prewarm {
             // (`request_adapter`, а для прозрачного окна ещё и новый
             // instance) стоит около миллисекунды, а не заново сотни.
             let keepalive = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::DX12));
+            let busy = t0.elapsed();
             let req = rx
                 .recv()
                 .map_err(|_| "хост отброшен до run: прогрев не нужен".to_owned())?;
+            let t1 = Instant::now();
             if req.transparent {
                 instance = make_instance(true);
             }
-            let (adapter, device, queue, tier) = select_gpu(&instance, &req.gpu, None)?;
-            let flags = Flags::default();
-            flags.install(&device);
-            let renderer =
-                egui_wgpu::Renderer::new(&device, WARM_FORMAT, RendererOptions::default());
-            drop(keepalive);
-            Ok(Warm {
-                instance,
-                adapter,
-                device,
-                queue,
-                tier,
-                flags,
-                renderer,
-                start: req.requested,
-            })
+            let mut w = build_warm(instance, keepalive, &req.gpu, t1)?;
+            w.took += busy;
+            Ok(w)
         })
+    }
+
+    /// Полный прогрев по настройкам, известным заранее (`Host::with_gpu`):
+    /// instance (с `DxgiFromVisual` для прозрачного окна), адаптер, устройство,
+    /// очередь и рендерер сразу, без ожидания `Host::run`.
+    pub fn spawn_with(gpu: GpuConfig, transparent: bool) -> Option<Self> {
+        Self::with_worker(Some((gpu, transparent)), move |_rx| {
+            let t0 = Instant::now();
+            let instance = make_instance(transparent);
+            let keepalive = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::DX12));
+            build_warm(instance, keepalive, &gpu, t0)
+        })
+    }
+
+    /// Годится ли этот прогрев для окна с такими настройками. Прогрев
+    /// «в два приёма» (`spawn`) годится любому.
+    pub fn accepts(&self, gpu: &GpuConfig, transparent: bool) -> bool {
+        self.preset
+            .is_none_or(|(g, t)| prewarm_matches((&g, t), gpu, transparent))
     }
 
     /// Запускает рабочий поток с телом `work` (в тестах подставляется своё).
     fn with_worker(
+        preset: Option<(GpuConfig, bool)>,
         work: impl FnOnce(std::sync::mpsc::Receiver<WarmRequest>) -> Result<Warm, String>
         + Send
         + 'static,
@@ -604,6 +651,7 @@ impl Prewarm {
             .map_err(|e| tracing::warn!("поток прогрева GPU не запущен: {e}"))
             .ok()
             .map(|handle| Self {
+                preset,
                 tx: Some(tx),
                 handle: Some(handle),
             })
@@ -611,12 +659,11 @@ impl Prewarm {
 
     /// Сообщает прогреву настройки (`Host::run`). Ошибка отправки значит, что
     /// поток уже завершился; `finish` вернёт `None`.
-    pub fn request(&self, gpu: &GpuConfig, transparent: bool, requested: Instant) {
+    pub fn request(&self, gpu: &GpuConfig, transparent: bool) {
         if let Some(tx) = &self.tx {
             let _ = tx.send(WarmRequest {
                 gpu: *gpu,
                 transparent,
-                requested,
             });
         }
     }
@@ -698,6 +745,7 @@ fn configure_gpu(
         adapter: ai.name.into(),
         tier: a.tier,
         init: init_elapsed(a.start, Instant::now()),
+        prewarm_ms: a.prewarm_ms,
     };
     tracing::info!(
         "GPU: {} / {} / {:?}, инициализация {} мс",
@@ -761,7 +809,7 @@ impl Render {
         let s = window.inner_size();
         let size = (s.width, s.height);
         let warm = prewarm.and_then(Prewarm::finish);
-        let (core, a, warm_renderer) = match warm.map(|w| Self::attach(&window, w)) {
+        let (core, a, warm_renderer) = match warm.map(|w| Self::attach(&window, w, requested)) {
             Some(Ok(t)) => t,
             other => {
                 if let Some(Err(e)) = other {
@@ -809,6 +857,7 @@ impl Render {
     fn attach(
         window: &Arc<Window>,
         w: Warm,
+        requested: Instant,
     ) -> Result<(Core, Acquired, Option<egui_wgpu::Renderer>), String> {
         let surface = w
             .instance
@@ -825,7 +874,7 @@ impl Render {
             tier,
             flags,
             renderer,
-            start,
+            took,
         } = w;
         Ok((
             Core {
@@ -838,7 +887,8 @@ impl Render {
                 surface,
                 adapter,
                 tier,
-                start,
+                start: requested,
+                prewarm_ms: u64::try_from(took.as_millis()).unwrap_or(u64::MAX),
             },
             Some(renderer),
         ))
@@ -1526,7 +1576,7 @@ mod tests {
         use std::sync::atomic::AtomicBool;
         let done = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&done);
-        let p = Prewarm::with_worker(move |rx| {
+        let p = Prewarm::with_worker(None, move |rx| {
             // Хост отброшен: `recv` вернёт ошибку, затем «долгая» работа.
             let _ = rx.recv();
             std::thread::sleep(Duration::from_millis(150));
@@ -1539,5 +1589,29 @@ mod tests {
             done.load(Ordering::Acquire),
             "Drop обязан дождаться конца рабочего потока"
         );
+    }
+
+    #[test]
+    fn prewarm_matches_same_config() {
+        let g = GpuConfig::default();
+        assert!(prewarm_matches((&g, false), &g, false));
+        assert!(prewarm_matches((&g, true), &g, true));
+    }
+
+    #[test]
+    fn prewarm_rejects_different_gpu_config() {
+        let a = GpuConfig::default();
+        let b = GpuConfig {
+            allow_warp: !a.allow_warp,
+            ..a
+        };
+        assert!(!prewarm_matches((&a, false), &b, false));
+    }
+
+    #[test]
+    fn prewarm_rejects_different_transparency() {
+        let g = GpuConfig::default();
+        assert!(!prewarm_matches((&g, false), &g, true));
+        assert!(!prewarm_matches((&g, true), &g, false));
     }
 }

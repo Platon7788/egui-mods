@@ -122,7 +122,7 @@
 
 | Было | Стало |
 |------|-------|
-| `eframe::run_native` (`crates/launcher-shell/src/lib.rs`) | `Host::new()` + `Host::run(HostConfig, create)` |
+| `eframe::run_native` (`crates/launcher-shell/src/lib.rs`) | `Host::new()` + `Host::run(HostConfig, create)`; если до `run` готовится дольше ~200 мс, `Host::with_gpu(gpu, transparent)` вместо `new` (те же `gpu`/`transparent`, что в `HostConfig`) |
 | `raw_input_hook` с `predicted_dt = 0.0` (`lib.rs`) | убрать: хост выставляет `predicted_dt` сам (`refresh` в фокусе, `max(background_interval, refresh)` в фоне) |
 | `Cadence::decide(focused, occluded, minimized)` (`crates/launcher-shell/src/pacing.rs`) | убрать: темп задаёт `Pacer` по presence; анимация — `HostApp::animation()` |
 | `Tray::poll` / `receiver()` (`crates/launcher-shell/src/tray.rs`) + `request_repaint_after(500 мс)` | убрать вместе: хост получает события трея без опроса и таймеров |

@@ -37,6 +37,11 @@ pub struct GpuInfo {
     pub tier: GpuTier,
     /// Время инициализации.
     pub init: Duration,
+    /// Собственная длительность работы прогрева GPU в рабочем потоке, мс
+    /// (0 без прогрева). `init` — ожидание после `Host::run`: прогрев,
+    /// закончившийся раньше, даёт там около нуля, и эта цифра честно
+    /// показывает, сколько GPU стоил на самом деле.
+    pub prewarm_ms: u64,
 }
 
 impl Default for GpuInfo {
@@ -46,6 +51,7 @@ impl Default for GpuInfo {
             adapter: Arc::from(""),
             tier: GpuTier::Hardware,
             init: Duration::ZERO,
+            prewarm_ms: 0,
         }
     }
 }
