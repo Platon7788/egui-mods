@@ -94,6 +94,59 @@ enum HostEvent {
     /// Пользователь тронул значок или меню трея.
     #[cfg(feature = "tray")]
     Tray(TrayEvent),
+    /// Запрос технологии доступности (UI Automation через AccessKit).
+    #[cfg(feature = "accesskit")]
+    AccessKit(egui_winit::accesskit_winit::Event),
+}
+
+#[cfg(feature = "accesskit")]
+impl From<egui_winit::accesskit_winit::Event> for HostEvent {
+    fn from(ev: egui_winit::accesskit_winit::Event) -> Self {
+        Self::AccessKit(ev)
+    }
+}
+
+/// Что делать хосту с событием AccessKit (как `on_accesskit_window_event` eframe).
+#[cfg(feature = "accesskit")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AccessKitReaction {
+    /// Включить построение дерева (`Context::enable_accesskit`).
+    enable: bool,
+    /// Выключить его (`Context::disable_accesskit`).
+    disable: bool,
+    /// Передать запрос действия в egui-winit.
+    forward_action: bool,
+    /// Запросить кадр (причина `Input`); скрытое окно его отбросит.
+    frame: bool,
+}
+
+#[cfg(feature = "accesskit")]
+fn accesskit_reaction(ev: &egui_winit::accesskit_winit::WindowEvent) -> AccessKitReaction {
+    use egui_winit::accesskit_winit::WindowEvent as Ak;
+    let none = AccessKitReaction {
+        enable: false,
+        disable: false,
+        forward_action: false,
+        frame: false,
+    };
+    match ev {
+        // Первое дерево отдаём кадром сразу: заглушка платформы живёт до него.
+        Ak::InitialTreeRequested => AccessKitReaction {
+            enable: true,
+            frame: true,
+            ..none
+        },
+        Ak::ActionRequested(_) => AccessKitReaction {
+            forward_action: true,
+            frame: true,
+            ..none
+        },
+        // Отключение ничего не меняет на экране: кадр не нужен.
+        Ak::AccessibilityDeactivated => AccessKitReaction {
+            disable: true,
+            ..none
+        },
+    }
 }
 
 /// Прокси цикла, разделяемый потоками. `EventLoopProxy` — `Send`, но не
@@ -426,6 +479,9 @@ where
         );
         // `focused` egui-winit берёт из событий; начальное состояние — по факту.
         state.egui_input_mut().focused = window.has_focus();
+        // AccessKit требует ещё невидимого окна.
+        #[cfg(feature = "accesskit")]
+        state.init_accesskit(el, &window, lock(&self.proxy).clone());
         self.egui_state = Some(state);
 
         // Системные события: подкласс окна. Приёмник выполняется внутри
@@ -1091,6 +1147,33 @@ where
     #[cfg(not(feature = "tray"))]
     fn set_tray_labels(&mut self, _restore: String, _quit: String) {}
 
+    /// Событие AccessKit. Отравленный хост его игнорирует; кадр идёт обычным
+    /// путём `request_frame`, поэтому скрытое окно (пейсер не рисует) его
+    /// отбрасывает, а дерево уходит с первым кадром после показа.
+    #[cfg(feature = "accesskit")]
+    fn on_accesskit(&mut self, ev: &egui_winit::accesskit_winit::WindowEvent) {
+        if self.driver.poisoned().is_some() {
+            return;
+        }
+        let react = accesskit_reaction(ev);
+        if react.enable {
+            self.ctx.enable_accesskit();
+        }
+        if react.disable {
+            self.ctx.disable_accesskit();
+        }
+        if react.forward_action {
+            if let (Some(state), egui_winit::accesskit_winit::WindowEvent::ActionRequested(req)) =
+                (self.egui_state.as_mut(), ev)
+            {
+                state.on_accesskit_action_request(req.clone());
+            }
+        }
+        if react.frame {
+            self.driver.request_frame(FrameCause::Input, Instant::now());
+        }
+    }
+
     /// Событие трея. Принимается, только пока значок существует; кадры оно
     /// само не планирует.
     #[cfg(feature = "tray")]
@@ -1289,6 +1372,8 @@ where
             HostEvent::Sys => self.process_sys_events(),
             #[cfg(feature = "tray")]
             HostEvent::Tray(ev) => self.on_tray_event(el, ev),
+            #[cfg(feature = "accesskit")]
+            HostEvent::AccessKit(ev) => self.on_accesskit(&ev.window_event),
         }
     }
 
@@ -1730,6 +1815,37 @@ mod tests {
         ));
         assert!(!proves_session_live(&WindowEvent::RedrawRequested, None));
         assert!(!proves_session_live(&WindowEvent::Occluded(true), None));
+    }
+
+    #[cfg(feature = "accesskit")]
+    #[test]
+    fn accesskit_reaction_follows_eframe() {
+        use egui::accesskit::{Action, ActionRequest, NodeId, TreeId};
+        use egui_winit::accesskit_winit::WindowEvent as Ak;
+        let r = |enable, disable, forward_action, frame| AccessKitReaction {
+            enable,
+            disable,
+            forward_action,
+            frame,
+        };
+        assert_eq!(
+            accesskit_reaction(&Ak::InitialTreeRequested),
+            r(true, false, false, true)
+        );
+        let req = ActionRequest {
+            action: Action::Click,
+            target_tree: TreeId::ROOT,
+            target_node: NodeId(1),
+            data: None,
+        };
+        assert_eq!(
+            accesskit_reaction(&Ak::ActionRequested(req)),
+            r(false, false, true, true)
+        );
+        assert_eq!(
+            accesskit_reaction(&Ak::AccessibilityDeactivated),
+            r(false, true, false, false)
+        );
     }
 
     #[test]

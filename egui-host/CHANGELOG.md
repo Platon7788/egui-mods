@@ -8,6 +8,7 @@
 
 ### Остальное
 
+- 12i: feature `accesskit` (opt-in, `egui-winit/accesskit`): `init_accesskit` при создании невидимого окна; InitialTreeRequested включает дерево и просит кадр, ActionRequested уходит в egui-winit и просит кадр, AccessibilityDeactivated выключает дерево (как `on_accesskit_window_event` eframe). Запросы кадра идут обычным путём `request_frame(Input)`: скрытое окно и отравленный хост их отбрасывают. Обновление дерева применяется в `handle_platform_output` и на кадрах, пропущенных как неизменные.
 - 12h: `HostApp::on_volume(change, win)` — тома (логические диски) для
   приложений, которые следят за каталогами (E-NxT). Подкласс окна ловит
   `WM_DEVICECHANGE` (`DBT_DEVTYP_VOLUME`; рассылка томов приходит окнам верхнего

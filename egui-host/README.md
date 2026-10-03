@@ -12,7 +12,7 @@
 опрашивает и не держит таймеров «сердцебиения»: кадр рисуется, только если его
 кто-то запросил (ввод, анимация, пробуждение из потока, срок `wake_after`).
 
-## Зачем: критерии K1–K13
+## Зачем: критерии K1–K14
 
 «Авто» — доказано автоматическим тестом (`tests/` или модульным);
 «ручной» — замер или проверка на живом окне (профилирование `demo`,
@@ -33,6 +33,7 @@
 | K11 | Окно при старте | показывается, даже если первый кадр не удался | авто: `start_hidden_is_not_shown_after_first_paint` (решение `show_after_first_paint` в `host.rs`: окно показывается после первой попытки кадра при любом её исходе, кроме «спрятано в трей» и «выход»); отдельно `exit_from_first_ui_draws_one_frame` (`#[ignore]`-стенд с окном) доказывает только, что выход из первого кадра рисует ровно один кадр; ручной: `startup --shown` |
 | K12 | Прозрачное окно | скруглённая подложка поверх прозрачного фона на DX12 и WARP | ручной: `demo --transparent` |
 | K13 | Устойчивая ошибка поверхности / потеря устройства | не крутит кадры: восстановление или парковка до события окна | авто: `device_lost_after_two_timeouts_recreates_instead_of_breaking`, `successful_acquire_clears_the_recreation_budget` (`render.rs`, эскалация `SurfaceHealth`); `broken_ignores_requests_until_cleared`, `hidden_wins_over_broken` (`pacing.rs`); ручной: реальная потеря устройства |
+| K14 | Доступность (feature `accesskit`) | Narrator/UIA видит дерево egui; действия UIA доходят до виджетов; скрытое окно не просыпается ради запросов | авто: `accesskit_reaction_follows_eframe` (`host.rs`, реакция как у `on_accesskit_window_event` eframe); ручной: Narrator (Win+Ctrl+Enter) читает кнопки демо, `--features accesskit` |
 
 ## Быстрый старт
 
@@ -485,6 +486,7 @@ $p = Get-Process <exe>; $a = $p.CPU; Start-Sleep 10; $p.Refresh(); "{0:N2}% CPU"
   `wake`, `render`, `tray`, `config`) и Harness-тесты на виртуальных часах.
   Тесты с настоящим окном (`tests/window.rs`, `tests/exit_first.rs`) помечены
   `#[ignore]` и этой командой **не запускаются**.
+- Фича `accesskit` (по умолчанию выключена) подключает UI Automation через AccessKit: включайте в приложении, которому нужна доступность (K14).
 - Фича `testing` открывает `egui_host::testing::Harness`: настоящий `HostApp`
   через `Pacer`, `wake` и `egui::Context` на виртуальных часах, без окна и GPU
   (`advance`, `input`, `set_focused`, `minimize_like_windows`,

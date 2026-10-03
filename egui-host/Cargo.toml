@@ -39,6 +39,8 @@ default = ["tray"]
 tray    = ["dep:tray-icon"]
 testing = []
 prof    = ["dep:prof-core"]
+# Доступность (UI Automation через AccessKit): опционально, по умолчанию выключена.
+accesskit = ["egui-winit/accesskit"]
 
 [dev-dependencies]
 egui-test-rig = { path = "../egui-test-rig" }
