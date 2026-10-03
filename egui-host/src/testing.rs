@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use crate::app::{CloseDecision, HostApp};
 use crate::config::PacingConfig;
 use crate::driver::{CloseOutcome, Driver, Next};
-use crate::info::{FrameCause, HostStats};
+use crate::info::{FrameCause, GpuInfo, HostStats};
 use crate::volume::VolumeChange;
 use crate::wake::{Inbox, Sender, WakeState, Waker, channel, install_repaint_callback, waker};
 
@@ -219,6 +219,15 @@ impl<A: HostApp> Harness<A> {
         let now = self.now();
         self.driver.request_frame(FrameCause::Input, now);
         self.sync();
+    }
+
+    /// Подменяет сведения о GPU, которые видят `frame.gpu()` и
+    /// `WindowCtl::gpu()` (по умолчанию `GpuInfo::default()`). Действует со
+    /// следующего кадра или фонового прохода; значение можно менять в любой
+    /// момент, как это делает хост при пересоздании устройства. Собрать значение:
+    /// [`GpuInfo::for_test`].
+    pub fn set_gpu_info(&mut self, info: GpuInfo) {
+        self.driver.state_mut().gpu = info;
     }
 
     /// Фокус окна получен или потерян.

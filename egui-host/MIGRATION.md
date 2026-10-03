@@ -167,6 +167,10 @@
 - [ ] паника в `create` теперь `HostError::Panicked { app: None }`, а не `Boot`:
       `ShellError::NoWindow` для неё не подходит (хост не должен идти в режим
       без окна, как при ошибке цикла или GPU);
+- [ ] когда `GpuInfo::transparent` false (откат на непрозрачное окно), рисовать
+      квадратную подложку вместо скруглённых углов поверх чёрного; значение
+      может смениться после пересоздания устройства, поэтому читать его в каждом
+      кадре (`frame.gpu().transparent`; в тестах `Harness::set_gpu_info(GpuInfo::for_test(..))`);
 - [ ] прозрачность: после `run` смотреть `GpuInfo::transparent` — `false`
       значит откат на непрозрачное окно, скруглённую подложку не рисовать;
 - [ ] убрать `set_request_repaint_callback` (`lib.rs`); `ctx.request_repaint()`

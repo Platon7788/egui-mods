@@ -1,7 +1,7 @@
 #![cfg(feature = "testing")]
 use egui_host::{
-    CloseDecision, Drives, Frame, HostApp, Presence, Published, VolumeChange, VolumeKind, Waker,
-    WindowCtl, testing::Harness,
+    CloseDecision, Drives, Frame, GpuInfo, HostApp, Presence, Published, VolumeChange, VolumeKind,
+    Waker, WindowCtl, testing::Harness,
 };
 use std::time::Duration;
 
@@ -746,4 +746,43 @@ fn on_volume_panic_poisons() {
     h.volume_change(volume(VolumeKind::Arrived, 'H', false));
     h.advance(S);
     assert_eq!(h.app().volumes.len(), 1, "отравленный хост молчит");
+}
+
+/// Приложение читает `GpuInfo` из кадра и из `background`.
+#[derive(Default)]
+struct GpuReader {
+    ui_transparent: Vec<bool>,
+    bg_transparent: Vec<bool>,
+}
+
+impl HostApp for GpuReader {
+    type Msg = ();
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut Frame) {
+        self.ui_transparent.push(frame.gpu().transparent);
+        ui.label("gpu");
+    }
+    fn background(&mut self, _c: &egui::Context, w: &mut WindowCtl) {
+        self.bg_transparent.push(w.gpu().transparent);
+    }
+}
+
+#[test] // 12l: тест кода, читающего GpuInfo
+fn set_gpu_info_is_visible_to_ui_and_background() {
+    let mut h = Harness::new(|_, _, _| GpuReader::default());
+    h.advance(S);
+    assert_eq!(h.app().ui_transparent.last(), Some(&false), "по умолчанию");
+    h.set_gpu_info(GpuInfo::for_test(true));
+    h.input(vec![egui::Event::PointerMoved(egui::pos2(2.0, 2.0))]);
+    h.advance(S);
+    assert_eq!(h.app().ui_transparent.last(), Some(&true));
+    // Смена «на лету» (пересоздание устройства) читается следующим кадром.
+    h.set_gpu_info(GpuInfo::for_test(false));
+    h.input(vec![egui::Event::PointerMoved(egui::pos2(3.0, 3.0))]);
+    h.advance(S);
+    assert_eq!(h.app().ui_transparent.last(), Some(&false));
+    h.set_gpu_info(GpuInfo::for_test(true));
+    h.minimize(true);
+    h.waker().wake();
+    h.advance(S);
+    assert_eq!(h.app().bg_transparent.last(), Some(&true));
 }

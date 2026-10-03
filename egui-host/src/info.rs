@@ -55,6 +55,20 @@ pub struct GpuInfo {
     pub transparent: bool,
 }
 
+impl GpuInfo {
+    /// Сведения о GPU для тестов приложений (`testing::Harness::set_gpu_info`):
+    /// структура `#[non_exhaustive]`, литералом снаружи её не собрать.
+    /// Остальные поля как у `Default`.
+    #[cfg(feature = "testing")]
+    #[must_use]
+    pub fn for_test(transparent: bool) -> Self {
+        Self {
+            transparent,
+            ..Self::default()
+        }
+    }
+}
+
 impl Default for GpuInfo {
     fn default() -> Self {
         Self {
