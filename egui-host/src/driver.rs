@@ -368,6 +368,12 @@ impl<A: HostApp> Driver<A> {
         self.due_cause = None;
     }
 
+    /// Проход только что завершённого кадра не показан (неизменен): пол
+    /// следующего — полный интервал монитора (см. `Pacer::note_unchanged`).
+    pub fn note_unchanged(&mut self) {
+        self.pacer.note_unchanged();
+    }
+
     /// Рисует кадр UI. `None` — хост отравлен (или приложения нет).
     pub fn frame(&mut self, input: egui::RawInput, now: Instant) -> Option<FrameOut> {
         // Контракт HostApp::ui: скрытому окну (и окну с неисправным рендером)

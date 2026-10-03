@@ -619,6 +619,7 @@ where
             stats.gpu = Duration::ZERO;
             stats.ui = ui_time;
             stats.phases_outlier = false;
+            self.driver.note_unchanged();
             return;
         }
 

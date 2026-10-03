@@ -68,6 +68,9 @@ pub(crate) struct Pacer {
     /// фактического начала кадра) отсчитывается следующий пол, если кадр
     /// опоздал меньше чем на интервал. Потребляется в `begin_paint`.
     due_anchor: Option<Instant>,
+    /// Последний проход не показан (кадр неизменен): пол в фокусе — полный
+    /// интервал монитора, а не ¾. Vsync такой проход не притормаживает.
+    last_unchanged: bool,
 }
 
 impl Pacer {
@@ -88,6 +91,7 @@ impl Pacer {
             deferred: None,
             last_paint: None,
             due_anchor: None,
+            last_unchanged: false,
         }
     }
 
@@ -207,9 +211,24 @@ impl Pacer {
         match self.presence() {
             // ¾ интервала: стационарный темп держит vsync, запас не даёт
             // дрожащему пробуждению пропустить целый vblank.
+            Presence::Focused if self.last_unchanged => self.refresh,
             Presence::Focused => self.refresh * 3 / 4,
             Presence::Background => self.background.max(self.refresh),
             Presence::Hidden | Presence::Broken => Duration::MAX,
+        }
+    }
+
+    /// Только что завершённый проход пропущен как неизменный (не показан).
+    ///
+    /// Захват поверхности (ожидание vsync) такой проход не притормозил, поэтому
+    /// пол следующего прохода в фокусе — полный интервал монитора (после
+    /// показанного кадра остаётся ¾: темп держит vsync). Уже запланированный
+    /// `end_paint` запрос подтягивается к новому полу; привязка отсчёта
+    /// (`last_paint`, срок `due_anchor`) не меняется.
+    pub fn note_unchanged(&mut self) {
+        self.last_unchanged = true;
+        if let (Some(at), Some(last)) = (self.redraw_at, self.last_paint) {
+            self.redraw_at = Some(at.max(last + self.floor()));
         }
     }
 
@@ -284,6 +303,7 @@ impl Pacer {
             .take()
             .filter(|&due| due <= now && now - due < self.floor() / 2);
         self.last_paint = Some(anchor.unwrap_or(now));
+        self.last_unchanged = false;
         self.redraw_at = None;
         // Отложенный срок — абсолютный: уже наступивший покрывается этим
         // кадром, будущий остаётся как есть (take_due выдаёт его в свой час,
@@ -380,6 +400,92 @@ mod tests {
         let mut p = Pacer::new(&cfg());
         p.begin_paint(now);
         p
+    }
+
+    /// Число проходов за секунду виртуального времени при запросе «сразу».
+    fn passes_per_second(p: &mut Pacer, t: Instant, unchanged: bool) -> usize {
+        let end = t + Duration::from_secs(1);
+        let mut now = t;
+        let mut n = 0;
+        while let Some(d) = p.deadline() {
+            if d >= end {
+                break;
+            }
+            now = d.max(now);
+            assert!(p.take_due(now));
+            p.begin_paint(now);
+            p.end_paint(Duration::ZERO, None, now);
+            if unchanged {
+                p.note_unchanged();
+            }
+            n += 1;
+        }
+        n
+    }
+
+    #[test]
+    fn unchanged_stream_is_capped_at_the_refresh_rate() {
+        let t = Instant::now();
+        let mut p = painted(t);
+        p.end_paint(Duration::ZERO, None, t);
+        p.note_unchanged();
+        let refresh = Duration::from_micros(16_667);
+        assert_eq!(p.deadline(), Some(t + refresh), "полный интервал");
+        let n = passes_per_second(&mut p, t, true);
+        let max = (Duration::from_secs(1).as_nanos() / refresh.as_nanos()) as usize;
+        assert!(n <= max, "{n} проходов за секунду, предел {max}");
+        assert!(n >= max - 1, "{n}: не медленнее монитора");
+    }
+
+    #[test]
+    fn presented_stream_keeps_the_three_quarter_floor() {
+        let t = Instant::now();
+        let mut p = painted(t);
+        p.end_paint(Duration::ZERO, None, t);
+        assert_eq!(p.deadline(), Some(t + p.floor()));
+        assert_eq!(p.floor(), Duration::from_micros(16_667) * 3 / 4);
+        let n = passes_per_second(&mut p, t, false);
+        assert!(n >= 79, "{n}");
+    }
+
+    #[test]
+    fn presented_pass_after_unchanged_restores_the_floor() {
+        let t = Instant::now();
+        let mut p = painted(t);
+        p.end_paint(Duration::ZERO, None, t);
+        p.note_unchanged();
+        let t2 = t + Duration::from_micros(16_667);
+        assert!(p.take_due(t2));
+        p.begin_paint(t2);
+        p.end_paint(Duration::ZERO, None, t2);
+        assert_eq!(p.deadline(), Some(t2 + p.floor()), "кадр показан: пол ¾");
+    }
+
+    #[test]
+    fn unchanged_keeps_the_due_anchor() {
+        let t = Instant::now();
+        let mut p = painted(t);
+        p.end_paint(Duration::ZERO, None, t);
+        p.note_unchanged();
+        let refresh = Duration::from_micros(16_667);
+        // Пробуждение на 2 мс позже срока: отсчёт идёт от срока, не от now.
+        let now = t + refresh + 2 * MS;
+        assert!(p.take_due(now));
+        p.begin_paint(now);
+        p.end_paint(Duration::ZERO, None, now);
+        p.note_unchanged();
+        assert_eq!(p.deadline(), Some(t + refresh * 2));
+    }
+
+    #[test]
+    fn unchanged_does_not_slow_other_presence() {
+        let t = Instant::now();
+        let mut p = painted(t);
+        p.set_focused(false, t);
+        p.end_paint(Duration::ZERO, None, t);
+        let d = p.deadline();
+        p.note_unchanged();
+        assert_eq!(p.deadline(), d, "фон уже не быстрее монитора");
     }
 
     #[test]
