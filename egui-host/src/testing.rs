@@ -168,6 +168,11 @@ impl<A: HostApp> Harness<A> {
                     // Вывод кадра тесту не нужен.
                     if let Some(mut out) = self.driver.frame(input, now) {
                         out.output.textures_delta.clear();
+                        // Кадр стенда считается нарисованным: инвариант
+                        // `frames == presents + unchanged + skipped`.
+                        let stats = self.driver.stats_mut();
+                        stats.presents += 1;
+                        stats.drawn = true;
                     }
                 }
                 Next::Sleep(deadline) => {

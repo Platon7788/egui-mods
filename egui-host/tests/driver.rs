@@ -557,3 +557,20 @@ fn early_wake_then_hide_runs_background_and_later_wakes_work() {
     h.advance(Duration::from_millis(50));
     assert_eq!(h.app().bg, 2, "каждое новое пробуждение доходит");
 }
+
+#[test]
+fn harness_frames_count_as_presents() {
+    let mut h = Harness::new(|_, _, _| Probe {
+        repaint_in_ui: true,
+        ..Probe::default()
+    });
+    h.advance(S);
+    let s = h.stats();
+    assert!(s.frames > 0);
+    assert_eq!(
+        s.frames,
+        s.presents + s.unchanged + s.skipped,
+        "инвариант frames = presents + unchanged + skipped: {s:?}"
+    );
+    assert_eq!(s.presents, s.frames, "кадр стенда считается нарисованным");
+}

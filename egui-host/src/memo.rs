@@ -75,6 +75,11 @@ pub(crate) const BACKOFF_AFTER: u32 = 8;
 
 /// Пауза без кадров, после которой сравнение возобновляется.
 pub(crate) const BACKOFF_IDLE: Duration = Duration::from_secs(1);
+/// Пока сравнение отключено, каждый N-й нарисованный кадр всё же снимается, и
+/// следующий проход его сравнивает («зонд»): совпал — пропуски возобновляются
+/// (UI замер, а egui всё ещё перерисовывает), не совпал — отказ остаётся, а цена
+/// ограничена примерно 1/N полного сравнения.
+pub(crate) const BACKOFF_PROBE_EVERY: u32 = 8;
 
 /// Память о последнем показанном кадре.
 #[derive(Debug, Default)]
@@ -86,6 +91,8 @@ pub(crate) struct PaintMemo {
     pending: Option<FrameKey>,
     /// Подряд нарисованных (изменённых) кадров.
     streak: u32,
+    /// Нарисованных кадров с последнего зонда (пока сравнение отключено).
+    probe: u32,
     /// Когда был последний проход (для паузы).
     last_pass: Option<Instant>,
 }
@@ -97,6 +104,7 @@ impl PaintMemo {
         self.key = None;
         self.pending = None;
         self.streak = 0;
+        self.probe = 0;
     }
 
     /// Отмечает проход в момент `now`; пауза дольше [`BACKOFF_IDLE`] снимает
@@ -111,14 +119,16 @@ impl PaintMemo {
         self.last_pass = Some(now);
     }
 
-    /// Сравнивать ли кадры (нет — слишком долго всё менялось).
+    /// Сравнивать ли кадры. Нет — слишком долго всё менялось и зонд не
+    /// снят; с зондом в памяти сравнивать нужно, даже если отказ включён.
     pub fn comparing(&self) -> bool {
-        self.streak < BACKOFF_AFTER
+        self.streak < BACKOFF_AFTER || self.key.is_some()
     }
 
     /// Кадр пропущен как неизменный: отказ от сравнения снимается.
     pub fn note_skip(&mut self) {
         self.streak = 0;
+        self.probe = 0;
     }
 
     /// Начало отрисовки кадра: прежнее содержимое больше не соответствует
@@ -128,7 +138,15 @@ impl PaintMemo {
         self.key = None;
         self.pending = None;
         self.streak = self.streak.saturating_add(1);
-        if self.streak > BACKOFF_AFTER || shapes.iter().any(|c| has_callback(&c.shape)) {
+        if self.streak >= BACKOFF_AFTER {
+            // Отказ от сравнения: снимок лишь у каждого N-го кадра (зонд).
+            self.probe += 1;
+            if self.probe < BACKOFF_PROBE_EVERY {
+                return;
+            }
+            self.probe = 0;
+        }
+        if shapes.iter().any(|c| has_callback(&c.shape)) {
             return;
         }
         // Клонирование дёшево (галеи и меши за `Arc`); буфер не пересоздаётся.
@@ -345,6 +363,62 @@ mod tests {
         m.note_skip();
         paint_changed(&mut m, BACKOFF_AFTER - 1);
         assert!(m.comparing(), "пропуск обнулил счётчик");
+    }
+
+    /// Один проход хоста: сравнить (если можно) и пропустить либо нарисовать.
+    /// `true` — кадр пропущен.
+    fn pass(m: &mut PaintMemo, shapes: &[ClippedShape]) -> bool {
+        if m.comparing() && m.unchanged(shapes, key(), false) {
+            m.note_skip();
+            return true;
+        }
+        m.begin_draw(shapes, key());
+        m.presented(true);
+        false
+    }
+
+    #[test]
+    fn backoff_probes_and_resumes_skipping_when_ui_goes_static() {
+        let mut m = PaintMemo::default();
+        // UI менялся 10 кадров (плавное затухание наведения)...
+        for i in 0..10 {
+            assert!(!pass(&mut m, &[rect(Color32::RED, i as f32)]));
+        }
+        assert!(
+            !m.comparing() || !m.is_valid(),
+            "отказ от сравнения включён"
+        );
+        // ...и замер, а egui продолжает перерисовывать.
+        let still = [rect(Color32::RED, 99.0)];
+        let first_skip = (1..=40).find(|_| pass(&mut m, &still));
+        let n = first_skip.expect("пропуск возобновился");
+        assert!(
+            n <= BACKOFF_PROBE_EVERY + 1,
+            "возобновление за {n} кадров, предел {}",
+            BACKOFF_PROBE_EVERY + 1
+        );
+        // Дальше идут сплошные пропуски.
+        assert!((0..20).all(|_| pass(&mut m, &still)));
+    }
+
+    #[test]
+    fn failed_probe_keeps_the_backoff_and_bounds_the_cost() {
+        let mut m = PaintMemo::default();
+        for i in 0..BACKOFF_AFTER {
+            pass(&mut m, &[rect(Color32::RED, i as f32)]);
+        }
+        // UI меняется и дальше: зонд не совпадает, пропусков нет, а снимки
+        // делаются лишь раз в BACKOFF_PROBE_EVERY кадров.
+        let mut captures = 0;
+        for i in 0..64 {
+            let had = m.is_valid();
+            assert!(!pass(&mut m, &[rect(Color32::BLUE, 100.0 + i as f32)]));
+            captures += u32::from(m.is_valid() && !had);
+        }
+        assert!(
+            captures <= 64 / BACKOFF_PROBE_EVERY + 1,
+            "снимков {captures}"
+        );
     }
 
     #[test]
