@@ -49,7 +49,7 @@ pub(crate) struct Driver<A: HostApp> {
     background_pending: bool,
     poisoned: Option<String>,
     stats: HostStats,
-    /// Причина кадра, запрошенного в слоте `redraw_at` (побеждает первая).
+    /// Причина кадра, запрошенного в слоте `redraw_at` (побеждает сильнейшая, см. `FrameCause::stronger`).
     /// Живёт только пока окно рисует: у скрытого окна запросы отбрасываются.
     pending_cause: Option<FrameCause>,
     /// Причина кадра, уже признанного наступившим в `about_to_wait`.
@@ -210,6 +210,8 @@ impl<A: HostApp> Driver<A> {
 
     /// Обрабатывает пользовательское событие пробуждения.
     pub fn on_wake(&mut self, now: Instant) -> Vec<Command> {
+        #[cfg(feature = "prof")]
+        let _zone = prof_core::profile_scope!("wake");
         self.stats.wakes += 1;
         let t = self.wake.take();
         let cmds = self.deliver();
@@ -271,9 +273,10 @@ impl<A: HostApp> Driver<A> {
             // Причина — по сработавшему слоту: срок приложения — `Wake`,
             // запрошенный кадр — то, что запросили.
             self.due_cause = if due.redraw {
-                self.pending_cause
-                    .take()
-                    .or(due.deferred.then_some(FrameCause::Wake))
+                FrameCause::merge(
+                    self.pending_cause.take(),
+                    due.deferred.then_some(FrameCause::Wake),
+                )
             } else {
                 self.pending_cause = None;
                 Some(FrameCause::Wake)
@@ -285,6 +288,8 @@ impl<A: HostApp> Driver<A> {
     }
 
     fn run_background(&mut self) -> Vec<Command> {
+        #[cfg(feature = "prof")]
+        let _zone = prof_core::profile_scope!("background");
         self.stats.background_runs += 1;
         let mut ctl = WindowCtl::new(self.snapshot());
         let Some(app) = self.app.as_mut() else {
@@ -343,7 +348,7 @@ impl<A: HostApp> Driver<A> {
     /// не рисует, запрос отбрасывается — причина не должна «протухнуть».
     pub fn note_cause(&mut self, cause: FrameCause) {
         if self.poisoned.is_none() && !self.pacer.is_not_painting() {
-            self.pending_cause.get_or_insert(cause);
+            self.pending_cause = FrameCause::merge(self.pending_cause, Some(cause));
         }
     }
 
@@ -370,10 +375,12 @@ impl<A: HostApp> Driver<A> {
         }
         self.pacer.begin_paint(now);
         let (due, pending) = (self.due_cause.take(), self.pending_cause.take());
+        // Принудительная причина перекрывает всё; иначе — сильнейшая из причин
+        // срока и накопленных запросов (ввод, пришедший к уже наступившему
+        // сроку, не должен прятаться за `EguiRepaint`).
         let cause = self
             .forced_cause
-            .or(due)
-            .or(pending)
+            .or(FrameCause::merge(due, pending))
             .unwrap_or(FrameCause::Other);
         let mut frame = Frame::new(self.snapshot());
         let app = self.app.as_mut()?;
@@ -410,12 +417,12 @@ impl<A: HostApp> Driver<A> {
         self.pacer.end_paint(delay, anim, now);
         // Продолжение после кадра: либо анимация приложения, либо запрос egui.
         if delay != Duration::MAX || anim.is_some() {
-            self.pending_cause
-                .get_or_insert(if anim.is_some_and(|a| a <= delay) {
-                    FrameCause::Animation
-                } else {
-                    FrameCause::EguiRepaint
-                });
+            let next = if anim.is_some_and(|a| a <= delay) {
+                FrameCause::Animation
+            } else {
+                FrameCause::EguiRepaint
+            };
+            self.pending_cause = FrameCause::merge(self.pending_cause, Some(next));
         }
         self.stats.frames += 1;
         self.stats.frames_by_cause.add(cause);

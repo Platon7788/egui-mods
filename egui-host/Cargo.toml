@@ -21,6 +21,8 @@ tracing           = "0.1"
 ico               = "0.4"
 tray-icon         = { version = "0.25", default-features = false, optional = true }
 prof-core         = { path = "../../useful-lib/prof-core", optional = true }
+# Нужен только примеру `demo` (`--prof`: учёт аллокаций по кадрам); библиотека его не использует.
+prof-alloc        = { path = "../../useful-lib/prof-alloc", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
@@ -38,7 +40,7 @@ windows-sys = { version = "0.61", features = [
 default = ["tray"]
 tray    = ["dep:tray-icon"]
 testing = []
-prof    = ["dep:prof-core"]
+prof    = ["dep:prof-core", "dep:prof-alloc"]
 
 [dev-dependencies]
 egui-test-rig = { path = "../egui-test-rig" }

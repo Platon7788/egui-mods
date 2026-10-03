@@ -142,6 +142,13 @@ fn main() -> Result<(), String> {
 `request_repaint_after` egui) подчиняются полу кадра: видимое окно получает
 кадр в срок, но не чаще пола.
 
+**Темп привязан к расписанию.** Кадр, выданный по сроку, отсчитывает следующий
+пол от этого срока, а не от фактического начала кадра: задержка пробуждения и
+погрешность таймера не копятся (в фоне держится 30 к/с, а не ~26). Опоздание на
+интервал и больше (длинная пауза) привязывает отсчёт заново к текущему моменту,
+пачки догоняющих кадров нет. Кадр без срока (ввод, `RedrawRequested`) привязан
+к своему началу.
+
 **`wake_after` переживает сворачивание:** срок, поставленный при видимом окне,
 сработает и у скрытого (как `background()`), а срок, оставшийся в будущем к
 моменту показа, станет кадром. **Фон при скрытом окне полом кадров не
@@ -250,7 +257,7 @@ present`. Потеря устройства всегда пересоздаёт 
 | Поле | Смысл |
 |------|-------|
 | `frames` | кадров нарисовано |
-| `frames_by_cause: FrameCauses` | кадры по причине, **определённой в момент срабатывания срока** (`input`, `wake`, `egui_repaint`, `animation`, `os_redraw`, `resize`, `focus`, `show`, `retry`, `other`); сумма равна `frames` |
+| `frames_by_cause: FrameCauses` | кадры по причине, **определённой в момент срабатывания срока** (`input`, `wake`, `egui_repaint`, `animation`, `os_redraw`, `resize`, `focus`, `show`, `retry`, `other`); сумма равна `frames`. Если кадр запрошен несколькими причинами, побеждает сильнейшая: `show > resize > focus > input > os_redraw > wake > retry > animation > egui_repaint > other` |
 | `events` | событий окна winit, кроме `RedrawRequested`. Растёт, когда окно кто-то трогает (в т. ч. курсор над окном) — кадры по таким событиям законны |
 | `wakes` | пачек пробуждений обработано |
 | `posted` | сообщений Win32 отправлено (из-за слияния их на порядки меньше числа `wake()`) |
@@ -258,6 +265,7 @@ present`. Потеря устройства всегда пересоздаёт 
 | `skipped` | кадров пропущено из-за ошибок поверхности |
 | `background_runs` | запусков `background()` |
 | `acquire` / `ui` / `tessellate` / `gpu` | фазы последнего кадра |
+| `first_frame: PhaseTimes` | фазы самого первого кадра (сборка атласа шрифтов делает его в разы дороже). Среднее и максимум по фазам считайте **без него**: `demo` пропускает первый кадр и печатает его отдельно (`first_ui_us`, `first_tess_us`, `first_gpu_us`) |
 | `presence`, `refresh` | текущее присутствие, период обновления монитора |
 
 ## Известные ограничения
@@ -287,6 +295,21 @@ cargo run -p egui-host --release --all-features --example demo -- [опции]
   --tray-after <S>       спрятать в трей на S-й секунде
   --restore-after <S>    восстановить окно на S-й секунде
   --no-panel             без панели статистики
+  --prof <FILE>          записать профиль prof-core в FILE (только с `--features prof`)
+```
+
+`--prof` без `--features prof` отвергается с ошибкой. С ним демо ставит
+профайлер prof-core (фоновый коллектор, запись в файл `.prof`, футер пишется
+перед выходом) и аллокатор `prof-alloc`, так что в записи есть счётчики
+аллокаций по кадрам. Зоны кадра: `input`, `acquire`, `ui`, `platform_output`,
+`tessellate`, `gpu` (внутри — `textures`, `buffers`, `encode`, `submit`,
+`present`), в цикле — `wake` и `background`. Разбор: `prof stats FILE`
+(`prof-cli` из useful-lib); имена `textures` и `platform_output` встречаются
+дважды (разные места вызова), складывайте по имени.
+
+```text
+cargo run -p egui-host --example demo --release --features prof -- --scenario anim --seconds 5 --prof a.prof
+prof stats a.prof
 ```
 
 Сценарии: `idle` (ничего не меняется), `anim` (непрерывная анимация),
@@ -299,8 +322,8 @@ cargo run -p egui-host --release --all-features --example demo -- [опции]
 - `ACTION t_ms=.. act=.. presence=..` — каждое сценарное действие;
 - `STATS status=ok scenario=.. frames=.. cause_*=.. timer_wakes=.. hidden_ms=..
   frames_while_hidden=.. run_s=.. ...` — при выходе: поля `HostStats`, причины
-  кадров, фазы (последнее / среднее / максимальное значение), частоты
-  публикаций.
+  кадров, фазы (последнее / среднее / максимальное значение без первого
+  кадра, `first_*_us` отдельно), частоты публикаций.
 
 `examples/startup.rs` печатает `STARTUP phase=create|first_frame|shown ms=..`
 и выходит из первого кадра (`--shown` измеряет и показ окна).

@@ -10,6 +10,7 @@
 //!   --tray-after <S>      спрятать в трей на S-й секунде
 //!   --restore-after <S>   восстановить окно на S-й секунде
 //!   --no-panel            без панели статистики (STATS показывает panel=0)
+//!   --prof <FILE>         записать профиль prof-core в FILE (только с `--features prof`)
 //! ```
 //!
 //! Строки на stdout (разбираются машиной): `DEMO ...` при старте и
@@ -77,6 +78,8 @@ struct Cli {
     tray_after: Option<f64>,
     restore_after: Option<f64>,
     no_panel: bool,
+    /// Файл записи профиля (`--prof`).
+    prof: Option<String>,
 }
 
 fn usage(msg: &str) -> ! {
@@ -84,7 +87,7 @@ fn usage(msg: &str) -> ! {
     eprintln!(
         "использование: demo [--scenario idle|anim|anim-every|data|table|interactive] \
          [--seconds N] [--transparent] [--tray] [--minimize-after S] [--tray-after S] \
-         [--restore-after S] [--no-panel]"
+         [--restore-after S] [--no-panel] [--prof FILE]"
     );
     std::process::exit(2);
 }
@@ -105,6 +108,7 @@ fn parse_cli() -> Cli {
         tray_after: None,
         restore_after: None,
         no_panel: false,
+        prof: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -127,6 +131,16 @@ fn parse_cli() -> Cli {
             "--transparent" => cli.transparent = true,
             "--tray" => cli.tray = true,
             "--no-panel" => cli.no_panel = true,
+            "--prof" => {
+                let v = args
+                    .next()
+                    .unwrap_or_else(|| usage("--prof ждёт путь к файлу"));
+                if cfg!(feature = "prof") {
+                    cli.prof = Some(v);
+                } else {
+                    usage("--prof требует сборку с `--features prof`");
+                }
+            }
             other => usage(&format!("неизвестный аргумент «{other}»")),
         }
     }
@@ -271,9 +285,16 @@ struct PhaseSums {
 impl PhaseSums {
     /// Фазы в `HostStats` — значения предыдущего кадра; учитываем каждый
     /// кадр один раз, когда счётчик вырос.
+    ///
+    /// Первый кадр (сборка атласа шрифтов) в среднее и максимум не входит:
+    /// его фазы лежат в `HostStats::first_frame`.
     fn observe(&mut self, s: &HostStats) {
         if s.frames > self.last_frames {
+            let first = self.last_frames == 0;
             self.last_frames = s.frames;
+            if first {
+                return;
+            }
             self.frames += 1;
             self.acquire += s.acquire;
             self.ui += s.ui;
@@ -580,9 +601,34 @@ impl HostApp for Demo {
     }
 }
 
+/// Аллокатор с учётом памяти prof-core: счётчики аллокаций по кадрам в записи.
+/// Пока профайлер не установлен и не включён, стоит одной загрузки флага.
+#[cfg(feature = "prof")]
+#[global_allocator]
+static ALLOC: prof_alloc::ProfAlloc<std::alloc::System> =
+    prof_alloc::ProfAlloc::new(std::alloc::System, prof_alloc::Config::DEFAULT);
+
+/// Профайлер, пишущий в `path` (`--prof`); `shutdown` закрывает файл с футером.
+#[cfg(feature = "prof")]
+fn start_profiler(path: &str) -> prof_core::Profiler {
+    let profiler = prof_core::Profiler::builder()
+        .app_info("egui-host demo")
+        .background_collector()
+        .enabled(true)
+        .build();
+    let profiler =
+        prof_core::install(profiler).unwrap_or_else(|_| usage("профайлер уже установлен"));
+    if let Err(e) = profiler.record_to_file(path) {
+        usage(&format!("не удалось создать {path}: {e}"));
+    }
+    profiler
+}
+
 fn main() {
     let main_start = Instant::now();
     let cli = parse_cli();
+    #[cfg(feature = "prof")]
+    let profiler = cli.prof.as_deref().map(start_profiler);
     let sc = cli.scenario;
     let host = Host::<()>::new().expect("Host::new");
 
@@ -685,8 +731,17 @@ fn main() {
         Ok(app) => print_stats(&app, total_s),
         Err(e) => {
             println!("STATS status=error error={}", underscored(&e.to_string()));
+            #[cfg(feature = "prof")]
+            if let Some(p) = &profiler {
+                p.shutdown();
+            }
             std::process::exit(1);
         }
+    }
+    // Футер файла: без `shutdown` запись читается, но без индекса.
+    #[cfg(feature = "prof")]
+    if let Some(p) = &profiler {
+        p.shutdown();
     }
 }
 
@@ -748,6 +803,7 @@ fn print_stats(app: &Demo, total_s: f64) {
          acquire_us={} ui_us={} tess_us={} gpu_us={} \
          avg_acquire_us={} avg_ui_us={} avg_tess_us={} avg_gpu_us={} \
          max_acquire_us={} max_ui_us={} max_tess_us={} max_gpu_us={} \
+         first_ui_us={} first_tess_us={} first_gpu_us={} \
          data_pub={} data_hz={:.1} table_pub={} table_hz={:.1} \
          hidden_ms={} frames_while_hidden={} run_s={:.2} total_s={:.2}",
         app.scenario.name(),
@@ -785,6 +841,9 @@ fn print_stats(app: &Demo, total_s: f64) {
         p.max_ui.as_micros(),
         p.max_tess.as_micros(),
         p.max_gpu.as_micros(),
+        s.first_frame.ui.as_micros(),
+        s.first_frame.tessellate.as_micros(),
+        s.first_frame.gpu.as_micros(),
         data_pub,
         data_hz,
         table_pub,

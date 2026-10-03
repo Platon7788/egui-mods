@@ -29,7 +29,7 @@ use crate::app::HostApp;
 use crate::config::{HostConfig, Icon};
 use crate::ctl::{Command, ResizeDir};
 use crate::driver::{CloseOutcome, Driver, Next, panic_message};
-use crate::info::{FrameCause, GpuInfo};
+use crate::info::{FrameCause, GpuInfo, PhaseTimes};
 use crate::platform::win32::{self, SysEvent, SysWatch};
 use crate::render::{Render, SurfaceAction, SurfaceHealth, SurfaceStatus};
 #[cfg(feature = "tray")]
@@ -494,9 +494,13 @@ where
             return;
         };
 
-        let acquired = match self.render.as_mut() {
-            Some(r) => r.acquire(),
-            None => return,
+        let acquired = {
+            #[cfg(feature = "prof")]
+            let _zone = prof_core::profile_scope!("acquire");
+            match self.render.as_mut() {
+                Some(r) => r.acquire(),
+                None => return,
+            }
         };
         let tex = match acquired {
             Ok(t) => t,
@@ -512,6 +516,8 @@ where
         }
 
         // Ввод.
+        #[cfg(feature = "prof")]
+        let zone_input = prof_core::profile_scope!("input");
         self.sync_predicted_dt();
         let input = {
             let Some(state) = self.egui_state.as_mut() else {
@@ -526,6 +532,8 @@ where
             self.viewport_inited = true;
             state.take_egui_input(&window)
         };
+        #[cfg(feature = "prof")]
+        drop(zone_input);
 
         // UI.
         let t_ui = Instant::now();
@@ -542,12 +550,16 @@ where
         };
 
         // Платформенный вывод кадра.
+        #[cfg(feature = "prof")]
+        let zone_platform = prof_core::profile_scope!("platform_output");
         let platform_output = std::mem::take(&mut out.output.platform_output);
         self.last_cursor_icon = platform_output.cursor_icon;
         self.last_ime = platform_output.ime;
         if let Some(state) = self.egui_state.as_mut() {
             state.handle_platform_output(&window, platform_output);
         }
+        #[cfg(feature = "prof")]
+        drop(zone_platform);
 
         // Отрисовка.
         match self.render.as_mut() {
@@ -558,6 +570,16 @@ where
                 stats.tessellate = render.last_tess;
                 stats.gpu = render.last_gpu;
                 stats.ui = ui_time;
+                if stats.frames == 1 {
+                    // Первый кадр (атлас шрифтов) отдельно: потребители
+                    // считают среднее и максимум без него.
+                    stats.first_frame = PhaseTimes {
+                        acquire: stats.acquire,
+                        ui: stats.ui,
+                        tessellate: stats.tessellate,
+                        gpu: stats.gpu,
+                    };
+                }
             }
             None => {
                 out.output.textures_delta.clear();
@@ -565,6 +587,8 @@ where
             }
         }
 
+        #[cfg(feature = "prof")]
+        let _zone_commands = prof_core::profile_scope!("platform_output");
         self.apply(el, out.commands);
         self.flush_background_output(&window);
     }

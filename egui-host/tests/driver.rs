@@ -490,3 +490,35 @@ fn loop_thread_request_after_a_message_does_not_block_later_worker_calls() {
     h.advance(S);
     assert!(h.frames() > f, "вызов потока после запроса из on_message");
 }
+
+/// По сообщению просит продолжение egui через 500 мс (без `wake_after`).
+struct EguiLater {
+    arm: bool,
+}
+
+impl HostApp for EguiLater {
+    type Msg = u32;
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut Frame) {
+        ui.label("egui later");
+        if std::mem::take(&mut self.arm) {
+            ui.ctx().request_repaint_after(Duration::from_millis(500));
+        }
+    }
+    fn on_message(&mut self, _msg: u32, _w: &mut WindowCtl) {
+        self.arm = true;
+    }
+}
+
+#[test] // D2: сильнейшая причина, а не первая
+fn input_after_a_pending_egui_repaint_counts_as_input() {
+    let mut h = Harness::new(|_, _, _| EguiLater { arm: false });
+    h.advance(S);
+    h.sender().send(1).unwrap();
+    h.advance(Duration::from_millis(50));
+    // Продолжение egui (через 500 мс) уже ждёт; приходит ввод.
+    let before = h.stats().frames_by_cause;
+    h.input(vec![egui::Event::PointerMoved(egui::pos2(5.0, 5.0))]);
+    h.advance(Duration::from_millis(100));
+    let after = h.stats().frames_by_cause;
+    assert_eq!(after.input, before.input + 1, "кадр ввода: {after:?}");
+}

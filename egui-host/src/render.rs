@@ -649,7 +649,11 @@ impl Render {
         let t1 = Instant::now();
         #[cfg(feature = "prof")]
         let _zone = prof_core::profile_scope!("gpu");
-        apply_set(renderer, &self.device, &self.queue, &mut textures_delta);
+        {
+            #[cfg(feature = "prof")]
+            let _zone = prof_core::profile_scope!("textures");
+            apply_set(renderer, &self.device, &self.queue, &mut textures_delta);
+        }
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
@@ -662,8 +666,13 @@ impl Render {
             size_in_pixels: [self.config.width, self.config.height],
             pixels_per_point,
         };
-        let user_cmds =
-            renderer.update_buffers(&self.device, &self.queue, &mut encoder, &jobs, &screen);
+        let user_cmds = {
+            #[cfg(feature = "prof")]
+            let _zone = prof_core::profile_scope!("buffers");
+            renderer.update_buffers(&self.device, &self.queue, &mut encoder, &jobs, &screen)
+        };
+        #[cfg(feature = "prof")]
+        let zone_encode = prof_core::profile_scope!("encode");
         let [r, g, b, a] = clear.to_normalized_gamma_f32();
         {
             let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -690,11 +699,25 @@ impl Render {
             let mut pass = pass.forget_lifetime();
             renderer.render(&mut pass, &jobs, &screen);
         }
-        self.queue
-            .submit(user_cmds.into_iter().chain([encoder.finish()]));
-        apply_free(renderer, &mut textures_delta);
+        let cmd = encoder.finish();
+        #[cfg(feature = "prof")]
+        drop(zone_encode);
+        {
+            #[cfg(feature = "prof")]
+            let _zone = prof_core::profile_scope!("submit");
+            self.queue.submit(user_cmds.into_iter().chain([cmd]));
+        }
+        {
+            #[cfg(feature = "prof")]
+            let _zone = prof_core::profile_scope!("textures");
+            apply_free(renderer, &mut textures_delta);
+        }
         window.pre_present_notify();
-        self.queue.present(frame);
+        {
+            #[cfg(feature = "prof")]
+            let _zone = prof_core::profile_scope!("present");
+            self.queue.present(frame);
+        }
         self.last_gpu = t1.elapsed();
     }
 

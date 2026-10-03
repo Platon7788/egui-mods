@@ -65,6 +65,45 @@ pub(crate) enum FrameCause {
     Other,
 }
 
+impl FrameCause {
+    /// Сила причины: чем больше, тем она важнее. Порядок фиксирован:
+    /// `Show > Resize > Focus > Input > OsRedraw > Wake > Retry > Animation >
+    /// EguiRepaint > Other`.
+    fn strength(self) -> u8 {
+        match self {
+            Self::Show => 9,
+            Self::Resize => 8,
+            Self::Focus => 7,
+            Self::Input => 6,
+            Self::OsRedraw => 5,
+            Self::Wake => 4,
+            Self::Retry => 3,
+            Self::Animation => 2,
+            Self::EguiRepaint => 1,
+            Self::Other => 0,
+        }
+    }
+
+    /// Сильнейшая из двух причин (при равенстве — `self`).
+    #[must_use]
+    pub(crate) fn stronger(self, other: Self) -> Self {
+        if other.strength() > self.strength() {
+            other
+        } else {
+            self
+        }
+    }
+
+    /// Сильнейшая из двух необязательных причин.
+    #[must_use]
+    pub(crate) fn merge(a: Option<Self>, b: Option<Self>) -> Option<Self> {
+        match (a, b) {
+            (Some(a), Some(b)) => Some(a.stronger(b)),
+            (a, b) => a.or(b),
+        }
+    }
+}
+
 /// Сколько кадров нарисовано по каждой причине (сумма равна `HostStats::frames`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FrameCauses {
@@ -108,6 +147,19 @@ impl FrameCauses {
     }
 }
 
+/// Длительности фаз одного кадра.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PhaseTimes {
+    /// Получение кадра поверхности.
+    pub acquire: Duration,
+    /// Построение UI.
+    pub ui: Duration,
+    /// Тесселяция.
+    pub tessellate: Duration,
+    /// GPU (текстуры, буферы, проход, `submit`, `present`).
+    pub gpu: Duration,
+}
+
 /// Счётчики и тайминги хоста.
 #[derive(Debug, Clone)]
 pub struct HostStats {
@@ -137,6 +189,10 @@ pub struct HostStats {
     pub tessellate: Duration,
     /// Длительность фазы GPU (последний кадр).
     pub gpu: Duration,
+    /// Фазы самого первого нарисованного кадра (сборка атласа шрифтов делает его
+    /// заметно дороже остальных). Среднее и максимум по кадрам считаются без него:
+    /// потребитель берёт `acquire`/`ui`/`tessellate`/`gpu` со второго кадра.
+    pub first_frame: PhaseTimes,
     /// Текущее состояние присутствия.
     pub presence: Presence,
     /// Период обновления монитора.
@@ -158,6 +214,7 @@ impl Default for HostStats {
             ui: Duration::ZERO,
             tessellate: Duration::ZERO,
             gpu: Duration::ZERO,
+            first_frame: PhaseTimes::default(),
             presence: Presence::Focused,
             refresh: Duration::from_micros(16_667),
         }

@@ -1,5 +1,17 @@
 # Changelog
 
+## Не выпущено
+
+- Темп кадров привязан к расписанию (`Pacer`): кадр по сроку отсчитывает пол от
+  срока, а не от пробуждения; фон держит 30 к/с вместо ~26.
+- Причина кадра при нескольких запросах — сильнейшая по фиксированному порядку
+  (ввод больше не записывается как `egui_repaint`).
+- `HostStats::first_frame: PhaseTimes`; `demo` считает среднее и максимум фаз без
+  первого кадра.
+- Зоны prof-core (`--features prof`): `input`, `acquire`, `ui`, `platform_output`,
+  `tessellate`, `gpu` / `textures` / `buffers` / `encode` / `submit` / `present`,
+  `wake`, `background`. `demo --prof FILE` пишет профиль.
+
 ## 0.1.0 — 2026-10-03
 
 Первая версия: общий Windows-хост egui 0.36 (winit 0.30, wgpu 30, DX12).
