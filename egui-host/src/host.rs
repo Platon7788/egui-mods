@@ -33,7 +33,7 @@ use crate::driver::{CloseOutcome, Driver, FrameOut, Next, panic_message};
 use crate::info::{FrameCause, GpuInfo, PhaseTimes};
 use crate::memo::cause_invalidates;
 use crate::platform::win32::{self, SysEvent, SysWatch};
-use crate::render::{Render, SurfaceAction, SurfaceHealth, SurfaceStatus};
+use crate::render::{Prewarm, Render, SurfaceAction, SurfaceHealth, SurfaceStatus};
 #[cfg(feature = "tray")]
 use crate::tray::{Tray, TrayEvent};
 use crate::wake::{Inbox, Sender, WakeState, Waker, channel, install_repaint_callback, waker};
@@ -135,6 +135,8 @@ pub struct Host<M: Send + 'static> {
     wake: Arc<WakeState>,
     inbox: Inbox<M>,
     sender: Sender<M>,
+    /// Прогрев GPU, начатый в `new` (см. [`Prewarm`]).
+    prewarm: Option<Prewarm>,
 }
 
 impl<M: Send + 'static> Host<M> {
@@ -153,6 +155,10 @@ impl<M: Send + 'static> Host<M> {
     }
 
     fn build() -> Result<Self, String> {
+        // GPU поднимается с первой же строки: драйвер грузится, пока строится
+        // цикл событий, создаётся окно и готовится приложение. Настройки
+        // (`GpuConfig`, прозрачность) прогрев получает в `run`.
+        let prewarm = Prewarm::spawn();
         // На Windows цикл событий допустим в любом потоке: поток, создавший
         // цикл, и есть поток окна (подкласс окна и значок трея привязаны к
         // нему же). Предупреждение winit касается macOS; без этого `Host`
@@ -179,6 +185,7 @@ impl<M: Send + 'static> Host<M> {
             wake,
             inbox,
             sender,
+            prewarm,
         })
     }
 
@@ -219,7 +226,12 @@ impl<M: Send + 'static> Host<M> {
             wake,
             inbox,
             sender,
+            prewarm,
         } = self;
+        // Прогрев GPU идёт с `Host::new`; здесь он узнаёт настройки.
+        if let Some(p) = &prewarm {
+            p.request(&config.gpu, config.transparent);
+        }
         let ctx = egui::Context::default();
         // До `create`: потоки, запущенные в нём, уже могут звать
         // `ctx.request_repaint()`. Этот поток и есть поток цикла.
@@ -240,6 +252,7 @@ impl<M: Send + 'static> Host<M> {
             window: None,
             hwnd: 0,
             render: None,
+            prewarm,
             egui_state: None,
             sys_watch: None,
             #[cfg(feature = "tray")]
@@ -308,6 +321,9 @@ struct Runner<A: HostApp, F> {
     window: Option<Arc<Window>>,
     hwnd: isize,
     render: Option<Render>,
+    /// GPU, поднимающийся в рабочем потоке, пока создаётся окно; забирает
+    /// `boot`.
+    prewarm: Option<Prewarm>,
     egui_state: Option<egui_winit::State>,
     sys_watch: Option<SysWatch>,
     #[cfg(feature = "tray")]
@@ -384,6 +400,7 @@ where
             Arc::clone(&window),
             &self.config.gpu,
             self.config.transparent,
+            self.prewarm.take(),
         )?;
         let max_side = render.max_texture_side();
         self.render = Some(render);

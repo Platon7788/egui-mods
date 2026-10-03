@@ -4,6 +4,10 @@
 //! модульными тестами. [`Render`] — тонкая обёртка над wgpu/egui-wgpu; без GPU
 //! её не проверить, она покрывается оконными тестами `Host`.
 //!
+//! Холодный старт (12f): [`Prewarm`] поднимает GPU в рабочем потоке с
+//! `Host::new`, пока приложение готовится и создаётся окно. Измерения и
+//! источники решений: `.superpowers/sdd/2026-10-02-egui-host/task-12f-report.md`.
+//!
 //! Конвейер кадра: проход UI → решение «кадр неизменен?» ([`Render::unchanged`])
 //! → `acquire` → `draw`. Неизменный кадр не стоит GPU вовсе: ни тесселяции, ни
 //! буферов, ни `submit`, ни `present`.
@@ -186,8 +190,13 @@ fn forced_status(device_dead: bool, has_surface: bool) -> Option<SurfaceStatus> 
 }
 
 /// Порядок попыток выбора адаптера: `(force_fallback_adapter, класс)`.
-/// Аппаратный всегда первым; WARP — только при `allow_warp`.
-pub(crate) fn tier_order(cfg: &GpuConfig) -> Vec<(bool, GpuTier)> {
+/// Аппаратный всегда первым; WARP — только при `allow_warp`. `force_warp`
+/// (диагностика, [`FORCE_WARP_ENV`]) убирает аппаратный шаг, если WARP
+/// разрешён; иначе переключатель игнорируется: запрет WARP сильнее.
+pub(crate) fn tier_order(cfg: &GpuConfig, force_warp: bool) -> Vec<(bool, GpuTier)> {
+    if force_warp && cfg.allow_warp {
+        return vec![(true, GpuTier::Warp)];
+    }
     let mut v = vec![(false, GpuTier::Hardware)];
     if cfg.allow_warp {
         v.push((true, GpuTier::Warp));
@@ -289,30 +298,49 @@ struct Core {
     flags: Flags,
 }
 
-/// Фаза 1: instance, поверхность (без `configure`), адаптер по цепочке
-/// `tier_order`, устройство и очередь, обработчики ошибок.
-fn acquire_gpu(
-    window: &Arc<Window>,
+/// Диагностический переключатель: принудительный WARP (аппаратный адаптер не
+/// пробуется). Нужен, чтобы проверять и измерять путь отката; в обычной работе
+/// не задан. Действует только вместе с `GpuConfig::allow_warp`.
+pub(crate) const FORCE_WARP_ENV: &str = "EGUI_HOST_FORCE_WARP";
+
+fn force_warp_from_env() -> bool {
+    std::env::var_os(FORCE_WARP_ENV).is_some_and(|v| !v.is_empty() && v != "0")
+}
+
+/// Лимиты устройства: умолчания wgpu, но с меньшим `max_non_sampler_bindings`.
+///
+/// wgpu-hal-30.0.1 `dx12/device.rs:119` заводит по этому лимиту
+/// shader-visible кучу дескрипторов CBV/SRV/UAV (`descriptor.rs:48`,
+/// `CreateDescriptorHeap`): при умолчании в 1 000 000 это куча на миллион
+/// дескрипторов (десятки МБ) и лишние миллисекунды на каждом запуске.
+/// Интерфейсу egui нужны единицы привязок; 65 536 — большой запас для
+/// пользовательских `Shape::Callback`.
+fn device_limits() -> wgpu::Limits {
+    wgpu::Limits {
+        max_non_sampler_bindings: 65_536,
+        ..wgpu::Limits::default()
+    }
+}
+
+/// Выбор адаптера по цепочке `tier_order` и открытие устройства. Поверхность
+/// необязательна: без неё совместимость проверяется позже
+/// (`Adapter::is_surface_supported`), на DX12 любой адаптер показывает в любой
+/// HWND.
+fn select_gpu(
+    instance: &wgpu::Instance,
     gpu: &GpuConfig,
-    transparent: bool,
-) -> Result<(Core, Acquired), String> {
-    let start = Instant::now();
-    let instance = make_instance(transparent);
-    let surface = instance
-        .create_surface(Arc::clone(window))
-        .map_err(|e| format!("create_surface: {e}"))?;
+    surface: Option<&wgpu::Surface<'_>>,
+) -> Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue, GpuTier), String> {
     let power = match gpu.power {
         GpuPower::LowPower => wgpu::PowerPreference::LowPower,
         GpuPower::HighPerformance => wgpu::PowerPreference::HighPerformance,
     };
-
     let mut errors = Vec::new();
-    let mut picked = None;
-    for (fallback, tier) in tier_order(gpu) {
+    for (fallback, tier) in tier_order(gpu, force_warp_from_env()) {
         let adapter =
             match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: power,
-                compatible_surface: Some(&surface),
+                compatible_surface: surface,
                 force_fallback_adapter: fallback,
                 apply_limit_buckets: false,
             })) {
@@ -325,21 +353,31 @@ fn acquire_gpu(
         match pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("egui-host device"),
             required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::default(),
+            required_limits: device_limits(),
             memory_hints: wgpu::MemoryHints::Performance,
             trace: wgpu::Trace::Off,
             experimental_features: wgpu::ExperimentalFeatures::default(),
         })) {
-            Ok((device, queue)) => {
-                picked = Some((adapter, device, queue, tier));
-                break;
-            }
+            Ok((device, queue)) => return Ok((adapter, device, queue, tier)),
             Err(e) => errors.push(format!("{tier:?}: устройство: {e}")),
         }
     }
-    let Some((adapter, device, queue, tier)) = picked else {
-        return Err(format!("нет подходящего GPU ({})", errors.join("; ")));
-    };
+    Err(format!("нет подходящего GPU ({})", errors.join("; ")))
+}
+
+/// Фаза 1: instance, поверхность (без `configure`), адаптер по цепочке
+/// `tier_order`, устройство и очередь, обработчики ошибок.
+fn acquire_gpu(
+    window: &Arc<Window>,
+    gpu: &GpuConfig,
+    transparent: bool,
+) -> Result<(Core, Acquired), String> {
+    let start = Instant::now();
+    let instance = make_instance(transparent);
+    let surface = instance
+        .create_surface(Arc::clone(window))
+        .map_err(|e| format!("create_surface: {e}"))?;
+    let (adapter, device, queue, tier) = select_gpu(&instance, gpu, Some(&surface))?;
     let flags = Flags::default();
     flags.install(&device);
     Ok((
@@ -358,6 +396,121 @@ fn acquire_gpu(
     ))
 }
 
+/// Формат, под который прогрев заранее собирает рендерер egui. Это формат
+/// DX12-поверхности после снятия sRGB (`configure_gpu` приводит к линейному);
+/// при расхождении рендерер просто строится заново.
+const WARM_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
+
+/// Всё, что готово до появления окна.
+struct Warm {
+    instance: wgpu::Instance,
+    adapter: wgpu::Adapter,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    tier: GpuTier,
+    flags: Flags,
+    renderer: egui_wgpu::Renderer,
+    start: Instant,
+}
+
+/// Запрос к прогреву: настройки, известные лишь в `Host::run`.
+struct WarmRequest {
+    gpu: GpuConfig,
+    transparent: bool,
+    /// Когда окно было запрошено: от этого момента считается `GpuInfo::init`.
+    requested: Instant,
+}
+
+/// Прогрев GPU в рабочем потоке, начатый в `Host::new`, пока приложение
+/// готовит свои данные и конфигурацию, а позже — пока главный поток создаёт
+/// окно.
+///
+/// Поток делает в два приёма. Не зависящее от настроек: instance и первое
+/// перечисление адаптеров (оно и платит за загрузку драйвера и создание
+/// пробного устройства; повторное перечисление после этого стоит около
+/// миллисекунды). Затем он блокируется на `recv` до `Prewarm::request` (в
+/// `Host::run`, где известны `GpuConfig` и прозрачность) и достраивает адаптер
+/// по настройкам, устройство и рендерер egui. Для прозрачного окна instance
+/// создаётся заново (способ презентации задаётся только при создании instance).
+/// Поток разовый, опроса нет: `finish` ждёт его конца `join`. Если `Host`
+/// отброшен без `run`, `recv` возвращает ошибку и поток завершается сам.
+pub(crate) struct Prewarm {
+    tx: std::sync::mpsc::Sender<WarmRequest>,
+    handle: std::thread::JoinHandle<Result<Warm, String>>,
+}
+
+impl Prewarm {
+    /// Запускает прогрев. `None` — поток не стартовал (хост пойдёт обычным
+    /// путём).
+    pub fn spawn() -> Option<Self> {
+        let (tx, rx) = std::sync::mpsc::channel::<WarmRequest>();
+        std::thread::Builder::new()
+            .name("egui-host-gpu".to_owned())
+            .spawn(move || {
+                let mut instance = make_instance(false);
+                // Холодная часть: драйвер грузится и пробуется здесь. Адаптеры
+                // держим живыми до конца: пока жив пробный `ID3D12Device`,
+                // драйвер остаётся загруженным, и повторное перечисление
+                // (`request_adapter`, а для прозрачного окна ещё и новый
+                // instance) стоит около миллисекунды, а не заново сотни.
+                let keepalive =
+                    pollster::block_on(instance.enumerate_adapters(wgpu::Backends::DX12));
+                let req = rx
+                    .recv()
+                    .map_err(|_| "хост отброшен до run: прогрев не нужен".to_owned())?;
+                if req.transparent {
+                    instance = make_instance(true);
+                }
+                let (adapter, device, queue, tier) = select_gpu(&instance, &req.gpu, None)?;
+                let flags = Flags::default();
+                flags.install(&device);
+                let renderer =
+                    egui_wgpu::Renderer::new(&device, WARM_FORMAT, RendererOptions::default());
+                drop(keepalive);
+                Ok(Warm {
+                    instance,
+                    adapter,
+                    device,
+                    queue,
+                    tier,
+                    flags,
+                    renderer,
+                    start: req.requested,
+                })
+            })
+            .map_err(|e| tracing::warn!("поток прогрева GPU не запущен: {e}"))
+            .ok()
+            .map(|handle| Self { tx, handle })
+    }
+
+    /// Сообщает прогреву настройки (`Host::run`). Ошибка отправки значит, что
+    /// поток уже завершился; `finish` вернёт `None`.
+    pub fn request(&self, gpu: &GpuConfig, transparent: bool) {
+        let _ = self.tx.send(WarmRequest {
+            gpu: *gpu,
+            transparent,
+            requested: Instant::now(),
+        });
+    }
+
+    /// Дожидается прогрева. `None` при любой неудаче (ошибка, паника):
+    /// вызывающий строит GPU заново обычным путём и получит ту же ошибку, если
+    /// она настоящая.
+    fn finish(self) -> Option<Warm> {
+        match self.handle.join() {
+            Ok(Ok(w)) => Some(w),
+            Ok(Err(e)) => {
+                tracing::warn!("прогрев GPU не удался: {e}");
+                None
+            }
+            Err(_) => {
+                tracing::warn!("поток прогрева GPU завершился паникой");
+                None
+            }
+        }
+    }
+}
+
 /// Фаза 2: конфигурация поверхности и рендерер egui. Возвращает конфигурацию,
 /// рендерер и сведения о GPU. Старая поверхность к этому моменту должна быть
 /// уже освобождена (один swapchain на HWND).
@@ -366,6 +519,7 @@ fn configure_gpu(
     device: &wgpu::Device,
     transparent: bool,
     size: (u32, u32),
+    warm_renderer: Option<egui_wgpu::Renderer>,
 ) -> Result<(wgpu::SurfaceConfiguration, egui_wgpu::Renderer, GpuInfo), String> {
     let mut config = a
         .surface
@@ -397,7 +551,18 @@ fn configure_gpu(
     }
     a.surface.configure(device, &config);
 
-    let renderer = egui_wgpu::Renderer::new(device, config.format, RendererOptions::default());
+    let renderer = match warm_renderer {
+        Some(r) if config.format == WARM_FORMAT => r,
+        other => {
+            if other.is_some() {
+                tracing::debug!(
+                    "формат поверхности {:?} не совпал с прогретым: рендерер строится заново",
+                    config.format
+                );
+            }
+            egui_wgpu::Renderer::new(device, config.format, RendererOptions::default())
+        }
+    };
     let ai = a.adapter.get_info();
     let info = GpuInfo {
         backend: backend_name(ai.backend),
@@ -447,15 +612,32 @@ pub(crate) struct Render {
 
 impl Render {
     /// Поднимает GPU для окна по цепочке «аппаратный → WARP».
+    ///
+    /// `prewarm` — GPU, поднятый заранее в рабочем потоке: его ждёт блокирующий
+    /// `join` (разовое ожидание, не опрос). Если прогрев не удался или его
+    /// адаптер не показывает в это окно, GPU строится обычным путём с
+    /// поверхностью, и цепочка «аппаратный → WARP» не меняется.
     pub fn new(
         window: Arc<Window>,
         gpu: &GpuConfig,
         transparent: bool,
+        prewarm: Option<Prewarm>,
     ) -> Result<(Self, GpuInfo), String> {
         let s = window.inner_size();
-        let (core, a) = acquire_gpu(&window, gpu, transparent)?;
+        let size = (s.width, s.height);
+        let warm = prewarm.and_then(Prewarm::finish);
+        let (core, a, warm_renderer) = match warm.map(|w| Self::attach(&window, w)) {
+            Some(Ok(t)) => t,
+            other => {
+                if let Some(Err(e)) = other {
+                    tracing::warn!("прогретый GPU не подошёл окну: {e}");
+                }
+                let (core, a) = acquire_gpu(&window, gpu, transparent)?;
+                (core, a, None)
+            }
+        };
         let (config, renderer, info) =
-            configure_gpu(&a, &core.device, transparent, (s.width, s.height))?;
+            configure_gpu(&a, &core.device, transparent, size, warm_renderer)?;
         let Core {
             instance,
             device,
@@ -483,6 +665,46 @@ impl Render {
                 memo: PaintMemo::default(),
             },
             info,
+        ))
+    }
+
+    /// Создаёт поверхность прогретого instance и проверяет, что адаптер
+    /// прогрева её показывает.
+    fn attach(
+        window: &Arc<Window>,
+        w: Warm,
+    ) -> Result<(Core, Acquired, Option<egui_wgpu::Renderer>), String> {
+        let surface = w
+            .instance
+            .create_surface(Arc::clone(window))
+            .map_err(|e| format!("create_surface: {e}"))?;
+        if !w.adapter.is_surface_supported(&surface) {
+            return Err("адаптер не поддерживает поверхность окна".to_owned());
+        }
+        let Warm {
+            instance,
+            adapter,
+            device,
+            queue,
+            tier,
+            flags,
+            renderer,
+            start,
+        } = w;
+        Ok((
+            Core {
+                instance,
+                device,
+                queue,
+                flags,
+            },
+            Acquired {
+                surface,
+                adapter,
+                tier,
+                start,
+            },
+            Some(renderer),
         ))
     }
 
@@ -628,7 +850,8 @@ impl Render {
         self.device = device;
         self.instance = instance;
         self.flags = flags;
-        let (config, renderer, info) = configure_gpu(&a, &self.device, self.transparent, size)?;
+        let (config, renderer, info) =
+            configure_gpu(&a, &self.device, self.transparent, size, None)?;
         self.surface = Some(a.surface);
         self.config = config;
         self.renderer = Some(renderer);
@@ -904,7 +1127,7 @@ mod tests {
             power: GpuPower::LowPower,
             allow_warp: false,
         };
-        assert_eq!(tier_order(&cfg), vec![(false, GpuTier::Hardware)]);
+        assert_eq!(tier_order(&cfg, false), vec![(false, GpuTier::Hardware)]);
     }
 
     #[test]
@@ -914,9 +1137,34 @@ mod tests {
             allow_warp: true,
         };
         assert_eq!(
-            tier_order(&cfg),
+            tier_order(&cfg, false),
             vec![(false, GpuTier::Hardware), (true, GpuTier::Warp)]
         );
+    }
+
+    #[test]
+    fn forced_warp_skips_hardware_only_when_warp_is_allowed() {
+        let allowed = GpuConfig {
+            power: GpuPower::LowPower,
+            allow_warp: true,
+        };
+        assert_eq!(tier_order(&allowed, true), vec![(true, GpuTier::Warp)]);
+        // Запрет WARP сильнее диагностического переключателя.
+        let denied = GpuConfig {
+            allow_warp: false,
+            ..allowed
+        };
+        assert_eq!(tier_order(&denied, true), vec![(false, GpuTier::Hardware)]);
+    }
+
+    #[test]
+    fn device_limits_shrink_only_the_descriptor_heap() {
+        let l = device_limits();
+        let d = wgpu::Limits::default();
+        assert!(l.max_non_sampler_bindings < d.max_non_sampler_bindings);
+        assert!(l.max_non_sampler_bindings >= 65_536);
+        assert_eq!(l.max_texture_dimension_2d, d.max_texture_dimension_2d);
+        assert_eq!(l.max_bind_groups, d.max_bind_groups);
     }
 
     #[test]

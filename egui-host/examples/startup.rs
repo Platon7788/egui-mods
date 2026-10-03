@@ -7,6 +7,11 @@
 //! Опция `--shown` измеряет и показ окна: первый кадр просит второй
 //! (`Waker::wake`), и `STARTUP phase=shown ms=..` печатается уже когда окно
 //! видно, после чего выход.
+//! Опция `--pre-delay-ms=N` имитирует подготовку приложения между
+//! `Host::new` и `Host::run` (GPU поднимается уже с `new`, поэтому задержка
+//! не должна добавляться к показу окна). Опция `--transparent` включает
+//! прозрачное окно (прогрев перестраивает instance).
+//! Принудительный WARP для замера пути отката: `EGUI_HOST_FORCE_WARP=1`.
 //! Запуск: `cargo run -p egui-host --release --example startup [-- --shown]`.
 
 use std::time::Instant;
@@ -50,9 +55,17 @@ impl HostApp for Startup {
 fn main() {
     let start = Instant::now();
     let shown = std::env::args().any(|a| a == "--shown");
+    let pre_delay = std::env::args()
+        .find_map(|a| a.strip_prefix("--pre-delay-ms=")?.parse::<u64>().ok())
+        .unwrap_or(0);
+    let transparent = std::env::args().any(|a| a == "--transparent");
     let host = Host::<()>::new().expect("Host::new");
     let waker = host.waker();
-    let result = host.run(HostConfig::new("egui-host startup"), |cc| {
+    if pre_delay > 0 {
+        std::thread::sleep(std::time::Duration::from_millis(pre_delay));
+    }
+    let config = HostConfig::new("egui-host startup").transparent(transparent);
+    let result = host.run(config, |cc| {
         let ms = start.elapsed().as_secs_f64() * 1000.0;
         println!("STARTUP phase=create ms={ms:.1}");
         Startup {
