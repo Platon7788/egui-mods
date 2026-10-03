@@ -189,7 +189,9 @@ pub struct TrayConfig {
     pub quit_label: String,
     /// Пункт «Выход» трея: `true` (по умолчанию) — окно восстанавливается и
     /// решает `HostApp::on_close_requested`; `false` — выход сразу, без показа
-    /// окна и без `on_close_requested` (`on_exit` при этом вызывается).
+    /// окна и без `on_close_requested` (`on_exit` при этом вызывается). При
+    /// `false` «Выход» завершает работу и при открытом подтверждении закрытия
+    /// (`Pending`): подтверждение отбрасывается, `on_exit` вызывается.
     pub quit_confirms: bool,
 }
 

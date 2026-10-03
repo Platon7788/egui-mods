@@ -14,6 +14,7 @@ struct HiddenExit {
     armed: bool,
     backgrounds: u32,
     exit_at: Option<Instant>,
+    on_exit_at: Option<Instant>,
 }
 
 impl HostApp for HiddenExit {
@@ -33,6 +34,10 @@ impl HostApp for HiddenExit {
         self.exit_at.get_or_insert_with(Instant::now);
         win.exit();
     }
+
+    fn on_exit(&mut self) {
+        self.on_exit_at = Some(Instant::now());
+    }
 }
 
 #[test]
@@ -51,9 +56,16 @@ fn exit_from_background_while_hidden_returns() {
             armed: false,
             backgrounds: 0,
             exit_at: None,
+            on_exit_at: None,
         })
         .unwrap_or_else(|e| panic!("run: {e}"));
-    let took = app.exit_at.expect("background вызван").elapsed();
+    let took = app
+        .on_exit_at
+        .expect("on_exit вызван")
+        .duration_since(app.exit_at.expect("background вызван"));
     assert!(app.backgrounds >= 1, "выход пришёл из background");
-    assert!(took < Duration::from_secs(3), "run вернулся через {took:?}");
+    assert!(
+        took < Duration::from_secs(3),
+        "on_exit через {took:?} после запроса выхода"
+    );
 }

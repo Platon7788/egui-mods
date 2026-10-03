@@ -449,13 +449,15 @@ where
 
     /// Выход из цикла: `el.exit()` плюс пробуждение через прокси.
     ///
-    /// winit 0.30 на Windows читает код выхода (`exit_code()`) только после
-    /// обработки сообщения: `loop { wait_for_messages(None); if
-    /// exit_code().is_some() { break } dispatch_peeked_messages(); ... }`
-    /// (winit-0.30.13 platform_impl/windows/event_loop.rs:269-282). `exit()`
-    /// из `about_to_wait` (фоновая работа скрытого окна) оставил бы цикл
-    /// спать в `GetMessage` до постороннего сообщения. Событие `Sys` будит
-    /// цикл; ошибка отправки (цикл уже закрыт) безвредна.
+    /// winit 0.30 на Windows: `prepare_wait` шлёт `AboutToWait` ПЕРЕД
+    /// `MsgWaitForMultipleObjectsEx(QS_ALLINPUT, MWMO_INPUTAVAILABLE)`
+    /// (winit-0.30.13 runner.rs ~200, 313; event_loop.rs ~382-383, 747), а
+    /// `exit_code()` проверяется только после возврата из этого ожидания
+    /// (event_loop.rs:269-282). `exit()` из `about_to_wait` (фоновая работа
+    /// скрытого окна) оставил бы цикл спать в ожидании до постороннего
+    /// сообщения. Сообщение прокси (`Sys`) постится ещё до начала ожидания, но
+    /// `MWMO_INPUTAVAILABLE` гарантирует, что уже лежащее в очереди сообщение
+    /// ожидание всё равно прерывает. Ошибка отправки (цикл закрыт) безвредна.
     fn exit_loop(&self, el: &ActiveEventLoop) {
         el.exit();
         post(&self.proxy, HostEvent::Sys);
