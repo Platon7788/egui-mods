@@ -696,6 +696,51 @@ fn cursor_not_hidden_under_sticky_header() {
 }
 
 #[test]
+fn hostile_config_keeps_frame_finite_and_tooltip_delay_safe() {
+    let src = Fake::new(32, 0x1000);
+    for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0, f32::MAX] {
+        let mut rig = Rig::new(Vec2::new(600.0, 400.0));
+        rig.cfg.row_h = value;
+        rig.cfg.font_size = value;
+        rig.cfg.arrow_lanes = usize::MAX;
+        rig.cfg.arrow_lane_w = value;
+        rig.cfg.bytes_max = usize::MAX;
+        rig.cfg.mnemonic_width = usize::MAX;
+        rig.cfg.comment_column = usize::MAX;
+        rig.cfg.tooltip_delay = value;
+        let mut st = ListingState::new();
+        for _ in 0..3 {
+            let (_, galleys) = rig.frame_galleys(&src, &mut st, vec![]);
+            assert!(
+                !galleys.is_empty(),
+                "value={value}: текст не должен исчезать"
+            );
+            assert!(st.scroll_row.is_finite() && st.scroll_x.is_finite());
+            assert!(galleys.iter().all(|(pos, _)| pos.is_finite()));
+        }
+    }
+    // Hover действительно проходит путь request_repaint_after с огромной задержкой.
+    let mut rig = Rig::new(Vec2::new(600.0, 400.0));
+    rig.cfg.tooltip_delay = f32::MAX;
+    let mut st = ListingState::new();
+    for _ in 0..3 {
+        rig.frame(&src, &mut st, vec![]);
+    }
+    let (_, galleys) = rig.frame_galleys(&src, &mut st, vec![]);
+    let (pos, galley) = galleys
+        .iter()
+        .find(|(_, g)| g.text().starts_with("mov"))
+        .unwrap();
+    let hover = *pos + Vec2::new(2.0, galley.rect.center().y);
+    let (events, _) = rig.frame(&src, &mut st, vec![Event::PointerMoved(hover)]);
+    assert!(
+        events.hovered_token.is_some(),
+        "hover обязан попасть в токен"
+    );
+    rig.frame(&src, &mut st, vec![]);
+}
+
+#[test]
 fn horizontal_scroll_rejects_non_finite_public_state() {
     let mut src = Fake::new(1000, 0x1000);
     src.long_comment = true;

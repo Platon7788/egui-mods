@@ -1,7 +1,7 @@
 //! Рендер выделения в текст для буфера обмена — семь форматов.
 
 use crate::compose::CodeText;
-use crate::config::CopyFormat;
+use crate::config::{CopyFormat, ListingConfig};
 use crate::types::Line;
 use egui_mods_core::fmt::{push_hex_byte, push_hex_bytes};
 use std::fmt::Write as _;
@@ -34,13 +34,15 @@ pub struct CopyWriter<'o> {
 
 impl<'o> CopyWriter<'o> {
     /// `addr_w`/`bytes_w` — ширины колонок в символах для выравнивания
-    /// формата `Line`. `out` очищается.
+    /// формата `Line`. Искусственное заполнение ограничено
+    /// [`ListingConfig::MAX_COLUMN_CHARS`]; сам текст не усекается.
+    /// `out` очищается.
     pub fn new(format: CopyFormat, addr_w: usize, bytes_w: usize, out: &'o mut String) -> Self {
         out.clear();
         Self {
             format,
-            addr_w,
-            bytes_w,
+            addr_w: addr_w.min(ListingConfig::MAX_COLUMN_CHARS),
+            bytes_w: bytes_w.min(ListingConfig::MAX_COLUMN_CHARS),
             out,
             rows: 0,
             carray_count: 0,
@@ -164,6 +166,35 @@ mod tests {
     use crate::compose::{compose_code, format_address, format_bytes};
     use crate::config::ListingConfig;
     use crate::types::AddrFormat;
+
+    #[test]
+    fn writer_bounds_artificial_padding_without_truncating_text() {
+        let mut built = build(1, &[], "ret", &[], None);
+        let mut out = String::new();
+        render_copy(
+            CopyFormat::Line,
+            rows(std::slice::from_ref(&built)),
+            usize::MAX,
+            usize::MAX,
+            &mut out,
+        );
+        assert!(out.len() < 2 * ListingConfig::MAX_COLUMN_CHARS + 20);
+        assert!(out.ends_with("ret"));
+        built.addr = "Ж".repeat(ListingConfig::MAX_COLUMN_CHARS + 17);
+        render_copy(
+            CopyFormat::Line,
+            rows(std::slice::from_ref(&built)),
+            usize::MAX,
+            0,
+            &mut out,
+        );
+        assert!(out.starts_with(&built.addr));
+        assert!(out.ends_with("ret"));
+        assert_eq!(
+            out.chars().count(),
+            ListingConfig::MAX_COLUMN_CHARS + 17 + 4 + 3
+        );
+    }
 
     struct Built {
         line: Line,

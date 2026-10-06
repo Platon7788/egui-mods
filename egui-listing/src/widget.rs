@@ -249,6 +249,8 @@ pub fn listing(
     state: &mut ListingState,
 ) -> ListingEvents {
     let mut events = ListingEvents::default();
+    let normalized_cfg = cfg.normalized();
+    let cfg = &normalized_cfg;
 
     // ── (0) Площадь. ────────────────────────────────────────────────────
     let outer_size = ui.available_size_before_wrap().max(Vec2::new(80.0, 24.0));
@@ -2143,7 +2145,7 @@ fn show_tooltip(
     };
     // NaN/∞/отрицательная задержка — не паника `Duration::from_secs_f64`.
     let delay = non_negative_or(f64::from(cfg.tooltip_delay), 0.4);
-    let elapsed = now - since;
+    let elapsed = non_negative_or(now - since, 0.0);
     if elapsed < delay {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_secs_f64(delay - elapsed));

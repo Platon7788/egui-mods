@@ -261,8 +261,13 @@ impl CodeText {
 /// операнды), операнды — подряд, комментарий — с `cfg.comment_column`
 /// (минимум 2 пробела после кода). Строка без кода с комментарием →
 /// `; текст` с колонки 0.
+/// Искусственный паддинг ограничен [`ListingConfig::MAX_COLUMN_CHARS`],
+/// исходный текст токенов сохраняется целиком.
 pub fn compose_code(line: &Line, cfg: &ListingConfig, out: &mut CodeText) {
     out.clear();
+    // Прямой вызов helper тоже ограничивает искусственный паддинг, не текст.
+    let mnemonic_width = cfg.mnemonic_width.min(ListingConfig::MAX_COLUMN_CHARS);
+    let comment_column = cfg.comment_column.min(ListingConfig::MAX_COLUMN_CHARS);
     match line.kind {
         LineKind::Blank => return,
         LineKind::Separator => {
@@ -284,8 +289,8 @@ pub fn compose_code(line: &Line, cfg: &ListingConfig, out: &mut CodeText) {
     if let Some(m) = &line.mnemonic {
         out.push_token(m, TokenRef::Mnemonic);
         if !line.operands.is_empty() {
-            let pad = if out.chars < cfg.mnemonic_width {
-                cfg.mnemonic_width - out.chars
+            let pad = if out.chars < mnemonic_width {
+                mnemonic_width - out.chars
             } else {
                 1
             };
@@ -297,8 +302,8 @@ pub fn compose_code(line: &Line, cfg: &ListingConfig, out: &mut CodeText) {
     }
     if let Some(c) = &line.comment {
         if out.chars > 0 {
-            let pad = if out.chars + 2 <= cfg.comment_column {
-                cfg.comment_column - out.chars
+            let pad = if out.chars + 2 <= comment_column {
+                comment_column - out.chars
             } else {
                 2
             };
@@ -420,6 +425,7 @@ pub fn format_address(seg: &str, addr: u64, fmt: AddrFormat, out: &mut String) {
 /// ведущих нулей — их ширина считается по `max_addr` (наибольший адрес в
 /// окне); стабильность колонки при прокрутке обеспечивает виджет,
 /// запоминая максимум (high-water mark).
+/// Непредставимая ширина с сегментом насыщается до `usize::MAX`.
 #[must_use]
 pub fn address_width_chars(seg_len: usize, fmt: AddrFormat, max_addr: u64) -> usize {
     let digits = if max_addr == 0 {
@@ -431,7 +437,11 @@ pub fn address_width_chars(seg_len: usize, fmt: AddrFormat, max_addr: u64) -> us
         AddrFormat::Compact => 2 + digits,
         AddrFormat::SegOffset { hex_digits } => {
             let w = (hex_digits as usize).clamp(1, 16);
-            if seg_len == 0 { w } else { seg_len + 1 + w }
+            if seg_len == 0 {
+                w
+            } else {
+                seg_len.saturating_add(1).saturating_add(w)
+            }
         }
         AddrFormat::Suffix => digits + 1,
     }
@@ -458,9 +468,14 @@ pub fn format_bytes(bytes: &[u8], max: usize, out: &mut String) {
 }
 
 /// Ширина колонки байтов в символах: `max` триплетов минус разделитель.
+/// Непредставимый результат насыщается до `usize::MAX`.
 #[must_use]
 pub const fn bytes_width_chars(max: usize) -> usize {
-    if max == 0 { 0 } else { max * 3 - 1 }
+    if max == 0 {
+        0
+    } else {
+        (max - 1).saturating_mul(3).saturating_add(2)
+    }
 }
 
 #[cfg(test)]
@@ -468,6 +483,43 @@ mod tests {
     use super::*;
     use crate::builder::LineBuilder;
     use crate::types::{SymbolId, Token};
+
+    #[test]
+    fn public_width_helpers_saturate_without_overflow() {
+        for (bytes, expected) in [(0, 0), (1, 2), (8, 23), (usize::MAX, usize::MAX)] {
+            assert_eq!(bytes_width_chars(bytes), expected);
+        }
+        assert_eq!(bytes_width_chars(usize::MAX / 3), usize::MAX - 1);
+        assert_eq!(bytes_width_chars(usize::MAX / 3 + 1), usize::MAX);
+        assert_eq!(
+            address_width_chars(usize::MAX, AddrFormat::SegOffset { hex_digits: 16 }, 0),
+            usize::MAX
+        );
+    }
+
+    #[test]
+    fn direct_compose_bounds_padding_and_generic_bytes_remain_lossless() {
+        let mut line = Line::default();
+        LineBuilder::new(&mut line)
+            .mnemonic("mov")
+            .register("rax")
+            .comment("полный комментарий");
+        let cfg = ListingConfig {
+            mnemonic_width: usize::MAX,
+            comment_column: usize::MAX,
+            ..Default::default()
+        };
+        let mut code = CodeText::default();
+        compose_code(&line, &cfg, &mut code);
+        assert!(code.text.starts_with("mov"));
+        assert!(code.text.ends_with("полный комментарий"));
+        assert!(code.chars < ListingConfig::MAX_COLUMN_CHARS + 100);
+        let bytes = [0xAB; ListingConfig::MAX_VISIBLE_BYTES + 1];
+        let mut text = String::new();
+        format_bytes(&bytes, usize::MAX, &mut text);
+        assert_eq!(text.split_whitespace().count(), bytes.len());
+        assert!(!text.contains('+'));
+    }
 
     fn cfg() -> ListingConfig {
         ListingConfig {

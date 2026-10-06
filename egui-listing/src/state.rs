@@ -205,6 +205,8 @@ impl LineCache {
         version: u64,
         code_width_chars: usize,
     ) {
+        let normalized_cfg = cfg.normalized();
+        let cfg = &normalized_cfg;
         let n = range.len();
         // Переставить галлеи под новый диапазон: слот k нового кэша — это
         // строка `range.start + k`, в старом кэше она лежала на
@@ -894,6 +896,55 @@ impl ListingState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_cache_normalizes_layout_limits_before_keying() {
+        struct Source(std::cell::Cell<usize>);
+        impl ListingSource for Source {
+            fn line_count(&self) -> usize {
+                1
+            }
+            fn version(&self) -> u64 {
+                1
+            }
+            fn find_by_address(&self, _: u64) -> Option<usize> {
+                None
+            }
+            fn build_line(&self, _: usize, out: &mut crate::LineBuilder<'_>) {
+                self.0.set(self.0.get() + 1);
+                out.address(1)
+                    .bytes(&[0xAB; ListingConfig::MAX_VISIBLE_BYTES + 1])
+                    .mnemonic("mov")
+                    .register("rax")
+                    .comment("полный комментарий");
+            }
+        }
+        let source = Source(std::cell::Cell::new(0));
+        let raw = ListingConfig {
+            bytes_max: usize::MAX,
+            mnemonic_width: usize::MAX,
+            comment_column: usize::MAX,
+            ..Default::default()
+        };
+        let mut cache = LineCache::default();
+        cache.rebuild(&source, 0..1, &raw, 1, 80);
+        assert_eq!(source.0.get(), 1);
+        assert_eq!(cache.bytes[0].split_whitespace().count(), 256);
+        assert!(cache.bytes[0].ends_with('+'));
+        assert_eq!(
+            cache.lines[0].bytes.len(),
+            257,
+            "исходные данные сохраняются"
+        );
+        assert!(cache.codes[0].text.ends_with("полный комментарий"));
+        assert!(cache.codes[0].chars < ListingConfig::MAX_COLUMN_CHARS + 100);
+        cache.rebuild(&source, 0..1, &raw.normalized(), 1, 80);
+        assert_eq!(
+            source.0.get(),
+            1,
+            "эффективно равный конфиг не пересобирает строку"
+        );
+    }
 
     #[test]
     fn char_selection_normalizes() {

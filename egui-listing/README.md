@@ -242,6 +242,25 @@ virtualization — the same rule as `egui-vtable`.
 
 ## Performance
 
+Numeric configuration is normalized on entry to the widget and public line
+cache; `config.normalized()` exposes the effective values. Defaults and ordinary
+values are preserved. Extreme values now have explicit resource limits:
+
+| Parameter | Effective range |
+|---|---|
+| `font_size` | 9–24; non-finite values become 13 |
+| `row_h` | 0–4096; zero/non-finite means auto |
+| `arrow_lanes` / `arrow_lane_w` | 1–255 / 0–256 egui points |
+| `bytes_max` | 0–256 display bytes |
+| `mnemonic_width` / `comment_column` | 0–4096 characters |
+| `tooltip_delay` | 0–86400 seconds; non-finite becomes 0.4 |
+| `history_cap` | 1–16384 in the normalized configuration |
+
+These limits bound generated padding and scheduling. Source text remains intact;
+generic `format_bytes` keeps the caller's requested limit. `CopyWriter` bounds
+only artificial column padding to 4096 characters, preserving longer actual text.
+See [migration notes](docs/MIGRATION.md) for behavior changes.
+
 Audit status (2026-10-06): the statements below describe the normal cached
 path. Sticky headers still call the source on every frame; wrapping and
 new galley construction can allocate; large auxiliary panels and export
