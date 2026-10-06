@@ -37,6 +37,10 @@ pub(crate) fn parse_goto(input: &str, source: &dyn ListingSource) -> Result<u64,
     if s.is_empty() {
         return Err("введите адрес или имя".to_owned());
     }
+    // Полное имя может содержать +/-; оно приоритетнее выражения со смещением.
+    if let Some(addr) = source.resolve_symbol(s) {
+        return Ok(addr);
+    }
     // Последний +/- не в начале — разделитель смещения.
     let split = s
         .char_indices()
@@ -54,7 +58,9 @@ pub(crate) fn parse_goto(input: &str, source: &dyn ListingSource) -> Result<u64,
         }
         None => (s, 0i128),
     };
-    let base = if let Some(a) = source.resolve_symbol(base_s) {
+    let base = if split.is_some()
+        && let Some(a) = source.resolve_symbol(base_s)
+    {
         a
     } else {
         parse_number(base_s).ok_or_else(|| format!("неизвестное имя или адрес «{base_s}»"))?
@@ -737,8 +743,12 @@ fn common_items(ui: &mut Ui, state: &mut ListingState) {
 mod tests {
     use super::*;
     use crate::builder::LineBuilder;
+    use std::cell::RefCell;
 
-    struct S;
+    #[derive(Default)]
+    struct S {
+        resolved: RefCell<Vec<String>>,
+    }
     impl ListingSource for S {
         fn line_count(&self) -> usize {
             0
@@ -751,9 +761,15 @@ mod tests {
             0
         }
         fn resolve_symbol(&self, name: &str) -> Option<u64> {
+            self.resolved.borrow_mut().push(name.to_owned());
             match name {
                 "main" => Some(0x1000),
                 "add" => Some(0x2000),
+                "Foo::operator+(int)" => Some(0x3000),
+                "Foo::operator-(int)" => Some(0x4000),
+                "name-with-hyphen" => Some(0x5000),
+                "main+30" => Some(0x6000),
+                "имя" => Some(0x7000),
                 _ => None,
             }
         }
@@ -761,26 +777,106 @@ mod tests {
 
     #[test]
     fn parse_hex_variants() {
-        assert_eq!(parse_goto("0x1000", &S), Ok(0x1000));
-        assert_eq!(parse_goto("1000h", &S), Ok(0x1000));
-        assert_eq!(parse_goto("1000", &S), Ok(0x1000));
-        assert_eq!(parse_goto("  0X1000  ", &S), Ok(0x1000));
+        let source = S::default();
+        assert_eq!(parse_goto("0x1000", &source), Ok(0x1000));
+        assert_eq!(parse_goto("1000h", &source), Ok(0x1000));
+        assert_eq!(parse_goto("1000", &source), Ok(0x1000));
+        assert_eq!(parse_goto("  0X1000  ", &source), Ok(0x1000));
     }
 
     #[test]
     fn parse_symbol_and_offsets() {
-        assert_eq!(parse_goto("main", &S), Ok(0x1000));
-        assert_eq!(parse_goto("main+0x30", &S), Ok(0x1030));
-        assert_eq!(parse_goto("main + 30", &S), Ok(0x1030));
-        assert_eq!(parse_goto("main-4", &S), Ok(0xFFC));
-        assert_eq!(parse_goto("add", &S), Ok(0x2000), "имя приоритетнее hex");
+        let source = S::default();
+        assert_eq!(parse_goto("main", &source), Ok(0x1000));
+        assert_eq!(parse_goto("main+0x30", &source), Ok(0x1030));
+        assert_eq!(parse_goto("main + 30", &source), Ok(0x1030));
+        assert_eq!(parse_goto("main-4", &source), Ok(0xFFC));
+        assert_eq!(
+            parse_goto("add", &source),
+            Ok(0x2000),
+            "имя приоритетнее hex"
+        );
     }
 
     #[test]
     fn parse_errors() {
-        assert!(parse_goto("", &S).is_err());
-        assert!(parse_goto("nope", &S).is_err());
-        assert!(parse_goto("main+zz", &S).is_err());
-        assert!(parse_goto("0-1", &S).is_err(), "отрицательный адрес");
+        let source = S::default();
+        assert_eq!(
+            parse_goto("", &source),
+            Err("введите адрес или имя".to_owned())
+        );
+        assert_eq!(
+            parse_goto(" \t ", &source),
+            Err("введите адрес или имя".to_owned())
+        );
+        assert!(source.resolved.borrow().is_empty());
+        assert!(parse_goto("nope", &source).is_err());
+        assert!(parse_goto("main+zz", &source).is_err());
+        assert!(parse_goto("0-1", &source).is_err(), "отрицательный адрес");
+    }
+
+    #[test]
+    fn exact_symbols_win_over_offset_syntax() {
+        for (input, expected) in [
+            ("Foo::operator+(int)", 0x3000),
+            ("Foo::operator-(int)", 0x4000),
+            ("name-with-hyphen", 0x5000),
+            ("main+30", 0x6000),
+            ("  main+30  ", 0x6000),
+        ] {
+            let source = S::default();
+            assert_eq!(parse_goto(input, &source), Ok(expected), "{input}");
+            assert_eq!(*source.resolved.borrow(), vec![input.trim()]);
+        }
+    }
+
+    #[test]
+    fn simple_queries_resolve_symbols_once() {
+        for (input, expected) in [
+            (" main ", Ok(0x1000)),
+            ("add", Ok(0x2000)),
+            ("1000h", Ok(0x1000)),
+            ("nope", Err("неизвестное имя или адрес «nope»".to_owned())),
+        ] {
+            let source = S::default();
+            assert_eq!(parse_goto(input, &source), expected);
+            assert_eq!(*source.resolved.borrow(), vec![input.trim()]);
+        }
+    }
+
+    #[test]
+    fn unicode_offset_resolves_full_name_then_base() {
+        let source = S::default();
+        assert_eq!(parse_goto(" имя + 4 ", &source), Ok(0x7004));
+        assert_eq!(*source.resolved.borrow(), vec!["имя + 4", "имя"]);
+    }
+
+    #[test]
+    fn offsets_preserve_numeric_forms_and_address_bounds() {
+        let source = S::default();
+        for (input, expected) in [
+            ("1000+30h", 0x1030),
+            ("0x1000 - 0X30", 0xFD0),
+            ("Foo::operator+(int)+4", 0x3004),
+            ("name-with-hyphen-4", 0x4FFC),
+            ("FFFFFFFFFFFFFFFF+0", u64::MAX),
+            ("FFFFFFFFFFFFFFFF-1", u64::MAX - 1),
+            ("0+FFFFFFFFFFFFFFFFh", u64::MAX),
+            ("FFFFFFFFFFFFFFFF-FFFFFFFFFFFFFFFF", 0),
+        ] {
+            assert_eq!(parse_goto(input, &source), Ok(expected), "{input}");
+        }
+        for input in [
+            "FFFFFFFFFFFFFFFF+1",
+            "0-1",
+            "1-FFFFFFFFFFFFFFFF",
+            "FFFFFFFFFFFFFFFF+FFFFFFFFFFFFFFFF",
+        ] {
+            assert_eq!(
+                parse_goto(input, &source),
+                Err("адрес вне диапазона".to_owned()),
+                "{input}"
+            );
+        }
     }
 }

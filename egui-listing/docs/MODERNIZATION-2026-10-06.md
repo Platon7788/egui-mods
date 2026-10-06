@@ -31,8 +31,8 @@
 | № | Аудит | Задача | Статус |
 |---|---|---|---|
 | T01 | A02 | Циклический поиск маркера без overflow на MAX | проверено |
-| T02 | A17 | Полное имя goto до разбора арифметики | ожидает |
-| T03 | A03 | Конечный scroll_x до layout/hit-testing | ожидает |
+| T02 | A17 | Полное имя goto до разбора арифметики | проверено |
+| T03 | A03 | Конечный scroll_x до layout/hit-testing | реализация |
 | T04 | A01 | Ограниченный и нормализованный публичный конфиг | ожидает |
 | T05 | A07 | Единая проверка разрешений редактирования | ожидает |
 | T06 | A08 | Selection::None во всех путях навигации | ожидает |
@@ -74,3 +74,12 @@ No-default baseline остановлен из-за нового ограниче
 egui-listing `-D warnings`, rustfmt/diff check — passed. Отдельный prev API
 не добавлен: его не было. Основной target после задачи 0.71 ГиБ,
 дополнительный диагностический target 1.23 ГиБ.
+
+### T02 — точное имя goto
+
+Полный trimmed query разрешается до разбора смещения; простой query делает
+один resolve_symbol, выражение — whole затем base. Диапазон проверяется прежним
+i128/try_from. Ревью root и listing_reviewer: блокеров нет; по рекомендации
+добавлен Unicode offset и точная очередь resolver calls, повторное ревью passed.
+Проверки: 7 popups unit-тестов all-features, Clippy всех targets/all-features
+`-D warnings`, rustfmt/diff — passed. Новый expression parser не нужен.

@@ -33,7 +33,8 @@ for the lines that enter the visible window (see [Performance](#performance)).
   address, bytes, C array, code, IDA tab-separated line, assembly only.
 - **Navigation**: double-click / Enter / Space follows the token link,
   address-anchored history (`Esc`, `Backspace`, `Alt+←/→`), `Ctrl+G`
-  goto (`0x…`, `…h`, `name`, `name+0x30`).
+  goto (`0x…`, `…h`, `name`, `name+0x30`). Exact names, including operators
+  and hyphens, take precedence over offset expressions.
 - **Xrefs panel** (`X`): "to this address" and "from this line"
   sections; stays open while you navigate through it.
 - **Editing** (v1): comment (`;`), symbol rename (`N`) — on definitions
