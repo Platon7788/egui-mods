@@ -241,6 +241,16 @@ virtualization — the same rule as `egui-vtable`.
 
 ## Performance
 
+Audit status (2026-10-06): the statements below describe the normal cached
+path. Sticky headers still call the source on every frame; wrapping and
+new galley construction can allocate; large auxiliary panels and export
+commands have additional costs. The audit also found correctness issues
+in selection remapping, editing permissions, oversized wrapped rows and
+boundary inputs. See the [audit report](docs/AUDIT-2026-10-06.md) for evidence,
+scores, reproduction code and the proposed modernization plan. Runtime fixes
+have not been applied as part of this audit. Subsequent fixes and their reviews
+are tracked in the [modernization plan](docs/MODERNIZATION-2026-10-06.md).
+
 Lines are built **once**, not once per frame: `LineCache` keeps what it
 built, moves the slots on scroll and only calls `build_line` for the rows
 that entered the window. A still frame asks the source for nothing. The
