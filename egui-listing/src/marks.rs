@@ -8,10 +8,18 @@
 use crate::types::Mark;
 use std::collections::BTreeMap;
 use std::ops::Bound::{Excluded, Unbounded};
+use std::sync::Arc;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 pub struct Marks {
     map: BTreeMap<u64, Mark>,
+    indexed: Option<Arc<[u64]>>,
+}
+
+impl std::fmt::Debug for Marks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Marks").field("map", &self.map).finish()
+    }
 }
 
 impl Marks {
@@ -22,12 +30,18 @@ impl Marks {
 
     /// Поставить/заменить маркер.
     pub fn set(&mut self, addr: u64, mark: Mark) {
-        self.map.insert(addr, mark);
+        if self.map.insert(addr, mark).is_none() {
+            self.indexed = None;
+        }
     }
 
     /// Снять. Возвращает `true`, если маркер был.
     pub fn remove(&mut self, addr: u64) -> bool {
-        self.map.remove(&addr).is_some()
+        let removed = self.map.remove(&addr).is_some();
+        if removed {
+            self.indexed = None;
+        }
+        removed
     }
 
     #[must_use]
@@ -56,7 +70,24 @@ impl Marks {
     }
 
     pub fn clear(&mut self) {
-        self.map.clear();
+        if !self.map.is_empty() {
+            self.map.clear();
+            self.indexed = None;
+        }
+    }
+
+    /// Индексированный снимок адресов по возрастанию для виртуальных списков.
+    ///
+    /// Первый запрос после изменения состава собирает O(N) адресов;
+    /// последующие разделяют тот же снимок через Arc. Подпись и цвет
+    /// берутся через [`Self::get`], их замена не меняет адресный индекс.
+    /// Старый снимок остается неизменным после последующих мутаций.
+    #[must_use]
+    pub fn indexed_addresses(&mut self) -> Arc<[u64]> {
+        Arc::clone(
+            self.indexed
+                .get_or_insert_with(|| self.map.keys().copied().collect::<Vec<_>>().into()),
+        )
     }
 
     /// Следующий маркер после адреса (циклически).
@@ -80,6 +111,68 @@ mod tests {
         Mark {
             color: MARK_PALETTE[i].1,
             label: SmolStr::new(label),
+        }
+    }
+
+    #[test]
+    fn indexed_snapshot_tracks_keys_and_reuses_value_only_changes() {
+        let mut marks = Marks::new();
+        for addr in [30, 10, 20] {
+            marks.set(addr, m(0, "old"));
+        }
+        let debug = format!("{marks:?}");
+        let first = marks.indexed_addresses();
+        assert_eq!(&*first, &[10, 20, 30]);
+        assert_eq!(format!("{marks:?}"), debug);
+        marks.set(20, m(1, "changed"));
+        assert_eq!(marks.get(20), Some(&m(1, "changed")));
+        assert!(Arc::ptr_eq(&first, &marks.indexed_addresses()));
+        assert!(!marks.remove(99));
+        assert!(Arc::ptr_eq(&first, &marks.indexed_addresses()));
+        marks.set(40, m(0, "new"));
+        assert_eq!(&*marks.indexed_addresses(), &[10, 20, 30, 40]);
+        assert_eq!(&*first, &[10, 20, 30]);
+        assert!(marks.remove(20));
+        assert_eq!(&*marks.indexed_addresses(), &[10, 30, 40]);
+        marks.clear();
+        let empty = marks.indexed_addresses();
+        assert!(empty.is_empty());
+        marks.clear();
+        assert!(Arc::ptr_eq(&empty, &marks.indexed_addresses()));
+    }
+
+    #[test]
+    fn indexed_snapshot_survives_clone_and_same_size_store_replacement() {
+        let mut original = Marks::new();
+        original.set(1, m(0, "one"));
+        original.set(3, m(0, "three"));
+        let old = original.indexed_addresses();
+        let mut cloned = original.clone();
+        assert!(Arc::ptr_eq(&old, &cloned.indexed_addresses()));
+        cloned.remove(1);
+        cloned.set(2, m(1, "two"));
+        assert_eq!(&*cloned.indexed_addresses(), &[2, 3]);
+        assert_eq!(&*original.indexed_addresses(), &[1, 3]);
+        original = cloned;
+        assert_eq!(&*original.indexed_addresses(), &[2, 3]);
+        assert_eq!(&*old, &[1, 3]);
+    }
+
+    #[test]
+    fn indexed_snapshot_matches_sorted_map_after_mixed_operations() {
+        let mut marks = Marks::new();
+        for index in 0..80u64 {
+            let addr = index.wrapping_mul(37) % 53;
+            match index % 3 {
+                0 => marks.set(addr, m(0, "set")),
+                1 => {
+                    marks.remove(addr);
+                }
+                _ if index % 19 == 0 => marks.clear(),
+                _ => {}
+            }
+            let oracle: Vec<_> = marks.iter().map(|(addr, _)| addr).collect();
+            assert_eq!(&*marks.indexed_addresses(), oracle.as_slice());
         }
     }
 

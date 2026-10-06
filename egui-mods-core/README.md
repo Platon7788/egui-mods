@@ -82,6 +82,10 @@ growing preserves the stored history without restoring discarded anchors.
 
 Address-ordered bookmarks with optional unique quick slots `0–9` and cyclic
 `next_after(addr)`.
+`indexed_addresses()` shares an immutable sorted `Arc<[u64]>` snapshot:
+O(N) construction after a key change, O(1) sharing on subsequent requests.
+Slot and value changes keep the index; read current entries through `get`.
+Previously returned snapshots remain unchanged after store mutation.
 
 ### `tsv::write_tsv`
 

@@ -37,6 +37,11 @@ for the lines that enter the visible window (see [Performance](#performance)).
   and hyphens, take precedence over offset expressions.
 - **Xrefs panel** (`X`): "to this address" and "from this line"
   sections; stays open while you navigate through it.
+  Navigation panels render a fixed-height visible window, including long
+  labels (single-line preview, full text on hover). Marks and bookmarks build
+  a sorted address snapshot once after structural changes; subsequent frames
+  read visible entries directly. The first snapshot costs O(N) time and memory;
+  visible label processing still depends on the label length.
 - **Editing** (v1): comment (`;`), symbol rename (`N`) — on definitions
   and references; events go to your source, the next frame shows the
   result.

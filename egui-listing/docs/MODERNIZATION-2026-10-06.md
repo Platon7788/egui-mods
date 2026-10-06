@@ -44,8 +44,8 @@
 | T12 | A21 | Явный reset/epoch при замене документа | проверено |
 | T13 | A06 | Проверяемая идентичность редактора и конфликт черновика | проверено |
 | T14 | A04 | Прокрутка внутри wrap-строки выше viewport | проверено |
-| T15 | A10 | Виртуализация xrefs/bookmarks/marks panels | реализация |
-| T16 | A11 | Бюджеты и прозрачный результат copy/mark | ожидает |
+| T15 | A10 | Виртуализация xrefs/bookmarks/marks panels | проверено |
+| T16 | A11 | Бюджеты и прозрачный результат copy/mark | реализация |
 | T17 | A09 | Событийное пробуждение и ограниченный progress repaint | ожидает |
 | T18 | A13 | Sticky header без повторного build в покое | ожидает |
 | T19 | A14 | Content keys без повторного хэширования текста | ожидает |
@@ -248,3 +248,27 @@ T09 vertical same-frame debt закрыт. T20 остаётся reusable probe/s
 числе snap-carry raw anchor вне cache); speedup пока не заявлен. Полный height
 index отвергнут из-за O(N) Source work; separate visual offset — кандидат при
 потребности за пределами проверенной точности weighted координаты.
+
+### T15 — виртуальные панели навигации
+
+Stores Bookmarks/Marks владеют ленивым Arc-снимком отсортированных ключей;
+изменение состава инвалидирует индекс, смена значения/слота читает свежий get.
+Старые снимки неизменны; clone и whole-store replacement проверены моделью.
+Xrefs используют арифметическую индексацию двух секций без flatten/skip/nth.
+Все панели показывают только окно show_rows; строки фиксированной высоты,
+control-символы заменены пробелами в превью, полный текст доступен по hover.
+Индекс после структурного изменения строится O(N) и хранит N адресов;
+повторный кадр обрабатывает O(V log N) entries, длина подписи не ограничена.
+
+Ревью root + listing_reviewer выявило рассогласование horizontal minimum при
+крупном interact_size. Исправлено единым шагом по interaction/Mono metrics и
+точным delete control без intrinsic Button padding; повторное ревью без блокеров.
+UI oracle: 1k/100k элементов всех трех панелей, реальные wheel/last page/goto,
+обе xref секции, multiline/Unicode preview, custom 32px interaction/24px mono,
+удаление с последней страницы, same-size replacement и value-only updates.
+Сортированные store snapshots проверены всеми mutators и randomized моделью.
+
+Gate core+listing all/default/no-default: tests/doctests, Clippy всех targets
+-D warnings, строгий all-feature rustdoc, fmt/diff passed. Listing 105 unit +
+70 UI + 2 doc all; 99 + 68 + 2 default/no; core 110 unit. Target 1.09 GiB,
+probe target 1.23 GiB. Ускорение пока не объявляется: сравнение release в T25.

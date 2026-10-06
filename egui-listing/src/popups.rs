@@ -20,6 +20,7 @@ use crate::theme::ListingTheme;
 use crate::types::{EditableRole, MARK_PALETTE, Mark, Xref};
 use crate::widget::Geometry;
 use egui::{Color32, CornerRadius, Id, Key, Order, Pos2, Response, RichText, Ui, Vec2};
+use egui_mods_core::text::{elided_job, line_center_y};
 use smol_str::SmolStr;
 
 /// Цвет крестика — единый по workspace.
@@ -139,20 +140,88 @@ fn header(ui: &mut Ui, title: &str) -> bool {
     close
 }
 
-/// Строка списка: моноширинная, на всю ширину, подсвечена если `current`.
-fn list_row(ui: &mut Ui, theme: &ListingTheme, text: &str, current: bool, row_h: f32) -> Response {
-    let color = if current { theme.accent } else { theme.fg };
-    let r = ui.add(
-        egui::Button::new(RichText::new(text).monospace().color(color))
-            .frame(false)
-            .fill(if current {
-                theme.selection
-            } else {
-                Color32::TRANSPARENT
-            })
-            .min_size(Vec2::new(POPUP_W - 32.0, row_h)),
+/// Однострочное превью: управляющие символы не меняют высоту строки.
+/// Полное исходное значение остается доступно в подсказке.
+fn paint_list_text(ui: &Ui, rect: egui::Rect, text: &str, color: Color32) {
+    let preview: String = text
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect();
+    let job = elided_job(
+        preview,
+        egui::TextFormat {
+            font_id: egui::TextStyle::Monospace.resolve(ui.style()),
+            color: Color32::PLACEHOLDER,
+            ..Default::default()
+        },
+        (rect.width() - 8.0).max(0.0),
     );
-    r
+    let galley = ui.painter().layout_job(job);
+    let pos = Pos2::new(rect.left() + 4.0, rect.center().y - line_center_y(&galley));
+    ui.painter()
+        .with_clip_rect(rect.intersect(ui.clip_rect()))
+        .galley(pos, galley, color);
+}
+
+/// Строка списка имеет точную высоту без межстрочного spacing show_rows.
+fn list_row(
+    ui: &mut Ui,
+    theme: &ListingTheme,
+    text: &str,
+    current: bool,
+    row_h: f32,
+    width: f32,
+) -> Response {
+    let color = if current { theme.accent } else { theme.fg };
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(width.max(0.0), row_h), egui::Sense::click());
+    if current {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::ZERO, theme.selection);
+    } else if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::ZERO, theme.hover);
+    }
+    paint_list_text(ui, rect, text, color);
+    response
+        .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), text));
+    response.on_hover_text(text)
+}
+
+/// Заголовки секций и сообщения занимают тот же шаг, что элементы списка.
+fn list_note(ui: &mut Ui, text: &str, color: Color32, row_h: f32) {
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), egui::Sense::hover());
+    paint_list_text(ui, rect, text, color);
+    response.on_hover_text(text);
+}
+
+/// Horizontal резервирует как минимум interact_size.y. Учитываем этот
+/// минимум и метрики фактического шрифта, иначе шаг show_rows расходится
+/// с размещением вложенных строк. Межстрочный spacing добавляет show_rows.
+fn list_row_height(ui: &Ui, g: &Geometry) -> f32 {
+    g.row_h
+        .max(18.0)
+        .max(ui.spacing().interact_size.y)
+        .max(ui.text_style_height(&egui::TextStyle::Monospace) + 4.0)
+}
+
+/// Точная высота без внутреннего padding и размера шрифта обычной Button.
+fn list_delete(ui: &mut Ui, theme: &ListingTheme, row_h: f32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(18.0, row_h), egui::Sense::click());
+    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+    if response.hovered() {
+        painter.rect_filled(rect, CornerRadius::ZERO, theme.hover);
+    }
+    egui_mods_core::paint::cross(&painter, rect.center(), 3.0, (1.0, CLOSE_RED));
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Button,
+            ui.is_enabled(),
+            "Удалить закладку",
+        )
+    });
+    response.on_hover_text("Удалить закладку")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -279,42 +348,58 @@ fn show_xrefs(
     } else {
         format!("Xrefs  0x{:X}  {}", p.addr, p.title)
     };
-    let row_h = g.row_h.max(18.0);
+    let row_h = list_row_height(ui, g);
     let mut buf = String::new();
+    let from_header = 1 + p.to.len().max(1);
+    let total_rows = from_header + 1 + p.from.len().max(1);
     popup_area(ui, id.with("xrefs"), g, y, |ui| {
         if header(ui, &title) {
             close = true;
         }
         egui::ScrollArea::vertical()
+            .id_salt("xref_rows")
             .max_height(row_h * 16.0)
-            .show(ui, |ui| {
-                ui.label(
-                    RichText::new(format!("→ на адрес  ({})", p.to.len()))
-                        .color(theme.fg_dim)
-                        .small(),
-                );
-                if p.to.is_empty() {
-                    ui.weak("   никто не ссылается");
-                }
-                for x in &p.to {
-                    xref_row_text(x, &mut buf);
-                    if list_row(ui, theme, &buf, cur == Some(x.addr), row_h).clicked() {
-                        goto = Some(x.addr);
-                    }
-                }
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(format!("← из строки  ({})", p.from.len()))
-                        .color(theme.fg_dim)
-                        .small(),
-                );
-                if p.from.is_empty() {
-                    ui.weak("   строка никуда не ссылается");
-                }
-                for x in &p.from {
-                    xref_row_text(x, &mut buf);
-                    if list_row(ui, theme, &buf, cur == Some(x.addr), row_h).clicked() {
-                        goto = Some(x.addr);
+            .show_rows(ui, row_h, total_rows, |ui, range| {
+                for index in range {
+                    if index == 0 {
+                        list_note(
+                            ui,
+                            &format!("→ на адрес  ({})", p.to.len()),
+                            theme.fg_dim,
+                            row_h,
+                        );
+                    } else if index == from_header {
+                        list_note(
+                            ui,
+                            &format!("← из строки  ({})", p.from.len()),
+                            theme.fg_dim,
+                            row_h,
+                        );
+                    } else {
+                        let (section, entries, offset, empty_text) = if index < from_header {
+                            ("to", &p.to, index - 1, "   никто не ссылается")
+                        } else {
+                            (
+                                "from",
+                                &p.from,
+                                index - from_header - 1,
+                                "   строка никуда не ссылается",
+                            )
+                        };
+                        if entries.is_empty() {
+                            list_note(ui, empty_text, theme.fg_dim, row_h);
+                        } else {
+                            let x = &entries[offset];
+                            xref_row_text(x, &mut buf);
+                            ui.push_id((section, offset), |ui| {
+                                let width = ui.available_width();
+                                if list_row(ui, theme, &buf, cur == Some(x.addr), row_h, width)
+                                    .clicked()
+                                {
+                                    goto = Some(x.addr);
+                                }
+                            });
+                        }
                     }
                 }
             });
@@ -348,7 +433,8 @@ fn show_bookmarks(
     let mut remove: Option<u64> = None;
     let count = state.bookmarks.len();
     let cur = state.cursor_address();
-    let row_h = g.row_h.max(18.0);
+    let row_h = list_row_height(ui, g);
+    let addresses = state.bookmarks.indexed_addresses();
     popup_area(ui, id.with("bookmarks"), g, y, |ui| {
         if header(ui, &format!("Закладки  ({count})")) {
             close = true;
@@ -358,23 +444,29 @@ fn show_bookmarks(
             return;
         }
         egui::ScrollArea::vertical()
+            .id_salt("bookmark_rows")
             .max_height(row_h * 12.0)
-            .show(ui, |ui| {
-                for (addr, e) in state.bookmarks.iter() {
-                    ui.horizontal(|ui| {
-                        let s = e.slot.map_or("   ".to_owned(), |s| format!("[{s}]"));
-                        let text = format!("{s} 0x{addr:X}  {}", e.label);
-                        if list_row(ui, theme, &text, cur == Some(addr), row_h).clicked() {
-                            goto = Some(addr);
-                        }
-                        let x = ui.add(
-                            egui::Button::new(RichText::new("×").color(CLOSE_RED))
-                                .frame(false)
-                                .min_size(Vec2::splat(18.0)),
-                        );
-                        if x.clicked() {
-                            remove = Some(addr);
-                        }
+            .show_rows(ui, row_h, addresses.len(), |ui, range| {
+                for index in range {
+                    let addr = addresses[index];
+                    let Some(e) = state.bookmarks.get(addr) else {
+                        continue;
+                    };
+                    ui.push_id(addr, |ui| {
+                        ui.horizontal(|ui| {
+                            let s = e.slot.map_or("   ".to_owned(), |s| format!("[{s}]"));
+                            let text = format!("{s} 0x{addr:X}  {}", e.label);
+                            let width = (ui.available_width() - 18.0 - ui.spacing().item_spacing.x)
+                                .max(0.0);
+                            if list_row(ui, theme, &text, cur == Some(addr), row_h, width).clicked()
+                            {
+                                goto = Some(addr);
+                            }
+                            let x = list_delete(ui, theme, row_h);
+                            if x.clicked() {
+                                remove = Some(addr);
+                            }
+                        });
                     });
                 }
             });
@@ -407,7 +499,8 @@ fn show_marks_list(
     let mut goto: Option<u64> = None;
     let count = state.marks.len();
     let cur = state.cursor_address();
-    let row_h = g.row_h.max(18.0);
+    let row_h = list_row_height(ui, g);
+    let addresses = state.marks.indexed_addresses();
     popup_area(ui, id.with("marks"), g, y, |ui| {
         if header(ui, &format!("Маркеры  ({count})")) {
             close = true;
@@ -417,20 +510,29 @@ fn show_marks_list(
             return;
         }
         egui::ScrollArea::vertical()
+            .id_salt("mark_rows")
             .max_height(row_h * 12.0)
-            .show(ui, |ui| {
-                for (addr, m) in state.marks.iter() {
-                    ui.horizontal(|ui| {
-                        let (rect, _) = ui.allocate_exact_size(
-                            Vec2::new(10.0, row_h - 6.0),
-                            egui::Sense::hover(),
-                        );
-                        ui.painter()
-                            .rect_filled(rect, CornerRadius::same(2), m.color);
-                        let text = format!("0x{addr:X}  {}", m.label);
-                        if list_row(ui, theme, &text, cur == Some(addr), row_h).clicked() {
-                            goto = Some(addr);
-                        }
+            .show_rows(ui, row_h, addresses.len(), |ui, range| {
+                for index in range {
+                    let addr = addresses[index];
+                    let Some(m) = state.marks.get(addr) else {
+                        continue;
+                    };
+                    ui.push_id(addr, |ui| {
+                        ui.horizontal(|ui| {
+                            let (rect, _) = ui.allocate_exact_size(
+                                Vec2::new(10.0, row_h - 6.0),
+                                egui::Sense::hover(),
+                            );
+                            ui.painter()
+                                .rect_filled(rect, CornerRadius::same(2), m.color);
+                            let text = format!("0x{addr:X}  {}", m.label);
+                            let width = ui.available_width();
+                            if list_row(ui, theme, &text, cur == Some(addr), row_h, width).clicked()
+                            {
+                                goto = Some(addr);
+                            }
+                        });
                     });
                 }
             });

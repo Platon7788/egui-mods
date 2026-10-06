@@ -228,6 +228,212 @@ fn copied_text(cmds: &[egui::OutputCommand]) -> String {
         .expect("CopyText")
 }
 
+#[test]
+fn navigation_panels_virtualize_large_lists_and_keep_single_line_previews() {
+    for count in [1_000, 100_000] {
+        for panel in 0..3 {
+            let source = Fake::new(count, 0x1000);
+            let rig = Rig::new(Vec2::new(900.0, 600.0));
+            if count == 100_000 {
+                let mut style = (*rig.rig.ctx().style_of(egui::Theme::Dark)).clone();
+                style.spacing.interact_size.y = 32.0;
+                style
+                    .text_styles
+                    .insert(egui::TextStyle::Monospace, egui::FontId::monospace(24.0));
+                rig.rig.ctx().set_style_of(egui::Theme::Dark, style.clone());
+                rig.rig.ctx().set_style_of(egui::Theme::Light, style);
+            }
+            let mut state = ListingState::new();
+            for i in 0..count {
+                let addr = 0x1000 + 4 * i as u64;
+                let label = format!("PANEL_ROW_{i:06}\nЮникод\t{}", "длинный ".repeat(12));
+                match panel {
+                    0 => state.marks.set(
+                        addr,
+                        egui_listing::Mark {
+                            color: egui::Color32::YELLOW,
+                            label: label.into(),
+                        },
+                    ),
+                    1 => {
+                        state.bookmarks.toggle(addr, &label);
+                    }
+                    _ => {}
+                }
+            }
+            match panel {
+                0 => state.mark_list_popup = true,
+                1 => state.bookmark_popup = true,
+                _ => {
+                    state.xref_popup = Some(egui_listing::XrefPopup {
+                        addr: 0x1000,
+                        title: String::new(),
+                        to: (0..count)
+                            .map(|i| egui_listing::Xref {
+                                addr: 0x1000 + 4 * i as u64,
+                                kind: egui_listing::XrefKind::Call,
+                                label: format!("PANEL_ROW_{i:06}\nЮникод").into(),
+                            })
+                            .collect(),
+                        from: (0..count)
+                            .map(|i| egui_listing::Xref {
+                                addr: 0x1000 + 4 * i as u64,
+                                kind: egui_listing::XrefKind::Read,
+                                label: format!("PANEL_ROW_{i:06}\nЮникод").into(),
+                            })
+                            .collect(),
+                    })
+                }
+            }
+            for _ in 0..3 {
+                rig.frame(&source, &mut state, vec![]);
+            }
+            let (_, output) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+            let rows: Vec<_> = output
+                .text_hits()
+                .into_iter()
+                .filter(|hit| hit.text.contains("PANEL_ROW_") && hit.pos.x > 500.0)
+                .collect();
+            assert!(!rows.is_empty(), "panel {panel}");
+            assert!(
+                rows.len() <= 24,
+                "panel {panel}: {} painted rows",
+                rows.len()
+            );
+            for row in &rows {
+                assert_eq!(row.galley.rows.len(), 1);
+                assert!(!row.text.contains(['\n', '\t']));
+            }
+            // Настоящее колесо внутри панели: выборка должна уйти далеко
+            // от начала, сохраняя ограниченное число нарисованных строк.
+            let pointer = rows[0].clip.center();
+            rig.frame(
+                &source,
+                &mut state,
+                vec![
+                    Event::PointerMoved(pointer),
+                    Event::MouseWheel {
+                        phase: egui::TouchPhase::Move,
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: Vec2::new(0.0, -1_000_000_000.0),
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+            );
+            for _ in 0..120 {
+                rig.frame(&source, &mut state, vec![]);
+            }
+            let (_, output) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+            let rows: Vec<_> = output
+                .text_hits()
+                .into_iter()
+                .filter(|hit| hit.text.contains("PANEL_ROW_") && hit.pos.x > 500.0)
+                .collect();
+            assert!(!rows.is_empty());
+            assert!(rows.len() <= 24);
+            assert!(
+                rows.iter()
+                    .any(|row| row.text.contains(&format!("PANEL_ROW_{:06}", count - 1)))
+            );
+            assert!(
+                rows.iter()
+                    .all(|row| !row.text.contains("PANEL_ROW_000000"))
+            );
+            let row = rows
+                .iter()
+                .find(|row| row.clip.contains(row.pos + Vec2::new(8.0, 7.0)))
+                .unwrap();
+            let marker = row.text.find("PANEL_ROW_").unwrap() + "PANEL_ROW_".len();
+            let expected = row.text[marker..marker + 6].parse::<usize>().unwrap();
+            rig.frame(&source, &mut state, click(row.pos + Vec2::new(8.0, 7.0)));
+            rig.frame(&source, &mut state, vec![]);
+            assert_eq!(state.cursor_line(), Some(expected), "panel {panel}");
+            assert!(state.panel_open());
+            if panel == 1 {
+                let (_, output) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+                let row = output
+                    .text_hits()
+                    .into_iter()
+                    .find(|row| {
+                        row.text.contains(&format!("PANEL_ROW_{expected:06}")) && row.pos.x > 500.0
+                    })
+                    .unwrap();
+                rig.frame(
+                    &source,
+                    &mut state,
+                    click(Pos2::new(row.clip.right() + 13.0, row.pos.y + 7.0)),
+                );
+                assert!(!state.bookmarks.contains(0x1000 + 4 * expected as u64));
+                assert_eq!(state.bookmarks.len(), count - 1);
+                assert!(state.bookmark_popup);
+            }
+        }
+    }
+}
+
+#[test]
+fn navigation_panel_store_replacement_and_value_changes_are_visible() {
+    let source = Fake::new(32, 0x1000);
+    let rig = Rig::new(Vec2::new(900.0, 600.0));
+    let mut state = ListingState::new();
+    state.mark_list_popup = true;
+    state.marks.set(
+        0x1004,
+        egui_listing::Mark {
+            color: egui::Color32::YELLOW,
+            label: "OLD_VALUE".into(),
+        },
+    );
+    for _ in 0..3 {
+        rig.frame(&source, &mut state, vec![]);
+    }
+    state.marks.set(
+        0x1004,
+        egui_listing::Mark {
+            color: egui::Color32::GREEN,
+            label: "UPDATED_VALUE".into(),
+        },
+    );
+    let (_, _, text) = rig.frame_full(&source, &mut state, vec![]);
+    assert!(text.iter().any(|text| text.contains("UPDATED_VALUE")));
+    let mut replacement = egui_listing::Marks::new();
+    replacement.set(
+        0x1008,
+        egui_listing::Mark {
+            color: egui::Color32::BLUE,
+            label: "REPLACED_STORE".into(),
+        },
+    );
+    state.marks = replacement;
+    let (_, _, text) = rig.frame_full(&source, &mut state, vec![]);
+    assert!(
+        text.iter()
+            .any(|text| text.contains("0x1008  REPLACED_STORE"))
+    );
+    assert!(!text.iter().any(|text| text.contains("UPDATED_VALUE")));
+    state.mark_list_popup = false;
+    state.bookmark_popup = true;
+    state.bookmarks.toggle(0x1004, "OLD_BOOKMARK");
+    for _ in 0..3 {
+        rig.frame(&source, &mut state, vec![]);
+    }
+    state.bookmarks.set_slot(2, 0x1004, "SLOT_UPDATED");
+    let (_, _, text) = rig.frame_full(&source, &mut state, vec![]);
+    assert!(
+        text.iter()
+            .any(|text| text.contains("[2] 0x1004  OLD_BOOKMARK"))
+    );
+    let mut replacement = egui_listing::Bookmarks::new();
+    replacement.toggle(0x100C, "BOOKMARK_REPLACED");
+    state.bookmarks = replacement;
+    let (_, _, text) = rig.frame_full(&source, &mut state, vec![]);
+    assert!(
+        text.iter()
+            .any(|text| text.contains("0x100C  BOOKMARK_REPLACED"))
+    );
+    assert!(!text.iter().any(|text| text.contains("OLD_BOOKMARK")));
+}
+
 /// Клик с модификаторами: явный `ModifiersChanged(modifiers)` перед
 /// кликом (синхронизация стенда по клавишам его не выставит).
 fn click_with(pos: Pos2, modifiers: Modifiers) -> Vec<Event> {
