@@ -152,6 +152,12 @@ Run the demo: `cargo run -p egui-listing --example listing-demo --release`
 | `line_tag(ctx)` | | inlay tag for a line (prev/line/next context) |
 | `hint(ctx, out)` | | tooltip lines for a hovered token/line |
 
+`Selection::None` disables row selection in all navigation paths and clears
+previous row selection on the next frame. Cursor navigation and copying its row
+remain available. Character selection is independent of the row selection mode;
+navigation ends it as before. `selection_changed` reports a change of selected
+rows, so repeated navigation to the same selected row does not emit it.
+
 ## `ListingConfig`
 
 | Field | Default | Meaning |

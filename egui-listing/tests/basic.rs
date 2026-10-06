@@ -343,6 +343,102 @@ fn click_keyboard_and_copy() {
 }
 
 #[test]
+fn navigation_respects_none_selection_and_keeps_cursor_copy() {
+    use egui_listing::Selection;
+    let source = Fake::new(1000, 0x1000);
+    for mode in [Selection::None, Selection::Single, Selection::Multi] {
+        let mut rig = Rig::new(Vec2::new(900.0, 600.0));
+        rig.cfg.selection = mode;
+        let mut state = ListingState::new();
+        state.scroll_to_line(5);
+        let (events, _) = rig.frame(&source, &mut state, vec![]);
+        assert_eq!(state.cursor_line(), Some(5));
+        assert_eq!(state.selection.len(), usize::from(mode != Selection::None));
+        assert_eq!(events.selection_changed, mode != Selection::None);
+        state.scroll_to_line(5);
+        let (events, _) = rig.frame(&source, &mut state, vec![]);
+        assert!(
+            !events.selection_changed,
+            "повторный goto не меняет множество"
+        );
+        rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+        for (hotkey, modifiers, expected) in [
+            (Key::Enter, Modifiers::NONE, 8),
+            (Key::ArrowLeft, Modifiers::ALT, 5),
+            (Key::ArrowRight, Modifiers::ALT, 8),
+        ] {
+            let (events, _) = rig.frame(&source, &mut state, key(hotkey, modifiers));
+            assert_eq!(state.cursor_line(), Some(expected));
+            assert_eq!(events.navigated, Some(0x1000 + expected as u64 * 4));
+            assert_eq!(state.selection.len(), usize::from(mode != Selection::None));
+            assert_eq!(events.selection_changed, mode != Selection::None);
+        }
+        state.goto_address(0x1000 + 11 * 4);
+        rig.frame(&source, &mut state, vec![]);
+        assert_eq!(state.cursor_line(), Some(11));
+        assert_eq!(state.selection.len(), usize::from(mode != Selection::None));
+        let (_, commands) = rig.frame(&source, &mut state, key(Key::C, Modifiers::COMMAND));
+        let text = copied_text(&commands);
+        assert_eq!(text.lines().count(), 1);
+        assert!(text.contains("0x102C"), "copy cursor: {text}");
+        // Слот закладки проходит через тот же follow/history путь.
+        rig.frame(
+            &source,
+            &mut state,
+            key(Key::Num1, Modifiers::COMMAND | Modifiers::ALT),
+        );
+        state.scroll_to_line(20);
+        rig.frame(&source, &mut state, vec![]);
+        rig.frame(&source, &mut state, key(Key::Num1, Modifiers::COMMAND));
+        rig.frame(&source, &mut state, vec![]);
+        assert_eq!(state.cursor_line(), Some(11));
+        assert_eq!(state.selection.len(), usize::from(mode != Selection::None));
+        // Смена режима очищает старое выделение один раз, курсор сохраняется.
+        state.selection.replace(3..7);
+        rig.cfg.selection = Selection::None;
+        let (events, _) = rig.frame(&source, &mut state, vec![]);
+        assert!(state.selection.is_empty());
+        assert!(events.selection_changed);
+        assert_eq!(state.cursor_line(), Some(11));
+        let (events, _) = rig.frame(&source, &mut state, vec![]);
+        assert!(!events.selection_changed);
+        state.char_sel = Some(egui_listing::CharSelection {
+            line: 11,
+            start: 0,
+            end: 3,
+        });
+        rig.frame(&source, &mut state, vec![]);
+        assert!(
+            state.char_sel.is_some(),
+            "режим строк не запрещает отдельное текстовое выделение"
+        );
+    }
+}
+
+#[test]
+fn disabling_line_selection_during_version_bump_does_not_restore_snapshot() {
+    let mut source = Fake::new(100, 0x1000);
+    let mut rig = Rig::new(Vec2::new(900.0, 600.0));
+    let mut state = ListingState::new();
+    state.scroll_to_line(5);
+    rig.frame(&source, &mut state, vec![]);
+    state.selection.replace(3..10);
+    rig.frame(&source, &mut state, vec![]);
+    source.base -= 4;
+    source.n += 1;
+    source.version += 1;
+    rig.cfg.selection = egui_listing::Selection::None;
+    let (events, _) = rig.frame(&source, &mut state, vec![]);
+    assert!(state.selection.is_empty());
+    assert!(events.selection_changed);
+    assert_eq!(state.cursor_line(), Some(6));
+    assert_eq!(state.cursor_address(), Some(0x1014));
+    let (events, _) = rig.frame(&source, &mut state, vec![]);
+    assert!(state.selection.is_empty());
+    assert!(!events.selection_changed);
+}
+
+#[test]
 fn letter_hotkeys_open_popups() {
     let src = Fake::new(1000, 0x1000);
     let rig = Rig::new(Vec2::new(900.0, 600.0));

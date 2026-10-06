@@ -20,7 +20,36 @@ use egui_mods_core::history::Anchor;
 
 // ─── Переходы ─────────────────────────────────────────────────────────
 
-/// Перейти к строке: курсор, одиночное выделение, прокрутка так, чтобы
+/// Снять строковое выделение, если режим запрещает его. Символьное
+/// выделение независимо от режима строк и сохраняется.
+pub(crate) fn clear_disabled_selection(
+    state: &mut ListingState,
+    mode: Selection,
+    events: &mut ListingEvents,
+) {
+    if mode == Selection::None {
+        events.selection_changed |= !state.selection.is_empty();
+        state.selection.clear();
+    }
+}
+
+/// Политика выделения при переходе: одиночная строка либо пустое множество.
+/// Переход, как и раньше, завершает символьное выделение.
+fn select_on_navigation(
+    state: &mut ListingState,
+    mode: Selection,
+    line: usize,
+    events: &mut ListingEvents,
+) {
+    if mode == Selection::None {
+        clear_disabled_selection(state, mode, events);
+    } else {
+        events.selection_changed |= state.selection.single(line);
+    }
+    state.char_sel = None;
+}
+
+/// Перейти к строке: курсор, выделение по режиму, прокрутка так, чтобы
 /// строка оказалась в верхней трети окна (как в IDA). `push_history` —
 /// запомнить текущую позицию в истории.
 pub(crate) fn navigate_to_line(
@@ -29,13 +58,14 @@ pub(crate) fn navigate_to_line(
     address: Option<u64>,
     rows_fitting: f32,
     push_history: bool,
+    mode: Selection,
+    events: &mut ListingEvents,
 ) {
     if push_history && let Some(a) = current_anchor(state) {
         state.history.push(a);
     }
     state.set_cursor(line, address);
-    state.selection.single(line);
-    state.char_sel = None;
+    select_on_navigation(state, mode, line, events);
     let third = (rows_fitting / 3.0).floor();
     state.scroll_row = (line as f64 - f64::from(third)).max(0.0);
 }
@@ -44,6 +74,7 @@ pub(crate) fn navigate_to_line(
 /// окна.
 fn restore_anchor(
     source: &dyn ListingSource,
+    mode: Selection,
     state: &mut ListingState,
     a: Anchor,
     n: usize,
@@ -54,12 +85,10 @@ fn restore_anchor(
         return false;
     };
     state.set_cursor(line, Some(a.address));
-    state.selection.single(line);
-    state.char_sel = None;
+    select_on_navigation(state, mode, line, events);
     state.scroll_row = (line as f64 - a.viewport_offset as f64).max(0.0);
     events.navigated = Some(a.address);
     events.cursor_moved = Some(line);
-    events.selection_changed = true;
     true
 }
 
@@ -73,10 +102,12 @@ fn current_anchor(state: &ListingState) -> Option<Anchor> {
 }
 
 /// Перейти по ссылке токена. `text` нужен для `LinkTarget::Symbol`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn follow(
     target: LinkTarget,
     text: &str,
     source: &dyn ListingSource,
+    mode: Selection,
     state: &mut ListingState,
     events: &mut ListingEvents,
     rows_fitting: f32,
@@ -92,10 +123,9 @@ pub(crate) fn follow(
     };
     match addr.and_then(|a| source.find_by_address(a).map(|l| (a, l))) {
         Some((a, l)) if l < n => {
-            navigate_to_line(state, l, Some(a), rows_fitting, true);
+            navigate_to_line(state, l, Some(a), rows_fitting, true, mode, events);
             events.navigated = Some(a);
             events.cursor_moved = Some(l);
-            events.selection_changed = true;
             true
         }
         _ => {
@@ -454,7 +484,16 @@ pub(crate) fn handle_pointer(
                 .or_else(|| first_link_in_line(state, line));
             if let Some((lk, tr)) = target {
                 let text = token_text(state, line, tr).unwrap_or_default();
-                follow(lk, &text, source, state, events, g.rows_fitting, n);
+                follow(
+                    lk,
+                    &text,
+                    source,
+                    cfg.selection,
+                    state,
+                    events,
+                    g.rows_fitting,
+                    n,
+                );
             }
         }
     }
@@ -601,13 +640,13 @@ pub(crate) fn handle_keyboard(
         state.scroll_row = (state.scroll_row + 1.0).min(max_scroll_row);
     }
     if pressed(ui, &km.history_back) {
-        history_back(source, state, n, events);
+        history_back(source, cfg.selection, state, n, events);
     }
     if pressed(ui, &km.history_forward) {
         if let Some(cur) = current_anchor(state)
             && let Some(a) = state.history.forward(cur)
         {
-            restore_anchor(source, state, a, n, events);
+            restore_anchor(source, cfg.selection, state, a, n, events);
         }
     }
     if pressed(ui, &km.goto) {
@@ -695,11 +734,20 @@ pub(crate) fn handle_keyboard(
             && let Some((lk, tr)) = first_link_in_line(state, line)
         {
             let text = token_text(state, line, tr).unwrap_or_default();
-            follow(lk, &text, source, state, events, g.rows_fitting, n);
+            follow(
+                lk,
+                &text,
+                source,
+                cfg.selection,
+                state,
+                events,
+                g.rows_fitting,
+                n,
+            );
         }
     }
     if pressed(ui, &km.back) || pressed(ui, &km.back_alt) {
-        history_back(source, state, n, events);
+        history_back(source, cfg.selection, state, n, events);
     }
     if pressed(ui, &km.rename) {
         if let Some(line) = state.cursor_line() {
@@ -760,6 +808,7 @@ fn first_symbol_token(state: &ListingState, line: usize) -> Option<TokenRef> {
 
 fn history_back(
     source: &dyn ListingSource,
+    mode: Selection,
     state: &mut ListingState,
     n: usize,
     events: &mut ListingEvents,
@@ -767,7 +816,7 @@ fn history_back(
     if let Some(cur) = current_anchor(state)
         && let Some(a) = state.history.back(cur)
     {
-        restore_anchor(source, state, a, n, events);
+        restore_anchor(source, mode, state, a, n, events);
     }
 }
 
@@ -815,21 +864,16 @@ pub(crate) fn move_cursor(
         max_scroll_row,
         code_width_chars,
     } = view;
-    let changed = if extend && cfg.selection == Selection::Multi {
-        state.selection.range_to(line)
-    } else if cfg.selection == Selection::None {
-        false
+    if extend && cfg.selection == Selection::Multi {
+        events.selection_changed |= state.selection.range_to(line);
+        state.char_sel = None;
     } else {
-        state.selection.single(line)
-    };
-    if changed {
-        events.selection_changed = true;
+        select_on_navigation(state, cfg.selection, line, events);
     }
     let addr = line_address(source, line, state);
     if state.set_cursor(line, addr) {
         events.cursor_moved = Some(line);
     }
-    state.char_sel = None;
     // Видимое окно для курсора: без строк под sticky header.
     let top = state.scroll_row + sticky_rows as f64;
     if (line as f64) < top {

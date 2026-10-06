@@ -251,6 +251,7 @@ pub fn listing(
     let mut events = ListingEvents::default();
     let normalized_cfg = cfg.normalized();
     let cfg = &normalized_cfg;
+    crate::input::clear_disabled_selection(state, cfg.selection, &mut events);
 
     // ── (0) Площадь. ────────────────────────────────────────────────────
     let outer_size = ui.available_size_before_wrap().max(Vec2::new(80.0, 24.0));
@@ -354,10 +355,17 @@ pub fn listing(
                     PendingGoto::Address(a) => Some(a),
                     PendingGoto::Line(_) => line_address(source, l, state),
                 };
-                crate::input::navigate_to_line(state, l, addr, g.rows_fitting, push);
+                crate::input::navigate_to_line(
+                    state,
+                    l,
+                    addr,
+                    g.rows_fitting,
+                    push,
+                    cfg.selection,
+                    &mut events,
+                );
                 events.navigated = addr;
                 events.cursor_moved = Some(l);
-                events.selection_changed = true;
             }
             None => {
                 if let PendingGoto::Address(a) = p {

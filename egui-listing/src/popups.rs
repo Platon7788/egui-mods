@@ -622,7 +622,16 @@ pub(crate) fn context_menu(
                             _ => "Перейти",
                         };
                         if ui.button(format!("{label}  «{text}»")).clicked() {
-                            follow(lk, &text, source, state, events, g.rows_fitting, n);
+                            follow(
+                                lk,
+                                &text,
+                                source,
+                                cfg.selection,
+                                state,
+                                events,
+                                g.rows_fitting,
+                                n,
+                            );
                             ui.close();
                         }
                     }
