@@ -118,3 +118,10 @@ egui-window с egui/persistence и serde,egui/persistence. Проверка ис
 также очищены. Все три соседних коммита отправлены в origin/master;
 локальные HEAD и remote-tracking HEAD совпали. Основной коммит модов
 подготовлен по 57 явным путям без посторонних конфигураций и VectRE feedback.
+
+Публикация завершена: useful-lib 8529c59, syscalls-rust d6e3554, xshm fe0f4d0,
+egui-custom-mods f52ab56 — все четыре origin/master совпали с локальными HEAD.
+В модах вместе с новым коммитом обычным push отправлены 71 ранее существовавший
+локальный коммит; force не использовался. Изменения задачи не захватывают
+прежний рефакторинг useful-lib и его четыре подготовленных переименования,
+конфигурации .codex/.xflow и docs/VECTRE-FEEDBACK.md модов. Change не архивирован.
