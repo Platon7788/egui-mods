@@ -158,6 +158,11 @@ remain available. Character selection is independent of the row selection mode;
 navigation ends it as before. `selection_changed` reports a change of selected
 rows, so repeated navigation to the same selected row does not emit it.
 
+`history_cap` applies to existing state on every frame, keeping the nearest
+anchors in each direction when reduced. Locked symbol highlighting uses
+`ListingTheme::highlight_locked` and takes priority over hover highlighting;
+both colors respect the row's dim state.
+
 ## `ListingConfig`
 
 | Field | Default | Meaning |

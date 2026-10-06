@@ -251,6 +251,7 @@ pub fn listing(
     let mut events = ListingEvents::default();
     let normalized_cfg = cfg.normalized();
     let cfg = &normalized_cfg;
+    state.history.set_capacity(cfg.history_cap);
     crate::input::clear_disabled_selection(state, cfg.selection, &mut events);
 
     // ── (0) Площадь. ────────────────────────────────────────────────────
@@ -538,7 +539,11 @@ pub fn listing(
 
     // ── (9) Отрисовка строк. ────────────────────────────────────────────
     let body_painter = painter.with_clip_rect(g.body);
-    let active_key = state.highlight.active();
+    let active_highlight = state
+        .highlight
+        .locked
+        .map(|key| (key, theme.highlight_locked))
+        .or_else(|| state.highlight.hover.map(|key| (key, theme.highlight)));
     // Заголовок функции и её первая инструкция делят адрес — пилюлю
     // маркера показываем один раз, на первой строке с этим адресом.
     let mut last_pill_addr: Option<u64> = None;
@@ -596,7 +601,7 @@ pub fn listing(
             code,
             galleys,
             flags,
-            active_key,
+            active_highlight,
             char_sel,
             &mut state.aux,
         );
@@ -1689,7 +1694,7 @@ pub(crate) fn paint_row(
     code: &CodeText,
     galleys: RowGalleys<'_>,
     flags: RowFlags,
-    active_key: Option<u32>,
+    active_highlight: Option<(u32, Color32)>,
     char_sel: Option<(usize, usize)>,
     aux: &mut crate::state::AuxGalleys,
 ) {
@@ -1800,14 +1805,15 @@ pub(crate) fn paint_row(
     let cp = p.with_clip_rect(code_clip.intersect(p.clip_rect()));
 
     // Symbol-highlight под токенами.
-    if let Some(key) = active_key {
+    if let Some((key, color)) = active_highlight {
+        let color = crate::color::dim_color(color, line, theme);
         for span in &code.spans {
             let Some(tok) = code.token(line, span.token) else {
                 continue;
             };
             if tok.highlight_key == Some(key) {
                 for_each_span_rect(galley, code_pos, span.start, span.end, row, g.row_h, |r| {
-                    cp.rect_filled(r, CornerRadius::same(2), theme.highlight);
+                    cp.rect_filled(r, CornerRadius::same(2), color);
                 });
             }
         }

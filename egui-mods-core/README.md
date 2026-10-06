@@ -68,6 +68,9 @@ Back/forward navigation stack (Alt+← / Alt+→), generic over the anchor type
 the viewport — so plain `NavigationHistory` is the address-based history used by
 `egui-hex` / `egui-listing`; `egui-prof` stores time windows. Both stacks are
 capped; `peek_back` / `peek_forward` look without moving.
+`set_capacity` changes the limit in each direction (`0` becomes `1`). Shrinking
+keeps the nearest back and forward destinations in their original order;
+growing preserves the stored history without restoring discarded anchors.
 
 ### `Bookmarks` / `BookmarkEntry`
 

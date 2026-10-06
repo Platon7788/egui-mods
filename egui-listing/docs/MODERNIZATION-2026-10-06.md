@@ -36,8 +36,8 @@
 | T04 | A01 | Ограниченный и нормализованный публичный конфиг | проверено |
 | T05 | A07 | Единая проверка разрешений редактирования | проверено |
 | T06 | A08 | Selection::None во всех путях навигации | проверено |
-| T07 | A18 | Реальные history_cap и highlight_locked | реализация |
-| T08 | A24 | Диапазон всех видимых адресов | ожидает |
+| T07 | A18 | Реальные history_cap и highlight_locked | проверено |
+| T08 | A24 | Диапазон всех видимых адресов | реализация |
 | T09 | A16 | Корректная ширина колонок с первого кадра | ожидает |
 | T10 | A22 | Редактор не перехватывает внешний фокус | ожидает |
 | T11 | A05 | Перенос выделения интервалами без усечения | ожидает |
@@ -131,3 +131,15 @@ Root/listing_reviewer: блокеров нет; рекомендации repeate
 version/config switch проверены отдельными регрессиями. MIGRATION актуализирован.
 All/default/no-default tests и Clippy all-targets, fmt/diff прошли:
 91+42+2 / 85+40+2 / 85+40+2. Полный gate остается T25.
+
+### T07 — история и роль подсветки
+
+NavigationHistory::set_capacity удаляет дальний префикс каждого стека, не
+теряет ближайшие точки/offsets и не требует новых bounds. Нормализованный
+history_cap действует при входе в widget. Заливка получает пару key/color:
+locked имеет приоритет и отдельную theme role; dim применяется к обоим цветам.
+Unit oracle обоих направлений/zero/grow/generic и FrameOutput реальные fills
+прошли. Root/config_validation_review/listing_reviewer, блокеров нет; документы
+core/listing и MIGRATION актуальны. Полная матрица tests/Clippy трех режимов
+обоих crates, strict rustdoc, workspace fmt/diff — passed. Listing 91+44+2
+all / 85+42+2 default/no; core 105 unit во всех режимах. Target 1.09+1.23 ГиБ.

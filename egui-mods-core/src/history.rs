@@ -70,6 +70,21 @@ impl<A> NavigationHistory<A> {
         self.cap
     }
 
+    /// Изменить глубину в каждую сторону (`0` → `1`).
+    ///
+    /// При уменьшении удаляются самые дальние точки обоих стеков;
+    /// ближайшие переходы и их порядок сохраняются. Увеличение глубины
+    /// не меняет накопленную историю и не восстанавливает удаленные точки.
+    pub fn set_capacity(&mut self, cap: usize) {
+        self.cap = cap.max(1);
+        for stack in [&mut self.back, &mut self.forward] {
+            let excess = stack.len().saturating_sub(self.cap);
+            if excess > 0 {
+                stack.drain(..excess);
+            }
+        }
+    }
+
     /// Точка, куда вернёт [`Self::back`] (история не меняется).
     #[must_use]
     pub fn peek_back(&self) -> Option<&A> {
@@ -179,6 +194,76 @@ mod tests {
         assert_eq!(h.back(a(9)), Some(a(8)));
         assert_eq!(h.back(a(8)), Some(a(7)));
         assert_eq!(h.back(a(7)), None);
+    }
+
+    #[test]
+    fn capacity_shrink_preserves_nearest_points_in_both_directions() {
+        let anchor = |address| Anchor {
+            address,
+            viewport_offset: address as usize,
+        };
+        let mut h = NavigationHistory::new(10);
+        for address in 1..=6 {
+            h.push(anchor(address));
+        }
+        let mut current = anchor(7);
+        for expected in [6, 5, 4] {
+            current = h.back(current).expect("ближайшая точка назад");
+            assert_eq!(current, anchor(expected));
+        }
+        h.set_capacity(2);
+        assert_eq!(h.capacity(), 2);
+        assert_eq!(h.len(), 4);
+        assert_eq!(h.peek_back(), Some(&anchor(3)));
+        assert_eq!(h.peek_forward(), Some(&anchor(5)));
+        let mut back = h.clone();
+        assert_eq!(back.back(anchor(4)), Some(anchor(3)));
+        assert_eq!(back.back(anchor(3)), Some(anchor(2)));
+        assert_eq!(back.back(anchor(2)), None);
+        assert_eq!(h.forward(anchor(4)), Some(anchor(5)));
+        assert_eq!(h.forward(anchor(5)), Some(anchor(6)));
+        assert_eq!(h.forward(anchor(6)), None);
+    }
+
+    #[test]
+    fn capacity_growth_and_reapplication_preserve_history() {
+        let mut h = NavigationHistory::new(3);
+        h.push(a(1));
+        h.push(a(2));
+        assert_eq!(h.back(a(3)), Some(a(2)));
+        h.set_capacity(10);
+        h.set_capacity(10);
+        assert_eq!(h.capacity(), 10);
+        assert_eq!(h.len(), 2);
+        assert_eq!(h.peek_back(), Some(&a(1)));
+        assert_eq!(h.peek_forward(), Some(&a(3)));
+        assert_eq!(h.forward(a(2)), Some(a(3)));
+        assert_eq!(h.back(a(3)), Some(a(2)));
+        assert_eq!(h.back(a(2)), Some(a(1)));
+    }
+
+    #[test]
+    fn zero_capacity_keeps_one_point_and_needs_no_anchor_traits() {
+        // Якорь намеренно не реализует Clone/PartialEq: настройка глубины
+        // не требует копирования или сравнения точек.
+        struct Point(u8);
+        let mut h = NavigationHistory {
+            back: vec![Point(1), Point(2)],
+            forward: vec![Point(4), Point(3)],
+            cap: 2,
+        };
+        h.set_capacity(0);
+        assert_eq!(h.capacity(), 1);
+        assert_eq!(h.len(), 2);
+        assert_eq!(h.peek_back().map(|p| p.0), Some(2));
+        assert_eq!(h.peek_forward().map(|p| p.0), Some(3));
+        assert_eq!(h.back(Point(9)).map(|p| p.0), Some(2));
+        assert_eq!(h.peek_forward().map(|p| p.0), Some(9));
+        assert_eq!(h.forward(Point(2)).map(|p| p.0), Some(9));
+        h.clear();
+        h.set_capacity(0);
+        assert!(h.is_empty());
+        assert_eq!(h.capacity(), 1);
     }
 
     #[test]

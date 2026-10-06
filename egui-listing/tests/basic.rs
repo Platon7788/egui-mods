@@ -1825,6 +1825,121 @@ impl ListingSource for TwoSyms {
 }
 
 #[test]
+fn locked_highlight_uses_its_theme_role_and_wins_over_hover() {
+    struct DimSymbols(bool);
+    impl ListingSource for DimSymbols {
+        fn line_count(&self) -> usize {
+            TwoSyms.line_count()
+        }
+        fn build_line(&self, i: usize, out: &mut LineBuilder<'_>) {
+            TwoSyms.build_line(i, out);
+            if self.0 {
+                out.dim();
+            }
+        }
+        fn find_by_address(&self, a: u64) -> Option<usize> {
+            TwoSyms.find_by_address(a)
+        }
+        fn version(&self) -> u64 {
+            1
+        }
+    }
+    for dim in [false, true] {
+        let source = DimSymbols(dim);
+        let mut rig = Rig::new(Vec2::new(900.0, 600.0));
+        rig.theme.highlight = egui::Color32::from_rgb(19, 211, 43);
+        rig.theme.highlight_locked = egui::Color32::from_rgb(231, 23, 197);
+        let mut state = ListingState::new();
+        rig.frame(&source, &mut state, vec![]);
+        let locked_key = state.visible_line(2).unwrap().0.operands[0]
+            .highlight_key
+            .unwrap();
+        let pointer = hover_token_on_line(
+            &rig,
+            &source,
+            &mut state,
+            2.5 * rig.cfg.row_height(rig.cfg.font_size),
+            |(line, token)| line == 2 && token == egui_listing::TokenRef::Operand(2),
+        );
+        let effective_color = |color| {
+            if dim {
+                egui_mods_core::color::mix_toward(color, rig.theme.bg, rig.theme.dim_mix)
+            } else {
+                color
+            }
+        };
+        state.highlight.locked = Some(locked_key);
+        let (_, output) = rig.frame_out(
+            Id::new("t"),
+            &source,
+            &mut state,
+            vec![Event::PointerMoved(pointer)],
+        );
+        assert_ne!(state.highlight.hover, state.highlight.locked);
+        assert!(
+            !output
+                .rects_with_fill(effective_color(rig.theme.highlight_locked))
+                .is_empty()
+        );
+        assert!(
+            output
+                .rects_with_fill(effective_color(rig.theme.highlight))
+                .is_empty()
+        );
+        state.highlight.locked = None;
+        let (_, output) = rig.frame_out(
+            Id::new("t"),
+            &source,
+            &mut state,
+            vec![Event::PointerMoved(pointer)],
+        );
+        assert!(
+            !output
+                .rects_with_fill(effective_color(rig.theme.highlight))
+                .is_empty()
+        );
+        assert!(
+            output
+                .rects_with_fill(effective_color(rig.theme.highlight_locked))
+                .is_empty()
+        );
+    }
+}
+
+#[test]
+fn history_capacity_is_applied_to_existing_state_on_each_frame() {
+    use egui_mods_core::history::Anchor;
+    let source = Fake::new(100, 0x1000);
+    let mut rig = Rig::new(Vec2::new(900.0, 600.0));
+    let mut state = ListingState::new();
+    for line in 0..6 {
+        state.history.push(Anchor {
+            address: 0x1000 + line * 4,
+            viewport_offset: line as usize,
+        });
+    }
+    rig.cfg.history_cap = 2;
+    rig.frame(&source, &mut state, vec![]);
+    assert_eq!(state.history.capacity(), 2);
+    assert_eq!(state.history.len(), 2);
+    let current = Anchor {
+        address: 0x1100,
+        viewport_offset: 0,
+    };
+    assert_eq!(state.history.back(current).unwrap().address, 0x1014);
+    assert_eq!(state.history.back(current).unwrap().address, 0x1010);
+    assert!(state.history.back(current).is_none());
+    rig.cfg.history_cap = 0;
+    rig.frame(&source, &mut state, vec![]);
+    assert_eq!(state.history.capacity(), 1);
+    assert_eq!(state.history.len(), 1);
+    rig.cfg.history_cap = usize::MAX;
+    rig.frame(&Fake::new(0, 0), &mut state, vec![]);
+    assert_eq!(state.history.capacity(), ListingConfig::MAX_HISTORY_CAP);
+    assert_eq!(state.history.len(), 1);
+}
+
+#[test]
 fn rename_hotkey_uses_drawn_scroll_for_hovered_symbol() {
     // snap_scroll: прокрутка 10.6 рисуется с 11-й строки. Хит-тест `N`
     // по сырому `scroll_row` промахивался на 0.4 строки и брал соседнюю.
