@@ -265,6 +265,9 @@ pub fn listing(
 
     let n = source.line_count();
 
+    // Публичная прокрутка должна быть конечной до любой геометрии и ввода.
+    state.scroll_x = non_negative_or(state.scroll_x, 0.0);
+
     // ── (1) Шрифт и геометрия. ──────────────────────────────────────────
     // Масштаб применяем ДО расчёта геометрии, чтобы кадр был согласован.
     if cfg.font_zoom && ui.rect_contains_pointer(outer_rect) {

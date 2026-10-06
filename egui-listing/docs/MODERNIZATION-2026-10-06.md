@@ -32,8 +32,8 @@
 |---|---|---|---|
 | T01 | A02 | Циклический поиск маркера без overflow на MAX | проверено |
 | T02 | A17 | Полное имя goto до разбора арифметики | проверено |
-| T03 | A03 | Конечный scroll_x до layout/hit-testing | реализация |
-| T04 | A01 | Ограниченный и нормализованный публичный конфиг | ожидает |
+| T03 | A03 | Конечный scroll_x до layout/hit-testing | проверено |
+| T04 | A01 | Ограниченный и нормализованный публичный конфиг | реализация |
 | T05 | A07 | Единая проверка разрешений редактирования | ожидает |
 | T06 | A08 | Selection::None во всех путях навигации | ожидает |
 | T07 | A18 | Реальные history_cap и highlight_locked | ожидает |
@@ -83,3 +83,12 @@ i128/try_from. Ревью root и listing_reviewer: блокеров нет; п�
 добавлен Unicode offset и точная очередь resolver calls, повторное ревью passed.
 Проверки: 7 popups unit-тестов all-features, Clippy всех targets/all-features
 `-D warnings`, rustfmt/diff — passed. Новый expression parser не нужен.
+
+### T03 — конечная горизонтальная прокрутка
+
+До исправления новый headless-тест запаниковал в egui: `widget rect is NaN`.
+Теперь non_negative_or применяется до геометрии/ввода, обычный clamp оставлен.
+NaN/±∞/negative/MAX, enabled/disabled проверены; текст не исчезает, позиции
+конечны, MAX при enabled достигает правого края. Ревью listing_reviewer passed;
+предложенное усиление против вакуозного assert внесено и повторно проверено.
+Два horizontal_scroll теста, Clippy всех targets/all-features — passed.

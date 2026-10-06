@@ -696,6 +696,37 @@ fn cursor_not_hidden_under_sticky_header() {
 }
 
 #[test]
+fn horizontal_scroll_rejects_non_finite_public_state() {
+    let mut src = Fake::new(1000, 0x1000);
+    src.long_comment = true;
+    for enabled in [true, false] {
+        let mut rig = Rig::new(Vec2::new(600.0, 400.0));
+        rig.cfg.horizontal_scroll = enabled;
+        let mut st = ListingState::new();
+        for _ in 0..3 {
+            rig.frame(&src, &mut st, vec![]);
+        }
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -17.0] {
+            st.scroll_x = bad;
+            let (_, galleys) = rig.frame_galleys(&src, &mut st, vec![]);
+            assert_eq!(st.scroll_x, 0.0, "enabled={enabled}, input={bad}");
+            assert!(!galleys.is_empty(), "текст не должен исчезать");
+            assert!(galleys.iter().all(|(pos, _)| pos.is_finite()));
+        }
+        st.scroll_x = f32::MAX;
+        let (_, galleys) = rig.frame_galleys(&src, &mut st, vec![]);
+        assert!(st.scroll_x.is_finite() && st.scroll_x >= 0.0);
+        assert!(!galleys.is_empty(), "текст не должен исчезать");
+        assert!(galleys.iter().all(|(pos, _)| pos.is_finite()));
+        if enabled {
+            assert!(st.scroll_x > 0.0, "широкая строка доступна до правого края");
+        } else {
+            assert_eq!(st.scroll_x, 0.0);
+        }
+    }
+}
+
+#[test]
 fn horizontal_scroll_and_copy_without_selection() {
     let mut src = Fake::new(1000, 0x1000);
     src.long_comment = true;
