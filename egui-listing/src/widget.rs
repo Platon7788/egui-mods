@@ -1813,29 +1813,53 @@ fn prepare_sticky(
         return;
     }
     let scratch = state.sticky_scratch.get_or_insert_with(Default::default);
-    {
+    let source_key = (source.version(), h);
+    if scratch.source_key != Some(source_key) {
         let mut b = crate::builder::LineBuilder::new(&mut scratch.line);
         source.build_line(h, &mut b);
+        scratch.source_key = Some(source_key);
+        scratch.compose_key = None;
     }
-    crate::compose::compose_code(&scratch.line, cfg, &mut scratch.code);
-    match scratch.line.address {
-        Some(a) => crate::compose::format_address(
-            &scratch.line.segment,
-            a,
-            cfg.addr_format,
-            &mut scratch.addr,
-        ),
-        None => scratch.addr.clear(),
+    let compose_key = crate::state::layout_key(cfg);
+    if scratch.compose_key != Some(compose_key) {
+        crate::compose::compose_code(&scratch.line, cfg, &mut scratch.code);
+        match scratch.line.address {
+            Some(a) => crate::compose::format_address(
+                &scratch.line.segment,
+                a,
+                cfg.addr_format,
+                &mut scratch.addr,
+            ),
+            None => scratch.addr.clear(),
+        }
+        crate::compose::format_bytes(&scratch.line.bytes, cfg.bytes_max, &mut scratch.bytes);
+        scratch.compose_key = Some(compose_key);
+        // После инвалидирования ключ 0 мог уже стоять у старой галлеи;
+        // пустая новая колонка должна убрать и саму галлею.
+        if scratch.code.text.is_empty() {
+            scratch.galley = None;
+        }
+        if scratch.addr.is_empty() {
+            scratch.addr_galley = None;
+        }
+        if scratch.bytes.is_empty() {
+            scratch.bytes_galley = None;
+        }
     }
-    crate::compose::format_bytes(&scratch.line.bytes, cfg.bytes_max, &mut scratch.bytes);
+    // Как у строк тела: приглушение входит в ключ соседних колонок.
+    let column_fingerprint = if scratch.line.dim {
+        fingerprint ^ 0x00D1_DEED_u64
+    } else {
+        fingerprint
+    };
     let want: GalleyKeys = [
         if scratch.code.text.is_empty() {
             0
         } else {
             code_key(&scratch.code, &scratch.line, fingerprint)
         },
-        text_key(&scratch.addr, fingerprint),
-        text_key(&scratch.bytes, fingerprint),
+        text_key(&scratch.addr, column_fingerprint),
+        text_key(&scratch.bytes, column_fingerprint),
     ];
     if want[0] != scratch.keys[0] {
         scratch.galley = (want[0] != 0).then(|| {
@@ -1850,12 +1874,22 @@ fn prepare_sticky(
         });
     }
     if want[1] != scratch.keys[1] {
-        scratch.addr_galley = (want[1] != 0)
-            .then(|| painter.layout_no_wrap(scratch.addr.clone(), g.font.clone(), theme.addr));
+        scratch.addr_galley = (want[1] != 0).then(|| {
+            painter.layout_no_wrap(
+                scratch.addr.clone(),
+                g.font.clone(),
+                crate::color::dim_color(theme.addr, &scratch.line, theme),
+            )
+        });
     }
     if want[2] != scratch.keys[2] {
-        scratch.bytes_galley = (want[2] != 0)
-            .then(|| painter.layout_no_wrap(scratch.bytes.clone(), g.font.clone(), theme.bytes));
+        scratch.bytes_galley = (want[2] != 0).then(|| {
+            painter.layout_no_wrap(
+                scratch.bytes.clone(),
+                g.font.clone(),
+                crate::color::dim_color(theme.bytes, &scratch.line, theme),
+            )
+        });
     }
     scratch.keys = want;
     state.sticky_line = Some(h);

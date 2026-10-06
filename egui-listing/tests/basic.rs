@@ -4444,6 +4444,141 @@ fn sticky_header_follows_token_color_change() {
     );
 }
 
+struct CachedStickySource {
+    version: u64,
+    label: String,
+    segment: String,
+    header_builds: std::cell::Cell<usize>,
+}
+
+impl ListingSource for CachedStickySource {
+    fn line_count(&self) -> usize {
+        1_000
+    }
+    fn version(&self) -> u64 {
+        self.version
+    }
+    fn find_by_address(&self, addr: u64) -> Option<usize> {
+        let i = usize::try_from(addr.checked_sub(0x1000)? / 4).ok()?;
+        (i < 1_000).then_some(i)
+    }
+    fn function_header_line(&self, line: usize) -> Option<usize> {
+        Some(line / 100 * 100)
+    }
+    fn build_line(&self, i: usize, out: &mut LineBuilder<'_>) {
+        out.address(0x1000 + 4 * i as u64).bytes(&[0x90]);
+        if i.is_multiple_of(100) {
+            self.header_builds.set(self.header_builds.get() + 1);
+            out.kind(LineKind::FunctionHeader)
+                .segment(&self.segment)
+                .label(&format!("{}_{i}", self.label), SymbolId(i as u64));
+        } else {
+            out.segment(".t").mnemonic("nop");
+        }
+    }
+}
+
+#[test]
+fn sticky_content_cache_survives_idle_style_layout_and_resets_for_source_identity() {
+    let mut source = CachedStickySource {
+        version: 1,
+        label: "CACHE_HEADER".to_owned(),
+        segment: "長いセグメントЖЖЖЖЖЖЖ".to_owned(),
+        header_builds: Default::default(),
+    };
+    let mut rig = Rig::new(Vec2::new(1200.0, 400.0));
+    rig.cfg.addr_format = egui_listing::AddrFormat::SegOffset { hex_digits: 8 };
+    let mut state = ListingState::new();
+    state.scroll_row = 25.0;
+    for _ in 0..3 {
+        rig.frame(&source, &mut state, vec![]);
+    }
+    assert_eq!(source.header_builds.get(), 1);
+    for _ in 0..20 {
+        rig.frame(&source, &mut state, vec![]);
+    }
+    assert_eq!(
+        source.header_builds.get(),
+        1,
+        "idle sticky content was rebuilt"
+    );
+    let (_, output) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    let sticky = output
+        .text_hits()
+        .into_iter()
+        .find(|hit| hit.text.starts_with("CACHE_HEADER_0"))
+        .unwrap();
+    let address = output
+        .text_hits()
+        .into_iter()
+        .find(|hit| hit.text.starts_with(&source.segment))
+        .unwrap();
+    assert!(
+        address.pos.x + address.galley.rect.width() <= sticky.pos.x,
+        "sticky address overlaps code"
+    );
+    let old = sticky.galley;
+    rig.theme.function = egui::Color32::from_rgb(251, 19, 73);
+    let (_, output) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    let sticky = output
+        .text_hits()
+        .into_iter()
+        .find(|hit| hit.text.starts_with("CACHE_HEADER_0"))
+        .unwrap();
+    assert!(!std::sync::Arc::ptr_eq(&old, &sticky.galley));
+    assert_eq!(
+        sticky.galley.job.sections[0].format.color,
+        rig.theme.function
+    );
+    assert_eq!(source.header_builds.get(), 1);
+    rig.cfg.addr_format = egui_listing::AddrFormat::Suffix;
+    rig.cfg.mnemonic_width = 12;
+    state.font_size = Some(20.0);
+    rig.rig.ctx().set_pixels_per_point(1.5);
+    for _ in 0..3 {
+        rig.frame(&source, &mut state, vec![]);
+    }
+    assert_eq!(
+        source.header_builds.get(),
+        1,
+        "style/layout change queried source header"
+    );
+    source.version += 1;
+    source.label = "UPDATED_HEADER".to_owned();
+    let (_, _, texts) = rig.frame_full(&source, &mut state, vec![]);
+    assert!(
+        texts
+            .iter()
+            .any(|text| text.starts_with("UPDATED_HEADER_0"))
+    );
+    assert_eq!(source.header_builds.get(), 2);
+    state.scroll_row = 125.0;
+    rig.frame(&source, &mut state, vec![]);
+    assert_eq!(
+        source.header_builds.get(),
+        3,
+        "new header must be built once"
+    );
+    for _ in 0..5 {
+        rig.frame(&source, &mut state, vec![]);
+    }
+    assert_eq!(source.header_builds.get(), 3);
+    let _ = state.reset_document();
+    source.label = "OTHER_DOCUMENT".to_owned();
+    state.scroll_row = 25.0;
+    let (_, _, texts) = rig.frame_full(&source, &mut state, vec![]);
+    assert!(
+        texts
+            .iter()
+            .any(|text| text.starts_with("OTHER_DOCUMENT_0"))
+    );
+    assert_eq!(
+        source.header_builds.get(),
+        4,
+        "same-version document must not reuse old header"
+    );
+}
+
 // ─── Огромные документы: геометрия не зависит от длины ────────────────
 
 /// Адреса, нарисованные в колонке адреса (`AddrFormat::Compact`), по Y

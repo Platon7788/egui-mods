@@ -47,8 +47,8 @@
 | T15 | A10 | Виртуализация xrefs/bookmarks/marks panels | проверено |
 | T16 | A11 | Бюджеты и прозрачный результат copy/mark | проверено |
 | T17 | A09 | Событийное пробуждение и ограниченный progress repaint | проверено |
-| T18 | A13 | Sticky header без повторного build в покое | реализация |
-| T19 | A14 | Content keys без повторного хэширования текста | ожидает |
+| T18 | A13 | Sticky header без повторного build в покое | проверено |
+| T19 | A14 | Content keys без повторного хэширования текста | реализация |
 | T20 | A15 | Пилот локальных revisions/damage и reuse scratch | ожидает |
 | T21 | A12 | Packing: oracle, худший случай, кэш/алгоритм по замеру | ожидает |
 | T22 | A19 | Loading/Ready/Error/Stale для xrefs | ожидает |
@@ -333,3 +333,22 @@ Root и independent reviewer закрыли найденный край и по�
 Gate listing+test-rig all/default/no tests/doctests, all-target Clippy -D warnings,
 strict rustdoc, fmt/diff passed. Listing 112 unit + 79 UI + 2 doc all;
 106 + 77 + 2 default/no. Rig 11 unit + 1 doc. Target 1.19 GiB + probe 1.23 GiB.
+
+### T18 — разделение содержимого sticky и оформления
+
+Source key Option<(version, header index)> отличает initial version 0 от
+построенного заголовка; compose key зависит от layout, galley keys от стиля.
+Неизменный sticky не повторяет build_line/compose; version/header lookup
+остаются покадровыми. Пустые новые колонки очищают старые галлеи; dim применен
+к address/bytes как в теле. Reset документа удаляет scratch без alias старой
+версии. Альтернатива полного rebuild сохранена для смены source key; кешировать
+сам header lookup без доказанного дорогого hook пока не требуется.
+
+Root и listing_reviewer проверили invalidation, пустые колонки, actual sticky
+address перед финализацией ширины. UI oracle: 20 idle frames без build, свежий
+theme color, font/DPI/layout без build, version/header/document replacement,
+длинный Unicode segment без overlap. Независимое ревью без блокеров.
+Все три pkg feature modes tests/doctests/all-target Clippy -D warnings и
+strict rustdoc прошли; общий fmt/diff и размер записаны gate helper.
+Производительность frame latency подтверждается отдельно итоговым T25 замером;
+это не утверждение о нулевых вызовах Source или нулевых allocations.

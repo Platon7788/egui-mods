@@ -547,6 +547,10 @@ impl std::fmt::Debug for AuxGalleys {
 /// Скретч sticky header: строка-заголовок вне видимого диапазона.
 #[derive(Default)]
 pub(crate) struct StickyScratch {
+    /// None отличает новый скретч от настоящей версии источника 0.
+    pub source_key: Option<(u64, usize)>,
+    /// Сборка текста независима от темы, шрифта, DPI и атласа галлей.
+    pub compose_key: Option<u64>,
     pub line: Line,
     pub code: CodeText,
     pub addr: String,

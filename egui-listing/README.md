@@ -374,7 +374,10 @@ only artificial column padding to 4096 characters, preserving longer actual text
 See [migration notes](docs/MIGRATION.md) for behavior changes.
 
 Audit status (2026-10-06): the statements below describe the normal cached
-path. Sticky headers still call the source on every frame; wrapping and
+path. Sticky headers reuse their built content while the source version and
+header index are unchanged; version and header lookup hooks still run each frame.
+Style and layout changes refresh cached presentation without rebuilding that
+source row. Wrapping and
 new galley construction can allocate; large auxiliary panels and export
 commands have additional costs. The audit also found correctness issues
 in selection remapping, editing permissions, oversized wrapped rows and
