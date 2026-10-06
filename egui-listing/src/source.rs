@@ -8,7 +8,7 @@
 //! существующую возможность, как разрешение редактировать комментарий.
 
 use crate::builder::LineBuilder;
-use crate::types::{Hint, JumpArrow, LineContext, LineMark, LineTag, VisibleLines, Xref};
+use crate::types::{Hint, JumpArrow, LineContext, LineId, LineMark, LineTag, VisibleLines, Xref};
 
 /// Источник строк листинга.
 ///
@@ -42,6 +42,17 @@ pub trait ListingSource {
     /// прокрутку, выделение и открытый редактор (адрес исчез — курсор
     /// снимается, редактор закрывается). Должен быть O(1).
     fn version(&self) -> u64;
+
+    /// Необязательная стабильная идентичность строки, O(1), без построения.
+    /// Идентификатор уникален в документе, сохраняется при вставках/перестановках
+    /// и не переиспользуется для другой строки. Индекс строки не подходит.
+    ///
+    /// Дефолт `None` совместим с прежними источниками: редактор проверяет адрес,
+    /// тип, символ, текст и разрешения, но не может отличить внешне одинаковую
+    /// замену строки. При смене документа требуется `ListingState::reset_document`.
+    fn line_id(&self, _index: usize) -> Option<LineId> {
+        None
+    }
 
     /// Адрес символа по имени — для `Ctrl+G` (`main`, `sub_140001000+0x30`)
     /// и для follow по `LinkTarget::Symbol`.
@@ -124,6 +135,9 @@ impl<S: ListingSource + ?Sized> ListingSource for &S {
     }
     fn version(&self) -> u64 {
         (**self).version()
+    }
+    fn line_id(&self, index: usize) -> Option<LineId> {
+        (**self).line_id(index)
     }
     fn resolve_symbol(&self, name: &str) -> Option<u64> {
         (**self).resolve_symbol(name)

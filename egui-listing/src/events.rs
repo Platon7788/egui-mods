@@ -2,6 +2,7 @@
 
 use crate::compose::TokenRef;
 use crate::config::CopyFormat;
+use crate::state::EditContext;
 use crate::types::{LinkTarget, Mark, SymbolId};
 use egui::Pos2;
 use smol_str::SmolStr;
@@ -24,6 +25,28 @@ pub struct SymbolRename {
     pub address: Option<u64>,
     pub old: SmolStr,
     pub new: String,
+}
+
+/// Причина завершения редактора без применения черновика.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum EditInterruptionReason {
+    TargetMissing,
+    IdentityChanged,
+    TextConflict,
+    PermissionDenied,
+    AmbiguousTarget,
+    Offscreen,
+    /// Версия источника изменилась после построения текущего кадра.
+    DataChanged,
+    /// Публичный черновик назначен вручную без исходной идентичности сессии.
+    MissingOrigin,
+}
+
+/// Черновик, который приложение может сохранить или предложить пользователю.
+#[derive(Clone, Debug)]
+pub struct EditInterrupted {
+    pub draft: EditContext,
+    pub reason: EditInterruptionReason,
 }
 
 /// Пользователь поставил/изменил/снял маркер на строках.
@@ -49,6 +72,8 @@ pub struct ListingEvents {
     pub follow_failed: Option<LinkTarget>,
     pub comment_edited: Option<CommentEdit>,
     pub symbol_renamed: Option<SymbolRename>,
+    /// Сессия завершена без изменения данных; полный пользовательский ввод сохранён.
+    pub edit_interrupted: Option<EditInterrupted>,
     /// `(адрес, добавлена)`.
     pub bookmark_toggled: Option<(u64, bool)>,
     /// Маркер поставлен/снят — приложению для сохранения.

@@ -41,7 +41,9 @@ pub use compose::{CodeText, TokenRef, TokenSpan, compose_code, format_address, f
 pub use config::{CopyFormat, ListingConfig, Selection};
 pub use egui_mods_core::bookmarks::{BookmarkEntry, Bookmarks};
 pub use egui_mods_core::history::{Anchor, NavigationHistory};
-pub use events::{CommentEdit, ListingEvents, MarkChange, SymbolRename};
+pub use events::{
+    CommentEdit, EditInterrupted, EditInterruptionReason, ListingEvents, MarkChange, SymbolRename,
+};
 pub use keymap::KeyMap;
 pub use marks::Marks;
 pub use source::ListingSource;
@@ -52,7 +54,7 @@ pub use state::{
 pub use theme::{ACCENT, ListingTheme};
 pub use types::{
     AddrFormat, ArrowKind, EditableRole, Hint, HintKind, HintLine, JumpArrow, Line, LineContext,
-    LineKind, LineMark, LineTag, LinkTarget, MARK_PALETTE, Mark, SymbolId, TagKind, Token,
+    LineId, LineKind, LineMark, LineTag, LinkTarget, MARK_PALETTE, Mark, SymbolId, TagKind, Token,
     TokenClass, VisibleLines, Xref, XrefKind, highlight_key_of,
 };
 pub use xref::assign_lanes;

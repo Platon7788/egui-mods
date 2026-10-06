@@ -84,6 +84,20 @@ pub struct EditContext {
     pub focus_pending: bool,
 }
 
+/// Исходная идентичность штатно открытой сессии, без расширения public EditContext.
+#[derive(Clone, Debug)]
+pub(crate) struct EditOrigin {
+    pub session: u64,
+    pub tracked_line: usize,
+    pub role: EditableRole,
+    pub address: Option<u64>,
+    pub symbol: Option<SymbolId>,
+    pub old: SmolStr,
+    pub kind: crate::types::LineKind,
+    pub line_id: Option<crate::types::LineId>,
+    pub had_comment: bool,
+}
+
 /// Что было под курсором мыши при правом клике.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ContextTarget {
@@ -561,7 +575,11 @@ pub struct ListingState {
     pub history: NavigationHistory,
     pub bookmarks: Bookmarks,
     pub marks: Marks,
+    /// Активный черновик: приложение может менять `buffer`. Для открытия сессии
+    /// используйте [`Self::begin_edit`]; ручное назначение контекста без исходной
+    /// идентичности завершается событием `MissingOrigin`.
     pub editing: Option<EditContext>,
+    pub(crate) edit_origin: Option<EditOrigin>,
     /// Прокрутка в строках (дробная — плавный wheel). `f64`: у `f32` на
     /// десятках миллионов строк шаг значения — несколько строк, и малые
     /// шаги колеса и переходы терялись (строки 2^24+ не представимы).
@@ -679,6 +697,7 @@ impl ListingState {
             bookmarks: Bookmarks::new(),
             marks: Marks::new(),
             editing: None,
+            edit_origin: None,
             scroll_row: 0.0,
             atlas_fp: 0,
             scroll_x: 0.0,
@@ -823,6 +842,27 @@ impl ListingState {
         self.mark_list_popup = false;
         self.copy_as_menu = false;
         self.editing = None;
+        self.edit_origin = None;
+    }
+
+    /// Программно открыть редактор для актуальной строки в видимом кэше.
+    /// Проверяет конфиг и разрешения источника/токена; невидимую строку не строит.
+    /// Возвращает `true`, если открыта новая сессия. Уже открытый черновик
+    /// сохраняется, повторный вызов возвращает `false`.
+    pub fn begin_edit(
+        &mut self,
+        source: &dyn ListingSource,
+        cfg: &ListingConfig,
+        line: usize,
+        role: EditableRole,
+        token: Option<TokenRef>,
+    ) -> bool {
+        if self.editing.is_some() || self.seen_version != Some(source.version()) {
+            return false;
+        }
+        let session = self.edit_session;
+        crate::edit::begin_edit(source, cfg, self, line, role, token);
+        self.edit_session != session
     }
 
     /// Есть ли overlay, который **перехватывает клавиатуру** (текстовое

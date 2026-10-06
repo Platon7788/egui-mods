@@ -149,6 +149,7 @@ Run the demo: `cargo run -p egui-listing --example listing-demo --release`
 | `analysis_progress()` | | progress bar while analysis runs |
 | `line_mark(index)` | | gutter mark (breakpoint, coverage…) |
 | `can_edit_comment(index)` | | O(1) permission for new/existing comments; defaults to `true` for compatibility |
+| `line_id(index)` | | optional O(1) stable `LineId`, unique within a document; defaults to `None` |
 | `line_tag(ctx)` | | inlay tag for a line (prev/line/next context) |
 | `hint(ctx, out)` | | tooltip lines for a hovered token/line |
 
@@ -183,6 +184,21 @@ reusing it for a different document, even when versions match. The reset keeps
 font size and column visibility, clears document data and returns any open draft
 for the application to handle. Recreating a source wrapper for the same document
 does not require a reset; normal version bumps still re-anchor that document.
+
+Editors verify their original target, current permissions and text before
+applying changes. A unique symbol may move within a row; a conflicting or
+ambiguous target interrupts the session. Handle `events.edit_interrupted` to
+retain the complete draft and its reason. Scrolling an editor offscreen also
+interrupts it instead of automatically committing. Escape and external focus
+transfer remain explicit cancellation actions.
+
+For programmatic editing, use `state.begin_edit(source, cfg, line, role, token)`
+after rendering a fresh cached row. It refuses an active draft or stale/missing
+cache. You may update an active editor's buffer; assigning an unowned context or
+rewriting its protected target fields interrupts it with `MissingOrigin`.
+Provide stable `line_id` values to detect replacements of otherwise identical
+rows. The compatible `None` fallback verifies address/kind/symbol/text but cannot
+distinguish replacements with identical metadata and content.
 
 ## `ListingConfig`
 

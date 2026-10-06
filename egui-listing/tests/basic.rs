@@ -947,6 +947,422 @@ fn reset_document_refreshes_same_version_data_and_returns_draft() {
 }
 
 #[test]
+fn editor_interruptions_preserve_draft_without_mutation_events() {
+    use egui_listing::EditInterruptionReason as Reason;
+    for case in 0..15 {
+        let mut source = EditingDocument::new();
+        let mut rig = Rig::new(Vec2::new(900.0, 600.0));
+        rig.cfg.sticky_header = false;
+        let mut state = ListingState::new();
+        let comment_case = case >= 10;
+        if case == 12 {
+            source.comment = None;
+        }
+        open_test_draft(&rig, &&source, &mut state, comment_case);
+        let expected = match case {
+            0 => {
+                source.symbol = SymbolId(9);
+                Reason::IdentityChanged
+            }
+            1 => {
+                source.name = "changed_name";
+                Reason::TextConflict
+            }
+            2 => {
+                source.label_editable = false;
+                Reason::PermissionDenied
+            }
+            3 => {
+                source.duplicate = true;
+                Reason::AmbiguousTarget
+            }
+            4 => {
+                source.kind = LineKind::FunctionHeader;
+                Reason::IdentityChanged
+            }
+            5 => {
+                source.identity += 1;
+                Reason::IdentityChanged
+            }
+            6 => {
+                source.missing_address = true;
+                Reason::TargetMissing
+            }
+            7 => {
+                source.n = 1;
+                Reason::TargetMissing
+            }
+            8 => {
+                state.scroll_row = 80.0;
+                Reason::Offscreen
+            }
+            9 => {
+                rig.cfg.editable = false;
+                Reason::PermissionDenied
+            }
+            10 => {
+                source.comment_allowed = false;
+                Reason::PermissionDenied
+            }
+            11 | 12 => {
+                source.comment = Some("changed comment");
+                Reason::TextConflict
+            }
+            13 => {
+                source.comment = None;
+                Reason::TextConflict
+            }
+            14 => {
+                source.comment_editable = false;
+                Reason::PermissionDenied
+            }
+            _ => unreachable!(),
+        };
+        // Dynamic permission hooks и cfg действуют даже без version bump.
+        if !matches!(case, 8..=10) {
+            source.version += 1;
+        }
+        let (events, _) = rig.frame(&&source, &mut state, vec![]);
+        let interrupted = events.edit_interrupted.expect("draft must be reported");
+        assert_eq!(interrupted.reason, expected, "case={case}");
+        assert_eq!(
+            interrupted.draft.buffer, " draft Δ  ",
+            "lossless draft case={case}"
+        );
+        assert!(events.comment_edited.is_none() && events.symbol_renamed.is_none());
+        assert!(state.editing.is_none());
+        let (events, _) = rig.frame(&&source, &mut state, key(Key::Enter, Modifiers::NONE));
+        assert!(
+            events.edit_interrupted.is_none(),
+            "interruption emitted once"
+        );
+        assert!(events.comment_edited.is_none() && events.symbol_renamed.is_none());
+    }
+}
+
+/// Источник с независимой идентичностью строки, символом и политикой редактора.
+struct EditingDocument {
+    version: u64,
+    n: usize,
+    identity: u64,
+    symbol: SymbolId,
+    name: &'static str,
+    comment: Option<&'static str>,
+    label_editable: bool,
+    comment_editable: bool,
+    comment_allowed: bool,
+    duplicate: bool,
+    other_symbol: bool,
+    relocate: bool,
+    missing_address: bool,
+    kind: LineKind,
+}
+
+impl EditingDocument {
+    fn new() -> Self {
+        Self {
+            version: 1,
+            n: 100,
+            identity: 42,
+            symbol: SymbolId(7),
+            name: "alpha",
+            comment: Some("old comment"),
+            label_editable: true,
+            comment_editable: true,
+            comment_allowed: true,
+            duplicate: false,
+            other_symbol: false,
+            relocate: false,
+            missing_address: false,
+            kind: LineKind::Instruction,
+        }
+    }
+}
+
+impl ListingSource for EditingDocument {
+    fn line_count(&self) -> usize {
+        self.n
+    }
+    fn build_line(&self, i: usize, out: &mut LineBuilder<'_>) {
+        let address = if i == 2 && self.missing_address {
+            0x2000
+        } else {
+            0x1000 + i as u64 * 4
+        };
+        out.address(address).mnemonic("mov");
+        if i != 2 {
+            return;
+        }
+        out.kind(self.kind);
+        if self.relocate {
+            out.register("rax").space();
+        }
+        out.symbol_ref(self.name, self.symbol, None);
+        if !self.label_editable {
+            out.line_mut().operands.last_mut().unwrap().editable = egui_listing::EditableRole::None;
+        }
+        if self.duplicate {
+            out.space().symbol_ref(self.name, self.symbol, None);
+        }
+        if self.other_symbol {
+            out.space().symbol_ref("beta", SymbolId(9), None);
+        }
+        if let Some(comment) = self.comment {
+            out.comment(comment);
+            if !self.comment_editable {
+                out.line_mut().comment.as_mut().unwrap().editable =
+                    egui_listing::EditableRole::None;
+            }
+        }
+    }
+    fn find_by_address(&self, address: u64) -> Option<usize> {
+        if address == 0x2000 && self.missing_address {
+            return (self.n > 2).then_some(2);
+        }
+        let index = (address.checked_sub(0x1000)? / 4) as usize;
+        (index < self.n && !(index == 2 && self.missing_address)).then_some(index)
+    }
+    fn version(&self) -> u64 {
+        self.version
+    }
+    fn can_edit_comment(&self, _: usize) -> bool {
+        self.comment_allowed
+    }
+    fn line_id(&self, index: usize) -> Option<egui_listing::LineId> {
+        Some(egui_listing::LineId(if index == 2 {
+            self.identity
+        } else {
+            1000 + index as u64
+        }))
+    }
+}
+
+fn open_test_draft<S: ListingSource>(
+    rig: &Rig,
+    source: &S,
+    state: &mut ListingState,
+    comment: bool,
+) {
+    state.scroll_to_line(2);
+    rig.frame(source, state, vec![]);
+    rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+    rig.frame(
+        source,
+        state,
+        key(
+            if comment { Key::Semicolon } else { Key::N },
+            Modifiers::NONE,
+        ),
+    );
+    assert!(state.editing.is_some());
+    rig.frame(source, state, vec![]);
+    rig.frame(source, state, text_event(" draft Δ  "));
+    assert_eq!(state.editing.as_ref().unwrap().buffer, " draft Δ  ");
+}
+
+#[test]
+fn editor_retains_unique_symbol_after_reorder_and_live_bump() {
+    for relocate in [false, true] {
+        let mut source = EditingDocument::new();
+        let rig = Rig::new(Vec2::new(900.0, 600.0));
+        let mut state = ListingState::new();
+        open_test_draft(&rig, &source, &mut state, false);
+        source.version += 1;
+        source.relocate = relocate;
+        let (events, _) = rig.frame(&source, &mut state, vec![]);
+        assert!(events.edit_interrupted.is_none());
+        assert_eq!(
+            state.editing.as_ref().unwrap().token,
+            Some(egui_listing::TokenRef::Operand(if relocate {
+                2
+            } else {
+                0
+            }))
+        );
+        rig.frame(&source, &mut state, text_event("!"));
+        assert_eq!(state.editing.as_ref().unwrap().buffer, " draft Δ  !");
+        let (events, _) = rig.frame(&source, &mut state, key(Key::Enter, Modifiers::NONE));
+        assert!(events.edit_interrupted.is_none());
+        let rename = events.symbol_renamed.unwrap();
+        assert_eq!(rename.symbol, SymbolId(7));
+        assert_eq!(rename.old, "alpha");
+        assert_eq!(rename.new, "draft Δ  !");
+    }
+}
+
+#[test]
+fn editor_rejects_mid_frame_version_change_and_unowned_context() {
+    use egui_listing::EditInterruptionReason as Reason;
+    struct UnstableVersion {
+        source: EditingDocument,
+        reads: std::cell::Cell<usize>,
+        bump_at: std::cell::Cell<Option<usize>>,
+    }
+    impl ListingSource for UnstableVersion {
+        fn line_count(&self) -> usize {
+            self.source.line_count()
+        }
+        fn build_line(&self, i: usize, out: &mut LineBuilder<'_>) {
+            self.source.build_line(i, out);
+        }
+        fn find_by_address(&self, a: u64) -> Option<usize> {
+            self.source.find_by_address(a)
+        }
+        fn line_id(&self, i: usize) -> Option<egui_listing::LineId> {
+            self.source.line_id(i)
+        }
+        fn can_edit_comment(&self, i: usize) -> bool {
+            self.source.can_edit_comment(i)
+        }
+        fn version(&self) -> u64 {
+            let read = self.reads.get();
+            self.reads.set(read + 1);
+            self.source.version + u64::from(self.bump_at.get().is_some_and(|limit| read >= limit))
+        }
+    }
+    let source = UnstableVersion {
+        source: EditingDocument::new(),
+        reads: Default::default(),
+        bump_at: Default::default(),
+    };
+    let rig = Rig::new(Vec2::new(900.0, 600.0));
+    let mut state = ListingState::new();
+    open_test_draft(&rig, &source, &mut state, false);
+    let detached = state.editing.as_ref().unwrap().clone();
+    source.bump_at.set(Some(source.reads.get() + 1));
+    let (events, _) = rig.frame(&source, &mut state, key(Key::Enter, Modifiers::NONE));
+    let interrupted = events.edit_interrupted.unwrap();
+    assert_eq!(interrupted.reason, Reason::DataChanged);
+    assert_eq!(interrupted.draft.buffer, " draft Δ  ");
+    assert!(events.symbol_renamed.is_none() && events.comment_edited.is_none());
+    let mut unowned = ListingState::new();
+    unowned.editing = Some(detached);
+    let (events, _) = rig.frame(&source.source, &mut unowned, vec![]);
+    assert_eq!(
+        events.edit_interrupted.unwrap().reason,
+        Reason::MissingOrigin
+    );
+    assert!(events.symbol_renamed.is_none() && events.comment_edited.is_none());
+}
+
+#[test]
+fn programmatic_editor_requires_fresh_cache_and_keeps_active_draft() {
+    use egui_listing::{EditableRole, TokenRef};
+    let mut source = EditingDocument::new();
+    let rig = Rig::new(Vec2::new(900.0, 600.0));
+    let mut state = ListingState::new();
+    assert!(!state.begin_edit(
+        &source,
+        &rig.cfg,
+        2,
+        EditableRole::Label,
+        Some(TokenRef::Operand(0))
+    ));
+    rig.frame(&source, &mut state, vec![]);
+    assert!(!state.begin_edit(&source, &rig.cfg, 80, EditableRole::Comment, None));
+    assert!(state.begin_edit(
+        &source,
+        &rig.cfg,
+        2,
+        EditableRole::Label,
+        Some(TokenRef::Operand(0))
+    ));
+    state.editing.as_mut().unwrap().buffer = "programmatic draft".into();
+    assert!(!state.begin_edit(&source, &rig.cfg, 2, EditableRole::Comment, None));
+    assert_eq!(state.editing.as_ref().unwrap().buffer, "programmatic draft");
+    let (events, _) = rig.frame(&source, &mut state, vec![]);
+    assert!(events.edit_interrupted.is_none());
+    state.close_overlays();
+    source.version += 1;
+    assert!(!state.begin_edit(&source, &rig.cfg, 2, EditableRole::Comment, None));
+    rig.frame(&source, &mut state, vec![]);
+    let disabled = ListingConfig {
+        editable: false,
+        ..rig.cfg.clone()
+    };
+    assert!(!state.begin_edit(&source, &disabled, 2, EditableRole::Comment, None));
+    assert!(state.begin_edit(&source, &rig.cfg, 2, EditableRole::Comment, None));
+}
+
+#[test]
+fn interrupted_draft_blocks_same_frame_editor_reopening() {
+    use egui_listing::EditInterruptionReason;
+    for hotkey in [Key::N, Key::Semicolon] {
+        let source = EditingDocument::new();
+        let rig = Rig::new(Vec2::new(900.0, 600.0));
+        let mut state = ListingState::new();
+        open_test_draft(&rig, &source, &mut state, false);
+        state.editing.as_mut().unwrap().old = "spoof".into();
+        rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+        let (events, _) = rig.frame(&source, &mut state, key(hotkey, Modifiers::NONE));
+        let interrupted = events.edit_interrupted.expect("first draft retained");
+        assert_eq!(interrupted.reason, EditInterruptionReason::MissingOrigin);
+        assert_eq!(interrupted.draft.buffer, " draft Δ  ");
+        assert!(state.editing.is_none(), "same-frame reopening: {hotkey:?}");
+        assert!(events.symbol_renamed.is_none() && events.comment_edited.is_none());
+        rig.frame(&source, &mut state, key(hotkey, Modifiers::NONE));
+        assert!(state.editing.is_some(), "next frame permits reopening");
+    }
+}
+
+#[test]
+fn editor_public_target_fields_cannot_rewrite_session_origin() {
+    use egui_listing::{EditInterruptionReason as Reason, EditableRole};
+    for case in 0..6 {
+        let mut source = EditingDocument::new();
+        source.other_symbol = true;
+        let rig = Rig::new(Vec2::new(900.0, 600.0));
+        let mut state = ListingState::new();
+        open_test_draft(&rig, &source, &mut state, false);
+        let draft = state.editing.as_mut().unwrap();
+        match case {
+            0 => {
+                draft.symbol = Some(SymbolId(9));
+                draft.old = "beta".into();
+            }
+            1 => {
+                draft.old = "changed_name".into();
+                source.name = "changed_name";
+                source.version += 1;
+            }
+            2 => {
+                draft.address = Some(0x100C);
+            }
+            3 => {
+                draft.role = EditableRole::Comment;
+            }
+            4 => {
+                draft.line = 3;
+            }
+            5 => {
+                draft.line = 3;
+                source.version += 1;
+            }
+            _ => unreachable!(),
+        }
+        let (events, _) = rig.frame(&source, &mut state, key(Key::Enter, Modifiers::NONE));
+        let interrupted = events.edit_interrupted.expect("protected target fields");
+        assert_eq!(interrupted.reason, Reason::MissingOrigin, "case={case}");
+        assert_eq!(interrupted.draft.buffer, " draft Δ  ");
+        assert!(events.symbol_renamed.is_none() && events.comment_edited.is_none());
+    }
+    let source = EditingDocument::new();
+    let rig = Rig::new(Vec2::new(900.0, 600.0));
+    let mut state = ListingState::new();
+    open_test_draft(&rig, &source, &mut state, false);
+    let detached = state.editing.as_ref().unwrap().clone();
+    rig.frame(&source, &mut state, key(Key::Escape, Modifiers::NONE));
+    assert!(state.editing.is_none());
+    state.editing = Some(detached);
+    let (events, _) = rig.frame(&source, &mut state, vec![]);
+    assert_eq!(
+        events.edit_interrupted.unwrap().reason,
+        Reason::MissingOrigin
+    );
+    assert!(events.symbol_renamed.is_none() && events.comment_edited.is_none());
+}
+
+#[test]
 fn editor_own_enter_and_escape_return_focus_to_navigation() {
     let source = Fake::new(100, 0x1000);
     for action in [Key::Enter, Key::Escape] {

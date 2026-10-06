@@ -249,6 +249,13 @@ pub fn listing(
     state: &mut ListingState,
 ) -> ListingEvents {
     let mut events = ListingEvents::default();
+    // Публичные метаданные проверяем до переноса индекса: чужой контекст
+    // не должен получить идентичность штатной сессии при version bump.
+    if state.editing.is_none() {
+        state.edit_origin = None;
+    } else if let Err(reason) = crate::edit::validate_edit_origin(state) {
+        crate::edit::interrupt_edit(state, &mut events, reason);
+    }
     let normalized_cfg = cfg.normalized();
     let cfg = &normalized_cfg;
     state.history.set_capacity(cfg.history_cap);
@@ -338,7 +345,11 @@ pub fn listing(
         state.char_sel = None;
     }
     if state.editing.as_ref().is_some_and(|e| e.line >= n) {
-        state.editing = None;
+        crate::edit::interrupt_edit(
+            state,
+            &mut events,
+            crate::events::EditInterruptionReason::TargetMissing,
+        );
     }
 
     // ── (3) Отложенный переход (goto/scroll_to/follow с прошлого кадра).
@@ -693,7 +704,7 @@ pub fn listing(
     }
 
     // ── (12) Overlays: редактор, popups, контекстное меню. ──────────────
-    crate::edit::show_editor(ui, id, &g, scroll_y, cfg, theme, state, &mut events);
+    crate::edit::show_editor(ui, id, &g, scroll_y, source, cfg, theme, state, &mut events);
     crate::popups::show_popups(ui, id, &g, source, cfg, theme, state, &mut events);
     show_tooltip(ui, id, source, cfg, theme, state, &events);
     if cfg.context_menu {
@@ -1154,8 +1165,17 @@ fn on_version_bump(
             (None, None) => (ed.line < n).then_some(ed.line),
         };
         match line {
-            Some(l) => ed.line = l,
-            None => state.editing = None,
+            Some(l) => {
+                ed.line = l;
+                if let Some(origin) = state.edit_origin.as_mut() {
+                    origin.tracked_line = l;
+                }
+            }
+            None => crate::edit::interrupt_edit(
+                state,
+                events,
+                crate::events::EditInterruptionReason::TargetMissing,
+            ),
         }
     }
     state.drag_anchor = None;

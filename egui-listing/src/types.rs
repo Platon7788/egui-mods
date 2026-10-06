@@ -15,6 +15,10 @@ use smol_str::SmolStr;
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SymbolId(pub u64);
 
+/// Стабильная идентичность строки внутри одного документа, независимо от индекса.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct LineId(pub u64);
+
 /// Класс токена — определяет цвет из [`crate::ListingTheme`] и поведение
 /// (у каких классов есть symbol-highlight).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]

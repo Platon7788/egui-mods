@@ -4,12 +4,16 @@
 //! комментария ещё нет). Enter — коммит через событие, Esc / потеря
 //! фокуса — отмена. Данные меняет приложение; следующий кадр покажет
 //! результат из источника.
+//! Конфликт, отзыв разрешений или уход строки из окна завершают сессию
+//! событием с полным черновиком, без автоматического применения.
 
 use crate::compose::TokenRef;
 use crate::config::ListingConfig;
-use crate::events::{CommentEdit, ListingEvents, SymbolRename};
+use crate::events::{
+    CommentEdit, EditInterrupted, EditInterruptionReason, ListingEvents, SymbolRename,
+};
 use crate::source::ListingSource;
-use crate::state::{EditContext, ListingState};
+use crate::state::{EditContext, EditOrigin, ListingState};
 use crate::theme::ListingTheme;
 use crate::types::EditableRole;
 use crate::widget::{COL_PAD, Geometry};
@@ -17,7 +21,6 @@ use egui::epaint::text::cursor::CCursor;
 use egui::{CornerRadius, Id, Key, Pos2, Rect, Stroke, StrokeKind, Ui};
 
 /// Единые разрешения начала сессии: используются хоткеями и меню.
-/// Проверка уже открытого черновика после смены данных/разрешений — задача T13.
 pub(crate) fn can_begin_edit(
     source: &dyn ListingSource,
     cfg: &ListingConfig,
@@ -57,6 +60,9 @@ pub(crate) fn begin_edit(
     role: EditableRole,
     token: Option<TokenRef>,
 ) {
+    if state.editing.is_some() {
+        return;
+    }
     if !can_begin_edit(source, cfg, state, line, role, token) {
         return;
     }
@@ -100,19 +106,171 @@ pub(crate) fn begin_edit(
         }
         EditableRole::None => return,
     };
-    state.editing = Some(ctx);
     // Новая сессия — новый `Id` для `TextEdit` (свежее состояние курсора).
     state.edit_session = state.edit_session.wrapping_add(1);
+    state.edit_origin = Some(EditOrigin {
+        session: state.edit_session,
+        tracked_line: ctx.line,
+        role: ctx.role,
+        address: ctx.address,
+        symbol: ctx.symbol,
+        old: ctx.old.clone(),
+        kind: l.kind,
+        line_id: source.line_id(line),
+        had_comment: l.comment.is_some(),
+    });
+    state.editing = Some(ctx);
 }
 
-/// Закоммитить редактирование как по Enter: положить событие
-/// (`comment_edited` / `symbol_renamed`) и очистить `state.editing`.
-///
-/// Возвращает `true`, если событие поставлено (значение изменилось).
-/// Используется и для явного Enter, и для «скрытых» коммитов — когда
-/// строка ушла из окна прокруткой: без этого набранный текст пропадал бы
-/// молча, потому что редактор всегда живёт только для строк в кэше.
-pub(crate) fn commit_edit(ed: EditContext, events: &mut ListingEvents) -> bool {
+/// Явная пользовательская отмена также забывает исходную идентичность.
+pub(crate) fn cancel_edit(state: &mut ListingState) {
+    state.editing = None;
+    state.edit_origin = None;
+}
+
+/// Метаданные публичного контекста не могут переопределить цель или исходный текст.
+/// Проверяется до любого внутреннего переноса индекса при смене версии.
+pub(crate) fn validate_edit_origin(state: &ListingState) -> Result<(), EditInterruptionReason> {
+    use EditInterruptionReason::MissingOrigin;
+    let ed = state.editing.as_ref().ok_or(MissingOrigin)?;
+    let origin = state.edit_origin.as_ref().ok_or(MissingOrigin)?;
+    if origin.session != state.edit_session
+        || ed.line != origin.tracked_line
+        || ed.role != origin.role
+        || ed.address != origin.address
+        || ed.symbol != origin.symbol
+        || ed.old != origin.old
+    {
+        return Err(MissingOrigin);
+    }
+    Ok(())
+}
+
+/// Завершить сессию без применения, сохранив весь черновик в событии.
+pub(crate) fn interrupt_edit(
+    state: &mut ListingState,
+    events: &mut ListingEvents,
+    reason: EditInterruptionReason,
+) {
+    if let Some(draft) = state.editing.take() {
+        events.edit_interrupted = Some(EditInterrupted { draft, reason });
+    }
+    state.edit_origin = None;
+}
+
+/// Проверить свежую строку и найти актуальный токен, независимо от старого offset.
+fn validate_edit(
+    source: &dyn ListingSource,
+    cfg: &ListingConfig,
+    state: &ListingState,
+) -> Result<Option<TokenRef>, EditInterruptionReason> {
+    use EditInterruptionReason as Reason;
+    validate_edit_origin(state)?;
+    let ed = state.editing.as_ref().ok_or(Reason::TargetMissing)?;
+    if state.seen_version != Some(source.version()) {
+        return Err(Reason::DataChanged);
+    }
+    if !cfg.editable {
+        return Err(Reason::PermissionDenied);
+    }
+    let origin = state
+        .edit_origin
+        .as_ref()
+        .filter(|origin| origin.session == state.edit_session)
+        .ok_or(Reason::MissingOrigin)?;
+    if ed.line >= source.line_count() {
+        return Err(Reason::TargetMissing);
+    }
+    if source.line_id(ed.line) != origin.line_id {
+        return Err(Reason::IdentityChanged);
+    }
+    if ed.role == EditableRole::Comment && !source.can_edit_comment(ed.line) {
+        return Err(Reason::PermissionDenied);
+    }
+    let (line, _, _, _) = state.cache.get(ed.line).ok_or(Reason::Offscreen)?;
+    if line.address != ed.address || line.kind != origin.kind {
+        return Err(Reason::IdentityChanged);
+    }
+    let token = match ed.role {
+        EditableRole::Comment => {
+            if line.address.is_none()
+                || line
+                    .comment
+                    .as_ref()
+                    .is_some_and(|token| token.editable != EditableRole::Comment)
+            {
+                return Err(Reason::PermissionDenied);
+            }
+            if line.comment.is_some() != origin.had_comment
+                || line
+                    .comment
+                    .as_ref()
+                    .map_or("", |token| token.text.as_str())
+                    != ed.old.as_str()
+            {
+                return Err(Reason::TextConflict);
+            }
+            line.comment.as_ref().map(|_| TokenRef::Comment)
+        }
+        EditableRole::Label => {
+            let symbol = ed.symbol.ok_or(Reason::IdentityChanged)?;
+            let mut matches = std::iter::once((TokenRef::Prefix, line.prefix.as_ref()))
+                .chain(std::iter::once((
+                    TokenRef::Mnemonic,
+                    line.mnemonic.as_ref(),
+                )))
+                .chain(
+                    line.operands
+                        .iter()
+                        .enumerate()
+                        .map(|(i, token)| (TokenRef::Operand(i), Some(token))),
+                )
+                .chain(std::iter::once((TokenRef::Comment, line.comment.as_ref())))
+                .filter_map(|(reference, token)| {
+                    token
+                        .filter(|token| token.symbol == Some(symbol))
+                        .map(|token| (reference, token))
+                });
+            let (reference, token) = matches.next().ok_or(Reason::IdentityChanged)?;
+            if matches.next().is_some() {
+                return Err(Reason::AmbiguousTarget);
+            }
+            if token.editable != EditableRole::Label {
+                return Err(Reason::PermissionDenied);
+            }
+            if token.text != ed.old {
+                return Err(Reason::TextConflict);
+            }
+            Some(reference)
+        }
+        EditableRole::None => return Err(Reason::PermissionDenied),
+    };
+    if state.seen_version != Some(source.version()) {
+        return Err(Reason::DataChanged);
+    }
+    Ok(token)
+}
+
+/// Коммит разрешён только после повторной проверки текущих данных/разрешений.
+fn commit_edit(
+    source: &dyn ListingSource,
+    cfg: &ListingConfig,
+    state: &mut ListingState,
+    events: &mut ListingEvents,
+) -> bool {
+    if let Err(reason) = validate_edit(source, cfg, state) {
+        interrupt_edit(state, events, reason);
+        return false;
+    }
+    let Some(ed) = state.editing.take() else {
+        return false;
+    };
+    state.edit_origin = None;
+    emit_validated_edit(ed, events)
+}
+
+/// Сформировать событие для уже проверенного черновика.
+fn emit_validated_edit(ed: EditContext, events: &mut ListingEvents) -> bool {
     let new = ed.buffer.trim().to_owned();
     match ed.role {
         EditableRole::Comment => {
@@ -152,32 +310,39 @@ pub(crate) fn show_editor(
     id: Id,
     g: &Geometry,
     scroll_y: f32,
+    source: &dyn ListingSource,
     cfg: &ListingConfig,
     theme: &ListingTheme,
     state: &mut ListingState,
     events: &mut ListingEvents,
 ) {
+    if state.editing.is_none() {
+        return;
+    }
+    match validate_edit(source, cfg, state) {
+        Ok(token) => {
+            if let Some(ed) = state.editing.as_mut() {
+                ed.token = token;
+            }
+        }
+        Err(reason) => {
+            interrupt_edit(state, events, reason);
+            return;
+        }
+    }
     let Some(ed) = state.editing.as_ref() else {
         return;
     };
     let line = ed.line;
     let Some(k) = state.cache.slot(line) else {
-        // Строка ушла из кэша (прокрутка/переанализ). Раньше здесь
-        // редактор просто сбрасывался — набранный текст пропадал молча.
-        // Теперь коммитим как по Enter: пользовательский ввод всегда
-        // получает событие, если значение действительно изменилось.
-        if let Some(ed) = state.editing.take() {
-            commit_edit(ed, events);
-        }
+        interrupt_edit(state, events, EditInterruptionReason::Offscreen);
         return;
     };
     // Однострочный редактор — на первой visual-строке (у перенесённого
     // комментария — там, где начинается его текст), а не на весь блок.
     let row = g.first_row_rect(scroll_y, line, &state.cache);
     if row.bottom() <= g.body.top() || row.top() >= g.body.bottom() {
-        if let Some(ed) = state.editing.take() {
-            commit_edit(ed, events);
-        }
+        interrupt_edit(state, events, EditInterruptionReason::Offscreen);
         return;
     }
 
@@ -261,14 +426,13 @@ pub(crate) fn show_editor(
     let escape = ui.input(|i| i.key_pressed(Key::Escape));
     let another_receiver = ui.memory(|m| m.focused().is_some_and(|focused| focused != edit_id));
     if editor_owned_focus && resp.lost_focus() && enter && !another_receiver {
-        let ed = state.editing.take().expect("проверено выше");
-        commit_edit(ed, events);
+        commit_edit(source, cfg, state, events);
         ui.memory_mut(|m| m.request_focus(id));
     } else if escape && (editor_owned_focus || editor_had_focus) && !another_receiver {
-        state.editing = None;
+        cancel_edit(state);
         ui.memory_mut(|m| m.request_focus(id));
     } else if resp.lost_focus() {
-        state.editing = None;
+        cancel_edit(state);
     }
 }
 
@@ -277,6 +441,231 @@ mod tests {
     use super::*;
     use crate::compose::TokenRef;
     use smol_str::SmolStr;
+    use std::cell::{Cell, RefCell};
+
+    struct Source {
+        line: RefCell<crate::types::Line>,
+        version: Cell<u64>,
+        id: Cell<Option<crate::types::LineId>>,
+        comment_allowed: Cell<bool>,
+    }
+
+    impl Source {
+        fn new() -> Self {
+            let mut line = crate::types::Line::default();
+            crate::LineBuilder::new(&mut line)
+                .address(0x1000)
+                .symbol_ref("old", crate::types::SymbolId(7), Some(0x1000))
+                .comment("old comment");
+            Self {
+                line: RefCell::new(line),
+                version: Cell::new(1),
+                id: Cell::new(Some(crate::types::LineId(10))),
+                comment_allowed: Cell::new(true),
+            }
+        }
+        fn refresh(&self, state: &mut ListingState, cfg: &ListingConfig) {
+            state.seen_version = Some(self.version.get());
+            state.cache.rebuild(self, 0..1, cfg, self.version.get(), 80);
+        }
+    }
+
+    impl ListingSource for Source {
+        fn line_count(&self) -> usize {
+            1
+        }
+        fn build_line(&self, _: usize, out: &mut crate::LineBuilder<'_>) {
+            *out.line_mut() = self.line.borrow().clone();
+        }
+        fn find_by_address(&self, addr: u64) -> Option<usize> {
+            (addr == 0x1000).then_some(0)
+        }
+        fn version(&self) -> u64 {
+            self.version.get()
+        }
+        fn line_id(&self, _: usize) -> Option<crate::types::LineId> {
+            self.id.get()
+        }
+        fn can_edit_comment(&self, _: usize) -> bool {
+            self.comment_allowed.get()
+        }
+    }
+
+    fn session(source: &Source, role: EditableRole) -> (ListingState, ListingConfig) {
+        let cfg = ListingConfig::default();
+        let mut state = ListingState::new();
+        source.refresh(&mut state, &cfg);
+        begin_edit(
+            source,
+            &cfg,
+            &mut state,
+            0,
+            role,
+            (role == EditableRole::Label).then_some(TokenRef::Operand(0)),
+        );
+        state.editing.as_mut().unwrap().buffer = "  draft preserved  ".to_owned();
+        (state, cfg)
+    }
+
+    #[test]
+    fn current_symbol_relocates_and_commits() {
+        let source = Source::new();
+        let (mut state, cfg) = session(&source, EditableRole::Label);
+        source.line.borrow_mut().operands.insert(
+            0,
+            crate::types::Token::new("prefix", crate::types::TokenClass::Plain),
+        );
+        source.version.set(2);
+        source.refresh(&mut state, &cfg);
+        assert_eq!(
+            validate_edit(&source, &cfg, &state),
+            Ok(Some(TokenRef::Operand(1)))
+        );
+        let mut events = ListingEvents::default();
+        assert!(commit_edit(&source, &cfg, &mut state, &mut events));
+        assert_eq!(events.symbol_renamed.unwrap().new, "draft preserved");
+        assert!(events.edit_interrupted.is_none());
+    }
+
+    #[test]
+    fn lifecycle_guard_keeps_draft_and_rejects_stale_targets() {
+        use EditInterruptionReason as Reason;
+        for (case, expected) in [
+            (0, Reason::IdentityChanged),
+            (1, Reason::TextConflict),
+            (2, Reason::PermissionDenied),
+            (3, Reason::AmbiguousTarget),
+            (4, Reason::IdentityChanged),
+            (5, Reason::IdentityChanged),
+            (6, Reason::PermissionDenied),
+            (7, Reason::DataChanged),
+            (8, Reason::MissingOrigin),
+            (9, Reason::IdentityChanged),
+        ] {
+            let source = Source::new();
+            let (mut state, mut cfg) = session(&source, EditableRole::Label);
+            match case {
+                0 => source.line.borrow_mut().operands[0].symbol = Some(crate::types::SymbolId(9)),
+                1 => source.line.borrow_mut().operands[0].text = SmolStr::new("external"),
+                2 => source.line.borrow_mut().operands[0].editable = EditableRole::None,
+                3 => {
+                    let duplicate = source.line.borrow().operands[0].clone();
+                    source.line.borrow_mut().operands.push(duplicate);
+                }
+                4 => source.id.set(Some(crate::types::LineId(11))),
+                5 => source.id.set(None),
+                6 => cfg.editable = false,
+                7 => source.version.set(2),
+                8 => state.edit_origin = None,
+                9 => source.line.borrow_mut().kind = crate::types::LineKind::FunctionHeader,
+                _ => unreachable!(),
+            }
+            if case != 7 {
+                source.version.set(2);
+                source.refresh(&mut state, &cfg);
+            }
+            let mut events = ListingEvents::default();
+            assert!(
+                !commit_edit(&source, &cfg, &mut state, &mut events),
+                "case {case}"
+            );
+            assert!(events.comment_edited.is_none());
+            assert!(events.symbol_renamed.is_none());
+            let interrupted = events.edit_interrupted.as_ref().unwrap();
+            assert_eq!(interrupted.reason, expected, "case {case}");
+            assert_eq!(interrupted.draft.buffer, "  draft preserved  ");
+            assert!(state.editing.is_none());
+            interrupt_edit(&mut state, &mut events, Reason::Offscreen);
+            assert_eq!(events.edit_interrupted.as_ref().unwrap().reason, expected);
+        }
+    }
+
+    #[test]
+    fn comment_hook_is_checked_without_version_bump() {
+        let source = Source::new();
+        let (mut state, cfg) = session(&source, EditableRole::Comment);
+        source.comment_allowed.set(false);
+        let mut events = ListingEvents::default();
+        assert!(!commit_edit(&source, &cfg, &mut state, &mut events));
+        assert_eq!(
+            events.edit_interrupted.unwrap().reason,
+            EditInterruptionReason::PermissionDenied
+        );
+        assert!(events.comment_edited.is_none());
+    }
+
+    #[test]
+    fn public_target_mutations_cannot_override_session_origin() {
+        for case in 0..5 {
+            let source = Source::new();
+            let (mut state, cfg) = session(&source, EditableRole::Label);
+            let ed = state.editing.as_mut().unwrap();
+            match case {
+                0 => ed.old = SmolStr::new("forged"),
+                1 => ed.symbol = Some(crate::types::SymbolId(99)),
+                2 => ed.address = Some(0x2000),
+                3 => ed.role = EditableRole::Comment,
+                4 => ed.line = 1,
+                _ => unreachable!(),
+            }
+            assert_eq!(
+                validate_edit_origin(&state),
+                Err(EditInterruptionReason::MissingOrigin)
+            );
+            let mut events = ListingEvents::default();
+            assert!(!commit_edit(&source, &cfg, &mut state, &mut events));
+            assert_eq!(
+                events.edit_interrupted.unwrap().reason,
+                EditInterruptionReason::MissingOrigin
+            );
+        }
+    }
+
+    #[test]
+    fn cancellation_invalidates_cloned_context_and_active_begin_keeps_draft() {
+        let source = Source::new();
+        let (mut state, cfg) = session(&source, EditableRole::Label);
+        let session = state.edit_session;
+        begin_edit(&source, &cfg, &mut state, 0, EditableRole::Comment, None);
+        assert_eq!(state.edit_session, session);
+        assert_eq!(state.editing.as_ref().unwrap().role, EditableRole::Label);
+        let cloned = state.editing.clone();
+        cancel_edit(&mut state);
+        assert!(state.edit_origin.is_none());
+        state.editing = cloned;
+        assert_eq!(
+            validate_edit_origin(&state),
+            Err(EditInterruptionReason::MissingOrigin)
+        );
+    }
+
+    #[test]
+    fn comment_conflict_and_offscreen_never_autocommit() {
+        for offscreen in [false, true] {
+            let source = Source::new();
+            let (mut state, cfg) = session(&source, EditableRole::Comment);
+            if offscreen {
+                state.cache.rebuild(&source, 0..0, &cfg, 1, 80);
+            } else {
+                source.line.borrow_mut().comment.as_mut().unwrap().text = SmolStr::new("external");
+                source.version.set(2);
+                source.refresh(&mut state, &cfg);
+            }
+            let mut events = ListingEvents::default();
+            assert!(!commit_edit(&source, &cfg, &mut state, &mut events));
+            let event = events.edit_interrupted.unwrap();
+            assert_eq!(event.draft.buffer, "  draft preserved  ");
+            assert_eq!(
+                event.reason,
+                if offscreen {
+                    EditInterruptionReason::Offscreen
+                } else {
+                    EditInterruptionReason::TextConflict
+                }
+            );
+            assert!(events.comment_edited.is_none());
+        }
+    }
 
     fn ctx(role: EditableRole, buffer: &str, old: &str) -> EditContext {
         EditContext {
@@ -294,7 +683,7 @@ mod tests {
     #[test]
     fn commit_edit_emits_comment_event_on_change() {
         let mut ev = ListingEvents::default();
-        assert!(commit_edit(
+        assert!(emit_validated_edit(
             ctx(EditableRole::Comment, "new", "old"),
             &mut ev
         ));
@@ -304,12 +693,15 @@ mod tests {
     #[test]
     fn commit_edit_ignores_unchanged_and_empty_label() {
         let mut ev = ListingEvents::default();
-        assert!(!commit_edit(
+        assert!(!emit_validated_edit(
             ctx(EditableRole::Comment, "same", "same"),
             &mut ev
         ));
         assert!(ev.comment_edited.is_none());
-        assert!(!commit_edit(ctx(EditableRole::Label, "", "old"), &mut ev));
+        assert!(!emit_validated_edit(
+            ctx(EditableRole::Label, "", "old"),
+            &mut ev
+        ));
         assert!(ev.symbol_renamed.is_none());
     }
 
@@ -318,7 +710,7 @@ mod tests {
         // Регрессия: раньше пробелы в конце пропадали и «old   » считался
         // за изменение — теперь `trim()` даёт стабильный текст.
         let mut ev = ListingEvents::default();
-        assert!(!commit_edit(
+        assert!(!emit_validated_edit(
             ctx(EditableRole::Comment, "  old  ", "old"),
             &mut ev
         ));

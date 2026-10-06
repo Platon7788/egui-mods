@@ -599,7 +599,7 @@ pub(crate) fn handle_keyboard(
     if state.overlay_open() {
         if pressed(ui, &km.back) {
             close_popups(state);
-            state.editing = None;
+            crate::edit::cancel_edit(state);
         }
         return;
     }
@@ -746,7 +746,9 @@ pub(crate) fn handle_keyboard(
     if pressed(ui, &km.back) || pressed(ui, &km.back_alt) {
         history_back(source, cfg.selection, state, n, events);
     }
-    if pressed(ui, &km.rename) {
+    // Прерванный черновик уже занимает единственное событие этого кадра.
+    // Новую сессию разрешаем со следующего кадра, чтобы не потерять первый ввод.
+    if events.edit_interrupted.is_none() && pressed(ui, &km.rename) {
         if let Some(line) = state.cursor_line() {
             let tr = hovered_symbol_token(ui, g, state, line, scroll_y)
                 .or_else(|| first_symbol_token(state, line));
@@ -755,7 +757,9 @@ pub(crate) fn handle_keyboard(
             }
         }
     }
-    if pressed(ui, &km.comment) || pressed(ui, &km.comment_alt) {
+    if events.edit_interrupted.is_none()
+        && (pressed(ui, &km.comment) || pressed(ui, &km.comment_alt))
+    {
         if let Some(line) = state.cursor_line() {
             crate::edit::begin_edit(source, cfg, state, line, EditableRole::Comment, None);
         }

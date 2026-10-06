@@ -635,14 +635,16 @@ pub(crate) fn context_menu(
                             ui.close();
                         }
                     }
-                    if crate::edit::can_begin_edit(
-                        source,
-                        cfg,
-                        state,
-                        line,
-                        EditableRole::Label,
-                        Some(token),
-                    ) {
+                    if events.edit_interrupted.is_none()
+                        && crate::edit::can_begin_edit(
+                            source,
+                            cfg,
+                            state,
+                            line,
+                            EditableRole::Label,
+                            Some(token),
+                        )
+                    {
                         if ui.button("Переименовать…  N").clicked() {
                             crate::edit::begin_edit(
                                 source,
@@ -689,7 +691,8 @@ fn line_items(
             ui.close();
         }
     }
-    if crate::edit::can_begin_edit(source, cfg, state, line, EditableRole::Comment, None)
+    if events.edit_interrupted.is_none()
+        && crate::edit::can_begin_edit(source, cfg, state, line, EditableRole::Comment, None)
         && ui.button("Комментарий…  ;").clicked()
     {
         crate::edit::begin_edit(source, cfg, state, line, EditableRole::Comment, None);
