@@ -316,8 +316,10 @@ line indices shift.
 - One `ui.interact` for the whole body; scrollbar and popups are the only
   extra interactions.
 - Address→line lookup lives in your source; the widget never scans.
-- Copy is capped at `MAX_COPY_LINES` (200 000) lines; `Ctrl+A` on a
-  longer listing selects only the lines currently in the window.
+- Copy is capped at `MAX_COPY_LINES` (200 000) lines; this export limit does
+  not truncate selection. `Ctrl+A` selects the whole document as one interval.
+  Version remapping snapshots endpoints per interval and restores their union
+  without enumerating selected indices.
 
 ## Design decisions / non-goals (v1)
 

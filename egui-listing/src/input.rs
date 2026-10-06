@@ -657,14 +657,11 @@ pub(crate) fn handle_keyboard(
         events.find_requested = true;
     }
     if pressed(ui, &km.select_all) && cfg.selection == Selection::Multi {
-        // Ctrl+A на миллионе строк — секунды и сотни МБ; ограничиваемся
-        // видимым диапазоном, когда листинг слишком велик.
-        if n <= MAX_COPY_LINES {
-            state.selection.replace(0..n);
-        } else {
-            state.selection.replace(state.cache.range());
-        }
-        events.selection_changed = true;
+        // Сплошной диапазон не разворачивается в отдельные индексы.
+        let changed = state.selection.ranges().next() != (n > 0).then_some(0..n)
+            || state.selection.ranges().nth(1).is_some();
+        state.selection.replace_range(0..n);
+        events.selection_changed |= changed;
     }
     if cfg.copy_to_clipboard && pressed(ui, &km.copy) {
         copy_selection(ui, source, cfg, state, events, cfg.default_copy);

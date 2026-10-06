@@ -2051,6 +2051,155 @@ fn selection_snapshot_does_not_build_every_selected_line() {
 }
 
 #[test]
+fn large_interval_selection_remaps_without_export_truncation() {
+    for ranges in [
+        std::iter::once(10..300_010).collect::<Vec<_>>(),
+        vec![10..200_010, 400_000..600_000, 800_000..900_000],
+    ] {
+        let mut source = Fake::new(1_000_000, 0x10_0000);
+        let mut rig = Rig::new(Vec2::new(900.0, 600.0));
+        rig.cfg.sticky_header = false;
+        let mut state = ListingState::new();
+        rig.frame(&source, &mut state, vec![]);
+        state.selection.replace_ranges(ranges.clone());
+        let before = source.builds.get();
+        rig.frame(&source, &mut state, vec![]);
+        assert!(
+            source.builds.get() - before <= ranges.len() * 2,
+            "snapshot O(intervals)"
+        );
+        let before = source.builds.get();
+        rig.frame(&source, &mut state, vec![]);
+        assert_eq!(
+            source.builds.get(),
+            before,
+            "unchanged snapshot reuses anchors"
+        );
+        source.base -= 100 * 4;
+        source.n += 100;
+        source.version += 1;
+        let (events, _) = rig.frame(&source, &mut state, vec![]);
+        assert!(events.selection_changed);
+        assert_eq!(
+            state.selection.ranges().collect::<Vec<_>>(),
+            ranges
+                .iter()
+                .map(|r| r.start + 100..r.end + 100)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(state.selection.len(), ranges.iter().map(|r| r.len()).sum());
+        assert!(
+            source.builds.get() - before < 100,
+            "remap must not expand selected rows"
+        );
+    }
+    let source = Fake::new(1_000_000, 0x10_0000);
+    let rig = Rig::new(Vec2::new(900.0, 600.0));
+    let mut state = ListingState::new();
+    rig.frame(&source, &mut state, vec![]);
+    rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+    rig.frame(&source, &mut state, key(Key::A, Modifiers::COMMAND));
+    assert_eq!(state.selection.len(), 1_000_000);
+    assert_eq!(
+        state.selection.ranges().collect::<Vec<_>>(),
+        vec![0..1_000_000]
+    );
+}
+
+#[test]
+fn interval_selection_endpoint_remap_matches_independent_union() {
+    struct Document {
+        addresses: Vec<u64>,
+        version: u64,
+    }
+    impl ListingSource for Document {
+        fn line_count(&self) -> usize {
+            self.addresses.len()
+        }
+        fn build_line(&self, i: usize, out: &mut LineBuilder<'_>) {
+            out.address(self.addresses[i]).mnemonic("nop");
+        }
+        fn find_by_address(&self, address: u64) -> Option<usize> {
+            self.addresses.iter().position(|&a| a == address)
+        }
+        fn version(&self) -> u64 {
+            self.version
+        }
+    }
+    let mut seed = 0x57A1_u64;
+    for round in 0..24 {
+        let mut source = Document {
+            addresses: (1000..1032).collect(),
+            version: 1,
+        };
+        let rig = Rig::new(Vec2::new(900.0, 800.0));
+        let mut state = ListingState::new();
+        rig.frame(&source, &mut state, vec![]);
+        state.selection.replace_ranges([1..8, 12..19, 24..30]);
+        rig.frame(&source, &mut state, vec![]);
+        let old_ranges: Vec<_> = state.selection.ranges().collect();
+        let old = source.addresses.clone();
+        for i in (1..source.addresses.len()).rev() {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            source.addresses.swap(i, (seed as usize) % (i + 1));
+        }
+        source.addresses.retain(|a| (a + round) % 5 != 0);
+        let mut expected = std::collections::BTreeSet::new();
+        for range in old_ranges {
+            let lo = source.addresses.iter().position(|&a| a == old[range.start]);
+            let hi = source
+                .addresses
+                .iter()
+                .position(|&a| a == old[range.end - 1]);
+            match (lo, hi) {
+                (Some(a), Some(b)) => expected.extend(a.min(b)..=a.max(b)),
+                (Some(a), None) | (None, Some(a)) => {
+                    expected.insert(a);
+                }
+                (None, None) => {}
+            }
+        }
+        source.version += 1;
+        rig.frame(&source, &mut state, vec![]);
+        assert_eq!(
+            state
+                .selection
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>(),
+            expected,
+            "round={round}"
+        );
+        // Неснятое новое выделение приложения не переносится старым snapshot.
+        state.selection.replace_range(3..5);
+        source.addresses.reverse();
+        source.version += 1;
+        rig.frame(&source, &mut state, vec![]);
+        assert_eq!(state.selection.ranges().collect::<Vec<_>>(), vec![3..5]);
+    }
+    // Два отрезка меняются местами, но их объединение остается прежним.
+    let mut source = Document {
+        addresses: (1000..1008).collect(),
+        version: 1,
+    };
+    let rig = Rig::new(Vec2::new(900.0, 600.0));
+    let mut state = ListingState::new();
+    rig.frame(&source, &mut state, vec![]);
+    state.selection.replace_ranges([1..3, 5..7]);
+    rig.frame(&source, &mut state, vec![]);
+    source.addresses = vec![1000, 1005, 1006, 1003, 1004, 1001, 1002, 1007];
+    source.version += 1;
+    let (events, _) = rig.frame(&source, &mut state, vec![]);
+    assert_eq!(
+        state.selection.ranges().collect::<Vec<_>>(),
+        vec![1..3, 5..7]
+    );
+    assert!(
+        !events.selection_changed,
+        "событие отражает объединение, не перестановку отрезков"
+    );
+}
+
+#[test]
 fn non_finite_font_and_row_height_fall_back_to_sane_geometry() {
     let mut rig = Rig::new(Vec2::new(900.0, 400.0));
     rig.cfg.font_size = f32::NAN;

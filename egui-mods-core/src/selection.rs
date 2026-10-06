@@ -91,8 +91,9 @@ impl MultiSelection {
         self.runs.iter().map(|(&s, &l)| s..l.saturating_add(1))
     }
 
-    /// Поколение состава — см. поле. Меняется только вместе с составом
-    /// (якорь не в счёт).
+    /// Поколение состава — см. поле. Смена множества увеличивает поколение;
+    /// методы `replace*` увеличивают его всегда, даже при том же результате.
+    /// Изменение только якоря не увеличивает поколение.
     #[must_use]
     pub fn generation(&self) -> u64 {
         self.generation
@@ -223,6 +224,28 @@ impl MultiSelection {
         }
         self.fix_anchor_after_replace();
         self.bump();
+    }
+
+    /// Заменить выделение объединением полуоткрытых диапазонов без обхода
+    /// отдельных индексов. Пустые диапазоны игнорируются; порядок произвольный,
+    /// пересечения и соседние отрезки склеиваются. O(k log k) по числу диапазонов,
+    /// O(k) памяти, независимо от числа выделенных индексов.
+    ///
+    /// Якорь сохраняется, если входит в результат, иначе становится первым
+    /// индексом (или `None`). Как у [`Self::replace`], поколение растёт всегда.
+    /// Возвращает `true`, если состав множества действительно изменился.
+    pub fn replace_ranges<I: IntoIterator<Item = Range<usize>>>(&mut self, ranges: I) -> bool {
+        let old = std::mem::take(&mut self.runs);
+        self.count = 0;
+        for range in ranges {
+            if !range.is_empty() {
+                self.insert_run(range.start, range.end - 1);
+            }
+        }
+        let changed = self.runs != old;
+        self.fix_anchor_after_replace();
+        self.bump();
+        changed
     }
 
     /// Убрать индексы, которые вышли за границу списка (например, после
@@ -852,5 +875,71 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn replace_ranges_matches_randomized_union_and_anchor_model() {
+        let mut rng = Lcg(0x0A05_1A7E_2A15);
+        let mut selection = MultiSelection::new();
+        let mut model = Model::default();
+        for round in 0..1000 {
+            let anchor = if rng.below(4) == 0 {
+                None
+            } else {
+                Some(rng.below(70))
+            };
+            selection.set_anchor(anchor);
+            model.anchor = anchor;
+            let ranges: Vec<Range<usize>> = (0..rng.below(20))
+                .map(|_| rng.below(70)..rng.below(70))
+                .collect();
+            let old = model.set.clone();
+            model.replace(ranges.iter().cloned().flatten());
+            assert_eq!(
+                selection.replace_ranges(ranges),
+                old != model.set,
+                "round {round}"
+            );
+            selection.check_invariants();
+            assert!(
+                selection.iter().eq(model.set.iter().copied()),
+                "round {round}"
+            );
+            assert_eq!(selection.len(), model.set.len());
+            assert_eq!(selection.anchor(), model.anchor);
+            assert_eq!(selection.generation(), model.generation);
+        }
+    }
+
+    #[test]
+    fn replace_ranges_large_and_max_boundaries_without_expansion() {
+        let mut selection = MultiSelection::new();
+        selection.set_anchor(Some(400_000));
+        assert!(selection.replace_ranges([300_000..600_000, 0..300_000, 700_000..1_000_000]));
+        assert_eq!(selection.len(), 900_000);
+        assert_eq!(
+            selection.ranges().collect::<Vec<_>>(),
+            vec![0..600_000, 700_000..1_000_000]
+        );
+        assert_eq!(selection.anchor(), Some(400_000));
+        let generation = selection.generation();
+        assert!(!selection.replace_ranges([700_000..1_000_000, 0..600_000]));
+        assert_eq!(selection.generation(), generation.wrapping_add(1));
+        selection.check_invariants();
+
+        assert!(selection.replace_ranges([usize::MAX - 2..usize::MAX, 0..1]));
+        assert_eq!(selection.len(), 3);
+        assert!(selection.contains(usize::MAX - 1));
+        assert!(!selection.contains(usize::MAX));
+        assert_eq!(selection.anchor(), Some(0));
+        selection.check_invariants();
+
+        assert!(selection.replace_ranges(std::iter::once(0..usize::MAX)));
+        assert_eq!(selection.len(), usize::MAX);
+        assert!(selection.contains(usize::MAX - 1));
+        selection.check_invariants();
+        assert!(selection.replace_ranges(std::iter::once(usize::MAX..usize::MAX)));
+        assert!(selection.is_empty());
+        assert_eq!(selection.anchor(), None);
     }
 }

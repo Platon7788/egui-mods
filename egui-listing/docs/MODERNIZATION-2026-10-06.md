@@ -40,8 +40,8 @@
 | T08 | A24 | Диапазон всех видимых адресов | проверено |
 | T09 | A16 | Корректная ширина колонок с первого кадра | проверено |
 | T10 | A22 | Редактор не перехватывает внешний фокус | проверено |
-| T11 | A05 | Перенос выделения интервалами без усечения | реализация |
-| T12 | A21 | Явный reset/epoch при замене документа | ожидает |
+| T11 | A05 | Перенос выделения интервалами без усечения | проверено |
+| T12 | A21 | Явный reset/epoch при замене документа | реализация |
 | T13 | A06 | Проверяемая идентичность редактора и конфликт черновика | ожидает |
 | T14 | A04 | Прокрутка внутри wrap-строки выше viewport | ожидает |
 | T15 | A10 | Виртуализация xrefs/bookmarks/marks panels | ожидает |
@@ -179,3 +179,17 @@ config_validation_review/listing_reviewer: блокеров нет; дополн
 регрессия и README/CHANGELOG/MIGRATION приняты. All/default/no tests+Clippy,
 strict rustdoc, fmt/diff passed: 93+48+2 all /87+46+2 default/no.
 Target 1.09+1.23 ГиБ. A22 theme/a11y остается T24, data/lifecycle — T13.
+
+### T11 — интервалы вместо перечисления индексов
+
+Core replace_ranges объединяет диапазоны O(k log k), возвращает actual change,
+сохраняет anchor и прежний unconditional generation replace-контракт. Snapshot
+использует ranges O(k), restore не ограничен export cap; Ctrl+A один интервал.
+Endpoint-семантика не менялась. Core 1000 randomized union/model, MAX/large;
+Rig 300k/disjoint500k/1mCtrlA, 24 permutation/delete union-oracles, manualgeneration
+и swap-runs с неизменным union/eventfalse прошли. Sourcebuild bounds проверены.
+Root/marks_boundary/listing_reviewer: блокеров нет; generation rustdoc уточнен
+по замечанию ревью, новый Rust Clippy single-range Vec lint исправлен без allow.
+Tests/Clippy обоих packages all/default/no, strict rustdoc, fmt/diff passed:
+listing 93+50+2 all /87+48+2 default/no; core 107 unit. Target 1.09+1.23 ГиБ.
+Export/copy/mark budgets остаются отдельной T16; speedup без T25 не заявлен.

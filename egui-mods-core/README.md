@@ -24,7 +24,7 @@ intervals — Shift+click or "select all" over a million rows costs O(1)
 memory, `len()` is O(1), per-frame `retain_below(total)` is O(log k).
 Iteration is ascending. Anchor tracked separately so Shift-drag has a stable
 starting point independent of the current selection contents. `generation()`
-changes only when the set of selected indices changes.
+tracks content changes; the `replace*` methods always advance it.
 
 ```rust
 let mut s = MultiSelection::new();
@@ -33,6 +33,12 @@ s.range_to(7);          // Shift+click → {3, 4, 5, 6, 7}
 s.toggle(1);            // Ctrl+click → adds/removes
 s.replace_range(0..n);  // select all, O(1)
 ```
+
+`replace_ranges` replaces the selection with the union of arbitrary half-open
+ranges in O(k log k) time and O(k) memory, without enumerating their indices.
+It preserves a valid anchor, otherwise uses the first selected index. Like
+`replace`, it always advances the generation; its boolean result reports an
+actual change of selected indices.
 
 After the data store drops rows, keep indices glued to their data:
 `retain_below_shift()` after a `RingBuffer` eviction, `apply_eviction(&report)`

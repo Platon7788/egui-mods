@@ -809,40 +809,21 @@ fn refresh_anchors(
 
 /// Снять отрезки выделения с якорями концов. Вызывается лишь при
 /// изменении состава выделения. Непрерывное выделение (drag, Shift,
-/// Ctrl+A) — один отрезок, найденный за O(log n) без обхода множества;
+/// Ctrl+A) — один отрезок; обход снимка — O(k) по числу отрезков;
 /// источник строит не больше двух строк на отрезок (а не каждую
 /// выделенную, как раньше: Ctrl+A на 200k строк — 200k `build_line`).
 fn snapshot_selection(source: &dyn ListingSource, state: &mut ListingState) {
     state.sel_snapshot_gen = Some(state.selection.generation());
     let mut runs = std::mem::take(&mut state.sel_runs);
     runs.clear();
-    let sel = &state.selection;
-    if let (Some(lo), Some(hi)) = (sel.iter().next(), sel.iter().last()) {
-        let push = |runs: &mut Vec<SelRun>, lo, hi| {
+    for range in state.selection.ranges() {
+        if !range.is_empty() {
             runs.push(SelRun {
-                lo,
-                hi,
+                lo: range.start,
+                hi: range.end - 1,
                 lo_anchor: None,
                 hi_anchor: None,
             });
-        };
-        if hi - lo + 1 == sel.len() {
-            push(&mut runs, lo, hi);
-        } else {
-            let mut cur: Option<(usize, usize)> = None;
-            for l in sel.iter().take(crate::clipboard::MAX_COPY_LINES) {
-                cur = match cur {
-                    Some((a, b)) if l == b + 1 => Some((a, l)),
-                    Some((a, b)) => {
-                        push(&mut runs, a, b);
-                        Some((l, l))
-                    }
-                    None => Some((l, l)),
-                };
-            }
-            if let Some((a, b)) = cur {
-                push(&mut runs, a, b);
-            }
         }
     }
     for r in &mut runs {
@@ -1141,16 +1122,11 @@ fn on_version_bump(
             ranges.push(range);
         }
         // Ничего не сдвинулось (live-анализ без вставок) — множество не
-        // пересобираем: Ctrl+A на 200k строк иначе стоил бы 200k вставок
-        // в каждом кадре с bump.
+        // пересобираем: live-анализ без вставок не меняет поколение множества.
         if moved {
-            state.selection.replace(
-                ranges
-                    .iter()
-                    .flat_map(|&(a, b)| a..=b)
-                    .take(crate::clipboard::MAX_COPY_LINES),
-            );
-            events.selection_changed = true;
+            events.selection_changed |= state
+                .selection
+                .replace_ranges(ranges.iter().map(|&(a, b)| a..b.saturating_add(1)));
         }
         state.sel_runs = runs;
     }
