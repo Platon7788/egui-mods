@@ -39,6 +39,8 @@
 //!   Длинный шаг (1 с) дотягивает задержки egui (tooltip, fade-in `Area`)
 //!   за кадр; короткий (≤ 0.3 с) нужен, чтобы два клика распознались как
 //!   двойной. Шаг меняется и на лету — [`Rig::set_dt`], [`Rig::frame_dt`].
+//! - **Прогноз кадра независим от часов.** [`Rig::set_predicted_dt`]
+//!   меняет `RawInput::predicted_dt`, не меняя шаг или время стенда.
 //!
 //! # Как egui видит ввод
 //!
@@ -107,6 +109,7 @@ pub struct Rig {
     size: Cell<Vec2>,
     time: Cell<f64>,
     dt: Cell<f64>,
+    predicted_dt: Cell<f32>,
     timed: bool,
     sync: ModifierSync,
 }
@@ -129,6 +132,7 @@ impl Rig {
             size: Cell::new(size.into()),
             time: Cell::new(0.0),
             dt: Cell::new(DEFAULT_DT),
+            predicted_dt: Cell::new(RawInput::default().predicted_dt),
             timed: true,
             sync: ModifierSync::Off,
         }
@@ -163,6 +167,7 @@ impl Rig {
     pub fn warmed_up(self) -> Self {
         let input = RawInput {
             screen_rect: Some(self.screen_rect()),
+            predicted_dt: self.predicted_dt.get(),
             ..Default::default()
         };
         let _ = run_frame(&self.ctx, input, |_| {});
@@ -186,6 +191,7 @@ impl Rig {
             size: Cell::new(size.into()),
             time: Cell::new(self.time.get()),
             dt: Cell::new(self.dt.get()),
+            predicted_dt: Cell::new(self.predicted_dt.get()),
             timed: self.timed,
             sync: self.sync,
         }
@@ -229,6 +235,20 @@ impl Rig {
     /// Сменить шаг часов для следующих кадров.
     pub fn set_dt(&self, secs: f64) {
         self.dt.set(secs);
+    }
+
+    /// Прогноз длительности кадра, передаваемый в RawInput, секунды.
+    /// Независим от шага часов; по умолчанию как у RawInput (1/60 с).
+    #[must_use]
+    pub fn predicted_dt(&self) -> f32 {
+        self.predicted_dt.get()
+    }
+
+    /// Сменить RawInput::predicted_dt для следующих кадров, не меняя часы.
+    /// Значение намеренно не нормализуется: NaN, бесконечность и отрицательные
+    /// числа допустимы для проверки поведения при некорректном сыром вводе.
+    pub fn set_predicted_dt(&self, secs: f32) {
+        self.predicted_dt.set(secs);
     }
 
     /// Кадр: часы + шаг, модификаторы по [`ModifierSync`], `events`,
@@ -344,6 +364,7 @@ impl Rig {
         RawInput {
             screen_rect: Some(self.screen_rect()),
             time,
+            predicted_dt: self.predicted_dt.get(),
             events,
             ..Default::default()
         }
@@ -367,6 +388,39 @@ pub fn run_frame(ctx: &Context, input: RawInput, ui_fn: impl FnMut(&mut Ui)) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn predicted_frame_duration_changes_independently_of_clock() {
+        let rig = Rig::new([100.0, 100.0]).dt(0.25);
+        assert_eq!(rig.predicted_dt(), RawInput::default().predicted_dt);
+        for predicted in [1.0 / 60.0, 1.0 / 30.0, 0.5] {
+            rig.set_predicted_dt(predicted);
+            let before = rig.time();
+            let mut observed = 0.0;
+            rig.frame(vec![], |ui| observed = ui.input(|input| input.predicted_dt));
+            assert_eq!(observed, predicted);
+            assert_eq!(rig.time(), before + 0.25);
+            assert_eq!(rig.dt_secs(), 0.25);
+        }
+        let resized = rig.resized([200.0, 100.0]);
+        resized.set_predicted_dt(0.125);
+        assert_eq!(rig.predicted_dt(), 0.5);
+        assert_eq!(resized.input_at(None, vec![]).predicted_dt, 0.125);
+    }
+
+    #[test]
+    fn hostile_predicted_duration_is_passed_to_raw_input_unchanged() {
+        let rig = Rig::new([100.0, 100.0]);
+        for predicted in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0, 0.0] {
+            rig.set_predicted_dt(predicted);
+            assert_eq!(
+                rig.input_at(None, vec![]).predicted_dt.to_bits(),
+                predicted.to_bits()
+            );
+        }
+        assert_eq!(rig.time(), 0.0);
+        assert_eq!(rig.dt_secs(), DEFAULT_DT);
+    }
 
     #[test]
     fn fling_releases_with_the_requested_velocity() {

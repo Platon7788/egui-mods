@@ -63,7 +63,15 @@ Frames — every one returns a `FrameOutput`:
   `Context`.
 
 Other accessors: `ctx()`, `size()` / `set_size()`, `screen_rect()`, `time()`,
-`dt_secs()` / `set_dt()`.
+`dt_secs()` / `set_dt()`, `predicted_dt()` / `set_predicted_dt()`.
+
+`set_predicted_dt(seconds)` controls `RawInput::predicted_dt` independently
+of the clock step, allowing repaint scheduling tests at 60 Hz, 30 Hz or slow
+frame rates. The default remains `RawInput`'s 1/60 second. `input_at` and
+generated frames use this value; `run` preserves the supplied raw input.
+`resized` copies it independently. Values are deliberately passed through
+without sanitizing NaN, infinity, zero or negative inputs, so tests can probe
+invalid backend input.
 
 **Texture deltas are cleared before a frame returns.** `TexturesDelta` panics
 in `Drop` when unapplied; a failing `assert!` after `run_ui` used to turn

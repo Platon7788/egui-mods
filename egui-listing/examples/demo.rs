@@ -738,7 +738,6 @@ impl eframe::App for App {
             self.theme = self.theme_choice.apply(ui.ctx());
             self.theme_pending = false;
         }
-        ui.ctx().request_repaint();
         let dt = ui.input(|i| i.unstable_dt);
         self.frame_times.push_back(dt);
         while self.frame_times.len() > 120 {
@@ -749,6 +748,9 @@ impl eframe::App for App {
 
         // Streaming: одна функция за кадр, пока не достигнута цель.
         if self.streaming {
+            // Данные создаются здесь, на UI-потоке: следующая порция
+            // требует ровно следующего кадра, неподвижный пример — нет.
+            ui.ctx().request_repaint();
             if self.src.func_starts.len() < self.stream_target {
                 self.src.gen_function();
                 self.src.progress =
@@ -879,6 +881,7 @@ impl eframe::App for App {
                     && self.streaming
                 {
                     self.stream_target = self.src.func_starts.len() + 600;
+                    ui.ctx().request_repaint();
                 }
                 ui.checkbox(&mut self.cfg.auto_scroll_on_append, "follow tail");
             });

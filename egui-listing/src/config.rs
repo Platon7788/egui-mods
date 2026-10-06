@@ -130,6 +130,10 @@ pub struct ListingConfig {
     pub tooltip_delay: f32,
     /// Бюджеты фоновых порций копирования и массовых маркеров.
     pub bulk_limits: crate::bulk::BulkLimits,
+    /// Периодический опрос источника без собственного уведомления о новых
+    /// данных. None — событийный режим; Some ограничивается 16 мс..=60 с.
+    /// Работает и при пустом источнике/отсутствующем прогрессе анализа.
+    pub source_poll_interval: Option<std::time::Duration>,
     /// Семантический слой `disasm-knowledge`: описания мнемоник, роли
     /// регистров, детекторы идиом/границ/anti-disasm/компилятора —
     /// в подсказках и inlay-тегах без участия источника.
@@ -170,6 +174,7 @@ impl Default for ListingConfig {
             tooltips: true,
             tooltip_delay: 0.4,
             bulk_limits: crate::bulk::BulkLimits::default(),
+            source_poll_interval: None,
             #[cfg(feature = "knowledge")]
             knowledge: None,
         }
@@ -200,6 +205,7 @@ impl ListingConfig {
     /// 1..=255, история — 1..=16384, экранные байты — 0..=256,
     /// колонки мнемоники и комментария — 0..=4096, цифры сегментного
     /// адреса — 1..=16. Разрешенные нулевые значения сохраняются.
+    /// Опциональный период опроса источника — 16 мс..=60 с.
     ///
     /// Остальные настройки сохраняются; исходный конфиг не меняется.
     /// Повторная нормализация дает тот же результат.
@@ -215,6 +221,12 @@ impl ListingConfig {
         cfg.comment_column = cfg.comment_column.min(Self::MAX_COLUMN_CHARS);
         cfg.tooltip_delay = clamp_or(cfg.tooltip_delay, 0.0, Self::MAX_TOOLTIP_DELAY, 0.4);
         cfg.bulk_limits = cfg.bulk_limits.normalized();
+        cfg.source_poll_interval = cfg.source_poll_interval.map(|interval| {
+            interval.clamp(
+                std::time::Duration::from_millis(16),
+                std::time::Duration::from_secs(60),
+            )
+        });
         cfg.history_cap = cfg.history_cap.clamp(1, Self::MAX_HISTORY_CAP);
         if let AddrFormat::SegOffset { hex_digits } = &mut cfg.addr_format {
             *hex_digits = (*hex_digits).clamp(1, 16);
@@ -244,6 +256,28 @@ impl ListingConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_polling_is_optional_and_has_finite_scheduling_bounds() {
+        use std::time::Duration;
+        assert!(
+            ListingConfig::default()
+                .normalized()
+                .source_poll_interval
+                .is_none()
+        );
+        for (input, expected) in [
+            (Duration::ZERO, Duration::from_millis(16)),
+            (Duration::from_millis(250), Duration::from_millis(250)),
+            (Duration::MAX, Duration::from_secs(60)),
+        ] {
+            let cfg = ListingConfig {
+                source_poll_interval: Some(input),
+                ..Default::default()
+            };
+            assert_eq!(cfg.normalized().source_poll_interval, Some(expected));
+        }
+    }
 
     #[test]
     fn normalization_preserves_normal_settings() {
@@ -279,6 +313,7 @@ mod tests {
             tooltips: false,
             tooltip_delay: 3.5,
             bulk_limits: crate::bulk::BulkLimits::default(),
+            source_poll_interval: Some(std::time::Duration::from_millis(250)),
             #[cfg(feature = "knowledge")]
             knowledge: Some(crate::knowledge::Knowledge::default()),
         };

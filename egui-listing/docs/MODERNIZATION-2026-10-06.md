@@ -46,8 +46,8 @@
 | T14 | A04 | Прокрутка внутри wrap-строки выше viewport | проверено |
 | T15 | A10 | Виртуализация xrefs/bookmarks/marks panels | проверено |
 | T16 | A11 | Бюджеты и прозрачный результат copy/mark | проверено |
-| T17 | A09 | Событийное пробуждение и ограниченный progress repaint | реализация |
-| T18 | A13 | Sticky header без повторного build в покое | ожидает |
+| T17 | A09 | Событийное пробуждение и ограниченный progress repaint | проверено |
+| T18 | A13 | Sticky header без повторного build в покое | реализация |
 | T19 | A14 | Content keys без повторного хэширования текста | ожидает |
 | T20 | A15 | Пилот локальных revisions/damage и reuse scratch | ожидает |
 | T21 | A12 | Packing: oracle, худший случай, кэш/алгоритм по замеру | ожидает |
@@ -308,3 +308,28 @@ Clippy single-range heuristic (используется once, не развер�
 111 unit + 78 UI + 2 doc all; 105 + 76 + 2 default/no. Target 1.15 GiB +
 probe 1.23 GiB. Throughput/max-frame latency будут измерены отдельно в T25;
 нативная интерактивная проверка progress window не заявляется выполненной.
+
+### T17 — wake/polling без progress idle-loop
+
+Some(progress), включая paused/completed/zero total, больше не требует
+немедленной перерисовки. Producer публикует данные с синхронизацией, затем
+вызывает cloned Context.request_repaint. Источник без уведомлений может
+включить source_poll_interval (None default; 16ms..60s), действующий и для
+None progress/пустого документа. Demo будит следующий кадр только streaming,
+включая явный start; самостоятельные host/widget анимации не запрещаются.
+
+Ревью listing_reviewer обнаружило вычитание predicted_dt внутри egui delayed
+scheduler: 16ms превращались в ZERO при 60Hz. Добавлена компенсация тем же
+try_from_secs_f32/saturating arithmetic. Общий egui-test-rig расширен независимым
+predicted_dt setter (default неизменен, resized копирует, hostile raw bits
+передаются без нормализации); отдельный RawInput loop не создан. Настоящий idle
+oracle отключает synthetic ModifierSync, который сам является input wake.
+UI проверяет exact положительный normalized delay для ZERO/16/250/MAX при
+60Hz/30Hz/250ms prediction, n0/n1 и None progress. Publish→callback wake→fresh
+version без ввода→quiet подтвержден; thread synchronization/нативный restored
+window/focus QA этим headless тестом не доказываются, требуют host проверки.
+
+Root и independent reviewer закрыли найденный край и повторное ревью.
+Gate listing+test-rig all/default/no tests/doctests, all-target Clippy -D warnings,
+strict rustdoc, fmt/diff passed. Listing 112 unit + 79 UI + 2 doc all;
+106 + 77 + 2 default/no. Rig 11 unit + 1 doc. Target 1.19 GiB + probe 1.23 GiB.

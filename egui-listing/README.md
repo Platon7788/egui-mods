@@ -298,6 +298,19 @@ logical text, so copies don't depend on the window width.
 `state.visible_line(line)` to show your own tooltips (the demo shows
 string contents and xref counts this way).
 
+## Source updates and wake-up
+
+After publishing new data or analysis progress, the producer must notify the
+UI with its cloned `egui::Context::request_repaint()`. Publish and synchronize
+the data before waking the UI. A stationary progress bar does not request
+continuous frames. The demo requests further frames only while streaming.
+
+For a source without notifications, set `source_poll_interval: Some(duration)`.
+It schedules delayed frames even for an empty source or absent progress, so
+the start of work can be discovered. The interval is normalized to 16 ms–60 s;
+the default `None` uses event wake-up. This controls requests from the listing,
+while the host and other widgets can schedule their own frames.
+
 ## Bulk actions
 
 Copy and mark commands run in bounded portions on the UI thread. Small

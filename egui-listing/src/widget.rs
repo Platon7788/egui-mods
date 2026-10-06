@@ -258,6 +258,14 @@ pub fn listing(
     }
     let normalized_cfg = cfg.normalized();
     let cfg = &normalized_cfg;
+    if let Some(interval) = cfg.source_poll_interval {
+        // egui вычитает predicted_dt из delayed repaint. Компенсируем
+        // его тем же преобразованием, чтобы даже минимум не стал loop.
+        let predicted = ui
+            .input(|i| std::time::Duration::try_from_secs_f32(i.predicted_dt).unwrap_or_default());
+        ui.ctx()
+            .request_repaint_after(interval.saturating_add(predicted));
+    }
     crate::bulk::drain_events(state, &mut events);
     state.history.set_capacity(cfg.history_cap);
     crate::input::clear_disabled_selection(state, cfg.selection, &mut events);
@@ -763,7 +771,6 @@ pub fn listing(
     }
     if let Some((done, total)) = source.analysis_progress() {
         draw_progress(&painter, &g, theme, done, total);
-        ui.ctx().request_repaint();
     }
     painter.rect_stroke(
         outer_rect,

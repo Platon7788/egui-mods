@@ -446,6 +446,119 @@ struct BulkFixture {
     cheap_addresses: bool,
 }
 
+struct ProgressFixture {
+    n: usize,
+    progress: std::cell::Cell<Option<(u64, u64)>>,
+    version: std::cell::Cell<u64>,
+}
+
+impl ListingSource for ProgressFixture {
+    fn line_count(&self) -> usize {
+        self.n
+    }
+    fn version(&self) -> u64 {
+        self.version.get()
+    }
+    fn find_by_address(&self, address: u64) -> Option<usize> {
+        (address == 0 && self.n > 0).then_some(0)
+    }
+    fn build_line(&self, _: usize, out: &mut LineBuilder<'_>) {
+        out.address(0).mnemonic(if self.version.get() == 1 {
+            "before"
+        } else {
+            "after"
+        });
+    }
+    fn analysis_progress(&self) -> Option<(u64, u64)> {
+        self.progress.get()
+    }
+}
+
+#[test]
+fn analysis_progress_is_event_driven_and_optional_polling_covers_empty_sources() {
+    use std::time::Duration;
+    fn idle_rig() -> Rig {
+        let mut rig = Rig::new(Vec2::new(900.0, 500.0));
+        // ModifierSync::FromKeys посылает событие даже без клавиш:
+        // это уже ввод и отдельная причина repaint, а не idle oracle.
+        rig.rig = TestRig::new([900.0, 500.0]).sync_modifiers(ModifierSync::Off);
+        rig
+    }
+    for progress in [None, Some((1, 100)), Some((100, 100)), Some((0, 0))] {
+        let source = ProgressFixture {
+            n: 1,
+            progress: std::cell::Cell::new(progress),
+            version: std::cell::Cell::new(1),
+        };
+        let rig = idle_rig();
+        let mut state = ListingState::new();
+        for _ in 0..20 {
+            rig.frame(&source, &mut state, vec![]);
+        }
+        let (_, output) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+        assert!(
+            !output.repaint_delay().is_zero(),
+            "stationary progress {progress:?} must not repaint continuously"
+        );
+    }
+    for prediction in [1.0 / 60.0, 1.0 / 30.0, 0.25] {
+        for interval in [
+            Duration::ZERO,
+            Duration::from_millis(16),
+            Duration::from_millis(250),
+            Duration::MAX,
+        ] {
+            for n in [0, 1] {
+                let source = ProgressFixture {
+                    n,
+                    progress: std::cell::Cell::new(None),
+                    version: std::cell::Cell::new(1),
+                };
+                let mut rig = idle_rig();
+                rig.rig.set_predicted_dt(prediction);
+                rig.cfg.source_poll_interval = Some(interval);
+                let mut state = ListingState::new();
+                for _ in 0..20 {
+                    rig.frame(&source, &mut state, vec![]);
+                }
+                let (_, output) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+                assert!(output.repaint_delay() >= Duration::from_millis(16));
+                assert_eq!(
+                    output.repaint_delay(),
+                    rig.cfg.normalized().source_poll_interval.unwrap()
+                );
+            }
+        }
+    }
+    let source = ProgressFixture {
+        n: 1,
+        progress: std::cell::Cell::new(None),
+        version: std::cell::Cell::new(1),
+    };
+    let rig = idle_rig();
+    let mut state = ListingState::new();
+    for _ in 0..20 {
+        rig.frame(&source, &mut state, vec![]);
+    }
+    let wakes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let capture = std::sync::Arc::clone(&wakes);
+    rig.rig.ctx().set_request_repaint_callback(move |_| {
+        capture.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    });
+    // Публикация предшествует wake: без ввода следующий кадр видит новые данные.
+    source.version.set(2);
+    source.progress.set(Some((1, 2)));
+    rig.rig.ctx().request_repaint();
+    assert!(wakes.load(std::sync::atomic::Ordering::Relaxed) > 0);
+    let (_, output) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    assert!(output.texts().iter().any(|text| text.contains("after")));
+    for _ in 0..20 {
+        rig.frame(&source, &mut state, vec![]);
+    }
+    let (_, output) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    assert!(!output.repaint_delay().is_zero());
+}
+
 impl BulkFixture {
     fn new(n: usize) -> Self {
         Self {
