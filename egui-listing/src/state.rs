@@ -163,6 +163,12 @@ pub struct LineCache {
     pub addr_galleys: Vec<Option<Arc<Galley>>>,
     pub bytes_galleys: Vec<Option<Arc<Galley>>>,
     pub keys: Vec<GalleyKeys>,
+    /// Содержимое хэшируется при сборке; стиль комбинируется отдельно.
+    pub(crate) content_keys: Vec<GalleyKeys>,
+    pub(crate) addr_chars: Vec<usize>,
+    /// Ревизия данных строки для LineContext: не зависит от раскраски.
+    pub(crate) line_revisions: Vec<u64>,
+    next_line_revision: u64,
     /// Слот содержит актуальную строку. Сбрасывается при смене версии
     /// источника/конфига и у слотов, въехавших в окно при прокрутке.
     filled: Vec<bool>,
@@ -192,6 +198,7 @@ pub struct LineCache {
     pub tag_galleys: Vec<Option<Arc<Galley>>>,
     /// Отпечатки, по которым инвалидируется `tag_galleys`.
     pub tag_galley_keys: Vec<u64>,
+    pub(crate) tag_content_keys: Vec<u64>,
 }
 
 impl std::fmt::Debug for LineCache {
@@ -211,7 +218,31 @@ impl LineCache {
     /// видимое окно. Всё сбрасывается, когда меняется `version` источника
     /// или раскладка (`cfg`). `SmallVec`/`String` внутри сохраняют ёмкость
     /// между кадрами — слоты переставляются вращением, а не пересозданием.
+    /// Публичные поля можно менять напрямую: этот публичный вызов заново
+    /// вычисляет отпечатки всех слотов. Виджет использует внутренний путь
+    /// с контролируемыми изменениями и вычислением только при сборке.
     pub fn rebuild(
+        &mut self,
+        src: &dyn ListingSource,
+        range: Range<usize>,
+        cfg: &ListingConfig,
+        version: u64,
+        code_width_chars: usize,
+    ) {
+        self.rebuild_trusted(src, range, cfg, version, code_width_chars);
+        // Поля LineCache публичны: внешний пользователь мог изменить их
+        // напрямую. Публичный путь обновляет отпечатки без доверия к filled.
+        for k in 0..self.len() {
+            self.refresh_content(k);
+            self.bump_line_revision(k);
+            self.tag_content_keys[k] = crate::widget::tag_content_key(self.tags[k].as_ref());
+        }
+        self.tag_keys.fill(0);
+    }
+
+    /// Внутренний кэш ListingState недоступен потребителю; его содержимое
+    /// меняется только здесь. На этом пути idle не хэширует тексты заново.
+    pub(crate) fn rebuild_trusted(
         &mut self,
         src: &dyn ListingSource,
         range: Range<usize>,
@@ -230,10 +261,14 @@ impl LineCache {
         realign(&mut self.addr_galleys, shift, n);
         realign(&mut self.bytes_galleys, shift, n);
         realign(&mut self.keys, shift, n);
+        realign(&mut self.content_keys, shift, n);
+        realign(&mut self.addr_chars, shift, n);
+        realign(&mut self.line_revisions, shift, n);
         realign(&mut self.tags, shift, n);
         realign(&mut self.tag_keys, shift, n);
         realign(&mut self.tag_galleys, shift, n);
         realign(&mut self.tag_galley_keys, shift, n);
+        realign(&mut self.tag_content_keys, shift, n);
         realign(&mut self.filled, shift, n);
         realign(&mut self.row_spans, shift, n);
         rotate_keep(&mut self.lines, shift, n);
@@ -260,6 +295,8 @@ impl LineCache {
                     compose_code(&self.lines[k], cfg, &mut self.codes[k]);
                     self.row_spans[k] =
                         wrap_for_layout(&self.lines[k], cfg, code_width_chars, &mut self.codes[k]);
+                    self.content_keys[k][0] =
+                        crate::widget::code_content_key(&self.codes[k], &self.lines[k]);
                 }
             }
         }
@@ -281,6 +318,8 @@ impl LineCache {
             }
             format_bytes(&line.bytes, cfg.bytes_max, &mut self.bytes[k]);
             self.filled[k] = true;
+            self.refresh_content(k);
+            self.bump_line_revision(k);
         }
 
         self.row_extra.clear();
@@ -291,6 +330,31 @@ impl LineCache {
             extra = extra.saturating_add(s.saturating_sub(1));
             self.row_extra.push(extra);
         }
+    }
+
+    fn refresh_content(&mut self, k: usize) {
+        self.content_keys[k] = [
+            crate::widget::code_content_key(&self.codes[k], &self.lines[k]),
+            crate::widget::text_content_key(&self.addrs[k]),
+            crate::widget::text_content_key(&self.bytes[k]),
+        ];
+        self.addr_chars[k] = self.addrs[k].chars().count();
+        // Ключи могли быть сброшены до сборки новой пустой строки.
+        // Sentinel 0 не должен оставлять старую ненулевую галлею.
+        if self.content_keys[k][0] == 0 {
+            self.galleys[k] = None;
+        }
+        if self.content_keys[k][1] == 0 {
+            self.addr_galleys[k] = None;
+        }
+        if self.content_keys[k][2] == 0 {
+            self.bytes_galleys[k] = None;
+        }
+    }
+
+    fn bump_line_revision(&mut self, k: usize) {
+        self.next_line_revision = self.next_line_revision.wrapping_add(1).max(1);
+        self.line_revisions[k] = self.next_line_revision;
     }
 
     /// Сколько «лишних» визуальных строк (сверх одной на строку) лежит
@@ -336,7 +400,6 @@ impl LineCache {
     /// смене источника или версии честнее перестроить всё).
     pub fn invalidate_galleys(&mut self) {
         self.keys.fill([0; 3]);
-        self.tag_keys.fill(0);
         self.tag_galley_keys.fill(0);
     }
 
@@ -345,6 +408,7 @@ impl LineCache {
     pub fn invalidate_lines(&mut self) {
         self.filled.fill(false);
         self.version = None;
+        self.tag_keys.fill(0);
     }
 
     #[must_use]
@@ -551,6 +615,8 @@ pub(crate) struct StickyScratch {
     pub source_key: Option<(u64, usize)>,
     /// Сборка текста независима от темы, шрифта, DPI и атласа галлей.
     pub compose_key: Option<u64>,
+    pub content_keys: GalleyKeys,
+    pub addr_chars: usize,
     pub line: Line,
     pub code: CodeText,
     pub addr: String,
@@ -1068,6 +1134,98 @@ impl ListingState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_content_survives_idle_and_slot_moves_and_matches_fresh_wrap() {
+        struct Source(std::cell::Cell<usize>);
+        impl ListingSource for Source {
+            fn version(&self) -> u64 {
+                0
+            }
+            fn line_count(&self) -> usize {
+                10
+            }
+            fn find_by_address(&self, _: u64) -> Option<usize> {
+                None
+            }
+            fn build_line(&self, index: usize, out: &mut crate::LineBuilder<'_>) {
+                self.0.set(self.0.get() + 1);
+                out.address(index as u64)
+                    .kind(crate::LineKind::Comment)
+                    .comment(&format!("{index}: alpha beta gamma delta epsilon zeta"));
+            }
+        }
+        let source = Source(std::cell::Cell::new(0));
+        let cfg = ListingConfig {
+            wrap_comments: true,
+            ..Default::default()
+        };
+        let mut cache = LineCache::default();
+        cache.rebuild_trusted(&source, 0..4, &cfg, 0, 80);
+        let original = cache.content_keys.clone();
+        let revisions = cache.line_revisions.clone();
+        crate::widget::take_content_hash_calls();
+        cache.rebuild_trusted(&source, 0..4, &cfg, 0, 80);
+        assert_eq!(
+            crate::widget::take_content_hash_calls(),
+            0,
+            "idle не хэширует содержимое"
+        );
+        assert_eq!(source.0.get(), 4);
+        cache.rebuild_trusted(&source, 1..5, &cfg, 0, 80);
+        assert_eq!(&cache.content_keys[..3], &original[1..]);
+        assert_eq!(&cache.line_revisions[..3], &revisions[1..]);
+        assert_eq!(source.0.get(), 5);
+        let shifted_revisions = cache.line_revisions.clone();
+        cache.rebuild_trusted(&source, 1..5, &cfg, 0, 12);
+        assert_eq!(
+            cache.line_revisions, shifted_revisions,
+            "wrap не меняет LineContext"
+        );
+        assert_eq!(source.0.get(), 5);
+        let mut oracle = LineCache::default();
+        oracle.rebuild_trusted(&source, 1..5, &cfg, 0, 12);
+        assert_eq!(cache.content_keys, oracle.content_keys);
+        assert_eq!(cache.addr_chars, oracle.addr_chars);
+        assert_eq!(cache.codes, oracle.codes);
+        let retained = cache.content_keys[0];
+        let retained_revision = cache.line_revisions[0];
+        cache.rebuild_trusted(&source, 0..4, &cfg, 0, 12);
+        assert_eq!(cache.content_keys[1], retained);
+        assert_eq!(cache.line_revisions[1], retained_revision);
+    }
+
+    #[test]
+    fn public_cache_rebuild_refreshes_directly_mutated_content_without_source_call() {
+        struct Source(std::cell::Cell<usize>);
+        impl ListingSource for Source {
+            fn version(&self) -> u64 {
+                1
+            }
+            fn line_count(&self) -> usize {
+                1
+            }
+            fn find_by_address(&self, _: u64) -> Option<usize> {
+                None
+            }
+            fn build_line(&self, _: usize, out: &mut crate::LineBuilder<'_>) {
+                self.0.set(self.0.get() + 1);
+                out.mnemonic("ret");
+            }
+        }
+        let source = Source(std::cell::Cell::new(0));
+        let cfg = ListingConfig::default();
+        let mut cache = LineCache::default();
+        cache.rebuild(&source, 0..1, &cfg, 1, 80);
+        let before = cache.content_keys[0];
+        cache.lines[0].mnemonic.as_mut().unwrap().color = Some(egui::Color32::RED);
+        cache.addrs[0] = "ЖЖ".to_owned();
+        cache.rebuild(&source, 0..1, &cfg, 1, 80);
+        assert_ne!(cache.content_keys[0][0], before[0]);
+        assert_ne!(cache.content_keys[0][1], before[1]);
+        assert_eq!(cache.addr_chars[0], 2);
+        assert_eq!(source.0.get(), 1);
+    }
 
     #[test]
     fn public_cache_normalizes_layout_limits_before_keying() {

@@ -4579,6 +4579,162 @@ fn sticky_content_cache_survives_idle_style_layout_and_resets_for_source_identit
     );
 }
 
+struct ContentKeySource {
+    version: u64,
+    empty: bool,
+    kind: LineKind,
+    class: egui_listing::TokenClass,
+    editable: egui_listing::EditableRole,
+    color: Option<egui::Color32>,
+    dim: bool,
+    text: String,
+    tag: egui_listing::LineTag,
+}
+
+impl ListingSource for ContentKeySource {
+    fn line_count(&self) -> usize {
+        200
+    }
+    fn version(&self) -> u64 {
+        self.version
+    }
+    fn find_by_address(&self, addr: u64) -> Option<usize> {
+        usize::try_from(addr.checked_sub(0x4000)? / 4)
+            .ok()
+            .filter(|&i| i < 200)
+    }
+    fn build_line(&self, i: usize, out: &mut LineBuilder<'_>) {
+        if self.empty {
+            out.kind(LineKind::Blank);
+            return;
+        }
+        out.address(0x4000 + i as u64 * 4)
+            .bytes(&[0xAA])
+            .kind(self.kind);
+        if self.dim {
+            out.dim();
+        }
+        let mut token = egui_listing::Token::new(&self.text, self.class);
+        token.editable = self.editable;
+        token.color = self.color;
+        out.token(token);
+    }
+    fn line_tag(&self, _: &egui_listing::LineContext<'_>) -> Option<egui_listing::LineTag> {
+        (!self.empty).then(|| self.tag.clone())
+    }
+}
+
+#[test]
+fn cached_content_keys_keep_idle_galleys_and_refresh_same_text_metadata() {
+    use egui_listing::{EditableRole, TagKind, TokenClass};
+    let mut rig = Rig::new(Vec2::new(900.0, 300.0));
+    rig.cfg.sticky_header = false;
+    let mut source = ContentKeySource {
+        version: 0,
+        empty: false,
+        kind: LineKind::FunctionHeader,
+        class: TokenClass::Symbol,
+        editable: EditableRole::Label,
+        color: None,
+        dim: false,
+        text: "Ж длинный неизменный символ ".repeat(128),
+        tag: egui_listing::LineTag {
+            text: "KEY_TAG".into(),
+            kind: TagKind::Info,
+        },
+    };
+    let mut state = ListingState::new();
+    let code_galley = |rig: &Rig, source: &ContentKeySource, state: &mut ListingState| {
+        let (_, galleys) = rig.frame_galleys(source, state, vec![]);
+        galleys
+            .into_iter()
+            .find(|(_, galley)| galley.text() == source.text)
+            .unwrap()
+            .1
+    };
+    for _ in 0..4 {
+        rig.frame(&source, &mut state, vec![]);
+    }
+    let old = code_galley(&rig, &source, &mut state);
+    for _ in 0..8 {
+        assert!(std::sync::Arc::ptr_eq(
+            &old,
+            &code_galley(&rig, &source, &mut state)
+        ));
+    }
+    assert_eq!(old.job.sections[0].format.color, rig.theme.function);
+    assert!(old.job.sections[0].format.underline.width > 0.0);
+    source.editable = EditableRole::None;
+    source.version += 1;
+    let new = code_galley(&rig, &source, &mut state);
+    assert_eq!(new.job.sections[0].format.underline.width, 0.0);
+    source.kind = LineKind::Instruction;
+    source.class = TokenClass::Register;
+    source.version += 1;
+    assert_eq!(
+        code_galley(&rig, &source, &mut state).job.sections[0]
+            .format
+            .color,
+        rig.theme.register
+    );
+    source.color = Some(egui::Color32::from_rgb(27, 199, 73));
+    source.version += 1;
+    assert_eq!(
+        code_galley(&rig, &source, &mut state).job.sections[0]
+            .format
+            .color,
+        source.color.unwrap()
+    );
+    source.dim = true;
+    // Тег рисуется только при свободном месте после кода.
+    source.text = "META_SYMBOL".into();
+    source.tag.kind = TagKind::Warning;
+    source.version += 1;
+    let dim = code_galley(&rig, &source, &mut state);
+    assert_ne!(dim.job.sections[0].format.color, source.color.unwrap());
+    let (_, galleys) = rig.frame_galleys(&source, &mut state, vec![]);
+    let tag = galleys
+        .iter()
+        .find(|(_, galley)| galley.text() == "KEY_TAG")
+        .unwrap();
+    assert_eq!(tag.1.job.sections[0].format.color, rig.theme.tag_warning);
+    rig.theme.dim_mix = 0.8;
+    assert_ne!(
+        code_galley(&rig, &source, &mut state).job.sections[0]
+            .format
+            .color,
+        dim.job.sections[0].format.color
+    );
+    rig.theme.tag_warning = egui::Color32::from_rgb(181, 23, 143);
+    let (_, galleys) = rig.frame_galleys(&source, &mut state, vec![]);
+    assert_eq!(
+        galleys
+            .iter()
+            .find(|(_, galley)| galley.text() == "KEY_TAG")
+            .unwrap()
+            .1
+            .job
+            .sections[0]
+            .format
+            .color,
+        rig.theme.tag_warning
+    );
+    state.scroll_row = 30.0;
+    code_galley(&rig, &source, &mut state);
+    source.text = "REPLACEMENT_TEXT".into();
+    source.version += 1;
+    assert_eq!(code_galley(&rig, &source, &mut state).text(), source.text);
+    source.empty = true;
+    source.version += 1;
+    let (_, galleys) = rig.frame_galleys(&source, &mut state, vec![]);
+    for (_, galley) in galleys {
+        assert!(!galley.text().contains("REPLACEMENT_TEXT"));
+        assert!(!galley.text().contains("KEY_TAG"));
+        assert!(!galley.text().starts_with("0x"));
+        assert_ne!(galley.text(), "AA");
+    }
+}
+
 // ─── Огромные документы: геометрия не зависит от длины ────────────────
 
 /// Адреса, нарисованные в колонке адреса (`AddrFormat::Compact`), по Y

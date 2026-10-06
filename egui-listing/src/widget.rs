@@ -318,6 +318,7 @@ pub fn listing(
     // ── (2) Смена версии источника: перенос курсора/прокрутки по адресам.
     let ver = source.version();
     if state.seen_version != Some(ver) {
+        state.semantic_gen = state.semantic_gen.wrapping_add(1);
         if state.seen_version.is_some() {
             on_version_bump(source, state, n, &mut events);
         }
@@ -428,7 +429,7 @@ pub fn listing(
 
     // ── (6) Кэш строк + галлеи. ─────────────────────────────────────────
     update_stripe_base(state, range.first);
-    state.cache.rebuild(
+    state.cache.rebuild_trusted(
         source,
         range.first..range.last,
         cfg,
@@ -460,7 +461,7 @@ pub fn listing(
         let width = g.code_width_chars;
         finalize_address_columns(&mut g, state);
         if cfg.wrap_comments && width != g.code_width_chars {
-            state.cache.rebuild(
+            state.cache.rebuild_trusted(
                 source,
                 range.first..range.last,
                 cfg,
@@ -473,7 +474,7 @@ pub fn listing(
         // исчезновение полосы могло бы снова поменять wrap и вернуть её.
         if max_scroll_row > 0.0 && !g.need_bar {
             update_scrollbar_space(&mut g, outer_rect, true);
-            state.cache.rebuild(
+            state.cache.rebuild_trusted(
                 source,
                 range.first..range.last,
                 cfg,
@@ -502,7 +503,7 @@ pub fn listing(
         }
         update_stripe_base(state, next_range.first);
         range = next_range;
-        state.cache.rebuild(
+        state.cache.rebuild_trusted(
             source,
             range.first..range.last,
             cfg,
@@ -520,7 +521,7 @@ pub fn listing(
             g.code_width_chars = width;
             state
                 .cache
-                .rebuild(source, range.first..range.last, cfg, ver, width);
+                .rebuild_trusted(source, range.first..range.last, cfg, ver, width);
             max_scroll_row = self::max_scroll_row(source, cfg, &g, state, n, ver);
             apply_frame_scroll(
                 source,
@@ -541,7 +542,7 @@ pub fn listing(
             range = next_range;
             state
                 .cache
-                .rebuild(source, range.first..range.last, cfg, ver, width);
+                .rebuild_trusted(source, range.first..range.last, cfg, ver, width);
             prepare_sticky(
                 &painter,
                 &g,
@@ -1005,15 +1006,23 @@ fn galley_fingerprint(
 /// и раскрашиваться по-разному) + отпечаток. Без явного цвета в ключе
 /// смена одного `Token::color` оставляла старую галлею (sticky header
 /// переживает и смену версии).
-fn code_key(code: &CodeText, line: &Line, fingerprint: u64) -> u64 {
+pub(crate) fn code_content_key(code: &CodeText, line: &Line) -> u64 {
+    #[cfg(test)]
+    CONTENT_HASH_CALLS.with(|calls| calls.set(calls.get() + 1));
+    if code.text.is_empty() {
+        return 0;
+    }
     use std::hash::{BuildHasher, Hash, Hasher};
     let mut h = foldhash::fast::FixedState::with_seed(0xC0DE).build_hasher();
-    fingerprint.hash(&mut h);
     (line.kind as u8).hash(&mut h);
     line.dim.hash(&mut h);
     code.text.hash(&mut h);
     for sp in &code.spans {
         sp.start.hash(&mut h);
+        sp.end.hash(&mut h);
+        sp.byte_start.hash(&mut h);
+        sp.byte_end.hash(&mut h);
+        sp.token.hash(&mut h);
         if let Some(t) = code.token(line, sp.token) {
             (t.class as u8).hash(&mut h);
             t.editable.hash(&mut h);
@@ -1024,15 +1033,51 @@ fn code_key(code: &CodeText, line: &Line, fingerprint: u64) -> u64 {
     h.finish().max(1)
 }
 
-fn text_key(text: &str, fingerprint: u64) -> u64 {
-    use std::hash::{BuildHasher, Hash, Hasher};
+pub(crate) fn text_content_key(text: &str) -> u64 {
+    #[cfg(test)]
+    CONTENT_HASH_CALLS.with(|calls| calls.set(calls.get() + 1));
+    use std::hash::BuildHasher;
     if text.is_empty() {
         return 0;
     }
-    let mut h = foldhash::fast::FixedState::with_seed(0x7E47).build_hasher();
+    foldhash::fast::FixedState::with_seed(0x7E47)
+        .hash_one(text)
+        .max(1)
+}
+
+/// Нулевое содержимое остается пустым при любом стиле.
+fn styled_key(content: u64, fingerprint: u64) -> u64 {
+    use std::hash::{BuildHasher, Hash, Hasher};
+    if content == 0 {
+        return 0;
+    }
+    let mut h = foldhash::fast::FixedState::with_seed(0x57A1).build_hasher();
+    content.hash(&mut h);
     fingerprint.hash(&mut h);
-    text.hash(&mut h);
     h.finish().max(1)
+}
+
+pub(crate) fn tag_content_key(tag: Option<&crate::types::LineTag>) -> u64 {
+    #[cfg(test)]
+    CONTENT_HASH_CALLS.with(|calls| calls.set(calls.get() + 1));
+    use std::hash::{BuildHasher, Hash, Hasher};
+    let Some(tag) = tag else {
+        return 0;
+    };
+    let mut h = foldhash::fast::FixedState::with_seed(0xA6C).build_hasher();
+    (tag.kind as u8).hash(&mut h);
+    tag.text.hash(&mut h);
+    h.finish().max(1)
+}
+
+#[cfg(test)]
+thread_local! {
+    static CONTENT_HASH_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn take_content_hash_calls() -> usize {
+    CONTENT_HASH_CALLS.with(|calls| calls.replace(0))
 }
 
 // ─── Геометрия ────────────────────────────────────────────────────────
@@ -1591,7 +1636,7 @@ fn build_address_galleys(
         } else {
             fingerprint
         };
-        let key = text_key(&cache.addrs[k], fp);
+        let key = styled_key(cache.content_keys[k][1], fp);
         if key != cache.keys[k][1] {
             let c = crate::color::dim_color(theme.addr, line, theme);
             cache.addr_galleys[k] = (key != 0)
@@ -1604,8 +1649,8 @@ fn build_address_galleys(
 /// Обновить только горизонтальные колонки после получения свежих адресов.
 /// Origin, прокрутка и вертикальная геометрия остаются прежними.
 fn finalize_address_columns(g: &mut Geometry, state: &mut ListingState) {
-    for (text, galley) in state.cache.addrs.iter().zip(&state.cache.addr_galleys) {
-        state.addr_chars_hwm = state.addr_chars_hwm.max(text.chars().count());
+    for (chars, galley) in state.cache.addr_chars.iter().zip(&state.cache.addr_galleys) {
+        state.addr_chars_hwm = state.addr_chars_hwm.max(*chars);
         if let Some(galley) = galley {
             state.addr_width_hwm = state.addr_width_hwm.max(galley.rect.width());
         }
@@ -1613,7 +1658,7 @@ fn finalize_address_columns(g: &mut Geometry, state: &mut ListingState) {
     if state.sticky_line.is_some()
         && let Some(scratch) = state.sticky_scratch.as_ref()
     {
-        state.addr_chars_hwm = state.addr_chars_hwm.max(scratch.addr.chars().count());
+        state.addr_chars_hwm = state.addr_chars_hwm.max(scratch.addr_chars);
         if let Some(galley) = scratch.addr_galley.as_ref() {
             state.addr_width_hwm = state.addr_width_hwm.max(galley.rect.width());
         }
@@ -1654,13 +1699,10 @@ fn build_galleys(
             fingerprint
         };
         let want: GalleyKeys = [
-            if code.text.is_empty() {
-                0
-            } else {
-                code_key(code, line, fingerprint)
-            },
-            text_key(&cache.addrs[k], fp),
-            text_key(&cache.bytes[k], fp),
+            styled_key(cache.content_keys[k][0], fingerprint),
+            // Адресная галлея и ее ключ уже согласованы до колонок.
+            cache.keys[k][1],
+            styled_key(cache.content_keys[k][2], fp),
         ];
         let have = cache.keys[k];
         // Раскраска (в т.ч. lookup мнемоники в `knowledge`) — только при
@@ -1669,11 +1711,6 @@ fn build_galleys(
             cache.galleys[k] = (want[0] != 0).then(|| {
                 painter.layout_job(code_layout_job(code, line, &g.font, theme, cfg, g.row_h))
             });
-        }
-        if want[1] != have[1] {
-            let c = crate::color::dim_color(theme.addr, line, theme);
-            cache.addr_galleys[k] = (want[1] != 0)
-                .then(|| painter.layout_no_wrap(cache.addrs[k].clone(), g.font.clone(), c));
         }
         if want[2] != have[2] {
             let c = crate::color::dim_color(theme.bytes, line, theme);
@@ -1698,20 +1735,13 @@ fn build_tag_galleys(
     state: &mut ListingState,
     fingerprint: u64,
 ) {
-    use std::hash::{BuildHasher, Hash, Hasher};
     let n = state.cache.len();
     if state.cache.tag_galleys.len() != n {
         state.cache.tag_galleys.resize_with(n, || None);
         state.cache.tag_galley_keys.resize(n, 0);
     }
     for k in 0..n {
-        let want = state.cache.tags[k].as_ref().map_or(0u64, |t| {
-            let mut h = foldhash::fast::FixedState::with_seed(0xA6C).build_hasher();
-            fingerprint.hash(&mut h);
-            (t.kind as u8).hash(&mut h);
-            t.text.hash(&mut h);
-            h.finish().max(1)
-        });
+        let want = styled_key(state.cache.tag_content_keys[k], fingerprint);
         if state.cache.tag_galley_keys[k] == want {
             continue;
         }
@@ -1738,26 +1768,24 @@ fn build_tag_galleys(
     }
 }
 
-/// Inlay-теги видимых строк: источник, затем `knowledge`. Ключ — коды
-/// трёх соседних строк и поколение семантического конфига (язык, ABI):
+/// Inlay-теги видимых строк: источник, затем `knowledge`. Ключ — ревизии
+/// трёх соседних строк, их индексы, версия и семантический конфиг (язык, ABI):
 /// тег пересчитывается только при их смене (смена версии сбрасывает
 /// ключи целиком).
 fn compute_tags(source: &dyn ListingSource, cfg: &ListingConfig, state: &mut ListingState) {
     let n = state.cache.len();
     let semantic = state.semantic_gen;
     for k in 0..n {
-        let keys = &state.cache.keys;
+        let revisions = &state.cache.line_revisions;
         let key = {
             use std::hash::{BuildHasher, Hash, Hasher};
             let mut h = foldhash::fast::FixedState::with_seed(0x7A6).build_hasher();
             semantic.hash(&mut h);
-            if k > 0 {
-                keys[k - 1][0].hash(&mut h);
-            }
-            keys[k][0].hash(&mut h);
-            if k + 1 < n {
-                keys[k + 1][0].hash(&mut h);
-            }
+            (state.cache.first + k).hash(&mut h);
+            state.seen_version.hash(&mut h);
+            k.checked_sub(1).map(|prev| revisions[prev]).hash(&mut h);
+            revisions[k].hash(&mut h);
+            revisions.get(k + 1).hash(&mut h);
             h.finish().max(1)
         };
         if state.cache.tag_keys[k] == key {
@@ -1783,6 +1811,10 @@ fn compute_tags(source: &dyn ListingSource, cfg: &ListingConfig, state: &mut Lis
             tag
         };
         state.cache.tags[k] = tag;
+        state.cache.tag_content_keys[k] = tag_content_key(state.cache.tags[k].as_ref());
+        if state.cache.tags[k].is_none() {
+            state.cache.tag_galleys[k] = None;
+        }
         state.cache.tag_keys[k] = key;
     }
 }
@@ -1834,6 +1866,12 @@ fn prepare_sticky(
         }
         crate::compose::format_bytes(&scratch.line.bytes, cfg.bytes_max, &mut scratch.bytes);
         scratch.compose_key = Some(compose_key);
+        scratch.content_keys = [
+            code_content_key(&scratch.code, &scratch.line),
+            text_content_key(&scratch.addr),
+            text_content_key(&scratch.bytes),
+        ];
+        scratch.addr_chars = scratch.addr.chars().count();
         // После инвалидирования ключ 0 мог уже стоять у старой галлеи;
         // пустая новая колонка должна убрать и саму галлею.
         if scratch.code.text.is_empty() {
@@ -1853,13 +1891,9 @@ fn prepare_sticky(
         fingerprint
     };
     let want: GalleyKeys = [
-        if scratch.code.text.is_empty() {
-            0
-        } else {
-            code_key(&scratch.code, &scratch.line, fingerprint)
-        },
-        text_key(&scratch.addr, column_fingerprint),
-        text_key(&scratch.bytes, column_fingerprint),
+        styled_key(scratch.content_keys[0], fingerprint),
+        styled_key(scratch.content_keys[1], column_fingerprint),
+        styled_key(scratch.content_keys[2], column_fingerprint),
     ];
     if want[0] != scratch.keys[0] {
         scratch.galley = (want[0] != 0).then(|| {
@@ -2583,6 +2617,228 @@ fn draw_progress(
 mod tests {
     use super::*;
     use crate::builder::LineBuilder;
+
+    #[test]
+    fn tag_context_tracks_source_index_neighbors_and_semantics_but_not_style() {
+        struct Source {
+            version: std::cell::Cell<u64>,
+            calls: std::cell::Cell<usize>,
+        }
+        impl ListingSource for Source {
+            fn version(&self) -> u64 {
+                self.version.get()
+            }
+            fn line_count(&self) -> usize {
+                10
+            }
+            fn find_by_address(&self, _: u64) -> Option<usize> {
+                None
+            }
+            fn build_line(&self, index: usize, out: &mut LineBuilder<'_>) {
+                out.address(index as u64).mnemonic("ret");
+            }
+            fn line_tag(&self, context: &LineContext<'_>) -> Option<crate::LineTag> {
+                self.calls.set(self.calls.get() + 1);
+                Some(crate::LineTag {
+                    kind: TagKind::Info,
+                    text: format!(
+                        "v{} index{} prev{:?} next{:?}",
+                        self.version(),
+                        context.index,
+                        context.prev.and_then(|line| line.address),
+                        context.next.and_then(|line| line.address)
+                    )
+                    .into(),
+                })
+            }
+        }
+        let source = Source {
+            version: std::cell::Cell::new(0),
+            calls: std::cell::Cell::new(0),
+        };
+        let cfg = ListingConfig::default();
+        let mut state = ListingState::new();
+        state.seen_version = Some(0);
+        state.cache.rebuild_trusted(&source, 0..3, &cfg, 0, 80);
+        compute_tags(&source, &cfg, &mut state);
+        assert_eq!(
+            state.cache.tags[1].as_ref().unwrap().text,
+            "v0 index1 prevSome(0) nextSome(2)"
+        );
+        assert_eq!(source.calls.get(), 3);
+        state.cache.invalidate_galleys();
+        take_content_hash_calls();
+        compute_tags(&source, &cfg, &mut state);
+        assert_eq!(source.calls.get(), 3, "оформление не меняет LineContext");
+        assert_eq!(take_content_hash_calls(), 0);
+        state.cache.rebuild_trusted(&source, 1..4, &cfg, 0, 80);
+        compute_tags(&source, &cfg, &mut state);
+        assert_eq!(
+            state.cache.tags[0].as_ref().unwrap().text,
+            "v0 index1 prevNone nextSome(2)"
+        );
+        source.version.set(1);
+        state.seen_version = Some(1);
+        state.semantic_gen += 1;
+        state.cache.rebuild_trusted(&source, 1..4, &cfg, 1, 80);
+        compute_tags(&source, &cfg, &mut state);
+        assert_eq!(
+            state.cache.tags[0].as_ref().unwrap().text,
+            "v1 index1 prevNone nextSome(2)"
+        );
+        let before = source.calls.get();
+        state.semantic_gen += 1;
+        compute_tags(&source, &cfg, &mut state);
+        assert_eq!(
+            source.calls.get(),
+            before + 3,
+            "семантический конфиг вызывает hook при прежнем тексте"
+        );
+    }
+
+    /// Прежний полный ключ: oracle классов эквивалентности, а не
+    /// обещание сохранить конкретные численные значения внутренних хэшей.
+    fn full_code_key(code: &CodeText, line: &Line, style: u64) -> u64 {
+        use std::hash::{BuildHasher, Hash, Hasher};
+        if code.text.is_empty() {
+            return 0;
+        }
+        let mut h = foldhash::fast::FixedState::with_seed(0xC0DE).build_hasher();
+        style.hash(&mut h);
+        (line.kind as u8).hash(&mut h);
+        line.dim.hash(&mut h);
+        code.text.hash(&mut h);
+        for span in &code.spans {
+            span.start.hash(&mut h);
+            if let Some(token) = code.token(line, span.token) {
+                (token.class as u8).hash(&mut h);
+                token.editable.hash(&mut h);
+                token.color.map(|color| color.to_array()).hash(&mut h);
+            }
+        }
+        h.finish().max(1)
+    }
+
+    #[test]
+    fn split_keys_match_full_hash_identity_oracle_for_rendered_metadata_and_style() {
+        let cfg = ListingConfig::default();
+        let mut base = Line::default();
+        LineBuilder::new(&mut base)
+            .mnemonic("mov")
+            .register("Ж")
+            .comment("long text");
+        let mut variants = vec![base.clone(), base.clone()];
+        let mut altered = base.clone();
+        altered.dim = true;
+        variants.push(altered);
+        let mut altered = base.clone();
+        altered.kind = crate::LineKind::FunctionHeader;
+        variants.push(altered);
+        let mut altered = base.clone();
+        altered.operands[0].class = crate::TokenClass::Symbol;
+        variants.push(altered);
+        let mut altered = base.clone();
+        altered.operands[0].editable = crate::EditableRole::Label;
+        variants.push(altered);
+        let mut altered = base.clone();
+        altered.operands[0].color = Some(Color32::RED);
+        variants.push(altered);
+        let mut altered = base.clone();
+        altered.operands[0].text = "Ω".into();
+        variants.push(altered);
+        variants.push(Line::default());
+        let mut full = Vec::new();
+        let mut split = Vec::new();
+        for line in &variants {
+            let mut code = CodeText::default();
+            crate::compose::compose_code(line, &cfg, &mut code);
+            let content = code_content_key(&code, line);
+            for style in [0, 1, u64::MAX] {
+                full.push(full_code_key(&code, line, style));
+                split.push(styled_key(content, style));
+            }
+        }
+        for i in 0..full.len() {
+            for j in 0..full.len() {
+                assert_eq!(full[i] == full[j], split[i] == split[j], "identity {i}/{j}");
+            }
+        }
+        let mut code = CodeText::default();
+        crate::compose::compose_code(&base, &cfg, &mut code);
+        let before = code_content_key(&code, &base);
+        code.spans[0].byte_end -= 1;
+        assert_ne!(
+            code_content_key(&code, &base),
+            before,
+            "границы секций участвуют в ключе"
+        );
+        assert_eq!(styled_key(text_content_key(""), u64::MAX), 0);
+        assert_eq!(styled_key(tag_content_key(None), u64::MAX), 0);
+        assert_ne!(
+            styled_key(text_content_key("Ж"), 1),
+            styled_key(text_content_key("Ж"), 2)
+        );
+    }
+
+    #[test]
+    fn sticky_idle_and_style_changes_do_not_hash_content_or_build_source() {
+        struct Source(std::cell::Cell<usize>);
+        impl ListingSource for Source {
+            fn version(&self) -> u64 {
+                0
+            }
+            fn line_count(&self) -> usize {
+                10
+            }
+            fn find_by_address(&self, _: u64) -> Option<usize> {
+                None
+            }
+            fn function_header_line(&self, _: usize) -> Option<usize> {
+                Some(0)
+            }
+            fn build_line(&self, _: usize, out: &mut LineBuilder<'_>) {
+                self.0.set(self.0.get() + 1);
+                out.address(0)
+                    .bytes(&[255])
+                    .mnemonic("ret")
+                    .comment(&"Ж".repeat(100));
+            }
+        }
+        let source = Source(std::cell::Cell::new(0));
+        let cfg = ListingConfig::default();
+        let theme = ListingTheme::default();
+        let mut state = ListingState::new();
+        let rig = egui_test_rig::Rig::new([400.0, 400.0]);
+        rig.frame(vec![], |ui| {
+            prepare_sticky(
+                ui.painter(),
+                &geometry(20.0),
+                &source,
+                &cfg,
+                &theme,
+                &mut state,
+                2,
+                1,
+            )
+        });
+        take_content_hash_calls();
+        for style in [1, 2, 3] {
+            rig.frame(vec![], |ui| {
+                prepare_sticky(
+                    ui.painter(),
+                    &geometry(20.0),
+                    &source,
+                    &cfg,
+                    &theme,
+                    &mut state,
+                    2,
+                    style,
+                )
+            });
+            assert_eq!(take_content_hash_calls(), 0);
+        }
+        assert_eq!(source.0.get(), 1);
+    }
 
     #[test]
     fn snap_tolerates_storage_uncertainty_without_widening_real_half_boundary() {

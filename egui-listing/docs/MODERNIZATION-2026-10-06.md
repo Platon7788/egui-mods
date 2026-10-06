@@ -48,8 +48,8 @@
 | T16 | A11 | Бюджеты и прозрачный результат copy/mark | проверено |
 | T17 | A09 | Событийное пробуждение и ограниченный progress repaint | проверено |
 | T18 | A13 | Sticky header без повторного build в покое | проверено |
-| T19 | A14 | Content keys без повторного хэширования текста | реализация |
-| T20 | A15 | Пилот локальных revisions/damage и reuse scratch | ожидает |
+| T19 | A14 | Content keys без повторного хэширования текста | проверено |
+| T20 | A15 | Пилот локальных revisions/damage и reuse scratch | реализация |
 | T21 | A12 | Packing: oracle, худший случай, кэш/алгоритм по замеру | ожидает |
 | T22 | A19 | Loading/Ready/Error/Stale для xrefs | ожидает |
 | T23 | A20 | Консервативный Unicode lexer и точные register rules | ожидает |
@@ -352,3 +352,29 @@ theme color, font/DPI/layout без build, version/header/document replacement,
 strict rustdoc прошли; общий fmt/diff и размер записаны gate helper.
 Производительность frame latency подтверждается отдельно итоговым T25 замером;
 это не утверждение о нулевых вызовах Source или нулевых allocations.
+
+### T19 — content/style/semantic identity
+
+Частные content fingerprints обновляются при source/compose/tag изменении,
+реализованы синхронные переносы слотов. Idle сочетает scalar ключ со стилем;
+адресная галлея и ключ передаются из prepass без повторного хэша. Unicode
+address char count также сохраняется. Семантический LineContext использует
+свои revisions, index, version и semantic config; смена только темы не запускает
+tag callback. Public mutable LineCache::rebuild сохраняет defensive refresh;
+trusted путь ограничен недоступным извне кешем ListingState.
+
+Oracle старого полного хэша сохранен для классов эквивалентности (численные
+значения не являются API). Проверены role/class/color/kind/dim, span boundaries,
+empty sentinel, Source version 0, сдвиги/resize wrap против свежего кеша.
+Счетчик доказывает ноль full content hashes на idle body/sticky/style пути;
+same-text semantic hook зависит от index/prev/next/version и остается свежим.
+Root UI проверяет actual colors/underline/tag/theme и Arc reuse длинного текста.
+Ревью root/listing_reviewer без остаточных блокеров; найденный stale zero-key
+body/tag переход к пустоте исправлен и проверен. Первый UI fixture не оставлял
+места тегу после длинного текста: для tag-stage используется короткий текст.
+Clippy manual_hash_one устранен hash_one, без allow.
+
+Полный pkg gate all/default/no tests/doctests/all-target Clippy -D warnings,
+strict doc/fmt/diff прошел. 117 unit + 81 UI + 2 doc all; 111 + 79 + 2
+default/no. Target 1.19 GiB + probe 1.23 GiB. Выигрыш frame latency пока
+provisional до interleaved T25; семантический revision не заменен render hash.
