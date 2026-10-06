@@ -7,6 +7,7 @@
 
 use crate::types::Mark;
 use std::collections::BTreeMap;
+use std::ops::Bound::{Excluded, Unbounded};
 
 #[derive(Clone, Debug, Default)]
 pub struct Marks {
@@ -62,7 +63,7 @@ impl Marks {
     #[must_use]
     pub fn next_after(&self, addr: u64) -> Option<u64> {
         self.map
-            .range(addr + 1..)
+            .range((Excluded(addr), Unbounded))
             .next()
             .or_else(|| self.map.iter().next())
             .map(|(a, _)| *a)
@@ -102,5 +103,32 @@ mod tests {
         assert_eq!(v, vec![0x10, 0x30]);
         assert_eq!(ms.next_after(0x10), Some(0x30));
         assert_eq!(ms.next_after(0x30), Some(0x10));
+    }
+
+    #[test]
+    fn cyclic_next_matches_sorted_oracle_at_boundaries() {
+        let cases: &[&[u64]] = &[
+            &[],
+            &[0],
+            &[u64::MAX],
+            &[0, u64::MAX],
+            &[0, 1, 42, u64::MAX],
+        ];
+        let queries = [0, 1, 2, 41, 42, 43, u64::MAX - 1, u64::MAX];
+
+        for &addresses in cases {
+            let mut ms = Marks::new();
+            for &address in addresses.iter().rev() {
+                ms.set(address, m(0, ""));
+            }
+            for addr in queries {
+                let expected = addresses
+                    .iter()
+                    .copied()
+                    .find(|&address| address > addr)
+                    .or_else(|| addresses.first().copied());
+                assert_eq!(ms.next_after(addr), expected, "{addresses:?}, addr={addr}");
+            }
+        }
     }
 }
