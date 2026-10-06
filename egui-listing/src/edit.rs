@@ -8,6 +8,7 @@
 use crate::compose::TokenRef;
 use crate::config::ListingConfig;
 use crate::events::{CommentEdit, ListingEvents, SymbolRename};
+use crate::source::ListingSource;
 use crate::state::{EditContext, ListingState};
 use crate::theme::ListingTheme;
 use crate::types::EditableRole;
@@ -15,24 +16,55 @@ use crate::widget::{COL_PAD, Geometry};
 use egui::epaint::text::cursor::CCursor;
 use egui::{CornerRadius, Id, Key, Pos2, Rect, Stroke, StrokeKind, Ui};
 
-/// Начать редактирование. Работает только для строк в кэше (курсор
-/// практически всегда видим).
+/// Единые разрешения начала сессии: используются хоткеями и меню.
+/// Проверка уже открытого черновика после смены данных/разрешений — задача T13.
+pub(crate) fn can_begin_edit(
+    source: &dyn ListingSource,
+    cfg: &ListingConfig,
+    state: &ListingState,
+    line: usize,
+    role: EditableRole,
+    token: Option<TokenRef>,
+) -> bool {
+    if !cfg.editable {
+        return false;
+    }
+    let Some((l, c, _, _)) = state.cache.get(line) else {
+        return false;
+    };
+    match role {
+        EditableRole::Comment => {
+            l.address.is_some()
+                && source.can_edit_comment(line)
+                && l.comment
+                    .as_ref()
+                    .is_none_or(|t| t.editable == EditableRole::Comment)
+        }
+        EditableRole::Label => token
+            .and_then(|tr| c.token(l, tr))
+            .is_some_and(|t| t.symbol.is_some() && t.editable == EditableRole::Label),
+        EditableRole::None => false,
+    }
+}
+
+/// Начать редактирование, повторно проверив разрешения. Работает только
+/// для строк в кэше (курсор практически всегда видим).
 pub(crate) fn begin_edit(
+    source: &dyn ListingSource,
+    cfg: &ListingConfig,
     state: &mut ListingState,
     line: usize,
     role: EditableRole,
     token: Option<TokenRef>,
 ) {
+    if !can_begin_edit(source, cfg, state, line, role, token) {
+        return;
+    }
     let Some((l, c, _, _)) = state.cache.get(line) else {
         return;
     };
     let ctx = match role {
         EditableRole::Comment => {
-            // Комментарий без адреса некуда сохранить (разделители, пустые
-            // строки) — не открываем редактор.
-            if l.address.is_none() {
-                return;
-            }
             let existing = l.comment.as_ref();
             EditContext {
                 line,

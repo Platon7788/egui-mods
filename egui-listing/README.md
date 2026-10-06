@@ -148,6 +148,7 @@ Run the demo: `cargo run -p egui-listing --example listing-demo --release`
 | `function_header_line(line)` | | sticky header |
 | `analysis_progress()` | | progress bar while analysis runs |
 | `line_mark(index)` | | gutter mark (breakpoint, coverage…) |
+| `can_edit_comment(index)` | | O(1) permission for new/existing comments; defaults to `true` for compatibility |
 | `line_tag(ctx)` | | inlay tag for a line (prev/line/next context) |
 | `hint(ctx, out)` | | tooltip lines for a hovered token/line |
 

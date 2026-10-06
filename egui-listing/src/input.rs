@@ -701,18 +701,18 @@ pub(crate) fn handle_keyboard(
     if pressed(ui, &km.back) || pressed(ui, &km.back_alt) {
         history_back(source, state, n, events);
     }
-    if cfg.editable && pressed(ui, &km.rename) {
+    if pressed(ui, &km.rename) {
         if let Some(line) = state.cursor_line() {
             let tr = hovered_symbol_token(ui, g, state, line, scroll_y)
                 .or_else(|| first_symbol_token(state, line));
             if let Some(tr) = tr {
-                crate::edit::begin_edit(state, line, EditableRole::Label, Some(tr));
+                crate::edit::begin_edit(source, cfg, state, line, EditableRole::Label, Some(tr));
             }
         }
     }
-    if cfg.editable && (pressed(ui, &km.comment) || pressed(ui, &km.comment_alt)) {
+    if pressed(ui, &km.comment) || pressed(ui, &km.comment_alt) {
         if let Some(line) = state.cursor_line() {
-            crate::edit::begin_edit(state, line, EditableRole::Comment, None);
+            crate::edit::begin_edit(source, cfg, state, line, EditableRole::Comment, None);
         }
     }
     if pressed(ui, &km.xrefs) {
@@ -754,7 +754,7 @@ fn first_symbol_token(state: &ListingState, line: usize) -> Option<TokenRef> {
     let (l, _, _, _) = state.cache.get(line)?;
     l.operands
         .iter()
-        .position(|t| t.symbol.is_some())
+        .position(|t| t.symbol.is_some() && t.editable == EditableRole::Label)
         .map(TokenRef::Operand)
 }
 

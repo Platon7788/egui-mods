@@ -34,8 +34,8 @@
 | T02 | A17 | Полное имя goto до разбора арифметики | проверено |
 | T03 | A03 | Конечный scroll_x до layout/hit-testing | проверено |
 | T04 | A01 | Ограниченный и нормализованный публичный конфиг | проверено |
-| T05 | A07 | Единая проверка разрешений редактирования | реализация |
-| T06 | A08 | Selection::None во всех путях навигации | ожидает |
+| T05 | A07 | Единая проверка разрешений редактирования | проверено |
+| T06 | A08 | Selection::None во всех путях навигации | реализация |
 | T07 | A18 | Реальные history_cap и highlight_locked | ожидает |
 | T08 | A24 | Диапазон всех видимых адресов | ожидает |
 | T09 | A16 | Корректная ширина колонок с первого кадра | ожидает |
@@ -107,3 +107,16 @@ CopyWriter отдельно ограничивают искусственный 
 Clippy all-targets во всех трех режимах, строгий package rustdoc, workspace fmt
 и diff check — passed. Дальнейший full workspace gate остается T25.
 Эти полные package-прогоны также проверяют ранее сохраненные T01–T03.
+
+### T05 — разрешения начала редактирования
+
+Общий predicate для begin/menu/hotkey проверяет global editable, token role,
+symbol/address и совместимый O(1) source hook can_edit_comment (включая &S).
+Hovered readonly не перенаправляется; fallback выбирает разрешенный символ.
+Регрессия проверяет matrix on/off, existing/new comments, readonly/mixed labels,
+заимствованный источник и фактическое наведение через shared Rig.
+Root и listing_reviewer: блокеров нет; MIGRATION дополнен по замечанию ревью.
+All/default/no-default tests и all-targets Clippy, strict rustdoc, fmt/diff прошли.
+All: 91 unit +40 integration +2 doc; default/no-default: 85 +38 +2.
+Полный lifecycle A07 закрывается вместе с T13: изменение разрешений уже открытого
+черновика здесь явно не решено. Артефакты 0.87+1.23 ГиБ, ниже лимита.

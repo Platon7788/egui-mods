@@ -564,6 +564,98 @@ fn comment_and_rename_commit_on_enter() {
 }
 
 #[test]
+fn editing_hotkeys_respect_roles_and_source_policy() {
+    use egui_listing::{EditableRole, Token, TokenClass};
+    struct PolicySource;
+    impl ListingSource for PolicySource {
+        fn line_count(&self) -> usize {
+            4
+        }
+        fn build_line(&self, i: usize, out: &mut LineBuilder<'_>) {
+            out.address(0x1000 + i as u64).mnemonic("mov");
+            match i {
+                0 => {
+                    out.token(Token::new("readonly", TokenClass::Symbol).with_symbol(SymbolId(7)));
+                }
+                1 => {
+                    out.token(Token::new("readonly", TokenClass::Symbol).with_symbol(SymbolId(7)))
+                        .space()
+                        .token(
+                            Token::new("editable", TokenClass::Symbol)
+                                .with_symbol(SymbolId(9))
+                                .with_editable(EditableRole::Label),
+                        );
+                }
+                2 => {
+                    out.line_mut().comment =
+                        Some(Token::new("readonly comment", TokenClass::Comment));
+                }
+                _ => {}
+            }
+        }
+        fn find_by_address(&self, address: u64) -> Option<usize> {
+            address
+                .checked_sub(0x1000)
+                .filter(|&i| i < 4)
+                .map(|i| i as usize)
+        }
+        fn version(&self) -> u64 {
+            1
+        }
+        fn can_edit_comment(&self, i: usize) -> bool {
+            i != 3
+        }
+    }
+    // Заимствованный источник должен сохранять политику исходного объекта.
+    let source = &PolicySource;
+    for (line, hotkey, permitted) in [
+        (0, Key::N, false),
+        (1, Key::N, true),
+        (0, Key::Semicolon, true),
+        (2, Key::Semicolon, false),
+        (3, Key::Semicolon, false),
+    ] {
+        for enabled in [false, true] {
+            let mut rig = Rig::new(Vec2::new(900.0, 400.0));
+            rig.cfg.editable = enabled;
+            let mut state = ListingState::new();
+            state.scroll_to_line(line);
+            rig.frame(&source, &mut state, vec![]);
+            rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+            let (events, _) = rig.frame(&source, &mut state, key(hotkey, Modifiers::NONE));
+            assert_eq!(
+                state.editing.is_some(),
+                enabled && permitted,
+                "line={line}, key={hotkey:?}"
+            );
+            assert!(events.symbol_renamed.is_none() && events.comment_edited.is_none());
+            if hotkey == Key::N && enabled && permitted {
+                assert_eq!(state.editing.as_ref().unwrap().symbol, Some(SymbolId(9)));
+            }
+        }
+    }
+    // Прицельное наведение на readonly не выбирает другой символ той же строки.
+    let rig = Rig::new(Vec2::new(900.0, 400.0));
+    let mut state = ListingState::new();
+    state.scroll_to_line(1);
+    rig.frame(&source, &mut state, vec![]);
+    let pointer = hover_token_on_line(
+        &rig,
+        &source,
+        &mut state,
+        1.5 * rig.cfg.row_height(rig.cfg.font_size),
+        |(line, token)| line == 1 && token == egui_listing::TokenRef::Operand(0),
+    );
+    rig.frame(&source, &mut state, vec![Event::PointerMoved(pointer)]);
+    rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+    rig.frame(&source, &mut state, key(Key::N, Modifiers::NONE));
+    assert!(
+        state.editing.is_none(),
+        "hover readonly не перенаправляет rename"
+    );
+}
+
+#[test]
 fn hotkeys_survive_panel_click_and_toolbar_focus() {
     let src = Fake::new(1000, 0x1000);
     let mut rig = Rig::new(Vec2::new(900.0, 600.0));

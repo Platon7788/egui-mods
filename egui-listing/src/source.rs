@@ -1,10 +1,11 @@
 //! [`ListingSource`] — контракт между виджетом и базой дизассемблера.
 //!
-//! Обязательны четыре метода; остальные имеют пустые дефолты, чтобы
+//! Обязательны четыре метода; остальные имеют совместимые дефолты, чтобы
 //! минимальная реализация (`line_count`, `build_line`, `find_by_address`,
 //! `version`) уже давала рабочий листинг. Каждый опциональный метод
-//! включает ровно одну возможность виджета: стрелки, xref-popup, sticky
-//! header, прогресс, гаттер-метки, Ctrl+G по имени.
+//! добавляет данные для возможностей виджета (стрелки, xref-popup, sticky
+//! header, прогресс, гаттер-метки, Ctrl+G по имени) либо ограничивает
+//! существующую возможность, как разрешение редактировать комментарий.
 
 use crate::builder::LineBuilder;
 use crate::types::{Hint, JumpArrow, LineContext, LineMark, LineTag, VisibleLines, Xref};
@@ -46,6 +47,16 @@ pub trait ListingSource {
     /// и для follow по `LinkTarget::Symbol`.
     fn resolve_symbol(&self, _name: &str) -> Option<u64> {
         None
+    }
+
+    /// Разрешить начало редактирования нового или существующего комментария
+    /// строки `index`. Должен быть O(1), без построения строки.
+    ///
+    /// Совместимый дефолт `true` сохраняет прежнюю возможность комментариев;
+    /// `false` ограничивает её для строки. Дополнительно проверяются адрес,
+    /// `ListingConfig::editable` и роль существующего токена комментария.
+    fn can_edit_comment(&self, _index: usize) -> bool {
+        true
     }
 
     /// Перекрёстные ссылки **на** адрес (кто ссылается) — секция «to»
@@ -116,6 +127,9 @@ impl<S: ListingSource + ?Sized> ListingSource for &S {
     }
     fn resolve_symbol(&self, name: &str) -> Option<u64> {
         (**self).resolve_symbol(name)
+    }
+    fn can_edit_comment(&self, index: usize) -> bool {
+        (**self).can_edit_comment(index)
     }
     fn xrefs_to(&self, addr: u64, out: &mut Vec<Xref>) {
         (**self).xrefs_to(addr, out);

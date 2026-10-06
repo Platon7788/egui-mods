@@ -611,11 +611,11 @@ pub(crate) fn context_menu(
         ui.set_min_width(240.0);
         match target {
             ContextTarget::Token { line, token } => {
-                let info = state.cache.get(line).and_then(|(l, c, _, _)| {
-                    c.token(l, token)
-                        .map(|t| (t.text.clone(), t.link, t.symbol, t.editable))
-                });
-                if let Some((text, link, symbol, editable)) = info {
+                let info = state
+                    .cache
+                    .get(line)
+                    .and_then(|(l, c, _, _)| c.token(l, token).map(|t| (t.text.clone(), t.link)));
+                if let Some((text, link)) = info {
                     if let Some(lk) = link {
                         let label = match lk {
                             crate::types::LinkTarget::XrefList(_) => "Показать xrefs",
@@ -626,9 +626,23 @@ pub(crate) fn context_menu(
                             ui.close();
                         }
                     }
-                    if cfg.editable && symbol.is_some() && editable == EditableRole::Label {
+                    if crate::edit::can_begin_edit(
+                        source,
+                        cfg,
+                        state,
+                        line,
+                        EditableRole::Label,
+                        Some(token),
+                    ) {
                         if ui.button("Переименовать…  N").clicked() {
-                            crate::edit::begin_edit(state, line, EditableRole::Label, Some(token));
+                            crate::edit::begin_edit(
+                                source,
+                                cfg,
+                                state,
+                                line,
+                                EditableRole::Label,
+                                Some(token),
+                            );
                             ui.close();
                         }
                     }
@@ -666,8 +680,10 @@ fn line_items(
             ui.close();
         }
     }
-    if cfg.editable && ui.button("Комментарий…  ;").clicked() {
-        crate::edit::begin_edit(state, line, EditableRole::Comment, None);
+    if crate::edit::can_begin_edit(source, cfg, state, line, EditableRole::Comment, None)
+        && ui.button("Комментарий…  ;").clicked()
+    {
+        crate::edit::begin_edit(source, cfg, state, line, EditableRole::Comment, None);
         ui.close();
     }
     if addr.is_some() {
