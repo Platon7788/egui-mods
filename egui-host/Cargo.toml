@@ -11,19 +11,19 @@ publish.workspace      = true
 
 [dependencies]
 egui              = { workspace = true }
-egui-winit        = "0.36"
-egui-wgpu         = { version = "0.36", default-features = false }
-winit             = "0.30"
-wgpu              = { version = "30", default-features = false, features = ["dx12", "wgsl"] }
-raw-window-handle = "0.6"
-pollster          = "0.4"
-tracing           = "0.1"
-ico               = "0.4"
-tray-icon         = { version = "0.25", default-features = false, optional = true }
+egui-winit        = "0.36.2"
+egui-wgpu         = { version = "0.36.2", default-features = false }
+winit             = "0.30.13"
+wgpu              = { version = "30.0.1", default-features = false, features = ["dx12", "wgsl"] }
+raw-window-handle = "0.6.2"
+pollster          = "1.0.1"
+tracing           = "0.1.44"
+ico               = "0.5.0"
+tray-icon         = { version = "0.26.0", default-features = false, optional = true }
 prof-core         = { path = "../../useful-lib/prof-core", optional = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_UI_WindowsAndMessaging",
@@ -47,9 +47,8 @@ egui-test-rig = { path = "../egui-test-rig" }
 # Только пример `demo` (`--prof`, feature `prof`): учёт аллокаций по кадрам.
 prof-alloc    = { path = "../../useful-lib/prof-alloc" }
 
-# Таблица workspace, но `unsafe_code = "deny"`: Win32-вызовы живут в
-# `platform::win32` под локальным `allow`. `forbid` workspace атрибутом не
-# ослабить, поэтому `[lints] workspace = true` здесь не используется.
+# Локальный `allow` для Win32-вызовов согласован с правилом workspace:
+# `unsafe_code = "deny"`, обоснование и инварианты у каждого блока.
 [lints.rust]
 unsafe_code = "deny"
 

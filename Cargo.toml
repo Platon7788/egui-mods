@@ -25,7 +25,7 @@ members = [
 
 [workspace.package]
 edition       = "2024"
-rust-version  = "1.98"
+rust-version  = "1.99"
 license       = "MIT OR Apache-2.0"
 repository    = "https://github.com/Oleksandr/egui-custom-mods"
 authors       = ["Oleksandr <vteme777@gmail.com>"]
@@ -34,25 +34,25 @@ authors       = ["Oleksandr <vteme777@gmail.com>"]
 publish       = false
 
 [workspace.dependencies]
-egui   = "0.36"
-epaint = "0.36"
-emath  = "0.36"
+egui   = "0.36.2"
+epaint = "0.36.2"
+emath  = "0.36.2"
 
-# У потребителя (VectRE) стоит `=0.36.2`. Здесь берём диапазон `0.36` — cargo
+# У потребителя (VectRE) стоит `=0.36.2`. Здесь берём диапазон `^0.36.2` — cargo
 # сольёт обе зависимости в один экземпляр 0.36.2, версии не расщепятся.
 
-egui_material_icons = "0.8"
-foldhash            = "0.2"
+egui_material_icons = "0.8.0"
+foldhash            = "0.2.0"
 # Текст токенов листинга: inline ≤ 23 байт (регистры, мнемоники, sub_XXXX)
 # без heap, длинные — Arc<str>. Выбран вместо compact_str/smartstring как
 # самый лёгкий и проверенный (rust-analyzer).
-smol_str            = "0.3"
-smallvec            = "1"
+smol_str            = "0.3.6"
+smallvec            = "1.16.2"
 
 [workspace.lints.rust]
-# `unsafe` в workspace нет вовсе: `egui-mods-core::ring` (бывшее исключение)
-# переписан на `VecDeque` без потери O(1) push без аллокаций.
-unsafe_code = "forbid"
+# `unsafe` допустим при доказанной пользе и корректности для конкретного случая.
+# Разрешение — локальное `#[allow(unsafe_code)]`, инварианты — в `// SAFETY:`.
+unsafe_code = "deny"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }

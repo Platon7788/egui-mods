@@ -34,9 +34,9 @@
 //! зависит ни от одного крейта workspace, поэтому граф зависимостей
 //! остаётся ациклическим.
 //!
-//! Крейт целиком без `unsafe` (`#![forbid(unsafe_code)]`).
+//! `unsafe` запрещён по умолчанию; обоснованные локальные исключения — по `AGENTS.md`.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 pub mod bookmarks;
 pub mod clipper;

@@ -17,7 +17,7 @@ egui-mods-core     = { path = "../egui-mods-core" }
 foldhash.workspace = true
 smol_str.workspace = true
 smallvec.workspace = true
-serde              = { version = "1", features = ["derive"], optional = true }
+serde              = { version = "1.0.229", features = ["derive"], optional = true }
 
 [features]
 # Сериализация закладок, патчей и конфигурации (`HexConfig` и вложенные типы).
@@ -25,8 +25,8 @@ serde = ["dep:serde", "smol_str/serde"]
 
 [dev-dependencies]
 egui-test-rig = { path = "../egui-test-rig" }
-serde_json = "1"
-eframe = { version = "0.36", default-features = false, features = ["glow", "default_fonts"] }
+serde_json = "1.0.151"
+eframe = { version = "0.36.2", default-features = false, features = ["glow", "default_fonts"] }
 # Демо показывает крейт во всех темах workspace. Цикл dev-зависимости
 # (kit → egui-hex → kit) cargo допускает: на сборку библиотеки он не влияет.
 egui-theme-kit = { path = "../Theme/egui-theme-kit", features = ["packs", "hex"] }

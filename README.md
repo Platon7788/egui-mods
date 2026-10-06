@@ -28,14 +28,18 @@ few siblings it builds on (`egui-vtree` → `egui-vtable`, `egui-tabs` →
 
 ## Stack
 
-- Rust stable 1.98 (edition 2024, resolver 3)
-- `egui = "0.36"`, `epaint = "0.36"`, `emath = "0.36"` (consumer pins `=0.36.2`)
-- `unsafe_code = "forbid"` for the whole workspace — there is no `unsafe` anywhere
+- Rust 1.99.0 (edition 2024, resolver 3; pinned in `rust-toolchain.toml`)
+- `egui = "0.36.2"`, `epaint = "0.36.2"`, `emath = "0.36.2"` (consumer pins `=0.36.2`)
+- `unsafe_code = "deny"` by default; narrowly scoped exceptions require a concrete
+  benefit over a safe alternative and documented safety invariants (see `AGENTS.md`)
+
+The workspace keeps `Cargo.lock` for reproducible demo and `prof-viewer` builds.
+Applications using these libraries through path dependencies resolve their own lockfile.
 
 ## Build & check
 
 ```bash
-bash scripts/check.sh          # fmt, clippy (all/default features), tests, rustdoc -D warnings,
+bash scripts/check.sh          # fmt, clippy/tests (all/default/no-default features), rustdoc -D warnings,
                                # theme-kit feature matrix, egui/persistence build
 bash scripts/check.sh --quick  # fmt + clippy + tests
 ```

@@ -46,7 +46,7 @@
 //! [`ProfStrings`] (русский и английский наборы, `ProfTheme::strings`);
 //! фоновые файловые операции без панели — [`ProfIo`].
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod calltree;
 mod camera;

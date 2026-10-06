@@ -5,7 +5,8 @@ Foundation shared by the widget crates of this workspace (`egui-vtable`,
 `egui-modal`, `egui-window`).
 
 Contains only what has proven necessary in at least two consumers — no
-premature abstractions. The whole crate is `#![forbid(unsafe_code)]`.
+premature abstractions. The crate uses `#![deny(unsafe_code)]`; justified local
+exceptions must follow the workspace safety policy in `../AGENTS.md`.
 
 ## What's inside
 

@@ -17,7 +17,7 @@ egui-theme = { path = "../egui-theme", default-features = false }
 
 [dev-dependencies]
 # Тесты тайла декодируют PNG (тот же `image`, что у `egui-theme/canvas`).
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 
 [features]
 # Байты фонового PNG (`CANVAS_PNG`). Без фичи `PACK.canvas_png == None` и

@@ -51,7 +51,7 @@
 //!   `Event::PointerButton` его не меняют. Бэкенд шлёт `ModifiersChanged`
 //!   вместе с клавишами; [`ModifierSync`] повторяет это.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 pub mod ev;
 mod output;

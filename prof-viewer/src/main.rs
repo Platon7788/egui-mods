@@ -50,7 +50,7 @@
 //! `PROF_VIEWER_SCREENSHOT_AFTER_MS`, по умолчанию 3000) — снимок своего
 //! окна средствами egui в PNG и выход.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod lang;
 mod settings;

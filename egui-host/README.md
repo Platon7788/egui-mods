@@ -6,7 +6,7 @@
 приложений собственные `event_loop.rs` / `gpu.rs` / `tray.rs` / `pacing.rs` /
 `chrome/` (E-NxT, VectRE) и `eframe` (Vectcore).
 
-Только Windows (`#![cfg(windows)]`). Edition 2024, Rust 1.98+.
+Только Windows (`#![cfg(windows)]`). Edition 2024, Rust 1.99+.
 
 Главная идея: **простой стоит 0 кадров и 0 пробуждений**. Хост ничего не
 опрашивает и не держит таймеров «сердцебиения»: кадр рисуется, только если его

@@ -17,7 +17,7 @@ egui-mods-core   = { path = "../egui-mods-core" }
 
 [dev-dependencies]
 egui-test-rig = { path = "../egui-test-rig" }
-eframe = { version = "0.36", default-features = false, features = ["glow", "default_fonts"] }
+eframe = { version = "0.36.2", default-features = false, features = ["glow", "default_fonts"] }
 
 [[example]]
 name = "modal-demo"

@@ -33,6 +33,9 @@ cargo clippy "${ws[@]}" --all-targets --all-features -- -D warnings
 step "clippy (фичи по умолчанию)"
 cargo clippy "${ws[@]}" --all-targets -- -D warnings
 
+step "clippy (без фич по умолчанию)"
+cargo clippy "${ws[@]}" --all-targets --no-default-features -- -D warnings
+
 step "тесты (все фичи)"
 cargo test "${ws[@]}" --all-features
 
@@ -40,6 +43,9 @@ $quick && { step "OK (quick)"; exit 0; }
 
 step "тесты (фичи по умолчанию)"
 cargo test "${ws[@]}"
+
+step "тесты (без фич по умолчанию)"
+cargo test "${ws[@]}" --no-default-features
 
 step "rustdoc без предупреждений"
 RUSTDOCFLAGS="-D warnings" cargo doc "${ws[@]}" --no-deps --all-features

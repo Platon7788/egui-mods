@@ -26,7 +26,7 @@ prof-symbols   = { path = "../../useful-lib/prof-symbols" }
 
 [dev-dependencies]
 egui-test-rig = { path = "../egui-test-rig" }
-eframe = { version = "0.36", default-features = false, features = ["glow", "default_fonts"] }
+eframe = { version = "0.36.2", default-features = false, features = ["glow", "default_fonts"] }
 # Учёт памяти: демо с `--alloc` и тест «кадр панели не пишет память».
 prof-alloc    = { path = "../../useful-lib/prof-alloc" }
 # Стеки зон, сообщений и ожиданий блокировок в демо и тестах символов.

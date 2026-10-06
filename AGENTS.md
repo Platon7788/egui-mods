@@ -1,12 +1,12 @@
 # egui-custom-mods
 
 ## Stack
-- Rust stable 1.98, edition 2024, resolver 3; `egui`/`epaint`/`emath` 0.36 (consumer VectRE pins `=0.36.2`).
+- Rust 1.99.0, edition 2024, resolver 3; `egui`/`epaint`/`emath` 0.36 (consumer VectRE pins `=0.36.2`).
 - Windows-first; consumer VectRE uses these crates via `path`-deps (all crates `publish = false`).
-- `unsafe_code = "forbid"` workspace-wide — no `unsafe` anywhere.
+- `unsafe_code = "deny"` workspace-wide; justified uses may opt in locally (see Rules).
 
 ## Build & test
-- Before calling work done: `bash scripts/check.sh` (fmt, clippy `-D warnings` with all/default features, tests, rustdoc `-D warnings`, theme-kit feature matrix, egui-window with `egui/persistence`). Fast loop: `bash scripts/check.sh --quick`.
+- Before calling work done: `bash scripts/check.sh` (fmt, clippy `-D warnings` and tests with all/default/no-default features, rustdoc `-D warnings`, theme-kit feature matrix, egui-window with `egui/persistence`). Fast loop: `bash scripts/check.sh --quick`.
 - Headless UI tests use the dev-only `egui-test-rig` (`Rig`: controllable clock, warm-up, modifier sync; `FrameOutput` queries; `ev::*` input builders). It clears texture deltas before returning, so asserts never panic inside `TexturesDelta::drop`. Don't write a new local `struct Rig`/`RawInput` loop — extend the rig if something is missing.
 
 ## Layout
@@ -21,6 +21,7 @@
 - `docs` — specs, porting plan, `VECTRE-FEEDBACK.md` (edited by the VectRE side too; never `git add -A` it blindly).
 
 ## Rules
+- `unsafe` is permitted when it is genuinely useful and demonstrably better and more correct for the specific case than a safe alternative. Explain the benefit (measure performance claims), keep the unsafe scope minimal, and document the safety invariants and why they hold in a Russian `// SAFETY:` comment. Use narrowly scoped `#[allow(unsafe_code)]`; do not enable it across a whole crate. Document safety requirements of public unsafe APIs with `# Safety`.
 - Every crate keeps an accurate `README.md` and a `CHANGELOG.md` (section «Не выпущено», Russian).
 - Colors are configurable through the crate's theme struct (`TabTheme`, `WindowTheme`, …); palette mapping lives in `egui-theme-kit` bridges, not in widget crates.
 - Code comments/docs in Russian; READMEs in English.

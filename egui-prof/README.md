@@ -16,7 +16,7 @@ work is bounded by pixels, not by zones.
 
 ## Requirements
 
-- Rust 1.98+, edition 2024, egui 0.36.
+- Rust 1.99+, edition 2024, egui 0.36.
 - **Sibling checkout**: `prof-core` and `prof-symbols` are path
   dependencies (`../../useful-lib/…`), so `useful-lib` must sit next to
   `egui-custom-mods`:

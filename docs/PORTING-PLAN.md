@@ -19,11 +19,12 @@ egui нет. У владельца всё это уже есть для Dear ImG
 - Cargo workspace `egui-custom-mods/`, один крейт на компонент: `egui-vtable`, `egui-dialogs`, `egui-tabs`, `egui-hex`,
   `egui-vtree`, `egui-code`, `egui-graph`, `egui-props`; общий фундамент `egui-mods-core`.
 - Версии — как у потребителя: `egui = "=0.36.2"`, `epaint = "=0.36.2"`; `egui_material_icons = "=0.8.0"`
-  (только там, где нужны иконки: стрелки сортировки, лупа). `edition = "2024"`, `rust-version = "1.98"`,
-  `rust-toolchain.toml` — stable, rustfmt + clippy. `rustfmt.toml`: `newline_style = "Unix"`.
+  (только там, где нужны иконки: стрелки сортировки, лупа). `edition = "2024"`, `rust-version = "1.99"`,
+  `rust-toolchain.toml` — 1.99.0, rustfmt + clippy. `rustfmt.toml`: `newline_style = "Unix"`.
 - Крейты **не знают потребителя**: никаких зависимостей на `vect-*`; цвета и шрифты приходят структурой
   темы (см. `TableTheme` ниже), потребитель заполняет её из своей темы.
-- `#![forbid(unsafe_code)]`; `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings
+- `unsafe_code = "deny"`; обоснованные локальные исключения — по актуальному `AGENTS.md`.
+  `cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings
   && cargo test --workspace` — зелёные перед каждым коммитом.
 - Никогда не писать egui-сигнатуру по памяти: egui ломает API каждый квартал. Читать исходники в
   `~/.cargo/registry/src/index.crates.io-*/{egui,epaint,egui_extras}-0.36.2/` (`grep -n "pub fn <name>"`).
