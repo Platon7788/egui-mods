@@ -1156,6 +1156,68 @@ fn line_arrows_window_carries_addresses() {
 
 // ─── wrap_comments ────────────────────────────────────────────────────
 
+#[test]
+fn arrow_address_window_bounds_all_rows_without_extra_builds() {
+    struct Addresses {
+        values: Vec<Option<u64>>,
+        builds: std::cell::Cell<usize>,
+        window: std::cell::RefCell<Option<egui_listing::VisibleLines>>,
+    }
+    impl ListingSource for Addresses {
+        fn line_count(&self) -> usize {
+            self.values.len()
+        }
+        fn build_line(&self, i: usize, out: &mut LineBuilder<'_>) {
+            self.builds.set(self.builds.get() + 1);
+            out.mnemonic("nop");
+            if let Some(address) = self.values[i] {
+                out.address(address);
+            }
+        }
+        fn find_by_address(&self, address: u64) -> Option<usize> {
+            self.values.iter().position(|&a| a == Some(address))
+        }
+        fn version(&self) -> u64 {
+            1
+        }
+        fn line_arrows(&self, window: &egui_listing::VisibleLines, _: &mut Vec<JumpArrow>) {
+            *self.window.borrow_mut() = Some(window.clone());
+        }
+    }
+    for values in [
+        vec![Some(1000), Some(9000), Some(1002)],
+        vec![Some(1000), Some(0), Some(u64::MAX), None, Some(1002)],
+        vec![None, Some(7), None, Some(7), None],
+        vec![None, None, None],
+    ] {
+        let source = Addresses {
+            values,
+            builds: std::cell::Cell::new(0),
+            window: Default::default(),
+        };
+        let rig = Rig::new(Vec2::new(900.0, 600.0));
+        let mut state = ListingState::new();
+        rig.frame(&source, &mut state, vec![]);
+        let actual = source.window.borrow().clone().unwrap();
+        let mut expected: Vec<_> = source.values.iter().flatten().copied().collect();
+        expected.sort_unstable();
+        assert_eq!(
+            actual.addresses,
+            expected.first().zip(expected.last()).map(|(&a, &b)| a..=b)
+        );
+        assert_eq!(source.builds.get(), source.values.len());
+        rig.frame(&source, &mut state, vec![]);
+        assert_eq!(
+            source.builds.get(),
+            source.values.len(),
+            "cache-only bounds"
+        );
+        for address in expected {
+            assert!(actual.contains_address(address));
+        }
+    }
+}
+
 /// Источник с одной баннерной строкой на 500 символов сверху и
 /// N инструкций дальше. Возвращает `LineKind::Comment` для строки 0.
 struct BannerFake {

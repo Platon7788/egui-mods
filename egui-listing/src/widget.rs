@@ -469,11 +469,19 @@ pub fn listing(
     if range.first < range.last {
         // Окно адресов — из уже построенного кэша строк, лишних вызовов
         // источника нет.
-        let lo = state.cache.lines.iter().find_map(|l| l.address);
-        let hi = state.cache.lines.iter().rev().find_map(|l| l.address);
+        let bounds =
+            state
+                .cache
+                .lines
+                .iter()
+                .filter_map(|l| l.address)
+                .fold(None, |bounds, address| match bounds {
+                    None => Some((address, address)),
+                    Some((lo, hi)) => Some((lo.min(address), hi.max(address))),
+                });
         let window = crate::types::VisibleLines {
             lines: range.first..range.last,
-            addresses: lo.zip(hi).map(|(a, b)| a.min(b)..=a.max(b)),
+            addresses: bounds.map(|(lo, hi)| lo..=hi),
         };
         source.line_arrows(&window, &mut state.arrows);
     }

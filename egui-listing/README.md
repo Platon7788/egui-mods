@@ -163,6 +163,10 @@ anchors in each direction when reduced. Locked symbol highlighting uses
 `ListingTheme::highlight_locked` and takes priority over hover highlighting;
 both colors respect the row's dim state.
 
+`VisibleLines::addresses` is the inclusive minimum/maximum of all addressed
+rows in the requested window, including nonmonotonic address order. With no
+addresses it is `None`, and `contains_address` conservatively accepts any address.
+
 ## `ListingConfig`
 
 | Field | Default | Meaning |

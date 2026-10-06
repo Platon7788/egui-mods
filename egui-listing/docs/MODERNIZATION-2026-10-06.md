@@ -37,8 +37,8 @@
 | T05 | A07 | Единая проверка разрешений редактирования | проверено |
 | T06 | A08 | Selection::None во всех путях навигации | проверено |
 | T07 | A18 | Реальные history_cap и highlight_locked | проверено |
-| T08 | A24 | Диапазон всех видимых адресов | реализация |
-| T09 | A16 | Корректная ширина колонок с первого кадра | ожидает |
+| T08 | A24 | Диапазон всех видимых адресов | проверено |
+| T09 | A16 | Корректная ширина колонок с первого кадра | реализация |
 | T10 | A22 | Редактор не перехватывает внешний фокус | ожидает |
 | T11 | A05 | Перенос выделения интервалами без усечения | ожидает |
 | T12 | A21 | Явный reset/epoch при замене документа | ожидает |
@@ -143,3 +143,12 @@ Unit oracle обоих направлений/zero/grow/generic и FrameOutput �
 core/listing и MIGRATION актуальны. Полная матрица tests/Clippy трех режимов
 обоих crates, strict rustdoc, workspace fmt/diff — passed. Listing 91+44+2
 all / 85+42+2 default/no; core 105 unit во всех режимах. Target 1.09+1.23 ГиБ.
+
+### T08 — адресный диапазон окна
+
+Один проход min/max по построенным строкам вместо endpoint-only; источник не
+вызывается дополнительно. Независимый sorted oracle проверяет middle extreme,
+0/MAX, repeats и None; idle buildcount не растет. Диапазон консервативный, не
+набор всех существующих адресов. Root/listing_reviewer: блокеров нет, README,
+CHANGELOG/MIGRATION/rustdoc обновлены. Tests/Clippy all/default/no, strict rustdoc,
+fmt/diff passed: listing 91+45+2 all / 85+43+2 default/no. Target 1.09+1.23 ГиБ.
