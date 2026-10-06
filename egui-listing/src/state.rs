@@ -736,6 +736,31 @@ impl ListingState {
         }
     }
 
+    /// Подготовить состояние к другому документу, даже если его `version()`
+    /// совпадает с версией прежнего. Вызывайте до первого кадра нового
+    /// документа; пересоздание адаптера того же документа сброса не требует.
+    ///
+    /// Сохраняются только пользовательский размер шрифта и скрытие колонок
+    /// адреса/байтов. Курсор, выделение, прокрутка, подсветка, история,
+    /// закладки, маркеры, панели, отложенные переходы, якоря и все кэши
+    /// очищаются. Емкость истории следующий кадр возьмет из конфига.
+    ///
+    /// Открытый черновик возвращается приложению для сохранения или явной
+    /// отмены; метод не коммитит его в новый документ. Сессия редактора
+    /// меняется, чтобы новый TextEdit не получил курсор/undo старого.
+    /// Метод не управляет глобальным фокусом или памятью окон egui.
+    #[must_use]
+    pub fn reset_document(&mut self) -> Option<EditContext> {
+        let draft = self.editing.take();
+        let mut fresh = Self::new();
+        fresh.font_size = self.font_size;
+        fresh.hide_addr = self.hide_addr;
+        fresh.hide_bytes = self.hide_bytes;
+        fresh.edit_session = self.edit_session.wrapping_add(1);
+        *self = fresh;
+        draft
+    }
+
     /// Индекс строки курсора.
     #[must_use]
     pub fn cursor_line(&self) -> Option<usize> {
@@ -1035,6 +1060,88 @@ mod tests {
             locked: None,
         };
         assert_eq!(h.active(), Some(1));
+    }
+
+    #[test]
+    fn document_reset_drops_old_requests_anchors_and_semantic_results() {
+        let mut state = ListingState::new();
+        state.goto_address(0x1234);
+        state.seen_version = Some(1);
+        state.anchors = Anchors {
+            version: Some(1),
+            cursor: Some((
+                Cursor {
+                    line: 4,
+                    address: Some(0x1234),
+                },
+                LineAnchor {
+                    addr: 0x1234,
+                    offset: 0,
+                },
+            )),
+            editor: Some((
+                41,
+                4,
+                LineAnchor {
+                    addr: 0x1234,
+                    offset: 0,
+                },
+            )),
+            top: Some((
+                4,
+                LineAnchor {
+                    addr: 0x1234,
+                    offset: 0,
+                },
+            )),
+            top_delta: 0.25,
+        };
+        state.sel_runs.push(SelRun {
+            lo: 4,
+            hi: 8,
+            lo_anchor: Some(LineAnchor {
+                addr: 0x1234,
+                offset: 0,
+            }),
+            hi_anchor: Some(LineAnchor {
+                addr: 0x1244,
+                offset: 0,
+            }),
+        });
+        state.sel_snapshot_gen = Some(7);
+        state.at_bottom = true;
+        state.last_line_count = 100;
+        state.tail_fit = Some((3, 90));
+        state.hint_for = Some((4, TokenRef::Comment));
+        state.hover_track = Some((4, TokenRef::Comment, 1.0));
+        state.semantic_gen = 5;
+        #[cfg(feature = "knowledge")]
+        {
+            state.knowledge_seen = Some(Some(crate::knowledge::Knowledge::default()));
+        }
+        state.edit_session = 41;
+        assert!(state.reset_document().is_none());
+        assert!(state.pending.is_none());
+        assert!(!state.pending_push_history);
+        assert!(state.seen_version.is_none());
+        assert!(state.anchors.version.is_none());
+        assert!(state.anchors.cursor.is_none());
+        assert!(state.anchors.editor.is_none());
+        assert!(state.anchors.top.is_none());
+        assert_eq!(state.anchors.top_delta, 0.0);
+        assert!(state.sel_runs.is_empty());
+        assert!(state.sel_snapshot_gen.is_none());
+        assert!(!state.at_bottom);
+        assert_eq!(state.last_line_count, 0);
+        assert!(state.tail_fit.is_none());
+        assert!(state.hint_for.is_none());
+        assert!(state.hover_track.is_none());
+        assert_eq!(state.semantic_gen, 0);
+        #[cfg(feature = "knowledge")]
+        assert!(state.knowledge_seen.is_none());
+        assert_eq!(state.edit_session, 42);
+        assert!(state.reset_document().is_none());
+        assert_eq!(state.edit_session, 43);
     }
 
     #[test]

@@ -41,8 +41,8 @@
 | T09 | A16 | Корректная ширина колонок с первого кадра | проверено |
 | T10 | A22 | Редактор не перехватывает внешний фокус | проверено |
 | T11 | A05 | Перенос выделения интервалами без усечения | проверено |
-| T12 | A21 | Явный reset/epoch при замене документа | реализация |
-| T13 | A06 | Проверяемая идентичность редактора и конфликт черновика | ожидает |
+| T12 | A21 | Явный reset/epoch при замене документа | проверено |
+| T13 | A06 | Проверяемая идентичность редактора и конфликт черновика | реализация |
 | T14 | A04 | Прокрутка внутри wrap-строки выше viewport | ожидает |
 | T15 | A10 | Виртуализация xrefs/bookmarks/marks panels | ожидает |
 | T16 | A11 | Бюджеты и прозрачный результат copy/mark | ожидает |
@@ -193,3 +193,16 @@ Root/marks_boundary/listing_reviewer: блокеров нет; generation rustdo
 Tests/Clippy обоих packages all/default/no, strict rustdoc, fmt/diff passed:
 listing 93+50+2 all /87+48+2 default/no; core 107 unit. Target 1.09+1.23 ГиБ.
 Export/copy/mark budgets остаются отдельной T16; speedup без T25 не заявлен.
+
+### T12 — явная смена документа
+
+reset_document возвращает draft, заменяет состояние свежим, сохраняет только
+font/hidden columns и меняет namespace сессии редактора. Pointer/version эвристики
+не нужны; контракт caller explicit before first newdoc frame или state-per-doc.
+Private stale caches/requests/anchors/semantic unit и actual A→B same version,
+size/addresses/config Rig проверяют свежие text/bytes/segment, cleared pending,
+prefs/hidden output, returned draft и новый editor без старого cursor/undo.
+Root/config_validation_review/listing_reviewer: блокеров нет. README/CHANGELOG,
+MIGRATION/publicdoc актуальны. All/default/no tests/Clippy, strict rustdoc,
+fmt/diff passed: 94+51+2 all /88+49+2 default/no. Target 1.09+1.23 ГиБ.
+Глобальная память/фокус egui не очищаются, это явно заявлено в контракте.

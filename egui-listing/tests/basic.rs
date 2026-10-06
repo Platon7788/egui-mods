@@ -827,6 +827,126 @@ fn editor_hands_focus_to_external_field_without_committing_draft() {
 }
 
 #[test]
+fn reset_document_refreshes_same_version_data_and_returns_draft() {
+    struct Document {
+        name: &'static str,
+        byte: u8,
+        builds: std::cell::Cell<usize>,
+    }
+    impl ListingSource for Document {
+        fn line_count(&self) -> usize {
+            5
+        }
+        fn build_line(&self, i: usize, out: &mut LineBuilder<'_>) {
+            self.builds.set(self.builds.get() + 1);
+            out.address(0x1000 + i as u64 * 4)
+                .segment(self.name)
+                .bytes(&[self.byte])
+                .mnemonic(self.name)
+                .comment(self.name);
+        }
+        fn find_by_address(&self, address: u64) -> Option<usize> {
+            address
+                .checked_sub(0x1000)
+                .map(|n| (n / 4) as usize)
+                .filter(|&n| n < 5)
+        }
+        fn version(&self) -> u64 {
+            7
+        }
+    }
+    let source_a = Document {
+        name: "DOC_A",
+        byte: 0xAA,
+        builds: Default::default(),
+    };
+    let source_b = Document {
+        name: "DOC_B",
+        byte: 0xBB,
+        builds: Default::default(),
+    };
+    let rig = Rig::new(Vec2::new(900.0, 600.0));
+    let mut state = ListingState::new();
+    state.font_size = Some(17.0);
+    state.hide_addr = true;
+    state.hide_bytes = true;
+    state.scroll_to_line(2);
+    rig.frame(&source_a, &mut state, vec![]);
+    rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+    rig.frame(&source_a, &mut state, key(Key::Semicolon, Modifiers::NONE));
+    rig.frame(&source_a, &mut state, vec![]);
+    rig.frame(&source_a, &mut state, text_event("preserve-this-draft"));
+    state.selection.replace_range(1..4);
+    state.char_sel = Some(egui_listing::CharSelection {
+        line: 2,
+        start: 1,
+        end: 3,
+    });
+    state.highlight.locked = Some(17);
+    state.bookmarks.toggle(0x1008, "old bookmark");
+    state.marks.set(
+        0x1008,
+        egui_listing::Mark {
+            color: egui::Color32::RED,
+            label: "old mark".into(),
+        },
+    );
+    state.history.push(egui_mods_core::history::Anchor {
+        address: 0x1008,
+        viewport_offset: 2,
+    });
+    state.open_goto();
+    state.bookmark_popup = true;
+    state.mark_list_popup = true;
+    state.goto_address(0x1010);
+    let draft = state
+        .reset_document()
+        .expect("draft returned to application");
+    assert_eq!(draft.buffer, "preserve-this-draft");
+    assert_eq!(draft.old, "DOC_A");
+    assert_eq!(state.font_size, Some(17.0));
+    assert!(state.hide_addr && state.hide_bytes);
+    assert!(state.cached_lines().is_empty() && state.visible_range().is_empty());
+    assert!(state.cursor.is_none() && state.char_sel.is_none() && state.selection.is_empty());
+    assert!(state.history.is_empty() && state.bookmarks.is_empty() && state.marks.is_empty());
+    assert!(state.highlight.active().is_none());
+    assert!(!state.overlay_open() && !state.panel_open());
+    let (events, output) = rig.frame_out(Id::new("t"), &source_b, &mut state, vec![]);
+    assert!(events.comment_edited.is_none() && events.navigated.is_none());
+    assert!(state.cursor.is_none(), "old pending goto cleared");
+    assert_eq!(source_b.builds.get(), 5);
+    let texts = output.texts();
+    assert!(texts.iter().any(|s| s.contains("DOC_B")));
+    assert!(
+        !texts
+            .iter()
+            .any(|s| s.contains("DOC_A") || s.starts_with("0x") || s == "BB")
+    );
+    let (line, code) = state.visible_line(2).unwrap();
+    assert_eq!(line.segment, "DOC_B");
+    assert_eq!(line.bytes.as_slice(), &[0xBB]);
+    assert!(code.text.contains("DOC_B"));
+    rig.frame(&&source_b, &mut state, vec![]);
+    assert_eq!(
+        source_b.builds.get(),
+        5,
+        "source wrapper identity is irrelevant"
+    );
+    rig.frame(
+        &source_b,
+        &mut state,
+        click(Pos2::new(400.0, 2.5 * rig.cfg.row_height(17.0))),
+    );
+    rig.frame(&source_b, &mut state, key(Key::Semicolon, Modifiers::NONE));
+    rig.frame(&source_b, &mut state, vec![]);
+    assert_eq!(state.editing.as_ref().unwrap().old, "DOC_B");
+    rig.frame(&source_b, &mut state, text_event("fresh-draft"));
+    assert_eq!(state.editing.as_ref().unwrap().buffer, "fresh-draft");
+    assert_eq!(state.reset_document().unwrap().buffer, "fresh-draft");
+    assert!(state.reset_document().is_none());
+}
+
+#[test]
 fn editor_own_enter_and_escape_return_focus_to_navigation() {
     let source = Fake::new(100, 0x1000);
     for action in [Key::Enter, Key::Escape] {

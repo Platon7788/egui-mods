@@ -178,6 +178,12 @@ Inline editors return focus to the listing after their own Enter/Escape. Moving
 focus to another field cancels the draft and preserves the new focus owner;
 that field's Enter does not confirm the listing's draft.
 
+Use one `ListingState` per document, or call `state.reset_document()` before
+reusing it for a different document, even when versions match. The reset keeps
+font size and column visibility, clears document data and returns any open draft
+for the application to handle. Recreating a source wrapper for the same document
+does not require a reset; normal version bumps still re-anchor that document.
+
 ## `ListingConfig`
 
 | Field | Default | Meaning |
