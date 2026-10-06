@@ -42,9 +42,9 @@
 | T10 | A22 | Редактор не перехватывает внешний фокус | проверено |
 | T11 | A05 | Перенос выделения интервалами без усечения | проверено |
 | T12 | A21 | Явный reset/epoch при замене документа | проверено |
-| T13 | A06 | Проверяемая идентичность редактора и конфликт черновика | завершено |
-| T14 | A04 | Прокрутка внутри wrap-строки выше viewport | реализация |
-| T15 | A10 | Виртуализация xrefs/bookmarks/marks panels | ожидает |
+| T13 | A06 | Проверяемая идентичность редактора и конфликт черновика | проверено |
+| T14 | A04 | Прокрутка внутри wrap-строки выше viewport | проверено |
+| T15 | A10 | Виртуализация xrefs/bookmarks/marks panels | реализация |
 | T16 | A11 | Бюджеты и прозрачный результат copy/mark | ожидает |
 | T17 | A09 | Событийное пробуждение и ограниченный progress repaint | ожидает |
 | T18 | A13 | Sticky header без повторного build в покое | ожидает |
@@ -221,3 +221,30 @@ Optional стабильный LineId отличает замену строки;
 Root/marks_boundary/listing_reviewer: блокеров нет после повторного ревью.
 README/CHANGELOG/MIGRATION актуальны. Tests/Clippy all/default/no, strict rustdoc,
 fmt/diff passed: 100+57+2 all /94+55+2 default/no. Target 1.09+1.23 ГиБ.
+
+### T14 — viewport внутри высокой строки
+
+Weighted fraction сохраняет API: floor — logical anchor, fraction × span —
+локальный visual offset. Контроллер local input ограничен 256 visual rows;
+thumb приблизителен глобально, точен на endpoints. Tail обходится обратно
+на высоту viewport без полного height index; кэш включает anchor целиком.
+Final columns/reflow/viewport согласуются до paint в четырёх проходах, при
+редком fallback используется консервативная width4/0 без потери текста.
+Независимое ревью нашло скрытые goto/follow цели, wheel до finalwidth,
+late at_bottom и snap half-boundary на 100m. Все устранены; прямой localoffset
+и ULP tolerance не повторно кодируют малое смещение в большой индекс.
+Exact endpoint/sub-row viewport имеют приоритет над snap; высокий sticky
+не закрывает всё тело, sub-row goto/keyboard показывают центр первой строки.
+Oracle: conceptual visual sequence 1m rows через oversized +14 ordinary,
+forward/back hit tests и <256 builds; n1/n100 tail, полный glyph/thumb/end,
+copy invariant, tiny wheel, version insert на 100m, same-frame address width
+и wheel, row_h1000/sticky/goto/keyboard, Home/Up→append. 11 UI +2 unit прошли.
+Root/marks_boundary/listing_reviewer, повторное ревью всех доисправлений: закрыто.
+Tests/Clippy all/default/no, strict rustdoc, fmt/diff passed:
+102+68+2 all /96+66+2 default/no. Target 1.09+1.23 ГиБ.
+README/CHANGELOG/MIGRATION описывают visual history и его outside-cache/deep
+continuation приближения, fallback, bounded input, ULP×span предел выбора.
+T09 vertical same-frame debt закрыт. T20 остаётся reusable probe/scratch (в том
+числе snap-carry raw anchor вне cache); speedup пока не заявлен. Полный height
+index отвергнут из-за O(N) Source work; separate visual offset — кандидат при
+потребности за пределами проверенной точности weighted координаты.

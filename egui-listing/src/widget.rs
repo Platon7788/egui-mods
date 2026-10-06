@@ -23,10 +23,10 @@ use crate::xref::assign_lanes_into;
 use egui::epaint::Galley;
 use egui::epaint::text::{LayoutJob, TextFormat};
 use egui::{Color32, CornerRadius, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui_mods_core::clipper::VisibleRange;
 use egui_mods_core::color::blend_opaque;
 use egui_mods_core::sanitize::{clamp_or, finite_or, non_negative_or};
 use egui_mods_core::text::{ink_center_y, zoomed_font_size};
-use egui_mods_core::{clipper::VisibleRange, visible_rows};
 use std::sync::Arc;
 
 /// Ширина полосы прокрутки.
@@ -305,7 +305,6 @@ pub fn listing(
         state.metrics = None;
     }
     let mut g = compute_geometry(ui, &painter, outer_rect, cfg, state, n, font, font_size);
-    let body_h = g.body.height();
 
     // ── (2) Смена версии источника: перенос курсора/прокрутки по адресам.
     let ver = source.version();
@@ -391,11 +390,11 @@ pub fn listing(
     //       `smooth_scroll_delta.x`) — горизонталь код-части. Работает и над
     //       полосой прокрутки, а не только над строками.
     let outer_hovered = ui.rect_contains_pointer(outer_rect);
-    let body_hovered = ui.rect_contains_pointer(g.body);
+    let mut wheel_rows = 0.0;
     if outer_hovered && !state.overlay_open_blocking_scroll() {
         let d = ui.input(|i| i.smooth_scroll_delta);
         if d.y.abs() > 0.0 {
-            state.scroll_row -= f64::from(d.y / g.row_h);
+            wheel_rows = -f64::from(d.y / g.row_h);
         }
         if cfg.horizontal_scroll && d.x.abs() > 0.0 {
             state.scroll_x -= d.x;
@@ -404,29 +403,18 @@ pub fn listing(
 
     // ── (5) Диапазон. ───────────────────────────────────────────────────
     let mut max_scroll_row = max_scroll_row(source, cfg, &g, state, n, ver);
-    if cfg.auto_scroll_on_append && state.at_bottom && n > state.last_line_count {
+    if max_scroll_row > 0.0 && !g.need_bar {
+        update_scrollbar_space(&mut g, outer_rect, true);
+        max_scroll_row = self::max_scroll_row(source, cfg, &g, state, n, ver);
+    }
+    let auto_bottom = cfg.auto_scroll_on_append && state.at_bottom && n > state.last_line_count;
+    if auto_bottom {
         state.scroll_row = max_scroll_row;
     }
-    // Поле публичное: NaN/∞ от приложения не должны дойти до геометрии
-    // (`f64::clamp` пропускает NaN насквозь).
-    state.scroll_row = finite_or(state.scroll_row, 0.0).clamp(0.0, max_scroll_row);
-    let draw_row = if cfg.snap_scroll {
-        state.scroll_row.round()
-    } else {
-        state.scroll_row
-    };
-    // Целая верхняя строка + доля строки в px: Y на экране считается от
-    // `origin` малыми f32 (см. `Geometry`), а не `line * row_h` документа.
-    g.origin = draw_row.floor() as usize;
-    let scroll_y = ((draw_row - g.origin as f64) * f64::from(g.row_h)) as f32;
-    let range = {
-        let r = visible_rows(scroll_y, body_h, g.row_h, n.saturating_sub(g.origin));
-        VisibleRange {
-            first: g.origin + r.first,
-            last: g.origin + r.last,
-        }
-    };
-    state.at_bottom = state.scroll_row >= max_scroll_row - 0.5;
+    let scroll_baseline = finite_or(state.scroll_row, 0.0);
+    let navigation = state.navigation_viewport.take();
+    let (mut scroll_y, mut range) = scroll_viewport(source, cfg, &mut g, state, n, max_scroll_row);
+    state.at_bottom = state.scroll_row >= max_scroll_row;
     state.last_line_count = n;
 
     // ── (6) Кэш строк + галлеи. ─────────────────────────────────────────
@@ -446,21 +434,65 @@ pub fn listing(
         state.aux.pills.clear();
         state.aux.glyphs.clear();
     }
-    prepare_sticky(
-        &painter,
-        &g,
-        source,
-        cfg,
-        theme,
-        state,
-        range.first,
-        fingerprint,
-    );
-    build_address_galleys(&painter, &g, theme, state, fingerprint);
-    let old_width = g.code_width_chars;
-    finalize_address_columns(&mut g, state);
-    if cfg.wrap_comments && old_width != g.code_width_chars {
-        // Второй проход меняет только раскладку уже полученных строк.
+    // Колонки, wrap, точный хвост и origin согласуются до рисования/hit-test.
+    let mut stable = false;
+    for _ in 0..4 {
+        prepare_sticky(
+            &painter,
+            &g,
+            source,
+            cfg,
+            theme,
+            state,
+            range.first,
+            fingerprint,
+        );
+        build_address_galleys(&painter, &g, theme, state, fingerprint);
+        let width = g.code_width_chars;
+        finalize_address_columns(&mut g, state);
+        if cfg.wrap_comments && width != g.code_width_chars {
+            state.cache.rebuild(
+                source,
+                range.first..range.last,
+                cfg,
+                ver,
+                g.code_width_chars,
+            );
+        }
+        max_scroll_row = self::max_scroll_row(source, cfg, &g, state, n, ver);
+        // При wrap место под полосу резервируется монотонно в этом кадре:
+        // исчезновение полосы могло бы снова поменять wrap и вернуть её.
+        if max_scroll_row > 0.0 && !g.need_bar {
+            update_scrollbar_space(&mut g, outer_rect, true);
+            state.cache.rebuild(
+                source,
+                range.first..range.last,
+                cfg,
+                ver,
+                g.code_width_chars,
+            );
+            continue;
+        }
+        apply_frame_scroll(
+            source,
+            cfg,
+            state,
+            n,
+            &g,
+            max_scroll_row,
+            scroll_baseline,
+            navigation,
+            auto_bottom,
+            wheel_rows,
+        );
+        let (next_y, next_range) = scroll_viewport(source, cfg, &mut g, state, n, max_scroll_row);
+        scroll_y = next_y;
+        if next_range.first == range.first && next_range.last == range.last {
+            stable = true;
+            break;
+        }
+        update_stripe_base(state, next_range.first);
+        range = next_range;
         state.cache.rebuild(
             source,
             range.first..range.last,
@@ -468,9 +500,61 @@ pub fn listing(
             ver,
             g.code_width_chars,
         );
-        max_scroll_row = self::max_scroll_row(source, cfg, &g, state, n, ver);
-        state.at_bottom = state.scroll_row >= max_scroll_row - 0.5;
     }
+    if !stable {
+        update_scrollbar_space(&mut g, outer_rect, true);
+        // Ограниченный fallback: более узкий перенос остаётся корректным,
+        // не зависит от новых сегментов и не теряет логический текст.
+        // Возможен лишь один переход 4 → 0 при отсутствии места под код.
+        let mut width = if g.code_width_chars >= 4 { 4 } else { 0 };
+        for _ in 0..2 {
+            g.code_width_chars = width;
+            state
+                .cache
+                .rebuild(source, range.first..range.last, cfg, ver, width);
+            max_scroll_row = self::max_scroll_row(source, cfg, &g, state, n, ver);
+            apply_frame_scroll(
+                source,
+                cfg,
+                state,
+                n,
+                &g,
+                max_scroll_row,
+                scroll_baseline,
+                navigation,
+                auto_bottom,
+                wheel_rows,
+            );
+            let (next_y, next_range) =
+                scroll_viewport(source, cfg, &mut g, state, n, max_scroll_row);
+            scroll_y = next_y;
+            update_stripe_base(state, next_range.first);
+            range = next_range;
+            state
+                .cache
+                .rebuild(source, range.first..range.last, cfg, ver, width);
+            prepare_sticky(
+                &painter,
+                &g,
+                source,
+                cfg,
+                theme,
+                state,
+                range.first,
+                fingerprint,
+            );
+            build_address_galleys(&painter, &g, theme, state, fingerprint);
+            finalize_address_columns(&mut g, state);
+            let next_width = width.min(if g.code_width_chars >= 4 { 4 } else { 0 });
+            g.code_width_chars = width;
+            if next_width == width {
+                break;
+            }
+            width = next_width;
+        }
+    }
+    compute_stripes(state);
+    state.at_bottom = state.scroll_row >= max_scroll_row;
     build_galleys(&painter, &g, cfg, theme, state, fingerprint);
     if cfg.line_tags {
         compute_tags(source, cfg, state);
@@ -519,6 +603,7 @@ pub fn listing(
     );
 
     // ── (8) Фокус + ввод мышью. ─────────────────────────────────────────
+    let body_hovered = ui.rect_contains_pointer(g.body);
     if base_resp.clicked() || base_resp.secondary_clicked() || base_resp.drag_started() {
         ui.memory_mut(|m| m.request_focus(id));
     }
@@ -665,6 +750,7 @@ pub fn listing(
             &painter,
             &g,
             source,
+            cfg,
             n,
             theme,
             state,
@@ -713,7 +799,10 @@ pub fn listing(
 
     // ── (13) Якоря позиции и выделения — для переноса при смене версии
     //       (источник ещё в той версии, в которой построены индексы).
-    refresh_anchors(source, cfg, state, n, ver);
+    // Поздние writers (клавиатура, scrollbar, меню) уже выбрали новую
+    // позицию; следующий append не должен отменить этот выбор.
+    state.at_bottom = state.navigation_viewport.is_none() && state.scroll_row >= max_scroll_row;
+    refresh_anchors(source, state, n, ver);
     if state.sel_snapshot_gen != Some(state.selection.generation()) {
         snapshot_selection(source, state);
     }
@@ -756,13 +845,7 @@ fn anchor_for(source: &dyn ListingSource, addr: u64, line: usize) -> Option<Line
 /// Снять якоря курсора, редактора и верхней строки окна. Каждый
 /// пересчитывается, только если сменился его предмет или версия: в
 /// статичном кадре — ни одного обращения к источнику.
-fn refresh_anchors(
-    source: &dyn ListingSource,
-    cfg: &ListingConfig,
-    state: &mut ListingState,
-    n: usize,
-    ver: u64,
-) {
+fn refresh_anchors(source: &dyn ListingSource, state: &mut ListingState, n: usize, ver: u64) {
     let fresh = state.anchors.version == Some(ver);
     if !fresh {
         state.anchors = crate::state::Anchors {
@@ -805,11 +888,7 @@ fn refresh_anchors(
         state.top_address = None;
         return;
     }
-    let top_f = if cfg.snap_scroll {
-        state.scroll_row.round()
-    } else {
-        state.scroll_row.floor()
-    };
+    let top_f = state.scroll_row.floor();
     let top = (top_f.max(0.0) as usize).min(n - 1);
     state.anchors.top_delta = state.scroll_row - top as f64;
     if state.anchors.top.map(|(l, _)| l) != Some(top) {
@@ -1105,6 +1184,13 @@ fn on_version_bump(
     {
         events.cursor_moved = Some(l);
     }
+    if let Some((target, offset)) = state.navigation_viewport {
+        state.navigation_viewport = if Some(target) == old_cursor_line {
+            state.cursor_line().map(|line| (line, offset))
+        } else {
+            None
+        };
+    }
     // Прокрутка — по якорю верхней строки, с сохранением доли строки.
     if valid
         && let Some((_, a)) = anchors.top
@@ -1220,13 +1306,13 @@ fn max_scroll_row(
     if !cfg.wrap_comments || n == 0 {
         return linear;
     }
-    let page = g.rows_fitting.max(1.0) as u32;
+    let page = f64::from(g.body.height() / g.row_h).max(f64::EPSILON);
     let key = {
         use std::hash::{BuildHasher, Hash, Hasher};
         let mut h = foldhash::fast::FixedState::with_seed(0x7A11).build_hasher();
         ver.hash(&mut h);
         n.hash(&mut h);
-        page.hash(&mut h);
+        page.to_bits().hash(&mut h);
         g.code_width_chars.hash(&mut h);
         crate::state::layout_key(cfg).hash(&mut h);
         h.finish()
@@ -1235,23 +1321,125 @@ fn max_scroll_row(
         Some((k, t)) if k == key => t,
         _ => {
             let mut t = n;
-            let mut acc = 0u32;
+            let mut remaining = page;
             while t > 0 {
-                let s = state.line_span(source, cfg, g.code_width_chars, t - 1);
-                if acc.saturating_add(s) > page && t < n {
-                    break;
-                }
-                acc = acc.saturating_add(s);
                 t -= 1;
-                if acc >= page {
-                    break;
+                let span = f64::from(state.line_span(source, cfg, g.code_width_chars, t));
+                if span >= remaining {
+                    let position = t as f64 + (span - remaining) / span;
+                    state.tail_fit = Some((key, position));
+                    return position;
                 }
+                remaining -= span;
             }
-            state.tail_fit = Some((key, t));
-            t
+            state.tail_fit = Some((key, 0.0));
+            0.0
         }
     };
-    (t as f64).max(linear)
+    t
+}
+
+/// Согласовать полосу и доступную code-ширину, не меняя адресные максимумы.
+fn update_scrollbar_space(g: &mut Geometry, outer: Rect, need_bar: bool) {
+    g.need_bar = need_bar;
+    let width = if need_bar { SCROLLBAR_W } else { 0.0 };
+    g.body.max.x = (outer.right() - width).max(outer.left());
+    g.scroll = Rect::from_min_max(Pos2::new(g.body.right(), outer.top()), outer.right_bottom());
+    g.code_width_chars = if g.char_w > 0.0 {
+        ((g.body.right() - g.code_x - COL_PAD).max(0.0) / g.char_w).floor() as usize
+    } else {
+        0
+    };
+}
+
+/// Применить ввод заново от исходной позиции после уточнения ширины и высот.
+/// Повторная раскладка не должна повторно прибавлять движение.
+#[allow(clippy::too_many_arguments)]
+fn apply_frame_scroll(
+    source: &dyn ListingSource,
+    cfg: &ListingConfig,
+    state: &mut ListingState,
+    n: usize,
+    g: &Geometry,
+    limit: f64,
+    baseline: f64,
+    navigation: Option<(usize, f64)>,
+    auto_bottom: bool,
+    wheel_rows: f64,
+) {
+    if let Some((line, offset)) = navigation.filter(|&(line, _)| line < n) {
+        state.scroll_row = line as f64;
+        // Ограничиваем visual-смещение высотой окна, чтобы цель перехода
+        // оставалась видимой даже после смены высот строк.
+        let offset = offset.min(f64::from(g.rows_fitting).max(1.0) - 1.0);
+        let page = f64::from(g.body.height() / g.row_h);
+        if page < 1.0 {
+            // Высокая строка: показываем центр её первой visual row,
+            // иначе переход поместил бы весь текст ниже маленького окна.
+            let span = f64::from(state.line_span(source, cfg, g.code_width_chars, line));
+            state.scroll_row += (1.0 - page) * 0.5 / span;
+        } else {
+            state.scroll_by_visual(source, cfg, g.code_width_chars, n, -offset, n as f64);
+        }
+    } else {
+        state.scroll_row = if auto_bottom { limit } else { baseline };
+    }
+    if wheel_rows != 0.0 {
+        state.scroll_by_visual(source, cfg, g.code_width_chars, n, wheel_rows, limit);
+    }
+}
+
+/// Округление относится только к рисованию; raw-дробь накапливает smooth-ввод.
+fn scroll_viewport(
+    source: &dyn ListingSource,
+    cfg: &ListingConfig,
+    g: &mut Geometry,
+    state: &mut ListingState,
+    n: usize,
+    limit: f64,
+) -> (f32, VisibleRange) {
+    let position = finite_or(state.scroll_row, 0.0).clamp(0.0, limit);
+    state.scroll_row = position;
+    if n == 0 {
+        state.scroll_row = 0.0;
+        g.origin = 0;
+        return (0.0, VisibleRange { first: 0, last: 0 });
+    }
+    let mut line = (position.floor() as usize).min(n - 1);
+    let span = f64::from(state.line_span(source, cfg, g.code_width_chars, line));
+    let mut offset = (position - line as f64) * span;
+    // Точный конец и окно ниже одной строки важнее округления: иначе
+    // последняя галлея обрезается или текст высокой строки недостижим.
+    if cfg.snap_scroll && g.rows_fitting >= 1.0 && position < limit {
+        offset = snapped_visual_offset(position, span);
+        if line == limit.floor() as usize {
+            offset = offset.min((limit - line as f64) * span);
+        } else if offset >= span {
+            line += 1;
+            offset = 0.0;
+        }
+    }
+    g.origin = line;
+    // Малую локальную величину не кодируем обратно в большой индекс:
+    // это повторно внесло бы погрешность хранения weighted coordinate.
+    let scroll_y = (offset * f64::from(g.row_h)) as f32;
+    let count = (g.body.height() / g.row_h).ceil().max(0.0) as usize;
+    (
+        scroll_y,
+        VisibleRange {
+            first: line,
+            last: line.saturating_add(count.saturating_add(1)).min(n),
+        },
+    )
+}
+
+/// Округление half-up с допуском неопределенности weighted coordinate.
+/// Допуск ограничен: экстремальные ULP × span требуют иной модели позиции.
+fn snapped_visual_offset(position: f64, span: f64) -> f64 {
+    let offset = position.fract() * span;
+    let uncertainty =
+        ((position.next_up() - position) * span + f64::EPSILON * offset.abs()).min(1e-3);
+    (offset + uncertainty).round()
 }
 
 /// Адрес строки `idx` (строит строку во временный скретч).
@@ -1600,7 +1788,9 @@ fn prepare_sticky(
     fingerprint: u64,
 ) {
     state.sticky_line = None;
-    if !cfg.sticky_header || first == 0 {
+    // Заголовок не должен занимать всё окно: оставляем место хотя бы
+    // одной полной строке тела, особенно при пользовательском row_h.
+    if !cfg.sticky_header || first == 0 || g.body.height() < 2.0 * g.row_h {
         return;
     }
     let Some(h) = source.function_header_line(first) else {
@@ -2062,6 +2252,7 @@ fn draw_scrollbar(
     painter: &egui::Painter,
     g: &Geometry,
     source: &dyn ListingSource,
+    cfg: &ListingConfig,
     total_rows: usize,
     theme: &ListingTheme,
     state: &mut ListingState,
@@ -2077,8 +2268,9 @@ fn draw_scrollbar(
         return;
     }
     let track_h = rect.height();
-    let thumb_ratio = (g.rows_fitting / total_rows as f32).clamp(0.05, 1.0);
-    let thumb_h = (track_h * thumb_ratio).max(24.0);
+    let thumb_ratio =
+        ((total_rows as f64 - max_scroll_row) / total_rows as f64).clamp(0.05, 0.95) as f32;
+    let thumb_h = (track_h * thumb_ratio).max(24.0).min(track_h * 0.95);
     // Доля — в `f64` (строки документа), на экран — уже малое `f32`.
     let progress = (state.scroll_row / max_scroll_row) as f32;
     let thumb_top = rect.top() + progress * (track_h - thumb_h);
@@ -2127,7 +2319,7 @@ fn draw_scrollbar(
     if thumb_resp.dragged() {
         let dy = thumb_resp.drag_delta().y;
         if dy.abs() > 0.0 {
-            let pixels_per_row = f64::from(track_h - thumb_h) / max_scroll_row.max(1.0);
+            let pixels_per_row = f64::from(track_h - thumb_h) / max_scroll_row;
             if pixels_per_row > 0.0 {
                 state.scroll_row =
                     (state.scroll_row + f64::from(dy) / pixels_per_row).clamp(0.0, max_scroll_row);
@@ -2140,8 +2332,14 @@ fn draw_scrollbar(
         && !thumb_rect.contains(p)
     {
         let dir = if p.y < thumb_top { -1.0 } else { 1.0 };
-        state.scroll_row =
-            (state.scroll_row + dir * f64::from(g.rows_fitting)).clamp(0.0, max_scroll_row);
+        state.scroll_by_visual(
+            source,
+            cfg,
+            g.code_width_chars,
+            total_rows,
+            dir * f64::from(g.rows_fitting),
+            max_scroll_row,
+        );
     }
 }
 
@@ -2338,6 +2536,26 @@ fn draw_progress(
 mod tests {
     use super::*;
     use crate::builder::LineBuilder;
+
+    #[test]
+    fn snap_tolerates_storage_uncertainty_without_widening_real_half_boundary() {
+        let base = 100_000_000.0;
+        let span = 150.0;
+        let position = base + 0.65;
+        assert_eq!(snapped_visual_offset(position, span), 98.0);
+        let next = position + 1.0 / span;
+        assert_eq!(snapped_visual_offset(next, span), 99.0);
+        assert_eq!(snapped_visual_offset(next - 1.0 / span, span), 98.0);
+        for offset in [97.49, 97.499, 97.501, 97.51] {
+            assert_eq!(
+                snapped_visual_offset(base + offset / span, span),
+                offset.round()
+            );
+        }
+        assert_eq!(snapped_visual_offset(0.49, 1.0), 0.0);
+        assert_eq!(snapped_visual_offset(0.5, 1.0), 1.0);
+        assert_eq!(snapped_visual_offset(0.51, 1.0), 1.0);
+    }
 
     fn geometry(row_h: f32) -> Geometry {
         Geometry {

@@ -224,9 +224,20 @@ distinguish replacements with identical metadata and content.
 | `horizontal_scroll` | `true` | Shift+wheel / bottom bar when lines are wider than the view |
 | `keyboard_nav` | `true` | `false` disables **all** hotkeys, including copy — use `KeyMap` to rebind instead of disabling |
 | `line_tags` / `tooltips` / `tooltip_delay` | `true` / `true` / `0.4` | inlay tags and hover hints (source hooks and/or `knowledge`) |
-| `snap_scroll` | `true` | draw on whole rows (wheel accumulates fractionally) — crisp text |
+| `snap_scroll` | `true` | draw on whole visual rows (wheel accumulates fractionally) — crisp text |
 | `wrap_comments` | `false` | wrap long `LineKind::Comment` lines at word boundaries with a `; ` continuation (variable row heights) |
 | `knowledge` (feature) | `None` | `Some(Knowledge { locale, verbosity, abi, gotchas })` |
+
+With wrapping, `floor(state.scroll_row)` is the top logical row; its fraction
+is the proportion of that row's visual height. Wheel, Ctrl+arrows and drag
+autoscroll traverse continuations, including a single comment taller than the
+viewport. Local input steps are capped at 256 visual rows; use goto or the thumb
+for larger jumps. The scrollbar has an approximate logical scale with exact
+start/end viewports. Resize and live remapping preserve the proportion within
+the row; history records a visual screen offset in its existing integer field.
+Goto/follow expose the target, and Ctrl+Home/End reach the document endpoints.
+See [MIGRATION](docs/MIGRATION.md)
+for precision and compatibility limits. Copy always uses the logical text.
 
 ## Token colors (for bridges)
 

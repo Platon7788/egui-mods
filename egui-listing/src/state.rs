@@ -580,7 +580,8 @@ pub struct ListingState {
     /// идентичности завершается событием `MissingOrigin`.
     pub editing: Option<EditContext>,
     pub(crate) edit_origin: Option<EditOrigin>,
-    /// Прокрутка в строках (дробная — плавный wheel). `f64`: у `f32` на
+    /// Прокрутка: целая часть — логическая строка; при wrap дробь — доля
+    /// её visual-высоты, без wrap — доля одной строки. `f64`: у `f32` на
     /// десятках миллионов строк шаг значения — несколько строк, и малые
     /// шаги колеса и переходы терялись (строки 2^24+ не представимы).
     pub scroll_row: f64,
@@ -665,7 +666,10 @@ pub struct ListingState {
     /// `(ключ, строка)`: минимальная верхняя строка, при которой хвост
     /// документа целиком помещается в окно с учётом перенесённых
     /// комментариев (`wrap_comments`) — предел прокрутки.
-    pub(crate) tail_fit: Option<(u64, usize)>,
+    pub(crate) tail_fit: Option<(u64, f64)>,
+    /// Цель перехода и желаемое смещение её первой visual-строки от верха окна.
+    /// Применяется после окончательного расчёта колонок/wrap.
+    pub(crate) navigation_viewport: Option<(usize, f64)>,
     /// Формат адреса, под который посчитан `addr_chars_hwm`.
     pub(crate) addr_fmt_seen: Option<crate::types::AddrFormat>,
     /// Скретч lane-packing стрелок.
@@ -746,6 +750,7 @@ impl ListingState {
             metrics: None,
             aux: AuxGalleys::default(),
             tail_fit: None,
+            navigation_viewport: None,
             addr_fmt_seen: None,
             lane_scratch: crate::xref::LaneScratch::default(),
             max_code_w: 0.0,
@@ -972,6 +977,60 @@ impl ListingState {
         )
     }
 
+    /// Локальный шаг по visual-строкам. Один запрос ограничен 256 строками,
+    /// чтобы огромная дельта ввода не запускала обход всего документа.
+    /// В wrap-режиме дробь координаты означает долю высоты верхней строки.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn scroll_by_visual(
+        &mut self,
+        source: &dyn ListingSource,
+        cfg: &ListingConfig,
+        width: usize,
+        n: usize,
+        delta: f64,
+        limit: f64,
+    ) {
+        let position = egui_mods_core::sanitize::finite_or(self.scroll_row, 0.0).clamp(0.0, limit);
+        let delta = egui_mods_core::sanitize::finite_or(delta, 0.0).clamp(-256.0, 256.0);
+        if n == 0 {
+            self.scroll_row = 0.0;
+            return;
+        }
+        if !cfg.wrap_comments {
+            self.scroll_row = (position + delta).clamp(0.0, limit);
+            return;
+        }
+        let mut line = (position.floor() as usize).min(n - 1);
+        let mut span = f64::from(self.line_span(source, cfg, width, line));
+        let mut offset = (position - line as f64) * span;
+        let mut left = delta.abs();
+        if delta >= 0.0 {
+            while left > 0.0 {
+                let step = (span - offset).max(0.0);
+                if left < step || line == n - 1 {
+                    offset = (offset + left).min(span);
+                    break;
+                }
+                left -= step;
+                line += 1;
+                span = f64::from(self.line_span(source, cfg, width, line));
+                offset = 0.0;
+            }
+        } else {
+            while left > 0.0 {
+                if left <= offset || line == 0 {
+                    offset = (offset - left).max(0.0);
+                    break;
+                }
+                left -= offset;
+                line -= 1;
+                span = f64::from(self.line_span(source, cfg, width, line));
+                offset = span;
+            }
+        }
+        self.scroll_row = (line as f64 + offset / span).clamp(0.0, limit);
+    }
+
     /// Поставить курсор без прокрутки и без истории (внутреннее).
     pub(crate) fn set_cursor(&mut self, line: usize, address: Option<u64>) -> bool {
         let new = Cursor { line, address };
@@ -1043,6 +1102,64 @@ mod tests {
         };
         assert_eq!(s.normalized(), (3, 10));
         assert!(!s.is_empty());
+    }
+
+    #[test]
+    fn visual_scroll_steps_match_complete_span_prefix_oracle() {
+        struct Source;
+        impl ListingSource for Source {
+            fn line_count(&self) -> usize {
+                7
+            }
+            fn version(&self) -> u64 {
+                1
+            }
+            fn find_by_address(&self, _: u64) -> Option<usize> {
+                None
+            }
+            fn build_line(&self, index: usize, out: &mut crate::LineBuilder<'_>) {
+                out.kind(crate::LineKind::Comment)
+                    .comment(&"word ".repeat(index * 5 + 1));
+            }
+        }
+        let cfg = ListingConfig {
+            wrap_comments: true,
+            ..Default::default()
+        };
+        let source = Source;
+        let mut state = ListingState::new();
+        state.cache.rebuild(&source, 0..7, &cfg, 1, 12);
+        let spans = state.cache.row_spans.clone();
+        let total: u32 = spans.iter().sum();
+        let mut prefix = vec![0];
+        for &span in &spans {
+            prefix.push(prefix.last().unwrap() + span);
+        }
+        let limit = 6.0 + f64::from(spans[6] - 1) / f64::from(spans[6]);
+        for visual in 0..total {
+            let line = prefix
+                .partition_point(|&top| top <= visual)
+                .saturating_sub(1)
+                .min(6);
+            let expected = line as f64 + f64::from(visual - prefix[line]) / f64::from(spans[line]);
+            assert!(
+                (state.scroll_row - expected).abs() < 1e-10,
+                "visual {visual}"
+            );
+            state.scroll_by_visual(&source, &cfg, 12, 7, 1.0, limit);
+        }
+        for visual in (0..total - 1).rev() {
+            state.scroll_by_visual(&source, &cfg, 12, 7, -1.0, limit);
+            let line = prefix
+                .partition_point(|&top| top <= visual)
+                .saturating_sub(1)
+                .min(6);
+            let expected = line as f64 + f64::from(visual - prefix[line]) / f64::from(spans[line]);
+            assert!(
+                (state.scroll_row - expected).abs() < 1e-10,
+                "reverse {visual}"
+            );
+        }
     }
 
     #[test]
@@ -1151,7 +1268,7 @@ mod tests {
         state.sel_snapshot_gen = Some(7);
         state.at_bottom = true;
         state.last_line_count = 100;
-        state.tail_fit = Some((3, 90));
+        state.tail_fit = Some((3, 90.0));
         state.hint_for = Some((4, TokenRef::Comment));
         state.hover_track = Some((4, TokenRef::Comment, 1.0));
         state.semantic_gen = 5;

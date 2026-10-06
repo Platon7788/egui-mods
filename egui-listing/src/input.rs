@@ -67,7 +67,8 @@ pub(crate) fn navigate_to_line(
     state.set_cursor(line, address);
     select_on_navigation(state, mode, line, events);
     let third = (rows_fitting / 3.0).floor();
-    state.scroll_row = (line as f64 - f64::from(third)).max(0.0);
+    state.scroll_row = line as f64;
+    state.navigation_viewport = Some((line, f64::from(third)));
 }
 
 /// Восстановить позицию из якоря истории: та же строка на том же месте
@@ -86,7 +87,8 @@ fn restore_anchor(
     };
     state.set_cursor(line, Some(a.address));
     select_on_navigation(state, mode, line, events);
-    state.scroll_row = (line as f64 - a.viewport_offset as f64).max(0.0);
+    state.scroll_row = line as f64;
+    state.navigation_viewport = Some((line, a.viewport_offset as f64));
     events.navigated = Some(a.address);
     events.cursor_moved = Some(line);
     true
@@ -95,9 +97,18 @@ fn restore_anchor(
 fn current_anchor(state: &ListingState) -> Option<Anchor> {
     let address = state.cursor_address()?;
     let line = state.cursor_line()?;
+    let top = state.scroll_row.floor() as usize;
+    let offset = if state.cache.slot(line).is_some() && state.cache.slot(top).is_some() {
+        line as f64 - top as f64 + f64::from(state.cache.extra_rows_before(line))
+            - f64::from(state.cache.extra_rows_before(top))
+            - (state.scroll_row - top as f64) * f64::from(state.cache.row_span_of(top))
+    } else {
+        // Вне кэша сохраняем прежнее приближение без построения строк.
+        line as f64 - state.scroll_row
+    };
     Some(Anchor {
         address,
-        viewport_offset: (line as f64 - state.scroll_row).max(0.0) as usize,
+        viewport_offset: offset.max(0.0) as usize,
     })
 }
 
@@ -409,7 +420,14 @@ pub(crate) fn handle_pointer(
             0.0
         };
         if edge != 0.0 {
-            state.scroll_row = (state.scroll_row + f64::from(edge)).clamp(0.0, max_scroll_row);
+            state.scroll_by_visual(
+                source,
+                cfg,
+                g.code_width_chars,
+                n,
+                f64::from(edge),
+                max_scroll_row,
+            );
             ui.ctx().request_repaint();
         }
         let cur = g
@@ -617,6 +635,9 @@ pub(crate) fn handle_keyboard(
         sticky_rows: sticky,
         max_scroll_row,
         code_width_chars: g.code_width_chars,
+        origin: g.origin,
+        visual_offset: f64::from(scroll_y / g.row_h),
+        viewport_rows: f64::from(g.body.height() / g.row_h),
     };
 
     // ── Специфичные (с модификаторами) — первыми. ──────────────────────
@@ -629,15 +650,19 @@ pub(crate) fn handle_keyboard(
     }
     if pressed(ui, &km.doc_home) && n > 0 {
         move_cursor(source, state, cfg, 0, false, view, events);
+        state.scroll_row = 0.0;
+        state.navigation_viewport = None;
     }
     if pressed(ui, &km.doc_end) && n > 0 {
         move_cursor(source, state, cfg, n - 1, false, view, events);
+        state.scroll_row = max_scroll_row;
+        state.navigation_viewport = None;
     }
     if pressed(ui, &km.scroll_up) {
-        state.scroll_row = (state.scroll_row - 1.0).max(0.0);
+        state.scroll_by_visual(source, cfg, g.code_width_chars, n, -1.0, max_scroll_row);
     }
     if pressed(ui, &km.scroll_down) {
-        state.scroll_row = (state.scroll_row + 1.0).min(max_scroll_row);
+        state.scroll_by_visual(source, cfg, g.code_width_chars, n, 1.0, max_scroll_row);
     }
     if pressed(ui, &km.history_back) {
         history_back(source, cfg.selection, state, n, events);
@@ -721,7 +746,7 @@ pub(crate) fn handle_keyboard(
         move_cursor(source, state, cfg, first, shift, view, events);
     }
     if pressed(ui, &km.end) && n > 0 {
-        let last = last_visible_line(state, cfg, page).min(n - 1);
+        let last = last_visible_line(state, cfg, page, scroll_y, g.row_h).min(n - 1);
         move_cursor(source, state, cfg, last, shift, view, events);
     }
 
@@ -842,6 +867,9 @@ pub(crate) struct View {
     pub sticky_rows: usize,
     pub max_scroll_row: f64,
     pub code_width_chars: usize,
+    pub origin: usize,
+    pub visual_offset: f64,
+    pub viewport_rows: f64,
 }
 
 /// Переместить курсор клавиатурой: выделение (Shift — растянуть),
@@ -864,7 +892,11 @@ pub(crate) fn move_cursor(
         sticky_rows,
         max_scroll_row,
         code_width_chars,
+        origin,
+        visual_offset,
+        viewport_rows,
     } = view;
+    state.navigation_viewport = None;
     if extend && cfg.selection == Selection::Multi {
         events.selection_changed |= state.selection.range_to(line);
         state.char_sel = None;
@@ -875,52 +907,64 @@ pub(crate) fn move_cursor(
     if state.set_cursor(line, addr) {
         events.cursor_moved = Some(line);
     }
+    if viewport_rows < 1.0 {
+        let span = f64::from(state.line_span(source, cfg, code_width_chars, line));
+        state.scroll_row =
+            (line as f64 + (1.0 - viewport_rows) * 0.5 / span).clamp(0.0, max_scroll_row);
+        return;
+    }
     // Видимое окно для курсора: без строк под sticky header.
-    let top = state.scroll_row + sticky_rows as f64;
-    if (line as f64) < top {
-        state.scroll_row = (line as f64 - sticky_rows as f64).clamp(0.0, max_scroll_row);
+    let n = source.line_count();
+    let distance = line as f64 - origin as f64 + f64::from(state.cache.extra_rows_before(line))
+        - f64::from(state.cache.extra_rows_before(origin))
+        - visual_offset;
+    if distance < sticky_rows as f64 {
+        state.scroll_row = line as f64;
+        state.scroll_by_visual(
+            source,
+            cfg,
+            code_width_chars,
+            n,
+            -(sticky_rows as f64),
+            n as f64,
+        );
+        state.scroll_row = state.scroll_row.clamp(0.0, max_scroll_row);
         return;
     }
     // Минимальная верхняя строка, при которой `line` видна целиком: идём
     // от неё вверх, пока суммарная высота помещается в страницу. Без
     // переноса — ровно `line - (page_rows - 1)`.
-    let page = u32::try_from(page_rows.max(1)).unwrap_or(u32::MAX);
-    let min_top = if cfg.wrap_comments {
-        let mut t = line;
-        let mut acc = state.line_span(source, cfg, code_width_chars, line);
-        while t > 0 && acc < page {
-            let s = state.line_span(source, cfg, code_width_chars, t - 1);
-            if acc.saturating_add(s) > page {
-                break;
-            }
-            acc += s;
-            t -= 1;
-        }
-        t
-    } else {
-        line.saturating_sub(page_rows.max(1) - 1)
-    };
-    if state.scroll_row < min_top as f64 {
-        state.scroll_row = (min_top as f64).clamp(0.0, max_scroll_row);
+    let span = state.line_span(source, cfg, code_width_chars, line);
+    if distance + f64::from(span) > page_rows.max(1) as f64 {
+        state.scroll_row = line as f64;
+        let before = page_rows.max(1).saturating_sub(span as usize);
+        state.scroll_by_visual(source, cfg, code_width_chars, n, -(before as f64), n as f64);
+        state.scroll_row = state.scroll_row.clamp(0.0, max_scroll_row);
     }
 }
 
 /// Последняя строка, чья первая visual-строка видна в окне кэша (`End`):
 /// с переносом комментариев кэш окна длиннее видимой части.
-fn last_visible_line(state: &ListingState, cfg: &ListingConfig, page_rows: usize) -> usize {
+fn last_visible_line(
+    state: &ListingState,
+    cfg: &ListingConfig,
+    page_rows: usize,
+    scroll_y: f32,
+    row_h: f32,
+) -> usize {
     let c = &state.cache;
     let end = c.range().end.saturating_sub(1);
     if !cfg.wrap_comments {
         return end;
     }
-    let mut acc = 0usize;
+    let mut acc = -f64::from(scroll_y / row_h);
     let mut last = c.first;
     for k in 0..c.len() {
-        if acc >= page_rows.max(1) {
+        if acc >= page_rows.max(1) as f64 {
             break;
         }
         last = c.first + k;
-        acc += c.row_span(k) as usize;
+        acc += f64::from(c.row_span(k));
     }
     last.min(end)
 }

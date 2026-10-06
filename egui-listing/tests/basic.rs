@@ -2428,6 +2428,572 @@ impl ListingSource for WrappedTail {
     }
 }
 
+struct OversizedDocument {
+    n: usize,
+    large: usize,
+    base: u64,
+    version: u64,
+    segment: String,
+    banner: String,
+    builds: std::cell::Cell<usize>,
+}
+
+impl ListingSource for OversizedDocument {
+    fn line_count(&self) -> usize {
+        self.n
+    }
+    fn version(&self) -> u64 {
+        self.version
+    }
+    fn find_by_address(&self, address: u64) -> Option<usize> {
+        usize::try_from(address.checked_sub(self.base)?)
+            .ok()
+            .filter(|&i| i < self.n)
+    }
+    fn build_line(&self, index: usize, out: &mut LineBuilder<'_>) {
+        self.builds.set(self.builds.get() + 1);
+        out.address(self.base + index as u64).segment(&self.segment);
+        if index == self.large {
+            out.kind(LineKind::Comment).comment(&self.banner);
+        } else {
+            out.mnemonic("nop");
+        }
+    }
+}
+
+#[test]
+fn oversized_anchor_survives_live_insert_at_large_logical_index() {
+    for snap in [true, false] {
+        let mut rig = Rig::new(Vec2::new(500.0, 220.0));
+        rig.cfg.wrap_comments = true;
+        rig.cfg.sticky_header = false;
+        rig.cfg.snap_scroll = snap;
+        let mut source = OversizedDocument {
+            n: 100_000_050,
+            large: 100_000_000,
+            base: 0x1000,
+            version: 1,
+            segment: "short".into(),
+            banner: "live oversized ".repeat(150),
+            builds: Default::default(),
+        };
+        let mut state = ListingState::new();
+        state.scroll_row = source.large as f64 + 0.65;
+        rig.frame(&source, &mut state, vec![]);
+        let (_, before) = rig.frame_galleys(&source, &mut state, vec![]);
+        let (before_pos, _) = before
+            .iter()
+            .find(|(_, g)| g.text().contains("live oversized"))
+            .unwrap();
+        let before_y = before_pos.y;
+        assert!(before_y < -rig.size.y);
+        source.base -= 7;
+        source.large += 7;
+        source.n += 7;
+        source.version += 1;
+        let (_, after) = rig.frame_galleys(&source, &mut state, vec![]);
+        let (after_pos, _) = after
+            .iter()
+            .find(|(_, g)| g.text().contains("live oversized"))
+            .unwrap();
+        assert!(
+            (after_pos.y - before_y).abs() < 0.03,
+            "snap={snap}: {before_y} -> {}",
+            after_pos.y
+        );
+        assert_eq!(state.visible_range().start, source.large);
+        rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+        rig.frame(&source, &mut state, key(Key::ArrowDown, Modifiers::COMMAND));
+        let (_, stepped) = rig.frame_galleys(&source, &mut state, vec![]);
+        let (position, _) = stepped
+            .iter()
+            .find(|(_, g)| g.text().contains("live oversized"))
+            .unwrap();
+        let row_h = rig.cfg.row_height(rig.cfg.font_size);
+        assert!(
+            (after_pos.y - position.y - row_h).abs() < 0.04,
+            "large-index precision: snap={snap}, before_y={}, step_y={}, row_h={row_h}, scroll={}, span={}",
+            after_pos.y,
+            position.y,
+            state.scroll_row,
+            state.visual_rows_of(source.large)
+        );
+        assert!(source.builds.get() < 100, "must not scan huge document");
+    }
+}
+
+#[test]
+fn final_address_width_reflow_clamps_oversized_viewport_same_frame() {
+    let mut rig = Rig::new(Vec2::new(500.0, 220.0));
+    rig.cfg.wrap_comments = true;
+    rig.cfg.sticky_header = false;
+    rig.cfg.addr_format = egui_listing::AddrFormat::seg_offset();
+    let mut source = OversizedDocument {
+        n: 1,
+        large: 0,
+        base: 0x1000,
+        version: 1,
+        segment: "s".into(),
+        banner: "long wrapped ".repeat(150),
+        builds: Default::default(),
+    };
+    let mut state = ListingState::new();
+    state.scroll_row = 0.75;
+    rig.frame(&source, &mut state, vec![]);
+    assert!(state.visual_rows_of(0) > 30);
+    source.segment = "wide_segment_".repeat(12);
+    source.version += 1;
+    rig.frame(&source, &mut state, vec![]);
+    assert_eq!(
+        state.visual_rows_of(0),
+        1,
+        "width below four disables wrapping"
+    );
+    assert_eq!(state.scroll_row, 0.0, "reflow must clamp this frame");
+    assert_eq!(state.visible_range(), 0..1);
+    rig.frame(&source, &mut state, vec![]);
+    assert_eq!(state.scroll_row, 0.0);
+}
+
+#[test]
+fn oversized_scroll_crosses_boundaries_against_full_visual_oracle() {
+    let mut rig = Rig::new(Vec2::new(500.0, 220.0));
+    rig.cfg.wrap_comments = true;
+    rig.cfg.sticky_header = false;
+    let source = BannerFake::new(1_000_000, &"boundary word ".repeat(100));
+    let mut state = ListingState::new();
+    rig.frame(&source, &mut state, vec![]);
+    let (_, galleys) = rig.frame_galleys(&source, &mut state, vec![]);
+    let (position, galley) = galleys
+        .iter()
+        .find(|(_, g)| g.text().starts_with("; boundary"))
+        .unwrap();
+    let wrapped_rows = galley.rows.len();
+    assert!(wrapped_rows > 30);
+    let row_h = rig.cfg.row_height(rig.cfg.font_size);
+    // Независимая модель: сначала все visual rows комментария, затем
+    // по одной на логическую строку. Проходим границу и ещё 14 строк,
+    // не доходя до fractional endpoint (он проверяется отдельно).
+    let last_start = wrapped_rows + 14;
+    for visual_start in 0..=last_start {
+        let expected_line = if visual_start < wrapped_rows {
+            0
+        } else {
+            visual_start - wrapped_rows + 1
+        };
+        rig.frame(
+            &source,
+            &mut state,
+            click(Pos2::new(position.x + 2.0, 0.5 * row_h)),
+        );
+        assert_eq!(
+            state.cursor_line(),
+            Some(expected_line),
+            "down visual={visual_start}, initial_span={wrapped_rows}, current_span={}, scroll={}",
+            state.visual_rows_of(0),
+            state.scroll_row
+        );
+        if visual_start < last_start {
+            rig.frame(&source, &mut state, key(Key::ArrowDown, Modifiers::COMMAND));
+            rig.frame(&source, &mut state, vec![]);
+        }
+    }
+    for visual_start in (0..last_start).rev() {
+        rig.frame(&source, &mut state, key(Key::ArrowUp, Modifiers::COMMAND));
+        rig.frame(&source, &mut state, vec![]);
+        let expected_line = if visual_start < wrapped_rows {
+            0
+        } else {
+            visual_start - wrapped_rows + 1
+        };
+        rig.frame(
+            &source,
+            &mut state,
+            click(Pos2::new(position.x + 2.0, 0.5 * row_h)),
+        );
+        assert_eq!(
+            state.cursor_line(),
+            Some(expected_line),
+            "up visual={visual_start}"
+        );
+    }
+    assert!(state.scroll_row.abs() < 0.001);
+    assert!(
+        source.build_calls.get() < 256,
+        "builds={}",
+        source.build_calls.get()
+    );
+}
+
+#[test]
+fn viewport_shorter_than_one_row_can_pan_to_its_text() {
+    for n in [1, 2] {
+        let mut rig = Rig::new(Vec2::new(600.0, 220.0));
+        rig.cfg.row_h = 1_000.0;
+        rig.cfg.wrap_comments = true;
+        rig.cfg.snap_scroll = true;
+        // При n=2 function header находится выше окна; он не должен
+        // перекрывать всё тело даже при включённом sticky.
+        rig.cfg.sticky_header = true;
+        let source = Fake::new(n, 0x1000);
+        let mut state = ListingState::new();
+        state.scroll_row = (n - 1) as f64 + 0.39;
+        let (_, galleys) = rig.frame_galleys(&source, &mut state, vec![]);
+        let (position, galley) = galleys
+            .iter()
+            .find(|(_, g)| g.text().contains(if n == 1 { "sub_1000" } else { "mov" }))
+            .expect("sub-row viewport must permit reaching centered text");
+        assert!(position.y >= 0.0 && position.y + galley.rect.max.y <= rig.size.y);
+        assert!((state.scroll_row - ((n - 1) as f64 + 0.39)).abs() < 0.001);
+        state.scroll_to_line(n - 1);
+        let (_, galleys) = rig.frame_galleys(&source, &mut state, vec![]);
+        let (position, galley) = galleys
+            .iter()
+            .find(|(_, g)| g.text().contains(if n == 1 { "sub_1000" } else { "mov" }))
+            .expect("goto must expose text in a sub-row viewport");
+        assert!(position.y >= 0.0 && position.y + galley.rect.max.y <= rig.size.y);
+        rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+        rig.frame(&source, &mut state, vec![]);
+        rig.frame(&source, &mut state, key(Key::ArrowUp, Modifiers::NONE));
+        let (_, galleys) = rig.frame_galleys(&source, &mut state, vec![]);
+        let (position, galley) = galleys
+            .iter()
+            .find(|(_, g)| g.text().contains("sub_1000"))
+            .expect("keyboard must expose text in a sub-row viewport");
+        assert!(position.y >= 0.0 && position.y + galley.rect.max.y <= rig.size.y);
+    }
+}
+
+#[test]
+fn leaving_tail_by_keyboard_disables_append_follow_immediately() {
+    for action in [Key::Home, Key::ArrowUp] {
+        let mut rig = Rig::new(Vec2::new(500.0, 220.0));
+        rig.cfg.wrap_comments = true;
+        rig.cfg.sticky_header = false;
+        rig.cfg.auto_scroll_on_append = true;
+        let mut source = Fake::new(100, 0x1000);
+        let mut state = ListingState::new();
+        state.scroll_row = 1_000.0;
+        rig.frame(&source, &mut state, vec![]);
+        rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+        rig.frame(&source, &mut state, vec![]);
+        rig.frame(&source, &mut state, key(action, Modifiers::COMMAND));
+        let chosen_position = state.scroll_row;
+        source.n += 20;
+        source.version += 1;
+        rig.frame(&source, &mut state, vec![]);
+        assert!(
+            (state.scroll_row - chosen_position).abs() < 0.001,
+            "append overrode {action:?}: {chosen_position} -> {}",
+            state.scroll_row
+        );
+    }
+}
+
+#[test]
+fn wheel_uses_final_reflow_height_in_same_frame() {
+    let mut rig = Rig::new(Vec2::new(900.0, 240.0));
+    rig.cfg.wrap_comments = true;
+    rig.cfg.sticky_header = false;
+    rig.cfg.snap_scroll = false;
+    rig.cfg.addr_format = egui_listing::AddrFormat::seg_offset();
+    let mut source = OversizedDocument {
+        n: 1,
+        large: 0,
+        base: 0x1000,
+        version: 1,
+        segment: "s".into(),
+        banner: "wheel reflow words ".repeat(150),
+        builds: Default::default(),
+    };
+    let mut state = ListingState::new();
+    rig.frame(
+        &source,
+        &mut state,
+        vec![Event::PointerMoved(Pos2::new(450.0, 80.0))],
+    );
+    let (_, before) = rig.frame_galleys(&source, &mut state, vec![]);
+    let (position, _) = before
+        .iter()
+        .find(|(_, g)| g.text().contains("wheel reflow"))
+        .unwrap();
+    let before_y = position.y;
+    let span_before = state.visual_rows_of(0);
+    source.segment = "segment_with_a_longer_display_name".into();
+    source.version += 1;
+    let row_h = rig.cfg.row_height(rig.cfg.font_size);
+    rig.frame(
+        &source,
+        &mut state,
+        wheel(Vec2::new(0.0, -row_h), Modifiers::NONE),
+    );
+    for _ in 0..30 {
+        rig.frame(&source, &mut state, vec![]);
+    }
+    let (_, after) = rig.frame_galleys(&source, &mut state, vec![]);
+    let (position, _) = after
+        .iter()
+        .find(|(_, g)| g.text().contains("wheel reflow"))
+        .unwrap();
+    assert!(
+        state.visual_rows_of(0) > span_before,
+        "must actually reflow"
+    );
+    assert!(
+        (before_y - position.y - row_h).abs() < 0.04,
+        "reflow scaled wheel: before={before_y}, after={}, row_h={row_h}",
+        position.y
+    );
+}
+
+#[test]
+fn goto_after_oversized_predecessor_shows_target_and_history_target() {
+    let mut rig = Rig::new(Vec2::new(500.0, 220.0));
+    rig.cfg.wrap_comments = true;
+    rig.cfg.sticky_header = false;
+    let source = BannerFake::new(100, &"navigation predecessor ".repeat(120));
+    let mut state = ListingState::new();
+    rig.frame(&source, &mut state, vec![]);
+    for by_address in [false, true] {
+        if by_address {
+            state.goto_address(0x4004);
+        } else {
+            state.scroll_to_line(1);
+        }
+        let (_, galleys) = rig.frame_galleys(&source, &mut state, vec![]);
+        let target = painted_addresses(&galleys)
+            .into_iter()
+            .find(|&(_, a)| a == 0x4004)
+            .expect("goto target cannot remain behind oversized predecessor");
+        assert!(
+            target.0 >= 0.0 && target.0 < rig.size.y,
+            "goto y={}",
+            target.0
+        );
+        assert_eq!(state.cursor_line(), Some(1));
+    }
+    state.goto_address(0x4000 + 60 * 4);
+    rig.frame(&source, &mut state, vec![]);
+    rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+    rig.frame(&source, &mut state, vec![]);
+    rig.frame(&source, &mut state, key(Key::Escape, Modifiers::NONE));
+    let (_, galleys) = rig.frame_galleys(&source, &mut state, vec![]);
+    assert_eq!(state.cursor_line(), Some(1));
+    assert!(
+        painted_addresses(&galleys)
+            .into_iter()
+            .any(|(y, a)| a == 0x4004 && y >= 0.0 && y < rig.size.y)
+    );
+}
+
+#[test]
+fn oversized_last_comment_document_end_reaches_tail() {
+    for n in [1, 100] {
+        let mut rig = Rig::new(Vec2::new(500.0, 220.0));
+        rig.cfg.wrap_comments = true;
+        rig.cfg.sticky_header = false;
+        let source = OversizedDocument {
+            n,
+            large: n - 1,
+            base: 0x1000,
+            version: 1,
+            segment: "s".into(),
+            banner: "document tail word ".repeat(120),
+            builds: Default::default(),
+        };
+        let mut state = ListingState::new();
+        rig.frame(&source, &mut state, vec![]);
+        rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+        rig.frame(&source, &mut state, key(Key::End, Modifiers::COMMAND));
+        let (_, galleys) = rig.frame_galleys(&source, &mut state, vec![]);
+        let (position, galley) = galleys
+            .iter()
+            .find(|(_, g)| g.text().contains("document tail"))
+            .unwrap();
+        let last_y = position.y + galley.rows.last().unwrap().pos.y;
+        assert!(
+            last_y >= 0.0 && last_y < rig.size.y,
+            "n={n}: tail y={last_y}"
+        );
+        assert_eq!(state.cursor_line(), Some(n - 1));
+        rig.frame(&source, &mut state, key(Key::Home, Modifiers::COMMAND));
+        rig.frame(&source, &mut state, vec![]);
+        assert_eq!(state.scroll_row, 0.0);
+        assert_eq!(state.cursor_line(), Some(0));
+    }
+}
+
+#[test]
+fn oversized_single_comment_scrollbar_reaches_both_endpoints() {
+    let mut rig = Rig::new(Vec2::new(500.0, 220.0));
+    rig.cfg.wrap_comments = true;
+    rig.cfg.sticky_header = false;
+    let source = BannerFake::new(1, &"thumb endpoint words ".repeat(100));
+    let mut state = ListingState::new();
+    rig.frame(&source, &mut state, vec![]);
+    let (_, output) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    let thumb = output
+        .flat()
+        .into_iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Rect(r)
+                if r.rect.left() > rig.size.x - 20.0
+                    && r.rect.width() < 15.0
+                    && r.rect.height() >= 20.0
+                    && r.corner_radius.nw == 3 =>
+            {
+                Some(r.rect)
+            }
+            _ => None,
+        })
+        .expect("oversized single row needs a movable scrollbar");
+    assert!(thumb.height() < rig.size.y - 10.0);
+    rig.frame(&source, &mut state, press(thumb.center()));
+    let bottom = Pos2::new(thumb.center().x, rig.size.y + 100.0);
+    rig.frame(&source, &mut state, vec![Event::PointerMoved(bottom)]);
+    rig.frame(&source, &mut state, release(bottom));
+    let (_, galleys) = rig.frame_galleys(&source, &mut state, vec![]);
+    let (position, galley) = galleys
+        .iter()
+        .find(|(_, g)| g.text().contains("thumb endpoint"))
+        .unwrap();
+    let tail_y = position.y + galley.rows.last().unwrap().pos.y;
+    assert!(
+        tail_y >= 0.0 && tail_y < rig.size.y,
+        "thumb tail y={tail_y}"
+    );
+    assert!(
+        position.y + galley.rect.max.y <= rig.size.y + 0.5,
+        "thumb cuts tail glyph"
+    );
+    state.scroll_row = 0.0;
+    let (_, top) = rig.frame_galleys(&source, &mut state, vec![]);
+    let (position, _) = top
+        .iter()
+        .find(|(_, g)| g.text().contains("thumb endpoint"))
+        .unwrap();
+    assert!(position.y >= 0.0 && position.y < 10.0);
+}
+
+#[test]
+fn oversized_snap_accumulates_small_wheel_deltas() {
+    let mut rig = Rig::new(Vec2::new(500.0, 220.0));
+    rig.cfg.wrap_comments = true;
+    rig.cfg.sticky_header = false;
+    rig.cfg.snap_scroll = true;
+    let source = BannerFake::new(1, &"tiny wheel words ".repeat(100));
+    let mut state = ListingState::new();
+    rig.frame(
+        &source,
+        &mut state,
+        vec![Event::PointerMoved(Pos2::new(350.0, 80.0))],
+    );
+    let (_, initial) = rig.frame_galleys(&source, &mut state, vec![]);
+    let (position, _) = initial
+        .iter()
+        .find(|(_, g)| g.text().contains("tiny wheel"))
+        .unwrap();
+    let initial_y = position.y;
+    let row_h = rig.cfg.row_height(rig.cfg.font_size);
+    for _ in 0..3 {
+        rig.frame(
+            &source,
+            &mut state,
+            wheel(Vec2::new(0.0, -row_h * 0.25), Modifiers::NONE),
+        );
+        for _ in 0..30 {
+            rig.frame(&source, &mut state, vec![]);
+        }
+    }
+    let (_, final_frame) = rig.frame_galleys(&source, &mut state, vec![]);
+    let (position, _) = final_frame
+        .iter()
+        .find(|(_, g)| g.text().contains("tiny wheel"))
+        .unwrap();
+    assert!(
+        (initial_y - position.y - row_h).abs() < 0.03,
+        "small deltas lost"
+    );
+}
+
+#[test]
+fn oversized_single_comment_scrolls_every_visual_row_and_preserves_copy() {
+    for snap in [false, true] {
+        let mut rig = Rig::new(Vec2::new(500.0, 220.0));
+        rig.cfg.wrap_comments = true;
+        rig.cfg.sticky_header = false;
+        rig.cfg.snap_scroll = snap;
+        let banner = format!("{} FINAL_TAIL", "alpha beta gamma delta ".repeat(160));
+        let source = BannerFake::new(1, &banner);
+        let mut state = ListingState::new();
+        rig.frame(&source, &mut state, vec![]);
+        let (_, initial) = rig.frame_galleys(&source, &mut state, vec![]);
+        let (initial_pos, initial_galley) = initial
+            .iter()
+            .find(|(_, g)| g.text().contains("FINAL_TAIL"))
+            .unwrap();
+        assert!(initial_galley.rows.len() > 40);
+        let row_h = rig.cfg.row_height(rig.cfg.font_size);
+        rig.frame(
+            &source,
+            &mut state,
+            click(Pos2::new(initial_pos.x + 3.0, 0.5 * row_h)),
+        );
+        let (_, commands) = rig.frame(&source, &mut state, key(Key::C, Modifiers::COMMAND));
+        let original_copy = copied_text(&commands);
+        let mut previous_y = initial_pos.y;
+        let mut steps = 0;
+        for _ in 0..initial_galley.rows.len() + 2 {
+            rig.frame(&source, &mut state, key(Key::ArrowDown, Modifiers::COMMAND));
+            let (_, galleys) = rig.frame_galleys(&source, &mut state, vec![]);
+            let (position, galley) = galleys
+                .iter()
+                .find(|(_, g)| g.text().contains("FINAL_TAIL"))
+                .expect("anchor stays cached");
+            let movement = previous_y - position.y;
+            if movement < 0.01 {
+                let last_y = position.y + galley.rows.last().unwrap().pos.y;
+                assert!(
+                    last_y >= 0.0 && last_y < rig.size.y,
+                    "tail y={last_y}, snap={snap}"
+                );
+                assert!(
+                    position.y + galley.rect.max.y <= rig.size.y + 0.5,
+                    "tail glyph clipped"
+                );
+                break;
+            }
+            assert!(
+                movement > 0.0 && movement <= row_h + 0.02,
+                "continuation skipped: {movement}, snap={snap}"
+            );
+            previous_y = position.y;
+            steps += 1;
+        }
+        assert!(steps > 20, "no intra-line scrolling, snap={snap}");
+        rig.frame(
+            &source,
+            &mut state,
+            click(Pos2::new(initial_pos.x + 3.0, 2.5 * row_h)),
+        );
+        assert_eq!(state.cursor_line(), Some(0), "deep continuation hit");
+        let (_, commands) = rig.frame(&source, &mut state, key(Key::C, Modifiers::COMMAND));
+        assert_eq!(copied_text(&commands), original_copy);
+        let before_up = previous_y;
+        rig.frame(&source, &mut state, key(Key::ArrowUp, Modifiers::COMMAND));
+        let (_, galleys) = rig.frame_galleys(&source, &mut state, vec![]);
+        let (position, _) = galleys
+            .iter()
+            .find(|(_, g)| g.text().contains("FINAL_TAIL"))
+            .unwrap();
+        let up_rows = (position.y - before_up) / row_h;
+        // Точный fractional endpoint имеет приоритет над snap; первый шаг
+        // от него возвращает сетку, без пропуска целого продолжения.
+        assert!((0.5..=1.51).contains(&up_rows), "up_rows={up_rows}");
+        assert!(source.build_calls.get() < 12, "idle source rebuilds");
+    }
+}
+
 #[test]
 fn wrap_comments_last_line_is_reachable_and_fully_visible() {
     // Ширина — чтобы каждый комментарий занял 2–4 visual-строки.
