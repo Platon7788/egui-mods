@@ -235,6 +235,8 @@ pub(crate) fn show_editor(
         .font(g.font.clone())
         .text_color(color)
         .margin(egui::Margin::symmetric(2, 0));
+    let (editor_owned_focus, editor_had_focus) =
+        ui.memory(|m| (m.has_focus(edit_id), m.had_focus_last_frame(edit_id)));
     let resp = ui.put(te_rect, te);
     if ed.focus_pending {
         resp.request_focus();
@@ -249,18 +251,24 @@ pub(crate) fn show_editor(
             egui::TextEdit::store_state(ui.ctx(), edit_id, st);
         }
     }
-    // Однострочный `TextEdit` на Enter сам снимает фокус в том же кадре,
-    // поэтому `has_focus()` здесь уже `false` — коммит ловим по
-    // `lost_focus() && Enter` (идиома из документации egui).
+    // Однострочный TextEdit на Enter сам снимает фокус. Но lost_focus()
+    // egui помнит потерю два кадра: один этот сигнал вместе с чужим
+    // Enter не означает подтверждение черновика. Проверяем владение
+    // до TextEdit и не перехватываем нового получателя фокуса.
+    // Escape может снять фокус уже в начале прохода egui, поэтому для
+    // собственной отмены учитываем фокус редактора на прошлом кадре.
     let enter = ui.input(|i| i.key_pressed(Key::Enter));
     let escape = ui.input(|i| i.key_pressed(Key::Escape));
-    if resp.lost_focus() && enter {
+    let another_receiver = ui.memory(|m| m.focused().is_some_and(|focused| focused != edit_id));
+    if editor_owned_focus && resp.lost_focus() && enter && !another_receiver {
         let ed = state.editing.take().expect("проверено выше");
         commit_edit(ed, events);
         ui.memory_mut(|m| m.request_focus(id));
-    } else if escape || resp.lost_focus() {
+    } else if escape && (editor_owned_focus || editor_had_focus) && !another_receiver {
         state.editing = None;
         ui.memory_mut(|m| m.request_focus(id));
+    } else if resp.lost_focus() {
+        state.editing = None;
     }
 }
 

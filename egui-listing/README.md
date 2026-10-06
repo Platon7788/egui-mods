@@ -174,6 +174,10 @@ Column width stays at its high-water mark while scrolling and is reconsidered
 when address format or font metrics change. Wrapping after a width correction
 reuses cached source rows.
 
+Inline editors return focus to the listing after their own Enter/Escape. Moving
+focus to another field cancels the draft and preserves the new focus owner;
+that field's Enter does not confirm the listing's draft.
+
 ## `ListingConfig`
 
 | Field | Default | Meaning |

@@ -39,8 +39,8 @@
 | T07 | A18 | Реальные history_cap и highlight_locked | проверено |
 | T08 | A24 | Диапазон всех видимых адресов | проверено |
 | T09 | A16 | Корректная ширина колонок с первого кадра | проверено |
-| T10 | A22 | Редактор не перехватывает внешний фокус | реализация |
-| T11 | A05 | Перенос выделения интервалами без усечения | ожидает |
+| T10 | A22 | Редактор не перехватывает внешний фокус | проверено |
+| T11 | A05 | Перенос выделения интервалами без усечения | реализация |
 | T12 | A21 | Явный reset/epoch при замене документа | ожидает |
 | T13 | A06 | Проверяемая идентичность редактора и конфликт черновика | ожидает |
 | T14 | A04 | Прокрутка внутри wrap-строки выше viewport | ожидает |
@@ -167,3 +167,15 @@ Target 1.09+1.23 ГиБ. Нет утверждения об ускорении �
 Зависимости: T14 — corrected tail-limit/vertical origin при отключении wrap
 на ширине <4 и повторный bounded tail probe вне viewport; T19 — устранение
 повторного address hash. Optional sticky-long-address QA выполняется с T18.
+
+### T10 — владение фокусом редактора
+
+В egui 0.36 lost_focus учитывает два кадра, поэтому Enter проверяет актуального
+владельца перед TextEdit, Escape — также строго прошлый кадр (early clear), оба
+не перехватывают другого получателя. Общая потеря отменяет без request_focus.
+Shared Rig проверяет external field до/после listing, Text/Enter/Escape следующего
+кадра без hidden commit, own Enter/Escape и последующий ArrowDown. Root и
+config_validation_review/listing_reviewer: блокеров нет; дополнительная Escape
+регрессия и README/CHANGELOG/MIGRATION приняты. All/default/no tests+Clippy,
+strict rustdoc, fmt/diff passed: 93+48+2 all /87+46+2 default/no.
+Target 1.09+1.23 ГиБ. A22 theme/a11y остается T24, data/lifecycle — T13.

@@ -110,6 +110,10 @@ struct Rig {
     /// Чекбокс над листингом — имитация тулбара приложения.
     toolbar: bool,
     toolbar_flag: std::cell::Cell<bool>,
+    /// Внешнее текстовое поле до/после листинга для проверки передачи фокуса.
+    external_before: Option<bool>,
+    external_text: std::cell::RefCell<String>,
+    external_rect: std::cell::Cell<Option<egui::Rect>>,
 }
 
 /// Высота имитации тулбара (checkbox + отступы).
@@ -125,6 +129,9 @@ impl Rig {
             keymap: KeyMap::default(),
             toolbar: false,
             toolbar_flag: std::cell::Cell::new(false),
+            external_before: None,
+            external_text: Default::default(),
+            external_rect: Default::default(),
         }
     }
 
@@ -145,9 +152,29 @@ impl Rig {
                 });
                 self.toolbar_flag.set(f);
             }
-            ev = listing(ui, id, src, &self.cfg, &self.theme, &self.keymap, state);
+            if self.external_before == Some(true) {
+                self.external_field(ui);
+            }
+            if self.external_before == Some(false) {
+                ui.allocate_ui(Vec2::new(self.size.x, self.size.y - TOOLBAR_H), |ui| {
+                    ev = listing(ui, id, src, &self.cfg, &self.theme, &self.keymap, state);
+                });
+                self.external_field(ui);
+            } else {
+                ev = listing(ui, id, src, &self.cfg, &self.theme, &self.keymap, state);
+            }
         });
         (ev, out)
+    }
+
+    fn external_field(&self, ui: &mut egui::Ui) {
+        let mut text = self.external_text.borrow_mut();
+        let response = ui.add(
+            egui::TextEdit::singleline(&mut *text)
+                .id(Id::new("external-field"))
+                .desired_width(300.0),
+        );
+        self.external_rect.set(Some(response.rect));
     }
 
     fn frame<S: ListingSource>(
@@ -749,6 +776,75 @@ fn editing_hotkeys_respect_roles_and_source_policy() {
         state.editing.is_none(),
         "hover readonly не перенаправляет rename"
     );
+}
+
+#[test]
+fn editor_hands_focus_to_external_field_without_committing_draft() {
+    let source = Fake::new(100, 0x1000);
+    for before in [false, true] {
+        for action in [None, Some(Key::Enter), Some(Key::Escape)] {
+            let mut rig = Rig::new(Vec2::new(900.0, 600.0));
+            rig.external_before = Some(before);
+            let mut state = ListingState::new();
+            state.scroll_to_line(4);
+            rig.frame(&source, &mut state, vec![]);
+            rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+            rig.frame(&source, &mut state, key(Key::Semicolon, Modifiers::NONE));
+            assert!(state.editing.is_some());
+            rig.frame(&source, &mut state, vec![]);
+            rig.frame(&source, &mut state, text_event("unsaved-draft"));
+            assert_eq!(state.editing.as_ref().unwrap().buffer, "unsaved-draft");
+            let (events, _) = rig.frame(
+                &source,
+                &mut state,
+                click(rig.external_rect.get().unwrap().center()),
+            );
+            assert!(events.comment_edited.is_none() && events.symbol_renamed.is_none());
+            assert!(
+                rig.rig
+                    .ctx()
+                    .memory(|m| m.has_focus(Id::new("external-field")))
+            );
+            let input = if let Some(action) = action {
+                key(action, Modifiers::NONE)
+            } else {
+                text_event("external-input")
+            };
+            let (events, _) = rig.frame(&source, &mut state, input);
+            assert!(events.comment_edited.is_none() && events.symbol_renamed.is_none());
+            assert!(state.editing.is_none(), "внешний фокус завершает редактор");
+            assert!(!rig.rig.ctx().memory(|m| m.has_focus(Id::new("t"))));
+            if action.is_none() {
+                assert_eq!(&*rig.external_text.borrow(), "external-input");
+                assert!(
+                    rig.rig
+                        .ctx()
+                        .memory(|m| m.has_focus(Id::new("external-field")))
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn editor_own_enter_and_escape_return_focus_to_navigation() {
+    let source = Fake::new(100, 0x1000);
+    for action in [Key::Enter, Key::Escape] {
+        let rig = Rig::new(Vec2::new(900.0, 600.0));
+        let mut state = ListingState::new();
+        state.scroll_to_line(4);
+        rig.frame(&source, &mut state, vec![]);
+        rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+        rig.frame(&source, &mut state, key(Key::Semicolon, Modifiers::NONE));
+        rig.frame(&source, &mut state, vec![]);
+        rig.frame(&source, &mut state, text_event("own-draft"));
+        let (events, _) = rig.frame(&source, &mut state, key(action, Modifiers::NONE));
+        assert_eq!(events.comment_edited.is_some(), action == Key::Enter);
+        assert!(state.editing.is_none());
+        assert!(rig.rig.ctx().memory(|m| m.has_focus(Id::new("t"))));
+        rig.frame(&source, &mut state, key(Key::ArrowDown, Modifiers::NONE));
+        assert_eq!(state.cursor_line(), Some(5));
+    }
 }
 
 #[test]
