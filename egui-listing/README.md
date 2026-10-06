@@ -167,6 +167,13 @@ both colors respect the row's dim state.
 rows in the requested window, including nonmonotonic address order. With no
 addresses it is `None`, and `contains_address` conservatively accepts any address.
 
+Address columns use fresh measured galleys on the first frame, including Unicode
+segment names. `SegOffset.hex_digits` is a minimum width; larger addresses retain
+all digits. Segment control characters become spaces even when using `line_mut()`.
+Column width stays at its high-water mark while scrolling and is reconsidered
+when address format or font metrics change. Wrapping after a width correction
+reuses cached source rows.
+
 ## `ListingConfig`
 
 | Field | Default | Meaning |

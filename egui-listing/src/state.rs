@@ -232,11 +232,22 @@ impl LineCache {
         // Смена ширины code-области при `wrap_comments` меняет число
         // визуальных строк комментария — надо пересобрать код-часть.
         let width_changed = cfg.wrap_comments && self.code_width_chars != code_width_chars;
-        if self.version != Some(version) || self.cfg_key != cfg_key || width_changed {
+        if self.version != Some(version) || self.cfg_key != cfg_key {
             self.version = Some(version);
             self.cfg_key = cfg_key;
             self.code_width_chars = code_width_chars;
             self.filled.fill(false);
+        }
+        if width_changed {
+            self.code_width_chars = code_width_chars;
+            // Ширина меняет только раскладку: исходные строки остаются актуальны.
+            for k in 0..n {
+                if self.filled[k] {
+                    compose_code(&self.lines[k], cfg, &mut self.codes[k]);
+                    self.row_spans[k] =
+                        wrap_for_layout(&self.lines[k], cfg, code_width_chars, &mut self.codes[k]);
+                }
+            }
         }
 
         for (k, idx) in range.enumerate() {
@@ -600,6 +611,10 @@ pub struct ListingState {
     pub(crate) probe_bytes: String,
     /// High-water mark ширины адреса в символах — колонка не «дышит».
     pub(crate) addr_chars_hwm: usize,
+    /// Фактическая ширина адресных галлей; учитывает Unicode/fallback шрифт.
+    pub(crate) addr_width_hwm: f32,
+    /// Ключ метрик шрифта для пиксельного максимума.
+    pub(crate) addr_metrics_seen: Option<u64>,
     /// Базовая чётность striping (см. `widget::update_stripe_base`).
     pub(crate) stripe_base: bool,
     /// Сколько строк добавилось сверху при прокрутке вверх — учесть в
@@ -697,6 +712,8 @@ impl ListingState {
             probe_addr: String::new(),
             probe_bytes: String::new(),
             addr_chars_hwm: 0,
+            addr_width_hwm: 0.0,
+            addr_metrics_seen: None,
             stripe_base: false,
             stripe_pending_up: 0,
             stripes: Vec::new(),
@@ -868,6 +885,12 @@ impl ListingState {
         {
             return self.cache.row_span(k);
         }
+        if self.cache.cfg_key == layout_key(cfg)
+            && let Some((line, _, _, _)) = self.cache.get(line)
+        {
+            compose_code(line, cfg, &mut self.probe_code);
+            return wrap_for_layout(line, cfg, code_width_chars, &mut self.probe_code);
+        }
         {
             let mut b = crate::builder::LineBuilder::new(&mut self.probe_line);
             source.build_line(line, &mut b);
@@ -955,6 +978,49 @@ mod tests {
         };
         assert_eq!(s.normalized(), (3, 10));
         assert!(!s.is_empty());
+    }
+
+    #[test]
+    fn width_only_wrap_reuses_source_lines_and_matches_fresh_layout() {
+        struct Source(std::cell::Cell<usize>);
+        impl ListingSource for Source {
+            fn version(&self) -> u64 {
+                1
+            }
+            fn line_count(&self) -> usize {
+                2
+            }
+            fn find_by_address(&self, _: u64) -> Option<usize> {
+                None
+            }
+            fn build_line(&self, index: usize, out: &mut crate::LineBuilder<'_>) {
+                self.0.set(self.0.get() + 1);
+                out.kind(crate::types::LineKind::Comment)
+                    .address(index as u64)
+                    .comment("alpha beta gamma delta epsilon zeta eta theta iota kappa");
+            }
+        }
+        let source = Source(std::cell::Cell::new(0));
+        let cfg = ListingConfig {
+            wrap_comments: true,
+            ..Default::default()
+        };
+        let mut state = ListingState::new();
+        state.cache.rebuild(&source, 0..2, &cfg, 1, 80);
+        assert_eq!(source.0.get(), 2);
+        let narrow_span = state.line_span(&source, &cfg, 12, 0);
+        assert_eq!(source.0.get(), 2, "probe использует актуальную строку кэша");
+        state.cache.rebuild(&source, 0..2, &cfg, 1, 12);
+        assert_eq!(source.0.get(), 2, "смена ширины не спрашивает источник");
+        assert_eq!(state.cache.row_span(0), narrow_span);
+        let oracle_source = Source(std::cell::Cell::new(0));
+        let mut oracle = LineCache::default();
+        oracle.rebuild(&oracle_source, 0..2, &cfg, 1, 12);
+        assert_eq!(state.cache.row_spans, oracle.row_spans);
+        assert_eq!(state.cache.row_extra, oracle.row_extra);
+        for (actual, expected) in state.cache.codes.iter().zip(&oracle.codes) {
+            assert_eq!(actual.text, expected.text);
+        }
     }
 
     #[test]

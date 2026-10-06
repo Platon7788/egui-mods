@@ -392,7 +392,7 @@ pub fn listing(
     }
 
     // ── (5) Диапазон. ───────────────────────────────────────────────────
-    let max_scroll_row = max_scroll_row(source, cfg, &g, state, n, ver);
+    let mut max_scroll_row = max_scroll_row(source, cfg, &g, state, n, ver);
     if cfg.auto_scroll_on_append && state.at_bottom && n > state.last_line_count {
         state.scroll_row = max_scroll_row;
     }
@@ -435,11 +435,6 @@ pub fn listing(
         state.aux.pills.clear();
         state.aux.glyphs.clear();
     }
-    build_galleys(&painter, &g, cfg, theme, state, fingerprint);
-    if cfg.line_tags {
-        compute_tags(source, cfg, state);
-        build_tag_galleys(&painter, &g, theme, state, fingerprint);
-    }
     prepare_sticky(
         &painter,
         &g,
@@ -450,6 +445,26 @@ pub fn listing(
         range.first,
         fingerprint,
     );
+    build_address_galleys(&painter, &g, theme, state, fingerprint);
+    let old_width = g.code_width_chars;
+    finalize_address_columns(&mut g, state);
+    if cfg.wrap_comments && old_width != g.code_width_chars {
+        // Второй проход меняет только раскладку уже полученных строк.
+        state.cache.rebuild(
+            source,
+            range.first..range.last,
+            cfg,
+            ver,
+            g.code_width_chars,
+        );
+        max_scroll_row = self::max_scroll_row(source, cfg, &g, state, n, ver);
+        state.at_bottom = state.scroll_row >= max_scroll_row - 0.5;
+    }
+    build_galleys(&painter, &g, cfg, theme, state, fingerprint);
+    if cfg.line_tags {
+        compute_tags(source, cfg, state);
+        build_tag_galleys(&painter, &g, theme, state, fingerprint);
+    }
     g.sticky_h = if state.sticky_line.is_some() {
         g.row_h
     } else {
@@ -989,17 +1004,16 @@ fn compute_geometry(
 
     // Ширина адреса — high-water mark по видимым строкам: колонка не
     // «дышит» при прокрутке между сегментами/диапазонами адресов.
-    let (max_addr, max_seg) = state.cache.lines.iter().fold((0u64, 0usize), |(a, s), l| {
-        (
-            a.max(l.address.unwrap_or(0)),
-            s.max(l.segment.chars().count()),
-        )
-    });
-    let addr_chars = address_width_chars(max_seg, cfg.addr_format, max_addr);
+    let addr_chars = address_width_chars(0, cfg.addr_format, 0);
     if state.addr_fmt_seen != Some(cfg.addr_format) {
         // Смена формата — прежний максимум не про этот формат.
         state.addr_fmt_seen = Some(cfg.addr_format);
         state.addr_chars_hwm = 0;
+        state.addr_width_hwm = 0.0;
+    }
+    if state.addr_metrics_seen != Some(metrics_key) {
+        state.addr_metrics_seen = Some(metrics_key);
+        state.addr_width_hwm = 0.0;
     }
     state.addr_chars_hwm = state.addr_chars_hwm.max(addr_chars);
     let addr_chars = state.addr_chars_hwm.max(4);
@@ -1011,7 +1025,7 @@ fn compute_geometry(
     let addr_w = if state.hide_addr {
         0.0
     } else {
-        addr_chars as f32 * char_w + COL_PAD
+        (addr_chars as f32 * char_w).max(state.addr_width_hwm) + COL_PAD
     };
     let bytes_x = addr_x + addr_w;
     let bytes_w = if state.hide_bytes || cfg.bytes_max == 0 {
@@ -1364,9 +1378,64 @@ pub(crate) fn code_layout_job(
     job
 }
 
-/// Галлеи трёх колонок для слота: пересобираются только при смене ключа
-/// (текст/классы/шрифт/тема) — при прокрутке и статичном кадре здесь
-/// ничего не аллоцируется.
+/// Адресные галлеи нужны до окончательной раскладки остальных колонок.
+fn build_address_galleys(
+    painter: &egui::Painter,
+    g: &Geometry,
+    theme: &ListingTheme,
+    state: &mut ListingState,
+    fingerprint: u64,
+) {
+    for k in 0..state.cache.len() {
+        let cache = &mut state.cache;
+        let line = &cache.lines[k];
+        let fp = if line.dim {
+            fingerprint ^ 0x00D1_DEED_u64
+        } else {
+            fingerprint
+        };
+        let key = text_key(&cache.addrs[k], fp);
+        if key != cache.keys[k][1] {
+            let c = crate::color::dim_color(theme.addr, line, theme);
+            cache.addr_galleys[k] = (key != 0)
+                .then(|| painter.layout_no_wrap(cache.addrs[k].clone(), g.font.clone(), c));
+            cache.keys[k][1] = key;
+        }
+    }
+}
+
+/// Обновить только горизонтальные колонки после получения свежих адресов.
+/// Origin, прокрутка и вертикальная геометрия остаются прежними.
+fn finalize_address_columns(g: &mut Geometry, state: &mut ListingState) {
+    for (text, galley) in state.cache.addrs.iter().zip(&state.cache.addr_galleys) {
+        state.addr_chars_hwm = state.addr_chars_hwm.max(text.chars().count());
+        if let Some(galley) = galley {
+            state.addr_width_hwm = state.addr_width_hwm.max(galley.rect.width());
+        }
+    }
+    if state.sticky_line.is_some()
+        && let Some(scratch) = state.sticky_scratch.as_ref()
+    {
+        state.addr_chars_hwm = state.addr_chars_hwm.max(scratch.addr.chars().count());
+        if let Some(galley) = scratch.addr_galley.as_ref() {
+            state.addr_width_hwm = state.addr_width_hwm.max(galley.rect.width());
+        }
+    }
+    g.addr_w = if state.hide_addr {
+        0.0
+    } else {
+        (state.addr_chars_hwm.max(4) as f32 * g.char_w).max(state.addr_width_hwm) + COL_PAD
+    };
+    g.bytes_x = g.addr_x + g.addr_w;
+    g.code_x = g.bytes_x + g.bytes_w;
+    g.code_width_chars = if g.char_w > 0.0 {
+        ((g.body.right() - g.code_x - COL_PAD).max(0.0) / g.char_w).floor() as usize
+    } else {
+        0
+    };
+}
+
+/// Галлеи колонок пересобираются только при смене ключа текста/оформления.
 fn build_galleys(
     painter: &egui::Painter,
     g: &Geometry,

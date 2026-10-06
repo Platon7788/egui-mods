@@ -409,7 +409,10 @@ pub fn format_address(seg: &str, addr: u64, fmt: AddrFormat, out: &mut String) {
             if seg.is_empty() {
                 let _ = write!(out, "{addr:0width$X}", width = w);
             } else {
-                let _ = write!(out, "{seg}:{addr:0width$X}", width = w);
+                for c in seg.chars() {
+                    out.push(if c.is_control() { ' ' } else { c });
+                }
+                let _ = write!(out, ":{addr:0width$X}", width = w);
             }
         }
         AddrFormat::Suffix => {
@@ -420,8 +423,8 @@ pub fn format_address(seg: &str, addr: u64, fmt: AddrFormat, out: &mut String) {
 
 /// Число символов адреса в формате — для ширины колонки.
 ///
-/// `SegOffset` от значения не зависит (ширина фиксирована `hex_digits`,
-/// плюс сегмент длиной `seg_len`). `Compact` и `Suffix` печатают адрес без
+/// `SegOffset` использует минимум `hex_digits`, расширяясь под значение,
+/// плюс сегмент длиной `seg_len`. `Compact` и `Suffix` печатают адрес без
 /// ведущих нулей — их ширина считается по `max_addr` (наибольший адрес в
 /// окне); стабильность колонки при прокрутке обеспечивает виджет,
 /// запоминая максимум (high-water mark).
@@ -436,7 +439,7 @@ pub fn address_width_chars(seg_len: usize, fmt: AddrFormat, max_addr: u64) -> us
     match fmt {
         AddrFormat::Compact => 2 + digits,
         AddrFormat::SegOffset { hex_digits } => {
-            let w = (hex_digits as usize).clamp(1, 16);
+            let w = (hex_digits as usize).clamp(1, 16).max(digits);
             if seg_len == 0 {
                 w
             } else {
@@ -724,6 +727,32 @@ mod tests {
             8
         );
         assert_eq!(address_width_chars(0, AddrFormat::Suffix, 0xFFFF), 5);
+    }
+
+    #[test]
+    fn address_width_matches_actual_unicode_and_expanded_digits() {
+        for seg in ["", ".text", "сегмент界", "a\n\t\u{7}b"] {
+            for addr in [0, 1, 0xFFFF, 0x1_0000_0000, u64::MAX] {
+                for hex_digits in [0, 1, 4, 8, 16, 99] {
+                    let fmt = AddrFormat::SegOffset { hex_digits };
+                    let mut text = String::new();
+                    format_address(seg, addr, fmt, &mut text);
+                    assert_eq!(
+                        address_width_chars(seg.chars().count(), fmt, addr),
+                        text.chars().count()
+                    );
+                    assert!(!text.chars().any(char::is_control));
+                }
+            }
+        }
+        let mut text = String::new();
+        format_address(
+            "a\n\t\u{7}b",
+            1,
+            AddrFormat::SegOffset { hex_digits: 4 },
+            &mut text,
+        );
+        assert_eq!(text, "a   b:0001");
     }
 
     #[test]

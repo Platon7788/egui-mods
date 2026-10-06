@@ -1157,6 +1157,118 @@ fn line_arrows_window_carries_addresses() {
 // ─── wrap_comments ────────────────────────────────────────────────────
 
 #[test]
+fn address_columns_do_not_overlap_on_first_frame_or_version_change() {
+    struct WideAddress {
+        address: u64,
+        segment: String,
+        version: u64,
+    }
+    impl ListingSource for WideAddress {
+        fn line_count(&self) -> usize {
+            3
+        }
+        fn build_line(&self, i: usize, out: &mut LineBuilder<'_>) {
+            out.address(self.address - i as u64)
+                .bytes(&[0x90])
+                .mnemonic("wide_probe");
+            // Escape hatch обязан иметь ту же безопасную раскладку.
+            out.line_mut().segment = self.segment.as_str().into();
+        }
+        fn find_by_address(&self, address: u64) -> Option<usize> {
+            self.address
+                .checked_sub(address)
+                .filter(|&i| i < 3)
+                .map(|i| i as usize)
+        }
+        fn version(&self) -> u64 {
+            self.version
+        }
+    }
+    for format in [
+        egui_listing::AddrFormat::Compact,
+        egui_listing::AddrFormat::SegOffset { hex_digits: 8 },
+        egui_listing::AddrFormat::Suffix,
+    ] {
+        let mut rig = Rig::new(Vec2::new(1400.0, 500.0));
+        rig.cfg.addr_format = format;
+        rig.cfg.bytes_max = 1;
+        let mut state = ListingState::new();
+        let mut source = WideAddress {
+            address: u64::MAX,
+            segment: "数据\n段\t長い".into(),
+            version: 1,
+        };
+        let mut column_before = None;
+        for (address, segment) in [
+            (u64::MAX, "数据\n段\t長い"),
+            (0xFFF, "short"),
+            (u64::MAX, "segment_with_a_much_longer_name"),
+        ] {
+            source.address = address;
+            source.segment = segment.into();
+            source.version += 1;
+            let (_, galleys) = rig.frame_galleys(&source, &mut state, vec![]);
+            let bytes_x = galleys
+                .iter()
+                .filter(|(_, g)| g.text() == "90")
+                .map(|(p, _)| p.x)
+                .reduce(f32::min)
+                .expect("bytes painted");
+            let code_x = galleys
+                .iter()
+                .filter(|(_, g)| g.text().contains("wide_probe"))
+                .map(|(p, _)| p.x)
+                .reduce(f32::min)
+                .expect("code painted");
+            for (position, galley) in &galleys {
+                if galley.text() == "90" || galley.text().contains("wide_probe") {
+                    continue;
+                }
+                assert!(
+                    !galley.text().chars().any(char::is_control),
+                    "address controls"
+                );
+                assert!(
+                    position.x + galley.rect.max.x <= bytes_x + 0.5,
+                    "address overlaps: {:?} {:?}, bytes={bytes_x}",
+                    galley.text(),
+                    galley.rect
+                );
+            }
+            assert!(bytes_x < code_x);
+            if let Some(previous) = column_before {
+                assert!(bytes_x >= previous, "HWM does not shrink");
+            }
+            column_before = Some(bytes_x);
+        }
+        let mut large_font_x = None;
+        for font_size in [24.0, 9.0] {
+            state.font_size = Some(font_size);
+            let (_, galleys) = rig.frame_galleys(&source, &mut state, vec![]);
+            let bytes_x = galleys
+                .iter()
+                .filter(|(_, g)| g.text() == "90")
+                .map(|(p, _)| p.x)
+                .reduce(f32::min)
+                .unwrap();
+            for (position, galley) in &galleys {
+                if galley.text() == "90" || galley.text().contains("wide_probe") {
+                    continue;
+                }
+                assert!(position.x + galley.rect.max.x <= bytes_x + 0.5);
+            }
+            if let Some(previous) = large_font_x {
+                assert!(
+                    bytes_x < previous,
+                    "pixel HWM пересматривается под меньший шрифт"
+                );
+            }
+            large_font_x = Some(bytes_x);
+        }
+    }
+}
+
+#[test]
 fn arrow_address_window_bounds_all_rows_without_extra_builds() {
     struct Addresses {
         values: Vec<Option<u64>>,

@@ -38,8 +38,8 @@
 | T06 | A08 | Selection::None во всех путях навигации | проверено |
 | T07 | A18 | Реальные history_cap и highlight_locked | проверено |
 | T08 | A24 | Диапазон всех видимых адресов | проверено |
-| T09 | A16 | Корректная ширина колонок с первого кадра | реализация |
-| T10 | A22 | Редактор не перехватывает внешний фокус | ожидает |
+| T09 | A16 | Корректная ширина колонок с первого кадра | проверено |
+| T10 | A22 | Редактор не перехватывает внешний фокус | реализация |
 | T11 | A05 | Перенос выделения интервалами без усечения | ожидает |
 | T12 | A21 | Явный reset/epoch при замене документа | ожидает |
 | T13 | A06 | Проверяемая идентичность редактора и конфликт черновика | ожидает |
@@ -152,3 +152,18 @@ all / 85+42+2 default/no; core 105 unit во всех режимах. Target 1.0
 набор всех существующих адресов. Root/listing_reviewer: блокеров нет, README,
 CHANGELOG/MIGRATION/rustdoc обновлены. Tests/Clippy all/default/no, strict rustdoc,
 fmt/diff passed: listing 91+45+2 all / 85+43+2 default/no. Target 1.09+1.23 ГиБ.
+
+### T09 — свежая измеренная ширина колонок
+
+SegOffset шире минимальных digits сохраняет полный адрес; formatter заменяет
+control chars сегмента. Fresh cache/sticky address galleys измеряются до
+окончательной горизонтальной геометрии; pixel HWM и char HWM раздельны.
+Width-only wrap и line_span используют актуальные Line без source rebuild.
+Root/marks_boundary/listing_reviewer: блокеров нет; 24→9 font reset дополнительно
+проверен реальными galley bounds. Первый/version кадр проверен с MAX/Unicode и
+всеми форматами; width-only cache совпадает с fresh oracle и sourcecount.
+All/default/no tests/Clippy, strict rustdoc, fmt/diff прошли: 93+46+2 /87+44+2.
+Target 1.09+1.23 ГиБ. Нет утверждения об ускорении до T25 замеров.
+Зависимости: T14 — corrected tail-limit/vertical origin при отключении wrap
+на ширине <4 и повторный bounded tail probe вне viewport; T19 — устранение
+повторного address hash. Optional sticky-long-address QA выполняется с T18.
