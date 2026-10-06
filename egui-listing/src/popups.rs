@@ -12,16 +12,15 @@
 //! Все — `egui::Area` в `Order::Foreground` у правого верхнего угла body.
 
 use crate::config::{CopyFormat, ListingConfig};
-use crate::events::{ListingEvents, MarkChange};
+use crate::events::ListingEvents;
 use crate::input::{copy_selection, follow, open_mark_popup, open_xrefs};
 use crate::source::ListingSource;
 use crate::state::{ContextTarget, ListingState};
 use crate::theme::ListingTheme;
-use crate::types::{EditableRole, MARK_PALETTE, Mark, Xref};
+use crate::types::{EditableRole, MARK_PALETTE, Xref};
 use crate::widget::Geometry;
 use egui::{Color32, CornerRadius, Id, Key, Order, Pos2, Response, RichText, Ui, Vec2};
 use egui_mods_core::text::{elided_job, line_center_y};
-use smol_str::SmolStr;
 
 /// Цвет крестика — единый по workspace.
 const CLOSE_RED: Color32 = Color32::from_rgb(220, 90, 90);
@@ -254,7 +253,7 @@ pub(crate) fn show_popups(
         show_goto(ui, id, g, source, state, esc);
     }
     if state.mark_popup.is_some() {
-        show_mark_popup(ui, id, g, theme, state, events, esc);
+        show_mark_popup(ui, id, g, source, cfg, theme, state, events, esc);
     }
     if state.copy_as_menu {
         show_copy_as(ui, id, g, source, cfg, state, events, esc);
@@ -547,15 +546,22 @@ fn show_marks_list(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn show_mark_popup(
     ui: &mut Ui,
     id: Id,
     g: &Geometry,
+    source: &dyn ListingSource,
+    cfg: &ListingConfig,
     theme: &ListingTheme,
     state: &mut ListingState,
     events: &mut ListingEvents,
     esc: bool,
 ) {
+    if crate::bulk::reject_oversized_popup(cfg, state, events) {
+        ui.memory_mut(|m| m.request_focus(id));
+        return;
+    }
     let edit_id = id.with("mark_edit");
     let mut close = esc;
     let mut apply = false;
@@ -611,41 +617,24 @@ fn show_mark_popup(
             if ui.button("Поставить  ⏎").clicked() {
                 apply = true;
             }
-            let has = p.addresses.iter().any(|a| state_has_mark(&state.marks, *a));
-            if has && ui.button(RichText::new("Снять").color(CLOSE_RED)).clicked() {
+            // Снятие разрешено и для публично созданного popup; отсутствие
+            // маркеров — безопасный no-op, полного обхода адресов здесь нет.
+            if ui.button(RichText::new("Снять").color(CLOSE_RED)).clicked() {
                 remove = true;
             }
         });
     });
     if apply || remove {
         if let Some(p) = state.mark_popup.take() {
-            let mark = (!remove).then(|| Mark {
-                color: MARK_PALETTE[p.color_idx.min(MARK_PALETTE.len() - 1)].1,
-                label: SmolStr::new(p.label.trim()),
-            });
-            for &a in &p.addresses {
-                match &mark {
-                    Some(m) => state.marks.set(a, m.clone()),
-                    None => {
-                        state.marks.remove(a);
-                    }
-                }
-            }
-            events.mark_changed = Some(MarkChange {
-                addresses: p.addresses,
-                mark,
-            });
+            crate::bulk::start_change(ui, source, cfg, state, events, p, remove);
         }
         close = true;
     }
     if close {
         state.mark_popup = None;
+        state.mark_popup_source = None;
         ui.memory_mut(|m| m.request_focus(id));
     }
-}
-
-fn state_has_mark(marks: &crate::marks::Marks, a: u64) -> bool {
-    marks.contains(a)
 }
 
 // ─── Copy as ──────────────────────────────────────────────────────────
@@ -807,7 +796,7 @@ fn line_items(
             "Маркер…  M".to_owned()
         };
         if ui.button(label).clicked() {
-            open_mark_popup(source, state);
+            open_mark_popup(ui, source, cfg, state, events);
             ui.close();
         }
     }

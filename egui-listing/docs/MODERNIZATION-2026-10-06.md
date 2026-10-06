@@ -45,8 +45,8 @@
 | T13 | A06 | Проверяемая идентичность редактора и конфликт черновика | проверено |
 | T14 | A04 | Прокрутка внутри wrap-строки выше viewport | проверено |
 | T15 | A10 | Виртуализация xrefs/bookmarks/marks panels | проверено |
-| T16 | A11 | Бюджеты и прозрачный результат copy/mark | реализация |
-| T17 | A09 | Событийное пробуждение и ограниченный progress repaint | ожидает |
+| T16 | A11 | Бюджеты и прозрачный результат copy/mark | проверено |
+| T17 | A09 | Событийное пробуждение и ограниченный progress repaint | реализация |
 | T18 | A13 | Sticky header без повторного build в покое | ожидает |
 | T19 | A14 | Content keys без повторного хэширования текста | ожидает |
 | T20 | A15 | Пилот локальных revisions/damage и reuse scratch | ожидает |
@@ -272,3 +272,39 @@ Gate core+listing all/default/no-default: tests/doctests, Clippy всех target
 -D warnings, строгий all-feature rustdoc, fmt/diff passed. Listing 105 unit +
 70 UI + 2 doc all; 99 + 68 + 2 default/no; core 110 unit. Target 1.09 GiB,
 probe target 1.23 GiB. Ускорение пока не объявляется: сравнение release в T25.
+
+### T16 — кооперативные copy/mark и явные результаты
+
+Выделение фиксируется capped диапазонами, без Vec всех индексов. Запрос хранит
+version/count/config; каждый callback и порция проверяются повторно. Default
+256 строк/cooperative 2ms/256 KiB порция, 64 MiB clipboard, 1m адресов/65536 ranges;
+normalized caps описаны в BulkLimits. Source callback непрерываем; его Line уже
+может владеть большой памятью. Проверка relevant input/text/spans идет до
+дополнительной композиции, точный размер — до append; слишком большая строка
+явно Refused/RowLimit, clipboard при любом отказе не меняется. Widget resume
+не имеет старого 200k cap; CArray separators/counters переживают границы порций.
+Полный String передается платформе без clone; standalone render_copy сообщает
+accepted/truncated при прежнем legacy cap.
+
+Mark gather использует optional mark_address (known-no-address отдельно от
+fallback), dedup и ограниченный список. Применение emits адресные batches;
+каждый changed адрес объявляется, shared label учитывается раз за payload.
+Отмена после начала применения возвращает Partial/applied, без скрытого rollback.
+Remove всегда доступен: отсутствующие marks — безопасный no-op, idle popup не
+сканирует весь набор. Прямой oversized публичный popup отказан до TextEdit.
+Reset/new request сохраняют terminal events в Vec, ничего не перетирается.
+
+Ревью root + listing_reviewer выявило отмену после финальной порции: исправлен
+порядок UI cancellation → run; actual last-batch cancel проверен для copy/mark.
+Добавлен один terminal repaint для актуального окна/status, без idle loop.
+Замечания shared label byte budget и unused Compact/Suffix segment закрыты.
+Программный/реальный cancel, SourceChanged посреди callback, sparse snapshot,
+range/output refusals, 200017 rows, все семь форматов/CArray boundary, dedup,
+partial event union, address hook без build, direct popup/legacy cap покрыты.
+
+Полная pkg матрица all/default/no: tests/doctests и all-target Clippy -D warnings,
+строгий all-feature rustdoc, fmt/diff passed после исправления manual_clamp и
+Clippy single-range heuristic (используется once, не развертывание диапазона).
+111 unit + 78 UI + 2 doc all; 105 + 76 + 2 default/no. Target 1.15 GiB +
+probe 1.23 GiB. Throughput/max-frame latency будут измерены отдельно в T25;
+нативная интерактивная проверка progress window не заявляется выполненной.

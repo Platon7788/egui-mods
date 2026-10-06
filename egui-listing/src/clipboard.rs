@@ -17,8 +17,8 @@ pub struct CopyRow<'a> {
     pub bytes: &'a str,
 }
 
-/// Максимум строк за одну операцию копирования — защита от `Ctrl+A` на
-/// миллионе строк (это ~50 МБ текста и секунды сборки).
+/// Совместимый предел синхронных CopyWriter::new/render_copy.
+/// Массовое действие виджета продолжает работу порциями без этого предела.
 pub const MAX_COPY_LINES: usize = 200_000;
 
 /// Потоковый сборщик: строки подаются по одной (виджет строит невидимые
@@ -30,6 +30,21 @@ pub struct CopyWriter<'o> {
     out: &'o mut String,
     rows: usize,
     carray_count: usize,
+    row_limit: usize,
+}
+
+/// Результат совместимого синхронного экспортера: усечение объявлено явно.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CopyRenderOutcome {
+    pub accepted: usize,
+    pub truncated: bool,
+}
+
+/// Продолжение потокового формата между порциями, в том числе CArray.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct CopyCursor {
+    pub rows: usize,
+    pub carray_count: usize,
 }
 
 impl<'o> CopyWriter<'o> {
@@ -46,13 +61,39 @@ impl<'o> CopyWriter<'o> {
             out,
             rows: 0,
             carray_count: 0,
+            row_limit: MAX_COPY_LINES,
+        }
+    }
+
+    pub(crate) fn resume(
+        format: CopyFormat,
+        addr_w: usize,
+        bytes_w: usize,
+        out: &'o mut String,
+        cursor: CopyCursor,
+    ) -> Self {
+        Self {
+            format,
+            addr_w: addr_w.min(ListingConfig::MAX_COLUMN_CHARS),
+            bytes_w: bytes_w.min(ListingConfig::MAX_COLUMN_CHARS),
+            out,
+            rows: cursor.rows,
+            carray_count: cursor.carray_count,
+            row_limit: usize::MAX,
+        }
+    }
+
+    pub(crate) fn cursor(&self) -> CopyCursor {
+        CopyCursor {
+            rows: self.rows,
+            carray_count: self.carray_count,
         }
     }
 
     /// Добавить строку. Возвращает `false`, когда достигнут
     /// [`MAX_COPY_LINES`] — дальше подавать бессмысленно.
     pub fn push(&mut self, r: CopyRow<'_>) -> bool {
-        if self.rows >= MAX_COPY_LINES {
+        if self.rows >= self.row_limit {
             return false;
         }
         let i = self.rows;
@@ -150,12 +191,18 @@ pub fn render_copy<'a>(
     addr_w: usize,
     bytes_w: usize,
     out: &mut String,
-) {
+) -> CopyRenderOutcome {
     let mut w = CopyWriter::new(format, addr_w, bytes_w, out);
+    let mut truncated = false;
     for r in rows {
         if !w.push(r) {
+            truncated = true;
             break;
         }
+    }
+    CopyRenderOutcome {
+        accepted: w.rows(),
+        truncated,
     }
 }
 

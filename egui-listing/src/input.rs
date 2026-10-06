@@ -4,13 +4,12 @@
 //!
 //! Порядок проверки шорткатов — от специфичных к общим (см. `keymap.rs`).
 
-use crate::clipboard::{CopyRow, CopyWriter, MAX_COPY_LINES};
-use crate::compose::{TokenRef, bytes_width_chars};
+use crate::compose::TokenRef;
 use crate::config::{ListingConfig, Selection};
 use crate::events::ListingEvents;
 use crate::keymap::{KeyMap, SLOT_KEYS};
 use crate::source::ListingSource;
-use crate::state::{CharSelection, ContextTarget, ListingState, MarkPopup, XrefPopup};
+use crate::state::{CharSelection, ContextTarget, ListingState, XrefPopup};
 use crate::theme::ListingTheme;
 use crate::types::{EditableRole, LinkTarget, Xref, XrefKind};
 use crate::widget::{Geometry, line_address};
@@ -211,38 +210,14 @@ pub(crate) fn open_xrefs(
 
 /// Открыть popup маркера для строки курсора (или всего выделения, если в
 /// нём больше одной строки с адресом).
-pub(crate) fn open_mark_popup(source: &dyn ListingSource, state: &mut ListingState) {
-    let mut addresses: Vec<u64> = Vec::new();
-    if state.selection.len() > 1 {
-        let lines: Vec<usize> = state.selection.iter().take(MAX_COPY_LINES).collect();
-        for l in lines {
-            if let Some(a) = line_address(source, l, state) {
-                addresses.push(a);
-            }
-        }
-    } else if let Some(a) = state.cursor_address() {
-        addresses.push(a);
-    }
-    if addresses.is_empty() {
-        return;
-    }
-    // Предзаполнить из существующего маркера первой строки.
-    let (color_idx, label) = match state.marks.get(addresses[0]) {
-        Some(m) => (
-            crate::types::MARK_PALETTE
-                .iter()
-                .position(|(_, c)| *c == m.color)
-                .unwrap_or(0),
-            m.label.to_string(),
-        ),
-        None => (0, String::new()),
-    };
-    state.mark_popup = Some(MarkPopup {
-        addresses,
-        color_idx,
-        label,
-        focus_pending: true,
-    });
+pub(crate) fn open_mark_popup(
+    ui: &Ui,
+    source: &dyn ListingSource,
+    cfg: &ListingConfig,
+    state: &mut ListingState,
+    events: &mut ListingEvents,
+) {
+    crate::bulk::start_gather(ui, source, cfg, state, events);
 }
 
 /// Первый токен строки со ссылкой — цель для Enter/двойного клика, когда
@@ -795,7 +770,7 @@ pub(crate) fn handle_keyboard(
         }
     }
     if pressed(ui, &km.mark) {
-        open_mark_popup(source, state);
+        open_mark_popup(ui, source, cfg, state, events);
     }
     if pressed(ui, &km.find_next) {
         events.find_next_requested = true;
@@ -981,55 +956,7 @@ pub(crate) fn copy_selection(
     events: &mut ListingEvents,
     format: crate::config::CopyFormat,
 ) {
-    let mut out = std::mem::take(&mut state.copy_buf);
-    out.clear();
-    if let Some(sel) = state.char_sel.filter(|s| !s.is_empty())
-        && let Some((_, c, _, _)) = state.cache.get(sel.line)
-    {
-        // Индексы — отображаемые (галлея); вставки переноса комментария в
-        // буфер обмена не попадают.
-        let (a, b) = sel.normalized();
-        out.push_str(&c.logical_slice_chars(a, b));
-    } else if !state.selection.is_empty() || state.cursor_line().is_some() {
-        let addr_w = state.addr_chars_hwm.max(4);
-        let bytes_w = bytes_width_chars(cfg.bytes_max);
-        // Без выделения копируем строку курсора (как IDA).
-        let lines: Vec<usize> = if state.selection.is_empty() {
-            state.cursor_line().into_iter().collect()
-        } else {
-            state.selection.iter().take(MAX_COPY_LINES).collect()
-        };
-        {
-            let mut w = CopyWriter::new(format, addr_w, bytes_w, &mut out);
-            for line in lines {
-                if state.cache.slot(line).is_none() {
-                    state.probe(source, line, cfg);
-                }
-                let row = match state.cache.get(line) {
-                    Some((l, c, a, b)) => CopyRow {
-                        line: l,
-                        code: c,
-                        addr: a,
-                        bytes: b,
-                    },
-                    None => CopyRow {
-                        line: &state.probe_line,
-                        code: &state.probe_code,
-                        addr: &state.probe_addr,
-                        bytes: &state.probe_bytes,
-                    },
-                };
-                if !w.push(row) {
-                    break;
-                }
-            }
-        }
-    }
-    if !out.is_empty() {
-        ui.ctx().copy_text(out.clone());
-        events.copied = Some(format);
-    }
-    state.copy_buf = out;
+    crate::bulk::start_copy(ui, source, cfg, state, events, format);
 }
 
 fn cursor_label(

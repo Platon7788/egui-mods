@@ -434,6 +434,572 @@ fn navigation_panel_store_replacement_and_value_changes_are_visible() {
     assert!(!text.iter().any(|text| text.contains("OLD_BOOKMARK")));
 }
 
+/// Источник для экспорта: версия может измениться прямо в callback;
+/// большая строка находится вне обычного viewport.
+struct BulkFixture {
+    n: usize,
+    version: std::cell::Cell<u64>,
+    builds: std::cell::Cell<usize>,
+    mutate_at: Option<usize>,
+    large_at: Option<usize>,
+    duplicate_addresses: bool,
+    cheap_addresses: bool,
+}
+
+impl BulkFixture {
+    fn new(n: usize) -> Self {
+        Self {
+            n,
+            version: std::cell::Cell::new(1),
+            builds: Default::default(),
+            mutate_at: None,
+            large_at: None,
+            duplicate_addresses: false,
+            cheap_addresses: false,
+        }
+    }
+}
+
+impl ListingSource for BulkFixture {
+    fn line_count(&self) -> usize {
+        self.n
+    }
+    fn version(&self) -> u64 {
+        self.version.get()
+    }
+    fn find_by_address(&self, addr: u64) -> Option<usize> {
+        let i = usize::try_from(addr.checked_sub(0x1000)? / 4).ok()?;
+        let i = if self.duplicate_addresses { i * 2 } else { i };
+        (i < self.n).then_some(i)
+    }
+    fn build_line(&self, i: usize, out: &mut LineBuilder<'_>) {
+        self.builds.set(self.builds.get() + 1);
+        if self.mutate_at == Some(i) {
+            self.version.set(2);
+        }
+        let index = if self.duplicate_addresses { i / 2 } else { i };
+        out.address(0x1000 + 4 * index as u64)
+            .bytes(&[1, 0xAB, 0xFE])
+            .mnemonic("mov")
+            .register("rax")
+            .punct(", ")
+            .immediate(&i.to_string());
+        if self.large_at == Some(i) {
+            out.comment(&"Ж".repeat(32_768));
+        } else {
+            out.comment("Юникод");
+        }
+    }
+    fn mark_address(&self, i: usize) -> Option<Option<u64>> {
+        self.cheap_addresses.then(|| {
+            let index = if self.duplicate_addresses { i / 2 } else { i };
+            Some(0x1000 + 4 * index as u64)
+        })
+    }
+}
+
+#[test]
+fn bulk_copy_all_formats_match_model_across_frame_boundaries() {
+    for format in egui_listing::CopyFormat::ALL {
+        let source = BulkFixture::new(97);
+        let mut rig = Rig::new(Vec2::new(900.0, 500.0));
+        rig.cfg.default_copy = format;
+        rig.cfg.bulk_limits.rows_per_frame = 8;
+        rig.cfg.bulk_limits.bytes_per_frame = 512;
+        let mut state = ListingState::new();
+        for _ in 0..3 {
+            rig.frame(&source, &mut state, vec![]);
+        }
+        state.selection.replace_ranges(std::iter::once(0..source.n));
+        rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+        let mut commands = Vec::new();
+        let (event, out) = rig.frame_out(
+            Id::new("t"),
+            &source,
+            &mut state,
+            key(Key::C, Modifiers::COMMAND),
+        );
+        commands.extend(out.platform_output.commands);
+        let mut copied = usize::from(event.copied.is_some());
+        let mut terminals = event.bulk_completed.len();
+        for _ in 0..100 {
+            if state
+                .bulk_status
+                .as_ref()
+                .is_some_and(|s| s.outcome.is_some())
+            {
+                break;
+            }
+            let (event, out) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+            commands.extend(out.platform_output.commands);
+            copied += usize::from(event.copied.is_some());
+            terminals += event.bulk_completed.len();
+        }
+        assert_eq!(
+            state.bulk_status.as_ref().unwrap().outcome,
+            Some(egui_listing::BulkOutcome::Completed)
+        );
+        assert_eq!(copied, 1);
+        assert_eq!(terminals, 1);
+        let mut expected = String::new();
+        let mut writer = egui_listing::CopyWriter::new(
+            format,
+            4,
+            egui_listing::compose::bytes_width_chars(rig.cfg.bytes_max),
+            &mut expected,
+        );
+        for i in 0..source.n {
+            let mut line = egui_listing::Line::default();
+            source.build_line(i, &mut LineBuilder::new(&mut line));
+            let mut code = egui_listing::CodeText::default();
+            egui_listing::compose_code(&line, &rig.cfg, &mut code);
+            let mut address = String::new();
+            egui_listing::format_address(
+                "",
+                line.address.unwrap(),
+                rig.cfg.addr_format,
+                &mut address,
+            );
+            let mut bytes = String::new();
+            egui_listing::format_bytes(&line.bytes, rig.cfg.bytes_max, &mut bytes);
+            assert!(writer.push(egui_listing::CopyRow {
+                line: &line,
+                code: &code,
+                addr: &address,
+                bytes: &bytes
+            }));
+        }
+        assert_eq!(copied_text(&commands), expected, "{format:?}");
+        assert_eq!(
+            commands
+                .iter()
+                .filter(|c| matches!(c, egui::OutputCommand::CopyText(_)))
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn bulk_copy_above_legacy_row_limit_is_complete_and_each_frame_is_bounded() {
+    let source = BulkFixture::new(200_017);
+    let mut rig = Rig::new(Vec2::new(900.0, 500.0));
+    rig.cfg.default_copy = egui_listing::CopyFormat::Address;
+    rig.cfg.bulk_limits.rows_per_frame = 512;
+    rig.cfg.bulk_limits.millis_per_frame = 10.0;
+    let mut state = ListingState::new();
+    for _ in 0..3 {
+        rig.frame(&source, &mut state, vec![]);
+    }
+    state.selection.replace_ranges(std::iter::once(0..source.n));
+    rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+    let mut copied = None;
+    let mut terminals = 0;
+    for frame in 0..2_000 {
+        let before = source.builds.get();
+        let input = if frame == 0 {
+            key(Key::C, Modifiers::COMMAND)
+        } else {
+            vec![]
+        };
+        let (event, output) = rig.frame_out(Id::new("t"), &source, &mut state, input);
+        assert!(
+            source.builds.get() - before <= 514,
+            "unbounded frame {frame}"
+        );
+        terminals += event.bulk_completed.len();
+        for command in output.platform_output.commands {
+            if let egui::OutputCommand::CopyText(text) = command {
+                assert!(copied.replace(text).is_none(), "clipboard repeated");
+            }
+        }
+        if state
+            .bulk_status
+            .as_ref()
+            .is_some_and(|s| s.outcome.is_some())
+        {
+            break;
+        }
+    }
+    assert_eq!(
+        state.bulk_status.as_ref().unwrap().outcome,
+        Some(egui_listing::BulkOutcome::Completed)
+    );
+    assert_eq!(terminals, 1);
+    let text = copied.expect("full clipboard result");
+    assert_eq!(text.lines().count(), source.n);
+    let mut address = String::new();
+    egui_listing::format_address(
+        "",
+        0x1000 + 4 * (source.n - 1) as u64,
+        rig.cfg.addr_format,
+        &mut address,
+    );
+    assert_eq!(text.lines().next_back().unwrap(), address);
+}
+
+#[test]
+fn bulk_copy_failure_and_cancellation_never_publish_partial_clipboard() {
+    for reason in [
+        egui_listing::BulkFailure::OutputLimit,
+        egui_listing::BulkFailure::SourceChanged,
+        egui_listing::BulkFailure::Cancelled,
+    ] {
+        let mut source = BulkFixture::new(200);
+        let mut rig = Rig::new(Vec2::new(900.0, 500.0));
+        rig.cfg.bulk_limits.rows_per_frame = 8;
+        if reason == egui_listing::BulkFailure::OutputLimit {
+            rig.cfg.bulk_limits.max_output_bytes = 1_024;
+            source.large_at = Some(70);
+        }
+        if reason == egui_listing::BulkFailure::SourceChanged {
+            source.mutate_at = Some(70);
+        }
+        let mut state = ListingState::new();
+        for _ in 0..3 {
+            rig.frame(&source, &mut state, vec![]);
+        }
+        state.selection.replace_ranges(std::iter::once(0..source.n));
+        rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+        let mut completions = Vec::new();
+        for frame in 0..100 {
+            let input = if frame == 0 {
+                key(Key::C, Modifiers::COMMAND)
+            } else {
+                vec![]
+            };
+            if frame == 1 && reason == egui_listing::BulkFailure::Cancelled {
+                state.cancel_bulk();
+            }
+            let (event, output) = rig.frame_out(Id::new("t"), &source, &mut state, input);
+            assert!(event.copied.is_none());
+            assert!(
+                !output
+                    .platform_output
+                    .commands
+                    .iter()
+                    .any(|cmd| matches!(cmd, egui::OutputCommand::CopyText(_)))
+            );
+            completions.extend(event.bulk_completed);
+            if state
+                .bulk_status
+                .as_ref()
+                .is_some_and(|s| s.outcome.is_some())
+            {
+                break;
+            }
+        }
+        assert_eq!(completions.len(), 1, "{reason:?}");
+        let outcome = state.bulk_status.as_ref().unwrap().outcome.unwrap();
+        assert!(
+            matches!(outcome, egui_listing::BulkOutcome::Failed(r) | egui_listing::BulkOutcome::Cancelled(r) if r == reason),
+            "{outcome:?}"
+        );
+    }
+}
+
+#[test]
+fn bulk_mark_deduplicates_and_reports_every_applied_batch_and_partial_cancel() {
+    for cancel_during_apply in [false, true] {
+        let mut source = BulkFixture::new(200);
+        source.duplicate_addresses = true;
+        let mut rig = Rig::new(Vec2::new(900.0, 500.0));
+        rig.cfg.bulk_limits.rows_per_frame = 8;
+        let mut state = ListingState::new();
+        for _ in 0..3 {
+            rig.frame(&source, &mut state, vec![]);
+        }
+        state.selection.replace_ranges(std::iter::once(0..source.n));
+        rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+        for frame in 0..100 {
+            let before = source.builds.get();
+            let input = if frame == 0 {
+                key(Key::M, Modifiers::NONE)
+            } else {
+                vec![]
+            };
+            rig.frame(&source, &mut state, input);
+            assert!(source.builds.get() - before <= 10);
+            if state.mark_popup.is_some() {
+                break;
+            }
+        }
+        let popup = state.mark_popup.as_ref().expect("gather completed");
+        assert_eq!(popup.addresses.len(), 100);
+        assert_eq!(
+            popup
+                .addresses
+                .iter()
+                .copied()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            100
+        );
+        let before = source.builds.get();
+        for _ in 0..10 {
+            rig.frame(&source, &mut state, vec![]);
+        }
+        assert_eq!(
+            source.builds.get(),
+            before,
+            "idle popup must not rebuild source"
+        );
+        let mut observed = std::collections::BTreeSet::new();
+        let mut terminal = None;
+        for frame in 0..100 {
+            let input = if frame == 0 {
+                key(Key::Enter, Modifiers::NONE)
+            } else {
+                vec![]
+            };
+            if frame == 1 && cancel_during_apply {
+                state.cancel_bulk();
+            }
+            let (event, _) = rig.frame(&source, &mut state, input);
+            if let Some(change) = event.mark_changed {
+                assert!(change.addresses.len() <= 8);
+                assert!(change.mark.is_some());
+                for address in change.addresses {
+                    assert!(observed.insert(address), "duplicate event address");
+                }
+            }
+            for status in event.bulk_completed {
+                terminal = status.outcome;
+            }
+            if terminal.is_some() {
+                break;
+            }
+        }
+        assert_eq!(
+            state.marks.len(),
+            observed.len(),
+            "every change must have an event"
+        );
+        for address in &observed {
+            assert!(state.marks.contains(*address));
+        }
+        if cancel_during_apply {
+            assert!(!observed.is_empty() && observed.len() < 100);
+            assert_eq!(
+                terminal,
+                Some(egui_listing::BulkOutcome::Partial(
+                    egui_listing::BulkFailure::Cancelled
+                ))
+            );
+        } else {
+            assert_eq!(observed.len(), 100);
+            assert_eq!(terminal, Some(egui_listing::BulkOutcome::Completed));
+        }
+        assert!(state.mark_popup.is_none());
+    }
+}
+
+#[test]
+fn bulk_copy_sparse_snapshot_keeps_original_selection_and_rejects_range_overflow() {
+    for refuse in [false, true] {
+        let source = BulkFixture::new(120);
+        let mut rig = Rig::new(Vec2::new(900.0, 500.0));
+        rig.cfg.default_copy = egui_listing::CopyFormat::Address;
+        rig.cfg.bulk_limits.rows_per_frame = 2;
+        if refuse {
+            rig.cfg.bulk_limits.max_ranges = 2;
+        }
+        let mut state = ListingState::new();
+        for _ in 0..3 {
+            rig.frame(&source, &mut state, vec![]);
+        }
+        state.selection.replace_ranges([0..3, 50..55, 110..115]);
+        rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+        let mut commands = vec![];
+        let mut completions = vec![];
+        for frame in 0..30 {
+            if frame == 1 {
+                state.selection.single(119);
+            }
+            let input = if frame == 0 {
+                key(Key::C, Modifiers::COMMAND)
+            } else {
+                vec![]
+            };
+            let (event, output) = rig.frame_out(Id::new("t"), &source, &mut state, input);
+            commands.extend(output.platform_output.commands);
+            completions.extend(event.bulk_completed);
+            if state
+                .bulk_status
+                .as_ref()
+                .is_some_and(|s| s.outcome.is_some())
+            {
+                break;
+            }
+        }
+        assert_eq!(completions.len(), 1);
+        if refuse {
+            assert_eq!(
+                state.bulk_status.as_ref().unwrap().outcome,
+                Some(egui_listing::BulkOutcome::Failed(
+                    egui_listing::BulkFailure::RangeLimit
+                ))
+            );
+            assert!(
+                !commands
+                    .iter()
+                    .any(|command| matches!(command, egui::OutputCommand::CopyText(_)))
+            );
+        } else {
+            let text = copied_text(&commands);
+            let expected: Vec<_> = [0..3, 50..55, 110..115]
+                .into_iter()
+                .flatten()
+                .map(|i| {
+                    let mut address = String::new();
+                    egui_listing::format_address(
+                        "",
+                        0x1000 + 4 * i as u64,
+                        rig.cfg.addr_format,
+                        &mut address,
+                    );
+                    address
+                })
+                .collect();
+            assert_eq!(text.lines().collect::<Vec<_>>(), expected);
+        }
+    }
+}
+
+#[test]
+fn bulk_mark_address_hook_avoids_building_source_rows() {
+    let mut source = BulkFixture::new(200);
+    source.cheap_addresses = true;
+    let mut rig = Rig::new(Vec2::new(900.0, 500.0));
+    rig.cfg.bulk_limits.rows_per_frame = 8;
+    let mut state = ListingState::new();
+    for _ in 0..3 {
+        rig.frame(&source, &mut state, vec![]);
+    }
+    state.selection.replace_ranges(std::iter::once(0..source.n));
+    // Снимок выделения — отдельная работа, не сборщик адресов маркера.
+    rig.frame(&source, &mut state, vec![]);
+    let before = source.builds.get();
+    rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+    for frame in 0..100 {
+        let input = if frame == 0 {
+            key(Key::M, Modifiers::NONE)
+        } else {
+            vec![]
+        };
+        rig.frame(&source, &mut state, input);
+        if state.mark_popup.is_some() {
+            break;
+        }
+    }
+    assert_eq!(state.mark_popup.as_ref().unwrap().addresses.len(), 200);
+    assert_eq!(source.builds.get(), before);
+}
+
+#[test]
+fn bulk_cancel_button_precedes_final_copy_or_mark_batch() {
+    for mark in [false, true] {
+        let source = BulkFixture::new(6);
+        let mut rig = Rig::new(Vec2::new(900.0, 500.0));
+        rig.cfg.bulk_limits.rows_per_frame = 2;
+        let mut state = ListingState::new();
+        for _ in 0..3 {
+            rig.frame(&source, &mut state, vec![]);
+        }
+        state.selection.replace_ranges(std::iter::once(0..source.n));
+        rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+        if mark {
+            rig.frame(&source, &mut state, key(Key::M, Modifiers::NONE));
+            for _ in 0..10 {
+                rig.frame(&source, &mut state, vec![]);
+                if state.mark_popup.is_some() {
+                    break;
+                }
+            }
+            assert!(state.mark_popup.is_some());
+            rig.frame(&source, &mut state, vec![]);
+        }
+        let input = if mark {
+            key(Key::Enter, Modifiers::NONE)
+        } else {
+            key(Key::C, Modifiers::COMMAND)
+        };
+        rig.frame(&source, &mut state, input);
+        let (_, output) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+        assert_eq!(state.bulk_status.as_ref().unwrap().processed, 4);
+        let cancel = output.find_text("Отменить").expect("visible cancel button");
+        let pos = cancel.pos + cancel.galley.rect.size() * 0.5;
+        let (event, output) = rig.frame_out(Id::new("t"), &source, &mut state, click(pos));
+        assert!(event.copied.is_none());
+        assert!(
+            !output
+                .platform_output
+                .commands
+                .iter()
+                .any(|cmd| matches!(cmd, egui::OutputCommand::CopyText(_)))
+        );
+        assert!(
+            event.mark_changed.is_none(),
+            "no additional marks on the cancel frame"
+        );
+        assert_eq!(event.bulk_completed.len(), 1);
+        let expected = if mark {
+            egui_listing::BulkOutcome::Partial(egui_listing::BulkFailure::Cancelled)
+        } else {
+            egui_listing::BulkOutcome::Cancelled(egui_listing::BulkFailure::Cancelled)
+        };
+        assert_eq!(event.bulk_completed[0].outcome, Some(expected));
+        assert_eq!(event.bulk_completed[0].processed, 4);
+        if mark {
+            assert_eq!(state.marks.len(), 4);
+        }
+    }
+}
+
+#[test]
+fn bulk_mark_batch_budget_includes_shared_label_and_addresses() {
+    let source = BulkFixture::new(6);
+    let mut rig = Rig::new(Vec2::new(900.0, 500.0));
+    rig.cfg.bulk_limits.bytes_per_frame = 16;
+    rig.cfg.bulk_limits.rows_per_frame = 8;
+    let mut state = ListingState::new();
+    for _ in 0..3 {
+        rig.frame(&source, &mut state, vec![]);
+    }
+    state.mark_popup = Some(egui_listing::state::MarkPopup {
+        addresses: (0..6).map(|i| 0x1000 + i * 4).collect(),
+        label: "label".to_owned(),
+        color_idx: 0,
+        focus_pending: true,
+    });
+    for _ in 0..3 {
+        rig.frame(&source, &mut state, vec![]);
+    }
+    let mut observed = 0;
+    for frame in 0..20 {
+        let input = if frame == 0 {
+            key(Key::Enter, Modifiers::NONE)
+        } else {
+            vec![]
+        };
+        let (event, _) = rig.frame(&source, &mut state, input);
+        if let Some(change) = event.mark_changed {
+            let bytes = change.addresses.len() * 8 + change.mark.as_ref().unwrap().label.len();
+            assert!(bytes <= 16);
+            observed += change.addresses.len();
+        }
+        if state
+            .bulk_status
+            .as_ref()
+            .is_some_and(|s| s.outcome.is_some())
+        {
+            break;
+        }
+    }
+    assert_eq!(observed, 6);
+    assert_eq!(state.marks.len(), 6);
+}
+
 /// Клик с модификаторами: явный `ModifiersChanged(modifiers)` перед
 /// кликом (синхронизация стенда по клавишам его не выставит).
 fn click_with(pos: Pos2, modifiers: Modifiers) -> Vec<Event> {

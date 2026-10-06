@@ -568,6 +568,12 @@ impl std::fmt::Debug for StickyScratch {
 /// Состояние листинга между кадрами.
 #[derive(Debug)]
 pub struct ListingState {
+    /// Текущий прогресс либо последний явный исход массового действия.
+    pub bulk_status: Option<crate::bulk::BulkStatus>,
+    pub(crate) bulk_job: Option<crate::bulk::Job>,
+    pub(crate) bulk_events: Vec<crate::bulk::BulkStatus>,
+    pub(crate) bulk_frame_seen: Option<u64>,
+    pub(crate) mark_popup_source: Option<(u64, usize, u64)>,
     pub cursor: Option<Cursor>,
     pub selection: MultiSelection,
     pub char_sel: Option<CharSelection>,
@@ -620,7 +626,6 @@ pub struct ListingState {
     /// Sticky header: строка-заголовок текущего кадра (для клика).
     pub(crate) sticky_line: Option<usize>,
     pub(crate) sticky_scratch: Option<Box<StickyScratch>>,
-    pub(crate) copy_buf: String,
     pub(crate) xref_scratch: Vec<Xref>,
     /// Скретч для точечных `build_line` вне кэша (адрес строки по индексу,
     /// копирование невидимого выделения).
@@ -693,6 +698,11 @@ impl ListingState {
     #[must_use]
     pub fn new() -> Self {
         Self {
+            bulk_status: None,
+            bulk_job: None,
+            bulk_events: Vec::new(),
+            bulk_frame_seen: None,
+            mark_popup_source: None,
             cursor: None,
             selection: MultiSelection::new(),
             char_sel: None,
@@ -728,7 +738,6 @@ impl ListingState {
             drag_lines: false,
             sticky_line: None,
             sticky_scratch: None,
-            copy_buf: String::new(),
             xref_scratch: Vec::new(),
             probe_line: Line::default(),
             probe_code: CodeText::default(),
@@ -775,14 +784,25 @@ impl ListingState {
     /// Метод не управляет глобальным фокусом или памятью окон egui.
     #[must_use]
     pub fn reset_document(&mut self) -> Option<EditContext> {
+        self.cancel_bulk();
+        let bulk_events = std::mem::take(&mut self.bulk_events);
         let draft = self.editing.take();
         let mut fresh = Self::new();
         fresh.font_size = self.font_size;
         fresh.hide_addr = self.hide_addr;
         fresh.hide_bytes = self.hide_bytes;
         fresh.edit_session = self.edit_session.wrapping_add(1);
+        fresh.bulk_events = bulk_events;
         *self = fresh;
         draft
+    }
+
+    /// Отменить массовое действие. Измененные маркеры не откатываются;
+    /// исход Partial и число примененных адресов сообщаются явно.
+    /// Копирование при отмене не меняет буфер обмена. Событие будет отдано
+    /// следующим вызовом listing, в том числе после reset_document.
+    pub fn cancel_bulk(&mut self) {
+        crate::bulk::cancel(self, crate::bulk::BulkFailure::Cancelled);
     }
 
     /// Индекс строки курсора.
@@ -844,6 +864,7 @@ impl ListingState {
         self.xref_popup = None;
         self.bookmark_popup = false;
         self.mark_popup = None;
+        self.mark_popup_source = None;
         self.mark_list_popup = false;
         self.copy_as_menu = false;
         self.editing = None;

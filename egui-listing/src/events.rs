@@ -61,6 +61,8 @@ pub struct MarkChange {
 /// События одного кадра.
 #[derive(Clone, Debug, Default)]
 pub struct ListingEvents {
+    /// Завершения массовых действий в порядке возникновения; не перезаписываются.
+    pub bulk_completed: Vec<crate::bulk::BulkStatus>,
     /// Курсор переместился (клавиатура/клик/переход).
     pub cursor_moved: Option<usize>,
     pub selection_changed: bool,
@@ -76,7 +78,9 @@ pub struct ListingEvents {
     pub edit_interrupted: Option<EditInterrupted>,
     /// `(адрес, добавлена)`.
     pub bookmark_toggled: Option<(u64, bool)>,
-    /// Маркер поставлен/снят — приложению для сохранения.
+    /// Порция поставленных/снятых маркеров — приложению для сохранения.
+    /// Массовое действие может присылать несколько таких событий по кадрам;
+    /// окончательный исход находится в `bulk_completed`.
     pub mark_changed: Option<MarkChange>,
     /// `Ctrl+F` — приложение открывает свой поиск.
     pub find_requested: bool,

@@ -258,6 +258,7 @@ pub fn listing(
     }
     let normalized_cfg = cfg.normalized();
     let cfg = &normalized_cfg;
+    crate::bulk::drain_events(state, &mut events);
     state.history.set_capacity(cfg.history_cap);
     crate::input::clear_disabled_selection(state, cfg.selection, &mut events);
 
@@ -796,6 +797,11 @@ pub fn listing(
     if cfg.context_menu {
         crate::popups::context_menu(ui, &base_resp, &g, source, cfg, theme, state, &mut events);
     }
+    crate::bulk::show_progress(ui, id, &g, theme, state);
+    // Намерение отменить уже показанную работу имеет приоритет перед
+    // последней порцией и публикацией результата этого кадра.
+    crate::bulk::run(ui, source, cfg, state, &mut events);
+    crate::bulk::drain_events(state, &mut events);
 
     // ── (13) Якоря позиции и выделения — для переноса при смене версии
     //       (источник ещё в той версии, в которой построены индексы).

@@ -298,6 +298,40 @@ logical text, so copies don't depend on the window width.
 `state.visible_line(line)` to show your own tooltips (the demo shows
 string contents and xref counts this way).
 
+## Bulk actions
+
+Copy and mark commands run in bounded portions on the UI thread. Small
+commands can finish in the initiating frame; larger requests continue in
+later frames with progress and cancellation. `config.bulk_limits` controls
+rows, cooperative time, bytes per portion, total clipboard bytes, addresses,
+and selection ranges. Mark batches charge the shared label once, together
+with the address payload; collection overhead is also bounded by the address
+limit. The default budgets are 256 rows, 2 ms, 256 KiB per
+portion and 64 MiB for the complete clipboard result.
+
+`state.bulk_status` reports progress. Handle every `events.bulk_completed`
+entry and use `state.cancel_bulk()` for programmatic cancellation. Copy
+publishes `CopyText` and `copied` only after complete success; cancellation,
+data changes and resource refusal leave the clipboard unchanged. Selection
+ranges and source version/count are captured when the request starts.
+The widget no longer truncates copy at 200,000 rows.
+
+Mark address gathering deduplicates targets. Applying/removing marks emits
+`mark_changed` batches; persist every batch, then inspect the final status.
+Cancellation after application starts can leave an explicitly reported
+`Partial` result, with `applied` counting changed addresses. Cancellation
+while gathering changes no marks. The Remove action also works when some
+targets are unmarked; those targets are harmless no-ops.
+
+Time limits are cooperative: the widget cannot interrupt a slow source
+callback. A row exceeding the portion budget is explicitly refused rather
+than split or silently shortened. A source-owned `Line` can already contain
+large allocations before the widget checks it. `mark_address(index)` lets
+sources return an address without constructing a complete row.
+
+The standalone synchronous `CopyWriter` retains its legacy row limit;
+`render_copy` now returns `CopyRenderOutcome { accepted, truncated }`.
+
 ## Placement
 
 The widget fills the space it is given (`available_size_before_wrap`).

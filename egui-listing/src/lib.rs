@@ -13,6 +13,7 @@
 
 mod arrows;
 pub mod builder;
+pub mod bulk;
 pub mod clipboard;
 pub mod color;
 pub mod compose;
@@ -35,7 +36,8 @@ pub mod xref;
 pub use widget::listing;
 
 pub use builder::LineBuilder;
-pub use clipboard::{CopyRow, CopyWriter, MAX_COPY_LINES, render_copy};
+pub use bulk::{BulkFailure, BulkKind, BulkLimits, BulkOutcome, BulkStage, BulkStatus};
+pub use clipboard::{CopyRenderOutcome, CopyRow, CopyWriter, MAX_COPY_LINES, render_copy};
 pub use color::{dim_color, gap_color, token_color, token_underline};
 pub use compose::{CodeText, TokenRef, TokenSpan, compose_code, format_address, format_bytes};
 pub use config::{CopyFormat, ListingConfig, Selection};

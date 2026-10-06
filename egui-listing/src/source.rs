@@ -19,6 +19,12 @@ use crate::types::{Hint, JumpArrow, LineContext, LineId, LineMark, LineTag, Visi
 /// O(1) и должен меняться при **любом** видимом изменении (см.
 /// [`Self::version`]), а не только при сдвиге индексов строк.
 pub trait ListingSource {
+    /// Дешевый адрес строки для массовых маркеров. `None` — использовать
+    /// build_line; `Some(None)` — строка достоверно не имеет адреса.
+    /// Вызывается только в пределах замороженной версии/числа строк.
+    fn mark_address(&self, _index: usize) -> Option<Option<u64>> {
+        None
+    }
     /// Общее число строк.
     fn line_count(&self) -> usize;
 
@@ -124,6 +130,9 @@ pub trait ListingSource {
 }
 
 impl<S: ListingSource + ?Sized> ListingSource for &S {
+    fn mark_address(&self, index: usize) -> Option<Option<u64>> {
+        (**self).mark_address(index)
+    }
     fn line_count(&self) -> usize {
         (**self).line_count()
     }

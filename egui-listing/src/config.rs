@@ -128,6 +128,8 @@ pub struct ListingConfig {
     pub tooltips: bool,
     /// Задержка до подсказки, с.
     pub tooltip_delay: f32,
+    /// Бюджеты фоновых порций копирования и массовых маркеров.
+    pub bulk_limits: crate::bulk::BulkLimits,
     /// Семантический слой `disasm-knowledge`: описания мнемоник, роли
     /// регистров, детекторы идиом/границ/anti-disasm/компилятора —
     /// в подсказках и inlay-тегах без участия источника.
@@ -167,6 +169,7 @@ impl Default for ListingConfig {
             line_tags: true,
             tooltips: true,
             tooltip_delay: 0.4,
+            bulk_limits: crate::bulk::BulkLimits::default(),
             #[cfg(feature = "knowledge")]
             knowledge: None,
         }
@@ -211,6 +214,7 @@ impl ListingConfig {
         cfg.mnemonic_width = cfg.mnemonic_width.min(Self::MAX_COLUMN_CHARS);
         cfg.comment_column = cfg.comment_column.min(Self::MAX_COLUMN_CHARS);
         cfg.tooltip_delay = clamp_or(cfg.tooltip_delay, 0.0, Self::MAX_TOOLTIP_DELAY, 0.4);
+        cfg.bulk_limits = cfg.bulk_limits.normalized();
         cfg.history_cap = cfg.history_cap.clamp(1, Self::MAX_HISTORY_CAP);
         if let AddrFormat::SegOffset { hex_digits } = &mut cfg.addr_format {
             *hex_digits = (*hex_digits).clamp(1, 16);
@@ -274,6 +278,7 @@ mod tests {
             line_tags: false,
             tooltips: false,
             tooltip_delay: 3.5,
+            bulk_limits: crate::bulk::BulkLimits::default(),
             #[cfg(feature = "knowledge")]
             knowledge: Some(crate::knowledge::Knowledge::default()),
         };
