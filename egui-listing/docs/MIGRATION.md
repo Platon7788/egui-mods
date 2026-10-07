@@ -1,5 +1,36 @@
 # Изменения поведения при модернизации
 
+## Управляемые xrefs (T22)
+
+`XrefPopup` сохраняет прежние публичные поля и literals. Default
+`ListingSource::xrefs_availability` — Legacy: синхронные hooks и пустой
+from fallback по токенам строки работают как прежде. Ready означает
+подтвержденный результат: пустые обе секции остаются пустыми. Pending
+не вызывает xrefs_to/from: emits `events.xrefs_requested` один раз на
+открытие/явный Refresh, показывает Loading. Idle запросы не повторяет.
+`xrefs_shown` по-прежнему сообщает об открытии панели; managed adapter
+отправляет worker запрос по token vector, не дублирует его по xrefs_shown.
+
+Worker сохраняет исходный `XrefRequestToken`, затем приложение вызывает
+`state.apply_xrefs_reply(&token, source.version(), Ok(XrefReply { to, from }))`
+или Err(message) и запрашивает repaint после публикации. Проверяются private
+scope конкретного State/документа, address, generation и source version.
+Числа из getters не восстанавливают token: для сетевого обмена храните
+оригинал в таблице запросов. Ответ другого pane, reset, close/reopen, старый
+или повторный ответ отклоняется с явным Result. Source version change делает
+managed panel Stale, сохраняет прежние списки и отзывает активный запрос;
+обновление только явное. Error/Stale/Loading не подписывают пустые списки
+как достоверное отсутствие ссылок.
+
+Для managed API используйте begin/refresh/apply/close, а не прямую замену
+публичного popup. Прямое изменение по тому же адресу невозможно обнаружить
+при сохранении совместимого struct; перед возвратом к legacy assignment
+вызовите `close_xrefs()`. Источник обязан публиковать coherent snapshot:
+version проверяется вокруг hooks, но это не заменяет синхронизацию worker.
+Программный begin не меняет Source availability; встроенный Refresh снова
+проверяет этот hook. Для worker-пути источник должен возвращать Pending,
+иначе Refresh использует синхронный Legacy/Ready путь.
+
 ## Раскладка стрелок (T21)
 
 Назначение дорожек соответствует прежнему алгоритму, включая общий endpoint

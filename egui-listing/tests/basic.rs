@@ -24,6 +24,307 @@ struct Fake {
     long_comment: bool,
 }
 
+/// Xrefs hooks считаем отдельно от Source rows; Pending не имеет права их вызвать.
+struct ManagedXrefsSource {
+    base: Fake,
+    version: std::cell::Cell<u64>,
+    availability: std::cell::Cell<egui_listing::XrefAvailability>,
+    calls: std::cell::Cell<usize>,
+    drift: std::cell::Cell<bool>,
+}
+
+impl ManagedXrefsSource {
+    fn new(availability: egui_listing::XrefAvailability) -> Self {
+        Self {
+            base: Fake::new(100, 0x1000),
+            version: std::cell::Cell::new(1),
+            availability: std::cell::Cell::new(availability),
+            calls: std::cell::Cell::new(0),
+            drift: std::cell::Cell::new(false),
+        }
+    }
+}
+
+impl ListingSource for ManagedXrefsSource {
+    fn line_count(&self) -> usize {
+        self.base.n
+    }
+    fn version(&self) -> u64 {
+        self.version.get()
+    }
+    fn build_line(&self, index: usize, out: &mut LineBuilder<'_>) {
+        self.base.build_line(index, out);
+    }
+    fn find_by_address(&self, address: u64) -> Option<usize> {
+        self.base.find_by_address(address)
+    }
+    fn xrefs_availability(&self, _: u64) -> egui_listing::XrefAvailability {
+        self.availability.get()
+    }
+    fn xrefs_to(&self, _: u64, _: &mut Vec<egui_listing::Xref>) {
+        self.calls.set(self.calls.get() + 1);
+        if self.drift.replace(false) {
+            self.version.set(self.version.get() + 1);
+        }
+    }
+    fn xrefs_from(&self, _: u64, _: &mut Vec<egui_listing::Xref>) {
+        self.calls.set(self.calls.get() + 1);
+    }
+}
+
+#[test]
+fn managed_xrefs_show_loading_error_stale_and_authoritative_empty() {
+    use egui_listing::{XrefAvailability, XrefReply, XrefStatus};
+    let source = ManagedXrefsSource::new(XrefAvailability::Pending);
+    let rig = Rig::new(Vec2::new(900.0, 600.0));
+    let mut state = ListingState::new();
+    rig.frame(&source, &mut state, vec![]);
+    state.goto_address(0x1014);
+    rig.frame(&source, &mut state, vec![]);
+    rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+    let events = rig
+        .frame(&source, &mut state, key(Key::X, Modifiers::NONE))
+        .0;
+    assert_eq!(events.xrefs_shown, Some(0x1014));
+    assert_eq!(events.xrefs_requested.len(), 1);
+    let token = events.xrefs_requested[0].clone();
+    assert_eq!(source.calls.get(), 0);
+    assert_eq!(state.xrefs_status(), Some(&XrefStatus::Loading));
+    for _ in 0..10 {
+        let (events, _, texts) = rig.frame_full(&source, &mut state, vec![]);
+        assert!(events.xrefs_requested.is_empty());
+        assert!(texts.iter().any(|s| s.contains("Загрузка")), "{texts:?}");
+        assert!(!texts.iter().any(|s| s.contains("никто не ссылается")));
+        assert!(!texts.iter().any(|s| s.contains("строка никуда")));
+    }
+    state
+        .apply_xrefs_reply(
+            &token,
+            source.version(),
+            Err("worker unavailable\nretry".into()),
+        )
+        .unwrap();
+    let (_, _, texts) = rig.frame_full(&source, &mut state, vec![]);
+    assert!(texts.iter().any(|s| s.contains("Ошибка")));
+    assert!(!texts.iter().any(|s| s.contains("никто не ссылается")));
+
+    // Настоящая кнопка Refresh создаёт ровно новый request, без закрытия панели.
+    rig.frame(&source, &mut state, vec![]);
+    let (_, out) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    let refresh_pos = out
+        .galleys()
+        .into_iter()
+        .find(|(_, galley)| galley.text() == "Обновить ссылки")
+        .unwrap()
+        .0
+        + Vec2::new(6.0, 6.0);
+    let area_before = rig
+        .rig
+        .ctx()
+        .memory(|m| m.area_rect(Id::new("t").with("xrefs")))
+        .unwrap();
+    let events = rig.frame(&source, &mut state, click(refresh_pos)).0;
+    assert_eq!(events.xrefs_requested.len(), 1);
+    let retry = events.xrefs_requested[0].clone();
+    assert_ne!(retry, token);
+    assert!(
+        state
+            .apply_xrefs_reply(
+                &token,
+                source.version(),
+                Ok(XrefReply {
+                    to: vec![],
+                    from: vec![]
+                })
+            )
+            .is_err()
+    );
+    state
+        .apply_xrefs_reply(
+            &retry,
+            source.version(),
+            Ok(XrefReply {
+                to: vec![],
+                from: vec![],
+            }),
+        )
+        .unwrap();
+    let (_, _, texts) = rig.frame_full(&source, &mut state, vec![]);
+    assert_eq!(state.xrefs_status(), Some(&XrefStatus::Ready));
+    assert!(texts.iter().any(|s| s.contains("никто не ссылается")));
+    assert!(texts.iter().any(|s| s.contains("строка никуда")));
+    assert!(
+        state.xref_popup.as_ref().unwrap().from.is_empty(),
+        "Ready empty не получает jz fallback"
+    );
+    let area_after = rig
+        .rig
+        .ctx()
+        .memory(|m| m.area_rect(Id::new("t").with("xrefs")))
+        .unwrap();
+    assert_eq!(area_before.min, area_after.min);
+    source.version.set(9);
+    let (events, _, texts) = rig.frame_full(&source, &mut state, vec![]);
+    assert!(events.xrefs_requested.is_empty());
+    assert_eq!(state.xrefs_status(), Some(&XrefStatus::Stale));
+    assert!(texts.iter().any(|s| s.contains("устарели")));
+    assert!(!texts.iter().any(|s| s.contains("никто не ссылается")));
+    assert_eq!(source.calls.get(), 0);
+    rig.frame(&source, &mut state, key(Key::Escape, Modifiers::NONE));
+    assert!(state.xref_popup.is_none());
+    assert!(state.xrefs_status().is_none());
+    assert!(
+        state
+            .apply_xrefs_reply(
+                &retry,
+                9,
+                Ok(XrefReply {
+                    to: vec![],
+                    from: vec![]
+                })
+            )
+            .is_err()
+    );
+}
+
+#[test]
+fn synchronous_xrefs_distinguish_legacy_fallback_ready_empty_and_version_drift() {
+    use egui_listing::{XrefAvailability, XrefStatus};
+    for availability in [XrefAvailability::Legacy, XrefAvailability::Ready] {
+        let source = ManagedXrefsSource::new(availability);
+        let rig = Rig::new(Vec2::new(900.0, 600.0));
+        let mut state = ListingState::new();
+        rig.frame(&source, &mut state, vec![]);
+        state.goto_address(0x1014);
+        rig.frame(&source, &mut state, vec![]);
+        rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+        let events = rig
+            .frame(&source, &mut state, key(Key::X, Modifiers::NONE))
+            .0;
+        assert!(events.xrefs_requested.is_empty());
+        assert_eq!(source.calls.get(), 2);
+        assert_eq!(
+            state.xref_popup.as_ref().unwrap().from.len(),
+            usize::from(availability == XrefAvailability::Legacy)
+        );
+        assert_eq!(
+            state.xrefs_status(),
+            if availability == XrefAvailability::Ready {
+                Some(&XrefStatus::Ready)
+            } else {
+                None
+            }
+        );
+        rig.frame(&source, &mut state, key(Key::X, Modifiers::NONE));
+        assert!(state.xref_popup.is_none());
+        assert!(state.xrefs_status().is_none());
+        source.drift.set(true);
+        rig.frame(&source, &mut state, key(Key::X, Modifiers::NONE));
+        assert_eq!(state.xrefs_status(), Some(&XrefStatus::Stale));
+        assert!(state.xrefs_request().is_none());
+        let calls = source.calls.get();
+        for _ in 0..10 {
+            rig.frame(&source, &mut state, vec![]);
+        }
+        assert_eq!(calls, source.calls.get());
+    }
+}
+
+#[test]
+fn managed_xrefs_refresh_preserves_deep_scroll_and_shrinking_reply_clamps() {
+    use egui_listing::{XrefAvailability, XrefKind, XrefReply};
+    let source = ManagedXrefsSource::new(XrefAvailability::Pending);
+    let rig = Rig::new(Vec2::new(1100.0, 700.0));
+    let mut state = ListingState::new();
+    let reply = |count: usize| XrefReply {
+        to: (0..count)
+            .map(|i| egui_listing::Xref {
+                addr: 0x1000 + i as u64 * 4,
+                kind: XrefKind::Jump,
+                label: format!("MANAGED_ROW_{i:06}").into(),
+            })
+            .collect(),
+        from: vec![],
+    };
+    let token = state
+        .begin_xrefs_request(0x1000, "scroll".into(), 1)
+        .unwrap();
+    state.apply_xrefs_reply(&token, 1, Ok(reply(1000))).unwrap();
+    for _ in 0..4 {
+        rig.frame(&source, &mut state, vec![]);
+    }
+    let (_, out) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    let pointer = out
+        .text_hits()
+        .into_iter()
+        .find(|hit| hit.text.contains("MANAGED_ROW_"))
+        .unwrap()
+        .clip
+        .center();
+    rig.frame(
+        &source,
+        &mut state,
+        vec![
+            Event::PointerMoved(pointer),
+            Event::MouseWheel {
+                phase: egui::TouchPhase::Move,
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, -1_000_000_000.0),
+                modifiers: Modifiers::NONE,
+            },
+        ],
+    );
+    for _ in 0..120 {
+        rig.frame(&source, &mut state, vec![]);
+    }
+    let (_, out) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    let mut before: Vec<_> = out
+        .texts()
+        .into_iter()
+        .filter(|text| text.contains("MANAGED_ROW_"))
+        .collect();
+    // Hover может дополнительно нарисовать полную подпись в tooltip.
+    before.sort();
+    before.dedup();
+    assert!(
+        before
+            .iter()
+            .any(|text| text.contains("MANAGED_ROW_000999")),
+        "{before:?}"
+    );
+    let refresh_pos = out
+        .galleys()
+        .into_iter()
+        .find(|(_, galley)| galley.text() == "Обновить ссылки")
+        .unwrap()
+        .0
+        + Vec2::new(6.0, 6.0);
+    let events = rig.frame(&source, &mut state, click(refresh_pos)).0;
+    assert_eq!(events.xrefs_requested.len(), 1);
+    let token = events.xrefs_requested[0].clone();
+    state.apply_xrefs_reply(&token, 1, Ok(reply(1000))).unwrap();
+    let (_, _, texts) = rig.frame_full(&source, &mut state, vec![]);
+    let mut after: Vec<_> = texts
+        .into_iter()
+        .filter(|text| text.contains("MANAGED_ROW_"))
+        .collect();
+    after.sort();
+    after.dedup();
+    assert_eq!(after, before, "same address/rows не сбрасывают scroll");
+    let token = state.refresh_xrefs_request(1).unwrap();
+    state.apply_xrefs_reply(&token, 1, Ok(reply(3))).unwrap();
+    for _ in 0..4 {
+        rig.frame(&source, &mut state, vec![]);
+    }
+    let (_, _, texts) = rig.frame_full(&source, &mut state, vec![]);
+    assert!(
+        texts.iter().any(|text| text.contains("MANAGED_ROW_000002")),
+        "{texts:?}"
+    );
+    assert!(!texts.iter().any(|text| text.contains("MANAGED_ROW_000999")));
+    assert_eq!(source.calls.get(), 0);
+}
+
 impl Fake {
     fn new(n: usize, base: u64) -> Self {
         Self {

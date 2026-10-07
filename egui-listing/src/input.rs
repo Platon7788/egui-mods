@@ -13,6 +13,7 @@ use crate::state::{CharSelection, ContextTarget, ListingState, XrefPopup};
 use crate::theme::ListingTheme;
 use crate::types::{EditableRole, LinkTarget, Xref, XrefKind};
 use crate::widget::{Geometry, line_address};
+use crate::xref_status::XrefAvailability;
 use egui::epaint::text::cursor::CCursor;
 use egui::{CursorIcon, Id, KeyboardShortcut, Modifiers, PointerButton, Pos2, Response, Ui};
 use egui_mods_core::history::Anchor;
@@ -154,25 +155,52 @@ pub(crate) fn open_xrefs(
     state: &mut ListingState,
     events: &mut ListingEvents,
 ) {
-    if let Some(p) = state.xref_popup.take() {
-        state.xref_scratch = p.to;
-        if p.addr == addr {
-            return;
-        }
+    let toggle_close = state.xref_popup.as_ref().is_some_and(|p| p.addr == addr);
+    state.close_xrefs();
+    if toggle_close {
+        return;
     }
+    fetch_xrefs(addr, source, state, events);
+    events.xrefs_shown = Some(addr);
+}
+
+/// Явное обновление не зависит от line_count и не запускается в idle.
+pub(crate) fn refresh_xrefs(
+    source: &dyn ListingSource,
+    state: &mut ListingState,
+    events: &mut ListingEvents,
+) {
+    if let Some(addr) = state.xref_popup.as_ref().map(|p| p.addr) {
+        fetch_xrefs(addr, source, state, events);
+    }
+}
+
+fn fetch_xrefs(
+    addr: u64,
+    source: &dyn ListingSource,
+    state: &mut ListingState,
+    events: &mut ListingEvents,
+) {
+    let version = source.version();
+    let availability = source.xrefs_availability(addr);
     let mut to = std::mem::take(&mut state.xref_scratch);
     to.clear();
-    source.xrefs_to(addr, &mut to);
     let mut from = Vec::new();
-    source.xrefs_from(addr, &mut from);
-    let mut title = String::new();
+    if availability != XrefAvailability::Pending {
+        source.xrefs_to(addr, &mut to);
+        source.xrefs_from(addr, &mut from);
+    }
+    let mut title = state
+        .xref_popup
+        .as_ref()
+        .map_or_else(String::new, |p| p.title.clone());
     if let Some(line) = source.find_by_address(addr)
         && let Some((l, c, _, _)) = state.cache.get(line)
     {
         title = l
             .label_token()
             .map_or_else(|| c.code_only().to_owned(), |t| t.text.to_string());
-        if from.is_empty() {
+        if availability == XrefAvailability::Legacy && from.is_empty() {
             let mnem = l.mnemonic.as_ref().map(|m| m.text.as_str()).unwrap_or("");
             for t in &l.operands {
                 let target = match t.link {
@@ -199,13 +227,44 @@ pub(crate) fn open_xrefs(
             }
         }
     }
-    state.xref_popup = Some(XrefPopup {
+    let popup = XrefPopup {
         addr,
         title,
         to,
         from,
-    });
-    events.xrefs_shown = Some(addr);
+    };
+    match availability {
+        XrefAvailability::Pending => {
+            // Refresh сохраняет прежние списки как явно Loading, не выдаёт
+            // их за новый Ready. Первый запрос открывает пустой popup.
+            let request = if state.xref_popup.is_some() {
+                state.refresh_xrefs_request(version)
+            } else {
+                state.begin_xrefs_request(addr, popup.title, version)
+            };
+            if let Ok(token) = request {
+                if source.version() == version {
+                    events.xrefs_requested.push(token);
+                } else {
+                    state.invalidate_xrefs(source.version());
+                }
+            }
+        }
+        XrefAvailability::Ready => {
+            state.set_xrefs_ready(popup, version);
+            state.invalidate_xrefs(source.version());
+        }
+        XrefAvailability::Legacy => {
+            state.close_xrefs();
+            if source.version() == version {
+                state.xref_popup = Some(popup);
+            } else {
+                // Смешанный cohort нельзя показывать как достоверно пустой.
+                state.set_xrefs_ready(popup, version);
+                state.invalidate_xrefs(source.version());
+            }
+        }
+    }
 }
 
 /// Открыть popup маркера для строки курсора (или всего выделения, если в
@@ -527,9 +586,7 @@ fn close_popups(state: &mut ListingState) {
 }
 
 fn close_panels(state: &mut ListingState) {
-    if let Some(p) = state.xref_popup.take() {
-        state.xref_scratch = p.to;
-    }
+    state.close_xrefs();
     state.bookmark_popup = false;
     state.mark_list_popup = false;
 }

@@ -25,6 +25,12 @@ use crate::types::{Hint, JumpArrow, LineContext, LineId, LineMark, LineTag, Visi
 /// а не вместо синхронизации данных. Для источника без уведомлений доступен
 /// `ListingConfig::source_poll_interval`; дефолтный режим событийный.
 pub trait ListingSource {
+    /// Готовность обеих xref-секций, O(1), без их сборки. Pending не
+    /// вызывает xrefs_to/from: потребитель получает управляемый запрос.
+    /// Ready подтверждает и пустые секции; Legacy сохраняет прежний fallback.
+    fn xrefs_availability(&self, _addr: u64) -> crate::xref_status::XrefAvailability {
+        crate::xref_status::XrefAvailability::Legacy
+    }
     /// Дешевый адрес строки для массовых маркеров. `None` — использовать
     /// build_line; `Some(None)` — строка достоверно не имеет адреса.
     /// Вызывается только в пределах замороженной версии/числа строк.
@@ -151,6 +157,9 @@ pub trait ListingSource {
 }
 
 impl<S: ListingSource + ?Sized> ListingSource for &S {
+    fn xrefs_availability(&self, addr: u64) -> crate::xref_status::XrefAvailability {
+        (**self).xrefs_availability(addr)
+    }
     fn row_revision(&self, index: usize) -> Option<u64> {
         (**self).row_revision(index)
     }
@@ -201,5 +210,48 @@ impl<S: ListingSource + ?Sized> ListingSource for &S {
     }
     fn hint(&self, ctx: &LineContext<'_>, out: &mut Hint) -> bool {
         (**self).hint(ctx, out)
+    }
+}
+
+#[cfg(test)]
+mod xref_availability_tests {
+    use super::*;
+
+    struct Source;
+    impl ListingSource for Source {
+        fn version(&self) -> u64 {
+            0
+        }
+        fn line_count(&self) -> usize {
+            0
+        }
+        fn find_by_address(&self, _: u64) -> Option<usize> {
+            None
+        }
+        fn build_line(&self, _: usize, _: &mut LineBuilder<'_>) {}
+        fn xrefs_availability(&self, addr: u64) -> crate::XrefAvailability {
+            if addr == 1 {
+                crate::XrefAvailability::Pending
+            } else {
+                crate::XrefAvailability::Ready
+            }
+        }
+    }
+    #[test]
+    fn availability_forwards_through_source_references() {
+        let source = Source;
+        let reference = &source;
+        assert_eq!(
+            <&Source as ListingSource>::xrefs_availability(&reference, 1),
+            crate::XrefAvailability::Pending
+        );
+        assert_eq!(
+            <&Source as ListingSource>::xrefs_availability(&reference, 2),
+            crate::XrefAvailability::Ready
+        );
+        assert_eq!(
+            crate::XrefAvailability::default(),
+            crate::XrefAvailability::Legacy
+        );
     }
 }

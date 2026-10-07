@@ -32,6 +32,7 @@ pub mod theme;
 pub mod types;
 mod widget;
 pub mod xref;
+pub mod xref_status;
 
 pub use widget::listing;
 
@@ -60,3 +61,6 @@ pub use types::{
     TokenClass, VisibleLines, Xref, XrefKind, highlight_key_of,
 };
 pub use xref::assign_lanes;
+pub use xref_status::{
+    XrefAvailability, XrefReply, XrefReplyError, XrefRequestError, XrefRequestToken, XrefStatus,
+};

@@ -13,7 +13,7 @@
 
 use crate::config::{CopyFormat, ListingConfig};
 use crate::events::ListingEvents;
-use crate::input::{copy_selection, follow, open_mark_popup, open_xrefs};
+use crate::input::{copy_selection, follow, open_mark_popup, open_xrefs, refresh_xrefs};
 use crate::source::ListingSource;
 use crate::state::{ContextTarget, ListingState};
 use crate::theme::ListingTheme;
@@ -238,7 +238,7 @@ pub(crate) fn show_popups(
     // Панели — стопкой сверху вниз, каждая под предыдущей.
     let mut y = g.body.top() + POPUP_MARGIN;
     if state.xref_popup.is_some() {
-        show_xrefs(ui, id, g, theme, state, y);
+        show_xrefs(ui, id, g, source, theme, state, events, y);
         y = next_panel_y(ui, id.with("xrefs"), y);
     }
     if state.bookmark_popup {
@@ -328,16 +328,22 @@ fn xref_row_text(x: &Xref, out: &mut String) {
     let _ = write!(out, "{:<5} 0x{:X}  {}", x.kind.short(), x.addr, x.label);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn show_xrefs(
     ui: &mut Ui,
     id: Id,
     g: &Geometry,
+    source: &dyn ListingSource,
     theme: &ListingTheme,
     state: &mut ListingState,
+    events: &mut ListingEvents,
     y: f32,
 ) {
     let mut close = false;
+    let mut refresh = false;
     let mut goto: Option<u64> = None;
+    let status = state.xrefs_status();
+    let ready = status.is_none_or(|s| matches!(s, crate::xref_status::XrefStatus::Ready));
     let Some(p) = state.xref_popup.as_ref() else {
         return;
     };
@@ -354,6 +360,27 @@ fn show_xrefs(
     popup_area(ui, id.with("xrefs"), g, y, |ui| {
         if header(ui, &title) {
             close = true;
+        }
+        if let Some(status) = status {
+            match status {
+                crate::xref_status::XrefStatus::Loading => {
+                    ui.weak("Загрузка ссылок…");
+                }
+                crate::xref_status::XrefStatus::Ready => {}
+                crate::xref_status::XrefStatus::Error(error) => {
+                    // Чужой текст не должен расширять popup или менять row geometry.
+                    let (rect, response) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), row_h),
+                        egui::Sense::hover(),
+                    );
+                    paint_list_text(ui, rect, &format!("Ошибка: {error}"), theme.tag_warning);
+                    response.on_hover_text(error);
+                }
+                crate::xref_status::XrefStatus::Stale => {
+                    ui.weak("Ссылки устарели — обновите список");
+                }
+            }
+            refresh = ui.button("Обновить ссылки").clicked();
         }
         egui::ScrollArea::vertical()
             .id_salt("xref_rows")
@@ -386,7 +413,16 @@ fn show_xrefs(
                             )
                         };
                         if entries.is_empty() {
-                            list_note(ui, empty_text, theme.fg_dim, row_h);
+                            list_note(
+                                ui,
+                                if ready {
+                                    empty_text
+                                } else {
+                                    "   результат пока недоступен"
+                                },
+                                theme.fg_dim,
+                                row_h,
+                            );
                         } else {
                             let x = &entries[offset];
                             xref_row_text(x, &mut buf);
@@ -411,8 +447,11 @@ fn show_xrefs(
         // хоткеи молчат до клика.
         ui.memory_mut(|m| m.request_focus(id));
     }
-    if close && let Some(p) = state.xref_popup.take() {
-        state.xref_scratch = p.to;
+    if close {
+        state.close_xrefs();
+        ui.memory_mut(|m| m.request_focus(id));
+    } else if refresh {
+        refresh_xrefs(source, state, events);
         ui.memory_mut(|m| m.request_focus(id));
     }
 }

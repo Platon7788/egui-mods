@@ -93,6 +93,9 @@ pub struct ListingEvents {
     pub context: Option<(usize, Pos2)>,
     /// `X` / контекстное меню «xrefs» — адрес, для которого показан список.
     pub xrefs_shown: Option<u64>,
+    /// Запросы managed xrefs: приложение сохраняет исходный token для ответа,
+    /// публикует результат и будит egui. Idle не повторяет запросы.
+    pub xrefs_requested: Vec<crate::xref_status::XrefRequestToken>,
     /// Токен под указателем мыши в этом кадре — для тултипов приложения
     /// (содержимое строки под `aStr…`, число xref-ов и т.п.). Сам токен —
     /// через `ListingState::visible_line(line)`.

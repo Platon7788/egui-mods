@@ -249,6 +249,9 @@ pub fn listing(
     state: &mut ListingState,
 ) -> ListingEvents {
     let mut events = ListingEvents::default();
+    // Проверка до ранних возвратов: закрытый/заменённый popup и новая
+    // версия источника должны отзывать capability даже без видимого body.
+    state.validate_xrefs_source(source);
     // Публичные метаданные проверяем до переноса индекса: чужой контекст
     // не должен получить идентичность штатной сессии при version bump.
     if state.editing.is_none() {

@@ -412,6 +412,14 @@ line indices shift.
 
 ## Design decisions / non-goals (v1)
 
+Xref sources can opt into `xrefs_availability`: `Pending` emits a scoped
+`xrefs_requested` token without calling data hooks; `Ready` treats empty lists
+as authoritative. Apply the original token with `apply_xrefs_reply`, then wake
+egui. Managed panels distinguish Loading, Ready, Error and Stale; version
+changes retire requests, and refresh is explicit. The default Legacy path
+preserves synchronous hooks and token-derived outgoing references. See
+[migration notes](docs/MIGRATION.md) before mixing managed and direct popup APIs.
+
 Arrow lane packing preserves stable first-fit order and inclusive endpoint
 conflicts. Small inputs use the previous linear algorithm; larger inputs switch
 to interval unions when a bounded scan budget is exhausted. The widget reuses

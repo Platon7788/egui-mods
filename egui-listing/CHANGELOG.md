@@ -4,6 +4,11 @@
 
 ### Модернизация по аудиту (2026-10-06)
 
+- Managed xrefs различают Loading/Ready/Error/Stale, Ready empty не получает
+  fallback из токенов. Pending выдает запрос без медленных hooks, refresh явный.
+  Private scoped token защищает от чужого pane, reset, позднего/повторного
+  ответа и source version drift; Legacy и XrefPopup literals совместимы.
+
 - Lane packing сохраняет точный first-fit/stable order/inclusive endpoints.
   Малые наборы используют прежний путь; длинные обходы ограничены бюджетом,
   затем occupied intervals переводятся в BTree union, включая forced overflow.

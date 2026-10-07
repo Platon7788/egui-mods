@@ -763,7 +763,12 @@ pub struct ListingState {
     pub hide_addr: bool,
     pub hide_bytes: bool,
     pub goto: Option<GotoPopup>,
+    /// Прямое присваивание — совместимый legacy-путь без managed-гарантий.
+    /// Перед ним вызовите close_xrefs; замену тем же адресом нельзя распознать.
     pub xref_popup: Option<XrefPopup>,
+    xref_scope: Arc<()>,
+    xref_generation: u64,
+    xref_managed: Option<crate::xref_status::ManagedXrefs>,
     pub bookmark_popup: bool,
     pub mark_popup: Option<MarkPopup>,
     pub mark_list_popup: bool,
@@ -885,6 +890,9 @@ impl ListingState {
             hide_bytes: false,
             goto: None,
             xref_popup: None,
+            xref_scope: Arc::new(()),
+            xref_generation: 0,
+            xref_managed: None,
             bookmark_popup: false,
             mark_popup: None,
             mark_list_popup: false,
@@ -1029,7 +1037,7 @@ impl ListingState {
     /// Закрыть все всплывающие элементы и редактор.
     pub fn close_overlays(&mut self) {
         self.goto = None;
-        self.xref_popup = None;
+        self.close_xrefs();
         self.bookmark_popup = false;
         self.mark_popup = None;
         self.mark_popup_source = None;
@@ -1037,6 +1045,200 @@ impl ListingState {
         self.copy_as_menu = false;
         self.editing = None;
         self.edit_origin = None;
+    }
+
+    /// Открыть Loading-панель и выдать токен, принадлежащий только этому
+    /// состоянию/документу. source_version берется из актуального источника.
+    /// Прежний запрос отменяется только после успешной проверки счетчика.
+    pub fn begin_xrefs_request(
+        &mut self,
+        address: u64,
+        title: String,
+        source_version: u64,
+    ) -> Result<crate::XrefRequestToken, crate::XrefRequestError> {
+        let generation = self
+            .xref_generation
+            .checked_add(1)
+            .ok_or(crate::XrefRequestError::GenerationExhausted)?;
+        self.close_xrefs();
+        self.xref_generation = generation;
+        let token = crate::XrefRequestToken::new(
+            self.xref_scope.clone(),
+            address,
+            source_version,
+            generation,
+        );
+        let mut to = std::mem::take(&mut self.xref_scratch);
+        to.clear();
+        self.xref_popup = Some(XrefPopup {
+            addr: address,
+            title,
+            to,
+            from: Vec::new(),
+        });
+        self.xref_managed = Some(crate::xref_status::ManagedXrefs {
+            address,
+            source_version,
+            status: crate::XrefStatus::Loading,
+            request: Some(token.clone()),
+        });
+        Ok(token)
+    }
+
+    /// Повторить запрос открытой панели с новым поколением и текущей версией.
+    /// Название и обе секции сохраняются в Loading, чтобы обновление не
+    /// сбрасывало прокрутку. Ответ Ready заменяет секции, Error сохраняет их.
+    pub fn refresh_xrefs_request(
+        &mut self,
+        source_version: u64,
+    ) -> Result<crate::XrefRequestToken, crate::XrefRequestError> {
+        let address = self
+            .xref_popup
+            .as_ref()
+            .ok_or(crate::XrefRequestError::NoPopup)?
+            .addr;
+        let generation = self
+            .xref_generation
+            .checked_add(1)
+            .ok_or(crate::XrefRequestError::GenerationExhausted)?;
+        self.xref_generation = generation;
+        let token = crate::XrefRequestToken::new(
+            self.xref_scope.clone(),
+            address,
+            source_version,
+            generation,
+        );
+        self.xref_managed = Some(crate::xref_status::ManagedXrefs {
+            address,
+            source_version,
+            status: crate::XrefStatus::Loading,
+            request: Some(token.clone()),
+        });
+        Ok(token)
+    }
+
+    /// Текущий токен активного Loading-запроса. Legacy-панель дает None.
+    #[must_use]
+    pub fn xrefs_request(&self) -> Option<&crate::XrefRequestToken> {
+        let managed = self.xref_managed.as_ref()?;
+        let popup = self.xref_popup.as_ref()?;
+        (popup.addr == managed.address && managed.status == crate::XrefStatus::Loading)
+            .then_some(managed.request.as_ref())
+            .flatten()
+    }
+
+    /// Состояние управляемой панели. Прямой legacy-popup дает None.
+    #[must_use]
+    pub fn xrefs_status(&self) -> Option<&crate::XrefStatus> {
+        let managed = self.xref_managed.as_ref()?;
+        (self.xref_popup.as_ref()?.addr == managed.address).then_some(&managed.status)
+    }
+
+    /// Применить обе секции либо ошибку только к текущему запросу. Версия
+    /// должна быть прочитана из источника непосредственно перед вызовом.
+    /// При отказе чужой/старый ответ не меняет панель; смена актуальной версии
+    /// делает текущую панель Stale. Повторный ответ после завершения отклоняется.
+    pub fn apply_xrefs_reply(
+        &mut self,
+        token: &crate::XrefRequestToken,
+        current_source_version: u64,
+        reply: Result<crate::XrefReply, String>,
+    ) -> Result<(), crate::XrefReplyError> {
+        use crate::XrefReplyError;
+        if !token.belongs_to(&self.xref_scope) {
+            return Err(XrefReplyError::ScopeMismatch);
+        }
+        let managed = self
+            .xref_managed
+            .as_ref()
+            .ok_or(XrefReplyError::NoActiveRequest)?;
+        let popup = self
+            .xref_popup
+            .as_ref()
+            .ok_or(XrefReplyError::NoActiveRequest)?;
+        if popup.addr != managed.address || token.address() != managed.address {
+            return Err(XrefReplyError::AddressMismatch);
+        }
+        let active = managed
+            .request
+            .as_ref()
+            .ok_or(XrefReplyError::NoActiveRequest)?;
+        if managed.status != crate::XrefStatus::Loading {
+            return Err(XrefReplyError::NoActiveRequest);
+        }
+        if token.generation() != active.generation() {
+            return Err(XrefReplyError::GenerationMismatch);
+        }
+        if token.source_version() != managed.source_version
+            || token.source_version() != active.source_version()
+        {
+            return Err(XrefReplyError::SourceChanged);
+        }
+        if current_source_version != token.source_version() {
+            self.invalidate_xrefs(current_source_version);
+            return Err(XrefReplyError::SourceChanged);
+        }
+        // Все проверки завершены: движем готовые векторы без промежуточных копий.
+        let managed = self.xref_managed.as_mut().expect("проверено выше");
+        managed.request = None;
+        managed.status = match reply {
+            Ok(reply) => {
+                let popup = self.xref_popup.as_mut().expect("проверено выше");
+                popup.to = reply.to;
+                popup.from = reply.from;
+                crate::XrefStatus::Ready
+            }
+            Err(error) => crate::XrefStatus::Error(error),
+        };
+        Ok(())
+    }
+
+    /// Открыть подтвержденные синхронные данные. Пустые секции также Ready.
+    /// Прежний асинхронный токен немедленно перестает быть активным.
+    pub fn set_xrefs_ready(&mut self, popup: XrefPopup, source_version: u64) {
+        self.close_xrefs();
+        self.xref_managed = Some(crate::xref_status::ManagedXrefs {
+            address: popup.addr,
+            source_version,
+            status: crate::XrefStatus::Ready,
+            request: None,
+        });
+        self.xref_popup = Some(popup);
+    }
+
+    /// Смена версии сохраняет видимые результаты как Stale и снимает токен.
+    /// Прямая замена popup другим адресом возвращает его в legacy-режим.
+    pub fn invalidate_xrefs(&mut self, current_source_version: u64) {
+        let Some(managed) = self.xref_managed.as_mut() else {
+            return;
+        };
+        if self
+            .xref_popup
+            .as_ref()
+            .is_none_or(|popup| popup.addr != managed.address)
+        {
+            self.xref_managed = None;
+            return;
+        }
+        if managed.source_version != current_source_version {
+            managed.status = crate::XrefStatus::Stale;
+            managed.request = None;
+        }
+    }
+
+    /// Без managed-панели дополнительный version hook не требуется.
+    pub(crate) fn validate_xrefs_source(&mut self, source: &dyn ListingSource) {
+        if self.xref_managed.is_some() {
+            self.invalidate_xrefs(source.version());
+        }
+    }
+
+    /// Закрыть управляемую или legacy-панель, снять токен, сохранить scratch.
+    pub fn close_xrefs(&mut self) {
+        self.xref_managed = None;
+        if let Some(popup) = self.xref_popup.take() {
+            self.xref_scratch = popup.to;
+        }
     }
 
     /// Программно открыть редактор для актуальной строки в видимом кэше.
@@ -1256,6 +1458,31 @@ impl ListingState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn xref_generation_exhaustion_never_wraps_or_replaces_active_popup() {
+        let mut state = ListingState::new();
+        state.xref_generation = u64::MAX - 1;
+        let token = state.begin_xrefs_request(7, "last".into(), 0).unwrap();
+        assert_eq!(token.generation(), u64::MAX);
+        assert_eq!(
+            state.begin_xrefs_request(8, "other".into(), 0),
+            Err(crate::XrefRequestError::GenerationExhausted)
+        );
+        assert_eq!(
+            state.refresh_xrefs_request(1),
+            Err(crate::XrefRequestError::GenerationExhausted)
+        );
+        assert_eq!(state.xrefs_request(), Some(&token));
+        assert_eq!(state.xref_popup.as_ref().unwrap().title, "last");
+        state
+            .apply_xrefs_reply(&token, 0, Ok(crate::XrefReply::default()))
+            .unwrap();
+        assert!(state.reset_document().is_none());
+        let reset = state.begin_xrefs_request(7, "new".into(), 0).unwrap();
+        assert_eq!(reset.generation(), 1);
+        assert_ne!(reset, token);
+    }
 
     struct RevisionFixture {
         version: std::cell::Cell<u64>,

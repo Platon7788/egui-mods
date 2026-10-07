@@ -51,8 +51,8 @@
 | T19 | A14 | Content keys без повторного хэширования текста | проверено |
 | T20 | A15 | Пилот локальных revisions/damage и reuse scratch | проверено |
 | T21 | A12 | Packing: oracle, худший случай, кэш/алгоритм по замеру | проверено |
-| T22 | A19 | Loading/Ready/Error/Stale для xrefs | реализация |
-| T23 | A20 | Консервативный Unicode lexer и точные register rules | ожидает |
+| T22 | A19 | Loading/Ready/Error/Stale для xrefs | проверено |
+| T23 | A20 | Консервативный Unicode lexer и точные register rules | реализация |
 | T24 | A22 | Theme roles, аннотации, semantic/accessibility output | ожидает |
 | T25 | A23 | Docs/spec/MIGRATION, общая QA и итоговый benchmark | ожидает |
 
@@ -472,3 +472,41 @@ strict doc/fmt/diff passed: 128 unit + 84 UI + 2 doc all; 122 + 82 + 2
 default/no. Ignored release packing выполнен дважды; T20 pilot ранее выполнен.
 Clippy в benchmark guard исправлен runtime black_box, без allow. Target
 1.69 GiB + probe1.23 GiB, ниже 35 GiB.
+
+### T22 — состояния и принадлежность асинхронного ответа
+
+Oracle зафиксирован до реализации: синхронный empty ≠ Pending; Ready empty
+обеих секций authoritative, Legacy сохраняет прежний token fallback.
+Ответ допустим только текущему Loading request своего документа/pane,
+адреса, поколения и coherent source version; close/reset/ABA/duplicate
+должны отказать явно. Idle не вызывает data hooks и не повторяет запрос.
+
+Простая проверка addr/version/generation отвергнута по cross-pane сценарию:
+два State дают одинаковые численные triples первого запроса. Derived решение
+использует private Arc allocation scope + checked local generation. Старый
+token удерживает allocation, reset создает новую; никакой unsafe/глобальный
+Atomic/dependency не нужен. Public XrefPopup literal совместим; sidecar private,
+same-address direct replacement за пределами managed contract документирован.
+Ready/Error/close/Stale отзывают token, full reply moves обе vectors.
+
+Sourceavailability проверяется только open/Refresh. Pending emits tokenVec,
+не data hooks; Ready явно пуст; Legacy compatibility сохранена. Version
+drift после hooks дает Stale, не mixed Ready. Invalidator до раннего return
+widget. Explicit Refresh и stable Area/ScrollArea IDs удерживают положение;
+Loading/Error/Stale не выдают placeholder «никто» за готовый ответ.
+
+Root review выявил refresh→begin→empty content, который мог сбросить deep
+scroll до worker reply. Решение доисправлено in-place: прежние vectors
+остаются явно Loading, затем заменяются authoritative reply. Реальное колесо,
+same-address reply и уменьшение списка проверяются UI, не только Area position.
+Native worker/network delivery не тестировались; consumer хранит original
+token и вызывает repaint, coherent publication остается обязанностью Source.
+
+Root + listing_reviewer ревью закрыто после in-place fix. Дополнительный
+version hook теперь вызывается только при managed sidecar: не меняет legacy
+кадр без панели. UI scroll oracle исключает duplicate hover tooltip через
+unique labels, но сохраняет end999/not0 и shrink3 проверки. Gate t22-final:
+all/default/no tests/doctests/all-target Clippy -D warnings, strict doc/fmt/diff
+passed; all 135 unit + 87 UI + 2 doc, default/no 129 + 85 + 2; прежние два
+release pilots ignored в обычной матрице и выполнены отдельно ранее.
+Targets 1.69 + 1.23 GiB.
