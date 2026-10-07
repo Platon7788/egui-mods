@@ -36,5 +36,5 @@
 - [x] Проверить размер target и очистить исходные 47.3 ГиБ; настроить проверки без incremental/debug symbols.
 - [x] Реализовать и проверить T01–T10: локальная корректность и фокус.
 - [x] Реализовать и проверить T11–T14: выделение, идентичность, редактор и variable-height viewport.
-- [ ] Реализовать и проверить T15–T23: bounded UI, wake/cache/packing/xrefs/knowledge.
+- [x] Реализовать и проверить T15–T23: bounded UI, wake/cache/packing/xrefs/knowledge.
 - [ ] Реализовать и проверить T24–T25: theme/a11y/docs, полный gate и итоговые измерения.

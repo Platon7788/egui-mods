@@ -263,6 +263,13 @@ impl Knowledge {
     /// числа, ключевые слова (`qword ptr`, `short`) и пунктуация
     /// классифицируются лексически; прочие идентификаторы — через
     /// `resolve` (символ / метка / строка / адрес / просто текст).
+    /// Не-ASCII символы, включая combining marks, сохраняются в целом
+    /// идентификаторе; Unicode-пробелы и ASCII-пунктуация разделяют его.
+    /// Текст в одинарных/двойных кавычках — один String без резолвера;
+    /// backslash экранирует следующий символ, удвоенная кавычка не закрывает
+    /// строку. Незакрытая строка продолжается до конца ввода.
+    /// Это консервативный bridge, а не полная грамматика ассемблера.
+    /// Текст сохраняется, кроме замены control chars пробелами в LineBuilder.
     pub fn operands(
         &self,
         b: &mut LineBuilder<'_>,
@@ -270,13 +277,6 @@ impl Knowledge {
         mut resolve: impl FnMut(&str) -> Resolved,
     ) {
         let mut chars = text.char_indices().peekable();
-        let mut run_start: Option<usize> = None;
-        let mut punct_start: Option<usize> = None;
-        let flush_punct = |b: &mut LineBuilder<'_>, s: &str| {
-            if !s.is_empty() {
-                b.punct(s);
-            }
-        };
         let mut emit_word = |b: &mut LineBuilder<'_>, w: &str| {
             if is_register(w) {
                 b.register(w);
@@ -304,32 +304,49 @@ impl Knowledge {
                 }
             }
         };
-        while let Some((i, c)) = chars.next() {
-            let is_word = c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '$' | '@' | '?');
-            if is_word {
-                if let Some(ps) = punct_start.take() {
-                    flush_punct(b, &text[ps..i]);
+        while let Some((start, c)) = chars.next() {
+            if matches!(c, '\'' | '"') {
+                let mut end = text.len();
+                while let Some((index, inside)) = chars.next() {
+                    if inside == '\\' {
+                        chars.next();
+                    } else if inside == c {
+                        if chars.peek().is_some_and(|&(_, next)| next == c) {
+                            chars.next();
+                        } else {
+                            end = index + inside.len_utf8();
+                            break;
+                        }
+                    }
                 }
-                if run_start.is_none() {
-                    run_start = Some(i);
-                }
-                // Последний символ строки — закрыть слово.
-                if chars.peek().is_none() {
-                    emit_word(b, &text[run_start.take().unwrap_or(i)..]);
-                }
+                b.token(crate::types::Token::new(
+                    &text[start..end],
+                    TokenClass::String,
+                ));
+                continue;
+            }
+            let word = is_operand_word(c);
+            while chars.peek().is_some_and(|&(_, next)| {
+                !matches!(next, '\'' | '"') && is_operand_word(next) == word
+            }) {
+                chars.next();
+            }
+            let end = chars.peek().map_or(text.len(), |&(index, _)| index);
+            if word {
+                emit_word(b, &text[start..end]);
             } else {
-                if let Some(rs) = run_start.take() {
-                    emit_word(b, &text[rs..i]);
-                }
-                if punct_start.is_none() {
-                    punct_start = Some(i);
-                }
-                if chars.peek().is_none() {
-                    flush_punct(b, &text[punct_start.take().unwrap_or(i)..]);
-                }
+                b.punct(&text[start..end]);
             }
         }
     }
+}
+
+/// Не пытаемся угадать Unicode-грамматику имён конкретного ассемблера:
+/// неоднозначный не-ASCII run целиком получает resolver или остаётся Plain.
+fn is_operand_word(c: char) -> bool {
+    c.is_ascii_alphanumeric()
+        || matches!(c, '_' | '.' | '$' | '@' | '?')
+        || (!c.is_ascii() && !c.is_whitespace())
 }
 
 /// Операнд верхнего уровня (по запятым вне скобок), содержащий `needle`.
@@ -361,15 +378,37 @@ fn is_flow(mn: &str) -> bool {
 }
 
 fn is_register(w: &str) -> bool {
+    // Каталог поддерживаемых x86 имён; не расширяем его догадками по
+    // prefix/suffix на APX, control или tile registers. Декорированное
+    // имя и Unicode-цифры должны целиком дойти до resolver.
+    if !w.is_ascii() {
+        return false;
+    }
     if abi::is_canonical_x86_register(w) {
         return true;
     }
     let l = w.to_ascii_lowercase();
-    matches!(l.as_str(), "cs" | "ds" | "es" | "fs" | "gs" | "ss")
-        || ((l.starts_with("xmm") || l.starts_with("ymm") || l.starts_with("zmm"))
-            && l[3..].chars().all(|c| c.is_ascii_digit()))
-        || (l.starts_with("st") && l.len() <= 4 && l[2..].chars().all(|c| c.is_ascii_digit()))
-        || (l.starts_with('k') && l.len() == 2 && l[1..].chars().all(|c| c.is_ascii_digit()))
+    // Bare st сохраняет прежний x87 top-of-stack alias, а не правило
+    // пустого цифрового suffix. ST(0) лексически остаётся st + пунктуация.
+    matches!(l.as_str(), "cs" | "ds" | "es" | "fs" | "gs" | "ss" | "st")
+        || ["xmm", "ymm", "zmm"]
+            .iter()
+            .any(|prefix| numbered_register(&l, prefix, 31))
+        || ["mm", "st", "k"]
+            .iter()
+            .any(|prefix| numbered_register(&l, prefix, 7))
+}
+
+fn numbered_register(word: &str, prefix: &str, max: u8) -> bool {
+    let Some(suffix) = word.strip_prefix(prefix) else {
+        return false;
+    };
+    // Проверка канонического decimal spelling исключает пустой suffix,
+    // leading zero, знак и произвольно длинное число без переполнения.
+    !suffix.is_empty()
+        && (suffix.len() == 1 || !suffix.starts_with('0'))
+        && suffix.bytes().all(|b| b.is_ascii_digit())
+        && suffix.parse::<u8>().is_ok_and(|index| index <= max)
 }
 
 fn is_number(w: &str) -> bool {
@@ -445,6 +484,258 @@ mod tests {
         }
         drop(b);
         l
+    }
+
+    fn tokenize(text: &str) -> (Line, Vec<String>) {
+        let mut line = Line::default();
+        let mut resolved = Vec::new();
+        Knowledge::default().operands(&mut LineBuilder::new(&mut line), text, |word| {
+            resolved.push(word.to_owned());
+            Resolved::Plain
+        });
+        (line, resolved)
+    }
+
+    fn operand_text(line: &Line) -> String {
+        line.operands
+            .iter()
+            .map(|token| token.text.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn unicode_decorated_identifiers_reach_resolver_whole() {
+        let text = "имя, café cafe\u{301} rax\u{301} .?函数@$ _名\u{200d}字 😀name $eax";
+        let (line, calls) = tokenize(text);
+        assert_eq!(
+            calls,
+            [
+                "имя",
+                "café",
+                "cafe\u{301}",
+                "rax\u{301}",
+                ".?函数@$",
+                "_名\u{200d}字",
+                "😀name",
+                "$eax"
+            ]
+        );
+        assert_eq!(operand_text(&line), text);
+        assert!(
+            line.operands
+                .iter()
+                .all(|token| token.class != TokenClass::Register)
+        );
+    }
+
+    #[test]
+    fn quoted_tokens_have_no_resolution_or_register_semantics() {
+        for (text, quoted, remaining) in [
+            (
+                "\"rax, symbol [xmm0]\" name",
+                "\"rax, symbol [xmm0]\"",
+                Some("name"),
+            ),
+            ("'a''rax' name", "'a''rax'", Some("name")),
+            ("\"a\\\"rax\\\\b\" name", "\"a\\\"rax\\\\b\"", Some("name")),
+            ("\"a\"\"rax\" name", "\"a\"\"rax\"", Some("name")),
+            ("'' name", "''", Some("name")),
+            ("\"rax, symbol", "\"rax, symbol", None),
+            ("'rax\\'symbol", "'rax\\'symbol", None),
+            ("\"rax\\", "\"rax\\", None),
+        ] {
+            let (line, calls) = tokenize(text);
+            assert_eq!(operand_text(&line), text);
+            assert_eq!(calls, remaining.into_iter().collect::<Vec<_>>());
+            let token = &line.operands[0];
+            assert_eq!(token.text, quoted);
+            assert_eq!(token.class, TokenClass::String);
+            assert!(token.link.is_none() && token.symbol.is_none());
+        }
+    }
+
+    #[test]
+    fn conservative_lexer_preserves_builder_control_sanitization() {
+        let text = "имя\t+\n\"rax\r name\"\u{7} [r8]\u{85}é";
+        let (line, _) = tokenize(text);
+        let sanitized: String = text
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        assert_eq!(operand_text(&line), sanitized);
+    }
+
+    #[test]
+    fn generated_utf8_atoms_match_independent_text_and_resolution_oracle() {
+        // Ожидания заданы атомами до запуска lexer, а не повторением
+        // его state machine. Разделитель не позволяет словам сливаться.
+        let atoms = [
+            ("имя", Some("имя")),
+            ("e\u{301}", Some("e\u{301}")),
+            ("rax\u{301}", Some("rax\u{301}")),
+            ("😀名", Some("😀名")),
+            (".?函数@$", Some(".?函数@$")),
+            ("xmm999", Some("xmm999")),
+            ("$eax", Some("$eax")),
+            ("r15", None),
+            ("MM7", None),
+            ("0x2A", None),
+            ("qword", None),
+            ("'rax name'", None),
+            ("'a''xmm999'", None),
+            ("\"é\\\"rax\"", None),
+        ];
+        let mut seed = 0x21AC_FE75_u64;
+        for count in 0..160 {
+            let mut text = String::new();
+            let mut expected = Vec::new();
+            for _ in 0..count {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                let (atom, call) = atoms[(seed % atoms.len() as u64) as usize];
+                text.push_str(atom);
+                text.push_str(", \u{2003}[]+");
+                if let Some(call) = call {
+                    expected.push(call);
+                }
+            }
+            let (line, calls) = tokenize(&text);
+            assert_eq!(operand_text(&line), text);
+            assert_eq!(calls, expected);
+        }
+    }
+
+    #[test]
+    fn supported_register_catalog_is_exact_case_insensitive_and_bounded() {
+        let mut names: Vec<String> = [
+            "rax", "eax", "ax", "al", "ah", "rbx", "ebx", "bx", "bl", "bh", "rcx", "ecx", "cx",
+            "cl", "ch", "rdx", "edx", "dx", "dl", "dh", "rsi", "esi", "si", "sil", "rdi", "edi",
+            "di", "dil", "rbp", "ebp", "bp", "bpl", "rsp", "esp", "sp", "spl", "rip", "eip", "cs",
+            "ds", "es", "fs", "gs", "ss", "st",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        for index in 8..=15 {
+            for suffix in ["", "d", "w", "b"] {
+                names.push(format!("r{index}{suffix}"));
+            }
+        }
+        for prefix in ["xmm", "ymm", "zmm"] {
+            for index in 0..=31 {
+                names.push(format!("{prefix}{index}"));
+            }
+        }
+        for prefix in ["mm", "st", "k"] {
+            for index in 0..=7 {
+                names.push(format!("{prefix}{index}"));
+            }
+        }
+        for name in &names {
+            assert!(is_register(name), "{name}");
+            assert!(is_register(&name.to_ascii_uppercase()), "uppercase {name}");
+        }
+        let text = names.join(", ");
+        let (line, calls) = tokenize(&text);
+        assert!(calls.is_empty());
+        assert_eq!(operand_text(&line), text);
+        assert_eq!(
+            line.operands
+                .iter()
+                .filter(|token| token.class == TokenClass::Register)
+                .count(),
+            names.len()
+        );
+
+        let invalid = [
+            "xmm",
+            "ymm",
+            "zmm",
+            "mm",
+            "k",
+            "xmm32",
+            "ymm32",
+            "zmm32",
+            "mm8",
+            "st8",
+            "k8",
+            "xmm999",
+            "st999",
+            "k999",
+            "xmm00",
+            "ymm01",
+            "zmm031",
+            "mm00",
+            "st01",
+            "k07",
+            "r16",
+            "r16d",
+            "r31",
+            "cr0",
+            "dr7",
+            "tmm0",
+            "xmm１",
+            "k١",
+            "rax\u{301}",
+            "xmm1.0",
+            "xmm1@",
+            "$rax",
+            "_xmm0",
+            "?mm0",
+        ];
+        for name in invalid {
+            assert!(!is_register(name), "{name}");
+        }
+        let text = invalid.join(" ");
+        let (line, calls) = tokenize(&text);
+        assert_eq!(calls, invalid);
+        assert_eq!(operand_text(&line), text);
+        assert!(
+            line.operands
+                .iter()
+                .all(|token| token.class != TokenClass::Register)
+        );
+        for name in [
+            "xmm-1",
+            "xmm+1",
+            "xmm 1",
+            "st(8)",
+            "st(0)",
+            "xmm256",
+            "xmm18446744073709551616",
+        ] {
+            assert!(!is_register(name), "unsupported spelling {name}");
+        }
+    }
+
+    #[test]
+    fn arbitrary_utf8_reconstructs_sanitized_input_even_with_unclosed_quotes() {
+        let alphabet = [
+            'a', 'r', '0', '?', '$', '@', '.', '_', '\'', '"', '\\', '[', ']', '+', '-', ',', ' ',
+            '\t', '\n', '\u{7}', '\u{85}', '\u{2003}', '\u{301}', '\u{200d}', 'я', 'é', '名', '😀',
+        ];
+        let mut seed = 0x75AC_F01E_u64;
+        for count in 0..180 {
+            let mut text = String::new();
+            for _ in 0..count {
+                seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                if seed & 3 == 0 {
+                    if let Some(c) = char::from_u32((seed % 0x11_0000) as u32) {
+                        text.push(c);
+                    }
+                } else {
+                    text.push(alphabet[(seed % alphabet.len() as u64) as usize]);
+                }
+            }
+            let expected: String = text
+                .chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect();
+            let (line, calls) = tokenize(&text);
+            assert_eq!(operand_text(&line), expected, "input={text:?}");
+            assert!(calls.iter().all(|word| !word.contains(['\'', '"'])));
+        }
     }
 
     #[test]

@@ -1,5 +1,24 @@
 # Изменения поведения при модернизации
 
+## Токенизатор knowledge (T23)
+
+Unicode identifiers, включая combining marks, передаются resolver целиком,
+без нормализации и case folding. ASCII operators/brackets/whitespace отделяют
+токены; `._$@?` могут входить в имя. Неоднозначный Unicode text остается целым
+Plain при отказе resolver. Quoted single/double строки, включая delimiters,
+backslash escapes и doubled quote, получают String: внутри них resolver,
+register и number classification не выполняются. Незакрытая quote поглощает
+остаток. Это консервативный lexer, не полный assembler parser; downstream
+detectors не становятся полноценной quote-aware грамматикой.
+
+Register names распознаются только целиком: canonical GPR catalog, segment
+registers, xmm/ymm/zmm0..31, mm/st/k0..7 и bare st (x87 top). Суффикс —
+canonical ASCII decimal без пустого значения/leading zeros; ошибочные xmm,
+xmm999, st8, k9 или `rax` с combining suffix идут resolver/Plain.
+APX/control/tile расширения автоматически не добавлены. Исходные slices
+сохраняются; LineBuilder по прежнему заменяет управляющие символы пробелами,
+поэтому byte-lossless обещание относится к тексту без control characters.
+
 ## Управляемые xrefs (T22)
 
 `XrefPopup` сохраняет прежние публичные поля и literals. Default

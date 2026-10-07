@@ -52,8 +52,8 @@
 | T20 | A15 | Пилот локальных revisions/damage и reuse scratch | проверено |
 | T21 | A12 | Packing: oracle, худший случай, кэш/алгоритм по замеру | проверено |
 | T22 | A19 | Loading/Ready/Error/Stale для xrefs | проверено |
-| T23 | A20 | Консервативный Unicode lexer и точные register rules | реализация |
-| T24 | A22 | Theme roles, аннотации, semantic/accessibility output | ожидает |
+| T23 | A20 | Консервативный Unicode lexer и точные register rules | проверено |
+| T24 | A22 | Theme roles, аннотации, semantic/accessibility output | реализация |
 | T25 | A23 | Docs/spec/MIGRATION, общая QA и итоговый benchmark | ожидает |
 
 ## Журнал
@@ -510,3 +510,32 @@ all/default/no tests/doctests/all-target Clippy -D warnings, strict doc/fmt/diff
 passed; all 135 unit + 87 UI + 2 doc, default/no 129 + 85 + 2; прежние два
 release pilots ignored в обычной матрице и выполнены отдельно ранее.
 Targets 1.69 + 1.23 GiB.
+
+### T23 — консервативный Unicode lexer и register catalog
+
+Oracle до кандидата: исходный text восстанавливается, control characters
+имеют прежнюю builder sanitization; resolver получает цельное имя,
+quoted content не имеет register/number/link semantics. Existing ASCII
+fixture сохраняет прежние классы. UTF8 generated atoms задают resolver
+queue независимо от scanner; arbitrary UTF8 включает escapes/unclosed quote.
+
+Выбран char_indices state machine без Unicode dependency/нормализации:
+Unicode whitespace разделяет runs; combining/ZWJ/decorated identifiers целые.
+Quotes single/double, backslash/doubling и dangling escape сохраняют slices.
+XID/category parser отклонен: новый grammar contract и dependency не нужны
+для сохранения неизвестных имен, combining без полного identifier parsing
+рискует стать ложным фрагментом регистра. Неоднозначный run получает resolver
+или Plain; полный assembler parser и downstream detector grammar не заявлены.
+
+Catalog проверяется по полному ASCII name: GPR, segments, SIMD0..31,
+mm/st/k0..7 и barestTOS. Canonical suffix исключает empty/leadingzero/
+Unicode digits/overflow/trailing decoration. Ревью root/listing_reviewer
+выявило потерю прежнего barest; исправлено отдельным exact alias, valid
+case oracle обновлен. Невалидные st8/st01/st999 остаются resolver.
+6 новых unit проверяют reconstruction/resolver/quotes/catalog boundaries,
+включая 160 generated atom cases и arbitrary sanitized UTF8. Расширение
+APX/control/tile не заявлено; false register на них консервативно исключен.
+
+Ревью после barest fix закрыто, gate t23 all/default/no tests/doctests/
+all-target Clippy -D warnings и strict doc/fmt/diff passed. All141 unit +
+87 UI +2doc; default/no129 +85 +2. Target1.69 +probe1.23 GiB.

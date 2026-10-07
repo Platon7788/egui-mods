@@ -412,6 +412,13 @@ line indices shift.
 
 ## Design decisions / non-goals (v1)
 
+The optional knowledge operand lexer preserves Unicode identifiers and treats
+quoted strings as complete String tokens; it never resolves names or registers
+inside quotes. Register families have explicit bounds and canonical decimal
+suffixes. Unknown identifiers reach your resolver unchanged. It is a conservative
+lexer, not a full assembler grammar; the builder still replaces control characters
+with spaces. See [migration notes](docs/MIGRATION.md) for the supported register set.
+
 Xref sources can opt into `xrefs_availability`: `Pending` emits a scoped
 `xrefs_requested` token without calling data hooks; `Ready` treats empty lists
 as authoritative. Apply the original token with `apply_xrefs_reply`, then wake

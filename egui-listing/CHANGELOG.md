@@ -4,6 +4,11 @@
 
 ### Модернизация по аудиту (2026-10-06)
 
+- Knowledge lexer сохраняет цельные Unicode identifiers и quoted strings;
+  resolver/register classification не работают внутри кавычек. Register
+  families имеют точные диапазоны и canonical decimal suffix; ошибочные
+  и decorated имена не становятся регистрами по совпадению префикса.
+
 - Managed xrefs различают Loading/Ready/Error/Stale, Ready empty не получает
   fallback из токенов. Pending выдает запрос без медленных hooks, refresh явный.
   Private scoped token защищает от чужого pane, reset, позднего/повторного
