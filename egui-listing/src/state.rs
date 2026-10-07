@@ -469,7 +469,8 @@ impl LineCache {
         self.slot(line).map_or(1, |k| self.row_span(k))
     }
 
-    /// Сколько строк построено заново в последнем `rebuild` — для тестов.
+    /// Число заполненных валидных слотов, включая переиспользованные строки.
+    /// Не является числом вызовов build_line в последнем rebuild/кадре.
     #[must_use]
     pub fn filled_count(&self) -> usize {
         self.filled.iter().filter(|f| **f).count()
@@ -674,7 +675,7 @@ pub(crate) struct Anchors {
 #[derive(Default)]
 pub(crate) struct AuxGalleys {
     pub key: u64,
-    pub pills: Vec<(SmolStr, Arc<Galley>)>,
+    pub pills: Vec<(SmolStr, u32, Arc<Galley>)>,
     pub glyphs: Vec<(char, Arc<Galley>)>,
 }
 
@@ -771,6 +772,15 @@ pub struct ListingState {
     xref_managed: Option<crate::xref_status::ManagedXrefs>,
     pub bookmark_popup: bool,
     pub mark_popup: Option<MarkPopup>,
+    /// Палитра текущего кадра: picker и массовое применение используют
+    /// одинаковые цвета. Уже сохраненные Mark не перекрашиваются.
+    pub(crate) mark_palette: [egui::Color32; 6],
+    /// Исходный цвет штатно открытого маркера. Выбор swatch
+    /// снимает его; label-only edit сохраняет пользовательский цвет.
+    pub(crate) mark_popup_original_color: Option<egui::Color32>,
+    /// Индекс при штатном открытии: публичная смена color_idx также
+    /// считается явным выбором нового цвета.
+    pub(crate) mark_popup_original_index: Option<usize>,
     pub mark_list_popup: bool,
     pub copy_as_menu: bool,
 
@@ -834,6 +844,8 @@ pub struct ListingState {
     pub(crate) metrics: Option<(u64, f32, f32)>,
     /// Галлеи пилюль маркеров и глифов гаттера.
     pub(crate) aux: AuxGalleys,
+    /// Адреса уже нарисованных пилюль текущего viewport, с reuse capacity.
+    pub(crate) pill_addresses: std::collections::HashSet<u64>,
     /// `(ключ, строка)`: минимальная верхняя строка, при которой хвост
     /// документа целиком помещается в окно с учётом перенесённых
     /// комментариев (`wrap_comments`) — предел прокрутки.
@@ -852,6 +864,7 @@ pub struct ListingState {
     pub(crate) max_code_w: f32,
     /// Наведение для подсказки: (строка, токен, время начала).
     pub(crate) hover_track: Option<(usize, TokenRef, f64)>,
+    pub(crate) annotation_hover_track: Option<(usize, bool, f64)>,
     /// Для какой пары (строка, токен) собран `hint_buf`.
     pub(crate) hint_for: Option<(usize, TokenRef)>,
     pub(crate) hint_buf: Hint,
@@ -895,6 +908,9 @@ impl ListingState {
             xref_managed: None,
             bookmark_popup: false,
             mark_popup: None,
+            mark_palette: crate::types::MARK_PALETTE.map(|(_, color)| color),
+            mark_popup_original_color: None,
+            mark_popup_original_index: None,
             mark_list_popup: false,
             copy_as_menu: false,
             pending: None,
@@ -932,6 +948,7 @@ impl ListingState {
             knowledge_seen: None,
             metrics: None,
             aux: AuxGalleys::default(),
+            pill_addresses: Default::default(),
             tail_fit: None,
             navigation_viewport: None,
             addr_fmt_seen: None,
@@ -940,6 +957,7 @@ impl ListingState {
             packed_lane_limit: None,
             max_code_w: 0.0,
             hover_track: None,
+            annotation_hover_track: None,
             hint_for: None,
             hint_buf: Hint::default(),
         }
@@ -1041,6 +1059,8 @@ impl ListingState {
         self.bookmark_popup = false;
         self.mark_popup = None;
         self.mark_popup_source = None;
+        self.mark_popup_original_color = None;
+        self.mark_popup_original_index = None;
         self.mark_list_popup = false;
         self.copy_as_menu = false;
         self.editing = None;

@@ -583,6 +583,9 @@ fn close_popups(state: &mut ListingState) {
     state.goto = None;
     state.copy_as_menu = false;
     state.mark_popup = None;
+    state.mark_popup_source = None;
+    state.mark_popup_original_color = None;
+    state.mark_popup_original_index = None;
 }
 
 fn close_panels(state: &mut ListingState) {

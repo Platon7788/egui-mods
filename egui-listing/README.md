@@ -6,12 +6,13 @@ xref arrows, token-aware navigation, inline comment/rename editing,
 bookmarks, marks, and an IDA-compatible key map.
 
 The widget **does not own the data**: implement `ListingSource`, build
-lines through the zero-allocation `LineBuilder`, and the widget asks only
-for the lines that enter the visible window (see [Performance](#performance)).
+lines through the reusable `LineBuilder`. Normal rendering caches a bounded
+window; sticky headers, wrapping probes and explicit export/edit operations can
+request additional rows (see [Performance](#performance)).
 
 ## Features
 
-- **Millions of lines**: only lines entering the window are built, line
+- **Millions of lines**: normal rendering reuses a bounded row window; line
   scratch buffers (`SmallVec` + `SmolStr`) are reused, the code part of a
   line is one `LayoutJob` galley (address and bytes have their own).
 - **Columns**: gutter (bookmarks, source marks) · xref arrow lanes ·
@@ -135,7 +136,7 @@ if let Some(r) = ev.symbol_renamed { /* rename r.symbol → r.new */ }
 if let Some(m) = ev.mark_changed { /* persist m.addresses / m.mark */ }
 ```
 
-Run the demo: `cargo run -p egui-listing --example listing-demo --release`
+Run the demo: `cargo run -p egui-listing --example listing-demo --features knowledge --release`
 (100 000 synthetic lines, streaming mode, breakpoints, marks).
 
 ## `ListingSource`
@@ -143,12 +144,14 @@ Run the demo: `cargo run -p egui-listing --example listing-demo --release`
 | Method | Required | Purpose |
 |--------|----------|---------|
 | `line_count` | yes | total lines |
-| `build_line(index, &mut LineBuilder)` | yes | fill one line (only visible ones are asked) |
+| `build_line(index, &mut LineBuilder)` | yes | fill one line; cached rendering window plus bounded probes/sticky content and explicit operations |
 | `find_by_address(addr)` | yes | line index for goto / links / history — O(log n) expected |
 | `version` | yes | bump on **any** visible change (lines, names, comments, token colors, tags, hints); the widget re-anchors cursor/scroll/selection/editor by address |
 | `resolve_symbol(name)` | | `Ctrl+G` by name, `LinkTarget::Symbol` |
 | `xrefs_to(addr, out)` | | "to" section of the `X` panel |
 | `xrefs_from(addr, out)` | | "from" section; default: derived from the line's linked tokens |
+| `xrefs_availability(addr)` | | O(1) Legacy/Pending/Ready; Pending emits a managed request, Ready accepts empty sections |
+| `mark_address(index)` | | optional cheap bulk-mark address: `None` builds a row, `Some(None)` confirms no address |
 | `line_arrows(&VisibleLines, out)` | | jump arrows touching the visible window (`visible.lines` indices, `visible.addresses` range) |
 | `function_header_line(line)` | | sticky header |
 | `analysis_progress()` | | progress bar while analysis runs |
@@ -374,43 +377,59 @@ generic `format_bytes` keeps the caller's requested limit. `CopyWriter` bounds
 only artificial column padding to 4096 characters, preserving longer actual text.
 See [migration notes](docs/MIGRATION.md) for behavior changes.
 
-Audit status (2026-10-06): the statements below describe the normal cached
-path. Sticky headers reuse their built content while the source version and
-header index are unchanged; version and header lookup hooks still run each frame.
-Style and layout changes refresh cached presentation without rebuilding that
-source row. Wrapping and
-new galley construction can allocate; large auxiliary panels and export
-commands have additional costs. The audit also found correctness issues
-in selection remapping, editing permissions, oversized wrapped rows and
-boundary inputs. See the [audit report](docs/AUDIT-2026-10-06.md) for evidence,
-scores, reproduction code and the proposed modernization plan. Runtime fixes
-have not been applied as part of this audit. Subsequent fixes and their reviews
-are tracked in the [modernization plan](docs/MODERNIZATION-2026-10-06.md).
+The [audit](docs/AUDIT-2026-10-06.md) records the original revision and is
+historical evidence. Current fixes, checks and remaining work are recorded in
+the [modernization plan](docs/MODERNIZATION-2026-10-06.md).
 
-Lines are built **once**, not once per frame: `LineCache` keeps what it
-built, moves the slots on scroll and only calls `build_line` for the rows
-that entered the window. A still frame asks the source for nothing. The
-cache is dropped when `ListingSource::version()` changes or when a layout
-field of `ListingConfig` does — which is why `version()` must move on
-*any* visible change (a renamed symbol, an edited comment), not only when
-line indices shift.
+`LineCache` retains filled slots and moves them on scroll. Unchanged warmed
+frames normally make no `build_line` calls, but cheap source hooks such as
+version, progress and arrow queries still run. Sticky content is reused while
+its source version and header index match. Wrapped geometry can probe additional
+rows, including the document tail; edit validation, synchronous xrefs and bulk
+commands can request rows outside the viewport.
 
-- Per frame: `build_line` only for lines that just entered the window
-  (zero on a still frame). The three galleys of each line are cached by a
-  key (text + token classes + font + theme) and travel with their line
-  when you scroll, so a static or scrolling frame allocates nothing for
-  text.
+Default `row_revision: None` rebuilds the cached window after a source version
+change. Strict opt-in revisions can retain unchanged rows at the same index;
+the certificate covers the full row and its metadata dependencies across skipped
+versions, with matching optional `LineId`. Width/layout/style changes refresh
+the affected composition or presentation. Keep `version()` current on every
+visible or permission change. `LineCache::filled_count()` counts all valid filled
+slots, including reused rows; it is not a count of source builds in the last frame.
+
+- Code/address/bytes galleys travel with their slots. Private content keys avoid
+  rehashing unchanged cached text; semantic tag keys also track index, source
+  version and neighboring rows. Public cache rebuilds validate public content.
+  Capacity reuse reduces allocations, but long source strings, new composition,
+  galleys, annotations, enabled accessibility and auxiliary panels can allocate.
 - Token hit-test: `Galley::cursor_from_pos` → `partition_point` over the
   token spans — Unicode-correct, no per-glyph math in the widget.
-- One `ui.interact` for the whole body; scrollbar and popups are the only
-  extra interactions.
-- Address→line lookup lives in your source; the widget never scans.
-- Copy is capped at `MAX_COPY_LINES` (200 000) lines; this export limit does
-  not truncate selection. `Ctrl+A` selects the whole document as one interval.
+- One interaction covers the body; sticky header, scrollbars and overlays have
+  their own controls. Read-only accessibility rows add no pointer/focus actions.
+- Address→line lookup lives in your source. Explicit bulk operations enumerate
+  their requested selection under cooperative budgets.
+- Widget copy uses bounded jobs rather than a 200,000-row truncation. The
+  standalone synchronous `CopyWriter` retains `MAX_COPY_LINES` and reports the
+  outcome through `render_copy`. `Ctrl+A` selects the whole document as one interval.
   Version remapping snapshots endpoints per interval and restores their union
   without enumerating selected indices.
 
 ## Design decisions / non-goals (v1)
+
+Popup frames, controls and progress inherit the local `ListingTheme`, including
+`close`, `error` and the six-entry `mark_palette`, without changing global styles.
+Editing an existing mark's label preserves its original color across theme changes;
+an explicit swatch selection recolors it. Full theme literals need the new fields.
+
+Mark pills and tags use a bounded single-line preview in the free code tail.
+Resizing refreshes the preview layout. Full originals remain available on hover,
+including omitted annotations through the mark edge or gutter. Pill text meets AA
+against the composited row and mark when the theme background is opaque; a
+transparent host background requires host-specific verification.
+
+When AccessKit is enabled, cached visible rows emit bounded read-only Label nodes
+with text, address and row status. Covered sticky content is not duplicated, and
+disabled accessibility does not construct those strings. Screen reader actions and
+native Windows delivery are outside the headless tests. See [migration notes](docs/MIGRATION.md).
 
 The optional knowledge operand lexer preserves Unicode identifiers and treats
 quoted strings as complete String tokens; it never resolves names or registers
@@ -434,7 +453,7 @@ lanes for an unchanged ordered endpoint sequence and lane limit, while querying
 and painting fresh arrows each frame. `LaneScratch` retains peak capacity; tree
 nodes require allocation and cleanup. This is not an allocation-free API.
 
-See `docs/LISTING-SPEC.md`. Not in v1: fold/unfold, operand format
+See the [current specification](../docs/LISTING-SPEC.md). Not in v1: fold/unfold, operand format
 override, minimap, built-in find bar (events only), peek definition,
 split view, register value hints, diff mode, draggable column widths
 (widths derive from the address/bytes format), `catch_unwind` around

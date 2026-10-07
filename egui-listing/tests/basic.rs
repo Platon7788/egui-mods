@@ -325,6 +325,521 @@ fn managed_xrefs_refresh_preserves_deep_scroll_and_shrinking_reply_clamps() {
     assert_eq!(source.calls.get(), 0);
 }
 
+struct AnnotationSource {
+    text: String,
+    tag: String,
+    duplicate: bool,
+    version: u64,
+    kind: LineKind,
+}
+
+impl ListingSource for AnnotationSource {
+    fn find_by_address(&self, address: u64) -> Option<usize> {
+        let index = usize::try_from(address.checked_sub(0x4000)?).ok()?;
+        (index < if self.duplicate { 2 } else { 3 }).then_some(index)
+    }
+    fn line_count(&self) -> usize {
+        3
+    }
+    fn version(&self) -> u64 {
+        self.version
+    }
+    fn build_line(&self, index: usize, out: &mut LineBuilder<'_>) {
+        out.address(
+            0x4000
+                + if self.duplicate {
+                    (index % 2) as u64
+                } else {
+                    index as u64
+                },
+        )
+        .kind(self.kind);
+        if index == 0 {
+            out.block_start();
+        }
+        if self.kind == LineKind::Comment {
+            out.comment(&self.text);
+        } else if !self.text.is_empty() {
+            out.plain(&self.text);
+        }
+    }
+    fn line_tag(&self, _: &egui_listing::LineContext<'_>) -> Option<egui_listing::LineTag> {
+        Some(egui_listing::LineTag {
+            text: self.tag.clone().into(),
+            kind: egui_listing::TagKind::Info,
+        })
+    }
+}
+
+#[test]
+fn sticky_hidden_mark_pills_do_not_suppress_lower_visible_duplicate_address() {
+    struct StickySource {
+        wrapped: bool,
+    }
+    impl ListingSource for StickySource {
+        fn line_count(&self) -> usize {
+            100
+        }
+        fn version(&self) -> u64 {
+            1
+        }
+        fn find_by_address(&self, address: u64) -> Option<usize> {
+            match address {
+                0x4000 => Some(1),
+                0x4001 => Some(2),
+                _ => None,
+            }
+        }
+        fn function_header_line(&self, _: usize) -> Option<usize> {
+            Some(0)
+        }
+        fn build_line(&self, index: usize, out: &mut LineBuilder<'_>) {
+            out.address(match index {
+                1 | 3 => 0x4000,
+                2 => 0x4001,
+                _ => 0x5000 + index as u64,
+            });
+            match index {
+                0 => {
+                    out.kind(LineKind::FunctionHeader).plain("STICKY_HEADER");
+                }
+                1 if self.wrapped => {
+                    out.kind(LineKind::Comment)
+                        .comment(&"WRAPPED_A_LONG_WORD ".repeat(20));
+                }
+                1 => {
+                    out.plain("HIDDEN_A");
+                }
+                2 => {
+                    out.plain("BETWEEN_B");
+                }
+                3 => {
+                    out.plain("LOWER_VISIBLE_A");
+                }
+                _ => {
+                    out.plain("OTHER_ROW");
+                }
+            }
+        }
+    }
+    for wrapped in [false, true] {
+        let source = StickySource { wrapped };
+        let mut rig = Rig::new(Vec2::new(600.0, 800.0));
+        rig.cfg.sticky_header = true;
+        rig.cfg.snap_scroll = false;
+        rig.cfg.wrap_comments = true;
+        let mut state = ListingState::new();
+        state.hide_addr = true;
+        state.hide_bytes = true;
+        let color = egui::Color32::from_rgb(201, 89, 73);
+        state.marks.set(
+            0x4000,
+            egui_listing::Mark {
+                color,
+                label: "VISIBLE_PILL_A".into(),
+            },
+        );
+        let (_, initial) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+        if wrapped {
+            let (_, code) = state.visible_line(1).unwrap();
+            assert!(code.is_wrapped());
+            assert!(code.text.lines().count() >= 3);
+            let initial_pill = initial
+                .rects_with_fill(color)
+                .into_iter()
+                .map(|shape| shape.rect)
+                .find(|rect| rect.width() > 3.0)
+                .expect("wrapped fixture must have a usable annotation tail");
+            assert!(
+                initial_pill.top() < 3.0 * rig.cfg.row_height(rig.cfg.font_size),
+                "initial pill must belong to the first A, not the lower duplicate"
+            );
+        }
+        state.scroll_row = 1.5;
+        let (_, out) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+        assert_eq!(state.scroll_row, 1.5, "fixture must allow real scrolling");
+        let pills: Vec<_> = out
+            .rects_with_fill(color)
+            .into_iter()
+            .map(|shape| shape.rect)
+            .filter(|rect| rect.width() > 3.0)
+            .collect();
+        assert_eq!(pills.len(), 1, "wrapped={wrapped}");
+        let lower = out
+            .text_hits()
+            .into_iter()
+            .find(|hit| hit.text == "LOWER_VISIBLE_A")
+            .unwrap();
+        let lower_center = lower.pos.y + lower.galley.rect.center().y;
+        let header = out
+            .text_hits()
+            .into_iter()
+            .find(|hit| hit.text == "STICKY_HEADER")
+            .expect("fixture must paint the actual sticky header");
+        assert!(
+            lower.clip.top() >= header.pos.y + header.galley.rect.bottom(),
+            "row clip must exclude the sticky header glyphs"
+        );
+        assert!(
+            (pills[0].center().y - lower_center).abs() < rig.cfg.row_height(rig.cfg.font_size),
+            "pill must belong to the lower visible A, wrapped={wrapped}"
+        );
+        let pill_text = out
+            .text_hits()
+            .into_iter()
+            .find(|hit| hit.text == "VISIBLE_PILL_A")
+            .unwrap();
+        assert!(pill_text.clip.contains_rect(pills[0]));
+        assert!(rig.rig.screen_rect().contains_rect(pills[0]));
+        assert!(
+            pills[0].top() >= pill_text.clip.top(),
+            "pill stays below the sticky-covered region"
+        );
+    }
+}
+
+#[test]
+fn annotations_use_free_tail_single_line_clips_width_keys_and_original_hover() {
+    let mut source = AnnotationSource {
+        text: "CODE".into(),
+        tag: "TAG\nDETAIL".into(),
+        duplicate: true,
+        version: 1,
+        kind: LineKind::Instruction,
+    };
+    let mut rig = Rig::new(Vec2::new(1200.0, 350.0));
+    rig.rig = rig.rig.dt(0.1);
+    rig.cfg.tooltip_delay = 0.0;
+    let mut state = ListingState::new();
+    state.hide_addr = true;
+    state.hide_bytes = true;
+    let color = egui::Color32::from_rgb(230, 100, 80);
+    let label = "MARK_я界\n\t".repeat(300);
+    state.marks.set(
+        0x4000,
+        egui_listing::Mark {
+            color,
+            label: label.clone().into(),
+        },
+    );
+    state.marks.set(
+        0x4001,
+        egui_listing::Mark {
+            color: egui::Color32::BLUE,
+            label: "OTHER".into(),
+        },
+    );
+    let (_, out) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    let pills: Vec<_> = out
+        .rects_with_fill(color)
+        .into_iter()
+        .map(|shape| shape.rect)
+        .filter(|rect| rect.width() > 3.0)
+        .collect();
+    assert_eq!(pills.len(), 1, "duplicate address paints one pill");
+    let hit = out
+        .text_hits()
+        .into_iter()
+        .find(|hit| hit.text.starts_with("MARK_"))
+        .unwrap();
+    assert!(hit.galley.elided);
+    assert_eq!(hit.galley.rows.len(), 1);
+    assert!(hit.text.chars().count() <= 257);
+    assert!(!hit.text.chars().any(char::is_control));
+    assert_eq!(hit.color, egui_mods_core::color::contrast_ink(color));
+    let code = out
+        .text_hits()
+        .into_iter()
+        .find(|hit| hit.text == "CODE")
+        .unwrap();
+    let code_right = code.pos.x + code.galley.rect.right();
+    assert!(pills[0].left() >= code_right + 16.0);
+    assert!(rig.rig.screen_rect().contains_rect(pills[0]));
+    assert!(hit.clip.contains_rect(pills[0]));
+    let old_galley = hit.galley.clone();
+    rig.rig = rig.rig.resized([320.0, 350.0]);
+    rig.size.x = 320.0;
+    let (_, small) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    let small_hit = small
+        .text_hits()
+        .into_iter()
+        .find(|hit| hit.text.starts_with("MARK_"))
+        .unwrap();
+    assert!(
+        !std::sync::Arc::ptr_eq(&old_galley, &small_hit.galley),
+        "available width is part of the cache key"
+    );
+    let pill = small
+        .rects_with_fill(color)
+        .into_iter()
+        .map(|shape| shape.rect)
+        .find(|rect| rect.width() > 3.0)
+        .unwrap();
+    assert!(rig.rig.screen_rect().contains_rect(pill));
+    let _ = rig.frame_out(
+        Id::new("t"),
+        &source,
+        &mut state,
+        vec![Event::PointerMoved(pill.center())],
+    );
+    for _ in 0..3 {
+        rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    }
+    let (_, hover) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    assert!(
+        hover.has_text(&label),
+        "hover retains the complete original"
+    );
+
+    source.text = "LONG_CODE_".repeat(300);
+    source.version += 1;
+    let (_, full) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    assert!(
+        full.rects_with_fill(color)
+            .into_iter()
+            .map(|shape| shape.rect)
+            .all(|rect| rect.width() <= 3.0),
+        "no free tail must omit pill"
+    );
+    let _ = rig.frame_out(
+        Id::new("t"),
+        &source,
+        &mut state,
+        vec![Event::PointerMoved(Pos2::new(
+            1.5,
+            rig.cfg.row_height(rig.cfg.font_size) * 0.5,
+        ))],
+    );
+    for _ in 0..3 {
+        rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    }
+    let (_, hover) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    assert!(
+        hover.has_text(&label),
+        "omitted pill is still inspectable at mark edge"
+    );
+    state.scroll_x = 10000.0;
+    let (_, scrolled) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    for rect in scrolled
+        .rects_with_fill(color)
+        .into_iter()
+        .map(|shape| shape.rect)
+        .filter(|rect| rect.width() > 3.0)
+    {
+        assert!(rig.rig.screen_rect().contains_rect(rect));
+    }
+    source.kind = LineKind::Comment;
+    source.text = "wrapped comment ".repeat(200);
+    source.version += 1;
+    rig.cfg.wrap_comments = true;
+    state.scroll_x = 0.0;
+    let (_, wrapped) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    assert!(state.visible_line(0).unwrap().1.is_wrapped());
+    let wrapped_code = wrapped
+        .text_hits()
+        .into_iter()
+        .find(|hit| hit.text.contains("wrapped comment"))
+        .unwrap();
+    assert!(wrapped_code.galley.rows.len() > 1);
+    let wrapped_code_right = wrapped_code.pos.x + wrapped_code.galley.rect.right();
+    let wrapped_pills: Vec<_> = wrapped
+        .rects_with_fill(color)
+        .into_iter()
+        .map(|shape| shape.rect)
+        .filter(|rect| rect.width() > 3.0)
+        .collect();
+    // Перенос слов оставляет свободный хвост; пилюля может быть безопасно видна.
+    assert!(
+        !wrapped_pills.is_empty(),
+        "fixture has a usable tail after wrapped code"
+    );
+    for pill in wrapped_pills {
+        assert!(pill.left() >= wrapped_code_right + 16.0);
+        assert!(wrapped_code.clip.contains_rect(pill));
+        assert!(rig.rig.screen_rect().contains_rect(pill));
+        let preview = wrapped
+            .text_hits()
+            .into_iter()
+            .find(|hit| hit.text.starts_with("MARK_") && pill.contains(hit.pos))
+            .unwrap();
+        assert_eq!(preview.galley.rows.len(), 1);
+        assert!(preview.text.chars().count() <= 257);
+    }
+    // Когда tag не влез, его оригинал доступен в правой ячейке гаттера.
+    let dot = wrapped
+        .flat()
+        .into_iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Circle(circle) if circle.fill == rig.theme.tag => Some(circle.center),
+            _ => None,
+        })
+        .unwrap();
+    let _ = rig.frame_out(
+        Id::new("t"),
+        &source,
+        &mut state,
+        vec![Event::PointerMoved(dot)],
+    );
+    for _ in 0..3 {
+        rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    }
+    let (_, tag_hover) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    assert!(tag_hover.has_text(&source.tag));
+    source.kind = LineKind::Instruction;
+    source.text.clear();
+    source.version += 1;
+    state.scroll_x = 0.0;
+    let (_, empty) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    assert!(
+        empty
+            .rects_with_fill(color)
+            .into_iter()
+            .map(|shape| shape.rect)
+            .any(|rect| rect.width() > 3.0),
+        "empty code still has an annotation tail"
+    );
+}
+
+#[test]
+fn tag_annotations_are_single_line_and_never_cover_code_or_marker_pill() {
+    let source = AnnotationSource {
+        text: "CODE".into(),
+        tag: "TAG\nDETAIL\t界".into(),
+        duplicate: false,
+        version: 1,
+        kind: LineKind::Instruction,
+    };
+    let mut rig = Rig::new(Vec2::new(1200.0, 350.0));
+    rig.rig = rig.rig.dt(0.1);
+    rig.cfg.tooltip_delay = 0.0;
+    let mut state = ListingState::new();
+    state.hide_addr = true;
+    state.hide_bytes = true;
+    let mark_color = egui::Color32::from_rgb(70, 170, 110);
+    state.marks.set(
+        0x4000,
+        egui_listing::Mark {
+            color: mark_color,
+            label: "MARK".into(),
+        },
+    );
+    let (_, out) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    let hits = out.text_hits();
+    let tag = hits.iter().find(|hit| hit.text.starts_with("TAG")).unwrap();
+    let code = hits.iter().find(|hit| hit.text == "CODE").unwrap();
+    let pill = out
+        .rects_with_fill(mark_color)
+        .into_iter()
+        .map(|shape| shape.rect)
+        .find(|rect| rect.width() > 3.0)
+        .unwrap();
+    assert_eq!(tag.galley.rows.len(), 1);
+    assert_eq!(tag.text, "TAG DETAIL 界");
+    assert!(tag.pos.x >= code.pos.x + code.galley.rect.right() + 16.0);
+    let tag_bounds = tag
+        .galley
+        .rect
+        .translate(tag.pos.to_vec2())
+        .intersect(tag.clip);
+    assert!(tag_bounds.right() <= pill.left() - 8.0);
+    let _ = rig.frame_out(
+        Id::new("t"),
+        &source,
+        &mut state,
+        vec![Event::PointerMoved(tag_bounds.center())],
+    );
+    for _ in 0..3 {
+        rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    }
+    let (_, hover) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    assert!(hover.has_text(&source.tag));
+}
+
+#[test]
+fn annotation_text_contrast_accounts_for_alpha_and_all_row_background_layers() {
+    use egui_mods_core::color::{AA_TEXT, contrast_ink, contrast_ratio, readable_on};
+    let source = AnnotationSource {
+        text: "CODE".into(),
+        tag: String::new(),
+        duplicate: false,
+        version: 1,
+        kind: LineKind::Instruction,
+    };
+    for alpha in [0, 110, 255] {
+        for (cursor, selected) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut rig = Rig::new(Vec2::new(900.0, 350.0));
+            rig.theme.bg = egui::Color32::from_gray(120);
+            rig.theme.block_alt = egui::Color32::from_rgba_unmultiplied(10, 60, 220, 24);
+            let mut state = ListingState::new();
+            state.hide_addr = true;
+            state.hide_bytes = true;
+            let color = if alpha == 255 {
+                egui::Color32::from_gray(120)
+            } else {
+                egui::Color32::from_rgba_unmultiplied(240, 70, 110, alpha)
+            };
+            state.marks.set(
+                0x4000,
+                egui_listing::Mark {
+                    color,
+                    label: "ALPHA".into(),
+                },
+            );
+            if cursor {
+                state.cursor = Some(egui_listing::Cursor {
+                    line: 0,
+                    address: Some(0x4000),
+                });
+            }
+            if selected {
+                state.selection.replace_range(0..1);
+            }
+            let (_, out) = rig.frame_out(
+                Id::new("t"),
+                &source,
+                &mut state,
+                vec![Event::PointerMoved(Pos2::new(
+                    100.0,
+                    rig.cfg.row_height(rig.cfg.font_size) * 0.5,
+                ))],
+            );
+            let hit = out
+                .text_hits()
+                .into_iter()
+                .find(|hit| hit.text == "ALPHA")
+                .unwrap();
+            let mut surface = rig.theme.bg.blend(rig.theme.block_alt).blend(
+                egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 44),
+            );
+            if !selected {
+                surface = surface.blend(rig.theme.hover);
+            }
+            if cursor {
+                surface = surface.blend(rig.theme.cursor_line);
+            }
+            if selected {
+                surface = surface.blend(rig.theme.selection);
+            }
+            surface = surface.blend(color);
+            let expected = readable_on(
+                surface,
+                contrast_ink(surface),
+                AA_TEXT,
+                egui::Color32::BLACK,
+                egui::Color32::WHITE,
+            );
+            assert_eq!(
+                hit.color, expected,
+                "alpha={alpha}, cursor={cursor}, selected={selected}"
+            );
+            assert!(
+                contrast_ratio(hit.color, surface) >= AA_TEXT,
+                "opaque theme background must meet AA"
+            );
+        }
+    }
+}
+
 impl Fake {
     fn new(n: usize, base: u64) -> Self {
         Self {
@@ -625,10 +1140,21 @@ fn navigation_panels_virtualize_large_lists_and_keep_single_line_previews() {
                 rig.frame(&source, &mut state, vec![]);
             }
             let (_, output) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+            let panel_rect = rig.rig.ctx().memory(|memory| {
+                memory
+                    .area_rect(Id::new("t").with(["marks", "bookmarks", "xrefs"][panel]))
+                    .expect("открытая навигационная панель")
+            });
             let rows: Vec<_> = output
                 .text_hits()
                 .into_iter()
-                .filter(|hit| hit.text.contains("PANEL_ROW_") && hit.pos.x > 500.0)
+                .filter(|hit| {
+                    // Подписи меток основного listing тоже могут лежать справа;
+                    // считаем только физически видимые строки самой панели.
+                    hit.text.contains("PANEL_ROW_")
+                        && hit.clip.is_positive()
+                        && panel_rect.contains_rect(hit.clip)
+                })
                 .collect();
             assert!(!rows.is_empty(), "panel {panel}");
             assert!(
@@ -660,10 +1186,21 @@ fn navigation_panels_virtualize_large_lists_and_keep_single_line_previews() {
                 rig.frame(&source, &mut state, vec![]);
             }
             let (_, output) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+            let panel_rect = rig.rig.ctx().memory(|memory| {
+                memory
+                    .area_rect(Id::new("t").with(["marks", "bookmarks", "xrefs"][panel]))
+                    .expect("открытая навигационная панель")
+            });
             let rows: Vec<_> = output
                 .text_hits()
                 .into_iter()
-                .filter(|hit| hit.text.contains("PANEL_ROW_") && hit.pos.x > 500.0)
+                .filter(|hit| {
+                    // Подписи меток основного listing тоже могут лежать справа;
+                    // считаем только физически видимые строки самой панели.
+                    hit.text.contains("PANEL_ROW_")
+                        && hit.clip.is_positive()
+                        && panel_rect.contains_rect(hit.clip)
+                })
                 .collect();
             assert!(!rows.is_empty());
             assert!(rows.len() <= 24);
@@ -691,7 +1228,9 @@ fn navigation_panels_virtualize_large_lists_and_keep_single_line_previews() {
                     .text_hits()
                     .into_iter()
                     .find(|row| {
-                        row.text.contains(&format!("PANEL_ROW_{expected:06}")) && row.pos.x > 500.0
+                        row.text.contains(&format!("PANEL_ROW_{expected:06}"))
+                            && row.clip.is_positive()
+                            && panel_rect.contains_rect(row.clip)
                     })
                     .unwrap();
                 rig.frame(

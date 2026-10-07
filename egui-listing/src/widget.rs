@@ -249,6 +249,7 @@ pub fn listing(
     state: &mut ListingState,
 ) -> ListingEvents {
     let mut events = ListingEvents::default();
+    state.mark_palette = theme.mark_palette.map(|(_, color)| color);
     // Проверка до ранних возвратов: закрытый/заменённый popup и новая
     // версия источника должны отзывать capability даже без видимого body.
     state.validate_xrefs_source(source);
@@ -662,18 +663,20 @@ pub fn listing(
 
     // ── (9) Отрисовка строк. ────────────────────────────────────────────
     let body_painter = painter.with_clip_rect(g.body);
+    let row_painter = body_painter.with_clip_rect(g.rows_rect());
     let active_highlight = state
         .highlight
         .locked
         .map(|key| (key, theme.highlight_locked))
         .or_else(|| state.highlight.hover.map(|key| (key, theme.highlight)));
     // Заголовок функции и её первая инструкция делят адрес — пилюлю
-    // маркера показываем один раз, на первой строке с этим адресом.
-    let mut last_pill_addr: Option<u64> = None;
+    // маркера показываем один раз, на первой реально видимой pill адреса.
+    state.pill_addresses.clear();
+    let mut annotation_hover = None;
     for k in 0..state.cache.len() {
         let line_idx = state.cache.first + k;
         let row = g.row_rect(scroll_y, line_idx, &state.cache);
-        if row.bottom() <= g.body.top() || row.top() >= g.body.bottom() {
+        if !row.intersect(row_painter.clip_rect()).is_positive() {
             continue;
         }
         let mark = if cfg.show_gutter_marks {
@@ -683,10 +686,8 @@ pub fn listing(
         };
         let addr = state.cache.lines[k].address;
         let user_mark = addr.and_then(|a| state.marks.get(a)).cloned();
-        let show_pill = user_mark.is_some() && addr != last_pill_addr;
-        if user_mark.is_some() {
-            last_pill_addr = addr;
-        }
+        let show_pill =
+            user_mark.is_some() && addr.is_some_and(|a| !state.pill_addresses.contains(&a));
         let flags = RowFlags {
             hovered: cfg.hover && hover_line == Some(line_idx),
             cursor: state.cursor_line() == Some(line_idx),
@@ -715,8 +716,17 @@ pub fn listing(
             bytes: state.cache.bytes_galleys[k].as_ref(),
             tag: state.cache.tag_galleys.get(k).and_then(|g| g.as_ref()),
         };
-        paint_row(
-            &body_painter,
+        crate::accessibility::publish_row(
+            ui.ctx(),
+            id.with(("a11y-row", line_idx)),
+            row.intersect(g.rows_rect()).intersect(ui.clip_rect()),
+            line_idx,
+            line,
+            code,
+            &flags,
+        );
+        let annotations = paint_row(
+            &row_painter,
             &g,
             theme,
             row,
@@ -728,6 +738,29 @@ pub fn listing(
             char_sel,
             &mut state.aux,
         );
+        // Закрытая sticky или не поместившаяся pill не занимает адрес:
+        // следующая реально видимая строка того же адреса ещё имеет шанс.
+        if annotations.pill.is_some()
+            && let Some(address) = addr
+        {
+            state.pill_addresses.insert(address);
+        }
+        if hover_line == Some(line_idx)
+            && let Some(pointer) = ui.input(|input| input.pointer.hover_pos())
+        {
+            let on_pill = annotations.pill.is_some_and(|rect| rect.contains(pointer));
+            let on_mark_edge = pointer.x < row.left() + 3.0;
+            if (on_pill || on_mark_edge)
+                && let Some(mark) = addr.and_then(|a| state.marks.get(a))
+                && !mark.label.is_empty()
+            {
+                annotation_hover = Some((line_idx, false, mark.label.clone()));
+            } else if annotations.tag.is_some_and(|rect| rect.contains(pointer))
+                && let Some(tag) = &state.cache.tags[k]
+            {
+                annotation_hover = Some((line_idx, true, tag.text.clone()));
+            }
+        }
     }
 
     // Стрелки — поверх фонов строк, под sticky header.
@@ -795,7 +828,13 @@ pub fn listing(
     // ── (12) Overlays: редактор, popups, контекстное меню. ──────────────
     crate::edit::show_editor(ui, id, &g, scroll_y, source, cfg, theme, state, &mut events);
     crate::popups::show_popups(ui, id, &g, source, cfg, theme, state, &mut events);
-    show_tooltip(ui, id, source, cfg, theme, state, &events);
+    if annotation_hover.is_some() {
+        state.hover_track = None;
+        show_annotation_tooltip(ui, id, cfg, theme, state, annotation_hover);
+    } else {
+        state.annotation_hover_track = None;
+        show_tooltip(ui, id, source, cfg, theme, state, &events);
+    }
     if cfg.context_menu {
         crate::popups::context_menu(ui, &base_resp, &g, source, cfg, theme, state, &mut events);
     }
@@ -1779,7 +1818,7 @@ fn build_tag_galleys(
             };
             let mut job = LayoutJob::default();
             job.append(
-                &tag.text,
+                &crate::annotations::preview(&tag.text),
                 0.0,
                 TextFormat {
                     font_id: FontId::new((g.font.size - 1.0).max(8.0), g.font.family.clone()),
@@ -2066,7 +2105,7 @@ pub(crate) fn paint_row(
     active_highlight: Option<(u32, Color32)>,
     char_sel: Option<(usize, usize)>,
     aux: &mut crate::state::AuxGalleys,
-) {
+) -> crate::annotations::PaintedAnnotations {
     // Якорь — первая visual-строка: у перенесённого комментария `row` —
     // весь блок, но текст колонок, гаттер, пилюля и тег стоят на первой
     // строке (там же, где хит-тест и стрелки), продолжение идёт вниз.
@@ -2165,7 +2204,7 @@ pub(crate) fn paint_row(
         p.galley(Pos2::new(g.bytes_x + COL_PAD, ty), gl.clone(), theme.bytes);
     }
     let Some(galley) = galleys.code else {
-        return;
+        return crate::annotations::paint(p, g, theme, row, g.code_x, &flags, galleys.tag, aux);
     };
     let code_pos = Pos2::new(g.code_origin_x(), ty);
     // Код-часть режется по своей колонке: при горизонтальной прокрутке
@@ -2195,63 +2234,16 @@ pub(crate) fn paint_row(
     }
     cp.galley(code_pos, galley.clone(), theme.fg);
 
-    // Правый край: [inlay-тег] [пилюля маркера]. Пилюля — поверх текста
-    // (под ней обычно пустой хвост), тег — только если не наезжает на код.
-    let mut right = row.right() - COL_PAD;
-    if let Some(m) = &flags.user_mark
-        && flags.show_pill
-        && !m.label.is_empty()
-    {
-        // Галлея с цветом-заглушкой: цвет текста (по яркости пилюли)
-        // задаётся при отрисовке. Раньше галлея пеклась чёрной, и светлый
-        // текст на тёмной пилюле не получался никогда.
-        let gl = aux_pill(aux, p, &g.font, &m.label);
-        let w = gl.rect.width() + 12.0;
-        let h = (g.row_h - 4.0).max(10.0);
-        let pill = Rect::from_min_max(
-            Pos2::new(right - w, cy - h * 0.5),
-            Pos2::new(right, cy + h * 0.5),
-        );
-        // clamp: без него `(h * 0.5) as u8` при большой `row_h` тихо
-        // усекался, превращая пилюлю в квадрат.
-        p.rect_filled(
-            pill,
-            CornerRadius::same((h * 0.5).clamp(0.0, 255.0) as u8),
-            m.color,
-        );
-        let text_color = pill_text_color(m.color);
-        p.galley(
-            Pos2::new(pill.left() + 6.0, cy - ink_center_y(&gl)),
-            gl,
-            text_color,
-        );
-        right = pill.left() - 8.0;
-    }
-    if let (Some(tag), Some(gl)) = (&flags.tag, galleys.tag)
-        && !tag.text.is_empty()
-    {
-        let color = match tag.kind {
-            TagKind::Info => theme.tag,
-            TagKind::Boundary => theme.tag_boundary,
-            TagKind::Warning => theme.tag_warning,
-        };
-        let w = gl.rect.width();
-        let code_end = code_pos.x + galley.rect.width();
-        let x = right - w;
-        if x >= code_end + 16.0 {
-            p.galley(Pos2::new(x, cy - ink_center_y(gl)), gl.clone(), color);
-        }
-    }
-}
-
-/// Тёмный или светлый текст на фоне цвета маркера — по яркости.
-fn pill_text_color(bg: Color32) -> Color32 {
-    let lum = 0.299 * bg.r() as f32 + 0.587 * bg.g() as f32 + 0.114 * bg.b() as f32;
-    if lum > 150.0 {
-        Color32::from_gray(20)
-    } else {
-        Color32::from_gray(245)
-    }
+    crate::annotations::paint(
+        p,
+        g,
+        theme,
+        row,
+        code_pos.x + galley.rect.width(),
+        &flags,
+        galleys.tag,
+        aux,
+    )
 }
 
 /// Галлея глифа гаттера из кэша (цвет — при отрисовке).
@@ -2269,24 +2261,6 @@ fn aux_glyph(
         aux.glyphs.clear();
     }
     aux.glyphs.push((ch, gl.clone()));
-    gl
-}
-
-/// Галлея подписи пилюли маркера из кэша (цвет — при отрисовке).
-fn aux_pill(
-    aux: &mut crate::state::AuxGalleys,
-    p: &egui::Painter,
-    font: &FontId,
-    label: &smol_str::SmolStr,
-) -> Arc<Galley> {
-    if let Some((_, gl)) = aux.pills.iter().find(|(l, _)| l == label) {
-        return gl.clone();
-    }
-    let gl = p.layout_no_wrap(label.to_string(), font.clone(), Color32::PLACEHOLDER);
-    if aux.pills.len() >= AUX_CACHE_MAX {
-        aux.pills.clear();
-    }
-    aux.pills.push((label.clone(), gl.clone()));
     gl
 }
 
@@ -2504,6 +2478,62 @@ fn draw_hscrollbar(
     }
 }
 
+fn show_annotation_tooltip(
+    ui: &mut Ui,
+    id: Id,
+    cfg: &ListingConfig,
+    theme: &ListingTheme,
+    state: &mut ListingState,
+    hovered: Option<(usize, bool, smol_str::SmolStr)>,
+) {
+    if !cfg.tooltips
+        || state.overlay_open()
+        || state.drag_anchor.is_some()
+        || ui.input(|input| input.pointer.any_down() || !input.keys_down.is_empty())
+    {
+        state.annotation_hover_track = None;
+        return;
+    }
+    let Some((line, tag, label)) = hovered else {
+        return;
+    };
+    let now = ui.input(|input| input.time);
+    let since = match state.annotation_hover_track {
+        Some((previous, was_tag, since)) if previous == line && was_tag == tag => since,
+        _ => {
+            state.annotation_hover_track = Some((line, tag, now));
+            now
+        }
+    };
+    let elapsed = non_negative_or(now - since, 0.0);
+    let delay = f64::from(cfg.tooltip_delay);
+    if elapsed < delay {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_secs_f64(delay - elapsed));
+        return;
+    }
+    // Полный оригинал раскладывается только по явному наведению; idle
+    // preview ограничен. Никаких Source callback или новых interactions.
+    let mut style = ui.style().as_ref().clone();
+    crate::theme::popup_style(&mut style, theme);
+    let mut tooltip = egui::Tooltip::always_open(
+        ui.ctx().clone(),
+        ui.layer_id(),
+        id.with(("annotation-hint", line, tag)),
+        egui::PopupAnchor::Pointer,
+    );
+    // Frame создается до content; локальный Style нужен уже при открытии.
+    tooltip.popup = tooltip.popup.frame(egui::Frame::popup(&style)).style(style);
+    tooltip.show(|ui| {
+        ui.set_max_width(460.0);
+        ui.label(
+            egui::RichText::new(label.as_str())
+                .monospace()
+                .color(theme.fg),
+        );
+    });
+}
+
 /// Подсказка при задержке наведения на токен: строки от источника
 /// (`ListingSource::hint`) и, с фичей `knowledge`, от семантического
 /// слоя. Собирается один раз на пару (строка, токен), показывается
@@ -2577,13 +2607,16 @@ fn show_tooltip(
         return;
     }
     let hint = &state.hint_buf;
-    egui::Tooltip::always_open(
+    let mut style = ui.style().as_ref().clone();
+    crate::theme::popup_style(&mut style, theme);
+    let mut tooltip = egui::Tooltip::always_open(
         ui.ctx().clone(),
         ui.layer_id(),
         id.with("hint"),
         egui::PopupAnchor::Pointer,
-    )
-    .show(|ui| {
+    );
+    tooltip.popup = tooltip.popup.frame(egui::Frame::popup(&style)).style(style);
+    tooltip.show(|ui| {
         ui.set_max_width(460.0);
         ui.spacing_mut().item_spacing.y = 3.0;
         for l in &hint.lines {

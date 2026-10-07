@@ -389,6 +389,8 @@ pub(crate) fn start_gather(
     cancel(state, BulkFailure::Replaced);
     state.mark_popup = None;
     state.mark_popup_source = None;
+    state.mark_popup_original_color = None;
+    state.mark_popup_original_index = None;
     let (version, count) = match capture_request(source, state) {
         Ok(snapshot) => snapshot,
         Err(reason) => {
@@ -448,6 +450,12 @@ pub(crate) fn start_change(
     };
     let initial = status(BulkKind::Mark, stage, popup.addresses.len());
     let frozen = state.mark_popup_source.take();
+    let original_index = state.mark_popup_original_index.take();
+    let color_idx = popup.color_idx.min(state.mark_palette.len() - 1);
+    let original_color = state
+        .mark_popup_original_color
+        .take()
+        .filter(|_| frozen.is_some() && original_index == Some(popup.color_idx));
     let current = match capture_request(source, state) {
         Ok(snapshot) => snapshot,
         Err(reason) => {
@@ -475,9 +483,7 @@ pub(crate) fn start_change(
         return;
     }
     let mark = (!remove).then(|| Mark {
-        color: crate::types::MARK_PALETTE
-            [popup.color_idx.min(crate::types::MARK_PALETTE.len() - 1)]
-        .1,
+        color: original_color.unwrap_or(state.mark_palette[color_idx]),
         label: smol_str::SmolStr::new(popup.label.trim()),
     });
     let phase = Phase::Change {
@@ -534,6 +540,8 @@ pub(crate) fn reject_oversized_popup(
     let initial = status(BulkKind::Mark, BulkStage::Apply, popup.addresses.len());
     state.mark_popup = None;
     state.mark_popup_source = None;
+    state.mark_popup_original_color = None;
+    state.mark_popup_original_index = None;
     finish(state, initial, Some(reason));
     drain_events(state, events);
     true
@@ -900,14 +908,21 @@ pub(crate) fn run(
                     || (0, String::new()),
                     |mark| {
                         (
-                            crate::types::MARK_PALETTE
+                            state
+                                .mark_palette
                                 .iter()
-                                .position(|(_, color)| *color == mark.color)
+                                .position(|color| *color == mark.color)
                                 .unwrap_or(0),
                             mark.label.to_string(),
                         )
                     },
                 );
+                // Исходный реальный цвет сохраняется и при совпадении со
+                // слотом: смена темы не должна перекрасить label-only правку.
+                state.mark_popup_original_color =
+                    state.marks.get(addresses[0]).map(|mark| mark.color);
+                state.mark_popup_original_index =
+                    state.mark_popup_original_color.map(|_| color_idx);
                 state.mark_popup = Some(MarkPopup {
                     addresses: std::mem::take(addresses),
                     color_idx,
@@ -972,6 +987,7 @@ pub(crate) fn show_progress(
         .fixed_pos(g.body.left_top() + egui::vec2(8.0, 8.0))
         .constrain_to(g.body)
         .show(ui.ctx(), |ui| {
+            crate::theme::popup_style(ui.style_mut(), theme);
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_max_width(280.0);
                 if active {
@@ -996,7 +1012,15 @@ pub(crate) fn show_progress(
                         }
                         _ => String::new(),
                     };
-                    ui.colored_label(theme.fg, text);
+                    let color = if matches!(
+                        status.outcome,
+                        Some(BulkOutcome::Failed(_) | BulkOutcome::Partial(_))
+                    ) {
+                        theme.error
+                    } else {
+                        theme.fg_dim
+                    };
+                    ui.colored_label(color, text);
                     if ui.button("Закрыть").clicked() {
                         state.bulk_status = None;
                     }

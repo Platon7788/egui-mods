@@ -18,6 +18,13 @@ pub struct ListingTheme {
     pub fg_dim: Color32,
     pub hair: Color32,
     pub accent: Color32,
+    /// Крестики закрытия/удаления и действие снятия маркера.
+    pub close: Color32,
+    /// Ошибки ввода, запросов и массовых действий.
+    pub error: Color32,
+    /// Имена и цвета шести слотов picker. Сохраненные Mark хранят реальный
+    /// цвет: смена палитры сама по себе их не перекрашивает.
+    pub mark_palette: [(&'static str, Color32); 6],
     /// Полупрозрачная заливка выделенных строк (поверх striping/hover).
     pub selection: Color32,
     pub hover: Color32,
@@ -81,6 +88,52 @@ impl Default for ListingTheme {
     }
 }
 
+/// Локальная палитра popup: шрифты, метрики и spacing не меняются.
+/// Применяется к дочернему Ui, а не к глобальному Context.
+pub(crate) fn popup_style(style: &mut egui::Style, theme: &ListingTheme) {
+    use egui::Stroke;
+    let v = &mut style.visuals;
+    v.dark_mode = u16::from(theme.bg.r()) + u16::from(theme.bg.g()) + u16::from(theme.bg.b()) < 384;
+    v.override_text_color = None;
+    v.weak_text_color = Some(theme.fg_dim);
+    v.panel_fill = theme.sticky_bg;
+    v.window_fill = theme.sticky_bg;
+    v.window_stroke = Stroke::new(1.0, theme.hair);
+    v.extreme_bg_color = theme.bg;
+    v.text_edit_bg_color = Some(theme.bg);
+    v.faint_bg_color = theme.sticky_bg;
+    v.code_bg_color = theme.bg;
+    v.hyperlink_color = theme.accent;
+    v.warn_fg_color = theme.tag_warning;
+    v.error_fg_color = theme.error;
+    v.text_cursor.stroke.color = theme.accent;
+    v.ime_composition.active_underline_stroke.color = theme.accent;
+    v.ime_composition.inactive_underline_stroke.color = theme.hair;
+    v.popup_shadow.color = egui_mods_core::color::with_alpha(theme.hair, 60);
+    v.selection.bg_fill = theme.char_selection;
+    v.selection.stroke = Stroke::new(1.0, theme.fg);
+    for widget in [
+        &mut v.widgets.noninteractive,
+        &mut v.widgets.inactive,
+        &mut v.widgets.hovered,
+        &mut v.widgets.active,
+        &mut v.widgets.open,
+    ] {
+        widget.fg_stroke = Stroke::new(1.0, theme.fg);
+        widget.bg_fill = theme.bg;
+        widget.weak_bg_fill = theme.bg;
+        widget.bg_stroke = Stroke::new(1.0, theme.hair);
+    }
+    v.widgets.inactive.fg_stroke = Stroke::new(1.0, theme.fg_dim);
+    v.widgets.noninteractive.bg_fill = theme.sticky_bg;
+    v.widgets.hovered.bg_fill = egui_mods_core::color::blend_opaque(theme.sticky_bg, theme.hover);
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0, theme.accent);
+    v.widgets.active.bg_fill =
+        egui_mods_core::color::blend_opaque(theme.sticky_bg, theme.selection);
+    v.widgets.active.bg_stroke = Stroke::new(1.0, theme.accent);
+    v.widgets.open.bg_stroke = Stroke::new(1.0, theme.accent);
+}
+
 impl ListingTheme {
     #[must_use]
     pub fn dark() -> Self {
@@ -90,6 +143,9 @@ impl ListingTheme {
             fg_dim: Color32::from_gray(140),
             hair: Color32::from_gray(46),
             accent: ACCENT,
+            close: Color32::from_rgb(220, 90, 90),
+            error: Color32::from_rgb(220, 90, 90),
+            mark_palette: crate::types::MARK_PALETTE,
             selection: Color32::from_rgba_unmultiplied(88, 156, 240, 64),
             hover: Color32::from_white_alpha(7),
             cursor_line: Color32::from_white_alpha(22),
@@ -139,6 +195,9 @@ impl ListingTheme {
             fg_dim: Color32::from_gray(110),
             hair: Color32::from_gray(222),
             accent: ACCENT,
+            close: Color32::from_rgb(190, 50, 50),
+            error: Color32::from_rgb(190, 50, 50),
+            mark_palette: crate::types::MARK_PALETTE,
             selection: Color32::from_rgba_unmultiplied(88, 156, 240, 60),
             hover: Color32::from_black_alpha(7),
             cursor_line: Color32::from_black_alpha(14),

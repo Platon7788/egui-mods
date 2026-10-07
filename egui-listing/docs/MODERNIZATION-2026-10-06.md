@@ -53,8 +53,8 @@
 | T21 | A12 | Packing: oracle, худший случай, кэш/алгоритм по замеру | проверено |
 | T22 | A19 | Loading/Ready/Error/Stale для xrefs | проверено |
 | T23 | A20 | Консервативный Unicode lexer и точные register rules | проверено |
-| T24 | A22 | Theme roles, аннотации, semantic/accessibility output | реализация |
-| T25 | A23 | Docs/spec/MIGRATION, общая QA и итоговый benchmark | ожидает |
+| T24 | A22 | Theme roles, аннотации, semantic/accessibility output | проверено |
+| T25 | A23 | Docs/spec/MIGRATION, общая QA и итоговый benchmark | реализация |
 
 ## Журнал
 
@@ -539,3 +539,64 @@ APX/control/tile не заявлено; false register на них консер�
 Ревью после barest fix закрыто, gate t23 all/default/no tests/doctests/
 all-target Clippy -D warnings и strict doc/fmt/diff passed. All141 unit +
 87 UI +2doc; default/no129 +85 +2. Target1.69 +probe1.23 GiB.
+
+
+### T24 — локальная тема, ограниченные аннотации и semantic output
+
+Oracle: popup использует локальные роли без изменения глобального Style;
+палитра picker совпадает с фактически примененным цветом. Label-only edit
+сохраняет исходный цвет даже после смены темы, явный выбор меняет его.
+Длинный preview не перекрывает code, исходный текст доступен без потери;
+readonly a11y ограничен видимыми строками и не повторяет sticky header.
+
+Derived вариант: использовать уже готовые cache rows для a11y и свободный
+хвост actual galley для аннотаций. Полное accessibility дерево миллиона строк
+и новые Source/layout callbacks внутри Context lock отвергнуты. Ручное
+отдельное дерево действий не требуется для readonly contract: Role Label,
+value/bounds, listing Id + index; text строится только при включенном AccessKit.
+Max1024 Unicode chars, metadata64; clipped partially visible wrap дает один node.
+Нативная Windows доставка и screen reader actions этим gate не доказываются.
+
+Пилюли/теги имеют singleline preview256+ellipsis, control→space; оригинал
+хранится и раскрывается по hover. Width входит в galley key; нет места —
+полоса метки/гаттер сохраняют доступ. Ревью обнаружило повтор pill A/B/A,
+потерю скрытого tag и недостаточный AA soft ink на gray120: исправлены
+HashSet адресов, gutter fallback и readable_on по реальной alpha композиции
+фонов. AA гарантируется только при opaque theme.bg, внешний transparent host
+неизвестен. Wrap сам по себе не означает отсутствие свободного хвоста:
+fixture исправлен на actual galley +16px и clip oracle, без запрета валидной pill.
+
+Popup/context/progress используют scoped Style, новые close/error/mark_palette;
+theme-kit close/error→danger, категориальная палитра остается preset.
+Apply фиксирует цвет один раз для всех порций. Managed provenance хранит
+исходные color/index; explicit swatch и raw public index change, включая
+5→usizeMAX до clamp, выбирают текущую палитру. Same-value direct assignment
+неотличимо от отсутствия изменения; граница документирована в MIGRATION.
+
+Root/marks_boundary независимое ревью, доисправления выше; config agent
+проверил docs и source. UI Area warm-up поправлен по реальному fade-in,
+PLACEHOLDER text учитывает TextShape fallback; expected colors не ослаблены.
+Targeted6 a11y +5 theme +3 annotation tests пройдены до последнего raw-index fix.
+Полная трехрежимная проверка и закрытие ревью записываются ниже после выполнения.
+
+
+Дополнительное ревью T24 выявило sticky-covered строку, занимавшую dedup slot
+до фактического рисования pill. Body rows теперь отсечены rows_rect; адрес
+добавляется только после положительного painted pill rect. Wrapped continuation
+также не подавляет нижний повтор, если первая visual-row закрыта header.
+Регрессия использует документ больше viewport и проверяет фактический scroll,
+а не задаёт неработающую позицию в коротком документе.
+Manual token/annotation tooltips тоже получают локальные Frame/Style до show;
+Title/Text/Dim/Warning и полный оригинал проверяются на контрастной host theme.
+Старый navigation panel oracle отделяет text clip фактической Area от body pills:
+предел24, sanitization/scroll/actions сохранены. Clippy single_range_in_vec_init
+устранён использованием replace_range, без allow и без перечисления индексов.
+
+
+Финальное независимое ревью T24 после raw-index/sticky/tooltip доисправлений
+закрыто (root, marks_boundary, listing_reviewer). Gate t24-closed passed:
+listing + theme-kit all/default/no tests/doctests/all-target Clippy -D warnings,
+strict all-feature rustdoc -D warnings, fmt/diff. Listing all144 unit +91 basic
++6 a11y +6 theme +2doc; default/no132 +89 +6 +6 +2. Два release pilots ignored
+в этой матрице, выполнены отдельно в T20/T21. Theme-kit all31unit/4doc,
+default/no14unit/2doc. Targets2.85 +probe1.23 GiB.

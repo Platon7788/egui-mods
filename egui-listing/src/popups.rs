@@ -17,13 +17,11 @@ use crate::input::{copy_selection, follow, open_mark_popup, open_xrefs, refresh_
 use crate::source::ListingSource;
 use crate::state::{ContextTarget, ListingState};
 use crate::theme::ListingTheme;
-use crate::types::{EditableRole, MARK_PALETTE, Xref};
+use crate::types::{EditableRole, Xref};
 use crate::widget::Geometry;
 use egui::{Color32, CornerRadius, Id, Key, Order, Pos2, Response, RichText, Ui, Vec2};
 use egui_mods_core::text::{elided_job, line_center_y};
 
-/// Цвет крестика — единый по workspace.
-const CLOSE_RED: Color32 = Color32::from_rgb(220, 90, 90);
 const POPUP_W: f32 = 360.0;
 const POPUP_MARGIN: f32 = 8.0;
 
@@ -103,6 +101,7 @@ fn popup_area<R>(
     id: Id,
     g: &Geometry,
     y: f32,
+    theme: &ListingTheme,
     content: impl FnOnce(&mut Ui) -> R,
 ) -> R {
     egui::Area::new(id)
@@ -110,6 +109,7 @@ fn popup_area<R>(
         .fixed_pos(popup_pos(g, y))
         .constrain_to(g.body)
         .show(ui.ctx(), |ui| {
+            crate::theme::popup_style(ui.style_mut(), theme);
             egui::Frame::popup(ui.style())
                 .show(ui, |ui| {
                     ui.set_width(POPUP_W - 16.0);
@@ -120,13 +120,13 @@ fn popup_area<R>(
         .inner
 }
 
-fn header(ui: &mut Ui, title: &str) -> bool {
+fn header(ui: &mut Ui, theme: &ListingTheme, title: &str) -> bool {
     let mut close = false;
     ui.horizontal(|ui| {
         ui.label(RichText::new(title).strong());
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let r = ui.add(
-                egui::Button::new(RichText::new("×").color(CLOSE_RED).size(15.0))
+                egui::Button::new(RichText::new("×").color(theme.close).size(15.0))
                     .frame(false)
                     .min_size(Vec2::splat(18.0)),
             );
@@ -212,7 +212,7 @@ fn list_delete(ui: &mut Ui, theme: &ListingTheme, row_h: f32) -> Response {
     if response.hovered() {
         painter.rect_filled(rect, CornerRadius::ZERO, theme.hover);
     }
-    egui_mods_core::paint::cross(&painter, rect.center(), 3.0, (1.0, CLOSE_RED));
+    egui_mods_core::paint::cross(&painter, rect.center(), 3.0, (1.0, theme.close));
     response.widget_info(|| {
         egui::WidgetInfo::labeled(
             egui::WidgetType::Button,
@@ -250,13 +250,13 @@ pub(crate) fn show_popups(
     }
     // Временные — поверх панелей, у верхнего края.
     if state.goto.is_some() {
-        show_goto(ui, id, g, source, state, esc);
+        show_goto(ui, id, g, source, theme, state, esc);
     }
     if state.mark_popup.is_some() {
         show_mark_popup(ui, id, g, source, cfg, theme, state, events, esc);
     }
     if state.copy_as_menu {
-        show_copy_as(ui, id, g, source, cfg, state, events, esc);
+        show_copy_as(ui, id, g, source, cfg, theme, state, events, esc);
     }
 }
 
@@ -267,39 +267,47 @@ fn show_goto(
     id: Id,
     g: &Geometry,
     source: &dyn ListingSource,
+    theme: &ListingTheme,
     state: &mut ListingState,
     esc: bool,
 ) {
     let edit_id = id.with("goto_edit");
     let mut close = esc;
     let mut submit: Option<String> = None;
-    popup_area(ui, id.with("goto"), g, g.body.top() + POPUP_MARGIN, |ui| {
-        if header(ui, "Перейти к адресу") {
-            close = true;
-        }
-        let Some(gp) = state.goto.as_mut() else {
-            return;
-        };
-        let resp = ui.add(
-            egui::TextEdit::singleline(&mut gp.buffer)
-                .id(edit_id)
-                .hint_text("0x140001000 · sub_… · main+0x30")
-                .font(egui::TextStyle::Monospace)
-                .desired_width(f32::INFINITY),
-        );
-        if gp.focus_pending {
-            resp.request_focus();
-            gp.focus_pending = false;
-        }
-        if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-            submit = Some(gp.buffer.clone());
-        }
-        if let Some(err) = &gp.error {
-            ui.colored_label(CLOSE_RED, err);
-        } else {
-            ui.weak("Enter — перейти, Esc — закрыть");
-        }
-    });
+    popup_area(
+        ui,
+        id.with("goto"),
+        g,
+        g.body.top() + POPUP_MARGIN,
+        theme,
+        |ui| {
+            if header(ui, theme, "Перейти к адресу") {
+                close = true;
+            }
+            let Some(gp) = state.goto.as_mut() else {
+                return;
+            };
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut gp.buffer)
+                    .id(edit_id)
+                    .hint_text("0x140001000 · sub_… · main+0x30")
+                    .font(egui::TextStyle::Monospace)
+                    .desired_width(f32::INFINITY),
+            );
+            if gp.focus_pending {
+                resp.request_focus();
+                gp.focus_pending = false;
+            }
+            if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                submit = Some(gp.buffer.clone());
+            }
+            if let Some(err) = &gp.error {
+                ui.colored_label(theme.error, err);
+            } else {
+                ui.weak("Enter — перейти, Esc — закрыть");
+            }
+        },
+    );
     if let Some(text) = submit {
         match parse_goto(&text, source) {
             Ok(addr) => {
@@ -357,8 +365,8 @@ fn show_xrefs(
     let mut buf = String::new();
     let from_header = 1 + p.to.len().max(1);
     let total_rows = from_header + 1 + p.from.len().max(1);
-    popup_area(ui, id.with("xrefs"), g, y, |ui| {
-        if header(ui, &title) {
+    popup_area(ui, id.with("xrefs"), g, y, theme, |ui| {
+        if header(ui, theme, &title) {
             close = true;
         }
         if let Some(status) = status {
@@ -373,7 +381,7 @@ fn show_xrefs(
                         Vec2::new(ui.available_width(), row_h),
                         egui::Sense::hover(),
                     );
-                    paint_list_text(ui, rect, &format!("Ошибка: {error}"), theme.tag_warning);
+                    paint_list_text(ui, rect, &format!("Ошибка: {error}"), theme.error);
                     response.on_hover_text(error);
                 }
                 crate::xref_status::XrefStatus::Stale => {
@@ -473,8 +481,8 @@ fn show_bookmarks(
     let cur = state.cursor_address();
     let row_h = list_row_height(ui, g);
     let addresses = state.bookmarks.indexed_addresses();
-    popup_area(ui, id.with("bookmarks"), g, y, |ui| {
-        if header(ui, &format!("Закладки  ({count})")) {
+    popup_area(ui, id.with("bookmarks"), g, y, theme, |ui| {
+        if header(ui, theme, &format!("Закладки  ({count})")) {
             close = true;
         }
         if state.bookmarks.is_empty() {
@@ -539,8 +547,8 @@ fn show_marks_list(
     let cur = state.cursor_address();
     let row_h = list_row_height(ui, g);
     let addresses = state.marks.indexed_addresses();
-    popup_area(ui, id.with("marks"), g, y, |ui| {
-        if header(ui, &format!("Маркеры  ({count})")) {
+    popup_area(ui, id.with("marks"), g, y, theme, |ui| {
+        if header(ui, theme, &format!("Маркеры  ({count})")) {
             close = true;
         }
         if state.marks.is_empty() {
@@ -601,68 +609,124 @@ fn show_mark_popup(
         ui.memory_mut(|m| m.request_focus(id));
         return;
     }
+    if let Some(popup) = state.mark_popup.as_mut() {
+        // Публичная смена индекса, как и нажатие swatch, выбирает палитру.
+        if state
+            .mark_popup_original_index
+            .is_some_and(|original| original != popup.color_idx)
+        {
+            state.mark_popup_original_color = None;
+            state.mark_popup_original_index = None;
+        }
+        popup.color_idx = popup.color_idx.min(theme.mark_palette.len() - 1);
+    }
     let edit_id = id.with("mark_edit");
     let mut close = esc;
     let mut apply = false;
     let mut remove = false;
     let n_addr = state.mark_popup.as_ref().map_or(0, |p| p.addresses.len());
+    let mut original_color = state
+        .mark_popup_original_color
+        .filter(|_| state.mark_popup_source.is_some());
+    let mut palette_chosen = false;
     let title = if n_addr > 1 {
         format!("Маркер на {n_addr} строк")
     } else {
         "Маркер".to_owned()
     };
-    popup_area(ui, id.with("mark"), g, g.body.top() + POPUP_MARGIN, |ui| {
-        if header(ui, &title) {
-            close = true;
-        }
-        let Some(p) = state.mark_popup.as_mut() else {
-            return;
-        };
-        ui.horizontal(|ui| {
-            for (i, (name, color)) in MARK_PALETTE.iter().enumerate() {
-                let size = Vec2::splat(22.0);
-                let (rect, r) = ui.allocate_exact_size(size, egui::Sense::click());
-                let selected = p.color_idx == i;
-                ui.painter()
-                    .rect_filled(rect.shrink(2.0), CornerRadius::same(4), *color);
-                if selected {
+    popup_area(
+        ui,
+        id.with("mark"),
+        g,
+        g.body.top() + POPUP_MARGIN,
+        theme,
+        |ui| {
+            if header(ui, theme, &title) {
+                close = true;
+            }
+            let Some(p) = state.mark_popup.as_mut() else {
+                return;
+            };
+            p.color_idx = p.color_idx.min(theme.mark_palette.len() - 1);
+            ui.horizontal(|ui| {
+                if let Some(color) = original_color
+                    && !theme
+                        .mark_palette
+                        .iter()
+                        .any(|(_, palette_color)| *palette_color == color)
+                {
+                    let (rect, response) =
+                        ui.allocate_exact_size(Vec2::splat(22.0), egui::Sense::hover());
+                    ui.painter()
+                        .rect_filled(rect.shrink(2.0), CornerRadius::same(4), color);
                     ui.painter().rect_stroke(
                         rect,
                         CornerRadius::same(5),
                         egui::Stroke::new(2.0, theme.fg),
                         egui::StrokeKind::Inside,
                     );
+                    response.on_hover_text("Сохраненный цвет: сохранится при изменении подписи");
                 }
-                let r = r.on_hover_text(*name);
-                if r.clicked() {
-                    p.color_idx = i;
+                for (i, (name, color)) in theme.mark_palette.iter().enumerate() {
+                    let size = Vec2::splat(22.0);
+                    let (rect, r) = ui.allocate_exact_size(size, egui::Sense::click());
+                    let selected = original_color.map_or(p.color_idx == i, |original| {
+                        theme
+                            .mark_palette
+                            .iter()
+                            .position(|(_, color)| *color == original)
+                            == Some(i)
+                    });
+                    ui.painter()
+                        .rect_filled(rect.shrink(2.0), CornerRadius::same(4), *color);
+                    if selected {
+                        ui.painter().rect_stroke(
+                            rect,
+                            CornerRadius::same(5),
+                            egui::Stroke::new(2.0, theme.fg),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                    let r = r.on_hover_text(*name);
+                    if r.clicked() {
+                        p.color_idx = i;
+                        original_color = None;
+                        palette_chosen = true;
+                    }
                 }
+            });
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut p.label)
+                    .id(edit_id)
+                    .hint_text("подпись (необязательно)")
+                    .desired_width(f32::INFINITY),
+            );
+            if p.focus_pending {
+                resp.request_focus();
+                p.focus_pending = false;
             }
-        });
-        let resp = ui.add(
-            egui::TextEdit::singleline(&mut p.label)
-                .id(edit_id)
-                .hint_text("подпись (необязательно)")
-                .desired_width(f32::INFINITY),
-        );
-        if p.focus_pending {
-            resp.request_focus();
-            p.focus_pending = false;
-        }
-        if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-            apply = true;
-        }
-        ui.horizontal(|ui| {
-            if ui.button("Поставить  ⏎").clicked() {
+            if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                 apply = true;
             }
-            // Снятие разрешено и для публично созданного popup; отсутствие
-            // маркеров — безопасный no-op, полного обхода адресов здесь нет.
-            if ui.button(RichText::new("Снять").color(CLOSE_RED)).clicked() {
-                remove = true;
-            }
-        });
-    });
+            ui.horizontal(|ui| {
+                if ui.button("Поставить  ⏎").clicked() {
+                    apply = true;
+                }
+                // Снятие разрешено и для публично созданного popup; отсутствие
+                // маркеров — безопасный no-op, полного обхода адресов здесь нет.
+                if ui
+                    .button(RichText::new("Снять").color(theme.close))
+                    .clicked()
+                {
+                    remove = true;
+                }
+            });
+        },
+    );
+    if palette_chosen {
+        state.mark_popup_original_color = None;
+        state.mark_popup_original_index = None;
+    }
     if apply || remove {
         if let Some(p) = state.mark_popup.take() {
             crate::bulk::start_change(ui, source, cfg, state, events, p, remove);
@@ -672,6 +736,8 @@ fn show_mark_popup(
     if close {
         state.mark_popup = None;
         state.mark_popup_source = None;
+        state.mark_popup_original_color = None;
+        state.mark_popup_original_index = None;
         ui.memory_mut(|m| m.request_focus(id));
     }
 }
@@ -685,6 +751,7 @@ fn show_copy_as(
     g: &Geometry,
     source: &dyn ListingSource,
     cfg: &ListingConfig,
+    theme: &ListingTheme,
     state: &mut ListingState,
     events: &mut ListingEvents,
     esc: bool,
@@ -696,8 +763,9 @@ fn show_copy_as(
         id.with("copy_as"),
         g,
         g.body.top() + POPUP_MARGIN,
+        theme,
         |ui| {
-            if header(ui, "Копировать как") {
+            if header(ui, theme, "Копировать как") {
                 close = true;
             }
             for f in CopyFormat::ALL {
@@ -724,12 +792,12 @@ fn show_copy_as(
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn context_menu(
-    _ui: &mut Ui,
+    ui: &mut Ui,
     base: &Response,
     g: &Geometry,
     source: &dyn ListingSource,
     cfg: &ListingConfig,
-    _theme: &ListingTheme,
+    theme: &ListingTheme,
     state: &mut ListingState,
     events: &mut ListingEvents,
 ) {
@@ -737,73 +805,78 @@ pub(crate) fn context_menu(
     let Some(target) = state.ctx_target else {
         return;
     };
-    base.context_menu(|ui| {
-        ui.set_min_width(240.0);
-        match target {
-            ContextTarget::Token { line, token } => {
-                let info = state
-                    .cache
-                    .get(line)
-                    .and_then(|(l, c, _, _)| c.token(l, token).map(|t| (t.text.clone(), t.link)));
-                if let Some((text, link)) = info {
-                    if let Some(lk) = link {
-                        let label = match lk {
-                            crate::types::LinkTarget::XrefList(_) => "Показать xrefs",
-                            _ => "Перейти",
-                        };
-                        if ui.button(format!("{label}  «{text}»")).clicked() {
-                            follow(
-                                lk,
-                                &text,
-                                source,
-                                cfg.selection,
-                                state,
-                                events,
-                                g.rows_fitting,
-                                n,
-                            );
-                            ui.close();
+    let mut style = ui.style().as_ref().clone();
+    egui::containers::menu::menu_style(&mut style);
+    crate::theme::popup_style(&mut style, theme);
+    egui::Popup::context_menu(base)
+        .frame(egui::Frame::popup(&style))
+        .style(style)
+        .show(|ui| {
+            ui.set_min_width(240.0);
+            match target {
+                ContextTarget::Token { line, token } => {
+                    let info = state.cache.get(line).and_then(|(l, c, _, _)| {
+                        c.token(l, token).map(|t| (t.text.clone(), t.link))
+                    });
+                    if let Some((text, link)) = info {
+                        if let Some(lk) = link {
+                            let label = match lk {
+                                crate::types::LinkTarget::XrefList(_) => "Показать xrefs",
+                                _ => "Перейти",
+                            };
+                            if ui.button(format!("{label}  «{text}»")).clicked() {
+                                follow(
+                                    lk,
+                                    &text,
+                                    source,
+                                    cfg.selection,
+                                    state,
+                                    events,
+                                    g.rows_fitting,
+                                    n,
+                                );
+                                ui.close();
+                            }
                         }
-                    }
-                    if events.edit_interrupted.is_none()
-                        && crate::edit::can_begin_edit(
-                            source,
-                            cfg,
-                            state,
-                            line,
-                            EditableRole::Label,
-                            Some(token),
-                        )
-                    {
-                        if ui.button("Переименовать…  N").clicked() {
-                            crate::edit::begin_edit(
+                        if events.edit_interrupted.is_none()
+                            && crate::edit::can_begin_edit(
                                 source,
                                 cfg,
                                 state,
                                 line,
                                 EditableRole::Label,
                                 Some(token),
-                            );
+                            )
+                        {
+                            if ui.button("Переименовать…  N").clicked() {
+                                crate::edit::begin_edit(
+                                    source,
+                                    cfg,
+                                    state,
+                                    line,
+                                    EditableRole::Label,
+                                    Some(token),
+                                );
+                                ui.close();
+                            }
+                        }
+                        if ui.button(format!("Копировать «{text}»")).clicked() {
+                            ui.ctx().copy_text(text.to_string());
+                            events.copied = Some(CopyFormat::Code);
                             ui.close();
                         }
+                        ui.separator();
                     }
-                    if ui.button(format!("Копировать «{text}»")).clicked() {
-                        ui.ctx().copy_text(text.to_string());
-                        events.copied = Some(CopyFormat::Code);
-                        ui.close();
-                    }
-                    ui.separator();
+                    line_items(ui, line, source, cfg, state, events);
                 }
-                line_items(ui, line, source, cfg, state, events);
+                ContextTarget::Line(line) => {
+                    line_items(ui, line, source, cfg, state, events);
+                }
+                ContextTarget::Empty => {
+                    common_items(ui, state);
+                }
             }
-            ContextTarget::Line(line) => {
-                line_items(ui, line, source, cfg, state, events);
-            }
-            ContextTarget::Empty => {
-                common_items(ui, state);
-            }
-        }
-    });
+        });
 }
 
 fn line_items(

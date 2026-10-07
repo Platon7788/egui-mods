@@ -6,11 +6,15 @@
 //! хоткеи.
 //!
 //! Виджет **не владеет данными**: реализуйте [`ListingSource`], который
-//! строит [`Line`] по индексу через [`LineBuilder`], — виджет спрашивает
-//! только видимые строки.
+//! строит [`Line`] по индексу через [`LineBuilder`], — виджет
+//! кэширует окно строк для обычного рендера. Sticky header, проверки
+//! переноса и явные операции могут запрашивать строки вне viewport.
 //!
-//! Дизайн: `docs/LISTING-SPEC.md`.
+//! Дизайн: `docs/LISTING-SPEC.md` в корне workspace; контракт миграции —
+//! `egui-listing/docs/MIGRATION.md`.
 
+mod accessibility;
+mod annotations;
 mod arrows;
 pub mod builder;
 pub mod bulk;
