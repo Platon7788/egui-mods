@@ -524,8 +524,10 @@ fn live_panel_reads_background_ingest_pauses_and_clears() {
     use prof_core::LiveCollector;
     let p = manual();
     let mut s = Slots::default();
-    zone(&p, &mut s, "work", MS);
     let live = LiveCollector::new(p.clone()).expect("поток приёма");
+    // Синк должен существовать до записи: слив не воспроизводит события
+    // для будущих подписчиков, фоновый поток может опередить их подключение.
+    zone(&p, &mut s, "work", MS);
     live.flush();
     let mut panel = ProfPanel::new(Id::new("live-panel")).with_live(live);
     let rig = Rig::new([1000.0, 600.0]);
@@ -585,8 +587,10 @@ fn live_panel_repaints_on_data_events_not_on_a_timer() {
     use prof_core::LiveCollector;
     let p = manual();
     let mut s = Slots::default();
-    zone(&p, &mut s, "work", MS);
     let live = LiveCollector::new(p.clone()).expect("поток приёма");
+    // Синк должен существовать до записи: слив не воспроизводит события
+    // для будущих подписчиков, фоновый поток может опередить их подключение.
+    zone(&p, &mut s, "work", MS);
     live.flush();
     let mut panel = ProfPanel::new(Id::new("event-panel")).with_live(live);
     let rig = Rig::new([1000.0, 600.0]);
