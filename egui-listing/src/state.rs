@@ -840,6 +840,9 @@ pub struct ListingState {
     pub(crate) addr_fmt_seen: Option<crate::types::AddrFormat>,
     /// Скретч lane-packing стрелок.
     pub(crate) lane_scratch: crate::xref::LaneScratch,
+    /// Packing зависит только от упорядоченных интервалов и лимита дорожек.
+    pub(crate) packed_intervals: Vec<(usize, usize)>,
+    pub(crate) packed_lane_limit: Option<usize>,
     /// Ширина самой длинной код-части в кадре — предел `scroll_x`.
     pub(crate) max_code_w: f32,
     /// Наведение для подсказки: (строка, токен, время начала).
@@ -925,6 +928,8 @@ impl ListingState {
             navigation_viewport: None,
             addr_fmt_seen: None,
             lane_scratch: crate::xref::LaneScratch::default(),
+            packed_intervals: Vec::new(),
+            packed_lane_limit: None,
             max_code_w: 0.0,
             hover_track: None,
             hint_for: None,

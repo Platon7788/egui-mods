@@ -601,12 +601,7 @@ pub fn listing(
         };
         source.line_arrows(&window, &mut state.arrows);
     }
-    assign_lanes_into(
-        &state.arrows,
-        cfg.arrow_lanes,
-        &mut state.lane_scratch,
-        &mut state.lanes,
-    );
+    update_arrow_lanes(state, cfg.arrow_lanes);
 
     // ── (8) Фокус + ввод мышью. ─────────────────────────────────────────
     let body_hovered = ui.rect_contains_pointer(g.body);
@@ -1190,6 +1185,34 @@ fn compute_geometry(
         code_width_chars,
         origin: 0,
     }
+}
+
+/// Источник стрелок опрашивается каждый кадр; только неизменная математическая
+/// раскладка сохраняется. Цвет, направление и геометрия рисуются из свежих данных.
+fn update_arrow_lanes(state: &mut ListingState, limit: usize) -> bool {
+    let limit = limit.clamp(1, u8::MAX as usize);
+    let same = state.packed_lane_limit == Some(limit)
+        && state.packed_intervals.len() == state.arrows.len()
+        && state
+            .packed_intervals
+            .iter()
+            .zip(&state.arrows)
+            .all(|(&(lo, hi), arrow)| (lo, hi) == (arrow.lo(), arrow.hi()));
+    if same {
+        return false;
+    }
+    assign_lanes_into(
+        &state.arrows,
+        limit,
+        &mut state.lane_scratch,
+        &mut state.lanes,
+    );
+    state.packed_intervals.clear();
+    state
+        .packed_intervals
+        .extend(state.arrows.iter().map(|arrow| (arrow.lo(), arrow.hi())));
+    state.packed_lane_limit = Some(limit);
+    true
 }
 
 // ─── Version bump ─────────────────────────────────────────────────────
@@ -2616,6 +2639,39 @@ fn draw_progress(
 mod tests {
     use super::*;
     use crate::builder::LineBuilder;
+
+    #[test]
+    fn arrow_packing_cache_tracks_order_endpoints_and_normalized_limit() {
+        let mut state = ListingState::new();
+        let arrow = |from_line, to_line| crate::JumpArrow {
+            from_line,
+            to_line,
+            kind: crate::ArrowKind::Direct,
+        };
+        state.arrows = vec![arrow(0, 10), arrow(2, 4), arrow(20, 30)];
+        assert!(update_arrow_lanes(&mut state, 4));
+        assert_eq!(state.lanes, vec![1, 0, 0]);
+        assert!(!update_arrow_lanes(&mut state, 4));
+        state.arrows[0].kind = crate::ArrowKind::Conditional;
+        let first = &mut state.arrows[0];
+        std::mem::swap(&mut first.from_line, &mut first.to_line);
+        assert!(!update_arrow_lanes(&mut state, 4));
+        state.arrows.swap(0, 1);
+        assert!(update_arrow_lanes(&mut state, 4));
+        assert_eq!(state.lanes, vec![0, 1, 0]);
+        state.arrows[2].from_line = 3;
+        assert!(update_arrow_lanes(&mut state, 4));
+        assert_eq!(state.lanes, crate::xref::assign_lanes(&state.arrows, 4));
+        assert!(update_arrow_lanes(&mut state, 0));
+        assert_eq!(state.lanes, vec![0, 0, 0]);
+        assert!(!update_arrow_lanes(&mut state, 1));
+        state.arrows.clear();
+        assert!(update_arrow_lanes(&mut state, 1));
+        assert!(state.lanes.is_empty());
+        assert!(!update_arrow_lanes(&mut state, 1));
+        let _ = state.reset_document();
+        assert!(update_arrow_lanes(&mut state, 1));
+    }
 
     #[test]
     fn tag_context_tracks_source_index_neighbors_and_semantics_but_not_style() {

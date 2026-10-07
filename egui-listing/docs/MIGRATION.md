@@ -1,5 +1,15 @@
 # Изменения поведения при модернизации
 
+## Раскладка стрелок (T21)
+
+Назначение дорожек соответствует прежнему алгоритму, включая общий endpoint
+как конфликт и forced overflow в последнюю дорожку. Виджет сохраняет результат
+по ordered `(lo, hi)` sequence и normalized lane limit, но продолжает получать
+свежие стрелки каждый кадр. Kind/direction/viewport не становятся кешем paint.
+`LaneScratch` сохраняет peak capacities; promoted BTree nodes удерживаются до
+следующей promotion/reset/drop. Это не обещание zero allocation или latency,
+зависящей только от текущего числа стрелок: cleanup учитывает предыдущий peak.
+
 ## Локальные ревизии (T20)
 
 `ListingSource::row_revision(index)` опционален, по умолчанию None. Одинаковый

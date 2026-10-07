@@ -50,8 +50,8 @@
 | T18 | A13 | Sticky header без повторного build в покое | проверено |
 | T19 | A14 | Content keys без повторного хэширования текста | проверено |
 | T20 | A15 | Пилот локальных revisions/damage и reuse scratch | проверено |
-| T21 | A12 | Packing: oracle, худший случай, кэш/алгоритм по замеру | реализация |
-| T22 | A19 | Loading/Ready/Error/Stale для xrefs | ожидает |
+| T21 | A12 | Packing: oracle, худший случай, кэш/алгоритм по замеру | проверено |
+| T22 | A19 | Loading/Ready/Error/Stale для xrefs | реализация |
 | T23 | A20 | Консервативный Unicode lexer и точные register rules | ожидает |
 | T24 | A22 | Theme roles, аннотации, semantic/accessibility output | ожидает |
 | T25 | A23 | Docs/spec/MIGRATION, общая QA и итоговый benchmark | ожидает |
@@ -433,3 +433,42 @@ tests/doctests/all-target Clippy -D warnings, strict doc/fmt/diff passed.
 release pilot явно выполнен трижды на корректном стенде. Target 1.68 GiB +
 probe 1.23 GiB. Фоновая нагрузка хоста не исключена; AB/BA уменьшает дрейф,
 но p95 не является обещанием latency на ненагруженной машине.
+
+### T21 — exact packing, адаптивный поиск и чистый кеш
+
+Oracle — буквальный прежний stable sort (span, lo) и first-fit по всем
+занятым интервалам. Inclusive endpoints, направление, source-order ties,
+max_lanes 0/255/MAX и принудительное переполнение последней дорожки сохранены.
+Проверены randomized/структурированные наборы, reuse, границы 511/512/513,
+forced promotion и скрытый длинный интервал overflow. Union объединяет
+пересечения без арифметики hi+1; текущая стрелка после promotion ищется с lane0.
+
+Рассмотрены три кандидата. Чистый BTree отклонен: mixed8k 590→990 µs,
+dense8k 79→273 µs, хотя disjoint8k 13.8→1.6 ms. Первый budgeted hybrid
+также отклонен: dense8k 116.7→167.3 µs и disjoint256/512 замедлялись.
+Финальный путь оставляет literal linear до 512, первым конфликтом отсекает
+плотные lanes без счетчика; хвосты ограничены budget32N. До promotion
+не более (L+33)N сравнений, L≤255, затем union lookup O(L*N*log N).
+Очистка узлов от предыдущего большого вызова зависит от прежнего peak,
+а не только от текущего N. Scratch сохраняет peak capacity.
+
+Два финальных release запуска одной сборки, warm scratch, 7 AB/BA batches,
+equality вне таймера: disjoint8k old 14.0/33.6 ms против 1.82/3.46 ms;
+unordered8k 14.8/31.3 против 2.39/4.05 ms; dense8k 87/217 против 82/173 µs.
+Во втором, менее шумном запуске mixed8k 719→729 µs, mixed512 19.2→20.0 µs,
+mixed64 1.918→2.020 µs, mixed8 109→117 ns. Малый overhead не скрывается:
+это выбор ограниченного worst-case и кеша widget, не универсального ускорения.
+Logs .git/listing-t21-packing-final-{1,2}.log. Cold API/full frame/GPU этим
+microbenchmark не измерены; предыдущие отвергнутые runs не смешаны с финалом.
+
+Widget кеширует только ordered endpoints + normalized lane limit. Kind,
+direction, viewport и Source version не входят в чистую packing функцию:
+Source arrows запрашиваются каждый кадр, geometry/color обновляются. UI
+проверяет реальные strokes/reversal/scroll и счетчик запросов. Независимое
+ревью listing_reviewer и root: блокеров нет; retention/cleanup оговорены.
+
+Pkg gate t21-final all/default/no tests/doctests/all-target Clippy -D warnings,
+strict doc/fmt/diff passed: 128 unit + 84 UI + 2 doc all; 122 + 82 + 2
+default/no. Ignored release packing выполнен дважды; T20 pilot ранее выполнен.
+Clippy в benchmark guard исправлен runtime black_box, без allow. Target
+1.69 GiB + probe1.23 GiB, ниже 35 GiB.

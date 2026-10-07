@@ -412,6 +412,13 @@ line indices shift.
 
 ## Design decisions / non-goals (v1)
 
+Arrow lane packing preserves stable first-fit order and inclusive endpoint
+conflicts. Small inputs use the previous linear algorithm; larger inputs switch
+to interval unions when a bounded scan budget is exhausted. The widget reuses
+lanes for an unchanged ordered endpoint sequence and lane limit, while querying
+and painting fresh arrows each frame. `LaneScratch` retains peak capacity; tree
+nodes require allocation and cleanup. This is not an allocation-free API.
+
 See `docs/LISTING-SPEC.md`. Not in v1: fold/unfold, operand format
 override, minimap, built-in find bar (events only), peek definition,
 split view, register value hints, diff mode, draggable column widths

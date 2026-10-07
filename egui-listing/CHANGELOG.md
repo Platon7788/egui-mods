@@ -4,6 +4,12 @@
 
 ### Модернизация по аудиту (2026-10-06)
 
+- Lane packing сохраняет точный first-fit/stable order/inclusive endpoints.
+  Малые наборы используют прежний путь; длинные обходы ограничены бюджетом,
+  затем occupied intervals переводятся в BTree union, включая forced overflow.
+  Widget кеширует только математическую раскладку по ordered intervals/limit;
+  Source hooks, направление, цвет и экранная геометрия остаются свежими.
+
 - Optional Source::row_revision позволяет сохранить проверенные неизменные
   строки при global version bump, с проверкой индекса и LineId. None сохраняет
   полную пересборку; конфиг/дрейф версии инвалидируют кеш консервативно.

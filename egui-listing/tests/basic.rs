@@ -4818,6 +4818,100 @@ struct RevisionRow {
     comment: String,
 }
 
+struct ArrowCacheSource {
+    base: Fake,
+    version: u64,
+    arrow: JumpArrow,
+    arrow_queries: std::cell::Cell<usize>,
+}
+
+impl ListingSource for ArrowCacheSource {
+    fn line_count(&self) -> usize {
+        self.base.line_count()
+    }
+    fn version(&self) -> u64 {
+        self.version
+    }
+    fn build_line(&self, i: usize, out: &mut LineBuilder<'_>) {
+        self.base.build_line(i, out);
+    }
+    fn find_by_address(&self, addr: u64) -> Option<usize> {
+        self.base.find_by_address(addr)
+    }
+    fn line_arrows(&self, _: &egui_listing::VisibleLines, out: &mut Vec<JumpArrow>) {
+        self.arrow_queries.set(self.arrow_queries.get() + 1);
+        out.push(self.arrow);
+    }
+}
+
+#[test]
+fn cached_arrow_lanes_keep_source_queries_and_fresh_direction_color_geometry() {
+    let mut source = ArrowCacheSource {
+        base: Fake::new(1000, 0x1000),
+        version: 0,
+        arrow: JumpArrow {
+            from_line: 2,
+            to_line: 5,
+            kind: ArrowKind::Direct,
+        },
+        arrow_queries: std::cell::Cell::new(0),
+    };
+    let mut rig = Rig::new(Vec2::new(900.0, 400.0));
+    rig.cfg.sticky_header = false;
+    rig.theme.arrow = egui::Color32::from_rgb(29, 171, 239);
+    rig.theme.arrow_conditional = egui::Color32::from_rgb(203, 67, 149);
+    let mut state = ListingState::new();
+    for _ in 0..4 {
+        rig.frame(&source, &mut state, vec![]);
+    }
+    let strokes = |out: FrameOutput, color: egui::Color32| {
+        out.flat_clipped()
+            .into_iter()
+            .filter_map(|(_, shape)| match shape {
+                egui::Shape::LineSegment { points, stroke } if stroke.color == color => {
+                    Some(points)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let (_, out) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    let before = strokes(out, rig.theme.arrow);
+    assert_eq!(before.len(), 3);
+    let queries = source.arrow_queries.get();
+    for _ in 0..20 {
+        rig.frame(&source, &mut state, vec![]);
+    }
+    assert_eq!(
+        source.arrow_queries.get(),
+        queries + 20,
+        "fresh arrows hook must remain live"
+    );
+    std::mem::swap(&mut source.arrow.from_line, &mut source.arrow.to_line);
+    source.arrow.kind = ArrowKind::Conditional;
+    source.version += 1;
+    let (_, out) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    assert!(strokes(out.clone(), rig.theme.arrow).is_empty());
+    let after = strokes(out, rig.theme.arrow_conditional);
+    assert_eq!(after.len(), 3);
+    let vertical = |segments: &[[Pos2; 2]]| {
+        *segments
+            .iter()
+            .find(|points| points[0].x == points[1].x)
+            .unwrap()
+    };
+    let a = vertical(&before);
+    let b = vertical(&after);
+    assert_eq!(a, [b[1], b[0]], "direction is fresh despite equal interval");
+    state.scroll_row = 3.0;
+    let (_, out) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
+    assert_ne!(
+        vertical(&strokes(out, rig.theme.arrow_conditional)),
+        b,
+        "cached lanes must not cache screen coordinates"
+    );
+}
+
 #[derive(Clone)]
 struct RevisionSource {
     rows: Vec<RevisionRow>,
