@@ -10,8 +10,8 @@
 use eframe::egui;
 use eframe::egui::{Color32, FontId, Id};
 use egui_vtable::{
-    Align, CellKind, ColumnDef, DropPosition, RowDragPayload, Selection, Sizing, TableConfig,
-    TableRow, TableState, TableTheme, virtual_table,
+    Align, CellKind, CellTextSpan, ColumnDef, DropPosition, MeterValue, RowDragPayload, Selection,
+    Sizing, TableConfig, TableRow, TableState, TableTheme, virtual_table,
 };
 use egui_vtree::{NodeId, TreeArena, TreeConfig, TreeNode, TreeState, dragged_nodes, virtual_tree};
 
@@ -38,6 +38,9 @@ impl TreeNode for Item {
             2 => {} // checkbox — текст не нужен
             3 => out.push('⏵'),
             4 => out.push_str("Open"),
+            5 => {
+                let _ = write!(out, "{:.1}%", self.size as f64 / 7.0);
+            }
             _ => {}
         }
     }
@@ -47,7 +50,31 @@ impl TreeNode for Item {
             2 => CellKind::Checkbox(self.checked),
             3 => CellKind::Icon,
             4 => CellKind::Button,
+            5 => CellKind::Meter {
+                value: MeterValue::Range {
+                    value: self.size as f64,
+                    min: 0.0,
+                    max: 700.0,
+                },
+                glyph: None,
+                colors: None,
+            },
             _ => CellKind::Text,
+        }
+    }
+
+    fn cell_spans(&self, col: usize, out: &mut Vec<CellTextSpan>) {
+        out.clear();
+        if col == 0 {
+            let prefix = self.name.find('_').map_or(self.name.len(), |i| i + 1);
+            out.push(CellTextSpan {
+                range: 0..prefix,
+                color: Some(Color32::GOLD),
+            });
+            out.push(CellTextSpan {
+                range: prefix..self.name.len(),
+                color: Some(Color32::LIGHT_BLUE),
+            });
         }
     }
 
@@ -59,7 +86,7 @@ impl TreeNode for Item {
     fn compare(&self, other: &Self, col: usize) -> std::cmp::Ordering {
         match col {
             0 => self.name.cmp(&other.name),
-            1 => self.size.cmp(&other.size),
+            1 | 5 => self.size.cmp(&other.size),
             2 => self.checked.cmp(&other.checked),
             _ => std::cmp::Ordering::Equal,
         }
@@ -106,6 +133,11 @@ impl TableRow for Free {
 }
 
 struct App {
+    /// Непрерывная перерисовка разрешена только в явном режиме замеров.
+    benchmark: bool,
+    /// Явно подтверждаемое восстановление прерванной правки.
+    recovery: Option<(String, String)>,
+    copy_status: Option<String>,
     arena: TreeArena<Item>,
     cols: Vec<ColumnDef>,
     cfg: TreeConfig,
@@ -170,6 +202,7 @@ impl App {
             ColumnDef::new("✓").fixed(36.0).align(Align::Center),
             ColumnDef::new("Kind").fixed(46.0).align(Align::Center),
             ColumnDef::new("Действие").fixed(80.0).align(Align::Center),
+            ColumnDef::new("Load").fixed(120.0).mono(true),
         ];
         let theme = TableTheme {
             font_ui: FontId::proportional(14.0),
@@ -177,12 +210,16 @@ impl App {
             ..TableTheme::default()
         };
         Self {
+            benchmark: false,
+            recovery: None,
+            copy_status: None,
             arena,
             cols,
             cfg: TreeConfig {
                 selection: Selection::Multi,
                 text_editable: true,
                 row_bg: true,
+                corner_radius: 8.0,
                 ..Default::default()
             },
             theme,
@@ -223,7 +260,9 @@ impl ColumnDefExt for ColumnDef {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        ui.ctx().request_repaint();
+        if self.benchmark {
+            ui.ctx().request_repaint();
+        }
         let dt = ui.input(|i| i.unstable_dt);
         self.frame_times.push_back(dt);
         while self.frame_times.len() > 120 {
@@ -234,7 +273,7 @@ impl eframe::App for App {
         let fps = if avg_dt > 0.0 { 1.0 / avg_dt } else { 0.0 };
 
         egui::Panel::top("toolbar").show(ui, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(format!("Узлов: {}", self.arena.len()));
                 ui.label("Фильтр:");
                 if ui.text_edit_singleline(&mut self.filter).changed() {
@@ -245,16 +284,56 @@ impl eframe::App for App {
                 ui.label(format!("Показано: {shown}"));
                 ui.label(format!("Выделено: {}", self.state.selected().count()));
                 ui.separator();
-                ui.colored_label(
-                    if fps > 55.0 {
-                        Color32::LIGHT_GREEN
-                    } else if fps > 30.0 {
-                        Color32::YELLOW
-                    } else {
-                        Color32::LIGHT_RED
-                    },
-                    format!("{fps:.1} FPS ({:.2} ms)", avg_dt * 1000.0),
+                ui.checkbox(&mut self.benchmark, "benchmark FPS");
+                if self.benchmark {
+                    ui.colored_label(
+                        if fps > 55.0 {
+                            Color32::LIGHT_GREEN
+                        } else if fps > 30.0 {
+                            Color32::YELLOW
+                        } else {
+                            Color32::LIGHT_RED
+                        },
+                        format!("{fps:.1} FPS ({:.2} ms)", avg_dt * 1000.0),
+                    );
+                } else {
+                    ui.label("reactive mode");
+                }
+                ui.add(
+                    egui::DragValue::new(&mut self.cfg.corner_radius)
+                        .range(0.0..=32.0)
+                        .prefix("radius "),
                 );
+                let mut flat = self.cfg.copy_format == egui_vtree::TreeCopyFormat::Flat;
+                if ui.checkbox(&mut flat, "flat copy").changed() {
+                    self.cfg.copy_format = if flat {
+                        egui_vtree::TreeCopyFormat::Flat
+                    } else {
+                        egui_vtree::TreeCopyFormat::Indented
+                    };
+                }
+                let mut label_only =
+                    self.cfg.copy_columns == egui_vtable::CopyColumns::FirstVisible;
+                if ui.checkbox(&mut label_only, "copy label only").changed() {
+                    self.cfg.copy_columns = if label_only {
+                        egui_vtable::CopyColumns::FirstVisible
+                    } else {
+                        egui_vtable::CopyColumns::Visible
+                    };
+                }
+                if let Some((reason, draft)) = &self.recovery {
+                    ui.label(reason);
+                    if ui.button("Copy draft").clicked() {
+                        ui.ctx().copy_text(draft.clone());
+                    }
+                    if ui.button("Discard recovered draft").clicked() {
+                        self.state.take_edit_draft();
+                        self.recovery = None;
+                    }
+                }
+                if let Some(status) = &self.copy_status {
+                    ui.label(status);
+                }
                 ui.separator();
                 if ui.button("Развернуть корни").clicked() {
                     for r in self.arena.roots().to_vec() {
@@ -314,6 +393,18 @@ impl eframe::App for App {
                 &self.theme,
                 &mut self.state,
             );
+            if let Some(interrupted) = &ev.cell_edit_interrupted {
+                self.recovery = Some((
+                    format!("Edit interrupted: {:?}", interrupted.reason),
+                    interrupted.draft.clone(),
+                ));
+            }
+            if let Some(rejected) = ev.copy_rejected {
+                self.copy_status = Some(format!(
+                    "Copy refused: {:?}, limit {}",
+                    rejected.reason, rejected.limit
+                ));
+            }
             if let Some((nid, _c)) = ev.checkbox_toggled {
                 if let Some(node) = self.arena.get_mut(nid) {
                     node.data_mut().checked = !node.data().checked;

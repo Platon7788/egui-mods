@@ -6,12 +6,17 @@
 
 use crate::api::{ColumnDef, TableRow, TableRowCtx};
 use crate::index::{IndexCache, ViewRef, ViewRepr};
+use crate::{CellEditInterrupted, CellEditInterruptionReason};
 use egui_mods_core::{EvictionReport, MultiSelection};
 use std::sync::Arc;
 
 /// Пользовательское состояние таблицы.
 #[derive(Clone, Debug, Default)]
 pub struct TableState {
+    pub(crate) source_bound: bool,
+    pub(crate) source_identity: Option<u64>,
+    pub(crate) fifo_window: Option<crate::FifoWindow>,
+    pub(crate) pending_source_sync: Option<crate::SourceSync>,
     /// Ключ сортировки: `(колонка, по возрастанию)`.
     pub(crate) sort: Option<(usize, bool)>,
     /// Override-ширины колонок после ресайза. `None` — политика по умолчанию.
@@ -55,6 +60,15 @@ pub struct TableState {
     /// Редактор нарисован в текущем кадре (служебный флаг виджета): не
     /// нарисованный редактор закрывается, а не висит вечно.
     pub(crate) edit_drawn: bool,
+    /// Неизменяемое исходное содержимое и ожидаемая identity активной правки.
+    pub(crate) edit_origin: Option<crate::editor::Origin>,
+    /// Стабильный id TextEdit не зависит от перестановки строки.
+    pub(crate) edit_session: u64,
+    /// Один прерванный draft удерживается до события или явного take.
+    pub(crate) pending_edit: Option<CellEditInterrupted<usize>>,
+    pub(crate) pending_edit_reported: bool,
+    /// Переиспользуемый буфер цветовых диапазонов видимой ячейки.
+    pub(crate) cell_spans: Vec<crate::CellTextSpan>,
     /// «Auto-scroll follow newest»: если в конце прошлого кадра пользователь
     /// был на последней видимой строке, при следующем росте `rows.len()`
     /// сдвинуть scroll_row так, чтобы новые строки автоматически въезжали.
@@ -79,8 +93,10 @@ pub struct TableState {
 }
 
 /// Перетаскивание, начатое этой таблицей.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(crate) struct OwnDrag {
+    pub(crate) source_identity: Option<u64>,
+    pub(crate) fifo_window: Option<crate::FifoWindow>,
     /// Откуда взяты строки — верно, пока `rows_version` тот же.
     pub(crate) origin: DragOrigin,
     /// `rows_version` на начало drag. Сменился — индексы `origin` и
@@ -93,12 +109,12 @@ pub(crate) struct OwnDrag {
 }
 
 /// Источник текущего перетаскивания таблицы.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(crate) enum DragOrigin {
     /// Одна строка вне выделения.
     Single(usize),
     /// Выделение целиком.
-    Selection,
+    Selection(MultiSelection),
 }
 
 impl TableState {
@@ -156,7 +172,8 @@ impl TableState {
     /// Если новая маска продолжает прежнюю (прежняя — её префикс) и
     /// сортировки нет, индекс не пересобирается целиком: проверяются лишь
     /// строки, открытые дописанным хвостом маски, — стриминг с маской
-    /// остаётся O(Δ). Ключ кэша, [`Self::filtered_len`] и выделение (в
+    /// вызывает фильтр только для хвоста; проверка общего префикса маски
+    /// может требовать O(n). Ключ кэша, [`Self::filtered_len`] и выделение (в
     /// индексах источника) работают как со строковым фильтром.
     pub fn set_row_mask(&mut self, mask: Option<Arc<[bool]>>) {
         self.row_mask = mask;
@@ -243,22 +260,99 @@ impl TableState {
     /// другой строке, Tab) — коммит в [`crate::TableEvents::cell_edit_committed`];
     /// Esc — отмена. Если ячейка перестала рисоваться (прокрутили прочь,
     /// скрыли колонку, строку убрал фильтр) — коммит; если исчезла сама
-    /// строка — отмена без события.
+    /// строка — lossless interruption. Событие приходит один раз, а recovery
+    /// слот удерживает draft до take_edit_draft.
+    ///
+    /// Возвращает false, если активная или ещё не забранная правка заняла слот.
+    /// Для явной замены сначала заберите её через take_edit_draft.
     ///
     /// # Panics
     ///
     /// Не паникует: невалидные индексы отбраковываются виджетом.
-    pub fn start_editing(&mut self, source_index: usize, col: usize, initial: String) {
+    pub fn start_editing(&mut self, source_index: usize, col: usize, initial: String) -> bool {
+        if self.editing.is_some() || self.pending_edit.is_some() {
+            return false;
+        }
+        let Some(session) = self.edit_session.checked_add(1) else {
+            return false;
+        };
+        self.edit_session = session;
         self.editing = Some((source_index, col));
         self.edit_buf = initial;
+        self.edit_origin = None;
         self.edit_focus_pending = true;
+        true
     }
 
-    /// Прекратить редактирование, отбросив изменения.
+    /// Явно отказаться только от активной правки. Pending interruption сохраняется.
     pub fn stop_editing(&mut self) {
         self.editing = None;
         self.edit_buf.clear();
+        self.edit_origin = None;
         self.edit_focus_pending = false;
+    }
+
+    /// Забрать правку без потери текста перед заменой/закрытием документа.
+    /// До проверки исходной ячейки original пуст (неизвестен), initial остаётся draft.
+    pub fn take_edit_draft(&mut self) -> Option<CellEditInterrupted<usize>> {
+        let draft = self
+            .extract_edit(CellEditInterruptionReason::ExplicitReset)
+            .or_else(|| self.pending_edit.take());
+        if self.pending_edit.is_none() {
+            self.pending_edit_reported = false;
+        }
+        draft
+    }
+
+    fn extract_edit(
+        &mut self,
+        reason: CellEditInterruptionReason,
+    ) -> Option<CellEditInterrupted<usize>> {
+        let (row, col) = self.editing.take()?;
+        let origin = self.edit_origin.take();
+        let draft = std::mem::take(&mut self.edit_buf);
+        let (key, original) = origin.map_or_else(|| (None, String::new()), |o| (o.key, o.original));
+        self.edit_focus_pending = false;
+        Some(CellEditInterrupted {
+            row,
+            col,
+            key,
+            original,
+            draft,
+            reason,
+        })
+    }
+
+    pub(crate) fn interrupt_edit(&mut self, reason: CellEditInterruptionReason) {
+        if let Some(draft) = self.extract_edit(reason) {
+            debug_assert!(self.pending_edit.is_none());
+            self.pending_edit = Some(draft);
+            self.pending_edit_reported = false;
+        }
+    }
+
+    /// Событие выдаётся один раз, исходный recovery слот остаётся до take.
+    pub(crate) fn report_edit(&mut self) -> Option<CellEditInterrupted<usize>> {
+        if self.pending_edit_reported {
+            return None;
+        }
+        let draft = self.pending_edit.as_ref()?.clone();
+        self.pending_edit_reported = true;
+        Some(draft)
+    }
+
+    pub(crate) fn remap_editor(&mut self, mut f: impl FnMut(usize) -> Option<usize>) {
+        if let Some((row, col)) = self.editing {
+            if let Some(new_row) = f(row) {
+                self.editing = Some((new_row, col));
+                if let Some(origin) = self.edit_origin.as_mut() {
+                    origin.row = new_row;
+                    origin.explicitly_remapped = true;
+                }
+            } else {
+                self.interrupt_edit(CellEditInterruptionReason::MissingCell);
+            }
+        }
     }
 
     /// В режиме ли редактирования сейчас.
@@ -322,15 +416,45 @@ impl TableState {
         self.ensure_index(rows, ctx, rows_version, cols).len()
     }
 
+    /// Размер view для borrowed источника; использует тот же кэш, что UI.
+    pub fn filtered_len_source<R: TableRow, S: crate::TableSource<Row = R> + ?Sized>(
+        &mut self,
+        rows: &S,
+        rows_version: u64,
+        cols: &[ColumnDef],
+    ) -> usize {
+        self.filtered_len_source_with(rows, &(), rows_version, cols)
+    }
+    /// Размер view для borrowed источника с общим контекстом.
+    pub fn filtered_len_source_with<
+        C: ?Sized,
+        R: TableRowCtx<C>,
+        S: crate::TableSource<Row = R> + ?Sized,
+    >(
+        &mut self,
+        rows: &S,
+        ctx: &C,
+        rows_version: u64,
+        cols: &[ColumnDef],
+    ) -> usize {
+        self.ensure_index(rows, ctx, rows_version, cols).len()
+    }
+
     /// Единая точка пересборки индекса — её зовут и виджет, и
     /// [`Self::filtered_len_with`], чтобы аргументы `ensure` не разошлись.
-    pub(crate) fn ensure_index<C: ?Sized, R: TableRowCtx<C>>(
+    pub(crate) fn ensure_index<
+        C: ?Sized,
+        R: TableRowCtx<C>,
+        S: crate::TableSource<Row = R> + ?Sized,
+    >(
         &mut self,
-        rows: &[R],
+        rows: &S,
         ctx: &C,
         rows_version: u64,
         cols: &[ColumnDef],
     ) -> ViewRef<'_> {
+        self.prepare_source(rows);
+        self.sort = self.sort.filter(|&(col, _)| col < cols.len());
         let sort_external = self
             .sort
             .is_some_and(|(c, _)| cols.get(c).is_some_and(|d| d.sort_external));
@@ -384,14 +508,8 @@ impl TableState {
         self.cursor = self.cursor.and_then(&mut f);
         self.scroll_to = self.scroll_to.and_then(&mut f);
         self.scroll_anchor = self.scroll_anchor.and_then(&mut f);
-        if let Some((row, col)) = self.editing {
-            match f(row) {
-                Some(new_row) => self.editing = Some((new_row, col)),
-                // Строка исчезла — отмена без коммита: иначе правка ушла бы
-                // в чужую строку.
-                None => self.stop_editing(),
-            }
-        }
+        self.remap_editor(&mut f);
+        self.invalidate_view();
         let changed = before != after;
         if changed {
             self.selection.replace(after);
@@ -416,11 +534,15 @@ impl TableState {
     }
 
     /// Показать/скрыть колонку.
-    pub fn set_column_hidden(&mut self, col: usize, hidden: bool) {
+    pub fn set_column_hidden(&mut self, col: usize, hidden: bool) -> bool {
+        if col >= crate::layout::MAX_COLUMN_STATE_SLOTS {
+            return false;
+        }
         if self.hidden.len() <= col {
             self.hidden.resize(col + 1, false);
         }
         self.hidden[col] = hidden;
+        true
     }
 
     /// Ширина колонки (override после ресайза).
@@ -430,11 +552,15 @@ impl TableState {
     }
 
     /// Программно задать ширину колонки.
-    pub fn set_column_width(&mut self, col: usize, w: f32) {
+    pub fn set_column_width(&mut self, col: usize, w: f32) -> bool {
+        if col >= crate::layout::MAX_COLUMN_STATE_SLOTS {
+            return false;
+        }
         if self.widths.len() <= col {
             self.widths.resize(col + 1, None);
         }
-        self.widths[col] = Some(w);
+        self.widths[col] = Some(crate::layout::dimension(w, 0.0));
+        true
     }
 
     /// Применить произвольный [`EvictionReport`] — remap всех хранимых
@@ -459,18 +585,14 @@ impl TableState {
         self.selection.apply_eviction(report);
         self.cursor = self.cursor.and_then(|c| report.remap_index(c));
         self.scroll_to = self.scroll_to.and_then(|s| report.remap_index(s));
-        if let Some((row, col)) = self.editing {
-            match report.remap_index(row) {
-                Some(new_row) => self.editing = Some((new_row, col)),
-                None => self.stop_editing(),
-            }
-        }
+        self.remap_editor(|row| report.remap_index(row));
         let victims = report.victims();
         self.shift_scroll_for_eviction(
             |top| victims.partition_point(|&v| v < top),
             |src| report.remap_index(src),
         );
         self.last_row_count = self.last_row_count.saturating_sub(report.len());
+        self.invalidate_view();
     }
 
     /// Сдвинуть все хранимые индексы вниз на 1 после **FIFO-eviction row 0**.
@@ -490,6 +612,7 @@ impl TableState {
     pub fn shift_indices_for_eviction(&mut self) {
         self.shift_scroll_for_eviction(|top| usize::from(top > 0), |src| src.checked_sub(1));
         self.last_row_count = self.last_row_count.saturating_sub(1);
+        self.invalidate_view();
         // Fast-path: если ничего не отслеживается, ничего и не двигаем.
         if self.selection.is_empty()
             && self.cursor.is_none()
@@ -501,12 +624,7 @@ impl TableState {
         // Selection: убираем row 0, всё остальное −1 (с якорем).
         self.selection.retain_below_shift();
         self.cursor = self.cursor.and_then(|a| a.checked_sub(1));
-        if let Some((row, col)) = self.editing {
-            match row.checked_sub(1) {
-                Some(r) => self.editing = Some((r, col)),
-                None => self.stop_editing(),
-            }
-        }
+        self.remap_editor(|row| row.checked_sub(1));
         self.scroll_to = self.scroll_to.and_then(|a| a.checked_sub(1));
     }
 
@@ -521,7 +639,7 @@ impl TableState {
     /// индексам — запоминаем строку источника наверху (`scroll_anchor`),
     /// виджет найдёт её позицию по свежему индексу. Повторные выселения до
     /// кадра двигают уже сохранённый якорь.
-    fn shift_scroll_for_eviction(
+    pub(crate) fn shift_scroll_for_eviction(
         &mut self,
         victims_before: impl Fn(usize) -> usize,
         remap: impl Fn(usize) -> Option<usize>,
@@ -536,12 +654,30 @@ impl TableState {
                     self.scroll_row = (self.scroll_row - above as f64).max(0.0);
                     return;
                 }
-                v @ ViewRef::Mapped(..) => v.get(top_i),
+                ViewRef::Mapped(..) | ViewRef::Fifo(..) if self.index.is_invalidated() => None,
+                v @ (ViewRef::Mapped(..) | ViewRef::Fifo(..)) => v.get(top_i),
             },
         };
         // Верхняя строка выселена — якорь теряем, позиция остаётся (на её
         // место встанет следующая).
         self.scroll_anchor = anchor.and_then(remap);
+    }
+
+    /// Пересобрать view на следующем ensure/frame после изменения контекста
+    /// matches/compare или данных той же длины без нового rows_version.
+    /// Не переносит identity строк: reorder требует version/key или явный remap.
+    pub fn invalidate_view(&mut self) {
+        self.index.invalidate();
+        self.cursor_disp = None;
+    }
+
+    /// Освободить производные буферы на холодном пути (например, скрытие панели).
+    /// Selection, фильтр, overrides, recovery draft и drag intent сохраняются;
+    /// view будет построен заново при следующем кадре/filtered_len.
+    pub fn release_cached_memory(&mut self) {
+        self.index = IndexCache::default();
+        self.cursor_disp = None;
+        self.cell_spans = Vec::new();
     }
 
     /// Взять отображение на кадр (см. [`IndexCache`]).

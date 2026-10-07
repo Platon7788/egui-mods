@@ -3,13 +3,18 @@
 //! эти*, потребитель (VectRE) на них рассчитывает.
 
 use crate::dnd::{DropHover, DropPosition, DropPositions, RowDragPayload};
+use crate::{
+    CellEditInterrupted, CellTextLayout, CellTextSpan, CopyLimits, CopyRejection, MeterColors,
+    MeterValue,
+};
 use egui::{Color32, FontId, Pos2, Rect};
 use std::sync::Arc;
 
 /// Одна строка в источнике данных.
 ///
-/// Реализация *не хранит* готовый текст ячеек — виджет запрашивает содержимое
-/// строки только для тех строк, что реально попадают в видимую область.
+/// Виджет не требует заранее хранить готовый текст ячеек: отображение
+/// запрашивается только для строк в видимой области. Consumer может кэшировать
+/// ограниченный immutable preview, учитывая его память и актуальность.
 /// `out.clear(); write!(out, "…")` — простой способ отдать ячейку без
 /// аллокаций на кадр.
 pub trait TableRow {
@@ -17,6 +22,43 @@ pub trait TableRow {
     /// `out.clear()` перед записью — виджет переиспользует буфер между
     /// вызовами, чтобы не аллоцировать на каждую ячейку.
     fn cell(&self, col: usize, out: &mut String);
+
+    /// Записать отображаемый текст с учётом доступной геометрии. По умолчанию
+    /// сохраняет `cell`; переопределение не меняет канонический copy/edit.
+    /// Реализация начинает с `out.clear()`, как и [`Self::cell`].
+    fn cell_display(&self, col: usize, _layout: &CellTextLayout<'_>, out: &mut String) {
+        self.cell(col, out);
+    }
+
+    /// Диапазоны именно текста `cell_display`. По умолчанию — `cell_spans`.
+    /// При изменении preview необходимо переопределить этот метод, чтобы
+    /// UTF-8 byte ranges соответствовали отображаемой строке, а не `cell`.
+    fn cell_display_spans(
+        &self,
+        col: usize,
+        _layout: &CellTextLayout<'_>,
+        out: &mut Vec<CellTextSpan>,
+    ) {
+        self.cell_spans(col, out);
+    }
+
+    /// Дешёвый opt-in для богатой подсказки. Не строить её содержимое здесь:
+    /// `hover_ui` вызывается лишь когда egui фактически показывает tooltip.
+    /// `false` сохраняет существующий fallback `hover_text`.
+    fn has_hover_ui(&self, _col: usize) -> bool {
+        false
+    }
+
+    /// Содержимое ленивой подсказки для `has_hover_ui == true`.
+    /// Ограничения объёма/времени пользовательского callback задаёт потребитель.
+    fn hover_ui(&self, _col: usize, _ui: &mut egui::Ui) {}
+
+    /// Цветовые диапазоны канонического текста `cell`: UTF-8 byte ranges.
+    /// Буфер переиспользуется; неверные или пересекающиеся диапазоны игнорируются.
+    /// Пустой результат сохраняет обычный цвет ячейки. Copy/edit используют `cell`.
+    fn cell_spans(&self, _col: usize, out: &mut Vec<CellTextSpan>) {
+        out.clear();
+    }
 
     /// Стиль строки целиком (фон/цвет/жирность). `None` — тема без правок.
     fn row_style(&self) -> Option<RowStyle> {
@@ -153,6 +195,30 @@ pub trait TableRow {
 pub trait TableRowCtx<C: ?Sized> {
     /// См. [`TableRow::cell`].
     fn cell(&self, ctx: &C, col: usize, out: &mut String);
+    /// См. [`TableRow::cell_display`].
+    fn cell_display(&self, ctx: &C, col: usize, _layout: &CellTextLayout<'_>, out: &mut String) {
+        self.cell(ctx, col, out);
+    }
+    /// См. [`TableRow::cell_display_spans`].
+    fn cell_display_spans(
+        &self,
+        ctx: &C,
+        col: usize,
+        _layout: &CellTextLayout<'_>,
+        out: &mut Vec<CellTextSpan>,
+    ) {
+        self.cell_spans(ctx, col, out);
+    }
+    /// См. [`TableRow::has_hover_ui`].
+    fn has_hover_ui(&self, _ctx: &C, _col: usize) -> bool {
+        false
+    }
+    /// См. [`TableRow::hover_ui`].
+    fn hover_ui(&self, _ctx: &C, _col: usize, _ui: &mut egui::Ui) {}
+    /// См. [`TableRow::cell_spans`].
+    fn cell_spans(&self, _ctx: &C, _col: usize, out: &mut Vec<CellTextSpan>) {
+        out.clear();
+    }
     /// См. [`TableRow::row_style`].
     fn row_style(&self, _ctx: &C) -> Option<RowStyle> {
         None
@@ -221,6 +287,27 @@ pub trait TableRowCtx<C: ?Sized> {
 impl<R: TableRow> TableRowCtx<()> for R {
     fn cell(&self, _ctx: &(), col: usize, out: &mut String) {
         TableRow::cell(self, col, out);
+    }
+    fn cell_display(&self, _ctx: &(), col: usize, layout: &CellTextLayout<'_>, out: &mut String) {
+        TableRow::cell_display(self, col, layout, out);
+    }
+    fn cell_display_spans(
+        &self,
+        _ctx: &(),
+        col: usize,
+        layout: &CellTextLayout<'_>,
+        out: &mut Vec<CellTextSpan>,
+    ) {
+        TableRow::cell_display_spans(self, col, layout, out);
+    }
+    fn has_hover_ui(&self, _ctx: &(), col: usize) -> bool {
+        TableRow::has_hover_ui(self, col)
+    }
+    fn hover_ui(&self, _ctx: &(), col: usize, ui: &mut egui::Ui) {
+        TableRow::hover_ui(self, col, ui);
+    }
+    fn cell_spans(&self, _ctx: &(), col: usize, out: &mut Vec<CellTextSpan>) {
+        <R as TableRow>::cell_spans(self, col, out);
     }
     fn row_style(&self, _ctx: &()) -> Option<RowStyle> {
         TableRow::row_style(self)
@@ -449,6 +536,9 @@ pub struct TableConfig {
     /// Высота одной строки в пикселях (единый шаг для клиппера).
     /// Рекомендация: 18-22, при шрифте 14 — 20.
     pub row_h: f32,
+    /// Радиус внешних углов; 0 сохраняет прямоугольную форму.
+    /// Нормализуется по половине rect и целому u8 радиусу egui.
+    pub corner_radius: f32,
     /// Рисовать ли шапку с названиями колонок. `false` — колонки без заголовка,
     /// сортировка и меню скрытия недоступны.
     pub header: bool,
@@ -466,6 +556,10 @@ pub struct TableConfig {
     pub keyboard_nav: bool,
     /// Ctrl+C → выделенные строки в буфер как TSV.
     pub copy_to_clipboard: bool,
+    /// Ограничения атомарного TSV copy; отказ не заменяет старый clipboard.
+    pub copy_limits: CopyLimits,
+    /// Все видимые колонки либо только первая, без неявного раскрытия скрытых.
+    pub copy_columns: crate::CopyColumns,
     /// Разрешить инлайн-редактирование текста в ячейках, где
     /// [`TableRow::cell_editable`] возвращает `true`. По умолчанию `false` —
     /// таблица «read-only».
@@ -510,6 +604,7 @@ impl Default for TableConfig {
             // 20 px — компактно, но с запасом под шрифт 14 без обрезки
             // descender'ов; хорошо совпадает с высотой checkbox/button (16-18).
             row_h: 20.0,
+            corner_radius: 0.0,
             header: true,
             borders: Borders::default(),
             row_bg: false,
@@ -518,6 +613,8 @@ impl Default for TableConfig {
             hover: true,
             keyboard_nav: true,
             copy_to_clipboard: true,
+            copy_limits: CopyLimits::default(),
+            copy_columns: crate::CopyColumns::default(),
             text_editable: false,
             auto_scroll_on_append: false,
             snap_scroll: true,
@@ -553,6 +650,13 @@ pub struct TableTheme {
     /// Рамка строки, на которую сбросить нельзя (`accepts_drop == false`,
     /// своя перетаскиваемая строка).
     pub drop_denied: Color32,
+    /// Цвета статичных шкал; optional MeterColors перекрывает первые четыре.
+    pub meter_fill: Color32,
+    pub meter_track: Color32,
+    pub meter_filled_text: Color32,
+    pub meter_unfilled_text: Color32,
+    pub meter_unknown: Color32,
+    pub meter_invalid: Color32,
     pub font_mono: FontId,
     pub font_ui: FontId,
 }
@@ -577,6 +681,12 @@ impl Default for TableTheme {
             accent: Color32::from_rgb(120, 170, 255),
             drop_target: Color32::from_rgb(120, 170, 255),
             drop_denied: Color32::from_rgb(235, 90, 90),
+            meter_fill: Color32::from_rgb(120, 170, 255),
+            meter_track: Color32::from_gray(38),
+            meter_filled_text: Color32::WHITE,
+            meter_unfilled_text: Color32::WHITE,
+            meter_unknown: Color32::from_gray(170),
+            meter_invalid: Color32::from_rgb(235, 90, 90),
             font_mono: FontId::monospace(12.0),
             font_ui: FontId::proportional(13.0),
         }
@@ -591,6 +701,8 @@ impl Default for TableTheme {
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct TableEvents {
+    /// Применённая FIFO смена/сброс source, включая fail-closed positional mask.
+    pub source_sync: Option<crate::SourceSync>,
     /// Одиночный клик по строке (номер в `rows`).
     pub clicked: Option<usize>,
     /// Двойной клик.
@@ -611,6 +723,10 @@ pub struct TableEvents {
     /// Пользователь закоммитил редактирование ячейки Enter'ом.
     /// `(source_row, col, new_value)`. Потребитель применяет к своей модели.
     pub cell_edit_committed: Option<(usize, usize, String)>,
+    /// Прерванная правка с исходным текстом и сохранённым черновиком.
+    pub cell_edit_interrupted: Option<CellEditInterrupted<usize>>,
+    /// Copy отклонён до публикации: clipboard остаётся прежним.
+    pub copy_rejected: Option<CopyRejection>,
     /// Ячейка под указателем мыши `(source_row, col)` — для собственных
     /// подсказок/подсветки (сам виджет показывает `TableRow::hover_text`).
     pub hovered: Option<(usize, usize)>,
@@ -673,6 +789,13 @@ pub enum CellKind {
     Arrow(Dir),
     Checkbox(bool),
     Button,
+    /// Статичная шкала: значение, необязательный повторяемый глиф и цвета.
+    /// Подпись берётся из `cell`; Unknown/Invalid не запускают анимацию.
+    Meter {
+        value: MeterValue,
+        glyph: Option<char>,
+        colors: Option<MeterColors>,
+    },
     Badge {
         fg: Color32,
         bg: Color32,

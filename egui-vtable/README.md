@@ -3,10 +3,29 @@
 Virtual table for [egui](https://github.com/emilk/egui) 0.36 — the widget
 `egui_extras::TableBuilder` should have been for large datasets.
 
+## Joint architecture audit
+
+The opt-in native [streaming demo](examples/streaming.rs) starts **paused**:
+`cargo run -p egui-vtable --example streaming`. Resume offers batches of 2,000
+items every 50 ms (a 40,000 items/s target, not measured achieved throughput).
+It uses a bounded `StreamQueue`, a reusable drain buffer and `StreamSource`
+with 100,000 retained rows. Queue arrival wakes the UI without mouse input;
+paused idle has no polling repaint loop. Copy refusals and interrupted drafts
+are visible. `virtual_table_source` reads borrowed rows directly; `StreamSource`
+handles FIFO sequence identity automatically, so its users must not also call
+the legacy manual eviction helpers. Clearing retained rows starts a new source
+identity; queued incoming items are retained for the next drain.
+
+The [2026-10-07 audit](docs/AUDIT-2026-10-07.md) covers this crate and
+`egui-vtree`, with verified defects, priorities and proposed improvements.
+Its standalone probes assert intended behavior and deliberately fail on the
+audited baseline; they are separate from the workspace test gate.
+
 ## Features
 
-- **100 000+ rows** at 60 FPS: only visible rows are rendered per frame,
-  index cache is rebuilt only when the sort/filter/rows-version key changes.
+- **Virtualized large sources**: only visible rows are rendered per frame.
+  Index rebuilds depend on sort/filter/source revisions and explicit invalidation.
+  Actual frame cost depends on visible cells, text and consumer callbacks.
 - **Columns**: `Fixed(px)` / `Stretch(weight)` / `Auto` / `Chars(n)`; per-column
   `Align::{Left, Right, Center}`, `min` width, `mono` font, sortable,
   hideable.
@@ -19,9 +38,13 @@ Virtual table for [egui](https://github.com/emilk/egui) 0.36 — the widget
   The mask is immutable and identified by its `Arc` pointer: passing the same
   `Arc` again is a cache hit, a new `Arc` is a new mask. A new mask that
   extends the old one (old is its prefix) re-checks only the newly covered
-  rows when there is no sort, so streaming with a mask stays O(Δ).
+  rows when there is no sort. Prefix validation still scans the existing mask
+  in the worst case; constructing the new immutable mask also has its own cost.
 - **Selection**: `None` / `Single` / `Multi` with Shift-range and
-  Ctrl-toggle, Ctrl+A for all, Ctrl+C to copy as TSV.
+  Ctrl-toggle and additive Ctrl+Shift ranges. UI ranges follow display order;
+  programmatic `range_select_to` retains source-index semantics. Ctrl+A
+  replaces with the current view, including offscreen rows and excluding
+  filter-hidden rows. Ctrl and platform Command work.
 - **Custom scrollbar** in its own strip (never overlaps text), with a
   hover-scale focus effect.
 - **Keyboard nav**: ↑ ↓ PgUp PgDn Home End Enter — gated by
@@ -38,6 +61,15 @@ Virtual table for [egui](https://github.com/emilk/egui) 0.36 — the widget
     `OK`/`FAIL`, chip strips) with explicit colors, hug-width by text (no
     min unlike `Button`), aligned by `col.align`, non-clickable.
     `corner_radius: None` = pill (`height/2`); `Some(r)` = a fixed radius.
+  - `CellKind::Meter { value, glyph, colors }` — static load/progress scale,
+    with a canonical text label, optional repeated glyph and color overrides.
+    `MeterValue` supports fractions, ranges and unknown values. Invalid numbers
+    get a distinct marker rather than a misleading zero. No idle animation.
+- **Multicolor Unicode text** — `cell_spans(col, out)` adds foreground colors
+  to UTF-8 byte ranges in the canonical `cell()` text. Invalid or overlapping
+  ranges are ignored; text remains intact. Copy/edit use the original text.
+- **Rounded frames** — `TableConfig::corner_radius` (default `0`) rounds the
+  outer frame. The tree uses the same geometry and painting rules.
 - **Cell icons** — `TableRow::cell_texture(col) -> Option<TextureId>` paints
   a square icon (exe icon, thumbnail) sized to the row, left of the text in
   a `Text` cell or in place of the glyph in an `Icon` cell. A column too
@@ -47,8 +79,10 @@ Virtual table for [egui](https://github.com/emilk/egui) 0.36 — the widget
   `TextEdit`; Enter **or losing focus** (clicking another row, Tab) commits
   via `TableEvents::cell_edit_committed`, Esc cancels. An editor that stops
   being drawn (scrolled away, column hidden, row filtered out) commits too;
-  a vanished row cancels. `state.start_editing(row, col, text)` on an
-  off-screen row scrolls to it.
+  commit requires validated identity and unchanged original contents. A vanished,
+  ambiguous or changed object returns a recoverable interruption instead of
+  applying the draft to another row. See [migration](docs/MIGRATION.md).
+  `state.start_editing(row, col, text)` on an off-screen row scrolls to it.
 - **Row & cell styling** — per-row `RowStyle` (`bg`, `fg`, `weak`) and
   per-cell `CellStyle` (`bg`, `fg`); each overrides the theme.
 - **Vertical centering by `Galley::mesh_bounds`** — glyphs are centered
@@ -62,6 +96,28 @@ Virtual table for [egui](https://github.com/emilk/egui) 0.36 — the widget
   public; header, cells, editor, grid and
   scrollbar live in `paint`/`layout` (`#[doc(hidden)]`) and are used by
   `egui-vtree` as is, so table and tree can not drift apart.
+
+## Copy, recovery and cache controls
+
+Ctrl+C emits canonical TSV for selected rows of the current view, in display
+order. `CopyColumns::Visible` (default) exports every visible column;
+`FirstVisible` only the first. Hidden selection is retained but not silently
+exported. Cell tabs/newlines become spaces. `copy_limits` bounds rows, bytes,
+cell callbacks and scanned rows; `copy_rejected` leaves the clipboard
+unchanged on refusal. Callbacks still need their own allocation/time bounds.
+
+`cell_edit_interrupted` is reported once; recovery remains until
+`take_edit_draft()`. `start_editing` returns false if active/recovery text
+would be overwritten. `stop_editing` discards only an active edit.
+Unique stable keys and `rows_version` allow editors to follow reorders;
+no-key transfers require explicit remap.
+
+Call `invalidate_view()` when filter/sort context changes without a revision.
+Eviction helpers invalidate even same-length storage. `release_cached_memory()`
+frees derived buffers on a cold path, preserving preferences, selection,
+edits and drag intent. The next frame rebuilds the view.
+`set_column_hidden` / `set_column_width` return `bool`, reject indices at or
+above 65,536 and sanitize widths.
 
 ## Quick start
 
@@ -315,8 +371,8 @@ multi-selection); `egui-vtree/examples/demo.rs` shows tree ↔ table.
 
 ## Performance notes
 
-- Zero allocation per cell text: `cell(col, &mut String)` writes into a
-  buffer the widget reuses across cells.
+- Text/span scratch buffers are reused. Layouts, interactions and consumer
+  callbacks may allocate; this is not a zero-allocation frame guarantee.
 - Index cache (filter+sort) rebuilds only on key change
   `(rows.len(), rows_version, filter, sort, mask)`. Between changes, zero sorts,
   and the view is borrowed, never copied, per frame.
@@ -325,15 +381,17 @@ multi-selection); `egui-vtree/examples/demo.rs` shows tree ↔ table.
   array at all.
 - **Streaming with a filter** (no sort): appended rows are filtered
   incrementally (O(Δ)); truncation cuts the tail without a pass. The same holds
-  for a row mask, including a mask that grows by extension.
+  for a row mask, including a mask that grows by extension; checking that
+  the old mask is a prefix can still scan its existing entries.
 - The cursor's display position is looked up only on navigation keys and
   cached; Ctrl+A on the identity view is a single interval.
-- Truncated text: binary search over char boundaries; O(log n) layout calls
-  vs. the naive linear approach. The `…` is part of the galley text and the
-  "truncated" flag drives the tooltip — which is why cells do not use egui's
-  own elision (`TextWrapping::overflow_character`).
-- Per-cell `ui.interact` is only allocated for **interactive** cells
-  (Checkbox, Button) or for hovered-and-truncated tooltips.
+- Truncated text uses one shared elided layout job with egui's native
+  overflow character; `Galley::elided` drives the automatic tooltip. This
+  avoids repeated prefix layouts. Canonical copy/edit text is preserved.
+  Opt-in `cell_display` can bound preview formatting to the available width;
+  its callback cost remains the consumer's responsibility.
+- Cell interactions and tooltip/accessibility paths register egui responses;
+  their cost depends on visible cell kinds and host features.
 
 ## Streaming (logs / packets / ticks — 100k+ per second)
 
@@ -396,33 +454,63 @@ The remap is O(log |victims|) per tracked index via `partition_point` and
 handles arbitrary non-contiguous victim sets (e.g. bucketed drops mixing
 IN and OUT positions).
 
-### `RingBuffer` — dumb fixed-cap, absolute minimum overhead
+### Direct FIFO rendering
 
-If you only need FIFO and don't care about buckets:
+Use `StreamSource<Row>` with `virtual_table_source[_with]` for a borrowed
+ring path. No full-source Vec or row cloning is needed for rendering.
+`push_batch_from(&mut batch)` reuses producer storage; refusals preserve the
+batch. UI synchronizes selection, cursor, editor and scrolling automatically.
+Do not also call manual eviction helpers on this source.
 
-```rust
-use egui_mods_core::RingBuffer;
+Slice APIs remain adapters of the same engine. Bare `RingBuffer` implements
+`TableSource` too, but has no certified identity/window: the host must manage
+versions and remap state explicitly. Custom sources must provide a dense,
+immutable snapshot for the entire widget call.
 
-let mut ring: RingBuffer<Packet> = RingBuffer::new(100_000);
-let evicted = ring.push(pkt);
-if evicted {
-    state.shift_indices_for_eviction(); // slide-by-1 fast-path
-}
-```
+An unchanged filter-only FIFO view tests only the newly retained tail.
+Sorting, changed context and positional masks use full rebuilds. Update
+`rows_version` or call `invalidate_view()` after context changes. After
+FIFO eviction, a positional mask is cleared until a fresh `set_row_mask`;
+`source_sync` reports `mask_requires_remap`.
 
-### Key rules for stable high throughput
+Own index-based drags are cancelled on eviction or source replacement.
+Synchronize a changed source before consuming its drop events. Interrupted
+edit drafts remain recoverable. `auto_scroll_on_append` follows the tail until
+explicit user scrolling releases it.
 
-- **Do not bump `rows_version` on every push.** Streaming append does not
-  change the semantic meaning of existing indices. Bump only on structural
-  changes (user swapped the buffer, changed sort column, etc.).
-- **Do not enable `sort` on streaming tables** unless you can afford
-  O(n log n) per frame. Use insertion order — the buffer already gives you
-  "newest at bottom".
-- **`config.auto_scroll_on_append = true`** to follow the tail; as soon as
-  the user scrolls up, follow-mode releases until they return to bottom.
-- **Always feed the eviction report/flag back into the table state.**
-  Otherwise a selection pinned to a row drifts onto whatever new packet
-  takes its slot.
+`StreamQueue` bounds queued item count and coalesces repaint wakeups. Drain
+before painting, with a finite count budget; do not hold the queue mutex in
+row callbacks. Item size and callback duration need their own host bounds.
+For multiple tabs, drain all live sources outside rendering with a shared work
+budget; render only visible tables. Hidden state synchronizes on its next widget
+or `filtered_len_source` call: do not use stale positional selection against an
+updated source. The latter call also rebuilds the view when required. Count
+limits do not bound packet payload bytes; shared `Arc` data stays alive until
+its last owner is dropped. Closing a tab must explicitly stop its producer and
+release queue handles. At 100 tabs × 100,000 rows, plan for 10 million retained
+records plus queues and view indices, with an application-wide memory budget.
+See [migration notes](docs/MIGRATION.md) for detailed lifecycle contracts.
+
+### Display previews and custom tooltips
+
+`cell_display(col, layout, out)` can format only the text that fits the visible
+cell. `layout.available_width` excludes padding, a leading texture and clipping;
+the tree also excludes indentation and its triangle. `layout.glyph_width(ch)`
+measures the renderer's normalized font only when requested. For monospace hex,
+derive a bounded byte count from that advance; shaping of general text still
+belongs to egui. The default calls `cell`, preserving existing implementations.
+
+`cell` remains the canonical copy/edit text. Override `cell_display_spans` when
+the preview differs: its UTF-8 ranges must refer to the displayed text, while
+`cell_spans` remains canonical. Accessibility row labels describe the displayed
+first column. These hooks do not retain or modify source data.
+
+For a rich tooltip, return `true` from the cheap `has_hover_ui(col)` query and
+draw content in `hover_ui(col, ui)`. The latter runs inside egui's actual tooltip
+closure, after its hover policy permits opening; it replaces the automatic
+truncation tooltip. Existing `hover_text` remains the compatible simple-text
+fallback. Keep tooltip work bounded or virtualized; payload caching and packet
+formatting are consumer responsibilities. Context-aware rows have the same hooks.
 
 ## Known limitations
 

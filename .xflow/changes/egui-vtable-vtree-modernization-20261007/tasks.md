@@ -1,0 +1,28 @@
+- [x] M01. Закрыть baseline audit/gate, сохранить исходник для paired measurements, зафиксировать инварианты и ownership.
+- [x] M02. VT11: panic-safe arena sort; oracle roots/children, review.
+- [x] M03. VT01/VT02: provenance editor, lossless interruption, bounded admission и arena binding; RED→GREEN и review.
+- [x] M04. VT03/VT04/VT05: semantic/context revisions, eviction/cache correctness; reference oracle и review.
+- [x] M05. VT06/VT09/VT15: display selection, hidden anchor, follow-state; дополнение пользователя: Ctrl/Shift/Ctrl+Shift ЛКМ, Ctrl+A, массовое выделение, scope и keyboard parity; actual input tests и review.
+- [x] M06. VT07/VT13/VT18: authoritative release, frozen drag, gesture cancel/finish; review.
+- [x] M07. VT08/VT10/VT14/VT19: numeric geometry/fonts, clipped input/paint, safe column boundaries/depth; configurable rounded outer corners (user addition), review.
+- [x] M08. VT12: lazy load request/unknown state/filtering без idle wake; review.
+- [x] M09. Общие Meter cells: fraction/range/unknown/invalid, bounded glyph fill, colored label и theme bridge; parity/hostile/idle tests + review.
+- [x] M10. Общий multicolor text spans: UTF-8 validation, canonical copy/edit text, clipping/elision; parity tests + review.
+- [x] M11. VT16: bounded clipboard rows/bytes/cells/scan, atomic refusal; дополнение пользователя: явные Indented/Flat tree formats и all-visible/first-visible columns, без implicit descendants, tests + review.
+- [x] M12. VT20: accessibility semantics visible rows/controls/meter; headless AccessKit и native limits, review.
+- [x] M13. VT17: measured full-widget optimization, resource policy, dependency hygiene, reactive demos; before/after paired release measurements и review.
+- [x] S01. Oracle/source/delta semantics и RED wrap/recovery tests; review.
+- [x] S02. Общий borrowed TableSource + совместимый slice adapter; review.
+- [x] S03. Safe ring sequence/epoch adapter и batch append/eviction; differential tests/review.
+- [x] S04. Атомарные batch intents/recovery/selection/cursor/scroll/DnD; review.
+- [x] S05. Инкрементальный filtered FIFO view, context/mask/sorted fallback; review.
+- [x] S06. Bounded ingestion/coalesced wake/no-mouse example и tests; review.
+- [x] S07. Opt-in tree whole-root-subtree retention с admission/report; review.
+- [x] S08. Парные end-to-end stream measurements, callback/allocation/worst-case, winner/domain; дополнение пользователя: основной single-source pilot рабочих 22k/stress100k metadata и рабочих 22k с полным payload 1/64 KiB; по уточнению пользователя без 100-tab test; lazy state catch-up, общий memory/work budget и явные ограничения; review. 41 accepted runs; tree regression вызвала bounded-heap/single-pass исправление и повторный полный gate/замеры; universal CPU win не заявлен.
+- [ ] S09. Документы/consumer/full gate/clean/scopedcommitpush включены в M14–M15.
+- [x] M14. Обновить README/CHANGELOG/MIGRATION/demo, compatibility VectRE без захвата чужой работы; итоговый независимый review/исправления.
+- [ ] M15. Полный workspace gate; cargo clean, scoped commit/push/remote verify и окончательный отчет с пределами; change не архивировать автоматически.
+
+- [x] P01. Дополнение пользователя: применить reframing-hard-problems к ring/lookup streaming, сравнить кандидаты и внести последовательный S01–S09 план в egui-vtable/docs/STREAMING-PLAN-2026-10-07.md; пользователь включил реализацию S01–S09 в эту сессию, пункты ниже обязательны.
+
+- [x] P02. Дополнение пользователя/NxT reference: общие width-aware display/spans и ленивый rich tooltip для table/tree; canonical copy/edit без обрезки, clip/UTF-8/delay/eviction Rig checks и независимый review. Packet data/hex/payload budgets остаются у интегрирующего приложения.

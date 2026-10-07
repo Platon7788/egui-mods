@@ -10,8 +10,8 @@ use std::cmp::Ordering;
 use eframe::egui;
 use egui::{Color32, FontId, Id};
 use egui_vtable::{
-    Align, CellKind, ColumnDef, DropPosition, RowStyle, Selection, Sizing, TableConfig,
-    TableEvents, TableRow, TableState, TableTheme, virtual_table,
+    Align, CellKind, CellTextSpan, ColumnDef, DropPosition, MeterValue, RowStyle, Selection,
+    Sizing, TableConfig, TableEvents, TableRow, TableState, TableTheme, virtual_table,
 };
 
 #[derive(Clone)]
@@ -51,11 +51,11 @@ impl TableRow for Row {
                 _ => out.push('•'),
             },
             6 => out.push_str("Open"),
-            7 => {
+            7 | 8 => {
                 if self.ratio.is_nan() {
                     out.push('—');
                 } else {
-                    let _ = write!(out, "{:.3}", self.ratio);
+                    let _ = write!(out, "{:.1}%", self.ratio * 100.0);
                 }
             }
             _ => {}
@@ -67,7 +67,31 @@ impl TableRow for Row {
             4 => CellKind::Checkbox(self.selected),
             5 => CellKind::Icon,
             6 => CellKind::Button,
+            7 | 8 => CellKind::Meter {
+                value: if self.ratio.is_nan() {
+                    MeterValue::Unknown
+                } else {
+                    MeterValue::Fraction(self.ratio)
+                },
+                glyph: (col == 8).then_some('▰'),
+                colors: None,
+            },
             _ => CellKind::Text,
+        }
+    }
+
+    fn cell_spans(&self, col: usize, out: &mut Vec<CellTextSpan>) {
+        out.clear();
+        if col == 1 {
+            let prefix = self.name.find('_').map_or(self.name.len(), |i| i + 1);
+            out.push(CellTextSpan {
+                range: 0..prefix,
+                color: Some(Color32::GOLD),
+            });
+            out.push(CellTextSpan {
+                range: prefix..self.name.len(),
+                color: self.color_tag,
+            });
         }
     }
 
@@ -94,7 +118,7 @@ impl TableRow for Row {
             // `compare` обязан задавать ПОЛНЫЙ порядок: `partial_cmp().unwrap()`
             // паникует на NaN, а несогласованный порядок роняет `sort_by`
             // (Rust ≥ 1.81). `total_cmp` — полный порядок для f64 (NaN в конце).
-            7 => self.ratio.total_cmp(&other.ratio),
+            7 | 8 => self.ratio.total_cmp(&other.ratio),
             _ => Ordering::Equal,
         }
     }
@@ -134,6 +158,11 @@ fn make_rows(n: usize) -> Vec<Row> {
 }
 
 struct App {
+    /// Непрерывная перерисовка включается только явно для замеров.
+    benchmark: bool,
+    /// Слот восстановления не заменяется, пока потребитель его не подтвердил.
+    recovery: Option<(String, String)>,
+    copy_status: Option<String>,
     rows: Vec<Row>,
     version: u64,
     cols: Vec<ColumnDef>,
@@ -178,10 +207,11 @@ impl App {
                 .fixed(80.0)
                 .align(Align::Center)
                 .sortable(false),
-            ColumnDef::new("Ratio")
-                .fixed(70.0)
+            ColumnDef::new("Load")
+                .fixed(110.0)
                 .mono(true)
                 .align(Align::Right),
+            ColumnDef::new("Glyph load").fixed(120.0).mono(true),
         ];
         let theme = TableTheme {
             font_ui: FontId::proportional(14.0),
@@ -189,6 +219,9 @@ impl App {
             ..TableTheme::default()
         };
         Self {
+            benchmark: false,
+            recovery: None,
+            copy_status: None,
             rows,
             version: 1,
             cols,
@@ -197,6 +230,7 @@ impl App {
                 row_bg: true,
                 row_h: 20.0,
                 text_editable: true,
+                corner_radius: 8.0,
                 ..Default::default()
             },
             theme,
@@ -221,10 +255,10 @@ impl ColumnDefExt for ColumnDef {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        // Демо-режим FPS: форсируем перерисовку каждый кадр — иначе egui
-        // рисует только на события и «FPS» показывает 3-5 в idle
-        // (это НЕ индикатор проблемы, это реактивная модель egui).
-        ui.ctx().request_repaint();
+        // Неподвижное демо не требует кадров; FPS имеет смысл только в benchmark.
+        if self.benchmark {
+            ui.ctx().request_repaint();
+        }
 
         let dt = ui.input(|i| i.unstable_dt);
         self.frame_times.push_back(dt);
@@ -236,7 +270,7 @@ impl eframe::App for App {
         let fps = if avg_dt > 0.0 { 1.0 / avg_dt } else { 0.0 };
 
         egui::Panel::top("toolbar").show(ui, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Фильтр:");
                 if ui.text_edit_singleline(&mut self.filter).changed() {
                     self.state.set_filter(&self.filter);
@@ -244,16 +278,51 @@ impl eframe::App for App {
                 ui.label(format!("Строк: {}", self.rows.len()));
                 ui.label(format!("Выделено: {}", self.state.selection_len()));
                 ui.separator();
-                ui.colored_label(
-                    if fps > 55.0 {
-                        Color32::LIGHT_GREEN
-                    } else if fps > 30.0 {
-                        Color32::YELLOW
-                    } else {
-                        Color32::LIGHT_RED
-                    },
-                    format!("{fps:.1} FPS ({:.2} ms)", avg_dt * 1000.0),
+                ui.checkbox(&mut self.benchmark, "benchmark FPS");
+                if self.benchmark {
+                    ui.colored_label(
+                        if fps > 55.0 {
+                            Color32::LIGHT_GREEN
+                        } else if fps > 30.0 {
+                            Color32::YELLOW
+                        } else {
+                            Color32::LIGHT_RED
+                        },
+                        format!("{fps:.1} FPS ({:.2} ms)", avg_dt * 1000.0),
+                    );
+                } else {
+                    ui.label("reactive mode");
+                }
+                ui.add(
+                    egui::DragValue::new(&mut self.cfg.corner_radius)
+                        .range(0.0..=32.0)
+                        .prefix("radius "),
                 );
+                let mut first_only =
+                    self.cfg.copy_columns == egui_vtable::CopyColumns::FirstVisible;
+                if ui
+                    .checkbox(&mut first_only, "copy first column only")
+                    .changed()
+                {
+                    self.cfg.copy_columns = if first_only {
+                        egui_vtable::CopyColumns::FirstVisible
+                    } else {
+                        egui_vtable::CopyColumns::Visible
+                    };
+                }
+                if let Some((reason, draft)) = &self.recovery {
+                    ui.label(reason);
+                    if ui.button("Copy draft").clicked() {
+                        ui.ctx().copy_text(draft.clone());
+                    }
+                    if ui.button("Discard recovered draft").clicked() {
+                        self.state.take_edit_draft();
+                        self.recovery = None;
+                    }
+                }
+                if let Some(status) = &self.copy_status {
+                    ui.label(status);
+                }
                 ui.separator();
                 ui.checkbox(&mut self.cfg.header, "header");
                 ui.checkbox(&mut self.cfg.resizable, "resize");
@@ -289,6 +358,18 @@ impl eframe::App for App {
                 &self.theme,
                 &mut self.state,
             );
+            if let Some(interrupted) = &ev.cell_edit_interrupted {
+                self.recovery = Some((
+                    format!("Edit interrupted: {:?}", interrupted.reason),
+                    interrupted.draft.clone(),
+                ));
+            }
+            if let Some(rejected) = ev.copy_rejected {
+                self.copy_status = Some(format!(
+                    "Copy refused: {:?}, limit {}",
+                    rejected.reason, rejected.limit
+                ));
+            }
             // Обработать события интерактивных ячеек.
             if let Some((r, _c)) = ev.checkbox_toggled {
                 if let Some(row) = self.rows.get_mut(r) {

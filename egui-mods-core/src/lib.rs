@@ -17,6 +17,7 @@
 //! - [`bookmarks`] — закладки по адресам со слотами 0–9;
 //! - [`tsv`] — TSV-экспорт для буфера обмена;
 //! - [`glyphs`] — контроль пересоздания атласа глифов для кэшей галлей;
+//! - [`input`] — потребление semantic Copy и keyboard fallback после ownership gates;
 //! - [`color`] — WCAG-яркость, контраст, выбор читаемых чернил и смешение
 //!   цветов;
 //! - [`text`] — однострочная раскладка с многоточием, вертикальное
@@ -44,6 +45,7 @@ pub mod color;
 pub mod fmt;
 pub mod glyphs;
 pub mod history;
+pub mod input;
 pub mod paint;
 pub mod retention;
 pub mod ring;

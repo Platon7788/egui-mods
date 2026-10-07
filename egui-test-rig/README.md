@@ -105,3 +105,6 @@ frame), `press`, `release`, `key` (press + release), `text`; single events
   modifiers inside key / pointer events do not update it.
 
 See [CHANGELOG.md](CHANGELOG.md).
+
+Use `rig.set_focused(false)` for persistent unfocused input across frames.
+It updates RawInput focus without injecting pointer or key events.

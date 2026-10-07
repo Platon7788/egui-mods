@@ -8,10 +8,18 @@
 //! получает одинаковое поведение и в таблицах, и в деревьях.
 
 mod arena;
+mod copy;
+mod navigation;
+mod retention;
 mod state;
 mod widget;
 
 pub use arena::{Node, NodeId, TreeArena, TreeNode, TreeNodeCtx};
+pub use copy::TreeCopyFormat;
+pub use retention::{
+    TreeAdmission, TreeAdmissionError, TreeBatchAdmission, TreeBatchAdmissionError, TreeRetention,
+    TreeRetentionError, TreeRetentionPreview, TreeRetentionReport, TreeSubtree,
+};
 pub use state::TreeState;
 pub use widget::{
     SCROLLBAR_W, TreeConfig, TreeEvents, dragged_nodes, virtual_tree, virtual_tree_with,
@@ -21,6 +29,8 @@ pub use widget::{
 // вручную выравнивать импорты. `CellKind`/`Dir` нужны для реализации
 // `TreeNode::cell_kind`, `Borders` — для `TreeConfig::borders`.
 pub use egui_vtable::{
-    Align, Borders, CellKind, CellStyle, ColumnDef, Dir, DragItems, DropHover, DropPosition,
-    DropPositions, RowDragPayload, RowStyle, Selection, Sizing, TableTheme,
+    Align, Borders, CellEditInterrupted, CellEditInterruptionReason, CellKind, CellStyle,
+    CellTextLayout, CellTextSpan, ColumnDef, CopyColumns, CopyLimitKind, CopyLimits, CopyRejection,
+    Dir, DragItems, DropHover, DropPosition, DropPositions, MeterColors, MeterValue,
+    RowDragPayload, RowStyle, Selection, Sizing, TableTheme,
 };

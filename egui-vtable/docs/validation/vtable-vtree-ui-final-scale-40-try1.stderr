@@ -1,0 +1,3 @@
+SEED tabs=1 capacity=22000 payload_bytes=65536 ns=443475600 row_bytes=24 retained_rows=22000 virtual_seconds=10 offered_per_tab=10000 queue_capacity=1024 per_tab_budget=64 total_guard=64
+ORACLE_PASS tabs=1 capacity=22000 payload_bytes=65536 hidden_callbacks=0 fifo_all_rows=verified selection_catchup=verified evicted_selection=removed
+DROP_PASS tabs=1 capacity=22000 payload_bytes=65536 owned_payloads_all_released=true

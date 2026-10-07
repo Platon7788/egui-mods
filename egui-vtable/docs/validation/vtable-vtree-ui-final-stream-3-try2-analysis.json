@@ -1,0 +1,72 @@
+{
+  "stem": "vtable-vtree-ui-final-stream-3-try2",
+  "ordinary": false,
+  "exe_sha256": "4A4682AA4AB6DF5490D0A6B40EA2C1F958C6639ABC1AF2EB9F671672552C4F30",
+  "repetitions": 8,
+  "scenes": [
+    {
+      "scene": "tree-r100000-g3-b100",
+      "baseline": {
+        "cpu_observations": 128,
+        "mean_ns": 3058687.5,
+        "mean_alloc_calls_frame": 482.0,
+        "mean_requested_bytes_frame": 27814.0,
+        "observed_worst_frame_ns": 4217600.0,
+        "individual_frame_quantiles_ns": {
+          "p50": 2972300.0,
+          "p95": 3815300.0,
+          "p99": 4155400.0
+        }
+      },
+      "candidate": {
+        "cpu_observations": 128,
+        "mean_ns": 6722346.875,
+        "mean_alloc_calls_frame": 600.0,
+        "mean_requested_bytes_frame": 67678.0,
+        "observed_worst_frame_ns": 8061900.0,
+        "individual_frame_quantiles_ns": {
+          "p50": 6629400.0,
+          "p95": 7608100.0,
+          "p99": 8031400.0
+        }
+      },
+      "paired_cpu_ratio_by_rep": [
+        2.2315755331291416,
+        2.2096248209441955,
+        2.1373368361853,
+        2.2426915333173607,
+        2.1419814034487583,
+        2.182638728132544,
+        2.1928449285425584,
+        2.25200343324297
+      ],
+      "median_paired_cpu_ratio": 2.2012348747433768,
+      "control_cpu_ratio_by_rep": [
+        0.9691181731282364,
+        1.0396357474603253,
+        0.9888254304110291,
+        1.0551154152239326,
+        0.9720161521301529,
+        0.9814479685673053,
+        0.9698075429287424,
+        0.9814265697151967
+      ],
+      "control_abs_ratio_deviation_p95": 0.055115415223932596,
+      "heuristic_ratio_bounds": {
+        "lower": 2.0799129006164945,
+        "upper": 2.322556848870259
+      },
+      "verdict": "regression_outside_control_noise",
+      "allocation_call_ratio_of_means": 1.2448132780082988,
+      "requested_byte_ratio_of_means": 2.4332350614798304
+    }
+  ],
+  "method": "CPU ratio = candidate/baseline per repetition mean; report median of paired ratios. Control noise = nearest-rank p95(abs(control ratio - 1)). Bounds = median ratio * (1 +/- noise), lower clamped at 0. A win requires upper < 1; regression requires lower > 1; otherwise unresolved. Heuristic, NOT confidence interval/significance test.",
+  "limits": [
+    "stream quantiles pool individual frames across repetitions; not independent-trial significance estimates",
+    "gross requested allocation traffic is not retained heap/RSS",
+    "metadata validity is checked; finite compiler observation cannot exclude every transient competing workload",
+    "no achieved rows/s, global FPS or universal performance conclusion",
+    "stream metadata explicitly certifies initial/final binary stability"
+  ]
+}

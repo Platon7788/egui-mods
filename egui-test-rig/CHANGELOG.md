@@ -2,6 +2,9 @@
 
 ## Не выпущено
 
+- Rig::set_focused задаёт настоящий RawInput focus между кадрами: проверки
+  unfocused live-update без ложного WindowFocused event при focused=true.
+
 ### Зависимости (2026-10-06)
 
 - Минимальная версия Rust — 1.99; зависимости workspace и dev-зависимости

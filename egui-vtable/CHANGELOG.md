@@ -2,6 +2,63 @@
 
 ## Не выпущено
 
+- Общие `cell_display`/`cell_display_spans` получают видимую ширину текста
+  после padding, clip и leading texture; канонический `cell` остаётся для
+  copy/edit. `CellTextLayout::glyph_width` измеряет шрифт только по запросу.
+  `has_hover_ui`/`hover_ui` позволяют ленивую цветную подсказку без двойного
+  автоматического tooltip; packet storage/форматирование остаются у consumer.
+
+- Шапка и тело обычной read-only таблицы не создают отдельные UiStack при
+  выключенном AccessKit. Временный clip восстанавливается также при panic;
+  editable путь сохраняет body Ui, чтобы новый редактор не менял layout родителя.
+
+- Нативное копирование обрабатывает `Event::Copy` и совместимый Ctrl/Command+C
+  один раз. Команды строк требуют фокуса приложения и таблицы; редактор
+  сохраняет свой ввод. AltGr+C/A не трактуются как команды строк.
+
+- При выключенном AccessKit строки переиспользуют body Ui с временным clip;
+  явные ID ввода и editor session сохраняются. При включённом AccessKit
+  отдельные row Ui остаются для прежней accessibility-иерархии.
+
+- Append-follow теперь предшествует ручному scroll: колесо и scroll_to того
+  же кадра не перезаписываются входящими данными. Ctrl+A пустого view
+  очищает hidden selection ровно один раз.
+
+- FIFO eviction отменяет собственный index-based drag и восстанавливает
+  filtered scroll anchor, включая несколько синхронизаций до кадра.
+
+### Потоковый borrowed источник
+
+- `TableSource` и `virtual_table_source[_with]` читают slice/Vec/RingBuffer
+  через borrowed lookup без полной материализации строк; старый slice API сохранён.
+- `StreamSource` хранит sequence identity и сертификат FIFO окна; фильтр
+  проверяет новый retained хвост, а смена source сохраняет interrupted draft.
+- `StreamQueue` ограничивает ingress и будит UI после публикации; drain
+  переиспользует Vec. Добавлен native пример `streaming`, paused по умолчанию:
+  worker паркуется через Condvar, idle не запускает repaint loop.
+
+### Модернизация таблицы и общего слоя (2026-10-07)
+
+- Редактор проверяет уникальную identity, разрешение и исходный текст до
+  commit; interruption сохраняется до `take_edit_draft`, событие приходит
+  один раз. Активная или ожидающая восстановления правка блокирует новую.
+- Remap/eviction переносит редактор и инвалидирует view; добавлены явные
+  `invalidate_view` для контекста и `release_cached_memory` для cold path.
+- Shift следует display-порядку; Ctrl+Shift добавляет диапазон, Ctrl+A
+  заменяет набор текущим view. Буквальный Ctrl поддержан наряду с Command.
+- Drag membership заморожен по payload; primary release-позиция важнее
+  последующего hover, secondary release отменяет drop.
+- Общие Meter, Unicode `cell_spans` и rounded frame с согласованным clip/input.
+- TSV ограничен `copy_limits` и `copy_columns`; отказ `copy_rejected` не
+  публикует частичный результат. Setters колонок возвращают `bool`,
+  отвергают индексы от 65 536 и санитизируют ширину.
+
+### Аудит архитектуры (2026-10-07)
+
+- Добавлен совместный отчет vtable/vtree с оценками, воспроизводимыми
+  проверками дефектов и последовательностью модернизации. Изолированный
+  стенд утверждает желаемую корректность и ожидаемо падает на исходном коде.
+
 ### Зависимости (2026-10-06)
 
 - Минимальная версия Rust — 1.99; зависимости workspace и dev-зависимости

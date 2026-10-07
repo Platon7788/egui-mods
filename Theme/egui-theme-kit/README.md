@@ -30,6 +30,12 @@ The kit re-exports `Rgba8`, `ThemePack`, `ThemePalette`, `apply`, `visuals`,
 `style`, `style_onto`, `preference` and (with `canvas`) `Canvas` from
 `egui-theme`.
 
+The shared table/tree meter bridge maps fill to `accent`, track to `well`,
+filled text to contrast ink, unfilled text to `ink`, unknown to `muted`, and
+invalid values to `danger`. All six `TableTheme::meter_*` roles remain
+configurable; `MeterColors` can override a cell without changing its value
+or canonical label.
+
 ## Active theme: pick, apply, switch — one object
 
 `ActiveTheme` is the single path for an application: restore the saved

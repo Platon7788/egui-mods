@@ -9,6 +9,13 @@ painting code is literally shared (`egui_vtable::paint` / `layout`), not
 copied. Only the first visible column is different: it holds a
 depth-based indent and an expand/collapse triangle.
 
+## Joint architecture audit
+
+The [2026-10-07 audit](../egui-vtable/docs/AUDIT-2026-10-07.md) covers the
+shared rendering architecture and the tree's identity, arena and cache
+contracts. It includes reproducible defect probes and a prioritized
+modernization plan; the probes deliberately fail on the audited baseline.
+
 ## Model
 
 - `TreeArena<T>` — a generational-index arena. `NodeId = (index, generation)`;
@@ -21,17 +28,21 @@ depth-based indent and an expand/collapse triangle.
   cycles), `sort_children`, `clear`, `set_expanded`, `set_expandable`.
   `len()` is O(1).
 - The widget renders from a **flat cache of visible rows**, rebuilt only
-  when the key `(arena instance id, arena.version(), filter, mask, sort)`
-  changes. Every arena (and every clone) gets a unique instance id, so
+  when arena identity, structure/data revisions, filter, mask, sort or local
+  filtered collapse changes, or after explicit invalidation. Every arena
+  (and every clone) gets a unique instance id, so
   swapping in another arena with an equal version can never show a stale
-  structure. One steady-state frame is a single walk over the visible
-  range.
+  structure. Rendering visits viewport rows; retained selection validation and consumer
+  callbacks have their own cost.
 
 ## Features (mirrored from egui-vtable)
 
 - Same `CellKind` (`Text` / `Icon` / `Arrow` / `Checkbox` / `Button` /
-  `Badge { fg, bg, corner_radius }`) with the same events
+  `Badge { fg, bg, corner_radius }` / `Meter { value, glyph, colors }`) with the same events
   (`cell_clicked`, `checkbox_toggled`).
+- **Load/progress meters, multicolor Unicode text and rounded frames** use
+  the shared table renderer. `TreeConfig::corner_radius` defaults to zero;
+  `cell_spans` colors UTF-8 byte ranges without changing canonical copy/edit text.
 - **Sorting** — click a sortable header (or `state.set_sort(Some((col,
   asc)))`): siblings are sorted **within each parent**, stably, by
   `TreeNode::compare` / `compare_dir` (default: structure order);
@@ -56,7 +67,8 @@ depth-based indent and an expand/collapse triangle.
   `TextEdit`; Enter or losing focus → `TreeEvents::cell_edit_committed`,
   Esc cancels. An editor whose cell stops being drawn (parent collapsed,
   scrolled away, column hidden, filtered out) commits; a removed node
-  cancels.
+  returns a recoverable interruption. Identity/original contents are validated
+  before commit; see [migration](../egui-vtable/docs/MIGRATION.md).
 - **Multi-column** layout using the same `ColumnDef` re-exported from
   `egui-vtable` (`Fixed` / `Stretch(w)` / `Auto` / `Chars(n)`; `Align`,
   `min`, `mono`, `sortable`, `hideable`, `sort_external`).
@@ -65,20 +77,47 @@ depth-based indent and an expand/collapse triangle.
 - **Header** with resizable columns and hide/show context menu — same
   two-pass hit-test as vtable so `resize` never eats `click`.
 - **Selection**: `None` / `Single` / `Multi` with Shift-range (over the
-  flat view), Ctrl-toggle, Ctrl+A; `state.remap_selection(f)` after
-  rebuilding the arena.
+  flat view), Ctrl-toggle and additive Ctrl+Shift ranges. Ctrl+A replaces
+  with the current view, including offscreen nodes but excluding collapsed
+  and filter-hidden nodes; hidden selection otherwise remains retained.
+  Hidden Shift anchors resolve to visible ancestors. `replace_selection`
+  uses the first incoming node as anchor. Ctrl and platform Command work.
 - **Keyboard**: ↑ ↓ Home End PgUp PgDn Enter F2, plus **←** (collapse, or
   jump to parent) and **→** (expand, or step into the first child). Gated
   by `TreeConfig::keyboard_nav`.
 - **Ctrl+C** copies selected nodes (visible columns only) as TSV with
-  indent-prefixed names — works regardless of `keyboard_nav`, gated by
-  `TreeConfig::copy_to_clipboard`.
+  indent-prefixed names by default (`TreeCopyFormat::Indented`). `Flat`
+  removes indentation; `CopyColumns::FirstVisible` exports only the first
+  visible column. Copy follows selected nodes of the current view, without
+  implicit ancestors/descendants, regardless of `keyboard_nav`, gated by
+  `copy_to_clipboard`. `copy_limits` bounds rows, bytes, cell callbacks and
+  scanned rows; `copy_rejected` leaves the clipboard unchanged on refusal.
+  Consumer callbacks must independently bound their own work/allocations.
 - **Lazy subtrees** — `arena.set_expandable(id, true)` shows the expand
   triangle for a node with no children yet; materialize them when
-  `TreeEvents::toggled_expand` fires.
+  `TreeEvents::load_requested` fires, including under a filter.
+  `toggled_expand` separately reports arena expansion changes.
 - **Same cells as `egui-vtable`** — `CellKind::{Text, Icon, Arrow, Checkbox,
-  Button, Badge}`, `TreeNode::cell_texture(col)` for icon textures. The
+  Button, Badge, Meter}`, `TreeNode::cell_texture(col)` for icon textures. The
   painting code is shared with the table crate, not copied.
+
+## Identity and recovery
+
+Local `NodeId` values belong to an arena instance. Replacing or cloning an
+arena clears stale document references and preserves preferences. Bind the
+new arena before assigning its selection, or use `remap_selection_to` for
+an intentional identity transfer. `get_mut` advances semantic revision;
+`update_data` and `invalidate_data` cover explicit/interior mutation.
+Context-dependent filter/sort changes require `state.invalidate_view()`.
+
+`cell_edit_interrupted` is reported once and retained until `take_edit_draft()`.
+`start_editing` returns false while active/recovery text occupies the slot;
+`stop_editing` discards only an active edit. Hosts must save or present drafts.
+See [migration](../egui-vtable/docs/MIGRATION.md).
+
+`set_column_hidden` / `set_column_width` return acceptance as `bool`; indices
+must be below 65,536. Widths are sanitized and bounded. `corner_radius`
+defaults to zero and clips content/input near rounded corners.
 
 ## Quick start
 
@@ -216,14 +255,39 @@ to/from the "Свободные" table on the right.
 
 ## Performance
 
+`TreeRetention` is an explicit opt-in controller, disabled by default.
+Stage a complete root in `TreeSubtree<T>` and call `admit_root`, or prefer
+`admit_roots(Vec<TreeSubtree<T>>)` for a producer batch. The total incoming
+node count must fit the cap; refusal returns every staged subtree in order,
+before any eviction. FIFO victims are whole roots by arrival age, unaffected
+by sorting. Protected root IDs can be skipped; insufficient space is explicit.
+Ordinary arena methods never evict. Capacity decreases use `enforce_capacity`;
+an empty admission batch does nothing. Apply the resulting report to
+`TreeState::apply_retention` to retire selection/cursor/scroll references and
+recover an evicted editor draft. Slot masks and lazy worker requests remain
+the host's responsibility and must follow the removed IDs/arena instance.
+
+Batch admission plans and detaches victims once. Preflight costs
+expected O(R log(K + 1) + P + D + I), where R is retained roots, P protected
+IDs, D removed nodes, I incoming nodes and K is the smaller of R and the node
+deficit. A bounded heap selects the oldest unprotected candidates without
+copying and sorting every root on each small admission. Scratch is O(K + P + D),
+and can still reach O(R) for a large deficit. State synchronization uses one
+pass over cached visible rows. Staging/mappings/retired data also consume memory. It is not O(1) per
+packet or a measured throughput guarantee. Each arena node has an arrival
+stamp; arbitrary payload destructors may panic after the entire incoming
+batch has been published. Structural consistency survives that unwind;
+rollback or a returned success report after a destructor panic is not promised.
+
 - Flat cache rebuilds are proportional to expanded-visible node count, not
   total tree size (a non-empty filter or a node mask walks the whole tree
   once per key change). Work buffers are reused.
 - The cursor position is searched only on navigation keys and cached.
-- No per-cell allocations in the hot path — same buffer reuse rule as
-  `egui-vtable`.
-- The arena keeps a free-list so growing/shrinking a large tree does not
-  allocate on average.
+- Text/span scratch is reused; layouts, interactions and consumer callbacks
+  can allocate. There is no general zero-allocation frame guarantee.
+- The arena reuses freed slots; growth beyond retained capacity can allocate.
+- `release_cached_memory()` drops derived buffers on a cold path, preserving
+  settings, selection, active/recovery edits and drag provenance.
 
 ## Known limitations
 
@@ -231,3 +295,15 @@ to/from the "Свободные" table on the right.
   clipped.
 - A non-empty filter re-walks the whole tree on every structural change —
   fine for interactive trees, avoid for 100k-node trees mutated each frame.
+
+## Display previews and custom tooltips
+
+The same `CellTextLayout`, `cell_display`/`cell_display_spans` and
+`has_hover_ui`/`hover_ui` hooks are available on `TreeNode` and `TreeNodeCtx`.
+Visible text width excludes tree indentation, the triangle, leading texture,
+padding and clip. Copy/edit keep the canonical `cell`; display spans and the
+first-column accessibility label describe the preview. Rich tooltip content is
+created only inside egui's actual tooltip callback and replaces the automatic
+truncation tooltip. Packet storage, payload formats and memory budgets belong
+to the integrating application. See the table's
+[shared contract](../egui-vtable/docs/MIGRATION.md).

@@ -160,6 +160,12 @@ pub fn table_theme(p: &ThemePalette) -> egui_vtable::TableTheme {
     // Цель перетаскивания строк — акцент, «сюда нельзя» — danger палитры.
     t.drop_target = p.accent.to_color32();
     t.drop_denied = p.danger.to_color32();
+    t.meter_fill = p.accent.to_color32();
+    t.meter_track = p.well.to_color32();
+    t.meter_filled_text = egui_vtable::contrast_ink(t.meter_fill);
+    t.meter_unfilled_text = p.ink.to_color32();
+    t.meter_unknown = p.muted.to_color32();
+    t.meter_invalid = p.danger.to_color32();
     t
 }
 

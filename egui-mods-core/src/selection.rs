@@ -293,23 +293,30 @@ impl MultiSelection {
     /// выделения — всегда: индексы сдвинулись, даже если row 0 не был
     /// выделен).
     pub fn retain_below_shift(&mut self) -> bool {
+        self.retain_prefix_shift(1)
+    }
+
+    /// Удалить prefix строк и сдвинуть оставшиеся индексы одним batch.
+    /// O(числа интервалов), без поштучного обхода большого Ctrl+A.
+    pub fn retain_prefix_shift(&mut self, prefix: usize) -> bool {
+        if prefix == 0 {
+            return false;
+        }
         if self.runs.is_empty() {
             self.anchor = None;
             return false;
         }
-        if self.contains(0) {
-            self.remove_one(0);
-        }
-        // После удаления row 0 все start ≥ 1 → сдвиг без переполнений.
-        // Отсортированный вход → bulk-build BTreeMap за O(k).
         self.runs = std::mem::take(&mut self.runs)
             .into_iter()
-            .map(|(s, l)| (s - 1, l - 1))
+            .filter_map(|(start, last)| {
+                let last = last.checked_sub(prefix)?;
+                Some((start.saturating_sub(prefix), last))
+            })
             .collect();
-        self.anchor = match self.anchor {
-            Some(0) | None => None,
-            Some(a) => Some(a - 1),
-        };
+        self.count = self.runs.iter().fold(0usize, |count, (&start, &last)| {
+            count.saturating_add(run_len(start, last))
+        });
+        self.anchor = self.anchor.and_then(|a| a.checked_sub(prefix));
         self.bump();
         true
     }
@@ -941,5 +948,29 @@ mod tests {
         assert!(selection.replace_ranges(std::iter::once(usize::MAX..usize::MAX)));
         assert!(selection.is_empty());
         assert_eq!(selection.anchor(), None);
+    }
+}
+
+#[cfg(test)]
+mod fifo_batch_tests {
+    use super::*;
+    #[test]
+    fn prefix_batch_matches_point_model_and_preserves_max_index() {
+        for prefix in 0..40 {
+            let mut selection = MultiSelection::new();
+            selection.replace((0..30).filter(|i| i % 3 != 0));
+            let expected: Vec<_> = selection
+                .iter()
+                .filter_map(|i| i.checked_sub(prefix))
+                .collect();
+            selection.retain_prefix_shift(prefix);
+            assert_eq!(selection.iter().collect::<Vec<_>>(), expected);
+            assert_eq!(selection.len(), expected.len());
+        }
+        let mut selection = MultiSelection::new();
+        selection.toggle(usize::MAX);
+        assert!(selection.retain_prefix_shift(usize::MAX));
+        assert_eq!(selection.iter().collect::<Vec<_>>(), [0]);
+        assert_eq!(selection.len(), 1);
     }
 }

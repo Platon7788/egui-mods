@@ -2,6 +2,12 @@
 
 ## Не выпущено
 
+### Палитра шкал таблицы и дерева (2026-10-07)
+
+- `table_theme`: fill из accent, track из well, filled text через contrast_ink,
+  unfilled text из ink, unknown из muted, invalid из danger. Дерево использует
+  тот же TableTheme. Роли остаются настраиваемыми; MeterColors задаёт override.
+
 ### Рамка рабочей области окна (2026-10-07)
 
 - `widgets::window_theme` задаёт цвет внутренней рабочей области из `well`,

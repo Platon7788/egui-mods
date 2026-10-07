@@ -30,6 +30,10 @@
 use crate::api::TableRowCtx;
 use std::sync::{Arc, OnceLock};
 
+#[cfg(test)]
+#[path = "index_fifo_tests.rs"]
+mod fifo_tests;
+
 /// Ключ кэша индекса. `sort` — `(col, ascending)`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct IndexKey {
@@ -42,6 +46,13 @@ pub(crate) struct IndexKey {
     pub(crate) external: bool,
     /// Внешняя маска строк (сравнивается по указателю `Arc`).
     pub(crate) mask: Option<Arc<[bool]>>,
+    pub(crate) fifo_window: Option<crate::FifoWindow>,
+}
+
+fn valid_fifo<S: crate::TableSource + ?Sized>(rows: &S) -> Option<crate::FifoWindow> {
+    rows.fifo_window().filter(|window| {
+        rows.source_id() == Some(window.source_id) && window.checked_len() == Some(rows.len())
+    })
 }
 
 /// Та же ли маска: обе отсутствуют или один и тот же `Arc`.
@@ -74,6 +85,12 @@ pub(crate) enum ViewRepr {
     /// Явный список; `ascending` — индексы строго возрастают (нет
     /// сортировки), позиция ищется бинарным поиском.
     Mapped { idx: Vec<usize>, ascending: bool },
+    /// Абсолютные FIFO sequence; ушедший префикс убирается амортизированно.
+    Fifo {
+        sequences: Vec<u64>,
+        head: usize,
+        first: u64,
+    },
 }
 
 impl Default for ViewRepr {
@@ -87,6 +104,11 @@ impl ViewRepr {
         match self {
             Self::Identity(n) => ViewRef::Identity(*n),
             Self::Mapped { idx, ascending } => ViewRef::Mapped(idx, *ascending),
+            Self::Fifo {
+                sequences,
+                head,
+                first,
+            } => ViewRef::Fifo(&sequences[*head..], *first),
         }
     }
 }
@@ -97,6 +119,7 @@ impl ViewRepr {
 pub(crate) enum ViewRef<'a> {
     Identity(usize),
     Mapped(&'a [usize], bool),
+    Fifo(&'a [u64], u64),
 }
 
 impl ViewRef<'_> {
@@ -104,6 +127,7 @@ impl ViewRef<'_> {
         match self {
             Self::Identity(n) => n,
             Self::Mapped(v, _) => v.len(),
+            Self::Fifo(v, _) => v.len(),
         }
     }
 
@@ -112,6 +136,7 @@ impl ViewRef<'_> {
         match self {
             Self::Identity(n) => (display < n).then_some(display),
             Self::Mapped(v, _) => v.get(display).copied(),
+            Self::Fifo(v, first) => usize::try_from(v.get(display)?.checked_sub(first)?).ok(),
         }
     }
 
@@ -123,18 +148,25 @@ impl ViewRef<'_> {
             Self::Identity(n) => (src < n).then_some(src),
             Self::Mapped(v, true) => v.binary_search(&src).ok(),
             Self::Mapped(v, false) => v.iter().position(|&s| s == src),
+            Self::Fifo(v, first) => v
+                .binary_search(&first.checked_add(u64::try_from(src).ok()?)?)
+                .ok(),
         }
     }
 
     /// Порядок отображения совпадает с порядком источника.
     pub(crate) fn is_ascending(self) -> bool {
-        matches!(self, Self::Identity(_) | Self::Mapped(_, true))
+        matches!(
+            self,
+            Self::Identity(_) | Self::Mapped(_, true) | Self::Fifo(..)
+        )
     }
 
     pub(crate) fn iter(self) -> impl Iterator<Item = usize> {
         (0..self.len()).map(move |d| match self {
             Self::Identity(_) => d,
             Self::Mapped(v, _) => v[d],
+            Self::Fifo(v, first) => usize::try_from(v[d] - first).expect("validated FIFO window"),
         })
     }
 }
@@ -153,6 +185,8 @@ pub struct IndexCache {
     /// вернул его (паника в `TableRow::cell` у потребителя), следующий
     /// `ensure` обязан пересобрать, а не отдать пустоту.
     taken: bool,
+    /// Явная invalidation отличается от append-only изменения длины.
+    invalidated: bool,
     /// Лениво материализованный `0..n` — только для [`Self::view`] в
     /// identity-режиме. Виджет его не трогает. Однажды созданный,
     /// поддерживается инкрементально.
@@ -168,9 +202,9 @@ impl IndexCache {
     /// `sort_external` — сортировка по этой колонке «внешняя»: индекс
     /// остаётся в порядке источника.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn ensure<C: ?Sized, R: TableRowCtx<C>>(
+    pub(crate) fn ensure<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Sized>(
         &mut self,
-        rows: &[R],
+        rows: &S,
         ctx: &C,
         rows_version: u64,
         filter: &str,
@@ -179,20 +213,43 @@ impl IndexCache {
         mask: Option<&Arc<[bool]>>,
     ) -> ViewRef<'_> {
         let n = rows.len();
+        let fifo = valid_fifo(rows);
         let eff_sort = if sort_external { None } else { sort };
-        let key_matches = !self.taken
+        let key_matches = !self.invalidated
+            && !self.taken
             && self.key.rows_version == rows_version
             && self.key.filter == filter
             && self.key.sort == sort
             && self.key.external == sort_external;
+        // Callback может panic после частичного дописывания. Повторный
+        // ensure обязан rebuild; dirty снимается лишь после успешного кадра.
+        self.invalidated = true;
         let mask_same = same_mask(self.key.mask.as_ref(), mask);
+        if key_matches
+            && mask_same
+            && mask.is_none()
+            && eff_sort.is_none()
+            && let (Some(old), Some(new)) = (self.key.fifo_window, fifo)
+            && old.source_id == new.source_id
+            && old.content_revision == new.content_revision
+            && old.first_sequence <= new.first_sequence
+            && old.next_sequence <= new.next_sequence
+            && old != new
+        {
+            self.advance_fifo(rows, ctx, filter, old, new);
+            self.key.len = n;
+            self.key.fifo_window = fifo;
+            self.invalidated = false;
+            return self.repr.as_ref();
+        }
+        let key_matches = key_matches && self.key.fifo_window == fifo;
 
         if key_matches && (mask_same || self.extend_mask(rows, ctx, filter, mask)) {
             if self.key.len != n && !self.adjust_len(rows, ctx, filter, n) {
-                self.rebuild(rows, ctx, filter, eff_sort, mask.map(|m| &m[..]));
+                self.rebuild(rows, ctx, filter, eff_sort, mask.map(|m| &m[..]), fifo);
             }
         } else {
-            self.rebuild(rows, ctx, filter, eff_sort, mask.map(|m| &m[..]));
+            self.rebuild(rows, ctx, filter, eff_sort, mask.map(|m| &m[..]), fifo);
             self.key.rows_version = rows_version;
             if self.key.filter != filter {
                 self.key.filter.clear();
@@ -203,7 +260,51 @@ impl IndexCache {
             self.key.mask = mask.cloned();
         }
         self.key.len = n;
+        self.key.fifo_window = fifo;
+        self.invalidated = false;
         self.repr.as_ref()
+    }
+
+    /// Сохранившиеся строки не rebase: sequence хранится абсолютно.
+    fn advance_fifo<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Sized>(
+        &mut self,
+        rows: &S,
+        ctx: &C,
+        filter: &str,
+        old: crate::FifoWindow,
+        new: crate::FifoWindow,
+    ) {
+        self.identity_slice.take();
+        if filter.is_empty() {
+            self.set_identity(rows.len());
+        } else if let ViewRepr::Fifo {
+            sequences,
+            head,
+            first,
+        } = &mut self.repr
+        {
+            *head += sequences[*head..].partition_point(|&seq| seq < new.first_sequence);
+            *first = new.first_sequence;
+            // Только новый retained хвост: burst может вытеснить новые же строки.
+            let start = old.next_sequence.max(new.first_sequence);
+            for seq in start..new.next_sequence {
+                let index =
+                    usize::try_from(seq - new.first_sequence).expect("validated FIFO window");
+                if rows.get(index).expect("dense source").matches(ctx, filter) {
+                    sequences.push(seq);
+                }
+            }
+            if *head >= 1024 && *head >= sequences.len() / 2 {
+                let len = sequences.len() - *head;
+                sequences.copy_within(*head.., 0);
+                sequences.truncate(len);
+                *head = 0;
+            }
+        } else {
+            self.rebuild(rows, ctx, filter, None, None, Some(new));
+            return;
+        }
+        self.bump();
     }
 
     /// Маска сменилась «дописыванием»: старая — префикс новой, отображение
@@ -211,9 +312,9 @@ impl IndexCache {
     /// а строки `[старая длина маски, длина источника)` (раньше скрытые
     /// как «за концом маски») проверяются заново — O(Δ). Иначе `false` —
     /// нужен rebuild. При успехе ключ маски обновлён.
-    fn extend_mask<C: ?Sized, R: TableRowCtx<C>>(
+    fn extend_mask<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Sized>(
         &mut self,
-        rows: &[R],
+        rows: &S,
         ctx: &C,
         filter: &str,
         mask: Option<&Arc<[bool]>>,
@@ -235,9 +336,9 @@ impl IndexCache {
         // более новые добавит `adjust_len` по новой маске.
         let from = old.len().min(self.key.len).min(rows.len());
         let to = new.len().min(self.key.len).min(rows.len());
-        for (k, r) in rows[from..to].iter().enumerate() {
-            if passes(Some(new), from + k, r, ctx, filter) {
-                idx.push(from + k);
+        for (k, r) in rows.iter().enumerate().skip(from).take(to - from) {
+            if passes(Some(new), k, r, ctx, filter) {
+                idx.push(k);
             }
         }
         self.key.mask = Some(Arc::clone(new));
@@ -248,9 +349,9 @@ impl IndexCache {
     /// Streaming fast-path: сменилась только длина источника. Identity —
     /// O(1); фильтр/маска без сортировки — проверяем лишь дописанный хвост
     /// (или отрезаем ушедший). Под сортировкой — `false`, нужен rebuild.
-    fn adjust_len<C: ?Sized, R: TableRowCtx<C>>(
+    fn adjust_len<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Sized>(
         &mut self,
-        rows: &[R],
+        rows: &S,
         ctx: &C,
         filter: &str,
         n: usize,
@@ -269,9 +370,9 @@ impl IndexCache {
             } => {
                 if n > old {
                     let mask = self.key.mask.as_deref();
-                    for (k, r) in rows[old..].iter().enumerate() {
-                        if passes(mask, old + k, r, ctx, filter) {
-                            idx.push(old + k);
+                    for (k, r) in rows.iter().enumerate().skip(old) {
+                        if passes(mask, k, r, ctx, filter) {
+                            idx.push(k);
                         }
                     }
                 } else {
@@ -281,21 +382,50 @@ impl IndexCache {
             }
             ViewRepr::Mapped {
                 ascending: false, ..
-            } => return false,
+            }
+            | ViewRepr::Fifo { .. } => return false,
         }
         self.bump();
         true
     }
 
-    fn rebuild<C: ?Sized, R: TableRowCtx<C>>(
+    fn rebuild<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Sized>(
         &mut self,
-        rows: &[R],
+        rows: &S,
         ctx: &C,
         filter: &str,
         sort: Option<(usize, bool)>,
         mask: Option<&[bool]>,
+        fifo: Option<crate::FifoWindow>,
     ) {
         self.taken = false;
+        self.identity_slice.take();
+        if !filter.is_empty()
+            && sort.is_none()
+            && mask.is_none()
+            && let Some(window) = fifo
+        {
+            let mut sequences = match std::mem::take(&mut self.repr) {
+                ViewRepr::Fifo { sequences, .. } => sequences,
+                other => {
+                    self.repr = other;
+                    Vec::new()
+                }
+            };
+            sequences.clear();
+            for (i, row) in rows.iter().enumerate() {
+                if row.matches(ctx, filter) {
+                    sequences.push(window.first_sequence + i as u64);
+                }
+            }
+            self.repr = ViewRepr::Fifo {
+                sequences,
+                head: 0,
+                first: window.first_sequence,
+            };
+            self.bump();
+            return;
+        }
         if filter.is_empty() && sort.is_none() && mask.is_none() {
             self.set_identity(rows.len());
             self.bump();
@@ -303,7 +433,7 @@ impl IndexCache {
         }
         let mut idx = match std::mem::take(&mut self.repr) {
             ViewRepr::Mapped { idx, .. } => idx,
-            ViewRepr::Identity(_) => std::mem::take(&mut self.spare),
+            ViewRepr::Identity(_) | ViewRepr::Fifo { .. } => std::mem::take(&mut self.spare),
         };
         idx.clear();
         if filter.is_empty() && mask.is_none() {
@@ -323,8 +453,9 @@ impl IndexCache {
             // `TableRow::compare` — полный порядок: иначе `sort_by`
             // (Rust ≥ 1.81) вправе паниковать.
             idx.sort_by(|&a, &b| {
-                rows[a]
-                    .compare_dir(ctx, &rows[b], col, asc)
+                rows.get(a)
+                    .expect("dense source")
+                    .compare_dir(ctx, rows.get(b).expect("dense source"), col, asc)
                     .then_with(|| a.cmp(&b))
             });
         }
@@ -357,6 +488,14 @@ impl IndexCache {
         self.generation = self.generation.wrapping_add(1);
         #[cfg(test)]
         self.rebuilds.set(self.rebuilds.get() + 1);
+    }
+
+    /// Сохранить старый snapshot для якоря, но запретить его повторное использование.
+    pub(crate) fn invalidate(&mut self) {
+        self.invalidated = true;
+    }
+    pub(crate) fn is_invalidated(&self) -> bool {
+        self.invalidated
     }
 
     /// Вынуть отображение на кадр: виджету нужен `&mut TableState` рядом
@@ -397,6 +536,9 @@ impl IndexCache {
                 &v[..(*n).min(v.len())]
             }
             ViewRepr::Mapped { idx, .. } => idx,
+            ViewRepr::Fifo { .. } => self
+                .identity_slice
+                .get_or_init(|| self.repr.as_ref().iter().collect()),
         }
     }
 

@@ -23,6 +23,31 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 pub trait TreeNode {
     /// Записать текст ячейки в буфер (`out.clear()` в начале — обязательное).
     fn cell(&self, col: usize, out: &mut String);
+    /// Текст для paint/accessibility; полный cell остаётся для copy/editor.
+    /// Layout уже учитывает clipping, отступ дерева и ведущую текстуру.
+    fn cell_display(
+        &self,
+        col: usize,
+        _layout: &egui_vtable::CellTextLayout<'_>,
+        out: &mut String,
+    ) {
+        self.cell(col, out);
+    }
+    /// Диапазоны относятся к результату cell_display, не к полному cell.
+    /// При переопределении preview нужно согласовать и эти диапазоны.
+    fn cell_display_spans(
+        &self,
+        col: usize,
+        _layout: &egui_vtable::CellTextLayout<'_>,
+        out: &mut Vec<egui_vtable::CellTextSpan>,
+    ) {
+        self.cell_spans(col, out);
+    }
+
+    /// Цветовые spans UTF-8 текста; буфер обязательно очищается.
+    fn cell_spans(&self, _col: usize, out: &mut Vec<egui_vtable::CellTextSpan>) {
+        out.clear();
+    }
     /// Стиль строки (`bg`, `fg`, `weak`). `None` — оставляем настройки темы.
     fn row_style(&self) -> Option<egui_vtable::RowStyle> {
         None
@@ -69,6 +94,13 @@ pub trait TreeNode {
     fn hover_text(&self, _col: usize) -> Option<String> {
         None
     }
+    /// Дешёвый признак rich tooltip; не форматирует полный payload.
+    fn has_hover_ui(&self, _col: usize) -> bool {
+        false
+    }
+    /// Вызывается лишь внутри реально показанного tooltip, вне Context lock.
+    /// Payload/число элементов ограничивает реализация потребителя.
+    fn hover_ui(&self, _col: usize, _ui: &mut egui::Ui) {}
 
     /// Иконка-текстура ячейки — значок exe, миниатюра, аватар процесса.
     ///
@@ -145,6 +177,31 @@ pub trait TreeNode {
 pub trait TreeNodeCtx<C: ?Sized> {
     /// См. [`TreeNode::cell`].
     fn cell(&self, ctx: &C, col: usize, out: &mut String);
+    /// См. TreeNode::cell_display.
+    fn cell_display(
+        &self,
+        ctx: &C,
+        col: usize,
+        _layout: &egui_vtable::CellTextLayout<'_>,
+        out: &mut String,
+    ) {
+        self.cell(ctx, col, out);
+    }
+    /// См. TreeNode::cell_display_spans.
+    fn cell_display_spans(
+        &self,
+        ctx: &C,
+        col: usize,
+        _layout: &egui_vtable::CellTextLayout<'_>,
+        out: &mut Vec<egui_vtable::CellTextSpan>,
+    ) {
+        self.cell_spans(ctx, col, out);
+    }
+
+    /// Цветовые spans ячейки с контекстом.
+    fn cell_spans(&self, _ctx: &C, _col: usize, out: &mut Vec<egui_vtable::CellTextSpan>) {
+        out.clear();
+    }
     /// См. [`TreeNode::row_style`].
     fn row_style(&self, _ctx: &C) -> Option<egui_vtable::RowStyle> {
         None
@@ -178,6 +235,13 @@ pub trait TreeNodeCtx<C: ?Sized> {
     fn hover_text(&self, _ctx: &C, _col: usize) -> Option<String> {
         None
     }
+    /// См. TreeNode::has_hover_ui.
+    fn has_hover_ui(&self, _ctx: &C, _col: usize) -> bool {
+        false
+    }
+    /// См. TreeNode::hover_ui.
+    fn hover_ui(&self, _ctx: &C, _col: usize, _ui: &mut egui::Ui) {}
+
     /// См. [`TreeNode::cell_texture`].
     fn cell_texture(&self, _ctx: &C, _col: usize) -> Option<egui::TextureId> {
         None
@@ -222,6 +286,28 @@ impl<T: TreeNode> TreeNodeCtx<()> for T {
     fn cell(&self, _ctx: &(), col: usize, out: &mut String) {
         TreeNode::cell(self, col, out);
     }
+    fn cell_display(
+        &self,
+        _ctx: &(),
+        col: usize,
+        layout: &egui_vtable::CellTextLayout<'_>,
+        out: &mut String,
+    ) {
+        TreeNode::cell_display(self, col, layout, out);
+    }
+    fn cell_display_spans(
+        &self,
+        _ctx: &(),
+        col: usize,
+        layout: &egui_vtable::CellTextLayout<'_>,
+        out: &mut Vec<egui_vtable::CellTextSpan>,
+    ) {
+        TreeNode::cell_display_spans(self, col, layout, out);
+    }
+
+    fn cell_spans(&self, _ctx: &(), col: usize, out: &mut Vec<egui_vtable::CellTextSpan>) {
+        TreeNode::cell_spans(self, col, out);
+    }
     fn row_style(&self, _ctx: &()) -> Option<egui_vtable::RowStyle> {
         TreeNode::row_style(self)
     }
@@ -246,6 +332,13 @@ impl<T: TreeNode> TreeNodeCtx<()> for T {
     fn hover_text(&self, _ctx: &(), col: usize) -> Option<String> {
         TreeNode::hover_text(self, col)
     }
+    fn has_hover_ui(&self, _ctx: &(), col: usize) -> bool {
+        TreeNode::has_hover_ui(self, col)
+    }
+    fn hover_ui(&self, _ctx: &(), col: usize, ui: &mut egui::Ui) {
+        TreeNode::hover_ui(self, col, ui);
+    }
+
     fn cell_texture(&self, _ctx: &(), col: usize) -> Option<egui::TextureId> {
         TreeNode::cell_texture(self, col)
     }
@@ -308,6 +401,7 @@ impl NodeId {
 /// Узел арены: данные пользователя + связи + флаги раскрытия.
 #[derive(Clone, Debug)]
 pub struct Node<T> {
+    pub(crate) birth: u64,
     pub(crate) data: T,
     pub(crate) parent: Option<NodeId>,
     pub(crate) children: Vec<NodeId>,
@@ -340,6 +434,7 @@ impl<T> Node<T> {
 
     fn new(data: T, parent: Option<NodeId>) -> Self {
         Self {
+            birth: 0,
             data,
             parent,
             children: Vec::new(),
@@ -366,8 +461,15 @@ enum Slot<T> {
 /// Источник уникальных идентификаторов экземпляров арены.
 static NEXT_ARENA_ID: AtomicU64 = AtomicU64::new(1);
 
+fn allocate_arena_id(counter: &AtomicU64) -> Option<u64> {
+    counter
+        .try_update(AtomicOrdering::Relaxed, AtomicOrdering::Relaxed, |next| {
+            next.checked_add(1)
+        })
+        .ok()
+}
 fn fresh_arena_id() -> u64 {
-    NEXT_ARENA_ID.fetch_add(1, AtomicOrdering::Relaxed)
+    allocate_arena_id(&NEXT_ARENA_ID).expect("исчерпаны identity экземпляров дерева")
 }
 
 /// Арена узлов + корень.
@@ -378,6 +480,9 @@ pub struct TreeArena<T> {
     /// Растёт при каждой структурной правке: добавление, удаление,
     /// перенос, сортировка, смена раскрытия. Ключ кэша плоских строк.
     version: u64,
+    /// Версия данных для фильтра/сортировки, отдельно от структуры.
+    data_version: u64,
+    next_birth: u64,
     /// Число живых узлов — `len()` за O(1).
     live: usize,
     /// Уникальный идентификатор экземпляра (новый у `new`/`default` **и** у
@@ -393,6 +498,8 @@ impl<T> Default for TreeArena<T> {
             free_head: None,
             roots: Vec::new(),
             version: 0,
+            data_version: 0,
+            next_birth: 0,
             live: 0,
             instance: fresh_arena_id(),
         }
@@ -408,6 +515,8 @@ impl<T: Clone> Clone for TreeArena<T> {
             free_head: self.free_head,
             roots: self.roots.clone(),
             version: self.version,
+            data_version: self.data_version,
+            next_birth: self.next_birth,
             live: self.live,
             instance: fresh_arena_id(),
         }
@@ -456,6 +565,25 @@ impl<T> TreeArena<T> {
         self.instance
     }
 
+    /// Версия семантики данных (фильтр/сортировка).
+    #[must_use]
+    pub fn data_version(&self) -> u64 {
+        self.data_version
+    }
+
+    /// Сообщить об изменении данных через interior mutability.
+    pub fn invalidate_data(&mut self) {
+        self.data_version = self
+            .data_version
+            .checked_add(1)
+            .expect("исчерпана версия данных дерева");
+    }
+
+    /// Изменить данные живого узла, инвалидировав представление до callback.
+    pub fn update_data<R>(&mut self, id: NodeId, update: impl FnOnce(&mut T) -> R) -> Option<R> {
+        self.get_mut(id).map(|node| update(node.data_mut()))
+    }
+
     /// Корневые узлы (в порядке добавления).
     pub fn roots(&self) -> &[NodeId] {
         &self.roots
@@ -472,6 +600,15 @@ impl<T> TreeArena<T> {
 
     /// Мутабельный доступ к данным узла.
     pub fn get_mut(&mut self, id: NodeId) -> Option<&mut Node<T>> {
+        if !self.contains(id) {
+            return None;
+        }
+        self.invalidate_data();
+        self.raw_get_mut(id)
+    }
+
+    // Структурные операции сами изменяют version; не инвалидируем данные дважды.
+    fn raw_get_mut(&mut self, id: NodeId) -> Option<&mut Node<T>> {
         match self.slots.get_mut(id.index as usize) {
             Some(Slot::Occupied { generation, node }) if *generation == id.generation => Some(node),
             _ => None,
@@ -486,6 +623,7 @@ impl<T> TreeArena<T> {
 
     /// Добавить корневой узел.
     pub fn add_root(&mut self, data: T) -> NodeId {
+        self.check_structure_revision();
         let id = self.alloc(Node::new(data, None));
         self.roots.push(id);
         self.bump();
@@ -513,9 +651,10 @@ impl<T> TreeArena<T> {
         if let Some(p) = parent {
             self.get(p)?;
         }
+        self.check_structure_revision();
         let id = self.alloc(Node::new(data, parent));
         let list = match parent {
-            Some(p) => &mut self.get_mut(p)?.children,
+            Some(p) => &mut self.raw_get_mut(p)?.children,
             None => &mut self.roots,
         };
         list.insert(index.min(list.len()), id);
@@ -534,9 +673,10 @@ impl<T> TreeArena<T> {
         let Some(node) = self.get(id) else {
             return false;
         };
+        self.check_structure_revision();
         // Сначала — отвязать от родителя, ПОКА узел жив.
         let list = match node.parent {
-            Some(p) => self.get_mut(p).map(|n| &mut n.children),
+            Some(p) => self.raw_get_mut(p).map(|n| &mut n.children),
             None => Some(&mut self.roots),
         };
         if let Some(list) = list
@@ -561,6 +701,9 @@ impl<T> TreeArena<T> {
             let Some(node) = self.get(id) else {
                 continue; // мёртв или уже снесён как потомок
             };
+            if removed == 0 {
+                self.check_structure_revision();
+            }
             parents.push(node.parent);
             self.free_subtree(id);
             removed += 1;
@@ -572,7 +715,7 @@ impl<T> TreeArena<T> {
         parents.dedup();
         for p in parents {
             let mut list = match p {
-                Some(pid) => match self.get_mut(pid) {
+                Some(pid) => match self.raw_get_mut(pid) {
                     Some(n) => std::mem::take(&mut n.children),
                     None => continue, // родитель сам удалён в этой пачке
                 },
@@ -581,7 +724,7 @@ impl<T> TreeArena<T> {
             list.retain(|&c| self.get(c).is_some());
             match p {
                 Some(pid) => {
-                    if let Some(n) = self.get_mut(pid) {
+                    if let Some(n) = self.raw_get_mut(pid) {
                         n.children = list;
                     }
                 }
@@ -595,6 +738,7 @@ impl<T> TreeArena<T> {
     /// Удалить все узлы. Слоты остаются в арене свободными с прежними
     /// поколениями — старые `NodeId` не оживут на новых узлах. O(слотов).
     pub fn clear(&mut self) {
+        self.check_structure_revision();
         for i in 0..self.slots.len() {
             if let Slot::Occupied { generation, .. } = self.slots[i] {
                 self.free_slot(NodeId {
@@ -627,6 +771,8 @@ impl<T> TreeArena<T> {
         if !self.can_move_under(id, new_parent) {
             return false;
         }
+        self.check_structure_revision();
+        self.stamp_promoted_root(id, new_parent);
         self.detach(id);
         self.attach(id, new_parent, index);
         true
@@ -654,6 +800,8 @@ impl<T> TreeArena<T> {
         if !self.can_move_under(id, parent) {
             return false;
         }
+        self.check_structure_revision();
+        self.stamp_promoted_root(id, parent);
         self.detach(id);
         let index = match pos {
             DropPosition::Into => usize::MAX,
@@ -696,7 +844,7 @@ impl<T> TreeArena<T> {
             return;
         };
         let old_list = match old_parent {
-            Some(p) => self.get_mut(p).map(|n| &mut n.children),
+            Some(p) => self.raw_get_mut(p).map(|n| &mut n.children),
             None => Some(&mut self.roots),
         };
         if let Some(list) = old_list
@@ -710,13 +858,13 @@ impl<T> TreeArena<T> {
     /// корней) и сменить ему родителя; бамп версии.
     fn attach(&mut self, id: NodeId, parent: Option<NodeId>, index: usize) {
         let list = match parent {
-            Some(np) => self.get_mut(np).map(|n| &mut n.children),
+            Some(np) => self.raw_get_mut(np).map(|n| &mut n.children),
             None => Some(&mut self.roots),
         };
         if let Some(list) = list {
             list.insert(index.min(list.len()), id);
         }
-        if let Some(n) = self.get_mut(id) {
+        if let Some(n) = self.raw_get_mut(id) {
             n.parent = parent;
         }
         self.bump();
@@ -733,19 +881,22 @@ impl<T> TreeArena<T> {
         mut cmp: impl FnMut(&T, &T) -> Ordering,
     ) -> bool {
         let mut list = match parent {
-            Some(p) => match self.get_mut(p) {
-                Some(n) => std::mem::take(&mut n.children),
+            Some(p) => match self.get(p) {
+                Some(n) => n.children.clone(),
                 None => return false,
             },
-            None => std::mem::take(&mut self.roots),
+            None => self.roots.clone(),
         };
+        self.check_structure_revision();
+        // Публикация только после успешного comparator: unwind сохраняет
+        // достижимость, порядок и версию исходной арены.
         list.sort_by(|&a, &b| match (self.get(a), self.get(b)) {
             (Some(x), Some(y)) => cmp(&x.data, &y.data),
             _ => Ordering::Equal,
         });
         match parent {
             Some(p) => {
-                if let Some(n) = self.get_mut(p) {
+                if let Some(n) = self.raw_get_mut(p) {
                     n.children = list;
                 }
             }
@@ -758,7 +909,9 @@ impl<T> TreeArena<T> {
     /// Переключить развёрнутость узла. Возвращает новое значение.
     #[must_use = "None — id мёртв; ничего не переключено"]
     pub fn toggle_expand(&mut self, id: NodeId) -> Option<bool> {
-        let n = self.get_mut(id)?;
+        self.get(id)?;
+        self.check_structure_revision();
+        let n = self.raw_get_mut(id).expect("живой узел");
         n.expanded = !n.expanded;
         let v = n.expanded;
         self.bump();
@@ -768,11 +921,12 @@ impl<T> TreeArena<T> {
     /// Программно задать флаг развёрнутости.
     #[must_use = "false — id мёртв; ничего не изменено"]
     pub fn set_expanded(&mut self, id: NodeId, expanded: bool) -> bool {
-        let Some(n) = self.get_mut(id) else {
+        let Some(n) = self.get(id) else {
             return false;
         };
         if n.expanded != expanded {
-            n.expanded = expanded;
+            self.check_structure_revision();
+            self.raw_get_mut(id).expect("живой узел").expanded = expanded;
             self.bump();
         }
         true
@@ -784,11 +938,12 @@ impl<T> TreeArena<T> {
     /// Треугольник рисуется при `expandable || !children.is_empty()`.
     #[must_use = "false — id мёртв; ничего не изменено"]
     pub fn set_expandable(&mut self, id: NodeId, expandable: bool) -> bool {
-        let Some(n) = self.get_mut(id) else {
+        let Some(n) = self.get(id) else {
             return false;
         };
         if n.expandable != expandable {
-            n.expandable = expandable;
+            self.check_structure_revision();
+            self.raw_get_mut(id).expect("живой узел").expandable = expandable;
             self.bump();
         }
         true
@@ -824,11 +979,85 @@ impl<T> TreeArena<T> {
 
     // ─── Внутренние ─────────────────────────────────────────────────
 
-    fn bump(&mut self) {
-        self.version = self.version.wrapping_add(1);
+    /// Retention передаёт предварительно проверенные целые roots. Данные
+    /// отделяются без пользовательского Drop до публикации новой структуры.
+    pub(crate) fn detach_retention(&mut self, roots: &[NodeId], removed: &[NodeId]) -> Vec<T> {
+        if removed.is_empty() {
+            return Vec::new();
+        }
+        self.check_structure_revision();
+        let mut retired = Vec::with_capacity(removed.len());
+        let roots: std::collections::HashSet<_, foldhash::fast::RandomState> =
+            roots.iter().copied().collect();
+        self.roots.retain(|id| !roots.contains(id));
+        for &id in removed {
+            let slot = &mut self.slots[id.index as usize];
+            let generation = match slot {
+                Slot::Occupied { generation, .. } => *generation,
+                Slot::Free { .. } => unreachable!("validated retention subtree"),
+            };
+            let reusable = generation != NonZeroU32::MAX;
+            let old = std::mem::replace(
+                slot,
+                Slot::Free {
+                    generation,
+                    next_free: if reusable { self.free_head } else { None },
+                },
+            );
+            if let Slot::Occupied { node, .. } = old {
+                retired.push(node.data);
+            }
+            if reusable {
+                self.free_head = Some(id.index);
+            }
+            self.live -= 1;
+        }
+        self.bump();
+        retired
     }
 
-    fn alloc(&mut self, node: Node<T>) -> NodeId {
+    pub(crate) fn birth_room(&self, incoming: usize) -> bool {
+        u64::try_from(incoming)
+            .ok()
+            .and_then(|n| self.next_birth.checked_add(n))
+            .is_some()
+    }
+
+    // Новое появление ребёнка среди roots — новое FIFO admission. Перестановка
+    // уже существующих roots и сортировка не меняют их возраст.
+    fn stamp_promoted_root(&mut self, id: NodeId, parent: Option<NodeId>) {
+        if parent.is_none() && self.get(id).is_some_and(|node| node.parent.is_some()) {
+            let birth = self
+                .next_birth
+                .checked_add(1)
+                .expect("исчерпана последовательность узлов");
+            self.next_birth = birth;
+            self.raw_get_mut(id).expect("validated move").birth = birth;
+        }
+    }
+
+    pub(crate) fn revision_room(&self, required: usize) -> bool {
+        u64::try_from(required)
+            .ok()
+            .and_then(|n| self.version.checked_add(n))
+            .is_some()
+    }
+    fn check_structure_revision(&self) {
+        assert!(self.revision_room(1), "исчерпана структурная версия дерева");
+    }
+    fn bump(&mut self) {
+        self.version = self
+            .version
+            .checked_add(1)
+            .expect("исчерпана структурная версия дерева");
+    }
+
+    fn alloc(&mut self, mut node: Node<T>) -> NodeId {
+        self.next_birth = self
+            .next_birth
+            .checked_add(1)
+            .expect("исчерпана последовательность узлов");
+        node.birth = self.next_birth;
         self.live += 1;
         if let Some(idx) = self.free_head
             && let Some(Slot::Free {
@@ -911,6 +1140,113 @@ impl<T> TreeArena<T> {
             }
         }
         new_id
+    }
+}
+
+#[cfg(test)]
+mod retention_sequence_tests {
+    #[test]
+    fn local_arena_identity_counter_never_wraps_or_duplicates() {
+        let counter = std::sync::atomic::AtomicU64::new(u64::MAX - 1);
+        assert_eq!(super::allocate_arena_id(&counter), Some(u64::MAX - 1));
+        assert_eq!(super::allocate_arena_id(&counter), None);
+        assert_eq!(super::allocate_arena_id(&counter), None);
+        assert_eq!(counter.load(std::sync::atomic::Ordering::Relaxed), u64::MAX);
+    }
+
+    #[test]
+    fn structural_exhaustion_is_checked_before_every_mutation() {
+        type Operation = fn(&mut super::TreeArena<u32>, super::NodeId, super::NodeId);
+        let operations: &[Operation] = &[
+            |a, _, _| {
+                a.add_root(3);
+            },
+            |a, x, _| {
+                let _ = a.add_child(x, 3);
+            },
+            |a, x, _| {
+                let _ = a.remove(x);
+            },
+            |a, x, _| {
+                a.remove_many([x]);
+            },
+            |a, _, _| {
+                a.clear();
+            },
+            |a, _, y| {
+                let _ = a.reparent(y, None);
+            },
+            |a, x, y| {
+                let _ = a.move_node(y, x, egui_vtable::DropPosition::After);
+            },
+            |a, _, _| {
+                a.sort_children(None, Ord::cmp);
+            },
+            |a, x, _| {
+                let _ = a.toggle_expand(x);
+            },
+            |a, x, _| {
+                let _ = a.set_expanded(x, true);
+            },
+            |a, x, _| {
+                let _ = a.set_expandable(x, true);
+            },
+        ];
+        for operation in operations {
+            let mut arena = super::TreeArena::new();
+            let root = arena.add_root(1);
+            let child = arena.add_child(root, 2).unwrap();
+            arena.version = u64::MAX;
+            let birth = arena.next_birth;
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                operation(&mut arena, root, child)
+            }));
+            assert!(result.is_err());
+            assert_eq!(arena.version(), u64::MAX);
+            assert_eq!(arena.next_birth, birth);
+            assert_eq!(arena.len(), 2);
+            assert_eq!(arena.roots(), [root]);
+            assert_eq!(arena.get(root).unwrap().children(), [child]);
+            assert!(!arena.get(root).unwrap().expanded());
+            assert!(!arena.get(child).unwrap().expandable());
+        }
+    }
+
+    #[test]
+    fn batch_revision_preflight_retains_incoming_and_existing_roots() {
+        let mut arena = super::TreeArena::new();
+        let root = arena.add_root(1u32);
+        arena.version = u64::MAX - 1;
+        let error = crate::TreeRetention::with_capacity(1)
+            .admit_root(&mut arena, crate::TreeSubtree::new(2), &[])
+            .unwrap_err();
+        assert_eq!(error.reason, crate::TreeRetentionError::RevisionExhausted);
+        assert_eq!(error.incoming.len(), 1);
+        assert_eq!(arena.roots(), [root]);
+        assert_eq!(arena.version(), u64::MAX - 1);
+        arena.version = u64::MAX;
+        assert_eq!(
+            crate::TreeRetention::with_capacity(0)
+                .enforce_capacity(&mut arena, &[])
+                .unwrap_err(),
+            crate::TreeRetentionError::RevisionExhausted
+        );
+        assert!(arena.contains(root));
+    }
+
+    #[test]
+    fn admission_exhaustion_refuses_before_victims_or_source_change() {
+        let mut arena = super::TreeArena::new();
+        let root = arena.add_root(1u32);
+        arena.next_birth = u64::MAX;
+        let version = arena.version();
+        let error = crate::TreeRetention::with_capacity(1)
+            .admit_root(&mut arena, crate::TreeSubtree::new(2u32), &[])
+            .unwrap_err();
+        assert_eq!(error.reason, crate::TreeRetentionError::SequenceExhausted);
+        assert_eq!(error.incoming.len(), 1);
+        assert_eq!(arena.roots(), [root]);
+        assert_eq!(arena.version(), version);
     }
 }
 
@@ -1149,5 +1485,70 @@ mod tests {
         assert!(a.get(r).unwrap().expandable());
         let _ = a.add_child(r, s("c")).unwrap();
         assert!(a.get(r).unwrap().expandable());
+    }
+}
+
+#[cfg(test)]
+mod mutation_contract_tests {
+    use super::*;
+    #[test]
+    fn mutable_data_revision_is_separate_and_dead_access_is_noop() {
+        let mut a = TreeArena::new();
+        let n = a.add_root(1);
+        let structural = a.version();
+        let semantic = a.data_version();
+        assert_eq!(
+            a.update_data(n, |v| {
+                *v = 2;
+                *v
+            }),
+            Some(2)
+        );
+        assert_eq!(a.get(n).unwrap().data(), &2);
+        assert_eq!(a.version(), structural);
+        assert!(a.data_version() > semantic);
+        assert!(a.remove(n));
+        let semantic = a.data_version();
+        assert!(a.get_mut(n).is_none());
+        assert_eq!(a.data_version(), semantic);
+    }
+    #[test]
+    fn comparator_unwind_preserves_roots_and_children() {
+        for children in [false, true] {
+            let mut a = TreeArena::new();
+            let p = a.add_root(0);
+            let x = if children {
+                a.add_child(p, 2).unwrap()
+            } else {
+                a.add_root(2)
+            };
+            let y = if children {
+                a.add_child(p, 1).unwrap()
+            } else {
+                a.add_root(1)
+            };
+            let parent = children.then_some(p);
+            let before = if children {
+                a.get(p).unwrap().children().to_vec()
+            } else {
+                a.roots().to_vec()
+            };
+            let version = a.version();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                a.sort_children(parent, |_, _| panic!("comparator"));
+            }));
+            assert!(result.is_err());
+            assert_eq!(a.version(), version);
+            assert_eq!(
+                if children {
+                    a.get(p).unwrap().children()
+                } else {
+                    a.roots()
+                },
+                before
+            );
+            assert!(a.contains(x) && a.contains(y));
+            assert_eq!(a.len(), 3);
+        }
     }
 }

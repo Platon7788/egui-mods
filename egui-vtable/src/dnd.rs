@@ -199,6 +199,8 @@ pub struct DropProbe {
 #[doc(hidden)]
 #[derive(Clone, Debug)]
 pub struct DropFrame {
+    /// Авторитетная координата release либо текущая координата preview.
+    pub pointer: Pos2,
     /// В этом кадре отпущена кнопка (сброс).
     pub released: bool,
     /// Строка под указателем (`None` — пустое место под строками).
@@ -224,17 +226,42 @@ pub fn probe_drop(
     n: usize,
 ) -> Option<DropFrame> {
     let payload = DragAndDrop::payload::<RowDragPayload>(ui.ctx())?;
-    let p = ui
-        .rect_contains_pointer(body)
-        .then(|| ui.input(|i| i.pointer.hover_pos()))
-        .flatten()?;
-    let released = ui.input(|i| i.pointer.any_released());
+    // Release Event.pos авторитетен: более поздний hover не меняет адрес drop.
+    let (release, other_release, hover, focused) = ui.input(|i| {
+        let first = i.events.iter().find_map(|e| match e {
+            egui::Event::PointerButton {
+                pos,
+                button,
+                pressed: false,
+                ..
+            } => Some((*button, *pos)),
+            _ => None,
+        });
+        let release = first
+            .filter(|(button, _)| *button == egui::PointerButton::Primary)
+            .map(|(_, pos)| pos);
+        let other = first.is_some_and(|(button, _)| button != egui::PointerButton::Primary);
+        (release, other, i.pointer.hover_pos(), i.focused)
+    });
+    // egui убирает payload на любой release в end_pass; secondary — отмена,
+    // а не ложный primary drop или обещание продолжения следующего кадра.
+    if !focused || other_release {
+        return None;
+    }
+    let p = release.or(hover)?;
+    if !body.contains(p)
+        || !ui.clip_rect().contains(p)
+        || ui.ctx().layer_id_at(p) != Some(ui.layer_id())
+    {
+        return None;
+    }
+    let released = release.is_some();
     let mut probe = None;
     if row_h > 0.0 {
         // От `origin` — малые f32 при любом числе строк (как в цикле строк).
         let k = ((p.y - body.top() + scroll_y) / row_h).floor();
         if k >= 0.0 {
-            let display = origin + k as usize;
+            let display = origin.saturating_add(k as usize);
             if display < n {
                 let y0 = body.top() + k * row_h - scroll_y;
                 let rect = Rect::from_min_max(
@@ -256,6 +283,7 @@ pub fn probe_drop(
         body.right_bottom(),
     );
     Some(DropFrame {
+        pointer: p,
         released,
         probe,
         empty,
@@ -471,7 +499,7 @@ pub fn autoscroll(
     scroll_row: &mut f64,
     max_scroll_row: f64,
 ) -> bool {
-    if !ui.input(|i| i.pointer.any_down())
+    if !primary_hold(ui)
         || !ui.rect_contains_pointer(body)
         || !DragAndDrop::has_payload_of_type::<RowDragPayload>(ui.ctx())
     {
@@ -499,10 +527,18 @@ pub fn autoscroll(
     if at_limit {
         return false;
     }
-    let dt = f64::from(ui.input(|i| i.stable_dt)).clamp(0.0, 0.1);
+    let dt = f64::from(egui_mods_core::sanitize::finite_or(
+        ui.input(|i| i.stable_dt),
+        0.0,
+    ))
+    .clamp(0.0, 0.1);
     let t = f64::from(depth.clamp(0.0, 1.0));
     let speed = AUTOSCROLL_MIN_RPS + (AUTOSCROLL_MAX_RPS - AUTOSCROLL_MIN_RPS) * t;
+    let before = *scroll_row;
     *scroll_row = (*scroll_row + dir * speed * dt).clamp(0.0, max_scroll_row);
+    if *scroll_row == before {
+        return false;
+    }
     ui.ctx().request_repaint();
     true
 }
@@ -514,12 +550,35 @@ pub fn own_payload(ui: &Ui, id: Id) -> Option<Arc<RowDragPayload>> {
     DragAndDrop::payload::<RowDragPayload>(ui.ctx()).filter(|p| p.source == id)
 }
 
+/// Secondary release/focus loss отменяют общий primary payload до autoscroll.
+fn primary_hold(ui: &Ui) -> bool {
+    let (focused, down, first) = ui.input(|i| {
+        (
+            i.focused,
+            i.pointer.primary_down(),
+            i.events.iter().find_map(|e| match e {
+                egui::Event::PointerButton {
+                    button,
+                    pressed: false,
+                    ..
+                } => Some(*button),
+                _ => None,
+            }),
+        )
+    });
+    let cancelled = !focused || first.is_some_and(|button| button != egui::PointerButton::Primary);
+    if cancelled && DragAndDrop::has_payload_of_type::<RowDragPayload>(ui.ctx()) {
+        DragAndDrop::clear_payload(ui.ctx());
+    }
+    focused && down && first.is_none()
+}
+
 /// Идёт ли перетаскивание, начатое виджетом `id`: его payload и зажатая
 /// кнопка.
 #[doc(hidden)]
 #[must_use]
 pub fn own_drag_active(ui: &Ui, id: Id) -> bool {
-    ui.input(|i| i.pointer.any_down()) && own_payload(ui, id).is_some()
+    primary_hold(ui) && own_payload(ui, id).is_some()
 }
 
 /// Началось ли перетаскивание строки `row_rect`: egui перевёл ответ в
@@ -530,6 +589,7 @@ pub fn own_drag_active(ui: &Ui, id: Id) -> bool {
 #[must_use]
 pub fn row_drag_started(ui: &Ui, resp: &egui::Response, row_rect: Rect) -> bool {
     resp.drag_started()
+        && primary_hold(ui)
         && ui.input(|i| {
             i.pointer.primary_down()
                 && i.pointer

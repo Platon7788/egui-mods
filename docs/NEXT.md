@@ -47,6 +47,13 @@ clipboard policy/budgets/lifecycle, visible geometry и unsigned cache/anchors.
 [отчет повторного аудита](../egui-listing/docs/RE-AUDIT-2026-10-07.md).
 Native multi-DPI/IME/screen reader QA и consumer event adoption остаются.
 
+При модернизации table/tree обнаружен отдельный integration пробел listing:
+`input::pressed` проверяет только `consume_shortcut`, а egui-winit 0.36.2
+заменяет Ctrl+C (включая Shift) на `Event::Copy` и не публикует `Key::C`.
+До следующего native acceptance нужно согласовать semantic Copy с настраиваемым
+`KeyMap`, copy-as и ownership редактора; raw-Key headless тест этого не проверяет.
+В table/tree semantic Copy уже исправлен в текущей модернизации.
+
 ## egui-window: модернизация после аудита (2026-10-07)
 
 Исходные замечания — [аудит](../egui-window/docs/AUDIT-2026-10-07.md).
@@ -61,6 +68,21 @@ close/reopen, viewport isolation, font inputs и узкий header. Добавл
 старого неполного пути. Измерения и границы результата сохранены в отчете.
 Native multi-DPI/IME/accessibility и измерения consumer renderer остаются
 отдельным этапом; headless проверка их не заменяет.
+
+## egui-vtable / egui-vtree: модернизация (2026-10-07)
+
+Исходный [совместный аудит](../egui-vtable/docs/AUDIT-2026-10-07.md) сохранён
+как baseline. Текущие исправления и ограничения —
+[отчёт модернизации](../egui-vtable/docs/MODERNIZATION-2026-10-07.md),
+[миграция](../egui-vtable/docs/MIGRATION.md) и обязательный для этой сессии
+[потоковый план S01–S09](../egui-vtable/docs/STREAMING-PLAN-2026-10-07.md).
+Добавлены Meter/colored spans/rounded frames, bulk selection/copy/recovery,
+borrowed FIFO source, bounded reactive ingress и opt-in whole-root retention.
+Корректность/consumer gate и 41 валидный измерительный run записаны в отчёт;
+основной packet stress выполнен на одном источнике (22k/100k), без 100 вкладок.
+Фактическая поставка отмечена в checks.delivery. CPU регрессии коротких сцен
+и стоимость полной сортировки сохранены в выводах.
+Native DPI/IME/GPU/screen-reader QA остаётся отдельной проверкой потребителя.
 
 ## Профайлер (главная незавершённая работа)
 

@@ -1,0 +1,529 @@
+[
+  {
+    "stem": "vtable-vtree-bench-ui-final-ordinary-0-try1",
+    "label": "ui-final-ordinary-0-try1",
+    "scene": "unfocused-table-short",
+    "domain": "both",
+    "kind": "ordinary",
+    "files": [
+      "vtable-vtree-bench-ui-final-ordinary-0-try1-metadata.json",
+      "vtable-vtree-bench-ui-final-ordinary-0-try1-control.csv",
+      "vtable-vtree-bench-ui-final-ordinary-0-try1-paired.csv"
+    ],
+    "analysis": "vtable-vtree-bench-ui-final-ordinary-0-try1-analysis.json"
+  },
+  {
+    "stem": "vtable-vtree-bench-ui-final-ordinary-1-try1",
+    "label": "ui-final-ordinary-1-try1",
+    "scene": "unfocused-table-long",
+    "domain": "both",
+    "kind": "ordinary",
+    "files": [
+      "vtable-vtree-bench-ui-final-ordinary-1-try1-metadata.json",
+      "vtable-vtree-bench-ui-final-ordinary-1-try1-control.csv",
+      "vtable-vtree-bench-ui-final-ordinary-1-try1-paired.csv"
+    ],
+    "analysis": "vtable-vtree-bench-ui-final-ordinary-1-try1-analysis.json"
+  },
+  {
+    "stem": "vtable-vtree-bench-ui-final-ordinary-2-try1",
+    "label": "ui-final-ordinary-2-try1",
+    "scene": "unfocused-table-filtered-sort",
+    "domain": "both",
+    "kind": "ordinary",
+    "files": [
+      "vtable-vtree-bench-ui-final-ordinary-2-try1-metadata.json",
+      "vtable-vtree-bench-ui-final-ordinary-2-try1-control.csv",
+      "vtable-vtree-bench-ui-final-ordinary-2-try1-paired.csv"
+    ],
+    "analysis": "vtable-vtree-bench-ui-final-ordinary-2-try1-analysis.json"
+  },
+  {
+    "stem": "vtable-vtree-bench-ui-final-ordinary-3-try1",
+    "label": "ui-final-ordinary-3-try1",
+    "scene": "unfocused-tree-short",
+    "domain": "both",
+    "kind": "ordinary",
+    "files": [
+      "vtable-vtree-bench-ui-final-ordinary-3-try1-metadata.json",
+      "vtable-vtree-bench-ui-final-ordinary-3-try1-control.csv",
+      "vtable-vtree-bench-ui-final-ordinary-3-try1-paired.csv"
+    ],
+    "analysis": "vtable-vtree-bench-ui-final-ordinary-3-try1-analysis.json"
+  },
+  {
+    "stem": "vtable-vtree-bench-ui-final-ordinary-4-try1",
+    "label": "ui-final-ordinary-4-try1",
+    "scene": "unfocused-tree-long",
+    "domain": "both",
+    "kind": "ordinary",
+    "files": [
+      "vtable-vtree-bench-ui-final-ordinary-4-try1-metadata.json",
+      "vtable-vtree-bench-ui-final-ordinary-4-try1-control.csv",
+      "vtable-vtree-bench-ui-final-ordinary-4-try1-paired.csv"
+    ],
+    "analysis": "vtable-vtree-bench-ui-final-ordinary-4-try1-analysis.json"
+  },
+  {
+    "stem": "vtable-vtree-bench-ui-final-ordinary-5-try1",
+    "label": "ui-final-ordinary-5-try1",
+    "scene": "unfocused-tree-filtered-sort",
+    "domain": "both",
+    "kind": "ordinary",
+    "files": [
+      "vtable-vtree-bench-ui-final-ordinary-5-try1-metadata.json",
+      "vtable-vtree-bench-ui-final-ordinary-5-try1-control.csv",
+      "vtable-vtree-bench-ui-final-ordinary-5-try1-paired.csv"
+    ],
+    "analysis": "vtable-vtree-bench-ui-final-ordinary-5-try1-analysis.json"
+  },
+  {
+    "stem": "vtable-vtree-bench-ui-final-ordinary-6-try1",
+    "label": "ui-final-ordinary-6-try1",
+    "scene": "focused-table-short",
+    "domain": "both",
+    "kind": "ordinary",
+    "files": [
+      "vtable-vtree-bench-ui-final-ordinary-6-try1-metadata.json",
+      "vtable-vtree-bench-ui-final-ordinary-6-try1-control.csv",
+      "vtable-vtree-bench-ui-final-ordinary-6-try1-paired.csv"
+    ],
+    "analysis": "vtable-vtree-bench-ui-final-ordinary-6-try1-analysis.json"
+  },
+  {
+    "stem": "vtable-vtree-bench-ui-final-ordinary-7-try1",
+    "label": "ui-final-ordinary-7-try1",
+    "scene": "focused-table-long",
+    "domain": "both",
+    "kind": "ordinary",
+    "files": [
+      "vtable-vtree-bench-ui-final-ordinary-7-try1-metadata.json",
+      "vtable-vtree-bench-ui-final-ordinary-7-try1-control.csv",
+      "vtable-vtree-bench-ui-final-ordinary-7-try1-paired.csv"
+    ],
+    "analysis": "vtable-vtree-bench-ui-final-ordinary-7-try1-analysis.json"
+  },
+  {
+    "stem": "vtable-vtree-bench-ui-final-ordinary-8-try1",
+    "label": "ui-final-ordinary-8-try1",
+    "scene": "focused-table-filtered-sort",
+    "domain": "both",
+    "kind": "ordinary",
+    "files": [
+      "vtable-vtree-bench-ui-final-ordinary-8-try1-metadata.json",
+      "vtable-vtree-bench-ui-final-ordinary-8-try1-control.csv",
+      "vtable-vtree-bench-ui-final-ordinary-8-try1-paired.csv"
+    ],
+    "analysis": "vtable-vtree-bench-ui-final-ordinary-8-try1-analysis.json"
+  },
+  {
+    "stem": "vtable-vtree-bench-ui-final-ordinary-9-try1",
+    "label": "ui-final-ordinary-9-try1",
+    "scene": "focused-tree-short",
+    "domain": "both",
+    "kind": "ordinary",
+    "files": [
+      "vtable-vtree-bench-ui-final-ordinary-9-try1-metadata.json",
+      "vtable-vtree-bench-ui-final-ordinary-9-try1-control.csv",
+      "vtable-vtree-bench-ui-final-ordinary-9-try1-paired.csv"
+    ],
+    "analysis": "vtable-vtree-bench-ui-final-ordinary-9-try1-analysis.json"
+  },
+  {
+    "stem": "vtable-vtree-bench-ui-final-ordinary-10-try1",
+    "label": "ui-final-ordinary-10-try1",
+    "scene": "focused-tree-long",
+    "domain": "both",
+    "kind": "ordinary",
+    "files": [
+      "vtable-vtree-bench-ui-final-ordinary-10-try1-metadata.json",
+      "vtable-vtree-bench-ui-final-ordinary-10-try1-control.csv",
+      "vtable-vtree-bench-ui-final-ordinary-10-try1-paired.csv"
+    ],
+    "analysis": "vtable-vtree-bench-ui-final-ordinary-10-try1-analysis.json"
+  },
+  {
+    "stem": "vtable-vtree-bench-ui-final-ordinary-11-try1",
+    "label": "ui-final-ordinary-11-try1",
+    "scene": "focused-tree-filtered-sort",
+    "domain": "both",
+    "kind": "ordinary",
+    "files": [
+      "vtable-vtree-bench-ui-final-ordinary-11-try1-metadata.json",
+      "vtable-vtree-bench-ui-final-ordinary-11-try1-control.csv",
+      "vtable-vtree-bench-ui-final-ordinary-11-try1-paired.csv"
+    ],
+    "analysis": "vtable-vtree-bench-ui-final-ordinary-11-try1-analysis.json"
+  },
+  {
+    "stem": "vtable-vtree-ui-final-ingress-12-try1",
+    "label": "ui-final-ingress-12-try1",
+    "scene": "all",
+    "domain": "table",
+    "kind": "ingress",
+    "files": [
+      "vtable-vtree-ui-final-ingress-12-try1-metadata.json",
+      "vtable-vtree-ui-final-ingress-12-try1.csv",
+      "vtable-vtree-ui-final-ingress-12-try1.stderr"
+    ]
+  },
+  {
+    "stem": "vtable-vtree-ui-final-memory-13-try1-table",
+    "label": "ui-final-memory-13-try1",
+    "scene": "all",
+    "domain": "table",
+    "kind": "memory",
+    "files": [
+      "vtable-vtree-ui-final-memory-13-try1-table-metadata.json",
+      "vtable-vtree-ui-final-memory-13-try1-table.csv",
+      "vtable-vtree-ui-final-memory-13-try1-table.stderr"
+    ]
+  },
+  {
+    "stem": "vtable-vtree-ui-final-memory-14-try1-tree",
+    "label": "ui-final-memory-14-try1",
+    "scene": "all",
+    "domain": "tree",
+    "kind": "memory",
+    "files": [
+      "vtable-vtree-ui-final-memory-14-try1-tree-metadata.json",
+      "vtable-vtree-ui-final-memory-14-try1-tree.csv",
+      "vtable-vtree-ui-final-memory-14-try1-tree.stderr"
+    ]
+  },
+  {
+    "stem": "vtable-vtree-ui-final-stream-15-try1",
+    "label": "ui-final-stream-15-try1",
+    "scene": "c100000-b1667-unfocused-short",
+    "domain": "table",
+    "kind": "stream",
+    "files": [
+      "vtable-vtree-ui-final-stream-15-try1-metadata.json",
+      "vtable-vtree-ui-final-stream-15-try1-control.csv",
+      "vtable-vtree-ui-final-stream-15-try1-paired.csv"
+    ],
+    "analysis": "vtable-vtree-ui-final-stream-15-try1-analysis.json"
+  },
+  {
+    "stem": "vtable-vtree-ui-final-stream-16-try2",
+    "label": "ui-final-stream-16-try2",
+    "scene": "c100000-b1667-focused-short",
+    "domain": "table",
+    "kind": "stream",
+    "files": [
+      "vtable-vtree-ui-final-stream-16-try2-metadata.json",
+      "vtable-vtree-ui-final-stream-16-try2-control.csv",
+      "vtable-vtree-ui-final-stream-16-try2-paired.csv"
+    ],
+    "analysis": "vtable-vtree-ui-final-stream-16-try2-analysis.json"
+  },
+  {
+    "stem": "vtable-vtree-ui-final-stream-17-try1",
+    "label": "ui-final-stream-17-try1",
+    "scene": "c100000-b8333-unfocused-short",
+    "domain": "table",
+    "kind": "stream",
+    "files": [
+      "vtable-vtree-ui-final-stream-17-try1-metadata.json",
+      "vtable-vtree-ui-final-stream-17-try1-control.csv",
+      "vtable-vtree-ui-final-stream-17-try1-paired.csv"
+    ],
+    "analysis": "vtable-vtree-ui-final-stream-17-try1-analysis.json"
+  },
+  {
+    "stem": "vtable-vtree-ui-final-stream-18-try3",
+    "label": "ui-final-stream-18-try3",
+    "scene": "c100000-b8333-focused-short",
+    "domain": "table",
+    "kind": "stream",
+    "files": [
+      "vtable-vtree-ui-final-stream-18-try3-metadata.json",
+      "vtable-vtree-ui-final-stream-18-try3-control.csv",
+      "vtable-vtree-ui-final-stream-18-try3-paired.csv"
+    ],
+    "analysis": "vtable-vtree-ui-final-stream-18-try3-analysis.json"
+  },
+  {
+    "stem": "vtable-vtree-ui-final-stream-19-try1",
+    "label": "ui-final-stream-19-try1",
+    "scene": "c100000-b16667-unfocused-short",
+    "domain": "table",
+    "kind": "stream",
+    "files": [
+      "vtable-vtree-ui-final-stream-19-try1-metadata.json",
+      "vtable-vtree-ui-final-stream-19-try1-control.csv",
+      "vtable-vtree-ui-final-stream-19-try1-paired.csv"
+    ],
+    "analysis": "vtable-vtree-ui-final-stream-19-try1-analysis.json"
+  },
+  {
+    "stem": "vtable-vtree-ui-final-stream-20-try1",
+    "label": "ui-final-stream-20-try1",
+    "scene": "c100000-b16667-focused-short",
+    "domain": "table",
+    "kind": "stream",
+    "files": [
+      "vtable-vtree-ui-final-stream-20-try1-metadata.json",
+      "vtable-vtree-ui-final-stream-20-try1-control.csv",
+      "vtable-vtree-ui-final-stream-20-try1-paired.csv"
+    ],
+    "analysis": "vtable-vtree-ui-final-stream-20-try1-analysis.json"
+  },
+  {
+    "stem": "vtable-vtree-ui-final-stream-21-try1",
+    "label": "ui-final-stream-21-try1",
+    "scene": "c1000000-b1667-unfocused-short",
+    "domain": "table",
+    "kind": "stream",
+    "files": [
+      "vtable-vtree-ui-final-stream-21-try1-metadata.json",
+      "vtable-vtree-ui-final-stream-21-try1-control.csv",
+      "vtable-vtree-ui-final-stream-21-try1-paired.csv"
+    ],
+    "analysis": "vtable-vtree-ui-final-stream-21-try1-analysis.json"
+  },
+  {
+    "stem": "vtable-vtree-ui-final-stream-22-try1",
+    "label": "ui-final-stream-22-try1",
+    "scene": "c1000000-b1667-focused-short",
+    "domain": "table",
+    "kind": "stream",
+    "files": [
+      "vtable-vtree-ui-final-stream-22-try1-metadata.json",
+      "vtable-vtree-ui-final-stream-22-try1-control.csv",
+      "vtable-vtree-ui-final-stream-22-try1-paired.csv"
+    ],
+    "analysis": "vtable-vtree-ui-final-stream-22-try1-analysis.json"
+  },
+  {
+    "stem": "vtable-vtree-ui-final-stream-23-try1",
+    "label": "ui-final-stream-23-try1",
+    "scene": "c1000000-b8333-unfocused-short",
+    "domain": "table",
+    "kind": "stream",
+    "files": [
+      "vtable-vtree-ui-final-stream-23-try1-metadata.json",
+      "vtable-vtree-ui-final-stream-23-try1-control.csv",
+      "vtable-vtree-ui-final-stream-23-try1-paired.csv"
+    ],
+    "analysis": "vtable-vtree-ui-final-stream-23-try1-analysis.json"
+  },
+  {
+    "stem": "vtable-vtree-ui-final-stream-24-try1",
+    "label": "ui-final-stream-24-try1",
+    "scene": "c1000000-b8333-focused-short",
+    "domain": "table",
+    "kind": "stream",
+    "files": [
+      "vtable-vtree-ui-final-stream-24-try1-metadata.json",
+      "vtable-vtree-ui-final-stream-24-try1-control.csv",
+      "vtable-vtree-ui-final-stream-24-try1-paired.csv"
+    ],
+    "analysis": "vtable-vtree-ui-final-stream-24-try1-analysis.json"
+  },
+  {
+    "stem": "vtable-vtree-ui-final-stream-25-try1",
+    "label": "ui-final-stream-25-try1",
+    "scene": "c1000000-b16667-unfocused-short",
+    "domain": "table",
+    "kind": "stream",
+    "files": [
+      "vtable-vtree-ui-final-stream-25-try1-metadata.json",
+      "vtable-vtree-ui-final-stream-25-try1-control.csv",
+      "vtable-vtree-ui-final-stream-25-try1-paired.csv"
+    ],
+    "analysis": "vtable-vtree-ui-final-stream-25-try1-analysis.json"
+  },
+  {
+    "stem": "vtable-vtree-ui-final-stream-26-try1",
+    "label": "ui-final-stream-26-try1",
+    "scene": "c1000000-b16667-focused-short",
+    "domain": "table",
+    "kind": "stream",
+    "files": [
+      "vtable-vtree-ui-final-stream-26-try1-metadata.json",
+      "vtable-vtree-ui-final-stream-26-try1-control.csv",
+      "vtable-vtree-ui-final-stream-26-try1-paired.csv"
+    ],
+    "analysis": "vtable-vtree-ui-final-stream-26-try1-analysis.json"
+  },
+  {
+    "stem": "vtable-vtree-ui-final-stream-27-try2",
+    "label": "ui-final-stream-27-try2",
+    "scene": "c100000-b1667-unfocused-filtered",
+    "domain": "table",
+    "kind": "stream",
+    "files": [
+      "vtable-vtree-ui-final-stream-27-try2-metadata.json",
+      "vtable-vtree-ui-final-stream-27-try2-control.csv",
+      "vtable-vtree-ui-final-stream-27-try2-paired.csv"
+    ],
+    "analysis": "vtable-vtree-ui-final-stream-27-try2-analysis.json"
+  },
+  {
+    "stem": "vtable-vtree-ui-final-stream-28-try1",
+    "label": "ui-final-stream-28-try1",
+    "scene": "c100000-b1667-focused-filtered",
+    "domain": "table",
+    "kind": "stream",
+    "files": [
+      "vtable-vtree-ui-final-stream-28-try1-metadata.json",
+      "vtable-vtree-ui-final-stream-28-try1-control.csv",
+      "vtable-vtree-ui-final-stream-28-try1-paired.csv"
+    ],
+    "analysis": "vtable-vtree-ui-final-stream-28-try1-analysis.json"
+  },
+  {
+    "stem": "vtable-vtree-ui-final-stream-29-try1",
+    "label": "ui-final-stream-29-try1",
+    "scene": "c100000-b1667-unfocused-sorted",
+    "domain": "table",
+    "kind": "stream",
+    "files": [
+      "vtable-vtree-ui-final-stream-29-try1-metadata.json",
+      "vtable-vtree-ui-final-stream-29-try1-control.csv",
+      "vtable-vtree-ui-final-stream-29-try1-paired.csv"
+    ],
+    "analysis": "vtable-vtree-ui-final-stream-29-try1-analysis.json"
+  },
+  {
+    "stem": "vtable-vtree-ui-final-stream-30-try1",
+    "label": "ui-final-stream-30-try1",
+    "scene": "c100000-b1667-focused-sorted",
+    "domain": "table",
+    "kind": "stream",
+    "files": [
+      "vtable-vtree-ui-final-stream-30-try1-metadata.json",
+      "vtable-vtree-ui-final-stream-30-try1-control.csv",
+      "vtable-vtree-ui-final-stream-30-try1-paired.csv"
+    ],
+    "analysis": "vtable-vtree-ui-final-stream-30-try1-analysis.json"
+  },
+  {
+    "stem": "vtable-vtree-ui-final-stream-31-try1",
+    "label": "ui-final-stream-31-try1",
+    "scene": "c100000-b1667-unfocused-long",
+    "domain": "table",
+    "kind": "stream",
+    "files": [
+      "vtable-vtree-ui-final-stream-31-try1-metadata.json",
+      "vtable-vtree-ui-final-stream-31-try1-control.csv",
+      "vtable-vtree-ui-final-stream-31-try1-paired.csv"
+    ],
+    "analysis": "vtable-vtree-ui-final-stream-31-try1-analysis.json"
+  },
+  {
+    "stem": "vtable-vtree-ui-final-stream-32-try1",
+    "label": "ui-final-stream-32-try1",
+    "scene": "c100000-b1667-focused-long",
+    "domain": "table",
+    "kind": "stream",
+    "files": [
+      "vtable-vtree-ui-final-stream-32-try1-metadata.json",
+      "vtable-vtree-ui-final-stream-32-try1-control.csv",
+      "vtable-vtree-ui-final-stream-32-try1-paired.csv"
+    ],
+    "analysis": "vtable-vtree-ui-final-stream-32-try1-analysis.json"
+  },
+  {
+    "stem": "vtable-vtree-ui-final-stream-33-try1",
+    "label": "ui-final-stream-33-try1",
+    "scene": "c100000-b8333-focused-bulk",
+    "domain": "table",
+    "kind": "stream",
+    "files": [
+      "vtable-vtree-ui-final-stream-33-try1-metadata.json",
+      "vtable-vtree-ui-final-stream-33-try1-control.csv",
+      "vtable-vtree-ui-final-stream-33-try1-paired.csv"
+    ],
+    "analysis": "vtable-vtree-ui-final-stream-33-try1-analysis.json"
+  },
+  {
+    "stem": "vtable-vtree-ui-final-stream-34-try1",
+    "label": "ui-final-stream-34-try1",
+    "scene": "tree-r10000-g1-b100",
+    "domain": "tree",
+    "kind": "stream",
+    "files": [
+      "vtable-vtree-ui-final-stream-34-try1-metadata.json",
+      "vtable-vtree-ui-final-stream-34-try1-control.csv",
+      "vtable-vtree-ui-final-stream-34-try1-paired.csv"
+    ],
+    "analysis": "vtable-vtree-ui-final-stream-34-try1-analysis.json"
+  },
+  {
+    "stem": "vtable-vtree-ui-final-stream-35-try1",
+    "label": "ui-final-stream-35-try1",
+    "scene": "tree-r10000-g3-b100",
+    "domain": "tree",
+    "kind": "stream",
+    "files": [
+      "vtable-vtree-ui-final-stream-35-try1-metadata.json",
+      "vtable-vtree-ui-final-stream-35-try1-control.csv",
+      "vtable-vtree-ui-final-stream-35-try1-paired.csv"
+    ],
+    "analysis": "vtable-vtree-ui-final-stream-35-try1-analysis.json"
+  },
+  {
+    "stem": "vtable-vtree-ui-final-stream-36-try1",
+    "label": "ui-final-stream-36-try1",
+    "scene": "tree-r100000-g1-b100",
+    "domain": "tree",
+    "kind": "stream",
+    "files": [
+      "vtable-vtree-ui-final-stream-36-try1-metadata.json",
+      "vtable-vtree-ui-final-stream-36-try1-control.csv",
+      "vtable-vtree-ui-final-stream-36-try1-paired.csv"
+    ],
+    "analysis": "vtable-vtree-ui-final-stream-36-try1-analysis.json"
+  },
+  {
+    "stem": "vtable-vtree-ui-final-stream-37-try2",
+    "label": "ui-final-stream-37-try2",
+    "scene": "tree-r100000-g3-b100",
+    "domain": "tree",
+    "kind": "stream",
+    "files": [
+      "vtable-vtree-ui-final-stream-37-try2-metadata.json",
+      "vtable-vtree-ui-final-stream-37-try2-control.csv",
+      "vtable-vtree-ui-final-stream-37-try2-paired.csv"
+    ],
+    "analysis": "vtable-vtree-ui-final-stream-37-try2-analysis.json"
+  },
+  {
+    "stem": "vtable-vtree-ui-final-scale-38-try1",
+    "label": "ui-final-scale-38-try1",
+    "scene": "metadata-single",
+    "domain": "table",
+    "kind": "scale",
+    "files": [
+      "vtable-vtree-ui-final-scale-38-try1-metadata.json",
+      "vtable-vtree-ui-final-scale-38-try1.csv",
+      "vtable-vtree-ui-final-scale-38-try1.stderr"
+    ]
+  },
+  {
+    "stem": "vtable-vtree-ui-final-scale-39-try1",
+    "label": "ui-final-scale-39-try1",
+    "scene": "payload-1tabs-1024bytes",
+    "domain": "table",
+    "kind": "scale",
+    "files": [
+      "vtable-vtree-ui-final-scale-39-try1-metadata.json",
+      "vtable-vtree-ui-final-scale-39-try1.csv",
+      "vtable-vtree-ui-final-scale-39-try1.stderr"
+    ]
+  },
+  {
+    "stem": "vtable-vtree-ui-final-scale-40-try1",
+    "label": "ui-final-scale-40-try1",
+    "scene": "payload-1tabs-65536bytes",
+    "domain": "table",
+    "kind": "scale",
+    "files": [
+      "vtable-vtree-ui-final-scale-40-try1-metadata.json",
+      "vtable-vtree-ui-final-scale-40-try1.csv",
+      "vtable-vtree-ui-final-scale-40-try1.stderr"
+    ]
+  }
+]

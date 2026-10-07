@@ -1,0 +1,241 @@
+{
+  "date": "2026-10-07",
+  "toolchain": "rustc 1.99.0 (b940084d7 2026-09-28)",
+  "baseline": "57b927f00ce1d02edc5b16f6dc6675849aa0afcd",
+  "workspace_gate": {
+    "passed": true,
+    "command": "bash scripts/check.sh",
+    "exclusions": [],
+    "environment": {
+      "CARGO_PROFILE_DEV_DEBUG": "0",
+      "CARGO_PROFILE_TEST_DEBUG": "0",
+      "CARGO_INCREMENTAL": "0",
+      "CARGO_BUILD_JOBS": "2"
+    },
+    "extra_config": "profile.test.package.egui-prof.debug=2",
+    "extra_config_reason": "symbol/PDB oracle requires debug symbols; all egui-prof tests kept",
+    "phases": [
+      {
+        "mode": "all-features",
+        "passed": 1836,
+        "failed": 0,
+        "ignored": 26,
+        "groups": 129
+      },
+      {
+        "mode": "default",
+        "passed": 1758,
+        "failed": 0,
+        "ignored": 25,
+        "groups": 128
+      },
+      {
+        "mode": "no-default",
+        "passed": 1752,
+        "failed": 0,
+        "ignored": 25,
+        "groups": 128
+      }
+    ],
+    "rustdoc": "-D warnings",
+    "theme_matrix": true,
+    "window_persistence": true,
+    "log_sha256": "f3b815a8bc973bc3140f8719d6df976e496802f7faf7342348f152c5864967e8",
+    "changed_crates_all_features": {
+      "egui-mods-core": 116,
+      "egui-test-rig": 12,
+      "egui-vtable": 185,
+      "egui-vtree": 105
+    }
+  },
+  "source_sha256": {
+    "egui-mods-core/src/bookmarks.rs": "ad9a4fa08a7a73e0c12c9fd33d201ec482d31c8c15c9e50cadf5df7852cf6005",
+    "egui-mods-core/src/clipper.rs": "04bfa9a547e43c75ba65b447d0f63001de9a53abafdd3c6b8843be73cc3fd25c",
+    "egui-mods-core/src/color.rs": "9a66730e1c4dc10146ff2e483f861da564e2d807b246ae76215b4bc3c7b731aa",
+    "egui-mods-core/src/fmt.rs": "cd654faebfa0d9e746a1e38046b0cd6125d7db79c0e1a270461391c13d2683b9",
+    "egui-mods-core/src/glyphs.rs": "ab653ab2681dc6ae434eae42686394bb7cfa8b1e746d45aaaa9f1715aa819961",
+    "egui-mods-core/src/history.rs": "37b04388c92ac2555485596cae8f50cf2711a4ac4ccdc4dc514d8c68cba739d2",
+    "egui-mods-core/src/input.rs": "649a7daaa37ddc564de46230e103b80d6c0acd8ff3aeccc2d1245ebe15896b5f",
+    "egui-mods-core/src/lib.rs": "f04c79c081314ced15e3580ebf6b47b885bb6048ae288688f09e64c88ebed1be",
+    "egui-mods-core/src/paint.rs": "52864d7bcfbbc85e5c76ba424f02b1e3ba7d222c49942a51eb2d9421957318ff",
+    "egui-mods-core/src/retention.rs": "053a43a61a2fae7e55c1d0bcecb2a8269f3a0824a92a0da33d7386f5151e0f71",
+    "egui-mods-core/src/ring.rs": "71e83ceee77b2d3a37b23edc2e3529f9cee23eea132423b69fcba014d09ebb54",
+    "egui-mods-core/src/sanitize.rs": "6ccf71c0b3e0991123a7a2a9cd9ff8307158e3cc4e81da4f3fd71623b35f7386",
+    "egui-mods-core/src/selection.rs": "58cff207c04cc1e7793416135f65742c64e2a34cf30134bb4da4034bad0eb1ae",
+    "egui-mods-core/src/text.rs": "7005200733e9eeca9d4a0ce59734ddd430aa45e6f2d3d695aebefce386e13e6a",
+    "egui-mods-core/src/tsv.rs": "561fb3c2f3bce1a8777e19b5077477527cabee91e523069f22414f550014198f",
+    "egui-test-rig/src/ev.rs": "63b05a310063e3ca963711c4ed65ebd1ca16ebb89c695244746fe55197461037",
+    "egui-test-rig/src/lib.rs": "46f0753ac0cf5775625acdaca4f4e8cf57ff8f2b4e76e71f617ef5325454d5e3",
+    "egui-test-rig/src/output.rs": "ca76ddbde40ff821f84d7481aa4d4da1f14426d2d14e7ee564ced943a5cfb601",
+    "egui-vtable/src/api.rs": "5366af0812c20bfb49ff79c01643179a50666e429d70420be55cca237c724092",
+    "egui-vtable/src/cell.rs": "89003b433602f2fdb7993bffc89bdb58489001e80f9d9064e8f22903b8a6c527",
+    "egui-vtable/src/cell_paint.rs": "e608908f5dee8bdd430df83f83ab1212259de21e084b43f27ec1addbfdd120ae",
+    "egui-vtable/src/clipboard.rs": "ec967d8a75efb997cd2b8b1b1632470551b346ab3b942a1fd01e9678a0d04e15",
+    "egui-vtable/src/dnd.rs": "60752c63808139cb5545061ceb82ef7c345ffca94cc08cfeae788073c30251d9",
+    "egui-vtable/src/editor.rs": "6470e84e3b4f0c4ad792e0ba8b87befe420b099259a5d712a5a6771fdfe36c2d",
+    "egui-vtable/src/header_paint.rs": "e88805ff0bdcb9f589bed239436166693f554a329a9a5a2b34378add01e3abef",
+    "egui-vtable/src/index.rs": "cc3c258facc1a2ef2f3f706af38f98fe6a364628cac6238c651a06d430b4cb1c",
+    "egui-vtable/src/index_fifo_tests.rs": "0acfc25b5d097f9b4faa88f9e0e0a5ed4607bb97690ed631f786de10b899e65e",
+    "egui-vtable/src/layout.rs": "b7d7d2bfc8d17e993b6cb169bbb4fd0fd3bd00ddbf95ef8a94915f88b653b41c",
+    "egui-vtable/src/lib.rs": "7b9345ab0067ac3bc8db9cbb32ccc3c09337f087c9ad9477f6f67d91e66fbea8",
+    "egui-vtable/src/navigation.rs": "54014933222087cf35127df9741ebf5732bda6915d6d17db1a0b5aef8a9d105f",
+    "egui-vtable/src/paint.rs": "2cb40fa59f4f6cc1dba9542d2edc9975f3a483e2b60d4ba6f408ef7af4036376",
+    "egui-vtable/src/paint_tests.rs": "1d32acf82edd235ae14454838a22d7c85f356a77883ec5978ac232d367fb98b9",
+    "egui-vtable/src/pointer_gesture.rs": "fe48ec2e6c67aeec2d2f93cb267151c7f679cd68755446457d3db5af88e16840",
+    "egui-vtable/src/row_metadata_tests.rs": "d996a13271d9d7c99ef009bc9dc4f959c0417f8e4e48906daa73d51ce48eb2d6",
+    "egui-vtable/src/source.rs": "ba0cf4be5e83e45d9f44108620be21c390cd685106d05e1446f8402925af413b",
+    "egui-vtable/src/source_sync.rs": "e3d4548c8b793cc2cf7d283c54011fbd071a903ca6b08986d6a54877b4ffc73a",
+    "egui-vtable/src/state.rs": "4ef19e22cfac9fd84b6b056743db78e03930e30f90dff734cf73956e5d6f7975",
+    "egui-vtable/src/stream_queue.rs": "50e6f0002cb6217762548d7858ea7f4f720e6b01cb1601f31c01ca3e99f8b112",
+    "egui-vtable/src/streaming.rs": "93a8061e00ab618679cd885c806453204fb138bd8438ef3e1d45eb66112eca95",
+    "egui-vtable/src/widget.rs": "7afc19a1cb2e4e1b1a3807a258491348b03be95979e28aec26ab097464b95586",
+    "egui-vtree/src/arena.rs": "0f097c9eeaa4deabc4f1dfaa830baaecdc3d716f5a785dd0e0f833dd0da24f8e",
+    "egui-vtree/src/copy.rs": "7539e5394074bab3c93d1eaf898ec802e59386398f9a5c5032fc6cc1380da44b",
+    "egui-vtree/src/lib.rs": "42b2d4efb9a9079ba5a8edd978bb315f4d6c7fb06fc6e4884dfd8e5626a82d9d",
+    "egui-vtree/src/navigation.rs": "ae1bf9b76b474ee8e7c7bfbe04221bd9479482706e3b06de5567b21d65482dbe",
+    "egui-vtree/src/retention.rs": "8347cb826bb25c0c55ef8b81174bf765c4177d3a32181401632b71f40bdacf46",
+    "egui-vtree/src/state.rs": "28dedf15b50f0014cbbfb162fa46cf741f6a877baf8a24cdd5d6509fee873ef8",
+    "egui-vtree/src/widget.rs": "9e28d025cc4e1588357a6014cafcf861eff11ed10ed99a7b9e899ef3c17c566b",
+    "Theme/egui-theme-kit/src/active.rs": "b40a182dee4dd485e68ee3528b937930ea45341a9721bf89d9aab888c5b1290c",
+    "Theme/egui-theme-kit/src/chrome.rs": "6ca61b8bbb41e0bae31021d05246fb12ee0147a054b17d204ecf3fb250a289c8",
+    "Theme/egui-theme-kit/src/lib.rs": "f6e3789d299be098c634dfb41b1875f57e61476525bcb3962b24618a362d688d",
+    "Theme/egui-theme-kit/src/widgets.rs": "afc0ee4bed540eb2ee4016f707d3b43dabd3477344d35271adf941e3c52d8ea7"
+  },
+  "native_qa": "DPI/IME/screen readers/GPU/event-loop latency not run; ignored native tests visible in phase counts",
+  "consumer": {
+    "passed": true,
+    "command": "cargo check --locked --offline --manifest-path .git/vtable-vtree-vectre-compat/Cargo.toml -p vect-ui --all-targets --target-dir target/vectre-compat",
+    "scratch": true,
+    "original_rust_sources_unchanged": true,
+    "original_rust_file_count": 686,
+    "source_inventory_sha256": "696ec5bff33a86427240eff81a8494133684f8b5cda3ad4f205fb4f7ec7ab56b",
+    "log_sha256": "f6861ed45eddaad385dd3694b0e824a2eef12a20add50172d9a0dc808e0b7f3f",
+    "scope": "copied current Rust sources; only external path dependency manifests rewritten; source VectRE and its lock left untouched"
+  },
+  "foreign_preservation": {
+    ".codex/config.toml": {
+      "unchanged": true,
+      "sha256": "dfd55dc6d8a6fdeb7df80add94eda26cdeba14da5aea60955809306a835645c8"
+    },
+    ".xflow/xflow.toml": {
+      "unchanged": true,
+      "sha256": "37c33e3efd74bbee8775a52042d2811c9e6907439aa39327804d39a2a1dcb230"
+    },
+    "docs/VECTRE-FEEDBACK.md": {
+      "unchanged": true,
+      "sha256": "b0be4ce146c0862d316543cfad83da8369552746b186fe719ecf9e88d3c10852"
+    }
+  },
+  "instrumentation": {
+    "clippy_passed": true,
+    "clippy": "cargo clippy --offline --locked --manifest-path .git/vtable-vtree-bench/Cargo.toml --target-dir target/quality-bench --bins -- -D warnings",
+    "release_build_passed": true,
+    "layout": {
+      "row_bytes": "24",
+      "baseline_node_bytes": "64",
+      "current_node_bytes": "72",
+      "baseline_table_state_bytes": "640",
+      "current_table_state_bytes": "1056",
+      "baseline_tree_state_bytes": "560",
+      "current_tree_state_bytes": "760"
+    },
+    "layout_scope": "size_of fixture Row/public Node/widget state; excludes heap capacities and allocator metadata",
+    "clippy_log_sha256": "fd308f5d400d8b7bd1a516ec76b952d0488592b595d1dc96ea657992b5e0df86",
+    "build_log_sha256": "0e80bdedcc784a036255912680b4802bcb54793620c4b33b8c161df4add2ffc4",
+    "bins": [
+      "vtable-vtree-bench",
+      "stream-bench",
+      "tree-stream-bench",
+      "ingress-probe",
+      "scale-pilot"
+    ],
+    "manifest_sha256": "b852554f01466960dce6f0e7caef4f12088758daf872f46de0aa87366520a23c",
+    "harness_sha256": {
+      "egui-vtable/benches/support/ingress_probe.rs": "9facfee7d5b1eeae80592611c1315196f23a36e8fd29ab8771dff0fa7f33ad2a",
+      "egui-vtable/benches/support/quality_bench.rs": "e3ebe194ff0200acd7d3e5c48d621b23eab4fc8361250e521e41ae1affd4c5f4",
+      "egui-vtable/benches/support/row_metadata_tests.rs": "5d66f1b4f39037823c2674d320f23b982f0d7c525a54597c89a5d5452223f872",
+      "egui-vtable/benches/support/scale_pilot.rs": "822b13e688bf87109bc468fd768a3dc5fe279d00f92564df9a967f72b44d8a5b",
+      "egui-vtable/benches/support/stream_bench.rs": "e122eb96d12d1be4dbc365d35840bd6d5d856a34bca8e40fe5d6963fff50f6f9",
+      "egui-vtable/benches/support/tree_stream_bench.rs": "191952d6bbf38d0a353cd37f5c9875e481ff43c8771cc0b07026d4d246c7b9f3"
+    }
+  },
+  "test_sha256": {
+    "egui-vtable/tests/basic.rs": "219b64c874de42f6cbcb750478608e30b3229eb518d62b70b4ec1207ce17f879",
+    "egui-vtable/tests/bulk_selection.rs": "50ada6446f24f8be03851be110fa3b790d4fc1de9e533b2a2fca72706a2e9d21",
+    "egui-vtable/tests/cell_display.rs": "bb20b45d68fdecdf138936f3df0d7620c66b0fdfdd81790d9f3eb531edc6ce8c",
+    "egui-vtable/tests/cell_widgets.rs": "d91e34e50a3a4c8cf019962fef9d8c05c36ad32162c894741d71614ff2e43604",
+    "egui-vtable/tests/clipboard.rs": "f6af78b303f5a19bbb6ee288f1d9633dc23cdcd5727f289739548a0ac497f145",
+    "egui-vtable/tests/dnd.rs": "26b51fe0695839aa3605f15eb2410fb931083c88f72359a788d96247006b57f0",
+    "egui-vtable/tests/dnd_ctx.rs": "7625be05d89c9006bde5dd327ba6702af7de22d580507a3dceeb6d6ba22f1655",
+    "egui-vtable/tests/follow_append_input.rs": "04c81709229f493a32be27d27b8b8af366d2db721714c21391a0f6f437b48b53",
+    "egui-vtable/tests/gesture_threshold.rs": "7faa7bc276a3ff206a6b4abbf99473dcffa4a6ddc934ccbd696a88c04c72d3cb",
+    "egui-vtable/tests/host_scope.rs": "3aa9cef9eada274179a07ed10737c9430bfcb42749ca5ab3efefd2d52a486d91",
+    "egui-vtable/tests/key_remap.rs": "d91b2a34c1a3d148e352c5390b39092d7397984e8b6e81b251301db8c1be6e52",
+    "egui-vtable/tests/lifecycle.rs": "d71debf9e4cf5122dabee4abaf80a26b55035bee1667261ecf2a08be60dcd81a",
+    "egui-vtable/tests/modernization.rs": "0a73136c195596ed369ae0d26a0d2ab81cfa0c04d152fe29289578e01bac1a33",
+    "egui-vtable/tests/numeric_state.rs": "1ad480b0784d5498b33a25afde09ff4d7c348229921a3d186b11e4c8efe3358c",
+    "egui-vtable/tests/row_accessibility.rs": "33f173cfdbc4165f5a0b7aedf49dce8a6833b2ec10259a81f2d925ac85303bda",
+    "egui-vtable/tests/shared_cells.rs": "a09fccf6344ab059f2f5db8bf0f91d7784cd2dc73bcf6929a45809c5a8738948",
+    "egui-vtable/tests/source_contract.rs": "02dbce1ef17aa14de8839252f7a9f36c8577a823fe31751cdf4cea1aea080680",
+    "egui-vtable/tests/stream_queue_concurrency.rs": "16f013e80c0bc17a720c3dba91b336199397a96dbcc23dddd482d6f6ca74840d",
+    "egui-vtable/tests/stream_widget.rs": "1879d253502ef9d1dbaa81f4703dad70e6dddec5f497013f7f040d7eebace37d",
+    "egui-vtable/tests/streaming.rs": "7c4e249a3ea17a8f149b72ed00e2ac25e25cc43ef01249e21fbb9ccc6245e89b",
+    "egui-vtable/tests/table_source.rs": "7470b4d7a6df90bb336b8597e6316dd515fd852b97243002a891433d88373e03",
+    "egui-vtree/tests/basic.rs": "69b6535ecebbf4c350aceb9ef15700edb124402ebd9fb1e2016f192b6040d9ac",
+    "egui-vtree/tests/bulk_selection.rs": "52762862d37c50de9e79aca2a090b6bc91a5369e42645e26b6f08e58e4b80387",
+    "egui-vtree/tests/cell_display.rs": "cc1fa86905a27c001cf777b33253860cbb015e2676e9cc4f5cedb563a4e4f43a",
+    "egui-vtree/tests/cell_widgets.rs": "e41b7afaed460d06df481b31ae31a7325779958db9b6b134454589fdaf63f8f2",
+    "egui-vtree/tests/clipboard.rs": "77ed6d4f39021716ce87df73c93c01e82bba3c0e97cd5b58c82cd8a8c120a12b",
+    "egui-vtree/tests/dnd.rs": "c950e0375a365e62c5dc518ec53a9ad67516cae5b422f52065e25f20677f19b6",
+    "egui-vtree/tests/dnd_ctx.rs": "189b7bf8f1769628fe112bd6e27d14838d1c1d7bb547933f81fbf258dd680a89",
+    "egui-vtree/tests/follow_append_input.rs": "09ad724ef657f92cf5367fca98e237043f7d39b60191c27a76f5fb705773dcf5",
+    "egui-vtree/tests/host_scope.rs": "9fbbab79d9acdd4b945a28ed307cccf7c8860b3bd37c650dc939633d18f05c4a",
+    "egui-vtree/tests/hostile_indent_font.rs": "9d0c7ea0d5aaa410fa97b2ad45ada303026ffce5b3df99abb669ad916dfc9843",
+    "egui-vtree/tests/modernization.rs": "209683cca57ce8ed577bdf72985ebbd6d0f92e1c05f9d5365ce01da6e2cf027a",
+    "egui-vtree/tests/numeric_state.rs": "7500b41be99dbe6096ce1f630027012ff82727446193e706e3e09049b2cd5e78",
+    "egui-vtree/tests/parity.rs": "8b9e8ee9df96536cb46b7e9dace4859a0f91cc6f5e05701adddf45c41781b2d7",
+    "egui-vtree/tests/row_accessibility.rs": "708432fd4729801138118e484cbd04457531f7d5d5b7fb57c4d0662f18cbb01b",
+    "egui-vtree/tests/tree_retention.rs": "905f6590fc9ce446822163c4910a7e888b07408081ae4cb5d4e1cd5058159464",
+    "egui-vtree/tests/tree_retention_batch.rs": "0175ce7079a2b85486f2c62692c4e2ea2b785458582e9a8d998e8cdfa44ca2ce"
+  },
+  "config_sha256": {
+    "Cargo.toml": "ba4fcc6e59e3fce679684f8acbbbe9a60436d26d4e8da019a2965b69de26b842",
+    "Cargo.lock": "a9f7dcf1c42e485adbeaefe74a9c59bf83b9d128b622ce609b3a757cbe395a02",
+    "rust-toolchain.toml": "04d2a50dede0de819ce6def43c38c3862ed8f96c7fc8f5bf1aa14820e4c06c17",
+    "scripts/check.sh": "0c4f4d92f7ad914178c00580fbebb731824a51ca09ae1ffda3e054d3270e6c47",
+    "egui-vtable/Cargo.toml": "f18b18153cc8942bde2989d19a56aa2dbfb1cd2a3a84e7f94fa7988aa14bf757",
+    "egui-vtree/Cargo.toml": "5211ffdfb73f55e173011e89c1aa9e4edf4a632117440f2728be0653f8f0db59",
+    "egui-mods-core/Cargo.toml": "14fb8cebefb8486ae29243b1cc43b3691a4ad92f5e66f7c3f25b8530eb976a22",
+    "egui-test-rig/Cargo.toml": "a9f0ea7975b389210c59e164883c25f5911f7d1ea972d634be0fc9d74c9476ee",
+    "Theme/egui-theme-kit/Cargo.toml": "036d9516c8916bb312f140ca6d9e5527013666f75dcfd2c43d96c5e441f76109"
+  },
+  "oracles": {
+    "stream": {
+      "passed": 19,
+      "updates": 20,
+      "log_sha256": "a494454eee8f380edb9d7168cd55840fee5130832cd26a02bae4585ce178f8c7"
+    },
+    "tree": {
+      "passed": 4,
+      "updates": 20,
+      "log_sha256": "d92ec0bd5539875c698ce4059f86bf7a249f5c9484bd2f56939374064c4cc21c"
+    },
+    "release_metadata": {
+      "passed": 3,
+      "log_sha256": "90bdb5d346067910d4c850ffe08c633e756e89e653d192bd307b616227d08269",
+      "shared_fixture": "egui-vtable/src/row_metadata_tests.rs"
+    }
+  },
+  "delivery": {
+    "clean": {
+      "target": "D:\\GitHub\\Rust_Projects\\egui-custom-mods\\target",
+      "before_bytes": 22663315345.0,
+      "after_bytes": 0,
+      "passed": true
+    },
+    "implementation_commit": null,
+    "pushed": false,
+    "remote_verified": false,
+    "active_change_archived": false
+  }
+}

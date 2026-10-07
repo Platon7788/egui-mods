@@ -1116,8 +1116,6 @@ dependencies = [
  "egui",
  "egui-mods-core",
  "egui-test-rig",
- "emath",
- "epaint",
  "foldhash",
 ]
 
@@ -1130,8 +1128,6 @@ dependencies = [
  "egui-mods-core",
  "egui-test-rig",
  "egui-vtable",
- "emath",
- "epaint",
  "foldhash",
 ]
 

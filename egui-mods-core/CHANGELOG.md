@@ -2,6 +2,13 @@
 
 ## Не выпущено
 
+- `input::take_copy_request` объединяет native `Event::Copy` и Ctrl/Command+C
+  в одну потребленную команду; AltGr и unrelated события сохраняются даже
+  в смешанном кадре. Permission/focus/selection/editor gates остаются у caller.
+
+- MultiSelection::retain_prefix_shift: пакетный FIFO сдвиг по сжатым интервалам,
+  без обхода каждого выбранного индекса; старый single-eviction helper делегирует ему.
+
 ### Индексированные закладки (2026-10-07)
 
 - `Bookmarks::indexed_addresses` возвращает разделяемый неизменный Arc-снимок

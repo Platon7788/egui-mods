@@ -107,6 +107,7 @@ impl ModifierSync {
 pub struct Rig {
     ctx: Context,
     size: Cell<Vec2>,
+    focused: Cell<bool>,
     time: Cell<f64>,
     dt: Cell<f64>,
     predicted_dt: Cell<f32>,
@@ -130,6 +131,7 @@ impl Rig {
         Self {
             ctx,
             size: Cell::new(size.into()),
+            focused: Cell::new(true),
             time: Cell::new(0.0),
             dt: Cell::new(DEFAULT_DT),
             predicted_dt: Cell::new(RawInput::default().predicted_dt),
@@ -168,6 +170,7 @@ impl Rig {
         let input = RawInput {
             screen_rect: Some(self.screen_rect()),
             predicted_dt: self.predicted_dt.get(),
+            focused: self.focused.get(),
             ..Default::default()
         };
         let _ = run_frame(&self.ctx, input, |_| {});
@@ -189,6 +192,7 @@ impl Rig {
         Self {
             ctx: self.ctx.clone(),
             size: Cell::new(size.into()),
+            focused: Cell::new(self.focused.get()),
             time: Cell::new(self.time.get()),
             dt: Cell::new(self.dt.get()),
             predicted_dt: Cell::new(self.predicted_dt.get()),
@@ -212,6 +216,11 @@ impl Rig {
     /// Сменить размер экрана со следующего кадра.
     pub fn set_size(&self, size: impl Into<Vec2>) {
         self.size.set(size.into());
+    }
+
+    /// Фокус native поверхности, устойчивый между кадрами без синтетических events.
+    pub fn set_focused(&self, focused: bool) {
+        self.focused.set(focused);
     }
 
     /// Прямоугольник экрана `0,0 .. size`.
@@ -365,6 +374,7 @@ impl Rig {
             screen_rect: Some(self.screen_rect()),
             time,
             predicted_dt: self.predicted_dt.get(),
+            focused: self.focused.get(),
             events,
             ..Default::default()
         }
@@ -577,5 +587,19 @@ mod tests {
         assert_eq!(big.size(), Vec2::new(500.0, 400.0));
         big.frame(vec![], |_| {});
         assert_eq!(rig.time(), 1.0, "часы независимы");
+    }
+
+    #[test]
+    fn native_focus_persists_without_events_and_is_copied_on_resize() {
+        let rig = Rig::new([100.0, 100.0]);
+        rig.set_focused(false);
+        for _ in 0..2 {
+            rig.frame(vec![], |ui| assert!(!ui.input(|i| i.focused)));
+        }
+        let resized = rig.resized([200.0, 200.0]);
+        resized.frame(vec![], |ui| assert!(!ui.input(|i| i.focused)));
+        resized.set_focused(true);
+        resized.frame(vec![], |ui| assert!(ui.input(|i| i.focused)));
+        rig.frame(vec![], |ui| assert!(!ui.input(|i| i.focused)));
     }
 }

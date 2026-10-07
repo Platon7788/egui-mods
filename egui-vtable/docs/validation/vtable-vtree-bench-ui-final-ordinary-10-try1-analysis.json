@@ -1,0 +1,68 @@
+{
+  "stem": "vtable-vtree-bench-ui-final-ordinary-10-try1",
+  "ordinary": true,
+  "exe_sha256": "0972FF13E21DB2DDB5C0D67B6982A1952CF593AC570052A6982EEF2CAFC946FB",
+  "repetitions": 12,
+  "scenes": [
+    {
+      "scene": "focused-table-short",
+      "baseline": {
+        "cpu_observations": 12,
+        "mean_ns": 34218.55,
+        "mean_alloc_calls_frame": 122.0,
+        "mean_requested_bytes_frame": 22518.0
+      },
+      "candidate": {
+        "cpu_observations": 12,
+        "mean_ns": 38892.39166666666,
+        "mean_alloc_calls_frame": 122.0,
+        "mean_requested_bytes_frame": 22518.0
+      },
+      "paired_cpu_ratio_by_rep": [
+        0.8340783580176175,
+        1.1642327510368229,
+        1.1082216898029749,
+        1.0961976829544262,
+        1.270671200983034,
+        1.1543390806275506,
+        1.1928770037325316,
+        1.304452429979102,
+        1.1991675703259552,
+        1.208664988616089,
+        1.075426115987011,
+        1.1279548748687176
+      ],
+      "median_paired_cpu_ratio": 1.1592859158321867,
+      "control_cpu_ratio_by_rep": [
+        1.0195881106914824,
+        1.0258786788908334,
+        1.0177402849471908,
+        0.9491179306823982,
+        1.059839000598695,
+        0.994502808307365,
+        0.959542884148963,
+        0.9837810011598962,
+        1.010017308148723,
+        1.0365424495695343,
+        0.8746764458998394,
+        1.0293886483499088
+      ],
+      "control_abs_ratio_deviation_p95": 0.1253235541001606,
+      "heuristic_ratio_bounds": {
+        "lower": 1.0140000846418373,
+        "upper": 1.304571747022536
+      },
+      "verdict": "regression_outside_control_noise",
+      "allocation_call_ratio_of_means": 1.0,
+      "requested_byte_ratio_of_means": 1.0
+    }
+  ],
+  "method": "CPU ratio = candidate/baseline per repetition mean; report median of paired ratios. Control noise = nearest-rank p95(abs(control ratio - 1)). Bounds = median ratio * (1 +/- noise), lower clamped at 0. A win requires upper < 1; regression requires lower > 1; otherwise unresolved. Heuristic, NOT confidence interval/significance test.",
+  "limits": [
+    "ordinary CPU values are repetition averages, not individual-frame tails",
+    "gross requested allocation traffic is not retained heap/RSS",
+    "metadata validity is checked; finite compiler observation cannot exclude every transient competing workload",
+    "no achieved rows/s, global FPS or universal performance conclusion",
+    "ordinary metadata certifies initial/final binary stability"
+  ]
+}

@@ -15,12 +15,55 @@ use egui::{
     StrokeKind, TextureId, Ui, Vec2, epaint::Galley,
 };
 
-use crate::api::{Align, Borders, CellKind, ColumnDef, Dir, RowStyle, TableTheme};
-use crate::layout::{CELL_PAD_X, SORT_ARROW_W};
+use crate::api::{Align, Borders, CellKind, Dir, RowStyle, TableTheme};
+pub use crate::cell_paint::{
+    draw_cell_spans, draw_cell_spans_with_tooltip, draw_meter, meter_widget_info,
+};
+pub use crate::header_paint::{draw_header, draw_header_rounded, draw_sort_arrow};
+use crate::layout::{CELL_PAD_X, normalized_font};
 use egui_mods_core::text::ink_center_y;
 
 /// Зазор между иконкой-текстурой и текстом ячейки.
 pub const ICON_GAP: f32 = 4.0;
+
+/// Видимая ширина текста после иконки и clip; не рисует и не измеряет шрифты.
+/// `x0..x1` уже исключают padding и, для дерева, отступ глубины/треугольника.
+#[doc(hidden)]
+#[must_use]
+pub fn cell_text_width(
+    clip: Rect,
+    cell_rect: Rect,
+    x0: f32,
+    x1: f32,
+    row_h: f32,
+    leading_texture: bool,
+) -> f32 {
+    let advance = if leading_texture {
+        cell_icon_size(row_h, x1 - x0).map_or(0.0, |size| size + ICON_GAP)
+    } else {
+        0.0
+    };
+    let clip = clip.intersect(cell_rect);
+    (x1.min(clip.right()) - (x0 + advance).max(clip.left())).max(0.0)
+}
+
+/// Временно сузить clip без отдельного Ui; прежний clip восстановится и при panic.
+#[doc(hidden)]
+pub fn with_clip_rect<R>(ui: &mut Ui, clip: Rect, contents: impl FnOnce(&mut Ui) -> R) -> R {
+    struct Restore<'a> {
+        ui: &'a mut Ui,
+        previous: Rect,
+    }
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            self.ui.set_clip_rect(self.previous);
+        }
+    }
+    let previous = ui.clip_rect();
+    ui.set_clip_rect(clip.intersect(previous));
+    let guard = Restore { ui, previous };
+    contents(guard.ui)
+}
 
 /// Наложить цвет `over` поверх `base` — оператор «over» для
 /// **premultiplied** [`Color32`]: `over + base · (1 − αₒ)` покомпонентно,
@@ -59,7 +102,9 @@ pub use egui_mods_core::color::contrast_ink;
 /// доступной шириной. `None` — места нет, рисовать нечего.
 #[must_use]
 pub fn cell_icon_size(row_h: f32, avail_w: f32) -> Option<f32> {
-    let s = (row_h - 6.0).clamp(12.0, 18.0).min(avail_w);
+    let s = (crate::layout::sanitize_row_h(row_h) - 6.0)
+        .clamp(12.0, 18.0)
+        .min(avail_w);
     (s >= 6.0).then_some(s)
 }
 
@@ -125,7 +170,7 @@ pub fn arrow_center(x0: f32, x1: f32, cy: f32, size: f32, align: Align) -> Pos2 
 /// Высота стрелки для строки `row_h`.
 #[must_use]
 pub fn arrow_size(row_h: f32) -> f32 {
-    (row_h * 0.38).clamp(6.5, 11.0)
+    (crate::layout::sanitize_row_h(row_h) * 0.38).clamp(6.5, 11.0)
 }
 
 /// Стрелка направления — векторная, без шрифта.
@@ -237,7 +282,7 @@ pub const BADGE_PAD_X: f32 = 6.0;
 /// но всегда «сажается» в строку с зазором 2 px сверху и снизу.
 #[must_use]
 pub fn badge_height(row_h: f32) -> f32 {
-    14.0_f32.min((row_h - 2.0).max(6.0))
+    14.0_f32.min((crate::layout::sanitize_row_h(row_h) - 2.0).max(6.0))
 }
 
 /// Badge (`CellKind::Badge`): pill с явными `fg`/`bg`.
@@ -274,7 +319,7 @@ pub fn draw_badge(
         return;
     }
     let h = badge_height(row_h);
-    let text_g = painter.layout_no_wrap(label.to_owned(), font.clone(), fg);
+    let text_g = painter.layout_no_wrap(label.to_owned(), normalized_font(font), fg);
     let text_w = text_g.rect.width();
     let want_w = text_w + BADGE_PAD_X * 2.0;
     let w = want_w.min(cell_w);
@@ -284,7 +329,8 @@ pub fn draw_badge(
         Align::Center => (content_x0 + content_x1 - w) * 0.5,
     };
     let rect = Rect::from_min_size(Pos2::new(bx0, cy - h * 0.5), Vec2::new(w, h));
-    let r = corner_radius.unwrap_or(h * 0.5).clamp(0.0, h * 0.5);
+    let r = egui_mods_core::sanitize::finite_or(corner_radius.unwrap_or(h * 0.5), h * 0.5)
+        .clamp(0.0, h * 0.5);
     let cr = CornerRadius::same(r.round() as u8);
     painter.rect_filled(rect, cr, bg);
     // Обводка того же тона (немного темнее) — не даёт badge «плыть» на
@@ -312,17 +358,8 @@ pub fn draw_badge(
 
 // ─── Общие куски таблицы и дерева (внутреннее) ─────────────────────────
 
-/// Раскладка текста «до многоточия», если целиком он не влезает в `max_w`.
-///
-/// Возвращает galley и флаг «обрезано». Первая попытка — целиком; если
-/// влезло, второй раскладки нет. При обрезке — бинарный поиск по байтовым
-/// позициям с подтяжкой к границе символа: O(log n) вызовов
-/// `layout_no_wrap` и ни одного вспомогательного `Vec` (раньше на каждую
-/// обрезанную ячейку строился `Vec` границ символов).
-///
-/// Не то же, что `egui_mods_core::text::elided_job` (обрезка средствами
-/// egui через `TextWrapping`): здесь «…» входит в текст галлеи, а флаг
-/// обрезки возвращается явно — по нему ячейка решает, нужен ли tooltip.
+/// Одна раскладка однострочного текста средствами egui, без копий префиксов.
+/// Канонический текст сохраняется в galley; видимая обрезка отмечена `elided`.
 #[doc(hidden)]
 #[must_use]
 pub fn truncated_galley(
@@ -332,51 +369,18 @@ pub fn truncated_galley(
     color: Color32,
     max_w: f32,
 ) -> (Arc<Galley>, bool) {
-    let full = painter.layout_no_wrap(text.to_owned(), font.clone(), color);
-    if full.rect.width() <= max_w || text.is_empty() {
-        return (full, false);
-    }
-    // Инвариант: префикс `text[..lo]` + «…» влезает (для lo = 0 — не
-    // проверено, это запасной вариант), `text[..hi]` + «…» — нет.
-    let floor_boundary = |mut i: usize| {
-        while !text.is_char_boundary(i) {
-            i -= 1;
-        }
-        i
-    };
-    let mut lo = 0usize;
-    let mut hi = text.len();
-    let mut best: Option<Arc<Galley>> = None;
-    let mut buf = String::with_capacity(text.len() + '…'.len_utf8());
-    while lo < hi {
-        // Середина, подтянутая вниз к границе символа; если подтяжка
-        // упёрлась в `lo`, берём следующую границу после `lo`. Итог строго
-        // внутри `(lo, hi)` — иначе выходим: каждый шаг сужает интервал.
-        let mut mid = floor_boundary(lo + (hi - lo) / 2);
-        if mid <= lo {
-            mid = lo + text[lo..].chars().next().map_or(1, char::len_utf8);
-            if mid >= hi {
-                break;
-            }
-        }
-        buf.clear();
-        buf.push_str(&text[..mid]);
-        buf.push('…');
-        let g = painter.layout_no_wrap(buf.clone(), font.clone(), color);
-        if g.rect.width() <= max_w {
-            lo = mid;
-            best = Some(g);
-        } else {
-            hi = mid;
-        }
-    }
-    if let Some(g) = best {
-        return (g, true);
-    }
-    // Ни один символ + «…» не влезает — вернём хотя бы «…».
-    buf.clear();
-    buf.push('…');
-    (painter.layout_no_wrap(buf, font, color), true)
+    let job = egui_mods_core::text::elided_job(
+        text,
+        egui::text::TextFormat {
+            font_id: normalized_font(&font),
+            color,
+            ..Default::default()
+        },
+        crate::layout::dimension(max_w, 0.0),
+    );
+    let galley = painter.layout_job(job);
+    let truncated = galley.elided;
+    (galley, truncated)
 }
 
 /// Текст ячейки в границах **контента** `x0..x1` (отступы уже вычтены).
@@ -425,11 +429,11 @@ pub fn button_rect(
     font: &FontId,
 ) -> Rect {
     let text_w = painter
-        .layout_no_wrap(label.to_owned(), font.clone(), Color32::WHITE)
+        .layout_no_wrap(label.to_owned(), normalized_font(font), Color32::WHITE)
         .rect
         .width();
     let cell_w = (x1 - x0).max(0.0);
-    let btn_w = (text_w + 16.0).min(cell_w).max(24.0);
+    let btn_w = (text_w + 16.0).max(24.0).min(cell_w);
     let bx0 = match align {
         Align::Left => x0,
         Align::Right => x1 - btn_w,
@@ -450,6 +454,8 @@ pub fn draw_button(
     font: FontId,
     text_color: Color32,
 ) {
+    let painter = painter.with_clip_rect(painter.clip_rect().intersect(rect));
+    let font = normalized_font(&font);
     let bg = if resp.is_pointer_button_down_on() {
         blend(theme.accent, Color32::from_black_alpha(60))
     } else if resp.hovered() {
@@ -480,7 +486,9 @@ pub fn draw_button(
 #[doc(hidden)]
 #[must_use]
 pub fn control_height(row_h: f32) -> f32 {
-    14.0_f32.min(row_h - 2.0).max(2.0)
+    14.0_f32
+        .min(crate::layout::sanitize_row_h(row_h) - 2.0)
+        .max(2.0)
 }
 
 /// Базовый фон строки: `RowStyle::bg` > зебра (`row_bg`, нечётные строки,
@@ -551,6 +559,38 @@ pub fn draw_cell(
     theme: &TableTheme,
     hovered: bool,
 ) -> CellHit {
+    draw_cell_with_tooltip(
+        ui, painter, id, kind, text, texture, x0, x1, cell_rect, row_h, align, font, fg, theme,
+        hovered, true,
+    )
+}
+
+/// Тот же renderer, с явным разрешением автоматической подсказки обрезанного текста.
+/// Пользовательская hover UI заменяет её, но сохраняет hover кнопок и прочий ввод.
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn draw_cell_with_tooltip(
+    ui: &Ui,
+    painter: &Painter,
+    id: Id,
+    kind: CellKind,
+    text: &str,
+    texture: Option<TextureId>,
+    x0: f32,
+    x1: f32,
+    cell_rect: Rect,
+    row_h: f32,
+    align: Align,
+    font: &FontId,
+    fg: Color32,
+    theme: &TableTheme,
+    hovered: bool,
+    allow_auto_tooltip: bool,
+) -> CellHit {
+    let painter = painter.with_clip_rect(painter.clip_rect().intersect(cell_rect));
+    let painter = &painter;
+    let font = normalized_font(font);
+    let font = &font;
     let cy = cell_rect.center().y;
     let mut hit = CellHit::default();
     match kind {
@@ -571,7 +611,7 @@ pub fn draw_cell(
             );
             // Tooltip для обрезанной ячейки — только при hover и реальной
             // обрезке; строка копируется лишь в этом случае.
-            if hovered && truncated && !text.is_empty() {
+            if allow_auto_tooltip && hovered && truncated && !text.is_empty() {
                 ui.interact(cell_rect, id.with("trunc"), Sense::hover())
                     .on_hover_text(text.to_owned());
             }
@@ -603,7 +643,22 @@ pub fn draw_cell(
             let size = control_height(row_h);
             let c = checkbox_center(x0 - CELL_PAD_X, x1 + CELL_PAD_X, cy, size, align);
             let box_rect = Rect::from_center_size(c, Vec2::splat(size));
-            let resp = ui.interact(box_rect.expand(3.0), id.with("chk"), Sense::click());
+            let resp = ui.interact(
+                box_rect
+                    .expand(3.0)
+                    .intersect(cell_rect)
+                    .intersect(ui.clip_rect()),
+                id.with("chk"),
+                Sense::click(),
+            );
+            resp.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::WidgetType::Checkbox,
+                    ui.is_enabled(),
+                    checked,
+                    text,
+                )
+            });
             draw_checkbox(painter, box_rect, checked, resp.hovered(), theme);
             if resp.clicked() {
                 hit.clicked = true;
@@ -621,9 +676,31 @@ pub fn draw_cell(
                 align,
                 font,
             );
-            let resp = ui.interact(rect, id.with("btn"), Sense::click());
+            let resp = ui.interact(
+                rect.intersect(cell_rect).intersect(ui.clip_rect()),
+                id.with("btn"),
+                Sense::click(),
+            );
+            resp.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), text)
+            });
             draw_button(painter, rect, text, &resp, theme, font.clone(), fg);
             hit.clicked = resp.clicked();
+        }
+        CellKind::Meter {
+            value,
+            glyph,
+            colors,
+        } => {
+            let resp = ui.interact(
+                cell_rect.intersect(ui.clip_rect()),
+                id.with("meter"),
+                Sense::hover(),
+            );
+            resp.widget_info(|| crate::cell_paint::meter_widget_info(value, text, ui.is_enabled()));
+            draw_meter(
+                painter, cell_rect, text, value, glyph, colors, font, fg, theme,
+            );
         }
         CellKind::Badge {
             fg: bfg,
@@ -680,22 +757,45 @@ pub fn cell_editor(
     color: Color32,
     theme: &TableTheme,
 ) -> EditOutcome {
+    let owned = ui.ctx().memory(|m| m.has_focus(edit_id));
+    let cancel = owned && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
+    let font = normalized_font(&font);
+    let clip = ui.clip_rect().intersect(bg_rect).intersect(edit_rect);
+    let painter = painter.with_clip_rect(painter.clip_rect().intersect(clip));
     painter.rect_filled(bg_rect.shrink(1.0), CornerRadius::same(2), theme.bg);
-    let te = egui::TextEdit::singleline(buf)
-        .id(edit_id)
-        .frame(egui::Frame::NONE)
-        .desired_width(edit_rect.width())
-        .font(font)
-        .text_color(color);
-    let resp = ui.put(edit_rect, te);
+    let resp = ui
+        .scope_builder(
+            egui::UiBuilder::new()
+                .id_salt(edit_id.with("cell-clip"))
+                .max_rect(edit_rect),
+            |ui| {
+                ui.set_clip_rect(clip);
+                ui.put(
+                    edit_rect,
+                    egui::TextEdit::singleline(buf)
+                        .event_filter(egui::EventFilter {
+                            tab: false,
+                            horizontal_arrows: true,
+                            vertical_arrows: true,
+                            escape: true,
+                        })
+                        .id(edit_id)
+                        .frame(egui::Frame::NONE)
+                        .desired_width(edit_rect.width())
+                        .font(font)
+                        .text_color(color),
+                )
+            },
+        )
+        .inner;
+    if cancel {
+        return EditOutcome::Cancel;
+    }
     if std::mem::take(focus_pending) {
         resp.request_focus();
         return EditOutcome::Open;
     }
-    // Однострочный TextEdit на Enter/Esc сам снимает фокус в том же кадре.
-    if ui.input(|i| i.key_pressed(Key::Escape)) {
-        EditOutcome::Cancel
-    } else if resp.lost_focus() {
+    if resp.lost_focus() {
         EditOutcome::Commit
     } else {
         EditOutcome::Open
@@ -723,143 +823,12 @@ pub fn next_sort(cur: Option<(usize, bool)>, c: usize) -> (usize, bool) {
     }
 }
 
-/// Шапка: подписи, стрелка сортировки, контекстное меню скрытия колонок,
-/// ресайз-хэндлы (регистрируются вторым проходом — побеждают клик).
-///
-/// `hidden` — флаги скрытия из состояния (меню правит их на месте).
-#[doc(hidden)]
-#[allow(clippy::too_many_arguments)]
-pub fn draw_header(
-    ui: &mut Ui,
-    id: Id,
-    painter: &Painter,
-    rect: Rect,
-    vis_cols: &[usize],
-    widths: &[f32],
-    col_xs: &[f32],
-    cols: &[ColumnDef],
-    resizable: bool,
-    menu_title: &str,
-    theme: &TableTheme,
-    sort: Option<(usize, bool)>,
-    hidden: &mut Vec<bool>,
-) -> HeaderOutcome {
-    let mut out = HeaderOutcome::default();
-    painter.rect_filled(rect, CornerRadius::ZERO, theme.header_bg);
-    // Один раз до цикла — иначе `iter().any()` в цикле давал O(cols²)/кадр.
-    let any_hideable = cols.iter().any(|c| c.hideable);
-    let cy = rect.center().y;
-
-    for (slot, &c) in vis_cols.iter().enumerate() {
-        let col = &cols[c];
-        let x0 = col_xs[slot];
-        let x1 = col_xs[slot + 1];
-        let click_rect =
-            Rect::from_min_max(Pos2::new(x0, rect.top()), Pos2::new(x1, rect.bottom()));
-        let resp = ui.interact(click_rect, id.with(("hdr", c)), Sense::click());
-        if resp.clicked() && col.sortable {
-            out.sort_clicked = Some(c);
-        }
-        if any_hideable {
-            resp.context_menu(|ui| columns_menu(ui, menu_title, cols, hidden));
-        }
-        // Шрифт заголовка — всегда UI: mono-колонка с кириллической
-        // подписью иначе шла fallback-глифами.
-        let text_max_w = (widths[slot] - HEADER_PAD_X * 2.0 - SORT_ARROW_W).max(4.0);
-        let (galley, _) = truncated_galley(
-            painter,
-            &col.name,
-            theme.font_ui.clone(),
-            theme.fg_dim,
-            text_max_w,
-        );
-        let tw = galley.rect.width();
-        let y = cy - ink_center_y(&galley);
-        let x = match col.align {
-            Align::Left => x0 + HEADER_PAD_X,
-            Align::Right => x1 - HEADER_PAD_X - SORT_ARROW_W - tw,
-            Align::Center => (x0 + x1 - tw) * 0.5,
-        };
-        painter.galley(Pos2::new(x, y), galley, theme.fg_dim);
-        if let Some((sc, asc)) = sort
-            && sc == c
-        {
-            let ax = x1 - HEADER_PAD_X - SORT_ARROW_W * 0.5;
-            draw_sort_arrow(painter, Pos2::new(ax, cy), asc, theme.accent);
-        }
-        if slot + 1 < vis_cols.len() {
-            painter.vline(x1, rect.y_range(), Stroke::new(1.0, theme.hair));
-        }
-    }
-
-    if resizable {
-        for slot in 0..vis_cols.len().saturating_sub(1) {
-            let c = vis_cols[slot];
-            let x1 = col_xs[slot + 1];
-            let grab = Rect::from_min_max(
-                Pos2::new(x1 - RESIZE_GRAB_W * 0.5, rect.top()),
-                Pos2::new(x1 + RESIZE_GRAB_W * 0.5, rect.bottom()),
-            );
-            let resp = ui.interact(grab, id.with(("resize", c)), Sense::click_and_drag());
-            if resp.hovered() || resp.dragged() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
-                painter.vline(x1, rect.y_range(), Stroke::new(1.0, theme.accent));
-            }
-            if resp.dragged() {
-                let dx = resp.drag_delta().x;
-                if dx.abs() > 0.0 {
-                    out.resized = Some((c, (widths[slot] + dx).max(cols[c].min)));
-                }
-            }
-        }
-    }
-    out
-}
-
 /// Отступ текста в заголовке слева/справа.
 pub const HEADER_PAD_X: f32 = 6.0;
 /// Ширина «горячей» зоны разделителя колонок для ресайза.
-const RESIZE_GRAB_W: f32 = 7.0;
+pub(crate) const RESIZE_GRAB_W: f32 = 7.0;
 /// Ширина полосы прокрутки (правая полоска, не поверх текста).
 pub const SCROLLBAR_W: f32 = 10.0;
-
-/// Меню показа/скрытия колонок (правый клик по заголовку).
-fn columns_menu(ui: &mut Ui, title: &str, cols: &[ColumnDef], hidden: &mut Vec<bool>) {
-    ui.label(title);
-    ui.separator();
-    for (i, col) in cols.iter().enumerate() {
-        if !col.hideable {
-            continue;
-        }
-        let mut visible = !hidden.get(i).copied().unwrap_or(false);
-        if ui.checkbox(&mut visible, &col.name).changed() {
-            if hidden.len() <= i {
-                hidden.resize(i + 1, false);
-            }
-            hidden[i] = !visible;
-        }
-    }
-}
-
-/// Треугольник сортировки в заголовке (~8×4 px).
-#[doc(hidden)]
-pub fn draw_sort_arrow(painter: &Painter, center: Pos2, asc: bool, color: Color32) {
-    let (h, w) = (4.0, 4.0);
-    let (base_y, tip_y) = if asc {
-        (center.y + h * 0.5, center.y - h * 0.5)
-    } else {
-        (center.y - h * 0.5, center.y + h * 0.5)
-    };
-    painter.add(egui::Shape::convex_polygon(
-        vec![
-            Pos2::new(center.x - w, base_y),
-            Pos2::new(center.x + w, base_y),
-            Pos2::new(center.x, tip_y),
-        ],
-        color,
-        Stroke::NONE,
-    ));
-}
 
 /// Внутренние линии сетки. Горизонтальные идут с учётом `scroll_y` —
 /// совпадают с нижним краем нарисованной строки и «плывут» вместе с
@@ -889,6 +858,49 @@ pub fn draw_grid(
     }
 }
 
+/// Сетка с вписанной геометрией каждого отдельного примитива.
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn draw_grid_rounded(
+    painter: &Painter,
+    body_rect: Rect,
+    col_xs: &[f32],
+    borders: &Borders,
+    hair: Color32,
+    row_h: f32,
+    scroll_y: f32,
+    outer: Rect,
+    radius: f32,
+) {
+    if radius == 0.0 {
+        draw_grid(painter, body_rect, col_xs, borders, hair, row_h, scroll_y);
+        return;
+    }
+    let stroke = Stroke::new(1.0, hair);
+    if borders.inner_v {
+        for &x in col_xs.iter().skip(1).take(col_xs.len().saturating_sub(2)) {
+            let segment = Rect::from_min_max(
+                Pos2::new(x, body_rect.top()),
+                Pos2::new(x, body_rect.bottom()),
+            );
+            let clip = crate::layout::rounded_vertical_clip_rect(segment, outer, radius);
+            painter.vline(x, clip.y_range(), stroke);
+        }
+    }
+    if borders.inner_h && row_h >= 1.0 {
+        let mut y = body_rect.top() + row_h - scroll_y.rem_euclid(row_h);
+        while y <= body_rect.bottom() {
+            let segment = Rect::from_min_max(
+                Pos2::new(body_rect.left(), y),
+                Pos2::new(body_rect.right(), y),
+            );
+            let clip = crate::layout::rounded_clip_rect(segment, outer, radius);
+            painter.hline(clip.x_range(), y, stroke);
+            y += row_h;
+        }
+    }
+}
+
 /// Внешняя рамка и линия под шапкой.
 #[doc(hidden)]
 pub fn draw_frame(
@@ -905,6 +917,37 @@ pub fn draw_frame(
     painter.rect_stroke(outer_rect, CornerRadius::ZERO, stroke, StrokeKind::Inside);
     if let Some(y) = header_bottom {
         painter.hline(outer_rect.x_range(), y, stroke);
+    }
+}
+
+/// Rounded вариант рамки; радиус совпадает с background и hit geometry.
+#[doc(hidden)]
+pub fn draw_frame_rounded(
+    painter: &Painter,
+    outer_rect: Rect,
+    header_bottom: Option<f32>,
+    borders: &Borders,
+    hair: Color32,
+    radius: f32,
+) {
+    if !borders.outer {
+        return;
+    }
+    let radius = crate::layout::normalized_corner_radius(outer_rect, radius);
+    let stroke = Stroke::new(1.0, hair);
+    painter.rect_stroke(
+        outer_rect,
+        CornerRadius::same(radius as u8),
+        stroke,
+        StrokeKind::Inside,
+    );
+    if let Some(y) = header_bottom {
+        let segment = Rect::from_min_max(
+            Pos2::new(outer_rect.left(), y),
+            Pos2::new(outer_rect.right(), y),
+        );
+        let clip = crate::layout::rounded_clip_rect(segment, outer_rect, radius);
+        painter.hline(clip.x_range(), y, stroke);
     }
 }
 
@@ -962,8 +1005,8 @@ pub fn draw_scrollbar(
     };
     painter.rect_filled(thumb_rect, CornerRadius::same(3), color);
 
-    if thumb_resp.dragged() {
-        let dy = thumb_resp.drag_delta().y;
+    let dy = crate::pointer_gesture::delta(ui, id.with("scrollthumb"), &thumb_resp).y;
+    if dy != 0.0 {
         let pixels_per_row = f64::from(track_h - thumb_h) / max_scroll_row.max(1.0);
         if pixels_per_row > 0.0 && dy.abs() > 0.0 {
             *scroll_row = (*scroll_row + f64::from(dy) / pixels_per_row).clamp(0.0, max_scroll_row);
@@ -978,6 +1021,68 @@ pub fn draw_scrollbar(
         *scroll_row =
             (*scroll_row + dir * f64::from(rows_fitting.max(1.0))).clamp(0.0, max_scroll_row);
     }
+}
+
+/// Rounded track с отдельной вписанной полосой для thumb/input.
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn draw_scrollbar_rounded(
+    ui: &mut Ui,
+    id: Id,
+    painter: &Painter,
+    rect: Rect,
+    total_rows: usize,
+    rows_fitting: f32,
+    theme: &TableTheme,
+    scroll_row: &mut f64,
+    max_scroll_row: f64,
+    outer: Rect,
+    radius: f32,
+) {
+    if radius == 0.0 {
+        draw_scrollbar(
+            ui,
+            id,
+            painter,
+            rect,
+            total_rows,
+            rows_fitting,
+            theme,
+            scroll_row,
+            max_scroll_row,
+        );
+        return;
+    }
+    let painter = painter.with_clip_rect(painter.clip_rect().intersect(rect));
+    painter.rect_filled(
+        outer,
+        CornerRadius::same(crate::layout::normalized_corner_radius(outer, radius) as u8),
+        blend(theme.bg, Color32::from_black_alpha(30)),
+    );
+    let inner = crate::layout::rounded_vertical_clip_rect(rect, outer, radius);
+    if !inner.is_positive() {
+        return;
+    }
+    let painter = painter.with_clip_rect(painter.clip_rect().intersect(inner));
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .id_salt(id.with("rounded-scrollbar"))
+            .max_rect(inner),
+        |ui| {
+            ui.set_clip_rect(ui.clip_rect().intersect(inner));
+            draw_scrollbar(
+                ui,
+                id,
+                &painter,
+                inner,
+                total_rows,
+                rows_fitting,
+                theme,
+                scroll_row,
+                max_scroll_row,
+            );
+        },
+    );
 }
 
 /// Забрать фокус клавиатуры кликом внутри `rect` и держать стрелки у себя.
@@ -1006,7 +1111,7 @@ pub fn claim_focus(ui: &Ui, id: Id, rect: Rect) -> bool {
             );
         });
     }
-    has_focus
+    has_focus && ui.input(|i| i.focused)
 }
 
 /// Нажата ли клавиша вертикальной навигации (↑ ↓ PgUp PgDn Home End).
@@ -1041,137 +1146,74 @@ pub fn push_tsv_cell(out: &mut String, cell: &str) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+#[path = "paint_tests.rs"]
+mod tests;
 
-    #[test]
-    fn blend_is_premultiplied_over() {
-        let bg = Color32::from_gray(24);
-        // Зебра на тёмном фоне заметно светлее: 24·247/255 + 8 = 31.
-        assert_eq!(
-            blend(bg, Color32::from_white_alpha(8)),
-            Color32::from_gray(31)
-        );
-        // На светлом — тоже светлее, а не темнее: 230·247/255 + 8 = 231.
-        assert_eq!(
-            blend(Color32::from_gray(230), Color32::from_white_alpha(8)),
-            Color32::from_gray(231)
-        );
-        // Чёрная вуаль 60/255 затемняет в 195/255.
-        assert_eq!(
-            blend(
-                Color32::from_rgb(200, 100, 50),
-                Color32::from_black_alpha(60)
-            ),
-            Color32::from_rgb(153, 76, 38)
-        );
-        // Кнопка отличается от фона.
-        assert_ne!(blend(bg, Color32::from_white_alpha(28)), bg);
-        // Подсветка ползунка светлеет: 170·195/255 + 60 = 190.
-        assert_eq!(
-            blend(Color32::from_gray(170), Color32::from_white_alpha(60)),
-            Color32::from_gray(190)
-        );
+/// Семантика только видимой строки; label использует уже полученный текст ячейки.
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn row_semantics(
+    ui: &Ui,
+    response: &Response,
+    label: &str,
+    selected: bool,
+    position: usize,
+    count: usize,
+    depth: Option<usize>,
+    expanded: Option<bool>,
+    accessibility: bool,
+) {
+    // AccessKit неизменен внутри pass: enable/disable действует со следующего
+    // кадра. В release без него idle metadata не потребляется; события ввода
+    // и debug-информация по-прежнему проходят через widget_info.
+    if !accessibility
+        && !cfg!(debug_assertions)
+        && !response.clicked()
+        && !response.double_clicked()
+        && !response.triple_clicked()
+        && !response.gained_focus()
+        && !response.changed()
+    {
+        return;
     }
-
-    #[test]
-    fn blend_edge_cases() {
-        let base = Color32::from_rgb(10, 20, 30);
-        assert_eq!(
-            blend(base, Color32::TRANSPARENT),
-            base,
-            "прозрачное — no-op"
-        );
-        let top = Color32::from_rgb(200, 100, 0);
-        assert_eq!(blend(base, top), top, "непрозрачное перекрывает");
-        assert_eq!(
-            blend(base, Color32::from_white_alpha(8)).a(),
-            255,
-            "база непрозрачна → итог тоже"
-        );
-        // Полупрозрачная база: альфа тоже по «over».
-        let half = Color32::from_black_alpha(128);
-        assert_eq!(blend(half, Color32::from_white_alpha(128)).a(), 128 + 64);
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            ui.is_enabled(),
+            selected,
+            label.chars().take(1024).collect::<String>(),
+        )
+    });
+    if !accessibility {
+        return;
     }
-
-    #[test]
-    fn icon_size_shrinks_and_gives_up() {
-        assert_eq!(cell_icon_size(20.0, 100.0), Some(14.0));
-        assert_eq!(cell_icon_size(40.0, 100.0), Some(18.0), "потолок 18 px");
-        assert_eq!(cell_icon_size(20.0, 9.0), Some(9.0), "ужимается по ширине");
-        assert_eq!(cell_icon_size(20.0, 4.0), None, "в 4 px не рисуем");
-    }
-
-    #[test]
-    fn contrast_ink_flips_on_light_fill() {
-        assert_eq!(contrast_ink(Color32::from_rgb(20, 40, 80)), Color32::WHITE);
-        assert_eq!(
-            contrast_ink(Color32::from_rgb(240, 230, 140)),
-            Color32::from_rgb(20, 20, 20)
-        );
-    }
-
-    #[test]
-    fn badge_height_clamps_to_row_h_with_padding() {
-        assert_eq!(badge_height(20.0), 14.0);
-        assert_eq!(
-            badge_height(12.0),
-            10.0,
-            "row_h 12 → 10 px (2 px паддинг сверху/снизу)"
-        );
-        // Кламп снизу 6 px — pill остаётся видимым даже в очень тонких
-        // строках; выше min(row_h - 2, 14).
-        assert_eq!(badge_height(6.0), 6.0);
-        assert!(badge_height(1.0) >= 6.0, "нижний кламп 6 px");
-    }
-
-    #[test]
-    fn next_sort_toggles_same_column_and_resets_on_other() {
-        assert_eq!(next_sort(None, 2), (2, true));
-        assert_eq!(next_sort(Some((2, true)), 2), (2, false));
-        assert_eq!(next_sort(Some((2, false)), 2), (2, true));
-        assert_eq!(next_sort(Some((2, false)), 0), (0, true));
-    }
-
-    #[test]
-    fn tsv_cell_sanitizes_separators() {
-        let mut s = String::new();
-        push_tsv_cell(&mut s, "a\tb\nc\rd");
-        assert_eq!(s, "a b c d");
-    }
-
-    #[test]
-    fn truncation_respects_char_boundaries() {
-        let ctx = egui::Context::default();
-        let mut raw = egui::RawInput::default();
-        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0)));
-        let mut seen = Vec::new();
-        let out = ctx.run_ui(raw, |ui| {
-            let p = ui.painter();
-            let font = FontId::proportional(13.0);
-            let text = "Привет, мир — длинная строка ячейки";
-            let full = p.layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE);
-            let (g, t) = truncated_galley(p, text, font.clone(), Color32::WHITE, full.rect.width());
-            seen.push((g.text().to_owned(), t));
-            for w in [4.0, 30.0, 80.0, 150.0] {
-                let (g, t) = truncated_galley(p, text, font.clone(), Color32::WHITE, w);
-                seen.push((g.text().to_owned(), t));
-                if g.text() != "…" {
-                    assert!(g.rect.width() <= w, "влезает в {w}: {:?}", g.text());
-                }
-            }
-        });
-        out.drop_without_applying_deltas();
-        assert_eq!(
-            seen[0],
-            ("Привет, мир — длинная строка ячейки".to_owned(), false)
-        );
-        for (s, t) in &seen[1..] {
-            assert!(*t, "обрезано");
-            assert!(s.ends_with('…'), "{s:?}");
+    ui.ctx().accesskit_node_builder(response.id, |node| {
+        node.set_role(egui::accesskit::Role::Row);
+        node.set_selected(selected);
+        node.set_row_index(position);
+        if depth.is_none() {
+            node.set_position_in_set(position.saturating_add(1));
+            node.set_size_of_set(count);
         }
-        // Чем шире — тем длиннее (монотонность бинарного поиска).
-        let lens: Vec<usize> = seen[1..].iter().map(|(s, _)| s.chars().count()).collect();
-        assert!(lens.windows(2).all(|w| w[0] <= w[1]), "{lens:?}");
-    }
+        if let Some(depth) = depth {
+            node.set_level(depth.saturating_add(1));
+        }
+        if let Some(expanded) = expanded {
+            node.set_expanded(expanded);
+        }
+    });
+}
+
+/// Размер текущего логического view; скрытые строки не материализуются.
+#[doc(hidden)]
+pub fn view_semantics(ui: &Ui, id: Id, count: usize, columns: usize, tree: bool) {
+    ui.ctx().accesskit_node_builder(id, |node| {
+        node.set_role(if tree {
+            egui::accesskit::Role::TreeGrid
+        } else {
+            egui::accesskit::Role::Table
+        });
+        node.set_row_count(count);
+        node.set_column_count(columns);
+    });
 }

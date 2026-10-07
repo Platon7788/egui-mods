@@ -1,7 +1,7 @@
 //! Состояние дерева между кадрами и плоский кэш видимых строк.
 
 use crate::arena::{NodeId, TreeArena, TreeNode, TreeNodeCtx};
-use egui_vtable::ColumnDef;
+use egui_vtable::{CellEditInterrupted, CellEditInterruptionReason, ColumnDef};
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -13,6 +13,12 @@ use std::sync::Arc;
 /// `selected()`); удалённые из арены узлы виджет вычищает сам.
 #[derive(Clone, Debug, Default)]
 pub struct TreeState {
+    pub(crate) bound_arena: Option<u64>,
+    pub(crate) remap_pending: bool,
+    pub(crate) edit_session: u64,
+    pub(crate) edit_origin: Option<EditOrigin>,
+    pub(crate) edit_draft_reported: bool,
+    pub(crate) edit_draft: Option<CellEditInterrupted<NodeId>>,
     pub(crate) widths: Vec<Option<f32>>,
     pub(crate) hidden: Vec<bool>,
     pub(crate) selection: BTreeSet<NodeId>,
@@ -58,12 +64,23 @@ pub struct TreeState {
     pub(crate) drag_origin: Option<OwnDrag>,
 }
 
+/// Identity и исходный текст ячейки на момент допуска редактора.
+#[derive(Clone, Debug)]
+pub(crate) struct EditOrigin {
+    pub arena: u64,
+    pub node: NodeId,
+    pub col: usize,
+    pub original: String,
+    pub key: Option<u64>,
+}
+
 /// Перетаскивание, начатое этим деревом.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct OwnDrag {
     /// Откуда взяты узлы — верно, пока экземпляр арены тот же (`NodeId`
     /// генерационные: правки той же арены чужих узлов под ними не дают).
     pub(crate) origin: DragOrigin,
+    pub(crate) nodes: Arc<[u64]>,
     /// `TreeArena::instance_id` на начало drag. Сменился — арену
     /// пересобрали, те же `NodeId` у других узлов; свои — по `keys`.
     pub(crate) arena: u64,
@@ -86,7 +103,7 @@ pub(crate) enum DragOrigin {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FlatRow {
     pub node: NodeId,
-    pub depth: u16,
+    pub depth: usize,
     /// Показывать треугольник.
     pub expandable: bool,
     /// Треугольник «раскрыт».
@@ -98,6 +115,7 @@ pub(crate) struct FlatRow {
 pub(crate) struct FlatKey {
     arena: u64,
     version: u64,
+    data_version: u64,
     filter: String,
     /// Маска узлов (сравнивается по указателю `Arc`).
     mask: Option<Arc<[bool]>>,
@@ -116,7 +134,7 @@ pub(crate) struct FlatCache {
     pub(crate) generation: u64,
     /// Строки вынуты виджетом на кадр; не вернулись — пересобрать.
     pub(crate) taken: bool,
-    stack: Vec<(NodeId, u16)>,
+    stack: Vec<(NodeId, usize)>,
     siblings: Vec<NodeId>,
     order: Vec<NodeId>,
     keep: Vec<bool>,
@@ -164,11 +182,12 @@ impl TreeState {
     /// Заменить выделение произвольным набором узлов. Якорь — первый из
     /// них, курсор не трогается.
     pub fn replace_selection<I: IntoIterator<Item = NodeId>>(&mut self, ids: I) {
+        let mut ids = ids.into_iter();
+        let first = ids.next();
         self.selection.clear();
+        self.selection.extend(first);
         self.selection.extend(ids);
-        if self.anchor.is_none_or(|a| !self.selection.contains(&a)) {
-            self.anchor = self.selection.first().copied();
-        }
+        self.anchor = first;
     }
 
     /// Диапазон между `from` и `to` в плоском виде (Shift+click / Shift+↓).
@@ -178,6 +197,7 @@ impl TreeState {
         flat: &[FlatRow],
         from: NodeId,
         to: NodeId,
+        additive: bool,
     ) -> bool {
         let (Some(a), Some(b)) = (
             flat.iter().position(|r| r.node == from),
@@ -186,14 +206,23 @@ impl TreeState {
             return false;
         };
         let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
-        let changed = self.selection.len() != hi - lo + 1
-            || flat[lo..=hi]
-                .iter()
-                .any(|r| !self.selection.contains(&r.node));
-        if changed {
-            self.selection.clear();
-            self.selection.extend(flat[lo..=hi].iter().map(|r| r.node));
-        }
+        let changed = if additive {
+            let mut changed = false;
+            for row in &flat[lo..=hi] {
+                changed |= self.selection.insert(row.node);
+            }
+            changed
+        } else {
+            let changed = self.selection.len() != hi - lo + 1
+                || flat[lo..=hi]
+                    .iter()
+                    .any(|r| !self.selection.contains(&r.node));
+            if changed {
+                self.selection.clear();
+                self.selection.extend(flat[lo..=hi].iter().map(|r| r.node));
+            }
+            changed
+        };
         self.anchor = Some(from);
         self.cursor = Some(to);
         changed
@@ -238,6 +267,7 @@ impl TreeState {
     /// редактируемый узел — отмена правки. Возвращает `true`, если
     /// состав выделения изменился.
     pub fn remap_selection(&mut self, mut f: impl FnMut(NodeId) -> Option<NodeId>) -> bool {
+        self.remap_pending = true;
         let after: BTreeSet<NodeId> = self.selection.iter().filter_map(|&i| f(i)).collect();
         let changed = after != self.selection;
         self.selection = after;
@@ -246,8 +276,13 @@ impl TreeState {
         self.scroll_to = self.scroll_to.and_then(&mut f);
         if let Some((node, col)) = self.editing {
             match f(node) {
-                Some(n) => self.editing = Some((n, col)),
-                None => self.stop_editing(),
+                Some(n) => {
+                    self.editing = Some((n, col));
+                    if let Some(origin) = &mut self.edit_origin {
+                        origin.node = n;
+                    }
+                }
+                None => self.interrupt_edit(CellEditInterruptionReason::IdentityChanged),
             }
         }
         if self.anchor.is_none() {
@@ -261,11 +296,15 @@ impl TreeState {
         self.hidden.get(col).copied().unwrap_or(false)
     }
 
-    pub fn set_column_hidden(&mut self, col: usize, hidden: bool) {
+    pub fn set_column_hidden(&mut self, col: usize, hidden: bool) -> bool {
+        if col >= egui_vtable::layout::MAX_COLUMN_STATE_SLOTS {
+            return false;
+        }
         if self.hidden.len() <= col {
             self.hidden.resize(col + 1, false);
         }
         self.hidden[col] = hidden;
+        true
     }
 
     #[must_use]
@@ -273,11 +312,77 @@ impl TreeState {
         self.widths.get(col).copied().flatten()
     }
 
-    pub fn set_column_width(&mut self, col: usize, w: f32) {
+    pub fn set_column_width(&mut self, col: usize, w: f32) -> bool {
+        if col >= egui_vtable::layout::MAX_COLUMN_STATE_SLOTS {
+            return false;
+        }
         if self.widths.len() <= col {
             self.widths.resize(col + 1, None);
         }
-        self.widths[col] = Some(w);
+        self.widths[col] = Some(egui_vtable::layout::dimension(w, 0.0));
+        true
+    }
+
+    /// Инвалидировать представление после изменения семантического контекста.
+    /// Сам адрес контекста не является версией; вызывает владелец данных.
+    pub fn invalidate_view(&mut self) {
+        self.flat.key = None;
+        self.cursor_disp = None;
+    }
+
+    /// Освободить рабочие буферы на явном cold path. Сохраняет документ,
+    /// selection, editor/draft и настройки; следующий кадр пересоберёт вид.
+    /// visible_len/view до следующего кадра отражают пустой освобождённый кэш.
+    pub fn release_cached_memory(&mut self) {
+        self.flat = FlatCache::default();
+        self.cursor_disp = None;
+    }
+
+    /// Применить отчёт retention этой арены до следующего кадра. false означает
+    /// чужой scope; такая операция ничего не меняет. Frozen drag остаётся
+    /// снимком исходного payload. Исчезнувший editor сохраняется losslessly.
+    pub fn apply_retention(&mut self, report: &crate::TreeRetentionReport) -> bool {
+        if self
+            .bound_arena
+            .is_some_and(|arena| arena != report.arena_instance())
+        {
+            return false;
+        }
+        if report.is_empty() {
+            return true;
+        }
+        let removed: std::collections::HashSet<_, foldhash::fast::RandomState> =
+            report.removed().iter().copied().collect();
+        self.bound_arena = Some(report.arena_instance());
+        let top = self.scroll_row.max(0.0).floor() as usize;
+        let mut old_position = 0;
+        let mut above = 0;
+        let mut visible_removed = 0;
+        // Считаем по старым позициям до retain: один проход сохраняет scroll
+        // compensation и делает повторный отчёт идемпотентным по этому кэшу.
+        self.flat.rows.retain(|row| {
+            let is_removed = removed.contains(&row.node);
+            if is_removed {
+                visible_removed += 1;
+                above += usize::from(old_position < top);
+            }
+            old_position += 1;
+            !is_removed
+        });
+        self.scroll_row = (self.scroll_row - above as f64).max(0.0);
+        self.selection.retain(|id| !removed.contains(id));
+        self.anchor = self.anchor.filter(|id| !removed.contains(id));
+        self.cursor = self.cursor.filter(|id| !removed.contains(id));
+        self.scroll_to = self.scroll_to.filter(|id| !removed.contains(id));
+        self.filter_collapsed.retain(|id| !removed.contains(id));
+        if self.editing.is_some_and(|(id, _)| removed.contains(&id)) {
+            self.interrupt_edit(CellEditInterruptionReason::MissingCell);
+        }
+        self.last_row_count = self.last_row_count.saturating_sub(visible_removed);
+        // Повторный отчёт не компенсирует scroll второй раз по старому кэшу.
+        self.pruned_for = None;
+        self.invalidate_view();
+        true
     }
 
     /// Текущий ключ сортировки `(колонка, по возрастанию)`.
@@ -338,22 +443,113 @@ impl TreeState {
     ///
     /// Виджет на ближайшем кадре проверит условия (`text_editable`, узел
     /// жив, колонка в пределах, `CellKind::Text`, `cell_editable`) — иначе
-    /// отмена. Узел не в плоском виде или колонка скрыта — отмена; просто
+    /// interruption с сохранением draft. Просто
     /// за экраном — дерево докрутит до него.
     ///
     /// Открытый редактор: Enter или уход фокуса — коммит
     /// (`TreeEvents::cell_edit_committed`), Esc — отмена. Ячейка перестала
     /// рисоваться (прокрутка, свёрнут родитель, скрыта колонка, фильтр) —
-    /// коммит; узел удалён из арены — отмена без события.
-    pub fn start_editing(&mut self, node: NodeId, col: usize, initial: String) {
+    /// коммит после проверки identity; удалённый или изменённый узел — interruption.
+    pub fn start_editing(&mut self, node: NodeId, col: usize, initial: String) -> bool {
+        if self.editing.is_some() || self.edit_draft.is_some() {
+            return false;
+        }
+        self.edit_session = self
+            .edit_session
+            .checked_add(1)
+            .expect("исчерпаны editor sessions дерева");
+        self.edit_origin = None;
         self.editing = Some((node, col));
         self.edit_buf = initial;
         self.edit_focus_pending = true;
+        true
+    }
+
+    /// Забрать активную либо прерванную правку перед закрытием документа.
+    /// До первой проверки original неизвестен; initial остаётся draft.
+    pub fn take_edit_draft(&mut self) -> Option<CellEditInterrupted<NodeId>> {
+        if self.editing.is_some() {
+            self.interrupt_edit(CellEditInterruptionReason::ExplicitReset);
+        }
+        self.edit_draft_reported = false;
+        self.edit_draft.take()
+    }
+
+    pub(crate) fn interrupt_edit(&mut self, reason: CellEditInterruptionReason) {
+        let Some((row, col)) = self.editing.take() else {
+            return;
+        };
+        let origin = self.edit_origin.take();
+        self.edit_draft_reported = false;
+        self.edit_draft = Some(CellEditInterrupted {
+            row,
+            col,
+            key: origin.as_ref().and_then(|o| o.key),
+            original: origin.map_or_else(String::new, |o| o.original),
+            draft: std::mem::take(&mut self.edit_buf),
+            reason,
+        });
+        self.edit_focus_pending = false;
+    }
+
+    /// Явно привязать состояние к документу, сохранив настройки колонок.
+    /// Прерванная правка остаётся доступна через take_edit_draft.
+    pub fn bind_arena<T>(&mut self, arena: &TreeArena<T>) {
+        self.bind_instance(arena.instance_id());
+    }
+
+    /// Перенос известной identity в новую арену без эвристик slot/generation.
+    pub fn remap_selection_to<T>(
+        &mut self,
+        arena: &TreeArena<T>,
+        f: impl FnMut(NodeId) -> Option<NodeId>,
+    ) -> bool {
+        let changed = self.remap_selection(f);
+        if self
+            .bound_arena
+            .is_some_and(|old| old != arena.instance_id())
+        {
+            self.filter_collapsed.clear();
+            self.filter_collapsed_gen = self.filter_collapsed_gen.wrapping_add(1);
+        }
+        self.bound_arena = Some(arena.instance_id());
+        self.remap_pending = false;
+        if let Some(origin) = &mut self.edit_origin {
+            origin.arena = arena.instance_id();
+        }
+        changed
+    }
+
+    pub(crate) fn bind_instance(&mut self, instance: u64) -> bool {
+        let changed = self.bound_arena.is_some_and(|old| old != instance);
+        if changed && !self.remap_pending {
+            self.interrupt_edit(CellEditInterruptionReason::IdentityChanged);
+            self.selection.clear();
+            self.anchor = None;
+            self.cursor = None;
+            self.scroll_to = None;
+            self.scroll_row = 0.0;
+            self.at_bottom = false;
+            self.last_row_count = 0;
+        } else if self.remap_pending {
+            if let Some(origin) = &mut self.edit_origin {
+                origin.arena = instance;
+            }
+        }
+        self.bound_arena = Some(instance);
+        self.remap_pending = false;
+        if changed {
+            self.cursor_disp = None;
+            self.filter_collapsed.clear();
+            self.filter_collapsed_gen = self.filter_collapsed_gen.wrapping_add(1);
+        }
+        changed
     }
 
     /// Прекратить редактирование, отбросив изменения.
     pub fn stop_editing(&mut self) {
         self.editing = None;
+        self.edit_origin = None;
         self.edit_buf.clear();
         self.edit_focus_pending = false;
     }
@@ -410,6 +606,7 @@ impl TreeState {
         ctx: &C,
         cols: &[ColumnDef],
     ) {
+        self.sort = self.sort.filter(|&(col, _)| col < cols.len());
         let external = self
             .sort
             .is_some_and(|(c, _)| cols.get(c).is_some_and(|d| d.sort_external));
@@ -417,6 +614,7 @@ impl TreeState {
             && self.flat.key.as_ref().is_some_and(|k| {
                 k.arena == arena.instance_id()
                     && k.version == arena.version()
+                    && k.data_version == arena.data_version()
                     && k.filter == self.filter
                     && same_mask(k.mask.as_ref(), self.node_mask.as_ref())
                     && k.sort == self.sort
@@ -426,7 +624,11 @@ impl TreeState {
         if fresh {
             return;
         }
-        let sort = if external { None } else { self.sort };
+        let sort = if external {
+            None
+        } else {
+            self.sort.filter(|&(c, _)| c < cols.len())
+        };
         if self.filter.is_empty() && self.node_mask.is_none() {
             self.flat.rebuild_plain(arena, ctx, sort);
         } else {
@@ -442,6 +644,7 @@ impl TreeState {
         self.flat.key = Some(FlatKey {
             arena: arena.instance_id(),
             version: arena.version(),
+            data_version: arena.data_version(),
             filter: self.filter.clone(),
             mask: self.node_mask.clone(),
             sort: self.sort,
@@ -579,8 +782,8 @@ impl FlatCache {
             let Some(n) = arena.get(id) else {
                 continue;
             };
-            let expandable = n.children().iter().any(|c| keep[c.index as usize]);
-            let expanded = expandable && !collapsed.contains(&id);
+            let expandable = n.expandable || n.children().iter().any(|c| keep[c.index as usize]);
+            let expanded = expandable && !n.children().is_empty() && !collapsed.contains(&id);
             self.rows.push(FlatRow {
                 node: id,
                 depth,
@@ -618,12 +821,12 @@ fn same_mask(a: Option<&Arc<[bool]>>, b: Option<&Arc<[bool]>>) -> bool {
 /// `keep`. `scratch` — переиспользуемый буфер.
 #[allow(clippy::too_many_arguments)]
 fn push_siblings<C: ?Sized, T: TreeNodeCtx<C>>(
-    stack: &mut Vec<(NodeId, u16)>,
+    stack: &mut Vec<(NodeId, usize)>,
     scratch: &mut Vec<NodeId>,
     arena: &TreeArena<T>,
     ctx: &C,
     ids: &[NodeId],
-    depth: u16,
+    depth: usize,
     sort: Option<(usize, bool)>,
     keep: Option<&[bool]>,
 ) {

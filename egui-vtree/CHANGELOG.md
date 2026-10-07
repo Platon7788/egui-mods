@@ -2,6 +2,76 @@
 
 ## Не выпущено
 
+- Стресс-замеры выявили дорогой retention preflight: полный clone/sort roots
+  заменён ограниченной heap старейших кандидатов; membership использует
+  существующий foldhash, а scroll/flat sync делает один проход. FIFO/защита
+  проверены 5120 независимыми моделями, scroll compensation — actual Rig.
+
+- Общие display/hover UI hooks совпадают с таблицей: ширина preview учитывает
+  отступ глубины, треугольник, иконку и clip. Copy/edit используют канонический
+  текст; пользовательский rich tooltip строится только при фактическом показе.
+
+- Read-only шапка/тело переиспользуют parent Ui без дополнительных UiStack
+  при выключенном AccessKit. Clip тела/DnD ограничен и восстанавливается при
+  panic; editable путь сохраняет отдельный body Ui для layout редактора.
+
+- Нативное `Event::Copy` и Ctrl/Command+C копируют выбранные узлы один раз;
+  фокус приложения, дерева и активного редактора учитывается до потребления
+  команды. AltGr+C/A не перехватываются как массовые команды.
+
+- Обычные ячейки больше не создают отдельный Ui; общий renderer ограничивает
+  paint и input границами ячейки. Строки переиспользуют body Ui при выключенном
+  AccessKit; accessibility-иерархия и отдельный editor scope сохраняются.
+
+- Append-follow теперь предшествует ручному scroll: колесо и scroll_to того
+  же кадра не перезаписываются входящими данными. Ctrl+A пустого view
+  очищает hidden selection ровно один раз.
+
+### Явное потоковое удержание root subtrees (2026-10-07)
+
+- `TreeRetention` по умолчанию выключен; отдельные admission/enforce операции
+  ограничивают live nodes, планируют целые FIFO roots по возрасту появления,
+  независимо от sorting. Обычные arena API ничего не вытесняют.
+- `TreeSubtree` хранит staging плоско, без рекурсивного Drop; lazy/expanded
+  flags сохраняются. Отказ возвращает входящие данные до удаления victims.
+- `admit_roots` проверяет весь batch, выполняет один victim plan/detach,
+  возвращает mappings и общий `TreeRetentionReport`. Oversized/protected/
+  числовой отказ не допускает частичный batch. `admit_root` делегирует ему.
+- `TreeState::apply_retention` проверяет arena scope, снимает stale intents,
+  сохраняет editor draft и не компенсирует scroll дважды при повторном отчёте.
+- Identity/структурные/arrival counters не wrap; ревизии всего batch
+  проверяются до mutation. Drop victims вызывается после полной публикации:
+  panic сохраняет связность, но не обещает rollback пользовательских данных.
+- Стоимость preflight — O(roots log roots + protected log protected + removed + incoming) на batch;
+  заявлений о throughput без измерения нет. Добавлены reference-model,
+  refusal, deep-tree, recovery, Drop-panic и counter-overflow проверки.
+
+### Модернизация дерева (2026-10-07)
+
+- Состояние привязано к экземпляру арены: замена очищает stale ссылки,
+  сохраняет настройки и draft. Намеренный перенос — bind/remap;
+  frozen drag provenance переживает замену арены.
+- `get_mut` повышает семантическую ревизию до выдачи ссылки; добавлены
+  `update_data`, `invalidate_data`, `invalidate_view` и cold cache release.
+  `sort_children` публикует порядок только после успешного sort.
+- Редактор проверяет identity/исходный текст/разрешение до commit;
+  interruption удерживается до `take_edit_draft`, событие приходит один раз.
+- Shift выбирает видимый диапазон, Ctrl+Shift добавляет его. Ctrl+A заменяет
+  набор текущим flat view без неявных потомков; якорь `replace_selection` —
+  первый переданный узел. Hidden anchor разрешается в видимого предка.
+  Follow-on-append учитывает финальную прокрутку кадра.
+- Отдельное `load_requested` для lazy-узлов; настоящая глубина — `usize`,
+  визуальный отступ ограничен ячейкой. Body/cell input ограничен clip.
+- Общие Meter, цветной Unicode и rounded frame из vtable.
+- `TreeCopyFormat::{Indented, Flat}`, `CopyColumns`, `copy_limits` и
+  атомарный отказ `copy_rejected`; primary drop использует release-позицию.
+  Setters колонок возвращают `bool`, предел UI-state — 65 536 slots.
+
+### Аудит архитектуры (2026-10-07)
+
+- Добавлена ссылка на совместный отчет vtable/vtree: состояние арены,
+  редактора, кэша и общих helpers; оценки и проверяемые пути улучшения.
+
 ### Зависимости (2026-10-06)
 
 - Минимальная версия Rust — 1.99; зависимости workspace и dev-зависимости

@@ -10,6 +10,17 @@ exceptions must follow the workspace safety policy in `../AGENTS.md`.
 
 ## What's inside
 
+### `input::take_copy_request(&egui::Ui) -> bool`
+
+Consumes native semantic `Event::Copy` (including menu requests without a
+key event) and the Ctrl/Command+C fallback as one command. It also consumes
+the fallback when both forms arrive together, preserving AltGr+C, ordinary C,
+key releases and unrelated events. Call it only after permission, focus,
+selection and active-editor ownership checks; a denied consumer should not
+call it. The first eligible consumer owns the request. A second call cannot
+repeat the same copy. Consumption uses one exact event scan without scratch
+allocation or event cloning.
+
 ### `visible_rows(scroll_y, viewport_h, row_h, total) → VisibleRange`
 
 Virtual-row clipper. Turns a scroll offset + viewport height + fixed row
@@ -179,3 +190,6 @@ other workspace crate, so every widget crate can use it without cycles.
 
 `0.1.0` — early. API may change between minor versions until a `1.0` is
 tagged. See [CHANGELOG.md](CHANGELOG.md).
+
+`MultiSelection::retain_prefix_shift(count)` applies FIFO eviction in one batch
+over compressed selection intervals, including large Ctrl+A selections.
