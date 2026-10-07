@@ -262,6 +262,7 @@ pub fn listing(
     }
     let normalized_cfg = cfg.normalized();
     let cfg = &normalized_cfg;
+    crate::bulk::capture_char_selection(source, cfg, state);
     if let Some(interval) = cfg.source_poll_interval {
         // egui вычитает predicted_dt из delayed repaint. Компенсируем
         // его тем же преобразованием, чтобы даже минимум не стал loop.
@@ -323,6 +324,7 @@ pub fn listing(
         state.cache.advance_version(source, cfg, ver, n);
         state.semantic_gen = state.semantic_gen.wrapping_add(1);
         if state.seen_version.is_some() {
+            crate::bulk::invalidate_char_selection(state);
             on_version_bump(source, state, n, &mut events);
         }
         state.seen_version = Some(ver);
@@ -646,6 +648,7 @@ pub fn listing(
     } else {
         None
     };
+    crate::bulk::remap_char_selection(state);
     crate::input::handle_pointer(
         ui,
         id,
@@ -660,6 +663,8 @@ pub fn listing(
         n,
         max_scroll_row,
     );
+
+    crate::bulk::capture_char_selection(source, cfg, state);
 
     // ── (9) Отрисовка строк. ────────────────────────────────────────────
     let body_painter = painter.with_clip_rect(g.body);
@@ -711,6 +716,7 @@ pub fn listing(
             .filter(|s| s.line == line_idx && !s.is_empty())
             .map(|s| s.normalized());
         let galleys = RowGalleys {
+            span_rows: &mut state.cache.span_rows[k],
             code: state.cache.galleys[k].as_ref(),
             addr: state.cache.addr_galleys[k].as_ref(),
             bytes: state.cache.bytes_galleys[k].as_ref(),
@@ -854,6 +860,8 @@ pub fn listing(
         snapshot_selection(source, state);
     }
 
+    crate::bulk::remap_char_selection(state);
+    crate::bulk::capture_char_selection(source, cfg, state);
     events
 }
 
@@ -885,7 +893,9 @@ fn anchor_for(source: &dyn ListingSource, addr: u64, line: usize) -> Option<Line
     let base = source.find_by_address(addr)?;
     Some(LineAnchor {
         addr,
-        offset: (line as isize).wrapping_sub(base as isize),
+        // Непредставимое смещение нельзя превращать в другой signed offset.
+        // Без адресного якоря caller использует обычное ограничение индекса.
+        offset: isize::try_from(line as i128 - base as i128).ok()?,
     })
 }
 
@@ -2005,7 +2015,7 @@ fn paint_sticky(
     let Some(h) = state.sticky_line else {
         return;
     };
-    let Some(s) = state.sticky_scratch.as_ref() else {
+    let Some(s) = state.sticky_scratch.as_mut() else {
         return;
     };
     let row = Rect::from_min_max(
@@ -2026,6 +2036,7 @@ fn paint_sticky(
         &s.line,
         &s.code,
         RowGalleys {
+            span_rows: &mut s.span_rows,
             code: s.galley.as_ref(),
             addr: s.addr_galley.as_ref(),
             bytes: s.bytes_galley.as_ref(),
@@ -2082,8 +2093,8 @@ pub(crate) struct RowFlags {
 }
 
 /// Готовые галлеи трёх колонок строки.
-#[derive(Clone, Copy)]
 pub(crate) struct RowGalleys<'a> {
+    pub span_rows: &'a mut crate::span_rects::GalleyRows,
     pub code: Option<&'a Arc<Galley>>,
     pub addr: Option<&'a Arc<Galley>>,
     pub bytes: Option<&'a Arc<Galley>>,
@@ -2212,6 +2223,13 @@ pub(crate) fn paint_row(
     let code_clip = Rect::from_min_max(Pos2::new(g.code_x, row.top()), row.right_bottom());
     let cp = p.with_clip_rect(code_clip.intersect(p.clip_rect()));
 
+    let span_geometry = crate::span_rects::SpanGeometry {
+        pos: code_pos,
+        row,
+        row_h: g.row_h,
+        clip: cp.clip_rect(),
+    };
+
     // Symbol-highlight под токенами.
     if let Some((key, color)) = active_highlight {
         let color = crate::color::dim_color(color, line, theme);
@@ -2220,17 +2238,24 @@ pub(crate) fn paint_row(
                 continue;
             };
             if tok.highlight_key == Some(key) {
-                for_each_span_rect(galley, code_pos, span.start, span.end, row, g.row_h, |r| {
-                    cp.rect_filled(r, CornerRadius::same(2), color);
-                });
+                galleys.span_rows.for_each_span_rect(
+                    galley,
+                    span_geometry,
+                    span.start..span.end,
+                    |r| {
+                        cp.rect_filled(r, CornerRadius::same(2), color);
+                    },
+                );
             }
         }
     }
     // Char-selection.
     if let Some((a, b)) = char_sel {
-        for_each_span_rect(galley, code_pos, a, b, row, g.row_h, |r| {
-            cp.rect_filled(r, CornerRadius::ZERO, theme.char_selection);
-        });
+        galleys
+            .span_rows
+            .for_each_span_rect(galley, span_geometry, a..b, |r| {
+                cp.rect_filled(r, CornerRadius::ZERO, theme.char_selection);
+            });
     }
     cp.galley(code_pos, galley.clone(), theme.fg);
 
@@ -2278,45 +2303,6 @@ pub(crate) fn span_rect(galley: &Galley, pos: Pos2, a: usize, b: usize, row: Rec
         Pos2::new(x0.min(x1), row.top() + 1.0),
         Pos2::new(x0.max(x1), row.bottom() - 1.0),
     )
-}
-
-/// Прямоугольники под char-диапазоном `[a, b)` галлеи — по одному на
-/// каждую её строку, которую задевает диапазон. Строка `i` галлеи
-/// перенесённого комментария — visual-строка `i` блока `row` (шаг
-/// `row_h`); однострочная галлея — как [`span_rect`] на весь `row`.
-pub(crate) fn for_each_span_rect(
-    galley: &Galley,
-    pos: Pos2,
-    a: usize,
-    b: usize,
-    row: Rect,
-    row_h: f32,
-    mut f: impl FnMut(Rect),
-) {
-    use egui::epaint::text::CharIndex;
-    let (a, b) = (a.min(b), a.max(b));
-    if galley.rows.len() <= 1 {
-        f(span_rect(galley, pos, a, b, row));
-        return;
-    }
-    let mut start = 0usize;
-    for (i, pr) in galley.rows.iter().enumerate() {
-        let end = start + pr.char_count_excluding_newline().0;
-        let (lo, hi) = (a.max(start), b.min(end));
-        if lo < hi {
-            let x0 = pos.x + pr.pos.x + pr.x_offset(CharIndex(lo - start));
-            let x1 = pos.x + pr.pos.x + pr.x_offset(CharIndex(hi - start));
-            let top = row.top() + i as f32 * row_h;
-            f(Rect::from_min_max(
-                Pos2::new(x0, top + 1.0),
-                Pos2::new(x1, top + row_h - 1.0),
-            ));
-        }
-        start += pr.char_count_including_newline().0;
-        if start >= b {
-            break;
-        }
-    }
 }
 
 // ─── Скроллбар ────────────────────────────────────────────────────────
@@ -2675,6 +2661,33 @@ fn draw_progress(
 mod tests {
     use super::*;
     use crate::builder::LineBuilder;
+
+    #[test]
+    fn anchor_offset_is_exact_or_explicitly_unavailable() {
+        struct Source;
+        impl ListingSource for Source {
+            fn line_count(&self) -> usize {
+                usize::MAX
+            }
+            fn version(&self) -> u64 {
+                1
+            }
+            fn find_by_address(&self, address: u64) -> Option<usize> {
+                usize::try_from(address).ok()
+            }
+            fn build_line(&self, _: usize, _: &mut LineBuilder<'_>) {}
+        }
+        for base in [0, 4, isize::MAX as usize, usize::MAX - 1] {
+            for line in [0, 3, isize::MAX as usize, usize::MAX - 1] {
+                let expected = isize::try_from(line as i128 - base as i128).ok();
+                let anchor = anchor_for(&Source, base as u64, line);
+                assert_eq!(anchor.map(|a| a.offset), expected);
+                if let Some(anchor) = anchor {
+                    assert_eq!(anchor.resolve(&Source, usize::MAX), Some(line));
+                }
+            }
+        }
+    }
 
     #[test]
     fn arrow_packing_cache_tracks_order_endpoints_and_normalized_limit() {

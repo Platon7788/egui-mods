@@ -112,6 +112,69 @@ impl CodeText {
         Cow::Owned(self.logical_bytes(self.byte_at_char(a), self.byte_at_char(b)))
     }
 
+    /// Логические byte-границы отображаемого диапазона. Частично задетая
+    /// вставка переноса включает соответствующий исходный пробел целиком.
+    pub(crate) fn logical_byte_range(&self, a: usize, b: usize) -> std::ops::Range<usize> {
+        let (a, b) = if a <= b { (a, b) } else { (b, a) };
+        let endpoint = |position: usize, end: bool| {
+            let mut removed = 0;
+            for &start in &self.wraps {
+                let finish = start + WRAP_INSERT.len();
+                if finish <= position {
+                    removed += WRAP_INSERT.len() - 1;
+                } else if start < position {
+                    return start - removed + usize::from(end);
+                } else {
+                    break;
+                }
+            }
+            position - removed
+        };
+        endpoint(self.byte_at_char(a), false)..endpoint(self.byte_at_char(b), true)
+    }
+
+    /// Отображаемые byte-границы сохраненного логического среза. Не строит
+    /// полный unwrapped-текст и отказывает невалидным UTF-8 границам.
+    fn display_byte_range(&self, range: std::ops::Range<usize>) -> Option<std::ops::Range<usize>> {
+        let length = self.text.len() - self.wraps.len() * (WRAP_INSERT.len() - 1);
+        if range.start > range.end || range.end > length {
+            return None;
+        }
+        let endpoint = |position: usize| {
+            let mut inserted = 0;
+            for &start in &self.wraps {
+                if position <= start - inserted {
+                    break;
+                }
+                inserted += WRAP_INSERT.len() - 1;
+            }
+            position + inserted
+        };
+        let result = endpoint(range.start)..endpoint(range.end);
+        (self.text.is_char_boundary(result.start) && self.text.is_char_boundary(result.end))
+            .then_some(result)
+    }
+
+    pub(crate) fn display_char_range(
+        &self,
+        range: std::ops::Range<usize>,
+    ) -> Option<std::ops::Range<usize>> {
+        let range = self.display_byte_range(range)?;
+        Some(self.text[..range.start].chars().count()..self.text[..range.end].chars().count())
+    }
+
+    pub(crate) fn logical_slice_bytes(
+        &self,
+        range: std::ops::Range<usize>,
+    ) -> Option<Cow<'_, str>> {
+        let range = self.display_byte_range(range)?;
+        if self.wraps.is_empty() {
+            Some(Cow::Borrowed(&self.text[range]))
+        } else {
+            Some(Cow::Owned(self.logical_bytes(range.start, range.end)))
+        }
+    }
+
     /// `text[ba..bb]` с заменой каждой задетой вставки переноса на пробел.
     fn logical_bytes(&self, ba: usize, bb: usize) -> String {
         let mut out = String::with_capacity(bb.saturating_sub(ba));
@@ -486,6 +549,41 @@ mod tests {
     use super::*;
     use crate::builder::LineBuilder;
     use crate::types::{SymbolId, Token};
+
+    #[test]
+    fn logical_byte_anchors_cover_partial_wrap_unicode_and_backward_ranges() {
+        let code = CodeText {
+            text: "α\n; β".into(),
+            chars: 5,
+            wraps: smallvec::smallvec![2],
+            ..Default::default()
+        };
+        for (start, end, expected) in [
+            (1, 2, " "),
+            (2, 3, " "),
+            (3, 4, " "),
+            (4, 1, " "),
+            (0, 5, "α β"),
+            (4, 5, "β"),
+        ] {
+            let range = code.logical_byte_range(start, end);
+            assert_eq!(code.logical_slice_bytes(range.clone()).unwrap(), expected);
+            let display = code.display_char_range(range).unwrap();
+            assert_eq!(
+                code.logical_slice_chars(display.start, display.end),
+                expected
+            );
+        }
+        assert_eq!(code.logical_byte_range(4, 5), 3..5);
+        assert!(code.logical_slice_bytes(1..3).is_none(), "граница внутри α");
+        let unwrapped = CodeText {
+            text: "α β".into(),
+            chars: 3,
+            ..Default::default()
+        };
+        assert_eq!(unwrapped.logical_slice_bytes(3..5).unwrap(), "β");
+        assert_eq!(unwrapped.display_char_range(3..5), Some(2..3));
+    }
 
     #[test]
     fn public_width_helpers_saturate_without_overflow() {

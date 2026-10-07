@@ -458,3 +458,21 @@ override, minimap, built-in find bar (events only), peek definition,
 split view, register value hints, diff mode, draggable column widths
 (widths derive from the address/bytes format), `catch_unwind` around
 the source, debugger overlays (use `line_mark`), decompiler UI.
+
+## Follow-up audit (2026-10-07)
+
+Character selections retain logical UTF-8 boundaries across scrolling and
+comment rewrapping. Copy rebuilds an evicted selected row only on request;
+unknown or stale selection origins fail explicitly through `bulk_completed`
+with `SelectionUnavailable`, `SourceChanged`, or `ConfigChanged`. Use
+`ListingState::set_char_selection` for a new programmatic intent, including
+reassigning the same value, after rendering the current source/configuration.
+
+Wrapped highlight/selection rectangles cover only the visible viewport.
+A lazily built prefix index costs one `usize` per galley row; subsequent draws
+visit the selection/viewport intersection. The complete source text remains
+available. Popup confirmation respects field focus, and token menu copy follows
+`copy_to_clipboard`. Token Copy also enforces output/portion byte budgets and
+reports a terminal bulk outcome; bounded menu previews preserve the full literal
+payload and link target. See the [follow-up audit](docs/RE-AUDIT-2026-10-07.md)
+and [migration notes](docs/MIGRATION.md) for evidence and integration limits.

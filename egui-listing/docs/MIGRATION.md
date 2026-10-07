@@ -1,5 +1,32 @@
 # Изменения поведения при модернизации
 
+## Повторный аудит (2026-10-07)
+
+Token Copy также дает terminal bulk_completed, проверяет output/portion byte
+budgets и заменяет прежнюю bulk-задачу. Preview подписи не меняет literal
+clipboard payload или LinkTarget; consumer должен обрабатывать каждый outcome.
+
+CharSelection сохраняет публичную форму. Виджет связывает display char offsets
+с логическими UTF-8 границами свежей строки: rewrap меняет только представление,
+eviction не превращает Copy в копирование всей строки. Явный Copy невидимого
+выделения строит одну исходную строку, проверяя version/count/optional LineId
+и ресурсные бюджеты. Source callbacks по-прежнему кооперативны.
+
+При недостоверном выделении terminal bulk outcome сообщает SelectionUnavailable,
+SourceChanged или ConfigChanged; буфер обмена не изменяется. Новое выделение
+сбрасывает отказ. `state.set_char_selection(Some(...))` явно начинает новое
+намерение, включая повтор того же значения; обычное присваивание буквально того
+же public tuple от бездействия неотличимо. Назначать offsets следует после
+актуального кадра: одновременное изменение Source/колонок с legacy assignment
+отказывается переинтерпретировать старое представление. Добавленный вариант
+BulkFailure требует обновления exhaustive match в потребителе.
+
+Popup Enter подтверждает только свое активное поле. Editor по-прежнему
+возвращает lossless draft через edit_interrupted, теперь также когда его первая
+visual row закрыта sticky header. Политика copy_to_clipboard распространяется
+на token context menu. Эти исправления не требуют переключения новых flags.
+
+
 ## Темы, аннотации и accessibility (T24)
 
 ListingTheme получил close/error и mark_palette из шести именованных цветов.

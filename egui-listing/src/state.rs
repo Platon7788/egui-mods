@@ -160,6 +160,7 @@ pub struct LineCache {
     pub bytes: Vec<String>,
     /// Галлеи код-части — заполняются в `widget.rs` до обработки ввода.
     pub galleys: Vec<Option<Arc<Galley>>>,
+    pub(crate) span_rows: Vec<crate::span_rects::GalleyRows>,
     pub addr_galleys: Vec<Option<Arc<Galley>>>,
     pub bytes_galleys: Vec<Option<Arc<Galley>>>,
     pub keys: Vec<GalleyKeys>,
@@ -258,8 +259,16 @@ impl LineCache {
         // Переставить галлеи под новый диапазон: слот k нового кэша — это
         // строка `range.start + k`, в старом кэше она лежала на
         // `k + (range.start - old_first)`.
-        let shift = range.start as isize - self.first as isize;
+        // Большое расстояние означает непересекающиеся окна. Signed cast
+        // допустим только после ограничения: unsigned индексы не переполняются.
+        let distance = range.start.abs_diff(self.first).min(isize::MAX as usize) as isize;
+        let shift = if range.start >= self.first {
+            distance
+        } else {
+            -distance
+        };
         realign(&mut self.galleys, shift, n);
+        realign(&mut self.span_rows, shift, n);
         realign(&mut self.addr_galleys, shift, n);
         realign(&mut self.bytes_galleys, shift, n);
         realign(&mut self.keys, shift, n);
@@ -476,8 +485,11 @@ impl LineCache {
         self.filled.iter().filter(|f| **f).count()
     }
 
-    /// Сбросить галлеи (смена темы/шрифта учитывается ключами, но при
-    /// смене источника или версии честнее перестроить всё).
+    pub(crate) fn content_matches(&self, version: u64, cfg: &ListingConfig) -> bool {
+        self.version == Some(version) && self.cfg_key == layout_key(cfg)
+    }
+
+    /// Сбросить галлеи при изменении отображения.
     pub fn invalidate_galleys(&mut self) {
         self.keys.fill([0; 3]);
         self.tag_galley_keys.fill(0);
@@ -636,7 +648,7 @@ impl LineAnchor {
     pub(crate) fn resolve(self, source: &dyn ListingSource, n: usize) -> Option<usize> {
         let base = source.find_by_address(self.addr)?;
         let last = n.checked_sub(1)?;
-        let l = (base as isize).saturating_add(self.offset).max(0) as usize;
+        let l = base.saturating_add_signed(self.offset);
         Some(l.min(last))
     }
 }
@@ -702,6 +714,7 @@ pub(crate) struct StickyScratch {
     pub addr: String,
     pub bytes: String,
     pub galley: Option<Arc<Galley>>,
+    pub span_rows: crate::span_rects::GalleyRows,
     pub addr_galley: Option<Arc<Galley>>,
     pub bytes_galley: Option<Arc<Galley>>,
     pub keys: GalleyKeys,
@@ -725,6 +738,23 @@ impl std::fmt::Debug for StickyScratch {
     }
 }
 
+/// Неизменные логические границы char-selection; отображаемые индексы
+/// могут меняться при rewrap. Ошибка сохраняется до нового выделения.
+#[derive(Debug)]
+pub(crate) struct CharSelectionOrigin {
+    pub presentation: Option<(usize, u64)>,
+    pub public: (usize, usize, usize),
+    pub range: Range<usize>,
+    pub backward: bool,
+    pub version: u64,
+    pub count: usize,
+    pub columns: (usize, usize),
+    pub address: Option<u64>,
+    pub kind: crate::LineKind,
+    pub line_id: Option<crate::LineId>,
+    pub failure: Option<crate::bulk::BulkFailure>,
+}
+
 /// Состояние листинга между кадрами.
 #[derive(Debug)]
 pub struct ListingState {
@@ -737,6 +767,7 @@ pub struct ListingState {
     pub cursor: Option<Cursor>,
     pub selection: MultiSelection,
     pub char_sel: Option<CharSelection>,
+    pub(crate) char_selection_origin: Option<CharSelectionOrigin>,
     pub highlight: SymbolHighlight,
     pub history: NavigationHistory,
     pub bookmarks: Bookmarks,
@@ -888,6 +919,7 @@ impl ListingState {
             cursor: None,
             selection: MultiSelection::new(),
             char_sel: None,
+            char_selection_origin: None,
             highlight: SymbolHighlight::default(),
             history: NavigationHistory::default(),
             bookmarks: Bookmarks::new(),
@@ -997,6 +1029,18 @@ impl ListingState {
     /// следующим вызовом listing, в том числе после reset_document.
     pub fn cancel_bulk(&mut self) {
         crate::bulk::cancel(self, crate::bulk::BulkFailure::Cancelled);
+    }
+
+    /// Задать новое символьное выделение в свежей видимой строке. Следующий
+    /// кадр связывает отображаемые индексы с логическим текстом без его копии.
+    /// Неизвестное выделение вне кэша при Copy явно отказывает.
+    ///
+    /// В отличие от прямой записи char_sel, этот метод сообщает новое
+    /// намерение даже при тех же значениях после изменения источника.
+    /// Прямая запись идентичного значения неотличима от прежнего выделения.
+    pub fn set_char_selection(&mut self, selection: Option<CharSelection>) {
+        self.char_selection_origin = None;
+        self.char_sel = selection;
     }
 
     /// Индекс строки курсора.
@@ -1478,6 +1522,45 @@ impl ListingState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn address_anchor_preserves_unsigned_base_and_clamps_signed_offset() {
+        struct Source;
+        impl ListingSource for Source {
+            fn line_count(&self) -> usize {
+                usize::MAX
+            }
+            fn version(&self) -> u64 {
+                1
+            }
+            fn find_by_address(&self, address: u64) -> Option<usize> {
+                usize::try_from(address).ok()
+            }
+            fn build_line(&self, _: usize, _: &mut crate::LineBuilder<'_>) {}
+        }
+        for base in [
+            0,
+            4,
+            isize::MAX as usize,
+            isize::MAX as usize + 2,
+            usize::MAX - 2,
+        ] {
+            for offset in [isize::MIN, -3, 0, 3, isize::MAX] {
+                let expected =
+                    ((base as i128) + (offset as i128)).clamp(0, (usize::MAX - 1) as i128) as usize;
+                let anchor = LineAnchor {
+                    addr: base as u64,
+                    offset,
+                };
+                assert_eq!(
+                    anchor.resolve(&Source, usize::MAX),
+                    Some(expected),
+                    "base={base}, offset={offset}"
+                );
+                assert_eq!(anchor.resolve(&Source, 0), None);
+            }
+        }
+    }
 
     #[test]
     fn xref_generation_exhaustion_never_wraps_or_replaces_active_popup() {

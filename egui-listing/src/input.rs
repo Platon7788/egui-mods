@@ -46,6 +46,7 @@ fn select_on_navigation(
     } else {
         events.selection_changed |= state.selection.single(line);
     }
+    state.char_selection_origin = None;
     state.char_sel = None;
 }
 
@@ -434,6 +435,7 @@ pub(crate) fn handle_pointer(
         if cfg.selection != Selection::None && state.selection.single(line) {
             events.selection_changed = true;
         }
+        state.char_selection_origin = None;
         state.char_sel = Some(CharSelection {
             line,
             start: ch,
@@ -484,6 +486,7 @@ pub(crate) fn handle_pointer(
             if state.set_cursor(cur, addr) {
                 events.cursor_moved = Some(cur);
             }
+            state.char_selection_origin = None;
             state.char_sel = None;
         } else {
             let end = match g.line_at_y(scroll_y, p.y, &state.cache) {
@@ -493,6 +496,7 @@ pub(crate) fn handle_pointer(
                 None if p.y < g.body.top() => 0,
                 None => state.cache.get(line).map_or(start, |(_, c, _, _)| c.chars),
             };
+            state.char_selection_origin = None;
             state.char_sel = Some(CharSelection { line, start, end });
             ui.ctx().set_cursor_icon(CursorIcon::Text);
         }
@@ -501,6 +505,7 @@ pub(crate) fn handle_pointer(
         state.drag_anchor = None;
         state.drag_lines = false;
         if state.char_sel.is_some_and(|s| s.is_empty()) {
+            state.char_selection_origin = None;
             state.char_sel = None;
         }
     }
@@ -510,6 +515,7 @@ pub(crate) fn handle_pointer(
         && let Some(p) = base.interact_pointer_pos()
     {
         close_popups(state);
+        state.char_selection_origin = None;
         state.char_sel = None;
         if let Some(line) = g.line_at_y(scroll_y, p.y, &state.cache).filter(|&l| l < n) {
             click_select(state, cfg.selection, line, modifiers, events);
@@ -934,6 +940,7 @@ pub(crate) fn move_cursor(
     state.navigation_viewport = None;
     if extend && cfg.selection == Selection::Multi {
         events.selection_changed |= state.selection.range_to(line);
+        state.char_selection_origin = None;
         state.char_sel = None;
     } else {
         select_on_navigation(state, cfg.selection, line, events);

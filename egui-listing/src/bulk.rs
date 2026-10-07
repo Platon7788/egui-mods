@@ -83,6 +83,8 @@ pub enum BulkFailure {
     RowLimit,
     AddressLimit,
     RangeLimit,
+    /// Логическое выделение нельзя достоверно восстановить.
+    SelectionUnavailable,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -283,6 +285,254 @@ fn capture_request(
     Ok((version, count))
 }
 
+fn selection_tuple(selection: crate::CharSelection) -> (usize, usize, usize) {
+    (selection.line, selection.start, selection.end)
+}
+
+/// Вызывается до eviction/reflow и после настоящего изменения выделения.
+/// Сохраняет только границы; не строит строки источника и не копирует текст.
+pub(crate) fn capture_char_selection(
+    source: &dyn ListingSource,
+    cfg: &ListingConfig,
+    state: &mut ListingState,
+) {
+    let Some(selection) = state.char_sel.filter(|selection| !selection.is_empty()) else {
+        state.char_selection_origin = None;
+        return;
+    };
+    if let Some(origin) = &mut state.char_selection_origin
+        && origin.public == selection_tuple(selection)
+    {
+        if source.version() != origin.version || source.line_count() != origin.count {
+            origin.failure = Some(BulkFailure::SourceChanged);
+        } else if origin.columns != (cfg.mnemonic_width, cfg.comment_column) {
+            origin.failure = Some(BulkFailure::ConfigChanged);
+        }
+        return;
+    }
+    let version = source.version();
+    let count = source.line_count();
+    // Новое public намерение связывается только с действительно свежим
+    // кодом. Отказ тоже сохраняет baseline, чтобы reflow/version refresh
+    // в том же кадре не переинтерпретировал прежние display offsets.
+    let cached = state.cache.get(selection.line);
+    let mut failure = if cached.is_none() {
+        Some(BulkFailure::SelectionUnavailable)
+    } else if state.seen_version != Some(version)
+        || state.last_line_count != count
+        || selection.line >= count
+    {
+        Some(BulkFailure::SourceChanged)
+    } else if !state.cache.content_matches(version, cfg) {
+        Some(BulkFailure::ConfigChanged)
+    } else {
+        None
+    };
+    let line_id = if failure.is_none() {
+        source.line_id(selection.line)
+    } else {
+        None
+    };
+    if source.version() != version || source.line_count() != count {
+        failure = Some(BulkFailure::SourceChanged);
+    }
+    let (range, address, kind) = cached.map_or_else(
+        || (0..0, None, crate::LineKind::Blank),
+        |(line, code, _, _)| {
+            (
+                code.logical_byte_range(selection.start, selection.end),
+                line.address,
+                line.kind,
+            )
+        },
+    );
+    state.char_selection_origin = Some(crate::state::CharSelectionOrigin {
+        public: selection_tuple(selection),
+        range,
+        backward: selection.start > selection.end,
+        version,
+        count,
+        columns: (cfg.mnemonic_width, cfg.comment_column),
+        address,
+        kind,
+        line_id,
+        presentation: None,
+        failure,
+    });
+}
+
+/// Автоматический remap версии не превращается в новое пользовательское
+/// выделение. Следующий Copy явно сообщает потерю исходного снимка.
+pub(crate) fn invalidate_char_selection(state: &mut ListingState) {
+    if let Some(origin) = &mut state.char_selection_origin {
+        origin.failure = Some(BulkFailure::SourceChanged);
+    }
+}
+
+/// Обновить отображаемые границы после rewrap, сохранив направление drag.
+/// Вне кэша границы ждут возвращения строки; логический anchor не теряется.
+pub(crate) fn remap_char_selection(state: &mut ListingState) {
+    let Some(selection) = state.char_sel else {
+        state.char_selection_origin = None;
+        return;
+    };
+    let Some(origin) = &mut state.char_selection_origin else {
+        return;
+    };
+    if origin.failure.is_some() {
+        origin.public = selection_tuple(selection);
+        return;
+    }
+    // Отличающийся public literal — новое намерение, его связывает capture.
+    if origin.public != selection_tuple(selection) {
+        return;
+    }
+    let Some((_, code, _, _)) = state.cache.get(selection.line) else {
+        return;
+    };
+    let Some(slot) = state.cache.slot(selection.line) else {
+        return;
+    };
+    let presentation = (selection.line, state.cache.content_keys[slot][0]);
+    if origin.presentation == Some(presentation) {
+        return;
+    }
+    let Some(range) = code.display_char_range(origin.range.clone()) else {
+        origin.failure = Some(BulkFailure::SelectionUnavailable);
+        return;
+    };
+    origin.presentation = Some(presentation);
+    // Raw непустой public диапазон может clamp-иться к пустому срезу.
+    // Сохраняем его намерение: Copy завершается без текста, а не row fallback.
+    if range.is_empty() {
+        return;
+    }
+    let (start, end) = if origin.backward {
+        (range.end, range.start)
+    } else {
+        (range.start, range.end)
+    };
+    let current = crate::CharSelection {
+        line: selection.line,
+        start,
+        end,
+    };
+    origin.public = selection_tuple(current);
+    state.char_sel = Some(current);
+}
+
+fn selected_text(
+    source: &dyn ListingSource,
+    cfg: &ListingConfig,
+    state: &ListingState,
+    selection: crate::CharSelection,
+) -> Result<String, BulkFailure> {
+    let origin = state
+        .char_selection_origin
+        .as_ref()
+        .filter(|origin| origin.public == selection_tuple(selection))
+        .ok_or(BulkFailure::SelectionUnavailable)?;
+    if let Some(failure) = origin.failure {
+        return Err(failure);
+    }
+    let valid = || {
+        if source.version() != origin.version
+            || source.line_count() != origin.count
+            || selection.line >= origin.count
+        {
+            return Err(BulkFailure::SourceChanged);
+        }
+        if origin.columns != (cfg.mnemonic_width, cfg.comment_column) {
+            return Err(BulkFailure::ConfigChanged);
+        }
+        if source.line_id(selection.line) != origin.line_id
+            || source.version() != origin.version
+            || source.line_count() != origin.count
+        {
+            return Err(BulkFailure::SourceChanged);
+        }
+        Ok(())
+    };
+    valid()?;
+    let size = origin.range.len();
+    if size > cfg.bulk_limits.max_output_bytes {
+        return Err(BulkFailure::OutputLimit);
+    }
+    if size > cfg.bulk_limits.bytes_per_frame {
+        return Err(BulkFailure::RowLimit);
+    }
+    let text = if let Some((line, code, _, _)) = state.cache.get(selection.line) {
+        if line.address != origin.address || line.kind != origin.kind {
+            return Err(BulkFailure::SourceChanged);
+        }
+        code.logical_slice_bytes(origin.range.clone())
+            .ok_or(BulkFailure::SelectionUnavailable)?
+            .into_owned()
+    } else {
+        // Только явный Copy строит невидимую строку; память compose ограничена
+        // тем же консервативным input budget, что и обычный bulk copy.
+        let mut line = Line::default();
+        source.build_line(selection.line, &mut crate::LineBuilder::new(&mut line));
+        valid()?;
+        if line.address != origin.address || line.kind != origin.kind {
+            return Err(BulkFailure::SourceChanged);
+        }
+        if copy_input_size(&line, cfg, CopyFormat::Code) > cfg.bulk_limits.bytes_per_frame {
+            return Err(BulkFailure::RowLimit);
+        }
+        let mut code = CodeText::default();
+        compose_code(&line, cfg, &mut code);
+        code.logical_slice_bytes(origin.range.clone())
+            .ok_or(BulkFailure::SelectionUnavailable)?
+            .into_owned()
+    };
+    valid()?;
+    Ok(text)
+}
+
+/// Готовый literal (например, token context action) не обходит общие
+/// бюджеты/статусы и не зависит от текущего row/char выделения.
+pub(crate) fn start_literal_copy(
+    ui: &egui::Ui,
+    source: &dyn ListingSource,
+    cfg: &ListingConfig,
+    state: &mut ListingState,
+    events: &mut ListingEvents,
+    text: &str,
+) {
+    cancel(state, BulkFailure::Replaced);
+    let mut initial = status(BulkKind::Copy(CopyFormat::Code), BulkStage::Copy, 1);
+    let result = (|| {
+        if !cfg.copy_to_clipboard {
+            return Err(BulkFailure::ConfigChanged);
+        }
+        let (version, count) = capture_request(source, state)?;
+        if text.len() > cfg.bulk_limits.max_output_bytes {
+            return Err(BulkFailure::OutputLimit);
+        }
+        if text.len() > cfg.bulk_limits.bytes_per_frame {
+            return Err(BulkFailure::RowLimit);
+        }
+        // Проверяем бюджет до выделения payload, затем снова cohort перед
+        // публикацией. Исходный literal сохраняется без preview усечения.
+        let payload = text.to_owned();
+        if source.version() != version || source.line_count() != count {
+            return Err(BulkFailure::SourceChanged);
+        }
+        if !payload.is_empty() {
+            ui.ctx().copy_text(payload);
+            events.copied = Some(CopyFormat::Code);
+        }
+        Ok(())
+    })();
+    if result.is_ok() {
+        initial.processed = 1;
+    }
+    finish(state, initial, result.err());
+    drain_events(state, events);
+    ui.ctx().request_repaint();
+}
+
 pub(crate) fn start_copy(
     ui: &egui::Ui,
     source: &dyn ListingSource,
@@ -306,29 +556,11 @@ pub(crate) fn start_copy(
             return;
         }
     };
-    // Символьное выделение уже лежит в видимом кэше. До восстановления
-    // переносов ограничиваем размер отображаемого среза, чтобы не создать
-    // огромную промежуточную строку. Буфер передается egui без clone.
-    if let Some(sel) = state.char_sel.filter(|sel| !sel.is_empty())
-        && let Some((_, code, _, _)) = state.cache.get(sel.line)
-    {
-        let (a, b) = sel.normalized();
-        let size = code.byte_at_char(b).saturating_sub(code.byte_at_char(a));
-        let limits = cfg.bulk_limits;
-        let failure = if size > limits.max_output_bytes {
-            Some(BulkFailure::OutputLimit)
-        } else if size > limits.bytes_per_frame {
-            Some(BulkFailure::RowLimit)
-        } else {
-            None
-        };
-        if let Some(reason) = failure {
-            finish(state, initial, Some(reason));
-        } else {
-            let text = code.logical_slice_chars(a, b).into_owned();
-            if source.version() != version || source.line_count() != count {
-                finish(state, initial, Some(BulkFailure::SourceChanged));
-            } else {
+    // Непустое символьное выделение никогда не превращается в row-copy.
+    capture_char_selection(source, cfg, state);
+    if let Some(selection) = state.char_sel.filter(|selection| !selection.is_empty()) {
+        match selected_text(source, cfg, state, selection) {
+            Ok(text) => {
                 if !text.is_empty() {
                     ui.ctx().copy_text(text);
                     events.copied = Some(format);
@@ -342,6 +574,7 @@ pub(crate) fn start_copy(
                     None,
                 );
             }
+            Err(reason) => finish(state, initial, Some(reason)),
         }
         drain_events(state, events);
         return;
@@ -958,6 +1191,7 @@ fn failure_text(reason: BulkFailure) -> &'static str {
         BulkFailure::OutputLimit => "Слишком большой результат копирования",
         BulkFailure::AddressLimit => "Слишком много адресов",
         BulkFailure::RangeLimit => "Слишком много отдельных областей",
+        BulkFailure::SelectionUnavailable => "Выделение недоступно — выделите текст снова",
     }
 }
 
@@ -1127,6 +1361,77 @@ mod tests {
             .selection
             .replace_ranges(std::iter::once(0..source.line_count()));
         state
+    }
+
+    #[test]
+    fn literal_copy_replaces_active_job_and_drains_both_terminal_events_once() {
+        let source = Source {
+            version: Cell::new(1),
+            mutate: false,
+        };
+        let mut cfg = ListingConfig::default();
+        cfg.bulk_limits.rows_per_frame = 1;
+        let rig = egui_test_rig::Rig::new([400.0, 300.0]);
+        let mut state = ready(&source);
+        let mut events = ListingEvents::default();
+        let output = rig.frame(vec![], |ui| {
+            start_copy(ui, &source, &cfg, &mut state, &mut events, CopyFormat::Line);
+            assert!(state.bulk_job.is_some(), "старый job действительно активен");
+            start_literal_copy(ui, &source, &cfg, &mut state, &mut events, "literal 😀");
+        });
+        assert!(state.bulk_job.is_none());
+        assert_eq!(output.copied_text().as_deref(), Some("literal 😀"));
+        assert_eq!(events.copied, Some(CopyFormat::Code));
+        assert_eq!(events.bulk_completed.len(), 2);
+        assert_eq!(
+            events.bulk_completed[0].kind,
+            BulkKind::Copy(CopyFormat::Line)
+        );
+        assert_eq!(
+            events.bulk_completed[0].outcome,
+            Some(BulkOutcome::Cancelled(BulkFailure::Replaced))
+        );
+        assert_eq!(
+            events.bulk_completed[1].kind,
+            BulkKind::Copy(CopyFormat::Code)
+        );
+        assert_eq!(
+            events.bulk_completed[1].outcome,
+            Some(BulkOutcome::Completed)
+        );
+        assert_eq!(events.bulk_completed[1].processed, 1);
+        let mut idle = ListingEvents::default();
+        drain_events(&mut state, &mut idle);
+        assert!(idle.bulk_completed.is_empty());
+    }
+
+    #[test]
+    fn literal_copy_rejects_disabled_clipboard_and_stale_cohort() {
+        let source = Source {
+            version: Cell::new(1),
+            mutate: false,
+        };
+        let rig = egui_test_rig::Rig::new([400.0, 300.0]);
+        for reason in [BulkFailure::ConfigChanged, BulkFailure::SourceChanged] {
+            let mut cfg = ListingConfig::default();
+            let mut state = ready(&source);
+            if reason == BulkFailure::ConfigChanged {
+                cfg.copy_to_clipboard = false;
+            } else {
+                state.seen_version = Some(0);
+            }
+            let mut events = ListingEvents::default();
+            let output = rig.frame(vec![], |ui| {
+                start_literal_copy(ui, &source, &cfg, &mut state, &mut events, "literal");
+            });
+            assert!(output.copied_text().is_none());
+            assert!(events.copied.is_none());
+            assert_eq!(events.bulk_completed.len(), 1);
+            assert_eq!(
+                events.bulk_completed[0].outcome,
+                Some(BulkOutcome::Failed(reason))
+            );
+        }
     }
 
     #[test]

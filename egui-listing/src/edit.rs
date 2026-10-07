@@ -341,7 +341,12 @@ pub(crate) fn show_editor(
     // Однострочный редактор — на первой visual-строке (у перенесённого
     // комментария — там, где начинается его текст), а не на весь блок.
     let row = g.first_row_rect(scroll_y, line, &state.cache);
-    if row.bottom() <= g.body.top() || row.top() >= g.body.bottom() {
+    let rows = g.rows_rect().intersect(ui.clip_rect());
+    let editor_clip = rows.intersect(Rect::from_min_max(
+        Pos2::new(g.code_x, rows.top()),
+        rows.right_bottom(),
+    ));
+    if !row.intersect(editor_clip).is_positive() {
         interrupt_edit(state, events, EditInterruptionReason::Offscreen);
         return;
     }
@@ -371,7 +376,13 @@ pub(crate) fn show_editor(
         Pos2::new(x0 - 2.0, row.top() + 1.0),
         Pos2::new(x0 + w, row.bottom() - 1.0),
     );
-    let painter = ui.painter_at(g.body);
+    // Строка может быть видна, но начало токена/нового комментария —
+    // целиком вне code viewport. Такой редактор не должен скрыто держать фокус.
+    if !te_rect.intersect(editor_clip).is_positive() {
+        interrupt_edit(state, events, EditInterruptionReason::Offscreen);
+        return;
+    }
+    let painter = ui.painter_at(editor_clip);
     painter.rect_filled(te_rect, CornerRadius::same(2), theme.bg);
     painter.rect_stroke(
         te_rect,
@@ -402,7 +413,14 @@ pub(crate) fn show_editor(
         .margin(egui::Margin::symmetric(2, 0));
     let (editor_owned_focus, editor_had_focus) =
         ui.memory(|m| (m.has_focus(edit_id), m.had_focus_last_frame(edit_id)));
-    let resp = ui.put(te_rect, te);
+    // Частично видимый editor также не рисуется и не принимает pointer
+    // поверх sticky/header либо соседних колонок.
+    let resp = ui
+        .scope(|ui| {
+            ui.set_clip_rect(editor_clip);
+            ui.put(te_rect, te)
+        })
+        .inner;
     if ed.focus_pending {
         resp.request_focus();
         ed.focus_pending = false;

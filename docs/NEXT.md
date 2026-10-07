@@ -19,6 +19,16 @@ T01–T25 завершены с ревью, полным workspace gate и па�
 сохранения bulk marks, восстановления interrupted draft, optional LineId/revisions
 и managed xrefs. Проверенная compile compatibility сама этого не внедряет.
 
+## egui-listing: повторный аудит (2026-10-07)
+
+Исправлены 9 групп подтвержденных дефектов с независимым ревью и red→green
+oracles: logical char-copy origin, editor clip/focus, popup confirmation,
+clipboard policy/budgets/lifecycle, visible geometry и unsigned cache/anchors.
+Окончательный полный workspace gate прошел. Оценки, измерения, неудачные
+промежуточные попытки и честные пределы —
+[отчет повторного аудита](../egui-listing/docs/RE-AUDIT-2026-10-07.md).
+Native multi-DPI/IME/screen reader QA и consumer event adoption остаются.
+
 ## Профайлер (главная незавершённая работа)
 
 Полная замена puffin + Tracy: ядро в соседнем репозитории `../useful-lib` (`prof-core`, `prof-fast`,

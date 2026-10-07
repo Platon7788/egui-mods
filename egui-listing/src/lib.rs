@@ -31,6 +31,7 @@ pub mod knowledge;
 pub mod marks;
 mod popups;
 pub mod source;
+mod span_rects;
 pub mod state;
 pub mod theme;
 pub mod types;

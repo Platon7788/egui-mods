@@ -2,6 +2,24 @@
 
 ## Не выпущено
 
+### Повторный аудит (2026-10-07)
+
+- Token Copy теперь соблюдает byte budgets, замену прежнего job и terminal
+  events; подписи token actions используют bounded Unicode preview и одну
+  visual row. Literal payload и адрес перехода не усекаются.
+- Символьное копирование сохраняет логические UTF-8 границы при eviction и
+  rewrap; неизвестный/stale origin дает явный SelectionUnavailable,
+  SourceChanged или ConfigChanged вместо копирования всей/другой строки.
+  Добавлен set_char_selection для явного нового намерения, включая то же значение.
+- Popup Enter учитывает фокус собственного поля; token menu соблюдает
+  copy_to_clipboard. Editor первой visual row не перекрывает sticky header:
+  невидимый черновик возвращается однократно через edit_interrupted.
+- Multiline highlight/selection обходит только пересечение диапазона и viewport
+  с префиксным индексом фактической Galley; исходный текст не усекается.
+- Кэш и адресные anchors поддерживают unsigned индексы без signed overflow;
+  непредставимое смещение адресного anchor явно недоступно.
+
+
 ### Модернизация по аудиту (2026-10-06)
 
 - README, workspace LISTING-SPEC и публичный rustdoc согласованы с новыми

@@ -322,6 +322,19 @@ close отзывает запрос. Public XrefPopup literals остаются 
 
 ## Массовые действия
 
+Символьное выделение хранит immutable logical UTF-8 origin отдельно от display
+char offsets: eviction/rewrap не превращают Copy в row copy. Невосстановимый
+origin сообщает SelectionUnavailable/SourceChanged/ConfigChanged через terminal
+bulk outcome. Явное новое намерение, включая то же public tuple, задается
+set_char_selection после актуального кадра; stale legacy assignment не
+переинтерпретируется автоматически. MAX endpoints сохраняют clamp semantics.
+
+Token Copy использует те же total/portion byte budgets и terminal events,
+заменяет предыдущую bulk-задачу; literal payload не зависит от row/char selection.
+Подписи token link/copy ограничены Unicode preview и одной visual row, полный
+текст и LinkTarget сохраняются. copy_to_clipboard действует на все widget Copy.
+
+
 Row copy/marks фиксируют selection ranges и source version/count при старте.
 Default budgets: 256 rows, 2 ms cooperative time, 256 KiB на portion,
 64 MiB весь clipboard. Маленькая операция может закончиться в том же кадре;

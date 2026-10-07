@@ -25,6 +25,25 @@ use egui_mods_core::text::{elided_job, line_center_y};
 const POPUP_W: f32 = 360.0;
 const POPUP_MARGIN: f32 = 8.0;
 
+/// Только presentation ограничивается по Unicode и ширине. Полный token
+/// остается payload перехода/копирования; цвет наследуется от popup theme.
+fn token_action_button(ui: &mut Ui, caption: &str, preview: &str, body_width: f32) -> Response {
+    let width = (body_width.min(480.0) - 2.0 * ui.spacing().button_padding.x).max(0.0);
+    let job = elided_job(
+        format!("{caption}«{preview}»"),
+        egui::TextFormat {
+            font_id: egui::TextStyle::Button.resolve(ui.style()),
+            color: Color32::PLACEHOLDER,
+            ..Default::default()
+        },
+        width,
+    );
+    // WidgetText::LayoutJob заново получает wrapping от Button/UI. Готовая
+    // galley сохраняет ограничение ширины и max_rows исходного elided_job.
+    let galley = ui.painter().layout_job(job);
+    ui.add(egui::Button::new(galley).wrap_mode(egui::TextWrapMode::Truncate))
+}
+
 // ─── Разбор ввода Ctrl+G ──────────────────────────────────────────────
 
 /// `0x140001000` | `140001000h` | `140001000` | `main` | `main+0x30` |
@@ -287,6 +306,7 @@ fn show_goto(
             let Some(gp) = state.goto.as_mut() else {
                 return;
             };
+            let owned_focus = ui.memory(|m| m.has_focus(edit_id));
             let resp = ui.add(
                 egui::TextEdit::singleline(&mut gp.buffer)
                     .id(edit_id)
@@ -298,7 +318,16 @@ fn show_goto(
                 resp.request_focus();
                 gp.focus_pending = false;
             }
-            if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+            let another_receiver =
+                ui.memory(|m| m.focused().is_some_and(|focused| focused != edit_id));
+            // lost_focus сохраняется два кадра; чужой Enter после handoff
+            // не подтверждает этот popup. Собственный singleline Enter
+            // снимает фокус, поэтому владение фиксируем до TextEdit.
+            if owned_focus
+                && resp.lost_focus()
+                && ui.input(|i| i.key_pressed(Key::Enter))
+                && !another_receiver
+            {
                 submit = Some(gp.buffer.clone());
             }
             if let Some(err) = &gp.error {
@@ -695,6 +724,7 @@ fn show_mark_popup(
                     }
                 }
             });
+            let owned_focus = ui.memory(|m| m.has_focus(edit_id));
             let resp = ui.add(
                 egui::TextEdit::singleline(&mut p.label)
                     .id(edit_id)
@@ -705,7 +735,13 @@ fn show_mark_popup(
                 resp.request_focus();
                 p.focus_pending = false;
             }
-            if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+            let another_receiver =
+                ui.memory(|m| m.focused().is_some_and(|focused| focused != edit_id));
+            if owned_focus
+                && resp.lost_focus()
+                && ui.input(|i| i.key_pressed(Key::Enter))
+                && !another_receiver
+            {
                 apply = true;
             }
             ui.horizontal(|ui| {
@@ -819,12 +855,20 @@ pub(crate) fn context_menu(
                         c.token(l, token).map(|t| (t.text.clone(), t.link))
                     });
                     if let Some((text, link)) = info {
+                        let preview = crate::annotations::preview(&text);
                         if let Some(lk) = link {
                             let label = match lk {
                                 crate::types::LinkTarget::XrefList(_) => "Показать xrefs",
                                 _ => "Перейти",
                             };
-                            if ui.button(format!("{label}  «{text}»")).clicked() {
+                            if token_action_button(
+                                ui,
+                                &format!("{label}  "),
+                                &preview,
+                                g.body.width(),
+                            )
+                            .clicked()
+                            {
                                 follow(
                                     lk,
                                     &text,
@@ -860,9 +904,11 @@ pub(crate) fn context_menu(
                                 ui.close();
                             }
                         }
-                        if ui.button(format!("Копировать «{text}»")).clicked() {
-                            ui.ctx().copy_text(text.to_string());
-                            events.copied = Some(CopyFormat::Code);
+                        if cfg.copy_to_clipboard
+                            && token_action_button(ui, "Копировать ", &preview, g.body.width())
+                                .clicked()
+                        {
+                            crate::bulk::start_literal_copy(ui, source, cfg, state, events, &text);
                             ui.close();
                         }
                         ui.separator();
