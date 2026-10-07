@@ -46,3 +46,9 @@ network throughput. Percentiles use individual ticks within one scene run;
 preparation rows have one sample. FIFO and payload ownership oracles run outside
 timing. The count guard scales with tab count and does not establish overload
 fairness or a fixed application-wide frame budget. No RSS is measured.
+
+Two unchanged core/rig manifests had CRLF in the executed Windows worktree
+and LF in Git. `checks.config_line_endings` records both byte hashes and
+their identical parsed TOML values; `executed-config-*.gz` preserves the
+executed bytes. Source and test hashes match Git bytes exactly. The original
+metadata keeps the executed hashes rather than rewriting measurement history.

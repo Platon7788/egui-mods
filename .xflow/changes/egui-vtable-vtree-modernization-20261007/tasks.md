@@ -19,9 +19,9 @@
 - [x] S06. Bounded ingestion/coalesced wake/no-mouse example и tests; review.
 - [x] S07. Opt-in tree whole-root-subtree retention с admission/report; review.
 - [x] S08. Парные end-to-end stream measurements, callback/allocation/worst-case, winner/domain; дополнение пользователя: основной single-source pilot рабочих 22k/stress100k metadata и рабочих 22k с полным payload 1/64 KiB; по уточнению пользователя без 100-tab test; lazy state catch-up, общий memory/work budget и явные ограничения; review. 41 accepted runs; tree regression вызвала bounded-heap/single-pass исправление и повторный полный gate/замеры; universal CPU win не заявлен.
-- [ ] S09. Документы/consumer/full gate/clean/scopedcommitpush включены в M14–M15.
+- [x] S09. Документы/consumer/full gate/clean/scopedcommitpush включены в M14–M15.
 - [x] M14. Обновить README/CHANGELOG/MIGRATION/demo, compatibility VectRE без захвата чужой работы; итоговый независимый review/исправления.
-- [ ] M15. Полный workspace gate; cargo clean, scoped commit/push/remote verify и окончательный отчет с пределами; change не архивировать автоматически.
+- [x] M15. Полный workspace gate; cargo clean, scoped commit/push/remote verify и окончательный отчет с пределами; change не архивировать автоматически.
 
 - [x] P01. Дополнение пользователя: применить reframing-hard-problems к ring/lookup streaming, сравнить кандидаты и внести последовательный S01–S09 план в egui-vtable/docs/STREAMING-PLAN-2026-10-07.md; пользователь включил реализацию S01–S09 в эту сессию, пункты ниже обязательны.
 

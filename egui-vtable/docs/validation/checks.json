@@ -233,9 +233,26 @@
       "after_bytes": 0,
       "passed": true
     },
-    "implementation_commit": null,
-    "pushed": false,
-    "remote_verified": false,
-    "active_change_archived": false
+    "implementation_commit": "6d0794c21827b21762e45f0c4d615c3bfeece229",
+    "pushed": true,
+    "remote_verified": true,
+    "active_change_archived": false,
+    "verified_remote_implementation_head": "6d0794c21827b21762e45f0c4d615c3bfeece229",
+    "branch": "master",
+    "source_and_test_git_bytes_verified": true
+  },
+  "config_line_endings": {
+    "egui-mods-core/Cargo.toml": {
+      "executed_sha256": "14fb8cebefb8486ae29243b1cc43b3691a4ad92f5e66f7c3f25b8530eb976a22",
+      "git_blob_sha256": "a0815c40372f396d688f9fea299973e68d40995d0f4804f7bbc98cb8a9a7d7d2",
+      "executed_copy_gzip": "executed-config-egui-mods-core-Cargo.toml.gz",
+      "difference": "Existing Windows worktree CRLF versus Git LF; TOML values identical"
+    },
+    "egui-test-rig/Cargo.toml": {
+      "executed_sha256": "a9f0ea7975b389210c59e164883c25f5911f7d1ea972d634be0fc9d74c9476ee",
+      "git_blob_sha256": "1878cc99a0116b56f8125b31d772e1600e9039d488c61845ed8a4844f6fab557",
+      "executed_copy_gzip": "executed-config-egui-test-rig-Cargo.toml.gz",
+      "difference": "Existing Windows worktree CRLF versus Git LF; TOML values identical"
+    }
   }
 }

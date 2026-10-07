@@ -157,7 +157,7 @@ subtree, decreasing cap и lazy loaders имеют явные отказ/preview
   lazy state catch-up скрытых вкладок. Компактный synthetic payload и виртуальные
   ticks не доказывают native/network throughput. Проверить общий work budget,
   retained bytes/ownership и overload accounting на уровне приложения.
-- [ ] S09. Зафиксировать measured winner/domain/falsifier, обновить README/
+- [x] S09. Зафиксировать measured winner/domain/falsifier, обновить README/
   CHANGELOG/MIGRATION/demo, полный scripts/check.sh без exclusions; target
   ≤35GiB, cargo clean, scoped commit/push. Native consumer QA отдельно.
 

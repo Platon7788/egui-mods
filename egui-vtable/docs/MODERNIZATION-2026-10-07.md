@@ -222,8 +222,10 @@ Meaningful regression suites доступны в production crates:
   а editor clip вычисляется по фактическому body, не угаданной константе.
 
 Итоговые источники и стенды проверены независимо; изменения потребителя
-и чужие настройки сохранены. Последний этап поставки — clean и scoped
-commit/push с фактическими идентификаторами в checks.delivery.
+и чужие настройки сохранены. Cargo clean удалил 21,1 GiB, target пуст.
+Implementation commit `6d0794c21827b21762e45f0c4d615c3bfeece229` опубликован
+в origin/master и проверен через ls-remote; [delivery](validation/checks.json).
+Change оставлен без автоматической архивации.
 
 ## Предварительная диагностика resource регрессии
 
