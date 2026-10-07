@@ -8,4 +8,4 @@
 - [x] T08. Proven optimizations, smaller cohesive modules and dependency cleanup; tests + independent review. Correct cleanup retained without new caches.
 - [x] T09. README/CHANGELOG/MIGRATION/demo/theme bridges and consumer compatibility; independent review completed, measurement quantile definitions clarified.
 - [x] T10. Final repeated audit and full mandatory workspace gate passed; Window all/default/no-default 110/107/107, Dock contracts and theme matrix passed. Target 18.10GiB, below 35GiB. Native DPI/IME/GPU checks remain outside this headless gate.
-- [ ] T11. Preserve foreign changes, clean at final safe window, scoped commit/push and remote verification.
+- [x] T11. Foreign file hashes preserved; cargo clean removed 18.1GiB at the final safe window. Scoped implementation commit 05947669fd669afd2b2ade9d4ba556650f3f7f2f pushed to origin/master and verified with git ls-remote. Change remains unarchived for human review.
