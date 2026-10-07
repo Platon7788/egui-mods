@@ -21,6 +21,8 @@ application (VectRE, demos)
   `egui-tabs`, `egui-window`, `egui-modal`) deliberately know nothing about
   themes: the consumer fills their `*Theme`. The kit is the only place where
   these worlds meet.
+- The window bridge also maps the optional workspace frame to palette `well`
+  and `hair`. Applications enable the frame with `WindowPanel::body_frame(true)`.
 - Bridges are free functions, not `impl From`: both the palette and e.g.
   `HexTheme` are foreign types for the kit (orphan rule).
 

@@ -163,7 +163,20 @@ pub fn dock_area<T: TabItem, F: FnMut(&mut Ui, &mut T, &PanelCtx)>(
     handle_drag(ui, state, &env, fracs, &mut ev);
 
     for op in ops {
+        // Очищаем только окно, окончательно удалённое данной UI-операцией.
+        // Скрытие и defer-close сохраняют снимок для владельца раскладки.
+        let source = match op {
+            Op::Close(pid) | Op::DockBack(pid) | Op::Float(pid) => state.group_of(pid),
+            Op::CloseWindow(gid) => Some(gid),
+            _ => None,
+        }
+        .filter(|&gid| state.is_floating(gid));
         apply_op(state, op, &env, fracs, &mut ev);
+        if let Some(gid) = source
+            && !state.is_floating(gid)
+        {
+            WindowPanel::forget(ui.ctx(), (env.area_id, "dock-float", gid.0));
+        }
     }
     ev
 }
@@ -534,19 +547,41 @@ fn show_floating<T: TabItem, F: FnMut(&mut Ui, &mut T, &PanelCtx)>(
     });
     if r.rect.is_positive() {
         sink.cache.windows.push((gid, r.rect));
-        if !r.collapsed {
-            f.pos = r.rect.min;
-            f.size = r.rect.size();
-        }
     }
+    // Hit-test использует нарисованный rect, снимок раскладки — запрошенный.
+    // Уменьшение viewport и collapse не должны портить сохранённый размер.
+    let before = (f.pos, f.size);
+    if let Some(pos) = r.requested_state.pos {
+        f.pos = pos;
+    }
+    if let Some(size) = r.requested_state.size {
+        f.size = size;
+    }
+    let geometry_changed = before != (f.pos, f.size);
     if !r.still_open {
+        if env.cfg.defer_close {
+            // Это лишь запрос владельцу: до его принятия окно не закрыто.
+            // Иначе open_expanded развернул бы свёрнутое окно в следующем кадре.
+            WindowPanel::set_state(
+                &ctx,
+                wid,
+                WindowState {
+                    was_closed: false,
+                    ..r.requested_state
+                },
+            );
+        }
         sink.ops.push(Op::CloseWindow(gid));
     }
-    if r.dragged || r.resized {
-        // Позиция окна — часть раскладки; сохранять — по концу жеста.
-        if ui.input(|i| i.pointer.any_released()) {
-            sink.ev.layout_changed = true;
-        }
+    // Окончание primary-жеста отличается от активного drag/resize и отмены.
+    // Дискретные изменения геометрии также видны потребителю в этом кадре.
+    if r.drag_finished
+        || r.resize_finished
+        || r.drag_cancelled
+        || r.resize_cancelled
+        || (geometry_changed && !r.dragged && !r.resized)
+    {
+        sink.ev.layout_changed = true;
     }
     if env.docking
         && !dragging
@@ -559,9 +594,6 @@ fn show_floating<T: TabItem, F: FnMut(&mut Ui, &mut T, &PanelCtx)>(
             source: gid,
             panel: None,
         }));
-    }
-    if r.title.as_ref().is_some_and(egui::Response::drag_stopped) {
-        sink.ev.layout_changed = true;
     }
 }
 
@@ -660,6 +692,7 @@ fn handle_drag<T: TabItem>(
 
     if released {
         state.drag = None;
+        let source_was_floating = state.is_floating(op.source);
         let event = match (op.panel, target) {
             (Some(pid), Some((t, _))) => state.move_panel_with(pid, t, fracs),
             (Some(pid), None) if can_float => {
@@ -681,6 +714,9 @@ fn handle_drag<T: TabItem>(
         };
         if let Some(e) = event {
             ev.push(e);
+        }
+        if source_was_floating && !state.is_floating(op.source) {
+            WindowPanel::forget(&ctx, (env.area_id, "dock-float", op.source.0));
         }
         ev.dragging = false;
         return;

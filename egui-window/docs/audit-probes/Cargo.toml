@@ -1,0 +1,14 @@
+[package]
+name = "egui-window-audit-probes"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+egui = "=0.36.2"
+egui-window = { path = "../../../egui-window", features = ["serde"] }
+egui-test-rig = { path = "../../../egui-test-rig" }
+egui-dock-lite = { path = "../../../egui-dock-lite" }
+egui-tabs = { path = "../../../egui-tabs" }

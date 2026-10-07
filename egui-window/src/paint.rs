@@ -91,3 +91,23 @@ pub(crate) fn focus_ring(painter: &Painter, btn: Rect, color: Color32) {
         StrokeKind::Inside,
     );
 }
+
+/// После единственного layout ограничить новые фигуры content по фактическому
+/// телу. Фон Frame зарезервирован до start; popup и чужие слои не затрагиваются.
+pub(crate) fn clip_content_range(
+    ctx: &egui::Context,
+    layer: egui::LayerId,
+    start: usize,
+    end: usize,
+    clip: Rect,
+) {
+    ctx.graphics_mut(|graphics| {
+        if let Some(list) = graphics.get_mut(layer) {
+            for index in start..end {
+                list.mutate_shape(egui::layers::ShapeIdx(index), |shape| {
+                    shape.clip_rect = shape.clip_rect.intersect(clip);
+                });
+            }
+        }
+    });
+}

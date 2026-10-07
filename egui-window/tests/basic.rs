@@ -1223,23 +1223,24 @@ fn auto_height_growth_draws_frame_and_area_at_new_height_same_frame() {
 #[test]
 fn drag_start_temp_is_removed_after_release() {
     let rig = Rig::new(Vec2::new(800.0, 600.0));
-    let show = |ctx: &egui::Context| {
-        WindowPanel::new("tmp")
-            .default_pos([100.0, 100.0])
-            .show(ctx, |_| {});
+    let mut response = None;
+    let mut show = |ctx: &egui::Context| {
+        response = Some(
+            WindowPanel::new("tmp")
+                .default_pos([100.0, 100.0])
+                .show(ctx, |_| {}),
+        );
     };
-    rig.frame(show);
-    rig.frame(show);
-    rig.frame_ev(press(Pos2::new(150.0, 110.0)), show);
-    rig.frame_ev(move_to(Pos2::new(180.0, 120.0)), show);
-    let key = win_id("tmp").with("drag_start");
-    assert!(rig.ctx().data(|d| d.get_temp::<Pos2>(key)).is_some());
-    rig.frame_ev(release(Pos2::new(180.0, 120.0)), show);
-    rig.frame(show);
-    assert!(
-        rig.ctx().data(|d| d.get_temp::<Pos2>(key)).is_none(),
-        "начало перетаскивания убрано"
-    );
+    rig.frame(&mut show);
+    rig.frame(&mut show);
+    rig.frame_ev(press(Pos2::new(150.0, 110.0)), &mut show);
+    rig.frame_ev(move_to(Pos2::new(180.0, 120.0)), &mut show);
+    rig.frame_ev(release(Pos2::new(180.0, 120.0)), &mut show);
+    assert!(response.take().unwrap().drag_finished);
+    rig.frame(|ctx| response = Some(WindowPanel::new("tmp").show(ctx, |_| {})));
+    let idle = response.unwrap();
+    assert!(!idle.dragged && !idle.drag_finished && !idle.drag_cancelled);
+    assert_eq!(idle.requested_state.pos, Some(Pos2::new(130.0, 110.0)));
 }
 
 #[test]

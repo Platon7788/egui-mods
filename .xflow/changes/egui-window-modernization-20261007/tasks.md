@@ -1,0 +1,11 @@
+- [x] T01. FontId numeric protection; runtime RED/GREEN, hostile title/icon inputs and independent review passed.
+- [x] T02. Stable title/body IDs and preserved actual TextEdit focus/cursor/undo and ScrollArea state; RED/GREEN + independent review passed.
+- [x] T03. Primary gesture lifecycle, all eight final release deltas, cancel/cleanup and completion events; RED/GREEN + independent review passed.
+- [x] T04. Docking completion and requested snapshots/roundtrip; RED/GREEN + review. Original four consumer tests RED, seven contract tests GREEN; permanent UI cleanup and collapsed defer-close runtime RED/GREEN independently reviewed.
+- [x] T05. Close/reopen/current visibility, viewport-qualified transient state and legacy ROOT persistence; regressions + independent review passed.
+- [x] T06. Consistent same-frame geometry, tiny header keyboard overflow and optional inner body frame; fixed/framed/frameless auto-height clip runtime RED/GREEN + independent review passed, 14 contracts GREEN.
+- [x] T07. Release baseline/current paired resource measurements, zero idle repaint, focused/unfocused scenarios; 24 valid chunks and independent review. Local query gain and residual hidden cost explicitly separated from whole-frame noise.
+- [x] T08. Proven optimizations, smaller cohesive modules and dependency cleanup; tests + independent review. Correct cleanup retained without new caches.
+- [x] T09. README/CHANGELOG/MIGRATION/demo/theme bridges and consumer compatibility; independent review completed, measurement quantile definitions clarified.
+- [x] T10. Final repeated audit and full mandatory workspace gate passed; Window all/default/no-default 110/107/107, Dock contracts and theme matrix passed. Target 18.10GiB, below 35GiB. Native DPI/IME/GPU checks remain outside this headless gate.
+- [ ] T11. Preserve foreign changes, clean at final safe window, scoped commit/push and remote verification.

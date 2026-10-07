@@ -41,7 +41,8 @@ top on click, each with its own position, size and collapsed state.
 - **Collapsible** — `▾` collapses to just the title bar, `▸` expands.
 - **Closable** — a red `×`, shown only when `.open(&mut bool)` is bound.
 - **`Esc` to close** (opt-in) — `.close_on_escape(true)` closes the top
-  `egui-window`. `Esc` is handled **after** the body, so a widget that
+  `egui-window`. A primary press before Escape in the same input batch
+  targets the pressed window, independent of callback order. `Esc` is handled **after** the body, so a widget that
   consumes it (`consume_key` — cancel a search, a selection) wins. It does
   not close when a modal layer is open (`egui::Modal`, `egui-modal`), a
   popup is open, or a text edit had focus in the previous frame (the first
@@ -57,6 +58,9 @@ top on click, each with its own position, size and collapsed state.
   `ScrollArea`; `.auto_height(true)` sizes the window to its content (the
   body is bounded by the bottom of the area, so `available_height()` is
   finite).
+- **Optional workspace frame** — `.body_frame(true)` adds a separately
+  themed inset frame below the title bar. The existing body margin remains
+  additive; docking keeps the default frameless body and zero margin.
 - **Theme and labels** — every color in `WindowTheme`, AccessKit labels in
   `WindowLabels` (Russian by default, like `egui-tabs`).
 - **Accessibility** — the window is an AccessKit `Window` node named after
@@ -134,12 +138,17 @@ if let Some(title) = &response.title {
 | `.max_size([w, h])`     | none       | resize ceiling |
 | `.shadow(bool)`         | `true`     | soft shadow |
 | `.body_margin(Margin)`  | `10×8`     | inner margin of the body; `Margin::ZERO` puts content flush with the frame (e.g. a tab strip) |
+| `.body_frame(bool)`     | `false`    | themed inset workspace frame below the title bar |
 
 Limits are normalized at `show`, so builder order does not matter:
 negative `min_size` → 0, `min_size.y` is at least title bar + 1 px,
 non-finite `min_size` → the default, `max_size` below `min_size` is raised
 to it, `NaN` in `max_size` means "no limit", a non-finite or non-positive
 `default_size` → `480×360`.
+
+Title and icon font sizes are normalized to `1..=128` logical points;
+invalid sizes use their defaults. Their font family is preserved and must
+be registered with egui by the application.
 
 Static helpers (all take the same `id_salt` as `WindowPanel::new`):
 
@@ -150,6 +159,7 @@ Static helpers (all take the same `id_salt` as `WindowPanel::new`):
 | `WindowPanel::state(ctx, id) -> Option<WindowState>` | snapshot for saving a layout |
 | `WindowPanel::set_state(ctx, id, WindowState)` | restore a layout (next frame) |
 | `WindowPanel::bring_to_front(ctx, id)` | raise at the next show |
+| `WindowPanel::forget(ctx, id) -> Option<WindowState>` | return and remove the current viewport's window state when its owner permanently disposes of it |
 
 ## Response
 
@@ -160,8 +170,13 @@ pub struct WindowResponse<R> {
     pub collapsed:  bool,  // collapsed after this frame
     pub maximized:  bool,  // maximized after this frame
     pub rect:       Rect,  // drawn rect this frame
+    pub requested_state: WindowState, // requested layout, independent of viewport clipping
     pub dragged:    bool,  // user is dragging the title bar this frame
     pub resized:    bool,  // user is dragging a resize handle this frame
+    pub drag_finished: bool, // primary release; final position already applied
+    pub resize_finished: bool, // primary release; final size already applied
+    pub drag_cancelled: bool, // interruption; retain the latest applied position
+    pub resize_cancelled: bool, // interruption; retain the latest applied size
     pub hovered:    bool,  // pointer is over the window (not covered)
     pub is_top:     bool,  // top-most visible egui-window
     pub title:      Option<Response>, // title bar response (None if not drawn)
@@ -171,6 +186,13 @@ pub struct WindowResponse<R> {
 
 `is_top` only considers `egui-window`s: plain `egui::Area`s (HUDs,
 toolbars) and `egui::Window`s on `Order::Middle` are ignored.
+It observes physical layer order at callback time. egui applies pending
+`move_to_top` requests at end-pass; this field does not predict later callbacks.
+Escape routing is separate and respects the input event order.
+
+Save `requested_state` on completion or cancellation, rather than using
+`rect` as a layout snapshot. An idle frame does not report a completed gesture.
+See [migration notes](docs/MIGRATION.md) for viewport isolation and UI ID changes.
 
 ## Theme
 
@@ -181,6 +203,11 @@ the overlay into the base by the overlay's alpha):
 | Field | Default |
 |-------|---------|
 | `body_bg`           | `None` → `blend_opaque(window_fill, white_alpha(14))` |
+| `body_frame_fill`   | `None` → body background |
+| `body_frame_stroke` | `None` → 1 pt stroke using the resolved window border color |
+| `body_frame_corner_radius` | `4` |
+| `body_frame_inset`  | `6` pt |
+| `body_frame_padding` | `6` pt, added to `body_margin` |
 | `title_bg`          | `None` → `blend_opaque(body_bg, white_alpha(24))` |
 | `title_separator`   | `None` → `blend_opaque(body_bg, black_alpha(80))` |
 | `border`            | `None` → `widgets.noninteractive.bg_stroke.color` |
@@ -199,12 +226,14 @@ the overlay into the base by the overlay's alpha):
 
 `WindowLabels` defaults: `close` "Закрыть", `collapse` "Свернуть",
 `expand` "Развернуть", `maximize` "Во весь экран", `restore`
-"Восстановить размер".
+"Восстановить размер", and `overflow` "Действия окна" for the compact
+menu used when the title bar cannot fit the individual controls.
 
 ## State and persistence
 
 State (position, size, collapsed, maximized, "was closed") is kept in
-`ctx.data` under the window's id. The stored size is the **requested**
+`ctx.data` under a viewport-qualified window key. ROOT retains its legacy
+key. The stored size is the **requested**
 one: clamping to the area happens only while drawing, so a window first
 shown on a small screen (or pushed off-screen by a shrinking viewport) gets
 its full size and position back when there is room again. Dragging stores
@@ -214,6 +243,13 @@ stores only the height. State is written only when it changes.
 A window that is closed from the very first frame stores only its "closed"
 flag — its default position is computed when it is first opened, in the
 area of that moment.
+
+Hidden windows retain their layout. For permanently disposed dynamic windows,
+`WindowPanel::forget` returns the last snapshot and removes window-owned state
+in the current viewport, including pending gestures and front requests. It
+does not erase application-owned child widget state or another viewport's layout.
+It is not a general egui memory collector: egui retains its own Area records.
+Use stable IDs or a bounded ID pool for continually changing entities.
 
 **Without the `serde` feature the state lives for the session only.**
 
@@ -269,6 +305,16 @@ this with the workspace's dev-only [`egui-test-rig`](../egui-test-rig/)
 - The window registry (for snapping and `is_top`) is a hash map pruned of
   stale ids every 120 passes; snapping reuses a scratch buffer.
 - State is read once per frame and written only on change.
+
+## Audit
+
+The [2026-10-07 audit](docs/AUDIT-2026-10-07.md) records reproduced edge cases,
+consumer integration issues and the original modernization sequence. Its
+standalone diagnostic probes describe the historical baseline; the regular
+regression suites cover the revised contracts. The optional inner workspace
+frame is available through `.body_frame(true)`.
+See the [modernization report](docs/MODERNIZATION-2026-10-07.md) for regression
+evidence, resource measurements and validation boundaries.
 
 ## Known limitations (design decisions)
 

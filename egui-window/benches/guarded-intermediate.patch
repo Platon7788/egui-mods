@@ -1,0 +1,197 @@
+diff --git a/src/gesture.rs b/src/gesture.rs
+--- a/src/gesture.rs
++++ b/src/gesture.rs
+@@ -43,13 +43,11 @@
+ }
+ 
+ pub(crate) fn cancel(ctx: &Context, id: Id) -> Outcome {
+-    ctx.data_mut(|d| cancel_in(d, id))
+-}
+-
+-/// Снять transient-жест под уже взятой блокировкой данных.
+-pub(crate) fn cancel_in(d: &mut egui::util::IdTypeMap, id: Id) -> Outcome {
+-    let g = d.get_temp::<Gesture>(key(id));
+-    d.remove::<Gesture>(key(id));
++    let g = ctx.data_mut(|d| {
++        let value = d.get_temp::<Gesture>(key(id));
++        d.remove::<Gesture>(key(id));
++        value
++    });
+     let mut out = Outcome::default();
+     if let Some(g) = g.filter(|g| g.engaged) {
+         match g.kind {
+diff --git a/src/show.rs b/src/show.rs
+--- a/src/show.rs
++++ b/src/show.rs
+@@ -49,37 +49,26 @@
+             body_margin,
+             body_frame,
+         } = self;
++        let (min_size, max_size) = sanitize_limits(min_size, max_size, DEFAULT_MIN_SIZE);
++        let default_size = clamp_size(
++            sanitize_size(default_size, DEFAULT_SIZE),
++            min_size,
++            max_size,
++        );
++        let normalize_font = |mut font: FontId, fallback| {
++            font.size =
++                egui_mods_core::sanitize::positive_or(font.size, fallback).clamp(1.0, 128.0);
++            font
++        };
++        let title_font = normalize_font(title_font, 13.5);
++        let icon_font = normalize_font(icon_font, 15.0);
+         let logical_id = id;
+         let id = state::scope(ctx, id);
+         let layer_id = LayerId::new(Order::Middle, id);
+         snap::snapshot_escape_route(ctx);
++        let stored = state::load(ctx, logical_id).map(WindowState::sanitized);
++
+         let is_open = open.as_deref().copied().unwrap_or(true);
+-        // Скрытие читает snapshot и снимает transient/registry под одной
+-        // блокировкой. was_closed не доказывает отсутствие живого окна:
+-        // приложение могло импортировать этот флаг через set_state.
+-        let (stored, cancelled) = if is_open {
+-            (
+-                state::load(ctx, logical_id).map(WindowState::sanitized),
+-                gesture::Outcome::default(),
+-            )
+-        } else {
+-            let registry_key = snap::key(ctx);
+-            let result = ctx.data_mut(|d| {
+-                let stored = state::load_in(d, id).map(WindowState::sanitized);
+-                let cancelled = gesture::cancel_in(d, id);
+-                snap::unregister_in(d, registry_key, id);
+-                let mut closed = stored.unwrap_or_default();
+-                if !closed.was_closed {
+-                    closed.was_closed = true;
+-                    state::store_in(d, id, closed);
+-                }
+-                (Some(closed), cancelled)
+-            });
+-            // Публичный Popup API имеет отдельную внутреннюю блокировку.
+-            egui::Popup::close_id(ctx, id.with("overflow").with("popup"));
+-            result
+-        };
+-
+         let mut out = WindowResponse {
+             still_open: is_open,
+             collapsed: stored.is_some_and(|s| s.collapsed),
+@@ -98,23 +87,22 @@
+             inner: None,
+         };
+         if !is_open {
++            let cancelled = gesture::cancel(ctx, id);
+             out.drag_cancelled = cancelled.drag_cancelled;
+             out.resize_cancelled = cancelled.resize_cancelled;
++            snap::unregister(ctx, id);
++            egui::Popup::close_id(ctx, id.with("overflow").with("popup"));
++            // Запомнить, что окно было закрыто — при открытии развернём.
++            // Геометрию не пишем: закрытое с первого кадра окно не должно
++            // «застолбить» центр экрана текущего размера.
++            let mut s = stored.unwrap_or_default();
++            if !s.was_closed {
++                s.was_closed = true;
++                state::store(ctx, logical_id, s);
++            }
++            out.requested_state = s;
+             return out;
+         }
+-        let (min_size, max_size) = sanitize_limits(min_size, max_size, DEFAULT_MIN_SIZE);
+-        let default_size = clamp_size(
+-            sanitize_size(default_size, DEFAULT_SIZE),
+-            min_size,
+-            max_size,
+-        );
+-        let normalize_font = |mut font: FontId, fallback| {
+-            font.size =
+-                egui_mods_core::sanitize::positive_or(font.size, fallback).clamp(1.0, 128.0);
+-            font
+-        };
+-        let title_font = normalize_font(title_font, 13.5);
+-        let icon_font = normalize_font(icon_font, 15.0);
+         snap::register(ctx, id);
+         if ctx
+             .data_mut(|d| d.remove_temp::<bool>(front_key(id)))
+diff --git a/src/snap.rs b/src/snap.rs
+--- a/src/snap.rs
++++ b/src/snap.rs
+@@ -21,7 +21,7 @@
+     scratch: Vec<Rect>,
+ }
+ 
+-pub(crate) fn key(ctx: &Context) -> Id {
++fn key(ctx: &Context) -> Id {
+     Id::new(("egui-window::registry", ctx.viewport_id()))
+ }
+ 
+@@ -43,14 +43,11 @@
+ /// Явно закрытое окно перестаёт быть live в этом же проходе.
+ pub(crate) fn unregister(ctx: &Context, id: Id) {
+     let registry_key = key(ctx);
+-    ctx.data_mut(|d| unregister_in(d, registry_key, id));
+-}
+-
+-/// Удаление в существующем общем реестре без клонирования его содержимого.
+-pub(crate) fn unregister_in(d: &mut egui::util::IdTypeMap, registry_key: Id, id: Id) {
+-    d.get_temp_mut_or_default::<Registry>(registry_key)
+-        .seen
+-        .remove(&id);
++    ctx.data_mut(|d| {
++        d.get_temp_mut_or_default::<Registry>(registry_key)
++            .seen
++            .remove(&id);
++    });
+ }
+ 
+ /// Сколько id сейчас в реестре (для тестов чистки).
+diff --git a/src/state.rs b/src/state.rs
+--- a/src/state.rs
++++ b/src/state.rs
+@@ -125,7 +125,14 @@
+ /// где-то ещё в дереве зависимостей (там persisted требует `Serialize`).
+ pub(crate) fn load(ctx: &Context, id: Id) -> Option<WindowState> {
+     let id = scope(ctx, id);
+-    ctx.data_mut(|d| load_in(d, id))
++    #[cfg(feature = "serde")]
++    {
++        ctx.data_mut(|d| d.get_persisted::<WindowState>(id))
++    }
++    #[cfg(not(feature = "serde"))]
++    {
++        ctx.data(|d| d.get_temp::<WindowState>(id))
++    }
+ }
+ 
+ #[cfg(test)]
+@@ -136,29 +143,12 @@
+ 
+ pub(crate) fn store(ctx: &Context, id: Id, state: WindowState) {
+     let id = scope(ctx, id);
+-    ctx.data_mut(|d| store_in(d, id, state));
+-}
+-
+-/// Уже квалифицированный id; вызывающий владеет блокировкой данных.
+-pub(crate) fn load_in(d: &mut egui::util::IdTypeMap, id: Id) -> Option<WindowState> {
+-    #[cfg(feature = "serde")]
+-    {
+-        d.get_persisted::<WindowState>(id)
+-    }
+-    #[cfg(not(feature = "serde"))]
+-    {
+-        d.get_temp::<WindowState>(id)
+-    }
+-}
+-
+-/// Запись под той же блокировкой, без повторного обращения к Context.
+-pub(crate) fn store_in(d: &mut egui::util::IdTypeMap, id: Id, state: WindowState) {
+     #[cfg(test)]
+     STORES.with(|c| c.set(c.get() + 1));
+     #[cfg(feature = "serde")]
+-    d.insert_persisted(id, state);
++    ctx.data_mut(|d| d.insert_persisted(id, state));
+     #[cfg(not(feature = "serde"))]
+-    d.insert_temp(id, state);
++    ctx.data_mut(|d| d.insert_temp(id, state));
+ }
+ 
+ /// Был ли в конце прошлого кадра фокус в поле ввода.

@@ -121,6 +121,7 @@ struct App {
     // Форма.
     form_name: String,
     form_enable: bool,
+    body_frame: bool,
 }
 
 impl App {
@@ -158,6 +159,7 @@ impl App {
             window_form_open: true,
             form_name: "New Task".into(),
             form_enable: true,
+            body_frame: false,
         }
     }
 }
@@ -174,9 +176,9 @@ impl ColumnDefExt for ColumnDef {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        ui.ctx().request_repaint();
         egui::CentralPanel::default().show(ui, |ui| {
             ui.horizontal(|ui| {
+                ui.checkbox(&mut self.body_frame, "Внутренняя рамка рабочего поля");
                 if !self.window_procs_open && ui.button("↺ открыть «Мониторинг процессов»").clicked() {
                     self.window_procs_open = true;
                 }
@@ -192,6 +194,7 @@ impl eframe::App for App {
         // ── Окно 1: мониторинг процессов с vtable ────────────────
         let mut refresh = false;
         WindowPanel::new("procmon")
+            .body_frame(self.body_frame)
             .title("Мониторинг процессов")
             .icon("🖥")
             .open(&mut self.window_procs_open)
@@ -236,6 +239,7 @@ impl eframe::App for App {
 
         // ── Окно 2: простая форма, чтобы показать collapse + resize ─
         WindowPanel::new("form")
+            .body_frame(self.body_frame)
             .title("Настройки задачи")
             .icon("⚙")
             .open(&mut self.window_form_open)

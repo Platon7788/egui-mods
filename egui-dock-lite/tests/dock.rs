@@ -38,6 +38,7 @@ struct Harness {
     cfg: DockConfig,
     theme: DockTheme,
     was_dragging: bool,
+    area_id: egui::Id,
 }
 
 impl Harness {
@@ -54,6 +55,7 @@ impl Harness {
             cfg,
             theme: DockTheme::default(),
             was_dragging: false,
+            area_id: egui::Id::NULL,
         };
         h.settle(3);
         (h, a, b)
@@ -63,6 +65,7 @@ impl Harness {
         let (dock, cfg, theme) = (&mut self.dock, &self.cfg, &self.theme);
         let mut out = DockEvents::default();
         self.rig.frame(events, |ui| {
+            self.area_id = ui.make_persistent_id("dock");
             out = dock_area(ui, "dock", dock, cfg, theme, |ui, v, _ctx| {
                 ui.label(v.title.as_str());
             });
@@ -232,6 +235,8 @@ fn float_out_and_redock() {
     // Окно появилось с fade-in: даём ему несколько кадров.
     h.settle(4);
     let body = h.dock.group_rect(f).expect("окно показано");
+    let wid = (h.area_id, "dock-float", f.get());
+    assert!(egui_window::WindowPanel::state(h.rig.ctx(), wid).is_some());
 
     // Тянем окно за заголовок на центр группы A — возврат в док.
     let title = Pos2::new(body.left() + 30.0, body.top() - 12.0);
@@ -239,6 +244,7 @@ fn float_out_and_redock() {
     assert!(h.was_dragging);
     assert!(evs.contains(&DockEvent::Docked(pid("a1"))), "{evs:?}");
     assert!(h.dock.floating_groups().is_empty());
+    assert!(egui_window::WindowPanel::state(h.rig.ctx(), wid).is_none());
     assert_eq!(h.dock.group_of(pid("a1")), Some(a));
 
     // Меню «открепить» → окно, «вернуть в док» → домой.
@@ -272,7 +278,25 @@ fn context_menu_floats_and_docks_back() {
     assert!(e.events().contains(&DockEvent::Floated(pid("a1"))), "{e:?}");
     let f = h.dock.group_of(pid("a1")).unwrap();
     assert!(h.dock.is_floating(f));
-    assert!(h.dock.dock_panel_back(pid("a1")));
+    h.settle(4);
+    let wid = (h.area_id, "dock-float", f.get());
+    assert!(egui_window::WindowPanel::state(h.rig.ctx(), wid).is_some());
+    h.frame(ev::right_click(first_tab(&h, f), Modifiers::NONE));
+    let out = {
+        let (dock, cfg, theme) = (&mut h.dock, &h.cfg, &h.theme);
+        h.rig.frame(vec![], |ui| {
+            dock_area(ui, "dock", dock, cfg, theme, |_, _, _| {});
+        })
+    };
+    let item = out
+        .find_text("Вернуть в док")
+        .expect("возврат доступен в меню");
+    let e = h.frame(ev::click(
+        item.pos + item.galley.size() * 0.5,
+        Modifiers::NONE,
+    ));
+    assert!(e.events().contains(&DockEvent::Docked(pid("a1"))), "{e:?}");
+    assert!(egui_window::WindowPanel::state(h.rig.ctx(), wid).is_none());
     assert_eq!(
         h.dock.group_of(pid("a1")),
         Some(a),
@@ -300,6 +324,42 @@ fn splitter_resize_respects_min_sizes() {
     h.drag(s.center(), Pos2::new(300.0, s.center().y), 6);
     let ra = h.dock.group_rect(a).unwrap();
     assert!((ra.right() - 300.0).abs() < 4.0, "{ra:?}");
+}
+
+#[test]
+fn floating_panel_transfer_keeps_remaining_window_until_last_tab_closes() {
+    let (mut h, a, _) = Harness::two_columns(DockConfig::docking());
+    let f = h
+        .dock
+        .add_floating(
+            [panel("f1"), panel("f2")],
+            Rect::from_min_size(Pos2::new(50.0, 50.0), Vec2::new(300.0, 200.0)),
+        )
+        .unwrap();
+    h.settle(4);
+    let wid = (h.area_id, "dock-float", f.get());
+    let events = h.drag(first_tab(&h, f), compass(&h, a, DropZone::Center), 8);
+    assert!(events.contains(&DockEvent::Docked(pid("f1"))), "{events:?}");
+    assert_eq!(h.dock.group_panels(f), vec![pid("f2")]);
+    assert!(egui_window::WindowPanel::state(h.rig.ctx(), wid).is_some());
+    h.frame(ev::right_click(first_tab(&h, f), Modifiers::NONE));
+    let out = {
+        let (dock, cfg, theme) = (&mut h.dock, &h.cfg, &h.theme);
+        h.rig.frame(vec![], |ui| {
+            dock_area(ui, "dock", dock, cfg, theme, |_, _, _| {});
+        })
+    };
+    let item = out.find_text("Закрыть").expect("закрытие вкладки доступно");
+    let events = h.frame(ev::click(
+        item.pos + item.galley.size() * 0.5,
+        Modifiers::NONE,
+    ));
+    assert!(
+        events.events().contains(&DockEvent::Closed(pid("f2"))),
+        "{events:?}"
+    );
+    assert!(!h.dock.is_floating(f));
+    assert!(egui_window::WindowPanel::state(h.rig.ctx(), wid).is_none());
 }
 
 #[test]
@@ -358,6 +418,7 @@ fn nan_config_and_layout_do_not_panic() {
         cfg,
         theme: DockTheme::default(),
         was_dragging: false,
+        area_id: egui::Id::NULL,
     };
     h.settle(3);
     for g in h.dock.docked_groups() {
@@ -386,6 +447,7 @@ fn per_panel_deny() {
         cfg: DockConfig::docking(),
         theme: DockTheme::default(),
         was_dragging: false,
+        area_id: egui::Id::NULL,
     };
     h.settle(3);
     let members_before = members(&h);

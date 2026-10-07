@@ -1,5 +1,11 @@
 # egui-dock-lite
 
+Floating windows retain their requested layout when the viewport temporarily
+shrinks. Resize completion and cancellation emit one layout change event.
+With `defer_close`, closing is a request to the application: rejecting it keeps
+the window's geometry and collapsed state. Permanent UI removal frees the
+window-owned state; partial transfers keep the remaining group's state.
+
 Lightweight IDE-style (Visual Studio-like) panel docking for **egui 0.36**, built
 from workspace components: tab groups are [`egui-tabs`](../egui-tabs/) strips,
 floating windows are [`egui-window`](../egui-window/) windows.
@@ -95,6 +101,13 @@ dock.apply_layout(&saved);
 and compiler versions. Unknown ids are skipped, duplicate ids are taken once,
 empty groups/splits collapse, NaN ratios and bad window geometry are
 normalized.
+
+Floating-window snapshots keep the **requested** position and size. A temporary
+viewport shrink or collapsed title bar does not overwrite this geometry.
+`layout_changed()` reports completion of a primary move/resize gesture;
+the final pointer movement in its release frame is already in `layout()`.
+Drawing and drop targets use the visible rectangle separately. Floating dock
+groups keep a frameless, zero-margin body for their tab strip.
 
 ## Configuration
 

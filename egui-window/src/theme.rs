@@ -20,6 +20,16 @@ use egui_mods_core::color::blend_opaque;
 pub struct WindowTheme {
     /// Фон тела. `None` — `window_fill`, осветлённый `white_alpha(14)`.
     pub body_bg: Option<Color32>,
+    /// Фон opt-in внутренней рамки; None — фон тела.
+    pub body_frame_fill: Option<Color32>,
+    /// Обводка внутренней рамки; None — 1 point цвета border. Width 0..8.
+    pub body_frame_stroke: Option<egui::Stroke>,
+    /// Скругление внутренней рамки (логические points).
+    pub body_frame_corner_radius: u8,
+    /// Зазор рамки от тела, 0..64 points и не больше доступного места.
+    pub body_frame_inset: f32,
+    /// Добавочный padding к body_margin, 0..64 points, под доступное место.
+    pub body_frame_padding: f32,
     /// Фон title bar-а. `None` — фон тела, осветлённый `white_alpha(24)`.
     pub title_bg: Option<Color32>,
     /// Линия между title bar-ом и телом. `None` — фон тела,
@@ -59,6 +69,11 @@ impl WindowTheme {
     /// Вид по умолчанию: поверхности — из `Visuals`, акценты — фиксированные.
     pub const DEFAULT: Self = Self {
         body_bg: None,
+        body_frame_fill: None,
+        body_frame_stroke: None,
+        body_frame_corner_radius: 4,
+        body_frame_inset: 6.0,
+        body_frame_padding: 6.0,
         title_bg: None,
         title_separator: None,
         border: None,
@@ -94,6 +109,8 @@ impl Default for WindowTheme {
 pub struct WindowLabels {
     /// Кнопка ×.
     pub close: Cow<'static, str>,
+    /// Trigger меню действий, когда заголовок слишком узок для всех кнопок.
+    pub overflow: Cow<'static, str>,
     /// Кнопка ▾ у развёрнутого окна.
     pub collapse: Cow<'static, str>,
     /// Кнопка ▸ у свёрнутого окна.
@@ -108,6 +125,7 @@ impl WindowLabels {
     /// Русские подписи (без аллокаций).
     pub const DEFAULT: Self = Self {
         close: Cow::Borrowed("Закрыть"),
+        overflow: Cow::Borrowed("Действия окна"),
         collapse: Cow::Borrowed("Свернуть"),
         expand: Cow::Borrowed("Развернуть"),
         maximize: Cow::Borrowed("Во весь экран"),

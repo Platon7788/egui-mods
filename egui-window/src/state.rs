@@ -109,19 +109,23 @@ impl From<Geom> for WindowState {
     }
 }
 
+/// ROOT сохраняет прежний persistent key; остальные viewport независимы.
+/// Старый ROOT snapshot переносится явно через public state/set_state.
+pub(crate) fn scope(ctx: &Context, id: Id) -> Id {
+    if ctx.viewport_id() == egui::ViewportId::ROOT {
+        id
+    } else {
+        id.with(("viewport", ctx.viewport_id()))
+    }
+}
+
 /// Состояние лежит в `ctx.data` под id окна. С фичей `serde` — как
 /// persisted (egui сохранит его на диск при своей `persistence`), без неё —
 /// как temp: так крейт собирается и при `egui/persistence`, включённой
 /// где-то ещё в дереве зависимостей (там persisted требует `Serialize`).
 pub(crate) fn load(ctx: &Context, id: Id) -> Option<WindowState> {
-    #[cfg(feature = "serde")]
-    {
-        ctx.data_mut(|d| d.get_persisted::<WindowState>(id))
-    }
-    #[cfg(not(feature = "serde"))]
-    {
-        ctx.data(|d| d.get_temp::<WindowState>(id))
-    }
+    let id = scope(ctx, id);
+    ctx.data_mut(|d| load_in(d, id))
 }
 
 #[cfg(test)]
@@ -131,12 +135,30 @@ thread_local! {
 }
 
 pub(crate) fn store(ctx: &Context, id: Id, state: WindowState) {
+    let id = scope(ctx, id);
+    ctx.data_mut(|d| store_in(d, id, state));
+}
+
+/// Уже квалифицированный id; вызывающий владеет блокировкой данных.
+pub(crate) fn load_in(d: &mut egui::util::IdTypeMap, id: Id) -> Option<WindowState> {
+    #[cfg(feature = "serde")]
+    {
+        d.get_persisted::<WindowState>(id)
+    }
+    #[cfg(not(feature = "serde"))]
+    {
+        d.get_temp::<WindowState>(id)
+    }
+}
+
+/// Запись под той же блокировкой, без повторного обращения к Context.
+pub(crate) fn store_in(d: &mut egui::util::IdTypeMap, id: Id, state: WindowState) {
     #[cfg(test)]
     STORES.with(|c| c.set(c.get() + 1));
     #[cfg(feature = "serde")]
-    ctx.data_mut(|d| d.insert_persisted(id, state));
+    d.insert_persisted(id, state);
     #[cfg(not(feature = "serde"))]
-    ctx.data_mut(|d| d.insert_temp(id, state));
+    d.insert_temp(id, state);
 }
 
 /// Был ли в конце прошлого кадра фокус в поле ввода.
@@ -153,15 +175,16 @@ struct FocusTrace {
     prev_focused: bool,
 }
 
-fn focus_key() -> Id {
-    Id::new("egui-window::focus-trace")
+fn focus_key(ctx: &Context) -> Id {
+    Id::new(("egui-window::focus-trace", ctx.viewport_id()))
 }
 
 pub(crate) fn note_text_focus(ctx: &Context) {
     let pass = ctx.cumulative_pass_nr();
     let focused = ctx.text_edit_focused();
+    let focus_key = focus_key(ctx);
     ctx.data_mut(|d| {
-        let t = d.get_temp_mut_or_default::<FocusTrace>(focus_key());
+        let t = d.get_temp_mut_or_default::<FocusTrace>(focus_key);
         if t.pass != pass {
             t.prev_pass = t.pass;
             t.prev_focused = t.focused;
@@ -173,8 +196,9 @@ pub(crate) fn note_text_focus(ctx: &Context) {
 
 pub(crate) fn text_focused_last_pass(ctx: &Context) -> bool {
     let pass = ctx.cumulative_pass_nr();
+    let focus_key = focus_key(ctx);
     let t = ctx
-        .data(|d| d.get_temp::<FocusTrace>(focus_key()))
+        .data(|d| d.get_temp::<FocusTrace>(focus_key))
         .unwrap_or_default();
     if t.pass == pass {
         t.prev_focused && t.prev_pass + 1 == pass

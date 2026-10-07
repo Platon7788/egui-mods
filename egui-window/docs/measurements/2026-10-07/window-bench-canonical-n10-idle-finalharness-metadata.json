@@ -1,0 +1,109 @@
+{
+  "phase": "canonical",
+  "filter": "n10-shadow0-focus0-hidden0-drag0-plain0-dynamic0",
+  "logical_processors": 16,
+  "frames": 200,
+  "warm": 200,
+  "reps": 10,
+  "exe_sha256": "17EB5DC732474E77037098899AE0F8ADCCF44F49738035BBE8E69C5CA59AD093",
+  "harness_sha256": "72E2121AFEBE15A75449961DD2B35C65B706E35784346D5D8845BEBD47F722D1",
+  "current_source_sha256": {
+    "geom.rs": "8286c32e8ec06c34d0fc03a318ddf4691549726bb2efd412ed433c9bb9e9e866",
+    "gesture.rs": "d80ea08d85bfe8b048dcd905b9072afaf027c72221cc9f79ccdcfa6df9564be0",
+    "header.rs": "090a535c9bda9d315c489bebfea988b5a7ac04e1f1b5fd712a34093440d39b88",
+    "lib.rs": "67e3f6f2fc666e04c159a37c5fd98e246983eb26586e5eb12d256712c2d99df6",
+    "paint.rs": "521746fe8b1223b367f24d1861663f32f85d604286c835ff14d39d9a8e215373",
+    "resize.rs": "941ab44e5411411c3867e70730dbf3d15fcd9896461843f6d811cae6dde8ee47",
+    "show.rs": "dadb254d72a3236b9a07bcc8a77730841a57327bf223310d8f4e66273325a814",
+    "snap.rs": "85e559a47245033df3019ad10fbd467f2a86133d34610fa34706dc1caec0752c",
+    "state.rs": "e5652f621f7e67dece0e5272cb762c57f887b50301f0258b95349c39c89f6658",
+    "theme.rs": "c22e8ede0d48e67e5c91aa6992d592a8328bcc82be3d5249b55fec09f839f486"
+  },
+  "baseline_commit": "92b6f494521c9402e1acf9516e81425771eabc1b",
+  "observed_compiler": false,
+  "observer": "external PowerShell 250ms rustc/cargo inventory; pre/post 2s CPU and full-stage CPU deltas; finite sampling cannot prove absence of every transient workload",
+  "comparison": "baseline92_to_current",
+  "quiet_policy": "Original postflight compiler rejection",
+  "stages": [
+    {
+      "mode": "control",
+      "exit_code": 0,
+      "duration_seconds": 0.6206226,
+      "raw_csv": "raw/window-bench-canonical-n10-idle-finalharness-control.csv",
+      "reported_top12_process_load_percent_machine": [
+        1.10125,
+        0.1575,
+        0.1575,
+        0.1575,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "reported_process_sum_percent_machine": 1.57375,
+      "warning": "Top12 finite CPU deltas include the external observer and omit processes that exited between samples; this is not complete machine utilization."
+    },
+    {
+      "mode": "paired",
+      "exit_code": 0,
+      "duration_seconds": 0.6507394,
+      "raw_csv": "raw/window-bench-canonical-n10-idle-finalharness-paired.csv",
+      "reported_top12_process_load_percent_machine": [
+        1.350625,
+        0.45,
+        0.3,
+        0.3,
+        0.15,
+        0.15,
+        0.15,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "reported_process_sum_percent_machine": 2.850625,
+      "warning": "Top12 finite CPU deltas include the external observer and omit processes that exited between samples; this is not complete machine utilization."
+    }
+  ],
+  "preflight": {
+    "utc": "2026-10-07T11:56:02.0217295Z",
+    "reported_top12_process_load_percent_machine": [
+      0.8775,
+      0.34125,
+      0.24375,
+      0.24375,
+      0.14625,
+      0.14625,
+      0.14625,
+      0.0975,
+      0.0975,
+      0.0975,
+      0.0975,
+      0.04875
+    ],
+    "reported_process_sum_percent_machine": 2.5837499999999998
+  },
+  "postflight": {
+    "utc": "2026-10-07T11:56:05.3564287Z",
+    "reported_top12_process_load_percent_machine": [
+      1.21875,
+      1.12125,
+      0.4875,
+      0.2925,
+      0.195,
+      0.14625,
+      0.14625,
+      0.0975,
+      0.0975,
+      0.04875,
+      0.04875,
+      0.04875
+    ],
+    "reported_process_sum_percent_machine": 3.94875
+  }
+}

@@ -21,16 +21,17 @@ struct Registry {
     scratch: Vec<Rect>,
 }
 
-fn key() -> Id {
-    Id::new("egui-window::registry")
+pub(crate) fn key(ctx: &Context) -> Id {
+    Id::new(("egui-window::registry", ctx.viewport_id()))
 }
 
 /// Отметить окно как показанное в этом проходе. O(1); чистка — раз в
 /// [`PRUNE_EVERY`] проходов, поэтому динамические id не копятся.
 pub(crate) fn register(ctx: &Context, id: Id) {
     let pass = ctx.cumulative_pass_nr();
+    let registry_key = key(ctx);
     ctx.data_mut(|d| {
-        let r = d.get_temp_mut_or_default::<Registry>(key());
+        let r = d.get_temp_mut_or_default::<Registry>(registry_key);
         r.seen.insert(id, pass);
         if pass >= r.last_prune + PRUNE_EVERY {
             r.seen.retain(|_, seen| *seen + STALE_AFTER >= pass);
@@ -39,20 +40,39 @@ pub(crate) fn register(ctx: &Context, id: Id) {
     });
 }
 
+/// Явно закрытое окно перестаёт быть live в этом же проходе.
+pub(crate) fn unregister(ctx: &Context, id: Id) {
+    let registry_key = key(ctx);
+    ctx.data_mut(|d| unregister_in(d, registry_key, id));
+}
+
+/// Удаление в существующем общем реестре без клонирования его содержимого.
+pub(crate) fn unregister_in(d: &mut egui::util::IdTypeMap, registry_key: Id, id: Id) {
+    d.get_temp_mut_or_default::<Registry>(registry_key)
+        .seen
+        .remove(&id);
+}
+
 /// Сколько id сейчас в реестре (для тестов чистки).
 #[cfg(test)]
 pub(crate) fn registry_len(ctx: &Context) -> usize {
-    ctx.data_mut(|d| d.get_temp_mut_or_default::<Registry>(key()).seen.len())
+    let registry_key = key(ctx);
+    ctx.data_mut(|d| {
+        d.get_temp_mut_or_default::<Registry>(registry_key)
+            .seen
+            .len()
+    })
 }
 
 /// Работа с реестром под одним `memory_mut`: реестр вынимается из
 /// `m.data`, чтобы одновременно читать `m.areas()`, и кладётся обратно.
 fn with_registry<R>(ctx: &Context, f: impl FnOnce(&egui::Memory, &mut Registry, u64) -> R) -> R {
     let pass = ctx.cumulative_pass_nr();
+    let registry_key = key(ctx);
     ctx.memory_mut(|m| {
-        let mut reg = std::mem::take(m.data.get_temp_mut_or_default::<Registry>(key()));
+        let mut reg = std::mem::take(m.data.get_temp_mut_or_default::<Registry>(registry_key));
         let out = f(m, &mut reg, pass);
-        *m.data.get_temp_mut_or_default::<Registry>(key()) = reg;
+        *m.data.get_temp_mut_or_default::<Registry>(registry_key) = reg;
         out
     })
 }
@@ -86,6 +106,18 @@ pub(crate) fn with_neighbours<R>(ctx: &Context, me: Id, f: impl FnOnce(&[Rect]) 
 /// egui не чистит от закрытых окон.
 pub(crate) fn is_top_layer(ctx: &Context, layer: LayerId) -> bool {
     with_registry(ctx, |m, reg, pass| {
+        // Только точный последний физический слой: top_layer_id исключает
+        // sublayer и потому не эквивалентен каноническому обходу ниже.
+        let mut layers = m.layer_ids();
+        if let Some(last) = layers.nth(layers.len().saturating_sub(1))
+            && last.order == Order::Middle
+            && reg
+                .seen
+                .get(&last.id)
+                .is_some_and(|&seen| is_live(m, seen, pass, last.id))
+        {
+            return last == layer;
+        }
         m.layer_ids()
             .filter(|l| {
                 l.order == Order::Middle
@@ -97,6 +129,81 @@ pub(crate) fn is_top_layer(ctx: &Context, layer: LayerId) -> bool {
             .last()
             == Some(layer)
     })
+}
+
+/// Адресат Escape фиксируется до register/unregister и собственного закрытия.
+/// Это отдельный маршрут ввода, а не предсказание будущего порядка `is_top`.
+#[derive(Clone, Copy)]
+struct EscapeRoute {
+    pass: u64,
+    pressed: Option<LayerId>,
+}
+
+fn escape_route_key(ctx: &Context) -> Id {
+    Id::new(("egui-window::escape-route", ctx.viewport_id()))
+}
+
+pub(crate) fn snapshot_escape_route(ctx: &Context) {
+    if !ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+        return;
+    }
+    let key = escape_route_key(ctx);
+    let pass = ctx.cumulative_pass_nr();
+    if ctx
+        .data(|data| data.get_temp::<EscapeRoute>(key))
+        .is_some_and(|route| route.pass == pass)
+    {
+        return;
+    }
+    // Тот же logical-modifier predicate, что у consume_key: Ctrl+Escape
+    // не обрывает префикс перед более поздним обычным Escape.
+    let press = ctx.input(|input| {
+        let mut press = None;
+        for event in &input.events {
+            match event {
+                egui::Event::Key {
+                    key: egui::Key::Escape,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if modifiers.matches_logically(egui::Modifiers::NONE) => return press,
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    ..
+                } => press = Some(*pos),
+                _ => {}
+            }
+        }
+        None
+    });
+    let pressed = press
+        .filter(|pos| pos.x.is_finite() && pos.y.is_finite())
+        .and_then(|pos| ctx.layer_id_at(pos))
+        .filter(|layer| {
+            with_registry(ctx, |memory, registry, pass| {
+                layer.order == Order::Middle
+                    && registry
+                        .seen
+                        .get(&layer.id)
+                        .is_some_and(|&seen| is_live(memory, seen, pass, layer.id))
+            })
+        });
+    ctx.data_mut(|data| data.insert_temp(key, EscapeRoute { pass, pressed }));
+}
+
+pub(crate) fn is_escape_target(ctx: &Context, layer: LayerId) -> bool {
+    let key = escape_route_key(ctx);
+    let pass = ctx.cumulative_pass_nr();
+    let pressed = ctx
+        .data(|data| data.get_temp::<EscapeRoute>(key))
+        .filter(|route| route.pass == pass)
+        .and_then(|route| route.pressed);
+    match pressed {
+        Some(target) => target == layer,
+        None => is_top_layer(ctx, layer),
+    }
 }
 
 /// Ближайшее к какой-либо из `edges` значение из `targets` в пределах `px`
@@ -210,21 +317,35 @@ mod tests {
     }
 
     #[test]
+    fn top_lookup_with_empty_layers_and_registry_is_false() {
+        let rig = egui_test_rig::Rig::new([800.0, 600.0]);
+        assert_eq!(rig.ctx().memory(|memory| memory.layer_ids().len()), 0);
+        assert!(!is_top_layer(
+            rig.ctx(),
+            LayerId::new(Order::Middle, Id::new("absent"))
+        ));
+    }
+
+    #[test]
     fn registry_prunes_ids_not_seen_recently() {
-        let ctx = Context::default();
+        let rig = egui_test_rig::Rig::new([800.0, 600.0]);
+        let ctx = rig.ctx();
+        let registry_key = key(ctx);
         for i in 0..50 {
             ctx.data_mut(|d| {
-                let r = d.get_temp_mut_or_default::<Registry>(key());
+                let r = d.get_temp_mut_or_default::<Registry>(registry_key);
                 r.seen.insert(Id::new(i), 0);
             });
         }
         // Проход далеко впереди: при регистрации старые id вычищаются.
-        ctx.data_mut(|d| d.get_temp_mut_or_default::<Registry>(key()).last_prune = 0);
+        ctx.data_mut(|d| {
+            d.get_temp_mut_or_default::<Registry>(registry_key)
+                .last_prune = 0
+        });
         for _ in 0..(PRUNE_EVERY + 1) {
-            ctx.run_ui(egui::RawInput::default(), |_| {})
-                .drop_without_applying_deltas();
+            rig.frame(Vec::new(), |_| {});
         }
-        register(&ctx, Id::new("live"));
-        assert_eq!(registry_len(&ctx), 1, "остался только живой id");
+        register(ctx, Id::new("live"));
+        assert_eq!(registry_len(ctx), 1, "остался только живой id");
     }
 }

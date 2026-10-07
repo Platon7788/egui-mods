@@ -1,0 +1,15 @@
+config,baseline=92b6f49,frames=200,reps=10,warm=200,order=AB-BA,renderer=headless,old_old_control=true,oracle_only=false,alloc=separate-pass-gross-requested-not-retained
+columns,kind,scene,version,median_ns,p95_rep_ns,min_rep_ns,max_rep_ns,alloc_calls,requested_bytes
+oracle,n100-shadow0-focus0-hidden0-drag0-plain0-dynamic0,focus_verified=false,idle_old=18446744073709551615.999999999s,idle_current=18446744073709551615.999999999s,drag_old=0,drag_current=0
+raw,n100-shadow0-focus0-hidden0-drag0-plain0-dynamic0,0,825222.00,764000.00,1328.00,1328.00,441014.00,441014.00
+raw,n100-shadow0-focus0-hidden0-drag0-plain0-dynamic0,1,748820.50,787903.50,1328.00,1328.00,441014.00,441014.00
+raw,n100-shadow0-focus0-hidden0-drag0-plain0-dynamic0,2,754465.00,754580.00,1328.00,1328.00,441014.00,441014.00
+raw,n100-shadow0-focus0-hidden0-drag0-plain0-dynamic0,3,788307.50,782970.50,1328.00,1328.00,441014.00,441014.00
+raw,n100-shadow0-focus0-hidden0-drag0-plain0-dynamic0,4,779962.00,737262.00,1328.00,1328.00,441014.00,441014.00
+raw,n100-shadow0-focus0-hidden0-drag0-plain0-dynamic0,5,741978.00,723775.00,1328.00,1328.00,441014.00,441014.00
+raw,n100-shadow0-focus0-hidden0-drag0-plain0-dynamic0,6,754219.00,764156.00,1328.00,1328.00,441014.00,441014.00
+raw,n100-shadow0-focus0-hidden0-drag0-plain0-dynamic0,7,827173.50,810419.50,1328.00,1328.00,441014.00,441014.00
+raw,n100-shadow0-focus0-hidden0-drag0-plain0-dynamic0,8,757963.00,770149.50,1328.00,1328.00,441014.00,441014.00
+raw,n100-shadow0-focus0-hidden0-drag0-plain0-dynamic0,9,731656.50,729076.00,1328.00,1328.00,441014.00,441014.00
+summary,whole_frame,n100-shadow0-focus0-hidden0-drag0-plain0-dynamic0,old,757963.00,827173.50,731656.50,827173.50,1328.00,441014.00
+summary,whole_frame,n100-shadow0-focus0-hidden0-drag0-plain0-dynamic0,current,764156.00,810419.50,723775.00,810419.50,1328.00,441014.00

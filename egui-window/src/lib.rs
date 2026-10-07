@@ -65,8 +65,11 @@
 //! ```
 
 mod geom;
+mod gesture;
+mod header;
 mod paint;
 mod resize;
+mod show;
 mod snap;
 mod state;
 mod theme;
@@ -83,7 +86,7 @@ use egui::{
 };
 use egui_mods_core::text;
 
-use geom::{clamp_pos, clamp_size, fit_to_viewport, max_visible, sanitize_limits, sanitize_size};
+use geom::{clamp_size, fit_to_viewport, max_visible, sanitize_limits, sanitize_size};
 use state::Geom;
 use theme::Palette;
 
@@ -166,6 +169,7 @@ pub struct WindowPanel<'a> {
     shadow: bool,
     /// Внутренний отступ тела ([`WindowPanel::body_margin`]).
     body_margin: Margin,
+    body_frame: bool,
 }
 
 /// Ответ виджета за кадр.
@@ -188,11 +192,24 @@ pub struct WindowResponse<R> {
     pub dragged: bool,
     /// Пользователь тянет за resize handle (угол или грань) в этом кадре.
     pub resized: bool,
+    /// Успешное завершение primary-тяги заголовка; отмена не является finish.
+    pub drag_finished: bool,
+    /// Успешное завершение primary-ресайза, в том числе с финальным delta.
+    pub resize_finished: bool,
+    /// Незавершённая тяга отменена; последняя запрошенная геометрия сохранена.
+    pub drag_cancelled: bool,
+    /// Незавершённый ресайз отменён; это не успешный finish.
+    pub resize_cancelled: bool,
+    /// Запрошенная геометрия после ввода, без урезания под viewport.
+    /// При maximize сохраняет прежний restore-прямоугольник.
+    pub requested_state: WindowState,
     /// Указатель над окном, и окно не перекрыто другим слоем.
     pub hovered: bool,
-    /// Окно — верхнее среди видимых `egui-window` (по порядку слоёв на
-    /// конец прошлого кадра). Прочие `egui::Area`/`egui::Window` не
-    /// учитываются. По этому признаку работает `Esc`.
+    /// Окно — верхнее среди живых зарегистрированных `egui-window` по
+    /// физическому порядку слоёв. egui применяет `move_to_top` в конце
+    /// прохода; этот callback не предсказывает будущий порядок.
+    /// Прочие `egui::Area`/`egui::Window` не учитываются. Маршрут `Esc`
+    /// отдельно учитывает primary-нажатие перед клавишей в текущем вводе.
     pub is_top: bool,
     /// `Response` полосы заголовка — например, для
     /// `title.context_menu(..)`. `None`, если окно не рисовалось.
@@ -200,19 +217,6 @@ pub struct WindowResponse<R> {
     /// Значение, которое вернул content-замыкание (`None`, если тело не
     /// рисовалось: окно закрыто или свёрнуто).
     pub inner: Option<R>,
-}
-
-/// Что пользователь изменил в этом кадре — сохраняется только это:
-/// перетаскивание не фиксирует ширину, урезанную под маленький экран, а
-/// `auto_height` не трогает ничего, кроме высоты.
-#[derive(Default)]
-struct Effects {
-    moved: bool,
-    resized_by_user: bool,
-    reset_size: bool,
-    auto_h: Option<f32>,
-    toggle_maximize: bool,
-    close_clicked: bool,
 }
 
 impl<'a> WindowPanel<'a> {
@@ -249,6 +253,7 @@ impl<'a> WindowPanel<'a> {
             constrain: None,
             shadow: true,
             body_margin: DEFAULT_BODY_MARGIN,
+            body_frame: false,
         }
     }
 
@@ -269,6 +274,8 @@ impl<'a> WindowPanel<'a> {
         self
     }
     /// Шрифт заголовка. По умолчанию `FontId::proportional(13.5)`.
+    /// Размер при show ограничен 1..128 points; NaN/∞/неположительный — default.
+    /// Семейство сохраняется и должно быть зарегистрировано в Context.
     #[must_use]
     pub fn title_font(mut self, font: FontId) -> Self {
         self.title_font = font;
@@ -276,6 +283,7 @@ impl<'a> WindowPanel<'a> {
     }
     /// Шрифт иконки — для иконочных шрифтов в именованном семействе
     /// (`FontFamily::Name("material")`). По умолчанию `proportional(15)`.
+    /// Size нормализуется как title_font, но fallback 15 points.
     #[must_use]
     pub fn icon_font(mut self, font: FontId) -> Self {
         self.icon_font = font;
@@ -342,8 +350,10 @@ impl<'a> WindowPanel<'a> {
         self.open_expanded = on;
         self
     }
-    /// `Esc` закрывает окно, если оно верхнее среди `egui-window`
-    /// ([`WindowResponse::is_top`]) и привязано `.open(&mut bool)`.
+    /// `Esc` закрывает окно с `.open(&mut bool)`: последнее primary-нажатие
+    /// перед первым подходящим `Esc` направляет его в попавшее под указатель
+    /// живое зарегистрированное окно; иначе берётся верхнее `egui-window`.
+    /// Более позднее нажатие не меняет адресат более раннего `Esc`.
     ///
     /// Клавиша обрабатывается **после** содержимого: виджет, поглотивший
     /// `Esc` (`consume_key` — отмена поиска, выделения), побеждает. Окно не
@@ -424,14 +434,37 @@ impl<'a> WindowPanel<'a> {
         id_salt: impl std::hash::Hash + std::fmt::Debug,
         state: WindowState,
     ) {
-        state::store(ctx, window_id(id_salt), state.sanitized());
+        let id = window_id(id_salt);
+        let _ = gesture::cancel(ctx, state::scope(ctx, id));
+        state::store(ctx, id, state.sanitized());
+    }
+
+    /// Навсегда забыть окно в текущем viewport, вернув прежний snapshot.
+    /// Удаляет состояние окна, transient-тягу, bring-to-front и регистрацию.
+    /// Обычное закрытие сохраняет раскладку; host-owned state содержимого
+    /// с произвольными ключами приложение удаляет само.
+    pub fn forget(
+        ctx: &Context,
+        id_salt: impl std::hash::Hash + std::fmt::Debug,
+    ) -> Option<WindowState> {
+        let logical = window_id(id_salt);
+        let previous = state::load(ctx, logical).map(WindowState::sanitized);
+        let id = state::scope(ctx, logical);
+        let _ = gesture::cancel(ctx, id);
+        snap::unregister(ctx, id);
+        ctx.data_mut(|d| {
+            d.remove::<WindowState>(id);
+            d.remove::<bool>(front_key(id));
+        });
+        egui::Popup::close_id(ctx, id.with("overflow").with("popup"));
+        previous
     }
 
     /// Поднять окно над остальными (как клик по нему) при ближайшем показе.
     /// Для закрытого окна запрос ждёт открытия: слой не «оживает» заранее и
     /// не отнимает `is_top`/прилипание у видимых окон.
     pub fn bring_to_front(ctx: &Context, id_salt: impl std::hash::Hash + std::fmt::Debug) {
-        let id = window_id(id_salt);
+        let id = state::scope(ctx, window_id(id_salt));
         ctx.data_mut(|d| d.insert_temp(front_key(id), true));
     }
 
@@ -500,502 +533,19 @@ impl<'a> WindowPanel<'a> {
         self.body_margin = margin.into();
         self
     }
+    /// Внутренняя рамка ниже заголовка. По умолчанию выключена.
+    /// Theme inset — снаружи рамки; theme padding добавляется к body_margin
+    /// внутри неё. Геометрия ограничена фактически доступным телом.
+    #[must_use]
+    pub fn body_frame(mut self, on: bool) -> Self {
+        self.body_frame = on;
+        self
+    }
+
     #[must_use]
     pub fn shadow(mut self, on: bool) -> Self {
         self.shadow = on;
         self
-    }
-
-    /// Показать. `content` рисует произвольное содержимое внутри окна.
-    /// Если `.open(&mut bool)` был вызван и bool == false — окно не рисуется.
-    pub fn show<R>(self, ctx: &Context, content: impl FnOnce(&mut Ui) -> R) -> WindowResponse<R> {
-        let Self {
-            id,
-            title,
-            icon,
-            icon_font,
-            title_font,
-            open,
-            collapsed: collapsed_binding,
-            theme,
-            labels,
-            title_bar_extra,
-            draggable,
-            resizable,
-            collapsible,
-            closable,
-            maximizable,
-            close_on_escape,
-            auto_height,
-            scroll,
-            open_expanded,
-            snap,
-            default_size,
-            min_size,
-            max_size,
-            default_pos,
-            center_default,
-            constrain,
-            shadow,
-            body_margin,
-        } = self;
-        let (min_size, max_size) = sanitize_limits(min_size, max_size, DEFAULT_MIN_SIZE);
-        let default_size = clamp_size(
-            sanitize_size(default_size, DEFAULT_SIZE),
-            min_size,
-            max_size,
-        );
-        let layer_id = LayerId::new(Order::Middle, id);
-        let stored = state::load(ctx, id).map(WindowState::sanitized);
-
-        let is_open = open.as_deref().copied().unwrap_or(true);
-        let mut out = WindowResponse {
-            still_open: is_open,
-            collapsed: stored.is_some_and(|s| s.collapsed),
-            maximized: stored.is_some_and(|s| s.maximized),
-            rect: Rect::ZERO,
-            dragged: false,
-            resized: false,
-            hovered: false,
-            is_top: false,
-            title: None,
-            inner: None,
-        };
-        if !is_open {
-            // Запомнить, что окно было закрыто — при открытии развернём.
-            // Геометрию не пишем: закрытое с первого кадра окно не должно
-            // «застолбить» центр экрана текущего размера.
-            let mut s = stored.unwrap_or_default();
-            if !s.was_closed {
-                s.was_closed = true;
-                state::store(ctx, id, s);
-            }
-            return out;
-        }
-        snap::register(ctx, id);
-        if ctx
-            .data_mut(|d| d.remove_temp::<bool>(front_key(id)))
-            .unwrap_or(false)
-        {
-            ctx.move_to_top(layer_id);
-        }
-
-        // Область окна. `content_rect` — экран минус safe-area; панели он
-        // НЕ вычитает — для этого `.constrain_to(ctx.available_rect())`.
-        // Кламп ниже — единственный источник правды о позиции: `Area`
-        // работает с `constrain(false)`, иначе её кламп «целиком внутрь»
-        // расходился бы с нашим «частично за краем».
-        let bounds = constrain
-            .filter(|r| r.is_finite())
-            .unwrap_or_else(|| ctx.content_rect());
-
-        // ── State ───────────────────────────────────────────────
-        let mut state = Geom::resolve(stored, default_size, || {
-            default_pos.unwrap_or_else(|| {
-                if center_default {
-                    (bounds.center() - default_size * 0.5).round()
-                } else {
-                    DEFAULT_POS
-                }
-            })
-        });
-        if let Some(c) = collapsed_binding.as_deref() {
-            state.collapsed = *c;
-        }
-        // Повторное открытие — развернуть (в т.ч. поверх флага приложения;
-        // он синхронизируется в конце кадра).
-        if state.was_closed {
-            state.was_closed = false;
-            if open_expanded {
-                state.collapsed = false;
-            }
-        }
-        state.maximized &= maximizable;
-        // Запрошенный размер — под min/max. Под область клампим только
-        // «картинку» (draw): иначе окно, впервые показанное на маленьком
-        // экране, урезано навсегда.
-        state.size = clamp_size(state.size, min_size, max_size);
-        let mut draw = state.for_drawing(bounds, auto_height);
-        let mut fx = Effects::default();
-
-        let fixed_x = max_size.is_some_and(|m| (m.x - min_size.x).abs() < 0.5);
-        let fixed_y = auto_height || max_size.is_some_and(|m| (m.y - min_size.y).abs() < 0.5);
-        let theme = theme.unwrap_or(&WindowTheme::DEFAULT);
-        let labels = labels.unwrap_or(&DEFAULT_LABELS);
-        let show_close = closable && open.is_some();
-        let can_move = draggable && !draw.maximized;
-        let can_resize = resizable && !draw.maximized && !(fixed_x && fixed_y);
-        let requested_h = state.size.y;
-
-        // Поднимать наверх по нажатию `Area` умеет сама
-        // (`pointer_pressed_on_area` в egui 0.36).
-        egui::Area::new(id)
-            .order(Order::Middle)
-            .fixed_pos(draw.pos)
-            .movable(false)
-            // `constrain_to` — ради клипа рисования по области; сам кламп
-            // выключаем следующим вызовом (см. выше).
-            .constrain_to(bounds)
-            .constrain(false)
-            .show(ctx, |ui| {
-                // AccessKit: окно — узел Role::Window с заголовком. Свой
-                // виджет `Area` регистрирует под `id.with("move")`
-                // (egui 0.36, `Area::begin`).
-                ui.ctx().accesskit_node_builder(id.with("move"), |n| {
-                    n.set_role(egui::accesskit::Role::Window);
-                    n.set_label(title.as_ref());
-                });
-                let pal = Palette::resolve(theme, ui.visuals());
-                let painter = ui.painter().clone();
-                let visible_h = if draw.collapsed { TITLE_H } else { draw.size.y };
-                let mut rect =
-                    Rect::from_min_size(ui.max_rect().min, Vec2::new(draw.size.x, visible_h));
-
-                // Фон/тень/обводка рисуются ПОСЛЕ содержимого (высота при
-                // auto_height известна только тогда) — резервируем слоты.
-                let shadow_slot =
-                    (shadow && pal.shadow.color.a() > 0).then(|| painter.add(egui::Shape::Noop));
-                let body_slot = painter.add(egui::Shape::Noop);
-
-                // ── Title bar ───────────────────────────────────
-                let title_rect = Rect::from_min_size(rect.min, Vec2::new(rect.width(), TITLE_H));
-                let title_corners = if draw.collapsed {
-                    CornerRadius::same(CORNER_R)
-                } else {
-                    CornerRadius {
-                        nw: CORNER_R,
-                        ne: CORNER_R,
-                        sw: 0,
-                        se: 0,
-                    }
-                };
-                painter.rect_filled(title_rect, title_corners, pal.title_bg);
-                if !draw.collapsed {
-                    painter.hline(
-                        title_rect.x_range(),
-                        title_rect.bottom() - 0.5,
-                        Stroke::new(1.0, pal.title_separator),
-                    );
-                }
-
-                // Полоса заголовка кликается всегда (контекстное меню через
-                // `WindowResponse::title`), тянется — если можно. Не
-                // фокусируемая: Tab не должен останавливаться на ней.
-                let sense = if can_move {
-                    Sense::CLICK | Sense::DRAG
-                } else {
-                    Sense::CLICK
-                };
-                let title_resp = ui.interact(title_rect, id.with("drag"), sense);
-                title_resp.widget_info(|| {
-                    WidgetInfo::labeled(WidgetType::Other, ui.is_enabled(), title.as_ref())
-                });
-                if can_move {
-                    drag_title(
-                        ui,
-                        &title_resp,
-                        id,
-                        bounds,
-                        snap,
-                        visible_h,
-                        &mut draw,
-                        &mut fx,
-                    );
-                    out.dragged = fx.moved;
-                }
-                if collapsible && title_resp.double_clicked() {
-                    draw.collapsed = !draw.collapsed;
-                }
-
-                // ── Кнопки справа налево: [collapse] [maximize] [close] ─
-                let cy = title_rect.center().y;
-                let mut right = title_rect.right() - TITLE_PAD_X;
-                let mut next_btn = |on: bool| {
-                    on.then(|| {
-                        let r = Rect::from_center_size(
-                            Pos2::new(right - BTN_HIT * 0.5, cy),
-                            Vec2::splat(BTN_HIT),
-                        );
-                        right = r.left() - BTN_GAP;
-                        r
-                    })
-                };
-                let close_rect = next_btn(show_close);
-                let max_rect = next_btn(maximizable);
-                let collapse_rect = next_btn(collapsible);
-                let text_left = title_rect.left() + TITLE_PAD_X;
-                let mut text_right = right;
-
-                // ── Свои виджеты заголовка ─────────────────────
-                if let Some(extra) = title_bar_extra {
-                    let slot = Rect::from_min_max(
-                        Pos2::new(text_left, title_rect.top()),
-                        Pos2::new(text_right, title_rect.bottom()),
-                    );
-                    if slot.width() > 0.0 {
-                        let mut child = ui.new_child(
-                            UiBuilder::new()
-                                .max_rect(slot)
-                                .layout(egui::Layout::right_to_left(egui::Align::Center)),
-                        );
-                        child.set_clip_rect(slot.intersect(ui.clip_rect()));
-                        extra(&mut child);
-                        let used = child.min_rect();
-                        if used.width() > 0.0 {
-                            text_right = used.left() - BTN_GAP;
-                        }
-                    }
-                }
-
-                // ── Иконка + заголовок (обрезаются до кнопок) ──
-                let text_painter = painter.with_clip_rect(Rect::from_min_max(
-                    title_rect.min,
-                    Pos2::new(text_right, title_rect.bottom()),
-                ));
-                let mut cursor_x = text_left;
-                if let Some(icon) = icon {
-                    let g = text_painter.layout_no_wrap(icon.into_owned(), icon_font, pal.text);
-                    let gw = g.rect.width();
-                    // Иконка — по видимым пикселям глифа (mesh_bounds).
-                    let y = cy - text::ink_center_y(&g);
-                    text_painter.galley(Pos2::new(cursor_x, y), g, pal.text);
-                    cursor_x += gw + ICON_GAP;
-                }
-                let title_w = text_right - cursor_x;
-                if !title.is_empty() && title_w > 0.0 {
-                    let mut job = text::elided_job(
-                        title.into_owned(),
-                        TextFormat::simple(title_font, pal.text),
-                        title_w,
-                    );
-                    // Заголовок обрывается на первом `\n` (второй ряд не
-                    // влезает в `max_rows = 1` и уходит в многоточие) — так
-                    // было и до перехода на общий `elided_job`.
-                    job.break_on_newline = true;
-                    let g = text_painter.layout_job(job);
-                    // Текст — по метрикам шрифта (высота строки), не по
-                    // mesh_bounds: иначе «Graph» и «Запросы» (с выносными
-                    // элементами и без) стояли бы на разных базовых линиях.
-                    let y = cy - text::line_center_y(&g);
-                    text_painter.galley(Pos2::new(cursor_x, y), g, pal.text);
-                }
-
-                // ── Кнопки ─────────────────────────────────────
-                let enabled = ui.is_enabled();
-                let button = |r: Rect, name: &str, label: &str| {
-                    let resp = ui.interact(r, id.with(name), Sense::click());
-                    resp.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
-                    if resp.has_focus() {
-                        paint::focus_ring(&painter, r, pal.focus);
-                    }
-                    resp
-                };
-                let mut btns_hovered = false;
-                if let Some(br) = close_rect {
-                    let r = button(br, "close", &labels.close);
-                    btns_hovered |= r.hovered();
-                    paint::close_btn(&painter, br.center(), r.hovered(), pal.close);
-                    fx.close_clicked |= r.clicked();
-                }
-                if let Some(br) = max_rect {
-                    let label = if draw.maximized {
-                        &labels.restore
-                    } else {
-                        &labels.maximize
-                    };
-                    let r = button(br, "maximize", label);
-                    btns_hovered |= r.hovered();
-                    let color = if r.hovered() {
-                        pal.maximize_hover
-                    } else {
-                        pal.maximize
-                    };
-                    paint::maximize_btn(&painter, br.center(), draw.maximized, r.hovered(), color);
-                    fx.toggle_maximize |= r.clicked();
-                }
-                if let Some(br) = collapse_rect {
-                    let label = if draw.collapsed {
-                        &labels.expand
-                    } else {
-                        &labels.collapse
-                    };
-                    let r = button(br, "collapse", label);
-                    btns_hovered |= r.hovered();
-                    let color = if r.hovered() {
-                        pal.collapse_hover
-                    } else {
-                        pal.collapse
-                    };
-                    paint::collapse_btn(&painter, br.center(), draw.collapsed, r.hovered(), color);
-                    if r.clicked() {
-                        draw.collapsed = !draw.collapsed;
-                    }
-                }
-                if btns_hovered {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::Default);
-                } else if out.dragged {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-                } else if can_move && title_resp.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
-                }
-
-                // ── Body ────────────────────────────────────────
-                if !draw.collapsed {
-                    let body_top = rect.top() + TITLE_H;
-                    let body_bottom = if auto_height {
-                        // Высота заранее неизвестна — даём телу место до
-                        // низа области (и не больше max_size): бесконечный
-                        // max_rect отдавал содержимому `available_height()
-                        // == ∞`, и растягивающиеся виджеты ломали раскладку.
-                        let mut b = bounds.bottom() - VIEWPORT_MARGIN;
-                        if let Some(m) = max_size {
-                            b = b.min(rect.top() + m.y);
-                        }
-                        b.max(body_top)
-                    } else {
-                        rect.bottom()
-                    };
-                    let body_rect = Rect::from_min_max(
-                        Pos2::new(rect.left(), body_top),
-                        Pos2::new(rect.right(), body_bottom),
-                    );
-                    let mut body_ui = ui.new_child(
-                        UiBuilder::new()
-                            .max_rect(body_rect)
-                            .layout(egui::Layout::top_down(egui::Align::Min)),
-                    );
-                    // Содержимое режется по телу: `new_child` наследует clip
-                    // всей Area, и широкая таблица заезжала бы на соседей.
-                    body_ui.set_clip_rect(body_rect.intersect(ui.clip_rect()));
-                    let inner_frame =
-                        egui::Frame::new()
-                            .inner_margin(body_margin)
-                            .show(&mut body_ui, |ui| {
-                                if scroll {
-                                    egui::ScrollArea::both()
-                                        .id_salt(id.with("scroll"))
-                                        .auto_shrink([false, auto_height])
-                                        .show(ui, content)
-                                        .inner
-                                } else {
-                                    content(ui)
-                                }
-                            });
-                    out.inner = Some(inner_frame.inner);
-
-                    // auto_height: этот кадр рисуем по фактической высоте
-                    // содержимого, чтобы рамка не отставала от него.
-                    if auto_height {
-                        let h = inner_frame.response.rect.height();
-                        let requested =
-                            clamp_size(Vec2::new(draw.size.x, TITLE_H + h), min_size, max_size).y;
-                        let shown = requested.min(max_visible(bounds).y);
-                        rect.max.y = rect.min.y + shown;
-                        draw.size.y = shown;
-                        // Перерисовка — только если сменилась запрошенная
-                        // высота; сравниваем с сохранённой, а не с экранной,
-                        // поэтому на крошечном экране цикла нет.
-                        if (requested_h - requested).abs() > 0.5 {
-                            ui.ctx().request_repaint();
-                        }
-                        fx.auto_h = Some(requested);
-                    }
-                }
-
-                // ── Resize ──────────────────────────────────────
-                if can_resize && !draw.collapsed {
-                    apply_resize(
-                        ui,
-                        ResizeCtx {
-                            id,
-                            layer_id,
-                            rect,
-                            bounds,
-                            snap,
-                            min_size,
-                            max_size,
-                            default_size,
-                            fixed_x,
-                            fixed_y,
-                        },
-                        &pal,
-                        &mut draw,
-                        &mut fx,
-                    );
-                    out.resized = fx.resized_by_user;
-                }
-
-                // ── Отложенные фон/тень/обводка по итоговому rect ──
-                let final_rect = if draw.collapsed {
-                    Rect::from_min_size(rect.min, Vec2::new(rect.width(), TITLE_H))
-                } else {
-                    rect
-                };
-                if let Some(slot) = shadow_slot {
-                    painter.set(slot, paint::shadow(final_rect, pal.shadow));
-                }
-                painter.set(
-                    body_slot,
-                    egui::Shape::rect_filled(final_rect, CornerRadius::same(CORNER_R), pal.body_bg),
-                );
-                painter.rect_stroke(
-                    final_rect,
-                    CornerRadius::same(CORNER_R),
-                    Stroke::new(1.0, pal.border),
-                    StrokeKind::Inside,
-                );
-                // Размер `Area` берётся из `min_rect` Ui — подгоняем его под
-                // итоговую рамку: hit-test, подъём по нажатию и соседи по
-                // прилипанию видят то же, что нарисовано (в т.ч. при росте
-                // auto_height в этом же кадре).
-                ui.expand_to_include_rect(final_rect);
-                out.rect = final_rect;
-                out.hovered = ui.rect_contains_pointer(final_rect);
-                out.title = Some(title_resp);
-            });
-
-        // ── Закрытие: × или Esc — после содержимого. ─────────────
-        let escape =
-            close_on_escape && open.as_deref() == Some(&true) && escape_requested(ctx, layer_id);
-        if fx.close_clicked || escape {
-            if let Some(o) = open {
-                *o = false;
-            }
-            out.still_open = false;
-        }
-        state::note_text_focus(ctx);
-
-        // ── Пост-обработка: сохраняем ЗАПРОШЕННОЕ состояние. ───
-        if fx.moved || fx.resized_by_user {
-            state.pos = draw.pos;
-        }
-        if fx.resized_by_user {
-            state.size = draw.size;
-        }
-        if fx.reset_size {
-            state.size = default_size;
-        }
-        if let Some(h) = fx.auto_h {
-            state.size.y = h;
-        }
-        if fx.toggle_maximize {
-            state.maximized = !state.maximized;
-        }
-        state.collapsed = draw.collapsed;
-        state.size = clamp_size(state.size, min_size, max_size);
-        let new = WindowState::from(state);
-        // Пишем только изменения: `insert_*` на каждом кадре — лишние
-        // аллокации в `IdTypeMap`.
-        if stored != Some(new) {
-            state::store(ctx, id, new);
-        }
-        if let Some(c) = collapsed_binding {
-            *c = state.collapsed;
-        }
-        out.collapsed = state.collapsed;
-        out.maximized = state.maximized;
-        out.is_top = snap::is_top_layer(ctx, layer_id);
-        out
     }
 }
 
@@ -1005,109 +555,6 @@ fn window_id(id_salt: impl std::hash::Hash + std::fmt::Debug) -> Id {
 
 fn front_key(id: Id) -> Id {
     id.with("bring_to_front")
-}
-
-/// Закрыть ли верхнее окно по `Esc` (вызывается после содержимого).
-fn escape_requested(ctx: &Context, layer: LayerId) -> bool {
-    ctx.input(|i| i.key_pressed(Key::Escape))
-        // Модалка (`egui::Modal`, `egui-modal`) сверху — её `Esc`.
-        && ctx.memory(|m| m.top_modal_layer()).is_none()
-        // Первый `Esc` из поля ввода только снимает фокус (egui снимает
-        // его ещё в `begin_pass`, поэтому смотрим на прошлый кадр).
-        && !state::text_focused_last_pass(ctx)
-        && !ctx.text_edit_focused()
-        && !egui::Popup::is_any_open(ctx)
-        && snap::is_top_layer(ctx, layer)
-        && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
-}
-
-/// Перетаскивание за заголовок: позиция = позиция на нажатии + полный сдвиг
-/// указателя, поэтому кламп и прилипание не копятся между кадрами — нет
-/// ни мёртвой зоны при возврате от края, ни «залипания». Только левая
-/// кнопка: средней кнопкой скроллят/панорамируют.
-fn drag_title(
-    ui: &Ui,
-    resp: &Response,
-    id: Id,
-    bounds: Rect,
-    snap: f32,
-    visible_h: f32,
-    draw: &mut Geom,
-    fx: &mut Effects,
-) {
-    let start_id = id.with("drag_start");
-    if resp.dragged_by(PointerButton::Primary) {
-        let start = if resp.drag_started_by(PointerButton::Primary) {
-            ui.ctx().data_mut(|d| d.insert_temp(start_id, draw.pos));
-            draw.pos
-        } else {
-            ui.ctx()
-                .data(|d| d.get_temp::<Pos2>(start_id))
-                .unwrap_or(draw.pos)
-        };
-        let delta = resp.total_drag_delta().unwrap_or_default();
-        let mut r = Rect::from_min_size(start + delta, Vec2::new(draw.size.x, visible_h));
-        if snap > 0.0 {
-            r = snap::with_neighbours(ui.ctx(), id, |o| snap::snap_move(r, bounds, o, snap));
-        }
-        draw.pos = clamp_pos(r.min, draw.size.x, bounds);
-        fx.moved = true;
-    }
-    if resp.drag_stopped() {
-        ui.ctx().data_mut(|d| d.remove::<Pos2>(start_id));
-    }
-}
-
-/// Неизменные параметры ресайза за кадр.
-struct ResizeCtx {
-    id: Id,
-    layer_id: LayerId,
-    rect: Rect,
-    bounds: Rect,
-    snap: f32,
-    min_size: Vec2,
-    max_size: Option<Vec2>,
-    default_size: Vec2,
-    fixed_x: bool,
-    fixed_y: bool,
-}
-
-/// Ресайз: как и перетаскивание, от прямоугольника на момент нажатия и
-/// полного сдвига указателя (см. [`resize::resize_rect`]).
-fn apply_resize(ui: &Ui, c: ResizeCtx, pal: &Palette, draw: &mut Geom, fx: &mut Effects) {
-    let input = resize::interact(ui, c.id, c.rect, pal, c.fixed_x, c.fixed_y);
-    let start_id = c.id.with("resize_start");
-    let current = Rect::from_min_size(draw.pos, draw.size);
-    if input.started {
-        // Хэндлы выступают за rect Area на 3 px — нажатие там `Area` не
-        // видит и сама окно не поднимает.
-        ui.ctx().move_to_top(c.layer_id);
-        ui.ctx().data_mut(|d| d.insert_temp(start_id, current));
-    }
-    if input.reset {
-        fx.reset_size = true;
-        draw.size = fit_to_viewport(c.default_size, c.bounds);
-    } else if let Some((edges, delta)) = input.active {
-        let start = ui
-            .ctx()
-            .data(|d| d.get_temp::<Rect>(start_id))
-            .unwrap_or(current);
-        let r = resize::resize_rect(start, edges, delta, c.min_size, c.max_size, c.bounds, |r| {
-            if c.snap > 0.0 {
-                snap::with_neighbours(ui.ctx(), c.id, |o| {
-                    snap::snap_edges(r, edges, c.bounds, o, c.snap)
-                })
-            } else {
-                r
-            }
-        });
-        draw.size = r.size();
-        draw.pos = clamp_pos(r.min, r.width(), c.bounds);
-        fx.resized_by_user = true;
-    }
-    if input.stopped {
-        ui.ctx().data_mut(|d| d.remove::<Rect>(start_id));
-    }
 }
 
 #[cfg(test)]
@@ -1125,14 +572,11 @@ mod tests {
 
     #[test]
     fn unchanged_state_is_not_rewritten_each_frame() {
-        let ctx = Context::default();
+        let rig = egui_test_rig::Rig::new([800.0, 600.0]).warmed_up();
         let frame = || {
-            let mut raw = egui::RawInput::default();
-            raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(800.0, 600.0)));
-            ctx.run_ui(raw, |ui| {
+            rig.frame(Vec::new(), |ui| {
                 WindowPanel::new("still").show(ui.ctx(), |ui| ui.label("x"));
-            })
-            .drop_without_applying_deltas();
+            });
         };
         for _ in 0..3 {
             frame();

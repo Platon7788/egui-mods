@@ -1,0 +1,15 @@
+config,baseline=92b6f49,frames=200,reps=10,warm=200,order=AB-BA,renderer=headless,old_old_control=true,oracle_only=false,alloc=separate-pass-gross-requested-not-retained
+columns,kind,scene,version,median_ns,p95_rep_ns,min_rep_ns,max_rep_ns,alloc_calls,requested_bytes
+oracle,n100-shadow0-focus0-hidden0-drag0-plain500-dynamic0-foreground-above,focus_verified=false,idle_old=18446744073709551615.999999999s,idle_current=18446744073709551615.999999999s,drag_old=0,drag_current=0
+raw,n100-shadow0-focus0-hidden0-drag0-plain500-dynamic0-foreground-above,0,1604757.50,1644755.50,3333.00,3333.00,776318.00,776318.00
+raw,n100-shadow0-focus0-hidden0-drag0-plain500-dynamic0-foreground-above,1,1653526.50,1632700.00,3333.00,3333.00,776318.00,776318.00
+raw,n100-shadow0-focus0-hidden0-drag0-plain500-dynamic0-foreground-above,2,1577416.00,1623443.50,3333.00,3333.00,776318.00,776318.00
+raw,n100-shadow0-focus0-hidden0-drag0-plain500-dynamic0-foreground-above,3,1639557.50,1623953.00,3333.00,3333.00,776318.00,776318.00
+raw,n100-shadow0-focus0-hidden0-drag0-plain500-dynamic0-foreground-above,4,1664440.50,1599443.00,3333.00,3333.00,776318.00,776318.00
+raw,n100-shadow0-focus0-hidden0-drag0-plain500-dynamic0-foreground-above,5,1675929.00,1624158.50,3333.00,3333.00,776318.00,776318.00
+raw,n100-shadow0-focus0-hidden0-drag0-plain500-dynamic0-foreground-above,6,1635392.00,1579268.00,3333.00,3333.00,776318.00,776318.00
+raw,n100-shadow0-focus0-hidden0-drag0-plain500-dynamic0-foreground-above,7,1634652.00,1642505.50,3333.00,3333.00,776318.00,776318.00
+raw,n100-shadow0-focus0-hidden0-drag0-plain500-dynamic0-foreground-above,8,1705315.00,1753004.50,3333.00,3333.00,776318.00,776318.00
+raw,n100-shadow0-focus0-hidden0-drag0-plain500-dynamic0-foreground-above,9,1729475.00,1708361.50,3333.00,3333.00,776318.00,776318.00
+summary,whole_frame,n100-shadow0-focus0-hidden0-drag0-plain500-dynamic0-foreground-above,old,1653526.50,1729475.00,1577416.00,1729475.00,3333.00,776318.00
+summary,whole_frame,n100-shadow0-focus0-hidden0-drag0-plain500-dynamic0-foreground-above,current,1632700.00,1753004.50,1579268.00,1753004.50,3333.00,776318.00

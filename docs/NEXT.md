@@ -47,6 +47,21 @@ clipboard policy/budgets/lifecycle, visible geometry и unsigned cache/anchors.
 [отчет повторного аудита](../egui-listing/docs/RE-AUDIT-2026-10-07.md).
 Native multi-DPI/IME/screen reader QA и consumer event adoption остаются.
 
+## egui-window: модернизация после аудита (2026-10-07)
+
+Исходные замечания — [аудит](../egui-window/docs/AUDIT-2026-10-07.md).
+Исправлены primary-жесты, snapshot/completion docking, stable content IDs,
+close/reopen, viewport isolation, font inputs и узкий header. Добавлена
+опциональная внутренняя рамка рабочей области по примеру пользователя.
+Контракты — [MIGRATION](../egui-window/docs/MIGRATION.md), доказательства и
+итоги замеров и успешного полного workspace gate —
+[отчет](../egui-window/docs/MODERNIZATION-2026-10-07.md).
+Поиск верхнего окна ускорен локально; общего выигрыша CPU/памяти не заявляем.
+Полная hidden-очистка дешевле промежуточного корректного варианта, но дороже
+старого неполного пути. Измерения и границы результата сохранены в отчете.
+Native multi-DPI/IME/accessibility и измерения consumer renderer остаются
+отдельным этапом; headless проверка их не заменяет.
+
 ## Профайлер (главная незавершённая работа)
 
 Полная замена puffin + Tracy: ядро в соседнем репозитории `../useful-lib` (`prof-core`, `prof-fast`,

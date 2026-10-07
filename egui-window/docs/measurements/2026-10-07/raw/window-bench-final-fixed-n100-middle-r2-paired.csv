@@ -1,0 +1,15 @@
+config,baseline=92b6f49,frames=200,reps=10,warm=200,order=AB-BA,renderer=headless,old_old_control=false,oracle_only=false,alloc=separate-pass-gross-requested-not-retained
+columns,kind,scene,version,median_ns,p95_rep_ns,min_rep_ns,max_rep_ns,alloc_calls,requested_bytes
+oracle,n100-shadow0-focus0-hidden0-drag0-plain500-dynamic0-middle-above,focus_verified=false,idle_old=18446744073709551615.999999999s,idle_current=18446744073709551615.999999999s,drag_old=0,drag_current=0
+raw,n100-shadow0-focus0-hidden0-drag0-plain500-dynamic0-middle-above,0,1746866.00,1687838.00,3333.00,3333.00,776318.00,777918.00
+raw,n100-shadow0-focus0-hidden0-drag0-plain500-dynamic0-middle-above,1,1672259.00,1964151.50,3333.00,3333.00,776318.00,777918.00
+raw,n100-shadow0-focus0-hidden0-drag0-plain500-dynamic0-middle-above,2,1695964.00,1680467.50,3333.00,3333.00,776318.00,777918.00
+raw,n100-shadow0-focus0-hidden0-drag0-plain500-dynamic0-middle-above,3,1686639.00,1674077.00,3333.00,3333.00,776318.00,777918.00
+raw,n100-shadow0-focus0-hidden0-drag0-plain500-dynamic0-middle-above,4,1638874.50,1723388.00,3333.00,3333.00,776318.00,777918.00
+raw,n100-shadow0-focus0-hidden0-drag0-plain500-dynamic0-middle-above,5,1622278.00,1773561.00,3333.00,3333.00,776318.00,777918.00
+raw,n100-shadow0-focus0-hidden0-drag0-plain500-dynamic0-middle-above,6,1678981.00,1718333.00,3333.00,3333.00,776318.00,777918.00
+raw,n100-shadow0-focus0-hidden0-drag0-plain500-dynamic0-middle-above,7,1645966.00,1738519.00,3333.00,3333.00,776318.00,777918.00
+raw,n100-shadow0-focus0-hidden0-drag0-plain500-dynamic0-middle-above,8,1736020.00,1705983.50,3333.00,3333.00,776318.00,777918.00
+raw,n100-shadow0-focus0-hidden0-drag0-plain500-dynamic0-middle-above,9,1700722.00,1730789.50,3333.00,3333.00,776318.00,777918.00
+summary,whole_frame,n100-shadow0-focus0-hidden0-drag0-plain500-dynamic0-middle-above,old,1686639.00,1746866.00,1622278.00,1746866.00,3333.00,776318.00
+summary,whole_frame,n100-shadow0-focus0-hidden0-drag0-plain500-dynamic0-middle-above,current,1723388.00,1964151.50,1674077.00,1964151.50,3333.00,777918.00

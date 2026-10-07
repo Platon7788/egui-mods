@@ -1163,8 +1163,6 @@ dependencies = [
  "egui-test-rig",
  "egui-vtable",
  "egui-vtree",
- "emath",
- "epaint",
  "serde",
  "serde_json",
 ]

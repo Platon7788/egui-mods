@@ -88,6 +88,18 @@ const HANDLES: [Handle; 8] = [
     },
 ];
 
+/// ID допустимых handles: общий порядок для preflight и регистрации Ui.
+pub(crate) fn candidates(
+    id: Id,
+    fixed_x: bool,
+    fixed_y: bool,
+) -> impl Iterator<Item = (Id, Edges)> {
+    HANDLES
+        .iter()
+        .filter(move |h| !(h.edges.horizontal() && fixed_x || h.edges.vertical() && fixed_y))
+        .map(move |h| (id.with(("resize", h.name)), h.edges))
+}
+
 /// Зона хэндла. Снаружи окна — 3 px; внутрь — [`RESIZE_HANDLE`] у углов,
 /// 3 px у граней (верхняя — 2 px: она лежит на title bar-е, за который
 /// окно таскают). Боковые грани не заходят на title bar.
@@ -162,9 +174,9 @@ pub(crate) fn interact(
         if r.hovered() || r.dragged() {
             ui.ctx().set_cursor_icon(h.cursor);
         }
-        out.started |= r.drag_started();
-        out.stopped |= r.drag_stopped();
-        if r.dragged() {
+        out.started |= r.drag_started_by(egui::PointerButton::Primary);
+        out.stopped |= r.drag_stopped_by(egui::PointerButton::Primary);
+        if r.dragged_by(egui::PointerButton::Primary) {
             out.active = Some((h.edges, r.total_drag_delta().unwrap_or_default()));
         }
         if is_grip {

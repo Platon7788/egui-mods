@@ -1,0 +1,109 @@
+{
+  "phase": "final-fixed",
+  "filter": "primitive:n1-plain500-hot-order-middle-above",
+  "logical_processors": 16,
+  "frames": 200,
+  "warm": 200,
+  "reps": 10,
+  "exe_sha256": "BBBDCA83EE0A78C75359CA300B6591B3FFE435BE1F636D0A284F7C992AAA3839",
+  "harness_sha256": "72E2121AFEBE15A75449961DD2B35C65B706E35784346D5D8845BEBD47F722D1",
+  "current_source_sha256": {
+    "geom.rs": "8286c32e8ec06c34d0fc03a318ddf4691549726bb2efd412ed433c9bb9e9e866",
+    "gesture.rs": "ef221aa228c1f6b615b127356a2068c0b835c729edbf1773df8cdb80dc02b207",
+    "header.rs": "090a535c9bda9d315c489bebfea988b5a7ac04e1f1b5fd712a34093440d39b88",
+    "lib.rs": "67e3f6f2fc666e04c159a37c5fd98e246983eb26586e5eb12d256712c2d99df6",
+    "paint.rs": "521746fe8b1223b367f24d1861663f32f85d604286c835ff14d39d9a8e215373",
+    "resize.rs": "941ab44e5411411c3867e70730dbf3d15fcd9896461843f6d811cae6dde8ee47",
+    "show.rs": "ed3f8af0b46c59514b5836f261a202441b805a4af73e22f18e7159b4411b1eff",
+    "snap.rs": "39c73caffe024639533e14714b37081b08570c2c45c08e80e777ec1af23a2b5c",
+    "state.rs": "c9c2893f3a5bb9c25884b57909626579621138e9131be3144a0ba5abf5a23c35",
+    "theme.rs": "c22e8ede0d48e67e5c91aa6992d592a8328bcc82be3d5249b55fec09f839f486"
+  },
+  "baseline_commit": "92b6f494521c9402e1acf9516e81425771eabc1b",
+  "observed_compiler": false,
+  "observer": "external PowerShell 250ms rustc/cargo inventory; pre/post 2s CPU and full-stage CPU deltas normalized across ALL logical processors; finite sampling cannot prove absence of every transient workload",
+  "comparison": "baseline92b6f49_to_current",
+  "quiet_policy": "no preflight or observed-stage Rustc; post-only birth strictly after final arm exit is informational; unknown birth rejects",
+  "stages": [
+    {
+      "mode": "control",
+      "exit_code": 0,
+      "duration_seconds": 0.4856198,
+      "raw_csv": "raw/window-bench-final-fixed-n1-primitive-middle-r4-control.csv",
+      "reported_top12_process_load_percent_machine": [
+        7.642,
+        3.821,
+        2.413,
+        1.207,
+        0.603,
+        0.402,
+        0.201,
+        0.201,
+        0.201,
+        0.201,
+        0.201,
+        0.0
+      ],
+      "reported_process_sum_percent_machine": 17.093,
+      "warning": "Top12 finite CPU deltas include the external observer and omit processes that exited between samples; this is not complete machine utilization."
+    },
+    {
+      "mode": "paired",
+      "exit_code": 0,
+      "duration_seconds": 0.5448592,
+      "raw_csv": "raw/window-bench-final-fixed-n1-primitive-middle-r4-paired.csv",
+      "reported_top12_process_load_percent_machine": [
+        6.632,
+        5.915,
+        2.688,
+        1.613,
+        0.896,
+        0.538,
+        0.538,
+        0.358,
+        0.179,
+        0.179,
+        0.179,
+        0.179
+      ],
+      "reported_process_sum_percent_machine": 19.894,
+      "warning": "Top12 finite CPU deltas include the external observer and omit processes that exited between samples; this is not complete machine utilization."
+    }
+  ],
+  "preflight": {
+    "utc": "2026-10-07T13:17:06.3857545Z",
+    "reported_top12_process_load_percent_machine": [
+      5.339,
+      3.591,
+      1.602,
+      0.922,
+      0.825,
+      0.437,
+      0.388,
+      0.388,
+      0.34,
+      0.243,
+      0.243,
+      0.243
+    ],
+    "reported_process_sum_percent_machine": 14.561
+  },
+  "postflight": {
+    "utc": "2026-10-07T13:17:09.6995801Z",
+    "reported_top12_process_load_percent_machine": [
+      6.861,
+      3.357,
+      2.627,
+      0.681,
+      0.487,
+      0.146,
+      0.146,
+      0.097,
+      0.097,
+      0.097,
+      0.049,
+      0.049
+    ],
+    "reported_process_sum_percent_machine": 14.693999999999999
+  }
+}

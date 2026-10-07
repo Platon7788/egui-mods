@@ -1,0 +1,38 @@
+--- a/snap.rs
++++ b/snap.rs
+@@ -103,18 +103,6 @@
+ /// egui не чистит от закрытых окон.
+ pub(crate) fn is_top_layer(ctx: &Context, layer: LayerId) -> bool {
+     with_registry(ctx, |m, reg, pass| {
+-        // Только точный последний физический слой: top_layer_id исключает
+-        // sublayer и потому не эквивалентен каноническому обходу ниже.
+-        let mut layers = m.layer_ids();
+-        if let Some(last) = layers.nth(layers.len().saturating_sub(1))
+-            && last.order == Order::Middle
+-            && reg
+-                .seen
+-                .get(&last.id)
+-                .is_some_and(|&seen| is_live(m, seen, pass, last.id))
+-        {
+-            return last == layer;
+-        }
+         m.layer_ids()
+             .filter(|l| {
+                 l.order == Order::Middle
+@@ -314,16 +302,6 @@
+     }
+ 
+     #[test]
+-    fn top_lookup_with_empty_layers_and_registry_is_false() {
+-        let rig = egui_test_rig::Rig::new([800.0, 600.0]);
+-        assert_eq!(rig.ctx().memory(|memory| memory.layer_ids().len()), 0);
+-        assert!(!is_top_layer(
+-            rig.ctx(),
+-            LayerId::new(Order::Middle, Id::new("absent"))
+-        ));
+-    }
+-
+-    #[test]
+     fn registry_prunes_ids_not_seen_recently() {
+         let rig = egui_test_rig::Rig::new([800.0, 600.0]);
+         let ctx = rig.ctx();

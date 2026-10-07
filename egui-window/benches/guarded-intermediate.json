@@ -1,0 +1,41 @@
+{
+  "direction": "final-source -> correct guarded intermediate before hidden-cleanup optimization",
+  "allowed_paths": [
+    "gesture.rs",
+    "show.rs",
+    "snap.rs",
+    "state.rs"
+  ],
+  "files": {
+    "gesture.rs": {
+      "final_source_sha256": "ef221aa228c1f6b615b127356a2068c0b835c729edbf1773df8cdb80dc02b207",
+      "guarded_source_sha256": "d80ea08d85bfe8b048dcd905b9072afaf027c72221cc9f79ccdcfa6df9564be0"
+    },
+    "show.rs": {
+      "final_source_sha256": "ed3f8af0b46c59514b5836f261a202441b805a4af73e22f18e7159b4411b1eff",
+      "guarded_source_sha256": "dadb254d72a3236b9a07bcc8a77730841a57327bf223310d8f4e66273325a814"
+    },
+    "snap.rs": {
+      "final_source_sha256": "39c73caffe024639533e14714b37081b08570c2c45c08e80e777ec1af23a2b5c",
+      "guarded_source_sha256": "4754002ac157d66b2adf9925dde9746b9228d5a6e623c96d5820be6f22a20741"
+    },
+    "state.rs": {
+      "final_source_sha256": "c9c2893f3a5bb9c25884b57909626579621138e9131be3144a0ba5abf5a23c35",
+      "guarded_source_sha256": "e5652f621f7e67dece0e5272cb762c57f887b50301f0258b95349c39c89f6658"
+    }
+  },
+  "guarded_all_source_sha256": {
+    "geom.rs": "8286c32e8ec06c34d0fc03a318ddf4691549726bb2efd412ed433c9bb9e9e866",
+    "gesture.rs": "d80ea08d85bfe8b048dcd905b9072afaf027c72221cc9f79ccdcfa6df9564be0",
+    "header.rs": "090a535c9bda9d315c489bebfea988b5a7ac04e1f1b5fd712a34093440d39b88",
+    "lib.rs": "67e3f6f2fc666e04c159a37c5fd98e246983eb26586e5eb12d256712c2d99df6",
+    "paint.rs": "521746fe8b1223b367f24d1861663f32f85d604286c835ff14d39d9a8e215373",
+    "resize.rs": "941ab44e5411411c3867e70730dbf3d15fcd9896461843f6d811cae6dde8ee47",
+    "show.rs": "dadb254d72a3236b9a07bcc8a77730841a57327bf223310d8f4e66273325a814",
+    "snap.rs": "4754002ac157d66b2adf9925dde9746b9228d5a6e623c96d5820be6f22a20741",
+    "state.rs": "e5652f621f7e67dece0e5272cb762c57f887b50301f0258b95349c39c89f6658",
+    "theme.rs": "c22e8ede0d48e67e5c91aa6992d592a8328bcc82be3d5249b55fec09f839f486"
+  },
+  "patch_sha256": "7a2cd1972f74511ad57ddae0f733a001f7839a011daac250c1114b1b9164692f",
+  "policy": "Apply only to an isolated ignored source copy, never the working tree. Verify before and after hashes; no production git apply."
+}

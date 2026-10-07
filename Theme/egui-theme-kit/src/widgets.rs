@@ -252,6 +252,9 @@ pub fn window_theme(p: &ThemePalette) -> egui_window::WindowTheme {
     t.title_separator = Some(p.hair.to_color32());
     t.border = Some(p.hair.to_color32());
     t.text = Some(p.ink.to_color32());
+    // Внутренняя рабочая область следует палитре, как остальные поверхности.
+    t.body_frame_fill = Some(p.well.to_color32());
+    t.body_frame_stroke = Some(egui::Stroke::new(1.0, p.hair.to_color32()));
     // Одна размытая тень (`Shadow::as_shape`): плотнее в тёмной теме.
     t.shadow = if p.is_dark {
         egui::Color32::from_black_alpha(96)
@@ -734,6 +737,11 @@ mod tests {
             let t = window_theme(p);
             assert_eq!(t.body_bg, Some(p.surface.to_color32()));
             assert_eq!(t.text, Some(p.ink.to_color32()));
+            assert_eq!(t.body_frame_fill, Some(p.well.to_color32()));
+            assert_eq!(
+                t.body_frame_stroke,
+                Some(egui::Stroke::new(1.0, p.hair.to_color32()))
+            );
             assert_ne!(t.body_bg, t.title_bg, "заголовок отличим от тела");
             // Текст заголовка читается на своём фоне (WCAG AA).
             assert!(egui_theme::contrast_ratio(p.ink, p.well) >= 4.5);

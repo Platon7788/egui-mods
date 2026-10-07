@@ -1,0 +1,16 @@
+config,baseline=92b6f49,frames=200,reps=10,warm=200,order=AB-BA,renderer=headless,old_old_control=false,oracle_only=false,alloc=separate-pass-gross-requested-not-retained
+columns,kind,scene,version,median_ns,p95_rep_ns,min_rep_ns,max_rep_ns,alloc_calls,requested_bytes
+oracle,sublayer,old,child_is_top=true
+oracle,sublayer,current,child_is_top=true
+raw,n100-plain0-hot-order,0,1032.11,70.48,0.00,0.00,0.00,0.00
+raw,n100-plain0-hot-order,1,1033.18,70.16,0.00,0.00,0.00,0.00
+raw,n100-plain0-hot-order,2,1039.88,69.06,0.00,0.00,0.00,0.00
+raw,n100-plain0-hot-order,3,1020.22,66.67,0.00,0.00,0.00,0.00
+raw,n100-plain0-hot-order,4,1017.98,66.83,0.00,0.00,0.00,0.00
+raw,n100-plain0-hot-order,5,1015.83,68.56,0.00,0.00,0.00,0.00
+raw,n100-plain0-hot-order,6,1010.10,71.48,0.00,0.00,0.00,0.00
+raw,n100-plain0-hot-order,7,1071.55,75.60,0.00,0.00,0.00,0.00
+raw,n100-plain0-hot-order,8,1019.04,67.47,0.00,0.00,0.00,0.00
+raw,n100-plain0-hot-order,9,1029.65,68.65,0.00,0.00,0.00,0.00
+summary,is_top_query,n100-plain0-hot-order,old,1029.65,1071.55,1010.10,1071.55,0.00,0.00
+summary,is_top_query,n100-plain0-hot-order,current,69.06,75.60,66.67,75.60,0.00,0.00

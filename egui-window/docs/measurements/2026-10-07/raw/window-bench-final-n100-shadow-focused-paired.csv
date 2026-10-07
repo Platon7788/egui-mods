@@ -1,0 +1,15 @@
+config,baseline=92b6f49,frames=200,reps=10,warm=200,order=AB-BA,renderer=headless,old_old_control=false,oracle_only=false,alloc=separate-pass-gross-requested-not-retained
+columns,kind,scene,version,median_ns,p95_rep_ns,min_rep_ns,max_rep_ns,alloc_calls,requested_bytes
+oracle,n100-shadow1-focus1-hidden0-drag0-plain0-dynamic0,focus_verified=true,idle_old=18446744073709551615.999999999s,idle_current=18446744073709551615.999999999s,drag_old=0,drag_current=0
+raw,n100-shadow1-focus1-hidden0-drag0-plain0-dynamic0,0,750318.00,670162.00,1328.00,1328.00,461414.00,463014.00
+raw,n100-shadow1-focus1-hidden0-drag0-plain0-dynamic0,1,731992.50,673034.50,1328.00,1328.00,461414.00,463014.00
+raw,n100-shadow1-focus1-hidden0-drag0-plain0-dynamic0,2,741667.50,663459.00,1328.00,1328.00,461414.00,463014.00
+raw,n100-shadow1-focus1-hidden0-drag0-plain0-dynamic0,3,747586.00,717031.50,1328.00,1328.00,461414.00,463014.00
+raw,n100-shadow1-focus1-hidden0-drag0-plain0-dynamic0,4,802212.00,743564.00,1328.00,1328.00,461414.00,463014.00
+raw,n100-shadow1-focus1-hidden0-drag0-plain0-dynamic0,5,754603.00,686778.00,1328.00,1328.00,461414.00,463014.00
+raw,n100-shadow1-focus1-hidden0-drag0-plain0-dynamic0,6,743182.00,688775.50,1328.00,1328.00,461414.00,463014.00
+raw,n100-shadow1-focus1-hidden0-drag0-plain0-dynamic0,7,752311.00,685798.00,1328.00,1328.00,461414.00,463014.00
+raw,n100-shadow1-focus1-hidden0-drag0-plain0-dynamic0,8,758183.00,687595.00,1328.00,1328.00,461414.00,463014.00
+raw,n100-shadow1-focus1-hidden0-drag0-plain0-dynamic0,9,730762.00,730977.50,1328.00,1328.00,461414.00,463014.00
+summary,whole_frame,n100-shadow1-focus1-hidden0-drag0-plain0-dynamic0,old,750318.00,802212.00,730762.00,802212.00,1328.00,461414.00
+summary,whole_frame,n100-shadow1-focus1-hidden0-drag0-plain0-dynamic0,current,687595.00,743564.00,663459.00,743564.00,1328.00,463014.00
