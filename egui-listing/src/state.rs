@@ -169,6 +169,8 @@ pub struct LineCache {
     /// Ревизия данных строки для LineContext: не зависит от раскраски.
     pub(crate) line_revisions: Vec<u64>,
     next_line_revision: u64,
+    source_row_revisions: Vec<Option<u64>>,
+    source_line_ids: Vec<Option<crate::LineId>>,
     /// Слот содержит актуальную строку. Сбрасывается при смене версии
     /// источника/конфига и у слотов, въехавших в окно при прокрутке.
     filled: Vec<bool>,
@@ -264,6 +266,8 @@ impl LineCache {
         realign(&mut self.content_keys, shift, n);
         realign(&mut self.addr_chars, shift, n);
         realign(&mut self.line_revisions, shift, n);
+        realign(&mut self.source_row_revisions, shift, n);
+        realign(&mut self.source_line_ids, shift, n);
         realign(&mut self.tags, shift, n);
         realign(&mut self.tag_keys, shift, n);
         realign(&mut self.tag_galleys, shift, n);
@@ -318,6 +322,23 @@ impl LineCache {
             }
             format_bytes(&line.bytes, cfg.bytes_max, &mut self.bytes[k]);
             self.filled[k] = true;
+            let revision = if src.version() == version {
+                src.row_revision(idx)
+            } else {
+                None
+            };
+            let identity = if src.version() == version && revision.is_some() {
+                src.line_id(idx)
+            } else {
+                None
+            };
+            if src.version() == version {
+                self.source_row_revisions[k] = revision;
+                self.source_line_ids[k] = identity;
+            } else {
+                self.source_row_revisions[k] = None;
+                self.source_line_ids[k] = None;
+            }
             self.refresh_content(k);
             self.bump_line_revision(k);
         }
@@ -355,6 +376,64 @@ impl LineCache {
     fn bump_line_revision(&mut self, k: usize) {
         self.next_line_revision = self.next_line_revision.wrapping_add(1).max(1);
         self.line_revisions[k] = self.next_line_revision;
+    }
+
+    /// Проверка идет по прежним индексам, до любой геометрии/probe новой
+    /// версии. При дрейфе источника частичный результат проверки отбрасывается.
+    pub(crate) fn advance_version(
+        &mut self,
+        src: &dyn ListingSource,
+        cfg: &ListingConfig,
+        version: u64,
+        count: usize,
+    ) {
+        if self.version == Some(version) {
+            return;
+        }
+        if self.version.is_none() || self.cfg_key != layout_key(cfg) {
+            self.invalidate_lines();
+            return;
+        }
+        for k in 0..self.len() {
+            if !self.filled[k] {
+                continue;
+            }
+            if src.version() != version {
+                self.invalidate_lines();
+                return;
+            }
+            let index = self.first + k;
+            let unchanged = if index < count {
+                let revision = src.row_revision(index);
+                if src.version() != version {
+                    self.invalidate_lines();
+                    return;
+                }
+                let identity = src.line_id(index);
+                self.source_row_revisions[k].is_some()
+                    && revision == self.source_row_revisions[k]
+                    && identity == self.source_line_ids[k]
+            } else {
+                false
+            };
+            if src.version() != version {
+                self.invalidate_lines();
+                return;
+            }
+            if !unchanged {
+                self.filled[k] = false;
+                self.keys[k] = [0; 3];
+                self.galleys[k] = None;
+                self.addr_galleys[k] = None;
+                self.bytes_galleys[k] = None;
+            }
+        }
+        if src.version() != version {
+            self.invalidate_lines();
+            return;
+        }
+        self.version = Some(version);
+        self.tag_keys.fill(0);
     }
 
     /// Сколько «лишних» визуальных строк (сверх одной на строку) лежит
@@ -627,6 +706,16 @@ pub(crate) struct StickyScratch {
     pub keys: GalleyKeys,
 }
 
+/// Только скалярный результат probe: чужая невидимая Line не удерживается.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SpanMemo {
+    version: u64,
+    index: usize,
+    layout: u64,
+    width: usize,
+    span: u32,
+}
+
 impl std::fmt::Debug for StickyScratch {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("StickyScratch")
@@ -703,6 +792,7 @@ pub struct ListingState {
     pub(crate) probe_code: CodeText,
     pub(crate) probe_addr: String,
     pub(crate) probe_bytes: String,
+    pub(crate) span_memo: Option<SpanMemo>,
     /// High-water mark ширины адреса в символах — колонка не «дышит».
     pub(crate) addr_chars_hwm: usize,
     /// Фактическая ширина адресных галлей; учитывает Unicode/fallback шрифт.
@@ -721,6 +811,7 @@ pub struct ListingState {
     /// `selection.generation()`; стоит O(число отрезков) построений строк,
     /// а не O(размер выделения).
     pub(crate) sel_runs: Vec<SelRun>,
+    pub(crate) sel_remap_ranges: Vec<(usize, usize)>,
     pub(crate) sel_snapshot_gen: Option<u64>,
     /// Якоря курсора/редактора/прокрутки на конец прошлого кадра.
     pub(crate) anchors: Anchors,
@@ -813,6 +904,7 @@ impl ListingState {
             probe_code: CodeText::default(),
             probe_addr: String::new(),
             probe_bytes: String::new(),
+            span_memo: None,
             addr_chars_hwm: 0,
             addr_width_hwm: 0.0,
             addr_metrics_seen: None,
@@ -820,6 +912,7 @@ impl ListingState {
             stripe_pending_up: 0,
             stripes: Vec::new(),
             sel_runs: Vec::new(),
+            sel_remap_ranges: Vec::new(),
             sel_snapshot_gen: None,
             anchors: Anchors::default(),
             edit_session: 0,
@@ -1041,31 +1134,55 @@ impl ListingState {
         if !cfg.wrap_comments {
             return 1;
         }
-        if self.cache.spans_match(cfg, code_width_chars)
+        let version = source.version();
+        let layout = layout_key(cfg);
+        if self.cache.version == Some(version)
+            && self.cache.spans_match(cfg, code_width_chars)
             && let Some(k) = self.cache.slot(line)
         {
             return self.cache.row_span(k);
         }
-        if self.cache.cfg_key == layout_key(cfg)
-            && let Some((line, _, _, _)) = self.cache.get(line)
+        if let Some(memo) = self.span_memo
+            && (memo.version, memo.index, memo.layout, memo.width)
+                == (version, line, layout, code_width_chars)
         {
-            compose_code(line, cfg, &mut self.probe_code);
-            return wrap_for_layout(line, cfg, code_width_chars, &mut self.probe_code);
+            return memo.span;
         }
+        let span = if self.cache.version == Some(version)
+            && self.cache.cfg_key == layout
+            && let Some((cached_line, _, _, _)) = self.cache.get(line)
         {
-            let mut b = crate::builder::LineBuilder::new(&mut self.probe_line);
-            source.build_line(line, &mut b);
+            compose_code(cached_line, cfg, &mut self.probe_code);
+            wrap_for_layout(cached_line, cfg, code_width_chars, &mut self.probe_code)
+        } else {
+            {
+                let mut builder = crate::builder::LineBuilder::new(&mut self.probe_line);
+                source.build_line(line, &mut builder);
+            }
+            if matches!(self.probe_line.kind, crate::types::LineKind::Comment) {
+                compose_code(&self.probe_line, cfg, &mut self.probe_code);
+                wrap_for_layout(
+                    &self.probe_line,
+                    cfg,
+                    code_width_chars,
+                    &mut self.probe_code,
+                )
+            } else {
+                1
+            }
+        };
+        if source.version() == version {
+            self.span_memo = Some(SpanMemo {
+                version,
+                index: line,
+                layout,
+                width: code_width_chars,
+                span,
+            });
+        } else {
+            self.span_memo = None;
         }
-        if !matches!(self.probe_line.kind, crate::types::LineKind::Comment) {
-            return 1;
-        }
-        compose_code(&self.probe_line, cfg, &mut self.probe_code);
-        wrap_for_layout(
-            &self.probe_line,
-            cfg,
-            code_width_chars,
-            &mut self.probe_code,
-        )
+        span
     }
 
     /// Локальный шаг по visual-строкам. Один запрос ограничен 256 строками,
@@ -1134,6 +1251,217 @@ impl ListingState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct RevisionFixture {
+        version: std::cell::Cell<u64>,
+        builds: std::cell::Cell<usize>,
+        drift: std::cell::Cell<bool>,
+        revisions: Vec<Option<u64>>,
+        ids: Vec<Option<crate::LineId>>,
+        lines: Vec<Line>,
+    }
+    impl RevisionFixture {
+        fn new(count: usize, revisions: bool) -> Self {
+            Self {
+                version: std::cell::Cell::new(0),
+                builds: std::cell::Cell::new(0),
+                drift: std::cell::Cell::new(false),
+                revisions: vec![revisions.then_some(1); count],
+                ids: (0..count)
+                    .map(|index| Some(crate::LineId(index as u64 + 1000)))
+                    .collect(),
+                lines: (0..count)
+                    .map(|index| {
+                        let mut line = Line::default();
+                        crate::LineBuilder::new(&mut line)
+                            .address(index as u64)
+                            .mnemonic("ret");
+                        line
+                    })
+                    .collect(),
+            }
+        }
+    }
+    impl ListingSource for RevisionFixture {
+        fn version(&self) -> u64 {
+            self.version.get()
+        }
+        fn line_count(&self) -> usize {
+            self.lines.len()
+        }
+        fn find_by_address(&self, address: u64) -> Option<usize> {
+            self.lines
+                .iter()
+                .position(|line| line.address == Some(address))
+        }
+        fn row_revision(&self, index: usize) -> Option<u64> {
+            if self.drift.replace(false) {
+                self.version.set(self.version.get() + 1);
+            }
+            self.revisions[index]
+        }
+        fn line_id(&self, index: usize) -> Option<crate::LineId> {
+            self.ids[index]
+        }
+        fn build_line(&self, index: usize, out: &mut crate::LineBuilder<'_>) {
+            self.builds.set(self.builds.get() + 1);
+            *out.line_mut() = self.lines[index].clone();
+        }
+    }
+
+    #[test]
+    fn row_revision_reuses_49_rows_across_skipped_versions_and_falls_back_without_opt_in() {
+        let cfg = ListingConfig::default();
+        for opt_in in [true, false] {
+            let mut source = RevisionFixture::new(50, opt_in);
+            let mut cache = LineCache::default();
+            cache.rebuild_trusted(&source, 0..50, &cfg, 0, 80);
+            let old_internal_revision = cache.line_revisions[12];
+            source.lines[12].mnemonic.as_mut().unwrap().color = Some(egui::Color32::RED);
+            if opt_in {
+                source.revisions[12] = Some(2);
+            }
+            source.version.set(7);
+            cache.advance_version(&source, &cfg, 7, 50);
+            assert_eq!(cache.filled_count(), if opt_in { 49 } else { 0 });
+            cache.rebuild_trusted(&source, 0..50, &cfg, 7, 80);
+            assert_eq!(source.builds.get(), if opt_in { 51 } else { 100 });
+            assert_ne!(
+                cache.line_revisions[12], old_internal_revision,
+                "метаданные меняют LineContext при прежнем тексте"
+            );
+            let mut oracle = LineCache::default();
+            oracle.rebuild_trusted(&source, 0..50, &cfg, 7, 80);
+            assert_eq!(cache.lines, oracle.lines);
+            assert_eq!(cache.codes, oracle.codes);
+            assert_eq!(cache.content_keys, oracle.content_keys);
+        }
+    }
+
+    #[test]
+    fn row_revision_identity_none_config_and_source_drift_are_conservative() {
+        let cfg = ListingConfig::default();
+        let mut source = RevisionFixture::new(5, true);
+        let mut cache = LineCache::default();
+        cache.rebuild_trusted(&source, 0..5, &cfg, 0, 80);
+        source.version.set(1);
+        source.ids[2] = Some(crate::LineId(9999));
+        cache.advance_version(&source, &cfg, 1, 5);
+        assert!(
+            cache.slot(2).is_none(),
+            "равная ревизия не скрывает замену LineId"
+        );
+        assert!(cache.slot(1).is_some());
+        cache.rebuild_trusted(&source, 0..5, &cfg, 1, 80);
+        source.version.set(2);
+        source.revisions[3] = None;
+        cache.advance_version(&source, &cfg, 2, 5);
+        assert!(cache.slot(3).is_none());
+        cache.rebuild_trusted(&source, 0..5, &cfg, 2, 80);
+        source.version.set(3);
+        source.drift.set(true);
+        cache.advance_version(&source, &cfg, 3, 5);
+        assert_eq!(
+            cache.filled_count(),
+            0,
+            "дрейф отбрасывает всю частичную проверку"
+        );
+        cache.rebuild_trusted(&source, 0..5, &cfg, source.version(), 80);
+        source.version.set(5);
+        let changed_cfg = ListingConfig {
+            comment_column: cfg.comment_column + 1,
+            ..cfg.clone()
+        };
+        cache.advance_version(&source, &changed_cfg, 5, 5);
+        assert_eq!(cache.filled_count(), 0, "конфиг сохраняет полный fallback");
+    }
+
+    #[test]
+    fn insertion_and_deletion_validate_same_indices_not_shifted_revisions() {
+        let cfg = ListingConfig::default();
+        let mut source = RevisionFixture::new(5, true);
+        let mut cache = LineCache::default();
+        cache.rebuild_trusted(&source, 0..5, &cfg, 0, 80);
+        source.lines.insert(2, Line::default());
+        source.revisions.insert(2, Some(1));
+        source.ids.insert(2, Some(crate::LineId(999)));
+        source.version.set(1);
+        cache.advance_version(&source, &cfg, 1, 6);
+        assert_eq!(cache.filled_count(), 2);
+        cache.rebuild_trusted(&source, 0..6, &cfg, 1, 80);
+        assert_eq!(cache.lines, source.lines);
+        source.lines.remove(2);
+        source.revisions.remove(2);
+        source.ids.remove(2);
+        source.version.set(2);
+        cache.advance_version(&source, &cfg, 2, 5);
+        assert_eq!(cache.filled_count(), 2);
+        cache.rebuild_trusted(&source, 0..5, &cfg, 2, 80);
+        assert_eq!(cache.lines, source.lines);
+    }
+
+    #[test]
+    fn revision_certificate_rejects_identity_presence_changes_and_count_shrink() {
+        let cfg = ListingConfig::default();
+        let mut source = RevisionFixture::new(5, true);
+        assert_eq!(ListingSource::row_revision(&&source, 0), Some(1));
+        let mut cache = LineCache::default();
+        cache.rebuild_trusted(&source, 0..5, &cfg, 0, 80);
+        source.ids[2] = None;
+        source.version.set(1);
+        cache.advance_version(&source, &cfg, 1, 5);
+        assert!(cache.slot(2).is_none());
+        assert!(cache.slot(1).is_some());
+        cache.rebuild_trusted(&source, 0..5, &cfg, 1, 80);
+        source.ids[2] = Some(crate::LineId(2));
+        source.version.set(2);
+        cache.advance_version(&source, &cfg, 2, 5);
+        assert!(cache.slot(2).is_none());
+        cache.rebuild_trusted(&source, 0..5, &cfg, 2, 80);
+        source.lines.truncate(3);
+        source.revisions.truncate(3);
+        source.ids.truncate(3);
+        source.version.set(3);
+        cache.advance_version(&source, &cfg, 3, 3);
+        assert!(cache.slot(3).is_none());
+        assert!(cache.slot(4).is_none());
+        cache.rebuild_trusted(&source, 0..3, &cfg, 3, 80);
+        assert_eq!(cache.lines, source.lines);
+    }
+
+    #[test]
+    fn scalar_span_memo_keys_layout_width_index_and_version_without_retaining_rows() {
+        let mut source = RevisionFixture::new(5, false);
+        crate::LineBuilder::new(&mut source.lines[3])
+            .kind(crate::LineKind::Comment)
+            .comment("alpha beta gamma delta epsilon zeta eta theta");
+        source.lines[4] = source.lines[3].clone();
+        let cfg = ListingConfig {
+            wrap_comments: true,
+            ..Default::default()
+        };
+        let mut state = ListingState::new();
+        let initial = state.line_span(&source, &cfg, 12, 3);
+        assert!(initial > 1);
+        assert_eq!(state.line_span(&source, &cfg, 12, 3), initial);
+        assert_eq!(source.builds.get(), 1);
+        state.line_span(&source, &cfg, 20, 3);
+        assert_eq!(source.builds.get(), 2);
+        state.line_span(&source, &cfg, 20, 4);
+        assert_eq!(source.builds.get(), 3);
+        let changed_cfg = ListingConfig {
+            comment_column: cfg.comment_column + 1,
+            ..cfg.clone()
+        };
+        state.line_span(&source, &changed_cfg, 20, 4);
+        assert_eq!(source.builds.get(), 4);
+        source.version.set(1);
+        state.line_span(&source, &changed_cfg, 20, 4);
+        assert_eq!(source.builds.get(), 5);
+        assert!(state.cache.is_empty(), "memo не расширяет видимый кэш");
+        assert!(state.reset_document().is_none());
+        assert!(state.span_memo.is_none());
+    }
 
     #[test]
     fn cached_content_survives_idle_and_slot_moves_and_matches_fresh_wrap() {

@@ -313,28 +313,24 @@ pub fn listing(
         state.aux.glyphs.clear();
         state.metrics = None;
     }
-    let mut g = compute_geometry(ui, &painter, outer_rect, cfg, state, n, font, font_size);
-
     // ── (2) Смена версии источника: перенос курсора/прокрутки по адресам.
     let ver = source.version();
     if state.seen_version != Some(ver) {
+        state.cache.advance_version(source, cfg, ver, n);
         state.semantic_gen = state.semantic_gen.wrapping_add(1);
         if state.seen_version.is_some() {
             on_version_bump(source, state, n, &mut events);
         }
         state.seen_version = Some(ver);
-        // Строки кэша — прежней версии: до пересборки (шаг 6) их нельзя
-        // отдавать как текущие (адрес строки для отложенного перехода).
-        state.cache.invalidate_lines();
-        // Индексы строк поменялись — галлеи по слотам больше не про те
-        // строки; ключи по тексту это поймают, но перестраховываемся.
-        state.cache.invalidate_galleys();
+        // advance_version оставляет только проверенные неизменные строки
+        // по прежним индексам; остальные недоступны до пересборки.
         if let Some(s) = state.sticky_scratch.as_mut() {
             s.keys = [0; 3];
         }
         // Подсказка собрана по строке прежней версии.
         state.hint_for = None;
     }
+    let mut g = compute_geometry(ui, &painter, outer_rect, cfg, state, n, font, font_size);
     // Семантический слой (`knowledge`: язык, ABI, подробность) поменялся —
     // теги и подсказка пересчитываются.
     if semantic_changed(cfg, state) {
@@ -1261,7 +1257,8 @@ fn on_version_bump(
     if state.sel_snapshot_gen == Some(state.selection.generation()) {
         let runs = std::mem::take(&mut state.sel_runs);
         let mut moved = false;
-        let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(runs.len());
+        let mut ranges = std::mem::take(&mut state.sel_remap_ranges);
+        ranges.clear();
         for r in &runs {
             let lo = r.lo_anchor.and_then(|a| a.resolve(source, n));
             let hi = r.hi_anchor.and_then(|a| a.resolve(source, n));
@@ -1284,6 +1281,8 @@ fn on_version_bump(
                 .replace_ranges(ranges.iter().map(|&(a, b)| a..b.saturating_add(1)));
         }
         state.sel_runs = runs;
+        ranges.clear();
+        state.sel_remap_ranges = ranges;
     }
     if let Some(c) = state.cursor {
         state.selection.set_anchor(Some(c.line));

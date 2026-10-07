@@ -155,6 +155,7 @@ Run the demo: `cargo run -p egui-listing --example listing-demo --release`
 | `line_mark(index)` | | gutter mark (breakpoint, coverage…) |
 | `can_edit_comment(index)` | | O(1) permission for new/existing comments; defaults to `true` for compatibility |
 | `line_id(index)` | | optional O(1) stable `LineId`, unique within a document; defaults to `None` |
+| `row_revision(index)` | | optional O(1) full row revision; equal values at the same index permit reuse across global versions; defaults to `None` (full rebuild) |
 | `line_tag(ctx)` | | inlay tag for a line (prev/line/next context) |
 | `hint(ctx, out)` | | tooltip lines for a hovered token/line |
 

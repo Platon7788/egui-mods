@@ -204,6 +204,41 @@ impl Rig {
         (ev, out.platform_output.commands, texts)
     }
 
+    /// Семантические copy-тесты ожидают terminal output, а не длительность
+    /// scheduler slice на нагруженном хосте. Budget/cancel проверяют frame отдельно.
+    fn copy_frame<S: ListingSource>(
+        &self,
+        src: &S,
+        state: &mut ListingState,
+        events: Vec<Event>,
+    ) -> (egui_listing::ListingEvents, Vec<egui::OutputCommand>) {
+        let mut frame = self.frame(src, state, events);
+        for continuation in 0..=128 {
+            if frame
+                .1
+                .iter()
+                .any(|command| matches!(command, egui::OutputCommand::CopyText(_)))
+            {
+                return frame;
+            }
+            assert!(
+                state
+                    .bulk_status
+                    .is_some_and(|status| status.outcome.is_none()),
+                "copy did not start or failed: {:?}",
+                state.bulk_status
+            );
+            if continuation == 128 {
+                break;
+            }
+            frame = self.frame(src, state, vec![]);
+        }
+        panic!(
+            "copy did not complete after 128 frames: {:?}",
+            state.bulk_status
+        );
+    }
+
     /// Кадр + все текстовые галлеи с позициями (для проверки раскладки).
     fn frame_galleys<S: ListingSource>(
         &self,
@@ -1215,7 +1250,7 @@ fn click_keyboard_and_copy() {
     assert_eq!(st.selection.len(), 2);
 
     // Ctrl+C — две строки в буфер обмена, формат Line.
-    let (ev, cmds) = rig.frame(&src, &mut st, key(Key::C, Modifiers::COMMAND));
+    let (ev, cmds) = rig.copy_frame(&src, &mut st, key(Key::C, Modifiers::COMMAND));
     assert_eq!(ev.copied, Some(egui_listing::CopyFormat::Line));
     let text = cmds
         .iter()
@@ -1289,7 +1324,7 @@ fn navigation_respects_none_selection_and_keeps_cursor_copy() {
         rig.frame(&source, &mut state, vec![]);
         assert_eq!(state.cursor_line(), Some(11));
         assert_eq!(state.selection.len(), usize::from(mode != Selection::None));
-        let (_, commands) = rig.frame(&source, &mut state, key(Key::C, Modifiers::COMMAND));
+        let (_, commands) = rig.copy_frame(&source, &mut state, key(Key::C, Modifiers::COMMAND));
         let text = copied_text(&commands);
         assert_eq!(text.lines().count(), 1);
         assert!(text.contains("0x102C"), "copy cursor: {text}");
@@ -1456,7 +1491,7 @@ fn drag_across_rows_selects_line_range() {
     assert!(st.char_sel.is_none(), "диапазон строк — не char-selection");
 
     // Ctrl+C копирует все 5 строк.
-    let (_, cmds) = rig.frame(&src, &mut st, key(Key::C, Modifiers::COMMAND));
+    let (_, cmds) = rig.copy_frame(&src, &mut st, key(Key::C, Modifiers::COMMAND));
     let text = cmds
         .iter()
         .find_map(|c| match c {
@@ -2509,7 +2544,7 @@ fn horizontal_scroll_and_copy_without_selection() {
     rig.frame(&src, &mut st, vec![]);
     rig.frame(&src, &mut st, click(Pos2::new(300.0, 1.5 * row_h)));
     st.selection.clear();
-    let (ev, cmds) = rig.frame(&src, &mut st, key(Key::C, Modifiers::COMMAND));
+    let (ev, cmds) = rig.copy_frame(&src, &mut st, key(Key::C, Modifiers::COMMAND));
     assert!(ev.copied.is_some());
     let text = cmds
         .iter()
@@ -2915,6 +2950,44 @@ fn wrap_comments_flag_wraps_banner_and_keeps_other_lines_intact() {
             "инструкция {line} не должна wrap-иться"
         );
     }
+}
+
+#[test]
+fn snap_carry_reuses_offscreen_span_probe_and_invalidates_on_width_change() {
+    let source = BannerFake::new(1000, &"alpha beta gamma delta ".repeat(80));
+    let mut rig = Rig::new(Vec2::new(900.0, 300.0));
+    rig.cfg.wrap_comments = true;
+    rig.cfg.sticky_header = false;
+    let mut state = ListingState::new();
+    for _ in 0..4 {
+        rig.frame(&source, &mut state, vec![]);
+    }
+    let span = state.visible_line(0).unwrap().1.text.lines().count();
+    assert!(span > 1);
+    state.scroll_row = (span as f64 - 0.1) / span as f64;
+    for _ in 0..4 {
+        rig.frame(&source, &mut state, vec![]);
+    }
+    assert_eq!(
+        state.visible_range().start,
+        1,
+        "snap carried beyond raw row"
+    );
+    let previous = source.build_calls.get();
+    for _ in 0..20 {
+        rig.frame(&source, &mut state, vec![]);
+    }
+    assert_eq!(
+        source.build_calls.get(),
+        previous,
+        "idle must not probe raw row again"
+    );
+    rig.cfg.font_size = 20.0;
+    rig.frame(&source, &mut state, vec![]);
+    assert!(
+        source.build_calls.get() > previous,
+        "width change must refresh span"
+    );
 }
 
 #[test]
@@ -3824,7 +3897,7 @@ fn oversized_single_comment_scrolls_every_visual_row_and_preserves_copy() {
             &mut state,
             click(Pos2::new(initial_pos.x + 3.0, 0.5 * row_h)),
         );
-        let (_, commands) = rig.frame(&source, &mut state, key(Key::C, Modifiers::COMMAND));
+        let (_, commands) = rig.copy_frame(&source, &mut state, key(Key::C, Modifiers::COMMAND));
         let original_copy = copied_text(&commands);
         let mut previous_y = initial_pos.y;
         let mut steps = 0;
@@ -3862,7 +3935,7 @@ fn oversized_single_comment_scrolls_every_visual_row_and_preserves_copy() {
             click(Pos2::new(initial_pos.x + 3.0, 2.5 * row_h)),
         );
         assert_eq!(state.cursor_line(), Some(0), "deep continuation hit");
-        let (_, commands) = rig.frame(&source, &mut state, key(Key::C, Modifiers::COMMAND));
+        let (_, commands) = rig.copy_frame(&source, &mut state, key(Key::C, Modifiers::COMMAND));
         assert_eq!(copied_text(&commands), original_copy);
         let before_up = previous_y;
         rig.frame(&source, &mut state, key(Key::ArrowUp, Modifiers::COMMAND));
@@ -3983,7 +4056,7 @@ fn wrap_comments_copy_is_unwrapped_like_offscreen_line() {
     let row_h = rig.cfg.row_height(rig.cfg.font_size);
     rig.frame(&src, &mut st, click(Pos2::new(200.0, 0.5 * row_h)));
     assert!(st.visual_rows_of(0) >= 2);
-    let (_, cmds) = rig.frame(&src, &mut st, key(Key::C, Modifiers::COMMAND));
+    let (_, cmds) = rig.copy_frame(&src, &mut st, key(Key::C, Modifiers::COMMAND));
     let visible = copied_text(&cmds);
     assert_eq!(visible.lines().count(), 1, "{visible:?}");
     assert!(visible.contains(banner.trim_end()), "{visible:?}");
@@ -3991,7 +4064,7 @@ fn wrap_comments_copy_is_unwrapped_like_offscreen_line() {
     st.selection.replace([0, 29]);
     st.scroll_row = 25.0;
     rig.frame(&src, &mut st, vec![]);
-    let (_, cmds) = rig.frame(&src, &mut st, key(Key::C, Modifiers::COMMAND));
+    let (_, cmds) = rig.copy_frame(&src, &mut st, key(Key::C, Modifiers::COMMAND));
     let offscreen = copied_text(&cmds);
     assert_eq!(offscreen.lines().next(), Some(visible.as_str()));
 }
@@ -4732,6 +4805,237 @@ fn cached_content_keys_keep_idle_galleys_and_refresh_same_text_metadata() {
         assert!(!galley.text().contains("KEY_TAG"));
         assert!(!galley.text().starts_with("0x"));
         assert_ne!(galley.text(), "AA");
+    }
+}
+
+#[derive(Clone)]
+struct RevisionRow {
+    revision: u64,
+    wrapped: bool,
+    text: String,
+    color: egui::Color32,
+    target: u64,
+    comment: String,
+}
+
+#[derive(Clone)]
+struct RevisionSource {
+    rows: Vec<RevisionRow>,
+    version: u64,
+    enabled: bool,
+    builds: std::cell::Cell<usize>,
+}
+
+impl RevisionSource {
+    fn new(n: usize, enabled: bool, text_size: usize) -> Self {
+        Self {
+            rows: (0..n)
+                .map(|i| RevisionRow {
+                    revision: 0,
+                    wrapped: false,
+                    text: format!("row_{i}_{}", "Ж".repeat(text_size)),
+                    color: egui::Color32::from_rgb(143, 201, 77),
+                    target: 0x8000 + i as u64 * 4,
+                    comment: "original".into(),
+                })
+                .collect(),
+            version: 0,
+            enabled,
+            builds: std::cell::Cell::new(0),
+        }
+    }
+    fn change(&mut self, index: usize) {
+        self.version += 7;
+        let row = &mut self.rows[index];
+        row.revision += 1;
+        row.target += 4;
+        row.color = egui::Color32::from_rgb(203, 91, 177);
+        row.comment = format!("changed_{}", row.revision);
+    }
+}
+
+impl ListingSource for RevisionSource {
+    fn line_count(&self) -> usize {
+        self.rows.len()
+    }
+    fn version(&self) -> u64 {
+        self.version
+    }
+    fn row_revision(&self, i: usize) -> Option<u64> {
+        self.enabled.then(|| self.rows[i].revision)
+    }
+    fn line_id(&self, i: usize) -> Option<egui_listing::LineId> {
+        Some(egui_listing::LineId(i as u64))
+    }
+    fn find_by_address(&self, address: u64) -> Option<usize> {
+        usize::try_from(address.checked_sub(0x8000)? / 4)
+            .ok()
+            .filter(|&i| i < self.rows.len())
+    }
+    fn build_line(&self, i: usize, out: &mut LineBuilder<'_>) {
+        self.builds.set(self.builds.get() + 1);
+        let row = &self.rows[i];
+        if row.wrapped {
+            out.kind(LineKind::Comment).comment(&row.comment);
+            return;
+        }
+        out.address(0x8000 + i as u64 * 4)
+            .bytes(&[0x90])
+            .mnemonic("mov")
+            .address_ref(&row.text, row.target)
+            .color_last(row.color)
+            .comment(&row.comment);
+    }
+    fn line_tag(&self, ctx: &egui_listing::LineContext<'_>) -> Option<egui_listing::LineTag> {
+        Some(egui_listing::LineTag {
+            kind: egui_listing::TagKind::Info,
+            text: format!(
+                "{}:{}:{}",
+                ctx.index,
+                ctx.prev
+                    .and_then(|line| line.comment.as_ref())
+                    .map_or("-", |t| t.text.as_str()),
+                ctx.next
+                    .and_then(|line| line.comment.as_ref())
+                    .map_or("-", |t| t.text.as_str())
+            )
+            .into(),
+        })
+    }
+}
+
+#[test]
+fn local_revisions_match_full_rebuild_for_metadata_neighbors_and_skipped_versions() {
+    let mut fast = RevisionSource::new(1000, true, 8);
+    let mut full = fast.clone();
+    full.enabled = false;
+    let mut rig = Rig::new(Vec2::new(1200.0, 700.0));
+    rig.cfg.sticky_header = false;
+    let mut fast_state = ListingState::new();
+    let mut full_state = ListingState::new();
+    for _ in 0..5 {
+        rig.frame(&fast, &mut fast_state, vec![]);
+        rig.frame(&full, &mut full_state, vec![]);
+    }
+    fast.builds.set(0);
+    full.builds.set(0);
+    fast.change(12);
+    full.change(12);
+    let (_, fast_galleys) = rig.frame_galleys(&fast, &mut fast_state, vec![]);
+    let (_, full_galleys) = rig.frame_galleys(&full, &mut full_state, vec![]);
+    let trace = |galleys: Vec<(Pos2, std::sync::Arc<egui::Galley>)>| {
+        galleys
+            .into_iter()
+            .map(|(pos, galley)| {
+                (
+                    pos,
+                    galley.text().to_owned(),
+                    galley
+                        .job
+                        .sections
+                        .iter()
+                        .map(|section| (section.byte_range.clone(), section.format.clone()))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(trace(fast_galleys), trace(full_galleys));
+    assert_eq!(fast_state.visible_range(), full_state.visible_range());
+    for i in fast_state.visible_range() {
+        assert_eq!(fast_state.visible_line(i), full_state.visible_line(i));
+        assert_eq!(fast_state.visible_tag(i), full_state.visible_tag(i));
+    }
+    assert!(
+        fast.builds.get() <= 3,
+        "local update built {} rows",
+        fast.builds.get()
+    );
+    assert!(
+        full.builds.get() >= 30,
+        "fallback failed to rebuild full window"
+    );
+    assert!(
+        fast_state
+            .visible_tag(11)
+            .unwrap()
+            .text
+            .contains("changed_1")
+    );
+    assert!(
+        fast_state
+            .visible_tag(13)
+            .unwrap()
+            .text
+            .contains("changed_1")
+    );
+    fast.rows[12].comment = "wrap growth ".repeat(100);
+    fast.rows[12].wrapped = true;
+    full.rows[12].wrapped = true;
+    full.rows[12].comment.clone_from(&fast.rows[12].comment);
+    fast.rows[12].revision += 1;
+    full.rows[12].revision += 1;
+    fast.version += 1;
+    full.version += 1;
+    rig.cfg.comment_column = 12;
+    rig.cfg.wrap_comments = true;
+    // Измененная строка занимает несколько visual rows уже в текущем кадре.
+    let (_, a) = rig.frame_galleys(&fast, &mut fast_state, vec![]);
+    let (_, b) = rig.frame_galleys(&full, &mut full_state, vec![]);
+    assert_eq!(trace(a), trace(b));
+    fast.enabled = false;
+    fast.version += 1;
+    fast.builds.set(0);
+    rig.frame(&fast, &mut fast_state, vec![]);
+    assert!(
+        fast.builds.get() >= 30,
+        "Some→None must use conservative fallback"
+    );
+}
+
+#[test]
+#[ignore = "release pilot: two strategies in one build; run explicitly"]
+fn local_revision_release_pilot() {
+    use std::time::Instant;
+    for size in [8, 512] {
+        let mut sources = [
+            RevisionSource::new(1000, false, size),
+            RevisionSource::new(1000, true, size),
+        ];
+        let mut states = [ListingState::new(), ListingState::new()];
+        // Раздельные Context исключают взаимное вытеснение font layout cache.
+        let mut rigs = [
+            Rig::new(Vec2::new(1200.0, 700.0)),
+            Rig::new(Vec2::new(1200.0, 700.0)),
+        ];
+        for rig in &mut rigs {
+            rig.cfg.sticky_header = false;
+        }
+        let mut samples = [Vec::new(), Vec::new()];
+        for k in 0..2 {
+            for _ in 0..5 {
+                rigs[k].frame(&sources[k], &mut states[k], vec![]);
+            }
+        }
+        for round in 0..61 {
+            for offset in 0..2 {
+                let k = (round + offset) % 2;
+                sources[k].change(12);
+                let start = Instant::now();
+                std::hint::black_box(rigs[k].frame(&sources[k], &mut states[k], vec![]));
+                samples[k].push(start.elapsed().as_nanos());
+            }
+        }
+        for (k, times) in samples.iter_mut().enumerate() {
+            times.sort_unstable();
+            println!(
+                "revision_pilot chars={size} cached={} median_ns={} p95_ns={} builds={}",
+                k == 1,
+                times[30],
+                times[57],
+                sources[k].builds.get()
+            );
+        }
     }
 }
 

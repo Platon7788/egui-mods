@@ -49,8 +49,8 @@
 | T17 | A09 | Событийное пробуждение и ограниченный progress repaint | проверено |
 | T18 | A13 | Sticky header без повторного build в покое | проверено |
 | T19 | A14 | Content keys без повторного хэширования текста | проверено |
-| T20 | A15 | Пилот локальных revisions/damage и reuse scratch | реализация |
-| T21 | A12 | Packing: oracle, худший случай, кэш/алгоритм по замеру | ожидает |
+| T20 | A15 | Пилот локальных revisions/damage и reuse scratch | проверено |
+| T21 | A12 | Packing: oracle, худший случай, кэш/алгоритм по замеру | реализация |
 | T22 | A19 | Loading/Ready/Error/Stale для xrefs | ожидает |
 | T23 | A20 | Консервативный Unicode lexer и точные register rules | ожидает |
 | T24 | A22 | Theme roles, аннотации, semantic/accessibility output | ожидает |
@@ -378,3 +378,58 @@ Clippy manual_hash_one устранен hash_one, без allow.
 strict doc/fmt/diff прошел. 117 unit + 81 UI + 2 doc all; 111 + 79 + 2
 default/no. Target 1.19 GiB + probe 1.23 GiB. Выигрыш frame latency пока
 provisional до interleaved T25; семантический revision не заменен render hash.
+
+### T20 — пилот same-index certificates и scratch reuse
+
+Optional row_revision (default None, forwarding &S) допускает reuse лишь по
+прежнему индексу с equal Some revision и equal Option<LineId>. Контракт покрывает
+всю Line и зависимости metadata/permission, не только code. Config/unknown/drift
+дают conservative fallback. Advance идет до geometry/probe, dirty slot недоступен
+через get/slot; cursor/selection/editor remap сохранен, hint/tag invalidation
+консервативный. Sticky по-прежнему использует global version: широкая damage API
+не добавлена. Scalar span memo(version,index,layout,width) не держит невидимую Line;
+reset удаляет memo. Selection remap переиспользует Vec через mem::take.
+
+Oracle: 49/50 кешированных строк сохранены при одном metadata-only изменении
+и skipped versions, против полной пересборки при None. Проверены shift/insert/delete,
+LineId Some↔None/different Some, count shrink, callback drift, config/reset,
+семантические revisions и memo keys. Actual UI trace (позиции, тексты, sections),
+полные Line/Code/tags совпадают с full fallback; changed neighbor tags и рост
+wrapped comment свежие в том же кадре. Snap carry: 20 idle frames не строят raw
+offscreen row, width change делает fresh probe. Root + listing_reviewer закрыли
+review; scoped builder завершает Drop до чтения probe Line.
+
+Release pilot — две стратегии в одной optimized thin-LTO сборке, отдельные
+Rig/Context 1200×700, Source 1000 строк, warm5, 61 AB/BA frames, одна row12
+metadata change/global+7, fixtures с 8/512 дополнительными Unicode characters.
+Три корректных запуска (.git/listing-t20-release-pilot-{3,4,5}.log):
+
+| Unicode suffix | full median, µs | opt-in median, µs | full p95, µs | opt-in p95, µs |
+|---|---|---|---|---|
+| 8 | 93.4–119.7 | 51.3–64.7 | 126.8–177.2 | 90.0–103.9 |
+| 512 | 176.5–205.9 | 93.2–111.1 | 304.0–336.3 | 209.5–243.8 |
+
+Build totals включают initial warm: 2356 full против 99 opt-in; измеряемые
+updates — 2318 против 61, то есть 38→1 callback/кадр. Выбран opt-in certificate
+с default fallback: paired median улучшился ~44–49%, выше межзапускового шума
+этого workload. Не обещается такой выигрыш для любого Source, GPU/OS либо для
+полной смены всех rows; если revisions дорогие/нечестные, opt-in следует отключить.
+
+Первые logs1/2 исключены: один shared Context создавал взаимное вытеснение
+font layout cache. Проверено по local epaint0.36.2 GalleyCache last_used/flush:
+painting retained Arc не является layout lookup. После разделения Context
+сравнение и независимое ревью стенда прошли; первоначальные большие цифры не
+используются. Нативные ОС/GPU и производственные Source не измерены.
+
+Повторная pkg матрица выявила старый T16 semantic-copy тест, ожидавший CopyText
+в первом кадре при cooperative wall-clock slice. 8 прежних semantic tests теперь
+используют существующий Rig.copy_frame до terminal CopyText, максимум128
+continuation frames; failed/inactive job отказан явно. Budget/cancel/one-shot
+тесты остаются покадровыми; финальный continuation также проверяется.
+
+Итоговый gate t20-final3 после всех доисправлений: all/default/no
+tests/doctests/all-target Clippy -D warnings, strict doc/fmt/diff passed.
+122 unit + 83 UI + 2 doc all; 116 + 81 + 2 default/no; один ignored
+release pilot явно выполнен трижды на корректном стенде. Target 1.68 GiB +
+probe 1.23 GiB. Фоновая нагрузка хоста не исключена; AB/BA уменьшает дрейф,
+но p95 не является обещанием latency на ненагруженной машине.
