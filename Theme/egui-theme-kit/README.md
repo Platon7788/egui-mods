@@ -126,6 +126,10 @@ crate's default (`TableTheme::default()`, `TabTheme::default()`,
 `Visuals`). Only structural colors are overridden — semantic ones stay
 consistent with each other.
 
+The listing bridge maps popup close/error roles to `palette.danger`. Its six
+named mark colors stay categorical preset colors; consumers can customize
+`ListingTheme::mark_palette`. Existing marks retain their stored color.
+
 The profiler bridge (`prof_theme`) maps colors only: the panel's UI strings
 (`ProfTheme::strings`, the language) are not part of the palette and are left
 at their default (Russian). Pick the language in the app:

@@ -4,6 +4,11 @@
 
 ### Модернизация по аудиту (2026-10-06)
 
+- README, workspace LISTING-SPEC и публичный rustdoc согласованы с новыми
+  контрактами cache/revisions/edit/bulk/xrefs/wake/theme/a11y. Убраны обещания
+  zero allocation и build только видимых строк; demo включает knowledge.
+  Audit probe проверяет полное содержимое порционного copy и один CopyText.
+
 - Popup/context menu/progress используют локальный ListingTheme, включая новые
   close/error/mark_palette; глобальный Style не изменяется. Label-only изменение
   существующей метки сохраняет ее исходный цвет, выбор swatch меняет его явно.

@@ -1,10 +1,17 @@
-# egui-listing — спецификация (v1)
+# egui-listing — текущая спецификация
 
 Виджет листинга дизассемблера для egui 0.36: виртуализация на миллионы
 строк, xref-стрелки, токен-aware навигация/копирование/подсветка,
 инлайн-редактирование комментария и переименование символа, IDA-совместимые
 хоткеи. Виджет **не владеет данными** — источник (`ListingSource`) строит
-видимые строки по запросу, всё остальное живёт у потребителя (VectRE).
+окно рендера, дополнительные probes и явные операции по запросу. Состояние
+одного документа принадлежит приложению. Наличие новых API не означает, что
+VectRE уже обрабатывает новые events или использует row revisions.
+
+Исходный [аудит](../egui-listing/docs/AUDIT-2026-10-06.md) описывает revision
+177fd51 и остается историческим отчетом; текущие исправления и проверки — в
+[модернизации](../egui-listing/docs/MODERNIZATION-2026-10-06.md), изменения
+контрактов — в [миграции](../egui-listing/docs/MIGRATION.md).
 
 ## Подтверждённые решения
 
@@ -14,9 +21,9 @@
 | 2 | `smol_str = "0.3"` для текста токенов | inline ≤ 23 байт → регистры/мнемоники/`sub_14003FA90` без heap; длинные — `Arc<str>` |
 | 3 | Editing v1 = комментарий + rename символа | operand-format override — v2 |
 | 4 | **Одна галлея на «код»-часть строки** (mnemonic ⇢ operands ⇢ comment), а не три колонки | mono-шрифт ⇒ паддинг пробелами даёт колонки как в IDA; `Galley::cursor_from_pos` даёт токен-хит-тест и char-selection бесплатно и Unicode-корректно |
-| 5 | Ширины колонок — из символьных размеров формата, **не** drag-resize | `addr`/`bytes` детерминированы форматом; тянуть нечего. Скрывать — можно (контекстное меню) |
+| 5 | Ширины колонок — из свежих galley metrics и заданных паддингов, без drag-resize | адресные максимумы стабилизируют окно; скрывать колонки можно |
 | 6 | Состояние в `ListingState`, которым владеет приложение (как `TableState`) | единообразие с vtable/vtree; приложение само решает, что персистить |
-| 7 | При `source.version()` bump курсор, прокрутка, **выделение и открытый редактор** переносятся по адресам (снимок адресов выделения обновляется по `MultiSelection::generation()`) | живой анализ бампает версию каждый кадр — иначе нельзя ничего выделить; строки без адреса из выделения выпадают — честный caveat |
+| 7 | При source version bump переносятся адресные якоря cursor/scroll и endpoints selection; editor проходит guard | remap не перечисляет выбранные строки; missing endpoints выпадают, конфликт editor возвращает draft |
 | 8 | Нет `catch_unwind` вокруг `build_line` | источник доверенный, как `TableRow`; стоимость и `UnwindSafe`-шум не окупаются |
 | 9 | Char-selection — внутри **одной** строки, в пределах код-галлеи | достаточно для «скопировать кусок операнда»; прямоугольник по байтам (Alt+drag) — v2 |
 
@@ -53,22 +60,22 @@
 ```rust
 pub struct SymbolId(pub u64);
 
-pub enum TokenClass { Mnemonic, Register, Immediate, Address, Symbol, String, Keyword, Punct, Comment, Plain }
+pub enum TokenClass { Prefix, Mnemonic, Register, Immediate, Address, Symbol, Label, String, Keyword, Punct, Comment, Plain }
 pub enum LinkTarget { Address(u64), Symbol(SymbolId), XrefList(u64), StringLit(u64) }
 pub enum EditableRole { None, Comment, Label }
-pub struct Token { text: SmolStr, class: TokenClass, link: Option<LinkTarget>, highlight_key: Option<u32>, editable: EditableRole }
+pub struct Token { text: SmolStr, class: TokenClass, link: Option<LinkTarget>, highlight_key: Option<u32>, editable: EditableRole, symbol: Option<SymbolId>, color: Option<Color32> }
 
 pub enum LineKind { Instruction, Data, FunctionHeader, BlockLabel, Comment, Separator, Blank }
 pub struct Line {
     kind: LineKind, address: Option<u64>, segment: SmolStr,
-    bytes: SmallVec<[u8; 16]>, mnemonic: Option<Token>,
-    operands: SmallVec<[Token; 12]>, comment: Option<Token>, block_start: bool,
+    bytes: SmallVec<[u8; 16]>, mnemonic: Option<Token>, prefix: Option<Token>,
+    operands: SmallVec<[Token; 12]>, comment: Option<Token>, block_start: bool, dim: bool,
 }
 
 pub enum ArrowKind { Direct, Conditional, Loop }
 pub struct JumpArrow { from_line: usize, to_line: usize, kind: ArrowKind }
 pub enum XrefKind { Call, Jump, Read, Write, Offset }
-pub struct Xref { from: u64, kind: XrefKind, label: SmolStr }
+pub struct Xref { addr: u64, kind: XrefKind, label: SmolStr }
 pub struct LineMark { color: Color32, glyph: Option<char> }   // метка в гаттере (breakpoint и т.п.)
 ```
 
@@ -81,18 +88,37 @@ pub trait ListingSource {
     fn find_by_address(&self, addr: u64) -> Option<usize>;
     fn version(&self) -> u64;
 
+    fn row_revision(&self, index: usize) -> Option<u64> { None }
+    fn line_id(&self, index: usize) -> Option<LineId> { None }
+    fn can_edit_comment(&self, index: usize) -> bool { true }
+    fn mark_address(&self, index: usize) -> Option<Option<u64>> { None }
+    fn xrefs_availability(&self, addr: u64) -> XrefAvailability { XrefAvailability::Legacy }
+
     fn resolve_symbol(&self, name: &str) -> Option<u64> { None }         // для Ctrl+G
     fn xrefs_to(&self, addr: u64, out: &mut Vec<Xref>) {}               // для X / popup
-    fn line_arrows(&self, visible: Range<usize>, out: &mut Vec<JumpArrow>) {}
+    fn xrefs_from(&self, addr: u64, out: &mut Vec<Xref>) {}
+    fn line_arrows(&self, visible: &VisibleLines, out: &mut Vec<JumpArrow>) {}
     fn function_header_line(&self, line: usize) -> Option<usize> { None } // sticky header
     fn analysis_progress(&self) -> Option<(u64, u64)> { None }          // прогресс-полоска
     fn line_mark(&self, index: usize) -> Option<LineMark> { None }      // гаттер
 }
 ```
 
-`LineBuilder` — zero-alloc обёртка над `&mut Line` (SmallVec/SmolStr
-переиспользуются между кадрами). `highlight_key` для `Register / Symbol /
-Address / Immediate / String` считается автоматически как `foldhash(text)`.
+Это сокращенная схема; все optional hooks перечислены в
+[README](../egui-listing/README.md#listingsource). `VisibleLines` содержит
+диапазон индексов и inclusive min/max всех адресов окна, независимо от порядка
+и повторений. `Xref.addr` обозначает другую сторону ссылки в обеих секциях.
+
+`LineBuilder` переиспользует SmallVec capacity, короткий SmolStr хранится inline;
+длинный текст и рост буферов могут выделять память. Control characters заменяются
+пробелами. `highlight_key` highlightable-классов вычисляется из текста.
+`version` O(1), меняется при видимых правках и изменении permissions.
+`row_revision: None` сохраняет полный fallback при version bump. Равные Some
+на том же индексе между любыми, включая пропущенные, версиями удостоверяют
+всю Line и metadata dependencies; optional LineId тоже должен совпадать.
+LineId уникальны в документе и не переиспользуются для другой строки.
+Вставка не переносит сертификат чужой строки на старый индекс; при дрейфе
+version кэш сбрасывает доверие. `&S` перенаправляет все hooks исходному S.
 
 ## Состояние (`ListingState`)
 
@@ -106,11 +132,11 @@ bookmarks: Bookmarks                 // BTreeMap<u64, BookmarkEntry { slot, labe
 editing: Option<EditContext { line, address, role, symbol, buffer, focus_pending }>
 scroll_row: f64; top_address: Option<u64>   // якорь прокрутки на version bump
 font_size: Option<f32>               // Ctrl+scroll override
-hidden_addr / hidden_bytes: bool
-seen_version: u64; at_bottom: bool; last_line_count: usize
+hide_addr / hide_bytes: bool
+seen_version: Option<u64>; at_bottom: bool; last_line_count: usize
 goto: Option<GotoPopup>; xref_popup: Option<XrefPopup>; bookmark_popup: bool
 ctx_target: Option<ContextTarget>    // что было под курсором при right-click
-scratch: LineCache                   // видимые строки текущего кадра (не персистится)
+cache: LineCache                     // окно рендера (не персистится)
 ```
 
 ## Хоткеи (default `KeyMap`, все поля публичные и перебиндятся)
@@ -139,14 +165,14 @@ scratch: LineCache                   // видимые строки текуще
 
 Добавлено после первого прогона демо (19.09.2026):
 
-- **Маркеры** (`M`): цвет из палитры `MARK_PALETTE` + подпись; ставятся на
+- **Маркеры** (`M`): цвет из `ListingTheme::mark_palette` + подпись; ставятся на
   строку курсора или на всё выделение; строка тонируется, слева полоска
   цвета, справа пилюля с подписью (на первой строке адреса); `Ctrl+M` —
-  список; событие `mark_changed`.
+  список; все batches `mark_changed` нужно обработать.
 - **Drag через строки** — выделение диапазона (якорь = точка нажатия),
   авто-прокрутка у краёв body; внутри строки — char-selection.
 - **Панель xrefs** — две секции «→ на адрес» (`xrefs_to`) и «← из строки»
-  (`xrefs_from`, по умолчанию — из токенов строки со ссылками); при
+  (`xrefs_from`, в Legacy пустой результат дополняется из токенов строки); при
   переходах не закрывается, текущий адрес подсвечен; закрытие ×/Esc/`X`.
 - `TokenClass::Label` для `loc_…` (teal) отдельно от `Symbol` (gold);
   `LineBuilder::label_ref` / `block_label`.
@@ -155,11 +181,13 @@ scratch: LineCache                   // видимые строки текуще
 - Фокус держится через `ui.interact(outer, id, …)` под собственным id +
   `set_focus_lock_filter` (иначе egui сам съедает стрелки/Esc).
 
-Аудит 19.09.2026 (финальные правки перед закрытием крейта):
+Фокус и дополнительные возможности:
 
-- Коммит редактора — `resp.lost_focus() && Enter` (однострочный `TextEdit`
-  снимает фокус в том же кадре; `has_focus()` там уже `false`). Тот же
-  баг был в vtable/vtree — исправлен вместе с фокусом клавиатуры.
+- Enter/Escape принадлежат редактору только при владении его фокусом;
+  generic lost_focus отменяет сессию, не коммитит draft в фоне. Чужой TextEdit
+  сохраняет фокус. Guard проверяет immutable origin, version/address/kind,
+  optional LineId, role, old text/comment presence и permissions;
+  interruption возвращает draft через edit_interrupted.
 - Панели (xrefs/закладки/маркеры) возвращают фокус листингу после клика
   по строке; `auto_focus` перехватывает фокус при движении мыши, если
   фокус не у текстового поля (`Context::text_edit_focused`).
@@ -191,35 +219,150 @@ scratch: LineCache                   // видимые строки текуще
 `navigated(u64)`, `follow_failed(LinkTarget)`, `comment_edited { line,
 address, text }`, `symbol_renamed { symbol, address, old, new }`,
 `bookmark_toggled(u64, bool)`, `find_requested`, `find_next_requested`,
-`copied(CopyFormat)`.
+`copied(CopyFormat)`, `edit_interrupted`, `mark_changed` batches,
+`bulk_completed` entries и `xrefs_requested` tokens. Изменения комментариев и
+символов применяет приложение; библиотека не изменяет Source автоматически.
 
 ## Streaming
 
-- Каждый кадр: `if source.version() != state.seen_version` → курсор
-  переносится по адресу; `scroll_row` — так, чтобы `top_address` остался
-  верхней строкой; выделение схлопывается до курсора; char-selection и
-  editing сбрасываются.
+- Version bump переносит cursor/scroll по адресным якорям, selection — по
+  endpoints интервалов с восстановлением union; события при реальных изменениях.
+  Editor сохраняется только при успешной проверке origin.
 - `auto_scroll_on_append`: как в vtable — если пользователь был на дне и
   строк стало больше, догоняем.
-- `analysis_progress()` → полоска 2 px внизу body.
+- `analysis_progress()` рисует progress, но не запускает repaint loop.
+
+`Selection::None` запрещает line selection во всех input/navigation/remap
+путях, сохраняя cursor и независимую char selection. Ctrl+A создает один
+интервал. History capacity применяется перед early returns.
+При смене документа нужен reset_document: свежие document state/caches/requests,
+сохраненные font/hidden-column preferences и возвращенный EditContext draft.
+Совпадение size/version/addresses не определяет identity документа. Без LineId
+guard не отличает внешне одинаковую замену строки. Начинать редактор следует
+через проверенный begin_edit, а не присваиванием public literal.
 
 ## Non-goals v1 (осознанно)
 
-fold/unfold, operand-format override, minimap, find bar, peek
-definition, rich tooltips, split view, register value hints, diff mode,
+fold/unfold, operand-format override, полноценная minimap, find bar, peek
+definition, split view, register value hints, diff mode,
 line-flash при апдейте, drag-resize колонок, catch_unwind вокруг источника,
 debugger overlays (вместо них `line_mark`), decompiler UI, multi-view sync.
 
 ## Производительность
 
-- Видимые строки: `visible_rows` из mods-core, ≈ 50 строк × (3 галлеи) на
-  кадр; галлеи кэшируются egui по (text, font).
+- Cached render window зависит от viewport и visual spans; дополнительных
+  rows требуют sticky/wrapped probes, editor/xrefs и явные bulk operations.
+- Свежие galley metrics определяют колонки в том же кадре. Wrap применяется
+  к LineKind::Comment. Scroll хранит logical index + долю visual span;
+  wheel/nav учитывают visual rows, endpoint — реальный хвост. Snap сохраняет
+  raw carry, subrow/endpoint разрешают дробную позицию для полного glyph.
+  History offset визуальный, без гарантии точного deep continuation.
 - `Line`-скретчи переиспользуются между кадрами: `SmallVec::clear` держит
   capacity, `SmolStr` короткие inline.
 - Токен-хит-тест: `cursor_from_pos` → char-индекс → `partition_point` по
   спанам токенов.
-- Xref-стрелки: источник отдаёт только для видимого диапазона; lane-packing
-  O(k log k), k ≈ 10.
-- Sticky header: +1 `build_line` на кадр.
+- Xref packing сохраняет stable short-first/first-fit oracle и inclusive
+  endpoints. До 512 arrows linear, далее first-conflict fast path + bounded
+  tail-scan budget, затем interval unions, включая overflow lane. Worst case
+  субквадратичен при bounded lanes; tree nodes и peak scratch требуют памяти
+  и очистки. Widget cache по ordered endpoints/limit сохраняет packing, свежие
+  direction/kind/geometry рисуются каждый кадр.
+- Sticky content кешируется по version/header; layout/style обновляют
+  presentation. Body меньше двух row heights не получает sticky.
 - Один `ui.interact` на body (а не на строку); прокрутка/скроллбар как в
   vtable.
+
+Private content fingerprints не пересчитывают неизменный cached text;
+semantic tag keys учитывают index/version/neighbors отдельно от paint keys.
+Public cache rebuild проверяет public content. Span memo зависит от
+version/index/layout/width. filled_count — все valid filled slots, включая
+reused, а не число новых build_line вызовов. На обычном warmed idle build_line
+не вызывается, но дешевые Source hooks работают. Новые composition/galleys,
+enabled a11y, длинные строки, panels и export могут выделять память.
+Navigation panels virtualized; первый indexed bookmark/mark snapshot O(N).
+Synthetic benchmarks отдельных helpers не доказывают universal zeroalloc
+или performance всего приложения.
+
+## Конфигурация, темы и доступность
+
+Numeric config нормализуется на public boundaries. ListingConfig::normalized
+задает effective limits: font 9..24, row height auto либо до 4096 egui points,
+lanes 1..255, lane width 0..256 points, display bytes до 256, artificial padding
+до 4096 chars, tooltip delay до 86400 seconds, history capacity 1..16384.
+Source text не обрезается этими пределами. can_edit_comment default true,
+editable и token roles совместно определяют permissions; hover не требует
+разрешения редактировать. bulk_limits и source_poll_interval управляют
+ресурсами и wake policy.
+
+Popup controls/progress используют scoped ListingTheme, включая close/error
+и mark_palette, не меняя global style. Смена подписи существующего mark
+сохраняет исходный цвет; явный swatch перекрашивает. Palette bridge — в theme-kit.
+Pill/tag previews ограничены одной строкой в свободном code tail; полные
+originals доступны на hover, включая пропущенные annotations через edge/gutter.
+Resize/font/style меняют preview cache. AA pill contrast проверяется для
+непрозрачного composited background; прозрачный host требует проверки его фона.
+
+AccessKit публикует flat readonly Label на каждую видимую cached logical row:
+clipped bounds, address/code/status, ID listing+index, до 1024 Unicode chars.
+Mark/tag имеют отдельные caps, сохраняя место коду. Sticky не дублируется;
+disabled AccessKit не строит эти строки; Click/Focus actions не добавляются.
+Headless tree oracle не подтверждает native Windows screen reader delivery.
+
+## Managed xrefs
+
+Default Legacy сохраняет synchronous hooks и token-derived outgoing fallback.
+Ready признает empty обеих секций. Pending публикует xrefs_requested token
+и Loading без data hooks; idle не refetch. apply_xrefs_reply принимает исходный
+token/current source version: scope/reset/generation/cohort guards отвергают
+поздний или чужой ответ. Success заменяет обе секции; Error/Stale сохраняют
+последний результат. Refresh создает новый token, сохраняя title/lists/viewport;
+close отзывает запрос. Public XrefPopup literals остаются legacy; смешивание
+с managed APIs требует close_xrefs согласно MIGRATION. xrefs_shown уведомляет
+открытие; managed worker dispatch выполняется по xrefs_requested, без дубля.
+
+## Массовые действия
+
+Row copy/marks фиксируют selection ranges и source version/count при старте.
+Default budgets: 256 rows, 2 ms cooperative time, 256 KiB на portion,
+64 MiB весь clipboard. Маленькая операция может закончиться в том же кадре;
+большая продолжится с progress/cancel. bulk_status показывает progress,
+cancel_bulk отменяет. Source callbacks нельзя прервать изнутри.
+
+Copy публикует CopyText и copied только при полном успехе; failure/cancel/source
+change сохраняют clipboard. Слишком большая строка явно отвергается, а не
+режется. Widget copy не ограничен 200000 строками. Standalone synchronous
+CopyWriter сохраняет legacy MAX_COPY_LINES; render_copy возвращает
+CopyRenderOutcome { accepted, truncated }. Bytes/CArray берут raw bytes.
+Bulk mark targets дедуплицируются; gathering не меняет marks, application
+фиксирует готовый Mark/цвет при создании Apply job. Дальнейшая смена темы
+не перекрашивает последующие порции этого задания. Application
+публикует все batches. Отмена после частичного применения имеет явный Partial
+outcome; уже примененные marks не откатываются. mark_address позволяет избежать
+построения полной строки; Some(None) подтверждает отсутствие адреса.
+
+## Обновления источника и демо
+
+Producer сначала синхронизированно публикует данные/прогресс, затем будит UI
+через cloned egui::Context::request_repaint. Progress не делает continuous
+frames; demo просит следующие кадры только во время streaming.
+Для Source без notifications source_poll_interval Some(duration) дает delayed
+frames даже пустому источнику. Нормализация 16 ms..60 s, default None — событийный
+режим. Host, input и другие widgets могут отдельно запрашивать repaint.
+
+Widget занимает available bounded space; размещать в panel/fixed container,
+не в unbounded ScrollArea. Демо:
+
+```sh
+cargo run -p egui-listing --example listing-demo --features knowledge --release
+```
+
+Knowledge lexer сохраняет цельные Unicode identifiers и quoted strings,
+не разрешает имена внутри кавычек и ограничивает register families. Это
+консервативный lexer, downstream detectors не являются полным assembler parser.
+Scrollbar marker ticks уже есть; это не отдельная полнофункциональная minimap.
+
+Headless проверки используют общий egui-test-rig (без локальных RawInput loops):
+tests/basic.rs — input/layout/cache/lifecycle/bulk/xrefs и annotation geometry,
+tests/accessibility.rs — реальные AccessKit nodes, tests/theme_popups.rs —
+scoped popup theme. Итоговый workspace
+gate — bash scripts/check.sh, быстрый цикл — bash scripts/check.sh --quick.

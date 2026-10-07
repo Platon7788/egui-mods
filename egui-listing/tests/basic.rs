@@ -2344,8 +2344,13 @@ fn drag_across_rows_selects_line_range() {
 
 #[test]
 fn mark_via_m_and_enter() {
+    use egui_listing::{BulkKind, BulkOutcome, BulkStage};
+
     let src = Fake::new(1000, 0x1000);
-    let rig = Rig::new(Vec2::new(900.0, 600.0));
+    let mut rig = Rig::new(Vec2::new(900.0, 600.0));
+    // Намеренно несколько кадров: семантический oracle не зависит от
+    // cooperative time budget и нагрузки параллельного test runner.
+    rig.cfg.bulk_limits.rows_per_frame = 1;
     let mut st = ListingState::new();
     rig.frame(&src, &mut st, vec![]);
     let row_h = rig.cfg.row_height(rig.cfg.font_size);
@@ -2353,17 +2358,80 @@ fn mark_via_m_and_enter() {
     // Shift+↓ ×2 → 3 строки; M → popup на 3 адреса.
     rig.frame(&src, &mut st, key(Key::ArrowDown, Modifiers::SHIFT));
     rig.frame(&src, &mut st, key(Key::ArrowDown, Modifiers::SHIFT));
-    rig.frame(&src, &mut st, key(Key::M, Modifiers::NONE));
+    let (mut event, _) = rig.frame(&src, &mut st, key(Key::M, Modifiers::NONE));
+    assert!(st.mark_popup.is_none(), "gather must span multiple frames");
+    let mut gathered = Vec::new();
+    for _ in 0..128 {
+        assert!(event.mark_changed.is_none(), "gather cannot apply marks");
+        gathered.extend(event.bulk_completed);
+        if st.mark_popup.is_some() {
+            break;
+        }
+        let status = st.bulk_status.expect("gather unexpectedly inactive");
+        assert_eq!(status.kind, BulkKind::Mark);
+        assert_eq!(status.stage, BulkStage::Gather);
+        assert_eq!(status.outcome, None, "gather failed: {status:?}");
+        event = rig.frame(&src, &mut st, vec![]).0;
+    }
     let p = st.mark_popup.as_ref().expect("mark popup");
-    assert_eq!(p.addresses.len(), 3);
-    rig.frame(&src, &mut st, vec![]); // TextEdit получает фокус
-    let (ev, _) = rig.frame(&src, &mut st, key(Key::Enter, Modifiers::NONE));
-    let ch = ev.mark_changed.expect("mark_changed");
-    assert_eq!(ch.addresses.len(), 3);
-    assert!(ch.mark.is_some());
+    let expected = [0x1010, 0x1014, 0x1018];
+    assert_eq!(p.addresses, expected);
+    assert_eq!(gathered.len(), 1);
+    assert_eq!(gathered[0].kind, BulkKind::Mark);
+    assert_eq!(gathered[0].stage, BulkStage::Gather);
+    assert_eq!(gathered[0].outcome, Some(BulkOutcome::Completed));
+    assert!(st.marks.is_empty());
+    let (focused, _) = rig.frame(&src, &mut st, vec![]); // TextEdit получает фокус
+    assert!(focused.mark_changed.is_none());
+    assert!(focused.bulk_completed.is_empty());
+    assert!(st.marks.is_empty());
+    let (mut event, _) = rig.frame(&src, &mut st, key(Key::Enter, Modifiers::NONE));
     assert!(st.mark_popup.is_none());
+    let mut addresses = Vec::new();
+    let mut completions = Vec::new();
+    let mut batches = 0;
+    for _ in 0..128 {
+        if let Some(change) = event.mark_changed {
+            assert!(change.mark.is_some());
+            assert_eq!(change.addresses.len(), 1, "one address per portion");
+            addresses.extend(change.addresses);
+            batches += 1;
+        }
+        completions.extend(event.bulk_completed);
+        if !completions.is_empty() {
+            break;
+        }
+        let status = st.bulk_status.expect("application unexpectedly inactive");
+        assert_eq!(status.kind, BulkKind::Mark);
+        assert_eq!(status.stage, BulkStage::Apply);
+        assert_eq!(status.outcome, None, "application failed: {status:?}");
+        // M/Enter не повторяются: продолжаем только уже запущенное действие.
+        event = rig.frame(&src, &mut st, vec![]).0;
+    }
+    assert_eq!(
+        completions.len(),
+        1,
+        "application must finish within drain bound"
+    );
+    assert_eq!(completions[0].kind, BulkKind::Mark);
+    assert_eq!(completions[0].stage, BulkStage::Apply);
+    assert_eq!(completions[0].outcome, Some(BulkOutcome::Completed));
+    assert_eq!(completions[0].applied, 3);
+    assert_eq!(batches, 3);
+    addresses.sort_unstable();
+    assert_eq!(
+        addresses, expected,
+        "all emitted targets, without duplicate batches"
+    );
+    addresses.dedup();
+    assert_eq!(addresses.len(), 3);
     assert_eq!(st.marks.len(), 3);
-    assert!(st.marks.contains(0x1000 + 4 * 4));
+    for address in expected {
+        assert!(st.marks.contains(address));
+    }
+    let (idle, _) = rig.frame(&src, &mut st, vec![]);
+    assert!(idle.mark_changed.is_none());
+    assert!(idle.bulk_completed.is_empty());
 }
 
 #[test]

@@ -1,10 +1,12 @@
 //! Воспроизведение аудита 2026-10-06. Отдельный бинарь, не исправляет крейт.
-//! Проверки утверждают наблюдаемые дефекты исходного состояния.
+//! Диагностика исходного и исправленного состояния; измеряет headless CPU,
+//! не GPU/нативный host. Сохраненный baseline binary не перезаписывается.
 
 use egui::{Id, Key, Modifiers};
 use egui_listing::*;
 use egui_test_rig::{FrameOutput, ModifierSync, Rig, ev};
 use std::cell::Cell;
+use std::fmt::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Instant;
 
@@ -137,10 +139,12 @@ fn warm(rig: &Rig, src: &Source, cfg: &ListingConfig, st: &mut ListingState) {
 
 fn main() {
     // Паники ожидаемы: не засоряем измерения стандартным panic hook.
+    let panic_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
     let mark_overflow = catch_unwind(|| Marks::new().next_after(u64::MAX)).is_err();
     let width_overflow = catch_unwind(|| compose::bytes_width_chars(usize::MAX)).is_err();
     println!("marks_max_panics={mark_overflow}; bytes_max_panics={width_overflow}");
+    std::panic::set_hook(panic_hook);
     let mut addr = String::new();
     format_address(
         "",
@@ -177,9 +181,17 @@ fn main() {
     replacement.text = "replaced_source".into();
     frame(&rig, &replacement, &cfg, &mut st, vec![]);
     println!(
-        "same_version_replacement_stale={}",
+        "same_version_replacement_without_reset_stale={}",
         st.visible_line(0).unwrap().0.operands[0].text == "target"
     );
+
+    let _ = st.reset_document();
+    frame(&rig, &replacement, &cfg, &mut st, vec![]);
+    assert_eq!(
+        st.visible_line(0).unwrap().0.operands[0].text,
+        "replaced_source"
+    );
+    println!("same_version_replacement_after_reset_fresh=true");
 
     st.scroll_x = f32::NAN;
     frame(&rig, &src, &cfg, &mut st, vec![]);
@@ -256,7 +268,7 @@ fn main() {
     frame(&rig, &src, &cfg, &mut st, vec![]);
     println!(
         "editor_after_symbol_replacement old_symbol={:?} current_symbol={:?}",
-        st.editing.as_ref().unwrap().symbol,
+        st.editing.as_ref().and_then(|edit| edit.symbol),
         st.visible_line(0).unwrap().0.operands[0].symbol
     );
 
@@ -482,15 +494,79 @@ fn main() {
         &mut st,
         ev::key(Key::C, Modifiers::COMMAND),
     );
-    let elapsed = start.elapsed().as_micros();
-    let bytes = out
-        .platform_output
-        .commands
-        .iter()
-        .find_map(|c| match c {
-            egui::OutputCommand::CopyText(t) => Some(t.len()),
-            _ => None,
-        })
-        .unwrap_or(0);
-    println!("copy_50k_frame_us={elapsed} output_bytes={bytes}");
+    let dispatch = start.elapsed().as_micros();
+    let mut maximum = dispatch;
+    let mut frames = 1;
+    let mut payload = clipboard(out);
+    while payload.is_none() && frames < 10_000 {
+        assert!(
+            st.bulk_status.is_none_or(|status| status.outcome.is_none()),
+            "copy failed before clipboard publication: {:?}",
+            st.bulk_status
+        );
+        let portion = Instant::now();
+        let (_, out) = frame(&rig, &src, &cfg, &mut st, vec![]);
+        maximum = maximum.max(portion.elapsed().as_micros());
+        frames += 1;
+        payload = clipboard(out);
+    }
+    let total = start.elapsed().as_micros();
+    let payload = payload.unwrap_or_else(|| {
+        panic!(
+            "copy drain timed out after {frames} frames: {:?}",
+            st.bulk_status
+        )
+    });
+    let bytes = payload.len();
+    assert_eq!(
+        bytes, 2_399_999,
+        "copy must finish with the full baseline payload"
+    );
+    let mut expected = String::with_capacity(bytes);
+    for index in 0..50_000 {
+        if index != 0 {
+            expected.push('\n');
+        }
+        let _ = write!(
+            expected,
+            "0x{:X}{}call    target",
+            0x1000 + index,
+            " ".repeat(27)
+        );
+    }
+    assert!(
+        payload == expected,
+        "full-copy mismatch: first byte {:?}, actual len {}, expected len {}",
+        payload
+            .bytes()
+            .zip(expected.bytes())
+            .position(|(a, b)| a != b),
+        bytes,
+        expected.len()
+    );
+    assert!(
+        clipboard(frame(&rig, &src, &cfg, &mut st, vec![]).1).is_none(),
+        "clipboard publication must be one-shot"
+    );
+    println!(
+        "copy_50k_dispatch_us={dispatch} max_frame_us={maximum} total_us={total} frames={frames} output_bytes={bytes}"
+    );
+}
+
+fn clipboard(output: FrameOutput) -> Option<String> {
+    let mut copies =
+        output
+            .platform_output
+            .commands
+            .into_iter()
+            .filter_map(|command| match command {
+                egui::OutputCommand::CopyText(text) => Some(text),
+                _ => None,
+            });
+    let payload = copies.next();
+    assert!(
+        copies.next().is_none(),
+        "only one clipboard payload per frame"
+    );
+    payload
 }

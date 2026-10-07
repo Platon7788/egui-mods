@@ -10,6 +10,15 @@ Rust 1.99.0 закреплён в `rust-toolchain.toml`; MSRV — 1.99.
 `Cargo.lock` сохраняется для воспроизводимой сборки workspace.
 Правило `unsafe` — обоснованные локальные исключения под `deny`, см. `AGENTS.md`.
 
+## egui-listing: модернизация по аудиту (2026-10-07)
+
+T01–T25 завершены с ревью, полным workspace gate и парными release-замерами.
+Результаты, оценки и пределы — [итоговый отчет](../egui-listing/docs/MODERNIZATION-2026-10-06.md);
+новые контракты — [MIGRATION](../egui-listing/docs/MIGRATION.md).
+Следующая отдельная работа: native multi-DPI/screen-reader QA и внедрение в VectRE
+сохранения bulk marks, восстановления interrupted draft, optional LineId/revisions
+и managed xrefs. Проверенная compile compatibility сама этого не внедряет.
+
 ## Профайлер (главная незавершённая работа)
 
 Полная замена puffin + Tracy: ядро в соседнем репозитории `../useful-lib` (`prof-core`, `prof-fast`,

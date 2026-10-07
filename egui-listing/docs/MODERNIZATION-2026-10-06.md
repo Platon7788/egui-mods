@@ -21,7 +21,8 @@
   отдельно: headless не дает права заявлять их исполненными.
 - Лимит собственных build artifacts — 35 ГиБ; размер проверяется между задачами.
   При достижении — cargo clean в окне без сборок. Для проверок отключены incremental
-  и debug symbols; debug assertions/overflow checks сохраняются.
+  и общие debug symbols; egui-prof сохраняет debug2 для PDB-dependent тестов.
+  Debug assertions/overflow checks сохраняются.
 
 ## Последовательность
 
@@ -54,7 +55,7 @@
 | T22 | A19 | Loading/Ready/Error/Stale для xrefs | проверено |
 | T23 | A20 | Консервативный Unicode lexer и точные register rules | проверено |
 | T24 | A22 | Theme roles, аннотации, semantic/accessibility output | проверено |
-| T25 | A23 | Docs/spec/MIGRATION, общая QA и итоговый benchmark | реализация |
+| T25 | A23 | Docs/spec/MIGRATION, общая QA и итоговый benchmark | проверено |
 
 ## Журнал
 
@@ -600,3 +601,194 @@ strict all-feature rustdoc -D warnings, fmt/diff. Listing all144 unit +91 basic
 +6 a11y +6 theme +2doc; default/no132 +89 +6 +6 +2. Два release pilots ignored
 в этой матрице, выполнены отдельно в T20/T21. Theme-kit all31unit/4doc,
 default/no14unit/2doc. Targets2.85 +probe1.23 GiB.
+
+
+### T25 — согласованный контракт, итоговая проверка и измерения
+
+README, root docs/LISTING-SPEC и Source/Builder/types rustdoc сверены с
+физическим API. filled_count означает все valid slots, не новые builds.
+Полный текст source не ограничивается display caps; row_revision opt-in
+должен удостоверять same-index Line/metadata/permissions между любыми
+версиями, default None остается полным rebuild. Новые events/API не означают
+автоматическую адаптацию VectRE. Независимое docs ревью marks_boundary/root
+закрыто после уточнения Legacy fallback и одноразового выбора цвета Apply.
+
+Probe фиксирует прежние 900×500/1m/5 warm/51 samples с rotating order,
+median/p95; старый executable сохранен неизменным. Новая Copy50k метрика
+измеряет dispatch, max отдельного Rig кадра, TOTAL до единственного CopyText,
+число кадров и полный payload. Независимый oracle проверяет все2399999bytes:
+hex address +27spaces +call    target и49999newlines. Публикация одноразовая.
+Same-version document replacement маркирован without-reset и отдельно проверен
+после reset_document; старый defect не выдается за нарушение нового контракта.
+Root/config agent review probe закрыто; panic hook восстановлен после двух
+ожидаемых overflow catches, ошибки полной проверки имеют видимый diagnostic.
+
+Первый полный scripts/check.sh был остановлен на egui-prof/tests/symbols:
+настройка root debug=0 не генерировала локальную PDB информацию, необходимую
+тестам имен/исходных строк. Это ошибка окружения проверки, не пропущенный gate.
+Проверка повторяется полностью с прежними debug0/incremental0/jobs4 для других
+packages и package overrides egui-prof debug2 в dev/test. Целевой symbols run:
+10/10 passed. Временный .git/listing-symbols-profile.toml, абсолютный config
+передается всем Cargo командам через exported bash function; wrapper выполняет
+тот же bash scripts/check.sh без CHECK_EXCLUDE. Конфигурация независимо проверена
+marks_boundary; test assertions/overflow checks и все feature modes сохранены.
+
+Второй полный прогон прошел все all-feature tests/doctests и три Clippy режима,
+но default остановился на старом `mark_via_m_and_enter`: тест требовал окончания
+Gather в том же кадре, хотя cooperative deadline разрешает продолжение.
+Production budget не ослаблялся. Тест теперь принудительно использует одну строку
+на кадр, однократно посылает M/Enter и ограниченно продолжает пустыми кадрами.
+Независимый oracle требует точные три адреса, три одиночных Apply batches,
+один Gather Completed и один Apply Completed, отсутствие writes при Gather
+и повторных событий в idle/focus кадре. Ревью marks_boundary/root закрыто после
+добавления проверки ранее проигнорированного focus кадра и Gather kind.
+Целевые all/default/no-default проверки прошли; окончательная версия также
+проверяется полным gate ниже. Отдельный release probe и его Clippy -D warnings passed.
+
+### T25 — парные release-измерения
+
+Windows x64, Intel Core i7-11700 (8 cores/16 threads, 2.5 GHz), RAM64 GiB,
+Rust1.99.0, egui0.36.2. Сохраненный baseline executable из исходного аудита:
+SHA256 `E6C15AA607C41D7024628BDAA80266513F1345ABC4497CE9D7426A49120958CC`;
+финальный probe: `C7FE34A03BAD67AA7B3E3896937CA8781FD556EAFB7BB2FA56702300E82B3B57`.
+Baseline hash совпал до/после; три пары запускались old/new, new/old, old/new,
+без параллельного Cargo. Logs: `.git/listing-audit-interleaved-{before,after}-{1,2,3}.log`.
+Кадровые сценарии: прежние900×500, миллион строк,5warm-up,51rotating frame samples;
+copy использует прежний viewport900×300 и источник100000строк.
+таблица показывает диапазон трех run medians и sample p95, не доверительный интервал.
+Это end-to-end сравнение разных версий; same-binary kernel pilots T20/T21
+описаны отдельно. Независимый пересчет config_validation_review/root совпал.
+
+| Сценарий | Median до → после, µs | Sample p95 до → после, µs | Вывод |
+|---|---|---|---|
+| Static | 11–12 → 10 | 22–26 → 11–23 | Существенное ускорение не установлено |
+| Version, без opt-in revisions | 26–27 → 27–28 | 40–60 → 30–66 | Median немного выше, p95 смешанный |
+| Sticky | 10–11 → 10 | 16–26 → 10–25 | Существенное ускорение не установлено |
+| Knowledge | 9 → 9 | 13–14 → 9–25 | Median одинаковый, p95 смешанный |
+| 1000 маркеров | 1866–1903 → 56 | 2245–2396 → 71–118 | Парное ускорение median33.3–34.0× |
+
+Микросекундное округление и системная нагрузка особенно значимы для коротких
+кадров. Исторические baseline68µs из аудита не смешиваются с этими парами;
+универсальное ускорение обычного листинга не заявляется. GPU/tessellation,
+нативная event loop, screen reader и пользовательская задержка в эти таймеры не входят.
+
+Packing disjoint intervals, median до → после:1000 —173→143–145µs;
+2000 —670–701→304–316µs;4000 —2673–2840→640–667µs;
+8000 —11084–11344→1369–1406µs (парное8.06–8.10×).
+Same-binary T21 pilot отдельно подтверждает adversarial/unordered gains и
+небольшую цену mixed/small inputs; ускорения любого распределения не обещаем.
+Дерево выделяет память, scratch хранит peak capacity. T20 opt-in row revisions
+в своем same-binary пилоте уменьшили builds38→1 и median44–49%; текущий
+реальный VectRE не предоставляет этот сертификат, поэтому такой выигрыш ему не приписывается.
+
+Copy50k до:9.288–10.504ms одним кадром. После: dispatch=max observed frame
+0.460–0.539ms, total18.495–19.731ms elapsed до публикации за196 headless кадров.
+Парное сокращение максимального кадра18.25–21.05× ценой увеличения total1.76–2.09×.
+Это обмен throughput на отзывчивость, не общий выигрыш скорости экспорта.
+Instant измеряет elapsed (включая preemption), не process CPU time.
+Таймер total захватывает continuously driven Rig, не реальную wall latency
+при host scheduling. Full independent oracle проверил все2399999bytes,
+49999newlines, каждый адрес/полный текст и одноразовый CopyText; результат не усечен.
+Source callback по-прежнему не прерывается: медленное build_line одного огромного
+ряда может превысить cooperative budget и требует изменения самого источника.
+
+### T25 — проверка реального потребителя
+
+`cargo check --manifest-path ../VectRE/Cargo.toml -p vect-ui --all-targets --locked
+--target-dir D:/GitHub/Rust_Projects/egui-custom-mods/target` passed на Rust1.99.0,
+без warnings (log `.git/listing-t25-consumer.log`). Проверялись реальные path deps,
+test/example targets, Legacy Source implementations, theme bridge и существующие
+popup/config literals. VectRE код, manifest, lockfile и посторонние документы
+этой работой не изменялись. Это compile compatibility, не запуск/тесты всего приложения.
+
+Физическое чтение `listing_pane::on_listing_frame` и `app/tool_windows::on_c_frame`
+подтверждает: новые `bulk_completed`, `mark_changed`, `edit_interrupted` пока
+не подключены к app persistence/recovery; адаптеры не предоставляют LineId/
+row_revision. Новые возможности не считаются автоматически внедренными.
+Особенно важно отдельно подключить сохранение marks и возврат interrupted draft
+в VectRE перед обещанием end-to-end persistence/recovery пользователю приложения.
+Legacy xrefs по-прежнему поддерживаются; managed request tokens — opt-in.
+Декларируемый rust-version потребителя1.98 ниже нового floor path deps1.99;
+проверенный toolchain stable сейчас1.99. Согласование app floor — отдельная задача
+потребителя, не замена чужого manifest в рамках модернизации библиотеки.
+
+### T25 — окончательная приемка, 7 октября 2026
+
+Полный `bash scripts/check.sh` завершился `==> OK`, exit0, без исключения
+packages, с package debug2 exception для egui-prof, описанным выше.
+Log: `.git/listing-t25-workspace-final3.log`. Пройдены:
+
+- Workspace rustfmt; Clippy all-targets -D warnings all/default/no-default.
+- Workspace tests/doctests all/default/no-default: соответственно1597/1520/1514
+  успешных исполнений,0failures. Это повторные исполнения между режимами,
+  не число уникальных тестов. Штатно ignored25/24/24; их нельзя считать исполненными.
+- Listing all144unit +91basic +6a11y +6theme +2doc; default/no132 +89 +6 +6 +2.
+  Два listing release pilots ignored в обычной матрице выполнены отдельно T20/T21.
+  Исправленный mark_via_m_and_enter прошел во всех трех workspace режимах.
+- Strict workspace rustdoc all-features `RUSTDOCFLAGS=-D warnings`.
+- Theme-kit no-default base и16отдельных feature configurations.
+- egui-window с egui/persistence, затем serde+egui/persistence.
+- Standalone probe rustfmt check и Clippy -D warnings; paired release oracle;
+  locked реальный vect-ui all-targets check, указанные выше.
+
+Независимое review каждой задачи и доисправления записаны в журнале.
+T25 docs/probe/numerical review: root, listing_reviewer, config_validation_review,
+marks_boundary; все замечания закрыты. Скрипт условно запускает cargo-deny,
+только если он установлен; в этом окружении дополнительного deny stage не было.
+Native host lifecycle tests реально исполнены в workspace, но ручная native
+проверка именно листинга ими не заменяется.
+
+После завершения всех root Cargo sessions и подтверждения отсутствия agent
+writers выполнен cargo clean двух собственных targets по проверенным абсолютным
+путям. Перед clean: основной18.030GiB, probe1.355GiB, суммарно19.385GiB<35.
+После clean оба target directory отсутствуют, build artifacts0bytes.
+Исторический baseline executable и диагностические logs вне target сохранены.
+Foreign config/feedback/memory и VectRE edits не включаются в коммит задачи.
+
+## Итоговая оценка и границы решения
+
+Оценки ниже — инженерное суждение по воспроизведенным регрессиям, review,
+измерениям и контрактам; не процент покрытия, не доказательство отсутствия всех
+дефектов и не усредненный балл. Исходный аудит остается историческим документом.
+
+| Область | До → после /10 | Основание и оставшаяся граница |
+|---|---|---|
+| Архитектура | 8 → 8 | Source/viewport/shared Rig сохранены; публичный state по-прежнему сложен |
+| Корректность | 5.5 → 8.5 | Адреса, permissions, selection union, wrap, editor identity проверяются oracle; identity зависит от честного Source |
+| Надежность | 5 → 8.5 | Конфиг нормализуется, draft/conflict/reset и terminal outcomes явные; callback источника не изолирован |
+| Производительность | 6 → 8 | Большие панели/packing и порционные команды улучшены по замерам; обычный кадр без доказанного общего ускорения |
+| API и интеграция | 6 → 8 | Совместимые fallback и явные wake/revision/xrefs/bulk/edit контракты; потребителю требуется внедрить новые события |
+| Тестирование | 7 → 8.5 | Adversarial/numeric/Unicode/oracle/headless regression coverage; native multi-DPI/screen-reader QA остается |
+| Документация | 5.5 → 8.5 | README/spec/rustdoc/MIGRATION согласованы; resource limits и throughput tradeoff обозначены |
+
+Все24 находки аудита получили реализацию либо явно ограниченный новый контракт
+с регрессией и ревью в T01–T25. Неизмененная архитектура выдержала пилот identity
+и variable-height scrolling, поэтому оснований для полной переписи не появилось.
+Оптимизации используют свойства задачи: интервалы вместо enumeration выделения,
+reuse неизменных данных, математический cache arrows, visible-only panels,
+разделение работы по времени для bulk, scoped identity для async reply.
+Полные модели retained как test oracles, консервативные fallback — в production;
+неизмеренный unsafe и новый crate-wide allow не добавлялись.
+
+Вывод требует пересмотра при нарушении exact oracle или валидного опубликованного
+контракта на реальном Source. Первое наблюдение о неверном edit target,
+пропущенном bulk адресе либо stale row при корректном row_revision опровергнет
+приемку соответствующего решения; скорость не компенсирует эту ошибку.
+Caps являются инженерной политикой: легитимный сценарий выше пределов требует
+отдельного пересмотра, измерения и теста. Выигрыш revisions не существует без
+честного полного same-index сертификата; низкая задержка bulk не гарантируется
+для одного блокирующего/огромного callback. Same-version document replacement
+требует reset_document, managed async требует publish-then-wake.
+
+Не проверены вручную listing demo/native focus recovery/multi-DPI/Windows
+screen-reader delivery. Workspace host lifecycle tests и headless AccessKit
+не заменяют эти проверки. Transparent host AA требует проверки фона приложения.
+Read-only Label nodes не обещают keyboard/screen-reader actions. Worker xrefs
+должен соблюдать токен и wake; app persistence/recovery остается ответственностью
+VectRE. Эти границы не выдаются за закрытые end-to-end задачи приложения.
+
+Also: Source/пустые и измененные строки/большие выборки/конфликт draft/Legacy и managed xrefs — served;
+egui-graph/theme-kit и compile compatibility VectRE — served;
+native screen-reader delivery, transparent-host AA и автоматическая миграция app persistence — refused как непроверенные |
+Frame change: поэтапная модернизация с oracle, bounded work и совместимыми fallback — kept;
+полная перепись и обещание универсального ускорения — отвергнуты по результатам пилотов и парных замеров.
