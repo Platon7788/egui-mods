@@ -6,6 +6,24 @@ Rust 1.99.0 закреплён в rust-toolchain.toml, MSRV workspace — 1.99. 
 
 Источники: [Rust 1.99.0](https://blog.rust-lang.org/2026/10/01/Rust-1.99.0/), [egui 0.36.2](https://github.com/emilk/egui/releases/tag/0.36.2), [официальный registry](https://index.crates.io/config.json).
 
+## Ожидаемое upstream-исправление eframe/glow (2026-10-07)
+
+[PR egui #8461](https://github.com/emilk/egui/pull/8461) слит 2026-10-06. Итоговый [commit `0ac5a6a`](https://github.com/emilk/egui/commit/0ac5a6a7faf0ac6c8907890e88a02fb9b647383b) отслеживает viewport, на поверхности которого GL-контекст действительно сделан current, и учитывает уничтожение поверхности. Первоначальная проверка количества viewports заменена этим решением: нельзя переносить в приложение только shortcut «одно окно».
+
+На дату проверки последний stable — [0.36.2](https://github.com/emilk/egui/releases/tag/0.36.2), используемый в `Cargo.lock`. В [исходнике released eframe](https://github.com/emilk/egui/blob/0.36.2/crates/eframe/src/native/glow_integration.rs) `change_gl_context` запрещает early-out на Windows и не содержит нового отслеживания current viewport. Следовательно, исправление здесь **ещё не применено**.
+
+Область действия: `prof-viewer` и демо с eframe feature `glow`, запускаемые через `eframe::run_native`. Собственного GL context workaround в mods нет; wrapper `egui-prof::show_viewport_immediate` управляет только profiler guards. `egui-host` и потребитель VectRE используют wgpu, поэтому этот GL-путь их не затрагивает. Обновление одного пакета `glow` не заменяет изменение eframe. Сохраняется политика released stable: git/main override и локальный patch не вводятся.
+
+При следующем stable bump требуется:
+
+- Проверить наличие итогового commit либо эквивалентного кода в исходнике конкретного релиза: actual current viewport и очистка/инвалидация tracking при уничтожении поверхности. Одной ссылки на merged PR недостаточно.
+- Согласованно обновить объявления egui/eframe-семейства и `Cargo.lock`, проверить ограничения path-потребителей; выполнить `bash scripts/check.sh` с all/default/no-default feature gates.
+- На Windows проверить настоящий eframe/glow host: одно и несколько окон, immediate/deferred viewports, закрытие и повторное открытие дочернего окна, доступные suspend/resume-переходы. Проверять корректность изображения и lifecycle, а CPU сравнивать парными замерами до/после в одинаковой фактической конфигурации renderer и окон. Если переход недоступен на тестовой платформе, явно отметить его непроверенным. Headless Rig не проверяет нативные GL context switches и не доказывает выигрыш CPU.
+
+Acceptance будущего релиза с исправлением и native QA пока не выполнены; результаты полного gate от 2026-10-06 ниже относятся к прежнему dependency update.
+
+2026-10-07 полный `bash scripts/check.sh` на текущем released стеке завершился с exit 0: fmt, Clippy `-D warnings` и тесты/doctests с all/default/no-default features, rustdoc `-D warnings`, матрица отдельных features theme-kit и обе persistence-конфигурации egui-window. Для тестов символизации, требующих локальных PDB, временная Bash-обёртка передавала каждому Cargo-вызову `--config 'profile.test.package.egui-prof.debug=2'`; остальные dev/test debug — 0, `CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=2`. Первичный debug=0 проход выявил отсутствие локальных символов (8 отказов в symbols); с корректным профилем symbols прошли 10/10 и затем завершился весь gate. Tracked/global Cargo config и тестовые оракулы не менялись. Условный шаг cargo-deny не запускался: в workspace отсутствует `deny.toml`. Лог полного прохода — `.git/upstream8461-check.log`; этот результат не означает применения unreleased GL-исправления или выполнения native CPU/lifecycle QA.
+
 ## Прямые зависимости
 
 | Пакет | Актуальная версия |

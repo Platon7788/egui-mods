@@ -10,6 +10,24 @@ Rust 1.99.0 закреплён в `rust-toolchain.toml`; MSRV — 1.99.
 `Cargo.lock` сохраняется для воспроизводимой сборки workspace.
 Правило `unsafe` — обоснованные локальные исключения под `deny`, см. `AGENTS.md`.
 
+## eframe/glow: принять stable, содержащий PR #8461 (2026-10-07)
+
+[PR #8461](https://github.com/emilk/egui/pull/8461) уже merged; итоговый
+[commit `0ac5a6a`](https://github.com/emilk/egui/commit/0ac5a6a7faf0ac6c8907890e88a02fb9b647383b)
+отслеживает actual current viewport и lifecycle его GL-поверхности.
+Наш released `eframe 0.36.2` ещё не содержит исправления. Оно применимо к
+`prof-viewer` и glow-демо; `egui-host` и VectRE на wgpu этим PR не затронуты.
+Сейчас код и зависимости не подменяются git/main или локальным patch.
+
+Следующее действие — найти stable-релиз, содержащий final tracking, подтвердить его в
+исходнике, согласовать bump egui/eframe и lockfile с потребителями, пройти
+all/default/no-default gates и native Windows single/multi-viewport QA
+(immediate/deferred, close/reopen, доступные suspend/resume), затем парные
+CPU-замеры на actual renderer/config. Headless не заменяет native QA.
+Доказательства отсутствия фикса и критерии принятия —
+[dependency audit](DEPENDENCY-AUDIT.md#ожидаемое-upstream-исправление-eframeglow-2026-10-07).
+Статус: **не применено; acceptance ожидает релиза и проверок**.
+
 ## egui-listing: модернизация по аудиту (2026-10-07)
 
 T01–T25 завершены с ревью, полным workspace gate и парными release-замерами.
