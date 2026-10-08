@@ -62,6 +62,7 @@ impl<A: HostApp> HarnessBuilder<A> {
             view: HostStats::default(),
         };
         let now = h.now();
+        h.update_window_state(Some(true), Some(false));
         h.driver.set_app(app, now);
         h.sync();
         h
@@ -209,8 +210,23 @@ impl<A: HostApp> Harness<A> {
             time: Some(self.clock.as_secs_f64()),
             predicted_dt: self.driver.pacer().predicted_dt().as_secs_f32(),
             events: std::mem::take(&mut self.events),
-            ..Default::default()
+            ..self.driver.window_input()
         }
+    }
+
+    /// Виртуальные native-сведения меняются независимо от UI, как у winit.
+    fn update_window_state(&mut self, focused: Option<bool>, minimized: Option<bool>) {
+        if let Some(focused) = focused {
+            self.driver.state_mut().focused = focused;
+        }
+        let mut input = self.driver.window_input();
+        let info = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+        info.inner_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SCREEN));
+        info.native_pixels_per_point = Some(1.0);
+        if let Some(minimized) = minimized {
+            info.minimized = Some(minimized);
+        }
+        self.driver.update_window_input(&input);
     }
 
     /// Ввод пользователя: следующий кадр получит `events`.
@@ -233,6 +249,7 @@ impl<A: HostApp> Harness<A> {
     /// Фокус окна получен или потерян.
     pub fn set_focused(&mut self, v: bool) {
         let now = self.now();
+        self.update_window_state(Some(v), None);
         self.driver.pacer().set_focused(v, now);
         self.driver.request_frame(FrameCause::Focus, now);
         self.sync();
@@ -241,6 +258,7 @@ impl<A: HostApp> Harness<A> {
     /// Сворачивает окно (`true`, как `Resized(0, 0)`) или снимает свёртку.
     pub fn minimize(&mut self, v: bool) {
         let now = self.now();
+        self.update_window_state(None, Some(v));
         self.driver.pacer().set_minimized(v, now);
         self.sync();
     }
@@ -256,6 +274,7 @@ impl<A: HostApp> Harness<A> {
     /// `Focused(true)` дают ровно один кадр.
     pub fn restore_same_size(&mut self) {
         let now = self.now();
+        self.update_window_state(Some(true), Some(false));
         self.driver.pacer().set_minimized(false, now);
         self.driver.pacer().set_focused(true, now);
         self.driver.request_frame(FrameCause::Show, now);

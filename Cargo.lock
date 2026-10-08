@@ -949,6 +949,7 @@ name = "egui-host"
 version = "0.1.0"
 dependencies = [
  "egui",
+ "egui-mods-core",
  "egui-test-rig",
  "egui-wgpu",
  "egui-winit",
@@ -1082,6 +1083,7 @@ dependencies = [
  "egui-mods-core",
  "egui-prof",
  "egui-tabs",
+ "egui-test-rig",
  "egui-theme",
  "egui-theme-dark-outlet",
  "egui-theme-day-rider",

@@ -2,6 +2,18 @@
 
 ## Не выпущено
 
+### Canvas: границы и DPI (2026-10-08)
+
+- `paint`/`paint_tinted` учитывают фактический PPP: texel соответствует
+  физическому пикселю. Новый `uv_at_scale` задаёт масштаб явно; `uv` сохраняет
+  прежнюю PPP=1 семантику. Невалидная geometry/extent/scale и overflow не
+  публикуют image mesh, public UV возвращает конечный пустой rect.
+- `Canvas::load` ограничивает PNG dimensions текущим backend max_texture_side
+  до pixel decoding; неподдерживаемый размер возвращает Err вместо debug panic
+  при upload. Standalone `decode_png` сохраняет стандартные decoder limits;
+  это не общий лимит CPU/GPU памяти.
+- Исправлена документация texture name: это метка, не ключ дедупликации.
+
 ### Зависимости (2026-10-06)
 
 - Минимальная версия Rust — 1.99; зависимости workspace и dev-зависимости

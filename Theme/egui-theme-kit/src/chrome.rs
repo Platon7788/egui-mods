@@ -22,18 +22,44 @@
 //! # }
 //! ```
 
+use std::borrow::Cow;
+
 use egui::{
     Align2, Color32, CornerRadius, FontId, Id, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui,
     Vec2, ViewportCommand, vec2,
 };
+use egui_mods_core::sanitize::non_negative_or;
 use egui_theme::ThemePalette;
 
 /// Высота полосы заголовка по умолчанию (px).
 pub const TITLE_BAR_HEIGHT: f32 = 32.0;
 /// Размер кнопки в заголовке.
 const BUTTON_SIZE: Vec2 = Vec2::new(44.0, 28.0);
-/// Цвет крестика — единый по workspace.
-const CLOSE_RED: Color32 = Color32::from_rgb(220, 90, 90);
+
+/// Доступные имена действий кнопок. По умолчанию — статические строки без
+/// аллокаций; приложение может заменить их для своего языка.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TitleBarLabels {
+    pub minimize: Cow<'static, str>,
+    pub maximize: Cow<'static, str>,
+    pub restore: Cow<'static, str>,
+    pub close: Cow<'static, str>,
+}
+
+impl Default for TitleBarLabels {
+    fn default() -> Self {
+        Self {
+            minimize: "Minimize".into(),
+            maximize: "Maximize".into(),
+            restore: "Restore".into(),
+            close: "Close".into(),
+        }
+    }
+}
+
+fn sane_height(height: f32) -> f32 {
+    non_negative_or(height, TITLE_BAR_HEIGHT).clamp(16.0, 4096.0)
+}
 
 /// Настроить `ViewportBuilder` под безрамочное окно.
 ///
@@ -48,7 +74,7 @@ pub fn viewport(builder: egui::ViewportBuilder) -> egui::ViewportBuilder {
 #[derive(Clone, Debug)]
 pub struct TitleBar {
     pub title: String,
-    /// Высота полосы.
+    /// Высота полосы: 16..=4096, NaN/±∞ → стандартные 32 точки.
     pub height: f32,
     pub minimize: bool,
     pub maximize: bool,
@@ -57,6 +83,8 @@ pub struct TitleBar {
     pub double_click_maximizes: bool,
     /// Рисовать разделительную линию снизу.
     pub separator: bool,
+    /// Имена кнопок для accessibility и подсказок.
+    pub labels: TitleBarLabels,
 }
 
 impl TitleBar {
@@ -70,6 +98,7 @@ impl TitleBar {
             close: true,
             double_click_maximizes: true,
             separator: true,
+            labels: TitleBarLabels::default(),
         }
     }
 
@@ -86,7 +115,7 @@ impl TitleBar {
 
     #[must_use]
     pub fn height(mut self, h: f32) -> Self {
-        self.height = h.max(16.0);
+        self.height = sane_height(h);
         self
     }
 }
@@ -109,7 +138,10 @@ pub struct TitleBarResponse {
 /// — только сообщается: приложение решает само.
 pub fn title_bar(ui: &mut Ui, p: &ThemePalette, spec: &TitleBar) -> TitleBarResponse {
     let width = ui.available_width();
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, spec.height), Sense::click_and_drag());
+    let (rect, resp) = ui.allocate_exact_size(
+        vec2(width, sane_height(spec.height)),
+        Sense::click_and_drag(),
+    );
     let mut out = TitleBarResponse::default();
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, CornerRadius::ZERO, p.surface.to_color32());
@@ -127,7 +159,17 @@ pub fn title_bar(ui: &mut Ui, p: &ThemePalette, spec: &TitleBar) -> TitleBarResp
     let maximized = ui.ctx().input(|i| i.viewport().maximized).unwrap_or(false);
     if spec.close {
         let r = button_rect(rect, &mut x);
-        if icon_button(ui, r, Id::new("chrome_close"), p, Icon::Close, CLOSE_RED).clicked() {
+        if icon_button(
+            ui,
+            r,
+            Id::new("chrome_close"),
+            p,
+            Icon::Close,
+            p.danger.to_color32(),
+            &spec.labels.close,
+        )
+        .clicked()
+        {
             out.close_clicked = true;
         }
         buttons_left = r.left();
@@ -139,7 +181,22 @@ pub fn title_bar(ui: &mut Ui, p: &ThemePalette, spec: &TitleBar) -> TitleBarResp
         } else {
             Icon::Maximize
         };
-        if icon_button(ui, r, Id::new("chrome_max"), p, icon, p.ink.to_color32()).clicked() {
+        let label = if maximized {
+            &spec.labels.restore
+        } else {
+            &spec.labels.maximize
+        };
+        if icon_button(
+            ui,
+            r,
+            Id::new("chrome_max"),
+            p,
+            icon,
+            p.ink.to_color32(),
+            label,
+        )
+        .clicked()
+        {
             ui.ctx()
                 .send_viewport_cmd(ViewportCommand::Maximized(!maximized));
             out.maximize_toggled = true;
@@ -155,6 +212,7 @@ pub fn title_bar(ui: &mut Ui, p: &ThemePalette, spec: &TitleBar) -> TitleBarResp
             p,
             Icon::Minimize,
             p.ink.to_color32(),
+            &spec.labels.minimize,
         )
         .clicked()
         {
@@ -224,12 +282,18 @@ fn icon_button(
     p: &ThemePalette,
     icon: Icon,
     color: Color32,
+    label: &str,
 ) -> Response {
-    let resp = ui.interact(rect, id, Sense::click());
+    let mut resp = ui.interact(rect, id, Sense::click());
+    egui_mods_core::input::filter_button_activation(ui, &mut resp);
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+    });
     let painter = ui.painter_at(rect);
     if resp.hovered() || resp.is_pointer_button_down_on() {
         let bg = if icon == Icon::Close {
-            Color32::from_rgba_unmultiplied(CLOSE_RED.r(), CLOSE_RED.g(), CLOSE_RED.b(), 40)
+            let danger = p.danger.to_color32();
+            Color32::from_rgba_unmultiplied(danger.r(), danger.g(), danger.b(), 40)
         } else if p.is_dark {
             Color32::from_white_alpha(18)
         } else {
@@ -271,7 +335,7 @@ fn icon_button(
             painter.line_segment([c + vec2(s, -s), c + vec2(-s, s)], stroke);
         }
     }
-    resp
+    resp.on_hover_text(label)
 }
 
 #[cfg(test)]

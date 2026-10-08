@@ -26,6 +26,10 @@ use std::time::{Duration, Instant};
 use crate::config::PacingConfig;
 use crate::info::Presence;
 
+#[cfg(test)]
+#[path = "h02_pacing_limits.rs"]
+mod h02_pacing_limits;
+
 /// Интервал обновления, пока монитор его не сообщил (60 Гц).
 const FALLBACK_REFRESH: Duration = Duration::from_micros(16_667);
 
@@ -276,7 +280,16 @@ impl Pacer {
                     self.deferred = Some(b);
                 }
             }
-            _ => {}
+            _ => {
+                // Уже запланированный focused-кадр тоже не обходит новый
+                // непредставимый background floor после потери фокуса.
+                if self
+                    .last_paint
+                    .is_some_and(|last| last.checked_add(self.floor()).is_none())
+                {
+                    self.redraw_at = None;
+                }
+            }
         }
     }
 
@@ -303,7 +316,7 @@ impl Pacer {
     pub fn note_unchanged(&mut self) {
         self.last_unchanged = true;
         if let (Some(at), Some(last)) = (self.redraw_at, self.last_paint) {
-            self.redraw_at = Some(at.max(last + self.floor()));
+            self.redraw_at = last.checked_add(self.floor()).map(|floor| at.max(floor));
         }
     }
 
@@ -331,7 +344,12 @@ impl Pacer {
             return;
         }
         if let Some(last) = self.last_paint {
-            at = at.max(last + self.floor());
+            let Some(floor) = last.checked_add(self.floor()) else {
+                // Непредставимый пол — кадр пока недопустим, не ранний retry.
+                self.redraw_at = None;
+                return;
+            };
+            at = at.max(floor);
         }
         self.redraw_at = Some(self.redraw_at.map_or(at, |t| t.min(at)));
     }
@@ -433,12 +451,10 @@ impl Pacer {
     /// `checked_add`: вне отрисовки `floor()` равен `Duration::MAX`.
     fn deferred_due_at(&self) -> Option<Instant> {
         let d = self.deferred?;
-        Some(
-            match self.last_paint.and_then(|l| l.checked_add(self.floor())) {
-                Some(f) => d.max(f),
-                None => d,
-            },
-        )
+        match self.last_paint {
+            Some(last) => Some(d.max(last.checked_add(self.floor())?)),
+            None => Some(d),
+        }
     }
 
     /// Пора выполнить фоновую работу (срок потребляется).

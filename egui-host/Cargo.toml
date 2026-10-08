@@ -11,6 +11,7 @@ publish.workspace      = true
 
 [dependencies]
 egui              = { workspace = true }
+egui-mods-core    = { path = "../egui-mods-core" }
 egui-winit        = "0.36.2"
 egui-wgpu         = { version = "0.36.2", default-features = false }
 winit             = "0.30.13"

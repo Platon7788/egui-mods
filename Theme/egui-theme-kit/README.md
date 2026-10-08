@@ -137,6 +137,9 @@ consistent with each other.
 The listing bridge maps popup close/error roles to `palette.danger`. Its six
 named mark colors stay categorical preset colors; consumers can customize
 `ListingTheme::mark_palette`. Existing marks retain their stored color.
+Tabs, Window and Modal Close roles also follow `palette.danger`; nested
+Dock/Prof themes inherit these bridges. This intentionally changes the former
+fixed red Close color, while callers retain explicit theme-field overrides.
 
 The profiler bridge (`prof_theme`) maps colors only: the panel's UI strings
 (`ProfTheme::strings`, the language) are not part of the palette and are left
@@ -172,6 +175,13 @@ if let Some(c) = &canvas {
 }
 ```
 
+Canvas painting accounts for the painter's pixels-per-point to keep one
+physical pixel per texel. `uv(rect)` remains the PPP=1 calculation;
+`uv_at_scale(rect, ppp)` provides explicit scaling. Invalid geometry is not
+painted, and PNG dimensions exceeding the current backend texture limit are
+rejected before pixel decoding. This is not a combined CPU/GPU memory cap.
+Texture names are diagnostic labels; retain the Canvas handle to reuse it.
+
 ## Chrome (borderless) — a preset, not a layer
 
 A theme is data; a borderless window is behavior and platform. Whoever needs
@@ -198,7 +208,18 @@ double click (`TitleBar::double_click_maximizes`), has minimize / maximize /
 close buttons (`TitleBar::plain` — no buttons). Close is only reported
 (`TitleBarResponse::close_clicked`); minimize and maximize are executed right
 away (`minimize_clicked`, `maximize_toggled`), `dragging` reports an active
-drag.
+  drag.
+
+The title bar normalizes its public height at draw time to 16–4096 points;
+NaN and infinity use the default 32 points. Window buttons expose named
+accessibility button roles and hover hints. `TitleBar::labels` accepts localized
+action names; its default `Cow` strings borrow static English labels without
+extra allocations. Changing labels preserves button identity and behavior.
+Close uses the palette's `danger` color. Native focus loss prevents keyboard
+fake-click activation while preserving logical button focus, pointer clicks,
+and independent AccessKit Click actions.
+Modified or repeated Enter/Space does not activate a focused button;
+the shared filter leaves those input events available to other consumers.
 
 ## Features
 

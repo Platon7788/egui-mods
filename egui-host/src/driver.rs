@@ -17,6 +17,14 @@ use crate::pacing::Pacer;
 use crate::volume::VolumeChange;
 use crate::wake::{Inbox, WakeState};
 
+#[cfg(test)]
+#[path = "h01_logic_metadata.rs"]
+mod h01_logic_metadata;
+
+#[cfg(test)]
+#[path = "h03_shutdown_queue.rs"]
+mod h03_shutdown_queue;
+
 /// Что делать циклу после прохода `about_to_wait`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Next {
@@ -225,7 +233,7 @@ impl<A: HostApp> Driver<A> {
         self.poisoned = Some(msg);
         // Отправители получают `Closed`, накопленное не доставляется.
         self.wake.close();
-        drop(self.inbox.drain());
+        drop(self.inbox.close());
     }
 
     /// Состояние окна для `WindowCtl`/`Frame` с актуальными счётчиками.
@@ -305,13 +313,45 @@ impl<A: HostApp> Driver<A> {
             if !self.ctx.has_requested_repaint() {
                 break;
             }
+            let input = self.window_input();
             self.wake.set_in_pass(true);
-            let out = self.ctx.run_logic(&egui::RawInput::default(), |_| {});
+            let out = self.ctx.run_logic(&input, |_| {});
             self.wake.set_in_pass(false);
             self.platform_output.append(out.platform_output);
             map_viewport_commands(out.viewport_commands.values().flatten(), cmds);
         }
         cmds.len() != before
+    }
+
+    /// Снимок только оконных сведений для `run_logic`: события и время UI
+    /// остаются у backend до следующего настоящего кадра.
+    pub(crate) fn window_input(&self) -> egui::RawInput {
+        let mut input = egui::RawInput {
+            viewports: self.ctx.input(|i| i.raw.viewports.clone()),
+            focused: self.state.focused,
+            ..Default::default()
+        };
+        for info in input.viewports.values_mut() {
+            info.events.clear();
+        }
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .focused = Some(input.focused);
+        input
+    }
+
+    /// Backend обновляет оконные сведения даже без UI-прохода. `InputState`
+    /// и события последнего UI не меняются — это контракт egui `run_logic`.
+    pub(crate) fn update_window_input(&self, input: &egui::RawInput) {
+        self.ctx.input_mut(|i| {
+            i.raw.focused = input.focused;
+            i.raw.viewports.clone_from(&input.viewports);
+            for info in i.raw.viewports.values_mut() {
+                info.events.clear();
+            }
+        });
     }
 
     /// Обрабатывает пользовательское событие пробуждения.
@@ -407,6 +447,7 @@ impl<A: HostApp> Driver<A> {
         let _zone = prof_core::profile_scope!("background");
         self.stats.background_runs += 1;
         let mut ctl = WindowCtl::new(self.snapshot());
+        let input = self.window_input();
         let Some(app) = self.app.as_mut() else {
             return Vec::new();
         };
@@ -414,7 +455,7 @@ impl<A: HostApp> Driver<A> {
         let wake = &self.wake;
         wake.set_in_pass(true);
         let r = guarded(|| {
-            ctx.run_logic(&egui::RawInput::default(), |ctx| {
+            ctx.run_logic(&input, |ctx| {
                 app.background(ctx, &mut ctl);
             })
         });
@@ -631,6 +672,7 @@ impl<A: HostApp> Driver<A> {
     /// Выход: закрывает канал пробуждений, зовёт `on_exit`, возвращает приложение.
     pub fn exit(&mut self) -> Option<Box<A>> {
         self.wake.close();
+        drop(self.inbox.close());
         if let Some(app) = self.app.as_mut() {
             if let Err(msg) = guarded(|| app.on_exit()) {
                 tracing::error!(panic = %msg, "паника в on_exit");

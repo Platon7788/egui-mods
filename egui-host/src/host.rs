@@ -580,6 +580,7 @@ where
             st.focused = window.has_focus();
             st.maximized = window.is_maximized();
         }
+        self.sync_window_input();
 
         let cc = CreationContext {
             egui_ctx: &self.ctx,
@@ -1019,6 +1020,21 @@ where
         }
     }
 
+    /// Фоновой логике нужны свежие оконные сведения, даже если после
+    /// сворачивания не было UI. `take_egui_input` здесь не вызывается:
+    /// накопленные клавиши, текст и viewport events остаются следующему кадру.
+    fn sync_window_input(&mut self) {
+        let (Some(window), Some(state)) = (&self.window, &mut self.egui_state) else {
+            return;
+        };
+        let input = state.egui_input_mut();
+        let info = input.viewports.entry(ViewportId::ROOT).or_default();
+        egui_winit::update_viewport_info(info, &self.ctx, window, !self.viewport_inited);
+        input.focused = info.focused.unwrap_or(input.focused);
+        self.driver.state_mut().focused = input.focused;
+        self.driver.update_window_input(input);
+    }
+
     /// Перечитывает монитор окна и его частоту обновления. `force` — даже если
     /// монитор тот же (смена режима дисплея).
     fn sync_monitor(&mut self, force: bool) {
@@ -1450,6 +1466,9 @@ where
                 self.process_sys_events();
                 let now = Instant::now();
                 let _ = self.check_gpu_flags(now);
+                if self.driver.pacer_ref().is_not_painting() {
+                    self.sync_window_input();
+                }
                 let cmds = self.driver.on_wake(now);
                 self.apply(el, cmds);
             }
@@ -1552,6 +1571,9 @@ where
         let now = Instant::now();
         self.recheck_session(now);
         self.recover_on_data(now);
+        if self.driver.pacer_ref().is_not_painting() {
+            self.sync_window_input();
+        }
         let (next, cmds) = self.driver.about_to_wait(now);
         if self.driver.pacer_ref().is_not_painting() {
             // Запрошенная перерисовка не придёт: окно перестало рисовать.

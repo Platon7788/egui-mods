@@ -300,10 +300,17 @@ impl<M> std::error::Error for Closed<M> {}
 ///
 /// Несколько `send` подряд дают один `post` (слияние у отправителя); порядок
 /// сообщений сохраняется. После закрытия хоста `send` возвращает сообщение
-/// в `Err(Closed)`.
+/// в `Err(Closed)`. Закрытие/уничтожение приёмника освобождает недоставленное,
+/// даже если отправитель живёт дольше хоста. У очереди нет лимита payload:
+/// прикладной producer отвечает за backpressure до завершения хоста.
 pub struct Sender<M> {
     state: Arc<WakeState>,
-    queue: Arc<Mutex<VecDeque<M>>>,
+    queue: Arc<Mutex<MessageQueue<M>>>,
+}
+
+struct MessageQueue<M> {
+    messages: VecDeque<M>,
+    closed: bool,
 }
 
 impl<M> Clone for Sender<M> {
@@ -320,7 +327,7 @@ impl<M: Send> Sender<M> {
     /// Кладёт сообщение в очередь и будит цикл.
     ///
     /// После `close()` конкурентный `send` всё ещё может вернуть `Ok`, а
-    /// сообщение останется недоставленным; гарантированная доставка требует
+    /// сообщение останется недоставленным и будет освобождено; гарантированная доставка требует
     /// прикладного подтверждения. Транспорт может вызываться и после `close`:
     /// хост обязан игнорировать закрытый цикл.
     pub fn send(&self, msg: M) -> Result<(), Closed<M>> {
@@ -328,7 +335,15 @@ impl<M: Send> Sender<M> {
         if self.state.closed.load(Ordering::Acquire) {
             return Err(Closed(msg));
         }
-        lock(&self.queue).push_back(msg);
+        {
+            let mut queue = lock(&self.queue);
+            // Проверяем снова под тем же lock, что закрывает приёмник:
+            // отправитель, прошедший первый Acquire, не добавит orphan позже.
+            if queue.closed || self.state.closed.load(Ordering::Acquire) {
+                return Err(Closed(msg));
+            }
+            queue.messages.push_back(msg);
+        }
         // Release: `now` записан до `post`, `take` его увидит.
         self.state.now.store(true, Ordering::Release);
         self.state.post();
@@ -338,12 +353,15 @@ impl<M: Send> Sender<M> {
 
 /// Приёмная сторона очереди сообщений; живёт в цикле хоста.
 pub(crate) struct Inbox<M> {
-    queue: Arc<Mutex<VecDeque<M>>>,
+    queue: Arc<Mutex<MessageQueue<M>>>,
 }
 
 /// Создаёт пару отправитель/приёмник над общим состоянием.
 pub(crate) fn channel<M>(state: &Arc<WakeState>) -> (Sender<M>, Inbox<M>) {
-    let queue = Arc::new(Mutex::new(VecDeque::new()));
+    let queue = Arc::new(Mutex::new(MessageQueue {
+        messages: VecDeque::new(),
+        closed: false,
+    }));
     (
         Sender {
             state: Arc::clone(state),
@@ -356,9 +374,27 @@ pub(crate) fn channel<M>(state: &Arc<WakeState>) -> (Sender<M>, Inbox<M>) {
 impl<M> Inbox<M> {
     /// Забирает все накопленные сообщения в порядке отправки.
     pub(crate) fn drain(&self) -> VecDeque<M> {
-        std::mem::take(&mut *lock(&self.queue))
+        std::mem::take(&mut lock(&self.queue).messages)
+    }
+
+    /// Закрывает admission и возвращает недоставленное. Пользовательские
+    /// деструкторы выполняются вызывающим кодом уже вне mutex очереди.
+    pub(crate) fn close(&self) -> VecDeque<M> {
+        let mut queue = lock(&self.queue);
+        queue.closed = true;
+        std::mem::take(&mut queue.messages)
     }
 }
+
+impl<M> Drop for Inbox<M> {
+    fn drop(&mut self) {
+        drop(self.close());
+    }
+}
+
+#[cfg(test)]
+#[path = "h03_queue_ownership.rs"]
+mod h03_queue_ownership;
 
 struct PubInner<T> {
     value: Mutex<T>,

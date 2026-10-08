@@ -26,12 +26,14 @@ impl std::fmt::Debug for Canvas {
 }
 
 impl Canvas {
-    /// Decode a PNG and upload it as a repeating texture.
+    /// Декодировать PNG и загрузить повторяющуюся текстуру.
     ///
-    /// `name` must be unique per canvas (egui caches textures by name).
-    /// Returns a human-readable error when the bytes are not a valid PNG.
+    /// `name` — диагностическая метка, не ключ кэша: каждый вызов создаёт
+    /// отдельную текстуру. Размеры ограничены текущим backend max_texture_side
+    /// до декодирования пикселей; невалидный/слишком большой PNG возвращает Err.
     pub fn load(ctx: &Context, name: impl Into<String>, png: &[u8]) -> Result<Self, String> {
-        let image = decode_png(png)?;
+        let max_side = ctx.input(|input| input.max_texture_side);
+        let image = decode_png_limited(png, Some(max_side))?;
         let size = image.size;
         let texture = ctx.load_texture(name, image, TextureOptions::LINEAR_REPEAT);
         Ok(Self { texture, size })
@@ -52,8 +54,7 @@ impl Canvas {
         &self.texture
     }
 
-    /// Paint the canvas tiled over `rect` at 1:1 pixels: UVs grow with the
-    /// rect, so cells keep their size when the window is resized.
+    /// Нарисовать тайл в масштабе 1:1 физических пикселей, учитывая PPP Painter.
     pub fn paint(&self, painter: &Painter, rect: Rect) {
         self.paint_tinted(painter, rect, Color32::WHITE);
     }
@@ -61,27 +62,64 @@ impl Canvas {
     /// Same as [`Canvas::paint`], with a multiply tint (e.g. to fade the
     /// backdrop behind a dialog).
     pub fn paint_tinted(&self, painter: &Painter, rect: Rect, tint: Color32) {
-        if !rect.is_positive() {
+        let uv = self.uv_at_scale(rect, painter.pixels_per_point());
+        if !uv.is_positive() {
             return;
         }
-        let uv = self.uv(rect);
         painter.image(self.texture.id(), rect, uv, tint);
     }
 
-    /// UV rect for 1:1 tiling over `rect`.
+    /// UV для PPP=1: один texel на logical point (совместимый прежний путь).
+    /// Невалидный rect возвращает конечный пустой UV, без image admission.
     #[must_use]
     pub fn uv(&self, rect: Rect) -> Rect {
+        self.uv_at_scale(rect, 1.0)
+    }
+
+    /// UV для тайла 1:1 физических пикселей при заданном положительном PPP.
+    ///
+    /// Nonfinite rect/extent/scale, неположительные размеры и переполнение
+    /// scaled extent дают конечный пустой UV. Paint не публикует такую mesh.
+    #[must_use]
+    pub fn uv_at_scale(&self, rect: Rect, pixels_per_point: f32) -> Rect {
+        let extent = rect.size();
+        if !rect.is_finite()
+            || !extent.is_finite()
+            || !rect.is_positive()
+            || !pixels_per_point.is_finite()
+            || pixels_per_point <= 0.0
+        {
+            return Rect::ZERO;
+        }
+        let pixels = extent * pixels_per_point;
+        if !pixels.is_finite() {
+            return Rect::ZERO;
+        }
         let tw = self.size[0].max(1) as f32;
         let th = self.size[1].max(1) as f32;
-        Rect::from_min_max(pos2(0.0, 0.0), pos2(rect.width() / tw, rect.height() / th))
+        Rect::from_min_max(pos2(0.0, 0.0), pos2(pixels.x / tw, pixels.y / th))
     }
 }
 
 /// Decode a PNG into an egui image (RGBA8).
 pub fn decode_png(bytes: &[u8]) -> Result<ColorImage, String> {
-    let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+    decode_png_limited(bytes, None)
+}
+
+fn decode_png_limited(bytes: &[u8], max_side: Option<usize>) -> Result<ColorImage, String> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|e| format!("canvas: не распознан формат: {e}"))?;
+    if let Some(max_side) = max_side {
+        // PNG проверяет strict dimensions после IHDR, до выделения pixel
+        // buffer. Стандартный decoder max_alloc сохраняется; это не лимит
+        // суммы RGBA + ColorImage + GPU памяти и не обещание whole-process cap.
+        let max_side = u32::try_from(max_side).unwrap_or(u32::MAX);
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(max_side);
+        limits.max_image_height = Some(max_side);
+        reader.limits(limits);
+    }
     let image = reader
         .decode()
         .map_err(|e| format!("canvas: не декодируется: {e}"))?;

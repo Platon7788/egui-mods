@@ -12,6 +12,7 @@ publish.workspace      = true
 [dependencies]
 egui.workspace = true
 egui-theme = { path = "../egui-theme", default-features = false }
+egui-mods-core = { path = "../../egui-mods-core", optional = true }
 
 # Паки тем — по фиче на пак.
 # `default-features = false`: байты канвасов паков включает фича `canvas`.
@@ -63,9 +64,10 @@ dock = ["dep:egui-dock-lite", "tabs", "window"]
 widgets = ["hex", "listing", "graph", "vtable", "tabs", "window", "prof", "modal", "dock"]
 
 # Безрамочное окно приложения: заголовок с перетаскиванием и кнопками.
-chrome = []
+chrome = ["dep:egui-mods-core"]
 
 [dev-dependencies]
+egui-test-rig = { path = "../../egui-test-rig" }
 # Контраст кнопок модалки в тестах моста `modal`.
 egui-mods-core = { path = "../../egui-mods-core" }
 eframe = { version = "0.36.2", default-features = false, features = ["glow", "default_fonts"] }

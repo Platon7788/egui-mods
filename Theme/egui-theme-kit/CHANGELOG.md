@@ -2,6 +2,30 @@
 
 ## Не выпущено
 
+### Canvas и единый Close mapping (2026-10-08)
+
+- Canvas paint использует физический PPP, не публикует nonfinite geometry;
+  oversized PNG отказывает до pixel decoding/upload. `uv` остаётся PPP=1,
+  новый `uv_at_scale` задаёт масштаб явно.
+- Tabs/Window/Modal Close теперь следует `ThemePalette::danger`, как Listing
+  и TitleBar; вложенные Dock/Prof получают тот же mapping. Это намеренное
+  изменение цвета крестиков прежних пресетов, API theme overrides сохраняется.
+
+### Chrome: геометрия и accessibility (T01, 2026-10-08)
+
+- Публичная высота `TitleBar` нормализуется при построении и отрисовке:
+  диапазон 16..=4096 точек, NaN/±∞ заменяются стандартными 32.
+- Цвет Close и его hover-фона берётся из `ThemePalette::danger`.
+  Потеря native focus не активирует сфокусированную кнопку через Enter/Space;
+  pointer click и независимый AccessKit Click сохраняются.
+- Общий фильтр core не подтверждает modified/repeat Enter/Space и не
+  потребляет эти события у других обработчиков.
+- Кнопки окна имеют роль Button, доступные имена и hover-подсказки.
+  Новое поле `TitleBar::labels` позволяет локализовать действия; стандартные
+  `Cow`-строки статические и не добавляют аллокаций.
+- Shared sanitize подключён обычной зависимостью только для фичи `chrome`;
+  headless проверки используют dev-only `egui-test-rig`.
+
 ### Палитра шкал таблицы и дерева (2026-10-07)
 
 - `table_theme`: fill из accent, track из well, filled text через contrast_ink,

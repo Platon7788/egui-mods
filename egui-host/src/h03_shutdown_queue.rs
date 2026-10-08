@@ -1,0 +1,59 @@
+// Подключить cfg(test) child-module в driver.rs после H01 review.
+use super::*;
+use crate::wake::channel;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+struct Payload(Arc<AtomicUsize>);
+impl Drop for Payload {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+#[derive(Default)]
+struct App {
+    delivered: usize,
+}
+impl HostApp for App {
+    type Msg = Payload;
+    fn ui(&mut self, _: &mut egui::Ui, _: &mut Frame) {}
+    fn on_message(&mut self, _: Payload, _: &mut WindowCtl) {
+        self.delivered += 1;
+    }
+}
+#[test]
+fn normal_exit_releases_undelivered_payloads_with_external_sender_alive() {
+    let wake = WakeState::new(Arc::new(|| {}));
+    let (sender, inbox) = channel(&wake);
+    let mut d = Driver::new(
+        egui::Context::default(),
+        wake,
+        inbox,
+        &PacingConfig::default(),
+    );
+    d.set_app(Box::<App>::default(), Instant::now());
+    let drops = Arc::new(AtomicUsize::new(0));
+    for _ in 0..100 {
+        assert!(sender.send(Payload(drops.clone())).is_ok());
+    }
+    assert_eq!(drops.load(Ordering::SeqCst), 0);
+    let app = d.exit().unwrap();
+    assert_eq!(
+        app.delivered, 0,
+        "shutdown does not invoke undelivered callbacks"
+    );
+    assert_eq!(
+        drops.load(Ordering::SeqCst),
+        100,
+        "external Sender cannot retain orphan payloads"
+    );
+    let rejected = sender.send(Payload(drops.clone()));
+    assert!(rejected.is_err(), "admission remains closed");
+    assert_eq!(
+        drops.load(Ordering::SeqCst),
+        100,
+        "Closed returns caller ownership"
+    );
+    drop(rejected);
+    assert_eq!(drops.load(Ordering::SeqCst), 101);
+    assert!(d.exit().is_none(), "idempotent exit");
+}

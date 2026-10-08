@@ -122,7 +122,10 @@ impl Default for ChromeConfig {
 /// Темп кадров.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PacingConfig {
-    /// Интервал кадров в фоне.
+    /// Интервал кадров в фоне. Если прибавление пола к последнему кадру
+    /// не представимо как `Instant` (например, `Duration::MAX`), фоновые
+    /// кадры после него не планируются; это не превращается в ранний retry.
+    /// Отложенный абсолютный срок сохраняется для возврата обычного пола.
     pub background_interval: Duration,
 }
 

@@ -185,6 +185,7 @@ pub fn tab_theme(p: &ThemePalette) -> egui_tabs::TabTheme {
     t.separator = p.hair.to_color32();
     t.text = p.ink.to_color32();
     t.text_muted = p.muted.to_color32();
+    t.close = p.danger.to_color32();
     t.accent = p.accent.to_color32();
     t.dot_active = p.ok.to_color32();
     t.dot_inactive = p.muted.to_color32();
@@ -248,8 +249,7 @@ pub fn tab_theme(p: &ThemePalette) -> egui_tabs::TabTheme {
 /// разделитель и рамка — `hair`, текст — `ink`, стрелка сворачивания —
 /// `ink_dim` (hover — `ok`), «во весь экран» — `ink_dim` (hover — `accent`),
 /// кольцо фокуса — `selection_ink`, штриховка ресайза — `muted` (hover —
-/// `accent`). Крестик остаётся единым для workspace `rgb(220, 90, 90)`
-/// (как в `egui-tabs`), тень — по светлоте темы.
+/// `accent`). Крестик — `danger`, тень — по светлоте темы.
 #[must_use]
 pub fn window_theme(p: &ThemePalette) -> egui_window::WindowTheme {
     let mut t = egui_window::WindowTheme::DEFAULT;
@@ -258,6 +258,7 @@ pub fn window_theme(p: &ThemePalette) -> egui_window::WindowTheme {
     t.title_separator = Some(p.hair.to_color32());
     t.border = Some(p.hair.to_color32());
     t.text = Some(p.ink.to_color32());
+    t.close = p.danger.to_color32();
     // Внутренняя рабочая область следует палитре, как остальные поверхности.
     t.body_frame_fill = Some(p.well.to_color32());
     t.body_frame_stroke = Some(egui::Stroke::new(1.0, p.hair.to_color32()));
@@ -295,6 +296,7 @@ pub fn modal_theme(p: &ThemePalette) -> egui_modal::ModalTheme {
     t.card_stroke = egui::Stroke::new(1.0, p.hair.to_color32());
     t.separator = p.hair.to_color32();
     t.title_color = p.ink.to_color32();
+    t.close = p.danger.to_color32();
     t.default_fill = p.surface.to_color32();
     t.default_ink = p.ink_dim.to_color32();
     t.primary = p.cta.to_color32();
@@ -751,7 +753,7 @@ mod tests {
             assert_ne!(t.body_bg, t.title_bg, "заголовок отличим от тела");
             // Текст заголовка читается на своём фоне (WCAG AA).
             assert!(egui_theme::contrast_ratio(p.ink, p.well) >= 4.5);
-            assert_eq!(t.close, egui::Color32::from_rgb(220, 90, 90));
+            assert_eq!(t.close, p.danger.to_color32());
         });
     }
 

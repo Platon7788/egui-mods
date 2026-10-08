@@ -31,9 +31,15 @@ chrome live in [`egui-theme-kit`](../egui-theme-kit).
 - `compact_spacing(&mut Style)` — the packs' dense spacing, opt-in.
 - `contrast_ratio`, `readable_on`, `mix` — color utilities.
 - `Canvas` (feature `canvas`, on by default) — decode a pack's PNG backdrop
-  and paint it 1:1 with `LINEAR_REPEAT`: `Canvas::load`, `Canvas::from_pack`
+  and paint it at one physical pixel per texel with `LINEAR_REPEAT`, including
+  non-unit pixels-per-point: `Canvas::load`, `Canvas::from_pack`
   (`None` when the pack ships no canvas), `paint`, `paint_tinted`, `uv`,
-  `size`, `texture`; plus `canvas::decode_png`.
+  `uv_at_scale`, `size`, `texture`; plus `canvas::decode_png`.
+  `uv` retains the PPP=1 logical-point calculation; `uv_at_scale` accepts PPP
+  explicitly. Invalid geometry or scaled extents return empty UV and are not
+  painted. Loading rejects dimensions above the current backend texture limit
+  before decoding pixels. Decoder limits do not cap combined CPU/GPU memory;
+  texture names are diagnostic labels rather than cache keys.
 
 ```rust
 let pack = &egui_theme_night_rider::PACK;

@@ -15,6 +15,7 @@ use egui::{
 };
 
 use crate::ctl::{Frame, ResizeDir};
+use egui_mods_core::sanitize::{clamp_or, non_negative_or};
 
 /// Насколько приглушён значок кнопки в покое относительно `fg`.
 const REST_DIM: f32 = 0.7;
@@ -47,6 +48,45 @@ pub struct ChromeStyle {
 }
 
 impl ChromeStyle {
+    /// Максимальный публичный размер, точки; фактические зоны дополнительно
+    /// ограничиваются полосой/окном. Ноль отключает соответствующий размер.
+    pub const MAX_SIZE: f32 = 4096.0;
+    /// Максимальное время перехода наведения, секунды.
+    pub const MAX_HOVER_FADE: f32 = 10.0;
+    /// Максимальное увеличение значка при наведении.
+    pub const MAX_HOVER_ZOOM: f32 = 16.0;
+
+    /// Возвращает конечные ограниченные числа, сохраняя цвета и обычные
+    /// значения. NaN/бесконечность заменяются штатными defaults.
+    #[must_use]
+    pub fn normalized(&self) -> Self {
+        let defaults = Self::default();
+        let mut style = self.clone();
+        style.height = clamp_or(style.height, 0.0, Self::MAX_SIZE, defaults.height);
+        style.button_width = clamp_or(
+            style.button_width,
+            0.0,
+            Self::MAX_SIZE,
+            defaults.button_width,
+        );
+        style.hover_fade = clamp_or(
+            style.hover_fade,
+            0.0,
+            Self::MAX_HOVER_FADE,
+            defaults.hover_fade,
+        );
+        style.edge = clamp_or(style.edge, 0.0, Self::MAX_SIZE, defaults.edge);
+        style.corner = clamp_or(style.corner, 0.0, Self::MAX_SIZE, defaults.corner);
+        style.icon_radius = clamp_or(style.icon_radius, 0.0, Self::MAX_SIZE, defaults.icon_radius);
+        style.hover_zoom = clamp_or(
+            style.hover_zoom,
+            0.0,
+            Self::MAX_HOVER_ZOOM,
+            defaults.hover_zoom,
+        );
+        style
+    }
+
     /// Стиль из визуала egui: фон — `panel_fill`, текст и подсветка — цвета
     /// текста, «закрыть» — `error_fg_color`. Размеры по умолчанию: высота 28,
     /// кнопка 46, переход 0.08 с, край 6, угол 14, значок 6, подъём 1.20.
@@ -122,14 +162,23 @@ enum WinButton {
 /// Если заголовок кладут в `Panel::top`, контейнеру нужен `Frame::NONE`:
 /// отступы рамки по умолчанию дают двухцветный край вокруг полосы.
 pub fn title_bar(ui: &mut Ui, frame: &mut Frame, bar: &TitleBar<'_>) -> Response {
-    let style = bar.style;
-    let size = vec2(ui.available_width(), style.height);
+    let normalized = bar.style.normalized();
+    let style = &normalized;
+    let bar = TitleBar { style, ..*bar };
+    let width = non_negative_or(
+        ui.available_width(),
+        non_negative_or(ui.clip_rect().width(), 0.0),
+    );
+    let height = style
+        .height
+        .min(non_negative_or(ui.available_height(), style.height));
+    let size = vec2(width, height);
     let (strip, strip_resp) = ui.allocate_exact_size(size, Sense::hover());
     let painter = ui.painter_at(strip);
     painter.rect_filled(strip, CornerRadius::ZERO, style.bg);
 
     // Кнопки справа налево: закрыть, развернуть, свернуть.
-    let bw = style.button_width;
+    let bw = style.button_width.min(width / 3.0);
     let button_rect = |i: f32| {
         Rect::from_min_max(
             pos2(strip.right() - bw * (i + 1.0), strip.top()),
@@ -182,7 +231,7 @@ pub fn title_bar(ui: &mut Ui, frame: &mut Frame, bar: &TitleBar<'_>) -> Response
         }
     }
 
-    paint_title(&painter, drag_rect, bar);
+    paint_title(&painter, drag_rect, &bar);
     strip_resp
 }
 
@@ -191,7 +240,7 @@ fn paint_title(painter: &Painter, area: Rect, bar: &TitleBar<'_>) {
     let style = bar.style;
     let mut x = area.left() + 10.0;
     if let Some(tex) = bar.icon {
-        let side = (style.height * 0.6).round();
+        let side = (style.height.min(area.height()).max(0.0) * 0.6).round();
         let r = Rect::from_min_size(pos2(x, area.center().y - side / 2.0), Vec2::splat(side));
         painter.image(
             tex.id(),
@@ -225,7 +274,8 @@ fn window_button(
     kind: WinButton,
     style: &ChromeStyle,
 ) -> Response {
-    let resp = ui.interact(rect, id, Sense::click());
+    let mut resp = ui.interact(rect, id, Sense::click());
+    egui_mods_core::input::filter_button_activation(ui, &mut resp);
     // animate_bool_with_time сама просит перерисовку, пока значение движется.
     let t = ui
         .ctx()
@@ -235,7 +285,9 @@ fn window_button(
 
     // Наведение: значок приподнимается и светлеет; «закрыть» уходит в цвет
     // опасности вместо красной плашки.
-    let r = style.icon_radius * (1.0 + (style.hover_zoom - 1.0) * t);
+    let limit = (rect.width().min(rect.height()) * 0.5 - 2.0).max(0.0);
+    let base = style.icon_radius.min(limit / style.hover_zoom.max(1.0));
+    let r = base * (1.0 + (style.hover_zoom - 1.0) * t);
     let is_close = kind == WinButton::Close;
     let rest = style.fg.gamma_multiply(REST_DIM);
     let hot = if is_close {
@@ -308,18 +360,44 @@ fn draw_minimize(p: &Painter, c: Pos2, r: f32, stroke: Stroke) {
 /// перекрывают кнопку «закрыть»: нажатие там меняет размер, а не закрывает
 /// (так же в E-NxT и в нативных окнах Windows).
 pub fn resize_zones(ui: &mut Ui, frame: &mut Frame, window_rect: Rect, style: &ChromeStyle) {
-    if frame.maximized() {
+    if frame.maximized()
+        || !ui.is_enabled()
+        || !ui.input(|i| i.focused)
+        || !window_rect.is_finite()
+        || !window_rect.size().is_finite()
+        || window_rect.width() <= 0.0
+        || window_rect.height() <= 0.0
+    {
         return;
     }
+    let mut style = style.normalized();
+    let half = window_rect.width().min(window_rect.height()) * 0.5;
+    style.edge = style.edge.min(half);
+    style.corner = style.corner.min(half);
     let ctx = ui.ctx().clone();
-    let Some(pointer) = ctx.pointer_latest_pos() else {
+    let hover = ctx.pointer_latest_pos();
+    if let Some(dir) = hover.and_then(|p| hit_zone(window_rect, p, style.edge, style.corner)) {
+        ctx.set_cursor_icon(cursor_for(dir));
+    }
+    // Начало native resize принадлежит позиции primary press, а не более
+    // позднему свободному hover в той же пачке ввода.
+    let press = ctx.input(|i| {
+        i.events.iter().find_map(|event| match event {
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                ..
+            } => Some(*pos),
+            _ => None,
+        })
+    });
+    let Some(pointer) = press.or(hover) else {
         return;
     };
     let Some(dir) = hit_zone(window_rect, pointer, style.edge, style.corner) else {
         return;
     };
-    ctx.set_cursor_icon(cursor_for(dir));
-
     let hit = zone_rect(window_rect, dir, style.edge, style.corner);
     let resp = Area::new(Id::new("egui_host_resize_zone"))
         .order(Order::Foreground)
@@ -329,7 +407,12 @@ pub fn resize_zones(ui: &mut Ui, frame: &mut Frame, window_rect: Rect, style: &C
         .fade_in(false)
         .show(&ctx, |ui| ui.allocate_rect(hit, Sense::drag()))
         .inner;
-    if resp.is_pointer_button_down_on() && ctx.input(|i| i.pointer.primary_pressed()) {
+    // egui вычисляет response ownership по конечному interact_pos. Native
+    // press мог уже уехать внутрь окна; проверяем слой в исходной точке,
+    // сохраняя запрет modal/накрывающего Foreground UI.
+    let owns_press = press.is_some_and(|p| ctx.layer_id_at(p) == Some(resp.layer_id))
+        && ctx.memory(|m| m.allows_interaction(resp.layer_id));
+    if owns_press && ctx.input(|i| i.pointer.primary_pressed() && i.pointer.primary_down()) {
         frame.begin_resize(dir);
     }
 }
@@ -401,6 +484,10 @@ fn cursor_for(dir: ResizeDir) -> CursorIcon {
         ResizeDir::SouthWest => CursorIcon::ResizeSouthWest,
     }
 }
+
+#[cfg(test)]
+#[path = "h04_chrome_input.rs"]
+mod h04_chrome_input;
 
 #[cfg(test)]
 mod tests {

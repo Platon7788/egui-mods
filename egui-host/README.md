@@ -530,6 +530,48 @@ $p = Get-Process <exe>; $a = $p.CPU; Start-Sleep 10; $p.Refresh(); "{0:N2}% CPU"
 - Ручные проверки (Win+L, выключение дисплея, RDP, `--transparent` на WARP)
   требуют живого окна.
 
+## Window metadata in background logic
+
+`background` and empty repaint-gate rearming receive current native window
+metadata (`raw.focused` and viewport info), including changes since the last
+UI frame. Pending keyboard, text and viewport events stay with the backend
+for the next UI frame. As defined by egui `run_logic`, other `InputState`
+values and editor state still describe the last UI pass; use `raw.focused`
+or `WindowCtl::focused()` for current native focus during background work.
+The testing Harness starts focused and reproduces focus loss and same-size
+restore in both `Frame` and the next UI input. These headless checks do not
+replace native DPI, IME, RDP or session-restoration tests.
+
+## Numeric and shutdown boundaries
+
+An unrepresentable background frame floor, such as `Duration::MAX`, parks
+future painting after the last frame. It never becomes an immediate retry.
+An absolute deferred deadline remains available when focus restores a
+representable floor. Background application deadlines remain separate.
+
+Closing or dropping the message receiver releases accepted but undelivered
+payloads even if external `Sender` clones survive. Concurrent delivery at
+shutdown still requires application acknowledgements; a rejected send
+returns ownership in `Closed<M>`. The live queue has no payload cap or
+backpressure policy: producers must bound outstanding work themselves.
+
+`ChromeStyle::normalized()` keeps ordinary values and colors; nonfinite
+values use defaults, negative values become zero. Sizes are capped at 4096
+points, hover fade at 10 seconds and hover zoom at 16. Drawing additionally
+fits system buttons, icons and resize zones to their available geometry.
+Resize uses the initiating primary press position; cursor hover uses the
+latest position separately.
+System buttons retain logical focus across native blur but ignore the
+unfocused Enter/Space fake click; independent pointer and AccessKit clicks
+remain valid.
+Modified or repeated Enter/Space does not activate the focused button;
+these input events remain available to other handlers.
+
+The [H01–H04 modernization report](docs/MODERNIZATION-2026-10-08.md)
+records compiled RED/GREEN and restored-stub evidence. Its idle/wake checks
+use virtual time and logical counters, and do not claim CPU/RSS measurements
+or native DPI/IME certification.
+
 ## Не цели
 
 - Не кроссплатформенный хост: только Windows.

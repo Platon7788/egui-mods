@@ -1,0 +1,68 @@
+// Подключить cfg(test) child-module в pacing.rs после разрешения root.
+use super::*;
+
+fn huge_background() -> (Pacer, Instant) {
+    let mut p = Pacer::new(&PacingConfig {
+        background_interval: Duration::MAX,
+    });
+    let now = Instant::now();
+    p.begin_paint(now);
+    p.set_focused(false, now);
+    (p, now)
+}
+
+#[test]
+fn unrepresentable_background_floor_does_not_panic_or_schedule_early_paint() {
+    let (mut p, now) = huge_background();
+    p.request(Duration::ZERO, now);
+    assert_eq!(p.deadline(), None);
+    assert!(!p.take_due(now + Duration::from_secs(3600)));
+    p.set_focused(true, now);
+    p.request(Duration::ZERO, now);
+    assert_eq!(p.deadline(), now.checked_add(p.floor()));
+}
+
+#[test]
+fn unchanged_retiming_respects_unrepresentable_background_floor() {
+    let mut p = Pacer::new(&PacingConfig {
+        background_interval: Duration::MAX,
+    });
+    let now = Instant::now();
+    p.begin_paint(now);
+    p.request(Duration::ZERO, now);
+    p.set_focused(false, now);
+    p.note_unchanged();
+    assert_eq!(p.deadline(), None);
+    assert!(!p.take_due(now + Duration::from_secs(3600)));
+}
+
+#[test]
+fn deferred_deadline_cannot_bypass_huge_floor_and_survives_focus_return() {
+    let (mut p, now) = huge_background();
+    let original = now + Duration::from_secs(1);
+    p.request_deadline(original);
+    assert_eq!(
+        p.deadline(),
+        None,
+        "no representable eligible background frame"
+    );
+    assert!(!p.take_due(original));
+    p.set_focused(true, original);
+    assert_eq!(p.deadline(), Some(original));
+    assert!(p.take_due(original));
+    assert!(!p.take_due(original));
+}
+
+#[test]
+fn already_requested_frame_does_not_escape_huge_floor_on_focus_loss() {
+    let mut p = Pacer::new(&PacingConfig {
+        background_interval: Duration::MAX,
+    });
+    let now = Instant::now();
+    p.begin_paint(now);
+    p.request(Duration::ZERO, now);
+    assert!(p.deadline().is_some());
+    p.set_focused(false, now);
+    assert_eq!(p.deadline(), None);
+    assert!(!p.take_due(now + Duration::from_secs(3600)));
+}
