@@ -114,6 +114,10 @@ impl DropZone {
     /// Часть `rect` со стороны зоны долей `frac` (центр — весь `rect`).
     #[must_use]
     pub fn part_of(self, rect: Rect, frac: f32) -> Rect {
+        if !rect.is_finite() || !rect.is_positive() {
+            return Rect::NOTHING;
+        }
+        let frac = egui_mods_core::sanitize::clamp_or(frac, 0.0, 1.0, 0.5);
         let (w, h) = (rect.width() * frac, rect.height() * frac);
         match self {
             Self::Center => rect,
@@ -360,8 +364,10 @@ impl DockEvents {
     }
 
     /// Раскладка изменилась (перенос, сплит, вынос, закрытие, перестановка
-    /// вкладок, конец перетаскивания разделителя, разворот) — повод
+    /// вкладок, активная вкладка, изменение разделителя, разворот) — повод
     /// сохранить [`crate::DockState::layout`].
+    /// Для разделителя сигнал выдаётся один раз при завершении или отмене
+    /// изменённого жеста; геометрия обновляется уже в промежуточных кадрах.
     #[must_use]
     pub fn layout_changed(&self) -> bool {
         self.layout_changed
@@ -375,8 +381,7 @@ impl DockEvents {
 
     pub(crate) fn push(&mut self, e: DockEvent) {
         match e {
-            DockEvent::Activated(_) | DockEvent::AddRequested(_) | DockEvent::CloseRequested(_) => {
-            }
+            DockEvent::AddRequested(_) | DockEvent::CloseRequested(_) => {}
             _ => self.layout_changed = true,
         }
         self.list.push(e);

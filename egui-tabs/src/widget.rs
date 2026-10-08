@@ -21,6 +21,9 @@
 //! Превью содержимого — в `preview_impl`.
 
 mod preview_impl;
+#[cfg(test)]
+#[path = "t02_contracts.rs"]
+mod t02_contracts;
 
 use egui::{
     Color32, CornerRadius, EventFilter, Id, Key, Modifiers, PointerButton, Pos2, Rect, Sense,
@@ -78,6 +81,9 @@ pub struct TabControl<T: TabItem> {
 
     /// Подпись конфигурации, по которой измерены ширины.
     width_sig: u64,
+    /// Immutable Arc-данные шрифтов и цепочки fallback. Не сравниваем
+    /// байты TTF на каждом кадре: смена Arc или family инвалидирует ширины.
+    font_definitions: Option<egui::FontDefinitions>,
     /// Вертикальный центр глифов эталона `"Xg"` шрифта заголовка — одна
     /// базовая линия для всех вкладок.
     title_dy: f32,
@@ -266,6 +272,7 @@ impl<T: TabItem> TabControl<T> {
             mru: Vec::with_capacity(8),
             mru_cycle: None,
             width_sig: 0,
+            font_definitions: None,
             title_dy: 0.0,
             scroll: 0.0,
             scroll_target: 0.0,
@@ -446,6 +453,17 @@ impl<T: TabItem> TabControl<T> {
         self.open_context_menu = false;
         self.pv.reset();
     }
+    /// Забрать все данные в порядке хранения без вызовов методов `TabItem`.
+    /// Лента остаётся пустой; конфигурация, тема и монотонные id сохраняются.
+    pub fn take_all_items(&mut self) -> Vec<T> {
+        let entries = std::mem::take(&mut self.entries);
+        self.clear();
+        self.hits.clear();
+        self.region = Rect::NOTHING;
+        self.focus_pending = false;
+        self.confirm_title_snapshot.clear();
+        entries.into_iter().map(|e| e.item).collect()
+    }
     /// Задать активную вкладку (без события). Вкладка прокручивается в
     /// видимую область на ближайшем кадре.
     pub fn set_active(&mut self, id: TabId) {
@@ -610,6 +628,13 @@ impl<T: TabItem> TabControl<T> {
     /// [`Self::show_with_content`]; при ручной отрисовке тела превью
     /// подключается через [`Self::preview_ui`].
     pub fn show(&mut self, ui: &mut Ui) -> TabResponse {
+        self.show_with_shortcut_owner(ui, true)
+    }
+
+    /// Показать ленту с явно назначенным владельцем клавиш.
+    /// `false` запрещает клавиатурные действия этой ленты даже при её
+    /// прежнем фокусе: контейнер может передать ввод другой группе.
+    pub fn show_with_shortcut_owner(&mut self, ui: &mut Ui, owns_shortcuts: bool) -> TabResponse {
         let g = Geo::from_config(&self.config);
         let theme = self.theme.clone();
         let base_id = ui.make_persistent_id(&self.id_salt);
@@ -716,6 +741,57 @@ impl<T: TabItem> TabControl<T> {
         self.scroll = finite_or(self.scroll, 0.0);
         self.scroll_target = finite_or(self.scroll_target, self.scroll);
 
+        let primary_release = ui.input(|input| {
+            input.events.iter().find_map(|event| match event {
+                egui::Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: false,
+                    ..
+                } => Some(*pos),
+                _ => None,
+            })
+        });
+        let drag_enabled = self.config.drag_reorder
+            && !in_preview
+            && ui.is_enabled()
+            && ui.input(|input| input.raw.focused)
+            && ctx.memory(|memory| memory.is_above_modal_layer(ui.layer_id()));
+        // egui 0.36 снимает owner при release любой кнопки. Продолжаем
+        // только прежний owned Primary-жест, без захвата чужого owner.
+        if self.drag.is_some()
+            && drag_enabled
+            && primary_release.is_none()
+            && ctx.dragged_id().is_none()
+            && ctx.drag_stopped_id() == Some(strip.id)
+            && ui.input(|input| {
+                input.pointer.primary_down()
+                    && input.events.iter().any(|event| {
+                        matches!(event,
+                        egui::Event::PointerButton { button, pressed: false, .. }
+                        if *button != PointerButton::Primary)
+                    })
+            })
+        {
+            ctx.set_dragged_id(strip.id);
+        }
+        let owns_drag = ctx.dragged_id() == Some(strip.id)
+            || (ctx.dragged_id().is_none()
+                && primary_release.is_some()
+                && ctx.drag_stopped_id() == Some(strip.id));
+        let alive = self.drag.is_none_or(|drag| {
+            self.entry(drag.id)
+                .is_some_and(|entry| !entry.f.pinned && !entry.f.closing)
+        });
+        if !drag_enabled || !alive || (self.drag.is_some() && !owns_drag) {
+            if self.drag.is_some() && ctx.dragged_id() == Some(strip.id) {
+                // Снимаем также potential owner, чтобы удерживаемая кнопка
+                // не приняла отменённый жест заново на следующем кадре.
+                ctx.stop_dragging();
+            }
+            self.cancel_drag();
+        }
+
         // Колесо над лентой: съедаем дельту, только если реально
         // прокрутили, — иначе её получит родительский ScrollArea.
         if max_scroll > 0.0 && ui.rect_contains_pointer(strip_rect) {
@@ -736,13 +812,16 @@ impl<T: TabItem> TabControl<T> {
                 (1.0, region.right(), "›", "scroll_right"),
             ] {
                 let r = Rect::from_min_size(Pos2::new(x0 + 2.0, top + 2.0), Vec2::splat(btn_size));
-                let resp = ui.interact(r, base_id.with(key), Sense::click());
+                let resp = ui.interact(r, base_id.with(key), Sense::click_and_drag());
                 if resp.clicked() {
                     self.scroll_target += dir * region.width() * 0.5;
                 }
                 if resp.is_pointer_button_down_on() {
-                    self.scroll_target += dir * speed * dt;
-                    ctx.request_repaint();
+                    let next = (self.scroll_target + dir * speed * dt).clamp(0.0, max_scroll);
+                    if self.scroll_target != next {
+                        self.scroll_target = next;
+                        ctx.request_repaint();
+                    }
                 }
                 let bg = if resp.hovered() {
                     theme.tab_bg_hover
@@ -755,6 +834,8 @@ impl<T: TabItem> TabControl<T> {
         // Автоскролл у краёв при перетаскивании.
         if let Some(d) = self.drag
             && d.active
+            && primary_release.is_none()
+            && ui.input(|input| input.pointer.primary_down())
             && let Some(p) = ui.input(|i| i.pointer.interact_pos())
         {
             let left_t =
@@ -764,9 +845,12 @@ impl<T: TabItem> TabControl<T> {
             let v = (right_t - left_t) * AUTOSCROLL_SPEED * dt;
             if v != 0.0 && max_scroll > 0.0 {
                 // Автоскролл без сглаживания — курсор ведёт напрямую.
-                self.scroll_target = (self.scroll_target + v).clamp(0.0, max_scroll);
-                self.scroll = self.scroll_target;
-                ctx.request_repaint();
+                let next = (self.scroll_target + v).clamp(0.0, max_scroll);
+                if self.scroll_target != next || self.scroll != next {
+                    self.scroll_target = next;
+                    self.scroll = next;
+                    ctx.request_repaint();
+                }
             }
         }
         // «Прокрутить к вкладке».
@@ -863,10 +947,12 @@ impl<T: TabItem> TabControl<T> {
         // если курсор ушёл за её пределы, и заканчивается отпусканием где
         // угодно. Вкладка едет за курсором, соседи плавно расступаются;
         // `Reordered` — один раз, при отпускании.
-        if !self.config.drag_reorder || in_preview {
-            self.drag = None;
-        } else if strip.drag_started_by(PointerButton::Primary)
-            && let Some(o) = ui.input(|i| i.pointer.press_origin())
+        if drag_enabled
+            && alive
+            && self.drag.is_none()
+            && strip.drag_started_by(PointerButton::Primary)
+            && ctx.dragged_id() == Some(strip.id)
+            && let Some(o) = ui.input(|input| input.pointer.press_origin())
             && let Some(i) = self.top_hit_at(o, g.skew)
             && !self.hits[i].pinned
             && !self.close_hit(i, o)
@@ -878,30 +964,41 @@ impl<T: TabItem> TabControl<T> {
                 active: false,
             });
         }
-        if let Some(mut d) = self.drag {
-            let alive = self
-                .entry(d.id)
-                .is_some_and(|e| !e.f.pinned && !e.f.closing);
-            let released = strip.drag_stopped() || !ui.input(|i| i.pointer.primary_down());
-            let ptr = ui.input(|i| i.pointer.interact_pos());
-            if let Some(p) = ptr
-                && (p.x - d.origin_x).abs() > g.drag_threshold
+        if let Some(mut drag) = self.drag {
+            let released = primary_release.is_some();
+            let position =
+                primary_release.or_else(|| ui.input(|input| input.pointer.interact_pos()));
+            if !released && (!ui.input(|input| input.pointer.primary_down()) || position.is_none())
             {
-                d.active = true;
-            }
-            if alive
-                && d.active
-                && let Some(p) = ptr
-            {
-                let k = self.apply_live_drag(&ctx, base_id, d, p.x - d.origin_x, region);
-                if released {
-                    want_reorder = Some((d.id, k));
-                } else {
-                    ctx.request_repaint();
+                if ctx.dragged_id() == Some(strip.id) {
+                    ctx.stop_dragging();
                 }
+                self.cancel_drag();
+            } else {
+                if let Some(position) = position
+                    && (position.x - drag.origin_x).abs() > g.drag_threshold
+                {
+                    drag.active = true;
+                }
+                if drag.active
+                    && let Some(position) = position
+                {
+                    let slot = self.apply_live_drag(
+                        &ctx,
+                        base_id,
+                        drag,
+                        position.x - drag.origin_x,
+                        region,
+                    );
+                    if released {
+                        want_reorder = Some((drag.id, slot));
+                    }
+                    // animate_* запрашивают кадры до затухания; новый input
+                    // будит host сам. Неподвижный held drag не имеет таймера.
+                }
+                self.drag = (!released).then_some(drag);
+                out.dragging = self.drag.filter(|drag| drag.active).map(|drag| drag.id);
             }
-            self.drag = (alive && !released).then_some(d);
-            out.dragging = self.drag.filter(|d| d.active).map(|d| d.id);
         }
 
         // (6) Клавиатура.
@@ -909,7 +1006,12 @@ impl<T: TabItem> TabControl<T> {
         out.focused = focused;
         let kb =
             focused || (!in_preview && self.config.keyboard_shortcuts && !ctx.text_edit_focused());
-        if kb {
+        if kb
+            && owns_shortcuts
+            && ui.is_enabled()
+            && ui.input(|i| i.raw.focused)
+            && ctx.memory(|m| m.is_above_modal_layer(ui.layer_id()))
+        {
             self.handle_keys(ui, focused, &mut out, &mut want_activate, &mut want_close);
         }
 
@@ -1146,7 +1248,23 @@ impl<T: TabItem> TabControl<T> {
             probe_w.to_bits(),
             u32::from(self.config.closable),
         ]);
-        let force = wsig != self.width_sig;
+        let fonts_changed = painter.fonts_mut(|fonts| {
+            let definitions = fonts.definitions();
+            let unchanged = self.font_definitions.as_ref().is_some_and(|previous| {
+                previous.families == definitions.families
+                    && previous.font_data.len() == definitions.font_data.len()
+                    && previous
+                        .font_data
+                        .iter()
+                        .zip(&definitions.font_data)
+                        .all(|((ak, av), (bk, bv))| ak == bk && std::sync::Arc::ptr_eq(av, bv))
+            });
+            if !unchanged {
+                self.font_definitions = Some(definitions.clone());
+            }
+            !unchanged
+        });
+        let force = fonts_changed || wsig != self.width_sig;
         if force {
             self.width_sig = wsig;
             self.title_dy = ink_center_y(&plain_galley(painter, "Xg", &g.title_font));

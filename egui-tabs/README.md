@@ -62,7 +62,14 @@ let mut views: TabControl<ViewTab> =
   outline), neighbours slide apart with an animation, auto-scroll near
   the edges, release anywhere ends the drag; dropping past the last tab
   moves it to the end. One `Reordered` per completed drag (no event spam
-  while dragging). Pinned tabs don't take part.
+  while dragging). Pinned tabs don't take part. The primary release event
+  supplies the final position; later hover and unrelated releases cannot
+  finish it. Native blur, disabled/modal-blocked UI, lost drag ownership,
+  or an unavailable tab cancel without `Reordered`. A stationary held drag
+  has no repaint timer after animations settle. Edge autoscroll and held
+  scroll arrows also stop requesting frames when the scroll limit is
+  reached. Scroll arrows retain their own pointer ownership during long
+  holds; they do not turn into a strip reorder gesture.
 - **Animations** — smooth hover background, new tabs grow in
   (`animate_open`), optional close animation (`animate_close`, then
   `Closed` arrives after it), exponential smooth scrolling, pulsing
@@ -345,6 +352,16 @@ cross while your modal is still open, you'll get another
   close / context tab.
 - **Bulk close.** `close_others(id)` / `close_to_right(id)` remove the
   closable, non-pinned tabs silently and return their ids.
+
+## Embedding and cached measurements
+
+Containers can call `show_with_shortcut_owner(ui, owns_shortcuts)` to assign
+one keyboard owner; `false` also suppresses an older focused strip.
+Disabled, native-unfocused and modal-blocked strips preserve shortcut events.
+`take_all_items()` moves items in storage order without invoking `TabItem`
+callbacks and preserves the monotonically increasing IDs and configuration.
+Font-family or immutable font-data replacement invalidates cached widths,
+including changes affecting only badge text.
 
 ## Non-goals
 

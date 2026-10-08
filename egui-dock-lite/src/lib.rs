@@ -53,7 +53,7 @@ mod types;
 
 pub use area::dock_area;
 pub use config::{DockConfig, DockLabels};
-pub use layout::{DockLayout, FloatingLayout, GroupLayout, LayoutNode};
+pub use layout::{DockLayout, FloatingLayout, GroupLayout, LayoutError, LayoutLimits, LayoutNode};
 pub use state::DockState;
 pub use theme::DockTheme;
 pub use types::{

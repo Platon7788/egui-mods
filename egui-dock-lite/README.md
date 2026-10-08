@@ -1,5 +1,12 @@
 # egui-dock-lite
 
+## Quality audit
+
+The [2026-10-07 audit](docs/AUDIT-2026-10-07.md) documents confirmed input,
+persistence and lifecycle gaps, reproduction probes, and an ordered improvement
+plan. These findings are pending fixes; passing the existing tests does not
+resolve them.
+
 Floating windows retain their requested layout when the viewport temporarily
 shrinks. Resize completion and cancellation emit one layout change event.
 With `defer_close`, closing is a request to the application: rejecting it keeps
@@ -145,6 +152,23 @@ cargo run -p egui-dock-lite --example dock-demo --release
 IDE-like layout, "Docking" toggle (off by default), splitter-resize toggle,
 save / restore layout, reopen closed panels, dark / light theme; the "Info"
 panel denies docking and closing.
+
+## Reliability and layout limits
+
+Use `try_from_layout` / `try_apply_layout` to handle `LayoutError` explicitly.
+The default restore budget is 128 levels, 4096 nodes and 100,000 panel
+occurrences. Invalid `apply_layout` leaves existing owners unchanged;
+invalid `from_layout` returns an empty dock. Bound raw serialized input before
+deserialization. The factory must return the requested unique `PanelId`.
+
+`try_split` returns rejected panels; legacy `split` consumes its input on
+failure. Call `forget_ui_state(ui, salt)` before permanently disposing a dock
+in the same UI namespace. Hidden docks should keep their state.
+Programmatic removal retires floating-window state at the next `dock_area`.
+Changing the active tab sets `layout_changed`, because it is part of the snapshot.
+
+Implementation decisions and QA scope:
+[modernization](docs/MODERNIZATION-2026-10-08.md).
 
 ## Tests
 

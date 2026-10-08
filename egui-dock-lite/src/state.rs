@@ -44,8 +44,11 @@ pub(crate) struct FrameCache {
     /// Группы: id, весь прямоугольник, лента вкладок, плавающая ли.
     pub groups: Vec<GroupHit>,
     /// Плавающие окна целиком (с заголовком).
-    pub windows: Vec<(GroupId, Rect)>,
+    pub windows: Vec<(GroupId, Rect, egui::LayerId)>,
     pub splitters: Vec<Rect>,
+    pub split_owner: Option<egui::Id>,
+    /// Изменённая геометрия публикуется для сохранения при завершении жеста.
+    pub split_dirty: bool,
 }
 
 impl Default for FrameCache {
@@ -55,6 +58,8 @@ impl Default for FrameCache {
             groups: Vec::new(),
             windows: Vec::new(),
             splitters: Vec::new(),
+            split_owner: None,
+            split_dirty: false,
         }
     }
 }
@@ -72,6 +77,7 @@ pub(crate) struct GroupHit {
 pub(crate) struct DragOp {
     pub source: GroupId,
     pub panel: Option<PanelId>,
+    pub owner: Option<egui::Id>,
 }
 
 /// Состояние дока: дерево сплитов с группами вкладок, плавающие окна,
@@ -89,6 +95,14 @@ pub struct DockState<T: TabItem> {
     pub(crate) focused: Option<GroupId>,
     pub(crate) drag: Option<DragOp>,
     pub(crate) cache: FrameCache,
+    /// Окончательно удалённые окна: очистить память egui при следующем показе.
+    pub(crate) retired_windows: Vec<GroupId>,
+    pub(crate) drag_panels: Vec<PanelId>,
+    pub(crate) tab_config_cache: Option<(
+        egui_tabs::TabControlConfig,
+        bool,
+        egui_tabs::TabControlConfig,
+    )>,
 }
 
 impl<T: TabItem + std::fmt::Debug> std::fmt::Debug for DockState<T> {
@@ -122,6 +136,9 @@ impl<T: TabItem> DockState<T> {
             focused: None,
             drag: None,
             cache: FrameCache::default(),
+            retired_windows: Vec::new(),
+            drag_panels: Vec::new(),
+            tab_config_cache: None,
         }
     }
 
@@ -133,7 +150,7 @@ impl<T: TabItem> DockState<T> {
             g.tabs.add(p);
         }
         if !g.tabs.is_empty() {
-            s.root = Some(Node::Leaf(g));
+            s.root = Some(Node::leaf(g));
         }
         s
     }
@@ -331,6 +348,37 @@ impl<T: TabItem> DockState<T> {
         self.drag.is_some()
     }
 
+    /// Забыть UI-память плавающих окон перед окончательным удалением дока.
+    /// Вызывать в том же `Ui` и с тем же `id_salt`, что `dock_area`.
+    /// Данные панелей сохраняются; временное скрытие не требует очистки.
+    pub fn forget_ui_state(
+        &mut self,
+        ui: &egui::Ui,
+        id_salt: impl std::hash::Hash + std::fmt::Debug,
+    ) {
+        let area_id = ui.make_persistent_id(id_salt);
+        for gid in self
+            .floating
+            .iter()
+            .map(|f| f.group.id)
+            .chain(self.retired_windows.iter().copied())
+        {
+            egui_window::WindowPanel::forget(ui.ctx(), (area_id, "dock-float", gid.0));
+        }
+        if let Some(op) = self.drag.take()
+            && op.owner.is_some()
+            && ui.ctx().dragged_id() == op.owner
+        {
+            ui.ctx().stop_dragging();
+        }
+        if self.cache.split_owner.is_some() && ui.ctx().dragged_id() == self.cache.split_owner {
+            ui.ctx().stop_dragging();
+        }
+        self.retired_windows.clear();
+        self.drag_panels.clear();
+        self.cache = FrameCache::default();
+    }
+
     // ─── Построение и программные операции ───────────────────────────
     //
     // Программные операции — решение приложения: флаги панелей
@@ -347,24 +395,48 @@ impl<T: TabItem> DockState<T> {
         fraction: f32,
         panels: impl IntoIterator<Item = DockPanel<T>>,
     ) -> Option<GroupId> {
-        let (axis, new_first) = zone.split()?;
-        self.root.as_ref()?.find(gid)?;
+        self.try_split(gid, zone, fraction, panels).ok()
+    }
+
+    /// Вариант `split` с сохранением входных владельцев при отказе.
+    /// `Err` возвращает панели в исходном порядке: неверная группа/зона,
+    /// пустой набор или структурный бюджет. Старое состояние неизменно.
+    pub fn try_split(
+        &mut self,
+        gid: GroupId,
+        zone: DropZone,
+        fraction: f32,
+        panels: impl IntoIterator<Item = DockPanel<T>>,
+    ) -> Result<GroupId, Vec<DockPanel<T>>> {
+        let panels: Vec<_> = panels.into_iter().collect();
+        let Some((axis, new_first)) = zone.split() else {
+            return Err(panels);
+        };
+        if panels.is_empty()
+            || !self
+                .root
+                .as_ref()
+                .is_some_and(|root| root.find(gid).is_some() && root.can_split())
+        {
+            return Err(panels);
+        }
         let mut g = self.new_group();
         for p in panels {
             g.tabs.add(p);
         }
-        if g.tabs.is_empty() {
-            return None;
-        }
         let new_id = g.id;
         let frac = egui_mods_core::sanitize::clamp_or(fraction, 0.0, 1.0, 0.5);
         let sid = self.alloc_id();
-        let mut slot = Some(Node::Leaf(g));
-        let root = self.root.take()?;
+        let mut slot = Some(Node::leaf(g));
+        let root = self
+            .root
+            .take()
+            .expect("дерево проверено до передачи панелей");
         self.root = Some(tree::split_group(
             root, gid, axis, new_first, frac, sid, &mut slot,
         ));
-        slot.is_none().then_some(new_id)
+        debug_assert!(slot.is_none());
+        Ok(new_id)
     }
 
     /// Добавить панель в конец группы и сделать активной. Группы нет —
@@ -448,6 +520,14 @@ impl<T: TabItem> DockState<T> {
         target: DockTarget,
         fracs: Fracs,
     ) -> Option<DockEvent> {
+        let adds_split = match target {
+            DockTarget::Root(zone) => zone.split().is_some(),
+            DockTarget::Group(gid, zone) => !self.is_floating(gid) && zone.split().is_some(),
+            DockTarget::Float(_) => false,
+        };
+        if adds_split && self.root.as_ref().is_some_and(|root| !root.can_split()) {
+            return None;
+        }
         let (src, tab) = self.locate(pid)?;
         let src_floating = self.is_floating(src);
         if let DockTarget::Group(tg, zone) = target {
@@ -504,6 +584,9 @@ impl<T: TabItem> DockState<T> {
                         None => Err(panel),
                     },
                     Some((axis, new_first)) => {
+                        if self.root.as_ref().is_some_and(|root| !root.can_split()) {
+                            return Err(panel);
+                        }
                         let Some(root) = self.root.take() else {
                             return Err(panel);
                         };
@@ -511,7 +594,7 @@ impl<T: TabItem> DockState<T> {
                         let id = g.id;
                         g.tabs.add(panel);
                         let sid = self.alloc_id();
-                        let mut slot = Some(Node::Leaf(g));
+                        let mut slot = Some(Node::leaf(g));
                         self.root = Some(tree::split_group(
                             root,
                             tg,
@@ -535,12 +618,17 @@ impl<T: TabItem> DockState<T> {
                 }
             }
             DockTarget::Root(zone) => {
+                if zone.split().is_some()
+                    && self.root.as_ref().is_some_and(|root| !root.can_split())
+                {
+                    return Err(panel);
+                }
                 let mut g = self.new_group();
                 let id = g.id;
                 match (self.root.take(), zone.split()) {
                     (None, _) => {
                         g.tabs.add(panel);
-                        self.root = Some(Node::Leaf(g));
+                        self.root = Some(Node::leaf(g));
                         Ok(id)
                     }
                     (Some(root), None) => {
@@ -556,7 +644,7 @@ impl<T: TabItem> DockState<T> {
                         let sid = self.alloc_id();
                         self.root = Some(tree::wrap(
                             root,
-                            Node::Leaf(g),
+                            Node::leaf(g),
                             axis,
                             new_first,
                             fracs.edge,
@@ -604,7 +692,16 @@ impl<T: TabItem> DockState<T> {
             DockTarget::Group(tg, _) if tg == gid || self.group(tg).is_none() => return false,
             _ => {}
         }
+        let adds_split = match target {
+            DockTarget::Root(zone) => zone.split().is_some(),
+            DockTarget::Group(tg, zone) => !self.is_floating(tg) && zone.split().is_some(),
+            DockTarget::Float(_) => false,
+        };
+        if adds_split && self.root.as_ref().is_some_and(|root| !root.can_split()) {
+            return false;
+        }
         let mut g = self.floating.remove(i).group;
+        self.retired_windows.push(gid);
         let into_group = |s: &mut Self, tg: GroupId, g: &mut Group<T>| {
             let active = g.active_panel();
             let dst = s.group_mut(tg).expect("цель проверена");
@@ -623,7 +720,7 @@ impl<T: TabItem> DockState<T> {
                 Some((axis, new_first)) => {
                     let id = g.id;
                     let sid = self.alloc_id();
-                    let mut slot = Some(Node::Leaf(g));
+                    let mut slot = Some(Node::leaf(g));
                     let root = self.root.take().expect("группа дерева проверена");
                     self.root = Some(tree::split_group(
                         root,
@@ -641,7 +738,7 @@ impl<T: TabItem> DockState<T> {
             DockTarget::Root(zone) => match (self.root.take(), zone.split()) {
                 (None, _) => {
                     self.focused = Some(g.id);
-                    self.root = Some(Node::Leaf(g));
+                    self.root = Some(Node::leaf(g));
                 }
                 (Some(root), None) => {
                     let first = root.first_group().id;
@@ -653,7 +750,7 @@ impl<T: TabItem> DockState<T> {
                     let sid = self.alloc_id();
                     self.root = Some(tree::wrap(
                         root,
-                        Node::Leaf(g),
+                        Node::leaf(g),
                         axis,
                         new_first,
                         fracs.edge,
@@ -747,6 +844,7 @@ impl<T: TabItem> DockState<T> {
         }
         if let Some(i) = self.floating.iter().position(|f| f.group.id == gid) {
             self.floating.remove(i);
+            self.retired_windows.push(gid);
         } else if let Some(root) = self.root.take() {
             self.root = tree::remove_group(root, gid).0;
         }
@@ -778,6 +876,7 @@ impl<T: TabItem> DockState<T> {
             walk(r, &mut out);
         }
         for mut f in std::mem::take(&mut self.floating) {
+            self.retired_windows.push(f.group.id);
             out.extend(f.group.drain());
         }
         self.maximized = None;

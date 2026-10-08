@@ -2,6 +2,23 @@
 
 ## Не выпущено
 
+### Надёжность и стоимость кадра (2026-10-08)
+
+- Авторитетный Primary release, cancel/focus/permissions, splitter geometry
+  текущего кадра, один keyboard owner и actual floating Z-order.
+- Изменение разделителя публикует save-сигнал один раз при завершении или
+  отмене; disposal отменяет также собственный splitter drag.
+- Active snapshot dirty-сигнал, callback-free transfer, retirement cleanup,
+  clipped targets и публичные числовые границы.
+- `LayoutLimits`, `LayoutError`, `try_from_layout`, `try_apply_layout`,
+  `try_split` с возвратом владельцев; `forget_ui_state` для disposal.
+- O(N) postorder minima, reuse tabs-config, компактный boxed leaf вместо
+  debug stack overflow на глубоком дереве. Headless регрессии и cost probe.
+
+- Добавлен аудит качества от 2026-10-07 с восемью диагностическими пробами,
+  оценками и очередностью улучшений. Отчёт описывает исходное состояние до
+  исправлений этой модернизации: `docs/AUDIT-2026-10-07.md`.
+
 - Окончательное удаление плавающей группы UI-операцией освобождает её
   `WindowPanel`-состояние. Перенос части вкладок, обычное скрытие и
   `defer_close` сохраняют состояние оставшегося окна.

@@ -41,12 +41,14 @@ enum MenuCmd {
 /// Неизменное окружение кадра.
 struct Env<'a> {
     area_id: Id,
+    area_layer: LayerId,
     cfg: &'a DockConfig,
     tabs_cfg: &'a TabControlConfig,
     theme: &'a DockTheme,
     m: Metrics,
     docking: bool,
     focused: Option<GroupId>,
+    shortcut_owner: Option<GroupId>,
     maximized: Option<GroupId>,
 }
 
@@ -77,6 +79,45 @@ pub fn dock_area<T: TabItem, F: FnMut(&mut Ui, &mut T, &PanelCtx)>(
     mut add_contents: F,
 ) -> DockEvents {
     let area_id = ui.make_persistent_id(id_salt);
+    let splits_enabled = config.resizable_splits
+        && ui.is_enabled()
+        && ui.input(|i| i.raw.focused && !i.key_pressed(Key::Escape))
+        && ui.ctx().memory(|m| m.is_above_modal_layer(ui.layer_id()));
+    let release = primary_release(ui.ctx());
+    if splits_enabled
+        && let Some(owner) = state.cache.split_owner
+        && release.is_none()
+        && ui.ctx().dragged_id().is_none()
+        && ui.ctx().drag_stopped_id() == Some(owner)
+        && ui.input(|i| {
+            i.pointer.primary_down()
+                && i.events.iter().any(|e| {
+                    matches!(e, egui::Event::PointerButton { button, pressed: false, .. }
+                if *button != PointerButton::Primary)
+                })
+        })
+    {
+        ui.ctx().set_dragged_id(owner);
+    }
+    let cancelled = state.cache.split_owner.is_some_and(|owner| {
+        !splits_enabled
+            || (ui.ctx().dragged_id() != Some(owner)
+                && !(ui.ctx().dragged_id().is_none()
+                    && release.is_some()
+                    && ui.ctx().drag_stopped_id() == Some(owner)))
+            || (release.is_none()
+                && ui.input(|i| !i.pointer.primary_down() || i.pointer.interact_pos().is_none()))
+    });
+    let cancelled_dirty = cancelled && std::mem::take(&mut state.cache.split_dirty);
+    if cancelled {
+        if ui.ctx().dragged_id() == state.cache.split_owner {
+            ui.ctx().stop_dragging();
+        }
+        state.cache.split_owner = None;
+    }
+    for gid in state.retired_windows.drain(..) {
+        WindowPanel::forget(ui.ctx(), (area_id, "dock-float", gid.0));
+    }
     let rect = ui.available_rect_before_wrap();
     let area = ui.allocate_rect(rect, Sense::hover());
     ui.ctx().accesskit_node_builder(area.id, |n| {
@@ -86,32 +127,89 @@ pub fn dock_area<T: TabItem, F: FnMut(&mut Ui, &mut T, &PanelCtx)>(
 
     let docking = config.docking_enabled;
     if !docking {
-        state.drag = None;
+        if let Some(op) = state.drag.take()
+            && op.owner.is_some()
+            && ui.ctx().dragged_id() == op.owner
+        {
+            ui.ctx().stop_dragging();
+        }
+        state.drag_panels.clear();
     }
     if let Some(mx) = state.maximized
         && state.root.as_ref().and_then(|r| r.find(mx)).is_none()
     {
         state.maximized = None;
     }
-    let mut tabs_cfg = config.tabs.clone();
+    let mut tabs_cache = state
+        .tab_config_cache
+        .take()
+        .unwrap_or_else(|| (config.tabs.clone(), docking, config.tabs.clone()));
+    if tabs_cache.0 != config.tabs || tabs_cache.1 != docking {
+        tabs_cache.0.clone_from(&config.tabs);
+        tabs_cache.1 = docking;
+        tabs_cache.2.clone_from(&config.tabs);
+    }
     // Закрытие решает док: лента только сообщает о запросе.
-    tabs_cfg.defer_close = true;
+    tabs_cache.2.defer_close = true;
     // Отрыв вкладки начинается с drag-а ленты — без него докинга нет.
-    tabs_cfg.drag_reorder |= docking;
+    tabs_cache.2.drag_reorder |= docking;
+    // Назначение клавиатуры учитывает press текущего кадра, прежде чем
+    // первая нарисованная лента сможет потребить сочетание.
+    let pressed = ui.input(|i| {
+        i.events.iter().find_map(|e| match e {
+            egui::Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: true,
+                ..
+            } => Some(*pos),
+            _ => None,
+        })
+    });
+    let clicked_owner = pressed
+        .and_then(|p| {
+            let top = ui.ctx().layer_id_at(p);
+            if top == Some(ui.layer_id()) || top.is_none() {
+                state
+                    .cache
+                    .groups
+                    .iter()
+                    .find(|g| !g.floating && g.rect.contains(p))
+                    .map(|g| g.id)
+            } else {
+                state
+                    .cache
+                    .windows
+                    .iter()
+                    .find(|&&(_, rect, layer)| rect.contains(p) && Some(layer) == top)
+                    .map(|&(gid, _, _)| gid)
+            }
+        })
+        .filter(|&gid| state.group(gid).is_some());
     let env = Env {
         area_id,
+        area_layer: ui.layer_id(),
         cfg: config,
-        tabs_cfg: &tabs_cfg,
+        tabs_cfg: &tabs_cache.2,
         theme,
         m: Metrics::new(config),
         docking,
         focused: state.focused,
+        shortcut_owner: clicked_owner.or_else(|| {
+            state
+                .focused_group()
+                .or_else(|| state.root_group())
+                .or_else(|| state.floating.first().map(|f| f.group.id))
+        }),
         maximized: state.maximized,
     };
     state.cache.area = rect;
     state.cache.groups.clear();
     state.cache.windows.clear();
     state.cache.splitters.clear();
+    if let Some(root) = state.root.as_mut() {
+        root.refresh_min_size(env.m.min_size, env.m.splitter);
+    }
     let mut sink = Sink {
         add: &mut add_contents,
         ops: Vec::new(),
@@ -147,7 +245,10 @@ pub fn dock_area<T: TabItem, F: FnMut(&mut Ui, &mut T, &PanelCtx)>(
     let Sink {
         ops, mut ev, cache, ..
     } = sink;
-    let _ = cache;
+    if release.is_some() && cache.split_owner.take().is_some() {
+        ev.layout_changed |= std::mem::take(&mut cache.split_dirty);
+    }
+    ev.layout_changed |= cancelled_dirty;
     let fracs = Fracs {
         group: env.m.group_frac,
         edge: env.m.edge_frac,
@@ -159,6 +260,12 @@ pub fn dock_area<T: TabItem, F: FnMut(&mut Ui, &mut T, &PanelCtx)>(
             Op::StartDrag(d) => Some(*d),
             _ => None,
         });
+        if let Some(op) = state.drag {
+            state.drag_panels = match op.panel {
+                Some(pid) => vec![pid],
+                None => state.group_panels(op.source),
+            };
+        }
     }
     handle_drag(ui, state, &env, fracs, &mut ev);
 
@@ -178,6 +285,7 @@ pub fn dock_area<T: TabItem, F: FnMut(&mut Ui, &mut T, &PanelCtx)>(
             WindowPanel::forget(ui.ctx(), (env.area_id, "dock-float", gid.0));
         }
     }
+    state.tab_config_cache = Some(tabs_cache);
     ev
 }
 
@@ -198,6 +306,7 @@ fn layout_node<T: TabItem, F: FnMut(&mut Ui, &mut T, &PanelCtx)>(
             ratio,
             a,
             b,
+            ..
         } => {
             let m = &env.m;
             let horizontal = *axis == crate::SplitAxis::Horizontal;
@@ -209,6 +318,37 @@ fn layout_node<T: TabItem, F: FnMut(&mut Ui, &mut T, &PanelCtx)>(
             let avail = (extent - m.splitter).max(0.0);
             let min_a = a.min_extent(*axis, m.min_size, m.splitter);
             let min_b = b.min_extent(*axis, m.min_size, m.splitter);
+            let splitter_id = env.area_id.with(("dock-split", *id));
+            // egui вычисляет взаимодействие по геометрии предыдущего кадра.
+            // Читаем его до детей, но регистрируем splitter после них:
+            // геометрия актуальна уже сейчас, приоритет захвата сохранён.
+            if env.cfg.resizable_splits
+                && ui.is_enabled()
+                && ui.input(|i| i.raw.focused && !i.key_pressed(Key::Escape))
+                && ui.ctx().memory(|m| m.is_above_modal_layer(ui.layer_id()))
+                && let Some(resp) = ui.ctx().read_response(splitter_id)
+                && (resp.dragged_by(PointerButton::Primary)
+                    || resp.drag_stopped_by(PointerButton::Primary))
+                && (ui.ctx().dragged_id() == Some(splitter_id)
+                    || (sink.cache.split_owner == Some(splitter_id)
+                        && ui.ctx().dragged_id().is_none()
+                        && ui.ctx().drag_stopped_id() == Some(splitter_id)
+                        && primary_release(ui.ctx()).is_some()))
+                && let Some(p) =
+                    primary_release(ui.ctx()).or_else(|| ui.input(|i| i.pointer.interact_pos()))
+                && avail > 0.0
+            {
+                let along = if horizontal {
+                    p.x - rect.left()
+                } else {
+                    p.y - rect.top()
+                } - m.splitter * 0.5;
+                let next = clamp_ratio(along / avail, avail, min_a, min_b);
+                if *ratio != next {
+                    *ratio = next;
+                    sink.cache.split_dirty = true;
+                }
+            }
             let r = clamp_ratio(*ratio, avail, min_a, min_b);
             let (ra, sr, rb) = split_rects(rect, *axis, r, m.splitter);
             layout_node(ui, a, ra, env, sink);
@@ -223,27 +363,17 @@ fn layout_node<T: TabItem, F: FnMut(&mut Ui, &mut T, &PanelCtx)>(
             };
             let mut color = env.theme.splitter;
             if env.cfg.resizable_splits && hit.is_positive() {
-                let resp = ui.interact(hit, env.area_id.with(("dock-split", *id)), Sense::drag());
+                let resp = ui.interact(hit, splitter_id, Sense::drag());
+                if resp.dragged_by(PointerButton::Primary)
+                    && ui.ctx().dragged_id() == Some(splitter_id)
+                {
+                    sink.cache.split_owner = Some(splitter_id);
+                }
                 let label = env.cfg.labels.splitter.as_str();
                 ui.ctx().accesskit_node_builder(resp.id, |n| {
                     n.set_role(egui::accesskit::Role::Splitter);
                     n.set_label(label);
                 });
-                if resp.dragged()
-                    && let Some(p) = ui.input(|i| i.pointer.interact_pos())
-                    && avail > 0.0
-                {
-                    let along = if horizontal {
-                        p.x - rect.left()
-                    } else {
-                        p.y - rect.top()
-                    } - m.splitter * 0.5;
-                    *ratio = clamp_ratio(along / avail, avail, min_a, min_b);
-                    ui.ctx().request_repaint();
-                }
-                if resp.drag_stopped() {
-                    sink.ev.layout_changed = true;
-                }
                 if resp.hovered() || resp.dragged() {
                     ui.ctx().set_cursor_icon(if horizontal {
                         CursorIcon::ResizeHorizontal
@@ -291,7 +421,9 @@ fn show_group<T: TabItem, F: FnMut(&mut Ui, &mut T, &PanelCtx)>(
     if g.tabs.theme != env.theme.tabs {
         g.tabs.theme.clone_from(&env.theme.tabs);
     }
-    let resp = g.tabs.show(&mut gui);
+    let resp = g
+        .tabs
+        .show_with_shortcut_owner(&mut gui, env.shortcut_owner == Some(gid));
     let strip = resp.strip_rect();
     sink.cache.groups.push(GroupHit {
         id: gid,
@@ -343,6 +475,7 @@ fn show_group<T: TabItem, F: FnMut(&mut Ui, &mut T, &PanelCtx)>(
         sink.ops.push(Op::StartDrag(DragOp {
             source: gid,
             panel: Some(pid),
+            owner: ui.ctx().dragged_id(),
         }));
     }
 
@@ -546,7 +679,9 @@ fn show_floating<T: TabItem, F: FnMut(&mut Ui, &mut T, &PanelCtx)>(
         wui.allocate_rect(rect, Sense::hover());
     });
     if r.rect.is_positive() {
-        sink.cache.windows.push((gid, r.rect));
+        if let Some(title) = &r.title {
+            sink.cache.windows.push((gid, r.rect, title.layer_id));
+        }
     }
     // Hit-test использует нарисованный rect, снимок раскладки — запрошенный.
     // Уменьшение viewport и collapse не должны портить сохранённый размер.
@@ -593,12 +728,14 @@ fn show_floating<T: TabItem, F: FnMut(&mut Ui, &mut T, &PanelCtx)>(
         sink.ops.push(Op::StartDrag(DragOp {
             source: gid,
             panel: None,
+            owner: ui.ctx().dragged_id(),
         }));
     }
 }
 
 /// Цель под курсором и прямоугольник её превью.
 fn hover_target<T: TabItem>(
+    ctx: &egui::Context,
     state: &DockState<T>,
     op: DragOp,
     p: Pos2,
@@ -608,10 +745,31 @@ fn hover_target<T: TabItem>(
     let whole = op.panel.is_none();
     let src_len = state.group(op.source).map_or(0, |g| g.tabs.len());
     // Плавающие окна поверх дока: сброс в окно — вкладкой.
-    for &(gid, r) in cache.windows.iter().rev() {
-        if gid != op.source && r.contains(p) {
+    let floating = ctx.memory(|m| {
+        let mut front = None;
+        for layer in m.layer_ids() {
+            if let Some(&(gid, r, layer)) = cache.windows.iter().find(|&&(gid, r, own_layer)| {
+                gid != op.source && own_layer == layer && r.contains(p)
+            }) {
+                front = Some((gid, r, layer));
+            }
+        }
+        front
+    });
+    let top = ctx.layer_id_at(p);
+    let source_layer = cache
+        .windows
+        .iter()
+        .find(|&&(gid, _, _)| gid == op.source)
+        .map(|&(_, _, layer)| layer);
+    if let Some((gid, r, layer)) = floating {
+        if top.is_none_or(|top| top == layer || Some(top) == source_layer) {
             return Some((DockTarget::Group(gid, DropZone::Center), r));
         }
+        return None;
+    }
+    if top.is_some_and(|top| top != env.area_layer && Some(top) != source_layer) {
+        return None;
     }
     if state.root.is_none() {
         return cache
@@ -669,24 +827,80 @@ fn handle_drag<T: TabItem>(
     // Источник пропал (панель закрыта программно) — перетаскивания нет.
     let alive = match op.panel {
         Some(pid) => state.group_of(pid) == Some(op.source),
-        None => state.is_floating(op.source),
+        None => state.is_floating(op.source) && state.group_panels(op.source) == state.drag_panels,
     };
-    if !alive || ctx.input(|i| i.key_pressed(Key::Escape)) {
+    let permitted = match op.panel {
+        Some(pid) => state.panel(pid).is_some_and(crate::DockPanel::can_dock),
+        None => state.group(op.source).is_some_and(Group::all_can_dock),
+    };
+    let release = primary_release(&ctx);
+    // egui 0.36 завершает drag при release любой кнопки. Восстанавливаем
+    // только доказанного прежнего владельца, пока Primary ещё зажата.
+    if let Some(owner) = op.owner
+        && release.is_none()
+        && ctx.dragged_id().is_none()
+        && ctx.drag_stopped_id() == Some(owner)
+        && ctx.input(|i| {
+            i.pointer.primary_down()
+                && i.events.iter().any(|event| {
+                    matches!(event, egui::Event::PointerButton { button, pressed: false, .. }
+                if *button != PointerButton::Primary)
+                })
+        })
+    {
+        ctx.set_dragged_id(owner);
+    }
+    let owner_alive = op.owner.is_none_or(|owner| {
+        ctx.dragged_id() == Some(owner)
+            || (ctx.dragged_id().is_none()
+                && ctx.drag_stopped_id() == Some(owner)
+                && release.is_some())
+    });
+    if !alive
+        || !owner_alive
+        || !permitted
+        || !ui.is_enabled()
+        || !ctx.input(|i| i.raw.focused)
+        || !ctx.memory(|m| m.is_above_modal_layer(ui.layer_id()))
+        || ctx.input(|i| i.key_pressed(Key::Escape))
+    {
+        if op.owner.is_some() && ctx.dragged_id() == op.owner {
+            ctx.stop_dragging();
+        }
         state.drag = None;
         return;
     }
-    let Some(p) = ctx.input(|i| i.pointer.latest_pos()) else {
+    let Some(p) = release.or_else(|| ctx.input(|i| i.pointer.interact_pos())) else {
+        if op.owner.is_some() && ctx.dragged_id() == op.owner {
+            ctx.stop_dragging();
+        }
+        state.drag = None;
         return;
     };
     ev.dragging = true;
-    let target = hover_target(state, op, p, env);
-    let released = !ctx.input(|i| i.pointer.primary_down());
+    let target = hover_target(&ctx, state, op, p, env);
+    let released = release.is_some();
+    if !released && !ctx.input(|i| i.pointer.primary_down()) {
+        if op.owner.is_some() && ctx.dragged_id() == op.owner {
+            ctx.stop_dragging();
+        }
+        state.drag = None;
+        return;
+    }
 
     // Вынос в окно: панель можно вынести и курсор не над своей группой.
     let src_rect = state.group_rect(op.source);
     let can_float = op.panel.is_some_and(|pid| {
         state.panel(pid).is_some_and(crate::DockPanel::can_float)
             && !src_rect.is_some_and(|r| r.contains(p))
+            && ctx.layer_id_at(p).is_none_or(|layer| {
+                layer == env.area_layer
+                    || state
+                        .cache
+                        .windows
+                        .iter()
+                        .any(|&(_, _, own_layer)| own_layer == layer)
+            })
     });
     let float_rect = Rect::from_min_size(p - Vec2::new(60.0, 12.0), env.m.float_size);
 
@@ -723,7 +937,6 @@ fn handle_drag<T: TabItem>(
     }
 
     ctx.set_cursor_icon(CursorIcon::Grabbing);
-    ctx.request_repaint();
     let painter = ctx.layer_painter(LayerId::new(
         Order::Foreground,
         env.area_id.with("dock-overlay"),
@@ -773,6 +986,22 @@ fn handle_drag<T: TabItem>(
             }
         }
     }
+}
+
+/// Завершающая координата принадлежит событию отпускания, а не hover
+/// после него (включая `PointerGone` в том же пакете событий).
+fn primary_release(ctx: &egui::Context) -> Option<Pos2> {
+    ctx.input(|i| {
+        i.events.iter().find_map(|e| match e {
+            egui::Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: false,
+                ..
+            } => Some(*pos),
+            _ => None,
+        })
+    })
 }
 
 /// Кнопка цели: подложка + схема «куда ляжет панель».

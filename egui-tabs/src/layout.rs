@@ -62,7 +62,10 @@ fn sane_font(f: &FontId, default_size: f32) -> FontId {
 
 impl Geo {
     pub fn from_config(c: &TabControlConfig) -> Self {
-        let d = TabControlConfig::default();
+        // Defaults содержат строки диалога, хотя геометрии нужны числа.
+        // Один immutable экземпляр вместо их выделения для каждой ленты/кадра.
+        static DEFAULTS: std::sync::OnceLock<TabControlConfig> = std::sync::OnceLock::new();
+        let d = DEFAULTS.get_or_init(TabControlConfig::default);
         // Высота: не меньше 8 px — иначе крестик/текст теряют смысл, а
         // `btn_size = tab_h - 4` уходит в минус.
         let tab_h = non_negative_or(c.tab_height, d.tab_height).clamp(8.0, 512.0);

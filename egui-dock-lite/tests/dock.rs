@@ -8,6 +8,8 @@ use egui_dock_lite::{
 use egui_tabs::TabItem;
 use egui_test_rig::{Rig, ev};
 
+// Регрессии модернизации используют тот же Harness и общие часы Rig.
+
 #[derive(Debug)]
 struct View {
     title: String,
@@ -30,6 +32,443 @@ fn panel(name: &str) -> DockPanel<View> {
 
 fn pid(name: &str) -> PanelId {
     PanelId::named(name)
+}
+
+fn establish_drag(h: &mut Harness, from: Pos2, to: Pos2) {
+    h.frame(ev::press(from, Modifiers::NONE));
+    for i in 1..=8 {
+        h.frame(vec![Event::PointerMoved(
+            from + (to - from) * (i as f32 / 8.0),
+        )]);
+    }
+    assert!(h.frame(vec![Event::PointerMoved(to)]).is_dragging());
+}
+
+#[test]
+fn modern_release_position_precedes_later_hover() {
+    let (mut h, a, b) = Harness::two_columns(DockConfig::docking());
+    let from = first_tab(&h, a);
+    let to = compass(&h, b, DropZone::Center);
+    establish_drag(&mut h, from, to);
+    let mut release = ev::release(to, Modifiers::NONE);
+    release.push(Event::PointerMoved(Pos2::new(900.0, 700.0)));
+    h.frame(release);
+    assert_eq!(h.dock.group_of(pid("a1")), Some(b));
+    assert!(h.dock.floating_groups().is_empty());
+}
+
+#[test]
+fn modern_release_before_pointer_gone_finishes_once() {
+    let (mut h, a, b) = Harness::two_columns(DockConfig::docking());
+    let from = first_tab(&h, a);
+    let to = compass(&h, b, DropZone::Center);
+    establish_drag(&mut h, from, to);
+    let mut release = ev::release(to, Modifiers::NONE);
+    release.push(Event::PointerGone);
+    let events = h.frame(release);
+    assert_eq!(h.dock.group_of(pid("a1")), Some(b));
+    assert!(!h.dock.is_dragging());
+    assert!(events.layout_changed());
+    assert!(!h.frame(vec![]).layout_changed());
+}
+
+#[test]
+fn modern_native_focus_loss_cancels_without_stale_drop() {
+    let (mut h, a, b) = Harness::two_columns(DockConfig::docking());
+    let from = first_tab(&h, a);
+    let to = compass(&h, b, DropZone::Center);
+    establish_drag(&mut h, from, to);
+    h.rig.set_focused(false);
+    assert!(!h.frame(vec![]).is_dragging());
+    assert!(!h.dock.is_dragging());
+    h.rig.set_focused(true);
+    h.frame(ev::release(to, Modifiers::NONE));
+    assert_eq!(h.dock.group_of(pid("a1")), Some(a));
+}
+
+#[test]
+fn modern_active_snapshot_reports_save_signal() {
+    let (mut h, a, _) = Harness::two_columns(DockConfig::default());
+    let s = h.dock.strip_rect(a).unwrap();
+    let e = h.frame(ev::click(
+        Pos2::new(s.left() + 105.0, s.top() + 12.0),
+        Modifiers::NONE,
+    ));
+    assert_eq!(h.dock.active_panel(a), Some(pid("a2")));
+    assert_eq!(e.activated(), Some(pid("a2")));
+    assert!(e.layout_changed());
+    assert!(!h.frame(vec![]).layout_changed());
+}
+
+#[test]
+fn modern_keyboard_close_targets_focused_group() {
+    let mut cfg = DockConfig::default();
+    cfg.tabs.keyboard_shortcuts = true;
+    let (mut h, _, b) = Harness::two_columns(cfg);
+    h.rig = Rig::new([800.0, 600.0])
+        .sync_modifiers(egui_test_rig::ModifierSync::FromKeys)
+        .warmed_up();
+    h.dock.set_active(pid("b1"));
+    h.settle(2);
+    assert_eq!(h.dock.focused_group(), Some(b));
+    h.frame(ev::key(
+        egui::Key::W,
+        Modifiers {
+            ctrl: true,
+            command: true,
+            ..Modifiers::NONE
+        },
+    ));
+    assert!(h.dock.contains(pid("a1")));
+    assert!(!h.dock.contains(pid("b1")));
+}
+
+#[test]
+fn modern_click_and_shortcut_in_same_frame_targets_new_group() {
+    let mut cfg = DockConfig::default();
+    cfg.tabs.keyboard_shortcuts = true;
+    let (mut h, _, b) = Harness::two_columns(cfg);
+    h.rig = Rig::new([800.0, 600.0])
+        .sync_modifiers(egui_test_rig::ModifierSync::FromKeys)
+        .warmed_up();
+    h.settle(3);
+    let mut events = ev::click(first_tab(&h, b), Modifiers::NONE);
+    events.extend(ev::key(
+        egui::Key::W,
+        Modifiers {
+            ctrl: true,
+            command: true,
+            ..Modifiers::NONE
+        },
+    ));
+    h.frame(events);
+    assert!(h.dock.contains(pid("a1")));
+    assert!(!h.dock.contains(pid("b1")));
+}
+
+#[test]
+fn modern_lost_owner_cannot_finish_or_restart_held_drag() {
+    let (mut h, a, b) = Harness::two_columns(DockConfig::docking());
+    let from = first_tab(&h, a);
+    let to = compass(&h, b, DropZone::Center);
+    establish_drag(&mut h, from, to);
+    h.rig.ctx().stop_dragging();
+    h.frame(vec![Event::PointerMoved(to)]);
+    assert!(!h.dock.is_dragging());
+    h.frame(ev::release(to, Modifiers::NONE));
+    assert_eq!(h.dock.group_of(pid("a1")), Some(a));
+}
+
+#[test]
+fn modern_owner_cancel_before_release_frame_cannot_finish_drag() {
+    let (mut h, a, b) = Harness::two_columns(DockConfig::docking());
+    let from = first_tab(&h, a);
+    let to = compass(&h, b, DropZone::Center);
+    establish_drag(&mut h, from, to);
+    h.rig.ctx().stop_dragging();
+    let ev = h.frame(ev::release(to, Modifiers::NONE));
+    assert_eq!(h.dock.group_of(pid("a1")), Some(a));
+    assert!(!ev.layout_changed());
+    assert!(!h.dock.is_dragging());
+}
+
+#[test]
+fn modern_secondary_release_does_not_finish_primary_drag() {
+    let (mut h, a, b) = Harness::two_columns(DockConfig::docking());
+    let from = first_tab(&h, a);
+    let to = compass(&h, b, DropZone::Center);
+    establish_drag(&mut h, from, to);
+    h.frame(vec![Event::PointerButton {
+        pos: to,
+        button: egui::PointerButton::Secondary,
+        pressed: false,
+        modifiers: Modifiers::NONE,
+    }]);
+    assert!(h.dock.is_dragging());
+    assert_eq!(h.dock.group_of(pid("a1")), Some(a));
+    h.frame(ev::release(to, Modifiers::NONE));
+    assert_eq!(h.dock.group_of(pid("a1")), Some(b));
+}
+
+#[test]
+fn modern_stationary_drag_does_not_poll_for_repaint() {
+    let (mut h, a, b) = Harness::two_columns(DockConfig::docking());
+    let from = first_tab(&h, a);
+    let to = compass(&h, b, DropZone::Center);
+    establish_drag(&mut h, from, to);
+    for n in 0..30 {
+        let output = h.rig.frame(vec![], |ui| {
+            dock_area(ui, "dock", &mut h.dock, &h.cfg, &h.theme, |_, _, _| {});
+        });
+        assert!(h.dock.is_dragging());
+        if n >= 27 {
+            assert_eq!(output.repaint_delay(), std::time::Duration::MAX);
+        }
+    }
+}
+
+#[test]
+fn modern_apply_layout_does_not_call_panel_callbacks_during_transfer() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    struct PanicView(Arc<AtomicBool>);
+    impl TabItem for PanicView {
+        fn title(&self) -> &str {
+            "panic"
+        }
+        fn is_pinned(&self) -> bool {
+            assert!(
+                !self.0.load(Ordering::Relaxed),
+                "Недопустимый callback при переносе владельца"
+            );
+            false
+        }
+    }
+    let flag = Arc::new(AtomicBool::new(false));
+    let mut d = DockState::new([DockPanel::new("panic", PanicView(flag.clone()))]);
+    let saved = d.layout();
+    flag.store(true, Ordering::Relaxed);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| d.apply_layout(&saved)));
+    assert!(result.is_ok());
+    assert_eq!(d.panel_count(), 1);
+    assert!(d.contains(pid("panic")));
+}
+
+#[test]
+fn modern_splitter_release_applies_final_geometry_before_drawing() {
+    let (mut h, a, _) = Harness::two_columns(DockConfig::default());
+    let from = h.dock.splitter_rects()[0].center();
+    h.frame(ev::press(from, Modifiers::NONE));
+    h.frame(vec![Event::PointerMoved(from + Vec2::new(30.0, 0.0))]);
+    let before = h.dock.layout();
+    let e = h.frame(ev::release(from + Vec2::new(80.0, 0.0), Modifiers::NONE));
+    assert!(e.layout_changed());
+    assert_ne!(h.dock.layout(), before);
+    let drawn = h.dock.group_rect(a).unwrap();
+    assert!((drawn.right() - (from.x + 80.0 - h.cfg.splitter_width * 0.5)).abs() < 1.0);
+    assert!(!h.frame(vec![]).layout_changed());
+}
+
+#[test]
+fn modern_splitter_notifies_persistence_once_on_completion() {
+    let (mut h, _, _) = Harness::two_columns(DockConfig::default());
+    let from = h.dock.splitter_rects()[0].center();
+    h.frame(ev::press(from, Modifiers::NONE));
+    let before = h.dock.layout();
+    let live = h.frame(vec![Event::PointerMoved(from + Vec2::new(30.0, 0.0))]);
+    assert_ne!(h.dock.layout(), before);
+    assert!(
+        !live.layout_changed(),
+        "Сохранение выполняется по завершению жеста"
+    );
+    assert!(
+        h.frame(ev::release(from + Vec2::new(80.0, 0.0), Modifiers::NONE))
+            .layout_changed()
+    );
+    assert!(!h.frame(vec![]).layout_changed());
+}
+
+#[test]
+fn modern_splitter_native_cancel_commits_once_without_held_resume() {
+    let (mut h, _, _) = Harness::two_columns(DockConfig::default());
+    let from = h.dock.splitter_rects()[0].center();
+    h.frame(ev::press(from, Modifiers::NONE));
+    h.frame(vec![Event::PointerMoved(from + Vec2::new(30.0, 0.0))]);
+    let live = h.dock.layout();
+    h.rig.set_focused(false);
+    assert!(
+        h.frame(vec![Event::PointerMoved(from + Vec2::new(80.0, 0.0))])
+            .layout_changed()
+    );
+    assert_eq!(h.dock.layout(), live);
+    h.rig.set_focused(true);
+    assert!(
+        !h.frame(vec![Event::PointerMoved(from + Vec2::new(100.0, 0.0))])
+            .layout_changed()
+    );
+    h.frame(ev::release(from + Vec2::new(100.0, 0.0), Modifiers::NONE));
+    assert_eq!(h.dock.layout(), live);
+}
+
+#[test]
+fn modern_forget_ui_state_stops_owned_splitter_without_losing_panels() {
+    let (mut h, _, _) = Harness::two_columns(DockConfig::default());
+    let from = h.dock.splitter_rects()[0].center();
+    h.frame(ev::press(from, Modifiers::NONE));
+    h.frame(vec![Event::PointerMoved(from + Vec2::new(30.0, 0.0))]);
+    assert!(h.rig.ctx().dragged_id().is_some());
+    let saved = h.dock.layout();
+    h.rig.frame(vec![], |ui| h.dock.forget_ui_state(ui, "dock"));
+    assert!(h.rig.ctx().dragged_id().is_none());
+    assert_eq!(h.dock.layout(), saved);
+    assert_eq!(h.dock.panel_count(), 3);
+}
+
+#[test]
+fn modern_splitter_secondary_release_keeps_primary_owner() {
+    let (mut h, _, _) = Harness::two_columns(DockConfig::default());
+    let from = h.dock.splitter_rects()[0].center();
+    h.frame(ev::press(from, Modifiers::NONE));
+    h.frame(vec![Event::PointerMoved(from + Vec2::new(30.0, 0.0))]);
+    assert!(
+        !h.frame(vec![Event::PointerButton {
+            pos: from + Vec2::new(30.0, 0.0),
+            button: egui::PointerButton::Secondary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        }])
+        .layout_changed()
+    );
+    let before = h.dock.layout();
+    assert!(
+        h.frame(ev::release(from + Vec2::new(80.0, 0.0), Modifiers::NONE))
+            .layout_changed()
+    );
+    assert_ne!(h.dock.layout(), before);
+}
+
+#[test]
+fn modern_tiny_targets_fit_or_are_hidden() {
+    let r = Rect::from_min_size(Pos2::ZERO, Vec2::splat(20.0));
+    for (_, button) in targets::compass(r, 30.0)
+        .into_iter()
+        .chain(targets::edge_buttons(r, 30.0))
+    {
+        assert!(!button.is_positive() || r.contains_rect(button));
+    }
+}
+
+#[test]
+fn modern_overlapping_windows_use_actual_front_order() {
+    let (mut h, a, _) = Harness::two_columns(DockConfig::docking());
+    let rect = Rect::from_min_size(Pos2::new(180.0, 130.0), Vec2::new(350.0, 260.0));
+    let old = h.dock.add_floating([panel("old")], rect).unwrap();
+    h.dock.add_floating([panel("new")], rect).unwrap();
+    h.settle(3);
+    h.dock.set_active(pid("old"));
+    h.settle(3);
+    let from = first_tab(&h, a);
+    let to = h.dock.group_rect(old).unwrap().center();
+    establish_drag(&mut h, from, to);
+    h.frame(ev::release(to, Modifiers::NONE));
+    assert_eq!(h.dock.group_of(pid("a1")), Some(old));
+}
+
+#[test]
+fn modern_invalid_layout_is_rejected_before_factory_or_owner_transfer() {
+    use egui_dock_lite::{GroupLayout, LayoutError, LayoutLimits};
+    let mut root = LayoutNode::Group(GroupLayout::default());
+    for _ in 0..128 {
+        root = LayoutNode::Split {
+            axis: SplitAxis::Horizontal,
+            ratio: 0.5,
+            a: Box::new(root),
+            b: Box::new(LayoutNode::Group(GroupLayout::default())),
+        };
+    }
+    let layout = DockLayout {
+        root: Some(root),
+        ..DockLayout::default()
+    };
+    assert_eq!(
+        layout.validate(LayoutLimits::default()),
+        Err(LayoutError::DepthLimit)
+    );
+    let mut calls = 0;
+    let result = DockState::<View>::try_from_layout(&layout, |_| {
+        calls += 1;
+        None
+    });
+    assert!(matches!(result, Err(LayoutError::DepthLimit)));
+    assert_eq!(calls, 0);
+    let mut state = DockState::new([panel("keep")]);
+    let original = state.layout();
+    assert_eq!(
+        state.try_apply_layout(&layout),
+        Err(LayoutError::DepthLimit)
+    );
+    assert_eq!(state.layout(), original);
+    assert!(state.contains(pid("keep")));
+    assert_eq!(
+        original.validate(LayoutLimits {
+            max_panels: 0,
+            ..LayoutLimits::default()
+        }),
+        Err(LayoutError::PanelLimit)
+    );
+    assert_eq!(
+        original.validate(LayoutLimits {
+            max_nodes: 0,
+            ..LayoutLimits::default()
+        }),
+        Err(LayoutError::NodeLimit)
+    );
+}
+
+#[test]
+fn modern_try_split_returns_rejected_owners_and_bounds_runtime_depth() {
+    let mut dock = DockState::new([panel("keep")]);
+    let gid = dock.root_group().unwrap();
+    let rejected = dock
+        .try_split(gid, DropZone::Center, 0.5, [panel("return")])
+        .unwrap_err();
+    assert_eq!(rejected.len(), 1);
+    assert_eq!(rejected[0].id(), pid("return"));
+    assert_eq!(dock.panel_count(), 1);
+    let mut count = 0;
+    for i in 0..200 {
+        match dock.try_split(gid, DropZone::Right, 0.5, [panel(&format!("added-{i}"))]) {
+            Ok(_) => count += 1,
+            Err(panels) => {
+                assert_eq!(panels.len(), 1);
+                assert!(!dock.contains(panels[0].id()));
+                break;
+            }
+        }
+    }
+    assert_eq!(count, 127);
+    assert_eq!(dock.panel_count(), count + 1);
+    assert!(
+        dock.layout()
+            .validate(egui_dock_lite::LayoutLimits::default())
+            .is_ok()
+    );
+}
+
+#[test]
+fn modern_permission_change_cancels_active_drag() {
+    let (mut h, a, b) = Harness::two_columns(DockConfig::docking());
+    let from = first_tab(&h, a);
+    let to = compass(&h, b, DropZone::Center);
+    establish_drag(&mut h, from, to);
+    h.dock
+        .panel_mut(pid("a1"))
+        .unwrap()
+        .set_allow_docking(false);
+    h.frame(ev::release(to, Modifiers::NONE));
+    assert_eq!(h.dock.group_of(pid("a1")), Some(a));
+    assert!(!h.dock.is_dragging());
+}
+
+#[test]
+fn modern_programmatic_remove_frees_retired_window_state() {
+    let (mut h, _, _) = Harness::two_columns(DockConfig::default());
+    let gid = h
+        .dock
+        .add_floating(
+            [panel("temp")],
+            Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(300.0, 200.0)),
+        )
+        .unwrap();
+    h.settle(3);
+    let wid = (h.area_id, "dock-float", gid.get());
+    assert!(egui_window::WindowPanel::state(h.rig.ctx(), wid).is_some());
+    drop(h.dock.remove_panel(pid("temp")));
+    h.settle(3);
+    assert!(!h.dock.is_floating(gid));
+    assert!(egui_window::WindowPanel::state(h.rig.ctx(), wid).is_none());
 }
 
 struct Harness {

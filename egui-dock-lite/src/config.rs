@@ -136,24 +136,24 @@ pub(crate) struct Metrics {
 
 impl Metrics {
     pub fn new(c: &DockConfig) -> Self {
-        let d = DockConfig::default();
-        let splitter = clamp_or(c.splitter_width, 0.0, 64.0, d.splitter_width);
+        // Числовые defaults без построения labels и конфигурации вкладок.
+        let splitter = clamp_or(c.splitter_width, 0.0, 64.0, 4.0);
         let min_size = Vec2::new(
-            clamp_or(c.min_group_size.x, 0.0, 10_000.0, d.min_group_size.x),
-            clamp_or(c.min_group_size.y, 0.0, 10_000.0, d.min_group_size.y),
+            clamp_or(c.min_group_size.x, 0.0, 10_000.0, 80.0),
+            clamp_or(c.min_group_size.y, 0.0, 10_000.0, 60.0),
         );
         let float_size = Vec2::new(
-            clamp_or(c.float_size.x, 40.0, 10_000.0, d.float_size.x),
-            clamp_or(c.float_size.y, 40.0, 10_000.0, d.float_size.y),
+            clamp_or(c.float_size.x, 40.0, 10_000.0, 360.0),
+            clamp_or(c.float_size.y, 40.0, 10_000.0, 260.0),
         );
         Self {
             splitter,
             splitter_hit: splitter.max(6.0),
             min_size,
-            tear_off: non_negative_or(c.tear_off_distance, d.tear_off_distance).min(10_000.0),
-            target: clamp_or(c.drop_target_size, 8.0, 200.0, d.drop_target_size),
-            edge_frac: clamp_or(c.edge_drop_fraction, 0.05, 0.95, d.edge_drop_fraction),
-            group_frac: clamp_or(c.group_drop_fraction, 0.05, 0.95, d.group_drop_fraction),
+            tear_off: non_negative_or(c.tear_off_distance, 18.0).min(10_000.0),
+            target: clamp_or(c.drop_target_size, 8.0, 200.0, 30.0),
+            edge_frac: clamp_or(c.edge_drop_fraction, 0.05, 0.95, 0.25),
+            group_frac: clamp_or(c.group_drop_fraction, 0.05, 0.95, 0.5),
             float_size,
         }
     }

@@ -45,10 +45,7 @@ impl<T: TabItem> Group<T> {
 
     /// Забрать все панели в порядке хранения ленты.
     pub fn drain(&mut self) -> Vec<DockPanel<T>> {
-        let ids: Vec<TabId> = self.tabs.order().collect();
-        ids.into_iter()
-            .filter_map(|t| self.tabs.remove(t))
-            .collect()
+        self.tabs.take_all_items()
     }
 
     /// Все панели группы разрешают докинг.
@@ -68,11 +65,10 @@ impl<T: TabItem + std::fmt::Debug> std::fmt::Debug for Group<T> {
 
 /// Узел дерева.
 ///
-/// Лист крупнее сплита (в нём `TabControl`), но листьев в дереве столько
-/// же, сколько групп, — лишняя косвенность `Box` ничего не экономит.
-#[allow(clippy::large_enum_variant)]
+/// Крупный TabControl хранится отдельно: рекурсивные преобразования
+/// перемещают компактные узлы, не копии максимального enum на стеке.
 pub(crate) enum Node<T: TabItem> {
-    Leaf(Group<T>),
+    Leaf(Box<Group<T>>),
     Split {
         /// Стабильный (в пределах состояния) id — ключ `egui::Id`
         /// разделителя.
@@ -80,6 +76,8 @@ pub(crate) enum Node<T: TabItem> {
         axis: SplitAxis,
         /// Доля первого ребёнка, `0..=1` (нормализуется при раскладке).
         ratio: f32,
+        /// Производный минимум: обновляется одним postorder обходом на кадр.
+        min_size: Vec2,
         a: Box<Node<T>>,
         b: Box<Node<T>>,
     },
@@ -103,6 +101,26 @@ impl<T: TabItem + std::fmt::Debug> std::fmt::Debug for Node<T> {
 }
 
 impl<T: TabItem> Node<T> {
+    pub fn leaf(group: Group<T>) -> Self {
+        Self::Leaf(Box::new(group))
+    }
+    /// Холодный путь структурной операции: не допускаем дерево глубже
+    /// стандартного бюджета восстановления и рекурсивного Drop.
+    pub fn can_split(&self) -> bool {
+        fn size<T: TabItem>(node: &Node<T>) -> (usize, usize) {
+            match node {
+                Node::Leaf(_) => (1, 1),
+                Node::Split { a, b, .. } => {
+                    let (da, na) = size(a);
+                    let (db, nb) = size(b);
+                    (1 + da.max(db), 1 + na + nb)
+                }
+            }
+        }
+        let (depth, nodes) = size(self);
+        let limits = crate::LayoutLimits::default();
+        depth < limits.max_depth && nodes.saturating_add(2) <= limits.max_nodes
+    }
     /// Группы слева направо / сверху вниз.
     pub fn groups<'a>(&'a self, out: &mut Vec<&'a Group<T>>) {
         match self {
@@ -152,23 +170,37 @@ impl<T: TabItem> Node<T> {
 
     /// Минимальная протяжённость узла по оси `axis`.
     pub fn min_extent(&self, axis: SplitAxis, min: Vec2, splitter: f32) -> f32 {
+        let _ = splitter;
         match self {
             Self::Leaf(_) => match axis {
                 SplitAxis::Horizontal => min.x,
                 SplitAxis::Vertical => min.y,
             },
+            Self::Split { min_size, .. } => match axis {
+                SplitAxis::Horizontal => min_size.x,
+                SplitAxis::Vertical => min_size.y,
+            },
+        }
+    }
+
+    /// Все минимумы за O(числа узлов), включая сильно перекошенное дерево.
+    pub fn refresh_min_size(&mut self, min: Vec2, splitter: f32) -> Vec2 {
+        match self {
+            Self::Leaf(_) => min,
             Self::Split {
-                axis: own, a, b, ..
+                axis,
+                min_size,
+                a,
+                b,
+                ..
             } => {
-                let (ea, eb) = (
-                    a.min_extent(axis, min, splitter),
-                    b.min_extent(axis, min, splitter),
-                );
-                if *own == axis {
-                    ea + eb + splitter
-                } else {
-                    ea.max(eb)
-                }
+                let a = a.refresh_min_size(min, splitter);
+                let b = b.refresh_min_size(min, splitter);
+                *min_size = match axis {
+                    SplitAxis::Horizontal => Vec2::new(a.x + b.x + splitter, a.y.max(b.y)),
+                    SplitAxis::Vertical => Vec2::new(a.x.max(b.x), a.y + b.y + splitter),
+                };
+                *min_size
             }
         }
     }
@@ -181,7 +213,7 @@ pub(crate) fn remove_group<T: TabItem>(
     gid: GroupId,
 ) -> (Option<Node<T>>, Option<Group<T>>) {
     match node {
-        Node::Leaf(g) if g.id == gid => (None, Some(g)),
+        Node::Leaf(g) if g.id == gid => (None, Some(*g)),
         leaf @ Node::Leaf(_) => (Some(leaf), None),
         Node::Split {
             id,
@@ -189,6 +221,7 @@ pub(crate) fn remove_group<T: TabItem>(
             ratio,
             a,
             b,
+            ..
         } => {
             let (na, ga) = remove_group(*a, gid);
             if ga.is_some() {
@@ -214,6 +247,7 @@ fn rebuild<T: TabItem>(id: u64, axis: SplitAxis, ratio: f32, a: Node<T>, b: Node
         id,
         axis,
         ratio,
+        min_size: Vec2::ZERO,
         a: Box::new(a),
         b: Box::new(b),
     }
@@ -243,6 +277,7 @@ pub(crate) fn split_group<T: TabItem>(
             ratio,
             a,
             b,
+            ..
         } => {
             let a = split_group(*a, gid, axis, new_first, frac, split_id, slot);
             let b = split_group(*b, gid, axis, new_first, frac, split_id, slot);

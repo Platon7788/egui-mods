@@ -1,0 +1,19 @@
+   Compiling egui-dock-lite v0.1.0 (D:\GitHub\Rust_Projects\egui-custom-mods\egui-dock-lite)
+    Finished `test` profile [unoptimized] target(s) in 5.31s
+     Running tests\__audit_probe.rs (target\debug\deps\__audit_probe-1fd8eff3622e6048.exe)
+
+running 8 tests
+
+thread 'audit_apply_layout_panic_loses_owners' (22084) panicked at egui-dock-lite\tests\__audit_probe.rs:724:13:
+Контролируемая паника callback
+test audit_release_position_is_overwritten ... ok
+test audit_compass_escapes_tiny_group ... ok
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test audit_apply_layout_panic_loses_owners ... ok
+test audit_programmatic_remove_retains_window_state ... ok
+test audit_splitter_release_drops_final_position ... ok
+test audit_permission_change_is_ignored_during_drag ... ok
+test audit_active_snapshot_has_no_save_signal ... ok
+test audit_keyboard_close_uses_first_group ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 16 filtered out; finished in 0.04s

@@ -13,11 +13,15 @@ const EDGE_MARGIN: f32 = 6.0;
 
 /// Кнопки «компаса» над группой `group`: центр и четыре стороны вокруг
 /// него. `size` — сторона кнопки; в маленькой группе кнопки уменьшаются,
-/// чтобы компас помещался (не меньше 8 px).
+/// чтобы компас помещался. Область меньше 28 px или неконечная скрывает
+/// цели (`Rect::NOTHING`): рисование и hit-test используют один результат.
 #[must_use]
 pub fn compass(group: Rect, size: f32) -> [(DropZone, Rect); 5] {
-    let fit = (group.width().min(group.height()) / 3.4).max(8.0);
-    let s = size.min(fit).max(8.0);
+    if !group.is_finite() || group.width().min(group.height()) < 28.0 {
+        return DropZone::ALL.map(|z| (z, Rect::NOTHING));
+    }
+    let fit = group.width().min(group.height()) / 3.5;
+    let s = egui_mods_core::sanitize::clamp_or(size, 8.0, fit.max(8.0), 30.0_f32.min(fit));
     let step = s + (s * 0.15).round();
     let c = group.center();
     let at = |dx: f32, dy: f32| Rect::from_center_size(c + Vec2::new(dx, dy), Vec2::splat(s));
@@ -34,7 +38,17 @@ pub fn compass(group: Rect, size: f32) -> [(DropZone, Rect); 5] {
 /// над корнем дерева (у края всей области).
 #[must_use]
 pub fn edge_buttons(area: Rect, size: f32) -> [(DropZone, Rect); 4] {
-    let s = size.max(8.0);
+    if !area.is_finite() || area.width().min(area.height()) < 28.0 {
+        return [
+            DropZone::Left,
+            DropZone::Right,
+            DropZone::Top,
+            DropZone::Bottom,
+        ]
+        .map(|z| (z, Rect::NOTHING));
+    }
+    let fit = area.width().min(area.height()) - 2.0 * EDGE_MARGIN;
+    let s = egui_mods_core::sanitize::clamp_or(size, 8.0, fit, 30.0_f32.min(fit));
     let h = s * 0.5 + EDGE_MARGIN;
     let c = area.center();
     let at = |p: Pos2| Rect::from_center_size(p, Vec2::splat(s));
