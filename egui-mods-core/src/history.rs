@@ -38,13 +38,14 @@ impl<A> Default for NavigationHistory<A> {
 
 impl<A: PartialEq> NavigationHistory<A> {
     /// Запомнить точку, с которой уходим. Ветка «вперёд» сбрасывается —
-    /// как в браузере.
+    /// как в браузере, в том числе при дедупликации вершины `back`.
     pub fn push(&mut self, a: A) {
         // Не дублируем подряд одну и ту же точку (Enter-Enter на месте).
-        if self.back.last() == Some(&a) {
+        let duplicate = self.back.last() == Some(&a);
+        self.forward.clear();
+        if duplicate {
             return;
         }
-        self.forward.clear();
         self.back.push(a);
         if self.back.len() > self.cap {
             let excess = self.back.len() - self.cap;

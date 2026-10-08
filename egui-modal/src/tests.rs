@@ -4,7 +4,7 @@
 //! первому — поэтому исходы копятся `|=`.
 
 use super::*;
-use egui::{Pos2, Rect};
+use egui::{Modifiers, Pos2, Rect};
 use egui_mods_core::color::contrast_ratio;
 use egui_test_rig::{Rig, ev};
 
@@ -1251,4 +1251,527 @@ fn accesskit_dialog_role_and_label() {
         }
     }
     assert!(found, "узел Dialog с меткой заголовка");
+}
+
+// RED/GREEN: добавить в конец egui-modal/src/tests.rs после исходного gate.
+
+#[test]
+fn m01_disabled_body_primary_does_not_become_enter_target() {
+    let rig = Rig::new(SCREEN).dt(0.1);
+    let mut open = true;
+    let body = |ui: &mut Ui, m: &mut ModalMediator| {
+        ui.add_enabled_ui(false, |ui| {
+            let _ = m.button(ui, "Disabled", ButtonKind::Primary).primary();
+        });
+    };
+    for _ in 0..5 {
+        let _ = rig.frame(vec![], |ui| {
+            let _ = Modal::new("m01_disabled")
+                .fade(false)
+                .initial_focus(InitialFocus::None)
+                .open(&mut open)
+                .show(ui.ctx(), body);
+        });
+    }
+    let mut seen = Seen::default();
+    let mut remaining = false;
+    let _ = rig.frame(key(Key::Enter), |ui| {
+        seen.note(
+            &Modal::new("m01_disabled")
+                .fade(false)
+                .initial_focus(InitialFocus::None)
+                .open(&mut open)
+                .show(ui.ctx(), body),
+        );
+        remaining |= ui.ctx().input(|i| i.key_pressed(Key::Enter));
+    });
+    assert!(
+        open && seen.action.is_none(),
+        "выключенный UI не подтверждает primary"
+    );
+    assert!(remaining, "Enter остаётся хосту без доступной primary");
+}
+
+#[test]
+fn m01_external_close_wakes_idle_and_delivers_programmatic_action() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use std::time::Duration;
+    let rig = Rig::new(SCREEN).dt(0.1);
+    let mut open = true;
+    let mut delay = Duration::ZERO;
+    for _ in 0..20 {
+        delay = rig
+            .frame(vec![], |ui| {
+                let _ = Modal::new("m01_wake")
+                    .fade(false)
+                    .open(&mut open)
+                    .show(ui.ctx(), ok_body);
+            })
+            .repaint_delay();
+        if delay == Duration::MAX {
+            break;
+        }
+    }
+    assert_eq!(delay, Duration::MAX, "контекст действительно простаивает");
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let callback_wakes = Arc::clone(&wakes);
+    rig.ctx().set_request_repaint_callback(move |_| {
+        callback_wakes.fetch_add(1, Ordering::Relaxed);
+    });
+    Modal::close(rig.ctx(), "m01_wake");
+    assert!(
+        wakes.load(Ordering::Relaxed) > 0,
+        "внешнее закрытие будит native loop"
+    );
+    let mut seen = Seen::default();
+    let _ = rig.frame(vec![], |ui| {
+        seen.note(
+            &Modal::new("m01_wake")
+                .fade(false)
+                .open(&mut open)
+                .show(ui.ctx(), ok_body),
+        );
+    });
+    assert!(!open);
+    assert_eq!(
+        seen.action,
+        Some(ModalAction::Dismissed(DismissReason::Programmatic))
+    );
+}
+
+#[test]
+fn m01_native_unfocused_keys_do_not_activate_or_dismiss() {
+    for initial in [InitialFocus::None, InitialFocus::Primary] {
+        for pressed in [Key::Enter, Key::Escape] {
+            let rig = Rig::new(SCREEN).dt(0.1);
+            let mut open = true;
+            for _ in 0..5 {
+                let _ = rig.frame(vec![], |ui| {
+                    let _ = Modal::new("m01_native")
+                        .fade(false)
+                        .initial_focus(initial)
+                        .open(&mut open)
+                        .show(ui.ctx(), ok_body);
+                });
+            }
+            rig.set_focused(false);
+            let mut seen = Seen::default();
+            let mut remaining = false;
+            let mut raw_clicked = false;
+            let _ = rig.frame(key(pressed), |ui| {
+                seen.note(
+                    &Modal::new("m01_native")
+                        .fade(false)
+                        .initial_focus(initial)
+                        .open(&mut open)
+                        .show(ui.ctx(), |ui, m| {
+                            raw_clicked |=
+                                m.button(ui, "Ок", ButtonKind::Primary).primary().clicked();
+                        }),
+                );
+                remaining |= ui.ctx().input(|i| i.key_pressed(pressed));
+            });
+            assert!(
+                open && seen.action.is_none(),
+                "{initial:?}, {pressed:?}: native без фокуса"
+            );
+            assert!(
+                !raw_clicked,
+                "returned Response не активируется без native фокуса"
+            );
+            if initial == InitialFocus::None {
+                assert!(remaining, "не принадлежащая модалке клавиша остаётся хосту");
+            }
+        }
+    }
+}
+
+#[test]
+fn m01_blur_refocus_preserves_button_focus_and_steady_idle() {
+    fn focus_body(ui: &mut Ui, m: &mut ModalMediator) -> Id {
+        m.button(ui, "Ок", ButtonKind::Primary).primary().id
+    }
+    let rig = Rig::new(SCREEN).dt(0.1);
+    let mut open = true;
+    let mut primary = Id::NULL;
+    for _ in 0..20 {
+        let _ = rig.frame(vec![], |ui| {
+            let out = Modal::new("m01_idle_focus")
+                .initial_focus(InitialFocus::Primary)
+                .open(&mut open)
+                .show(ui.ctx(), focus_body);
+            if let Some(id) = out.value {
+                primary = id;
+            }
+        });
+    }
+    assert_ne!(primary, Id::NULL);
+    assert_eq!(rig.ctx().memory(|m| m.focused()), Some(primary));
+    for focused in [true, false, true] {
+        rig.set_focused(focused);
+        let mut delay = std::time::Duration::ZERO;
+        for _ in 0..20 {
+            delay = rig
+                .frame(vec![], |ui| {
+                    let _ = Modal::new("m01_idle_focus")
+                        .initial_focus(InitialFocus::Primary)
+                        .open(&mut open)
+                        .show(ui.ctx(), focus_body);
+                })
+                .repaint_delay();
+        }
+        assert_eq!(
+            rig.ctx().memory(|m| m.focused()),
+            Some(primary),
+            "blur сохраняет фокус"
+        );
+        assert_eq!(
+            delay,
+            std::time::Duration::MAX,
+            "focused={focused}: steady idle"
+        );
+    }
+    let mut seen = Seen::default();
+    let _ = rig.frame(key(Key::Enter), |ui| {
+        seen.note(
+            &Modal::new("m01_idle_focus")
+                .initial_focus(InitialFocus::Primary)
+                .open(&mut open)
+                .show(ui.ctx(), focus_body),
+        );
+    });
+    assert!(
+        seen.primary && !open,
+        "восстановленный фокус подтверждает primary"
+    );
+    let mut delay = std::time::Duration::ZERO;
+    let mut painted = true;
+    for _ in 0..20 {
+        let out = rig.frame(vec![], |ui| {
+            let _ = Modal::new("m01_idle_focus")
+                .initial_focus(InitialFocus::Primary)
+                .open(&mut open)
+                .show(ui.ctx(), focus_body);
+        });
+        painted = out.has_text("Ок");
+        delay = out.repaint_delay();
+    }
+    assert!(!painted, "обычное finite затухание завершилось");
+    assert_eq!(
+        delay,
+        std::time::Duration::MAX,
+        "закрытое окно снова простаивает"
+    );
+}
+
+#[test]
+fn m01_nonfinite_fade_cannot_leave_a_permanent_ghost() {
+    for fade_time in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0] {
+        let rig = Rig::new(SCREEN).dt(0.1);
+        let mut open = true;
+        let mut theme = ModalTheme::from_visuals(&egui::Visuals::dark());
+        theme.fade_time = fade_time;
+        for _ in 0..5 {
+            let _ = rig.frame(vec![], |ui| {
+                let _ =
+                    Modal::new("m01_fade")
+                        .theme(&theme)
+                        .open(&mut open)
+                        .show(ui.ctx(), |ui, _| {
+                            ui.label("m01 ghost sentinel");
+                        });
+            });
+        }
+        open = false;
+        let mut painted = true;
+        let mut delay = std::time::Duration::ZERO;
+        for _ in 0..20 {
+            let out = rig.frame(vec![], |ui| {
+                let _ =
+                    Modal::new("m01_fade")
+                        .theme(&theme)
+                        .open(&mut open)
+                        .show(ui.ctx(), |ui, _| {
+                            ui.label("m01 ghost sentinel");
+                        });
+            });
+            painted = out.has_text("m01 ghost sentinel");
+            delay = out.repaint_delay();
+        }
+        assert!(!painted, "{fade_time:?}: закрытая карточка исчезла");
+        assert_eq!(
+            delay,
+            std::time::Duration::MAX,
+            "{fade_time:?}: нет бесконечного repaint"
+        );
+    }
+}
+
+#[test]
+fn m01_plain_keys_preserve_foreign_modified_events() {
+    for pressed in [Key::Enter, Key::Escape] {
+        let rig = Rig::new(SCREEN).dt(0.1);
+        let mut open = true;
+        for _ in 0..5 {
+            let _ = rig.frame(vec![], |ui| {
+                let _ = Modal::new("m01_exact")
+                    .fade(false)
+                    .initial_focus(InitialFocus::None)
+                    .open(&mut open)
+                    .show(ui.ctx(), ok_body);
+            });
+        }
+        let events = vec![
+            key_ev(pressed, false, Modifiers::NONE),
+            key_ev(pressed, false, Modifiers::SHIFT),
+            key_ev(pressed, false, Modifiers::ALT),
+            key_ev(pressed, false, Modifiers::CTRL),
+        ];
+        let mut seen = Seen::default();
+        let mut preserved = false;
+        let _ = rig.frame(events, |ui| {
+            seen.note(
+                &Modal::new("m01_exact")
+                    .fade(false)
+                    .initial_focus(InitialFocus::None)
+                    .open(&mut open)
+                    .show(ui.ctx(), ok_body),
+            );
+            let remaining = ui.ctx().input(|i| {
+                i.events
+                    .iter()
+                    .filter_map(|e| match e {
+                        Event::Key {
+                            key,
+                            pressed: true,
+                            modifiers,
+                            ..
+                        } if *key == pressed => Some(*modifiers),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            });
+            if !remaining.is_empty() {
+                assert_eq!(
+                    remaining,
+                    vec![Modifiers::SHIFT, Modifiers::ALT, Modifiers::CTRL]
+                );
+                preserved = true;
+            }
+        });
+        assert!(!open && seen.action.is_some());
+        assert!(preserved, "{pressed:?}: хост получает все чужие chords");
+    }
+}
+
+#[test]
+fn m01_focused_button_rejects_modified_and_repeated_keyboard_clicks() {
+    for pressed in [Key::Enter, Key::Space] {
+        for (modifiers, repeat) in [
+            (Modifiers::CTRL, false),
+            (Modifiers::SHIFT, false),
+            (Modifiers::ALT, false),
+            (Modifiers::NONE, true),
+        ] {
+            let rig = Rig::new(SCREEN).dt(0.1);
+            let mut open = true;
+            let mut primary = Id::NULL;
+            for _ in 0..5 {
+                let _ = rig.frame(vec![], |ui| {
+                    let out = Modal::new("m01_focused_exact")
+                        .fade(false)
+                        .initial_focus(InitialFocus::Primary)
+                        .open(&mut open)
+                        .show(ui.ctx(), |ui, m| {
+                            m.button(ui, "Ок", ButtonKind::Primary).primary().id
+                        });
+                    if let Some(id) = out.value {
+                        primary = id;
+                    }
+                });
+            }
+            assert_eq!(rig.ctx().memory(|m| m.focused()), Some(primary));
+            if repeat {
+                // egui 0.36.2 пересчитывает repeat по keys_down и заменяет
+                // входной флаг. Сначала реально зажимаем клавишу в busy,
+                // затем возвращаем фокус, не посылая отпускание.
+                let _ = rig.frame(vec![key_ev(pressed, false, Modifiers::NONE)], |ui| {
+                    let _ = Modal::new("m01_focused_exact")
+                        .fade(false)
+                        .busy(true)
+                        .initial_focus(InitialFocus::Primary)
+                        .open(&mut open)
+                        .show(ui.ctx(), |ui, m| {
+                            let _ = m.button(ui, "Ок", ButtonKind::Primary).primary();
+                        });
+                });
+                assert!(open, "busy не подтверждает начальное зажатие");
+                rig.ctx().memory_mut(|m| m.request_focus(primary));
+                let _ = rig.frame(vec![], |ui| {
+                    let _ = Modal::new("m01_focused_exact")
+                        .fade(false)
+                        .initial_focus(InitialFocus::Primary)
+                        .open(&mut open)
+                        .show(ui.ctx(), |ui, m| {
+                            let _ = m.button(ui, "Ок", ButtonKind::Primary).primary();
+                        });
+                });
+                assert_eq!(rig.ctx().memory(|m| m.focused()), Some(primary));
+            }
+            let mut seen = Seen::default();
+            let mut raw_clicked = false;
+            let mut preserved = false;
+            let _ = rig.frame(vec![key_ev(pressed, repeat, modifiers)], |ui| {
+                let before = ui.input(|i| i.events.clone());
+                if repeat && !before.is_empty() {
+                    assert!(before.iter().any(|e| {
+                        matches!(e, Event::Key { key, pressed: true, repeat: true, .. } if *key == pressed)
+                    }), "проверяется настоящий upstream repeat, а не синтетический флаг");
+                }
+                seen.note(
+                    &Modal::new("m01_focused_exact")
+                        .fade(false)
+                        .initial_focus(InitialFocus::Primary)
+                        .open(&mut open)
+                        .show(ui.ctx(), |ui, m| {
+                            raw_clicked |=
+                                m.button(ui, "Ок", ButtonKind::Primary).primary().clicked();
+                        }),
+                );
+                if !before.is_empty() {
+                    assert_eq!(
+                        ui.input(|i| i.events.clone()),
+                        before,
+                        "чужой chord/repeat сохранён"
+                    );
+                    preserved = true;
+                }
+            });
+            assert!(
+                open && seen.action.is_none(),
+                "{pressed:?}, {modifiers:?}, repeat={repeat}"
+            );
+            assert!(
+                !raw_clicked,
+                "сырой Response также не подтверждает chord/repeat"
+            );
+            assert!(preserved);
+            assert_eq!(rig.ctx().memory(|m| m.focused()), Some(primary));
+        }
+    }
+}
+
+#[test]
+fn m01_accesskit_click_survives_foreign_keyboard_event() {
+    let rig = Rig::new(SCREEN).dt(0.1).with_accesskit();
+    let mut open = true;
+    let mut primary = Id::NULL;
+    for _ in 0..5 {
+        let _ = rig.frame(vec![], |ui| {
+            let out = Modal::new("m01_accesskit")
+                .fade(false)
+                .initial_focus(InitialFocus::Primary)
+                .open(&mut open)
+                .show(ui.ctx(), |ui, m| {
+                    m.button(ui, "Ок", ButtonKind::Primary).primary().id
+                });
+            if let Some(id) = out.value {
+                primary = id;
+            }
+        });
+    }
+    let request = egui::accesskit::ActionRequest {
+        action: egui::accesskit::Action::Click,
+        target_node: primary.accesskit_id(),
+        target_tree: egui::accesskit::TreeId::ROOT,
+        data: None,
+    };
+    let mut seen = Seen::default();
+    let mut raw_clicked = false;
+    let mut foreign_preserved = false;
+    let _ = rig.frame(vec![Event::AccessKitActionRequest(request), key_ev(Key::Enter, false, Modifiers::ALT)], |ui| {
+        seen.note(&Modal::new("m01_accesskit").fade(false)
+            .initial_focus(InitialFocus::Primary).open(&mut open)
+            .show(ui.ctx(), |ui, m| {
+                raw_clicked |= m.button(ui, "Ок", ButtonKind::Primary).primary().clicked();
+            }));
+        foreign_preserved |= ui.input(|i| i.events.iter().any(|e|
+            matches!(e, Event::Key { key: Key::Enter, pressed: true, modifiers, .. } if *modifiers == Modifiers::ALT)));
+    });
+    assert!(
+        seen.primary && raw_clicked && !open,
+        "AccessKit click — независимое подтверждение"
+    );
+    assert!(foreign_preserved);
+}
+
+#[test]
+fn m01_forced_popup_before_modal_owns_first_escape() {
+    let rig = Rig::new(SCREEN).dt(0.1);
+    let mut open = true;
+    for _ in 0..5 {
+        let _ = rig.frame(vec![], |ui| {
+            let _ = Modal::new("m01_forced_popup")
+                .fade(false)
+                .initial_focus(InitialFocus::None)
+                .open(&mut open)
+                .show(ui.ctx(), ok_body);
+        });
+    }
+    let mut seen = Seen::default();
+    let mut distinct = false;
+    let _ = rig.frame(key(Key::Escape), |ui| {
+        let _ = egui::Popup::new(
+            Id::new("m01_forced_popup_child"),
+            ui.ctx().clone(),
+            Pos2::new(40.0, 40.0),
+            ui.layer_id(),
+        )
+        .open(true)
+        .show(|ui| {
+            ui.label("forced popup");
+        });
+        let context_open = ui.ctx().any_popup_open();
+        let memory_open = egui::Popup::is_any_open(ui.ctx());
+        assert!(
+            context_open && !memory_open,
+            "forced Popup зарегистрирован без Memory open-state"
+        );
+        distinct = true;
+        seen.note(
+            &Modal::new("m01_forced_popup")
+                .fade(false)
+                .initial_focus(InitialFocus::None)
+                .open(&mut open)
+                .show(ui.ctx(), ok_body),
+        );
+    });
+    assert!(
+        distinct && open && seen.action.is_none(),
+        "первый Esc принадлежит popup"
+    );
+    let _ = rig.frame(vec![], |ui| {
+        let _ = Modal::new("m01_forced_popup")
+            .fade(false)
+            .initial_focus(InitialFocus::None)
+            .open(&mut open)
+            .show(ui.ctx(), ok_body);
+    });
+    let _ = rig.frame(key(Key::Escape), |ui| {
+        seen.note(
+            &Modal::new("m01_forced_popup")
+                .fade(false)
+                .initial_focus(InitialFocus::None)
+                .open(&mut open)
+                .show(ui.ctx(), ok_body),
+        );
+    });
+    assert!(!open);
+    assert_eq!(
+        seen.action,
+        Some(ModalAction::Dismissed(DismissReason::Escape))
+    );
 }

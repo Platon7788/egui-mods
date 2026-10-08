@@ -2,6 +2,20 @@
 
 ## Не выпущено
 
+- `input::filter_button_activation` пропускает только свежий plain Enter/Space
+  при native focus либо независимый AccessKit Click; отсекает modified/repeat
+  fake-click без потребления ввода и без изменения pointer click/UI-фокуса.
+  Без fake-флага не читает InputState; более строгая native-blur политика
+  остаётся у вызывающего виджета.
+
+### Исправлено (C01 — диапазоны и ветвление истории, 2026-10-08)
+
+- `visible_rows` гарантирует упорядоченный ограниченный диапазон при NaN/±∞
+  и предельных конечных значениях; невалидные размеры дают пустой диапазон.
+  NaN/−∞ прокрутки означают начало, +∞ — конец при корректных размерах.
+- `NavigationHistory::push` очищает redo даже при дедупликации вершины back:
+  новый переход больше не сохраняет старую ветку вперёд вопреки контракту.
+
 - `input::take_copy_request` объединяет native `Event::Copy` и Ctrl/Command+C
   в одну потребленную команду; AltGr и unrelated события сохраняются даже
   в смешанном кадре. Permission/focus/selection/editor gates остаются у caller.

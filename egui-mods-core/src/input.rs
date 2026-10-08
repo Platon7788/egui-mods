@@ -1,5 +1,40 @@
 //! Общие semantic-команды ввода; permission/focus ownership проверяет caller.
-use egui::{Event, InputState, Key, Ui};
+use egui::{Event, InputState, Key, Response, Ui};
+
+/// Отфильтровать клавиатурный fake-click фокусной кнопки, не меняя ввод.
+///
+/// Допускается свежий Enter/Space без modifiers при native focus либо
+/// независимый AccessKit Click. Автоповтор и modified chords не активируют
+/// кнопку. Настоящий pointer click, click sense и UI-фокус сохраняются.
+/// Без fake-click helper не читает InputState и не сканирует события.
+///
+/// Политику полного запрета действий без native focus задаёт caller: например,
+/// модалка отдельно снимает CLICKED и FAKE_PRIMARY_CLICKED до этого helper.
+pub fn filter_button_activation(ui: &Ui, response: &mut Response) {
+    if !response
+        .flags
+        .contains(egui::response::Flags::FAKE_PRIMARY_CLICKED)
+    {
+        return;
+    }
+    if !ui.input(|input| button_activation_allowed(input, response.id)) {
+        response
+            .flags
+            .remove(egui::response::Flags::FAKE_PRIMARY_CLICKED);
+    }
+}
+
+fn button_activation_allowed(input: &InputState, id: egui::Id) -> bool {
+    // egui 0.36 использует один fake-флаг для key и AccessKit. Независимое
+    // semantic-действие допустимо даже рядом с отвергнутым chord/repeat.
+    input.has_accesskit_action_request(id, egui::accesskit::Action::Click)
+        || (input.focused
+            && input.events.iter().any(|event| {
+                matches!(event, Event::Key {
+                    key: Key::Enter | Key::Space, pressed: true, repeat: false, modifiers, ..
+                } if modifiers.is_none())
+            }))
+}
 
 /// Забрать одну команду копирования из native `Event::Copy` либо Ctrl/Command+C.
 ///
@@ -38,6 +73,78 @@ fn take_copy_input(input: &mut InputState) -> bool {
 mod tests {
     use super::*;
     use egui::Modifiers;
+
+    #[test]
+    fn button_keyboard_activation_is_fresh_plain_and_native_focused() {
+        for key in [Key::Enter, Key::Space] {
+            for modifiers in [
+                Modifiers::NONE,
+                Modifiers::CTRL,
+                Modifiers::SHIFT,
+                Modifiers::ALT,
+                Modifiers::MAC_CMD,
+            ] {
+                for repeat in [false, true] {
+                    for focused in [false, true] {
+                        let event = Event::Key {
+                            key,
+                            physical_key: Some(key),
+                            pressed: true,
+                            repeat,
+                            modifiers,
+                        };
+                        let mut input = input(vec![event]);
+                        input.focused = focused;
+                        let before = input.events.clone();
+                        assert_eq!(
+                            button_activation_allowed(&input, egui::Id::new("button")),
+                            focused && !repeat && modifiers.is_none()
+                        );
+                        assert_eq!(input.events, before);
+                    }
+                }
+            }
+        }
+        for event in [
+            Event::Text("Enter".into()),
+            Event::Key {
+                key: Key::Enter,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            },
+        ] {
+            let mut input = input(vec![event]);
+            input.focused = true;
+            assert!(!button_activation_allowed(&input, egui::Id::new("button")));
+        }
+    }
+
+    #[test]
+    fn independent_accesskit_click_wins_over_invalid_keyboard_and_blur() {
+        let id = egui::Id::new("button");
+        let mut input = input(vec![
+            Event::Key {
+                key: Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: true,
+                modifiers: Modifiers::CTRL,
+            },
+            Event::AccessKitActionRequest(egui::accesskit::ActionRequest {
+                action: egui::accesskit::Action::Click,
+                target_node: id.accesskit_id(),
+                target_tree: egui::accesskit::TreeId::ROOT,
+                data: None,
+            }),
+        ]);
+        input.focused = false;
+        let before = input.events.clone();
+        assert!(button_activation_allowed(&input, id));
+        assert!(!button_activation_allowed(&input, egui::Id::new("other")));
+        assert_eq!(input.events, before);
+    }
 
     fn key(modifiers: Modifiers, pressed: bool, repeat: bool) -> Event {
         Event::Key {

@@ -10,6 +10,14 @@ exceptions must follow the workspace safety policy in `../AGENTS.md`.
 
 ## What's inside
 
+### `input::filter_button_activation(&egui::Ui, &mut egui::Response)`
+
+Filters only keyboard fake-clicks: a fresh, unmodified Enter/Space requires
+native focus; an independent AccessKit Click remains valid. Repeats and
+modified chords do not activate the button. Pointer clicks, logical focus
+and input events remain unchanged. Without a fake-click flag, it does not
+read input. Callers can enforce a stricter native-focus policy separately.
+
 ### `input::take_copy_request(&egui::Ui) -> bool`
 
 Consumes native semantic `Event::Copy` (including menu requests without a
@@ -25,8 +33,11 @@ allocation or event cloning.
 
 Virtual-row clipper. Turns a scroll offset + viewport height + fixed row
 height into a half-open `[first, last)` index range you should render.
-Guarantees: never returns rows out of `[0, total)`, safe on `total = 0` and
-`row_h ≤ 0`.
+Guarantees `first <= last <= total`. Empty data, nonfinite/nonpositive row
+or viewport heights return an empty range. NaN, negative infinity and
+negative scroll offsets mean the beginning; positive infinity means the
+end when the dimensions are valid. Huge finite values saturate to the data
+bounds without reversing the range.
 
 ### `MultiSelection`
 
@@ -85,6 +96,8 @@ Back/forward navigation stack (Alt+← / Alt+→), generic over the anchor type
 the viewport — so plain `NavigationHistory` is the address-based history used by
 `egui-hex` / `egui-listing`; `egui-prof` stores time windows. Both stacks are
 capped; `peek_back` / `peek_forward` look without moving.
+Every `push` starts a new branch and clears redo, including a duplicate
+back-stack entry that is otherwise deduplicated.
 `set_capacity` changes the limit in each direction (`0` becomes `1`). Shrinking
 keeps the nearest back and forward destinations in their original order;
 growing preserves the stored history without restoring discarded anchors.

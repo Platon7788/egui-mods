@@ -65,7 +65,13 @@ match out.action {
   - Keys of the opening frame and auto-repeat are ignored: the Enter that
     opened a dialog does not confirm it, and a held Enter does not run
     through a chain of dialogs.
-  - Keys go to the topmost modal only and are consumed.
+  - Focused modal buttons accept fresh unmodified Enter/Space. Modified or
+    repeated keys remain available to the host; pointer and accessibility
+    clicks work independently of those keys.
+  - Unmodified Enter/Esc go to the topmost modal only; modified chords remain
+    available to the host. Native focus is required for modal keyboard actions.
+    Button focus survives native blur/refocus; disabled content cannot become
+    an Enter target.
 - **Focus trap**: Tab/Shift+Tab cycle through the card's buttons and fields
   only (neither the backdrop nor the card itself takes focus); the topmost
   modal takes focus away from widgets below it. Focus the app requested for a
@@ -80,9 +86,13 @@ match out.action {
 - **Closing**: a close cross `.close_button(true)` (theme color, default
   `rgb(220, 90, 90)`, 7 px, +20 % on hover), a click on the backdrop
   (`.close_on_backdrop`), programmatically `Modal::close(ctx, id_salt)`.
+  Programmatic close requests repaint to wake an idle reactive event loop.
 - **"Busy"** `.busy(true)`: a spinner in the title, buttons disabled; Esc,
   backdrop, cross and Enter do nothing.
 - **Animation**: fade in and out (`.fade(bool)`, `ModalTheme::fade_time`).
+  Negative durations disable animation; NaN/infinite durations use the default
+  0.12 seconds. Native focus handling of custom modal button responses follows
+  the workspace's pinned egui 0.36.2 response semantics.
   The fade-out is visible if `show` keeps being called after closing
   (`open(&mut false)`); the content is then drawn without input.
 - **Theme** `ModalTheme` (`.theme(&t)`): backdrop, shadow, card, radii, fonts,
@@ -107,6 +117,11 @@ if !egui_modal::is_blocking(ctx) {
 ```
 
 ## API
+
+Focused buttons use the shared core fake-click filter: only fresh, unmodified
+Enter/Space activates them; rejected chords and repeats remain in input.
+The modal additionally requires native focus for all button actions, including
+pointer and AccessKit clicks, while preserving remembered logical focus.
 
 - `Modal::new(id_salt)`, `.title`, `.icon`, `.width`, `.max_width`,
   `.max_height`, `.open(&mut bool)`, `.close_on_backdrop`,

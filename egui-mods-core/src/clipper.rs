@@ -4,6 +4,8 @@
 //! контента и высоту одной строки — получаем полуоткрытый диапазон индексов
 //! `[first, last)` строк, которые действительно попадают в видимую область.
 
+use crate::sanitize::{non_negative_or, positive_or};
+
 /// Полуоткрытый диапазон индексов видимых строк.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct VisibleRange {
@@ -35,19 +37,29 @@ impl VisibleRange {
 /// `total` — общее число строк.
 ///
 /// Гарантии: `first <= last <= total`; при `total == 0` возвращает пустой
-/// диапазон; при `row_h <= 0.0` — пустой (нельзя посчитать шаг).
+/// диапазон. Неконечные/неположительные `row_h` и `viewport_h` дают пустой
+/// диапазон (нельзя посчитать шаг/область). NaN/−∞/отрицательный `scroll_y`
+/// означают начало; +∞ — конец при корректных размерах.
 #[must_use]
 pub fn visible_rows(scroll_y: f32, viewport_h: f32, row_h: f32, total: usize) -> VisibleRange {
-    if total == 0 || row_h <= 0.0 || viewport_h <= 0.0 {
+    let row_h = positive_or(row_h, 0.0);
+    let viewport_h = non_negative_or(viewport_h, 0.0);
+    if total == 0 || row_h == 0.0 || viewport_h == 0.0 {
         return VisibleRange::default();
     }
-    let top = scroll_y.max(0.0);
+    if scroll_y == f32::INFINITY {
+        return VisibleRange {
+            first: total,
+            last: total,
+        };
+    }
+    let top = non_negative_or(scroll_y, 0.0);
     let bottom = top + viewport_h;
     let first_f = (top / row_h).floor().max(0.0);
     let last_f = (bottom / row_h).ceil().max(0.0);
     // clamp в usize с учётом NaN и переполнения.
     let first = (first_f as usize).min(total);
-    let last = (last_f as usize).min(total);
+    let last = (last_f as usize).min(total).max(first);
     VisibleRange { first, last }
 }
 

@@ -49,9 +49,11 @@ pub use theme::{ButtonColors, CLOSE_RED, ModalTheme};
 
 use std::sync::Arc;
 
+use egui_mods_core::sanitize::non_negative_or;
+
 use egui::{
-    Align, Align2, Color32, Context, Event, Frame, Galley, Id, Key, Layout, Margin, Modifiers,
-    Response, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2,
+    Align, Align2, Color32, Context, Event, Frame, Galley, Id, Key, Layout, Margin, Response,
+    Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2,
 };
 
 /// Тип иконки заголовка. Рисуем сами, чтобы не тянуть шрифтовые зависимости.
@@ -189,6 +191,9 @@ impl<'a> Modal<'a> {
         let frame = ctx.cumulative_frame_nr();
         let key = close_request_id(base_id(id_salt));
         ctx.data_mut(|d| d.insert_temp(key, frame));
+        // Внешний запрос может прийти, когда реактивный native loop спит.
+        // Сначала публикуем запрос, затем будим следующий show.
+        ctx.request_repaint();
     }
 
     /// Привязать состояние открытости к внешнему `bool`. Esc, клик по фону,
@@ -380,10 +385,12 @@ impl<'a> Modal<'a> {
             outcome.set_action(ModalAction::Dismissed(DismissReason::Programmatic));
         }
 
-        let fade_time = self
-            .theme
-            .as_ref()
-            .map_or(DEFAULT_FADE_TIME, |t| t.fade_time);
+        let fade_time = non_negative_or(
+            self.theme
+                .as_ref()
+                .map_or(DEFAULT_FADE_TIME, |t| t.fade_time),
+            DEFAULT_FADE_TIME,
+        );
         let opacity = if self.fade && fade_time > 0.0 {
             ctx.animate_bool_with_time(card_id.with("fade"), is_open, fade_time)
         } else if is_open {
@@ -420,8 +427,10 @@ impl<'a> Modal<'a> {
             m.set_modal_layer(layer);
             m.top_modal_layer().is_none_or(|top| top == layer)
         });
-        let any_popup_open = egui::Popup::is_any_open(ctx);
-        let keys_live = is_top && !opening && !self.busy;
+        // Forced Popup::open(true) не хранит open-state в Memory, но уже
+        // зарегистрирован в текущем проходе. Оба пути владеют первым Esc.
+        let any_popup_open = egui::Popup::is_any_open(ctx) || ctx.any_popup_open();
+        let keys_live = is_top && !opening && !self.busy && ctx.input(|i| i.focused);
 
         // Фокус на начало кадра (до того, как содержимое его поменяет:
         // однострочный `TextEdit` сам снимает фокус по Enter).
@@ -466,7 +475,12 @@ impl<'a> Modal<'a> {
 
         // Esc.
         let mut dismiss = None;
-        if keys_live && self.close_on_escape && !any_popup_open && take_key(ctx, Key::Escape) {
+        if keys_live
+            && self.close_on_escape
+            && !any_popup_open
+            && !ctx.any_popup_open()
+            && take_key(ctx, Key::Escape)
+        {
             // Esc в поле: egui уже снял фокус в начале кадра — этим нажатие
             // и ограничивается.
             if !(st.typing && !self.esc_when_typing) {
@@ -998,12 +1012,26 @@ impl<'b> ButtonHandle<'b> {
 
     fn finish(&mut self, role: Role) -> Response {
         self.done = true;
+        // Disabled scope содержимого также выключает fallback Enter.
+        self.enabled &= self.ui.is_enabled();
         let sense = if self.enabled {
             Sense::click()
         } else {
             Sense::hover()
         };
-        let resp = self.ui.interact(self.rect, self.id, sense);
+        let mut resp = self.ui.interact(self.rect, self.id, sense);
+        let native_focused = self.ui.input(|i| i.focused);
+        if !native_focused {
+            // В pinned egui 0.36.2 fake-click Enter/Space не проверяет native
+            // focus. Оставляем click sense: hover sense/disabled Area сняли бы
+            // запомненный фокус при AltTab. Фильтруем только результат кнопки,
+            // не меняя чужие события InputState и внешний focus lifecycle.
+            resp.flags.remove(
+                egui::response::Flags::CLICKED | egui::response::Flags::FAKE_PRIMARY_CLICKED,
+            );
+        } else {
+            egui_mods_core::input::filter_button_activation(self.ui, &mut resp);
+        }
         paint_button(
             self.ui,
             self.theme,
@@ -1163,7 +1191,12 @@ fn take_key(ctx: &Context, key: Key) -> bool {
                 if *k == key && modifiers.is_none())
         });
         if fresh {
-            i.consume_key(Modifiers::NONE, key);
+            // matches_logically у consume_key допускает лишний Alt/Shift:
+            // соседние чужие chords должны остаться приложению.
+            i.events.retain(|e| {
+                !matches!(e, Event::Key { key: k, pressed: true, modifiers, .. }
+                    if *k == key && modifiers.is_none())
+            });
         }
         fresh
     })
