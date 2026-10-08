@@ -644,6 +644,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "code-editor"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "egui",
+ "egui-mods-core",
+ "egui-test-rig",
+ "egui-theme-kit",
+ "png 0.18.1",
+]
+
+[[package]]
 name = "codespan-reporting"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1073,6 +1085,7 @@ dependencies = [
 name = "egui-theme-kit"
 version = "0.1.0"
 dependencies = [
+ "code-editor",
  "eframe",
  "egui",
  "egui-dock-lite",

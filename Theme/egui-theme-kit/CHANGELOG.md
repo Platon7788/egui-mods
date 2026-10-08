@@ -2,6 +2,9 @@
 
 ## Не выпущено
 
+- Добавлен opt-in мост `code-editor`: `widgets::code_editor_theme` и
+  `WidgetThemes::code_editor`; включён в агрегат `widgets` и матрицу проверок.
+
 ### Canvas и единый Close mapping (2026-10-08)
 
 - Canvas paint использует физический PPP, не публикует nonfinite geometry;

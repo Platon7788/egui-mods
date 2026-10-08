@@ -31,6 +31,7 @@ egui-window  = { path = "../../egui-window", optional = true }
 egui-prof    = { path = "../../egui-prof", optional = true }
 egui-modal   = { path = "../../egui-modal", optional = true }
 egui-dock-lite = { path = "../../egui-dock-lite", optional = true }
+code-editor = { path = "../../code-editor", optional = true }
 
 [features]
 # По умолчанию — все паки и canvas; мосты и chrome включаются явно.
@@ -51,6 +52,7 @@ canvas = [
 ]
 
 hex = ["dep:egui-hex"]
+code-editor = ["dep:code-editor"]
 listing = ["dep:egui-listing"]
 graph = ["dep:egui-graph"]
 vtable = ["dep:egui-vtable"]
@@ -61,7 +63,7 @@ prof = ["dep:egui-prof", "vtable", "tabs"]
 modal = ["dep:egui-modal"]
 # Док: вложенные темы вкладок и окон строятся теми же мостами.
 dock = ["dep:egui-dock-lite", "tabs", "window"]
-widgets = ["hex", "listing", "graph", "vtable", "tabs", "window", "prof", "modal", "dock"]
+widgets = ["hex", "listing", "graph", "vtable", "tabs", "window", "prof", "modal", "dock", "code-editor"]
 
 # Безрамочное окно приложения: заголовок с перетаскиванием и кнопками.
 chrome = ["dep:egui-mods-core"]

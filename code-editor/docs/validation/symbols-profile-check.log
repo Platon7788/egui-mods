@@ -1,0 +1,63 @@
+   Compiling syn v3.0.6
+   Compiling uuid v1.27.0
+   Compiling hashbrown v0.17.1
+   Compiling windows-sys v0.61.2
+   Compiling accesskit v0.24.1
+   Compiling inplace-vec-builder v0.1.1
+   Compiling pdb2 v0.10.2
+   Compiling addr2line v0.27.1
+   Compiling thread-id v5.1.0
+   Compiling bytemuck_derive v1.12.1
+   Compiling thiserror-impl v2.0.21
+   Compiling ref-cast-impl v1.0.27
+   Compiling prof-core-macros v0.1.0 (D:\GitHub\Rust_Projects\useful-lib\prof-core-macros)
+   Compiling ref-cast v1.0.27
+   Compiling prof-core v0.1.0 (D:\GitHub\Rust_Projects\useful-lib\prof-core)
+   Compiling bytemuck v1.25.2
+   Compiling range-collections v0.4.6
+   Compiling thiserror v2.0.21
+   Compiling font-types v0.12.6
+   Compiling color v0.3.3
+   Compiling read-fonts v0.41.0
+   Compiling peniko v0.6.1
+   Compiling emath v0.36.2
+   Compiling ecolor v0.36.2
+   Compiling image v0.25.10
+   Compiling harfrust v0.12.0
+   Compiling vello_common v0.1.0
+   Compiling vello_cpu v0.1.0
+   Compiling skrifa v0.44.0
+   Compiling pdb-addr2line v0.12.1
+   Compiling epaint v0.36.2
+   Compiling arboard v3.6.1
+   Compiling prof-symbols v0.1.0 (D:\GitHub\Rust_Projects\useful-lib\prof-symbols)
+   Compiling egui v0.36.2
+   Compiling xshm v0.9.0 (D:\GitHub\Rust_Projects\xshm)
+   Compiling prof-alloc v0.1.0 (D:\GitHub\Rust_Projects\useful-lib\prof-alloc)
+   Compiling prof-shm v0.1.0 (D:\GitHub\Rust_Projects\useful-lib\prof-shm)
+   Compiling egui-mods-core v0.1.0 (D:\GitHub\Rust_Projects\egui-custom-mods\egui-mods-core)
+   Compiling egui-winit v0.36.2
+   Compiling egui_glow v0.36.2
+   Compiling egui-test-rig v0.1.0 (D:\GitHub\Rust_Projects\egui-custom-mods\egui-test-rig)
+   Compiling egui-vtable v0.1.0 (D:\GitHub\Rust_Projects\egui-custom-mods\egui-vtable)
+   Compiling egui-modal v0.1.0 (D:\GitHub\Rust_Projects\egui-custom-mods\egui-modal)
+   Compiling egui-tabs v0.1.0 (D:\GitHub\Rust_Projects\egui-custom-mods\egui-tabs)
+   Compiling eframe v0.36.2
+   Compiling egui-vtree v0.1.0 (D:\GitHub\Rust_Projects\egui-custom-mods\egui-vtree)
+   Compiling egui-prof v0.2.0 (D:\GitHub\Rust_Projects\egui-custom-mods\egui-prof)
+    Finished `test` profile [unoptimized] target(s) in 1m 23s
+     Running tests\symbols.rs (target\debug\deps\symbols-7c781308b7c63b05.exe)
+
+running 10 tests
+test missing_source_file_shows_a_placeholder_with_the_path ... ok
+test without_symbols_frames_stay_module_offsets ... ok
+test source_view_opens_this_file_and_highlights_the_line ... ok
+test hot_stacks_of_a_callsite_are_computed_in_background_and_navigable ... ok
+test double_click_on_a_frame_emits_source_jump ... ok
+test message_and_lock_wait_stacks_are_named ... ok
+test recursion_counts_a_line_once_per_event ... ok
+test internal_frames_are_hidden_by_default_and_shown_instantly ... ok
+test source_path_map_redirects_to_another_tree ... ok
+test names_replace_placeholders_on_the_ready_event_without_timers ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.77s

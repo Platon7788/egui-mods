@@ -19,6 +19,7 @@ members = [
     "egui-listing",
     "egui-graph",
     "egui-hex",
+    "code-editor",
     "egui-prof",
     "prof-viewer",
 ]

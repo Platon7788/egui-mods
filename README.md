@@ -18,6 +18,7 @@ few siblings it builds on (`egui-vtree` → `egui-vtable`, `egui-tabs` →
 | [`egui-listing`](egui-listing/) | Disassembly listing for millions of lines: xref arrows, token-aware navigation, IDA hotkeys, wrapped comments, public token colors |
 | [`egui-graph`](egui-graph/) | Graph engine: Sugiyama layout, orthogonal routing, camera, minimap, LOD, DOT/SVG export, `listing` bridge for CFG nodes |
 | [`egui-hex`](egui-hex/) | Hex viewer/editor: read-only source + patch overlay, holes, regions, overview, inspector, masked search, grouped undo, goto expressions |
+| [`code-editor`](code-editor/) | TextEdit-based code editor: 14 syntax languages, custom highlighting, line numbers, markers, find/replace, checked edits, read-only selection and a theme bridge |
 | [`egui-modal`](egui-modal/) | Modal dialog with backdrop, shadow, focus trap, Enter/Esc |
 | [`egui-tabs`](egui-tabs/) | Tab strip: trapezoid tabs, drag-reorder, overflow dropdown, pinned tabs, badges, status dots, keyboard (Ctrl+Tab MRU), AccessKit |
 | [`egui-window`](egui-window/) | Floating tool window: drag, resize, collapse, snapping, themeable, persistable state |
@@ -52,6 +53,7 @@ cargo run -p egui-vtree   --example vtree-demo   --release
 cargo run -p egui-listing --example listing-demo --release
 cargo run -p egui-graph   --example graph-demo   --release
 cargo run -p egui-hex     --example hex-demo     --release
+cargo run -p code-editor --example code-editor-demo --release
 cargo run -p egui-tabs    --example tabs-demo    --release
 cargo run -p egui-modal   --example modal-demo   --release
 cargo run -p egui-window  --example window-demo  --release

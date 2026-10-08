@@ -1,5 +1,38 @@
 # Что дальше (передача работы, 26.09.2026)
 
+## code-editor: редактор поверх TextEdit (2026-10-08)
+
+По поручению пользователя реализована первая версия редактора; имя Cargo
+package и каталога — `code-editor`, Rust import — `code_editor`.
+Архитектура, парный пилот и границы —
+[IMPLEMENTATION](../code-editor/docs/IMPLEMENTATION.md), API —
+[README](../code-editor/README.md). Демо:
+`cargo run -p code-editor --example code-editor-demo`.
+
+Перенесены 14 языков + plain/custom, добавлены gutter/маркеры, поиск/замена,
+навигация, проверенные программные правки, read-only, saved/modified,
+opt-in отступы и theme-kit bridge. Кеш готовой Galley/строк устраняет дорогую
+перераскладку неизменённого текста; полная геометрия, сборка после правок
+и undo snapshots остаются затратами больших документов. Это не
+виртуализированный редактор и не полный parity с ImGui EditorConfig.
+hex_auto_uppercase/hex_auto_space/force_english_on_focus пока отсутствуют;
+HEX-подсветка не означает бинарное редактирование.
+
+Усилены проверки Unicode/CRLF/undo/focus/cache provenance; детерминированный
+стресс 54 000 вызовов выявил и закрыл SQL zero-length token на пустой строке.
+Семь нативных сценариев завершились exit 0, PNG просмотрены. Парные
+debug AB/BA результаты и ограничения сохранены в
+[validation](../code-editor/docs/validation/README.md).
+Полный workspace gate после SQL-исправления завершён exit 0: all 2357 pass /
+34 ignored, default 2264 / 33, no-default 2258 / 33; failures 0. Прошли fmt,
+три strict Clippy, rustdoc, theme feature matrix и window persistence.
+Логи и воспроизводимые параметры — в validation. Для экономии артефактов
+использован debug=0 с отдельным debug=2 для test package egui-prof: его
+symbol/source tests требуют PDB. Проверки и debug assertions не ослаблялись.
+Native IME/DPI и production release performance acceptance отдельно не
+заявляются. Задачи реализации завершены; изменение xflow остаётся открытым
+для архивирования человеком.
+
 ## Системный аудит профайлера и предложение UI (2026-10-08)
 
 Пользователь просит переорганизовать непонятный UI после полного аудита.

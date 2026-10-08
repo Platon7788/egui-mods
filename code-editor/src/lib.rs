@@ -1,0 +1,386 @@
+//! Редактор кода поверх egui TextEdit: языки, gutter, маркеры, поиск/замена.
+//!
+//! Документ принадлежит редактору. Просмотр сохраняет исходные UTF-8 байты,
+//! включая CRLF. Ввод Enter выполняется штатным TextEdit (LF); автоматического
+//! преобразования всего файла нет. Огромные документы требуют измерений:
+//! TextEdit раскладывает весь текст и использует снимки строк для undo.
+//!
+//! ```
+//! use code_editor::{CodeEditor, Language};
+//! let mut editor = CodeEditor::new("fn main() {}\n");
+//! editor.config.language = Language::Rust;
+//! // Внутри UI: editor.show(ui, "source-editor");
+//! assert_eq!(editor.text(), "fn main() {}\n");
+//! ```
+
+mod buffer;
+mod highlight;
+mod labels;
+pub mod lang;
+pub mod search;
+mod theme;
+pub mod token;
+mod widget;
+
+pub use labels::EditorLabels;
+pub use lang::{Language, LineState, SyntaxDefinition};
+pub use search::{SearchOptions, SearchState};
+pub use theme::{EditorTheme, SyntaxColors};
+pub use widget::{EditorOutput, GutterRow};
+
+use egui::text::{CCursor, CCursorRange};
+use std::ops::Range;
+
+/// Конфигурация поведения. Изменяется между вызовами `show`.
+#[derive(Clone, Debug)]
+pub struct EditorConfig {
+    pub language: Language,
+    pub read_only: bool,
+    pub line_numbers: bool,
+    pub word_wrap: bool,
+    pub highlight_current_line: bool,
+    /// Кликом по gutter запросить переключение breakpoint. По умолчанию выключено.
+    pub breakpoint_clicks: bool,
+    /// Включить Ctrl+F/Ctrl+H/F3 и встроенную панель поиска.
+    pub search_enabled: bool,
+    /// Автоматический отступ при Enter. По умолчанию выключен.
+    pub auto_indent: bool,
+    /// Tab вставляет пробелы. По умолчанию используется штатный символ Tab.
+    pub insert_spaces: bool,
+    /// Размер отступа; нормализуется в диапазон 1..=16.
+    pub tab_size: usize,
+    pub font_size: f32,
+    pub max_height: f32,
+}
+
+impl Default for EditorConfig {
+    fn default() -> Self {
+        Self {
+            language: Language::Rust,
+            read_only: false,
+            line_numbers: true,
+            word_wrap: false,
+            highlight_current_line: true,
+            breakpoint_clicks: false,
+            search_enabled: true,
+            auto_indent: false,
+            insert_spaces: false,
+            tab_size: 4,
+            font_size: 14.0,
+            max_height: 480.0,
+        }
+    }
+}
+
+/// Смысл маркера. Маркеры относятся к текущим номерам строк; интегратор
+/// обновляет их после изменений документа (это не устойчивые якоря).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarkerKind {
+    Error,
+    Warning,
+    Breakpoint,
+}
+
+/// Причина отказа программной правки. Отказ не меняет текст и undo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditError {
+    ReadOnly,
+    InvalidRange,
+}
+
+/// Маркер с пояснением; номер строки отсчитывается от нуля.
+#[derive(Clone, Debug)]
+pub struct LineMarker {
+    pub line: usize,
+    pub kind: MarkerKind,
+    pub message: String,
+}
+
+#[derive(Clone)]
+pub(crate) struct Snapshot {
+    pub text: String,
+    pub cursor: CCursorRange,
+}
+
+/// Состояние одного документа. Для разных редакторов используйте разные `id_salt`.
+pub struct CodeEditor {
+    pub config: EditorConfig,
+    pub theme: EditorTheme,
+    pub search: SearchState,
+    pub labels: EditorLabels,
+    text: String,
+    saved: String,
+    modified: bool,
+    revision: u64,
+    line_bytes: Vec<usize>,
+    line_chars: Vec<usize>,
+    cursor: CCursorRange,
+    pending_cursor: Option<CCursorRange>,
+    pending_edit: Option<Snapshot>,
+    reset: bool,
+    markers: Vec<LineMarker>,
+    cache: highlight::HighlightCache,
+    rows: widget::RowMap,
+}
+
+impl Default for CodeEditor {
+    fn default() -> Self {
+        Self::new("")
+    }
+}
+
+impl CodeEditor {
+    /// Загрузить документ без нормализации и потери исходных байтов.
+    pub fn new(text: impl Into<String>) -> Self {
+        let text = text.into();
+        let mut editor = Self {
+            config: EditorConfig::default(),
+            theme: EditorTheme::default(),
+            search: SearchState::default(),
+            labels: EditorLabels::default(),
+            saved: text.clone(),
+            text,
+            modified: false,
+            revision: 0,
+            line_bytes: Vec::new(),
+            line_chars: Vec::new(),
+            cursor: CCursorRange::one(CCursor::new(0)),
+            pending_cursor: None,
+            pending_edit: None,
+            reset: true,
+            markers: Vec::new(),
+            cache: Default::default(),
+            rows: Default::default(),
+        };
+        editor.index_lines();
+        editor
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+    pub fn is_modified(&self) -> bool {
+        self.modified
+    }
+    pub fn line_count(&self) -> usize {
+        self.line_bytes.len()
+    }
+    /// Сколько раз перестраивалась подсветка; полезно для диагностики простоя.
+    pub fn highlight_builds(&self) -> u64 {
+        self.cache.builds
+    }
+
+    /// Полностью заменить документ; сбрасывает undo/выделение/прокрутку при `show`.
+    /// Маркеры старого документа и поиск очищаются.
+    pub fn set_text(&mut self, text: impl Into<String>) {
+        self.text = text.into();
+        self.saved = self.text.clone();
+        self.modified = false;
+        self.revision = self.revision.wrapping_add(1);
+        self.line_bytes = Vec::new();
+        self.line_chars = Vec::new();
+        self.index_lines();
+        self.cursor = CCursorRange::one(CCursor::new(0));
+        self.pending_cursor = Some(self.cursor);
+        self.pending_edit = None;
+        self.reset = true;
+        self.markers.clear();
+        self.search = SearchState::default();
+        self.cache = Default::default();
+        self.rows = Default::default();
+    }
+
+    /// Отметить текущий документ сохранённым; undo остаётся доступен.
+    pub fn mark_saved(&mut self) {
+        self.saved.clone_from(&self.text);
+        self.modified = false;
+    }
+    /// Вызвать после изменения внутреннего состояния Custom SyntaxDefinition.
+    pub fn invalidate_highlighting(&mut self) {
+        self.cache.invalidate();
+    }
+    /// Заменить маркеры; сортировка позволяет обходить только видимые строки.
+    pub fn set_markers(&mut self, mut markers: Vec<LineMarker>) {
+        markers.sort_by_key(|m| m.line);
+        self.markers = markers;
+    }
+    pub fn markers(&self) -> &[LineMarker] {
+        &self.markers
+    }
+
+    /// Программная правка по байтовому диапазону, с проверкой UTF-8.
+    /// Объединяется с другими программными правками до `show` в одну
+    /// undo-операцию. `Ok(false)` означает отсутствие изменения.
+    pub fn edit(&mut self, range: Range<usize>, replacement: &str) -> Result<bool, EditError> {
+        if self.config.read_only {
+            return Err(EditError::ReadOnly);
+        }
+        let Some(previous) = self.text.get(range.clone()) else {
+            return Err(EditError::InvalidRange);
+        };
+        if previous == replacement {
+            return Ok(false);
+        }
+        self.begin_edit();
+        self.text.replace_range(range.clone(), replacement);
+        let end = range.start + replacement.len();
+        self.changed();
+        self.select_bytes(end..end);
+        Ok(true)
+    }
+
+    /// Позиция курсора: строка и колонка в Unicode scalar, от нуля.
+    pub fn cursor(&self) -> (usize, usize) {
+        let char_index: usize = self.cursor.primary.index.into();
+        let line = self
+            .line_chars
+            .partition_point(|&start| start <= char_index)
+            .saturating_sub(1);
+        (line, char_index.saturating_sub(self.line_chars[line]))
+    }
+
+    /// Перейти к строке/колонке; выход за границы безопасно ограничивается.
+    pub fn goto(&mut self, line: usize, column: usize) {
+        let line = line.min(self.line_count() - 1);
+        let start = self.line_bytes[line];
+        let end = self
+            .line_bytes
+            .get(line + 1)
+            .copied()
+            .unwrap_or(self.text.len());
+        let count = self.text[start..end]
+            .trim_end_matches(['\r', '\n'])
+            .chars()
+            .count();
+        let cursor = CCursorRange::one(CCursor::new(self.line_chars[line] + column.min(count)));
+        self.cursor = cursor;
+        self.pending_cursor = Some(cursor);
+    }
+
+    /// Выделенный текст без копирования.
+    pub fn selected_text(&self) -> &str {
+        let [a, b] = self.cursor.sorted_cursors();
+        &self.text[self.char_byte(a.index.into())..self.char_byte(b.index.into())]
+    }
+
+    /// Обновить результаты поиска без кадра UI.
+    pub fn refresh_search(&mut self) {
+        self.search.refresh(&self.text, self.revision);
+    }
+    /// Перейти к следующему/предыдущему найденному диапазону с циклическим переходом.
+    pub fn find_next(&mut self, backwards: bool) -> Option<Range<usize>> {
+        self.refresh_search();
+        let len = self.search.matches.len();
+        if len == 0 {
+            return None;
+        }
+        let index = match self.search.current {
+            Some(i) if backwards => (i + len - 1) % len,
+            Some(i) => (i + 1) % len,
+            None if backwards => {
+                let byte = self.char_byte(self.cursor.secondary.index.into());
+                self.search
+                    .matches
+                    .partition_point(|r| r.end <= byte)
+                    .checked_sub(1)
+                    .unwrap_or(len - 1)
+            }
+            None => {
+                let byte = self.char_byte(self.cursor.primary.index.into());
+                self.search.matches.partition_point(|r| r.start < byte) % len
+            }
+        };
+        self.search.current = Some(index);
+        let range = self.search.matches[index].clone();
+        self.select_bytes(range.clone());
+        Some(range)
+    }
+
+    /// Заменить все совпадения одной undo-операцией при следующем `show`.
+    /// В read-only ничего не меняет. Лимит отображаемых совпадений не влияет.
+    pub fn replace_all(&mut self) -> usize {
+        if self.config.read_only {
+            return 0;
+        }
+        let (text, count) = search::replace_all(
+            &self.text,
+            &self.search.query,
+            &self.search.replacement,
+            self.search.options,
+        );
+        if text != self.text {
+            self.begin_edit();
+            self.text = text;
+            self.changed();
+            self.goto(0, 0);
+        }
+        count
+    }
+
+    /// Заменить выбранное совпадение. Несовпадающее выделение сначала
+    /// переходит к ближайшему результату; произвольный текст не удаляется.
+    pub fn replace_current(&mut self) -> bool {
+        if self.config.read_only {
+            return false;
+        }
+        self.refresh_search();
+        let [a, b] = self.cursor.sorted_cursors();
+        let range = self.char_byte(a.index.into())..self.char_byte(b.index.into());
+        if !self.search.matches.contains(&range) {
+            self.find_next(false);
+            return false;
+        }
+        if self.text[range.clone()] == self.search.replacement {
+            return false;
+        }
+        self.begin_edit();
+        self.text
+            .replace_range(range.clone(), &self.search.replacement);
+        let end = range.start + self.search.replacement.len();
+        self.changed();
+        self.select_bytes(end..end);
+        true
+    }
+
+    fn char_byte(&self, index: usize) -> usize {
+        self.text
+            .char_indices()
+            .nth(index)
+            .map_or(self.text.len(), |(b, _)| b)
+    }
+    fn select_bytes(&mut self, range: Range<usize>) {
+        let a = self.text[..range.start].chars().count();
+        let b = a + self.text[range].chars().count();
+        let cursor = CCursorRange::two(CCursor::new(a), CCursor::new(b));
+        self.cursor = cursor;
+        self.pending_cursor = Some(cursor);
+    }
+    fn begin_edit(&mut self) {
+        if self.pending_edit.is_none() {
+            self.pending_edit = Some(Snapshot {
+                text: self.text.clone(),
+                cursor: self.cursor,
+            });
+        }
+    }
+    fn changed(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        self.modified = self.text != self.saved;
+        self.index_lines();
+    }
+    fn index_lines(&mut self) {
+        self.line_bytes.clear();
+        self.line_chars.clear();
+        self.line_bytes.push(0);
+        self.line_chars.push(0);
+        for (index, (byte, c)) in self.text.char_indices().enumerate() {
+            if c == '\n' {
+                self.line_bytes.push(byte + 1);
+                self.line_chars.push(index + 1);
+            }
+        }
+    }
+}

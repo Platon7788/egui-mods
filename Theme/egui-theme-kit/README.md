@@ -109,6 +109,9 @@ built without any pack feature.
 
 ## Widget bridges
 
+The optional `code-editor` feature adds `widgets::code_editor_theme(p)` and
+`WidgetThemes::code_editor` for `code-editor`. It is also part of `widgets`.
+
 ```rust
 use egui_theme_kit::widgets;
 

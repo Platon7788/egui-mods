@@ -26,7 +26,8 @@
     feature = "tabs",
     feature = "window",
     feature = "modal",
-    feature = "dock"
+    feature = "dock",
+    feature = "code-editor"
 ))]
 use egui_theme::ThemePalette;
 
@@ -79,6 +80,28 @@ pub fn hex_theme(p: &ThemePalette) -> egui_hex::HexTheme {
     // Связанный диапазон (синхронизация с листингом) — мягкая подложка
     // «ok»-тона, как в пресетах крейта; не спорит с выделением (accent).
     t.linked = a(p.ok, if p.is_dark { 50 } else { 45 });
+    t
+}
+
+#[cfg(feature = "code-editor")]
+/// Тема редактора из палитры; семантика синтаксиса остаётся в пресете.
+#[must_use]
+pub fn code_editor_theme(p: &ThemePalette) -> code_editor::EditorTheme {
+    let mut t = if p.is_dark {
+        code_editor::EditorTheme::dark()
+    } else {
+        code_editor::EditorTheme::light()
+    };
+    t.background = p.ground.to_color32();
+    t.gutter_background = p.well.to_color32();
+    t.gutter_text = p.ink_dim.to_color32();
+    t.border = p.hair.to_color32();
+    t.selection = p.selection_fill();
+    t.cursor = p.accent.to_color32();
+    t.syntax.plain = p.ink.to_color32();
+    t.error = p.danger.to_color32();
+    t.warning = p.warn.to_color32();
+    t.breakpoint = p.danger.to_color32();
     t
 }
 
@@ -498,6 +521,8 @@ pub fn dock_theme(p: &ThemePalette) -> egui_dock_lite::DockTheme {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct WidgetThemes {
+    #[cfg(feature = "code-editor")]
+    pub code_editor: code_editor::EditorTheme,
     #[cfg(feature = "hex")]
     pub hex: egui_hex::HexTheme,
     #[cfg(feature = "listing")]
@@ -531,12 +556,15 @@ impl WidgetThemes {
             feature = "tabs",
             feature = "window",
             feature = "modal",
-            feature = "dock"
+            feature = "dock",
+            feature = "code-editor"
         )),
         allow(unused_variables)
     )]
     pub fn from_palette(p: &egui_theme::ThemePalette) -> Self {
         Self {
+            #[cfg(feature = "code-editor")]
+            code_editor: code_editor_theme(p),
             #[cfg(feature = "hex")]
             hex: hex_theme(p),
             #[cfg(feature = "listing")]
@@ -563,6 +591,20 @@ impl WidgetThemes {
 mod tests {
     #![allow(unused_imports)]
     use super::*;
+
+    #[cfg(all(feature = "code-editor", feature = "packs"))]
+    #[test]
+    fn editor_bridge_is_available_in_aggregate_and_tracks_palette() {
+        for pack in crate::packs() {
+            let theme = code_editor_theme(&pack.palette);
+            let themes = WidgetThemes::from_palette(&pack.palette);
+            assert_eq!(themes.code_editor, theme);
+            assert_eq!(theme.background, pack.palette.ground.to_color32());
+            assert_eq!(theme.syntax.plain, pack.palette.ink.to_color32());
+            assert_eq!(theme.selection, pack.palette.selection_fill());
+            assert_eq!(theme.error, pack.palette.danger.to_color32());
+        }
+    }
 
     #[cfg(all(
         feature = "packs",
