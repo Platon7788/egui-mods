@@ -56,13 +56,19 @@ pub use config::{
 pub use detect::shannon;
 pub use egui_mods_core::bookmarks::{BookmarkEntry, Bookmarks};
 pub use egui_mods_core::history::{Anchor, NavigationHistory};
-pub use events::{Column, HexEvents, HexTarget, Hint, HintKind, HintLine, InspectorEvents};
+pub use events::{
+    Column, DraftReadStatus, EditInterruptReason, HexEditDraft, HexEvents, HexTarget, Hint,
+    HintKind, HintLine, InspectorEvents, InterruptedEdit,
+};
 pub use goto::{GotoEnv, eval_goto};
 pub use inspector::hex_inspector;
 pub use keymap::{KeyMap, SLOT_KEYS};
 pub use patches::{PatchRun, Patches};
 pub use regions::{HexRegions, Region, RegionId, RegionKind};
-pub use search::{Pattern, SearchJob, SearchQuery, SearchScope, SearchState};
+pub use search::{
+    MAX_SEARCH_CHUNK_BYTES, MAX_SEARCH_PATTERN_BYTES, Pattern, SearchJob, SearchQuery, SearchScope,
+    SearchState,
+};
 pub use source::{BytesSource, HexSource};
 pub use state::{FillError, GotoPopup, HexState, ScrollAlign, SearchMode, SearchPopup};
 pub use theme::{ACCENT, ByteCategory, HexTheme};

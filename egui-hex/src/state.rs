@@ -53,7 +53,7 @@ pub(crate) enum Pending {
 #[derive(Copy, Clone, Debug, Default)]
 pub(crate) struct EditState {
     /// Введённый верхний нибл (колонка данных).
-    pub nibble: Option<u8>,
+    pub nibble: Option<crate::events::HexEditDraft>,
 }
 
 /// Плавная прокрутка.
@@ -340,6 +340,13 @@ impl HexState {
         self.editing.is_some()
     }
 
+    /// Неподтверждённый draft до явного программного изменения курсора/патчей.
+    /// Такие изменения принадлежат приложению; сохраните draft при необходимости.
+    #[must_use]
+    pub fn edit_draft(&self) -> Option<crate::events::HexEditDraft> {
+        self.editing.and_then(|e| e.nibble)
+    }
+
     /// Поставить курсор (смещение) без прокрутки и истории.
     pub fn set_cursor_offset(&mut self, offset: u64) {
         self.cursor = offset;
@@ -576,11 +583,19 @@ impl HexState {
     }
 
     /// Выполнить правки одной группой undo.
+    /// При unwind группа закрывается, а уже применённые правки сохраняются.
     pub fn with_undo_group<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        // Guard владеет reborrow состояния, поэтому callback получает обычный
+        // &mut без unsafe. Drop завершает только свой уровень вложенности.
+        struct GroupScope<'a>(&'a mut HexState);
+        impl Drop for GroupScope<'_> {
+            fn drop(&mut self) {
+                self.0.undo.end_group();
+            }
+        }
         self.undo.begin_group();
-        let r = f(self);
-        self.undo.end_group();
-        r
+        let scope = GroupScope(self);
+        f(&mut *scope.0)
     }
 
     /// Прочитать байты с наложенными патчами. Возвращает число прочитанных
@@ -691,8 +706,29 @@ impl HexState {
         kind: EditKind,
         now: f64,
     ) -> bool {
+        self.write_bytes_kind_checked(source, offset, bytes, kind, now, None)
+            .unwrap_or(false)
+    }
+
+    /// До мутации overlay/undo сверяем origin после всех чтений originals.
+    /// `Err` — optimistic race, никаких частичных правок не применено.
+    pub(crate) fn write_bytes_kind_checked(
+        &mut self,
+        source: &dyn HexSource,
+        offset: u64,
+        bytes: &[u8],
+        kind: EditKind,
+        now: f64,
+        origin: Option<(u64, u64, u64)>,
+    ) -> Result<bool, ()> {
+        let matches = || {
+            origin.is_none_or(|origin| origin == (source.len(), source.base(), source.version()))
+        };
+        if !matches() {
+            return Err(());
+        }
         if bytes.is_empty() || offset >= source.len() {
-            return false;
+            return Ok(false);
         }
         // Минимум — в `u64`: на 32-битном таргете каст `len - offset` до
         // `min` беззвучно усекал бы длину.
@@ -701,18 +737,21 @@ impl HexState {
         let mut raw = vec![0u8; n];
         let mut valid = vec![false; n];
         self.read_raw(source, offset, &mut raw, &mut valid);
+        if !matches() {
+            return Err(());
+        }
         // Текущее значение: патч или источник; для дырки оригинал
         // неизвестен — считаем 0x00, тогда откат снимет патч и байт снова
         // станет `??`.
         let mut old = raw.clone();
         self.patches.apply_to(&mut old, offset);
         if !self.patches.splice(offset, &raw, &bytes[..n]) {
-            return false;
+            return Ok(false);
         }
         self.undo
             .push(Edit::block(offset, &old, &bytes[..n], kind), now);
         self.last_edit_time = now;
-        true
+        Ok(true)
     }
 
     /// Откатить патчи в `[lo, hi)` к оригиналам — одна запись undo на все
@@ -874,6 +913,56 @@ pub(crate) fn current_anim_value(a: &ScrollAnim, now: f64) -> ScrollPos {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checked_hex_write_read_race_preserves_committed_overlay_and_history() {
+        use std::cell::Cell;
+        struct Publishing {
+            version: Cell<u64>,
+            armed: Cell<bool>,
+        }
+        impl HexSource for Publishing {
+            fn len(&self) -> u64 {
+                128
+            }
+            fn version(&self) -> u64 {
+                self.version.get()
+            }
+            fn read(&self, offset: u64, out: &mut [u8]) -> usize {
+                if self.armed.replace(false) {
+                    self.version.set(self.version.get() + 1);
+                }
+                let n = out.len().min((128 - offset) as usize);
+                out[..n].fill(0x12);
+                n
+            }
+        }
+        let source = Publishing {
+            version: Cell::new(1),
+            armed: Cell::new(false),
+        };
+        let mut state = HexState::new();
+        assert!(state.write_byte(&source, 1, 0xAB, 0.0));
+        let undo = state.undo.undo_count();
+        let redo = state.undo.redo_count();
+        source.armed.set(true);
+        assert_eq!(
+            state.write_bytes_kind_checked(
+                &source,
+                0,
+                &[0xA2],
+                EditKind::Hex,
+                1.0,
+                Some((128, 0, 1))
+            ),
+            Err(())
+        );
+        assert_eq!(source.version.get(), 2);
+        assert_eq!(state.patches.get(0), None);
+        assert_eq!(state.patches.get(1), Some(0xAB));
+        assert_eq!(state.undo.undo_count(), undo);
+        assert_eq!(state.undo.redo_count(), redo);
+    }
 
     /// Регрессия H1: после undo в том же кадре вид окна ещё содержит
     /// снятый патч; повторная правка брала «старое» значение из него, и

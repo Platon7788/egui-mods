@@ -389,7 +389,7 @@ pub(crate) fn paint_rows(ctx: &RenderCtx<'_>, state: &mut HexState) {
             let galley = if editing.is_some()
                 && cursor_col == Column::Data
                 && off == cursor
-                && let Some(hi) = editing.and_then(|e| e.nibble)
+                && let Some(hi) = editing.and_then(|e| e.nibble).map(|d| d.high_nibble)
             {
                 let mut pair = [0u8; 2];
                 hex_pair(hi << 4, cfg.uppercase, &mut pair);

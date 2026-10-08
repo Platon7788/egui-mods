@@ -1,5 +1,46 @@
 # egui-hex
 
+Native `Event::Copy` and the configured keyboard copy binding export one
+command. Native blur, disabled UI and modal-blocked widgets do not apply input.
+Goto/search Enter requires ownership of the editor before it loses focus.
+
+`with_undo_group` closes its own scope even if the callback unwinds, preserving
+already committed edits; nested outer groups remain open. This is cleanup,
+not rollback. Manually reversed public `Region` ranges have empty length.
+Search-overlay F3/Shift+F3 requires focus owned by that specific overlay
+(query editor or chrome) and consumes only the owned fresh shortcut. Submitting
+with Enter restores the query editor's focus for the next search command.
+
+Draft reads and Hex commits optimistically check source metadata before and
+after reading. A publication detected inside a callback interrupts the edit
+before patch/undo mutation. `DraftReadStatus::Raced` distinguishes unknown
+provenance from an ordinary source hole; `low_nibble` preserves the second
+typed nibble if confirmation was interrupted. Retain the returned draft/event
+in the application before changing its source model. These checks neither lock
+external memory nor provide a coherent full-source snapshot; live-source
+adapters must provide appropriate snapshots/versioning for that guarantee.
+
+Search uses a cooperative time budget, with a maximum one-second step budget.
+`HexSource::read` and one bounded scan cannot be preempted; this is not a hard
+latency deadline. Chunk sizes clamp to 4 KiB–1 MiB. Patterns are limited to
+64 KiB (`MAX_SEARCH_PATTERN_BYTES`); larger or malformed patterns produce
+`SearchJob::error()` / `SearchState::error`, never silent truncation. Scratch
+for input chunks is bounded by `MAX_SEARCH_CHUNK_BYTES` plus pattern overlap;
+retained result memory remains controlled by the configured result cap.
+
+UI `ReadOnly` mode blocks undo/redo and pending nibble commits as well as
+new edits. Programmatic `HexState` mutation methods remain owned by the app.
+An unfinished nibble carries its offset, source length/base/version and
+previous byte. Source changes or revoked editing permissions interrupt that
+draft and return it in `HexEvents::interrupted_edits`; retain these records in
+the host if recovery is needed. They are emitted once, without a cross-frame
+queue or automatic reapplication to a new source. `HexState::edit_draft()`
+lets the app snapshot a draft before its own cursor/reset operations.
+
+Sources must advance `version()` when content changes. Replacing a source
+with an unrelated object carrying the same length/base/version requires
+app-managed state separation; object addresses are not source identities.
+
 Hex viewer and editor for egui 0.36: `address │ data │ text`, colored layers
 (byte categories, consumer regions, auto-detected strings/pointers/entropy,
 patches, search matches), an overview strip of the whole source, a data

@@ -71,10 +71,13 @@ pub fn hex_view(
     let len = source.len();
     let base = source.base();
     let now = ui.input(|i| i.time);
+    let input_allowed = ui.is_enabled()
+        && ui.input(|i| i.focused)
+        && ui.memory(|m| m.allows_interaction(ui.layer_id()));
 
     // ── (1) Шрифт и геометрия. ──────────────────────────────────────────
     let cfg_font = cfg.font_size_px();
-    if cfg.font_zoom && ui.rect_contains_pointer(outer) {
+    if input_allowed && cfg.font_zoom && ui.rect_contains_pointer(outer) {
         let z = ui.input(|i| i.zoom_delta());
         let cur = state.font_size.unwrap_or(cfg_font);
         if let Some(next) = zoomed_font_size(cur, z, FONT_MIN, FONT_MAX) {
@@ -92,6 +95,9 @@ pub fn hex_view(
     state.undo.set_cap(cfg.undo_depth);
     state.undo.set_byte_cap(cfg.undo_bytes);
     let seen = (len, source.version(), base);
+    // Сверяем draft до смены seen_source и до зажима курсора: событие
+    // сохраняет исходную цель и версию, а не уже обновлённые metadata.
+    input::reconcile_edit(source, cfg, state, &mut events);
     if state.seen_source != Some(seen) {
         if let Some((old_len, _, old_base)) = state.seen_source {
             // Живая память поменялась на месте — по желанию потребителя
@@ -146,7 +152,8 @@ pub fn hex_view(
 
     // ── (4) Колесо. ─────────────────────────────────────────────────────
     let outer_hovered = ui.rect_contains_pointer(outer);
-    if outer_hovered && !state.overlay_open() && !ui.input(|i| i.modifiers.command) {
+    if input_allowed && outer_hovered && !state.overlay_open() && !ui.input(|i| i.modifiers.command)
+    {
         let d = ui.input(|i| i.smooth_scroll_delta);
         if d.y.abs() > 0.0 {
             state.scroll_anim = None;
@@ -168,11 +175,11 @@ pub fn hex_view(
     let (first, frac, last) = row_range(&g, state.scroll, total_rows, cfg.snap_scroll);
 
     // ── (9) Фокус и ввод. ───────────────────────────────────────────────
-    if resp.clicked() || resp.secondary_clicked() || resp.drag_started() {
+    if input_allowed && (resp.clicked() || resp.secondary_clicked() || resp.drag_started()) {
         ui.memory_mut(|m| m.request_focus(id));
     }
     let body_hovered = ui.rect_contains_pointer(g.body);
-    if cfg.auto_focus && body_hovered && !state.overlay_open() {
+    if input_allowed && cfg.auto_focus && body_hovered && !state.overlay_open() {
         let focused_none = ui.memory(|m| m.focused().is_none());
         let moving = ui.input(|i| i.pointer.delta() != Vec2::ZERO);
         if focused_none || (moving && !ui.ctx().text_edit_focused()) {
@@ -211,8 +218,13 @@ pub fn hex_view(
         max_scroll,
         rows_fitting: g.rows_fitting,
     };
-    input::handle_pointer(ui, &resp, &fctx, state, &mut events);
-    if has_focus && !state.overlay_open() {
+    if input_allowed {
+        input::handle_pointer(ui, &resp, &fctx, state, &mut events);
+    } else {
+        state.drag = None;
+        state.hover = None;
+    }
+    if input_allowed && has_focus && !state.overlay_open() && !ui.ctx().text_edit_focused() {
         input::handle_keyboard(ui, &fctx, state, &mut events);
     }
 

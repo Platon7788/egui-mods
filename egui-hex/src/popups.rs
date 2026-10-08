@@ -45,6 +45,7 @@ fn popup_area<R>(
     content: impl FnOnce(&mut Ui) -> R,
 ) -> R {
     egui::Area::new(id)
+        .enabled(ui.is_enabled() && ui.input(|i| i.focused))
         .order(Order::Foreground)
         .fixed_pos(popup_pos(g, y))
         .constrain_to(g.outer)
@@ -113,7 +114,16 @@ pub(crate) fn show_overlays(
     state: &mut HexState,
     events: &mut HexEvents,
 ) {
-    let esc = state.overlay_open() && ui.input(|i| i.key_pressed(Key::Escape));
+    let owner = if state.goto_popup.is_some() {
+        id.with("goto_edit")
+    } else {
+        id.with("search_edit")
+    };
+    let allowed = ui.is_enabled()
+        && ui.input(|i| i.focused)
+        && ui.memory(|m| m.allows_interaction(ui.layer_id()))
+        && (ui.memory(|m| m.has_focus(owner)) || !ui.ctx().text_edit_focused());
+    let esc = state.overlay_open() && allowed && take_plain_key(ui, Key::Escape);
     if state.goto_popup.is_some() {
         show_goto(ui, id, ctx, state, events, esc);
     } else if state.search_popup.is_some() {
@@ -125,6 +135,21 @@ pub(crate) fn show_overlays(
     } else {
         show_tooltip(ui, id, ctx, state);
     }
+}
+
+/// Точный fresh key: modified/repeat события принадлежат другим командам.
+fn take_plain_key(ui: &Ui, key: Key) -> bool {
+    ui.input_mut(|input| {
+        let mut found = false;
+        input.events.retain(|event| {
+            let consume = matches!(event, egui::Event::Key {
+                key: actual, pressed: true, repeat: false, modifiers, ..
+            } if *actual == key && modifiers.is_none());
+            found |= consume;
+            !consume
+        });
+        found
+    })
 }
 
 // ─── Goto ─────────────────────────────────────────────────────────────
@@ -153,6 +178,16 @@ fn show_goto(
             let Some(gp) = state.goto_popup.as_mut() else {
                 return;
             };
+            let owned_enter = ui.is_enabled()
+                && ui.input(|i| i.focused)
+                && ui.memory(|m| m.has_focus(edit_id))
+                && ui.input(|i| {
+                    i.events.iter().any(|event| {
+                        matches!(event,
+                    egui::Event::Key {key: Key::Enter, pressed: true, repeat: false, modifiers, ..}
+                    if modifiers.is_none())
+                    })
+                });
             let resp = ui.add(
                 egui::TextEdit::singleline(&mut gp.buf)
                     .id(edit_id)
@@ -164,7 +199,8 @@ fn show_goto(
                 resp.request_focus();
                 gp.focus = false;
             }
-            if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+            if owned_enter && resp.lost_focus() {
+                take_plain_key(ui, Key::Enter);
                 submit = Some(gp.buf.clone());
             }
             if let Some(err) = &gp.error {
@@ -281,6 +317,16 @@ fn show_search(ui: &mut Ui, id: Id, ctx: &FrameCtx<'_>, state: &mut HexState, es
                 SearchMode::Text => "строка",
                 SearchMode::Int => "число: 1234 · -1 · 0x1F",
             };
+            let owned_enter = ui.is_enabled()
+                && ui.input(|i| i.focused)
+                && ui.memory(|m| m.has_focus(edit_id))
+                && ui.input(|i| {
+                    i.events.iter().any(|event| {
+                        matches!(event,
+                    egui::Event::Key {key: Key::Enter, pressed: true, repeat: false, modifiers, ..}
+                    if modifiers.is_none())
+                    })
+                });
             let resp = ui.add(
                 egui::TextEdit::singleline(&mut sp.buf)
                     .id(edit_id)
@@ -292,7 +338,14 @@ fn show_search(ui: &mut Ui, id: Id, ctx: &FrameCtx<'_>, state: &mut HexState, es
                 resp.request_focus();
                 sp.focus = false;
             }
-            let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            let enter = owned_enter && resp.lost_focus();
+            if enter {
+                take_plain_key(ui, Key::Enter);
+                // Search не закрывается после submit. TextEdit сдаёт фокус
+                // на Enter; возвращаем его владельцу действующего overlay,
+                // чтобы следующий F3 не оказался без хозяина.
+                resp.request_focus();
+            }
             ui.horizontal(|ui| {
                 let mut in_sel = sp.in_selection.is_some();
                 let can = sel.is_some() || in_sel;
@@ -314,11 +367,45 @@ fn show_search(ui: &mut Ui, id: Id, ctx: &FrameCtx<'_>, state: &mut HexState, es
                 }
                 ui.checkbox(&mut sp.backward, "назад");
             });
-            if ui.input(|i| i.key_pressed(Key::F3)) {
-                step = Some(!ui.input(|i| i.modifiers.shift));
+            let owned_focus = ui.memory(|m| m.focused()).is_some_and(|focused| {
+                ui.ctx()
+                    .read_response(focused)
+                    .is_some_and(|response| response.layer_id == ui.layer_id())
+            });
+            // Focus query/editor, кнопок и checkbox принадлежит одному
+            // конкретному Area. Чужой редактор/кнопка другого слоя не хозяин.
+            if ui.is_enabled() && ui.input(|i| i.focused) && owned_focus {
+                ui.input_mut(|input| {
+                    input.events.retain(|event| {
+                        if let egui::Event::Key {
+                            key: Key::F3,
+                            pressed: true,
+                            repeat: false,
+                            modifiers,
+                            ..
+                        } = event
+                            && !modifiers.ctrl
+                            && !modifiers.alt
+                            && !modifiers.command
+                            && !modifiers.mac_cmd
+                        {
+                            step = Some(!modifiers.shift);
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                });
             }
             ui.horizontal(|ui| {
-                if ui.button("Найти").clicked() || enter {
+                let run_response = ui.button("Найти");
+                let clicked_run = run_response.clicked();
+                if clicked_run {
+                    // Pointer Button не получает focus автоматически. Явный
+                    // хозяин chrome сохраняет F3 workflow после click-submit.
+                    run_response.request_focus();
+                }
+                if clicked_run || enter {
                     run = true;
                 }
                 let has = !state.search.results.is_empty();

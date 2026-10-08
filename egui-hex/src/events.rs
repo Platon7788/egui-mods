@@ -14,6 +14,47 @@ pub enum Column {
     Text,
 }
 
+/// Неподтверждённый верхний нибл и точное происхождение байта.
+/// Потребитель может сохранить draft и восстановить его после собственной
+/// проверки версии/цели; виджет никогда не переносит его на новый источник.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HexEditDraft {
+    pub offset: u64,
+    pub source_len: u64,
+    pub source_base: u64,
+    pub source_version: u64,
+    pub high_nibble: u8,
+    /// Второй введённый нибл, если чтение сорвалось при подтверждении байта.
+    pub low_nibble: Option<u8>,
+    pub read_status: DraftReadStatus,
+    /// Байтовое значение до начала ввода с учётом committed patches.
+    /// `None` — в источнике дырка без патча.
+    pub previous_byte: Option<u8>,
+}
+
+/// Достоверность чтения, связанного с draft; `None` previous_byte при
+/// `Stable` означает дырку, при `Raced` — неизвестное значение из-за публикации.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DraftReadStatus {
+    Stable,
+    Raced,
+}
+
+/// Причина прерывания неподтверждённой правки.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditInterruptReason {
+    SourceChanged,
+    PermissionRevoked,
+    TargetChanged,
+}
+
+/// Потерявшая валидность правка передаётся владельцу, а не применяется.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InterruptedEdit {
+    pub draft: HexEditDraft,
+    pub reason: EditInterruptReason,
+}
+
 /// Куда пришёл правый клик.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub enum HexTarget {
@@ -34,6 +75,10 @@ pub enum HexTarget {
 /// Что произошло за кадр. Адреса — абсолютные (`base + offset`).
 #[derive(Clone, Debug, Default)]
 pub struct HexEvents {
+    /// Прерванные drafts (смена источника/прав или цели). Обработайте и
+    /// сохраните их в приложении: записи отдаются один раз в этом кадре.
+    /// Пустой вектор не аллоцирует; очередь между кадрами не накапливается.
+    pub interrupted_edits: Vec<InterruptedEdit>,
     /// Курсор переместился (новый адрес).
     pub cursor_moved: Option<u64>,
     pub selection_changed: bool,

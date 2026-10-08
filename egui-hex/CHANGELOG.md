@@ -2,6 +2,58 @@
 
 ## Не выпущено
 
+### H04 — границы Region и undo scope (2026-10-08)
+
+- `Region::len` насыщается до нуля после ручного end<start, согласованно
+  с is_empty; публичный malformed range не вызывает underflow.
+- `with_undo_group` закрывает свой уровень через safe RAII при unwind,
+  не теряя committed edits и не закрывая внешнюю вложенную группу.
+  Следующие независимые правки не попадают в аварийно оставленную группу.
+- Два actual Rig oracle проверяют raced AB/navigation подтверждение,
+  сохранность committed overlay/undo и exactly-once сохранённые ниблы.
+
+### H01–H03 — повторный аудит (2026-10-08)
+
+- Optimistic проверка len/base/version после чтения draft и originals
+  подтверждения предотвращает мутацию patches/undo при публикации из read.
+  `DraftReadStatus` различает race и обычную дырку; `low_nibble` сохраняет
+  второй введённый нибл прерванного подтверждения. Без retry/блокировки.
+- F3/Shift+F3 overlay принадлежат сфокусированному search editor, а не
+  чужому полю ввода; потребляются только fresh немодифицированные команды.
+- После Enter-submit search editor сохраняет фокус; F3 также поддерживает
+  кнопки/checkbox именно этого Area по layer identity actual response.
+  Legacy search flow восстановлен без разрешения чужих редакторов.
+- Click-submit «Найти» явно фокусирует actual Run Response, поскольку
+  обычный pointer Button в egui сам focus не запрашивает; F3 продолжает поиск.
+- Проверка backward поиска около `u64::MAX` подтвердила существующий
+  корректный invariant `hi + overlap <= end`; лишняя правка не внесена.
+
+### H02–H03 — владение вводом и bounded search (2026-10-08)
+
+- Native Copy без клавиши поддержан и объединён с keyboard binding в одну
+  выдачу; custom KeyMap сохраняется. Blur/disabled/modal-blocked UI не
+  применяют ввод; owned drag учитывает финальную primary release-позицию.
+- Enter overlay подтверждается только владельцем TextEdit до его lost-focus;
+  modified/repeat Escape не закрывает overlay и не потребляется.
+- `MAX_SEARCH_CHUNK_BYTES` (1 МиБ), `MAX_SEARCH_PATTERN_BYTES` (64 КиБ),
+  `SearchJob::error`: слишком большой или некорректный образец — явная
+  terminal ошибка, видимая также через `SearchState::error`, без чтения.
+  Чанк зажимается, образец не усекается; parsers не создают unbounded scratch.
+- Deadline использует checked arithmetic, один шаг ограничен одной секундой.
+  Бюджет cooperative: callback источника и один ограниченный scan не прерываются.
+
+### H01 — происхождение draft и ReadOnly (2026-10-08)
+
+- Незавершённый нибл хранит цель, len/base/version источника и предыдущее
+  значение байта. Старый нибл не объединяется с байтом нового источника.
+- Отзыв прав правки (ReadOnly или неправимый формат) не коммитит draft
+  при навигации; UI undo/redo в ReadOnly не меняют committed patches.
+  Программные API правки/undo остаются под управлением приложения.
+- Новые `HexEditDraft`, `InterruptedEdit`, `EditInterruptReason`,
+  `HexEvents::interrupted_edits` и `HexState::edit_draft` передают данные
+  прерванной правки потребителю для сохранения/проверенного восстановления.
+  Внутренняя очередь не накапливается, автоматического переноса правки нет.
+
 ### Зависимости (2026-10-06)
 
 - Минимальная версия Rust — 1.99; зависимости workspace и dev-зависимости

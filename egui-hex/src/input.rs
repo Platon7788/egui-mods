@@ -4,11 +4,14 @@
 //! Порядок проверки хоткеев — от специфичных к общим: egui
 //! `consume_shortcut` игнорирует «лишние» Shift/Alt.
 
-use egui::{KeyboardShortcut, Pos2, Response, Ui};
+use egui::{Event, KeyboardShortcut, Pos2, Response, Ui};
 
 use crate::clipboard::{format_bytes, parse_paste};
 use crate::config::{CopyFormat, EditMode, HexConfig};
-use crate::events::{Column, HexEvents, HexTarget};
+use crate::events::{
+    Column, DraftReadStatus, EditInterruptReason, HexEditDraft, HexEvents, HexTarget,
+    InterruptedEdit,
+};
 use crate::keymap::{KeyMap, SLOT_KEYS};
 use crate::layout::{Geometry, Hit};
 use crate::regions::HexRegions;
@@ -139,24 +142,85 @@ pub(crate) fn move_cursor(
     ensure_cursor_visible(ctx, state);
 }
 
-/// Закоммитить одиночный верхний нибл (уход с байта).
+/// Прервать потерявший валидность draft до любых UI-правок и навигации.
+pub(crate) fn reconcile_edit(
+    source: &dyn HexSource,
+    cfg: &HexConfig,
+    state: &mut HexState,
+    events: &mut HexEvents,
+) {
+    let editable = match state.column {
+        Column::Data => cfg.data_editable(),
+        Column::Text => cfg.text_editable(),
+    };
+    if let Some(draft) = state.edit_draft() {
+        let reason = if draft.source_len != source.len()
+            || draft.source_base != source.base()
+            || draft.source_version != source.version()
+        {
+            Some(EditInterruptReason::SourceChanged)
+        } else if draft.offset != state.cursor || state.column != Column::Data {
+            Some(EditInterruptReason::TargetChanged)
+        } else if !editable {
+            Some(EditInterruptReason::PermissionRevoked)
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            if let Some(editing) = state.editing.as_mut() {
+                editing.nibble = None;
+            }
+            events
+                .interrupted_edits
+                .push(InterruptedEdit { draft, reason });
+            state.undo.break_coalescing();
+        }
+    }
+    if !editable && state.editing.take().is_some() {
+        state.undo.break_coalescing();
+    }
+}
+
+/// Закоммитить одиночный верхний нибл (уход с байта), только если его
+/// происхождение и текущие права всё ещё валидны.
 pub(crate) fn commit_pending_nibble(
     ctx: &FrameCtx<'_>,
     state: &mut HexState,
     events: &mut HexEvents,
 ) {
+    reconcile_edit(ctx.source, ctx.cfg, state, events);
     let Some(es) = state.editing.as_mut() else {
         return;
     };
-    let Some(hi) = es.nibble.take() else { return };
+    let Some(draft) = es.nibble.take() else {
+        return;
+    };
     if state.cursor >= ctx.len {
         return;
     }
     let cur = state.byte_at(ctx.source, state.cursor).unwrap_or(0);
-    let new = (hi << 4) | (cur & 0x0F);
-    if state.write_bytes_kind(ctx.source, state.cursor, &[new], EditKind::Hex, ctx.now) {
-        events.patches_changed = true;
+    let new = (draft.high_nibble << 4) | (cur & 0x0F);
+    match state.write_bytes_kind_checked(
+        ctx.source,
+        state.cursor,
+        &[new],
+        EditKind::Hex,
+        ctx.now,
+        Some((draft.source_len, draft.source_base, draft.source_version)),
+    ) {
+        Ok(changed) => events.patches_changed |= changed,
+        Err(()) => interrupt_raced_draft(state, events, draft),
     }
+}
+
+fn interrupt_raced_draft(state: &mut HexState, events: &mut HexEvents, mut draft: HexEditDraft) {
+    draft.read_status = DraftReadStatus::Raced;
+    draft.previous_byte = None;
+    events.interrupted_edits.push(InterruptedEdit {
+        draft,
+        reason: EditInterruptReason::SourceChanged,
+    });
+    state.undo.break_coalescing();
 }
 
 fn enter_edit(ctx: &FrameCtx<'_>, state: &mut HexState) -> bool {
@@ -449,7 +513,10 @@ pub(crate) fn handle_pointer(
     }
 
     // ── Drag: продолжение ────────────────────────────────────────────
-    if resp.dragged()
+    // Последняя позиция может прийти только вместе с release; ownership
+    // подтверждён сохранённым drag, чужое отпускание не начинает выделение.
+    if (resp.dragged_by(egui::PointerButton::Primary)
+        || resp.drag_stopped_by(egui::PointerButton::Primary))
         && let Some(d) = state.drag
         && let Some(p) = ipos
     {
@@ -683,16 +750,32 @@ pub(crate) fn handle_keyboard(
     if pressed(ui, &km.copy_as) {
         state.copy_popup = true;
     }
-    if pressed(ui, &km.copy) {
+    let native_copy = ui.input_mut(|input| {
+        let mut found = false;
+        input.events.retain(|event| {
+            let consume = matches!(event, Event::Copy);
+            found |= consume;
+            !consume
+        });
+        found
+    });
+    // Custom KeyMap остаётся источником keyboard binding; native Copy
+    // не зависит от модификаторов и объединяется с fallback в одну выдачу.
+    let keyboard_copy = if km.copy == KeyMap::default().copy {
+        egui_mods_core::input::take_copy_request(ui)
+    } else {
+        pressed(ui, &km.copy)
+    };
+    if native_copy || keyboard_copy {
         copy_selection(ui, ctx, state, events, cfg.copy_format);
     }
-    if pressed(ui, &km.redo_alt) || pressed(ui, &km.redo) {
+    if cfg.edit != EditMode::ReadOnly && (pressed(ui, &km.redo_alt) || pressed(ui, &km.redo)) {
         if state.redo(ctx.source) {
             events.patches_changed = true;
             events.cursor_moved = Some(ctx.addr(state.cursor));
             ensure_cursor_visible(ctx, state);
         }
-    } else if pressed(ui, &km.undo) && state.undo(ctx.source) {
+    } else if cfg.edit != EditMode::ReadOnly && pressed(ui, &km.undo) && state.undo(ctx.source) {
         events.patches_changed = true;
         events.cursor_moved = Some(ctx.addr(state.cursor));
         ensure_cursor_visible(ctx, state);
@@ -943,6 +1026,7 @@ fn region_key(ui: &mut Ui, km: &KeyMap, next: bool) -> bool {
 
 /// Ввод символа в активной колонке.
 fn type_char(ctx: &FrameCtx<'_>, state: &mut HexState, events: &mut HexEvents, ch: char) {
+    reconcile_edit(ctx.source, ctx.cfg, state, events);
     if state.cursor >= ctx.len {
         return;
     }
@@ -958,19 +1042,44 @@ fn type_char(ctx: &FrameCtx<'_>, state: &mut HexState, events: &mut HexEvents, c
             };
             match es.nibble.take() {
                 None => {
-                    es.nibble = Some(nib);
+                    let mut draft = HexEditDraft {
+                        offset: state.cursor,
+                        source_len: ctx.len,
+                        source_base: ctx.base,
+                        source_version: ctx.source.version(),
+                        high_nibble: nib,
+                        low_nibble: None,
+                        read_status: DraftReadStatus::Stable,
+                        previous_byte: state.byte_at(ctx.source, state.cursor),
+                    };
+                    if (draft.source_len, draft.source_base, draft.source_version)
+                        != (ctx.source.len(), ctx.source.base(), ctx.source.version())
+                    {
+                        draft.read_status = DraftReadStatus::Raced;
+                        interrupt_raced_draft(state, events, draft);
+                        return;
+                    }
+                    if let Some(es) = state.editing.as_mut() {
+                        es.nibble = Some(draft);
+                    }
                     state.last_edit_time = ctx.now;
                 }
-                Some(hi) => {
-                    let byte = (hi << 4) | nib;
-                    if state.write_bytes_kind(
+                Some(mut draft) => {
+                    draft.low_nibble = Some(nib);
+                    let byte = (draft.high_nibble << 4) | nib;
+                    match state.write_bytes_kind_checked(
                         ctx.source,
                         state.cursor,
                         &[byte],
                         EditKind::Hex,
                         ctx.now,
+                        Some((draft.source_len, draft.source_base, draft.source_version)),
                     ) {
-                        events.patches_changed = true;
+                        Ok(changed) => events.patches_changed |= changed,
+                        Err(()) => {
+                            interrupt_raced_draft(state, events, draft);
+                            return;
+                        }
                     }
                     advance_after_edit(ctx, state, events);
                 }
@@ -1027,6 +1136,120 @@ pub(crate) fn search_step(state: &mut HexState, forward: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Реальный UI-путь с общей Rig; invalidation raw-окна заставляет
+    /// подтверждение прочитать источник, а не использовать кеш кадра.
+    fn raced_confirmation(second_nibble: bool) {
+        use std::cell::Cell;
+        struct Publishing {
+            version: Cell<u64>,
+            armed: Cell<bool>,
+        }
+        impl HexSource for Publishing {
+            fn len(&self) -> u64 {
+                128
+            }
+            fn version(&self) -> u64 {
+                self.version.get()
+            }
+            fn read(&self, offset: u64, out: &mut [u8]) -> usize {
+                if out.len() == 1 && self.armed.replace(false) {
+                    self.version.set(self.version.get() + 1);
+                }
+                let n = out.len().min((128 - offset) as usize);
+                out[..n].fill(if self.version.get() > 1 { 0x3F } else { 0x12 });
+                n
+            }
+        }
+        fn frame(
+            rig: &egui_test_rig::Rig,
+            source: &dyn HexSource,
+            state: &mut HexState,
+            input: Vec<Event>,
+        ) -> HexEvents {
+            let cfg = HexConfig {
+                auto_focus: false,
+                ..HexConfig::default()
+            };
+            let mut events = HexEvents::default();
+            rig.frame(input, |ui| {
+                events = crate::hex_view(
+                    ui,
+                    egui::Id::new("raced-confirm"),
+                    source,
+                    &HexRegions::new(),
+                    &cfg,
+                    &HexTheme::dark(),
+                    &KeyMap::default(),
+                    state,
+                    &crate::NoView,
+                );
+            });
+            events
+        }
+        let source = Publishing {
+            version: Cell::new(1),
+            armed: Cell::new(false),
+        };
+        let rig = egui_test_rig::Rig::new([900.0, 400.0]);
+        let mut state = HexState::new();
+        assert!(state.write_byte(&source, 1, 0xEF, 0.0));
+        for _ in 0..3 {
+            frame(&rig, &source, &mut state, vec![]);
+        }
+        rig.ctx()
+            .memory_mut(|m| m.request_focus(egui::Id::new("raced-confirm")));
+        frame(
+            &rig,
+            &source,
+            &mut state,
+            egui_test_rig::ev::key(egui::Key::F2, egui::Modifiers::NONE),
+        );
+        assert!(state.is_editing());
+        frame(&rig, &source, &mut state, egui_test_rig::ev::text("A"));
+        assert_eq!(state.edit_draft().unwrap().high_nibble, 0xA);
+        let undo = state.undo.undo_count();
+        let redo = state.undo.redo_count();
+        state.window.invalidate();
+        source.armed.set(true);
+        let input = if second_nibble {
+            egui_test_rig::ev::text("B")
+        } else {
+            egui_test_rig::ev::key(egui::Key::ArrowRight, egui::Modifiers::NONE)
+        };
+        let events = frame(&rig, &source, &mut state, input);
+        assert_eq!(source.version.get(), 2, "контроль: публикация внутри read");
+        assert!(!events.patches_changed);
+        assert_eq!(state.patches.get(0), None);
+        assert_eq!(state.patches.get(1), Some(0xEF));
+        assert_eq!(state.undo.undo_count(), undo);
+        assert_eq!(state.undo.redo_count(), redo);
+        assert_eq!(events.interrupted_edits.len(), 1);
+        let interrupted = events.interrupted_edits[0];
+        assert_eq!(interrupted.reason, EditInterruptReason::SourceChanged);
+        assert_eq!(interrupted.draft.read_status, DraftReadStatus::Raced);
+        assert_eq!(interrupted.draft.high_nibble, 0xA);
+        assert_eq!(interrupted.draft.low_nibble, second_nibble.then_some(0xB));
+        assert_eq!(interrupted.draft.previous_byte, None);
+        assert_eq!(interrupted.draft.offset, 0);
+        assert_eq!(interrupted.draft.source_version, 1);
+        assert!(state.edit_draft().is_none());
+        assert!(
+            frame(&rig, &source, &mut state, vec![])
+                .interrupted_edits
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn raced_second_nibble_returns_entire_input_without_mutating_overlay() {
+        raced_confirmation(true);
+    }
+
+    #[test]
+    fn raced_navigation_commit_returns_high_nibble_without_mutating_overlay() {
+        raced_confirmation(false);
+    }
 
     #[test]
     fn address_literal_width() {

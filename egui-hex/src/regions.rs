@@ -104,7 +104,7 @@ impl Region {
     #[inline]
     #[must_use]
     pub fn len(&self) -> u64 {
-        self.end - self.start
+        self.end.saturating_sub(self.start)
     }
 
     #[inline]

@@ -15,6 +15,21 @@ use crate::config::{Endian, TextEncoding};
 use crate::patches::Patches;
 use crate::source::{HexSource, read_holes};
 
+/// Верхняя граница основного чанка; overlap образца добавляется отдельно.
+pub const MAX_SEARCH_CHUNK_BYTES: usize = 1024 * 1024;
+/// Максимальный образец: превышение — явная ошибка, а не усечение.
+pub const MAX_SEARCH_PATTERN_BYTES: usize = 64 * 1024;
+
+fn validate_pattern(pattern: &Pattern) -> Result<(), String> {
+    if pattern.bytes.len() != pattern.mask.len() {
+        Err("длины bytes и mask образца различаются".to_owned())
+    } else if pattern.len() > MAX_SEARCH_PATTERN_BYTES {
+        Err(format!("образец превышает {MAX_SEARCH_PATTERN_BYTES} байт"))
+    } else {
+        Ok(())
+    }
+}
+
 /// Что ищем.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum SearchQuery {
@@ -98,33 +113,33 @@ impl Pattern {
     pub fn parse_hex(s: &str) -> Result<Self, String> {
         let mut bytes = Vec::new();
         let mut mask = Vec::new();
-        let cleaned: String = s
-            .replace(',', " ")
-            .split_whitespace()
-            .map(|tok| {
-                tok.strip_prefix("0x")
-                    .or_else(|| tok.strip_prefix("0X"))
-                    .unwrap_or(tok)
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-        for tok in cleaned.split_whitespace() {
+        for raw in s
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .filter(|s| !s.is_empty())
+        {
+            let tok = raw
+                .strip_prefix("0x")
+                .or_else(|| raw.strip_prefix("0X"))
+                .unwrap_or(raw);
             // Токен может быть склейкой пар: `4D5A9000` или `4D??`.
-            let chars: Vec<char> = tok.chars().collect();
-            if !chars.len().is_multiple_of(2) {
-                return Err(format!("нечётное число символов в «{tok}»"));
-            }
-            for pair in chars.chunks(2) {
+            let mut chars = tok.chars();
+            while let Some(first) = chars.next() {
+                let Some(second) = chars.next() else {
+                    return Err("нечётное число символов в hex-токене".to_owned());
+                };
+                if bytes.len() >= MAX_SEARCH_PATTERN_BYTES {
+                    return Err(format!("образец превышает {MAX_SEARCH_PATTERN_BYTES} байт"));
+                }
                 let mut b = 0u8;
                 let mut m = 0u8;
-                for (k, &c) in pair.iter().enumerate() {
+                for (k, c) in [first, second].into_iter().enumerate() {
                     let shift = if k == 0 { 4 } else { 0 };
                     match c {
                         '?' => {}
                         _ => {
                             let d = c
                                 .to_digit(16)
-                                .ok_or_else(|| format!("не hex-символ «{c}» в «{tok}»"))?;
+                                .ok_or_else(|| format!("не hex-символ «{c}»"))?;
                             b |= (d as u8) << shift;
                             m |= 0xF << shift;
                         }
@@ -151,8 +166,23 @@ impl Pattern {
         encoding: TextEncoding,
         ignore_case: bool,
     ) -> Result<Self, String> {
-        let mut bytes = Vec::with_capacity(text.len() * 2);
-        let mut mask = Vec::with_capacity(text.len() * 2);
+        let encoded_len = match encoding {
+            TextEncoding::Ascii | TextEncoding::Latin1 => {
+                text.chars().take(MAX_SEARCH_PATTERN_BYTES + 1).count()
+            }
+            TextEncoding::Utf8 => text.len(),
+            TextEncoding::Utf16Le | TextEncoding::Utf16Be => {
+                text.encode_utf16()
+                    .take(MAX_SEARCH_PATTERN_BYTES / 2 + 1)
+                    .count()
+                    * 2
+            }
+        };
+        if encoded_len > MAX_SEARCH_PATTERN_BYTES {
+            return Err(format!("образец превышает {MAX_SEARCH_PATTERN_BYTES} байт"));
+        }
+        let mut bytes = Vec::with_capacity(encoded_len);
+        let mut mask = Vec::with_capacity(encoded_len);
         let push = |bytes: &mut Vec<u8>, mask: &mut Vec<u8>, b: u8, letter: bool| {
             if ignore_case && letter {
                 bytes.push(b & 0xDF);
@@ -319,6 +349,7 @@ pub struct SearchJob {
     total: u64,
     cap: usize,
     done: bool,
+    error: Option<String>,
 }
 
 impl SearchJob {
@@ -342,7 +373,8 @@ impl SearchJob {
             .as_ref()
             .map_or((0, len), |r| (r.start.min(len), r.end.min(len)));
         let end = end.max(start);
-        let done = pattern.is_empty() || end - start < pattern.len() as u64;
+        let error = validate_pattern(&pattern).err();
+        let done = error.is_some() || pattern.is_empty() || end - start < pattern.len() as u64;
         Self {
             pattern,
             start,
@@ -353,21 +385,29 @@ impl SearchJob {
             block: None,
             chunk: Vec::new(),
             valid: Vec::new(),
-            chunk_size: chunk_size.max(4096),
+            chunk_size: chunk_size.clamp(4096, MAX_SEARCH_CHUNK_BYTES),
             results: Vec::new(),
             total: 0,
             cap: if scope.first_only { 1 } else { cap },
             done,
+            error,
         }
     }
 
-    /// Выполнять до исчерпания бюджета. Возвращает `true`, если задача
-    /// завершена.
+    /// Cooperative budget: между ограниченными чанками и чтениями проверяем
+    /// время. Сам `HexSource::read` и один scan нельзя прервать; это не hard
+    /// deadline. Нулевой бюджет всё равно делает минимальный progress.
+    /// Возвращает `true`, если задача завершена (включая [`Self::error`]).
     pub fn step(&mut self, source: &dyn HexSource, patches: &Patches, budget: Duration) -> bool {
         if self.done {
             return true;
         }
-        let deadline = Instant::now() + budget;
+        let now = Instant::now();
+        // Duration::MAX не представим как Instant. Ограничение одного шага
+        // исключает panic и бесконечный poll огромного источника.
+        let deadline = now
+            .checked_add(budget.min(Duration::from_secs(1)))
+            .unwrap_or(now);
         loop {
             let finished = if self.backward {
                 self.step_backward(source, patches, deadline)
@@ -529,6 +569,12 @@ impl SearchJob {
         self.done
     }
 
+    /// Ошибка конфигурации образца; terminal job не читает источник.
+    #[must_use]
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
     /// Доля пройденного `0..=1`.
     #[must_use]
     pub fn progress(&self) -> f32 {
@@ -645,8 +691,10 @@ impl SearchState {
         self.key = None;
         match Pattern::from_query(&query) {
             Ok(p) => {
-                self.job = Some(SearchJob::with_scope(p.clone(), len, &scope, cap, chunk));
+                let job = SearchJob::with_scope(p.clone(), len, &scope, cap, chunk);
+                self.error = job.error().map(str::to_owned);
                 self.pattern = p;
+                self.job = Some(job);
             }
             Err(e) => {
                 self.job = None;
