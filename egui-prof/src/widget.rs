@@ -35,10 +35,26 @@ pub fn prof_view(
     theme: &ProfTheme,
     state: &mut ProfState,
 ) -> ProfEvents {
+    render(ui, id, capture, config, theme, state, false)
+}
+
+/// Выбранный инструмент занимает всю рабочую область без постоянного таймлайна.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render(
+    ui: &mut Ui,
+    id: Id,
+    capture: &Capture,
+    config: &ProfConfig,
+    theme: &ProfTheme,
+    state: &mut ProfState,
+    focused: bool,
+) -> ProfEvents {
     // Выделения панели — не память программы: без этого кадр панели
     // писал бы в учёт памяти свои строки, сетки и снимки (`prof-alloc`),
     // а при живой записи ещё и порождал бы новые события на каждый кадр.
     let _quiet = prof_core::mem::quiet();
+    let sanitized = theme.sanitized();
+    let theme = sanitized.as_ref();
     let mut ev = ProfEvents::default();
     // Плотность, выбранная в меню панели, — вместо плотности конфига (до
     // санитизации: пресеты считаются от полей конфига).
@@ -64,6 +80,8 @@ pub fn prof_view(
     crate::frame_tail::mark(ui.ctx(), cfg.own_viewport);
     state.sync(capture, &cfg, theme, time, pointer);
     state.poll_jobs();
+    state.prepare_search_mask(ui.ctx(), capture);
+    crate::search_nav::poll(ui.ctx(), capture, state, &mut ev);
     // Символы будят вьюпорт панели событием «готовы» (без таймера).
     if let Some(s) = &state.symbols {
         s.watch(ui.ctx());
@@ -76,7 +94,24 @@ pub fn prof_view(
         ui.set_clip_rect(rect.intersect(ui.clip_rect()));
         ui.painter().rect_filled(rect, 0.0, theme.bg);
         crate::help::keys(ui, rect, state);
-        body(ui, id, rect, capture, &cfg, theme, state, &mut ev);
+        if focused {
+            state.frame_bar_rect = Rect::NOTHING;
+            state.frames.hidden();
+            state.minimap_rect = Rect::NOTHING;
+            if state.view == ProfView::Timeline {
+                state.detail_rect = Rect::NOTHING;
+                let rest = context_strips(ui, id, rect, capture, &cfg, theme, state, &mut ev);
+                timeline::show(ui, id, rest, capture, &cfg, theme, state, &mut ev);
+            } else {
+                state.gesture = None;
+                state.body_rect = Rect::NOTHING;
+                state.timeline_area = Rect::NOTHING;
+                state.detail_rect = rect;
+                detail(ui, id, rect, capture, &cfg, theme, state, &mut ev);
+            }
+        } else {
+            body(ui, id, rect, capture, &cfg, theme, state, &mut ev);
+        }
         crate::help::show(ui, id, rect, theme, state);
     });
 
@@ -158,29 +193,17 @@ fn body(
         ),
     );
 
-    // Полоса кадров и миникарта.
-    let has_frames = st.frames_of(cap).is_some_and(|f| !f.is_empty());
-    if cfg.frame_bar_h > 0.0 && has_frames {
-        let r = Rect::from_min_max(
-            pos2(rect.left(), y),
-            pos2(rect.right(), (y + cfg.frame_bar_h).min(rect.bottom())),
-        );
-        framebar::show(ui, id, r, cap, cfg, theme, st, ev);
-        y = (r.bottom() + 1.0).min(rect.bottom());
-    } else {
-        st.frame_bar_rect = Rect::NOTHING;
-        st.frames.hidden();
-    }
-    if cfg.minimap_h > 0.0 && !cap.is_empty() {
-        let r = Rect::from_min_max(
-            pos2(rect.left(), y),
-            pos2(rect.right(), (y + cfg.minimap_h).min(rect.bottom())),
-        );
-        minimap::show(ui, id, r, cap, cfg, theme, st, ev);
-        y = (r.bottom() + 1.0).min(rect.bottom());
-    } else {
-        st.minimap_rect = Rect::NOTHING;
-    }
+    let strips = context_strips(
+        ui,
+        id,
+        Rect::from_min_max(pos2(rect.left(), y), rect.max),
+        cap,
+        cfg,
+        theme,
+        st,
+        ev,
+    );
+    y = strips.top();
 
     // Переключатель видов.
     for (tab_id, view) in st.tab_ids.into_iter().zip(ProfView::ALL) {
@@ -263,6 +286,20 @@ fn body(
     if bottom.height() < 8.0 || bottom.width() < 8.0 {
         return;
     }
+    detail(ui, id, bottom, cap, cfg, theme, st, ev);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn detail(
+    ui: &mut Ui,
+    id: Id,
+    bottom: Rect,
+    cap: &Capture,
+    cfg: &ProfConfig,
+    theme: &ProfTheme,
+    st: &mut ProfState,
+    ev: &mut ProfEvents,
+) {
     match st.view {
         ProfView::Timeline => {}
         ProfView::Flame => flame::show(ui, id, bottom, cap, cfg, theme, st, ev),
@@ -278,4 +315,44 @@ fn body(
         ProfView::Memory => crate::memory_view::show(ui, id, bottom, cap, cfg, theme, st, ev),
         ProfView::Source => crate::source_view::show(ui, id, bottom, cap, cfg, theme, st, ev),
     }
+}
+
+/// Полоса кадров и миникарта доступны в focused-таймлайне и legacy.
+#[allow(clippy::too_many_arguments)]
+fn context_strips(
+    ui: &mut Ui,
+    id: Id,
+    rect: Rect,
+    cap: &Capture,
+    cfg: &ProfConfig,
+    theme: &ProfTheme,
+    st: &mut ProfState,
+    ev: &mut ProfEvents,
+) -> Rect {
+    let mut y = rect.top();
+    // Полоса кадров и миникарта.
+    let has_frames = st.frames_of(cap).is_some_and(|f| !f.is_empty());
+    if cfg.frame_bar_h > 0.0 && has_frames {
+        let r = Rect::from_min_max(
+            pos2(rect.left(), y),
+            pos2(rect.right(), (y + cfg.frame_bar_h).min(rect.bottom())),
+        );
+        framebar::show(ui, id, r, cap, cfg, theme, st, ev);
+        y = (r.bottom() + 1.0).min(rect.bottom());
+    } else {
+        st.frame_bar_rect = Rect::NOTHING;
+        st.frames.hidden();
+    }
+    if cfg.minimap_h > 0.0 && !cap.is_empty() {
+        let r = Rect::from_min_max(
+            pos2(rect.left(), y),
+            pos2(rect.right(), (y + cfg.minimap_h).min(rect.bottom())),
+        );
+        minimap::show(ui, id, r, cap, cfg, theme, st, ev);
+        y = (r.bottom() + 1.0).min(rect.bottom());
+    } else {
+        st.minimap_rect = Rect::NOTHING;
+    }
+
+    Rect::from_min_max(pos2(rect.left(), y), rect.max)
 }

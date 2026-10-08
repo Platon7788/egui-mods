@@ -2,6 +2,10 @@
 
 ## Не выпущено
 
+- Opt-in guard принятого внешнего sort и caller readiness блокирует действия
+  по устаревшим строкам после header в том же кадре. Header/paint/scroll
+  сохраняются; default synchronous поведение не изменено.
+
 - Общие `cell_display`/`cell_display_spans` получают видимую ширину текста
   после padding, clip и leading texture; канонический `cell` остаётся для
   copy/edit. `CellTextLayout::glyph_width` измеряет шрифт только по запросу.

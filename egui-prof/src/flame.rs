@@ -16,7 +16,7 @@ use egui::{
     WidgetType, pos2, vec2,
 };
 use egui_mods_core::text::ink_center_y;
-use prof_core::{CallTree, Capture, LocationId, TimeRange, TreeQuery};
+use prof_core::{CallTree, Capture, LocationId, TimeRange};
 
 use crate::config::ProfConfig;
 use crate::events::{ProfEvents, ViewScope};
@@ -34,16 +34,12 @@ struct Key {
     scope: ViewScope,
 }
 
-/// Область флейм-графа и дерева вызовов: окно или выделение (вся история
-/// — как окно).
+/// Область флейм-графа и дерева вызовов сохраняется без подмены истории окном.
 pub(crate) fn window_or_selection(scope: ViewScope) -> ViewScope {
-    match scope {
-        ViewScope::Selection => ViewScope::Selection,
-        ViewScope::Window | ViewScope::History => ViewScope::Window,
-    }
+    scope
 }
 
-/// Переключатель области «Окно / Выделение» в шапке вида.
+/// Переключатель области «Окно / Выделение / История» в шапке вида.
 pub(crate) fn scope_switch(ui: &mut Ui, theme: &ProfTheme, scope: &mut ViewScope) {
     let mut s = window_or_selection(*scope);
     ui.selectable_value(
@@ -56,6 +52,11 @@ pub(crate) fn scope_switch(ui: &mut Ui, theme: &ProfTheme, scope: &mut ViewScope
         ViewScope::Selection,
         theme.strings.scope_selection.as_ref(),
     );
+    ui.selectable_value(
+        &mut s,
+        ViewScope::History,
+        theme.strings.scope_history.as_ref(),
+    );
     if s != window_or_selection(*scope) {
         *scope = s;
     }
@@ -65,8 +66,12 @@ pub(crate) fn scope_switch(ui: &mut Ui, theme: &ProfTheme, scope: &mut ViewScope
 pub(crate) struct FlameView {
     tree: CallTree,
     key: Option<Key>,
+    result_key: Option<Key>,
     /// Дерево выделения в фоне (id задачи).
     pending: Option<u64>,
+    error: Option<String>,
+    pending_context: Option<(u64, Option<TimeRange>)>,
+    result_context: Option<(u64, Option<TimeRange>)>,
     last: f64,
     /// Путь колсайтов узла в фокусе (переживает пересборку).
     focus: Vec<LocationId>,
@@ -78,9 +83,40 @@ pub(crate) struct FlameView {
 }
 
 impl FlameView {
+    pub(crate) fn result_thread(&self) -> Option<Option<u32>> {
+        self.result_key.map(|key| key.thread)
+    }
+
+    pub(crate) fn status(&self) -> crate::range_jobs::AnalysisStatus<'_> {
+        (
+            self.pending.is_some(),
+            self.error.as_deref(),
+            self.result_context,
+        )
+    }
+
+    pub(crate) fn stale(&self, st: &ProfState, cap: &Capture) -> bool {
+        let scope = st.flame_scope;
+        let range = st
+            .scope_range(scope)
+            .or_else(|| (scope == ViewScope::History).then(|| cap.time_range()));
+        let expected = range.map(|range| Key {
+            generation: st.scope_gen(cap, scope),
+            range,
+            thread: self.thread,
+            scope,
+        });
+        self.result_key.is_some()
+            && (self.result_key != expected || self.pending.is_some() || self.error.is_some())
+    }
+
     pub fn invalidate(&mut self) {
         self.key = None;
+        self.result_key = None;
         self.pending = None;
+        self.error = None;
+        self.pending_context = None;
+        self.result_context = None;
         self.last = f64::NEG_INFINITY;
         self.menu = None;
     }
@@ -121,6 +157,23 @@ pub(crate) fn show(
             ui.horizontal_centered(|ui| {
                 scope_switch(ui, theme, &mut st.flame_scope);
                 ui.separator();
+                if let Some(error) = &st.flame.error {
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{}: {error} · {}",
+                            theme.strings.job_failed,
+                            if st.flame.result_context.is_some() {
+                                theme.strings.result_stale.as_ref()
+                            } else {
+                                ""
+                            }
+                        ))
+                        .color(theme.msg_error),
+                    );
+                    if ui.button(theme.strings.recompute.as_ref()).clicked() {
+                        st.flame.key = None;
+                    }
+                }
                 if busy {
                     ui.label(
                         RichText::new(theme.strings.computing.as_ref()).color(theme.text_weak),
@@ -167,7 +220,9 @@ pub(crate) fn show(
         st.flame.thread = None;
     }
     let scope = window_or_selection(st.flame_scope);
-    let range = st.scope_range(scope);
+    let range = st
+        .scope_range(scope)
+        .or_else(|| (scope == ViewScope::History).then(|| cap.time_range()));
     let key = range.map(|range| Key {
         generation: st.scope_gen(cap, scope),
         range,
@@ -187,36 +242,38 @@ pub(crate) fn show(
             _ => true,
         };
         // Допуск — кадр (см. `ProfState::wake_slack`).
-        if urgent || elapsed >= throttle - st.wake_slack {
+        if urgent || (fv.pending.is_none() && elapsed >= throttle - st.wake_slack) {
             fv.pending = None;
+            fv.pending_context = Some((
+                cap.generation(),
+                if scope == ViewScope::History {
+                    None
+                } else {
+                    range
+                },
+            ));
             match key {
-                Some(k) if scope == ViewScope::Selection => {
-                    // Выделение — в фоне; граф прежний до результата.
+                Some(k) => {
                     let task = Task::Tree {
                         range: k.range,
                         thread: k.thread,
                     };
                     fv.pending = Some(st.range_jobs.submit(ui.ctx(), cap, Slot::Flame, task));
                 }
-                Some(k) => {
-                    let q = TreeQuery {
-                        range: k.range,
-                        thread: k.thread,
-                        include_open: true,
-                        now_ns: cap.end_ns(),
-                    };
-                    cap.call_tree_into(&q, &mut fv.tree);
-                    st.debug.flame_rebuilds += 1;
-                }
                 None => {
+                    st.range_jobs.cancel(Slot::Flame);
+                    fv.result_context = None;
+                    fv.result_key = None;
+                    fv.pending_context = None;
                     fv.tree = CallTree::default();
                     st.debug.flame_rebuilds += 1;
                 }
             }
+            fv.error = None;
             fv.key = key;
             fv.last = st.now_time;
             fv.menu = None;
-        } else {
+        } else if fv.pending.is_none() {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_secs_f64(
                     (throttle - elapsed).max(0.0),
@@ -224,12 +281,21 @@ pub(crate) fn show(
         }
     }
     if let Some(id) = fv.pending
-        && let Some(Output::Tree(tree)) = st.range_jobs.take(Slot::Flame, id)
+        && let Some(output) = st.range_jobs.take(Slot::Flame, id)
     {
-        fv.tree = tree;
         fv.pending = None;
-        fv.menu = None;
-        st.debug.flame_rebuilds += 1;
+        match output {
+            Output::Tree(tree) => {
+                fv.result_context = fv.pending_context.take();
+                fv.result_key = fv.key;
+                fv.tree = tree;
+                fv.error = None;
+                fv.menu = None;
+                st.debug.flame_rebuilds += 1;
+            }
+            Output::Failed(error) => fv.error = Some(error),
+            _ => unreachable!("слот дерева"),
+        }
     }
     if scope == ViewScope::Selection && range.is_none() {
         painter.text(
@@ -300,7 +366,7 @@ pub(crate) fn show(
                 pos2(x + w - if w >= 4.0 { 1.0 } else { 0.0 }, y0 + row_h - 1.0),
             );
             if y0 <= canvas.bottom() && y0 + row_h >= canvas.top() {
-                let info = st.locs.get(node.location.index().unwrap_or(usize::MAX));
+                let info = st.locs.get(cap, theme, node.location);
                 let dimmed = search
                     && !node
                         .location

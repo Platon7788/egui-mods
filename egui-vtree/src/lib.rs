@@ -9,13 +9,16 @@
 
 mod arena;
 mod copy;
+mod flags;
 mod navigation;
+mod prepared;
 mod retention;
 mod state;
 mod widget;
 
 pub use arena::{Node, NodeId, TreeArena, TreeNode, TreeNodeCtx};
 pub use copy::TreeCopyFormat;
+pub use prepared::{FlatRequest, PrepareFlatError, PreparedFlat, PreparedTree, RetiredFlat};
 pub use retention::{
     TreeAdmission, TreeAdmissionError, TreeBatchAdmission, TreeBatchAdmissionError, TreeRetention,
     TreeRetentionError, TreeRetentionPreview, TreeRetentionReport, TreeSubtree,

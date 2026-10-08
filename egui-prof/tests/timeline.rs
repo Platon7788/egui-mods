@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{Slots, collect, ctrl, finish, frame, hover, manual, nest, zone};
+use common::{Slots, collect, ctrl, finish, frame, hover, manual, nest, settle, zone};
 use egui::{Event, Id, Modifiers, Pos2, Rect, UiBuilder, Vec2, pos2, vec2};
 use egui_prof::{ProfConfig, ProfState, ProfTheme, WheelMode, prof_view};
 use egui_test_rig::{Rig, ev};
@@ -338,7 +338,7 @@ fn merged_run_is_interactive_tooltip_and_click_zooms() {
 }
 
 #[test]
-fn search_dims_in_the_same_frame_while_paused() {
+fn search_dims_after_async_mask_acceptance_without_mouse_while_paused() {
     let cap = simple();
     let cfg = ProfConfig::default();
     let rig = Rig::new([1000.0, 700.0]);
@@ -356,14 +356,19 @@ fn search_dims_in_the_same_frame_while_paused() {
         &cfg,
         &mut st,
     );
-    // Кадр ввода: маска пересчитана до таймлайна этого же кадра.
+    // Ввод запрашивает фоновые данные; до принятия виден прежний контекст.
     let (out, _) = frame(&rig, ev::text("alp"), &cap, &cfg, &mut st);
     assert_eq!(st.search(), "alp");
-    assert!(
-        st.debug().dimmed_bars > 0,
-        "beta/frame погашены в том же кадре"
-    );
+    if st.search_mask_pending() {
+        assert_eq!(st.applied_search(), "");
+        assert_eq!(st.debug().dimmed_bars, 0, "pending сохраняет прежнюю маску");
+    }
     assert!(out.repaint_delay() < std::time::Duration::from_secs(1));
+    drop(settle(&rig, &cap, &cfg, &mut st));
+    assert_eq!(st.search(), "alp");
+    assert_eq!(st.applied_search(), "alp");
+    assert!(!st.search_mask_pending());
+    assert!(st.debug().dimmed_bars > 0, "принятая alp гасит beta/frame");
     let _ = frame(
         &rig,
         ev::key(egui::Key::Backspace, Modifiers::NONE),
@@ -372,6 +377,15 @@ fn search_dims_in_the_same_frame_while_paused() {
         &mut st,
     );
     assert_eq!(st.search(), "al");
+    if st.search_mask_pending() {
+        assert_eq!(st.applied_search(), "alp");
+    }
+    drop(settle(&rig, &cap, &cfg, &mut st));
+    assert_eq!(st.search(), "al");
+    assert_eq!(st.applied_search(), "al");
+    assert!(!st.search_mask_pending());
+    assert!(st.debug().dimmed_bars > 0, "принятая al гасит beta/frame");
+    assert!(st.is_paused(), "ожидание маски не меняет паузу приёма");
 }
 
 #[test]

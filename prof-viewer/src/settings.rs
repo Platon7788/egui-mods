@@ -37,6 +37,10 @@
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
+
+/// Настройки не являются захватом: ограничиваем и чтение битого файла.
+const MAX_SETTINGS_BYTES: u64 = 1 << 20;
 
 use egui_prof::prof_symbols::SymbolConfig;
 
@@ -202,7 +206,7 @@ impl Settings {
     /// Файл есть, но не читается (доступ, не UTF-8) — текст ошибки. Такой
     /// файл нельзя молча затирать: см. [`Settings::save_replacing`].
     pub fn load(path: &Path) -> Result<Self, LoadError> {
-        match std::fs::read(path) {
+        match read_settings(path) {
             Ok(bytes) => match String::from_utf8(bytes) {
                 Ok(t) => Ok(Self::parse(&t)),
                 Err(_) => Err(LoadError::NotUtf8(path.to_path_buf())),
@@ -223,18 +227,14 @@ impl Settings {
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir)?;
         }
-        let tmp = sibling(path, ".tmp");
-        let res = (|| {
-            let mut f = std::fs::File::create(&tmp)?;
-            f.write_all(self.to_text().as_bytes())?;
-            f.sync_all()?;
-            drop(f);
-            std::fs::rename(&tmp, path)
-        })();
-        if res.is_err() {
-            let _ = std::fs::remove_file(&tmp);
+        let text = self.to_text();
+        if text.len() as u64 > MAX_SETTINGS_BYTES {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "файл настроек превышает 1 МиБ",
+            ));
         }
-        res
+        egui_prof::write_atomically(path, |writer| writer.write_all(text.as_bytes()))
     }
 
     /// Сохранить поверх файла, который не прочитался ([`Settings::load`]
@@ -245,11 +245,40 @@ impl Settings {
     ///
     /// Копия или запись не удались (тогда прежний файл не тронут).
     pub fn save_replacing(&self, path: &Path) -> std::io::Result<Option<PathBuf>> {
-        let bak = sibling(path, ".bak");
-        let backed = match std::fs::copy(path, &bak) {
-            Ok(_) => Some(bak),
+        let bytes = match read_settings(path) {
+            Ok(bytes) => Some(bytes),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(e),
+        };
+        let backed = if let Some(bytes) = bytes {
+            let mut index = 0u64;
+            let (bak, mut file) = loop {
+                let suffix = if index == 0 {
+                    ".bak".to_owned()
+                } else {
+                    format!(".bak.{index}")
+                };
+                let bak = sibling(path, &suffix);
+                match std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&bak)
+                {
+                    Ok(file) => break (bak, file),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && index < 1_000 => {
+                        index += 1;
+                    }
+                    Err(e) => return Err(e),
+                }
+            };
+            if let Err(e) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
+                drop(file);
+                let _ = std::fs::remove_file(&bak);
+                return Err(e);
+            }
+            Some(bak)
+        } else {
+            None
         };
         self.save(path)?;
         Ok(backed)
@@ -294,6 +323,210 @@ impl Settings {
             }
         }
         c
+    }
+}
+
+fn read_settings(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read as _;
+    let file = std::fs::File::open(path)?;
+    if file.metadata()?.len() > MAX_SETTINGS_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "файл настроек превышает 1 МиБ",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_SETTINGS_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_SETTINGS_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "файл настроек вырос сверх 1 МиБ",
+        ));
+    }
+    Ok(bytes)
+}
+
+/// Результат записи конкретной ревизии настроек.
+#[derive(Debug)]
+pub struct Saved {
+    pub revision: u64,
+    pub path: PathBuf,
+    pub result: Result<Option<PathBuf>, String>,
+}
+
+struct SaveRequest {
+    revision: u64,
+    path: PathBuf,
+    settings: Settings,
+    preserve_previous: bool,
+}
+
+#[derive(Default)]
+struct SaveState {
+    pending: Option<SaveRequest>,
+    running: bool,
+    done: std::collections::VecDeque<Saved>,
+    closing: bool,
+}
+
+#[derive(Default)]
+struct SaveShared {
+    state: Mutex<SaveState>,
+    changed: Condvar,
+}
+
+/// Один фоновый поток записи. Pending содержит только последнюю
+/// ревизию; старый законченный результат не считается успехом новой.
+/// Drop не ждёт fsync: поток дописывает последний принятый запрос.
+pub struct SettingsWriter {
+    shared: Arc<SaveShared>,
+    revision: u64,
+}
+
+/// Main ждёт принятые записи после закрытия event loop; Drop handle не ждёт.
+#[derive(Clone)]
+pub struct SettingsShutdown(Arc<SaveShared>);
+impl SettingsShutdown {
+    pub fn wait(self) {
+        let mut state = self.0.state.lock().unwrap_or_else(PoisonError::into_inner);
+        while !state.closing || state.running || state.pending.is_some() {
+            state = self
+                .0
+                .changed
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        for saved in state.done.drain(..) {
+            if let Err(error) = saved.result {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "prof-viewer settings shutdown: {}: {error}",
+                    saved.path.display()
+                );
+            }
+        }
+    }
+}
+
+impl SettingsWriter {
+    pub fn new(ctx: &egui::Context) -> std::io::Result<Self> {
+        Self::with_write(ctx, |request| {
+            if request.preserve_previous {
+                request.settings.save_replacing(&request.path)
+            } else {
+                request.settings.save(&request.path).map(|()| None)
+            }
+            .map_err(|e| e.to_string())
+        })
+    }
+
+    fn with_write(
+        ctx: &egui::Context,
+        write: impl Fn(&SaveRequest) -> Result<Option<PathBuf>, String> + Send + 'static,
+    ) -> std::io::Result<Self> {
+        let shared = Arc::new(SaveShared::default());
+        let worker = Arc::clone(&shared);
+        let ctx = ctx.clone();
+        prof_core::mem::spawn_internal(
+            std::thread::Builder::new().name("prof-viewer-settings".into()),
+            move || {
+                loop {
+                    let request = {
+                        let mut state = worker.state.lock().unwrap_or_else(PoisonError::into_inner);
+                        while state.pending.is_none() && !state.closing {
+                            state = worker
+                                .changed
+                                .wait(state)
+                                .unwrap_or_else(PoisonError::into_inner);
+                        }
+                        let Some(request) = state.pending.take() else {
+                            break;
+                        };
+                        state.running = true;
+                        request
+                    };
+                    let result =
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| write(&request)))
+                            .unwrap_or_else(|_| Err("паника фоновой записи настроек".into()));
+                    let repaint = {
+                        let mut state = worker.state.lock().unwrap_or_else(PoisonError::into_inner);
+                        state.running = false;
+                        // Только небольшие сообщения; огромные captures
+                        // в этом журнале не удерживаются.
+                        if state.done.len() == 32 {
+                            state.done.pop_front();
+                        }
+                        state.done.push_back(Saved {
+                            revision: request.revision,
+                            path: request.path,
+                            result,
+                        });
+                        !state.closing
+                    };
+                    if repaint {
+                        ctx.request_repaint();
+                    }
+                    worker.changed.notify_all();
+                }
+            },
+        )?;
+        Ok(Self {
+            shared,
+            revision: 0,
+        })
+    }
+
+    pub fn submit(&mut self, settings: Settings, path: PathBuf, preserve_previous: bool) -> u64 {
+        self.revision = self.revision.saturating_add(1);
+        let mut state = self
+            .shared
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        state.pending = Some(SaveRequest {
+            revision: self.revision,
+            path,
+            settings,
+            preserve_previous,
+        });
+        drop(state);
+        self.shared.changed.notify_one();
+        self.revision
+    }
+
+    pub fn shutdown_handle(&self) -> SettingsShutdown {
+        SettingsShutdown(Arc::clone(&self.shared))
+    }
+
+    pub fn take_done(&self) -> Vec<Saved> {
+        self.shared
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .done
+            .drain(..)
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub fn busy(&self) -> bool {
+        let state = self
+            .shared
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        state.running || state.pending.is_some()
+    }
+}
+
+impl Drop for SettingsWriter {
+    fn drop(&mut self) {
+        self.shared
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .closing = true;
+        self.shared.changed.notify_all();
     }
 }
 
@@ -760,5 +993,121 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
         assert!(default_cache_dir(&path).ends_with("symcache"));
+    }
+
+    #[test]
+    fn asynchronous_writer_coalesces_pending_revisions_without_waiting_for_disk() {
+        let ctx = egui::Context::default();
+        let (entered_tx, entered) = std::sync::mpsc::channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let blocked = Mutex::new(blocked);
+        let revisions = Arc::new(Mutex::new(Vec::new()));
+        let captured = Arc::clone(&revisions);
+        let ui_thread = std::thread::current().id();
+        let mut writer = SettingsWriter::with_write(&ctx, move |request| {
+            assert_ne!(std::thread::current().id(), ui_thread);
+            let first = {
+                let mut revisions = captured.lock().unwrap();
+                revisions.push(request.revision);
+                revisions.len() == 1
+            };
+            if first {
+                entered_tx.send(()).unwrap();
+                blocked.lock().unwrap().recv().unwrap();
+            }
+            Ok(None)
+        })
+        .unwrap();
+        writer.submit(Settings::default(), "test-settings.txt".into(), false);
+        entered
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        let mut latest = 0;
+        for _ in 0..100 {
+            latest = writer.submit(Settings::default(), "test-settings.txt".into(), false);
+        }
+        assert_eq!(
+            writer
+                .shared
+                .state
+                .lock()
+                .unwrap()
+                .pending
+                .as_ref()
+                .unwrap()
+                .revision,
+            latest
+        );
+        release.send(()).unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while writer.busy() {
+            assert!(std::time::Instant::now() < until);
+            std::thread::yield_now();
+        }
+        assert_eq!(*revisions.lock().unwrap(), vec![1, latest]);
+        let done = writer.take_done();
+        assert_eq!(done.len(), 2);
+        assert_eq!(done[1].revision, latest);
+    }
+
+    #[test]
+    fn shutdown_waits_for_the_last_accepted_settings_after_nonblocking_drop() {
+        let (entered_tx, entered) = std::sync::mpsc::channel();
+        let (release, blocked) = std::sync::mpsc::channel();
+        let blocked = Mutex::new(blocked);
+        let revisions = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&revisions);
+        let mut writer = SettingsWriter::with_write(&egui::Context::default(), move |request| {
+            recorded.lock().unwrap().push(request.revision);
+            if request.revision == 1 {
+                entered_tx.send(()).unwrap();
+                blocked
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(std::time::Duration::from_secs(10))
+                    .unwrap();
+            }
+            Ok(None)
+        })
+        .unwrap();
+        let shutdown = writer.shutdown_handle();
+        writer.submit(Settings::default(), "unused-settings.txt".into(), false);
+        entered
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        let latest = writer.submit(Settings::default(), "unused-settings.txt".into(), false);
+        drop(writer);
+        let (finished_tx, finished) = std::sync::mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            shutdown.wait();
+            finished_tx.send(()).unwrap();
+        });
+        let finished_too_early = finished
+            .recv_timeout(std::time::Duration::from_millis(100))
+            .is_ok();
+        release.send(()).unwrap();
+        if !finished_too_early {
+            finished
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap();
+        }
+        waiter.join().unwrap();
+        assert!(!finished_too_early);
+        assert_eq!(*revisions.lock().unwrap(), vec![1, latest]);
+    }
+
+    #[test]
+    fn replacing_unreadable_settings_never_overwrites_a_previous_backup() {
+        let dir = std::env::temp_dir().join(format!("prof-settings-bak-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.txt");
+        let backup = dir.join("settings.txt.bak");
+        std::fs::write(&path, b"\xff unreadable settings").unwrap();
+        std::fs::write(&backup, b"older preserved settings").unwrap();
+        let created = Settings::default().save_replacing(&path).unwrap().unwrap();
+        assert_ne!(created, backup);
+        assert_eq!(std::fs::read(backup).unwrap(), b"older preserved settings");
+        assert_eq!(std::fs::read(created).unwrap(), b"\xff unreadable settings");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

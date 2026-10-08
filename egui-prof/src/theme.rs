@@ -240,6 +240,27 @@ impl Default for ProfTheme {
 }
 
 impl ProfTheme {
+    /// Нормализует публичные размеры шрифтов, сохраняя семейства и исходную тему.
+    /// Корректная тема возвращается без копирования палитры и строк.
+    pub(crate) fn sanitized(&self) -> std::borrow::Cow<'_, Self> {
+        let sizes = [&self.font_label, &self.font_ui, &self.font_small];
+        if sizes
+            .iter()
+            .all(|f| f.size.is_finite() && f.size > 0.0 && f.size <= 512.0)
+        {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let mut theme = self.clone();
+        for (font, fallback) in [
+            (&mut theme.font_label, 12.0),
+            (&mut theme.font_ui, 13.0),
+            (&mut theme.font_small, 11.0),
+        ] {
+            font.size = egui_mods_core::sanitize::positive_or(font.size, fallback).min(512.0);
+        }
+        std::borrow::Cow::Owned(theme)
+    }
+
     /// Тёмная тема.
     #[must_use]
     pub fn dark() -> Self {
@@ -497,6 +518,10 @@ impl ProfTheme {
         let jitter = sanitize01(self.bar_lightness_jitter, 0.0).min(0.3);
         let (key, l) = if loc.category.is_empty() {
             (loc.name.as_ref(), l)
+        } else if jitter == 0.0 {
+            // Без разброса имя не влияет на результат. Не читаем большой
+            // текст ради множителя ноль; диапазон светлоты остаётся прежним.
+            (loc.category.as_ref(), l.clamp(0.05, 0.95))
         } else {
             // Тон — от категории, светлота чуть гуляет по имени.
             let n = fnv1a(loc.name.as_bytes());

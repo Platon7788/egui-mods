@@ -74,12 +74,16 @@ pub struct ProfPanel {
     pub config: ProfConfig,
     /// Тема.
     pub theme: ProfTheme,
+    /// Организация исследования C; используется только guided-методами.
+    pub workspace: crate::ProfWorkspace,
     id: Id,
     source: Source,
     io: ProfIo,
     /// Вьюпорт, которому заказывается кадр по готовности `io` (`None` —
     /// панель ещё не рисовалась).
     io_viewport: Option<ViewportId>,
+    latest_baseline: Option<(IoTicket, Id)>,
+    source_epoch: u64,
 }
 
 /// Откуда панель берёт историю. `Option<Arc<Repaint>>` — событийная
@@ -93,12 +97,13 @@ enum Source {
 }
 
 /// Заказ кадра по событию коллектора (из чужого потока): не чаще
-/// `repaint_fps`, во вьюпорт панели, не на паузе. Панель обновляет поля
+/// `repaint_fps`, во вьюпорт панели, если видима и не на паузе. Панель обновляет поля
 /// каждый кадр — смена частоты, вьюпорта и паузы действует сразу.
 struct Repaint {
     ctx: Context,
     every_ns: AtomicU64,
     paused: AtomicBool,
+    visible: AtomicBool,
     viewport: Mutex<ViewportId>,
 }
 
@@ -107,17 +112,19 @@ impl std::fmt::Debug for Repaint {
         f.debug_struct("Repaint")
             .field("every_ns", &self.every_ns)
             .field("paused", &self.paused)
+            .field("visible", &self.visible)
             .finish_non_exhaustive()
     }
 }
 
 impl Repaint {
     /// Подписка первого кадра.
-    fn new(ui: &Ui) -> Arc<Self> {
+    fn new(ui: &Ui, visible: bool) -> Arc<Self> {
         Arc::new(Self {
             ctx: ui.ctx().clone(),
             every_ns: AtomicU64::new(0),
             paused: AtomicBool::new(false),
+            visible: AtomicBool::new(visible),
             viewport: Mutex::new(ui.ctx().viewport_id()),
         })
     }
@@ -134,7 +141,7 @@ impl Repaint {
     /// Событие коллектора: заказать кадр вьюпорту панели (не корневому —
     /// панель может жить в дочернем окне).
     fn request(&self) {
-        if self.paused.load(Ordering::Relaxed) {
+        if !self.visible.load(Ordering::Acquire) || self.paused.load(Ordering::Relaxed) {
             return;
         }
         let every = Duration::from_nanos(self.every_ns.load(Ordering::Relaxed));
@@ -158,10 +165,13 @@ impl ProfPanel {
             state: ProfState::new(),
             config: ProfConfig::default(),
             theme: ProfTheme::default(),
+            workspace: crate::ProfWorkspace::default(),
             id,
             source: Source::None,
             io: ProfIo::new(),
             io_viewport: None,
+            latest_baseline: None,
+            source_epoch: 0,
         }
     }
 
@@ -171,6 +181,12 @@ impl ProfPanel {
     /// заменяется) и выключает [`ProfConfig::poll_repaint`].
     #[must_use]
     pub fn with_collector(mut self, collector: Collector) -> Self {
+        self.source_epoch = self.source_epoch.wrapping_add(1);
+        self.workspace.set_source(crate::SourceInfo::new(
+            (self.id, self.source_epoch),
+            "",
+            crate::SourceKind::Live,
+        ));
         self.source = Source::Sync(Box::new(collector), None);
         self
     }
@@ -181,6 +197,12 @@ impl ProfPanel {
     /// (обработчик `on_change` заменяется), без опроса.
     #[must_use]
     pub fn with_live(mut self, live: LiveCollector) -> Self {
+        self.source_epoch = self.source_epoch.wrapping_add(1);
+        self.workspace.set_source(crate::SourceInfo::new(
+            (self.id, self.source_epoch),
+            "",
+            crate::SourceKind::Live,
+        ));
         self.source = Source::Live(live, None);
         self
     }
@@ -251,7 +273,13 @@ impl ProfPanel {
     #[allow(clippy::must_use_candidate)]
     pub fn set_visible(&mut self, visible: bool) -> bool {
         match &self.source {
-            Source::Live(live, _) => {
+            Source::Live(live, repaint) => {
+                // Detach принимает финальный хвост и вправе опубликовать его.
+                // Подавляем пробуждение скрытой панели до этой публикации,
+                // сохраняя сам хвост и независимое состояние паузы.
+                if let Some(repaint) = repaint {
+                    repaint.visible.store(visible, Ordering::Release);
+                }
                 live.set_attached(visible);
                 true
             }
@@ -301,7 +329,14 @@ impl ProfPanel {
     ///
     /// Поток не создан.
     pub fn load_baseline(&mut self, path: impl Into<PathBuf>) -> std::io::Result<IoTicket> {
-        self.io.load(path, ())
+        let ticket = self.io.load(path, ())?;
+        if let Some((previous, _)) = self
+            .latest_baseline
+            .replace((ticket, self.workspace.source().id))
+        {
+            self.io.cancel(previous);
+        }
+        Ok(ticket)
     }
 
     /// Фоновых операций в работе (сохранение, экспорт, загрузка базы).
@@ -314,7 +349,8 @@ impl ProfPanel {
     fn capture_arc(&self) -> std::io::Result<Arc<Capture>> {
         match &self.source {
             Source::Live(live, _) => Ok(live.read()),
-            // Клон дешёв: куски хранилищ общие.
+            // Sync-коллектор может владеть Own-хранилищами: их клон копирует
+            // данные. Это явная операция сохранения, а не путь каждого кадра.
             Source::Sync(c, _) => Ok(Arc::new(c.capture().clone())),
             Source::None => Err(std::io::ErrorKind::NotFound.into()),
         }
@@ -330,6 +366,7 @@ impl ProfPanel {
         }
         for done in self.io.take_done() {
             if done.op == IoOp::Load
+                && self.latest_baseline == Some((done.ticket, self.workspace.source().id))
                 && let Some(capture) = done.capture()
             {
                 self.state
@@ -345,42 +382,73 @@ impl ProfPanel {
     /// данные выбрасываются — память не растёт, история замирает; событий
     /// перерисовки на паузе нет.
     pub fn show(&mut self, ui: &mut Ui) -> ProfEvents {
+        self.show_inner(ui, false)
+    }
+
+    /// Нарисовать исследование C с тем же событийным коллектором и IO.
+    pub fn show_guided(&mut self, ui: &mut Ui) -> ProfEvents {
+        let kind = match self.source {
+            Source::None => crate::SourceKind::Empty,
+            _ => crate::SourceKind::Live,
+        };
+        if self.workspace.source().kind != kind {
+            self.workspace
+                .set_source(crate::SourceInfo::new(self.id.with("owned"), "", kind));
+        }
+        self.show_inner(ui, true)
+    }
+
+    fn show_inner(&mut self, ui: &mut Ui, guided: bool) -> ProfEvents {
         // Слив коллектора, подписка и кадр панели — работа профайлера, не
         // программы: их выделения в учёт памяти не пишутся.
         let _quiet = prof_core::mem::quiet();
+        // Смена сессии инвалидирует выбор/кэши независимо от renderer и до
+        // ingest: старое paused-состояние не должно выбрасывать новый поток.
+        self.workspace.prepare(&mut self.state);
         let paused = self.state.is_paused();
         let mut ev = match &mut self.source {
             Source::None => {
                 self.state.detached = false;
                 let empty = Capture::new();
-                prof_view(
+                draw(
                     ui,
                     self.id,
                     &empty,
                     &self.config,
                     &self.theme,
                     &mut self.state,
+                    &mut self.workspace,
+                    guided,
                 )
             }
             Source::Sync(collector, repaint) => {
                 collector.set_paused(paused);
                 // Подписка — до `update`: он засыпает, только если есть кого
                 // будить.
-                subscribe(repaint, ui, &self.config, paused, |hook, ui_thread| {
-                    collector.set_ignore_thread(Some(ui_thread));
-                    collector.set_on_data(Some(hook));
-                });
+                subscribe(
+                    repaint,
+                    ui,
+                    &self.config,
+                    paused,
+                    true,
+                    |hook, ui_thread| {
+                        collector.set_ignore_thread(Some(ui_thread));
+                        collector.set_on_data(Some(hook));
+                    },
+                );
                 let _ = collector.update();
                 self.state.detached = false;
                 self.config.live = true;
                 self.config.poll_repaint = false;
-                let ev = prof_view(
+                let ev = draw(
                     ui,
                     self.id,
                     collector.capture(),
                     &self.config,
                     &self.theme,
                     &mut self.state,
+                    &mut self.workspace,
+                    guided,
                 );
                 if let Some(paused) = ev.pause_requested {
                     collector.set_paused(paused);
@@ -395,21 +463,31 @@ impl ProfPanel {
                 live.set_paused(paused);
                 self.config.live = true;
                 self.config.poll_repaint = false;
-                subscribe(repaint, ui, &self.config, paused, |hook, ui_thread| {
-                    live.set_ignore_thread(Some(ui_thread));
-                    live.set_on_change(Some(hook));
-                });
+                let visible = live.is_attached();
+                subscribe(
+                    repaint,
+                    ui,
+                    &self.config,
+                    paused,
+                    visible,
+                    |hook, ui_thread| {
+                        live.set_ignore_thread(Some(ui_thread));
+                        live.set_on_change(Some(hook));
+                    },
+                );
                 self.state.detached = !live.is_attached();
                 // Снимок истории (`Arc`): приём его не ждёт и не блокирует.
                 let ev = {
                     let capture = live.read();
-                    prof_view(
+                    draw(
                         ui,
                         self.id,
                         &capture,
                         &self.config,
                         &self.theme,
                         &mut self.state,
+                        &mut self.workspace,
+                        guided,
                     )
                 };
                 if let Some(paused) = ev.pause_requested {
@@ -430,35 +508,67 @@ impl ProfPanel {
     /// загруженный файл). Запросы паузы/очистки — вызывающему; база,
     /// загруженная [`ProfPanel::load_baseline`], применяется.
     pub fn show_capture(&mut self, ui: &mut Ui, capture: &Capture) -> ProfEvents {
+        self.show_capture_inner(ui, capture, false)
+    }
+
+    /// Исследование C над снимком приложения; описание источника задаётся через
+    /// [`Self::workspace`]. При смене сессии задайте новый идентификатор.
+    pub fn show_guided_capture(&mut self, ui: &mut Ui, capture: &Capture) -> ProfEvents {
+        self.show_capture_inner(ui, capture, true)
+    }
+
+    fn show_capture_inner(&mut self, ui: &mut Ui, capture: &Capture, guided: bool) -> ProfEvents {
         let _quiet = prof_core::mem::quiet();
+        self.workspace.prepare(&mut self.state);
         self.state.detached = false;
-        let mut ev = prof_view(
+        let mut ev = draw(
             ui,
             self.id,
             capture,
             &self.config,
             &self.theme,
             &mut self.state,
+            &mut self.workspace,
+            guided,
         );
         self.finish_io(ui, &mut ev);
         ev
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn draw(
+    ui: &mut Ui,
+    id: Id,
+    capture: &Capture,
+    config: &ProfConfig,
+    theme: &ProfTheme,
+    state: &mut ProfState,
+    workspace: &mut crate::ProfWorkspace,
+    guided: bool,
+) -> ProfEvents {
+    if guided {
+        crate::prof_workspace(ui, id, capture, config, theme, state, workspace)
+    } else {
+        prof_view(ui, id, capture, config, theme, state)
+    }
+}
+
 /// Событийная перерисовка: в первом кадре — подписать коллектор
 /// (`attach(обработчик, поток UI)`), дальше — обновлять частоту, вьюпорт
-/// и паузу.
+/// и независимые состояния паузы/видимости.
 fn subscribe(
     slot: &mut Option<Arc<Repaint>>,
     ui: &Ui,
     config: &ProfConfig,
     paused: bool,
+    visible: bool,
     attach: impl FnOnce(Arc<dyn Fn() + Send + Sync>, u32),
 ) {
     let repaint = match slot {
         Some(r) => Arc::clone(r),
         None => {
-            let r = Repaint::new(ui);
+            let r = Repaint::new(ui, visible);
             // Поток UI — этот (кадр рисуется здесь): его записи событий не
             // дают, иначе самопрофилирование кадра крутило бы кадры вечно.
             attach(r.hook(), prof_core::current_thread_id());
@@ -466,6 +576,7 @@ fn subscribe(
             r
         }
     };
+    repaint.visible.store(visible, Ordering::Release);
     repaint.update(ui, config, paused);
 }
 
@@ -474,5 +585,56 @@ fn subscribe(
 fn apply_callsite_state(ev: &ProfEvents) {
     if let Some((location, state)) = ev.callsite_state {
         prof_core::set_callsite_state(location, state);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn hidden_repaint_hook_survives_subscribe_and_pause_is_independent() {
+        let rig = egui_test_rig::Rig::new([500.0, 300.0]);
+        let wakes = Arc::new(AtomicUsize::new(0));
+        let count = wakes.clone();
+        rig.ctx().set_request_repaint_callback(move |_| {
+            count.fetch_add(1, Ordering::Relaxed);
+        });
+        let cfg = ProfConfig::default();
+        let mut slot = None;
+        let mut hook = None;
+        // Событие сразу при первой подписке тоже не будит скрытую панель.
+        drop(rig.frame_dt(0.0, vec![], |ui| {
+            subscribe(&mut slot, ui, &cfg, false, false, |callback, _| {
+                let before = wakes.load(Ordering::Relaxed);
+                callback();
+                assert_eq!(wakes.load(Ordering::Relaxed), before);
+                hook = Some(callback);
+            });
+        }));
+        let callback = hook.unwrap();
+        wakes.store(0, Ordering::Relaxed);
+        callback();
+        assert_eq!(wakes.load(Ordering::Relaxed), 0);
+        let repaint = slot.as_ref().unwrap().clone();
+        for (paused, visible, should_wake) in [
+            (false, false, false),
+            (false, true, true),
+            (true, true, false),
+            (false, false, false),
+            (false, true, true),
+        ] {
+            drop(rig.frame_dt(0.0, vec![], |ui| {
+                subscribe(&mut slot, ui, &cfg, paused, visible, |_, _| {
+                    panic!("existing subscription must be reused");
+                });
+            }));
+            assert_eq!(repaint.visible.load(Ordering::Acquire), visible);
+            assert_eq!(repaint.paused.load(Ordering::Relaxed), paused);
+            wakes.store(0, Ordering::Relaxed);
+            callback();
+            assert_eq!(wakes.load(Ordering::Relaxed) > 0, should_wake);
+        }
     }
 }

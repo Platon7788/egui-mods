@@ -1,5 +1,25 @@
 # egui-prof
 
+## Guided investigation (variant C)
+
+`ProfPanel::show_guided` and `show_guided_capture` provide question → scope →
+evidence → object → check navigation. `prof_workspace` is the free-function
+equivalent for applications that already own a `ProfState`. All eleven expert
+tools remain available; `prof_view` and the legacy panel methods are preserved.
+
+Set `panel.workspace.set_source(SourceInfo::new(session_id, label, kind))` for
+external captures. Use a new ID when switching files/processes, not for each
+live snapshot. Files and external captures default to read-only receiving;
+`SourceCapabilities` can restrict actions further. Source changes clear old
+selections/results and the comparison baseline; reopen the baseline explicitly.
+`AnalysisContext` describes the request; accepted-result metadata is separate.
+
+See [implementation and validation](docs/IMPLEMENTATION-C-2026-10-08.md) for
+isolation, migration, resource limits and verification status.
+The [migration guide](docs/MIGRATION-C-2026-10-08.md) explains source identity,
+asynchronous search and exact message references; measured costs and remaining
+boundaries are in [performance evidence](docs/PERFORMANCE-EVIDENCE-2026-10-08.md).
+
 > **Status:** phases 3 (full panel), 4 (external [`prof-viewer`](../prof-viewer)), 5a (locks), 5b (call stacks with symbols, Stack / Source view) and 6 (memory view) done; remaining — call graph, panel debts (SPEC §14) — see [`docs/NEXT.md`](../docs/NEXT.md), [`prof-core/docs/NEXT.md`](../../useful-lib/prof-core/docs/NEXT.md) and the spec [`prof-core/docs/SPEC.md`](../../useful-lib/prof-core/docs/SPEC.md).
 
 Profiler panel for [egui](https://github.com/emilk/egui) 0.36 on top of the
@@ -11,8 +31,24 @@ Recording and analysis live in `prof-core`; this crate only draws a
 `prof_core::Capture`; stack symbolization (PDB / DWARF / exports) runs in
 the background through [`prof-symbols`](../../useful-lib/prof-symbols).
 
-Built for VectRE-sized loads (100k–1M zones/s, many threads): per-frame
-work is bounded by pixels, not by zones.
+Built for VectRE-sized loads (100k–1M zones/s, many threads): the timeline
+uses pixel-bounded LOD queries. Aggregate queries, message indexing, search
+navigation and call-tree preparation run in bounded background workers.
+This does not make every interaction pixel-bounded: location/filter masks
+and source replacement can still cost linear work, and pinned result snapshots
+are outside a strict total RAM cap. See the implementation report for limits.
+
+## System audit and UI proposal (2026-10-08)
+
+The [system audit](docs/SYSTEM-AUDIT-2026-10-08.md) covers recording,
+storage, transport, analysis, symbols, the panel, viewer, and CLI. It describes
+the baseline before this branch; implemented fixes and remaining limits are
+tracked in [implementation C](docs/IMPLEMENTATION-C-2026-10-08.md).
+The [UI proposal](docs/UI-PROPOSAL-2026-10-08.md)
+preserves existing tools while grouping them around investigation tasks.
+Open the [gallery of four standalone HTML prototypes](docs/ui-variants-2026-10-08.html)
+in a browser; all displayed data is synthetic. Fresh verification and
+remaining checks are recorded in the [validation report](docs/AUDIT-VALIDATION-2026-10-08.md).
 
 ## Requirements
 
@@ -130,11 +166,20 @@ for done in &ev.io {
 # }
 ```
 
-Writes go to `<path>.part` and are renamed over the target, so a failed
-save keeps the previous file. Without `ProfPanel` (several tabs, your own
+Writes use unique `create_new` temporary files, sync and rename over the target,
+so a failed save keeps the previous file. Without `ProfPanel` (several tabs, your own
 captures) use `ProfIo<T>` directly: `save` / `export_chrome_trace` / `load`
 with a caller tag `T`, `set_repaint(ctx, viewport)` (or `set_on_done`) for
 the completion event, `take_done()` in the frame, `busy()`.
+
+`ProfIo::load` promotes decoded lanes and call-site accumulators to shared
+storage with `Capture::snapshot()` on its existing worker before publishing
+the immutable capture. Later analysis clones still cost O(lanes + call-sites)
+reference work, but do not repeat owned accumulator/histogram copies. This
+publication policy matches `LiveCapture`; arbitrary captures supplied directly
+by callers and `SyncCollector` are separate domains. Cancellation is checked
+before and after promotion; a promotion itself is not preemptible. Existing
+load limits and bounded admission remain in force.
 
 ### Stop recording
 
@@ -578,8 +623,9 @@ allocation (`tests/quiet.rs`).
 
 The analysis views (Insights, Find zone, Compare, Locks, Memory) compute **in the background** on a snapshot of
 the history (`Capture::clone` shares the immutable zone chunks — 0.7–4.6 ms
-for 10 M zones) in an `egui-prof-jobs` thread: only the latest request of
-each kind is computed, the UI is woken when a result lands, live data is
+for 10 M zones) in an `egui-prof-jobs` thread: each kind has one replaceable pending request and one ready result, plus
+one running request per worker. Superseded results are rejected, the UI is
+woken when a result lands, and live data is
 recomputed at most every `ProfConfig::analysis_refresh_ms` (a changed query
 recomputes at once). `ProfState::analysis_busy()` tells if a job runs.
 The result wakes the viewport the job was submitted from. A failed job
@@ -863,7 +909,7 @@ anchored exactly at the cursor on every animation frame.
   by `(location, width bucket)` and invalidated on atlas rebuild / font /
   scale change; lane headers, ruler labels, frame labels are cached;
   table cells are written into the table's buffer; search is a per-call-site
-  mask rebuilt only when the needle or the call-site count changes.
+  mask refreshed when the needle or the exact definition revision changes.
 - **Repaint**: `ProfPanel::with_live` — only on the snapshot-publish
   event, `ProfPanel::with_collector` — only on the "new data" event
   (`Collector::set_on_data`); both at most `repaint_fps`, to the panel's
@@ -1127,8 +1173,44 @@ request cleared by error and reset), stack-tree cut of internal frames
 - Chart cameras of the analysis views (churn, sizes, Find zone) animate
   only while their view is shown; they are not part of
   `ProfState::is_animating`.
-- Call tree shows the window only (`Capture::history_tree_into` in
-  `prof-core` is ready; the view is not wired to it yet).
+- Stats, Call tree and Flame support Window, Selection and History scopes.
+  Their aggregation runs in a bounded background worker. Building the
+  requested Call tree orientation also runs there; replacing an accepted
+  arena and discarding obsolete prepared results uses the same worker's
+  bounded retirement gate. Definition normalization and query masks run
+  in that worker, with exact definition revisions and one shared immutable
+  mask. Tree visibility is prepared from a sealed immutable topology and
+  validated against current controls before adoption; pending filters/sorts
+  keep the accepted rows visible while disabling incompatible row actions.
+  Location colors are cached lazily for visible call sites.
+- Messages filtering and sorting run in the background. Queued/running
+  requests and accepted indexes own only a `MessageSnapshot` (messages,
+  their text and lane metadata), so they do not pin unrelated zones or
+  memory events. Exact `MessageRef` identity keeps same-timestamp messages
+  distinct through retention. Cell previews have a fixed character budget;
+  original bytes remain available for explicit details and clipboard copy.
+  Replacing an accepted journal transfers its previous rows and text owner
+  to the shared bounded retirement worker; a busy retirement slot defers
+  dispatch/adoption and resumes the latest request on completion.
+- Publish `Capture::snapshot()` before passing large captures to the UI.
+  Preparing publication belongs on the ingest/load worker: cloning an
+  unpublished, owned capture may otherwise copy large analysis structures
+  during a query submission. Live capture and `ProfIo::load` publish shared
+  snapshots; direct `prof_view(&Capture, ...)` callers retain this ownership
+  responsibility. A shared snapshot is not a total RAM budget.
+- Bounded requests/results do not bound whole-process memory. Cold
+  normalization temporarily holds raw location definitions; appending while
+  those definitions are shared can copy the core's complete location table.
+  Replacing/cancelling a queued raw-definition request can destroy its last
+  owner on the calling thread. Capture/source reset, invalidation and
+  cancellation/replacement of queued or ready message projections can still
+  destroy large cached payloads there; accepted-journal retirement is the
+  explicitly covered path.
+  Normalized search strings themselves are owned and released by the worker.
+  Core aggregation calls and standard message sorting are not cooperatively
+  interruptible inside their loops; superseded results are rejected after
+  those operations finish. These limits are distinct from pixel-bounded
+  rendering and from the prepared tree's bounded request/adoption path.
 - PDB has no columns (`SourceJump::column` is `None` for PDB builds);
   Rust type names from PDB are MSVC-style (`impl$4`, `closure$0`).
 - Per-line counters of hot stacks use the 4096 groups with the most

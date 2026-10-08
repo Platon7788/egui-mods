@@ -135,7 +135,7 @@ fn ui_code_has_no_cyrillic_literals_outside_the_string_set() {
             continue;
         }
         let src = std::fs::read_to_string(&path).unwrap();
-        let body = src.split("#[cfg(test)]").next().unwrap_or("");
+        let body = production_prefix(&src);
         for (i, line) in body.lines().enumerate() {
             let code = strip_comment(line);
             if [
@@ -159,6 +159,39 @@ fn ui_code_has_no_cyrillic_literals_outside_the_string_set() {
         }
     }
     assert!(bad.is_empty(), "подписи мимо ProfStrings: {bad:#?}");
+}
+
+/// Локальные test-only поля/методы не обрезают последующий production-код.
+/// Пропускаем только завершающий модуль тестов, а не первое cfg(test).
+fn production_prefix(src: &str) -> &str {
+    let marker = "#[cfg(test)]";
+    let end = src
+        .match_indices(marker)
+        .find_map(|(offset, _)| {
+            src[offset + marker.len()..]
+                .trim_start()
+                .starts_with("mod ")
+                .then_some(offset)
+        })
+        .unwrap_or(src.len());
+    &src[..end]
+}
+
+#[test]
+fn scanner_skips_only_the_real_test_module() {
+    let source = r#"struct Jobs { #[cfg(test)] fail: bool }
+#[cfg(test)] fn injected_failure() {}
+fn actual_ui() { let caption = "Видимая строка"; }
+#[cfg(test)]
+mod tests { fn fixture() { let text = "Тестовая строка"; } }
+"#;
+    let body = production_prefix(source);
+    assert!(
+        body.contains("Видимая строка"),
+        "test-only поля не скрывают подписи UI"
+    );
+    assert!(!body.contains("Тестовая строка"));
+    assert_eq!(production_prefix("fn normal() {}"), "fn normal() {}");
 }
 
 /// Строка без комментария `//` (вне литералов).

@@ -38,6 +38,8 @@ enum Target {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Key {
     target: Target,
+    // Поиск по имени зависит от поздних определений даже в замершем окне.
+    definitions: Option<(u64, u64)>,
     window: Option<TimeRange>,
     thread: Option<u32>,
 }
@@ -85,6 +87,17 @@ pub(crate) struct FindView {
 }
 
 impl FindView {
+    pub(crate) fn metadata_stale(&self, cap: &Capture) -> bool {
+        self.result_key.as_ref().is_some_and(|key| {
+            key.definitions
+                .is_some_and(|revision| revision != cap.locations_revision())
+        })
+    }
+
+    pub(crate) fn result_thread(&self) -> Option<Option<u32>> {
+        self.result_key.as_ref().map(|key| key.thread)
+    }
+
     pub fn accept(&mut self, result: FindResult, took: Duration) {
         self.result = Some(result);
         self.result_key = self.requested.as_ref().map(|r| r.0.clone());
@@ -148,6 +161,7 @@ impl FindView {
 struct Ctx<'a> {
     cap: &'a Capture,
     result: &'a FindResult,
+    theme: &'a ProfTheme,
 }
 
 impl TableRowCtx<Ctx<'_>> for usize {
@@ -169,6 +183,41 @@ impl TableRowCtx<Ctx<'_>> for usize {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn cell_display(
+        &self,
+        ctx: &Ctx<'_>,
+        col: usize,
+        layout: &egui_vtable::CellTextLayout<'_>,
+        out: &mut String,
+    ) {
+        if col != 4 {
+            self.cell(ctx, col, out);
+            return;
+        }
+        out.clear();
+        let Some((lane, zone)) = ctx
+            .result
+            .hits
+            .get(*self)
+            .and_then(|hit| ctx.cap.find(hit.zone))
+        else {
+            out.push_str(ctx.theme.strings.text_unavailable.as_ref());
+            return;
+        };
+        let text = lane.arg(zone).unwrap_or("");
+        if let Some(status) = lane.arg_status(zone) {
+            if let Some(hint) = crate::messages::text_display_hint(status, text, ctx.theme) {
+                out.push_str(hint);
+                if !text.is_empty() {
+                    out.push_str(" · ");
+                }
+            }
+            crate::messages::text_preview(text, layout, out);
+        } else {
+            out.push_str(ctx.theme.strings.arg_absent.as_ref());
         }
     }
 
@@ -328,6 +377,7 @@ pub(crate) fn show(
     let selection = st.selection.filter(|_| st.find.in_selection);
     let key = Key {
         target: target.clone(),
+        definitions: matches!(target, Target::Name(_)).then(|| cap.locations_revision()),
         window: selection.or_else(|| st.find.window_only.then(|| st.window())),
         thread: st.find.thread,
     };
@@ -351,7 +401,12 @@ pub(crate) fn show(
             k.window != key.window || *g != data_gen,
         ),
     };
+    let definitions_changed = fv
+        .requested
+        .as_ref()
+        .is_some_and(|(old, _)| old.definitions != key.definitions);
     if changed_query
+        || definitions_changed
         || crate::jobs::throttle(
             ui.ctx(),
             cfg.analysis_refresh_ms,
@@ -446,7 +501,7 @@ pub(crate) fn show(
         selection: Selection::Single,
         ..TableConfig::default()
     };
-    let ctx = Ctx { cap, result };
+    let ctx = Ctx { cap, result, theme };
     let events = ui
         .scope_builder(UiBuilder::new().max_rect(table_rect), |ui| {
             virtual_table_with(

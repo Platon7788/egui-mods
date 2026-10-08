@@ -2,6 +2,17 @@
 
 ## Не выпущено
 
+- Opt-in prepared visibility: закрытый worker-снимок топологии/данных,
+  точный запрос и проверенный импорт полного плоского кэша без DFS в UI.
+  Default синхронный путь и worker используют один канонический DFS;
+  pending сохраняет принятый вид, новая арена не показывает чужие NodeId.
+  Устаревшие controls запрещают действия по строкам; safe scroll/paint сохраняются,
+  внешние pending source/context/query покрывает явный caller guard.
+- Разделены topology и expansion revisions; флаги раскрытия/сворачивания
+  используют COW страницы по 256 генерационных слотов. Снимок флагов O(1),
+  toggle общей страницы копирует страницу и корень указателей; нет clone
+  BTreeSet на запрос. RetiredFlat возвращает весь старый payload для worker Drop.
+
 - Стресс-замеры выявили дорогой retention preflight: полный clone/sort roots
   заменён ограниченной heap старейших кандидатов; membership использует
   существующий foldhash, а scroll/flat sync делает один проход. FIFO/защита

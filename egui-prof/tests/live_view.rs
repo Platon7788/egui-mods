@@ -475,6 +475,7 @@ fn d10_views_of_a_frozen_window_do_not_rebuild_from_new_data() {
                 &mut st,
             );
         });
+        let _ = common::settle(&rig, live.cap(), &cfg, &mut st);
         let n0 = rebuilds(&st);
         assert!(n0 > 0, "{view:?} посчитан");
         for _ in 0..5 {
@@ -489,6 +490,7 @@ fn d10_views_of_a_frozen_window_do_not_rebuild_from_new_data() {
                     &mut st,
                 );
             });
+            let _ = common::settle(&rig, live.cap(), &cfg, &mut st);
         }
         assert_eq!(
             rebuilds(&st),
@@ -509,6 +511,7 @@ fn d10_views_of_a_frozen_window_do_not_rebuild_from_new_data() {
                     &mut st,
                 );
             });
+            let _ = common::settle(&rig, live.cap(), &cfg, &mut st);
         }
         assert!(rebuilds(&st) > n0 + 1, "{view:?}: следование пересчитывает");
     }
@@ -539,16 +542,8 @@ fn frozen_live_panel_repaints_only_on_data_and_goes_quiet() {
     panel
         .state
         .set_window(TimeRange::new(cap_start, cap_start + 100 * MS));
-    let mut out = show(&mut panel, 1.0);
-    for _ in 0..40 {
-        if out.repaint_delay() == Duration::MAX {
-            break;
-        }
-        out = show(
-            &mut panel,
-            out.repaint_delay().as_secs_f64().max(1.0 / 60.0),
-        );
-    }
+    let _ = show(&mut panel, 1.0);
+    let out = common::settle_panel(&rig, &mut panel);
     assert_eq!(
         out.repaint_delay(),
         Duration::MAX,
@@ -556,6 +551,19 @@ fn frozen_live_panel_repaints_only_on_data_and_goes_quiet() {
     );
     let stats0 = panel.state.debug().stats_rebuilds;
     let w = panel.state.window();
+    assert!(
+        stats0 > 0,
+        "baseline — принятые данные, а не ожидающий первый worker"
+    );
+    let (_, accepted_range) = panel
+        .state
+        .analysis_result_context(ProfView::Stats)
+        .expect("фоновая статистика принята до записи вне окна");
+    assert_eq!(
+        accepted_range,
+        Some(w),
+        "baseline относится к замершему окну"
+    );
     for round in 0..5 {
         // Запись другого потока — событие, кадр заказан.
         let q = p.clone();
@@ -584,6 +592,18 @@ fn frozen_live_panel_repaints_only_on_data_and_goes_quiet() {
             );
         }
     }
+    let out = common::settle_panel(&rig, &mut panel);
+    assert_eq!(out.repaint_delay(), Duration::MAX, "панель снова затихла");
+    assert!(panel.state.analysis_error(ProfView::Stats).is_none());
+    assert_eq!(
+        panel
+            .state
+            .analysis_result_context(ProfView::Stats)
+            .unwrap()
+            .1,
+        Some(w),
+        "конечная статистика относится к замершему окну"
+    );
     assert_eq!(panel.state.window(), w, "окно стоит");
     assert_eq!(panel.state.live_view(), LiveView::Detached);
     assert_eq!(

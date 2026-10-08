@@ -35,17 +35,22 @@ pub struct TreeState {
     /// внутри каждого родителя.
     pub(crate) sort: Option<(usize, bool)>,
     /// Фильтр [`TreeNode::matches`]: видны совпавшие узлы и их предки.
-    pub(crate) filter: String,
+    pub(crate) filter: Arc<str>,
     /// Внешняя маска узлов по слотам ([`Self::set_node_mask`]).
     pub(crate) node_mask: Option<Arc<[bool]>>,
     /// Узлы, свёрнутые пользователем **в отфильтрованном виде**. Предки
     /// совпадений там раскрыты автоматически, флаг `expanded` арены не
     /// трогается; сворачивание в фильтре живёт здесь и сбрасывается со
     /// сменой фильтра.
-    pub(crate) filter_collapsed: BTreeSet<NodeId>,
+    pub(crate) filter_collapsed: crate::flags::Flags,
     pub(crate) filter_collapsed_gen: u64,
     /// Плоский кэш видимых строк и ключ, на котором он собран.
     pub(crate) flat: FlatCache,
+    pub(crate) prepared_visibility: bool,
+    pub(crate) prepared_cache_valid: bool,
+    pub(crate) prepared_actions_blocked: bool,
+    pub(crate) prepared_key: Option<crate::prepared::RequestKey>,
+    pub(crate) view_revision: u64,
     /// Редактируемая сейчас ячейка `(NodeId, col)`.
     pub(crate) editing: Option<(NodeId, usize)>,
     /// Буфер редактируемого текста.
@@ -327,6 +332,10 @@ impl TreeState {
     /// Сам адрес контекста не является версией; вызывает владелец данных.
     pub fn invalidate_view(&mut self) {
         self.flat.key = None;
+        self.view_revision = self
+            .view_revision
+            .checked_add(1)
+            .expect("исчерпана версия контекста дерева");
         self.cursor_disp = None;
     }
 
@@ -408,10 +417,13 @@ impl TreeState {
     /// иначе видны узлы с [`TreeNode::matches`] и все их предки (раскрытые
     /// автоматически, без изменения `expanded` в арене).
     pub fn set_filter(&mut self, s: &str) {
-        if self.filter != s {
-            self.filter.clear();
-            self.filter.push_str(s);
+        if self.filter.as_ref() != s {
+            self.filter = Arc::from(s);
             self.filter_collapsed.clear();
+            self.filter_collapsed_gen = self
+                .filter_collapsed_gen
+                .checked_add(1)
+                .expect("исчерпана версия сворачивания");
         }
     }
 
@@ -429,6 +441,10 @@ impl TreeState {
     pub fn set_node_mask(&mut self, mask: Option<Arc<[bool]>>) {
         if !same_mask(self.node_mask.as_ref(), mask.as_ref()) {
             self.filter_collapsed.clear();
+            self.filter_collapsed_gen = self
+                .filter_collapsed_gen
+                .checked_add(1)
+                .expect("исчерпана версия сворачивания");
         }
         self.node_mask = mask;
     }
@@ -510,7 +526,10 @@ impl TreeState {
             .is_some_and(|old| old != arena.instance_id())
         {
             self.filter_collapsed.clear();
-            self.filter_collapsed_gen = self.filter_collapsed_gen.wrapping_add(1);
+            self.filter_collapsed_gen = self
+                .filter_collapsed_gen
+                .checked_add(1)
+                .expect("исчерпана версия сворачивания");
         }
         self.bound_arena = Some(arena.instance_id());
         self.remap_pending = false;
@@ -541,7 +560,10 @@ impl TreeState {
         if changed {
             self.cursor_disp = None;
             self.filter_collapsed.clear();
-            self.filter_collapsed_gen = self.filter_collapsed_gen.wrapping_add(1);
+            self.filter_collapsed_gen = self
+                .filter_collapsed_gen
+                .checked_add(1)
+                .expect("исчерпана версия сворачивания");
         }
         changed
     }
@@ -607,6 +629,10 @@ impl TreeState {
         cols: &[ColumnDef],
     ) {
         self.sort = self.sort.filter(|&(col, _)| col < cols.len());
+        if self.prepared_visibility {
+            return;
+        }
+        self.prepared_cache_valid = false;
         let external = self
             .sort
             .is_some_and(|(c, _)| cols.get(c).is_some_and(|d| d.sort_external));
@@ -615,7 +641,7 @@ impl TreeState {
                 k.arena == arena.instance_id()
                     && k.version == arena.version()
                     && k.data_version == arena.data_version()
-                    && k.filter == self.filter
+                    && k.filter.as_str() == self.filter.as_ref()
                     && same_mask(k.mask.as_ref(), self.node_mask.as_ref())
                     && k.sort == self.sort
                     && k.external == external
@@ -630,7 +656,9 @@ impl TreeState {
             self.sort.filter(|&(c, _)| c < cols.len())
         };
         if self.filter.is_empty() && self.node_mask.is_none() {
-            self.flat.rebuild_plain(arena, ctx, sort);
+            let _ = self
+                .flat
+                .rebuild_plain(arena, ctx, sort, None, &mut || true);
         } else {
             self.flat.rebuild_filtered(
                 arena,
@@ -639,13 +667,14 @@ impl TreeState {
                 self.node_mask.as_deref(),
                 sort,
                 &self.filter_collapsed,
+                &mut || true,
             );
         }
         self.flat.key = Some(FlatKey {
             arena: arena.instance_id(),
             version: arena.version(),
             data_version: arena.data_version(),
-            filter: self.filter.clone(),
+            filter: self.filter.to_string(),
             mask: self.node_mask.clone(),
             sort: self.sort,
             external,
@@ -664,7 +693,10 @@ impl TreeState {
             self.filter_collapsed.insert(id);
             false
         };
-        self.filter_collapsed_gen = self.filter_collapsed_gen.wrapping_add(1);
+        self.filter_collapsed_gen = self
+            .filter_collapsed_gen
+            .checked_add(1)
+            .expect("исчерпана версия сворачивания");
         expanded
     }
 }
@@ -672,15 +704,21 @@ impl TreeState {
 impl FlatCache {
     /// Обычный вид: DFS от корней по флагам раскрытия арены. O(видимых +
     /// сортировка братьев раскрытых узлов).
-    fn rebuild_plain<C: ?Sized, T: TreeNodeCtx<C>>(
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn rebuild_plain<C: ?Sized, T: TreeNodeCtx<C>>(
         &mut self,
         arena: &TreeArena<T>,
         ctx: &C,
         sort: Option<(usize, bool)>,
-    ) {
+        expanded_flags: Option<&crate::flags::Flags>,
+        current: &mut dyn FnMut() -> bool,
+    ) -> bool {
+        if !current() {
+            return false;
+        }
         self.rows.clear();
         self.stack.clear();
-        push_siblings(
+        if !push_siblings(
             &mut self.stack,
             &mut self.siblings,
             arena,
@@ -689,14 +727,20 @@ impl FlatCache {
             0,
             sort,
             None,
-        );
+            current,
+        ) {
+            return false;
+        }
         // Итеративный обход через стек: рекурсия падала на реальных
         // данных — цепочках PE-импортов, глубоких иерархиях ФС.
         while let Some((id, depth)) = self.stack.pop() {
             let Some(n) = arena.get(id) else {
                 continue;
             };
-            let expanded = n.expanded();
+            if !current() {
+                return false;
+            }
+            let expanded = expanded_flags.map_or_else(|| n.expanded(), |f| f.contains(&id));
             self.rows.push(FlatRow {
                 node: id,
                 depth,
@@ -705,7 +749,7 @@ impl FlatCache {
             });
             if expanded {
                 let d = depth.saturating_add(1);
-                push_siblings(
+                if !push_siblings(
                     &mut self.stack,
                     &mut self.siblings,
                     arena,
@@ -714,9 +758,13 @@ impl FlatCache {
                     d,
                     sort,
                     None,
-                );
+                    current,
+                ) {
+                    return false;
+                }
             }
         }
+        current()
     }
 
     /// Отфильтрованный вид: узел виден, если совпал сам или совпал кто-то
@@ -724,20 +772,28 @@ impl FlatCache {
     /// маски — нет) и строковый фильтр (если он не пуст). Предки совпадений
     /// раскрыты автоматически (кроме свёрнутых пользователем в фильтре).
     /// O(всех узлов) на пересборку.
-    fn rebuild_filtered<C: ?Sized, T: TreeNodeCtx<C>>(
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn rebuild_filtered<C: ?Sized, T: TreeNodeCtx<C>>(
         &mut self,
         arena: &TreeArena<T>,
         ctx: &C,
         filter: &str,
         mask: Option<&[bool]>,
         sort: Option<(usize, bool)>,
-        collapsed: &BTreeSet<NodeId>,
-    ) {
+        collapsed: &crate::flags::Flags,
+        current: &mut dyn FnMut() -> bool,
+    ) -> bool {
+        if !current() {
+            return false;
+        }
         // 1. Прямой обход всех узлов (без учёта раскрытия).
         self.order.clear();
         self.stack.clear();
         self.stack.extend(arena.roots().iter().map(|&r| (r, 0)));
         while let Some((id, _)) = self.stack.pop() {
+            if !current() {
+                return false;
+            }
             if let Some(n) = arena.get(id) {
                 self.order.push(id);
                 self.stack.extend(n.children().iter().map(|&c| (c, 0)));
@@ -748,6 +804,9 @@ impl FlatCache {
         self.keep.clear();
         self.keep.resize(arena.slot_count(), false);
         for &id in self.order.iter().rev() {
+            if !current() {
+                return false;
+            }
             let i = id.index as usize;
             let Some(n) = arena.get(id) else {
                 continue;
@@ -768,7 +827,7 @@ impl FlatCache {
         self.rows.clear();
         self.stack.clear();
         let keep = &self.keep;
-        push_siblings(
+        if !push_siblings(
             &mut self.stack,
             &mut self.siblings,
             arena,
@@ -777,8 +836,14 @@ impl FlatCache {
             0,
             sort,
             Some(keep),
-        );
+            current,
+        ) {
+            return false;
+        }
         while let Some((id, depth)) = self.stack.pop() {
+            if !current() {
+                return false;
+            }
             let Some(n) = arena.get(id) else {
                 continue;
             };
@@ -792,7 +857,7 @@ impl FlatCache {
             });
             if expanded {
                 let d = depth.saturating_add(1);
-                push_siblings(
+                if !push_siblings(
                     &mut self.stack,
                     &mut self.siblings,
                     arena,
@@ -801,9 +866,13 @@ impl FlatCache {
                     d,
                     sort,
                     Some(keep),
-                );
+                    current,
+                ) {
+                    return false;
+                }
             }
         }
+        current()
     }
 }
 
@@ -829,7 +898,11 @@ fn push_siblings<C: ?Sized, T: TreeNodeCtx<C>>(
     depth: usize,
     sort: Option<(usize, bool)>,
     keep: Option<&[bool]>,
-) {
+    current: &mut dyn FnMut() -> bool,
+) -> bool {
+    if !current() {
+        return false;
+    }
     let kept =
         |id: &NodeId| keep.is_none_or(|k| k.get(id.index as usize).copied().unwrap_or(false));
     match sort {
@@ -842,12 +915,19 @@ fn push_siblings<C: ?Sized, T: TreeNodeCtx<C>>(
         Some((col, asc)) => {
             scratch.clear();
             scratch.extend(ids.iter().copied().filter(|id| kept(id)));
+            if !current() {
+                return false;
+            }
             // Устойчивая сортировка: равные остаются в порядке структуры.
             scratch.sort_by(|&a, &b| match (arena.get(a), arena.get(b)) {
                 (Some(x), Some(y)) => x.data().compare_dir(ctx, y.data(), col, asc),
                 _ => Ordering::Equal,
             });
+            if !current() {
+                return false;
+            }
             stack.extend(scratch.iter().rev().map(|&id| (id, depth)));
         }
     }
+    current()
 }

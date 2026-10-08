@@ -19,6 +19,9 @@ pub struct TableState {
     pub(crate) pending_source_sync: Option<crate::SourceSync>,
     /// Ключ сортировки: `(колонка, по возрастанию)`.
     pub(crate) sort: Option<(usize, bool)>,
+    /// None — legacy; Some(None) — принятый внешний порядок без сортировки.
+    pub(crate) accepted_external_sort: Option<Option<(usize, bool)>>,
+    pub(crate) prepared_actions_blocked: bool,
     /// Override-ширины колонок после ресайза. `None` — политика по умолчанию.
     pub(crate) widths: Vec<Option<f32>>,
     /// Скрытые колонки (через контекстное меню заголовка).
@@ -365,6 +368,31 @@ impl TableState {
     #[must_use]
     pub fn editing_cell(&self) -> Option<(usize, usize)> {
         self.editing
+    }
+
+    /// Включить opt-in защиту действий для принятого внешнего порядка.
+    /// Передавать фактическую сортировку принятого worker-результата; None
+    /// означает принятый порядок без сортировки, а не отключение защиты.
+    /// Для pending query/source/context также нужен caller guard ниже.
+    pub fn set_accepted_external_sort(&mut self, sort: Option<(usize, bool)>) {
+        self.accepted_external_sort = Some(sort);
+    }
+
+    /// Отключить opt-in защиту и вернуть прежний synchronous контракт.
+    pub fn clear_accepted_external_sort(&mut self) {
+        self.accepted_external_sort = None;
+    }
+
+    /// Готовность принятого внешнего query/source/context/mask.
+    /// false блокирует действия по строкам; paint/header/wheel сохраняются.
+    /// Имеет эффект только после set_accepted_external_sort.
+    pub fn set_prepared_interactions_ready(&mut self, ready: bool) {
+        self.prepared_actions_blocked = !ready;
+    }
+
+    pub(crate) fn prepared_actions_ready(&self) -> bool {
+        self.accepted_external_sort
+            .is_none_or(|accepted| !self.prepared_actions_blocked && accepted == self.sort)
     }
 
     /// Текущий ключ сортировки (для отладки/сохранения раскладки).

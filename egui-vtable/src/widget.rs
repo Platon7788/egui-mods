@@ -64,7 +64,9 @@ pub(crate) fn virtual_table_source_with<
         state.cursor = None;
     }
     events.cell_edit_interrupted = state.report_edit();
-    editor::validate(rows, ctx, rows_version, cols, cfg, state);
+    if state.prepared_actions_ready() {
+        editor::validate(rows, ctx, rows_version, cols, cfg, state);
+    }
     if events.cell_edit_interrupted.is_none() {
         events.cell_edit_interrupted = state.report_edit();
     }
@@ -319,13 +321,28 @@ fn draw_table<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Si
         }
     }
 
+    // Header мог изменить запрошенный внешний sort в этом же кадре.
+    let actions = state.prepared_actions_ready();
+    let mut guarded_cfg = *cfg;
+    if !actions {
+        guarded_cfg.text_editable = false;
+        guarded_cfg.keyboard_nav = false;
+        guarded_cfg.copy_to_clipboard = false;
+        guarded_cfg.drag_rows = false;
+        guarded_cfg.accept_drops = false;
+        guarded_cfg.selection = Selection::None;
+    }
+    let cfg = &guarded_cfg;
+
     // ── (8) Видимые строки. ─────────────────────────────────────────────
     state.edit_drawn = false;
     let drag_from = draw_body(
         ui, id, &painter, body_rect, outer_rect, view, rows, ctx, &vis_cols, &col_xs, cols, cfg,
-        theme, state, row_h, range, scroll_y, origin, events,
+        theme, state, row_h, range, scroll_y, origin, actions, events,
     );
-    editor::finish_undrawn(view, rows, cols, state, range, events);
+    if actions {
+        editor::finish_undrawn(view, rows, cols, state, range, events);
+    }
     if events.cell_edit_interrupted.is_none() {
         events.cell_edit_interrupted = state.report_edit();
     }
@@ -414,7 +431,7 @@ fn draw_table<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Si
     // Ctrl+A / Ctrl+C доступны независимо от `keyboard_nav`: у них
     // свои флаги (`Selection::Multi` для A, `copy_to_clipboard` для C).
     // Иначе выключение навигации молча ломало копирование.
-    if has_focus && state.editing.is_none() && ui.memory(|m| m.has_focus(id)) {
+    if actions && has_focus && state.editing.is_none() && ui.memory(|m| m.has_focus(id)) {
         let command = ui.input(|i| !i.modifiers.alt && (i.modifiers.command || i.modifiers.ctrl));
         if cfg.selection == Selection::Multi && command && ui.input(|i| i.key_pressed(Key::A)) {
             events.selection_changed |= crate::navigation::select_all(state, view);
@@ -510,6 +527,7 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Siz
     range: VisibleRange,
     scroll_y: f32,
     origin: usize,
+    actions: bool,
     events: &mut TableEvents,
 ) -> Option<usize> {
     let accessibility = ui.ctx().accesskit_node_builder(id, |_| {}).is_some();
@@ -601,7 +619,15 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Siz
             let ui = row_ui.as_mut().unwrap_or(ui);
             ui.set_clip_rect(row_clip);
             let body_painter = body_painter.with_clip_rect(row_clip);
-            let row_resp = ui.interact(row_rect, row_id, Sense::click_and_drag());
+            let row_resp = ui.interact(
+                row_rect,
+                row_id,
+                if actions {
+                    Sense::click_and_drag()
+                } else {
+                    Sense::hover()
+                },
+            );
             let is_selected = state.is_selected(src_i);
             let is_hover = hover_pos.is_some_and(|p| row_clip.contains(p));
 
@@ -617,7 +643,7 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Siz
                 body_painter.rect_filled(row_rect, CornerRadius::ZERO, theme.selection);
             }
 
-            if row_resp.clicked() {
+            if actions && row_resp.clicked() {
                 handle_row_click(state, view, cfg.selection, src_i, modifiers, events);
                 events.clicked = Some(src_i);
             }
@@ -630,7 +656,7 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Siz
             {
                 drag_from = Some(src_i);
             }
-            if row_resp.double_clicked() {
+            if actions && row_resp.double_clicked() {
                 events.double_clicked = Some(src_i);
                 // Инлайн-редактирование: редактируемая Text-ячейка под курсором.
                 if cfg.text_editable
@@ -661,7 +687,8 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Siz
                     }
                 }
             }
-            if row_resp.secondary_clicked()
+            if actions
+                && row_resp.secondary_clicked()
                 && let Some(p) = row_resp.interact_pointer_pos()
             {
                 events.context = Some((src_i, p));
@@ -703,7 +730,7 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Siz
                 };
                 let kind = row.cell_kind(ctx, c);
 
-                if matches!(kind, CellKind::Text) && state.editing == Some((src_i, c)) {
+                if actions && matches!(kind, CellKind::Text) && state.editing == Some((src_i, c)) {
                     if slot == 0 {
                         paint::row_semantics(
                             ui,
@@ -802,10 +829,10 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Siz
                     !custom_tooltip,
                 );
                 state.cell_spans = spans;
-                if hit.toggled {
+                if actions && hit.toggled {
                     events.checkbox_toggled = Some((src_i, c));
                 }
-                if hit.clicked {
+                if actions && hit.clicked {
                     events.cell_clicked = Some((src_i, c));
                 }
             }

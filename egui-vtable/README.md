@@ -523,3 +523,22 @@ formatting are consumer responsibilities. Context-aware rows have the same hooks
 
 See [`docs/PORTING-PLAN.md`](../docs/PORTING-PLAN.md) for the original
 spec against Dear ImGui's `virtual_table`.
+
+## Guarding externally prepared row order
+
+For an externally filtered/sorted worker result, keep columns `sort_external(true)`
+and call `state.set_accepted_external_sort(actual_worker_sort)` after publishing
+its accepted rows. `None` means an accepted unsorted order; this method opts in
+to the guard. Header sort changes are compared with the accepted sort in the
+same frame, before any row, keyboard or clipboard action can be emitted.
+Use `set_prepared_interactions_ready(false)` while the requested query, mask,
+source or context differs from the accepted result; set true only when those
+external keys match. Generic code cannot observe their revisions itself.
+
+Pending rows retain paint, tooltips, header controls, wheel and scrollbar;
+selection, activation, editing, row drag/drop, buttons/checkbox events and copy
+are blocked. Existing editor drafts remain until readiness resumes. This guard
+does not prepare an index or move default filtering/sorting to a worker: the
+caller owns accepted row order, identity and bounded worker/retirement policy.
+`clear_accepted_external_sort()` restores the legacy interaction policy. Without
+opting in, existing synchronous behavior is unchanged.

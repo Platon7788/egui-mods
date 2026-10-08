@@ -62,6 +62,7 @@ mod help;
 mod insights_view;
 mod io;
 mod jobs;
+mod location_colors;
 mod locks_view;
 mod memory_view;
 mod messages;
@@ -80,6 +81,7 @@ mod theme;
 mod timeline;
 mod toolbar;
 mod widget;
+mod workspace;
 mod yscale;
 
 pub use config::{
@@ -90,7 +92,9 @@ pub use frame_tail::{
     EGUI_FRAME_POOL, FrameTailPlugin, close_frame_tail, open_frame_tail_guards,
     show_viewport_immediate,
 };
-pub use io::{IoDone, IoOp, IoOutput, IoTicket, ProfIo};
+pub use io::{
+    IoDone, IoOp, IoOutput, IoTicket, ProfIo, ProfIoConfig, ProfIoShutdown, write_atomically,
+};
 pub use memory_view::MemoryTab;
 pub use panel::ProfPanel;
 /// Символизация стеков (`SymbolConfig`, `Symbolizer`, `ModuleStatus`…) —
@@ -102,3 +106,7 @@ pub use strings::ProfStrings;
 pub use symbols::ProfSymbols;
 pub use theme::ProfTheme;
 pub use widget::prof_view;
+pub use workspace::{
+    AnalysisContext, InvestigationQuestion, InvestigationStep, ProfWorkspace, SourceCapabilities,
+    SourceInfo, SourceKind, prof_workspace,
+};

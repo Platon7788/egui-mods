@@ -101,6 +101,8 @@ pub enum StackSubject {
         /// Момент сообщения, нс.
         time_ns: u64,
     },
+    /// Точный экземпляр сообщения; устойчивая ссылка не смешивает одинаковые ticks.
+    MessageInstance(prof_core::MessageRef),
     /// Стек места ожидания блокировки.
     LockWait {
         /// Экземпляр блокировки.
@@ -749,6 +751,9 @@ fn resolve_subject(cap: &Capture, s: StackSubject) -> Resolved {
         StackSubject::Message { thread_id, time_ns } => {
             find_message(cap, thread_id, time_ns).map_or(Resolved::Gone, |m| of_id(m.callstack))
         }
+        StackSubject::MessageInstance(reference) => cap
+            .find_message_ref(reference)
+            .map_or(Resolved::Gone, |(_, message)| of_id(message.callstack)),
         StackSubject::LockWait {
             key,
             thread_id,
@@ -800,8 +805,39 @@ fn subject_title(cap: &Capture, theme: &ProfTheme, s: StackSubject) -> String {
                 if short.len() < text.len() {
                     s.push('…');
                 }
+                if let Some(hint) =
+                    crate::messages::text_display_hint(lane.message_text_status(m), text, theme)
+                {
+                    let _ = write!(s, " · {hint}");
+                }
             }
             s
+        }
+        StackSubject::MessageInstance(reference) => {
+            let mut title = format!(
+                "{} · {} {}",
+                theme.strings.src_subject_message,
+                theme.strings.thread,
+                lane_name(cap, reference.thread_id())
+            );
+            if let Some((lane, message)) = cap.find_message_ref(reference) {
+                let text = lane.message_text(message);
+                let short: String = text.chars().take(60).collect();
+                let _ = write!(title, " · {short}");
+                if short.len() < text.len() {
+                    title.push('…');
+                }
+                if let Some(hint) = crate::messages::text_display_hint(
+                    lane.message_text_status(message),
+                    text,
+                    theme,
+                ) {
+                    let _ = write!(title, " · {hint}");
+                }
+            } else {
+                let _ = write!(title, " · {}", theme.strings.message_expired);
+            }
+            title
         }
         StackSubject::LockWait { key, thread_id, .. } => format!(
             "{} {} #{} · {} {}",
@@ -1846,7 +1882,9 @@ fn frames_ui(
     if stack == 0 {
         let text = match subject {
             Some((_, Resolved::Gone)) => theme.strings.src_gone.as_ref(),
-            Some((StackSubject::Message { .. }, _)) => theme.strings.msg_no_stack.as_ref(),
+            Some((StackSubject::Message { .. } | StackSubject::MessageInstance(_), _)) => {
+                theme.strings.msg_no_stack.as_ref()
+            }
             Some((StackSubject::LockWait { .. }, _)) => theme.strings.wait_no_stack.as_ref(),
             Some(_) => theme.strings.src_no_stack.as_ref(),
             None => theme.strings.src_no_subject.as_ref(),
@@ -2067,6 +2105,46 @@ fn not_found_ui(ui: &mut Ui, rect: Rect, theme: &ProfTheme, file: &str, e: &Sour
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_message_subject_keeps_second_same_tick_stack_without_legacy_fallback() {
+        use prof_core::{Level, LocationId, format::BlockWriter};
+        let mut cap = Capture::new();
+        let mut writer = BlockWriter::new();
+        writer.begin(Vec::new(), 1, 0, 0);
+        writer.message_stacked(10, Level::Info, None, LocationId::from_raw(1), "first", 1);
+        writer.message_stacked(10, Level::Info, None, LocationId::from_raw(1), "second", 2);
+        cap.ingest_block(&writer.finish());
+        let exact = cap.lane(1).unwrap().message_ref(1).unwrap();
+        assert_eq!(
+            resolve_subject(&cap, StackSubject::MessageInstance(exact)),
+            Resolved::Stack(2)
+        );
+        assert_eq!(
+            resolve_subject(
+                &cap,
+                StackSubject::Message {
+                    thread_id: 1,
+                    time_ns: 10
+                }
+            ),
+            Resolved::Stack(1),
+            "legacy API сохраняет семантику первого tick"
+        );
+        let theme = ProfTheme::dark().english();
+        assert!(
+            subject_title(&cap, &theme, StackSubject::MessageInstance(exact)).contains("second")
+        );
+        cap.retain_since(11);
+        assert_eq!(
+            resolve_subject(&cap, StackSubject::MessageInstance(exact)),
+            Resolved::Gone
+        );
+        assert!(
+            subject_title(&cap, &theme, StackSubject::MessageInstance(exact))
+                .contains(theme.strings.message_expired.as_ref())
+        );
+    }
 
     #[test]
     fn parse_expands_tabs_and_handles_crlf_and_bom() {

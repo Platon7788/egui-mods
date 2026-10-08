@@ -103,13 +103,61 @@ pub fn settle(rig: &Rig, cap: &Capture, cfg: &ProfConfig, st: &mut ProfState) ->
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "фоновый расчёт завис или панель не затихает: {:?}",
-            out.repaint_delay()
+            "фоновый расчёт завис или панель не затихает: delay={:?}, view={:?}, busy={}, quiescent={}, error={:?}, result={:?}",
+            out.repaint_delay(),
+            st.view(),
+            st.analysis_busy(),
+            st.analysis_quiescent(),
+            st.analysis_error(st.view()),
+            st.analysis_result_context(st.view())
         );
         if st.analysis_busy() || !st.analysis_quiescent() {
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         out = still_frame(rig, cap, cfg, st);
+    }
+    out
+}
+
+/// Затишье панели после принятия фоновых результатов, а не только отсутствие
+/// немедленной перерисовки до завершения worker. После quiescent потребляем
+/// отложенные события по часам стенда, до полного idle (Duration::MAX).
+/// Пока worker работает, часы стоят. Collector проходит panel.show.
+pub fn settle_panel(rig: &Rig, panel: &mut egui_prof::ProfPanel) -> FrameOutput {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut out = rig.frame_dt(0.0, vec![], |ui| {
+        let _ = panel.show(ui);
+    });
+    while panel.state.analysis_busy()
+        || !panel.state.analysis_quiescent()
+        || panel.state.is_animating()
+        || out.repaint_delay() != std::time::Duration::MAX
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "панель не приняла фоновые данные: delay={:?}, busy={}, quiescent={}, error={:?}, result={:?}",
+            out.repaint_delay(),
+            panel.state.analysis_busy(),
+            panel.state.analysis_quiescent(),
+            panel.state.analysis_error(panel.state.view()),
+            panel.state.analysis_result_context(panel.state.view())
+        );
+        let working = panel.state.analysis_busy() || !panel.state.analysis_quiescent();
+        if working {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let dt = if working {
+            0.0
+        } else if panel.state.is_animating() {
+            1.0 / 60.0
+        } else if out.repaint_delay() != std::time::Duration::MAX {
+            out.repaint_delay().as_secs_f64().max(1.0 / 60.0)
+        } else {
+            0.0
+        };
+        out = rig.frame_dt(dt, vec![], |ui| {
+            let _ = panel.show(ui);
+        });
     }
     out
 }

@@ -90,7 +90,7 @@ fn stats_table_and_timeline_selection_are_synced_both_ways() {
     st.set_view(ProfView::Stats);
     fit_all(&mut st, &cap);
     let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
-    let (out, _) = frame(&rig, vec![], &cap, &cfg, &mut st);
+    let out = common::settle(&rig, &cap, &cfg, &mut st);
     assert!(st.detail_rect().is_positive());
     assert_eq!(st.stats_rows().len(), 3, "frame, alpha, beta");
 
@@ -160,6 +160,8 @@ fn stats_are_throttled_and_keyed() {
     for _ in 0..10 {
         let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
     }
+    // Готовность async-ответа не зависит от количества UI-кадров.
+    let _ = common::settle(&rig, &cap, &cfg, &mut st);
     assert_eq!(
         st.debug().stats_rebuilds,
         1,
@@ -336,7 +338,7 @@ fn flame_tree_and_messages_views_render_and_select() {
 
     st.set_view(ProfView::Flame);
     let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
-    let (out, _) = frame(&rig, vec![], &cap, &cfg, &mut st);
+    let out = common::settle(&rig, &cap, &cfg, &mut st);
     assert_eq!(st.debug().flame_rebuilds, 1);
     let detail = st.detail_rect();
     let child = out
@@ -355,14 +357,14 @@ fn flame_tree_and_messages_views_render_and_select() {
 
     st.set_view(ProfView::CallTree);
     let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
-    let (out, _) = frame(&rig, vec![], &cap, &cfg, &mut st);
+    let out = common::settle(&rig, &cap, &cfg, &mut st);
     assert_eq!(st.debug().tree_rebuilds, 1);
     assert!(out.has_text("root"), "корень дерева");
     assert!(out.has_text("child"), "корни раскрыты по умолчанию");
 
     st.set_view(ProfView::Messages);
     let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
-    let (out, _) = frame(&rig, vec![], &cap, &cfg, &mut st);
+    let out = common::settle(&rig, &cap, &cfg, &mut st);
     assert!(out.has_text("msg 1") && out.has_text("WARN"));
     // Клик по сообщению центрирует окно на нём.
     let m = out.find_text("msg 2").unwrap();

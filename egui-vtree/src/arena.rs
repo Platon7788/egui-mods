@@ -480,6 +480,9 @@ pub struct TreeArena<T> {
     /// Растёт при каждой структурной правке: добавление, удаление,
     /// перенос, сортировка, смена раскрытия. Ключ кэша плоских строк.
     version: u64,
+    topology_version: u64,
+    pub(crate) expanded_flags: crate::flags::Flags,
+    pub(crate) expansion_revision: u64,
     /// Версия данных для фильтра/сортировки, отдельно от структуры.
     data_version: u64,
     next_birth: u64,
@@ -498,6 +501,9 @@ impl<T> Default for TreeArena<T> {
             free_head: None,
             roots: Vec::new(),
             version: 0,
+            topology_version: 0,
+            expanded_flags: crate::flags::Flags::default(),
+            expansion_revision: 0,
             data_version: 0,
             next_birth: 0,
             live: 0,
@@ -515,6 +521,9 @@ impl<T: Clone> Clone for TreeArena<T> {
             free_head: self.free_head,
             roots: self.roots.clone(),
             version: self.version,
+            topology_version: self.topology_version,
+            expanded_flags: self.expanded_flags.clone(),
+            expansion_revision: self.expansion_revision,
             data_version: self.data_version,
             next_birth: self.next_birth,
             live: self.live,
@@ -555,6 +564,23 @@ impl<T> TreeArena<T> {
     #[must_use]
     pub fn version(&self) -> u64 {
         self.version
+    }
+
+    /// Версия топологии; раскрытие узла её не меняет.
+    pub fn topology_version(&self) -> u64 {
+        self.topology_version
+    }
+
+    /// Неизменяемая копия для worker; O(узлов + связей + Clone данных).
+    /// Создавать один раз на смену topology/data, затем повторно использовать Arc.
+    /// Interior mutability данных требует собственной неизменяемости и invalidate_data.
+    pub fn prepared_snapshot(&self) -> crate::PreparedTree<T>
+    where
+        T: Clone,
+    {
+        let mut copy = self.clone();
+        copy.instance = self.instance;
+        crate::PreparedTree::from_arena(copy)
     }
 
     /// Уникальный идентификатор экземпляра арены (новый у каждой
@@ -914,7 +940,12 @@ impl<T> TreeArena<T> {
         let n = self.raw_get_mut(id).expect("живой узел");
         n.expanded = !n.expanded;
         let v = n.expanded;
-        self.bump();
+        if v {
+            self.expanded_flags.insert(id);
+        } else {
+            self.expanded_flags.remove(&id);
+        }
+        self.bump_expansion();
         Some(v)
     }
 
@@ -927,7 +958,12 @@ impl<T> TreeArena<T> {
         if n.expanded != expanded {
             self.check_structure_revision();
             self.raw_get_mut(id).expect("живой узел").expanded = expanded;
-            self.bump();
+            if expanded {
+                self.expanded_flags.insert(id);
+            } else {
+                self.expanded_flags.remove(&id);
+            }
+            self.bump_expansion();
         }
         true
     }
@@ -1045,7 +1081,21 @@ impl<T> TreeArena<T> {
     fn check_structure_revision(&self) {
         assert!(self.revision_room(1), "исчерпана структурная версия дерева");
     }
+    fn bump_expansion(&mut self) {
+        self.version = self
+            .version
+            .checked_add(1)
+            .expect("исчерпана структурная версия дерева");
+        self.expansion_revision = self
+            .expansion_revision
+            .checked_add(1)
+            .expect("исчерпана версия раскрытия дерева");
+    }
     fn bump(&mut self) {
+        self.topology_version = self
+            .topology_version
+            .checked_add(1)
+            .expect("исчерпана версия топологии дерева");
         self.version = self
             .version
             .checked_add(1)

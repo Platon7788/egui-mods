@@ -18,6 +18,7 @@ use crate::config::{Density, PlotScale, ProfConfig, RulerMode};
 use crate::events::{LiveView, ProfView, TimeFlag, ViewScope};
 use crate::flame::FlameView;
 use crate::framebar::FrameBar;
+use crate::location_colors::LocationColors;
 use crate::messages::MsgView;
 use crate::minimap::Minimap;
 use crate::range_jobs::{MatchKey, RangeJobs};
@@ -95,8 +96,7 @@ pub struct DebugStats {
     pub frame_bar_scale_ns: u64,
 }
 
-/// Кэш колсайта: цвета и строка для поиска. Считается один раз на
-/// колсайт (и заново при смене цветов темы).
+/// Цвета видимого колсайта; строка hay нужна только отдельному test oracle.
 #[derive(Clone, Debug)]
 pub(crate) struct LocInfo {
     pub color: Color32,
@@ -104,6 +104,7 @@ pub(crate) struct LocInfo {
     pub ink: Color32,
     pub dim_ink: Color32,
     /// Имя и категория в нижнем регистре.
+    #[cfg(test)]
     pub hay: String,
 }
 
@@ -191,6 +192,15 @@ impl TabItem for ViewTab {
     }
 }
 
+/// Точный контекст отправленной маски; отправка не подтверждает установку кэша.
+#[derive(Clone, Debug)]
+struct PendingMaskRequest {
+    source: u64,
+    definitions: (u64, u64),
+    query: Arc<str>,
+    id: u64,
+}
+
 /// Цель попадания курсора на таймлайне.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) enum Hit {
@@ -211,7 +221,7 @@ pub(crate) enum Hit {
         rect: Rect,
     },
     /// Сообщение дорожки.
-    Message { thread: u32, index: usize },
+    Message { reference: prof_core::MessageRef },
     /// Заголовок дорожки.
     LaneHeader { thread: u32 },
     /// Дорожка памяти: момент под курсором.
@@ -289,9 +299,18 @@ pub struct ProfState {
     pub(crate) search: String,
     pub(crate) search_lower: String,
     pub(crate) search_dirty: bool,
-    pub(crate) mask: Vec<bool>,
+    pub(crate) mask: Arc<Vec<bool>>,
     pub(crate) mask_valid: usize,
     pub(crate) mask_rev: u64,
+    mask_query: Arc<str>,
+    mask_applied_query: Arc<str>,
+    mask_source: u64,
+    mask_requested: Option<PendingMaskRequest>,
+    mask_applied_definitions: Option<(u64, u64)>,
+    mask_definitions_sent: Option<(u64, u64)>,
+    mask_error: Option<String>,
+    mask_invalid: bool,
+    mask_cleanup: bool,
 
     pub(crate) scroll_y: f32,
     pub(crate) lanes: Vec<LanePrefs>,
@@ -306,8 +325,9 @@ pub struct ProfState {
     pub(crate) split: Option<f32>,
     pub(crate) frame_set: Option<LocationId>,
 
-    pub(crate) locs: Vec<LocInfo>,
+    pub(crate) locs: LocationColors,
     pub(crate) locs_key: ColorKey,
+    locs_revision: Option<(u64, u64)>,
     pub(crate) last_generation: u64,
     pub(crate) last_change_time: f64,
     pub(crate) now_time: f64,
@@ -346,12 +366,13 @@ pub struct ProfState {
     pub(crate) allow_remote_sources: bool,
     /// Ошибки фоновых задач по видам.
     job_errors: [Option<String>; crate::jobs::KINDS],
+    job_accepted_generation: [Option<u64>; crate::jobs::KINDS],
     pub(crate) frames: FrameBar,
     pub(crate) minimap: Minimap,
     pub(crate) info: String,
     /// Ключ сводки: поколение истории, число дорожек, набор строк (смена
     /// языка — новая сводка).
-    pub(crate) info_key: (u64, usize, usize),
+    pub(crate) info_key: Option<(u64, usize, usize, prof_core::Integrity)>,
     /// История отсоединена от профайлера ([`crate::ProfPanel::set_visible`]):
     /// пометка в сводке.
     pub(crate) detached: bool,
@@ -421,7 +442,9 @@ pub struct ProfState {
     pub(crate) search_count: Option<(u64, Option<u64>)>,
     /// Задача счётчика и её ключ `(версия маски, текущее)`.
     pub(crate) search_count_id: u64,
-    pub(crate) search_count_key: Option<(u64, Option<MatchKey>)>,
+    pub(crate) search_count_error: Option<String>,
+    pub(crate) search_count_key: Option<(u64, u64, Vec<u32>, Option<MatchKey>)>,
+    pub(crate) search_navigation: crate::search_nav::Navigation,
     /// Прокрутить дорожки к `(поток, глубина)` на следующем кадре.
     pub(crate) scroll_to: Option<(u32, u16)>,
     /// Фоновые расчёты по диапазону (виды по выделению, счётчик поиска).
@@ -494,9 +517,18 @@ impl ProfState {
             search: String::new(),
             search_lower: String::new(),
             search_dirty: false,
-            mask: Vec::new(),
+            mask: Arc::new(Vec::new()),
             mask_valid: 0,
             mask_rev: 0,
+            mask_query: Arc::from(""),
+            mask_applied_query: Arc::from(""),
+            mask_source: 0,
+            mask_requested: None,
+            mask_applied_definitions: None,
+            mask_definitions_sent: None,
+            mask_error: None,
+            mask_invalid: false,
+            mask_cleanup: false,
             scroll_y: 0.0,
             lanes: Vec::new(),
             lane_index: HashMap::new(),
@@ -506,8 +538,9 @@ impl ProfState {
             tab_ids,
             split: None,
             frame_set: None,
-            locs: Vec::new(),
+            locs: LocationColors::default(),
             locs_key: ColorKey::default(),
+            locs_revision: None,
             last_generation: 0,
             last_change_time: f64::NEG_INFINITY,
             now_time: 0.0,
@@ -534,10 +567,11 @@ impl ProfState {
             show_internal: false,
             allow_remote_sources: false,
             job_errors: Default::default(),
+            job_accepted_generation: Default::default(),
             frames: FrameBar::default(),
             minimap: Minimap::default(),
             info: String::new(),
-            info_key: (u64::MAX, usize::MAX, 0),
+            info_key: None,
             detached: false,
             info_restricted: false,
             hover: None,
@@ -572,7 +606,9 @@ impl ProfState {
             search_cur: None,
             search_count: None,
             search_count_id: 0,
+            search_count_error: None,
             search_count_key: None,
+            search_navigation: Default::default(),
             scroll_to: None,
             range_jobs: RangeJobs::default(),
             sel_summary: None,
@@ -592,6 +628,7 @@ impl ProfState {
         self.jobs.cancel(crate::jobs::Kind::Insights);
         self.job_errors[crate::jobs::Kind::Insights as usize] = None;
         self.insights.reset();
+        self.job_accepted_generation[crate::jobs::Kind::Insights as usize] = None;
     }
 
     /// Бюджеты вида «Выводы».
@@ -602,12 +639,26 @@ impl ProfState {
 
     /// База для вида «Сравнение» и её подпись (`None` — убрать). Файл
     /// приложение загружает по [`crate::ProfEvents::baseline_requested`].
+    /// Уничтожение последнего `Arc` старой базы может освобождать большую историю
+    /// на вызывающем потоке; для фонового освобождения используйте [`Self::replace_baseline`].
     pub fn set_baseline(&mut self, baseline: Option<(std::sync::Arc<Capture>, String)>) {
-        self.baseline = baseline;
+        drop(self.replace_baseline(baseline));
+    }
+
+    /// Заменить базу, вернуть прежнюю для освобождения на выбранном приложением
+    /// потоке. Результат сравнения и его запрос сбрасываются так же, как при `set_baseline`.
+    #[must_use]
+    pub fn replace_baseline(
+        &mut self,
+        baseline: Option<(std::sync::Arc<Capture>, String)>,
+    ) -> Option<(std::sync::Arc<Capture>, String)> {
+        let previous = std::mem::replace(&mut self.baseline, baseline);
         self.baseline_version += 1;
         self.jobs.cancel(crate::jobs::Kind::Compare);
         self.job_errors[crate::jobs::Kind::Compare as usize] = None;
+        self.job_accepted_generation[crate::jobs::Kind::Compare as usize] = None;
         self.compare.reset();
+        previous
     }
 
     /// Текущая база сравнения.
@@ -956,6 +1007,166 @@ impl ProfState {
         self.find.range()
     }
 
+    /// Незавершённый запрос выбранного вида, включая диапазонные расчёты.
+    #[must_use]
+    pub fn analysis_pending(&self, view: crate::ProfView) -> bool {
+        if self.search_mask_pending()
+            && matches!(
+                view,
+                ProfView::Stats
+                    | ProfView::Flame
+                    | ProfView::CallTree
+                    | ProfView::Messages
+                    | ProfView::Timeline
+                    | ProfView::Memory
+                    | ProfView::Locks
+            )
+        {
+            return true;
+        }
+        match view {
+            crate::ProfView::Stats => self.stats.status().0,
+            crate::ProfView::Flame => self.flame.status().0,
+            crate::ProfView::CallTree => self.tree.status().0,
+            crate::ProfView::Messages => self.msgs.pending(&self.search_lower),
+            crate::ProfView::Insights => self.jobs.busy(crate::jobs::Kind::Insights),
+            crate::ProfView::FindZone => self.jobs.busy(crate::jobs::Kind::Find),
+            crate::ProfView::Compare => self.jobs.busy(crate::jobs::Kind::Compare),
+            crate::ProfView::Locks => self.jobs.busy(crate::jobs::Kind::Locks),
+            crate::ProfView::Memory => self.jobs.busy(crate::jobs::Kind::Memory),
+            crate::ProfView::Source => {
+                self.jobs.busy(crate::jobs::Kind::Hot) || self.source.source_busy()
+            }
+            crate::ProfView::Timeline => false,
+        }
+    }
+    /// Терминальная ошибка последнего запроса (старый результат может остаться).
+    #[must_use]
+    pub fn analysis_error(&self, view: crate::ProfView) -> Option<&str> {
+        if matches!(
+            view,
+            ProfView::Stats
+                | ProfView::Flame
+                | ProfView::CallTree
+                | ProfView::Messages
+                | ProfView::Timeline
+                | ProfView::Memory
+                | ProfView::Locks
+        ) && self.mask_error.is_some()
+        {
+            return self.mask_error.as_deref();
+        }
+        match view {
+            crate::ProfView::Stats => self.stats.status().1,
+            crate::ProfView::Flame => self.flame.status().1,
+            crate::ProfView::CallTree => self.tree.status().1,
+            crate::ProfView::Messages => self.msgs.error(),
+            crate::ProfView::Insights => self.job_error(crate::jobs::Kind::Insights),
+            crate::ProfView::FindZone => self.job_error(crate::jobs::Kind::Find),
+            crate::ProfView::Compare => self.job_error(crate::jobs::Kind::Compare),
+            crate::ProfView::Locks => self.job_error(crate::jobs::Kind::Locks),
+            crate::ProfView::Memory => self.job_error(crate::jobs::Kind::Memory),
+            crate::ProfView::Source => self.job_error(crate::jobs::Kind::Hot),
+            crate::ProfView::Timeline => None,
+        }
+    }
+    /// Явно выбранный поток CPU/поискового анализа (`None` — все потоки).
+    #[must_use]
+    pub fn analysis_thread(&self, view: crate::ProfView) -> Option<u32> {
+        match view {
+            crate::ProfView::Stats => self.stats.thread,
+            crate::ProfView::Flame => self.flame.thread,
+            crate::ProfView::CallTree => self.tree.thread,
+            crate::ProfView::FindZone => self.find.thread,
+            _ => None,
+        }
+    }
+
+    /// Поток успешно принятого результата CPU/поиска. Внешний `None` —
+    /// контекст неизвестен/нет результата; `Some(None)` — все потоки.
+    #[must_use]
+    pub fn analysis_result_thread(&self, view: crate::ProfView) -> Option<Option<u32>> {
+        match view {
+            crate::ProfView::Stats => self.stats.result_thread(),
+            crate::ProfView::Flame => self.flame.result_thread(),
+            crate::ProfView::CallTree => self.tree.result_thread(),
+            crate::ProfView::FindZone => self.find.result_thread(),
+            _ => None,
+        }
+    }
+
+    /// Снимок и фактическая область последнего успешного диапазонного вида.
+    /// `None` внутри кортежа означает всю историю; внешний `None` — контекст
+    /// диапазона неизвестен или результат отсутствует. Для остальных видов
+    /// поколение доступно через `analysis_accepted_generation`.
+    #[must_use]
+    pub fn analysis_result_context(
+        &self,
+        view: crate::ProfView,
+    ) -> Option<(u64, Option<TimeRange>)> {
+        match view {
+            crate::ProfView::Stats => self.stats.status().2,
+            crate::ProfView::Flame => self.flame.status().2,
+            crate::ProfView::CallTree => self.tree.status().2,
+            crate::ProfView::Messages => self.msgs.context(),
+            _ => None,
+        }
+    }
+
+    /// Поколение снимка последнего успешно принятого анализа. Отсутствие
+    /// поколения означает отсутствие известного принятого результата, а не всю историю.
+    #[must_use]
+    pub fn analysis_accepted_generation(&self, view: crate::ProfView) -> Option<u64> {
+        if let Some((generation, _)) = self.analysis_result_context(view) {
+            return Some(generation);
+        }
+        use crate::jobs::Kind;
+        let kind = match view {
+            crate::ProfView::Insights => Kind::Insights,
+            crate::ProfView::FindZone => Kind::Find,
+            crate::ProfView::Compare => Kind::Compare,
+            crate::ProfView::Locks => Kind::Locks,
+            crate::ProfView::Memory => Kind::Memory,
+            crate::ProfView::Source => Kind::Hot,
+            _ => return None,
+        };
+        self.job_accepted_generation[kind as usize]
+    }
+
+    /// Актуальность принятого результата по данным его области, а не глобальному
+    /// поколению: новые зоны за замершим окном и зоны без сообщений не делают его старым.
+    #[must_use]
+    pub fn analysis_result_stale(&self, view: crate::ProfView, cap: &Capture) -> bool {
+        if (self.search_mask_pending() || self.mask_error.is_some())
+            && matches!(
+                view,
+                crate::ProfView::Stats
+                    | crate::ProfView::Flame
+                    | crate::ProfView::CallTree
+                    | crate::ProfView::Messages
+                    | crate::ProfView::Timeline
+                    | crate::ProfView::Memory
+                    | crate::ProfView::Locks
+            )
+        {
+            return true;
+        }
+        match view {
+            crate::ProfView::Stats => self.stats.stale(self, cap),
+            crate::ProfView::Flame => self.flame.stale(self, cap),
+            crate::ProfView::CallTree => self.tree.stale(self, cap),
+            crate::ProfView::Messages => self.msgs.stale(cap, &self.search_lower),
+            crate::ProfView::FindZone if self.find.metadata_stale(cap) => true,
+            _ => self
+                .analysis_accepted_generation(view)
+                .is_some_and(|generation| {
+                    generation != cap.generation()
+                        || self.analysis_pending(view)
+                        || self.analysis_error(view).is_some()
+                }),
+        }
+    }
+
     /// Фоновые расчёты ещё идут (тесты, индикаторы приложения).
     #[must_use]
     pub fn analysis_busy(&self) -> bool {
@@ -996,16 +1207,25 @@ impl ProfState {
     pub(crate) fn poll_jobs(&mut self) {
         let now = self.now_time;
         self.range_jobs.poll();
-        if let Some(crate::range_jobs::Output::Search { total, before }) = self
+        if let Some(output) = self
             .range_jobs
             .take(crate::range_jobs::Slot::Search, self.search_count_id)
         {
-            // Номер — только если посчитан для текущего совпадения.
-            let ordinal = match self.search_count_key {
-                Some((_, k)) if k == self.search_cur => self.search_cur.map(|_| before + 1),
-                _ => None,
-            };
-            self.search_count = Some((total, ordinal));
+            match output {
+                crate::range_jobs::Output::Search { total, before } => {
+                    // Номер относится к совпадению, выбранному при отправке.
+                    let ordinal = match &self.search_count_key {
+                        Some((_, _, _, k)) if *k == self.search_cur => {
+                            self.search_cur.map(|_| before + 1)
+                        }
+                        _ => None,
+                    };
+                    self.search_count = Some((total, ordinal));
+                    self.search_count_error = None;
+                }
+                crate::range_jobs::Output::Failed(error) => self.search_count_error = Some(error),
+                _ => unreachable!("слот счётчика поиска"),
+            }
         }
         self.source.poll_sources();
         let mut done = Vec::new();
@@ -1040,6 +1260,9 @@ impl ProfState {
                 }
                 Output::Failed(kind, msg) => (kind, Some(msg)),
             };
+            if error.is_none() {
+                self.job_accepted_generation[kind as usize] = Some(d.generation);
+            }
             self.job_errors[kind as usize] = error;
         }
     }
@@ -1547,6 +1770,35 @@ impl ProfState {
 
     /// Счётчик поиска: `(номер текущего совпадения, всего)` (номер —
     /// после перехода ▲▼ / F3; считается в фоне). `None` — поиска нет или
+    /// Ожидает ли счётчик или переход поиска фонового результата.
+    #[must_use]
+    pub fn search_pending(&self) -> bool {
+        self.search_mask_pending()
+            || self.range_jobs.busy(crate::range_jobs::Slot::Search)
+            || self.range_jobs.busy(crate::range_jobs::Slot::Navigate)
+    }
+
+    /// Повторить неудачный счётчик; повтор перехода выполняется обычным шагом.
+    pub fn retry_search_counter(&mut self) {
+        self.search_count_key = None;
+        self.search_count_error = None;
+        if self.mask_error.take().is_some() {
+            self.mask_requested = None;
+            self.mask_definitions_sent = None;
+            self.search_dirty = self.mask_invalid;
+        }
+    }
+
+    /// Терминальная ошибка поиска; повтор шага либо смена запроса повторяет расчёт.
+    #[must_use]
+    pub fn search_error(&self) -> Option<&str> {
+        self.mask_error.as_deref().or(self
+            .search_navigation
+            .error
+            .as_deref()
+            .or(self.search_count_error.as_deref()))
+    }
+
     /// счёт ещё не готов.
     #[must_use]
     pub fn search_counter(&self) -> Option<(Option<u64>, u64)> {
@@ -1572,8 +1824,9 @@ impl ProfState {
         &self.search
     }
 
-    /// Задать строку поиска: маска колсайтов пересчитается до отрисовки
-    /// следующего кадра (а при вводе в поле панели — в том же кадре).
+    /// Задать запрошенную строку: панель отправит пересчёт маски в worker.
+    /// До принятия результата действует [`Self::applied_search`]; готовность
+    /// и ошибку сообщают [`Self::search_mask_pending`] и [`Self::search_error`].
     pub fn set_search(&mut self, needle: &str) {
         if self.search != needle {
             self.search.clear();
@@ -1780,9 +2033,21 @@ impl ProfState {
     /// замечает уменьшение `generation` или числа колсайтов.
     pub fn invalidate(&mut self) {
         self.locs.clear();
-        self.mask.clear();
+        self.locs_revision = None;
+        self.mask = Arc::new(Vec::new());
         self.mask_valid = 0;
         self.mask_rev += 1;
+        self.mask_source = self
+            .mask_source
+            .checked_add(1)
+            .expect("search source epoch overflow");
+        self.mask_requested = None;
+        self.mask_applied_definitions = None;
+        self.mask_definitions_sent = None;
+        self.mask_error = None;
+        self.mask_cleanup = false;
+        self.search_dirty = true;
+        self.search_lower.clear();
         self.labels.map.clear();
         self.timeline = TimelineCache::default();
         self.stats.invalidate();
@@ -1791,7 +2056,7 @@ impl ProfState {
         self.msgs.invalidate();
         self.frames.invalidate();
         self.minimap.invalidate();
-        self.info_key = (u64::MAX, usize::MAX, 0);
+        self.info_key = None;
         self.selected_zone = None;
         self.hover = None;
         self.menu_target = None;
@@ -1803,6 +2068,7 @@ impl ProfState {
         // область, группировка, «авто») остаются.
         self.jobs = crate::jobs::Jobs::default();
         self.job_errors = Default::default();
+        self.job_accepted_generation = Default::default();
         self.insights.reset();
         self.find.reset();
         self.compare.reset();
@@ -1817,6 +2083,8 @@ impl ProfState {
         self.search_cur = None;
         self.search_count = None;
         self.search_count_key = None;
+        self.search_count_error = None;
+        self.search_navigation = Default::default();
         self.gesture = None;
         self.zoom_box = None;
     }
@@ -1854,7 +2122,7 @@ impl ProfState {
             self.last_generation = generation;
             self.last_change_time = time;
         }
-        self.sync_locations(cap.locations(), theme);
+        self.sync_locations(cap, theme);
         self.update_mask();
         self.sync_lanes(cap);
         // Удержание наведением — по прямоугольникам прошлого кадра и
@@ -1878,49 +2146,189 @@ impl ProfState {
         }
     }
 
-    fn sync_locations(&mut self, locations: &[Location], theme: &ProfTheme) {
+    fn sync_locations(&mut self, cap: &Capture, theme: &ProfTheme) {
+        let revision = cap.locations_revision();
+        if self.locs_revision != Some(revision) {
+            // Append-only сохраняет уже вычисленные цвета. Но поздний
+            // DefCallsite может заменить «?» без изменения длины таблицы.
+            if !self
+                .locs_revision
+                .is_some_and(|old| cap.can_extend_locations_from(old))
+            {
+                self.locs.clear();
+                // Полные и усечённые galley имеют ключ location, не имя.
+                // Поздний Def заменяет содержимое того же ключа.
+                self.labels.map.clear();
+                self.mask_valid = 0;
+            }
+            self.locs_revision = Some(revision);
+        }
+        self.locs.set_len(cap.locations().len());
         let key = ColorKey::of(theme);
         if key != self.locs_key {
-            self.locs.clear();
+            // Только уже посещённые цвета, без нормализации/хэширования
+            // всех определений. Следующий draw вычислит нужные значения.
+            self.locs.clear_colors();
             self.locs_key = key;
         }
-        while self.locs.len() < locations.len() {
-            let loc = &locations[self.locs.len()];
-            self.locs.push(loc_info(Some(loc), theme));
-        }
     }
 
+    /// Подготовить ограниченный запрос; нормализация всех определений и
+    /// поиск по их тексту выполняются исключительно в range-worker.
     pub(crate) fn update_mask(&mut self) {
-        if self.search_dirty {
-            self.search_dirty = false;
-            self.search_lower.clear();
-            for c in self.search.trim().chars().flat_map(char::to_lowercase) {
-                self.search_lower.push(c);
-            }
-            self.mask_valid = 0;
-            self.mask_rev += 1;
-            // Новый поиск — обход и счётчик заново.
-            self.search_cur = None;
-            self.search_count = None;
-            self.search_count_key = None;
-        }
-        if self.search_lower.is_empty() {
+        if !std::mem::take(&mut self.search_dirty) {
             return;
         }
-        if self.mask.len() < self.locs.len() {
-            self.mask.resize(self.locs.len(), false);
+        self.mask_error = None;
+        self.mask_invalid = self.search.len() > crate::range_jobs::search_mask::MAX_QUERY_BYTES;
+        if self.mask_invalid {
+            self.mask_error = Some(format!(
+                "search query exceeds {} UTF-8 bytes",
+                crate::range_jobs::search_mask::MAX_QUERY_BYTES
+            ));
+            self.mask_cleanup = true;
+            return;
         }
-        if self.mask_valid < self.locs.len() {
-            for i in self.mask_valid..self.locs.len() {
-                self.mask[i] = self.locs[i].hay.contains(self.search_lower.as_str());
-            }
-            self.mask_valid = self.locs.len();
-            self.mask_rev += 1;
+        let query = self.search.trim();
+        if self.mask_query.as_ref() != query {
+            self.mask_cleanup |= query.is_empty() && !self.mask_query.is_empty();
+            self.mask_query = Arc::from(query);
+            self.mask_requested = None;
+        }
+        if query.is_empty() && !self.search_lower.is_empty() {
+            self.accept_search_mask(String::new(), Arc::new(Vec::new()), self.locs_revision);
         }
     }
 
-    pub(crate) fn loc(&self, id: LocationId) -> Option<&LocInfo> {
-        self.locs.get(id.index()?)
+    fn accept_search_mask(
+        &mut self,
+        query: String,
+        mask: Arc<Vec<bool>>,
+        definitions: Option<(u64, u64)>,
+    ) {
+        self.search_lower = query;
+        self.mask_valid = mask.len();
+        self.mask = mask;
+        self.mask_applied_definitions = definitions;
+        self.mask_applied_query = self.mask_query.clone();
+        self.mask_rev += 1;
+        self.search_cur = None;
+        self.search_count = None;
+        self.search_count_key = None;
+        self.search_count_error = None;
+        self.search_navigation = Default::default();
+        self.range_jobs.cancel(crate::range_jobs::Slot::Search);
+        self.range_jobs.cancel(crate::range_jobs::Slot::Navigate);
+    }
+
+    /// Принимать после poll_jobs: completion wake должен принять результат
+    /// в том же кадре без ожидания следующего движения мыши.
+    pub(crate) fn prepare_search_mask(&mut self, ctx: &egui::Context, cap: &Capture) {
+        use crate::range_jobs::{Output, Slot, Task, search_mask};
+        self.update_mask();
+        if self.mask_cleanup {
+            self.mask_cleanup = false;
+            let request = search_mask::Request {
+                source: self.mask_source,
+                revision: cap.locations_revision(),
+                locations: None,
+                query: Arc::from(""),
+            };
+            self.range_jobs
+                .submit(ctx, cap, Slot::Mask, Task::Mask(request));
+            self.mask_definitions_sent = None;
+        }
+        if self.mask_invalid {
+            return;
+        }
+        let revision = cap.locations_revision();
+        if self.mask_query.is_empty() {
+            self.mask_applied_query = self.mask_query.clone();
+            self.mask_applied_definitions = Some(revision);
+            self.mask_requested = None;
+            return;
+        }
+        let same = self.mask_requested.as_ref().is_some_and(|request| {
+            request.source == self.mask_source
+                && request.definitions == revision
+                && Arc::ptr_eq(&request.query, &self.mask_query)
+        });
+        if !same {
+            let locations =
+                (self.mask_definitions_sent != Some(revision)).then(|| cap.locations_snapshot());
+            let request = search_mask::Request {
+                source: self.mask_source,
+                revision,
+                locations,
+                query: self.mask_query.clone(),
+            };
+            let id = self
+                .range_jobs
+                .submit(ctx, cap, Slot::Mask, Task::Mask(request));
+            self.mask_requested = Some(PendingMaskRequest {
+                source: self.mask_source,
+                definitions: revision,
+                query: self.mask_query.clone(),
+                id,
+            });
+            self.mask_error = None;
+        }
+        if let Some(request) = self.mask_requested.clone()
+            && let Some(output) = self.range_jobs.take(Slot::Mask, request.id)
+        {
+            match output {
+                Output::Mask(result)
+                    if result.source == request.source
+                        && result.revision == request.definitions
+                        && result.revision == revision =>
+                {
+                    self.mask_definitions_sent = Some(result.revision);
+                    self.accept_search_mask(result.query, result.mask, Some(result.revision));
+                    self.mask_error = None;
+                    ctx.request_repaint();
+                }
+                Output::Failed(error) => {
+                    self.mask_error = Some(error);
+                    self.mask_definitions_sent = None;
+                }
+                Output::Mask(_) => {}
+                _ => unreachable!("search mask slot"),
+            }
+        }
+    }
+
+    /// Запрошенная строка/определения ещё не соответствуют принятой маске.
+    #[must_use]
+    pub fn search_mask_pending(&self) -> bool {
+        !self.mask_invalid
+            && self.mask_error.is_none()
+            && !self.mask_query.is_empty()
+            && (self.mask_applied_definitions != self.locs_revision
+                || !Arc::ptr_eq(&self.mask_applied_query, &self.mask_query))
+    }
+
+    /// Точная готовность принятой маски для текущей строки и определений.
+    pub(crate) fn search_mask_ready(&self) -> bool {
+        !self.search_dirty
+            && !self.mask_invalid
+            && self.mask_error.is_none()
+            && self.mask_applied_definitions == self.locs_revision
+            && Arc::ptr_eq(&self.mask_applied_query, &self.mask_query)
+    }
+
+    /// Строка, к которой действительно относится показанная маска.
+    #[must_use]
+    pub fn applied_search(&self) -> &str {
+        &self.search_lower
+    }
+
+    pub(crate) fn loc(
+        &mut self,
+        cap: &Capture,
+        theme: &ProfTheme,
+        id: LocationId,
+    ) -> Option<&LocInfo> {
+        self.locs.get(cap, theme, id)
     }
 
     fn sync_lanes(&mut self, cap: &Capture) {
@@ -2303,8 +2711,8 @@ fn range_of(start: f64, span: f64) -> TimeRange {
     TimeRange::new(s as u64, (e as u64).max((s as u64).saturating_add(1)))
 }
 
-/// Цвета и строка поиска колсайта.
-pub(crate) fn loc_info(loc: Option<&Location>, theme: &ProfTheme) -> LocInfo {
+/// Четыре цвета колсайта, независимо от текста поиска.
+pub(crate) fn loc_colors(loc: Option<&Location>, theme: &ProfTheme) -> [Color32; 4] {
     let color = theme.location_color(loc);
     let dim_t = if theme.search_dim.is_finite() {
         theme.search_dim.clamp(0.0, 1.0)
@@ -2313,6 +2721,18 @@ pub(crate) fn loc_info(loc: Option<&Location>, theme: &ProfTheme) -> LocInfo {
     };
     let dim = mix_toward(color, theme.lane_bg, dim_t);
     let inks = [theme.text_on_light, theme.text_on_dark];
+    [
+        color,
+        dim,
+        best_ink(color, &inks),
+        mix_toward(best_ink(dim, &inks), dim, 0.35),
+    ]
+}
+
+/// Цвета и строка поиска колсайта.
+#[cfg(test)]
+pub(crate) fn loc_info(loc: Option<&Location>, theme: &ProfTheme) -> LocInfo {
+    let [color, dim, ink, dim_ink] = loc_colors(loc, theme);
     let mut hay = String::new();
     if let Some(loc) = loc {
         hay.extend(loc.name.chars().flat_map(char::to_lowercase));
@@ -2324,8 +2744,8 @@ pub(crate) fn loc_info(loc: Option<&Location>, theme: &ProfTheme) -> LocInfo {
     LocInfo {
         color,
         dim,
-        ink: best_ink(color, &inks),
-        dim_ink: mix_toward(best_ink(dim, &inks), dim, 0.35),
+        ink,
+        dim_ink,
         hay,
     }
 }
@@ -2356,6 +2776,687 @@ mod tests {
     use super::*;
     use crate::events::ProfView;
     use crate::jobs::{Kind, Request};
+
+    fn define_location(cap: &mut Capture, id: u32, name: &str, category: &str) {
+        let mut writer = prof_core::format::BlockWriter::new();
+        writer.begin(Vec::new(), 0, 0, 0);
+        let mut location = Location::new("", "test.rs", 1, "");
+        location.name = name.to_owned().into();
+        location.category = category.to_owned().into();
+        writer.def_callsite(LocationId::from_raw(id), &location);
+        cap.ingest_block(&writer.finish());
+    }
+
+    fn ready_mask(cap: &Capture, state: &mut ProfState) {
+        let ctx = egui::Context::default();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        state.prepare_search_mask(&ctx, cap);
+        while state.search_mask_pending() || state.range_jobs.any_busy() {
+            assert!(Instant::now() < deadline, "mask worker timed out");
+            std::thread::sleep(Duration::from_millis(2));
+            state.range_jobs.poll();
+            state.prepare_search_mask(&ctx, cap);
+            assert!(state.search_error().is_none(), "{:?}", state.search_error());
+        }
+    }
+
+    #[test]
+    fn default_empty_search_tree_rows_remain_interactive_after_async_settle() {
+        let mut cap = Capture::new();
+        define_location(&mut cap, 1, "clickable-empty-search", "CPU");
+        let mut writer = prof_core::format::BlockWriter::new();
+        writer.begin(Vec::new(), 1, 0, 0);
+        writer.zone_begin(1_000_000, LocationId::from_raw(1));
+        writer.zone_end(10_000_000, false);
+        cap.ingest_block(&writer.finish());
+        let cfg = ProfConfig {
+            live: false,
+            animate: false,
+            ..ProfConfig::default()
+        };
+        let theme = ProfTheme::dark();
+        let rig = Rig::new([1200.0, 800.0]);
+        let mut state = ProfState::new();
+        state.set_view(ProfView::CallTree);
+        state.set_window(cap.time_range());
+        let out = settle(&rig, &cap, &cfg, &mut state);
+        assert!(state.search_mask_ready());
+        let hit = out
+            .text_hits()
+            .into_iter()
+            .find(|hit| hit.text == "clickable-empty-search")
+            .expect("видимая строка дерева");
+        let at = hit.pos + hit.galley.rect.center().to_vec2();
+        drop(rig.frame(vec![egui::Event::PointerMoved(at)], |ui| {
+            let _ = crate::prof_view(ui, egui::Id::new("prof"), &cap, &cfg, &theme, &mut state);
+        }));
+        drop(
+            rig.frame(egui_test_rig::ev::click(at, egui::Modifiers::NONE), |ui| {
+                let _ = crate::prof_view(ui, egui::Id::new("prof"), &cap, &cfg, &theme, &mut state);
+            }),
+        );
+        assert_eq!(state.selected_location(), Some(LocationId::from_raw(1)));
+    }
+
+    #[test]
+    fn oversized_raw_search_is_refused_before_whitespace_trimming() {
+        let mut state = ProfState::new();
+        state.set_search(&" ".repeat(crate::range_jobs::search_mask::MAX_QUERY_BYTES + 1));
+        state.update_mask();
+        assert!(state.mask_invalid);
+        assert!(state.search_error().is_some());
+        assert!(!state.search_mask_ready());
+        assert!(!state.range_jobs.any_busy());
+    }
+
+    #[test]
+    fn initial_empty_query_has_ready_applied_mask_without_worker() {
+        let cap = Capture::new();
+        let mut state = ProfState::new();
+        state.sync(&cap, &ProfConfig::default(), &ProfTheme::dark(), 0.0, None);
+        state.prepare_search_mask(&egui::Context::default(), &cap);
+        assert!(state.search_mask_ready());
+        assert!(!state.range_jobs.any_busy());
+    }
+
+    #[test]
+    fn pending_raw_admission_coalesces_latest_query_without_false_cache_ack() {
+        use crate::range_jobs::{Slot, Task};
+        use std::sync::Barrier;
+        let mut cap = Capture::new();
+        define_location(&mut cap, 1, "alpha", "");
+        define_location(&mut cap, 2, "beta", "");
+        define_location(&mut cap, 3, "gamma", "");
+        let rig = Rig::new([1100.0, 700.0]);
+        let cfg = ProfConfig {
+            live: false,
+            animate: false,
+            ..ProfConfig::default()
+        };
+        let mut state = ProfState::new();
+        drop(frame(&rig, &cap, &cfg, &mut state));
+        let entered = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        state.range_jobs.submit(
+            rig.ctx(),
+            &Capture::new(),
+            Slot::Stats,
+            Task::Block {
+                entered: entered.clone(),
+                release: release.clone(),
+            },
+        );
+        entered.wait();
+        for query in ["alpha", "beta", "gamma"] {
+            state.set_search(query);
+            drop(frame(&rig, &cap, &cfg, &mut state));
+        }
+        let unknown = state.applied_search().is_empty();
+        let pending = state.search_mask_pending();
+        let no_ack = state.mask_definitions_sent.is_none();
+        release.wait();
+        assert!(
+            unknown && pending && no_ack,
+            "submit не подтверждает установленный worker cache"
+        );
+        drop(settle(&rig, &cap, &cfg, &mut state));
+        assert!(state.search_error().is_none(), "{:?}", state.search_error());
+        assert_eq!(state.applied_search(), "gamma");
+        assert_eq!(&**state.mask, &[false, false, true]);
+        assert!(!state.search_mask_pending());
+    }
+
+    #[test]
+    fn same_length_location_definition_replaces_cached_placeholder_and_search_mask() {
+        let mut cap = Capture::new();
+        define_location(&mut cap, 3, "third", "");
+        let theme = ProfTheme::dark();
+        let mut state = ProfState::new();
+        state.set_search("РЕНДЕР");
+        state.sync_locations(&cap, &theme);
+        state.update_mask();
+        ready_mask(&cap, &mut state);
+        let id = LocationId::from_raw(1);
+        assert_eq!(state.locs.len(), 3);
+
+        assert!(!state.matches(id));
+        let old_mask = state.mask.clone();
+        let old_revision = state.mask_rev;
+        define_location(&mut cap, 1, "Рендер сцены", "CPU");
+        state.sync_locations(&cap, &theme);
+        state.update_mask();
+        ready_mask(&cap, &mut state);
+        assert_eq!(state.locs.len(), 3);
+        assert_eq!(state.applied_search(), "рендер");
+        assert_eq!(
+            state.loc(&cap, &theme, id).unwrap().color,
+            theme.location_color(Some(&cap.locations()[0]))
+        );
+        assert!(state.matches(id));
+        assert!(state.mask_rev > old_revision);
+        assert!(!old_mask[0], "уже отправленная worker маска неизменна");
+    }
+
+    #[test]
+    fn integrity_only_text_loss_refreshes_toolbar_summary_without_zone_generation() {
+        let mut cap = synth(2);
+        let cfg = ProfConfig {
+            live: false,
+            ..ProfConfig::default()
+        };
+        let theme = ProfTheme::dark().english();
+        let rig = Rig::new([1400.0, 900.0]);
+        let mut state = ProfState::new();
+        drop(rig.frame_dt(0.0, vec![], |ui| {
+            let _ = crate::prof_view(
+                ui,
+                egui::Id::new("integrity"),
+                &cap,
+                &cfg,
+                &theme,
+                &mut state,
+            );
+        }));
+        let old_key = state.info_key;
+        let generation = cap.generation();
+        let mut writer = prof_core::format::BlockWriter::new();
+        writer.begin(Vec::new(), 0, 0, 0);
+        writer.capture_integrity(prof_core::format::SavedIntegrity {
+            text_storage_losses: 7,
+            ..Default::default()
+        });
+        cap.ingest_block(&writer.finish());
+        assert_eq!(cap.generation(), generation);
+        drop(rig.frame_dt(0.0, vec![], |ui| {
+            let _ = crate::prof_view(
+                ui,
+                egui::Id::new("integrity"),
+                &cap,
+                &cfg,
+                &theme,
+                &mut state,
+            );
+        }));
+        assert_ne!(state.info_key, old_key);
+        assert!(
+            state
+                .info
+                .contains(theme.strings.text_storage_losses.as_ref())
+        );
+        assert!(state.info.contains('7'));
+        assert!(!cap.integrity().is_complete());
+    }
+
+    #[test]
+    fn late_definition_refreshes_frozen_find_by_name_without_zone_generation() {
+        let mut cap = Capture::new();
+        define_location(&mut cap, 3, "third", "");
+        let mut writer = prof_core::format::BlockWriter::new();
+        writer.begin(Vec::new(), 1, 0, 0);
+        writer.zone_begin(1_000_000, LocationId::from_raw(1));
+        writer.zone_end(10_000_000, false);
+        cap.ingest_block(&writer.finish());
+        let cfg = ProfConfig {
+            live: false,
+            animate: false,
+            ..ProfConfig::default()
+        };
+        let rig = Rig::new([1200.0, 800.0]);
+        let mut st = ProfState::new();
+        st.set_view(ProfView::FindZone);
+        st.find.by_name = true;
+        st.find.name = "late render".into();
+        st.find.window_only = true;
+        st.set_window(cap.time_range());
+        let _ = settle(&rig, &cap, &cfg, &mut st);
+        assert_eq!(st.find_result().unwrap().hits.len(), 0);
+        let generation = st.data_gen(&cap, true);
+        define_location(&mut cap, 1, "Late render label", "CPU");
+        assert_eq!(st.data_gen(&cap, true), generation);
+        assert!(
+            st.analysis_result_stale(ProfView::FindZone, &cap),
+            "старый by-name результат не текущий"
+        );
+        let _ = settle(&rig, &cap, &cfg, &mut st);
+        assert_eq!(
+            st.find_result().unwrap().hits.len(),
+            1,
+            "позднее имя запускает новый поиск без мыши"
+        );
+        assert!(!st.analysis_result_stale(ProfView::FindZone, &cap));
+    }
+
+    #[test]
+    fn late_definition_resorts_cached_stats_names_without_numeric_requery() {
+        let mut cap = Capture::new();
+        define_location(&mut cap, 2, "middle", "");
+        let mut writer = prof_core::format::BlockWriter::new();
+        writer.begin(Vec::new(), 1, 0, 0);
+        for id in [1, 2] {
+            writer.zone_begin(u64::from(id) * 1_000_000, LocationId::from_raw(id));
+            writer.zone_end(u64::from(id) * 1_000_000 + 100_000, false);
+        }
+        cap.ingest_block(&writer.finish());
+        let cfg = ProfConfig {
+            live: false,
+            animate: false,
+            ..ProfConfig::default()
+        };
+        let rig = Rig::new([1200.0, 800.0]);
+        let mut st = ProfState::new();
+        st.set_view(ProfView::Stats);
+        st.set_stats_scope(crate::ViewScope::Window);
+        st.set_window(cap.time_range());
+        st.stats.table.set_sort(Some((0, true)));
+        let _ = settle(&rig, &cap, &cfg, &mut st);
+        let names = |st: &ProfState, cap: &Capture| {
+            st.stats
+                .table
+                .view()
+                .iter()
+                .map(|&i| {
+                    cap.location(st.stats.rows[i].stats.location)
+                        .unwrap()
+                        .name
+                        .clone()
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&st, &cap), ["?", "middle"]);
+        let before = st.debug.stats_rebuilds;
+        let numeric = st
+            .stats
+            .rows
+            .iter()
+            .map(|r| (r.stats.location, r.stats.count, r.stats.total_ns))
+            .collect::<Vec<_>>();
+        define_location(&mut cap, 1, "zzz", "");
+        let _ = settle(&rig, &cap, &cfg, &mut st);
+        assert_eq!(
+            names(&st, &cap),
+            ["middle", "zzz"],
+            "кэш сортировки обновляется по metadata revision"
+        );
+        assert_eq!(
+            st.debug.stats_rebuilds, before,
+            "имена не требуют повторного числового расчёта"
+        );
+        assert_eq!(
+            st.stats
+                .rows
+                .iter()
+                .map(|r| (r.stats.location, r.stats.count, r.stats.total_ns))
+                .collect::<Vec<_>>(),
+            numeric
+        );
+    }
+
+    #[test]
+    fn late_definition_refreshes_rendered_zone_label_without_mouse() {
+        let mut cap = Capture::new();
+        define_location(&mut cap, 3, "third", "");
+        let mut writer = prof_core::format::BlockWriter::new();
+        writer.begin(Vec::new(), 1, 0, 0);
+        writer.zone_begin(1_000_000, LocationId::from_raw(1));
+        writer.zone_end(10_000_000, false);
+        cap.ingest_block(&writer.finish());
+        let cfg = ProfConfig {
+            live: false,
+            animate: false,
+            ..ProfConfig::default()
+        };
+        let mut theme = ProfTheme::dark();
+        let rig = Rig::new([1200.0, 800.0]);
+        let mut state = ProfState::new();
+        state.set_view(ProfView::Timeline);
+        state.set_window(cap.time_range());
+        let draw = |cap: &Capture, theme: &ProfTheme, state: &mut ProfState| {
+            rig.frame_dt(0.0, vec![], |ui| {
+                let _ = crate::prof_view(ui, egui::Id::new("late-label"), cap, &cfg, theme, state);
+            })
+        };
+        let _ = draw(&cap, &theme, &mut state);
+        let out = draw(&cap, &theme, &mut state);
+        assert!(out.has_text("?"), "placeholder действительно нарисован");
+        let key = (1, u16::MAX);
+        let old_galley = state
+            .labels
+            .map
+            .get(&key)
+            .expect("полная подпись закэширована")
+            .clone();
+        theme.search_dim = 0.42;
+        let _ = draw(&cap, &theme, &mut state);
+        assert!(
+            Arc::ptr_eq(&old_galley, state.labels.map.get(&key).unwrap()),
+            "палитра сохраняет подпись"
+        );
+        define_location(&mut cap, 4, "fourth", "");
+        let _ = draw(&cap, &theme, &mut state);
+        assert!(
+            Arc::ptr_eq(&old_galley, state.labels.map.get(&key).unwrap()),
+            "append сохраняет подпись"
+        );
+        define_location(&mut cap, 1, "Late render label", "CPU");
+        let out = draw(&cap, &theme, &mut state);
+        assert!(
+            out.has_text("Late render label"),
+            "определение обновляет отрисовку без мыши"
+        );
+        assert!(!Arc::ptr_eq(
+            &old_galley,
+            state.labels.map.get(&key).unwrap()
+        ));
+    }
+
+    #[test]
+    fn source_sync_keeps_colors_lazy_and_visible_colors_exact() {
+        let mut cap = Capture::new();
+        let name = "АбВİж🙂".repeat(512);
+        define_location(&mut cap, 1, &name, "CPU");
+        define_location(&mut cap, 2, "second", "GPU");
+        let mut theme = ProfTheme::dark();
+        let mut state = ProfState::new();
+        state.sync_locations(&cap, &theme);
+        assert_eq!(
+            state.locs.len(),
+            2,
+            "metadata length is independent of cache"
+        );
+        assert_eq!(state.locs.cached_len(), 0, "sync does not hash all names");
+        let id = LocationId::from_raw(1);
+        let expected = loc_info(cap.location(id), &theme);
+        let actual = state.loc(&cap, &theme, id).unwrap();
+        assert_eq!(
+            (actual.color, actual.dim, actual.ink, actual.dim_ink),
+            (expected.color, expected.dim, expected.ink, expected.dim_ink)
+        );
+        assert_eq!(state.locs.cached_len(), 1);
+        assert!(state.loc(&cap, &theme, LocationId::from_raw(99)).is_none());
+        define_location(&mut cap, 3, "third", "CPU");
+        state.sync_locations(&cap, &theme);
+        assert_eq!(state.locs.len(), 3);
+        assert_eq!(
+            state.locs.cached_len(),
+            1,
+            "append retains only visited colors"
+        );
+        theme.bar_lightness = 0.21;
+        state.sync_locations(&cap, &theme);
+        assert_eq!(
+            state.locs.cached_len(),
+            0,
+            "palette does not hash hidden locations"
+        );
+        let expected = loc_info(cap.location(id), &theme);
+        let actual = state.loc(&cap, &theme, id).unwrap();
+        assert_eq!(
+            (actual.color, actual.dim, actual.ink, actual.dim_ink),
+            (expected.color, expected.dim, expected.ink, expected.dim_ink)
+        );
+    }
+
+    #[test]
+    fn palette_only_refresh_preserves_published_mask_and_reuses_color_storage() {
+        let mut cap = Capture::new();
+        define_location(&mut cap, 1, "Color source", "CPU");
+        let mut theme = ProfTheme::dark();
+        let mut state = ProfState::new();
+        state.set_search("source");
+        state.sync_locations(&cap, &theme);
+        state.update_mask();
+        ready_mask(&cap, &mut state);
+        let id = LocationId::from_raw(1);
+        let _ = state.loc(&cap, &theme, id).unwrap();
+        let capacity = state.locs.capacity();
+        let mask = state.mask.clone();
+        let revision = state.mask_rev;
+        theme.bar_lightness = 0.28;
+        theme.search_dim = 0.42;
+        state.sync_locations(&cap, &theme);
+        state.update_mask();
+        ready_mask(&cap, &mut state);
+        assert_eq!(
+            state.locs.capacity(),
+            capacity,
+            "палитра переиспользует выделенную память цветов"
+        );
+        assert!(Arc::ptr_eq(&mask, &state.mask));
+        assert_eq!(state.mask_rev, revision);
+        let expected = loc_info(Some(&cap.locations()[0]), &theme);
+        let actual = state.loc(&cap, &theme, id).unwrap();
+        assert_eq!(
+            (actual.color, actual.dim, actual.ink, actual.dim_ink),
+            (expected.color, expected.dim, expected.ink, expected.dim_ink)
+        );
+    }
+
+    #[test]
+    fn append_only_and_duplicate_definitions_keep_cached_prefix_and_shared_mask() {
+        let mut cap = Capture::new();
+        define_location(&mut cap, 1, "first", "CPU");
+        let theme = ProfTheme::dark();
+        let mut state = ProfState::new();
+        state.set_search("first");
+        state.sync_locations(&cap, &theme);
+        state.update_mask();
+        ready_mask(&cap, &mut state);
+        let id = LocationId::from_raw(1);
+        let original_color = state.loc(&cap, &theme, id).unwrap().color;
+        let mask = state.mask.clone();
+        let revision = state.mask_rev;
+        define_location(&mut cap, 1, "first", "CPU");
+        state.sync_locations(&cap, &theme);
+        state.update_mask();
+        ready_mask(&cap, &mut state);
+        assert_eq!(state.loc(&cap, &theme, id).unwrap().color, original_color);
+        assert_eq!(state.mask_rev, revision);
+        assert!(Arc::ptr_eq(&mask, &state.mask));
+        define_location(&mut cap, 2, "second", "CPU");
+        state.sync_locations(&cap, &theme);
+        state.update_mask();
+        ready_mask(&cap, &mut state);
+        assert_eq!(
+            state.loc(&cap, &theme, id).unwrap().color,
+            original_color,
+            "append сохраняет цвет префикса"
+        );
+        assert_eq!(&**mask, &[true]);
+        assert_eq!(&**state.mask, &[true, false]);
+        state.set_search("second");
+        state.update_mask();
+        ready_mask(&cap, &mut state);
+        assert_eq!(&**mask, &[true]);
+        assert_eq!(&**state.mask, &[false, true]);
+    }
+
+    #[test]
+    #[ignore = "полный поисковый путь 100k: --ignored --nocapture"]
+    fn full_search_pipeline_100k_pilot() {
+        const N: u32 = 100_000;
+        let focused = std::env::var_os("EGUI_PROF_PILOT_FOCUSED").is_some();
+        let owned = std::env::var_os("EGUI_PROF_PILOT_OWNED").is_some();
+        for unicode in [false, true] {
+            let mut cap = Capture::new();
+            let tail = if unicode {
+                "АбВİж🙂".repeat(256)
+            } else {
+                String::new()
+            };
+            for id in 1..=N {
+                // Отдельные небольшие system blocks не превышают лимит формата.
+                define_location(&mut cap, id, &format!("Node {id} {tail}"), "CPU");
+            }
+            let mut writer = prof_core::format::BlockWriter::new();
+            writer.begin(Vec::new(), 1, 0, 0);
+            let mut sequence = 0;
+            for id in 1..=N {
+                let tick = u64::from(id) * 100;
+                writer.zone_begin(tick, LocationId::from_raw(id));
+                writer.zone_end(tick + 50, false);
+                if id.is_multiple_of(128) || id == N {
+                    cap.ingest_block(&writer.finish());
+                    sequence += 1;
+                    writer.begin(Vec::new(), 1, sequence, 0);
+                }
+            }
+            assert_eq!(cap.locations().len(), N as usize);
+            let publication_t = Instant::now();
+            if !owned {
+                cap = cap.snapshot();
+            }
+            eprintln!(
+                "search-pilot focused={focused} owned={owned} unicode={unicode} publication_setup={:?}",
+                publication_t.elapsed()
+            );
+            let cfg = ProfConfig {
+                live: false,
+                animate: false,
+                ..ProfConfig::default()
+            };
+            let theme = ProfTheme::dark();
+            let rig = Rig::new([1200.0, 800.0]);
+            let mut state = ProfState::new();
+            state.set_view(ProfView::CallTree);
+            state.set_tree_scope(crate::ViewScope::History);
+            let t = Instant::now();
+            state.sync_locations(&cap, &theme);
+            eprintln!(
+                "search-pilot focused={focused} owned={owned} locations={N} unicode={unicode} cold_colors_only={:?} cached_colors={}",
+                t.elapsed(),
+                state.locs.cached_len()
+            );
+            let draw = |state: &mut ProfState| {
+                rig.frame_dt(0.0, vec![], |ui| {
+                    let _ = crate::widget::render(
+                        ui,
+                        egui::Id::new("prof"),
+                        &cap,
+                        &cfg,
+                        &theme,
+                        state,
+                        focused,
+                    );
+                })
+            };
+            drop(draw(&mut state));
+            let settle_deadline = Instant::now() + Duration::from_secs(90);
+            while state.analysis_busy() || !state.analysis_quiescent() {
+                assert!(Instant::now() < settle_deadline);
+                std::thread::sleep(Duration::from_millis(2));
+                drop(draw(&mut state));
+            }
+            drop(draw(&mut state));
+            let reference_t = Instant::now();
+            let reference = cap
+                .locations()
+                .iter()
+                .map(|loc| loc_info(Some(loc), &theme).hay)
+                .collect::<Vec<_>>();
+            eprintln!(
+                "search-pilot reference_cold_normalize={:?} hay_bytes={}",
+                reference_t.elapsed(),
+                reference.iter().map(String::len).sum::<usize>()
+            );
+            for needle in ["NODE", "not-present", "19", "Ж🙂", "İЖ"] {
+                let t = Instant::now();
+                let request_started = t;
+                state.set_search(needle);
+                let out = draw(&mut state);
+                drop(out);
+                let full_frame = t.elapsed();
+                let deadline = Instant::now() + Duration::from_secs(90);
+                let mut max_adopt_frame = Duration::ZERO;
+                let mut mask_latency = state.search_mask_ready().then(|| request_started.elapsed());
+                let mut flat_latency = None;
+                while state.analysis_busy() || !state.analysis_quiescent() {
+                    assert!(Instant::now() < deadline, "search pilot background timeout");
+                    std::thread::sleep(Duration::from_millis(2));
+                    let frame_t = Instant::now();
+                    drop(draw(&mut state));
+                    max_adopt_frame = max_adopt_frame.max(frame_t.elapsed());
+                    if mask_latency.is_none() && state.search_mask_ready() {
+                        mask_latency = Some(request_started.elapsed());
+                    }
+                    if flat_latency.is_none()
+                        && state.search_mask_ready()
+                        && !state.tree.status().0
+                        && !state.analysis_result_stale(ProfView::CallTree, &cap)
+                    {
+                        flat_latency = Some(request_started.elapsed());
+                    }
+                }
+                let frame_t = Instant::now();
+                drop(draw(&mut state));
+                max_adopt_frame = max_adopt_frame.max(frame_t.elapsed());
+                if mask_latency.is_none() && state.search_mask_ready() {
+                    mask_latency = Some(request_started.elapsed());
+                }
+                if flat_latency.is_none()
+                    && state.search_mask_ready()
+                    && !state.tree.status().0
+                    && !state.analysis_result_stale(ProfView::CallTree, &cap)
+                {
+                    flat_latency = Some(request_started.elapsed());
+                }
+                assert!(
+                    mask_latency.is_some() && flat_latency.is_some(),
+                    "{focused} {owned} {needle} mask/flat not adopted"
+                );
+                assert!(!state.analysis_result_stale(ProfView::CallTree, &cap));
+                // Тот же вход и отдельный прогретый location cache — стоимость
+                // маски без геометрии/таблицы. Это decomposition, не speedup.
+                let t = Instant::now();
+                let lower: String = needle.trim().chars().flat_map(char::to_lowercase).collect();
+                let oracle = reference
+                    .iter()
+                    .map(|hay| hay.contains(&lower))
+                    .collect::<Vec<_>>();
+                let mask = t.elapsed();
+                assert_eq!(&**state.mask, &oracle);
+                let mut shared_samples = Vec::new();
+                let mut copying_samples = Vec::new();
+                // Парные AB/BA: это стоимость передачи маски, не обещание
+                // ускорения всего фильтра/кадра.
+                for pair in 0..4 {
+                    for copying in if pair % 2 == 0 {
+                        [false, true]
+                    } else {
+                        [true, false]
+                    } {
+                        let t = Instant::now();
+                        for _ in 0..8 {
+                            if copying {
+                                std::hint::black_box([
+                                    (*state.mask).clone(),
+                                    (*state.mask).clone(),
+                                    (*state.mask).clone(),
+                                ]);
+                            } else {
+                                std::hint::black_box([
+                                    state.mask.clone(),
+                                    state.mask.clone(),
+                                    state.mask.clone(),
+                                ]);
+                            }
+                        }
+                        if copying {
+                            copying_samples.push(t.elapsed());
+                        } else {
+                            shared_samples.push(t.elapsed());
+                        }
+                    }
+                }
+                let t = Instant::now();
+                let out = draw(&mut state);
+                drop(out);
+                eprintln!(
+                    "search-pilot focused={focused} owned={owned} unicode={unicode} query={needle:?} full_changed_frame={full_frame:?} isolated_mask={mask:?} shared_8x3_abba={shared_samples:?} copy_8x3_abba={copying_samples:?} accepted_mask_latency={mask_latency:?} accepted_flat_latency={flat_latency:?} max_followup_ui_frame={max_adopt_frame:?} full_unchanged_frame={:?}",
+                    t.elapsed()
+                );
+            }
+        }
+    }
 
     fn synth(frames: u32) -> Capture {
         synth_capture(&SynthConfig {
@@ -2470,6 +3571,11 @@ mod tests {
         st.find.name = "draw".into();
         let _ = settle(&rig, &cap, &cfg, &mut st);
         assert!(st.find_result().is_some());
+        assert_eq!(
+            st.analysis_accepted_generation(ProfView::FindZone),
+            Some(cap.generation())
+        );
+        assert!(!st.analysis_result_stale(ProfView::FindZone, &cap));
 
         // Новый расчёт упал: прежний результат остаётся, но шапка говорит
         // об ошибке и о том, что результат устарел.
@@ -2477,6 +3583,12 @@ mod tests {
         st.submit_job(&ctx, &cap, Request::Panic(Kind::Find));
         let out = settle(&rig, &cap, &cfg, &mut st);
         assert!(st.job_error(Kind::Find).is_some());
+        assert_eq!(
+            st.analysis_accepted_generation(ProfView::FindZone),
+            Some(cap.generation()),
+            "ошибка не меняет поколение принятого результата"
+        );
+        assert!(st.analysis_result_stale(ProfView::FindZone, &cap));
         let head = out
             .texts()
             .into_iter()

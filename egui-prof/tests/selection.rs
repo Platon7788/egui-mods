@@ -615,6 +615,7 @@ fn search_enter_walks_matches_in_time_with_a_counter() {
         &cfg,
         &mut st,
     );
+    let _ = settle(&rig, live.cap(), &cfg, &mut st);
     assert_eq!(st.selected_zone().unwrap().start_ns, starts[1]);
     // F3 над таймлайном — вперёд.
     let c = st.timeline_rect().center();
@@ -632,6 +633,7 @@ fn search_enter_walks_matches_in_time_with_a_counter() {
         &cfg,
         &mut st,
     );
+    let _ = settle(&rig, live.cap(), &cfg, &mut st);
     assert_eq!(st.selected_zone().unwrap().start_ns, starts[2]);
 }
 

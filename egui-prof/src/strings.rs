@@ -89,6 +89,84 @@ impl Default for ProfStrings {
 }
 
 prof_strings! {
+    workspace_title: "Исследование производительности", "Performance investigation";
+    workspace_source: "Источник", "Source";
+    workspace_live: "Живой поток", "Live stream";
+    workspace_file: "Файл", "File";
+    workspace_external: "Внешний снимок", "External capture";
+    workspace_empty: "Нет источника", "No source";
+    workspace_question: "Что исследуем?", "What are we investigating?";
+    workspace_cpu: "Время выполнения", "Execution time";
+    workspace_memory: "Память", "Memory";
+    workspace_waits: "Ожидания", "Waits";
+    workspace_compare: "Изменения", "Changes";
+    workspace_scope_step: "1 · Область", "1 · Scope";
+    workspace_evidence_step: "2 · Факты", "2 · Evidence";
+    workspace_object_step: "3 · Объект", "3 · Object";
+    workspace_check_step: "4 · Проверка", "4 · Check";
+    workspace_window: "Видимое окно", "Visible window";
+    workspace_selection: "Выделенный интервал", "Selected interval";
+    workspace_history: "Вся сохранённая история", "Retained history";
+    workspace_no_selection: "Сначала выделите интервал на таймлайне.", "Select an interval on the timeline first.";
+    workspace_scope_hint: "Выберите интервал и потоки. Область расчёта показана явно.", "Choose an interval and threads. Analysis scope is shown explicitly.";
+    workspace_cpu_hint: "Сравните self и inclusive время. Они не равны загрузке CPU.", "Compare self and inclusive time. These are not CPU utilization.";
+    workspace_memory_hint: "Учёт аллокатора не равен RSS процесса. Отсутствие событий не означает нулевые расходы.", "Allocator accounting is not process RSS. Missing events do not mean zero cost.";
+    workspace_waits_hint: "Длительность ожидания сама по себе не доказывает причину задержки.", "Wait duration alone does not prove the cause of a delay.";
+    workspace_compare_hint: "Для сравнения требуется явная база. Проверяйте сопоставимость областей и условий.", "Comparison requires an explicit baseline. Check that scopes and conditions match.";
+    workspace_object_hint: "Выберите экземпляр зоны или колсайт в инструменте. Колсайт объединяет вызовы; экземпляр — один вызов.", "Select a zone instance or callsite in a tool. A callsite aggregates calls; an instance is one call.";
+    workspace_check_hint: "Проверьте гипотезу на другом интервале или базе. Панель показывает факты, а не автоматический диагноз.", "Check your hypothesis on another interval or baseline. The panel shows evidence, not an automatic diagnosis.";
+    workspace_tools: "Экспертный инструмент", "Expert tool";
+    workspace_navigation: "Навигация, поиск и потоки", "Navigation, search and threads";
+    workspace_capture_version: "Версия снимка", "Capture version";
+    workspace_accepted_version: "Версия результата", "Result version";
+    workspace_accepted_range: "Интервал результата от удержанного начала", "Result range from retained start";
+    workspace_analysis_scope: "Область CPU / поиска", "CPU / find scope";
+    workspace_result_thread: "Поток результата", "Result thread";
+    workspace_all_threads: "Все потоки", "All threads";
+    text_unavailable: "Текст недоступен", "Text unavailable";
+    text_incomplete: "Текст неполный", "Text incomplete";
+    message_expired: "Сообщение вытеснено из истории", "Message expired from history";
+    message_open_detail: "Нажмите на строку для полного текста", "Click the row for the full text";
+    text_empty: "Пустой текст", "Empty text";
+    arg_absent: "Аргумент отсутствует", "No argument";
+    text_storage_losses: "Отказы сохранения текста", "Text storage refusals";
+    text_storage_losses_hint: "Текст некоторых записей недоступен или неполон. Счётчик показывает отказы сохранения текста, а не количество потерянных байтов.", "Some recorded text is unavailable or incomplete. The counter records text storage refusals, not lost bytes.";
+    workspace_complete: "Нет зарегистрированных потерь, повреждений или отказов сохранения текста", "No recorded loss, corruption or text storage refusal";
+    workspace_incomplete: "Данные неполные: потери, повреждения или недоступный текст", "Incomplete data: loss, corruption or unavailable text";
+    workspace_repaired: "Есть зоны с восстановленными границами", "Some zone boundaries were repaired";
+    workspace_receiving: "Приём включён", "Receiving enabled";
+    workspace_paused: "Приём приостановлен", "Receiving paused";
+    workspace_pause: "Приостановить приём", "Pause receiving";
+    workspace_resume: "Продолжить приём", "Resume receiving";
+    workspace_follow: "К последним данным", "Go to latest data";
+    workspace_held: "Просмотр удержан", "Viewing held";
+    workspace_detached: "Просмотр отсоединён от хвоста", "Viewing detached from tail";
+    workspace_history_detached: "История отсоединена от приёма", "History detached from receiving";
+    workspace_clear: "Очистить историю…", "Clear history…";
+    workspace_clear_confirm: "Удалить сохранённую историю?", "Delete retained history?";
+    workspace_cancel: "Отмена", "Cancel";
+    workspace_save: "Сохранить…", "Save…";
+    workspace_export: "Экспорт…", "Export…";
+    workspace_baseline: "Открыть базу…", "Open baseline…";
+    workspace_zones: "Зоны", "Zones";
+    workspace_range: "Интервал от удержанного начала", "Range from retained start";
+    workspace_instance: "Экземпляр зоны", "Zone instance";
+    workspace_inclusive: "Inclusive", "Inclusive";
+    workspace_self_time: "Self", "Self";
+    workspace_open_zone: "Зона открыта; длительность продолжается", "Zone is open; duration is ongoing";
+    workspace_evicted_object: "Выбранный экземпляр уже вытеснен из истории", "Selected instance has been evicted from history";
+    workspace_open_source: "Стек / исходник", "Stack / source";
+    workspace_callsite: "Колсайт", "Callsite";
+    workspace_no_object: "Объект ещё не выбран", "No object selected";
+    workspace_busy: "Расчёт в фоне…", "Computing in background…";
+    /// Source имеет собственный объект (сообщение, блокировку или стек).
+    workspace_source_object: "Детали объекта показаны в инструменте ниже.", "Object details are shown in the tool below.";
+    /// Глубина вложенности одного экземпляра зоны.
+    workspace_depth: "Глубина", "Depth";
+    workspace_stale: "Показан предыдущий результат", "Showing previous result";
+    workspace_back: "Назад", "Back";
+    workspace_next: "Далее", "Next";
+    workspace_empty_hint: "Подключите живой источник или откройте файл. Данных пока нет.", "Connect a live source or open a file. No data yet.";
     // ── Общее ───────────────────────────────────────────────────────────
     /// Вкладка «Таймлайн».
     view_timeline: "Таймлайн", "Timeline";
@@ -174,6 +252,7 @@ prof_strings! {
     /// Суффикс числа кадров в диапазоне.
     frames_suffix: "кадров", "frames";
     /// Подсказка кнопки «▲»: предыдущее совпадение поиска.
+    search_applied: "Показанный поиск", "Displayed search";
     search_prev:
         "Предыдущее совпадение (Shift+Enter, Shift+F3)",
         "Previous match (Shift+Enter, Shift+F3)";
@@ -289,6 +368,10 @@ prof_strings! {
     empty:
         "Нет данных. Включите запись и вызовите profile_scope!.",
         "No data. Enable recording and call profile_scope!.";
+    /// Пустой файл/внешний снимок: UI не может включить запись в нём.
+    empty_snapshot:
+        "Этот источник не содержит записанных событий.",
+        "This source contains no recorded events.";
     /// Суффикс числа зон дорожки.
     zones: "зон", "zones";
     /// Суффикс «потоков» в сводке.
@@ -561,6 +644,8 @@ prof_strings! {
     callsite_sample: "Записывать 1 из 10", "Record 1 in 10";
     /// Меню: снова записывать колсайт.
     callsite_on: "Записывать колсайт", "Record callsite";
+    /// Команда колсайта меняет состояние процесса, не состояние приёма UI.
+    callsite_control_persistence: "Команда меняет запись в инструментируемом процессе. Настройка сохраняется после отключения вьюера: восстановите её явно. Пауза приёма — отдельное действие.", "This command changes recording in the instrumented process. The setting remains after the viewer disconnects; restore it explicitly. Pausing reception is a separate action.";
     /// Вид: память.
     view_memory: "Память", "Memory";
     /// Нет записей памяти.

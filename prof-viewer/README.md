@@ -27,7 +27,11 @@ The tab dot: green — streaming, grey — the application exited, red — its
 process died (noticed by xshm within milliseconds). The history of a
 finished session stays for analysis and saving until the tab is closed.
 "Do not record" / "Record 1 of 10" in a zone's context menu is sent to the
-application (`prof_shm::Control`); "Stop recording" / "Clear" act on the session's history, while the panel's live view ("● Live", `End`, hover hold, detaching on zoom / selection) freezes only the picture — the session keeps recording. Files open fitted to their whole history.
+application (`prof_shm::Control`). The guided workspace controls receiving and following separately: pause stops ingesting into the viewer's history; stopping follow only freezes the picture. The producer's global instrumentation is managed by its application. Files open fitted to their whole history.
+Callsite recording commands change the instrumented process immediately and
+remain in effect after the viewer disconnects. Restore them explicitly with the
+corresponding recording command; pausing reception does not undo them. The
+recording buttons explain this in their context-menu tooltip.
 
 Memory accounting of the application (`prof_alloc::ProfAlloc` as its
 global allocator, or `prof_core::pool!` pools) arrives in the same data
@@ -82,15 +86,22 @@ machine need symbol directories. Only local files by default:
 - The viewer's panels are the whole window (`ProfConfig::own_viewport`):
   if the viewer itself is built with `prof-alloc`, its frame tail
   (tessellation, painting) is not recorded either.
+  These local accounting guards end with their scope (the frame-tail guard
+  closes at the next egui input pass). They do not restore remote callsite
+  recording commands.
 
 Settings persist in a small text file (`key = value`, lists repeat the
 key): `%APPDATA%\prof-viewer\settings.txt`
 (`$XDG_CONFIG_HOME/prof-viewer/…` elsewhere), or `PROF_VIEWER_SETTINGS`.
-Writes are atomic (a temporary file next to it, `sync`, rename over). A
+Changes apply to the interface immediately. A single background writer
+persists them with one pending revision; rapid edits replace that pending
+revision. Completion or failure arrives by event, without filesystem sync
+in the UI frame. Writes use a unique temporary file, `sync`, and rename. A
 settings file that exists but cannot be read (access denied, not UTF-8)
 is not silently replaced: the viewer starts with defaults, shows the error
 in the status line and in the dialog, and "Apply" first copies the
-old file to `settings.txt.bak`.
+old file to `settings.txt.bak` (or a numbered sibling if that backup already
+exists). Earlier backups are preserved. Settings files are limited to 1 MiB.
 
 ```text
 cargo run -p prof-viewer --release --features symbol-server   # allow symbol servers
@@ -106,8 +117,43 @@ while it is open, one dialog at a time. "Save…" writes the active tab's histor
 Trace…" as JSON for Perfetto / chrome://tracing — both from a snapshot in
 the background. The Compare view's "Load baseline…" opens a file as the
 baseline of the active tab. Loading, saving and exporting go through
-`egui_prof::ProfIo` (one background thread per operation, the result
-arrives as an event; saves write `<file>.part` and rename it over).
+`egui_prof::ProfIo`: two workers, at most eight accepted operations including
+unconsumed results. Full admission or an already busy destination returns
+an explicit error. Saves use unique `create_new` temporary files and atomic
+rename; one failed operation cannot delete another operation's temporary file.
+Baseline loads use tickets: a newer accepted request supersedes the older
+one, and a failed newest load preserves the previous baseline. The Operations
+menu retains the last 32 messages, including errors followed by successes.
+Header and journal previews and tooltips are bounded; their context menu copies
+the full retained status/message or lobby name/error only on explicit request.
+
+Default load limits are 256 MiB input and a 512 MiB decoded-model estimate.
+For a larger trusted recording, set `PROF_VIEWER_MAX_INPUT_MIB` and
+`PROF_VIEWER_MAX_MODEL_MIB` to positive integer MiB values before launch.
+Invalid or overflowing values use the defaults. These are per-load budgets;
+the model estimate is checked between blocks and after finalization, so a
+single block or finalization can exceed it. This is not a hard process RSS cap.
+
+Closing a tab removes its publication callback; disconnect, inbox cleanup,
+history destruction and receive-thread join run on one release worker.
+Its queue is bounded; saturation retains the tab and asks to retry closing.
+Window exit hands the remaining sources and tabs to a reserved final batch.
+After the native window and event loop close, `main` waits for accepted settings
+writes, saves/exports and source teardown; late errors are reported to stderr.
+Loads are cancelled cooperatively during shutdown. This final drain can wait for
+a running worker or the filesystem;
+interactive frames never wait for it. Forced process termination cannot provide
+the same guarantee.
+
+## Guided investigation
+
+The standalone viewer uses the C investigation workspace: choose the question,
+set the interval, inspect evidence, open object details, then verify a hypothesis.
+The same `ProfState` backs the existing expert tools. The source identity,
+integrity and receive status remain visible; SHM backlog completion and lost
+message/block counters are shown separately. File and ended-session sources
+do not expose live receive or clear commands. Pause means this viewer's history
+reception, and does not globally disable instrumentation in the producer.
 
 ## Event-driven
 
@@ -122,7 +168,7 @@ The RU / EN switch in the top bar changes the whole interface at once:
 the viewer's own strings (buttons, status line, the "Symbol paths"
 dialog, symbol failure reasons) and the panel's (`egui_prof::ProfStrings`,
 set with `ProfTheme::with_strings` — the palette bridge `prof_theme`
-never touches strings). The choice is saved to the settings file right
+never touches strings). The choice is queued for background persistence right
 away as `language = ru|en` (default `ru`; an unknown value reads as
 `ru`). Every English string is checked at build time for Cyrillic
 (`tr!` macro).

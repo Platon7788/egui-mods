@@ -55,20 +55,21 @@
 mod lang;
 mod settings;
 
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use eframe::egui;
 use egui::{Id, RichText};
-use egui_prof::ProfIo;
 use egui_prof::prof_symbols::{ErrorKind, ModuleState, SymbolError, SymbolSource};
 use egui_prof::{
     HotStacksQuery, MemoryTab, ProfConfig, ProfEvents, ProfState, ProfSymbols, ProfTheme, ProfView,
-    StackSubject, prof_view,
+    ProfWorkspace, SourceInfo, SourceKind, StackSubject, prof_workspace,
 };
+use egui_prof::{IoTicket, ProfIo, ProfIoConfig};
 use egui_tabs::{TabControl, TabControlConfig, TabItem, TabStatus};
 use egui_theme_kit::{ActiveTheme, ThemePack};
 use lang::Lang;
@@ -77,6 +78,28 @@ use settings::Settings;
 
 /// Кадр по событию «опубликован снимок» — не чаще 30 раз в секунду.
 const LIVE_REPAINT: Duration = Duration::from_millis(33);
+
+fn mib_limit(raw: Option<&str>, default: usize) -> usize {
+    raw.and_then(|text| text.trim().parse::<usize>().ok())
+        .and_then(|mib| mib.checked_mul(1 << 20))
+        .filter(|bytes| *bytes > 0)
+        .unwrap_or(default)
+}
+
+fn viewer_io() -> ProfIo<Purpose> {
+    let default = ProfIoConfig::default();
+    ProfIo::with_config(ProfIoConfig {
+        max_input_bytes: mib_limit(
+            std::env::var("PROF_VIEWER_MAX_INPUT_MIB").ok().as_deref(),
+            default.max_input_bytes,
+        ),
+        max_model_bytes: mib_limit(
+            std::env::var("PROF_VIEWER_MAX_MODEL_MIB").ok().as_deref(),
+            default.max_model_bytes,
+        ),
+        ..default
+    })
+}
 
 /// Откуда вкладка берёт историю.
 enum Source {
@@ -92,6 +115,7 @@ struct Tab {
     source: Source,
     state: ProfState,
     config: ProfConfig,
+    workspace: ProfWorkspace,
     /// Вкладка на экране: только её публикации заказывают кадр — фоновые
     /// сессии принимают данные без перерисовок.
     shown: Arc<AtomicBool>,
@@ -183,6 +207,7 @@ impl Tab {
             tooltip,
             source: Source::File(capture),
             state,
+            workspace: ProfWorkspace::default(),
             config: ProfConfig {
                 live: false,
                 // Панель — всё окно вьюера: хвост кадра — не память
@@ -271,8 +296,8 @@ fn identity_text(id: &prof_core::ModuleIdentity, l: Lang) -> String {
 }
 
 /// Причина без символов, с путём.
-fn symbol_error_text(e: &SymbolError, l: Lang) -> String {
-    let head = match e.kind() {
+fn symbol_error_head(e: &SymbolError, l: Lang) -> &'static str {
+    match e.kind() {
         ErrorKind::ModuleNotFound => tr!(l, "файл модуля не найден", "module file not found"),
         ErrorKind::ModuleMismatch => {
             tr!(
@@ -296,7 +321,11 @@ fn symbol_error_text(e: &SymbolError, l: Lang) -> String {
         ErrorKind::NoDebugInfo => tr!(l, "нет отладочной информации", "no debug info"),
         ErrorKind::NoSymbol => tr!(l, "нет символа", "no symbol"),
         _ => tr!(l, "ошибка символов", "symbol error"),
-    };
+    }
+}
+
+fn symbol_error_text(e: &SymbolError, l: Lang) -> String {
+    let head = symbol_error_head(e, l);
     let detail = match e {
         SymbolError::ModuleNotFound { path }
         | SymbolError::PdbMismatch { path }
@@ -390,7 +419,159 @@ fn drop_in_background<T: Send + 'static>(value: T) {
         move || drop(value),
     );
     if let Err(e) = spawned {
-        eprintln!("prof-viewer: поток освобождения: {e}");
+        let _ = writeln!(std::io::stderr(), "prof-viewer: поток освобождения: {e}");
+    }
+}
+
+type Retired = Box<dyn std::any::Any + Send>;
+
+#[derive(Default)]
+struct ReleaseState {
+    values: std::collections::VecDeque<Retired>,
+    final_value: Option<Retired>,
+    closing: bool,
+    running: bool,
+}
+
+#[derive(Default)]
+struct ReleaseShared {
+    state: Mutex<ReleaseState>,
+    ready: Condvar,
+}
+
+/// Один поток освобождения: до 64 ожидающих объектов и один финальный
+/// пакет на выход. Drop/Session::join никогда не исполняются под замком.
+struct ReleaseQueue(Arc<ReleaseShared>);
+
+struct ReleaseShutdown(Arc<ReleaseShared>);
+impl ReleaseShutdown {
+    fn wait(self) {
+        let mut state = self.0.state.lock().unwrap_or_else(PoisonError::into_inner);
+        while !state.closing
+            || state.running
+            || !state.values.is_empty()
+            || state.final_value.is_some()
+        {
+            state = self
+                .0
+                .ready
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+}
+
+impl ReleaseQueue {
+    fn new(ctx: &egui::Context) -> std::io::Result<Self> {
+        let shared = Arc::new(ReleaseShared::default());
+        let worker = Arc::clone(&shared);
+        let ctx = ctx.clone();
+        prof_core::mem::spawn_internal(
+            std::thread::Builder::new().name("prof-viewer-release-queue".into()),
+            move || loop {
+                let value = {
+                    let mut state = worker.state.lock().unwrap_or_else(PoisonError::into_inner);
+                    while state.values.is_empty() && state.final_value.is_none() && !state.closing {
+                        state = worker
+                            .ready
+                            .wait(state)
+                            .unwrap_or_else(PoisonError::into_inner);
+                    }
+                    let Some(value) = state
+                        .values
+                        .pop_front()
+                        .or_else(|| state.final_value.take())
+                    else {
+                        break;
+                    };
+                    state.running = true;
+                    value
+                };
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(value))).is_err() {
+                    let _ = writeln!(
+                        std::io::stderr(),
+                        "prof-viewer: паника освобождения фонового объекта"
+                    );
+                }
+                let repaint = {
+                    let mut state = worker.state.lock().unwrap_or_else(PoisonError::into_inner);
+                    state.running = false;
+                    !state.closing
+                };
+                worker.ready.notify_all();
+                if repaint {
+                    ctx.request_repaint();
+                }
+            },
+        )?;
+        Ok(Self(shared))
+    }
+
+    fn can_accept(&self) -> bool {
+        let state = self.0.state.lock().unwrap_or_else(PoisonError::into_inner);
+        !state.closing && state.values.len() < 64
+    }
+
+    fn shutdown_handle(&self) -> ReleaseShutdown {
+        ReleaseShutdown(Arc::clone(&self.0))
+    }
+
+    fn available(&self) -> usize {
+        let state = self.0.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.closing {
+            0
+        } else {
+            64 - state.values.len()
+        }
+    }
+
+    fn submit<T: Send + 'static>(&self, value: T) -> Result<(), T> {
+        let mut state = self.0.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.closing || state.values.len() >= 64 {
+            return Err(value);
+        }
+        state.values.push_back(Box::new(value));
+        drop(state);
+        self.0.ready.notify_one();
+        Ok(())
+    }
+
+    fn close_with<T: Send + 'static>(&self, value: T) {
+        let mut state = self.0.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.final_value = Some(Box::new(value));
+        state.closing = true;
+        drop(state);
+        self.0.ready.notify_all();
+    }
+}
+
+impl Drop for ReleaseQueue {
+    fn drop(&mut self) {
+        self.0
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .closing = true;
+        self.0.ready.notify_all();
+    }
+}
+
+/// Протокольное отключение и последняя ссылка на LiveCapture уходят
+/// вместе в release-worker: и очистка inbox, и join находятся вне кадра.
+struct RetiredTab {
+    // Вне Windows поле нужно ради автоматического Drop file-capture.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    tab: Tab,
+    #[cfg(windows)]
+    server: Option<Arc<prof_shm::ShmServer>>,
+}
+
+impl Drop for RetiredTab {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        if let (Source::Session(session), Some(server)) = (&self.tab.source, &self.server) {
+            let _ = server.disconnect_session(session.id());
+        }
     }
 }
 
@@ -418,15 +599,103 @@ enum DialogAction {
     PickSymbolDir,
 }
 
+/// Только main владеет ожиданием: после возврата eframe, когда окно уже
+/// закрыто. Сервисы регистрируют handles без глобального реестра потоков.
+#[derive(Clone, Default)]
+struct ViewerShutdown(Arc<Mutex<ViewerShutdownState>>);
+
+#[derive(Default)]
+struct ViewerShutdownState {
+    io: Option<egui_prof::ProfIoShutdown>,
+    settings: Option<settings::SettingsShutdown>,
+    releases: Option<ReleaseShutdown>,
+}
+
+const HEADER_TEXT_BYTES: usize = 512;
+const TOOLTIP_TEXT_BYTES: usize = 2_048;
+
+/// Срез без разрыва UTF-8 и без прохода по всему сообщению/новой строки.
+/// Полный исходный текст остаётся у владельца для копирования по запросу.
+fn bounded_prefix(text: &str, max_bytes: usize) -> &str {
+    let mut end = text.len().min(max_bytes);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+fn message_label(
+    ui: &mut egui::Ui,
+    text: &str,
+    color: egui::Color32,
+    lang: Lang,
+    copy: impl Fn() -> String,
+) {
+    let response = ui.add(
+        egui::Label::new(RichText::new(bounded_prefix(text, HEADER_TEXT_BYTES)).color(color))
+            .truncate(),
+    );
+    response.clone().on_hover_ui(|ui| {
+        ui.set_max_width(520.0);
+        egui::ScrollArea::vertical()
+            .max_height(240.0)
+            .show(ui, |ui| {
+                ui.label(bounded_prefix(text, TOOLTIP_TEXT_BYTES));
+                if text.len() > HEADER_TEXT_BYTES {
+                    ui.small(tr!(
+                        lang,
+                        "Показан фрагмент; полный текст можно скопировать через контекстное меню",
+                        "Preview only; copy the full text from the context menu"
+                    ));
+                }
+            });
+    });
+    response.context_menu(|ui| {
+        if ui
+            .button(tr!(lang, "Копировать полный текст", "Copy full text"))
+            .clicked()
+        {
+            // Полное клонирование допустимо только по явному действию.
+            ui.ctx().copy_text(copy());
+            ui.close();
+        }
+    });
+}
+
+impl ViewerShutdown {
+    fn wait(&self) {
+        let state = std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner));
+        if let Some(io) = state.io {
+            io.wait();
+        }
+        if let Some(settings) = state.settings {
+            settings.wait();
+        }
+        if let Some(releases) = state.releases {
+            releases.wait();
+        }
+    }
+}
+
 struct Viewer {
+    shutdown: Option<ViewerShutdown>,
     #[cfg(windows)]
-    server: Option<prof_shm::ShmServer>,
+    server: Option<Arc<prof_shm::ShmServer>>,
     /// Настройки (символы, исходники, IDE) и их файл.
     settings: Settings,
     settings_path: PathBuf,
     /// Файл настроек есть, но не прочитан: текст ошибки. «Применить» тогда
     /// сперва сохраняет прежний файл в `.bak`.
     settings_error: Option<String>,
+    settings_writer: Option<settings::SettingsWriter>,
+    settings_revision: u64,
+    ctx: egui::Context,
+    releases: Option<ReleaseQueue>,
+    pending_release: Option<RetiredTab>,
+    pending_symbols: Option<Arc<ProfSymbols>>,
+    baseline_tickets: std::collections::HashMap<egui_tabs::TabId, IoTicket>,
+    /// Ограниченный журнал: ошибка не исчезает после следующего успеха.
+    notifications: std::collections::VecDeque<String>,
     /// Диалог выбора файла открыт (в фоне): второй не открываем.
     picking: bool,
     /// Общая символизация вкладок.
@@ -486,14 +755,23 @@ impl Viewer {
         let settings_error = settings_error.map(|e| e.message(l));
         // Итоги загрузок и сохранений — кадр корневого вьюпорта (вкладки
         // рисуются в нём).
-        let io = ProfIo::new();
+        let io = viewer_io();
         io.set_repaint(ctx, egui::ViewportId::ROOT);
         let mut v = Self {
+            shutdown: None,
             #[cfg(windows)]
             server: None,
             settings,
             settings_path,
             settings_error,
+            settings_writer: settings::SettingsWriter::new(ctx).ok(),
+            settings_revision: 0,
+            ctx: ctx.clone(),
+            releases: ReleaseQueue::new(ctx).ok(),
+            pending_release: None,
+            pending_symbols: None,
+            baseline_tickets: std::collections::HashMap::new(),
+            notifications: std::collections::VecDeque::new(),
             picking: false,
             symbols: None,
             symbols_error: None,
@@ -529,6 +807,19 @@ impl Viewer {
         v
     }
 
+    fn register_shutdown(&mut self, shutdown: ViewerShutdown) {
+        self.io.finish_writes_on_drop();
+        let mut handles = shutdown.0.lock().unwrap_or_else(PoisonError::into_inner);
+        handles.io = Some(self.io.shutdown_handle());
+        handles.settings = self
+            .settings_writer
+            .as_ref()
+            .map(|writer| writer.shutdown_handle());
+        handles.releases = self.releases.as_ref().map(|queue| queue.shutdown_handle());
+        drop(handles);
+        self.shutdown = Some(shutdown);
+    }
+
     /// Язык интерфейса.
     fn lang(&self) -> Lang {
         self.settings.language
@@ -555,42 +846,132 @@ impl Viewer {
 
     /// Записать настройки в файл (непрочитанный прежний — сперва в
     /// `.bak`); итог — в статус.
+    fn notify(&mut self, message: String) {
+        self.status = message.clone();
+        if self.notifications.len() == 32 {
+            self.notifications.pop_front();
+        }
+        self.notifications.push_back(message);
+    }
+
     fn persist_settings(&mut self) {
-        let l = self.lang();
-        let saved = if self.settings_error.is_some() {
-            self.settings.save_replacing(&self.settings_path)
-        } else {
-            self.settings.save(&self.settings_path).map(|()| None)
-        };
-        self.status = match saved {
-            Ok(bak) => {
-                self.settings_error = None;
-                match bak {
-                    Some(b) => format!(
-                        "{}: {} ({} — {})",
-                        tr!(l, "настройки", "settings"),
-                        self.settings_path.display(),
-                        tr!(l, "прежний файл", "previous file"),
-                        b.display()
-                    ),
-                    None => format!(
-                        "{}: {}",
-                        tr!(l, "настройки", "settings"),
-                        self.settings_path.display()
-                    ),
+        if self.settings_writer.is_none() {
+            match settings::SettingsWriter::new(&self.ctx) {
+                Ok(writer) => {
+                    if let Some(shutdown) = &self.shutdown {
+                        shutdown
+                            .0
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .settings = Some(writer.shutdown_handle());
+                    }
+                    self.settings_writer = Some(writer);
+                }
+                Err(e) => {
+                    self.notify(format!(
+                        "{}: {e}",
+                        tr!(
+                            self.lang(),
+                            "поток записи настроек не создан",
+                            "settings writer unavailable"
+                        )
+                    ));
+                    return;
                 }
             }
-            Err(e) => format!(
-                "{}: {e}",
-                tr!(l, "настройки не сохранены", "settings not saved")
-            ),
-        };
+        }
+        if let Some(writer) = &mut self.settings_writer {
+            self.settings_revision = writer.submit(
+                self.settings.clone(),
+                self.settings_path.clone(),
+                self.settings_error.is_some(),
+            );
+            self.status = tr!(
+                self.lang(),
+                "Настройки применены; сохраняем в фоне…",
+                "Settings applied; saving in background…"
+            )
+            .into();
+        }
+    }
+
+    fn poll_settings(&mut self) {
+        let completed = self
+            .settings_writer
+            .as_ref()
+            .map(|w| w.take_done())
+            .unwrap_or_default();
+        let l = self.lang();
+        for saved in completed {
+            let message = match saved.result {
+                Ok(backup) => {
+                    if saved.revision != self.settings_revision || saved.path != self.settings_path
+                    {
+                        continue;
+                    }
+                    self.settings_error = None;
+                    match backup {
+                        Some(path) => format!(
+                            "{}: {} ({}: {})",
+                            tr!(l, "настройки сохранены", "settings saved"),
+                            saved.path.display(),
+                            tr!(l, "прежний файл", "previous file"),
+                            path.display()
+                        ),
+                        None => format!(
+                            "{}: {}",
+                            tr!(l, "настройки сохранены", "settings saved"),
+                            saved.path.display()
+                        ),
+                    }
+                }
+                Err(e) => format!(
+                    "{}: {}: {e}",
+                    tr!(l, "настройки не сохранены", "settings not saved"),
+                    saved.path.display()
+                ),
+            };
+            self.notify(message);
+        }
+    }
+
+    fn retry_release(&mut self) {
+        if self.releases.is_none() {
+            if let Ok(queue) = ReleaseQueue::new(&self.ctx) {
+                if let Some(shutdown) = &self.shutdown {
+                    shutdown
+                        .0
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .releases = Some(queue.shutdown_handle());
+                }
+                self.releases = Some(queue);
+            }
+        }
+        let Some(queue) = &self.releases else { return };
+        if let Some(value) = self.pending_release.take() {
+            self.pending_release = queue.submit(value).err();
+        }
+        if let Some(value) = self.pending_symbols.take() {
+            self.pending_symbols = queue.submit(value).err();
+        }
     }
 
     /// Символизация по настройкам — всем вкладкам. Прежняя освобождается в
-    /// фоне ([`drop_in_background`]): её последний `Arc` останавливает
+    /// ограниченной release-очереди: её последний `Arc` останавливает
     /// поток символизации — кадр UI этого не ждёт.
     fn rebuild_symbols(&mut self) {
+        if self.pending_symbols.is_some() {
+            self.symbols_error = Some(
+                tr!(
+                    self.lang(),
+                    "освобождение прежней символизации ещё идёт; повторите применение",
+                    "previous symbol service is still retiring; apply again"
+                )
+                .into(),
+            );
+            return;
+        }
         let config = self
             .settings
             .symbol_config(&settings::default_cache_dir(&self.settings_path));
@@ -610,7 +991,10 @@ impl Viewer {
             &self.settings.source_map,
         );
         if let Some(old) = old {
-            drop_in_background(old);
+            self.pending_symbols = match &self.releases {
+                Some(queue) => queue.submit(old).err(),
+                None => Some(old),
+            };
         }
     }
 
@@ -639,7 +1023,7 @@ impl Viewer {
                 // Новая сессия / смена состояния — кадр.
                 let ctx = ctx.clone();
                 server.set_on_change(Some(Arc::new(move || ctx.request_repaint())));
-                self.server = Some(server);
+                self.server = Some(Arc::new(server));
             }
             Err(e) => self.lobby_error = Some(e.to_string()),
         }
@@ -712,6 +1096,7 @@ impl Viewer {
                 tooltip,
                 source: Source::Session(s),
                 state,
+                workspace: ProfWorkspace::default(),
                 config,
                 shown,
                 auto_hot: false,
@@ -725,8 +1110,21 @@ impl Viewer {
     fn load(&mut self, path: PathBuf, purpose: Purpose) {
         let l = self.lang();
         self.status = format!("{} {}…", tr!(l, "загрузка", "loading"), path.display());
-        if let Err(e) = self.io.load(path.clone(), purpose) {
-            self.status = format!("{} {}: {e}", tr!(l, "загрузка", "loading"), path.display());
+        match self.io.load(path.clone(), purpose) {
+            Ok(ticket) => {
+                if let Purpose::Baseline(tab) = purpose {
+                    if let Some(previous) = self.baseline_tickets.insert(tab, ticket) {
+                        self.io.cancel(previous);
+                    }
+                }
+            }
+            Err(e) => {
+                self.notify(format!(
+                    "{} {}: {e}",
+                    tr!(l, "загрузка", "loading"),
+                    path.display()
+                ));
+            }
         }
     }
 
@@ -746,24 +1144,50 @@ impl Viewer {
             self.io.save(capture, path.clone(), Purpose::Save)
         };
         if let Err(e) = started {
-            self.status = format!("{} {}: {e}", tr!(l, "сохранение", "saving"), path.display());
+            self.notify(format!(
+                "{} {}: {e}",
+                tr!(l, "сохранение", "saving"),
+                path.display()
+            ));
         }
     }
 
     /// Итоги в кадре, заказанном событием: закрытые диалоги выбора файла
     /// и завершённые загрузки / сохранения (`ProfIo::take_done`).
     fn poll_done(&mut self) {
+        self.poll_settings();
+        self.retry_release();
         while let Ok(Done::Picked(pick, path)) = self.done_rx.try_recv() {
             self.picking = false;
             self.picked(pick, path);
         }
         let l = self.lang();
+        // До take_done нужны места для освобождения всех потенциально
+        // готовых моделей. Иначе ready остаются внутри bounded ProfIo.
+        if !self
+            .releases
+            .as_ref()
+            .is_some_and(|queue| queue.available() >= self.io.busy())
+        {
+            return;
+        }
         for done in self.io.take_done() {
+            if let Purpose::Baseline(tab) = done.tag {
+                if self.baseline_tickets.get(&tab) != Some(&done.ticket) {
+                    self.retire_io_result(done);
+                    continue;
+                }
+                self.baseline_tickets.remove(&tab);
+            }
             let shown = done.path.display().to_string();
             if let Some(e) = done.error() {
-                self.status = format!("{shown}: {e}");
+                if !done.is_cancelled() {
+                    self.notify(format!("{shown}: {e}"));
+                }
+                self.retire_io_result(done);
                 continue;
             }
+            let mut previous_baseline = None;
             match (done.tag, done.capture()) {
                 (Purpose::Open, Some(capture)) => {
                     self.status = format!("{} {shown}", tr!(l, "открыт", "opened"));
@@ -780,8 +1204,9 @@ impl Viewer {
                 (Purpose::Baseline(tab), Some(capture)) => {
                     self.status = match self.tabs.get_mut(tab) {
                         Some(tab) => {
-                            tab.state
-                                .set_baseline(Some((Arc::clone(capture), shown.clone())));
+                            previous_baseline = tab
+                                .state
+                                .replace_baseline(Some((Arc::clone(capture), shown.clone())));
                             format!("{}: {shown}", tr!(l, "база сравнения", "baseline"))
                         }
                         None => format!(
@@ -798,6 +1223,26 @@ impl Viewer {
                     self.status = format!("{} {shown}", tr!(l, "сохранён", "saved"));
                 }
             }
+            self.notify(self.status.clone());
+            self.retire_io_result_with_baseline(done, previous_baseline);
+        }
+    }
+
+    fn retire_io_result(&self, result: egui_prof::IoDone<Purpose>) {
+        self.retire_io_result_with_baseline(result, None);
+    }
+
+    fn retire_io_result_with_baseline(
+        &self,
+        result: egui_prof::IoDone<Purpose>,
+        previous_baseline: Option<(Arc<Capture>, String)>,
+    ) {
+        // У очереди один producer — этот UI-поток; после available()
+        // места могут только освобождаться worker, а не исчезать.
+        if let Some(queue) = &self.releases {
+            queue
+                .submit((result, previous_baseline))
+                .expect("ёмкость release-очереди проверена перед take_done");
         }
     }
 
@@ -824,7 +1269,7 @@ impl Viewer {
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let l = self.lang();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if ui
                 .add_enabled(
                     !self.picking,
@@ -869,9 +1314,26 @@ impl Viewer {
                 self.theme.msg_warn
             };
             let resp = ui.label(RichText::new(sym).color(color));
-            if let Some(tip) = self.modules_tooltip() {
-                resp.on_hover_text(tip);
-            }
+            resp.on_hover_ui(|ui| {
+                ui.set_max_width(520.0);
+                if let Some(tip) = self.modules_tooltip() {
+                    egui::ScrollArea::vertical()
+                        .max_height(240.0)
+                        .show(ui, |ui| ui.label(tip));
+                    ui.small(tr!(
+                        l,
+                        "Предпросмотр; копирование содержит все модули и полные сведения",
+                        "Preview; copying includes all modules and full details"
+                    ));
+                    if ui
+                        .button(tr!(l, "Копировать полные сведения", "Copy full details"))
+                        .clicked()
+                        && let Some(full) = self.modules_full_text()
+                    {
+                        ui.ctx().copy_text(full);
+                    }
+                }
+            });
             if ui
                 .button(tr!(l, "Пути символов…", "Symbol paths…"))
                 .clicked()
@@ -885,11 +1347,41 @@ impl Viewer {
             ui.selectable_value(&mut lang, Lang::En, "EN");
             self.set_lang(lang);
             ui.separator();
-            ui.label(RichText::new(self.lobby_line()).color(self.theme.text_weak));
+            let lobby_line = self.lobby_line();
+            message_label(ui, &lobby_line, self.theme.text_weak, l, || {
+                match &self.lobby_error {
+                    Some(error) => format!("{}: {error}", self.lobby),
+                    None => self.lobby.clone(),
+                }
+            });
             if self.io.busy() > 0 {
                 ui.spinner();
             }
-            ui.label(RichText::new(&self.status).color(self.theme.text_weak));
+            message_label(ui, &self.status, self.theme.text_weak, l, || {
+                self.status.clone()
+            });
+            ui.menu_button(tr!(l, "Операции", "Operations"), |ui| {
+                if self.notifications.is_empty() {
+                    ui.label(tr!(l, "Операций пока нет", "No operations yet"));
+                }
+                ui.set_max_width(620.0);
+                egui::ScrollArea::vertical()
+                    .max_height(320.0)
+                    .show(ui, |ui| {
+                        for (index, message) in self.notifications.iter().rev().enumerate() {
+                            ui.push_id(index, |ui| {
+                                message_label(ui, message, self.theme.text_weak, l, || {
+                                    message.clone()
+                                })
+                            });
+                        }
+                    });
+                ui.small(tr!(
+                    l,
+                    "Последние 32 сообщения; ошибки сохраняются после следующего успеха",
+                    "Last 32 messages; errors remain after later successes"
+                ));
+            });
         });
     }
 
@@ -943,20 +1435,52 @@ impl Viewer {
             return None;
         }
         let l = self.lang();
-        let mut t = String::new();
+        let mut text = String::new();
         for m in modules.iter().take(40) {
+            let state = match &m.state {
+                ModuleState::Pending => tr!(l, "загружается", "loading"),
+                ModuleState::Loaded {
+                    note: Some(error), ..
+                }
+                | ModuleState::Failed(error) => symbol_error_head(error, l),
+                ModuleState::Loaded { .. } => tr!(l, "загружен", "loaded"),
+                _ => tr!(l, "состояние неизвестно", "state unknown"),
+            };
+            let identity = match &m.module.identity {
+                prof_core::ModuleIdentity::BuildId(bytes) if bytes.len() > 32 => {
+                    let short = prof_core::ModuleIdentity::BuildId(Arc::from(&bytes[..32]));
+                    format!("{}…", identity_text(&short, l))
+                }
+                other => identity_text(other, l),
+            };
+            let row = format!(
+                "{} — {state} · {identity}\n",
+                bounded_prefix(m.module.file_name(), 128)
+            );
+            let remaining = TOOLTIP_TEXT_BYTES.saturating_sub(text.len());
+            text.push_str(bounded_prefix(&row, remaining));
+            if remaining < row.len() {
+                break;
+            }
+        }
+        Some(text)
+    }
+
+    /// Полные сведения форматируются только по явному копированию.
+    fn modules_full_text(&self) -> Option<String> {
+        let s = self.symbols.as_ref()?;
+        let modules = s.modules();
+        if modules.is_empty() {
+            return None;
+        }
+        let l = self.lang();
+        let mut t = String::new();
+        for m in &modules {
             let (state, _) = module_state_text(&m.state, l);
             t.push_str(&format!(
                 "{} — {state} · {}\n",
                 m.module.file_name(),
                 identity_text(&m.module.identity, l)
-            ));
-        }
-        if modules.len() > 40 {
-            t.push_str(&format!(
-                "… {} {}",
-                tr!(l, "ещё", "more"),
-                modules.len() - 40
             ));
         }
         Some(t)
@@ -1027,7 +1551,12 @@ impl Viewer {
 
     fn lobby_line(&self) -> String {
         if let Some(e) = &self.lobby_error {
-            return format!("{} {}: {e}", tr!(self.lang(), "лобби", "lobby"), self.lobby);
+            return format!(
+                "{} {}: {}",
+                tr!(self.lang(), "лобби", "lobby"),
+                bounded_prefix(&self.lobby, HEADER_TEXT_BYTES),
+                bounded_prefix(e, HEADER_TEXT_BYTES)
+            );
         }
         #[cfg(windows)]
         if let Some(s) = &self.server {
@@ -1040,7 +1569,7 @@ impl Viewer {
             return format!(
                 "{} {} · {} {live}",
                 tr!(l, "лобби", "lobby"),
-                self.lobby,
+                bounded_prefix(&self.lobby, HEADER_TEXT_BYTES),
                 tr!(l, "приложений", "apps")
             );
         }
@@ -1061,13 +1590,38 @@ impl Viewer {
         let strip = ui.scope(|ui| self.tabs.show(ui)).inner;
         let closed: Vec<_> = strip.closed().collect();
         for id in closed {
+            if self.pending_release.is_some()
+                || !self.releases.as_ref().is_some_and(ReleaseQueue::can_accept)
+            {
+                self.notify(
+                    tr!(
+                        self.lang(),
+                        "Освобождаем предыдущие вкладки; повторите закрытие позже",
+                        "Previous tabs are retiring; retry closing shortly"
+                    )
+                    .into(),
+                );
+                continue;
+            }
             if let Some(tab) = self.tabs.remove(id) {
+                tab.shown.store(false, Ordering::Relaxed);
                 #[cfg(windows)]
-                if let (Source::Session(s), Some(server)) = (&tab.source, &self.server) {
+                if let Source::Session(s) = &tab.source {
                     s.live().set_on_change(None);
-                    let _ = server.disconnect_session(s.id());
                 }
-                drop(tab);
+                if let Some(ticket) = self.baseline_tickets.remove(&id) {
+                    self.io.cancel(ticket);
+                }
+                let retired = RetiredTab {
+                    tab,
+                    #[cfg(windows)]
+                    server: self.server.clone(),
+                };
+                if let Some(queue) = &self.releases {
+                    self.pending_release = queue.submit(retired).err();
+                } else {
+                    self.pending_release = Some(retired);
+                }
             }
         }
         mark_shown(&mut self.tabs);
@@ -1105,6 +1659,44 @@ impl Viewer {
                 #[cfg(windows)]
                 Source::Session(s) => {
                     tab.config.live = s.status() == prof_shm::SessionStatus::Streaming;
+                    tab.state.set_paused(s.live().is_paused());
+                    let stats = s.stats();
+                    let l = self.settings.language;
+                    ui.horizontal_wrapped(|ui| {
+                        let delivery = if s.status() != prof_shm::SessionStatus::Streaming {
+                            tr!(
+                                l,
+                                "Сессия завершена; история сохранена",
+                                "Session ended; history retained"
+                            )
+                        } else if stats.backlog_done {
+                            tr!(
+                                l,
+                                "История догружена; идёт живой поток",
+                                "Backlog delivered; live streaming"
+                            )
+                        } else {
+                            tr!(
+                                l,
+                                "Догружаем историю до подключения…",
+                                "Receiving pre-connection history…"
+                            )
+                        };
+                        ui.label(delivery);
+                        if stats.lost_messages > 0 || stats.dropped_blocks > 0 {
+                            ui.label(
+                                RichText::new(format!(
+                                    "{}: {} / {} · {} {}",
+                                    tr!(l, "Потери сообщений / блоков", "Lost messages / blocks"),
+                                    stats.lost_messages,
+                                    stats.dropped_blocks,
+                                    stats.dropped_bytes,
+                                    tr!(l, "байт", "bytes")
+                                ))
+                                .color(theme.msg_warn),
+                            );
+                        }
+                    });
                     s.live().read()
                 }
                 Source::File(c) => Arc::clone(c),
@@ -1116,14 +1708,35 @@ impl Viewer {
                 tab.auto_hot = true;
                 tab.state.show_stack(StackSubject::Zone(zone));
                 tab.state.show_hot_stacks(HotStacksQuery::Zone(loc));
+                tab.workspace.open_view(ProfView::Source, &mut tab.state);
             }
-            let ev = prof_view(
+            let source_kind = match &tab.source {
+                Source::File(_) => SourceKind::File,
+                #[cfg(windows)]
+                Source::Session(session)
+                    if session.status() == prof_shm::SessionStatus::Streaming =>
+                {
+                    SourceKind::Live
+                }
+                #[cfg(windows)]
+                Source::Session(_) => SourceKind::External,
+            };
+            let description = tab.workspace.source();
+            if description.id != Id::new(active)
+                || description.kind != source_kind
+                || description.label != tab.title
+            {
+                tab.workspace
+                    .set_source(SourceInfo::new(active, tab.title.clone(), source_kind));
+            }
+            let ev = prof_workspace(
                 ui,
                 Id::new(("prof-viewer-panel", active)),
                 &capture,
                 &tab.config,
                 theme,
                 &mut tab.state,
+                &mut tab.workspace,
             );
             (capture, ev)
         };
@@ -1213,6 +1826,48 @@ impl Viewer {
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
         } else if !self.screenshot_requested {
             ctx.request_repaint_after(Duration::from_secs_f64(at - now));
+        }
+    }
+}
+
+// Последние владельцы тяжёлых объектов не освобождаются в кадре
+// закрытия окна. Финальный пакет имеет отдельное место в очереди.
+impl Drop for Viewer {
+    fn drop(&mut self) {
+        self.io.set_on_done(None);
+        for (_, tab) in self.tabs.iter_mut() {
+            tab.shown.store(false, Ordering::Relaxed);
+            #[cfg(windows)]
+            if let Source::Session(session) = &tab.source {
+                session.live().set_on_change(None);
+            }
+        }
+        #[cfg(windows)]
+        let server = self.server.take();
+        #[cfg(windows)]
+        if let Some(server) = &server {
+            server.set_on_change(None);
+        }
+        let tabs = std::mem::replace(&mut self.tabs, TabControl::new("retired-viewer-tabs"));
+        #[cfg(windows)]
+        let values = (
+            server,
+            tabs,
+            self.symbols.take(),
+            self.pending_symbols.take(),
+            self.pending_release.take(),
+        );
+        #[cfg(not(windows))]
+        let values = (
+            tabs,
+            self.symbols.take(),
+            self.pending_symbols.take(),
+            self.pending_release.take(),
+        );
+        if let Some(queue) = &self.releases {
+            queue.close_with(values);
+        } else {
+            drop_in_background(values);
         }
     }
 }
@@ -1477,16 +2132,28 @@ fn args() -> (String, Vec<PathBuf>) {
 fn main() -> eframe::Result<()> {
     let (lobby, files) = args();
     let opts = eframe::NativeOptions {
+        // Нужен возврат в main для drain принятых записей и BYE сессий.
+        run_and_return: true,
         viewport: egui::ViewportBuilder::default()
             .with_title("prof-viewer")
             .with_inner_size([1440.0, 900.0]),
         ..Default::default()
     };
-    eframe::run_native(
+    let shutdown = ViewerShutdown::default();
+    let services = shutdown.clone();
+    let result = eframe::run_native(
         "prof-viewer",
         opts,
-        Box::new(move |cc| Ok(Box::new(Viewer::new(&cc.egui_ctx, lobby, files)))),
-    )
+        Box::new(move |cc| {
+            let mut viewer = Viewer::new(&cc.egui_ctx, lobby, files);
+            viewer.register_shutdown(services);
+            Ok(Box::new(viewer))
+        }),
+    );
+    // К этому моменту event loop закрыт: fsync/commit не задерживают кадр.
+    // Принудительное завершение процесса этой гарантии не предоставляет.
+    shutdown.wait();
+    result
 }
 
 #[cfg(test)]
@@ -1504,6 +2171,314 @@ mod tests {
             count.fetch_add(1, Ordering::Relaxed);
         });
         (ctx, n)
+    }
+
+    fn wait_settings(viewer: &mut Viewer) {
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while viewer
+            .settings_writer
+            .as_ref()
+            .is_some_and(|writer| writer.busy())
+        {
+            viewer.poll_settings();
+            assert!(
+                std::time::Instant::now() < until,
+                "запись настроек не завершилась"
+            );
+            std::thread::yield_now();
+        }
+        viewer.poll_settings();
+    }
+
+    fn wait_io(viewer: &mut Viewer) {
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while viewer.io.busy() > 0 {
+            viewer.poll_done();
+            assert!(std::time::Instant::now() < until, "I/O не завершился");
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn large_unicode_header_is_bounded_and_full_text_remains_copyable() {
+        use egui_test_rig::{Rig, ev};
+        let rig = Rig::new([620.0, 480.0]).warmed_up();
+        let message = "🦀Ж".repeat(50_000);
+        let mut viewer = Viewer::new(
+            rig.ctx(),
+            format!("header-{}", std::process::id()),
+            Vec::new(),
+        );
+        viewer.settings.language = Lang::En;
+        viewer.status = message.clone();
+        viewer.lobby = message.clone();
+        viewer.lobby_error = Some(message.clone());
+        viewer.notifications.push_back(message.clone());
+        let mut height = 0.0;
+        let header = rig.frame(vec![], |ui| {
+            let start = ui.cursor().top();
+            viewer.top_bar(ui);
+            height = ui.cursor().top() - start;
+        });
+        assert!(
+            height.is_finite() && height < 160.0,
+            "header height {height}"
+        );
+        assert!(
+            header
+                .texts()
+                .iter()
+                .all(|text| text.len() <= TOOLTIP_TEXT_BYTES)
+        );
+        assert_eq!(viewer.status, message);
+        assert_eq!(viewer.notifications.back(), Some(&message));
+        drop(viewer);
+
+        // Проверяется реальная команда UI, а не только helper среза.
+        let rig = Rig::new([620.0, 480.0]).warmed_up();
+        let draw = |ui: &mut egui::Ui| {
+            message_label(ui, &message, egui::Color32::WHITE, Lang::En, || {
+                message.clone()
+            });
+        };
+        let output = rig.frame(vec![], draw);
+        let hit = output
+            .find_text(bounded_prefix(&message, HEADER_TEXT_BYTES))
+            .unwrap();
+        let point = hit.pos + egui::vec2(8.0, 5.0);
+        let opened = rig.frame(ev::right_click(point, egui::Modifiers::NONE), draw);
+        let menu = opened
+            .find_text("Copy full text")
+            .unwrap_or_else(|| rig.frame(vec![], draw).find_text("Copy full text").unwrap());
+        let copied = rig.frame(
+            ev::click(menu.pos + egui::vec2(8.0, 5.0), egui::Modifiers::NONE),
+            draw,
+        );
+        assert!(
+            copied.platform_output.commands.iter().any(|command| {
+                matches!(command, egui::OutputCommand::CopyText(text) if text == &message)
+            }),
+            "полный текст сохранён для явного копирования"
+        );
+    }
+
+    #[test]
+    fn shutdown_drains_the_final_release_batch_after_the_window_closes() {
+        struct Slow(std::sync::mpsc::Receiver<()>, Sender<()>);
+        impl Drop for Slow {
+            fn drop(&mut self) {
+                self.1.send(()).unwrap();
+                self.0.recv_timeout(Duration::from_secs(10)).unwrap();
+            }
+        }
+        let queue = ReleaseQueue::new(&egui::Context::default()).unwrap();
+        let shutdown = queue.shutdown_handle();
+        let (release, blocked) = channel();
+        let (entered_tx, entered) = channel();
+        queue.close_with(Slow(blocked, entered_tx));
+        drop(queue);
+        entered.recv_timeout(Duration::from_secs(10)).unwrap();
+        let (finished_tx, finished) = channel();
+        let waiter = std::thread::spawn(move || {
+            shutdown.wait();
+            finished_tx.send(()).unwrap();
+        });
+        let finished_too_early = finished
+            .recv_timeout(std::time::Duration::from_millis(100))
+            .is_ok();
+        release.send(()).unwrap();
+        if !finished_too_early {
+            finished.recv_timeout(Duration::from_secs(10)).unwrap();
+        }
+        waiter.join().unwrap();
+        assert!(!finished_too_early);
+    }
+
+    #[test]
+    fn release_queue_is_bounded_and_slow_drop_does_not_hold_the_caller() {
+        struct Slow(std::sync::mpsc::Receiver<()>, Sender<()>);
+        impl Drop for Slow {
+            fn drop(&mut self) {
+                self.1.send(()).unwrap();
+                self.0.recv().unwrap();
+            }
+        }
+        struct Finished(Sender<()>);
+        impl Drop for Finished {
+            fn drop(&mut self) {
+                self.0.send(()).unwrap();
+            }
+        }
+        let queue = ReleaseQueue::new(&egui::Context::default()).unwrap();
+        let (release, blocked) = channel();
+        let (entered_tx, entered) = channel();
+        assert!(queue.submit(Slow(blocked, entered_tx)).is_ok());
+        entered.recv_timeout(Duration::from_secs(10)).unwrap();
+        for value in 0..63 {
+            assert!(queue.submit(value).is_ok());
+        }
+        let (finished_tx, finished) = channel();
+        assert!(queue.submit(Finished(finished_tx)).is_ok());
+        assert!(!queue.can_accept());
+        assert_eq!(
+            queue.submit(999),
+            Err(999),
+            "нет потери владельца при saturation"
+        );
+        release.send(()).unwrap();
+        finished.recv_timeout(Duration::from_secs(10)).unwrap();
+    }
+
+    #[test]
+    fn replaced_baseline_is_retired_by_the_bounded_background_queue() {
+        struct Slow(std::sync::mpsc::Receiver<()>, Sender<()>);
+        impl Drop for Slow {
+            fn drop(&mut self) {
+                self.1.send(()).unwrap();
+                self.0.recv().unwrap();
+            }
+        }
+        struct Finished(Sender<()>);
+        impl Drop for Finished {
+            fn drop(&mut self) {
+                self.0.send(()).unwrap();
+            }
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "prof-viewer-retired-baseline-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("new.prof");
+        let mut file = std::fs::File::create(&path).unwrap();
+        prof_core::export::save_capture(&Capture::new(), &mut file).unwrap();
+        drop(file);
+        let mut viewer = Viewer::new(
+            &egui::Context::default(),
+            format!("retired-baseline-{}", std::process::id()),
+            Vec::new(),
+        );
+        let old = Arc::new(Capture::new());
+        let old_weak = Arc::downgrade(&old);
+        let mut state = viewer.tab_state();
+        state.set_baseline(Some((old, "old".into())));
+        let id = viewer.tabs.add(Tab::file(
+            "target".into(),
+            String::new(),
+            Arc::new(Capture::new()),
+            state,
+        ));
+        let (release, blocked) = channel();
+        let (entered_tx, entered) = channel();
+        let queue = viewer.releases.as_ref().unwrap();
+        assert!(queue.submit(Slow(blocked, entered_tx)).is_ok());
+        entered.recv_timeout(Duration::from_secs(10)).unwrap();
+        viewer.load(path, Purpose::Baseline(id));
+        wait_io(&mut viewer);
+        assert!(
+            old_weak.upgrade().is_some(),
+            "UI не отпускает последний Arc старой базы"
+        );
+        let (finished_tx, finished) = channel();
+        assert!(
+            viewer
+                .releases
+                .as_ref()
+                .unwrap()
+                .submit(Finished(finished_tx))
+                .is_ok()
+        );
+        release.send(()).unwrap();
+        finished.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(
+            old_weak.upgrade().is_none(),
+            "база освобождена после фонового результата"
+        );
+        drop(viewer);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn newest_failed_baseline_keeps_the_previous_capture_and_stale_load_is_ignored() {
+        let dir = std::env::temp_dir().join(format!("prof-viewer-baseline-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let valid = dir.join("valid.prof");
+        let invalid = dir.join("invalid.prof");
+        let mut file = std::fs::File::create(&valid).unwrap();
+        prof_core::export::save_capture(&Capture::new(), &mut file).unwrap();
+        drop(file);
+        std::fs::write(&invalid, b"not a capture").unwrap();
+        let mut viewer = Viewer::new(
+            &egui::Context::default(),
+            format!("baseline-{}", std::process::id()),
+            Vec::new(),
+        );
+        let previous = Arc::new(Capture::new());
+        let mut state = viewer.tab_state();
+        state.set_baseline(Some((Arc::clone(&previous), "previous".into())));
+        let id = viewer.tabs.add(Tab::file(
+            "target".into(),
+            String::new(),
+            Arc::new(Capture::new()),
+            state,
+        ));
+        viewer.load(valid, Purpose::Baseline(id));
+        viewer.load(invalid, Purpose::Baseline(id));
+        wait_io(&mut viewer);
+        let current = viewer.tabs.get(id).unwrap().state.baseline().unwrap();
+        assert!(
+            std::ptr::eq(current, previous.as_ref()),
+            "ошибка latest не заменяет старую базу ранним результатом"
+        );
+        assert!(
+            viewer
+                .notifications
+                .iter()
+                .any(|text| text.contains("invalid.prof"))
+        );
+        drop(viewer);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn operation_journal_keeps_an_error_after_a_success_in_the_same_delivery() {
+        let dir = std::env::temp_dir().join(format!("prof-viewer-journal-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let valid = dir.join("valid.prof");
+        let missing = dir.join("missing.prof");
+        let mut file = std::fs::File::create(&valid).unwrap();
+        prof_core::export::save_capture(&Capture::new(), &mut file).unwrap();
+        drop(file);
+        let mut viewer = Viewer::new(
+            &egui::Context::default(),
+            format!("journal-{}", std::process::id()),
+            Vec::new(),
+        );
+        let (ready_tx, ready) = channel();
+        viewer.io.set_on_done(Some(Arc::new(move || {
+            let _ = ready_tx.send(());
+        })));
+        viewer.load(missing, Purpose::Open);
+        viewer.load(valid, Purpose::Open);
+        ready.recv_timeout(Duration::from_secs(10)).unwrap();
+        ready.recv_timeout(Duration::from_secs(10)).unwrap();
+        viewer.poll_done();
+        assert_eq!(viewer.io.busy(), 0);
+        assert_eq!(viewer.tabs.iter().count(), 1);
+        assert!(
+            viewer
+                .notifications
+                .iter()
+                .any(|text| text.contains("missing.prof"))
+        );
+        assert!(
+            viewer
+                .notifications
+                .iter()
+                .any(|text| text.contains("valid.prof"))
+        );
+        drop(viewer);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -1778,6 +2753,7 @@ mod tests {
         assert_eq!(v.theme.strings, egui_prof::ProfStrings::ru());
         v.set_lang(Lang::En);
         assert_eq!(v.theme.strings, egui_prof::ProfStrings::en());
+        wait_settings(&mut v);
         assert_eq!(Settings::load(&v.settings_path).unwrap().language, Lang::En);
         // Смена пакета тем язык не сбрасывает (мост строки не трогает).
         let pack = *egui_theme_kit::packs()
@@ -1786,6 +2762,7 @@ mod tests {
             .expect("в сборке больше одного пака");
         v.set_pack(&ctx, pack);
         assert_eq!(v.theme.strings, egui_prof::ProfStrings::en());
+        wait_settings(&mut v);
         // Выбор пака — в файл; при следующем запуске восстанавливается.
         let saved = Settings::load(&v.settings_path).unwrap();
         assert_eq!(saved.theme, pack.id);

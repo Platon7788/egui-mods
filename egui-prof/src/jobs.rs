@@ -5,7 +5,7 @@
 //!
 //! На 10 млн зон такой расчёт — сотни миллисекунд; в кадре UI он
 //! заморозил бы панель. Задача получает **снимок** истории
-//! (`Capture::clone` разделяет неизменные куски зон — микросекунды) и
+//! (`Capture::clone` разделяет Shared-хранилища, но копирует Own-хранилища) и
 //! считается в потоке `egui-prof-jobs`, пока UI и приём работают с живой
 //! историей. Поток создаётся при первой задаче и завершается вместе с
 //! панелью. Из очереди берётся только последняя задача каждого вида
@@ -22,9 +22,8 @@
 //! записи каждый пересчёт проходит только новые события (плюс срезанное
 //! удержанием), а не всю историю.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use prof_core::Capture;
@@ -144,20 +143,6 @@ pub(crate) enum Output {
     Failed(Kind, String),
 }
 
-impl Output {
-    fn kind(&self) -> Kind {
-        match self {
-            Self::Insights(_) => Kind::Insights,
-            Self::Find(_) => Kind::Find,
-            Self::Compare(_) => Kind::Compare,
-            Self::Locks(_) => Kind::Locks,
-            Self::Memory(_) => Kind::Memory,
-            Self::Hot(_) => Kind::Hot,
-            Self::Failed(k, _) => *k,
-        }
-    }
-}
-
 /// Готовая задача.
 #[derive(Debug)]
 pub(crate) struct Done {
@@ -177,11 +162,135 @@ struct Job {
     request: Request,
 }
 
+/// Один ожидающий запрос и один результат на слот; тяжёлые значения
+/// освобождаются после выхода из короткой критической секции.
+pub(crate) struct Mailbox<J, R, const N: usize> {
+    inner: Mutex<MailState<J, R, N>>,
+    wake: Condvar,
+    pub(crate) finished: Arc<AtomicU64>,
+}
+struct MailState<J, R, const N: usize> {
+    pending: [Option<(u64, J)>; N],
+    ready: [Option<(u64, R)>; N],
+    latest: [u64; N],
+    cursor: usize,
+    closed: bool,
+}
+impl<J, R, const N: usize> std::fmt::Debug for Mailbox<J, R, N> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Mailbox")
+            .field("slots", &N)
+            .finish_non_exhaustive()
+    }
+}
+impl<J, R, const N: usize> Mailbox<J, R, N> {
+    pub(crate) fn new(finished: Arc<AtomicU64>) -> Self {
+        Self {
+            inner: Mutex::new(MailState {
+                pending: std::array::from_fn(|_| None),
+                ready: std::array::from_fn(|_| None),
+                latest: [0; N],
+                cursor: 0,
+                closed: false,
+            }),
+            wake: Condvar::new(),
+            finished,
+        }
+    }
+    pub(crate) fn submit(&self, slot: usize, id: u64, job: J) {
+        let (old, result) = {
+            let mut q = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            q.latest[slot] = id;
+            (q.pending[slot].replace((id, job)), q.ready[slot].take())
+        };
+        if old.is_some() {
+            self.finished.fetch_add(1, Ordering::Release);
+        }
+        drop((old, result));
+        self.wake.notify_one();
+    }
+    pub(crate) fn recv(&self) -> Option<(u64, usize, J)> {
+        let mut q = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if q.closed {
+                return None;
+            }
+            for offset in 0..N {
+                let slot = (q.cursor + offset) % N;
+                if let Some((id, job)) = q.pending[slot].take() {
+                    q.cursor = (slot + 1) % N;
+                    return Some((id, slot, job));
+                }
+            }
+            q = self.wake.wait(q).unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+    /// Дешёвая проверка между порциями работы; устаревший запрос не удерживает
+    /// поток до конца собственного линейного обхода.
+    pub(crate) fn current(&self, slot: usize, id: u64) -> bool {
+        let state = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        !state.closed && state.latest[slot] == id
+    }
+
+    pub(crate) fn publish(&self, slot: usize, id: u64, result: R) -> bool {
+        let (old, refused, current) = {
+            let mut q = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            if q.closed || q.latest[slot] != id {
+                (None, Some(result), false)
+            } else {
+                (q.ready[slot].replace((id, result)), None, true)
+            }
+        };
+        drop((old, refused));
+        current
+    }
+    pub(crate) fn take(&self, slot: usize) -> Option<(u64, R)> {
+        self.inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .ready[slot]
+            .take()
+    }
+    pub(crate) fn cancel(&self, slot: usize, id: u64) {
+        drop(self.cancel_take_ready(slot, id));
+    }
+
+    /// Отмена и передача готового результата одним замком: после обновления
+    /// latest прежний running уже не может опубликовать ещё один результат.
+    pub(crate) fn cancel_take_ready(&self, slot: usize, id: u64) -> Option<(u64, R)> {
+        let (pending, ready) = {
+            let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            state.latest[slot] = id;
+            (state.pending[slot].take(), state.ready[slot].take())
+        };
+        if pending.is_some() {
+            self.finished.fetch_add(1, Ordering::Release);
+        }
+        drop(pending);
+        ready
+    }
+
+    pub(crate) fn close(&self) {
+        let discarded = {
+            let mut q = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            q.closed = true;
+            (
+                std::mem::replace(&mut q.pending, std::array::from_fn(|_| None)),
+                std::mem::replace(&mut q.ready, std::array::from_fn(|_| None)),
+            )
+        };
+        drop(discarded);
+        self.wake.notify_all();
+    }
+}
+
 /// Фоновые задачи панели.
 #[derive(Debug, Default)]
 pub(crate) struct Jobs {
-    tx: Option<Sender<Job>>,
-    rx: Option<Receiver<Done>>,
+    #[cfg(test)]
+    fail_spawn: bool,
+    mailbox: Option<Arc<Mailbox<Job, Done, KINDS>>>,
+    failed: [Option<Done>; KINDS],
     next_id: u64,
     /// Последняя отправленная задача каждого вида.
     latest: [u64; KINDS],
@@ -204,6 +313,11 @@ impl std::fmt::Debug for Job {
 }
 
 impl Jobs {
+    #[cfg(test)]
+    fn set_spawn_failure(&mut self, fail: bool) {
+        self.fail_spawn = fail;
+    }
+
     /// Отправить задачу на снимке `capture`. Прежняя задача того же вида
     /// становится устаревшей: её результат не будет принят. Готовый
     /// результат разбудит текущий вьюпорт `ctx`.
@@ -223,6 +337,7 @@ impl Jobs {
         self.next_id += 1;
         let id = self.next_id;
         self.latest[kind] = id;
+        self.failed[kind] = None;
         self.busy[kind] = true;
         let job = Job {
             id,
@@ -230,40 +345,41 @@ impl Jobs {
             capture: capture.clone(),
             request,
         };
-        let job = match &self.tx {
-            Some(tx) => match tx.send(job) {
-                Ok(()) => {
-                    self.sent += 1;
-                    return;
-                }
-                Err(e) => e.0,
-            },
-            None => job,
-        };
-        // Первая задача или поток умер — (пере)создать.
-        let (tx, rx) = channel();
-        let (dtx, drx) = channel();
-        let ctx = ctx.clone();
-        // Счётчики — заново: задачи прежнего потока не вернутся.
-        self.finished = Arc::new(AtomicU64::new(0));
-        self.sent = 0;
-        let finished = Arc::clone(&self.finished);
-        // Поток — внутренний для учёта памяти с первого выделения:
-        // служебные блоки `std` на его запуск (в этом потоке) и всё, что он
-        // выделит сам (снимки, отчёты), — не память программы
-        // (`spawn_internal`: запуск под `quiet`, поток — `quiet_thread`).
-        let spawned = prof_core::mem::spawn_internal(
-            std::thread::Builder::new().name(THREAD_NAME.into()),
-            move || worker(&rx, &dtx, &ctx, &finished),
-        );
-        // Задачи прежнего потока (если он был) не вернутся.
-        self.busy = [false; KINDS];
-        if spawned.is_ok() && tx.send(job).is_ok() {
-            self.tx = Some(tx);
-            self.rx = Some(drx);
-            self.busy[kind] = true;
-            self.sent = 1;
+        if self.mailbox.is_none() {
+            let mailbox = Arc::new(Mailbox::new(Arc::clone(&self.finished)));
+            let worker_mailbox = Arc::clone(&mailbox);
+            let worker_ctx = ctx.clone();
+            #[cfg(test)]
+            let fail_spawn = self.fail_spawn;
+            #[cfg(not(test))]
+            let fail_spawn = false;
+            let spawned = if fail_spawn {
+                Err(std::io::Error::other("injected worker spawn failure"))
+            } else {
+                prof_core::mem::spawn_internal(
+                    std::thread::Builder::new().name(THREAD_NAME.into()),
+                    move || worker(&worker_mailbox, &worker_ctx),
+                )
+            };
+            if let Err(error) = spawned {
+                self.busy[kind] = false;
+                drop(job);
+                self.failed[kind] = Some(Done {
+                    id,
+                    generation: capture.generation(),
+                    took: Duration::ZERO,
+                    output: Output::Failed(request_kind(kind), error.to_string()),
+                });
+                ctx.request_repaint_of(viewport);
+                return;
+            }
+            self.mailbox = Some(mailbox);
         }
+        self.sent += 1;
+        self.mailbox
+            .as_ref()
+            .expect("почтовый ящик создан")
+            .submit(kind, id, job);
     }
 
     /// Отменить задачу вида: её результат (по прежним параметрам) не будет
@@ -272,6 +388,10 @@ impl Jobs {
         self.next_id += 1;
         self.latest[kind as usize] = self.next_id;
         self.busy[kind as usize] = false;
+        self.failed[kind as usize] = None;
+        if let Some(q) = &self.mailbox {
+            q.cancel(kind as usize, self.next_id);
+        }
     }
 
     /// Задача вида ещё считается.
@@ -294,33 +414,45 @@ impl Jobs {
     /// и пробуждение UI по ней уже заказано — после ещё одного кадра
     /// панель не получит запоздалого пробуждения.
     pub fn quiescent(&self) -> bool {
-        self.tx.is_none() || self.finished.load(Ordering::Acquire) >= self.sent
+        self.mailbox.is_none() || self.finished.load(Ordering::Acquire) >= self.sent
     }
 
     /// Готовые актуальные результаты (устаревшие отброшены).
     pub fn poll(&mut self, mut accept: impl FnMut(Done)) {
-        let Some(rx) = &self.rx else { return };
-        loop {
-            match rx.try_recv() {
-                Ok(done) => {
-                    let kind = done.output.kind() as usize;
-                    if done.id == self.latest[kind] {
-                        self.busy[kind] = false;
-                        accept(done);
-                    }
-                }
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => {
-                    // Поток не запустился или умер — следующая задача
-                    // создаст новый.
-                    self.tx = None;
-                    self.rx = None;
-                    self.busy = [false; KINDS];
-                    break;
-                }
+        for slot in 0..KINDS {
+            if let Some(done) = self.failed[slot].take()
+                && done.id == self.latest[slot]
+            {
+                accept(done);
+            }
+        }
+        let Some(q) = &self.mailbox else { return };
+        for slot in 0..KINDS {
+            if let Some((id, done)) = q.take(slot)
+                && id == self.latest[slot]
+            {
+                self.busy[slot] = false;
+                accept(done);
             }
         }
     }
+}
+impl Drop for Jobs {
+    fn drop(&mut self) {
+        if let Some(q) = &self.mailbox {
+            q.close();
+        }
+    }
+}
+fn request_kind(index: usize) -> Kind {
+    [
+        Kind::Insights,
+        Kind::Find,
+        Kind::Compare,
+        Kind::Locks,
+        Kind::Memory,
+        Kind::Hot,
+    ][index]
 }
 
 /// Троттлинг перезапроса по новым данным: `true` — пора считать. Иначе,
@@ -400,78 +532,144 @@ fn memory_job(cache: &mut MemoryReportCache, capture: &Capture, job: &MemoryJob)
     }
 }
 
-fn worker(rx: &Receiver<Job>, tx: &Sender<Done>, ctx: &egui::Context, finished: &AtomicU64) {
-    // Поток «тихий» с первой строки (`spawn_internal`): выделения анализа
-    // в учёт памяти программы не попадают.
-    // Досчёт отчёта по памяти между задачами (см. модуль).
+fn worker(q: &Mailbox<Job, Done, KINDS>, ctx: &egui::Context) {
     let mut mem_cache = MemoryReportCache::new();
-    while let Ok(first) = rx.recv() {
-        // Только последняя задача каждого вида.
-        let mut slots: [Option<Job>; KINDS] = std::array::from_fn(|_| None);
-        let mut put = |job: Job| {
-            let k = job.request.kind() as usize;
-            if slots[k].replace(job).is_some() {
-                // Вытеснена более новой: считать не будем.
-                finished.fetch_add(1, Ordering::Release);
+    while let Some((id, slot, job)) = q.recv() {
+        if !q.current(slot, id) {
+            q.finished.fetch_add(1, Ordering::Release);
+            continue;
+        }
+        let started = Instant::now();
+        let generation = job.capture.generation();
+        let kind = job.request.kind();
+        let viewport = job.viewport;
+        let run = std::panic::AssertUnwindSafe(|| match job.request {
+            Request::Insights(budgets) => {
+                Output::Insights(insights::run(&job.capture, &budgets, None))
             }
+            Request::Find(query) => Output::Find(find_zones(&job.capture, &query)),
+            Request::Compare(base, options) => {
+                Output::Compare(compare(&base, &job.capture, &options))
+            }
+            Request::Locks { range, by_name } => Output::Locks(prof_core::analysis::lock_report(
+                &job.capture,
+                range,
+                by_name,
+            )),
+            Request::Memory(m) => {
+                Output::Memory(Box::new(memory_job(&mut mem_cache, &job.capture, &m)))
+            }
+            Request::Hot(h) => Output::Hot(Box::new(crate::source_view::hot_job(&job.capture, &h))),
+            #[cfg(test)]
+            Request::Panic(_) => panic!("сбой анализа"),
+        });
+        let output = std::panic::catch_unwind(run).unwrap_or_else(|p| {
+            // Паника посреди досчёта могла оставить кэш в середине.
+            mem_cache.clear();
+            let msg = p
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_owned())
+                .or_else(|| p.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "panic".to_owned());
+            Output::Failed(kind, msg)
+        });
+        let done = Done {
+            id: job.id,
+            generation,
+            took: started.elapsed(),
+            output,
         };
-        put(first);
-        while let Ok(job) = rx.try_recv() {
-            put(job);
-        }
-        for job in slots.into_iter().flatten() {
-            let started = Instant::now();
-            let generation = job.capture.generation();
-            let kind = job.request.kind();
-            let viewport = job.viewport;
-            let run = std::panic::AssertUnwindSafe(|| match job.request {
-                Request::Insights(budgets) => {
-                    Output::Insights(insights::run(&job.capture, &budgets, None))
-                }
-                Request::Find(query) => Output::Find(find_zones(&job.capture, &query)),
-                Request::Compare(base, options) => {
-                    Output::Compare(compare(&base, &job.capture, &options))
-                }
-                Request::Locks { range, by_name } => Output::Locks(
-                    prof_core::analysis::lock_report(&job.capture, range, by_name),
-                ),
-                Request::Memory(m) => {
-                    Output::Memory(Box::new(memory_job(&mut mem_cache, &job.capture, &m)))
-                }
-                Request::Hot(h) => {
-                    Output::Hot(Box::new(crate::source_view::hot_job(&job.capture, &h)))
-                }
-                #[cfg(test)]
-                Request::Panic(_) => panic!("сбой анализа"),
-            });
-            let output = std::panic::catch_unwind(run).unwrap_or_else(|p| {
-                // Паника посреди досчёта могла оставить кэш в середине.
-                mem_cache.clear();
-                let msg = p
-                    .downcast_ref::<&str>()
-                    .map(|s| (*s).to_owned())
-                    .or_else(|| p.downcast_ref::<String>().cloned())
-                    .unwrap_or_else(|| "panic".to_owned());
-                Output::Failed(kind, msg)
-            });
-            let done = Done {
-                id: job.id,
-                generation,
-                took: started.elapsed(),
-                output,
-            };
-            if tx.send(done).is_err() {
-                return;
-            }
+        if q.publish(slot, id, done) {
             ctx.request_repaint_of(viewport);
-            finished.fetch_add(1, Ordering::Release);
         }
+        q.finished.fetch_add(1, Ordering::Release);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn spawn_failure_is_terminal_and_explicit_retry_starts_worker() {
+        let ctx = egui::Context::default();
+        let cap = Capture::new();
+        let mut jobs = Jobs::default();
+        jobs.set_spawn_failure(true);
+        jobs.submit(&ctx, &cap, Request::Panic(Kind::Locks));
+        assert!(!jobs.busy(Kind::Locks));
+        assert!(jobs.mailbox.is_none());
+        let mut got = Vec::new();
+        jobs.poll(|done| got.push(done));
+        assert!(matches!(
+            &got[..],
+            [Done {
+                output: Output::Failed(Kind::Locks, _),
+                ..
+            }]
+        ));
+        jobs.set_spawn_failure(false);
+        jobs.submit(
+            &ctx,
+            &cap,
+            Request::Locks {
+                range: prof_core::TimeRange::all(),
+                by_name: true,
+            },
+        );
+        assert!(matches!(
+            &wait(&mut jobs, Kind::Locks)[..],
+            [Done {
+                output: Output::Locks(_),
+                ..
+            }]
+        ));
+    }
+
+    #[test]
+    fn mailbox_replaces_pending_and_ready_before_worker_consumption() {
+        let finished = Arc::new(AtomicU64::new(0));
+        let q: Mailbox<Arc<()>, Arc<()>, 2> = Mailbox::new(Arc::clone(&finished));
+        let first = Arc::new(());
+        let pinned = Arc::downgrade(&first);
+        q.submit(0, 1, first);
+        for id in 2..=1000 {
+            q.submit(0, id, Arc::new(()));
+        }
+        assert!(
+            pinned.upgrade().is_none(),
+            "вытесненный снимок освобождён до работы потока"
+        );
+        assert_eq!(finished.load(Ordering::Acquire), 999);
+        q.submit(1, 2000, Arc::new(()));
+        let (id, slot, _) = q.recv().unwrap();
+        assert_eq!((id, slot), (1000, 0));
+        assert!(
+            !q.publish(0, 999, Arc::new(())),
+            "устаревший результат не держится"
+        );
+        let old_result = Arc::new(());
+        let old_pin = Arc::downgrade(&old_result);
+        assert!(q.publish(0, id, old_result));
+        q.submit(0, 1001, Arc::new(()));
+        assert!(old_pin.upgrade().is_none());
+        let (id, slot, _) = q.recv().unwrap();
+        assert_eq!((id, slot), (2000, 1), "горячий слот не вытесняет другие");
+        q.close();
+        assert!(q.recv().is_none());
+    }
+
+    #[test]
+    fn mailbox_cancel_releases_pending_and_rejects_running_result() {
+        let q: Mailbox<Arc<()>, (), 1> = Mailbox::new(Arc::new(AtomicU64::new(0)));
+        let payload = Arc::new(());
+        let pin = Arc::downgrade(&payload);
+        q.submit(0, 1, payload);
+        q.cancel(0, 2);
+        assert!(pin.upgrade().is_none());
+        assert!(!q.publish(0, 1, ()));
+        assert!(q.take(0).is_none());
+        q.close();
+    }
 
     fn wait(jobs: &mut Jobs, kind: Kind) -> Vec<Done> {
         let deadline = Instant::now() + Duration::from_secs(10);

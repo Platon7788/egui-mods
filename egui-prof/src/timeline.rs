@@ -520,7 +520,11 @@ pub(crate) fn show(
         painter.text(
             body.center(),
             Align2::CENTER_CENTER,
-            theme.strings.empty.as_ref(),
+            if cfg.live {
+                theme.strings.empty.as_ref()
+            } else {
+                theme.strings.empty_snapshot.as_ref()
+            },
             theme.font_ui.clone(),
             theme.text_weak,
         );
@@ -1549,10 +1553,9 @@ fn draw_messages(c: &Ctx<'_>, lane: &Lane, header: Rect, mesh: &mut Mesh, st: &m
             && p.y >= header.top()
             && p.y <= header.bottom()
         {
-            st.hover = Some(Hit::Message {
-                thread: lane.thread_id(),
-                index: i,
-            });
+            st.hover = lane
+                .message_ref(i)
+                .map(|reference| Hit::Message { reference });
         }
         // LOD: следующий маркер — не ближе 3 px.
         let t_next = c.xf.t(x + 3.0);
@@ -1873,8 +1876,8 @@ fn draw_zone(
     }
     let rect = Rect::from_min_max(pos2(rx0, y0), pos2(rx1, y1));
     let end_ns = z.end_or(c.now);
-    let info = st.loc(z.location);
     let dimmed = !st.search_lower.is_empty() && !st.matches(z.location);
+    let info = st.loc(cap, c.theme, z.location);
     let (fill, ink) = match info {
         Some(LocInfo {
             color,
@@ -3207,15 +3210,23 @@ fn tooltip(ui: &mut Ui, cap: &Capture, theme: &ProfTheme, st: &ProfState) {
             count,
             ..
         }) => lock_wait_tooltip(ui, cap, theme, st, thread, key, start_ns, count),
-        Some(Hit::Message { thread, index }) => {
-            let Some(lane) = cap.lane(thread) else { return };
-            let Some(m) = lane.messages().get(index) else {
+        Some(Hit::Message { reference }) => {
+            let Some((lane, m)) = cap.find_message_ref(reference) else {
+                ui.label(theme.strings.message_expired.as_ref());
                 return;
             };
             write_timestamp(&mut s, m.time_ns.saturating_sub(cap.start_ns()));
             let _ = write!(s, " · {:?} · {}", m.level, lane.name());
             ui.label(RichText::new(s.as_str()).color(theme.level_color(m.level)));
-            ui.label(lane.message_text(m));
+            let text = lane.message_text(m);
+            if !text.is_empty() {
+                ui.label(text);
+            }
+            if let Some(hint) =
+                crate::messages::text_display_hint(lane.message_text_status(m), text, theme)
+            {
+                ui.label(RichText::new(hint).color(theme.text_weak));
+            }
             stack_tooltip_line(ui, cap, theme, st, m.callstack);
         }
         Some(Hit::Memory { row, t }) => {
@@ -3444,6 +3455,15 @@ fn zone_tooltip(
     if let Some(arg) = lane.arg(z) {
         ui.label(RichText::new(format!("{}: {arg}", theme.strings.arg)).color(theme.text_weak));
     }
+    if let Some(status) = lane.arg_status(z) {
+        if let Some(hint) =
+            crate::messages::text_display_hint(status, lane.arg(z).unwrap_or(""), theme)
+        {
+            ui.label(RichText::new(hint).color(theme.text_weak));
+        }
+    } else {
+        ui.label(RichText::new(theme.strings.arg_absent.as_ref()).color(theme.text_weak));
+    }
     if let Some(l) = loc {
         let fun = if l.function != l.name {
             l.function.as_ref()
@@ -3559,7 +3579,12 @@ fn context_menu(
                     (CallsiteState::On, &theme.strings.callsite_on),
                 ];
                 for (target, label) in items {
-                    if target != state && ui.button(label.as_ref()).clicked() {
+                    if target != state
+                        && ui
+                            .button(label.as_ref())
+                            .on_hover_text(theme.strings.callsite_control_persistence.as_ref())
+                            .clicked()
+                    {
                         ev.callsite_state = Some((z.location, target));
                         ui.close();
                     }
@@ -3577,15 +3602,11 @@ fn context_menu(
             ui.separator();
             lane_menu(ui, theme, st, thread);
         }
-        Some(Hit::Message { thread, index }) => {
-            let m = cap
-                .lane(thread)
-                .and_then(|l| l.messages().get(index).copied());
-            if let Some(m) = m {
-                let subject = StackSubject::Message {
-                    thread_id: thread,
-                    time_ns: m.time_ns,
-                };
+        Some(Hit::Message { reference }) => {
+            let thread = reference.thread_id();
+            if let Some((_, m)) = cap.find_message_ref(reference) {
+                let m = *m;
+                let subject = StackSubject::MessageInstance(reference);
                 if m.callstack != prof_core::CallstackId::NONE
                     && ui.button(theme.strings.stack_of_message.as_ref()).clicked()
                 {
@@ -3607,6 +3628,9 @@ fn context_menu(
                 if has_stacks(cap) {
                     ui.separator();
                 }
+            }
+            if cap.find_message_ref(reference).is_none() {
+                ui.label(theme.strings.message_expired.as_ref());
             }
             lane_menu(ui, theme, st, thread);
         }
@@ -3842,4 +3866,63 @@ pub(crate) fn source_link(cap: &Capture, location: LocationId) -> Option<SourceL
         line: l.line,
         function: l.function.clone(),
     })
+}
+
+#[cfg(test)]
+mod message_identity_tests {
+    use super::*;
+    use egui_test_rig::{Rig, ev};
+
+    #[test]
+    fn open_message_menu_keeps_original_instance_across_retention() {
+        let mut cap = Capture::new();
+        let mut writer = prof_core::format::BlockWriter::new();
+        writer.begin(Vec::new(), 1, 0, 0);
+        for (tick, text, stack) in [(10, "first", 1), (20, "second", 2), (30, "third", 3)] {
+            writer.message_stacked(
+                tick,
+                prof_core::Level::Info,
+                None,
+                prof_core::LocationId::NONE,
+                text,
+                stack,
+            );
+        }
+        cap.ingest_block(&writer.finish());
+        let reference = cap.lane(1).unwrap().message_ref(1).unwrap();
+        let mut st = ProfState::new();
+        st.menu_target = Some(Hit::Message { reference });
+        // Меню уже открыто: второй экземпляр сдвинулся с index1 на index0.
+        cap.retain_since(15);
+        assert_eq!(cap.lane(1).unwrap().message_ref(0), Some(reference));
+        let rig = Rig::new([700.0, 400.0]);
+        let cfg = ProfConfig::default();
+        let theme = ProfTheme::dark().english();
+        let draw = |events, cap: &Capture, st: &mut ProfState| {
+            rig.frame_dt(0.0, events, |ui| {
+                let mut events = ProfEvents::default();
+                context_menu(ui, cap, &cfg, &theme, st, &mut events);
+            })
+        };
+        drop(draw(vec![], &cap, &mut st));
+        let out = draw(vec![], &cap, &mut st);
+        let hit = out
+            .find_text(theme.strings.stack_of_message.as_ref())
+            .unwrap();
+        let at = hit.pos + hit.galley.size() / 2.0;
+        drop(draw(ev::click(at, egui::Modifiers::NONE), &cap, &mut st));
+        assert_eq!(
+            st.stack_subject(),
+            Some(StackSubject::MessageInstance(reference))
+        );
+        cap.retain_since(25);
+        let out = draw(vec![], &cap, &mut st);
+        assert!(out.has_text(theme.strings.message_expired.as_ref()));
+        assert!(!out.has_text(theme.strings.stack_of_message.as_ref()));
+        assert_eq!(
+            st.stack_subject(),
+            Some(StackSubject::MessageInstance(reference)),
+            "истёкшее меню не открывает третий экземпляр"
+        );
+    }
 }

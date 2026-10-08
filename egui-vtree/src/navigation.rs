@@ -3,7 +3,7 @@ use crate::arena::{NodeId, TreeArena, TreeNodeCtx};
 use crate::state::{EditOrigin, FlatRow, TreeState};
 use crate::widget::{TreeConfig, TreeEvents, set_expanded};
 use egui::{Key, Ui};
-use egui_vtable::{CellKind, Selection, paint};
+use egui_vtable::{CellKind, ColumnDef, Selection, paint};
 
 // ─── Выделение / клавиатура ──────────────────────────────────────────
 
@@ -122,6 +122,7 @@ pub(crate) fn handle_keys<C: ?Sized, T: TreeNodeCtx<C>>(
     arena: &mut TreeArena<T>,
     ctx: &C,
     vis_cols: &[usize],
+    cols: &[ColumnDef],
     cfg: &TreeConfig,
     state: &mut TreeState,
     flat: &[FlatRow],
@@ -222,6 +223,11 @@ pub(crate) fn handle_keys<C: ?Sized, T: TreeNodeCtx<C>>(
                 );
             }
         }
+    }
+    // Раскрытие выше могло сделать принятый prepared flat устаревшим.
+    // Другие команды этого же кадра не используют прежнюю интерпретацию.
+    if !state.prepared_actions_ready(arena, cols) {
+        return;
     }
     if ui.input(|i| i.key_pressed(Key::Enter))
         && let Some(cur) = state.cursor

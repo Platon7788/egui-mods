@@ -131,7 +131,7 @@ fn stats_row_of_a_sampled_callsite_is_marked() {
     st.set_view(ProfView::Stats);
     fit(&mut st, cap);
     let _ = frame(&rig, vec![], cap, &cfg, &mut st);
-    let (out, _) = frame(&rig, vec![], cap, &cfg, &mut st);
+    let out = common::settle(&rig, cap, &cfg, &mut st);
     let texts = out.texts();
     assert!(
         texts.iter().any(|t| t == "stats.sampled · выборка 1/4"),

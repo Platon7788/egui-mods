@@ -9,6 +9,65 @@ painting code is literally shared (`egui_vtable::paint` / `layout`), not
 copied. Only the first visible column is different: it holds a
 depth-based indent and an expand/collapse triangle.
 
+## Optional prepared visibility
+
+For large trees, opt in with `TreeState::set_prepared_visibility(true)`.
+Create `TreeArena::prepared_snapshot()` once in a worker when topology or data
+changes, then reuse the returned `PreparedTree` (an immutable Arc). Snapshot
+creation clones nodes, child lists and user data: it costs O(N) and is not a
+per-frame operation. Expansion changes have a separate revision and do not
+invalidate this topology snapshot.
+
+`state.flat_request(&arena, &columns, source_revision, context_revision)` binds
+the arena using the widget's identity policy before capturing controls. It
+preserves interrupted editor drafts, normalizes invalid sort columns and
+captures immutable mask/expansion/collapse handles. Flag snapshots are O(1);
+editing a shared flag copies one 256-slot generation-aware page and a page
+pointer root. Root copying costs O(slot_count / 256), not O(number of collapsed
+nodes). Filter strings are cached as Arc only when set_filter changes their contents;
+request capture and steady freshness checks allocate no new filter string. Clearing the final flag owner can
+release pages; it is not an unconditional constant-time operation.
+These cheap request costs apply after binding the same arena. A cold arena
+rebind clears prior selection/editor state and can cost O(selected nodes or
+draft bytes). Existing dead-selection/collapse pruning after topology changes
+can scan retained state; measure the complete widget frame separately. The
+100k collapse-control pilot is not a 100k-selected-nodes promise.
+
+In a worker, call `snapshot.prepare_flat(&request, &immutable_context, current)`.
+It runs the same iterative DFS and stable sibling sorting as the synchronous
+path. Cancellation is checked between nodes/phases and around sibling sorts;
+one `sort_by` is not preemptible. A stale snapshot and cancellation are explicit
+errors. User comparators retain their existing total-order contract.
+
+On the UI thread, `adopt_prepared_flat` accepts only an exact match of arena
+identity, topology/data/expansion, filter, mask Arc identity, sort/external-sort,
+filtered-collapse, explicit view invalidation and caller source/context revisions.
+It swaps the complete cache and returns `RetiredFlat` for bounded off-UI
+retirement. Rejection returns the incoming `PreparedFlat` owner, also for
+retirement. Do not silently drop either large owner in an interactive frame.
+Selection, scrolling and editor state remain intact for the same arena.
+
+While waiting, the opt-in widget renders its last accepted rows and performs no
+synchronous visibility rebuild, including when a filter is cleared. The caller
+must indicate pending/stale results (`prepared_flat_is_current` checks this).
+When generic controls differ from the accepted result, row selection, collapse,
+editing, keyboard commands, copy and row drag/drop are blocked; paint and safe
+scrolling remain available. Header sort and triangle/keyboard expansion changes are checked in the same
+frame; later keyboard/copy commands cannot reinterpret the accepted rows.
+Call `set_prepared_interactions_ready(false)` while external source/context or a
+not-yet-applied mask/query is pending: generic code cannot observe those external
+changes. Set it back to true only for the accepted interpretation. This guard
+has no effect on the default synchronous path.
+A replacement arena renders no old rows until its result is accepted. The
+default synchronous API remains available as the simple correctness oracle.
+
+Caller revisions must be exact monotonic keys in their own source namespace,
+not lossy hashes or pointer addresses. User data and context, including interior
+mutability, must remain immutable for a task; bump the relevant data/context
+revision before publishing changes. Rebuild masks after slot reuse/topology
+changes: a bare `Arc<[bool]>` is an existing caller-owned slot mask, not an
+independently validated generational model.
+
 ## Joint architecture audit
 
 The [2026-10-07 audit](../egui-vtable/docs/AUDIT-2026-10-07.md) covers the

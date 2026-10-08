@@ -152,11 +152,30 @@ fn search_controls(
         }
     }
     if let Some(forward) = step
+        && !st.search_mask_pending()
         && crate::search_nav::step(cap, st, ev, forward).is_some()
     {
         ev.window_changed = Some(st.window_target());
     }
     crate::search_nav::sync_counter(ui.ctx(), cap, st);
+    if st.search_pending() {
+        ui.label(RichText::new(theme.strings.computing.as_ref()).color(theme.text_weak));
+    }
+    if let Some(error) = st.search_error() {
+        ui.label(
+            RichText::new(format!("{}: {error}", theme.strings.job_failed)).color(theme.msg_error),
+        );
+    }
+    if st.search_mask_pending() || st.search_error().is_some() {
+        let mut preview: String = st.applied_search().chars().take(512).collect();
+        if preview.len() < st.applied_search().len() {
+            preview.push('…');
+        }
+        ui.label(
+            RichText::new(format!("{}: {preview:?}", theme.strings.search_applied))
+                .color(theme.text_weak),
+        );
+    }
     if let Some((k, total)) = st.search_counter() {
         let text = if total == 0 {
             theme.strings.search_none.to_string()
@@ -358,69 +377,7 @@ pub(crate) fn show(
                 }
             }
         }
-        if ui.button(theme.strings.fit.as_ref()).clicked() && !cap.is_empty() {
-            st.fit(cap.start_ns(), cap.end_ns(), 0.0, cfg);
-            ev.window_changed = Some(st.window_target());
-        }
-        camera_controls(ui, cap, cfg, theme, st, ev);
-        ui.separator();
-        // Ctrl+F над панелью — фокус в поиск (строка выделяется целиком).
-        let search_id = id.with("search");
-        let over_panel = ui
-            .ctx()
-            .pointer_hover_pos()
-            .is_some_and(|p| ui.clip_rect().contains(p));
-        let ctrl_f =
-            over_panel && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F));
-        let r = ui.add(
-            TextEdit::singleline(&mut st.search)
-                .id(search_id)
-                .hint_text(theme.strings.search_hint.to_string())
-                .desired_width(170.0),
-        );
-        if ctrl_f {
-            r.request_focus();
-            if let Some(mut te) = egui::TextEdit::load_state(ui.ctx(), search_id) {
-                let all = egui::text::CCursorRange::two(
-                    egui::text::CCursor::new(0),
-                    egui::text::CCursor::new(st.search.chars().count()),
-                );
-                te.cursor.set_char_range(Some(all));
-                te.store(ui.ctx(), search_id);
-            }
-        }
-        st.search_rect = r.rect;
-        if r.changed() {
-            // Маска — сразу, до таймлайна этого кадра (и на паузе тоже).
-            st.search_dirty = true;
-            st.update_mask();
-            ui.ctx().request_repaint();
-        }
-        search_controls(ui, &r, cap, theme, st, ev);
-        if cap.frame_sets().len() > 1 {
-            let current = st
-                .frames_of(cap)
-                .and_then(|f| cap.location(f.location()))
-                .map_or("—", |l| l.name.as_ref());
-            egui::ComboBox::from_id_salt(id.with("frame-set"))
-                .selected_text(format!("{}: {current}", theme.strings.frame_set))
-                .show_ui(ui, |ui| {
-                    for fs in cap.frame_sets() {
-                        let name = cap.location(fs.location()).map_or("?", |l| l.name.as_ref());
-                        if ui
-                            .selectable_label(st.frame_set == Some(fs.location()), name)
-                            .clicked()
-                        {
-                            st.frame_set = Some(fs.location());
-                            st.frames.invalidate();
-                        }
-                    }
-                });
-        }
-        ui.menu_button(theme.strings.threads.as_ref(), |ui| {
-            threads_menu(ui, cap, theme, st)
-        });
-        flags_menu(ui, cap, cfg, theme, st, ev);
+        navigation(ui, id, cap, cfg, theme, st, ev, false);
         ui.separator();
         if ui.button(theme.strings.save.as_ref()).clicked() {
             ev.save_requested = true;
@@ -438,11 +395,12 @@ pub(crate) fn show(
         ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
             // Набор строк — по адресу одной из них: смена языка (другой
             // набор) пересобирает сводку.
-            let key = (
+            let key = Some((
                 cap.generation(),
                 cap.lanes().len(),
                 theme.strings.zones.as_ptr() as usize,
-            );
+                cap.integrity(),
+            ));
             if st.info_key != key {
                 st.info_key = key;
                 st.info.clear();
@@ -457,6 +415,14 @@ pub(crate) fn show(
                 let dropped = cap.integrity().dropped_events;
                 if dropped > 0 {
                     let _ = write!(st.info, " · {} {dropped}", theme.strings.dropped);
+                }
+                let text_losses = cap.integrity().text_storage_losses;
+                if text_losses > 0 {
+                    let _ = write!(
+                        st.info,
+                        " · {} {text_losses}",
+                        theme.strings.text_storage_losses
+                    );
                 }
                 let (restricted, filtered) = recording::summary(cap);
                 st.info_restricted = restricted > 0 || filtered > 0;
@@ -475,8 +441,18 @@ pub(crate) fn show(
             if st.detached {
                 ui.label(RichText::new(theme.strings.panel_hidden.as_ref()).color(theme.msg_warn));
             }
-            if st.info_restricted {
-                info.on_hover_ui(|ui| recording::summary_tooltip(ui, theme, cap));
+            if st.info_restricted || cap.integrity().text_storage_losses > 0 {
+                info.on_hover_ui(|ui| {
+                    if st.info_restricted {
+                        recording::summary_tooltip(ui, theme, cap);
+                    }
+                    if cap.integrity().text_storage_losses > 0 {
+                        ui.label(
+                            RichText::new(theme.strings.text_storage_losses_hint.as_ref())
+                                .color(theme.msg_warn),
+                        );
+                    }
+                });
             }
             if let Some(loc) = st.selected_location.and_then(|l| cap.location(l)) {
                 ui.label(
@@ -486,4 +462,82 @@ pub(crate) fn show(
             }
         });
     });
+}
+
+/// Общие инструменты навигации без управления источником.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn navigation(
+    ui: &mut Ui,
+    id: Id,
+    cap: &Capture,
+    cfg: &ProfConfig,
+    theme: &ProfTheme,
+    st: &mut ProfState,
+    ev: &mut ProfEvents,
+    focus_search: bool,
+) {
+    if ui.button(theme.strings.fit.as_ref()).clicked() && !cap.is_empty() {
+        st.fit(cap.start_ns(), cap.end_ns(), 0.0, cfg);
+        ev.window_changed = Some(st.window_target());
+    }
+    camera_controls(ui, cap, cfg, theme, st, ev);
+    ui.separator();
+    // Ctrl+F над панелью — фокус в поиск (строка выделяется целиком).
+    let search_id = id.with("search");
+    let over_panel = ui
+        .ctx()
+        .pointer_hover_pos()
+        .is_some_and(|p| ui.clip_rect().contains(p));
+    let ctrl_f = focus_search
+        || (over_panel && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F)));
+    let r = ui.add(
+        TextEdit::singleline(&mut st.search)
+            .id(search_id)
+            .hint_text(theme.strings.search_hint.to_string())
+            .desired_width(170.0),
+    );
+    if ctrl_f {
+        r.request_focus();
+        if let Some(mut te) = egui::TextEdit::load_state(ui.ctx(), search_id) {
+            let all = egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(st.search.chars().count()),
+            );
+            te.cursor.set_char_range(Some(all));
+            te.store(ui.ctx(), search_id);
+        }
+    }
+    st.search_rect = r.rect;
+    if r.changed() {
+        // Маска — сразу, до таймлайна этого кадра (и на паузе тоже).
+        st.search_dirty = true;
+        st.update_mask();
+        st.prepare_search_mask(ui.ctx(), cap);
+        ui.ctx().request_repaint();
+    }
+    search_controls(ui, &r, cap, theme, st, ev);
+    if cap.frame_sets().len() > 1 {
+        let current = st
+            .frames_of(cap)
+            .and_then(|f| cap.location(f.location()))
+            .map_or("—", |l| l.name.as_ref());
+        egui::ComboBox::from_id_salt(id.with("frame-set"))
+            .selected_text(format!("{}: {current}", theme.strings.frame_set))
+            .show_ui(ui, |ui| {
+                for fs in cap.frame_sets() {
+                    let name = cap.location(fs.location()).map_or("?", |l| l.name.as_ref());
+                    if ui
+                        .selectable_label(st.frame_set == Some(fs.location()), name)
+                        .clicked()
+                    {
+                        st.frame_set = Some(fs.location());
+                        st.frames.invalidate();
+                    }
+                }
+            });
+    }
+    ui.menu_button(theme.strings.threads.as_ref(), |ui| {
+        threads_menu(ui, cap, theme, st)
+    });
+    flags_menu(ui, cap, cfg, theme, st, ev);
 }

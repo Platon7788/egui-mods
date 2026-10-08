@@ -1,5 +1,38 @@
 # Что дальше (передача работы, 26.09.2026)
 
+## Системный аудит профайлера и предложение UI (2026-10-08)
+
+Пользователь просит переорганизовать непонятный UI после полного аудита.
+Проверены egui-prof/prof-viewer и связанные prof-*. Пользователь выбрал C;
+реализация проверена и сохраняется в изолированной ветке `feat/prof-investigation-c` в
+`E:/egui-prof-c-worktrees/{egui-custom-mods,useful-lib}`. Исходные каталоги D:
+и их `master` не обновляются: от них зависит периодическая сборка приложения.
+Замечания и исходные оценки —
+[системный отчёт](../egui-prof/docs/SYSTEM-AUDIT-2026-10-08.md).
+Варианты/миграция — [предложение](../egui-prof/docs/UI-PROPOSAL-2026-10-08.md),
+для просмотра — [четыре HTML-варианта и сравнение](../egui-prof/docs/ui-variants-2026-10-08.html).
+Архитектура, проверки и ограничения реализации —
+[implementation C](../egui-prof/docs/IMPLEMENTATION-C-2026-10-08.md).
+Обязательный полный `bash scripts/check.sh` завершён exit 0: all 2078 pass /
+33 ignored, default 1985 / 32, no-default 1979 / 32; failures 0. Прошли fmt,
+три strict Clippy, rustdoc, theme feature matrix и window persistence.
+Production viewer пересобран: пять EN/RU native сценариев завершились exit 0,
+все PNG просмотрены; [снимки и ограничения](../egui-prof/docs/IMPLEMENTATION-C-2026-10-08.md).
+Логи сохранены в `E:/egui-prof-c-full-check-final.log` и `E:/egui-prof-c-qa/`.
+
+Открытые границы: metadata COW/последние pending owners, общий RSS и весь UI
+frame не имеют жёсткого cap; большие Unicode inputs сохраняют измеренные
+хвосты. CLI auto-hot Source может сохранить шаг Scope при корректном expert
+Source (ограниченный P2). Полные PDB/live SHM/IME/DPI/multi-viewport acceptance
+нужны отдельно. Исторические audit-оценки не являются обещанием «10/10».
+
+Два scoped коммита сохраняют работу только в E:; `D: egui master c8c939d` и
+`D: useful-lib master 001dbaf` остаются без изменений. После проверки ветки
+пользователь решает, когда переносить её в основные каталоги; автоматически
+сливать, push, архивировать change или менять потребителей нельзя.
+Исторические указания о неслитых prof-alloc/prof-symbols ниже устарели:
+они уже присутствуют в текущем master; не начинать повторное слияние по ним.
+
 ## Общая модернизация виджетов (2026-10-08)
 
 Отчёт: [`AUDIT-2026-10-07.md`](../egui-dock-lite/docs/AUDIT-2026-10-07.md).

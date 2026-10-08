@@ -232,7 +232,9 @@ pub fn virtual_tree_with<C: ?Sized, T: TreeNodeCtx<C>>(
     let row_h = sanitize_row_h(cfg.row_h);
     state.scroll_row = finite_or(state.scroll_row, 0.0);
     prune_dead(arena, state, &mut events);
-    validate_editor(arena, ctx, cols, cfg, state);
+    if state.prepared_actions_ready(arena, cols) {
+        validate_editor(arena, ctx, cols, cfg, state);
+    }
     if state.edit_draft.is_some() && !state.edit_draft_reported {
         events.cell_edit_interrupted = state.edit_draft.clone();
         state.edit_draft_reported = true;
@@ -257,13 +259,14 @@ pub fn virtual_tree_with<C: ?Sized, T: TreeNodeCtx<C>>(
     // Плоский кэш: пересборка только на смену ключа; на кадр строки
     // вынимаются (`take`, не `clone`) и возвращаются в конце.
     state.ensure_flat(arena, ctx, cols);
+    let renderable = state.prepared_rows_renderable(arena);
     let flat = std::mem::take(&mut state.flat.rows);
     state.flat.taken = true;
     draw_tree(
         ui,
         id,
         outer_rect,
-        &flat,
+        if renderable { &flat } else { &[] },
         arena,
         ctx,
         cols,
@@ -290,7 +293,7 @@ fn prune_dead<T>(arena: &TreeArena<T>, state: &mut TreeState, events: &mut TreeE
     if state.bind_instance(arena.instance_id()) && had_selection && state.selection.is_empty() {
         events.selection_changed = true;
     }
-    let key = (arena.instance_id(), arena.version());
+    let key = (arena.instance_id(), arena.topology_version());
     if state.pruned_for != Some(key) {
         let before = state.selection.len();
         state.selection.retain(|id| arena.contains(*id));
@@ -502,6 +505,19 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
         }
     }
 
+    // Header мог изменить sort в этом же кадре: повторно проверяем перед действиями.
+    let actions = state.prepared_actions_ready(arena, cols);
+    let mut guarded_cfg = *cfg;
+    if !actions {
+        guarded_cfg.text_editable = false;
+        guarded_cfg.keyboard_nav = false;
+        guarded_cfg.copy_to_clipboard = false;
+        guarded_cfg.double_click_toggles = false;
+        guarded_cfg.drag_rows = false;
+        guarded_cfg.accept_drops = false;
+        guarded_cfg.selection = Selection::None;
+    }
+    let cfg = &guarded_cfg;
     state.edit_drawn = false;
     let accessibility = ui.ctx().accesskit_node_builder(id, |_| {}).is_some();
     let body_clip = body_rect.intersect(ui.clip_rect());
@@ -523,13 +539,15 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
         paint::with_clip_rect(body_ui.as_mut().unwrap_or(ui), body_clip, |ui| {
             draw_body(
                 ui, id, &painter, body_rect, flat, arena, ctx, &vis_cols, &col_xs, cols, cfg,
-                theme, state, row_h, range, scroll_y, origin, outer_rect, radius, events,
+                theme, state, row_h, range, scroll_y, origin, outer_rect, radius, actions, events,
             )
         });
     if let Some(nid) = toggled {
         set_expanded(arena, state, filtering, flat, nid, None, events);
     }
-    finish_undrawn_editor(flat, arena, cols, state, range, events);
+    if actions {
+        finish_undrawn_editor(flat, arena, cols, state, range, events);
+    }
     if let Some(node) = drag_from {
         start_node_drag(ui, id, flat, arena, ctx, state, node);
         events.drag_started = Some(node);
@@ -616,12 +634,13 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
         );
     }
 
-    if has_focus && n > 0 && cfg.keyboard_nav {
+    if has_focus && n > 0 && cfg.keyboard_nav && state.prepared_actions_ready(arena, cols) {
         crate::navigation::handle_keys(
             ui,
             arena,
             ctx,
             &vis_cols,
+            cols,
             cfg,
             state,
             flat,
@@ -632,7 +651,11 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
         );
     }
     // Ctrl+A / Ctrl+C — независимо от `keyboard_nav` (как в vtable).
-    if has_focus && state.editing.is_none() && ui.memory(|m| m.has_focus(id)) {
+    if state.prepared_actions_ready(arena, cols)
+        && has_focus
+        && state.editing.is_none()
+        && ui.memory(|m| m.has_focus(id))
+    {
         let command = ui.input(|i| !i.modifiers.alt && (i.modifiers.command || i.modifiers.ctrl));
         if cfg.selection == Selection::Multi && command && ui.input(|i| i.key_pressed(Key::A)) {
             let changed = state.selection.len() != flat.len()
@@ -716,6 +739,7 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
     origin: usize,
     outer_rect: Rect,
     radius: f32,
+    actions: bool,
     events: &mut TreeEvents,
 ) -> (Option<NodeId>, Option<NodeId>) {
     let mut drag_from = None;
@@ -785,8 +809,16 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
             body_painter.rect_filled(row_rect, CornerRadius::ZERO, theme.selection);
         }
 
-        let row_resp = ui.interact(row_rect, id.with(("row", key)), Sense::click_and_drag());
-        if row_resp.clicked() {
+        let row_resp = ui.interact(
+            row_rect,
+            id.with(("row", key)),
+            if actions {
+                Sense::click_and_drag()
+            } else {
+                Sense::hover()
+            },
+        );
+        if actions && row_resp.clicked() {
             crate::navigation::handle_click(
                 arena,
                 state,
@@ -807,7 +839,7 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
         {
             drag_from = Some(row.node);
         }
-        if row_resp.double_clicked() {
+        if actions && row_resp.double_clicked() {
             events.double_clicked = Some(row.node);
             if cfg.text_editable
                 && state.editing.is_none()
@@ -837,7 +869,8 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
                 toggled = Some(row.node);
             }
         }
-        if row_resp.secondary_clicked()
+        if actions
+            && row_resp.secondary_clicked()
             && let Some(p) = row_resp.interact_pointer_pos()
         {
             events.context = Some((row.node, p));
@@ -879,11 +912,19 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
                     let tri_rect = Rect::from_center_size(tri_center, Vec2::splat(TRIANGLE_W))
                         .intersect(cell_rect)
                         .intersect(body_rect);
-                    let tri_resp = ui.interact(tri_rect, id.with(("tri", key)), Sense::click());
+                    let tri_resp = ui.interact(
+                        tri_rect,
+                        id.with(("tri", key)),
+                        if actions {
+                            Sense::click()
+                        } else {
+                            Sense::hover()
+                        },
+                    );
                     tri_resp.widget_info(|| {
                         egui::WidgetInfo::labeled(
                             egui::WidgetType::Button,
-                            ui.is_enabled(),
+                            ui.is_enabled() && actions,
                             if row.expanded { "Collapse" } else { "Expand" },
                         )
                     });
@@ -898,7 +939,7 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
                         row.expanded,
                         color,
                     );
-                    if tri_resp.clicked() {
+                    if actions && tri_resp.clicked() {
                         toggled = Some(row.node);
                     }
                 }
@@ -926,7 +967,7 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
                 &theme.font_ui
             };
             let kind = data.cell_kind(ctx, c);
-            if matches!(kind, CellKind::Text) && state.editing == Some((row.node, c)) {
+            if actions && matches!(kind, CellKind::Text) && state.editing == Some((row.node, c)) {
                 if slot == 0 {
                     let label = state
                         .edit_origin
@@ -1035,10 +1076,10 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
                 &cell_spans,
                 !custom_tooltip,
             );
-            if hit.toggled {
+            if actions && hit.toggled {
                 events.checkbox_toggled = Some((row.node, c));
             }
-            if hit.clicked {
+            if actions && hit.clicked {
                 events.cell_clicked = Some((row.node, c));
             }
         }
