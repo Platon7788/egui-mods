@@ -1,5 +1,18 @@
 # Что дальше (передача работы, 26.09.2026)
 
+## Общая модернизация виджетов (2026-10-08)
+
+Отчёт: [`AUDIT-2026-10-07.md`](../egui-dock-lite/docs/AUDIT-2026-10-07.md).
+Исходная оценка dock 7/10 относится к состоянию до исправлений.
+Dock D01–D12 реализованы: ownership/focus/release, save-сигналы, Z-order,
+callback-free transfer, cleanup, bounds и компактное дерево.
+Результаты и API — [dock modernization](../egui-dock-lite/docs/MODERNIZATION-2026-10-08.md).
+В этой же работе проверены и усилены Graph, Modal, Host, Core, Tabs,
+Theme и Hex: числовые границы, принадлежность ввода, lifecycle и расходы.
+Полный gate, все examples, парные CPU-пробы и независимое ревью прошли.
+Итог, API и ограничения: [общий отчёт](WIDGET-QUALITY-2026-10-08.md).
+Native DPI/IME/touch/screen-reader/multi-viewport QA остаётся отдельной проверкой.
+
 ## Обновление стека (2026-10-06)
 
 Rust 1.99.0 закреплён в `rust-toolchain.toml`; MSRV — 1.99.

@@ -1,0 +1,13 @@
+тесты (все фичи) passed/failed/ignored= (1989, 0, 28)
+тесты (фичи по умолчанию) passed/failed/ignored= (1896, 0, 27)
+тесты (без фич по умолчанию) passed/failed/ignored= (1890, 0, 27)
+FAILURES= 0
+fmt: PASS
+clippy all/default/no-default -D warnings: PASS
+rustdoc -D warnings: PASS
+ThemeKit isolated feature matrix: PASS
+Window persistence and serde+persistence: PASS
+cargo build --workspace --examples: PASS
+E823FF70DBC8157689721B079B3BF3DD6884C8DC9913601A0F91B43CBEEF2A43 final-full-check.log
+E2B6055CB7538C62DF61552B5607D33D205DA650E31B8DC220F0A64DD571C6FF final-examples.log
+cargo clean: PASS; 20442 files / 28.8GiB removed; target restored as empty ordinary D: directory
