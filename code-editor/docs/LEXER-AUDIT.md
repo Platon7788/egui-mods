@@ -8,6 +8,13 @@
 
 ## Исправлено
 
+- Windows CRLF QA: завершающий CR мешал YAML scalar header/blank line,
+  Markdown closing fence/thematic break и INI continuation/keyword. В этих
+  трёх definitions используется borrowed lexical view без одного trailing CR;
+  byte offsets остаются прежними, а исходный документ/LayoutJob сохраняют CR.
+  Парные LF/CRLF последовательности проверяют одинаковые tokens/carry;
+  headless editor test проверяет exact bytes, clean state и invalid_tokens=0.
+
 - Rust: `#[doc = "]"]` раньше закрывал attribute внутри строки, а остаток
   переводил весь последующий код в `Str`. Scanner теперь пропускает строковые,
   raw/byte/C-string и символьные литералы, а также вложенные комментарии.

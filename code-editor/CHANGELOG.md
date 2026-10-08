@@ -2,6 +2,10 @@
 
 ## Не выпущено
 
+- CRLF lexical QA: YAML scalar headers/blank lines, Markdown closing fences
+  и INI continuation/keyword получают такой же разбор, как LF; исходные байты
+  документа сохранены. Добавлены парный LF oracle и headless UI regression.
+
 - HEX auto-space: локальное форматирование затронутой nibble-последовательности,
   отображение курсора, сохранение нечётного хвоста и ручных границ;
   Delete/Paste/IME/undo/programmatic edit не переформатируют данные.

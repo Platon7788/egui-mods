@@ -18,6 +18,8 @@ impl SyntaxDefinition for MarkdownLang {
     }
 
     fn tokenize_line(&self, line: &str, state: LineState) -> (Vec<Token>, LineState) {
+        // Лексический view без CR из CRLF; offsets и исходный документ не меняются.
+        let line = line.strip_suffix('\r').unwrap_or(line);
         match state {
             LineState::Fenced { fence, count } => tokenize_fenced(line, fence, count),
             _ => tokenize_normal(line),

@@ -40,6 +40,7 @@ offset/ASCII колонки требуют отдельной схемы при�
 | Rhai | Рекурсивные nested templates могли исчерпать стек | Итеративный bounded scanner, перенос state; 100000 незавершённых вложений без рекурсии |
 | XML/YAML/Dockerfile | CDATA/tag/scalar state и inline `#` окрашивались неверно | Межстрочные состояния, точный indent/closing name и lexical fixtures |
 | Публичный carry-state | Невалидный `quote` в XML/Lua мог разрезать UTF-8 и вызвать panic | Восстановление только поддерживаемых ASCII quotes; все 256 значений × Unicode fixtures и общий Str во всех built-ins |
+| Windows CRLF | CR ломал YAML scalar headers/blank lines, Markdown closing fence и INI continuation/keyword | Borrowed lexical view без trailing CR; LF oracle + UI exact-byte/clean-state regression |
 
 Подробный языковой разбор, primary sources, замеры и честные границы:
 [LEXER-AUDIT.md](LEXER-AUDIT.md). Lua 5.5 добавлен отдельным stateful lexer;

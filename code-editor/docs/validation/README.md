@@ -49,16 +49,16 @@ and was run separately. All seven native captures were inspected;
 ## Input, HEX and deep-audit follow-up
 
 The complete gate after the final source freeze passed with exit 0:
-all features **2,400 passed / 35 ignored**, default **2,307 / 34**,
-no-default **2,301 / 34**, zero failures. Formatting, three strict Clippy runs,
+all features **2,402 passed / 35 ignored**, default **2,309 / 34**,
+no-default **2,303 / 34**, zero failures. Formatting, three strict Clippy runs,
 strict rustdoc, the theme feature matrix and window persistence passed.
-`input-hex-lua-full-check.zip` contains the complete `full-check-frozen.log`;
+`input-hex-lua-full-check.zip` contains the complete `crlf-full-check.log`;
 totals are in `input-hex-lua-summary.json`. The working-tree source SHA256
 manifest `input-hex-lua-source.csv` was verified before and after the gate.
 It records Windows working-copy bytes, not Git-normalized cross-platform hashes.
 
-The editor now contributes **321 passing tests**, including 25 headless UI tests,
-19 hostile-input regressions and the doctest. Its deterministic lexer stress
+The editor now contributes **323 passing tests**, including 26 headless UI tests,
+20 hostile-input regressions and the doctest. Its deterministic lexer stress
 checks 140,800 calls across 16 built-ins and public boundary states. The quote
 matrix additionally checks all 256 byte values with Unicode inputs for XML/Lua
 and generic Str states in every built-in. HEX tests check nibble order,
@@ -78,3 +78,8 @@ Lua and HEX native demo captures completed with exit 0 and were inspected
 (`native-lua-hex.log`, `../assets/lua.png`, `../assets/hex.png`). Foreground IME,
 DPI/device coverage and production memory/performance acceptance remain host
 integration work. Full audit: [DEEP-AUDIT.md](../DEEP-AUDIT.md).
+
+The final Windows CRLF follow-up covers YAML scalar carry, Markdown fences and
+INI continuations. Paired LF/CRLF token-state oracles and headless document tests
+confirm that highlighting preserves exact source bytes and clean saved state.
+The archived gate includes this follow-up; prior proof remains in Git history.

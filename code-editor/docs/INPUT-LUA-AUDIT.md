@@ -64,10 +64,10 @@ Also: keyboard Text/Paste/IME, Win32 installed HKL, Lua/custom lexer → ред�
 неподдерживаемая OS/wrong-thread явно отклонены | Frame change: OS lease вместо
 флага документа: kept — закрывает жизненный цикл и передачу фокуса.
 
-Окончательный полный gate после source freeze: exit 0; all 2400 passed / 35
-ignored, default 2307 / 34, no-default 2301 / 34, failures 0. Прошли fmt,
+Окончательный полный gate после source freeze: exit 0; all 2402 passed / 35
+ignored, default 2309 / 34, no-default 2303 / 34, failures 0. Прошли fmt,
 три strict Clippy, rustdoc, theme matrix и window persistence. Редактор —
-321 passed, два отдельных ignored tests (native HKL и paired UI performance).
+323 passed, два отдельных ignored tests (native HKL и paired UI performance).
 Native HKL запускался отдельно: исходный 0x4190419, English 0x4090409,
 восстановление при hidden/drop подтверждено. Custom highlighter example exit 0;
 Lua/HEX native demo exit 0, PNG просмотрены. Доказательства и параметры —

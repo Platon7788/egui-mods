@@ -23,6 +23,9 @@ impl SyntaxDefinition for YamlLang {
     }
 
     fn tokenize_line(&self, line: &str, state: LineState) -> (Vec<Token>, LineState) {
+        // CR завершает физическую CRLF-строку, а не YAML header/content.
+        // Только лексический borrowed view: исходные байты и offsets сохранены.
+        let line = line.strip_suffix('\r').unwrap_or(line);
         let indent = match state {
             LineState::YamlBlock { indent } => Some(usize::from(indent)),
             LineState::YamlBlockWide { indent } => Some(indent),

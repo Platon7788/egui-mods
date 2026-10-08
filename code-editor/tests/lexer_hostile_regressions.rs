@@ -1,6 +1,45 @@
 //! Регрессии обычных attributes и ограниченного разбора незавершённого текста.
 use code_editor::{Language, LineState, lang::tokenize_line, token::TokenKind};
 
+#[test]
+fn crlf_and_lf_keep_identical_yaml_markdown_ini_tokens_and_carry() {
+    for (language, lines) in [
+        (
+            Language::Yaml,
+            vec!["key: |", "", "  Привет", "", "  世界", "next: 2"],
+        ),
+        (Language::Yaml, vec!["key: |2", "", "  text", "", "next: 2"]),
+        (
+            Language::Markdown,
+            vec!["```rust", "fn main() {}", "```", "---", "#", "plain"],
+        ),
+        (
+            Language::Ini,
+            vec!["path=first\\", " second", "enabled=true", "[section]"],
+        ),
+    ] {
+        let mut lf_state = LineState::Code;
+        let mut crlf_state = LineState::Code;
+        for line in lines {
+            let crlf_line = format!("{line}\r");
+            let (lf, next_lf) = tokenize_line(line, &language, lf_state);
+            let (crlf, next_crlf) = tokenize_line(&crlf_line, &language, crlf_state);
+            valid_ranges(&crlf_line, &crlf);
+            let ranges = |tokens: &[code_editor::token::Token]| {
+                tokens
+                    .iter()
+                    .map(|t| (t.kind, t.start, t.len))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(ranges(&lf), ranges(&crlf), "{language:?}/{line:?}");
+            assert_eq!(next_lf, next_crlf, "{language:?}/{line:?}");
+            lf_state = next_lf;
+            crlf_state = next_crlf;
+        }
+        assert_eq!(crlf_state, LineState::Code);
+    }
+}
+
 fn valid_ranges(line: &str, tokens: &[code_editor::token::Token]) {
     let mut end = 0;
     for token in tokens {

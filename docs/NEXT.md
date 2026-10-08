@@ -25,14 +25,14 @@ coordinator и восстановлением; `hex_auto_space` локально
 при malformed XML/Lua quote state и алгоритмические слабости лексеров.
 Отчёт с оценкой 8/10, ограничениями и дальнейшими направлениями —
 [DEEP-AUDIT](../code-editor/docs/DEEP-AUDIT.md). Детерминированный стресс —
-140 800 вызовов плюс матрица всех quote bytes; редактор — 321 passing tests.
+140 800 вызовов плюс матрица всех quote bytes; редактор — 323 passing tests.
 К семи первоначальным native captures добавлены Lua/HEX: exit 0, PNG просмотрены.
 Реальный Windows HKL focus/hide/drop test прошёл отдельно; custom highlighter
 example exit 0. Парные debug UI и оптимизированные lexer-only AB/BA замеры
 с их ограничениями сохранены в
 [validation](../code-editor/docs/validation/README.md).
 Полный workspace gate после окончательного source freeze завершён exit 0:
-all 2400 pass / 35 ignored, default 2307 / 34, no-default 2301 / 34;
+all 2402 pass / 35 ignored, default 2309 / 34, no-default 2303 / 34;
 failures 0. Прошли fmt,
 три strict Clippy, rustdoc, theme feature matrix и window persistence.
 Логи и воспроизводимые параметры — в validation. Для экономии артефактов

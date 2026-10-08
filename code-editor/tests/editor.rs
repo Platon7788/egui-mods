@@ -18,6 +18,35 @@ const COMMAND: Modifiers = Modifiers {
 };
 
 #[test]
+fn crlf_lexical_views_keep_exact_document_bytes_and_clean_state() {
+    for (language, source) in [
+        (
+            Language::Yaml,
+            "key: |\r\n\r\n  Привет\r\n\r\n  世界\r\nnext: 2\r\n",
+        ),
+        (
+            Language::Markdown,
+            "```rust\r\nfn main() {}\r\n```\r\n---\r\nplain\r\n",
+        ),
+        (Language::Ini, "path=first\\\r\n second\r\nenabled=true\r\n"),
+    ] {
+        let rig = rig();
+        let mut editor = CodeEditor::new(source);
+        editor.config.language = language;
+        editor.config.read_only = true;
+        for _ in 0..3 {
+            rig.frame(vec![], |ui| {
+                let output = editor.show(ui, "editor");
+                assert!(!output.changed);
+                assert_eq!(output.invalid_tokens, 0);
+            });
+        }
+        assert_eq!(editor.text(), source);
+        assert!(!editor.is_modified());
+    }
+}
+
+#[test]
 fn uppercase_modes_keep_paste_ime_loaded_bytes_and_undo_exact() {
     use code_editor::UppercaseMode;
     let rig = rig();
