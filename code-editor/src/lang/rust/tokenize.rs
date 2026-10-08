@@ -5,21 +5,127 @@ use super::strings::{scan_raw_str_body, scan_str_body, str_carry};
 use super::*;
 use crate::lang::{LineState, scan_block_comment, scan_ws};
 
+// Скобки внутри литералов/комментариев не закрывают attribute; внутреннее
+// состояние и глубина attribute сохраняются независимо между строками.
+fn scan_attribute(i: &mut usize, line: &str, bytes: &[u8], state: LineState) -> LineState {
+    let (mut depth, mut comment_depth, mut string, mut raw_hashes) = match state {
+        LineState::RustAttribute {
+            depth,
+            comment_depth,
+            string,
+            raw_hashes,
+        } => (depth, comment_depth, string, raw_hashes),
+        _ => (0, 0, false, 0),
+    };
+    while *i < bytes.len() {
+        if comment_depth > 0 {
+            comment_depth = scan_block_comment(i, bytes, comment_depth);
+            continue;
+        }
+        if string {
+            let closed = if raw_hashes > 0 {
+                scan_raw_str_body(i, bytes, usize::from(raw_hashes - 1))
+            } else {
+                scan_str_body(i, bytes)
+            };
+            if closed {
+                string = false;
+                raw_hashes = 0;
+            }
+            continue;
+        }
+        if bytes[*i..].starts_with(b"//") {
+            *i = bytes.len();
+            break;
+        }
+        if bytes[*i..].starts_with(b"/*") {
+            *i += 2;
+            comment_depth = 1;
+            continue;
+        }
+        if bytes[*i] == b'r' {
+            let mut content = *i + 1;
+            while bytes.get(content) == Some(&b'#') {
+                content += 1;
+            }
+            if bytes.get(content) == Some(&b'"') {
+                let hashes = content - *i - 1;
+                *i = content + 1;
+                if let Ok(count) = u16::try_from(hashes + 1) {
+                    string = true;
+                    raw_hashes = count;
+                } else if !scan_raw_str_body(i, bytes, hashes) {
+                    // Невалидный Rust delimiter >65534: сохраняем literal,
+                    // но отказываемся от внешнего attribute state.
+                    return LineState::raw_string(hashes);
+                }
+                continue;
+            }
+        }
+        if bytes[*i] == b'"' {
+            *i += 1;
+            string = true;
+            continue;
+        }
+        if let Some(end) = consume_char_literal(line, *i) {
+            *i = end;
+            continue;
+        }
+        match bytes[*i] {
+            b'[' => depth = depth.saturating_add(1),
+            b']' => {
+                depth = depth.saturating_sub(1);
+                *i += 1;
+                if depth == 0 {
+                    break;
+                }
+                continue;
+            }
+            _ => {}
+        }
+        // Вход consume_char_literal и slice остаётся на UTF-8 границе.
+        *i += line[*i..].chars().next().map_or(1, char::len_utf8);
+    }
+    if depth == 0 {
+        LineState::Code
+    } else {
+        LineState::RustAttribute {
+            depth,
+            comment_depth,
+            string,
+            raw_hashes,
+        }
+    }
+}
+
 pub(in crate::lang) fn tokenize(line: &str, state: LineState) -> (Vec<Token>, LineState) {
     let bytes = line.as_bytes();
     let len = bytes.len();
     let mut tokens = Vec::with_capacity(16);
     let mut i = 0;
 
-    let mut depth: u32 = if let LineState::BlockComment(d) = state {
-        u32::from(d)
-    } else {
-        0
-    };
+    let mut depth = state.comment_depth();
 
-    if let LineState::Str { raw, hashes, .. } = state {
-        let closed = if raw {
-            scan_raw_str_body(&mut i, bytes, usize::from(hashes))
+    if matches!(state, LineState::RustAttribute { .. }) {
+        let carry = scan_attribute(&mut i, line, bytes, state);
+        if i > 0 {
+            tokens.push(Token {
+                kind: TokenKind::Attribute,
+                start: 0,
+                len: i,
+            });
+        }
+        if carry != LineState::Code {
+            return (tokens, carry);
+        }
+    }
+
+    if matches!(
+        state,
+        LineState::Str { .. } | LineState::DeepRawString { .. }
+    ) {
+        let closed = if let Some(hashes) = state.raw_hashes() {
+            scan_raw_str_body(&mut i, bytes, hashes)
         } else {
             scan_str_body(&mut i, bytes)
         };
@@ -114,32 +220,15 @@ pub(in crate::lang) fn tokenize(line: &str, state: LineState) -> (Vec<Token>, Li
                 i += 1;
                 continue;
             }
-            let mut bracket_depth = 0u32;
-            let mut saw_bracket = false;
-            while i < len {
-                match bytes[i] {
-                    b'[' => {
-                        bracket_depth += 1;
-                        saw_bracket = true;
-                    }
-                    b']' => {
-                        bracket_depth = bracket_depth.saturating_sub(1);
-                        if bracket_depth == 0 {
-                            i += 1;
-                            break;
-                        }
-                    }
-                    _ => {}
-                }
-                i += 1;
-            }
-
-            let _ = saw_bracket;
+            let carry = scan_attribute(&mut i, line, bytes, LineState::Code);
             tokens.push(Token {
                 kind: TokenKind::Attribute,
                 start,
                 len: i - start,
             });
+            if carry != LineState::Code {
+                return (tokens, carry);
+            }
             continue;
         }
 
@@ -238,7 +327,7 @@ pub(in crate::lang) fn tokenize(line: &str, state: LineState) -> (Vec<Token>, Li
                     len: i - start,
                 });
                 if !closed {
-                    return (tokens, str_carry(true, hashes.min(255) as u8));
+                    return (tokens, LineState::raw_string(hashes));
                 }
                 continue;
             }
@@ -421,7 +510,7 @@ pub(in crate::lang) fn tokenize(line: &str, state: LineState) -> (Vec<Token>, Li
     }
 
     let end = if depth > 0 {
-        LineState::BlockComment(depth.min(u16::MAX as u32) as u16)
+        LineState::comment(depth)
     } else {
         LineState::Code
     };

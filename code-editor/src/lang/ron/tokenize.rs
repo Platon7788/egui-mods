@@ -7,15 +7,14 @@ pub(in crate::lang) fn tokenize(line: &str, state: LineState) -> (Vec<Token>, Li
     let len = bytes.len();
     let mut tokens = Vec::with_capacity(16);
     let mut i = 0;
-    let mut depth: u32 = if let LineState::BlockComment(d) = state {
-        u32::from(d)
-    } else {
-        0
-    };
+    let mut depth = state.comment_depth();
 
-    if let LineState::Str { raw, hashes, .. } = state {
-        let (end, closed) = if raw {
-            scan_raw_string_body(bytes, 0, hashes as usize)
+    if matches!(
+        state,
+        LineState::Str { .. } | LineState::DeepRawString { .. }
+    ) {
+        let (end, closed) = if let Some(hashes) = state.raw_hashes() {
+            scan_raw_string_body(bytes, 0, hashes)
         } else {
             scan_dq_string_body(bytes, 0)
         };
@@ -120,16 +119,7 @@ pub(in crate::lang) fn tokenize(line: &str, state: LineState) -> (Vec<Token>, Li
                 push(&mut tokens, TokenKind::String, start, end - start);
                 i = end;
                 if !closed {
-                    return (
-                        tokens,
-                        LineState::Str {
-                            quote: b'"',
-                            raw: true,
-
-                            hashes: hashes.min(255) as u8,
-                            triple: false,
-                        },
-                    );
+                    return (tokens, LineState::raw_string(hashes));
                 }
                 continue;
             }
@@ -222,7 +212,7 @@ pub(in crate::lang) fn tokenize(line: &str, state: LineState) -> (Vec<Token>, Li
     }
 
     let end = if depth > 0 {
-        LineState::BlockComment(depth.min(u16::MAX as u32) as u16)
+        LineState::comment(depth)
     } else {
         LineState::Code
     };

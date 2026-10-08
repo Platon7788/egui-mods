@@ -1,5 +1,7 @@
 Language/token modules adapted from Dear-imgui-custom-mod, source revision 4f67707ed220071dd5b8ab613e1ddf9b383a372b.
 The following license applies to these portions:
+New Lua definitions and input/platform adapters are implemented in this
+workspace; they are not copied from the referenced source revision.
 
 MIT License
 

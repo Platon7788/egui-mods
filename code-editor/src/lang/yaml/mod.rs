@@ -23,9 +23,33 @@ impl SyntaxDefinition for YamlLang {
     }
 
     fn tokenize_line(&self, line: &str, state: LineState) -> (Vec<Token>, LineState) {
-        if let LineState::YamlBlock { indent } = state
+        let indent = match state {
+            LineState::YamlBlock { indent } => Some(usize::from(indent)),
+            LineState::YamlBlockWide { indent } => Some(indent),
+            LineState::YamlBlockPending { minimum } => {
+                let ws = line
+                    .bytes()
+                    .take_while(|b| matches!(b, b' ' | b'\t'))
+                    .count();
+                if ws == line.len() {
+                    return (block_body_line(line, minimum).unwrap_or_default(), state);
+                }
+                // Менее глубоко отступленный comment не определяет content indent.
+                if line.as_bytes().get(ws) == Some(&b'#') && ws < minimum {
+                    return (tokenize(line).0, state);
+                }
+                (ws >= minimum).then_some(ws)
+            }
+            _ => None,
+        };
+        if let Some(indent) = indent
             && let Some(toks) = block_body_line(line, indent)
         {
+            let state = if let Ok(indent) = u16::try_from(indent) {
+                LineState::YamlBlock { indent }
+            } else {
+                LineState::YamlBlockWide { indent }
+            };
             return (toks, state);
         }
         tokenize(line)

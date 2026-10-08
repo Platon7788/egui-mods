@@ -9,22 +9,31 @@ package и каталога — `code-editor`, Rust import — `code_editor`.
 [README](../code-editor/README.md). Демо:
 `cargo run -p code-editor --example code-editor-demo`.
 
-Перенесены 14 языков + plain/custom, добавлены gutter/маркеры, поиск/замена,
+Перенесены 14 языков + plain/custom; добавлен Lua 5.5. Реализованы gutter/маркеры, поиск/замена,
 навигация, проверенные программные правки, read-only, saved/modified,
 opt-in отступы и theme-kit bridge. Кеш готовой Galley/строк устраняет дорогую
 перераскладку неизменённого текста; полная геометрия, сборка после правок
 и undo snapshots остаются затратами больших документов. Это не
 виртуализированный редактор и не полный parity с ImGui EditorConfig.
-hex_auto_uppercase/hex_auto_space/force_english_on_focus пока отсутствуют;
-HEX-подсветка не означает бинарное редактирование.
+Добавлены `uppercase` Off/All/HexOnly и `english_layout_on_focus` с Windows
+coordinator и восстановлением; `hex_auto_space` локально форматирует ввод,
+сохраняя порядок nibble и manual boundaries. HEX-подсветка не
+означает бинарное редактирование. Решение, ограничения и аудит:
+[INPUT-LUA-AUDIT](../code-editor/docs/INPUT-LUA-AUDIT.md).
 
-Усилены проверки Unicode/CRLF/undo/focus/cache provenance; детерминированный
-стресс 54 000 вызовов выявил и закрыл SQL zero-length token на пустой строке.
-Семь нативных сценариев завершились exit 0, PNG просмотрены. Парные
-debug AB/BA результаты и ограничения сохранены в
+Глубокий аудит закрыл stale redo, IME/viewport failure paths, UTF-8 panic
+при malformed XML/Lua quote state и алгоритмические слабости лексеров.
+Отчёт с оценкой 8/10, ограничениями и дальнейшими направлениями —
+[DEEP-AUDIT](../code-editor/docs/DEEP-AUDIT.md). Детерминированный стресс —
+140 800 вызовов плюс матрица всех quote bytes; редактор — 321 passing tests.
+К семи первоначальным native captures добавлены Lua/HEX: exit 0, PNG просмотрены.
+Реальный Windows HKL focus/hide/drop test прошёл отдельно; custom highlighter
+example exit 0. Парные debug UI и оптимизированные lexer-only AB/BA замеры
+с их ограничениями сохранены в
 [validation](../code-editor/docs/validation/README.md).
-Полный workspace gate после SQL-исправления завершён exit 0: all 2357 pass /
-34 ignored, default 2264 / 33, no-default 2258 / 33; failures 0. Прошли fmt,
+Полный workspace gate после окончательного source freeze завершён exit 0:
+all 2400 pass / 35 ignored, default 2307 / 34, no-default 2301 / 34;
+failures 0. Прошли fmt,
 три strict Clippy, rustdoc, theme feature matrix и window persistence.
 Логи и воспроизводимые параметры — в validation. Для экономии артефактов
 использован debug=0 с отдельным debug=2 для test package egui-prof: его

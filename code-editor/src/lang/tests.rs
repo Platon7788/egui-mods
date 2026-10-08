@@ -220,6 +220,7 @@ fn test_covers_full_line_rust() {
 }
 
 const ALL_LANGS: &[Language] = &[
+    Language::Lua,
     Language::None,
     Language::Rust,
     Language::Ron,

@@ -14,9 +14,47 @@ pub(crate) struct Buffer<'a> {
     pub indent_spaces: bool,
     pub tab_size: usize,
     pub indent_after: &'a [char],
+    pub uppercase: crate::UppercaseMode,
+    pub hex_auto_space: bool,
 }
 
 impl TextBuffer for Buffer<'_> {
+    fn insert_text_at(&mut self, cursor: &mut CCursor, text: &str, char_limit: usize) {
+        if self.read_only {
+            return;
+        }
+        if char_limit != usize::MAX {
+            // В bounded TextBuffer не расширяем ввод форматированием: верхний
+            // предел учитывает уже преобразованные Unicode scalar.
+            let input = match self.uppercase {
+                crate::UppercaseMode::Off => std::borrow::Cow::Borrowed(text),
+                mode => std::borrow::Cow::Owned(crate::casing::convert(
+                    text,
+                    mode == crate::UppercaseMode::HexOnly,
+                )),
+            };
+            let available = char_limit.saturating_sub(self.text.chars().count());
+            let end = input
+                .char_indices()
+                .nth(available)
+                .map_or(input.len(), |(byte, _)| byte);
+            cursor.index += self.text.insert_text(&input[..end], cursor.index);
+            return;
+        }
+        if self.hex_auto_space {
+            let input = match self.uppercase {
+                crate::UppercaseMode::Off => std::borrow::Cow::Borrowed(text),
+                mode => std::borrow::Cow::Owned(crate::casing::convert(
+                    text,
+                    mode == crate::UppercaseMode::HexOnly,
+                )),
+            };
+            if crate::hex_input::insert(self.text, &input, cursor) {
+                return;
+            }
+        }
+        cursor.index += self.insert_text(text, cursor.index);
+    }
     fn type_id(&self) -> std::any::TypeId {
         std::any::TypeId::of::<Buffer<'static>>()
     }
@@ -63,7 +101,13 @@ impl TextBuffer for Buffer<'_> {
             self.spaces_tab -= 1;
             return self.text.insert_text(&" ".repeat(self.tab_size), index);
         }
-        self.text.insert_text(text, index)
+        match self.uppercase {
+            crate::UppercaseMode::Off => self.text.insert_text(text, index),
+            mode => self.text.insert_text(
+                &crate::casing::convert(text, mode == crate::UppercaseMode::HexOnly),
+                index,
+            ),
+        }
     }
     fn delete_char_range(&mut self, range: Range<CharIndex>) {
         if !self.read_only {
@@ -100,5 +144,35 @@ impl TextBuffer for Buffer<'_> {
         self.text
             .delete_char_range(CharIndex(start_char)..CharIndex(start_char + count));
         cursor.index = CharIndex(cursor.index.0.saturating_sub(count).max(start_char));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn finite_character_budget_counts_uppercase_expansion_and_refuses_read_only() {
+        let mut text = "a".to_owned();
+        let mut buffer = Buffer {
+            text: &mut text,
+            read_only: false,
+            indent_enter: 0,
+            spaces_tab: 0,
+            indent_spaces: false,
+            tab_size: 4,
+            indent_after: &[],
+            uppercase: crate::UppercaseMode::All,
+            hex_auto_space: true,
+        };
+        let mut cursor = CCursor::new(1);
+        buffer.insert_text_at(&mut cursor, "ß", 2);
+        assert_eq!(buffer.as_str(), "aS");
+        assert_eq!(cursor.index.0, 2);
+        buffer.insert_text_at(&mut cursor, "FF", 2);
+        assert_eq!(buffer.as_str(), "aS");
+        buffer.read_only = true;
+        buffer.insert_text_at(&mut cursor, "FF", usize::MAX);
+        assert_eq!(buffer.as_str(), "aS");
+        assert_eq!(cursor.index.0, 2);
     }
 }

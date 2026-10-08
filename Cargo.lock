@@ -653,6 +653,7 @@ dependencies = [
  "egui-test-rig",
  "egui-theme-kit",
  "png 0.18.1",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -119,15 +119,6 @@ fn tokenize(line: &str) -> Vec<Token> {
             continue;
         }
 
-        if b == b'#' {
-            tokens.push(Token {
-                kind: TokenKind::Comment,
-                start: i,
-                len: len - i,
-            });
-            return tokens;
-        }
-
         if b == b'"' || b == b'\'' {
             let quote = b;
             let start = i;

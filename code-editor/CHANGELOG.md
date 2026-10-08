@@ -2,6 +2,29 @@
 
 ## Не выпущено
 
+- HEX auto-space: локальное форматирование затронутой nibble-последовательности,
+  отображение курсора, сохранение нечётного хвоста и ручных границ;
+  Delete/Paste/IME/undo/programmatic edit не переформатируют данные.
+- Глубокий аудит: программная правка отбрасывает старую redo-ветку;
+  IME-состояние сбрасывается при скрытии/reset/обычной selection mutation;
+  фоновый viewport не освобождает раскладку активного окна.
+- Устранены повторные квадратичные поиски Markdown/TOML и рекурсивный
+  scanner Rhai templates; добавлены hostile-input регрессии и парные замеры.
+- Исправлены multiline Rust attributes, XML CDATA/tags, YAML block scalar
+  indentation и inline `#` Dockerfile; грамматические границы документированы.
+- Невалидные публичные XML/Lua quote states больше не разрезают UTF-8;
+  добавлена матрица всех 256 значений delimiter для Unicode fixtures.
+
+- Lua 5.5: long strings/comments без усечения уровня, short strings с escaped
+  newline/\z, числа/hex floats, операторы и определение .lua.
+- Опциональный UPPERCASE (Unicode или только a..f в Hex), явная команда
+  преобразования выделения; точные Paste/IME/undo/загрузка сохранены.
+- Опциональная English раскладка Windows: coordinator фокуса, восстановление
+  при blur/скрытии/disabled/read-only/drop, сохранение ручного выбора и статусы
+  отказа. Win32 unsafe ограничен вызовами API с документированными инвариантами.
+- Пользовательский LineState::Custom(u64), исполняемый пример highlighter;
+  устранено усечение глубины комментариев/raw delimiters в переносимых лексерах.
+
 - Новый редактор поверх egui TextEdit: 14 языков из Dear ImGui, custom syntax,
   состояние между строками и кеш подсветки.
 - Фиксированный gutter с правильными номерами перенесённых строк, маркеры,

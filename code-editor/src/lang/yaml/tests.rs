@@ -110,14 +110,14 @@ fn single_quote_doubled_escape() {
 #[test]
 fn block_scalar_carry_state() {
     let (_, st) = tokenize_line("body: |", &Language::Yaml, LineState::Code);
-    assert_eq!(st, LineState::YamlBlock { indent: 1 });
+    assert_eq!(st, LineState::YamlBlockPending { minimum: 1 });
 
     let (toks, st2) = tokenize_line("  hello world", &Language::Yaml, st);
     assert!(toks.iter().any(|t| t.kind == TokenKind::String));
-    assert_eq!(st2, LineState::YamlBlock { indent: 1 });
+    assert_eq!(st2, LineState::YamlBlock { indent: 2 });
 
     let (_, st3) = tokenize_line("", &Language::Yaml, st2);
-    assert_eq!(st3, LineState::YamlBlock { indent: 1 });
+    assert_eq!(st3, LineState::YamlBlock { indent: 2 });
 
     let (toks4, st4) = tokenize_line("next: 1", &Language::Yaml, st3);
     assert_eq!(st4, LineState::Code);
@@ -127,14 +127,14 @@ fn block_scalar_carry_state() {
 #[test]
 fn block_scalar_indent_tracks_key() {
     let (_, st) = tokenize_line("  data: >-", &Language::Yaml, LineState::Code);
-    assert_eq!(st, LineState::YamlBlock { indent: 3 });
+    assert_eq!(st, LineState::YamlBlockPending { minimum: 3 });
 
     let (_, sibling) = tokenize_line("  other: x", &Language::Yaml, st);
     assert_eq!(sibling, LineState::Code);
 
     let (toks, deep) = tokenize_line("      line", &Language::Yaml, st);
     assert!(toks.iter().any(|t| t.kind == TokenKind::String));
-    assert_eq!(deep, LineState::YamlBlock { indent: 3 });
+    assert_eq!(deep, LineState::YamlBlock { indent: 6 });
 }
 
 #[test]

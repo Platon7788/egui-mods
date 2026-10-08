@@ -1,6 +1,58 @@
 //! Языковая модель, перенесённая из Dear-imgui-custom-mod (MIT).
 //! Происхождение и границы переноса: docs/IMPLEMENTATION.md.
 use super::*;
+use std::collections::{HashMap, VecDeque};
+
+// Поиск только вперёд: незакрытые delimiters не заставляют сканировать
+// один и тот же хвост для каждого '[' или '<'.
+#[derive(Default)]
+struct NextDelimiter {
+    searched: usize,
+    next: Option<usize>,
+}
+
+impl NextDelimiter {
+    fn find(&mut self, bytes: &[u8], start: usize, end: usize, needle: &[u8]) -> Option<usize> {
+        if self.next.is_some_and(|next| next >= start) {
+            return self.next;
+        }
+        let from = start.max(self.searched);
+        self.next = bytes[from..end]
+            .windows(needle.len())
+            .position(|window| window == needle)
+            .map(|offset| from + offset);
+        self.searched = self.next.map_or(end, |next| next + 1);
+        self.next
+    }
+}
+
+struct BacktickRuns(HashMap<usize, VecDeque<(usize, usize)>>);
+
+impl BacktickRuns {
+    fn new(bytes: &[u8], mut i: usize, end: usize) -> Self {
+        let mut runs: HashMap<usize, VecDeque<(usize, usize)>> = HashMap::new();
+        while i < end {
+            if bytes[i] == b'`' {
+                let start = i;
+                while i < end && bytes[i] == b'`' {
+                    i += 1;
+                }
+                runs.entry(i - start).or_default().push_back((start, i));
+            } else {
+                i += 1;
+            }
+        }
+        Self(runs)
+    }
+
+    fn close_after(&mut self, open: usize, count: usize) -> Option<usize> {
+        let runs = self.0.get_mut(&count)?;
+        while runs.front().is_some_and(|&(start, _)| start <= open) {
+            runs.pop_front();
+        }
+        runs.front().map(|&(_, end)| end)
+    }
+}
 
 pub(super) fn inline(line: &str, start: usize, tokens: &mut Vec<Token>) {
     inline_range(line, start, line.len(), tokens);
@@ -9,6 +61,13 @@ pub(super) fn inline(line: &str, start: usize, tokens: &mut Vec<Token>) {
 pub(super) fn inline_range(line: &str, start: usize, end: usize, tokens: &mut Vec<Token>) {
     let bytes = line.as_bytes();
     let mut i = start;
+    let mut bracket = NextDelimiter::default();
+    let mut paren = NextDelimiter::default();
+    let mut angle = NextDelimiter::default();
+    let mut scheme = NextDelimiter::default();
+    let mut mail = NextDelimiter::default();
+    let mut space = NextDelimiter::default();
+    let mut backticks = None;
 
     while i < end {
         match bytes[i] {
@@ -20,23 +79,9 @@ pub(super) fn inline_range(line: &str, start: usize, end: usize, tokens: &mut Ve
                     n += 1;
                 }
 
-                let mut j = i;
-                let mut close = None;
-                while j < end {
-                    if bytes[j] == b'`' {
-                        let mut m = 0usize;
-                        while j < end && bytes[j] == b'`' {
-                            j += 1;
-                            m += 1;
-                        }
-                        if m == n {
-                            close = Some(j);
-                            break;
-                        }
-                    } else {
-                        j += 1;
-                    }
-                }
+                let close = backticks
+                    .get_or_insert_with(|| BacktickRuns::new(bytes, start, end))
+                    .close_after(open, n);
                 match close {
                     Some(end) => {
                         tokens.push(tok(TokenKind::String, open, end));
@@ -123,7 +168,7 @@ pub(super) fn inline_range(line: &str, start: usize, end: usize, tokens: &mut Ve
             }
 
             b'[' => {
-                if let Some((cb, cp)) = link_bounds(bytes, end, i) {
+                if let Some((cb, cp)) = link_bounds(bytes, end, i, &mut bracket, &mut paren) {
                     push_link(tokens, i, cb, cp);
                     i = cp + 1;
                 } else {
@@ -135,7 +180,7 @@ pub(super) fn inline_range(line: &str, start: usize, end: usize, tokens: &mut Ve
             b'!' => {
                 if i + 1 < end
                     && bytes[i + 1] == b'['
-                    && let Some((cb, cp)) = link_bounds(bytes, end, i + 1)
+                    && let Some((cb, cp)) = link_bounds(bytes, end, i + 1, &mut bracket, &mut paren)
                 {
                     tokens.push(tok(TokenKind::Punctuation, i, i + 1));
                     push_link(tokens, i + 1, cb, cp);
@@ -148,13 +193,15 @@ pub(super) fn inline_range(line: &str, start: usize, end: usize, tokens: &mut Ve
 
             b'<' => {
                 let open = i;
-                let mut j = i + 1;
-                while j < end && bytes[j] != b'>' {
-                    j += 1;
-                }
-                if j < end {
-                    let inner = &line[open + 1..j];
-                    if inner.contains("://") || (inner.contains('@') && !inner.contains(' ')) {
+                if let Some(j) = angle.find(bytes, i + 1, end, b">") {
+                    let is_uri = scheme
+                        .find(bytes, open + 1, end, b"://")
+                        .is_some_and(|p| p + 3 <= j);
+                    let is_mail = mail.find(bytes, open + 1, end, b"@").is_some_and(|p| p < j)
+                        && space
+                            .find(bytes, open + 1, end, b" ")
+                            .is_none_or(|p| p >= j);
+                    if is_uri || is_mail {
                         tokens.push(tok(TokenKind::String, open, j + 1));
                         i = j + 1;
                         continue;
@@ -197,24 +244,18 @@ pub(super) fn inline_range(line: &str, start: usize, end: usize, tokens: &mut Ve
     }
 }
 
-fn link_bounds(bytes: &[u8], end: usize, open_bracket: usize) -> Option<(usize, usize)> {
-    let mut j = open_bracket + 1;
-    while j < end && bytes[j] != b']' {
-        j += 1;
-    }
-    if j >= end {
-        return None;
-    }
+fn link_bounds(
+    bytes: &[u8],
+    end: usize,
+    open_bracket: usize,
+    bracket: &mut NextDelimiter,
+    paren: &mut NextDelimiter,
+) -> Option<(usize, usize)> {
+    let j = bracket.find(bytes, open_bracket + 1, end, b"]")?;
     if j + 1 >= end || bytes[j + 1] != b'(' {
         return None;
     }
-    let mut k = j + 2;
-    while k < end && bytes[k] != b')' {
-        k += 1;
-    }
-    if k >= end {
-        return None;
-    }
+    let k = paren.find(bytes, j + 2, end, b")")?;
     Some((j, k))
 }
 

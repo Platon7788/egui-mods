@@ -1,0 +1,3 @@
+   Compiling code-editor v0.1.0 (D:\GitHub\Rust_Projects\egui-custom-mods\code-editor)
+    Finished `dev` profile [unoptimized] target(s) in 1.74s
+     Running `target\debug\examples\custom_highlighter.exe`

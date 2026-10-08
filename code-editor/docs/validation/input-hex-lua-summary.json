@@ -1,0 +1,32 @@
+{
+  "exit_code": 0,
+  "rust": "1.99.0",
+  "source_freeze": "SHA256 working-tree source manifest verified",
+  "tests": {
+    "all": {
+      "passed": 2400,
+      "failed": 0,
+      "ignored": 35
+    },
+    "default": {
+      "passed": 2307,
+      "failed": 0,
+      "ignored": 34
+    },
+    "no-default": {
+      "passed": 2301,
+      "failed": 0,
+      "ignored": 34
+    }
+  },
+  "fmt": "pass",
+  "clippy": "all/default/no-default pass",
+  "rustdoc": "pass",
+  "theme_feature_matrix": "pass",
+  "window_persistence": "pass",
+  "editor_passed": 321,
+  "editor_ignored": 2,
+  "native_layout": "pass, run separately",
+  "native_lua_hex": "exit 0, visually inspected",
+  "foreground_ime_dpi": "not verified"
+}

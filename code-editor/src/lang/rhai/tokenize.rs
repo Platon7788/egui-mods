@@ -47,21 +47,26 @@ const BUILTIN_TYPES: &[&str] = &[
     "Decimal",
 ];
 
+// Десять parent frames по пять бит: полный текущий brace/comment depth
+// хранится отдельно. Редкие превышения получают консервативный fallback.
+const MAX_TEMPLATE_PARENTS: usize = 10;
+const LEVEL_SHIFT: u32 = 50;
+const QUOTED_BIT: u64 = 1 << 54;
+
 pub(in crate::lang) fn tokenize(line: &str, state: LineState) -> (Vec<Token>, LineState) {
     let bytes = line.as_bytes();
     let len = bytes.len();
     let mut tokens = Vec::with_capacity(16);
     let mut i = 0;
-    let mut depth: u32 = if let LineState::BlockComment(d) = state {
-        u32::from(d)
-    } else {
-        0
-    };
+    let mut depth = state.comment_depth();
 
-    if let LineState::Str { quote: b'`', .. } = state {
-        let closed = scan_backtick_template(&mut i, line, bytes, &mut tokens, 0);
-        if !closed {
-            return (tokens, state);
+    if matches!(
+        state,
+        LineState::Str { quote: b'`', .. } | LineState::RhaiTemplate { .. }
+    ) {
+        let carry = scan_backtick_template(&mut i, line, bytes, &mut tokens, 0, state);
+        if carry != LineState::Code {
+            return (tokens, carry);
         }
     }
 
@@ -83,7 +88,7 @@ pub(in crate::lang) fn tokenize(line: &str, state: LineState) -> (Vec<Token>, Li
     }
 
     let end = if depth > 0 {
-        LineState::BlockComment(depth.min(u16::MAX as u32) as u16)
+        LineState::comment(depth)
     } else {
         LineState::Code
     };
@@ -115,21 +120,14 @@ fn consume_token(
         *i += 2;
         let depth = scan_block_comment(i, bytes, 1);
         push(tokens, TokenKind::Comment, start, *i);
-        return (depth > 0).then_some(LineState::BlockComment(depth.min(u16::MAX as u32) as u16));
+        return (depth > 0).then_some(LineState::comment(depth));
     }
 
     if b == b'`' {
         let bt = *i;
         *i += 1;
-        if scan_backtick_template(i, line, bytes, tokens, bt) {
-            return None;
-        }
-        return Some(LineState::Str {
-            quote: b'`',
-            raw: false,
-            hashes: 0,
-            triple: false,
-        });
+        let carry = scan_backtick_template(i, line, bytes, tokens, bt, LineState::Code);
+        return (carry != LineState::Code).then_some(carry);
     }
 
     if b == b'"' {
@@ -270,36 +268,114 @@ fn scan_backtick_template(
     bytes: &[u8],
     tokens: &mut Vec<Token>,
     mut seg_start: usize,
-) -> bool {
+    state: LineState,
+) -> LineState {
     let len = bytes.len();
+    let (mut packed, mut depth, mut comment_depth) = match state {
+        LineState::RhaiTemplate {
+            packed,
+            depth,
+            comment_depth,
+        } => (packed, depth, comment_depth),
+        _ => (0, 0, 0),
+    };
+    if ((packed >> LEVEL_SHIFT) & 15) as usize > MAX_TEMPLATE_PARENTS {
+        push(tokens, TokenKind::String, seg_start, len);
+        *i = len;
+        return LineState::Str {
+            quote: b'`',
+            raw: false,
+            hashes: 0,
+            triple: false,
+        };
+    }
     while *i < len {
+        if comment_depth > 0 {
+            let start = *i;
+            comment_depth = scan_block_comment(i, bytes, comment_depth);
+            push(tokens, TokenKind::Comment, start, *i);
+            continue;
+        }
+        if packed & QUOTED_BIT != 0 {
+            let start = *i;
+            let (end, closed) = crate::lang::scan_dq_string_body(bytes, *i);
+            *i = end;
+            push(tokens, TokenKind::String, start, *i);
+            if closed {
+                packed &= !QUOTED_BIT;
+            }
+            continue;
+        }
+        if depth == 0 {
+            match bytes[*i] {
+                b'`' if bytes.get(*i + 1) == Some(&b'`') => *i += 2,
+                b'`' => {
+                    *i += 1;
+                    push(tokens, TokenKind::String, seg_start, *i);
+                    let levels = ((packed >> LEVEL_SHIFT) & 15) as usize;
+                    if levels == 0 {
+                        return LineState::Code;
+                    }
+                    let shift = (levels - 1) * 5;
+                    depth = ((packed >> shift) & 31) as usize;
+                    packed &= !(31 << shift);
+                    packed =
+                        (packed & !(15 << LEVEL_SHIFT)) | (((levels - 1) as u64) << LEVEL_SHIFT);
+                }
+                b'$' if bytes.get(*i + 1) == Some(&b'{') => {
+                    push(tokens, TokenKind::String, seg_start, *i);
+                    push(tokens, TokenKind::Punctuation, *i, *i + 2);
+                    *i += 2;
+                    depth = 1;
+                }
+                _ => *i += 1,
+            }
+            continue;
+        }
+        let start = *i;
+        if bytes[*i..].starts_with(b"//") {
+            push(tokens, TokenKind::Comment, *i, len);
+            *i = len;
+            break;
+        }
+        if bytes[*i..].starts_with(b"/*") {
+            *i += 2;
+            comment_depth = scan_block_comment(i, bytes, 1);
+            push(tokens, TokenKind::Comment, start, *i);
+            continue;
+        }
         match bytes[*i] {
             b'`' => {
-                *i += 1;
-                push(tokens, TokenKind::String, seg_start, *i);
-                return true;
-            }
-            b'$' if *i + 1 < len && bytes[*i + 1] == b'{' => {
-                push(tokens, TokenKind::String, seg_start, *i);
-                push(tokens, TokenKind::Punctuation, *i, *i + 2);
-                *i += 2;
-                scan_interp_expr(i, line, bytes, tokens);
+                let levels = ((packed >> LEVEL_SHIFT) & 15) as usize;
+                if levels >= MAX_TEMPLATE_PARENTS || depth > 31 {
+                    // Не рекурсируем и не усекаем parent depth. Остаток
+                    // строки становится literal; следующий tick восстановит Code.
+                    push(tokens, TokenKind::String, *i, len);
+                    *i = len;
+                    return LineState::Str {
+                        quote: b'`',
+                        raw: false,
+                        hashes: 0,
+                        triple: false,
+                    };
+                }
+                packed |= (depth as u64) << (levels * 5);
+                packed = (packed & !(15 << LEVEL_SHIFT)) | (((levels + 1) as u64) << LEVEL_SHIFT);
+                depth = 0;
                 seg_start = *i;
+                *i += 1;
             }
-            _ => *i += 1,
-        }
-    }
-    push(tokens, TokenKind::String, seg_start, *i);
-    false
-}
-
-fn scan_interp_expr(i: &mut usize, line: &str, bytes: &[u8], tokens: &mut Vec<Token>) {
-    let len = bytes.len();
-    let mut depth = 1u32;
-    while *i < len {
-        match bytes[*i] {
+            b'"' => {
+                *i += 1;
+                let (end, closed) = crate::lang::scan_dq_string_body(bytes, *i);
+                *i = end;
+                push(tokens, TokenKind::String, start, *i);
+                if !closed {
+                    packed |= QUOTED_BIT;
+                }
+            }
             b'{' => {
-                depth += 1;
+                depth = depth.saturating_add(1);
                 push(tokens, TokenKind::Punctuation, *i, *i + 1);
                 *i += 1;
             }
@@ -308,13 +384,30 @@ fn scan_interp_expr(i: &mut usize, line: &str, bytes: &[u8], tokens: &mut Vec<To
                 push(tokens, TokenKind::Punctuation, *i, *i + 1);
                 *i += 1;
                 if depth == 0 {
-                    return;
+                    seg_start = *i;
                 }
             }
 
             _ => {
                 let _ = consume_token(i, line, bytes, tokens);
             }
+        }
+    }
+    if depth == 0 {
+        push(tokens, TokenKind::String, seg_start, *i);
+    }
+    if packed == 0 && depth == 0 && comment_depth == 0 {
+        LineState::Str {
+            quote: b'`',
+            raw: false,
+            hashes: 0,
+            triple: false,
+        }
+    } else {
+        LineState::RhaiTemplate {
+            packed,
+            depth,
+            comment_depth,
         }
     }
 }

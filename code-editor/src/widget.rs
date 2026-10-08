@@ -60,28 +60,57 @@ impl RowMap {
 }
 
 impl CodeEditor {
+    fn apply_pending_edit(&mut self, state: &mut egui::text_edit::TextEditState, time: f64) {
+        let Some(before) = self.pending_edit.take() else {
+            return;
+        };
+        let after = (self.cursor, self.text.clone());
+        let mut undo = state.undoer();
+        undo.add_undo(&(before.cursor, before.text));
+        // add_undo сам не удаляет прежнюю redo-ветку. feed_state видит новую
+        // правку и сбрасывает её, прежде чем сохранить итоговый снимок.
+        undo.feed_state(time, &after);
+        undo.add_undo(&after);
+        // Программная правка завершает прежнюю native composition: её диапазон
+        // уже не относится к текущему тексту; историю undo сохраняем.
+        *state = Default::default();
+        state.cursor.set_char_range(Some(self.cursor));
+        self.ime_composing = false;
+        state.set_undoer(undo);
+    }
     /// Показать редактор. `id_salt` должен быть устойчивым и уникальным для
     /// документа в текущем UI scope. Высота ограничивается конфигурацией.
     pub fn show(&mut self, ui: &mut Ui, id_salt: impl egui::AsIdSalt) -> EditorOutput {
         let id = ui.make_persistent_id(id_salt);
         let editor_id = id.with("text");
+        let pass = ui.ctx().cumulative_pass_nr();
+        // Composition не переживает скрытие/перенос виджета или потерю фокуса.
+        if !self
+            .ime_last_pass
+            .is_some_and(|(previous_id, previous_pass)| {
+                previous_id == editor_id
+                    && (pass == previous_pass || pass == previous_pass.saturating_add(1))
+            })
+            || !ui.memory(|m| m.has_focus(editor_id))
+        {
+            self.ime_composing = false;
+        }
+        self.ime_last_pass = Some((editor_id, pass));
         let scroll_id = id.with("scroll");
         let program_changed = self.pending_edit.is_some();
         let before_revision = self.revision;
-        let mut state =
-            egui::text_edit::TextEditState::load(ui.ctx(), editor_id).unwrap_or_default();
+        let previous_state = egui::text_edit::TextEditState::load(ui.ctx(), editor_id);
+        if previous_state.is_none() {
+            self.ime_composing = false;
+        }
+        let mut state = previous_state.unwrap_or_default();
         let reset_scroll = self.reset;
         if self.reset {
             state = Default::default();
             state.cursor.set_char_range(Some(self.cursor));
             self.reset = false;
         }
-        if let Some(before) = self.pending_edit.take() {
-            let mut undo = state.undoer();
-            undo.add_undo(&(before.cursor, before.text));
-            undo.add_undo(&(self.cursor, self.text.clone()));
-            state.set_undoer(undo);
-        }
+        self.apply_pending_edit(&mut state, ui.input(|i| i.time));
         state.store(ui.ctx(), editor_id);
         if self.config.search_enabled {
             self.search_shortcuts(ui, id, editor_id);
@@ -90,13 +119,10 @@ impl CodeEditor {
             }
         }
         // Замены из панели происходят в том же кадре и до TextEdit.
-        if let Some(before) = self.pending_edit.take() {
+        if self.pending_edit.is_some() {
             let mut state =
                 egui::text_edit::TextEditState::load(ui.ctx(), editor_id).unwrap_or_default();
-            let mut undo = state.undoer();
-            undo.add_undo(&(before.cursor, before.text));
-            undo.add_undo(&(self.cursor, self.text.clone()));
-            state.set_undoer(undo);
+            self.apply_pending_edit(&mut state, ui.input(|i| i.time));
             state.store(ui.ctx(), editor_id);
         }
         let navigation = self.pending_cursor.take();
@@ -140,16 +166,22 @@ impl CodeEditor {
                     let wrap = self.config.word_wrap;
                     let language = self.config.language.clone();
                     let owns_focus = ui.memory(|m|m.has_focus(editor_id));
+                    let uppercase = if self.ime_composing || ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_) | egui::Event::Ime(_))))
+                        || (self.config.uppercase == crate::UppercaseMode::HexOnly && language != crate::Language::Hex) {
+                        crate::UppercaseMode::Off
+                    } else { self.config.uppercase };
+                    let hex_auto_space = self.config.hex_auto_space && language == crate::Language::Hex && !self.ime_composing
+                        && !ui.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Paste(_) | egui::Event::Ime(_))));
                     // TextBuffer не знает происхождения вставки. Смешанный кадр
                     // с Paste/IME оставляем штатному пути, не преобразуя данные.
                     let (enter,tab) = ui.input(|i| {
-                        if !owns_focus || i.events.iter().any(|e|matches!(e,egui::Event::Paste(_) | egui::Event::Ime(_))) { return (0,0); }
+                        if !owns_focus || self.ime_composing || i.events.iter().any(|e|matches!(e,egui::Event::Paste(_) | egui::Event::Ime(_))) { return (0,0); }
                         let count = |key|i.events.iter().filter(|e|matches!(e,egui::Event::Key { key:k,pressed:true,modifiers,.. } if *k == key && modifiers.is_none())).count();
                         (if self.config.auto_indent { count(Key::Enter) } else { 0 },if self.config.insert_spaces { count(Key::Tab) } else { 0 })
                     });
                     let mut buffer = crate::buffer::Buffer { text: &mut self.text,read_only:self.config.read_only,
                         indent_enter:enter,spaces_tab:tab,indent_spaces:self.config.insert_spaces,
-                        tab_size:self.config.tab_size.clamp(1,16),indent_after:crate::lang::definition(&language).auto_indent_after() };
+                        tab_size:self.config.tab_size.clamp(1,16),indent_after:crate::lang::definition(&language).auto_indent_after(), uppercase, hex_auto_space };
                     let cache = &mut self.cache;
                     let mut area = ScrollArea::both().id_salt(scroll_id).auto_shrink([false,false]).max_height(height);
                     if reset_scroll { area = area.scroll_offset(egui::Vec2::ZERO); }
@@ -182,6 +214,68 @@ impl CodeEditor {
         }).inner;
         let (gutter, scroll) = output;
         let (output, background, mut decorations, body_painter) = scroll.inner;
+        if output.response.has_focus() {
+            // TextEdit завершает composition также обычной selection mutation.
+            // В egui 0.36.2 нет public accessor cursor_purpose: синхронизируем
+            // принятые события в их порядке; незнакомые команды не угадываем.
+            let normal_mutation = output.response.changed();
+            let os = ui.ctx().os();
+            ui.input(|i| {
+                let has_ime_event = i.events.iter().any(|e| matches!(e, egui::Event::Ime(_)));
+                for event in &i.events {
+                    match event {
+                        egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) if text != "\n" && text != "\r" => {
+                            self.ime_composing = !text.is_empty()
+                        }
+                        egui::Event::Ime(egui::ImeEvent::Commit(text)) if text != "\n" && text != "\r" => self.ime_composing = false,
+                        egui::Event::Text(text)
+                            if !text.is_empty() && text != "\n" && text != "\r" =>
+                        {
+                            self.ime_composing = false
+                        }
+                        egui::Event::Paste(text) if !text.is_empty() => {
+                            self.ime_composing = false
+                        }
+                        // Пустой Cut в смешанном IME pass не доказывает
+                        // завершение composition: native purpose закрыт.
+                        egui::Event::Cut if normal_mutation && !has_ime_event => {
+                            self.ime_composing = false
+                        }
+                        egui::Event::Key {
+                            key,
+                            pressed: true,
+                            modifiers,
+                            ..
+                        } if normal_mutation && (
+                            *key == Key::Backspace || *key == Key::Tab
+                            || (*key == Key::Delete && (!modifiers.shift || os != egui::os::OperatingSystem::Windows))
+                            || (*key == Key::Enter && modifiers.matches_logically(Modifiers::NONE))
+                            || (modifiers.ctrl && matches!(key, Key::H | Key::K | Key::U | Key::W))
+                            // Mixed IME/undo без native accessor остаётся
+                            // conservative до следующей ясной mutation.
+                            || (!has_ime_event && ((modifiers.matches_logically(Modifiers::COMMAND) && matches!(key, Key::Z | Key::Y))
+                                || (modifiers.matches_logically(Modifiers::SHIFT | Modifiers::COMMAND) && *key == Key::Z)))
+                        ) =>
+                        {
+                            self.ime_composing = false
+                        }
+                        _ => {}
+                    }
+                }
+                // Native pointer selection выполняется после replay событий.
+                if output.response.clicked()
+                    || (output.response.interact_pointer_pos().is_some() && i.pointer.button_pressed(egui::PointerButton::Primary))
+                    || (output.response.dragged() && i.pointer.delta() != egui::Vec2::ZERO) { self.ime_composing = false; }
+            });
+        } else {
+            self.ime_composing = false;
+        }
+        self.keyboard.submit(
+            ui.ctx(),
+            editor_id,
+            self.config.english_layout_on_focus && !self.config.read_only && ui.is_enabled(),
+            self.ime_composing,
+        );
         let changed = output.response.changed() && !self.config.read_only;
         if changed {
             self.changed();

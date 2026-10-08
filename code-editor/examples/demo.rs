@@ -1,6 +1,6 @@
 //! Демо редактора: темы workspace, языки, маркеры, поиск/замена и read-only.
 
-use code_editor::{CodeEditor, Language, LineMarker, MarkerKind};
+use code_editor::{CodeEditor, Language, LineMarker, MarkerKind, UppercaseMode};
 
 struct Demo {
     editor: CodeEditor,
@@ -22,6 +22,16 @@ impl Demo {
         editor.config.breakpoint_clicks = true;
         let mut theme = egui_theme_kit::ActiveTheme::restore(ctx, None);
         match std::env::var("CODE_EDITOR_SCENE").as_deref() {
+            Ok("hex") => {
+                editor.config.language = Language::Hex;
+                editor.config.hex_auto_space = true;
+                editor.config.uppercase = UppercaseMode::HexOnly;
+                editor.set_text("00 FF 41 42 43 0A\nDE AD BE EF\n// Type hex digits: local byte spacing; paste stays exact\n");
+            }
+            Ok("lua") => {
+                editor.config.language = Language::Lua;
+                editor.set_text("-- Lua 5.5: long brackets, escaped strings, hex floats\nglobal packet_count\nlocal data = [=[Привет, мир!\nСохраняем полный UTF-8 текст]=]\n--[==[ Многострочный комментарий\n       ]=] не закрывает этот уровень\n]==]\nlocal load = 0x1.fp+2\nfunction inspect(packet)\n    if packet.size >= 1024 then\n        return packet.data .. data\n    end\n    return nil\nend\n");
+            }
             Ok("light") => {
                 theme.switch_to_id(ctx, "day-rider");
             }
@@ -85,6 +95,29 @@ impl eframe::App for Demo {
                 ui.checkbox(&mut self.editor.config.word_wrap, "Wrap");
                 ui.checkbox(&mut self.editor.config.read_only, "Read only");
                 ui.checkbox(&mut self.editor.config.line_numbers, "Line numbers");
+                ui.checkbox(&mut self.editor.config.hex_auto_space, "Hex auto space");
+                egui::ComboBox::from_id_salt("uppercase")
+                    .selected_text(format!("Case: {:?}", self.editor.config.uppercase))
+                    .show_ui(ui, |ui| {
+                        for mode in [
+                            UppercaseMode::Off,
+                            UppercaseMode::All,
+                            UppercaseMode::HexOnly,
+                        ] {
+                            ui.selectable_value(
+                                &mut self.editor.config.uppercase,
+                                mode,
+                                format!("{mode:?}"),
+                            );
+                        }
+                    });
+                ui.checkbox(
+                    &mut self.editor.config.english_layout_on_focus,
+                    "English on focus",
+                );
+                if ui.button("Uppercase selection").clicked() {
+                    let _ = self.editor.uppercase_selection(false);
+                }
                 if ui.button("Find / replace").clicked() {
                     self.editor.search.open = true;
                     self.editor.search.show_replace = true;

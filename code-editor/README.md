@@ -22,7 +22,7 @@ baseline; undo back to that text clears the modified flag.
 
 ## Features
 
-- Rust, Rhai, RON, JSON, TOML, SQL, YAML, XML/HTML, Markdown, x86 assembly,
+- Rust, Lua, Rhai, RON, JSON, TOML, SQL, YAML, XML/HTML, Markdown, x86 assembly,
   INI, Hex, Diff and Dockerfile, plus plain text.
 - Stateful `SyntaxDefinition` for custom languages; multiline state propagates
   across lines. Invalid, overlapping, overflowing or non-UTF-8-boundary token
@@ -44,6 +44,33 @@ baseline; undo back to that text clears the modified flag.
 - Optional auto-indent, Tab as spaces and Shift+Tab. Both auto-indent and
   space insertion default to off. Paste/IME contents are not transformed;
   mixed paste/IME/keyboard frames use the ordinary input path.
+- Optional `uppercase: UppercaseMode::{Off, All, HexOnly}` for new keyboard
+  input. `All` uses Unicode uppercase (ß becomes SS); `HexOnly` changes only
+  ASCII a–f and only in `Language::Hex`. Loaded text, Paste, IME, programmatic
+  edits and undo/redo retain exact bytes. Mixed Paste/IME frames disable the
+  transformation for the whole frame. `uppercase_selection(hex_only)` is an
+  explicit application command using the same checked edit/undo path.
+- Optional `hex_auto_space` (off by default, only `Language::Hex`): splits the
+  ASCII hex run touched by keyboard input into pairs, including insertions in
+  the middle and replacement of selected digits. All nibbles retain their order;
+  an odd last nibble stays visible and is never padded with zero. The cursor
+  follows the inserted nibbles and crosses the pair separator. Existing
+  whitespace/nonhex boundaries, repeated manual spaces and CRLF are preserved.
+  Delete/Backspace never silently regroup adjacent bytes; the next hex input
+  formats its affected run. Paste/IME/undo/programmatic edits bypass formatting,
+  as do mixed Paste/IME frames and `//` comments. It does not distinguish
+  offset/ASCII columns: enable it in a byte-input document/region. Explicitly
+  typed spaces are preserved.
+- Optional `english_layout_on_focus` (off by default): on Windows, temporarily
+  activates an installed English layout on the UI thread. Prefers US English,
+  falls back to another installed English layout; never installs a layout.
+  Blur, hiding, disabled/read-only state, editor or Context removal restore the
+  original layout if the user has not changed it manually. Focus transfers
+  between opt-in editors retain the original baseline. Observe failures through
+  `keyboard_layout_status()` after the UI pass; unavailable English and
+  unsupported platforms are explicit statuses, not silent success.
+  Enabling the option during an active IME composition defers activation until
+  commit/cancel (`DeferredIme`); it does not interrupt preedit text.
 - Checked `edit(byte_range, replacement)` for application commands. Multiple
   programmatic edits before `show()` form one undo operation. Invalid ranges
   and read-only edits return an explicit `EditError` without changing text.
@@ -75,18 +102,57 @@ editing workloads. See the paired pilot and its limits in
 [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md).
 
 Folding, multicursor, LSP, regex search, annotation strips, automatic bracket
-closing, bracket matching and automatic OS keyboard-layout changes are not
+closing and bracket matching are not
 implemented. Language metadata for future code actions is retained, but its
 presence does not mean those actions are implemented.
 
 `Language::Hex` highlights textual byte dumps, including separate colors for
-`00`, `FF` and printable bytes. It does not restrict input, uppercase digits,
-insert spaces after bytes, or convert text into a binary buffer. The source
-editor's `hex_auto_uppercase`, `hex_auto_space` and `force_english_on_focus`
-options are not part of this initial port. For editing actual binary data,
+`00`, `FF` and printable bytes. It does not restrict input or
+convert text into a binary buffer. For editing actual binary data,
 use `egui-hex`. Latin and other Unicode text are accepted through normal egui
-input; switching the operating system keyboard layout belongs to an explicit
-platform integration.
+input. Automatic layout changes require the opt-in setting above. Keep all UI
+passes and editor/Context destruction on the same UI thread. Wrong-thread
+restoration is refused rather than changing an unrelated thread's layout;
+restoration failures are retried in subsequent passes. Process termination
+cannot run cleanup. The coordinator owns one active editor per Context; hosts
+with independent Contexts sharing an OS UI thread should coordinate layout
+policy at the host level. The crate does not force English back after a manual
+layout change during the same focus session.
+Background viewport passes do not release another viewport's active lease.
+IME tracking follows accepted input/selection transitions; egui 0.36.2 keeps
+its native composition purpose private, so upgrade reviews must verify this
+adapter against the new input implementation. Unknown commands are handled
+conservatively without guessing that composition ended.
+
+Built-ins are lexical highlighters, not compiler parsers or semantic analyzers.
+Lua follows the 5.5 lexical grammar (including `global`), with common 5.4 syntax,
+long strings/comments of arbitrary bracket level, escaped newline/`\z`, numeric
+hexadecimal exponents and Lua operators. Standard-library names can be shadowed
+and are not labeled as reserved words. Lua 5.4 code using `global` as an ordinary
+identifier gets the 5.5 keyword color. Syntax validity, escapes and symbol
+resolution belong to diagnostics supplied by the application. JSON also accepts
+comments for JSONC; the `.json5` mapping is approximate, not a complete JSON5
+implementation. XML/HTML raw script/style bodies are not nested JS/CSS parsers.
+
+## Custom highlighting
+
+Implement `SyntaxDefinition`, return ordered UTF-8 byte ranges for each line and
+carry a compact state through `LineState::Custom(u64)`. The initial state is
+`Code`. Keep tokenization deterministic with respect to its inputs; unchanged
+lines can be reused without a callback. A callable example is
+[examples/custom_highlighter.rs](examples/custom_highlighter.rs):
+
+```rust
+use std::sync::Arc;
+use code_editor::{CodeEditor, Language, lang::lua::LuaLang};
+let mut editor = CodeEditor::new("local x = 1");
+editor.config.language = Language::Custom(Arc::new(LuaLang));
+```
+
+`TokenKind` selects configurable `SyntaxColors` fields. Custom parsers requiring
+a richer state can intern immutable states behind their own `SyntaxDefinition`
+and use the u64 as a handle; the application owns that cache and its retention.
+Invalid callback ranges are counted and ignored. Callback panics are not caught.
 
 UI wake-up follows egui: the application must call `ctx.request_repaint()`
 when it changes a hidden editor from a worker or external event. An unfocused,
@@ -101,7 +167,7 @@ cargo test -p code-editor
 bash scripts/check.sh
 ```
 
-The demo supports `CODE_EDITOR_SCENE=dark|light|wrap|search|readonly|empty|scroll`.
+The demo supports `CODE_EDITOR_SCENE=dark|light|wrap|search|readonly|empty|scroll|lua|hex`.
 Set `CODE_EDITOR_SHOT=<png-path>` to capture a native screenshot and exit.
 Continuous repaint in this capture mode is deliberate and confined to the demo.
 

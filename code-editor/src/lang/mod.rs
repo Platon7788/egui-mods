@@ -6,6 +6,7 @@ pub mod dockerfile;
 pub mod hex;
 pub mod ini;
 pub mod json;
+pub mod lua;
 pub mod markdown;
 pub mod rhai;
 pub mod ron;
@@ -23,6 +24,20 @@ pub enum LineState {
     Code,
 
     BlockComment(u16),
+    /// Точная глубина вложенности свыше u16::MAX (Rust/RON/Rhai).
+    DeepBlockComment(usize),
+    /// Raw string с delimiter свыше 255 hashes, без усечения состояния.
+    DeepRawString {
+        hashes: usize,
+    },
+    /// Rust attribute: скобки, вложенный комментарий и литерал между строками.
+    /// raw_hashes = 0 для обычной строки; иначе число hashes + 1.
+    RustAttribute {
+        depth: usize,
+        comment_depth: usize,
+        string: bool,
+        raw_hashes: u16,
+    },
 
     Str {
         quote: u8,
@@ -43,10 +58,46 @@ pub enum LineState {
     HtmlRaw {
         is_style: bool,
     },
+    /// XML CDATA продолжается до точного delimiter `]]>`.
+    XmlCdata,
+    /// XML/HTML открытый tag: quote, ожидание value после =, raw body kind.
+    /// raw = 0 обычный tag, 1 script, 2 style.
+    XmlTag {
+        quote: u8,
+        value: bool,
+        raw: u8,
+    },
 
     YamlBlock {
         indent: u16,
     },
+    /// YAML: минимальный допустимый отступ до первой непустой content line.
+    YamlBlockPending {
+        minimum: usize,
+    },
+    /// Точный YAML content indent, включая отступы свыше u16::MAX.
+    YamlBlockWide {
+        indent: usize,
+    },
+    /// Rhai: bounded стек вложенных templates и межстрочное выражение.
+    /// packed — внутреннее компактное кодирование лексера Rhai.
+    RhaiTemplate {
+        packed: u64,
+        depth: usize,
+        comment_depth: usize,
+    },
+    /// Lua: уровень long bracket не ограничивается u8/u16.
+    LuaLong {
+        equals: usize,
+        comment: bool,
+    },
+    /// Продолжение short string через escaped newline или `\z`.
+    LuaShort {
+        quote: u8,
+        skip_ws: bool,
+    },
+    /// Компактное состояние пользовательского лексера, трактуемое callback.
+    Custom(u64),
 }
 
 /// Пользовательская подсветка с переносом состояния между строками.
@@ -59,6 +110,9 @@ pub trait SyntaxDefinition: Send + Sync {
     /// Токены в байтах исходной строки без `\n` и состояние для следующей строки.
     /// Допускаются пробелы между диапазонами: они рисуются обычным цветом.
     /// Не меняйте исходный текст ради подсветки.
+    /// Для собственного конечного автомата доступен `LineState::Custom(u64)`.
+    /// Начальный state — Code; результат должен зависеть от строки и входного
+    /// state, а не от порядка вызовов (кеш может повторно использовать строки).
     fn tokenize_line(&self, line: &str, state: LineState) -> (Vec<Token>, LineState);
 
     fn line_comment_prefix(&self) -> Option<&str> {
@@ -96,6 +150,7 @@ pub enum Language {
 
     #[default]
     Rust,
+    Lua,
 
     Toml,
 
@@ -131,6 +186,7 @@ impl std::fmt::Debug for Language {
         match self {
             Language::None => write!(f, "Language::None"),
             Language::Rust => write!(f, "Language::Rust"),
+            Language::Lua => write!(f, "Language::Lua"),
             Language::Toml => write!(f, "Language::Toml"),
             Language::Ron => write!(f, "Language::Ron"),
             Language::Hex => write!(f, "Language::Hex"),
@@ -157,6 +213,7 @@ impl PartialEq for Language {
         matches!(
             (self, other),
             (Language::None, Language::None)
+                | (Language::Lua, Language::Lua)
                 | (Language::Rust, Language::Rust)
                 | (Language::Toml, Language::Toml)
                 | (Language::Ron, Language::Ron)
@@ -175,11 +232,52 @@ impl PartialEq for Language {
     }
 }
 
+impl LineState {
+    pub(super) fn comment_depth(self) -> usize {
+        match self {
+            Self::BlockComment(d) => usize::from(d),
+            Self::DeepBlockComment(d) => d,
+            _ => 0,
+        }
+    }
+    pub(super) fn comment(depth: usize) -> Self {
+        if depth == 0 {
+            Self::Code
+        } else if let Ok(d) = u16::try_from(depth) {
+            Self::BlockComment(d)
+        } else {
+            Self::DeepBlockComment(depth)
+        }
+    }
+    pub(super) fn raw_hashes(self) -> Option<usize> {
+        match self {
+            Self::Str {
+                raw: true, hashes, ..
+            } => Some(usize::from(hashes)),
+            Self::DeepRawString { hashes } => Some(hashes),
+            _ => None,
+        }
+    }
+    pub(super) fn raw_string(hashes: usize) -> Self {
+        if let Ok(hashes) = u8::try_from(hashes) {
+            Self::Str {
+                quote: b'"',
+                raw: true,
+                hashes,
+                triple: false,
+            }
+        } else {
+            Self::DeepRawString { hashes }
+        }
+    }
+}
+
 impl Language {
     pub fn name(&self) -> &str {
         match self {
             Language::None => "Plain Text",
             Language::Rust => "Rust",
+            Language::Lua => "Lua",
             Language::Toml => "TOML",
             Language::Ron => "RON",
             Language::Rhai => "Rhai",
@@ -200,6 +298,7 @@ impl Language {
     pub fn builtins() -> &'static [Language] {
         const ALL: &[Language] = &[
             Language::Rust,
+            Language::Lua,
             Language::Toml,
             Language::Ron,
             Language::Rhai,
@@ -222,6 +321,7 @@ impl Language {
         let ext = ext.strip_prefix('.').unwrap_or(ext).to_ascii_lowercase();
         Some(match ext.as_str() {
             "rs" => Language::Rust,
+            "lua" => Language::Lua,
             "toml" => Language::Toml,
             "ron" => Language::Ron,
             "rhai" => Language::Rhai,
@@ -307,6 +407,7 @@ pub fn tokenize_line(line: &str, language: &Language, state: LineState) -> (Vec<
     match language {
         Language::None => PlainTextLang.tokenize_line(line, state),
         Language::Rust => rust::RustLang.tokenize_line(line, state),
+        Language::Lua => lua::LuaLang.tokenize_line(line, state),
         Language::Ron => ron::RonLang.tokenize_line(line, state),
         Language::Rhai => rhai::RhaiLang.tokenize_line(line, state),
         Language::Toml => toml::TomlLang.tokenize_line(line, state),
@@ -328,6 +429,7 @@ pub fn definition(language: &Language) -> &dyn SyntaxDefinition {
     match language {
         Language::None => &PlainTextLang,
         Language::Rust => &rust::RustLang,
+        Language::Lua => &lua::LuaLang,
         Language::Ron => &ron::RonLang,
         Language::Rhai => &rhai::RhaiLang,
         Language::Toml => &toml::TomlLang,

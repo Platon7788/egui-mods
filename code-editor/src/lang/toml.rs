@@ -52,6 +52,8 @@ fn tokenize(line: &str, state: LineState) -> (Vec<Token>, LineState) {
     let len = bytes.len();
     let mut tokens = Vec::with_capacity(8);
     let mut i = 0;
+    // Все сегменты dotted key разделяют один результат просмотра хвоста.
+    let mut key_scan = None;
 
     if let LineState::Str {
         quote,
@@ -125,7 +127,7 @@ fn tokenize(line: &str, state: LineState) -> (Vec<Token>, LineState) {
 
             let start = i;
             i = scan_quoted_end(bytes, i, quote, quote == b'"');
-            let kind = if key_path_reaches_eq(bytes, i) {
+            let kind = if key_path_reaches_eq(bytes, i, &mut key_scan) {
                 TokenKind::Attribute
             } else {
                 TokenKind::String
@@ -166,7 +168,7 @@ fn tokenize(line: &str, state: LineState) -> (Vec<Token>, LineState) {
             let word = &line[start..i];
             let kind = if KEYWORDS.contains(&word) {
                 TokenKind::Keyword
-            } else if key_path_reaches_eq(bytes, i) {
+            } else if key_path_reaches_eq(bytes, i, &mut key_scan) {
                 TokenKind::Attribute
             } else if word == "inf" || word == "nan" {
                 TokenKind::Number
@@ -284,14 +286,19 @@ fn match_datetime(bytes: &[u8], i: usize) -> Option<usize> {
     }
 }
 
-fn key_path_reaches_eq(bytes: &[u8], mut j: usize) -> bool {
+fn key_path_reaches_eq(bytes: &[u8], mut j: usize, cached: &mut Option<(usize, bool)>) -> bool {
+    if let Some((end, result)) = *cached
+        && j <= end
+    {
+        return result;
+    }
     let len = bytes.len();
-    loop {
+    let result = loop {
         while j < len && matches!(bytes[j], b' ' | b'\t') {
             j += 1;
         }
         match bytes.get(j) {
-            Some(&b'=') => return true,
+            Some(&b'=') => break true,
             Some(&b'.') => {
                 j += 1;
                 while j < len && matches!(bytes[j], b' ' | b'\t') {
@@ -306,12 +313,14 @@ fn key_path_reaches_eq(bytes: &[u8], mut j: usize) -> bool {
                             j += 1;
                         }
                     }
-                    _ => return false,
+                    _ => break false,
                 }
             }
-            _ => return false,
+            _ => break false,
         }
-    }
+    };
+    *cached = Some((j, result));
+    result
 }
 
 #[cfg(test)]

@@ -14,7 +14,10 @@
 //! ```
 
 mod buffer;
+mod casing;
+mod hex_input;
 mod highlight;
+mod keyboard;
 mod labels;
 pub mod lang;
 pub mod search;
@@ -22,6 +25,8 @@ mod theme;
 pub mod token;
 mod widget;
 
+pub use casing::UppercaseMode;
+pub use keyboard::KeyboardLayoutStatus;
 pub use labels::EditorLabels;
 pub use lang::{Language, LineState, SyntaxDefinition};
 pub use search::{SearchOptions, SearchState};
@@ -47,6 +52,14 @@ pub struct EditorConfig {
     pub auto_indent: bool,
     /// Tab вставляет пробелы. По умолчанию используется штатный символ Tab.
     pub insert_spaces: bool,
+    /// Автоматический регистр ввода; загрузка, Paste, IME и undo сохраняют байты.
+    pub uppercase: UppercaseMode,
+    /// На Windows временно активировать установленную английскую раскладку.
+    /// Требует вызовов UI и удаления редактора/Context в одном потоке UI.
+    pub english_layout_on_focus: bool,
+    /// Локально разделять пары HEX при клавиатурном вводе в Language::Hex.
+    /// Whitespace — граница байтов; Delete/Paste/IME/undo не нормализуются.
+    pub hex_auto_space: bool,
     /// Размер отступа; нормализуется в диапазон 1..=16.
     pub tab_size: usize,
     pub font_size: f32,
@@ -65,6 +78,9 @@ impl Default for EditorConfig {
             search_enabled: true,
             auto_indent: false,
             insert_spaces: false,
+            uppercase: UppercaseMode::Off,
+            english_layout_on_focus: false,
+            hex_auto_space: false,
             tab_size: 4,
             font_size: 14.0,
             max_height: 480.0,
@@ -121,6 +137,9 @@ pub struct CodeEditor {
     markers: Vec<LineMarker>,
     cache: highlight::HighlightCache,
     rows: widget::RowMap,
+    keyboard: keyboard::Registration,
+    ime_composing: bool,
+    ime_last_pass: Option<(egui::Id, u64)>,
 }
 
 impl Default for CodeEditor {
@@ -151,6 +170,9 @@ impl CodeEditor {
             markers: Vec::new(),
             cache: Default::default(),
             rows: Default::default(),
+            keyboard: Default::default(),
+            ime_composing: false,
+            ime_last_pass: None,
         };
         editor.index_lines();
         editor
@@ -158,6 +180,25 @@ impl CodeEditor {
 
     pub fn text(&self) -> &str {
         &self.text
+    }
+
+    /// Последний результат управления раскладкой (обновляется в конце UI pass).
+    pub fn keyboard_layout_status(&self) -> KeyboardLayoutStatus {
+        self.keyboard.status()
+    }
+
+    /// Явно преобразовать выделение одной операцией undo. `hex_only` меняет
+    /// только ASCII a..f; остальные символы и длина HEX-представления сохраняются.
+    pub fn uppercase_selection(&mut self, hex_only: bool) -> Result<bool, EditError> {
+        let [a, b] = self.cursor.sorted_cursors();
+        let range = self.char_byte(a.index.into())..self.char_byte(b.index.into());
+        let replacement = casing::convert(&self.text[range.clone()], hex_only);
+        let start = range.start;
+        let changed = self.edit(range, &replacement)?;
+        if changed {
+            self.select_bytes(start..start + replacement.len());
+        }
+        Ok(changed)
     }
     pub fn revision(&self) -> u64 {
         self.revision
@@ -187,6 +228,8 @@ impl CodeEditor {
         self.pending_cursor = Some(self.cursor);
         self.pending_edit = None;
         self.reset = true;
+        self.ime_composing = false;
+        self.ime_last_pass = None;
         self.markers.clear();
         self.search = SearchState::default();
         self.cache = Default::default();

@@ -147,14 +147,14 @@ pub(in crate::lang) fn consume_char_literal(line: &str, i: usize) -> Option<usiz
     }
 }
 
-pub(in crate::lang) fn scan_block_comment(i: &mut usize, bytes: &[u8], mut depth: u32) -> u32 {
+pub(in crate::lang) fn scan_block_comment(i: &mut usize, bytes: &[u8], mut depth: usize) -> usize {
     let len = bytes.len();
     while *i < len {
         if *i + 1 < len && bytes[*i] == b'/' && bytes[*i + 1] == b'*' {
-            depth += 1;
+            depth = depth.saturating_add(1);
             *i += 2;
         } else if *i + 1 < len && bytes[*i] == b'*' && bytes[*i + 1] == b'/' {
-            depth -= 1;
+            depth = depth.saturating_sub(1);
             *i += 2;
             if depth == 0 {
                 break;

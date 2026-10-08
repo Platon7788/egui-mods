@@ -27,6 +27,46 @@ fn check(line: &str, language: &Language, state: LineState) -> LineState {
 #[test]
 fn all_builtin_lexers_preserve_utf8_ranges_on_malformed_and_mixed_input() {
     let states = [
+        LineState::RustAttribute {
+            depth: usize::MAX,
+            comment_depth: usize::MAX,
+            string: false,
+            raw_hashes: u16::MAX,
+        },
+        LineState::XmlCdata,
+        LineState::XmlTag {
+            quote: b'"',
+            value: true,
+            raw: u8::MAX,
+        },
+        LineState::YamlBlockPending {
+            minimum: usize::MAX,
+        },
+        LineState::YamlBlockWide { indent: usize::MAX },
+        LineState::RhaiTemplate {
+            packed: u64::MAX,
+            depth: usize::MAX,
+            comment_depth: usize::MAX,
+        },
+        LineState::DeepBlockComment(usize::MAX),
+        LineState::DeepRawString { hashes: usize::MAX },
+        LineState::LuaLong {
+            equals: usize::MAX,
+            comment: true,
+        },
+        LineState::LuaLong {
+            equals: 0,
+            comment: false,
+        },
+        LineState::LuaShort {
+            quote: b'"',
+            skip_ws: true,
+        },
+        LineState::LuaShort {
+            quote: b'\'',
+            skip_ws: false,
+        },
+        LineState::Custom(u64::MAX),
         LineState::Code,
         LineState::BlockComment(0),
         LineState::BlockComment(u16::MAX),
@@ -85,6 +125,10 @@ fn all_builtin_lexers_preserve_utf8_ranges_on_malformed_and_mixed_input() {
         ")",
         "=",
         "é",
+        "[==[",
+        "]==]",
+        "--[=[",
+        "\\z",
     ];
     let mut seed = 0x1b87_9524_9af0_53c1_u64;
     for language in Language::builtins() {

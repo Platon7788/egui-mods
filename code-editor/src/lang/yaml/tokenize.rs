@@ -2,7 +2,7 @@
 //! Происхождение и границы переноса: docs/IMPLEMENTATION.md.
 use super::*;
 
-pub(in crate::lang) fn block_body_line(line: &str, indent: u16) -> Option<Vec<Token>> {
+pub(in crate::lang) fn block_body_line(line: &str, indent: usize) -> Option<Vec<Token>> {
     let bytes = line.as_bytes();
     let len = bytes.len();
     let mut ws = 0;
@@ -10,7 +10,7 @@ pub(in crate::lang) fn block_body_line(line: &str, indent: u16) -> Option<Vec<To
         ws += 1;
     }
     let blank = ws == len;
-    if !blank && (ws as u16) < indent {
+    if !blank && ws < indent {
         return None;
     }
     let mut tokens = Vec::new();
@@ -31,9 +31,9 @@ pub(in crate::lang) fn block_body_line(line: &str, indent: u16) -> Option<Vec<To
     Some(tokens)
 }
 
-fn end_state(pending_block: Option<u16>) -> LineState {
+fn end_state(pending_block: Option<LineState>) -> LineState {
     match pending_block {
-        Some(indent) => LineState::YamlBlock { indent },
+        Some(state) => state,
         None => LineState::Code,
     }
 }
@@ -43,21 +43,45 @@ pub(in crate::lang) fn tokenize(line: &str) -> (Vec<Token>, LineState) {
     let len = bytes.len();
     let mut tokens = Vec::with_capacity(16);
     let mut i = 0;
-    let mut lead_indent: u16 = 0;
+    let mut lead_indent = 0usize;
 
-    let mut pending_block: Option<u16> = None;
+    let mut pending_block = None;
 
     if i < len && (bytes[i] == b' ' || bytes[i] == b'\t') {
         let start = i;
         while i < len && (bytes[i] == b' ' || bytes[i] == b'\t') {
             i += 1;
         }
-        lead_indent = (i - start).min(u16::MAX as usize) as u16;
+        lead_indent = i - start;
         tokens.push(Token {
             kind: TokenKind::Whitespace,
             start,
             len: i - start,
         });
+    }
+
+    // Compact mapping после sequence markers имеет собственный parent indent.
+    let mut content_start = i;
+    let mut sequence_indent = lead_indent;
+    while bytes.get(content_start) == Some(&b'-')
+        && bytes
+            .get(content_start + 1)
+            .is_some_and(|b| matches!(b, b' ' | b'\t'))
+    {
+        sequence_indent = content_start;
+        content_start += 1;
+        while bytes
+            .get(content_start)
+            .is_some_and(|b| matches!(b, b' ' | b'\t'))
+        {
+            content_start += 1;
+        }
+    }
+    // У `- |` scalar принадлежит самой sequence; у `- key: |` — mapping.
+    if matches!(bytes.get(content_start), Some(b'|' | b'>')) {
+        lead_indent = sequence_indent;
+    } else {
+        lead_indent = content_start;
     }
 
     if i < len && bytes[i] == b'#' {
@@ -119,7 +143,11 @@ pub(in crate::lang) fn tokenize(line: &str) -> (Vec<Token>, LineState) {
         if b == b'|' || b == b'>' {
             let start = i;
             i += 1;
+            let mut explicit_indent = None;
             while i < len && matches!(bytes[i], b'-' | b'+' | b'0'..=b'9') {
+                if matches!(bytes[i], b'1'..=b'9') {
+                    explicit_indent = Some(usize::from(bytes[i] - b'0'));
+                }
                 i += 1;
             }
             tokens.push(Token {
@@ -133,7 +161,18 @@ pub(in crate::lang) fn tokenize(line: &str) -> (Vec<Token>, LineState) {
                 k += 1;
             }
             if k >= len || bytes[k] == b'#' {
-                pending_block = Some(lead_indent.saturating_add(1));
+                pending_block = Some(if let Some(offset) = explicit_indent {
+                    let indent = lead_indent.saturating_add(offset);
+                    if let Ok(indent) = u16::try_from(indent) {
+                        LineState::YamlBlock { indent }
+                    } else {
+                        LineState::YamlBlockWide { indent }
+                    }
+                } else {
+                    LineState::YamlBlockPending {
+                        minimum: lead_indent.saturating_add(1),
+                    }
+                });
             }
             continue;
         }

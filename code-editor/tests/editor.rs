@@ -17,6 +17,292 @@ const COMMAND: Modifiers = Modifiers {
     ..Modifiers::NONE
 };
 
+#[test]
+fn uppercase_modes_keep_paste_ime_loaded_bytes_and_undo_exact() {
+    use code_editor::UppercaseMode;
+    let rig = rig();
+    let mut editor = CodeEditor::new("lower ");
+    editor.config.uppercase = UppercaseMode::All;
+    editor.goto(0, 6);
+    focus(&rig, &mut editor);
+    rig.frame(ev::text("ßяa"), |ui| {
+        editor.show(ui, "editor");
+    });
+    assert_eq!(editor.text(), "lower SSЯA");
+    assert_eq!(editor.cursor(), (0, 10));
+    rig.frame_dt(2.0, vec![], |ui| {
+        editor.show(ui, "editor");
+    });
+    rig.frame(vec![Event::Paste(" abc".into())], |ui| {
+        editor.show(ui, "editor");
+    });
+    assert_eq!(editor.text(), "lower SSЯA abc");
+    rig.frame(ev::key(Key::Z, COMMAND), |ui| {
+        editor.show(ui, "editor");
+    });
+    assert_eq!(editor.text(), "lower SSЯA");
+    rig.frame(ev::key(Key::Z, COMMAND), |ui| {
+        editor.show(ui, "editor");
+    });
+    assert_eq!(editor.text(), "lower ");
+    editor.config.uppercase = UppercaseMode::HexOnly;
+    editor.config.language = Language::Rust;
+    rig.frame(ev::text("abz"), |ui| {
+        editor.show(ui, "editor");
+    });
+    assert_eq!(editor.text(), "lower abz");
+    editor.config.language = Language::Hex;
+    rig.frame(ev::text("abfxyzé"), |ui| {
+        editor.show(ui, "editor");
+    });
+    assert_eq!(editor.text(), "lower abzABFxyzé");
+    rig.frame(
+        vec![Event::Text("ab".into()), Event::Paste("cd".into())],
+        |ui| {
+            editor.show(ui, "editor");
+        },
+    );
+    assert!(editor.text().ends_with("abcd"));
+    rig.frame(
+        vec![Event::Ime(egui::ImeEvent::Commit("ef".into()))],
+        |ui| {
+            editor.show(ui, "editor");
+        },
+    );
+    assert!(editor.text().ends_with("ef"));
+}
+
+#[test]
+fn explicit_uppercase_selection_is_one_undo_and_read_only_is_enforced() {
+    let rig = rig();
+    let mut editor = CodeEditor::new("ab ßé");
+    focus(&rig, &mut editor);
+    rig.frame(ev::key(Key::A, COMMAND), |ui| {
+        editor.show(ui, "editor");
+    });
+    assert_eq!(editor.uppercase_selection(false), Ok(true));
+    rig.frame(vec![], |ui| {
+        editor.show(ui, "editor");
+    });
+    assert_eq!(editor.text(), "AB SSÉ");
+    assert_eq!(editor.selected_text(), "AB SSÉ");
+    rig.frame(ev::key(Key::Z, COMMAND), |ui| {
+        editor.show(ui, "editor");
+    });
+    assert_eq!(editor.text(), "ab ßé");
+    rig.frame(ev::key(Key::A, COMMAND), |ui| {
+        editor.show(ui, "editor");
+    });
+    assert_eq!(editor.uppercase_selection(true), Ok(true));
+    assert_eq!(editor.text(), "AB ßé");
+    editor.config.read_only = true;
+    assert_eq!(
+        editor.uppercase_selection(false),
+        Err(code_editor::EditError::ReadOnly)
+    );
+}
+
+#[test]
+fn document_reset_and_programmatic_edit_clear_stale_composition_state() {
+    let rig = rig();
+    let mut editor = CodeEditor::new("");
+    editor.config.uppercase = code_editor::UppercaseMode::All;
+    focus(&rig, &mut editor);
+    let preedit = || {
+        vec![Event::Ime(egui::ImeEvent::Preedit {
+            text: "abc".into(),
+            active_range_chars: Some(0..3),
+        })]
+    };
+    rig.frame(preedit(), |ui| {
+        editor.show(ui, "editor");
+    });
+    assert_eq!(editor.text(), "abc");
+    editor.set_text("fresh");
+    rig.frame(vec![], |ui| {
+        editor.show(ui, "editor");
+    });
+    rig.frame(ev::text("d"), |ui| {
+        editor.show(ui, "editor");
+    });
+    assert_eq!(editor.text(), "Dfresh");
+    editor.set_text("");
+    rig.frame(vec![], |ui| {
+        editor.show(ui, "editor");
+    });
+    rig.frame(preedit(), |ui| {
+        editor.show(ui, "editor");
+    });
+    assert_eq!(editor.edit(0..3, "loaded"), Ok(true));
+    rig.frame(vec![], |ui| {
+        editor.show(ui, "editor");
+    });
+    rig.frame(ev::text("e"), |ui| {
+        editor.show(ui, "editor");
+    });
+    assert_eq!(editor.text(), "loadedE");
+}
+
+#[test]
+fn hidden_editor_does_not_retain_a_stale_ime_input_policy() {
+    let rig = rig();
+    let mut editor = CodeEditor::new("");
+    editor.config.uppercase = code_editor::UppercaseMode::All;
+    let id = focus(&rig, &mut editor);
+    rig.frame(
+        vec![Event::Ime(egui::ImeEvent::Preedit {
+            text: "abc".into(),
+            active_range_chars: Some(0..3),
+        })],
+        |ui| {
+            editor.show(ui, "editor");
+        },
+    );
+    rig.frame(vec![], |_| {});
+    rig.ctx().memory_mut(|m| m.request_focus(id));
+    rig.frame(vec![], |ui| {
+        editor.show(ui, "editor");
+    });
+    rig.frame(ev::text("d"), |ui| {
+        editor.show(ui, "editor");
+    });
+    assert!(editor.text().ends_with('D'));
+}
+
+#[test]
+fn normal_input_ends_composition_without_waiting_for_commit() {
+    let rig = rig();
+    let mut editor = CodeEditor::new("");
+    editor.config.uppercase = code_editor::UppercaseMode::All;
+    focus(&rig, &mut editor);
+    rig.frame(
+        vec![Event::Ime(egui::ImeEvent::Preedit {
+            text: "abc".into(),
+            active_range_chars: Some(0..3),
+        })],
+        |ui| {
+            editor.show(ui, "editor");
+        },
+    );
+    rig.frame(ev::text("d"), |ui| {
+        editor.show(ui, "editor");
+    });
+    rig.frame(ev::text("e"), |ui| {
+        editor.show(ui, "editor");
+    });
+    assert_eq!(editor.text(), "dE");
+}
+
+#[test]
+fn programmatic_edits_after_undo_discard_the_old_redo_branch() {
+    let rig = rig();
+    let mut editor = CodeEditor::new("A");
+    editor.goto(0, 1);
+    focus(&rig, &mut editor);
+    rig.frame(ev::text("B"), |ui| {
+        editor.show(ui, "editor");
+    });
+    rig.frame_dt(2.0, vec![], |ui| {
+        editor.show(ui, "editor");
+    });
+    rig.frame(ev::key(Key::Z, COMMAND), |ui| {
+        editor.show(ui, "editor");
+    });
+    assert_eq!(editor.text(), "A");
+    assert_eq!(editor.edit(1..1, "C"), Ok(true));
+    rig.frame(vec![], |ui| {
+        editor.show(ui, "editor");
+    });
+    rig.frame(ev::key(Key::Y, COMMAND), |ui| {
+        editor.show(ui, "editor");
+    });
+    assert_eq!(editor.text(), "AC");
+    rig.frame(ev::key(Key::Z, COMMAND), |ui| {
+        editor.show(ui, "editor");
+    });
+    assert_eq!(editor.text(), "A");
+    rig.frame(ev::key(Key::Y, COMMAND), |ui| {
+        editor.show(ui, "editor");
+    });
+    assert_eq!(editor.text(), "AC");
+}
+
+#[test]
+fn hex_spacing_middle_edits_selection_delete_and_exact_undo() {
+    let rig = rig();
+    let mut editor = CodeEditor::new("");
+    editor.config.language = Language::Hex;
+    editor.config.uppercase = code_editor::UppercaseMode::HexOnly;
+    editor.config.hex_auto_space = true;
+    focus(&rig, &mut editor);
+    for input in ["a", "b", "c", "d"] {
+        rig.frame(ev::text(input), |ui| {
+            editor.show(ui, "editor");
+        });
+    }
+    assert_eq!(editor.text(), "AB CD ");
+    rig.frame_dt(2.0, vec![], |ui| {
+        editor.show(ui, "editor");
+    });
+    editor.goto(0, 1);
+    rig.frame(vec![], |ui| {
+        editor.show(ui, "editor");
+    });
+    rig.frame(ev::text("f"), |ui| {
+        editor.show(ui, "editor");
+    });
+    assert_eq!(editor.text(), "AF B CD ");
+    assert_eq!(editor.cursor(), (0, 3));
+    rig.frame_dt(2.0, vec![], |ui| {
+        editor.show(ui, "editor");
+    });
+    rig.frame(ev::key(Key::Z, COMMAND), |ui| {
+        editor.show(ui, "editor");
+    });
+    assert_eq!(editor.text(), "AB CD ");
+    rig.frame(ev::key(Key::Y, COMMAND), |ui| {
+        editor.show(ui, "editor");
+    });
+    assert_eq!(editor.text(), "AF B CD ");
+    editor.set_text("AB CD");
+    editor.goto(0, 2);
+    rig.frame(vec![], |ui| {
+        editor.show(ui, "editor");
+    });
+    rig.frame(ev::key(Key::Backspace, Modifiers::NONE), |ui| {
+        editor.show(ui, "editor");
+    });
+    assert_eq!(editor.text(), "A CD");
+    rig.frame(ev::text("f"), |ui| {
+        editor.show(ui, "editor");
+    });
+    assert_eq!(editor.text(), "AF CD");
+    assert_eq!(editor.cursor(), (0, 3));
+    // Удаление separator — буквальное; последующий hex-ввод форматирует run.
+    rig.frame(ev::key(Key::Backspace, Modifiers::NONE), |ui| {
+        editor.show(ui, "editor");
+    });
+    assert_eq!(editor.text(), "AFCD");
+    rig.frame(ev::key(Key::A, COMMAND), |ui| {
+        editor.show(ui, "editor");
+    });
+    rig.frame(ev::text("01234"), |ui| {
+        editor.show(ui, "editor");
+    });
+    assert_eq!(editor.text(), "01 23 4");
+    rig.frame_dt(2.0, vec![], |ui| {
+        editor.show(ui, "editor");
+    });
+    rig.frame(vec![Event::Paste("deadbeef".into())], |ui| {
+        editor.show(ui, "editor");
+    });
+    assert_eq!(editor.text(), "01 23 4deadbeef");
+    rig.frame(ev::key(Key::Z, COMMAND), |ui| {
+        editor.show(ui, "editor");
+    });
+    assert_eq!(editor.text(), "01 23 4");
+}
+
 fn rig() -> Rig {
     Rig::new([700.0, 450.0])
         .warmed_up()
