@@ -119,6 +119,43 @@ impl Default for LayoutConfig {
     }
 }
 
+impl LayoutConfig {
+    /// Конечная копия для raw layout API: расстояния 0..65536, sweeps ≤32.
+    #[must_use]
+    pub fn normalized(&self) -> Self {
+        use egui_mods_core::sanitize::clamp_or;
+        let mut c = self.clone();
+        let d = Self::default();
+        let distance = |v, fallback| clamp_or(v, 0.0, 65536.0, fallback);
+        c.node_gap = distance(c.node_gap, d.node_gap);
+        c.layer_gap = distance(c.layer_gap, d.layer_gap);
+        c.track_gap = distance(c.track_gap, d.track_gap);
+        c.channel_gap = distance(c.channel_gap, d.channel_gap);
+        c.edge_radius = distance(c.edge_radius, d.edge_radius);
+        c.port_spacing = distance(c.port_spacing, d.port_spacing);
+        c.component_gap = distance(c.component_gap, d.component_gap);
+        c.min_node_width = clamp_or(c.min_node_width, 1.0, 65536.0, d.min_node_width);
+        c.crossing_sweeps = c.crossing_sweeps.min(32);
+        c
+    }
+}
+
+/// Атомарный clipboard-бюджет. Ноль запрещает соответствующий экспорт;
+/// превышение сообщает `copy_rejected`, не отправляя усечённый текст.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GraphCopyLimits {
+    pub max_nodes: usize,
+    pub max_bytes: usize,
+}
+impl Default for GraphCopyLimits {
+    fn default() -> Self {
+        Self {
+            max_nodes: 4096,
+            max_bytes: 8 * 1024 * 1024,
+        }
+    }
+}
+
 /// Раскладка ввода. `preset` задаёт умолчания `pan_lmb / marquee_lmb /
 /// wheel_zooms`; остальные поля независимы.
 #[derive(Clone, Debug)]
@@ -281,6 +318,8 @@ impl Default for PulseConfig {
 /// Конфигурация виджета.
 #[derive(Clone, Debug)]
 pub struct GraphConfig {
+    /// Ограничение library-owned вывода при Copy выбранных узлов.
+    pub copy_limits: GraphCopyLimits,
     pub layout: LayoutConfig,
     pub input: InputConfig,
     pub lod: LodConfig,
@@ -335,6 +374,7 @@ pub struct GraphConfig {
 impl Default for GraphConfig {
     fn default() -> Self {
         Self {
+            copy_limits: GraphCopyLimits::default(),
             layout: LayoutConfig::default(),
             input: InputConfig::default(),
             lod: LodConfig::default(),
@@ -366,10 +406,64 @@ impl Default for GraphConfig {
 }
 
 impl GraphConfig {
+    /// Копия для кадра: конечные размеры, шрифт 1..128, zoom 0.001..64,
+    /// высота строки 1..1024, расстояния до 65536, времена до 60 секунд.
+    /// Исходная конфигурация потребителя не изменяется.
+    #[must_use]
+    pub fn normalized(&self) -> Self {
+        use egui_mods_core::sanitize::clamp_or;
+        let mut c = self.clone();
+        let d = Self::default();
+        let distance = |v, fallback| clamp_or(v, 0.0, 65536.0, fallback);
+        c.font_size = clamp_or(c.font_size, 1.0, 128.0, d.font_size);
+        c.line_h = c
+            .line_h
+            .map(|v| clamp_or(v, 1.0, 1024.0, c.font_size + 4.0));
+        c.node_padding.x = distance(c.node_padding.x, d.node_padding.x);
+        c.node_padding.y = distance(c.node_padding.y, d.node_padding.y);
+        c.layout = c.layout.normalized();
+        c.grid_step = clamp_or(c.grid_step, 1.0, 65536.0, d.grid_step);
+        c.input.snap_to_grid = c.input.snap_to_grid.map(|v| clamp_or(v, 1.0, 65536.0, 1.0));
+        (c.zoom_min, c.zoom_max) = crate::camera::zoom_limits(c.zoom_min, c.zoom_max);
+        c.fit_max_zoom = clamp_or(
+            c.fit_max_zoom,
+            c.zoom_min,
+            c.zoom_max,
+            d.fit_max_zoom.clamp(c.zoom_min, c.zoom_max),
+        );
+        c.fit_padding = distance(c.fit_padding, d.fit_padding);
+        c.zoom_smoothing = clamp_or(c.zoom_smoothing, 0.0, 60.0, d.zoom_smoothing);
+        c.anim_duration = clamp_or(c.anim_duration, 0.0, 60.0, d.anim_duration);
+        c.tooltip_delay = clamp_or(c.tooltip_delay, 0.0, 60.0, d.tooltip_delay);
+        c.lod.zoom_buckets = c.lod.zoom_buckets.clamp(1, 1024);
+        c.lod.text_min_zoom = clamp_or(c.lod.text_min_zoom, 0.0, 64.0, d.lod.text_min_zoom);
+        c.lod.header_min_zoom = clamp_or(c.lod.header_min_zoom, 0.0, 64.0, d.lod.header_min_zoom);
+        c.lod.arrows_min_zoom = clamp_or(c.lod.arrows_min_zoom, 0.0, 64.0, d.lod.arrows_min_zoom);
+        c.minimap.size.x = clamp_or(c.minimap.size.x, 20.0, 65536.0, d.minimap.size.x);
+        c.minimap.size.y = clamp_or(c.minimap.size.y, 20.0, 65536.0, d.minimap.size.y);
+        c.minimap.margin = distance(c.minimap.margin, d.minimap.margin);
+        if let Some(p) = &mut c.pulse {
+            let defaults = PulseConfig::default();
+            p.period = clamp_or(p.period, 0.001, 60.0, defaults.period);
+            p.dots = p.dots.min(32);
+            p.dot_radius = clamp_or(p.dot_radius, 0.0, 128.0, defaults.dot_radius);
+            p.min_zoom = clamp_or(p.min_zoom, 0.0, 64.0, defaults.min_zoom);
+            p.jitter = clamp_or(p.jitter, 0.0, 1.0, defaults.jitter);
+        }
+        // max_body_lines/max_line_chars — явный договор о данных, не размеры paint.
+        c
+    }
+
     /// Высота строки тела.
     #[must_use]
     pub fn line_height(&self) -> f32 {
-        self.line_h.unwrap_or(self.font_size + 4.0)
+        let font = egui_mods_core::sanitize::clamp_or(self.font_size, 1.0, 128.0, 12.0);
+        egui_mods_core::sanitize::clamp_or(
+            self.line_h.unwrap_or(font + 4.0),
+            1.0,
+            1024.0,
+            font + 4.0,
+        )
     }
 
     /// Высота шапки узла.

@@ -20,6 +20,7 @@ pub mod camera;
 pub mod config;
 pub mod events;
 pub mod export;
+mod gesture;
 pub mod graph;
 pub mod ids;
 mod input;
@@ -35,10 +36,10 @@ mod widget;
 pub use body::{Body, FontKind, LineBuilder, LineMeta, LineRef, Span};
 pub use camera::Camera;
 pub use config::{
-    Corner, Direction, EdgeStyle, GraphConfig, GridStyle, InputConfig, InputPreset, LayoutConfig,
-    LayoutKind, LodConfig, MinimapConfig, PulseConfig,
+    Corner, Direction, EdgeStyle, GraphConfig, GraphCopyLimits, GridStyle, InputConfig,
+    InputPreset, LayoutConfig, LayoutKind, LodConfig, MinimapConfig, PulseConfig,
 };
-pub use events::{ContextTarget, GraphEvents, Hint, HintKind, HintLine};
+pub use events::{ContextTarget, CopyRejection, GraphEvents, Hint, HintKind, HintLine};
 pub use export::{DotOptions, export_dot, export_svg};
 pub use graph::{Edge, EdgeKind, Graph, Node, NodeBuilder, NodeKind};
 pub use ids::{EdgeId, NodeId};

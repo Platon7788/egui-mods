@@ -38,6 +38,11 @@ pub fn graph_view_with<N>(
     state: &mut GraphState,
 ) -> GraphEvents {
     let mut events = GraphEvents::default();
+    let cfg = cfg.normalized();
+    let cfg = &cfg;
+    let mut theme = theme.clone();
+    theme.node_radius = egui_mods_core::sanitize::clamp_or(theme.node_radius, 0.0, 255.0, 4.0);
+    let theme = &theme;
 
     // ── Площадь и фокус. ────────────────────────────────────────────────
     let size = ui.available_size_before_wrap().max(Vec2::new(40.0, 40.0));
@@ -67,7 +72,7 @@ pub fn graph_view_with<N>(
     if !state.camera.offset.is_finite() {
         state.camera.offset = egui::Vec2::ZERO;
     }
-    state.camera.zoom = egui_mods_core::sanitize::positive_or(state.camera.zoom, 1.0);
+    state.camera.normalize();
     let cam_before = (state.camera.offset, state.camera.zoom);
     // Устаревшие id в выделении (узел удалён, слот переиспользован).
     if !state.selection.is_empty() {
@@ -150,7 +155,7 @@ pub fn graph_view_with<N>(
 
     // ── Culling → ввод → culling (камера могла сдвинуться). ────────────
     render::collect_visible(state, cfg, canvas);
-    crate::input::handle_input(
+    let geometry_changed = crate::input::handle_input(
         ui,
         id,
         &resp,
@@ -162,7 +167,7 @@ pub fn graph_view_with<N>(
         canvas,
         dt,
     );
-    if state.camera_dirty || state.anim.is_some() {
+    if state.camera_dirty || state.anim.is_some() || geometry_changed {
         render::collect_visible(state, cfg, canvas);
     }
     compute_related(state, cfg);
@@ -348,6 +353,57 @@ fn compute_related(state: &mut GraphState, cfg: &GraphConfig) {
 mod tests {
     use super::*;
     use egui::{Color32, Event, Modifiers, PointerButton, Pos2, RawInput, Rect};
+
+    #[test]
+    fn distant_manual_nodes_do_not_expand_dense_edge_band_index() {
+        let rig = egui_test_rig::Rig::new([800.0, 600.0]).warmed_up();
+        let mut graph = Graph::<()>::new();
+        let a = graph.node_builder(()).title("near").finish();
+        let b = graph.node_builder(()).title("far").finish();
+        graph.node_mut(a).unwrap().pos = Some(Pos2::new(40.0, 40.0));
+        graph.node_mut(b).unwrap().pos = Some(Pos2::new(40.0, 100_000_000.0));
+        graph.connect(a, b, crate::graph::EdgeKind::Flow).unwrap();
+        let mut cfg = GraphConfig::default();
+        cfg.layout.kind = crate::config::LayoutKind::Manual;
+        cfg.grid = crate::config::GridStyle::None;
+        cfg.minimap.show = false;
+        cfg.animate_layout = false;
+        let mut state = GraphState::new();
+        rig.frame(vec![], |ui| {
+            let _ = graph_view(
+                ui,
+                Id::new("band-budget"),
+                &graph,
+                &cfg,
+                &GraphTheme::dark(),
+                &mut state,
+            );
+        });
+        assert_eq!(
+            state.layout.result.paths.len(),
+            1,
+            "source edge must survive"
+        );
+        assert!(state.layout.edge_bands.start.len() <= 65_537);
+        assert!(state.layout.edge_bands.items.len() <= 1_048_576);
+        assert!(state.stats.edge_index_fallback);
+        let expected: Vec<_> = state
+            .layout
+            .result
+            .paths
+            .iter()
+            .enumerate()
+            .filter_map(|(i, path)| {
+                path.bbox
+                    .intersects(state.camera.visible_graph_rect(state.canvas()))
+                    .then_some(i as u32)
+            })
+            .collect();
+        assert_eq!(
+            state.scratch.visible_edges, expected,
+            "linear fallback is the full bbox oracle"
+        );
+    }
 
     fn frame<N>(
         ctx: &egui::Context,

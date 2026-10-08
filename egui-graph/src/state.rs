@@ -8,6 +8,7 @@ use egui::{Galley, Mesh, Pos2, Rect, Vec2};
 
 use crate::camera::Camera;
 use crate::events::Hint;
+use crate::gesture::OwnedDrag;
 use crate::ids::NodeId;
 use crate::layout::{Csr, LayoutResult};
 
@@ -20,6 +21,8 @@ pub struct GraphStats {
     pub galleys_built: u64,
     pub nodes_visible: usize,
     pub edges_visible: usize,
+    /// Индекс полос превышает бюджет; culling рёбер выполняется линейно.
+    pub edge_index_fallback: bool,
     /// Время последней раскладки, мс.
     pub last_layout_ms: f32,
 }
@@ -187,24 +190,6 @@ pub(crate) struct LayoutAnim {
     pub dur: f32,
 }
 
-/// Текущее перетаскивание.
-pub(crate) enum Drag {
-    /// Перетаскивание узлов: первичный и стартовые позиции всех выбранных.
-    Node {
-        start: Vec<(NodeId, Pos2)>,
-        moved: bool,
-        /// Накопленная экранная дельта.
-        accum: Vec2,
-    },
-    Pan,
-    /// Перетаскивание по миникарте — центрирование до отпускания.
-    Minimap,
-    Marquee {
-        start: Pos2,
-        add: bool,
-    },
-}
-
 /// Переопределённый маршрут ребра после перетаскивания узла.
 pub(crate) struct PathOverride {
     pub points: Vec<Pos2>,
@@ -259,10 +244,10 @@ pub struct GraphState {
     pub(crate) invalidated: bool,
     pub(crate) last_canvas: Rect,
     pub(crate) last_time: Option<f64>,
-    pub(crate) drag: Option<Drag>,
+    pub(crate) drag: Option<OwnedDrag>,
     pub(crate) marquee: Option<Rect>,
     pub(crate) hover_track: Option<(NodeId, Option<usize>, f64)>,
-    pub(crate) hint_for: Option<(NodeId, Option<usize>)>,
+    pub(crate) hint_for: Option<(u64, u64, u64, NodeId, Option<usize>)>,
     pub(crate) hint_buf: Hint,
     pub(crate) stats: GraphStats,
     pub(crate) scratch: Scratch,
@@ -485,16 +470,18 @@ impl GraphState {
     /// Переместить узел (левый-верхний угол). Действует до следующей
     /// перераскладки в `Layered`.
     pub fn set_position(&mut self, id: NodeId, pos: Pos2) {
-        if !self.layout.is_live(id) {
+        if !pos.is_finite() || !self.layout.is_live(id) {
             return;
         }
         if let Some(r) = self.rects.get_mut(id.slot() as usize)
             && *r != Rect::NOTHING
+            && r.min != pos
         {
             *r = Rect::from_min_size(pos, r.size());
             self.layout.minimap_dirty = true;
             self.nodes_moved = true;
             self.reroute_incident(id.slot());
+            self.refresh_bounds();
         }
     }
 
@@ -518,6 +505,37 @@ impl GraphState {
     /// Принудительно пересчитать раскладку на ближайшем кадре.
     pub fn invalidate_layout(&mut self) {
         self.invalidated = true;
+        self.invalidate_hints();
+    }
+
+    /// Обновить подсказку после изменения внешних данных `GraphView`.
+    /// Модель Graph инвалидирует её автоматически по instance и ревизиям.
+    pub fn invalidate_hints(&mut self) {
+        self.hint_for = None;
+    }
+
+    /// Только после записи геометрии: никакого полного прохода в idle.
+    pub(crate) fn refresh_bounds(&mut self) {
+        let mut bounds = Rect::NOTHING;
+        for &slot in &self.layout.result.order {
+            if let Some(&rect) = self.rects.get(slot as usize)
+                && rect != Rect::NOTHING
+                && rect.is_finite()
+            {
+                bounds = bounds.union(rect);
+            }
+        }
+        for path in &self.layout.result.paths {
+            let rect = self
+                .path_overrides
+                .get(&path.edge)
+                .map_or(path.bbox, |p| p.bbox);
+            if rect != Rect::NOTHING && rect.is_finite() {
+                bounds = bounds.union(rect);
+            }
+        }
+        self.layout.result.bounds = bounds;
+        self.layout.minimap_dirty = true;
     }
 
     // ── Пульсация рёбер ─────────────────────────────────────────────────

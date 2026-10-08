@@ -67,6 +67,7 @@ pub(crate) fn plain_ascii(s: &str) -> bool {
 /// Шрифт спана. `Bold` без `font_bold` — моноширинный (faux-bold рисуется
 /// второй галлеей, см. `job_for_line`).
 pub(crate) fn font_for(theme: &GraphTheme, kind: FontKind, size: f32) -> FontId {
+    let size = egui_mods_core::sanitize::clamp_or(size, 0.001, 512.0, 12.0);
     match kind {
         FontKind::Mono => theme.mono(size),
         FontKind::Ui => theme.ui(size),
@@ -199,8 +200,14 @@ impl PaintCtx<'_> {
 }
 
 /// Ступень zoom для кэша галлей.
-pub(crate) fn bucket_for(zoom: f32, buckets: u16) -> u16 {
-    (zoom * f32::from(buckets)).round().max(1.0) as u16
+pub(crate) fn bucket_for(zoom: f32, cfg: &GraphConfig) -> u16 {
+    // Ограничиваем растеризацию, а не отображаемый zoom: крупный граф
+    // масштабирует bounded галлею без гигантских bitmap в font atlas.
+    let buckets = cfg.lod.zoom_buckets.max(1);
+    let max_bucket = ((512.0 / cfg.font_size) * f32::from(buckets))
+        .floor()
+        .max(1.0) as u16;
+    ((zoom * f32::from(buckets)).round().max(1.0) as u16).min(max_bucket)
 }
 
 /// Zoom, соответствующий bucket.
@@ -405,8 +412,8 @@ fn measure<N>(
             }
         }
         if let Some(hint) = view.node_size_hint(node) {
-            w = w.max(hint.x);
-            h = h.max(hint.y);
+            w = w.max(egui_mods_core::sanitize::clamp_or(hint.x, 0.0, 1e9, 0.0));
+            h = h.max(egui_mods_core::sanitize::clamp_or(hint.y, 0.0, 1e9, 0.0));
         }
         m.sizes[slot as usize] = Vec2::new(w.ceil(), h.ceil());
     }
@@ -441,12 +448,25 @@ pub(crate) fn ensure_layout<N>(
     let Measured {
         sizes,
         alive,
-        manual_pos,
+        mut manual_pos,
         line_w_start,
         line_w,
         lines_shown,
         truncated,
     } = measure(painter, graph, view, cfg, theme, &state.expanded);
+    if same_layout && cfg.layout.kind == LayoutKind::Manual {
+        // Content-only remeasurement меняет размер, но не владельца позиции.
+        // Новая structural/layout cohort использует только свежий Node::pos.
+        for (slot, pos) in manual_pos.iter_mut().enumerate() {
+            if alive[slot]
+                && let Some(rect) = state.rects.get(slot)
+                && *rect != Rect::NOTHING
+                && rect.is_finite()
+            {
+                *pos = Some(rect.min);
+            }
+        }
+    }
     if same_layout && sizes == state.layout.sizes {
         let lc = &mut state.layout;
         lc.content = graph.content_version();
@@ -543,19 +563,48 @@ pub(crate) fn ensure_layout<N>(
     let n_bands = if result.bounds == Rect::NOTHING {
         0
     } else {
-        band_of(main(&result.bounds).1) as usize + 1
+        (band_of(main(&result.bounds).1) as usize).saturating_add(1)
     };
-    let mut band_pairs: Vec<(u32, u32)> = Vec::new();
-    for (i, p) in result.paths.iter().enumerate() {
-        if p.bbox == Rect::NOTHING {
-            continue;
+    let mut memberships = Some(0_usize);
+    if n_bands <= 65_536 {
+        for path in &result.paths {
+            if path.bbox == Rect::NOTHING {
+                continue;
+            }
+            let (lo, hi) = main(&path.bbox);
+            let lo = band_of(lo) as usize;
+            let hi = (band_of(hi) as usize).min(n_bands.saturating_sub(1));
+            let count = hi.checked_sub(lo).map_or(0, |n| n + 1);
+            memberships = memberships
+                .and_then(|n| n.checked_add(count))
+                .filter(|n| *n <= 1_048_576);
+            if memberships.is_none() {
+                break;
+            }
         }
-        let (lo, hi) = main(&p.bbox);
-        for b in band_of(lo)..=band_of(hi).min(n_bands.saturating_sub(1) as u32) {
-            band_pairs.push((b, i as u32));
+    } else {
+        memberships = None;
+    }
+    let mut band_pairs: Vec<(u32, u32)> = Vec::new();
+    if let Some(count) = memberships {
+        band_pairs.reserve(count);
+        for (i, p) in result.paths.iter().enumerate() {
+            if p.bbox == Rect::NOTHING {
+                continue;
+            }
+            let (lo, hi) = main(&p.bbox);
+            for b in band_of(lo)..=band_of(hi).min(n_bands.saturating_sub(1) as u32) {
+                band_pairs.push((b, i as u32));
+            }
         }
     }
-    let edge_bands = Csr::build(n_bands, band_pairs.iter().copied());
+    state.stats.edge_index_fallback = memberships.is_none();
+    let edge_bands = if memberships.is_some() {
+        Csr::build(n_bands, band_pairs.iter().copied())
+    } else {
+        Csr::default()
+    };
+    events.layout_budget_exceeded = result.budget_fallback;
     state.nodes_moved = false;
     state.scratch.edge_stamp.clear();
     state.scratch.edge_stamp.resize(result.paths.len(), 0);

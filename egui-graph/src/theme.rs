@@ -225,12 +225,18 @@ impl GraphTheme {
     /// Моноширинный шрифт нужного размера.
     #[must_use]
     pub fn mono(&self, size: f32) -> FontId {
-        FontId::new(size, self.font_mono.clone())
+        FontId::new(
+            egui_mods_core::sanitize::clamp_or(size, 0.001, 512.0, 12.0),
+            self.font_mono.clone(),
+        )
     }
 
     /// UI-шрифт нужного размера.
     #[must_use]
     pub fn ui(&self, size: f32) -> FontId {
-        FontId::new(size, self.font_ui.clone())
+        FontId::new(
+            egui_mods_core::sanitize::clamp_or(size, 0.001, 512.0, 12.0),
+            self.font_ui.clone(),
+        )
     }
 }

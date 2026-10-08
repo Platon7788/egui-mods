@@ -5,11 +5,12 @@ use egui::{Id, Key, Modifiers, PointerButton, Pos2, Rect, Response, Ui, Vec2};
 
 use crate::config::GraphConfig;
 use crate::events::{ContextTarget, GraphEvents, HintKind};
+use crate::gesture::{self, Drag, OwnedDrag};
 use crate::graph::Graph;
 use crate::ids::NodeId;
 use crate::render::minimap;
 use crate::render::nodes::{BodyHit, body_hit};
-use crate::state::{Drag, GraphState};
+use crate::state::GraphState;
 use crate::theme::GraphTheme;
 use crate::view::GraphView;
 
@@ -62,7 +63,7 @@ fn span_key_at<N>(
     // Нужна галлея нужного bucket для позиций символов; берём любую
     // имеющуюся (масштаб компенсируем).
     let buckets = cfg.lod.zoom_buckets;
-    let want = crate::render::bucket_for(state.camera.zoom, buckets);
+    let want = crate::render::bucket_for(state.camera.zoom, cfg);
     let Some(b) = state.galleys.nearest_bucket(id.slot(), want) else {
         return 0;
     };
@@ -93,13 +94,6 @@ fn span_key_at<N>(
         .map_or(0, |s| s.key)
 }
 
-fn snap(p: Pos2, step: Option<f32>) -> Pos2 {
-    match step {
-        Some(s) if s > 0.0 => Pos2::new((p.x / s).round() * s, (p.y / s).round() * s),
-        _ => p,
-    }
-}
-
 pub(crate) fn handle_input<N>(
     ui: &mut Ui,
     id: Id,
@@ -111,27 +105,22 @@ pub(crate) fn handle_input<N>(
     events: &mut GraphEvents,
     canvas: Rect,
     dt: f32,
-) {
+) -> bool {
     let inp = &cfg.input;
     let modifiers = ui.input(|i| i.modifiers);
     let ctrl = modifiers.command;
     let shift = modifiers.shift;
     let space = ui.input(|i| i.key_down(Key::Space));
-    // Кнопка отпущена без `drag_stopped` (клик, потеря окна) — жест закончен.
-    if state.drag.is_some()
-        && !resp.drag_stopped()
-        && !resp.dragged()
-        && !ui.input(|i| i.pointer.any_down())
-    {
-        state.drag = None;
-        state.marquee = None;
-    }
-
+    let native_focus = ui.input(|input| input.focused);
+    let (cancelled, mut geometry_changed) = gesture::validate(ui, id, graph, view, cfg, state);
     // ── Фокус. ──────────────────────────────────────────────────────────
-    if resp.clicked() || resp.secondary_clicked() || resp.drag_started() {
+    if native_focus
+        && !cancelled
+        && (resp.clicked() || resp.secondary_clicked() || resp.drag_started())
+    {
         ui.memory_mut(|m| m.request_focus(id));
     }
-    if inp.auto_focus && resp.hovered() {
+    if native_focus && !cancelled && inp.auto_focus && resp.hovered() {
         // Никто не в фокусе — берём. «Кража» у других виджетов при
         // движении — только по явной опции (листинг/таблица рядом иначе
         // теряют клавиатуру от проезда мышью); у текстовых полей — никогда.
@@ -160,37 +149,54 @@ pub(crate) fn handle_input<N>(
     let mm = minimap::geometry(cfg, state, canvas);
     let hover_pos = ui.input(|i| i.pointer.hover_pos());
     let over_minimap = mm.is_some_and(|g| hover_pos.is_some_and(|p| g.rect.contains(p)));
-    let minimap_gesture = matches!(state.drag, Some(Drag::Minimap));
-    if let Some(g) = mm
-        && (resp.drag_started() || resp.dragged() || resp.clicked())
-        && let Some(p) = resp.interact_pointer_pos()
-        && (g.rect.contains(p) || minimap_gesture)
-        && !matches!(
-            state.drag,
-            Some(Drag::Node { .. } | Drag::Marquee { .. } | Drag::Pan)
-        )
-    {
-        // Начатый на миникарте жест продолжает центрирование и за её
-        // пределами — без рывка в pan холста; цель — в границах графа.
-        let target = g.to_graph(p).clamp(g.bounds.min, g.bounds.max);
-        state
-            .camera
-            .center_on(target, canvas.size(), None, false, 0.0);
-        state.camera.touched = true;
-        state.camera_dirty = true;
-        if resp.drag_started() || resp.dragged() {
-            state.drag = Some(Drag::Minimap);
-        }
-        if resp.drag_stopped() {
-            state.drag = None;
-        }
-        // Ничего больше в этом кадре.
+    let minimap_gesture = state
+        .drag
+        .as_ref()
+        .is_some_and(|drag| matches!(drag.kind, Drag::Minimap));
+    let minimap_start = native_focus
+        && !cancelled
+        && state.drag.is_none()
+        && resp.drag_started_by(PointerButton::Primary)
+        && gesture::press(ui, PointerButton::Primary)
+            .is_some_and(|press| mm.is_some_and(|g| g.rect.contains(press)));
+    if minimap_start && let Some(press) = gesture::press(ui, PointerButton::Primary) {
+        state.drag = Some(OwnedDrag::new(
+            Drag::Minimap,
+            PointerButton::Primary,
+            press,
+            graph,
+            state,
+        ));
+    }
+    if minimap_gesture || minimap_start {
+        geometry_changed |= gesture::step(ui, graph, cfg, state, events, canvas, dt, mm);
         state.hovered = None;
         state.hovered_line = None;
         state.active_key = 0;
-        return;
+        return geometry_changed;
     }
-
+    if native_focus
+        && !cancelled
+        && state.drag.is_none()
+        && resp.clicked_by(PointerButton::Primary)
+        && let Some(g) = mm
+        && let Some(pos) = resp.interact_pointer_pos()
+        && g.rect.contains(pos)
+    {
+        state.camera.center_on(
+            g.to_graph(pos).clamp(g.bounds.min, g.bounds.max),
+            canvas.size(),
+            None,
+            false,
+            0.0,
+        );
+        state.camera.touched = true;
+        state.camera_dirty = true;
+        state.hovered = None;
+        state.hovered_line = None;
+        state.active_key = 0;
+        return geometry_changed;
+    }
     // ── Hover. ──────────────────────────────────────────────────────────
     let prev_hover = state.hovered;
     let hover_graph = hover_pos
@@ -245,7 +251,8 @@ pub(crate) fn handle_input<N>(
     }
 
     // ── Клики. ──────────────────────────────────────────────────────────
-    if resp.clicked_by(PointerButton::Primary)
+    if !cancelled
+        && resp.clicked_by(PointerButton::Primary)
         && let Some(p) = resp.interact_pointer_pos()
     {
         let gp = state.camera.to_graph(canvas, p);
@@ -281,13 +288,15 @@ pub(crate) fn handle_input<N>(
             }
         }
     }
-    if resp.double_clicked()
+    if !cancelled
+        && resp.double_clicked()
         && let Some(p) = resp.interact_pointer_pos()
     {
         let gp = state.camera.to_graph(canvas, p);
         events.double_clicked = hit_node(graph, state, gp);
     }
-    if inp.context_menu
+    if !cancelled
+        && inp.context_menu
         && resp.secondary_clicked()
         && let Some(p) = resp.interact_pointer_pos()
     {
@@ -305,154 +314,66 @@ pub(crate) fn handle_input<N>(
         events.context = Some((target, p));
     }
 
-    // ── Перетаскивание. ─────────────────────────────────────────────────
-    if resp.drag_started_by(PointerButton::Middle) {
-        state.drag = Some(Drag::Pan);
-    } else if resp.drag_started_by(PointerButton::Primary)
-        && let Some(p) = resp.interact_pointer_pos()
-    {
-        let gp = state.camera.to_graph(canvas, p);
-        let hit = hit_node(graph, state, gp);
-        state.drag = match hit {
-            Some(nid)
-                if inp.node_drag
-                    && !shift
-                    && !space
-                    && graph.node(nid).is_some_and(|n| view.can_move(n)) =>
-            {
-                if !state.is_selected(nid) {
-                    state.select_only(nid);
-                    events.selection_changed = true;
-                }
-                let start: Vec<(NodeId, Pos2)> = state
-                    .selection
-                    .iter()
-                    .filter_map(|id| state.position(*id).map(|r| (*id, r.min)))
-                    .collect();
-                Some(Drag::Node {
-                    start,
-                    moved: false,
-                    accum: Vec2::ZERO,
-                })
-            }
-            // Узел нельзя двигать (или Shift/Space) — ведём себя как на холсте.
-            Some(_) | None => {
-                if space {
-                    Some(Drag::Pan)
-                } else if shift || inp.marquee_lmb {
-                    Some(Drag::Marquee {
-                        start: p,
-                        add: ctrl,
-                    })
-                } else if inp.pan_lmb {
-                    Some(Drag::Pan)
-                } else {
-                    None
-                }
-            }
+    // ── Перетаскивание: origin и cohort больше не зависят от hover/selection. ──
+    if native_focus && !cancelled && state.drag.is_none() {
+        let button = if resp.drag_started_by(PointerButton::Middle) {
+            Some(PointerButton::Middle)
+        } else if resp.drag_started_by(PointerButton::Primary) {
+            Some(PointerButton::Primary)
+        } else {
+            None
         };
-    }
-    if resp.dragged() {
-        let delta = resp.drag_delta();
-        let cur = resp.interact_pointer_pos();
-        match &mut state.drag {
-            Some(Drag::Pan) => {
-                // Стрелки во все стороны — универсальный курсор навигации по
-                // холсту (одинаково для MMB-pan и Space+LMB).
-                ui.ctx().set_cursor_icon(egui::CursorIcon::AllScroll);
-                if delta != Vec2::ZERO {
-                    state.camera.pan(delta);
-                    state.camera_dirty = true;
-                }
-                // Скорость жеста для инерции (сглаженная).
-                let v = if dt > 0.0 { delta / dt } else { Vec2::ZERO };
-                state.pan_velocity = state.pan_velocity * 0.5 + v * 0.5;
-            }
-            Some(Drag::Minimap) => {}
-            Some(Drag::Marquee { start, .. }) => {
-                if let Some(p) = cur {
-                    state.marquee = Some(Rect::from_two_pos(*start, p));
-                }
-            }
-            Some(Drag::Node {
-                start,
-                moved,
-                accum,
-                ..
-            }) => {
-                *accum += delta;
-                if *accum != Vec2::ZERO {
-                    *moved = true;
-                    let zoom = state.camera.zoom.max(1e-3);
-                    let starts: smallvec::SmallVec<[(NodeId, Pos2); 8]> =
-                        start.iter().copied().collect();
-                    let d = *accum / zoom;
-                    for (nid, p0) in starts {
-                        let np = snap(p0 + d, inp.snap_to_grid);
-                        if let Some(r) = state.rects.get_mut(nid.slot() as usize)
-                            && *r != Rect::NOTHING
-                        {
-                            *r = Rect::from_min_size(np, r.size());
+        if let Some(button) = button
+            && let Some(press) = gesture::press(ui, button)
+        {
+            let kind = if button == PointerButton::Middle {
+                Some(Drag::Pan)
+            } else {
+                let gp = state.camera.to_graph(canvas, press);
+                match hit_node(graph, state, gp) {
+                    Some(node)
+                        if inp.node_drag
+                            && !shift
+                            && !space
+                            && graph.node(node).is_some_and(|node| view.can_move(node)) =>
+                    {
+                        if !state.is_selected(node) {
+                            state.select_only(node);
+                            events.selection_changed = true;
                         }
+                        let start = state
+                            .selection
+                            .iter()
+                            .filter_map(|id| {
+                                if !graph.node(*id).is_some_and(|node| view.can_move(node)) {
+                                    return None;
+                                }
+                                state.position(*id).map(|rect| (*id, rect.min))
+                            })
+                            .collect();
+                        Some(Drag::Node { start })
                     }
-                    let slots: smallvec::SmallVec<[u32; 8]> =
-                        start.iter().map(|(id, _)| id.slot()).collect();
-                    for s in slots {
-                        state.reroute_incident(s);
-                    }
-                    state.nodes_moved = true;
-                    state.layout.minimap_dirty = true;
+                    _ if space => Some(Drag::Pan),
+                    _ if shift || inp.marquee_lmb => Some(Drag::Marquee {
+                        start: press,
+                        add: ctrl,
+                    }),
+                    _ if inp.pan_lmb => Some(Drag::Pan),
+                    _ => None,
                 }
+            };
+            if let Some(kind) = kind {
+                state.camera.touched = true;
+                state.drag = Some(OwnedDrag::new(kind, button, press, graph, state));
             }
-            None => {}
         }
     }
-    if resp.drag_stopped() {
-        match state.drag.take() {
-            Some(Drag::Pan) => {
-                if inp.pan_inertia {
-                    state.camera.fling(state.pan_velocity);
-                    state.camera_dirty = true;
-                }
-                state.pan_velocity = Vec2::ZERO;
-            }
-            Some(Drag::Node { start, moved, .. }) => {
-                if moved {
-                    for (nid, _) in start {
-                        if let Some(r) = state.position(nid) {
-                            events.node_moved.push((nid, r.min));
-                        }
-                    }
-                }
-            }
-            Some(Drag::Marquee { add, .. }) => {
-                if let Some(m) = state.marquee.take() {
-                    let gm = Rect::from_min_max(
-                        state.camera.to_graph(canvas, m.min),
-                        state.camera.to_graph(canvas, m.max),
-                    );
-                    if !add {
-                        state.selection.clear();
-                    }
-                    for (nid, _) in graph.nodes() {
-                        let r = state.drawn_rect(nid.slot());
-                        if r != Rect::NOTHING && r.intersects(gm) {
-                            state.selection.insert(nid);
-                            state.anchor = Some(nid);
-                        }
-                    }
-                    events.selection_changed = true;
-                }
-            }
-            _ => {}
-        }
-        state.marquee = None;
-    }
-
+    geometry_changed |= gesture::step(ui, graph, cfg, state, events, canvas, dt, mm);
     // ── Клавиатура. ─────────────────────────────────────────────────────
-    if has_focus && inp.keyboard {
-        handle_keyboard(ui, graph, cfg, state, events, canvas, modifiers);
+    if native_focus && has_focus && inp.keyboard {
+        geometry_changed |= handle_keyboard(ui, id, graph, cfg, state, events, canvas, modifiers);
     }
+    geometry_changed
 }
 
 fn consume(ui: &mut Ui, m: Modifiers, key: Key) -> bool {
@@ -461,13 +382,15 @@ fn consume(ui: &mut Ui, m: Modifiers, key: Key) -> bool {
 
 fn handle_keyboard<N>(
     ui: &mut Ui,
+    id: Id,
     graph: &Graph<N>,
     cfg: &GraphConfig,
     state: &mut GraphState,
     events: &mut GraphEvents,
     canvas: Rect,
     modifiers: Modifiers,
-) {
+) -> bool {
+    let mut geometry_changed = false;
     let none = Modifiers::NONE;
     let shift = Modifiers::SHIFT;
     let cmd = Modifiers::COMMAND;
@@ -516,8 +439,8 @@ fn handle_keyboard<N>(
     }
     if consume(ui, none, Key::Escape) {
         if state.marquee.is_some() || state.drag.is_some() {
-            state.marquee = None;
-            state.drag = None;
+            gesture::stop_owner(ui, id);
+            geometry_changed |= gesture::cancel(graph, state);
         } else if !state.selection.is_empty() {
             state.clear_selection();
             events.selection_changed = true;
@@ -557,9 +480,47 @@ fn handle_keyboard<N>(
     if consume(ui, none, Key::Delete) && !state.selection.is_empty() {
         events.delete_requested = true;
     }
-    if cfg.input.copy_to_clipboard && consume(ui, cmd, Key::C) && !state.selection.is_empty() {
+    if cfg.input.copy_to_clipboard
+        && !state.selection.is_empty()
+        && egui_mods_core::input::take_copy_request(ui)
+    {
+        if state.selection.len() > cfg.copy_limits.max_nodes {
+            events.copy_rejected = Some(crate::events::CopyRejection::NodeLimit);
+            return geometry_changed;
+        }
+        // Полный размер известен из immutable Graph; никаких промежуточных
+        // String/formatter callbacks до отказа. Учитываем все разделители.
+        let mut bytes = 0_usize;
+        let mut count = 0_usize;
+        for nid in &state.selection {
+            let Some(node) = graph.node(*nid) else {
+                continue;
+            };
+            let subtitle = node
+                .subtitle
+                .as_ref()
+                .map_or(0, |s| s.len().saturating_add(4));
+            let parts = [
+                node.title.len(),
+                subtitle,
+                node.body.text().len(),
+                node.body.line_count().saturating_sub(1),
+                2,
+                usize::from(count > 0),
+            ];
+            let size = parts
+                .into_iter()
+                .try_fold(bytes, |n, part| n.checked_add(part));
+            let Some(size) = size.filter(|n| *n <= cfg.copy_limits.max_bytes) else {
+                events.copy_rejected = Some(crate::events::CopyRejection::ByteLimit);
+                return geometry_changed;
+            };
+            bytes = size;
+            count += 1;
+        }
         let out = &mut state.scratch.copy;
         out.clear();
+        out.reserve(bytes);
         let order = &state.layout.result.order;
         for &slot in order {
             let Some(nid) = graph.node_id_of_slot(slot) else {
@@ -585,6 +546,7 @@ fn handle_keyboard<N>(
         }
         ui.ctx().copy_text(out.clone());
     }
+    geometry_changed
 }
 
 /// Подсказка `GraphView::hint` при задержке курсора.
@@ -618,14 +580,21 @@ pub(crate) fn show_tooltip<N>(
         }
     };
     let delay = f64::from(cfg.tooltip_delay);
-    let elapsed = now - since;
+    let elapsed = egui_mods_core::sanitize::non_negative_or(now - since, 0.0);
     if elapsed < delay {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_secs_f64(delay - elapsed));
         return;
     }
-    if state.hint_for != Some((node_id, line)) {
-        state.hint_for = Some((node_id, line));
+    let hint_key = (
+        graph.instance_id(),
+        graph.version(),
+        graph.content_version(),
+        node_id,
+        line,
+    );
+    if state.hint_for != Some(hint_key) {
+        state.hint_for = Some(hint_key);
         state.hint_buf.clear();
         if let Some(node) = graph.node(node_id) {
             view.hint(node, line, &mut state.hint_buf);

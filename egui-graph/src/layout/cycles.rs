@@ -8,12 +8,22 @@ use super::components::Comp;
 use super::{Csr, Fwd, LayoutInput, Lg};
 
 /// Собрать `Lg` компоненты: локальные индексы, размеры, классификация рёбер.
+#[cfg(test)]
 pub(crate) fn build(input: &LayoutInput<'_>, comp: &Comp, size_of: &dyn Fn(u32) -> Vec2) -> Lg {
-    let n = comp.nodes.len();
-    let cfg = input.cfg;
-    // slot → local
     let max_slot = comp.nodes.iter().copied().max().unwrap_or(0) as usize;
     let mut local = vec![u32::MAX; max_slot + 1];
+    build_with_map(input, comp, size_of, &mut local)
+}
+
+/// Один slot-map на layout; между компонентами сбрасываются только её узлы.
+pub(crate) fn build_with_map(
+    input: &LayoutInput<'_>,
+    comp: &Comp,
+    size_of: &dyn Fn(u32) -> Vec2,
+    local: &mut [u32],
+) -> Lg {
+    let n = comp.nodes.len();
+    let cfg = input.cfg;
     for (i, &s) in comp.nodes.iter().enumerate() {
         local[s as usize] = i as u32;
     }
@@ -132,7 +142,7 @@ pub(crate) fn build(input: &LayoutInput<'_>, comp: &Comp, size_of: &dyn Fn(u32) 
         height.push(sz.y);
     }
 
-    Lg {
+    let result = Lg {
         n,
         m: n,
         slot: comp.nodes.clone(),
@@ -151,13 +161,76 @@ pub(crate) fn build(input: &LayoutInput<'_>, comp: &Comp, size_of: &dyn Fn(u32) 
         ledges,
         fwd,
         stamp,
+    };
+    for &slot in &comp.nodes {
+        local[slot as usize] = u32::MAX;
     }
+    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::config::LayoutConfig;
+
+    #[test]
+    fn reusable_slot_map_matches_fresh_components_and_does_not_leak_entry() {
+        let sizes = vec![Vec2::splat(10.0); 6];
+        let alive = vec![true; 6];
+        let positions = vec![None; 6];
+        let cfg = LayoutConfig::default();
+        let edges = [
+            super::super::LayoutEdge {
+                id: 0,
+                from: 3,
+                to: 5,
+                from_port: 0,
+                to_port: 0,
+                order: 2,
+            },
+            super::super::LayoutEdge {
+                id: 1,
+                from: 0,
+                to: 1,
+                from_port: 0,
+                to_port: 0,
+                order: 2,
+            },
+        ];
+        let input = LayoutInput {
+            sizes: &sizes,
+            alive: &alive,
+            edges: &edges,
+            entry: Some(5),
+            cfg: &cfg,
+            manual_pos: &positions,
+        };
+        let mut map = vec![u32::MAX; 6];
+        for comp in [
+            Comp {
+                nodes: vec![3, 5],
+                edges: vec![0],
+            },
+            Comp {
+                nodes: vec![0, 1],
+                edges: vec![1],
+            },
+        ] {
+            let fresh = build(&input, &comp, &|s| sizes[s as usize]);
+            let reused = build_with_map(&input, &comp, &|s| sizes[s as usize], &mut map);
+            assert_eq!(fresh.stamp, reused.stamp);
+            assert_eq!(fresh.slot, reused.slot);
+            assert_eq!(fresh.back, reused.back);
+            let fwd = |lg: &Lg| {
+                lg.fwd
+                    .iter()
+                    .map(|e| (e.edge, e.from, e.to, e.stamp))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(fwd(&fresh), fwd(&reused));
+            assert!(map.iter().all(|slot| *slot == u32::MAX));
+        }
+    }
     use crate::layout::LayoutEdge;
 
     fn e(from: u32, to: u32, order: u8) -> LayoutEdge {

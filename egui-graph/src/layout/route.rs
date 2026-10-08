@@ -581,8 +581,11 @@ pub(crate) fn manual(input: &LayoutInput<'_>, res: &mut LayoutResult) {
         }
         let size = ts(input.sizes[slot]);
         let pos = match input.manual_pos[slot] {
-            Some(p) => t(p),
-            None => {
+            Some(p) if p.is_finite() => t(Pos2::new(
+                egui_mods_core::sanitize::clamp_or(p.x, -1e12, 1e12, 0.0),
+                egui_mods_core::sanitize::clamp_or(p.y, -1e12, 1e12, 0.0),
+            )),
+            _ => {
                 let col = (auto_i % 8) as f32;
                 let row = (auto_i / 8) as f32;
                 auto_i += 1;

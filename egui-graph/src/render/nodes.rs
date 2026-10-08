@@ -335,7 +335,7 @@ pub(crate) fn paint_node<N>(
 
     // Галлеи нужны и для заголовка (LOD 1), и для тела (LOD 2).
     {
-        let bucket = bucket_for(zoom, cfg.lod.zoom_buckets);
+        let bucket = bucket_for(zoom, cfg);
         let body_text = zoom >= cfg.lod.text_min_zoom;
         let key = galleys_key(
             &clip,

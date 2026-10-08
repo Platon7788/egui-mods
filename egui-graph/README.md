@@ -115,6 +115,56 @@ Events `GraphEvents`: `clicked`, `double_clicked`, `activated`, `line_clicked`, 
 
 ## Painting, LOD, cache
 
+Public numeric configuration is normalized before layout and font-atlas access.
+Base fonts use 1–128 points, line heights 1–1024, zoom 0.001–64,
+layout distances at most 65,536 points, and animation/tooltip times at most
+60 seconds. Inverted zoom bounds collapse to the normalized lower bound.
+Raster font buckets stop at 512 points; higher display zoom scales the galley.
+Camera offsets are bounded to ±10¹² screen points. Font families must be
+registered in the egui context. These limits do not cap the graph's node/edge
+count or replace the caller's data-retention policy.
+
+Hints are cached by graph instance, structural/content revisions and hovered
+node/line. When external `GraphView` metadata changes independently, call
+`GraphState::invalidate_hints()` (`invalidate_layout()` also clears hints).
+Moving nodes updates the current node/route bounds used by fit and the minimap;
+the bounds scan runs on geometry changes, not idle frames. Focused selection
+copy accepts native `Event::Copy` and Ctrl/Command+C as one semantic request.
+
+The dense edge-band index is limited to 65,536 bands and 1,048,576
+memberships. Larger world spans use linear edge culling; all routes remain.
+`GraphStats::edge_index_fallback` exposes this choice. Layered layout shares
+a global budget of 262,144 dummy vertices across all components. Exceeding
+that limit rebuilds the entire result as a deterministic eight-column grid
+(explicit node positions remain supported) with straight edges and loop
+routes. `LayoutResult::budget_fallback` and the rebuild frame's
+`GraphEvents::layout_budget_exceeded` report that fallback. No node or edge
+is silently truncated. Slot mapping scratch is shared across components;
+there is no per-component initialization over all preceding graph slots.
+
+Copy is atomic: `GraphConfig::copy_limits` defaults to 4,096 selected nodes
+and 8 MiB of UTF-8 output, including separators. `GraphEvents::copy_rejected`
+reports `NodeLimit` or `ByteLimit`; no partial clipboard command is sent.
+Zero denies that export, and callers can explicitly raise the limits.
+Preflight reads immutable source lengths before allocating the library output.
+The limits cover that output, not application-side graph construction or
+the platform's clipboard work.
+
+Raw `layout(&LayoutInput)` also normalizes its borrowed configuration without
+mutating the caller. Invalid dimensions fall back to one graph unit; positive
+dimensions are capped at 10⁹ and ordinary subpoint values remain unchanged.
+Invalid Manual positions use the automatic grid; finite coordinates are
+bounded to ±10¹². Invalid size hints fall back to measured content.
+
+Node dragging freezes the movable members of the selected group. Selected members rejected by
+`GraphView::can_move` stay selected and stationary. The widget rechecks permissions, graph instance,
+structural version and generational identities while dragging. Native or widget focus loss,
+revoked permission, disabling node dragging, Escape, or a changed graph/layout cancels the gesture
+without `node_moved`. Cancellation restores starting positions only while the original model/layout
+still matches; a changed model keeps its freshly computed geometry. Body-only changes through
+`node_body_mut` preserve the gesture. Releasing the initiating pointer button applies its event
+position once; later hover or another button's release does not change that result.
+
 - Node: a rounded rectangle, a header with a kind/color stripe, `title` (bold), `subtitle` on the
   right, body lines; line hover, key highlight, "… +N" footer; a selected node gets a frame + glow;
   on hover the incident edges get thicker with a glow and everything else is dimmed

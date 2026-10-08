@@ -15,6 +15,8 @@ pub enum ContextTarget {
 /// Что произошло за кадр. Индексы строк — в `Node::body`.
 #[derive(Clone, Debug, Default)]
 pub struct GraphEvents {
+    /// Атомарный отказ Copy; selection и прежний clipboard остаются у владельца.
+    pub copy_rejected: Option<CopyRejection>,
     pub clicked: Option<NodeId>,
     pub double_clicked: Option<NodeId>,
     /// Enter при фокусе (узел-якорь выделения).
@@ -27,7 +29,10 @@ pub struct GraphEvents {
     /// ПКМ: цель и экранная позиция курсора.
     pub context: Option<(ContextTarget, Pos2)>,
     pub selection_changed: bool,
-    /// Конец перетаскивания: новые позиции (графовые единицы, левый-верхний угол).
+    /// Успешное отпускание кнопки-владельца: реально изменённые позиции
+    /// (графовые единицы, левый-верхний угол). Отмена не публикует перенос.
+    /// При неизменном экземпляре/структурной ревизии исходные позиции
+    /// восстанавливаются; изменённая модель сохраняет свежую раскладку.
     pub node_moved: SmallVec<[(NodeId, Pos2); 4]>,
     /// Delete при непустом выделении.
     pub delete_requested: bool,
@@ -35,8 +40,18 @@ pub struct GraphEvents {
     pub viewport_changed: bool,
     /// Раскладка пересчитана в этом кадре.
     pub layout_rebuilt: bool,
+    /// В этом кадре dummy-бюджет заменил Layered на grid/прямые маршруты.
+    /// Ни один узел/ребро не усечён; детали доступны в LayoutResult.
+    pub layout_budget_exceeded: bool,
     /// Узлов нарисовано (после culling).
     pub shown: usize,
+}
+
+/// Причина отказа Copy без усечения данных.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CopyRejection {
+    NodeLimit,
+    ByteLimit,
 }
 
 /// Вид строки подсказки.

@@ -35,15 +35,18 @@ impl MinimapGeom {
 /// Прямоугольник миникарты на холсте.
 pub(crate) fn rect_of(cfg: &GraphConfig, canvas: Rect) -> Rect {
     let m = &cfg.minimap;
+    let margin = m
+        .margin
+        .min((canvas.width().min(canvas.height()) * 0.5 - 10.0).max(0.0));
     let size = m
         .size
-        .min(canvas.size() - Vec2::splat(m.margin * 2.0))
+        .min(canvas.size() - Vec2::splat(margin * 2.0))
         .max(Vec2::splat(20.0));
     let min = match m.corner {
-        Corner::TopLeft => canvas.min + Vec2::splat(m.margin),
-        Corner::TopRight => Pos2::new(canvas.max.x - m.margin - size.x, canvas.min.y + m.margin),
-        Corner::BottomLeft => Pos2::new(canvas.min.x + m.margin, canvas.max.y - m.margin - size.y),
-        Corner::BottomRight => canvas.max - size - Vec2::splat(m.margin),
+        Corner::TopLeft => canvas.min + Vec2::splat(margin),
+        Corner::TopRight => Pos2::new(canvas.max.x - margin - size.x, canvas.min.y + margin),
+        Corner::BottomLeft => Pos2::new(canvas.min.x + margin, canvas.max.y - margin - size.y),
+        Corner::BottomRight => canvas.max - size - Vec2::splat(margin),
     };
     Rect::from_min_size(min, size)
 }

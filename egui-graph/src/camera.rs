@@ -5,11 +5,26 @@
 //! (окно переехало) на камеру не влияет.
 
 use egui::{Pos2, Rect, Vec2};
+use egui_mods_core::sanitize::clamp_or;
+
+/// Допустимый zoom и согласованный порядок публичных границ.
+pub(crate) fn zoom_limits(min: f32, max: f32) -> (f32, f32) {
+    let min = clamp_or(min, 0.001, 64.0, 0.05);
+    let max = clamp_or(max, 0.001, 64.0, 4.0).max(min);
+    (min, max)
+}
+
+fn offset(v: Vec2) -> Vec2 {
+    Vec2::new(
+        clamp_or(v.x, -1e12, 1e12, 0.0),
+        clamp_or(v.y, -1e12, 1e12, 0.0),
+    )
+}
 
 /// Ease-out-cubic.
 #[must_use]
 pub fn ease_out_cubic(t: f32) -> f32 {
-    let u = 1.0 - t.clamp(0.0, 1.0);
+    let u = 1.0 - clamp_or(t, 0.0, 1.0, 0.0);
     1.0 - u * u * u
 }
 
@@ -51,6 +66,21 @@ impl Default for Camera {
 }
 
 impl Camera {
+    /// Публичные поля нормализуются до арифметики; zoom 0.001..64,
+    /// offset ±10¹² экранных пунктов. Повреждённое состояние отменяет анимацию.
+    pub(crate) fn normalize(&mut self) {
+        let z = clamp_or(self.zoom, 0.001, 64.0, 1.0);
+        let o = offset(self.offset);
+        if !self.offset.is_finite() || self.offset != o || !self.zoom.is_finite() || self.zoom != z
+        {
+            self.offset = o;
+            self.zoom = z;
+            self.zoom_target = z;
+            self.anim = None;
+            self.pivot = None;
+            self.velocity = Vec2::ZERO;
+        }
+    }
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -122,7 +152,8 @@ impl Camera {
             return;
         }
         self.interrupt();
-        self.offset += delta;
+        self.normalize();
+        self.offset = offset(self.offset + delta);
         self.touched = true;
     }
 
@@ -132,7 +163,8 @@ impl Camera {
             return;
         }
         self.interrupt();
-        self.velocity = velocity;
+        self.normalize();
+        self.velocity = offset(velocity);
         self.touched = true;
     }
 
@@ -142,7 +174,12 @@ impl Camera {
         if !(factor.is_finite()) || factor <= 0.0 || (factor - 1.0).abs() < 1e-6 {
             return;
         }
+        if !pivot_local.is_finite() {
+            return;
+        }
         self.interrupt();
+        self.normalize();
+        let (min, max) = zoom_limits(min, max);
         let graph = self.local_to_graph(pivot_local);
         self.zoom_target = (self.zoom_target * factor).clamp(min, max);
         self.pivot = Some((pivot_local, graph));
@@ -156,11 +193,13 @@ impl Camera {
         if !zoom.is_finite() || zoom <= 0.0 || !pivot_local.to_vec2().is_finite() {
             return;
         }
+        self.normalize();
+        let (min, max) = zoom_limits(min, max);
         let graph = self.local_to_graph(pivot_local);
         let z = zoom.clamp(min.max(1e-4), max.max(1e-4));
         self.zoom = z;
         self.zoom_target = z;
-        self.offset = pivot_local.to_vec2() - graph.to_vec2() * z;
+        self.offset = offset(pivot_local.to_vec2() - graph.to_vec2() * z);
         self.pivot = None;
         self.anim = None;
         self.touched = true;
@@ -175,9 +214,9 @@ impl Camera {
         if !offset.is_finite() || !zoom.is_finite() || zoom <= 0.0 {
             return;
         }
-        self.offset = offset;
-        self.zoom = zoom;
-        self.zoom_target = zoom;
+        self.offset = self::offset(offset);
+        self.zoom = zoom.clamp(0.001, 64.0);
+        self.zoom_target = self.zoom;
         self.pivot = None;
         self.anim = None;
         self.velocity = Vec2::ZERO;
@@ -195,6 +234,12 @@ impl Camera {
         animate: bool,
         dur: f32,
     ) {
+        if !bounds.is_finite() || !canvas_size.is_finite() {
+            return;
+        }
+        self.normalize();
+        let (min, max) = zoom_limits(min, max);
+        let padding = clamp_or(padding, 0.0, 65536.0, 24.0);
         let w = bounds.width().max(1.0);
         let h = bounds.height().max(1.0);
         let avail_w = (canvas_size.x - padding * 2.0).max(1.0);
@@ -214,12 +259,18 @@ impl Camera {
         animate: bool,
         dur: f32,
     ) {
-        let z = zoom.unwrap_or(self.zoom_target);
+        if !graph_p.is_finite() || !canvas_size.is_finite() {
+            return;
+        }
+        self.normalize();
+        let z = clamp_or(zoom.unwrap_or(self.zoom_target), 0.001, 64.0, self.zoom);
         let offset = canvas_size * 0.5 - graph_p.to_vec2() * z;
         self.go_to(offset, z, animate, dur);
     }
 
     fn go_to(&mut self, offset: Vec2, zoom: f32, animate: bool, dur: f32) {
+        let offset = self::offset(offset);
+        let dur = clamp_or(dur, 0.0, 60.0, 0.0);
         self.pivot = None;
         self.velocity = Vec2::ZERO;
         if animate && dur > 0.0 {
@@ -258,9 +309,11 @@ impl Camera {
     /// плавного zoom (0 — мгновенно). Возвращает `true`, если что-то ещё
     /// движется (нужен repaint).
     pub fn tick(&mut self, dt: f32, smoothing: f32) -> bool {
-        let dt = dt.clamp(0.0, 0.25);
+        self.normalize();
+        let dt = clamp_or(dt, 0.0, 0.25, 0.0);
+        let smoothing = clamp_or(smoothing, 0.0, 60.0, 0.08);
         if self.velocity != Vec2::ZERO {
-            self.offset += self.velocity * dt;
+            self.offset = offset(self.offset + self.velocity * dt);
             self.velocity *= (-INERTIA_DECAY * dt).exp();
             if self.velocity.length() < INERTIA_STOP {
                 self.velocity = Vec2::ZERO;

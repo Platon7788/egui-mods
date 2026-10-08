@@ -77,6 +77,8 @@ pub struct Layer {
 /// Результат раскладки.
 #[derive(Clone, Debug)]
 pub struct LayoutResult {
+    /// Dummy-бюджет превышен: вся модель сохранена в grid/прямых маршрутах.
+    pub budget_fallback: bool,
     /// Прямоугольники по слоту (мёртвые слоты — `Rect::NOTHING`).
     pub rects: Vec<Rect>,
     pub paths: Vec<EdgePath>,
@@ -93,6 +95,7 @@ pub struct LayoutResult {
 impl Default for LayoutResult {
     fn default() -> Self {
         Self {
+            budget_fallback: false,
             rects: Vec::new(),
             paths: Vec::new(),
             points: Vec::new(),
@@ -231,6 +234,37 @@ pub fn layout(input: &LayoutInput<'_>) -> LayoutResult {
             e.id, e.from, e.to
         );
     }
+    // Raw API сохраняет исходные поля владельца и нормальные размеры без
+    // копии массива. Нечисловая/экстремальная геометрия не отравляет bounds.
+    let cfg = input.cfg.normalized();
+    let sizes: std::borrow::Cow<'_, [Vec2]> = if input
+        .sizes
+        .iter()
+        .any(|s| !s.is_finite() || s.x <= 0.0 || s.y <= 0.0 || s.x > 1e9 || s.y > 1e9)
+    {
+        std::borrow::Cow::Owned(
+            input
+                .sizes
+                .iter()
+                .map(|s| {
+                    Vec2::new(
+                        egui_mods_core::sanitize::positive_or(s.x, 1.0).min(1e9),
+                        egui_mods_core::sanitize::positive_or(s.y, 1.0).min(1e9),
+                    )
+                })
+                .collect(),
+        )
+    } else {
+        std::borrow::Cow::Borrowed(input.sizes)
+    };
+    let input = &LayoutInput {
+        sizes: &sizes,
+        alive: input.alive,
+        edges: input.edges,
+        entry: input.entry,
+        cfg: &cfg,
+        manual_pos: input.manual_pos,
+    };
     let mut res = LayoutResult {
         rects: vec![Rect::NOTHING; n_slots],
         layer_of: vec![u32::MAX; n_slots],
@@ -264,10 +298,33 @@ fn layered(input: &LayoutInput<'_>, transpose: bool, res: &mut LayoutResult) {
     let mut x_cursor = 0.0f32;
     let mut order_all: Vec<u32> = Vec::new();
     let mut layers_all: Vec<Layer> = Vec::new();
+    let mut local = vec![u32::MAX; input.alive.len()];
+    let mut remaining_dummy = 262_144;
     for comp in &comps {
-        let mut lg = cycles::build(input, comp, &size_of);
+        let mut lg = cycles::build_with_map(input, comp, &size_of, &mut local);
         rank::assign(&mut lg);
-        order::build_layers(&mut lg, cfg);
+        if !order::build_layers_with_budget(&mut lg, cfg, &mut remaining_dummy) {
+            // Не оставляем частично уложенные компоненты и не режем рёбра.
+            *res = LayoutResult {
+                rects: vec![Rect::NOTHING; input.sizes.len()],
+                layer_of: vec![u32::MAX; input.sizes.len()],
+                budget_fallback: true,
+                ..Default::default()
+            };
+            let mut fallback = cfg.clone();
+            fallback.kind = LayoutKind::Manual;
+            fallback.edge_style = EdgeStyle::Straight;
+            let fallback_input = LayoutInput {
+                sizes: input.sizes,
+                alive: input.alive,
+                edges: input.edges,
+                entry: input.entry,
+                cfg: &fallback,
+                manual_pos: input.manual_pos,
+            };
+            route::manual(&fallback_input, res);
+            return;
+        }
         order::minimize_crossings(&mut lg, cfg);
         let x = coords::assign_x(&lg, cfg);
         let mut routed = route::route(&lg, &x, cfg);

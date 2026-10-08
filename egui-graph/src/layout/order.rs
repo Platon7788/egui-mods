@@ -6,7 +6,44 @@ use super::{Chain, Csr, LayoutConfig, Lg};
 
 /// Вставить dummy, собрать слои (начальный порядок — штамп обхода) и списки
 /// соседей между слоями.
-pub(crate) fn build_layers(lg: &mut Lg, cfg: &LayoutConfig) {
+#[cfg(test)]
+pub(crate) fn build_layers(lg: &mut Lg, cfg: &LayoutConfig) -> bool {
+    build_layers_with_budget(lg, cfg, &mut 262_144)
+}
+
+pub(crate) fn build_layers_with_budget(
+    lg: &mut Lg,
+    cfg: &LayoutConfig,
+    remaining: &mut usize,
+) -> bool {
+    // Отказ до первой записи: сумма rank spans может быть квадратичной.
+    let mut dummy = 0_usize;
+    for f in &lg.fwd {
+        let span = lg.rank[f.to as usize]
+            .saturating_sub(lg.rank[f.from as usize])
+            .saturating_sub(1) as usize;
+        let Some(total) = dummy.checked_add(span) else {
+            return false;
+        };
+        dummy = total;
+        if dummy > *remaining {
+            return false;
+        }
+    }
+    if lg
+        .n
+        .checked_add(dummy)
+        .is_none_or(|n| n >= u32::MAX as usize)
+        || lg
+            .fwd
+            .len()
+            .checked_mul(2)
+            .and_then(|n| n.checked_add(dummy))
+            .is_none_or(|n| n >= u32::MAX as usize)
+    {
+        return false;
+    }
+    *remaining -= dummy;
     let n = lg.n;
     let mut m = n;
     let mut segments: Vec<(u32, u32)> = Vec::new();
@@ -54,6 +91,7 @@ pub(crate) fn build_layers(lg: &mut Lg, cfg: &LayoutConfig) {
     recompute_pos(lg);
     lg.down = Csr::build(m, segments.iter().copied());
     lg.up = Csr::build(m, segments.iter().map(|&(a, b)| (b, a)));
+    true
 }
 
 fn recompute_pos(lg: &mut Lg) {
@@ -290,6 +328,19 @@ mod tests {
         assert_eq!(lg.layers[1].len(), 2);
         let long = lg.chains.iter().find(|c| c.edge == 3).unwrap();
         assert_eq!(long.verts.1 - long.verts.0, 4);
+    }
+
+    #[test]
+    fn dummy_expansion_is_bounded_before_materialization() {
+        let n = 1024;
+        let mut edges: Vec<_> = (0..n - 1).map(|i| e(i as u32, i as u32 + 1, 2)).collect();
+        edges.extend((0..n - 2).map(|i| e(i as u32, n as u32 - 1, 2)));
+        let lg = make(&edges, n);
+        assert!(
+            lg.m <= n + 262_144,
+            "rank spans must be budgeted before allocation: {}",
+            lg.m
+        );
     }
 
     #[test]

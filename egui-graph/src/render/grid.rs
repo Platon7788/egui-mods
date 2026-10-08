@@ -38,8 +38,10 @@ pub(crate) fn paint_grid(ctx: &PaintCtx<'_>, state: &mut GraphState) {
     );
     let canvas = ctx.canvas;
     let origin = canvas.min + ctx.offset;
-    let start_x = origin.x + ((canvas.min.x - origin.x) / step).floor() * step;
-    let start_y = origin.y + ((canvas.min.y - origin.y) / step).floor() * step;
+    // Даже при большом offset начало не дальше одного шага от viewport:
+    // origin + floor(..)*step теряло точность и создавало лишние тысячи клеток.
+    let start_x = canvas.min.x - (canvas.min.x - origin.x).rem_euclid(step);
+    let start_y = canvas.min.y - (canvas.min.y - origin.y).rem_euclid(step);
     let mesh = Arc::make_mut(&mut state.scratch.grid_mesh);
     mesh.clear();
     match style {

@@ -133,7 +133,7 @@ pub(crate) fn paint_edges<N>(
         ..
     } = state;
     let res = &layout.result;
-    let bucket = super::bucket_for(zoom, cfg.lod.zoom_buckets);
+    let bucket = super::bucket_for(zoom, cfg);
     let label_size =
         (cfg.font_size * 0.85 * super::bucket_zoom(bucket, cfg.lod.zoom_buckets)).max(6.0);
     // Стрелки прохода — одним mesh (без Vec на стрелку).
