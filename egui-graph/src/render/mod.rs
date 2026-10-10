@@ -13,6 +13,7 @@ use std::hash::{BuildHasher, Hash, Hasher};
 
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, FontId, Painter, Pos2, Rect, Vec2};
+use emath::GuiRounding as _;
 
 use crate::body::{Body, FontKind};
 use crate::config::{Direction, GraphConfig, LayoutKind};
@@ -31,9 +32,16 @@ use crate::view::GraphView;
 /// попадает не в тот символ.
 pub(crate) const KIND_STRIP: f32 = 3.0;
 
-/// Сдвиг копии текста для faux-bold (экранные px при масштабе галлеи 1) —
-/// он же запас ширины под него в раскладке (графовые единицы).
-pub(crate) const FAUX_BOLD_DX: f32 = 0.5;
+/// Запас ширины под faux-bold в раскладке (графовые единицы, = 1 px при
+/// `pixels_per_point = 1`). Сама копия сдвигается ровно на один *физический*
+/// пиксель (`1 / pixels_per_point`) при любом zoom и сдвиге камеры: дробный
+/// сдвиг после привязки обеих копий к пикселям давал бы 0 или 1 px в
+/// зависимости от pan — двойные штрихи на мелком тексте. Запас 1.0 покрывает
+/// сдвиг при `zoom ≥ 1 / ppp`; ниже запаса не хватает (сдвиг в графовых
+/// единицах больше), но
+/// проверка «влезает в узел» при рисовании учитывает его точно. Настоящее жирное
+/// начертание (`GraphTheme::font_bold`) всегда лучше faux-bold.
+pub(crate) const FAUX_BOLD_DX: f32 = 1.0;
 
 /// Отступ текста от левого края узла (графовые единицы).
 pub(crate) fn text_inset(cfg: &GraphConfig) -> f32 {
@@ -181,10 +189,13 @@ pub(crate) struct PaintCtx<'a> {
     pub edge_alpha: f32,
     /// Есть активный набор (hover/выбор) — остальное приглушается.
     pub any_active: bool,
-    /// Камера анимируется — текст из ближайшего bucket.
+    /// Камера анимируется — текст может временно браться из соседнего
+    /// размера, а пересборка галлей идёт под бюджетом.
     pub camera_animating: bool,
     /// Отпечаток шрифтов/цветов, вшитых в галлеи (`text_fingerprint`).
     pub text_fp: u64,
+    /// Физических пикселей на точку.
+    pub ppp: f32,
 }
 
 impl PaintCtx<'_> {
@@ -199,20 +210,106 @@ impl PaintCtx<'_> {
     }
 }
 
-/// Ступень zoom для кэша галлей.
-pub(crate) fn bucket_for(zoom: f32, cfg: &GraphConfig) -> u16 {
-    // Ограничиваем растеризацию, а не отображаемый zoom: крупный граф
-    // масштабирует bounded галлею без гигантских bitmap в font atlas.
-    let buckets = cfg.lod.zoom_buckets.max(1);
-    let max_bucket = ((512.0 / cfg.font_size) * f32::from(buckets))
-        .floor()
-        .max(1.0) as u16;
-    ((zoom * f32::from(buckets)).round().max(1.0) as u16).min(max_bucket)
+/// Истинный размер шрифта текста в физических пикселях при `zoom`
+/// (без квантования): порог LOD и цель квантования.
+#[inline]
+pub(crate) fn text_px_true(font_size: f32, zoom: f32, ppp: f32) -> f32 {
+    font_size * zoom * ppp
 }
 
-/// Zoom, соответствующий bucket.
-pub(crate) fn bucket_zoom(bucket: u16, buckets: u16) -> f32 {
-    f32::from(bucket) / f32::from(buckets.max(1))
+/// Шаг квантования размера: 1 px до 24, 2 px до 48, 4 px выше.
+fn px_step(px: f32) -> f32 {
+    if px <= 24.0 {
+        1.0
+    } else if px <= 48.0 {
+        2.0
+    } else {
+        4.0
+    }
+}
+
+/// Запас при квантовании вниз: `11.95 px` не должно проваливаться в 11 из-за
+/// погрешности f32 (`12 × 0.9958…`).
+const QUANT_BIAS: f32 = 0.1;
+
+/// Квантованный размер шрифта (целые физические px, ≥ 1, ≤ `max_px`).
+///
+/// Квантование **вниз** (floor): текст не шире места, отведённого раскладкой,
+/// поэтому все узлы при одном zoom получают один размер, а откат на меньший
+/// (текст не влезает в узел) нужен лишь изредка. Число различных размеров
+/// ограничено (≈ 24 + 12 + 12 при 96), атлас глифов не растёт при плавном
+/// zoom. Выше `max_px` — `max_px`, крупный текст рисуется масштабом галлеи.
+pub(crate) fn quantize_px(px_true: f32, max_px: f32) -> u16 {
+    let max = max_px.clamp(1.0, f32::from(u16::MAX)).floor();
+    let t = if px_true.is_finite() { px_true } else { 1.0 } + QUANT_BIAS;
+    let q = if t < 25.0 {
+        t.floor()
+    } else if t < 49.0 {
+        24.0 + ((t - 24.0) / 2.0).floor() * 2.0
+    } else {
+        48.0 + ((t - 48.0) / 4.0).floor() * 4.0
+    };
+    q.clamp(1.0, max) as u16
+}
+
+/// Ближайший меньший квантованный размер (≥ 1): запасной вариант, если
+/// текст не влезает в ширину узла.
+pub(crate) fn smaller_px(px: u16) -> u16 {
+    let p = f32::from(px);
+    let q = quantize_px(p - px_step(p), f32::from(u16::MAX));
+    if q < px {
+        q
+    } else {
+        px.saturating_sub(1).max(1)
+    }
+}
+
+/// Размер шрифта в точках для галлеи из `px` физических пикселей: после
+/// умножения на `ppp` в epaint снова ровно `px`.
+#[inline]
+pub(crate) fn px_to_pt(px: u16, ppp: f32) -> f32 {
+    f32::from(px) / ppp
+}
+
+/// Кэш растянутых копий галлей (см. `Scratch::scaled`).
+pub(crate) type ScaledCache = std::collections::HashMap<
+    (usize, u32),
+    (std::sync::Arc<egui::Galley>, std::sync::Arc<egui::Galley>),
+    foldhash::fast::FixedState,
+>;
+
+/// Текстовая фигура: позиция привязана к физическим пикселям; при
+/// `scale == 1` галлея рисуется без трансформации (родной размер глифов),
+/// иначе берётся растянутая копия из `scaled` (крупный текст за
+/// `max_text_px`, временная замена размера во время анимации). Копия
+/// строится один раз на `(галлея, масштаб)`: `TextShape::transform`
+/// глубоко копирует галлею, а делать это на каждый узел каждый кадр (даже
+/// при панораме) расточительно.
+pub(crate) fn text_shape(
+    pos: Pos2,
+    galley: &std::sync::Arc<egui::Galley>,
+    scale: f32,
+    color: Color32,
+    ppp: f32,
+    scaled: &mut ScaledCache,
+) -> egui::epaint::TextShape {
+    let pos = pos.round_to_pixels(ppp);
+    if (scale - 1.0).abs() <= 1e-4 {
+        return egui::epaint::TextShape::new(pos, galley.clone(), color);
+    }
+    let key = (std::sync::Arc::as_ptr(galley) as usize, scale.to_bits());
+    let g = scaled
+        .entry(key)
+        .or_insert_with(|| {
+            let mut t =
+                egui::epaint::TextShape::new(Pos2::ZERO, galley.clone(), Color32::PLACEHOLDER);
+            t.transform(emath::TSTransform::from_scaling(scale));
+            // Оригинал держим в значении: адрес в ключе не переиспользуется.
+            (galley.clone(), t.galley)
+        })
+        .1
+        .clone();
+    egui::epaint::TextShape::new(pos, g, color)
 }
 
 /// Ключ конфигурации, влияющей на размеры/раскладку.
@@ -246,10 +343,10 @@ fn layout_key(cfg: &GraphConfig, theme: &GraphTheme, expanded_gen: u64) -> u64 {
 
 /// Отпечаток параметров, вшитых в галлеи (размер шрифта, семейства, цвета
 /// заголовков): при смене — старые галлеи невалидны.
-pub(crate) fn text_fingerprint(cfg: &GraphConfig, theme: &GraphTheme) -> u64 {
+pub(crate) fn text_fingerprint(cfg: &GraphConfig, theme: &GraphTheme, ppp: f32) -> u64 {
     let mut h = foldhash::fast::FixedState::with_seed(0x7478).build_hasher();
     cfg.font_size.to_bits().hash(&mut h);
-    cfg.lod.zoom_buckets.hash(&mut h);
+    ppp.to_bits().hash(&mut h);
     theme.font_mono.hash(&mut h);
     theme.font_ui.hash(&mut h);
     theme.font_bold.hash(&mut h);
@@ -609,6 +706,7 @@ pub(crate) fn ensure_layout<N>(
     state.scratch.edge_stamp.clear();
     state.scratch.edge_stamp.resize(result.paths.len(), 0);
     state.scratch.label_galleys.clear();
+    state.scratch.scaled.clear();
 
     // Чистка состояния от мёртвых id.
     state.selection.retain(|id| graph.contains(*id));
@@ -781,6 +879,70 @@ pub(crate) fn collect_visible(state: &mut GraphState, cfg: &GraphConfig, canvas:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Квантование: целые px, шаги 1/2/4, потолок `max`, монотонность;
+    /// `px / ppp * ppp` возвращает то же целое (размер шрифта в epaint).
+    #[test]
+    fn quantize_px_integer_steps_and_cap() {
+        for ppp in [1.0f32, 1.25, 1.5, 2.0] {
+            let mut prev = 0u16;
+            for zoom in [0.35f32, 0.73, 1.0, 1.37, 2.5, 4.0, 9.0] {
+                let t = text_px_true(12.0, zoom, ppp);
+                let q = quantize_px(t, 96.0);
+                assert!((1..=96).contains(&q), "zoom {zoom} ppp {ppp}: {q}");
+                assert!(q >= prev, "монотонность");
+                prev = q;
+                let pt = px_to_pt(q, ppp);
+                assert!(
+                    (pt * ppp - f32::from(q)).abs() < 1e-3,
+                    "размер {pt} pt * {ppp} не равен {q} px"
+                );
+                // Квантование вниз: не больше истинного (с запасом 0,1) и не
+                // дальше шага своего диапазона.
+                let step = if t < 25.0 {
+                    1.0
+                } else if t < 49.0 {
+                    2.0
+                } else {
+                    4.0
+                };
+                if q < 96 {
+                    let q = f32::from(q);
+                    assert!(q <= t + 0.1 + 1e-4 && t - q < step + 0.1, "{t} -> {q}");
+                }
+                if q > 24 {
+                    assert_eq!(q % 2, 0, "выше 24 px шаг не меньше 2");
+                }
+                if q > 48 && q < 96 {
+                    assert_eq!(q % 4, 0, "выше 48 px шаг 4");
+                }
+            }
+        }
+        assert_eq!(quantize_px(0.2, 96.0), 1, "не меньше 1 px");
+        assert_eq!(quantize_px(f32::NAN, 96.0), 1);
+        assert_eq!(quantize_px(500.0, 96.0), 96, "потолок max_text_px");
+        assert_eq!(quantize_px(500.0, 100.0), 100, "потолок вне сетки допустим");
+        // Различных размеров на всём диапазоне zoom — ограниченное число.
+        let mut set = std::collections::BTreeSet::new();
+        for i in 0..=2000 {
+            set.insert(quantize_px(12.0 * (0.05 + i as f32 * 0.003), 96.0));
+        }
+        assert!(set.len() <= 24 + 12 + 12, "размеров: {}", set.len());
+    }
+
+    #[test]
+    fn smaller_px_steps_down_one_quantum() {
+        assert_eq!(smaller_px(1), 1);
+        assert_eq!(smaller_px(16), 15);
+        assert_eq!(smaller_px(24), 23);
+        assert_eq!(smaller_px(26), 24);
+        assert_eq!(smaller_px(48), 46);
+        assert_eq!(smaller_px(52), 48);
+        assert_eq!(smaller_px(96), 92);
+        for px in 1..=200u16 {
+            assert!(smaller_px(px) < px || px == 1);
+        }
+    }
 
     #[test]
     fn visible_chars_limits_and_reserves_ellipsis() {

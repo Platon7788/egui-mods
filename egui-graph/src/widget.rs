@@ -56,6 +56,10 @@ pub fn graph_view_with<N>(
     painter.rect_filled(canvas, CornerRadius::ZERO, theme.bg);
     state.last_canvas = canvas;
     state.galleys.frame += 1;
+    state.galleys.frame_built = 0;
+    if state.scratch.scaled.len() > 8192 {
+        state.scratch.scaled.clear();
+    }
     state.camera_dirty = false;
     state.reroute_cfg = RerouteCfg {
         layer_gap: cfg.layout.layer_gap,
@@ -101,6 +105,7 @@ pub fn graph_view_with<N>(
         state.atlas_fp = atlas;
         state.galleys.clear();
         state.scratch.label_galleys.clear();
+        state.scratch.scaled.clear();
     }
 
     // ── Раскладка. ──────────────────────────────────────────────────────
@@ -188,7 +193,8 @@ pub fn graph_view_with<N>(
         edge_alpha,
         any_active,
         camera_animating: cam_animating,
-        text_fp: render::text_fingerprint(cfg, theme),
+        text_fp: render::text_fingerprint(cfg, theme, painter.pixels_per_point()),
+        ppp: painter.pixels_per_point(),
     };
     render::grid::paint_grid(&ctx, state);
     if graph.is_empty() {
@@ -271,10 +277,18 @@ pub fn graph_view_with<N>(
     });
     events.viewport_changed =
         state.camera_dirty || cam_before != (state.camera.offset, state.camera.zoom);
+    // Ещё кадр — пока идёт анимация. Бюджет сборки галлей действует только
+    // во время анимации камеры (инерция панорамы тоже входит в
+    // `is_animating`), поэтому недособранный текст дособирается в тех же
+    // кадрах, а в покое перерисовок нет.
     if state.camera.is_animating() || state.anim.is_some() {
         ui.ctx().request_repaint();
     }
     state.galleys.evict(8192, 180);
+    let frame = state.galleys.frame;
+    state
+        .scratch
+        .evict_labels(frame, render::edges::LABEL_CACHE_MAX, 180);
     events
 }
 

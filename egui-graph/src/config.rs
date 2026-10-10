@@ -218,26 +218,35 @@ impl Default for InputConfig {
     }
 }
 
-/// Уровни детализации по zoom.
+/// Уровни детализации. Пороги текста — в *физических пикселях* размера
+/// шрифта (`font_size × zoom × pixels_per_point`), а не в zoom: читаемость
+/// текста зависит от пикселей, а не от масштаба камеры и DPI.
 #[derive(Clone, Debug)]
 pub struct LodConfig {
-    /// Ниже — тело без текста (полоски строк).
-    pub text_min_zoom: f32,
-    /// Ниже — только заливка узла цветом вида.
-    pub header_min_zoom: f32,
-    /// Ниже — рёбра без стрелок и подписей.
+    /// Ниже этого размера шрифта (px) тело рисуется полосками-строками.
+    pub text_min_px: f32,
+    /// Ниже этого размера шрифта (px) узел — только заливка цветом вида.
+    pub header_min_px: f32,
+    /// Ниже — рёбра без стрелок (zoom камеры).
     pub arrows_min_zoom: f32,
-    /// Ступеней zoom на единицу для кэша галлей (16 → шаг 6,25 %).
-    pub zoom_buckets: u16,
+    /// Максимальный размер растеризации текста (физические px). Выше —
+    /// галлея этого размера масштабируется трансформацией (крупный текст
+    /// переносит растяжение, а атлас глифов не растёт).
+    pub max_text_px: f32,
+    /// Бюджет пересборки галлей на кадр во время анимации камеры (число
+    /// галлей; `0` — без лимита). Остальной текст кадра рисуется из
+    /// ближайшего имеющегося размера, пока не доберётся очередь.
+    pub text_build_budget: usize,
 }
 
 impl Default for LodConfig {
     fn default() -> Self {
         Self {
-            text_min_zoom: 0.35,
-            header_min_zoom: 0.18,
+            text_min_px: 6.0,
+            header_min_px: 5.0,
             arrows_min_zoom: 0.25,
-            zoom_buckets: 16,
+            max_text_px: 96.0,
+            text_build_budget: 64,
         }
     }
 }
@@ -435,9 +444,9 @@ impl GraphConfig {
         c.zoom_smoothing = clamp_or(c.zoom_smoothing, 0.0, 60.0, d.zoom_smoothing);
         c.anim_duration = clamp_or(c.anim_duration, 0.0, 60.0, d.anim_duration);
         c.tooltip_delay = clamp_or(c.tooltip_delay, 0.0, 60.0, d.tooltip_delay);
-        c.lod.zoom_buckets = c.lod.zoom_buckets.clamp(1, 1024);
-        c.lod.text_min_zoom = clamp_or(c.lod.text_min_zoom, 0.0, 64.0, d.lod.text_min_zoom);
-        c.lod.header_min_zoom = clamp_or(c.lod.header_min_zoom, 0.0, 64.0, d.lod.header_min_zoom);
+        c.lod.text_min_px = clamp_or(c.lod.text_min_px, 0.0, 4096.0, d.lod.text_min_px);
+        c.lod.header_min_px = clamp_or(c.lod.header_min_px, 0.0, 4096.0, d.lod.header_min_px);
+        c.lod.max_text_px = clamp_or(c.lod.max_text_px, 8.0, 512.0, d.lod.max_text_px);
         c.lod.arrows_min_zoom = clamp_or(c.lod.arrows_min_zoom, 0.0, 64.0, d.lod.arrows_min_zoom);
         c.minimap.size.x = clamp_or(c.minimap.size.x, 20.0, 65536.0, d.minimap.size.x);
         c.minimap.size.y = clamp_or(c.minimap.size.y, 20.0, 65536.0, d.minimap.size.y);

@@ -1,16 +1,22 @@
-//! Отрисовка узла: рамка, шапка, тело (галлеи из кэша по bucket), LOD,
-//! подсветка строк/ключей, футер «… +N».
+//! Отрисовка узла: рамка, шапка, тело (галлеи из кэша по размеру шрифта в
+//! физических пикселях), LOD в пикселях, подсветка строк/ключей, футер
+//! «… +N».
+//!
+//! Текст рисуется в родном пиксельном размере: галлея строится шрифтом
+//! `px / ppp` пунктов (`px` — целое), позиция привязана к физическим
+//! пикселям, трансформации нет. Растяжение допустимо только временно (во
+//! время анимации камеры, пока точный размер не собран) и для текста
+//! крупнее `lod.max_text_px`.
 
 use std::sync::Arc;
 
-use egui::epaint::TextShape;
-use egui::{Color32, CornerRadius, Galley, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
-use emath::TSTransform;
+use egui::{CornerRadius, Galley, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
+use emath::GuiRounding as _;
 
 use super::edges::with_alpha;
 use super::{
-    FAUX_BOLD_DX, PaintCtx, bucket_for, bucket_zoom, font_for, footer_text, job_for_line,
-    kind_strip_px, needs_faux_bold, one_line_job, text_inset, visible_chars,
+    PaintCtx, font_for, footer_text, job_for_line, kind_strip_px, needs_faux_bold, one_line_job,
+    px_to_pt, quantize_px, smaller_px, text_inset, text_px_true, text_shape, visible_chars,
 };
 use crate::body::FontKind;
 use crate::config::GraphConfig;
@@ -86,14 +92,14 @@ fn build_galleys<N>(
     generation: u32,
     cfg: &GraphConfig,
     theme: &GraphTheme,
-    bucket: u16,
+    px: u16,
     lines_shown: u32,
     truncated: bool,
     text_fp: u64,
     fmt: &mut String,
     built: &mut u64,
 ) -> CachedGalleys {
-    let size = cfg.font_size * bucket_zoom(bucket, cfg.lod.zoom_buckets);
+    let size = px_to_pt(px, painter.pixels_per_point());
     let max = cfg.layout.max_line_chars;
     let title = painter.layout_job(one_line_job(
         &node.title,
@@ -127,6 +133,10 @@ fn build_galleys<N>(
         painter.layout_job(one_line_job(fmt, theme.mono(size), theme.subtitle))
     });
     *built += lines.len() as u64 + 1;
+    let max_w = std::iter::once(title.rect.width())
+        .chain(lines.iter().map(|g| g.rect.width()))
+        .chain(footer.iter().map(|g| g.rect.width()))
+        .fold(0.0f32, f32::max);
     CachedGalleys {
         generation,
         hash: galley_hash(node, lines_shown, truncated, text_fp),
@@ -135,26 +145,46 @@ fn build_galleys<N>(
         lines,
         lines_bold,
         footer,
+        max_w,
         last_used: 0,
     }
 }
 
-/// Получить галлеи узла: точный bucket, при анимации камеры — ближайший
-/// имеющийся. Возвращает ключ записи в кэше.
-fn galleys_key<N>(
+/// Допуск замены размера во время анимации: чужая галлея с отличием не
+/// больше 4 % растягивается трансформацией вместо пересборки.
+const ANIM_REUSE_TOLERANCE: f32 = 0.04;
+
+/// Выбранные галлеи узла: размер в кэше и масштаб рисования.
+struct Pick {
+    px: u16,
+    scale: f32,
+}
+
+/// Подобрать галлеи узла.
+///
+/// Обычно это точный квантованный размер (собирается при отсутствии) без
+/// трансформации; если самая широкая строка не влезает в узел (`avail` —
+/// точки экрана от начала текста до правого края) — следующий меньший
+/// размер. Крупнее `max_text_px` — галлея лимитного размера с масштабом,
+/// ужатым так, чтобы строка не вылезла из узла. Во время анимации камеры:
+/// вместо сборки берётся соседний размер в пределах допуска (растяжение,
+/// только если влезает), а сборка идёт под бюджетом кадра; не доставшиеся
+/// узлы рисуются из ближайшего имеющегося размера (или полосками), а при
+/// пустом кэше — хотя бы заголовком (он вне бюджета). После анимации
+/// точный размер собирается без бюджета — «щелчка» нет.
+// `body`: нужны ли галлеи тела (LOD 1 — только заголовок).
+fn pick_galleys<N>(
     painter: &Painter,
     state: &mut GraphState,
     node: &Node<N>,
     id: NodeId,
-    cfg: &GraphConfig,
-    theme: &GraphTheme,
-    ctx_fp: u64,
-    bucket: u16,
-    exact: bool,
-    // `body`: нужны ли галлеи тела (LOD 1 — только заголовок).
+    ctx: &PaintCtx<'_>,
     body: bool,
-) -> (u32, u16) {
+    avail: f32,
+) -> Option<Pick> {
+    let (cfg, theme) = (ctx.cfg, ctx.theme);
     let slot = id.slot();
+    let generation = id.generation();
     let lines_shown = if body {
         state
             .layout
@@ -172,51 +202,123 @@ fn galleys_key<N>(
             .get(slot as usize)
             .copied()
             .unwrap_or(false);
-    let want_hash = galley_hash(node, lines_shown, truncated, ctx_fp);
-    let frame = state.galleys.frame;
-    let valid = |c: &CachedGalleys| c.generation == id.generation() && c.hash == want_hash;
-    if let Some(c) = state.galleys.map.get_mut(&(slot, bucket))
-        && valid(c)
-    {
-        c.last_used = frame;
-        return (slot, bucket);
-    }
-    if !exact
-        && let Some(nb) = state.galleys.nearest_bucket(slot, bucket)
-        && let Some(c) = state.galleys.map.get_mut(&(slot, nb))
-        && valid(c)
-    {
-        c.last_used = frame;
-        return (slot, nb);
-    }
-    let mut fmt = std::mem::take(&mut state.scratch.fmt);
-    let mut g = build_galleys(
-        painter,
-        node,
-        id.generation(),
-        cfg,
-        theme,
-        bucket,
-        lines_shown,
-        truncated,
-        ctx_fp,
-        &mut fmt,
-        &mut state.stats.galleys_built,
-    );
-    state.scratch.fmt = fmt;
-    g.last_used = frame;
-    state.galleys.insert(slot, bucket, g);
-    (slot, bucket)
-}
-
-fn text_shape(pos: Pos2, galley: &Arc<Galley>, scale: f32, color: Color32) -> TextShape {
-    let mut shape = TextShape::new(Pos2::ZERO, galley.clone(), color);
-    if (scale - 1.0).abs() > 1e-4 {
-        shape.transform(TSTransform::new(pos.to_vec2(), scale));
+    let hash = galley_hash(node, lines_shown, truncated, ctx.text_fp);
+    let true_px = text_px_true(cfg.font_size, ctx.zoom, ctx.ppp);
+    let want = quantize_px(true_px, cfg.lod.max_text_px);
+    // Не меньше лимита растеризации — галлея лимитного размера с масштабом.
+    let clamped = true_px >= cfg.lod.max_text_px.floor();
+    let dx = if theme.font_bold.is_none() {
+        1.0 / ctx.ppp
     } else {
-        shape.pos = pos;
+        0.0
+    };
+    let budget = cfg.lod.text_build_budget;
+    let cost = (lines_shown as usize).min(node.body.line_count()) + 1;
+    // Фиксирует, что реально рисуется (его читает hit-test).
+    let finish = |state: &mut GraphState, px: u16, scale: f32| {
+        state.galleys.painted.insert(slot, (px, scale));
+        Some(Pick { px, scale })
+    };
+    // Влезает ли запись `px` в узел при масштабе `scale`.
+    let fits = |state: &GraphState, px: u16, scale: f32| {
+        state
+            .galleys
+            .map
+            .get(&(slot, px))
+            .is_some_and(|c| c.max_w * scale + dx <= avail)
+    };
+
+    let mut px = want;
+    // Последняя валидная запись родного размера (откат, если на следующий
+    // меньший размер не хватило бюджета).
+    let mut native: Option<u16> = None;
+    for attempt in 0..4 {
+        if !state.galleys.touch_valid(slot, px, generation, hash) {
+            if attempt == 0
+                && ctx.camera_animating
+                && let Some(q) = state.galleys.nearest_valid(
+                    slot,
+                    true_px,
+                    generation,
+                    hash,
+                    Some(ANIM_REUSE_TOLERANCE),
+                )
+                && fits(state, q, true_px / f32::from(q))
+            {
+                state.galleys.touch_valid(slot, q, generation, hash);
+                return finish(state, q, true_px / f32::from(q));
+            }
+            let allowed = !ctx.camera_animating
+                || budget == 0
+                || state.galleys.frame_built == 0
+                || state.galleys.frame_built + cost <= budget;
+            if !allowed {
+                if let Some(q) = native {
+                    return finish(state, q, 1.0);
+                }
+                if let Some(q) = state
+                    .galleys
+                    .nearest_valid(slot, true_px, generation, hash, None)
+                {
+                    state.galleys.touch_valid(slot, q, generation, hash);
+                    return finish(state, q, true_px / f32::from(q));
+                }
+                // Кэша нет: заголовок вне бюджета (дёшево), тело — полоски.
+                let mut fmt = std::mem::take(&mut state.scratch.fmt);
+                let mut g = build_galleys(
+                    painter,
+                    node,
+                    generation,
+                    cfg,
+                    theme,
+                    px,
+                    0,
+                    false,
+                    ctx.text_fp,
+                    &mut fmt,
+                    &mut state.stats.galleys_built,
+                );
+                state.scratch.fmt = fmt;
+                g.last_used = state.galleys.frame;
+                state.galleys.insert(slot, px, g);
+                return finish(state, px, 1.0);
+            }
+            let mut fmt = std::mem::take(&mut state.scratch.fmt);
+            let mut g = build_galleys(
+                painter,
+                node,
+                generation,
+                cfg,
+                theme,
+                px,
+                lines_shown,
+                truncated,
+                ctx.text_fp,
+                &mut fmt,
+                &mut state.stats.galleys_built,
+            );
+            state.scratch.fmt = fmt;
+            g.last_used = state.galleys.frame;
+            state.galleys.frame_built += cost;
+            state.galleys.insert(slot, px, g);
+        }
+        native = Some(px);
+        if clamped {
+            // Растянутая галлея: масштаб ужимается, если строка не влезает.
+            let mut scale = true_px / f32::from(px);
+            if let Some(c) = state.galleys.map.get(&(slot, px))
+                && c.max_w > 0.0
+            {
+                scale = scale.min(((avail - dx) / c.max_w).max(1e-3));
+            }
+            return finish(state, px, scale);
+        }
+        if fits(state, px, 1.0) || px == 1 {
+            return finish(state, px, 1.0);
+        }
+        px = smaller_px(px);
     }
-    shape
+    native.and_then(|q| finish(state, q, 1.0))
 }
 
 /// Нарисовать узел.
@@ -251,8 +353,12 @@ pub(crate) fn paint_node<N>(
     let kind_color = node.color.unwrap_or(theme.node_color(node.kind));
     let radius = CornerRadius::same((theme.node_radius * zoom).round().clamp(0.0, 255.0) as u8);
 
+    // LOD по размеру шрифта в физических пикселях (не по zoom: читаемость
+    // зависит от пикселей, а не от масштаба камеры и DPI).
+    let ppp = ctx.ppp;
+    let true_px = text_px_true(cfg.font_size, zoom, ppp);
     // LOD 0: только заливка.
-    if zoom < cfg.lod.header_min_zoom {
+    if true_px < cfg.lod.header_min_px {
         painter.rect(
             rect,
             radius,
@@ -330,29 +436,36 @@ pub(crate) fn paint_node<N>(
     let pad = cfg.node_padding * zoom;
     let line_h = cfg.line_height() * zoom;
     let body_top = rect.min.y + header_h + pad.y;
-    // Отступ текста — та же формула, что в раскладке и hit-test.
-    let text_x = rect.min.x + text_inset(cfg) * zoom;
+    // Строки текста — с постоянным целым шагом в физических пикселях (дробный
+    // шаг при округлении каждой строки давал бы дрожь ±1 px). Шаг округляется,
+    // только если накопленный дрейф по телу укладывается в нижний отступ;
+    // иначе остаётся дробный.
+    let line_px = line_h * ppp;
+    let pitch_px = line_px.round().max(1.0);
+    let rows = lines_shown + usize::from(truncated);
+    let snap_rows = rows as f32 * (pitch_px - line_px).abs() <= (pad.y * ppp).min(0.2 * line_px);
+    let (row_top, row_h) = if snap_rows {
+        (body_top.round_to_pixels(ppp), pitch_px / ppp)
+    } else {
+        (body_top, line_h)
+    };
+    // Отступ текста — та же формула, что в раскладке и hit-test; начало
+    // текста привязано к физическим пикселям.
+    let text_x = (rect.min.x + text_inset(cfg) * zoom).round_to_pixels(ppp);
+    let body_text = true_px >= cfg.lod.text_min_px;
+    // Сколько влезает от начала текста до правого края узла: зазор — четверть
+    // правого отступа, но не меньше 2 px (текст не упирается в рамку).
+    let gap = (cfg.node_padding.x * zoom * 0.25).max(2.0);
+    let avail = rect.max.x - gap - text_x;
 
-    // Галлеи нужны и для заголовка (LOD 1), и для тела (LOD 2).
-    {
-        let bucket = bucket_for(zoom, cfg);
-        let body_text = zoom >= cfg.lod.text_min_zoom;
-        let key = galleys_key(
-            &clip,
-            state,
-            node,
-            id,
-            cfg,
-            theme,
-            ctx.text_fp,
-            bucket,
-            !ctx.camera_animating,
-            body_text,
-        );
-        let scale = zoom / bucket_zoom(key.1, cfg.lod.zoom_buckets);
+    // Галлеи нужны и для заголовка (LOD 1), и для тела (LOD 2). Не собраны
+    // (бюджет анимации, пустой кэш) — для тела вместо текста полоски.
+    let pick = pick_galleys(&clip, state, node, id, ctx, body_text, avail);
+    let mut body_drawn = false;
+    if let Some(Pick { px, scale }) = pick {
         let hovered_line = state.hovered_line.filter(|(h, _)| *h == id).map(|(_, l)| l);
         let active_key = state.active_key;
-        let g = &state.galleys.map[&key];
+        let g = &state.galleys.map[&(slot, px)];
         // Заголовок (faux-bold при отсутствии жирного шрифта).
         let th = g.title.rect.height() * scale;
         let ty = header.center().y - th * 0.5;
@@ -361,14 +474,19 @@ pub(crate) fn paint_node<N>(
             &g.title,
             scale,
             theme.title,
+            ppp,
+            &mut state.scratch.scaled,
         ));
-        let bold_dx = FAUX_BOLD_DX * scale.max(0.5);
+        // Faux-bold: копия ровно на один физический пиксель правее.
+        let bold_dx = 1.0 / ppp;
         if theme.font_bold.is_none() {
             clip.add(text_shape(
                 Pos2::new(text_x + bold_dx, ty),
                 &g.title,
                 scale,
                 theme.title,
+                ppp,
+                &mut state.scratch.scaled,
             ));
         }
         if let Some(sub) = &g.subtitle {
@@ -376,23 +494,31 @@ pub(crate) fn paint_node<N>(
             let sx = rect.max.x - pad.x - sw;
             if sx > text_x + g.title.rect.width() * scale + 8.0 * zoom {
                 let sy = header.center().y - sub.rect.height() * scale * 0.5;
-                clip.add(text_shape(Pos2::new(sx, sy), sub, scale, theme.subtitle));
+                clip.add(text_shape(
+                    Pos2::new(sx, sy),
+                    sub,
+                    scale,
+                    theme.subtitle,
+                    ppp,
+                    &mut state.scratch.scaled,
+                ));
             }
         }
-        // Строки — только при достаточном zoom.
+        // Строки — только при достаточном размере шрифта.
+        body_drawn = body_text && (lines_shown == 0 || !g.lines.is_empty());
         for (i, galley) in g
             .lines
             .iter()
             .enumerate()
             .take(if body_text { lines_shown } else { 0 })
         {
-            let y0 = body_top + i as f32 * line_h;
-            if y0 > ctx.canvas.max.y || y0 + line_h < ctx.canvas.min.y {
+            let y0 = row_top + i as f32 * row_h;
+            if y0 > ctx.canvas.max.y || y0 + row_h < ctx.canvas.min.y {
                 continue;
             }
             let line_rect = Rect::from_min_max(
                 Pos2::new(rect.min.x + strip_w, y0),
-                Pos2::new(rect.max.x, y0 + line_h),
+                Pos2::new(rect.max.x, y0 + row_h),
             );
             if hovered_line == Some(i) {
                 clip.rect_filled(line_rect, CornerRadius::ZERO, theme.line_hover);
@@ -425,23 +551,36 @@ pub(crate) fn paint_node<N>(
                             * scale;
                         let hr = Rect::from_min_max(
                             Pos2::new(text_x + x0 - 1.0, y0 + 1.0),
-                            Pos2::new(text_x + x1 + 1.0, y0 + line_h - 1.0),
+                            Pos2::new(text_x + x1 + 1.0, y0 + row_h - 1.0),
                         );
                         clip.rect_filled(hr, CornerRadius::same(2), theme.highlight);
                     }
                 }
             }
             let gh = galley.rect.height() * scale;
-            let ty = y0 + (line_h - gh) * 0.5;
+            let ty = y0 + (row_h - gh) * 0.5;
             let opacity = if meta.dim { 0.55 } else { 1.0 };
-            let mut shape = text_shape(Pos2::new(text_x, ty), galley, scale, theme.text);
+            let mut shape = text_shape(
+                Pos2::new(text_x, ty),
+                galley,
+                scale,
+                theme.text,
+                ppp,
+                &mut state.scratch.scaled,
+            );
             shape.opacity_factor = opacity;
             clip.add(shape);
             // Faux-bold жирных спанов: вторая галлея (прочие спаны прозрачны)
             // со сдвигом, как у заголовка.
             if let Some(Some(bold)) = g.lines_bold.get(i) {
-                let mut shape =
-                    text_shape(Pos2::new(text_x + bold_dx, ty), bold, scale, theme.text);
+                let mut shape = text_shape(
+                    Pos2::new(text_x + bold_dx, ty),
+                    bold,
+                    scale,
+                    theme.text,
+                    ppp,
+                    &mut state.scratch.scaled,
+                );
                 shape.opacity_factor = opacity;
                 clip.add(shape);
             }
@@ -450,23 +589,25 @@ pub(crate) fn paint_node<N>(
             && truncated
             && let Some(f) = &g.footer
         {
-            let y0 = body_top + lines_shown as f32 * line_h;
+            let y0 = row_top + lines_shown as f32 * row_h;
             let gh = f.rect.height() * scale;
             clip.add(text_shape(
-                Pos2::new(text_x, y0 + (line_h - gh) * 0.5),
+                Pos2::new(text_x, y0 + (row_h - gh) * 0.5),
                 f,
                 scale,
                 theme.subtitle,
+                ppp,
+                &mut state.scratch.scaled,
             ));
         }
     }
-    if zoom < cfg.lod.text_min_zoom {
-        // LOD 1: полоски вместо текста.
+    if !body_drawn {
+        // LOD 1 (или текст ещё не собран): полоски вместо текста.
         let widths = state.layout.line_widths(slot);
-        let bar_h = (line_h * 0.5).max(1.0);
+        let bar_h = (row_h * 0.5).round_to_pixels(ppp).max(1.0 / ppp);
         let color = with_alpha(theme.text_dim, 60);
         for (i, w) in widths.iter().enumerate().take(lines_shown) {
-            let y0 = body_top + i as f32 * line_h + (line_h - bar_h) * 0.5;
+            let y0 = (row_top + i as f32 * row_h + (row_h - bar_h) * 0.5).round_to_pixels(ppp);
             let bw = (w * zoom).max(2.0).min(rect.width() - pad.x * 2.0);
             clip.rect_filled(
                 Rect::from_min_size(Pos2::new(text_x, y0), Vec2::new(bw, bar_h)),

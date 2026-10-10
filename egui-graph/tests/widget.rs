@@ -201,12 +201,12 @@ fn lod_hides_text_at_low_zoom() {
         f.texts()
     );
     st.camera_mut()
-        .set_zoom_immediate(0.25, Pos2::new(400.0, 300.0), 0.05, 4.0);
+        .set_zoom_immediate(0.45, Pos2::new(400.0, 300.0), 0.05, 4.0);
     let f = rig.frame(&g, &mut st, vec![]);
     let texts = f.texts();
     assert!(
         !texts.is_empty() && texts.iter().all(|t| t.len() == 1),
-        "при 0.25 только заголовки: {texts:?}"
+        "при 0.45 (5,4 px) только заголовки: {texts:?}"
     );
     st.camera_mut()
         .set_zoom_immediate(1.0, Pos2::new(400.0, 300.0), 0.05, 4.0);
@@ -779,7 +779,7 @@ fn galley_cache_over_limit_does_not_thrash() {
         .finish();
     let mut rig = Rig::new(Vec2::new(800.0, 600.0));
     rig.cfg.layout.max_body_lines = None;
-    rig.cfg.lod.text_min_zoom = 0.0;
+    rig.cfg.lod.text_min_px = 0.0;
     let mut st = GraphState::new();
     rig.frame(&g, &mut st, vec![]);
     st.camera_mut().set(Vec2::ZERO, 1.0);
@@ -991,7 +991,7 @@ fn lod1_builds_only_titles() {
     let mut st = GraphState::new();
     rig.frame(&g, &mut st, vec![]);
     st.camera_mut()
-        .set_zoom_immediate(0.25, Pos2::new(400.0, 300.0), 0.05, 4.0);
+        .set_zoom_immediate(0.45, Pos2::new(400.0, 300.0), 0.05, 4.0);
     let before = st.stats().galleys_built;
     rig.frame(&g, &mut st, vec![]);
     let built = st.stats().galleys_built - before;
@@ -1251,11 +1251,14 @@ fn dot_options_and_minimap_drag() {
 #[test]
 fn degenerate_configs_do_not_panic() {
     let g = gen_cfg(40, 2);
-    for (sweeps, buckets, max_lines) in [(0u8, 0u16, Some(0usize)), (1, 1, None), (8, 64, Some(1))]
-    {
+    for (sweeps, max_px, max_lines) in [
+        (0u8, 0.0f32, Some(0usize)),
+        (1, 1.0, None),
+        (8, 64.0, Some(1)),
+    ] {
         let mut rig = Rig::new(Vec2::new(300.0, 200.0));
         rig.cfg.layout.crossing_sweeps = sweeps;
-        rig.cfg.lod.zoom_buckets = buckets;
+        rig.cfg.lod.max_text_px = max_px;
         rig.cfg.layout.max_body_lines = max_lines;
         let mut st = GraphState::new();
         for _ in 0..3 {
@@ -1588,14 +1591,11 @@ fn text_shapes(f: &Frame) -> Vec<egui::epaint::TextShape> {
         .collect()
 }
 
-/// Экранный x границы перед символом `i` нарисованной галлеи.
-/// `TextShape::transform` масштабирует меш и `rect`, но не `glyphs` —
-/// позиции курсора переводим масштабом «zoom / zoom ступени кэша галлей»
-/// (камера не анимируется — ступень точная).
-fn glyph_x(t: &egui::epaint::TextShape, i: usize, zoom: f32, buckets: u16) -> f32 {
-    let b = f32::from(buckets);
-    let scale = zoom / ((zoom * b).round().max(1.0) / b);
-    t.pos.x + t.galley.pos_from_cursor(egui::text::CCursor::new(i)).min.x * scale
+/// Экранный x границы перед символом `i` нарисованной галлеи. Текст
+/// рисуется в родном размере без трансформации (камера не анимируется),
+/// поэтому позиции курсора галлеи — уже экранные.
+fn glyph_x(t: &egui::epaint::TextShape, i: usize) -> f32 {
+    t.pos.x + t.galley.pos_from_cursor(egui::text::CCursor::new(i)).min.x
 }
 
 fn node_screen_rect(st: &GraphState, id: NodeId) -> Rect {
@@ -1838,8 +1838,7 @@ fn long_line_truncated_to_max_line_chars() {
     assert_text_fits(&f, &st, &rig, id, "0123");
     // Наведение на «…» — не ключ спана; на видимую часть — ключ.
     let hl = rig.theme.highlight;
-    let (z, nb) = (st.camera().zoom, rig.cfg.lod.zoom_buckets);
-    let cx = |i: usize| glyph_x(&shown, i, z, nb);
+    let cx = |i: usize| glyph_x(&shown, i);
     let y = shown.pos.y + shown.galley.rect.center().y;
     let over_ellipsis = Pos2::new(cx(39) + (cx(40) - cx(39)) * 0.25, y);
     let f = rig.frame(&g, &mut st, vec![Event::PointerMoved(over_ellipsis)]);
@@ -1872,8 +1871,8 @@ fn hit_test_matches_painted_glyphs_at_low_zoom() {
             .mono("cccc", egui::Color32::WHITE);
     });
     let mut rig = Rig::new(Vec2::new(800.0, 600.0));
-    rig.cfg.lod.text_min_zoom = 0.0;
-    rig.cfg.lod.header_min_zoom = 0.0;
+    rig.cfg.lod.text_min_px = 0.0;
+    rig.cfg.lod.header_min_px = 0.0;
     let mut st = GraphState::new();
     rig.frame(&g, &mut st, vec![]);
     let hl = rig.theme.highlight;
@@ -1886,8 +1885,7 @@ fn hit_test_matches_painted_glyphs_at_low_zoom() {
             .into_iter()
             .find(|t| t.galley.text() == "aaaaaaaaaabcccc")
             .expect("строка нарисована");
-        let nb = rig.cfg.lod.zoom_buckets;
-        let (x0, x1) = (glyph_x(&t, 10, zoom, nb), glyph_x(&t, 11, zoom, nb));
+        let (x0, x1) = (glyph_x(&t, 10), glyph_x(&t, 11));
         let y = t.pos.y + t.galley.rect.center().y;
         // Левая четверть «b»: ближайшая граница курсора — перед «b».
         let p = Pos2::new(x0 + (x1 - x0) * 0.25, y);

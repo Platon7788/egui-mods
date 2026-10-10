@@ -2,7 +2,7 @@
 
 A general-purpose graph engine for egui 0.36: layered (Sugiyama) layout with orthogonal edge
 routing, a camera with smooth zoom towards the cursor, selection, node dragging, keyboard
-navigation, a minimap, LOD and a galley cache per zoom step, relayout and focus animations,
+navigation, a minimap, pixel-based LOD and crisp native-size text at any zoom, relayout and focus animations,
 DOT/SVG export.
 
 The first consumer is the disassembler's Graph (CFG) panel: node = basic block, body = listing lines
@@ -119,7 +119,8 @@ Public numeric configuration is normalized before layout and font-atlas access.
 Base fonts use 1–128 points, line heights 1–1024, zoom 0.001–64,
 layout distances at most 65,536 points, and animation/tooltip times at most
 60 seconds. Inverted zoom bounds collapse to the normalized lower bound.
-Raster font buckets stop at 512 points; higher display zoom scales the galley.
+Text is rasterized at most at `lod.max_text_px` (96, clamped to 8–512) physical pixels; larger display
+zoom scales the galley.
 Camera offsets are bounded to ±10¹² screen points. Font families must be
 registered in the egui context. These limits do not cap the graph's node/edge
 count or replace the caller's data-retention policy.
@@ -169,19 +170,34 @@ position once; later hover or another button's release does not change that resu
   right, body lines; line hover, key highlight, "… +N" footer; a selected node gets a frame + glow;
   on hover the incident edges get thicker with a glow and everything else is dimmed
   (`dim_unrelated`).
-- Galleys are cached per `(node, zoom bucket)` (`lod.zoom_buckets` = 16 steps per unit of zoom),
-  validated against the body, the headers and a fingerprint of the theme's fonts/colors; during a
-  camera animation the nearest existing bucket is used and scaled by a transform — no relayout every
-  frame; at LOD 1 only headers are built. LRU eviction (180 frames / 8 192 lines); anything used in
-  the current frame is never evicted.
+- Text is crisp at any zoom: glyphs are rendered at their **native pixel size**, never stretched.
+  The font size is `px = floor(font_size × zoom × pixels_per_point)` physical pixels, quantized
+  (step 1 px up to 24, 2 px up to 48, 4 px up to `lod.max_text_px`), the galley is built with
+  `px / pixels_per_point` points and painted without any transform, its origin snapped to physical
+  pixels. Node geometry stays in graph units. Rounding is *down*, so the text is never wider than the
+  width reserved by the layout and all nodes share one size at a given zoom; only in the rare case
+  that a galley would still overflow the node (hinting) the next smaller size is used for that node. Above `max_text_px` the galley of that size is scaled (big text tolerates
+  it). The set of distinct sizes — and so glyph-atlas growth — is bounded (≤ 6 sizes per node in the
+  cache).
+- Galleys are cached per `(node, px)`, validated against the body, the headers and a fingerprint of
+  the theme's fonts/colors/`pixels_per_point`; at LOD 1 only headers are built. LRU eviction
+  (180 frames / 8 192 lines); anything used in the current frame is never evicted.
+- During a camera animation a cached galley within ±4 % of the wanted size may be reused (stretched
+  by a transform) instead of rebuilding; otherwise exact galleys are built under a per-frame budget
+  (`lod.text_build_budget`: 64 galleys of a node's lines per frame, checked before building a node;
+  a node larger than the budget is still built when nothing else was built; `0` = unlimited), the rest of the frame uses the nearest
+  cached size (or line bars) (titles are always built; edge labels share the budget and use a bounded LRU). The budget only applies while the camera animates, which itself keeps frames coming. When the
+  animation ends all visible text is native in that very frame — no pop, and no repaints when idle.
 - A node's width is measured with the same text that is painted: monospace printable ASCII —
   `chars × advance`, everything else (UI font, `font_bold`, non-ASCII: emoji, fallback glyphs) — with
   a galley when the layout is rebuilt (not per frame). A line longer than `layout.max_line_chars`
   (160) is cut with "…" — bodies do not wrap, and a single long comment would otherwise stretch the
   node across the whole graph. The text indent (kind stripe + `node_padding.x`) is the same in
   layout, painting and hit-testing at any zoom.
-- LOD: below `text_min_zoom` the body becomes line bars, below `header_min_zoom` — a fill in the
-  kind color, below `arrows_min_zoom` — no arrowheads/labels.
+- LOD is measured in **physical pixels of the font size** (`font_size × zoom × pixels_per_point`),
+  not in zoom: below `lod.text_min_px` (6) the body becomes line bars and edge labels disappear, below
+  `lod.header_min_px` (5) — a fill in the kind color; below `arrows_min_zoom` (zoom) — no arrowheads.
+  `lod.zoom_buckets`, `text_min_zoom` and `header_min_zoom` were removed.
 - Culling: nodes — binary search over layer bands on the main axis, edges — an index over bands of
   512 graph units; during drags/animations — a linear pass. A frame is O(visible) in the steady state
   (arrowheads in one mesh, labels from the cache).
@@ -236,6 +252,10 @@ nodes), no overlaps on a random CFG of 300 blocks, determinism, LeftRight, compo
 removed nodes, multi-edges and double self-loops, back-edge channels and same-lane segments do not
 intersect (40 random graphs), component order, entry invariants, 5 000-node benchmark
 (`--ignored`).
+`tests/text_quality.rs` — native-size pixel-snapped text at zooms 0.35–4 and ppp 1–2 (no transform, integer
+font size × ppp), faux-bold offset of exactly one physical pixel, hit-test on painted glyphs at fractional
+zoom, galley fits the node, edge-label size, bounded sizes/atlas over a zoom sweep, animation build budget
+and idle (no repaints, native text after settling).
 `tests/widget.rs` — headless frames on the shared `egui-test-rig` harness: culling (including merged
 component layers and LeftRight), clip, LOD, galley and layout cache (limit, theme/font change,
 LOD 1), clicks/Ctrl/Shift, lines and `data`, pan/marquee/Esc, zoom towards the cursor and clamps,
@@ -254,8 +274,11 @@ truncation of long lines, faux-bold bodies, hit-test at zoom < 1/3, SVG validity
 - Hover highlight has no fade animation (instant reads more clearly); selection highlights its own
   edges but does not dim the rest of the graph — dimming comes only from hover.
 - Edges are not interactive (no hover/click on an edge) — highlighting comes from nodes.
-- `Bold` without a registered `theme.font_bold` — faux bold (double painting with an offset) both in
-  the header and in the body (a second galley of the line, other spans transparent).
+- `Bold` without a registered `theme.font_bold` — faux bold (double painting) both in the header and
+  in the body (a second galley of the line, other spans transparent). The copy is shifted by exactly
+  one **physical** pixel at any zoom and pan (so the stroke weight never flips between 1 and 2 px),
+  but it is only a fallback: register a real bold monospace family in `theme.font_bold` for the best
+  result (the demo does this with the Windows fonts, if present).
 - `Body` is one arena: changing one line = rebuilding the node body (`node_body_mut`), which is
   cheap.
 - `Graph::remove_node` is O(E): the graph keeps no adjacency lists (`edge_mut` is allowed to rewrite

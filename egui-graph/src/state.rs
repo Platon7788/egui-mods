@@ -82,7 +82,7 @@ impl LayoutCache {
     }
 }
 
-/// Галлеи одного узла при одном bucket.
+/// Галлеи одного узла при одном размере шрифта (физические px).
 pub(crate) struct CachedGalleys {
     pub generation: u32,
     pub hash: u64,
@@ -93,36 +93,105 @@ pub(crate) struct CachedGalleys {
     /// параллельно `lines`, `None` — жирных спанов нет.
     pub lines_bold: Vec<Option<Arc<Galley>>>,
     pub footer: Option<Arc<Galley>>,
+    /// Ширина самой широкой из галлей заголовка/строк/футера (точки экрана
+    /// при родном размере) — проверка «влезает в узел».
+    pub max_w: f32,
     pub last_used: u64,
 }
 
-/// Кэш галлей по `(slot, bucket)` с LRU-вытеснением.
+/// Максимум размеров шрифта на узел в кэше: лишние (давние) вытесняются
+/// при вставке — число различных размеров, а с ним и рост атласа, ограничены.
+const MAX_SIZES_PER_SLOT: usize = 6;
+
+/// Кэш галлей по `(slot, px)` с LRU-вытеснением; `px` — размер шрифта в
+/// физических пикселях (квантованный, см. `render::quantize_px`).
 #[derive(Default)]
 pub(crate) struct GalleyCache {
     pub map: HashMap<(u32, u16), CachedGalleys, foldhash::fast::FixedState>,
-    /// Bucket'ы, имеющиеся у слота (для «ближайшего» во время анимации).
-    pub buckets_of: HashMap<u32, smallvec::SmallVec<[u16; 4]>, foldhash::fast::FixedState>,
+    /// Размеры (px), имеющиеся у слота.
+    pub sizes_of: HashMap<u32, smallvec::SmallVec<[u16; 4]>, foldhash::fast::FixedState>,
     pub frame: u64,
     pub total_lines: usize,
+    /// Сколько галлей собрано в этом кадре (бюджет анимации).
+    pub frame_built: usize,
+    /// Что реально нарисовано у слота в последний раз: `(px, масштаб)`.
+    /// Не обязательно размер с наибольшим `last_used` (откат на меньший
+    /// размер, растяжение) — hit-test обязан читать именно эту запись.
+    pub painted: HashMap<u32, (u16, f32), foldhash::fast::FixedState>,
 }
 
 impl GalleyCache {
-    /// Ближайший имеющийся bucket у слота.
-    pub(crate) fn nearest_bucket(&self, slot: u32, want: u16) -> Option<u16> {
-        let list = self.buckets_of.get(&slot)?;
-        list.iter()
-            .copied()
-            .min_by_key(|b| (i32::from(*b) - i32::from(want)).unsigned_abs())
+    /// Отметить запись `(slot, px)` использованной, если она валидна.
+    pub(crate) fn touch_valid(&mut self, slot: u32, px: u16, generation: u32, hash: u64) -> bool {
+        let frame = self.frame;
+        match self.map.get_mut(&(slot, px)) {
+            Some(c) if c.generation == generation && c.hash == hash => {
+                c.last_used = frame;
+                true
+            }
+            _ => false,
+        }
     }
 
-    pub(crate) fn insert(&mut self, slot: u32, bucket: u16, g: CachedGalleys) {
+    /// Валидный размер слота, ближайший к `target_px` (по отношению);
+    /// `tolerance` — максимально допустимое `|px / target − 1|`.
+    pub(crate) fn nearest_valid(
+        &self,
+        slot: u32,
+        target_px: f32,
+        generation: u32,
+        hash: u64,
+        tolerance: Option<f32>,
+    ) -> Option<u16> {
+        let list = self.sizes_of.get(&slot)?;
+        let target = target_px.max(1e-3);
+        let ratio = |px: u16| (f32::from(px) / target).ln().abs();
+        let best = list
+            .iter()
+            .copied()
+            .filter(|px| {
+                self.map
+                    .get(&(slot, *px))
+                    .is_some_and(|c| c.generation == generation && c.hash == hash)
+            })
+            .min_by(|a, b| ratio(*a).total_cmp(&ratio(*b)))?;
+        match tolerance {
+            Some(t) if (f32::from(best) / target - 1.0).abs() > t => None,
+            _ => Some(best),
+        }
+    }
+
+    /// Запись слота, нарисованная в последний раз, и масштаб её рисования
+    /// (для hit-test).
+    pub(crate) fn painted_of(&self, slot: u32) -> Option<(&CachedGalleys, f32)> {
+        let (px, scale) = *self.painted.get(&slot)?;
+        Some((self.map.get(&(slot, px))?, scale))
+    }
+
+    pub(crate) fn insert(&mut self, slot: u32, px: u16, g: CachedGalleys) {
         self.total_lines += g.lines.len() + 1;
-        if let Some(old) = self.map.insert((slot, bucket), g) {
+        if let Some(old) = self.map.insert((slot, px), g) {
             self.total_lines = self.total_lines.saturating_sub(old.lines.len() + 1);
-        } else {
-            let list = self.buckets_of.entry(slot).or_default();
-            if !list.contains(&bucket) {
-                list.push(bucket);
+            return;
+        }
+        let frame = self.frame;
+        let list = self.sizes_of.entry(slot).or_default();
+        list.push(px);
+        // Размеров на узел не больше лимита: вытесняем самый давний, кроме
+        // только что вставленного и использованных в этом кадре.
+        while list.len() > MAX_SIZES_PER_SLOT {
+            let victim = list
+                .iter()
+                .copied()
+                .filter(|p| *p != px)
+                .filter_map(|p| self.map.get(&(slot, p)).map(|c| (p, c.last_used)))
+                .filter(|(_, used)| *used != frame)
+                .min_by_key(|(_, used)| *used)
+                .map(|(p, _)| p);
+            let Some(victim) = victim else { break };
+            list.retain(|p| *p != victim);
+            if let Some(v) = self.map.remove(&(slot, victim)) {
+                self.total_lines = self.total_lines.saturating_sub(v.lines.len() + 1);
             }
         }
     }
@@ -165,10 +234,10 @@ impl GalleyCache {
         for k in removed {
             if let Some(v) = self.map.remove(&k) {
                 self.total_lines = self.total_lines.saturating_sub(v.lines.len() + 1);
-                if let Some(list) = self.buckets_of.get_mut(&k.0) {
+                if let Some(list) = self.sizes_of.get_mut(&k.0) {
                     list.retain(|b| *b != k.1);
                     if list.is_empty() {
-                        self.buckets_of.remove(&k.0);
+                        self.sizes_of.remove(&k.0);
                     }
                 }
             }
@@ -177,8 +246,31 @@ impl GalleyCache {
 
     pub(crate) fn clear(&mut self) {
         self.map.clear();
-        self.buckets_of.clear();
+        self.sizes_of.clear();
+        self.painted.clear();
         self.total_lines = 0;
+    }
+}
+
+impl Scratch {
+    /// Вытеснить галлеи подписей: не использованные `max_age` кадров, затем
+    /// самые давние сверх `max`. Использованные в этом кадре не трогаются.
+    pub(crate) fn evict_labels(&mut self, frame: u64, max: usize, max_age: u64) {
+        self.label_galleys
+            .retain(|_, (_, used)| frame.saturating_sub(*used) <= max_age);
+        if self.label_galleys.len() > max {
+            let mut all: Vec<((u32, u16), u64)> = self
+                .label_galleys
+                .iter()
+                .filter(|(_, (_, used))| *used != frame)
+                .map(|(k, (_, used))| (*k, *used))
+                .collect();
+            all.sort_unstable_by_key(|e| (e.1, e.0));
+            let excess = self.label_galleys.len() - max;
+            for (k, _) in all.into_iter().take(excess) {
+                self.label_galleys.remove(&k);
+            }
+        }
     }
 }
 
@@ -212,8 +304,13 @@ pub(crate) struct Scratch {
     pub marked_edges: Vec<u32>,
     /// Стрелки рёбер одним mesh на проход.
     pub arrows_mesh: Arc<Mesh>,
-    /// Галлеи подписей рёбер по `(слот ребра, bucket)`.
-    pub label_galleys: HashMap<(u32, u16), Arc<Galley>, foldhash::fast::FixedState>,
+    /// Галлеи подписей рёбер по `(слот ребра, px)` и кадр последнего
+    /// использования (LRU).
+    pub label_galleys: HashMap<(u32, u16), (Arc<Galley>, u64), foldhash::fast::FixedState>,
+    /// Растянутые копии галлей `(указатель, биты масштаба)` → `(оригинал,
+    /// копия)`: `TextShape::transform` глубоко копирует галлею, поэтому
+    /// масштабированный вариант строится один раз, а не каждый кадр.
+    pub scaled: crate::render::ScaledCache,
     pub fmt: String,
     pub minimap_mesh: Arc<Mesh>,
     /// Ключ последней сборки mesh миникарты: `(rect миникарты, bounds)`.
@@ -311,9 +408,11 @@ impl GraphState {
             path_overrides: HashMap::with_hasher(foldhash::fast::FixedState::with_seed(3)),
             galleys: GalleyCache {
                 map: HashMap::with_hasher(foldhash::fast::FixedState::with_seed(5)),
-                buckets_of: HashMap::with_hasher(foldhash::fast::FixedState::with_seed(7)),
+                sizes_of: HashMap::with_hasher(foldhash::fast::FixedState::with_seed(7)),
                 frame: 0,
                 total_lines: 0,
+                frame_built: 0,
+                painted: HashMap::with_hasher(foldhash::fast::FixedState::with_seed(9)),
             },
             anim: None,
             expanded: BTreeSet::new(),
@@ -384,6 +483,7 @@ impl GraphState {
         self.pending_focus = None;
         self.galleys.clear();
         self.scratch.label_galleys.clear();
+        self.scratch.scaled.clear();
         self.nodes_moved = false;
         self.invalidated = true;
     }
@@ -686,6 +786,7 @@ mod tests {
             lines: vec![g.clone(); lines],
             lines_bold: vec![None; lines],
             footer: None,
+            max_w: 0.0,
             last_used,
         }
     }
@@ -693,10 +794,47 @@ mod tests {
     fn cache() -> GalleyCache {
         GalleyCache {
             map: HashMap::with_hasher(foldhash::fast::FixedState::with_seed(5)),
-            buckets_of: HashMap::with_hasher(foldhash::fast::FixedState::with_seed(7)),
+            sizes_of: HashMap::with_hasher(foldhash::fast::FixedState::with_seed(7)),
             frame: 0,
             total_lines: 0,
+            frame_built: 0,
+            painted: HashMap::with_hasher(foldhash::fast::FixedState::with_seed(9)),
         }
+    }
+
+    /// M1: hit-test читает нарисованную запись, а не «последнюю по кадру»:
+    /// при равном `last_used` (откат 13 → 12) выбор не должен зависеть от
+    /// порядка.
+    #[test]
+    fn painted_record_wins_over_last_used_ties() {
+        let g = galley();
+        let mut c = cache();
+        c.frame = 5;
+        c.insert(0, 12, entry(&g, 1, 5));
+        c.insert(0, 13, entry(&g, 2, 5));
+        assert!(c.painted_of(0).is_none());
+        c.painted.insert(0, (12, 1.0));
+        let (e, s) = c.painted_of(0).expect("запись");
+        assert_eq!((e.lines.len(), s), (1, 1.0));
+        c.painted.insert(0, (13, 1.04));
+        let (e, s) = c.painted_of(0).expect("запись");
+        assert_eq!((e.lines.len(), s), (2, 1.04));
+    }
+
+    /// m5: подписи вытесняются по возрасту и LRU без полного сброса.
+    #[test]
+    fn labels_evict_lru_without_full_clear() {
+        let g = galley();
+        let mut s = Scratch::default();
+        for i in 0..10u32 {
+            s.label_galleys.insert((i, 9), (g.clone(), u64::from(i)));
+        }
+        s.evict_labels(10, 6, 180);
+        assert_eq!(s.label_galleys.len(), 6);
+        assert!(s.label_galleys.contains_key(&(9, 9)), "свежие остаются");
+        assert!(!s.label_galleys.contains_key(&(0, 9)), "давние уходят");
+        s.evict_labels(1000, 6, 180);
+        assert!(s.label_galleys.is_empty(), "по возрасту");
     }
 
     #[test]
@@ -718,7 +856,7 @@ mod tests {
         assert!(!c.map.contains_key(&(1, 16)), "LRU вытеснена");
         assert!(c.map.contains_key(&(2, 16)), "лишнего не вытеснено");
         assert!(c.map.contains_key(&(3, 16)));
-        assert!(!c.buckets_of.contains_key(&0));
+        assert!(!c.sizes_of.contains_key(&0));
         // Использованное в кадре не трогается даже сверх лимита.
         c.evict(0, 180);
         assert!(c.map.contains_key(&(3, 16)));

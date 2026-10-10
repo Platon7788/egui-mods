@@ -6,13 +6,13 @@ use egui_graph::{Graph, GraphConfig, GraphState, GraphTheme, graph_view};
 use egui_test_rig::Rig;
 
 #[test]
-fn positive_subpoint_font_survives_low_zoom_raster_bucket() {
+fn positive_subpoint_font_survives_low_zoom_raster_size() {
     let rig = Rig::new([600.0, 400.0]).warmed_up();
     let mut graph = Graph::<()>::new();
     graph.node_builder(()).title("tiny title").finish();
     let mut cfg = GraphConfig::default();
     cfg.animate_layout = false;
-    cfg.lod.header_min_zoom = 0.0;
+    cfg.lod.header_min_px = 0.0;
     cfg.minimap.show = false;
     cfg.grid = GridStyle::None;
     let mut state = GraphState::new();
@@ -44,7 +44,7 @@ fn positive_subpoint_font_survives_low_zoom_raster_bucket() {
         .flat_map(|(_, g)| g.job.sections.iter().map(|s| s.format.font_id.size))
         .collect();
     assert!(!fonts.is_empty());
-    assert!(fonts.iter().all(|size| *size > 0.0 && *size < 1.0));
+    assert!(fonts.iter().all(|size| *size > 0.0 && *size <= 1.0));
 }
 
 #[test]
@@ -56,7 +56,8 @@ fn extreme_config_is_bounded_without_mutating_caller() {
     cfg.zoom_max = 0.05;
     cfg.node_padding = Vec2::splat(f32::INFINITY);
     cfg.layout.track_gap = f32::NAN;
-    cfg.lod.zoom_buckets = u16::MAX;
+    cfg.lod.max_text_px = f32::MAX;
+    cfg.lod.text_min_px = f32::NAN;
     cfg.tooltip_delay = f32::INFINITY;
     let normalized = cfg.normalized();
     assert_eq!(cfg.font_size, f32::MAX);
@@ -65,7 +66,11 @@ fn extreme_config_is_bounded_without_mutating_caller() {
     assert_eq!(normalized.zoom_min, normalized.zoom_max);
     assert!(normalized.node_padding.is_finite());
     assert!(normalized.layout.track_gap > 0.0);
-    assert_eq!(normalized.lod.zoom_buckets, 1024);
+    assert_eq!(normalized.lod.max_text_px, 512.0);
+    assert_eq!(
+        normalized.lod.text_min_px,
+        GraphConfig::default().lod.text_min_px
+    );
     assert!(normalized.tooltip_delay.is_finite());
     let rig = Rig::new([600.0, 400.0]).warmed_up();
     let mut graph = Graph::<()>::new();

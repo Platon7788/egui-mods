@@ -5,6 +5,15 @@
 //! экспорт DOT/SVG — в буфер обмена.
 //!
 //! `cargo run -p egui-graph --example graph-demo --release`
+//!
+//! Отладочные переменные окружения:
+//! - `GRAPH_DEMO_ZOOM=1.37` — стартовый zoom вкладки CFG (мгновенно, без
+//!   анимации; входной узел в центре) — для снимков текста на заданном масштабе;
+//! - `GRAPH_DEMO_FAUX=1` — не подключать жирный моноширинный шрифт: заголовки
+//!   рисуются faux-bold (двойная отрисовка), как до появления реального;
+//! - `GRAPH_DEMO_NOBIN=1` — моноширинные шрифты без субпиксельных корзин глифов
+//!   (`FontTweak::subpixel_binning`) — сравнение чёткости;
+//! - `GRAPH_DEMO_SHOT=<png>` / `GRAPH_DEMO_SCENE=…` — авто-снимок.
 
 use std::collections::VecDeque;
 
@@ -323,6 +332,11 @@ struct App {
     context: Option<(ContextTarget, Pos2)>,
     /// Авто-снимок (env `GRAPH_DEMO_SHOT=<png>`, `GRAPH_DEMO_SCENE=cfg|zoom|select|flow|light`).
     shot: Option<Shot>,
+    /// Подключён реальный жирный моноширинный шрифт (иначе faux-bold).
+    real_bold: bool,
+    /// Стартовый zoom из `GRAPH_DEMO_ZOOM` (применяется один раз).
+    zoom_env: Option<f32>,
+    frames: u32,
 }
 
 /// Снимок изнутри приложения — без активации окна (GL-контент перекрытого
@@ -335,6 +349,27 @@ struct Shot {
 }
 
 impl App {
+    /// `GRAPH_DEMO_ZOOM`: через несколько кадров (раскладка готова) ставит
+    /// камеру CFG на заданный zoom с входным узлом в центре — без анимации.
+    fn apply_zoom_env(&mut self) {
+        self.frames += 1;
+        if self.frames < 40 {
+            return;
+        }
+        let Some(zoom) = self.zoom_env.take() else {
+            return;
+        };
+        let Some(entry) = self.cfg_graph.entry() else {
+            return;
+        };
+        let Some(r) = self.cfg_state.position(entry) else {
+            return;
+        };
+        let local = self.cfg_state.canvas().size() * 0.5;
+        let offset = local - r.center().to_vec2() * zoom;
+        self.cfg_state.camera_mut().set(offset, zoom);
+    }
+
     fn shot_tick(&mut self, ctx: &egui::Context) {
         let Some(shot) = &mut self.shot else {
             return;
@@ -345,7 +380,7 @@ impl App {
                 "flow" => self.tab = Tab::Flow,
                 "light" => {
                     self.dark = false;
-                    self.theme = GraphTheme::light();
+                    self.theme = make_theme(false, self.real_bold);
                     let p = pal(false);
                     self.cfg_graph = gen_cfg(self.blocks, self.seed, &p);
                     self.flow_graph = gen_flow(&p);
@@ -400,7 +435,7 @@ impl App {
         }
     }
 
-    fn new() -> Self {
+    fn new(real_bold: bool) -> Self {
         let p = pal(true);
         let mut cfg = GraphConfig::default();
         cfg.stats_overlay = true;
@@ -425,7 +460,7 @@ impl App {
             flow_state: GraphState::new(),
             cfg,
             flow_cfg,
-            theme: GraphTheme::dark(),
+            theme: make_theme(true, real_bold),
             dark: true,
             seed: 7,
             blocks: 120,
@@ -438,6 +473,12 @@ impl App {
                 frame: 0,
                 requested: false,
             }),
+            real_bold,
+            zoom_env: std::env::var("GRAPH_DEMO_ZOOM")
+                .ok()
+                .and_then(|v| v.parse::<f32>().ok())
+                .filter(|z| z.is_finite() && *z > 0.0),
+            frames: 0,
         }
     }
 
@@ -547,21 +588,18 @@ impl App {
                 cfg.pulse = pulse.then(egui_graph::PulseConfig::default);
                 cfg.pulse_all = pulse;
             }
-            let mut lod = cfg.lod.text_min_zoom > 0.0;
+            let lod_default = egui_graph::config::LodConfig::default();
+            let mut lod = cfg.lod.text_min_px > 0.0;
             if ui.checkbox(&mut lod, "LOD").changed() {
-                cfg.lod.text_min_zoom = if lod { 0.35 } else { 0.0 };
-                cfg.lod.header_min_zoom = if lod { 0.18 } else { 0.0 };
+                cfg.lod.text_min_px = if lod { lod_default.text_min_px } else { 0.0 };
+                cfg.lod.header_min_px = if lod { lod_default.header_min_px } else { 0.0 };
             }
             let mut limit = cfg.layout.max_body_lines.is_some();
             if ui.checkbox(&mut limit, "лимит строк").changed() {
                 cfg.layout.max_body_lines = limit.then_some(4);
             }
             if ui.checkbox(&mut self.dark, "тёмная").changed() {
-                self.theme = if self.dark {
-                    GraphTheme::dark()
-                } else {
-                    GraphTheme::light()
-                };
+                self.theme = make_theme(self.dark, self.real_bold);
                 let p = pal(self.dark);
                 self.cfg_graph = gen_cfg(self.blocks, self.seed, &p);
                 self.flow_graph = gen_flow(&p);
@@ -594,6 +632,7 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         ui.ctx().request_repaint();
+        self.apply_zoom_env();
         self.shot_tick(ui.ctx());
         let dt = ui.input(|i| i.unstable_dt);
         self.frame_times.push_back(dt);
@@ -725,22 +764,60 @@ fn main() -> eframe::Result<()> {
         "egui-graph demo",
         opts,
         Box::new(|cc| {
-            install_system_fonts(&cc.egui_ctx);
-            Ok(Box::new(App::new()))
+            let real_bold =
+                install_system_fonts(&cc.egui_ctx) && std::env::var_os("GRAPH_DEMO_FAUX").is_none();
+            Ok(Box::new(App::new(real_bold)))
         }),
     )
 }
 
-fn install_system_fonts(ctx: &egui::Context) {
+/// Имя семейства жирного моноширинного шрифта демо.
+const BOLD_FAMILY: &str = "graph_mono_bold";
+
+/// Тема демо; `real_bold` — заголовки реальным жирным шрифтом, а не faux-bold.
+fn make_theme(dark: bool, real_bold: bool) -> GraphTheme {
+    let mut t = if dark {
+        GraphTheme::dark()
+    } else {
+        GraphTheme::light()
+    };
+    if real_bold {
+        t.font_bold = Some(egui::FontFamily::Name(BOLD_FAMILY.into()));
+    }
+    t
+}
+
+/// В sfnt есть таблица `fvar` (шрифт с переменными осями, напр. Cascadia).
+fn has_fvar(data: &[u8]) -> bool {
+    let Some(n) = data
+        .get(4..6)
+        .map(|b| usize::from(u16::from_be_bytes([b[0], b[1]])))
+    else {
+        return false;
+    };
+    (0..n).any(|i| data.get(12 + i * 16..16 + i * 16) == Some(b"fvar".as_slice()))
+}
+
+/// Системные шрифты Windows: Segoe UI + Cascadia Mono/Consolas. Возвращает
+/// `true`, если удалось подключить реальный жирный моноширинный шрифт
+/// (семейство [`BOLD_FAMILY`]): та же переменная гарнитура с `wght=700` либо
+/// парный `consolab.ttf`. Нет файлов — умолчания egui и faux-bold; демо
+/// остаётся рабочим на любой системе.
+fn install_system_fonts(ctx: &egui::Context) -> bool {
     use std::sync::Arc;
     let mut fonts = egui::FontDefinitions::default();
     let prop: &[(&str, &str)] = &[
         ("segoe_var", "C:/Windows/Fonts/SegoeUIVar.ttf"),
         ("segoe_ui", "C:/Windows/Fonts/segoeui.ttf"),
     ];
-    let mono: &[(&str, &str)] = &[
-        ("cascadia", "C:/Windows/Fonts/CascadiaMono.ttf"),
-        ("consolas", "C:/Windows/Fonts/consola.ttf"),
+    // (имя, регулярный файл, парный жирный файл).
+    let mono: &[(&str, &str, Option<&str>)] = &[
+        ("cascadia", "C:/Windows/Fonts/CascadiaMono.ttf", None),
+        (
+            "consolas",
+            "C:/Windows/Fonts/consola.ttf",
+            Some("C:/Windows/Fonts/consolab.ttf"),
+        ),
     ];
     for (name, path) in prop {
         if let Ok(data) = std::fs::read(path) {
@@ -756,21 +833,61 @@ fn install_system_fonts(ctx: &egui::Context) {
             break;
         }
     }
-    for (name, path) in mono {
-        if let Ok(data) = std::fs::read(path) {
-            fonts.font_data.insert(
-                (*name).to_owned(),
-                Arc::new(egui::FontData::from_owned(data)),
+    let mut real_bold = false;
+    // `GRAPH_DEMO_NOBIN=1`: без субпиксельных корзин позиций глифов (каждый
+    // глиф ложится на целый пиксель) — для сравнения чёткости.
+    let base_tweak = egui::FontTweak {
+        subpixel_binning: std::env::var_os("GRAPH_DEMO_NOBIN").map(|_| false),
+        ..Default::default()
+    };
+    for (name, path, bold_path) in mono {
+        let Ok(data) = std::fs::read(path) else {
+            continue;
+        };
+        let bold = if has_fvar(&data) {
+            // Переменный шрифт: жирное начертание — ось `wght`.
+            let tweak = egui::FontTweak {
+                coords: egui::epaint::text::VariationCoords::new([(b"wght", 700.0)]),
+                ..base_tweak.clone()
+            };
+            Some(egui::FontData::from_owned(data.clone()).tweak(tweak))
+        } else {
+            bold_path
+                .and_then(|p| std::fs::read(p).ok())
+                .map(|d| egui::FontData::from_owned(d).tweak(base_tweak.clone()))
+        };
+        fonts.font_data.insert(
+            (*name).to_owned(),
+            Arc::new(egui::FontData::from_owned(data).tweak(base_tweak.clone())),
+        );
+        fonts
+            .families
+            .entry(egui::FontFamily::Monospace)
+            .or_default()
+            .insert(0, (*name).to_owned());
+        if let Some(bold) = bold {
+            let bold_name = format!("{name}_bold");
+            fonts.font_data.insert(bold_name.clone(), Arc::new(bold));
+            // Запасные — всё моноширинное семейство (регулярный Cascadia/
+            // Consolas, затем умолчания egui: Hack, эмодзи и т.д.), чтобы
+            // глифы вне жирного шрифта не пропадали в заголовках.
+            let mut family = vec![bold_name];
+            family.extend(
+                fonts
+                    .families
+                    .get(&egui::FontFamily::Monospace)
+                    .cloned()
+                    .unwrap_or_default(),
             );
             fonts
                 .families
-                .entry(egui::FontFamily::Monospace)
-                .or_default()
-                .insert(0, (*name).to_owned());
-            break;
+                .insert(egui::FontFamily::Name(BOLD_FAMILY.into()), family);
+            real_bold = true;
         }
+        break;
     }
     ctx.set_fonts(fonts);
+    real_bold
 }
 
 // ─── Мини-PNG (RGBA8, zlib stored) — только для авто-снимков ───────────

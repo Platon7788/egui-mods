@@ -14,6 +14,9 @@ use crate::state::{GraphState, PathOverride};
 /// Длина стрелки в графовых единицах (как в раскладке).
 const ARROW_LEN: f32 = 8.0;
 
+/// Предел кэша галлей подписей рёбер (сверх него вытесняются самые давние).
+pub(crate) const LABEL_CACHE_MAX: usize = 4096;
+
 /// Параметры простого маршрута (копия нужных полей `LayoutConfig`).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RerouteCfg {
@@ -123,19 +126,31 @@ pub(crate) fn paint_edges<N>(
     let theme = ctx.theme;
     let cfg = ctx.cfg;
     let show_arrows = zoom >= cfg.lod.arrows_min_zoom;
-    let show_labels = zoom >= cfg.lod.text_min_zoom;
+    let ppp = ctx.ppp;
     let base_w = (1.5 * zoom).clamp(1.0, 2.5);
     let arrow_len = (ARROW_LEN * zoom).clamp(4.0, 10.0);
     let GraphState {
         layout,
         scratch,
         path_overrides,
+        galleys,
         ..
     } = state;
+    let frame = galleys.frame;
+    let budget = cfg.lod.text_build_budget;
     let res = &layout.result;
-    let bucket = super::bucket_for(zoom, cfg);
-    let label_size =
-        (cfg.font_size * 0.85 * super::bucket_zoom(bucket, cfg.lod.zoom_buckets)).max(6.0);
+    // Подпись — родным пиксельным размером, как текст узлов; крупнее
+    // `max_text_px` — галлея лимитного размера с масштабом.
+    let label_true_px = super::text_px_true(cfg.font_size * 0.85, zoom, ppp);
+    // Подписи скрываются по их собственному (нарисованному) размеру.
+    let show_labels = label_true_px >= cfg.lod.text_min_px;
+    let label_px = super::quantize_px(label_true_px, cfg.lod.max_text_px);
+    let label_scale = if label_true_px >= cfg.lod.max_text_px.floor() {
+        label_true_px / f32::from(label_px)
+    } else {
+        1.0
+    };
+    let label_size = super::px_to_pt(label_px, ppp);
     // Стрелки прохода — одним mesh (без Vec на стрелку).
     let arrows: &mut Mesh = Arc::make_mut(&mut scratch.arrows_mesh);
     arrows.clear();
@@ -221,28 +236,49 @@ pub(crate) fn paint_edges<N>(
                 _ => None,
             };
             if let Some(text) = label {
-                // Галлея подписи кэшируется по (ребро, bucket); цвет —
-                // через PLACEHOLDER + fallback при отрисовке.
-                let galley = scratch
-                    .label_galleys
-                    .entry((path.edge, bucket))
-                    .or_insert_with(|| {
-                        ctx.painter.layout_no_wrap(
-                            text.to_owned(),
-                            theme.ui(label_size),
-                            Color32::PLACEHOLDER,
-                        )
+                // Галлея подписи кэшируется по (ребро, px) с LRU; цвет — через
+                // PLACEHOLDER + fallback при отрисовке. Сборка во время
+                // анимации — под тем же бюджетом кадра, что и у узлов (1 на
+                // подпись); не доставшаяся рисуется ближайшим размером.
+                let key = (path.edge, label_px);
+                let allowed = !ctx.camera_animating
+                    || budget == 0
+                    || galleys.frame_built == 0
+                    || galleys.frame_built < budget;
+                let found = if let Some(e) = scratch.label_galleys.get_mut(&key) {
+                    e.1 = frame;
+                    Some((e.0.clone(), label_scale))
+                } else if allowed {
+                    let g = ctx.painter.layout_no_wrap(
+                        text.to_owned(),
+                        theme.ui(label_size),
+                        Color32::PLACEHOLDER,
+                    );
+                    galleys.frame_built += 1;
+                    scratch.label_galleys.insert(key, (g.clone(), frame));
+                    Some((g, label_scale))
+                } else {
+                    (1..=3u16).find_map(|d| {
+                        [label_px.saturating_sub(d).max(1), label_px + d]
+                            .into_iter()
+                            .find_map(|q| {
+                                let e = scratch.label_galleys.get_mut(&(path.edge, q))?;
+                                e.1 = frame;
+                                Some((e.0.clone(), label_true_px / f32::from(q)))
+                            })
                     })
-                    .clone();
-                let p = ctx.to_screen(path.label_at);
-                let scale = zoom / super::bucket_zoom(bucket, cfg.lod.zoom_buckets);
-                let mut shape = egui::epaint::TextShape::new(
-                    Pos2::ZERO,
-                    galley,
-                    with_alpha(theme.edge_label, (alpha * 255.0) as u8),
-                );
-                shape.transform(emath::TSTransform::new(p.to_vec2(), scale));
-                ctx.painter.add(shape);
+                };
+                if let Some((galley, scale)) = found {
+                    let color = with_alpha(theme.edge_label, (alpha * 255.0) as u8);
+                    ctx.painter.add(super::text_shape(
+                        ctx.to_screen(path.label_at),
+                        &galley,
+                        scale,
+                        color,
+                        ppp,
+                        &mut scratch.scaled,
+                    ));
+                }
             }
         }
     }

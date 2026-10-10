@@ -60,24 +60,18 @@ fn span_key_at<N>(
         return 0;
     };
     let r = state.drawn_rect(id.slot());
-    // Нужна галлея нужного bucket для позиций символов; берём любую
-    // имеющуюся (масштаб компенсируем).
-    let buckets = cfg.lod.zoom_buckets;
-    let want = crate::render::bucket_for(state.camera.zoom, cfg);
-    let Some(b) = state.galleys.nearest_bucket(id.slot(), want) else {
-        return 0;
-    };
-    let Some(g) = state.galleys.map.get(&(id.slot(), b)) else {
+    // Позиции символов — из галлеи, нарисованной последней (её масштаб
+    // `paint_scale` запомнил рисовальщик: `1` — родной размер).
+    let Some((g, paint_scale)) = state.galleys.painted_of(id.slot()) else {
         return 0;
     };
     let Some(galley) = g.lines.get(line) else {
         return 0;
     };
-    let bz = crate::render::bucket_zoom(b, buckets);
-    // x в единицах галлеи: (p.x - text_x_graph) * bz; отступ текста — та
-    // же формула, что в раскладке и отрисовке (`text_inset`).
+    // x в точках галлеи: экранный сдвиг от начала текста / масштаб; отступ
+    // текста — та же формула, что в раскладке и отрисовке (`text_inset`).
     let text_x = r.min.x + crate::render::text_inset(cfg);
-    let local_x = (p.x - text_x) * bz;
+    let local_x = (p.x - text_x) * state.camera.zoom / paint_scale.max(1e-3);
     if local_x < 0.0 {
         return 0;
     }
@@ -207,7 +201,11 @@ pub(crate) fn handle_input<N>(
     state.hovered_line = None;
     state.active_key = 0;
     // Строки тела различимы только при видимом тексте (LOD 2).
-    let body_visible = state.camera.zoom >= cfg.lod.text_min_zoom;
+    let body_visible = crate::render::text_px_true(
+        cfg.font_size,
+        state.camera.zoom,
+        ui.ctx().pixels_per_point(),
+    ) >= cfg.lod.text_min_px;
     if let (Some(hid), Some(p)) = (hovered, hover_graph)
         && body_visible
         && let BodyHit::Line(l) = hit_body(cfg, state, hid, p)
