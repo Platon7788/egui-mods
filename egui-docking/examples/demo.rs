@@ -1,10 +1,10 @@
-//! Демо `egui-dock-lite`: IDE-подобная раскладка, переключатель докинга,
+//! Демо `egui-docking`: IDE-подобная раскладка, переключатель докинга,
 //! сохранение / восстановление раскладки, светлая / тёмная тема.
 //!
-//! `cargo run -p egui-dock-lite --example dock-demo --release`
+//! `cargo run -p egui-docking --example dock-demo --release`
 
 use eframe::egui;
-use egui_dock_lite::{
+use egui_docking::{
     DockConfig, DockLayout, DockPanel, DockState, DockTheme, DockViewer, DropZone, PanelCtx,
     PanelId, TabMenuAction, dock_area_with,
 };
@@ -217,7 +217,7 @@ impl eframe::App for App {
 
 fn main() -> eframe::Result<()> {
     eframe::run_native(
-        "egui-dock-lite demo",
+        "egui-docking demo",
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default().with_inner_size([1200.0, 760.0]),
             ..Default::default()

@@ -13,7 +13,7 @@ try {
     [IO.File]::WriteAllText($probePath, $baseline + $append)
     Push-Location $repoPath
     try {
-        cargo test -p egui-dock-lite --all-features --test __audit_probe audit_ -- --nocapture
+        cargo test -p egui-docking --all-features --test __audit_probe audit_ -- --nocapture
         $resultCode = $LASTEXITCODE
     } finally {
         Pop-Location

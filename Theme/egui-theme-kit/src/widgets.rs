@@ -476,7 +476,7 @@ pub fn prof_theme(p: &ThemePalette) -> egui_prof::ProfTheme {
 }
 
 #[cfg(feature = "dock")]
-/// Тема `egui-dock-lite` (док панелей).
+/// Тема `egui-docking` (док панелей).
 ///
 /// База — `DockTheme::dark()`/`light()` по `palette.is_dark`. Из палитры:
 /// фон области и тела панелей — `ground`, разделитель — `hair` (под
@@ -487,11 +487,11 @@ pub fn prof_theme(p: &ThemePalette) -> egui_prof::ProfTheme {
 /// текст пустого дока — `ink_dim`. Вложенные темы лент и окон — мостами
 /// [`tab_theme`] и [`window_theme`].
 #[must_use]
-pub fn dock_theme(p: &ThemePalette) -> egui_dock_lite::DockTheme {
+pub fn dock_theme(p: &ThemePalette) -> egui_docking::DockTheme {
     let mut t = if p.is_dark {
-        egui_dock_lite::DockTheme::dark()
+        egui_docking::DockTheme::dark()
     } else {
-        egui_dock_lite::DockTheme::light()
+        egui_docking::DockTheme::light()
     };
     t.bg = p.ground.to_color32();
     t.content_bg = p.ground.to_color32();
@@ -541,7 +541,7 @@ pub struct WidgetThemes {
     #[cfg(feature = "prof")]
     pub prof: egui_prof::ProfTheme,
     #[cfg(feature = "dock")]
-    pub dock: egui_dock_lite::DockTheme,
+    pub dock: egui_docking::DockTheme,
 }
 
 impl WidgetThemes {

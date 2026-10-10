@@ -30,7 +30,7 @@ egui-tabs    = { path = "../../egui-tabs", optional = true }
 egui-window  = { path = "../../egui-window", optional = true }
 egui-prof    = { path = "../../egui-prof", optional = true }
 egui-modal   = { path = "../../egui-modal", optional = true }
-egui-dock-lite = { path = "../../egui-dock-lite", optional = true }
+egui-docking = { path = "../../egui-docking", optional = true }
 code-editor = { path = "../../code-editor", optional = true }
 
 [features]
@@ -62,7 +62,7 @@ window = ["dep:egui-window"]
 prof = ["dep:egui-prof", "vtable", "tabs"]
 modal = ["dep:egui-modal"]
 # Док: вложенные темы вкладок и окон строятся теми же мостами.
-dock = ["dep:egui-dock-lite", "tabs", "window"]
+dock = ["dep:egui-docking", "tabs", "window"]
 widgets = ["hex", "listing", "graph", "vtable", "tabs", "window", "prof", "modal", "dock", "code-editor"]
 
 # Безрамочное окно приложения: заголовок с перетаскиванием и кнопками.

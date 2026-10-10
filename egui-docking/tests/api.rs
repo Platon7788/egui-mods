@@ -2,7 +2,7 @@
 //! снимка раскладки (свёрнутость окон, «дом», порядок слоёв).
 
 use egui::{Event, Pos2, Rect, Vec2};
-use egui_dock_lite::{
+use egui_docking::{
     DockConfig, DockError, DockEvents, DockLayout, DockPanel, DockState, DockTarget, DockTheme,
     DropZone, FloatingLayout, GroupId, GroupLayout, LayoutError, LayoutLimits, LayoutNode, PanelId,
     SplitAxis, dock_area,
@@ -254,7 +254,7 @@ fn rejected_into_parts_and_error_source() {
     struct Plain;
     fn needs_error<T>()
     where
-        egui_dock_lite::Rejected<T>: std::error::Error,
+        egui_docking::Rejected<T>: std::error::Error,
     {
     }
     needs_error::<Plain>();

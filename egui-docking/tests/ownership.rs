@@ -4,7 +4,7 @@
 use std::{cell::RefCell, collections::HashSet, rc::Rc};
 
 use egui::{Pos2, Rect, Vec2};
-use egui_dock_lite::{
+use egui_docking::{
     DockError, DockEvent, DockLayout, DockPanel, DockState, DockTarget, DropZone, GroupId,
     LayoutError, LayoutLimits, PanelId,
 };
@@ -82,12 +82,12 @@ fn rejected_apply_layout_drops_nothing() {
     let before = d.layout();
     let mut deep = before.clone();
     for _ in 0..200 {
-        deep.root = Some(egui_dock_lite::LayoutNode::Split {
-            axis: egui_dock_lite::SplitAxis::Vertical,
+        deep.root = Some(egui_docking::LayoutNode::Split {
+            axis: egui_docking::SplitAxis::Vertical,
             ratio: 0.5,
             a: Box::new(deep.root.take().unwrap()),
-            b: Box::new(egui_dock_lite::LayoutNode::Group(
-                egui_dock_lite::GroupLayout::default(),
+            b: Box::new(egui_docking::LayoutNode::Group(
+                egui_docking::GroupLayout::default(),
             )),
         });
     }
@@ -313,14 +313,14 @@ fn factory_with_wrong_id_drops_only_its_own_output() {
 #[test]
 fn ui_close_through_the_dock_drops_exactly_the_closed_panel() {
     use egui::Modifiers;
-    use egui_dock_lite::{DockConfig, DockTheme, dock_area};
+    use egui_docking::{DockConfig, DockTheme, dock_area};
     use egui_test_rig::{Rig, ev};
     let log = Log::default();
     let (mut d, a, ..) = dock(&log);
     let rig = Rig::new([800.0, 600.0]).warmed_up();
     let (cfg, theme) = (DockConfig::default(), DockTheme::default());
     let frame = |d: &mut DockState<Counted>, events| {
-        let mut out = egui_dock_lite::DockEvents::default();
+        let mut out = egui_docking::DockEvents::default();
         rig.frame(events, |ui| {
             out = dock_area(ui, "own", d, &cfg, &theme, |ui, v, _| {
                 ui.label(v.name);

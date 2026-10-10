@@ -3,7 +3,7 @@
 //! умолчанию.
 
 use egui::{Event, Key, Modifiers};
-use egui_dock_lite::{
+use egui_docking::{
     DockConfig, DockEvents, DockPanel, DockState, DockTheme, DropZone, LayoutNode, SplitAxis,
     dock_area,
 };

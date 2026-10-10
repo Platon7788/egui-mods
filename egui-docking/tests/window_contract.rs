@@ -2,8 +2,8 @@
 
 use egui::{Event, Modifiers, PointerButton, Pos2, Rect};
 #[cfg(feature = "serde")]
-use egui_dock_lite::DockLayout;
-use egui_dock_lite::{DockConfig, DockEvent, DockPanel, DockState, DockTheme, dock_area};
+use egui_docking::DockLayout;
+use egui_docking::{DockConfig, DockEvent, DockPanel, DockState, DockTheme, dock_area};
 use egui_tabs::TabItem;
 use egui_test_rig::{Rig, ev};
 

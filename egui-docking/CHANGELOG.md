@@ -9,6 +9,11 @@
 
 ### Ломающие изменения
 
+- **Крейт переименован** из `egui-dock-lite` в `egui-docking` (lib
+  `egui_docking`, папка `egui-docking/`): он больше не «лёгкий». Имя
+  `egui-dock` не выбрано намеренно — на crates.io есть популярный `egui_dock`
+  с другим API. Зависимость: `egui-docking = { path = "../egui-docking" }`.
+  Исторические отчёты аудита 2026-10-07 сохраняют прежнее имя.
 - **Единые ошибки.** Новые `DockError` (`#[non_exhaustive]`, `Copy`, `Eq`,
   `Hash`, `Display`, `Error`): `UnknownPanel`, `UnknownGroup`, `NotDocked`,
   `NotFloating`, `InvalidTarget`, `EmptyPanels`, `SplitBudget` — каждый путь
@@ -228,7 +233,7 @@
 
 ### Добавлено (новый крейт)
 
-- `egui-dock-lite` — лёгкий докинг панелей в духе IDE на `egui-tabs` +
+- `egui-docking` — лёгкий докинг панелей в духе IDE на `egui-tabs` +
   `egui-window` (решение §13 п. 9 спецификации профайлера
   `useful-lib/prof-core/docs/SPEC.md`).
 - `DockState<T: TabItem>`: дерево бинарных сплитов (`SplitAxis`, доли) с

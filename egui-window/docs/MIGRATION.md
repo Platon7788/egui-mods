@@ -105,7 +105,7 @@ callbacks и будущие запросы подъема. Escape использ
 
 ## Docking
 
-egui-dock-lite сохраняет requested_state отдельно от visible hit rect.
+egui-docking сохраняет requested_state отдельно от visible hit rect.
 `layout_changed` сообщает normal finish, cancellation и дискретное изменение
 геометрии. Активный drag не пишет пользовательский файл на каждый кадр.
 Раскладка, сохраненная на временно маленьком viewport, восстанавливает исходную

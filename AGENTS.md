@@ -14,7 +14,7 @@
 - `egui-test-rig` — dev-only headless test harness used by every widget crate's tests (`[dev-dependencies]` only).
 - `code-editor` (Rust import `code_editor`) — TextEdit-based editor, 14 syntax languages + custom, retained line/layout cache, gutter/markers and literal find/replace; `egui-theme-kit` feature `code-editor` provides its theme bridge. Whole-document layout/undo are not virtualized.
 - `egui-vtable`, `egui-vtree` (parity + nesting; shares paint/layout via `egui_vtable::paint`/`layout`), `egui-listing`, `egui-graph` (`listing` feature bridge reuses the listing's public token colors `token_color`/`gap_color`/`token_underline`), `egui-hex`, `egui-tabs`, `egui-modal`, `egui-window`.
-- `egui-dock-lite` — IDE-style docking on `egui-tabs` + `egui-window` (split tree of tab groups, floating windows, drop targets, `DockLayout` serde); docking is opt-in (`DockConfig::docking_enabled`, off by default; panels can deny it). Hooks it relies on: `TabControl::drag_source`/`cancel_drag`, `WindowPanel::body_margin`.
+- `egui-docking` — IDE-style docking on `egui-tabs` + `egui-window` (split tree of tab groups, floating windows, drop targets, `DockLayout` serde); docking is opt-in (`DockConfig::docking_enabled`, off by default; panels can deny it). Hooks it relies on: `TabControl::drag_source`/`cancel_drag`, `WindowPanel::body_margin`.
 - `egui-prof` — profiler panel over `../useful-lib/prof-core` (views, background analysis jobs, event-driven `with_live`).
 - `prof-viewer` — standalone profiler app: `prof-shm` live sessions (Windows) + `.prof` files, tabs (`egui-tabs`), theme packs.
 - `Theme/egui-theme` palette core; `Theme/egui-theme-kit` registry + widget-theme bridges (`widgets::*_theme`) + chrome; packs `NightRider`, `DarkOutlet`, `DayRider`.

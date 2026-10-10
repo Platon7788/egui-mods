@@ -910,7 +910,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "egui-dock-lite"
+name = "egui-docking"
 version = "0.2.0"
 dependencies = [
  "eframe",
@@ -1089,7 +1089,7 @@ dependencies = [
  "code-editor",
  "eframe",
  "egui",
- "egui-dock-lite",
+ "egui-docking",
  "egui-graph",
  "egui-hex",
  "egui-listing",

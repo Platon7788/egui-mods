@@ -152,7 +152,7 @@
 ### Добавлено (мост дока)
 
 - Фича `dock` (входит в `widgets`, включает `tabs` и `window`) и
-  `widgets::dock_theme(&palette) -> egui_dock_lite::DockTheme`: база —
+  `widgets::dock_theme(&palette) -> egui_docking::DockTheme`: база —
   `DockTheme::dark()/light()`, фон и тело панелей — `ground`, разделитель —
   `hair` (hover — `hair`↔`accent`, drag — `accent`), фокус — `accent`,
   превью сброса — `selection_fill` + `accent`, кнопки целей — `surface`

@@ -527,7 +527,7 @@ impl<'a> WindowPanel<'a> {
     }
     /// Внутренний отступ тела (между рамкой и содержимым). По умолчанию
     /// `10×8`; `Margin::ZERO` — содержимое вплотную к рамке и заголовку
-    /// (например, лента вкладок `egui-tabs` в окне `egui-dock-lite`).
+    /// (например, лента вкладок `egui-tabs` в окне `egui-docking`).
     #[must_use]
     pub fn body_margin(mut self, margin: impl Into<Margin>) -> Self {
         self.body_margin = margin.into();

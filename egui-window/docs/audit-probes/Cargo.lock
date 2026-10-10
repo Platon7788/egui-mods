@@ -139,7 +139,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "egui-dock-lite"
+name = "egui-docking"
 version = "0.1.0"
 dependencies = [
  "egui",
@@ -200,7 +200,7 @@ name = "egui-window-audit-probes"
 version = "0.0.0"
 dependencies = [
  "egui",
- "egui-dock-lite",
+ "egui-docking",
  "egui-tabs",
  "egui-test-rig",
  "egui-window",

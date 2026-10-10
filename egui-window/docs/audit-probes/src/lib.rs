@@ -313,7 +313,7 @@ mod tests {
 
     #[test]
     fn dock_floating_resize_release_must_emit_layout_changed() {
-        use egui_dock_lite::{DockConfig, DockPanel, DockState, DockTheme, dock_area};
+        use egui_docking::{DockConfig, DockPanel, DockState, DockTheme, dock_area};
         let rig = Rig::new([800., 600.]).dt(1.).warmed_up();
         let mut dock = DockState::new([]);
         dock.add_floating(
@@ -361,7 +361,7 @@ mod tests {
 
     #[test]
     fn dock_snapshot_must_keep_requested_geometry_on_small_viewport() {
-        use egui_dock_lite::{DockConfig, DockPanel, DockState, DockTheme, dock_area};
+        use egui_docking::{DockConfig, DockPanel, DockState, DockTheme, dock_area};
         let rig = Rig::new([800., 600.]).dt(1.).warmed_up();
         let mut dock = DockState::new([]);
         dock.add_floating(

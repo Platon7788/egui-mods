@@ -79,11 +79,11 @@ Source (ограниченный P2). Полные PDB/live SHM/IME/DPI/multi-vi
 
 ## Общая модернизация виджетов (2026-10-08)
 
-Отчёт: [`AUDIT-2026-10-07.md`](../egui-dock-lite/docs/AUDIT-2026-10-07.md).
+Отчёт: [`AUDIT-2026-10-07.md`](../egui-docking/docs/AUDIT-2026-10-07.md).
 Исходная оценка dock 7/10 относится к состоянию до исправлений.
 Dock D01–D12 реализованы: ownership/focus/release, save-сигналы, Z-order,
 callback-free transfer, cleanup, bounds и компактное дерево.
-Результаты и API — [dock modernization](../egui-dock-lite/docs/MODERNIZATION-2026-10-08.md).
+Результаты и API — [dock modernization](../egui-docking/docs/MODERNIZATION-2026-10-08.md).
 В этой же работе проверены и усилены Graph, Modal, Host, Core, Tabs,
 Theme и Hex: числовые границы, принадлежность ввода, lifecycle и расходы.
 Полный gate, все examples, парные CPU-пробы и независимое ревью прошли.
@@ -222,7 +222,7 @@ Native DPI/IME/GPU/screen-reader QA остаётся отдельной пров
 | Шаг | Крейт | Суть |
 |---|---|---|
 | Фаза 3, хвост | `egui-prof` | граф вызовов на `egui-graph`; дерево вызовов по всей истории (`history_tree_into`) |
-| Вьюер | `prof-viewer` | докинг на `egui-dock-lite`, сохранение раскладки |
+| Вьюер | `prof-viewer` | докинг на `egui-docking`, сохранение раскладки |
 | Фаза 6, слияние | оба репозитория | слить `feat/prof-alloc` в `master` (useful-lib и здесь) — делает координатор |
 | Фаза 5b, слияние | оба репозитория | слить `feat/prof-symbols` в `master` (useful-lib и здесь) — делает координатор |
 | Стеки, развитие | `egui-prof` | горячие стеки в флейм-графе («откуда вызывается» деревом), символы в экспорте Chrome, предзагрузка модулей захвата в фоне (`preload_capture`) при открытии файла |

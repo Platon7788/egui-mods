@@ -10,7 +10,7 @@ Dock завершает тайминг после возврата FrameOutput, 
 до и после. Сравнивать абсолютные значения между Dock и Graph как одинаковый
 учёт destruction/allocations нельзя.
 
-Исходный код — `egui-dock-lite/tests/idle_cost.rs` и
+Исходный код — `egui-docking/tests/idle_cost.rs` и
 `egui-graph/tests/idle_cost.rs`. Для baseline
 `ab1c3753ab685509790eb62914cc7d1567c00b7a` эти новые файлы копируются в отдельный
 checkout; production остаётся исходным. Тела probe одинаковы до и после.

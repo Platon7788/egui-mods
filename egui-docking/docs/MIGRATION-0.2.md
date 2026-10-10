@@ -1,8 +1,15 @@
-# Миграция egui-dock-lite 0.1 -> 0.2
+# Миграция egui-dock-lite 0.1 -> egui-docking 0.2
 
 Выпуск 0.2.0 стабилизирует публичный API. Переходных прослоек нет: старые
 имена удалены. Ниже — каждое изменённое имя и сигнатура. Подробности и
 причины — в `CHANGELOG.md`.
+
+## Имя крейта
+
+| Было | Стало |
+|---|---|
+| `egui-dock-lite = { path = "../egui-dock-lite" }` | `egui-docking = { path = "../egui-docking" }` |
+| `use egui_dock_lite::…` | `use egui_docking::…` |
 
 ## Ошибки операций
 

@@ -1,5 +1,5 @@
 //! Парный headless cost probe: CPU всего кадра, без native renderer/FPS обещаний.
-use egui_dock_lite::{
+use egui_docking::{
     DockConfig, DockLayout, DockPanel, DockState, DockTheme, GroupLayout, LayoutNode, PanelId,
     SplitAxis, dock_area,
 };
@@ -93,7 +93,7 @@ fn idle_cost_probe() {
 mod idle {
     use super::*;
     use egui::{Event, Modifiers, Pos2, Rect, Vec2};
-    use egui_dock_lite::{DockEvents, DropZone};
+    use egui_docking::{DockEvents, DropZone};
     use egui_test_rig::ev;
 
     struct Item(&'static str);

@@ -1,6 +1,6 @@
 # Аудит и усиление качества виджетов
 
-Проверены и исправлены egui-dock-lite, egui-graph, egui-modal, egui-host,
+Проверены и исправлены egui-docking, egui-graph, egui-modal, egui-host,
 egui-mods-core, egui-tabs, egui-hex и Theme, включая четыре пака и theme-kit.
 Исходное состояние для сравнений — `ab1c3753ab685509790eb62914cc7d1567c00b7a`.
 Rust 1.99.0 и egui 0.36.2 сохранены: эта работа меняет реализацию и контракты,
@@ -139,7 +139,7 @@ OOM, panic пользовательских callbacks и неограничен�
 не превращаются в гарантии библиотеки. Обнаруженные в этом аудите подтверждённые
 дефекты закрыты; утверждения об отсутствии любых возможных дефектов нет.
 
-Подробности: [Dock](../egui-dock-lite/docs/MODERNIZATION-2026-10-08.md),
+Подробности: [Dock](../egui-docking/docs/MODERNIZATION-2026-10-08.md),
 [Graph](../egui-graph/docs/MODERNIZATION-PLAN-2026-10-08.md),
 [Modal](../egui-modal/docs/MODERNIZATION-2026-10-08.md),
 [Host](../egui-host/docs/MODERNIZATION-2026-10-08.md),

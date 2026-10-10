@@ -11,7 +11,7 @@ Their expected failures and some proposed expectations no longer describe
 the current API: completion is separate from active `resized`, narrow headers
 use an overflow menu, and cancellation has explicit metadata. Acceptance now
 lives in `egui-window/tests/{modernization,contracts}.rs` and
-`egui-dock-lite/tests/window_contract.rs`, exercised by `scripts/check.sh`.
+`egui-docking/tests/window_contract.rs`, exercised by `scripts/check.sh`.
 Do not use this standalone crate as the current acceptance gate.
 
 The original command, run against the audited source and original dependency

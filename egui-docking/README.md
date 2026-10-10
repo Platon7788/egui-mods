@@ -1,6 +1,6 @@
-# egui-dock-lite
+# egui-docking
 
-Lightweight IDE-style (Visual Studio-like) panel docking for **egui 0.36**, built
+IDE-style (Visual Studio-like) panel docking for **egui 0.36**, built
 from workspace components: tab groups are [`egui-tabs`](../egui-tabs/) strips,
 floating windows are [`egui-window`](../egui-window/) windows.
 
@@ -66,7 +66,7 @@ stationary drag).
 ## Usage
 
 ```rust,no_run
-use egui_dock_lite::{dock_area, DockConfig, DockPanel, DockState, DockTheme, DropZone};
+use egui_docking::{dock_area, DockConfig, DockPanel, DockState, DockTheme, DropZone};
 use egui_tabs::TabItem;
 
 struct View { title: String }
@@ -112,8 +112,8 @@ built-in action (it is subject to the same rules as the built-in item:
 docking enabled, `closable`, ...).
 
 ```rust,no_run
-# use egui_dock_lite::{DockConfig, DockPanel, DockState, DockTheme};
-use egui_dock_lite::{dock_area_with, DockViewer, PanelCtx, TabMenuAction};
+# use egui_docking::{DockConfig, DockPanel, DockState, DockTheme};
+use egui_docking::{dock_area_with, DockViewer, PanelCtx, TabMenuAction};
 # use egui_tabs::TabItem;
 #
 # struct View { title: String }
@@ -226,7 +226,7 @@ Queries: `panel` / `panel_mut` / `panels`, `group_of`, `active_panel`,
 the `DockError`. Nothing is dropped on failure and `T` needs no bounds.
 
 ```rust,no_run
-# use egui_dock_lite::{DockError, DockPanel, DockState, DropZone};
+# use egui_docking::{DockError, DockPanel, DockState, DropZone};
 # use egui_tabs::TabItem;
 # struct View;
 # impl TabItem for View { fn title(&self) -> &str { "v" } }
@@ -246,7 +246,7 @@ match dock.split(root, DropZone::Right, 0.3, [DockPanel::new("b", View)]) {
 ### Restoring a layout
 
 ```rust,no_run
-# use egui_dock_lite::{DockLayout, DockPanel, DockState, PanelId};
+# use egui_docking::{DockLayout, DockPanel, DockState, PanelId};
 # use egui_tabs::TabItem;
 # struct View(&'static str);
 # impl TabItem for View { fn title(&self) -> &str { self.0 } }
@@ -355,7 +355,7 @@ only ever be added with a default that keeps the old behaviour.
 ## Demo
 
 ```bash
-cargo run -p egui-dock-lite --example dock-demo --release
+cargo run -p egui-docking --example dock-demo --release
 ```
 
 IDE-like layout, "Docking" toggle (off by default), splitter-resize and
@@ -385,7 +385,7 @@ Implementation decisions and QA scope:
 ## Tests
 
 ```bash
-cargo test -p egui-dock-lite --all-features
+cargo test -p egui-docking --all-features
 ```
 
 Headless (`egui-test-rig`), `tests/dock.rs`: disabled mode ignores drags, tab

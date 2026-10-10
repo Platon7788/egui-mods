@@ -1,7 +1,7 @@
 //! Headless-тесты дока на `egui-test-rig`.
 
 use egui::{Event, Modifiers, Pos2, Rect, Vec2};
-use egui_dock_lite::{
+use egui_docking::{
     DockConfig, DockError, DockEvent, DockEvents, DockLayout, DockPanel, DockState, DockTarget,
     DockTheme, DockViewer, DropZone, GroupId, LayoutNode, PanelCtx, PanelId, SplitAxis,
     TabMenuAction, dock_area, dock_area_with, targets,
@@ -361,7 +361,7 @@ fn modern_overlapping_windows_use_actual_front_order() {
 
 #[test]
 fn modern_invalid_layout_is_rejected_before_factory_or_owner_transfer() {
-    use egui_dock_lite::{GroupLayout, LayoutError, LayoutLimits};
+    use egui_docking::{GroupLayout, LayoutError, LayoutLimits};
     let mut root = LayoutNode::Group(GroupLayout::default());
     for _ in 0..128 {
         root = LayoutNode::Split {
@@ -426,7 +426,7 @@ fn modern_split_returns_rejected_owners_and_bounds_runtime_depth() {
     assert_eq!(dock.panel_count(), count + 1);
     assert!(
         dock.layout()
-            .validate(egui_dock_lite::LayoutLimits::default())
+            .validate(egui_docking::LayoutLimits::default())
             .is_ok()
     );
 }
@@ -802,9 +802,9 @@ fn floating_panel_transfer_keeps_remaining_window_until_last_tab_closes() {
 
 #[test]
 fn nan_config_and_layout_do_not_panic() {
-    let mut window = egui_dock_lite::FloatingLayout::new(
+    let mut window = egui_docking::FloatingLayout::new(
         Rect::NOTHING,
-        egui_dock_lite::GroupLayout::new([pid("f1")]),
+        egui_docking::GroupLayout::new([pid("f1")]),
     );
     window.pos = [f32::NAN, f32::INFINITY];
     window.size = [-5.0, f32::NAN];
@@ -812,8 +812,8 @@ fn nan_config_and_layout_do_not_panic() {
         Some(LayoutNode::split(
             SplitAxis::Vertical,
             f32::NAN,
-            egui_dock_lite::GroupLayout::new([pid("a1")]),
-            egui_dock_lite::GroupLayout::new([pid("b1"), pid("gone")]).with_active(pid("b1")),
+            egui_docking::GroupLayout::new([pid("a1")]),
+            egui_docking::GroupLayout::new([pid("b1"), pid("gone")]).with_active(pid("b1")),
         )),
         vec![window],
     );
@@ -1435,7 +1435,7 @@ fn three_panel_layout() -> DockLayout {
 
 #[test]
 fn custom_limits_apply_to_from_and_apply() {
-    use egui_dock_lite::{LayoutError, LayoutLimits};
+    use egui_docking::{LayoutError, LayoutLimits};
     let layout = three_panel_layout();
     let tight = LayoutLimits::new(128, 4096, 2);
     let mut calls = 0;
@@ -1478,7 +1478,7 @@ fn custom_limits_apply_to_from_and_apply() {
 
 #[test]
 fn factory_with_foreign_or_duplicate_id_never_makes_duplicate_panel_ids() {
-    use egui_dock_lite::LayoutError;
+    use egui_docking::LayoutError;
     let layout = three_panel_layout();
     // Фабрика всегда отдаёт одну и ту же панель «x».
     let e = DockState::from_layout(&layout, |_| Some(panel("x"))).unwrap_err();
@@ -1516,7 +1516,7 @@ fn factory_with_foreign_or_duplicate_id_never_makes_duplicate_panel_ids() {
 
 #[test]
 fn rejected_restore_leaves_state_untouched_and_calls_no_factory() {
-    use egui_dock_lite::LayoutLimits;
+    use egui_docking::LayoutLimits;
     let layout = three_panel_layout();
     let tight = LayoutLimits::default().max_panels(0);
     assert!(layout.validate(tight).is_err());
@@ -1527,14 +1527,14 @@ fn rejected_restore_leaves_state_untouched_and_calls_no_factory() {
             axis: SplitAxis::Vertical,
             ratio: 0.5,
             a: Box::new(deep.root.take().unwrap()),
-            b: Box::new(LayoutNode::Group(egui_dock_lite::GroupLayout::default())),
+            b: Box::new(LayoutNode::Group(egui_docking::GroupLayout::default())),
         });
     }
     let mut state = DockState::new([panel("keep")]);
     let before = state.layout();
     assert_eq!(
         state.apply_layout(&deep),
-        Err(egui_dock_lite::LayoutError::DepthLimit)
+        Err(egui_docking::LayoutError::DepthLimit)
     );
     assert_eq!(state.layout(), before);
     // `from_layout` — ошибка, фабрика не вызывалась.
@@ -1543,7 +1543,7 @@ fn rejected_restore_leaves_state_untouched_and_calls_no_factory() {
         calls += 1;
         None
     });
-    assert!(matches!(&r, Err(e) if e.error() == egui_dock_lite::LayoutError::DepthLimit));
+    assert!(matches!(&r, Err(e) if e.error() == egui_docking::LayoutError::DepthLimit));
     assert_eq!(calls, 0);
 }
 

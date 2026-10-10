@@ -1,6 +1,6 @@
-//! # egui-dock-lite
+//! # egui-docking
 //!
-//! Лёгкий докинг панелей для egui в духе IDE (Visual Studio), собранный из
+//! Докинг панелей для egui в духе IDE (Visual Studio), собранный из
 //! компонентов workspace: группы вкладок — `egui-tabs`, плавающие окна —
 //! `egui-window`.
 //!
@@ -34,7 +34,7 @@
 //! ## Пример
 //!
 //! ```rust,no_run
-//! use egui_dock_lite::{dock_area, DockConfig, DockPanel, DockState, DockTheme, DropZone};
+//! use egui_docking::{dock_area, DockConfig, DockPanel, DockState, DockTheme, DropZone};
 //!
 //! struct View { title: String }
 //! impl egui_tabs::TabItem for View { fn title(&self) -> &str { &self.title } }
@@ -56,7 +56,7 @@
 //! Со своими пунктами контекстного меню вкладки:
 //!
 //! ```rust,no_run
-//! use egui_dock_lite::{dock_area_with, DockConfig, DockState, DockTheme, DockViewer, PanelCtx, TabMenuAction};
+//! use egui_docking::{dock_area_with, DockConfig, DockState, DockTheme, DockViewer, PanelCtx, TabMenuAction};
 //! # struct View { title: String }
 //! # impl egui_tabs::TabItem for View { fn title(&self) -> &str { &self.title } }
 //!
