@@ -3,7 +3,8 @@
 use egui::{Event, Modifiers, Pos2, Rect, Vec2};
 use egui_dock_lite::{
     DockConfig, DockEvent, DockEvents, DockLayout, DockPanel, DockState, DockTarget, DockTheme,
-    DropZone, GroupId, LayoutNode, PanelId, SplitAxis, dock_area, targets,
+    DockViewer, DropZone, GroupId, LayoutNode, PanelCtx, PanelId, SplitAxis, TabMenuAction,
+    dock_area, dock_area_with, targets,
 };
 use egui_tabs::TabItem;
 use egui_test_rig::{Rig, ev};
@@ -392,17 +393,11 @@ fn modern_invalid_layout_is_rejected_before_factory_or_owner_transfer() {
     assert_eq!(state.layout(), original);
     assert!(state.contains(pid("keep")));
     assert_eq!(
-        original.validate(LayoutLimits {
-            max_panels: 0,
-            ..LayoutLimits::default()
-        }),
+        original.validate(LayoutLimits::default().max_panels(0)),
         Err(LayoutError::PanelLimit)
     );
     assert_eq!(
-        original.validate(LayoutLimits {
-            max_nodes: 0,
-            ..LayoutLimits::default()
-        }),
+        original.validate(LayoutLimits::default().max_nodes(0)),
         Err(LayoutError::NodeLimit)
     );
 }
@@ -1106,4 +1101,1130 @@ fn members(h: &Harness) -> (Vec<Vec<PanelId>>, usize) {
         })
         .collect();
     (groups, h.dock.floating_groups().len())
+}
+
+// ─── Клавиатура: владелец — группа с клавиатурным фокусом ленты ─────────
+
+const CTRL: Modifiers = Modifiers {
+    alt: false,
+    ctrl: true,
+    shift: false,
+    mac_cmd: false,
+    command: true,
+};
+
+/// A = [a1, a2] (активна a1), B = [b1, b2] (активна b1); фокус дока — на A.
+fn keyboard_harness(cfg: DockConfig) -> (Harness, GroupId, GroupId) {
+    let (mut h, a, b) = Harness::two_columns(cfg);
+    h.rig = Rig::new([800.0, 600.0])
+        .sync_modifiers(egui_test_rig::ModifierSync::FromKeys)
+        .warmed_up();
+    h.dock.add_to_group(b, panel("b2")).unwrap();
+    h.dock.set_active(pid("b1"));
+    h.dock.set_active(pid("a1"));
+    h.settle(3);
+    assert_eq!(h.dock.focused_group(), Some(a));
+    (h, a, b)
+}
+
+/// Переводит клавиатурный фокус Tab-ом, пока фокус дока не придёт в `target`.
+fn tab_into(h: &mut Harness, target: GroupId) {
+    for _ in 0..12 {
+        h.frame(ev::key(egui::Key::Tab, Modifiers::NONE));
+        h.settle(1);
+        if h.dock.focused_group() == Some(target) {
+            return;
+        }
+    }
+    panic!("Tab не довёл клавиатурный фокус до {target:?}");
+}
+
+#[test]
+fn keyboard_focus_in_second_strip_handles_arrows_there() {
+    let (mut h, a, b) = keyboard_harness(DockConfig::default());
+    tab_into(&mut h, b);
+    let e = h.frame(ev::key(egui::Key::ArrowRight, Modifiers::NONE));
+    assert_eq!(h.dock.active_panel(b), Some(pid("b2")));
+    assert_eq!(h.dock.active_panel(a), Some(pid("a1")), "A не тронута");
+    assert_eq!(e.activated(), Some(pid("b2")));
+    h.frame(ev::key(egui::Key::Home, Modifiers::NONE));
+    assert_eq!(h.dock.active_panel(b), Some(pid("b1")));
+    h.frame(ev::key(egui::Key::End, Modifiers::NONE));
+    assert_eq!(h.dock.active_panel(b), Some(pid("b2")));
+    assert_eq!(h.dock.active_panel(a), Some(pid("a1")));
+}
+
+#[test]
+fn keyboard_focus_in_second_strip_ctrl_w_closes_only_there() {
+    // Глобальные сочетания выключены: Ctrl+W работает по фокусу ленты.
+    let (mut h, a, b) = keyboard_harness(DockConfig::default());
+    tab_into(&mut h, b);
+    let e = h.frame(ev::key(egui::Key::W, CTRL));
+    assert_eq!(e.closed().collect::<Vec<_>>(), vec![pid("b1")]);
+    assert!(h.dock.contains(pid("a1")) && h.dock.contains(pid("a2")));
+    assert_eq!(h.dock.group_panels(a).len(), 2);
+    assert_eq!(h.dock.group_panels(b), vec![pid("b2")]);
+}
+
+#[test]
+fn global_shortcuts_go_to_the_keyboard_focused_strip_not_the_root_fallback() {
+    let mut cfg = DockConfig::default();
+    cfg.tabs.keyboard_shortcuts = true;
+    let (mut h, _, b) = keyboard_harness(cfg);
+    tab_into(&mut h, b);
+    let e = h.frame(ev::key(egui::Key::W, CTRL));
+    assert_eq!(e.closed().collect::<Vec<_>>(), vec![pid("b1")], "ровно раз");
+    assert!(h.dock.contains(pid("a1")) && h.dock.contains(pid("a2")));
+    assert!(h.dock.contains(pid("b2")));
+}
+
+#[test]
+fn keyboard_focus_in_floating_strip_handles_keys_there() {
+    let mut cfg = DockConfig::docking();
+    cfg.tabs.keyboard_shortcuts = true;
+    let (mut h, a, _) = keyboard_harness(cfg);
+    let f = h
+        .dock
+        .add_floating(
+            [panel("f1"), panel("f2")],
+            Rect::from_min_size(Pos2::new(300.0, 300.0), Vec2::new(300.0, 200.0)),
+        )
+        .unwrap();
+    h.dock.set_active(pid("a1"));
+    h.settle(4);
+    tab_into(&mut h, f);
+    assert_eq!(h.dock.focused_group(), Some(f));
+    h.frame(ev::key(egui::Key::ArrowRight, Modifiers::NONE));
+    assert_eq!(h.dock.active_panel(f), Some(pid("f2")));
+    assert_eq!(h.dock.active_panel(a), Some(pid("a1")));
+    let e = h.frame(ev::key(egui::Key::W, CTRL));
+    assert_eq!(e.closed().collect::<Vec<_>>(), vec![pid("f2")]);
+    assert_eq!(h.dock.group_panels(a).len(), 2);
+}
+
+#[test]
+fn text_edit_focus_is_not_stolen_by_dock_shortcuts() {
+    let mut cfg = DockConfig::default();
+    cfg.tabs.keyboard_shortcuts = true;
+    let (mut h, _, _) = keyboard_harness(cfg);
+    let id = egui::Id::new("edit");
+    let mut text = String::new();
+    // Один кадр с TextEdit в теле панели и фокусом на нём.
+    let (dock, cfg, theme) = (&mut h.dock, &h.cfg, &h.theme);
+    h.rig.ctx().memory_mut(|m| m.request_focus(id));
+    for events in [vec![], ev::key(egui::Key::W, CTRL)] {
+        h.rig.frame(events, |ui| {
+            dock_area(ui, "dock", dock, cfg, theme, |ui, v, _| {
+                if v.title == "a1" {
+                    ui.add(egui::TextEdit::singleline(&mut text).id(id));
+                }
+            });
+        });
+    }
+    assert!(h.dock.contains(pid("a1")) && h.dock.contains(pid("b1")));
+    assert!(
+        h.rig.ctx().memory(|m| m.has_focus(id)),
+        "TextEdit сохранил фокус, док его не забрал"
+    );
+    assert!(h.rig.ctx().text_edit_focused());
+}
+
+#[test]
+fn click_elsewhere_in_same_frame_still_wins_over_stale_strip_focus() {
+    let mut cfg = DockConfig::default();
+    cfg.tabs.keyboard_shortcuts = true;
+    let (mut h, a, b) = keyboard_harness(cfg);
+    tab_into(&mut h, b);
+    let mut events = ev::click(first_tab(&h, a), Modifiers::NONE);
+    events.extend(ev::key(egui::Key::W, CTRL));
+    let e = h.frame(events);
+    assert_eq!(e.closed().count(), 1, "ровно одно закрытие");
+    assert!(h.dock.contains(pid("b1")) && h.dock.contains(pid("b2")));
+    assert_eq!(h.dock.group_panels(a).len(), 1);
+}
+
+// ─── Цели сброса и обрезка (clip rect) ──────────────────────────────────
+
+/// Кадр дока внутри дочернего `Ui`, видимого только в `clip`
+/// (имитация `ScrollArea`: область шире видимой части).
+fn clipped_frame(h: &mut Harness, events: Vec<Event>, clip: Rect) -> DockEvents {
+    let (dock, cfg, theme) = (&mut h.dock, &h.cfg, &h.theme);
+    let mut out = DockEvents::default();
+    h.rig.frame(events, |ui| {
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(ui.max_rect()));
+        child.set_clip_rect(clip);
+        out = dock_area(&mut child, "dock", dock, cfg, theme, |ui, v, _| {
+            ui.label(v.title.as_str());
+        });
+    });
+    out
+}
+
+fn clipped_drag(h: &mut Harness, from: Pos2, to: Pos2, clip: Rect) {
+    // Id в дочернем Ui новые: виджеты узнаются по прямоугольникам прошлого кадра.
+    for _ in 0..3 {
+        clipped_frame(h, vec![], clip);
+    }
+    clipped_frame(h, ev::press(from, Modifiers::NONE), clip);
+    for i in 1..=8 {
+        let p = from + (to - from) * (i as f32 / 8.0);
+        clipped_frame(h, vec![Event::PointerMoved(p)], clip);
+    }
+    clipped_frame(h, vec![Event::PointerMoved(to)], clip);
+    clipped_frame(h, ev::release(to, Modifiers::NONE), clip);
+    clipped_frame(h, vec![], clip);
+}
+
+#[test]
+fn drop_targets_outside_clip_rect_are_ignored() {
+    let clip = Rect::from_min_max(Pos2::ZERO, Pos2::new(400.0, 600.0));
+    // Компас невидимой группы B.
+    let (mut h, a, b) = Harness::two_columns(DockConfig::docking());
+    let to = compass(&h, b, DropZone::Center);
+    assert!(!clip.contains(to));
+    let from = first_tab(&h, a);
+    clipped_drag(&mut h, from, to, clip);
+    assert_ne!(h.dock.group_of(pid("a1")), Some(b), "компас вне clip");
+    assert_eq!(h.dock.docked_groups().len(), 2);
+
+    // Кнопка правого края всей области (она вне видимой части).
+    let (mut h, a, _) = Harness::two_columns(DockConfig::docking());
+    let right = targets::edge_buttons(h.dock.area_rect(), h.cfg.drop_target_size)
+        .into_iter()
+        .find(|(z, _)| *z == DropZone::Right)
+        .unwrap()
+        .1
+        .center();
+    assert!(!clip.contains(right));
+    let from = first_tab(&h, a);
+    clipped_drag(&mut h, from, right, clip);
+    assert_eq!(h.dock.docked_groups().len(), 2, "корневого сплита нет");
+}
+
+#[test]
+fn drop_targets_follow_the_visible_part_of_the_area() {
+    // Видимая часть — левая половина: кнопка «справа» теперь у её края.
+    let clip = Rect::from_min_max(Pos2::ZERO, Pos2::new(400.0, 600.0));
+    let (mut h, a, _) = Harness::two_columns(DockConfig::docking());
+    let visible_right = targets::edge_buttons(clip, h.cfg.drop_target_size)
+        .into_iter()
+        .find(|(z, _)| *z == DropZone::Right)
+        .unwrap()
+        .1
+        .center();
+    let from = first_tab(&h, a);
+    clipped_drag(&mut h, from, visible_right, clip);
+    assert_eq!(h.dock.docked_groups().len(), 3, "видимая кнопка работает");
+}
+
+// ─── Перетаскивание из плавающего окна поверх него самого ───────────────
+
+/// Окно F = [w1, w2] поверх центра компаса группы A.
+fn window_over_group_a() -> (Harness, GroupId, GroupId, Pos2) {
+    let (mut h, a, _) = Harness::two_columns(DockConfig::docking());
+    let target = compass(&h, a, DropZone::Center);
+    let f = h
+        .dock
+        .add_floating(
+            [panel("w1"), panel("w2")],
+            Rect::from_center_size(target, Vec2::new(300.0, 300.0)),
+        )
+        .unwrap();
+    h.settle(5);
+    (h, a, f, target)
+}
+
+#[test]
+fn single_tab_dragged_over_its_own_window_has_no_dock_target() {
+    let (mut h, a, f, target) = window_over_group_a();
+    let from = first_tab(&h, f);
+    let body = h.dock.group_rect(f).unwrap();
+    assert!(body.contains(target), "цель под телом своего окна");
+    h.drag(from, target, 8);
+    assert!(h.was_dragging, "вкладку оторвали");
+    assert_eq!(h.dock.group_of(pid("w1")), Some(f), "осталась в окне");
+    assert_eq!(h.dock.group_panels(a), vec![pid("a1"), pid("a2")]);
+    assert!(!h.dock.group_panels(a).contains(&pid("w1")));
+}
+
+#[test]
+fn whole_window_dragged_over_a_group_still_docks_there() {
+    let (mut h, a, f, _) = window_over_group_a();
+    let body = h.dock.group_rect(f).unwrap();
+    let title = Pos2::new(body.left() + 30.0, body.top() - 12.0);
+    // Окно едет за курсором и оказывается над центром компаса A.
+    let evs = h.drag(title, compass(&h, a, DropZone::Center), 10);
+    assert!(
+        evs.contains(&DockEvent::Docked(pid("w1"))),
+        "целое окно: прежнее поведение, {evs:?}"
+    );
+    assert_eq!(h.dock.group_of(pid("w1")), Some(a));
+}
+
+// ─── Двойной клик по разделителю ────────────────────────────────────────
+
+#[test]
+fn splitter_double_click_resets_ratio_to_half_once() {
+    let (mut h, a, b) = Harness::two_columns(DockConfig::default());
+    let s = h.dock.splitter_rects()[0];
+    h.drag(s.center(), Pos2::new(250.0, s.center().y), 6);
+    let (ra, rb) = (h.dock.group_rect(a).unwrap(), h.dock.group_rect(b).unwrap());
+    assert!(
+        ra.width() < rb.width() - 100.0,
+        "доля сдвинута: {ra:?} {rb:?}"
+    );
+    h.rig.set_dt(0.05);
+    let s = h.dock.splitter_rects()[0];
+    let e = h.frame(ev::double_click(s.center(), Modifiers::NONE));
+    let (ra, rb) = (h.dock.group_rect(a).unwrap(), h.dock.group_rect(b).unwrap());
+    h.settle(2);
+    let (ra2, rb2) = (h.dock.group_rect(a).unwrap(), h.dock.group_rect(b).unwrap());
+    assert!(
+        (ra2.width() - rb2.width()).abs() <= 1.5,
+        "по 50 %: {ra:?} {rb:?} -> {ra2:?} {rb2:?}"
+    );
+    assert!(e.layout_changed(), "двойной клик меняет раскладку");
+    assert!(!h.frame(vec![]).layout_changed(), "ровно один раз");
+    match h.dock.layout().root {
+        Some(LayoutNode::Split { ratio, .. }) => assert!((ratio - 0.5).abs() < 0.01, "{ratio}"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn splitter_double_click_is_ignored_when_resize_is_off() {
+    let cfg = DockConfig {
+        resizable_splits: false,
+        ..DockConfig::default()
+    };
+    let (mut h, _, _) = Harness::two_columns(cfg);
+    h.dock.apply_layout(&{
+        let mut l = h.dock.layout();
+        if let Some(LayoutNode::Split { ratio, .. }) = l.root.as_mut() {
+            *ratio = 0.3;
+        }
+        l
+    });
+    h.settle(3);
+    let a = h.dock.docked_groups()[0];
+    let before = h.dock.group_rect(a).unwrap();
+    let s = h.dock.splitter_rects()[0];
+    let e = h.frame(ev::double_click(s.center(), Modifiers::NONE));
+    h.settle(2);
+    assert_eq!(h.dock.group_rect(a).unwrap(), before);
+    assert!(!e.layout_changed());
+}
+
+// ─── Восстановление раскладки: бюджет и целостность id ──────────────────
+
+fn three_panel_layout() -> DockLayout {
+    let (h, _, _) = Harness::two_columns(DockConfig::default());
+    h.dock.layout()
+}
+
+#[test]
+fn custom_limits_apply_to_try_from_and_try_apply() {
+    use egui_dock_lite::{LayoutError, LayoutLimits};
+    let layout = three_panel_layout();
+    let tight = LayoutLimits::new(128, 4096, 2);
+    let mut calls = 0;
+    let r = DockState::<View>::try_from_layout_with(&layout, tight, |id| {
+        calls += 1;
+        Some(DockPanel::new(
+            id,
+            View {
+                title: String::new(),
+            },
+        ))
+    });
+    assert!(matches!(r, Err(e) if e.error() == LayoutError::PanelLimit));
+    assert_eq!(calls, 0, "бюджет проверен до фабрики");
+    assert!(
+        DockState::<View>::try_from_layout_with(&layout, LayoutLimits::default(), |id| {
+            Some(DockPanel::new(
+                id,
+                View {
+                    title: String::new(),
+                },
+            ))
+        })
+        .is_ok()
+    );
+
+    let mut state = DockState::new([panel("keep")]);
+    let before = state.layout();
+    assert_eq!(
+        state.try_apply_layout_with(&layout, tight),
+        Err(LayoutError::PanelLimit)
+    );
+    assert_eq!(state.layout(), before);
+    assert!(state.contains(pid("keep")));
+    assert_eq!(
+        state.try_apply_layout_with(&layout, LayoutLimits::default().max_nodes(1)),
+        Err(LayoutError::NodeLimit)
+    );
+}
+
+#[test]
+fn factory_with_foreign_or_duplicate_id_never_makes_duplicate_panel_ids() {
+    use egui_dock_lite::LayoutError;
+    let layout = three_panel_layout();
+    // Фабрика всегда отдаёт одну и ту же панель «x».
+    let r = DockState::try_from_layout(&layout, |_| Some(panel("x")));
+    let Err(e) = r else {
+        panic!("ожидалась ошибка")
+    };
+    match e {
+        LayoutError::FactoryIdMismatch {
+            requested,
+            returned,
+        } => {
+            assert_eq!(returned, pid("x"));
+            assert_ne!(requested, returned);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(e.to_string().contains("factory returned panel"));
+    let _: &dyn std::error::Error = &e;
+
+    // Устаревший вариант пропускает такие панели: дубликатов нет.
+    let d = DockState::from_layout(&layout, |_| Some(panel("x")));
+    assert_eq!(d.panel_count(), 0);
+
+    // Честные панели рядом с одной «чужой»: чужая пропущена.
+    let d = DockState::from_layout(&layout, |id| {
+        if id == pid("b1") {
+            Some(panel("other"))
+        } else {
+            ["a1", "a2"].into_iter().find(|n| pid(n) == id).map(panel)
+        }
+    });
+    assert_eq!(d.panel_count(), 2);
+    assert!(!d.contains(pid("other")) && !d.contains(pid("b1")));
+    let mut ids: Vec<_> = d.panels().map(DockPanel::id).collect();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), d.panel_count());
+}
+
+#[test]
+fn legacy_restore_failures_are_documented_behaviour() {
+    use egui_dock_lite::LayoutLimits;
+    let layout = three_panel_layout();
+    let tight = LayoutLimits::default().max_panels(0);
+    assert!(layout.validate(tight).is_err());
+    // `apply_layout` при слишком большой раскладке не меняет состояние.
+    let mut deep = layout.clone();
+    for _ in 0..200 {
+        deep.root = Some(LayoutNode::Split {
+            axis: SplitAxis::Vertical,
+            ratio: 0.5,
+            a: Box::new(deep.root.take().unwrap()),
+            b: Box::new(LayoutNode::Group(egui_dock_lite::GroupLayout::default())),
+        });
+    }
+    let mut state = DockState::new([panel("keep")]);
+    let before = state.layout();
+    state.apply_layout(&deep);
+    assert_eq!(state.layout(), before);
+    // `from_layout` — пустой док, фабрика не вызывалась.
+    let mut calls = 0;
+    let d = DockState::<View>::from_layout(&deep, |_| {
+        calls += 1;
+        None
+    });
+    assert!(d.is_empty());
+    assert_eq!(calls, 0);
+}
+
+// ─── DockViewer: свои пункты контекстного меню вкладки ──────────────────
+
+#[derive(Default)]
+struct Rec {
+    add_item: bool,
+    request: Option<TabMenuAction>,
+    clicked: Vec<PanelId>,
+    menu_calls: usize,
+    /// Число фигур последнего кадра `viewer_frame`.
+    shapes: usize,
+}
+
+impl DockViewer<View> for Rec {
+    fn ui(&mut self, ui: &mut egui::Ui, panel: &mut View, _ctx: &PanelCtx) {
+        ui.label(panel.title.as_str());
+    }
+
+    fn context_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        panel: &mut View,
+        ctx: &PanelCtx,
+    ) -> Option<TabMenuAction> {
+        self.menu_calls += 1;
+        if self.add_item && ui.button("Дублировать").clicked() {
+            self.clicked.push(ctx.panel);
+            panel.title.push('*');
+            ui.close();
+        }
+        self.request
+    }
+}
+
+fn viewer_frame(h: &mut Harness, v: &mut Rec, events: Vec<Event>) -> (DockEvents, Vec<String>) {
+    let (dock, cfg, theme) = (&mut h.dock, &h.cfg, &h.theme);
+    let mut ev = DockEvents::default();
+    let out = h.rig.frame(events, |ui| {
+        ev = dock_area_with(ui, "dock", dock, cfg, theme, v);
+    });
+    v.shapes = out.flat().len();
+    (ev, out.texts())
+}
+
+/// Открывает меню правым кликом по первой вкладке `g` и возвращает тексты.
+fn open_menu(h: &mut Harness, v: &mut Rec, g: GroupId) -> Vec<String> {
+    let tab = first_tab(h, g);
+    viewer_frame(h, v, ev::right_click(tab, Modifiers::NONE));
+    viewer_frame(h, v, vec![]).1
+}
+
+fn click_text(h: &mut Harness, v: &mut Rec, text: &str) -> DockEvents {
+    let (dock, cfg, theme) = (&mut h.dock, &h.cfg, &h.theme);
+    let out = h.rig.frame(vec![], |ui| {
+        dock_area_with(ui, "dock", dock, cfg, theme, v);
+    });
+    let item = out
+        .find_text(text)
+        .unwrap_or_else(|| panic!("нет «{text}»"));
+    viewer_frame(
+        h,
+        v,
+        ev::click(item.pos + item.galley.size() * 0.5, Modifiers::NONE),
+    )
+    .0
+}
+
+#[test]
+fn viewer_custom_menu_item_is_shown_and_called_with_the_right_panel() {
+    let (mut h, a, _) = Harness::two_columns(DockConfig::default());
+    let mut v = Rec {
+        add_item: true,
+        ..Rec::default()
+    };
+    let texts = open_menu(&mut h, &mut v, a);
+    let i_custom = texts
+        .iter()
+        .position(|t| t == "Дублировать")
+        .expect("пункт");
+    let i_max = texts
+        .iter()
+        .position(|t| t == &h.cfg.labels.maximize)
+        .expect("встроенный пункт остался");
+    assert!(
+        i_custom < i_max,
+        "свои пункты — перед встроенными: {texts:?}"
+    );
+    click_text(&mut h, &mut v, "Дублировать");
+    assert_eq!(v.clicked, vec![pid("a1")], "панель той вкладки, где меню");
+    assert_eq!(
+        h.dock.panel(pid("a1")).unwrap().value.title,
+        "a1*",
+        "панель доступна мутабельно"
+    );
+    // Меню закрыто (ui.close()): пункта больше нет, панель не тронута.
+    let (_, texts) = viewer_frame(&mut h, &mut v, vec![]);
+    assert!(!texts.iter().any(|t| t == "Дублировать"));
+    assert!(h.dock.contains(pid("a1")));
+}
+
+#[test]
+fn viewer_without_items_leaves_the_menu_unchanged() {
+    let (mut h, a, _) = Harness::two_columns(DockConfig::default());
+    // Эталон: замыкание `dock_area`.
+    let tab = first_tab(&h, a);
+    h.frame(ev::right_click(tab, Modifiers::NONE));
+    let (base, base_shapes) = {
+        let (dock, cfg, theme) = (&mut h.dock, &h.cfg, &h.theme);
+        let out = h.rig.frame(vec![], |ui| {
+            dock_area(ui, "dock", dock, cfg, theme, |ui, v, _| {
+                ui.label(v.title.as_str());
+            });
+        });
+        (out.texts(), out.flat().len())
+    };
+    // Тот же сценарий в свежем стенде (клик мимо поменял бы полосу фокуса).
+    let (mut h, a, _) = Harness::two_columns(DockConfig::default());
+    let mut v = Rec::default();
+    let with_viewer = open_menu(&mut h, &mut v, a);
+    assert_eq!(with_viewer, base, "тексты меню без своих пунктов те же");
+    assert_eq!(v.shapes, base_shapes, "и разделителя нет");
+    assert!(v.menu_calls > 0, "вьюер спрошен, пока меню открыто");
+}
+
+#[test]
+fn viewer_menu_is_not_asked_while_the_menu_is_closed() {
+    let (mut h, _, _) = Harness::two_columns(DockConfig::default());
+    let mut v = Rec {
+        add_item: true,
+        ..Rec::default()
+    };
+    for _ in 0..3 {
+        viewer_frame(&mut h, &mut v, vec![]);
+    }
+    assert_eq!(v.menu_calls, 0);
+}
+
+#[test]
+fn viewer_can_request_builtin_close() {
+    let (mut h, a, _) = Harness::two_columns(DockConfig::docking());
+    let mut v = Rec::default();
+    open_menu(&mut h, &mut v, a);
+    // Запрос вьюера исполняется сам, как встроенный пункт.
+    v.request = Some(TabMenuAction::Close);
+    let e = viewer_frame(&mut h, &mut v, vec![]).0;
+    assert!(e.closed().any(|p| p == pid("a1")), "{e:?}");
+    assert!(!h.dock.contains(pid("a1")));
+    // Запрещённое действие игнорируется (closable(false)).
+    h.dock.panel_mut(pid("a2")).unwrap().set_closable(false);
+    v.request = None;
+    open_menu(&mut h, &mut v, a);
+    v.request = Some(TabMenuAction::Close);
+    let e = viewer_frame(&mut h, &mut v, vec![]).0;
+    assert_eq!(e.closed().count(), 0);
+    assert!(h.dock.contains(pid("a2")));
+}
+
+#[test]
+fn menu_disabled_by_config_never_asks_the_viewer() {
+    let cfg = DockConfig {
+        context_menu: false,
+        ..DockConfig::default()
+    };
+    let (mut h, a, _) = Harness::two_columns(cfg);
+    let mut v = Rec {
+        add_item: true,
+        ..Rec::default()
+    };
+    let texts = open_menu(&mut h, &mut v, a);
+    assert!(!texts.iter().any(|t| t == "Дублировать"));
+    assert_eq!(v.menu_calls, 0);
+}
+
+// ─── Мелкие внутренние контракты (стоимость кадра) ──────────────────────
+
+#[test]
+fn panels_iterates_tree_then_windows_and_count_matches() {
+    let (mut h, _, _) = Harness::two_columns(DockConfig::default());
+    h.dock
+        .add_floating(
+            [panel("f1"), panel("f2")],
+            Rect::from_min_size(Pos2::new(40.0, 40.0), Vec2::new(300.0, 200.0)),
+        )
+        .unwrap();
+    let ids: Vec<_> = h.dock.panels().map(DockPanel::id).collect();
+    assert_eq!(
+        ids,
+        vec![pid("a1"), pid("a2"), pid("b1"), pid("f1"), pid("f2")]
+    );
+    assert_eq!(h.dock.panel_count(), 5);
+    assert_eq!(DockState::<View>::default().panels().count(), 0);
+    assert_eq!(DockState::<View>::default().panel_count(), 0);
+}
+
+#[test]
+fn floating_window_title_follows_the_active_tab() {
+    let (mut h, _, _) = Harness::two_columns(DockConfig::default());
+    let f = h
+        .dock
+        .add_floating(
+            [panel("f1"), panel("f2")],
+            Rect::from_min_size(Pos2::new(40.0, 40.0), Vec2::new(300.0, 200.0)),
+        )
+        .unwrap();
+    h.settle(5);
+    let count = |h: &mut Harness, name: &str| {
+        let (dock, cfg, theme) = (&mut h.dock, &h.cfg, &h.theme);
+        h.rig
+            .frame(vec![], |ui| {
+                dock_area(ui, "dock", dock, cfg, theme, |_, _, _| {});
+            })
+            .texts()
+            .iter()
+            .filter(|t| t.as_str() == name)
+            .count()
+    };
+    let before = count(&mut h, "f2");
+    h.dock.set_active(pid("f2"));
+    h.settle(2);
+    assert_eq!(h.dock.active_panel(f), Some(pid("f2")));
+    assert_eq!(count(&mut h, "f2"), before + 1, "заголовок окна сменился");
+}
+
+// ─── Правки ревью: окно над собой — без отрисовки целей ─────────────────
+
+impl Harness {
+    /// Кадр с числом фигур всех слоёв (для сравнения отрисовки).
+    fn frame_shapes(&mut self, events: Vec<Event>) -> usize {
+        let (dock, cfg, theme) = (&mut self.dock, &self.cfg, &self.theme);
+        self.rig
+            .frame(events, |ui| {
+                dock_area(ui, "dock", dock, cfg, theme, |ui, v, _| {
+                    ui.label(v.title.as_str());
+                });
+            })
+            .flat()
+            .len()
+    }
+
+    /// Оторвать первую вкладку и держать курсор на `to`; число фигур
+    /// последнего кадра удержания.
+    fn hold_drag_shapes(&mut self, from: Pos2, to: Pos2) -> usize {
+        self.frame(ev::press(from, Modifiers::NONE));
+        for i in 1..=8 {
+            let t = i as f32 / 8.0;
+            self.frame(vec![Event::PointerMoved(from + (to - from) * t)]);
+        }
+        self.frame(vec![Event::PointerMoved(to)]);
+        self.frame_shapes(vec![])
+    }
+}
+
+#[test]
+fn targets_hidden_behind_the_source_window_are_not_painted() {
+    let (mut h, _, f, own) = window_over_group_a();
+    let from = first_tab(&h, f);
+    let body = h.dock.group_rect(f).unwrap();
+    assert!(body.contains(own));
+    let over_own = h.hold_drag_shapes(from, own);
+    h.frame(ev::release(own, Modifiers::NONE));
+    h.settle(3);
+    // Контроль: тот же жест над чужой докнутой группой рисует компас.
+    let (mut h2, _, f2, _) = window_over_group_a();
+    let b_center = Pos2::new(650.0, 400.0);
+    assert!(!h2.dock.group_rect(f2).unwrap().contains(b_center));
+    let over_group = h2.hold_drag_shapes(first_tab(&h2, f2), b_center);
+    assert!(
+        over_own + 8 <= over_group,
+        "под своим окном цели не рисуются: {over_own} vs {over_group}"
+    );
+}
+
+// ─── Двойной клик: Т-стык и минимумы ────────────────────────────────────
+
+fn split_ratios(h: &Harness) -> (f32, f32) {
+    match h.dock.layout().root {
+        Some(LayoutNode::Split { ratio, b, .. }) => match *b {
+            LayoutNode::Split { ratio: inner, .. } => (ratio, inner),
+            other => panic!("{other:?}"),
+        },
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn double_click_at_t_junction_resets_exactly_one_splitter() {
+    let (mut h, _, b) = Harness::two_columns(DockConfig::default());
+    h.dock
+        .split(b, DropZone::Bottom, 0.5, [panel("c1")])
+        .expect("сплит");
+    h.settle(4);
+    let bars = h.dock.splitter_rects();
+    assert_eq!(bars.len(), 2, "{bars:?}");
+    let root = *bars.iter().find(|r| r.height() > r.width()).unwrap();
+    // Двигаем оба разделителя в нецентральные доли.
+    h.drag(root.center(), Pos2::new(300.0, root.center().y), 6);
+    let inner = *h
+        .dock
+        .splitter_rects()
+        .iter()
+        .find(|r| r.width() > r.height())
+        .unwrap();
+    h.drag(
+        Pos2::new(inner.right() - 40.0, inner.center().y),
+        Pos2::new(inner.right() - 40.0, inner.center().y + 120.0),
+        6,
+    );
+    h.rig.set_dt(0.05);
+    let (r0, i0) = split_ratios(&h);
+    assert!(
+        (r0 - 0.5).abs() > 0.1 && (i0 - 0.5).abs() > 0.1,
+        "{r0} {i0}"
+    );
+    // Стык: правый край корневого разделителя на высоте внутреннего.
+    let root = *h
+        .dock
+        .splitter_rects()
+        .iter()
+        .find(|r| r.height() > r.width())
+        .unwrap();
+    let inner = *h
+        .dock
+        .splitter_rects()
+        .iter()
+        .find(|r| r.width() > r.height())
+        .unwrap();
+    let junction = Pos2::new(root.right() + 1.0, inner.center().y);
+    h.frame(ev::double_click(junction, Modifiers::NONE));
+    h.settle(3);
+    let (r1, i1) = split_ratios(&h);
+    assert!((r1 - 0.5).abs() < 0.02, "родитель сброшен: {r1}");
+    assert!((i1 - i0).abs() < 0.01, "ребёнок не тронут: {i0} -> {i1}");
+}
+
+#[test]
+fn double_click_reset_respects_group_minimums() {
+    let cfg = DockConfig {
+        min_group_size: Vec2::new(200.0, 60.0),
+        ..DockConfig::default()
+    };
+    let (mut h, a, _) = Harness::two_columns(cfg);
+    // Левая сторона — два столбца: её минимум 2 * 200 + разделитель > 50 %.
+    h.dock
+        .split(a, DropZone::Right, 0.5, [panel("a3")])
+        .expect("сплит");
+    h.settle(4);
+    let root = *h
+        .dock
+        .splitter_rects()
+        .iter()
+        .max_by(|x, y| x.center().x.total_cmp(&y.center().x))
+        .unwrap();
+    h.drag(root.center(), Pos2::new(640.0, root.center().y), 6);
+    h.rig.set_dt(0.05);
+    let root = *h
+        .dock
+        .splitter_rects()
+        .iter()
+        .max_by(|x, y| x.center().x.total_cmp(&y.center().x))
+        .unwrap();
+    h.frame(ev::double_click(root.center(), Modifiers::NONE));
+    h.settle(3);
+    let left = h.dock.group_rect(a).unwrap().union(
+        h.dock
+            .group_rect(h.dock.group_of(pid("a3")).unwrap())
+            .unwrap(),
+    );
+    let right = h
+        .dock
+        .group_rect(h.dock.group_of(pid("b1")).unwrap())
+        .unwrap();
+    assert!(left.width() >= 399.0, "минимум левой стороны: {left:?}");
+    assert!(right.width() >= 199.0, "минимум правой: {right:?}");
+    assert!(
+        left.width() > right.width() + 5.0,
+        "ровно 50 % недопустимо: {left:?} {right:?}"
+    );
+}
+
+#[test]
+fn double_click_at_t_junction_does_not_reset_child_when_parent_is_centered() {
+    let (mut h, _, b) = Harness::two_columns(DockConfig::default());
+    h.dock
+        .split(b, DropZone::Bottom, 0.5, [panel("c1")])
+        .expect("сплит");
+    h.settle(4);
+    // Сдвигаем только внутренний разделитель; корневой остаётся на 50 %.
+    let inner = *h
+        .dock
+        .splitter_rects()
+        .iter()
+        .find(|r| r.width() > r.height())
+        .unwrap();
+    h.drag(
+        Pos2::new(inner.right() - 40.0, inner.center().y),
+        Pos2::new(inner.right() - 40.0, inner.center().y + 120.0),
+        6,
+    );
+    h.rig.set_dt(0.05);
+    let (r0, i0) = split_ratios(&h);
+    assert!(
+        (r0 - 0.5).abs() < 0.01 && (i0 - 0.5).abs() > 0.1,
+        "{r0} {i0}"
+    );
+    let bars = h.dock.splitter_rects();
+    let root = *bars.iter().find(|r| r.height() > r.width()).unwrap();
+    let inner = *bars.iter().find(|r| r.width() > r.height()).unwrap();
+    // Зона захвата корня шире полосы и перекрывает начало внутренней полосы.
+    let junction = Pos2::new(root.right() + 1.0, inner.center().y);
+    let e = h.frame(ev::double_click(junction, Modifiers::NONE));
+    h.settle(3);
+    let (r1, i1) = split_ratios(&h);
+    assert!(
+        (r1 - r0).abs() < 0.01 && (i1 - i0).abs() < 0.01,
+        "{i0} -> {i1}"
+    );
+    assert!(
+        !e.layout_changed(),
+        "жест принадлежит родителю, он уже на 50 %"
+    );
+}
+
+#[test]
+fn press_in_the_clipped_part_does_not_focus_the_hidden_group() {
+    let clip = Rect::from_min_max(Pos2::ZERO, Pos2::new(400.0, 600.0));
+    let (mut h, a, b) = Harness::two_columns(DockConfig::default());
+    for _ in 0..3 {
+        clipped_frame(&mut h, vec![], clip);
+    }
+    let in_a = Pos2::new(100.0, 300.0);
+    clipped_frame(&mut h, ev::click(in_a, Modifiers::NONE), clip);
+    assert_eq!(
+        h.dock.focused_group(),
+        Some(a),
+        "видимая группа берёт фокус"
+    );
+    // Нажатие в видимой части B... которой нет: B целиком за clip-ом.
+    let hidden = h.dock.group_rect(b).unwrap().center();
+    assert!(!clip.contains(hidden));
+    clipped_frame(&mut h, ev::click(hidden, Modifiers::NONE), clip);
+    clipped_frame(&mut h, vec![], clip);
+    assert_eq!(
+        h.dock.focused_group(),
+        Some(a),
+        "скрытая группа не в фокусе"
+    );
+}
+
+#[test]
+fn dyn_and_borrowed_viewers_are_accepted() {
+    let (mut h, a, _) = Harness::two_columns(DockConfig::default());
+    let mut rec = Rec {
+        add_item: true,
+        ..Rec::default()
+    };
+    h.frame(ev::right_click(first_tab(&h, a), Modifiers::NONE));
+    for _ in 0..2 {
+        let (dock, cfg, theme) = (&mut h.dock, &h.cfg, &h.theme);
+        let viewer: &mut dyn DockViewer<View> = &mut rec;
+        h.rig.frame(vec![], |ui| {
+            dock_area_with(ui, "dock", dock, cfg, theme, viewer);
+        });
+    }
+    assert!(rec.menu_calls > 0, "dyn-вьюер спрошен");
+    let before = rec.menu_calls;
+    let (dock, cfg, theme) = (&mut h.dock, &h.cfg, &h.theme);
+    h.rig.frame(vec![], |ui| {
+        // `&mut Rec` сам является вьюером (blanket impl).
+        dock_area_with(ui, "dock", dock, cfg, theme, &mut &mut rec);
+    });
+    assert!(rec.menu_calls > before);
+}
+
+#[test]
+fn keyboard_focus_moving_into_a_floating_window_raises_it() {
+    let (mut h, _, _) = keyboard_harness(DockConfig::docking());
+    let low = h
+        .dock
+        .add_floating(
+            [panel("f1")],
+            Rect::from_min_size(Pos2::new(300.0, 250.0), Vec2::new(300.0, 220.0)),
+        )
+        .unwrap();
+    let high = h
+        .dock
+        .add_floating(
+            [panel("g1")],
+            Rect::from_min_size(Pos2::new(380.0, 300.0), Vec2::new(300.0, 220.0)),
+        )
+        .unwrap();
+    h.settle(6);
+    let overlap = Pos2::new(480.0, 400.0);
+    for g in [low, high] {
+        assert!(h.dock.group_rect(g).unwrap().contains(overlap));
+    }
+    let before = h.rig.ctx().layer_id_at(overlap);
+    assert!(before.is_some());
+    tab_into(&mut h, low);
+    h.settle(3);
+    let after = h.rig.ctx().layer_id_at(overlap);
+    assert_ne!(before, after, "окно с фокусом клавиатуры поднято наверх");
+}
+
+// ─── Двойной клик покадрово, clip и запросы вьюера ──────────────────────
+
+/// Настоящий двойной клик: press / release / press / (дрожание) / release по
+/// кадрам. Возвращает конечную долю корня и были ли `layout_changed` в
+/// каких-либо кадрах жеста.
+fn real_double_click(h: &mut Harness, at: Pos2, jitter: f32) -> bool {
+    h.rig.set_dt(0.05);
+    let moved = at + Vec2::new(jitter, 0.0);
+    let mut changed = false;
+    let mut steps = vec![
+        ev::press(at, Modifiers::NONE),
+        ev::release(at, Modifiers::NONE),
+        ev::press(at, Modifiers::NONE),
+    ];
+    if jitter != 0.0 {
+        steps.push(vec![Event::PointerMoved(moved)]);
+    }
+    steps.push(ev::release(moved, Modifiers::NONE));
+    for events in steps {
+        changed |= h.frame(events).layout_changed();
+    }
+    changed |= h.frame(vec![]).layout_changed();
+    changed
+}
+
+fn root_ratio(h: &Harness) -> f32 {
+    match h.dock.layout().root {
+        Some(LayoutNode::Split { ratio, .. }) => ratio,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn per_frame_double_click_resets_to_half_even_with_jitter() {
+    for jitter in [0.0, 2.0, 5.0] {
+        let (mut h, _, _) = Harness::two_columns(DockConfig::default());
+        let s = h.dock.splitter_rects()[0];
+        h.drag(s.center(), Pos2::new(250.0, s.center().y), 6);
+        let off = root_ratio(&h);
+        assert!((off - 0.5).abs() > 0.1);
+        let c = h.dock.splitter_rects()[0].center();
+        let changed = real_double_click(&mut h, c, jitter);
+        h.settle(2);
+        assert!((root_ratio(&h) - 0.5).abs() < 0.005, "jitter {jitter}");
+        assert!(changed, "доля изменилась относительно исходной: {jitter}");
+    }
+}
+
+#[test]
+fn per_frame_double_click_on_a_centered_splitter_reports_no_change() {
+    for jitter in [0.0, 2.0, 5.0] {
+        let (mut h, _, _) = Harness::two_columns(DockConfig::default());
+        let c = h.dock.splitter_rects()[0].center();
+        assert!((root_ratio(&h) - 0.5).abs() < 0.005);
+        let changed = real_double_click(&mut h, c, jitter);
+        h.settle(2);
+        assert!((root_ratio(&h) - 0.5).abs() < 0.005, "jitter {jitter}");
+        assert!(!changed, "ничего не изменилось, jitter {jitter}");
+    }
+}
+
+fn nested(h: &mut Harness, b: GroupId) {
+    h.dock
+        .split(b, DropZone::Bottom, 0.5, [panel("c1")])
+        .expect("сплит");
+    h.settle(4);
+}
+
+fn bars(h: &Harness) -> (Rect, Rect) {
+    let v = h.dock.splitter_rects();
+    (
+        *v.iter().find(|r| r.height() > r.width()).unwrap(),
+        *v.iter().find(|r| r.width() > r.height()).unwrap(),
+    )
+}
+
+#[test]
+fn per_frame_double_click_at_t_junction_parent_centered_changes_nothing() {
+    for jitter in [0.0, 3.0] {
+        let (mut h, _, b) = Harness::two_columns(DockConfig::default());
+        nested(&mut h, b);
+        let (_, inner) = bars(&h);
+        h.drag(
+            Pos2::new(inner.right() - 40.0, inner.center().y),
+            Pos2::new(inner.right() - 40.0, inner.center().y + 120.0),
+            6,
+        );
+        let (r0, i0) = split_ratios(&h);
+        let (root, inner) = bars(&h);
+        let junction = Pos2::new(root.right() + 1.0, inner.center().y);
+        let changed = real_double_click(&mut h, junction, jitter);
+        h.settle(2);
+        let (r1, i1) = split_ratios(&h);
+        assert!((r1 - r0).abs() < 0.005, "родитель на 50 %: {r0} -> {r1}");
+        assert!((i1 - i0).abs() < 0.01, "ребёнок не тронут: {i0} -> {i1}");
+        assert!(!changed, "изменений нет, jitter {jitter}");
+    }
+}
+
+#[test]
+fn per_frame_double_click_at_t_junction_resets_only_the_parent() {
+    let (mut h, _, b) = Harness::two_columns(DockConfig::default());
+    nested(&mut h, b);
+    let (root, _) = bars(&h);
+    h.drag(root.center(), Pos2::new(300.0, root.center().y), 6);
+    let (_, inner) = bars(&h);
+    h.drag(
+        Pos2::new(inner.right() - 40.0, inner.center().y),
+        Pos2::new(inner.right() - 40.0, inner.center().y + 120.0),
+        6,
+    );
+    let (r0, i0) = split_ratios(&h);
+    assert!((r0 - 0.5).abs() > 0.1);
+    let (root, inner) = bars(&h);
+    let junction = Pos2::new(root.right() + 1.0, inner.center().y);
+    let changed = real_double_click(&mut h, junction, 3.0);
+    h.settle(2);
+    let (r1, i1) = split_ratios(&h);
+    assert!((r1 - 0.5).abs() < 0.005, "{r1}");
+    assert!((i1 - i0).abs() < 0.01, "{i0} -> {i1}");
+    assert!(changed);
+}
+
+#[test]
+fn double_click_on_a_clipped_away_splitter_does_nothing() {
+    let clip = Rect::from_min_max(Pos2::ZERO, Pos2::new(300.0, 600.0));
+    let (mut h, _, _) = Harness::two_columns(DockConfig::default());
+    let mut layout = h.dock.layout();
+    if let Some(LayoutNode::Split { ratio, .. }) = layout.root.as_mut() {
+        *ratio = 0.7;
+    }
+    h.dock.apply_layout(&layout);
+    for _ in 0..4 {
+        clipped_frame(&mut h, vec![], clip);
+    }
+    let bar = h.dock.splitter_rects()[0];
+    assert!(!clip.contains(bar.center()), "разделитель за clip-ом");
+    h.rig.set_dt(0.05);
+    let e = clipped_frame(
+        &mut h,
+        ev::double_click(bar.center(), Modifiers::NONE),
+        clip,
+    );
+    clipped_frame(&mut h, vec![], clip);
+    assert!((root_ratio(&h) - 0.7).abs() < 0.005, "{}", root_ratio(&h));
+    assert!(!e.layout_changed());
+}
+
+#[test]
+fn press_in_clipped_part_plus_ctrl_w_does_not_close_in_the_hidden_group() {
+    let clip = Rect::from_min_max(Pos2::ZERO, Pos2::new(400.0, 600.0));
+    let mut cfg = DockConfig::default();
+    cfg.tabs.keyboard_shortcuts = true;
+    let (mut h, a, b) = keyboard_harness(cfg);
+    for _ in 0..3 {
+        clipped_frame(&mut h, vec![], clip);
+    }
+    let hidden = h.dock.group_rect(b).unwrap().center();
+    assert!(!clip.contains(hidden));
+    let mut events = ev::click(hidden, Modifiers::NONE);
+    events.extend(ev::key(egui::Key::W, CTRL));
+    clipped_frame(&mut h, events, clip);
+    assert!(
+        h.dock.contains(pid("b1")) && h.dock.contains(pid("b2")),
+        "скрытая группа не закрыта"
+    );
+    let _ = a;
+}
+
+#[test]
+fn disallowed_viewer_request_still_closes_the_menu() {
+    // Докинг выключен: «в окно» недоступно, действие игнорируется.
+    let (mut h, a, _) = Harness::two_columns(DockConfig::default());
+    let mut v = Rec::default();
+    let open = open_menu(&mut h, &mut v, a);
+    assert!(
+        open.iter().any(|t| t == "Закрыть"),
+        "меню открыто: {open:?}"
+    );
+    v.request = Some(TabMenuAction::Float);
+    let (e, _) = viewer_frame(&mut h, &mut v, vec![]);
+    assert!(e.events().is_empty() && h.dock.floating_groups().is_empty());
+    v.request = None;
+    let after = viewer_frame(&mut h, &mut v, vec![]).1;
+    assert!(
+        !after.iter().any(|t| t == "Закрыть"),
+        "меню закрыто: {after:?}"
+    );
 }

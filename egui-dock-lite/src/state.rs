@@ -35,6 +35,9 @@ pub(crate) struct Floating<T: TabItem> {
     pub pending_geometry: bool,
     /// Поднять окно над остальными при ближайшем показе.
     pub pending_front: bool,
+    /// Заголовок окна: перезаписывается только при смене (без выделения
+    /// строки на каждом кадре).
+    pub title: String,
 }
 
 /// Прямоугольники кадра — для hit-test целей сброса и запросов API.
@@ -49,6 +52,11 @@ pub(crate) struct FrameCache {
     pub split_owner: Option<egui::Id>,
     /// Изменённая геометрия публикуется для сохранения при завершении жеста.
     pub split_dirty: bool,
+    /// Начало жеста разделителя: (id, доля до жеста, смещение захвата от центра полосы).
+    pub split_origin: Option<(egui::Id, f32, f32)>,
+    /// Группа, чья лента держала клавиатурный фокус на прошлом кадре: фокус
+    /// дока следует за переходом, а не перетирает позднейший клик.
+    pub kb_focus: Option<GroupId>,
 }
 
 impl Default for FrameCache {
@@ -60,6 +68,8 @@ impl Default for FrameCache {
             splitters: Vec::new(),
             split_owner: None,
             split_dirty: false,
+            split_origin: None,
+            kb_focus: None,
         }
     }
 }
@@ -190,16 +200,6 @@ impl<T: TabItem> DockState<T> {
         self.floating.iter().map(|f| f.group.id).collect()
     }
 
-    /// Все группы: дерево, затем плавающие.
-    pub(crate) fn all_groups(&self) -> Vec<&Group<T>> {
-        let mut v = Vec::new();
-        if let Some(r) = &self.root {
-            r.groups(&mut v);
-        }
-        v.extend(self.floating.iter().map(|f| &f.group));
-        v
-    }
-
     pub(crate) fn group(&self, gid: GroupId) -> Option<&Group<T>> {
         self.root
             .as_ref()
@@ -267,17 +267,25 @@ impl<T: TabItem> DockState<T> {
         self.group_mut(g)?.tabs.get_mut(t)
     }
 
-    /// Все панели: дерево (по группам и порядку лент), затем окна.
-    pub fn panels(&self) -> impl Iterator<Item = &DockPanel<T>> + '_ {
-        self.all_groups()
-            .into_iter()
+    /// Все панели: дерево (по группам и порядку лент), затем окна. Группы
+    /// обходятся лениво, без промежуточного списка всех групп.
+    pub fn panels(&self) -> impl Iterator<Item = &DockPanel<T>> {
+        self.root
+            .iter()
+            .flat_map(Node::group_iter)
+            .chain(self.floating.iter().map(|f| &f.group))
             .flat_map(|g| g.tabs.iter().map(|(_, p)| p))
     }
 
-    /// Число панелей.
+    /// Число панелей (без выделения памяти).
     #[must_use]
     pub fn panel_count(&self) -> usize {
-        self.all_groups().iter().map(|g| g.tabs.len()).sum()
+        self.root.as_ref().map_or(0, Node::panel_count)
+            + self
+                .floating
+                .iter()
+                .map(|f| f.group.tabs.len())
+                .sum::<usize>()
     }
 
     /// Есть ли панель.
@@ -388,6 +396,11 @@ impl<T: TabItem> DockState<T> {
     /// Разделить группу `gid`: новая группа из `panels` встаёт со стороны
     /// `zone` и занимает долю `fraction` (NaN — 0.5). `Center` или пустой
     /// `panels` — `None`; у плавающей группы сплита нет — `None`.
+    ///
+    /// **Отказ поглощает `panels`:** при `None` переданные панели уже
+    /// уничтожены. Если их нельзя терять, используйте [`Self::try_split`],
+    /// который возвращает их в `Err`.
+    #[must_use = "при отказе (None) панели уничтожены; try_split возвращает их"]
     pub fn split(
         &mut self,
         gid: GroupId,
@@ -474,6 +487,7 @@ impl<T: TabItem> DockState<T> {
                     home: None,
                     pending_geometry: true,
                     pending_front: true,
+                    title: String::new(),
                 });
                 id
             }
@@ -503,6 +517,7 @@ impl<T: TabItem> DockState<T> {
             home: None,
             pending_geometry: true,
             pending_front: true,
+            title: String::new(),
         });
         Some(id)
     }
@@ -666,6 +681,7 @@ impl<T: TabItem> DockState<T> {
                     home,
                     pending_geometry: true,
                     pending_front: true,
+                    title: String::new(),
                 });
                 Ok(id)
             }
@@ -789,6 +805,8 @@ impl<T: TabItem> DockState<T> {
     }
 
     /// Удалить панель и вернуть её. Опустевшая группа убирается.
+    /// Отброшенное значение уничтожает панель.
+    #[must_use = "удалённая панель уничтожается, если её не сохранить"]
     pub fn remove_panel(&mut self, pid: PanelId) -> Option<DockPanel<T>> {
         let (g, t) = self.locate(pid)?;
         let p = self.group_mut(g)?.tabs.remove(t);

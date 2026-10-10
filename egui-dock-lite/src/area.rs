@@ -15,6 +15,7 @@ use crate::targets;
 use crate::theme::DockTheme;
 use crate::tree::{Group, Node, clamp_ratio, split_rects};
 use crate::types::{DockEvent, DockEvents, DockTarget, DropZone, GroupId, PanelCtx, PanelId};
+use crate::viewer::{DockViewer, FnViewer, TabMenuAction};
 
 /// Отложенные действия кадра: применяются после отрисовки, когда дерево
 /// больше не заимствовано.
@@ -47,17 +48,23 @@ struct Env<'a> {
     theme: &'a DockTheme,
     m: Metrics,
     docking: bool,
+    /// Видимая часть области: область дока ∩ clip-прямоугольник `ui`. Цели
+    /// сброса рисуются и проверяются только в ней (док в `ScrollArea` не
+    /// принимает сброс в невидимые места).
+    visible: Rect,
     focused: Option<GroupId>,
     shortcut_owner: Option<GroupId>,
     maximized: Option<GroupId>,
 }
 
 /// Изменяемые накопители кадра.
-struct Sink<'a, F> {
-    add: &'a mut F,
+struct Sink<'a, V: ?Sized> {
+    viewer: &'a mut V,
     ops: Vec<Op>,
     ev: DockEvents,
     cache: &'a mut FrameCache,
+    /// Двойной клик этого кадра уже занят разделителем (сбрасывает ровно один).
+    double_click_taken: bool,
 }
 
 /// Показать док в оставшемся месте `ui`.
@@ -70,34 +77,50 @@ struct Sink<'a, F> {
 /// фиксирована: перетаскивания панелей, целей сброса и пунктов меню
 /// «открепить / вернуть» нет; существующие плавающие окна показываются,
 /// но в док не возвращаются.
+///
+/// Клавиатура: лента с клавиатурным фокусом (Tab) сама обрабатывает свои
+/// клавиши, а при `tabs.keyboard_shortcuts` глобальные сочетания получает
+/// одна группа (кликнутая в этом кадре, иначе с клавиатурным фокусом, иначе
+/// сфокусированная, иначе корень). Редкий случай: если egui настроен снимать
+/// фокус по клику (`SurrenderFocusOn::Clicks`), `Ctrl+W` в кадре клика по
+/// телу другой группы может уйти прежней сфокусированной ленте, потому что
+/// egui снимает клавиатурный фокус кадром позже.
 pub fn dock_area<T: TabItem, F: FnMut(&mut Ui, &mut T, &PanelCtx)>(
     ui: &mut Ui,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     state: &mut DockState<T>,
     config: &DockConfig,
     theme: &DockTheme,
-    mut add_contents: F,
+    add_contents: F,
+) -> DockEvents {
+    dock_area_with(
+        ui,
+        id_salt,
+        state,
+        config,
+        theme,
+        &mut FnViewer(add_contents),
+    )
+}
+
+/// [`dock_area`] с вьюером: кроме тела панели ([`DockViewer::ui`]) вьюер
+/// добавляет свои пункты в контекстное меню вкладки
+/// ([`DockViewer::context_menu`]; меню показывает
+/// [`DockConfig::context_menu`]). Без своих пунктов поведение совпадает с
+/// [`dock_area`].
+pub fn dock_area_with<T: TabItem, V: DockViewer<T> + ?Sized>(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    state: &mut DockState<T>,
+    config: &DockConfig,
+    theme: &DockTheme,
+    viewer: &mut V,
 ) -> DockEvents {
     let area_id = ui.make_persistent_id(id_salt);
-    let splits_enabled = config.resizable_splits
-        && ui.is_enabled()
-        && ui.input(|i| i.raw.focused && !i.key_pressed(Key::Escape))
-        && ui.ctx().memory(|m| m.is_above_modal_layer(ui.layer_id()));
+    let splits_enabled = config.resizable_splits && splits_input_ready(ui);
     let release = primary_release(ui.ctx());
-    if splits_enabled
-        && let Some(owner) = state.cache.split_owner
-        && release.is_none()
-        && ui.ctx().dragged_id().is_none()
-        && ui.ctx().drag_stopped_id() == Some(owner)
-        && ui.input(|i| {
-            i.pointer.primary_down()
-                && i.events.iter().any(|e| {
-                    matches!(e, egui::Event::PointerButton { button, pressed: false, .. }
-                if *button != PointerButton::Primary)
-                })
-        })
-    {
-        ui.ctx().set_dragged_id(owner);
+    if splits_enabled && let Some(owner) = state.cache.split_owner {
+        restore_owner_after_secondary_release(ui.ctx(), owner, release);
     }
     let cancelled = state.cache.split_owner.is_some_and(|owner| {
         !splits_enabled
@@ -114,6 +137,7 @@ pub fn dock_area<T: TabItem, F: FnMut(&mut Ui, &mut T, &PanelCtx)>(
             ui.ctx().stop_dragging();
         }
         state.cache.split_owner = None;
+        state.cache.split_origin = None;
     }
     for gid in state.retired_windows.drain(..) {
         WindowPanel::forget(ui.ctx(), (area_id, "dock-float", gid.0));
@@ -166,6 +190,8 @@ pub fn dock_area<T: TabItem, F: FnMut(&mut Ui, &mut T, &PanelCtx)>(
             _ => None,
         })
     });
+    // Нажатие в обрезанной (невидимой) части не фокусирует скрытую группу.
+    let visible = rect.intersect(ui.clip_rect());
     let clicked_owner = pressed
         .and_then(|p| {
             let top = ui.ctx().layer_id_at(p);
@@ -174,7 +200,7 @@ pub fn dock_area<T: TabItem, F: FnMut(&mut Ui, &mut T, &PanelCtx)>(
                     .cache
                     .groups
                     .iter()
-                    .find(|g| !g.floating && g.rect.contains(p))
+                    .find(|g| !g.floating && g.rect.intersect(visible).contains(p))
                     .map(|g| g.id)
             } else {
                 state
@@ -186,6 +212,19 @@ pub fn dock_area<T: TabItem, F: FnMut(&mut Ui, &mut T, &PanelCtx)>(
             }
         })
         .filter(|&gid| state.group(gid).is_some());
+    // Клавиатурный фокус ленты: док следует за ним, а группа с фокусом
+    // получает клавиши (иначе лента в фокусе молчала бы).
+    let kb_group = keyboard_focus_group(ui.ctx(), state);
+    if kb_group != state.cache.kb_focus {
+        state.cache.kb_focus = kb_group;
+        if let Some(g) = kb_group {
+            state.focused = Some(g);
+            // Фокус клавиатуры в плавающем окне поднимает его, как и клик.
+            if let Some(f) = state.floating.iter_mut().find(|f| f.group.id == g) {
+                f.pending_front = true;
+            }
+        }
+    }
     let env = Env {
         area_id,
         area_layer: ui.layer_id(),
@@ -194,8 +233,11 @@ pub fn dock_area<T: TabItem, F: FnMut(&mut Ui, &mut T, &PanelCtx)>(
         theme,
         m: Metrics::new(config),
         docking,
+        visible,
         focused: state.focused,
-        shortcut_owner: clicked_owner.or_else(|| {
+        // Клик этого кадра снимает фокус с чужой ленты (egui), поэтому он
+        // первый; далее лента с клавиатурным фокусом, затем запасные.
+        shortcut_owner: clicked_owner.or(kb_group).or_else(|| {
             state
                 .focused_group()
                 .or_else(|| state.root_group())
@@ -211,10 +253,11 @@ pub fn dock_area<T: TabItem, F: FnMut(&mut Ui, &mut T, &PanelCtx)>(
         root.refresh_min_size(env.m.min_size, env.m.splitter);
     }
     let mut sink = Sink {
-        add: &mut add_contents,
+        viewer,
         ops: Vec::new(),
         ev: DockEvents::default(),
         cache: &mut state.cache,
+        double_click_taken: false,
     };
 
     // Дерево (или развёрнутая группа).
@@ -247,6 +290,7 @@ pub fn dock_area<T: TabItem, F: FnMut(&mut Ui, &mut T, &PanelCtx)>(
     } = sink;
     if release.is_some() && cache.split_owner.take().is_some() {
         ev.layout_changed |= std::mem::take(&mut cache.split_dirty);
+        cache.split_origin = None;
     }
     ev.layout_changed |= cancelled_dirty;
     let fracs = Fracs {
@@ -289,14 +333,65 @@ pub fn dock_area<T: TabItem, F: FnMut(&mut Ui, &mut T, &PanelCtx)>(
     ev
 }
 
+/// Ввод доступен для жестов дока: `Ui` включён, окно в фокусе, Escape не
+/// нажат, нет модального слоя поверх.
+fn splits_input_ready(ui: &Ui) -> bool {
+    ui.is_enabled()
+        && ui.input(|i| i.raw.focused && !i.key_pressed(Key::Escape))
+        && ui.ctx().memory(|m| m.is_above_modal_layer(ui.layer_id()))
+}
+
+/// egui 0.36 завершает drag при release любой кнопки. Возвращаем
+/// доказанного прежнего владельца, пока Primary ещё зажата.
+fn restore_owner_after_secondary_release(ctx: &egui::Context, owner: Id, release: Option<Pos2>) {
+    if release.is_none()
+        && ctx.dragged_id().is_none()
+        && ctx.drag_stopped_id() == Some(owner)
+        && ctx.input(|i| {
+            i.pointer.primary_down()
+                && i.events.iter().any(|e| {
+                    matches!(e, egui::Event::PointerButton { button, pressed: false, .. }
+                if *button != PointerButton::Primary)
+                })
+        })
+    {
+        ctx.set_dragged_id(owner);
+    }
+}
+
+/// Зона захвата разделителя: полоса `sr`, расширенная поперёк до `splitter_hit`.
+fn splitter_hit_rect(sr: Rect, horizontal: bool, m: &Metrics) -> Rect {
+    let grow = ((m.splitter_hit - m.splitter) * 0.5).max(0.0);
+    if horizontal {
+        sr.expand2(Vec2::new(grow, 0.0))
+    } else {
+        sr.expand2(Vec2::new(0.0, grow))
+    }
+}
+
+/// Группа, чья лента сейчас держит клавиатурный фокус egui (по ленте
+/// прошлого кадра; фокус одновременно только у одного виджета).
+fn keyboard_focus_group<T: TabItem>(ctx: &egui::Context, state: &DockState<T>) -> Option<GroupId> {
+    // Нет клавиатурного фокуса — нет работы; иначе один проход по группам
+    // без поиска каждой в дереве.
+    let focused = ctx.memory(|m| m.focused())?;
+    state
+        .root
+        .iter()
+        .flat_map(Node::group_iter)
+        .chain(state.floating.iter().map(|f| &f.group))
+        .find(|g| g.tabs.strip_id() == Some(focused))
+        .map(|g| g.id)
+}
+
 /// Рекурсивная раскладка узла: дети, затем разделитель (он регистрируется
 /// последним — его зона захвата перекрывает края детей).
-fn layout_node<T: TabItem, F: FnMut(&mut Ui, &mut T, &PanelCtx)>(
+fn layout_node<T: TabItem, V: DockViewer<T> + ?Sized>(
     ui: &mut Ui,
     node: &mut Node<T>,
     rect: Rect,
     env: &Env<'_>,
-    sink: &mut Sink<'_, F>,
+    sink: &mut Sink<'_, V>,
 ) {
     match node {
         Node::Leaf(g) => show_group(ui, g, rect, false, env, sink),
@@ -316,16 +411,14 @@ fn layout_node<T: TabItem, F: FnMut(&mut Ui, &mut T, &PanelCtx)>(
                 rect.height()
             };
             let avail = (extent - m.splitter).max(0.0);
-            let min_a = a.min_extent(*axis, m.min_size, m.splitter);
-            let min_b = b.min_extent(*axis, m.min_size, m.splitter);
+            let min_a = a.min_extent(*axis, m.min_size);
+            let min_b = b.min_extent(*axis, m.min_size);
             let splitter_id = env.area_id.with(("dock-split", *id));
             // egui вычисляет взаимодействие по геометрии предыдущего кадра.
             // Читаем его до детей, но регистрируем splitter после них:
             // геометрия актуальна уже сейчас, приоритет захвата сохранён.
             if env.cfg.resizable_splits
-                && ui.is_enabled()
-                && ui.input(|i| i.raw.focused && !i.key_pressed(Key::Escape))
-                && ui.ctx().memory(|m| m.is_above_modal_layer(ui.layer_id()))
+                && splits_input_ready(ui)
                 && let Some(resp) = ui.ctx().read_response(splitter_id)
                 && (resp.dragged_by(PointerButton::Primary)
                     || resp.drag_stopped_by(PointerButton::Primary))
@@ -338,15 +431,65 @@ fn layout_node<T: TabItem, F: FnMut(&mut Ui, &mut T, &PanelCtx)>(
                     primary_release(ui.ctx()).or_else(|| ui.input(|i| i.pointer.interact_pos()))
                 && avail > 0.0
             {
-                let along = if horizontal {
-                    p.x - rect.left()
-                } else {
-                    p.y - rect.top()
-                } - m.splitter * 0.5;
+                let axis_pos = |q: Pos2| {
+                    if horizontal {
+                        q.x - rect.left()
+                    } else {
+                        q.y - rect.top()
+                    }
+                };
+                // Начало жеста: доля до него (двойной клик сравнивает итог с
+                // ней) и смещение точки захвата от центра полосы, чтобы
+                // простое нажатие без движения не сдвигало разделитель.
+                if sink
+                    .cache
+                    .split_origin
+                    .is_none_or(|(id, ..)| id != splitter_id)
+                {
+                    let press = ui.input(|i| i.pointer.press_origin()).unwrap_or(p);
+                    let centre =
+                        clamp_ratio(*ratio, avail, min_a, min_b) * avail + m.splitter * 0.5;
+                    sink.cache.split_origin = Some((splitter_id, *ratio, axis_pos(press) - centre));
+                }
+                let grab = sink.cache.split_origin.map_or(0.0, |(.., g)| g);
+                let along = axis_pos(p) - grab - m.splitter * 0.5;
                 let next = clamp_ratio(along / avail, avail, min_a, min_b);
                 if *ratio != next {
                     *ratio = next;
                     sink.cache.split_dirty = true;
+                }
+            }
+            // Двойной клик по разделителю возвращает долю 50 % (с учётом минимумов).
+            if env.cfg.resizable_splits
+                && splits_input_ready(ui)
+                && ui.input(|i| i.pointer.button_double_clicked(PointerButton::Primary))
+                && let Some(p) =
+                    primary_release(ui.ctx()).or_else(|| ui.input(|i| i.pointer.interact_pos()))
+                && env.visible.contains(p)
+                && ui.ctx().layer_id_at(p).is_none_or(|l| l == ui.layer_id())
+            {
+                let current = clamp_ratio(*ratio, avail, min_a, min_b);
+                let (_, shown, _) = split_rects(rect, *axis, current, m.splitter);
+                // Родитель обходится раньше детей и регистрируется поверх них:
+                // в Т-образном стыке жест принадлежит ему (как и drag), ребёнок
+                // уже не сбрасывается.
+                if !sink.double_click_taken && splitter_hit_rect(shown, horizontal, m).contains(p) {
+                    sink.double_click_taken = true;
+                    let next = clamp_ratio(0.5, avail, min_a, min_b);
+                    // Итог сравнивается с долей ДО жеста (включая дрожание
+                    // между кликами), а не с промежуточной: возврат в исходное
+                    // положение не публикуется как изменение.
+                    let origin = sink
+                        .cache
+                        .split_origin
+                        .filter(|&(id, ..)| id == splitter_id)
+                        .map_or(*ratio, |(_, r, _)| r);
+                    *ratio = next;
+                    if (next - origin).abs() > 1e-4 {
+                        sink.ev.layout_changed = true;
+                    } else {
+                        sink.cache.split_dirty = false;
+                    }
                 }
             }
             let r = clamp_ratio(*ratio, avail, min_a, min_b);
@@ -355,12 +498,7 @@ fn layout_node<T: TabItem, F: FnMut(&mut Ui, &mut T, &PanelCtx)>(
             layout_node(ui, b, rb, env, sink);
 
             sink.cache.splitters.push(sr);
-            let grow = ((m.splitter_hit - m.splitter) * 0.5).max(0.0);
-            let hit = if horizontal {
-                sr.expand2(Vec2::new(grow, 0.0))
-            } else {
-                sr.expand2(Vec2::new(0.0, grow))
-            };
+            let hit = splitter_hit_rect(sr, horizontal, m);
             let mut color = env.theme.splitter;
             if env.cfg.resizable_splits && hit.is_positive() {
                 let resp = ui.interact(hit, splitter_id, Sense::drag());
@@ -395,13 +533,13 @@ fn layout_node<T: TabItem, F: FnMut(&mut Ui, &mut T, &PanelCtx)>(
 }
 
 /// Группа: лента вкладок + тело активной панели + меню + отрыв вкладки.
-fn show_group<T: TabItem, F: FnMut(&mut Ui, &mut T, &PanelCtx)>(
+fn show_group<T: TabItem, V: DockViewer<T> + ?Sized>(
     ui: &mut Ui,
     g: &mut Group<T>,
     rect: Rect,
     floating: bool,
     env: &Env<'_>,
-    sink: &mut Sink<'_, F>,
+    sink: &mut Sink<'_, V>,
 ) {
     let gid = g.id;
     let mut gui = ui.new_child(
@@ -483,22 +621,24 @@ fn show_group<T: TabItem, F: FnMut(&mut Ui, &mut T, &PanelCtx)>(
     if ui.input(|i| i.pointer.primary_pressed())
         && let Some(p) = ui.input(|i| i.pointer.interact_pos())
         && rect.contains(p)
+        && (floating || env.visible.contains(p))
         && ui.ctx().layer_id_at(p).is_none_or(|l| l == gui.layer_id())
     {
         sink.ops.push(Op::Focus(gid));
     }
 
-    // Контекстное меню вкладки.
-    if env.cfg.context_menu {
-        context_menu(&gui, g, &resp, floating, env, sink);
-    }
-
-    // Тело активной панели.
     let body = Rect::from_min_max(
         Pos2::new(rect.left(), strip.bottom().clamp(rect.top(), rect.bottom())),
         rect.max,
     );
     let focused = env.focused == Some(gid);
+
+    // Контекстное меню вкладки.
+    if env.cfg.context_menu {
+        context_menu(&gui, g, &resp, floating, body, env, sink);
+    }
+
+    // Тело активной панели.
     if body.is_positive() {
         gui.painter().rect_filled(body, 0.0, env.theme.content_bg);
     }
@@ -520,15 +660,8 @@ fn show_group<T: TabItem, F: FnMut(&mut Ui, &mut T, &PanelCtx)>(
                 .layout(Layout::top_down(Align::Min)),
         );
         cui.set_clip_rect(body.intersect(gui.clip_rect()));
-        let pctx = PanelCtx {
-            panel: pid,
-            group: gid,
-            floating,
-            focused,
-            maximized: env.maximized == Some(gid),
-            rect: body,
-        };
-        (sink.add)(&mut cui, &mut p.value, &pctx);
+        let pctx = panel_ctx(pid, gid, floating, body, env);
+        sink.viewer.ui(&mut cui, &mut p.value, &pctx);
     }
 
     // Полоса фокуса над лентой.
@@ -539,15 +672,28 @@ fn show_group<T: TabItem, F: FnMut(&mut Ui, &mut T, &PanelCtx)>(
     }
 }
 
+/// Контекст панели для вьюера.
+fn panel_ctx(pid: PanelId, gid: GroupId, floating: bool, body: Rect, env: &Env<'_>) -> PanelCtx {
+    PanelCtx {
+        panel: pid,
+        group: gid,
+        floating,
+        focused: env.focused == Some(gid),
+        maximized: env.maximized == Some(gid),
+        rect: body,
+    }
+}
+
 /// Контекстное меню вкладки (своя `Popup`, чтобы пункты видели флаги
 /// панели без копирования).
-fn context_menu<T: TabItem, F>(
+fn context_menu<T: TabItem, V: DockViewer<T> + ?Sized>(
     gui: &Ui,
     g: &mut Group<T>,
     resp: &egui_tabs::TabResponse,
     floating: bool,
+    body: Rect,
     env: &Env<'_>,
-    sink: &mut Sink<'_, F>,
+    sink: &mut Sink<'_, V>,
 ) {
     let ctx = gui.ctx();
     let popup_id = env.area_id.with(("dock-menu", g.id.0));
@@ -564,12 +710,14 @@ fn context_menu<T: TabItem, F>(
         Popup::close_id(ctx, popup_id);
         return;
     };
-    let Some(p) = g.tabs.get(tab) else {
+    let gid = g.id;
+    let Some(p) = g.tabs.get_mut(tab) else {
         return;
     };
     let pid = p.id();
     let (can_float, can_dock, can_close) = (p.can_float(), p.can_dock(), p.can_close());
-    let is_max = env.maximized == Some(g.id);
+    let pctx = panel_ctx(pid, gid, floating, body, env);
+    let is_max = env.maximized == Some(gid);
     let labels = &env.cfg.labels;
     let shown = Popup::new(
         popup_id,
@@ -582,7 +730,23 @@ fn context_menu<T: TabItem, F>(
     .style(menu_style)
     .open_memory(requested.map(|_| SetOpenCommand::Bool(true)))
     .show(|ui| {
-        let mut cmd = None;
+        // Свои пункты вьюера — перед встроенными; разделитель только если
+        // вьюер что-то добавил.
+        let before = ui.min_rect();
+        let viewer_action = sink.viewer.context_menu(ui, &mut p.value, &pctx);
+        if ui.min_rect() != before {
+            ui.separator();
+        }
+        let mut cmd = viewer_action.and_then(|a| match a {
+            TabMenuAction::Float => {
+                (env.docking && can_dock && can_float && !floating).then_some(MenuCmd::Float)
+            }
+            TabMenuAction::DockBack => {
+                (env.docking && can_dock && floating).then_some(MenuCmd::DockBack)
+            }
+            TabMenuAction::ToggleMaximize => (!floating).then_some(MenuCmd::ToggleMax),
+            TabMenuAction::Close => can_close.then_some(MenuCmd::Close),
+        });
         if env.docking && can_dock {
             if floating {
                 if ui.button(labels.dock.as_str()).clicked() {
@@ -605,7 +769,8 @@ fn context_menu<T: TabItem, F>(
         if can_close && ui.button(labels.close.as_str()).clicked() {
             cmd = Some(MenuCmd::Close);
         }
-        if cmd.is_some() {
+        // Запрос вьюера закрывает меню, даже если действие недоступно.
+        if cmd.is_some() || viewer_action.is_some() {
             ui.close();
         }
         cmd
@@ -615,7 +780,7 @@ fn context_menu<T: TabItem, F>(
         Some(r) => match r.inner {
             Some(MenuCmd::Float) => sink.ops.push(Op::Float(pid)),
             Some(MenuCmd::DockBack) => sink.ops.push(Op::DockBack(pid)),
-            Some(MenuCmd::ToggleMax) => sink.ops.push(Op::ToggleMax(g.id)),
+            Some(MenuCmd::ToggleMax) => sink.ops.push(Op::ToggleMax(gid)),
             Some(MenuCmd::Close) => {
                 if env.cfg.defer_close {
                     sink.ev.push(DockEvent::CloseRequested(pid));
@@ -629,11 +794,11 @@ fn context_menu<T: TabItem, F>(
 }
 
 /// Плавающее окно с группой.
-fn show_floating<T: TabItem, F: FnMut(&mut Ui, &mut T, &PanelCtx)>(
+fn show_floating<T: TabItem, V: DockViewer<T> + ?Sized>(
     ui: &Ui,
     f: &mut crate::state::Floating<T>,
     env: &Env<'_>,
-    sink: &mut Sink<'_, F>,
+    sink: &mut Sink<'_, V>,
     dragging: bool,
 ) {
     let ctx = ui.ctx().clone();
@@ -653,17 +818,22 @@ fn show_floating<T: TabItem, F: FnMut(&mut Ui, &mut T, &PanelCtx)>(
     if std::mem::take(&mut f.pending_front) {
         WindowPanel::bring_to_front(&ctx, wid);
     }
-    let title = f
+    // Заголовок копируется в буфер окна только при смене: без выделения
+    // строки на каждом кадре.
+    let active_title = f
         .group
         .tabs
         .active()
         .and_then(|t| f.group.tabs.get(t))
-        .map(|p| p.value.title().to_owned())
-        .unwrap_or_default();
+        .map_or("", |p| p.value.title());
+    if f.title != active_title {
+        f.title.clear();
+        f.title.push_str(active_title);
+    }
     let closable = f.group.tabs.iter().all(|(_, p)| p.can_close());
     let mut open = true;
     let mut w = WindowPanel::new(wid)
-        .title(title)
+        .title(f.title.as_str())
         .theme(&env.theme.window)
         .default_pos(f.pos)
         .default_size(f.size)
@@ -757,11 +927,12 @@ fn hover_target<T: TabItem>(
         front
     });
     let top = ctx.layer_id_at(p);
-    let source_layer = cache
-        .windows
-        .iter()
-        .find(|&&(gid, _, _)| gid == op.source)
-        .map(|&(_, _, layer)| layer);
+    let source_layer = source_window_layer(cache, op.source);
+    // Одиночная вкладка над телом своего же окна: под ней цели нет (окно за
+    // курсором не едет). Целое окно, наоборот, пропускает hit-test насквозь.
+    if over_own_window(ctx, cache, op, p) {
+        return None;
+    }
     if let Some((gid, r, layer)) = floating {
         if top.is_none_or(|top| top == layer || Some(top) == source_layer) {
             return Some((DockTarget::Group(gid, DropZone::Center), r));
@@ -771,29 +942,30 @@ fn hover_target<T: TabItem>(
     if top.is_some_and(|top| top != env.area_layer && Some(top) != source_layer) {
         return None;
     }
+    // Цели живут только в видимой части области (за clip-ом их не видно).
+    let visible = env.visible;
+    if !visible.is_positive() {
+        return None;
+    }
     if state.root.is_none() {
-        return cache
-            .area
+        return visible
             .contains(p)
-            .then_some((DockTarget::Root(DropZone::Center), cache.area));
+            .then_some((DockTarget::Root(DropZone::Center), visible));
     }
     // Кнопки у краёв всей области (при развёрнутой группе — нет).
     if env.maximized.is_none() {
-        for (z, r) in targets::edge_buttons(cache.area, env.m.target) {
+        for (z, r) in targets::edge_buttons(visible, env.m.target) {
             if r.contains(p) {
-                return Some((DockTarget::Root(z), z.part_of(cache.area, env.m.edge_frac)));
+                return Some((DockTarget::Root(z), z.part_of(visible, env.m.edge_frac)));
             }
         }
     }
-    let gh = cache
-        .groups
-        .iter()
-        .find(|g| !g.floating && g.rect.contains(p))?;
+    let (gh, grect) = group_hit_at(cache, visible, p)?;
     let own = gh.id == op.source;
     if own && (whole || src_len <= 1) {
         return None;
     }
-    for (z, r) in targets::compass(gh.rect, env.m.target) {
+    for (z, r) in targets::compass(grect, env.m.target) {
         if r.contains(p) {
             if own && z == DropZone::Center {
                 return None;
@@ -805,11 +977,37 @@ fn hover_target<T: TabItem>(
             };
             return Some((
                 DockTarget::Group(gh.id, zone),
-                zone.part_of(gh.rect, env.m.group_frac),
+                zone.part_of(grect, env.m.group_frac),
             ));
         }
     }
-    (!own && gh.strip.contains(p)).then_some((DockTarget::Group(gh.id, DropZone::Center), gh.rect))
+    (!own && gh.strip.intersect(visible).contains(p))
+        .then_some((DockTarget::Group(gh.id, DropZone::Center), grect))
+}
+
+/// Слой окна-источника (если источник плавающий).
+fn source_window_layer(cache: &FrameCache, source: GroupId) -> Option<LayerId> {
+    cache
+        .windows
+        .iter()
+        .find(|&&(gid, _, _)| gid == source)
+        .map(|&(_, _, layer)| layer)
+}
+
+/// Одиночная вкладка над телом своего окна: цели под окном скрыты, их нельзя
+/// ни выбрать, ни рисовать (`hover_target` и отрисовка используют это условие).
+fn over_own_window(ctx: &egui::Context, cache: &FrameCache, op: DragOp, p: Pos2) -> bool {
+    let layer = source_window_layer(cache, op.source);
+    op.panel.is_some() && layer.is_some() && ctx.layer_id_at(p) == layer
+}
+
+/// Докнутая (не плавающая) группа под `p` и её видимая часть: цели группы
+/// строятся по ней, а не по полному прямоугольнику.
+fn group_hit_at(cache: &FrameCache, visible: Rect, p: Pos2) -> Option<(&GroupHit, Rect)> {
+    cache.groups.iter().find_map(|g| {
+        let shown = g.rect.intersect(visible);
+        (!g.floating && shown.contains(p)).then_some((g, shown))
+    })
 }
 
 /// Перетаскивание по целям: превью, кнопки, сброс при отпускании.
@@ -836,19 +1034,8 @@ fn handle_drag<T: TabItem>(
     let release = primary_release(&ctx);
     // egui 0.36 завершает drag при release любой кнопки. Восстанавливаем
     // только доказанного прежнего владельца, пока Primary ещё зажата.
-    if let Some(owner) = op.owner
-        && release.is_none()
-        && ctx.dragged_id().is_none()
-        && ctx.drag_stopped_id() == Some(owner)
-        && ctx.input(|i| {
-            i.pointer.primary_down()
-                && i.events.iter().any(|event| {
-                    matches!(event, egui::Event::PointerButton { button, pressed: false, .. }
-                if *button != PointerButton::Primary)
-                })
-        })
-    {
-        ctx.set_dragged_id(owner);
+    if let Some(owner) = op.owner {
+        restore_owner_after_secondary_release(&ctx, owner, release);
     }
     let owner_alive = op.owner.is_none_or(|owner| {
         ctx.dragged_id() == Some(owner)
@@ -958,24 +1145,23 @@ fn handle_drag<T: TabItem>(
         );
     }
     let hovered = target.map(|(t, _)| t);
+    // Цели под своим окном скрыты: не рисуем то, что нельзя выбрать.
+    if over_own_window(&ctx, &state.cache, op, p) {
+        return;
+    }
     // Кнопки у краёв области.
     if state.root.is_some() && env.maximized.is_none() {
-        for (z, r) in targets::edge_buttons(state.cache.area, env.m.target) {
+        for (z, r) in targets::edge_buttons(env.visible, env.m.target) {
             paint_target(&painter, r, z, hovered == Some(DockTarget::Root(z)), t);
         }
     }
     // Компас над группой под курсором.
     let whole = op.panel.is_none();
     let src_len = state.group(op.source).map_or(0, |g| g.tabs.len());
-    if let Some(gh) = state
-        .cache
-        .groups
-        .iter()
-        .find(|g| !g.floating && g.rect.contains(p))
-    {
+    if let Some((gh, grect)) = group_hit_at(&state.cache, env.visible, p) {
         let own = gh.id == op.source;
         if !(own && (whole || src_len <= 1)) {
-            for (z, r) in targets::compass(gh.rect, env.m.target) {
+            for (z, r) in targets::compass(grect, env.m.target) {
                 if (own && z == DropZone::Center)
                     || (env.maximized.is_some() && z != DropZone::Center)
                 {

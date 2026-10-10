@@ -5,7 +5,8 @@
 
 use eframe::egui;
 use egui_dock_lite::{
-    DockConfig, DockLayout, DockPanel, DockState, DockTheme, DropZone, PanelId, dock_area,
+    DockConfig, DockLayout, DockPanel, DockState, DockTheme, DockViewer, DropZone, PanelCtx,
+    PanelId, TabMenuAction, dock_area_with,
 };
 use egui_tabs::{Badge, TabItem, TabStatus};
 
@@ -46,6 +47,51 @@ impl TabItem for View {
     }
 }
 
+/// Тело панелей и свои пункты контекстного меню вкладки.
+struct DemoViewer;
+
+impl DockViewer<View> for DemoViewer {
+    fn ui(&mut self, ui: &mut egui::Ui, v: &mut View, ctx: &PanelCtx) {
+        egui::Frame::new().inner_margin(8).show(ui, |ui| {
+            ui.heading(&v.title);
+            ui.label(format!(
+                "группа {} · {}{}",
+                ctx.group.get(),
+                if ctx.floating { "окно" } else { "док" },
+                if ctx.focused { " · фокус" } else { "" }
+            ));
+            if ui.button("Клик").clicked() {
+                v.clicks += 1;
+            }
+            ui.text_edit_singleline(&mut v.text);
+        });
+    }
+
+    fn context_menu(
+        &mut self,
+        ui: &mut egui::Ui,
+        v: &mut View,
+        _ctx: &PanelCtx,
+    ) -> Option<TabMenuAction> {
+        // Свой пункт: сбросить счётчик и текст панели.
+        if ui
+            .add_enabled(
+                v.clicks > 0 || !v.text.is_empty(),
+                egui::Button::new("Сбросить панель"),
+            )
+            .clicked()
+        {
+            v.clicks = 0;
+            v.text.clear();
+            ui.close();
+        }
+        // Второй: запросить встроенное «Закрыть» (учитывает closable).
+        ui.button("Закрыть (через вьюер)")
+            .clicked()
+            .then_some(TabMenuAction::Close)
+    }
+}
+
 /// Все панели демо: id → данные.
 const PANELS: [(&str, &str, &str); 7] = [
     ("timeline", "Timeline", "⏱"),
@@ -79,8 +125,10 @@ fn initial() -> DockState<View> {
     let right = dock
         .split(main, DropZone::Right, 0.3, [p("stats"), p("memory")])
         .expect("сплит");
-    dock.split(main, DropZone::Bottom, 0.3, [p("messages")]);
-    dock.split(right, DropZone::Bottom, 0.4, [p("info"), p("params")]);
+    dock.split(main, DropZone::Bottom, 0.3, [p("messages")])
+        .expect("сплит");
+    dock.split(right, DropZone::Bottom, 0.4, [p("info"), p("params")])
+        .expect("сплит");
     dock
 }
 
@@ -147,27 +195,13 @@ impl eframe::App for App {
                 } else {
                     DockTheme::light()
                 };
-                let events = dock_area(
+                let events = dock_area_with(
                     ui,
                     "demo-dock",
                     &mut self.dock,
                     &self.config,
                     &theme,
-                    |ui, v, ctx| {
-                        egui::Frame::new().inner_margin(8).show(ui, |ui| {
-                            ui.heading(&v.title);
-                            ui.label(format!(
-                                "группа {} · {}{}",
-                                ctx.group.get(),
-                                if ctx.floating { "окно" } else { "док" },
-                                if ctx.focused { " · фокус" } else { "" }
-                            ));
-                            if ui.button("Клик").clicked() {
-                                v.clicks += 1;
-                            }
-                            ui.text_edit_singleline(&mut v.text);
-                        });
-                    },
+                    &mut DemoViewer,
                 );
                 for e in events.events() {
                     self.log.push(format!("{e:?}"));

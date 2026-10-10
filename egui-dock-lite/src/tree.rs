@@ -121,6 +121,19 @@ impl<T: TabItem> Node<T> {
         let limits = crate::LayoutLimits::default();
         depth < limits.max_depth && nodes.saturating_add(2) <= limits.max_nodes
     }
+    /// Число панелей во всех листьях.
+    pub fn panel_count(&self) -> usize {
+        match self {
+            Self::Leaf(g) => g.tabs.len(),
+            Self::Split { a, b, .. } => a.panel_count() + b.panel_count(),
+        }
+    }
+
+    /// Ленивый обход групп слева направо / сверху вниз.
+    pub fn group_iter(&self) -> GroupIter<'_, T> {
+        GroupIter { stack: vec![self] }
+    }
+
     /// Группы слева направо / сверху вниз.
     pub fn groups<'a>(&'a self, out: &mut Vec<&'a Group<T>>) {
         match self {
@@ -169,8 +182,7 @@ impl<T: TabItem> Node<T> {
     }
 
     /// Минимальная протяжённость узла по оси `axis`.
-    pub fn min_extent(&self, axis: SplitAxis, min: Vec2, splitter: f32) -> f32 {
-        let _ = splitter;
+    pub fn min_extent(&self, axis: SplitAxis, min: Vec2) -> f32 {
         match self {
             Self::Leaf(_) => match axis {
                 SplitAxis::Horizontal => min.x,
@@ -201,6 +213,27 @@ impl<T: TabItem> Node<T> {
                     SplitAxis::Vertical => Vec2::new(a.x.max(b.x), a.y + b.y + splitter),
                 };
                 *min_size
+            }
+        }
+    }
+}
+
+/// Ленивый обход групп дерева ([`Node::group_iter`]).
+pub(crate) struct GroupIter<'a, T: TabItem> {
+    stack: Vec<&'a Node<T>>,
+}
+
+impl<'a, T: TabItem> Iterator for GroupIter<'a, T> {
+    type Item = &'a Group<T>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            match self.stack.pop()? {
+                Node::Leaf(g) => return Some(g),
+                Node::Split { a, b, .. } => {
+                    self.stack.push(b);
+                    self.stack.push(a);
+                }
             }
         }
     }

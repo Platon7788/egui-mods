@@ -485,6 +485,16 @@ impl<T: TabItem> TabControl<T> {
         self.focus_pending = true;
     }
 
+    /// `Id` интерактивной области ленты, под которым она держит клавиатурный
+    /// фокус (`ctx.memory(|m| m.has_focus(id))`). `None`, пока лента ни разу
+    /// не показывалась. Контейнеры (док) по нему узнают, какая лента в
+    /// фокусе, ещё до показа и назначают ей клавиши через
+    /// [`Self::show_with_shortcut_owner`].
+    #[must_use]
+    pub fn strip_id(&self) -> Option<Id> {
+        (self.base_id != Id::NULL).then(|| self.base_id.with("strip"))
+    }
+
     /// Прокрутить ленту так, чтобы вкладка была видна целиком (плавно, на
     /// ближайших кадрах). Для прикреплённых — no-op.
     pub fn scroll_to(&mut self, id: TabId) {

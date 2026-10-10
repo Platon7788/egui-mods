@@ -1900,3 +1900,20 @@ fn segmented_click_activates_and_accesskit_marks_selected_tab() {
             .any(|(_, n)| n.role() == egui::accesskit::Role::TabList)
     );
 }
+
+#[test]
+fn strip_id_tracks_keyboard_focus_of_the_strip() {
+    let (mut tabs, _) = seg_tabs(&["a", "b"]);
+    assert_eq!(tabs.strip_id(), None, "до первого показа id неизвестен");
+    let rig = warm_rig(Vec2::new(400.0, 60.0));
+    let _ = frame(&rig, &mut tabs);
+    let id = tabs.strip_id().expect("id после показа");
+    assert!(!rig.ctx().memory(|m| m.has_focus(id)));
+    tabs.request_focus();
+    let _ = frame(&rig, &mut tabs);
+    let _ = frame(&rig, &mut tabs);
+    assert!(
+        rig.ctx().memory(|m| m.has_focus(id)),
+        "id совпадает с фокусом"
+    );
+}
