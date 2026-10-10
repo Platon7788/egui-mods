@@ -11,7 +11,7 @@ use crate::types::PanelCtx;
 /// Запрос подчиняется тем же правилам, что и встроенные пункты: «в окно» и
 /// «в док» требуют [`crate::DockConfig::docking_enabled`] и разрешения
 /// панели, «развернуть» недоступно плавающей группе, «закрыть» — панели с
-/// `closable(false)`. Недоступное действие молча игнорируется.
+/// `allow_close(false)`. Недоступное действие молча игнорируется.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum TabMenuAction {

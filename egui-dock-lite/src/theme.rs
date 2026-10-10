@@ -10,6 +10,10 @@ use egui_window::WindowTheme;
 /// Пресеты — [`Self::dark`] (он же `Default`) и [`Self::light`]; маппинг
 /// палитры тем workspace — мост `egui_theme_kit::widgets::dock_theme`
 /// (фича `dock`).
+///
+/// Поля публичны: меняйте нужные через `..DockTheme::dark()`. Структура не
+/// `#[non_exhaustive]` ради этой идиомы — новые цвета будут добавляться
+/// **только** с значением по умолчанию, равным прежнему внешнему виду.
 #[derive(Clone, Debug)]
 pub struct DockTheme {
     /// Фон области дока (виден в пустом доке и в зазорах).

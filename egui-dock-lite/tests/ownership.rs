@@ -5,8 +5,8 @@ use std::{cell::RefCell, collections::HashSet, rc::Rc};
 
 use egui::{Pos2, Rect, Vec2};
 use egui_dock_lite::{
-    DockEvent, DockLayout, DockPanel, DockState, DockTarget, DropZone, GroupId, LayoutError,
-    LayoutLimits, PanelId,
+    DockError, DockEvent, DockLayout, DockPanel, DockState, DockTarget, DropZone, GroupId,
+    LayoutError, LayoutLimits, PanelId,
 };
 use egui_tabs::TabItem;
 
@@ -91,10 +91,10 @@ fn rejected_apply_layout_drops_nothing() {
             )),
         });
     }
-    assert_eq!(d.try_apply_layout(&deep), Err(LayoutError::DepthLimit));
-    d.apply_layout(&deep);
+    assert_eq!(d.apply_layout(&deep), Err(LayoutError::DepthLimit));
+    assert!(d.apply_layout(&deep).is_err());
     assert_eq!(
-        d.try_apply_layout_with(&before, LayoutLimits::default().max_panels(1)),
+        d.apply_layout_with(&before, LayoutLimits::default().max_panels(1)),
         Err(LayoutError::PanelLimit)
     );
     assert_eq!(d.layout(), before);
@@ -106,43 +106,53 @@ fn apply_layout_reorder_keeps_every_owner() {
     let log = Log::default();
     let (mut d, ..) = dock(&log);
     let saved = d.layout();
-    assert!(d.move_panel(pid("b1"), DockTarget::Root(DropZone::Top)));
-    assert!(d.float_panel(
-        pid("a2"),
-        Rect::from_min_size(Pos2::ZERO, Vec2::splat(120.0))
-    ));
+    assert!(
+        d.move_panel(pid("b1"), DockTarget::Root(DropZone::Top))
+            .is_ok()
+    );
+    assert!(
+        d.float_panel(
+            pid("a2"),
+            Rect::from_min_size(Pos2::ZERO, Vec2::splat(120.0))
+        )
+        .is_ok()
+    );
     let first = d.root_group().unwrap();
-    assert!(d.move_panel(pid("a1"), DockTarget::Group(first, DropZone::Bottom)));
-    d.apply_layout(&saved);
+    assert!(
+        d.move_panel(pid("a1"), DockTarget::Group(first, DropZone::Bottom))
+            .is_ok()
+    );
+    d.apply_layout(&saved).unwrap();
     assert_eq!(d.layout(), saved);
     assert_intact(&d, &log);
     // Панели вне снимка не теряются: уходят в первую группу.
     let mut partial = DockLayout::default();
     partial.root = saved.root.clone();
     partial.floating.clear();
-    d.apply_layout(&partial);
+    d.apply_layout(&partial).unwrap();
     assert_intact(&d, &log);
 }
 
 #[test]
-fn rejected_try_split_hands_panels_back_without_dropping() {
+fn rejected_split_hands_panels_back_without_dropping() {
     let log = Log::default();
     let (mut d, a, ..) = dock(&log);
-    // Center — не сплит; неизвестная группа; пустой набор.
+    // Center — не сплит.
     let back = d
-        .try_split(
+        .split(
             a,
             DropZone::Center,
             0.5,
             [panel(&log, "x1"), panel(&log, "x2")],
         )
         .unwrap_err();
-    assert_eq!(back.len(), 2);
+    assert_eq!(back.error(), DockError::InvalidTarget);
+    assert_eq!(back.panels().len(), 2);
     assert!(
         log.borrow().is_empty(),
         "владельцы возвращены, не уничтожены"
     );
-    let order: Vec<_> = back.iter().map(DockPanel::id).collect();
+    let order: Vec<_> = back.panels().iter().map(DockPanel::id).collect();
     assert_eq!(order, vec![pid("x1"), pid("x2")], "порядок сохранён");
     drop(back);
     assert_eq!(
@@ -152,13 +162,46 @@ fn rejected_try_split_hands_panels_back_without_dropping() {
     );
     log.borrow_mut().clear();
     // Плавающая группа сплита не имеет.
-    let f = d.floating_groups()[0];
+    let f = d.floating_groups().next().unwrap();
     let back = d
-        .try_split(f, DropZone::Right, 0.5, [panel(&log, "y1")])
+        .split(f, DropZone::Right, 0.5, [panel(&log, "y1")])
         .unwrap_err();
-    assert_eq!(back.len(), 1);
+    assert_eq!(back.error(), DockError::NotDocked(f));
+    assert_eq!(back.panels().len(), 1);
     assert!(log.borrow().is_empty());
     drop(back);
+    log.borrow_mut().clear();
+    // Пустой набор: терять нечего, но причина точная.
+    let back = d
+        .split(a, DropZone::Right, 0.5, Vec::<DockPanel<Counted>>::new())
+        .unwrap_err();
+    assert_eq!(back.error(), DockError::EmptyPanels);
+    assert!(back.into_panels().is_empty());
+    assert_intact(&d, &log);
+}
+
+#[test]
+fn rejected_add_to_group_hands_the_panel_back() {
+    let log = Log::default();
+    let (mut d, ..) = dock(&log);
+    let ghost = {
+        let a = d.root_group().unwrap();
+        let g = d
+            .split(a, DropZone::Bottom, 0.5, [panel(&log, "g1")])
+            .unwrap();
+        drop(d.remove_panel(pid("g1")));
+        g
+    };
+    log.borrow_mut().clear();
+    let back = d.add_to_group(ghost, panel(&log, "z1")).unwrap_err();
+    assert_eq!(back.error(), DockError::UnknownGroup(ghost));
+    assert!(log.borrow().is_empty(), "панель не уничтожена");
+    let panels = back.into_panels();
+    assert_eq!(panels.len(), 1);
+    assert_eq!(panels[0].id(), pid("z1"));
+    assert!(!d.contains(pid("z1")));
+    drop(panels);
+    assert_eq!(*log.borrow(), vec!["z1"]);
     log.borrow_mut().clear();
     assert_intact(&d, &log);
 }
@@ -167,20 +210,35 @@ fn rejected_try_split_hands_panels_back_without_dropping() {
 fn programmatic_moves_never_drop_panels() {
     let log = Log::default();
     let (mut d, _, b, f) = dock(&log);
-    assert!(d.move_panel(pid("a1"), DockTarget::Group(b, DropZone::Center)));
-    assert!(d.move_panel(pid("a2"), DockTarget::Group(b, DropZone::Bottom)));
-    assert!(d.move_panel(pid("b1"), DockTarget::Root(DropZone::Left)));
-    assert!(d.float_panel(
-        pid("a1"),
-        Rect::from_min_size(Pos2::ZERO, Vec2::splat(150.0))
-    ));
-    assert!(d.dock_panel_back(pid("a1")));
+    assert!(
+        d.move_panel(pid("a1"), DockTarget::Group(b, DropZone::Center))
+            .is_ok()
+    );
+    assert!(
+        d.move_panel(pid("a2"), DockTarget::Group(b, DropZone::Bottom))
+            .is_ok()
+    );
+    assert!(
+        d.move_panel(pid("b1"), DockTarget::Root(DropZone::Left))
+            .is_ok()
+    );
+    assert!(
+        d.float_panel(
+            pid("a1"),
+            Rect::from_min_size(Pos2::ZERO, Vec2::splat(150.0))
+        )
+        .is_ok()
+    );
+    assert!(d.dock_panel_back(pid("a1")).is_ok());
     let fl = d.group_of(pid("f1")).unwrap();
     assert_eq!(fl, f);
-    assert!(d.dock_floating(f, DockTarget::Root(DropZone::Right)));
-    assert!(d.set_active(pid("a2")));
-    assert!(d.set_maximized(d.root_group()));
-    assert!(d.set_maximized(None));
+    assert!(
+        d.dock_floating(f, DockTarget::Root(DropZone::Right))
+            .is_ok()
+    );
+    assert!(d.set_active(pid("a2")).is_ok());
+    assert!(d.set_maximized(d.root_group()).is_ok());
+    assert!(d.set_maximized(None).is_ok());
     assert_intact(&d, &log);
     // Перенос в несуществующую цель падает назад в док, не теряя панель.
     // Группа существовала и исчезла вместе с последней панелью: её id мёртв
@@ -191,10 +249,13 @@ fn programmatic_moves_never_drop_panels() {
         .unwrap();
     drop(d.remove_panel(pid("g1")));
     log.borrow_mut().clear();
-    assert!(d.group_panels(ghost).is_empty(), "группы больше нет");
+    assert!(d.group_panels(ghost).next().is_none(), "группы больше нет");
     let before = d.layout();
     for zone in [DropZone::Center, DropZone::Left] {
-        assert!(!d.move_panel(pid("b1"), DockTarget::Group(ghost, zone)));
+        assert!(
+            d.move_panel(pid("b1"), DockTarget::Group(ghost, zone))
+                .is_err()
+        );
     }
     assert_eq!(d.layout(), before, "отказ ничего не меняет");
     assert_intact(&d, &log);
@@ -218,7 +279,7 @@ fn only_explicitly_removed_panel_is_dropped() {
     drop(d.remove_panel(pid("f1")));
     drop(d.remove_panel(pid("f2")));
     assert_eq!(*log.borrow(), vec!["f1", "f2"]);
-    assert!(d.floating_groups().is_empty());
+    assert!(d.floating_groups().next().is_none());
     for n in ["a1", "a2"] {
         assert!(d.contains(pid(n)));
     }
@@ -231,23 +292,18 @@ fn factory_with_wrong_id_drops_only_its_own_output() {
     let layout = d.layout();
     drop(d);
     log.borrow_mut().clear();
-    // Строгий вариант: ошибка, ничего живого не остаётся, дубликатов нет.
-    let r = DockState::try_from_layout(&layout, |_| Some(panel(&log, "x")));
-    assert!(matches!(r, Err(LayoutError::FactoryIdMismatch { .. })));
-    assert_eq!(*log.borrow(), vec!["x"], "только панель фабрики");
-    log.borrow_mut().clear();
-    // Устаревший вариант пропускает чужие панели.
-    let d = DockState::from_layout(&layout, |_| Some(panel(&log, "x")));
-    assert_eq!(d.panel_count(), 0);
-    assert_eq!(
-        log.borrow().len(),
-        ALL.len(),
-        "каждая чужая уничтожена один раз"
-    );
+    // Ошибка целиком: панель фабрики возвращена в `RestoreError`, а не
+    // уничтожена; в доке ничего живого не остаётся, дубликатов нет.
+    let r = DockState::from_layout(&layout, |_| Some(panel(&log, "x")));
+    let e = r.err().expect("ожидалась ошибка");
+    assert!(matches!(e.error(), LayoutError::FactoryIdMismatch { .. }));
+    assert!(log.borrow().is_empty(), "владелец возвращён, не уничтожен");
+    assert_eq!(e.into_panels().len(), 1);
+    assert_eq!(*log.borrow(), vec!["x"], "ушла только по нашему drop");
     log.borrow_mut().clear();
     // Честная фабрика: ничего не уничтожено.
     let names: Vec<&'static str> = ALL.to_vec();
-    let d = DockState::try_from_layout(&layout, |id| {
+    let d = DockState::from_layout(&layout, |id| {
         names.iter().find(|n| pid(n) == id).map(|n| panel(&log, n))
     })
     .unwrap();
@@ -316,7 +372,7 @@ fn mismatch_on_third_call_returns_every_made_panel_without_dropping() {
     drop(d);
     log.borrow_mut().clear();
     // Третий запрос (b1) получает чужую "x".
-    let err = DockState::try_from_layout_with(
+    let err = DockState::from_layout_with(
         &layout,
         LayoutLimits::default(),
         lying_factory(&log, 3, "x"),
@@ -350,7 +406,7 @@ fn duplicate_returned_id_is_rejected_and_nothing_dropped() {
     drop(d);
     log.borrow_mut().clear();
     // На запрос b1 фабрика возвращает вторую "a1": дубликат живого id.
-    let err = DockState::try_from_layout_with(
+    let err = DockState::from_layout_with(
         &layout,
         LayoutLimits::default(),
         lying_factory(&log, 3, "a1"),
@@ -372,38 +428,30 @@ fn budget_error_calls_no_factory_and_returns_no_panels() {
     let (d, ..) = dock(&log);
     let layout = d.layout();
     let mut calls = 0;
-    let err = DockState::<Counted>::try_from_layout_with(
-        &layout,
-        LayoutLimits::new(128, 4096, 1),
-        |_| {
+    let err =
+        DockState::<Counted>::from_layout_with(&layout, LayoutLimits::new(128, 4096, 1), |_| {
             calls += 1;
             None
-        },
-    )
-    .map(|_| ())
-    .unwrap_err();
+        })
+        .map(|_| ())
+        .unwrap_err();
     assert_eq!(calls, 0);
     assert_eq!(err.error(), LayoutError::PanelLimit);
     assert!(err.panels().is_empty());
 }
 
 #[test]
-fn legacy_from_layout_keeps_valid_panels_and_drops_only_the_mismatched() {
+fn from_layout_mismatch_hands_back_every_made_panel_and_drops_none() {
     let log = Log::default();
     let (d, ..) = dock(&log);
     let layout = d.layout();
     drop(d);
     log.borrow_mut().clear();
-    let d = DockState::from_layout(&layout, lying_factory(&log, 3, "x"));
-    assert_eq!(*log.borrow(), vec!["x"], "уничтожается только чужая");
-    assert_eq!(d.panel_count(), ALL.len() - 1);
-    assert!(!d.contains(pid("b1")) && !d.contains(pid("x")));
-    for n in ["a1", "a2", "f1", "f2"] {
-        assert!(d.contains(pid(n)), "{n}");
-    }
-    log.borrow_mut().clear();
-    // try_from_layout (без возврата панелей) уничтожает созданные панели.
-    let r = DockState::try_from_layout(&layout, lying_factory(&log, 3, "x"));
-    assert!(matches!(r, Err(LayoutError::FactoryIdMismatch { .. })));
-    assert_eq!(log.borrow().len(), 3);
+    let err = DockState::from_layout(&layout, lying_factory(&log, 3, "x"))
+        .err()
+        .expect("ожидалась ошибка");
+    assert!(matches!(err.error(), LayoutError::FactoryIdMismatch { .. }));
+    assert!(log.borrow().is_empty(), "ни одна панель не уничтожена");
+    assert_eq!(err.into_panels().len(), 3);
+    assert_eq!(log.borrow().len(), 3, "уничтожены лишь по нашему drop");
 }

@@ -111,7 +111,7 @@ fn make(id: PanelId) -> Option<DockPanel<View>> {
             let p = DockPanel::new(*k, View::new(t, i));
             // «Info» закреплена: не переносится и не закрывается.
             if *k == "info" {
-                p.allow_docking(false).closable(false)
+                p.allow_dock(false).allow_close(false)
             } else {
                 p
             }
@@ -152,6 +152,8 @@ impl eframe::App for App {
             ui.horizontal(|ui| {
                 ui.checkbox(&mut self.config.docking_enabled, "Докинг");
                 ui.checkbox(&mut self.config.resizable_splits, "Ресайз сплитов");
+                // Опция доступности: Tab на разделитель, стрелки, Home / End.
+                ui.checkbox(&mut self.config.keyboard_splitters, "Сплиты с клавиатуры");
                 ui.checkbox(&mut self.dark, "Тёмная тема");
                 ui.separator();
                 if ui.button("Сохранить раскладку").clicked() {
@@ -162,7 +164,10 @@ impl eframe::App for App {
                     .clicked()
                     && let Some(l) = &self.saved
                 {
-                    self.dock.apply_layout(l);
+                    // Ошибка (версия / бюджет) оставляет док нетронутым.
+                    if let Err(e) = self.dock.apply_layout(l) {
+                        self.log.push(format!("раскладка отклонена: {e}"));
+                    }
                 }
                 if ui.button("Сброс").clicked() {
                     self.dock = initial();

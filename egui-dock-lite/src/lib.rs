@@ -10,20 +10,24 @@
 //! - **Докинг выключен по умолчанию** ([`DockConfig::docking_enabled`]):
 //!   без флага док — фиксированная раскладка (сплиты + вкладки,
 //!   перестановка внутри ленты, закрытие, ресайз разделителей). Панель
-//!   может запретить докинг себе ([`DockPanel::allow_docking`],
-//!   [`DockPanel::allow_float`], [`DockPanel::closable`]).
+//!   может запретить докинг себе ([`DockPanel::allow_dock`],
+//!   [`DockPanel::allow_float`], [`DockPanel::allow_close`]).
 //! - **Операции** (с флагом): перетащить вкладку в другую группу; сплит
 //!   сбросом на «компас» группы (лево/право/верх/низ/центр) или на кнопки у
 //!   краёв области — с превью места; вынос в окно (утащить мимо целей или
 //!   пункт меню); возврат окна в док (перетащить окно за заголовок на цель
 //!   или «вернуть в док»); закрытие; ресайз разделителей с минимальными
 //!   размерами; разворот группы (двойной клик по вкладке / меню).
-//! - **Раскладка** — снимок [`DockLayout`] со стабильными [`PanelId`]
-//!   (фича `serde`); восстановление с явными ошибками и бюджетом —
-//!   [`DockState::try_from_layout_with`] / [`DockState::try_apply_layout_with`].
+//! - **Раскладка** — снимок [`DockLayout`] со стабильными [`PanelId`] и
+//!   версией формата (фича `serde`; в снимке и свёрнутость окон, «дом» для
+//!   «вернуть в док», порядок слоёв); восстановление с явными ошибками и
+//!   бюджетом — [`DockState::from_layout_with`] / [`DockState::apply_layout_with`].
+//! - **Ошибки** — программные операции возвращают [`DockError`]; те, что
+//!   принимают владельцев `T`, при отказе отдают их обратно ([`Rejected`]).
 //! - **Свои пункты меню вкладки** — [`DockViewer`] и [`dock_area_with`].
 //! - **Клавиатура** — лента с клавиатурным фокусом (Tab) сама обрабатывает
-//!   свои клавиши, фокус дока следует за ней.
+//!   свои клавиши, фокус дока следует за ней; разделители сплитов —
+//!   с клавиатуры по флагу [`DockConfig::keyboard_splitters`].
 //! - **Цвета** — [`DockTheme`] (мост палитры —
 //!   `egui_theme_kit::widgets::dock_theme`, фича `dock`).
 //!
@@ -37,7 +41,7 @@
 //!
 //! let mut dock = DockState::new([DockPanel::new("timeline", View { title: "Timeline".into() })]);
 //! let root = dock.root_group().unwrap();
-//! dock.split(root, DropZone::Right, 0.3, [DockPanel::new("stats", View { title: "Stats".into() })]).unwrap();
+//! dock.split(root, DropZone::Right, 0.3, [DockPanel::new("stats", View { title: "Stats".into() })]).expect("split");
 //! let config = DockConfig { docking_enabled: true, ..DockConfig::default() };
 //! // …в кадре:
 //! # fn frame(ui: &mut egui::Ui, dock: &mut DockState<View>, config: &DockConfig) {
@@ -77,6 +81,7 @@
 //! # }
 //! # let _ = frame;
 //! ```
+#![warn(missing_docs)]
 
 /// README как doctest: каждый его пример обязан компилироваться.
 #[cfg(doctest)]
@@ -85,8 +90,11 @@ struct ReadmeDoctests;
 
 mod area;
 mod config;
+mod error;
 mod layout;
+mod ops;
 mod state;
+/// Геометрия целей сброса (публична для своих оверлеев и тестов).
 pub mod targets;
 mod theme;
 mod tree;
@@ -95,6 +103,7 @@ mod viewer;
 
 pub use area::{dock_area, dock_area_with};
 pub use config::{DockConfig, DockLabels};
+pub use error::{DockError, Rejected};
 pub use layout::{
     DockLayout, FloatingLayout, GroupLayout, LayoutError, LayoutLimits, LayoutNode, RestoreError,
 };

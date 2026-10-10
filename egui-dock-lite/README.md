@@ -28,7 +28,7 @@ stationary drag).
   reordering tabs inside their own strip and resizing splitters still work,
   but panels cannot be dragged between groups, split, floated or re-docked.
   A panel can additionally deny docking for itself:
-  `DockPanel::allow_docking(false)`, `allow_float(false)`, `closable(false)`.
+  `DockPanel::allow_dock(false)`, `allow_float(false)`, `allow_close(false)`.
 - **Operations** (with the flag on):
   - drag a tab to another group (onto its tab strip or the center target);
   - split: drop onto the "compass" over a group (left / right / top / bottom /
@@ -44,10 +44,15 @@ stationary drag).
     resets it to 50 %, still honouring the minimum sizes);
   - maximize a group (double click on a tab, or the menu).
 - **Layout persistence** — `DockState::layout() -> DockLayout` with stable
-  `PanelId`s; `from_layout` / `apply_layout` (and the fallible
-  `try_from_layout[_with]` / `try_apply_layout[_with]`) to restore. `serde`
-  feature for (de)serialization. Panel data (`T`) is not serialized — you
-  recreate panels by id.
+  `PanelId`s, a format `version`, the collapsed state and "dock back" home of
+  floating windows, and their stacking order. Four restore functions:
+  `from_layout[_with]` (build a dock from panels you create by id) and
+  `apply_layout[_with]` (rearrange existing panels). `serde` feature for
+  (de)serialization; 0.1 snapshots still load. Panel data (`T`) is not
+  serialized — you recreate panels by id.
+- **Typed errors** — every programmatic operation returns `Result`:
+  `DockError` (what went wrong) or `Rejected<T>` (the error **and** the
+  panels you passed, so owners are never lost).
 - **Custom tab menu items** — implement `DockViewer` and call
   `dock_area_with` to add your own items to the tab context menu.
 - **Theming** — every color is in `DockTheme` (splitter states, focus bar,
@@ -55,7 +60,8 @@ stationary drag).
   `TabTheme` / `WindowTheme`. The workspace palette maps onto it through
   `egui_theme_kit::widgets::dock_theme(&palette)` (feature `dock`).
 - **Accessibility** — AccessKit roles: `TabList`/`Tab` (strips), `TabPanel`
-  (active panel body), `Splitter`, `Window` (floating windows).
+  (active panel body), `Splitter`, `Window` (floating windows). Opt-in
+  keyboard-resizable splitters (`DockConfig::keyboard_splitters`).
 
 ## Usage
 
@@ -74,7 +80,7 @@ let root = dock.root_group().unwrap();
 dock.split(root, DropZone::Right, 0.3, [DockPanel::new("stats", view("Stats"))]).expect("split");
 dock.split(root, DropZone::Bottom, 0.3, [
     // Pinned in place even when docking is on, and cannot be closed.
-    DockPanel::new("info", view("Info")).allow_docking(false).closable(false),
+    DockPanel::new("info", view("Info")).allow_dock(false).allow_close(false),
 ]).expect("split");
 
 // Docking must be enabled explicitly.
@@ -154,13 +160,88 @@ was clicked may still go to the previously focused strip (egui releases its
 keyboard focus a frame later). Keyboard-only use and the default configuration
 are not affected.
 
-Programmatic API (independent of `docking_enabled` and panel flags — these
-are the application's own decisions): `split`, `push`, `add_to_group`,
-`add_floating`, `move_panel(id, DockTarget::…)`, `float_panel`,
-`dock_panel_back`, `dock_floating`, `remove_panel`, `set_active`,
-`set_maximized` / `toggle_maximize`, queries `panel` / `panel_mut` /
-`panels`, `group_of`, `group_panels`, `active_panel`, `focused_panel`,
-`group_rect` / `strip_rect` / `splitter_rects` (last frame).
+### Keyboard-resizable splitters (opt-in)
+
+`DockConfig::keyboard_splitters = true` (default `false`) makes every splitter
+a Tab stop. With the focus on a splitter:
+
+| Key | Effect |
+|---|---|
+| `←` / `→` (vertical divider) or `↑` / `↓` (horizontal divider) | move by 10 px |
+| `Shift` + the same arrows | move by 1 px |
+| `Home` / `End` | to the minimum / maximum (honouring `min_group_size`) |
+
+Each change of the ratio sets `layout_changed()` once (`Home` and `End` in
+the same frame: `End` wins). The splitter's AccessKit node
+(`Role::Splitter`) carries the ratio as a numeric value (0 – 100 %) and
+supports `Increment` / `Decrement` (10 px) and `SetValue` (percent, clamped by
+the minimum sizes), like `egui::Slider`. It needs `resizable_splits`. With the flag off the splitter is
+not focusable at all and nothing else changes. No repaints are requested while
+idle.
+
+### Programmatic API
+
+Independent of `docking_enabled` and the panel flags — these are the
+application's own decisions. Programmatic operations never emit `DockEvent`s
+(events come from user actions in `dock_area`). On failure the dock is left
+unchanged.
+
+| Operation | Returns |
+|---|---|
+| `split(group, zone, fraction, panels)` | `Result<GroupId, Rejected<T>>` |
+| `add_to_group(group, panel)` | `Result<(), Rejected<T>>` |
+| `push(panel)` / `new(panels)` | `GroupId` / `Self` (infallible) |
+| `add_floating(panels, rect)` | `Result<GroupId, DockError>` |
+| `move_panel(panel, target)` | `Result<(), DockError>` |
+| `float_panel(panel, rect)` | `Result<GroupId, DockError>` (the new window) |
+| `dock_floating(window, target)` | `Result<(), DockError>` |
+| `dock_panel_back(panel)` | `Result<(), DockError>` |
+| `set_active(panel)` | `Result<(), DockError>` (idempotent) |
+| `set_maximized(Option<group>)` | `Result<(), DockError>` |
+| `toggle_maximize(group)` | `Result<bool, DockError>` (new maximized state) |
+| `remove_panel(panel)` | `Option<DockPanel<T>>` (take semantics) |
+
+Queries: `panel` / `panel_mut` / `panels`, `group_of`, `active_panel`,
+`focused_panel`, `root_group`, `is_floating`, `group_rect` / `strip_rect` /
+`splitter_rects` (last frame), and the allocation-free iterators
+`docked_groups()`, `floating_groups()` and `group_panels(group)`.
+
+#### Errors
+
+`DockError` is `#[non_exhaustive]` (`Copy`, `Eq`, `Hash`, `Display`,
+`std::error::Error`):
+
+| Variant | When |
+|---|---|
+| `UnknownPanel(PanelId)` | no such panel |
+| `UnknownGroup(GroupId)` | no such group (also as a target) |
+| `NotDocked(GroupId)` | the operation needs a tree group, got a floating window (split, maximize) |
+| `NotFloating(GroupId)` | the operation needs a floating window, got a tree group (`dock_floating`, `dock_panel_back`) |
+| `InvalidTarget` | `Center` for a split, moving into the own group / window, `Float` as a dock-back target, window onto itself |
+| `EmptyPanels` | an empty set where at least one panel is required |
+| `SplitBudget` | the split would exceed the tree budget (128 levels / 4096 nodes) |
+
+`Rejected<T>` carries the `DockError` plus **every panel you passed**:
+`error()`, `panels()`, `into_panels()`, `into_parts()`; `Error::source()` is
+the `DockError`. Nothing is dropped on failure and `T` needs no bounds.
+
+```rust,no_run
+# use egui_dock_lite::{DockError, DockPanel, DockState, DropZone};
+# use egui_tabs::TabItem;
+# struct View;
+# impl TabItem for View { fn title(&self) -> &str { "v" } }
+# let mut dock = DockState::new([DockPanel::new("a", View)]);
+# let root = dock.root_group().unwrap();
+match dock.split(root, DropZone::Right, 0.3, [DockPanel::new("b", View)]) {
+    Ok(new_group) => { let _ = new_group; }
+    Err(rejected) => {
+        // The panel is handed back, e.g. to retry elsewhere.
+        let _reason: DockError = rejected.error();
+        let panels = rejected.into_panels();
+        let _ = panels;
+    }
+}
+```
 
 ### Restoring a layout
 
@@ -172,32 +253,61 @@ are the application's own decisions): `split`, `push`, `add_to_group`,
 # fn make_panel(id: PanelId) -> Option<DockPanel<View>> { Some(DockPanel::new(id, View("restored"))) }
 # let mut dock = DockState::new([DockPanel::new("a", View("a"))]);
 let saved: DockLayout = dock.layout(); // with feature "serde": serde_json::from_str(&text)?
-let restored = DockState::from_layout(&saved, |id| make_panel(id)); // None = panel is gone
-// or rearrange existing panels in place:
-dock.apply_layout(&saved);
-// explicit errors, a custom budget and the panels back on failure:
-let _checked = DockState::try_from_layout(&saved, |id| make_panel(id));
+// Build a dock; `None` from the factory = the panel no longer exists (skipped).
+let restored = DockState::from_layout(&saved, make_panel).expect("layout within limits");
+// or rearrange the existing panels in place (state untouched on error):
+dock.apply_layout(&saved).expect("layout within limits");
 # let _ = restored;
 ```
+
+| Function | Purpose |
+|---|---|
+| `DockState::from_layout(&layout, make)` | new dock, default limits -> `Result<Self, RestoreError<T>>` |
+| `DockState::from_layout_with(&layout, limits, make)` | same with your `LayoutLimits` |
+| `dock.apply_layout(&layout)` | rearrange existing panels -> `Result<(), LayoutError>` |
+| `dock.apply_layout_with(&layout, limits)` | same with your `LayoutLimits` |
 
 `PanelId::named("stats")` is an FNV-1a hash of the name — stable across runs
 and compiler versions. Unknown ids are skipped, duplicate ids are taken once,
 empty groups/splits collapse, NaN ratios and bad window geometry are
 normalized.
 
-Fallible variants take custom budgets: `DockState::try_from_layout_with(&layout,
-LayoutLimits::default().max_depth(32), make)` and `try_apply_layout_with`.
 `LayoutLimits` and `LayoutError` are `#[non_exhaustive]` (construct limits with
-`default()` / `new()` and the setters). If the factory returns a panel whose id
-differs from the requested one, `try_from_layout*` fails with
-`LayoutError::FactoryIdMismatch` (no duplicate `PanelId` can appear).
-`try_from_layout_with` is two-phase (the factory runs for every id first, the
-tree is built afterwards) and returns `Err(RestoreError<T>)`: `error()` is the
-cause, `into_panels()` hands back **every panel the factory made** (including
-the mismatched one) so nothing is dropped. `try_from_layout` returns only the
-`LayoutError`, so panels made before the failure are dropped. The compatible
-`from_layout` keeps the valid panels; a panel with a foreign id is not inserted
-and is **dropped**.
+`default()` / `new()` and the setters). `from_layout[_with]` is two-phase (the
+factory runs for every id first, the tree is built afterwards). If the factory
+returns a panel whose id differs from the requested one it fails with
+`LayoutError::FactoryIdMismatch` (no duplicate `PanelId` can appear) and
+returns `Err(RestoreError<T>)`: `error()` is the cause, `into_panels()` hands
+back **every panel the factory made** (including the mismatched one) so nothing
+is dropped. A version or budget error happens before the first factory call.
+
+#### Snapshot format and versions
+
+`DockLayout`, `GroupLayout`, `FloatingLayout` and `LayoutNode` are
+`#[non_exhaustive]`; build them in code with `DockLayout::new(root, floating)`,
+`LayoutNode::split(axis, ratio, a, b)`, `GroupLayout::new(panels).with_active(id)`
+and `FloatingLayout::new(rect, group).with_collapsed(true).with_home(anchor)`
+(layout setters are `with_*`; the fields stay public).
+
+| `version` | Content |
+|---|---|
+| `1` (0.1, also JSON without the field) | `root`, `floating` (group + geometry), `maximized` |
+| `2` (`DockLayout::VERSION`, 0.2) | + `version`; per window `collapsed` and `home`; windows saved back-to-front |
+
+New fields are `#[serde(default)]`: old snapshots load unchanged. A snapshot
+with version `0` or a **newer** one than `DockLayout::VERSION` is rejected with
+`LayoutError::UnsupportedVersion(v)` by every restore function.
+
+* `collapsed` restores the collapsed state of the floating window.
+* `home` is an *anchor panel* that lived in the group the window was floated
+  from. After a restore "dock back" goes to the **current** group of that
+  anchor panel; if it is gone, to the first group (the documented fallback).
+* Floating windows are saved from back to front (the egui layer order of the
+  last frame; in storage order before the first frame) and restored in that
+  order, raising them one per frame so the stacking matches. Raising a window
+  is a layout change (`layout_changed()`), like collapsing it; egui applies a
+  raise at the end of a pass, so the dock asks for exactly one extra frame
+  after a raise (no repaint loop, nothing while idle).
 
 Floating-window snapshots keep the **requested** position and size. A temporary
 viewport shrink or collapsed title bar does not overwrite this geometry.
@@ -214,7 +324,10 @@ groups keep a frameless, zero-margin body for their tab strip.
 ## Configuration
 
 `DockConfig` (all numbers are sanitized every frame — NaN/∞ fall back to
-defaults, negatives to zero):
+defaults, negatives to zero). `DockConfig`, `DockLabels` and `DockTheme` keep
+public fields and are **not** `#[non_exhaustive]`: use struct-update syntax
+(`DockConfig { docking_enabled: true, ..Default::default() }`). New fields will
+only ever be added with a default that keeps the old behaviour.
 
 | Field | Default | Meaning |
 |---|---|---|
@@ -229,6 +342,7 @@ defaults, negatives to zero):
 | `maximize_on_double_click` | `true` | double click on a docked tab maximizes its group |
 | `defer_close` | `false` | emit `CloseRequested` instead of removing |
 | `context_menu` | `true` | tab context menu (float / dock back / maximize / close) |
+| `keyboard_splitters` | `false` | splitters are Tab stops and move with the arrow keys, `Home` / `End` |
 | `tabs` | `TabControlConfig::default()` | strip settings (`defer_close` is always on; `drag_reorder` is forced on while docking is enabled) |
 | `labels` | Russian | menu items, splitter AccessKit label, empty-dock text |
 
@@ -236,7 +350,7 @@ defaults, negatives to zero):
 
 | Feature | Enables |
 |---|---|
-| `serde` | `Serialize`/`Deserialize` for `DockLayout`, `LayoutNode`, `GroupLayout`, `FloatingLayout`, `PanelId`, `SplitAxis` (missing fields default) |
+| `serde` | `Serialize`/`Deserialize` for `DockLayout`, `LayoutNode`, `GroupLayout`, `FloatingLayout`, `PanelId`, `SplitAxis` (missing fields default; a missing `version` means 1) |
 
 ## Demo
 
@@ -244,25 +358,26 @@ defaults, negatives to zero):
 cargo run -p egui-dock-lite --example dock-demo --release
 ```
 
-IDE-like layout, "Docking" toggle (off by default), splitter-resize toggle,
-save / restore layout, reopen closed panels, dark / light theme; the "Info"
-panel denies docking and closing.
+IDE-like layout, "Docking" toggle (off by default), splitter-resize and
+keyboard-splitter toggles, save / restore layout, reopen closed panels, dark /
+light theme; the "Info" panel denies docking and closing.
 
 ## Reliability and layout limits
 
-Use `try_from_layout` / `try_apply_layout` (or the `_with` variants with your
-own `LayoutLimits`) to handle `LayoutError` explicitly.
-The default restore budget is 128 levels, 4096 nodes and 100,000 panel
-occurrences. Invalid `apply_layout` leaves existing owners unchanged;
-invalid `from_layout` returns an empty dock. Bound raw serialized input before
-deserialization. The factory must return the requested unique `PanelId`
-(otherwise `FactoryIdMismatch`).
+Use the `Result` of `from_layout[_with]` / `apply_layout[_with]` to handle
+`LayoutError` explicitly. The default restore budget is 128 levels, 4096 nodes
+and 100,000 panel occurrences. A rejected `apply_layout` leaves existing owners
+unchanged; a rejected `from_layout` hands the factory's panels back. Bound raw
+serialized input before deserialization. The factory must return the requested
+unique `PanelId` (otherwise `FactoryIdMismatch`).
 
-`try_split` returns rejected panels; the compatible `split` is `#[must_use]` and
-consumes (drops) its input on failure. Call `forget_ui_state(ui, salt)` before permanently disposing a dock
-in the same UI namespace. Hidden docks should keep their state.
-Programmatic removal retires floating-window state at the next `dock_area`.
-Changing the active tab sets `layout_changed`, because it is part of the snapshot.
+Call `forget_ui_state(ui, salt)` before permanently disposing a dock in the
+same UI namespace. Hidden docks should keep their state. Programmatic removal
+retires floating-window state at the next `dock_area`. Changing the active tab,
+collapsing a window or raising it sets `layout_changed`, because they are part
+of the snapshot.
+
+Migrating from 0.1: see [docs/MIGRATION-0.2.md](docs/MIGRATION-0.2.md).
 
 Implementation decisions and QA scope:
 [modernization](docs/MODERNIZATION-2026-10-08.md).
@@ -282,6 +397,11 @@ stability, `apply_layout`, AccessKit roles, serde round-trip, keyboard focus
 in the second / floating strip, drop targets under a clip rectangle, single
 tab dragged over its own window, custom `DockViewer` menu items, restore
 limits and factory id mismatch.
+
+- `tests/api.rs` — every `DockError` path, `Rejected`, no-op successes, query
+  iterators, snapshot versions (v1 JSON), collapsed / home / stacking order.
+- `tests/keyboard_splitters.rs` — Tab focus, arrows, `Shift`, `Home` / `End`,
+  minima, vertical splits, AccessKit value, off by default.
 
 - `tests/ownership.rs` — a `Drop`-counting panel type: no operation drops a
   panel except an explicitly removed / closed one; `PanelId`s stay unique.

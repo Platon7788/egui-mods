@@ -19,10 +19,7 @@ impl TabItem for View {
 
 fn tree(first: u64, count: u64, balanced: bool, level: usize) -> LayoutNode {
     if count == 1 {
-        return LayoutNode::Group(GroupLayout {
-            panels: vec![PanelId(first)],
-            active: Some(PanelId(first)),
-        });
+        return LayoutNode::Group(GroupLayout::new([PanelId(first)]).with_active(PanelId(first)));
     }
     let left = if balanced { count / 2 } else { 1 };
     LayoutNode::Split {
@@ -46,12 +43,10 @@ fn idle_cost_probe() {
                 for content in [false, true] {
                     let rig = Rig::new([1600.0, 1000.0]).warmed_up();
                     rig.set_focused(focused);
-                    let layout = DockLayout {
-                        root: Some(tree(1, count, balanced, 0)),
-                        ..DockLayout::default()
-                    };
+                    let layout = DockLayout::new(Some(tree(1, count, balanced, 0)), Vec::new());
                     let mut dock =
-                        DockState::from_layout(&layout, |id| Some(DockPanel::new(id, View)));
+                        DockState::from_layout(&layout, |id| Some(DockPanel::new(id, View)))
+                            .expect("раскладка в пределах бюджета");
                     let config = DockConfig::default();
                     let theme = DockTheme::default();
                     let mut frame = || {

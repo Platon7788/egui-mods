@@ -105,7 +105,8 @@ fn layout_saved_on_small_viewport_restores_requested_geometry_in_new_context() {
     let snapshot: DockLayout =
         serde_json::from_str(&serde_json::to_string(&snapshot).expect("сериализация снимка"))
             .expect("снимок читается");
-    let mut restored = DockState::from_layout(&snapshot, |_| Some(DockPanel::new("view", View)));
+    let mut restored = DockState::from_layout(&snapshot, |_| Some(DockPanel::new("view", View)))
+        .expect("раскладка в пределах бюджета");
     let new_rig = Rig::new([800.0, 600.0]).dt(1.0).warmed_up();
     for _ in 0..3 {
         frame(&new_rig, &mut restored, vec![]);
@@ -198,8 +199,8 @@ fn permanent_close_forgets_window_but_deferred_close_preserves_it() {
     for defer_close in [false, true] {
         let rig = Rig::new([800.0, 600.0]).dt(1.0).warmed_up();
         let mut dock = floating([300.0, 200.0]);
-        let gid = dock.floating_groups()[0];
-        let pid = dock.group_panels(gid)[0];
+        let gid = dock.floating_groups().next().unwrap();
+        let pid = dock.group_panels(gid).next().unwrap();
         let config = DockConfig {
             defer_close,
             ..DockConfig::default()
@@ -251,7 +252,7 @@ fn permanent_close_forgets_window_but_deferred_close_preserves_it() {
 fn deferred_close_request_does_not_reopen_or_expand_a_collapsed_window() {
     let rig = Rig::new([800.0, 600.0]).dt(1.0).warmed_up();
     let mut dock = floating([300.0, 200.0]);
-    let gid = dock.floating_groups()[0];
+    let gid = dock.floating_groups().next().unwrap();
     let config = DockConfig {
         defer_close: true,
         ..DockConfig::default()
@@ -293,11 +294,9 @@ fn deferred_close_request_does_not_reopen_or_expand_a_collapsed_window() {
             &DockTheme::default(),
             |_, _, _| {},
         );
-        assert!(
-            events
-                .events()
-                .contains(&DockEvent::CloseRequested(dock.group_panels(gid)[0]))
-        );
+        assert!(events.events().contains(&DockEvent::CloseRequested(
+            dock.group_panels(gid).next().unwrap()
+        )));
     });
     rig.frame(vec![], |ui| {
         dock_area(

@@ -1,12 +1,135 @@
 # Changelog
 
-## Не выпущено
+## 0.2.0 — 2026-10-10
+
+Стабилизация публичного API. Внешних потребителей, кроме
+`Theme/egui-theme-kit` (использует только `DockTheme`), нет, поэтому ломающие
+изменения сделаны без переходных прослоек и `#[deprecated]`-дублей.
+Таблица «было → стало» по каждой сигнатуре — `docs/MIGRATION-0.2.md`.
+
+### Ломающие изменения
+
+- **Единые ошибки.** Новые `DockError` (`#[non_exhaustive]`, `Copy`, `Eq`,
+  `Hash`, `Display`, `Error`): `UnknownPanel`, `UnknownGroup`, `NotDocked`,
+  `NotFloating`, `InvalidTarget`, `EmptyPanels`, `SplitBudget` — каждый путь
+  отказа программных операций имеет свой вариант. `Rejected<T>` — ошибка плюс
+  **все переданные панели** (`error()`, `panels()`, `into_panels()`).
+  Варианта `NoHome` нет: «вернуть в док» без известного дома по-прежнему
+  успешно падает в первую группу (поведение сохранено), поэтому отказа там
+  нет.
+- **Программные операции возвращают `Result`** (`#[must_use]`):
+  `split` -> `Result<GroupId, Rejected<T>>` (поглотил `try_split`, который
+  удалён), `add_to_group` -> `Result<(), Rejected<T>>`, `add_floating` ->
+  `Result<GroupId, DockError>`, `move_panel` / `dock_floating` /
+  `dock_panel_back` / `set_active` / `set_maximized` -> `Result<(), DockError>`,
+  `float_panel` -> `Result<GroupId, DockError>` (возвращает новое окно),
+  `toggle_maximize` -> `Result<bool, DockError>` (новое состояние). `push`
+  (`-> GroupId`) и `remove_panel` (`-> Option<DockPanel<T>>`) не изменились.
+  Успехи без изменений определены и описаны: `set_active` для уже активной
+  панели и `set_maximized(None)` без развёрнутой группы — `Ok`. Программные
+  операции, как и раньше, не порождают `DockEvent`.
+- **Восстановление раскладки — ровно 4 функции:** `DockState::from_layout`,
+  `from_layout_with` (-> `Result<Self, RestoreError<T>>`), `apply_layout`,
+  `apply_layout_with` (-> `Result<(), LayoutError>`). Удалены `try_from_layout`,
+  `try_from_layout_with`, `try_apply_layout`, `try_apply_layout_with` и
+  «мягкие» прежние `from_layout` / `apply_layout`. Фабрика, вернувшая `None`,
+  — панель пропущена (не ошибка); чужой id — `RestoreError` со **всеми**
+  созданными панелями. `apply_layout` при ошибке не меняет док.
+- **Запросы без аллокации:** `docked_groups()`, `floating_groups()`
+  (`ExactSizeIterator`) и `group_panels(gid)` возвращают итераторы вместо
+  `Vec`. Для `is_empty` у `floating_groups()` — `.len() == 0` или
+  `.next().is_none()` (`ExactSizeIterator::is_empty` нестабилен).
+- **`DockLayout`, `GroupLayout`, `FloatingLayout`, `LayoutNode` —
+  `#[non_exhaustive]`**; конструкторы и сеттеры: `DockLayout::new(root,
+  floating)` / `.with_maximized(id)`, `LayoutNode::split(...)` и
+  `From<GroupLayout>`, `GroupLayout::new(panels).with_active(id)`,
+  `FloatingLayout::new(rect, group).with_collapsed(b).with_home(id)`. Поля остаются
+  публичными (чтение и присваивание); нельзя только литерал структуры.
+- **`DockTarget` — `#[non_exhaustive]`.** `DropZone` и `SplitAxis` намеренно
+  исчерпывающие (закрытые множества: центр и четыре стороны; две оси).
+- **Единое именование флагов `DockPanel`:** `allow_dock` / `allow_float` /
+  `allow_close` (билдеры), `set_allow_dock` / `set_allow_float` /
+  `set_allow_close` (на лету), `can_dock` / `can_float` / `can_close` (итог).
+  Было: `allow_docking`, `closable`, `set_allow_docking`, `set_closable`.
+- `LayoutError` получил вариант `UnsupportedVersion(u32)`;
+  `LayoutError::FactoryIdMismatch` теперь всегда возвращает панели через
+  `RestoreError`.
+- Разделитель без `keyboard_splitters` больше не фокусируется по Tab (раньше
+  `Sense::drag()` egui делал его пустой остановкой Tab без действия).
+- Сеттеры типов раскладки называются `with_*`, чтобы не совпадать с
+  полями: `DockLayout::with_maximized`, `GroupLayout::with_active`,
+  `FloatingLayout::with_collapsed` / `with_home`.
+- `DockLayout::validate` отвергает и версию `0` (`UnsupportedVersion(0)`),
+  не только новее `VERSION`.
+- `Rejected<T>` без ограничения `TabItem` на `T`; добавлены
+  `into_parts() -> (DockError, Vec<DockPanel<T>>)` и `Error::source()`
+  (возвращает `DockError`).
+- `add_floating` с пустым набором не расходует счётчик id групп («отказ не
+  меняет состояние» теперь точно).
+- Версия крейта — **0.2.0**.
+
+### Формат снимка раскладки (версия 2)
+
+- `DockLayout::version` (`DockLayout::VERSION = 2`). JSON без поля читается
+  как версия 1 (формат 0.1), все новые поля — `#[serde(default)]`: старые
+  снимки загружаются без изменений. Снимок новее поддерживаемой версии —
+  `LayoutError::UnsupportedVersion(v)` во всех функциях восстановления, до
+  вызова фабрики и до передачи владельцев.
+- Порядок слоёв и событийная модель: egui применяет подъём слоя в конце
+  прохода, поэтому после подъёма (`set_active` окна, нажатие на окно при ≥ 2
+  окнах) док просит ровно один дополнительный кадр — `layout()` и
+  `layout_changed` не отстают до следующего ввода. Цикла перерисовок нет.
+  Восстановленные окна поднимаются по одному за кадр (иначе при нескольких
+  подъёмах в одном кадре egui сохраняет прежний порядок старых слоёв с теми
+  же id), а получившийся порядок принимается как база без `layout_changed`.
+- `FloatingLayout::collapsed` — свёрнутое состояние окна восстанавливается;
+  смена свёрнутости теперь `layout_changed` (она часть снимка).
+- `FloatingLayout::home` — панель-якорь группы, откуда окно вынесли. После
+  восстановления «вернуть в док» ведёт в **текущую** группу якоря; нет якоря —
+  прежнее поведение (первая группа).
+- Порядок окон — от заднего к переднему по реальным слоям egui прошлого кадра
+  (до первого показа — порядок хранения); при восстановлении окна поднимаются
+  по очереди, и порядок слоёв совпадает со снимком. Перестановка слоёв —
+  `layout_changed`.
+
+### Добавлено
+
+- **Клавиатурные разделители (opt-in):** `DockConfig::keyboard_splitters`
+  (по умолчанию `false`). Разделитель получает фокус по Tab; стрелки вдоль
+  оси двигают на 10 px, с `Shift` — на 1 px; `Home` / `End` — к минимуму /
+  максимуму с учётом `min_group_size`. Одно `layout_changed` на изменение; в
+  AccessKit у `Role::Splitter` числовое значение — доля первой части в % и
+  действия `Increment` / `Decrement` (шаг 10 px) / `SetValue` (проценты, с
+  учётом минимумов), как у `egui::Slider`. `Home` и `End` в одном кадре —
+  побеждает `End`.
+  Без флага поведения нет (см. выше про Tab). Кадров в простое не
+  запрашивается; единственный разовый кадр — при получении фокуса, чтобы
+  egui применил фильтр стрелок.
+- `DockEvents` — `PartialEq`/`Eq`; `DockConfig` — `PartialEq`;
+  `LayoutError`/`LayoutLimits` — `Hash`.
+- `#![warn(missing_docs)]`; у всех публичных функций с `Result` — разделы
+  `# Errors`.
+- Программные операции вынесены из `state.rs` в `ops.rs` (без изменения
+  поведения); ошибки — `error.rs`.
+- README: обзор API, ошибки, версии и формат снимка, клавиатура.
+  `docs/MIGRATION-0.2.md`. Демо показывает переключатель
+  `keyboard_splitters` и обработку отказа `apply_layout`.
+
+### Решения
+
+- `pub mod targets` **остаётся публичным**: геометрия компаса и кнопок
+  краёв нужна приложениям, рисующим свои оверлеи цели сброса или
+  проверяющим попадание (и тестам); док использует те же функции для
+  отрисовки и hit-test, поэтому расхождения быть не может. Функции чистые и
+  стабильные по сигнатуре.
+- `DockConfig`, `DockLabels`, `DockTheme` сохраняют публичные поля и **не**
+  `#[non_exhaustive]` (иначе запрещён `..Default::default()`): новые поля
+  добавляются только со значением по умолчанию, не меняющим поведение.
 
 ### Доработка (2026-10-10)
 
-**Версия.** Изменения ниже ломают API (`#[non_exhaustive]` у `LayoutLimits` и
-`LayoutError`, `RestoreError` вместо `LayoutError` в `try_from_layout_with`):
-следующий выпуск — **0.2.0**, а не 0.1.x. Номер в `Cargo.toml` не менялся.
+**Версия.** Изменения ниже ломают API; они вошли в 0.2.0. Имена `try_*`,
+упомянутые в этом блоке, заменены четырьмя функциями выше.
 
 - Ревью-правки: `try_from_layout_with` двухфазный (фабрика по всем id, затем
   дерево) и возвращает `Err(RestoreError<T>)` со всеми созданными панелями

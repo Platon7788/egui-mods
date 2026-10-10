@@ -1,6 +1,6 @@
 [package]
 name         = "egui-dock-lite"
-version      = "0.1.0"
+version      = "0.2.0"
 description  = "Лёгкий докинг панелей для egui в духе IDE: сплиты, группы вкладок (egui-tabs), плавающие окна (egui-window), перетаскивание, сохранение раскладки"
 edition.workspace      = true
 rust-version.workspace = true

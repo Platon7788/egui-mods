@@ -69,6 +69,9 @@ impl GroupId {
 }
 
 /// Ось разделения.
+///
+/// Перечисление намеренно исчерпывающее (закрытое множество из двух осей):
+/// `match` по нему не требует ветки `_`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum SplitAxis {
@@ -79,13 +82,20 @@ pub enum SplitAxis {
 }
 
 /// Зона сброса относительно группы или всей области докинга.
+///
+/// Перечисление намеренно исчерпывающее (закрытое множество: центр и четыре
+/// стороны, как «компас» цели): `match` по нему не требует ветки `_`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum DropZone {
     /// Вкладкой в группу (для области — в первую группу или новый корень).
     Center,
+    /// Сплитом слева: новая часть левее.
     Left,
+    /// Сплитом справа: новая часть правее.
     Right,
+    /// Сплитом сверху: новая часть выше.
     Top,
+    /// Сплитом снизу: новая часть ниже.
     Bottom,
 }
 
@@ -133,7 +143,12 @@ impl DropZone {
 
 /// Куда переместить панель или плавающую группу
 /// ([`crate::DockState::move_panel`], [`crate::DockState::dock_floating`]).
+///
+/// Перечисление `#[non_exhaustive]`: новые виды целей (например, «в
+/// конкретное место ленты») добавятся без слома API — в `match` нужна
+/// ветка `_`.
 #[derive(Copy, Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum DockTarget {
     /// В группу (`Center`) или сплитом рядом с ней (стороны). Боковые зоны
     /// у плавающей группы трактуются как `Center`.
@@ -150,19 +165,24 @@ pub enum DockTarget {
 ///
 /// `T` реализует [`TabItem`] (заголовок, иконка, бейдж, статус вкладки —
 /// как в `egui-tabs`); панель делегирует ему всё, кроме закрытия, которое
-/// дополнительно ограничено [`Self::closable`].
+/// дополнительно ограничено [`Self::allow_close`].
 ///
 /// Флаги — «запреты» уровня панели поверх глобального
 /// [`crate::DockConfig::docking_enabled`] (по умолчанию выключен):
 /// разрешение панели само докинг не включает.
+///
+/// # Именование
+/// Для каждого флага три метода: `allow_*` (билдер при создании),
+/// `set_allow_*` (на лету) и `can_*` (итог: флаг панели с учётом зависимых
+/// условий; глобальный флаг дока не входит).
 #[derive(Clone, Debug)]
 pub struct DockPanel<T> {
     id: PanelId,
     /// Данные приложения.
     pub value: T,
-    allow_docking: bool,
+    allow_dock: bool,
     allow_float: bool,
-    closable: bool,
+    allow_close: bool,
 }
 
 impl<T> DockPanel<T> {
@@ -172,9 +192,9 @@ impl<T> DockPanel<T> {
         Self {
             id: id.into(),
             value,
-            allow_docking: true,
+            allow_dock: true,
             allow_float: true,
-            closable: true,
+            allow_close: true,
         }
     }
 
@@ -183,12 +203,12 @@ impl<T> DockPanel<T> {
     /// группе даже при включённом докинге (перестановка внутри ленты
     /// остаётся — это функция `egui-tabs`).
     #[must_use]
-    pub fn allow_docking(mut self, on: bool) -> Self {
-        self.allow_docking = on;
+    pub fn allow_dock(mut self, on: bool) -> Self {
+        self.allow_dock = on;
         self
     }
 
-    /// Разрешить вынос в плавающее окно (требует и [`Self::allow_docking`]).
+    /// Разрешить вынос в плавающее окно (требует и [`Self::allow_dock`]).
     #[must_use]
     pub fn allow_float(mut self, on: bool) -> Self {
         self.allow_float = on;
@@ -197,8 +217,8 @@ impl<T> DockPanel<T> {
 
     /// Разрешить закрытие из UI (крестик, средняя кнопка, меню, × окна).
     #[must_use]
-    pub fn closable(mut self, on: bool) -> Self {
-        self.closable = on;
+    pub fn allow_close(mut self, on: bool) -> Self {
+        self.allow_close = on;
         self
     }
 
@@ -211,18 +231,18 @@ impl<T> DockPanel<T> {
     /// Панель участвует в докинге (флаг панели, без учёта глобального).
     #[must_use]
     pub fn can_dock(&self) -> bool {
-        self.allow_docking
+        self.allow_dock
     }
 
-    /// Панель можно вынести в окно (флаг панели, без учёта глобального).
+    /// Панель можно вынести в окно (флаги панели, без учёта глобального).
     #[must_use]
     pub fn can_float(&self) -> bool {
-        self.allow_docking && self.allow_float
+        self.allow_dock && self.allow_float
     }
 
-    /// Изменить [`Self::allow_docking`] на лету.
-    pub fn set_allow_docking(&mut self, on: bool) {
-        self.allow_docking = on;
+    /// Изменить [`Self::allow_dock`] на лету.
+    pub fn set_allow_dock(&mut self, on: bool) {
+        self.allow_dock = on;
     }
 
     /// Изменить [`Self::allow_float`] на лету.
@@ -230,9 +250,9 @@ impl<T> DockPanel<T> {
         self.allow_float = on;
     }
 
-    /// Изменить [`Self::closable`] на лету.
-    pub fn set_closable(&mut self, on: bool) {
-        self.closable = on;
+    /// Изменить [`Self::allow_close`] на лету.
+    pub fn set_allow_close(&mut self, on: bool) {
+        self.allow_close = on;
     }
 }
 
@@ -240,7 +260,7 @@ impl<T: TabItem> DockPanel<T> {
     /// Закрываемая из UI: флаг панели и [`TabItem::is_closable`].
     #[must_use]
     pub fn can_close(&self) -> bool {
-        self.closable && self.value.is_closable()
+        self.allow_close && self.value.is_closable()
     }
 }
 
@@ -324,7 +344,7 @@ pub enum DockEvent {
 }
 
 /// Итог кадра [`crate::dock_area`].
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DockEvents {
     pub(crate) list: Vec<DockEvent>,
     pub(crate) layout_changed: bool,

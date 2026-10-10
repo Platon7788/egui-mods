@@ -8,7 +8,13 @@ use egui_tabs::TabItem;
 
 use crate::state::{DockState, Floating, sanitize_float_rect};
 use crate::tree::{Group, Node};
-use crate::types::{DockPanel, PanelId, SplitAxis};
+use crate::types::{DockPanel, GroupId, PanelId, SplitAxis};
+
+/// Версия формата для данных без поля `version` (снимки 0.1).
+#[cfg(feature = "serde")]
+fn legacy_version() -> u32 {
+    1
+}
 
 /// Раскладка дока: дерево сплитов с группами (списки [`PanelId`]),
 /// плавающие окна и развёрнутая группа.
@@ -17,20 +23,66 @@ use crate::types::{DockPanel, PanelId, SplitAxis};
 /// [`DockState::from_layout`] (панели создаёт приложение по id) или
 /// [`DockState::apply_layout`] (переставить существующие панели). С фичей
 /// `serde` — `Serialize`/`Deserialize`; отсутствующие поля берутся по
-/// умолчанию.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// умолчанию, а отсутствующая `version` означает формат 1 (снимки 0.1).
+///
+/// Структура `#[non_exhaustive]`: собирайте её через [`Self::new`] и
+/// сеттер [`Self::with_maximized`] либо читайте из сериализованных данных; поля
+/// остаются публичными для чтения и присваивания.
+///
+/// # Версии формата
+/// - `1` — 0.1: `root`, `floating` (группа и геометрия), `maximized`.
+/// - `2` — 0.2: `version`; у окон `collapsed` и `home`; окна идут в порядке
+///   слоёв от заднего к переднему.
+///
+/// Версия `0` и версия новее [`Self::VERSION`] отвергаются
+/// ([`LayoutError::UnsupportedVersion`]).
+#[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
     feature = "serde",
     derive(serde::Serialize, serde::Deserialize),
     serde(default)
 )]
+#[non_exhaustive]
 pub struct DockLayout {
+    /// Версия формата ([`Self::VERSION`] при сохранении; `1`, если
+    /// сериализованные данные её не содержат).
+    #[cfg_attr(feature = "serde", serde(default = "legacy_version"))]
+    pub version: u32,
     /// Дерево (`None` — пустой док).
     pub root: Option<LayoutNode>,
-    /// Плавающие окна.
+    /// Плавающие окна от заднего к переднему по порядку слоёв.
     pub floating: Vec<FloatingLayout>,
     /// Развёрнутая группа — по любой её панели.
     pub maximized: Option<PanelId>,
+}
+
+impl Default for DockLayout {
+    fn default() -> Self {
+        Self::new(None, Vec::new())
+    }
+}
+
+impl DockLayout {
+    /// Текущая версия формата снимка.
+    pub const VERSION: u32 = 2;
+
+    /// Снимок текущей версии без развёрнутой группы.
+    #[must_use]
+    pub fn new(root: Option<LayoutNode>, floating: Vec<FloatingLayout>) -> Self {
+        Self {
+            version: Self::VERSION,
+            root,
+            floating,
+            maximized: None,
+        }
+    }
+
+    /// Развернуть группу, содержащую панель `panel`.
+    #[must_use]
+    pub fn with_maximized(mut self, panel: PanelId) -> Self {
+        self.maximized = Some(panel);
+        self
+    }
 }
 
 /// Бюджет восстановленной раскладки. Ограничение глубины защищает
@@ -40,7 +92,7 @@ pub struct DockLayout {
 /// Структура `#[non_exhaustive]`: создавайте её через [`Self::default`]
 /// (128 / 4096 / 100 000) или [`Self::new`] и меняйте сеттерами
 /// ([`Self::max_depth`], [`Self::max_nodes`], [`Self::max_panels`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct LayoutLimits {
     /// Наибольшая глубина дерева (корень — глубина 1). Больше —
@@ -93,16 +145,16 @@ impl Default for LayoutLimits {
     }
 }
 
-/// Отказ восстановления раскладки. Ошибки бюджета возникают до передачи
-/// существующих владельцев и до вызовов фабрики: при ошибке `try_apply_layout*`
-/// прежнее состояние не меняется.
+/// Отказ восстановления раскладки. Ошибки версии и бюджета возникают до
+/// передачи существующих владельцев и до вызовов фабрики: при ошибке
+/// `apply_layout*` прежнее состояние не меняется.
 ///
 /// Исключение — [`Self::FactoryIdMismatch`]: она обнаруживается **после**
-/// вызовов фабрики. `try_from_layout_with` возвращает созданные панели в
-/// [`RestoreError`]; `try_from_layout` их уничтожает.
+/// вызовов фабрики. `from_layout*` возвращает созданные панели в
+/// [`RestoreError`].
 ///
 /// Перечисление `#[non_exhaustive]`: в `match` нужна ветка `_`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum LayoutError {
     /// Дерево глубже [`LayoutLimits::max_depth`].
@@ -111,12 +163,13 @@ pub enum LayoutError {
     NodeLimit,
     /// Вхождений панелей больше [`LayoutLimits::max_panels`].
     PanelLimit,
+    /// Неподдерживаемая версия формата: `0` либо новее
+    /// [`DockLayout::VERSION`] (значение — `version` снимка).
+    UnsupportedVersion(u32),
     /// Фабрика `make(requested)` вернула панель с другим id (`returned`):
     /// это создало бы дубликат живого [`PanelId`] или потеряло бы место в
-    /// раскладке. `try_from_layout*` отказывает целиком (панели возвращает
-    /// только `try_from_layout_with`); совместимый вариант
-    /// [`DockState::from_layout`] пропускает только такую панель, и она
-    /// уничтожается.
+    /// раскладке. `from_layout*` отказывает целиком, созданные панели
+    /// возвращаются в [`RestoreError`].
     FactoryIdMismatch {
         /// Id, запрошенный раскладкой.
         requested: PanelId,
@@ -131,6 +184,11 @@ impl std::fmt::Display for LayoutError {
             Self::DepthLimit => f.write_str("dock layout rejected: depth limit exceeded"),
             Self::NodeLimit => f.write_str("dock layout rejected: node limit exceeded"),
             Self::PanelLimit => f.write_str("dock layout rejected: panel limit exceeded"),
+            Self::UnsupportedVersion(v) => write!(
+                f,
+                "dock layout rejected: unsupported format version {v} (supported 1..={})",
+                DockLayout::VERSION
+            ),
             Self::FactoryIdMismatch {
                 requested,
                 returned,
@@ -145,13 +203,17 @@ impl std::fmt::Display for LayoutError {
 impl std::error::Error for LayoutError {}
 
 impl DockLayout {
-    /// Проверить бюджет `limits`. Итеративная проверка без обхода стека
-    /// Rust. Повторы panel id считаются в бюджете; при восстановлении
-    /// используется первое вхождение.
+    /// Проверить версию формата и бюджет `limits`. Итеративная проверка
+    /// без обхода стека Rust. Повторы panel id считаются в бюджете; при
+    /// восстановлении используется первое вхождение.
     ///
     /// # Errors
-    /// Превышен один из пределов `limits`.
+    /// [`LayoutError::UnsupportedVersion`] — версия `0` или новее
+    /// [`Self::VERSION`]; иначе превышен один из пределов `limits`.
     pub fn validate(&self, limits: LayoutLimits) -> Result<(), LayoutError> {
+        if self.version == 0 || self.version > Self::VERSION {
+            return Err(LayoutError::UnsupportedVersion(self.version));
+        }
         let mut nodes = 0_usize;
         let mut panels = 0_usize;
         let mut pending = Vec::new();
@@ -194,45 +256,107 @@ impl DockLayout {
 }
 
 /// Узел дерева раскладки.
+///
+/// Перечисление `#[non_exhaustive]`: в `match` нужна ветка `_`. Собирайте
+/// узлы через [`Self::split`] и `From<GroupLayout>`.
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
 pub enum LayoutNode {
     /// Сплит: `ratio` — доля `a` (`0..=1`; при восстановлении NaN — 0.5).
     Split {
+        /// Ось разделения.
         axis: SplitAxis,
+        /// Доля первого ребёнка `a`.
         ratio: f32,
+        /// Первый ребёнок (слева / сверху).
         a: Box<LayoutNode>,
+        /// Второй ребёнок (справа / снизу).
         b: Box<LayoutNode>,
     },
     /// Группа вкладок.
     Group(GroupLayout),
 }
 
+impl LayoutNode {
+    /// Сплит двух узлов; `ratio` — доля `a`.
+    #[must_use]
+    pub fn split(axis: SplitAxis, ratio: f32, a: impl Into<Self>, b: impl Into<Self>) -> Self {
+        Self::Split {
+            axis,
+            ratio,
+            a: Box::new(a.into()),
+            b: Box::new(b.into()),
+        }
+    }
+}
+
+impl From<GroupLayout> for LayoutNode {
+    fn from(g: GroupLayout) -> Self {
+        Self::Group(g)
+    }
+}
+
 /// Группа: панели в порядке ленты и активная.
+///
+/// Структура `#[non_exhaustive]`: собирайте через [`Self::new`] и
+/// [`Self::with_active`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[cfg_attr(
     feature = "serde",
     derive(serde::Serialize, serde::Deserialize),
     serde(default)
 )]
+#[non_exhaustive]
 pub struct GroupLayout {
+    /// Панели в порядке ленты.
     pub panels: Vec<PanelId>,
+    /// Активная панель (`None` — первая добавленная).
     pub active: Option<PanelId>,
 }
 
-/// Плавающее окно: группа и прямоугольник окна.
+impl GroupLayout {
+    /// Группа из панелей в порядке ленты, без явной активной.
+    #[must_use]
+    pub fn new(panels: impl IntoIterator<Item = PanelId>) -> Self {
+        Self {
+            panels: panels.into_iter().collect(),
+            active: None,
+        }
+    }
+
+    /// Назначить активную панель.
+    #[must_use]
+    pub fn with_active(mut self, panel: PanelId) -> Self {
+        self.active = Some(panel);
+        self
+    }
+}
+
+/// Плавающее окно: группа, прямоугольник и состояние окна.
+///
+/// Структура `#[non_exhaustive]`: собирайте через [`Self::new`] и сеттеры
+/// ([`Self::with_collapsed`], [`Self::with_home`]).
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(
     feature = "serde",
     derive(serde::Serialize, serde::Deserialize),
     serde(default)
 )]
+#[non_exhaustive]
 pub struct FloatingLayout {
+    /// Группа окна.
     pub group: GroupLayout,
     /// Левый верхний угол, экранные точки.
     pub pos: [f32; 2],
     /// Размер окна.
     pub size: [f32; 2],
+    /// Окно свёрнуто до заголовка (формат 2; в старых данных `false`).
+    pub collapsed: bool,
+    /// Панель-«якорь» группы дерева, откуда окно было вынесено (формат 2).
+    /// При восстановлении «вернуть в док» ведёт в **текущую** группу этой
+    /// панели; если её нет в дереве — в первую группу.
+    pub home: Option<PanelId>,
 }
 
 impl Default for FloatingLayout {
@@ -241,11 +365,42 @@ impl Default for FloatingLayout {
             group: GroupLayout::default(),
             pos: [80.0, 80.0],
             size: [360.0, 260.0],
+            collapsed: false,
+            home: None,
         }
     }
 }
 
-/// Отказ [`DockState::try_from_layout_with`]: причина и **все панели,
+impl FloatingLayout {
+    /// Окно в прямоугольнике `rect` с группой `group`: развёрнуто, без
+    /// «дома».
+    #[must_use]
+    pub fn new(rect: Rect, group: GroupLayout) -> Self {
+        Self {
+            group,
+            pos: [rect.min.x, rect.min.y],
+            size: [rect.width(), rect.height()],
+            collapsed: false,
+            home: None,
+        }
+    }
+
+    /// Свернуть окно до заголовка.
+    #[must_use]
+    pub fn with_collapsed(mut self, collapsed: bool) -> Self {
+        self.collapsed = collapsed;
+        self
+    }
+
+    /// Панель-якорь группы, куда вернёт «вернуть в док».
+    #[must_use]
+    pub fn with_home(mut self, anchor: PanelId) -> Self {
+        self.home = Some(anchor);
+        self
+    }
+}
+
+/// Отказ [`DockState::from_layout_with`]: причина и **все панели,
 /// созданные фабрикой до отказа** (включая панель с чужим id). Ни одна из них
 /// не уничтожена: приложение забирает владение через [`Self::into_panels`].
 pub struct RestoreError<T: TabItem> {
@@ -261,7 +416,7 @@ impl<T: TabItem> RestoreError<T> {
     }
 
     /// Созданные фабрикой панели в порядке вызовов (пусто, если отказ
-    /// случился до первого вызова: превышен бюджет).
+    /// случился до первого вызова: версия или бюджет).
     #[must_use]
     pub fn panels(&self) -> &[DockPanel<T>] {
         &self.panels
@@ -318,7 +473,10 @@ fn layout_ids(layout: &DockLayout) -> Vec<PanelId> {
 type Pool<T> = HashMap<PanelId, DockPanel<T>>;
 
 impl<T: TabItem> DockState<T> {
-    /// Снимок раскладки.
+    /// Снимок раскладки текущей версии ([`DockLayout::VERSION`]).
+    ///
+    /// Плавающие окна идут от заднего к переднему по порядку слоёв egui на
+    /// последнем кадре (пока окна не показывались — в порядке хранения).
     #[must_use]
     pub fn layout(&self) -> DockLayout {
         fn node<T: TabItem>(n: &Node<T>) -> LayoutNode {
@@ -335,83 +493,77 @@ impl<T: TabItem> DockState<T> {
             }
         }
         fn group<T: TabItem>(g: &Group<T>) -> GroupLayout {
-            GroupLayout {
-                panels: g.tabs.iter().map(|(_, p)| p.id()).collect(),
-                active: g.active_panel(),
-            }
+            let mut layout = GroupLayout::new(g.tabs.iter().map(|(_, p)| p.id()));
+            layout.active = g.active_panel();
+            layout
         }
-        DockLayout {
-            root: self.root.as_ref().map(node),
-            floating: self
-                .floating
-                .iter()
-                .map(|f| FloatingLayout {
-                    group: group(&f.group),
-                    pos: [f.pos.x, f.pos.y],
-                    size: [f.size.x, f.size.y],
-                })
-                .collect(),
-            maximized: self
-                .maximized
-                .and_then(|g| self.group(g))
-                .and_then(|g| g.active_panel()),
+        // Окна без записи в кэше (ещё не показаны) — поверх, в порядке хранения.
+        let z = &self.cache.z_order;
+        let mut order: Vec<&Floating<T>> = self.floating.iter().collect();
+        if z.len() > 1 {
+            order.sort_by_key(|f| {
+                z.iter()
+                    .position(|&g| g == f.group.id)
+                    .unwrap_or(usize::MAX)
+            });
         }
+        let floating = order
+            .into_iter()
+            .map(|f| FloatingLayout {
+                group: group(&f.group),
+                // Геометрия копируется как есть: пересчёт через `Rect`
+                // искажал бы размер на ULP.
+                pos: [f.pos.x, f.pos.y],
+                size: [f.size.x, f.size.y],
+                collapsed: f.collapsed,
+                home: f
+                    .home
+                    .and_then(|h| self.root.as_ref().and_then(|r| r.find(h)))
+                    .and_then(|g| {
+                        g.active_panel()
+                            .or_else(|| g.tabs.iter().next().map(|(_, p)| p.id()))
+                    }),
+            })
+            .collect();
+        let mut layout = DockLayout::new(self.root.as_ref().map(node), floating);
+        layout.maximized = self
+            .maximized
+            .and_then(|g| self.group(g))
+            .and_then(|g| g.active_panel());
+        layout
     }
 
-    /// Док из снимка. `make(id)` создаёт панель по id (`None` — панели
-    /// больше нет, она пропускается). Повторы id берутся один раз,
-    /// опустевшие группы и сплиты схлопываются, `ratio` и геометрия окон
-    /// нормализуются.
+    /// Док из снимка со стандартным бюджетом [`LayoutLimits::default`].
+    /// Сокращение [`Self::from_layout_with`].
     ///
-    /// Совместимый вариант без ошибок: раскладка, не прошедшая стандартный
-    /// бюджет [`LayoutLimits::default`], даёт **пустой** док (фабрика не
-    /// вызывается), а панель, чей id отличается от запрошенного, не
-    /// вставляется и **уничтожается** (остальные панели сохраняются).
-    /// Причину отказа и возврат панелей даёт [`Self::try_from_layout_with`].
+    /// # Errors
+    /// Как у [`Self::from_layout_with`].
     pub fn from_layout(
         layout: &DockLayout,
-        mut make: impl FnMut(PanelId) -> Option<DockPanel<T>>,
-    ) -> Self {
-        if layout.validate(LayoutLimits::default()).is_err() {
-            return Self::default();
-        }
-        let mut pool = Pool::new();
-        for id in layout_ids(layout) {
-            if let Some(p) = make(id)
-                && p.id() == id
-            {
-                pool.insert(id, p);
-            }
-        }
-        Self::build_from_pool(layout, &mut pool, 1)
-    }
-
-    /// Проверить стандартный бюджет до фабрики. Ошибка бюджета не вызывает
-    /// `make`. Созданные до отказа панели **уничтожаются**; чтобы получить их
-    /// обратно, используйте [`Self::try_from_layout_with`].
-    ///
-    /// # Errors
-    /// Бюджет [`LayoutLimits::default`] превышен, либо фабрика вернула
-    /// панель с чужим id ([`LayoutError::FactoryIdMismatch`]).
-    pub fn try_from_layout(
-        layout: &DockLayout,
         make: impl FnMut(PanelId) -> Option<DockPanel<T>>,
-    ) -> Result<Self, LayoutError> {
-        Self::try_from_layout_with(layout, LayoutLimits::default(), make).map_err(|e| e.error)
+    ) -> Result<Self, RestoreError<T>> {
+        Self::from_layout_with(layout, LayoutLimits::default(), make)
     }
 
-    /// Двухфазное строгое восстановление с собственным бюджетом `limits`.
-    /// Бюджет проверяется до первого вызова `make`. Фаза 1: `make` вызывается
-    /// по всем id раскладки в порядке обхода, id каждой панели должен
-    /// совпасть с запрошенным. Фаза 2: строится дерево. Если фабрика вернула
-    /// чужой id, вызовы прекращаются, и **все** уже созданные панели
-    /// возвращаются в [`RestoreError`] без уничтожения.
+    /// Двухфазное восстановление дока из снимка с бюджетом `limits`.
+    ///
+    /// Версия и бюджет проверяются до первого вызова `make`. Фаза 1:
+    /// `make(id)` вызывается по всем id раскладки в порядке обхода;
+    /// `None` — панели больше нет, она **молча пропускается** (это не
+    /// ошибка), иначе её id должен совпасть с запрошенным. Фаза 2: строится
+    /// дерево. Повторы id берутся один раз, опустевшие группы и сплиты
+    /// схлопываются, `ratio` и геометрия окон нормализуются; окна встают в
+    /// порядке снимка (последнее — поверх), `home` окон разрешается в
+    /// текущую группу панели-якоря.
     ///
     /// # Errors
-    /// Бюджет превышен, либо фабрика вернула панель с id, отличным от
-    /// запрошенного ([`LayoutError::FactoryIdMismatch`]; в том числе id
-    /// другой панели раскладки, дубликатов `PanelId` не возникает).
-    pub fn try_from_layout_with(
+    /// [`RestoreError`] несёт причину ([`LayoutError`]) и **все** уже
+    /// созданные фабрикой панели (`into_panels()`), ни одна не уничтожена:
+    /// - версия снимка новее поддерживаемой, бюджет превышен (фабрика не
+    ///   вызывалась);
+    /// - фабрика вернула панель с id, отличным от запрошенного
+    ///   ([`LayoutError::FactoryIdMismatch`]); вызовы прекращаются.
+    pub fn from_layout_with(
         layout: &DockLayout,
         limits: LayoutLimits,
         mut make: impl FnMut(PanelId) -> Option<DockPanel<T>>,
@@ -443,6 +595,9 @@ impl<T: TabItem> DockState<T> {
     fn build_from_pool(layout: &DockLayout, pool: &mut Pool<T>, first_id: u64) -> Self {
         let mut s = Self::empty_from(first_id);
         s.root = layout.root.as_ref().and_then(|n| s.build_node(n, pool));
+        // Несколько окон поднимаются по очереди (по кадру на окно): порядок
+        // слоёв = порядок снимка, даже если в памяти egui лежат старые слои.
+        let stacked = layout.floating.len() > 1;
         for f in &layout.floating {
             if let Some(group) = s.build_group(&f.group, pool) {
                 let rect = Rect::from_min_size(
@@ -450,21 +605,26 @@ impl<T: TabItem> DockState<T> {
                     Vec2::new(f.size[0], f.size[1]),
                 );
                 let (pos, size) = sanitize_float_rect(rect);
-                s.floating.push(Floating {
-                    group,
-                    pos,
-                    size,
-                    home: None,
-                    pending_geometry: true,
-                    pending_front: false,
-                    title: String::new(),
-                });
+                let home: Option<GroupId> = f
+                    .home
+                    .and_then(|anchor| s.root.as_ref().and_then(|r| r.find_panel(anchor)))
+                    .map(|(g, _)| g);
+                let mut window = Floating::new(group, pos, size, home);
+                window.pending_front = false;
+                window.collapsed = f.collapsed;
+                s.floating.push(window);
             }
         }
         s.maximized = layout
             .maximized
             .and_then(|p| s.root.as_ref().and_then(|r| r.find_panel(p)))
             .map(|(g, _)| g);
+        // Подъём окон по одному за кадр — не действие пользователя: порядок
+        // слоёв после него становится базой без `layout_changed`.
+        if stacked && s.floating.len() > 1 {
+            s.cache.z_rebase = 1;
+            s.cache.z_queue = s.floating.iter().map(|f| f.group.id).collect();
+        }
         s
     }
 
@@ -504,32 +664,25 @@ impl<T: TabItem> DockState<T> {
         (!group.tabs.is_empty()).then_some(group)
     }
 
-    /// Переставить существующие панели по снимку. Панели, которых нет в
-    /// снимке, добавляются в первую группу (или в новый корень); id из
-    /// снимка без панели пропускаются. Флаги и данные панелей не меняются.
-    ///
-    /// Совместимый вариант без ошибок: раскладка, не прошедшая стандартный
-    /// бюджет [`LayoutLimits::default`], **оставляет состояние без
-    /// изменений** (молча). Причину отказа сообщает
-    /// [`Self::try_apply_layout`].
-    pub fn apply_layout(&mut self, layout: &DockLayout) {
-        let _ = self.try_apply_layout(layout);
-    }
-
-    /// Переставить владельцев без вызовов `TabItem`, после проверки бюджета.
-    /// При ошибке существующий док, владельцы и UI-состояние не меняются.
+    /// Переставить существующие панели по снимку со стандартным бюджетом
+    /// [`LayoutLimits::default`]. Сокращение [`Self::apply_layout_with`].
     ///
     /// # Errors
-    /// Раскладка превышает бюджет [`LayoutLimits::default`].
-    pub fn try_apply_layout(&mut self, layout: &DockLayout) -> Result<(), LayoutError> {
-        self.try_apply_layout_with(layout, LayoutLimits::default())
+    /// Как у [`Self::apply_layout_with`].
+    pub fn apply_layout(&mut self, layout: &DockLayout) -> Result<(), LayoutError> {
+        self.apply_layout_with(layout, LayoutLimits::default())
     }
 
-    /// [`Self::try_apply_layout`] с собственным бюджетом `limits`.
+    /// Переставить существующих владельцев по снимку без вызовов
+    /// `TabItem`, после проверки версии и бюджета `limits`. Панели, которых
+    /// нет в снимке, добавляются в конец первой группы (или в новый корень);
+    /// id из снимка без панели пропускаются. Флаги и данные панелей не
+    /// меняются.
     ///
     /// # Errors
-    /// Раскладка превышает `limits`; состояние при этом не меняется.
-    pub fn try_apply_layout_with(
+    /// Версия снимка новее поддерживаемой или превышен бюджет `limits`;
+    /// существующий док, владельцы и UI-состояние при этом не меняются.
+    pub fn apply_layout_with(
         &mut self,
         layout: &DockLayout,
         limits: LayoutLimits,

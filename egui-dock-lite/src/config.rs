@@ -4,7 +4,19 @@ use egui::Vec2;
 use egui_mods_core::sanitize::{clamp_or, non_negative_or};
 use egui_tabs::TabControlConfig;
 
+/// Шаг клавиатурного сдвига разделителя, px
+/// ([`DockConfig::keyboard_splitters`]).
+pub(crate) const KEYBOARD_STEP: f32 = 10.0;
+
+/// Точный шаг (с зажатым `Shift`), px ([`DockConfig::keyboard_splitters`]).
+pub(crate) const KEYBOARD_FINE_STEP: f32 = 1.0;
+
 /// Подписи пунктов меню вкладки и узлов AccessKit.
+///
+/// Поля публичны: меняйте нужные через `..Default::default()`. Структура
+/// не `#[non_exhaustive]` ради этой идиомы — новые поля будут добавляться
+/// **только** со значением по умолчанию, существующий код продолжит
+/// собираться и вести себя так же.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DockLabels {
     /// «Вынести в окно».
@@ -45,13 +57,18 @@ impl Default for DockLabels {
 /// разделители тянутся ([`Self::resizable_splits`]), но перетаскивания
 /// панелей между группами, сплита, выноса в окно и возврата в док нет.
 ///
+/// Поля публичны: меняйте нужные через `DockConfig { .., ..Default::default() }`.
+/// Структура не `#[non_exhaustive]` ради этой идиомы — новые поля будут
+/// добавляться **только** с отключённым по умолчанию поведением (opt-in),
+/// поэтому существующий код собирается и ведёт себя прежде.
+///
 /// Числа проверяются каждый кадр (`egui_mods_core::sanitize`): NaN / ∞ —
 /// значение по умолчанию, отрицательные — ноль. Паники от «плохой»
 /// конфигурации нет.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct DockConfig {
     /// Глобальный флаг докинга. Панель может дополнительно запретить его
-    /// себе ([`crate::DockPanel::allow_docking`]).
+    /// себе ([`crate::DockPanel::allow_dock`]).
     pub docking_enabled: bool,
     /// Разделители сплитов тянутся мышью (и в режиме без докинга).
     pub resizable_splits: bool,
@@ -81,6 +98,17 @@ pub struct DockConfig {
     pub defer_close: bool,
     /// Контекстное меню вкладки (вынести / вернуть / развернуть / закрыть).
     pub context_menu: bool,
+    /// Доступность с клавиатуры (opt-in, по умолчанию `false`): разделители
+    /// получают клавиатурный фокус (Tab) и двигаются стрелками на
+    /// 10 px (`Shift` — на 1 px; для
+    /// вертикального разделителя — `←`/`→`, для горизонтального — `↑`/`↓`),
+    /// `Home` / `End` — к минимуму / максимуму с учётом
+    /// [`Self::min_group_size`]. Каждое изменение доли даёт
+    /// [`crate::DockEvents::layout_changed`] один раз. В AccessKit у
+    /// разделителя появляется числовое значение (доля первой части, %).
+    /// Требует [`Self::resizable_splits`]. Выключено — поведение прежнее,
+    /// разделители не фокусируются.
+    pub keyboard_splitters: bool,
     /// Настройки лент вкладок групп. `defer_close` ленты док включает
     /// всегда (закрытием управляет [`Self::defer_close`]).
     pub tabs: TabControlConfig,
@@ -103,6 +131,7 @@ impl Default for DockConfig {
             maximize_on_double_click: true,
             defer_close: false,
             context_menu: true,
+            keyboard_splitters: false,
             tabs: TabControlConfig::default(),
             labels: DockLabels::default(),
         }

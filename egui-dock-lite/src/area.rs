@@ -2,14 +2,14 @@
 
 use egui::containers::menu::menu_style;
 use egui::{
-    Align, Align2, CornerRadius, CursorIcon, Id, Key, LayerId, Layout, Margin, Order,
-    PointerButton, Popup, PopupAnchor, PopupKind, Pos2, Rect, Sense, SetOpenCommand, Stroke,
-    StrokeKind, Ui, UiBuilder, Vec2,
+    Align, Align2, CornerRadius, CursorIcon, EventFilter, Id, Key, LayerId, Layout, Margin,
+    Modifiers, Order, PointerButton, Popup, PopupAnchor, PopupKind, Pos2, Rect, Sense,
+    SetOpenCommand, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
 };
 use egui_tabs::{TabAction, TabControlConfig, TabId, TabItem};
 use egui_window::{WindowPanel, WindowState};
 
-use crate::config::{DockConfig, Metrics};
+use crate::config::{DockConfig, KEYBOARD_FINE_STEP, KEYBOARD_STEP, Metrics};
 use crate::state::{DockState, DragOp, Fracs, FrameCache, GroupHit};
 use crate::targets;
 use crate::theme::DockTheme;
@@ -281,9 +281,20 @@ pub fn dock_area_with<T: TabItem, V: DockViewer<T> + ?Sized>(
 
     // Плавающие окна.
     let dragging_before = state.drag.is_some();
+    // Восстановленные окна поднимаются по одному за кадр.
+    while !sink.cache.z_queue.is_empty() {
+        let gid = sink.cache.z_queue.remove(0);
+        if let Some(f) = state.floating.iter_mut().find(|f| f.group.id == gid) {
+            f.pending_front = true;
+            break;
+        }
+    }
     for f in &mut state.floating {
         show_floating(ui, f, &env, &mut sink, dragging_before);
     }
+    // Нажатие кнопки поднимает окно кликом (egui применяет подъём в конце
+    // прохода): порядок слоёв виден кадром позже, поэтому просим ровно один.
+    let z_changed = update_z_order(ui.ctx(), sink.cache, pressed.is_some());
 
     let Sink {
         ops, mut ev, cache, ..
@@ -292,7 +303,7 @@ pub fn dock_area_with<T: TabItem, V: DockViewer<T> + ?Sized>(
         ev.layout_changed |= std::mem::take(&mut cache.split_dirty);
         cache.split_origin = None;
     }
-    ev.layout_changed |= cancelled_dirty;
+    ev.layout_changed |= cancelled_dirty | z_changed;
     let fracs = Fracs {
         group: env.m.group_frac,
         edge: env.m.edge_frac,
@@ -307,7 +318,7 @@ pub fn dock_area_with<T: TabItem, V: DockViewer<T> + ?Sized>(
         if let Some(op) = state.drag {
             state.drag_panels = match op.panel {
                 Some(pid) => vec![pid],
-                None => state.group_panels(op.source),
+                None => state.group_panels(op.source).collect(),
             };
         }
     }
@@ -331,6 +342,61 @@ pub fn dock_area_with<T: TabItem, V: DockViewer<T> + ?Sized>(
     }
     state.tab_config_cache = Some(tabs_cache);
     ev
+}
+
+/// Порядок плавающих окон (от заднего к переднему) по слоям egui. Возвращает
+/// `true`, если тот же набор окон поменял порядок — это изменение снимка
+/// (пользователь поднял окно). Появление и исчезновение окон — не перестановка.
+///
+/// egui применяет подъём слоя в конце прохода, поэтому порядок после подъёма
+/// виден только на следующем кадре. Если в этом кадре подъём выдан (запрос
+/// `pending_front` или нажатие кнопки при ≥ 2 окнах), просим один дополнительный
+/// кадр — иначе `layout()` и `layout_changed` отстали бы до следующего ввода.
+/// Это разовая реакция на событие, не цикл: в следующем кадре подъёма нет.
+fn update_z_order(ctx: &egui::Context, cache: &mut FrameCache, pressed: bool) -> bool {
+    let issued = std::mem::take(&mut cache.z_raise);
+    let stacked = cache.windows.len() > 1;
+    if (issued || pressed) && stacked {
+        ctx.request_repaint();
+    }
+    let mut order = std::mem::take(&mut cache.z_scratch);
+    order.clear();
+    if stacked {
+        ctx.memory(|m| {
+            for layer in m.layer_ids() {
+                if let Some(&(gid, ..)) = cache.windows.iter().find(|w| w.2 == layer) {
+                    order.push(gid);
+                }
+            }
+        });
+    } else {
+        order.extend(cache.windows.iter().map(|w| w.0));
+    }
+    // После восстановления раскладки в живом контексте в памяти egui могут
+    // лежать старые слои с теми же id: порядок принимается без события —
+    // и в кадре подъёма (база устарела), и в следующем (подъём применён).
+    let rebase = match cache.z_rebase {
+        2 => {
+            cache.z_rebase = 0;
+            true
+        }
+        1 => {
+            // Очередь опустела: подъём последнего окна виден кадром позже.
+            if cache.z_queue.is_empty() {
+                cache.z_rebase = 2;
+            }
+            true
+        }
+        _ => false,
+    };
+    let changed = if order == cache.z_order || rebase {
+        false
+    } else {
+        order.len() == cache.z_order.len() && order.iter().all(|g| cache.z_order.contains(g))
+    };
+    std::mem::swap(&mut cache.z_order, &mut order);
+    cache.z_scratch = order;
+    changed
 }
 
 /// Ввод доступен для жестов дока: `Ui` включён, окно в фокусе, Escape не
@@ -367,6 +433,63 @@ fn splitter_hit_rect(sr: Rect, horizontal: bool, m: &Metrics) -> Rect {
     } else {
         sr.expand2(Vec2::new(0.0, grow))
     }
+}
+
+/// Новая доля после ввода разделителя: клавиши (только при фокусе) и запросы
+/// AccessKit (всегда, они адресованы узлу). Стрелки вдоль оси — 10 px, с
+/// `Shift` — 1 px; `Home` / `End` — к краям (при обеих в одном кадре
+/// побеждает `End`, она обрабатывается последней); `Increment` /
+/// `Decrement` — шаг 10 px; `SetValue` — доля в процентах. Клавиши
+/// потребляются.
+fn splitter_input_ratio(
+    ui: &Ui,
+    id: Id,
+    horizontal: bool,
+    focused: bool,
+    current: f32,
+    avail: f32,
+) -> f32 {
+    use egui::accesskit::{Action, ActionData};
+    let (dec, inc) = if horizontal {
+        (Key::ArrowLeft, Key::ArrowRight)
+    } else {
+        (Key::ArrowUp, Key::ArrowDown)
+    };
+    let mut next = current;
+    ui.input(|i| {
+        let up = i.num_accesskit_action_requests(id, Action::Increment) as f32;
+        let down = i.num_accesskit_action_requests(id, Action::Decrement) as f32;
+        next += (up - down) * KEYBOARD_STEP / avail;
+        for request in i.accesskit_action_requests(id, Action::SetValue) {
+            if let Some(ActionData::NumericValue(percent)) = request.data
+                && percent.is_finite()
+            {
+                next = (percent / 100.0).clamp(0.0, 1.0) as f32;
+            }
+        }
+    });
+    if !focused {
+        return next;
+    }
+    ui.input_mut(|i| {
+        // Сначала `Shift`: логическое сопоставление без него поймало бы и
+        // клавиши с `Shift`.
+        for (mods, px) in [
+            (Modifiers::SHIFT, KEYBOARD_FINE_STEP),
+            (Modifiers::NONE, KEYBOARD_STEP),
+        ] {
+            let down = i.count_and_consume_key(mods, dec) as f32;
+            let up = i.count_and_consume_key(mods, inc) as f32;
+            next += (up - down) * px / avail;
+        }
+        if i.consume_key(Modifiers::NONE, Key::Home) {
+            next = 0.0;
+        }
+        if i.consume_key(Modifiers::NONE, Key::End) {
+            next = 1.0;
+        }
+    });
+    next
 }
 
 /// Группа, чья лента сейчас держит клавиатурный фокус egui (по ленте
@@ -492,6 +615,24 @@ fn layout_node<T: TabItem, V: DockViewer<T> + ?Sized>(
                     }
                 }
             }
+            // Клавиатура (opt-in): сдвиг делает фокусированный разделитель по
+            // состоянию фокуса прошлого кадра — до раскладки детей, чтобы
+            // новая доля применилась в этом же кадре.
+            if env.cfg.keyboard_splitters
+                && env.cfg.resizable_splits
+                && avail > 0.0
+                && splits_input_ready(ui)
+            {
+                let focused = ui.ctx().memory(|mem| mem.has_focus(splitter_id));
+                let before = clamp_ratio(*ratio, avail, min_a, min_b);
+                let next =
+                    splitter_input_ratio(ui, splitter_id, horizontal, focused, before, avail);
+                let next = clamp_ratio(next, avail, min_a, min_b);
+                if (next - before).abs() > 1e-6 {
+                    *ratio = next;
+                    sink.ev.layout_changed = true;
+                }
+            }
             let r = clamp_ratio(*ratio, avail, min_a, min_b);
             let (ra, sr, rb) = split_rects(rect, *axis, r, m.splitter);
             layout_node(ui, a, ra, env, sink);
@@ -501,16 +642,49 @@ fn layout_node<T: TabItem, V: DockViewer<T> + ?Sized>(
             let hit = splitter_hit_rect(sr, horizontal, m);
             let mut color = env.theme.splitter;
             if env.cfg.resizable_splits && hit.is_positive() {
-                let resp = ui.interact(hit, splitter_id, Sense::drag());
+                let keyboard = env.cfg.keyboard_splitters;
+                // `Sense::drag()` в egui сразу фокусируемый; без клавиатурного
+                // режима разделитель не должен быть «мёртвой» остановкой Tab.
+                let sense = if keyboard { Sense::drag() } else { Sense::DRAG };
+                let resp = ui.interact(hit, splitter_id, sense);
                 if resp.dragged_by(PointerButton::Primary)
                     && ui.ctx().dragged_id() == Some(splitter_id)
                 {
                     sink.cache.split_owner = Some(splitter_id);
                 }
+                if keyboard && resp.has_focus() {
+                    // Стрелки принадлежат разделителю, а не навигации фокуса.
+                    // Фильтр действует со следующего кадра, поэтому при
+                    // получении фокуса просим ровно один кадр (разовая
+                    // реакция на событие, не опрос).
+                    ui.memory_mut(|mem| {
+                        mem.set_focus_lock_filter(
+                            splitter_id,
+                            EventFilter {
+                                tab: false,
+                                horizontal_arrows: true,
+                                vertical_arrows: true,
+                                escape: false,
+                            },
+                        );
+                    });
+                    if resp.gained_focus() {
+                        ui.ctx().request_repaint();
+                    }
+                }
                 let label = env.cfg.labels.splitter.as_str();
+                let percent = f64::from(r) * 100.0;
                 ui.ctx().accesskit_node_builder(resp.id, |n| {
                     n.set_role(egui::accesskit::Role::Splitter);
                     n.set_label(label);
+                    if keyboard {
+                        n.set_min_numeric_value(0.0);
+                        n.set_max_numeric_value(100.0);
+                        n.set_numeric_value(percent);
+                        n.add_action(egui::accesskit::Action::Increment);
+                        n.add_action(egui::accesskit::Action::Decrement);
+                        n.add_action(egui::accesskit::Action::SetValue);
+                    }
                 });
                 if resp.hovered() || resp.dragged() {
                     ui.ctx().set_cursor_icon(if horizontal {
@@ -519,7 +693,7 @@ fn layout_node<T: TabItem, V: DockViewer<T> + ?Sized>(
                         CursorIcon::ResizeVertical
                     });
                 }
-                color = if resp.dragged() {
+                color = if resp.dragged() || resp.has_focus() {
                     env.theme.splitter_active
                 } else if resp.hovered() {
                     env.theme.splitter_hover
@@ -811,12 +985,14 @@ fn show_floating<T: TabItem, V: DockViewer<T> + ?Sized>(
             WindowState {
                 pos: Some(f.pos),
                 size: Some(f.size),
+                collapsed: f.collapsed,
                 ..WindowState::default()
             },
         );
     }
     if std::mem::take(&mut f.pending_front) {
         WindowPanel::bring_to_front(&ctx, wid);
+        sink.cache.z_raise = true;
     }
     // Заголовок копируется в буфер окна только при смене: без выделения
     // строки на каждом кадре.
@@ -863,6 +1039,11 @@ fn show_floating<T: TabItem, V: DockViewer<T> + ?Sized>(
         f.size = size;
     }
     let geometry_changed = before != (f.pos, f.size);
+    // Свёрнутость входит в снимок: смена — повод его сохранить.
+    if r.collapsed != f.collapsed {
+        f.collapsed = r.collapsed;
+        sink.ev.layout_changed = true;
+    }
     if !r.still_open {
         if env.cfg.defer_close {
             // Это лишь запрос владельцу: до его принятия окно не закрыто.
@@ -1025,7 +1206,12 @@ fn handle_drag<T: TabItem>(
     // Источник пропал (панель закрыта программно) — перетаскивания нет.
     let alive = match op.panel {
         Some(pid) => state.group_of(pid) == Some(op.source),
-        None => state.is_floating(op.source) && state.group_panels(op.source) == state.drag_panels,
+        None => {
+            state.is_floating(op.source)
+                && state
+                    .group_panels(op.source)
+                    .eq(state.drag_panels.iter().copied())
+        }
     };
     let permitted = match op.panel {
         Some(pid) => state.panel(pid).is_some_and(crate::DockPanel::can_dock),
@@ -1095,16 +1281,17 @@ fn handle_drag<T: TabItem>(
         state.drag = None;
         let source_was_floating = state.is_floating(op.source);
         let event = match (op.panel, target) {
-            (Some(pid), Some((t, _))) => state.move_panel_with(pid, t, fracs),
-            (Some(pid), None) if can_float => {
-                state.move_panel_with(pid, DockTarget::Float(float_rect), fracs)
-            }
+            (Some(pid), Some((t, _))) => state.move_panel_with(pid, t, fracs).ok().map(|(_, e)| e),
+            (Some(pid), None) if can_float => state
+                .move_panel_with(pid, DockTarget::Float(float_rect), fracs)
+                .ok()
+                .map(|(_, e)| e),
             (None, Some((t, _))) => {
-                let panels = state.group_panels(op.source);
+                let panels: Vec<_> = state.group_panels(op.source).collect();
                 state
                     .dock_floating_with(op.source, t, fracs)
-                    .then(|| panels.first().map(|&p| DockEvent::Docked(p)))
-                    .flatten()
+                    .ok()
+                    .and_then(|()| panels.first().map(|&p| DockEvent::Docked(p)))
                     .inspect(|_| {
                         for &p in panels.iter().skip(1) {
                             ev.push(DockEvent::Docked(p));
@@ -1236,7 +1423,8 @@ fn apply_op<T: TabItem>(
             }
         }
         Op::CloseWindow(g) => {
-            for pid in state.group_panels(g) {
+            let panels: Vec<_> = state.group_panels(g).collect();
+            for pid in panels {
                 if env.cfg.defer_close {
                     ev.push(DockEvent::CloseRequested(pid));
                 } else if state.remove_panel(pid).is_some() {
@@ -1245,7 +1433,7 @@ fn apply_op<T: TabItem>(
             }
         }
         Op::ToggleMax(g) => {
-            if state.toggle_maximize(g) {
+            if state.toggle_maximize(g).is_ok() {
                 ev.push(DockEvent::MaximizeToggled(state.maximized));
             }
         }
@@ -1258,13 +1446,13 @@ fn apply_op<T: TabItem>(
                 .and_then(|g| state.group_rect(g))
                 .map_or(Pos2::new(80.0, 80.0), |r| r.min + Vec2::splat(32.0));
             let rect = Rect::from_min_size(base, env.m.float_size);
-            if let Some(e) = state.move_panel_with(pid, DockTarget::Float(rect), fracs) {
+            if let Ok((_, e)) = state.move_panel_with(pid, DockTarget::Float(rect), fracs) {
                 ev.push(e);
             }
         }
         Op::DockBack(pid) => {
             if env.docking
-                && let Some(e) = state.dock_back_with(pid, fracs)
+                && let Ok(e) = state.dock_back_with(pid, fracs)
             {
                 ev.push(e);
             }

@@ -2,9 +2,9 @@
 
 use egui::{Event, Modifiers, Pos2, Rect, Vec2};
 use egui_dock_lite::{
-    DockConfig, DockEvent, DockEvents, DockLayout, DockPanel, DockState, DockTarget, DockTheme,
-    DockViewer, DropZone, GroupId, LayoutNode, PanelCtx, PanelId, SplitAxis, TabMenuAction,
-    dock_area, dock_area_with, targets,
+    DockConfig, DockError, DockEvent, DockEvents, DockLayout, DockPanel, DockState, DockTarget,
+    DockTheme, DockViewer, DropZone, GroupId, LayoutNode, PanelCtx, PanelId, SplitAxis,
+    TabMenuAction, dock_area, dock_area_with, targets,
 };
 use egui_tabs::TabItem;
 use egui_test_rig::{Rig, ev};
@@ -55,7 +55,7 @@ fn modern_release_position_precedes_later_hover() {
     release.push(Event::PointerMoved(Pos2::new(900.0, 700.0)));
     h.frame(release);
     assert_eq!(h.dock.group_of(pid("a1")), Some(b));
-    assert!(h.dock.floating_groups().is_empty());
+    assert!(h.dock.floating_groups().next().is_none());
 }
 
 #[test]
@@ -109,7 +109,7 @@ fn modern_keyboard_close_targets_focused_group() {
     h.rig = Rig::new([800.0, 600.0])
         .sync_modifiers(egui_test_rig::ModifierSync::FromKeys)
         .warmed_up();
-    h.dock.set_active(pid("b1"));
+    h.dock.set_active(pid("b1")).unwrap();
     h.settle(2);
     assert_eq!(h.dock.focused_group(), Some(b));
     h.frame(ev::key(
@@ -231,7 +231,9 @@ fn modern_apply_layout_does_not_call_panel_callbacks_during_transfer() {
     let mut d = DockState::new([DockPanel::new("panic", PanicView(flag.clone()))]);
     let saved = d.layout();
     flag.store(true, Ordering::Relaxed);
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| d.apply_layout(&saved)));
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        d.apply_layout(&saved).unwrap()
+    }));
     assert!(result.is_ok());
     assert_eq!(d.panel_count(), 1);
     assert!(d.contains(pid("panic")));
@@ -348,7 +350,7 @@ fn modern_overlapping_windows_use_actual_front_order() {
     let old = h.dock.add_floating([panel("old")], rect).unwrap();
     h.dock.add_floating([panel("new")], rect).unwrap();
     h.settle(3);
-    h.dock.set_active(pid("old"));
+    h.dock.set_active(pid("old")).unwrap();
     h.settle(3);
     let from = first_tab(&h, a);
     let to = h.dock.group_rect(old).unwrap().center();
@@ -369,27 +371,21 @@ fn modern_invalid_layout_is_rejected_before_factory_or_owner_transfer() {
             b: Box::new(LayoutNode::Group(GroupLayout::default())),
         };
     }
-    let layout = DockLayout {
-        root: Some(root),
-        ..DockLayout::default()
-    };
+    let layout = DockLayout::new(Some(root), Vec::new());
     assert_eq!(
         layout.validate(LayoutLimits::default()),
         Err(LayoutError::DepthLimit)
     );
     let mut calls = 0;
-    let result = DockState::<View>::try_from_layout(&layout, |_| {
+    let result = DockState::<View>::from_layout(&layout, |_| {
         calls += 1;
         None
     });
-    assert!(matches!(result, Err(LayoutError::DepthLimit)));
+    assert!(matches!(&result, Err(e) if e.error() == LayoutError::DepthLimit));
     assert_eq!(calls, 0);
     let mut state = DockState::new([panel("keep")]);
     let original = state.layout();
-    assert_eq!(
-        state.try_apply_layout(&layout),
-        Err(LayoutError::DepthLimit)
-    );
+    assert_eq!(state.apply_layout(&layout), Err(LayoutError::DepthLimit));
     assert_eq!(state.layout(), original);
     assert!(state.contains(pid("keep")));
     assert_eq!(
@@ -403,20 +399,23 @@ fn modern_invalid_layout_is_rejected_before_factory_or_owner_transfer() {
 }
 
 #[test]
-fn modern_try_split_returns_rejected_owners_and_bounds_runtime_depth() {
+fn modern_split_returns_rejected_owners_and_bounds_runtime_depth() {
     let mut dock = DockState::new([panel("keep")]);
     let gid = dock.root_group().unwrap();
     let rejected = dock
-        .try_split(gid, DropZone::Center, 0.5, [panel("return")])
+        .split(gid, DropZone::Center, 0.5, [panel("return")])
         .unwrap_err();
-    assert_eq!(rejected.len(), 1);
-    assert_eq!(rejected[0].id(), pid("return"));
+    assert_eq!(rejected.error(), DockError::InvalidTarget);
+    assert_eq!(rejected.panels().len(), 1);
+    assert_eq!(rejected.panels()[0].id(), pid("return"));
     assert_eq!(dock.panel_count(), 1);
     let mut count = 0;
     for i in 0..200 {
-        match dock.try_split(gid, DropZone::Right, 0.5, [panel(&format!("added-{i}"))]) {
+        match dock.split(gid, DropZone::Right, 0.5, [panel(&format!("added-{i}"))]) {
             Ok(_) => count += 1,
-            Err(panels) => {
+            Err(rejected) => {
+                assert_eq!(rejected.error(), DockError::SplitBudget);
+                let panels = rejected.into_panels();
                 assert_eq!(panels.len(), 1);
                 assert!(!dock.contains(panels[0].id()));
                 break;
@@ -438,10 +437,7 @@ fn modern_permission_change_cancels_active_drag() {
     let from = first_tab(&h, a);
     let to = compass(&h, b, DropZone::Center);
     establish_drag(&mut h, from, to);
-    h.dock
-        .panel_mut(pid("a1"))
-        .unwrap()
-        .set_allow_docking(false);
+    h.dock.panel_mut(pid("a1")).unwrap().set_allow_dock(false);
     h.frame(ev::release(to, Modifiers::NONE));
     assert_eq!(h.dock.group_of(pid("a1")), Some(a));
     assert!(!h.dock.is_dragging());
@@ -572,12 +568,13 @@ fn disabled_mode_ignores_drags() {
         members_before,
         "перестановка внутри ленты допустима, состав групп — нет"
     );
-    assert!(h.dock.floating_groups().is_empty());
+    assert!(h.dock.floating_groups().next().is_none());
     // Меню и программное API остаются у приложения: раскладка из кода
     // меняется и без флага.
     assert!(
         h.dock
             .move_panel(pid("a1"), DockTarget::Group(b, DropZone::Center))
+            .is_ok()
     );
     assert_eq!(h.dock.group_of(pid("a1")), Some(b));
 }
@@ -588,9 +585,12 @@ fn drag_tab_between_groups() {
     let evs = h.drag(first_tab(&h, a), compass(&h, b, DropZone::Center), 8);
     assert!(h.was_dragging);
     assert!(evs.contains(&DockEvent::Moved(pid("a1"))), "{evs:?}");
-    assert_eq!(h.dock.group_panels(b), vec![pid("b1"), pid("a1")]);
+    assert_eq!(
+        h.dock.group_panels(b).collect::<Vec<_>>(),
+        vec![pid("b1"), pid("a1")]
+    );
     assert_eq!(h.dock.active_panel(b), Some(pid("a1")));
-    assert_eq!(h.dock.group_panels(a), vec![pid("a2")]);
+    assert_eq!(h.dock.group_panels(a).collect::<Vec<_>>(), vec![pid("a2")]);
     assert_eq!(h.dock.focused_group(), Some(b));
 }
 
@@ -622,7 +622,7 @@ fn split_via_edge_drop() {
     let rb = h.dock.group_rect(b).unwrap();
     let evs = h.drag(first_tab(&h, a), compass(&h, b, DropZone::Bottom), 8);
     assert!(evs.contains(&DockEvent::Moved(pid("a1"))), "{evs:?}");
-    let groups = h.dock.docked_groups();
+    let groups = h.dock.docked_groups().collect::<Vec<_>>();
     assert_eq!(groups.len(), 3);
     let new = h.dock.group_of(pid("a1")).unwrap();
     assert!(new != a && new != b);
@@ -661,11 +661,11 @@ fn float_out_and_redock() {
     let to = Pos2::new(rb.left() + 60.0, rb.bottom() - 40.0);
     let evs = h.drag(first_tab(&h, a), to, 8);
     assert!(evs.contains(&DockEvent::Floated(pid("a1"))), "{evs:?}");
-    let floats = h.dock.floating_groups();
+    let floats = h.dock.floating_groups().collect::<Vec<_>>();
     assert_eq!(floats.len(), 1);
     let f = floats[0];
     assert!(h.dock.is_floating(f));
-    assert_eq!(h.dock.group_panels(f), vec![pid("a1")]);
+    assert_eq!(h.dock.group_panels(f).collect::<Vec<_>>(), vec![pid("a1")]);
     // Окно появилось с fade-in: даём ему несколько кадров.
     h.settle(4);
     let body = h.dock.group_rect(f).expect("окно показано");
@@ -677,17 +677,21 @@ fn float_out_and_redock() {
     let evs = h.drag(title, compass(&h, a, DropZone::Center), 10);
     assert!(h.was_dragging);
     assert!(evs.contains(&DockEvent::Docked(pid("a1"))), "{evs:?}");
-    assert!(h.dock.floating_groups().is_empty());
+    assert!(h.dock.floating_groups().next().is_none());
     assert!(egui_window::WindowPanel::state(h.rig.ctx(), wid).is_none());
     assert_eq!(h.dock.group_of(pid("a1")), Some(a));
 
     // Меню «открепить» → окно, «вернуть в док» → домой.
-    assert!(h.dock.float_panel(
-        pid("b1"),
-        Rect::from_min_size(Pos2::new(50.0, 50.0), Vec2::splat(200.0))
-    ));
-    assert_eq!(h.dock.docked_groups(), vec![a]);
-    assert!(h.dock.dock_panel_back(pid("b1")));
+    assert!(
+        h.dock
+            .float_panel(
+                pid("b1"),
+                Rect::from_min_size(Pos2::new(50.0, 50.0), Vec2::splat(200.0))
+            )
+            .is_ok()
+    );
+    assert_eq!(h.dock.docked_groups().collect::<Vec<_>>(), vec![a]);
+    assert!(h.dock.dock_panel_back(pid("b1")).is_ok());
     assert_eq!(
         h.dock.group_of(pid("b1")),
         Some(a),
@@ -774,7 +778,7 @@ fn floating_panel_transfer_keeps_remaining_window_until_last_tab_closes() {
     let wid = (h.area_id, "dock-float", f.get());
     let events = h.drag(first_tab(&h, f), compass(&h, a, DropZone::Center), 8);
     assert!(events.contains(&DockEvent::Docked(pid("f1"))), "{events:?}");
-    assert_eq!(h.dock.group_panels(f), vec![pid("f2")]);
+    assert_eq!(h.dock.group_panels(f).collect::<Vec<_>>(), vec![pid("f2")]);
     assert!(egui_window::WindowPanel::state(h.rig.ctx(), wid).is_some());
     h.frame(ev::right_click(first_tab(&h, f), Modifiers::NONE));
     let out = {
@@ -798,35 +802,28 @@ fn floating_panel_transfer_keeps_remaining_window_until_last_tab_closes() {
 
 #[test]
 fn nan_config_and_layout_do_not_panic() {
-    let layout = DockLayout {
-        root: Some(LayoutNode::Split {
-            axis: SplitAxis::Vertical,
-            ratio: f32::NAN,
-            a: Box::new(LayoutNode::Group(egui_dock_lite::GroupLayout {
-                panels: vec![pid("a1")],
-                active: None,
-            })),
-            b: Box::new(LayoutNode::Group(egui_dock_lite::GroupLayout {
-                panels: vec![pid("b1"), pid("gone")],
-                active: Some(pid("b1")),
-            })),
-        }),
-        floating: vec![egui_dock_lite::FloatingLayout {
-            group: egui_dock_lite::GroupLayout {
-                panels: vec![pid("f1")],
-                active: None,
-            },
-            pos: [f32::NAN, f32::INFINITY],
-            size: [-5.0, f32::NAN],
-        }],
-        maximized: None,
-    };
+    let mut window = egui_dock_lite::FloatingLayout::new(
+        Rect::NOTHING,
+        egui_dock_lite::GroupLayout::new([pid("f1")]),
+    );
+    window.pos = [f32::NAN, f32::INFINITY];
+    window.size = [-5.0, f32::NAN];
+    let layout = DockLayout::new(
+        Some(LayoutNode::split(
+            SplitAxis::Vertical,
+            f32::NAN,
+            egui_dock_lite::GroupLayout::new([pid("a1")]),
+            egui_dock_lite::GroupLayout::new([pid("b1"), pid("gone")]).with_active(pid("b1")),
+        )),
+        vec![window],
+    );
     let dock = DockState::from_layout(&layout, |id| {
         ["a1", "b1", "f1"]
             .into_iter()
             .find(|n| pid(n) == id)
             .map(panel)
-    });
+    })
+    .expect("раскладка в пределах бюджета");
     assert_eq!(dock.panel_count(), 3, "неизвестный id пропущен");
     match dock.layout().root {
         Some(LayoutNode::Split { ratio, .. }) => assert_eq!(ratio, 0.5),
@@ -855,7 +852,7 @@ fn nan_config_and_layout_do_not_panic() {
         area_id: egui::Id::NULL,
     };
     h.settle(3);
-    for g in h.dock.docked_groups() {
+    for g in h.dock.docked_groups().collect::<Vec<_>>() {
         let r = h.dock.group_rect(g).unwrap();
         assert!(r.min.is_finite() && r.max.is_finite(), "{r:?}");
     }
@@ -870,7 +867,7 @@ fn nan_config_and_layout_do_not_panic() {
 #[test]
 fn per_panel_deny() {
     let mut dock = DockState::new([
-        panel("a1").allow_docking(false),
+        panel("a1").allow_dock(false),
         panel("a2").allow_float(false),
     ]);
     let a = dock.root_group().unwrap();
@@ -896,13 +893,13 @@ fn per_panel_deny() {
 
     // a2 можно переносить, но не выносить в окно: сброс мимо целей —
     // отмена.
-    h.dock.set_active(pid("a2"));
+    h.dock.set_active(pid("a2")).unwrap();
     assert!(h.dock.panel(pid("a1")).is_some_and(|p| !p.can_dock()));
     let second = {
         let s = h.dock.strip_rect(a).unwrap();
         // Первый drag мог переставить a1 за a2 (перестановка внутри ленты
         // разрешена). Вторая вкладка — правее первой на ширину (≥ 72 px).
-        let idx = h.dock.group_panels(a).iter().position(|&p| p == pid("a2"));
+        let idx = h.dock.group_panels(a).position(|p| p == pid("a2"));
         Pos2::new(s.left() + 34.0 + 72.0 * idx.unwrap() as f32, s.top() + 12.0)
     };
     let rb = h.dock.group_rect(b).unwrap();
@@ -912,7 +909,7 @@ fn per_panel_deny() {
         !evs.iter().any(|e| matches!(e, DockEvent::Floated(_))),
         "{evs:?}"
     );
-    assert!(h.dock.floating_groups().is_empty());
+    assert!(h.dock.floating_groups().next().is_none());
     let evs = h.drag(second, compass(&h, b, DropZone::Center), 8);
     assert!(evs.contains(&DockEvent::Moved(pid("a2"))), "{evs:?}");
 }
@@ -922,19 +919,19 @@ fn close_and_defer_close() {
     let (mut h, a, b) = Harness::two_columns(DockConfig::default());
     // Программное удаление: опустевшая группа схлопывается.
     assert!(h.dock.remove_panel(pid("b1")).is_some());
-    assert_eq!(h.dock.docked_groups(), vec![a]);
+    assert_eq!(h.dock.docked_groups().collect::<Vec<_>>(), vec![a]);
     assert!(h.dock.group_rect(b).is_some(), "кэш прошлого кадра");
     h.settle(1);
     assert!(h.dock.group_rect(b).is_none());
     assert!(h.dock.splitter_rects().is_empty());
 
     // Панель с запретом закрытия не закрывается и из меню.
-    h.dock.panel_mut(pid("a1")).unwrap().set_closable(false);
+    h.dock.panel_mut(pid("a1")).unwrap().set_allow_close(false);
     assert!(!h.dock.panel(pid("a1")).unwrap().can_close());
 
     // defer_close: только запрос.
     h.cfg.defer_close = true;
-    h.dock.set_active(pid("a2"));
+    h.dock.set_active(pid("a2")).unwrap();
     h.settle(1);
     let tab = h.dock.strip_rect(a).unwrap();
     h.frame(ev::right_click(
@@ -992,6 +989,7 @@ fn layout_is_stable_across_frames() {
     let rects = |h: &Harness| {
         h.dock
             .docked_groups()
+            .collect::<Vec<_>>()
             .into_iter()
             .map(|g| h.dock.group_rect(g).unwrap())
             .collect::<Vec<_>>()
@@ -1013,13 +1011,18 @@ fn apply_layout_rearranges_existing_panels() {
     assert!(
         h.dock
             .move_panel(pid("b1"), DockTarget::Root(DropZone::Top))
+            .is_ok()
     );
-    assert!(h.dock.float_panel(
-        pid("a2"),
-        Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::splat(150.0))
-    ));
+    assert!(
+        h.dock
+            .float_panel(
+                pid("a2"),
+                Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::splat(150.0))
+            )
+            .is_ok()
+    );
     assert_ne!(h.dock.layout(), saved);
-    h.dock.apply_layout(&saved);
+    h.dock.apply_layout(&saved).unwrap();
     assert_eq!(h.dock.layout(), saved);
     assert_eq!(h.dock.panel_count(), 3);
     h.settle(2);
@@ -1063,8 +1066,8 @@ fn serde_round_trip() {
             Rect::from_min_size(Pos2::new(40.0, 50.0), Vec2::new(300.0, 200.0)),
         )
         .unwrap();
-    h.dock.set_active(pid("a2"));
-    h.dock.set_maximized(Some(a));
+    h.dock.set_active(pid("a2")).unwrap();
+    h.dock.set_maximized(Some(a)).unwrap();
     let layout = h.dock.layout();
     let json = serde_json::to_string(&layout).unwrap();
     let back: DockLayout = serde_json::from_str(&json).unwrap();
@@ -1076,7 +1079,8 @@ fn serde_round_trip() {
             .into_iter()
             .find(|n| pid(n) == id)
             .map(panel)
-    });
+    })
+    .unwrap();
     assert_eq!(restored.layout(), layout);
     assert_eq!(restored.focused_panel(), None);
     assert_eq!(
@@ -1085,7 +1089,8 @@ fn serde_round_trip() {
     );
     // Старый/чужой снимок без полей читается.
     let empty: DockLayout = serde_json::from_str("{}").unwrap();
-    assert_eq!(empty, DockLayout::default());
+    assert_eq!(empty.version, 1, "без поля version — формат 0.1");
+    assert!(empty.root.is_none() && empty.floating.is_empty() && empty.maximized.is_none());
 }
 
 /// Состав групп дерева (без порядка внутри ленты) и число окон.
@@ -1093,9 +1098,10 @@ fn members(h: &Harness) -> (Vec<Vec<PanelId>>, usize) {
     let groups = h
         .dock
         .docked_groups()
+        .collect::<Vec<_>>()
         .into_iter()
         .map(|g| {
-            let mut v = h.dock.group_panels(g);
+            let mut v = h.dock.group_panels(g).collect::<Vec<_>>();
             v.sort();
             v
         })
@@ -1120,8 +1126,8 @@ fn keyboard_harness(cfg: DockConfig) -> (Harness, GroupId, GroupId) {
         .sync_modifiers(egui_test_rig::ModifierSync::FromKeys)
         .warmed_up();
     h.dock.add_to_group(b, panel("b2")).unwrap();
-    h.dock.set_active(pid("b1"));
-    h.dock.set_active(pid("a1"));
+    h.dock.set_active(pid("b1")).unwrap();
+    h.dock.set_active(pid("a1")).unwrap();
     h.settle(3);
     assert_eq!(h.dock.focused_group(), Some(a));
     (h, a, b)
@@ -1162,8 +1168,8 @@ fn keyboard_focus_in_second_strip_ctrl_w_closes_only_there() {
     let e = h.frame(ev::key(egui::Key::W, CTRL));
     assert_eq!(e.closed().collect::<Vec<_>>(), vec![pid("b1")]);
     assert!(h.dock.contains(pid("a1")) && h.dock.contains(pid("a2")));
-    assert_eq!(h.dock.group_panels(a).len(), 2);
-    assert_eq!(h.dock.group_panels(b), vec![pid("b2")]);
+    assert_eq!(h.dock.group_panels(a).count(), 2);
+    assert_eq!(h.dock.group_panels(b).collect::<Vec<_>>(), vec![pid("b2")]);
 }
 
 #[test]
@@ -1190,7 +1196,7 @@ fn keyboard_focus_in_floating_strip_handles_keys_there() {
             Rect::from_min_size(Pos2::new(300.0, 300.0), Vec2::new(300.0, 200.0)),
         )
         .unwrap();
-    h.dock.set_active(pid("a1"));
+    h.dock.set_active(pid("a1")).unwrap();
     h.settle(4);
     tab_into(&mut h, f);
     assert_eq!(h.dock.focused_group(), Some(f));
@@ -1199,7 +1205,7 @@ fn keyboard_focus_in_floating_strip_handles_keys_there() {
     assert_eq!(h.dock.active_panel(a), Some(pid("a1")));
     let e = h.frame(ev::key(egui::Key::W, CTRL));
     assert_eq!(e.closed().collect::<Vec<_>>(), vec![pid("f2")]);
-    assert_eq!(h.dock.group_panels(a).len(), 2);
+    assert_eq!(h.dock.group_panels(a).count(), 2);
 }
 
 #[test]
@@ -1240,7 +1246,7 @@ fn click_elsewhere_in_same_frame_still_wins_over_stale_strip_focus() {
     let e = h.frame(events);
     assert_eq!(e.closed().count(), 1, "ровно одно закрытие");
     assert!(h.dock.contains(pid("b1")) && h.dock.contains(pid("b2")));
-    assert_eq!(h.dock.group_panels(a).len(), 1);
+    assert_eq!(h.dock.group_panels(a).count(), 1);
 }
 
 // ─── Цели сброса и обрезка (clip rect) ──────────────────────────────────
@@ -1285,7 +1291,7 @@ fn drop_targets_outside_clip_rect_are_ignored() {
     let from = first_tab(&h, a);
     clipped_drag(&mut h, from, to, clip);
     assert_ne!(h.dock.group_of(pid("a1")), Some(b), "компас вне clip");
-    assert_eq!(h.dock.docked_groups().len(), 2);
+    assert_eq!(h.dock.docked_groups().count(), 2);
 
     // Кнопка правого края всей области (она вне видимой части).
     let (mut h, a, _) = Harness::two_columns(DockConfig::docking());
@@ -1298,7 +1304,7 @@ fn drop_targets_outside_clip_rect_are_ignored() {
     assert!(!clip.contains(right));
     let from = first_tab(&h, a);
     clipped_drag(&mut h, from, right, clip);
-    assert_eq!(h.dock.docked_groups().len(), 2, "корневого сплита нет");
+    assert_eq!(h.dock.docked_groups().count(), 2, "корневого сплита нет");
 }
 
 #[test]
@@ -1314,7 +1320,7 @@ fn drop_targets_follow_the_visible_part_of_the_area() {
         .center();
     let from = first_tab(&h, a);
     clipped_drag(&mut h, from, visible_right, clip);
-    assert_eq!(h.dock.docked_groups().len(), 3, "видимая кнопка работает");
+    assert_eq!(h.dock.docked_groups().count(), 3, "видимая кнопка работает");
 }
 
 // ─── Перетаскивание из плавающего окна поверх него самого ───────────────
@@ -1343,8 +1349,11 @@ fn single_tab_dragged_over_its_own_window_has_no_dock_target() {
     h.drag(from, target, 8);
     assert!(h.was_dragging, "вкладку оторвали");
     assert_eq!(h.dock.group_of(pid("w1")), Some(f), "осталась в окне");
-    assert_eq!(h.dock.group_panels(a), vec![pid("a1"), pid("a2")]);
-    assert!(!h.dock.group_panels(a).contains(&pid("w1")));
+    assert_eq!(
+        h.dock.group_panels(a).collect::<Vec<_>>(),
+        vec![pid("a1"), pid("a2")]
+    );
+    assert!(!h.dock.group_panels(a).any(|p| p == pid("w1")));
 }
 
 #[test]
@@ -1398,15 +1407,17 @@ fn splitter_double_click_is_ignored_when_resize_is_off() {
         ..DockConfig::default()
     };
     let (mut h, _, _) = Harness::two_columns(cfg);
-    h.dock.apply_layout(&{
-        let mut l = h.dock.layout();
-        if let Some(LayoutNode::Split { ratio, .. }) = l.root.as_mut() {
-            *ratio = 0.3;
-        }
-        l
-    });
+    h.dock
+        .apply_layout(&{
+            let mut l = h.dock.layout();
+            if let Some(LayoutNode::Split { ratio, .. }) = l.root.as_mut() {
+                *ratio = 0.3;
+            }
+            l
+        })
+        .unwrap();
     h.settle(3);
-    let a = h.dock.docked_groups()[0];
+    let a = h.dock.docked_groups().next().unwrap();
     let before = h.dock.group_rect(a).unwrap();
     let s = h.dock.splitter_rects()[0];
     let e = h.frame(ev::double_click(s.center(), Modifiers::NONE));
@@ -1423,12 +1434,12 @@ fn three_panel_layout() -> DockLayout {
 }
 
 #[test]
-fn custom_limits_apply_to_try_from_and_try_apply() {
+fn custom_limits_apply_to_from_and_apply() {
     use egui_dock_lite::{LayoutError, LayoutLimits};
     let layout = three_panel_layout();
     let tight = LayoutLimits::new(128, 4096, 2);
     let mut calls = 0;
-    let r = DockState::<View>::try_from_layout_with(&layout, tight, |id| {
+    let r = DockState::<View>::from_layout_with(&layout, tight, |id| {
         calls += 1;
         Some(DockPanel::new(
             id,
@@ -1440,7 +1451,7 @@ fn custom_limits_apply_to_try_from_and_try_apply() {
     assert!(matches!(r, Err(e) if e.error() == LayoutError::PanelLimit));
     assert_eq!(calls, 0, "бюджет проверен до фабрики");
     assert!(
-        DockState::<View>::try_from_layout_with(&layout, LayoutLimits::default(), |id| {
+        DockState::<View>::from_layout_with(&layout, LayoutLimits::default(), |id| {
             Some(DockPanel::new(
                 id,
                 View {
@@ -1454,13 +1465,13 @@ fn custom_limits_apply_to_try_from_and_try_apply() {
     let mut state = DockState::new([panel("keep")]);
     let before = state.layout();
     assert_eq!(
-        state.try_apply_layout_with(&layout, tight),
+        state.apply_layout_with(&layout, tight),
         Err(LayoutError::PanelLimit)
     );
     assert_eq!(state.layout(), before);
     assert!(state.contains(pid("keep")));
     assert_eq!(
-        state.try_apply_layout_with(&layout, LayoutLimits::default().max_nodes(1)),
+        state.apply_layout_with(&layout, LayoutLimits::default().max_nodes(1)),
         Err(LayoutError::NodeLimit)
     );
 }
@@ -1470,11 +1481,8 @@ fn factory_with_foreign_or_duplicate_id_never_makes_duplicate_panel_ids() {
     use egui_dock_lite::LayoutError;
     let layout = three_panel_layout();
     // Фабрика всегда отдаёт одну и ту же панель «x».
-    let r = DockState::try_from_layout(&layout, |_| Some(panel("x")));
-    let Err(e) = r else {
-        panic!("ожидалась ошибка")
-    };
-    match e {
+    let e = DockState::from_layout(&layout, |_| Some(panel("x"))).unwrap_err();
+    match e.error() {
         LayoutError::FactoryIdMismatch {
             requested,
             returned,
@@ -1486,29 +1494,28 @@ fn factory_with_foreign_or_duplicate_id_never_makes_duplicate_panel_ids() {
     }
     assert!(e.to_string().contains("factory returned panel"));
     let _: &dyn std::error::Error = &e;
+    assert_eq!(e.into_panels().len(), 1, "вызовы прекращены на первой");
 
-    // Устаревший вариант пропускает такие панели: дубликатов нет.
-    let d = DockState::from_layout(&layout, |_| Some(panel("x")));
-    assert_eq!(d.panel_count(), 0);
-
-    // Честные панели рядом с одной «чужой»: чужая пропущена.
-    let d = DockState::from_layout(&layout, |id| {
+    // Честные панели рядом с одной «чужой»: отказ целиком, все панели
+    // (включая честные) возвращены, дубликатов id нет.
+    let e = DockState::from_layout(&layout, |id| {
         if id == pid("b1") {
             Some(panel("other"))
         } else {
             ["a1", "a2"].into_iter().find(|n| pid(n) == id).map(panel)
         }
-    });
-    assert_eq!(d.panel_count(), 2);
-    assert!(!d.contains(pid("other")) && !d.contains(pid("b1")));
-    let mut ids: Vec<_> = d.panels().map(DockPanel::id).collect();
+    })
+    .unwrap_err();
+    let mut ids: Vec<_> = e.panels().iter().map(DockPanel::id).collect();
+    assert_eq!(ids.len(), 3);
     ids.sort();
     ids.dedup();
-    assert_eq!(ids.len(), d.panel_count());
+    assert_eq!(ids.len(), 3);
+    assert!(ids.contains(&pid("other")));
 }
 
 #[test]
-fn legacy_restore_failures_are_documented_behaviour() {
+fn rejected_restore_leaves_state_untouched_and_calls_no_factory() {
     use egui_dock_lite::LayoutLimits;
     let layout = three_panel_layout();
     let tight = LayoutLimits::default().max_panels(0);
@@ -1525,15 +1532,18 @@ fn legacy_restore_failures_are_documented_behaviour() {
     }
     let mut state = DockState::new([panel("keep")]);
     let before = state.layout();
-    state.apply_layout(&deep);
+    assert_eq!(
+        state.apply_layout(&deep),
+        Err(egui_dock_lite::LayoutError::DepthLimit)
+    );
     assert_eq!(state.layout(), before);
-    // `from_layout` — пустой док, фабрика не вызывалась.
+    // `from_layout` — ошибка, фабрика не вызывалась.
     let mut calls = 0;
-    let d = DockState::<View>::from_layout(&deep, |_| {
+    let r = DockState::<View>::from_layout(&deep, |_| {
         calls += 1;
         None
     });
-    assert!(d.is_empty());
+    assert!(matches!(&r, Err(e) if e.error() == egui_dock_lite::LayoutError::DepthLimit));
     assert_eq!(calls, 0);
 }
 
@@ -1683,8 +1693,8 @@ fn viewer_can_request_builtin_close() {
     let e = viewer_frame(&mut h, &mut v, vec![]).0;
     assert!(e.closed().any(|p| p == pid("a1")), "{e:?}");
     assert!(!h.dock.contains(pid("a1")));
-    // Запрещённое действие игнорируется (closable(false)).
-    h.dock.panel_mut(pid("a2")).unwrap().set_closable(false);
+    // Запрещённое действие игнорируется (allow_close(false)).
+    h.dock.panel_mut(pid("a2")).unwrap().set_allow_close(false);
     v.request = None;
     open_menu(&mut h, &mut v, a);
     v.request = Some(TabMenuAction::Close);
@@ -1753,7 +1763,7 @@ fn floating_window_title_follows_the_active_tab() {
             .count()
     };
     let before = count(&mut h, "f2");
-    h.dock.set_active(pid("f2"));
+    h.dock.set_active(pid("f2")).unwrap();
     h.settle(2);
     assert_eq!(h.dock.active_panel(f), Some(pid("f2")));
     assert_eq!(count(&mut h, "f2"), before + 1, "заголовок окна сменился");
@@ -2170,7 +2180,7 @@ fn double_click_on_a_clipped_away_splitter_does_nothing() {
     if let Some(LayoutNode::Split { ratio, .. }) = layout.root.as_mut() {
         *ratio = 0.7;
     }
-    h.dock.apply_layout(&layout);
+    h.dock.apply_layout(&layout).unwrap();
     for _ in 0..4 {
         clipped_frame(&mut h, vec![], clip);
     }
@@ -2220,7 +2230,7 @@ fn disallowed_viewer_request_still_closes_the_menu() {
     );
     v.request = Some(TabMenuAction::Float);
     let (e, _) = viewer_frame(&mut h, &mut v, vec![]);
-    assert!(e.events().is_empty() && h.dock.floating_groups().is_empty());
+    assert!(e.events().is_empty() && h.dock.floating_groups().next().is_none());
     v.request = None;
     let after = viewer_frame(&mut h, &mut v, vec![]).1;
     assert!(

@@ -134,17 +134,6 @@ impl<T: TabItem> Node<T> {
         GroupIter { stack: vec![self] }
     }
 
-    /// Группы слева направо / сверху вниз.
-    pub fn groups<'a>(&'a self, out: &mut Vec<&'a Group<T>>) {
-        match self {
-            Self::Leaf(g) => out.push(g),
-            Self::Split { a, b, .. } => {
-                a.groups(out);
-                b.groups(out);
-            }
-        }
-    }
-
     pub fn first_group(&self) -> &Group<T> {
         match self {
             Self::Leaf(g) => g,
