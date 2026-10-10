@@ -33,19 +33,24 @@ use egui::{
 use egui_mods_core::sanitize::{clamp_or, finite_or, non_negative_or};
 use egui_mods_core::text::ink_center_y;
 
-use crate::geom::{PERIMETER_CAPACITY, point_in_trapezoid, trapezoid_perimeter_into};
+use crate::geom::{
+    PERIMETER_CAPACITY, clip_band_into, pinned_divider, point_in_trapezoid,
+    trapezoid_perimeter_into, underline_bar_polys,
+};
 use crate::layout::{
     Geo, Parts, close_hit_rect, content_signature, content_width, natural_width, pinned_layout,
     pinned_width, tab_layout,
 };
 use crate::paint::{
-    draw_close_glyph, draw_icon_button, fill_convex, galley_centered, lighten, muted, plain_galley,
-    readable_on, title_galley,
+    clip_with_feather, draw_close_glyph, draw_icon_button, ensure_clockwise, fill_convex,
+    galley_centered, lerp_color, lighten, muted, plain_galley, readable_on, snap_px, snap_rect,
+    title_galley,
 };
 use crate::response::TabResponse;
 use crate::theme::TabTheme;
 use crate::types::{
-    Badge, CloseActivation, TabAction, TabControlConfig, TabId, TabItem, TabStatus,
+    AccentLine, Badge, CloseActivation, TabAction, TabControlConfig, TabFill, TabId, TabItem,
+    TabStatus,
 };
 
 use preview_impl::PreviewState;
@@ -62,6 +67,8 @@ const HOVER_ANIM_SECS: f32 = 0.10;
 const SLIDE_ANIM_SECS: f32 = 0.12;
 /// Непрозрачность крестика на активной / наведённой вкладке.
 const CLOSE_DIM_ALPHA: f32 = 0.7;
+/// На сколько px полоса-акцент заходит под низ активной вкладки (прячет шов AA).
+const BAR_TUCK: f32 = 1.0;
 
 /// Полный tab control с внутренним состоянием.
 pub struct TabControl<T: TabItem> {
@@ -123,6 +130,9 @@ pub struct TabControl<T: TabItem> {
     hits: Vec<HitRow>,
     pts: Vec<Pos2>,
     pts_scratch: Vec<Pos2>,
+    /// Буфер полосы-акцента (Top/Bottom): отдельный от `pts_scratch`, чтобы не
+    /// выделять память каждый кадр.
+    pts_band: Vec<Pos2>,
     /// Область обычных вкладок последнего кадра (клип отрисовки и хитов).
     region: Rect,
 
@@ -226,6 +236,8 @@ struct TabVis {
     close_hovered: bool,
     /// Непрозрачность крестика `0..=1`.
     close_alpha: f32,
+    /// Есть левый сосед того же рода — рисовать шов по левой диагонали.
+    seam: bool,
 }
 
 /// Сводка состояния без требования `T: Debug`: вкладки — id и заголовки
@@ -292,6 +304,7 @@ impl<T: TabItem> TabControl<T> {
             hits: Vec::with_capacity(16),
             pts: Vec::with_capacity(PERIMETER_CAPACITY),
             pts_scratch: Vec::with_capacity(PERIMETER_CAPACITY),
+            pts_band: Vec::with_capacity(PERIMETER_CAPACITY),
             region: Rect::NOTHING,
             context_tab: None,
             open_context_menu: false,
@@ -674,7 +687,7 @@ impl<T: TabItem> TabControl<T> {
         self.update_open_close(&ctx, base_id, &mut out);
 
         // (2) Лента.
-        let strip_h = g.tab_h + g.band_h();
+        let strip_h = g.pad_top + g.tab_h + g.band_h();
         let total_regular = self.layout_regular(&g);
         let pinned_total: f32 = self
             .entries
@@ -711,7 +724,9 @@ impl<T: TabItem> TabControl<T> {
             });
         }
         out.strip_rect = strip_rect;
-        let top = strip_rect.top();
+        // Верх вкладок (ниже отступа `strip_padding_top`); область обычных
+        // вкладок и клип остаются на всю высоту ленты.
+        let top = strip_rect.top() + g.pad_top;
         let tabs_bottom = top + g.tab_h;
         let cy = top + g.tab_h * 0.5;
 
@@ -743,7 +758,7 @@ impl<T: TabItem> TabControl<T> {
             region_r -= btn_w;
         }
         let region = Rect::from_min_max(
-            Pos2::new(region_l.min(strip_rect.right()), top),
+            Pos2::new(region_l.min(strip_rect.right()), strip_rect.top()),
             Pos2::new(region_r.max(region_l), strip_rect.bottom()),
         );
         self.region = region;
@@ -1978,6 +1993,7 @@ impl<T: TabItem> TabControl<T> {
                 hovered,
                 close_hovered: false,
                 close_alpha: 0.0,
+                seam: false,
             };
             pulsing |= draw_content(&p, &pc, e, full, vis, fill, slack);
             if is_active && focused {
@@ -2036,7 +2052,13 @@ impl<T: TabItem> TabControl<T> {
         let base_id = self.base_id;
         let painter = ui.painter_at(strip_rect);
         let region_painter = painter.with_clip_rect(self.region);
+        // Область обычных вкладок + кромка AA: для целиком видимых вкладок.
+        let ppp = ui.pixels_per_point();
+        let region_fp = painter.with_clip_rect(clip_with_feather(self.region, g.feather, ppp));
         painter.rect_filled(strip_rect, CornerRadius::ZERO, theme.strip_bg);
+        // Горизонталь активной вкладки (привязана к пикселям) — для разрыва
+        // разделителя под ней.
+        let mut active_x: Option<(f32, f32)> = None;
 
         let active_i = self
             .active
@@ -2048,6 +2070,7 @@ impl<T: TabItem> TabControl<T> {
         let badge_h = badge_height(g);
         let mut pts = std::mem::take(&mut self.pts);
         let mut scratch = std::mem::take(&mut self.pts_scratch);
+        let mut band = std::mem::take(&mut self.pts_band);
         let pc = TabPaint {
             g,
             theme,
@@ -2088,13 +2111,41 @@ impl<T: TabItem> TabControl<T> {
             );
             // Отрисовка — в полную естественную ширину, обрезанная до
             // анимированной; прозрачность — фактор анимации.
-            let base_p = if h.pinned { &painter } else { &region_painter };
-            let mut p = base_p.with_clip_rect(Rect::from_min_max(
+            let tab_clip = Rect::from_min_max(
                 Pos2::new(h.rect.left() + h.dx, strip_rect.top()),
                 Pos2::new(h.rect.right() + h.dx, strip_rect.bottom()),
-            ));
-            if e.f.anim < 1.0 {
+            );
+            // Заливкам клип расширен на кромку AA (иначе правый край и конец
+            // диагонали режутся жёстко). Во время анимации открытия/закрытия
+            // — без расширения: иначе за анимированной шириной виден кусок
+            // настоящей заливки. Обычные вкладки, целиком видимые или
+            // сдвинутые перетаскиванием, клипуются областью, расширенной на
+            // ту же кромку, — единообразно, без перескока клипа.
+            let animating = e.f.anim < 1.0;
+            let mut shape_clip = if animating {
+                tab_clip
+            } else {
+                clip_with_feather(tab_clip, g.feather, ppp)
+            };
+            // Полоса Underline уходит влево по продолжению диагонали.
+            if is_active && g.underline && !animating {
+                shape_clip.min.x -= g.skew * g.bar_h / g.tab_h.max(1.0);
+            }
+            let shape_base = if h.pinned {
+                &painter
+            } else if !animating && (e.f.visible || h.dx != 0.0) {
+                &region_fp
+            } else {
+                &region_painter
+            };
+            let content_base = if h.pinned { &painter } else { &region_painter };
+            // `p` — заливки, `pt` — содержимое (клип строго по вкладке и
+            // области: текст не вылезает).
+            let mut p = shape_base.with_clip_rect(shape_clip);
+            let mut pt = content_base.with_clip_rect(tab_clip);
+            if animating {
                 p.multiply_opacity(e.f.anim);
+                pt.multiply_opacity(e.f.anim);
             }
             let full = Rect::from_min_size(
                 Pos2::new(h.rect.left() + h.dx, h.rect.top()),
@@ -2107,25 +2158,72 @@ impl<T: TabItem> TabControl<T> {
             } else {
                 full
             };
+            // Форма рисуется по физическим пикселям (чёткие вертикали, AA
+            // только на скосах); содержимое и раскладка — без привязки.
+            let shape = snap_rect(rect, ppp);
+            if is_active && !h.pinned {
+                active_x = Some((shape.left(), shape.right().min(h.rect.right() + h.dx)));
+            } else if is_active {
+                active_x = Some((shape.left(), shape.right()));
+            }
             let vis = TabVis {
                 active: is_active,
                 hover_t,
                 hovered,
                 close_hovered: c_hov,
                 close_alpha,
+                // Шов — только у вкладки с левым соседом того же рода (не у
+                // первой в ленте и не сразу за разделителем pinned | regular).
+                seam: i > 0 && self.hits[i - 1].pinned == h.pinned,
             };
-            pulsing |= draw_tab(&p, &pc, e, rect, vis, &mut pts, &mut scratch);
-            // Полоса-акцент под активной: реальная высота `accent_bar_h`.
+            // Полоса-акцент под активной: реальная высота `accent_bar_h`,
+            // продолжает трапецию (скос слева — на продолжении диагонали).
+            // Рисуется ДО трапеции и заходит под её низ на `BAR_TUCK`:
+            // AA-кромка низа вкладки смешивается с цветом полосы, а не с
+            // фоном ленты. Тень активной не рисуется (см. `draw_tab`).
             if is_active && g.underline && g.bar_h > 0.0 {
-                let bar = Rect::from_min_max(
-                    Pos2::new(h.rect.left() + h.dx, tabs_bottom),
-                    Pos2::new(h.rect.right() + h.dx, tabs_bottom + g.bar_h),
+                let color = base_tab_color(e, theme)
+                    .gamma_multiply(theme.active_accent_alpha.clamp(0.0, 1.0));
+                let (bar, tuck) = underline_bar_polys(
+                    snap_rect(full, ppp),
+                    g.skew,
+                    snap_px(g.bar_h, ppp).max(1.0 / ppp),
+                    BAR_TUCK,
+                    g.bot_r,
                 );
-                p.rect_filled(bar, CornerRadius::ZERO, base_tab_color(e, theme));
+                for poly in [bar, tuck] {
+                    fill_convex(
+                        &p,
+                        &poly,
+                        &mut scratch,
+                        full,
+                        color,
+                        crate::types::GradientStyle::Flat,
+                        0.0,
+                        g.feather,
+                    );
+                }
             }
+            pulsing |= draw_tab(
+                &p,
+                &pt,
+                &pc,
+                e,
+                rect,
+                shape,
+                vis,
+                (&mut pts, &mut scratch, &mut band),
+            );
             if Some(i) == drag_i {
                 // Перетаскиваемая — с акцентным контуром.
-                trapezoid_perimeter_into(&mut pts, full, g.skew, g.left_r, g.top_r, g.bot_r);
+                trapezoid_perimeter_into(
+                    &mut pts,
+                    snap_rect(full, ppp),
+                    g.skew,
+                    g.left_r,
+                    g.top_r,
+                    g.bot_r,
+                );
                 region_painter.add(Shape::closed_line(
                     pts.clone(),
                     Stroke::new(2.0, theme.accent),
@@ -2137,26 +2235,41 @@ impl<T: TabItem> TabControl<T> {
         let has_pinned = self.entries.iter().any(|e| e.f.pinned);
         let has_regular = self.entries.iter().any(|e| !e.f.pinned);
         if has_pinned && has_regular {
-            let x = pinned_right.round() - 0.5;
-            painter.vline(
-                x,
-                (strip_rect.top() + 4.0)..=(tabs_bottom - 4.0),
-                Stroke::new(1.0, theme.text_muted.gamma_multiply(0.5)),
-            );
+            // Только в зазоре между закреплёнными и первой обычной: линия
+            // не ложится на заливку вкладок (раньше перечёркивала правый
+            // край активной закреплённой).
+            let first_left = self
+                .hits
+                .iter()
+                .find(|h| !h.pinned)
+                .map(|h| h.rect.left() + h.dx);
+            if let Some((x, y0, y1)) = pinned_divider(
+                pinned_right,
+                self.region.left(),
+                first_left,
+                g.skew,
+                strip_rect.top() + g.pad_top,
+                tabs_bottom,
+                4.0,
+            ) {
+                painter.vline(
+                    x,
+                    y0..=y1,
+                    Stroke::new(1.0, theme.text_muted.gamma_multiply(0.5)),
+                );
+            }
         }
 
         // Разделитель по низу ленты; под активной — разрыв.
         let sep_y = strip_rect.bottom() - 0.5;
         let stroke = Stroke::new(1.0, theme.separator);
-        let gap = active_i.map(|i| {
-            let h = &self.hits[i];
-            let r = h.rect.translate(Vec2::new(h.dx, 0.0));
-            let r = if h.pinned {
-                r
+        // Разрыв — ровно по той же (привязанной к пикселям) форме активной.
+        let gap = active_i.zip(active_x).map(|(i, (l, r))| {
+            if self.hits[i].pinned {
+                (l, r)
             } else {
-                r.intersect(self.region)
-            };
-            (r.left(), r.right())
+                (l.max(self.region.left()), r.min(self.region.right()))
+            }
         });
         match gap {
             Some((l, r)) if r > l => {
@@ -2173,6 +2286,7 @@ impl<T: TabItem> TabControl<T> {
         }
         self.pts = pts;
         self.pts_scratch = scratch;
+        self.pts_band = band;
         pulsing
     }
 }
@@ -2216,31 +2330,54 @@ fn pulse_alpha(time: f64) -> f32 {
 }
 
 /// Нарисовать одну вкладку. `true` — нарисована пульсирующая точка.
+#[allow(clippy::too_many_arguments)]
 fn draw_tab<T: TabItem>(
     painter: &egui::Painter,
+    content: &egui::Painter,
     c: &TabPaint<'_>,
     e: &Entry<T>,
     rect: Rect,
+    shape: Rect,
     v: TabVis,
-    pts: &mut Vec<Pos2>,
-    scratch: &mut Vec<Pos2>,
+    bufs: (&mut Vec<Pos2>, &mut Vec<Pos2>, &mut Vec<Pos2>),
 ) -> bool {
+    // Контур, буфер AA-меша и буфер полосы-акцента: все переиспользуются.
+    let (pts, scratch, band) = bufs;
     let (g, theme) = (c.g, c.theme);
     let base = base_tab_color(e, theme);
-    let mut fill = if v.active {
-        base
+    let fill = if g.fill == TabFill::Surface {
+        // Нейтральная поверхность; наведение — до половины пути к активной.
+        // Активная — ровно `active_bg` без оттенка: иначе она не совпадёт с
+        // фоном контента и стык станет виден.
+        if v.active {
+            theme.active_bg
+        } else {
+            let surface = lerp_color(theme.inactive_bg, theme.active_bg, v.hover_t * 0.5);
+            match e.item.tab_color() {
+                Some([r, gg, b]) => lerp_color(surface, Color32::from_rgb(r, gg, b), theme.tint),
+                None => surface,
+            }
+        }
     } else {
-        muted(base, theme.inactive_saturation, theme.inactive_darken)
+        let mut f = if v.active {
+            base
+        } else {
+            muted(base, theme.inactive_saturation, theme.inactive_darken)
+        };
+        if v.hover_t > 0.0 {
+            f = lighten(f, if v.active { 0.06 } else { 0.15 } * v.hover_t);
+        }
+        f
     };
-    if v.hover_t > 0.0 {
-        fill = lighten(fill, if v.active { 0.06 } else { 0.15 } * v.hover_t);
-    }
 
-    // Тень — сдвинутый на 2 px вниз силуэт той же формы.
-    if theme.tab_shadow.a() > 0 {
+    // Тень — сдвинутый на 2 px вниз силуэт той же формы. Под активной
+    // вкладкой с полосой снизу или поверхностью её нет: она легла бы тёмным
+    // швом между низом вкладки и контентом / полосой.
+    let no_shadow = v.active && (g.underline || g.fill == TabFill::Surface);
+    if theme.tab_shadow.a() > 0 && !no_shadow {
         trapezoid_perimeter_into(
             pts,
-            rect.translate(Vec2::new(0.0, 2.0)),
+            shape.translate(Vec2::new(0.0, 2.0)),
             g.skew,
             g.left_r,
             g.top_r,
@@ -2250,23 +2387,79 @@ fn draw_tab<T: TabItem>(
             painter,
             pts,
             scratch,
-            rect,
+            shape,
             theme.tab_shadow,
             crate::types::GradientStyle::Flat,
             0.0,
+            g.feather,
         );
     }
-    trapezoid_perimeter_into(pts, rect, g.skew, g.left_r, g.top_r, g.bot_r);
+    trapezoid_perimeter_into(pts, shape, g.skew, g.left_r, g.top_r, g.bot_r);
     fill_convex(
         painter,
         pts,
         scratch,
-        rect,
+        shape,
         fill,
         c.gradient,
         theme.gradient_lighten,
+        g.feather,
     );
-    draw_content(painter, c, e, rect, v, fill, 0.0)
+    // Линия-акцент внутри формы: срез контура по горизонтали.
+    let line_alpha = if v.active {
+        theme.active_accent_alpha.clamp(0.0, 1.0)
+    } else {
+        theme.inactive_accent_alpha.clamp(0.0, 1.0)
+    };
+    if line_alpha > 0.0 && g.bar_h > 0.0 && matches!(g.accent, AccentLine::Top | AccentLine::Bottom)
+    {
+        // Высота полосы — целое число физических px (кромка на пикселе).
+        let bar = snap_px(g.bar_h, painter.pixels_per_point())
+            .max(1.0 / painter.pixels_per_point().max(0.01));
+        let (edge, above) = if g.accent == AccentLine::Top {
+            (shape.top() + bar, true)
+        } else {
+            (shape.bottom() - bar, false)
+        };
+        clip_band_into(pts, band, edge, above);
+        if !band.is_empty() {
+            fill_convex(
+                painter,
+                band,
+                scratch,
+                shape,
+                base.gamma_multiply(line_alpha),
+                crate::types::GradientStyle::Flat,
+                0.0,
+                g.feather,
+            );
+        }
+    }
+    // Шов между перекрывающимися соседями: линия в 1 px по левой диагонали,
+    // тем же AA-кольцом, что и заливки (четырёхугольник, а не штрих).
+    if !v.active
+        && v.seam
+        && theme.seam.a() > 0
+        && g.skew > 0.0
+        && let (Some(&a), Some(&b)) = (pts.last(), pts.first())
+        && (b - a).length() > 1e-3
+    {
+        let half = (b - a).rot90().normalized() * (0.5 / painter.pixels_per_point().max(0.01));
+        let mut quad = [a + half, b + half, b - half, a - half];
+        ensure_clockwise(&mut quad);
+        fill_convex(
+            painter,
+            &quad,
+            scratch,
+            shape,
+            theme.seam,
+            crate::types::GradientStyle::Flat,
+            0.0,
+            // Линия в 1 px тоньше широкой кромки: штатное AA egui (1 px).
+            1.0,
+        );
+    }
+    draw_content(content, c, e, rect, v, fill, 0.0)
 }
 
 /// Содержимое вкладки поверх заливки `fill`: точка, иконка, заголовок,

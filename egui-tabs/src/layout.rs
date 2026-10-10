@@ -10,7 +10,7 @@ use std::hash::{Hash, Hasher};
 use egui::{FontId, Pos2, Rect};
 use egui_mods_core::sanitize::{non_negative_or, positive_or};
 
-use crate::types::{TabControlConfig, TabStyle};
+use crate::types::{AccentLine, TabControlConfig, TabFill, TabStyle};
 
 /// Зазор между точкой статуса и следующим элементом.
 pub(crate) const DOT_GAP: f32 = 6.0;
@@ -45,7 +45,15 @@ pub(crate) struct Geo {
     pub bot_r: f32,
     pub left_r: f32,
     pub show_dot: bool,
+    /// Отдельная полоса-акцент под вкладкой: `show_active_underline` и
+    /// [`AccentLine::Underline`].
     pub underline: bool,
+    pub fill: TabFill,
+    pub accent: AccentLine,
+    /// Отступ от верха ленты до верха вкладок.
+    pub pad_top: f32,
+    /// Ширина AA-кромки, физических px.
+    pub feather: f32,
     /// Стиль [`TabStyle::Segmented`]: скос и перекрытие — 0, крестиков нет.
     pub segmented: bool,
     pub title_font: FontId,
@@ -102,7 +110,11 @@ impl Geo {
             bot_r: non_negative_or(c.bot_corner_radius, d.bot_corner_radius),
             left_r: non_negative_or(c.left_corner_radius, d.left_corner_radius),
             show_dot: c.show_status_dot,
-            underline: c.show_active_underline,
+            underline: c.show_active_underline && c.accent_line == AccentLine::Underline,
+            fill: c.fill,
+            accent: c.accent_line,
+            pad_top: non_negative_or(c.strip_padding_top, d.strip_padding_top).min(tab_h * 4.0),
+            feather: non_negative_or(c.edge_feather, d.edge_feather).min(4.0),
             segmented,
             title_font: sane_font(&c.title_font, d.title_font.size),
             badge_font: sane_font(&c.badge_font, d.badge_font.size),
@@ -368,8 +380,10 @@ mod tests {
         };
         let g = Geo::from_config(&cfg);
         assert!(g.max_w >= g.min_w);
-        assert_eq!(g.tab_h, 24.0);
-        assert_eq!(g.skew, 18.0);
+        // Некорректные числа заменяются умолчаниями (читаем их из конфига).
+        let d = TabControlConfig::default();
+        assert_eq!(g.tab_h, d.tab_height);
+        assert_eq!(g.skew, d.skew_px);
         assert_eq!(g.overlap, 0.0);
         assert!(g.title_font.size.is_finite());
         let w = natural_width(&g, &Parts::default(), f32::NAN.max(0.0));

@@ -730,8 +730,17 @@ fn show_group<T: TabItem, V: DockViewer<T> + ?Sized>(
     if g.tabs.config != *env.tabs_cfg {
         g.tabs.config.clone_from(env.tabs_cfg);
     }
-    if g.tabs.theme != env.theme.tabs {
-        g.tabs.theme.clone_from(&env.theme.tabs);
+    // Линия-акцент активной вкладки гаснет в группах без фокуса (пока фокуса
+    // нет нигде — не гасим). Копируем только изменившееся.
+    let accent_a = if env.focused.is_none() || env.focused == Some(gid) {
+        env.theme.tabs.active_accent_alpha
+    } else {
+        env.theme.tabs.active_accent_alpha * env.theme.unfocused_accent_alpha.clamp(0.0, 1.0)
+    };
+    let mut want = env.theme.tabs.clone();
+    want.active_accent_alpha = accent_a;
+    if g.tabs.theme != want {
+        g.tabs.theme = want;
     }
     let resp = g
         .tabs
@@ -838,7 +847,7 @@ fn show_group<T: TabItem, V: DockViewer<T> + ?Sized>(
         sink.viewer.ui(&mut cui, &mut p.value, &pctx);
     }
 
-    // Полоса фокуса над лентой.
+    // Полоса фокуса над лентой (опция: по умолчанию выключена).
     if focused && env.theme.focus.a() > 0 && rect.is_positive() {
         let y = rect.top() + 1.0;
         gui.painter()

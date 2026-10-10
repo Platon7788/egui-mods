@@ -147,12 +147,35 @@ pub(crate) fn gradient_mesh(
     let mut mesh = Mesh::default();
     mesh.vertices.reserve(2 * n + 1);
     mesh.indices.reserve(3 * n + 6 * n);
-    let center = rect.center();
+    // Центр веера — среднее вершин (внутри выпуклого контура). Центр `rect`
+    // для тонкой полосы внутри большого `rect` лежит вне контура: веер из
+    // него закрашивает «клин» поперёк вкладки.
+    let center = {
+        let sum = scratch.iter().fold(Vec2::ZERO, |a, p| a + p.to_vec2());
+        (sum / n as f32).to_pos2()
+    };
     mesh.vertices.push(Vertex {
         pos: center,
         uv: WHITE_UV,
         color: color_at(center),
     });
+    // Внутренний сдвиг кромки не больше половины «вписанного радиуса»
+    // (расстояние от центра до ближайшей стороны): у тонкой фигуры (шов
+    // 1 px, сходящиеся концы полосы) широкое кольцо иначе выворачивает
+    // внутренний контур, веер и кольцо перекрываются и альфа удваивается.
+    let inner_cap = {
+        let mut inr = f32::MAX;
+        for i in 0..n {
+            let (a, b) = (scratch[i], scratch[(i + 1) % n]);
+            let d = b - a;
+            let len = d.length();
+            if len > 1e-6 {
+                let dist = ((center.x - a.x) * d.y - (center.y - a.y) * d.x).abs() / len;
+                inr = inr.min(dist);
+            }
+        }
+        if inr.is_finite() { 0.5 * inr } else { 0.0 }
+    };
     for i in 0..n {
         let prev = scratch[(i + n - 1) % n];
         let cur = scratch[i];
@@ -163,14 +186,28 @@ pub(crate) fn gradient_mesh(
         // Миттер: смещение вдоль биссектрисы, чтобы кольцо имело
         // постоянную толщину по нормали рёбер; ограничено на острых углах.
         let cos = bis.dot(n1).max(0.3);
+        // Миттер ограничен 2×half: на острых углах тонких фигур (полоса 2 px
+        // со скошенными концами) кольцо не должно вылетать далеко за контур
+        // и выворачивать внутреннюю кромку.
         let off = if bis.is_finite() {
-            bis * (half / cos)
+            let o = bis * (half / cos);
+            let cap = 2.0 * half;
+            if o.length() > cap {
+                o.normalized() * cap
+            } else {
+                o
+            }
         } else {
             Vec2::ZERO
         };
         let c = color_at(cur);
+        let inset = if off.length() > inner_cap && off.length() > 0.0 {
+            off.normalized() * inner_cap
+        } else {
+            off
+        };
         mesh.vertices.push(Vertex {
-            pos: cur - off,
+            pos: cur - inset,
             uv: WHITE_UV,
             color: c,
         });
@@ -197,8 +234,12 @@ pub(crate) fn gradient_mesh(
     Some(mesh)
 }
 
-/// Залить выпуклый контур: `Flat` — `convex_polygon` (штатное AA
-/// тесселятора), градиенты — [`gradient_mesh`] с собственным AA-кольцом.
+/// Залить выпуклый контур: `Flat` при `feather_px == 1` — `convex_polygon`
+/// (штатное AA тесселятора), иначе (градиенты или иная ширина кромки) —
+/// [`gradient_mesh`] с собственным AA-кольцом шириной `feather_px`
+/// физических пикселей (premultiplied-альфа: наложение кромок соседей
+/// смешивается корректно).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn fill_convex(
     painter: &Painter,
     pts: &[Pos2],
@@ -207,22 +248,81 @@ pub(crate) fn fill_convex(
     fill: Color32,
     gradient: GradientStyle,
     lighten_factor: f32,
+    feather_px: f32,
 ) {
     if pts.len() < 3 {
         return;
     }
+    let std_feather = (feather_px - 1.0).abs() < 1e-3;
     match gradient {
-        GradientStyle::Flat => {
+        GradientStyle::Flat if std_feather => {
             painter.add(Shape::convex_polygon(pts.to_vec(), fill, Stroke::NONE));
         }
-        GradientStyle::Vertical | GradientStyle::Diagonal => {
-            let feather = 1.0 / painter.pixels_per_point().max(0.01);
+        _ => {
+            let feather = feather_px.max(0.0) / painter.pixels_per_point().max(0.01);
             if let Some(mesh) =
                 gradient_mesh(pts, scratch, rect, fill, gradient, lighten_factor, feather)
             {
                 painter.add(Shape::mesh(mesh));
             }
         }
+    }
+}
+
+/// Привязка координаты к физическому пикселю (`ppp` — пикселей на пункт).
+pub(crate) fn snap_px(v: f32, ppp: f32) -> f32 {
+    let ppp = if ppp.is_finite() && ppp > 0.0 {
+        ppp
+    } else {
+        1.0
+    };
+    (v * ppp).round() / ppp
+}
+
+/// Прямоугольник формы с гранями на физических пикселях: вертикали вкладок
+/// чёткие и одинаковые у всех, скосы остаются на AA. Только для рисования —
+/// раскладка и анимации живут в нераскруглённых координатах.
+///
+/// Ширина = ширина исходной, округлённая отдельно: левая грань привязана к
+/// пикселю, правая — левая + целая ширина. Иначе при плавном сдвиге
+/// (перетаскивание, слайд соседей) округление левого и правого краёв
+/// «дребезжит» и ширина прыгает на физический px.
+pub(crate) fn snap_rect(r: Rect, ppp: f32) -> Rect {
+    let left = snap_px(r.left(), ppp);
+    let width = snap_px(r.width(), ppp);
+    let top = snap_px(r.top(), ppp);
+    let bottom = snap_px(r.bottom(), ppp);
+    Rect::from_min_max(Pos2::new(left, top), Pos2::new(left + width, bottom))
+}
+
+/// Клип вкладки, расширенный по горизонтали на ширину AA-кромки (не менее
+/// 1 физического px + запас на миттер углов), иначе кромка обрезается по
+/// самой границе формы.
+pub(crate) fn clip_with_feather(r: Rect, feather_px: f32, ppp: f32) -> Rect {
+    let ppp = if ppp.is_finite() && ppp > 0.0 {
+        ppp
+    } else {
+        1.0
+    };
+    let pad = (feather_px.max(1.0) + 1.0) / ppp;
+    Rect::from_min_max(
+        Pos2::new(r.left() - pad, r.top()),
+        Pos2::new(r.right() + pad, r.bottom()),
+    )
+}
+
+/// Привести контур к обходу по часовой (экранные координаты): так его
+/// ждёт [`gradient_mesh`].
+pub(crate) fn ensure_clockwise(pts: &mut [Pos2]) {
+    let n = pts.len();
+    let area: f32 = (0..n)
+        .map(|i| {
+            let (a, b) = (pts[i], pts[(i + 1) % n]);
+            a.x * b.y - b.x * a.y
+        })
+        .sum();
+    if area < 0.0 {
+        pts.reverse();
     }
 }
 
@@ -314,6 +414,140 @@ mod tests {
             .count();
         assert_eq!(transparent, 4);
         assert!(m.is_valid());
+    }
+
+    #[test]
+    fn snap_makes_edges_integer_in_physical_pixels() {
+        for ppp in [1.0_f32, 1.25, 1.5, 2.0] {
+            let r = Rect::from_min_max(Pos2::new(10.37, 3.61), Pos2::new(97.83, 27.49));
+            let s = snap_rect(r, ppp);
+            for v in [s.left(), s.right(), s.top(), s.bottom()] {
+                let px = v * ppp;
+                assert!((px - px.round()).abs() < 1e-3, "ppp {ppp}: {v}");
+            }
+            // Смещение не больше полупикселя.
+            assert!((s.left() - r.left()).abs() <= 0.5 / ppp + 1e-4);
+        }
+        assert_eq!(snap_px(1.3, f32::NAN), 1.0);
+        // Ширина не «дребезжит» при плавном сдвиге.
+        for ppp in [1.0_f32, 1.25, 1.5] {
+            let w0 = snap_rect(
+                Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(87.4, 22.0)),
+                ppp,
+            )
+            .width();
+            for k in 0..40 {
+                let x = 10.0 + k as f32 * 0.137;
+                let s = snap_rect(
+                    Rect::from_min_size(Pos2::new(x, 0.0), Vec2::new(87.4, 22.0)),
+                    ppp,
+                );
+                assert!(
+                    (s.width() - w0).abs() < 1e-3,
+                    "ppp {ppp} x {x}: {} vs {w0}",
+                    s.width()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn clip_includes_feather_on_both_sides() {
+        let r = Rect::from_min_max(Pos2::new(10.0, 0.0), Pos2::new(50.0, 20.0));
+        for (f, ppp) in [(1.0, 1.0), (1.5, 1.0), (1.5, 1.25), (0.0, 2.0)] {
+            let c = clip_with_feather(r, f, ppp);
+            let need = f / ppp;
+            assert!(c.left() <= r.left() - need && c.right() >= r.right() + need);
+            assert_eq!((c.top(), c.bottom()), (r.top(), r.bottom()));
+        }
+    }
+
+    #[test]
+    fn clockwise_fix_reverses_counter_clockwise_contours() {
+        let mut ccw = [
+            Pos2::new(0.0, 0.0),
+            Pos2::new(0.0, 5.0),
+            Pos2::new(5.0, 5.0),
+            Pos2::new(5.0, 0.0),
+        ];
+        ensure_clockwise(&mut ccw);
+        assert_eq!(ccw[1], Pos2::new(5.0, 5.0));
+    }
+
+    /// Расстояние от точки до выпуклого многоугольника (0 — внутри).
+    fn dist_to_poly(poly: &[Pos2], p: Pos2) -> f32 {
+        let n = poly.len();
+        let inside = {
+            let sign = |i: usize| {
+                let (a, b) = (poly[i], poly[(i + 1) % n]);
+                (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)
+            };
+            (0..n).all(|i| sign(i) >= 0.0) || (0..n).all(|i| sign(i) <= 0.0)
+        };
+        if inside {
+            return 0.0;
+        }
+        (0..n)
+            .map(|i| {
+                let (a, b) = (poly[i], poly[(i + 1) % n]);
+                let ab = b - a;
+                let t = ((p - a).dot(ab) / ab.length_sq().max(1e-9)).clamp(0.0, 1.0);
+                (a + ab * t).distance(p)
+            })
+            .fold(f32::MAX, f32::min)
+    }
+
+    #[test]
+    fn thin_and_acute_meshes_stay_within_feather_of_the_polygon() {
+        // Полоса 2 px со скошенными концами (как верх вкладки) и линия 1 px
+        // вдоль диагонали — внутри «большого» rect, как в виджете.
+        let big = Rect::from_min_size(Pos2::ZERO, Vec2::new(90.0, 22.0));
+        let band = [
+            Pos2::new(11.0, 0.0),
+            Pos2::new(86.0, 0.0),
+            Pos2::new(86.0, 2.0),
+            Pos2::new(9.0, 2.0),
+        ];
+        let line = {
+            let (a, b) = (Pos2::new(0.0, 22.0), Pos2::new(11.0, 0.0));
+            let n = (b - a).rot90().normalized() * 0.5;
+            let mut q = [a + n, b + n, b - n, a - n];
+            ensure_clockwise(&mut q);
+            q
+        };
+        for feather in [1.0_f32, 1.5, 2.0] {
+            for poly in [&band[..], &line[..]] {
+                let mut scratch = Vec::new();
+                let m = gradient_mesh(
+                    poly,
+                    &mut scratch,
+                    big,
+                    Color32::RED,
+                    GradientStyle::Flat,
+                    0.0,
+                    feather,
+                )
+                .unwrap();
+                assert!(m.is_valid());
+                for v in &m.vertices {
+                    let d = dist_to_poly(poly, v.pos);
+                    assert!(d <= feather + 0.01, "вершина {:?} в {d} от контура", v.pos);
+                }
+                // Внутренний контур не выворачивается: его вершины внутри
+                // полигона, а знак площади тот же (обход по часовой).
+                let inner: Vec<Pos2> = m.vertices[1..].iter().step_by(2).map(|v| v.pos).collect();
+                for p in &inner {
+                    assert!(dist_to_poly(poly, *p) < 1e-3, "внутренняя {p:?} вне фигуры");
+                }
+                let area = |q: &[Pos2]| -> f32 {
+                    (0..q.len())
+                        .map(|i| q[i].x * q[(i + 1) % q.len()].y - q[(i + 1) % q.len()].x * q[i].y)
+                        .sum()
+                };
+                assert!(area(&inner) > 0.0 && area(poly) > 0.0, "знак площади");
+                assert!(area(&inner) <= area(poly) + 1e-3);
+            }
+        }
     }
 
     #[test]

@@ -80,6 +80,7 @@ pub enum CloseGlyph {
 
 /// Стиль заливки трапеции вкладки.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum GradientStyle {
     /// Однотонная заливка базовым цветом.
     #[default]
@@ -90,8 +91,46 @@ pub enum GradientStyle {
     Diagonal,
 }
 
+/// Откуда берётся заливка вкладки.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum TabFill {
+    /// Заливка цветом вкладки: активная — `TabItem::tab_color` или
+    /// [`crate::TabTheme::accent`], неактивные — его приглушённая версия
+    /// ([`crate::TabTheme::inactive_saturation`] /
+    /// [`crate::TabTheme::inactive_darken`]).
+    #[default]
+    Colored,
+    /// Нейтральная «поверхность» в стиле IDE: активная заливается
+    /// [`crate::TabTheme::active_bg`] (цвет фона контента под ней),
+    /// неактивные — [`crate::TabTheme::inactive_bg`]; при наведении
+    /// неактивная плавно идёт к активной (до половины пути). Если у вкладки
+    /// есть `tab_color`, заливка слегка подкрашивается им на
+    /// [`crate::TabTheme::tint`]. Цвет вкладки читается по линии-акценту
+    /// ([`TabControlConfig::accent_line`]).
+    Surface,
+}
+
+/// Линия-акцент активной вкладки.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum AccentLine {
+    /// Отдельная полоса высотой [`TabControlConfig::accent_bar_h`] под
+    /// трапецией (при [`TabControlConfig::show_active_underline`]).
+    #[default]
+    Underline,
+    /// Полоса внутри формы вкладки вдоль верхней грани (повторяет скос и
+    /// скругление). Активная вкладка при этом дотягивается до низа ленты.
+    Top,
+    /// Полоса внутри формы вдоль нижней грани.
+    Bottom,
+    /// Без линии. Активная дотягивается до низа ленты.
+    None,
+}
+
 /// Визуальный стиль ленты.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum TabStyle {
     /// Трапеции со скосом слева и скруглёнными углами, перекрытие
     /// соседей, крестики — лента документов IDE.
@@ -311,6 +350,25 @@ pub struct TabControlConfig {
     pub left_corner_radius: f32,
     /// Стиль заливки — плоская или градиент.
     pub gradient: GradientStyle,
+    /// Источник заливки вкладки: цвет вкладки или нейтральная поверхность
+    /// ([`TabFill`]).
+    pub fill: TabFill,
+    /// Линия-акцент активной вкладки ([`AccentLine`]). Всё, кроме
+    /// [`AccentLine::Underline`], отключает отдельную полосу под вкладкой
+    /// (как `show_active_underline = false`): активная вкладка тянется до
+    /// низа ленты, разделитель под ней прерывается. С [`TabFill::Colored`]
+    /// линия цвета вкладки на заливке того же цвета не видна.
+    pub accent_line: AccentLine,
+    /// Отступ от верха ленты до верха вкладок, px (по умолчанию 2; у
+    /// [`Self::classic`] — 0). Отрицательное значение считается нулём,
+    /// нечисловое — умолчанием. Лента выше на эту величину; hit-тест
+    /// следует за вкладками.
+    pub strip_padding_top: f32,
+    /// Ширина AA-кромки заливок вкладок в физических пикселях. `1.0` —
+    /// штатное сглаживание egui (по умолчанию). Больше (около `1.5`) —
+    /// мягче крутая диагональ при 100 % масштабе: заливка идёт через
+    /// собственный меш с кольцом такой ширины.
+    pub edge_feather: f32,
     /// Показывать полосу-акцент высотой [`Self::accent_bar_h`] под активной
     /// вкладкой (между низом трапеции и разделителем strip'а). Под
     /// активной разделитель не рисуется — она «перетекает» в контент.
@@ -385,7 +443,42 @@ pub struct TabControlConfig {
 }
 
 impl Default for TabControlConfig {
+    /// Умолчание — «IDE + шов»: нейтральные вкладки-поверхности
+    /// ([`TabFill::Surface`]), линия-акцент по верху активной
+    /// ([`AccentLine::Top`]), высота 22 px, скос и перекрытие по 11 px
+    /// (соседи без клиновидных щелей), отступ сверху 2 px, мягкая кромка
+    /// 1.5 px. Шов между вкладками включается темой ([`crate::TabTheme::seam`]).
+    /// Прежний вид — [`Self::classic`] (+ [`crate::TabTheme::classic`]).
     fn default() -> Self {
+        Self {
+            fill: TabFill::Surface,
+            accent_line: AccentLine::Top,
+            tab_height: 22.0,
+            skew_px: 11.0,
+            overlap_px: 11.0,
+            top_corner_radius: 4.0,
+            bot_corner_radius: 0.0,
+            left_corner_radius: 2.0,
+            accent_bar_h: 2.0,
+            strip_padding_top: 2.0,
+            edge_feather: 1.5,
+            title_font: FontId::proportional(12.5),
+            show_active_underline: false,
+            ..Self::classic()
+        }
+    }
+}
+
+impl TabControlConfig {
+    /// Прежний («классический») вид: заливка цветом вкладки
+    /// ([`TabFill::Colored`]), полоса-акцент под активной
+    /// ([`AccentLine::Underline`]), высота 24 px, скос 18, перекрытие 6,
+    /// скругления 6 / 4 / 3, без отступа сверху, шрифт 13 pt, штатная
+    /// кромка egui. Вместе с [`crate::TabTheme::classic`] даёт прежние геометрию
+    /// и цвета; исправления кромок (клип, полоса под активной, привязка к
+    /// пикселям, разделитель pinned) действуют и здесь.
+    #[must_use]
+    pub fn classic() -> Self {
         Self {
             style: TabStyle::Trapezoid,
             // 24 px — компактный дефолт для трапеции: IDE-подобная
@@ -427,6 +520,10 @@ impl Default for TabControlConfig {
             // Плоская заливка — самый читаемый вариант, лучше всего
             // передаёт per-tab цвет.
             gradient: GradientStyle::Flat,
+            fill: TabFill::Colored,
+            accent_line: AccentLine::Underline,
+            strip_padding_top: 0.0,
+            edge_feather: 1.0,
             // Активная подчёркнута снизу полосой своего цвета.
             show_active_underline: true,
             title_font: FontId::proportional(13.0),
@@ -462,10 +559,42 @@ impl Default for TabControlConfig {
 }
 
 impl TabControlConfig {
+    /// Пресет «лента документов IDE» — то же, что [`Self::default`] (явное
+    /// имя для кода, который не должен зависеть от смены умолчаний).
+    #[must_use]
+    pub fn ide() -> Self {
+        Self::default()
+    }
+
+    /// Пресет «компактная цветная лента»: заливка цветом вкладки
+    /// ([`TabFill::Colored`]), без отдельной линии-акцента
+    /// ([`AccentLine::None`] — на заливке того же цвета она всё равно не
+    /// видна), высота 22 px, скос и перекрытие по 11 px, отступ сверху 2 px.
+    /// Активная тянется до низа ленты и «перетекает» в контент.
+    #[must_use]
+    pub fn compact() -> Self {
+        Self {
+            fill: TabFill::Colored,
+            accent_line: AccentLine::None,
+            tab_height: 22.0,
+            skew_px: 11.0,
+            overlap_px: 11.0,
+            top_corner_radius: 4.0,
+            bot_corner_radius: 0.0,
+            left_corner_radius: 2.0,
+            strip_padding_top: 2.0,
+            edge_feather: 1.5,
+            title_font: FontId::proportional(12.5),
+            show_active_underline: false,
+            ..Self::classic()
+        }
+    }
+
     /// Пресет «сегментированный переключатель видов»: [`TabStyle::Segmented`],
     /// компактная высота 22 px, без крестиков, `+`, drag-reorder, закрытия
     /// средней кнопкой и анимации появления, без полосы-акцента (активный
-    /// сегмент выделен заливкой). Остальное — как у [`Self::default`];
+    /// сегмент выделен заливкой). Остальное — как у [`Self::classic`] (умолчания
+    /// IDE-вида на сегменты не влияют);
     /// поля можно донастроить после вызова.
     ///
     /// Клавиатура — как у любой ленты в фокусе: ←/→ — соседний сегмент
@@ -486,7 +615,7 @@ impl TabControlConfig {
             show_active_underline: false,
             animate_open: false,
             top_corner_radius: 4.0,
-            ..Self::default()
+            ..Self::classic()
         }
     }
 }

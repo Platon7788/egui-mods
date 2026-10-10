@@ -55,7 +55,7 @@ stationary drag).
   panels you passed, so owners are never lost).
 - **Custom tab menu items** — implement `DockViewer` and call
   `dock_area_with` to add your own items to the tab context menu.
-- **Theming** — every color is in `DockTheme` (splitter states, focus bar,
+- **Theming** — every color is in `DockTheme` (splitter states, focus bar (off by default; the focused group is shown by its active tab accent, dimmed elsewhere),
   drop preview, drop target buttons, empty-dock text) plus nested
   `TabTheme` / `WindowTheme`. The workspace palette maps onto it through
   `egui_theme_kit::widgets::dock_theme(&palette)` (feature `dock`).

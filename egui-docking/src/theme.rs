@@ -26,8 +26,14 @@ pub struct DockTheme {
     pub splitter_hover: Color32,
     /// Разделитель, который тянут.
     pub splitter_active: Color32,
-    /// Полоса фокуса над лентой группы в фокусе (`TRANSPARENT` — нет).
+    /// Полоса фокуса над лентой группы в фокусе (`TRANSPARENT` — нет; по
+    /// умолчанию нет: фокус виден по линии-акценту активной вкладки, см.
+    /// [`Self::unfocused_accent_alpha`]).
     pub focus: Color32,
+    /// Множитель непрозрачности линии-акцента активной вкладки в группах
+    /// **без** фокуса (`1` — не гасить). Пока фокуса в доке нет вовсе,
+    /// линии не гасятся.
+    pub unfocused_accent_alpha: f32,
     /// Заливка превью места сброса.
     pub drop_preview_fill: Color32,
     /// Обводка превью места сброса.
@@ -59,13 +65,16 @@ impl DockTheme {
     #[must_use]
     pub fn dark() -> Self {
         let accent = Color32::from_rgb(88, 156, 240);
+        let tabs = TabTheme::default();
         Self {
             bg: Color32::from_gray(20),
-            content_bg: Color32::from_gray(27),
+            // Единый источник: тело панели = заливка активной вкладки.
+            content_bg: tabs.active_bg,
             splitter: Color32::from_gray(40),
             splitter_hover: Color32::from_gray(90),
             splitter_active: accent,
-            focus: accent,
+            focus: Color32::TRANSPARENT,
+            unfocused_accent_alpha: 0.45,
             drop_preview_fill: Color32::from_rgba_unmultiplied(88, 156, 240, 56),
             drop_preview_stroke: accent,
             target_bg: Color32::from_gray(36),
@@ -73,7 +82,7 @@ impl DockTheme {
             target_border: Color32::from_gray(90),
             target_glyph: Color32::from_gray(200),
             empty_text: Color32::from_gray(150),
-            tabs: TabTheme::default(),
+            tabs,
             window: WindowTheme::DEFAULT,
         }
     }
@@ -84,7 +93,10 @@ impl DockTheme {
     pub fn light() -> Self {
         let accent = Color32::from_rgb(40, 110, 200);
         let mut tabs = TabTheme::default();
-        tabs.strip_bg = Color32::from_gray(232);
+        tabs.strip_bg = Color32::from_gray(228);
+        tabs.active_bg = Color32::from_gray(248);
+        tabs.inactive_bg = Color32::from_gray(238);
+        tabs.seam = Color32::from_black_alpha(26);
         tabs.tab_bg = Color32::from_gray(245);
         tabs.tab_bg_hover = Color32::from_gray(225);
         tabs.separator = Color32::from_gray(200);
@@ -103,11 +115,12 @@ impl DockTheme {
         tabs.focus_ring = accent;
         Self {
             bg: Color32::from_gray(232),
-            content_bg: Color32::from_gray(248),
+            content_bg: tabs.active_bg,
             splitter: Color32::from_gray(210),
             splitter_hover: Color32::from_gray(160),
             splitter_active: accent,
-            focus: accent,
+            focus: Color32::TRANSPARENT,
+            unfocused_accent_alpha: 0.45,
             drop_preview_fill: Color32::from_rgba_unmultiplied(40, 110, 200, 48),
             drop_preview_stroke: accent,
             target_bg: Color32::from_gray(250),
@@ -134,6 +147,10 @@ mod tests {
             assert_ne!(t.splitter, t.splitter_hover);
             assert_ne!(t.splitter_hover, t.splitter_active);
             assert_ne!(t.target_bg, t.target_hover_bg);
+            // Полоса фокуса выключена, фокус читается по линии-акценту.
+            assert_eq!(t.focus.a(), 0);
+            assert!(t.unfocused_accent_alpha > 0.0 && t.unfocused_accent_alpha < 1.0);
+            assert_eq!(t.content_bg, t.tabs.active_bg);
             assert!(t.drop_preview_fill.a() > 0 && t.drop_preview_fill.a() < 255);
         }
     }

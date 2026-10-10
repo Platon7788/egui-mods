@@ -27,5 +27,9 @@ egui-theme-kit = { path = "../Theme/egui-theme-kit", features = ["packs", "tabs"
 name = "tabs-demo"
 path = "examples/demo.rs"
 
+[[example]]
+name = "tabs-styles"
+path = "examples/styles.rs"
+
 [lints]
 workspace = true

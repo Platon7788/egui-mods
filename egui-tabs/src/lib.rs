@@ -43,7 +43,7 @@ pub use preview::{ContentCtx, PREVIEW_TAG, PreviewConfig, PreviewMode};
 pub use response::TabResponse;
 pub use theme::TabTheme;
 pub use types::{
-    Badge, CloseActivation, CloseGlyph, GradientStyle, TabAction, TabControlConfig, TabId, TabItem,
-    TabStatus, TabStyle,
+    AccentLine, Badge, CloseActivation, CloseGlyph, GradientStyle, TabAction, TabControlConfig,
+    TabFill, TabId, TabItem, TabStatus, TabStyle,
 };
 pub use widget::TabControl;

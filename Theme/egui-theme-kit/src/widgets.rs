@@ -202,10 +202,23 @@ pub fn table_theme(p: &ThemePalette) -> egui_vtable::TableTheme {
 #[must_use]
 pub fn tab_theme(p: &ThemePalette) -> egui_tabs::TabTheme {
     let mut t = egui_tabs::TabTheme::default();
-    t.strip_bg = p.ground.to_color32();
+    // Лента темнее фона контента (`ground`): силуэт активной вкладки читается
+    // и «перетекает» в контент. Тёмные паки — к чёрному, светлые — к `hair`
+    // (светло-серая полоса под белой активной).
+    let strip = p.ground.lerp(
+        if p.is_dark {
+            egui_theme::Rgba8::rgb(0, 0, 0)
+        } else {
+            p.hair
+        },
+        if p.is_dark { 0.28 } else { 0.38 },
+    );
+    t.strip_bg = strip.to_color32();
     t.tab_bg = p.surface.to_color32();
     t.tab_bg_hover = mix(p.surface, p.accent, if p.is_dark { 0.12 } else { 0.08 });
-    t.separator = p.hair.to_color32();
+    // Нижняя линия ленты — ровно «волосок»: смешана с фоном ленты, чтобы не
+    // резать глаз на тёмных паках (чистый `hair` у Night Rider — #484848).
+    t.separator = mix(strip, p.hair, 0.6);
     t.text = p.ink.to_color32();
     t.text_muted = p.muted.to_color32();
     t.close = p.danger.to_color32();
@@ -262,6 +275,14 @@ pub fn tab_theme(p: &ThemePalette) -> egui_tabs::TabTheme {
     t.segment_bg_hover = t.tab_bg_hover;
     t.segment_border = p.hair.to_color32();
     t.focus_ring = p.selection_ink.to_color32();
+    // Поверхности вкладок: активная заливается тем же `ground`, что и
+    // фон контента дока (`dock_theme().content_bg` берёт `active_bg` отсюда —
+    // единый источник), поэтому вкладка «перетекает» в контент без шва.
+    // Неактивная — между лентой и активной. Шов соседей — `hair` с малой
+    // альфой.
+    t.active_bg = p.ground.to_color32();
+    t.inactive_bg = mix(strip, p.ground, 0.5);
+    t.seam = p.hair.alpha(if p.is_dark { 110 } else { 90 }).to_color32();
     t
 }
 
@@ -494,11 +515,16 @@ pub fn dock_theme(p: &ThemePalette) -> egui_docking::DockTheme {
         egui_docking::DockTheme::light()
     };
     t.bg = p.ground.to_color32();
-    t.content_bg = p.ground.to_color32();
+    // Тело панели = заливка активной вкладки (`TabTheme::active_bg`): единый
+    // источник, иначе вкладка `TabFill::Surface` не сольётся с контентом.
+    t.tabs = tab_theme(p);
+    t.content_bg = t.tabs.active_bg;
     t.splitter = p.hair.to_color32();
     t.splitter_hover = mix(p.hair, p.accent, 0.5);
     t.splitter_active = p.accent.to_color32();
-    t.focus = p.accent.to_color32();
+    // Полоса фокуса выключена: фокус группы виден по линии-акценту активной
+    // вкладки (`unfocused_accent_alpha` гасит её в остальных группах).
+    t.focus = egui::Color32::TRANSPARENT;
     t.drop_preview_fill = p.selection_fill();
     t.drop_preview_stroke = p.accent.to_color32();
     t.target_bg = p.surface.to_color32();
@@ -506,7 +532,6 @@ pub fn dock_theme(p: &ThemePalette) -> egui_docking::DockTheme {
     t.target_border = p.hair.to_color32();
     t.target_glyph = p.ink_dim.to_color32();
     t.empty_text = p.ink_dim.to_color32();
-    t.tabs = tab_theme(p);
     t.window = window_theme(p);
     t
 }
@@ -777,6 +802,12 @@ mod tests {
             assert_ne!(t.segment_bg, t.segment_bg_hover);
             assert_eq!(t.segment_border, p.hair.to_color32());
             assert_eq!(t.focus_ring, p.selection_ink.to_color32());
+            // Поверхности вкладок: активная = фон контента, неактивная отличима.
+            assert_eq!(t.active_bg, p.ground.to_color32());
+            assert_ne!(t.inactive_bg, t.active_bg);
+            // Лента темнее активной вкладки (читается силуэт), неактивная — между.
+            assert!(lum(t.strip_bg) < lum(t.inactive_bg) && lum(t.inactive_bg) < lum(t.active_bg));
+            assert!(t.seam.a() > 0 && t.seam.a() < 255);
         });
     }
 
@@ -968,6 +999,8 @@ mod tests {
         each_palette(|p| {
             let t = dock_theme(p);
             assert_eq!(t.bg, p.ground.to_color32());
+            // Единый источник: тело панели = заливка активной вкладки.
+            assert_eq!(t.content_bg, t.tabs.active_bg);
             assert_eq!(t.splitter, p.hair.to_color32());
             assert_eq!(t.splitter_active, p.accent.to_color32());
             assert_eq!(t.drop_preview_fill, p.selection_fill());

@@ -188,6 +188,114 @@ pub fn point_in_trapezoid(p: Pos2, rect: Rect, skew: f32) -> bool {
     p.x >= x_left
 }
 
+/// Обрезать выпуклый контур `src` полуплоскостью по `y`: остаётся часть с
+/// `y <= edge` (`keep_above`) или `y >= edge`. Результат — полоса **внутри**
+/// формы вкладки (линия-акцент сверху / снизу): повторяет скос и скругления
+/// ровно, без аппроксимации. Меньше трёх точек — вырожденная полоса (пусто).
+pub(crate) fn clip_band_into(src: &[Pos2], out: &mut Vec<Pos2>, edge: f32, keep_above: bool) {
+    out.clear();
+    if !edge.is_finite() || src.len() < 3 {
+        return;
+    }
+    let inside = |p: Pos2| if keep_above { p.y <= edge } else { p.y >= edge };
+    for i in 0..src.len() {
+        let (a, b) = (src[i], src[(i + 1) % src.len()]);
+        let (ia, ib) = (inside(a), inside(b));
+        if ia {
+            out.push(a);
+        }
+        if ia != ib {
+            let t = (edge - a.y) / (b.y - a.y);
+            out.push(Pos2::new(a.x + (b.x - a.x) * t, edge));
+        }
+    }
+    if out.len() < 3 {
+        out.clear();
+    }
+}
+
+/// Вертикальный разделитель групп pinned | regular: `(x, y0, y1)` или
+/// `None`, если места нет.
+///
+/// Линия живёт **только в зазоре** между правым краем закреплённых
+/// (`pinned_right`) и видимым левым краем первой обычной вкладки (её
+/// диагональ от `(first_left + skew, top)` к `(first_left, bottom)`, но не
+/// левее `region_left`): никогда не ложится на заливку вкладки. Столбец —
+/// `pinned_right + 1.5` (вплотную к правому краю закреплённой, но снаружи
+/// неё), по вертикали линия укорачивается там, где диагональ подходит
+/// ближе, чем на 1 px. `first_left = None` — обычных вкладок в области нет.
+pub(crate) fn pinned_divider(
+    pinned_right: f32,
+    region_left: f32,
+    first_left: Option<f32>,
+    skew: f32,
+    top: f32,
+    bottom: f32,
+    inset: f32,
+) -> Option<(f32, f32, f32)> {
+    let x = (pinned_right + 1.5).floor() + 0.5;
+    let (y0, mut y1) = (top + inset, bottom - inset);
+    if !(x.is_finite() && y1 > y0) {
+        return None;
+    }
+    // Нужно свободное место до x + 1 (полширины штриха + AA).
+    let need = x + 1.0;
+    if let Some(l) = first_left
+        && region_left < need
+    {
+        let h = (bottom - top).max(1e-3);
+        let skew = skew.max(0.0);
+        // Диагональ: xl(y) = l + skew * (1 - (y - top) / h) >= need.
+        if l >= need {
+            // Вся вкладка правее линии.
+        } else if skew <= 0.0 {
+            return None;
+        } else {
+            let y_lim = top + h * (1.0 - (need - l) / skew);
+            y1 = y1.min(y_lim);
+        }
+    }
+    (y1 - y0 >= 2.0).then_some((x, y0, y1))
+}
+
+/// Полосы-акцент под активной вкладкой, продолжающие её трапецию.
+///
+/// `shape` — прямоугольник трапеции (скос слева, `skew`). Возвращает
+/// `(bar, tuck)`:
+/// * `bar` — трапеция от низа вкладки вниз на `bar_h`: левый конец лежит на
+///   продолжении диагонали (скос тот же), правый — вертикаль;
+/// * `tuck` — нахлёст под низ вкладки на `tuck` px (прячет AA-шов), его
+///   левый край — та же диагональ, правый — до начала нижнего скругления.
+///
+/// Обход по часовой, оба — выпуклые.
+pub(crate) fn underline_bar_polys(
+    shape: Rect,
+    skew: f32,
+    bar_h: f32,
+    tuck: f32,
+    bot_r: f32,
+) -> ([Pos2; 4], [Pos2; 4]) {
+    let h = shape.height().max(1e-3);
+    // Диагональ: x(y) = left + skew * (1 - (y - top) / h), и за низом тоже.
+    let xl = |y: f32| shape.left() + skew * (1.0 - (y - shape.top()) / h);
+    let (b, e) = (shape.bottom(), shape.bottom() + bar_h);
+    let bar = [
+        Pos2::new(xl(b), b),
+        Pos2::new(shape.right(), b),
+        Pos2::new(shape.right(), e),
+        Pos2::new(xl(e), e),
+    ];
+    let y0 = b - tuck;
+    let xr = shape.right() - bot_r.clamp(0.0, h * 0.5);
+    let t = [
+        Pos2::new(xl(y0), y0),
+        Pos2::new(xr.max(xl(y0)), y0),
+        Pos2::new(xr.max(xl(y0)), b),
+        Pos2::new(xl(b), b),
+    ];
+    (bar, t)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -279,6 +387,54 @@ mod tests {
         trapezoid_perimeter_into(&mut buf, r(), 14.0, 3.0, 6.0, 4.0);
         assert!(buf.len() <= PERIMETER_CAPACITY);
         assert_eq!(buf.capacity(), cap);
+    }
+
+    #[test]
+    fn clip_band_keeps_top_strip_inside_shape() {
+        let rect = r();
+        let pts = trapezoid_perimeter(rect, 14.0, 3.0, 6.0, 4.0);
+        let mut band = Vec::new();
+        clip_band_into(&pts, &mut band, rect.top() + 2.0, true);
+        assert!(band.len() >= 3);
+        assert!(band.iter().all(|p| p.y <= rect.top() + 2.0 + 1e-4));
+        assert!(band.iter().any(|p| (p.y - (rect.top() + 2.0)).abs() < 1e-4));
+        // Нижняя полоса и вырожденный срез.
+        clip_band_into(&pts, &mut band, rect.bottom() - 2.0, false);
+        assert!(band.iter().all(|p| p.y >= rect.bottom() - 2.0 - 1e-4));
+        clip_band_into(&pts, &mut band, rect.top() - 5.0, true);
+        assert!(band.is_empty());
+    }
+
+    #[test]
+    fn pinned_divider_stays_in_the_gap() {
+        // Закреплённые до x=58, первая обычная начинается там же, скос 18.
+        let (top, bottom) = (10.0, 34.0);
+        let (x, y0, y1) = pinned_divider(58.0, 58.0, Some(58.0), 18.0, top, bottom, 4.0).unwrap();
+        assert!(x - 0.5 >= 58.0);
+        // На всём отрезке диагональ правее линии.
+        for i in 0..=10 {
+            let y = y0 + (y1 - y0) * i as f32 / 10.0;
+            let xl = 58.0 + 18.0 * (1.0 - (y - top) / (bottom - top));
+            assert!(xl >= x + 0.5, "y={y}: диагональ {xl} <= линия {x}");
+        }
+        // Обычная вкладка прокручена под закреплённые — зазора нет.
+        assert!(pinned_divider(58.0, 58.0, Some(-100.0), 18.0, top, bottom, 4.0).is_none());
+    }
+
+    #[test]
+    fn underline_bar_left_end_lies_on_the_diagonal_extension() {
+        let shape = r();
+        let (bar, tuck) = underline_bar_polys(shape, 14.0, 2.0, 1.0, 4.0);
+        let diag = |y: f32| shape.left() + 14.0 * (1.0 - (y - shape.top()) / shape.height());
+        for p in [bar[0], bar[3], tuck[0], tuck[3]] {
+            assert!((p.x - diag(p.y)).abs() < 1e-3, "{p:?} не на диагонали");
+        }
+        // Верх полосы стыкуется с низом вкладки, высота — bar_h.
+        assert_eq!(bar[0].y, shape.bottom());
+        assert!((bar[3].y - bar[0].y - 2.0).abs() < 1e-4);
+        // Нахлёст заходит под вкладку и не выходит за скругление справа.
+        assert!((tuck[0].y - (shape.bottom() - 1.0)).abs() < 1e-4);
+        assert!(tuck[1].x <= shape.right() - 4.0 + 1e-4);
     }
 
     #[test]

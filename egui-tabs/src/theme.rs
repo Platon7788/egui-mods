@@ -92,12 +92,37 @@ pub struct TabTheme {
     /// Кольцо клавиатурного фокуса вокруг активного сегмента, когда фокус
     /// на ленте ([`crate::TabStyle::Segmented`]).
     pub focus_ring: Color32,
+    /// [`crate::TabFill::Surface`]: заливка активной вкладки. Должна совпадать
+    /// с фоном контента под ней, чтобы вкладка «перетекала» в него.
+    pub active_bg: Color32,
+    /// [`crate::TabFill::Surface`]: заливка неактивной вкладки (при наведении
+    /// плавно идёт к [`Self::active_bg`], до половины пути).
+    pub inactive_bg: Color32,
+    /// [`crate::TabFill::Surface`]: доля `0..=1` цвета вкладки
+    /// ([`crate::TabItem::tab_color`]), подмешиваемая в заливку неактивной
+    /// вкладки (активная всегда ровно [`Self::active_bg`]). `0` — заливка
+    /// нейтральная, цвет виден только в линии-акценте.
+    pub tint: f32,
+    /// Цвет 1-px линии вдоль левой диагонали неактивных вкладок —
+    /// разделитель перекрывающихся соседей. Прозрачный (по умолчанию) —
+    /// линия не рисуется.
+    pub seam: Color32,
+    /// Непрозрачность `0..=1` линии-акцента у неактивных вкладок
+    /// ([`crate::AccentLine::Top`] / [`crate::AccentLine::Bottom`]). `0` —
+    /// линии нет.
+    pub inactive_accent_alpha: f32,
+    /// Множитель непрозрачности линии-акцента **активной** вкладки
+    /// (`0..=1`, по умолчанию `1`). Контейнеры гасят им линию в группах без
+    /// фокуса (так фокус читается без отдельной полосы).
+    pub active_accent_alpha: f32,
 }
 
 impl Default for TabTheme {
     fn default() -> Self {
         Self {
-            strip_bg: Color32::from_gray(20),
+            // Лента заметно темнее активной вкладки (`active_bg`): силуэт
+            // трапеции читается и «перетекает» в контент.
+            strip_bg: Color32::from_gray(18),
             tab_bg: Color32::from_gray(36),
             tab_bg_hover: Color32::from_gray(48),
             separator: Color32::from_black_alpha(80),
@@ -146,11 +171,32 @@ impl Default for TabTheme {
             segment_bg_hover: Color32::from_gray(44),
             segment_border: Color32::from_gray(58),
             focus_ring: Color32::from_rgb(160, 200, 255),
+            // Поверхности: активная — как типичная тёмная панель egui
+            // (27..32), неактивная — между ней и лентой.
+            active_bg: Color32::from_gray(30),
+            inactive_bg: Color32::from_gray(24),
+            tint: 0.12,
+            // Шов: еле заметная светлая линия по диагонали неактивных.
+            seam: Color32::from_white_alpha(24),
+            inactive_accent_alpha: 0.0,
+            active_accent_alpha: 1.0,
         }
     }
 }
 
 impl TabTheme {
+    /// Прежняя («классическая») тема: лента `gray(20)`, шов выключен.
+    /// Вместе с [`crate::TabControlConfig::classic`] даёт прежние геометрию и
+    /// цвета; исправления кромок действуют и здесь.
+    #[must_use]
+    pub fn classic() -> Self {
+        Self {
+            strip_bg: Color32::from_gray(20),
+            seam: Color32::TRANSPARENT,
+            ..Self::default()
+        }
+    }
+
     /// «Мягкий» тег из пресета темы: [`Self::tag_fill`] + [`Self::tag_text`].
     /// Для своих цветов — [`Badge::styled`].
     #[must_use]

@@ -11,10 +11,42 @@ Trapezoidal tabs with a left-side diagonal skew and rounded right
 corners — «купол» look, modern and readable at small sizes. Neighbours
 overlap by a few pixels so the next tab's diagonal covers the previous
 tab's straight edge; the active tab always renders on top (z-top) so
-its full rounded silhouette stays intact. Under the active tab runs an
+its full rounded silhouette stays intact. (Classic look: under the active tab runs an
 accent bar (`accent_bar_h` tall) in the tab's own color, and the strip
 separator is interrupted there, so the active tab visually flows into
-the content below.
+the content below.)
+
+### Visual style options and presets
+
+**The default look is "IDE + seam"**: neutral surface tabs, a 2 px accent
+line along the top of the active tab, 22 px height, skew and overlap 11 px,
+soft 1.5 px edges, a thin seam between inactive tabs (`TabTheme::seam`).
+The old look: `TabControlConfig::classic()` + `TabTheme::classic()`.
+The options below are what the presets are made of.
+
+- `fill: TabFill` — `Surface` (default) or `Colored`: neutral IDE-like
+  surfaces (`TabTheme::active_bg` / `inactive_bg`, hover moves the
+  inactive one halfway to the active one, `TabTheme::tint` mixes the
+  item's `tab_color` into the fill).
+- `accent_line: AccentLine` — `Top` (default), `Underline` (separate bar, classic),
+  `Top` / `Bottom` (a band of `accent_bar_h` *inside* the tab shape, it
+  follows the skew and rounding), or `None`. Anything but `Underline`
+  makes the active tab reach the strip bottom (it "opens" into the
+  content). `TabTheme::inactive_accent_alpha` adds a faint line on
+  inactive tabs.
+- `strip_padding_top` — gap above the tabs; the strip grows by it.
+- `edge_feather` — AA edge width in physical px (`1.0` = egui default;
+  the presets use `1.5` for a softer diagonal at 100 % scale).
+- `TabTheme::seam` — optional 1 px line along the left diagonal of
+  inactive tabs (transparent = off). With `overlap_px >= skew_px`
+  neighbours leave no wedge-shaped gaps.
+- Presets: `TabControlConfig::default()` = `ide()` (Surface + Top line, 22 px,
+  skew and overlap 11 px), `classic()` (the old default) and `compact()`
+  (Colored, no line, 22 px). Compare everything side by side, in a dark and a light pack:
+  `cargo run --release -p egui-tabs --example tabs-styles`.
+
+`egui_theme_kit::widgets::tab_theme` sets `active_bg` to the dock content
+background (`dock_theme().content_bg` is taken from it).
 
 ### Segmented style (view switcher)
 
@@ -239,7 +271,10 @@ after `show()`, `preview_layer_id()`, `invalidate_preview()`.
 | Field | Default | Meaning |
 |-------|---------|---------|
 | `style`                 | `Trapezoid` | `Trapezoid` / `Segmented` (see [Segmented style](#segmented-style-view-switcher)) |
-| `tab_height`            | `24.0`      | trapezoid height (the strip adds the accent bar + 1 px separator) |
+| `fill` / `accent_line`  | `Surface` / `Top` | see [style options](#visual-style-options-and-presets); `classic()` = `Colored` / `Underline` |
+| `strip_padding_top`     | `2.0`       | gap above the tabs |
+| `edge_feather`          | `1.5`       | AA edge width, physical px (`1.0` = egui default) |
+| `tab_height`            | `22.0`      | trapezoid height (the strip adds the accent bar + 1 px separator) |
 | `tab_min_width`         | `72.0`      | shrink limit for a tab |
 | `tab_max_width`         | `240.0`     | grow limit for a tab (titles beyond it are elided with `…`) |
 | `pinned_tab_width`      | `40.0`      | min width of a pinned tab, excluding the skew |
@@ -257,14 +292,14 @@ after `show()`, `preview_layer_id()`, `invalidate_preview()`.
 | `confirm_close`         | `false`     | show `egui-modal` confirmation on close |
 | `defer_close`           | `false`     | emit `CloseRequested` instead of closing; consumer confirms and calls `remove` |
 | `show_status_dot`       | `true`      | draw the per-tab status dot (when status ≠ `None`) |
-| `skew_px`               | `18.0`      | width of the left diagonal skew (px) |
-| `overlap_px`            | `6.0`       | horizontal overlap between neighbouring tabs |
-| `top_corner_radius`     | `6.0`       | radius of the right-top rounded corner |
-| `bot_corner_radius`     | `4.0`       | radius of the right-bottom rounded corner |
-| `left_corner_radius`    | `3.0`       | bezier softening of both diagonal corners |
+| `skew_px`               | `11.0`      | width of the left diagonal skew (px) |
+| `overlap_px`            | `11.0`      | horizontal overlap between neighbouring tabs |
+| `top_corner_radius`     | `4.0`       | radius of the right-top rounded corner |
+| `bot_corner_radius`     | `0.0`       | radius of the right-bottom rounded corner |
+| `left_corner_radius`    | `2.0`       | bezier softening of both diagonal corners |
 | `gradient`              | `Flat`      | `Flat` / `Vertical` / `Diagonal` |
-| `show_active_underline` | `true`      | accent bar under the active tab |
-| `title_font`            | proportional 13 | title / icon font |
+| `show_active_underline` | `false`     | accent bar under the active tab |
+| `title_font`            | proportional 12.5 | title / icon font |
 | `badge_font`            | proportional 11 | badge font |
 | `keyboard_shortcuts`    | `false`     | handle Ctrl+Tab / Ctrl+PgUp/PgDn / Ctrl+W without strip focus |
 | `middle_click_close`    | `true`      | middle click closes a tab |

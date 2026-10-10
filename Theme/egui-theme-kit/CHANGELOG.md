@@ -2,6 +2,17 @@
 
 ## Не выпущено
 
+### Мост вкладок под новый вид по умолчанию (2026-10-10)
+
+- `tab_theme`: лента (`strip_bg`) темнее фона контента — тёмные паки
+  `ground` → чёрный на 28 %, светлые `ground` → `hair` на 38 %; активная
+  вкладка (`active_bg`) = `ground` = `dock_theme().content_bg`;
+  `inactive_bg` — между лентой и активной; `separator` — смесь ленты и
+  `hair` (60 %); шов — `hair` с малой альфой (включён). Старый вид
+  вкладок: `TabControlConfig::classic()` и `theme.seam = TRANSPARENT`.
+- `dock_theme`: полоса фокуса группы выключена (`focus` прозрачный), фокус
+  читается по линии-акценту активной вкладки (`unfocused_accent_alpha`).
+
 - Добавлен opt-in мост `code-editor`: `widgets::code_editor_theme` и
   `WidgetThemes::code_editor`; включён в агрегат `widgets` и матрицу проверок.
 
