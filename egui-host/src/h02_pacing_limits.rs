@@ -66,3 +66,20 @@ fn already_requested_frame_does_not_escape_huge_floor_on_focus_loss() {
     assert_eq!(p.deadline(), None);
     assert!(!p.take_due(now + Duration::from_secs(3600)));
 }
+
+#[test]
+fn modern_refresh_rates_drive_prediction_and_focused_floor_without_sixty_hz_cap() {
+    let mut p = Pacer::new(&PacingConfig::default());
+    for hz in [60, 120, 144, 165, 240, 360, 480, 600, 1000] {
+        let interval = Duration::from_secs_f64(1.0 / f64::from(hz));
+        p.set_refresh(interval);
+        assert_eq!(p.refresh(), interval, "{hz} Hz");
+        assert_eq!(p.predicted_dt(), interval);
+        assert_eq!(p.floor(), interval * 3 / 4);
+    }
+    let valid = p.refresh();
+    for invalid in [Duration::ZERO, Duration::from_micros(500), Duration::MAX] {
+        p.set_refresh(invalid);
+        assert_eq!(p.refresh(), valid);
+    }
+}

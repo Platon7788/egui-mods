@@ -1,5 +1,14 @@
 # Что дальше (передача работы, 26.09.2026)
 
+## DOCK-1 / HOST-1 для VectRE (2026-10-11)
+
+Публичный standalone splitter в логических px, пределы экземпляра, opt-in
+клавиатура/AccessKit и palette colors без dock; системные fallback fonts
+хоста — отдельная opt-in фича `system-fonts`. Контракт интеграции и QA:
+[VECTRE-DOCK-HOST](VECTRE-DOCK-HOST-2026-10-11.md).
+Аудит современного хоста, HiDPI/герцовки и интеграции потребителя:
+[HOST-DISPLAY-AUDIT](HOST-DISPLAY-AUDIT-2026-10-11.md).
+
 ## code-editor: редактор поверх TextEdit (2026-10-08)
 
 По поручению пользователя реализована первая версия редактора; имя Cargo

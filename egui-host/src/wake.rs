@@ -373,8 +373,40 @@ pub(crate) fn channel<M>(state: &Arc<WakeState>) -> (Sender<M>, Inbox<M>) {
 
 impl<M> Inbox<M> {
     /// Забирает все накопленные сообщения в порядке отправки.
+    #[cfg(test)]
     pub(crate) fn drain(&self) -> VecDeque<M> {
-        std::mem::take(&mut lock(&self.queue).messages)
+        self.take_up_to(usize::MAX)
+    }
+
+    /// Короткая пачка: обычный малый поток сохраняет O(1) mem::take,
+    /// storm перемещает только limit элементов, а не весь большой хвост.
+    pub(crate) fn take_up_to(&self, limit: usize) -> VecDeque<M> {
+        let mut queue = lock(&self.queue);
+        if queue.messages.len() <= limit {
+            std::mem::take(&mut queue.messages)
+        } else {
+            queue.messages.drain(..limit).collect()
+        }
+    }
+
+    /// Возвращает невыданный префикс перед сообщениями, пришедшими из callback.
+    /// При закрытом admission возвращает владение вызывающему: drop вне mutex.
+    pub(crate) fn restore_front(&self, mut messages: VecDeque<M>) -> VecDeque<M> {
+        if messages.is_empty() {
+            return messages;
+        }
+        let mut queue = lock(&self.queue);
+        if queue.closed {
+            return messages;
+        }
+        while let Some(message) = messages.pop_back() {
+            queue.messages.push_front(message);
+        }
+        messages
+    }
+
+    pub(crate) fn has_pending(&self) -> bool {
+        !lock(&self.queue).messages.is_empty()
     }
 
     /// Закрывает admission и возвращает недоставленное. Пользовательские

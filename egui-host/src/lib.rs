@@ -5,7 +5,10 @@ mod app;
 pub mod chrome;
 mod config;
 mod ctl;
+mod damage;
 mod driver;
+#[cfg(feature = "system-fonts")]
+pub mod fonts;
 mod host;
 mod info;
 mod memo;

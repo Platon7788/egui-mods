@@ -268,12 +268,15 @@ impl<A: HostApp> Driver<A> {
         &mut self.state
     }
 
-    /// Раздаёт накопленные сообщения приложению.
+    /// Раздаёт короткую lossless FIFO пачку, затем отдаёт управление циклу.
+    /// Бюджет кооперативный: уже начатый callback прервать нельзя.
     fn deliver(&mut self) -> Vec<Command> {
         if self.poisoned.is_some() || self.app.is_none() {
             return Vec::new();
         }
-        let msgs = self.inbox.drain();
+        let mut msgs = self.inbox.take_up_to(256);
+        let budget = (self.pacer.refresh() / 4).min(Duration::from_millis(2));
+        let started = Instant::now();
         if msgs.is_empty() {
             return Vec::new();
         }
@@ -282,12 +285,20 @@ impl<A: HostApp> Driver<A> {
             return Vec::new();
         };
         let r = guarded(|| {
-            for m in msgs {
+            while let Some(m) = msgs.pop_front() {
                 app.on_message(m, &mut ctl);
+                if started.elapsed() >= budget {
+                    break;
+                }
             }
         });
         if let Err(msg) = r {
             self.poison(msg);
+        } else {
+            drop(self.inbox.restore_front(msgs));
+            if self.inbox.has_pending() {
+                crate::wake::waker(&self.wake).wake();
+            }
         }
         let mut cmds = ctl.take_commands();
         if self.rearm_repaint_gate(&mut cmds) {
@@ -1335,6 +1346,82 @@ mod tests {
             d.app().unwrap().vols.len(),
             1,
             "событие до `create` доставлено после него"
+        );
+    }
+}
+
+#[cfg(test)]
+mod message_fairness_tests {
+    use super::*;
+    use crate::wake::{Sender, channel};
+
+    struct BurstApp {
+        messages: Vec<u32>,
+        sender: Sender<u32>,
+    }
+    impl HostApp for BurstApp {
+        type Msg = u32;
+        fn ui(&mut self, _: &mut egui::Ui, _: &mut Frame) {}
+        fn on_message(&mut self, message: u32, _: &mut WindowCtl) {
+            self.messages.push(message);
+            if message == 0 {
+                self.sender.send(10_000).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn worker_burst_yields_between_bounded_fifo_batches_and_rearms_its_tail() {
+        let posts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = Arc::clone(&posts);
+        let wake = WakeState::new(Arc::new(move || {
+            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }));
+        let (sender, inbox) = channel(&wake);
+        let mut driver = Driver::new(
+            egui::Context::default(),
+            Arc::clone(&wake),
+            inbox,
+            &PacingConfig::default(),
+        );
+        let now = Instant::now();
+        driver.set_app(
+            Box::new(BurstApp {
+                messages: Vec::new(),
+                sender: sender.clone(),
+            }),
+            now,
+        );
+        for message in 0..10_000 {
+            sender.send(message).unwrap();
+        }
+        driver.on_wake(now);
+        let first = driver.app().unwrap().messages.len();
+        assert!(
+            (1..=256).contains(&first),
+            "один проход не должен съесть весь storm: {first}"
+        );
+        assert!(
+            posts.load(std::sync::atomic::Ordering::Relaxed) >= 2,
+            "хвост получает новое пробуждение"
+        );
+        for _ in 0..10_001 {
+            if driver.app().unwrap().messages.len() == 10_001 {
+                break;
+            }
+            let before = posts.load(std::sync::atomic::Ordering::Relaxed);
+            driver.on_wake(now);
+            if driver.app().unwrap().messages.len() < 10_001 {
+                assert!(
+                    posts.load(std::sync::atomic::Ordering::Relaxed) > before,
+                    "каждый непустой хвост обязан снова разбудить цикл"
+                );
+            }
+        }
+        assert_eq!(
+            driver.app().unwrap().messages,
+            (0..=10_000).collect::<Vec<_>>(),
+            "новое сообщение из callback идёт после старого хвоста"
         );
     }
 }

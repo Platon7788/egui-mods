@@ -13,5 +13,8 @@ publish.workspace      = true
 egui.workspace     = true
 smol_str.workspace = true
 
+[dev-dependencies]
+egui-test-rig = { path = "../egui-test-rig" }
+
 [lints]
 workspace = true

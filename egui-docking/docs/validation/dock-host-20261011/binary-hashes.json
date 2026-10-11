@@ -1,0 +1,14 @@
+[
+  {
+    "file": "demo-baseline.exe",
+    "role": "before damage optimization",
+    "sha256": "12dfd9f44b1e2aaeb4aadeb7ca882341d852c459da45b3713a53f77b5ba7bd68",
+    "bytes": 11123712
+  },
+  {
+    "file": "demo.exe",
+    "role": "final retained/coarse-culling renderer and FIFO budgets, system-fonts enabled",
+    "sha256": "b3276f0068ff69c7582822ef5cecfdcb6e0339d6daf1fc497efd8293c2d5d225",
+    "bytes": 11155456
+  }
+]

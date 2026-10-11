@@ -582,3 +582,110 @@ or native DPI/IME certification.
 - Не обходит ограничение Windows: окно в фокусе, но полностью закрытое другим,
   ОС не сообщает — при анимации оно рисует впустую (без анимации — 0 кадров).
 - Не рисует тень прозрачного окна и не владеет содержимым подложки.
+
+## WARP rendering cost
+
+The software adapter retains the previous image and rasterizes a conservative
+damage rectangle when only part of the UI changes. It redraws all overlapping
+layers inside that rectangle, then copies the complete retained image to the
+swapchain. Swapchain contents are never assumed to survive Present.
+Shaders, dithering, resolution and frame pacing remain unchanged. Hardware
+adapters continue using the direct rendering path. This requires surface
+`COPY_DST` support and uses two additional four-byte-per-pixel textures.
+
+Texture changes, callbacks, changed shape counts or clips, custom tessellation,
+uncertain bounds and changes to the frame key require a full redraw.
+Invalidation, resize and recovery release the retained textures. The benefit
+depends on the changed area; continuously changing the entire window still
+costs a full software render. Native measurements and the exact pixel oracle:
+[validation](../egui-docking/docs/validation/dock-host-20261011/README.md).
+
+## Native dialog ownership
+
+CreationContext::native_window() returns a cloneable owned window handle
+implementing HasWindowHandle and HasDisplayHandle. Keep it alive while a
+worker displays a parented native dialog; release it when the worker stops.
+
+## Optional system font fallback
+
+Enable `system-fonts` explicitly (`default = ["tray"]` is unchanged):
+
+```toml
+egui-host = { path = "../egui-custom-mods/egui-host", default-features = false, features = ["system-fonts"] }
+```
+
+Without this feature the `fonts` module and its optional `skrifa` parser are
+absent from the host dependency graph. The host never installs or loads system
+fonts automatically.
+
+`fonts::SystemFontFallbacks::load()` prepares a bounded Windows font set before
+the event loop (or on a worker). Call `.install(ctx)` once after installing
+application and icon fonts. It appends fonts to Proportional and Monospace;
+primary fonts, theme metrics and custom named/icon families stay intact.
+No OS-wide changes, downloads or font redistribution take place.
+
+The loader checks regular face 0 in known installed TTF/TTC files using cmap
+and scalable outlines, and adds another face only for missing probe characters.
+Han, Kana and Hangul are checked separately through `fonts::CJK_PROBE`.
+Limits: 24 MiB per file, 64 MiB retained, 128 MiB read per call. Invalid,
+missing, oversized and noncontributing candidates appear in `FontFallbackReport`;
+`missing` is the exact unsatisfied probe, not a claim of all-Unicode coverage.
+Applications can use `load_from_directory` for packaged files/tests. Full
+`Context::set_fonts` replaces the definitions and requires reinstalling fallback.
+Font coverage does not imply IME support or complex-script shaping.
+
+```rust,no_run
+# #[cfg(feature = "system-fonts")]
+# {
+let fallback = egui_host::fonts::SystemFontFallbacks::load();
+// Set the application's fonts before this call.
+let ctx = egui::Context::default();
+let report = fallback.install(&ctx);
+if !report.missing.is_empty() {
+    eprintln!("Missing system font coverage: {}", report.missing);
+}
+# }
+```
+
+## Display quality and localized chrome
+
+Focused frame pacing follows the current monitor refresh rate (10–1000 Hz),
+with presentation synchronized by the backend. Background pacing has a separate
+configurable interval. No timer runs just to produce idle frames. Monitor moves,
+display mode changes and DPI events update the corresponding host state.
+Fractional DPI remains floating point until physical clipping/pixel snapping;
+WARP damage is compared byte for byte with a full render, including live scale
+changes. This verifies rendering logic, not every physical monitor or driver.
+
+Use `chrome::title_bar_with_labels` and borrowed `chrome::ChromeLabels` for
+application-language accessibility names. The existing `title_bar` still uses
+Russian defaults and keeps the same button IDs, commands and focus behavior:
+
+```rust
+let labels = egui_host::chrome::ChromeLabels {
+    minimize: "Minimize", maximize: "Maximize",
+    restore: "Restore", close: "Close window",
+};
+// Pass &labels to title_bar_with_labels(ui, frame, &bar, &labels).
+```
+
+Architecture, consumer integration and the limits of native validation:
+[display audit](../docs/HOST-DISPLAY-AUDIT-2026-10-11.md).
+
+## Fair message delivery
+
+Lossless `Sender` commands preserve FIFO ordering. A wake delivers up to 256
+messages, with a cooperative budget of the smaller of one quarter of the monitor
+interval and 2 ms. Unprocessed messages remain ahead of newer publications and
+rearm the event loop. Shutdown releases the entire tail even with live senders.
+An individual callback cannot be preempted, so keep `on_message` short.
+
+Use `Published` for latest progress/state snapshots and `UiInterest` for worker
+interest, rather than queueing every intermediate snapshot as a command. The
+lossless queue is not a bounded-memory transport; the delivery budget protects
+turn length, not producer admission.
+
+WARP clips shapes before tessellation so epaint coarse culling can avoid geometry
+outside damage. Full damage renders directly into the saved texture and copies
+once to the surface; partial damage uses the scratch texture and preserves all
+intersecting layers. The final native oracle retains exact pixel equivalence.

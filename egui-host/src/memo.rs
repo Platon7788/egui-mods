@@ -193,7 +193,7 @@ fn shapes_eq(a: &[ClippedShape], b: &[ClippedShape]) -> bool {
             .all(|(x, y)| x.clip_rect == y.clip_rect && shape_eq(&x.shape, &y.shape))
 }
 
-fn has_callback(s: &Shape) -> bool {
+pub(crate) fn has_callback(s: &Shape) -> bool {
     match s {
         Shape::Callback(_) => true,
         Shape::Vec(v) => v.iter().any(has_callback),
@@ -203,7 +203,7 @@ fn has_callback(s: &Shape) -> bool {
 
 /// Сравнение фигур. Обратный вызов никогда не равен; `Arc` с данными сперва
 /// сверяется по указателю.
-fn shape_eq(a: &Shape, b: &Shape) -> bool {
+pub(crate) fn shape_eq(a: &Shape, b: &Shape) -> bool {
     match (a, b) {
         (Shape::Callback(_), _) | (_, Shape::Callback(_)) => false,
         (Shape::Vec(x), Shape::Vec(y)) => {

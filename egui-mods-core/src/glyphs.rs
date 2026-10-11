@@ -1,42 +1,37 @@
 //! Контроль атласа глифов для кэшей галлей, живущих дольше кадра.
 //!
-//! epaint пересоздаёт атлас глифов при заполнении > 80 % и при смене
-//! `TextOptions` (DPI, `max_texture_side`). После пересоздания UV всех
-//! галлей, разложенных раньше, указывают на чужие места атласа — текст
-//! превращается в мусор. Виджет, кэширующий `Arc<Galley>` между кадрами,
-//! обязан сбрасывать кэш, когда [`atlas_probe`] меняется.
-//!
-//! Атлас пересоздаётся только в `Fonts::begin_pass` — внутри прохода он
-//! неизменен. Поэтому отпечаток запоминается на проход (в памяти
-//! контекста, по шрифту): первый вызов прохода раскладывает зонд, все
-//! следующие — чтение памяти без аллокаций.
+//! Пересоздание Fonts/атласа делает сохранённые UV и метрики недействительными,
+//! даже если координаты короткого зонда снова совпали. Держим предыдущую
+//! Arc галлеи зонда: штатный cache egui сохраняет её при повторном запросе,
+//! а recreation выдаёт новую Arc. Старую Arc держим до сравнения, исключая ABA.
+//! Значение — непрозрачная поколенческая метка, не хэш UV и не persistable ID.
+//! Первый запрос прохода обновляет зонд; остальные читают memo без раскладки.
 
-use std::hash::{BuildHasher, Hasher};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use egui::{Color32, FontId, Id, Painter, ViewportId};
+use egui::{Color32, FontId, Galley, Id, Painter, ViewportId};
 
-/// Строка-зонд: цифры, hex-буквы, частые знаки.
 const PROBE: &str = "0123456789ABCDEFabcdefxX.?·_";
-
-/// Соль ключа памяти контекста.
 const MEMO_SALT: &str = "egui_mods_core::glyphs::atlas_probe";
+// Общий источник различает также перенос сохранённого widget state в новый Context.
+static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
-/// Запомненный отпечаток: на каком проходе, в каком вьюпорте, при каком
-/// масштабе и для какого шрифта он снят.
 #[derive(Clone, Default)]
 struct ProbeMemo {
     key: Option<(u64, ViewportId, u32)>,
     font: FontId,
     value: u64,
+    galley: Option<Arc<Galley>>,
 }
 
-/// Отпечаток положения глифов зонда в атласе. Сравнивать значения между
-/// кадрами: изменилось — атлас пересоздан, кэшированные галлеи невалидны.
+/// Непрозрачная метка поколения шрифтов/атласа для данного шрифта.
+/// При изменении значения сохранённые галлеи нужно получить заново.
 ///
-/// Первый вызов на проход (для данного шрифта, вьюпорта и масштаба)
-/// раскладывает зонд через кэш галлей egui; повторные вызовы того же
-/// прохода отдают запомненное значение без аллокаций и без раскладки —
-/// атлас внутри прохода не пересоздаётся.
+/// Вызывать в каждом проходе, где используется retained cache. Повторные
+/// вызовы в том же проходе, вьюпорте и масштабе не раскладывают зонд.
+/// Пропуск нескольких кадров может вызвать консервативную invalidation,
+/// если штатный cache egui успел удалить зонд. Значение не сохранять на диск.
 #[must_use]
 pub fn atlas_probe(painter: &Painter, font: &FontId) -> u64 {
     let ctx = painter.ctx();
@@ -46,123 +41,152 @@ pub fn atlas_probe(painter: &Painter, font: &FontId) -> u64 {
         painter.pixels_per_point().to_bits(),
     );
     let id = Id::new((MEMO_SALT, font));
-    let hit = ctx.data(|d| {
+    if let Some(value) = ctx.data(|d| {
         d.get_temp::<ProbeMemo>(id)
             .filter(|m| m.key == Some(key) && m.font == *font)
             .map(|m| m.value)
-    });
-    if let Some(v) = hit {
-        return v;
+    }) {
+        return value;
     }
-    let value = probe_now(painter, font);
+    let galley = painter.layout_no_wrap(PROBE.to_owned(), font.clone(), Color32::PLACEHOLDER);
     ctx.data_mut(|d| {
         let m = d.get_temp_mut_or_default::<ProbeMemo>(id);
+        if m.galley
+            .as_ref()
+            .is_none_or(|old| !Arc::ptr_eq(old, &galley))
+        {
+            m.value = NEXT_GENERATION
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                    value.checked_add(1)
+                })
+                .expect("исчерпаны поколения атласа");
+        }
+        m.galley = Some(galley);
         m.key = Some(key);
-        m.value = value;
         if m.font != *font {
             m.font = font.clone();
         }
-    });
-    value
-}
-
-/// Разложить зонд и свернуть UV его глифов в хэш.
-fn probe_now(painter: &Painter, font: &FontId) -> u64 {
-    let g = painter.layout_no_wrap(PROBE.to_owned(), font.clone(), Color32::PLACEHOLDER);
-    let mut h = foldhash_like_hasher();
-    for row in &g.rows {
-        for gl in &row.row.glyphs {
-            h.write_u16(gl.uv_rect.min[0]);
-            h.write_u16(gl.uv_rect.min[1]);
-            h.write_u16(gl.uv_rect.max[0]);
-            h.write_u16(gl.uv_rect.max[1]);
-        }
-    }
-    h.finish()
-}
-
-/// Детерминированный хэшер без внешних зависимостей у core.
-fn foldhash_like_hasher() -> std::collections::hash_map::DefaultHasher {
-    std::hash::BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default()
-        .build_hasher()
+        m.value
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui_test_rig::Rig;
 
     #[test]
-    fn probe_is_stable_within_frame_and_across_identical_frames() {
-        let ctx = egui::Context::default();
+    fn probe_is_stable_within_pass_and_across_identical_frames() {
+        let rig = Rig::new([400.0, 300.0]).warmed_up();
         let mut first = None;
-        for _ in 0..3 {
-            let out = ctx.run_ui(Default::default(), |ui| {
+        for _ in 0..4 {
+            rig.frame(vec![], |ui| {
                 let font = FontId::monospace(13.0);
                 let a = atlas_probe(ui.painter(), &font);
-                let b = atlas_probe(ui.painter(), &font);
-                assert_eq!(a, b);
+                assert_eq!(a, atlas_probe(ui.painter(), &font));
                 match first {
                     None => first = Some(a),
-                    Some(f) => assert_eq!(f, a, "атлас не пересоздавался — зонд тот же"),
+                    Some(value) => assert_eq!(value, a),
                 }
             });
-            out.drop_without_applying_deltas();
         }
     }
 
     #[test]
-    fn repeated_calls_in_a_pass_hit_the_memo_and_match_a_fresh_probe() {
-        let ctx = egui::Context::default();
-        let out = ctx.run_ui(Default::default(), |ui| {
-            let mono = FontId::monospace(13.0);
-            let prop = FontId::proportional(13.0);
-            let a = atlas_probe(ui.painter(), &mono);
-            let memo = ui.ctx().data(|d| {
-                d.get_temp::<ProbeMemo>(Id::new((MEMO_SALT, &mono)))
-                    .and_then(|m| m.key.map(|k| (k.0, m.value)))
-            });
-            assert_eq!(
-                memo,
-                Some((ui.ctx().cumulative_pass_nr(), a)),
-                "отпечаток запомнен на проход"
+    fn font_scale_text_options_and_context_do_not_share_generation() {
+        let rig = Rig::new([400.0, 300.0]).warmed_up();
+        let mono = FontId::monospace(13.0);
+        let mut previous = 0;
+        rig.frame(vec![], |ui| {
+            previous = atlas_probe(ui.painter(), &mono);
+            assert_ne!(
+                previous,
+                atlas_probe(ui.painter(), &FontId::proportional(13.0))
             );
-            // Повтор отдаёт память — то же, что честная раскладка.
-            assert_eq!(
-                atlas_probe(ui.painter(), &mono),
-                probe_now(ui.painter(), &mono)
-            );
-            // Другой шрифт — своя запись памяти, своя раскладка.
-            let b = atlas_probe(ui.painter(), &prop);
-            assert_eq!(b, probe_now(ui.painter(), &prop));
-            assert_eq!(atlas_probe(ui.painter(), &mono), a, "записи не смешались");
+            assert_eq!(previous, atlas_probe(ui.painter(), &mono));
         });
-        out.drop_without_applying_deltas();
+        rig.ctx().set_pixels_per_point(1.25);
+        rig.frame(vec![], |ui| {
+            let current = atlas_probe(ui.painter(), &mono);
+            assert_ne!(current, previous);
+            previous = current;
+        });
+        rig.ctx().all_styles_mut(|s| {
+            s.visuals.text_options.font_hinting = !s.visuals.text_options.font_hinting
+        });
+        rig.frame(vec![], |ui| {
+            let current = atlas_probe(ui.painter(), &mono);
+            assert_ne!(current, previous);
+            previous = current;
+        });
+        let other = Rig::new([400.0, 300.0]).warmed_up();
+        other.frame(vec![], |ui| {
+            assert_ne!(previous, atlas_probe(ui.painter(), &mono))
+        });
     }
+}
+
+#[cfg(test)]
+mod recreation_regressions {
+    use super::*;
+    use egui_test_rig::Rig;
+    use std::sync::Arc;
 
     #[test]
-    fn probe_changes_when_atlas_is_recreated_by_new_scale() {
-        let ctx = egui::Context::default();
+    fn same_probe_uv_after_font_recreation_still_invalidates_retained_galleys() {
+        let rig = Rig::new([400.0, 300.0]).warmed_up();
         let font = FontId::monospace(13.0);
-        let run = |ppp: f32| {
-            let mut v = 0;
-            let input = egui::RawInput {
-                viewports: std::iter::once((
-                    egui::ViewportId::ROOT,
-                    egui::ViewportInfo {
-                        native_pixels_per_point: Some(ppp),
-                        ..Default::default()
-                    },
-                ))
-                .collect(),
-                ..Default::default()
-            };
-            let out = ctx.run_ui(input, |ui| v = atlas_probe(ui.painter(), &font));
-            out.drop_without_applying_deltas();
-            v
+        let mut old_probe = 0;
+        let mut retained = None;
+        let mut defs = None;
+        let mut before_image = None;
+        rig.frame(vec![], |ui| {
+            old_probe = atlas_probe(ui.painter(), &font);
+            retained = Some(
+                ui.painter()
+                    .layout_no_wrap("Ж".into(), font.clone(), Color32::WHITE),
+            );
+            defs = Some(ui.fonts(|fonts| fonts.definitions().clone()));
+            before_image = Some(ui.fonts(|fonts| fonts.image()));
+        });
+        let retained = retained.unwrap();
+        let uv = retained.rows[0].row.glyphs[0].uv_rect;
+        let samples = |image: &egui::ColorImage| {
+            let mut values = Vec::new();
+            for y in usize::from(uv.min[1])..usize::from(uv.max[1]) {
+                for x in usize::from(uv.min[0])..usize::from(uv.max[0]) {
+                    values.push(if x < image.size[0] && y < image.size[1] {
+                        image.pixels[y * image.size[0] + x].a()
+                    } else {
+                        0
+                    });
+                }
+            }
+            values
         };
-        let a = run(1.0);
-        assert_eq!(run(1.0), a);
-        let b = run(2.0);
-        assert_ne!(a, b, "смена масштаба пересоздаёт атлас — зонд другой");
+        let before = samples(&before_image.unwrap());
+        assert!(
+            before.iter().any(|&alpha| alpha > 0),
+            "контрольный глиф есть в старом атласе"
+        );
+        let mut defs = defs.unwrap();
+        let alias = Arc::clone(defs.font_data.values().next().unwrap());
+        defs.font_data
+            .insert("unused-atlas-reset-alias".into(), alias);
+        rig.ctx().set_fonts(defs);
+        rig.frame(vec![], |ui| {
+            let new_probe = atlas_probe(ui.painter(), &font);
+            let fresh = ui
+                .painter()
+                .layout_no_wrap("Ж".into(), font.clone(), Color32::WHITE);
+            assert!(
+                !Arc::ptr_eq(&retained, &fresh),
+                "Fonts действительно пересозданы"
+            );
+            assert_ne!(
+                old_probe, new_probe,
+                "UV зонда совпадают, но старые галлеи невалидны"
+            );
+        });
     }
 }

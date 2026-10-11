@@ -1,0 +1,31 @@
+   Compiling egui-theme-kit v0.1.0 (D:\GitHub\Rust_Projects\egui-custom-mods\Theme\egui-theme-kit)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.24s
+     Running tests\t04_splitter.rs (target\debug\deps\t04_splitter-713a30ae8d0b0a80.exe)
+
+running 2 tests
+test resting_splitter_has_graphical_contrast_on_all_panel_backgrounds ... FAILED
+test splitter_colors_are_available_without_dock_and_track_custom_palette ... FAILED
+
+failures:
+
+---- resting_splitter_has_graphical_contrast_on_all_panel_backgrounds stdout ----
+
+thread 'resting_splitter_has_graphical_contrast_on_all_panel_backgrounds' (27408) panicked at Theme\egui-theme-kit\tests\t04_splitter.rs:55:9:
+assertion failed: egui_theme::contrast_ratio(rest, bg) >= 3.0
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- splitter_colors_are_available_without_dock_and_track_custom_palette stdout ----
+
+thread 'splitter_colors_are_available_without_dock_and_track_custom_palette' (6860) panicked at Theme\egui-theme-kit\tests\t04_splitter.rs:26:5:
+assertion `left == right` failed
+  left: [#25_3B_53_FF, #69_87_A1_FF, #AD_D3_EF_FF]
+ right: [#51_63_76_FF, #7F_9B_B3_FF, #AD_D3_EF_FF]
+
+
+failures:
+    resting_splitter_has_graphical_contrast_on_all_panel_backgrounds
+    splitter_colors_are_available_without_dock_and_track_custom_palette
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p egui-theme-kit --test t04_splitter`

@@ -57,6 +57,16 @@ for f in packs night-rider dark-outlet slate-rider day-rider canvas hex listing 
     cargo check -p egui-theme-kit --no-default-features --features "$f"
 done
 
+step "egui-host: отдельная фича системных шрифтов"
+cargo check -p egui-host --no-default-features --features system-fonts
+cargo test -p egui-host --no-default-features --features system-fonts --lib
+cargo test -p egui-host --no-default-features --doc
+cargo test -p egui-theme-kit --no-default-features --test t04_splitter
+if cargo tree -p egui-host --no-default-features --edges normal --depth 1 | rg -q 'skrifa'; then
+    echo "egui-host без system-fonts подключает skrifa" >&2
+    exit 1
+fi
+
 step "egui-window с egui/persistence (фичи egui объединяются по дереву)"
 cargo check -p egui-window --features egui/persistence
 cargo check -p egui-window --features serde,egui/persistence

@@ -151,7 +151,7 @@ impl Pacer {
     /// Интервал обновления монитора (из `refresh_rate_millihertz`). Бессмысленные
     /// значения игнорируются: битый EDID не должен ни стопорить, ни топить цикл.
     pub fn set_refresh(&mut self, interval: Duration) {
-        if (Duration::from_millis(2)..=Duration::from_millis(100)).contains(&interval) {
+        if (Duration::from_millis(1)..=Duration::from_millis(100)).contains(&interval) {
             self.refresh = interval;
         }
     }

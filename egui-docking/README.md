@@ -408,3 +408,65 @@ limits and factory id mismatch.
 - `tests/idle_cost.rs` — idle and stationary-drag frames request no repaint
   and report nothing (plus an ignored CPU probe).
 - `tests/window_contract.rs` — floating window geometry and lifecycle.
+
+
+### Standalone splitter for fixed layouts
+
+`splitter` works without a `DockState`, tab strips or floating windows. Sizes
+are **logical egui pixels (points)**; they remain pixel anchors when the window
+resizes. The application owns both panel rectangles and persists the size.
+`SplitterConfig::resizable` and `keyboard_splitters` are opt-in, both off by
+default. `SplitAxis::Horizontal` changes width; `Vertical` changes height.
+
+```rust
+# fn fixed_layout(ui: &mut egui::Ui, column_width: &mut f32) {
+use egui_docking::{splitter, SplitAxis, SplitterConfig, DockTheme};
+let area = ui.available_rect_before_wrap();
+let gap = 8.0;
+let config = SplitterConfig {
+    min: 140.0, // left panel minimum
+    max: (area.width() - gap - 200.0).max(0.0), // right panel minimum
+    default_size: 240.0,
+    resizable: true,
+    keyboard_splitters: true,
+    ..Default::default()
+};
+let bar = egui::Rect::from_center_size(
+    egui::pos2(area.left() + *column_width + gap * 0.5, area.center().y),
+    egui::vec2(gap, area.height()),
+);
+let out = splitter(ui, ui.id().with("main-column"), SplitAxis::Horizontal,
+    column_width, bar, &config, &DockTheme::dark());
+if out.committed {
+    // Persist *column_width here.
+}
+// Build both panel rectangles using the UPDATED *column_width.
+// Leave the gap free of child widgets and clip each panel to its own rectangle.
+# }
+```
+
+Call the splitter before drawing adjacent panels, so a release coordinate is
+applied before their layout in the same frame. `bar` describes the incoming
+size; the painted line shifts to the updated position. Use unique stable IDs.
+Each instance has its own `min`, `max`, double-click `default_size`, visible
+`width` / `active_width` and independent `splitter_hit` grab width. If the
+container is too small (`max < min`), `max` wins. NaN/infinite/negative config
+values are sanitized. A caller can derive a ratio as `size / available_extent`;
+the widget itself stores and reports pixel sizes.
+
+`changed` reports per-frame size changes, including clamping. `committed` fires
+once when a changed Primary drag ends (also on Escape, focus loss, disabled
+input or modal blocking), or on an effective keyboard/AccessKit/reset change.
+Cancellation preserves the last applied size and does not resume a held drag.
+A Secondary release cannot finish a Primary gesture. Double-click restores the
+bounded default. Keyboard mode adds a Tab stop, arrows (10 px), Shift+arrows
+(1 px), Home/End, and an AccessKit `Role::Splitter` with values/actions in px.
+Idle, including keyboard focus and stationary hover, requests no repaint.
+
+Colors come from `DockTheme::{splitter, splitter_hover, splitter_active}`.
+`egui_theme_kit::widgets::splitter_colors` provides these palette colors even
+without the theme-kit `dock` feature.
+
+Try `cargo run -p egui-docking --example fixed_splitter` for a two-axis fixed
+Segments / Functions / Listing layout. `--light`, `--seconds 10` and
+`--capture frame.ppm` support reproducible native validation.

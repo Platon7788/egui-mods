@@ -51,3 +51,18 @@
 - [x] 45. Выполнить глубокий аудит code-editor; исправить undo/IME/viewport и алгоритмические слабости лексеров.
 - [x] 46. Ревью доисправлений, полный gate после freeze, нативная QA, отчёт и scoped commit/push.
 - [x] 47. Финальная Windows CRLF QA: lexical views YAML/Markdown/INI, парный LF oracle, сохранность документа, повторный полный gate и завершающий commit/push.
+
+## DOCK-1 / HOST-1 — условия интеграции VectRE (2026-10-11)
+
+- [x] 48. Публичный standalone splitter: размеры в логических px, пределы экземпляра, Primary ownership/release/cancel, клавиатура opt-in и AccessKit.
+- [x] 49. Общие splitter_colors без dock; пример фиксированной раскладки, headless и native QA.
+- [x] 50. Вынести системные fallback fonts в opt-in system-fonts, проверить feature isolation и существующее восстановление GPU/WARP.
+- [x] 51. Документация передачи VectRE, полный workspace gate, scoped commit и push master.
+- [x] 52. По замечанию пользователя профилировать ~43% CPU активного WARP, исправить подтверждённую причину и проверить при прежнем размере/частоте кадров.
+
+- [x] 53. По расширенному поручению пользователя сверить VectRE и официальные требования Windows/wgpu: DPI, монитор/герцовка, pacing/latency, ввод, idle/background, GPU recovery и качество изображения; исправить подтверждённые дефекты с Red-Green.
+- [x] 54. Проверить fractional/high DPI и сложные кадры пиксельным oracle; документировать архитектуру и границы фактических нативных измерений, финальный gate после изменений.
+
+- [x] 55. По явному поручению пользователя запустить специализированного субагента: hashing/cache/geometry/event loop/quality, сверить первичные исходники и рекомендации.
+- [x] 56. Воспроизвести и исправить atlas_probe same-UV recreation; coarse culling до тесселяции и full-target copy, exact GPU oracle.
+- [x] 57. Воспроизвести worker storm и внедрить кооперативные FIFO batch/time budgets с rearm/shutdown tests.

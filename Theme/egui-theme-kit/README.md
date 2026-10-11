@@ -266,3 +266,15 @@ without packs), bridges (chrome from the palette, semantics from the preset,
 distinguishable states, selection/hover shared with `Visuals`, WCAG of modal
 buttons), chrome (borderless viewport, button clicks, `StartDrag` only on
 empty space, close not executed by itself).
+
+
+`widgets::splitter_colors(&palette) -> [Color32; 3]` is always available,
+including with `default-features = false`. It returns idle (`hair`), hover
+(`hair` mixed with `accent` at 50%) and active (`accent`) colors; `dock_theme`
+uses the same function. No docking dependency is needed to obtain the colors.
+
+The resting color returned by `widgets::splitter_colors` is lifted toward a
+readable pole to reach 3:1 on `ground`, `surface` and `well` where the palette
+allows it. Hover blends that resting color with the accent; active uses the
+configured accent. `dock_theme` uses the same mapping. Widget themes can still
+supply explicit application colors.

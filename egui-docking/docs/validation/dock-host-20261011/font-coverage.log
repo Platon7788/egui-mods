@@ -1,0 +1,8 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.75s
+     Running unittests src\lib.rs (target\debug\deps\egui_host-6bc8a428fb4c498c.exe)
+
+running 1 test
+System fallback report: FontFallbackReport { loaded: [LoadedFont { file_name: "msyh.ttc", bytes: 19704352, covered: "測試汉语日本語あいうアイウ" }, LoadedFont { file_name: "malgun.ttf", bytes: 13459196, covered: "測試日本語あいうアイウ한글한국" }], skipped: [FontIssue { file_name: "msjh.ttc", reason: "Нет новых символов контрольной строки" }, FontIssue { file_name: "YuGothR.ttc", reason: "Нет новых символов контрольной строки" }, FontIssue { file_name: "meiryo.ttc", reason: "Не удается найти указанный файл. (os error 2)" }, FontIssue { file_name: "msgothic.ttc", reason: "Нет новых символов контрольной строки" }], missing: "", retained_bytes: 33163548 }
+test fonts::tests::installed_fonts_preserve_primary_and_custom_families_and_render_reported_coverage ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 251 filtered out; finished in 0.19s

@@ -1,6 +1,19 @@
 # Changelog
 
 ## Не выпущено
+- Lossless Sender доставляет не более 256 сообщений за проход и кооперативный бюджет min(¼ интервала монитора, 2 мс). Необработанный хвост возвращается перед новыми сообщениями и снова будит цикл; FIFO/exit ownership сохранены. Долгий уже начатый callback прервать нельзя.
+- WARP damage clip применяется до тесселяции для coarse culling; полный кадр рисуется прямо в saved и требует одной копии вместо двух. Нативный pixel oracle включает повёрнутый текст, толстые strokes, отрицательные координаты и fractional DPI.
+- Pacer принимает частоты 10–1000 Гц вместо прежнего предела 500 Гц; fractional/high DPI и смена масштаба покрыты нативным WARP pixel oracle.
+- `chrome::ChromeLabels` / `title_bar_with_labels` позволяют приложению локализовать AccessKit имена кнопок, сохраняя существующий `title_bar` и его русские defaults.
+- WARP сохраняет предыдущий кадр и растеризует только консервативную область изменения. В swapchain копируется полное изображение; shader/dithering, разрешение и FPS не понижаются. При callbacks, дельтах текстур, смене ключа кадра или сомнительных границах рисуется весь кадр; invalidation/resize/recovery сбрасывают сохранённые текстуры. Аппаратный путь не меняется.
+- Системные fallback шрифты и `skrifa` вынесены в opt-in `system-fonts`; по умолчанию модуль `fonts` и парсер не подключаются, автоматической загрузки шрифтов нет.
+- Общий opt-in SystemFontFallbacks: проверка cmap/outlines Han/Kana/Hangul, bounded чтение системных TTF/TTC, отчёт missing/invalid/oversized и сохранение primary/icon families. Парсер skrifa 0.48.0, без autohint_shaping; версии фиксируются Cargo.lock.
+
+
+- Chrome сообщает AccessKit имена оконных кнопок и рисует клавиатурный focus.
+
+- CreationContext::native_window возвращает владеющую safe ручку окна для
+  parent native dialogs; удержание Arc защищает HWND до завершения worker.
 
 ### Хост: focus и фоновая логика (2026-10-08)
 

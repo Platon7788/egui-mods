@@ -1,0 +1,24 @@
+   Compiling egui-host v0.1.0 (D:\GitHub\Rust_Projects\egui-custom-mods\egui-host)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 31.13s
+     Running unittests src\lib.rs (target\debug\deps\egui_host-805990492df87254.exe)
+
+running 1 test
+test pacing::h02_pacing_limits::modern_refresh_rates_drive_prediction_and_focused_floor_without_sixty_hz_cap ... FAILED
+
+failures:
+
+---- pacing::h02_pacing_limits::modern_refresh_rates_drive_prediction_and_focused_floor_without_sixty_hz_cap stdout ----
+
+thread 'pacing::h02_pacing_limits::modern_refresh_rates_drive_prediction_and_focused_floor_without_sixty_hz_cap' (40684) panicked at egui-host\src\h02_pacing_limits.rs:76:9:
+assertion `left == right` failed: 600 Hz
+  left: 2.083333ms
+ right: 1.666667ms
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    pacing::h02_pacing_limits::modern_refresh_rates_drive_prediction_and_focused_floor_without_sixty_hz_cap
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 262 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p egui-host --lib`

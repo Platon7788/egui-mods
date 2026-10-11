@@ -93,6 +93,7 @@ mod config;
 mod error;
 mod layout;
 mod ops;
+mod splitter;
 mod state;
 /// Геометрия целей сброса (публична для своих оверлеев и тестов).
 pub mod targets;
@@ -107,6 +108,7 @@ pub use error::{DockError, Rejected};
 pub use layout::{
     DockLayout, FloatingLayout, GroupLayout, LayoutError, LayoutLimits, LayoutNode, RestoreError,
 };
+pub use splitter::{SplitterConfig, SplitterResponse, splitter};
 pub use state::DockState;
 pub use theme::DockTheme;
 pub use types::{

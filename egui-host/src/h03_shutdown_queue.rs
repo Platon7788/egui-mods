@@ -57,3 +57,28 @@ fn normal_exit_releases_undelivered_payloads_with_external_sender_alive() {
     assert_eq!(drops.load(Ordering::SeqCst), 101);
     assert!(d.exit().is_none(), "idempotent exit");
 }
+
+#[test]
+fn exit_releases_tail_after_partial_storm_delivery_with_sender_alive() {
+    let wake = WakeState::new(Arc::new(|| {}));
+    let (sender, inbox) = channel(&wake);
+    let mut driver = Driver::new(
+        egui::Context::default(),
+        wake,
+        inbox,
+        &PacingConfig::default(),
+    );
+    let now = Instant::now();
+    driver.set_app(Box::<App>::default(), now);
+    let drops = Arc::new(AtomicUsize::new(0));
+    for _ in 0..1000 {
+        sender.send(Payload(Arc::clone(&drops))).ok().unwrap();
+    }
+    driver.on_wake(now);
+    let delivered = driver.app().unwrap().delivered;
+    assert!((1..=256).contains(&delivered));
+    assert_eq!(drops.load(Ordering::SeqCst), delivered);
+    let app = driver.exit().unwrap();
+    assert_eq!(app.delivered, delivered);
+    assert_eq!(drops.load(Ordering::SeqCst), 1000);
+}

@@ -1,0 +1,11 @@
+   Compiling egui-host v0.1.0 (D:\GitHub\Rust_Projects\egui-custom-mods\egui-host)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.02s
+     Running unittests src\lib.rs (target\debug\deps\egui_host-805990492df87254.exe)
+
+running 1 test
+test render::damage_tests::native_warp_damage_matches_full_pixels has been running for over 60 seconds
+vertices: full=616742, damage=603750
+384 frames: exact pixel parity, 44 partial frames, two sizes, DPI 1/1.25/1.5/1.75/2/2.5/3/4 with live scale changes and a striped function grid
+test render::damage_tests::native_warp_damage_matches_full_pixels ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 264 filtered out; finished in 68.83s

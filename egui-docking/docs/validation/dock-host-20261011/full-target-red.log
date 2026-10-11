@@ -1,0 +1,40 @@
+   Compiling egui-mods-core v0.1.0 (D:\GitHub\Rust_Projects\egui-custom-mods\egui-mods-core)
+warning: use of deprecated method `std::sync::atomic::Atomic::<u64>::fetch_update`: renamed to `try_update` for consistency
+  --> egui-mods-core\src\glyphs.rs:59:18
+   |
+59 |                 .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+   |                  ^^^^^^^^^^^^
+   |
+   = note: `#[warn(deprecated)]` on by default
+help: replace the use of the deprecated method
+   |
+59 -                 .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+59 +                 .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+   |
+
+warning: `egui-mods-core` (lib) generated 1 warning (run `cargo fix --lib -p egui-mods-core` to apply 1 suggestion)
+   Compiling egui-host v0.1.0 (D:\GitHub\Rust_Projects\egui-custom-mods\egui-host)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 13.64s
+     Running unittests src\lib.rs (target\debug\deps\egui_host-805990492df87254.exe)
+
+running 1 test
+
+thread 'render::damage_tests::native_warp_damage_matches_full_pixels' (18308) panicked at C:\Users\Platon\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\wgpu-30.0.1\src\backend\wgpu_core.rs:2678:18:
+wgpu error: Validation Error
+
+Caused by:
+  In a CommandEncoder
+    Copying layers 0..1 to layers 0..1 of the same texture is not allowed
+
+
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test render::damage_tests::native_warp_damage_matches_full_pixels ... FAILED
+
+failures:
+
+failures:
+    render::damage_tests::native_warp_damage_matches_full_pixels
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 262 filtered out; finished in 0.42s
+
+error: test failed, to rerun pass `-p egui-host --lib`

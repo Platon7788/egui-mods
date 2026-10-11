@@ -1,6 +1,7 @@
 # Changelog
 
 ## Не выпущено
+- `atlas_probe` теперь возвращает непрозрачное поколение по удерживаемой Arc зонда вместо хэша UV. Обнаруживает детерминированное пересоздание Fonts с теми же UV, смену TextOptions/DPI/Context; исключён stale retained text cache. Общий Rig проверяет смену содержимого по старому UV; повторный запрос прохода остаётся memo hit.
 
 - `input::filter_button_activation` пропускает только свежий plain Enter/Space
   при native focus либо независимый AccessKit Click; отсекает modified/repeat

@@ -1,6 +1,7 @@
 # Changelog
 
 ## Не выпущено
+- Публичный `splitter` вне дерева дока: логические px, min/max экземпляра, opt-in resize/клавиатура, Primary ownership и конечный release, отмена, reset, AccessKit и один commit-сигнал. Демо `fixed_splitter`, 12 headless регрессий.
 
 - Вид вкладок по умолчанию стал «IDE + шов» (`DockConfig::tabs` =
   `TabControlConfig::default()`). `DockTheme::dark()/light()` согласованы с

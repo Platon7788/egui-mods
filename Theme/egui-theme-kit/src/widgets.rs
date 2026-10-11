@@ -18,21 +18,22 @@
 //! `ink_dim`, приглушённый (адреса, байты) — `muted`; все три держат
 //! ≥ 4.5:1 на фонах паков.
 
-#[cfg(any(
-    feature = "hex",
-    feature = "listing",
-    feature = "graph",
-    feature = "vtable",
-    feature = "tabs",
-    feature = "window",
-    feature = "modal",
-    feature = "dock",
-    feature = "code-editor"
-))]
 use egui_theme::ThemePalette;
 
 #[cfg(feature = "tabs")]
 use egui_theme::mix;
+
+/// Цвета разделителя: покой, наведение, активный жест. Доступны без `dock`.
+/// Покой поднят до 3:1 на ground/surface/well, если палитра позволяет порог.
+#[must_use]
+pub fn splitter_colors(p: &ThemePalette) -> [egui::Color32; 3] {
+    let rest = egui_theme::readable_on(p.hair, &[p.ground, p.surface, p.well], 3.0);
+    [
+        rest.to_color32(),
+        egui_theme::mix(rest, p.accent, 0.5),
+        p.accent.to_color32(),
+    ]
+}
 
 /// Цвет с заданной альфой.
 #[cfg(any(
@@ -519,9 +520,7 @@ pub fn dock_theme(p: &ThemePalette) -> egui_docking::DockTheme {
     // источник, иначе вкладка `TabFill::Surface` не сольётся с контентом.
     t.tabs = tab_theme(p);
     t.content_bg = t.tabs.active_bg;
-    t.splitter = p.hair.to_color32();
-    t.splitter_hover = mix(p.hair, p.accent, 0.5);
-    t.splitter_active = p.accent.to_color32();
+    [t.splitter, t.splitter_hover, t.splitter_active] = splitter_colors(p);
     // Полоса фокуса выключена: фокус группы виден по линии-акценту активной
     // вкладки (`unfocused_accent_alpha` гасит её в остальных группах).
     t.focus = egui::Color32::TRANSPARENT;
@@ -1001,7 +1000,14 @@ mod tests {
             assert_eq!(t.bg, p.ground.to_color32());
             // Единый источник: тело панели = заливка активной вкладки.
             assert_eq!(t.content_bg, t.tabs.active_bg);
-            assert_eq!(t.splitter, p.hair.to_color32());
+            assert_eq!(
+                t.splitter,
+                egui_theme::readable_on(p.hair, &[p.ground, p.surface, p.well], 3.0).to_color32()
+            );
+            let rest = egui_theme::Rgba8::rgb(t.splitter.r(), t.splitter.g(), t.splitter.b());
+            for background in [p.ground, p.surface, p.well] {
+                assert!(egui_theme::contrast_ratio(rest, background) >= 3.0);
+            }
             assert_eq!(t.splitter_active, p.accent.to_color32());
             assert_eq!(t.drop_preview_fill, p.selection_fill());
             // Состояния различимы.

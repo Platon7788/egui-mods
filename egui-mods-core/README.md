@@ -179,17 +179,22 @@ calling crate.
 
 ### `atlas_probe(painter, font) → u64`
 
-Fingerprint of glyph positions in egui's font atlas. When it changes between
-frames the atlas was rebuilt and any `Arc<Galley>` cached across frames is
-invalid. The atlas is only rebuilt in `Fonts::begin_pass`, so the value is
-memoized per pass (context memory, keyed by font, pass number, viewport and
-scale): the probe string is laid out once per pass per font, repeated calls in
-the same pass allocate nothing.
+Opaque generation marker for retained text caches. Compare it between frames;
+a change invalidates saved `Arc<Galley>` values. A held probe `Arc<Galley>`
+detects font/atlas recreation even when the same Latin glyphs receive identical
+UV coordinates again. Generations also differ between contexts. The value is
+not a UV hash or a persistent identifier.
+
+Call it every pass that uses the retained cache. Context memory memoizes the
+result per font, pass, viewport and scale; repeated calls do not lay out text.
+Skipping passes may cause conservative invalidation if egui evicts the probe.
+The previous Arc remains alive until comparison, preventing address reuse.
 
 ## Dependencies
 
 Only `egui` (and `smol_str` for bookmark labels). The crate depends on no
-other workspace crate, so every widget crate can use it without cycles.
+other workspace crate at runtime, so every widget crate can use it without cycles.
+Headless regression tests use the dev-only `egui-test-rig`.
 
 ## Non-goals
 

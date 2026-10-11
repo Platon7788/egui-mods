@@ -728,6 +728,9 @@ fn configure_gpu(
         .get_default_config(&a.adapter, size.0.max(1), size.1.max(1))
         .ok_or_else(|| "поверхность не поддерживается адаптером".to_owned())?;
     let caps = a.surface.get_capabilities(&a.adapter);
+    if a.tier == GpuTier::Warp && caps.usages.contains(wgpu::TextureUsages::COPY_DST) {
+        config.usage |= wgpu::TextureUsages::COPY_DST;
+    }
     config.present_mode = wgpu::PresentMode::AutoVsync;
     // Один кадр в полёте: UI дешёвый, второй кадр лишь добавляет задержку.
     config.desired_maximum_frame_latency = 1;
@@ -808,8 +811,95 @@ pub(crate) struct Render {
     pub(crate) last_acquire: Duration,
     /// Что сейчас на экране (для пропуска неизменных кадров).
     memo: PaintMemo,
+    /// WARP: сохранённый кадр и scratch для растеризации только изменённой области.
+    retained: Option<(wgpu::Texture, wgpu::Texture)>,
+    damage: crate::damage::DamageMemo,
     /// Живые текстуры egui против бюджета дескрипторов.
     budget: TextureBudget,
+}
+
+/// Ограничение всех слоёв одним физическим damage rect сохраняет порядок
+/// смешивания: рисуются также неизменные фигуры, перекрывающие изменённые.
+fn restrict_jobs(jobs: &mut [egui::ClippedPrimitive], region: [u32; 4], p: f32) {
+    let clip = damage_clip(region, p);
+    for job in jobs {
+        job.clip_rect = job.clip_rect.intersect(clip);
+    }
+}
+
+/// Физическая область переведена в точки только на границе тесселяции/scissor.
+fn damage_clip(region: [u32; 4], p: f32) -> egui::Rect {
+    let [x, y, w, h] = region;
+    egui::Rect::from_min_max(
+        egui::pos2(x as f32 / p, y as f32 / p),
+        egui::pos2((x + w) as f32 / p, (y + h) as f32 / p),
+    )
+}
+
+/// Сохраняем все пересекающиеся слои, но coarse culling не строит геометрию
+/// за пределами damage. Последующий scissor остаётся окончательной границей.
+fn restrict_shapes(shapes: &mut [egui::epaint::ClippedShape], region: [u32; 4], p: f32) {
+    let clip = damage_clip(region, p);
+    for shape in shapes {
+        // Epaint cull строки проверяет mesh_bounds до добавления TextShape underline.
+        // Толстое подчёркивание может попасть в damage без самих глифов.
+        if !has_external_underline(&shape.shape) {
+            shape.clip_rect = shape.clip_rect.intersect(clip);
+        }
+    }
+}
+
+fn has_external_underline(shape: &egui::epaint::Shape) -> bool {
+    match shape {
+        egui::epaint::Shape::Text(text) => !text.underline.is_empty(),
+        egui::epaint::Shape::Vec(shapes) => shapes.iter().any(has_external_underline),
+        _ => false,
+    }
+}
+
+/// Полный damage можно рисовать прямо в saved, не копируя scratch.
+fn retained_target<'a>(
+    saved: &'a wgpu::Texture,
+    scratch: &'a wgpu::Texture,
+    region: [u32; 4],
+) -> &'a wgpu::Texture {
+    if region == [0, 0, saved.width(), saved.height()] {
+        saved
+    } else {
+        scratch
+    }
+}
+
+/// Partial рисуется в очищенный scratch и копируется в saved. Full рисуется
+/// сразу в очищенный saved, без лишней полной копии. В swapchain копируется целый кадр: его буфер нельзя
+/// считать сохранённым между Present (flip-discard).
+fn resolve_retained(
+    encoder: &mut wgpu::CommandEncoder,
+    saved: &wgpu::Texture,
+    scratch: &wgpu::Texture,
+    output: &wgpu::Texture,
+    region: [u32; 4],
+) {
+    if region != [0, 0, saved.width(), saved.height()] {
+        let [x, y, w, h] = region;
+        let origin = wgpu::Origin3d { x, y, z: 0 };
+        encoder.copy_texture_to_texture(
+            wgpu::TexelCopyTextureInfo {
+                origin,
+                ..scratch.as_image_copy()
+            },
+            wgpu::TexelCopyTextureInfo {
+                origin,
+                ..saved.as_image_copy()
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+    encoder.copy_texture_to_texture(saved.as_image_copy(), output.as_image_copy(), output.size());
 }
 
 impl Render {
@@ -869,6 +959,8 @@ impl Render {
                 last_gpu: Duration::ZERO,
                 last_acquire: Duration::ZERO,
                 memo: PaintMemo::default(),
+                retained: None,
+                damage: crate::damage::DamageMemo::default(),
                 budget: TextureBudget::default(),
             },
             info,
@@ -954,6 +1046,8 @@ impl Render {
         self.config.width = w;
         self.config.height = h;
         self.memo.invalidate();
+        self.damage.invalidate();
+        self.retained = None;
         if let Some(s) = &self.surface {
             s.configure(&self.device, &self.config);
         }
@@ -971,6 +1065,8 @@ impl Render {
         if r.is_err() {
             // Кадр не состоится: что на экране, неизвестно.
             self.memo.invalidate();
+            self.damage.invalidate();
+            self.retained = None;
         }
         r
     }
@@ -1009,6 +1105,8 @@ impl Render {
     /// Ошибка — `Err`; хост переходит в `Broken`.
     pub fn recover(&mut self, action: SurfaceAction) -> Result<(), String> {
         self.memo.invalidate();
+        self.damage.invalidate();
+        self.retained = None;
         match action {
             SurfaceAction::Reconfigure => {
                 if let Some(s) = &self.surface {
@@ -1078,6 +1176,8 @@ impl Render {
     /// приложения восстанавливает `HostApp::on_device_lost`.
     pub fn restore_textures(&mut self, ctx: &egui::Context) {
         self.memo.invalidate();
+        self.damage.invalidate();
+        self.retained = None;
         let Some(renderer) = self.renderer.as_mut() else {
             return;
         };
@@ -1096,6 +1196,8 @@ impl Render {
     /// показ окна, `Occluded`, смена темы или масштаба, любое сомнение).
     pub fn invalidate(&mut self) {
         self.memo.invalidate();
+        self.damage.invalidate();
+        self.retained = None;
     }
 
     /// Совпадает ли кадр с показанным (см. [`crate::memo`]). `true` — GPU не
@@ -1137,6 +1239,8 @@ impl Render {
     /// захват не удался. Без этого дельта пропала бы (в debug egui паникует).
     pub fn apply_textures_only(&mut self, textures_delta: &mut egui::TexturesDelta) {
         self.memo.invalidate();
+        self.damage.invalidate();
+        self.retained = None;
         let Some(renderer) = self.renderer.as_mut() else {
             textures_delta.clear();
             return;
@@ -1166,7 +1270,7 @@ impl Render {
         window: &Window,
     ) -> bool {
         let egui::FullOutput {
-            shapes,
+            mut shapes,
             mut textures_delta,
             pixels_per_point,
             ..
@@ -1174,19 +1278,59 @@ impl Render {
         // Пока кадр не показан, помнить о прежнем нельзя: `begin_draw` сбрасывает
         // память, а любой выход до `present` оставляет её пустой.
         let key = self.key(ctx, pixels_per_point, clear);
+        let retained = self.config.usage.contains(wgpu::TextureUsages::COPY_DST)
+            && self.info.tier == GpuTier::Warp;
+        let region = if retained {
+            self.damage.region(&shapes, key, !textures_delta.is_empty())
+        } else {
+            [0, 0, self.config.width, self.config.height]
+        };
+        if retained && self.retained.is_none() {
+            let desc = wgpu::TextureDescriptor {
+                label: Some("WARP retained frame"),
+                size: wgpu::Extent3d {
+                    width: self.config.width,
+                    height: self.config.height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: self.config.format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            };
+            self.retained = Some((
+                self.device.create_texture(&desc),
+                self.device.create_texture(&desc),
+            ));
+        }
         let Some(renderer) = self.renderer.as_mut() else {
             self.memo.invalidate();
+            self.damage.invalidate();
+            self.retained = None;
             textures_delta.clear();
             return false;
         };
         self.memo.begin_draw(&shapes, key);
+        if retained {
+            self.damage.record(&shapes, key);
+        }
+        if retained && region != [0, 0, self.config.width, self.config.height] {
+            restrict_shapes(&mut shapes, region, pixels_per_point);
+        }
         let t0 = Instant::now();
-        let jobs = {
+        let mut jobs = {
             #[cfg(feature = "prof")]
             let _zone = prof_core::profile_scope!("tessellate");
             ctx.tessellate(shapes, pixels_per_point)
         };
         self.last_tess = t0.elapsed();
+        if retained {
+            restrict_jobs(&mut jobs, region, pixels_per_point);
+        }
 
         let t1 = Instant::now();
         #[cfg(feature = "prof")]
@@ -1202,9 +1346,13 @@ impl Render {
                 &mut self.budget,
             );
         }
-        let view = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
+        let target = self
+            .retained
+            .as_ref()
+            .map_or(&frame.texture, |(saved, scratch)| {
+                retained_target(saved, scratch, region)
+            });
+        let view = target.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -1247,6 +1395,9 @@ impl Render {
             let mut pass = pass.forget_lifetime();
             renderer.render(&mut pass, &jobs, &screen);
         }
+        if let Some((saved, scratch)) = &self.retained {
+            resolve_retained(&mut encoder, saved, scratch, &frame.texture, region);
+        }
         let cmd = encoder.finish();
         #[cfg(feature = "prof")]
         drop(zone_encode);
@@ -1267,6 +1418,7 @@ impl Render {
             self.queue.present(frame);
         }
         self.memo.presented(true);
+
         self.last_gpu = t1.elapsed();
         true
     }
@@ -1276,12 +1428,14 @@ impl Render {
     pub fn shutdown(self) {
         let Self {
             renderer,
+            retained,
             surface,
             device,
             queue,
             ..
         } = self;
         drop(renderer);
+        drop(retained);
         drop(surface);
         if let Err(e) = device.poll(wgpu::PollType::wait_indefinitely()) {
             tracing::debug!("poll при завершении: {e}");
@@ -1290,6 +1444,10 @@ impl Render {
         drop(device);
     }
 }
+
+#[cfg(test)]
+#[path = "render_damage_tests.rs"]
+mod damage_tests;
 
 #[cfg(test)]
 mod tests {

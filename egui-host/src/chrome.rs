@@ -139,6 +139,30 @@ pub struct TitleBar<'a> {
     pub minimize: MinimizeAction,
 }
 
+/// Локализуемые доступные имена оконных кнопок.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChromeLabels<'a> {
+    /// Свернуть окно.
+    pub minimize: &'a str,
+    /// Развернуть окно.
+    pub maximize: &'a str,
+    /// Восстановить размер окна.
+    pub restore: &'a str,
+    /// Закрыть окно.
+    pub close: &'a str,
+}
+
+impl Default for ChromeLabels<'_> {
+    fn default() -> Self {
+        Self {
+            minimize: "Свернуть",
+            maximize: "Развернуть",
+            restore: "Восстановить",
+            close: "Закрыть окно",
+        }
+    }
+}
+
 /// Какую кнопку системы рисовать.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum WinButton {
@@ -162,6 +186,17 @@ enum WinButton {
 /// Если заголовок кладут в `Panel::top`, контейнеру нужен `Frame::NONE`:
 /// отступы рамки по умолчанию дают двухцветный край вокруг полосы.
 pub fn title_bar(ui: &mut Ui, frame: &mut Frame, bar: &TitleBar<'_>) -> Response {
+    title_bar_with_labels(ui, frame, bar, &ChromeLabels::default())
+}
+
+/// Рисует тот же заголовок с локализуемыми именами кнопок для AccessKit.
+/// Действия, фокус и идентификаторы совпадают с [`title_bar`].
+pub fn title_bar_with_labels(
+    ui: &mut Ui,
+    frame: &mut Frame,
+    bar: &TitleBar<'_>,
+    labels: &ChromeLabels<'_>,
+) -> Response {
     let normalized = bar.style.normalized();
     let style = &normalized;
     let bar = TitleBar { style, ..*bar };
@@ -197,12 +232,13 @@ pub fn title_bar(ui: &mut Ui, frame: &mut Frame, bar: &TitleBar<'_>) -> Response
         button_rect(0.0),
         WinButton::Close,
         style,
+        labels,
     )
     .clicked()
     {
         frame.close();
     }
-    if window_button(ui, base.with("max"), button_rect(1.0), mid, style).clicked() {
+    if window_button(ui, base.with("max"), button_rect(1.0), mid, style, labels).clicked() {
         frame.toggle_maximize();
     }
     if window_button(
@@ -211,6 +247,7 @@ pub fn title_bar(ui: &mut Ui, frame: &mut Frame, bar: &TitleBar<'_>) -> Response
         button_rect(2.0),
         WinButton::Minimize,
         style,
+        labels,
     )
     .clicked()
     {
@@ -273,9 +310,28 @@ fn window_button(
     rect: Rect,
     kind: WinButton,
     style: &ChromeStyle,
+    labels: &ChromeLabels<'_>,
 ) -> Response {
     let mut resp = ui.interact(rect, id, Sense::click());
     egui_mods_core::input::filter_button_activation(ui, &mut resp);
+    let label = match kind {
+        WinButton::Minimize => labels.minimize,
+        WinButton::Maximize => labels.maximize,
+        WinButton::Restore => labels.restore,
+        WinButton::Close => labels.close,
+    };
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), label)
+    });
+    if resp.has_focus() {
+        ui.painter_at(rect).line_segment(
+            [
+                rect.left_bottom() + vec2(8.0, -3.0),
+                rect.right_bottom() + vec2(-8.0, -3.0),
+            ],
+            Stroke::new(1.0, style.fg),
+        );
+    }
     // animate_bool_with_time сама просит перерисовку, пока значение движется.
     let t = ui
         .ctx()
@@ -806,6 +862,97 @@ mod tests {
             resize_zones(ui, &mut frame, win, &style);
         });
         assert_eq!(out.repaint_delay(), std::time::Duration::MAX);
+    }
+
+    #[test]
+    fn native_buttons_have_accessible_labels() {
+        for maximized in [false, true] {
+            let rig = Rig::new([400.0, 300.0]).with_accesskit().warmed_up();
+            let style = ChromeStyle::from_visuals(&egui::Visuals::dark());
+            let mut frame = Frame::new(WindowState {
+                maximized,
+                ..WindowState::default()
+            });
+            let out = rig.frame(vec![], |ui| {
+                title_bar(
+                    ui,
+                    &mut frame,
+                    &TitleBar {
+                        title: "Studio",
+                        icon: None,
+                        style: &style,
+                        minimize: MinimizeAction::Minimize,
+                    },
+                );
+            });
+            let update = out.accesskit_update().expect("AccessKit включён");
+            for label in [
+                "Свернуть",
+                "Закрыть окно",
+                if maximized {
+                    "Восстановить"
+                } else {
+                    "Развернуть"
+                },
+            ] {
+                assert!(
+                    update
+                        .nodes
+                        .iter()
+                        .any(|(_, node)| node.label() == Some(label)),
+                    "{label}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn localized_buttons_have_accessible_names_and_restore_state() {
+        for maximized in [false, true] {
+            let rig = Rig::new([400.0, 300.0]).with_accesskit().warmed_up();
+            let style = ChromeStyle::default();
+            let labels = ChromeLabels {
+                minimize: "Minimize",
+                maximize: "Maximize",
+                restore: "Restore size",
+                close: "Close Studio",
+            };
+            let mut frame = Frame::new(WindowState {
+                maximized,
+                ..WindowState::default()
+            });
+            let out = rig.frame(vec![], |ui| {
+                title_bar_with_labels(
+                    ui,
+                    &mut frame,
+                    &TitleBar {
+                        title: "Studio",
+                        icon: None,
+                        style: &style,
+                        minimize: MinimizeAction::Minimize,
+                    },
+                    &labels,
+                );
+            });
+            let update = out.accesskit_update().unwrap();
+            for label in [
+                labels.minimize,
+                labels.close,
+                if maximized {
+                    labels.restore
+                } else {
+                    labels.maximize
+                },
+            ] {
+                assert!(
+                    update
+                        .nodes
+                        .iter()
+                        .any(|(_, node)| node.label() == Some(label)),
+                    "{label}"
+                );
+            }
+        }
     }
 
     #[test]
