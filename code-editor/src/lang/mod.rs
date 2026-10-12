@@ -47,6 +47,7 @@ pub mod markdown;
 pub mod rhai;
 pub mod ron;
 pub mod rust;
+mod scan;
 mod state;
 pub mod sql;
 #[cfg(test)]

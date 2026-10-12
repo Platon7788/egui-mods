@@ -116,6 +116,11 @@ pub(crate) enum State {
         quote: u8,
         skip_ws: bool,
     },
+    /// Diff: внутри hunk, остаток строк старой и новой стороны.
+    DiffHunk {
+        old: usize,
+        new: usize,
+    },
 }
 
 impl State {

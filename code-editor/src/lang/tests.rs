@@ -286,6 +286,8 @@ fn states() -> Vec<State> {
             quote: b'"',
             skip_ws: true,
         },
+        State::DiffHunk { old: 2, new: 3 },
+        State::DiffHunk { old: 0, new: 0 },
     ]
 }
 
