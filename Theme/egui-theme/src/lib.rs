@@ -293,6 +293,14 @@ impl ThemePalette {
             Status::Warn => self.warn,
             Status::Danger => self.danger,
         };
+        self.solid_fill(base)
+    }
+
+    /// Произвольный цвет `base`, сдвинутый к чёрному (к белому для тёмных
+    /// чернил), пока [`Self::on_status`] не наберёт на нём 4.5:1 — заливка
+    /// под текст для своих цветов (например «вопрос» модалки).
+    #[must_use]
+    pub fn solid_fill(&self, base: Rgba8) -> Rgba8 {
         shade_until(base, self.on_status(), 4.5)
     }
 
