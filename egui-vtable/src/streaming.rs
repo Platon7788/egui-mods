@@ -39,7 +39,8 @@ pub struct StreamSource<T> {
     max_batch: usize,
 }
 impl<T> StreamSource<T> {
-    /// Capacity использует ограничение RingBuffer, max_batch=0 запрещает batch.
+    /// Capacity использует ограничение RingBuffer, max_batch=0 запрещает batch
+    /// (одиночный `push` остаётся разрешён).
     #[must_use]
     pub fn new(capacity: usize, max_batch: usize) -> Self {
         Self {
@@ -115,8 +116,8 @@ impl<T> StreamSource<T> {
         self.revision = revision;
         self.rows.get_mut(index)
     }
-    fn check(&self, count: usize) -> Result<(), StreamRefusal> {
-        if count > self.max_batch {
+    fn check(&self, count: usize, batch: bool) -> Result<(), StreamRefusal> {
+        if batch && count > self.max_batch {
             return Err(StreamRefusal::BatchLimit);
         }
         let count = u64::try_from(count).map_err(|_| StreamRefusal::SequenceExhausted)?;
@@ -159,9 +160,10 @@ impl<T> StreamSource<T> {
             .expect("batch eviction помещается в usize");
         batch
     }
-    /// Один push не создаёт промежуточного Vec и не клонирует строку.
+    /// Один push не создаёт промежуточного Vec и не клонирует строку; от
+    /// `max_batch` освобождён (лимит относится только к пакетам).
     pub fn push(&mut self, value: T) -> Result<StreamBatch, (StreamRefusal, T)> {
-        if let Err(reason) = self.check(1) {
+        if let Err(reason) = self.check(1, false) {
             return Err((reason, value));
         }
         let batch = self.begin(1);
@@ -181,7 +183,7 @@ impl<T> StreamSource<T> {
     }
     /// Переиспользовать ingress Vec: отказ оставляет элементы, успех сохраняет capacity.
     pub fn push_batch_from(&mut self, values: &mut Vec<T>) -> Result<StreamBatch, StreamRefusal> {
-        self.check(values.len())?;
+        self.check(values.len(), true)?;
         let batch = self.begin(values.len());
         for value in values.drain(..) {
             self.admitted_push(value);
@@ -231,6 +233,20 @@ impl<T> crate::TableSource for StreamSource<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn push_is_exempt_from_zero_max_batch_but_batches_are_refused() {
+        let mut src = StreamSource::new(4, 0);
+        src.push(1).expect("push не ограничен max_batch");
+        src.push(2).expect("второй push тоже");
+        assert_eq!(src.len(), 2);
+        assert_eq!(
+            src.push_batch(vec![3]),
+            Err((StreamRefusal::BatchLimit, vec![3]))
+        );
+        assert!(src.push_batch(Vec::new()).is_ok());
+        assert_eq!(src.len(), 2);
+    }
+
     #[test]
     fn exhaustion_refuses_before_mutation_and_empty_batch_is_noop() {
         let mut src = StreamSource::new(3, 4);
