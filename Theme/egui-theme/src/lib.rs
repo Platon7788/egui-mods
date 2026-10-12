@@ -232,13 +232,126 @@ impl ThemePalette {
         mix(self.surface, self.accent, self.active_mix())
     }
 
-    /// Цвет ссылок: акцент, сдвинутый до 4.5:1 на `ground`, `surface` и
-    /// `well` ([`readable_on`]). Акцент хорош для заливок, но как текст на
-    /// фоне паков не дотягивает до AA.
+    /// Заливка виджета под курсором: `surface`, сдвинутая на 6 % к
+    /// светлому полюсу (белому в тёмных паках, чёрному в светлых). Без
+    /// примеси акцента — hover читается светлотой, а не синевой.
+    #[must_use]
+    pub fn widget_hover_fill(&self) -> Color32 {
+        let pole = if self.is_dark { WHITE } else { BLACK };
+        mix(self.surface, pole, 0.06)
+    }
+
+    /// Заливка нажатого виджета: `surface`, сдвинутая на 12 % к чёрному
+    /// (темнее покоя и hover в любом паке).
+    #[must_use]
+    pub fn widget_pressed_fill(&self) -> Color32 {
+        mix(self.surface, BLACK, 0.12)
+    }
+
+    /// Рамка виджета в покое: `hair`, сдвинутый до 3:1 на `ground`,
+    /// `surface` и `well` (WCAG 1.4.11) — кнопка видна без hover.
+    #[must_use]
+    pub fn outline(&self) -> Rgba8 {
+        readable_on(self.hair, &[self.ground, self.surface, self.well], 3.0)
+    }
+
+    /// Заливка под акцентный контент (текст, галочки, полосы прогресса):
+    /// `cta`, если на нём `cta_ink` держит 4.5:1; иначе `accent`, сдвинутый
+    /// к чёрному ровно до 4.5:1 с белым. `accent` остаётся для линий,
+    /// колец, кареток и тинта выделения — он ярче и читается на фонах, но
+    /// под текстом на нём не хватает контраста.
+    #[must_use]
+    pub fn accent_fill(&self) -> Rgba8 {
+        if self.cta_is_text_safe() {
+            self.cta
+        } else {
+            shade_until(self.accent, WHITE, 4.5)
+        }
+    }
+
+    /// Чернила на [`Self::accent_fill`]: `cta_ink` для `cta`, иначе белый.
+    #[must_use]
+    pub fn on_accent(&self) -> Rgba8 {
+        if self.cta_is_text_safe() {
+            self.cta_ink
+        } else {
+            WHITE
+        }
+    }
+
+    fn cta_is_text_safe(&self) -> bool {
+        contrast_ratio(self.cta_ink, self.cta) >= 4.5
+    }
+
+    /// Заливка статуса под текст: цвет статуса (он подобран как текст на
+    /// тёмном фоне, поэтому как заливка слишком светел), сдвинутый к
+    /// чёрному, пока [`Self::on_status`] не наберёт 4.5:1.
+    #[must_use]
+    pub fn status_fill(&self, status: Status) -> Rgba8 {
+        let base = match status {
+            Status::Ok => self.ok,
+            Status::Warn => self.warn,
+            Status::Danger => self.danger,
+        };
+        shade_until(base, self.on_status(), 4.5)
+    }
+
+    /// Чернила на [`Self::status_fill`] — те же, что на акцентной заливке.
+    #[must_use]
+    pub fn on_status(&self) -> Rgba8 {
+        self.on_accent()
+    }
+
+    /// Цвет акцентного текста (ссылки, подпись виджета под курсором и при
+    /// нажатии): акцент, сдвинутый до 4.5:1 на `ground`, `surface`, `well`
+    /// и на заливки hover/нажатия ([`Self::widget_hover_fill`],
+    /// [`Self::widget_pressed_fill`]) ([`readable_on`]). Акцент хорош для
+    /// заливок и линий, но как текст на фонах паков не дотягивает до AA.
     #[must_use]
     pub fn link(&self) -> Rgba8 {
-        readable_on(self.accent, &[self.ground, self.surface, self.well], 4.5)
+        let opq = |c: Color32| Rgba8::rgb(c.r(), c.g(), c.b());
+        readable_on(
+            self.accent,
+            &[
+                self.ground,
+                self.surface,
+                self.well,
+                opq(self.widget_hover_fill()),
+                opq(self.widget_pressed_fill()),
+            ],
+            4.5,
+        )
     }
+}
+
+/// Вид статуса для [`ThemePalette::status_fill`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Status {
+    /// Успех ([`ThemePalette::ok`]).
+    Ok,
+    /// Предупреждение ([`ThemePalette::warn`]).
+    Warn,
+    /// Ошибка ([`ThemePalette::danger`]).
+    Danger,
+}
+
+const WHITE: Rgba8 = Rgba8::rgb(255, 255, 255);
+const BLACK: Rgba8 = Rgba8::rgb(0, 0, 0);
+
+/// Сдвигает `base` от `ink` (к чёрному под светлыми чернилами, к белому под
+/// тёмными) шагами по 1/64, пока контраст с `ink` не достигнет `min`.
+/// Недостижимый порог — полюс.
+fn shade_until(base: Rgba8, ink: Rgba8, min: f32) -> Rgba8 {
+    let pole = if ink.relative_luminance() >= 0.18 {
+        BLACK
+    } else {
+        WHITE
+    };
+    let base = base.alpha(255);
+    (0..=64)
+        .map(|i| base.lerp(pole, i as f32 / 64.0))
+        .find(|&c| contrast_ratio(ink, c) >= min)
+        .unwrap_or(pole)
 }
 
 /// Именованный пак: палитра и необязательный тайловый фон.
@@ -421,6 +534,7 @@ pub fn visuals(t: &ThemePalette) -> Visuals {
         &mut v.widgets.open,
     ] {
         w.corner_radius = radius;
+        w.expansion = 0.0;
         w.fg_stroke = Stroke::new(1.0, ink);
         w.bg_fill = surface;
         w.weak_bg_fill = surface;
@@ -431,12 +545,20 @@ pub fn visuals(t: &ThemePalette) -> Visuals {
     v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, ink);
     // Интерактивные в покое чуть тусклее, hover/active — полный ink.
     v.widgets.inactive.fg_stroke = Stroke::new(1.0, ink_dim);
-    v.widgets.hovered.fg_stroke = Stroke::new(1.0, ink);
-    v.widgets.active.fg_stroke = Stroke::new(1.0, ink);
     v.widgets.open.fg_stroke = Stroke::new(1.0, ink);
-    v.widgets.hovered.bg_fill = t.hover_fill();
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0, t.accent.alpha(160).to_color32());
-    v.widgets.active.bg_fill = t.active_fill();
+    // Правило состояний: покой — собственная заливка и видимая рамка (3:1);
+    // hover — заливка чуть к светлому полюсу, текст — читаемый акцент
+    // (`link`) и рамка акцента 1 px; нажатие — заливка темнее. Заливки
+    // акцентом нет, `expansion` нулевой: ничто не выходит за свой rect.
+    let link = t.link().to_color32();
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0, t.outline().to_color32());
+    v.widgets.hovered.fg_stroke = Stroke::new(1.0, link);
+    v.widgets.active.fg_stroke = Stroke::new(1.0, link);
+    v.widgets.hovered.bg_fill = t.widget_hover_fill();
+    v.widgets.hovered.weak_bg_fill = t.widget_hover_fill();
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0, accent);
+    v.widgets.active.bg_fill = t.widget_pressed_fill();
+    v.widgets.active.weak_bg_fill = t.widget_pressed_fill();
     v.widgets.active.bg_stroke = Stroke::new(1.0, accent);
     v.widgets.open.bg_stroke = Stroke::new(1.0, accent);
 
@@ -514,8 +636,9 @@ mod tests {
         assert_eq!(v.text_color(), t.ink.to_color32(), "обычный текст — ink");
         assert_eq!(v.weak_text_color(), t.muted.to_color32(), "weak — muted");
         assert_eq!(v.widgets.inactive.text_color(), t.ink_dim.to_color32());
-        assert_eq!(v.widgets.hovered.text_color(), t.ink.to_color32());
-        assert_eq!(v.strong_text_color(), t.ink.to_color32());
+        assert_eq!(v.widgets.hovered.text_color(), t.link().to_color32());
+        // `strong_text_color` = текст нажатого виджета (у egui так) = link.
+        assert_eq!(v.strong_text_color(), t.link().to_color32());
         assert_ne!(
             v.widgets.inactive.text_color(),
             v.widgets.hovered.text_color(),
@@ -589,7 +712,7 @@ mod tests {
         assert_eq!(s.visuals.window_corner_radius, r);
         assert_eq!(
             s.visuals.widgets.inactive.bg_stroke.color,
-            t.hair.to_color32()
+            t.outline().to_color32()
         );
     }
 
