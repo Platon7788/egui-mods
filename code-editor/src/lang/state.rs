@@ -121,6 +121,42 @@ pub(crate) enum State {
         old: usize,
         new: usize,
     },
+    /// Dockerfile: продолжение инструкции после `\`; `quote` — открытая
+    /// кавычка (0 — нет), `from` — инструкция `FROM` (слово `AS`).
+    DockerCont {
+        quote: u8,
+        from: bool,
+    },
+    /// Dockerfile: тело heredoc до строки-терминатора.
+    DockerHeredoc {
+        tag: Tag,
+        strip_tabs: bool,
+    },
+}
+
+/// Короткий delimiter (heredoc, dollar-quote) внутри `Copy`-состояния.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub(crate) struct Tag {
+    bytes: [u8; Tag::CAPACITY],
+    len: u8,
+}
+
+impl Tag {
+    const CAPACITY: usize = 24;
+
+    /// `None`, если delimiter длиннее вместимости (такой не отслеживается).
+    pub(crate) fn new(text: &[u8]) -> Option<Self> {
+        let mut bytes = [0; Self::CAPACITY];
+        bytes.get_mut(..text.len())?.copy_from_slice(text);
+        Some(Self {
+            bytes,
+            len: u8::try_from(text.len()).ok()?,
+        })
+    }
+
+    pub(crate) fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..usize::from(self.len)]
+    }
 }
 
 impl State {

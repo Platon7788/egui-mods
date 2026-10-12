@@ -1,6 +1,7 @@
 //! Сквозные проверки всех встроенных языков: диспетчеризация, инварианты
 //! диапазонов, детерминизм и равенство LF/CRLF. Тесты отдельного языка лежат
 //! рядом с его кодом.
+use super::state::Tag;
 use super::testutil::tokenize_line;
 use super::*;
 use std::sync::Arc;
@@ -288,6 +289,18 @@ fn states() -> Vec<State> {
         },
         State::DiffHunk { old: 2, new: 3 },
         State::DiffHunk { old: 0, new: 0 },
+        State::DockerCont {
+            quote: 0,
+            from: false,
+        },
+        State::DockerCont {
+            quote: b'"',
+            from: true,
+        },
+        State::DockerHeredoc {
+            tag: Tag::new(b"EOF").unwrap(),
+            strip_tabs: true,
+        },
     ]
 }
 
