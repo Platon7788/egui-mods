@@ -453,13 +453,23 @@ fn checkbox_focus_ring_is_inside_and_mark_colour_is_configurable() {
         for r in &rects {
             assert!(boxr.expand(0.01).contains_rect(r.rect), "{:?}", r.rect);
         }
+        // Отмеченный бокс залит акцентом: кольцо — цветом галочки, иначе
+        // акцент на акценте не виден (ревью M3).
+        let ring_color = checkbox_focus_color(true, &theme);
+        assert_ne!(ring_color, theme.accent);
         let ring = rects.iter().any(|r| {
             r.stroke.width == 1.0
-                && r.stroke.color == theme.accent
+                && r.stroke.color == ring_color
                 && r.stroke_kind == StrokeKind::Inside
                 && r.rect == boxr
         });
         assert_eq!(ring, focus, "focus={focus}");
+        if !focus {
+            assert!(
+                rects.iter().all(|r| r.stroke.color != ring_color),
+                "без фокуса ни одна рамка не совпадает с кольцом фокуса"
+            );
+        }
         let mark = out.flat().into_iter().any(|s| match s {
             Shape::LineSegment { stroke, .. } => stroke.color == Color32::from_rgb(1, 2, 3),
             _ => false,

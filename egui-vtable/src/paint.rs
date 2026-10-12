@@ -243,17 +243,21 @@ pub fn draw_checkbox(
     hover: bool,
     theme: &TableTheme,
 ) {
-    let stroke_color = if hover || checked {
-        theme.accent
-    } else {
-        theme.fg_dim
-    };
+    // Полный акцент 1 px — только клавиатурный фокус (`checkbox_focus_color`):
+    // наведение — акцент 60 %, у отмеченного рамка в цвет заливки.
     let fill_color = if checked {
-        theme.check_fill.unwrap_or(theme.accent)
+        checkbox_fill(theme)
     } else if hover {
         blend(theme.bg, Color32::from_white_alpha(28))
     } else {
         blend(theme.bg, Color32::from_white_alpha(14))
+    };
+    let stroke_color = if checked {
+        fill_color
+    } else if hover {
+        theme.accent.gamma_multiply(0.6)
+    } else {
+        theme.fg_dim
     };
     painter.rect_filled(rect, CornerRadius::same(3), fill_color);
     painter.rect_stroke(
@@ -269,12 +273,32 @@ pub fn draw_checkbox(
         let p1 = Pos2::new(c.x - s * 0.28, c.y);
         let p2 = Pos2::new(c.x - s * 0.05, c.y + s * 0.22);
         let p3 = Pos2::new(c.x + s * 0.28, c.y - s * 0.22);
-        let stroke = Stroke::new(
-            2.0,
-            theme.check_mark.unwrap_or_else(|| contrast_ink(fill_color)),
-        );
+        let stroke = Stroke::new(2.0, checkbox_mark(theme));
         painter.line_segment([p1, p2], stroke);
         painter.line_segment([p2, p3], stroke);
+    }
+}
+
+/// Заливка отмеченного чекбокса.
+fn checkbox_fill(theme: &TableTheme) -> Color32 {
+    theme.check_fill.unwrap_or(theme.accent)
+}
+
+/// Галочка: явный `check_mark` или автоконтраст к заливке.
+fn checkbox_mark(theme: &TableTheme) -> Color32 {
+    theme
+        .check_mark
+        .unwrap_or_else(|| contrast_ink(checkbox_fill(theme)))
+}
+
+/// Цвет кольца клавиатурного фокуса чекбокса: акцент, а на отмеченном
+/// (залитом акцентом) — цвет галочки, иначе кольцо сливается с заливкой.
+#[must_use]
+pub fn checkbox_focus_color(checked: bool, theme: &TableTheme) -> Color32 {
+    if checked {
+        checkbox_mark(theme)
+    } else {
+        theme.accent
     }
 }
 
@@ -776,11 +800,11 @@ pub fn draw_cell_with_tooltip(
             });
             draw_checkbox(painter, box_rect, checked, resp.hovered(), theme);
             if resp.has_focus() {
-                // Клавиатурный фокус: 1 px акцент строго по форме бокса.
+                // Клавиатурный фокус: 1 px строго по форме бокса.
                 painter.rect_stroke(
                     box_rect,
                     CornerRadius::same(3),
-                    Stroke::new(1.0, theme.accent),
+                    Stroke::new(1.0, checkbox_focus_color(checked, theme)),
                     StrokeKind::Inside,
                 );
             }

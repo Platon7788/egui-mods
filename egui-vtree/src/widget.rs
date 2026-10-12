@@ -464,9 +464,10 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
             let before = state.scroll_row.clamp(0.0, max_scroll_row);
             let after = (state.scroll_row - f64::from(dy / row_h)).clamp(0.0, max_scroll_row);
             state.scroll_row = after;
-            let used = ((before - after) * f64::from(row_h)) as f32;
-            if used != 0.0 {
-                ui.input_mut(|i| i.smooth_scroll_delta.y -= used);
+            if before != after {
+                let rest =
+                    egui_vtable::layout::wheel_leftover(dy, before, after, max_scroll_row, row_h);
+                ui.input_mut(|i| i.smooth_scroll_delta.y = rest);
             }
         }
     }
@@ -775,11 +776,15 @@ fn finish_undrawn_editor<T>(
         return;
     }
     if state.edit_focus_pending {
-        if !state.is_column_hidden(col) && !range.is_empty() && flat.iter().any(|r| r.node == node)
-        {
+        let pos = flat.iter().position(|r| r.node == node);
+        if !state.is_column_hidden(col) && !range.is_empty() && pos.is_some() {
             state.scroll_to = Some(node);
             // Прокрутка применится на следующем кадре: без запроса кадр не придёт.
-            repaint.request_repaint();
+            // Строка уже в диапазоне, но не нарисована (её срезал родитель) —
+            // прокрутка ничего не сдвинет: кадр не просим, иначе цикл в простое.
+            if pos.is_some_and(|p| p < range.first || p >= range.last) {
+                repaint.request_repaint();
+            }
         } else {
             state.interrupt_edit(CellEditInterruptionReason::MissingCell);
         }

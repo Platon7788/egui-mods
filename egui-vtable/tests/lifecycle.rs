@@ -395,3 +395,36 @@ fn start_editing_on_offscreen_row_requests_a_repaint_for_the_deferred_scroll() {
         "дальше только мигание курсора, не спин"
     );
 }
+
+#[test]
+fn start_editing_on_a_row_clipped_by_the_parent_does_not_spin() {
+    // Ревью B2: строка в видимом диапазоне таблицы, но её срезал клип
+    // родителя — редактор не рисуется, `scroll_to` ничего не двигает. Запрос
+    // кадра на каждом таком кадре крутил бы приложение в простое.
+    let rig = Rig::new(Vec2::new(400.0, 400.0));
+    let (rows, cols, cfg) = (rows(200), cols(), edit_cfg());
+    let theme = TableTheme::default();
+    let mut state = TableState::new();
+    let frame = |state: &mut TableState| {
+        rig.rig
+            .frame(vec![], |ui| {
+                // Родитель показывает только верхние ~60 px таблицы.
+                let clip = ui.max_rect().with_max_y(ui.max_rect().top() + 60.0);
+                ui.set_clip_rect(clip);
+                virtual_table(ui, Id::new("t"), &rows, 0, &cols, &cfg, &theme, state);
+            })
+            .repaint_delay()
+    };
+    for _ in 0..4 {
+        frame(&mut state);
+    }
+    assert!(state.start_editing(10, 1, "x".into()));
+    for _ in 0..3 {
+        frame(&mut state);
+    }
+    assert_eq!(
+        frame(&mut state),
+        std::time::Duration::MAX,
+        "срезанная родителем строка не крутит кадры"
+    );
+}

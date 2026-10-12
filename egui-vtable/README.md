@@ -426,7 +426,8 @@ multi-selection); `egui-vtree/examples/demo.rs` shows tree ↔ table.
   for a row mask, including a mask that grows by extension; checking that
   the old mask is a prefix can still scan its existing entries.
 - **Streaming under a sort**: appended rows are sorted separately and merged
-  into the ordered index (O(Δ log n) compares, no full re-sort); a certified
+  into the ordered index (O(Δ log n) compares, no full re-sort; rows edited in
+  place need a `rows_version` bump to be re-sorted); a certified
   `FifoWindow` also drops evicted rows with one pass and no compares.
 - The cursor's display position is looked up only on navigation keys and
   cached; Ctrl+A on the identity view is a single interval.

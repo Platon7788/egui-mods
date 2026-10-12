@@ -141,10 +141,15 @@ pub(crate) fn finish_undrawn<S: crate::TableSource + ?Sized>(
         return;
     }
     if state.edit_focus_pending {
-        if !state.is_column_hidden(col) && !range.is_empty() && view.position(row).is_some() {
+        let pos = view.position(row);
+        if !state.is_column_hidden(col) && !range.is_empty() && pos.is_some() {
             state.scroll_to = Some(row);
             // Прокрутка применится на следующем кадре: без запроса кадр не придёт.
-            repaint.request_repaint();
+            // Строка уже в диапазоне, но не нарисована (её срезал родитель) —
+            // прокрутка ничего не сдвинет: кадр не просим, иначе цикл в простое.
+            if pos.is_some_and(|p| p < range.first || p >= range.last) {
+                repaint.request_repaint();
+            }
         } else {
             state.interrupt_edit(Reason::MissingCell);
         }

@@ -248,9 +248,9 @@ fn draw_table<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Si
             let before = state.scroll_row.clamp(0.0, max_scroll_row);
             let after = (state.scroll_row - f64::from(dy / row_h)).clamp(0.0, max_scroll_row);
             state.scroll_row = after;
-            let used = ((before - after) * f64::from(row_h)) as f32;
-            if used != 0.0 {
-                ui.input_mut(|i| i.smooth_scroll_delta.y -= used);
+            if before != after {
+                let rest = crate::layout::wheel_leftover(dy, before, after, max_scroll_row, row_h);
+                ui.input_mut(|i| i.smooth_scroll_delta.y = rest);
             }
         }
     }

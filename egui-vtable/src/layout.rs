@@ -64,7 +64,6 @@ struct WidthEntry {
     family: egui::FontFamily,
     text: String,
     ppp_bits: u32,
-    fonts_id: usize,
     width: f32,
 }
 
@@ -81,6 +80,10 @@ pub struct LayoutScratch {
     pub widths: Vec<f32>,
     pub col_xs: Vec<f32>,
     cache: Vec<WidthEntry>,
+    /// Зонд набора шрифтов: галлея из кэша egui. `set_fonts`/`add_font`
+    /// очищают этот кэш, и новая `Arc` означает, что ширины меряются заново
+    /// (адрес `FontDefinitions` у egui постоянен и смену не выдаёт).
+    fonts_probe: Option<std::sync::Arc<egui::Galley>>,
     /// Сколько раз ширина реально измерялась раскладкой (для тестов).
     pub measured: usize,
 }
@@ -98,9 +101,18 @@ impl LayoutScratch {
     ) -> f32 {
         let font = normalized_font(font);
         let ppp = ui.ctx().pixels_per_point().to_bits();
-        let fonts_id = ui
-            .ctx()
-            .fonts(|f| std::ptr::from_ref(f.definitions()) as usize);
+        let probe = ui.fonts_mut(|f| {
+            f.layout_no_wrap("|".into(), FontId::default(), egui::Color32::PLACEHOLDER)
+        });
+        if self
+            .fonts_probe
+            .as_ref()
+            .is_none_or(|old| !std::sync::Arc::ptr_eq(old, &probe))
+        {
+            self.cache.clear();
+        }
+        // Прежнюю `Arc` держим до сравнения: адрес не может переиспользоваться.
+        self.fonts_probe = Some(probe);
         if let Some(e) = self.cache.iter().find(|e| {
             e.col == col
                 && e.chars == chars
@@ -108,7 +120,6 @@ impl LayoutScratch {
                 && e.size_bits == font.size.to_bits()
                 && e.family == font.family
                 && e.ppp_bits == ppp
-                && e.fonts_id == fonts_id
                 && e.text == text
         }) {
             return e.width;
@@ -127,7 +138,6 @@ impl LayoutScratch {
             family: font.family,
             text: text.to_owned(),
             ppp_bits: ppp,
-            fonts_id,
             width,
         });
         width
@@ -438,6 +448,24 @@ mod scratch_tests {
         assert_eq!(state.layout_scratch.measured, 4, "Chars по mono-шрифту");
         let w = state.layout_scratch.widths.clone();
         assert!(w[0] > 40.0 && w[1] > 40.0, "{w:?}");
+        // Смена набора шрифтов контекста (скин, догрузка UI-шрифта): ширины
+        // меряются заново, а не берутся из кэша прежних метрик.
+        let mut fonts = egui::FontDefinitions::default();
+        let first = fonts.families[&egui::FontFamily::Proportional][0].clone();
+        let data = fonts.font_data[&first].clone();
+        fonts.font_data.insert("copy".into(), data);
+        fonts
+            .families
+            .get_mut(&egui::FontFamily::Proportional)
+            .unwrap()
+            .insert(0, "copy".into());
+        rig.ctx().set_fonts(fonts);
+        frame(&cols, &theme, &mut state);
+        frame(&cols, &theme, &mut state);
+        assert_eq!(
+            state.layout_scratch.measured, 6,
+            "смена шрифтов — переизмерение"
+        );
     }
 }
 
@@ -493,5 +521,42 @@ mod editor_scratch_tests {
         }
         assert!(state.is_editing());
         assert_eq!(state.edit_scratch.as_ptr(), ptr, "буфер тот же");
+    }
+}
+
+/// Остаток колёсной дельты для родителя после прокрутки списка из `before` в
+/// `after` (в строках, диапазон `0..=max`). Внутри диапазона список забирает
+/// дельту целиком — как вложенный `ScrollArea` egui: иначе ошибка округления
+/// (~1e-6) «прокручивала» родителя и снимала у него `stick_to_bottom`. Остаток —
+/// только когда список упёрся в край.
+#[doc(hidden)]
+#[must_use]
+pub fn wheel_leftover(dy: f32, before: f64, after: f64, max: f64, row_h: f32) -> f32 {
+    if after > 0.0 && after < max {
+        return 0.0;
+    }
+    let used = ((before - after) * f64::from(row_h)) as f32;
+    let rest = dy - used;
+    // Шум округления f32↔f64 — не прокрутка.
+    if rest.abs() < 1e-3 { 0.0 } else { rest }
+}
+
+#[cfg(test)]
+mod wheel_tests {
+    use super::wheel_leftover;
+
+    #[test]
+    fn inside_the_range_the_list_takes_the_whole_delta() {
+        // Ревью L1: 0.1 строки прокрутки давали остаток ~1e-6 родителю.
+        assert_eq!(wheel_leftover(-3.3, 10.0, 10.15, 100.0, 22.0), 0.0);
+        assert_eq!(wheel_leftover(7.0, 10.0, 9.6818181, 100.0, 22.0), 0.0);
+    }
+
+    #[test]
+    fn at_an_edge_the_unscrolled_rest_goes_to_the_parent() {
+        // Вниз на 100 px, а до конца было 2 строки по 20 px: 60 px родителю.
+        assert_eq!(wheel_leftover(-100.0, 98.0, 100.0, 100.0, 20.0), -60.0);
+        // Уже у верха: всё родителю.
+        assert_eq!(wheel_leftover(30.0, 0.0, 0.0, 100.0, 20.0), 30.0);
     }
 }
