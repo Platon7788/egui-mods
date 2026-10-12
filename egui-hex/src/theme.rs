@@ -26,6 +26,9 @@ pub struct HexTheme {
     pub cursor: Color32,
     /// Зеркало курсора в другой колонке.
     pub cursor_inactive: Color32,
+    /// Цвет цифр/символа под курсором в активной колонке (вне правки):
+    /// читается на `cursor`, наложенном на `bg` (≥ 4.5:1).
+    pub cursor_text: Color32,
     pub hover: Color32,
     /// Категории: `00`, управляющие, печатные ASCII, `80..=FE`, `FF`.
     pub cat_zero: Color32,
@@ -91,6 +94,7 @@ impl HexTheme {
             selection_outline: Color32::from_rgba_unmultiplied(88, 156, 240, 200),
             cursor: Color32::from_rgba_unmultiplied(88, 156, 240, 150),
             cursor_inactive: Color32::from_rgba_unmultiplied(88, 156, 240, 60),
+            cursor_text: Color32::WHITE,
             hover: Color32::from_white_alpha(14),
             cat_zero: Color32::from_gray(90),
             cat_control: Color32::from_rgb(156, 120, 200),
@@ -137,6 +141,7 @@ impl HexTheme {
             selection_outline: Color32::from_rgba_unmultiplied(50, 120, 220, 200),
             cursor: Color32::from_rgba_unmultiplied(88, 156, 240, 140),
             cursor_inactive: Color32::from_rgba_unmultiplied(88, 156, 240, 50),
+            cursor_text: Color32::from_gray(16),
             hover: Color32::from_black_alpha(10),
             cat_zero: Color32::from_gray(175),
             cat_control: Color32::from_rgb(130, 80, 180),

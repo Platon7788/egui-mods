@@ -374,11 +374,12 @@ pub(crate) fn paint_rows(ctx: &RenderCtx<'_>, state: &mut HexState) {
                 if let Some(r) = active {
                     if editing.is_some() {
                         if blink_on {
+                            // Каретка правки — рамка ячейки изнутри: не залезает в соседей.
                             painter.rect_stroke(
-                                r.expand(1.0),
+                                r,
                                 CornerRadius::same(2),
-                                Stroke::new(1.5, theme.accent),
-                                StrokeKind::Outside,
+                                Stroke::new(1.0, theme.accent),
+                                StrokeKind::Inside,
                             );
                         }
                     } else {
@@ -442,6 +443,9 @@ pub(crate) fn paint_rows(ctx: &RenderCtx<'_>, state: &mut HexState) {
             };
             let color = if editing.is_some() && off == cursor && cursor_col == Column::Data {
                 theme.accent
+            } else if editing.is_none() && cursor_col == Column::Data && s.has(flags::CUR) {
+                // Цифры под заливкой курсора: свой цвет, читаемый на ней.
+                theme.cursor_text
             } else {
                 s.fg
             };
@@ -481,6 +485,8 @@ pub(crate) fn paint_rows(ctx: &RenderCtx<'_>, state: &mut HexState) {
                     && cursor_col == Column::Text
                 {
                     theme.accent
+                } else if editing.is_none() && cursor_col == Column::Text && s.has(flags::CUR) {
+                    theme.cursor_text
                 } else if s.has(flags::HOLE) {
                     theme.hole
                 } else if cont || !printable {
@@ -532,14 +538,27 @@ pub(crate) fn paint_gap_row(ctx: &RenderCtx<'_>, state: &mut HexState, drow: u64
     ));
 }
 
+/// Знаки сдвига вершин кольца контура (см. [`paint_selection_outline`]) к
+/// внутренности области: выпуклые углы и вогнутые `p3`, `p7`.
+const RING_INSET: [(f32, f32); 8] = [
+    (1.0, 1.0),
+    (-1.0, 1.0),
+    (-1.0, -1.0),
+    (-1.0, -1.0),
+    (-1.0, -1.0),
+    (1.0, -1.0),
+    (1.0, 1.0),
+    (1.0, 1.0),
+];
+
 /// Прямоугольник контура; открытые (обрезанные куском) верх/низ не рисуются.
 fn outline_rect(painter: &Painter, rect: Rect, stroke: Stroke, open_top: bool, open_bottom: bool) {
     if !open_top && !open_bottom {
-        painter.rect_stroke(rect, CornerRadius::same(2), stroke, StrokeKind::Outside);
+        painter.rect_stroke(rect, CornerRadius::same(2), stroke, StrokeKind::Inside);
         return;
     }
-    // `Outside` — линия снаружи прямоугольника: центр на полширины дальше.
-    let r = rect.expand(stroke.width * 0.5);
+    // `Inside` — линия внутри прямоугольника: центр на полширины ближе.
+    let r = rect.shrink(stroke.width * 0.5);
     let seg = |a: Pos2, b: Pos2| {
         painter.line_segment([a, b], stroke);
     };
@@ -625,7 +644,7 @@ pub(crate) fn paint_selection_outline(ctx: &RenderCtx<'_>, state: &HexState) {
         }
         let (xl0, xrr, xll) = (xl(c0v), xr(last_cell), xl(0));
         // Кольцо из восьми вершин; ребро `i` — от вершины `i` к `i + 1`.
-        let p = [
+        let mut p = [
             Pos2::new(xl0, y(ra)),
             Pos2::new(xrr, y(ra)),
             Pos2::new(xrr, y(rb)),
@@ -635,6 +654,12 @@ pub(crate) fn paint_selection_outline(ctx: &RenderCtx<'_>, state: &HexState) {
             Pos2::new(xll, y(ra) + rh),
             Pos2::new(xl0, y(ra) + rh),
         ];
+        // Линия по контуру занимает ячейки внутри: вершины сдвинуты на
+        // полширины штриха вглубь области (у вогнутых углов — тоже вглубь).
+        let hw = stroke.width * 0.5;
+        for (v, (sx, sy)) in p.iter_mut().zip(RING_INSET) {
+            *v += Vec2::new(sx * hw, sy * hw);
+        }
         match (open_top, open_bottom) {
             (false, false) => {
                 ctx.painter.add(Shape::closed_line(p.to_vec(), stroke));
