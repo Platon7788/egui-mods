@@ -810,6 +810,27 @@ fn breakpoint_click_is_opt_in_and_returns_host_event() {
 }
 
 #[test]
+fn click_into_focused_editor_completes_frame_and_keeps_focus() {
+    // Регрессия: `Response::clicked` внутри `ui.input` повторно захватывал
+    // блокировку контекста, и кадр с кликом по полю в фокусе зависал.
+    let mut editor = CodeEditor::new("de ad be ef");
+    editor.config.language = Language::Hex;
+    let rig = rig();
+    let id = focus(&rig, &mut editor);
+    let mut point = None;
+    rig.frame(vec![], |ui| {
+        point = Some(editor.show(ui, "editor").response.rect.center());
+    });
+    let mut clicked = false;
+    rig.frame(ev::click(point.unwrap(), Modifiers::NONE), |ui| {
+        clicked = editor.show(ui, "editor").response.clicked();
+    });
+    assert!(clicked);
+    assert!(rig.ctx().memory(|m| m.has_focus(id)));
+    assert_eq!(editor.text(), "de ad be ef");
+}
+
+#[test]
 fn enter_in_find_field_selects_source_match_and_escape_returns_focus() {
     let mut editor = CodeEditor::new("one two one");
     let rig = rig();
@@ -827,4 +848,242 @@ fn enter_in_find_field_selects_source_match_and_escape_returns_focus() {
     });
     assert!(!editor.search.open);
     assert!(rig.ctx().memory(|m| m.has_focus(id)));
+}
+
+/// Тексты всех `Shape::Text` кадра.
+fn painted_texts(out: &egui_test_rig::FrameOutput) -> Vec<String> {
+    out.flat()
+        .iter()
+        .filter_map(|s| match s {
+            egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn hint_text_is_painted_only_for_empty_document() {
+    let rig = rig();
+    let mut editor = CodeEditor::new("");
+    editor.config.hint_text = Some("Payload hex без opcode".into());
+    let out = rig.frame(vec![], |ui| {
+        editor.show(ui, "editor");
+    });
+    assert!(
+        painted_texts(&out)
+            .iter()
+            .any(|t| t == "Payload hex без opcode")
+    );
+    editor.set_text("de ad");
+    let out = rig.frame(vec![], |ui| {
+        editor.show(ui, "editor");
+    });
+    assert!(!painted_texts(&out).iter().any(|t| t.contains("Payload")));
+    // По умолчанию подсказки нет.
+    let mut plain = CodeEditor::new("");
+    let out = rig.frame(vec![], |ui| {
+        plain.show(ui, "plain");
+    });
+    assert!(painted_texts(&out).iter().all(|t| !t.contains("Payload")));
+}
+
+#[test]
+fn max_len_refuses_whole_edit_without_painting_or_undo_entry() {
+    let rig = rig();
+    let mut editor = CodeEditor::new("abcdef");
+    editor.config.max_len = Some(8);
+    editor.goto(0, 6);
+    focus(&rig, &mut editor);
+    // В пределе — принимается.
+    rig.frame(ev::text("gh"), |ui| {
+        let out = editor.show(ui, "editor");
+        assert!(out.changed && !out.edit_refused);
+    });
+    assert_eq!(editor.text(), "abcdefgh");
+    rig.frame_dt(2.0, vec![], |ui| {
+        editor.show(ui, "editor");
+    });
+    // Сверх предела — отказ целиком: ни текста, ни кадра с ним, ни changed.
+    let mut refused = false;
+    let out = rig.frame(ev::text("i"), |ui| {
+        let out = editor.show(ui, "editor");
+        refused = out.edit_refused;
+        assert!(!out.changed && !out.response.changed());
+    });
+    assert!(refused);
+    assert_eq!(editor.text(), "abcdefgh");
+    assert!(painted_texts(&out).iter().all(|t| !t.contains("abcdefghi")));
+    // Следующий кадр — без отказа.
+    rig.frame(vec![], |ui| {
+        assert!(!editor.show(ui, "editor").edit_refused);
+    });
+    // Вставка поверх выделения, которая перерастает предел: выделенное не
+    // удаляется частично, выделение остаётся.
+    rig.frame(ev::key(Key::A, COMMAND), |ui| {
+        editor.show(ui, "editor");
+    });
+    assert_eq!(editor.selected_text(), "abcdefgh");
+    rig.frame(vec![Event::Paste("0123456789".into())], |ui| {
+        assert!(editor.show(ui, "editor").edit_refused);
+    });
+    assert_eq!(editor.text(), "abcdefgh");
+    // Выделение живёт в состоянии TextEdit: проверяем и кадр спустя.
+    rig.frame(vec![], |ui| {
+        editor.show(ui, "editor");
+    });
+    assert_eq!(editor.selected_text(), "abcdefgh");
+    // Вставка в пределе поверх выделения — принимается.
+    rig.frame(vec![Event::Paste("01234567".into())], |ui| {
+        assert!(!editor.show(ui, "editor").edit_refused);
+    });
+    assert_eq!(editor.text(), "01234567");
+    // История undo не проходит через отказ: шаг назад — к тексту до вставки.
+    rig.frame_dt(2.0, ev::key(Key::Z, COMMAND), |ui| {
+        editor.show(ui, "editor");
+    });
+    assert_eq!(editor.text(), "abcdefgh");
+}
+
+#[test]
+fn max_len_counts_utf8_bytes_and_allows_shrinking_oversized_document() {
+    let rig = rig();
+    // 6 байт при пределе 4: документ хоста больше предела.
+    let mut editor = CodeEditor::new("ééé");
+    editor.config.max_len = Some(4);
+    editor.goto(0, 3);
+    focus(&rig, &mut editor);
+    rig.frame(ev::text("a"), |ui| {
+        assert!(editor.show(ui, "editor").edit_refused);
+    });
+    assert_eq!(editor.text(), "ééé");
+    rig.frame(ev::key(Key::Backspace, Modifiers::NONE), |ui| {
+        assert!(!editor.show(ui, "editor").edit_refused);
+    });
+    assert_eq!(editor.text(), "éé");
+    // 4 байта ровно — в пределе; ещё один — нет.
+    rig.frame(ev::text("x"), |ui| {
+        assert!(editor.show(ui, "editor").edit_refused);
+    });
+    rig.frame(ev::key(Key::Backspace, Modifiers::NONE), |ui| {
+        editor.show(ui, "editor");
+    });
+    rig.frame(ev::text("x"), |ui| {
+        assert!(!editor.show(ui, "editor").edit_refused);
+    });
+    assert_eq!(editor.text(), "éx");
+}
+
+#[test]
+fn max_len_refuses_programmatic_edits_and_replace_all() {
+    use code_editor::EditError;
+    let rig = rig();
+    let mut editor = CodeEditor::new("a a a");
+    editor.config.max_len = Some(6);
+    assert_eq!(editor.edit(0..1, "bbb"), Err(EditError::TooLong));
+    assert_eq!(editor.edit(0..1, "bb"), Ok(true));
+    assert_eq!(editor.text(), "bb a a");
+    editor.search.query = "a".into();
+    editor.search.replacement = "cc".into();
+    assert_eq!(editor.replace_all(), 0);
+    assert_eq!(editor.text(), "bb a a");
+    rig.frame(vec![], |ui| {
+        assert!(editor.show(ui, "editor").edit_refused);
+    });
+    rig.frame(vec![], |ui| {
+        assert!(!editor.show(ui, "editor").edit_refused);
+    });
+}
+
+#[test]
+fn reserved_marker_gutter_keeps_text_in_place_when_marker_appears() {
+    let rig = rig();
+    let mut editor = CodeEditor::new("one\ntwo");
+    editor.config.line_numbers = false;
+    let text_left = |editor: &mut CodeEditor| {
+        let mut left = 0.0;
+        rig.frame(vec![], |ui| {
+            left = editor.show(ui, "editor").text_rect.left();
+        });
+        left
+    };
+    // По умолчанию гаттер появляется вместе с маркером (прежнее поведение).
+    let bare = text_left(&mut editor);
+    editor.set_markers(vec![LineMarker {
+        line: 1,
+        kind: MarkerKind::Error,
+        message: "x".into(),
+    }]);
+    assert!(text_left(&mut editor) > bare);
+    // С резервом место под маркеры есть всегда: текст не прыгает.
+    editor.config.reserve_marker_gutter = true;
+    editor.set_markers(Vec::new());
+    let reserved = text_left(&mut editor);
+    assert!(reserved > bare);
+    editor.set_markers(vec![LineMarker {
+        line: 0,
+        kind: MarkerKind::Warning,
+        message: "y".into(),
+    }]);
+    assert_eq!(text_left(&mut editor), reserved);
+}
+
+#[test]
+fn max_len_refusal_keeps_redo_history() {
+    let rig = rig();
+    let mut editor = CodeEditor::new("abcdef");
+    editor.config.max_len = Some(8);
+    editor.goto(0, 6);
+    focus(&rig, &mut editor);
+    rig.frame(ev::text("gh"), |ui| {
+        editor.show(ui, "editor");
+    });
+    rig.frame_dt(2.0, ev::key(Key::Z, COMMAND), |ui| {
+        editor.show(ui, "editor");
+    });
+    assert_eq!(editor.text(), "abcdef");
+    // Отказ не трогает историю: redo по-прежнему возвращает «gh». (Смену
+    // выделения egui сам считает новым состоянием и сбрасывает redo — это
+    // штатное поведение TextEdit, не отказа.)
+    rig.frame_dt(2.0, ev::text("xyz"), |ui| {
+        assert!(editor.show(ui, "editor").edit_refused);
+    });
+    rig.frame_dt(2.0, ev::key(Key::Y, COMMAND), |ui| {
+        editor.show(ui, "editor");
+    });
+    assert_eq!(editor.text(), "abcdefgh");
+}
+
+#[test]
+fn max_len_refused_ime_commit_drops_the_preedit() {
+    let rig = rig();
+    let mut editor = CodeEditor::new("abcdef");
+    editor.config.max_len = Some(8);
+    editor.goto(0, 6);
+    focus(&rig, &mut editor);
+    // Латинский preedit помещается…
+    rig.frame(
+        vec![Event::Ime(egui::ImeEvent::Preedit {
+            text: "ni".into(),
+            active_range_chars: Some(0..2),
+        })],
+        |ui| {
+            editor.show(ui, "editor");
+        },
+    );
+    assert_eq!(editor.text(), "abcdefni");
+    // …а commit — нет: композиция закончена, preedit в документе не остаётся.
+    rig.frame(
+        vec![Event::Ime(egui::ImeEvent::Commit("你好".into()))],
+        |ui| {
+            let out = editor.show(ui, "editor");
+            assert!(out.edit_refused && out.changed);
+        },
+    );
+    assert_eq!(editor.text(), "abcdef");
+    assert_eq!(editor.cursor(), (0, 6));
+    // Обычный ввод после этого — в пределе и без следов композиции.
+    rig.frame(ev::text("z"), |ui| {
+        assert!(!editor.show(ui, "editor").edit_refused);
+    });
+    assert_eq!(editor.text(), "abcdefz");
 }

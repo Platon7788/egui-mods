@@ -268,3 +268,27 @@ fn text_and_hint_are_centered_in_a_tall_bar() {
         );
     }
 }
+
+#[test]
+fn char_limit_cuts_typing_and_paste_at_a_char_boundary() {
+    let rig = Rig::new([400., 100.]).warmed_up();
+    let mut text = String::new();
+    let show = |text: &mut String, events: Vec<egui::Event>| {
+        let mut outer = Rect::NOTHING;
+        rig.frame(events, |ui| {
+            let o = FilterBarOptions {
+                char_limit: Some(4),
+                ..FilterBarOptions::new("п", 0, 0)
+            };
+            filter_bar(ui, text, o);
+            outer = ui.min_rect();
+        });
+        outer
+    };
+    let outer = show(&mut text, vec![]);
+    let click = egui::pos2(outer.left() + 60.0, outer.center().y);
+    show(&mut text, ev::click(click, Modifiers::NONE));
+    show(&mut text, ev::text("аб"));
+    show(&mut text, vec![egui::Event::Paste("вгдеж".into())]);
+    assert_eq!(text, "абвг");
+}

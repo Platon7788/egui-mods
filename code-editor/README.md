@@ -74,6 +74,19 @@ baseline; undo back to that text clears the modified flag.
 - Checked `edit(byte_range, replacement)` for application commands. Multiple
   programmatic edits before `show()` form one undo operation. Invalid ranges
   and read-only edits return an explicit `EditError` without changing text.
+- Optional `hint_text: Some(..)`: placeholder in an empty document (editor
+  font, `weak_text_color`), like `TextEdit::hint_text`.
+- Optional `max_len: Some(bytes)` (UTF-8 bytes). An edit that would make the
+  document longer than the limit and longer than it was is refused whole, never
+  truncated: typing, Paste, IME commit, Enter/Tab (the whole input frame),
+  `edit` (`EditError::TooLong`), replace current/all. The refused text is never
+  painted, cursor/selection stay as before the frame, over-limit text never
+  enters the undo history, and `EditorOutput::edit_refused` reports it
+  (`changed` stays false). A refused IME commit also drops the preedit text
+  (the OS composition is over), which counts as a change. Undo/redo,
+  `set_text` and shrinking edits of an over-limit document are not limited.
+- Optional `reserve_marker_gutter`: keeps the 24 px marker gutter without line
+  numbers or markers, so the first marker does not shift the text.
 - Configurable `EditorTheme`, rounded frame, font size, wrapping and height.
   `egui-theme-kit` feature `code-editor` provides `widgets::code_editor_theme`
   and `WidgetThemes::code_editor`. English/Russian search labels and custom labels.

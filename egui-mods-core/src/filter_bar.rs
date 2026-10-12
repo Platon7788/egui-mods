@@ -58,6 +58,10 @@ pub struct FilterBarOptions<'a> {
     pub width: Option<f32>,
     /// Соль `Id` поля (несколько полей в одном `Ui`); `None` — по позиции.
     pub id_salt: Option<Id>,
+    /// Предел длины строки в символах (Unicode scalar), как
+    /// `TextEdit::char_limit`: ввод и вставка сверх предела обрезаются по
+    /// границе символа. `None` — без предела.
+    pub char_limit: Option<usize>,
 }
 
 impl<'a> FilterBarOptions<'a> {
@@ -166,6 +170,9 @@ pub fn filter_bar(ui: &mut Ui, text: &mut String, options: FilterBarOptions<'_>)
         .desired_width(edit_rect.width());
     if let Some(salt) = options.id_salt {
         edit = edit.id_salt(salt);
+    }
+    if let Some(limit) = options.char_limit {
+        edit = edit.char_limit(limit);
     }
     // `place` не двигает курсор: он уже за прямоугольником после allocate.
     let mut response = ui.place(edit_rect, edit);

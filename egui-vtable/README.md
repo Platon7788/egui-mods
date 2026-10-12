@@ -243,6 +243,11 @@ filter change): `state.filtered_len(&rows, rows_version, &cols)` (or
 `filtered_len_with` for `TableRowCtx`). It shares the index cache with the
 widget, so the following `virtual_table` call does no second pass.
 
+When the number of visible rows changes (filter, rows, mask), the widget
+requests one more frame: a count drawn **before** the table from
+`state.visible_len()` (e.g. `filter_bar`'s "N of M") catches up on its own,
+without host code and without waiting for input. Idle frames request nothing.
+
 Read-only views as of the last drawn frame: `state.visible_len()`, `state.view()`
 (display → source indices as drawn; without filter and sort the widget keeps
 no array at all, so the first `view()` call materializes `0..n` once),

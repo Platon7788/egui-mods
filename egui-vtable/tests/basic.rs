@@ -1151,3 +1151,51 @@ fn huge_table_far_scroll_paints_one_row_per_y() {
         );
     }
 }
+
+#[test]
+fn changed_visible_len_requests_one_repaint_for_count_shown_before_table() {
+    // Хост рисует счёт «N из M» до таблицы из `visible_len()` прошлого кадра.
+    // Когда число видимых строк меняется, виджет просит ровно один кадр, чтобы
+    // счёт догнал таблицу; в покое кадров не просит.
+    let rig = rig(Vec2::new(400.0, 300.0));
+    let rows = rows(100);
+    let cols = cols_2();
+    let cfg = TableConfig::default();
+    let theme = theme();
+    let mut state = TableState::new();
+    let mut shown = Vec::new();
+    let frame = |rig: &Rig, state: &mut TableState, shown: &mut Vec<usize>| {
+        rig.frame(vec![], |ui| {
+            shown.push(state.visible_len());
+            virtual_table(ui, Id::new("count"), &rows, 0, &cols, &cfg, &theme, state);
+        })
+        .repaint_delay()
+    };
+    for _ in 0..4 {
+        frame(&rig, &mut state, &mut shown);
+    }
+    assert_eq!(
+        frame(&rig, &mut state, &mut shown),
+        std::time::Duration::MAX,
+        "покой"
+    );
+    state.set_filter("row_00001");
+    assert_eq!(
+        frame(&rig, &mut state, &mut shown),
+        std::time::Duration::ZERO,
+        "число строк изменилось — один кадр"
+    );
+    // egui на каждый `request_repaint` даёт два кадра (outstanding = 1).
+    assert_eq!(
+        frame(&rig, &mut state, &mut shown),
+        std::time::Duration::ZERO,
+        "второй кадр запроса — штатный у egui"
+    );
+    assert_eq!(
+        frame(&rig, &mut state, &mut shown),
+        std::time::Duration::MAX,
+        "счёт догнал — снова покой"
+    );
+    // Кадр смены фильтра показывает прошлый счёт, следующий — точный.
+    assert_eq!(shown[shown.len() - 4..], [100, 100, 10, 10]);
+}

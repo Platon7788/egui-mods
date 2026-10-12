@@ -16,13 +16,17 @@ pub(crate) struct Buffer<'a> {
     pub indent_after: &'a [char],
     pub uppercase: crate::UppercaseMode,
     pub hex_auto_space: bool,
+    /// Предел длины в байтах UTF-8 ([`crate::EditorConfig::max_len`]).
+    pub max_len: Option<usize>,
+    /// Текст до кадра ввода; задан вместе с `max_len`.
+    pub frame_start: Option<&'a str>,
+    /// Кадр отклонён: текст вернулся к `frame_start`, дальнейшие правки
+    /// кадра не применяются.
+    pub refused: bool,
 }
 
-impl TextBuffer for Buffer<'_> {
-    fn insert_text_at(&mut self, cursor: &mut CCursor, text: &str, char_limit: usize) {
-        if self.read_only {
-            return;
-        }
+impl Buffer<'_> {
+    fn insert_unbounded(&mut self, cursor: &mut CCursor, text: &str, char_limit: usize) {
         if char_limit != usize::MAX {
             // В bounded TextBuffer не расширяем ввод форматированием: верхний
             // предел учитывает уже преобразованные Unicode scalar.
@@ -54,6 +58,28 @@ impl TextBuffer for Buffer<'_> {
             }
         }
         cursor.index += self.insert_text(text, cursor.index);
+    }
+}
+
+impl TextBuffer for Buffer<'_> {
+    fn insert_text_at(&mut self, cursor: &mut CCursor, text: &str, char_limit: usize) {
+        if self.read_only || self.refused {
+            return;
+        }
+        self.insert_unbounded(cursor, text, char_limit);
+        // Предел проверяется после форматирования (отступ, пробелы HEX,
+        // регистр). Отказ возвращает текст кадра целиком: удалённое
+        // выделение тоже, поэтому кадр не рисует ни над-лимитный, ни
+        // частично изменённый документ.
+        if let (Some(max), Some(start)) = (self.max_len, self.frame_start)
+            && self.text.len() > max
+            && self.text.len() > start.len()
+        {
+            self.text.clear();
+            self.text.push_str(start);
+            cursor.index = CharIndex(cursor.index.0.min(self.text.chars().count()));
+            self.refused = true;
+        }
     }
     fn type_id(&self) -> std::any::TypeId {
         std::any::TypeId::of::<Buffer<'static>>()
@@ -110,19 +136,19 @@ impl TextBuffer for Buffer<'_> {
         }
     }
     fn delete_char_range(&mut self, range: Range<CharIndex>) {
-        if !self.read_only {
+        if !self.read_only && !self.refused {
             self.text.delete_char_range(range);
         }
     }
     fn replace_with(&mut self, text: &str) {
         // Undo/redo должны восстанавливать точный снимок, минуя отступы.
-        if !self.read_only {
+        if !self.read_only && !self.refused {
             self.text.clear();
             self.text.push_str(text);
         }
     }
     fn decrease_indentation(&mut self, cursor: &mut CCursor) {
-        if self.read_only {
+        if self.read_only || self.refused {
             return;
         }
         let byte = self
@@ -163,6 +189,9 @@ mod tests {
             indent_after: &[],
             uppercase: crate::UppercaseMode::All,
             hex_auto_space: true,
+            max_len: None,
+            frame_start: None,
+            refused: false,
         };
         let mut cursor = CCursor::new(1);
         buffer.insert_text_at(&mut cursor, "ß", 2);

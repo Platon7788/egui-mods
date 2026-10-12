@@ -111,6 +111,12 @@ pub(crate) fn virtual_table_source_with<
     //        состояния на кадр и возвращается в конце: раньше здесь был
     //        `to_vec()` — O(n) аллокация и копия каждый кадр (8 МБ при 1M).
     state.ensure_index(rows, ctx, rows_version, cols);
+    // Счёт «N из M» над таблицей хост берёт из `visible_len()` прошлого кадра:
+    // число изменилось — ещё один кадр, чтобы счёт догнал (в покое — ничего).
+    let len = state.visible_len();
+    if state.drawn_len.replace(len) != Some(len) {
+        ui.ctx().request_repaint();
+    }
     let repr = state.take_view();
     draw_table(
         ui,

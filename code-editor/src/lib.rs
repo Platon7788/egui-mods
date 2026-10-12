@@ -64,6 +64,19 @@ pub struct EditorConfig {
     pub tab_size: usize,
     pub font_size: f32,
     pub max_height: f32,
+    /// Подсказка в пустом документе (как `TextEdit::hint_text`): шрифт
+    /// редактора, цвет `weak_text_color`. `None` — без подсказки.
+    pub hint_text: Option<String>,
+    /// Предел длины документа в байтах UTF-8. Правка, после которой документ
+    /// длиннее предела и длиннее, чем был, отклоняется целиком без усечения:
+    /// ввод, Paste, IME, Enter/Tab (весь кадр ввода), [`CodeEditor::edit`]
+    /// (`EditError::TooLong`), замены поиска; отказ — в
+    /// [`EditorOutput::edit_refused`]. Undo/redo, [`CodeEditor::set_text`] и
+    /// укорачивающие правки не ограничиваются. `None` — без предела.
+    pub max_len: Option<usize>,
+    /// Держать гаттер под маркеры (24 px) и без номеров строк и маркеров,
+    /// чтобы первый маркер не сдвигал текст. По умолчанию выключено.
+    pub reserve_marker_gutter: bool,
 }
 
 impl Default for EditorConfig {
@@ -84,6 +97,9 @@ impl Default for EditorConfig {
             tab_size: 4,
             font_size: 14.0,
             max_height: 480.0,
+            hint_text: None,
+            max_len: None,
+            reserve_marker_gutter: false,
         }
     }
 }
@@ -102,6 +118,8 @@ pub enum MarkerKind {
 pub enum EditError {
     ReadOnly,
     InvalidRange,
+    /// Документ перерос бы [`EditorConfig::max_len`].
+    TooLong,
 }
 
 /// Маркер с пояснением; номер строки отсчитывается от нуля.
@@ -140,6 +158,8 @@ pub struct CodeEditor {
     keyboard: keyboard::Registration,
     ime_composing: bool,
     ime_last_pass: Option<(egui::Id, u64)>,
+    /// Замена поиска отклонена пределом длины; сообщается следующим `show`.
+    edit_refused: bool,
 }
 
 impl Default for CodeEditor {
@@ -173,6 +193,7 @@ impl CodeEditor {
             keyboard: Default::default(),
             ime_composing: false,
             ime_last_pass: None,
+            edit_refused: false,
         };
         editor.index_lines();
         editor
@@ -267,6 +288,9 @@ impl CodeEditor {
         if previous == replacement {
             return Ok(false);
         }
+        if self.exceeds_limit(self.text.len() - range.len() + replacement.len()) {
+            return Err(EditError::TooLong);
+        }
         self.begin_edit();
         self.text.replace_range(range.clone(), replacement);
         let end = range.start + replacement.len();
@@ -344,6 +368,8 @@ impl CodeEditor {
 
     /// Заменить все совпадения одной undo-операцией при следующем `show`.
     /// В read-only ничего не меняет. Лимит отображаемых совпадений не влияет.
+    /// Сверх [`EditorConfig::max_len`] не заменяет ничего и возвращает 0;
+    /// отказ — в `edit_refused` следующего `show`.
     pub fn replace_all(&mut self) -> usize {
         if self.config.read_only {
             return 0;
@@ -355,6 +381,10 @@ impl CodeEditor {
             self.search.options,
         );
         if text != self.text {
+            if self.exceeds_limit(text.len()) {
+                self.edit_refused = true;
+                return 0;
+            }
             self.begin_edit();
             self.text = text;
             self.changed();
@@ -379,6 +409,10 @@ impl CodeEditor {
         if self.text[range.clone()] == self.search.replacement {
             return false;
         }
+        if self.exceeds_limit(self.text.len() - range.len() + self.search.replacement.len()) {
+            self.edit_refused = true;
+            return false;
+        }
         self.begin_edit();
         self.text
             .replace_range(range.clone(), &self.search.replacement);
@@ -388,6 +422,13 @@ impl CodeEditor {
         true
     }
 
+    /// Правка до длины `len` нарушает предел: длиннее предела и длиннее
+    /// текущего документа (укорачивать документ сверх предела можно).
+    fn exceeds_limit(&self, len: usize) -> bool {
+        self.config
+            .max_len
+            .is_some_and(|max| len > max && len > self.text.len())
+    }
     fn char_byte(&self, index: usize) -> usize {
         self.text
             .char_indices()

@@ -2,6 +2,25 @@
 
 ## Не выпущено
 
+- Исправлено зависание кадра при клике по редактору в фокусе: `Response::clicked`
+  читал `ctx.input` внутри `ui.input` (повторный захват блокировки контекста).
+  Добавлена headless-регрессия клика.
+
+- `EditorConfig::hint_text: Option<String>` — подсказка в пустом документе
+  (шрифт редактора, `weak_text_color`). По умолчанию `None`.
+- `EditorConfig::max_len: Option<usize>` — предел документа в байтах UTF-8.
+  Правка, после которой документ длиннее предела и длиннее прежнего,
+  отклоняется целиком без усечения (ввод, Paste, IME, Enter/Tab — весь кадр
+  ввода; `edit`; замены поиска): над-лимитный текст не рисуется и не попадает
+  в историю undo, курсор и выделение — как до кадра. Отклонённый IME commit
+  убирает и preedit (композиция у ОС закончена; это изменение документа). Отказ — `EditorOutput::edit_refused`
+  (новое поле), у `edit` — `EditError::TooLong` (новый вариант: исчерпывающий
+  `match` по `EditError` потребует ветки). Undo/redo, `set_text` и
+  укорачивающие правки не ограничены. По умолчанию `None`.
+- `EditorConfig::reserve_marker_gutter: bool` — гаттер под маркеры 24 px и без
+  номеров строк и маркеров: первый маркер не сдвигает текст. По умолчанию
+  выключено, прежнее поведение.
+
 - CRLF lexical QA: YAML scalar headers/blank lines, Markdown closing fences
   и INI continuation/keyword получают такой же разбор, как LF; исходные байты
   документа сохранены. Добавлены парный LF oracle и headless UI regression.

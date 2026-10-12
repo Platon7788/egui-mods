@@ -29,6 +29,9 @@ pub struct EditorOutput {
     pub breakpoint_clicked: Option<usize>,
     /// Число отброшенных некорректных токенов в текущей подсветке.
     pub invalid_tokens: usize,
+    /// Правка отклонена пределом [`crate::EditorConfig::max_len`]: ввод этого
+    /// кадра или замена поиска после прошлого `show`. Текст не изменён.
+    pub edit_refused: bool,
 }
 
 #[derive(Default)]
@@ -143,6 +146,7 @@ impl CodeEditor {
         let digit_width = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
         let gutter_width = if self.config.line_numbers
             || self.config.breakpoint_clicks
+            || self.config.reserve_marker_gutter
             || !self.markers.is_empty()
         {
             24.0 + if self.config.line_numbers {
@@ -154,6 +158,35 @@ impl CodeEditor {
             0.0
         };
         let theme = self.theme.clone();
+        let hint = self.config.hint_text.clone();
+        // Предел длины: текст и состояние TextEdit до кадра ввода, чтобы
+        // отклонить кадр целиком (курсор и выделение — как были). Снимок —
+        // только в кадрах с событиями, способными удлинить текст: в простое
+        // документ не копируется. Историю undo не копируем (до 100 снимков):
+        // отказ влияет на неё как кадр, сдвинувший курсор.
+        let (growth_events, ime_commit) = ui.input(|i| {
+            let growth = i.events.iter().any(|e| {
+                matches!(
+                    e,
+                    egui::Event::Text(_)
+                        | egui::Event::Paste(_)
+                        | egui::Event::Ime(_)
+                        | egui::Event::Key { pressed: true, .. }
+                )
+            });
+            let commit = i
+                .events
+                .iter()
+                .any(|e| matches!(e, egui::Event::Ime(egui::ImeEvent::Commit(t)) if !t.is_empty()));
+            (growth, commit)
+        });
+        let composing_at_start = self.ime_composing;
+        let frame_start = self.config.max_len.filter(|_| growth_events).map(|_| {
+            (
+                self.text.clone(),
+                egui::text_edit::TextEditState::load(ui.ctx(), editor_id),
+            )
+        });
         let output = ui.scope(|ui| {
             ui.visuals_mut().selection.bg_fill = theme.selection;
             ui.visuals_mut().selection.stroke = Stroke::new(1.0,theme.syntax.plain);
@@ -181,7 +214,8 @@ impl CodeEditor {
                     });
                     let mut buffer = crate::buffer::Buffer { text: &mut self.text,read_only:self.config.read_only,
                         indent_enter:enter,spaces_tab:tab,indent_spaces:self.config.insert_spaces,
-                        tab_size:self.config.tab_size.clamp(1,16),indent_after:crate::lang::definition(&language).auto_indent_after(), uppercase, hex_auto_space };
+                        tab_size:self.config.tab_size.clamp(1,16),indent_after:crate::lang::definition(&language).auto_indent_after(), uppercase, hex_auto_space,
+                        max_len:self.config.max_len, frame_start:frame_start.as_ref().map(|(text,_)| text.as_str()), refused:false };
                     let cache = &mut self.cache;
                     let mut area = ScrollArea::both().id_salt(scroll_id).auto_shrink([false,false]).max_height(height);
                     if reset_scroll { area = area.scroll_offset(egui::Vec2::ZERO); }
@@ -190,10 +224,14 @@ impl CodeEditor {
                         let mut layouter = |ui: &Ui, buf: &dyn egui::TextBuffer, width: f32| {
                             cache.layout(ui,buf.as_str(),&language,&theme.syntax,&font,if wrap { width } else { f32::INFINITY })
                         };
-                        let output = egui::TextEdit::multiline(&mut buffer).id(editor_id).code_editor()
+                        let mut edit = egui::TextEdit::multiline(&mut buffer).id(editor_id).code_editor()
                             .font(font.clone()).frame(Frame::NONE).margin(Margin::ZERO)
                             .desired_width(ui.available_width()).desired_rows(1).cursor_at_end(false)
-                            .layouter(&mut layouter).show(ui);
+                            .layouter(&mut layouter);
+                        if let Some(hint) = hint {
+                            edit = edit.hint_text(egui::RichText::new(hint).font(font.clone()));
+                        }
+                        let output = edit.show(ui);
                         if let Some(cursor) = navigation {
                             let rect = output.galley.pos_from_cursor(cursor.primary).translate(output.galley_pos.to_vec2());
                             ui.scroll_to_rect(rect,Some(Align::Center));
@@ -208,18 +246,61 @@ impl CodeEditor {
                         }
                         (output,background,decorations,ui.painter().with_clip_rect(ui.clip_rect()))
                     });
-                    (gutter,scroll)
+                    (gutter,scroll,buffer.refused)
                 }).inner
             }).inner
         }).inner;
-        let (gutter, scroll) = output;
+        let (gutter, scroll, refused) = output;
         let (output, background, mut decorations, body_painter) = scroll.inner;
-        if output.response.has_focus() {
+        let mut preedit_dropped = false;
+        if refused {
+            // Текст уже возвращён буфером; курсор и выделение TextEdit — к
+            // началу кадра.
+            if let Some((_, Some(mut state))) = frame_start {
+                // Отклонён commit композиции: у ОС она закончена, а preedit
+                // (диапазон курсора TextEdit на начало кадра) — не текст
+                // документа. Убираем его, курсор — на начало композиции.
+                if composing_at_start
+                    && ime_commit
+                    && let Some(range) = state.cursor.char_range()
+                {
+                    let [a, b] = range.sorted_cursors();
+                    let (a, b): (usize, usize) = (a.index.into(), b.index.into());
+                    let byte = |c: usize| {
+                        self.text
+                            .char_indices()
+                            .nth(c)
+                            .map_or(self.text.len(), |(i, _)| i)
+                    };
+                    let bytes = byte(a)..byte(b);
+                    if !bytes.is_empty() {
+                        self.text.replace_range(bytes, "");
+                        preedit_dropped = true;
+                    }
+                    let undo = state.undoer();
+                    state = Default::default();
+                    state.set_undoer(undo);
+                    let cursor = egui::text::CCursorRange::one(egui::text::CCursor::new(a));
+                    state.cursor.set_char_range(Some(cursor));
+                    self.cursor = cursor;
+                    self.ime_composing = false;
+                }
+                state.store(ui.ctx(), editor_id);
+            }
+            ui.ctx().request_repaint();
+        }
+        if refused {
+            // Композиция как на начало кадра (или снята выше вместе с preedit):
+            // отказ не должен снимать удержание раскладки и политику ввода.
+        } else if output.response.has_focus() {
             // TextEdit завершает composition также обычной selection mutation.
             // В egui 0.36.2 нет public accessor cursor_purpose: синхронизируем
             // принятые события в их порядке; незнакомые команды не угадываем.
             let normal_mutation = output.response.changed();
             let os = ui.ctx().os();
+            // `Response::clicked` читает `ctx.input`: внутри `ui.input` это повторный
+            // захват блокировки контекста и зависание кадра.
+            let clicked = output.response.clicked();
             ui.input(|i| {
                 let has_ime_event = i.events.iter().any(|e| matches!(e, egui::Event::Ime(_)));
                 for event in &i.events {
@@ -263,7 +344,7 @@ impl CodeEditor {
                     }
                 }
                 // Native pointer selection выполняется после replay событий.
-                if output.response.clicked()
+                if clicked
                     || (output.response.interact_pointer_pos().is_some() && i.pointer.button_pressed(egui::PointerButton::Primary))
                     || (output.response.dragged() && i.pointer.delta() != egui::Vec2::ZERO) { self.ime_composing = false; }
             });
@@ -276,14 +357,17 @@ impl CodeEditor {
             self.config.english_layout_on_focus && !self.config.read_only && ui.is_enabled(),
             self.ime_composing,
         );
-        let changed = output.response.changed() && !self.config.read_only;
+        let changed =
+            ((output.response.changed() && !refused) || preedit_dropped) && !self.config.read_only;
         if changed {
             self.changed();
             if self.config.search_enabled && self.search.open {
                 self.refresh_search();
             }
         }
-        if let Some(cursor) = output.cursor_range {
+        if let Some(cursor) = output.cursor_range
+            && !refused
+        {
             self.cursor = cursor;
         }
         self.rows.update(&output.galley);
@@ -386,6 +470,10 @@ impl CodeEditor {
         }
         let changed = changed || program_changed || self.revision != before_revision;
         let mut response = output.response.response;
+        if refused {
+            // TextEdit отметил кадр изменённым до отказа.
+            response.flags.remove(egui::response::Flags::CHANGED);
+        }
         if changed {
             response.mark_changed();
         }
@@ -398,6 +486,7 @@ impl CodeEditor {
             cursor: self.cursor(),
             breakpoint_clicked,
             invalid_tokens: self.cache.invalid_tokens,
+            edit_refused: refused || std::mem::take(&mut self.edit_refused),
         }
     }
 
