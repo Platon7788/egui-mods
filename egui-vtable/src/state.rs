@@ -159,8 +159,8 @@ pub struct TableState {
     /// Снимок ключей (`TableRow::key`) выделенных строк и курсора — для
     /// переноса при смене `rows_version`. Обновляется по
     /// `selection.generation()`.
-    pub(crate) sel_keys: Vec<u64>,
-    pub(crate) cursor_key: Option<u64>,
+    pub(crate) sel_keys: Vec<(usize, u64)>,
+    pub(crate) cursor_key: Option<(usize, u64)>,
     pub(crate) sel_keys_gen: Option<u64>,
     pub(crate) seen_version: Option<u64>,
     /// Число видимых строк, нарисованное прошлым кадром: его смена просит

@@ -132,3 +132,124 @@ fn copy_of_one_selected_row_stops_scanning_after_it_in_a_sorted_table() {
     assert!(event.copy_rejected.is_none(), "{:?}", event.copy_rejected);
     assert_eq!(out.copied_text().as_deref(), Some("row4999\n"));
 }
+
+// ─── B4 / P7: перенос выделения по ключам ──────────────────────────────
+
+thread_local!(static KEY_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
+struct KRow(usize);
+impl TableRow for KRow {
+    fn cell(&self, _col: usize, out: &mut String) {
+        use std::fmt::Write;
+        out.clear();
+        let _ = write!(out, "k{}", self.0);
+    }
+    fn cell_editable(&self, _col: usize) -> bool {
+        true
+    }
+    fn compare(&self, o: &Self, _c: usize) -> Ordering {
+        self.0.cmp(&o.0)
+    }
+    fn matches(&self, _n: &str) -> bool {
+        true
+    }
+    fn key(&self) -> Option<u64> {
+        KEY_CALLS.with(|c| c.set(c.get() + 1));
+        Some(self.0 as u64)
+    }
+}
+
+fn krows(n: usize) -> Vec<KRow> {
+    (0..n).map(KRow).collect()
+}
+
+fn kframe(
+    rig: &Rig,
+    rows: &[KRow],
+    version: u64,
+    cfg: &TableConfig,
+    state: &mut TableState,
+) -> egui_vtable::TableEvents {
+    let (cols, theme) = (cols(), TableTheme::default());
+    let mut events = egui_vtable::TableEvents::default();
+    rig.frame(vec![], |ui| {
+        events = virtual_table(
+            ui,
+            Id::new("keys"),
+            rows,
+            version,
+            &cols,
+            cfg,
+            &theme,
+            state,
+        );
+    });
+    events
+}
+
+#[test]
+fn programmatic_select_between_frames_is_not_overwritten_by_the_old_key_snapshot() {
+    // B4: remap_by_keys заменял новый `select()` старыми ключами.
+    let rig = Rig::new([400., 300.]).warmed_up();
+    let rows = krows(100);
+    let cfg = TableConfig::default();
+    let mut state = TableState::new();
+    state.select(10);
+    kframe(&rig, &rows, 0, &cfg, &mut state);
+    kframe(&rig, &rows, 0, &cfg, &mut state);
+    state.select(50);
+    kframe(&rig, &rows, 1, &cfg, &mut state);
+    assert_eq!(state.selected().collect::<Vec<_>>(), [50]);
+    assert_eq!(state.selection_anchor(), Some(50));
+}
+
+#[test]
+fn version_bump_with_unchanged_rows_reports_no_selection_change() {
+    let rig = Rig::new([400., 300.]).warmed_up();
+    let rows = krows(100);
+    let cfg = TableConfig::default();
+    let mut state = TableState::new();
+    state.select(10);
+    for v in 0..3 {
+        kframe(&rig, &rows, v, &cfg, &mut state);
+    }
+    for v in 3..8 {
+        let e = kframe(&rig, &rows, v, &cfg, &mut state);
+        assert!(!e.selection_changed, "версия {v}: выделение то же");
+    }
+    assert_eq!(state.selected().collect::<Vec<_>>(), [10]);
+}
+
+#[test]
+fn version_bump_remap_is_o_k_when_selected_rows_did_not_move() {
+    // P7: раньше полный проход по источнику на каждую смену версии.
+    let rig = Rig::new([400., 300.]).warmed_up();
+    let rows = krows(20_000);
+    let cfg = TableConfig::default();
+    let mut state = TableState::new();
+    state.replace_selection([3, 4, 5]);
+    for v in 0..3 {
+        kframe(&rig, &rows, v, &cfg, &mut state);
+    }
+    KEY_CALLS.with(|c| c.set(0));
+    kframe(&rig, &rows, 10, &cfg, &mut state);
+    let calls = KEY_CALLS.with(std::cell::Cell::get);
+    assert!(calls < 200, "{calls} вызовов key() при 20 000 строк");
+    assert_eq!(state.selected().collect::<Vec<_>>(), [3, 4, 5]);
+}
+
+#[test]
+fn version_bump_remap_follows_keys_when_rows_moved() {
+    let rig = Rig::new([400., 300.]).warmed_up();
+    let mut rows = krows(50);
+    let cfg = TableConfig::default();
+    let mut state = TableState::new();
+    state.replace_selection([3, 4]);
+    for v in 0..3 {
+        kframe(&rig, &rows, v, &cfg, &mut state);
+    }
+    rows.reverse(); // ключ 3 теперь на индексе 46, ключ 4 — на 45
+    let e = kframe(&rig, &rows, 10, &cfg, &mut state);
+    assert_eq!(state.selected().collect::<Vec<_>>(), [45, 46]);
+    assert!(e.selection_changed);
+}

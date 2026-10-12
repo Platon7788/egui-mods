@@ -67,6 +67,8 @@ pub(crate) fn validate<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row =
         return;
     }
     if origin.version != version && state.fifo_window.is_none() {
+        // Проход по источнику обязателен даже если строка на месте: только
+        // он видит появившийся дубликат ключа (`AmbiguousIdentity`).
         if let Some(key) = origin.key {
             let mut matches = rows
                 .iter()

@@ -101,8 +101,7 @@ pub(crate) fn virtual_table_source_with<
             && state.fifo_window.is_none()
             && (!state.sel_keys.is_empty() || state.cursor_key.is_some())
         {
-            remap_by_keys(rows, ctx, state);
-            events.selection_changed = true;
+            events.selection_changed |= remap_by_keys(rows, ctx, state);
         }
         state.seen_version = Some(rows_version);
     }
@@ -487,28 +486,51 @@ fn draw_table<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Si
             usize::MAX
         }) {
             if let Some(k) = crate::source::row_key(rows, i, ctx) {
-                state.sel_keys.push(k);
+                state.sel_keys.push((i, k));
             }
         }
     }
     state.cursor_key = state
         .cursor
-        .and_then(|i| crate::source::row_key(rows, i, ctx));
+        .and_then(|i| crate::source::row_key(rows, i, ctx).map(|k| (i, k)));
 }
 
-/// Перенести только запрошенные ключи; память O(k), проход по источнику O(n).
-/// Неоднозначные ключи не переносятся на произвольно выбранный объект.
+/// Перенести выделение и курсор по ключам при смене `rows_version`. Возвращает
+/// `true`, если выделение или курсор действительно изменились.
+///
+/// Снимок ключей применяется, только пока он описывает **текущие**
+/// выделение/курсор: если хост успел вызвать `select()` и т. п. после
+/// снимка, его новое значение не затирается старыми ключами. Если все
+/// выбранные строки по-прежнему на своих местах с теми же ключами — O(k),
+/// без прохода по источнику; иначе проход O(n), память O(k). Неоднозначные
+/// ключи не переносятся на произвольно выбранный объект.
 fn remap_by_keys<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Sized>(
     rows: &S,
     ctx: &C,
     state: &mut TableState,
-) {
+) -> bool {
+    let sel_fresh = state.sel_keys_gen == Some(state.selection.generation());
+    let cursor_snapshot = state.cursor_key.filter(|&(i, _)| state.cursor == Some(i));
+    if (!sel_fresh || state.sel_keys.is_empty()) && cursor_snapshot.is_none() {
+        return false;
+    }
+    let still_there = |&(i, k): &(usize, u64)| crate::source::row_key(rows, i, ctx) == Some(k);
+    if (!sel_fresh || state.sel_keys.iter().all(still_there))
+        && cursor_snapshot.as_ref().is_none_or(still_there)
+    {
+        return false;
+    }
     let mut map: std::collections::HashMap<
         u64,
         (Option<usize>, bool),
         foldhash::fast::RandomState,
     > = std::collections::HashMap::with_hasher(foldhash::fast::RandomState::default());
-    for key in state.sel_keys.iter().copied().chain(state.cursor_key) {
+    if sel_fresh {
+        for &(_, key) in &state.sel_keys {
+            map.entry(key).or_insert((None, false));
+        }
+    }
+    if let Some((_, key)) = cursor_snapshot {
         map.entry(key).or_insert((None, false));
     }
     for (i, r) in rows.iter().enumerate() {
@@ -526,13 +548,29 @@ fn remap_by_keys<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + 
         map.get(key)
             .and_then(|(position, ambiguous)| (!ambiguous).then_some(*position).flatten())
     };
-    let keys = std::mem::take(&mut state.sel_keys);
-    state.selection.replace(keys.iter().filter_map(unique));
-    state.sel_keys = keys;
-    state.cursor = state.cursor_key.as_ref().and_then(unique);
-    if let Some(c) = state.cursor {
-        state.selection.set_anchor(Some(c));
+    let mut changed = false;
+    if sel_fresh {
+        let mut next: Vec<usize> = state
+            .sel_keys
+            .iter()
+            .filter_map(|(_, key)| unique(key))
+            .collect();
+        next.sort_unstable();
+        next.dedup();
+        if !state.selection.iter().eq(next.iter().copied()) {
+            state.selection.replace(next);
+            changed = true;
+        }
     }
+    if let Some((old, key)) = cursor_snapshot {
+        let new = unique(&key);
+        changed |= new != Some(old);
+        state.cursor = new;
+        if let Some(c) = new {
+            state.selection.set_anchor(Some(c));
+        }
+    }
+    changed
 }
 
 // ─── Тело таблицы ──────────────────────────────────────────────────────
