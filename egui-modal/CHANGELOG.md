@@ -2,6 +2,27 @@
 
 ## Не выпущено
 
+### Мелкие правки по ревью (2026-10-12)
+
+- Id карточки выводится в одном месте (`card_id(base)`); раньше
+  `base.with("modal")` повторялось в четырёх местах и в тестах.
+- `Modal::card_rect` возвращает `None`, если модалка не рисовалась в последнем
+  кадре (раньше отдавала устаревший прямоугольник из памяти `Area`). Тесты:
+  `card_rect_is_none_when_not_drawn_last_frame`, `card_id_is_single_source`.
+
+### Диалоги с решением, поиск крестика в тестах (VectRE UIFIX-1, 2026-10-12)
+
+- `Modal::decision(id_salt)` / `.decision_preset()` — пресет диалога с
+  решением: `close_on_backdrop(false).close_button(true)`. Умолчание
+  `close_on_backdrop` (`true`) **не менялось**; в доке `close_on_backdrop`,
+  крейта и README добавлен абзац «для диалогов с решением выключайте: клик
+  мимо читается как Отмена».
+- `Modal::close_button_id(id_salt)`, `Modal::close_button_rect(ctx, id_salt)`
+  и `Modal::card_rect(ctx, id_salt)` — id и прямоугольники по итогам
+  последнего кадра для тестов приложения (`ctx.read_response`). Тесты:
+  `close_button_rect_matches_drawn_cross`, `close_button_rect_none_without_cross`,
+  `decision_preset_ignores_backdrop_and_has_cross`.
+
 ### Исправлено (M01 — жизненный цикл и ввод, 2026-10-08)
 
 - Внешний `Modal::close` заказывает repaint после публикации запроса и будит

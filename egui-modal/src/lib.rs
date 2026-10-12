@@ -37,6 +37,13 @@
 //! }
 //! ```
 //!
+//! ## Диалоги с решением
+//!
+//! `close_on_backdrop` по умолчанию `true`: клик мимо карточки закрывает её
+//! как «Отмена». **Для диалогов с решением выключайте** — иначе промах мышью
+//! теряет выбор пользователя. Для этого есть пресет [`Modal::decision`]
+//! (`close_on_backdrop(false).close_button(true)`).
+//!
 //! ## Клавиши и порядок отрисовки
 //!
 //! egui раздаёт ввод в порядке отрисовки: код, нарисованный **до** модалки
@@ -183,6 +190,55 @@ impl<'a> Modal<'a> {
         }
     }
 
+    /// Модалка для диалога с решением: [`Self::new`] с пресетом
+    /// [`Self::decision_preset`] (клик мимо карточки не закрывает, есть
+    /// крестик).
+    #[must_use]
+    pub fn decision(id_salt: impl std::hash::Hash + std::fmt::Debug) -> Self {
+        Self::new(id_salt).decision_preset()
+    }
+
+    /// Пресет диалога с решением: `close_on_backdrop(false)` и
+    /// `close_button(true)`. Остальные настройки (Esc, ширина, тема) не
+    /// меняются; их можно переопределить следующими вызовами билдера.
+    #[must_use]
+    pub fn decision_preset(self) -> Self {
+        self.close_on_backdrop(false).close_button(true)
+    }
+
+    /// Id крестика закрытия модалки с этим `id_salt` — для
+    /// `ctx.read_response(..)` в тестах приложения. Крестик рисуется только
+    /// при [`Self::close_button`].
+    #[must_use]
+    pub fn close_button_id(id_salt: impl std::hash::Hash + std::fmt::Debug) -> Id {
+        close_id(card_id(base_id(id_salt)))
+    }
+
+    /// Прямоугольник крестика закрытия по итогам последнего кадра; `None`,
+    /// если крестик не рисовался (нет [`Self::close_button`], модалка закрыта).
+    #[must_use]
+    pub fn close_button_rect(
+        ctx: &Context,
+        id_salt: impl std::hash::Hash + std::fmt::Debug,
+    ) -> Option<egui::Rect> {
+        ctx.read_response(Self::close_button_id(id_salt))
+            .map(|r| r.rect)
+    }
+
+    /// Прямоугольник карточки по итогам последнего кадра; `None`, если
+    /// модалка в нём не рисовалась (ещё не открывалась или уже закрыта и
+    /// затухание кончилось) — устаревший прямоугольник не возвращается.
+    #[must_use]
+    pub fn card_rect(
+        ctx: &Context,
+        id_salt: impl std::hash::Hash + std::fmt::Debug,
+    ) -> Option<egui::Rect> {
+        let id = card_id(base_id(id_salt));
+        let layer = egui::LayerId::new(egui::Order::Foreground, id);
+        let drawn = ctx.memory(|m| m.areas().visible_last_frame(&layer));
+        drawn.then(|| ctx.memory(|m| m.area_rect(id))).flatten()
+    }
+
     /// Закрыть модалку с этим `id_salt` программно — например, по событию
     /// извне. Сработает при ближайшем `show` (в этом или следующем кадре):
     /// привязанный `bool` станет `false`, `action` —
@@ -251,7 +307,13 @@ impl<'a> Modal<'a> {
         self
     }
 
-    /// Закрывать модалку по клику вне карточки. По умолчанию — да.
+    /// Закрывать модалку по клику вне карточки. По умолчанию — да (ради
+    /// совместимости).
+    ///
+    /// **Для диалогов с решением выключайте** (подтверждение, «Сохранить
+    /// изменения?», вопрос с выбором): клик мимо карточки читается как
+    /// «Отмена» (`Dismissed(Backdrop)`), и случайный промах мышью теряет
+    /// решение пользователя. Готовый набор — [`Self::decision`].
     #[must_use]
     pub fn close_on_backdrop(mut self, on: bool) -> Self {
         self.close_on_backdrop = on;
@@ -363,7 +425,7 @@ impl<'a> Modal<'a> {
     ) -> ModalOutcome<R> {
         let mut outcome: ModalOutcome<R> = ModalOutcome::empty();
         let now = ctx.cumulative_frame_nr();
-        let card_id = self.id.with("modal");
+        let card_id = card_id(self.id);
         let layer = egui::LayerId::new(egui::Order::Foreground, card_id);
         let state_id = card_id.with("state");
         let mut st: ModalState = ctx.data(|d| d.get_temp(state_id)).unwrap_or_default();
@@ -555,7 +617,7 @@ impl<'a> Modal<'a> {
         mode: Mode,
         content: impl FnOnce(&mut Ui, &mut ModalMediator) -> R,
     ) -> Drawn<R> {
-        let card_id = self.id.with("modal");
+        let card_id = card_id(self.id);
         let (live, is_top) = match mode {
             Mode::Live { is_top } => (true, is_top),
             Mode::Ghost => (false, true),
@@ -1147,6 +1209,12 @@ fn base_id(id_salt: impl std::hash::Hash + std::fmt::Debug) -> Id {
 
 fn close_request_id(base: Id) -> Id {
     base.with("close-request")
+}
+
+/// Id карточки (слоя `Area`) модалки с базовым id `base`: единственное место,
+/// где он выводится. От него считаются id крестика, состояния и затухания.
+fn card_id(base: Id) -> Id {
+    base.with("modal")
 }
 
 /// Id крестика — стабильный, от id карточки.

@@ -1105,6 +1105,7 @@ dependencies = [
  "egui-theme-day-rider",
  "egui-theme-night-rider",
  "egui-theme-slate-rider",
+ "egui-toast",
  "egui-vtable",
  "egui-window",
 ]
@@ -1124,6 +1125,17 @@ dependencies = [
  "egui",
  "egui-theme",
  "image",
+]
+
+[[package]]
+name = "egui-toast"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "egui-mods-core",
+ "egui-test-rig",
+ "emath",
+ "epaint",
 ]
 
 [[package]]

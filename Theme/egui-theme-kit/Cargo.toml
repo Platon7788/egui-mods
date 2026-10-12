@@ -1,7 +1,7 @@
 [package]
 name         = "egui-theme-kit"
 version      = "0.1.0"
-description  = "Реестр тем egui-custom-mods + мосты палитры в темы виджетов (hex/listing/graph/vtable/tabs/window/modal/prof/dock) и опциональный borderless-chrome"
+description  = "Реестр тем egui-custom-mods + мосты палитры в темы виджетов (hex/listing/graph/vtable/tabs/window/modal/toast/prof/dock) и опциональный borderless-chrome"
 edition.workspace      = true
 rust-version.workspace = true
 license.workspace      = true
@@ -30,6 +30,7 @@ egui-tabs    = { path = "../../egui-tabs", optional = true }
 egui-window  = { path = "../../egui-window", optional = true }
 egui-prof    = { path = "../../egui-prof", optional = true }
 egui-modal   = { path = "../../egui-modal", optional = true }
+egui-toast   = { path = "../../egui-toast", optional = true }
 egui-docking = { path = "../../egui-docking", optional = true }
 code-editor = { path = "../../code-editor", optional = true }
 
@@ -61,9 +62,10 @@ window = ["dep:egui-window"]
 # Профайлер: вложенные темы таблицы и вкладок строятся теми же мостами.
 prof = ["dep:egui-prof", "vtable", "tabs"]
 modal = ["dep:egui-modal"]
+toast = ["dep:egui-toast"]
 # Док: вложенные темы вкладок и окон строятся теми же мостами.
 dock = ["dep:egui-docking", "tabs", "window"]
-widgets = ["hex", "listing", "graph", "vtable", "tabs", "window", "prof", "modal", "dock", "code-editor"]
+widgets = ["hex", "listing", "graph", "vtable", "tabs", "window", "prof", "modal", "toast", "dock", "code-editor"]
 
 # Безрамочное окно приложения: заголовок с перетаскиванием и кнопками.
 chrome = ["dep:egui-mods-core"]

@@ -416,6 +416,31 @@ pub fn modal_theme(p: &ThemePalette) -> egui_modal::ModalTheme {
     t
 }
 
+#[cfg(feature = "toast")]
+/// Тема `egui-toast`.
+///
+/// База — [`egui_toast::ToastTheme::from_visuals`] от `Visuals` палитры
+/// (шрифты, тень, скругление). Сверху: карточка — `ground`, обводка —
+/// `hair`, текст — `ink`, пояснение — `ink_dim`, полосы видов —
+/// `accent` (инфо), `ok`, `warn`, `danger`, кнопка действия —
+/// `cta`/`cta_ink`, крестик — `danger`.
+#[must_use]
+pub fn toast_theme(p: &ThemePalette) -> egui_toast::ToastTheme {
+    let mut t = egui_toast::ToastTheme::from_visuals(&egui_theme::visuals(p));
+    t.card_fill = p.ground.to_color32();
+    t.card_stroke = egui::Stroke::new(1.0, p.hair.to_color32());
+    t.text = p.ink.to_color32();
+    t.detail = p.ink_dim.to_color32();
+    t.info = p.accent.to_color32();
+    t.success = p.ok.to_color32();
+    t.warning = p.warn.to_color32();
+    t.error = p.danger.to_color32();
+    t.action_fill = p.cta.to_color32();
+    t.action_text = p.cta_ink.to_color32();
+    t.close = p.danger.to_color32();
+    t
+}
+
 #[cfg(feature = "prof")]
 /// Тема `egui-prof` (панель профайлера).
 ///
@@ -619,6 +644,8 @@ pub struct WidgetThemes {
     pub window: egui_window::WindowTheme,
     #[cfg(feature = "modal")]
     pub modal: egui_modal::ModalTheme,
+    #[cfg(feature = "toast")]
+    pub toast: egui_toast::ToastTheme,
     #[cfg(feature = "prof")]
     pub prof: egui_prof::ProfTheme,
     #[cfg(feature = "dock")]
@@ -637,6 +664,7 @@ impl WidgetThemes {
             feature = "tabs",
             feature = "window",
             feature = "modal",
+            feature = "toast",
             feature = "dock",
             feature = "code-editor"
         )),
@@ -660,6 +688,8 @@ impl WidgetThemes {
             window: window_theme(p),
             #[cfg(feature = "modal")]
             modal: modal_theme(p),
+            #[cfg(feature = "toast")]
+            toast: toast_theme(p),
             #[cfg(feature = "prof")]
             prof: prof_theme(p),
             #[cfg(feature = "dock")]
@@ -696,7 +726,8 @@ mod tests {
             feature = "vtable",
             feature = "tabs",
             feature = "window",
-            feature = "modal"
+            feature = "modal",
+            feature = "toast"
         )
     ))]
     fn each_palette(mut f: impl FnMut(&egui_theme::ThemePalette)) {
@@ -944,6 +975,35 @@ mod tests {
         });
     }
 
+    /// Тема тостов берётся из палитры, текст кнопки действия читается.
+    #[cfg(all(feature = "toast", feature = "packs"))]
+    #[test]
+    fn toast_bridge_uses_palette_and_is_readable() {
+        each_palette(|p| {
+            let t = toast_theme(p);
+            assert_eq!(t.card_fill, p.ground.to_color32());
+            assert_eq!(t.error, p.danger.to_color32());
+            assert_eq!(t.action_fill, p.cta.to_color32());
+            assert!(
+                egui_theme::contrast_ratio(p.ink, p.ground) >= 4.5,
+                "текст тоста читается на карточке"
+            );
+            assert!(
+                egui_theme::contrast_ratio(p.ink_dim, p.ground) >= 4.5,
+                "пояснение (ink_dim) читается на карточке"
+            );
+            assert!(
+                egui_theme::contrast_ratio(p.danger, p.ground) >= 3.0,
+                "красный крестик различим на карточке (≥ 3:1, не текст)"
+            );
+            let ink = t.action_ink();
+            assert!(
+                egui_mods_core::color::contrast_ratio(ink, t.action_fill) >= 4.5,
+                "кнопка действия читается"
+            );
+        });
+    }
+
     /// Кнопки модалки (обычная, основная, опасная) читаются в покое и под
     /// курсором: ≥ 4.5:1 во всех паках и в стандартных `Visuals` egui.
     #[cfg(feature = "modal")]
@@ -1153,6 +1213,7 @@ mod tests {
             assert_eq!(w.tabs, tab_theme(p));
             assert_eq!(w.window, window_theme(p));
             assert_eq!(w.modal, modal_theme(p));
+            assert_eq!(w.toast, toast_theme(p));
             assert_eq!(dbg(&w.prof), dbg(&prof_theme(p)));
             assert_eq!(dbg(&w.dock), dbg(&dock_theme(p)));
             // Все мосты — из одной палитры: акцент один и тот же.

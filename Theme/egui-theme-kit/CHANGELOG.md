@@ -2,6 +2,16 @@
 
 ## Не выпущено
 
+### Мост `toast` (egui-toast, 2026-10-12)
+
+- Фича `toast` (входит в `widgets`): `widgets::toast_theme(p)` →
+  `egui_toast::ToastTheme` (карточка `ground`, обводка `hair`, текст
+  `ink`/`ink_dim`, полосы `accent`/`ok`/`warn`/`danger`, кнопка действия
+  `cta`/`cta_ink`) и поле `WidgetThemes::toast` (структура
+  `#[non_exhaustive]`, поле добавлено под фичей). Тест
+  `toast_bridge_uses_palette_and_is_readable` (во всех паках: `ink_dim` на
+  `ground` ≥ 4.5:1, красный крестик на `ground` ≥ 3:1).
+
 ### Пара темы вкладок к пресету, правки потребителя (VectRE UI-1 №1, UI-6 №2/№3, 2026-10-12)
 
 - `widgets::tab_theme_for(p, &TabControlConfig)`: под цветную заливку

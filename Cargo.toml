@@ -12,6 +12,7 @@ members = [
     "egui-vtable",
     "egui-vtree",
     "egui-modal",
+    "egui-toast",
     "egui-tabs",
     "egui-window",
     "egui-host",

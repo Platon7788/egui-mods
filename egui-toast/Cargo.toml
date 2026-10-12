@@ -1,0 +1,22 @@
+[package]
+name         = "egui-toast"
+version      = "0.1.0"
+description  = "Очередь всплывающих уведомлений для egui — виды, кнопки действий, автозакрытие с паузой под курсором"
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+authors.workspace      = true
+publish.workspace      = true
+
+[dependencies]
+egui.workspace   = true
+epaint.workspace = true
+emath.workspace  = true
+egui-mods-core   = { path = "../egui-mods-core" }
+
+[dev-dependencies]
+egui-test-rig = { path = "../egui-test-rig" }
+
+[lints]
+workspace = true

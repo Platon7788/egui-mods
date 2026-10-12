@@ -83,6 +83,11 @@ match out.action {
   Programmatic)`); when cancel and primary happen together, cancel wins; the
   flags `clicked_primary` / `clicked_cancel` are consistent and never both
   `true`; `was_open`, `still_open`, `value`.
+- **Decision dialogs**: `close_on_backdrop` defaults to `true` (compatibility),
+  so a click outside the card reads as Cancel. **For dialogs that carry a
+  decision, turn it off** — a mis-click must not lose the choice. The preset
+  `Modal::decision(id)` / `.decision_preset()` does
+  `close_on_backdrop(false).close_button(true)`.
 - **Closing**: a close cross `.close_button(true)` (theme color, default
   `rgb(220, 90, 90)`, 7 px, +20 % on hover), a click on the backdrop
   (`.close_on_backdrop`), programmatically `Modal::close(ctx, id_salt)`.
@@ -129,6 +134,9 @@ pointer and AccessKit clicks, while preserving remembered logical focus.
   `.enter_confirms_danger`, `.close_button`, `.busy`, `.fade`,
   `.initial_focus`, `.theme`, `.show(ctx, |ui, m| …) -> ModalOutcome<R>`.
 - `Modal::close(ctx, id_salt)`, `is_blocking(ctx)`.
+- `Modal::decision(id_salt)`, `.decision_preset()`; for app tests
+  `Modal::close_button_id(id_salt)`, `Modal::close_button_rect(ctx, id_salt)`,
+  `Modal::card_rect(ctx, id_salt)`.
 - Inside the closure: `m.button`, `m.footer`, `m.is_busy()`; in the footer —
   `s.button`, `s.dont_ask_again`.
 - `ModalTheme::from_visuals`, `ModalTheme::button_colors`

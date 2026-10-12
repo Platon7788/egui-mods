@@ -50,7 +50,7 @@ fn pointer(pos: Pos2, pressed: bool) -> Vec<Event> {
 }
 
 fn card_id(salt: &str) -> Id {
-    base_id(salt).with("modal")
+    crate::card_id(base_id(salt))
 }
 
 fn area_rect(ctx: &Context, salt: &str) -> Rect {
@@ -1774,4 +1774,71 @@ fn m01_forced_popup_before_modal_owns_first_escape() {
         seen.action,
         Some(ModalAction::Dismissed(DismissReason::Escape))
     );
+}
+
+#[test]
+fn close_button_rect_matches_drawn_cross() {
+    let ctx = Context::default();
+    let mut open = true;
+    let cfg: Cfg = |m| m.title("Т").close_button(true);
+    warm_click(&ctx, &mut open, cfg);
+    let rect = Modal::close_button_rect(&ctx, "click").expect("крестик нарисован");
+    assert_eq!(Modal::close_button_id("click"), close_id(card_id("click")));
+    let drawn = ctx.read_response(close_id(card_id("click"))).unwrap().rect;
+    assert_eq!(rect, drawn);
+    assert_eq!(
+        Modal::card_rect(&ctx, "click"),
+        Some(area_rect(&ctx, "click"))
+    );
+    assert!(area_rect(&ctx, "click").contains_rect(rect));
+    // Клик по центру публичного rect закрывает модалку.
+    let s = click(&ctx, &mut open, rect.center(), cfg);
+    assert_eq!(
+        s.action,
+        Some(ModalAction::Dismissed(DismissReason::CloseButton))
+    );
+}
+
+#[test]
+fn close_button_rect_none_without_cross() {
+    let ctx = Context::default();
+    let mut open = true;
+    warm_click(&ctx, &mut open, |m| m.title("Т"));
+    assert_eq!(Modal::close_button_rect(&ctx, "click"), None);
+    assert_eq!(Modal::close_button_rect(&ctx, "unknown"), None);
+}
+
+#[test]
+fn decision_preset_ignores_backdrop_and_has_cross() {
+    let ctx = Context::default();
+    let mut open = true;
+    let cfg: Cfg = |m| m.decision_preset();
+    warm_click(&ctx, &mut open, cfg);
+    assert!(Modal::close_button_rect(&ctx, "click").is_some());
+    let s = click(&ctx, &mut open, Pos2::new(10.0, 10.0), cfg);
+    assert!(s.action.is_none() && open);
+    // Конструктор `decision` эквивалентен пресету.
+    let m = Modal::decision("d");
+    assert!(!m.close_on_backdrop && m.close_button);
+    // Умолчание не менялось.
+    let m = Modal::new("d");
+    assert!(m.close_on_backdrop && !m.close_button);
+}
+
+#[test]
+fn card_rect_is_none_when_not_drawn_last_frame() {
+    let ctx = Context::default();
+    let mut open = true;
+    warm_click(&ctx, &mut open, |m| m.title("Т"));
+    assert!(Modal::card_rect(&ctx, "click").is_some());
+    // Модалку перестали показывать: устаревший прямоугольник не отдаём.
+    frame(&ctx, vec![], |_| {});
+    assert_eq!(Modal::card_rect(&ctx, "click"), None);
+    assert_eq!(Modal::card_rect(&ctx, "unknown"), None);
+}
+
+#[test]
+fn card_id_is_single_source() {
+    assert_eq!(card_id("x"), crate::card_id(base_id("x")));
+    assert_eq!(close_id(card_id("x")), Modal::close_button_id("x"));
 }
