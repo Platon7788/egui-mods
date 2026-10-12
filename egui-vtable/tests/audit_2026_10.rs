@@ -253,3 +253,77 @@ fn version_bump_remap_follows_keys_when_rows_moved() {
     assert_eq!(state.selected().collect::<Vec<_>>(), [45, 46]);
     assert!(e.selection_changed);
 }
+
+// ─── B5: нельзя потерять меню колонок ──────────────────────────────────
+
+fn hideable_cols() -> Vec<ColumnDef> {
+    vec![
+        ColumnDef::new("alpha").fixed(120.0).hideable(true),
+        ColumnDef::new("beta").fixed(120.0).hideable(true),
+    ]
+}
+
+#[test]
+fn context_menu_stays_reachable_when_every_column_is_hidden() {
+    let rig = Rig::new([400., 300.]).warmed_up().dt(1.0);
+    let rows = rows(5);
+    let (cols, theme, cfg) = (
+        hideable_cols(),
+        TableTheme::default(),
+        TableConfig::default(),
+    );
+    let mut state = TableState::new();
+    state.set_column_hidden(0, true);
+    state.set_column_hidden(1, true);
+    let mut frame = |events: Vec<egui::Event>, state: &mut TableState| {
+        rig.frame(events, |ui| {
+            virtual_table(ui, Id::new("b5"), &rows, 0, &cols, &cfg, &theme, state);
+        })
+    };
+    frame(vec![], &mut state);
+    let at = Pos2::new(100.0, 10.0);
+    frame(ev::right_click(at, Modifiers::NONE), &mut state);
+    let out = frame(vec![], &mut state);
+    let out2 = frame(vec![], &mut state);
+    let texts: Vec<String> = out.texts().into_iter().chain(out2.texts()).collect();
+    assert!(
+        texts.iter().any(|t| t == "alpha") && texts.iter().any(|t| t == "beta"),
+        "меню колонок открылось на пустой шапке: {texts:?}"
+    );
+}
+
+#[test]
+fn menu_refuses_to_hide_the_last_visible_column() {
+    let rig = Rig::new([400., 300.]).warmed_up().dt(1.0);
+    let rows = rows(5);
+    let (cols, theme, cfg) = (
+        hideable_cols(),
+        TableTheme::default(),
+        TableConfig::default(),
+    );
+    let mut state = TableState::new();
+    state.set_column_hidden(0, true);
+    let mut frame = |events: Vec<egui::Event>, state: &mut TableState| {
+        rig.frame(events, |ui| {
+            virtual_table(ui, Id::new("b5b"), &rows, 0, &cols, &cfg, &theme, state);
+        })
+    };
+    frame(vec![], &mut state);
+    frame(
+        ev::right_click(Pos2::new(60.0, 10.0), Modifiers::NONE),
+        &mut state,
+    );
+    frame(vec![], &mut state);
+    let out = frame(vec![], &mut state);
+    let beta = out
+        .text_hits()
+        .into_iter()
+        .filter(|t| t.text == "beta")
+        .last()
+        .expect("пункт меню beta");
+    // Клик по пункту единственной видимой колонки ничего не скрывает.
+    let at = beta.pos + Vec2::new(4.0, 4.0);
+    frame(ev::click(at, Modifiers::NONE), &mut state);
+    frame(vec![], &mut state);
+    assert!(!state.is_column_hidden(1), "последняя видимая колонка цела");
+}

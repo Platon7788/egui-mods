@@ -94,6 +94,17 @@ fn draw_header_inner(
         }
     }
 
+    // Все колонки скрыты программно (`set_column_hidden`): меню — единственный
+    // способ вернуть их, поэтому оно открывается на всей пустой шапке.
+    if vis_cols.is_empty() && any_hideable {
+        let resp = ui.interact(
+            rect.intersect(ui.clip_rect()),
+            id.with("hdr-empty"),
+            Sense::click(),
+        );
+        resp.context_menu(|ui| columns_menu(ui, menu_title, cols, hidden));
+    }
+
     if !resizable {
         for &c in vis_cols {
             crate::pointer_gesture::cancel(ui, id.with(("resize", c)));
@@ -138,7 +149,16 @@ fn columns_menu(ui: &mut Ui, title: &str, cols: &[ColumnDef], hidden: &mut Vec<b
             continue;
         }
         let mut visible = !hidden.get(i).copied().unwrap_or(false);
-        if ui.checkbox(&mut visible, &col.name).changed() {
+        // Последнюю видимую колонку скрыть нельзя: без шапки меню недоступно.
+        let only_visible = visible
+            && !cols
+                .iter()
+                .enumerate()
+                .any(|(j, _)| j != i && !hidden.get(j).copied().unwrap_or(false));
+        if ui
+            .add_enabled(!only_visible, egui::Checkbox::new(&mut visible, &col.name))
+            .changed()
+        {
             if hidden.len() <= i {
                 hidden.resize(i + 1, false);
             }
