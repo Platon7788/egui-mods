@@ -21,23 +21,18 @@ builtin_syntax!(AsmLang, "Assembly", indent = [':'], tokenize);
 /// Длиннейшее слово таблиц короче буфера; более длинное не бывает ключевым.
 const FOLD_CAPACITY: usize = 24;
 
-/// Класс слова из таблиц; `word` — как написано.
+/// Класс слова из таблицы; `word` — как написано.
 fn classify(word: &str) -> Option<TokenKind> {
     let mut buf = [0; FOLD_CAPACITY];
-    let folded = fold_ascii(word, false, &mut buf);
-    if let Some(folded) = folded {
-        if tables::is_register(folded) {
-            return Some(TokenKind::TypeName);
-        }
-        if tables::is_mnemonic(folded) {
-            return Some(TokenKind::Keyword);
-        }
-    }
-    let is_directive = match folded {
-        Some(folded) => tables::is_directive(word, folded),
-        None => false,
-    };
-    is_directive.then_some(TokenKind::Attribute)
+    let folded = fold_ascii(word, false, &mut buf)?;
+    // Директивы MASM — только точное написание в верхнем регистре.
+    let class = tables::lookup(folded)
+        .or_else(|| if folded == word { None } else { tables::lookup(word) })?;
+    Some(match class {
+        tables::Class::Register => TokenKind::TypeName,
+        tables::Class::Mnemonic => TokenKind::Keyword,
+        tables::Class::Directive => TokenKind::Attribute,
+    })
 }
 
 fn tokenize(line: &str, state: State) -> (Vec<Token>, State) {

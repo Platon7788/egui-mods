@@ -1,4 +1,4 @@
-use super::tables::{is_directive, is_mnemonic, is_register};
+use super::tables::{Class, lookup};
 use crate::lang::testutil::{lex, lex_doc, of_kind};
 use crate::lang::Language;
 use crate::token::TokenKind::{
@@ -148,20 +148,19 @@ fn block_comment_carries_across_lines() {
 #[test]
 fn table_lookups() {
     for r in ["rax", "eax", "al", "rip", "xmm0", "k7", "zmm31", "bnd0"] {
-        assert!(is_register(r), "register `{r}` lost");
-        assert!(!is_register(&format!("not_{r}")));
+        assert_eq!(lookup(r), Some(Class::Register), "register `{r}` lost");
+        assert_eq!(lookup(&format!("not_{r}")), None);
     }
     for m in [
-        "mov", "add", "ret", "call", "jmp", "endbr64", "addps", "pshuflw", "movddup", "vpternlogd",
-        "kmovq", "mulx", "vfmadd231ps", "aeskeygenassist", "sha256rnds2", "cmpxchg16b",
-        "clflushopt", "rdrand", "rdfsbase", "fmulp", "vmxon", "cmovp",
+        "mov", "add", "ret", "call", "jmp", "endbr64", "addps", "pshuflw", "movddup",
+        "vpternlogd", "kmovq", "mulx", "vfmadd231ps", "aeskeygenassist", "sha256rnds2",
+        "cmpxchg16b", "clflushopt", "rdrand", "rdfsbase", "fmulp", "vmxon", "cmovp",
     ] {
-        assert!(is_mnemonic(m), "mnemonic `{m}` lost");
+        assert_eq!(lookup(m), Some(Class::Mnemonic), "mnemonic `{m}` lost");
     }
-    for d in ["align", "textequ", "use64", "strict", "section", "%define"] {
-        assert!(is_directive(d, d), "directive `{d}` lost");
+    for d in ["align", "textequ", "use64", "strict", "section", "%define", "PROC"] {
+        assert_eq!(lookup(d), Some(Class::Directive), "directive `{d}` lost");
     }
-    assert!(is_directive("PROC", "proc"));
-    assert!(!is_directive("Proc", "proc"));
-    assert!(!is_register("hello") && !is_mnemonic("hello") && !is_directive("hello", "hello"));
+    assert_eq!(lookup("Proc"), None);
+    assert_eq!(lookup("hello"), None);
 }
