@@ -2,7 +2,7 @@
 
 Пункты с ☐ открыты, ☑ — закрыты на нашей стороне.
 
-## code-editor, egui-mods-core, egui-vtable (заявка 2026-10-12)
+## code-editor, egui-mods-core, egui-vtable (заявка 2026-10-12; всё — коммит d50819f)
 
 - ☑ 1. **[БЛОКЕР] code-editor: клик по редактору в фокусе вешает кадр.** *(закрыт 2026-10-12)*
   `Response::clicked()` внутри `ui.input(|i| ..)` в `CodeEditor::show` повторно захватывал блокировку
