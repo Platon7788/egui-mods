@@ -1087,3 +1087,58 @@ fn max_len_refused_ime_commit_drops_the_preedit() {
     });
     assert_eq!(editor.text(), "abcdefz");
 }
+
+fn find_and_select(editor: &mut CodeEditor, query: &str) -> std::ops::Range<usize> {
+    editor.search.query = query.into();
+    editor.find_next(false).expect("совпадение")
+}
+
+#[test]
+fn selection_and_uppercase_selection_are_exact_for_multibyte_and_crlf() {
+    let rig = rig();
+    let text = "Привет\r\nмир ßx\r\n世界 end\r\n";
+    let mut editor = CodeEditor::new(text);
+    rig.frame(vec![], |ui| {
+        editor.show(ui, "editor");
+    });
+    for (query, selected, cursor) in [
+        ("мир", "мир", (1, 3)),
+        ("世界", "世界", (2, 2)),
+        ("end", "end", (2, 6)),
+        ("Привет", "Привет", (0, 6)),
+    ] {
+        let range = find_and_select(&mut editor, query);
+        assert_eq!(&text[range], selected);
+        assert_eq!(editor.selected_text(), selected);
+        assert_eq!(editor.cursor(), cursor, "{query}");
+    }
+    find_and_select(&mut editor, "ßx");
+    assert_eq!(editor.uppercase_selection(false), Ok(true));
+    assert_eq!(editor.text(), "Привет\r\nмир SSX\r\n世界 end\r\n");
+    assert_eq!(editor.selected_text(), "SSX");
+    assert_eq!(editor.cursor(), (1, 7));
+    // Индекс строк после правки точен и для последней (пустой) строки.
+    assert_eq!(editor.line_count(), 4);
+    editor.goto(3, 5);
+    assert_eq!(editor.cursor(), (3, 0));
+    editor.goto(2, 99);
+    assert_eq!(editor.cursor(), (2, 6));
+}
+
+#[test]
+fn selection_queries_do_not_scan_the_document_from_the_start() {
+    let text = "let value = 1; // Привет\n".repeat(40_000);
+    let mut editor = CodeEditor::new(text);
+    editor.goto(39_990, 4);
+    editor.search.query = "value".into();
+    let start = std::time::Instant::now();
+    for _ in 0..300 {
+        assert_eq!(editor.cursor(), (39_990, 4));
+        assert_eq!(editor.selected_text(), "");
+    }
+    assert!(
+        start.elapsed() < std::time::Duration::from_secs(2),
+        "selected_text/cursor must be O(line), took {:?}",
+        start.elapsed()
+    );
+}

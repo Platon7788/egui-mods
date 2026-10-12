@@ -242,8 +242,6 @@ impl CodeEditor {
         self.saved = self.text.clone();
         self.modified = false;
         self.revision = self.revision.wrapping_add(1);
-        self.line_bytes = Vec::new();
-        self.line_chars = Vec::new();
         self.index_lines();
         self.cursor = CCursorRange::one(CCursor::new(0));
         self.pending_cursor = Some(self.cursor);
@@ -429,14 +427,28 @@ impl CodeEditor {
             .max_len
             .is_some_and(|max| len > max && len > self.text.len())
     }
+    /// Байтовое смещение символа `index`; за концом документа — его длина.
+    /// Работает по индексу строк: стоимость пропорциональна длине строки.
     fn char_byte(&self, index: usize) -> usize {
-        self.text
+        let line = self
+            .line_chars
+            .partition_point(|&start| start <= index)
+            .saturating_sub(1);
+        let start = self.line_bytes[line];
+        self.text[start..]
             .char_indices()
-            .nth(index)
-            .map_or(self.text.len(), |(b, _)| b)
+            .nth(index - self.line_chars[line])
+            .map_or(self.text.len(), |(offset, _)| start + offset)
     }
     fn select_bytes(&mut self, range: Range<usize>) {
-        let a = self.text[..range.start].chars().count();
+        let line = self
+            .line_bytes
+            .partition_point(|&start| start <= range.start)
+            .saturating_sub(1);
+        let a = self.line_chars[line]
+            + self.text[self.line_bytes[line]..range.start]
+                .chars()
+                .count();
         let b = a + self.text[range].chars().count();
         let cursor = CCursorRange::two(CCursor::new(a), CCursor::new(b));
         self.cursor = cursor;
@@ -455,16 +467,21 @@ impl CodeEditor {
         self.modified = self.text != self.saved;
         self.index_lines();
     }
+    /// Перестроить индекс строк. Поиск `\n` и подсчёт символов идут по
+    /// срезам (memchr и быстрый `chars().count()`), без декодирования каждого
+    /// символа; ёмкость векторов переиспользуется.
     fn index_lines(&mut self) {
         self.line_bytes.clear();
         self.line_chars.clear();
         self.line_bytes.push(0);
         self.line_chars.push(0);
-        for (index, (byte, c)) in self.text.char_indices().enumerate() {
-            if c == '\n' {
-                self.line_bytes.push(byte + 1);
-                self.line_chars.push(index + 1);
-            }
+        let (mut byte, mut chars) = (0, 0);
+        while let Some(newline) = self.text[byte..].find('\n') {
+            let end = byte + newline + 1;
+            chars += self.text[byte..end].chars().count();
+            byte = end;
+            self.line_bytes.push(byte);
+            self.line_chars.push(chars);
         }
     }
 }
