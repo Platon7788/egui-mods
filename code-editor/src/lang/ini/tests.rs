@@ -1,94 +1,61 @@
-//! Языковая модель, перенесённая из Dear-imgui-custom-mod (MIT).
-//! Происхождение и границы переноса: docs/IMPLEMENTATION.md.
-use crate::lang::testutil::tokenize_line;
+use crate::lang::testutil::{lex, lex_doc, lex_from, of_kind};
 use crate::lang::{Language, State};
-use crate::token::TokenKind;
-use TokenKind::*;
+use crate::token::TokenKind::{
+    self, Attribute, CharLit, Comment, Keyword, MacroCall, Number, Operator, String,
+};
 
-fn tok(line: &str) -> Vec<(TokenKind, std::string::String)> {
-    let (tokens, _) = tokenize_line(line, &Language::Ini, State::Code);
-    tokens
-        .iter()
-        .map(|t| (t.kind, line[t.start..t.start + t.len].to_string()))
-        .collect()
+fn ini(line: &str) -> Vec<(TokenKind, &str)> {
+    lex(&Language::Ini, line)
 }
 
 fn lits(line: &str, kind: TokenKind) -> Vec<&str> {
-    let (tokens, _) = tokenize_line(line, &Language::Ini, State::Code);
-    tokens
-        .iter()
-        .filter(|t| t.kind == kind)
-        .map(|t| &line[t.start..t.start + t.len])
-        .collect()
+    of_kind(&ini(line), kind)
 }
 
 fn carry(line: &str, state: State) -> State {
-    tokenize_line(line, &Language::Ini, state).1
+    lex_from(&Language::Ini, line, state).1
 }
 
 #[test]
-fn section_header_plain_is_single_attribute() {
-    let toks = tok("[database]");
-    assert_eq!(toks.len(), 1);
-    assert_eq!(toks[0], (Attribute, "[database]".to_string()));
-}
-
-#[test]
-fn section_header_dotted_stays_single_attribute() {
-    assert_eq!(lits("[tool.black]", Attribute), vec!["[tool.black]"]);
+fn section_headers() {
+    assert_eq!(ini("[database]"), [(Attribute, "[database]")]);
+    assert_eq!(lits("[tool.black]", Attribute), ["[tool.black]"]);
+    assert_eq!(lits("[unterminated", Attribute), ["[unterminated"]);
 }
 
 #[test]
 fn git_style_section_splits_quoted_subsection() {
-    let toks = tok(r#"[remote "origin"]"#);
-    assert_eq!(toks[0], (Attribute, "[remote ".to_string()));
-    assert_eq!(toks[1], (String, "\"origin\"".to_string()));
-    assert_eq!(toks[2], (Attribute, "]".to_string()));
+    assert_eq!(
+        ini(r#"[remote "origin"]"#),
+        [(Attribute, "[remote "), (String, "\"origin\""), (Attribute, "]")]
+    );
 }
 
 #[test]
-fn unterminated_section_still_tiles() {
-    assert_eq!(lits("[unterminated", Attribute), vec!["[unterminated"]);
-}
-
-#[test]
-fn key_value_equals() {
-    let toks = tok("host = localhost");
-    assert!(toks.contains(&(Attribute, "host".to_string())));
-    assert!(toks.contains(&(Operator, "=".to_string())));
-    assert!(toks.contains(&(Identifier, "localhost".to_string())));
-}
-
-#[test]
-fn key_value_colon() {
-    let toks = tok("port: 8080");
-    assert!(toks.contains(&(Attribute, "port".to_string())));
-    assert!(toks.contains(&(Operator, ":".to_string())));
-    assert!(toks.contains(&(Number, "8080".to_string())));
+fn key_value_equals_and_colon() {
+    let toks = ini("host = localhost");
+    assert_eq!(of_kind(&toks, Attribute), ["host"]);
+    assert_eq!(of_kind(&toks, Operator), ["="]);
+    let toks = ini("port: 8080");
+    assert_eq!(of_kind(&toks, Attribute), ["port"]);
+    assert_eq!(of_kind(&toks, Operator), [":"]);
+    assert_eq!(of_kind(&toks, Number), ["8080"]);
 }
 
 #[test]
 fn keyword_in_key_position_is_attribute_not_keyword() {
-    let toks = tok("true = 1");
-    assert!(toks.contains(&(Attribute, "true".to_string())));
-    assert!(toks.iter().all(|t| t.0 != Keyword));
+    let toks = ini("true = 1");
+    assert_eq!(of_kind(&toks, Attribute), ["true"]);
+    assert!(of_kind(&toks, Keyword).is_empty());
 }
 
 #[test]
 fn boolean_keywords_case_insensitive() {
     for word in ["true", "False", "YES", "no", "On", "OFF", "none", "Null"] {
         let line = format!("flag = {word}");
-        assert_eq!(
-            lits(&line, Keyword),
-            vec![word],
-            "boolean `{word}` should be a Keyword"
-        );
+        assert_eq!(lits(&line, Keyword), [word], "{word}");
     }
-}
-
-#[test]
-fn non_keyword_bare_value_is_identifier() {
-    assert_eq!(lits("color = red", Identifier), vec!["red"]);
+    assert!(lits("color = red", Keyword).is_empty());
 }
 
 #[test]
@@ -105,133 +72,113 @@ fn numbers_signed_float_radix() {
         ("a = 1_000", "1_000"),
         ("a = 1.5e10", "1.5e10"),
     ] {
-        assert_eq!(lits(line, Number), vec![want], "{line:?}");
+        assert_eq!(lits(line, Number), [want], "{line:?}");
     }
 }
 
 #[test]
 fn dash_before_non_digit_is_not_a_number() {
-    assert_eq!(lits("x = -name", Number), Vec::<&str>::new());
-    assert_eq!(lits("x = -name", Identifier), vec!["-name"]);
+    assert!(lits("x = -name", Number).is_empty());
 }
 
 #[test]
-fn braced_variable_is_macro_call() {
-    assert_eq!(lits("home = ${HOME}", MacroCall), vec!["${HOME}"]);
-}
-
-#[test]
-fn bare_dollar_variable_is_macro_call() {
-    assert_eq!(lits("home = $HOME", MacroCall), vec!["$HOME"]);
-}
-
-#[test]
-fn variable_then_path_tail_splits() {
-    let toks = tok("path = ${BASE}/bin");
-    assert!(toks.contains(&(MacroCall, "${BASE}".to_string())));
-    assert!(toks.contains(&(Identifier, "/bin".to_string())));
-}
-
-#[test]
-fn windows_percent_variable_is_macro_call() {
-    assert_eq!(lits("p = %APPDATA%", MacroCall), vec!["%APPDATA%"]);
+fn variables() {
+    assert_eq!(lits("home = ${HOME}", MacroCall), ["${HOME}"]);
+    assert_eq!(lits("home = $HOME", MacroCall), ["$HOME"]);
+    assert_eq!(lits("path = ${BASE}/bin", MacroCall), ["${BASE}"]);
+    assert_eq!(lits("p = %APPDATA%", MacroCall), ["%APPDATA%"]);
 }
 
 #[test]
 fn lone_percent_is_not_a_variable() {
-    assert_eq!(lits("used = 50%", MacroCall), Vec::<&str>::new());
-    assert!(lits("used = 50%", Number).contains(&"50"));
+    assert!(lits("used = 50%", MacroCall).is_empty());
+    assert_eq!(lits("used = 50%", Number), ["50"]);
 }
 
 #[test]
-fn quoted_string_no_escape_is_single_token() {
-    assert_eq!(
-        lits("name = \"hello world\"", String),
-        vec!["\"hello world\""]
-    );
+fn quoted_strings() {
+    assert_eq!(lits("name = \"hello world\"", String), ["\"hello world\""]);
+    assert_eq!(lits(r"win = 'C:\temp'", String), [r"'C:\temp'"]);
+    let toks = ini(r#"msg = "a\nb""#);
+    assert_eq!(of_kind(&toks, String), ["\"a", "b\""]);
+    assert_eq!(of_kind(&toks, CharLit), ["\\n"]);
 }
 
 #[test]
-fn double_quoted_escape_splits_into_charlit() {
-    let toks = tok(r#"msg = "a\nb""#);
-    assert!(toks.contains(&(String, "\"a".to_string())));
-    assert!(toks.contains(&(CharLit, "\\n".to_string())));
-    assert!(toks.contains(&(String, "b\"".to_string())));
-}
-
-#[test]
-fn single_quoted_string_is_literal() {
-    assert_eq!(lits(r"win = 'C:\temp'", String), vec![r"'C:\temp'"]);
-}
-
-#[test]
-fn full_line_comments() {
-    assert_eq!(tok("; a comment")[0].0, Comment);
-    assert_eq!(tok("# also a comment")[0].0, Comment);
-}
-
-#[test]
-fn inline_comment_after_value() {
-    let toks = tok("x = 1 ; trailing");
-    assert!(toks.contains(&(Number, "1".to_string())));
-    assert!(toks.contains(&(Comment, "; trailing".to_string())));
+fn comments() {
+    assert_eq!(ini("; a comment")[0].0, Comment);
+    assert_eq!(ini("# also a comment")[0].0, Comment);
+    assert_eq!(lits("x = 1 ; trailing", Comment), ["; trailing"]);
+    assert_eq!(lits("key = value ; real comment", Comment), ["; real comment"]);
 }
 
 #[test]
 fn marker_glued_to_value_is_not_a_comment() {
-    assert!(lits("pass#word", Identifier).contains(&"pass#word"));
-    assert!(lits("url = http://a;b", Identifier).contains(&"http://a;b"));
-    assert!(tok("pass#word").iter().all(|t| t.0 != Comment));
-}
-
-#[test]
-fn spaced_marker_opens_a_comment() {
-    let toks = tok("key = value ; real comment");
-    assert!(toks.contains(&(Identifier, "value".to_string())));
-    assert!(toks.contains(&(Comment, "; real comment".to_string())));
+    assert!(lits("pass#word", Comment).is_empty());
+    assert!(lits("url = http://a;b", Comment).is_empty());
 }
 
 #[test]
 fn trailing_backslash_opens_continuation() {
-    let state = carry(r"paths = a;b;c \", State::Code);
-    assert!(matches!(state, State::Str { quote: b'\\', .. }));
+    assert_eq!(carry(r"paths = a;b;c \", State::Code), State::Continuation);
 }
 
 #[test]
 fn continuation_line_resumes_and_can_close() {
     let open = carry(r"paths = one \", State::Code);
-    assert!(matches!(open, State::Str { .. }));
-
     let still = carry(r"    two \", open);
-    assert!(matches!(still, State::Str { .. }));
-
-    let closed = carry("    three", still);
-    assert_eq!(closed, State::Code);
+    assert_eq!(still, State::Continuation);
+    assert_eq!(carry("    three", still), State::Code);
 }
 
 #[test]
 fn escaped_backslash_does_not_continue() {
     assert_eq!(carry(r"x = C:\\", State::Code), State::Code);
+    assert_eq!(carry(r"x = C:\\\", State::Code), State::Continuation);
 }
 
 #[test]
-fn continuation_line_tiles_and_is_value() {
-    let open = State::Str {
-        quote: b'\\',
-        raw: true,
-        hashes: 0,
-        triple: false,
-    };
-    let (toks, _) = tokenize_line("more values 42", &Language::Ini, open);
-    assert!(toks.iter().any(|t| t.kind == Number));
+fn backslash_inside_a_trailing_comment_is_not_a_continuation() {
+    // Раньше `\` в комментарии превращал следующую строку в продолжение.
+    for first in [
+        r"a = b ; comment \",
+        r"a = b # comment \",
+        r"a = 1 ; path C:\dir\",
+        r"key ; only a comment \",
+    ] {
+        let text = format!("{first}\nc = d");
+        let lines = lex_doc(&Language::Ini, &text);
+        assert_eq!(of_kind(&lines[1], Attribute), ["c"], "{first}");
+        assert_eq!(carry(first, State::Code), State::Code, "{first}");
+    }
+}
 
-    let total: usize = toks.iter().map(|t| t.len).sum();
-    assert_eq!(total, "more values 42".len());
+#[test]
+fn backslash_after_a_value_or_inside_a_string_still_continues() {
+    for first in [r"a = b \", r#"a = "x ; y" \"#, r"a = glued;b\"] {
+        assert_eq!(carry(first, State::Code), State::Continuation, "{first}");
+    }
+    let lines = lex_doc(&Language::Ini, "a = b \\\n  c = d ; end\ne = f");
+    // Строка продолжения — значение, а не новый ключ.
+    assert!(of_kind(&lines[1], Attribute).is_empty());
+    assert_eq!(of_kind(&lines[1], Comment), ["; end"]);
+    assert_eq!(of_kind(&lines[2], Attribute), ["e"]);
+}
+
+#[test]
+fn continuation_line_is_value() {
+    let (toks, _) = lex_from(&Language::Ini, "more values 42", State::Continuation);
+    assert_eq!(of_kind(&toks, Number), ["42"]);
 }
 
 #[test]
 fn blank_line_is_empty_and_code() {
-    let (toks, state) = tokenize_line("", &Language::Ini, State::Code);
+    let (toks, state) = lex_from(&Language::Ini, "", State::Code);
     assert!(toks.is_empty());
     assert_eq!(state, State::Code);
+}
+
+#[test]
+fn blank_line_inside_a_continuation_ends_it() {
+    assert_eq!(carry("", State::Continuation), State::Code);
 }

@@ -289,6 +289,7 @@ fn states() -> Vec<State> {
         },
         State::Quoted { quote: b'\'' },
         State::Quoted { quote: b'"' },
+        State::Continuation,
         State::Triple { quote: b'"' },
         State::Triple { quote: b'\'' },
         State::Dollar {

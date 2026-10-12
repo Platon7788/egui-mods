@@ -125,6 +125,8 @@ pub(crate) enum State {
     Quoted {
         quote: u8,
     },
+    /// INI: значение продолжается на следующей строке после `\`.
+    Continuation,
     /// TOML: тело многострочной строки `"""` / `'''` (literal — `quote == '\''`).
     Triple {
         quote: u8,
