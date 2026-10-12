@@ -641,3 +641,5 @@ fn click_right_after_relayout_hits_cross() {
     let all = click_at(&rig, &mut toasts, pos);
     assert_eq!(all.dismissed, vec![(b, ToastDismissReason::CloseButton)]);
 }
+
+mod adopt1;

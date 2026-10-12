@@ -2,6 +2,53 @@
 
 ## Не выпущено
 
+### Заявки VectRE ADOPT-1 (2026-10-13)
+
+- **Правка на месте.** `Toasts::update(id, |t: &mut ToastEdit| ..) -> bool` и
+  `update_in(ctx, ..)` (+ `request_repaint`). `ToastEdit`: `set_text`,
+  `set_kind`, `set_detail`/`clear_detail`, `add_action`/`clear_actions`,
+  `count`, и явный срок: `restart_timer` (полный срок с ближайшего кадра),
+  `extend_timer(secs)`, `set_duration(secs)`, `set_sticky`. Карточка не
+  пересоздаётся: место, порядок, кэш высоты и анимация появления прежние.
+  Срок без явного вызова не трогается. `false` для неизвестного или уже
+  закрываемого id.
+- **Группировка повторов (opt-in).** `Toast::group_key(key)`: повтор с тем же
+  ключом вливается в стоящее (или ждущее) уведомление группы — содержимое
+  берётся из нового, место прежнее, срок заново, внутри карточки «×N»
+  (приглушённым цветом в той же строке; в метку AccessKit тоже).
+  `Toasts::push` возвращает id существующего; `push_outcome -> ToastPush
+  { id, merged, count }` говорит, влилось ли (например, чтобы журналировать
+  только первое). Без ключа поведение прежнее. Через `ToastSender` слияние
+  происходит при разборе канала, возвращённый `send` id объединённого
+  повтора отдельного уведомления не создаёт (события приходят с id
+  стоящего).
+- `ToastLabels::repeat` — шаблон счётчика, `{n}` → число, по умолчанию
+  `×{n}` (поле добавлено; литералов `ToastLabels { .. }` в потребителях нет —
+  использовать `..ToastLabels::ru()`).
+- **Список показанных.** `Toasts::visible(ctx) -> impl Iterator<Item =
+  ToastInfo>`: `id`, `kind`, `text`, `detail`, `action_label`, `actions`,
+  `remaining` (на время последнего кадра, на паузе стоит; `None` — липкое),
+  `count`. Чистое чтение: не рисует, не просит кадров.
+- Перерисовка: срок продлён — ближайший `show` пересчитывает единственный
+  `request_repaint_after` под новый срок; уведомление истекает вовремя без
+  ввода (проверено прыжками по заказанным задержкам).
+- Тесты (`src/tests/adopt1.rs`): `update_edits_in_place_without_moving_or_replaying_entrance`,
+  `update_unknown_or_closing_id_is_false`,
+  `update_changes_tone_detail_and_action_visible_in_listing`,
+  `update_extend_timer_expires_on_time_without_input`,
+  `update_restart_timer_counts_full_duration_from_next_frame`,
+  `update_sticky_to_timed_and_back_keeps_event_driven`, `update_in_requests_repaint`,
+  `group_key_coalesces_repeats_and_counts`, `group_merge_takes_latest_content_and_keeps_slot`,
+  `group_merge_extends_timer_and_expires_on_time_without_input`,
+  `merge_under_hover_keeps_pause_and_resumes`,
+  `without_group_key_repeats_are_separate_and_default_unchanged`,
+  `group_does_not_merge_into_closing_toast`, `queued_toast_merges_too`,
+  `sender_with_group_key_merges_on_drain`,
+  `repeat_label_is_localizable_and_counter_is_in_accesskit_label`, `count_saturates`,
+  `visible_lists_shown_toasts_in_queue_order_with_remaining`,
+  `visible_is_a_pure_read_without_repaint_side_effects`,
+  `visible_remaining_is_frozen_while_paused`, `visible_drops_dismissed_and_expired`.
+
 ### Фокус и цвета на акценте (2026-10-12)
 
 - Крестик закрытия при клавиатурном фокусе рисует рамку 1 px `Inside` ровно по

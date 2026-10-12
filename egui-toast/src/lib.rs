@@ -49,6 +49,20 @@
 //! свёрнуто, процесс стоял), считается паузой: уведомления не истекают
 //! невидимыми. Бэкенд должен выставлять `focused` (eframe делает это сам).
 //!
+//! ## Правка на месте и группировка повторов
+//!
+//! [`Toasts::update`] правит показанное уведомление по [`ToastId`]
+//! (текст, вид, пояснение, кнопки, срок), не двигая его и не проигрывая
+//! появление заново; срок продлевается явно
+//! ([`ToastEdit::extend_timer`], [`ToastEdit::restart_timer`]).
+//! [`Toast::group_key`] делает то же само: повтор с тем же ключом вливается
+//! в стоящее уведомление, внутри карточки растёт «×N»
+//! ([`ToastLabels::repeat`]), срок отсчитывается заново. Таймер при этом
+//! по-прежнему один `request_repaint_after` до ближайшего срока: ближайший
+//! `show` пересчитывает его под новый срок. [`Toasts::visible`] отдаёт
+//! список показанных уведомлений ([`ToastInfo`]) без рисования и без
+//! запроса кадров — для тестов и снимков.
+//!
 //! ## Из другого потока
 //!
 //! [`Toasts::sender`] отдаёт [`ToastSender`] (`Clone + Send`): `send` кладёт
@@ -80,6 +94,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
+use egui::text::{LayoutJob, TextFormat};
 use egui::{
     Align, Align2, Color32, Context, CornerRadius, Frame, Id, Margin, Order, Rect, RichText, Sense,
     Stroke, Ui, UiBuilder, Vec2, pos2, vec2,
@@ -167,6 +182,8 @@ pub struct Toast {
     duration: ToastDuration,
     close_button: bool,
     keep_on_action: bool,
+    /// Ключ группировки ([`Toast::group_key`]).
+    group: Option<u64>,
 }
 
 impl Toast {
@@ -181,6 +198,7 @@ impl Toast {
             duration: ToastDuration::Default,
             close_button: true,
             keep_on_action: false,
+            group: None,
         }
     }
 
@@ -259,6 +277,20 @@ impl Toast {
         self
     }
 
+    /// Ключ группировки (опционально): пока в очереди есть уведомление с
+    /// тем же ключом, новое **не добавляется**, а вливается в него —
+    /// содержимое (вид, текст, пояснение, кнопки) берётся из нового, внутри
+    /// карточки растёт счётчик «×N» ([`ToastLabels::repeat`]), срок
+    /// отсчитывается заново, место в стеке и анимация появления не
+    /// меняются. Без ключа (по умолчанию) каждое `push` — новое
+    /// уведомление. Закрываемое (уже решённое к уходу) уведомление не
+    /// принимает повторов.
+    #[must_use]
+    pub fn group_key(mut self, key: impl std::hash::Hash + std::fmt::Debug) -> Self {
+        self.group = Some(Id::new(key).value());
+        self
+    }
+
     /// Вид.
     #[must_use]
     pub fn kind(&self) -> ToastKind {
@@ -281,6 +313,9 @@ pub struct ToastLabels {
     pub success: String,
     pub warning: String,
     pub error: String,
+    /// Шаблон счётчика повторов ([`Toast::group_key`]); `{n}` заменяется
+    /// числом. По умолчанию `«×{n}»`.
+    pub repeat: String,
 }
 
 impl ToastLabels {
@@ -288,6 +323,7 @@ impl ToastLabels {
     #[must_use]
     pub fn ru() -> Self {
         Self {
+            repeat: "×{n}".into(),
             close: "Закрыть".into(),
             info: "Информация".into(),
             success: "Успех".into(),
@@ -300,12 +336,18 @@ impl ToastLabels {
     #[must_use]
     pub fn en() -> Self {
         Self {
+            repeat: "×{n}".into(),
             close: "Close".into(),
             info: "Information".into(),
             success: "Success".into(),
             warning: "Warning".into(),
             error: "Error".into(),
         }
+    }
+
+    /// Счётчик повторов для `n`.
+    fn repeat_text(&self, n: u32) -> String {
+        self.repeat.replace("{n}", &n.to_string())
     }
 
     fn kind(&self, kind: ToastKind) -> &str {
@@ -337,11 +379,137 @@ pub struct ToastEvents {
     pub dismissed: Vec<(ToastId, ToastDismissReason)>,
 }
 
+/// Снимок видимого уведомления ([`Toasts::visible`]) — для тестов и
+/// снимков приложения.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToastInfo {
+    pub id: ToastId,
+    pub kind: ToastKind,
+    /// Основной текст (без счётчика «×N»).
+    pub text: String,
+    pub detail: Option<String>,
+    /// Подпись первой кнопки действия.
+    pub action_label: Option<String>,
+    /// Все кнопки действий.
+    pub actions: Vec<ToastAction>,
+    /// Сколько осталось до автозакрытия на момент последнего кадра;
+    /// `None` — липкое. Стоит на паузе вместе со сроками стека.
+    pub remaining: Option<Duration>,
+    /// Сколько раз пришла группа ([`Toast::group_key`]); 1 — без повторов.
+    pub count: u32,
+}
+
+/// Итог [`Toasts::push_outcome`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ToastPush {
+    /// Новое уведомление или то, в которое влилось повторное.
+    pub id: ToastId,
+    /// `true` — повтор влился в существующее уведомление группы.
+    pub merged: bool,
+    /// Счётчик группы после вызова (1 — новое).
+    pub count: u32,
+}
+
+/// Правка показанного уведомления «на месте» ([`Toasts::update`]).
+///
+/// Карточка не пересоздаётся: место в стеке, порядок и анимация появления
+/// сохраняются. Срок управляется явно: по умолчанию правка его **не**
+/// трогает; [`Self::restart_timer`] и [`Self::extend_timer`] — продление.
+#[derive(Debug)]
+pub struct ToastEdit<'a> {
+    toast: &'a mut Toast,
+    deadline: &'a mut Option<f64>,
+    count: u32,
+}
+
+impl ToastEdit<'_> {
+    /// Текущий основной текст.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        &self.toast.text
+    }
+
+    /// Текущий вид.
+    #[must_use]
+    pub fn kind(&self) -> ToastKind {
+        self.toast.kind
+    }
+
+    /// Счётчик группы (1 — без повторов).
+    #[must_use]
+    pub fn count(&self) -> u32 {
+        self.count
+    }
+
+    /// Заменить основной текст.
+    pub fn set_text(&mut self, text: impl Into<String>) {
+        self.toast.text = text.into();
+    }
+
+    /// Заменить вид (цвет полосы, метка для скринридера).
+    pub fn set_kind(&mut self, kind: ToastKind) {
+        self.toast.kind = kind;
+    }
+
+    /// Задать пояснение.
+    pub fn set_detail(&mut self, detail: impl Into<String>) {
+        self.toast.detail = Some(detail.into());
+    }
+
+    /// Убрать пояснение.
+    pub fn clear_detail(&mut self) {
+        self.toast.detail = None;
+    }
+
+    /// Добавить кнопку действия (как [`Toast::action`]).
+    pub fn add_action(&mut self, id: u64, label: impl Into<String>) {
+        self.toast.actions.push(ToastAction {
+            id,
+            label: label.into(),
+        });
+    }
+
+    /// Убрать все кнопки действий.
+    pub fn clear_actions(&mut self) {
+        self.toast.actions.clear();
+    }
+
+    /// Начать срок заново: полный срок отсчитывается с ближайшего кадра
+    /// (для липкого — ничего). Кадр нужно разбудить самому
+    /// ([`Toasts::update_in`]).
+    pub fn restart_timer(&mut self) {
+        *self.deadline = None;
+    }
+
+    /// Продлить срок ещё на `secs` секунд (NaN/∞/отрицательное → 0).
+    /// Не показанное ещё или липкое уведомление не меняется: срок
+    /// у него и так полный / отсутствует.
+    pub fn extend_timer(&mut self, secs: f32) {
+        if let Some(d) = self.deadline.as_mut() {
+            *d += f64::from(finite_or(secs, 0.0).max(0.0));
+        }
+    }
+
+    /// Новый срок `secs` секунд, отсчёт заново (как [`Toast::duration`]).
+    pub fn set_duration(&mut self, secs: f32) {
+        self.toast.duration = ToastDuration::Secs(secs);
+        *self.deadline = None;
+    }
+
+    /// Сделать липким: таймер снимается (как [`Toast::sticky`]).
+    pub fn set_sticky(&mut self) {
+        self.toast.duration = ToastDuration::Sticky;
+        *self.deadline = None;
+    }
+}
+
 /// Состояние одного уведомления в очереди.
 #[derive(Debug)]
 struct Entry {
     id: ToastId,
     toast: Toast,
+    /// Сколько раз пришла группа ([`Toast::group_key`]).
+    count: u32,
     /// Момент закрытия (время egui, секунды); `None` — ещё не показано или
     /// липкое.
     deadline: Option<f64>,
@@ -359,6 +527,7 @@ impl Entry {
         Self {
             id,
             toast,
+            count: 1,
             deadline: None,
             hovered: false,
             closing: None,
@@ -542,7 +711,33 @@ impl Toasts {
     /// Забрать из канала ([`Self::sender`]) всё, что туда успели положить.
     fn drain(&mut self) {
         while let Ok((id, toast)) = self.rx.try_recv() {
-            self.items.push(Entry::new(id, toast));
+            self.insert(id, toast);
+        }
+    }
+
+    /// В конец очереди или, при совпавшем [`Toast::group_key`], в
+    /// существующее уведомление группы (срок — заново, место — прежнее).
+    fn insert(&mut self, id: ToastId, toast: Toast) -> ToastPush {
+        if let Some(g) = toast.group
+            && let Some(e) = self
+                .items
+                .iter_mut()
+                .find(|e| e.toast.group == Some(g) && e.closing.is_none())
+        {
+            e.count = e.count.saturating_add(1);
+            e.toast = toast;
+            e.deadline = None;
+            return ToastPush {
+                id: e.id,
+                merged: true,
+                count: e.count,
+            };
+        }
+        self.items.push(Entry::new(id, toast));
+        ToastPush {
+            id,
+            merged: false,
+            count: 1,
         }
     }
 
@@ -550,11 +745,92 @@ impl Toasts {
     /// запрашивается: обычно `push` зовут из обработчика события, после
     /// которого кадр и так будет; иначе — [`Self::push_in`] (в потоке UI)
     /// или [`Self::sender`] (из любого потока).
+    ///
+    /// С [`Toast::group_key`] повтор вливается в уже стоящее уведомление
+    /// группы, и возвращается **его** id.
     pub fn push(&mut self, toast: Toast) -> ToastId {
+        self.push_outcome(toast).id
+    }
+
+    /// [`Self::push`], но с итогом: влилось ли в существующее
+    /// уведомление группы и каков счётчик (например, чтобы писать в журнал
+    /// только первое уведомление группы).
+    pub fn push_outcome(&mut self, toast: Toast) -> ToastPush {
         self.drain();
         let id = ToastId(self.next_id.fetch_add(1, Ordering::Relaxed));
-        self.items.push(Entry::new(id, toast));
-        id
+        self.insert(id, toast)
+    }
+
+    /// Править уведомление «на месте» (текст, вид, пояснение, кнопки,
+    /// срок): карточка остаётся на своём месте и не проигрывает появление
+    /// заново. `false`, если такого нет или оно уже решено к закрытию.
+    /// Кадр сам не запрашивается — [`Self::update_in`] или кадр от события,
+    /// из обработчика которого вы зовёте `update`.
+    ///
+    /// Срок правка не трогает, пока явно не позвать
+    /// [`ToastEdit::restart_timer`] / [`ToastEdit::extend_timer`] /
+    /// [`ToastEdit::set_duration`]; следующий `show` сам пересчитает
+    /// будильник под новый срок.
+    pub fn update(&mut self, id: ToastId, edit: impl FnOnce(&mut ToastEdit<'_>)) -> bool {
+        self.drain();
+        let Some(e) = self
+            .items
+            .iter_mut()
+            .find(|e| e.id == id && e.closing.is_none())
+        else {
+            return false;
+        };
+        let mut handle = ToastEdit {
+            toast: &mut e.toast,
+            deadline: &mut e.deadline,
+            count: e.count,
+        };
+        edit(&mut handle);
+        true
+    }
+
+    /// [`Self::update`] + `ctx.request_repaint()` — для вызова вне кадра
+    /// в потоке UI.
+    pub fn update_in(
+        &mut self,
+        ctx: &Context,
+        id: ToastId,
+        edit: impl FnOnce(&mut ToastEdit<'_>),
+    ) -> bool {
+        let found = self.update(id, edit);
+        if found {
+            ctx.request_repaint();
+        }
+        found
+    }
+
+    /// Показанные сейчас уведомления в порядке очереди — для тестов и
+    /// снимков приложения. Чистое чтение: ничего не рисует, не будит UI и
+    /// не меняет очередь. Видимо то, что нарисовано в последнем кадре
+    /// (ждущие в очереди сверх [`Self::max_visible`], ещё не показанные и
+    /// закрываемые не входят). Остаток срока считается на время последнего
+    /// кадра и стоит на паузе вместе со сроками стека.
+    pub fn visible(&self, ctx: &Context) -> impl Iterator<Item = ToastInfo> + use<'_> {
+        let (time, focused) = ctx.input(|i| (i.time, i.focused));
+        let shown = self.items.len().min(self.max_visible);
+        let paused = !focused || self.items[..shown].iter().any(|e| e.hovered);
+        let last = self.last_seen.unwrap_or(time);
+        let now = if paused { last } else { time.max(last) };
+        self.items[..shown]
+            .iter()
+            .filter(|e| e.height.is_some() && e.closing.is_none())
+            .map(move |e| ToastInfo {
+                id: e.id,
+                kind: e.toast.kind,
+                text: e.toast.text.clone(),
+                detail: e.toast.detail.clone(),
+                action_label: e.toast.actions.first().map(|a| a.label.clone()),
+                actions: e.toast.actions.clone(),
+                remaining: e
+                    .deadline
+                    .map(|d| Duration::from_secs_f64((d - now).max(0.0))),
+                count: e.count,
+            })
     }
 
     /// [`Self::push`] + `ctx.request_repaint()` — для вызова вне кадра в
@@ -850,9 +1126,14 @@ fn card(ui: &mut Ui, e: &Entry, theme: &ToastTheme, cfg: &CardCfg<'_>) -> CardRe
                     egui::accesskit::Live::Polite
                 });
                 // Строка собирается только когда AccessKit включён.
+                let repeat = (e.count > 1).then(|| cfg.labels.repeat_text(e.count));
+                let head = match &repeat {
+                    Some(r) => format!("{} {}", t.text, r),
+                    None => t.text.clone(),
+                };
                 node.set_label(match &t.detail {
-                    Some(d) => format!("{}: {}. {}", cfg.labels.kind(t.kind), t.text, d),
-                    None => format!("{}: {}", cfg.labels.kind(t.kind), t.text),
+                    Some(d) => format!("{}: {}. {}", cfg.labels.kind(t.kind), head, d),
+                    None => format!("{}: {}", cfg.labels.kind(t.kind), head),
                 });
             });
             Frame::new()
@@ -870,14 +1151,31 @@ fn card(ui: &mut Ui, e: &Entry, theme: &ToastTheme, cfg: &CardCfg<'_>) -> CardRe
                     ui.set_width(inner_w);
                     ui.vertical(|ui| {
                         ui.set_max_width(inner_w - close_pad);
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(&t.text)
-                                    .font(theme.text_font.clone())
-                                    .color(theme.text),
-                            )
-                            .wrap(),
-                        );
+                        if e.count > 1 {
+                            // Счётчик повторов — в той же строке, приглушённым
+                            // цветом.
+                            let mut job = LayoutJob::default();
+                            job.append(
+                                &t.text,
+                                0.0,
+                                TextFormat::simple(theme.text_font.clone(), theme.text),
+                            );
+                            job.append(
+                                &cfg.labels.repeat_text(e.count),
+                                6.0,
+                                TextFormat::simple(theme.text_font.clone(), theme.detail),
+                            );
+                            ui.add(egui::Label::new(job).wrap());
+                        } else {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(&t.text)
+                                        .font(theme.text_font.clone())
+                                        .color(theme.text),
+                                )
+                                .wrap(),
+                            );
+                        }
                         if let Some(d) = &t.detail {
                             ui.add(
                                 egui::Label::new(

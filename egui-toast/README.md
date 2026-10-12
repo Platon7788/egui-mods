@@ -44,6 +44,20 @@ if let Some((_toast, OPEN_HEAPS)) = events.action {
   `CloseButton`, `Action`, `Programmatic`. Every event is reported **once**,
   by the `show` call (pass) in which it happened; in an egui multi-pass frame
   the second call returns only new events, so handle events in every call.
+- **Update in place**: `Toasts::update(id, |t| ..)` (or `update_in(ctx, ..)`)
+  edits text, kind, detail and actions of a shown toast without moving it or
+  replaying the entrance. The timer is explicit: `t.restart_timer()`,
+  `t.extend_timer(secs)`, `t.set_duration(secs)`, `t.set_sticky()`; the next
+  `show` re-arms the single `request_repaint_after`, so an extended toast
+  still expires on time with no input.
+- **Grouping (opt-in)**: `Toast::group_key(key)` — a repeat with the same key
+  merges into the queued toast (latest content, same slot, timer restarted)
+  and a `×N` counter appears inside the card (`ToastLabels::repeat`, template
+  `"×{n}"`). `Toasts::push_outcome(toast) -> ToastPush { id, merged, count }`
+  tells whether it merged. Without a key every `push` is a new toast.
+- **Listing for tests**: `Toasts::visible(ctx) -> impl Iterator<Item =
+  ToastInfo>` (`id`, `kind`, `text`, `detail`, `action_label`, `actions`,
+  `remaining`, `count`) — a pure read, no painting, no repaint requests.
 - **Placement**: `Toasts::anchor(Align2)` (default right-bottom), `.margin`,
   `.width`, `.max_visible`. One `Area` per card at `Order::Tooltip`, positioned
   from cached card heights; the gaps between cards are empty, so clicks and
@@ -73,10 +87,12 @@ if let Some((_toast, OPEN_HEAPS)) = events.action {
 
 - `Toasts::new`, `.id_salt`, `.anchor`, `.margin`, `.width`, `.max_visible`,
   `.default_duration`, `.theme`, `.labels`, `.push`, `.push_in`, `.sender`,
+  `.push_outcome`, `.update`, `.update_in`, `.visible(ctx)`,
   `.dismiss`, `.clear`, `.len`, `.is_empty`, `.show(ctx) -> ToastEvents`; for
   tests `.card_id(ToastId)`, `.close_button_id(ToastId)`,
   `.card_rect(ctx, ToastId)`, `.close_button_rect(ctx, ToastId)`.
-- `Toast` (`.close_button(bool)`; `.closable` is a deprecated alias),
+- `ToastEdit`, `ToastInfo`, `ToastPush`.
+- `Toast` (`.close_button(bool)`, `.group_key(key)`; `.closable` is a deprecated alias),
   `ToastKind`, `ToastId`, `ToastDuration`, `ToastAction`, `ToastSender`,
   `ToastDismissReason`, `ToastEvents`, `ToastLabels`, `ToastTheme`,
   `CLOSE_RED`.
