@@ -213,7 +213,7 @@ impl CodeEditor {
     pub fn uppercase_selection(&mut self, hex_only: bool) -> Result<bool, EditError> {
         let [a, b] = self.cursor.sorted_cursors();
         let range = self.char_byte(a.index.into())..self.char_byte(b.index.into());
-        let replacement = casing::convert(&self.text[range.clone()], hex_only);
+        let replacement = casing::convert(&self.text[range.clone()], hex_only).into_owned();
         let start = range.start;
         let changed = self.edit(range, &replacement)?;
         if changed {

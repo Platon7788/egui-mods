@@ -1,6 +1,9 @@
 //! Форматирование локальной HEX-вставки. Удаления и чужие байты не чинятся:
 //! любой существующий whitespace/nonhex остаётся границей токена.
-use egui::text::{CCursor, CharIndex};
+use egui::{
+    TextBuffer,
+    text::{CCursor, CharIndex},
+};
 
 pub(crate) fn insert(text: &mut String, input: &str, cursor: &mut CCursor) -> bool {
     if input.is_empty()
@@ -11,10 +14,7 @@ pub(crate) fn insert(text: &mut String, input: &str, cursor: &mut CCursor) -> bo
     {
         return false;
     }
-    let byte = text
-        .char_indices()
-        .nth(cursor.index.0)
-        .map_or(text.len(), |(b, _)| b);
+    let byte = text.byte_index_from_char_index(cursor.index).0;
     // Встроенный HexLang считает // комментарием; содержимое комментария не форматируем.
     if text[..byte]
         .rsplit('\n')
