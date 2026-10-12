@@ -120,3 +120,84 @@ fn paired_textedit_and_editor() {
         }
     }
 }
+
+fn median_of(mut values: Vec<f64>) -> f64 {
+    median(&mut values)
+}
+
+/// Документ около 1 MB: задержка нажатия клавиши, программной правки и
+/// обращений хоста за кадр. Запуск: `cargo test -p code-editor --release
+/// --test performance -- --ignored --nocapture megabyte`.
+#[test]
+#[ignore = "замер зависит от хоста; запускать в release с --ignored --nocapture"]
+fn megabyte_document_latency() {
+    let source = (0..24_000)
+        .map(|i| format!("let value_{i:05} = {i:05}; // Привет\n"))
+        .collect::<String>();
+    println!("document: {} bytes, 24000 lines", source.len());
+    let mut editor = CodeEditor::new(source);
+    let rig = Rig::new([700.0, 450.0]).warmed_up();
+    let mut id = Id::NULL;
+    let start = Instant::now();
+    rig.frame(vec![], |ui| {
+        id = editor.show(ui, "editor").response.id;
+    });
+    println!("cold first frame: {:.1} ms", ms(start));
+    editor.goto(12_000, 5);
+    rig.ctx().memory_mut(|m| m.request_focus(id));
+    for _ in 0..3 {
+        rig.frame(vec![], |ui| {
+            editor.show(ui, "editor");
+        });
+    }
+    let mut idle = Vec::new();
+    for _ in 0..10 {
+        let start = Instant::now();
+        rig.frame(vec![], |ui| {
+            editor.show(ui, "editor");
+        });
+        idle.push(ms(start));
+    }
+    println!("idle frame median: {:.2} ms", median_of(idle));
+    let builds = editor.highlight_builds();
+    let mut keys = Vec::new();
+    for _ in 0..30 {
+        let start = Instant::now();
+        rig.frame(vec![Event::Text("x".into())], |ui| {
+            editor.show(ui, "editor");
+        });
+        keys.push(ms(start));
+    }
+    println!(
+        "keystroke frame median: {:.2} ms (max {:.2}), highlight builds: {}",
+        median_of(keys.clone()),
+        keys.iter().copied().fold(0.0, f64::max),
+        editor.highlight_builds() - builds
+    );
+    let mut programmatic = Vec::new();
+    for i in 0..30 {
+        let start = Instant::now();
+        let at = editor.text().len() / 2;
+        editor
+            .edit(at..at, if i % 2 == 0 { "y" } else { "z" })
+            .unwrap();
+        rig.frame(vec![], |ui| {
+            editor.show(ui, "editor");
+        });
+        programmatic.push(ms(start));
+    }
+    println!(
+        "programmatic edit+frame median: {:.2} ms",
+        median_of(programmatic)
+    );
+    editor.goto(23_000, 0);
+    let start = Instant::now();
+    for _ in 0..200 {
+        black_box(editor.selected_text());
+        black_box(editor.cursor());
+    }
+    println!(
+        "selected_text+cursor (cursor near the end): {:.3} ms/call",
+        ms(start) / 200.0
+    );
+}
