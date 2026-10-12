@@ -838,11 +838,18 @@ impl TreeState {
         let external = self
             .sort
             .is_some_and(|(c, _)| cols.get(c).is_some_and(|d| d.sort_external));
+        // Данные узлов читают только фильтр и сортировка: без них правка
+        // данных не меняет плоский вид и не должна его пересобирать.
+        let data_version = if self.filter.is_empty() && (external || self.sort.is_none()) {
+            0
+        } else {
+            arena.data_version()
+        };
         let fresh = !self.flat.taken
             && self.flat.key.as_ref().is_some_and(|k| {
                 k.arena == arena.instance_id()
                     && k.version == arena.version()
-                    && k.data_version == arena.data_version()
+                    && k.data_version == data_version
                     && k.filter.as_str() == self.filter.as_ref()
                     && same_mask(k.mask.as_ref(), self.node_mask.as_ref())
                     && k.sort == self.sort
@@ -875,7 +882,7 @@ impl TreeState {
         self.flat.key = Some(FlatKey {
             arena: arena.instance_id(),
             version: arena.version(),
-            data_version: arena.data_version(),
+            data_version: data_version,
             filter: self.filter.to_string(),
             mask: self.node_mask.clone(),
             sort: self.sort,
@@ -1132,4 +1139,60 @@ fn push_siblings<C: ?Sized, T: TreeNodeCtx<C>>(
         }
     }
     current()
+}
+
+#[cfg(test)]
+mod audit_tests {
+    use super::*;
+    use crate::arena::{TreeArena, TreeNode};
+
+    struct Item(u32);
+    impl TreeNode for Item {
+        fn cell(&self, _col: usize, out: &mut String) {
+            out.clear();
+            out.push_str(&self.0.to_string());
+        }
+        fn compare(&self, other: &Self, _col: usize) -> Ordering {
+            self.0.cmp(&other.0)
+        }
+        fn matches(&self, _needle: &str) -> bool {
+            self.0 % 2 == 0
+        }
+    }
+
+    fn setup() -> (TreeArena<Item>, Vec<NodeId>, Vec<ColumnDef>) {
+        let mut arena = TreeArena::new();
+        let ids = (0..50).map(|i| arena.add_root(Item(i))).collect();
+        (arena, ids, vec![ColumnDef::new("n")])
+    }
+
+    #[test]
+    fn data_edit_rebuilds_the_flat_view_only_when_sort_or_filter_reads_data() {
+        // P2: data_version входил в ключ всегда, и правка одной ячейки
+        // пересобирала весь плоский вид.
+        let (mut arena, ids, cols) = setup();
+        let mut st = TreeState::new();
+        st.ensure_flat(&arena, &(), &cols);
+        let g = st.flat.generation;
+        arena.update_data(ids[3], |d| d.0 = 99);
+        arena.invalidate_data();
+        st.ensure_flat(&arena, &(), &cols);
+        assert_eq!(st.flat.generation, g, "без sort/filter данные не читаются");
+        st.sort = Some((0, true));
+        st.ensure_flat(&arena, &(), &cols);
+        let g = st.flat.generation;
+        assert!(g > 0);
+        arena.update_data(ids[3], |d| d.0 = 100);
+        st.ensure_flat(&arena, &(), &cols);
+        assert_eq!(st.flat.generation, g + 1, "под сортировкой — пересборка");
+        assert_eq!(st.flat.rows.last().map(|r| r.node), Some(ids[3]));
+        st.sort = None;
+        st.filter = Arc::from("x");
+        st.ensure_flat(&arena, &(), &cols);
+        let g = st.flat.generation;
+        arena.update_data(ids[4], |d| d.0 = 1);
+        st.ensure_flat(&arena, &(), &cols);
+        assert_eq!(st.flat.generation, g + 1, "под фильтром — пересборка");
+        assert!(!st.flat.rows.iter().any(|r| r.node == ids[4]));
+    }
 }
