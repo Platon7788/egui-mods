@@ -482,69 +482,133 @@ fn handle_keyboard<N>(
         && !state.selection.is_empty()
         && egui_mods_core::input::take_copy_request(ui)
     {
-        if state.selection.len() > cfg.copy_limits.max_nodes {
-            events.copy_rejected = Some(crate::events::CopyRejection::NodeLimit);
-            return geometry_changed;
-        }
-        // Полный размер известен из immutable Graph; никаких промежуточных
-        // String/formatter callbacks до отказа. Учитываем все разделители.
-        let mut bytes = 0_usize;
-        let mut count = 0_usize;
-        for nid in &state.selection {
-            let Some(node) = graph.node(*nid) else {
-                continue;
-            };
-            let subtitle = node
-                .subtitle
-                .as_ref()
-                .map_or(0, |s| s.len().saturating_add(4));
-            let parts = [
-                node.title.len(),
-                subtitle,
-                node.body.text().len(),
-                node.body.line_count().saturating_sub(1),
-                2,
-                usize::from(count > 0),
-            ];
-            let size = parts
-                .into_iter()
-                .try_fold(bytes, |n, part| n.checked_add(part));
-            let Some(size) = size.filter(|n| *n <= cfg.copy_limits.max_bytes) else {
-                events.copy_rejected = Some(crate::events::CopyRejection::ByteLimit);
-                return geometry_changed;
-            };
-            bytes = size;
-            count += 1;
-        }
-        let out = &mut state.scratch.copy;
-        out.clear();
-        out.reserve(bytes);
-        let order = &state.layout.result.order;
-        for &slot in order {
-            let Some(nid) = graph.node_id_of_slot(slot) else {
-                continue;
-            };
-            if !state.selection.contains(&nid) {
-                continue;
-            }
-            let Some(node) = graph.node(nid) else {
-                continue;
-            };
-            if !out.is_empty() {
-                out.push('\n');
-            }
-            out.push_str(&node.title);
-            if let Some(s) = &node.subtitle {
-                out.push_str("  ; ");
-                out.push_str(s);
-            }
-            out.push('\n');
-            node.body.plain_text(out);
-            out.push('\n');
-        }
-        ui.ctx().copy_text(out.clone());
+        copy_to_clipboard(ui, graph, cfg, state, events);
     }
     geometry_changed
+}
+
+/// Записать выделенные узлы в буфер обмена (Ctrl+C и
+/// [`GraphState::request_copy`]); отказ — `events.copy_rejected`, буфер и
+/// выделение не трогаются.
+pub(crate) fn copy_to_clipboard<N>(
+    ui: &Ui,
+    graph: &Graph<N>,
+    cfg: &GraphConfig,
+    state: &mut GraphState,
+    events: &mut GraphEvents,
+) {
+    let mut out = std::mem::take(&mut state.scratch.copy);
+    match build_copy_text(graph, state, cfg, &mut out) {
+        // Пустую строку в буфер не пишем: она затёрла бы чужое содержимое
+        // ничем (выделены только удалённые из графа узлы).
+        Ok(()) if out.is_empty() => {}
+        Ok(()) => ui.ctx().copy_text(out.clone()),
+        Err(r) => events.copy_rejected = Some(r),
+    }
+    state.scratch.copy = out;
+}
+
+/// Текст выделенных узлов в порядке раскладки (заголовок, `  ; подзаголовок`,
+/// строки тела) под бюджетом [`GraphConfig::copy_limits`] — тот самый путь,
+/// что у Ctrl+C. Ничего не усекает: превышение бюджета — отказ без текста.
+/// Пустое выделение — пустой текст.
+///
+/// Порядок — по раскладке последнего кадра виджета; выделенные узлы, которых в
+/// ней нет (до первого кадра, добавлены после него), идут следом в порядке
+/// `NodeId`. Поэтому непустое выделение живых узлов даёт непустой текст, а
+/// `Ok("")` однозначно значит «копировать нечего».
+pub fn copy_text<N>(
+    graph: &Graph<N>,
+    state: &GraphState,
+    cfg: &GraphConfig,
+) -> Result<String, crate::events::CopyRejection> {
+    let mut out = String::new();
+    build_copy_text(graph, state, cfg, &mut out)?;
+    Ok(out)
+}
+
+fn build_copy_text<N>(
+    graph: &Graph<N>,
+    state: &GraphState,
+    cfg: &GraphConfig,
+    out: &mut String,
+) -> Result<(), crate::events::CopyRejection> {
+    use crate::events::CopyRejection;
+    out.clear();
+    if state.selection.is_empty() {
+        return Ok(());
+    }
+    if state.selection.len() > cfg.copy_limits.max_nodes {
+        return Err(CopyRejection::NodeLimit);
+    }
+    // Полный размер известен из immutable Graph; никаких промежуточных
+    // String/formatter callbacks до отказа. Учитываем все разделители.
+    let mut bytes = 0_usize;
+    let mut count = 0_usize;
+    for nid in &state.selection {
+        let Some(node) = graph.node(*nid) else {
+            continue;
+        };
+        let subtitle = node
+            .subtitle
+            .as_ref()
+            .map_or(0, |s| s.len().saturating_add(4));
+        let parts = [
+            node.title.len(),
+            subtitle,
+            node.body.text().len(),
+            node.body.line_count().saturating_sub(1),
+            2,
+            usize::from(count > 0),
+        ];
+        let size = parts
+            .into_iter()
+            .try_fold(bytes, |n, part| n.checked_add(part));
+        let Some(size) = size.filter(|n| *n <= cfg.copy_limits.max_bytes) else {
+            return Err(CopyRejection::ByteLimit);
+        };
+        bytes = size;
+        count += 1;
+    }
+    out.reserve(bytes);
+    // Сначала порядок раскладки, затем не вошедшие в неё (стабильно по id).
+    let mut seen: Vec<crate::ids::NodeId> = Vec::new();
+    let mut seq: Vec<crate::ids::NodeId> = Vec::with_capacity(state.selection.len());
+    for &slot in &state.layout.result.order {
+        if let Some(nid) = graph.node_id_of_slot(slot)
+            && state.selection.contains(&nid)
+        {
+            seq.push(nid);
+        }
+    }
+    if seq.len() < state.selection.len() {
+        seen.extend_from_slice(&seq);
+        seen.sort_unstable();
+        seq.extend(
+            state
+                .selection
+                .iter()
+                .copied()
+                .filter(|n| seen.binary_search(n).is_err()),
+        );
+    }
+    for nid in seq {
+        let Some(node) = graph.node(nid) else {
+            continue;
+        };
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&node.title);
+        if let Some(s) = &node.subtitle {
+            out.push_str("  ; ");
+            out.push_str(s);
+        }
+        out.push('\n');
+        node.body.plain_text(out);
+        out.push('\n');
+    }
+    Ok(())
 }
 
 /// Подсказка `GraphView::hint` при задержке курсора.

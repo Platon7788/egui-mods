@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 
 use egui::{Id, RichText, Ui};
 
-use crate::config::{Endian, HexConfig};
+use crate::config::{Endian, HexConfig, HexLabels, fill};
 use crate::events::InspectorEvents;
 use crate::source::HexSource;
 use crate::state::HexState;
@@ -238,6 +238,7 @@ pub fn format_float(v: f64) -> String {
 fn value_row(
     ui: &mut Ui,
     theme: &HexTheme,
+    texts: &HexLabels,
     label: &str,
     value: &str,
     events: &mut InspectorEvents,
@@ -250,7 +251,7 @@ fn value_row(
                 .sense(egui::Sense::click()),
         )
         .on_hover_text(value)
-        .on_hover_text("Клик — копировать");
+        .on_hover_text(texts.inspector_click_copy.as_str());
     if r.clicked() {
         ui.ctx().copy_text(value.to_owned());
         events.copied = true;
@@ -295,11 +296,12 @@ fn inspector_body(
     state: &mut HexState,
     view: &dyn HexView,
 ) -> InspectorEvents {
+    let tx = &cfg.texts;
     let mut events = InspectorEvents::default();
     let len = source.len();
     let base = source.base();
     if len == 0 {
-        ui.label(RichText::new("Источник пуст").color(theme.fg_dim));
+        ui.label(RichText::new(tx.inspector_empty.as_str()).color(theme.fg_dim));
         return events;
     }
     let off = state.cursor.min(len - 1);
@@ -364,64 +366,64 @@ fn inspector_body(
                     "{}  {}  0x{:02X}  0b{:08b}",
                     b[0], b[0] as i8, b[0], b[0]
                 );
-                value_row(ui, theme, "u8 / i8", &s, ev);
+                value_row(ui, theme, tx, "u8 / i8", &s, ev);
                 s.clear();
             } else {
-                value_row(ui, theme, "u8 / i8", &dash, ev);
+                value_row(ui, theme, tx, "u8 / i8", &dash, ev);
             }
             if avail >= 2 {
                 let v = u16_at(b, e);
                 let _ = write!(s, "{v}  {}  0x{v:04X}", v as i16);
-                value_row(ui, theme, "u16 / i16", &s, ev);
+                value_row(ui, theme, tx, "u16 / i16", &s, ev);
                 s.clear();
             } else {
-                value_row(ui, theme, "u16 / i16", &dash, ev);
+                value_row(ui, theme, tx, "u16 / i16", &dash, ev);
             }
             if avail >= 2 {
                 let bits = u16_at(b, e);
                 s.push_str(&format_float(f64::from(values::f16_to_f32(bits))));
-                value_row(ui, theme, "f16", &s, ev);
+                value_row(ui, theme, tx, "f16", &s, ev);
                 s.clear();
                 s.push_str(&format_float(f64::from(values::bf16_to_f32(bits))));
-                value_row(ui, theme, "bf16", &s, ev);
+                value_row(ui, theme, tx, "bf16", &s, ev);
                 s.clear();
             }
             if avail >= 3 {
                 let v = values::uint(&b[..3], e);
                 let _ = write!(s, "{v}  {}  0x{v:06X}", values::sint(&b[..3], e));
-                value_row(ui, theme, "u24 / i24", &s, ev);
+                value_row(ui, theme, tx, "u24 / i24", &s, ev);
                 s.clear();
             }
             if avail >= 4 {
                 let v = u32_at(b, e);
                 let _ = write!(s, "{v}  {}  0x{v:08X}", v as i32);
-                value_row(ui, theme, "u32 / i32", &s, ev);
+                value_row(ui, theme, tx, "u32 / i32", &s, ev);
                 s.clear();
                 s.push_str(&format_float(f64::from(f32_at(b, e))));
-                value_row(ui, theme, "f32", &s, ev);
+                value_row(ui, theme, tx, "f32", &s, ev);
                 s.clear();
             } else {
-                value_row(ui, theme, "u32 / i32", &dash, ev);
-                value_row(ui, theme, "f32", &dash, ev);
+                value_row(ui, theme, tx, "u32 / i32", &dash, ev);
+                value_row(ui, theme, tx, "f32", &dash, ev);
             }
             if avail >= 8 {
                 let v = u64_at(b, e);
                 let _ = write!(s, "{v}  {}  0x{v:016X}", v as i64);
-                value_row(ui, theme, "u64 / i64", &s, ev);
+                value_row(ui, theme, tx, "u64 / i64", &s, ev);
                 s.clear();
                 s.push_str(&format_float(f64_at(b, e)));
-                value_row(ui, theme, "f64", &s, ev);
+                value_row(ui, theme, tx, "f64", &s, ev);
                 s.clear();
             } else {
-                value_row(ui, theme, "u64 / i64", &dash, ev);
-                value_row(ui, theme, "f64", &dash, ev);
+                value_row(ui, theme, tx, "u64 / i64", &dash, ev);
+                value_row(ui, theme, tx, "f64", &dash, ev);
             }
             if avail >= 16 {
                 let mut w = [0u8; 16];
                 w.copy_from_slice(&b[..16]);
                 let v = values::u128_of(&w, e);
                 let _ = write!(s, "{v}  {}", v as i128);
-                value_row(ui, theme, "u128 / i128", &s, ev);
+                value_row(ui, theme, tx, "u128 / i128", &s, ev);
                 s.clear();
             }
             // Символы.
@@ -446,7 +448,7 @@ fn inspector_body(
                         let _ = write!(s, "   UTF-16 '{ch}'");
                     }
                 }
-                value_row(ui, theme, "символ", &s, ev);
+                value_row(ui, theme, tx, tx.inspector_char.as_str(), &s, ev);
                 s.clear();
             }
             // Указатель.
@@ -458,7 +460,11 @@ fn inspector_body(
                     let _ = write!(s, "  {name}");
                 }
                 let inside = v >= base && v < base.wrapping_add(len);
-                ui.label(RichText::new("указатель").monospace().color(theme.fg_dim));
+                ui.label(
+                    RichText::new(tx.inspector_pointer.as_str())
+                        .monospace()
+                        .color(theme.fg_dim),
+                );
                 ui.horizontal(|ui| {
                     let r = ui.add(
                         egui::Label::new(RichText::new(&s).monospace().color(if inside {
@@ -473,7 +479,12 @@ fn inspector_body(
                         ui.ctx().copy_text(s.clone());
                         ev.copied = true;
                     }
-                    if inside && ui.small_button("→").on_hover_text("Перейти").clicked() {
+                    if inside
+                        && ui
+                            .small_button("→")
+                            .on_hover_text(tx.inspector_follow.as_str())
+                            .clicked()
+                    {
                         ev.follow = Some(v);
                     }
                 });
@@ -485,52 +496,58 @@ fn inspector_body(
                     // Срез образа (одна секция) — база всего образа от хука.
                     let image_base = view.rva_base().unwrap_or(base);
                     let _ = write!(s, "0x{:X}", image_base.wrapping_add(u64::from(rva)));
-                    value_row(ui, theme, "RVA → VA", &s, ev);
+                    value_row(ui, theme, tx, "RVA → VA", &s, ev);
                     s.clear();
                 }
             } else {
-                value_row(ui, theme, "указатель", &dash, ev);
+                value_row(ui, theme, tx, tx.inspector_pointer.as_str(), &dash, ev);
             }
             // Время.
             if avail >= 4 {
                 let t = format_unix(i64::from(u32_at(b, e))).unwrap_or_else(|| dash.clone());
-                value_row(ui, theme, "unix32", &t, ev);
+                value_row(ui, theme, tx, "unix32", &t, ev);
                 let t = values::format_dos_datetime(u32_at(b, e)).unwrap_or_else(|| dash.clone());
-                value_row(ui, theme, "DOS дата/время", &t, ev);
+                value_row(ui, theme, tx, tx.inspector_dos_datetime.as_str(), &t, ev);
             }
             if avail >= 8 {
                 // Явный `i64::from_le_bytes`: `u64 as i64` теряет знак
                 // и большие валидные даты (unix64 стандартно подписанный)
                 // становились «вне диапазона».
                 let t = format_unix(i64_at(b, e)).unwrap_or_else(|| dash.clone());
-                value_row(ui, theme, "unix64", &t, ev);
+                value_row(ui, theme, tx, "unix64", &t, ev);
                 let t = format_filetime(u64_at(b, e)).unwrap_or_else(|| dash.clone());
-                value_row(ui, theme, "FILETIME", &t, ev);
+                value_row(ui, theme, tx, "FILETIME", &t, ev);
             }
             // GUID.
             if avail >= 16 {
                 let mut g = [0u8; 16];
                 g.copy_from_slice(&b[..16]);
                 let t = format_guid(&g);
-                value_row(ui, theme, "GUID", &t, ev);
+                value_row(ui, theme, tx, "GUID", &t, ev);
             }
             // LEB128.
             if avail >= 1 {
                 match uleb128(&b[..avail]) {
                     Some((v, n)) => {
-                        let _ = write!(s, "{v}  ({n} байт)");
+                        s.push_str(&fill(
+                            &tx.inspector_leb,
+                            &[("v", &v.to_string()), ("n", &n.to_string())],
+                        ));
                     }
                     None => s.push('—'),
                 }
-                value_row(ui, theme, "ULEB128", &s, ev);
+                value_row(ui, theme, tx, "ULEB128", &s, ev);
                 s.clear();
                 match sleb128(&b[..avail]) {
                     Some((v, n)) => {
-                        let _ = write!(s, "{v}  ({n} байт)");
+                        s.push_str(&fill(
+                            &tx.inspector_leb,
+                            &[("v", &v.to_string()), ("n", &n.to_string())],
+                        ));
                     }
                     None => s.push('—'),
                 }
-                value_row(ui, theme, "SLEB128", &s, ev);
+                value_row(ui, theme, tx, "SLEB128", &s, ev);
                 s.clear();
             }
         });
@@ -542,11 +559,13 @@ fn inspector_body(
             ui.separator();
             let sm = summary(state, source, lo, hi);
             ui.label(
-                RichText::new(format!(
-                    "Выделение 0x{:X}..0x{:X}  ({} байт)",
-                    base.wrapping_add(lo),
-                    base.wrapping_add(hi),
-                    hi - lo
+                RichText::new(fill(
+                    &tx.inspector_selection,
+                    &[
+                        ("lo", &format!("{:X}", base.wrapping_add(lo))),
+                        ("hi", &format!("{:X}", base.wrapping_add(hi))),
+                        ("n", &(hi - lo).to_string()),
+                    ],
                 ))
                 .monospace()
                 .color(theme.fg),
@@ -557,19 +576,16 @@ fn inspector_body(
                 .show(ui, |ui| {
                     let ev = &mut events;
                     let t = format!("{}  0x{:X}", sm.sum, sm.sum);
-                    value_row(ui, theme, "сумма", &t, ev);
+                    value_row(ui, theme, tx, tx.inspector_sum.as_str(), &t, ev);
                     let t = sm.crc.map_or(dash.clone(), |c| format!("0x{c:08X}"));
-                    value_row(ui, theme, "CRC-32", &t, ev);
-                    let t = sm
-                        .entropy
-                        .map_or(dash.clone(), |e| format!("{e:.3} бит/байт"));
-                    value_row(ui, theme, "энтропия", &t, ev);
+                    value_row(ui, theme, tx, "CRC-32", &t, ev);
+                    let t = sm.entropy.map_or(dash.clone(), |e| {
+                        fill(&tx.inspector_entropy_value, &[("v", &format!("{e:.3}"))])
+                    });
+                    value_row(ui, theme, tx, tx.inspector_entropy.as_str(), &t, ev);
                 });
             if hi - lo > SUMMARY_CAP {
-                ui.label(
-                    RichText::new("CRC/энтропия — только для выделений до 1 МиБ")
-                        .color(theme.fg_dim),
-                );
+                ui.label(RichText::new(tx.inspector_summary_cap.as_str()).color(theme.fg_dim));
             }
         }
     }

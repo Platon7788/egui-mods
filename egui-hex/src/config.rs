@@ -282,6 +282,13 @@ impl CopyFormat {
             Self::HexDump => "Hex-дамп",
         }
     }
+
+    /// Подпись из набора текстов ([`HexLabels::copy_format`]); [`Self::label`]
+    /// остаётся русским для совместимости.
+    #[must_use]
+    pub fn label_in(self, labels: &HexLabels) -> &str {
+        labels.copy_format(self)
+    }
 }
 
 /// Автодетект на видимом окне.
@@ -414,6 +421,484 @@ impl ColumnLabels {
     }
 }
 
+/// Тексты интерфейса виджета: заголовки окон, подписи, ошибки, подсказки.
+/// Умолчание — русский ([`HexLabels::russian`]); [`HexLabels::english`] —
+/// английский; любое поле можно заменить своим (язык интерфейса хоста).
+///
+/// Поля со `{…}` — шаблоны: виджет подставляет значения вместо
+/// `{addr}`, `{base}`, `{lo}`, `{hi}`, `{n}`, `{offset}`, `{orig}`,
+/// `{value}`, `{name}`, `{len}`, `{cursor}`, `{add}`, `{slot}`, `{kind}`,
+/// `{label}`, `{start}`, `{end}` (см. описание поля). Ошибки перехода
+/// ([`crate::eval_goto_in`]), разбора образца ([`crate::PatternError::message`]),
+/// заливки ([`crate::FillError::message`]) и подписи инспектора тоже здесь.
+///
+/// Структура `#[non_exhaustive]`: новые подписи добавляются без слома
+/// потребителей, но литерал `HexLabels { .. }` и `..Default::default()` вне
+/// крейта не собрать — берите `russian()`/`english()` и меняйте поля.
+#[derive(Clone, PartialEq, Eq, Debug)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
+#[non_exhaustive]
+pub struct HexLabels {
+    // ── Форматы копирования ──────────────────────────────────────────
+    pub copy_hex_spaced: SmolStr,
+    pub copy_hex_compact: SmolStr,
+    pub copy_c_array: SmolStr,
+    pub copy_rust_array: SmolStr,
+    pub copy_python_bytes: SmolStr,
+    pub copy_base64: SmolStr,
+    pub copy_text: SmolStr,
+    pub copy_hex_dump: SmolStr,
+    // ── Заголовки окон ───────────────────────────────────────────────
+    pub goto_title: SmolStr,
+    pub search_title: SmolStr,
+    pub copy_as_title: SmolStr,
+    pub bookmarks_title: SmolStr,
+    /// Подпись крестика для скринридера.
+    pub close: SmolStr,
+    /// Подсказка крестика.
+    pub close_hover: SmolStr,
+    // ── Переход ──────────────────────────────────────────────────────
+    pub goto_help: SmolStr,
+    /// `{addr}` — шестнадцатеричный адрес без `0x`.
+    pub goto_out_of_range: SmolStr,
+    /// `{addr}`, `{base}` — шестнадцатеричные, без `0x`.
+    pub goto_below_base: SmolStr,
+    // ── Поиск ────────────────────────────────────────────────────────
+    pub search_mode_text: SmolStr,
+    pub search_mode_int: SmolStr,
+    pub search_ignore_case: SmolStr,
+    /// `{n}` — ширина целого в байтах.
+    pub search_width: SmolStr,
+    pub search_hint_text: SmolStr,
+    pub search_hint_int: SmolStr,
+    pub search_in_selection: SmolStr,
+    /// `{lo}`, `{hi}` — шестнадцатеричные, без `0x`.
+    pub search_in_selection_range: SmolStr,
+    pub search_backward: SmolStr,
+    pub search_run: SmolStr,
+    pub search_prev: SmolStr,
+    pub search_next: SmolStr,
+    pub search_reset: SmolStr,
+    /// `{n}` — число сохранённых совпадений.
+    pub search_saved: SmolStr,
+    pub search_stale: SmolStr,
+    pub search_help: SmolStr,
+    // ── Закладки ─────────────────────────────────────────────────────
+    /// `{add}` — сочетание «добавить закладку», `{slot}` — сочетание
+    /// слотов (по клавиатурной раскладке виджета).
+    pub bookmarks_empty: SmolStr,
+    pub bookmarks_help: SmolStr,
+    // ── Подсказка при наведении ──────────────────────────────────────
+    /// `{offset}` — шестнадцатеричное смещение без `0x`.
+    pub tip_offset: SmolStr,
+    pub tip_unavailable: SmolStr,
+    /// `{orig}` — оригинальный байт, две hex-цифры.
+    pub tip_patch: SmolStr,
+    /// `{n}` — длина в байтах.
+    pub tip_ascii_string: SmolStr,
+    /// `{n}` — число символов.
+    pub tip_utf16_string: SmolStr,
+    /// `{value}` — шестнадцатеричное значение, `{name}` — имя (с отступом
+    /// или пусто).
+    pub tip_pointer: SmolStr,
+    /// `{kind}`, `{label}`, `{start}`, `{end}` — вид, имя, границы региона.
+    pub tip_region: SmolStr,
+    // ── Категории байтов и виды регионов ─────────────────────────────
+    pub cat_zero: SmolStr,
+    pub cat_control: SmolStr,
+    pub cat_printable: SmolStr,
+    pub cat_high: SmolStr,
+    pub cat_ff: SmolStr,
+    pub kind_section: SmolStr,
+    pub kind_function: SmolStr,
+    pub kind_string: SmolStr,
+    pub kind_struct: SmolStr,
+    pub kind_field: SmolStr,
+    pub kind_import: SmolStr,
+    pub kind_export: SmolStr,
+    pub kind_data: SmolStr,
+    pub kind_custom: SmolStr,
+    // ── Прочее ───────────────────────────────────────────────────────
+    /// Строка-разделитель режима `collapse_holes`: `{n}` — размер пропуска
+    /// в байтах (десятичный, с единицами), `{lo}`, `{hi}` — границы
+    /// пропуска, шестнадцатеричные без `0x`, `{size}` — размер в hex.
+    pub gap_row: SmolStr,
+    /// Описание виджета для скринридера: `{len}` — байт, `{cursor}` —
+    /// адрес курсора hex без `0x`.
+    pub a11y_summary: SmolStr,
+    pub a11y_editing: SmolStr,
+    // ── Ошибки перехода (`eval_goto_in`) ─────────────────────────────
+    pub goto_err_empty: SmolStr,
+    pub goto_err_no_number_after_sign: SmolStr,
+    /// `{tok}` — лишний токен.
+    pub goto_err_extra: SmolStr,
+    pub goto_err_negative: SmolStr,
+    pub goto_err_overflow64: SmolStr,
+    pub goto_err_expr_overflow: SmolStr,
+    pub goto_err_truncated: SmolStr,
+    pub goto_err_no_close: SmolStr,
+    /// `{tok}` — токен на месте числа.
+    pub goto_err_expected_number: SmolStr,
+    /// `{name}` — переменная (`$start`/`$end`).
+    pub goto_err_no_selection: SmolStr,
+    /// `{name}` — переменная.
+    pub goto_err_unknown_var: SmolStr,
+    /// `{name}` — слово.
+    pub goto_err_unknown_name: SmolStr,
+    // ── Ошибки образца поиска (`PatternError::message`) ──────────────
+    pub pat_err_len_mismatch: SmolStr,
+    /// `{max}` — предел в байтах.
+    pub pat_err_too_large: SmolStr,
+    pub pat_err_odd_hex: SmolStr,
+    /// `{c}` — символ.
+    pub pat_err_not_hex: SmolStr,
+    pub pat_err_empty: SmolStr,
+    pub pat_err_only_masks: SmolStr,
+    pub pat_err_empty_text: SmolStr,
+    /// `{c}` — символ, `{enc}` — кодировка.
+    pub pat_err_unrepresentable: SmolStr,
+    /// `{width}` — ширина.
+    pub pat_err_width: SmolStr,
+    /// `{value}`, `{n}` — значение и ширина в байтах.
+    pub pat_err_value_range: SmolStr,
+    // ── Ошибки заливки (`FillError::message`) ────────────────────────
+    pub fill_err_empty: SmolStr,
+    pub fill_err_out_of_source: SmolStr,
+    /// `{len}`, `{limit}` — байт.
+    pub fill_err_too_large: SmolStr,
+    // ── Копирование ──────────────────────────────────────────────────
+    /// Отказ: в выделении есть дырки, а формат не умеет «неизвестный байт».
+    pub copy_err_holes: SmolStr,
+    // ── Инспектор (`hex_inspector`) ──────────────────────────────────
+    pub inspector_empty: SmolStr,
+    pub inspector_click_copy: SmolStr,
+    pub inspector_char: SmolStr,
+    pub inspector_pointer: SmolStr,
+    pub inspector_follow: SmolStr,
+    pub inspector_dos_datetime: SmolStr,
+    /// `{v}` — значение, `{n}` — длина кодировки в байтах.
+    pub inspector_leb: SmolStr,
+    /// `{lo}`, `{hi}` — адреса hex без `0x`, `{n}` — байт.
+    pub inspector_selection: SmolStr,
+    pub inspector_sum: SmolStr,
+    pub inspector_entropy: SmolStr,
+    /// `{v}` — энтропия.
+    pub inspector_entropy_value: SmolStr,
+    pub inspector_summary_cap: SmolStr,
+    /// Поколение подписей: наборы `russian()`/`english()` различаются им,
+    /// а потребитель, меняющий поля **на месте**, увеличивает его сам —
+    /// по нему виджет сбрасывает кэш подсказки при наведении.
+    pub revision: u64,
+}
+
+impl Default for HexLabels {
+    fn default() -> Self {
+        Self::russian()
+    }
+}
+
+impl HexLabels {
+    fn build(ru: bool) -> Self {
+        let t = |r: &str, e: &str| SmolStr::new(if ru { r } else { e });
+        Self {
+            copy_hex_spaced: t("Hex через пробел", "Hex, spaced"),
+            copy_hex_compact: t("Hex слитно", "Hex, compact"),
+            copy_c_array: t("Массив C", "C array"),
+            copy_rust_array: t("Массив Rust", "Rust array"),
+            copy_python_bytes: t("Python bytes", "Python bytes"),
+            copy_base64: t("Base64", "Base64"),
+            copy_text: t("Текст", "Text"),
+            copy_hex_dump: t("Hex-дамп", "Hex dump"),
+            goto_title: t("Перейти к адресу", "Go to address"),
+            search_title: t("Поиск", "Search"),
+            copy_as_title: t("Копировать как", "Copy as"),
+            bookmarks_title: t("Закладки", "Bookmarks"),
+            close: t("Закрыть", "Close"),
+            close_hover: t("Закрыть (Esc)", "Close (Esc)"),
+            goto_help: t(
+                "Enter — перейти, Esc — закрыть. Числа — hex, `#123` — десятичное; \
+                 `+ - *`, скобки, `$` — курсор, `$start`/`$end` — выделение.",
+                "Enter to go, Esc to close. Numbers are hex, `#123` is decimal; \
+                 `+ - *`, parentheses, `$` is the cursor, `$start`/`$end` the selection.",
+            ),
+            goto_out_of_range: t(
+                "адрес 0x{addr} вне источника",
+                "address 0x{addr} is outside the source",
+            ),
+            goto_below_base: t(
+                "адрес 0x{addr} ниже базы 0x{base}",
+                "address 0x{addr} is below the base 0x{base}",
+            ),
+            search_mode_text: t("Текст", "Text"),
+            search_mode_int: t("Целое", "Integer"),
+            search_ignore_case: t("без регистра", "ignore case"),
+            search_width: t("{n} байт", "{n} bytes"),
+            search_hint_text: t("строка", "string"),
+            search_hint_int: t("число: 1234 · -1 · 0x1F", "number: 1234 · -1 · 0x1F"),
+            search_in_selection: t("в выделении", "in selection"),
+            search_in_selection_range: t(
+                "в выделении 0x{lo}..0x{hi}",
+                "in selection 0x{lo}..0x{hi}",
+            ),
+            search_backward: t("назад", "backward"),
+            search_run: t("Найти", "Find"),
+            search_prev: t("Предыдущее", "Previous"),
+            search_next: t("Следующее", "Next"),
+            search_reset: t("Сброс", "Reset"),
+            search_saved: t("(сохранено {n})", "({n} kept)"),
+            search_stale: t("устарели", "stale"),
+            search_help: t(
+                "Enter — найти / далее, F3 · Shift+F3 — по совпадениям, Esc — закрыть",
+                "Enter to find / next, F3 · Shift+F3 to step, Esc to close",
+            ),
+            bookmarks_empty: t(
+                "Пусто. {add} — добавить, {slot} — слот.",
+                "Empty. {add} to add, {slot} for a slot.",
+            ),
+            bookmarks_help: t(
+                "Клик — перейти, × — удалить, Esc — закрыть",
+                "Click to go, × to remove, Esc to close",
+            ),
+            tip_offset: t("(смещение 0x{offset})", "(offset 0x{offset})"),
+            tip_unavailable: t("недоступно (дырка источника)", "unavailable (source hole)"),
+            tip_patch: t("патч: было 0x{orig}", "patch: was 0x{orig}"),
+            tip_ascii_string: t("строка ASCII, {n} байт", "ASCII string, {n} bytes"),
+            tip_utf16_string: t(
+                "строка UTF-16LE, {n} символов",
+                "UTF-16LE string, {n} chars",
+            ),
+            tip_pointer: t("указатель → 0x{value}{name}", "pointer → 0x{value}{name}"),
+            tip_region: t(
+                "{kind}: {label}  [0x{start}..0x{end})",
+                "{kind}: {label}  [0x{start}..0x{end})",
+            ),
+            cat_zero: t("ноль", "zero"),
+            cat_control: t("управляющий", "control"),
+            cat_printable: t("печатный", "printable"),
+            cat_high: t("верхняя половина", "high half"),
+            cat_ff: t("0xFF", "0xFF"),
+            kind_section: t("секция", "section"),
+            kind_function: t("функция", "function"),
+            kind_string: t("строка", "string"),
+            kind_struct: t("структура", "struct"),
+            kind_field: t("поле", "field"),
+            kind_import: t("импорт", "import"),
+            kind_export: t("экспорт", "export"),
+            kind_data: t("данные", "data"),
+            kind_custom: t("регион", "region"),
+            gap_row: t(
+                "пропуск {n} (0x{size}) · 0x{lo}..0x{hi}",
+                "gap {n} (0x{size}) · 0x{lo}..0x{hi}",
+            ),
+            a11y_summary: t(
+                "Hex-просмотр, {len} байт, курсор 0x{cursor}",
+                "Hex view, {len} bytes, cursor 0x{cursor}",
+            ),
+            a11y_editing: t(", правка", ", editing"),
+            goto_err_empty: t("введите адрес", "enter an address"),
+            goto_err_no_number_after_sign: t("нет числа после знака", "no number after the sign"),
+            goto_err_extra: t(
+                "лишнее «{tok}» в выражении",
+                "unexpected “{tok}” in the expression",
+            ),
+            goto_err_negative: t("адрес меньше нуля", "address is below zero"),
+            goto_err_overflow64: t("адрес больше 2⁶⁴", "address exceeds 2⁶⁴"),
+            goto_err_expr_overflow: t("переполнение в выражении", "overflow in the expression"),
+            goto_err_truncated: t("выражение оборвано", "the expression is cut off"),
+            goto_err_no_close: t("нет закрывающей скобки", "missing closing parenthesis"),
+            goto_err_expected_number: t(
+                "ожидалось число, а не «{tok}»",
+                "expected a number, not “{tok}”",
+            ),
+            goto_err_no_selection: t("«{name}»: нет выделения", "“{name}”: no selection"),
+            goto_err_unknown_var: t(
+                "неизвестная переменная «{name}» ($, $start, $end, $base)",
+                "unknown variable “{name}” ($, $start, $end, $base)",
+            ),
+            goto_err_unknown_name: t(
+                "неизвестное имя или число «{name}»",
+                "unknown name or number “{name}”",
+            ),
+            pat_err_len_mismatch: t(
+                "длины bytes и mask образца различаются",
+                "pattern bytes and mask differ in length",
+            ),
+            pat_err_too_large: t(
+                "образец превышает {max} байт",
+                "pattern exceeds {max} bytes",
+            ),
+            pat_err_odd_hex: t(
+                "нечётное число символов в hex-токене",
+                "odd number of characters in a hex token",
+            ),
+            pat_err_not_hex: t("не hex-символ «{c}»", "not a hex character “{c}”"),
+            pat_err_empty: t("пустой образец", "empty pattern"),
+            pat_err_only_masks: t("образец из одних масок", "pattern made of wildcards only"),
+            pat_err_empty_text: t("пустая строка", "empty string"),
+            pat_err_unrepresentable: t(
+                "символ «{c}» не представим в {enc}",
+                "character “{c}” is not representable in {enc}",
+            ),
+            pat_err_width: t(
+                "ширина {width} не поддерживается",
+                "width {width} is not supported",
+            ),
+            pat_err_value_range: t(
+                "значение {value} не помещается в {n} байт",
+                "value {value} does not fit in {n} bytes",
+            ),
+            fill_err_empty: t("пустой образец", "empty pattern"),
+            fill_err_out_of_source: t("диапазон вне источника", "range is outside the source"),
+            fill_err_too_large: t(
+                "диапазон {len} байт больше предела {limit}",
+                "range of {len} bytes exceeds the limit {limit}",
+            ),
+            copy_err_holes: t(
+                "в выделении есть недоступные байты (дырки): этот формат их не передаёт",
+                "the selection contains unreadable bytes (holes): this format cannot carry them",
+            ),
+            inspector_empty: t("Источник пуст", "The source is empty"),
+            inspector_click_copy: t("Клик — копировать", "Click to copy"),
+            inspector_char: t("символ", "char"),
+            inspector_pointer: t("указатель", "pointer"),
+            inspector_follow: t("Перейти", "Go to"),
+            inspector_dos_datetime: t("DOS дата/время", "DOS date/time"),
+            inspector_leb: t("{v}  ({n} байт)", "{v}  ({n} bytes)"),
+            inspector_selection: t(
+                "Выделение 0x{lo}..0x{hi}  ({n} байт)",
+                "Selection 0x{lo}..0x{hi}  ({n} bytes)",
+            ),
+            inspector_sum: t("сумма", "sum"),
+            inspector_entropy: t("энтропия", "entropy"),
+            inspector_entropy_value: t("{v} бит/байт", "{v} bits/byte"),
+            inspector_summary_cap: t(
+                "CRC/энтропия — только для выделений до 1 МиБ",
+                "CRC/entropy only for selections up to 1 MiB",
+            ),
+            revision: u64::from(!ru),
+        }
+    }
+
+    /// Русские тексты (умолчание).
+    #[must_use]
+    pub fn russian() -> Self {
+        Self::build(true)
+    }
+
+    /// Английские тексты.
+    #[must_use]
+    pub fn english() -> Self {
+        Self::build(false)
+    }
+
+    /// Отпечаток подписей подсказки при наведении: `revision` и сами строки
+    /// `tip_*`, `cat_*`, `kind_*` — ключ кэша подсказки. Замена подписей
+    /// на месте без увеличения `revision` тоже замечается.
+    #[must_use]
+    pub(crate) fn tooltip_fingerprint(&self) -> u64 {
+        use std::hash::{BuildHasher, Hash, Hasher};
+        let mut h = foldhash::fast::FixedState::with_seed(0x54_50).build_hasher();
+        self.revision.hash(&mut h);
+        for s in [
+            &self.tip_offset,
+            &self.tip_unavailable,
+            &self.tip_patch,
+            &self.tip_ascii_string,
+            &self.tip_utf16_string,
+            &self.tip_pointer,
+            &self.tip_region,
+            &self.cat_zero,
+            &self.cat_control,
+            &self.cat_printable,
+            &self.cat_high,
+            &self.cat_ff,
+            &self.kind_section,
+            &self.kind_function,
+            &self.kind_string,
+            &self.kind_struct,
+            &self.kind_field,
+            &self.kind_import,
+            &self.kind_export,
+            &self.kind_data,
+            &self.kind_custom,
+        ] {
+            s.as_str().hash(&mut h);
+        }
+        h.finish()
+    }
+
+    /// Подпись формата копирования.
+    #[must_use]
+    pub fn copy_format(&self, f: CopyFormat) -> &str {
+        match f {
+            CopyFormat::HexSpaced => &self.copy_hex_spaced,
+            CopyFormat::HexCompact => &self.copy_hex_compact,
+            CopyFormat::CArray => &self.copy_c_array,
+            CopyFormat::RustArray => &self.copy_rust_array,
+            CopyFormat::PythonBytes => &self.copy_python_bytes,
+            CopyFormat::Base64 => &self.copy_base64,
+            CopyFormat::Text => &self.copy_text,
+            CopyFormat::HexDump => &self.copy_hex_dump,
+        }
+    }
+
+    /// Подпись категории байта.
+    #[must_use]
+    pub fn category(&self, c: crate::theme::ByteCategory) -> &str {
+        use crate::theme::ByteCategory as C;
+        match c {
+            C::Zero => &self.cat_zero,
+            C::Control => &self.cat_control,
+            C::Printable => &self.cat_printable,
+            C::High => &self.cat_high,
+            C::Ff => &self.cat_ff,
+        }
+    }
+
+    /// Подпись вида региона.
+    #[must_use]
+    pub fn region_kind(&self, k: crate::regions::RegionKind) -> &str {
+        use crate::regions::RegionKind as K;
+        match k {
+            K::Section => &self.kind_section,
+            K::Function => &self.kind_function,
+            K::String => &self.kind_string,
+            K::Struct => &self.kind_struct,
+            K::Field => &self.kind_field,
+            K::Import => &self.kind_import,
+            K::Export => &self.kind_export,
+            K::Data => &self.kind_data,
+            K::Custom(_) => &self.kind_custom,
+        }
+    }
+}
+
+/// Подстановка `{ключ}` в шаблон. Неизвестные ключи остаются как есть.
+#[must_use]
+pub(crate) fn fill(template: &str, args: &[(&str, &str)]) -> String {
+    // Один проход: подставленное значение заново не разбирается.
+    let mut out = String::with_capacity(template.len() + 16);
+    let mut rest = template;
+    while let Some(i) = rest.find('{') {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i..];
+        let hit = tail.find('}').and_then(|j| {
+            let key = &tail[1..j];
+            args.iter().find(|(k, _)| *k == key).map(|(_, v)| (j, *v))
+        });
+        if let Some((j, v)) = hit {
+            out.push_str(v);
+            rest = &tail[j + 1..];
+        } else {
+            out.push('{');
+            rest = &tail[1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Конфигурация виджета.
 #[derive(Clone, PartialEq, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -434,6 +919,8 @@ pub struct HexConfig {
     pub header: bool,
     /// Подписи колонок в заголовке.
     pub labels: ColumnLabels,
+    /// Тексты окон, ошибок и подсказок (язык интерфейса).
+    pub texts: HexLabels,
     pub dividers: bool,
     /// Пунктирные направляющие между группами.
     pub group_dividers: bool,
@@ -484,6 +971,12 @@ pub struct HexConfig {
     /// значением, перестают быть патчами. Выключено — оригиналы остаются
     /// снимком момента правки (см. [`crate::HexState::refresh_originals`]).
     pub refresh_originals: bool,
+    /// Сжать дырки (opt-in): строки только по читаемым отрезкам источника,
+    /// между ними — строка-разделитель с размером пропуска; адреса
+    /// настоящие. Границы читаемого берутся из [`crate::HexSource::next_readable`]
+    /// и [`crate::HexSource::readable_end`]; источник без `readable_end`
+    /// считается сплошным (сжатие ничего не меняет).
+    pub collapse_holes: bool,
 }
 
 impl Default for HexConfig {
@@ -501,6 +994,7 @@ impl Default for HexConfig {
             address_width: AddressWidth::Auto,
             header: true,
             labels: ColumnLabels::default(),
+            texts: HexLabels::default(),
             dividers: true,
             group_dividers: false,
             categories: true,
@@ -527,6 +1021,7 @@ impl Default for HexConfig {
             copy_limit: 4 * 1024 * 1024,
             paste_limit: 16 * 1024 * 1024,
             refresh_originals: false,
+            collapse_holes: false,
         }
     }
 }

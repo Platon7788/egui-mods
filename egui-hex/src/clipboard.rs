@@ -8,6 +8,43 @@ use crate::config::{CopyFormat, TextEncoding};
 use crate::events::Column;
 use crate::glyphs::text_char;
 
+/// Почему копирование не состоялось.
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub enum CopyRejection {
+    /// Копировать нечего: источник пуст или выделение пусто.
+    Nothing,
+    /// В выделении есть недоступные байты (дырки источника), а формат не
+    /// умеет «неизвестный байт». Hex-форматы (`HexSpaced`, `HexCompact`,
+    /// `HexDump`) пишут их как `??` и копируют; остальные (массивы, Python,
+    /// Base64, текст) отказываются — подмена нулями выдала бы выдуманные
+    /// данные за настоящие.
+    Holes,
+}
+
+impl CopyRejection {
+    /// Текст отказа по подписям интерфейса.
+    #[must_use]
+    pub fn message(self, t: &crate::config::HexLabels) -> String {
+        match self {
+            Self::Nothing => String::new(),
+            Self::Holes => t.copy_err_holes.to_string(),
+        }
+    }
+}
+
+/// Итог копирования выделения ([`crate::HexState::copy_as`]).
+#[derive(Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub struct CopyOutcome {
+    /// Текст для буфера обмена.
+    pub text: String,
+    /// Обрезано до `HexConfig::copy_limit` (в тексте — начало).
+    pub truncated: bool,
+    /// В тексте есть `??` на месте недоступных байт.
+    pub had_holes: bool,
+}
+
 /// Отформатировать байты. `addr` — адрес первого байта (для `HexDump`),
 /// `bpr` — байт в строке дампа.
 #[must_use]
@@ -19,8 +56,59 @@ pub fn format_bytes(
     addr: u64,
     bpr: usize,
 ) -> String {
+    format_bytes_masked(bytes, None, fmt, upper, enc, addr, bpr).unwrap_or_default()
+}
+
+/// То же с маской достоверности: `valid[i] == false` — байт недоступен.
+/// Hex-форматы пишут такой байт как `??` (в текстовой колонке дампа — `?`);
+/// прочие форматы при наличии недоступных байт дают `None`.
+#[must_use]
+pub fn format_bytes_masked(
+    bytes: &[u8],
+    valid: Option<&[bool]>,
+    fmt: CopyFormat,
+    upper: bool,
+    enc: TextEncoding,
+    addr: u64,
+    bpr: usize,
+) -> Option<String> {
+    let ok = |i: usize| valid.is_none_or(|v| v.get(i).copied().unwrap_or(true));
+    let has_holes = valid.is_some_and(|v| v.iter().take(bytes.len()).any(|&x| !x));
+    if has_holes
+        && !matches!(
+            fmt,
+            CopyFormat::HexSpaced | CopyFormat::HexCompact | CopyFormat::HexDump
+        )
+    {
+        return None;
+    }
     let hex = |s: &mut String, b: u8| push_hex_byte(s, b, upper);
-    match fmt {
+    Some(match fmt {
+        CopyFormat::HexSpaced if has_holes => {
+            let mut s = String::with_capacity(bytes.len() * 3);
+            for (i, &b) in bytes.iter().enumerate() {
+                if i > 0 {
+                    s.push(' ');
+                }
+                if ok(i) {
+                    hex(&mut s, b);
+                } else {
+                    s.push_str("??");
+                }
+            }
+            s
+        }
+        CopyFormat::HexCompact if has_holes => {
+            let mut s = String::with_capacity(bytes.len() * 2);
+            for (i, &b) in bytes.iter().enumerate() {
+                if ok(i) {
+                    hex(&mut s, b);
+                } else {
+                    s.push_str("??");
+                }
+            }
+            s
+        }
         CopyFormat::HexSpaced => {
             let mut s = String::with_capacity(bytes.len() * 3);
             push_hex_bytes(&mut s, bytes, " ", upper);
@@ -114,21 +202,29 @@ pub fn format_bytes(
                 }
                 for i in 0..bpr {
                     if let Some(&b) = chunk.get(i) {
-                        hex(&mut s, b);
+                        if ok(row * bpr + i) {
+                            hex(&mut s, b);
+                        } else {
+                            s.push_str("??");
+                        }
                     } else {
                         s.push_str("  ");
                     }
                     s.push(' ');
                 }
                 s.push(' ');
-                for &b in chunk {
-                    s.push(text_char(b, TextEncoding::Ascii).0);
+                for (i, &b) in chunk.iter().enumerate() {
+                    if ok(row * bpr + i) {
+                        s.push(text_char(b, TextEncoding::Ascii).0);
+                    } else {
+                        s.push('?');
+                    }
                 }
                 s.push('\n');
             }
             s
         }
-    }
+    })
 }
 
 /// Base64 (RFC 4648) без зависимостей.

@@ -337,6 +337,8 @@ pub struct GraphState {
     pub(crate) expanded: BTreeSet<NodeId>,
     pub(crate) expanded_gen: u64,
     pub(crate) pending_fit: bool,
+    /// Копирование выделения, запрошенное из кода: исполняется на ближайшем кадре.
+    pub(crate) pending_copy: bool,
     pub(crate) pending_focus: Option<NodeId>,
     pub(crate) invalidated: bool,
     pub(crate) last_canvas: Rect,
@@ -418,6 +420,7 @@ impl GraphState {
             expanded: BTreeSet::new(),
             expanded_gen: 0,
             pending_fit: false,
+            pending_copy: false,
             pending_focus: None,
             invalidated: false,
             last_canvas: Rect::NOTHING,
@@ -480,6 +483,7 @@ impl GraphState {
         self.marquee = None;
         self.had_layout = false;
         self.pending_fit = false;
+        self.pending_copy = false;
         self.pending_focus = None;
         self.galleys.clear();
         self.scratch.label_galleys.clear();
@@ -699,6 +703,27 @@ impl GraphState {
     pub fn layout_bounds(&self) -> Option<Rect> {
         let b = self.layout.result.bounds;
         (b != Rect::NOTHING && b.is_finite()).then_some(b)
+    }
+
+    /// Раскладка последнего кадра упрощена бюджетом dummy-узлов (grid /
+    /// прямые маршруты вместо Layered). Живёт, пока не пересчитана раскладка:
+    /// в отличие от одноразового `GraphEvents::layout_budget_exceeded`
+    /// остаётся `true` на всех кадрах до следующей перераскладки. До первой
+    /// раскладки — `false`.
+    #[must_use]
+    pub fn layout_budget_fallback(&self) -> bool {
+        self.layout.result.budget_fallback
+    }
+
+    /// Скопировать выделенные узлы в буфер обмена на ближайшем кадре — тем
+    /// же путём и под тем же бюджетом, что Ctrl+C (формат узла, порядок
+    /// раскладки, `GraphCopyLimits`). Отказ по бюджету приходит как
+    /// `GraphEvents::copy_rejected`. Работает без фокуса виджета и не
+    /// зависит от `InputConfig::copy_to_clipboard`. Вызов обычно идёт из
+    /// клика по меню (кадр перерисуется сам); из фонового кода — вместе с
+    /// `ctx.request_repaint()`. Текст без записи в буфер даёт [`crate::copy_text`].
+    pub fn request_copy(&mut self) {
+        self.pending_copy = true;
     }
 
     /// Слоты узлов в порядке раскладки (слой за слоем).

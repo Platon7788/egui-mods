@@ -139,7 +139,9 @@ a global budget of 262,144 dummy vertices across all components. Exceeding
 that limit rebuilds the entire result as a deterministic eight-column grid
 (explicit node positions remain supported) with straight edges and loop
 routes. `LayoutResult::budget_fallback` and the rebuild frame's
-`GraphEvents::layout_budget_exceeded` report that fallback. No node or edge
+`GraphEvents::layout_budget_exceeded` report that fallback;
+`GraphState::layout_budget_fallback()` keeps reporting it until the next layout
+(for a persistent "layout simplified" banner). No node or edge
 is silently truncated. Slot mapping scratch is shared across components;
 there is no per-component initialization over all preceding graph slots.
 
@@ -150,6 +152,12 @@ Zero denies that export, and callers can explicitly raise the limits.
 Preflight reads immutable source lengths before allocating the library output.
 The limits cover that output, not application-side graph construction or
 the platform's clipboard work.
+
+From a host menu use `egui_graph::copy_text(graph, state, cfg)` (the exact Ctrl+C
+text and budget, nothing is written to the clipboard; before the first frame nodes fall back
+to `NodeId` order, so `Ok("")` always means "nothing to copy"; an empty string never reaches the
+clipboard) or `GraphState::request_copy()`
+(copies on the next frame, no focus needed; refusals arrive as `copy_rejected`).
 
 Raw `layout(&LayoutInput)` also normalizes its borrowed configuration without
 mutating the caller. Invalid dimensions fall back to one graph unit; positive

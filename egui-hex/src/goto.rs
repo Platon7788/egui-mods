@@ -19,6 +19,8 @@
 //! Арифметика проверяемая: переполнение и уход ниже нуля — ошибки, а не
 //! «завёрнутый» адрес.
 
+use crate::config::{HexLabels, fill};
+
 /// Окружение выражения. Все значения — **адреса** (`base + offset`).
 pub struct GotoEnv<'a> {
     /// Адрес курсора (`$` и относительный сдвиг).
@@ -51,11 +53,83 @@ pub fn parse_number(s: &str) -> Option<u64> {
     u64::from_str_radix(&s, 16).ok()
 }
 
-/// Вычислить выражение перехода. Возвращает **адрес**.
+/// Ошибка выражения перехода. Текст — по подписям: [`GotoError::message`]
+/// (язык хоста) или `Display` (русский).
+#[derive(Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub enum GotoError {
+    /// Пустой ввод.
+    Empty,
+    /// Знак без числа.
+    NoNumberAfterSign,
+    /// Лишний токен в конце.
+    Extra(String),
+    /// Результат меньше нуля.
+    Negative,
+    /// Результат больше `u64`.
+    Overflow64,
+    /// Переполнение промежуточного значения.
+    ExprOverflow,
+    /// Выражение оборвано.
+    Truncated,
+    /// Нет `)`.
+    NoClose,
+    /// На месте числа — другой токен.
+    ExpectedNumber(String),
+    /// `$start`/`$end` без выделения.
+    NoSelection(String),
+    /// Неизвестная `$`-переменная.
+    UnknownVar(String),
+    /// Ни символ, ни число.
+    UnknownName(String),
+}
+
+impl GotoError {
+    /// Текст ошибки по подписям интерфейса.
+    #[must_use]
+    pub fn message(&self, t: &HexLabels) -> String {
+        let plain = |s: &str| s.to_owned();
+        match self {
+            Self::Empty => plain(&t.goto_err_empty),
+            Self::NoNumberAfterSign => plain(&t.goto_err_no_number_after_sign),
+            Self::Extra(x) => fill(&t.goto_err_extra, &[("tok", x)]),
+            Self::Negative => plain(&t.goto_err_negative),
+            Self::Overflow64 => plain(&t.goto_err_overflow64),
+            Self::ExprOverflow => plain(&t.goto_err_expr_overflow),
+            Self::Truncated => plain(&t.goto_err_truncated),
+            Self::NoClose => plain(&t.goto_err_no_close),
+            Self::ExpectedNumber(x) => fill(&t.goto_err_expected_number, &[("tok", x)]),
+            Self::NoSelection(x) => fill(&t.goto_err_no_selection, &[("name", x)]),
+            Self::UnknownVar(x) => fill(&t.goto_err_unknown_var, &[("name", x)]),
+            Self::UnknownName(x) => fill(&t.goto_err_unknown_name, &[("name", x)]),
+        }
+    }
+}
+
+impl std::fmt::Display for GotoError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message(&HexLabels::russian()))
+    }
+}
+
+impl std::error::Error for GotoError {}
+
+/// Вычислить выражение перехода; ошибка — русским текстом. Для своего
+/// языка — [`eval_goto_in`].
 pub fn eval_goto(input: &str, env: &GotoEnv<'_>) -> Result<u64, String> {
+    eval_goto_err(input, env).map_err(|e| e.to_string())
+}
+
+/// То же, ошибка — текстом из `labels` (`HexConfig::texts`).
+pub fn eval_goto_in(input: &str, env: &GotoEnv<'_>, labels: &HexLabels) -> Result<u64, String> {
+    eval_goto_err(input, env).map_err(|e| e.message(labels))
+}
+
+/// Вычислить выражение перехода. Возвращает **адрес**; структурная ошибка.
+pub fn eval_goto_err(input: &str, env: &GotoEnv<'_>) -> Result<u64, GotoError> {
     let s = input.trim();
     if s.is_empty() {
-        return Err("введите адрес".to_owned());
+        return Err(GotoError::Empty);
     }
     let toks = tokenize(s)?;
     // Ведущий знак — сдвиг от курсора (`+10`, `-0x20`).
@@ -70,11 +144,11 @@ pub fn eval_goto(input: &str, env: &GotoEnv<'_>) -> Result<u64, String> {
         env,
     };
     if p.i >= toks.len() {
-        return Err("нет числа после знака".to_owned());
+        return Err(GotoError::NoNumberAfterSign);
     }
     let v = p.expr()?;
     if let Some(t) = toks.get(p.i) {
-        return Err(format!("лишнее «{}» в выражении", t.text()));
+        return Err(GotoError::Extra(t.text().to_owned()));
     }
     let v = match rel {
         Some(true) => i128::from(env.cursor) + v,
@@ -83,9 +157,9 @@ pub fn eval_goto(input: &str, env: &GotoEnv<'_>) -> Result<u64, String> {
     };
     u64::try_from(v).map_err(|_| {
         if v < 0 {
-            "адрес меньше нуля".to_owned()
+            GotoError::Negative
         } else {
-            "адрес больше 2⁶⁴".to_owned()
+            GotoError::Overflow64
         }
     })
 }
@@ -113,7 +187,7 @@ impl Tok {
     }
 }
 
-fn tokenize(s: &str) -> Result<Vec<Tok>, String> {
+fn tokenize(s: &str) -> Result<Vec<Tok>, GotoError> {
     let mut out = Vec::new();
     let mut word = String::new();
     let flush = |word: &mut String, out: &mut Vec<Tok>| {
@@ -141,7 +215,7 @@ fn tokenize(s: &str) -> Result<Vec<Tok>, String> {
     }
     flush(&mut word, &mut out);
     if out.is_empty() {
-        return Err("введите адрес".to_owned());
+        return Err(GotoError::Empty);
     }
     Ok(out)
 }
@@ -157,9 +231,8 @@ struct Parser<'a, 'e> {
 /// Предел промежуточных значений: за ним — ошибка, а не переполнение `i128`.
 const LIMIT: i128 = 1 << 100;
 
-fn checked(v: Option<i128>) -> Result<i128, String> {
-    v.filter(|v| v.abs() < LIMIT)
-        .ok_or_else(|| "переполнение в выражении".to_owned())
+fn checked(v: Option<i128>) -> Result<i128, GotoError> {
+    v.filter(|v| v.abs() < LIMIT).ok_or(GotoError::ExprOverflow)
 }
 
 impl Parser<'_, '_> {
@@ -167,7 +240,7 @@ impl Parser<'_, '_> {
         self.toks.get(self.i)
     }
 
-    fn expr(&mut self) -> Result<i128, String> {
+    fn expr(&mut self) -> Result<i128, GotoError> {
         let mut v = self.term()?;
         loop {
             match self.peek() {
@@ -186,7 +259,7 @@ impl Parser<'_, '_> {
         }
     }
 
-    fn term(&mut self) -> Result<i128, String> {
+    fn term(&mut self) -> Result<i128, GotoError> {
         let mut v = self.unary()?;
         while self.peek() == Some(&Tok::Star) {
             self.i += 1;
@@ -196,7 +269,7 @@ impl Parser<'_, '_> {
         Ok(v)
     }
 
-    fn unary(&mut self) -> Result<i128, String> {
+    fn unary(&mut self) -> Result<i128, GotoError> {
         if self.peek() == Some(&Tok::Minus) {
             self.i += 1;
             return Ok(-self.unary()?);
@@ -204,30 +277,30 @@ impl Parser<'_, '_> {
         self.atom()
     }
 
-    fn atom(&mut self) -> Result<i128, String> {
+    fn atom(&mut self) -> Result<i128, GotoError> {
         let Some(t) = self.toks.get(self.i) else {
-            return Err("выражение оборвано".to_owned());
+            return Err(GotoError::Truncated);
         };
         self.i += 1;
         match t {
             Tok::Open => {
                 let v = self.expr()?;
                 if self.peek() != Some(&Tok::Close) {
-                    return Err("нет закрывающей скобки".to_owned());
+                    return Err(GotoError::NoClose);
                 }
                 self.i += 1;
                 Ok(v)
             }
             Tok::Word(w) => self.word(w).map(i128::from),
-            other => Err(format!("ожидалось число, а не «{}»", other.text())),
+            other => Err(GotoError::ExpectedNumber(other.text().to_owned())),
         }
     }
 
-    fn word(&self, w: &str) -> Result<u64, String> {
+    fn word(&self, w: &str) -> Result<u64, GotoError> {
         let sel = || {
             self.env
                 .selection
-                .ok_or_else(|| format!("«{w}»: нет выделения"))
+                .ok_or_else(|| GotoError::NoSelection(w.to_owned()))
         };
         match w {
             "$" => return Ok(self.env.cursor),
@@ -235,16 +308,14 @@ impl Parser<'_, '_> {
             "$end" => return sel().map(|s| s.1),
             "$base" => return Ok(self.env.base),
             _ if w.starts_with('$') => {
-                return Err(format!(
-                    "неизвестная переменная «{w}» ($, $start, $end, $base)"
-                ));
+                return Err(GotoError::UnknownVar(w.to_owned()));
             }
             _ => {}
         }
         if let Some(a) = (self.env.resolve)(w) {
             return Ok(a);
         }
-        parse_number(w).ok_or_else(|| format!("неизвестное имя или число «{w}»"))
+        parse_number(w).ok_or_else(|| GotoError::UnknownName(w.to_owned()))
     }
 }
 

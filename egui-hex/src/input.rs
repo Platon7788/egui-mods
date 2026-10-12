@@ -6,7 +6,7 @@
 
 use egui::{Event, KeyboardShortcut, Pos2, Response, Ui};
 
-use crate::clipboard::{format_bytes, parse_paste};
+use crate::clipboard::{CopyOutcome, CopyRejection, format_bytes_masked, parse_paste};
 use crate::config::{CopyFormat, EditMode, HexConfig};
 use crate::events::{
     Column, DraftReadStatus, EditInterruptReason, HexEditDraft, HexEvents, HexTarget,
@@ -16,6 +16,7 @@ use crate::keymap::{KeyMap, SLOT_KEYS};
 use crate::layout::{Geometry, Hit};
 use crate::regions::HexRegions;
 use crate::render::scrollbar_rects;
+use crate::rowmap::{RowKind, RowMap};
 use crate::scroll::ScrollPos;
 use crate::source::HexSource;
 use crate::state::{Drag, EditState, HexState, Pending, ScrollAlign};
@@ -39,6 +40,9 @@ pub(crate) struct FrameCtx<'a> {
     pub first: u64,
     pub frac: f32,
     pub last: u64,
+    /// Карта строк режима `collapse_holes` (`None` — обычная сетка). Тогда
+    /// `first`/`last` — дисплейные строки.
+    pub map: Option<&'a RowMap>,
     pub max_scroll: ScrollPos,
     pub rows_fitting: f32,
 }
@@ -58,6 +62,71 @@ impl FrameCtx<'_> {
     fn unit_start(&self, off: u64, column: Column) -> u64 {
         let s = self.step(column);
         off - off % s
+    }
+
+    /// Hit-test с учётом сжатия дырок: дисплейные строки переводятся в
+    /// строки сетки, строка-разделитель — `Hit::Empty`.
+    pub(crate) fn hit(&self, p: Pos2) -> Hit {
+        let Some(m) = self.map else {
+            return self.g.hit(p, self.first, self.frac, self.len);
+        };
+        let bpr = self.g.bpr as u64;
+        let grid = |row_off: u64| -> Option<(u64, u64)> {
+            match m.kind(row_off / bpr)? {
+                RowKind::Data(gr) => Some((gr * bpr, row_off % bpr)),
+                RowKind::Gap(_) => None,
+            }
+        };
+        // `len = u64::MAX`: отсечение и зажим по длине — после перевода.
+        match self.g.hit(p, self.first, self.frac, u64::MAX) {
+            Hit::Cell {
+                offset,
+                column,
+                nibble_hi,
+                exact,
+            } => {
+                let Some((row_off, in_row)) = grid(offset) else {
+                    return Hit::Empty;
+                };
+                let off = row_off + in_row;
+                let (offset, exact) = if off < self.len {
+                    (off, exact)
+                } else if column == Column::Text {
+                    (self.len - 1, false)
+                } else {
+                    let ub = self.g.unit_bytes as u64;
+                    (row_off + (self.len - 1 - row_off) / ub * ub, false)
+                };
+                Hit::Cell {
+                    offset,
+                    column,
+                    nibble_hi,
+                    exact,
+                }
+            }
+            Hit::Address(row_off) => match grid(row_off) {
+                Some((r, _)) if r < self.len => Hit::Address(r),
+                _ => Hit::Empty,
+            },
+            other => other,
+        }
+    }
+
+    /// Сдвиг на `rows` строк вверх/вниз с сохранением колонки (со сжатием
+    /// дырок — по дисплейным строкам, разделители перешагиваются).
+    /// `None` — сжатия нет, считает вызывающий.
+    fn vmove(&self, cur: u64, rows: i64) -> Option<u64> {
+        let m = self.map?;
+        let bpr = self.g.bpr as u64;
+        let d = i128::from(m.display_of(cur / bpr)) + i128::from(rows);
+        let mut d = d.clamp(0, i128::from(m.total().saturating_sub(1))) as u64;
+        if let Some(RowKind::Gap(_)) = m.kind(d) {
+            d = if rows < 0 { d - 1 } else { d + 1 };
+        }
+        let Some(RowKind::Data(gr)) = m.kind(d) else {
+            return Some(cur);
+        };
+        Some((gr * bpr + cur % bpr).min(self.len.saturating_sub(1)))
     }
 
     /// Адрес смещения.
@@ -116,7 +185,13 @@ pub(crate) fn move_cursor(
         return;
     }
     commit_pending_nibble(ctx, state, events);
-    let target = ctx.unit_start(target.min(ctx.len - 1), state.column);
+    let target = target.min(ctx.len - 1);
+    // Со сжатием дырок курсор не уходит в скрытую строку: ближайшая читаемая
+    // в сторону движения.
+    let target = ctx.map.map_or(target, |m| {
+        m.snap_dir(target, target >= state.cursor).min(ctx.len - 1)
+    });
+    let target = ctx.unit_start(target, state.column);
     let step = ctx.step(state.column);
     if extend {
         let a = ctx.unit_start(state.anchor.min(ctx.len - 1), state.column);
@@ -289,7 +364,7 @@ fn select_range(
 
 /// Переход по детектированному указателю под курсором.
 fn follow_pointer_at(state: &HexState, events: &mut HexEvents, off: u64) -> bool {
-    let Some(p) = state.detected.pointer_at(off) else {
+    let Some(p) = state.pointer_at(off) else {
         return false;
     };
     events.follow = Some(p.value);
@@ -297,6 +372,64 @@ fn follow_pointer_at(state: &HexState, events: &mut HexEvents, off: u64) -> bool
 }
 
 // ─── Копирование / вставка ────────────────────────────────────────────
+
+/// Текст копирования: выделение или байт (юнит) под курсором в формате
+/// `fmt`. Единый путь для Ctrl+C, «Копировать как», `HexState::copy_as` и
+/// `HexState::request_copy`. `bpr` — байт в строке для `HexDump`.
+///
+/// Недоступные байты (дырки источника без патча) в hex-форматах пишутся
+/// как `??` (`had_holes`), остальные форматы отказывают
+/// ([`CopyRejection::Holes`]) — выдуманные нули не копируются.
+pub(crate) fn copy_payload(
+    source: &dyn HexSource,
+    cfg: &HexConfig,
+    state: &HexState,
+    fmt: CopyFormat,
+    bpr: usize,
+) -> Result<CopyOutcome, CopyRejection> {
+    let len = source.len();
+    if len == 0 {
+        return Err(CopyRejection::Nothing);
+    }
+    let step = match state.column {
+        Column::Data => cfg.unit.bytes() as u64,
+        Column::Text => 1,
+    };
+    let (lo, hi) = state
+        .sel
+        .unwrap_or((state.cursor, state.cursor.saturating_add(step)));
+    let hi = hi.min(len);
+    if hi <= lo {
+        return Err(CopyRejection::Nothing);
+    }
+    // Больше предела — копируется начало, потребителю сообщается.
+    let limit = cfg.copy_limit.max(1);
+    let (hi, truncated) = if hi - lo > limit {
+        (lo + limit, true)
+    } else {
+        (hi, false)
+    };
+    let n = usize::try_from(hi - lo).map_err(|_| CopyRejection::Nothing)?;
+    let mut buf = vec![0u8; n];
+    let mut valid = vec![false; n];
+    state.read_patched_valid(source, lo, &mut buf, &mut valid);
+    let had_holes = valid.iter().any(|&v| !v);
+    let text = format_bytes_masked(
+        &buf,
+        had_holes.then_some(valid.as_slice()),
+        fmt,
+        cfg.uppercase,
+        cfg.text_encoding,
+        source.base().wrapping_add(lo),
+        bpr,
+    )
+    .ok_or(CopyRejection::Holes)?;
+    Ok(CopyOutcome {
+        text,
+        truncated,
+        had_holes,
+    })
+}
 
 /// Скопировать выделение (или байт под курсором) в буфер.
 pub(crate) fn copy_selection(
@@ -306,40 +439,16 @@ pub(crate) fn copy_selection(
     events: &mut HexEvents,
     fmt: CopyFormat,
 ) {
-    if ctx.len == 0 {
-        return;
+    match copy_payload(ctx.source, ctx.cfg, state, fmt, ctx.g.bpr) {
+        Ok(out) => {
+            events.copy_truncated |= out.truncated;
+            events.copy_had_holes |= out.had_holes;
+            ui.ctx().copy_text(out.text);
+            events.copied = true;
+        }
+        Err(CopyRejection::Nothing) => {}
+        Err(r) => events.copy_rejected = Some(r),
     }
-    let (lo, hi) = state.sel.unwrap_or((
-        state.cursor,
-        state.cursor.saturating_add(ctx.step(state.column)),
-    ));
-    let hi = hi.min(ctx.len);
-    if hi <= lo {
-        return;
-    }
-    // Больше предела — копируется начало, потребителю сообщается.
-    let limit = ctx.cfg.copy_limit.max(1);
-    let hi = if hi - lo > limit {
-        events.copy_truncated = true;
-        lo + limit
-    } else {
-        hi
-    };
-    let Ok(n) = usize::try_from(hi - lo) else {
-        return;
-    };
-    let mut buf = vec![0u8; n];
-    state.read_patched(ctx.source, lo, &mut buf);
-    let text = format_bytes(
-        &buf,
-        fmt,
-        ctx.cfg.uppercase,
-        ctx.cfg.text_encoding,
-        ctx.addr(lo),
-        ctx.g.bpr,
-    );
-    ui.ctx().copy_text(text);
-    events.copied = true;
 }
 
 /// Вставить поверх с курсора.
@@ -415,7 +524,7 @@ fn history_step(ctx: &FrameCtx<'_>, state: &mut HexState, events: &mut HexEvents
     events.navigated = Some(a.address);
     events.selection_changed = true;
     // Восстановить сдвиг строки курсора от верха.
-    let row = off / ctx.g.bpr as u64;
+    let row = state.display_row(off / ctx.g.bpr as u64);
     let target =
         ScrollPos::at_row(row.saturating_sub(a.viewport_offset as u64)).min(ctx.max_scroll);
     scroll_to_row(state, ctx.cfg, target, ctx.now);
@@ -458,9 +567,7 @@ pub(crate) fn handle_pointer(
     let hover_pos = ui.input(|i| i.pointer.hover_pos());
     let overlay = state.overlay_open();
     state.hover = match hover_pos {
-        Some(p) if !overlay && ui.rect_contains_pointer(g.outer) => {
-            Some(g.hit(p, ctx.first, ctx.frac, ctx.len))
-        }
+        Some(p) if !overlay && ui.rect_contains_pointer(g.outer) => Some(ctx.hit(p)),
         _ => None,
     };
     if overlay {
@@ -473,7 +580,7 @@ pub(crate) fn handle_pointer(
     // ── Drag: начало ─────────────────────────────────────────────────
     if resp.drag_started_by(egui::PointerButton::Primary) {
         let p = press.or(ipos).unwrap_or(Pos2::ZERO);
-        state.drag = match g.hit(p, ctx.first, ctx.frac, ctx.len) {
+        state.drag = match ctx.hit(p) {
             Hit::Scrollbar => {
                 let grab = scrollbar_rects(g, state.scroll, ctx.max_scroll)
                     .map(|(_, thumb)| {
@@ -562,7 +669,7 @@ pub(crate) fn handle_pointer(
                         .min(ctx.max_scroll);
                     ui.ctx().request_repaint();
                 }
-                if let Hit::Cell { offset, column, .. } = g.hit(q, ctx.first, ctx.frac, ctx.len) {
+                if let Hit::Cell { offset, column, .. } = ctx.hit(q) {
                     let step = ctx.step(column);
                     let off = ctx.unit_start(offset, column);
                     let a = state.anchor.min(ctx.len.saturating_sub(1));
@@ -585,7 +692,7 @@ pub(crate) fn handle_pointer(
 
     // ── Клики ────────────────────────────────────────────────────────
     let Some(p) = ipos else { return };
-    let hit = g.hit(p, ctx.first, ctx.frac, ctx.len);
+    let hit = ctx.hit(p);
 
     if resp.secondary_clicked() {
         if let Hit::Cell { offset, column, .. } = hit
@@ -606,6 +713,7 @@ pub(crate) fn handle_pointer(
         match hit {
             Hit::Cell { offset, column, .. } => {
                 commit_pending_nibble(ctx, state, events);
+                events.clicked = Some((ctx.addr(offset), column));
                 if state.column != column {
                     state.editing = None;
                 }
@@ -935,7 +1043,9 @@ pub(crate) fn handle_keyboard(
         if n_down > 0 {
             let t = cur.saturating_add(bpr.saturating_mul(n_down));
             // Не выходить за последнюю строку: та же колонка последней строки.
-            let t = if t >= len {
+            let t = if let Some(t) = ctx.vmove(cur, n_down as i64) {
+                t.max(cur)
+            } else if t >= len {
                 let last_row = (len - 1) - (len - 1) % bpr;
                 (last_row + cur % bpr).min(len - 1).max(cur)
             } else {
@@ -946,23 +1056,32 @@ pub(crate) fn handle_keyboard(
         let n_up = pressed_count(ui, &km.up) as u64;
         if n_up > 0 {
             let back = bpr.saturating_mul(n_up);
-            let t = if cur < back { cur % bpr } else { cur - back };
+            let t = if let Some(t) = ctx.vmove(cur, -(n_up as i64)) {
+                t.min(cur)
+            } else if cur < back {
+                cur % bpr
+            } else {
+                cur - back
+            };
             move_cursor(ctx, state, events, t, shift);
         }
         let n_pd = pressed_count(ui, &km.page_down) as u64;
         if n_pd > 0 {
-            let t = cur.saturating_add(page.saturating_mul(n_pd)).min(len - 1);
+            let rows = ((page / bpr).saturating_mul(n_pd)) as i64;
+            let t = ctx.vmove(cur, rows).map_or_else(
+                || cur.saturating_add(page.saturating_mul(n_pd)).min(len - 1),
+                |t| t.max(cur),
+            );
             move_cursor(ctx, state, events, t, shift);
         }
         let n_pu = pressed_count(ui, &km.page_up) as u64;
         if n_pu > 0 {
-            move_cursor(
-                ctx,
-                state,
-                events,
-                cur.saturating_sub(page.saturating_mul(n_pu)),
-                shift,
+            let rows = ((page / bpr).saturating_mul(n_pu)) as i64;
+            let t = ctx.vmove(cur, -rows).map_or_else(
+                || cur.saturating_sub(page.saturating_mul(n_pu)),
+                |t| t.min(cur),
             );
+            move_cursor(ctx, state, events, t, shift);
         }
         if pressed(ui, &km.doc_start) {
             move_cursor(ctx, state, events, 0, shift);
@@ -1287,6 +1406,7 @@ mod tests {
             first: 0,
             frac: 0.0,
             last: 1,
+            map: None,
             max_scroll: ScrollPos::ZERO,
             rows_fitting: 10.0,
         };

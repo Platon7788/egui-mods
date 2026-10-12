@@ -10,10 +10,10 @@ use std::fmt::Write as _;
 use egui::{Color32, Id, Key, Order, Pos2, Response, RichText, Ui, Vec2};
 use smallvec::SmallVec;
 
-use crate::config::{CopyFormat, Endian, TextEncoding};
+use crate::config::{CopyFormat, Endian, HexLabels, TextEncoding, fill};
 use crate::detect::DetKind;
 use crate::events::{HexEvents, HintKind};
-use crate::goto::{GotoEnv, eval_goto, parse_number};
+use crate::goto::{GotoEnv, eval_goto_in, parse_number};
 use crate::input::{FrameCtx, copy_selection, search_step};
 use crate::layout::{Geometry, Hit};
 use crate::search::{SearchQuery, SearchScope};
@@ -70,7 +70,7 @@ fn popup_area<R>(
 }
 
 /// Заголовок с крестиком. `true` — закрыть.
-fn header(ui: &mut Ui, title: &str) -> bool {
+fn header(ui: &mut Ui, title: &str, texts: &HexLabels) -> bool {
     let mut close = false;
     ui.horizontal(|ui| {
         ui.label(RichText::new(title).strong());
@@ -81,8 +81,10 @@ fn header(ui: &mut Ui, title: &str) -> bool {
                     .min_size(Vec2::splat(18.0)),
             );
             // Подпись для скринридера: глиф «×» сам по себе ничего не говорит.
-            r.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Закрыть"));
-            if r.on_hover_text("Закрыть (Esc)").clicked() {
+            r.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, texts.close.as_str())
+            });
+            if r.on_hover_text(texts.close_hover.as_str()).clicked() {
                 close = true;
             }
         });
@@ -172,7 +174,7 @@ fn show_goto(
         ctx.theme,
         ctx.g.body.top() + POPUP_MARGIN,
         |ui| {
-            if header(ui, "Перейти к адресу") {
+            if header(ui, ctx.cfg.texts.goto_title.as_str(), &ctx.cfg.texts) {
                 close = true;
             }
             let Some(gp) = state.goto_popup.as_mut() else {
@@ -206,10 +208,7 @@ fn show_goto(
             if let Some(err) = &gp.error {
                 ui.colored_label(CLOSE_RED, err);
             } else {
-                ui.weak(
-                    "Enter — перейти, Esc — закрыть. Числа — hex, `#123` — десятичное; \
-                     `+ - *`, скобки, `$` — курсор, `$start`/`$end` — выделение.",
-                );
+                ui.weak(ctx.cfg.texts.goto_help.as_str());
             }
         },
     );
@@ -221,19 +220,28 @@ fn show_goto(
             base: ctx.base,
             resolve: &resolve,
         };
-        match eval_goto(&text, &env) {
+        match eval_goto_in(&text, &env, &ctx.cfg.texts) {
             Ok(addr) => {
                 let off = addr.wrapping_sub(ctx.base);
                 if off >= ctx.len && addr >= ctx.base {
                     events.goto_out_of_range = Some(addr);
                     if let Some(gp) = state.goto_popup.as_mut() {
-                        gp.error = Some(format!("адрес 0x{addr:X} вне источника"));
+                        gp.error = Some(fill(
+                            &ctx.cfg.texts.goto_out_of_range,
+                            &[("addr", &format!("{addr:X}"))],
+                        ));
                         gp.focus = true;
                     }
                 } else if addr < ctx.base {
                     events.goto_out_of_range = Some(addr);
                     if let Some(gp) = state.goto_popup.as_mut() {
-                        gp.error = Some(format!("адрес 0x{addr:X} ниже базы 0x{:X}", ctx.base));
+                        gp.error = Some(fill(
+                            &ctx.cfg.texts.goto_below_base,
+                            &[
+                                ("addr", &format!("{addr:X}")),
+                                ("base", &format!("{:X}", ctx.base)),
+                            ],
+                        ));
                         gp.focus = true;
                     }
                 } else {
@@ -259,6 +267,7 @@ fn show_goto(
 
 fn show_search(ui: &mut Ui, id: Id, ctx: &FrameCtx<'_>, state: &mut HexState, esc: bool) {
     let edit_id = id.with("search_edit");
+    let texts = &ctx.cfg.texts;
     let mut close = esc;
     let mut run = false;
     let mut step: Option<bool> = None;
@@ -275,7 +284,7 @@ fn show_search(ui: &mut Ui, id: Id, ctx: &FrameCtx<'_>, state: &mut HexState, es
         ctx.theme,
         ctx.g.body.top() + POPUP_MARGIN,
         |ui| {
-            if header(ui, "Поиск") {
+            if header(ui, ctx.cfg.texts.search_title.as_str(), &ctx.cfg.texts) {
                 close = true;
             }
             let Some(sp) = state.search_popup.as_mut() else {
@@ -283,8 +292,16 @@ fn show_search(ui: &mut Ui, id: Id, ctx: &FrameCtx<'_>, state: &mut HexState, es
             };
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut sp.mode, SearchMode::Hex, "Hex");
-                ui.selectable_value(&mut sp.mode, SearchMode::Text, "Текст");
-                ui.selectable_value(&mut sp.mode, SearchMode::Int, "Целое");
+                ui.selectable_value(
+                    &mut sp.mode,
+                    SearchMode::Text,
+                    texts.search_mode_text.as_str(),
+                );
+                ui.selectable_value(
+                    &mut sp.mode,
+                    SearchMode::Int,
+                    texts.search_mode_int.as_str(),
+                );
                 match sp.mode {
                     SearchMode::Text => {
                         egui::ComboBox::from_id_salt(id.with("enc"))
@@ -295,15 +312,22 @@ fn show_search(ui: &mut Ui, id: Id, ctx: &FrameCtx<'_>, state: &mut HexState, es
                                     ui.selectable_value(&mut sp.encoding, e, e.label());
                                 }
                             });
-                        ui.checkbox(&mut sp.ignore_case, "без регистра");
+                        ui.checkbox(&mut sp.ignore_case, texts.search_ignore_case.as_str());
                     }
                     SearchMode::Int => {
                         egui::ComboBox::from_id_salt(id.with("width"))
-                            .selected_text(format!("{} байт", sp.width))
+                            .selected_text(fill(
+                                &texts.search_width,
+                                &[("n", &sp.width.to_string())],
+                            ))
                             .width(70.0)
                             .show_ui(ui, |ui| {
                                 for w in [1u8, 2, 4, 8] {
-                                    ui.selectable_value(&mut sp.width, w, format!("{w} байт"));
+                                    ui.selectable_value(
+                                        &mut sp.width,
+                                        w,
+                                        fill(&texts.search_width, &[("n", &w.to_string())]),
+                                    );
                                 }
                             });
                         ui.selectable_value(&mut sp.endian, Endian::Little, "LE");
@@ -314,8 +338,8 @@ fn show_search(ui: &mut Ui, id: Id, ctx: &FrameCtx<'_>, state: &mut HexState, es
             });
             let hint = match sp.mode {
                 SearchMode::Hex => "4D 5A ?? 00 · 4? · 0x90",
-                SearchMode::Text => "строка",
-                SearchMode::Int => "число: 1234 · -1 · 0x1F",
+                SearchMode::Text => texts.search_hint_text.as_str(),
+                SearchMode::Int => texts.search_hint_int.as_str(),
             };
             let owned_enter = ui.is_enabled()
                 && ui.input(|i| i.focused)
@@ -350,8 +374,14 @@ fn show_search(ui: &mut Ui, id: Id, ctx: &FrameCtx<'_>, state: &mut HexState, es
                 let mut in_sel = sp.in_selection.is_some();
                 let can = sel.is_some() || in_sel;
                 let label = match &sp.in_selection {
-                    Some(r) => format!("в выделении 0x{:X}..0x{:X}", r.start, r.end),
-                    None => "в выделении".to_owned(),
+                    Some(r) => fill(
+                        &texts.search_in_selection_range,
+                        &[
+                            ("lo", &format!("{:X}", r.start)),
+                            ("hi", &format!("{:X}", r.end)),
+                        ],
+                    ),
+                    None => texts.search_in_selection.to_string(),
                 };
                 if ui
                     .add_enabled(can, egui::Checkbox::new(&mut in_sel, label))
@@ -365,7 +395,7 @@ fn show_search(ui: &mut Ui, id: Id, ctx: &FrameCtx<'_>, state: &mut HexState, es
                         None
                     };
                 }
-                ui.checkbox(&mut sp.backward, "назад");
+                ui.checkbox(&mut sp.backward, texts.search_backward.as_str());
             });
             let owned_focus = ui.memory(|m| m.focused()).is_some_and(|focused| {
                 ui.ctx()
@@ -398,7 +428,7 @@ fn show_search(ui: &mut Ui, id: Id, ctx: &FrameCtx<'_>, state: &mut HexState, es
                 });
             }
             ui.horizontal(|ui| {
-                let run_response = ui.button("Найти");
+                let run_response = ui.button(texts.search_run.as_str());
                 let clicked_run = run_response.clicked();
                 if clicked_run {
                     // Pointer Button не получает focus автоматически. Явный
@@ -409,8 +439,10 @@ fn show_search(ui: &mut Ui, id: Id, ctx: &FrameCtx<'_>, state: &mut HexState, es
                     run = true;
                 }
                 let has = !state.search.results.is_empty();
-                for (glyph, label, fwd) in [("↑", "Предыдущее", false), ("↓", "Следующее", true)]
-                {
+                for (glyph, label, fwd) in [
+                    ("↑", texts.search_prev.as_str(), false),
+                    ("↓", texts.search_next.as_str(), true),
+                ] {
                     let r = ui.add_enabled(has, egui::Button::new(glyph));
                     r.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::WidgetType::Button, has, label)
@@ -420,13 +452,21 @@ fn show_search(ui: &mut Ui, id: Id, ctx: &FrameCtx<'_>, state: &mut HexState, es
                     }
                 }
                 if ui
-                    .add_enabled(state.search.query.is_some(), egui::Button::new("Сброс"))
+                    .add_enabled(
+                        state.search.query.is_some(),
+                        egui::Button::new(texts.search_reset.as_str()),
+                    )
                     .clicked()
                 {
                     clear = true;
                 }
                 let s = &state.search;
-                if let Some(err) = &s.error {
+                if let Some(err) = s
+                    .error_kind
+                    .as_ref()
+                    .map(|k| k.message(texts))
+                    .or_else(|| s.error.clone())
+                {
                     ui.colored_label(CLOSE_RED, err);
                 } else if s.running() {
                     ui.add(
@@ -439,15 +479,22 @@ fn show_search(ui: &mut Ui, id: Id, ctx: &FrameCtx<'_>, state: &mut HexState, es
                     let cur = s.current.map_or(0, |c| c + 1);
                     let mut t = format!("{cur} / {}", s.total);
                     if (s.results.len() as u64) < s.total {
-                        let _ = write!(t, " (сохранено {})", s.results.len());
+                        let _ = write!(
+                            t,
+                            " {}",
+                            fill(&texts.search_saved, &[("n", &s.results.len().to_string())])
+                        );
                     }
                     ui.label(t);
                     if stale {
-                        ui.colored_label(Color32::from_rgb(240, 170, 60), "устарели");
+                        ui.colored_label(
+                            Color32::from_rgb(240, 170, 60),
+                            texts.search_stale.as_str(),
+                        );
                     }
                 }
             });
-            ui.weak("Enter — найти / далее, F3 · Shift+F3 — по совпадениям, Esc — закрыть");
+            ui.weak(texts.search_help.as_str());
         },
     );
     if clear {
@@ -551,12 +598,12 @@ fn show_copy_as(
         ctx.theme,
         ctx.g.body.top() + POPUP_MARGIN,
         |ui| {
-            if header(ui, "Копировать как") {
+            if header(ui, ctx.cfg.texts.copy_as_title.as_str(), &ctx.cfg.texts) {
                 close = true;
             }
             for f in CopyFormat::ALL {
                 let cur = f == ctx.cfg.copy_format;
-                if list_row(ui, f.label(), ctx.theme.fg, cur).clicked() {
+                if list_row(ui, f.label_in(&ctx.cfg.texts), ctx.theme.fg, cur).clicked() {
                     pick = Some(f);
                 }
             }
@@ -593,11 +640,22 @@ fn show_bookmarks(
         ctx.theme,
         ctx.g.body.top() + POPUP_MARGIN,
         |ui| {
-            if header(ui, "Закладки") {
+            if header(ui, ctx.cfg.texts.bookmarks_title.as_str(), &ctx.cfg.texts) {
                 close = true;
             }
             if state.bookmarks.is_empty() {
-                ui.weak("Пусто. Ctrl+B — добавить, Ctrl+Alt+1…9 — слот.");
+                // Сочетания — из актуальной раскладки, а не зашитые.
+                let add = ui.ctx().format_shortcut(&ctx.keymap.bookmark_toggle);
+                let mods = ui.ctx().format_modifiers(ctx.keymap.bookmark_slot_set);
+                let slot = if mods.is_empty() {
+                    "1…9".to_owned()
+                } else {
+                    format!("{mods}+1…9")
+                };
+                ui.weak(fill(
+                    &ctx.cfg.texts.bookmarks_empty,
+                    &[("add", &add), ("slot", &slot)],
+                ));
                 return;
             }
             let mut text = String::new();
@@ -630,7 +688,7 @@ fn show_bookmarks(
                         });
                     }
                 });
-            ui.weak("Клик — перейти, × — удалить, Esc — закрыть");
+            ui.weak(ctx.cfg.texts.bookmarks_help.as_str());
         },
     );
     if let Some(a) = remove {
@@ -650,6 +708,7 @@ fn show_bookmarks(
 
 /// Строки подсказки по байту: стандартные + хук потребителя.
 fn build_hint(ctx: &FrameCtx<'_>, state: &HexState, offset: u64) -> crate::events::Hint {
+    let t = &ctx.cfg.texts;
     let addr = ctx.addr(offset);
     let byte = state.byte_at(ctx.source, offset);
     let mut hint = crate::events::Hint::default();
@@ -657,7 +716,8 @@ fn build_hint(ctx: &FrameCtx<'_>, state: &HexState, offset: u64) -> crate::event
     let d = ctx.g.addr_digits;
     let mut title = format!("0x{addr:0d$X}");
     if ctx.base != 0 {
-        let _ = write!(title, "  (смещение 0x{offset:X})");
+        title.push_str("  ");
+        title.push_str(&fill(&t.tip_offset, &[("offset", &format!("{offset:X}"))]));
     }
     hint.title(title);
     match byte {
@@ -669,42 +729,50 @@ fn build_hint(ctx: &FrameCtx<'_>, state: &HexState, offset: u64) -> crate::event
             };
             hint.text(format!(
                 "0x{b:02X}  {b}  0b{b:08b}{ch}  · {}",
-                ByteCategory::of(b).label()
+                t.category(ByteCategory::of(b))
             ));
         }
         None => {
-            hint.warning("недоступно (дырка источника)");
+            hint.warning(t.tip_unavailable.as_str());
         }
     }
     if let Some(orig) = state.patches.original(offset) {
-        hint.text(format!("патч: было 0x{orig:02X}"));
+        hint.text(fill(&t.tip_patch, &[("orig", &format!("{orig:02X}"))]));
     }
     let mut stack: SmallVec<[crate::regions::RegionId; 4]> = SmallVec::new();
     ctx.regions.stack_at(addr, &mut stack);
     for id in stack.iter() {
         if let Some(r) = ctx.regions.get(*id) {
-            hint.text(format!(
-                "{}: {}  [0x{:X}..0x{:X})",
-                r.kind.label(),
-                r.label,
-                r.start,
-                r.end
+            hint.text(fill(
+                &t.tip_region,
+                &[
+                    ("kind", t.region_kind(r.kind)),
+                    ("label", r.label.as_str()),
+                    ("start", &format!("{:X}", r.start)),
+                    ("end", &format!("{:X}", r.end)),
+                ],
             ));
         }
     }
-    for s in state.detected.at(offset) {
+    for s in state.detected_at(offset) {
         match s.kind {
-            DetKind::Ascii => hint.dim(format!("строка ASCII, {} байт", s.end - s.start)),
-            DetKind::Utf16 => hint.dim(format!(
-                "строка UTF-16LE, {} символов",
-                (s.end - s.start) / 2
+            DetKind::Ascii => hint.dim(fill(
+                &t.tip_ascii_string,
+                &[("n", &(s.end - s.start).to_string())],
+            )),
+            DetKind::Utf16 => hint.dim(fill(
+                &t.tip_utf16_string,
+                &[("n", &((s.end - s.start) / 2).to_string())],
             )),
             DetKind::Pointer => {
                 let name = ctx
                     .view
                     .resolve_pointer(s.value)
                     .map_or(String::new(), |n| format!("  {n}"));
-                hint.dim(format!("указатель → 0x{:X}{name}", s.value))
+                hint.dim(fill(
+                    &t.tip_pointer,
+                    &[("value", &format!("{:X}", s.value)), ("name", &name)],
+                ))
             }
         };
     }
@@ -725,13 +793,15 @@ fn show_tooltip(ui: &mut Ui, id: Id, ctx: &FrameCtx<'_>, state: &mut HexState) {
     else {
         return;
     };
+    let (window, detect) = state.piece_stamp(offset);
     let key = TooltipKey {
         offset,
-        window: state.window.generation,
+        window,
         regions: ctx.regions.version(),
         view: ctx.view.version(),
-        detect: state.detected.runs,
+        detect,
         digits: ctx.g.addr_digits,
+        labels: ctx.cfg.texts.tooltip_fingerprint(),
     };
     // Строки подсказки собираются при смене ключа, а не каждый кадр
     // наведения (форматирование и хук `HexView::hint` — аллокации).

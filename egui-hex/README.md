@@ -155,6 +155,29 @@ detection → per-byte styles → painting → input → overlays → budgeted j
 - **Column labels** — `cfg.labels` (`ColumnLabels::default()` — «Адрес»/«Текст»,
   `ColumnLabels::english()` — "Address"/"Text", or your own): the crate does not impose a UI
   language.
+- **UI texts** — `cfg.texts` (`HexLabels::russian()` by default, `HexLabels::english()`, or
+  your own fields): copy-format names (`CopyFormat::label_in(&labels)`; `label()` stays
+  Russian), window titles, goto/search errors and hints, tooltips, the bookmarks hint (rendered
+  from the actual `KeyMap`), the screen-reader summary. Templates use `{addr}`-style
+  placeholders. Goto errors (`eval_goto_in`), `Pattern` errors (`Pattern::from_query_in`,
+  `PatternError::message`), `FillError::message`, `RegionKind::label_in`,
+  `ByteCategory::label_in` and the inspector captions are covered too. `HexLabels` is
+  `#[non_exhaustive]`: start from `russian()`/`english()` and assign fields (a struct literal or
+  `..Default::default()` does not compile outside the crate). Bump `revision` when you edit
+  fields in place; the hover tooltip cache also hashes the tooltip strings.
+- **Collapse holes** — `cfg.collapse_holes` (off by default): rows only for readable ranges of
+  the source (`HexSource::next_readable` + the new `HexSource::readable_end`; a source without
+  `readable_end` counts as contiguous), one separator row with the gap size between ranges,
+  addresses stay real. The source is walked **in slices** (≤ 4096 calls / 3 ms per frame, a
+  repaint is requested only while building) and the readable ranges are cached under
+  `(len, base, HexSource::holes_version())`: a data `version()` bump or a `bpr` change (Auto
+  while resizing) does not touch the source again — runs are rebuilt from the cached ranges
+  (pure CPU). Bump `holes_version()` when regions appear/disappear/move. A source that answers
+  nonsense (`readable_end <= offset`, endless pages) or has > 1M ranges makes the widget fall
+  back to the plain grid and set `HexEvents::collapse_incomplete` once. The scrollbar is
+  decided by the collapsed row count; `HexState::visible_pieces()` gives the drawn byte
+  ranges (`viewport_offsets()` spans hidden gaps). Scrolling, goto (a hole snaps to the nearest readable row), keyboard
+  (arrows/PgUp/PgDn step over gaps), selection, search and bookmarks work across gaps.
 - **Data**: radix `Hex/Dec/Oct/Bin` × unit `u8/u16/u32/u64` × LE/BE; grouping;
   `BytesPerRow::Auto` (by width, a multiple of the group) or `Fixed`. Text:
   `ASCII/Latin-1/UTF-8/UTF-16LE/UTF-16BE` (a multi-byte character sits in its first cell,
@@ -191,7 +214,15 @@ detection → per-byte styles → painting → input → overlays → budgeted j
   text — always characters ("Cafe" is 4 bytes, not `CA FE`). More than `cfg.paste_limit` or
   an unrepresentable character — rejected as a whole (`HexEvents::paste_rejected`).
 - **Copy** — at most `cfg.copy_limit` (4 MiB by default); truncation is reported via
-  `HexEvents::copy_truncated`.
+  `HexEvents::copy_truncated`. From a host menu: `HexState::copy_as(source, cfg, fmt) ->
+  Result<CopyOutcome, CopyRejection>` (the text, nothing is written anywhere) or
+  `HexState::request_copy(fmt)` (the widget copies next frame via the same path, with the usual
+  `copied` / `copy_truncated`, no focus needed). Unreadable bytes (source holes without a patch)
+  are written as `??` by the hex formats (spaced / compact / dump; `CopyOutcome::had_holes`,
+  `HexEvents::copy_had_holes`); the other formats (arrays, Python, Base64, text) refuse
+  (`CopyRejection::Holes`, `HexEvents::copy_rejected`) instead of inventing zero bytes.
+- **Clicks** — `HexEvents::clicked: Option<(addr, Column)>` is set by a primary mouse click on a
+  byte (not by keyboard moves, unlike `cursor_moved`). `egui_hex::SmolStr` is re-exported.
 - **Search**: `SearchQuery::{Hex("4D 5A ?? 4?"), Text{encoding, ignore_case}, Integer{value, width,
   endian}}`; `SearchJob` is a budgeted state machine (`cfg.search.budget_ms` per frame, checked
   inside a chunk too), overlapping chunks, patches are honored, holes skipped, results ≤
@@ -292,4 +323,9 @@ in one frame, column-aware paste, copy/paste limits, AccessKit.
 - The selection summary (CRC/entropy, up to 1 MiB) is computed synchronously; on a source
   without `next_readable` a large hole in the selection costs one `read` call per byte.
 - UTF-16 string detection is LE only (UTF-16BE exists in the text column, copy and search).
+- `collapse_holes`: a selection outline crossing a gap is drawn per visible range (edges cut by
+  a piece boundary stay open); hover hints and pointer follow work for every visible range; a
+  source with `readable_end` returning `None` is treated as contiguous; an unknown
+  `next_readable` is stepped by pages and, if it keeps answering nonsense, collapse is turned off
+  (`collapse_incomplete`).
 - A mode comparing two sources (diff) is not implemented yet; planned.

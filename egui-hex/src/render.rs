@@ -26,10 +26,17 @@ pub(crate) struct RenderCtx<'a> {
     pub theme: &'a HexTheme,
     /// Painter, обрезанный по `body`.
     pub painter: &'a Painter,
+    /// Строки сетки куска `[first, last)`, который рисует этот контекст
+    /// (без сжатия дырок — все видимые строки).
     pub first: u64,
     pub frac: f32,
     /// Эксклюзивно.
     pub last: u64,
+    /// Дисплейная строка верха окна (без сжатия дырок равна `first`).
+    pub disp_first: u64,
+    /// Дисплейная строка, на которой стоит строка сетки `first` (без
+    /// сжатия равна `first`).
+    pub disp_at_first: u64,
     /// Смещение первого байта `state.styles`.
     pub rows_off: u64,
     pub len: u64,
@@ -42,6 +49,15 @@ pub(crate) struct RenderCtx<'a> {
 const BAND_RADIUS: u8 = 3;
 
 impl RenderCtx<'_> {
+    /// Y верха строки сетки `row` (учёт сжатия дырок: кусок стоит на своих
+    /// дисплейных строках).
+    #[inline]
+    pub(crate) fn row_y(&self, row: u64) -> f32 {
+        let disp = i128::from(row) - i128::from(self.first) + i128::from(self.disp_at_first);
+        let disp = u64::try_from(disp.max(0)).unwrap_or(u64::MAX);
+        self.g.row_y(self.disp_first, self.frac, disp)
+    }
+
     /// Индекс байта в `styles`.
     #[inline]
     fn style_index(&self, off: u64) -> usize {
@@ -223,7 +239,7 @@ pub(crate) fn paint_rows(ctx: &RenderCtx<'_>, state: &mut HexState) {
         && ((ctx.now - state.last_edit_time) < 0.5 || (ctx.now * 2.0).fract() < 0.5);
 
     for row in ctx.first..ctx.last {
-        let y = g.row_y(ctx.first, ctx.frac, row);
+        let y = ctx.row_y(row);
         let row_off = crate::widget::row_start(row, bpr);
         if row_off >= ctx.len {
             break;
@@ -489,7 +505,58 @@ pub(crate) fn paint_rows(ctx: &RenderCtx<'_>, state: &mut HexState) {
     }
 }
 
-/// Контур выделения в обеих колонках.
+/// Строка-разделитель режима `collapse_holes` на дисплейной строке `drow`:
+/// приглушённая полоса через всю ширину данных и подпись по центру.
+pub(crate) fn paint_gap_row(ctx: &RenderCtx<'_>, state: &mut HexState, drow: u64, text: &str) {
+    let g = ctx.g;
+    let y = g.row_y(ctx.disp_first, ctx.frac, drow);
+    if y + g.row_h < g.body.top() || y > g.body.bottom() {
+        return;
+    }
+    let right = g.text_x.map_or(g.data_right(), |tx| tx + g.text_w);
+    let rect = Rect::from_min_max(
+        Pos2::new(g.addr_x, y + 1.0),
+        Pos2::new(right, y + g.row_h - 1.0),
+    );
+    ctx.painter.rect_filled(
+        rect,
+        CornerRadius::same(2),
+        ctx.theme.hair.gamma_multiply(0.35),
+    );
+    let galley = state.glyphs.get(ctx.painter, &g.font, text);
+    let x = rect.center().x - galley.rect.width() * 0.5;
+    let x = x.max(rect.left());
+    ctx.painter.add(Shape::Text(
+        TextShape::new(Pos2::new(x, ctx.text_y(y)), galley, ctx.theme.addr)
+            .with_override_text_color(ctx.theme.addr),
+    ));
+}
+
+/// Прямоугольник контура; открытые (обрезанные куском) верх/низ не рисуются.
+fn outline_rect(painter: &Painter, rect: Rect, stroke: Stroke, open_top: bool, open_bottom: bool) {
+    if !open_top && !open_bottom {
+        painter.rect_stroke(rect, CornerRadius::same(2), stroke, StrokeKind::Outside);
+        return;
+    }
+    // `Outside` — линия снаружи прямоугольника: центр на полширины дальше.
+    let r = rect.expand(stroke.width * 0.5);
+    let seg = |a: Pos2, b: Pos2| {
+        painter.line_segment([a, b], stroke);
+    };
+    seg(r.left_top(), r.left_bottom());
+    seg(r.right_top(), r.right_bottom());
+    if !open_top {
+        seg(r.left_top(), r.right_top());
+    }
+    if !open_bottom {
+        seg(r.left_bottom(), r.right_bottom());
+    }
+}
+
+/// Контур выделения в обеих колонках — только внутри текущего куска строк
+/// `[ctx.first, ctx.last)`: соседние куски и строки-разделители при сжатии
+/// дырок не затрагиваются. Край, обрезанный границей куска, остаётся
+/// открытым (выделение продолжается за ним).
 pub(crate) fn paint_selection_outline(ctx: &RenderCtx<'_>, state: &HexState) {
     let Some((lo, hi)) = state.sel else { return };
     if hi <= lo || lo >= ctx.len {
@@ -501,10 +568,12 @@ pub(crate) fn paint_selection_outline(ctx: &RenderCtx<'_>, state: &HexState) {
     let bpr = g.bpr as u64;
     let r0 = lo / bpr;
     let r1 = (hi - 1) / bpr;
-    // Строки вне окна — зажимаем к соседним с окном (клип отрежет).
-    if r1.saturating_add(1) < ctx.first || r0 > ctx.last.saturating_add(1) {
+    if ctx.last <= ctx.first || r1 < ctx.first || r0 >= ctx.last {
         return;
     }
+    let (ra, rb) = (r0.max(ctx.first), r1.min(ctx.last - 1));
+    let open_top = r0 < ra;
+    let open_bottom = r1 > rb;
     let ub = g.unit_bytes as u64;
     for column in [Column::Data, Column::Text] {
         type XFn<'a> = Box<dyn Fn(usize) -> f32 + 'a>;
@@ -530,22 +599,18 @@ pub(crate) fn paint_selection_outline(ctx: &RenderCtx<'_>, state: &HexState) {
                 Column::Text => in_row,
             }
         };
-        let c0 = cell_of(lo);
-        let c1 = cell_of(hi - 1);
-        let y = |r: u64| g.row_y(ctx.first, ctx.frac, r);
+        let y = |r: u64| ctx.row_y(r);
         let rh = g.row_h;
-        let (ra, rb) = (
-            r0.max(ctx.first.saturating_sub(1)),
-            r1.min(ctx.last.saturating_add(1)),
-        );
-        let (ra, rb) = if ra > rb { (r0, r1) } else { (ra, rb) };
-        let c0v = if ra == r0 { c0 } else { 0 };
-        let c1v = if rb == r1 { c1 } else { last_cell };
+        let c0v = if open_top { 0 } else { cell_of(lo) };
+        let c1v = if open_bottom {
+            last_cell
+        } else {
+            cell_of(hi - 1)
+        };
         if ra == rb {
             let rect =
                 Rect::from_min_max(Pos2::new(xl(c0v), y(ra)), Pos2::new(xr(c1v), y(ra) + rh));
-            ctx.painter
-                .rect_stroke(rect, CornerRadius::same(2), stroke, StrokeKind::Outside);
+            outline_rect(ctx.painter, rect, stroke, open_top, open_bottom);
             continue;
         }
         if rb == ra + 1 && xr(c1v) <= xl(c0v) {
@@ -554,14 +619,13 @@ pub(crate) fn paint_selection_outline(ctx: &RenderCtx<'_>, state: &HexState) {
                 Pos2::new(xr(last_cell), y(ra) + rh),
             );
             let b = Rect::from_min_max(Pos2::new(xl(0), y(rb)), Pos2::new(xr(c1v), y(rb) + rh));
-            ctx.painter
-                .rect_stroke(a, CornerRadius::same(2), stroke, StrokeKind::Outside);
-            ctx.painter
-                .rect_stroke(b, CornerRadius::same(2), stroke, StrokeKind::Outside);
+            outline_rect(ctx.painter, a, stroke, open_top, false);
+            outline_rect(ctx.painter, b, stroke, false, open_bottom);
             continue;
         }
         let (xl0, xrr, xll) = (xl(c0v), xr(last_cell), xl(0));
-        let pts = vec![
+        // Кольцо из восьми вершин; ребро `i` — от вершины `i` к `i + 1`.
+        let p = [
             Pos2::new(xl0, y(ra)),
             Pos2::new(xrr, y(ra)),
             Pos2::new(xrr, y(rb)),
@@ -571,7 +635,27 @@ pub(crate) fn paint_selection_outline(ctx: &RenderCtx<'_>, state: &HexState) {
             Pos2::new(xll, y(ra) + rh),
             Pos2::new(xl0, y(ra) + rh),
         ];
-        ctx.painter.add(Shape::closed_line(pts, stroke));
+        match (open_top, open_bottom) {
+            (false, false) => {
+                ctx.painter.add(Shape::closed_line(p.to_vec(), stroke));
+            }
+            // Верхнее ребро 0→1 пропущено: путь 1→…→7→0.
+            (true, false) => {
+                let path = vec![p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[0]];
+                ctx.painter.add(Shape::line(path, stroke));
+            }
+            // Нижнее ребро 4→5 пропущено: путь 5→6→7→0→1→2→3→4.
+            (false, true) => {
+                let path = vec![p[5], p[6], p[7], p[0], p[1], p[2], p[3], p[4]];
+                ctx.painter.add(Shape::line(path, stroke));
+            }
+            (true, true) => {
+                ctx.painter
+                    .add(Shape::line(vec![p[1], p[2], p[3], p[4]], stroke));
+                ctx.painter
+                    .add(Shape::line(vec![p[5], p[6], p[7], p[0]], stroke));
+            }
+        }
     }
 }
 
@@ -661,7 +745,7 @@ pub(crate) fn paint_gutter(ctx: &RenderCtx<'_>, state: &HexState) {
     let win_hi = ctx.base.wrapping_add(ctx.last.saturating_mul(bpr));
     let entropy = ctx.cfg.detect.entropy && !state.detected.entropy.is_empty();
     for row in ctx.first..ctx.last {
-        let y = g.row_y(ctx.first, ctx.frac, row);
+        let y = ctx.row_y(row);
         let idx = (row - ctx.first) as usize;
         if entropy && let Some(&e) = state.detected.entropy.get(idx) {
             let c = theme.entropy_color(f32::from(e) / 255.0);
@@ -683,7 +767,7 @@ pub(crate) fn paint_gutter(ctx: &RenderCtx<'_>, state: &HexState) {
                 continue;
             }
             let row = addr.wrapping_sub(ctx.base) / bpr;
-            let y = g.row_y(ctx.first, ctx.frac, row);
+            let y = ctx.row_y(row);
             let cy = y + g.row_h * 0.5;
             let x = g.gutter_x + 1.0;
             let s = (g.row_h * 0.3).clamp(3.0, 6.0);
@@ -723,7 +807,7 @@ pub(crate) fn paint_flash(ctx: &RenderCtx<'_>, state: &mut HexState) {
         }
         let a = lo.max(rs) - rs;
         let b = hi.min(re) - rs;
-        let y = g.row_y(ctx.first, ctx.frac, row);
+        let y = ctx.row_y(row);
         let c0 = a as usize / g.unit_bytes;
         let c1 = ((b - 1) as usize / g.unit_bytes).min(g.cells.saturating_sub(1));
         let rect = Rect::from_min_max(

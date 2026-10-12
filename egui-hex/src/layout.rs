@@ -413,7 +413,9 @@ pub(crate) fn row_height(font_size: f32) -> f32 {
     (font_size + 5.0).round()
 }
 
-/// Измерить шрифт и посчитать геометрию.
+/// Измерить шрифт и посчитать геометрию. `rows_override` — число дисплейных
+/// строк при сжатии дырок: от него, а не от `len / bpr`, зависит, нужен ли
+/// скроллбар.
 pub(crate) fn compute_geometry(
     painter: &Painter,
     outer: Rect,
@@ -422,6 +424,7 @@ pub(crate) fn compute_geometry(
     font_size: f32,
     len: u64,
     base: u64,
+    rows_override: Option<u64>,
 ) -> Geometry {
     let font = FontId::new(font_size, theme.font_family.clone());
     let row_h = row_height(font_size);
@@ -449,7 +452,8 @@ pub(crate) fn compute_geometry(
         overview_w,
         true,
     );
-    let need_bar = pre.total_rows as f64 * f64::from(row_h) > f64::from(pre.body.height());
+    let rows = rows_override.unwrap_or(pre.total_rows);
+    let need_bar = rows as f64 * f64::from(row_h) > f64::from(pre.body.height());
     if need_bar {
         pre
     } else {

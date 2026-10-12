@@ -172,6 +172,9 @@ pub fn graph_view_with<N>(
         canvas,
         dt,
     );
+    if std::mem::take(&mut state.pending_copy) && !state.selection.is_empty() {
+        crate::input::copy_to_clipboard(ui, graph, cfg, state, &mut events);
+    }
     if state.camera_dirty || state.anim.is_some() || geometry_changed {
         render::collect_visible(state, cfg, canvas);
     }

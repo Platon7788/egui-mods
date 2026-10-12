@@ -86,6 +86,9 @@ pub struct HexEvents {
     pub patches_changed: bool,
     /// Enter на байте.
     pub activated: Option<u64>,
+    /// Первичный клик мышью по байту: абсолютный адрес и колонка. Клавиатурные
+    /// перемещения курсора его не выставляют (в отличие от `cursor_moved`).
+    pub clicked: Option<(u64, Column)>,
     pub double_clicked: Option<(u64, Column)>,
     pub hovered: Option<u64>,
     /// ПКМ: цель и экранная позиция курсора.
@@ -107,6 +110,17 @@ pub struct HexEvents {
     pub copied: bool,
     /// Копирование обрезано до `HexConfig::copy_limit` (в буфере — начало).
     pub copy_truncated: bool,
+    /// В скопированном выделении были недоступные байты (дырки источника):
+    /// форматы hex-текста записали их как `??`.
+    pub copy_had_holes: bool,
+    /// Копирование отклонено: формат не умеет «неизвестный байт», а в
+    /// выделении есть дырки (см. [`crate::CopyRejection`]).
+    pub copy_rejected: Option<crate::CopyRejection>,
+    /// Режим `collapse_holes` отключился: источник нарезан слишком мелко
+    /// или отвечает на `next_readable`/`readable_end` бессмыслицей — виджет
+    /// показывает обычную сетку. Приходит один раз на набор регионов
+    /// (`holes_version`).
+    pub collapse_incomplete: bool,
     /// Вставка отклонена целиком: больше `HexConfig::paste_limit` или
     /// содержит символ, непредставимый в кодировке текста.
     pub paste_rejected: bool,

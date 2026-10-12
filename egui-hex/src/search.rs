@@ -11,7 +11,7 @@
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
-use crate::config::{Endian, TextEncoding};
+use crate::config::{Endian, HexLabels, TextEncoding};
 use crate::patches::Patches;
 use crate::source::{HexSource, read_holes};
 
@@ -20,11 +20,11 @@ pub const MAX_SEARCH_CHUNK_BYTES: usize = 1024 * 1024;
 /// Максимальный образец: превышение — явная ошибка, а не усечение.
 pub const MAX_SEARCH_PATTERN_BYTES: usize = 64 * 1024;
 
-fn validate_pattern(pattern: &Pattern) -> Result<(), String> {
+fn validate_pattern(pattern: &Pattern) -> Result<(), PatternError> {
     if pattern.bytes.len() != pattern.mask.len() {
-        Err("длины bytes и mask образца различаются".to_owned())
+        Err(PatternError::LenMismatch)
     } else if pattern.len() > MAX_SEARCH_PATTERN_BYTES {
-        Err(format!("образец превышает {MAX_SEARCH_PATTERN_BYTES} байт"))
+        Err(PatternError::TooLarge)
     } else {
         Ok(())
     }
@@ -98,6 +98,101 @@ pub struct Pattern {
     pub mask: Vec<u8>,
 }
 
+/// Ошибка сборки образца поиска. Текст — [`PatternError::message`] (по
+/// подписям хоста) или `Display` (русский).
+#[derive(Clone, PartialEq, Eq, Debug)]
+#[non_exhaustive]
+pub enum PatternError {
+    /// `bytes` и `mask` разной длины.
+    LenMismatch,
+    /// Образец длиннее [`MAX_SEARCH_PATTERN_BYTES`].
+    TooLarge,
+    /// Нечётное число символов в hex-токене.
+    OddHex,
+    /// Не hex-символ.
+    NotHex(char),
+    /// Нет ни одного байта.
+    Empty,
+    /// Одни маски `??`.
+    OnlyMasks,
+    /// Пустая строка запроса.
+    EmptyText,
+    /// Символ не представим в однобайтовой кодировке.
+    Unrepresentable { c: char, encoding: TextEncoding },
+    /// Ширина целого не 1/2/4/8.
+    Width(u8),
+    /// Значение не помещается в ширину.
+    ValueRange { value: i128, bytes: usize },
+}
+
+impl PatternError {
+    /// Текст ошибки по подписям интерфейса.
+    #[must_use]
+    pub fn message(&self, t: &HexLabels) -> String {
+        use crate::config::fill;
+        match self {
+            Self::LenMismatch => t.pat_err_len_mismatch.to_string(),
+            Self::TooLarge => fill(
+                &t.pat_err_too_large,
+                &[("max", &MAX_SEARCH_PATTERN_BYTES.to_string())],
+            ),
+            Self::OddHex => t.pat_err_odd_hex.to_string(),
+            Self::NotHex(c) => fill(&t.pat_err_not_hex, &[("c", &c.to_string())]),
+            Self::Empty => t.pat_err_empty.to_string(),
+            Self::OnlyMasks => t.pat_err_only_masks.to_string(),
+            Self::EmptyText => t.pat_err_empty_text.to_string(),
+            Self::Unrepresentable { c, encoding } => fill(
+                &t.pat_err_unrepresentable,
+                &[("c", &c.to_string()), ("enc", encoding.label())],
+            ),
+            Self::Width(w) => fill(&t.pat_err_width, &[("width", &w.to_string())]),
+            Self::ValueRange { value, bytes } => fill(
+                &t.pat_err_value_range,
+                &[("value", &value.to_string()), ("n", &bytes.to_string())],
+            ),
+        }
+    }
+}
+
+impl std::fmt::Display for PatternError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message(&HexLabels::russian()))
+    }
+}
+
+impl std::error::Error for PatternError {}
+
+impl Pattern {
+    /// Разобрать hex-строку с масками; ошибка — русским текстом.
+    pub fn parse_hex(s: &str) -> Result<Self, String> {
+        Self::parse_hex_err(s).map_err(|e| e.to_string())
+    }
+
+    /// Текстовый образец; ошибка — русским текстом.
+    pub fn from_text(
+        text: &str,
+        encoding: TextEncoding,
+        ignore_case: bool,
+    ) -> Result<Self, String> {
+        Self::from_text_err(text, encoding, ignore_case).map_err(|e| e.to_string())
+    }
+
+    /// Целое заданной ширины; ошибка — русским текстом.
+    pub fn from_int(value: i128, width: u8, endian: Endian) -> Result<Self, String> {
+        Self::from_int_err(value, width, endian).map_err(|e| e.to_string())
+    }
+
+    /// Образец по запросу; ошибка — русским текстом.
+    pub fn from_query(q: &SearchQuery) -> Result<Self, String> {
+        Self::from_query_err(q).map_err(|e| e.to_string())
+    }
+
+    /// Образец по запросу; ошибка — текстом из `labels`.
+    pub fn from_query_in(q: &SearchQuery, labels: &HexLabels) -> Result<Self, String> {
+        Self::from_query_err(q).map_err(|e| e.message(labels))
+    }
+}
+
 impl Pattern {
     #[must_use]
     pub fn len(&self) -> usize {
@@ -110,7 +205,7 @@ impl Pattern {
     }
 
     /// Разобрать hex-строку с масками.
-    pub fn parse_hex(s: &str) -> Result<Self, String> {
+    pub fn parse_hex_err(s: &str) -> Result<Self, PatternError> {
         let mut bytes = Vec::new();
         let mut mask = Vec::new();
         for raw in s
@@ -125,10 +220,10 @@ impl Pattern {
             let mut chars = tok.chars();
             while let Some(first) = chars.next() {
                 let Some(second) = chars.next() else {
-                    return Err("нечётное число символов в hex-токене".to_owned());
+                    return Err(PatternError::OddHex);
                 };
                 if bytes.len() >= MAX_SEARCH_PATTERN_BYTES {
-                    return Err(format!("образец превышает {MAX_SEARCH_PATTERN_BYTES} байт"));
+                    return Err(PatternError::TooLarge);
                 }
                 let mut b = 0u8;
                 let mut m = 0u8;
@@ -137,9 +232,7 @@ impl Pattern {
                     match c {
                         '?' => {}
                         _ => {
-                            let d = c
-                                .to_digit(16)
-                                .ok_or_else(|| format!("не hex-символ «{c}»"))?;
+                            let d = c.to_digit(16).ok_or(PatternError::NotHex(c))?;
                             b |= (d as u8) << shift;
                             m |= 0xF << shift;
                         }
@@ -150,10 +243,10 @@ impl Pattern {
             }
         }
         if bytes.is_empty() {
-            return Err("пустой образец".to_owned());
+            return Err(PatternError::Empty);
         }
         if mask.iter().all(|&m| m == 0) {
-            return Err("образец из одних масок".to_owned());
+            return Err(PatternError::OnlyMasks);
         }
         Ok(Self { bytes, mask })
     }
@@ -161,11 +254,11 @@ impl Pattern {
     /// Текст в байтах кодировки; без регистра — маска `0xDF` на буквах
     /// ASCII. Символ, непредставимый в однобайтовой кодировке, — ошибка
     /// (раньше молча становился `?` и искалось не то).
-    pub fn from_text(
+    pub fn from_text_err(
         text: &str,
         encoding: TextEncoding,
         ignore_case: bool,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, PatternError> {
         let encoded_len = match encoding {
             TextEncoding::Ascii | TextEncoding::Latin1 => {
                 text.chars().take(MAX_SEARCH_PATTERN_BYTES + 1).count()
@@ -179,7 +272,7 @@ impl Pattern {
             }
         };
         if encoded_len > MAX_SEARCH_PATTERN_BYTES {
-            return Err(format!("образец превышает {MAX_SEARCH_PATTERN_BYTES} байт"));
+            return Err(PatternError::TooLarge);
         }
         let mut bytes = Vec::with_capacity(encoded_len);
         let mut mask = Vec::with_capacity(encoded_len);
@@ -195,9 +288,8 @@ impl Pattern {
         match encoding {
             TextEncoding::Ascii | TextEncoding::Latin1 => {
                 for c in text.chars() {
-                    let b = u8::try_from(u32::from(c)).map_err(|_| {
-                        format!("символ «{c}» не представим в {}", encoding.label())
-                    })?;
+                    let b = u8::try_from(u32::from(c))
+                        .map_err(|_| PatternError::Unrepresentable { c, encoding })?;
                     push(&mut bytes, &mut mask, b, c.is_ascii_alphabetic());
                 }
             }
@@ -236,16 +328,16 @@ impl Pattern {
     }
 
     /// Целое заданной ширины.
-    pub fn from_int(value: i128, width: u8, endian: Endian) -> Result<Self, String> {
+    pub fn from_int_err(value: i128, width: u8, endian: Endian) -> Result<Self, PatternError> {
         let w = usize::from(width);
         if !matches!(w, 1 | 2 | 4 | 8) {
-            return Err(format!("ширина {width} не поддерживается"));
+            return Err(PatternError::Width(width));
         }
         let bits = w as u32 * 8;
         let min = -(1i128 << (bits - 1));
         let max_u = (1i128 << bits) - 1;
         if value < min || value > max_u {
-            return Err(format!("значение {value} не помещается в {w} байт"));
+            return Err(PatternError::ValueRange { value, bytes: w });
         }
         let v = (value as u128) as u64; // двоичное дополнение, младшие `w` байт
         let le = v.to_le_bytes();
@@ -260,24 +352,24 @@ impl Pattern {
     }
 
     /// Собрать образец по запросу.
-    pub fn from_query(q: &SearchQuery) -> Result<Self, String> {
+    pub fn from_query_err(q: &SearchQuery) -> Result<Self, PatternError> {
         match q {
-            SearchQuery::Hex(s) => Self::parse_hex(s),
+            SearchQuery::Hex(s) => Self::parse_hex_err(s),
             SearchQuery::Text {
                 text,
                 encoding,
                 ignore_case,
             } => {
                 if text.is_empty() {
-                    return Err("пустая строка".to_owned());
+                    return Err(PatternError::EmptyText);
                 }
-                Self::from_text(text, *encoding, *ignore_case)
+                Self::from_text_err(text, *encoding, *ignore_case)
             }
             SearchQuery::Integer {
                 value,
                 width,
                 endian,
-            } => Self::from_int(*value, *width, *endian),
+            } => Self::from_int_err(*value, *width, *endian),
         }
     }
 
@@ -350,6 +442,7 @@ pub struct SearchJob {
     cap: usize,
     done: bool,
     error: Option<String>,
+    error_kind: Option<PatternError>,
 }
 
 impl SearchJob {
@@ -373,7 +466,8 @@ impl SearchJob {
             .as_ref()
             .map_or((0, len), |r| (r.start.min(len), r.end.min(len)));
         let end = end.max(start);
-        let error = validate_pattern(&pattern).err();
+        let error_kind = validate_pattern(&pattern).err();
+        let error = error_kind.as_ref().map(ToString::to_string);
         let done = error.is_some() || pattern.is_empty() || end - start < pattern.len() as u64;
         Self {
             pattern,
@@ -391,6 +485,7 @@ impl SearchJob {
             cap: if scope.first_only { 1 } else { cap },
             done,
             error,
+            error_kind,
         }
     }
 
@@ -569,7 +664,13 @@ impl SearchJob {
         self.done
     }
 
-    /// Ошибка конфигурации образца; terminal job не читает источник.
+    /// Структурная причина ошибки конфигурации образца.
+    #[must_use]
+    pub fn error_kind(&self) -> Option<&PatternError> {
+        self.error_kind.as_ref()
+    }
+
+    /// Ошибка конфигурации образца русским текстом.
     #[must_use]
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
@@ -635,6 +736,9 @@ pub struct SearchState {
     pub current: Option<usize>,
     pub job: Option<SearchJob>,
     pub error: Option<String>,
+    /// Структурная причина `error` — текст для интерфейса берётся по подписям
+    /// хоста: [`PatternError::message`].
+    pub error_kind: Option<PatternError>,
     /// Ключ актуальности результатов: длина и версия источника, версия
     /// патчей на момент завершения.
     pub(crate) key: Option<(u64, u64, u64)>,
@@ -668,6 +772,7 @@ impl SearchState {
         self.current = None;
         self.job = None;
         self.error = None;
+        self.error_kind = None;
         self.key = None;
         self.synced = 0;
     }
@@ -685,21 +790,24 @@ impl SearchState {
         self.total = 0;
         self.current = None;
         self.error = None;
+        self.error_kind = None;
         self.synced = 0;
         // Ключ прошлой задачи к новой не относится: пока новая идёт,
         // «устарели» не показываем.
         self.key = None;
-        match Pattern::from_query(&query) {
+        match Pattern::from_query_err(&query) {
             Ok(p) => {
                 let job = SearchJob::with_scope(p.clone(), len, &scope, cap, chunk);
                 self.error = job.error().map(str::to_owned);
+                self.error_kind = job.error_kind().cloned();
                 self.pattern = p;
                 self.job = Some(job);
             }
             Err(e) => {
                 self.job = None;
                 self.pattern = Pattern::default();
-                self.error = Some(e);
+                self.error = Some(e.to_string());
+                self.error_kind = Some(e);
             }
         }
         self.query = Some(query);
@@ -1013,7 +1121,7 @@ mod tests {
             encoding: TextEncoding::Latin1,
             ignore_case: false,
         };
-        assert!(Pattern::from_query(&q).is_err());
+        assert!(Pattern::from_query_err(&q).is_err());
     }
 
     #[test]

@@ -34,6 +34,7 @@ pub mod patches;
 pub(crate) mod popups;
 pub mod regions;
 pub(crate) mod render;
+pub(crate) mod rowmap;
 pub(crate) mod scroll;
 pub mod search;
 #[cfg(feature = "serde")]
@@ -48,10 +49,13 @@ pub mod view;
 pub(crate) mod widget;
 pub(crate) mod window;
 
-pub use clipboard::{base64, format_bytes, parse_paste};
+pub use clipboard::{
+    CopyOutcome, CopyRejection, base64, format_bytes, format_bytes_masked, parse_paste,
+};
 pub use config::{
     AddressWidth, BytesPerRow, ColumnLabels, CopyFormat, DetectConfig, EditMode, Endian, HexConfig,
-    OverviewMode, Radix, RegionStyle, SearchConfig, TextAlign, TextEncoding, Unit, cell_chars,
+    HexLabels, OverviewMode, Radix, RegionStyle, SearchConfig, TextAlign, TextEncoding, Unit,
+    cell_chars,
 };
 pub use detect::shannon;
 pub use egui_mods_core::bookmarks::{BookmarkEntry, Bookmarks};
@@ -60,15 +64,16 @@ pub use events::{
     Column, DraftReadStatus, EditInterruptReason, HexEditDraft, HexEvents, HexTarget, Hint,
     HintKind, HintLine, InspectorEvents, InterruptedEdit,
 };
-pub use goto::{GotoEnv, eval_goto};
+pub use goto::{GotoEnv, GotoError, eval_goto, eval_goto_err, eval_goto_in};
 pub use inspector::hex_inspector;
 pub use keymap::{KeyMap, SLOT_KEYS};
 pub use patches::{PatchRun, Patches};
 pub use regions::{HexRegions, Region, RegionId, RegionKind};
 pub use search::{
-    MAX_SEARCH_CHUNK_BYTES, MAX_SEARCH_PATTERN_BYTES, Pattern, SearchJob, SearchQuery, SearchScope,
-    SearchState,
+    MAX_SEARCH_CHUNK_BYTES, MAX_SEARCH_PATTERN_BYTES, Pattern, PatternError, SearchJob,
+    SearchQuery, SearchScope, SearchState,
 };
+pub use smol_str::SmolStr;
 pub use source::{BytesSource, HexSource};
 pub use state::{FillError, GotoPopup, HexState, ScrollAlign, SearchMode, SearchPopup};
 pub use theme::{ACCENT, ByteCategory, HexTheme};

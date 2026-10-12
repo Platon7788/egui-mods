@@ -252,6 +252,13 @@ impl ByteCategory {
         }
     }
 
+    /// Подпись категории по подписям интерфейса (`HexConfig::texts`).
+    #[must_use]
+    pub fn label_in(self, t: &crate::config::HexLabels) -> &str {
+        t.category(self)
+    }
+
+    /// Русская подпись; свой язык: [`Self::label_in`].
     #[must_use]
     pub fn label(self) -> &'static str {
         match self {

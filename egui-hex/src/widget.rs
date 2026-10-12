@@ -19,6 +19,7 @@ use crate::keymap::KeyMap;
 use crate::layout::{FONT_MAX, FONT_MIN, Geometry, Hit, compute_geometry};
 use crate::regions::HexRegions;
 use crate::render::{self, RenderCtx};
+use crate::rowmap::{Piece, RowMap};
 use crate::scroll::ScrollPos;
 use crate::search::Pattern;
 use crate::source::HexSource;
@@ -88,8 +89,31 @@ pub fn hex_view(
         .font_size
         .filter(|f| f.is_finite())
         .map_or(cfg_font, |f| f.clamp(FONT_MIN, FONT_MAX));
-    let g = compute_geometry(&painter, outer, cfg, theme, font_size, len, base);
+    let mut g = compute_geometry(&painter, outer, cfg, theme, font_size, len, base, None);
     state.rows_fitting = g.rows_fitting;
+    // Сжатие дырок: карта строк по читаемым отрезкам. Строк в геометрии —
+    // дисплейных (данные + разделители), а не строк сетки.
+    let rowmap_epoch = state.rowmap_epoch;
+    state.update_rowmap(cfg.collapse_holes, source, g.bpr, ui.ctx(), &mut events);
+    let map = state.rowmap.clone();
+    if let Some(m) = &map {
+        // Скроллбар решается по сжатому числу строк: контент, который после
+        // сжатия помещается, не должен показывать полосу (и наоборот).
+        let need_bar = m.total() as f64 * f64::from(g.row_h) > f64::from(g.body.height());
+        if need_bar != g.scroll.is_some() {
+            g = compute_geometry(
+                &painter,
+                outer,
+                cfg,
+                theme,
+                font_size,
+                len,
+                base,
+                Some(m.total()),
+            );
+        }
+        g.total_rows = m.total();
+    }
 
     // ── (2) Смена источника. ────────────────────────────────────────────
     state.undo.set_cap(cfg.undo_depth);
@@ -135,9 +159,9 @@ pub fn hex_view(
             }
         }
     }
-    // Смена bpr — сохранить верхний адрес окна.
-    if state.last_bpr != 0 && state.last_bpr != g.bpr {
-        state.scroll = ScrollPos::at_row(state.top_offset / g.bpr as u64);
+    // Смена bpr или карты строк — сохранить верхний адрес окна.
+    if state.last_bpr != 0 && (state.last_bpr != g.bpr || state.rowmap_epoch != rowmap_epoch) {
+        state.scroll = ScrollPos::at_row(state.display_row(state.top_offset / g.bpr as u64));
         state.scroll_anim = None;
     }
     state.last_bpr = g.bpr;
@@ -147,7 +171,18 @@ pub fn hex_view(
 
     // ── (3) Отложенный переход. ─────────────────────────────────────────
     if let Some(p) = state.pending.take() {
-        apply_pending(p, &g, cfg, state, &mut events, len, base, max_scroll, now);
+        apply_pending(
+            p,
+            &g,
+            cfg,
+            state,
+            &mut events,
+            len,
+            base,
+            max_scroll,
+            now,
+            map.as_deref(),
+        );
     }
 
     // ── (4) Колесо. ─────────────────────────────────────────────────────
@@ -215,6 +250,7 @@ pub fn hex_view(
         first,
         frac,
         last,
+        map: map.as_deref(),
         max_scroll,
         rows_fitting: g.rows_fitting,
     };
@@ -228,9 +264,26 @@ pub fn hex_view(
         input::handle_keyboard(ui, &fctx, state, &mut events);
     }
 
+    // Копирование, запрошенное из кода (`HexState::request_copy`): тем же
+    // путём, что Ctrl+C, и независимо от фокуса.
+    if let Some(fmt) = state.pending_copy.take() {
+        input::copy_selection(ui, &fctx, state, &mut events, fmt);
+    }
+
     // ── (5') Диапазон после ввода. ──────────────────────────────────────
     if let Some(p) = state.pending.take() {
-        apply_pending(p, &g, cfg, state, &mut events, len, base, max_scroll, now);
+        apply_pending(
+            p,
+            &g,
+            cfg,
+            state,
+            &mut events,
+            len,
+            base,
+            max_scroll,
+            now,
+            map.as_deref(),
+        );
     }
     if let Some(a) = state.scroll_anim {
         state.scroll = current_anim_value(&a, now);
@@ -241,107 +294,176 @@ pub fn hex_view(
     fctx.frac = frac;
     fctx.last = last;
     state.drawn = (first, frac);
-    let rows_off = row_start(first, g.bpr).min(len);
-    let rows_end = row_start(last, g.bpr).min(len);
+    // Куски кадра: без сжатия — один (все строки сетки подряд); со сжатием —
+    // серии строк данных и строки-разделители в порядке сверху вниз.
+    let pieces = match &map {
+        Some(m) => m.pieces(first, last),
+        None => vec![Piece::Rows {
+            g0: first,
+            g1: last,
+            d0: first,
+        }],
+    };
+    let mut off_first: Option<u64> = None;
+    let mut off_last = 0u64;
+    for p in &pieces {
+        if let Piece::Rows { g0, g1, .. } = p {
+            off_first.get_or_insert(row_start(*g0, g.bpr).min(len));
+            off_last = row_start(*g1, g.bpr).min(len);
+        }
+    }
+    let rows_off = off_first.unwrap_or(0);
+    let rows_end = off_last.max(rows_off);
     state.top_offset = rows_off;
-    let count = usize::try_from(rows_end - rows_off).unwrap_or(usize::MAX);
-    state.viewport = (count > 0).then_some(rows_off..rows_end);
+    state.viewport = (rows_end > rows_off).then_some(rows_off..rows_end);
+    state.pieces.clear();
+    for p in &pieces {
+        if let Piece::Rows { g0, g1, .. } = p {
+            let (a, b) = (
+                row_start(*g0, g.bpr).min(len),
+                row_start(*g1, g.bpr).min(len),
+            );
+            if b > a {
+                state.pieces.push(a..b);
+            }
+        }
+    }
+    let rows_visible = usize::try_from(last - first).unwrap_or(usize::MAX);
 
-    // ── (6) Окно данных. ────────────────────────────────────────────────
-    let margin = if cfg.detect.any() { WINDOW_MARGIN } else { 0 };
-    let win_start = rows_off.saturating_sub(margin as u64);
-    let win_len = usize::try_from(
-        rows_end
-            .saturating_add(margin as u64)
-            .min(len)
-            .saturating_sub(win_start),
-    )
-    .unwrap_or(usize::MAX);
-    state
-        .window
-        .ensure(source, &state.patches, win_start, win_len);
     state.palette.ensure(theme, cfg);
     state.glyphs.begin_frame(
         glyph_fingerprint(theme, &g),
         crate::glyphs::atlas_probe(&painter, &g.font),
     );
-
-    // ── (7) Детект. ─────────────────────────────────────────────────────
-    let rows_visible = usize::try_from(last - first).unwrap_or(usize::MAX);
-    if cfg.detect.any() {
-        state.detected.ensure(
-            &state.window,
-            &cfg.detect,
-            cfg.endian,
-            view,
-            base..base.wrapping_add(len),
-            base,
-            rows_off,
-            rows_visible,
-            g.bpr,
-        );
-    } else {
+    let margin = if cfg.detect.any() { WINDOW_MARGIN } else { 0 };
+    if !cfg.detect.any() {
         state.detected.spans.clear();
         state.detected.entropy.clear();
         state.detected.invalidate();
     }
 
-    // Вхождения выделения в окне.
-    update_selection_occurrences(state, cfg);
-
-    // ── (8) Стили. ──────────────────────────────────────────────────────
-    let hover_off = match state.hover {
-        Some(Hit::Cell { offset, .. }) if !state.overlay_open() => Some(offset),
-        _ => None,
-    };
-    {
-        let search_current = state.search.current_offset();
-        let ctx = StyleCtx {
-            cfg,
-            theme,
-            palette: &state.palette,
-            regions,
-            base,
-            patches: &state.patches,
-            detected: &state.detected,
-            search: &state.search.results,
-            search_len: state.search.pattern.len(),
-            search_current,
-            selection: state.sel,
-            linked: state.linked,
-            cursor: (len > 0).then_some(state.cursor - state.cursor % g.unit_bytes as u64),
-            unit_bytes: g.unit_bytes,
-            hover: hover_off.map(|h| h - h % g.unit_bytes as u64),
-            sel_occ: &state.sel_occ,
-            sel_len: state
-                .sel
-                .map_or(0, |(lo, hi)| usize::try_from(hi - lo).unwrap_or(usize::MAX)),
-        };
-        let mut styles = std::mem::take(&mut state.styles);
-        compute_styles(&state.window, rows_off, count, &ctx, &mut styles);
-        state.styles = styles;
-    }
-
-    // ── (10) Отрисовка. ─────────────────────────────────────────────────
+    // ── (10) Отрисовка кусков. ──────────────────────────────────────────
     let body_painter = painter.with_clip_rect(g.body);
-    let rctx = RenderCtx {
+    let mk_ctx = |g0: u64, g1: u64, d0: u64, off: u64| RenderCtx {
         g: &g,
         cfg,
         theme,
         painter: &body_painter,
-        first,
+        first: g0,
         frac,
-        last,
-        rows_off,
+        last: g1,
+        disp_first: first,
+        disp_at_first: d0,
+        rows_off: off,
         len,
         base,
         now,
         view,
     };
-    render::paint_rows(&rctx, state);
-    render::paint_selection_outline(&rctx, state);
-    render::paint_flash(&rctx, state);
-    render::paint_gutter(&rctx, state);
+    let mut slot = 0usize;
+    for piece in &pieces {
+        let (g0, g1, d0) = match *piece {
+            Piece::Rows { g0, g1, d0 } => (g0, g1, d0),
+            Piece::Gap { row, run } => {
+                if let Some(gap) = map.as_ref().and_then(|m| m.runs[run].gap.clone()) {
+                    // Подпись кэшируется на серию: ключ — эпоха карты, подпись
+                    // шаблона и база; кадр без изменений не аллоцирует.
+                    let key = (state.rowmap_epoch, gap_fingerprint(&cfg.texts), base);
+                    if state.gap_texts.0 != Some(key) {
+                        state.gap_texts.0 = Some(key);
+                        state.gap_texts.1.clear();
+                    }
+                    if state.gap_texts.1.len() <= run {
+                        state.gap_texts.1.resize(run + 1, None);
+                    }
+                    let text = state.gap_texts.1[run]
+                        .take()
+                        .unwrap_or_else(|| gap_text(&cfg.texts, base, &gap));
+                    render::paint_gap_row(&mk_ctx(first, last, first, rows_off), state, row, &text);
+                    state.gap_texts.1[run] = Some(text);
+                }
+                continue;
+            }
+        };
+        // Второй и следующие куски кадра — в своих кэшах.
+        state.swap_slot(slot);
+        let p_off = row_start(g0, g.bpr).min(len);
+        let p_end = row_start(g1, g.bpr).min(len);
+        let count = usize::try_from(p_end - p_off).unwrap_or(usize::MAX);
+
+        // ── (6) Окно данных. ────────────────────────────────────────────
+        let win_start = p_off.saturating_sub(margin as u64);
+        let win_len = usize::try_from(
+            p_end
+                .saturating_add(margin as u64)
+                .min(len)
+                .saturating_sub(win_start),
+        )
+        .unwrap_or(usize::MAX);
+        state
+            .window
+            .ensure(source, &state.patches, win_start, win_len);
+
+        // ── (7) Детект. ─────────────────────────────────────────────────
+        if cfg.detect.any() {
+            state.detected.ensure(
+                &state.window,
+                &cfg.detect,
+                cfg.endian,
+                view,
+                base..base.wrapping_add(len),
+                base,
+                p_off,
+                usize::try_from(g1 - g0).unwrap_or(usize::MAX),
+                g.bpr,
+            );
+        }
+
+        // Вхождения выделения в окне.
+        update_selection_occurrences(state, cfg);
+
+        // ── (8) Стили. ──────────────────────────────────────────────────
+        let hover_off = match state.hover {
+            Some(Hit::Cell { offset, .. }) if !state.overlay_open() => Some(offset),
+            _ => None,
+        };
+        {
+            let search_current = state.search.current_offset();
+            let ctx = StyleCtx {
+                cfg,
+                theme,
+                palette: &state.palette,
+                regions,
+                base,
+                patches: &state.patches,
+                detected: &state.detected,
+                search: &state.search.results,
+                search_len: state.search.pattern.len(),
+                search_current,
+                selection: state.sel,
+                linked: state.linked,
+                cursor: (len > 0).then_some(state.cursor - state.cursor % g.unit_bytes as u64),
+                unit_bytes: g.unit_bytes,
+                hover: hover_off.map(|h| h - h % g.unit_bytes as u64),
+                sel_occ: &state.sel_occ,
+                sel_len: state
+                    .sel
+                    .map_or(0, |(lo, hi)| usize::try_from(hi - lo).unwrap_or(usize::MAX)),
+            };
+            let mut styles = std::mem::take(&mut state.styles);
+            compute_styles(&state.window, p_off, count, &ctx, &mut styles);
+            state.styles = styles;
+        }
+
+        let rctx = mk_ctx(g0, g1, d0, p_off);
+        render::paint_rows(&rctx, state);
+        render::paint_selection_outline(&rctx, state);
+        render::paint_flash(&rctx, state);
+        render::paint_gutter(&rctx, state);
+        state.swap_slot(slot);
+        slot += 1;
+    }
+    let rctx = mk_ctx(first, last, first, rows_off);
     render::paint_dividers(&rctx, &painter);
     render::paint_header(&rctx, &painter, state);
     if g.scroll.is_some() {
@@ -419,19 +541,19 @@ pub fn hex_view(
     {
         let st: &HexState = state;
         resp.widget_info(|| {
-            let mut info = egui::WidgetInfo::labeled(
-                egui::WidgetType::Other,
-                true,
-                format!(
-                    "Hex-просмотр, {len} байт, курсор 0x{:X}{}",
-                    base.wrapping_add(st.cursor),
-                    if st.editing.is_some() {
-                        ", правка"
-                    } else {
-                        ""
-                    }
-                ),
-            );
+            let mut info = egui::WidgetInfo::labeled(egui::WidgetType::Other, true, {
+                let mut label = crate::config::fill(
+                    &cfg.texts.a11y_summary,
+                    &[
+                        ("len", &len.to_string()),
+                        ("cursor", &format!("{:X}", base.wrapping_add(st.cursor))),
+                    ],
+                );
+                if st.editing.is_some() {
+                    label.push_str(&cfg.texts.a11y_editing);
+                }
+                label
+            });
             let byte = (len > 0).then(|| st.byte_at(source, st.cursor)).flatten();
             info.current_text_value =
                 Some(byte.map_or_else(|| "??".to_owned(), |b| format!("{b:02X}")));
@@ -441,6 +563,44 @@ pub fn hex_view(
     state.glyphs.end_frame();
     state.geometry = Some(g);
     events
+}
+
+/// Размер пропуска для людей: `4.0 KiB`, `1.5 GiB`, `17 B`.
+pub(crate) fn human_bytes(n: u64) -> String {
+    const UNITS: [&str; 7] = ["B", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB"];
+    if n < 1024 {
+        return format!("{n} B");
+    }
+    let mut v = n as f64;
+    let mut i = 0usize;
+    while v >= 1024.0 && i + 1 < UNITS.len() {
+        v /= 1024.0;
+        i += 1;
+    }
+    format!("{v:.1} {}", UNITS[i])
+}
+
+/// Подпись строки-разделителя для пропуска `gap` (смещения источника).
+fn gap_text(texts: &crate::config::HexLabels, base: u64, gap: &std::ops::Range<u64>) -> String {
+    let size = gap.end - gap.start;
+    crate::config::fill(
+        &texts.gap_row,
+        &[
+            ("n", &human_bytes(size)),
+            ("size", &format!("{size:X}")),
+            ("lo", &format!("{:X}", base.wrapping_add(gap.start))),
+            ("hi", &format!("{:X}", base.wrapping_add(gap.end))),
+        ],
+    )
+}
+
+/// Отпечаток подписи разделителя для кэша: шаблон и поколение подписей.
+fn gap_fingerprint(texts: &crate::config::HexLabels) -> u64 {
+    use std::hash::{BuildHasher, Hash, Hasher};
+    let mut h = foldhash::fast::FixedState::with_seed(0x47_50).build_hasher();
+    texts.gap_row.as_str().hash(&mut h);
+    texts.revision.hash(&mut h);
+    h.finish()
 }
 
 /// Отпечаток шрифта для кэша галлей.
@@ -487,6 +647,8 @@ pub(crate) fn scroll_target(
     align: ScrollAlign,
     max_scroll: ScrollPos,
 ) -> ScrollPos {
+    // Со сжатием дырок позиция прокрутки — в дисплейных строках.
+    let row = state.display_row(row);
     let fit = f64::from(non_negative_or(rows_fitting, 0.0));
     let cur = state.scroll;
     let target = match align {
@@ -536,6 +698,7 @@ fn apply_pending(
     base: u64,
     max_scroll: ScrollPos,
     now: f64,
+    map: Option<&RowMap>,
 ) {
     match p {
         Pending::Goto {
@@ -552,6 +715,11 @@ fn apply_pending(
                 events.goto_out_of_range = Some(base.wrapping_add(offset));
                 return;
             }
+            // Адрес в дырке при сжатии: ближайший читаемый.
+            let offset = match map {
+                Some(m) => m.snap_nearest(offset).min(len - 1),
+                None => offset,
+            };
             if push_history {
                 let a = state.anchor_now(base, g.bpr);
                 state.history.push(a);
@@ -560,9 +728,15 @@ fn apply_pending(
             state.anchor = offset;
             state.editing = None;
             state.undo.break_coalescing();
+            // Со сжатием выделение не выходит за читаемые байты серии: за её
+            // концом — скрытый пропуск, которого пользователь не видит.
+            let readable_hi = map
+                .and_then(|m| m.run_end(offset))
+                .map_or(len, |h| h.min(len));
             state.sel = select_len
                 .filter(|&n| n > 0)
-                .map(|n| (offset, offset.saturating_add(n).min(len)));
+                .map(|n| (offset, offset.saturating_add(n).min(readable_hi)))
+                .filter(|&(lo, hi)| hi > lo);
             events.selection_changed = true;
             events.cursor_moved = Some(base.wrapping_add(offset));
             events.navigated = Some(base.wrapping_add(offset));
@@ -576,7 +750,7 @@ fn apply_pending(
                 );
                 state.flash = Some(crate::state::Flash {
                     lo: offset,
-                    hi: hi.min(len),
+                    hi: hi.min(readable_hi).max(offset),
                     t0: now,
                 });
             }

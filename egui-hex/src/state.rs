@@ -3,6 +3,7 @@
 //! программное управление (goto, select, find, undo…).
 
 use std::ops::Range;
+use std::time::Instant;
 
 use egui_mods_core::bookmarks::Bookmarks;
 use egui_mods_core::history::{Anchor, NavigationHistory};
@@ -154,6 +155,22 @@ impl std::fmt::Display for FillError {
     }
 }
 
+impl FillError {
+    /// Текст ошибки по подписям интерфейса.
+    #[must_use]
+    pub fn message(&self, t: &crate::config::HexLabels) -> String {
+        use crate::config::fill;
+        match self {
+            Self::EmptyPattern => t.fill_err_empty.to_string(),
+            Self::OutOfSource => t.fill_err_out_of_source.to_string(),
+            Self::TooLarge { len, limit } => fill(
+                &t.fill_err_too_large,
+                &[("len", &len.to_string()), ("limit", &limit.to_string())],
+            ),
+        }
+    }
+}
+
 impl std::error::Error for FillError {}
 
 /// Длительность анимации прокрутки, с.
@@ -172,6 +189,8 @@ pub(crate) struct TooltipKey {
     pub view: u64,
     pub detect: u64,
     pub digits: usize,
+    /// `HexLabels::revision` — смена языка сбрасывает подсказку.
+    pub labels: u64,
 }
 
 /// Состояние виджета.
@@ -215,6 +234,26 @@ pub struct HexState {
     pub(crate) tooltip: Option<(TooltipKey, Hint)>,
     // ── Кадр ─────────────────────────────────────────────────────────
     pub(crate) pending: Option<Pending>,
+    /// Запрошенное из кода копирование: исполняется виджетом в следующем кадре.
+    pub(crate) pending_copy: Option<crate::config::CopyFormat>,
+    /// Карта строк режима `collapse_holes` (`None` — обычная сетка) и ключ,
+    /// по которому она построена: `((len, base, holes_version), bpr)`.
+    pub(crate) rowmap: Option<std::sync::Arc<crate::rowmap::RowMap>>,
+    pub(crate) rowmap_key: Option<(crate::rowmap::ScanKey, usize)>,
+    /// Читаемые отрезки источника под ключом `(len, base, holes_version)`.
+    pub(crate) rowmap_scan: Option<crate::rowmap::RegionScan>,
+    /// Подписи строк-разделителей: `(эпоха карты, отпечаток подписи, база)` и
+    /// готовые тексты по номеру серии — без аллокаций каждый кадр.
+    pub(crate) gap_texts: GapTexts,
+    /// Куски строк данных последнего кадра (смещения источника).
+    pub(crate) pieces: Vec<Range<u64>>,
+    /// Растёт, когда карта (или сам режим) поменялась, — повод заново
+    /// привязать прокрутку к адресу верхней строки.
+    pub(crate) rowmap_epoch: u64,
+    /// Окна/детект/вхождения для второго и следующих видимых кусков кадра
+    /// при сжатии дырок: у каждого куска свой кэш, иначе соседние куски
+    /// перечитывали бы друг друга каждый кадр.
+    pub(crate) slots: Vec<PieceSlot>,
     pub(crate) flash: Option<Flash>,
     pub(crate) hover: Option<Hit>,
     pub(crate) drag: Option<Drag>,
@@ -242,6 +281,18 @@ pub struct HexState {
     /// Кэш сводки по выделению (сумма/CRC/энтропия) — считается не чаще,
     /// чем меняются выделение, источник или патчи.
     pub(crate) summary: Option<crate::inspector::Summary>,
+}
+
+/// Кэш подписей разделителей: ключ и тексты по номеру серии.
+pub(crate) type GapTexts = (Option<(u64, u64, u64)>, Vec<Option<String>>);
+
+/// Кэши одного видимого куска (см. [`HexState::slots`]).
+#[derive(Default)]
+pub(crate) struct PieceSlot {
+    pub window: FrameWindow,
+    pub detected: Detected,
+    pub sel_occ: Vec<u64>,
+    pub sel_occ_key: Option<(u64, u64, u64, u64)>,
 }
 
 impl Default for HexState {
@@ -299,6 +350,14 @@ impl HexState {
             text_scratch: Vec::new(),
             tooltip: None,
             pending: None,
+            pending_copy: None,
+            rowmap: None,
+            rowmap_key: None,
+            rowmap_scan: None,
+            gap_texts: (None, Vec::new()),
+            pieces: Vec::new(),
+            rowmap_epoch: 0,
+            slots: Vec::new(),
             flash: None,
             hover: None,
             drag: None,
@@ -321,6 +380,40 @@ impl HexState {
     }
 
     // ── Курсор / выделение ────────────────────────────────────────────
+
+    /// Текст копирования выделения (или байта/юнита под курсором) в формате
+    /// `fmt` — тот же путь, что у Ctrl+C: правки патчей учтены, предел
+    /// [`HexConfig::copy_limit`] обрезает хвост (`truncated`). Недоступные
+    /// байты (дырки без патча): hex-форматы пишут `??` (`had_holes`),
+    /// прочие форматы отказывают ([`CopyRejection::Holes`]); пустой источник
+    /// или выделение — [`CopyRejection::Nothing`]. В буфер обмена и в
+    /// события ничего не пишется — это делает вызывающий (меню хоста).
+    /// Для строки `HexDump` берётся ширина строки последнего кадра
+    /// (до первого кадра — фиксированная из конфига или 16).
+    pub fn copy_as(
+        &self,
+        source: &dyn HexSource,
+        cfg: &HexConfig,
+        fmt: crate::config::CopyFormat,
+    ) -> Result<crate::clipboard::CopyOutcome, crate::clipboard::CopyRejection> {
+        let bpr = if self.last_bpr != 0 {
+            self.last_bpr
+        } else if let crate::config::BytesPerRow::Fixed(n) = cfg.bytes_per_row {
+            crate::config::BytesPerRow::normalize(usize::from(n), cfg.unit)
+        } else {
+            16
+        };
+        crate::input::copy_payload(source, cfg, self, fmt, bpr)
+    }
+
+    /// Запросить копирование в формате `fmt`: виджет исполнит его в
+    /// следующем кадре тем же путём, что Ctrl+C, — запишет в буфер обмена
+    /// и выставит `HexEvents::copied` / `copy_truncated`. Работает без
+    /// фокуса виджета. Вызов обычно идёт из обработчика клика (кадр
+    /// перерисуется сам); из фонового кода — `ctx.request_repaint()`.
+    pub fn request_copy(&mut self, fmt: crate::config::CopyFormat) {
+        self.pending_copy = Some(fmt);
+    }
 
     /// Смещение курсора.
     #[must_use]
@@ -467,9 +560,24 @@ impl HexState {
     }
 
     /// Видимые строки как диапазон смещений `[first_row_off, last_row_end)`.
+    ///
+    /// При `HexConfig::collapse_holes` диапазон **накрывает скрытые
+    /// пропуски** между видимыми кусками: это охват от первой до последней
+    /// видимой строки данных, а не набор показанных байт. Для точных
+    /// границ — [`HexState::visible_pieces`].
     #[must_use]
     pub fn viewport_offsets(&self) -> Option<Range<u64>> {
         self.viewport.clone()
+    }
+
+    /// Показанные в последнем кадре куски строк данных — смещения источника
+    /// `[начало первой строки, конец последней)` по сериям, сверху вниз.
+    /// Без сжатия дырок — один кусок, равный [`HexState::viewport_offsets`];
+    /// со сжатием — по куску на серию, строки-разделители и скрытые
+    /// пропуски в них не входят. До первого кадра пусто.
+    #[must_use]
+    pub fn visible_pieces(&self) -> &[Range<u64>] {
+        &self.pieces
     }
 
     /// Геометрия колонок прошлого кадра (позиции ячеек на экране).
@@ -511,7 +619,7 @@ impl HexState {
     #[doc(hidden)]
     #[must_use]
     pub fn window_reads(&self) -> u64 {
-        self.window.reads
+        self.window.reads + self.slots.iter().map(|s| s.window.reads).sum::<u64>()
     }
 
     /// Прогресс расчёта энтропии overview `0..=1`.
@@ -556,6 +664,7 @@ impl HexState {
         patches.continue_versions_after(self.patches.version());
         self.undo.clear();
         self.window.invalidate();
+        self.slots.clear();
         std::mem::replace(&mut self.patches, patches)
     }
 
@@ -605,6 +714,24 @@ impl HexState {
         let n = crate::source::read_holes(source, offset, out, None, None).got;
         self.patches.apply_to(out, offset);
         n
+    }
+
+    /// Как [`HexState::read_patched`], плюс маска достоверности: `valid[i]` —
+    /// байт прочитан из источника или закрыт патчем (иначе дырка, в `out` — 0).
+    pub(crate) fn read_patched_valid(
+        &self,
+        source: &dyn HexSource,
+        offset: u64,
+        out: &mut [u8],
+        valid: &mut [bool],
+    ) {
+        crate::source::read_holes(source, offset, out, Some(valid), None);
+        self.patches.apply_to(out, offset);
+        for (p, _, new) in self.patches.segments(offset..offset + out.len() as u64) {
+            let i = (p - offset) as usize;
+            let end = (i + new.len()).min(valid.len());
+            valid[i..end].fill(true);
+        }
     }
 
     /// Сырые байты источника (без патчей): из окна кадра, если оно
@@ -843,9 +970,138 @@ impl HexState {
         &self.bookmarks
     }
 
+    /// Сделать активными кэши куска `k` (`0` — основные, остальные лежат в
+    /// `slots[k - 1]`); парный вызов возвращает всё назад.
+    pub(crate) fn swap_slot(&mut self, k: usize) {
+        if k == 0 {
+            return;
+        }
+        if self.slots.len() < k {
+            self.slots.resize_with(k, PieceSlot::default);
+        }
+        let slot = &mut self.slots[k - 1];
+        std::mem::swap(&mut self.window, &mut slot.window);
+        std::mem::swap(&mut self.detected, &mut slot.detected);
+        std::mem::swap(&mut self.sel_occ, &mut slot.sel_occ);
+        std::mem::swap(&mut self.sel_occ_key, &mut slot.sel_occ_key);
+    }
+
+    /// Указатель, начинающийся в `off`, — по детекту любого видимого куска.
+    pub(crate) fn pointer_at(&self, off: u64) -> Option<crate::detect::DetSpan> {
+        std::iter::once(&self.detected)
+            .chain(self.slots.iter().map(|s| &s.detected))
+            .find_map(|d| d.pointer_at(off).copied())
+    }
+
+    /// Поколение окна и число прогонов детекта куска, в который попал `off`
+    /// (ключ кэша подсказки: у каждого куска сжатия свои окно и детект).
+    pub(crate) fn piece_stamp(&self, off: u64) -> (u64, u64) {
+        std::iter::once((&self.window, &self.detected))
+            .chain(self.slots.iter().map(|s| (&s.window, &s.detected)))
+            .find(|(w, _)| w.index(off).is_some())
+            .map_or((self.window.generation, self.detected.runs), |(w, d)| {
+                (w.generation, d.runs)
+            })
+    }
+
+    /// Детектированные фрагменты, содержащие `off`, — по всем видимым кускам.
+    pub(crate) fn detected_at(&self, off: u64) -> Vec<crate::detect::DetSpan> {
+        std::iter::once(&self.detected)
+            .chain(self.slots.iter().map(|s| &s.detected))
+            .flat_map(|d| d.at(off).copied())
+            .collect()
+    }
+
+    /// Дисплейная строка для строки сетки (без сжатия дырок — она же).
+    #[inline]
+    pub(crate) fn display_row(&self, grow: u64) -> u64 {
+        self.rowmap.as_ref().map_or(grow, |m| m.display_of(grow))
+    }
+
+    /// Обновить карту строк под конфиг, источник и `bpr`.
+    ///
+    /// Два слоя: читаемые отрезки ([`RegionScan`]) обходятся порциями по
+    /// бюджету кадра и живут под ключом `(len, base, holes_version)`; карта
+    /// строк из них (чистый CPU) — под `bpr`. Смена `version()` данных и
+    /// `bpr` источник заново не обходят. Пока обход идёт, прежняя карта
+    /// (если ключ `(len, base)` тот же) остаётся, а кадр просит перерисовку;
+    /// сдавшийся обход сбрасывает сжатие и выставляет
+    /// `HexEvents::collapse_incomplete`.
+    pub(crate) fn update_rowmap(
+        &mut self,
+        enabled: bool,
+        source: &dyn HexSource,
+        bpr: usize,
+        ctx: &egui::Context,
+        events: &mut crate::events::HexEvents,
+    ) {
+        use crate::rowmap::{RegionScan, STEP_CALLS, STEP_TIME, ScanState};
+        let drop_map = |s: &mut Self| {
+            if s.rowmap.take().is_some() {
+                s.rowmap_epoch += 1;
+            }
+            s.rowmap_key = None;
+        };
+        if !enabled || source.is_empty() {
+            drop_map(self);
+            self.rowmap_scan = None;
+            return;
+        }
+        let skey = (source.len(), source.base(), source.holes_version());
+        if self.rowmap_scan.as_ref().map(|s| s.key) != Some(skey) {
+            // Поменялись длина/база — прежняя карта не годится совсем;
+            // поменялась только версия регионов — покажем её до готовности.
+            if self
+                .rowmap_scan
+                .as_ref()
+                .is_none_or(|s| (s.key.0, s.key.1) != (skey.0, skey.1))
+            {
+                drop_map(self);
+            }
+            self.rowmap_scan = Some(RegionScan::new(skey));
+        }
+        let Some(scan) = self.rowmap_scan.as_mut() else {
+            return;
+        };
+        if scan.state() == ScanState::Building {
+            scan.step(source, STEP_CALLS, Some(Instant::now() + STEP_TIME));
+        }
+        match scan.state() {
+            ScanState::Building => {
+                // Событийно: перерисовка только пока строим.
+                ctx.request_repaint();
+                return;
+            }
+            ScanState::GaveUp => {
+                if !scan.reported {
+                    scan.reported = true;
+                    events.collapse_incomplete = true;
+                }
+                drop_map(self);
+                return;
+            }
+            ScanState::Done => {}
+        }
+        let key = (skey, bpr);
+        if self.rowmap_key == Some(key) {
+            return;
+        }
+        self.rowmap_key = Some(key);
+        let built = crate::rowmap::RowMap::from_ranges(scan.ranges(), bpr);
+        let same = match (&self.rowmap, &built) {
+            (None, None) => true,
+            (Some(a), Some(b)) => **a == *b,
+            _ => false,
+        };
+        if !same {
+            self.rowmap = built.map(std::sync::Arc::new);
+            self.rowmap_epoch += 1;
+        }
+    }
+
     /// Текущая точка истории (курсор + сдвиг от верха окна).
     pub(crate) fn anchor_now(&self, base: u64, bpr: usize) -> Anchor {
-        let row = self.cursor / bpr.max(1) as u64;
+        let row = self.display_row(self.cursor / bpr.max(1) as u64);
         Anchor {
             address: base.wrapping_add(self.cursor),
             viewport_offset: usize::try_from(row.saturating_sub(self.scroll.row))
@@ -892,6 +1148,7 @@ impl HexState {
     /// оказывается там, где искомого больше нет.
     pub(crate) fn invalidate_caches(&mut self) {
         self.window.invalidate();
+        self.slots.clear();
         self.detected.invalidate();
         self.overview.invalidate();
         self.sel_occ_key = None;
