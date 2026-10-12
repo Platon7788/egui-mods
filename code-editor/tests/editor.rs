@@ -1142,3 +1142,152 @@ fn selection_queries_do_not_scan_the_document_from_the_start() {
         start.elapsed()
     );
 }
+
+#[test]
+fn shift_enter_gets_the_same_auto_indent_as_enter() {
+    // TextEdit вставляет "\n" и для Shift+Enter (matches_logically).
+    let rig = rig();
+    let mut editor = CodeEditor::new("    foo");
+    editor.config.auto_indent = true;
+    editor.goto(0, 7);
+    focus(&rig, &mut editor);
+    rig.frame(ev::key(Key::Enter, Modifiers::SHIFT), |ui| {
+        editor.show(ui, "editor");
+    });
+    assert_eq!(editor.text(), "    foo\n    ");
+    rig.frame(ev::key(Key::Enter, Modifiers::NONE), |ui| {
+        editor.show(ui, "editor");
+    });
+    assert_eq!(editor.text(), "    foo\n    \n    ");
+}
+
+#[test]
+fn max_len_refuses_indentation_expansion_that_crosses_the_limit() {
+    let rig = rig();
+    // "\n" поместился бы (2 байта), "\n\t" после '{' — нет.
+    let mut editor = CodeEditor::new("{");
+    editor.config.auto_indent = true;
+    editor.config.max_len = Some(2);
+    editor.goto(0, 1);
+    focus(&rig, &mut editor);
+    rig.frame(ev::key(Key::Enter, Modifiers::NONE), |ui| {
+        assert!(editor.show(ui, "editor").edit_refused);
+    });
+    assert_eq!(editor.text(), "{");
+    // Tab, раскрытый в пробелы: штатный "\t" поместился бы (3 байта <= 4).
+    let rig = self::rig();
+    let mut editor = CodeEditor::new("ab");
+    editor.config.insert_spaces = true;
+    editor.config.tab_size = 4;
+    editor.config.max_len = Some(4);
+    editor.goto(0, 2);
+    focus(&rig, &mut editor);
+    rig.frame(ev::key(Key::Tab, Modifiers::NONE), |ui| {
+        assert!(editor.show(ui, "editor").edit_refused);
+    });
+    assert_eq!(editor.text(), "ab");
+}
+
+#[test]
+fn replace_current_refused_by_max_len_is_reported_by_the_next_frame() {
+    let rig = rig();
+    let mut editor = CodeEditor::new("aaaa");
+    editor.config.max_len = Some(4);
+    editor.search.query = "a".into();
+    editor.search.replacement = "bb".into();
+    assert_eq!(editor.find_next(false), Some(0..1));
+    assert!(!editor.replace_current());
+    rig.frame(vec![], |ui| {
+        assert!(editor.show(ui, "editor").edit_refused);
+    });
+    assert_eq!(editor.text(), "aaaa");
+    rig.frame(vec![], |ui| {
+        assert!(!editor.show(ui, "editor").edit_refused);
+    });
+}
+
+#[test]
+fn find_next_wraps_in_both_directions_over_a_truncated_result_list() {
+    let mut editor = CodeEditor::new("a a a a");
+    editor.search.query = "a".into();
+    editor.search.max_matches = 2;
+    assert_eq!(editor.find_next(true), Some(2..3));
+    assert!(editor.search.truncated());
+    assert_eq!(editor.find_next(true), Some(0..1));
+    assert_eq!(editor.find_next(true), Some(2..3));
+    assert_eq!(editor.find_next(false), Some(0..1));
+    assert_eq!(editor.selected_text(), "a");
+}
+
+#[test]
+fn markers_beyond_the_document_and_several_per_line_are_safe() {
+    let rig = rig();
+    let mut editor = CodeEditor::new("one\ntwo");
+    editor.config.breakpoint_clicks = true;
+    let marker = |line, kind, message: &str| LineMarker {
+        line,
+        kind,
+        message: message.into(),
+    };
+    editor.set_markers(vec![
+        marker(99, MarkerKind::Error, "far"),
+        marker(0, MarkerKind::Warning, "w"),
+        marker(0, MarkerKind::Breakpoint, "b"),
+    ]);
+    let lines: Vec<_> = editor.markers().iter().map(|m| m.line).collect();
+    assert_eq!(lines, [0, 0, 99]);
+    let mut point = None;
+    rig.frame(vec![], |ui| {
+        point = Some(editor.show(ui, "editor").visible_rows[0].rect.center());
+    });
+    rig.frame(ev::click(point.unwrap(), Modifiers::NONE), |ui| {
+        assert_eq!(editor.show(ui, "editor").breakpoint_clicked, Some(0));
+    });
+}
+
+#[test]
+fn shrinking_the_window_rewraps_one_logical_line_into_more_rows() {
+    let rig = rig();
+    let mut editor = CodeEditor::new("word ".repeat(120));
+    editor.config.word_wrap = true;
+    let mut wide = 0;
+    rig.frame(vec![], |ui| {
+        wide = editor.show(ui, "editor").visible_rows.len();
+    });
+    rig.set_size([260.0, 450.0]);
+    rig.frame(vec![], |ui| {
+        let rows = editor.show(ui, "editor").visible_rows;
+        assert!(rows.len() > wide, "{} <= {wide}", rows.len());
+        assert!(rows.iter().all(|row| row.line == 0));
+        assert!(!rows[0].continuation && rows[1..].iter().all(|row| row.continuation));
+    });
+}
+
+#[test]
+fn search_highlights_cover_exactly_the_matched_non_ascii_glyphs() {
+    for wrap in [false, true] {
+        let rig = rig();
+        let mut editor = CodeEditor::new("Привет мир привет");
+        editor.config.word_wrap = wrap;
+        editor.search.open = true;
+        editor.search.query = "привет".into();
+        rig.frame(vec![], |ui| {
+            editor.show(ui, "editor");
+        });
+        let out = rig.frame(vec![], |ui| {
+            editor.show(ui, "editor");
+        });
+        let rects = out.rects_with_fill(editor.theme.search_match);
+        assert_eq!(rects.len(), 2, "wrap = {wrap}");
+        let glyph = rects[0].rect.width() / 6.0;
+        assert!(glyph > 4.0);
+        // Позиции глифов округляются до пикселя: допуск 1.5 px.
+        assert!((rects[1].rect.width() - 6.0 * glyph).abs() < 1.5);
+        // 11 символов от начала первого до начала второго совпадения.
+        let step = rects[1].rect.min.x - rects[0].rect.min.x;
+        assert!(
+            (step - 11.0 * glyph).abs() < 1.5,
+            "step {step}, glyph {glyph}"
+        );
+    }
+}
