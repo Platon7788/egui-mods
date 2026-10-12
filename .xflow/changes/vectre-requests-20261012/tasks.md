@@ -27,11 +27,11 @@
 - [x] 4.7 H5: `paint_drag_label` публичный; сброс над шапкой (`NoDrop`/`drop_hovering`)
 
 ## 5. egui-hex / egui-graph (UI-3 №1–4, H7 №4–6)
-- [ ] 5.1 hex: публичное копирование форматом
-- [ ] 5.2 hex: английские подписи (`HexLabels`)
-- [ ] 5.3 hex: `pub use SmolStr`, `HexEvents::clicked`
-- [ ] 5.4 hex: `collapse_holes`
-- [ ] 5.5 graph: `copy_text`, `layout_budget_fallback()`
+- [x] 5.1 hex: публичное копирование форматом
+- [x] 5.2 hex: английские подписи (`HexLabels`)
+- [x] 5.3 hex: `pub use SmolStr`, `HexEvents::clicked`
+- [x] 5.4 hex: `collapse_holes`
+- [x] 5.5 graph: `copy_text`, `layout_budget_fallback()`
 
 ## 6. egui-listing (UI-3 №5, UI-5 №1, UI-2 №3, H7 №1–3, MG №1–2, STR-UI №1)
 - [x] 6.1 Shift+F3 `find_prev`
