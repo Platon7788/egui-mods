@@ -2,8 +2,21 @@
 //!
 //! Документ принадлежит редактору. Просмотр сохраняет исходные UTF-8 байты,
 //! включая CRLF. Ввод Enter выполняется штатным TextEdit (LF); автоматического
-//! преобразования всего файла нет. Огромные документы требуют измерений:
-//! TextEdit раскладывает весь текст и использует снимки строк для undo.
+//! преобразования всего файла нет.
+//!
+//! # Большие документы
+//!
+//! Подсветка и раскладка инкрементальны: правка перетокенизирует только
+//! изменённые строки, а доступ к выделению и курсору идёт по индексу строк.
+//! Штатный `TextEdit` по-прежнему копирует текст на каждой правке и хранит
+//! до 100 полных снимков для undo; воспроизводимый замер для документа около
+//! 1 МБ — `cargo test -p code-editor --release --test performance --
+//! --ignored --nocapture megabyte`.
+//!
+//! # Токены
+//!
+//! [`Token`] и [`TokenKind`] доступны в корне крейта для собственных
+//! [`SyntaxDefinition`].
 //!
 //! ```
 //! use code_editor::{CodeEditor, Language};
@@ -31,6 +44,7 @@ pub use labels::EditorLabels;
 pub use lang::{Language, LineState, SyntaxDefinition};
 pub use search::{SearchOptions, SearchState};
 pub use theme::{EditorTheme, SyntaxColors};
+pub use token::{Token, TokenKind};
 pub use widget::{EditorOutput, GutterRow};
 
 use egui::text::{CCursor, CCursorRange};
@@ -39,10 +53,17 @@ use std::ops::Range;
 /// Конфигурация поведения. Изменяется между вызовами `show`.
 #[derive(Clone, Debug)]
 pub struct EditorConfig {
+    /// Язык подсветки и правил отступа. Смена перестраивает подсветку.
     pub language: Language,
+    /// Запретить любые правки (ввод, замену, программные правки); выделение
+    /// и копирование работают.
     pub read_only: bool,
+    /// Показывать номера строк в gutter.
     pub line_numbers: bool,
+    /// Переносить длинные строки по ширине редактора вместо горизонтальной
+    /// прокрутки.
     pub word_wrap: bool,
+    /// Подсвечивать строку с курсором, пока редактор в фокусе.
     pub highlight_current_line: bool,
     /// Кликом по gutter запросить переключение breakpoint. По умолчанию выключено.
     pub breakpoint_clicks: bool,
@@ -62,7 +83,15 @@ pub struct EditorConfig {
     pub hex_auto_space: bool,
     /// Размер отступа; нормализуется в диапазон 1..=16.
     pub tab_size: usize,
+    /// Размер моноширинного шрифта в точках; нормализуется в 6..=96, при
+    /// нечисловом или неположительном значении берётся 14.
     pub font_size: f32,
+    /// Высота редактора в точках. Несмотря на имя, это **фиксированная**
+    /// высота, а не верхняя граница: блок занимает её целиком и для
+    /// однострочного документа (по умолчанию 480). Единственное
+    /// ограничение — доступная высота родителя за вычетом рамки (14 точек),
+    /// но не меньше 1; нечисловое или неположительное значение заменяется
+    /// на 480. Содержимое выше прокручивается внутри этой области.
     pub max_height: f32,
     /// Подсказка в пустом документе (как `TextEdit::hint_text`): шрифт
     /// редактора, цвет `weak_text_color`. `None` — без подсказки.
@@ -107,16 +136,23 @@ impl Default for EditorConfig {
 /// Смысл маркера. Маркеры относятся к текущим номерам строк; интегратор
 /// обновляет их после изменений документа (это не устойчивые якоря).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MarkerKind {
+    /// Ошибка (цвет [`EditorTheme::error`]).
     Error,
+    /// Предупреждение (цвет [`EditorTheme::warning`]).
     Warning,
+    /// Точка останова (цвет [`EditorTheme::breakpoint`]).
     Breakpoint,
 }
 
 /// Причина отказа программной правки. Отказ не меняет текст и undo.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum EditError {
+    /// Редактор в режиме [`EditorConfig::read_only`].
     ReadOnly,
+    /// Диапазон выходит за документ или режет UTF-8 символ.
     InvalidRange,
     /// Документ перерос бы [`EditorConfig::max_len`].
     TooLong,
@@ -125,8 +161,12 @@ pub enum EditError {
 /// Маркер с пояснением; номер строки отсчитывается от нуля.
 #[derive(Clone, Debug)]
 pub struct LineMarker {
+    /// Номер логической строки от нуля. Строки за концом документа не рисуются.
     pub line: usize,
+    /// Смысл маркера: цвет точки в gutter.
     pub kind: MarkerKind,
+    /// Текст подсказки при наведении на gutter; несколько маркеров одной
+    /// строки показываются списком, цвет точки берётся у первого.
     pub message: String,
 }
 
@@ -138,9 +178,15 @@ pub(crate) struct Snapshot {
 
 /// Состояние одного документа. Для разных редакторов используйте разные `id_salt`.
 pub struct CodeEditor {
+    /// Поведение; можно менять между кадрами.
     pub config: EditorConfig,
+    /// Цвета; можно менять между кадрами (подсветка перестроится).
     pub theme: EditorTheme,
+    /// Состояние панели поиска и замены. Кеш результатов привязан к
+    /// ревизии и длине текста редактора; документ с той же ревизией и той
+    /// же длиной, но другим содержимым, кеш не обновит.
     pub search: SearchState,
+    /// Подписи панели поиска.
     pub labels: EditorLabels,
     text: String,
     saved: String,
@@ -165,6 +211,22 @@ pub struct CodeEditor {
 impl Default for CodeEditor {
     fn default() -> Self {
         Self::new("")
+    }
+}
+
+impl std::fmt::Debug for CodeEditor {
+    /// Без текста документа: он может быть очень большим.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CodeEditor")
+            .field("config", &self.config)
+            .field("bytes", &self.text.len())
+            .field("lines", &self.line_count())
+            .field("revision", &self.revision)
+            .field("modified", &self.modified)
+            .field("cursor", &self.cursor())
+            .field("markers", &self.markers.len())
+            .field("search", &self.search.query)
+            .finish_non_exhaustive()
     }
 }
 
@@ -199,17 +261,29 @@ impl CodeEditor {
         editor
     }
 
+    /// Текущий документ (исходные UTF-8 байты, включая CRLF).
+    #[must_use]
     pub fn text(&self) -> &str {
         &self.text
     }
 
     /// Последний результат управления раскладкой (обновляется в конце UI pass).
+    #[must_use]
     pub fn keyboard_layout_status(&self) -> KeyboardLayoutStatus {
         self.keyboard.status()
     }
 
     /// Явно преобразовать выделение одной операцией undo. `hex_only` меняет
     /// только ASCII a..f; остальные символы и длина HEX-представления сохраняются.
+    ///
+    /// Возвращает `Ok(true)`, если текст изменился, и `Ok(false)`, если
+    /// преобразовывать нечего (пустое выделение или регистр уже верный).
+    ///
+    /// # Errors
+    ///
+    /// [`EditError::ReadOnly`] в режиме только чтения; [`EditError::TooLong`],
+    /// если преобразование (например `ß` → `SS`) превысило бы
+    /// [`EditorConfig::max_len`]. Текст и undo при отказе не меняются.
     pub fn uppercase_selection(&mut self, hex_only: bool) -> Result<bool, EditError> {
         let [a, b] = self.cursor.sorted_cursors();
         let range = self.char_byte(a.index.into())..self.char_byte(b.index.into());
@@ -221,16 +295,26 @@ impl CodeEditor {
         }
         Ok(changed)
     }
+    /// Счётчик изменений текста; растёт при каждой правке и замене документа
+    /// (с переполнением по модулю 2^64). Подходит для кеширования снаружи.
+    #[must_use]
     pub fn revision(&self) -> u64 {
         self.revision
     }
+    /// Отличается ли документ от последнего сохранённого
+    /// ([`CodeEditor::mark_saved`], [`CodeEditor::set_text`], конструктор).
+    #[must_use]
     pub fn is_modified(&self) -> bool {
         self.modified
     }
+    /// Число логических строк (не меньше 1); пустая последняя строка после
+    /// финального `\n` считается.
+    #[must_use]
     pub fn line_count(&self) -> usize {
         self.line_bytes.len()
     }
     /// Сколько раз перестраивалась подсветка; полезно для диагностики простоя.
+    #[must_use]
     pub fn highlight_builds(&self) -> u64 {
         self.cache.builds
     }
@@ -269,13 +353,27 @@ impl CodeEditor {
         markers.sort_by_key(|m| m.line);
         self.markers = markers;
     }
+    /// Текущие маркеры, отсортированные по строке.
+    #[must_use]
     pub fn markers(&self) -> &[LineMarker] {
         &self.markers
     }
 
     /// Программная правка по байтовому диапазону, с проверкой UTF-8.
     /// Объединяется с другими программными правками до `show` в одну
-    /// undo-операцию. `Ok(false)` означает отсутствие изменения.
+    /// undo-операцию. `Ok(true)` — текст изменён, `Ok(false)` — замена
+    /// совпала с прежним текстом и ничего не изменилось. После правки курсор
+    /// стоит в конце вставленного текста.
+    ///
+    /// # Errors
+    ///
+    /// - [`EditError::ReadOnly`] — включён [`EditorConfig::read_only`];
+    /// - [`EditError::InvalidRange`] — диапазон выходит за документ или
+    ///   начинается/кончается внутри UTF-8 символа;
+    /// - [`EditError::TooLong`] — документ стал бы длиннее
+    ///   [`EditorConfig::max_len`] (и длиннее, чем был).
+    ///
+    /// При любой ошибке текст, курсор и undo не меняются.
     pub fn edit(&mut self, range: Range<usize>, replacement: &str) -> Result<bool, EditError> {
         if self.config.read_only {
             return Err(EditError::ReadOnly);
@@ -298,6 +396,7 @@ impl CodeEditor {
     }
 
     /// Позиция курсора: строка и колонка в Unicode scalar, от нуля.
+    #[must_use]
     pub fn cursor(&self) -> (usize, usize) {
         let char_index: usize = self.cursor.primary.index.into();
         let line = self
@@ -325,7 +424,9 @@ impl CodeEditor {
         self.pending_cursor = Some(cursor);
     }
 
-    /// Выделенный текст без копирования.
+    /// Выделенный текст без копирования; пустая строка при пустом выделении.
+    /// Стоимость пропорциональна длине строк выделения, а не документа.
+    #[must_use]
     pub fn selected_text(&self) -> &str {
         let [a, b] = self.cursor.sorted_cursors();
         &self.text[self.char_byte(a.index.into())..self.char_byte(b.index.into())]

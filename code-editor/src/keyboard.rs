@@ -6,17 +6,24 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum KeyboardLayoutStatus {
+    /// Раскладка не управляется (опция выключена или редактор не в фокусе).
     #[default]
     Inactive,
+    /// Установленная английская раскладка активна, исходная будет возвращена.
     Active,
     /// Активация отложена до окончания текущей IME composition.
     DeferredIme,
     /// Пользователь сменил раскладку; редактор её больше не навязывает.
     UserOverride,
+    /// Платформа не поддерживает управление раскладкой (не Windows).
     Unsupported,
+    /// В системе нет установленной английской раскладки.
     EnglishUnavailable,
+    /// Windows отклонила переключение на английскую раскладку.
     ActivationFailed,
+    /// Не удалось вернуть исходную раскладку; повтор — при снятии фокуса или drop.
     RestorationFailed,
     /// UI/удаление должны происходить в исходном UI-потоке.
     WrongThread,

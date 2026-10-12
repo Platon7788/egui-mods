@@ -8,16 +8,24 @@ pub struct SearchOptions {
     /// Учитывать регистр. Без регистра используется lowercase каждого Unicode scalar,
     /// а не полная Unicode case folding или локализованное сравнение.
     pub case_sensitive: bool,
+    /// Совпадение должно быть отдельным словом: соседние символы не
+    /// буквы, цифры и не `_`. Отклонённое совпадение не скрывает
+    /// перекрывающее его: «a-a» найдётся в «ba-a-a».
     pub whole_word: bool,
 }
 
 /// Панель поиска. Диапазоны — байты исходного текста, не нормализованной копии.
 #[derive(Clone, Debug)]
 pub struct SearchState {
+    /// Панель поиска показана.
     pub open: bool,
+    /// Показана строка замены.
     pub show_replace: bool,
+    /// Искомая строка (буквально, не регулярное выражение).
     pub query: String,
+    /// На что заменять.
     pub replacement: String,
+    /// Регистр и границы слов.
     pub options: SearchOptions,
     /// Лимит отображаемых результатов (минимум 1). Замена всех не ограничена им.
     pub max_matches: usize,
@@ -61,10 +69,12 @@ impl Default for SearchState {
 
 impl SearchState {
     /// Найденные диапазоны в исходном тексте, обновляются при `show`/`refresh_search`.
+    #[must_use]
     pub fn matches(&self) -> &[Range<usize>] {
         &self.matches
     }
     /// Есть дополнительные результаты сверх `max_matches`.
+    #[must_use]
     pub fn truncated(&self) -> bool {
         self.truncated
     }
@@ -203,6 +213,8 @@ pub(crate) fn visit_matches(
 }
 
 /// Заменить все совпадения одним проходом, без списка всех диапазонов.
+/// Возвращает новый текст и число замен; пустой `query` ничего не заменяет.
+#[must_use]
 pub fn replace_all(
     text: &str,
     query: &str,

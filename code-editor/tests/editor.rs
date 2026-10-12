@@ -1291,3 +1291,51 @@ fn search_highlights_cover_exactly_the_matched_non_ascii_glyphs() {
         );
     }
 }
+
+#[test]
+fn search_panel_uses_runtime_labels_including_the_case_toggle() {
+    let rig = rig();
+    let mut editor = CodeEditor::new("text");
+    editor.search.open = true;
+    editor.labels.find = String::from("Поиск").into();
+    editor.labels.case = String::from("Рег").into();
+    editor.labels.word = "Слово".into();
+    let out = rig.frame(vec![], |ui| {
+        editor.show(ui, "editor");
+    });
+    let texts = painted_texts(&out);
+    for label in ["Поиск", "Рег", "Слово"] {
+        assert!(texts.iter().any(|t| t == label), "{label}: {texts:?}");
+    }
+    assert!(texts.iter().all(|t| t != "Aa"));
+}
+
+#[test]
+fn public_types_are_debuggable_and_tokens_are_exported_at_the_root() {
+    let token = code_editor::Token {
+        start: 0,
+        len: 2,
+        kind: code_editor::TokenKind::Keyword,
+    };
+    assert_eq!(token.kind, code_editor::token::TokenKind::Keyword);
+    let rig = rig();
+    let mut editor = CodeEditor::new("a\nb\nc");
+    let debug = format!("{editor:?}");
+    assert!(
+        debug.contains("CodeEditor") && debug.contains("lines: 3"),
+        "{debug}"
+    );
+    assert!(!debug.contains("a\\nb"), "text must not be dumped: {debug}");
+    rig.frame(vec![], |ui| {
+        let output = editor.show(ui, "editor");
+        let debug = format!("{output:?}");
+        assert!(debug.contains("edit_refused") && debug.contains("visible_rows"));
+    });
+    // Перечисления не исчерпывающие: внешний match требует ветку по умолчанию.
+    let message = match code_editor::EditError::TooLong {
+        code_editor::EditError::ReadOnly => "ro",
+        code_editor::EditError::TooLong => "long",
+        _ => "other",
+    };
+    assert_eq!(message, "long");
+}
