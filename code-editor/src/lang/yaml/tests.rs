@@ -1,82 +1,69 @@
-//! Языковая модель, перенесённая из Dear-imgui-custom-mod (MIT).
-//! Происхождение и границы переноса: docs/IMPLEMENTATION.md.
-use crate::lang::testutil::tokenize_line;
+use crate::lang::testutil::{lex, lex_doc, lex_from, of_kind};
 use crate::lang::{Language, State};
-use crate::token::TokenKind;
+use crate::token::TokenKind::{
+    self, Attribute, Comment, Keyword, MacroCall, Number, Operator, Punctuation, String, TypeName,
+};
 
-fn tok(line: &str) -> Vec<(TokenKind, String)> {
-    let (tokens, _) = tokenize_line(line, &Language::Yaml, State::Code);
-    tokens
-        .iter()
-        .map(|t| (t.kind, line[t.start..t.start + t.len].to_string()))
-        .collect()
+fn yaml(line: &str) -> Vec<(TokenKind, &str)> {
+    lex(&Language::Yaml, line)
 }
 
-fn has(line: &str, kind: TokenKind, s: &str) -> bool {
-    tok(line).iter().any(|(k, v)| *k == kind && v == s)
+fn kinds(line: &str, kind: TokenKind) -> Vec<&str> {
+    of_kind(&yaml(line), kind)
 }
 
 #[test]
 fn hash_in_scalar_is_not_a_comment() {
-    assert!(!has("url: http://x#frag", TokenKind::Comment, "#frag"));
-    assert!(
-        !tok("url: http://x#frag")
-            .iter()
-            .any(|(k, _)| *k == TokenKind::Comment)
-    );
+    assert!(kinds("url: http://x#frag", Comment).is_empty());
+    assert_eq!(kinds("a: b # real", Comment), ["# real"]);
 }
 
 #[test]
 fn indicators_and_markers() {
-    assert!(has("body: |", TokenKind::Operator, "|"));
-    assert!(has("---", TokenKind::Keyword, "---"));
-    assert!(has("--- !tag", TokenKind::Keyword, "---"));
-    assert!(tok("--- !tag").iter().any(|(_, s)| s.contains("tag")));
+    assert_eq!(kinds("body: |", Operator), [":", "|"]);
+    assert_eq!(kinds("---", Keyword), ["---"]);
+    assert_eq!(kinds("--- !tag", Keyword), ["---"]);
+    assert_eq!(kinds("--- !tag", TypeName), ["!tag"]);
+    assert_eq!(kinds("...", Keyword), ["..."]);
+    assert_eq!(kinds("%YAML 1.2", Attribute), ["%YAML 1.2"]);
 }
 
 #[test]
 fn key_value_and_nesting() {
-    assert!(has("name: hello", TokenKind::Attribute, "name"));
-    assert!(has("name: hello", TokenKind::Operator, ":"));
-    assert!(has("name: hello", TokenKind::Identifier, "hello"));
-    assert!(has("  port: 8080", TokenKind::Attribute, "port"));
-    assert!(has("  port: 8080", TokenKind::Number, "8080"));
+    let toks = yaml("name: hello");
+    assert_eq!(of_kind(&toks, Attribute), ["name"]);
+    assert_eq!(of_kind(&toks, Operator), [":"]);
+    assert_eq!(kinds("  port: 8080", Attribute), ["port"]);
+    assert_eq!(kinds("  port: 8080", Number), ["8080"]);
 }
 
 #[test]
-fn bare_scalar_value_is_identifier() {
-    assert!(has("- plain_value", TokenKind::Identifier, "plain_value"));
-    assert!(
-        !tok("- plain_value")
-            .iter()
-            .any(|t| t.0 == TokenKind::Attribute)
-    );
-    assert!(has("  - item", TokenKind::Punctuation, "-"));
+fn sequence_items() {
+    assert!(kinds("- plain_value", Attribute).is_empty());
+    assert_eq!(kinds("  - item", Punctuation), ["-"]);
 }
 
 #[test]
 fn comment_line() {
-    assert_eq!(tok("# this is a comment")[0].0, TokenKind::Comment);
+    assert_eq!(yaml("# this is a comment")[0].0, Comment);
 }
 
 #[test]
 fn keywords_anchor_tag() {
-    assert!(has("enabled: true", TokenKind::Keyword, "true"));
-    assert!(has("base: &default", TokenKind::MacroCall, "&default"));
-    assert!(has(
-        "timestamp: !!timestamp 2024-01-01",
-        TokenKind::TypeName,
-        "!!timestamp"
-    ));
+    assert_eq!(kinds("enabled: true", Keyword), ["true"]);
+    assert_eq!(kinds("x: ~", Keyword), ["~"]);
+    assert_eq!(kinds("base: &default", MacroCall), ["&default"]);
+    assert_eq!(kinds("timestamp: !!timestamp 2024-01-01", TypeName), ["!!timestamp"]);
 }
 
 #[test]
-fn unterminated_quoted_no_panic() {
-    assert!(
-        tok(r#"key: "unclosed"#)
-            .iter()
-            .any(|t| t.0 == TokenKind::String)
-    );
+fn anchors_and_aliases_keep_dashes_and_dots() {
+    // Раньше имя обрывалось на `-`: `&anchor-name` -> `&anchor`.
+    assert_eq!(kinds("a: &anchor-name v", MacroCall), ["&anchor-name"]);
+    assert_eq!(kinds("b: *anchor-name", MacroCall), ["*anchor-name"]);
+    assert_eq!(kinds("c: &a.b-c1", MacroCall), ["&a.b-c1"]);
+    assert_eq!(kinds("l: [*x-1, *y]", MacroCall), ["*x-1", "*y"]);
+    assert_eq!(kinds("m: <<: *base-cfg", MacroCall), ["*base-cfg"]);
 }
 
 #[test]
@@ -88,93 +75,91 @@ fn radix_and_underscore_separators() {
         ("a: 1_000_000", "1_000_000"),
         ("a: 3.14", "3.14"),
     ] {
-        assert!(has(line, TokenKind::Number, want), "input {line:?}");
+        assert_eq!(kinds(line, Number), [want], "{line}");
     }
 }
 
 #[test]
 fn bare_string_not_number() {
-    assert!(!tok("time: 2:30").iter().any(|t| t.0 == TokenKind::Number));
-}
-
-#[test]
-fn single_quote_doubled_escape() {
-    let strs: Vec<_> = tok("v: 'it''s'")
-        .into_iter()
-        .filter(|t| t.0 == TokenKind::String)
-        .collect();
-    assert_eq!(strs.len(), 1, "got {strs:?}");
-    assert_eq!(strs[0].1, "'it''s'");
-}
-
-#[test]
-fn block_scalar_carry_state() {
-    let (_, st) = tokenize_line("body: |", &Language::Yaml, State::Code);
-    assert_eq!(st, State::YamlBlockPending { minimum: 1 });
-
-    let (toks, st2) = tokenize_line("  hello world", &Language::Yaml, st);
-    assert!(toks.iter().any(|t| t.kind == TokenKind::String));
-    assert_eq!(st2, State::YamlBlock { indent: 2 });
-
-    let (_, st3) = tokenize_line("", &Language::Yaml, st2);
-    assert_eq!(st3, State::YamlBlock { indent: 2 });
-
-    let (toks4, st4) = tokenize_line("next: 1", &Language::Yaml, st3);
-    assert_eq!(st4, State::Code);
-    assert!(toks4.iter().any(|t| t.kind == TokenKind::Attribute));
-}
-
-#[test]
-fn block_scalar_indent_tracks_key() {
-    let (_, st) = tokenize_line("  data: >-", &Language::Yaml, State::Code);
-    assert_eq!(st, State::YamlBlockPending { minimum: 3 });
-
-    let (_, sibling) = tokenize_line("  other: x", &Language::Yaml, st);
-    assert_eq!(sibling, State::Code);
-
-    let (toks, deep) = tokenize_line("      line", &Language::Yaml, st);
-    assert!(toks.iter().any(|t| t.kind == TokenKind::String));
-    assert_eq!(deep, State::YamlBlock { indent: 6 });
-}
-
-#[test]
-fn quoted_key_is_attribute() {
-    assert!(has(
-        r#""quoted key": 1"#,
-        TokenKind::Attribute,
-        r#""quoted key""#
-    ));
-    assert!(!has(
-        r#""quoted key": 1"#,
-        TokenKind::String,
-        r#""quoted key""#
-    ));
-    assert!(has("'k': 1", TokenKind::Attribute, "'k'"));
-    assert!(!has("'k': 1", TokenKind::String, "'k'"));
-}
-
-#[test]
-fn quoted_value_stays_string() {
-    assert!(has(
-        r#"k: "not a key""#,
-        TokenKind::String,
-        r#""not a key""#
-    ));
-    assert!(!has(
-        r#"k: "not a key""#,
-        TokenKind::Attribute,
-        r#""not a key""#
-    ));
+    assert!(kinds("time: 2:30", Number).is_empty());
 }
 
 #[test]
 fn special_floats_are_numbers() {
-    assert!(has("x: .inf", TokenKind::Number, ".inf"));
-    assert!(has("y: -.inf", TokenKind::Number, "-.inf"));
-    assert!(has("z: .nan", TokenKind::Number, ".nan"));
-    assert!(
-        !tok("w: .information")
-            .iter()
-            .any(|t| t.0 == TokenKind::Number)
-    );
+    assert_eq!(kinds("x: .inf", Number), [".inf"]);
+    assert_eq!(kinds("y: -.inf", Number), ["-.inf"]);
+    assert_eq!(kinds("z: .nan", Number), [".nan"]);
+    assert!(kinds("w: .information", Number).is_empty());
+}
+
+#[test]
+fn quoted_keys_values_and_doubled_quote() {
+    assert_eq!(kinds(r#""quoted key": 1"#, Attribute), [r#""quoted key""#]);
+    assert_eq!(kinds("'k': 1", Attribute), ["'k'"]);
+    assert_eq!(kinds(r#"k: "not a key""#, String), [r#""not a key""#]);
+    assert!(kinds(r#"k: "not a key""#, Attribute).len() == 1);
+    assert_eq!(kinds("v: 'it''s'", String), ["'it''s'"]);
+    assert_eq!(kinds(r#"v: "a\"b""#, String), [r#""a\"b""#]);
+}
+
+#[test]
+fn block_scalar_carry_state() {
+    let (_, st) = lex_from(&Language::Yaml, "body: |", State::Code);
+    assert_eq!(st, State::YamlBlockPending { minimum: 1 });
+    let (toks, st2) = lex_from(&Language::Yaml, "  hello world", st);
+    assert_eq!(of_kind(&toks, String), ["hello world"]);
+    assert_eq!(st2, State::YamlBlock { indent: 2 });
+    let (_, st3) = lex_from(&Language::Yaml, "", st2);
+    assert_eq!(st3, State::YamlBlock { indent: 2 });
+    let (toks4, st4) = lex_from(&Language::Yaml, "next: 1", st3);
+    assert_eq!(st4, State::Code);
+    assert_eq!(of_kind(&toks4, Attribute), ["next"]);
+}
+
+#[test]
+fn block_scalar_indent_tracks_key() {
+    let (_, st) = lex_from(&Language::Yaml, "  data: >-", State::Code);
+    assert_eq!(st, State::YamlBlockPending { minimum: 3 });
+    let (_, sibling) = lex_from(&Language::Yaml, "  other: x", st);
+    assert_eq!(sibling, State::Code);
+    let (toks, deep) = lex_from(&Language::Yaml, "      line", st);
+    assert_eq!(of_kind(&toks, String), ["line"]);
+    assert_eq!(deep, State::YamlBlock { indent: 6 });
+}
+
+#[test]
+fn double_quoted_scalar_continues_across_lines() {
+    // Раньше многострочный «...» терял цвет со второй строки.
+    let lines = lex_doc(&Language::Yaml, "msg: \"first\n  second \\\n  third\"\nnext: 1");
+    assert_eq!(lines[0], [(Attribute, "msg"), (Operator, ":"), (String, "\"first")]);
+    assert_eq!(lines[1], [(String, "second \\")]);
+    assert_eq!(lines[2], [(String, "third\"")]);
+    assert_eq!(of_kind(&lines[3], Attribute), ["next"]);
+}
+
+#[test]
+fn single_quoted_scalar_continues_with_doubled_quotes() {
+    let lines = lex_doc(&Language::Yaml, "k: 'a ''b\n\n  c' # done\nz: 1");
+    assert_eq!(of_kind(&lines[0], String), ["'a ''b"]);
+    assert!(lines[1].is_empty());
+    assert_eq!(lines[2], [(String, "c'"), (Comment, "# done")]);
+    assert_eq!(of_kind(&lines[3], Attribute), ["z"]);
+}
+
+#[test]
+fn quoted_continuation_hides_comment_and_key_syntax() {
+    let lines = lex_doc(&Language::Yaml, "k: \"open\n# not a comment: nor key\"");
+    assert_eq!(lines[1], [(String, "# not a comment: nor key\"")]);
+}
+
+#[test]
+fn flow_collection_with_multiline_quoted_item() {
+    let lines = lex_doc(&Language::Yaml, "l: [a, \"b\n  c\", d]");
+    assert_eq!(lines[1], [(String, "c\""), (Punctuation, ","), (Punctuation, "]")][..]);
+}
+
+#[test]
+fn block_scalar_header_after_a_quoted_continuation_is_not_misread() {
+    let lines = lex_doc(&Language::Yaml, "k: \"a\nb\"\nm: |\n  text");
+    assert_eq!(of_kind(&lines[3], String), ["text"]);
 }

@@ -43,7 +43,7 @@ fn all_builtin_lexers_preserve_utf8_ranges_on_malformed_and_mixed_input() {
         State::YamlBlockPending {
             minimum: usize::MAX,
         },
-        State::YamlBlockWide { indent: usize::MAX },
+        State::YamlBlock { indent: usize::MAX },
         State::RhaiTemplate {
             packed: u64::MAX,
             depth: usize::MAX,
@@ -87,7 +87,7 @@ fn all_builtin_lexers_preserve_utf8_ranges_on_malformed_and_mixed_input() {
             count: u8::MAX,
         },
         State::HtmlRaw { is_style: false },
-        State::YamlBlock { indent: u16::MAX },
+        State::YamlBlock { indent: usize::from(u16::MAX) },
     ];
     let fragments = [
         "",

@@ -89,16 +89,13 @@ pub(crate) enum State {
         value: bool,
         raw: u8,
     },
+    /// YAML: внутри блочного скаляра с точным content indent.
     YamlBlock {
-        indent: u16,
+        indent: usize,
     },
     /// YAML: минимальный допустимый отступ до первой непустой content line.
     YamlBlockPending {
         minimum: usize,
-    },
-    /// Точный YAML content indent, включая отступы свыше u16::MAX.
-    YamlBlockWide {
-        indent: usize,
     },
     /// Rhai: bounded стек вложенных templates и межстрочное выражение.
     RhaiTemplate {

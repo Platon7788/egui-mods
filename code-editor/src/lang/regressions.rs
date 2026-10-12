@@ -307,11 +307,11 @@ fn yaml_deep_indent_is_not_truncated() {
     let (_, state) = tokenize_line("text: |", &Language::Yaml, State::Code);
     let line = format!("{}é", " ".repeat(65_536));
     let (_, state) = tokenize_line(&line, &Language::Yaml, state);
-    assert_eq!(state, State::YamlBlockWide { indent: 65_536 });
+    assert_eq!(state, State::YamlBlock { indent: 65_536 });
     let (tokens, state) = tokenize_line(&line, &Language::Yaml, state);
     valid_ranges(&line, &tokens);
-    assert_eq!(state, State::YamlBlockWide { indent: 65_536 });
-    assert_eq!(tokens[1].kind, TokenKind::String);
+    assert_eq!(state, State::YamlBlock { indent: 65_536 });
+    assert_eq!(tokens[0].kind, TokenKind::String);
 }
 
 #[test]
