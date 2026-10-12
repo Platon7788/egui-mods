@@ -202,6 +202,7 @@ the overlay into the base by the overlay's alpha):
 
 | Field | Default |
 |-------|---------|
+| `corner_radius`     | `6` (`egui_window::CORNER_RADIUS`); window frame, title bar and shadow, capped at 13 |
 | `body_bg`           | `None` → `blend_opaque(window_fill, white_alpha(14))` |
 | `body_frame_fill`   | `None` → body background |
 | `body_frame_stroke` | `None` → 1 pt stroke using the resolved window border color |

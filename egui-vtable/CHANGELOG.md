@@ -2,6 +2,24 @@
 
 ## Не выпущено
 
+### Длинная подпись `Button` / `Badge` (заявка E-NxT №4, 2026-10-12)
+
+- `CellKind::Button`: подпись шире `rect − 2·8` px больше не вылезает за пилюлю
+  и не режется клипом ячейки — она обрезается с `…` тем же `elided_job`, что и
+  `CellKind::Text` (через `truncated_galley`). Полный текст — в подсказке при
+  наведении и в имени AccessKit (`WidgetInfo`). Влезающая подпись рисуется
+  прежней раскладкой (тот же galley из кэша, лишних аллокаций нет).
+- `CellKind::Badge`: та же ошибка при сжатой колонке (метка резалась клипом) —
+  теперь `…` и подсказка с полным текстом.
+- `paint::draw_button` и `paint::draw_badge` возвращают `bool` — «подпись
+  обрезана» (раньше `()`); существующие вызовы без использования результата
+  компилируются как раньше.
+- Тесты: `button_long_label_is_elided_inside_the_pill`,
+  `button_short_label_is_not_elided`, `button_label_that_just_fits_is_not_elided`,
+  `button_elided_label_keeps_full_text_in_hover_tooltip`,
+  `badge_long_label_is_elided_inside_the_pill`, `badge_short_label_is_not_elided`.
+  В `vtable-demo` каждая третья кнопка колонки «Действие» — с длинной подписью.
+
 ### Заявка NxT-REDB Studio №6 (2026-10-12)
 
 - Счёт «N из M» над таблицей больше не отстаёт: когда число видимых строк

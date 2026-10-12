@@ -94,7 +94,13 @@ use theme::Palette;
 
 pub(crate) const TITLE_H: f32 = 26.0;
 const TITLE_PAD_X: f32 = 10.0;
-pub(crate) const CORNER_R: u8 = 6;
+/// Радиус скругления окна по умолчанию (логические points) — значение
+/// [`WindowTheme::corner_radius`] в [`WindowTheme::DEFAULT`]. Потребитель,
+/// скругляющий внутренние полосы по рамке окна, берёт радиус из темы
+/// (`theme.corner_radius`), а эту константу — как значение по умолчанию.
+pub const CORNER_RADIUS: u8 = 6;
+/// Потолок радиуса: половина высоты заголовка.
+pub(crate) const MAX_CORNER_RADIUS: u8 = (TITLE_H / 2.0) as u8;
 /// Зазор между иконкой и заголовком.
 const ICON_GAP: f32 = 8.0;
 

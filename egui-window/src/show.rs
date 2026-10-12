@@ -320,11 +320,11 @@ impl<'a> WindowPanel<'a> {
                 // ── Title bar ───────────────────────────────────
                 let title_rect = Rect::from_min_size(rect.min, Vec2::new(rect.width(), TITLE_H));
                 let title_corners = if draw.collapsed {
-                    CornerRadius::same(CORNER_R)
+                    CornerRadius::same(pal.corner_radius)
                 } else {
                     CornerRadius {
-                        nw: CORNER_R,
-                        ne: CORNER_R,
+                        nw: pal.corner_radius,
+                        ne: pal.corner_radius,
                         sw: 0,
                         se: 0,
                     }
@@ -633,15 +633,22 @@ impl<'a> WindowPanel<'a> {
                     rect
                 };
                 if let Some(slot) = shadow_slot {
-                    painter.set(slot, paint::shadow(final_rect, pal.shadow));
+                    painter.set(
+                        slot,
+                        paint::shadow(final_rect, pal.shadow, pal.corner_radius),
+                    );
                 }
                 painter.set(
                     body_slot,
-                    egui::Shape::rect_filled(final_rect, CornerRadius::same(CORNER_R), pal.body_bg),
+                    egui::Shape::rect_filled(
+                        final_rect,
+                        CornerRadius::same(pal.corner_radius),
+                        pal.body_bg,
+                    ),
                 );
                 painter.rect_stroke(
                     final_rect,
-                    CornerRadius::same(CORNER_R),
+                    CornerRadius::same(pal.corner_radius),
                     Stroke::new(1.0, pal.border),
                     StrokeKind::Inside,
                 );

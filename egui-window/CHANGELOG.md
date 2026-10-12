@@ -2,6 +2,18 @@
 
 ## Не выпущено
 
+### Радиус окна в публичном API (заявка E-NxT №5, 2026-10-12)
+
+- `WindowTheme::corner_radius: u8` — радиус скругления окна (рамка, тело,
+  заголовок, тень); по умолчанию `6`. Рисуется не больше половины высоты
+  заголовка (13). `body_frame_corner_radius` остаётся отдельным.
+- `pub const egui_window::CORNER_RADIUS: u8 = 6` — значение по умолчанию
+  (раньше приватная `CORNER_R`). Поведение по умолчанию не изменилось.
+- Тесты: `default_corner_radius_is_the_public_constant_six`,
+  `theme_corner_radius_rounds_body_border_title_and_shadow`,
+  `oversized_corner_radius_is_clamped_to_half_title_height`,
+  `body_frame_corner_radius_stays_independent`.
+
 ### Геометрия окон между запусками (заявка VectRE UI-7, 2026-10-12)
 
 - `WindowResponse::layout_changed` — одна точка «сохранить раскладку сейчас»:

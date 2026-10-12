@@ -56,10 +56,13 @@ audited baseline; they are separate from the workspace test gate.
   - `CellKind::Arrow(Dir)` — a vector arrow (`Up`/`Down`/`Left`/`Right`).
     Not a text `"↑"`: UI fonts without that glyph render tofu boxes.
   - `CellKind::Checkbox(bool)` — 14 px checkbox with hover/click; state lives in your data
-  - `CellKind::Button` — 14 px pill with label; click emits `TableEvents::cell_clicked`
+  - `CellKind::Button` — 14 px pill with label; click emits `TableEvents::cell_clicked`.
+    A label wider than the pill (cell width − 2·8 px) is elided with `…` like `Text`;
+    the full label stays in the hover tooltip and the AccessKit name.
   - `CellKind::Badge { fg, bg, corner_radius }` — status pill (`INFO`/`WARN`/`ERR`,
     `OK`/`FAIL`, chip strips) with explicit colors, hug-width by text (no
-    min unlike `Button`), aligned by `col.align`, non-clickable.
+    min unlike `Button`), aligned by `col.align`, non-clickable. A label wider
+    than the pill is elided with `…` (full text in the hover tooltip).
     `corner_radius: None` = pill (`height/2`); `Some(r)` = a fixed radius.
   - `CellKind::Meter { value, glyph, colors }` — static load/progress scale,
     with a canonical text label, optional repeated glyph and color overrides.

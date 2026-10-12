@@ -18,6 +18,11 @@ use egui_mods_core::color::blend_opaque;
     serde(default)
 )]
 pub struct WindowTheme {
+    /// Радиус скругления окна (рамка, тело, заголовок, тень), points.
+    /// По умолчанию [`crate::CORNER_RADIUS`]; рисуется не больше половины
+    /// высоты заголовка (13 points). Не путать с
+    /// [`body_frame_corner_radius`](Self::body_frame_corner_radius).
+    pub corner_radius: u8,
     /// Фон тела. `None` — `window_fill`, осветлённый `white_alpha(14)`.
     pub body_bg: Option<Color32>,
     /// Фон opt-in внутренней рамки; None — фон тела.
@@ -68,6 +73,7 @@ pub struct WindowTheme {
 impl WindowTheme {
     /// Вид по умолчанию: поверхности — из `Visuals`, акценты — фиксированные.
     pub const DEFAULT: Self = Self {
+        corner_radius: crate::CORNER_RADIUS,
         body_bg: None,
         body_frame_fill: None,
         body_frame_stroke: None,
@@ -142,6 +148,7 @@ impl Default for WindowLabels {
 /// [`WindowTheme`] с разрешёнными `None` — то, чем реально рисуется кадр.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Palette {
+    pub corner_radius: u8,
     pub body_bg: Color32,
     pub title_bg: Color32,
     pub title_separator: Color32,
@@ -165,6 +172,7 @@ impl Palette {
             .body_bg
             .unwrap_or_else(|| blend_opaque(v.window_fill, Color32::from_white_alpha(14)));
         Self {
+            corner_radius: t.corner_radius.min(crate::MAX_CORNER_RADIUS),
             body_bg,
             title_bg: t
                 .title_bg

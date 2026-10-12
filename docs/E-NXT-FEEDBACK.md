@@ -162,3 +162,56 @@
   Тест `text_and_hint_are_centered_in_a_tall_bar` (высота 32, текст и подсказка: отклонение центра
   ≤ 1 px; до правки — 8.5 px). Проверено release-скриншотом `filter-bar-demo` (новая строка
   «Высокое поле», `interact_size.y = 22`).
+
+## egui-vtable — подпись `CellKind::Button` (заявка 2026-10-12)
+
+- ☑ 4. **Подпись кнопки в ячейке не обрезается.** *(закрыт 2026-10-12)* `paint::button_rect` ограничивает ширину пилюли
+  шириной ячейки (`min(cell_w)`), но `draw_button` рисует подпись целиком по центру — длинный текст
+  вылезает за пилюлю с обеих сторон и срезается клипом ячейки («‹ выше (DE (Frankfurt) →»). У
+  `CellKind::Text` такого нет — там `…`. Пример: таблица аккаунтов E-NxT, колонка VPN — кнопка с
+  текстом «Как выше (DE (Frankfurt) → NL)» в колонке ~170 px (сцена `ui_shot_profile_page`,
+  `target/ui-shots/profile_accounts.png`). Просьба: когда подпись шире `rect − 2·pad`, обрезать её
+  с `…` (как `egui_mods_core::text::elided_job`), полный текст — в подсказке/AccessKit-имени.
+  Сейчас мы дали колонке растягиваться; со стороны E-NxT обходить не будем.
+
+  **Сделано (2026-10-12):** `CellKind::Button`: подпись шире `rect − 2·8` px обрезается с `…` тем же
+  `egui_mods_core::text::elided_job`, что и `CellKind::Text` (через `paint::truncated_galley`, без
+  дублирования). Полный текст — в подсказке при наведении (когда подпись реально обрезана) и в имени
+  AccessKit (`WidgetInfo::labeled` всегда получал полный текст). Влезающая подпись рисуется ровно как
+  раньше: тот же `layout_no_wrap`, повторная раскладка только при переполнении, так что в частом случае
+  аллокаций не прибавилось. Проверка на соседях: `CellKind::Badge` страдал тем же (метка в сжатой колонке
+  резалась клипом) — теперь тоже `…` + подсказка; `Checkbox`/`Meter`/`Arrow` подписей внутри формы не
+  имеют. `paint::draw_button`/`draw_badge` (`#[doc(hidden)]`/внутренние) теперь возвращают `bool` «обрезано».
+  Тесты (`egui-vtable/tests/basic.rs`): `button_long_label_is_elided_inside_the_pill`,
+  `button_short_label_is_not_elided`, `button_label_that_just_fits_is_not_elided`,
+  `button_elided_label_keeps_full_text_in_hover_tooltip`, `badge_long_label_is_elided_inside_the_pill`,
+  `badge_short_label_is_not_elided`. Проверено release-скриншотом `vtable-demo` (колонка «Действие»
+  80 px, «Открыть в новой вкладке» → «Откры…» внутри пилюли). E-NxT: ничего менять не нужно, колонку можно
+  снова делать фиксированной.
+
+## egui-window — радиус окна в публичном API (заявка 2026-10-12)
+
+- ☑ 5. **`CORNER_R` приватный, а потребителю он нужен.** *(закрыт 2026-10-12)* E-NxT скругляет внутренние полосы
+  окна «Настройки» (нижние углы панели категорий и контента — `settings/view.rs`) ровно по радиусу
+  окна `egui-window`, а он `pub(crate) const CORNER_R: u8 = 6` (`lib.rs:97`). Поэтому у нас копия
+  `WINDOW_CORNER_RADIUS = 6` с комментарием «должно совпадать» — если радиус у вас поменяется, наши
+  углы тихо разойдутся с рамкой. Просьба: публичный способ узнать радиус — `pub const CORNER_RADIUS`
+  или поле `WindowTheme::corner_radius` (тогда его сможет задать и мост kit из `ThemePalette::corner`).
+  `body_frame_corner_radius` — другое (рамка тела, 4).
+
+  **Сделано (2026-10-12):** в `egui-window`:
+  - `WindowTheme::corner_radius: u8` (по умолчанию `6`) — радиус рамки, тела, заголовка и тени окна;
+    рисуется не больше 13 (половина высоты заголовка), иначе скругления заголовка перекрылись бы;
+  - `pub const egui_window::CORNER_RADIUS: u8 = 6` — значение по умолчанию (бывшая приватная `CORNER_R`);
+  - `body_frame_corner_radius` — отдельное поле, не тронуто. Поведение по умолчанию не изменилось.
+
+  Мост kit (`widgets::window_theme`) радиус **не задаёт**: `ThemePalette::corner` — радиус виджетов
+  (2.0 у DarkOutlet / DayRider / NightRider, 6.0 только у Slate Rider), и привязка визуально сузила бы
+  окна трёх паков с 6 до 2 (другие мосты обходят это через `.max(4.0)`). Тест
+  `window_bridge_keeps_default_corner_radius` закрепляет это.
+  Тесты (`egui-window/tests/basic.rs`): `default_corner_radius_is_the_public_constant_six`,
+  `theme_corner_radius_rounds_body_border_title_and_shadow`,
+  `oversized_corner_radius_is_clamped_to_half_title_height`, `body_frame_corner_radius_stays_independent`.
+  E-NxT: убрать копию `WINDOW_CORNER_RADIUS = 6` и брать `egui_window::CORNER_RADIUS` (или
+  `theme.window.corner_radius`, если зададите своё значение в `WindowTheme`) — тогда углы внутренних
+  полос не разойдутся с рамкой.

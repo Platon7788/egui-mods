@@ -287,6 +287,9 @@ pub fn badge_height(row_h: f32) -> f32 {
 
 /// Badge (`CellKind::Badge`): pill с явными `fg`/`bg`.
 ///
+/// Возвращает `true`, если метка обрезана с «…» (не влезла в pill) —
+/// вызывающий по нему решает, нужна ли подсказка с полным текстом.
+///
 /// `content_x0..content_x1` — уже готовые границы **контента ячейки**
 /// (без внешнего `CELL_PAD_X`); вызывающий сам решает, откуда их
 /// брать. У таблицы это `x0 + CELL_PAD_X .. x1 - CELL_PAD_X`, у дерева
@@ -313,16 +316,29 @@ pub fn draw_badge(
     fg: Color32,
     bg: Color32,
     corner_radius: Option<f32>,
-) {
+) -> bool {
     let cell_w = (content_x1 - content_x0).max(0.0);
     if cell_w < 4.0 {
-        return;
+        return false;
     }
     let h = badge_height(row_h);
-    let text_g = painter.layout_no_wrap(label.to_owned(), normalized_font(font), fg);
-    let text_w = text_g.rect.width();
-    let want_w = text_w + BADGE_PAD_X * 2.0;
+    let mut text_g = painter.layout_no_wrap(label.to_owned(), normalized_font(font), fg);
+    let want_w = text_g.rect.width() + BADGE_PAD_X * 2.0;
     let w = want_w.min(cell_w);
+    // Метка шире внутренней области pill'а — обрезаем с «…» (как `Text`),
+    // полный текст остаётся в galley и в подсказке ячейки. Влезающая метка
+    // не перекладывается: раскладка та же, что и раньше.
+    let mut elided = false;
+    if want_w > cell_w {
+        (text_g, elided) = truncated_galley(
+            painter,
+            label,
+            font.clone(),
+            fg,
+            inner_label_width(w, BADGE_PAD_X),
+        );
+    }
+    let text_w = text_g.rect.width();
     let bx0 = match align {
         Align::Left => content_x0,
         Align::Right => content_x1 - w,
@@ -344,7 +360,7 @@ pub fn draw_badge(
     );
     // Текст: вертикаль — по mesh_bounds (как в `draw_button`), чтобы
     // `INFO` стояла ровно, а не над центром pill'а. Если ужали ширину
-    // (want_w > cell_w) — обрезаем текст по бордюру: `Painter::galley`
+    // (want_w > cell_w) — страховочный клип по бордюру: `Painter::galley`
     // сам не клипит, поэтому клип через локальный painter.
     let gy_c = ink_center_y(&text_g);
     let text_x = rect.center().x - text_w * 0.5;
@@ -354,6 +370,14 @@ pub fn draw_badge(
         let clip = painter.with_clip_rect(rect);
         clip.galley(Pos2::new(text_x, rect.center().y - gy_c), text_g, fg);
     }
+    elided
+}
+
+/// Ширина под подпись внутри формы шириной `shape_w` с отступом `pad` с
+/// каждой стороны. Допуск 0.25 px гасит ошибку округления `(w + 2·pad) − 2·pad`:
+/// без него подпись, ровно влезающая в «hug»-форму, получила бы лишнее «…».
+fn inner_label_width(shape_w: f32, pad: f32) -> f32 {
+    (shape_w - pad * 2.0).max(0.0) + 0.25
 }
 
 // ─── Общие куски таблицы и дерева (внутреннее) ─────────────────────────
@@ -413,6 +437,9 @@ pub fn draw_text_cell(
     truncated
 }
 
+/// Горизонтальный отступ подписи кнопки от края пилюли.
+const BUTTON_PAD_X: f32 = 8.0;
+
 /// Прямоугольник кнопки `CellKind::Button` в границах контента `x0..x1`:
 /// ширина по тексту + 16 px, не уже 24 px и не шире контента.
 #[doc(hidden)]
@@ -433,7 +460,7 @@ pub fn button_rect(
         .rect
         .width();
     let cell_w = (x1 - x0).max(0.0);
-    let btn_w = (text_w + 16.0).max(24.0).min(cell_w);
+    let btn_w = (text_w + BUTTON_PAD_X * 2.0).max(24.0).min(cell_w);
     let bx0 = match align {
         Align::Left => x0,
         Align::Right => x1 - btn_w,
@@ -453,7 +480,7 @@ pub fn draw_button(
     theme: &TableTheme,
     font: FontId,
     text_color: Color32,
-) {
+) -> bool {
     let painter = painter.with_clip_rect(painter.clip_rect().intersect(rect));
     let font = normalized_font(&font);
     let bg = if resp.is_pointer_button_down_on() {
@@ -472,7 +499,14 @@ pub fn draw_button(
     );
     // Текст — вертикально по mesh_bounds, чтобы cap-only «Open» стоял
     // ровно по центру кнопки, а не над ним.
-    let g = painter.layout_no_wrap(label.to_owned(), font, text_color);
+    // Подпись шире `rect − 2·pad` обрезается с «…» (как `Text`); влезающая
+    // рисуется прежней раскладкой (кэш-попадание после `button_rect`).
+    let inner_w = inner_label_width(rect.width(), BUTTON_PAD_X);
+    let mut g = painter.layout_no_wrap(label.to_owned(), font.clone(), text_color);
+    let mut elided = false;
+    if g.rect.width() > inner_w {
+        (g, elided) = truncated_galley(&painter, label, font, text_color, inner_w);
+    }
     let gy_c = ink_center_y(&g);
     let gw = g.rect.width();
     painter.galley(
@@ -480,6 +514,7 @@ pub fn draw_button(
         g,
         text_color,
     );
+    elided
 }
 
 /// Высота чекбокса/кнопки в строке `row_h`: 14 px, но не выше строки.
@@ -684,8 +719,13 @@ pub fn draw_cell_with_tooltip(
             resp.widget_info(|| {
                 egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), text)
             });
-            draw_button(painter, rect, text, &resp, theme, font.clone(), fg);
+            let truncated = draw_button(painter, rect, text, &resp, theme, font.clone(), fg);
             hit.clicked = resp.clicked();
+            // Обрезанная подпись: полный текст — в подсказке (AccessKit-имя
+            // выше уже полное).
+            if allow_auto_tooltip && truncated && !text.is_empty() {
+                resp.on_hover_text(text.to_owned());
+            }
         }
         CellKind::Meter {
             value,
@@ -708,7 +748,7 @@ pub fn draw_cell_with_tooltip(
             corner_radius,
         } => {
             // Некликабельный «pill» со статусом, ширина по тексту.
-            draw_badge(
+            let truncated = draw_badge(
                 painter,
                 text,
                 x0,
@@ -721,6 +761,10 @@ pub fn draw_cell_with_tooltip(
                 bg,
                 corner_radius,
             );
+            if allow_auto_tooltip && hovered && truncated && !text.is_empty() {
+                ui.interact(cell_rect, id.with("trunc"), Sense::hover())
+                    .on_hover_text(text.to_owned());
+            }
         }
     }
     hit

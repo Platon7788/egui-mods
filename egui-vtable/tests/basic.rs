@@ -1199,3 +1199,158 @@ fn changed_visible_len_requests_one_repaint_for_count_shown_before_table() {
     // Кадр смены фильтра показывает прошлый счёт, следующий — точный.
     assert_eq!(shown[shown.len() - 4..], [100, 100, 10, 10]);
 }
+
+// ─── Button / Badge: длинная подпись обрезается `…` внутри формы ──────
+
+const LONG_LABEL: &str = "Как выше (DE (Frankfurt) → NL) и ещё длиннее";
+
+fn label_cell(text: &str, kind: egui_vtable::CellKind) -> Vec<Cell2> {
+    vec![Cell2 {
+        text: text.into(),
+        kind,
+        texture: None,
+    }]
+}
+
+/// Кадр таблицы из одной строки, колонка 1 шириной `col_w`.
+fn run_label_frame(
+    rig: &Rig,
+    rows: &[Cell2],
+    col_w: f32,
+    state: &mut TableState,
+    events: Vec<Event>,
+) -> egui_test_rig::FrameOutput {
+    let mut cols = cols_2();
+    cols[1] = ColumnDef::new("name").fixed(col_w);
+    let cfg = TableConfig::default();
+    let theme = theme();
+    rig.frame(events, |ui| {
+        let _ = virtual_table(ui, Id::new("lbl"), rows, 0, &cols, &cfg, &theme, state);
+    })
+}
+
+fn label_galleys(
+    out: &egui_test_rig::FrameOutput,
+    text: &str,
+) -> Vec<std::sync::Arc<egui::Galley>> {
+    out.galleys()
+        .into_iter()
+        .map(|(_, g)| g)
+        .filter(|g| g.text() == text)
+        .collect()
+}
+
+#[test]
+fn button_long_label_is_elided_inside_the_pill() {
+    let rig = rig(Vec2::new(400.0, 200.0));
+    let rows = label_cell(LONG_LABEL, egui_vtable::CellKind::Button);
+    let mut state = TableState::new();
+    let out = run_label_frame(&rig, &rows, 120.0, &mut state, vec![]);
+    let galleys = label_galleys(&out, LONG_LABEL);
+    assert_eq!(galleys.len(), 1, "подпись нарисована одним galley");
+    let g = &galleys[0];
+    assert!(g.elided, "длинная подпись обрезана с «…»");
+    // Пилюля не шире ячейки (120 − 2·CELL_PAD_X); подпись — внутри rect − 2·8.
+    let pill = out
+        .rects()
+        .into_iter()
+        .filter(|r| r.rect.height() < 20.0 && r.rect.width() > 24.0 && r.rect.width() <= 120.0)
+        .map(|r| r.rect.width())
+        .fold(0.0_f32, f32::max);
+    assert!(pill > 24.0, "пилюля найдена");
+    assert!(
+        g.rect.width() <= pill - 16.0 + 0.5,
+        "подпись {} шире внутренней области пилюли {}",
+        g.rect.width(),
+        pill - 16.0
+    );
+}
+
+#[test]
+fn button_short_label_is_not_elided() {
+    let rig = rig(Vec2::new(400.0, 200.0));
+    let rows = label_cell("Open", egui_vtable::CellKind::Button);
+    let mut state = TableState::new();
+    let out = run_label_frame(&rig, &rows, 120.0, &mut state, vec![]);
+    let galleys = label_galleys(&out, "Open");
+    assert_eq!(galleys.len(), 1);
+    assert!(!galleys[0].elided, "короткая подпись рисуется как раньше");
+}
+
+#[test]
+fn button_label_that_just_fits_is_not_elided() {
+    // Пилюля «по тексту» (text_w + 16): подпись влезает без «…».
+    let rig = rig(Vec2::new(600.0, 200.0));
+    let rows = label_cell("Как выше (DE) → NL", egui_vtable::CellKind::Button);
+    let mut state = TableState::new();
+    let out = run_label_frame(&rig, &rows, 400.0, &mut state, vec![]);
+    let galleys = label_galleys(&out, "Как выше (DE) → NL");
+    assert_eq!(galleys.len(), 1);
+    assert!(!galleys[0].elided);
+}
+
+#[test]
+fn button_elided_label_keeps_full_text_in_hover_tooltip() {
+    let rig = rig(Vec2::new(400.0, 200.0));
+    let rows = label_cell(LONG_LABEL, egui_vtable::CellKind::Button);
+    let mut state = TableState::new();
+    run_label_frame(&rig, &rows, 120.0, &mut state, vec![]);
+    let p = Pos2::new(140.0, 30.0);
+    let mut seen = false;
+    let mut events = vec![Event::PointerMoved(p)];
+    for _ in 0..40 {
+        let out = run_label_frame(&rig, &rows, 120.0, &mut state, std::mem::take(&mut events));
+        // Подсказка — отдельный необрезанный galley с полным текстом.
+        let gs = label_galleys(&out, LONG_LABEL);
+        if gs.iter().any(|g| g.elided) && gs.iter().any(|g| !g.elided) {
+            seen = true;
+            break;
+        }
+    }
+    assert!(seen, "полная подпись показана в подсказке");
+}
+
+#[test]
+fn badge_long_label_is_elided_inside_the_pill() {
+    let rig = rig(Vec2::new(400.0, 200.0));
+    let bg = Color32::from_rgb(60, 120, 60);
+    let rows = label_cell(
+        LONG_LABEL,
+        egui_vtable::CellKind::Badge {
+            fg: Color32::WHITE,
+            bg,
+            corner_radius: None,
+        },
+    );
+    let mut state = TableState::new();
+    let out = run_label_frame(&rig, &rows, 120.0, &mut state, vec![]);
+    let galleys = label_galleys(&out, LONG_LABEL);
+    assert_eq!(galleys.len(), 1);
+    let g = &galleys[0];
+    assert!(g.elided, "длинная метка badge обрезана с «…»");
+    let pill = out.rects_with_fill(bg).first().expect("badge").rect.width();
+    assert!(
+        g.rect.width() <= pill - 12.0 + 0.5,
+        "метка {} шире внутренней области badge {}",
+        g.rect.width(),
+        pill - 12.0
+    );
+}
+
+#[test]
+fn badge_short_label_is_not_elided() {
+    let rig = rig(Vec2::new(400.0, 200.0));
+    let rows = label_cell(
+        "INFO",
+        egui_vtable::CellKind::Badge {
+            fg: Color32::WHITE,
+            bg: Color32::from_rgb(60, 120, 60),
+            corner_radius: None,
+        },
+    );
+    let mut state = TableState::new();
+    let out = run_label_frame(&rig, &rows, 120.0, &mut state, vec![]);
+    let g = label_galleys(&out, "INFO");
+    assert_eq!(g.len(), 1);
+    assert!(!g[0].elided);
+}

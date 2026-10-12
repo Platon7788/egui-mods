@@ -2,6 +2,13 @@
 
 ## Не выпущено
 
+### Радиус окна (`egui-window`, 2026-10-12)
+
+- `widgets::window_theme` радиус окна не задаёт: `WindowTheme::corner_radius`
+  остаётся `egui_window::CORNER_RADIUS` (6). `ThemePalette::corner` — радиус
+  виджетов (2.0 у DarkOutlet / DayRider / NightRider), привязка сузила бы окна
+  этих паков. Тест `window_bridge_keeps_default_corner_radius`.
+
 ### Мост `toast` (egui-toast, 2026-10-12)
 
 - Фича `toast` (входит в `widgets`): `widgets::toast_theme(p)` →

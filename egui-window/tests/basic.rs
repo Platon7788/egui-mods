@@ -1659,3 +1659,87 @@ fn body_margin_controls_content_inset() {
     assert_eq!(d.x, 0.0, "{d:?}");
     assert!(d.y > 0.0 && d.y < 30.0, "сразу под заголовком: {d:?} {r:?}");
 }
+
+// ─── Радиус окна в публичном API (E-NxT #5) ──────────────────────────
+
+fn corner_frame(theme: &egui_window::WindowTheme) -> Vec<egui::epaint::RectShape> {
+    let rig = Rig::new(Vec2::new(800.0, 600.0));
+    let mut shapes = Vec::new();
+    for _ in 0..3 {
+        shapes = rig.frame(|ctx| {
+            WindowPanel::new("corner").theme(theme).show(ctx, |_| {});
+        });
+    }
+    rects(&shapes)
+}
+
+#[test]
+fn default_corner_radius_is_the_public_constant_six() {
+    assert_eq!(egui_window::CORNER_RADIUS, 6);
+    assert_eq!(egui_window::WindowTheme::default().corner_radius, 6);
+    assert_eq!(egui_window::WindowTheme::DEFAULT.corner_radius, 6);
+    let theme = egui_window::WindowTheme {
+        body_bg: Some(Color32::from_rgb(1, 2, 3)),
+        title_bg: Some(Color32::from_rgb(4, 5, 6)),
+        ..Default::default()
+    };
+    let rs = corner_frame(&theme);
+    let body = rs.iter().find(|r| r.fill == Color32::from_rgb(1, 2, 3));
+    assert_eq!(
+        body.expect("тело окна").corner_radius,
+        egui::CornerRadius::same(6)
+    );
+}
+
+#[test]
+fn theme_corner_radius_rounds_body_border_title_and_shadow() {
+    let theme = egui_window::WindowTheme {
+        body_bg: Some(Color32::from_rgb(1, 2, 3)),
+        title_bg: Some(Color32::from_rgb(4, 5, 6)),
+        border: Some(Color32::from_rgb(7, 8, 9)),
+        corner_radius: 10,
+        ..Default::default()
+    };
+    let rs = corner_frame(&theme);
+    let find = |c| rs.iter().find(|r| r.fill == c || r.stroke.color == c);
+    assert_eq!(
+        find(Color32::from_rgb(1, 2, 3)).unwrap().corner_radius,
+        egui::CornerRadius::same(10),
+        "тело"
+    );
+    assert_eq!(
+        find(Color32::from_rgb(7, 8, 9)).unwrap().corner_radius,
+        egui::CornerRadius::same(10),
+        "обводка"
+    );
+    let title = find(Color32::from_rgb(4, 5, 6)).unwrap().corner_radius;
+    assert_eq!((title.nw, title.ne, title.sw, title.se), (10, 10, 0, 0));
+    // Тень — размытый прямоугольник с тем же радиусом.
+    let shadow = rs.iter().find(|r| r.blur_width > 0.0).expect("тень окна");
+    assert_eq!(shadow.corner_radius, egui::CornerRadius::same(10));
+}
+
+#[test]
+fn oversized_corner_radius_is_clamped_to_half_title_height() {
+    let theme = egui_window::WindowTheme {
+        body_bg: Some(Color32::from_rgb(1, 2, 3)),
+        corner_radius: 200,
+        ..Default::default()
+    };
+    let rs = corner_frame(&theme);
+    let body = rs.iter().find(|r| r.fill == Color32::from_rgb(1, 2, 3));
+    assert_eq!(
+        body.expect("тело окна").corner_radius,
+        egui::CornerRadius::same(13),
+        "потолок — половина высоты заголовка (26 / 2)"
+    );
+}
+
+#[test]
+fn body_frame_corner_radius_stays_independent() {
+    let theme = egui_window::WindowTheme {
+        corner_radius: 10,
+        ..Default::default()
+    };
+    assert_eq!(theme.body_frame_corner_radius, 4);
+}

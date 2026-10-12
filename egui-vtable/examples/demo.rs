@@ -50,7 +50,13 @@ impl TableRow for Row {
                 "Type" => out.push('τ'),
                 _ => out.push('•'),
             },
-            6 => out.push_str("Open"),
+            // Каждая третья подпись длиннее колонки: «…» внутри пилюли,
+            // полный текст — в подсказке.
+            6 => out.push_str(if self.id % 3 == 0 {
+                "Открыть в новой вкладке"
+            } else {
+                "Open"
+            }),
             7 | 8 => {
                 if self.ratio.is_nan() {
                     out.push('—');

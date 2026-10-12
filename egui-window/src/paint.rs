@@ -3,12 +3,12 @@
 use egui::epaint::PathShape;
 use egui::{Color32, CornerRadius, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
 
-use crate::{BTN_HOVER_SCALE, CLOSE_BASE, COLLAPSE_BASE, CORNER_R, MAXIMIZE_BASE};
+use crate::{BTN_HOVER_SCALE, CLOSE_BASE, COLLAPSE_BASE, MAXIMIZE_BASE};
 
 /// Мягкая тень окна — один размытый прямоугольник epaint (`blur_width`),
 /// а не стопка полупрозрачных слоёв.
-pub(crate) fn shadow(rect: Rect, shadow: egui::Shadow) -> egui::Shape {
-    egui::Shape::Rect(shadow.as_shape(rect, CornerRadius::same(CORNER_R)))
+pub(crate) fn shadow(rect: Rect, shadow: egui::Shadow, corner_radius: u8) -> egui::Shape {
+    egui::Shape::Rect(shadow.as_shape(rect, CornerRadius::same(corner_radius)))
 }
 
 fn glyph_size(base: f32, hover: bool) -> f32 {

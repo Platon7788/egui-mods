@@ -351,7 +351,9 @@ fn opq(c: egui::Color32) -> egui_theme::Rgba8 {
 /// разделитель и рамка — `hair`, текст — `ink`, стрелка сворачивания —
 /// `ink_dim` (hover — `ok`), «во весь экран» — `ink_dim` (hover — `accent`),
 /// кольцо фокуса — `selection_ink`, штриховка ресайза — `muted` (hover —
-/// `accent`). Крестик — `danger`, тень — по светлоте темы.
+/// `accent`). Крестик — `danger`, тень — по светлоте темы. Радиус окна
+/// (`corner_radius`) остаётся по умолчанию (`egui_window::CORNER_RADIUS`):
+/// `ThemePalette::corner` — радиус виджетов (2.0 у трёх паков) и сузил бы окна.
 #[must_use]
 pub fn window_theme(p: &ThemePalette) -> egui_window::WindowTheme {
     let mut t = egui_window::WindowTheme::DEFAULT;
@@ -972,6 +974,17 @@ mod tests {
             // Текст заголовка читается на своём фоне (WCAG AA).
             assert!(egui_theme::contrast_ratio(p.ink, p.well) >= 4.5);
             assert_eq!(t.close, p.danger.to_color32());
+        });
+    }
+
+    /// Радиус окна мост не трогает: `ThemePalette::corner` (2.0 у трёх
+    /// паков, 6.0 у Slate Rider) — радиус виджетов, а окно исторически
+    /// 6 points; привязка сузила бы окна трёх паков.
+    #[cfg(all(feature = "window", feature = "packs"))]
+    #[test]
+    fn window_bridge_keeps_default_corner_radius() {
+        each_palette(|p| {
+            assert_eq!(window_theme(p).corner_radius, egui_window::CORNER_RADIUS);
         });
     }
 
