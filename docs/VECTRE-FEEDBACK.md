@@ -1846,7 +1846,7 @@ messages: Some(Warn), lock_waits: true }`, свой `SourceInfo` («VectRE
   `inactive_bg` только для `TabFill::Surface`) или `TabTheme::compact()`
   в egui-tabs, который мост дополняет цветами палитры. Тогда у потребителя
   нет ручных поправок палитры.
-- ☐ 2. **egui-tabs · Ctrl+цифра без лишних модификаторов.** `handle_keys`
+- ☑ 2. **egui-tabs · Ctrl+цифра без лишних модификаторов.** `handle_keys`
   берёт `consume_key(Modifiers::COMMAND, NumN)`, а egui сравнивает
   модификаторы `matches_logically` — лишние Alt и Shift не мешают. Полоса с
   `keyboard_shortcuts = true` съедает Ctrl+Alt+цифра и Ctrl+Shift+цифра —
@@ -1858,18 +1858,37 @@ messages: Some(Warn), lock_waits: true }`, свой `SourceInfo` («VectRE
   `digit_shortcuts: bool`; и согласовать умолчания слотов закладок
   egui-listing / egui-hex с Ctrl+1…9 вкладок (сейчас конфликт «из коробки»
   в любом приложении с обоими виджетами).
-- ☐ 3. **egui-tabs · `show_with_context_menu` с владельцем клавиш.**
+- ☑ 3. **egui-tabs · `show_with_context_menu` с владельцем клавиш.**
   Встроенное меню зовёт `show(ui)`, у него нет `owns_shortcuts`. Из-за п. 2
   VectRE нужен `show_with_shortcut_owner`, поэтому меню собрано своим
   `egui::Popup` поверх `context_menu_requested()` (тот же код, что в крейте).
   Просьба: `show_with_context_menu_and_owner(ui, owns, add_contents)` или
   параметр владельца у `show_with_context_menu`.
-- ☐ 4. **egui-tabs · «закрыть остальные / справа» при `defer_close`** (R10
+- ☑ 4. **egui-tabs · «закрыть остальные / справа» при `defer_close`** (R10
   разведки A). `close_others` / `close_to_right` удаляют молча, мимо confirm
   потребителя и несохранённых вкладок. VectRE считает список сам по
   `visual_order()` и подтверждает его одним своим диалогом. Просьба: запросы
   без удаления — `others_closable(id) -> Vec<TabId>`,
   `to_right_closable(id) -> Vec<TabId>` (с учётом `is_closable` / pinned).
+
+**Ответ (12.10.2026, коммит `886a438` в `master` egui-custom-mods) — пп. 2–4;
+п. 1 — в волне тем.**
+
+2. Ctrl+1…9, Ctrl+W, Ctrl+T у ленты — только при **точных** модификаторах
+   (`egui_mods_core::input::consume_key_exact` / `consume_digit_exact`; цифры
+   совпадают и по физической клавише — AZERTY / QWERTZ). Ctrl+Alt+цифра,
+   Ctrl+Shift+цифра, Ctrl+Shift+W/T остаются в событиях.
+   `TabControlConfig::digit_shortcuts: bool` (умолчание `true`). **Умолчания
+   слотов согласованы:** egui-listing и egui-hex — переход `Alt+цифра`,
+   назначение `Ctrl+Alt+цифра` (у hex было Ctrl / Ctrl+Shift), сравнение
+   точное; текст того же нажатия (`Alt+1` → `"1"`) не попадает в правку hex.
+   Обход VectRE (`show_with_shortcut_owner(ui, !alt)` и свои слоты) можно
+   убрать — достаточно умолчаний.
+3. `TabControl::show_with_context_menu_and_owner(ui, owns_shortcuts,
+   add_contents)`; `show_with_context_menu` = он же с `true`.
+4. `others_closable(id) -> Vec<TabId>` / `to_right_closable(id) -> Vec<TabId>`
+   — ровно то, что удалят `close_others` / `close_to_right` (сами методы теперь
+   строятся на них).
 
 ## 2026-10-11 · egui-docking / egui-theme-kit / egui-listing · сплиттеры основных панелей VectRE (UI-2)
 

@@ -2,10 +2,10 @@
 - [x] 0.1 Аудит всех ☐ против кода; сделанное отмечено ☑ (`4e6dac0`)
 
 ## 1. egui-tabs (UI-1 №2–4) — конфликт клавиш «из коробки»
-- [ ] 1.1 Ctrl+цифра / Ctrl+W/T только при точных модификаторах + `digit_shortcuts`
-- [ ] 1.2 Согласовать умолчания слотов закладок egui-listing / egui-hex с Ctrl+1…9
-- [ ] 1.3 `show_with_context_menu` с владельцем клавиш
-- [ ] 1.4 `others_closable` / `to_right_closable` (запросы без удаления)
+- [x] 1.1 Ctrl+цифра / Ctrl+W/T только при точных модификаторах + `digit_shortcuts`
+- [x] 1.2 Согласовать умолчания слотов закладок egui-listing / egui-hex с Ctrl+1…9
+- [x] 1.3 `show_with_context_menu` с владельцем клавиш
+- [x] 1.4 `others_closable` / `to_right_closable` (запросы без удаления)
 
 ## 2. Темы (UI-1 №1, UI-6 №1–3)
 - [ ] 2.1 Тема вкладок для `compact()`: шов, `dot_dirty` читаемый на заливке + тест контраста
