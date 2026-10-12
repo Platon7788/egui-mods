@@ -35,11 +35,18 @@ pub(crate) fn copy_tsv<C: ?Sized, T: TreeNodeCtx<C>>(
     }
     let writer = egui_vtable::clipboard::BoundedTsv::new(cfg.copy_limits);
     let run = |writer: &mut egui_vtable::clipboard::BoundedTsv| -> Result<(), CopyRejection> {
+        // Дальше последнего выделенного узла вид не просматривается.
+        let wanted = state.selection_len();
+        let mut found = 0;
         for row in flat {
+            if found == wanted {
+                break;
+            }
             writer.scan_row()?;
             if !state.is_selected(row.node) {
                 continue;
             }
+            found += 1;
             let Some(node) = arena.get(row.node) else {
                 continue;
             };

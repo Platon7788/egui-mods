@@ -91,3 +91,44 @@ fn wheel_over_table_scrolls_the_table_and_leftover_at_the_edge_goes_to_the_paren
     assert!(state.scroll_row_debug() >= 85.0, "таблица упёрлась в конец");
     assert!(parent > 0.0, "у края таблицы колесо прокручивает родителя");
 }
+
+// ─── B1: Ctrl+C не просматривает вид после последней выделенной строки ─
+
+#[test]
+fn copy_of_one_selected_row_stops_scanning_after_it_in_a_sorted_table() {
+    use egui::Key;
+    use egui_test_rig::ModifierSync;
+    use egui_vtable::{CopyLimits, TableEvents};
+    let rig = Rig::new([500., 300.])
+        .sync_modifiers(ModifierSync::FromKeys)
+        .warmed_up();
+    let rows = rows(5_000);
+    let (cols, theme) = (cols(), TableTheme::default());
+    let cfg = TableConfig {
+        copy_limits: CopyLimits {
+            max_scan_rows: 100,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut state = TableState::new();
+    state.set_sort(Some((0, false)));
+    state.select(4_999); // при убывающей сортировке — первая в виде
+    let id = Id::new("b1");
+    let mut event = TableEvents::default();
+    let mut frame = |events: Vec<egui::Event>| {
+        rig.frame(events, |ui| {
+            event = virtual_table(ui, id, &rows, 0, &cols, &cfg, &theme, &mut state);
+        })
+    };
+    frame(vec![]);
+    rig.ctx().memory_mut(|m| m.request_focus(id));
+    let mods = Modifiers {
+        ctrl: true,
+        ..Default::default()
+    };
+    frame(vec![ev::key_event(Key::C, false, mods)]);
+    let out = frame(ev::key(Key::C, mods));
+    assert!(event.copy_rejected.is_none(), "{:?}", event.copy_rejected);
+    assert_eq!(out.copied_text().as_deref(), Some("row4999\n"));
+}

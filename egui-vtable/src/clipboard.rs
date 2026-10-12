@@ -50,9 +50,17 @@ pub(crate) fn copy_table_tsv<
                 }
             }
         } else {
+            // Дальше последней выделенной строки вид не просматривается:
+            // копия одной строки не упирается в `max_scan_rows` вида.
+            let wanted = state.selection_len();
+            let mut found = 0;
             for src in view.iter() {
+                if found == wanted {
+                    break;
+                }
                 writer.scan_row()?;
                 if state.is_selected(src) {
+                    found += 1;
                     emit(writer, src)?;
                 }
             }

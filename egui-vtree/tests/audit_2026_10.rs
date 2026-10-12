@@ -174,3 +174,45 @@ fn wheel_over_tree_scrolls_the_tree_and_leftover_at_the_edge_goes_to_the_parent(
 
 #[allow(dead_code)]
 fn _unused(_: Selection) {}
+
+// ─── B1: Ctrl+C не просматривает вид после последнего выделенного узла ─
+
+#[test]
+fn copy_of_one_selected_node_stops_scanning_after_it() {
+    use egui::Key;
+    use egui_test_rig::ModifierSync;
+    use egui_vtable::CopyLimits;
+    let rig = Rig::new([500., 300.])
+        .sync_modifiers(ModifierSync::FromKeys)
+        .warmed_up();
+    let mut arena = arena(5_000);
+    let (cols, theme) = (cols(), TableTheme::default());
+    let cfg = TreeConfig {
+        copy_limits: CopyLimits {
+            max_scan_rows: 100,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut state = TreeState::new();
+    let first = arena.roots()[2];
+    state.select(first);
+    let id = Id::new("b1-tree");
+    let mut rejected = None;
+    let mut frame = |events: Vec<egui::Event>| {
+        rig.frame(events, |ui| {
+            rejected =
+                virtual_tree(ui, id, &mut arena, &cols, &cfg, &theme, &mut state).copy_rejected;
+        })
+    };
+    frame(vec![]);
+    rig.ctx().memory_mut(|m| m.request_focus(id));
+    let mods = Modifiers {
+        ctrl: true,
+        ..Default::default()
+    };
+    frame(vec![ev::key_event(Key::C, false, mods)]);
+    let out = frame(ev::key(Key::C, mods));
+    assert!(rejected.is_none(), "{rejected:?}");
+    assert_eq!(out.copied_text().as_deref(), Some("node_2\n"));
+}
