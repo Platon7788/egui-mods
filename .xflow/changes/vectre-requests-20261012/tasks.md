@@ -18,13 +18,13 @@
 - [x] 3.3 `fit_restored(true)`
 
 ## 4. egui-vtable / egui-vtree / egui-mods-core (UI-4, UI-6 №5, STR-UI №2, H5)
-- [ ] 4.1 `BoundedTsv::finish_partial`, `CopyOverflow`, событие `copy_truncated`
-- [ ] 4.2 Набор колонок копии (STR-UI 2 = UI-4 2)
-- [ ] 4.3 `take_copy_request_with` → модификаторы
-- [ ] 4.4 `filter_bar` со счётом «N из M»
-- [ ] 4.5 `TreeState::matched_len`
-- [ ] 4.6 `export_order` / `filtered_preorder` / позиция узла
-- [ ] 4.7 H5: `paint_drag_label` публичный; сброс над шапкой (`NoDrop`/`drop_hovering`)
+- [x] 4.1 `BoundedTsv::finish_partial`, `CopyOverflow`, событие `copy_truncated`
+- [x] 4.2 Набор колонок копии (STR-UI 2 = UI-4 2)
+- [x] 4.3 `take_copy_request_with` → модификаторы
+- [x] 4.4 `filter_bar` со счётом «N из M»
+- [x] 4.5 `TreeState::matched_len`
+- [x] 4.6 `export_order` / `filtered_preorder` / позиция узла
+- [x] 4.7 H5: `paint_drag_label` публичный; сброс над шапкой (`NoDrop`/`drop_hovering`)
 
 ## 5. egui-hex / egui-graph (UI-3 №1–4, H7 №4–6)
 - [ ] 5.1 hex: публичное копирование форматом

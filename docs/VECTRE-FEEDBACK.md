@@ -1648,14 +1648,14 @@ growth under memory accounting»):
 подпись у указателя — `TreeNodeCtx::drag_label` / `TableRowCtx::drag_label`
 (своя подпись с `FontId(12)` и цветами токенов убрана). Осталось два места:
 
-- ☐ 1. **`dnd::paint_drag_label` — `#[doc(hidden)]`.** Когда указатель вне
+- ☑ 1. **`dnd::paint_drag_label` — `#[doc(hidden)]`.** Когда указатель вне
   обоих виджетов, хаб рисует короткое «N — сюда нельзя» сам — тем же видом,
   что подпись виджета, и зовёт для этого `egui_vtable::dnd::paint_drag_label`
   (со шрифтом/цветами `TableTheme`). Скрытое API может уйти без предупреждения.
   Просьба: сделать его публичным (или дать `TableTheme::paint_drag_label(ctx,
   id, pointer, text, allowed)`), чтобы подсказка хоста вне виджетов выглядела
   как подпись виджета без копии кода.
-- ☐ 2. **Над полосой заголовка колонок подписи нет и цель не решается.**
+- ☑ 2. **Над полосой заголовка колонок подписи нет и цель не решается.**
   `probe_drop` работает только в теле; над шапкой виджет не рисует ни
   подписи, ни `NoDrop`, а хост не знает, где кончается шапка (в событиях нет
   ни прямоугольника тела, ни флага «payload над телом, сброс запрещён»).
@@ -1665,6 +1665,7 @@ growth under memory accounting»):
   `row: None, allowed: false` и `NoDrop`), либо отдать в
   `TreeEvents`/`TableEvents` `drop_hovering: bool` (payload над телом, сброс
   разрешён или нет) / `body_rect`.
+  *Ответ:* пп. 1–2 — см. ответ к UI-4 (`deca040`).
 
 ## 2026-09-29 · egui-listing · выделение по адресам (стадия MG VectRE)
 
@@ -1714,13 +1715,14 @@ VectRE вынес строки образца в окно `egui-window` со в�
   `apply_xrefs_reply` / `set_xrefs_ready` — `XrefPopup` руками собирать не
   нужно; но заголовок даёт хост, секция «из строки» по токенам не
   заполняется. Открыто в этой части.
-- ☐ 2. **egui-vtable: копирование своим форматом.** Ctrl+C окна строк —
+- ☑ 2. **egui-vtable: копирование своим форматом.** Ctrl+C окна строк —
   «адрес<TAB>текст» (без секции, вида, длины), а `copy_to_clipboard`
   копирует все видимые колонки. VectRE выключает его и ловит Ctrl+C сам
   (фокус — `memory.has_focus(id)` таблицы, `Event::Copy` или `Ctrl+C`).
   Просьба: `TableConfig::copy_columns: Option<&'static [usize]>` (какие
   колонки идут в TSV) или событие `TableEvents::copy_requested`, чтобы
   хост отдал свой текст, а выбор клавиш и фокуса остался у виджета.
+  *Ответ:* `CopyColumns::Set` — см. ответ к UI-4 (`deca040`).
 
 ## 2026-10-02 · egui-listing / egui-hex · панель C и hex-панель VectRE (RV-H H7)
 
@@ -1982,7 +1984,7 @@ VectRE перевёл «Конфликты», «Сессии» и окно «О�
 «Диагностик» — на `CopyLimits` + `clipboard::BoundedTsv`. Что пришлось
 сделать у себя:
 
-- ☐ 1. **egui-vtable · копия «сколько влезло» (средний).** Владелец VectRE
+- ☑ 1. **egui-vtable · копия «сколько влезло» (средний).** Владелец VectRE
   решил: при превышении предела в буфер идёт начало и уведомление
   «скопировано N из M». `BoundedTsv` отдаёт только всё или отказ, поэтому
   VectRE собирает текст дважды (`vect-ui/src/vtable/copy.rs`: первый
@@ -1991,27 +1993,70 @@ VectRE перевёл «Конфликты», «Сессии» и окно «О�
   (начало до первого превышения, по границе строки) и такой же режим у
   `TableConfig` (`CopyOverflow::Refuse | Truncate`) с событием
   `copy_truncated { copied, total, reason }`.
-- ☐ 2. **egui-vtable · набор колонок копии (средний, = RB-2).** «Адрес ⇥
+- ☑ 2. **egui-vtable · набор колонок копии (средний, = RB-2).** «Адрес ⇥
   текст» в «Строках» и «только текст» по Ctrl+C — своё копирование. Просьба:
   `CopyColumns::Set(Vec<usize>)` (колонки в заданном порядке) и копирование
   `cell`, а не показа, — тогда хватило бы крейта.
   *Частично (12.10):* копирование уже идёт через `cell`, а не показ
   (`clipboard.rs`); набора колонок `CopyColumns::Set` нет — открыто.
-- ☐ 3. **egui-mods-core · модификаторы команды копирования (низкий).**
+- ☑ 3. **egui-mods-core · модификаторы команды копирования (низкий).**
   `input::take_copy_request` сводит Ctrl+C и Ctrl+Shift+C в один `true`;
   VectRE читает `modifiers.shift` до вызова. Просьба:
   `take_copy_request_with(&Ui) -> Option<Modifiers>` (или флаг `shift`),
   чтобы различать «копировать» и «копировать иначе» без второго разбора.
-- ☐ 4. **egui-vtable · поле фильтра со счётом (низкий).** Ни у таблицы, ни у
+- ☑ 4. **egui-vtable · поле фильтра со счётом (низкий).** Ни у таблицы, ни у
   дерева нет поля фильтра; VectRE держит своё (`vtable/filter.rs`:
   `TextEdit`, лупа, «N из M» внутри поля, когда фильтр задан или строки
   скрыты). Просьба: `filter_bar(ui, &mut String, FilterBarOptions { hint,
   shown, total })` в крейте — одно поле для всех потребителей.
-- ☐ 5. **egui-vtree · счёт фильтра (низкий).** `TreeState::filtered_len`
+- ☑ 5. **egui-vtree · счёт фильтра (низкий).** `TreeState::filtered_len`
   без фильтра — число видимых строк (раскрытых узлов), с фильтром —
   совпавшие с предками. Для «N из M» нужен счёт совпавших узлов независимо
   от раскрытия. Просьба: `TreeState::matched_len(&arena, &cols)` (или
   уточнить в доке, что `filtered_len` — строки вида, а не совпадения).
+
+**Ответ (12.10.2026, коммит `deca040` в `master` egui-custom-mods) — UI-4
+№1–5, STR-UI №2, H5 №1–2, UI-6 №5. Миграция — `egui-vtable/docs/MIGRATION.md`
+(новое поле `copy_overflow` в `TableConfig`/`TreeConfig`, вариант
+`CopyColumns::Set`).**
+
+- №1: `TableConfig::copy_overflow` / `TreeConfig::copy_overflow:
+  CopyOverflow::{Refuse (умолч.), Truncate}`. `Truncate` копирует начало по
+  границе строки и шлёт `TableEvents::copy_truncated` /
+  `TreeEvents::copy_truncated: Option<CopyTruncated { copied, total:
+  Option<usize>, reason }>` (`total = None`, если упёрлись в предел просмотра
+  строк — без полного пересчёта). Для своего копирования —
+  `BoundedTsv::finish_partial() -> (String, usize, Option<CopyRejection>)`.
+  Двойную сборку в `vtable/copy.rs` можно убрать.
+- №2 (= STR-UI №2): `CopyColumns::Set(&'static [usize])` — колонки в заданном
+  порядке (скрытые тоже), текст `cell`; индексы вне `cols` — пустая ячейка.
+  «Адрес ⇥ текст» = `Set(&[ADDR, TEXT])`, свой Ctrl+C не нужен.
+- №3: `egui_mods_core::input::take_copy_request_with(ui) -> Option<Modifiers>`.
+  egui-winit присылает Ctrl+Shift+C как голый `Event::Copy`, поэтому
+  модификаторы берутся из удерживаемых клавиш — Shift виден и в нативном
+  приложении.
+- №4: `filter_bar(ui, &mut String, FilterBarOptions { hint, shown, total,
+  labels, .. }) -> Response` в egui-mods-core, реэкспорт из egui-vtable и
+  egui-vtree: лупа, «N из M» в поле, крестик, Esc очищает; подписи
+  `FilterBarLabels::RU` / `EN` / свои.
+- №5: `TreeState::matched_len(&arena)` — число совпавших узлов независимо от
+  раскрытия (без фильтра — `arena.len()`); док `filtered_len` уточнён
+  (строки вида).
+- UI-6 №5: `TableState::export_order(..) -> ExportView { order, columns,
+  stamp }` и `ExportView::is_stale(&state, &source, rows_version, &cols)` —
+  отметка учитывает версию, окно FIFO (сдвиг кольца), маску, сортировку,
+  `invalidate_view`. Дерево: `TreeState::filtered_preorder(_with)(&arena, ..)`
+  (все узлы под фильтром, включая детей свёрнутых, в порядке показа) и
+  `filtered_preorder_items` (`PreorderItem { node, depth, index }` +
+  `item.apply(&mut path)` — путь «корень/ребёнок» за O(1) на узел);
+  `TreeArena::path(id)` / `node_at_path(&path)` — для одиночных запросов.
+- H5 №1: `TableTheme::paint_drag_label(ctx, id, pointer, text, allowed)` и
+  публичный документированный `egui_vtable::dnd::paint_drag_label`.
+- H5 №2: при `accept_drops` шапка колонок — зона «нельзя»: `drag_label` с
+  `row: None, allowed: false`, курсор `NoDrop`. В
+  `TableEvents`/`TreeEvents` — `drop_hovering: Option<bool>` (payload над
+  телом или шапкой; `Some(разрешено)`) и `body_rect: Option<Rect>`.
+  `drop_over` / `dropped` прежние.
 
 ## 2026-10-11 · UI-5 (VectRE): окно «Кучи», «где этот адрес» из листинга
 
@@ -2076,7 +2121,7 @@ WCAG. Что пришлось сделать у себя:
   3:1).
   *Сделано (11.10, `d622afb`):* `widgets::splitter_colors` поднимает `hair`
   в покое до 3:1 по `ground` / `surface` / `well`; док берёт то же правило.
-- ☐ 5. **egui-vtable · экспорт порядка показа (средний).** Экспорт VectRE
+- ☑ 5. **egui-vtable · экспорт порядка показа (средний).** Экспорт VectRE
   берёт `TableState::view()` (копия индексов) и пишет ячейки `cell` сам,
   кадрами с бюджетом времени, с колонками `!is_column_hidden`. Для дерева
   (`egui-vtree`) порядка «все узлы под фильтром, включая свёрнутых
