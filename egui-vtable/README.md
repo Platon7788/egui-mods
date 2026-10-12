@@ -421,9 +421,13 @@ multi-selection); `egui-vtree/examples/demo.rs` shows tree ↔ table.
   order is `0..n` stored as a single number — growth/shrink is O(1), no
   array at all.
 - **Streaming with a filter** (no sort): appended rows are filtered
-  incrementally (O(Δ)); truncation cuts the tail without a pass. The same holds
+  incrementally (O(Δ) `get` calls on `Vec`, slices and `RingBuffer`); truncation
+  cuts the tail without a pass. The same holds
   for a row mask, including a mask that grows by extension; checking that
   the old mask is a prefix can still scan its existing entries.
+- **Streaming under a sort**: appended rows are sorted separately and merged
+  into the ordered index (O(Δ log n) compares, no full re-sort); a certified
+  `FifoWindow` also drops evicted rows with one pass and no compares.
 - The cursor's display position is looked up only on navigation keys and
   cached; Ctrl+A on the identity view is a single interval.
 - Truncated text uses one shared elided layout job with egui's native

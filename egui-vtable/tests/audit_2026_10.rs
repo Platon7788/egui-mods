@@ -318,8 +318,7 @@ fn menu_refuses_to_hide_the_last_visible_column() {
     let beta = out
         .text_hits()
         .into_iter()
-        .filter(|t| t.text == "beta")
-        .last()
+        .rfind(|t| t.text == "beta")
         .expect("пункт меню beta");
     // Клик по пункту единственной видимой колонки ничего не скрывает.
     let at = beta.pos + Vec2::new(4.0, 4.0);

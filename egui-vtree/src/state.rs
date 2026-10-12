@@ -886,7 +886,7 @@ impl TreeState {
         self.flat.key = Some(FlatKey {
             arena: arena.instance_id(),
             version: arena.version(),
-            data_version: data_version,
+            data_version,
             filter: self.filter.to_string(),
             mask: self.node_mask.clone(),
             sort: self.sort,
@@ -1160,7 +1160,7 @@ mod audit_tests {
             self.0.cmp(&other.0)
         }
         fn matches(&self, _needle: &str) -> bool {
-            self.0 % 2 == 0
+            self.0.is_multiple_of(2)
         }
     }
 

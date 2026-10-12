@@ -1200,3 +1200,65 @@ mod tests {
         assert!(vals[..first_nan].windows(2).all(|w| w[0] <= w[1]));
     }
 }
+
+#[cfg(test)]
+mod perf_harness {
+    use super::*;
+    use crate::api::TableRow;
+    use std::time::Instant;
+
+    struct W(u64);
+    impl TableRow for W {
+        fn cell(&self, _c: usize, _o: &mut String) {}
+        fn compare(&self, o: &Self, _c: usize) -> std::cmp::Ordering {
+            self.0.cmp(&o.0)
+        }
+        fn matches(&self, _s: &str) -> bool {
+            self.0.is_multiple_of(2)
+        }
+    }
+
+    /// `cargo test -p egui-vtable --release --lib perf_harness -- --ignored --nocapture`
+    #[test]
+    #[ignore = "замер, запускать вручную в release"]
+    fn append_cost_at_one_million_rows() {
+        const N: u64 = 1_000_000;
+        const DELTA: u64 = 100;
+        let weight = |i: u64| i.wrapping_mul(2_654_435_761) % 1_000_003;
+        let mut rows: Vec<W> = (0..N).map(|i| W(weight(i))).collect();
+
+        // Сортировка: Δ=100 в миллион — слияние против полной пересборки.
+        let mut c = IndexCache::default();
+        c.ensure(&rows, &(), 0, "", Some((0, true)), false, None);
+        let t = Instant::now();
+        for step in 0..20 {
+            let base = N + step * DELTA;
+            rows.extend((base..base + DELTA).map(|i| W(weight(i))));
+            c.ensure(&rows, &(), 0, "", Some((0, true)), false, None);
+        }
+        let merge = t.elapsed() / 20;
+        let t = Instant::now();
+        for _ in 0..3 {
+            c.invalidate();
+            c.ensure(&rows, &(), 0, "", Some((0, true)), false, None);
+        }
+        let full = t.elapsed() / 3;
+        eprintln!("sorted append Δ={DELTA}: merge {merge:?} vs full re-sort {full:?}");
+
+        // Фильтр: хвост по `get` против `iter().skip(old)`.
+        let mut c = IndexCache::default();
+        c.ensure(&rows, &(), 0, "x", None, false, None);
+        let old = rows.len();
+        rows.extend((0..DELTA).map(W));
+        let t = Instant::now();
+        c.ensure(&rows, &(), 0, "x", None, false, None);
+        let tail = t.elapsed();
+        let t = Instant::now();
+        let mut kept = 0usize;
+        for (k, r) in crate::TableSource::iter(&rows).enumerate().skip(old) {
+            kept += usize::from(TableRow::matches(r, "x") && k > 0);
+        }
+        let skip = t.elapsed();
+        eprintln!("filtered append Δ={DELTA}: get-tail {tail:?} vs iter().skip {skip:?} ({kept})");
+    }
+}

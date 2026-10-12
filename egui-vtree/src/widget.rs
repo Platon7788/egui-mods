@@ -6,7 +6,9 @@
 //! [`CellKind`], инлайн-редактор, сетка, скроллбар. Разница — иерархия:
 //! первая видимая колонка держит отступ по глубине и треугольник
 //! expand/collapse. Кэш `state.flat` пересобирается только при смене
-//! ключа `(экземпляр арены, версия, фильтр, сортировка)`. Перетаскивание
+//! ключа `(экземпляр арены, версия структуры/раскрытия, фильтр, маска,
+//! сортировка)`; версия данных входит в ключ только при активных фильтре или
+//! внутренней сортировке. Перетаскивание
 //! узлов (источник и цель) — общий код `egui_vtable::dnd`.
 
 use crate::arena::{NodeId, TreeArena, TreeNode, TreeNodeCtx};
@@ -526,9 +528,9 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
                 id,
                 &painter,
                 header_rect,
-                &vis_cols,
-                &widths,
-                &col_xs,
+                vis_cols,
+                widths,
+                col_xs,
                 cols,
                 cfg.resizable,
                 cfg.columns_menu_title,
@@ -587,8 +589,8 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
                 flat,
                 arena,
                 ctx,
-                &vis_cols,
-                &col_xs,
+                vis_cols,
+                col_xs,
                 cols,
                 cfg,
                 theme,
@@ -653,7 +655,7 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
     paint::draw_grid_rounded(
         &painter,
         body_rect,
-        &col_xs,
+        col_xs,
         &cfg.borders,
         theme.hair,
         row_h,
@@ -707,7 +709,7 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
             ui,
             arena,
             ctx,
-            &vis_cols,
+            vis_cols,
             cols,
             cfg,
             state,
@@ -739,7 +741,7 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
             && !state.selection.is_empty()
             && egui_mods_core::input::take_copy_request(ui)
         {
-            match crate::copy::copy_tsv(ui, arena, ctx, flat, &vis_cols, cols.len(), state, cfg) {
+            match crate::copy::copy_tsv(ui, arena, ctx, flat, vis_cols, cols.len(), state, cfg) {
                 Ok(truncated) => events.copy_truncated = truncated,
                 Err(error) => events.copy_rejected = Some(error),
             }

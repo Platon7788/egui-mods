@@ -52,7 +52,7 @@ impl TableRow for Row {
             },
             // Каждая третья подпись длиннее колонки: «…» внутри пилюли,
             // полный текст — в подсказке.
-            6 => out.push_str(if self.id % 3 == 0 {
+            6 => out.push_str(if self.id.is_multiple_of(3) {
                 "Открыть в новой вкладке"
             } else {
                 "Open"
