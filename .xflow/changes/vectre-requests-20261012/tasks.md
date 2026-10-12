@@ -8,9 +8,9 @@
 - [x] 1.4 `others_closable` / `to_right_closable` (запросы без удаления)
 
 ## 2. Темы (UI-1 №1, UI-6 №1–3)
-- [ ] 2.1 Тема вкладок для `compact()`: шов, `dot_dirty` читаемый на заливке + тест контраста
-- [ ] 2.2 `ActiveTheme::with_overrides`
-- [ ] 2.3 Палитра: `categorical[8]`, `special`, `level_tint(level)` + проверка контраста во всех паках
+- [x] 2.1 Тема вкладок для `compact()`: шов, `dot_dirty` читаемый на заливке + тест контраста
+- [x] 2.2 `ActiveTheme::with_overrides`
+- [x] 2.3 Палитра: `categorical[8]`, `special`, `level_tint(level)` + проверка контраста во всех паках
 
 ## 3. egui-window (UI-7 №1–3)
 - [x] 3.1 `WindowResponse::layout_changed`

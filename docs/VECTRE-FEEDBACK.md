@@ -1836,7 +1836,7 @@ messages: Some(Warn), lock_waits: true }`, свой `SourceInfo` («VectRE
 `egui_theme_kit::widgets::tab_theme`; окна — `egui-window` с `constrain_to`,
 `snap`, `close_on_escape`, `labels`, `forget`, `default_pos_centered`.
 
-- ☐ 1. **egui-theme-kit · пара темы к `compact()`.** `widgets::tab_theme`
+- ☑ 1. **egui-theme-kit · пара темы к `compact()`.** `widgets::tab_theme`
   строит одну тему для всех пресетов и ставит `seam = hair` (деталь вида
   «IDE + шов»). На цветной заливке `compact()` шов в сравнении пресетов самого
   крейта выключен (`egui-tabs/examples/styles.rs`: compact —
@@ -1872,7 +1872,7 @@ messages: Some(Warn), lock_waits: true }`, свой `SourceInfo` («VectRE
   `to_right_closable(id) -> Vec<TabId>` (с учётом `is_closable` / pinned).
 
 **Ответ (12.10.2026, коммит `886a438` в `master` egui-custom-mods) — пп. 2–4;
-п. 1 — в волне тем.**
+п. 1 — `45fed27`, см. ответ к UI-6.**
 
 2. Ctrl+1…9, Ctrl+W, Ctrl+T у ленты — только при **точных** модификаторах
    (`egui_mods_core::input::consume_key_exact` / `consume_digit_exact`; цифры
@@ -2043,7 +2043,7 @@ VectRE собрал тему в один объект: `WidgetThemes::from_palet
 модуле (`vect-theme/src/semantic.rs`), выводя их из палитры с порогами
 WCAG. Что пришлось сделать у себя:
 
-- ☐ 1. **egui-theme / egui-theme-kit · смысловые токены потребителя
+- ☑ 1. **egui-theme / egui-theme-kit · смысловые токены потребителя
   (средний).** У `ThemePalette` только хром и четыре статуса; категориальных
   цветов (8 различимых тонов — агенты, метки), «особой» роли (magenta
   «упаковано» у IDA/x64dbg), подложек уровней журнала нет, и добавить свои
@@ -2053,14 +2053,14 @@ WCAG. Что пришлось сделать у себя:
   ядре — `ThemePalette::level_tint(level) -> (bg, fg)` для журналов
   (trace/debug/info/warn/error, подложка из статуса + чернила AA на ней).
   Тогда `semantic.rs` VectRE станет тонким.
-- ☐ 2. **egui-theme-kit · правки потребителя в `ActiveTheme` (средний).**
+- ☑ 2. **egui-theme-kit · правки потребителя в `ActiveTheme` (средний).**
   `ActiveTheme::widgets()` отдаёт `&WidgetThemes`, пересобранные из
   палитры: свои поправки (шапка таблицы на `well`, шрифт 12, `seam`,
   `dot_dirty`) можно наложить только снаружи, на каждой смене пака. VectRE
   поэтому держит свой объект (вердикт D1b) и не берёт `ActiveTheme`.
   Просьба: `ActiveTheme::with_overrides(fn(&ThemePalette, &mut
   WidgetThemes))` — правки применяются при каждом `switch`.
-- ☐ 3. **egui-theme-kit · `tab_theme` + `compact()`: точка «не сохранено»
+- ☑ 3. **egui-theme-kit · `tab_theme` + `compact()`: точка «не сохранено»
   (средний, дополняет UI-1 №1).** Мост ставит `dot_dirty = accent`, а
   `compact()` заливает вкладку тем же акцентом (неактивную — приглушённым):
   точка 1,0:1 на активной и 1,9:1 на неактивной (чек-лист владельца VectRE
@@ -2094,6 +2094,33 @@ WCAG. Что пришлось сделать у себя:
   всё в файл…» в тосте «скопировано N из M» — тот же обход VectRE (рамка
   тоста ловит нажатие по месту указателя). Если появится компонент тостов —
   с действиями.
+
+**Ответ (12.10.2026, коммит `45fed27` в `master` egui-custom-mods) — пп. 1–3 и
+UI-1 №1. Поля в `ThemePalette` / `ThemePack` / `WidgetThemes` не добавлялись —
+литерал `vect-theme/src/tokens.rs` компилируется.**
+
+- UI-1 №1 + UI-6 №3: `egui_theme_kit::widgets::tab_theme_for(p,
+  &TabControlConfig) -> TabTheme`. На цветной заливке (`compact()`,
+  `classic()`) шов прозрачный, `dot_dirty` — `cta_ink`, поднятый до ≥ 3:1 на
+  активной, неактивной и hover-заливке; на `Surface` — акцент, поднятый до
+  ≥ 3:1. Заливку считает `egui_tabs::TabTheme::colored_fill(base, active,
+  hover_t)` — та же формула, что рисует лента (тест по всем пакам и
+  пресетам). `tab_theme(p)` не изменён. Учтите: `dock_theme` / `prof_theme`
+  несут свою копию вкладок — для `compact()` переопределите `w.tabs`,
+  `w.dock.tabs`, `w.prof.tabs` (пример в README kit).
+- №2: `ActiveTheme::with_overrides(impl Fn(&ThemePalette, &mut WidgetThemes)
+  + Send + Sync + 'static)`, `set_overrides(&mut self, f)`,
+  `refresh_widgets()` — правки после каждой пересборки (`switch*`,
+  `toggle_dark_light`, `picker`); после `restore` — снова
+  `.with_overrides(f)`.
+- №1: `egui_theme::SemanticTokens { categorical: [Rgba8; 8], special: Rgba8 }`
+  — у каждого пака `SEMANTIC` (каждый тон ≥ 3:1 на `ground` / `surface` /
+  `well`, попарно ΔE ≥ 18, мин. ≈ 20,7); канонический доступ —
+  `egui_theme_kit::semantic_of(&pack)` / `ActiveTheme::semantic()`; для
+  чужой палитры — `ThemePalette::derived_semantic()` / `categorical()` /
+  `special()`. Журналы: `ThemePalette::level_tint(LogLevel) -> (bg, fg)`
+  (trace/debug/info/warn/error; чернила ≥ 4,5:1 на подложке; `LogLevel`
+  `#[non_exhaustive]`).
 
 ## 2026-10-12 · UI-7 = UIA-2 (VectRE): геометрия окон между запусками
 
