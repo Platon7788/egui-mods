@@ -28,7 +28,10 @@ baseline; undo back to that text clears the modified flag.
   across lines. Invalid, overlapping, overflowing or non-UTF-8-boundary token
   ranges are skipped and counted in `EditorOutput::invalid_tokens`.
 - Syntax results are cached until text, language, colors or font changes.
-  Mutable custom highlighters must call `invalidate_highlighting()`.
+  An edit retokenizes only the window of changed lines (plus the tail until
+  the carried line state converges), so the per-edit highlight cost follows the
+  number of changed lines, not the document size. Mutable custom highlighters
+  must call `invalidate_highlighting()`.
 - Logical line numbers remain aligned with wrapped visual rows. The gutter
   stays fixed during horizontal scrolling; only visible gutter rows are drawn.
 - Error, warning and breakpoint markers with tooltips. Breakpoint clicks are
@@ -87,9 +90,18 @@ baseline; undo back to that text clears the modified flag.
   `set_text` and shrinking edits of an over-limit document are not limited.
 - Optional `reserve_marker_gutter`: keeps the 24 px marker gutter without line
   numbers or markers, so the first marker does not shift the text.
-- Configurable `EditorTheme`, rounded frame, font size, wrapping and height.
+- Configurable `EditorTheme`, rounded frame, font size, wrapping and fixed height.
   `egui-theme-kit` feature `code-editor` provides `widgets::code_editor_theme`
-  and `WidgetThemes::code_editor`. English/Russian search labels and custom labels.
+  and `WidgetThemes::code_editor`. English/Russian search labels and custom
+  labels: `EditorLabels` fields are `Cow<'static, str>` (runtime localization)
+  and include the case-toggle label `case` ("Aa").
+- `EditorConfig::max_height` is the **fixed** editor height (default 480 px,
+  also for a one-line document), clamped to the height the parent offers minus
+  the 14 px frame. It is not an upper bound the editor shrinks below.
+- `Token` and `TokenKind` are re-exported at the crate root; `EditError`,
+  `MarkerKind` and `KeyboardLayoutStatus` are `#[non_exhaustive]` (external
+  `match` needs a wildcard arm). `CodeEditor` and `EditorOutput` implement
+  `Debug` (the editor never prints the document text).
 
 Markers use zero-based line numbers, not persistent text anchors. The host
 must update them after edits. Cursor columns count Unicode scalars, not bytes
@@ -106,13 +118,23 @@ This is not a virtualized large-file editor: the entire document has layout
 geometry and TextEdit uses full-string undo snapshots. Unchanged frames reuse
 the completed layout; a small egui font-cache probe detects when font/atlas
 changes require new geometry. Edits reuse unchanged lines' tokens and layouts,
-including shifted suffixes after line insertion/deletion. Scanning the document
-and assembling the combined layout after edits still take linear work. Initial
+including shifted suffixes after line insertion/deletion; only the window of
+changed lines is retokenized and re-laid out. What stays linear per edit:
+comparing the new text with the cached one (a memcmp of the document),
+assembling the combined `Galley` (`Galley::concat`, one `Arc` clone per row),
+the line index rebuild, and egui's own `TextEdit` work (it copies the text for
+its undo feed and keeps up to 100 full-text undo snapshots; a programmatic
+edit also clones that history because egui exposes it only by value). Initial
 layout of a large document remains expensive. A saved baseline is also retained
 for exact dirty-state tracking. The search result cap is not a total RAM or
 frame-time limit. Use `egui-listing` for large read-only views and measure real
-editing workloads. See the paired pilot and its limits in
-[docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md).
+editing workloads. A release harness for a ~1 MB / 24,000-line document
+(`cargo test -p code-editor --release --test performance -- --ignored
+--nocapture megabyte`) measured, before -> after the 2026-10-12 core audit:
+cold first frame 1659 -> 731 ms, idle frame 2.06 -> 1.07 ms, keystroke frame
+46.2 -> 7.4 ms, programmatic edit plus frame 77.9 -> 10.0 ms, `selected_text()`
++ `cursor()` 3.1 ms -> under 1 us per call (same host, same document). See the
+paired pilot and its limits in [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md).
 
 Folding, multicursor, LSP, regex search, annotation strips, automatic bracket
 closing and bracket matching are not
