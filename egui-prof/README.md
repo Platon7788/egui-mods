@@ -12,7 +12,25 @@ external captures. Use a new ID when switching files/processes, not for each
 live snapshot. Files and external captures default to read-only receiving;
 `SourceCapabilities` can restrict actions further. Source changes clear old
 selections/results and the comparison baseline; reopen the baseline explicitly.
-`AnalysisContext` describes the request; accepted-result metadata is separate.
+`panel.show_guided_with(ui, |ui| …)` draws app-owned controls in the source
+card row (next to Pause). `SourceCapabilities::memory_accounting = true` adds
+an "Enable memory accounting" button to the Memory question when the capture
+has no memory events (`ProfEvents::memory_accounting_requested`; the app
+toggles accounting). The panel shows the outcome of the last `save_to` /
+`export_chrome_trace` / `load_baseline` in the card (muted on success,
+accented on error, dismissible; `ProfEvents::io` is still delivered), and
+`ProfPanel::with_source_label` names a live source.
+`ProfPanel::with_ide_command(Some("code -g {file}:{line}:{column}".into()))`
+(opt-in) makes "Open in IDE" launch the editor itself: no shell, placeholders
+substituted in one left-to-right pass, existing absolute local files only;
+path check and spawn run on a background thread (`IdeLauncher`) that also
+`wait()`s the child, and the result arrives via a repaint the thread requests
+(errors go to the source card, strings in `ProfStrings`). On Windows a bare
+program name (`code`) that is not found is retried as `<name>.cmd` (VS Code
+ships `code.cmd`) and no console window is created.
+`SourceCapabilities` is `#[non_exhaustive]`: start from `SourceInfo::new` and
+assign fields. `AnalysisContext`
+describes the request; accepted-result metadata is separate.
 
 See [implementation and validation](docs/IMPLEMENTATION-C-2026-10-08.md) for
 isolation, migration, resource limits and verification status.
@@ -777,7 +795,11 @@ let panel = ProfPanel::new(id).with_symbols(symbols);     // or the panel
   `ProfEvents::source_jump: Option<SourceJump { file, line, column }>` —
   only for a file found on disk: `file` is the canonical path of a regular
   file (local; a network path only with `set_allow_remote_sources`); the
-  path as recorded in the symbols never leaves the panel. `prof-viewer`
+  path as recorded in the symbols never leaves the panel. Opt-in
+  `ProfPanel::with_ide_command(Some("code -g {file}:{line}:{column}"))` makes
+  the panel spawn the command itself (split into argv, no shell, not
+  awaited; a failure is shown in the source card) and consume the event.
+  `prof-viewer`
   runs a configurable command (`code -g {file}:{line}:{column}`) or the
   system association for source extensions only.
 - Network: only with the crate feature `symbol-server` **and** a

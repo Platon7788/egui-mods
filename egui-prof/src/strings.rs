@@ -148,6 +148,29 @@ prof_strings! {
     workspace_save: "Сохранить…", "Save…";
     workspace_export: "Экспорт…", "Export…";
     workspace_baseline: "Открыть базу…", "Open baseline…";
+    /// Кнопка в «Фактах» вопроса «Память» без событий памяти
+    /// ([`crate::ProfEvents::memory_accounting_requested`]).
+    workspace_enable_memory: "Включить учёт памяти", "Enable memory accounting";
+    /// Итог фоновой операции: сохранено.
+    workspace_io_saved: "Сохранено", "Saved";
+    /// Итог фоновой операции: экспортировано.
+    workspace_io_exported: "Экспортировано", "Exported";
+    /// Итог фоновой операции: база сравнения загружена.
+    workspace_io_loaded: "База загружена", "Baseline loaded";
+    /// Итог фоновой операции или запуска IDE: ошибка.
+    workspace_io_failed: "Ошибка", "Error";
+    /// Запуск IDE: команда не задана (пустой шаблон).
+    ide_empty: "команда IDE пуста", "IDE command is empty";
+    /// Запуск IDE: путь похож на опцию (начинается с `-`).
+    ide_path_option: "путь похож на опцию", "path looks like an option";
+    /// Запуск IDE: сетевой путь или устройство.
+    ide_path_network: "сетевой путь или устройство", "network path or device";
+    /// Запуск IDE: путь не абсолютный.
+    ide_path_relative: "путь не абсолютный", "path is not absolute";
+    /// Запуск IDE: не обычный файл.
+    ide_path_not_file: "не обычный файл", "not a regular file";
+    /// Кнопка: скрыть итог операции.
+    workspace_notice_dismiss: "Скрыть", "Dismiss";
     workspace_zones: "Зоны", "Zones";
     workspace_range: "Интервал от удержанного начала", "Range from retained start";
     workspace_instance: "Экземпляр зоны", "Zone instance";

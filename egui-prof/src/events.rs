@@ -166,6 +166,11 @@ pub struct ProfEvents {
     /// Запрошена загрузка базы для сравнения (вид «Сравнение»): откройте
     /// файл и передайте его в [`crate::ProfState::set_baseline`].
     pub baseline_requested: bool,
+    /// Пользователь нажал «Включить учёт памяти» (только при
+    /// [`crate::SourceCapabilities::memory_accounting`], когда у записи
+    /// нет событий памяти): включите учёт (`prof_alloc::set_enabled`);
+    /// выполняет приложение. Выключения панель не просит.
+    pub memory_accounting_requested: bool,
     /// Запрошено управление записью колсайта (контекстное меню, только
     /// при [`crate::ProfConfig::live`]): примените
     /// `prof_core::set_callsite_state` (это делает [`crate::ProfPanel`]).

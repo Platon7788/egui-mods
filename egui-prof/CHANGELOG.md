@@ -2,6 +2,43 @@
 
 ## Не выпущено
 
+- PROF-1 (VectRE), карточка источника guided-панели:
+  - `ProfPanel::show_guided_with(ui, |ui| …)` (и `show_guided_capture_with`,
+    `prof_workspace_with`) — слот приложения в одной строке с «приём идёт /
+    Пауза»; `show_guided` зовёт его с пустым слотом.
+  - `SourceCapabilities::memory_accounting` (по умолчанию `false`) и
+    `ProfEvents::memory_accounting_requested: bool` (как `baseline_requested`):
+    `SourceCapabilities` теперь `#[non_exhaustive]` (как `ProfEvents`) —
+    снаружи берите `SourceInfo::new` / `SourceCapabilities::default()` и
+    присваивайте поля. В «Фактах» вопроса «Память»
+    без событий памяти — кнопка «Включить учёт памяти»; учёт включает
+    приложение.
+  - Итог последнего `save_to` / `export_chrome_trace` / `load_baseline`
+    панель показывает сама (`ProfWorkspace::notice`, `SourceNotice`):
+    успех приглушённо, ошибка акцентом, с путём; живёт до следующей
+    операции, смены сессии или «Скрыть» — без таймеров, кадр с новым итогом
+    заказывает следующий сам (видно без движения мыши). Отменённая
+    операция чужой итог не стирает; «База загружена» — только про
+    применённую базу (не вытесненную новой и не из прошлой сессии).
+    `ProfEvents::io` без изменений.
+  - `ProfPanel::with_source_label(label)` — подпись источника при тех же id
+    сессии; `with_live` / `with_collector` её сохраняют.
+  - `ProfPanel::with_ide_command(Option<String>)` / поле `ide_command`
+    (opt-in): «Открыть в IDE» запускает команду сама (`code -g
+    {file}:{line}:{column}`; argv без оболочки, подстановки одним проходом
+    слева направо — `{line}` в имени файла не искажается; только
+    существующий абсолютный локальный файл). Проверка пути (`metadata` на
+    медленном диске) и `spawn` идут в фоновом потоке `prof-ide`
+    (`IdeLauncher`), там же `wait()` (без зомби на Unix); итог приходит
+    кадром, который поток заказывает сам, без опроса. Запуск съедает
+    `source_jump`, ошибка — в карточке (тексты в `ProfStrings`, ru/en),
+    удачный запуск убирает прежнюю ошибку IDE; без команды поведение
+    прежнее. Windows: имя без расширения и пути (`code`) при `NotFound`
+    повторяется как `<имя>.cmd` (VS Code ставит `code.cmd`), консольное
+    окно не создаётся (`CREATE_NO_WINDOW`). Код —
+    `egui_prof::{IdeError, IdeLauncher, ide_args, check_jump_target,
+    open_in_ide, spawn_detached}` (им пользуется и `prof-viewer`).
+
 - Скрытие live-панели блокирует её collector repaint до отсоединения:
   финальный хвост сохраняется, но не пробуждает скрытый UI. Видимость
   независима от паузы и сохраняется при рисовании отсоединённой истории.

@@ -70,7 +70,12 @@ pub struct SourceInfo {
 }
 
 /// Разрешённые намерения UI. Фактическую операцию выполняет владелец источника.
+///
+/// `#[non_exhaustive]`: новые полномочия не ломают приложения. Снаружи
+/// структуру не собирают литералом: возьмите [`SourceInfo::new`] (или
+/// `SourceCapabilities::default()`) и присвойте нужные поля.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SourceCapabilities {
     /// Пауза/возобновление приёма; не глобальное включение инструментирования.
     pub receiving: bool,
@@ -78,6 +83,22 @@ pub struct SourceCapabilities {
     pub clear: bool,
     /// Сохранение и экспорт снимка.
     pub write: bool,
+    /// Приложение умеет включать учёт памяти (`prof_alloc::set_enabled`):
+    /// в «Фактах» вопроса «Память» без событий памяти появляется кнопка
+    /// «Включить учёт памяти» ([`ProfEvents::memory_accounting_requested`]).
+    /// По умолчанию выключено — кнопки нет.
+    pub memory_accounting: bool,
+}
+
+/// Итог последней фоновой операции (или запуска IDE) в карточке источника.
+/// Живёт до следующей операции, смены сессии или нажатия «Скрыть» — без
+/// таймеров.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceNotice {
+    /// Готовый текст («Сохранено: путь», «Ошибка: путь: причина»).
+    pub text: String,
+    /// Ошибка: рисуется акцентом, иначе приглушённо.
+    pub error: bool,
 }
 
 /// Контекст текущего запроса, не удостоверение свежести готового результата.
@@ -117,6 +138,7 @@ impl SourceInfo {
                 receiving: kind == SourceKind::Live,
                 clear: kind == SourceKind::Live,
                 write: kind != SourceKind::Empty,
+                memory_accounting: false,
             },
         }
     }
@@ -166,6 +188,7 @@ pub struct ProfWorkspace {
     scope: ViewScope,
     routes: std::collections::VecDeque<Route>,
     clear_confirm: bool,
+    notice: Option<SourceNotice>,
 }
 
 impl Default for ProfWorkspace {
@@ -181,6 +204,7 @@ impl Default for ProfWorkspace {
             scope: ViewScope::Window,
             routes: std::collections::VecDeque::new(),
             clear_confirm: false,
+            notice: None,
         }
     }
 }
@@ -216,6 +240,19 @@ impl ProfWorkspace {
     /// Заменить описание. Новый идентификатор сбрасывает выбор при следующем показе.
     pub fn set_source(&mut self, source: SourceInfo) {
         self.source = source;
+    }
+    pub(crate) fn source_label_mut(&mut self, label: String) {
+        self.source.label = label;
+    }
+    /// Итог последней операции в карточке источника.
+    pub fn notice(&self) -> Option<&SourceNotice> {
+        self.notice.as_ref()
+    }
+    /// Задать (`Some`) или скрыть (`None`) итог в карточке источника;
+    /// [`crate::ProfPanel`] ставит его сам по итогам `save_to` /
+    /// `export_chrome_trace` / `load_baseline`.
+    pub fn set_notice(&mut self, notice: Option<SourceNotice>) {
+        self.notice = notice;
     }
     /// Текущее описание источника.
     pub fn source(&self) -> &SourceInfo {
@@ -351,6 +388,7 @@ impl ProfWorkspace {
             state.set_budgets(budgets);
             self.routes.clear();
             self.clear_confirm = false;
+            self.notice = None;
             self.scope = ViewScope::Window;
         }
         self.applied_source = Some(self.source.id);
@@ -395,6 +433,24 @@ pub fn prof_workspace(
     theme: &ProfTheme,
     state: &mut ProfState,
     workspace: &mut ProfWorkspace,
+) -> ProfEvents {
+    prof_workspace_with(ui, id, capture, config, theme, state, workspace, None)
+}
+
+/// [`prof_workspace`] со слотом приложения: `extra` рисуется в карточке
+/// источника, в той же строке, что «приём идёт / Пауза» и «Сохранить…».
+/// Слот — для управления, которым владеет приложение (учёт памяти,
+/// глубина стеков).
+#[allow(clippy::too_many_arguments)]
+pub fn prof_workspace_with(
+    ui: &mut Ui,
+    id: Id,
+    capture: &Capture,
+    config: &ProfConfig,
+    theme: &ProfTheme,
+    state: &mut ProfState,
+    workspace: &mut ProfWorkspace,
+    extra: Option<&mut dyn FnMut(&mut Ui)>,
 ) -> ProfEvents {
     let _quiet = prof_core::mem::quiet();
     workspace.prepare(state);
@@ -522,7 +578,29 @@ pub fn prof_workspace(
                                         commands.baseline_requested = true;
                                     }
                                 }
+                                if let Some(extra) = extra {
+                                    extra(ui);
+                                }
                             });
+                            if let Some(notice) = &workspace.notice {
+                                let mut dismiss = false;
+                                ui.horizontal_wrapped(|ui| {
+                                    let color = if notice.error {
+                                        theme.accent
+                                    } else {
+                                        theme.text_weak
+                                    };
+                                    ui.label(
+                                        RichText::new(label_preview(&notice.text)).color(color),
+                                    );
+                                    dismiss = ui
+                                        .small_button(s.workspace_notice_dismiss.as_ref())
+                                        .clicked();
+                                });
+                                if dismiss {
+                                    workspace.notice = None;
+                                }
+                            }
                             if workspace.clear_confirm {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(s.workspace_clear_confirm.as_ref());
@@ -642,6 +720,14 @@ pub fn prof_workspace(
                         InvestigationStep::Check => &s.workspace_check_hint,
                     };
                     ui.label(RichText::new(hint.as_ref()).color(theme.text_weak));
+                    if workspace.step() == InvestigationStep::Evidence
+                        && workspace.question() == InvestigationQuestion::Memory
+                        && workspace.source.capabilities.memory_accounting
+                        && capture.mem().is_empty()
+                        && ui.button(s.workspace_enable_memory.as_ref()).clicked()
+                    {
+                        commands.memory_accounting_requested = true;
+                    }
                     ui.horizontal_wrapped(|ui| {
                         ui.label(s.workspace_tools.as_ref());
                         egui::ComboBox::from_id_salt("expert_tool")
@@ -866,6 +952,7 @@ pub fn prof_workspace(
     events.save_requested |= commands.save_requested;
     events.export_requested |= commands.export_requested;
     events.baseline_requested |= commands.baseline_requested;
+    events.memory_accounting_requested |= commands.memory_accounting_requested;
     if commands.clear_requested {
         state.pick_zone(None, None, &mut events);
         state.clear_pending = true;

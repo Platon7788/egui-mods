@@ -59,6 +59,7 @@ pub mod fmt;
 mod frame_tail;
 mod framebar;
 mod help;
+mod ide;
 mod insights_view;
 mod io;
 mod jobs;
@@ -92,6 +93,7 @@ pub use frame_tail::{
     EGUI_FRAME_POOL, FrameTailPlugin, close_frame_tail, open_frame_tail_guards,
     show_viewport_immediate,
 };
+pub use ide::{IdeError, IdeLauncher, check_jump_target, ide_args, open_in_ide, spawn_detached};
 pub use io::{
     IoDone, IoOp, IoOutput, IoTicket, ProfIo, ProfIoConfig, ProfIoShutdown, write_atomically,
 };
@@ -108,5 +110,5 @@ pub use theme::ProfTheme;
 pub use widget::prof_view;
 pub use workspace::{
     AnalysisContext, InvestigationQuestion, InvestigationStep, ProfWorkspace, SourceCapabilities,
-    SourceInfo, SourceKind, prof_workspace,
+    SourceInfo, SourceKind, SourceNotice, prof_workspace, prof_workspace_with,
 };

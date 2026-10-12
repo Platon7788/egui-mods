@@ -586,146 +586,79 @@ pub const SOURCE_EXTENSIONS: &[&str] = &[
     "glsl", "wgsl",
 ];
 
-/// Место, которое можно отдать внешней программе: абсолютный локальный
-/// путь существующего обычного файла; не опция (`-…`), не сетевой путь
-/// (UNC) и не устройство.
-///
-/// # Errors
-///
-/// Почему путь не годится.
-pub fn check_jump_target(file: &str, lang: Lang) -> std::io::Result<PathBuf> {
-    use std::io::{Error, ErrorKind};
-    let bad = |m: &str| Error::new(ErrorKind::InvalidInput, format!("{m}: {file}"));
-    if file.starts_with('-') {
-        return Err(bad(tr!(
-            lang,
-            "путь похож на опцию",
-            "path looks like an option"
-        )));
-    }
-    let b = file.as_bytes();
-    let sep = |c: u8| c == b'\\' || c == b'/';
-    if b.len() >= 2 && sep(b[0]) && sep(b[1]) {
-        return Err(bad(tr!(
-            lang,
-            "сетевой путь или устройство",
-            "network path or device"
-        )));
-    }
-    let path = PathBuf::from(file);
-    if !path.is_absolute() {
-        return Err(bad(tr!(lang, "путь не абсолютный", "path is not absolute")));
-    }
-    let meta = std::fs::metadata(&path)?;
-    if !meta.is_file() {
-        return Err(bad(tr!(lang, "не обычный файл", "not a regular file")));
-    }
-    Ok(path)
-}
-
-/// Аргументы команды IDE: шаблон разбит на слова (кавычки `"…"`
-/// группируют), подстановки `{file}`, `{line}`, `{column}` (столбца нет —
-/// 1). Пустой шаблон — `None` (системная ассоциация). Путь, начинающийся
-/// с `-`, не подставляется (`Some(Err)`): в начале слова IDE прочла бы его
-/// как опцию (VS Code `--extensionDevelopmentPath` исполняет код).
+/// Текст ошибки запуска IDE на языке интерфейса.
 #[must_use]
-pub fn ide_args(
-    template: &str,
-    file: &str,
-    line: u32,
-    column: Option<u32>,
-    lang: Lang,
-) -> Option<Result<Vec<String>, String>> {
-    let mut words = Vec::new();
-    let mut cur = String::new();
-    let mut quoted = false;
-    let mut any = false;
-    for c in template.trim().chars() {
-        match c {
-            '"' => {
-                quoted = !quoted;
-                any = true;
-            }
-            c if c.is_whitespace() && !quoted => {
-                if any || !cur.is_empty() {
-                    words.push(std::mem::take(&mut cur));
-                }
-                any = false;
-            }
-            c => cur.push(c),
-        }
-    }
-    if any || !cur.is_empty() {
-        words.push(cur);
-    }
-    if words.is_empty() {
-        return None;
-    }
-    if file.starts_with('-') {
-        return Some(Err(format!(
-            "{}: {file}",
+pub fn ide_error_text(e: &egui_prof::IdeError, lang: Lang) -> String {
+    use egui_prof::IdeError as E;
+    match e {
+        E::EmptyCommand => tr!(lang, "команда IDE пуста", "IDE command is empty").to_owned(),
+        E::OptionLikePath(p) => format!(
+            "{}: {p}",
             tr!(lang, "путь похож на опцию", "path looks like an option")
-        )));
+        ),
+        E::NetworkPath(p) => format!(
+            "{}: {p}",
+            tr!(
+                lang,
+                "сетевой путь или устройство",
+                "network path or device"
+            )
+        ),
+        E::NotAbsolute(p) => format!(
+            "{}: {p}",
+            tr!(lang, "путь не абсолютный", "path is not absolute")
+        ),
+        E::NotRegularFile(p) => format!(
+            "{}: {p}",
+            tr!(lang, "не обычный файл", "not a regular file")
+        ),
+        e => e.to_string(),
     }
-    let line = line.max(1).to_string();
-    let column = column.unwrap_or(1).max(1).to_string();
-    Some(Ok(words
-        .into_iter()
-        .map(|w| {
-            w.replace("{file}", file)
-                .replace("{line}", &line)
-                .replace("{column}", &column)
-        })
-        .collect()))
 }
 
 /// Открыть место в IDE (команда настроек) или файл системной
 /// ассоциацией — только существующий локальный обычный файл
-/// ([`check_jump_target`]); ассоциация — только для
-/// [`SOURCE_EXTENSIONS`]. Процесс не ждём.
+/// ([`egui_prof::check_jump_target`]); ассоциация — только для
+/// [`SOURCE_EXTENSIONS`]. Запуск (`ide` модуля `egui-prof`) общий с
+/// панелью; процесс не ждёт — `wait()` делает фоновый
+/// [`egui_prof::IdeLauncher`]. Блокирует на `metadata` и `spawn`: звать
+/// только оттуда.
 ///
 /// # Errors
 ///
-/// Путь не годится, расширение не из списка, процесс не запустился.
+/// Путь не годится, расширение не из списка, процесс не запустился —
+/// текст на языке `lang`.
 pub fn open_in_ide(
     template: &str,
     file: &str,
     line: u32,
     column: Option<u32>,
     lang: Lang,
-) -> std::io::Result<()> {
-    use std::io::{Error, ErrorKind};
-    let path = check_jump_target(file, lang)?;
-    let mut cmd = match ide_args(template, file, line, column, lang) {
-        Some(Ok(args)) => {
-            let mut c = std::process::Command::new(&args[0]);
-            c.args(&args[1..]);
-            c
+) -> Result<std::process::Child, String> {
+    let text = |e: egui_prof::IdeError| ide_error_text(&e, lang);
+    let path = egui_prof::check_jump_target(file).map_err(text)?;
+    match egui_prof::ide_args(template, file, line, column) {
+        Some(args) => {
+            let args = args.map_err(text)?;
+            egui_prof::spawn_detached(&args[0], &args[1..]).map_err(|e| text(e.into()))
         }
-        Some(Err(e)) => return Err(Error::new(ErrorKind::InvalidInput, e)),
         None => {
             if !is_source_file(&path) {
-                return Err(Error::new(
-                    ErrorKind::InvalidInput,
-                    format!(
-                        "{} ({}); {}: {file}",
-                        tr!(
-                            lang,
-                            "системная ассоциация — только для исходников",
-                            "system association is for source files only"
-                        ),
-                        SOURCE_EXTENSIONS.join(", "),
-                        tr!(lang, "задайте команду IDE", "set an IDE command")
+                return Err(format!(
+                    "{} ({}); {}: {file}",
+                    tr!(
+                        lang,
+                        "системная ассоциация — только для исходников",
+                        "system association is for source files only"
                     ),
+                    SOURCE_EXTENSIONS.join(", "),
+                    tr!(lang, "задайте команду IDE", "set an IDE command")
                 ));
             }
-            system_open(&path)
+            let (tool, arg) = system_open(&path);
+            egui_prof::spawn_detached(tool, &[arg]).map_err(|e| text(e.into()))
         }
-    };
-    cmd.stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    cmd.spawn().map(drop)
+    }
 }
 
 /// Расширение файла — из [`SOURCE_EXTENSIONS`] (без регистра).
@@ -736,8 +669,8 @@ pub fn is_source_file(path: &Path) -> bool {
         .is_some_and(|e| SOURCE_EXTENSIONS.iter().any(|x| x.eq_ignore_ascii_case(e)))
 }
 
-/// Открыть файл программой по умолчанию.
-fn system_open(file: &Path) -> std::process::Command {
+/// Программа и аргумент «открыть файл программой по умолчанию».
+fn system_open(file: &Path) -> (&'static str, String) {
     let tool = if cfg!(windows) {
         "explorer"
     } else if cfg!(target_os = "macos") {
@@ -745,9 +678,7 @@ fn system_open(file: &Path) -> std::process::Command {
     } else {
         "xdg-open"
     };
-    let mut c = std::process::Command::new(tool);
-    c.arg(file);
-    c
+    (tool, file.display().to_string())
 }
 
 #[cfg(test)]
@@ -846,58 +777,15 @@ mod tests {
     }
 
     #[test]
-    fn ide_template_substitutes_and_respects_quotes() {
-        assert_eq!(
-            ide_args("  ", "f.rs", 3, None, Lang::Ru),
-            None,
-            "пусто — ассоциация"
-        );
-        assert_eq!(
-            ide_args(
-                "code -g {file}:{line}:{column}",
-                r"C:\a b\f.rs",
-                12,
-                Some(5),
-                Lang::Ru
-            )
-            .unwrap()
-            .unwrap(),
-            vec!["code", "-g", r"C:\a b\f.rs:12:5"]
-        );
-        assert_eq!(
-            ide_args(
-                r#""C:\Program Files\IDE\ide.exe" --line {line} "{file}""#,
-                "x.rs",
-                0,
-                None,
-                Lang::Ru
-            )
-            .unwrap()
-            .unwrap(),
-            vec![r"C:\Program Files\IDE\ide.exe", "--line", "1", "x.rs"]
-        );
-        assert_eq!(
-            ide_args(r#"ide "" {file}"#, "x.rs", 1, None, Lang::Ru)
-                .unwrap()
-                .unwrap(),
-            vec!["ide", "", "x.rs"],
-            "пустой аргумент в кавычках сохраняется"
-        );
-    }
-
-    #[test]
-    fn option_like_path_is_never_substituted() {
-        let r = ide_args(
-            "code -g {file}",
-            "--extensionDevelopmentPath=C:/evil",
-            1,
-            None,
-            Lang::Ru,
-        )
-        .unwrap();
-        assert!(r.is_err(), "{r:?}");
+    fn ide_errors_are_localized_and_option_like_path_is_refused() {
+        // Разбор шаблона и проверка пути — в `egui-prof` (общий код); здесь
+        // только перевод ошибок и ассоциация.
         let e = open_in_ide("code -g {file}", "-x", 1, None, Lang::Ru).unwrap_err();
-        assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(e.starts_with("путь похож на опцию"), "{e}");
+        let e = open_in_ide("code -g {file}", "-x", 1, None, Lang::En).unwrap_err();
+        assert!(e.starts_with("path looks like an option"), "{e}");
+        let e = open_in_ide("", "relative/a.rs", 1, None, Lang::En).unwrap_err();
+        assert!(e.starts_with("path is not absolute"), "{e}");
     }
 
     #[test]
@@ -910,25 +798,19 @@ mod tests {
         std::fs::write(&src, b"fn main() {}").unwrap();
         // Отвергаются до запуска чего-либо.
         for bad in [
-            r"\\server\share\a.rs".to_owned(),
+            r"\server\share.rs".to_owned(),
             "//server/share/a.rs".to_owned(),
             "relative/a.rs".to_owned(),
             "-flag".to_owned(),
             dir.join("missing.rs").display().to_string(),
             dir.display().to_string(),
         ] {
-            assert!(check_jump_target(&bad, Lang::Ru).is_err(), "{bad}");
+            assert!(open_in_ide("", &bad, 1, None, Lang::Ru).is_err(), "{bad}");
         }
-        let e = check_jump_target("relative/a.rs", Lang::En).unwrap_err();
-        assert!(e.to_string().starts_with("path is not absolute"), "{e}");
-        assert_eq!(
-            check_jump_target(&src.display().to_string(), Lang::Ru).unwrap(),
-            src
-        );
         // Без команды IDE — ассоциация только для исходников: `.exe` не
         // запускается (ошибка до `spawn`).
         let e = open_in_ide("", &exe.display().to_string(), 1, None, Lang::Ru).unwrap_err();
-        assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput, "{e}");
+        assert!(e.starts_with("системная ассоциация"), "{e}");
         for (f, ok) in [
             ("a.rs", true),
             ("a.CPP", true),

@@ -76,6 +76,10 @@ pub struct ProfPanel {
     pub theme: ProfTheme,
     /// Организация исследования C; используется только guided-методами.
     pub workspace: crate::ProfWorkspace,
+    /// Команда IDE для «Открыть в IDE» (`code -g {file}:{line}:{column}`;
+    /// см. [`ProfPanel::with_ide_command`]). `None` — панель IDE не
+    /// запускает, [`ProfEvents::source_jump`] уходит приложению.
+    pub ide_command: Option<String>,
     id: Id,
     source: Source,
     io: ProfIo,
@@ -84,6 +88,11 @@ pub struct ProfPanel {
     io_viewport: Option<ViewportId>,
     latest_baseline: Option<(IoTicket, Id)>,
     source_epoch: u64,
+    /// Фоновый запуск IDE (проверка пути, `spawn`, `wait`).
+    ide: crate::IdeLauncher,
+    /// Итог-ошибка запуска IDE, поставленный панелью: успешный запуск
+    /// убирает его из карточки, если там всё ещё он.
+    ide_notice: Option<crate::SourceNotice>,
 }
 
 /// Откуда панель берёт историю. `Option<Arc<Repaint>>` — событийная
@@ -166,12 +175,15 @@ impl ProfPanel {
             config: ProfConfig::default(),
             theme: ProfTheme::default(),
             workspace: crate::ProfWorkspace::default(),
+            ide_command: None,
             id,
             source: Source::None,
             io: ProfIo::new(),
             io_viewport: None,
             latest_baseline: None,
             source_epoch: 0,
+            ide: crate::IdeLauncher::new(),
+            ide_notice: None,
         }
     }
 
@@ -182,9 +194,10 @@ impl ProfPanel {
     #[must_use]
     pub fn with_collector(mut self, collector: Collector) -> Self {
         self.source_epoch = self.source_epoch.wrapping_add(1);
+        let label = self.workspace.source().label.clone();
         self.workspace.set_source(crate::SourceInfo::new(
             (self.id, self.source_epoch),
-            "",
+            label,
             crate::SourceKind::Live,
         ));
         self.source = Source::Sync(Box::new(collector), None);
@@ -198,12 +211,44 @@ impl ProfPanel {
     #[must_use]
     pub fn with_live(mut self, live: LiveCollector) -> Self {
         self.source_epoch = self.source_epoch.wrapping_add(1);
+        let label = self.workspace.source().label.clone();
         self.workspace.set_source(crate::SourceInfo::new(
             (self.id, self.source_epoch),
-            "",
+            label,
             crate::SourceKind::Live,
         ));
         self.source = Source::Live(live, None);
+        self
+    }
+
+    /// Подпись источника в карточке guided-панели (вместо пустой у
+    /// [`ProfPanel::with_live`] / [`ProfPanel::with_collector`]); id сессии
+    /// не меняется. Порядок вызовов с `with_live` / `with_collector`
+    /// безразличен.
+    #[must_use]
+    pub fn with_source_label(mut self, label: impl Into<String>) -> Self {
+        self.workspace.source_label_mut(label.into());
+        self
+    }
+
+    /// Встроенная команда IDE (opt-in): «Открыть в IDE» запускает её сама,
+    /// без оболочки и без ожидания процесса. Шаблон режется на слова
+    /// (кавычки `"…"` группируют), в слова подставляются `{file}`,
+    /// `{line}`, `{column}` (столбца нет — 1; одним проходом слева направо,
+    /// значения копируются как есть), например
+    /// `code -g {file}:{line}:{column}`. Только существующий абсолютный
+    /// локальный файл (не опция `-…`, не UNC). Проверка пути и запуск идут
+    /// в фоновом потоке (`metadata` на медленном диске не задерживает
+    /// кадр), там же `wait()` процесса; итог приходит кадром, который
+    /// поток заказывает сам. [`ProfEvents::source_jump`] съеден панелью
+    /// сразу; не удалось — ошибка в карточке источника (удачный запуск
+    /// её убирает). На Windows имя без расширения и пути (`code`) при
+    /// `NotFound` повторяется как `code.cmd`, консольное окно не
+    /// создаётся. `None` или пустая строка — как раньше: событие уходит
+    /// приложению.
+    #[must_use]
+    pub fn with_ide_command(mut self, command: Option<String>) -> Self {
+        self.ide_command = command;
         self
     }
 
@@ -364,16 +409,79 @@ impl ProfPanel {
             self.io_viewport = Some(viewport);
             self.io.set_repaint(ui.ctx(), viewport);
         }
+        let mut changed = false;
         for done in self.io.take_done() {
-            if done.op == IoOp::Load
-                && self.latest_baseline == Some((done.ticket, self.workspace.source().id))
-                && let Some(capture) = done.capture()
-            {
-                self.state
-                    .set_baseline(Some((Arc::clone(capture), done.path.display().to_string())));
+            let session = self.workspace.source().id;
+            let mut notice = io_notice(&self.theme, &done);
+            if done.op == IoOp::Load {
+                // База показывается и объявляется загруженной, только если
+                // она применена: отменённая / вытесненная новой / из
+                // прошлой сессии загрузка карточку не трогает.
+                if self.latest_baseline == Some((done.ticket, session)) {
+                    if let Some(capture) = done.capture() {
+                        self.state.set_baseline(Some((
+                            Arc::clone(capture),
+                            done.path.display().to_string(),
+                        )));
+                    }
+                } else {
+                    notice = None;
+                }
+            }
+            if notice.is_some() {
+                self.workspace.set_notice(notice);
+                changed = true;
             }
             ev.io.push(done);
         }
+        if changed {
+            // Итог в карточке виден сразу, без движения мыши.
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// «Открыть в IDE» встроенной командой (если задана): проверка и запуск
+    /// в фоновом потоке, итог (в карточке — только ошибка) приходит
+    /// кадром, который поток сам заказывает.
+    fn run_ide(&mut self, ctx: &egui::Context, ev: &mut ProfEvents) {
+        let mut changed = false;
+        for result in self.ide.take_done() {
+            match result {
+                Ok(()) => {
+                    if let Some(mine) = self.ide_notice.take()
+                        && self.workspace.notice() == Some(&mine)
+                    {
+                        self.workspace.set_notice(None);
+                        changed = true;
+                    }
+                }
+                Err(e) => {
+                    changed |= self.show_ide_error(&e);
+                }
+            }
+        }
+        if let Some(template) = self.ide_command.as_deref().filter(|t| !t.trim().is_empty())
+            && let Some(jump) = ev.source_jump.take()
+        {
+            let template = template.to_owned();
+            let job = move || crate::open_in_ide(&template, &jump.file, jump.line, jump.column);
+            if let Err(e) = self.ide.launch(ctx, job) {
+                changed |= self.show_ide_error(&crate::IdeError::Io(e));
+            }
+        }
+        if changed {
+            ctx.request_repaint();
+        }
+    }
+
+    fn show_ide_error(&mut self, e: &crate::IdeError) -> bool {
+        let notice = crate::SourceNotice {
+            text: format!("IDE: {}", ide_message(&self.theme.strings, e)),
+            error: true,
+        };
+        self.ide_notice = Some(notice.clone());
+        self.workspace.set_notice(Some(notice));
+        true
     }
 
     /// Нарисовать панель (с [`Collector`] — сперва слить профайлер).
@@ -382,23 +490,50 @@ impl ProfPanel {
     /// данные выбрасываются — память не растёт, история замирает; событий
     /// перерисовки на паузе нет.
     pub fn show(&mut self, ui: &mut Ui) -> ProfEvents {
-        self.show_inner(ui, false)
+        self.show_inner(ui, false, None)
     }
 
     /// Нарисовать исследование C с тем же событийным коллектором и IO.
     pub fn show_guided(&mut self, ui: &mut Ui) -> ProfEvents {
+        self.show_guided_inner(ui, None)
+    }
+
+    /// [`ProfPanel::show_guided`] со слотом приложения: `extra` рисуется в
+    /// карточке источника, в одной строке с «приём идёт / Пауза» (флажки
+    /// учёта памяти, глубина стеков — то, чем владеет приложение).
+    pub fn show_guided_with(&mut self, ui: &mut Ui, extra: impl FnOnce(&mut Ui)) -> ProfEvents {
+        let mut extra = Some(extra);
+        let mut slot = |ui: &mut Ui| {
+            if let Some(extra) = extra.take() {
+                extra(ui);
+            }
+        };
+        self.show_guided_inner(ui, Some(&mut slot))
+    }
+
+    fn show_guided_inner(
+        &mut self,
+        ui: &mut Ui,
+        extra: Option<&mut dyn FnMut(&mut Ui)>,
+    ) -> ProfEvents {
         let kind = match self.source {
             Source::None => crate::SourceKind::Empty,
             _ => crate::SourceKind::Live,
         };
         if self.workspace.source().kind != kind {
+            let label = self.workspace.source().label.clone();
             self.workspace
-                .set_source(crate::SourceInfo::new(self.id.with("owned"), "", kind));
+                .set_source(crate::SourceInfo::new(self.id.with("owned"), label, kind));
         }
-        self.show_inner(ui, true)
+        self.show_inner(ui, true, extra)
     }
 
-    fn show_inner(&mut self, ui: &mut Ui, guided: bool) -> ProfEvents {
+    fn show_inner(
+        &mut self,
+        ui: &mut Ui,
+        guided: bool,
+        mut extra: Option<&mut dyn FnMut(&mut Ui)>,
+    ) -> ProfEvents {
         // Слив коллектора, подписка и кадр панели — работа профайлера, не
         // программы: их выделения в учёт памяти не пишутся.
         let _quiet = prof_core::mem::quiet();
@@ -419,6 +554,7 @@ impl ProfPanel {
                     &mut self.state,
                     &mut self.workspace,
                     guided,
+                    extra.take(),
                 )
             }
             Source::Sync(collector, repaint) => {
@@ -449,6 +585,7 @@ impl ProfPanel {
                     &mut self.state,
                     &mut self.workspace,
                     guided,
+                    extra.take(),
                 );
                 if let Some(paused) = ev.pause_requested {
                     collector.set_paused(paused);
@@ -488,6 +625,7 @@ impl ProfPanel {
                         &mut self.state,
                         &mut self.workspace,
                         guided,
+                        extra.take(),
                     )
                 };
                 if let Some(paused) = ev.pause_requested {
@@ -501,6 +639,7 @@ impl ProfPanel {
             }
         };
         self.finish_io(ui, &mut ev);
+        self.run_ide(ui.ctx(), &mut ev);
         ev
     }
 
@@ -508,16 +647,39 @@ impl ProfPanel {
     /// загруженный файл). Запросы паузы/очистки — вызывающему; база,
     /// загруженная [`ProfPanel::load_baseline`], применяется.
     pub fn show_capture(&mut self, ui: &mut Ui, capture: &Capture) -> ProfEvents {
-        self.show_capture_inner(ui, capture, false)
+        self.show_capture_inner(ui, capture, false, None)
     }
 
     /// Исследование C над снимком приложения; описание источника задаётся через
     /// [`Self::workspace`]. При смене сессии задайте новый идентификатор.
     pub fn show_guided_capture(&mut self, ui: &mut Ui, capture: &Capture) -> ProfEvents {
-        self.show_capture_inner(ui, capture, true)
+        self.show_capture_inner(ui, capture, true, None)
     }
 
-    fn show_capture_inner(&mut self, ui: &mut Ui, capture: &Capture, guided: bool) -> ProfEvents {
+    /// [`ProfPanel::show_guided_capture`] со слотом приложения (см.
+    /// [`ProfPanel::show_guided_with`]).
+    pub fn show_guided_capture_with(
+        &mut self,
+        ui: &mut Ui,
+        capture: &Capture,
+        extra: impl FnOnce(&mut Ui),
+    ) -> ProfEvents {
+        let mut extra = Some(extra);
+        let mut slot = |ui: &mut Ui| {
+            if let Some(extra) = extra.take() {
+                extra(ui);
+            }
+        };
+        self.show_capture_inner(ui, capture, true, Some(&mut slot))
+    }
+
+    fn show_capture_inner(
+        &mut self,
+        ui: &mut Ui,
+        capture: &Capture,
+        guided: bool,
+        extra: Option<&mut dyn FnMut(&mut Ui)>,
+    ) -> ProfEvents {
         let _quiet = prof_core::mem::quiet();
         self.workspace.prepare(&mut self.state);
         self.state.detached = false;
@@ -530,8 +692,10 @@ impl ProfPanel {
             &mut self.state,
             &mut self.workspace,
             guided,
+            extra,
         );
         self.finish_io(ui, &mut ev);
+        self.run_ide(ui.ctx(), &mut ev);
         ev
     }
 }
@@ -546,12 +710,53 @@ fn draw(
     state: &mut ProfState,
     workspace: &mut crate::ProfWorkspace,
     guided: bool,
+    extra: Option<&mut dyn FnMut(&mut Ui)>,
 ) -> ProfEvents {
     if guided {
-        crate::prof_workspace(ui, id, capture, config, theme, state, workspace)
+        crate::prof_workspace_with(ui, id, capture, config, theme, state, workspace, extra)
     } else {
         prof_view(ui, id, capture, config, theme, state)
     }
+}
+
+/// Текст ошибки запуска IDE на языке темы.
+fn ide_message(s: &crate::ProfStrings, e: &crate::IdeError) -> String {
+    use crate::IdeError as E;
+    match e {
+        E::EmptyCommand => s.ide_empty.to_string(),
+        E::OptionLikePath(p) => format!("{}: {p}", s.ide_path_option),
+        E::NetworkPath(p) => format!("{}: {p}", s.ide_path_network),
+        E::NotAbsolute(p) => format!("{}: {p}", s.ide_path_relative),
+        E::NotRegularFile(p) => format!("{}: {p}", s.ide_path_not_file),
+        e => format!("{}: {e}", s.workspace_io_failed),
+    }
+}
+
+/// Итог фоновой операции для карточки источника: успех — приглушённо,
+/// ошибка — акцентом, с путём. Отмена (замена базы новой) итога не даёт.
+fn io_notice(theme: &ProfTheme, done: &crate::IoDone) -> Option<crate::SourceNotice> {
+    if done.is_cancelled() {
+        return None;
+    }
+    let s = &theme.strings;
+    let path = done.path.display();
+    Some(match done.error() {
+        Some(e) => crate::SourceNotice {
+            text: format!("{}: {path}: {e}", s.workspace_io_failed),
+            error: true,
+        },
+        None => {
+            let what = match done.op {
+                IoOp::Save => &s.workspace_io_saved,
+                IoOp::ExportChromeTrace => &s.workspace_io_exported,
+                IoOp::Load => &s.workspace_io_loaded,
+            };
+            crate::SourceNotice {
+                text: format!("{what}: {path}"),
+                error: false,
+            }
+        }
+    })
 }
 
 /// Событийная перерисовка: в первом кадре — подписать коллектор
@@ -592,6 +797,115 @@ fn apply_callsite_state(ev: &ProfEvents) {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
+
+    fn jump(file: &str) -> ProfEvents {
+        let mut ev = ProfEvents::default();
+        ev.source_jump = Some(crate::SourceJump {
+            file: file.to_owned(),
+            line: 3,
+            column: None,
+        });
+        ev
+    }
+
+    /// Контекст после пустого прохода: заказов кадра нет, пока не закажет фон.
+    fn fresh_ctx() -> egui::Context {
+        let ctx = egui::Context::default();
+        for _ in 0..8 {
+            ctx.run_ui(egui::RawInput::default(), |_| {})
+                .textures_delta
+                .clear();
+            if !ctx.has_requested_repaint() {
+                break;
+            }
+        }
+        assert!(!ctx.has_requested_repaint());
+        ctx
+    }
+
+    fn rustc_available() -> bool {
+        std::process::Command::new("rustc")
+            .arg("--version")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }
+
+    /// Ждёт кадр, заказанный фоновым потоком (событийно: итог уже в канале),
+    /// и применяет итоги к панели.
+    fn settle(panel: &mut ProfPanel, ctx: &egui::Context) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !ctx.has_requested_repaint() {
+            assert!(std::time::Instant::now() < deadline, "итог IDE не пришёл");
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        panel.run_ide(ctx, &mut ProfEvents::default());
+    }
+
+    #[test]
+    fn ide_command_is_opt_in_and_consumes_the_jump_only_when_set() {
+        let file = std::env::temp_dir().join(format!("egui-prof-jump-{}.rs", std::process::id()));
+        std::fs::write(&file, "fn main() {}").unwrap();
+        let path = file.display().to_string();
+        let ctx = fresh_ctx();
+
+        // По умолчанию панель IDE не трогает: событие уходит приложению.
+        let mut panel = ProfPanel::new(Id::new("ide"));
+        let mut ev = jump(&path);
+        panel.run_ide(&ctx, &mut ev);
+        assert!(ev.source_jump.is_some());
+        assert!(panel.workspace.notice().is_none());
+        // Пустая команда — то же.
+        let mut panel = panel.with_ide_command(Some("  ".into()));
+        panel.run_ide(&ctx, &mut ev);
+        assert!(ev.source_jump.is_some());
+
+        // Не запустилась: событие съедено сразу, ошибка приходит из фона
+        // кадром, который заказал поток (на русском по умолчанию).
+        panel.ide_command = Some("egui-prof-no-such-ide {file}".into());
+        let mut ev = jump(&path);
+        panel.run_ide(&ctx, &mut ev);
+        assert!(ev.source_jump.is_none());
+        assert!(panel.workspace.notice().is_none(), "кадр не ждёт");
+        settle(&mut panel, &ctx);
+        let n = panel.workspace.notice().expect("ошибка запуска");
+        assert!(n.error && n.text.starts_with("IDE: Ошибка: "), "{}", n.text);
+
+        // Плохой путь: проверка тоже в фоне, текст из набора строк.
+        let ctx = fresh_ctx();
+        panel.workspace.set_notice(None);
+        panel.theme = panel.theme.clone().english();
+        let mut ev = jump("relative.rs");
+        panel.run_ide(&ctx, &mut ev);
+        assert!(ev.source_jump.is_none());
+        settle(&mut panel, &ctx);
+        let n = panel.workspace.notice().unwrap();
+        assert_eq!(n.text, "IDE: path is not absolute: relative.rs");
+        assert!(n.error);
+
+        if rustc_available() {
+            // Удачный запуск убирает прежнюю ошибку IDE...
+            let ctx = fresh_ctx();
+            panel.ide_command = Some("rustc --version".into());
+            let mut ev = jump(&path);
+            panel.run_ide(&ctx, &mut ev);
+            assert!(ev.source_jump.is_none());
+            settle(&mut panel, &ctx);
+            assert!(panel.workspace.notice().is_none());
+
+            // ...но чужой итог не трогает.
+            let other = crate::SourceNotice {
+                text: "Saved: x".into(),
+                error: false,
+            };
+            panel.workspace.set_notice(Some(other.clone()));
+            let ctx = fresh_ctx();
+            let mut ev = jump(&path);
+            panel.run_ide(&ctx, &mut ev);
+            settle(&mut panel, &ctx);
+            assert_eq!(panel.workspace.notice(), Some(&other));
+        }
+        std::fs::remove_file(&file).unwrap();
+    }
 
     #[test]
     fn hidden_repaint_hook_survives_subscribe_and_pause_is_independent() {

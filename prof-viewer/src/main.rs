@@ -718,6 +718,9 @@ struct Viewer {
     /// Фоновые загрузка, сохранение и экспорт; метка — зачем.
     io: ProfIo<Purpose>,
     status: String,
+    /// Фоновый запуск IDE (проверка пути, `spawn`, `wait`); итог — текст
+    /// ошибки на языке интерфейса.
+    ide: egui_prof::IdeLauncher<String>,
     /// Проверочный снимок окна: путь и момент (`ctx` time).
     screenshot: Option<(PathBuf, f64)>,
     screenshot_requested: bool,
@@ -767,6 +770,7 @@ impl Viewer {
             settings_writer: settings::SettingsWriter::new(ctx).ok(),
             settings_revision: 0,
             ctx: ctx.clone(),
+            ide: egui_prof::IdeLauncher::new(),
             releases: ReleaseQueue::new(ctx).ok(),
             pending_release: None,
             pending_symbols: None,
@@ -1155,6 +1159,12 @@ impl Viewer {
     /// Итоги в кадре, заказанном событием: закрытые диалоги выбора файла
     /// и завершённые загрузки / сохранения (`ProfIo::take_done`).
     fn poll_done(&mut self) {
+        // Итог запуска IDE приходит кадром, который заказал фоновый поток.
+        for result in self.ide.take_done() {
+            if let Err(e) = result {
+                self.status = format!("IDE: {e}");
+            }
+        }
         self.poll_settings();
         self.retry_release();
         while let Ok(Done::Picked(pick, path)) = self.done_rx.try_recv() {
@@ -1768,16 +1778,14 @@ impl Viewer {
                 );
             }
         }
-        if let Some(jump) = &ev.source_jump
-            && let Err(e) = settings::open_in_ide(
-                &self.settings.ide_command,
-                &jump.file,
-                jump.line,
-                jump.column,
-                self.lang(),
-            )
-        {
-            self.status = format!("IDE: {e}");
+        if let Some(jump) = &ev.source_jump {
+            let (template, jump, lang) =
+                (self.settings.ide_command.clone(), jump.clone(), self.lang());
+            let job =
+                move || settings::open_in_ide(&template, &jump.file, jump.line, jump.column, lang);
+            if let Err(e) = self.ide.launch(ctx, job) {
+                self.status = format!("IDE: {e}");
+            }
         }
         if ev.save_requested {
             self.save(ctx, Arc::clone(&capture), false);
