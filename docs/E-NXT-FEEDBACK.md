@@ -215,3 +215,53 @@
   E-NxT: убрать копию `WINDOW_CORNER_RADIUS = 6` и брать `egui_window::CORNER_RADIUS` (или
   `theme.window.corner_radius`, если зададите своё значение в `WindowTheme`) — тогда углы внутренних
   полос не разойдутся с рамкой.
+
+## Модалки: заголовок, прокрутка, колесо (заявка 2026-10-12, вечер)
+
+Контекст: в E-NxT формы (мастер профиля, «Добавить аккаунт», VPN) переехали с `egui-window` на
+`egui_modal::Modal::decision` ради backdrop / focus trap / `is_blocking`. Пользователь сравнил их с окном
+«Настройки» (`egui-window`) и просит тот же аккуратный вид. Сцены: `ui_shot_modals`,
+`ui_shot_vpn_dialog` → `target/ui-shots/{wizard_*,account_modal,dialog_*}.png`.
+
+- ☑ 6. **egui-modal: компактный заголовок «как у окна».** *(закрыт 2026-10-12)* Сейчас заголовок модалки — поля 16/14/10 px,
+  `title_font` 15 pt, без подложки, около 56 px высотой; у `egui-window` — полоса ~24–28 px с заливкой
+  `title_bg`, иконкой-глифом слева, шрифтом 13.5 и ✕ справа. Рядом с окнами модалка выглядит тяжелее.
+  Просьба: стиль заголовка, совпадающий с chrome `egui-window` — например
+  `ModalTheme::header: ModalHeader { Card (как сейчас), Window }` или билдер `.window_header(true)`:
+  высота и поля как у `WindowPanel`, заливка `title_bg`, линия `title_separator`, шрифт 13.5,
+  **иконка-глиф** (`.title_icon(glyph: &str, font: FontId)` — у нас Material Icons, `ModalIcon` не
+  подходит), ✕ того же вида, что у окна. В мосте kit — из тех же токенов, что `window_theme`, чтобы окно
+  и модалка одной темы совпадали пиксель в пиксель.
+
+  **Сделано (2026-10-12, ce8651f):** оконный заголовок включается `Modal::….window_header(true)` либо
+  `ModalTheme::header = ModalHeader::Window` (умолчание `Card` — вид прежний). Полоса 26 pt с заливкой
+  `ModalTheme::title_bg`, линией `separator`, шрифтом 13.5, ✕ того же вида, что у окна: метрики и рисование
+  общие с `egui-window` (`egui_mods_core::chrome`). Иконка-глиф — `.title_icon("{e8b8}", FontId::new(14.0,
+  family_material))` (работает в обоих видах). Радиус карточки в этом режиме — `ModalTheme::window_corner_radius`
+  (6, как `WindowTheme`). Мост kit `modal_theme` берёт `title_bg` из `well` — те же токены, что `window_theme`.
+  Тесты: `window_header_matches_egui_window_title_bar` (сверка с настоящим `WindowPanel`),
+  `window_header_is_26_high_flush_with_card_inner_edge`, `card_header_default_is_unchanged`,
+  `t05_modal_window_header_uses_window_theme_tokens`. Что менять E-NxT: в формах `.window_header(true)
+  .title_icon(..)` вместо `.icon(ModalIcon::…)`. Фон тела модалки — `card_fill` (`ground`), у окна —
+  `surface`; чтобы совпасть с окном и по телу, задайте `card_fill = surface`. Заодно фокус кнопок и ✕
+  модалки — 1 px `Inside` ровно по форме (было `expand(2)` + `Outside` 1.5 px, выпирало на 3.5 px).
+- ☐ 7. **egui-vtable / egui-vtree: колесо не «съедается» таблицей.** `widget.rs` (vtable ~235,
+  vtree ~439) читает `i.smooth_scroll_delta.y`, но не вычитает использованное. Внутри прокручиваемого
+  родителя (тело `egui-modal`, `ScrollArea` формы «Настройки → Сеть») колесо над таблицей сначала крутит
+  **родителя**, и только когда тот упёрся — саму таблицу. Ожидаемо (как вложенные `ScrollArea` egui):
+  таблица под курсором забирает столько дельты, сколько смогла прокрутить
+  (`input_mut(|i| i.smooth_scroll_delta.y -= used)`), а остаток у края списка отдаёт родителю.
+  Тест: дерево стран в `ScrollArea` выше экрана — колесо над деревом двигает дерево, родитель стоит.
+- ☑ 8. **egui-modal: скроллбар тела ложится на контент.** *(закрыт 2026-10-12)* Поля тела (`BODY_PAD_X`) стоят *снаружи*
+  `ScrollArea`, поэтому контент доходит до правого края области прокрутки, и плавающий скроллбар рисуется
+  поверх правой границы групп/рамок (`dialog_full.png`, режим «Свои страны»). В окне «Настройки» E-NxT
+  отступ стоит *внутри* `ScrollArea`, и полоса ложится в него. Просьба: учитывать полосу в теле модалки —
+  правый отступ внутри `ScrollArea` (`content_margin`) не меньше ширины полосы
+  (`spacing.scroll.bar_width + bar_inner_margin + bar_outer_margin`), либо резерв только когда тело
+  действительно прокручивается. Обходить у себя не будем: тело модалки — ваше.
+
+  **Сделано (2026-10-12, ce8651f):** правое поле тела перенесено внутрь `ScrollArea` (`content_margin`).
+  Когда тело прокручивается, оно не меньше площади полосы (`bar_width + bar_inner_margin + bar_outer_margin`);
+  когда нет — прежние 16 pt. Сплошная полоса место берёт сама, без удвоения. Тесты:
+  `scrollbar_never_overlaps_content_when_body_scrolls`, `no_extra_margin_when_body_does_not_scroll`,
+  `default_style_bar_fits_in_body_padding`, `solid_bar_gets_no_double_reserve`. От E-NxT ничего не требуется.
