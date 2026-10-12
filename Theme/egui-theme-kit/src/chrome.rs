@@ -304,12 +304,7 @@ fn icon_button(
     // Клавиатурный фокус: рамка акцента 1 px ровно по кнопке (Inside, тот же
     // радиус) — ничего не выходит за `rect`.
     if resp.has_focus() {
-        painter.rect_stroke(
-            rect,
-            CornerRadius::same(2),
-            Stroke::new(1.0, p.accent.to_color32()),
-            StrokeKind::Inside,
-        );
+        egui_mods_core::chrome::focus_ring(&painter, rect, p.accent.to_color32());
     }
     let c = rect.center();
     let s = 5.0;

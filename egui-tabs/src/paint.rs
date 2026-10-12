@@ -357,6 +357,17 @@ pub(crate) fn draw_close_glyph(
     cross(painter, center, r, stroke);
 }
 
+/// Рамка клавиатурного фокуса кнопки ленты: 1 px `Inside` ровно по `rect`
+/// с радиусом самой кнопки (3).
+pub(crate) fn draw_focus_ring(painter: &Painter, rect: Rect, color: Color32) {
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(3),
+        Stroke::new(1.0, color),
+        egui::StrokeKind::Inside,
+    );
+}
+
 /// Кнопка ленты (`+`, `▾`): подложка + глиф по центру.
 pub(crate) fn draw_icon_button(
     painter: &Painter,

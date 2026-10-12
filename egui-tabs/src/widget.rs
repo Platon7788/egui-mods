@@ -42,9 +42,9 @@ use crate::layout::{
     pinned_width, tab_layout,
 };
 use crate::paint::{
-    clip_with_feather, draw_close_glyph, draw_icon_button, ensure_clockwise, fill_convex,
-    galley_centered, lerp_color, lighten, plain_galley, readable_on, snap_px, snap_rect,
-    title_galley,
+    clip_with_feather, draw_close_glyph, draw_focus_ring, draw_icon_button, ensure_clockwise,
+    fill_convex, galley_centered, lerp_color, lighten, plain_galley, readable_on, snap_px,
+    snap_rect, title_galley,
 };
 use crate::response::TabResponse;
 use crate::theme::TabTheme;
@@ -869,6 +869,9 @@ impl<T: TabItem> TabControl<T> {
                     theme.tab_bg
                 };
                 draw_icon_button(ui.painter(), r, glyph, &g.title_font, bg, theme.text_muted);
+                if resp.has_focus() {
+                    draw_focus_ring(ui.painter(), r, theme.focus_ring);
+                }
             }
         }
         // Автоскролл у краёв при перетаскивании.
@@ -1103,6 +1106,7 @@ impl<T: TabItem> TabControl<T> {
                 vis_hover,
                 close_hovered,
                 pinned_right,
+                out.focused,
             )
         };
         if pulsing {
@@ -1126,6 +1130,9 @@ impl<T: TabItem> TabControl<T> {
                 theme.tab_bg
             };
             draw_icon_button(ui.painter(), r, "+", &g.title_font, bg, theme.text_muted);
+            if resp.has_focus() {
+                draw_focus_ring(ui.painter(), r, theme.focus_ring);
+            }
             if resp.clicked() {
                 out.push(TabAction::AddRequested);
             }
@@ -1147,6 +1154,9 @@ impl<T: TabItem> TabControl<T> {
                 theme.tab_bg
             };
             draw_icon_button(ui.painter(), r, "▾", &g.title_font, bg, theme.text_muted);
+            if resp.has_focus() {
+                draw_focus_ring(ui.painter(), r, theme.focus_ring);
+            }
             // Все вкладки в визуальном порядке; скрытые (целиком или
             // частично за краем) — курсивом.
             egui::Popup::menu(&resp)
@@ -2032,7 +2042,7 @@ impl<T: TabItem> TabControl<T> {
             pulsing |= draw_content(&p, &pc, e, full, vis, fill, slack);
             if is_active && focused {
                 p.rect_stroke(
-                    rect.shrink(1.0),
+                    rect,
                     corner,
                     Stroke::new(1.0, theme.focus_ring),
                     StrokeKind::Inside,
@@ -2081,6 +2091,7 @@ impl<T: TabItem> TabControl<T> {
         hovered_hit: Option<usize>,
         close_hovered: Option<usize>,
         pinned_right: f32,
+        focused: bool,
     ) -> bool {
         let ctx = ui.ctx();
         let base_id = self.base_id;
@@ -2248,6 +2259,22 @@ impl<T: TabItem> TabControl<T> {
                 vis,
                 (&mut pts, &mut scratch, &mut band),
             );
+            if is_active && focused {
+                // Фокус ленты — рамка 1 px акцента по контуру активной
+                // вкладки, на полпикселя вглубь (линия пути центрирована).
+                trapezoid_perimeter_into(
+                    &mut pts,
+                    shape.shrink(0.5),
+                    g.skew,
+                    g.left_r,
+                    g.top_r,
+                    g.bot_r,
+                );
+                pt.add(Shape::closed_line(
+                    pts.clone(),
+                    Stroke::new(1.0, theme.focus_ring),
+                ));
+            }
             if Some(i) == drag_i {
                 // Перетаскиваемая — с акцентным контуром.
                 trapezoid_perimeter_into(
