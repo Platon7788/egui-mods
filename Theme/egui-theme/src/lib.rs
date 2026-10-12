@@ -561,7 +561,9 @@ pub fn visuals(t: &ThemePalette) -> Visuals {
     let link = t.link().to_color32();
     v.widgets.inactive.bg_stroke = Stroke::new(1.0, t.outline().to_color32());
     v.widgets.hovered.fg_stroke = Stroke::new(1.0, link);
-    v.widgets.active.fg_stroke = Stroke::new(1.0, link);
+    // Нажатие — яркий `ink`, не акцент: в egui `strong_text_color()` = текст
+    // нажатого виджета, иначе весь `ui.strong(..)` стал бы акцентным.
+    v.widgets.active.fg_stroke = Stroke::new(1.0, ink);
     v.widgets.hovered.bg_fill = t.widget_hover_fill();
     v.widgets.hovered.weak_bg_fill = t.widget_hover_fill();
     v.widgets.hovered.bg_stroke = Stroke::new(1.0, accent);
@@ -645,8 +647,9 @@ mod tests {
         assert_eq!(v.weak_text_color(), t.muted.to_color32(), "weak — muted");
         assert_eq!(v.widgets.inactive.text_color(), t.ink_dim.to_color32());
         assert_eq!(v.widgets.hovered.text_color(), t.link().to_color32());
-        // `strong_text_color` = текст нажатого виджета (у egui так) = link.
-        assert_eq!(v.strong_text_color(), t.link().to_color32());
+        // `strong_text_color` = текст нажатого виджета (у egui так) = ink:
+        // `ui.strong(..)` не должен становиться акцентным.
+        assert_eq!(v.strong_text_color(), t.ink.to_color32());
         assert_ne!(
             v.widgets.inactive.text_color(),
             v.widgets.hovered.text_color(),

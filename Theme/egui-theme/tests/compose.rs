@@ -119,11 +119,15 @@ fn hover_and_pressed_are_not_accent_fills() {
             assert!(hov < idle, "{}: hover темнее покоя", pack.id);
         }
         assert!(act < hov, "{}: нажатая темнее hover", pack.id);
-        // Рамка hover/active — акцент 1 px; текст — link().
-        for (n, s) in [("hovered", &w.hovered), ("active", &w.active)] {
+        // Рамка hover/active — акцент 1 px; текст hover — link(), нажатия — ink
+        // (это же `strong_text_color`: `ui.strong` не становится акцентным).
+        for (n, s, text) in [
+            ("hovered", &w.hovered, p.link()),
+            ("active", &w.active, p.ink),
+        ] {
             assert_eq!(s.bg_stroke.width, 1.0, "{}: {n}", pack.id);
             assert_eq!(s.bg_stroke.color, p.accent.to_color32(), "{}: {n}", pack.id);
-            assert_eq!(s.fg_stroke.color, p.link().to_color32(), "{}: {n}", pack.id);
+            assert_eq!(s.fg_stroke.color, text.to_color32(), "{}: {n}", pack.id);
         }
     }
 }

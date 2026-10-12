@@ -26,9 +26,9 @@ chrome live in [`egui-theme-kit`](../egui-theme-kit).
   (status colors shifted toward black until the ink reaches 4.5:1),
   `widget_hover_fill()` (surface +6 % toward the light pole), `widget_pressed_fill()`
   (surface +12 % toward black), `outline()` (`hair` raised to 3:1). `visuals()` follows the
-  state rule: hover/pressed = no accent fill, `link()` text, 1 px accent stroke,
-  `expansion` 0. Note: `Visuals::strong_text_color()` equals the pressed widget
-  text, i.e. `link()`.
+  state rule: hover/pressed = no accent fill, 1 px accent stroke, hover text `link()`,
+  pressed text `ink` (egui's `strong_text_color()` is the pressed text, so `ui.strong(..)`
+  stays `ink`), `expansion` 0.
 - Consumer semantic tokens `SemanticTokens { categorical: [Rgba8; 8], special }`
   (agents, tags, series; magenta "packed" role of IDA/x64dbg): every pack crate
   exports explicit `SEMANTIC`; `palette.derived_semantic()` / `categorical()` /
