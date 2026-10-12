@@ -129,7 +129,8 @@ fn all_builtin_lexers_preserve_utf8_ranges_on_malformed_and_mixed_input() {
                 seed ^= seed << 13;
                 seed ^= seed >> 7;
                 seed ^= seed << 17;
-                line.push_str(fragments[seed as usize % fragments.len()]);
+                let pick = seed % u64::try_from(fragments.len()).unwrap_or(1);
+                line.push_str(fragments[usize::try_from(pick).unwrap_or(0)]);
             }
             carried = check(&line, language, carried);
             for state in states {
