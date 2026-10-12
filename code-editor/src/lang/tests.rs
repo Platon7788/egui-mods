@@ -84,20 +84,6 @@ fn language_equality_is_by_variant_and_custom_identity() {
 }
 
 #[test]
-fn tokenize_line_into_appends_and_matches_tokenize_line() {
-    let line = "let x = 1; // c";
-    let (expected, next) = tokenize_line(line, &Language::Rust, State::Code);
-    let mut out = vec![Token {
-        kind: TokenKind::Keyword,
-        start: 0,
-        len: 0,
-    }];
-    let state = definition(&Language::Rust).tokenize_line_into(line, LineState::Code, &mut out);
-    assert_eq!(state, LineState::from(next));
-    assert_eq!(&out[1..], &expected[..]);
-}
-
-#[test]
 fn custom_and_unknown_states_are_treated_as_code_by_builtins() {
     for lang in Language::builtins() {
         let a = definition(lang).tokenize_line("x = 1", LineState::Code);

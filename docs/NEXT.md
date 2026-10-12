@@ -9,47 +9,28 @@
 Аудит современного хоста, HiDPI/герцовки и интеграции потребителя:
 [HOST-DISPLAY-AUDIT](HOST-DISPLAY-AUDIT-2026-10-11.md).
 
-## code-editor: редактор поверх TextEdit (2026-10-08)
+## code-editor: редактор поверх TextEdit (аудит 2026-10-12)
 
-По поручению пользователя реализована первая версия редактора; имя Cargo
 package и каталога — `code-editor`, Rust import — `code_editor`.
-Архитектура, парный пилот и границы —
-[IMPLEMENTATION](../code-editor/docs/IMPLEMENTATION.md), API —
-[README](../code-editor/README.md). Демо:
-`cargo run -p code-editor --example code-editor-demo`.
+Архитектура и границы — [IMPLEMENTATION](../code-editor/docs/IMPLEMENTATION.md),
+контракт лексеров — [LEXER-AUDIT](../code-editor/docs/LEXER-AUDIT.md), API —
+[README](../code-editor/README.md), изменения — [CHANGELOG](../code-editor/CHANGELOG.md).
+Демо: `cargo run -p code-editor --example code-editor-demo`.
 
-Перенесены 14 языков + plain/custom; добавлен Lua 5.5. Реализованы gutter/маркеры, поиск/замена,
-навигация, проверенные программные правки, read-only, saved/modified,
-opt-in отступы и theme-kit bridge. Кеш готовой Galley/строк устраняет дорогую
-перераскладку неизменённого текста; полная геометрия, сборка после правок
-и undo snapshots остаются затратами больших документов. Это не
-виртуализированный редактор и не полный parity с ImGui EditorConfig.
-Добавлены `uppercase` Off/All/HexOnly и `english_layout_on_focus` с Windows
-coordinator и восстановлением; `hex_auto_space` локально форматирует ввод,
-сохраняя порядок nibble и manual boundaries. HEX-подсветка не
-означает бинарное редактирование. Решение, ограничения и аудит:
-[INPUT-LUA-AUDIT](../code-editor/docs/INPUT-LUA-AUDIT.md).
+16 языков + plain/custom. Аудит 2026-10-12 (ядро и языки): инкрементальный кеш
+подсветки (перетокенизация и раскладка только изменённых строк), поиск без учёта
+регистра за O(n + m) (KMP), индекс строк для выделения и курсора, `show()` разбит
+на шаги, `LineState` инкапсулирован, общие сканеры в `lang/common.rs`, лексеры
+проверены на враждебных строках (линейность, без паник). Замер на ~1 МБ (release):
+нажатие клавиши 46 → 7.4 мс, первый кадр 1659 → 731 мс —
+`cargo test -p code-editor --release --test performance -- --ignored --nocapture megabyte`;
+пропускная способность лексеров —
+`cargo test -p code-editor --release --test lexer_throughput -- --ignored --nocapture`.
 
-Глубокий аудит закрыл stale redo, IME/viewport failure paths, UTF-8 panic
-при malformed XML/Lua quote state и алгоритмические слабости лексеров.
-Отчёт с оценкой 8/10, ограничениями и дальнейшими направлениями —
-[DEEP-AUDIT](../code-editor/docs/DEEP-AUDIT.md). Детерминированный стресс —
-140 800 вызовов плюс матрица всех quote bytes; редактор — 323 passing tests.
-К семи первоначальным native captures добавлены Lua/HEX: exit 0, PNG просмотрены.
-Реальный Windows HKL focus/hide/drop test прошёл отдельно; custom highlighter
-example exit 0. Парные debug UI и оптимизированные lexer-only AB/BA замеры
-с их ограничениями сохранены в
-[validation](../code-editor/docs/validation/README.md).
-Полный workspace gate после окончательного source freeze завершён exit 0:
-all 2402 pass / 35 ignored, default 2309 / 34, no-default 2303 / 34;
-failures 0. Прошли fmt,
-три strict Clippy, rustdoc, theme feature matrix и window persistence.
-Логи и воспроизводимые параметры — в validation. Для экономии артефактов
-использован debug=0 с отдельным debug=2 для test package egui-prof: его
-symbol/source tests требуют PDB. Проверки и debug assertions не ослаблялись.
-Native IME/DPI и production release performance acceptance отдельно не
-заявляются. Задачи реализации завершены; изменение xflow остаётся открытым
-для архивирования человеком.
+Остаётся: штатный `TextEdit` копирует текст на правке и хранит до 100 полных
+снимков undo (программная правка клонирует историю: egui отдаёт undoer только
+копией). Это не виртуализированный редактор. Native IME/DPI отдельно не
+заявлены проверенными. Полный gate — `bash scripts/check.sh`.
 
 ## Системный аудит профайлера и предложение UI (2026-10-08)
 

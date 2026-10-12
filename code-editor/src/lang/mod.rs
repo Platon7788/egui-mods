@@ -86,16 +86,6 @@ pub trait SyntaxDefinition: Send + Sync {
     /// порядка вызовов (кеш может повторно использовать строки).
     fn tokenize_line(&self, line: &str, state: LineState) -> (Vec<Token>, LineState);
 
-    /// Как [`tokenize_line`](Self::tokenize_line), но дописывает токены в `out`:
-    /// вызывающий переиспользует буфер между строками. Реализация по умолчанию
-    /// вызывает `tokenize_line`; переопределяйте, если лексер умеет писать в
-    /// буфер без промежуточного `Vec`.
-    fn tokenize_line_into(&self, line: &str, state: LineState, out: &mut Vec<Token>) -> LineState {
-        let (tokens, next) = self.tokenize_line(line, state);
-        out.extend(tokens);
-        next
-    }
-
     /// Символы в конце строки, после которых Enter добавляет отступ.
     fn auto_indent_after(&self) -> &[char] {
         &['{']

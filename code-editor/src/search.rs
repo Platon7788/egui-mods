@@ -128,26 +128,59 @@ fn boundaries(text: &str, range: &Range<usize>) -> bool {
 /// Запрос, подготовленный под способ сравнения.
 enum Query<'a> {
     Exact(&'a str),
-    /// ASCII-запрос в ASCII-тексте; хранится в нижнем регистре.
-    Ascii(Vec<u8>),
-    /// lowercase каждого Unicode scalar запроса.
-    Folded(Vec<char>),
+    /// ASCII-запрос в ASCII-тексте: нижний регистр и таблица KMP.
+    Ascii(Vec<u8>, Vec<usize>),
+    /// lowercase каждого Unicode scalar запроса и таблица KMP.
+    Folded(Vec<char>, Vec<usize>),
 }
 
-/// Конец совпадения без учёта регистра, начинающегося в `start` (граница
-/// символа). lowercase символов текста сравнивается с `needle` без выделения
-/// памяти. Конец обязан попасть на границу исходного символа, а не в середину
-/// расширения вроде `İ` → `i\u{307}`.
-fn folded_end(text: &str, start: usize, needle: &[char]) -> Option<usize> {
-    let mut wanted = needle.iter();
-    for (offset, c) in text[start..].char_indices() {
-        for lower in c.to_lowercase() {
-            if wanted.next() != Some(&lower) {
-                return None;
-            }
+/// Префикс-функция KMP для `needle`.
+fn kmp_table<T: PartialEq>(needle: &[T]) -> Vec<usize> {
+    let mut fail = vec![0; needle.len()];
+    let mut k = 0;
+    for i in 1..needle.len() {
+        while k > 0 && needle[i] != needle[k] {
+            k = fail[k - 1];
         }
-        if wanted.as_slice().is_empty() {
-            return Some(start + offset + c.len_utf8());
+        if needle[i] == needle[k] {
+            k += 1;
+        }
+        fail[i] = k;
+    }
+    fail
+}
+
+/// Первое совпадение без учёта регистра, начинающееся не раньше `from`.
+/// KMP по потоку lowercase-символов текста: O(n + m) при любом тексте.
+/// Совпадение обязано начаться с первого и закончиться последним символом
+/// расширения исходного символа, а не в середине `İ` → `i\u{307}`.
+fn folded_find(text: &str, from: usize, needle: &[char], fail: &[usize]) -> Option<Range<usize>> {
+    let m = needle.len();
+    // Кольцо последних `m` позиций потока: (байт исходного символа, первый
+    // ли это lowercase-символ своего исходного).
+    let mut ring = vec![(0usize, false); m];
+    let (mut k, mut pos) = (0usize, 0usize);
+    for (offset, c) in text[from..].char_indices() {
+        let byte = from + offset;
+        let mut lower = c.to_lowercase().peekable();
+        let mut first = true;
+        while let Some(l) = lower.next() {
+            ring[pos % m] = (byte, first);
+            pos += 1;
+            first = false;
+            while k > 0 && needle[k] != l {
+                k = fail[k - 1];
+            }
+            if needle[k] == l {
+                k += 1;
+            }
+            if k == m {
+                let (start, at_char_start) = ring[(pos - m) % m];
+                if at_char_start && lower.peek().is_none() {
+                    return Some(start..byte + c.len_utf8());
+                }
+                k = fail[m - 1];
+            }
         }
     }
     None
@@ -160,21 +193,25 @@ fn find_from(text: &str, from: usize, query: &Query) -> Option<Range<usize>> {
             let start = from + text[from..].find(*query)?;
             Some(start..start + query.len())
         }
-        Query::Ascii(needle) => {
-            let bytes = text.as_bytes();
-            let len = needle.len();
-            let last_start = bytes.len().checked_sub(len)?;
-            (from..=last_start)
-                .find(|&i| {
-                    bytes[i].to_ascii_lowercase() == needle[0]
-                        && bytes[i..i + len].eq_ignore_ascii_case(needle)
-                })
-                .map(|start| start..start + len)
+        Query::Ascii(needle, fail) => {
+            // KMP по байтам в нижнем регистре: O(n + m) на любом тексте.
+            let m = needle.len();
+            let mut k = 0;
+            for (i, &b) in text.as_bytes().iter().enumerate().skip(from) {
+                let b = b.to_ascii_lowercase();
+                while k > 0 && needle[k] != b {
+                    k = fail[k - 1];
+                }
+                if needle[k] == b {
+                    k += 1;
+                }
+                if k == m {
+                    return Some(i + 1 - m..i + 1);
+                }
+            }
+            None
         }
-        Query::Folded(needle) => text[from..].char_indices().find_map(|(offset, _)| {
-            let start = from + offset;
-            folded_end(text, start, needle).map(|end| start..end)
-        }),
+        Query::Folded(needle, fail) => folded_find(text, from, needle, fail),
     }
 }
 
@@ -195,9 +232,13 @@ pub(crate) fn visit_matches(
     let prepared = if options.case_sensitive {
         Query::Exact(query)
     } else if text.is_ascii() && query.is_ascii() {
-        Query::Ascii(query.to_ascii_lowercase().into_bytes())
+        let needle = query.to_ascii_lowercase().into_bytes();
+        let fail = kmp_table(&needle);
+        Query::Ascii(needle, fail)
     } else {
-        Query::Folded(query.chars().flat_map(char::to_lowercase).collect())
+        let needle: Vec<char> = query.chars().flat_map(char::to_lowercase).collect();
+        let fail = kmp_table(&needle);
+        Query::Folded(needle, fail)
     };
     let mut from = 0;
     while let Some(range) = find_from(text, from, &prepared) {
@@ -349,5 +390,69 @@ mod tests {
             replace_all("xxx", "x", "y", state.options),
             ("yyy".into(), 3)
         );
+    }
+
+    /// Прежний наивный поиск без учёта регистра: эталон для KMP.
+    fn naive_folded(text: &str, needle: &[char]) -> Option<Range<usize>> {
+        text.char_indices().find_map(|(start, _)| {
+            let mut wanted = needle.iter();
+            for (offset, c) in text[start..].char_indices() {
+                for lower in c.to_lowercase() {
+                    if wanted.next() != Some(&lower) {
+                        return None;
+                    }
+                }
+                if wanted.as_slice().is_empty() {
+                    return Some(start..start + offset + c.len_utf8());
+                }
+            }
+            None
+        })
+    }
+
+    #[test]
+    fn folded_kmp_matches_the_naive_search_on_random_text() {
+        let alphabet = [
+            'a', 'A', 'i', 'I', '\u{130}', '\u{307}', 'ß', 's', 'S', 'Σ', 'σ', 'ж', 'Ж', ' ',
+        ];
+        let mut seed = 0x9E37_79B9_u32;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as usize % n
+        };
+        for _ in 0..3000 {
+            let text: String = (0..next(24))
+                .map(|_| alphabet[next(alphabet.len())])
+                .collect();
+            let query: String = (0..=next(4))
+                .map(|_| alphabet[next(alphabet.len())])
+                .collect();
+            let needle: Vec<char> = query.chars().flat_map(char::to_lowercase).collect();
+            let fail = kmp_table(&needle);
+            assert_eq!(
+                folded_find(&text, 0, &needle, &fail),
+                naive_folded(&text, &needle),
+                "{text:?} / {query:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn case_insensitive_search_is_linear_on_repetitive_text() {
+        // Ревью: "é" + "a"×1e6 и запрос "a"×63 + "b" — 1075 мс у прежнего
+        // поиска (O(n·m)); ASCII-путь проверяем тем же текстом без "é".
+        let query = format!("{}b", "a".repeat(63));
+        for text in [format!("é{}", "a".repeat(1_000_000)), "a".repeat(1_000_000)] {
+            let started = std::time::Instant::now();
+            let (_, count) = replace_all(&text, &query, "x", SearchOptions::default());
+            assert_eq!(count, 0);
+            assert!(
+                started.elapsed().as_millis() < 300,
+                "{:?}",
+                started.elapsed()
+            );
+        }
     }
 }

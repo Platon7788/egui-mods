@@ -199,11 +199,15 @@ impl Plugin for Coordinator {
         "code-editor keyboard layout"
     }
     fn on_begin_pass(&mut self, ui: &mut egui::Ui) {
-        lock(&self.0)
+        // Живые viewport читаются до блокировки: записи закрытых окон уходят,
+        // чтобы карта не росла на каждое когда-либо открытое окно.
+        let alive: Vec<egui::ViewportId> = ui.input(|i| i.raw.viewports.keys().copied().collect());
+        let viewport = ui.ctx().viewport_id();
+        let mut state = lock(&self.0);
+        state
             .seen
-            .entry(ui.ctx().viewport_id())
-            .or_default()
-            .clear();
+            .retain(|id, _| *id == viewport || alive.contains(id));
+        state.seen.entry(viewport).or_default().clear();
     }
     fn on_end_pass(&mut self, ui: &mut egui::Ui) {
         let focus = ui.memory(|m| m.focused());

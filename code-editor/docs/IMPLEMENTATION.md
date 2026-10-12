@@ -113,8 +113,8 @@ NUL/CR/Tab и обрывки строк, комментариев, fences и HTM
 
 Полный gate — `bash scripts/check.sh` (форматирование, три strict Clippy,
 тесты в трёх комбинациях фич, rustdoc, матрица фич theme-kit). Числа тестов
-меняются с кодом, поэтому здесь не фиксируются. Замер парного пилота —
-[validation/README.md](validation/README.md).
+меняются с кодом, поэтому здесь не фиксируются. Замеры — `tests/performance.rs` (`megabyte`) и
+`tests/lexer_throughput.rs` (оба `--ignored`, release).
 Экономия места debug=0 требовала отдельного debug=2 для test package egui-prof:
 иначе его существующие проверки символов/строк исходника закономерно падали.
 

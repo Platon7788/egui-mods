@@ -161,7 +161,8 @@ performance -- --ignored --nocapture megabyte`). Было → стало:
 - Не вошло в этот этап (отдельный владелец): методы-заглушки
   `SyntaxDefinition`, дублирование `lang::tokenize_line`, `Debug`/`PartialEq`
   для `Language`, `#[non_exhaustive]` для `TokenKind`/`LineState`,
-  `derive(Eq)` для `EditorTheme` (файлы `lang/**`, `token.rs`, `theme.rs`).
+  `derive(Eq)` для `EditorTheme` (файлы `lang/**`, `token.rs`, `theme.rs`) —
+  сделано в «Аудит 2026-10-12: языки» ниже.
 
 Тесты: добавлены регрессии на перекрывающееся «слово целиком», кеш поиска при
 смене документа, Shift+Enter, `max_len` с раскрытием отступа и Tab в пробелы,
@@ -190,8 +191,7 @@ performance -- --ignored --nocapture megabyte`). Было → стало:
 - Из `SyntaxDefinition` удалены `line_comment_prefix`, `block_comment_delimiters`,
   `bracket_pairs`, `auto_dedent_on`, `auto_close_pairs`, `is_word_char`: редактор
   их не вызывал. Уберите переопределения; остались `name`, `tokenize_line` и
-  `auto_indent_after`. Добавлен `tokenize_line_into(line, state, &mut Vec<Token>)`
-  (по умолчанию вызывает `tokenize_line`).
+  `auto_indent_after`.
 - `TokenKind::UserCodeMarker` и `SyntaxColors::marker` (остаток Dear ImGui)
   удалены; `SyntaxColors::color` исчерпывающий. `EditorTheme` теперь `Eq`.
 - `Token` стал `Copy + Eq`. Встроенные лексеры не выдают `Whitespace` и токены
