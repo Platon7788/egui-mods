@@ -47,6 +47,21 @@ fn button_activation_allowed(input: &InputState, id: egui::Id) -> bool {
 /// Native Copy не требует modifiers — это также команда меню/интеграции.
 /// При невызове helper вход не меняется; второй вызов не повторяет экспорт.
 pub fn take_copy_request(ui: &Ui) -> bool {
+    take_copy_request_with(ui).is_some()
+}
+
+/// Как [`take_copy_request`], но возвращает модификаторы команды, чтобы хост
+/// отличал Ctrl+C («копировать») от Ctrl+Shift+C («копировать иначе»).
+///
+/// `None` — команды не было. Нативный `Event::Copy` не несёт модификаторов:
+/// egui-winit превращает и Ctrl+C, и Ctrl+Shift+C в голый `Event::Copy` без
+/// `Event::Key`, поэтому для него возвращаются **удерживаемые сейчас**
+/// модификаторы (`InputState::modifiers`). Копирование из меню при отпущенных
+/// клавишах даёт [`Modifiers::NONE`], а с зажатым Shift — «копировать иначе».
+/// Для клавиатурного аккорда возвращаются модификаторы самого события. Если команд несколько, они сливаются в одну: `shift`
+/// выставлен, если он был хотя бы у одной. Отбор и потребление событий — те
+/// же, что у [`take_copy_request`].
+pub fn take_copy_request_with(ui: &Ui) -> Option<Modifiers> {
     ui.input_mut(take_copy_input)
 }
 
@@ -105,16 +120,29 @@ fn consume_exact_by(
     found
 }
 
-fn take_copy_input(input: &mut InputState) -> bool {
-    let mut requested = false;
+fn take_copy_input(input: &mut InputState) -> Option<Modifiers> {
+    let mut requested: Option<Modifiers> = None;
+    // Голый Event::Copy (egui-winit) не несёт модификаторов — берём удерживаемые.
+    let held = input.modifiers;
     // В egui 0.36 consume_key потребляет key только через events.retain;
     // отдельного consumed-state нет. Его matches_logically допускает лишний Alt
     // и может забрать AltGr+C рядом с Ctrl+C. Точный predicate сохраняет AltGr,
     // а key_pressed/num_presses видят ту же семантику потребления без scratch.
     input.events.retain(|event| {
-        let consume = matches!(event, Event::Copy) || copy_chord(event);
-        requested |= consume;
-        !consume
+        let modifiers = match event {
+            Event::Copy => held,
+            Event::Key { modifiers, .. } if copy_chord(event) => *modifiers,
+            _ => return true,
+        };
+        requested = Some(match requested {
+            None => modifiers,
+            // Первая команда задаёт ctrl/command; shift побеждает при слиянии.
+            Some(prev) => Modifiers {
+                shift: prev.shift || modifiers.shift,
+                ..if prev.is_none() { modifiers } else { prev }
+            },
+        });
+        false
     });
     requested
 }
@@ -308,10 +336,21 @@ mod tests {
             keep[1].clone(),
         ]);
         let capacity = input.events.capacity();
-        assert!(take_copy_input(&mut input));
+        assert!(take_copy_input(&mut input).is_some());
         assert_eq!(input.events, keep);
         assert_eq!(input.events.capacity(), capacity);
-        assert!(!take_copy_input(&mut input));
+        assert!(take_copy_input(&mut input).is_none());
+    }
+
+    #[test]
+    fn bare_native_copy_reports_held_modifiers() {
+        let mut inp = input(vec![Event::Copy]);
+        inp.modifiers = Modifiers::CTRL | Modifiers::SHIFT;
+        let got = take_copy_input(&mut inp).expect("copy");
+        assert!(got.shift && got.ctrl);
+        assert!(inp.events.is_empty());
+        let mut inp = input(vec![Event::Copy]);
+        assert_eq!(take_copy_input(&mut inp), Some(Modifiers::NONE));
     }
 
     #[test]
@@ -326,9 +365,9 @@ mod tests {
             let release = key(modifiers, false, false);
             let mut input = input(vec![key(modifiers, true, false), release.clone()]);
             // InputState.modifiers намеренно NONE: event authoritative.
-            assert!(take_copy_input(&mut input));
+            assert!(take_copy_input(&mut input).is_some());
             assert_eq!(input.events, [release]);
-            assert!(!take_copy_input(&mut input));
+            assert!(take_copy_input(&mut input).is_none());
         }
     }
 
@@ -341,10 +380,10 @@ mod tests {
             Event::Copy,
             key(Modifiers::CTRL, true, true),
         ]);
-        assert!(take_copy_input(&mut input));
+        assert!(take_copy_input(&mut input).is_some());
         assert!(!input.key_pressed(Key::C));
         assert!(input.events.is_empty());
-        assert!(!take_copy_input(&mut input));
+        assert!(take_copy_input(&mut input).is_none());
     }
 
     #[test]
@@ -364,9 +403,9 @@ mod tests {
         events.insert(1, key(Modifiers::CTRL, true, false));
         events.insert(3, Event::Copy);
         let mut input = input(events);
-        assert!(take_copy_input(&mut input));
+        assert!(take_copy_input(&mut input).is_some());
         assert_eq!(input.events, keep);
-        assert!(!take_copy_input(&mut input));
+        assert!(take_copy_input(&mut input).is_none());
         assert_eq!(input.events, keep);
     }
 
@@ -378,7 +417,30 @@ mod tests {
             Event::Text("ç".into()),
         ];
         let mut input = input(events.clone());
-        assert!(!take_copy_input(&mut input));
+        assert!(take_copy_input(&mut input).is_none());
         assert_eq!(input.events, events);
+    }
+
+    #[test]
+    fn copy_with_reports_modifiers_and_merges_shift() {
+        let mut inp = input(vec![Event::Copy]);
+        assert_eq!(take_copy_input(&mut inp), Some(Modifiers::NONE));
+        let mut inp = input(vec![key(Modifiers::CTRL, true, false)]);
+        assert_eq!(take_copy_input(&mut inp), Some(Modifiers::CTRL));
+        let both = Modifiers::CTRL | Modifiers::SHIFT;
+        let mut inp = input(vec![key(both, true, false)]);
+        assert_eq!(take_copy_input(&mut inp), Some(both));
+        // Слияние: shift у любой команды выигрывает, порядок не важен.
+        let mut inp = input(vec![
+            key(Modifiers::CTRL, true, false),
+            key(both, true, true),
+        ]);
+        assert_eq!(take_copy_input(&mut inp), Some(both));
+        let mut inp = input(vec![key(both, true, false), Event::Copy]);
+        let got = take_copy_input(&mut inp).unwrap();
+        assert!(got.shift && got.ctrl);
+        let mut inp = input(vec![Event::Copy, key(both, true, false)]);
+        assert!(take_copy_input(&mut inp).unwrap().shift);
+        assert!(inp.events.is_empty());
     }
 }

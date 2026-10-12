@@ -10,6 +10,79 @@ use crate::{CellEditInterrupted, CellEditInterruptionReason};
 use egui_mods_core::{EvictionReport, MultiSelection};
 use std::sync::Arc;
 
+/// Идентичность маски строк: `Arc` держится в отметке, поэтому адрес не может
+/// быть переиспользован другой маской (нет ABA); сравнение — `Arc::ptr_eq`.
+#[derive(Clone)]
+struct MaskIdentity(Arc<[bool]>);
+
+impl PartialEq for MaskIdentity {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+impl Eq for MaskIdentity {}
+impl std::fmt::Debug for MaskIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "MaskIdentity({:p}, len {})",
+            self.0.as_ptr(),
+            self.0.len()
+        )
+    }
+}
+
+/// Отметка актуальности [`ExportView`]: из чего построен порядок. Сравнивается
+/// с текущей через [`TableState::export_stamp`] / [`ExportView::is_stale`].
+///
+/// Источник учитывается по `source_id`, длине, `rows_version` и, для
+/// скользящего FIFO-окна, по `(source_id, content_revision, first_sequence)`:
+/// выселение с головы при неизменных `rows_version` и длине тоже делает
+/// снимок устаревшим.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportStamp {
+    source_id: Option<u64>,
+    fifo: Option<(u64, u64, u64)>,
+    rows_version: u64,
+    rows_len: usize,
+    filter: String,
+    sort: Option<(usize, bool)>,
+    sort_external: bool,
+    mask: Option<MaskIdentity>,
+    columns: Vec<usize>,
+    view_epoch: u64,
+}
+
+/// Снимок порядка показа для экспорта в файл: хост обходит `order` кадрами с
+/// бюджетом времени, пишет ячейки `columns` через канонический
+/// `TableRow::cell` и между кадрами проверяет [`Self::is_stale`] — данные,
+/// фильтр, сортировка, маска или набор колонок могли смениться.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportView {
+    /// Индексы исходных строк в порядке показа (после фильтра и сортировки).
+    pub order: Vec<usize>,
+    /// Видимые колонки (индексы `ColumnDef`) в порядке показа.
+    pub columns: Vec<usize>,
+    /// Из чего построено; см. [`Self::is_stale`].
+    pub stamp: ExportStamp,
+}
+
+impl ExportView {
+    /// Устарел ли снимок относительно текущего состояния и источника
+    /// (`rows`, `rows_version`, `cols` — те же, что уходят в виджет). Не
+    /// пересобирает индекс: O(число колонок + длина фильтра).
+    #[must_use]
+    pub fn is_stale<S: crate::TableSource + ?Sized>(
+        &self,
+        state: &TableState,
+        rows: &S,
+        rows_version: u64,
+        cols: &[ColumnDef],
+    ) -> bool {
+        self.stamp != state.export_stamp(rows, rows_version, cols)
+    }
+}
+
 /// Пользовательское состояние таблицы.
 #[derive(Clone, Debug, Default)]
 pub struct TableState {
@@ -46,6 +119,9 @@ pub struct TableState {
     pub(crate) scroll_anchor: Option<usize>,
     /// Кэш индекса; переиспользуется, пока ключ не сменится.
     pub(crate) index: IndexCache,
+    /// Счётчик явных `invalidate_view()`: отметка экспорта видит смену контекста
+    /// matches/compare, который ключ индекса не содержит.
+    pub(crate) view_epoch: u64,
     /// Индекс исходной строки, куда указывает клавиатурный курсор.
     /// Двигается вместе с выделением; хранится, чтобы Shift-навигация имела
     /// собственную точку старта, независимую от `selection.anchor()`.
@@ -468,6 +544,85 @@ impl TableState {
         self.ensure_index(rows, ctx, rows_version, cols).len()
     }
 
+    /// Порядок показа для экспорта «как в таблице»: фильтр, сортировка,
+    /// маска и видимые колонки. Пересобирает тот же индекс, что виджет (при
+    /// неизменном ключе — без прохода по строкам), поэтому согласован с
+    /// `filtered_len`; O(число показанных строк) на копию порядка.
+    ///
+    /// Аргументы — те же, что уходят в `virtual_table` этого кадра.
+    pub fn export_order<R: TableRow>(
+        &mut self,
+        rows: &[R],
+        rows_version: u64,
+        cols: &[ColumnDef],
+    ) -> ExportView {
+        self.export_order_source_with(rows, &(), rows_version, cols)
+    }
+
+    /// [`Self::export_order`] для строк с общим контекстом ([`TableRowCtx`]).
+    pub fn export_order_with<C: ?Sized, R: TableRowCtx<C>>(
+        &mut self,
+        rows: &[R],
+        ctx: &C,
+        rows_version: u64,
+        cols: &[ColumnDef],
+    ) -> ExportView {
+        self.export_order_source_with(rows, ctx, rows_version, cols)
+    }
+
+    /// [`Self::export_order`] для borrowed источника с общим контекстом.
+    pub fn export_order_source_with<
+        C: ?Sized,
+        R: TableRowCtx<C>,
+        S: crate::TableSource<Row = R> + ?Sized,
+    >(
+        &mut self,
+        rows: &S,
+        ctx: &C,
+        rows_version: u64,
+        cols: &[ColumnDef],
+    ) -> ExportView {
+        let order: Vec<usize> = self
+            .ensure_index(rows, ctx, rows_version, cols)
+            .iter()
+            .collect();
+        let stamp = self.export_stamp(rows, rows_version, cols);
+        ExportView {
+            order,
+            columns: stamp.columns.clone(),
+            stamp,
+        }
+    }
+
+    /// Текущая отметка экспорта без пересборки индекса (для сравнения с
+    /// [`ExportView::stamp`]). Сортировка, не попавшая в `cols`, отбрасывается
+    /// так же, как при построении индекса.
+    #[must_use]
+    pub fn export_stamp<S: crate::TableSource + ?Sized>(
+        &self,
+        rows: &S,
+        rows_version: u64,
+        cols: &[ColumnDef],
+    ) -> ExportStamp {
+        let sort = self.sort.filter(|&(col, _)| col < cols.len());
+        ExportStamp {
+            source_id: rows.source_id(),
+            fifo: rows
+                .fifo_window()
+                .map(|w| (w.source_id, w.content_revision, w.first_sequence)),
+            rows_version,
+            rows_len: rows.len(),
+            filter: self.filter.clone(),
+            sort,
+            sort_external: sort.is_some_and(|(c, _)| cols[c].sort_external),
+            mask: self.row_mask.as_ref().map(|m| MaskIdentity(Arc::clone(m))),
+            columns: (0..cols.len())
+                .filter(|&c| !self.is_column_hidden(c))
+                .collect(),
+            view_epoch: self.view_epoch,
+        }
+    }
+
     /// Единая точка пересборки индекса — её зовут и виджет, и
     /// [`Self::filtered_len_with`], чтобы аргументы `ensure` не разошлись.
     pub(crate) fn ensure_index<
@@ -695,6 +850,7 @@ impl TableState {
     /// matches/compare или данных той же длины без нового rows_version.
     /// Не переносит identity строк: reorder требует version/key или явный remap.
     pub fn invalidate_view(&mut self) {
+        self.view_epoch = self.view_epoch.wrapping_add(1);
         self.index.invalidate();
         self.cursor_disp = None;
     }

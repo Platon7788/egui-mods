@@ -2,6 +2,37 @@
 
 ## Не выпущено
 
+### Заявки VectRE: копирование, экспорт, DnD (2026-10-12)
+
+- UI-4 №1: `BoundedTsv::finish_partial() -> (String, usize, Option<CopyRejection>)`
+  отдаёт начало до первого превышения бюджета по границе строки.
+  `TableConfig::copy_overflow: CopyOverflow` (`Refuse` по умолчанию — прежнее
+  поведение, `Truncate` — в буфер уходит начало) и событие
+  `TableEvents::copy_truncated: Option<CopyTruncated { copied, total, reason }>`
+  (`total: Option<usize>` — `None`, если копию остановил лимит просмотра
+  `max_scan_rows`; подсчёт идёт только в пределах того же бюджета, O(бюджет));
+  если не влезла уже первая строка — обычный `copy_rejected`.
+- UI-4 №2: `CopyColumns::Set(&'static [usize])` — колонки копии в заданном
+  порядке, независимо от скрытия; текст из канонического `cell`. Индексы
+  `>= cols.len()` дают пустую ячейку без вызова `cell` (в таблице и дереве). Остаётся `Copy`.
+- UI-4 №4: реэкспорт общего поля фильтра `filter_bar` / `FilterBarOptions` /
+  `FilterBarLabels` из `egui-mods-core`.
+- UI-6 №5: `TableState::export_order[_with|_source_with]` → `ExportView
+  { order, columns, stamp }`: порядок показа (фильтр, сортировка, маска) и
+  видимые колонки; `ExportView::is_stale(state, &source, rows_version,
+  &cols)` / `TableState::export_stamp(&source, rows_version, &cols)` позволяют
+  хосту заметить (в том числе сдвиг скользящего FIFO-окна, `invalidate_view()`,
+  смену маски по `Arc::ptr_eq` и флага `sort_external`), что данные
+  сменились посреди экспорта кадрами с бюджетом.
+- RV-H H5 №1: `TableTheme::paint_drag_label(ctx, id, pointer, text, allowed)`
+  рисует подпись хоста вне таблицы тем же видом, что подпись виджета;
+  `dnd::paint_drag_label` больше не `#[doc(hidden)]` (низкоуровневый вариант).
+- RV-H H5 №2: шапка колонок во время перетаскивания (при `accept_drops` и
+  `header`) — зона «нельзя»: подпись `drag_label` с `row: None, allowed:
+  false`, курсор `NoDrop`. Новые поля `TableEvents::drop_hovering:
+  Option<bool>` (payload над телом или шапкой; `Some(allowed)`) и `body_rect:
+  Option<Rect>`. `drop_over` / `dropped` не изменились.
+
 - Opt-in guard принятого внешнего sort и caller readiness блокирует действия
   по устаревшим строкам после header в том же кадре. Header/paint/scroll
   сохраняются; default synchronous поведение не изменено.

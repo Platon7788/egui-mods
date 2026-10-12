@@ -14,6 +14,8 @@ use std::sync::Arc;
 #[derive(Clone, Debug, Default)]
 pub struct TreeState {
     pub(crate) bound_arena: Option<u64>,
+    /// Кэш [`Self::matched_len`]; ключ — арена, версии, фильтр и маска.
+    pub(crate) matched: Option<MatchedCache>,
     pub(crate) remap_pending: bool,
     pub(crate) edit_session: u64,
     pub(crate) edit_origin: Option<EditOrigin>,
@@ -103,6 +105,29 @@ pub(crate) enum DragOrigin {
     Selection,
 }
 
+/// Узел из [`TreeState::filtered_preorder_items`]: глубина и позиция среди
+/// братьев в арене (как последний элемент [`TreeArena::path`]).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct PreorderItem {
+    /// Узел.
+    pub node: NodeId,
+    /// Глубина: корень — 0.
+    pub depth: usize,
+    /// Индекс среди братьев в арене (не в порядке показа).
+    pub index: usize,
+}
+
+impl PreorderItem {
+    /// Обновить путь «корень, ребёнок, …» для этого узла по предыдущему: путь
+    /// обрезается до `depth` и получает `index`. Для узлов в порядке
+    /// `filtered_preorder_items` даёт ровно [`TreeArena::path`] за O(1)
+    /// амортизированно, без аллокаций на узел.
+    pub fn apply(&self, path: &mut Vec<usize>) {
+        path.truncate(self.depth);
+        path.push(self.index);
+    }
+}
+
 /// Строка плоского кэша: узел, глубина и **эффективные** флаги раскрытия
 /// (в отфильтрованном виде они не совпадают с флагами арены).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -127,6 +152,17 @@ pub(crate) struct FlatKey {
     sort: Option<(usize, bool)>,
     external: bool,
     collapse_gen: u64,
+}
+
+/// Кэш счёта совпавших узлов ([`TreeState::matched_len`]).
+#[derive(Clone, Debug)]
+pub(crate) struct MatchedCache {
+    arena: u64,
+    version: u64,
+    data_version: u64,
+    filter: String,
+    mask: Option<Arc<[bool]>>,
+    len: usize,
 }
 
 /// Плоский кэш + рабочие буферы пересборки (переиспользуются — без
@@ -332,6 +368,7 @@ impl TreeState {
     /// Сам адрес контекста не является версией; вызывает владелец данных.
     pub fn invalidate_view(&mut self) {
         self.flat.key = None;
+        self.matched = None;
         self.view_revision = self
             .view_revision
             .checked_add(1)
@@ -344,6 +381,7 @@ impl TreeState {
     /// visible_len/view до следующего кадра отражают пустой освобождённый кэш.
     pub fn release_cached_memory(&mut self) {
         self.flat = FlatCache::default();
+        self.matched = None;
         self.cursor_disp = None;
     }
 
@@ -600,10 +638,16 @@ impl TreeState {
         self.flat.rows.iter().map(|r| r.node)
     }
 
-    /// Число строк плоского вида **для текущего кадра**, до
+    /// Число **строк вида** (не совпадений) **для текущего кадра**, до
     /// [`crate::virtual_tree`]: пересобирает тот же кэш, что и виджет, так
     /// что следующий кадр второго прохода не делает; при неизменном ключе —
     /// O(1).
+    ///
+    /// Без фильтра и маски это видимые строки (узлы под раскрытыми
+    /// предками), с фильтром — совпавшие узлы **вместе с их предками**
+    /// (предки раскрыты автоматически, кроме свёрнутых в фильтре
+    /// пользователем). Для счёта «N из M» по совпадениям, независимо от
+    /// раскрытия, — [`Self::matched_len`].
     pub fn filtered_len<T: TreeNode>(&mut self, arena: &TreeArena<T>, cols: &[ColumnDef]) -> usize {
         self.filtered_len_with(arena, &(), cols)
     }
@@ -618,6 +662,161 @@ impl TreeState {
     ) -> usize {
         self.ensure_flat(arena, ctx, cols);
         self.flat.rows.len()
+    }
+
+    /// Сколько узлов **совпало** с фильтром и маской — независимо от
+    /// раскрытия и без предков, которые показаны ради совпавших потомков.
+    /// Без фильтра и маски совпадают все живые узлы арены. Для «N из M»:
+    /// `matched_len` из [`TreeArena::len`].
+    ///
+    /// Без фильтра и маски — O(1) (`arena.len()`). Иначе один обход O(узлов) при
+    /// смене арены (версии), фильтра или маски, дальше O(1) из кэша; сортировка
+    /// и раскрытие на счёт не влияют. У стримингового дерева под фильтром
+    /// каждое изменение арены даёт один такой обход на кадр, где счёт читают —
+    /// вызывайте его раз в кадр и не чаще, чем нужно показать «N из M».
+    pub fn matched_len<T: TreeNode>(&mut self, arena: &TreeArena<T>) -> usize {
+        self.matched_len_with(arena, &())
+    }
+
+    /// [`Self::matched_len`] для узлов с контекстом ([`TreeNodeCtx`]).
+    pub fn matched_len_with<C: ?Sized, T: TreeNodeCtx<C>>(
+        &mut self,
+        arena: &TreeArena<T>,
+        ctx: &C,
+    ) -> usize {
+        // Без фильтра и маски совпадают все живые узлы: обхода и кэша не нужно.
+        if self.filter.is_empty() && self.node_mask.is_none() {
+            return arena.len();
+        }
+        if let Some(c) = &self.matched
+            && c.arena == arena.instance_id()
+            && c.version == arena.version()
+            && c.data_version == arena.data_version()
+            && c.filter == self.filter.as_ref()
+            && same_mask(c.mask.as_ref(), self.node_mask.as_ref())
+        {
+            return c.len;
+        }
+        let mask = self.node_mask.as_deref();
+        let filter: &str = self.filter.as_ref();
+        let mut len = 0usize;
+        let mut stack: Vec<NodeId> = arena.roots().to_vec();
+        while let Some(id) = stack.pop() {
+            let Some(n) = arena.get(id) else { continue };
+            stack.extend_from_slice(n.children());
+            if mask.is_none_or(|m| m.get(id.index as usize).copied().unwrap_or(false))
+                && (filter.is_empty() || n.data().matches(ctx, filter))
+            {
+                len += 1;
+            }
+        }
+        self.matched = Some(MatchedCache {
+            arena: arena.instance_id(),
+            version: arena.version(),
+            data_version: arena.data_version(),
+            filter: filter.to_owned(),
+            mask: self.node_mask.clone(),
+            len,
+        });
+        len
+    }
+
+    /// Все узлы под текущим фильтром и маской **в порядке показа**,
+    /// включая потомков свёрнутых узлов: совпавшие и их предки (предки
+    /// нужны, чтобы иерархия не рвалась; число совпавших без предков —
+    /// [`Self::matched_len`]). Без фильтра и маски — все узлы. Сортировка
+    /// братьев — текущая `sort` (внешняя `sort_external` порядок не
+    /// меняет, как и в виде). Для экспорта в файл вместе с
+    /// [`TreeArena::path`].
+    ///
+    /// Не меняет кэш вида и состояние; O(узлов) на вызов — вызывайте один раз
+    /// на экспорт и обходите результат кадрами с бюджетом.
+    pub fn filtered_preorder<T: TreeNode>(
+        &self,
+        arena: &TreeArena<T>,
+        cols: &[ColumnDef],
+    ) -> impl ExactSizeIterator<Item = NodeId> + use<T> {
+        self.filtered_preorder_with(arena, &(), cols)
+    }
+
+    /// [`Self::filtered_preorder`] для узлов с контекстом ([`TreeNodeCtx`]).
+    pub fn filtered_preorder_with<C: ?Sized, T: TreeNodeCtx<C>>(
+        &self,
+        arena: &TreeArena<T>,
+        ctx: &C,
+        cols: &[ColumnDef],
+    ) -> impl ExactSizeIterator<Item = NodeId> + use<C, T> {
+        self.filtered_preorder_items_with(arena, ctx, cols)
+            .map(|item| item.node)
+    }
+
+    /// [`Self::filtered_preorder`] с глубиной и индексом среди братьев в арене:
+    /// позиция каждого узла за O(1), без квадратичных `TreeArena::path`.
+    /// Путь узла в смысле [`TreeArena::path`] ведёт [`PreorderItem::apply`].
+    ///
+    /// Один проход O(узлов) плюс O(детей каждого встреченного родителя) на
+    /// индексы братьев; память — два вектора по числу слотов арены.
+    pub fn filtered_preorder_items<T: TreeNode>(
+        &self,
+        arena: &TreeArena<T>,
+        cols: &[ColumnDef],
+    ) -> impl ExactSizeIterator<Item = PreorderItem> + use<T> {
+        self.filtered_preorder_items_with(arena, &(), cols)
+    }
+
+    /// [`Self::filtered_preorder_items`] для узлов с контекстом.
+    pub fn filtered_preorder_items_with<C: ?Sized, T: TreeNodeCtx<C>>(
+        &self,
+        arena: &TreeArena<T>,
+        ctx: &C,
+        cols: &[ColumnDef],
+    ) -> impl ExactSizeIterator<Item = PreorderItem> + use<C, T> {
+        let sort = self.sort.filter(|&(c, _)| c < cols.len());
+        let sort = sort.filter(|&(c, _)| !cols.get(c).is_some_and(|d| d.sort_external));
+        // Свежий кэш без свёрнутых узлов: полный прямой обход оставленных.
+        let mut scratch = FlatCache::default();
+        scratch.rebuild_filtered(
+            arena,
+            ctx,
+            &self.filter,
+            self.node_mask.as_deref(),
+            sort,
+            &crate::flags::Flags::default(),
+            &mut || true,
+        );
+        // Индекс среди братьев в арене: список детей родителя размечается один
+        // раз при первой встрече (корни — «виртуальный родитель» с индексом
+        // `slot_count`).
+        let slots = arena.slot_count();
+        let mut index = vec![0usize; slots];
+        let mut filled = vec![false; slots + 1];
+        let fill = |index: &mut [usize],
+                    filled: &mut [bool],
+                    parent: Option<NodeId>,
+                    siblings: &[NodeId]| {
+            let key = parent.map_or(slots, |p| p.index as usize);
+            if !std::mem::replace(&mut filled[key], true) {
+                for (i, s) in siblings.iter().enumerate() {
+                    index[s.index as usize] = i;
+                }
+            }
+        };
+        let mut items = Vec::with_capacity(scratch.rows.len());
+        for row in &scratch.rows {
+            let Some(node) = arena.get(row.node) else {
+                continue;
+            };
+            match node.parent().and_then(|p| arena.get(p).map(|n| (p, n))) {
+                Some((p, parent)) => fill(&mut index, &mut filled, Some(p), parent.children()),
+                None => fill(&mut index, &mut filled, None, arena.roots()),
+            }
+            items.push(PreorderItem {
+                node: row.node,
+                depth: row.depth,
+                index: index[row.node.index as usize],
+            });
+        }
+        items.into_iter()
     }
 
     /// Пересобрать плоский кэш, если сменился ключ `(экземпляр арены,

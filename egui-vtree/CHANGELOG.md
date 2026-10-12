@@ -2,6 +2,28 @@
 
 ## Не выпущено
 
+### Заявки VectRE: копирование, фильтр, экспорт, DnD (2026-10-12)
+
+- UI-4 №1–2: `TreeConfig::copy_overflow` / `TreeEvents::copy_truncated` и
+  `CopyColumns::Set(&[..])` — как в `egui-vtable` (общий путь `BoundedTsv`).
+- UI-4 №4: реэкспорт `filter_bar` / `FilterBarOptions` / `FilterBarLabels`.
+- UI-4 №5: `TreeState::matched_len[_with](&arena)` — число совпавших с фильтром
+  и маской узлов независимо от раскрытия и без предков (кэш по арене, версиям,
+  фильтру и маске). Документация `filtered_len` уточнена: это строки вида
+  (совпавшие вместе с предками), а не совпадения.
+- UI-6 №5: `TreeState::filtered_preorder[_with](&arena, [ctx,] cols)` — все
+  узлы под фильтром (совпавшие и их предки), включая потомков свёрнутых, в
+  порядке показа с текущей сортировкой; `TreeArena::path(id) -> Option<Vec<usize>>`
+  (позиция «корень/ребёнок/…», O(глубина × братья) — для единичных поисков) и
+  обратное `node_at_path`. Для обхода целиком — `filtered_preorder_items[_with]`
+  → `PreorderItem { node, depth, index }` и `PreorderItem::apply(&mut path)`:
+  путь каждого узла за O(1) амортизированно (без квадратичных вызовов `path`).
+  `matched_len` без фильтра и маски — O(1) (`arena.len()`).
+- RV-H H5: шапка колонок при перетаскивании — зона «нельзя» (подпись
+  `drag_label` с `row: None, allowed: false`, `NoDrop`); `TreeEvents::drop_hovering:
+  Option<bool>` и `body_rect: Option<Rect>`; подпись хоста вне дерева —
+  `TableTheme::paint_drag_label` (тема общая с таблицей).
+
 - Opt-in prepared visibility: закрытый worker-снимок топологии/данных,
   точный запрос и проверенный импорт полного плоского кэша без DFS в UI.
   Default синхронный путь и worker используют один канонический DFS;

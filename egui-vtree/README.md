@@ -152,6 +152,21 @@ modernization plan; the probes deliberately fail on the audited baseline.
   `copy_to_clipboard`. `copy_limits` bounds rows, bytes, cell callbacks and
   scanned rows; `copy_rejected` leaves the clipboard unchanged on refusal.
   Consumer callbacks must independently bound their own work/allocations.
+  `copy_columns: CopyColumns::Set(&[..])` and `copy_overflow:
+  CopyOverflow::Truncate` (event `copy_truncated`) work as in `egui-vtable`.
+- **Filter counts and export.** `state.filtered_len()` counts the rows of the
+  view (matches *with* their ancestors; visible rows without a filter);
+  `state.matched_len(&arena)` counts the matching nodes only, independent of
+  expansion (cached per arena version/filter/mask) — use it for "N of M".
+  `state.filtered_preorder(&arena, &cols)` iterates every node under the
+  filter (matches and their ancestors, including children of collapsed
+  nodes) in display order; `filtered_preorder_items` adds depth and the arena
+  sibling index per node (`item.apply(&mut path)` maintains the
+  "root/child/…" path in O(1) per node). `arena.path(id)` gives the same
+  position for a single lookup (O(depth × siblings); do not call it for every
+  node of an export; `node_at_path` is the inverse). `matched_len` is O(1)
+  without a filter or mask. The shared
+  `filter_bar` field is re-exported.
 - **Lazy subtrees** — `arena.set_expandable(id, true)` shows the expand
   triangle for a node with no children yet; materialize them when
   `TreeEvents::load_requested` fires, including under a filter.
@@ -264,7 +279,11 @@ allowed zone gets the `drop_target` frame, a vetoed one the `drop_denied`
 frame, the `NoDrop` cursor and no `drop_over` / `dropped`. `drag_label` gets
 `DropHover<'_, Self, NodeId>` and is painted on the `Tooltip` layer in
 `TableTheme` colors (`bg`, `fg`, border `drop_target` /
-`drop_denied`).
+`drop_denied`). The column header is a "can't drop" zone while a payload
+is dragged over it (label with `row: None, allowed: false`, `NoDrop`);
+`events.drop_hovering` is `Some(allowed)` over the body or header and
+`events.body_rect` is the body rectangle. A host hint outside the widget:
+`theme.paint_drag_label(ctx, id, pointer, text, allowed)`.
 
 **Rebuilding the arena during a drag.** `NodeId`s are generational, so
 edits of the *same* arena (add, remove, move, `clear()`) never make a

@@ -641,6 +641,47 @@ impl<T> TreeArena<T> {
         }
     }
 
+    /// Устойчивая позиция узла: индексы «корень, ребёнок, ребёнок, …» от
+    /// корней арены до узла (`[2, 0, 5]` — третий корень, его первый
+    /// ребёнок, у него шестой). В отличие от [`NodeId::slot`] не
+    /// переиспользуется после удаления узла; меняется при вставке/удалении
+    /// братьев и перестановке (`sort_children`, `move_node`), поэтому
+    /// годится для снимка структуры, а не для долгого хранения. `None` —
+    /// id устарел. O(глубина × число братьев): для единичного поиска. Позиции
+    /// всех узлов обхода (экспорт) берите из
+    /// [`crate::TreeState::filtered_preorder_items`] — O(1) на узел.
+    #[must_use]
+    pub fn path(&self, id: NodeId) -> Option<Vec<usize>> {
+        let mut cur = id;
+        let mut out = Vec::new();
+        loop {
+            let node = self.get(cur)?;
+            let (siblings, parent) = match node.parent() {
+                Some(p) => (self.get(p)?.children(), Some(p)),
+                None => (self.roots(), None),
+            };
+            out.push(siblings.iter().position(|&c| c == cur)?);
+            match parent {
+                Some(p) => cur = p,
+                None => break,
+            }
+        }
+        out.reverse();
+        Some(out)
+    }
+
+    /// Обратное к [`Self::path`]: узел по позиции «корень/ребёнок/…».
+    /// `None` — пустой путь или индекс вне диапазона.
+    #[must_use]
+    pub fn node_at_path(&self, path: &[usize]) -> Option<NodeId> {
+        let (&first, rest) = path.split_first()?;
+        let mut id = *self.roots().get(first)?;
+        for &i in rest {
+            id = *self.get(id)?.children().get(i)?;
+        }
+        Some(id)
+    }
+
     /// Жив ли узел.
     #[must_use]
     pub fn contains(&self, id: NodeId) -> bool {

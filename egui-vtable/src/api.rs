@@ -560,6 +560,10 @@ pub struct TableConfig {
     pub copy_limits: CopyLimits,
     /// Все видимые колонки либо только первая, без неявного раскрытия скрытых.
     pub copy_columns: crate::CopyColumns,
+    /// Что делать, если TSV не влезает в [`Self::copy_limits`]: отказать
+    /// целиком (по умолчанию) либо скопировать начало и сообщить
+    /// [`TableEvents::copy_truncated`].
+    pub copy_overflow: crate::CopyOverflow,
     /// Разрешить инлайн-редактирование текста в ячейках, где
     /// [`TableRow::cell_editable`] возвращает `true`. По умолчанию `false` —
     /// таблица «read-only».
@@ -615,6 +619,7 @@ impl Default for TableConfig {
             copy_to_clipboard: true,
             copy_limits: CopyLimits::default(),
             copy_columns: crate::CopyColumns::default(),
+            copy_overflow: crate::CopyOverflow::default(),
             text_editable: false,
             auto_scroll_on_append: false,
             snap_scroll: true,
@@ -727,6 +732,9 @@ pub struct TableEvents {
     pub cell_edit_interrupted: Option<CellEditInterrupted<usize>>,
     /// Copy отклонён до публикации: clipboard остаётся прежним.
     pub copy_rejected: Option<CopyRejection>,
+    /// Копия оборвана по лимиту при [`crate::CopyOverflow::Truncate`]: в
+    /// буфере начало («скопировано N из M»). Взаимно исключает `copy_rejected`.
+    pub copy_truncated: Option<crate::CopyTruncated>,
     /// Ячейка под указателем мыши `(source_row, col)` — для собственных
     /// подсказок/подсветки (сам виджет показывает `TableRow::hover_text`).
     pub hovered: Option<(usize, usize)>,
@@ -756,6 +764,15 @@ pub struct TableEvents {
     /// [`TableRow::accepts_drop_empty`]) — например, чтобы подсветить
     /// панель целиком.
     pub drop_over: bool,
+    /// Payload [`RowDragPayload`] сейчас над телом или шапкой таблицы
+    /// (только при [`TableConfig::accept_drops`]): `Some(true)` — сброс
+    /// здесь возможен, `Some(false)` — нельзя (запрещённая строка, шапка
+    /// колонок). Хост рисует вне виджета подсказку, когда указатель не над
+    /// таблицей, и не гадает, где кончается шапка. `drop_over` остаётся
+    /// прежним: только «можно, над телом».
+    pub drop_hovering: Option<bool>,
+    /// Прямоугольник тела (ниже шапки, без полосы прокрутки) в этом кадре.
+    pub body_rect: Option<Rect>,
     /// Сброс над телом таблицы — на разрешённую строку (`dropped_on`) или в
     /// разрешённое пустое место под строками (`dropped_on == None`).
     pub dropped: bool,

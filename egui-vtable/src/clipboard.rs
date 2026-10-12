@@ -17,47 +17,127 @@ pub(crate) fn copy_table_tsv<
     rows: &S,
     ctx: &C,
     vis_cols: &[usize],
+    cols_len: usize,
     state: &crate::TableState,
     cfg: &crate::TableConfig,
-) -> Result<(), CopyRejection> {
+) -> Result<Option<crate::CopyTruncated>, CopyRejection> {
     let vis_cols = match cfg.copy_columns {
         crate::CopyColumns::Visible => vis_cols,
         crate::CopyColumns::FirstVisible => &vis_cols[..vis_cols.len().min(1)],
+        crate::CopyColumns::Set(set) => set,
     };
     if vis_cols.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
-    let mut writer = BoundedTsv::new(cfg.copy_limits);
+    let writer = BoundedTsv::new(cfg.copy_limits);
     let emit = |writer: &mut BoundedTsv, src: usize| {
         let Some(row) = rows.get(src) else {
             return Ok(());
         };
-        writer.push_row(vis_cols.len(), 0, |k, buf| row.cell(ctx, vis_cols[k], buf))
+        writer.push_row(vis_cols.len(), 0, |k, buf| {
+            // Индекс вне диапазона (`CopyColumns::Set`) — пустая ячейка без вызова `cell`.
+            if vis_cols[k] < cols_len {
+                row.cell(ctx, vis_cols[k], buf);
+            }
+        })
     };
-    if view.is_ascending() {
-        for src in state.selected() {
-            writer.scan_row()?;
-            if view.position(src).is_some() {
-                emit(&mut writer, src)?;
+    let run = |writer: &mut BoundedTsv| -> Result<(), CopyRejection> {
+        if view.is_ascending() {
+            for src in state.selected() {
+                writer.scan_row()?;
+                if view.position(src).is_some() {
+                    emit(writer, src)?;
+                }
+            }
+        } else {
+            for src in view.iter() {
+                writer.scan_row()?;
+                if state.is_selected(src) {
+                    emit(writer, src)?;
+                }
             }
         }
-    } else {
-        for src in view.iter() {
-            writer.scan_row()?;
-            if state.is_selected(src) {
-                emit(&mut writer, src)?;
+        Ok(())
+    };
+    // Желаемое число строк считается только при обрыве и в пределах бюджета
+    // просмотра `max_scan_rows` (O(бюджет), а не O(вид)); за ним — `None`.
+    let limit = cfg.copy_limits.max_scan_rows;
+    let total = || {
+        if view.is_ascending() {
+            bounded_count(
+                state.selected().map(|src| view.position(src).is_some()),
+                limit,
+            )
+        } else {
+            bounded_count(view.iter().map(|src| state.is_selected(src)), limit)
+        }
+    };
+    publish(ui, writer, run, cfg.copy_overflow, total)
+}
+
+/// Посчитать `true` в `flags`, просмотрев не более `limit` элементов. `None` —
+/// просмотр упёрся в бюджет, точное число неизвестно.
+#[doc(hidden)]
+pub fn bounded_count(flags: impl Iterator<Item = bool>, limit: usize) -> Option<usize> {
+    let (mut seen, mut count) = (0usize, 0usize);
+    for flag in flags {
+        seen += 1;
+        if seen > limit {
+            return None;
+        }
+        count += usize::from(flag);
+    }
+    Some(count)
+}
+
+/// Общий конец копирования таблицы и дерева: прогнать `run`, затем либо
+/// всё/отказ ([`crate::CopyOverflow::Refuse`]), либо начало до превышения.
+/// `total` зовётся лишь при обрыве не по `ScanRows` и обязан быть O(бюджет);
+/// `None` — желаемое число строк неизвестно.
+#[doc(hidden)]
+pub fn publish(
+    ui: &egui::Ui,
+    mut writer: BoundedTsv,
+    run: impl FnOnce(&mut BoundedTsv) -> Result<(), CopyRejection>,
+    overflow: crate::CopyOverflow,
+    total: impl FnOnce() -> Option<usize>,
+) -> Result<Option<crate::CopyTruncated>, CopyRejection> {
+    let outcome = run(&mut writer);
+    match (outcome, overflow) {
+        (Ok(()), _) => {
+            let text = writer.finish()?;
+            if !text.is_empty() {
+                ui.ctx().copy_text(text);
             }
+            Ok(None)
+        }
+        (Err(error), crate::CopyOverflow::Refuse) => Err(error),
+        (Err(_), crate::CopyOverflow::Truncate) => {
+            let (text, copied, reason) = writer.finish_partial();
+            let Some(reason) = reason else {
+                return Ok(None);
+            };
+            if copied == 0 {
+                return Err(reason);
+            }
+            ui.ctx().copy_text(text);
+            Ok(Some(crate::CopyTruncated {
+                copied,
+                total: if reason.reason == CopyLimitKind::ScanRows {
+                    None
+                } else {
+                    total().map(|t| t.max(copied))
+                },
+                reason,
+            }))
         }
     }
-    let text = writer.finish()?;
-    if !text.is_empty() {
-        ui.ctx().copy_text(text);
-    }
-    Ok(())
 }
 
 /// Сборщик, который после первого превышения бюджета больше не вызывает
-/// callbacks и никогда не возвращает частичный результат как успешный.
+/// callbacks. [`Self::finish`] при отказе возвращает ошибку (частичный текст не
+/// выдаётся как успех); начало до превышения отдаёт лишь явный
+/// [`Self::finish_partial`].
 pub struct BoundedTsv {
     limits: CopyLimits,
     scanned: usize,
@@ -66,6 +146,8 @@ pub struct BoundedTsv {
     text: String,
     scratch: String,
     rejection: Option<CopyRejection>,
+    /// Длина `text` на последней границе полной строки.
+    committed: usize,
 }
 
 impl BoundedTsv {
@@ -79,6 +161,7 @@ impl BoundedTsv {
             text: String::new(),
             scratch: String::new(),
             rejection: None,
+            committed: 0,
         }
     }
 
@@ -190,6 +273,7 @@ impl BoundedTsv {
             crate::paint::push_tsv_cell(&mut self.text, &self.scratch);
         }
         self.text.push('\n');
+        self.committed = self.text.len();
         self.rows += 1;
         self.cells += columns;
         Ok(())
@@ -198,6 +282,15 @@ impl BoundedTsv {
     /// Выдать только полный результат. При отказе частичный текст уничтожается.
     pub fn finish(self) -> Result<String, CopyRejection> {
         self.rejection.map_or(Ok(self.text), Err)
+    }
+
+    /// Выдать начало до первого превышения бюджета: `(текст, строк, отказ)`.
+    /// Текст обрезан по границе полной строки (недописанная строка
+    /// отбрасывается); `отказ` — `None`, если превышения не было и текст
+    /// полный. После отказа callbacks уже не вызывались.
+    pub fn finish_partial(mut self) -> (String, usize, Option<CopyRejection>) {
+        self.text.truncate(self.committed);
+        (self.text, self.rows, self.rejection)
     }
 }
 
@@ -218,6 +311,40 @@ mod tests {
             })
             .unwrap();
         assert_eq!(writer.finish().unwrap(), "  я \t日\n");
+    }
+
+    #[test]
+    fn finish_partial_cuts_at_row_boundary() {
+        let mut writer = BoundedTsv::new(CopyLimits {
+            max_bytes: 8,
+            ..CopyLimits::default()
+        });
+        writer
+            .push_row(2, 0, |i, out| out.push(if i == 0 { 'a' } else { 'b' }))
+            .unwrap();
+        // Вторая строка начинает писать ячейку, но не влезает целиком.
+        let err = writer
+            .push_row(2, 0, |i, out| {
+                out.push_str(if i == 0 { "cc" } else { "dddd" })
+            })
+            .unwrap_err();
+        assert_eq!(err.reason, CopyLimitKind::Bytes);
+        let (text, rows, rejection) = writer.finish_partial();
+        assert_eq!(text, "a\tb\n");
+        assert_eq!(rows, 1);
+        assert_eq!(rejection, Some(err));
+        // Без превышения — полный текст и None.
+        let mut writer = BoundedTsv::new(CopyLimits::default());
+        writer.push_row(1, 0, |_, out| out.push('x')).unwrap();
+        assert_eq!(writer.finish_partial(), ("x\n".to_owned(), 1, None));
+        // Отказ до первой строки — пустое начало.
+        let mut writer = BoundedTsv::new(CopyLimits {
+            max_rows: 0,
+            ..CopyLimits::default()
+        });
+        assert!(writer.push_row(1, 0, |_, _| unreachable!()).is_err());
+        let (text, rows, rejection) = writer.finish_partial();
+        assert!(text.is_empty() && rows == 0 && rejection.is_some());
     }
 
     #[test]

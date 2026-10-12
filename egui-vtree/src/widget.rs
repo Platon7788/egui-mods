@@ -63,6 +63,10 @@ pub struct TreeEvents {
     pub cell_edit_interrupted: Option<CellEditInterrupted<NodeId>>,
     /// TSV не опубликован, потому что исчерпан заданный бюджет.
     pub copy_rejected: Option<egui_vtable::CopyRejection>,
+    /// Копия оборвана по лимиту при [`egui_vtable::CopyOverflow::Truncate`]:
+    /// в буфере начало («скопировано N из M»). Не бывает вместе с
+    /// `copy_rejected`.
+    pub copy_truncated: Option<egui_vtable::CopyTruncated>,
     /// Ячейка под указателем `(NodeId, col)`.
     pub hovered: Option<(NodeId, usize)>,
     /// Сколько строк видно в плоском списке (после expand/collapse и
@@ -91,6 +95,13 @@ pub struct TreeEvents {
     /// Payload идёт над телом дерева и сброс здесь возможен (разрешённый
     /// узел или пустое место под строками при `TreeNode::accepts_drop_empty`).
     pub drop_over: bool,
+    /// Payload [`RowDragPayload`] сейчас над телом или шапкой дерева (только
+    /// при [`TreeConfig::accept_drops`]): `Some(true)` — сброс здесь
+    /// возможен, `Some(false)` — нельзя (запрещённый узел, шапка колонок).
+    /// `drop_over` остаётся прежним: только «можно, над телом».
+    pub drop_hovering: Option<bool>,
+    /// Прямоугольник тела (ниже шапки, без полосы прокрутки) в этом кадре.
+    pub body_rect: Option<Rect>,
     /// Сброс над телом дерева — на разрешённый узел (`dropped_on`) или в
     /// разрешённое пустое место (`dropped_on == None`).
     pub dropped: bool,
@@ -134,6 +145,9 @@ pub struct TreeConfig {
     pub copy_format: crate::TreeCopyFormat,
     /// Все видимые колонки либо только первая подпись.
     pub copy_columns: egui_vtable::CopyColumns,
+    /// Что делать, если TSV не влезает в `copy_limits`: отказ целиком (по
+    /// умолчанию) либо начало буфера и [`TreeEvents::copy_truncated`].
+    pub copy_overflow: egui_vtable::CopyOverflow,
     pub text_editable: bool,
     /// Follow-newest: если на прошлом кадре были на дне, при росте числа
     /// строк прокрутка догоняет новое дно (см. `TableConfig`).
@@ -188,6 +202,7 @@ impl Default for TreeConfig {
             copy_limits: egui_vtable::CopyLimits::default(),
             copy_format: crate::TreeCopyFormat::default(),
             copy_columns: egui_vtable::CopyColumns::default(),
+            copy_overflow: egui_vtable::CopyOverflow::default(),
             text_editable: false,
             auto_scroll_on_append: false,
             snap_scroll: true,
@@ -583,6 +598,10 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
     } else {
         None
     };
+    events.body_rect = Some(body_rect);
+    if cfg.accept_drops && cfg.header && events.drop_hovering.is_none() {
+        header_drop_zone::<C, T>(ui, id, ctx, theme, header_rect, outer_rect, radius, events);
+    }
 
     paint::draw_grid_rounded(
         &painter,
@@ -671,8 +690,10 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
             && !state.selection.is_empty()
             && egui_mods_core::input::take_copy_request(ui)
         {
-            events.copy_rejected =
-                crate::copy::copy_tsv(ui, arena, ctx, flat, &vis_cols, state, cfg).err();
+            match crate::copy::copy_tsv(ui, arena, ctx, flat, &vis_cols, cols.len(), state, cfg) {
+                Ok(truncated) => events.copy_truncated = truncated,
+                Err(error) => events.copy_rejected = Some(error),
+            }
         }
     }
     state.at_bottom = state.scroll_row >= max_scroll_row - 0.5;
@@ -1232,22 +1253,10 @@ fn drop_target<C: ?Sized, T: TreeNodeCtx<C>>(
         )
         && let Some(p) = ui.input(|i| i.pointer.hover_pos())
     {
-        dnd::paint_drag_label(
-            ui.ctx(),
-            id,
-            p,
-            text,
-            theme.font_ui.clone(),
-            theme.fg,
-            theme.bg,
-            if allowed {
-                theme.drop_target
-            } else {
-                theme.drop_denied
-            },
-        );
+        theme.paint_drag_label(ui.ctx(), id, p, text, allowed);
     }
     dnd::set_drop_cursor(ui, allowed);
+    events.drop_hovering = Some(allowed);
     if !allowed {
         return cfg.drop_highlight.then_some(DropMark::Denied(rect));
     }
@@ -1328,6 +1337,40 @@ fn draw_triangle(painter: &egui::Painter, center: Pos2, expanded: bool, color: C
         ]
     };
     painter.add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
+}
+
+/// Шапка колонок во время перетаскивания — зона «сюда нельзя»: подпись
+/// `drag_label` с `row: None, allowed: false`, курсор `NoDrop`,
+/// `drop_hovering == Some(false)`. Сброса над шапкой нет.
+#[allow(clippy::too_many_arguments)]
+fn header_drop_zone<C: ?Sized, T: TreeNodeCtx<C>>(
+    ui: &Ui,
+    id: Id,
+    ctx: &C,
+    theme: &TableTheme,
+    header_rect: Rect,
+    outer_rect: Rect,
+    radius: f32,
+    events: &mut TreeEvents,
+) {
+    let Some(frame) = dnd::header_probe(ui, header_rect, outer_rect, radius) else {
+        return;
+    };
+    if !frame.released
+        && let Some(text) = T::drag_label(
+            ctx,
+            &frame.payload,
+            DropHover {
+                row: None,
+                position: None,
+                allowed: false,
+            },
+        )
+    {
+        theme.paint_drag_label(ui.ctx(), id, frame.pointer, text, false);
+    }
+    dnd::set_drop_cursor(ui, false);
+    events.drop_hovering = Some(false);
 }
 
 #[cfg(test)]

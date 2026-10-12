@@ -301,3 +301,34 @@ P — защищённые IDs, D — удалённые nodes, I — incoming. 
 O(K + P + D), но при большом deficit K достигает R. Это не O(1) на packet. Staging/mappings/retired данные занимают
 память; Drop пользователя может panic только после полной публикации batch.
 Структура остаётся связной, но rollback и возврат отчёта после panic не обещаются.
+
+## Копирование, экспорт и DnD: новые поля (2026-10-12)
+
+Ломающие правки для кода, который собирает структуры буквально или
+исчерпывающе сопоставляет перечисления:
+
+- `TableConfig` / `TreeConfig` получили поле `copy_overflow:
+  CopyOverflow` — литералы без `..Default::default()` допишите
+  `copy_overflow: CopyOverflow::Refuse` (прежнее поведение).
+- `CopyColumns` получил вариант `Set(&'static [usize])` — исчерпывающий
+  `match` добавьте ветку. Остаётся `Copy`.
+- `TableEvents` и `TreeEvents` — `#[non_exhaustive]`, новые поля
+  (`copy_truncated`, `drop_hovering`, `body_rect`) читаются по имени.
+
+Поведение по умолчанию не меняется: `Refuse` отказывает целиком, как раньше.
+Новое в DnD: при `accept_drops` и `header` указатель над шапкой колонок даёт
+`drop_hovering == Some(false)`, курсор `NoDrop` и (если задан) `drag_label` с
+`allowed: false`; `drop_over` / `dropped` по-прежнему только над телом.
+
+Экспорт кадрами с бюджетом: возьмите `state.export_order(..)` один раз,
+обходите `order`, пишите `columns` через `cell`, а перед каждым куском
+проверяйте `view.is_stale(&state, &rows, rows_version, &cols)` (источник
+берётся целиком: учитываются `source_id`, длина, скользящее FIFO-окно,
+`invalidate_view()`, маска и `sort_external`).
+Для дерева — `filtered_preorder_items` один раз: каждый `PreorderItem` несёт
+глубину и индекс среди братьев, `item.apply(&mut path)` ведёт путь «корень/
+ребёнок/…» за O(1) на узел (`arena.path(id)` — только для единичных поисков:
+O(глубина × братья), на каждом узле обхода было бы квадратично).
+
+`CopyTruncated::total` теперь `Option<usize>`: `None` — копию остановил лимит
+просмотра `max_scan_rows`, точное число неизвестно.

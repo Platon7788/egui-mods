@@ -33,7 +33,8 @@ pub use api::{
 };
 pub use cell::{
     CellEditInterrupted, CellEditInterruptionReason, CellTextLayout, CellTextSpan, CopyColumns,
-    CopyLimitKind, CopyLimits, CopyRejection, MeterColors, MeterState, MeterValue,
+    CopyLimitKind, CopyLimits, CopyOverflow, CopyRejection, CopyTruncated, MeterColors, MeterState,
+    MeterValue,
 };
 pub use dnd::{DragItems, DropHover, DropPosition, DropPositions, RowDragPayload};
 pub use index::IndexCache;
@@ -47,7 +48,9 @@ pub use source::{
     FifoWindow, TableSource, virtual_table, virtual_table_source, virtual_table_source_with,
     virtual_table_with,
 };
-pub use state::TableState;
+pub use state::{ExportStamp, ExportView, TableState};
+// Поле фильтра — общее для таблицы и дерева (живёт в `egui-mods-core`).
+pub use egui_mods_core::filter_bar::{FilterBarLabels, FilterBarOptions, filter_bar};
 pub use stream_queue::{StreamDrainError, StreamQueue, StreamSendError};
 pub use streaming::{StreamBatch, StreamRefusal, StreamSource};
 

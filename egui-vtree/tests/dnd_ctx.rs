@@ -375,3 +375,51 @@ fn drag_label_in_tree() {
     assert!(out.has_text("1 → в корень"));
     h.release(&rig, Pos2::new(150.0, 250.0));
 }
+
+// ─── Шапка — зона «нельзя», drop_hovering (RV-H H5) ────────────────────
+
+#[test]
+fn header_is_a_denied_zone_and_hovering_reports_zone() {
+    let rig = rig();
+    let mut h = H::new();
+    h.policy.label = true;
+    let (_, idle) = h.frame(&rig, vec![]);
+    assert_eq!(idle.drop_hovering, None);
+    let body = idle.body_rect.expect("прямоугольник тела");
+    assert_eq!(body.top(), 20.0);
+    h.start_drag(&rig, row(1), row(3));
+
+    // Над шапкой: «нельзя», NoDrop, Some(false), сброса нет.
+    let p = Pos2::new(150.0, 10.0);
+    let (out, e) = h.at(&rig, p);
+    assert!(out.has_text("нельзя"), "{:?}", out.texts());
+    assert_eq!(out.cursor_icon(), CursorIcon::NoDrop);
+    assert_eq!(e.drop_hovering, Some(false));
+    assert!(!e.drop_over && e.drop_hover.is_none());
+    let e = h.release(&rig, p);
+    assert!(!e.dropped && e.dropped_on.is_none());
+
+    // Над телом: можно — Some(true); свой узел — Some(false).
+    h.start_drag(&rig, row(1), row(3));
+    let (_, e) = h.at(&rig, row(3));
+    assert_eq!((e.drop_hovering, e.drop_over), (Some(true), true));
+    let (_, e) = h.at(&rig, row(1));
+    assert_eq!((e.drop_hovering, e.drop_over), (Some(false), false));
+    // Вне дерева — ничего.
+    let (_, e) = h.at(&rig, Pos2::new(150.0, 310.0));
+    assert_eq!(e.drop_hovering, None);
+    h.release(&rig, Pos2::new(150.0, 310.0));
+}
+
+#[test]
+fn no_header_zone_without_accept_drops() {
+    let rig = rig();
+    let mut h = H::new();
+    h.policy.label = true;
+    h.frame(&rig, vec![]);
+    h.start_drag(&rig, row(1), row(3));
+    h.cfg.accept_drops = false;
+    let (out, e) = h.at(&rig, Pos2::new(150.0, 10.0));
+    assert!(!out.has_text("нельзя") && e.drop_hovering.is_none());
+    h.release(&rig, Pos2::new(150.0, 10.0));
+}

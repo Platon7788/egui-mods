@@ -29,6 +29,24 @@ call it. The first eligible consumer owns the request. A second call cannot
 repeat the same copy. Consumption uses one exact event scan without scratch
 allocation or event cloning.
 
+### `input::take_copy_request_with(&egui::Ui) -> Option<Modifiers>`
+
+Same consumption as `take_copy_request`, but returns the command's modifiers
+so a host can tell Ctrl+C from Ctrl+Shift+C. egui-winit turns both into a bare
+`Event::Copy` without a key event, so `Event::Copy` reports the modifiers held
+right now (`InputState::modifiers`; a menu Copy with no keys held gives
+`Modifiers::NONE`). A key chord gives its own modifiers, several commands merge
+(`shift` wins). `take_copy_request` is `take_copy_request_with(ui).is_some()`.
+
+### `filter_bar` — table/tree filter field
+
+`filter_bar(ui, &mut text, FilterBarOptions::new(hint, shown, total)) →
+Response`: vector magnifier, hint text, "N из M" inside the field while a
+filter is set or rows are hidden, a clear button. Labels are not baked in:
+`FilterBarLabels::RU` (default), `FilterBarLabels::EN` or your own
+`count: fn(shown, total) -> String`. The field only edits the string; the
+table/tree does the filtering. The cursor ends after the whole bar even in horizontal layouts; two bars in one `Ui` do not share ids; Esc clears the text (an empty field just loses focus); on narrow widths the count is hidden first, then the edit shrinks without overlapping the clear button; the count is exposed to screen readers as the bar's label, the clear button as a labeled button. Nothing requests a repaint on its own.
+
 ### `visible_rows(scroll_y, viewport_h, row_h, total) → VisibleRange`
 
 Virtual-row clipper. Turns a scroll offset + viewport height + fixed row

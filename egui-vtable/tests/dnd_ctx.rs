@@ -407,3 +407,103 @@ fn drop_position_type_is_reexported() {
     assert_eq!(copy.position, Some(DropPosition::Into));
     assert!(format!("{h:?}").contains("Into"));
 }
+
+// ─── Шапка — зона «нельзя», drop_hovering, публичная подпись (RV-H H5) ──
+
+#[test]
+fn header_is_a_denied_zone_with_label_cursor_and_hovering() {
+    let rig = rig();
+    let mut h = H::new(3);
+    h.policy.label = true;
+    h.step(&rig, vec![]);
+    h.start_drag(&rig, row_center(0), row_center(1));
+
+    // Над шапкой (y < 20): «нельзя», NoDrop, drop_hovering = Some(false).
+    let p = Pos2::new(100.0, 10.0);
+    let (out, e) = h.at(&rig, p);
+    assert!(out.has_text("нельзя"), "{:?}", out.texts());
+    assert_eq!(out.cursor_icon(), CursorIcon::NoDrop);
+    assert_eq!(e.drop_hovering, Some(false));
+    assert!(!e.drop_over && e.drop_hover.is_none() && !e.dropped);
+    assert!(
+        out.rects()
+            .iter()
+            .any(|r| r.fill == h.theme.bg && r.stroke.color == h.theme.drop_denied),
+        "рамка подписи — drop_denied"
+    );
+    // Отпускание над шапкой — не сброс.
+    let e = h.release(&rig, p);
+    assert!(!e.dropped && e.dropped_on.is_none());
+}
+
+#[test]
+fn drop_hovering_and_body_rect_describe_the_pointer_zone() {
+    let rig = rig();
+    let mut h = H::new(3);
+    h.step(&rig, vec![]);
+    let (_, idle) = h.frame(&rig, vec![]);
+    assert_eq!(idle.drop_hovering, None, "без payload ничего");
+    let body = idle.body_rect.expect("прямоугольник тела");
+    assert_eq!(body.top(), 20.0, "под шапкой");
+    assert!(body.bottom() >= 199.0);
+    h.start_drag(&rig, row_center(0), row_center(1));
+    let (_, e) = h.at(&rig, row_center(2));
+    assert_eq!(e.drop_hovering, Some(true));
+    assert!(e.drop_over);
+    // Своя строка — над телом, но сброс запрещён.
+    let (_, e) = h.at(&rig, row_center(0));
+    assert_eq!(e.drop_hovering, Some(false));
+    assert!(!e.drop_over);
+    // Вне таблицы (ниже её прямоугольника) — ничего.
+    let (_, e) = h.at(&rig, Pos2::new(100.0, 250.0));
+    assert_eq!(e.drop_hovering, None);
+    h.release(&rig, Pos2::new(100.0, 250.0));
+}
+
+#[test]
+fn no_header_or_no_accept_drops_means_no_header_zone() {
+    let rig = rig();
+    let mut h = H::new(3);
+    h.policy.label = true;
+    h.step(&rig, vec![]);
+    h.start_drag(&rig, row_center(0), row_center(1));
+    h.cfg.header = false;
+    // Без шапки на y = 30 лежит строка 1 (не «нельзя»): шапочной зоны нет.
+    let (out, e) = h.at(&rig, Pos2::new(100.0, 30.0));
+    assert!(!out.has_text("нельзя"));
+    assert_eq!(e.drop_hovering, Some(true));
+    h.cfg.header = true;
+    h.cfg.accept_drops = false;
+    let (out, e) = h.at(&rig, Pos2::new(100.0, 10.0));
+    assert!(!out.has_text("нельзя") && e.drop_hovering.is_none());
+    h.release(&rig, Pos2::new(100.0, 10.0));
+}
+
+#[test]
+fn theme_paint_drag_label_matches_widget_label_style() {
+    let rig = rig();
+    let theme = TableTheme {
+        drop_target: Color32::from_rgb(10, 250, 10),
+        drop_denied: Color32::from_rgb(250, 10, 10),
+        ..TableTheme::default()
+    };
+    for (allowed, border) in [(true, theme.drop_target), (false, theme.drop_denied)] {
+        let out = rig.frame(vec![], |ui| {
+            theme.paint_drag_label(
+                ui.ctx(),
+                Id::new("host"),
+                Pos2::new(50.0, 50.0),
+                "3 — сюда",
+                allowed,
+            );
+        });
+        let hit = out.find_text("3 — сюда").expect("подпись хоста");
+        assert!(hit.pos.x > 50.0 && hit.pos.y > 50.0);
+        assert!(
+            out.rects()
+                .iter()
+                .any(|r| r.fill == theme.bg && r.stroke.color == border),
+            "фон и рамка из темы (allowed = {allowed})"
+        );
+    }
+}

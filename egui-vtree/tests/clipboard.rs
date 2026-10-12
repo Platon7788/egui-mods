@@ -8,6 +8,7 @@ use egui_vtree::{
 struct N(&'static str);
 impl TreeNode for N {
     fn cell(&self, col: usize, out: &mut String) {
+        MAX_COL.fetch_max(col, std::sync::atomic::Ordering::Relaxed);
         out.clear();
         out.push_str(if col == 0 { self.0 } else { "7" });
     }
@@ -395,4 +396,126 @@ fn structured_flat_and_label_only_copy_have_explicit_visible_scope() {
             "copy не меняет retained hidden selection"
         );
     }
+}
+
+// ─── CopyColumns::Set и CopyOverflow::Truncate (VectRE UI-4 №1–2) ───────
+
+fn multi_fixture() -> (Rig, TreeArena<N>, TreeState, Id) {
+    let rig = Rig::new([400.0, 200.0])
+        .sync_modifiers(ModifierSync::FromKeys)
+        .warmed_up();
+    let mut arena = TreeArena::new();
+    let a = arena.add_root(N("aa"));
+    let b = arena.add_root(N("bb"));
+    let c = arena.add_root(N("cc"));
+    let mut state = TreeState::new();
+    state.replace_selection([a, b, c]);
+    let id = Id::new("tree-copy-multi");
+    let cols = [ColumnDef::new("name"), ColumnDef::new("v")];
+    let cfg = TreeConfig::default();
+    rig.frame(vec![], |ui| {
+        egui_vtree::virtual_tree(
+            ui,
+            id,
+            &mut arena,
+            &cols,
+            &cfg,
+            &TableTheme::default(),
+            &mut state,
+        );
+    });
+    rig.ctx().memory_mut(|m| m.request_focus(id));
+    (rig, arena, state, id)
+}
+
+fn copy_multi(
+    rig: &Rig,
+    arena: &mut TreeArena<N>,
+    state: &mut TreeState,
+    id: Id,
+    cfg: &TreeConfig,
+) -> (Option<String>, TreeEvents) {
+    let cols = [ColumnDef::new("name"), ColumnDef::new("v")];
+    let mut events = TreeEvents::default();
+    let out = rig.frame(vec![egui::Event::Copy], |ui| {
+        events = egui_vtree::virtual_tree(ui, id, arena, &cols, cfg, &TableTheme::default(), state);
+    });
+    (out.copied_text(), events)
+}
+
+static MAX_COL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[test]
+fn tree_copy_columns_set_orders_columns() {
+    let (rig, mut arena, mut state, id) = multi_fixture();
+    let cfg = TreeConfig {
+        copy_format: egui_vtree::TreeCopyFormat::Flat,
+        copy_columns: egui_vtree::CopyColumns::Set(&[1, 0]),
+        ..Default::default()
+    };
+    let (text, _) = copy_multi(&rig, &mut arena, &mut state, id, &cfg);
+    assert_eq!(text.as_deref(), Some("7\taa\n7\tbb\n7\tcc\n"));
+}
+
+#[test]
+fn tree_truncate_copies_head_and_reports() {
+    let (rig, mut arena, mut state, id) = multi_fixture();
+    let mut cfg = TreeConfig {
+        copy_format: egui_vtree::TreeCopyFormat::Flat,
+        copy_columns: egui_vtree::CopyColumns::FirstVisible,
+        copy_limits: CopyLimits {
+            max_rows: 2,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let (text, e) = copy_multi(&rig, &mut arena, &mut state, id, &cfg);
+    assert!(text.is_none());
+    assert_eq!(e.copy_rejected.unwrap().reason, CopyLimitKind::Rows);
+    cfg.copy_overflow = egui_vtree::CopyOverflow::Truncate;
+    let (text, e) = copy_multi(&rig, &mut arena, &mut state, id, &cfg);
+    assert_eq!(text.as_deref(), Some("aa\nbb\n"));
+    assert!(e.copy_rejected.is_none());
+    let t = e.copy_truncated.expect("обрыв");
+    assert_eq!(
+        (t.copied, t.total, t.reason.reason),
+        (2, Some(3), CopyLimitKind::Rows)
+    );
+}
+
+#[test]
+fn tree_copy_columns_set_skips_out_of_range_indices() {
+    let (rig, mut arena, mut state, id) = multi_fixture();
+    let cfg = TreeConfig {
+        copy_format: egui_vtree::TreeCopyFormat::Flat,
+        copy_columns: egui_vtree::CopyColumns::Set(&[0, 7, usize::MAX]),
+        ..Default::default()
+    };
+    let (text, _) = copy_multi(&rig, &mut arena, &mut state, id, &cfg);
+    // Две колонки в дереве: индексы 7 и MAX дают пустые ячейки, `cell` не зовут.
+    assert_eq!(text.as_deref(), Some("aa\t\t\nbb\t\t\ncc\t\t\n"));
+    assert!(MAX_COL.load(std::sync::atomic::Ordering::Relaxed) <= 1);
+}
+
+#[test]
+fn tree_truncate_by_scan_budget_reports_unknown_total() {
+    let (rig, mut arena, mut state, id) = multi_fixture();
+    let cfg = TreeConfig {
+        copy_format: egui_vtree::TreeCopyFormat::Flat,
+        copy_columns: egui_vtree::CopyColumns::FirstVisible,
+        copy_overflow: egui_vtree::CopyOverflow::Truncate,
+        copy_limits: CopyLimits {
+            max_scan_rows: 2,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let (text, e) = copy_multi(&rig, &mut arena, &mut state, id, &cfg);
+    assert_eq!(text.as_deref(), Some("aa\nbb\n"));
+    let t = e.copy_truncated.expect("обрыв");
+    assert_eq!(
+        (t.copied, t.total, t.reason.reason),
+        (2, None, CopyLimitKind::ScanRows),
+        "полный подсчёт не делается"
+    );
 }

@@ -106,6 +106,30 @@ exported. Cell tabs/newlines become spaces. `copy_limits` bounds rows, bytes,
 cell callbacks and scanned rows; `copy_rejected` leaves the clipboard
 unchanged on refusal. Callbacks still need their own allocation/time bounds.
 
+`CopyColumns::Set(&[2, 0])` exports exactly those columns in that order
+(regardless of hiding; still the canonical `cell` text). With
+`copy_overflow: CopyOverflow::Truncate` an over-limit copy puts the head
+(whole rows up to the first overflow) on the clipboard and reports
+`copy_truncated: Some(CopyTruncated { copied, total, reason })` — "copied N of
+M" (`total` is `None` when the scan budget `max_scan_rows` stopped the copy;
+counting stays within that budget); out-of-range `Set` indices give empty cells
+and never reach `cell`; if not even the first row fits it is a plain `copy_rejected`. The default
+`Refuse` is unchanged. `BoundedTsv::finish_partial()` is the same thing for
+hand-rolled exports.
+
+`input::take_copy_request_with` (in `egui-mods-core`) tells Ctrl+C from
+Ctrl+Shift+C for hosts that handle copy themselves. A shared filter field
+(`filter_bar(ui, &mut text, FilterBarOptions::new(hint, shown, total))`:
+magnifier, hint, "N из M" inside the field, clear button, localizable
+`FilterBarLabels`) is re-exported here.
+
+**Export order.** `state.export_order(&rows, version, &cols)` returns an
+`ExportView { order, columns, stamp }` — display order after filter/sort/mask
+and the visible columns. While exporting in budgeted slices call
+`view.is_stale(&state, &rows, version, &cols)`: it turns `true`
+when rows (including a sliding FIFO window), filter, sort, mask,
+`invalidate_view()` or visible columns changed.
+
 `cell_edit_interrupted` is reported once; recovery remains until
 `take_edit_draft()`. `start_editing` returns false if active/recovery text
 would be overwritten. `stop_editing` discards only an active edit.
@@ -235,8 +259,10 @@ Indices are **always** in the original `rows[]` order, not the sorted view.
 - `cell_edit_committed: Option<(row, col, String)>` — apply to your model
 - `hovered: Option<(row, col)>` — cell under the pointer
 - `shown: usize` — rows that passed the filter ("shown N of M")
+- `copy_rejected` / `copy_truncated` — refused / head-only copy (see above)
 - drag & drop: `drag_started`, `dragging`, `drop_hover`, `dropped_on`,
-  `drop_position`, `drop_over`, `dropped`, `drop_payload` — see below
+  `drop_position`, `drop_over`, `dropped`, `drop_payload`, `drop_hovering`,
+  `body_rect` — see below
 
 ## Drag & drop
 
@@ -328,8 +354,15 @@ pointer: `row: Option<(&row, index)>` (`None` — the empty space),
 by the target table on the `Tooltip` layer, below-right of the pointer and
 kept inside the window: background `TableTheme::bg`, text
 `TableTheme::fg` in `font_ui`, border `drop_target` / `drop_denied` by
-`allowed` — no new theme colors. It is shown only while the button is held
-over the table body.
+`allowed` — no new theme colors. It is shown while the button is held over
+the table body, and over the column header as a "can't drop" zone
+(`row: None`, `allowed: false`, `NoDrop` cursor, no `drop_over`).
+
+`events.drop_hovering` is `Some(allowed)` while a payload is over the body or
+the header (`None` otherwise) and `events.body_rect` is the body rectangle, so
+a host can draw its own hint outside the widget. To make that hint look like
+the widget's, call `theme.paint_drag_label(ctx, id, pointer, text, allowed)`
+(low-level: `dnd::paint_drag_label`).
 
 ```rust
 fn drag_label(ctx: &Hub, p: &RowDragPayload, hover: DropHover<'_, Self, usize>) -> Option<String> {

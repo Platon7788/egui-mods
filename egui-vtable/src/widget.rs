@@ -351,11 +351,16 @@ fn draw_table<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Si
         events.drag_started = Some(src);
     }
     events.dragging = cfg.drag_rows && dnd::own_drag_active(ui, id);
+    events.body_rect = Some(body_rect);
     let mark = if cfg.accept_drops {
-        drop_target(
+        let mark = drop_target(
             ui, id, view, rows, ctx, cfg, theme, state, body_rect, outer_rect, row_h, origin,
             scroll_y, events,
-        )
+        );
+        if cfg.header && events.drop_hovering.is_none() {
+            header_drop_zone::<C, R>(ui, id, ctx, theme, header_rect, outer_rect, radius, events);
+        }
+        mark
     } else {
         None
     };
@@ -440,8 +445,19 @@ fn draw_table<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Si
             && !state.selection.is_empty()
             && egui_mods_core::input::take_copy_request(ui)
         {
-            events.copy_rejected =
-                crate::clipboard::copy_table_tsv(ui, view, rows, ctx, &vis_cols, state, cfg).err();
+            match crate::clipboard::copy_table_tsv(
+                ui,
+                view,
+                rows,
+                ctx,
+                &vis_cols,
+                cols.len(),
+                state,
+                cfg,
+            ) {
+                Ok(truncated) => events.copy_truncated = truncated,
+                Err(error) => events.copy_rejected = Some(error),
+            }
         }
     }
 
@@ -981,22 +997,10 @@ fn drop_target<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?S
         )
         && let Some(p) = ui.input(|i| i.pointer.hover_pos())
     {
-        dnd::paint_drag_label(
-            ui.ctx(),
-            id,
-            p,
-            text,
-            theme.font_ui.clone(),
-            theme.fg,
-            theme.bg,
-            if allowed {
-                theme.drop_target
-            } else {
-                theme.drop_denied
-            },
-        );
+        theme.paint_drag_label(ui.ctx(), id, p, text, allowed);
     }
     dnd::set_drop_cursor(ui, allowed);
+    events.drop_hovering = Some(allowed);
     if !allowed {
         return cfg.drop_highlight.then_some(DropMark::Denied(rect));
     }
@@ -1017,6 +1021,40 @@ fn drop_target<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?S
         position,
         line_x0: rect.left(),
     })
+}
+
+/// Шапка колонок во время перетаскивания — зона «сюда нельзя»: подпись
+/// `drag_label` с `row: None, allowed: false`, курсор `NoDrop`,
+/// `drop_hovering == Some(false)`. Сброса над шапкой нет.
+#[allow(clippy::too_many_arguments)]
+fn header_drop_zone<C: ?Sized, R: TableRowCtx<C>>(
+    ui: &Ui,
+    id: Id,
+    ctx: &C,
+    theme: &TableTheme,
+    header_rect: Rect,
+    outer_rect: Rect,
+    radius: f32,
+    events: &mut TableEvents,
+) {
+    let Some(frame) = dnd::header_probe(ui, header_rect, outer_rect, radius) else {
+        return;
+    };
+    if !frame.released
+        && let Some(text) = R::drag_label(
+            ctx,
+            &frame.payload,
+            DropHover {
+                row: None,
+                position: None,
+                allowed: false,
+            },
+        )
+    {
+        theme.paint_drag_label(ui.ctx(), id, frame.pointer, text, false);
+    }
+    dnd::set_drop_cursor(ui, false);
+    events.drop_hovering = Some(false);
 }
 
 fn handle_row_click(

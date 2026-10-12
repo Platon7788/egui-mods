@@ -12,6 +12,7 @@
 //! этого типа от **любого** источника (другая таблица/дерево или код
 //! потребителя, положивший `RowDragPayload` со своим `source`).
 
+use crate::api::TableTheme;
 use egui::{
     Color32, CornerRadius, DragAndDrop, FontId, Id, LayerId, Order, Painter, Pos2, Rect, Stroke,
     StrokeKind, Ui, Vec2,
@@ -359,8 +360,12 @@ pub const DRAG_LABEL_PAD: Vec2 = Vec2::new(6.0, 3.0);
 
 /// Нарисовать подпись `text` у указателя `pointer` на слое `Tooltip`
 /// (поверх всех окон): фон `bg`, текст `fg`, рамка `border`. Подпись не
-/// выходит за край окна.
-#[doc(hidden)]
+/// выходит за край окна. `id` — любой стабильный `Id` (слой подписи —
+/// `id.with("drag_label")`; подпись хоста и виджета на одном `id` заменяют
+/// друг друга в кадре).
+///
+/// Низкоуровневый вариант; цвета и шрифт темы таблицы подставляет
+/// [`TableTheme::paint_drag_label`].
 #[allow(clippy::too_many_arguments)]
 pub fn paint_drag_label(
     ctx: &egui::Context,
@@ -389,6 +394,51 @@ pub fn paint_drag_label(
         StrokeKind::Inside,
     );
     painter.galley(rect.min + DRAG_LABEL_PAD, galley, fg);
+}
+
+impl TableTheme {
+    /// Нарисовать подпись `text` у указателя `pointer` тем же видом, что у
+    /// подписи самого виджета (`TableRowCtx::drag_label`): шрифт
+    /// [`Self::font_ui`], текст и фон темы, рамка [`Self::drop_target`] при
+    /// `allowed` и [`Self::drop_denied`] иначе. Хост зовёт это, когда
+    /// указатель вне таблицы/дерева («N — сюда нельзя»), чтобы подсказка не
+    /// отличалась от виджетной. Слой — `Tooltip`; вызывать раз в кадр.
+    pub fn paint_drag_label(
+        &self,
+        ctx: &egui::Context,
+        id: Id,
+        pointer: Pos2,
+        text: impl Into<String>,
+        allowed: bool,
+    ) {
+        paint_drag_label(
+            ctx,
+            id,
+            pointer,
+            text.into(),
+            self.font_ui.clone(),
+            self.fg,
+            self.bg,
+            if allowed {
+                self.drop_target
+            } else {
+                self.drop_denied
+            },
+        );
+    }
+}
+
+/// Шапка колонок под указателем во время перетаскивания [`RowDragPayload`]:
+/// тот же кадр, что у [`probe_drop`] (`probe == None`), но по прямоугольнику
+/// шапки и с учётом скруглённой рамки `outer`/`radius`.
+#[doc(hidden)]
+#[must_use]
+pub fn header_probe(ui: &Ui, header: Rect, outer: Rect, radius: f32) -> Option<DropFrame> {
+    if header.height() <= 0.0 {
+        return None;
+    }
+    let frame = probe_drop(ui, header, header.height(), 0, 0.0, 0)?;
+    crate::layout::rounded_contains(outer, radius, frame.pointer).then_some(frame)
 }
 
 /// Альфа заливки строки-цели `Into` (рамка — непрозрачная).

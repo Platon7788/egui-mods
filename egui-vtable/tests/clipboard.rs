@@ -2,8 +2,8 @@
 use egui::{Id, Key, Modifiers};
 use egui_test_rig::{ModifierSync, Rig, ev};
 use egui_vtable::{
-    ColumnDef, CopyColumns, CopyLimitKind, CopyLimits, TableConfig, TableEvents, TableRow,
-    TableState, TableTheme,
+    ColumnDef, CopyColumns, CopyLimitKind, CopyLimits, CopyOverflow, TableConfig, TableEvents,
+    TableRow, TableState, TableTheme,
 };
 
 struct Row {
@@ -404,4 +404,157 @@ fn focused_cell_editor_owns_semantic_copy_without_table_export() {
     assert!(event.copy_rejected.is_none() && event.cell_edit_committed.is_none());
     assert!(rig.ctx().memory(|m| m.has_focus(editor)));
     assert_eq!(state.selected().collect::<Vec<_>>(), [0, 1, 2]);
+}
+
+// ─── CopyColumns::Set и CopyOverflow::Truncate (VectRE UI-4 №1–2) ───────
+
+#[test]
+fn copy_columns_set_uses_given_order_and_ignores_hidden_flag() {
+    let rig = rig();
+    let rows = rows();
+    let mut state = state();
+    let cfg = TableConfig {
+        copy_columns: CopyColumns::Set(&[2, 1]),
+        ..Default::default()
+    };
+    frame(&rig, &rows, &mut state, &cfg, vec![]);
+    let (text, event) = copy(&rig, &rows, &mut state, &cfg);
+    // View отсортирован по колонке 2: сначала «10», затем «20».
+    assert_eq!(text.as_deref(), Some("10\tа A\n20\tβ B\n"));
+    assert!(event.copy_rejected.is_none() && event.copy_truncated.is_none());
+    // Скрытая колонка 0 копируется, если хост назвал её явно (канонический cell).
+    let cfg = TableConfig {
+        copy_columns: CopyColumns::Set(&[0]),
+        ..Default::default()
+    };
+    let (text, _) = copy(&rig, &rows, &mut state, &cfg);
+    assert_eq!(text.as_deref(), Some("SECRET\nSECRET\n"));
+    // Пустой набор не копирует ничего и не ломает ввод.
+    let cfg = TableConfig {
+        copy_columns: CopyColumns::Set(&[]),
+        ..Default::default()
+    };
+    let (text, event) = copy(&rig, &rows, &mut state, &cfg);
+    assert!(text.is_none() && event.copy_rejected.is_none());
+}
+
+#[test]
+fn truncate_copies_head_and_reports_copied_of_total() {
+    let rig = rig();
+    let rows = rows();
+    let mut state = state();
+    let full_row = "а A\t10\n".len();
+    let limits = CopyLimits {
+        max_bytes: full_row + 3,
+        ..Default::default()
+    };
+    // По умолчанию — отказ целиком, буфер не меняется.
+    let mut cfg = TableConfig {
+        copy_limits: limits,
+        ..Default::default()
+    };
+    frame(&rig, &rows, &mut state, &cfg, vec![]);
+    let (text, event) = copy(&rig, &rows, &mut state, &cfg);
+    assert!(text.is_none());
+    assert_eq!(event.copy_rejected.unwrap().reason, CopyLimitKind::Bytes);
+    assert!(event.copy_truncated.is_none());
+    // Truncate: первая строка влезает целиком, недописанная вторая отброшена.
+    cfg.copy_overflow = CopyOverflow::Truncate;
+    let (text, event) = copy(&rig, &rows, &mut state, &cfg);
+    assert_eq!(text.as_deref(), Some("а A\t10\n"));
+    assert!(event.copy_rejected.is_none());
+    let t = event.copy_truncated.expect("уведомление об обрыве");
+    assert_eq!(
+        (t.copied, t.total),
+        (1, Some(2)),
+        "скрытая фильтром строка не в счёт"
+    );
+    assert_eq!(t.reason.reason, CopyLimitKind::Bytes);
+    // Следующий кадр события не повторяет.
+    let (_, idle) = frame(&rig, &rows, &mut state, &cfg, vec![]);
+    assert!(idle.copy_truncated.is_none());
+    // Не влезла уже первая строка — обычный отказ, буфер не тронут.
+    cfg.copy_limits.max_bytes = 3;
+    let (text, event) = copy(&rig, &rows, &mut state, &cfg);
+    assert!(text.is_none() && event.copy_truncated.is_none());
+    assert_eq!(event.copy_rejected.unwrap().reason, CopyLimitKind::Bytes);
+    // Всё влезло — truncate не срабатывает.
+    cfg.copy_limits = CopyLimits::default();
+    let (text, event) = copy(&rig, &rows, &mut state, &cfg);
+    assert_eq!(text.as_deref(), Some("а A\t10\nβ B\t20\n"));
+    assert!(event.copy_truncated.is_none() && event.copy_rejected.is_none());
+}
+
+#[test]
+fn copy_columns_set_skips_out_of_range_indices() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static MAX_COL: AtomicUsize = AtomicUsize::new(0);
+    struct Strict;
+    impl TableRow for Strict {
+        fn cell(&self, col: usize, out: &mut String) {
+            MAX_COL.fetch_max(col, Ordering::Relaxed);
+            out.clear();
+            out.push('x');
+        }
+        fn compare(&self, _: &Self, _: usize) -> std::cmp::Ordering {
+            std::cmp::Ordering::Equal
+        }
+        fn matches(&self, _: &str) -> bool {
+            true
+        }
+    }
+    let rig = rig();
+    let rows = [Strict, Strict];
+    let mut state = TableState::new();
+    state.select(0);
+    state.toggle_selection(1);
+    let cfg = TableConfig {
+        copy_columns: CopyColumns::Set(&[0, 9, usize::MAX]),
+        ..Default::default()
+    };
+    let cols = columns();
+    let mut run = |input: Vec<egui::Event>| {
+        rig.frame(input, |ui| {
+            egui_vtable::virtual_table(
+                ui,
+                Id::new("clipboard-table"),
+                &rows,
+                1,
+                &cols,
+                &cfg,
+                &TableTheme::default(),
+                &mut state,
+            );
+        })
+        .copied_text()
+    };
+    run(vec![]);
+    rig.ctx()
+        .memory_mut(|m| m.request_focus(Id::new("clipboard-table")));
+    let text = run(vec![egui::Event::Copy]);
+    assert_eq!(text.as_deref(), Some("x\t\t\nx\t\t\n"));
+    assert!(MAX_COL.load(Ordering::Relaxed) <= 2);
+}
+
+#[test]
+fn truncate_by_scan_budget_reports_unknown_total() {
+    let rig = rig();
+    let rows = rows();
+    let mut state = state();
+    let cfg = TableConfig {
+        copy_overflow: CopyOverflow::Truncate,
+        copy_limits: CopyLimits {
+            max_scan_rows: 1,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    frame(&rig, &rows, &mut state, &cfg, vec![]);
+    let (text, event) = copy(&rig, &rows, &mut state, &cfg);
+    assert_eq!(text.as_deref(), Some("а A\t10\n"));
+    let t = event.copy_truncated.expect("обрыв");
+    assert_eq!(
+        (t.copied, t.total, t.reason.reason),
+        (1, None, CopyLimitKind::ScanRows)
+    );
 }

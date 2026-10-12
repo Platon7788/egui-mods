@@ -1,0 +1,191 @@
+//! Поле фильтра: счёт «N из M» только при фильтре/скрытых строках, очистка.
+use egui::{Modifiers, Rect, Response};
+use egui_mods_core::filter_bar::{FilterBarLabels, FilterBarOptions, filter_bar};
+use egui_test_rig::{Rig, ev};
+
+fn frame(
+    rig: &Rig,
+    text: &mut String,
+    shown: usize,
+    total: usize,
+    labels: FilterBarLabels,
+    events: Vec<egui::Event>,
+) -> (egui_test_rig::FrameOutput, Rect, Response) {
+    let mut outer = Rect::NOTHING;
+    let mut resp = None;
+    let out = rig.frame(events, |ui| {
+        let r = filter_bar(
+            ui,
+            text,
+            FilterBarOptions {
+                hint: "Поиск",
+                shown,
+                total,
+                labels,
+                ..FilterBarOptions::default()
+            },
+        );
+        outer = ui.min_rect();
+        resp = Some(r);
+    });
+    (out, outer, resp.unwrap())
+}
+
+#[test]
+fn count_appears_only_with_filter_or_hidden_rows() {
+    let rig = Rig::new([400., 100.]).warmed_up();
+    let mut text = String::new();
+    let (out, _, _) = frame(&rig, &mut text, 5, 5, FilterBarLabels::RU, vec![]);
+    assert!(!out.has_text("5 из 5"), "счёта нет: фильтра и скрытых нет");
+    assert!(out.has_text("Поиск"), "подсказка в пустом поле");
+    let (out, _, _) = frame(&rig, &mut text, 3, 5, FilterBarLabels::RU, vec![]);
+    assert!(out.has_text("3 из 5"), "строки скрыты внешним фильтром");
+    let mut text = "ab".to_owned();
+    let (out, _, _) = frame(&rig, &mut text, 5, 5, FilterBarLabels::EN, vec![]);
+    assert!(out.has_text("5 of 5"), "фильтр задан, подписи en");
+}
+
+#[test]
+fn clear_button_empties_text_and_reports_change() {
+    let rig = Rig::new([400., 100.]).warmed_up();
+    let mut text = "abc".to_owned();
+    let (_, outer, _) = frame(&rig, &mut text, 1, 5, FilterBarLabels::RU, vec![]);
+    let h = outer.height();
+    let click = egui::pos2(outer.right() - h * 0.5, outer.top() + h * 0.5);
+    let (_, _, resp) = frame(
+        &rig,
+        &mut text,
+        1,
+        5,
+        FilterBarLabels::RU,
+        ev::click(click, Modifiers::NONE),
+    );
+    assert!(text.is_empty());
+    assert!(resp.changed());
+}
+
+#[test]
+fn typing_edits_the_text() {
+    let rig = Rig::new([400., 100.]).warmed_up();
+    let mut text = String::new();
+    let (_, outer, _) = frame(&rig, &mut text, 0, 0, FilterBarLabels::RU, vec![]);
+    let click = egui::pos2(outer.left() + 60.0, outer.center().y);
+    frame(
+        &rig,
+        &mut text,
+        0,
+        0,
+        FilterBarLabels::RU,
+        ev::click(click, Modifiers::NONE),
+    );
+    let (_, _, resp) = frame(&rig, &mut text, 0, 0, FilterBarLabels::RU, ev::text("xyz"));
+    assert_eq!(text, "xyz");
+    assert!(resp.changed());
+}
+
+#[test]
+fn horizontal_layout_next_widget_starts_after_full_bar() {
+    let rig = Rig::new([600., 100.]).warmed_up();
+    let mut text = String::new();
+    let (mut x0, mut next) = (0.0, Rect::NOTHING);
+    rig.frame(vec![], |ui| {
+        ui.horizontal(|ui| {
+            x0 = ui.cursor().min.x;
+            let opts = FilterBarOptions {
+                width: Some(200.0),
+                ..FilterBarOptions::new("Поиск", 0, 0)
+            };
+            filter_bar(ui, &mut text, opts);
+            next = ui.label("после").rect;
+        });
+    });
+    // Правее всего прямоугольника поля (200 пт), а не конца TextEdit.
+    assert!(next.left() >= x0 + 200.0 - 0.5, "{next:?} {x0}");
+}
+
+#[test]
+fn two_bars_have_independent_clear_buttons() {
+    let rig = Rig::new([400., 200.]).warmed_up();
+    let (mut a, mut b) = ("x".to_owned(), "y".to_owned());
+    let geom = std::cell::Cell::new((0.0_f32, 0.0_f32, 0.0_f32));
+    let run = |ev: Vec<egui::Event>, a: &mut String, b: &mut String| {
+        rig.frame(ev, |ui| {
+            let x0 = ui.cursor().min.x;
+            let h = ui.spacing().interact_size.y;
+            let o = |hint| FilterBarOptions {
+                width: Some(200.0),
+                ..FilterBarOptions::new(hint, 1, 2)
+            };
+            filter_bar(ui, a, o("a"));
+            let y2 = ui.cursor().min.y + h * 0.5;
+            geom.set((x0, y2, h));
+            filter_bar(ui, b, o("b"));
+        });
+    };
+    run(vec![], &mut a, &mut b);
+    let (x0, y2, h) = geom.get();
+    let click = egui::pos2(x0 + 200.0 - h * 0.5, y2);
+    run(ev::click(click, Modifiers::NONE), &mut a, &mut b);
+    assert_eq!(a, "x", "первое поле не тронуто");
+    assert!(b.is_empty(), "очищено второе поле");
+}
+
+#[test]
+fn escape_clears_then_drops_focus() {
+    let rig = Rig::new([400., 100.]).warmed_up();
+    let mut text = "abc".to_owned();
+    let (_, outer, _) = frame(&rig, &mut text, 1, 5, FilterBarLabels::RU, vec![]);
+    let click = egui::pos2(outer.left() + 40.0, outer.center().y);
+    frame(
+        &rig,
+        &mut text,
+        1,
+        5,
+        FilterBarLabels::RU,
+        ev::click(click, Modifiers::NONE),
+    );
+    let (_, _, r) = frame(&rig, &mut text, 1, 5, FilterBarLabels::RU, vec![]);
+    assert!(r.has_focus());
+    let (_, _, r) = frame(
+        &rig,
+        &mut text,
+        1,
+        5,
+        FilterBarLabels::RU,
+        ev::key(egui::Key::Escape, Modifiers::NONE),
+    );
+    assert!(text.is_empty() && r.changed());
+    assert!(r.has_focus(), "первый Esc только очищает");
+    let (_, _, r) = frame(
+        &rig,
+        &mut text,
+        1,
+        5,
+        FilterBarLabels::RU,
+        ev::key(egui::Key::Escape, Modifiers::NONE),
+    );
+    assert!(!r.has_focus(), "Esc в пустом поле снимает фокус");
+}
+
+#[test]
+fn narrow_bar_hides_count_and_edit_stays_left_of_clear() {
+    let rig = Rig::new([400., 100.]).warmed_up();
+    let mut text = "abc".to_owned();
+    let mut res = None;
+    let mut x0 = 0.0;
+    let out = rig.frame(vec![], |ui| {
+        x0 = ui.cursor().min.x;
+        res = Some(filter_bar(
+            ui,
+            &mut text,
+            FilterBarOptions {
+                width: Some(10.0),
+                ..FilterBarOptions::new("п", 1, 123456)
+            },
+        ));
+    });
+    let r = res.unwrap();
+    assert!(!out.has_text("1 из 123456"), "счёт скрыт на узкой ширине");
+    let h = r.rect.height();
+    assert!(r.rect.right() <= x0 + h * 2.0 + 0.5, "{:?}", r.rect);
+}

@@ -23,7 +23,7 @@ pub use retention::{
     TreeAdmission, TreeAdmissionError, TreeBatchAdmission, TreeBatchAdmissionError, TreeRetention,
     TreeRetentionError, TreeRetentionPreview, TreeRetentionReport, TreeSubtree,
 };
-pub use state::TreeState;
+pub use state::{PreorderItem, TreeState};
 pub use widget::{
     SCROLLBAR_W, TreeConfig, TreeEvents, dragged_nodes, virtual_tree, virtual_tree_with,
 };
@@ -33,7 +33,9 @@ pub use widget::{
 // `TreeNode::cell_kind`, `Borders` — для `TreeConfig::borders`.
 pub use egui_vtable::{
     Align, Borders, CellEditInterrupted, CellEditInterruptionReason, CellKind, CellStyle,
-    CellTextLayout, CellTextSpan, ColumnDef, CopyColumns, CopyLimitKind, CopyLimits, CopyRejection,
-    Dir, DragItems, DropHover, DropPosition, DropPositions, MeterColors, MeterValue,
-    RowDragPayload, RowStyle, Selection, Sizing, TableTheme,
+    CellTextLayout, CellTextSpan, ColumnDef, CopyColumns, CopyLimitKind, CopyLimits, CopyOverflow,
+    CopyRejection, CopyTruncated, Dir, DragItems, DropHover, DropPosition, DropPositions,
+    MeterColors, MeterValue, RowDragPayload, RowStyle, Selection, Sizing, TableTheme,
 };
+// Поле фильтра — общее с таблицей (живёт в `egui-mods-core`).
+pub use egui_vtable::{FilterBarLabels, FilterBarOptions, filter_bar};
