@@ -1,7 +1,7 @@
 //! Языковая модель, перенесённая из Dear-imgui-custom-mod (MIT).
 //! Происхождение и границы переноса: docs/IMPLEMENTATION.md.
 use super::{NumberOpts, consume_number, is_ident_continue, is_ident_start, scan_ws};
-use crate::lang::{LineState, SyntaxDefinition};
+use crate::lang::State;
 use crate::token::{Token, TokenKind};
 use std::collections::HashSet;
 use std::sync::OnceLock;
@@ -34,29 +34,12 @@ fn instructions_set() -> &'static HashSet<&'static str> {
 
 pub struct DockerfileLang;
 
-impl SyntaxDefinition for DockerfileLang {
-    fn name(&self) -> &str {
-        "Dockerfile"
-    }
+builtin_syntax!(DockerfileLang, "Dockerfile", indent = [], lex);
 
-    fn tokenize_line(&self, line: &str, _state: LineState) -> (Vec<Token>, LineState) {
-        (tokenize(line), LineState::Code)
-    }
-
-    fn line_comment_prefix(&self) -> Option<&str> {
-        Some("#")
-    }
-    fn block_comment_delimiters(&self) -> Option<(&str, &str)> {
-        None
-    }
-
-    fn auto_indent_after(&self) -> &[char] {
-        &[]
-    }
-    fn auto_dedent_on(&self) -> &[char] {
-        &[]
-    }
+fn lex(line: &str, _state: State) -> (Vec<Token>, State) {
+    (tokenize(line), State::Code)
 }
+
 
 fn tokenize(line: &str) -> Vec<Token> {
     let bytes = line.as_bytes();
@@ -229,12 +212,12 @@ fn tokenize(line: &str) -> Vec<Token> {
 
 #[cfg(test)]
 mod tests {
-    use crate::lang::tokenize_line;
-    use crate::lang::{Language, LineState};
+    use crate::lang::testutil::tokenize_line;
+    use crate::lang::{Language, State};
     use crate::token::TokenKind;
 
     fn tok(line: &str) -> Vec<(TokenKind, String)> {
-        let (tokens, _) = tokenize_line(line, &Language::Dockerfile, LineState::Code);
+        let (tokens, _) = tokenize_line(line, &Language::Dockerfile, State::Code);
         tokens
             .iter()
             .map(|t| (t.kind, line[t.start..t.start + t.len].to_string()))

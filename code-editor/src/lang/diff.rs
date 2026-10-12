@@ -1,39 +1,16 @@
 //! Языковая модель, перенесённая из Dear-imgui-custom-mod (MIT).
 //! Происхождение и границы переноса: docs/IMPLEMENTATION.md.
-use crate::lang::{LineState, SyntaxDefinition};
+use crate::lang::State;
 use crate::token::{Token, TokenKind};
 
 pub struct DiffLang;
 
-impl SyntaxDefinition for DiffLang {
-    fn name(&self) -> &str {
-        "Diff"
-    }
+builtin_syntax!(DiffLang, "Diff", indent = [], lex);
 
-    fn tokenize_line(&self, line: &str, _state: LineState) -> (Vec<Token>, LineState) {
-        (tokenize(line), LineState::Code)
-    }
-
-    fn line_comment_prefix(&self) -> Option<&str> {
-        None
-    }
-    fn block_comment_delimiters(&self) -> Option<(&str, &str)> {
-        None
-    }
-
-    fn bracket_pairs(&self) -> &[(char, char)] {
-        &[]
-    }
-    fn auto_indent_after(&self) -> &[char] {
-        &[]
-    }
-    fn auto_dedent_on(&self) -> &[char] {
-        &[]
-    }
-    fn auto_close_pairs(&self) -> &[(&str, &str)] {
-        &[]
-    }
+fn lex(line: &str, _state: State) -> (Vec<Token>, State) {
+    (tokenize(line), State::Code)
 }
+
 
 fn classify(line: &str) -> TokenKind {
     if line.starts_with("@@") {
@@ -77,12 +54,12 @@ fn tokenize(line: &str) -> Vec<Token> {
 
 #[cfg(test)]
 mod tests {
-    use crate::lang::tokenize_line;
-    use crate::lang::{Language, LineState};
+    use crate::lang::testutil::tokenize_line;
+    use crate::lang::{Language, State};
     use crate::token::TokenKind;
 
     fn kind(line: &str) -> Option<TokenKind> {
-        let (tokens, _) = tokenize_line(line, &Language::Diff, LineState::Code);
+        let (tokens, _) = tokenize_line(line, &Language::Diff, State::Code);
         assert!(
             tokens.len() <= 1,
             "diff should emit at most one token per line"
@@ -130,7 +107,7 @@ mod tests {
     #[test]
     fn whole_line_span() {
         let line = "+added content here";
-        let (toks, _) = tokenize_line(line, &Language::Diff, LineState::Code);
+        let (toks, _) = tokenize_line(line, &Language::Diff, State::Code);
         assert_eq!(toks[0].len, line.len());
     }
 }

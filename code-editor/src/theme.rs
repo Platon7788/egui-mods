@@ -6,16 +6,24 @@ use egui::Color32;
 /// Цвета классов токенов. Независимы от темы приложения.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SyntaxColors {
+    /// Обычный текст, идентификаторы и промежутки между токенами.
     pub plain: Color32,
+    /// Ключевые слова.
     pub keyword: Color32,
+    /// Типы и lifetime.
     pub type_name: Color32,
+    /// Строковые и символьные литералы.
     pub string: Color32,
+    /// Числа.
     pub number: Color32,
+    /// Комментарии, в том числе документационные.
     pub comment: Color32,
+    /// Атрибуты, ключи, заголовки и макросы.
     pub attribute: Color32,
+    /// Операторы.
     pub operator: Color32,
+    /// Пунктуация.
     pub punctuation: Color32,
-    pub marker: Color32,
 }
 
 impl SyntaxColors {
@@ -30,8 +38,9 @@ impl SyntaxColors {
             TokenKind::Attribute | TokenKind::MacroCall | TokenKind::HexFF => self.attribute,
             TokenKind::Operator | TokenKind::HexNull => self.operator,
             TokenKind::Punctuation => self.punctuation,
-            TokenKind::UserCodeMarker => self.marker,
-            _ => self.plain,
+            TokenKind::Identifier
+            | TokenKind::Whitespace
+            | TokenKind::HexDefault => self.plain,
         }
     }
 }
@@ -86,7 +95,6 @@ impl EditorTheme {
                 attribute: Color32::from_rgb(220, 205, 135),
                 operator: Color32::from_rgb(235, 155, 125),
                 punctuation: Color32::from_rgb(185, 193, 207),
-                marker: Color32::from_rgb(110, 185, 245),
             },
         }
     }
@@ -112,7 +120,6 @@ impl EditorTheme {
                 attribute: Color32::from_rgb(115, 90, 10),
                 operator: Color32::from_rgb(150, 55, 30),
                 punctuation: Color32::from_rgb(75, 80, 95),
-                marker: Color32::from_rgb(25, 85, 170),
             },
             ..Self::dark()
         }

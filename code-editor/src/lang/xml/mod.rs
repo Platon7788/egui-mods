@@ -1,7 +1,7 @@
 //! Языковая модель, перенесённая из Dear-imgui-custom-mod (MIT).
 //! Происхождение и границы переноса: docs/IMPLEMENTATION.md.
 use super::{is_ident_continue, is_ident_start, scan_until};
-use crate::lang::{LineState, SyntaxDefinition};
+use crate::lang::State;
 use crate::token::{Token, TokenKind};
 
 #[cfg(test)]
@@ -9,48 +9,8 @@ mod tests;
 
 pub struct XmlLang;
 
-impl SyntaxDefinition for XmlLang {
-    fn name(&self) -> &str {
-        "XML"
-    }
+builtin_syntax!(XmlLang, "XML", indent = ['>'], tokenize);
 
-    fn tokenize_line(&self, line: &str, state: LineState) -> (Vec<Token>, LineState) {
-        tokenize(line, state)
-    }
-
-    fn line_comment_prefix(&self) -> Option<&str> {
-        None
-    }
-    fn block_comment_delimiters(&self) -> Option<(&str, &str)> {
-        Some(("<!--", "-->"))
-    }
-
-    fn bracket_pairs(&self) -> &[(char, char)] {
-        &[('(', ')'), ('{', '}'), ('[', ']'), ('<', '>')]
-    }
-
-    fn auto_indent_after(&self) -> &[char] {
-        &['>']
-    }
-    fn auto_dedent_on(&self) -> &[char] {
-        &[]
-    }
-
-    fn auto_close_pairs(&self) -> &[(&str, &str)] {
-        &[
-            ("(", ")"),
-            ("{", "}"),
-            ("[", "]"),
-            ("\"", "\""),
-            ("'", "'"),
-            ("<", ">"),
-        ]
-    }
-
-    fn is_word_char(&self, c: char) -> bool {
-        c.is_alphanumeric() || c == '_' || c == '-' || c == ':' || c == '.'
-    }
-}
 
 #[inline]
 fn emit(tokens: &mut Vec<Token>, kind: TokenKind, start: usize, len: usize) {
@@ -190,16 +150,16 @@ fn find_raw_close(bytes: &[u8], from: usize, is_style: bool) -> Option<usize> {
     None
 }
 
-fn tokenize(line: &str, state: LineState) -> (Vec<Token>, LineState) {
+fn tokenize(line: &str, state: State) -> (Vec<Token>, State) {
     let bytes = line.as_bytes();
     let len = bytes.len();
     let mut tokens = Vec::with_capacity(16);
     let mut i = 0;
 
-    let mut in_block_comment = matches!(state, LineState::BlockComment(_));
-    let mut in_cdata = matches!(state, LineState::XmlCdata);
+    let mut in_block_comment = matches!(state, State::BlockComment(_));
+    let mut in_cdata = matches!(state, State::XmlCdata);
     let mut tag = match state {
-        LineState::XmlTag { quote, value, raw } => {
+        State::XmlTag { quote, value, raw } => {
             // Публичное состояние не должно превращать байт UTF-8 в delimiter.
             let quote = if matches!(quote, b'"' | b'\'') {
                 quote
@@ -212,7 +172,7 @@ fn tokenize(line: &str, state: LineState) -> (Vec<Token>, LineState) {
     };
 
     let mut raw: Option<bool> = match state {
-        LineState::HtmlRaw { is_style } => Some(is_style),
+        State::HtmlRaw { is_style } => Some(is_style),
         _ => None,
     };
 
@@ -390,15 +350,15 @@ fn tokenize(line: &str, state: LineState) -> (Vec<Token>, LineState) {
     }
 
     let end = if in_cdata {
-        LineState::XmlCdata
+        State::XmlCdata
     } else if let Some((quote, value, raw)) = tag {
-        LineState::XmlTag { quote, value, raw }
+        State::XmlTag { quote, value, raw }
     } else if in_block_comment {
-        LineState::BlockComment(1)
+        State::BlockComment(1)
     } else if let Some(is_style) = raw {
-        LineState::HtmlRaw { is_style }
+        State::HtmlRaw { is_style }
     } else {
-        LineState::Code
+        State::Code
     };
     (tokens, end)
 }

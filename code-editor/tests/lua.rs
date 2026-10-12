@@ -50,13 +50,9 @@ fn keywords_numbers_operators_and_detection() {
 #[test]
 fn long_strings_comments_exact_delimiters_and_overlap() {
     let (_, state) = lex("--[==[ коммент", LineState::Code);
-    assert_eq!(
-        state,
-        LineState::LuaLong {
-            equals: 2,
-            comment: true
-        }
-    );
+    assert_ne!(state, LineState::Code);
+    let (_, shorter) = lex("--[=[ коммент", LineState::Code);
+    assert_ne!(state, shorter, "уровень long bracket входит в состояние");
     let (_, same) = lex(" ]=] [[ -- не закрывают", state);
     assert_eq!(same, state);
     let (tokens, next) = lex(" ]==] local x = [=[текст]=]", same);
@@ -68,13 +64,9 @@ fn long_strings_comments_exact_delimiters_and_overlap() {
     assert_eq!(state, LineState::Code);
     let prefix = format!("[{}[", "=".repeat(300));
     let (_, state) = lex(&prefix, LineState::Code);
-    assert_eq!(
-        state,
-        LineState::LuaLong {
-            equals: 300,
-            comment: false
-        }
-    );
+    assert_ne!(state, LineState::Code);
+    let (_, shorter) = lex(&format!("[{}[", "=".repeat(299)), LineState::Code);
+    assert_ne!(state, shorter, "уровень свыше u8 не усекается");
     let (_, next) = lex(&format!("]{}]", "=".repeat(300)), state);
     assert_eq!(next, LineState::Code);
     assert_eq!(lex("", state).1, state);
@@ -83,13 +75,7 @@ fn long_strings_comments_exact_delimiters_and_overlap() {
 #[test]
 fn escaped_newline_z_and_unterminated_local_recovery() {
     let (_, state) = lex("local s = 'Привет\\", LineState::Code);
-    assert_eq!(
-        state,
-        LineState::LuaShort {
-            quote: b'\'',
-            skip_ws: false
-        }
-    );
+    assert_ne!(state, LineState::Code);
     let (tokens, next) = lex("мир'; return s", state);
     assert_eq!(next, LineState::Code);
     assert_eq!(tokens[0], ("мир'".into(), TokenKind::String));

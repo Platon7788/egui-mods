@@ -1,43 +1,17 @@
 //! Языковая модель, перенесённая из Dear-imgui-custom-mod (MIT).
 //! Происхождение и границы переноса: docs/IMPLEMENTATION.md.
 use super::scan_ws;
-use crate::lang::{LineState, SyntaxDefinition};
+use crate::lang::State;
 use crate::token::{Token, TokenKind};
 
 pub struct HexLang;
 
-impl SyntaxDefinition for HexLang {
-    fn name(&self) -> &str {
-        "Hex"
-    }
+builtin_syntax!(HexLang, "Hex", indent = [], lex);
 
-    fn tokenize_line(&self, line: &str, _state: LineState) -> (Vec<Token>, LineState) {
-        (tokenize(line), LineState::Code)
-    }
-
-    fn line_comment_prefix(&self) -> Option<&str> {
-        Some("//")
-    }
-    fn block_comment_delimiters(&self) -> Option<(&str, &str)> {
-        None
-    }
-    fn bracket_pairs(&self) -> &[(char, char)] {
-        &[]
-    }
-    fn auto_indent_after(&self) -> &[char] {
-        &[]
-    }
-    fn auto_dedent_on(&self) -> &[char] {
-        &[]
-    }
-    fn auto_close_pairs(&self) -> &[(&str, &str)] {
-        &[]
-    }
-
-    fn is_word_char(&self, c: char) -> bool {
-        c.is_ascii_hexdigit()
-    }
+fn lex(line: &str, _state: State) -> (Vec<Token>, State) {
+    (tokenize(line), State::Code)
 }
+
 
 #[inline]
 fn hex_nibble(b: u8) -> u8 {
@@ -112,12 +86,12 @@ fn tokenize(line: &str) -> Vec<Token> {
 
 #[cfg(test)]
 mod tests {
-    use crate::lang::tokenize_line;
-    use crate::lang::{Language, LineState};
+    use crate::lang::testutil::tokenize_line;
+    use crate::lang::{Language, State};
     use crate::token::TokenKind;
 
     fn tok(line: &str) -> Vec<(TokenKind, String)> {
-        let (tokens, _) = tokenize_line(line, &Language::Hex, LineState::Code);
+        let (tokens, _) = tokenize_line(line, &Language::Hex, State::Code);
         tokens
             .iter()
             .map(|t| (t.kind, line[t.start..t.start + t.len].to_string()))
@@ -149,17 +123,5 @@ mod tests {
         let toks = tok("GG");
 
         assert!(toks.iter().any(|t| t.0 == TokenKind::Operator));
-    }
-
-    #[test]
-    fn word_char_excludes_space() {
-        use crate::lang::SyntaxDefinition;
-        use crate::lang::hex::HexLang;
-        assert!(HexLang.is_word_char('0'));
-        assert!(HexLang.is_word_char('A'));
-        assert!(HexLang.is_word_char('f'));
-        assert!(!HexLang.is_word_char(' '));
-        assert!(!HexLang.is_word_char('\t'));
-        assert!(!HexLang.is_word_char('G'));
     }
 }

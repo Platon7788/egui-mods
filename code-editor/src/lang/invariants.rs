@@ -1,9 +1,10 @@
 //! Детерминированный стресс переносимых лексеров: произвольный UTF-8,
 //! незавершённые конструкции и публичные граничные состояния.
 
-use code_editor::{Language, LineState, lang::tokenize_line};
+use super::testutil::tokenize_line;
+use super::{Language, State};
 
-fn check(line: &str, language: &Language, state: LineState) -> LineState {
+fn check(line: &str, language: &Language, state: State) -> State {
     let (tokens, next) = tokenize_line(line, language, state);
     let mut end = 0;
     for token in tokens {
@@ -27,67 +28,66 @@ fn check(line: &str, language: &Language, state: LineState) -> LineState {
 #[test]
 fn all_builtin_lexers_preserve_utf8_ranges_on_malformed_and_mixed_input() {
     let states = [
-        LineState::RustAttribute {
+        State::RustAttribute {
             depth: usize::MAX,
             comment_depth: usize::MAX,
             string: false,
             raw_hashes: u16::MAX,
         },
-        LineState::XmlCdata,
-        LineState::XmlTag {
+        State::XmlCdata,
+        State::XmlTag {
             quote: b'"',
             value: true,
             raw: u8::MAX,
         },
-        LineState::YamlBlockPending {
+        State::YamlBlockPending {
             minimum: usize::MAX,
         },
-        LineState::YamlBlockWide { indent: usize::MAX },
-        LineState::RhaiTemplate {
+        State::YamlBlockWide { indent: usize::MAX },
+        State::RhaiTemplate {
             packed: u64::MAX,
             depth: usize::MAX,
             comment_depth: usize::MAX,
         },
-        LineState::DeepBlockComment(usize::MAX),
-        LineState::DeepRawString { hashes: usize::MAX },
-        LineState::LuaLong {
+        State::DeepBlockComment(usize::MAX),
+        State::DeepRawString { hashes: usize::MAX },
+        State::LuaLong {
             equals: usize::MAX,
             comment: true,
         },
-        LineState::LuaLong {
+        State::LuaLong {
             equals: 0,
             comment: false,
         },
-        LineState::LuaShort {
+        State::LuaShort {
             quote: b'"',
             skip_ws: true,
         },
-        LineState::LuaShort {
+        State::LuaShort {
             quote: b'\'',
             skip_ws: false,
         },
-        LineState::Custom(u64::MAX),
-        LineState::Code,
-        LineState::BlockComment(0),
-        LineState::BlockComment(u16::MAX),
-        LineState::Str {
+        State::Code,
+        State::BlockComment(0),
+        State::BlockComment(u16::MAX),
+        State::Str {
             quote: b'"',
             raw: false,
             hashes: 0,
             triple: true,
         },
-        LineState::Str {
+        State::Str {
             quote: b'\'',
             raw: true,
             hashes: u8::MAX,
             triple: false,
         },
-        LineState::Fenced {
+        State::Fenced {
             fence: b'`',
             count: u8::MAX,
         },
-        LineState::HtmlRaw { is_style: false },
-        LineState::YamlBlock { indent: u16::MAX },
+        State::HtmlRaw { is_style: false },
+        State::YamlBlock { indent: u16::MAX },
     ];
     let fragments = [
         "",
@@ -132,7 +132,7 @@ fn all_builtin_lexers_preserve_utf8_ranges_on_malformed_and_mixed_input() {
     ];
     let mut seed = 0x1b87_9524_9af0_53c1_u64;
     for language in Language::builtins() {
-        let mut carried = LineState::Code;
+        let mut carried = State::Code;
         for case in 0..400 {
             let mut line = String::new();
             for _ in 0..case % 40 {

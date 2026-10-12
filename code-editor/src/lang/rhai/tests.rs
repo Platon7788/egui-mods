@@ -1,18 +1,18 @@
 //! Языковая модель, перенесённая из Dear-imgui-custom-mod (MIT).
 //! Происхождение и границы переноса: docs/IMPLEMENTATION.md.
-use crate::lang::tokenize_line;
-use crate::lang::{Language, LineState};
+use crate::lang::testutil::tokenize_line;
+use crate::lang::{Language, State};
 use crate::token::TokenKind;
 
 fn tok(line: &str) -> Vec<(TokenKind, String)> {
-    let (tokens, _) = tokenize_line(line, &Language::Rhai, LineState::Code);
+    let (tokens, _) = tokenize_line(line, &Language::Rhai, State::Code);
     tokens
         .iter()
         .map(|t| (t.kind, line[t.start..t.start + t.len].to_string()))
         .collect()
 }
 
-const BACKTICK: LineState = LineState::Str {
+const BACKTICK: State = State::Str {
     quote: b'`',
     raw: false,
     hashes: 0,
@@ -142,21 +142,21 @@ fn backtick_interpolation_brace_in_nested_string() {
 
 #[test]
 fn block_comment() {
-    let (_, still_in) = tokenize_line("/* start", &Language::Rhai, LineState::Code);
-    assert_eq!(still_in, LineState::BlockComment(1));
-    let (toks, done) = tokenize_line("end */ code", &Language::Rhai, LineState::BlockComment(1));
-    assert_eq!(done, LineState::Code);
+    let (_, still_in) = tokenize_line("/* start", &Language::Rhai, State::Code);
+    assert_eq!(still_in, State::BlockComment(1));
+    let (toks, done) = tokenize_line("end */ code", &Language::Rhai, State::BlockComment(1));
+    assert_eq!(done, State::Code);
     assert_eq!(toks[0].kind, TokenKind::Comment);
 }
 
 #[test]
 fn nested_block_comment() {
-    let (_, still_in) = tokenize_line("/* a /* b */ c */", &Language::Rhai, LineState::Code);
-    assert_eq!(still_in, LineState::Code, "balanced nest closes");
-    let (_, still_in2) = tokenize_line("/* a /* b */", &Language::Rhai, LineState::Code);
+    let (_, still_in) = tokenize_line("/* a /* b */ c */", &Language::Rhai, State::Code);
+    assert_eq!(still_in, State::Code, "balanced nest closes");
+    let (_, still_in2) = tokenize_line("/* a /* b */", &Language::Rhai, State::Code);
     assert_eq!(
         still_in2,
-        LineState::BlockComment(1),
+        State::BlockComment(1),
         "one level still open"
     );
 }
@@ -171,22 +171,22 @@ fn unterminated_string_no_panic() {
 
 #[test]
 fn multiline_backtick_carries() {
-    let (_, st) = tokenize_line("let s = `line one", &Language::Rhai, LineState::Code);
+    let (_, st) = tokenize_line("let s = `line one", &Language::Rhai, State::Code);
     assert!(
-        matches!(st, LineState::Str { quote: b'`', .. }),
+        matches!(st, State::Str { quote: b'`', .. }),
         "unclosed backtick must carry a backtick Str state: {st:?}"
     );
     let (toks, st2) = tokenize_line("line two`;", &Language::Rhai, st);
-    assert_eq!(st2, LineState::Code, "closing backtick ends the template");
+    assert_eq!(st2, State::Code, "closing backtick ends the template");
     assert!(toks.iter().any(|t| t.kind == TokenKind::String));
 }
 
 #[test]
 fn multiline_backtick_interpolation_on_resume() {
-    let (_, st) = tokenize_line("`start", &Language::Rhai, LineState::Code);
+    let (_, st) = tokenize_line("`start", &Language::Rhai, State::Code);
     let line = "mid ${x} end`";
     let (toks, st2) = tokenize_line(line, &Language::Rhai, st);
-    assert_eq!(st2, LineState::Code);
+    assert_eq!(st2, State::Code);
     assert!(
         toks.iter()
             .any(|t| t.kind == TokenKind::Identifier && &line[t.start..t.start + t.len] == "x")
@@ -238,18 +238,18 @@ fn radix_and_underscore_separators() {
 
 #[test]
 fn interpolation_and_resume_tile_exactly() {
-    let cases: &[(&str, LineState)] = &[
-        ("`Hello ${name}!`", LineState::Code),
-        ("`a ${ b + `nested` } c`", LineState::Code),
-        ("`unterminated ${x", LineState::Code),
-        ("`only text no close", LineState::Code),
-        ("`${}`", LineState::Code),
-        ("``", LineState::Code),
+    let cases: &[(&str, State)] = &[
+        ("`Hello ${name}!`", State::Code),
+        ("`a ${ b + `nested` } c`", State::Code),
+        ("`unterminated ${x", State::Code),
+        ("`only text no close", State::Code),
+        ("`${}`", State::Code),
+        ("``", State::Code),
         ("resume text`;", BACKTICK),
         ("more ${y} tail`", BACKTICK),
         ("", BACKTICK),
-        ("你好 ${世界}`", LineState::Code),
-        ("`${ #{\"k\": 1} }`", LineState::Code),
+        ("你好 ${世界}`", State::Code),
+        ("`${ #{\"k\": 1} }`", State::Code),
     ];
     for (line, st) in cases {
         let (toks, _) = tokenize_line(line, &Language::Rhai, *st);

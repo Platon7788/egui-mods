@@ -1,51 +1,20 @@
 //! Языковая модель, перенесённая из Dear-imgui-custom-mod (MIT).
 //! Происхождение и границы переноса: docs/IMPLEMENTATION.md.
 use super::{NumberOpts, consume_number, is_ident_continue, is_ident_start, scan_until, scan_ws};
-use crate::lang::{LineState, SyntaxDefinition};
+use crate::lang::State;
 use crate::token::{Token, TokenKind};
 
 const KEYWORDS: &[&str] = &["true", "false", "null"];
 
 pub struct JsonLang;
 
-impl SyntaxDefinition for JsonLang {
-    fn name(&self) -> &str {
-        "JSON"
-    }
+builtin_syntax!(JsonLang, "JSON", indent = ['{', '['], lex);
 
-    fn tokenize_line(&self, line: &str, state: LineState) -> (Vec<Token>, LineState) {
-        let in_bc = matches!(state, LineState::BlockComment(_));
-        let (tokens, still_in_block) = tokenize(line, in_bc);
-        let end = if still_in_block {
-            LineState::BlockComment(1)
-        } else {
-            LineState::Code
-        };
-        (tokens, end)
-    }
-
-    fn line_comment_prefix(&self) -> Option<&str> {
-        Some("//")
-    }
-    fn block_comment_delimiters(&self) -> Option<(&str, &str)> {
-        Some(("/*", "*/"))
-    }
-
-    fn bracket_pairs(&self) -> &[(char, char)] {
-        &[('{', '}'), ('[', ']')]
-    }
-
-    fn auto_indent_after(&self) -> &[char] {
-        &['{', '[']
-    }
-    fn auto_dedent_on(&self) -> &[char] {
-        &['}', ']']
-    }
-
-    fn auto_close_pairs(&self) -> &[(&str, &str)] {
-        &[("{", "}"), ("[", "]"), ("\"", "\"")]
-    }
+fn lex(line: &str, state: State) -> (Vec<Token>, State) {
+    let (tokens, open) = tokenize(line, matches!(state, State::BlockComment(_)));
+    (tokens, if open { State::BlockComment(1) } else { State::Code })
 }
+
 
 fn tokenize(line: &str, mut in_block_comment: bool) -> (Vec<Token>, bool) {
     let bytes = line.as_bytes();
@@ -254,12 +223,12 @@ fn consume_json5_number(line: &str, start: usize) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
-    use crate::lang::tokenize_line;
-    use crate::lang::{Language, LineState};
+    use crate::lang::testutil::tokenize_line;
+    use crate::lang::{Language, State};
     use crate::token::TokenKind;
 
     fn tok(line: &str) -> Vec<(TokenKind, String)> {
-        let (tokens, _) = tokenize_line(line, &Language::Json, LineState::Code);
+        let (tokens, _) = tokenize_line(line, &Language::Json, State::Code);
         tokens
             .iter()
             .map(|t| (t.kind, line[t.start..t.start + t.len].to_string()))
@@ -309,10 +278,10 @@ mod tests {
         );
         assert!(toks.iter().any(|t| t.0 == TokenKind::Number && t.1 == "42"));
 
-        let (_, still_in) = tokenize_line("/* start", &Language::Json, LineState::Code);
-        assert_eq!(still_in, LineState::BlockComment(1));
-        let (toks2, done) = tokenize_line("end */ 1", &Language::Json, LineState::BlockComment(1));
-        assert_eq!(done, LineState::Code);
+        let (_, still_in) = tokenize_line("/* start", &Language::Json, State::Code);
+        assert_eq!(still_in, State::BlockComment(1));
+        let (toks2, done) = tokenize_line("end */ 1", &Language::Json, State::BlockComment(1));
+        assert_eq!(done, State::Code);
         assert_eq!(toks2[0].kind, TokenKind::Comment);
         assert_eq!(&"end */ 1"[..toks2[0].len], "end */");
     }

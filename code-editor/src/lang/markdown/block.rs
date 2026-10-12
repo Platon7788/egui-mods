@@ -3,12 +3,12 @@
 use super::inline::{inline, inline_range};
 use super::*;
 
-pub(super) fn tokenize_fenced(line: &str, fence: u8, count: u8) -> (Vec<Token>, LineState) {
+pub(super) fn tokenize_fenced(line: &str, fence: u8, count: u8) -> (Vec<Token>, State) {
     let bytes = line.as_bytes();
     let len = bytes.len();
 
     if len == 0 {
-        return (vec![], LineState::Fenced { fence, count });
+        return (vec![], State::Fenced { fence, count });
     }
 
     let mut i = 0;
@@ -36,21 +36,21 @@ pub(super) fn tokenize_fenced(line: &str, fence: u8, count: u8) -> (Vec<Token>, 
         if fence_end < len {
             tokens.push(tok(TokenKind::Whitespace, fence_end, len));
         }
-        return (tokens, LineState::Code);
+        return (tokens, State::Code);
     }
 
     (
         vec![tok(TokenKind::String, 0, len)],
-        LineState::Fenced { fence, count },
+        State::Fenced { fence, count },
     )
 }
 
-pub(super) fn tokenize_normal(line: &str) -> (Vec<Token>, LineState) {
+pub(super) fn tokenize_normal(line: &str) -> (Vec<Token>, State) {
     let bytes = line.as_bytes();
     let len = bytes.len();
 
     if len == 0 {
-        return (vec![], LineState::Code);
+        return (vec![], State::Code);
     }
 
     let mut tokens = Vec::with_capacity(8);
@@ -65,12 +65,12 @@ pub(super) fn tokenize_normal(line: &str) -> (Vec<Token>, LineState) {
     let cs = i;
 
     if cs >= len {
-        return (tokens, LineState::Code);
+        return (tokens, State::Code);
     }
 
     if is_indented_code(bytes, cs) {
         tokens.push(tok(TokenKind::String, cs, len));
-        return (tokens, LineState::Code);
+        return (tokens, State::Code);
     }
 
     let first = bytes[cs];
@@ -89,7 +89,7 @@ pub(super) fn tokenize_normal(line: &str) -> (Vec<Token>, LineState) {
             let count = n.min(u8::MAX as usize) as u8;
             return (
                 tokens,
-                LineState::Fenced {
+                State::Fenced {
                     fence: first,
                     count,
                 },
@@ -99,7 +99,7 @@ pub(super) fn tokenize_normal(line: &str) -> (Vec<Token>, LineState) {
 
     if is_thematic_break(bytes, cs, len) {
         tokens.push(tok(TokenKind::Operator, cs, len));
-        return (tokens, LineState::Code);
+        return (tokens, State::Code);
     }
 
     if first == b'#' {
@@ -114,7 +114,7 @@ pub(super) fn tokenize_normal(line: &str) -> (Vec<Token>, LineState) {
             if k < len {
                 tokens.push(tok(TokenKind::Keyword, k, len));
             }
-            return (tokens, LineState::Code);
+            return (tokens, State::Code);
         }
     }
 
@@ -125,7 +125,7 @@ pub(super) fn tokenize_normal(line: &str) -> (Vec<Token>, LineState) {
         }
         tokens.push(tok(TokenKind::Comment, cs, k));
         inline(line, k, &mut tokens);
-        return (tokens, LineState::Code);
+        return (tokens, State::Code);
     }
 
     if matches!(first, b'-' | b'*' | b'+')
@@ -134,7 +134,7 @@ pub(super) fn tokenize_normal(line: &str) -> (Vec<Token>, LineState) {
     {
         tokens.push(tok(TokenKind::Operator, cs, cs + 1));
         inline(line, cs + 1, &mut tokens);
-        return (tokens, LineState::Code);
+        return (tokens, State::Code);
     }
 
     if first.is_ascii_digit() {
@@ -149,7 +149,7 @@ pub(super) fn tokenize_normal(line: &str) -> (Vec<Token>, LineState) {
             tokens.push(tok(TokenKind::Number, cs, k));
             tokens.push(tok(TokenKind::Punctuation, k, k + 1));
             inline(line, k + 1, &mut tokens);
-            return (tokens, LineState::Code);
+            return (tokens, State::Code);
         }
     }
 
@@ -162,7 +162,7 @@ pub(super) fn tokenize_normal(line: &str) -> (Vec<Token>, LineState) {
     } else {
         inline(line, cs, &mut tokens);
     }
-    (tokens, LineState::Code)
+    (tokens, State::Code)
 }
 
 fn is_indented_code(bytes: &[u8], cs: usize) -> bool {

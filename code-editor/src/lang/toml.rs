@@ -4,50 +4,21 @@ use super::{
     NumberOpts, consume_number, is_ident_continue, is_ident_start, scan_ws,
     signed_special_float_len,
 };
-use crate::lang::{LineState, SyntaxDefinition};
+use crate::lang::State;
 use crate::token::{Token, TokenKind};
 
 const KEYWORDS: &[&str] = &["true", "false"];
 
 pub struct TomlLang;
 
-impl SyntaxDefinition for TomlLang {
-    fn name(&self) -> &str {
-        "TOML"
-    }
+builtin_syntax!(TomlLang, "TOML", indent = [], tokenize);
 
-    fn tokenize_line(&self, line: &str, state: LineState) -> (Vec<Token>, LineState) {
-        tokenize(line, state)
-    }
-
-    fn line_comment_prefix(&self) -> Option<&str> {
-        Some("#")
-    }
-    fn block_comment_delimiters(&self) -> Option<(&str, &str)> {
-        None
-    }
-
-    fn bracket_pairs(&self) -> &[(char, char)] {
-        &[('[', ']'), ('{', '}')]
-    }
-
-    fn auto_indent_after(&self) -> &[char] {
-        &[]
-    }
-    fn auto_dedent_on(&self) -> &[char] {
-        &[]
-    }
-
-    fn auto_close_pairs(&self) -> &[(&str, &str)] {
-        &[("[", "]"), ("{", "}"), ("\"", "\""), ("'", "'")]
-    }
-}
 
 fn push(tokens: &mut Vec<Token>, kind: TokenKind, start: usize, len: usize) {
     tokens.push(Token { kind, start, len });
 }
 
-fn tokenize(line: &str, state: LineState) -> (Vec<Token>, LineState) {
+fn tokenize(line: &str, state: State) -> (Vec<Token>, State) {
     let bytes = line.as_bytes();
     let len = bytes.len();
     let mut tokens = Vec::with_capacity(8);
@@ -55,7 +26,7 @@ fn tokenize(line: &str, state: LineState) -> (Vec<Token>, LineState) {
     // Все сегменты dotted key разделяют один результат просмотра хвоста.
     let mut key_scan = None;
 
-    if let LineState::Str {
+    if let State::Str {
         quote,
         raw,
         triple: true,
@@ -82,7 +53,7 @@ fn tokenize(line: &str, state: LineState) -> (Vec<Token>, LineState) {
 
         if b == b'#' {
             push(&mut tokens, TokenKind::Comment, i, len - i);
-            return (tokens, LineState::Code);
+            return (tokens, State::Code);
         }
 
         if b == b'[' && tokens.iter().all(|t| t.kind == TokenKind::Whitespace) {
@@ -114,7 +85,7 @@ fn tokenize(line: &str, state: LineState) -> (Vec<Token>, LineState) {
                 if !closed {
                     return (
                         tokens,
-                        LineState::Str {
+                        State::Str {
                             quote,
                             raw,
                             hashes: 0,
@@ -196,7 +167,7 @@ fn tokenize(line: &str, state: LineState) -> (Vec<Token>, LineState) {
         i += ch_len;
     }
 
-    (tokens, LineState::Code)
+    (tokens, State::Code)
 }
 
 fn scan_triple_close(bytes: &[u8], start: usize, quote: u8, escapes: bool) -> (usize, bool) {
@@ -325,13 +296,13 @@ fn key_path_reaches_eq(bytes: &[u8], mut j: usize, cached: &mut Option<(usize, b
 
 #[cfg(test)]
 mod tests {
-    use crate::lang::tokenize_line;
-    use crate::lang::{Language, LineState};
+    use crate::lang::testutil::tokenize_line;
+    use crate::lang::{Language, State};
     use crate::token::TokenKind;
     use TokenKind::*;
 
     fn lits(line: &str, kind: TokenKind) -> Vec<&str> {
-        let (toks, _) = tokenize_line(line, &Language::Toml, LineState::Code);
+        let (toks, _) = tokenize_line(line, &Language::Toml, State::Code);
         toks.iter()
             .filter(|t| t.kind == kind)
             .map(|t| &line[t.start..t.start + t.len])
@@ -368,7 +339,7 @@ mod tests {
 
     #[test]
     fn comment() {
-        let (toks, _) = tokenize_line("# comment", &Language::Toml, LineState::Code);
+        let (toks, _) = tokenize_line("# comment", &Language::Toml, State::Code);
         assert_eq!(toks[0].kind, Comment);
     }
 
@@ -389,27 +360,27 @@ mod tests {
 
     #[test]
     fn multiline_triple_strings() {
-        let (t1, s1) = tokenize_line("x = \"\"\"start", &Language::Toml, LineState::Code);
-        assert!(matches!(s1, LineState::Str { raw: false, .. }));
-        assert!(matches!(s1, LineState::Str { triple: true, .. }));
+        let (t1, s1) = tokenize_line("x = \"\"\"start", &Language::Toml, State::Code);
+        assert!(matches!(s1, State::Str { raw: false, .. }));
+        assert!(matches!(s1, State::Str { triple: true, .. }));
         assert_eq!(t1.last().unwrap().kind, String);
         let (_t2, s2) = tokenize_line("middle", &Language::Toml, s1);
         assert_eq!(s2, s1, "still open on line 2");
         let (t3, s3) = tokenize_line("end\"\"\"", &Language::Toml, s2);
-        assert_eq!(s3, LineState::Code);
+        assert_eq!(s3, State::Code);
         assert_eq!(t3[0].kind, String);
 
-        let (_l, ls) = tokenize_line(r"y = '''C:\raw", &Language::Toml, LineState::Code);
-        assert!(matches!(ls, LineState::Str { raw: true, .. }));
+        let (_l, ls) = tokenize_line(r"y = '''C:\raw", &Language::Toml, State::Code);
+        assert!(matches!(ls, State::Str { raw: true, .. }));
         let (lt, le) = tokenize_line("done'''", &Language::Toml, ls);
-        assert_eq!(le, LineState::Code);
+        assert_eq!(le, State::Code);
         assert_eq!(lt[0].kind, String);
     }
 
     #[test]
     fn single_line_triple_closes_immediately() {
-        let (_toks, s) = tokenize_line("x = \"\"\"y\"\"\"", &Language::Toml, LineState::Code);
-        assert_eq!(s, LineState::Code);
+        let (_toks, s) = tokenize_line("x = \"\"\"y\"\"\"", &Language::Toml, State::Code);
+        assert_eq!(s, State::Code);
         assert_eq!(lits("x = \"\"\"y\"\"\"", String), vec!["\"\"\"y\"\"\""]);
     }
 

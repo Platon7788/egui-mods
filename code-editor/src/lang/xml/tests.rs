@@ -1,11 +1,11 @@
 //! Языковая модель, перенесённая из Dear-imgui-custom-mod (MIT).
 //! Происхождение и границы переноса: docs/IMPLEMENTATION.md.
-use crate::lang::tokenize_line;
-use crate::lang::{Language, LineState};
+use crate::lang::testutil::tokenize_line;
+use crate::lang::{Language, State};
 use crate::token::TokenKind;
 
 fn tok(line: &str) -> Vec<(TokenKind, String)> {
-    let (tokens, _) = tokenize_line(line, &Language::Xml, LineState::Code);
+    let (tokens, _) = tokenize_line(line, &Language::Xml, State::Code);
     tokens
         .iter()
         .map(|t| (t.kind, line[t.start..t.start + t.len].to_string()))
@@ -57,17 +57,17 @@ fn closing_tag() {
 
 #[test]
 fn comment_multiline() {
-    let (_, still_in) = tokenize_line("<!-- start", &Language::Xml, LineState::Code);
-    assert_eq!(still_in, LineState::BlockComment(1));
-    let (toks, done) = tokenize_line("end --> text", &Language::Xml, LineState::BlockComment(1));
-    assert_eq!(done, LineState::Code);
+    let (_, still_in) = tokenize_line("<!-- start", &Language::Xml, State::Code);
+    assert_eq!(still_in, State::BlockComment(1));
+    let (toks, done) = tokenize_line("end --> text", &Language::Xml, State::BlockComment(1));
+    assert_eq!(done, State::Code);
     assert_eq!(toks[0].kind, TokenKind::Comment);
 }
 
 #[test]
 fn comment_single_line() {
-    let (toks, bc) = tokenize_line("<!-- full comment -->", &Language::Xml, LineState::Code);
-    assert_eq!(bc, LineState::Code);
+    let (toks, bc) = tokenize_line("<!-- full comment -->", &Language::Xml, State::Code);
+    assert_eq!(bc, State::Code);
     assert_eq!(toks[0].kind, TokenKind::Comment);
 }
 
@@ -125,7 +125,7 @@ fn mixed_content() {
     assert!(toks.iter().any(|t| t.0 == TokenKind::Keyword && t.1 == "b"));
 }
 
-fn tok_state(line: &str, state: LineState) -> (Vec<(TokenKind, String)>, LineState) {
+fn tok_state(line: &str, state: State) -> (Vec<(TokenKind, String)>, State) {
     let (tokens, end) = tokenize_line(line, &Language::Xml, state);
     let pairs = tokens
         .iter()
@@ -136,8 +136,8 @@ fn tok_state(line: &str, state: LineState) -> (Vec<(TokenKind, String)>, LineSta
 
 #[test]
 fn script_open_enters_raw_text() {
-    let (toks, state) = tok_state("<script>", LineState::Code);
-    assert_eq!(state, LineState::HtmlRaw { is_style: false });
+    let (toks, state) = tok_state("<script>", State::Code);
+    assert_eq!(state, State::HtmlRaw { is_style: false });
     assert!(
         toks.iter()
             .any(|t| t.0 == TokenKind::Keyword && t.1 == "script")
@@ -146,25 +146,25 @@ fn script_open_enters_raw_text() {
 
 #[test]
 fn style_open_enters_raw_text() {
-    let (_toks, state) = tok_state("<style>", LineState::Code);
-    assert_eq!(state, LineState::HtmlRaw { is_style: true });
+    let (_toks, state) = tok_state("<style>", State::Code);
+    assert_eq!(state, State::HtmlRaw { is_style: true });
 }
 
 #[test]
 fn script_with_attrs_enters_raw_text() {
-    let (_toks, state) = tok_state(r#"<script type="text/javascript">"#, LineState::Code);
-    assert_eq!(state, LineState::HtmlRaw { is_style: false });
+    let (_toks, state) = tok_state(r#"<script type="text/javascript">"#, State::Code);
+    assert_eq!(state, State::HtmlRaw { is_style: false });
 }
 
 #[test]
 fn self_closed_script_stays_code() {
-    let (_toks, state) = tok_state("<script/>", LineState::Code);
-    assert_eq!(state, LineState::Code);
+    let (_toks, state) = tok_state("<script/>", State::Code);
+    assert_eq!(state, State::Code);
 }
 
 #[test]
 fn raw_body_lt_stays_string() {
-    let entry = LineState::HtmlRaw { is_style: false };
+    let entry = State::HtmlRaw { is_style: false };
     let (toks, state) = tok_state("  if (a < b) return;", entry);
     assert_eq!(state, entry, "no close tag → still raw");
     assert!(
@@ -178,9 +178,9 @@ fn raw_body_lt_stays_string() {
 
 #[test]
 fn raw_body_close_returns_code() {
-    let entry = LineState::HtmlRaw { is_style: false };
+    let entry = State::HtmlRaw { is_style: false };
     let (toks, state) = tok_state("var x = 1;</script>", entry);
-    assert_eq!(state, LineState::Code);
+    assert_eq!(state, State::Code);
 
     assert!(
         toks.iter()
@@ -199,22 +199,22 @@ fn raw_body_close_returns_code() {
 
 #[test]
 fn raw_style_close_case_insensitive() {
-    let entry = LineState::HtmlRaw { is_style: true };
+    let entry = State::HtmlRaw { is_style: true };
     let (_toks, state) = tok_state("body { color: red; }</STYLE>", entry);
-    assert_eq!(state, LineState::Code);
+    assert_eq!(state, State::Code);
 }
 
 #[test]
 fn raw_style_ignores_script_close() {
-    let entry = LineState::HtmlRaw { is_style: true };
+    let entry = State::HtmlRaw { is_style: true };
     let (_toks, state) = tok_state("a < b </script> c", entry);
     assert_eq!(state, entry, "mismatched close tag keeps style raw");
 }
 
 #[test]
 fn script_open_and_close_same_line() {
-    let (toks, state) = tok_state("<script>a<b;</script>", LineState::Code);
-    assert_eq!(state, LineState::Code);
+    let (toks, state) = tok_state("<script>a<b;</script>", State::Code);
+    assert_eq!(state, State::Code);
     assert!(
         toks.iter()
             .any(|t| t.0 == TokenKind::String && t.1 == "a<b;"),

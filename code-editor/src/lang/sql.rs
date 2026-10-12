@@ -1,7 +1,7 @@
 //! Языковая модель, перенесённая из Dear-imgui-custom-mod (MIT).
 //! Происхождение и границы переноса: docs/IMPLEMENTATION.md.
 use super::{NumberOpts, consume_number, is_ident_continue, is_ident_start, scan_until, scan_ws};
-use crate::lang::{LineState, SyntaxDefinition};
+use crate::lang::State;
 use crate::token::{Token, TokenKind};
 use std::collections::HashSet;
 use std::sync::OnceLock;
@@ -100,44 +100,13 @@ fn keywords_set() -> &'static HashSet<&'static str> {
 
 pub struct SqlLang;
 
-impl SyntaxDefinition for SqlLang {
-    fn name(&self) -> &str {
-        "SQL"
-    }
+builtin_syntax!(SqlLang, "SQL", indent = [], lex);
 
-    fn tokenize_line(&self, line: &str, state: LineState) -> (Vec<Token>, LineState) {
-        let in_bc = matches!(state, LineState::BlockComment(_));
-        let (tokens, still_open) = tokenize(line, in_bc);
-        let end = if still_open {
-            LineState::BlockComment(1)
-        } else {
-            LineState::Code
-        };
-        (tokens, end)
-    }
-
-    fn line_comment_prefix(&self) -> Option<&str> {
-        Some("--")
-    }
-    fn block_comment_delimiters(&self) -> Option<(&str, &str)> {
-        Some(("/*", "*/"))
-    }
-
-    fn bracket_pairs(&self) -> &[(char, char)] {
-        &[('(', ')')]
-    }
-
-    fn auto_indent_after(&self) -> &[char] {
-        &[]
-    }
-    fn auto_dedent_on(&self) -> &[char] {
-        &[]
-    }
-
-    fn auto_close_pairs(&self) -> &[(&str, &str)] {
-        &[("(", ")"), ("'", "'"), ("\"", "\"")]
-    }
+fn lex(line: &str, state: State) -> (Vec<Token>, State) {
+    let (tokens, open) = tokenize(line, matches!(state, State::BlockComment(_)));
+    (tokens, if open { State::BlockComment(1) } else { State::Code })
 }
+
 
 fn tokenize(line: &str, mut in_block_comment: bool) -> (Vec<Token>, bool) {
     let bytes = line.as_bytes();
@@ -331,12 +300,12 @@ fn tokenize(line: &str, mut in_block_comment: bool) -> (Vec<Token>, bool) {
 
 #[cfg(test)]
 mod tests {
-    use crate::lang::tokenize_line;
-    use crate::lang::{Language, LineState};
+    use crate::lang::testutil::tokenize_line;
+    use crate::lang::{Language, State};
     use crate::token::TokenKind;
 
     fn tok(line: &str) -> Vec<(TokenKind, String)> {
-        let (tokens, _) = tokenize_line(line, &Language::Sql, LineState::Code);
+        let (tokens, _) = tokenize_line(line, &Language::Sql, State::Code);
         tokens
             .iter()
             .map(|t| (t.kind, line[t.start..t.start + t.len].to_string()))
@@ -383,16 +352,16 @@ mod tests {
 
     #[test]
     fn block_comment_carries_across_lines() {
-        let (_t1, st1) = tokenize_line("SELECT 1 /* open", &Language::Sql, LineState::Code);
-        assert_eq!(st1, LineState::BlockComment(1));
+        let (_t1, st1) = tokenize_line("SELECT 1 /* open", &Language::Sql, State::Code);
+        assert_eq!(st1, State::BlockComment(1));
 
         let (t2, st2) = tokenize_line("still inside the comment", &Language::Sql, st1);
-        assert_eq!(st2, LineState::BlockComment(1));
+        assert_eq!(st2, State::BlockComment(1));
         assert!(t2.iter().all(|t| t.kind == TokenKind::Comment));
 
         let line3 = "*/ SELECT 1";
         let (t3, st3) = tokenize_line(line3, &Language::Sql, st2);
-        assert_eq!(st3, LineState::Code);
+        assert_eq!(st3, State::Code);
         assert!(t3.iter().any(|t| t.kind == TokenKind::Comment));
         assert!(
             t3.iter()

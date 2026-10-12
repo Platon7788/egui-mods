@@ -2,7 +2,7 @@
 //! Происхождение и границы переноса: docs/IMPLEMENTATION.md.
 use super::*;
 
-pub(in crate::lang) fn tokenize(line: &str, state: LineState) -> (Vec<Token>, LineState) {
+pub(in crate::lang) fn tokenize(line: &str, state: State) -> (Vec<Token>, State) {
     let bytes = line.as_bytes();
     let len = bytes.len();
     let mut tokens = Vec::with_capacity(16);
@@ -11,7 +11,7 @@ pub(in crate::lang) fn tokenize(line: &str, state: LineState) -> (Vec<Token>, Li
 
     if matches!(
         state,
-        LineState::Str { .. } | LineState::DeepRawString { .. }
+        State::Str { .. } | State::DeepRawString { .. }
     ) {
         let (end, closed) = if let Some(hashes) = state.raw_hashes() {
             scan_raw_string_body(bytes, 0, hashes)
@@ -44,7 +44,7 @@ pub(in crate::lang) fn tokenize(line: &str, state: LineState) -> (Vec<Token>, Li
 
         if b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
             push(&mut tokens, TokenKind::Comment, i, len - i);
-            return (tokens, LineState::Code);
+            return (tokens, State::Code);
         }
 
         if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
@@ -84,7 +84,7 @@ pub(in crate::lang) fn tokenize(line: &str, state: LineState) -> (Vec<Token>, Li
                 push(&mut tokens, TokenKind::String, start, i - start);
                 return (
                     tokens,
-                    LineState::Str {
+                    State::Str {
                         quote: b'"',
                         raw: false,
                         hashes: 0,
@@ -119,7 +119,7 @@ pub(in crate::lang) fn tokenize(line: &str, state: LineState) -> (Vec<Token>, Li
                 push(&mut tokens, TokenKind::String, start, end - start);
                 i = end;
                 if !closed {
-                    return (tokens, LineState::raw_string(hashes));
+                    return (tokens, State::raw_string(hashes));
                 }
                 continue;
             }
@@ -212,21 +212,21 @@ pub(in crate::lang) fn tokenize(line: &str, state: LineState) -> (Vec<Token>, Li
     }
 
     let end = if depth > 0 {
-        LineState::comment(depth)
+        State::comment(depth)
     } else {
-        LineState::Code
+        State::Code
     };
     (tokens, end)
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::lang::tokenize_line;
-    use crate::lang::{Language, LineState};
+    use crate::lang::testutil::tokenize_line;
+    use crate::lang::{Language, State};
     use crate::token::TokenKind;
 
     fn tok(line: &str) -> Vec<(TokenKind, String)> {
-        let (tokens, _) = tokenize_line(line, &Language::Ron, LineState::Code);
+        let (tokens, _) = tokenize_line(line, &Language::Ron, State::Code);
         tokens
             .iter()
             .map(|t| (t.kind, line[t.start..t.start + t.len].to_string()))
@@ -311,24 +311,24 @@ mod tests {
 
     #[test]
     fn block_comment_multi_line() {
-        let (toks, still_in) = tokenize_line("/* start", &Language::Ron, LineState::Code);
-        assert_eq!(still_in, LineState::BlockComment(1));
+        let (toks, still_in) = tokenize_line("/* start", &Language::Ron, State::Code);
+        assert_eq!(still_in, State::BlockComment(1));
         assert_eq!(toks[0].kind, TokenKind::Comment);
 
         let (toks2, still_in2) =
-            tokenize_line("middle */ rest", &Language::Ron, LineState::BlockComment(1));
-        assert_eq!(still_in2, LineState::Code);
+            tokenize_line("middle */ rest", &Language::Ron, State::BlockComment(1));
+        assert_eq!(still_in2, State::Code);
         assert_eq!(toks2[0].kind, TokenKind::Comment);
     }
 
     #[test]
     fn nested_block_comment() {
-        let (_, still_in) = tokenize_line("/* a /* b */ c */", &Language::Ron, LineState::Code);
-        assert_eq!(still_in, LineState::Code, "balanced nest closes");
-        let (_, still_in2) = tokenize_line("/* a /* b */", &Language::Ron, LineState::Code);
+        let (_, still_in) = tokenize_line("/* a /* b */ c */", &Language::Ron, State::Code);
+        assert_eq!(still_in, State::Code, "balanced nest closes");
+        let (_, still_in2) = tokenize_line("/* a /* b */", &Language::Ron, State::Code);
         assert_eq!(
             still_in2,
-            LineState::BlockComment(1),
+            State::BlockComment(1),
             "one level still open"
         );
     }
@@ -411,7 +411,7 @@ mod tests {
     #[test]
     fn covers_full_line() {
         let line = "Foo(name: \"v\", count: 42, // tail";
-        let (toks, _) = tokenize_line(line, &Language::Ron, LineState::Code);
+        let (toks, _) = tokenize_line(line, &Language::Ron, State::Code);
         let total: usize = toks.iter().map(|t| t.len).sum();
         assert_eq!(total, line.len());
     }

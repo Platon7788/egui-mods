@@ -31,14 +31,14 @@ pub(in crate::lang) fn block_body_line(line: &str, indent: usize) -> Option<Vec<
     Some(tokens)
 }
 
-fn end_state(pending_block: Option<LineState>) -> LineState {
+fn end_state(pending_block: Option<State>) -> State {
     match pending_block {
         Some(state) => state,
-        None => LineState::Code,
+        None => State::Code,
     }
 }
 
-pub(in crate::lang) fn tokenize(line: &str) -> (Vec<Token>, LineState) {
+pub(in crate::lang) fn tokenize(line: &str) -> (Vec<Token>, State) {
     let bytes = line.as_bytes();
     let len = bytes.len();
     let mut tokens = Vec::with_capacity(16);
@@ -90,7 +90,7 @@ pub(in crate::lang) fn tokenize(line: &str) -> (Vec<Token>, LineState) {
             start: i,
             len: len - i,
         });
-        return (tokens, LineState::Code);
+        return (tokens, State::Code);
     }
 
     if i < len && bytes[i] == b'%' {
@@ -99,7 +99,7 @@ pub(in crate::lang) fn tokenize(line: &str) -> (Vec<Token>, LineState) {
             start: i,
             len: len - i,
         });
-        return (tokens, LineState::Code);
+        return (tokens, State::Code);
     }
 
     if (bytes[i..].starts_with(b"---") || bytes[i..].starts_with(b"..."))
@@ -164,12 +164,12 @@ pub(in crate::lang) fn tokenize(line: &str) -> (Vec<Token>, LineState) {
                 pending_block = Some(if let Some(offset) = explicit_indent {
                     let indent = lead_indent.saturating_add(offset);
                     if let Ok(indent) = u16::try_from(indent) {
-                        LineState::YamlBlock { indent }
+                        State::YamlBlock { indent }
                     } else {
-                        LineState::YamlBlockWide { indent }
+                        State::YamlBlockWide { indent }
                     }
                 } else {
-                    LineState::YamlBlockPending {
+                    State::YamlBlockPending {
                         minimum: lead_indent.saturating_add(1),
                     }
                 });

@@ -1,31 +1,12 @@
 //! Лексическая подсветка Lua 5.4/5.5; не заменяет parser или проверку программы.
 //! Long brackets, short strings, escaped newline и \z сохраняют состояние.
 
-use super::{LineState, SyntaxDefinition, Token, TokenKind};
+use super::{State, Token, TokenKind};
 
 pub struct LuaLang;
 
-impl SyntaxDefinition for LuaLang {
-    fn name(&self) -> &str {
-        "Lua"
-    }
-    fn tokenize_line(&self, line: &str, state: LineState) -> (Vec<Token>, LineState) {
-        tokenize(line, state)
-    }
-    fn line_comment_prefix(&self) -> Option<&str> {
-        Some("--")
-    }
-    fn block_comment_delimiters(&self) -> Option<(&str, &str)> {
-        Some(("--[[", "]]"))
-    }
-    // Lua использует ключевые слова do/then/function/repeat, а не символы.
-    fn auto_indent_after(&self) -> &[char] {
-        &['{']
-    }
-    fn auto_dedent_on(&self) -> &[char] {
-        &['}']
-    }
-}
+builtin_syntax!(LuaLang, "Lua", indent = ['{'], tokenize);
+
 
 fn bracket(bytes: &[u8], start: usize, delimiter: u8) -> Option<(usize, usize)> {
     if bytes.get(start) != Some(&delimiter) {
@@ -55,7 +36,7 @@ fn long_end(bytes: &[u8], mut i: usize, equals: usize) -> (usize, bool) {
     (bytes.len(), false)
 }
 
-fn short_end(bytes: &[u8], mut i: usize, quote: u8, mut skip_ws: bool) -> (usize, LineState) {
+fn short_end(bytes: &[u8], mut i: usize, quote: u8, mut skip_ws: bool) -> (usize, State) {
     while i < bytes.len() {
         if skip_ws {
             while i < bytes.len() && bytes[i].is_ascii_whitespace() {
@@ -64,7 +45,7 @@ fn short_end(bytes: &[u8], mut i: usize, quote: u8, mut skip_ws: bool) -> (usize
             if i == bytes.len() {
                 return (
                     i,
-                    LineState::LuaShort {
+                    State::LuaShort {
                         quote,
                         skip_ws: true,
                     },
@@ -73,14 +54,14 @@ fn short_end(bytes: &[u8], mut i: usize, quote: u8, mut skip_ws: bool) -> (usize
             skip_ws = false;
         }
         if bytes[i] == quote {
-            return (i + 1, LineState::Code);
+            return (i + 1, State::Code);
         }
         if bytes[i] == b'\\' {
             i += 1;
             if i == bytes.len() || (bytes[i] == b'\r' && i + 1 == bytes.len()) {
                 return (
                     bytes.len(),
-                    LineState::LuaShort {
+                    State::LuaShort {
                         quote,
                         skip_ws: false,
                     },
@@ -96,12 +77,12 @@ fn short_end(bytes: &[u8], mut i: usize, quote: u8, mut skip_ws: bool) -> (usize
     (
         i,
         if skip_ws {
-            LineState::LuaShort {
+            State::LuaShort {
                 quote,
                 skip_ws: true,
             }
         } else {
-            LineState::Code
+            State::Code
         },
     )
 }
@@ -145,35 +126,35 @@ fn number(bytes: &[u8], mut i: usize) -> usize {
     i
 }
 
-fn tokenize(line: &str, mut state: LineState) -> (Vec<Token>, LineState) {
+fn tokenize(line: &str, mut state: State) -> (Vec<Token>, State) {
     let bytes = line.as_bytes();
     let mut tokens = Vec::new();
     let mut i = 0;
     // Lua short strings используют только ASCII кавычки. Невалидное
     // внешнее состояние не может закрыть строку посередине UTF-8 символа.
-    if let LineState::LuaShort { quote, .. } = state
+    if let State::LuaShort { quote, .. } = state
         && !matches!(quote, b'"' | b'\'')
     {
-        state = LineState::Code;
+        state = State::Code;
     }
-    if line.is_empty() && matches!(state, LineState::LuaShort { skip_ws: false, .. }) {
-        state = LineState::Code;
+    if line.is_empty() && matches!(state, State::LuaShort { skip_ws: false, .. }) {
+        state = State::Code;
     }
     if !matches!(
         state,
-        LineState::LuaLong { .. } | LineState::LuaShort { .. }
+        State::LuaLong { .. } | State::LuaShort { .. }
     ) {
-        state = LineState::Code;
+        state = State::Code;
     }
     while i < bytes.len() {
         let start = i;
         let kind;
         match state {
-            LineState::LuaLong { equals, comment } => {
+            State::LuaLong { equals, comment } => {
                 let (end, closed) = long_end(bytes, i, equals);
                 i = end;
                 if closed {
-                    state = LineState::Code;
+                    state = State::Code;
                 }
                 kind = if comment {
                     TokenKind::Comment
@@ -181,7 +162,7 @@ fn tokenize(line: &str, mut state: LineState) -> (Vec<Token>, LineState) {
                     TokenKind::String
                 };
             }
-            LineState::LuaShort { quote, skip_ws } => {
+            State::LuaShort { quote, skip_ws } => {
                 (i, state) = short_end(bytes, i, quote, skip_ws);
                 kind = TokenKind::String;
             }
@@ -199,7 +180,7 @@ fn tokenize(line: &str, mut state: LineState) -> (Vec<Token>, LineState) {
                         let (end, closed) = long_end(bytes, content, equals);
                         i = end;
                         if !closed {
-                            state = LineState::LuaLong {
+                            state = State::LuaLong {
                                 equals,
                                 comment: true,
                             };
@@ -212,7 +193,7 @@ fn tokenize(line: &str, mut state: LineState) -> (Vec<Token>, LineState) {
                     let (end, closed) = long_end(bytes, content, equals);
                     i = end;
                     if !closed {
-                        state = LineState::LuaLong {
+                        state = State::LuaLong {
                             equals,
                             comment: false,
                         };

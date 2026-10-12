@@ -1,10 +1,10 @@
 //! Языковая модель, перенесённая из Dear-imgui-custom-mod (MIT).
 //! Происхождение и границы переноса: docs/IMPLEMENTATION.md.
-use crate::lang::tokenize_line;
-use crate::lang::{Language, LineState};
+use crate::lang::testutil::tokenize_line;
+use crate::lang::{Language, State};
 use crate::token::TokenKind;
 
-fn md(line: &str, state: LineState) -> (Vec<crate::token::Token>, LineState) {
+fn md(line: &str, state: State) -> (Vec<crate::token::Token>, State) {
     tokenize_line(line, &Language::Markdown, state)
 }
 
@@ -23,10 +23,10 @@ fn assert_tiles(line: &str, toks: &[crate::token::Token]) {
 
 #[test]
 fn fenced_block_carry() {
-    let (toks, st) = md("```rust", LineState::Code);
+    let (toks, st) = md("```rust", State::Code);
     assert_tiles("```rust", &toks);
     assert!(
-        matches!(st, LineState::Fenced { fence: b'`', .. }),
+        matches!(st, State::Fenced { fence: b'`', .. }),
         "opening ``` should enter Fenced, got {st:?}"
     );
     assert_eq!(toks[0].kind, TokenKind::Operator);
@@ -35,7 +35,7 @@ fn fenced_block_carry() {
     let (btoks, bst) = md(body, st);
     assert_tiles(body, &btoks);
     assert!(
-        matches!(bst, LineState::Fenced { .. }),
+        matches!(bst, State::Fenced { .. }),
         "body line should stay Fenced, got {bst:?}"
     );
     assert!(
@@ -47,44 +47,44 @@ fn fenced_block_carry() {
 
     let (ctoks, cst) = md("```", bst);
     assert_tiles("```", &ctoks);
-    assert_eq!(cst, LineState::Code, "closing ``` should return Code");
+    assert_eq!(cst, State::Code, "closing ``` should return Code");
     assert_eq!(ctoks[0].kind, TokenKind::Operator);
 }
 
 #[test]
 fn tilde_fence_and_close() {
-    let (_t, st) = md("~~~", LineState::Code);
+    let (_t, st) = md("~~~", State::Code);
     assert!(matches!(
         st,
-        LineState::Fenced {
+        State::Fenced {
             fence: b'~',
             count: 3
         }
     ));
 
     let (_b, st2) = md("```", st);
-    assert!(matches!(st2, LineState::Fenced { fence: b'~', .. }));
+    assert!(matches!(st2, State::Fenced { fence: b'~', .. }));
     let (_c, st3) = md("~~~~", st2);
-    assert_eq!(st3, LineState::Code);
+    assert_eq!(st3, State::Code);
 }
 
 #[test]
 fn atx_heading() {
     let line = "## Title here";
-    let (toks, st) = md(line, LineState::Code);
+    let (toks, st) = md(line, State::Code);
     assert_tiles(line, &toks);
-    assert_eq!(st, LineState::Code);
+    assert_eq!(st, State::Code);
     assert!(toks.iter().any(|t| t.kind == TokenKind::Operator));
     assert!(toks.iter().any(|t| t.kind == TokenKind::Keyword));
 
-    let (t2, _) = md("#tag", LineState::Code);
+    let (t2, _) = md("#tag", State::Code);
     assert!(t2.iter().all(|t| t.kind != TokenKind::Keyword));
 }
 
 #[test]
 fn inline_code_and_bold() {
     let line = "use `code` and **bold** here";
-    let (toks, _) = md(line, LineState::Code);
+    let (toks, _) = md(line, State::Code);
     assert_tiles(line, &toks);
     let strings: Vec<&str> = toks
         .iter()
@@ -98,7 +98,7 @@ fn inline_code_and_bold() {
 #[test]
 fn link_colours() {
     let line = "see [text](http://x) now";
-    let (toks, _) = md(line, LineState::Code);
+    let (toks, _) = md(line, State::Code);
     assert_tiles(line, &toks);
     assert!(
         toks.iter()
@@ -115,31 +115,31 @@ fn link_colours() {
 #[test]
 fn image_and_list_and_quote() {
     let img = "![alt](pic.png)";
-    let (it, _) = md(img, LineState::Code);
+    let (it, _) = md(img, State::Code);
     assert_tiles(img, &it);
     assert!(
         it.iter()
             .any(|t| t.kind == TokenKind::String && &img[t.start..t.start + t.len] == "pic.png")
     );
 
-    let (lt, _) = md("- item one", LineState::Code);
+    let (lt, _) = md("- item one", State::Code);
     assert!(lt.iter().any(|t| t.kind == TokenKind::Operator));
 
     let ol = "3. third";
-    let (ot, _) = md(ol, LineState::Code);
+    let (ot, _) = md(ol, State::Code);
     assert_tiles(ol, &ot);
     assert!(ot.iter().any(|t| t.kind == TokenKind::Number));
 
-    let (qt, _) = md("> quoted", LineState::Code);
+    let (qt, _) = md("> quoted", State::Code);
     assert_eq!(qt[0].kind, TokenKind::Comment);
 }
 
 #[test]
 fn thematic_break() {
     for hr in ["---", "***", "___", "- - -"] {
-        let (toks, st) = md(hr, LineState::Code);
+        let (toks, st) = md(hr, State::Code);
         assert_tiles(hr, &toks);
-        assert_eq!(st, LineState::Code);
+        assert_eq!(st, State::Code);
         assert!(
             toks.iter().any(|t| t.kind == TokenKind::Operator),
             "{hr:?} should be a horizontal rule: {toks:?}"
@@ -162,7 +162,7 @@ fn from_extension_markdown() {
 #[test]
 fn escapes_are_literal() {
     let line = r"\*not italic\* and \\ backslash";
-    let (toks, _) = md(line, LineState::Code);
+    let (toks, _) = md(line, State::Code);
     assert_tiles(line, &toks);
 
     assert!(toks.iter().all(|t| t.kind != TokenKind::String));
@@ -171,9 +171,9 @@ fn escapes_are_literal() {
 #[test]
 fn indented_code_block() {
     let line = "    *not italic*";
-    let (toks, st) = md(line, LineState::Code);
+    let (toks, st) = md(line, State::Code);
     assert_tiles(line, &toks);
-    assert_eq!(st, LineState::Code);
+    assert_eq!(st, State::Code);
     assert_eq!(toks.len(), 2);
     assert_eq!(toks[0].kind, TokenKind::Whitespace);
     assert_eq!(toks[1].kind, TokenKind::String);
@@ -184,12 +184,12 @@ fn indented_code_block() {
     );
 
     let tabbed = "\tcode();";
-    let (tt, _) = md(tabbed, LineState::Code);
+    let (tt, _) = md(tabbed, State::Code);
     assert_tiles(tabbed, &tt);
     assert!(tt.iter().any(|t| t.kind == TokenKind::String));
 
     let three = "   *italic*";
-    let (t3, _) = md(three, LineState::Code);
+    let (t3, _) = md(three, State::Code);
     assert_tiles(three, &t3);
     assert!(
         t3.iter().any(|t| t.kind == TokenKind::String),
@@ -200,9 +200,9 @@ fn indented_code_block() {
 #[test]
 fn table_row_pipes_and_cells() {
     let line = "| a | b |";
-    let (toks, st) = md(line, LineState::Code);
+    let (toks, st) = md(line, State::Code);
     assert_tiles(line, &toks);
-    assert_eq!(st, LineState::Code);
+    assert_eq!(st, State::Code);
 
     let pipes: Vec<&str> = toks
         .iter()
@@ -218,9 +218,9 @@ fn table_row_pipes_and_cells() {
 #[test]
 fn table_delimiter_row() {
     let line = "|---|:--:|";
-    let (toks, st) = md(line, LineState::Code);
+    let (toks, st) = md(line, State::Code);
     assert_tiles(line, &toks);
-    assert_eq!(st, LineState::Code);
+    assert_eq!(st, State::Code);
 
     assert!(
         toks.iter().any(|t| t.kind == TokenKind::Operator),
@@ -238,14 +238,14 @@ fn table_delimiter_row() {
 
 #[test]
 fn fenced_body_indent_and_pipe_stay_code() {
-    let (_o, st) = md("```", LineState::Code);
-    assert!(matches!(st, LineState::Fenced { .. }));
+    let (_o, st) = md("```", State::Code);
+    assert!(matches!(st, State::Fenced { .. }));
 
     let indented = "    still code";
     let (it, ist) = md(indented, st);
     assert_tiles(indented, &it);
     assert!(
-        matches!(ist, LineState::Fenced { .. }),
+        matches!(ist, State::Fenced { .. }),
         "indent inside a fence must stay fenced, got {ist:?}"
     );
     assert_eq!(it.len(), 1);
@@ -255,7 +255,7 @@ fn fenced_body_indent_and_pipe_stay_code() {
     let (pt, pst) = md(piped, ist);
     assert_tiles(piped, &pt);
     assert!(
-        matches!(pst, LineState::Fenced { .. }),
+        matches!(pst, State::Fenced { .. }),
         "pipe inside a fence must stay fenced, got {pst:?}"
     );
     assert_eq!(pt.len(), 1);
@@ -265,9 +265,9 @@ fn fenced_body_indent_and_pipe_stay_code() {
 #[test]
 fn paragraph_with_stray_pipe_tiles() {
     let line = "a | b or c";
-    let (toks, st) = md(line, LineState::Code);
+    let (toks, st) = md(line, State::Code);
     assert_tiles(line, &toks);
-    assert_eq!(st, LineState::Code);
+    assert_eq!(st, State::Code);
 
     assert!(
         toks.iter()

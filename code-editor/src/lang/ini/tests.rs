@@ -1,12 +1,12 @@
 //! Языковая модель, перенесённая из Dear-imgui-custom-mod (MIT).
 //! Происхождение и границы переноса: docs/IMPLEMENTATION.md.
-use crate::lang::tokenize_line;
-use crate::lang::{Language, LineState};
+use crate::lang::testutil::tokenize_line;
+use crate::lang::{Language, State};
 use crate::token::TokenKind;
 use TokenKind::*;
 
 fn tok(line: &str) -> Vec<(TokenKind, std::string::String)> {
-    let (tokens, _) = tokenize_line(line, &Language::Ini, LineState::Code);
+    let (tokens, _) = tokenize_line(line, &Language::Ini, State::Code);
     tokens
         .iter()
         .map(|t| (t.kind, line[t.start..t.start + t.len].to_string()))
@@ -14,7 +14,7 @@ fn tok(line: &str) -> Vec<(TokenKind, std::string::String)> {
 }
 
 fn lits(line: &str, kind: TokenKind) -> Vec<&str> {
-    let (tokens, _) = tokenize_line(line, &Language::Ini, LineState::Code);
+    let (tokens, _) = tokenize_line(line, &Language::Ini, State::Code);
     tokens
         .iter()
         .filter(|t| t.kind == kind)
@@ -22,7 +22,7 @@ fn lits(line: &str, kind: TokenKind) -> Vec<&str> {
         .collect()
 }
 
-fn carry(line: &str, state: LineState) -> LineState {
+fn carry(line: &str, state: State) -> State {
     tokenize_line(line, &Language::Ini, state).1
 }
 
@@ -193,30 +193,30 @@ fn spaced_marker_opens_a_comment() {
 
 #[test]
 fn trailing_backslash_opens_continuation() {
-    let state = carry(r"paths = a;b;c \", LineState::Code);
-    assert!(matches!(state, LineState::Str { quote: b'\\', .. }));
+    let state = carry(r"paths = a;b;c \", State::Code);
+    assert!(matches!(state, State::Str { quote: b'\\', .. }));
 }
 
 #[test]
 fn continuation_line_resumes_and_can_close() {
-    let open = carry(r"paths = one \", LineState::Code);
-    assert!(matches!(open, LineState::Str { .. }));
+    let open = carry(r"paths = one \", State::Code);
+    assert!(matches!(open, State::Str { .. }));
 
     let still = carry(r"    two \", open);
-    assert!(matches!(still, LineState::Str { .. }));
+    assert!(matches!(still, State::Str { .. }));
 
     let closed = carry("    three", still);
-    assert_eq!(closed, LineState::Code);
+    assert_eq!(closed, State::Code);
 }
 
 #[test]
 fn escaped_backslash_does_not_continue() {
-    assert_eq!(carry(r"x = C:\\", LineState::Code), LineState::Code);
+    assert_eq!(carry(r"x = C:\\", State::Code), State::Code);
 }
 
 #[test]
 fn continuation_line_tiles_and_is_value() {
-    let open = LineState::Str {
+    let open = State::Str {
         quote: b'\\',
         raw: true,
         hashes: 0,
@@ -231,7 +231,7 @@ fn continuation_line_tiles_and_is_value() {
 
 #[test]
 fn blank_line_is_empty_and_code() {
-    let (toks, state) = tokenize_line("", &Language::Ini, LineState::Code);
+    let (toks, state) = tokenize_line("", &Language::Ini, State::Code);
     assert!(toks.is_empty());
-    assert_eq!(state, LineState::Code);
+    assert_eq!(state, State::Code);
 }

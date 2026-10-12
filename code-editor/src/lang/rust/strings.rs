@@ -1,10 +1,10 @@
 //! Языковая модель, перенесённая из Dear-imgui-custom-mod (MIT).
 //! Происхождение и границы переноса: docs/IMPLEMENTATION.md.
-use crate::lang::LineState;
+use crate::lang::State;
 
 #[inline]
-pub(super) fn str_carry(raw: bool, hashes: u8) -> LineState {
-    LineState::Str {
+pub(super) fn str_carry(raw: bool, hashes: u8) -> State {
+    State::Str {
         quote: b'"',
         raw,
         hashes,

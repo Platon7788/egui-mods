@@ -1,41 +1,60 @@
-//! Языковая модель, перенесённая из Dear-imgui-custom-mod (MIT).
-//! Происхождение и границы переноса: docs/IMPLEMENTATION.md.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+//! Токены подсветки: класс и диапазон в байтах строки.
+
+/// Класс токена; цвет берётся из [`SyntaxColors`](crate::SyntaxColors).
+///
+/// Перечисление `#[non_exhaustive]`: в будущем могут появиться новые классы,
+/// поэтому внешний `match` должен иметь ветку `_`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum TokenKind {
+    /// Ключевое слово.
     Keyword,
+    /// Имя типа.
     TypeName,
+    /// Lifetime (`'a`).
     Lifetime,
+    /// Строковый литерал.
     String,
+    /// Символьный литерал.
     CharLit,
+    /// Числовой литерал.
     Number,
+    /// Комментарий.
     Comment,
-
+    /// Документационный комментарий.
     DocComment,
+    /// Атрибут, ключ или заголовок.
     Attribute,
+    /// Вызов макроса, переменная или подстановка.
     MacroCall,
+    /// Оператор.
     Operator,
+    /// Знак пунктуации.
     Punctuation,
+    /// Идентификатор, рисуется обычным цветом.
     Identifier,
+    /// Пробелы; встроенные лексеры их не выдают, рисуется обычным цветом.
     Whitespace,
-    UserCodeMarker,
-
+    /// Нулевой байт в hex-дампе.
     HexNull,
-
+    /// Байт `FF` в hex-дампе.
     HexFF,
-
+    /// Прочий байт hex-дампа.
     HexDefault,
-
+    /// Печатаемый ASCII-байт hex-дампа.
     HexPrintable,
 }
 
 /// Диапазон в байтах текущей строки. `start` и `start + len` должны
-/// быть UTF-8 границами, диапазоны — упорядоченными и неперекрывающимися.
+/// быть UTF-8 границами, диапазоны — упорядоченными и неперекрывающимися;
+/// промежутки между токенами рисуются обычным цветом.
 /// Редактор проверяет их; неверные токены пропускаются с диагностикой.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Token {
+    /// Класс токена.
     pub kind: TokenKind,
-
+    /// Начало в байтах строки.
     pub start: usize,
-
+    /// Длина в байтах.
     pub len: usize,
 }

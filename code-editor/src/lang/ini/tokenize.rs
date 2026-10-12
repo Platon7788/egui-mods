@@ -1,10 +1,10 @@
 //! Языковая модель, перенесённая из Dear-imgui-custom-mod (MIT).
 //! Происхождение и границы переноса: docs/IMPLEMENTATION.md.
-use crate::lang::LineState;
+use crate::lang::State;
 use crate::lang::{NumberOpts, consume_number, is_ident_continue, is_ident_start, scan_ws};
 use crate::token::{Token, TokenKind};
 
-const CONT: LineState = LineState::Str {
+const CONT: State = State::Str {
     quote: b'\\',
     raw: true,
     hashes: 0,
@@ -207,7 +207,7 @@ fn tokenize_section(line: &str, tokens: &mut Vec<Token>, i: &mut usize) {
     tokenize_value(line, tokens, i);
 }
 
-fn tokenize_fresh(line: &str) -> (Vec<Token>, LineState) {
+fn tokenize_fresh(line: &str) -> (Vec<Token>, State) {
     let bytes = line.as_bytes();
     let len = bytes.len();
     let mut tokens = Vec::with_capacity(8);
@@ -215,17 +215,17 @@ fn tokenize_fresh(line: &str) -> (Vec<Token>, LineState) {
 
     scan_ws(&mut tokens, bytes, &mut i);
     if i >= len {
-        return (tokens, LineState::Code);
+        return (tokens, State::Code);
     }
 
     if bytes[i] == b';' || bytes[i] == b'#' {
         push(&mut tokens, TokenKind::Comment, i, len - i);
-        return (tokens, LineState::Code);
+        return (tokens, State::Code);
     }
 
     if bytes[i] == b'[' {
         tokenize_section(line, &mut tokens, &mut i);
-        return (tokens, LineState::Code);
+        return (tokens, State::Code);
     }
 
     let key_start = i;
@@ -262,26 +262,26 @@ fn tokenize_fresh(line: &str) -> (Vec<Token>, LineState) {
     let end = if ends_with_continuation(bytes) {
         CONT
     } else {
-        LineState::Code
+        State::Code
     };
     (tokens, end)
 }
 
-fn tokenize_continuation(line: &str) -> (Vec<Token>, LineState) {
+fn tokenize_continuation(line: &str) -> (Vec<Token>, State) {
     let mut tokens = Vec::with_capacity(8);
     let mut i = 0;
     tokenize_value(line, &mut tokens, &mut i);
     let end = if ends_with_continuation(line.as_bytes()) {
         CONT
     } else {
-        LineState::Code
+        State::Code
     };
     (tokens, end)
 }
 
-pub(super) fn tokenize(line: &str, state: LineState) -> (Vec<Token>, LineState) {
+pub(super) fn tokenize(line: &str, state: State) -> (Vec<Token>, State) {
     match state {
-        LineState::Str { .. } => tokenize_continuation(line),
+        State::Str { .. } => tokenize_continuation(line),
 
         _ => tokenize_fresh(line),
     }

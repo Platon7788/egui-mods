@@ -1,11 +1,11 @@
 //! Языковая модель, перенесённая из Dear-imgui-custom-mod (MIT).
 //! Происхождение и границы переноса: docs/IMPLEMENTATION.md.
-use crate::lang::tokenize_line;
-use crate::lang::{Language, LineState};
+use crate::lang::testutil::tokenize_line;
+use crate::lang::{Language, State};
 use crate::token::TokenKind;
 
 fn tok(line: &str) -> Vec<(TokenKind, String)> {
-    let (tokens, _) = tokenize_line(line, &Language::Yaml, LineState::Code);
+    let (tokens, _) = tokenize_line(line, &Language::Yaml, State::Code);
     tokens
         .iter()
         .map(|t| (t.kind, line[t.start..t.start + t.len].to_string()))
@@ -109,32 +109,32 @@ fn single_quote_doubled_escape() {
 
 #[test]
 fn block_scalar_carry_state() {
-    let (_, st) = tokenize_line("body: |", &Language::Yaml, LineState::Code);
-    assert_eq!(st, LineState::YamlBlockPending { minimum: 1 });
+    let (_, st) = tokenize_line("body: |", &Language::Yaml, State::Code);
+    assert_eq!(st, State::YamlBlockPending { minimum: 1 });
 
     let (toks, st2) = tokenize_line("  hello world", &Language::Yaml, st);
     assert!(toks.iter().any(|t| t.kind == TokenKind::String));
-    assert_eq!(st2, LineState::YamlBlock { indent: 2 });
+    assert_eq!(st2, State::YamlBlock { indent: 2 });
 
     let (_, st3) = tokenize_line("", &Language::Yaml, st2);
-    assert_eq!(st3, LineState::YamlBlock { indent: 2 });
+    assert_eq!(st3, State::YamlBlock { indent: 2 });
 
     let (toks4, st4) = tokenize_line("next: 1", &Language::Yaml, st3);
-    assert_eq!(st4, LineState::Code);
+    assert_eq!(st4, State::Code);
     assert!(toks4.iter().any(|t| t.kind == TokenKind::Attribute));
 }
 
 #[test]
 fn block_scalar_indent_tracks_key() {
-    let (_, st) = tokenize_line("  data: >-", &Language::Yaml, LineState::Code);
-    assert_eq!(st, LineState::YamlBlockPending { minimum: 3 });
+    let (_, st) = tokenize_line("  data: >-", &Language::Yaml, State::Code);
+    assert_eq!(st, State::YamlBlockPending { minimum: 3 });
 
     let (_, sibling) = tokenize_line("  other: x", &Language::Yaml, st);
-    assert_eq!(sibling, LineState::Code);
+    assert_eq!(sibling, State::Code);
 
     let (toks, deep) = tokenize_line("      line", &Language::Yaml, st);
     assert!(toks.iter().any(|t| t.kind == TokenKind::String));
-    assert_eq!(deep, LineState::YamlBlock { indent: 6 });
+    assert_eq!(deep, State::YamlBlock { indent: 6 });
 }
 
 #[test]

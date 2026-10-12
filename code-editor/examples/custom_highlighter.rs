@@ -34,12 +34,6 @@ impl SyntaxDefinition for Tagged {
         }
         (tokens, LineState::Custom(u64::from(active)))
     }
-    fn line_comment_prefix(&self) -> Option<&str> {
-        None
-    }
-    fn block_comment_delimiters(&self) -> Option<(&str, &str)> {
-        None
-    }
 }
 
 fn main() {

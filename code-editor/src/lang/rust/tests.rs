@@ -1,11 +1,11 @@
 //! Языковая модель, перенесённая из Dear-imgui-custom-mod (MIT).
 //! Происхождение и границы переноса: docs/IMPLEMENTATION.md.
-use crate::lang::tokenize_line;
-use crate::lang::{Language, LineState};
+use crate::lang::testutil::tokenize_line;
+use crate::lang::{Language, State};
 use crate::token::TokenKind;
 
 fn tok(line: &str) -> Vec<(TokenKind, &str)> {
-    let (tokens, _) = tokenize_line(line, &Language::Rust, LineState::Code);
+    let (tokens, _) = tokenize_line(line, &Language::Rust, State::Code);
     tokens
         .iter()
         .map(|t| (t.kind, &line[t.start..t.start + t.len]))
@@ -64,45 +64,45 @@ fn line_comment() {
 
 #[test]
 fn block_comment() {
-    let (toks, still_in) = tokenize_line("/* start", &Language::Rust, LineState::Code);
-    assert_eq!(still_in, LineState::BlockComment(1));
+    let (toks, still_in) = tokenize_line("/* start", &Language::Rust, State::Code);
+    assert_eq!(still_in, State::BlockComment(1));
     assert_eq!(toks[0].kind, TokenKind::Comment);
 
     let (toks2, still_in2) =
-        tokenize_line("middle */code", &Language::Rust, LineState::BlockComment(1));
-    assert_eq!(still_in2, LineState::Code);
+        tokenize_line("middle */code", &Language::Rust, State::BlockComment(1));
+    assert_eq!(still_in2, State::Code);
     assert_eq!(toks2[0].kind, TokenKind::Comment);
 }
 
 #[test]
 fn block_comment_single_line() {
-    let (toks, still_in) = tokenize_line("a /* mid */ b", &Language::Rust, LineState::Code);
-    assert_eq!(still_in, LineState::Code);
+    let (toks, still_in) = tokenize_line("a /* mid */ b", &Language::Rust, State::Code);
+    assert_eq!(still_in, State::Code);
 
     assert!(toks.iter().any(|t| t.kind == TokenKind::Comment));
 }
 
 #[test]
 fn nested_block_comment_single_line() {
-    let (_, still_in) = tokenize_line("/* a /* b */ c */", &Language::Rust, LineState::Code);
+    let (_, still_in) = tokenize_line("/* a /* b */ c */", &Language::Rust, State::Code);
     assert_eq!(
         still_in,
-        LineState::Code,
+        State::Code,
         "balanced nested comment should close"
     );
 
-    let (_, still_in2) = tokenize_line("/* a /* b */", &Language::Rust, LineState::Code);
+    let (_, still_in2) = tokenize_line("/* a /* b */", &Language::Rust, State::Code);
     assert_eq!(
         still_in2,
-        LineState::BlockComment(1),
+        State::BlockComment(1),
         "one level still open after inner close"
     );
 }
 
 #[test]
 fn nested_block_comment_multi_line() {
-    let (_, in1) = tokenize_line("/* outer /* inner", &Language::Rust, LineState::Code);
-    assert_eq!(in1, LineState::BlockComment(2));
+    let (_, in1) = tokenize_line("/* outer /* inner", &Language::Rust, State::Code);
+    assert_eq!(in1, State::BlockComment(2));
 
     let (toks2, still) = tokenize_line("body */ rest", &Language::Rust, in1);
     assert_eq!(toks2[0].kind, TokenKind::Comment);
@@ -113,21 +113,21 @@ fn nested_block_comment_multi_line() {
     );
     assert_eq!(
         still,
-        LineState::BlockComment(1),
+        State::BlockComment(1),
         "outer comment still open after inner close"
     );
 }
 
 #[test]
 fn nested_block_comment_one_level_carryover() {
-    let (_, in1) = tokenize_line("code /* a /* b */", &Language::Rust, LineState::Code);
+    let (_, in1) = tokenize_line("code /* a /* b */", &Language::Rust, State::Code);
     assert_eq!(
         in1,
-        LineState::BlockComment(1),
+        State::BlockComment(1),
         "one inner level still open"
     );
     let (_, in2) = tokenize_line("still */ done", &Language::Rust, in1);
-    assert_eq!(in2, LineState::Code);
+    assert_eq!(in2, State::Code);
 }
 
 #[test]
@@ -195,13 +195,6 @@ fn type_name() {
 fn union_keyword() {
     let toks = tok("union MyUnion {");
     assert_eq!(toks[0], (TokenKind::Keyword, "union"));
-}
-
-#[test]
-fn user_code_marker() {
-    let toks = tok("    // USER CODE BEGIN on_click");
-    assert_eq!(toks.len(), 1);
-    assert_eq!(toks[0].0, TokenKind::UserCodeMarker);
 }
 
 #[test]
@@ -319,7 +312,7 @@ fn covers_full_line() {
         "#[derive(Clone, Debug)]",
         "let 你好 = 42; // 注释",
     ] {
-        let (toks, _) = tokenize_line(line, &Language::Rust, LineState::Code);
+        let (toks, _) = tokenize_line(line, &Language::Rust, State::Code);
         let total: usize = toks.iter().map(|t| t.len).sum();
         assert_eq!(total, line.len(), "span mismatch for {line:?}");
 
@@ -331,7 +324,7 @@ fn covers_full_line() {
     }
 }
 
-const STR: LineState = LineState::Str {
+const STR: State = State::Str {
     quote: b'"',
     raw: false,
     hashes: 0,
@@ -340,13 +333,13 @@ const STR: LineState = LineState::Str {
 
 #[test]
 fn multiline_regular_string_carries() {
-    let (toks, st) = tokenize_line(r#"let s = "line one"#, &Language::Rust, LineState::Code);
+    let (toks, st) = tokenize_line(r#"let s = "line one"#, &Language::Rust, State::Code);
     assert_eq!(st, STR, "unclosed string carries Str: {st:?}");
     assert!(toks.iter().any(|t| t.kind == TokenKind::String));
 
     let line2 = r#"line two"; let x = 1;"#;
     let (toks2, st2) = tokenize_line(line2, &Language::Rust, st);
-    assert_eq!(st2, LineState::Code, "closing quote ends the string");
+    assert_eq!(st2, State::Code, "closing quote ends the string");
     assert_eq!(toks2[0].kind, TokenKind::String);
     assert_eq!(&line2[..toks2[0].len], r#"line two""#);
 
@@ -355,22 +348,22 @@ fn multiline_regular_string_carries() {
 
 #[test]
 fn multiline_string_backslash_continuation() {
-    let (_, st) = tokenize_line(r#"let s = "a b \"#, &Language::Rust, LineState::Code);
+    let (_, st) = tokenize_line(r#"let s = "a b \"#, &Language::Rust, State::Code);
     assert_eq!(st, STR);
 }
 
 #[test]
 fn multiline_string_resume_escaped_quote() {
-    let (_, st) = tokenize_line(r#"let s = "start"#, &Language::Rust, LineState::Code);
+    let (_, st) = tokenize_line(r#"let s = "start"#, &Language::Rust, State::Code);
     let line2 = r#"esc \" still" end"#;
     let (toks2, st2) = tokenize_line(line2, &Language::Rust, st);
-    assert_eq!(st2, LineState::Code);
+    assert_eq!(st2, State::Code);
     assert_eq!(&line2[..toks2[0].len], r#"esc \" still""#);
 }
 
 #[test]
 fn multiline_raw_string_carries_hashes() {
-    let raw1 = LineState::Str {
+    let raw1 = State::Str {
         quote: b'"',
         raw: true,
         hashes: 1,
@@ -379,7 +372,7 @@ fn multiline_raw_string_carries_hashes() {
     let (_, st) = tokenize_line(
         r###"let s = r#"raw start"###,
         &Language::Rust,
-        LineState::Code,
+        State::Code,
     );
     assert_eq!(st, raw1);
 
@@ -391,21 +384,21 @@ fn multiline_raw_string_carries_hashes() {
 
     let line3 = r##"done"# rest"##;
     let (toks3, st3) = tokenize_line(line3, &Language::Rust, st);
-    assert_eq!(st3, LineState::Code);
+    assert_eq!(st3, State::Code);
     assert_eq!(toks3[0].kind, TokenKind::String);
     assert_eq!(&line3[..toks3[0].len], r##"done"#"##);
 }
 
 #[test]
 fn multiline_byte_and_c_string_carry() {
-    let (_, st) = tokenize_line(r#"let b = b"bytes"#, &Language::Rust, LineState::Code);
+    let (_, st) = tokenize_line(r#"let b = b"bytes"#, &Language::Rust, State::Code);
     assert_eq!(st, STR);
-    let (_, st2) = tokenize_line(r#"let c = c"cstr"#, &Language::Rust, LineState::Code);
+    let (_, st2) = tokenize_line(r#"let c = c"cstr"#, &Language::Rust, State::Code);
     assert_eq!(st2, STR);
-    let (_, st3) = tokenize_line(r###"let r = br#"raw"###, &Language::Rust, LineState::Code);
+    let (_, st3) = tokenize_line(r###"let r = br#"raw"###, &Language::Rust, State::Code);
     assert_eq!(
         st3,
-        LineState::Str {
+        State::Str {
             quote: b'"',
             raw: true,
             hashes: 1,
@@ -415,22 +408,21 @@ fn multiline_byte_and_c_string_carry() {
 }
 
 #[test]
-fn user_code_marker_ignored_inside_string() {
+fn comment_prefix_inside_open_string_stays_string() {
     let (toks, _) = tokenize_line("// USER CODE BEGIN foo", &Language::Rust, STR);
-    assert!(toks.iter().all(|t| t.kind != TokenKind::UserCodeMarker));
     assert_eq!(toks[0].kind, TokenKind::String);
 }
 
 #[test]
 fn multiline_string_states_tile_exactly() {
-    let raw1 = LineState::Str {
+    let raw1 = State::Str {
         quote: b'"',
         raw: true,
         hashes: 1,
         triple: false,
     };
-    let cases: &[(&str, LineState)] = &[
-        (r#""opens no close"#, LineState::Code),
+    let cases: &[(&str, State)] = &[
+        (r#""opens no close"#, State::Code),
         ("resume plain\" then code", STR),
         ("", STR),
         ("你好 multibyte\" tail", STR),

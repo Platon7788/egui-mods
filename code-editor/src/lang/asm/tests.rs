@@ -1,11 +1,11 @@
 //! Языковая модель, перенесённая из Dear-imgui-custom-mod (MIT).
 //! Происхождение и границы переноса: docs/IMPLEMENTATION.md.
-use crate::lang::tokenize_line;
-use crate::lang::{Language, LineState};
+use crate::lang::testutil::tokenize_line;
+use crate::lang::{Language, State};
 use crate::token::TokenKind;
 
 fn tok(line: &str) -> Vec<(TokenKind, String)> {
-    let (tokens, _) = tokenize_line(line, &Language::Asm, LineState::Code);
+    let (tokens, _) = tokenize_line(line, &Language::Asm, State::Code);
     tokens
         .iter()
         .map(|t| (t.kind, line[t.start..t.start + t.len].to_string()))
@@ -217,7 +217,7 @@ fn covers_full_line() {
         "    .asciz \"hi\\n\"",
         "%define X 1",
     ] {
-        let (toks, _) = tokenize_line(line, &Language::Asm, LineState::Code);
+        let (toks, _) = tokenize_line(line, &Language::Asm, State::Code);
         let total: usize = toks.iter().map(|t| t.len).sum();
         assert_eq!(total, line.len(), "span mismatch for {line:?}");
     }

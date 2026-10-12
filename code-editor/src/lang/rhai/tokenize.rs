@@ -1,7 +1,7 @@
 //! Языковая модель, перенесённая из Dear-imgui-custom-mod (MIT).
 //! Происхождение и границы переноса: docs/IMPLEMENTATION.md.
 use super::*;
-use crate::lang::{LineState, scan_block_comment, scan_ws};
+use crate::lang::{State, scan_block_comment, scan_ws};
 
 const KEYWORDS: &[&str] = &[
     "let",
@@ -53,7 +53,7 @@ const MAX_TEMPLATE_PARENTS: usize = 10;
 const LEVEL_SHIFT: u32 = 50;
 const QUOTED_BIT: u64 = 1 << 54;
 
-pub(in crate::lang) fn tokenize(line: &str, state: LineState) -> (Vec<Token>, LineState) {
+pub(in crate::lang) fn tokenize(line: &str, state: State) -> (Vec<Token>, State) {
     let bytes = line.as_bytes();
     let len = bytes.len();
     let mut tokens = Vec::with_capacity(16);
@@ -62,10 +62,10 @@ pub(in crate::lang) fn tokenize(line: &str, state: LineState) -> (Vec<Token>, Li
 
     if matches!(
         state,
-        LineState::Str { quote: b'`', .. } | LineState::RhaiTemplate { .. }
+        State::Str { quote: b'`', .. } | State::RhaiTemplate { .. }
     ) {
         let carry = scan_backtick_template(&mut i, line, bytes, &mut tokens, 0, state);
-        if carry != LineState::Code {
+        if carry != State::Code {
             return (tokens, carry);
         }
     }
@@ -88,9 +88,9 @@ pub(in crate::lang) fn tokenize(line: &str, state: LineState) -> (Vec<Token>, Li
     }
 
     let end = if depth > 0 {
-        LineState::comment(depth)
+        State::comment(depth)
     } else {
-        LineState::Code
+        State::Code
     };
     (tokens, end)
 }
@@ -100,7 +100,7 @@ fn consume_token(
     line: &str,
     bytes: &[u8],
     tokens: &mut Vec<Token>,
-) -> Option<LineState> {
+) -> Option<State> {
     let len = bytes.len();
     let b = bytes[*i];
 
@@ -120,14 +120,14 @@ fn consume_token(
         *i += 2;
         let depth = scan_block_comment(i, bytes, 1);
         push(tokens, TokenKind::Comment, start, *i);
-        return (depth > 0).then_some(LineState::comment(depth));
+        return (depth > 0).then_some(State::comment(depth));
     }
 
     if b == b'`' {
         let bt = *i;
         *i += 1;
-        let carry = scan_backtick_template(i, line, bytes, tokens, bt, LineState::Code);
-        return (carry != LineState::Code).then_some(carry);
+        let carry = scan_backtick_template(i, line, bytes, tokens, bt, State::Code);
+        return (carry != State::Code).then_some(carry);
     }
 
     if b == b'"' {
@@ -268,11 +268,11 @@ fn scan_backtick_template(
     bytes: &[u8],
     tokens: &mut Vec<Token>,
     mut seg_start: usize,
-    state: LineState,
-) -> LineState {
+    state: State,
+) -> State {
     let len = bytes.len();
     let (mut packed, mut depth, mut comment_depth) = match state {
-        LineState::RhaiTemplate {
+        State::RhaiTemplate {
             packed,
             depth,
             comment_depth,
@@ -282,7 +282,7 @@ fn scan_backtick_template(
     if ((packed >> LEVEL_SHIFT) & 15) as usize > MAX_TEMPLATE_PARENTS {
         push(tokens, TokenKind::String, seg_start, len);
         *i = len;
-        return LineState::Str {
+        return State::Str {
             quote: b'`',
             raw: false,
             hashes: 0,
@@ -314,7 +314,7 @@ fn scan_backtick_template(
                     push(tokens, TokenKind::String, seg_start, *i);
                     let levels = ((packed >> LEVEL_SHIFT) & 15) as usize;
                     if levels == 0 {
-                        return LineState::Code;
+                        return State::Code;
                     }
                     let shift = (levels - 1) * 5;
                     depth = ((packed >> shift) & 31) as usize;
@@ -352,7 +352,7 @@ fn scan_backtick_template(
                     // строки становится literal; следующий tick восстановит Code.
                     push(tokens, TokenKind::String, *i, len);
                     *i = len;
-                    return LineState::Str {
+                    return State::Str {
                         quote: b'`',
                         raw: false,
                         hashes: 0,
@@ -397,14 +397,14 @@ fn scan_backtick_template(
         push(tokens, TokenKind::String, seg_start, *i);
     }
     if packed == 0 && depth == 0 && comment_depth == 0 {
-        LineState::Str {
+        State::Str {
             quote: b'`',
             raw: false,
             hashes: 0,
             triple: false,
         }
     } else {
-        LineState::RhaiTemplate {
+        State::RhaiTemplate {
             packed,
             depth,
             comment_depth,
