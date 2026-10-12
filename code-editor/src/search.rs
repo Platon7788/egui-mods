@@ -25,8 +25,19 @@ pub struct SearchState {
     pub(crate) char_matches: Vec<Range<usize>>,
     pub(crate) truncated: bool,
     pub(crate) current: Option<usize>,
-    pub(crate) key: Option<(u64, String, SearchOptions, usize)>,
+    pub(crate) key: Option<SearchKey>,
     pub(crate) focus_input: bool,
+}
+
+/// Для чего посчитан кеш результатов. Длина текста защищает от состояния,
+/// перенесённого в другой редактор с тем же `revision`.
+#[derive(Clone, Debug)]
+pub(crate) struct SearchKey {
+    revision: u64,
+    len: usize,
+    query: String,
+    options: SearchOptions,
+    limit: usize,
 }
 
 impl Default for SearchState {
@@ -59,8 +70,12 @@ impl SearchState {
     }
     pub(crate) fn refresh(&mut self, text: &str, revision: u64) {
         let limit = self.max_matches.max(1);
-        if self.key.as_ref().is_some_and(|(r, q, o, l)| {
-            *r == revision && *q == self.query && *o == self.options && *l == limit
+        if self.key.as_ref().is_some_and(|key| {
+            key.revision == revision
+                && key.len == text.len()
+                && key.query == self.query
+                && key.options == self.options
+                && key.limit == limit
         }) {
             return;
         }
@@ -81,7 +96,13 @@ impl SearchState {
             byte = range.end;
         }
         self.current = None;
-        self.key = Some((revision, self.query.clone(), self.options, limit));
+        self.key = Some(SearchKey {
+            revision,
+            len: text.len(),
+            query: self.query.clone(),
+            options: self.options,
+            limit,
+        });
     }
 }
 
@@ -94,18 +115,64 @@ fn boundaries(text: &str, range: &Range<usize>) -> bool {
         && !text[range.end..].chars().next().is_some_and(word)
 }
 
-fn folded(text: &str) -> (String, Vec<(usize, usize)>) {
-    let mut lower = String::with_capacity(text.len());
-    let mut map = Vec::with_capacity(text.chars().count() + 1);
-    for (byte, c) in text.char_indices() {
-        map.push((lower.len(), byte));
-        lower.extend(c.to_lowercase());
+/// Запрос, подготовленный под способ сравнения.
+enum Query<'a> {
+    Exact(&'a str),
+    /// ASCII-запрос в ASCII-тексте; хранится в нижнем регистре.
+    Ascii(Vec<u8>),
+    /// lowercase каждого Unicode scalar запроса.
+    Folded(Vec<char>),
+}
+
+/// Конец совпадения без учёта регистра, начинающегося в `start` (граница
+/// символа). lowercase символов текста сравнивается с `needle` без выделения
+/// памяти. Конец обязан попасть на границу исходного символа, а не в середину
+/// расширения вроде `İ` → `i\u{307}`.
+fn folded_end(text: &str, start: usize, needle: &[char]) -> Option<usize> {
+    let mut wanted = needle.iter();
+    for (offset, c) in text[start..].char_indices() {
+        for lower in c.to_lowercase() {
+            if wanted.next() != Some(&lower) {
+                return None;
+            }
+        }
+        if wanted.as_slice().is_empty() {
+            return Some(start + offset + c.len_utf8());
+        }
     }
-    map.push((lower.len(), text.len()));
-    (lower, map)
+    None
+}
+
+/// Первое совпадение, начинающееся не раньше `from` (граница символа).
+fn find_from(text: &str, from: usize, query: &Query) -> Option<Range<usize>> {
+    match query {
+        Query::Exact(query) => {
+            let start = from + text[from..].find(*query)?;
+            Some(start..start + query.len())
+        }
+        Query::Ascii(needle) => {
+            let bytes = text.as_bytes();
+            let len = needle.len();
+            let last_start = bytes.len().checked_sub(len)?;
+            (from..=last_start)
+                .find(|&i| {
+                    bytes[i].to_ascii_lowercase() == needle[0]
+                        && bytes[i..i + len].eq_ignore_ascii_case(needle)
+                })
+                .map(|start| start..start + len)
+        }
+        Query::Folded(needle) => text[from..].char_indices().find_map(|(offset, _)| {
+            let start = from + offset;
+            folded_end(text, start, needle).map(|end| start..end)
+        }),
+    }
 }
 
 /// Обойти неперекрывающиеся совпадения. `false` от посетителя останавливает поиск.
+///
+/// Совпадение, отклонённое границей слова, не скрывает перекрывающее его
+/// следующее: поиск возобновляется со следующего символа. Память не
+/// выделяется пропорционально тексту.
 pub(crate) fn visit_matches(
     text: &str,
     query: &str,
@@ -115,36 +182,22 @@ pub(crate) fn visit_matches(
     if query.is_empty() {
         return;
     }
-    if options.case_sensitive {
-        for (start, _) in text.match_indices(query) {
-            let range = start..start + query.len();
-            if (!options.whole_word || boundaries(text, &range)) && !visit(range) {
-                break;
-            }
-        }
+    let prepared = if options.case_sensitive {
+        Query::Exact(query)
     } else if text.is_ascii() && query.is_ascii() {
-        let needle = query.to_ascii_lowercase();
-        let lower = text.to_ascii_lowercase();
-        for (start, _) in lower.match_indices(&needle) {
-            let range = start..start + needle.len();
-            if (!options.whole_word || boundaries(text, &range)) && !visit(range) {
-                break;
-            }
-        }
+        Query::Ascii(query.to_ascii_lowercase().into_bytes())
     } else {
-        let (lower, map) = folded(text);
-        let needle: String = query.chars().flat_map(char::to_lowercase).collect();
-        for (start, _) in lower.match_indices(&needle) {
-            let (Ok(a), Ok(b)) = (
-                map.binary_search_by_key(&start, |p| p.0),
-                map.binary_search_by_key(&(start + needle.len()), |p| p.0),
-            ) else {
-                continue;
-            };
-            let range = map[a].1..map[b].1;
-            if (!options.whole_word || boundaries(text, &range)) && !visit(range) {
+        Query::Folded(query.chars().flat_map(char::to_lowercase).collect())
+    };
+    let mut from = 0;
+    while let Some(range) = find_from(text, from, &prepared) {
+        if !options.whole_word || boundaries(text, &range) {
+            from = range.end;
+            if !visit(range) {
                 break;
             }
+        } else {
+            from = range.start + text[range.start..].chars().next().map_or(1, char::len_utf8);
         }
     }
 }
@@ -207,6 +260,68 @@ mod tests {
             ("z a_b ba z".into(), 2)
         );
     }
+    fn collect(text: &str, query: &str, options: SearchOptions) -> Vec<Range<usize>> {
+        let mut found = Vec::new();
+        visit_matches(text, query, options, |range| {
+            found.push(range);
+            true
+        });
+        found
+    }
+
+    #[test]
+    fn rejected_whole_word_hit_does_not_hide_an_overlapping_valid_one() {
+        // "a-a" at 1..4 is glued to 'b' and rejected; 3..6 overlaps it and is valid.
+        for (case_sensitive, text, query) in [
+            (true, "ba-a-a ", "a-a"),
+            (false, "ba-a-a ", "A-a"),
+            (false, "bа-а-а ", "А-а"),
+            (false, "ЯD-d-d ", "d-d"),
+        ] {
+            let options = SearchOptions {
+                case_sensitive,
+                whole_word: true,
+            };
+            let found = collect(text, query, options);
+            assert_eq!(found.len(), 1, "{text:?} / {query:?}: {found:?}");
+            let slice = &text[found[0].clone()];
+            assert!(
+                slice.eq_ignore_ascii_case(query) || slice.to_lowercase() == query.to_lowercase()
+            );
+            assert_eq!(&text[found[0].end..], " ", "{text:?}");
+        }
+    }
+
+    #[test]
+    fn case_insensitive_search_covers_ascii_unicode_and_expanding_characters() {
+        let insensitive = SearchOptions::default();
+        assert_eq!(
+            collect("Foo fOO FOO", "foo", insensitive),
+            [0..3, 4..7, 8..11]
+        );
+        assert_eq!(
+            collect("Привет ПРИВЕТ", "привет", insensitive),
+            [0..12, 13..25]
+        );
+        assert_eq!(collect("aaa", "AA", insensitive), [0..2]);
+        // Совпадение не может заканчиваться посреди расширения символа.
+        assert!(collect("İ", "i", insensitive).is_empty());
+        assert_eq!(collect("xİy", "i\u{307}", insensitive), [1..3]);
+    }
+
+    #[test]
+    fn refresh_ignores_a_cache_computed_for_a_different_document() {
+        let mut state = SearchState {
+            query: "foo".into(),
+            ..Default::default()
+        };
+        state.refresh("foo foo foo", 7);
+        assert_eq!(state.matches.len(), 3);
+        // Тот же revision, другой документ (state перенесён между редакторами).
+        state.refresh("bar", 7);
+        assert!(state.matches.is_empty());
+    }
+
     #[test]
     fn limit_is_explicit_and_does_not_limit_replace_all() {
         let mut state = SearchState {
