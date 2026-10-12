@@ -39,7 +39,7 @@ impl Backend for Native {
         // SAFETY: idthread=0 запрашивает раскладку текущего потока, указателей нет.
         #[allow(unsafe_code)]
         unsafe {
-            windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayout(0) as usize
+            windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayout(0).addr()
         }
     }
     fn english(&self) -> Option<usize> {
@@ -47,28 +47,30 @@ impl Backend for Native {
         // SAFETY: нулевая ёмкость разрешает null и запрашивает размер списка.
         #[allow(unsafe_code)]
         let count = unsafe { GetKeyboardLayoutList(0, std::ptr::null_mut()) };
-        if count <= 0 {
-            return None;
-        }
-        let mut layouts = vec![std::ptr::null_mut(); count as usize];
+        let len = usize::try_from(count).ok().filter(|&len| len > 0)?;
+        let mut layouts = vec![std::ptr::null_mut(); len];
         // SAFETY: массив содержит count доступных HKL; API не пишет за nbuff.
         #[allow(unsafe_code)]
         let written = unsafe { GetKeyboardLayoutList(count, layouts.as_mut_ptr()) };
         // PRIMARYLANGID английского = 0x09. Предпочитаем US, затем любой English.
-        let layouts = &layouts[..(written.max(0) as usize).min(layouts.len())];
+        let layouts = &layouts[..usize::try_from(written).unwrap_or(0).min(len)];
         layouts
             .iter()
-            .find(|h| (**h as usize & 0xffff) == 0x0409)
-            .or_else(|| layouts.iter().find(|h| (**h as usize & 0x3ff) == 0x09))
-            .map(|h| *h as usize)
+            .find(|h| h.addr() & 0xffff == 0x0409)
+            .or_else(|| layouts.iter().find(|h| h.addr() & 0x3ff == 0x09))
+            .map(|h| h.addr())
     }
     fn activate(&self, layout: usize) -> bool {
-        // SAFETY: HKL получен из Windows, не разыменовывается. flags=0 меняет
-        // только вызывающий UI-поток; системная/процессная раскладка не меняется.
+        // SAFETY: HKL получен из Windows и лишь передаётся обратно как адрес без
+        // происхождения, не разыменовывается. flags=0 меняет только вызывающий
+        // UI-поток; системная/процессная раскладка не меняется.
         #[allow(unsafe_code)]
         unsafe {
-            !windows_sys::Win32::UI::Input::KeyboardAndMouse::ActivateKeyboardLayout(layout as _, 0)
-                .is_null()
+            !windows_sys::Win32::UI::Input::KeyboardAndMouse::ActivateKeyboardLayout(
+                std::ptr::without_provenance_mut(layout),
+                0,
+            )
+            .is_null()
         }
     }
 }
@@ -125,15 +127,14 @@ impl State {
         self.status = KeyboardLayoutStatus::Inactive;
     }
     fn finish(&mut self, owner: Option<Id>) {
-        if owner.is_none() {
+        let Some(owner) = owner else {
             self.restore();
             self.attempted = None;
             if self.lease.is_none() {
                 self.status = KeyboardLayoutStatus::Inactive;
             }
             return;
-        }
-        let owner = owner.unwrap();
+        };
         if let Some(lease) = &mut self.lease {
             if lease.thread != std::thread::current().id() {
                 self.status = KeyboardLayoutStatus::WrongThread;
@@ -199,19 +200,23 @@ impl Plugin for Coordinator {
     }
     fn on_end_pass(&mut self, ui: &mut egui::Ui) {
         let focus = ui.memory(|m| m.focused());
+        let window_focused = ui.input(|i| i.focused);
         let mut state = lock(&self.0);
         let viewport = ui.ctx().viewport_id();
-        let seen = state.seen.remove(&viewport).unwrap_or_default();
-        // Фоновый viewport не может освободить lease другого активного окна.
-        if state.viewport.is_some_and(|owner| owner != viewport) && !ui.input(|i| i.focused) {
-            return;
-        }
-        let owner =
-            focus.filter(|id| seen.iter().any(|(seen, _)| seen == id) && ui.input(|i| i.focused));
-        if owner.is_some_and(|id| {
+        // Список очищается на месте: ёмкость Vec переиспользуется каждый pass.
+        let seen = state.seen.entry(viewport).or_default();
+        let owner = focus.filter(|id| window_focused && seen.iter().any(|(seen, _)| seen == id));
+        let owner_composing = owner.is_some_and(|id| {
             seen.iter()
                 .any(|(seen, composing)| *seen == id && *composing)
-        }) && state.lease.is_none()
+        });
+        seen.clear();
+        // Фоновый viewport не может освободить lease другого активного окна.
+        if state.viewport.is_some_and(|owner| owner != viewport) && !window_focused {
+            return;
+        }
+        if owner_composing
+            && state.lease.is_none()
             && (state.attempted != owner || state.status == KeyboardLayoutStatus::DeferredIme)
         {
             state.viewport = Some(viewport);
