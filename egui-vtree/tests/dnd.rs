@@ -552,3 +552,50 @@ fn tree_autoscroll_and_escape() {
     let (out, _, _) = h.frame(&rig, vec![]);
     assert_eq!(out.repaint_delay(), Duration::MAX, "после drag — тишина");
 }
+
+// ─── B10: подсветка цели не заходит на шапку ───────────────────────────
+
+#[test]
+fn drop_highlight_is_clipped_to_the_body_below_the_header() {
+    let rig = rig();
+    let mut h = H::new();
+    h.with_table = false;
+    h.tcfg.snap_scroll = false;
+    h.theme.drop_target = Color32::from_rgb(1, 250, 3);
+    for i in 0..20 {
+        h.arena.add_root(N::new(&format!("extra{i}"), false));
+    }
+    h.tree(&rig, vec![Event::PointerMoved(tree_row(3))]);
+    h.tree(
+        &rig,
+        vec![ev::wheel(
+            eframe::egui::Vec2::new(0.0, -10.0),
+            Modifiers::NONE,
+        )],
+    );
+    for _ in 0..8 {
+        h.tree(&rig, vec![]);
+    }
+    h.start_drag(&rig, tree_row(5), tree_row(3));
+    // Верхняя строка уехала под шапку на 10 px; указатель — на её видимой части.
+    let (out, e, _) = h.frame(&rig, vec![Event::PointerMoved(Pos2::new(150.0, 24.0))]);
+    assert!(e.drop_hover.is_some(), "цель под указателем");
+    let marks: Vec<_> = out
+        .flat_clipped()
+        .into_iter()
+        .filter(|(_, s)| match s {
+            eframe::egui::Shape::Rect(r) => {
+                r.stroke.color == h.theme.drop_target || r.fill == h.theme.drop_target
+            }
+            _ => false,
+        })
+        .collect();
+    assert!(!marks.is_empty(), "подсветка нарисована");
+    for (clip, _) in &marks {
+        assert!(
+            clip.top() >= 20.0 - 0.01,
+            "подсветка зашла на шапку: {clip:?}"
+        );
+    }
+    h.release(&rig, Pos2::new(150.0, 24.0));
+}

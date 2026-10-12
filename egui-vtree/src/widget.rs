@@ -643,7 +643,9 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
         };
         dnd::paint_drop_mark(
             &painter.with_clip_rect(egui_vtable::layout::rounded_clip_rect(
-                mark_rect, outer_rect, radius,
+                mark_rect.intersect(body_rect),
+                outer_rect,
+                radius,
             )),
             mark,
             theme.drop_target,

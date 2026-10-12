@@ -172,6 +172,9 @@ pub struct TableState {
     /// Что взято в перетаскивание этой таблицей: для отбраковки своих строк
     /// как цели сброса без поиска по payload (O(1) вместо O(k)).
     pub(crate) drag_origin: Option<OwnDrag>,
+    /// Выселение строк сделало индексы payload чужими: виджет сбросит его
+    /// на ближайшем кадре (как при FIFO-сдвиге источника).
+    pub(crate) drag_cancel_pending: bool,
 }
 
 /// Перетаскивание, начатое этой таблицей.
@@ -774,6 +777,7 @@ impl TableState {
         self.cursor = self.cursor.and_then(|c| report.remap_index(c));
         self.scroll_to = self.scroll_to.and_then(|s| report.remap_index(s));
         self.remap_editor(|row| report.remap_index(row));
+        self.after_legacy_eviction(|row| report.remap_index(row));
         let victims = report.victims();
         self.shift_scroll_for_eviction(
             |top| victims.partition_point(|&v| v < top),
@@ -801,6 +805,7 @@ impl TableState {
         self.shift_scroll_for_eviction(|top| usize::from(top > 0), |src| src.checked_sub(1));
         self.last_row_count = self.last_row_count.saturating_sub(1);
         self.invalidate_view();
+        self.after_legacy_eviction(|row| row.checked_sub(1));
         // Fast-path: если ничего не отслеживается, ничего и не двигаем.
         if self.selection.is_empty()
             && self.cursor.is_none()
@@ -814,6 +819,20 @@ impl TableState {
         self.cursor = self.cursor.and_then(|a| a.checked_sub(1));
         self.remap_editor(|row| row.checked_sub(1));
         self.scroll_to = self.scroll_to.and_then(|a| a.checked_sub(1));
+    }
+
+    /// Общее для «ручных» путей выселения: индексы начатого перетаскивания
+    /// стали чужими (источник и payload сбросит виджет), а индекс строки в
+    /// удерживаемом черновике правки сдвигается вместе со строками.
+    fn after_legacy_eviction(&mut self, remap: impl Fn(usize) -> Option<usize>) {
+        if self.drag_origin.take().is_some() {
+            self.drag_cancel_pending = true;
+        }
+        if let Some(draft) = self.pending_edit.as_mut()
+            && let Some(row) = remap(draft.row)
+        {
+            draft.row = row;
+        }
     }
 
     /// Компенсировать прокрутку после выселения строк.
@@ -895,6 +914,48 @@ mod tests {
         }
         fn matches(&self, s: &str) -> bool {
             self.0.contains(s)
+        }
+    }
+
+    fn started_drag() -> OwnDrag {
+        OwnDrag {
+            source_identity: None,
+            fifo_window: None,
+            origin: DragOrigin::Single(3),
+            version: 0,
+            keys: None,
+        }
+    }
+
+    #[test]
+    fn legacy_eviction_drops_stale_drag_origin_and_remaps_the_pending_draft() {
+        // B8: индексы drag_origin и pending_edit.row после выселения чужие.
+        for apply_report in [false, true] {
+            let mut st = TableState::new();
+            st.drag_origin = Some(started_drag());
+            assert!(st.start_editing(5, 0, "draft".into()));
+            st.interrupt_edit(CellEditInterruptionReason::SourceChanged);
+            assert_eq!(st.pending_edit.as_ref().map(|d| d.row), Some(5));
+            let expected = if apply_report {
+                let mut buf = egui_mods_core::RetentionBuffer::with_capacity(8);
+                for i in 0..8 {
+                    let _ = buf.push(i);
+                }
+                let report = buf.push(8);
+                assert!(!report.is_empty(), "переполнение что-то выселило");
+                st.apply_eviction(&report);
+                report.remap_index(5)
+            } else {
+                st.shift_indices_for_eviction();
+                Some(4)
+            };
+            assert!(st.drag_origin.is_none(), "apply_report={apply_report}");
+            assert!(st.drag_cancel_pending, "payload сбросит виджет");
+            assert_eq!(
+                st.pending_edit.as_ref().map(|d| d.row),
+                expected.or(Some(5))
+            );
+            assert_ne!(expected, Some(5), "строка 5 сдвинулась");
         }
     }
 

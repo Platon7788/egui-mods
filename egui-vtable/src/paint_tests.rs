@@ -467,3 +467,23 @@ fn checkbox_focus_ring_is_inside_and_mark_colour_is_configurable() {
         assert!(mark, "галочка цветом check_mark");
     }
 }
+
+#[test]
+fn icon_glyph_text_and_badge_labels_are_elided_to_the_cell() {
+    // B9: подпись badge и глиф Icon не должны вылезать за ячейку.
+    let rig = Rig::new([300.0, 100.0]).warmed_up();
+    let badge = CellKind::Badge {
+        fg: Color32::WHITE,
+        bg: Color32::from_rgb(40, 90, 160),
+        corner_radius: None,
+    };
+    for (kind, label) in [
+        (CellKind::Icon, "ICONICONICONICON"),
+        (badge, "A very long badge label"),
+    ] {
+        let (out, _) = pill_frame(&rig, kind, label, 22.0, 60.0, vec![], false);
+        let hit = out.find_text(label).expect("label drawn");
+        assert!(hit.galley.elided, "{label}");
+        assert!(hit.galley.rect.width() <= 60.0 - 2.0 * CELL_PAD_X + 0.5);
+    }
+}

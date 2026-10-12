@@ -52,6 +52,11 @@ pub(crate) fn virtual_table_source_with<
         }
         state.drag_origin = None;
     }
+    // Ручное выселение (`apply_eviction`/`shift_indices_for_eviction`) сделало
+    // индексы payload чужими.
+    if std::mem::take(&mut state.drag_cancel_pending) && dnd::own_payload(ui, id).is_some() {
+        DragAndDrop::clear_payload(ui.ctx());
+    }
     events.selection_changed = selection_before != state.selection.generation();
 
     // Sanity: `cfg.row_h` — публичное поле (см. `sanitize_row_h`); дальше
