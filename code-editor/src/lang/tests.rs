@@ -287,6 +287,11 @@ fn states() -> Vec<State> {
             quote: b'"',
             skip_ws: true,
         },
+        State::Quoted { quote: b'\'' },
+        State::Quoted { quote: b'"' },
+        State::Dollar {
+            tag: Tag::new(b"body").unwrap(),
+        },
         State::DiffHunk { old: 2, new: 3 },
         State::DiffHunk { old: 0, new: 0 },
         State::DockerCont {

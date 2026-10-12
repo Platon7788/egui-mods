@@ -121,6 +121,14 @@ pub(crate) enum State {
         old: usize,
         new: usize,
     },
+    /// Продолжение закавыченного фрагмента на следующих строках (SQL `'...'`).
+    Quoted {
+        quote: u8,
+    },
+    /// SQL: тело dollar-quoted строки до закрывающего delimiter с тем же tag.
+    Dollar {
+        tag: Tag,
+    },
     /// Dockerfile: продолжение инструкции после `\`; `quote` — открытая
     /// кавычка (0 — нет), `from` — инструкция `FROM` (слово `AS`).
     DockerCont {
