@@ -189,6 +189,13 @@ two hex digits per byte, byte-for-byte identical to `{b:02X}` / `{b:02x}`,
 without `fmt::Write`. Shared by `egui-hex` copy formats and `egui-listing`'s
 bytes column / copy.
 
+### `chrome` — window title-bar metrics
+
+`TITLE_H` (26), `TITLE_PAD_X`, `BTN_HIT`, `CORNER_RADIUS`, `TITLE_FONT_SIZE`,
+`close_rect`, `close_btn`, `focus_ring` (1 px Inside), `paint_title_bar`: the
+single source for the title bar of `egui-window` and of `egui-modal`'s
+window-style header.
+
 ### `paint` — tiny painters
 
 `cross(painter, center, half, stroke)` — the "close" cross as two diagonals

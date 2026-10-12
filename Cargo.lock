@@ -1004,6 +1004,7 @@ dependencies = [
  "egui",
  "egui-mods-core",
  "egui-test-rig",
+ "egui-window",
  "emath",
  "epaint",
 ]

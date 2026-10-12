@@ -2,6 +2,40 @@
 
 ## Не выпущено
 
+### Заявки E-NxT №6, №8 (2026-10-12)
+
+- **№6, заголовок «как у окна».** `Modal::window_header(bool)` и
+  `ModalTheme::header: ModalHeader { Card (умолчание), Window }`: компактная
+  полоса высотой 26 points, как у `egui-window` (поля 10, заливка
+  `ModalTheme::title_bg`, линия `separator`, шрифт 13.5, крестик того же вида с
+  ростом на hover). Метрики и рисование — общий `egui_mods_core::chrome`, тот же,
+  что использует окно. Скругление карточки в этом режиме —
+  `ModalTheme::window_corner_radius` (по умолчанию 6, как `WindowTheme`).
+  `Modal::title_icon(glyph, FontId)` — иконка-глиф (Material Icons и т. п.) в
+  обоих видах заголовка. Новые поля `ModalTheme`: `header`, `title_bg`,
+  `window_corner_radius`. Карточный заголовок (умолчание) не изменился
+  (тест `card_header_default_is_unchanged`). Мост kit `modal_theme` заполняет
+  `title_bg` из `well` (как `window_theme`). Тесты:
+  `window_header_matches_egui_window_title_bar` (сверка с настоящим
+  `WindowPanel`: иконка, текст, крестик, линия — в тех же точках),
+  `window_header_is_26_high_flush_with_card_inner_edge`,
+  `window_header_theme_field_and_builder_override`,
+  `long_title_is_elided_in_window_header_not_wrapped`.
+- **№8, скроллбар на контенте (исправление).** Правое поле тела теперь внутри
+  `ScrollArea` (`content_margin`), а не снаружи; при прокрутке оно не меньше
+  площади полосы (`bar_width + bar_inner_margin + bar_outer_margin`),
+  без прокрутки — прежние 16 points. Сплошная полоса место берёт сама, без
+  удвоения. В стандартном стиле egui (10 + 4) поле 16 вмещает полосу, раскладка
+  не изменилась. Тесты: `scrollbar_never_overlaps_content_when_body_scrolls`,
+  `no_extra_margin_when_body_does_not_scroll`, `default_style_bar_fits_in_body_padding`,
+  `solid_bar_gets_no_double_reserve`.
+- Фокус (правило владельца «ничего за пределами виджета»): кольцо фокуса кнопки —
+  1 px `StrokeKind::Inside` по её форме (раньше `expand(2)` + `Outside` 1.5 px);
+  у крестика закрытия при фокусе тоже кольцо 1 px Inside (карточный и оконный
+  заголовки). `ModalTheme::from_visuals`: `focus_ring` 1 px акцентного цвета;
+  мост kit — `Stroke::new(1.0, accent)`. Тесты:
+  `focused_button_ring_is_one_px_inside`, `button_shapes_never_leave_the_button_rect`,
+  `focused_close_cross_has_inside_ring_in_both_headers`.
 ### Мелкие правки по ревью (2026-10-12)
 
 - Id карточки выводится в одном месте (`card_id(base)`); раньше

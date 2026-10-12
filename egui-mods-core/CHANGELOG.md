@@ -2,6 +2,14 @@
 
 ## Не выпущено
 
+### Заявки E-NxT №6, №8 (2026-10-12)
+
+- Модуль `chrome`: метрики и рисование заголовка окна (`TITLE_H` 26,
+  `TITLE_PAD_X`, `BTN_HIT`, `CORNER_RADIUS`, `TITLE_FONT_SIZE` 13.5, `close_rect`,
+  `close_btn`, `focus_ring`, `paint_title_bar`) — единый источник для
+  `egui-window` и `egui-modal` (`ModalHeader::Window`). Рамка фокуса кнопки
+  заголовка — 1 px Inside по самому прямоугольнику (раньше `shrink(1)`).
+
 ### Заявка NxT-REDB Studio №5 (2026-10-12)
 
 - `FilterBarOptions::char_limit: Option<usize>` — предел строки фильтра в

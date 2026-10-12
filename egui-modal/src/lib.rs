@@ -52,15 +52,16 @@
 
 mod theme;
 
-pub use theme::{ButtonColors, CLOSE_RED, ModalTheme};
+pub use theme::{ButtonColors, CLOSE_RED, ModalHeader, ModalTheme};
 
 use std::sync::Arc;
 
+use egui_mods_core::chrome;
 use egui_mods_core::sanitize::non_negative_or;
 
 use egui::{
-    Align, Align2, Color32, Context, Event, Frame, Galley, Id, Key, Layout, Margin, Response,
-    Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2,
+    Align, Align2, Color32, Context, CornerRadius, Event, FontId, Frame, Galley, Id, Key, Layout,
+    Margin, Response, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2, vec2,
 };
 
 /// Тип иконки заголовка. Рисуем сами, чтобы не тянуть шрифтовые зависимости.
@@ -145,6 +146,8 @@ pub struct Modal<'a> {
     id: Id,
     title: Option<String>,
     icon: Option<ModalIcon>,
+    title_icon: Option<(String, FontId)>,
+    header: Option<ModalHeader>,
     open: Option<&'a mut bool>,
     width: f32,
     max_width: f32,
@@ -173,6 +176,8 @@ impl<'a> Modal<'a> {
             id: base_id(id_salt),
             title: None,
             icon: None,
+            title_icon: None,
+            header: None,
             open: None,
             width: 380.0,
             max_width: 560.0,
@@ -403,6 +408,29 @@ impl<'a> Modal<'a> {
     #[must_use]
     pub fn initial_focus(mut self, f: InitialFocus) -> Self {
         self.initial_focus = f;
+        self
+    }
+
+    /// Иконка-глиф в заголовке — символ шрифта `font` (например, Material
+    /// Icons), цвета заголовка [`ModalTheme::title_color`]. Рисуется перед
+    /// заголовком в обоих видах ([`ModalHeader`]); вместе с [`Self::icon`]
+    /// стоит правее круглой иконки.
+    #[must_use]
+    pub fn title_icon(mut self, glyph: impl Into<String>, font: FontId) -> Self {
+        self.title_icon = Some((glyph.into(), font));
+        self
+    }
+
+    /// Компактный заголовок «как у `egui-window`» ([`ModalHeader::Window`])
+    /// вместо карточного; `false` — карточный ([`ModalHeader::Card`]).
+    /// Без вызова вид задаёт [`ModalTheme::header`] (по умолчанию карточный).
+    #[must_use]
+    pub fn window_header(mut self, on: bool) -> Self {
+        self.header = Some(if on {
+            ModalHeader::Window
+        } else {
+            ModalHeader::Card
+        });
         self
     }
 
@@ -665,10 +693,18 @@ impl<'a> Modal<'a> {
                             node.set_label(t);
                         }
                     });
+                    let window_header = self.header.unwrap_or(theme.header) == ModalHeader::Window;
+                    let card_radius = if window_header {
+                        CornerRadius::same(
+                            theme.window_corner_radius.min(chrome::MAX_CORNER_RADIUS),
+                        )
+                    } else {
+                        theme.corner_radius
+                    };
                     Frame::new()
                         .fill(theme.card_fill)
                         .stroke(theme.card_stroke)
-                        .corner_radius(theme.corner_radius)
+                        .corner_radius(card_radius)
                         .inner_margin(Margin::ZERO)
                         .shadow(theme.shadow)
                         .show(ui, |ui| {
@@ -677,18 +713,22 @@ impl<'a> Modal<'a> {
                             let top = ui.cursor().min.y;
                             if self.title.is_some()
                                 || self.icon.is_some()
+                                || self.title_icon.is_some()
                                 || self.close_button
                                 || self.busy
                             {
-                                let close_id = self.close_button.then(|| close_id(card_id));
-                                cross_clicked = header(
-                                    ui,
-                                    &theme,
-                                    self.title.as_deref(),
-                                    self.icon,
-                                    close_id,
-                                    self.busy,
-                                ) && live;
+                                let parts = HeaderParts {
+                                    title: self.title.as_deref(),
+                                    icon: self.icon,
+                                    title_icon: self.title_icon.as_ref(),
+                                    close_id: self.close_button.then(|| close_id(card_id)),
+                                    busy: self.busy,
+                                };
+                                cross_clicked = if window_header {
+                                    window_header_bar(ui, &theme, &parts)
+                                } else {
+                                    header(ui, &theme, &parts)
+                                } && live;
                             }
                             let header_h = ui.cursor().min.y - top;
                             body_and_footer(ui, g, st, header_h, card_id, theme, busy, content)
@@ -727,7 +767,14 @@ fn body_and_footer<R>(
     content: impl FnOnce(&mut Ui, &mut ModalMediator) -> R,
 ) -> (R, Actions) {
     Frame::new()
-        .inner_margin(Margin::symmetric(BODY_PAD_X as i8, BODY_PAD_Y as i8))
+        // Правое поле стоит внутри `ScrollArea` (`content_margin`): плавающая
+        // полоса прокрутки ложится в него, а не на контент.
+        .inner_margin(Margin {
+            left: BODY_PAD_X as i8,
+            right: 0,
+            top: BODY_PAD_Y as i8,
+            bottom: BODY_PAD_Y as i8,
+        })
         .show(ui, |ui| {
             let gap = ui.spacing().item_spacing.y;
             let body_max =
@@ -736,7 +783,7 @@ fn body_and_footer<R>(
             let body_top = ui.cursor().min.y;
             let footer_rect = egui::Rect::from_min_size(
                 pos2(ui.max_rect().left(), body_top + predicted + gap),
-                vec2(ui.available_width(), g.card_max_h),
+                vec2((ui.available_width() - BODY_PAD_X).max(0.0), g.card_max_h),
             );
             let footer_ui = ui.new_child(
                 UiBuilder::new()
@@ -750,8 +797,17 @@ fn body_and_footer<R>(
                 footer_ui: Some(footer_ui),
                 footer_used: false,
             };
+            // Тело прокручивалось в прошлом проходе → полю хватает на полосу.
+            let scrolls = st.body_h > body_max + 0.5;
+            let right_pad = body_right_pad(&ui.spacing().scroll, scrolls);
             let scroll = egui::ScrollArea::vertical()
                 .id_salt(card_id.with("body"))
+                .content_margin(Margin {
+                    left: 0,
+                    right: right_pad,
+                    top: 0,
+                    bottom: 0,
+                })
                 .max_height(body_max)
                 // Иначе egui не даст прокрутке стать ниже 64 px (умолчание
                 // `min_scrolled_height`): при `body_max` < 64 тело выше
@@ -786,6 +842,24 @@ fn body_and_footer<R>(
             (scroll.inner, mediator.actions)
         })
         .inner
+}
+
+/// Площадь под плавающую полосу прокрутки: ширина полосы и её поля.
+fn scrollbar_footprint(scroll: &egui::style::ScrollStyle) -> f32 {
+    scroll.bar_width + scroll.bar_inner_margin + scroll.bar_outer_margin
+}
+
+/// Правое поле содержимого тела (внутри `ScrollArea`), points. Без
+/// прокрутки — [`BODY_PAD_X`], как раньше; при прокрутке — не меньше
+/// площади полосы, чтобы плавающая полоса не легла на контент. Сплошная
+/// полоса (`floating == false`) место под себя отнимает у egui сама.
+fn body_right_pad(scroll: &egui::style::ScrollStyle, scrolls: bool) -> i8 {
+    let bar = if scroll.floating && scrolls {
+        scrollbar_footprint(scroll)
+    } else {
+        0.0
+    };
+    BODY_PAD_X.max(bar).ceil().min(f32::from(i8::MAX)) as i8
 }
 
 /// Геометрия карточки на этот кадр.
@@ -1335,11 +1409,12 @@ fn paint_button(
         StrokeKind::Inside,
     );
     if resp.has_focus() {
+        // Фокус — 1 px внутри собственной формы кнопки, ничего за её рамкой.
         p.rect_stroke(
-            r.expand(2.0),
+            r,
             theme.button_corner_radius,
-            theme.focus_ring,
-            StrokeKind::Outside,
+            Stroke::new(1.0, theme.focus_ring.color),
+            StrokeKind::Inside,
         );
     }
     let pos = egui_mods_core::text::line_centered(r.center(), galley);
@@ -1348,14 +1423,14 @@ fn paint_button(
 
 /// Заголовок карточки. `close_id` — показать крестик с этим id. Возвращает
 /// `true`, если крестик нажат.
-fn header(
-    ui: &mut Ui,
-    theme: &ModalTheme,
-    title: Option<&str>,
-    icon: Option<ModalIcon>,
-    close_id: Option<Id>,
-    busy: bool,
-) -> bool {
+fn header(ui: &mut Ui, theme: &ModalTheme, parts: &HeaderParts<'_>) -> bool {
+    let HeaderParts {
+        title,
+        icon,
+        title_icon,
+        close_id,
+        busy,
+    } = *parts;
     let mut cross_clicked = false;
     Frame::new()
         .inner_margin(Margin {
@@ -1369,6 +1444,14 @@ fn header(
                 if let Some(i) = icon {
                     draw_icon(ui, theme, i);
                     ui.add_space(10.0);
+                }
+                if let Some((glyph, font)) = title_icon {
+                    ui.label(
+                        egui::RichText::new(glyph.as_str())
+                            .font(font.clone())
+                            .color(theme.title_color),
+                    );
+                    ui.add_space(chrome::ICON_GAP);
                 }
                 let gap = ui.spacing().item_spacing.x;
                 let mut reserve = 0.0;
@@ -1418,6 +1501,127 @@ fn header(
     cross_clicked
 }
 
+/// Что рисует заголовок.
+#[derive(Clone, Copy)]
+struct HeaderParts<'p> {
+    title: Option<&'p str>,
+    icon: Option<ModalIcon>,
+    title_icon: Option<&'p (String, FontId)>,
+    /// Показать крестик с этим id.
+    close_id: Option<Id>,
+    busy: bool,
+}
+
+/// Компактный заголовок «как у окна» ([`ModalHeader::Window`]): геометрия,
+/// шрифт и крестик из `egui_mods_core::chrome` — те же, что рисует
+/// `egui-window`. Возвращает `true`, если крестик нажат.
+fn window_header_bar(ui: &mut Ui, theme: &ModalTheme, parts: &HeaderParts<'_>) -> bool {
+    let HeaderParts {
+        title,
+        icon,
+        title_icon,
+        close_id,
+        busy,
+    } = *parts;
+    // Полоса вплотную к телу: без межстрочного зазора после неё.
+    let spacing_y = ui.spacing().item_spacing.y;
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let (bar, _) =
+        ui.allocate_exact_size(vec2(ui.available_width(), chrome::TITLE_H), Sense::hover());
+    ui.spacing_mut().item_spacing.y = spacing_y;
+
+    // Рамка карточки лежит поверх края полосы: внутренний радиус на 1 меньше.
+    let radius = theme.window_corner_radius.min(chrome::MAX_CORNER_RADIUS);
+    chrome::paint_title_bar(
+        ui.painter(),
+        bar,
+        radius.saturating_sub(1),
+        theme.title_bg,
+        Some(theme.separator),
+    );
+
+    let enabled = !busy;
+    let mut cross_clicked = false;
+    let mut right = bar.right() - chrome::TITLE_PAD_X;
+    let cross_rect = chrome::close_rect(bar);
+    if let Some(id) = close_id {
+        let sense = if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        };
+        let resp = ui
+            .interact(cross_rect, id, sense)
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if resp.has_focus() {
+            chrome::focus_ring(ui.painter(), cross_rect, theme.focus_ring.color);
+        }
+        let color = if enabled {
+            theme.close
+        } else {
+            theme.close.gamma_multiply(0.5)
+        };
+        chrome::close_btn(
+            ui.painter(),
+            cross_rect.center(),
+            enabled && resp.hovered(),
+            color,
+        );
+        cross_clicked = resp.clicked();
+        right = cross_rect.left() - chrome::BTN_GAP;
+    }
+    if busy {
+        let d = 14.0;
+        let spinner =
+            egui::Rect::from_center_size(pos2(right - d * 0.5, bar.center().y), Vec2::splat(d));
+        egui::Spinner::new().size(d).paint_at(ui, spinner);
+        right = spinner.left() - chrome::BTN_GAP;
+    }
+
+    let painter = ui.painter().with_clip_rect(egui::Rect::from_min_max(
+        bar.min,
+        pos2(right.max(bar.left()), bar.bottom()),
+    ));
+    let cy = bar.center().y;
+    let mut x = chrome::text_left(bar);
+    if let Some(i) = icon {
+        let d = 16.0;
+        let (bg, fg) = theme.icon_colors(i);
+        painter.circle_filled(pos2(x + d * 0.5, cy), d * 0.5, bg);
+        painter.text(
+            pos2(x + d * 0.5, cy),
+            Align2::CENTER_CENTER,
+            icon_glyph(i),
+            FontId::proportional(11.0),
+            fg,
+        );
+        x += d + chrome::ICON_GAP;
+    }
+    if let Some((glyph, font)) = title_icon {
+        let g = painter.layout_no_wrap(glyph.clone(), font.clone(), theme.title_color);
+        let y = cy - egui_mods_core::text::ink_center_y(&g);
+        let w = g.rect.width();
+        painter.galley(pos2(x, y), g, theme.title_color);
+        x += w + chrome::ICON_GAP;
+    }
+    if let Some(t) = title {
+        let w = right - x;
+        if w > 0.0 {
+            let font = FontId::new(chrome::TITLE_FONT_SIZE, theme.title_font.family.clone());
+            let mut job = egui_mods_core::text::elided_job(
+                t,
+                egui::TextFormat::simple(font, theme.title_color),
+                w,
+            );
+            job.break_on_newline = true;
+            let g = painter.layout_job(job);
+            let y = cy - egui_mods_core::text::line_center_y(&g);
+            painter.galley(pos2(x, y), g, theme.title_color);
+        }
+    }
+    cross_clicked
+}
+
 /// Крестик закрытия: две диагонали без подложки, +20 % яркости на hover
 /// и при клавиатурном фокусе.
 fn close_cross(ui: &mut Ui, theme: &ModalTheme, id: Id, enabled: bool) -> Response {
@@ -1437,27 +1641,33 @@ fn close_cross(ui: &mut Ui, theme: &ModalTheme, id: Id, enabled: bool) -> Respon
     } else {
         theme.close
     };
+    if resp.has_focus() {
+        chrome::focus_ring(ui.painter(), rect, theme.focus_ring.color);
+    }
     let c = rect.center();
     let h = CLOSE_GLYPH * 0.5;
     egui_mods_core::paint::cross(ui.painter(), c, h, Stroke::new(1.4, color));
     resp
 }
 
-fn draw_icon(ui: &mut Ui, theme: &ModalTheme, icon: ModalIcon) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(ICON_D), Sense::hover());
-    let (bg, fg) = theme.icon_colors(icon);
-    ui.painter().circle_filled(rect.center(), ICON_D * 0.5, bg);
-    let glyph = match icon {
+fn icon_glyph(icon: ModalIcon) -> &'static str {
+    match icon {
         ModalIcon::Info => "i",
         ModalIcon::Question => "?",
         ModalIcon::Success => "✓",
         ModalIcon::Warning => "!",
         ModalIcon::Error => "×",
-    };
+    }
+}
+
+fn draw_icon(ui: &mut Ui, theme: &ModalTheme, icon: ModalIcon) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(ICON_D), Sense::hover());
+    let (bg, fg) = theme.icon_colors(icon);
+    ui.painter().circle_filled(rect.center(), ICON_D * 0.5, bg);
     ui.painter().text(
         rect.center(),
         Align2::CENTER_CENTER,
-        glyph,
+        icon_glyph(icon),
         egui::FontId::proportional(15.0),
         fg,
     );

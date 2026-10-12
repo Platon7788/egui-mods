@@ -2,6 +2,14 @@
 
 ## Не выпущено
 
+### Мост `modal` (заявки E-NxT №6, №8, 2026-10-12)
+
+- `widgets::modal_theme`: `title_bg` из `well` — оконный заголовок модалки
+  (`Modal::window_header(true)`) совпадает с `window_theme` по токенам
+  (`well`/`hair`/`ink`/`danger`); умолчание `header` остаётся `Card`.
+  `focus_ring` — `Stroke::new(1.0, accent)`. Тест
+  `t05_modal_window_header_uses_window_theme_tokens`.
+
 ### Радиус окна (`egui-window`, 2026-10-12)
 
 - `widgets::window_theme` радиус окна не задаёт: `WindowTheme::corner_radius`

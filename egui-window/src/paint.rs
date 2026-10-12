@@ -3,7 +3,7 @@
 use egui::epaint::PathShape;
 use egui::{Color32, CornerRadius, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
 
-use crate::{BTN_HOVER_SCALE, CLOSE_BASE, COLLAPSE_BASE, MAXIMIZE_BASE};
+use crate::{BTN_HOVER_SCALE, COLLAPSE_BASE, MAXIMIZE_BASE};
 
 /// Мягкая тень окна — один размытый прямоугольник epaint (`blur_width`),
 /// а не стопка полупрозрачных слоёв.
@@ -18,10 +18,7 @@ fn glyph_size(base: f32, hover: bool) -> f32 {
 /// Единый стиль крестика во всём workspace: без квадратной заливки,
 /// на hover — визуальный масштаб `BTN_HOVER_SCALE`.
 pub(crate) fn close_btn(painter: &Painter, center: Pos2, hover: bool, color: Color32) {
-    let size = glyph_size(CLOSE_BASE, hover);
-    let r = size * 0.5;
-    let stroke = Stroke::new((size * 0.22).clamp(1.3, 2.0), color);
-    egui_mods_core::paint::cross(painter, center, r, stroke);
+    egui_mods_core::chrome::close_btn(painter, center, hover, color);
 }
 
 /// Стрелка сворачивания (▾ раскрыто / ▸ свёрнуто), без квадратной заливки.
@@ -84,12 +81,7 @@ pub(crate) fn maximize_btn(
 
 /// Рамка клавиатурного фокуса кнопки заголовка.
 pub(crate) fn focus_ring(painter: &Painter, btn: Rect, color: Color32) {
-    painter.rect_stroke(
-        btn.shrink(1.0),
-        3.0,
-        Stroke::new(1.0, color),
-        StrokeKind::Inside,
-    );
+    egui_mods_core::chrome::focus_ring(painter, btn, color);
 }
 
 /// После единственного layout ограничить новые фигуры content по фактическому

@@ -399,6 +399,10 @@ pub fn modal_theme(p: &ThemePalette) -> egui_modal::ModalTheme {
     t.card_fill = p.ground.to_color32();
     t.card_stroke = egui::Stroke::new(1.0, p.hair.to_color32());
     t.separator = p.hair.to_color32();
+    // Оконный заголовок (`Modal::window_header`) — из тех же токенов, что
+    // `window_theme`: подложка `well`, линия `hair`, текст `ink`, крестик
+    // `danger`; радиус карточки — `egui_window::CORNER_RADIUS` (по умолчанию).
+    t.title_bg = p.well.to_color32();
     t.title_color = p.ink.to_color32();
     t.close = p.danger.to_color32();
     t.default_fill = p.surface.to_color32();
@@ -409,7 +413,7 @@ pub fn modal_theme(p: &ThemePalette) -> egui_modal::ModalTheme {
     t.success = p.ok.to_color32();
     t.info = p.accent.to_color32();
     t.question = p.muted.to_color32();
-    t.focus_ring = egui::Stroke::new(1.5, p.selection_ink.to_color32());
+    t.focus_ring = egui::Stroke::new(1.0, p.accent.to_color32());
     t.backdrop = if p.is_dark {
         egui::Color32::from_black_alpha(140)
     } else {

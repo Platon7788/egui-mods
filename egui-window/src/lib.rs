@@ -84,7 +84,7 @@ use egui::{
     Context, CornerRadius, FontId, Id, Key, LayerId, Margin, Modifiers, Order, PointerButton, Pos2,
     Rect, Response, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType,
 };
-use egui_mods_core::text;
+use egui_mods_core::{chrome, text};
 
 use geom::{clamp_size, fit_to_viewport, max_visible, sanitize_limits, sanitize_size};
 use state::Geom;
@@ -92,31 +92,30 @@ use theme::Palette;
 
 // ─── Константы визуального языка ─────────────────────────────────────
 
-pub(crate) const TITLE_H: f32 = 26.0;
-const TITLE_PAD_X: f32 = 10.0;
+pub(crate) const TITLE_H: f32 = chrome::TITLE_H;
+const TITLE_PAD_X: f32 = chrome::TITLE_PAD_X;
 /// Радиус скругления окна по умолчанию (логические points) — значение
 /// [`WindowTheme::corner_radius`] в [`WindowTheme::DEFAULT`]. Потребитель,
 /// скругляющий внутренние полосы по рамке окна, берёт радиус из темы
 /// (`theme.corner_radius`), а эту константу — как значение по умолчанию.
-pub const CORNER_RADIUS: u8 = 6;
+pub const CORNER_RADIUS: u8 = chrome::CORNER_RADIUS;
 /// Потолок радиуса: половина высоты заголовка.
-pub(crate) const MAX_CORNER_RADIUS: u8 = (TITLE_H / 2.0) as u8;
+pub(crate) const MAX_CORNER_RADIUS: u8 = chrome::MAX_CORNER_RADIUS;
 /// Зазор между иконкой и заголовком.
-const ICON_GAP: f32 = 8.0;
+const ICON_GAP: f32 = chrome::ICON_GAP;
 
 /// Click-таргет кнопки заголовка. Визуальный глиф (крест / стрелка) внутри
 /// меньше — рисуется по base_size + hover-скейлу.
-const BTN_HIT: f32 = 18.0;
-const BTN_GAP: f32 = 6.0;
+const BTN_HIT: f32 = chrome::BTN_HIT;
+const BTN_GAP: f32 = chrome::BTN_GAP;
 pub(crate) const RESIZE_HANDLE: f32 = 8.0;
 
 /// Базовые визуальные размеры глифов кнопок (px); на hover — умножаем на
 /// [`BTN_HOVER_SCALE`]. Крестик 6.8 px совпадает по «весу» с закрытием
 /// таба в `egui-tabs` — единый визуальный язык.
-pub(crate) const CLOSE_BASE: f32 = 6.8;
 pub(crate) const COLLAPSE_BASE: f32 = 7.0;
 pub(crate) const MAXIMIZE_BASE: f32 = 8.0;
-pub(crate) const BTN_HOVER_SCALE: f32 = 1.22;
+pub(crate) const BTN_HOVER_SCALE: f32 = chrome::BTN_HOVER_SCALE;
 
 /// Минимальный отступ окна от края области при клампе.
 pub(crate) const VIEWPORT_MARGIN: f32 = 4.0;

@@ -58,3 +58,18 @@ pub(crate) fn layout(rect: Rect, close: bool, maximize: bool, collapse: bool) ->
     out.text_right = right;
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Крестик окна лежит там, где его считает общий `chrome` — по этой
+    /// геометрии рисует и `ModalHeader::Window` в egui-modal.
+    #[test]
+    fn close_rect_matches_shared_chrome() {
+        let title = Rect::from_min_size(Pos2::new(40.0, 30.0), Vec2::new(300.0, crate::TITLE_H));
+        let b = layout(title, true, true, true);
+        assert_eq!(b.close, Some(egui_mods_core::chrome::close_rect(title)));
+        assert_eq!(b.text_left, egui_mods_core::chrome::text_left(title));
+    }
+}

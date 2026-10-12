@@ -1,9 +1,27 @@
 //! Цвета и метрики модалки — [`ModalTheme`].
 
 use egui::{Color32, CornerRadius, FontId, Shadow, Stroke, Visuals};
-use egui_mods_core::color::{AA_TEXT, DARK_INK, LIGHT_INK, best_ink, contrast_ratio, readable_on};
+use egui_mods_core::chrome;
+use egui_mods_core::color::{
+    AA_TEXT, DARK_INK, LIGHT_INK, best_ink, blend_opaque, contrast_ratio, readable_on,
+};
 
 use crate::{ButtonKind, ModalIcon};
+
+/// Вид заголовка карточки.
+#[non_exhaustive]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum ModalHeader {
+    /// Карточка: поля 16/14/10, шрифт [`ModalTheme::title_font`], иконка
+    /// [`crate::ModalIcon`], линия под заголовком. Вид «как было».
+    #[default]
+    Card,
+    /// Компактная полоса «как у `egui-window`»: высота и поля из
+    /// `egui_mods_core::chrome` (26 points), заливка [`ModalTheme::title_bg`],
+    /// линия [`ModalTheme::separator`], шрифт 13.5, крестик того же вида, что у
+    /// окна. Скругление карточки — [`ModalTheme::window_corner_radius`].
+    Window,
+}
 
 /// Тема модалки: всё, чем карточка красится.
 ///
@@ -29,6 +47,16 @@ pub struct ModalTheme {
     pub corner_radius: CornerRadius,
     /// Линия под заголовком.
     pub separator: Color32,
+    /// Вид заголовка по умолчанию; переопределяется
+    /// [`crate::Modal::window_header`].
+    pub header: ModalHeader,
+    /// Заливка полосы заголовка при [`ModalHeader::Window`] — как
+    /// `WindowTheme::title_bg` у `egui-window`.
+    pub title_bg: Color32,
+    /// Радиус скругления карточки при [`ModalHeader::Window`] (points) — как
+    /// `WindowTheme::corner_radius`; рисуется не больше половины высоты
+    /// заголовка (13).
+    pub window_corner_radius: u8,
     /// Цвет заголовка.
     pub title_color: Color32,
     /// Шрифт заголовка.
@@ -57,7 +85,8 @@ pub struct ModalTheme {
     pub question: Color32,
     /// Крестик закрытия.
     pub close: Color32,
-    /// Кольцо клавиатурного фокуса вокруг кнопки.
+    /// Кольцо клавиатурного фокуса: всегда 1 px внутри формы виджета
+    /// (рисуется ширина 1, берётся цвет).
     pub focus_ring: Stroke,
     /// Длительность появления/исчезновения, секунды (`0` — без анимации).
     /// Отрицательное значение → `0`; NaN/±∞ → стандартные `0.12` секунды.
@@ -88,6 +117,12 @@ impl ModalTheme {
             card_stroke: Stroke::new(1.0, hair),
             corner_radius: CornerRadius::same(10),
             separator: hair,
+            header: ModalHeader::Card,
+            title_bg: blend_opaque(
+                blend_opaque(v.window_fill, Color32::from_white_alpha(14)),
+                Color32::from_white_alpha(24),
+            ),
+            window_corner_radius: chrome::CORNER_RADIUS,
             title_color: v.strong_text_color(),
             title_font: FontId::proportional(15.0),
             button_font: FontId::proportional(12.5),
@@ -101,7 +136,7 @@ impl ModalTheme {
             success: Color32::from_rgb(60, 175, 100),
             question: Color32::from_rgb(90, 100, 120),
             close: CLOSE_RED,
-            focus_ring: Stroke::new(1.5, v.selection.stroke.color),
+            focus_ring: Stroke::new(1.0, Color32::from_rgb(r, g, b)),
             fade_time: 0.12,
         }
     }

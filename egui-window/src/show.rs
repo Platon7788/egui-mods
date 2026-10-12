@@ -319,24 +319,13 @@ impl<'a> WindowPanel<'a> {
 
                 // ── Title bar ───────────────────────────────────
                 let title_rect = Rect::from_min_size(rect.min, Vec2::new(rect.width(), TITLE_H));
-                let title_corners = if draw.collapsed {
-                    CornerRadius::same(pal.corner_radius)
-                } else {
-                    CornerRadius {
-                        nw: pal.corner_radius,
-                        ne: pal.corner_radius,
-                        sw: 0,
-                        se: 0,
-                    }
-                };
-                painter.rect_filled(title_rect, title_corners, pal.title_bg);
-                if !draw.collapsed {
-                    painter.hline(
-                        title_rect.x_range(),
-                        title_rect.bottom() - 0.5,
-                        Stroke::new(1.0, pal.title_separator),
-                    );
-                }
+                egui_mods_core::chrome::paint_title_bar(
+                    &painter,
+                    title_rect,
+                    pal.corner_radius,
+                    pal.title_bg,
+                    (!draw.collapsed).then_some(pal.title_separator),
+                );
 
                 // Полоса заголовка кликается всегда (контекстное меню через
                 // `WindowResponse::title`), тянется — если можно. Не

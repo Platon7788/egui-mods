@@ -53,6 +53,15 @@ match out.action {
   scrolls (`ScrollArea`); the title and footer stay visible. NaN/∞/negative
   values are neutralized. Width is limited by the screen.
 - **A long title** wraps to the card width.
+- **Window-style header** `.window_header(true)` (or `ModalTheme::header =
+  ModalHeader::Window`): a compact 26 pt bar identical to the `egui-window`
+  title bar (fill `ModalTheme::title_bg`, separator, 13.5 pt font, the same ✕),
+  built from the shared `egui_mods_core::chrome` metrics. `.title_icon(glyph,
+  FontId)` puts an icon-font glyph before the title in either header style.
+  The default (`ModalHeader::Card`) is unchanged.
+- **Scrollbar** of a scrolling body never overlaps content: the right padding
+  lives inside the `ScrollArea` and is at least the bar footprint when the body
+  scrolls; a body that does not scroll keeps the 16 pt padding.
 - **Keys**:
   - Enter presses `.primary()` if focus is not on a widget of the card (a
     focused button handles Enter/Space itself: Tab to "Cancel" + Enter
@@ -132,7 +141,7 @@ pointer and AccessKit clicks, while preserving remembered logical focus.
   `.max_height`, `.open(&mut bool)`, `.close_on_backdrop`,
   `.close_on_escape`, `.enter_when_typing`, `.esc_when_typing`,
   `.enter_confirms_danger`, `.close_button`, `.busy`, `.fade`,
-  `.initial_focus`, `.theme`, `.show(ctx, |ui, m| …) -> ModalOutcome<R>`.
+  `.initial_focus`, `.window_header`, `.title_icon`, `.theme`, `.show(ctx, |ui, m| …) -> ModalOutcome<R>`.
 - `Modal::close(ctx, id_salt)`, `is_blocking(ctx)`.
 - `Modal::decision(id_salt)`, `.decision_preset()`; for app tests
   `Modal::close_button_id(id_salt)`, `Modal::close_button_rect(ctx, id_salt)`,
@@ -142,7 +151,7 @@ pointer and AccessKit clicks, while preserving remembered logical focus.
 - `ModalTheme::from_visuals`, `ModalTheme::button_colors`
   (→ `ButtonColors`), `ModalTheme::icon_colors`; `CLOSE_RED` — the default
   close-cross color.
-- Types: `ModalOutcome`, `ModalAction`, `DismissReason`, `ModalIcon`,
+- Types: `ModalHeader` (`Card`, `Window`), `ModalOutcome`, `ModalAction`, `DismissReason`, `ModalIcon`,
   `ButtonKind`, `InitialFocus`, `ButtonHandle` (`.enabled`, `.primary`,
   `.cancel`, `.plain`), `ModalMediator`, `FooterSide`.
 
