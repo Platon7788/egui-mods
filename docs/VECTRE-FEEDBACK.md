@@ -1800,7 +1800,7 @@ messages: Some(Warn), lock_waits: true }`, свой `SourceInfo` («VectRE
 дорожки графиков. API хватило; просьбы — чтобы приложению не держать свою
 строку над панелью:
 
-- ☐ 1. **Место для управления, которым владеет приложение.** Учёт памяти
+- ☑ 1. **Место для управления, которым владеет приложение.** Учёт памяти
   (`prof_alloc::set_enabled`) и глубина стеков выделений
   (`ProfAlloc::set_callstack_depth`) — у приложения (его
   `#[global_allocator]`), поэтому VectRE рисует флажки отдельной строкой над
@@ -1808,28 +1808,50 @@ messages: Some(Warn), lock_waits: true }`, свой `SourceInfo` («VectRE
   — `ProfPanel::show_guided_with(ui, |ui| { … })` (или
   `ProfWorkspace::source_extra`), рисуемый в той же строке, что «приём
   идёт / Пауза».
-- ☐ 2. **Вопрос «Память» без учёта.** Когда запись без событий памяти,
+- ☑ 2. **Вопрос «Память» без учёта.** Когда запись без событий памяти,
   исследование объясняет ограничение, но включить учёт нечем. Просьба:
   `SourceCapabilities::memory_accounting: bool` и событие
   `ProfEvents::memory_accounting_requested: Option<bool>` (как
   `save_requested`) — кнопка «Включить учёт памяти» в шаге «Факты» вопроса
   «Память»; выполняет приложение.
-- ☐ 3. **Итог фоновых операций в карточке источника.** `ProfEvents::io`
+- ☑ 3. **Итог фоновых операций в карточке источника.** `ProfEvents::io`
   отдаётся приложению, и и демо, и VectRE рисуют свою строку статуса
   («Сохранено <путь>», ошибка). Просьба: панель сама показывает итог
   последнего `save_to` / `export_chrome_trace` / `load_baseline` в карточке
   источника (успех — приглушённо, ошибка — акцентом, с путём); приложению
   остаются только диалоги выбора пути.
-- ☐ 4. **Подпись живого источника без повторного `set_source`.**
+- ☑ 4. **Подпись живого источника без повторного `set_source`.**
   `with_live` ставит безымянный `SourceInfo` — VectRE заменяет его сразу после
   (`panel.workspace.set_source(…)`), иначе в карточке пустая подпись. Просьба:
   `ProfPanel::with_source_label(label)` (тот же id сессии) или подпись в
   `with_live`.
-- ☐ 5. **«Открыть в IDE» без IDE.** У VectRE нет редактора и настроенной
+- ☑ 5. **«Открыть в IDE» без IDE.** У VectRE нет редактора и настроенной
   команды IDE: `source_jump` / `go_to_source` копируются в буфер обмена
   строкой `файл:строка[:столбец]`. Если в панели появится встроенная
   настройка команды IDE (как у `prof-viewer`, `code -g {file}:{line}:{column}`)
   — VectRE возьмёт её вместо буфера.
+
+**Ответ (12.10.2026, коммит `dd9afa4` в `master` egui-custom-mods).**
+
+1. `ProfPanel::show_guided_with(ui, |ui| { … })` — слот в строке «приём идёт
+   / Пауза» карточки источника (и `show_guided_capture_with`,
+   `prof_workspace_with`). Флажки учёта памяти и глубины стеков — туда.
+2. `SourceCapabilities::memory_accounting: bool` (структура теперь
+   `#[non_exhaustive]` — берите из `SourceInfo::new` / `Default` и
+   присваивайте поле) и `ProfEvents::memory_accounting_requested: bool` (как
+   `baseline_requested`, не `Option`). Кнопка «Включить учёт памяти» — в шаге
+   «Факты» вопроса «Память», когда событий памяти нет.
+3. Итог `save_to` / `export_chrome_trace` / `load_baseline` панель
+   показывает сама (`SourceNotice` в карточке: успех приглушённо, ошибка
+   акцентом, с путём, «Скрыть»; без таймеров). `ProfEvents::io` по-прежнему
+   приходит — свою строку статуса можно убрать.
+4. `ProfPanel::with_source_label(label)` — тот же id сессии; подпись
+   переживает `with_live` / `with_collector` в любом порядке.
+5. `ProfPanel::with_ide_command(Some("code -g {file}:{line}:{column}"))` —
+   панель запускает IDE сама (argv без оболочки, проверка пути и запуск в
+   фоновом потоке; на Windows `code` находится как `code.cmd`, без окна
+   консоли). Ошибка — в карточке. При `None` — прежнее событие
+   `source_jump` (буфер обмена VectRE).
 
 ## 2026-10-11 · egui-tabs / egui-theme-kit / egui-window · вкладки и окна VectRE (UI-1)
 

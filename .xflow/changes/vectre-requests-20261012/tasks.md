@@ -48,11 +48,11 @@
 - [ ] 8.1 Умолчание/док `close_on_backdrop`; `close_button_rect`
 
 ## 9. egui-prof (PROF-1 №1–5)
-- [ ] 9.1 Слот приложения в карточке источника
-- [ ] 9.2 Запрос учёта памяти (`memory_accounting`)
-- [ ] 9.3 Итог IO в карточке источника
-- [ ] 9.4 `with_source_label`
-- [ ] 9.5 Команда IDE в панели
+- [x] 9.1 Слот приложения в карточке источника
+- [x] 9.2 Запрос учёта памяти (`memory_accounting`)
+- [x] 9.3 Итог IO в карточке источника
+- [x] 9.4 `with_source_label`
+- [x] 9.5 Команда IDE в панели
 
 ## 10. prof-core / prof-alloc / prof-stack (RV-F4, useful-lib)
 - [ ] 10.1 Воспроизвести потерю зон при учёте памяти (`flush`+`read`)
