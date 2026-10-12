@@ -125,6 +125,10 @@ pub(crate) enum State {
     Quoted {
         quote: u8,
     },
+    /// TOML: тело многострочной строки `"""` / `'''` (literal — `quote == '\''`).
+    Triple {
+        quote: u8,
+    },
     /// SQL: тело dollar-quoted строки до закрывающего delimiter с тем же tag.
     Dollar {
         tag: Tag,

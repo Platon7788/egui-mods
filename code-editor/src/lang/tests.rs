@@ -289,6 +289,8 @@ fn states() -> Vec<State> {
         },
         State::Quoted { quote: b'\'' },
         State::Quoted { quote: b'"' },
+        State::Triple { quote: b'"' },
+        State::Triple { quote: b'\'' },
         State::Dollar {
             tag: Tag::new(b"body").unwrap(),
         },

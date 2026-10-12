@@ -166,12 +166,12 @@ fn toml_large_dotted_paths_share_lookahead_but_keep_key_classification() {
         let (tokens, state) = tokenize_line(&line, &Language::Toml, State::Code);
         assert_eq!(state, State::Code);
         valid_ranges(&line, &tokens);
-        let kind = if tail.starts_with(" =") {
-            TokenKind::Attribute
-        } else {
-            TokenKind::Identifier
-        };
-        assert_eq!(tokens.iter().filter(|t| t.kind == kind).count(), 100_001);
+        // Сегменты без `=` — обычные слова: токенов-ключей нет.
+        let keys = tokens
+            .iter()
+            .filter(|t| t.kind == TokenKind::Attribute)
+            .count();
+        assert_eq!(keys, if tail.starts_with(" =") { 100_001 } else { 0 });
     }
     let line = r#"a."b".c = "value""#;
     let (tokens, _) = tokenize_line(line, &Language::Toml, State::Code);
