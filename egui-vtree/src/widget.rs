@@ -960,6 +960,15 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
                         row.expanded,
                         color,
                     );
+                    if tri_resp.has_focus() {
+                        // Клавиатурный фокус: 1 px акцент строго по форме.
+                        body_painter.with_clip_rect(cell_rect).rect_stroke(
+                            tri_rect,
+                            egui::CornerRadius::same(2),
+                            egui::Stroke::new(1.0, theme.accent),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
                     if actions && tri_resp.clicked() {
                         toggled = Some(row.node);
                     }

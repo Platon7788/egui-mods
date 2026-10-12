@@ -662,6 +662,9 @@ pub struct TableTheme {
     pub meter_unfilled_text: Color32,
     pub meter_unknown: Color32,
     pub meter_invalid: Color32,
+    /// Цвет галочки чекбокса на акцентной заливке. `None` — автоконтраст
+    /// (`contrast_ink`); на светлых акцентах (SlateRider) задайте явно.
+    pub check_mark: Option<Color32>,
     pub font_mono: FontId,
     pub font_ui: FontId,
 }
@@ -692,6 +695,7 @@ impl Default for TableTheme {
             meter_unfilled_text: Color32::WHITE,
             meter_unknown: Color32::from_gray(170),
             meter_invalid: Color32::from_rgb(235, 90, 90),
+            check_mark: None,
             font_mono: FontId::monospace(12.0),
             font_ui: FontId::proportional(13.0),
         }

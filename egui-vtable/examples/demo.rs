@@ -261,6 +261,7 @@ impl ColumnDefExt for ColumnDef {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        shot_tick(ui.ctx());
         // Неподвижное демо не требует кадров; FPS имеет смысл только в benchmark.
         if self.benchmark {
             ui.ctx().request_repaint();
@@ -489,4 +490,83 @@ fn load_first(candidates: &[(&str, &str)]) -> Option<(String, Vec<u8>)> {
         }
     }
     None
+}
+
+// ─── Скриншот: VTABLE_DEMO_SHOT=<png> ──────────────────────────────────
+
+fn shot_tick(ctx: &egui::Context) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static FRAME: AtomicU32 = AtomicU32::new(0);
+    let Ok(path) = std::env::var("VTABLE_DEMO_SHOT") else {
+        return;
+    };
+    let frame = FRAME.fetch_add(1, Ordering::Relaxed);
+    ctx.request_repaint();
+    if frame == 30 {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
+    }
+    let image = ctx.input(|i| {
+        i.events.iter().find_map(|e| match e {
+            egui::Event::Screenshot { image, .. } => Some(image.clone()),
+            _ => None,
+        })
+    });
+    if let Some(img) = image {
+        let png = encode_png(img.width(), img.height(), img.as_raw());
+        match std::fs::write(&path, png) {
+            Ok(()) => eprintln!("screenshot saved: {path}"),
+            Err(e) => eprintln!("screenshot failed: {e}"),
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+}
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut crc = !0_u32;
+    for &b in data {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    !crc
+}
+
+fn encode_png(w: usize, h: usize, rgba: &[u8]) -> Vec<u8> {
+    let mut raw = Vec::with_capacity(h * (w * 4 + 1));
+    for y in 0..h {
+        raw.push(0);
+        raw.extend_from_slice(&rgba[y * w * 4..(y + 1) * w * 4]);
+    }
+    let mut z = vec![0x78, 0x01];
+    let (mut a, mut b) = (1_u32, 0_u32);
+    for &x in &raw {
+        a = (a + u32::from(x)) % 65521;
+        b = (b + a) % 65521;
+    }
+    let chunks: Vec<&[u8]> = raw.chunks(65535).collect();
+    for (i, c) in chunks.iter().enumerate() {
+        z.push(u8::from(i + 1 == chunks.len()));
+        z.extend_from_slice(&(c.len() as u16).to_le_bytes());
+        z.extend_from_slice(&(!(c.len() as u16)).to_le_bytes());
+        z.extend_from_slice(c);
+    }
+    z.extend_from_slice(&((b << 16) | a).to_be_bytes());
+    let mut out = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    let mut ihdr = Vec::new();
+    ihdr.extend_from_slice(&(w as u32).to_be_bytes());
+    ihdr.extend_from_slice(&(h as u32).to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+    for (kind, data) in [(b"IHDR", ihdr.as_slice()), (b"IDAT", &z), (b"IEND", &[])] {
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        let mut body = kind.to_vec();
+        body.extend_from_slice(data);
+        out.extend_from_slice(&body);
+        out.extend_from_slice(&crc32(&body).to_be_bytes());
+    }
+    out
 }

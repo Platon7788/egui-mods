@@ -269,7 +269,10 @@ pub fn draw_checkbox(
         let p1 = Pos2::new(c.x - s * 0.28, c.y);
         let p2 = Pos2::new(c.x - s * 0.05, c.y + s * 0.22);
         let p3 = Pos2::new(c.x + s * 0.28, c.y - s * 0.22);
-        let stroke = Stroke::new(2.0, contrast_ink(fill_color));
+        let stroke = Stroke::new(
+            2.0,
+            theme.check_mark.unwrap_or_else(|| contrast_ink(fill_color)),
+        );
         painter.line_segment([p1, p2], stroke);
         painter.line_segment([p2, p3], stroke);
     }
@@ -322,7 +325,7 @@ pub fn draw_badge(
         return false;
     }
     let h = badge_height(row_h);
-    let mut text_g = painter.layout_no_wrap(label.to_owned(), normalized_font(font), fg);
+    let (font, mut text_g) = pill_galley(painter, label, font, h);
     let want_w = text_g.rect.width() + BADGE_PAD_X * 2.0;
     let w = want_w.min(cell_w);
     // Метка шире внутренней области pill'а — обрезаем с «…» (как `Text`),
@@ -330,13 +333,8 @@ pub fn draw_badge(
     // не перекладывается: раскладка та же, что и раньше.
     let mut elided = false;
     if want_w > cell_w {
-        (text_g, elided) = truncated_galley(
-            painter,
-            label,
-            font.clone(),
-            fg,
-            inner_label_width(w, BADGE_PAD_X),
-        );
+        (text_g, elided) =
+            truncated_galley(painter, label, font, fg, inner_label_width(w, BADGE_PAD_X));
     }
     let text_w = text_g.rect.width();
     let bx0 = match align {
@@ -373,6 +371,27 @@ pub fn draw_badge(
     elided
 }
 
+/// Шрифт подписи в пилюле высотой `h` и раскладка подписи им.
+///
+/// Подпись на шаг (1 pt) мельче шрифта ячейки; если чернила галлеи всё же не
+/// помещаются в `h` с зазором 1 px сверху и снизу — шрифт уменьшается
+/// пропорционально (шаг 0.5 pt, не мельче 5 pt). Раскладка идёт с
+/// `PLACEHOLDER`: измерение (`button_rect`) и отрисовка (`draw_button`)
+/// получают одну и ту же запись кэша, смена цвета раскладку не меняет.
+fn pill_galley(painter: &Painter, label: &str, font: &FontId, h: f32) -> (FontId, Arc<Galley>) {
+    let mut font = normalized_font(font);
+    font.size = (font.size - 1.0).max(5.0);
+    let mut g = painter.layout_no_wrap(label.to_owned(), font.clone(), Color32::PLACEHOLDER);
+    let ink = g.mesh_bounds;
+    let avail = (h - 2.0).max(1.0);
+    if ink.is_positive() && ink.height() > avail {
+        let size = ((font.size * avail / ink.height()) * 2.0).floor() / 2.0;
+        font.size = size.clamp(5.0, font.size);
+        g = painter.layout_no_wrap(label.to_owned(), font.clone(), Color32::PLACEHOLDER);
+    }
+    (font, g)
+}
+
 /// Ширина под подпись внутри формы шириной `shape_w` с отступом `pad` с
 /// каждой стороны. Допуск 0.25 px гасит ошибку округления `(w + 2·pad) − 2·pad`:
 /// без него подпись, ровно влезающая в «hug»-форму, получила бы лишнее «…».
@@ -390,14 +409,16 @@ pub fn truncated_galley(
     painter: &Painter,
     text: &str,
     font: FontId,
-    color: Color32,
+    _color: Color32,
     max_w: f32,
 ) -> (Arc<Galley>, bool) {
+    // Раскладка с `PLACEHOLDER`: кэш галлей не зависит от цвета, который
+    // подставляет `Painter::galley(pos, g, color)` при отрисовке.
     let job = egui_mods_core::text::elided_job(
         text,
         egui::text::TextFormat {
             font_id: normalized_font(&font),
-            color,
+            color: Color32::PLACEHOLDER,
             ..Default::default()
         },
         crate::layout::dimension(max_w, 0.0),
@@ -455,10 +476,7 @@ pub fn button_rect(
     align: Align,
     font: &FontId,
 ) -> Rect {
-    let text_w = painter
-        .layout_no_wrap(label.to_owned(), normalized_font(font), Color32::WHITE)
-        .rect
-        .width();
+    let text_w = pill_galley(painter, label, font, btn_h).1.rect.width();
     let cell_w = (x1 - x0).max(0.0);
     let btn_w = (text_w + BUTTON_PAD_X * 2.0).max(24.0).min(cell_w);
     let bx0 = match align {
@@ -469,8 +487,50 @@ pub fn button_rect(
     Rect::from_min_size(Pos2::new(bx0, cy - btn_h * 0.5), Vec2::new(btn_w, btn_h))
 }
 
-/// «Пилюля» кнопки: база чуть светлее фона, hover — акцент, нажатие —
-/// акцент темнее.
+/// Контур пилюли в покое: тон `fg_dim`, подмешанный к фону ровно настолько,
+/// чтобы контраст с фоном строки был не ниже 3:1 (нетекстовый элемент WCAG).
+#[doc(hidden)]
+#[must_use]
+pub fn idle_outline(theme: &TableTheme) -> Color32 {
+    let mut t = 0.25_f32;
+    loop {
+        let c = egui_mods_core::color::mix_toward(theme.bg, theme.fg_dim, t);
+        if t >= 1.0 || egui_mods_core::color::contrast_ratio(c, theme.bg) >= 3.0 {
+            return c;
+        }
+        t += 0.05;
+    }
+}
+
+/// Акцент как цвет текста на заливке `fill`: сам акцент, если контраст ≥ 4.5:1,
+/// иначе сдвиг к белому (на тёмной заливке) или чёрному (на светлой) до 4.5:1.
+#[doc(hidden)]
+#[must_use]
+pub fn readable_accent(accent: Color32, fill: Color32) -> Color32 {
+    use egui_mods_core::color::{contrast_ratio, mix_toward, relative_luminance};
+    if contrast_ratio(accent, fill) >= 4.5 {
+        return accent;
+    }
+    let toward = if relative_luminance(fill) < 0.5 {
+        Color32::WHITE
+    } else {
+        Color32::BLACK
+    };
+    let mut t = 0.0_f32;
+    while t < 1.0 {
+        t += 0.05;
+        let c = mix_toward(accent, toward, t);
+        if contrast_ratio(c, fill) >= 4.5 {
+            return c;
+        }
+    }
+    toward
+}
+
+/// «Пилюля» кнопки. Покой: база чуть светлее фона. Hover: база светлее,
+/// подпись и обводка (60 %) — акцентные. Нажатие: база темнее покоя, подпись
+/// акцентная. Клавиатурный фокус: обводка 1 px акцентом. Акцентной заливки
+/// нет, всё строго внутри пилюли.
 #[doc(hidden)]
 pub fn draw_button(
     painter: &Painter,
@@ -482,27 +542,43 @@ pub fn draw_button(
     text_color: Color32,
 ) -> bool {
     let painter = painter.with_clip_rect(painter.clip_rect().intersect(rect));
-    let font = normalized_font(&font);
-    let bg = if resp.is_pointer_button_down_on() {
-        blend(theme.accent, Color32::from_black_alpha(60))
-    } else if resp.hovered() {
-        theme.accent
+    let pressed = resp.is_pointer_button_down_on();
+    let hovered = resp.hovered();
+    let bg = if pressed {
+        blend(theme.bg, Color32::from_white_alpha(14))
+    } else if hovered {
+        blend(theme.bg, Color32::from_white_alpha(40))
     } else {
         blend(theme.bg, Color32::from_white_alpha(28))
+    };
+    let accent_text = readable_accent(theme.accent, bg);
+    let (stroke_color, text_color) = if resp.has_focus() {
+        (
+            theme.accent,
+            if pressed || hovered {
+                accent_text
+            } else {
+                text_color
+            },
+        )
+    } else if pressed || hovered {
+        (theme.accent.gamma_multiply(0.6), accent_text)
+    } else {
+        (idle_outline(theme), text_color)
     };
     painter.rect_filled(rect, CornerRadius::same(4), bg);
     painter.rect_stroke(
         rect,
         CornerRadius::same(4),
-        Stroke::new(1.0, blend(bg, Color32::from_black_alpha(40))),
+        Stroke::new(1.0, stroke_color),
         StrokeKind::Inside,
     );
     // Текст — вертикально по mesh_bounds, чтобы cap-only «Open» стоял
     // ровно по центру кнопки, а не над ним.
     // Подпись шире `rect − 2·pad` обрезается с «…» (как `Text`); влезающая
-    // рисуется прежней раскладкой (кэш-попадание после `button_rect`).
+    // рисуется той же раскладкой, что мерил `button_rect` (запись кэша общая).
     let inner_w = inner_label_width(rect.width(), BUTTON_PAD_X);
-    let mut g = painter.layout_no_wrap(label.to_owned(), font.clone(), text_color);
+    let (font, mut g) = pill_galley(&painter, label, &font, rect.height());
     let mut elided = false;
     if g.rect.width() > inner_w {
         (g, elided) = truncated_galley(&painter, label, font, text_color, inner_w);
@@ -657,7 +733,11 @@ pub fn draw_cell_with_tooltip(
             } else {
                 // Единичный глиф центрируется по mesh_bounds, а не по
                 // bounding box: иначе одиночный «τ» / «ƒ» уползает вверх.
-                let g = painter.layout_no_wrap(text.to_owned(), font.clone(), fg);
+                let mut g =
+                    painter.layout_no_wrap(text.to_owned(), font.clone(), Color32::PLACEHOLDER);
+                if g.rect.width() > (x1 - x0).max(4.0) {
+                    (g, _) = truncated_galley(painter, text, font.clone(), fg, (x1 - x0).max(4.0));
+                }
                 let gw = g.rect.width();
                 let gy_c = ink_center_y(&g);
                 let ax = match align {
@@ -695,6 +775,15 @@ pub fn draw_cell_with_tooltip(
                 )
             });
             draw_checkbox(painter, box_rect, checked, resp.hovered(), theme);
+            if resp.has_focus() {
+                // Клавиатурный фокус: 1 px акцент строго по форме бокса.
+                painter.rect_stroke(
+                    box_rect,
+                    CornerRadius::same(3),
+                    Stroke::new(1.0, theme.accent),
+                    StrokeKind::Inside,
+                );
+            }
             if resp.clicked() {
                 hit.clicked = true;
                 hit.toggled = true;
