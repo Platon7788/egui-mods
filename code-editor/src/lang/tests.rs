@@ -407,6 +407,7 @@ fn languages_with_block_comments_carry_unterminated_ones() {
         Language::Rhai,
         Language::Json,
         Language::Sql,
+        Language::Asm,
     ] {
         let (_, carry) = tokenize_line("x /* open", &lang, State::Code);
         assert_ne!(carry, State::Code, "{lang:?} lost an open block comment");
