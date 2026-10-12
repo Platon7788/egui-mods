@@ -158,6 +158,7 @@ Static helpers (all take the same `id_salt` as `WindowPanel::new`):
 | `WindowPanel::is_collapsed(ctx, id) -> Option<bool>` | `None` until the window has been shown |
 | `WindowPanel::state(ctx, id) -> Option<WindowState>` | snapshot for saving a layout |
 | `WindowPanel::set_state(ctx, id, WindowState)` | restore a layout (next frame) |
+| `WindowPanel::close_button_rect(ctx, id) -> Option<Rect>` | the × hit rect from the last drawn frame (what is painted and clicked; for app tests, like `Modal::close_button_rect`); `None` when the window was not drawn, is hidden, has no × (`closable(false)` / no `open`) or the header collapsed into the overflow menu |
 | `WindowPanel::bring_to_front(ctx, id)` | raise at the next show |
 | `WindowPanel::forget(ctx, id) -> Option<WindowState>` | return and remove the current viewport's window state when its owner permanently disposes of it |
 

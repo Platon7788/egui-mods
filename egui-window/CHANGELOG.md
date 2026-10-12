@@ -2,6 +2,17 @@
 
 ## Не выпущено
 
+### Заявки VectRE ADOPT-1 (2026-10-13)
+
+- `WindowPanel::close_button_rect(ctx, id_salt) -> Option<Rect>` — прямоугольник
+  крестика по итогам последнего кадра (как `Modal::close_button_rect`), тот же,
+  что рисуется и кликается (метрики — `egui_mods_core::chrome`). `None`: окно
+  не рисовалось, скрыто `open(false)`, нет крестика (`closable(false)` или нет
+  `open`) либо заголовок узок и кнопки свёрнуты в меню действий. Только
+  чтение; поведение окна не изменилось.
+- Тесты (`tests/close_button_rect.rs`): `rect_matches_painted_cross_and_click_closes`,
+  `rect_none_without_cross_and_unknown`, `rect_none_when_hidden`.
+
 ### Общие метрики заголовка (заявка E-NxT №6, 2026-10-12)
 
 - Метрики заголовка, крестик, подложка с линией и кольцо фокуса вынесены в

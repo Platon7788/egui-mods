@@ -486,6 +486,24 @@ impl<'a> WindowPanel<'a> {
         ctx.memory(|m| m.area_rect(layer.id))
     }
 
+    /// Прямоугольник крестика закрытия по итогам последнего кадра (как
+    /// `Modal::close_button_rect` в `egui-modal`): тот же, что рисуется и
+    /// кликается, — для тестов приложения. `None`, если окно в последнем
+    /// кадре не рисовалось (не показывалось, скрыто `open(false)`), без
+    /// крестика (`closable(false)` или нет `open`) либо заголовок слишком
+    /// узок и кнопки свёрнуты в меню действий.
+    #[must_use]
+    pub fn close_button_rect(
+        ctx: &Context,
+        id_salt: impl std::hash::Hash + std::fmt::Debug,
+    ) -> Option<Rect> {
+        let layer = layer_of(ctx, window_id(id_salt));
+        // Ответ крестика живёт ещё кадр после скрытия окна — проверяем слой.
+        ctx.memory(|m| m.areas().visible_last_frame(&layer))
+            .then(|| ctx.read_response(layer.id.with("close")).map(|r| r.rect))
+            .flatten()
+    }
+
     /// Навсегда забыть окно в текущем viewport, вернув прежний snapshot.
     /// Удаляет состояние окна, transient-тягу, bring-to-front и регистрацию.
     /// Обычное закрытие сохраняет раскладку; host-owned state содержимого
