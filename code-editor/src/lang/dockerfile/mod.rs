@@ -5,7 +5,7 @@
 //! (`<<EOF`) переносятся состоянием. Escape-символ `` ` `` из директивы
 //! `# escape=` не поддерживается.
 
-use super::scan::{
+use super::common::{
     Escape, NumberStyle, char_len_at, fold_ascii, is_ident_start, push,
     scan_ident, scan_number, scan_quoted, skip_blanks,
 };

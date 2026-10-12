@@ -1,7 +1,7 @@
 //! Шестнадцатеричный дамп: байты `AB`, одиночные ниббл, комментарии `//`.
 //! Межстрочного состояния нет.
 
-use super::scan::{char_len_at, push};
+use super::common::{char_len_at, push};
 use super::State;
 use crate::token::{Token, TokenKind};
 

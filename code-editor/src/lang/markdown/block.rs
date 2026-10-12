@@ -1,7 +1,7 @@
 //! Блочный уровень Markdown: заголовки, списки, цитаты, таблицы, заборы.
 
 use super::inline::{inline, inline_range};
-use crate::lang::scan::{push, skip_blanks};
+use crate::lang::common::{push, skip_blanks};
 use crate::lang::State;
 use crate::token::{Token, TokenKind};
 
@@ -32,7 +32,7 @@ pub(super) fn tokenize_fenced(line: &str, fence: u8, count: usize) -> (Vec<Token
 /// Продолжение многострочного HTML-комментария: позиция после `-->`, если он закрыт.
 pub(super) fn tokenize_html_comment(line: &str, out: &mut Vec<Token>) -> Option<usize> {
     let bytes = line.as_bytes();
-    let end = crate::lang::scan::find_end(bytes, 0, b"-->");
+    let end = crate::lang::common::find_end(bytes, 0, b"-->");
     push(out, TokenKind::Comment, 0, end.unwrap_or(bytes.len()));
     end
 }

@@ -1,7 +1,7 @@
 //! Лексическая подсветка Lua 5.4/5.5; не заменяет parser или проверку программы.
 //! Long brackets, short strings, escaped newline и `\z` сохраняют состояние.
 
-use super::scan::{
+use super::common::{
     NumberStyle, char_len_at, is_ident_start, push, scan_ident, scan_number,
 };
 use super::State;

@@ -1,7 +1,7 @@
 //! Rhai: ключевые слова, строки (в том числе с продолжением через `\`),
 //! шаблоны с интерполяцией `` `...${expr}...` `` и вложенные комментарии.
 
-use super::scan::{
+use super::common::{
     Escape, NumberStyle, char_len_at, ends_with_odd_backslashes, is_ident_start, push,
     scan_char_literal, scan_ident, scan_nested_comment, scan_number, scan_operator, scan_quoted,
     scan_range_operator,

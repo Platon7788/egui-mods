@@ -4,7 +4,7 @@
 //! строке после нечётного числа `\` в конце, если строка не кончилась
 //! комментарием.
 
-use super::scan::{
+use super::common::{
     NumberStyle, char_len_at, ends_with_odd_backslashes, is_ident_start, push, scan_ident,
     scan_number, skip_blanks,
 };
@@ -152,17 +152,14 @@ fn tokenize(line: &str, state: State) -> (Vec<Token>, State) {
     let len = bytes.len();
     let mut out = Vec::with_capacity(8);
     let start = skip_blanks(bytes, 0);
-    let mut i = start;
-    let mut ended_in_comment = false;
 
-    if state == State::Continuation {
-        // Продолжение целиком — значение; пустая строка его завершает.
-        if start == len {
-            return (out, State::Code);
-        }
-        ended_in_comment = scan_value(line, 0, &mut out);
-    } else if start >= len {
+    // Продолжение целиком — значение; пустая строка его завершает.
+    let in_continuation = state == State::Continuation;
+    if start >= len {
         return (out, State::Code);
+    }
+    let ended_in_comment = if in_continuation {
+        scan_value(line, 0, &mut out)
     } else if matches!(bytes[start], b';' | b'#') {
         push(&mut out, TokenKind::Comment, start, len);
         return (out, State::Code);
@@ -170,22 +167,19 @@ fn tokenize(line: &str, state: State) -> (Vec<Token>, State) {
         scan_section(line, start, &mut out);
         return (out, State::Code);
     } else {
-        while i < len && !matches!(bytes[i], b'=' | b':' | b';' | b'#') {
-            i += 1;
-        }
-        if matches!(bytes.get(i), Some(b'=' | b':')) {
-            let mut key_end = i;
-            while key_end > start && matches!(bytes[key_end - 1], b' ' | b'\t') {
-                key_end -= 1;
-            }
+        let sep = bytes[start..]
+            .iter()
+            .position(|b| matches!(b, b'=' | b':' | b';' | b'#'))
+            .map_or(len, |p| start + p);
+        let mut value_start = start;
+        if matches!(bytes.get(sep), Some(b'=' | b':')) {
+            let key_end = start + line[start..sep].trim_end_matches([' ', '\t']).len();
             push(&mut out, TokenKind::Attribute, start, key_end);
-            push(&mut out, TokenKind::Operator, i, i + 1);
-            i += 1;
-        } else {
-            i = start;
+            push(&mut out, TokenKind::Operator, sep, sep + 1);
+            value_start = sep + 1;
         }
-        ended_in_comment = scan_value(line, i, &mut out);
-    }
+        scan_value(line, value_start, &mut out)
+    };
 
     let continues = !ended_in_comment && ends_with_odd_backslashes(bytes);
     (out, if continues { State::Continuation } else { State::Code })

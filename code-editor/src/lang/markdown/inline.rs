@@ -4,7 +4,7 @@
 //! каждого незакрытого разделителя: строка из тысяч `[`, `<`, `*a` разбирается
 //! за линейное время.
 
-use crate::lang::scan::{char_len_at, find_end, push};
+use crate::lang::common::{char_len_at, find_end, push};
 use crate::token::{Token, TokenKind};
 use std::collections::{HashMap, VecDeque};
 

@@ -2,7 +2,7 @@
 //! DOCTYPE, сущности и «сырые» тела `<script>` / `<style>`. Незавершённая на
 //! строке конструкция переносится состоянием.
 
-use super::scan::{char_len_at, find_end, is_ident_continue, is_ident_start, push};
+use super::common::{char_len_at, find_end, is_ident_continue, is_ident_start, push};
 use super::state::RawElement;
 use super::State;
 use crate::token::{Token, TokenKind};

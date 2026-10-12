@@ -2,7 +2,7 @@
 //! `"""`/`'''`), даты, числа с префиксами. Межстрочное состояние — только
 //! тело незакрытой тройной строки.
 
-use super::scan::{
+use super::common::{
     Escape, NumberStyle, char_len_at, push, scan_number, scan_quoted,
     signed_special_float_len, skip_blanks,
 };

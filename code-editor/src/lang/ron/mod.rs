@@ -1,7 +1,7 @@
 //! RON (Rusty Object Notation): поля, строки (в том числе многострочные и
 //! raw), числа со знаком и префиксом, комментарии `//` и вложенные `/* */`.
 
-use super::scan::{
+use super::common::{
     Escape, NumberStyle, char_len_at, is_ident_start, next_non_blank, push, scan_char_literal,
     scan_ident, scan_nested_comment, scan_number, scan_quoted, scan_range_operator,
     scan_raw_string, signed_special_float_len,

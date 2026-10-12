@@ -2,7 +2,7 @@
 //! директивы, метки, числа с префиксом и суффиксом, строки, комментарии
 //! `;`, `#`, `//` и блочные `/* */` (переносятся между строками).
 
-use super::scan::{
+use super::common::{
     Escape, NumberStyle, char_len_at, find_end, fold_ascii, is_ident_continue, is_ident_start,
     push, scan_ident, scan_number, scan_quoted,
 };

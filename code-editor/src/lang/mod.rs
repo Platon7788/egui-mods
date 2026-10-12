@@ -47,12 +47,10 @@ pub mod markdown;
 pub mod rhai;
 pub mod ron;
 pub mod rust;
-mod scan;
 mod state;
 pub mod sql;
 #[cfg(test)]
 mod testutil;
-#[cfg(test)]
 #[cfg(test)]
 mod invariants;
 #[cfg(test)]
@@ -68,12 +66,6 @@ use std::fmt;
 pub use super::token::{Token, TokenKind};
 pub use state::{BuiltinState, LineState};
 pub(crate) use state::State;
-
-pub(crate) use common::{is_ident_continue, is_ident_start};
-pub(in crate::lang) use common::{
-    NumberOpts, consume_char_literal, consume_number, scan_block_comment, scan_dq_string_body,
-    scan_raw_string_body, scan_until, scan_ws, signed_special_float_len,
-};
 
 /// Пользовательская подсветка с переносом состояния между строками.
 ///

@@ -1,7 +1,7 @@
 //! Rust: ключевые слова, типы, lifetime, макросы, атрибуты (в том числе
 //! многострочные), все виды строк и вложенные блочные комментарии.
 
-use super::scan::{
+use super::common::{
     Escape, NumberStyle, char_len_at, is_ident_start, push, scan_char_literal, scan_ident,
     scan_nested_comment, scan_number, scan_operator, scan_quoted, scan_range_operator,
     scan_raw_string,

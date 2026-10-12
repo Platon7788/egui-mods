@@ -1,7 +1,7 @@
 //! YAML: ключи, скаляры, якоря и теги, блочные скаляры `|`/`>` и
 //! многострочные строки в кавычках (переносятся состоянием).
 
-use super::scan::{
+use super::common::{
     Escape, NumberStyle, char_len_at, push, scan_number, scan_quoted, skip_blanks,
 };
 use super::State;
