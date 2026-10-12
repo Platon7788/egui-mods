@@ -1,6 +1,30 @@
 # Changelog
 
 ## Не выпущено
+
+### Пара темы вкладок к пресету, правки потребителя (VectRE UI-1 №1, UI-6 №2/№3, 2026-10-12)
+
+- `widgets::tab_theme_for(p, &TabControlConfig)`: под цветную заливку
+  (`compact()`, `classic()`) шов прозрачный, а `dot_dirty` — `cta_ink`,
+  сдвинутый до 3:1 на заливках активной и неактивной вкладки (раньше акцент:
+  1,0:1 и 1,9:1); под `Surface` — как `tab_theme`, `dot_dirty` читается на
+  поверхностях. `tab_theme(p)` не менялся (пара «IDE»); тест на всех паках и
+  пресетах.
+- `ActiveTheme::with_overrides(impl Fn(&ThemePalette, &mut WidgetThemes) +
+  Send + Sync + 'static)` — правки потребителя (замыкание, хранится в `Arc`)
+  накладываются сразу и после каждой пересборки `WidgetThemes` (`switch*`,
+  `toggle_dark_light`, `picker`); `set_overrides` заменяет их на месте,
+  `refresh_widgets()` пересобирает темы и накладывает правки заново (сменилась
+  настройка хоста). `w.dock.tabs` / `w.prof.tabs` — собственные копии темы
+  вкладок: compact-хосту переопределять и их (пример в README и в доках).
+  Тесты `overrides_survive_pack_switch`, `closure_overrides_refresh_and_set`.
+- Заливки для расчёта контраста `tab_theme_for` берутся из
+  `egui_tabs::TabTheme::colored_fill` (копии формул в мосте удалены); тест
+  проверяет активную/неактивную вкладку при наведении 0, 0.5, 1.
+- `semantic_of` сравнивает пак целиком (`*pack == PACK`), канонический
+  источник токенов; тест сверяет константы паков с `derived_semantic()`.
+- `semantic_of(&pack) -> SemanticTokens` (явные токены пака или вывод из
+  палитры), `ActiveTheme::semantic()`; реэкспорт `SemanticTokens`, `LogLevel`.
 - Покой splitter поднят через `readable_on` до 3:1 на ground/surface/well; один источник для standalone и dock, регрессия всех поставляемых паков.
 - `widgets::splitter_colors` доступен без `dock`; `dock_theme` использует ту же функцию для трёх состояний разделителя.
 

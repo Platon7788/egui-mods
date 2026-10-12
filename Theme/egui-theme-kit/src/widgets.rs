@@ -200,6 +200,10 @@ pub fn table_theme(p: &ThemePalette) -> egui_vtable::TableTheme {
 /// из `TabItem::tab_color()` или из `accent`; для неактивных — той же
 /// палитры, но с приглушением через `inactive_saturation`/`_darken`.
 /// `tab_bg` / `tab_bg_hover` — база для кнопок `+`/`▾` в strip'е.
+///
+/// Это пара к пресетам с поверхностью (`default` / `ide`: шов
+/// `hair`, `dot_dirty = accent`). Под цветную заливку
+/// (`compact()`, `classic()`) берите [`tab_theme_for`].
 #[must_use]
 pub fn tab_theme(p: &ThemePalette) -> egui_tabs::TabTheme {
     let mut t = egui_tabs::TabTheme::default();
@@ -285,6 +289,59 @@ pub fn tab_theme(p: &ThemePalette) -> egui_tabs::TabTheme {
     t.inactive_bg = mix(strip, p.ground, 0.5);
     t.seam = p.hair.alpha(if p.is_dark { 110 } else { 90 }).to_color32();
     t
+}
+
+#[cfg(feature = "tabs")]
+/// Тема `egui-tabs` в паре с конфигом ленты `cfg`.
+///
+/// [`tab_theme`] — пара «IDE»: поверхность вместо цветной заливки, шов
+/// `hair`, `dot_dirty = accent`. Под цветную заливку
+/// ([`egui_tabs::TabFill::Colored`], `TabControlConfig::compact()`) такая
+/// тема не годится: шов на заливке лишний, а точка «не сохранено» цвета
+/// акцента сливается с заливкой активной вкладки (1.0:1). Эта функция
+/// донастраивает тему по виду заливки:
+///
+/// - `Surface` — как [`tab_theme`] (шов `hair`, `active_bg` / `inactive_bg`
+///   из палитры); `dot_dirty` — акцент, сдвинутый до 3:1 на обеих
+///   поверхностях, если иначе не читается;
+/// - иначе (`Colored`) — `seam` прозрачный, `dot_dirty` — `cta_ink`,
+///   сдвинутый до 3:1 (WCAG 1.4.11) на заливках активной и неактивной
+///   вкладки, включая наведение. Цвет, заданный вкладке через
+///   `TabItem::tab_color`, мост не знает — он считается от `accent`.
+///
+/// Остальные поля — как у [`tab_theme`]. Для `Surface` результат совпадает с
+/// [`tab_theme`], если акцент уже читается на поверхностях.
+///
+/// Порог 3:1 проверен тестом на поставляемых паках и пресетах; для
+/// произвольной палитры сдвиг `readable_on` — лучшее, что есть: при
+/// недостижимом контрасте точка может остаться ниже 3:1 (проверяйте свою
+/// палитру).
+#[must_use]
+pub fn tab_theme_for(p: &ThemePalette, cfg: &egui_tabs::TabControlConfig) -> egui_tabs::TabTheme {
+    let mut t = tab_theme(p);
+    match cfg.fill {
+        egui_tabs::TabFill::Surface => {
+            let hover = mix(opq(t.inactive_bg), opq(t.active_bg), 0.5);
+            let bgs = [opq(t.active_bg), opq(t.inactive_bg), opq(hover)];
+            t.dot_dirty = egui_theme::readable_on(p.accent, &bgs, 3.0).to_color32();
+        }
+        _ => {
+            t.seam = egui::Color32::TRANSPARENT;
+            // Те же заливки, что красит лента (`TabTheme::colored_fill`):
+            // активная / неактивная, покой и наведение.
+            let bgs = [false, true].into_iter().flat_map(|active| {
+                [0.0, 1.0].map(|hover| opq(t.colored_fill(t.accent, active, hover)))
+            });
+            let bgs: Vec<_> = bgs.collect();
+            t.dot_dirty = egui_theme::readable_on(p.cta_ink, &bgs, 3.0).to_color32();
+        }
+    }
+    t
+}
+
+#[cfg(feature = "tabs")]
+fn opq(c: egui::Color32) -> egui_theme::Rgba8 {
+    egui_theme::Rgba8::rgb(c.r(), c.g(), c.b())
 }
 
 #[cfg(feature = "window")]
@@ -776,6 +833,64 @@ mod tests {
                 assert_eq!(hover, p.hover_overlay());
             }
         });
+    }
+
+    #[cfg(all(feature = "tabs", feature = "packs"))]
+    #[test]
+    fn tab_theme_for_pairs_seam_and_dirty_dot_with_fill() {
+        use egui_tabs::TabControlConfig;
+        let opq = |c: egui::Color32| egui_theme::Rgba8::rgb(c.r(), c.g(), c.b());
+        let cr = |a: egui::Color32, b: egui::Color32| egui_theme::contrast_ratio(opq(a), opq(b));
+        let presets = [
+            ("default", TabControlConfig::default()),
+            ("ide", TabControlConfig::ide()),
+            ("classic", TabControlConfig::classic()),
+            ("compact", TabControlConfig::compact()),
+        ];
+        for pack in crate::packs() {
+            let p = &pack.palette;
+            let base = tab_theme(p);
+            for (name, cfg) in &presets {
+                let t = tab_theme_for(p, cfg);
+                let colored = !matches!(cfg.fill, egui_tabs::TabFill::Surface);
+                // Шов: на цветной заливке выключен, на поверхности — как в мосте.
+                if colored {
+                    assert_eq!(t.seam, egui::Color32::TRANSPARENT, "{}/{name}", pack.id);
+                } else {
+                    assert_eq!(t.seam, base.seam, "{}/{name}", pack.id);
+                    assert_eq!(
+                        (t.active_bg, t.inactive_bg),
+                        (base.active_bg, base.inactive_bg)
+                    );
+                }
+                // Заливки, на которых лежит точка «не сохранено».
+                let fills = if colored {
+                    let mut v = Vec::new();
+                    for active in [true, false] {
+                        for hover in [0.0, 0.5, 1.0] {
+                            v.push(t.colored_fill(t.accent, active, hover));
+                        }
+                    }
+                    v
+                } else {
+                    vec![t.active_bg, t.inactive_bg]
+                };
+                for fill in fills {
+                    let r = cr(t.dot_dirty, fill);
+                    assert!(
+                        r >= 3.0,
+                        "{}/{name}: dot_dirty на {fill:?} — {r:.2}:1",
+                        pack.id
+                    );
+                }
+            }
+            // `tab_theme` не менялся: пара «IDE».
+            assert_eq!(base.dot_dirty, p.accent.to_color32());
+            assert_eq!(
+                base.seam,
+                p.hair.alpha(if p.is_dark { 110 } else { 90 }).to_color32()
+            );
+        }
     }
 
     #[cfg(all(feature = "tabs", feature = "packs"))]

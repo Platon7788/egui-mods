@@ -29,7 +29,8 @@
 //! не обязательный слой.
 
 pub use egui_theme::{
-    Rgba8, ThemePack, ThemePalette, apply, preference, style, style_onto, visuals,
+    LogLevel, Rgba8, SemanticTokens, ThemePack, ThemePalette, apply, preference, style, style_onto,
+    visuals,
 };
 
 #[cfg(feature = "canvas")]
@@ -42,6 +43,26 @@ pub mod widgets;
 
 mod active;
 pub use active::ActiveTheme;
+
+/// Смысловые токены потребителя пака (8 категорий и `special`) — **канонический
+/// источник**: константа `SEMANTIC` поставляемого пака (кэш, сверяемый
+/// тестами с `palette.derived_semantic()`), для неизвестного пака — вывод из
+/// его палитры ([`SemanticTokens::derive`]). Тот же результат, что
+/// `ActiveTheme::semantic`.
+#[must_use]
+pub fn semantic_of(pack: &ThemePack) -> SemanticTokens {
+    match pack {
+        #[cfg(feature = "night-rider")]
+        p if *p == egui_theme_night_rider::PACK => egui_theme_night_rider::SEMANTIC,
+        #[cfg(feature = "dark-outlet")]
+        p if *p == egui_theme_dark_outlet::PACK => egui_theme_dark_outlet::SEMANTIC,
+        #[cfg(feature = "slate-rider")]
+        p if *p == egui_theme_slate_rider::PACK => egui_theme_slate_rider::SEMANTIC,
+        #[cfg(feature = "day-rider")]
+        p if *p == egui_theme_day_rider::PACK => egui_theme_day_rider::SEMANTIC,
+        _ => SemanticTokens::derive(&pack.palette),
+    }
+}
 
 /// Все паки, собранные в сборке (порядок стабилен: тёмные, затем светлые).
 #[must_use]
@@ -123,6 +144,36 @@ static PACKS: &[&ThemePack] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Токены паков читаются на фонах пака (берутся константы `SEMANTIC`
+    /// паков — кэш вывода, сверяемый тестами `egui-theme`); чужой пак
+    /// получает вывод из палитры.
+    #[cfg(any(
+        feature = "night-rider",
+        feature = "dark-outlet",
+        feature = "slate-rider",
+        feature = "day-rider"
+    ))]
+    #[test]
+    fn semantic_of_prefers_explicit_pack_tokens() {
+        for p in packs() {
+            let s = semantic_of(p);
+            // Константа пака — кэш вывода из палитры.
+            assert_eq!(s, p.palette.derived_semantic(), "{}", p.id);
+            for c in s.all() {
+                for bg in [p.palette.ground, p.palette.surface, p.palette.well] {
+                    assert!(egui_theme::contrast_ratio(c, bg) >= 3.0, "{}", p.id);
+                }
+            }
+        }
+        let custom = ThemePack {
+            id: "custom",
+            name: "Custom",
+            palette: packs()[0].palette,
+            canvas_png: None,
+        };
+        assert_eq!(semantic_of(&custom), custom.palette.derived_semantic());
+    }
 
     /// Без единого пака реестр пуст, а `default_pack` паникует по
     /// контракту — тест имеет смысл только с паками.

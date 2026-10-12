@@ -197,6 +197,24 @@ impl TabTheme {
         }
     }
 
+    /// Заливка вкладки при `TabFill::Colored`: единственная формула, по
+    /// которой лента красит вкладки (мосты тем считают по ней контраст).
+    /// `base` — цвет вкладки (`TabItem::tab_color` или `accent`); неактивная
+    /// приглушается (`inactive_saturation` / `inactive_darken`); наведение
+    /// (`hover_t` в `0..=1`) осветляет активную до 6 %, неактивную до 15 %.
+    #[must_use]
+    pub fn colored_fill(&self, base: Color32, active: bool, hover_t: f32) -> Color32 {
+        let mut f = if active {
+            base
+        } else {
+            crate::paint::muted(base, self.inactive_saturation, self.inactive_darken)
+        };
+        if hover_t > 0.0 {
+            f = crate::paint::lighten(f, if active { 0.06 } else { 0.15 } * hover_t);
+        }
+        f
+    }
+
     /// «Мягкий» тег из пресета темы: [`Self::tag_fill`] + [`Self::tag_text`].
     /// Для своих цветов — [`Badge::styled`].
     #[must_use]

@@ -9,7 +9,7 @@
 //! Тайловый фон: `CANVAS_PNG` (`assets/canvas.png`, фича `canvas`, по
 //! умолчанию включена) — едва заметная угольная микротекстура.
 
-use egui_theme::{Rgba8, ThemePack, ThemePalette};
+use egui_theme::{Rgba8, SemanticTokens, ThemePack, ThemePalette};
 
 pub use egui_theme::{apply as apply_palette, visuals};
 
@@ -49,6 +49,24 @@ pub const PALETTE: ThemePalette = ThemePalette {
     danger: Rgba8::rgb(0xD3, 0x6E, 0x6E),
     corner: 2.0,
     is_dark: true,
+};
+
+/// Явные смысловые токены потребителя пака: 8 категорий (красный, оранжевый,
+/// жёлтый, зелёный, бирюзовый, голубой, синий, фиолетовый) и пурпурный
+/// «особый» цвет. Светлота подобрана под >= 3:1 на `ground`/`surface`/`well`,
+/// попарно ΔE >= 18 (тесты `egui-theme/tests/semantic.rs`).
+pub const SEMANTIC: SemanticTokens = SemanticTokens {
+    categorical: [
+        Rgba8::rgb(0xCF, 0x3B, 0x30),
+        Rgba8::rgb(0xCF, 0x80, 0x30),
+        Rgba8::rgb(0xCF, 0xBF, 0x30),
+        Rgba8::rgb(0x30, 0xCF, 0x36),
+        Rgba8::rgb(0x30, 0xCF, 0xB9),
+        Rgba8::rgb(0x30, 0x9A, 0xCF),
+        Rgba8::rgb(0x56, 0x67, 0xD7),
+        Rgba8::rgb(0x8F, 0x51, 0xD6),
+    ],
+    special: Rgba8::rgb(0xCF, 0x30, 0xA4),
 };
 
 /// Дескриптор пака для списков и настроек (`id = "dark-outlet"`).

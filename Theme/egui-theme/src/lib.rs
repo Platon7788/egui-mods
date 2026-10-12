@@ -15,11 +15,18 @@
 //! на `ground`/`surface`/`well`; проверка — [`contrast_ratio`], тест
 //! `tests/contrast.rs`.
 
+mod semantic;
+
 #[cfg(feature = "canvas")]
 pub mod canvas;
 
 #[cfg(feature = "canvas")]
 pub use canvas::Canvas;
+
+pub use semantic::{
+    CATEGORICAL_MIN_CONTRAST, CATEGORICAL_MIN_DELTA_E, LogLevel, SemanticTokens, delta_e,
+    derive_categorical, derive_special,
+};
 
 use egui::{Color32, CornerRadius, Stroke, Style, ThemePreference, Visuals};
 

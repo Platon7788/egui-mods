@@ -12,7 +12,7 @@
 //! (точка каждые 8 px, крестик в узлах через 64 px), генератор —
 //! `scripts/gen_canvas.py`.
 
-use egui_theme::{Rgba8, ThemePack, ThemePalette};
+use egui_theme::{Rgba8, SemanticTokens, ThemePack, ThemePalette};
 
 pub use egui_theme::{apply as apply_palette, visuals};
 
@@ -68,6 +68,24 @@ pub const PALETTE: ThemePalette = ThemePalette {
     danger: Rgba8::rgb(0xE7, 0x82, 0x82),
     corner: 6.0,
     is_dark: true,
+};
+
+/// Явные смысловые токены потребителя пака: 8 категорий (красный, оранжевый,
+/// жёлтый, зелёный, бирюзовый, голубой, синий, фиолетовый) и пурпурный
+/// «особый» цвет. Светлота подобрана под >= 3:1 на `ground`/`surface`/`well`,
+/// попарно ΔE >= 18 (тесты `egui-theme/tests/semantic.rs`).
+pub const SEMANTIC: SemanticTokens = SemanticTokens {
+    categorical: [
+        Rgba8::rgb(0xD6, 0x5A, 0x51),
+        Rgba8::rgb(0xCF, 0x80, 0x30),
+        Rgba8::rgb(0xCF, 0xBF, 0x30),
+        Rgba8::rgb(0x30, 0xCF, 0x36),
+        Rgba8::rgb(0x30, 0xCF, 0xB9),
+        Rgba8::rgb(0x30, 0x9A, 0xCF),
+        Rgba8::rgb(0x6A, 0x79, 0xDC),
+        Rgba8::rgb(0x9F, 0x6A, 0xDC),
+    ],
+    special: Rgba8::rgb(0xD5, 0x4D, 0xB1),
 };
 
 /// Дескриптор пака для списков и настроек (`id = "slate-rider"`).

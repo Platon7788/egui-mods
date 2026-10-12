@@ -2,6 +2,29 @@
 
 ## Не выпущено
 
+### Смысловые токены потребителя (VectRE UI-6 №1, 2026-10-12)
+
+- `SemanticTokens { categorical: [Rgba8; 8], special }` — отдельная структура:
+  поля `ThemePalette` не менялись, литералы потребителей остаются рабочими.
+  `SemanticTokens::derive(&palette)` и `ThemePalette::derived_semantic()` /
+  `categorical()` / `special()` выводят токены детерминированно (фиксированные
+  тона, светлота под >= 3:1 на фонах); `derive_categorical` / `derive_special`
+  — то же по списку фонов.
+- Все четыре пака публикуют явные токены (`SEMANTIC` в крейте пака): 8 категорий (красный, оранжевый,
+  жёлтый, зелёный, бирюзовый, голубой, синий, фиолетовый) и пурпурный
+  `special`; каждый >= 3:1 на `ground`/`surface`/`well`, попарно ΔE >= 18.
+- `ThemePalette::derived_semantic()` (бывш. `semantic()`, имя подчёркивает
+  вывод): константы паков `SEMANTIC` — кэш, тест `pack_semantic_consts_equal_derived`
+  сверяет их с выводом. `LogLevel` помечен `#[non_exhaustive]`. Поиск светлоты
+  `derive_categorical` больше не выходит за `0..=1` на светлых фонах; документ:
+  3:1 и ΔE проверены только на поставляемых паках, для произвольных фонов
+  подбор может выродиться.
+- `ThemePalette::level_tint(LogLevel) -> (bg, fg)` — подложка строки журнала
+  trace/debug/info/warn/error (`surface` + статусный цвет) и чернила >= 4.5:1.
+- Новое: `LogLevel`, `delta_e` (CIE76), `derive_categorical`, `derive_special`, `SemanticTokens`,
+  `CATEGORICAL_MIN_CONTRAST`, `CATEGORICAL_MIN_DELTA_E`; тесты
+  `tests/semantic.rs`.
+
 ### Canvas: границы и DPI (2026-10-08)
 
 - `paint`/`paint_tinted` учитывают фактический PPP: texel соответствует

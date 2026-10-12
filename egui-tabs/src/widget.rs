@@ -43,7 +43,7 @@ use crate::layout::{
 };
 use crate::paint::{
     clip_with_feather, draw_close_glyph, draw_icon_button, ensure_clockwise, fill_convex,
-    galley_centered, lerp_color, lighten, muted, plain_galley, readable_on, snap_px, snap_rect,
+    galley_centered, lerp_color, lighten, plain_galley, readable_on, snap_px, snap_rect,
     title_galley,
 };
 use crate::response::TabResponse;
@@ -2393,15 +2393,7 @@ fn draw_tab<T: TabItem>(
             }
         }
     } else {
-        let mut f = if v.active {
-            base
-        } else {
-            muted(base, theme.inactive_saturation, theme.inactive_darken)
-        };
-        if v.hover_t > 0.0 {
-            f = lighten(f, if v.active { 0.06 } else { 0.15 } * v.hover_t);
-        }
-        f
+        theme.colored_fill(base, v.active, v.hover_t)
     };
 
     // Тень — сдвинутый на 2 px вниз силуэт той же формы. Под активной

@@ -80,6 +80,16 @@ on top (see `egui-theme`).
 `widgets::WidgetThemes::from_palette(p)` is also usable on its own: one call
 builds all enabled bridges (fields exist per feature).
 
+`egui_theme_kit::semantic_of(pack)` / `ActiveTheme::semantic()` return the pack's
+explicit categorical + `special` tokens (or derive them for an unknown pack).
+
+Consumer tweaks that must survive a pack switch go into one function:
+`ActiveTheme::restore(ctx, id).with_overrides(f)` with
+`f: fn(&ThemePalette, &mut WidgetThemes)`. It runs right away and after every
+rebuild of `WidgetThemes` (`switch`, `switch_to_id`, `toggle_dark_light`,
+`picker`); a no-op switch to the same pack does not rebuild. `Visuals` are
+not touched.
+
 ## Pack registry
 
 ```rust
@@ -121,11 +131,49 @@ let listing_theme = widgets::listing_theme(p);  // feature "listing"
 let graph_theme   = widgets::graph_theme(p);    // feature "graph"
 let table_theme   = widgets::table_theme(p);    // feature "vtable" (egui-vtable and egui-vtree)
 let tab_theme     = widgets::tab_theme(p);      // feature "tabs"
+let tab_for_cfg   = widgets::tab_theme_for(p, &cfg); // feature "tabs": pair for a TabControlConfig
 let window_theme  = widgets::window_theme(p);   // feature "window": WindowPanel::theme(&window_theme)
 let modal_theme   = widgets::modal_theme(p);    // feature "modal": Modal::new(..).theme(&modal_theme)
 let prof_theme    = widgets::prof_theme(p);     // feature "prof" (+ vtable, tabs): prof_view(.., &prof_theme, ..)
 let dock_theme    = widgets::dock_theme(p);     // feature "dock" (+ tabs, window): dock_area(.., &dock_theme, ..)
 ```
+
+`tab_theme` is the pair of the surface presets (`default` / `ide`: seam `hair`,
+`dirty` dot = accent); it matches `tab_theme_for(surface)` when the accent
+already reads on the surfaces (otherwise `tab_theme_for` shifts the dot). With
+the colored fill (`TabControlConfig::compact()`,
+`classic()`) use `tab_theme_for(p, &cfg)`: the seam is transparent and
+`dot_dirty` is `cta_ink` shifted to >= 3:1 (WCAG 1.4.11) on the active and
+inactive tab fills (incl. hover); for `Surface` it is the accent shifted to
+3:1 on the surfaces. A per-tab `TabItem::tab_color` is unknown to the bridge. The 3:1 guarantee is
+verified on the shipped packs only; a custom palette may need its own check.
+The fills are computed with `egui_tabs::TabTheme::colored_fill` (the same
+function the tab strip paints with).
+
+### Host overrides
+
+`ActiveTheme::with_overrides(|p, w| ..)` takes any `Fn + Send + Sync + 'static`
+closure; it runs right away and after every rebuild of `WidgetThemes`
+(`switch*`, `toggle_dark_light`, `picker`). `set_overrides` replaces it in
+place, `refresh_widgets()` re-runs rebuild + overrides when a host setting the
+closure reads has changed. `WidgetThemes` builds `w.tabs` with `tab_theme`, and
+the dock and profiler themes embed their own copies (`w.dock.tabs`,
+`w.prof.tabs`), so a host using `TabControlConfig::compact()` must override
+all of them:
+
+```rust
+let cfg = egui_tabs::TabControlConfig::compact();
+let theme = ActiveTheme::restore(ctx, saved_id).with_overrides(move |p, w| {
+    let t = widgets::tab_theme_for(p, &cfg);
+    w.tabs = t.clone();
+    w.dock.tabs = t.clone(); // feature "dock"
+    w.prof.tabs = t;         // feature "prof"
+});
+```
+
+`semantic_of(pack)` is the canonical source of the pack's semantic tokens (the
+pack's `SEMANTIC` constant is a cache verified against
+`palette.derived_semantic()` by tests).
 
 Principle: **the palette drives the chrome** (backgrounds, text, lines,
 selection, accent), **the crate preset drives semantics** (listing token

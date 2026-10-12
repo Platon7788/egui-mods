@@ -12,12 +12,26 @@
 //! Работает с любым циклом: eframe или свой winit + wgpu — нужен только
 //! `egui::Context`.
 
+use std::sync::Arc;
+
 use egui_theme::{ThemePack, ThemePalette};
 
 #[cfg(feature = "canvas")]
 use egui_theme::Canvas;
 
 use crate::widgets::WidgetThemes;
+
+/// Правки потребителя поверх мостов ([`ActiveTheme::with_overrides`]).
+type OverrideFn = dyn Fn(&ThemePalette, &mut WidgetThemes) + Send + Sync + 'static;
+
+#[derive(Clone)]
+struct Overrides(Arc<OverrideFn>);
+
+impl std::fmt::Debug for Overrides {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Overrides(..)")
+    }
+}
 
 /// Пак, применённый к контексту, его холст и темы виджетов.
 ///
@@ -39,6 +53,7 @@ use crate::widgets::WidgetThemes;
 pub struct ActiveTheme {
     pack: &'static ThemePack,
     widgets: WidgetThemes,
+    overrides: Option<Overrides>,
     #[cfg(feature = "canvas")]
     canvas: Option<Canvas>,
     #[cfg(feature = "canvas")]
@@ -52,6 +67,7 @@ impl ActiveTheme {
         let mut this = Self {
             pack,
             widgets: WidgetThemes::from_palette(&pack.palette),
+            overrides: None,
             #[cfg(feature = "canvas")]
             canvas: None,
             #[cfg(feature = "canvas")]
@@ -68,6 +84,84 @@ impl ActiveTheme {
     /// Если kit собран без единого пака (см. [`crate::default_pack`]).
     pub fn restore(ctx: &egui::Context, saved_id: Option<&str>) -> Self {
         Self::new(ctx, crate::by_id_or_default(saved_id))
+    }
+
+    /// Правки потребителя поверх мостов: `f` вызывается с палитрой текущего
+    /// пака и свежесобранными [`WidgetThemes`] сразу и **после каждой
+    /// пересборки** тем виджетов — при [`Self::switch`] / `switch_to_id` /
+    /// [`Self::toggle_dark_light`] и в [`Self::picker`]. Для восстановления из
+    /// настроек цепочка та же: `ActiveTheme::restore(ctx, id).with_overrides(f)`.
+    /// Так шапка таблицы на `well`, шрифт, `seam` или `dot_dirty` живут в одной
+    /// функции и не теряются при смене пака. `Visuals` правки не касаются
+    /// (для них — `egui_theme::style_onto` на своей стороне).
+    ///
+    /// `f` — любое замыкание `Fn + Send + Sync + 'static` (может захватывать
+    /// настройки хоста, например `Arc<AtomicBool>` «компактный режим»).
+    /// Повторный вызов заменяет прежнюю функцию ([`Self::set_overrides`] — то
+    /// же без `self`-цепочки). Изменился захваченный параметр — вызовите
+    /// [`Self::refresh_widgets`]. Тот же пак (no-op [`Self::switch`]) темы не
+    /// пересобирает.
+    ///
+    /// **Вложенные темы.** `WidgetThemes` строит `w.tabs` мостом
+    /// [`crate::widgets::tab_theme`], а темы дока и профайлера несут свои
+    /// копии: `w.dock.tabs`, `w.prof.tabs` (при включённых `dock` / `prof`).
+    /// Хост с `TabControlConfig::compact()` (цветная заливка) должен
+    /// переопределить **все** копии, иначе дочерние ленты останутся с
+    /// «IDE»-парой:
+    ///
+    /// ```ignore
+    /// let cfg = egui_tabs::TabControlConfig::compact();
+    /// let theme = ActiveTheme::restore(ctx, saved).with_overrides(move |p, w| {
+    ///     let t = egui_theme_kit::widgets::tab_theme_for(p, &cfg);
+    ///     w.tabs = t.clone();
+    ///     w.dock.tabs = t.clone(); // feature "dock"
+    ///     w.prof.tabs = t;         // feature "prof"
+    /// });
+    /// ```
+    ///
+    /// ```no_run
+    /// # fn demo(ctx: &egui::Context) {
+    /// use egui_theme::ThemePalette;
+    /// use egui_theme_kit::{ActiveTheme, widgets::WidgetThemes};
+    /// fn tweak(_p: &ThemePalette, _w: &mut WidgetThemes) {
+    ///     // например: #[cfg(feature = "tabs")] _w.tabs.dot_dirty = ...;
+    /// }
+    /// let theme = ActiveTheme::restore(ctx, None).with_overrides(tweak);
+    /// # let _ = theme;
+    /// # }
+    /// ```
+    #[must_use]
+    pub fn with_overrides(
+        mut self,
+        f: impl Fn(&ThemePalette, &mut WidgetThemes) + Send + Sync + 'static,
+    ) -> Self {
+        self.set_overrides(f);
+        self
+    }
+
+    /// То же, что [`Self::with_overrides`], на месте: заменяет правки и
+    /// сразу пересобирает темы виджетов.
+    pub fn set_overrides(
+        &mut self,
+        f: impl Fn(&ThemePalette, &mut WidgetThemes) + Send + Sync + 'static,
+    ) {
+        self.overrides = Some(Overrides(Arc::new(f)));
+        self.rebuild_widgets();
+    }
+
+    /// Пересобрать темы виджетов из палитры пака и заново наложить правки —
+    /// когда поменялась настройка хоста, которую читают правки. Стиль
+    /// `egui` (`Visuals`) и холст не трогает; перерисовку не запрашивает.
+    pub fn refresh_widgets(&mut self) {
+        self.rebuild_widgets();
+    }
+
+    /// Пересобрать темы виджетов из палитры пака и наложить правки.
+    fn rebuild_widgets(&mut self) {
+        self.widgets = WidgetThemes::from_palette(&self.pack.palette);
+        if let Some(f) = &self.overrides {
+            (f.0)(&self.pack.palette, &mut self.widgets);
+        }
     }
 
     /// Текущий пак.
@@ -94,6 +188,13 @@ impl ActiveTheme {
         self.pack.palette.is_dark
     }
 
+    /// Смысловые токены текущего пака (категории, `special`) — см.
+    /// [`crate::semantic_of`].
+    #[must_use]
+    pub fn semantic(&self) -> egui_theme::SemanticTokens {
+        crate::semantic_of(self.pack)
+    }
+
     /// Темы всех включённых мостов из текущей палитры.
     #[must_use]
     pub fn widgets(&self) -> &WidgetThemes {
@@ -111,7 +212,7 @@ impl ActiveTheme {
         }
         self.pack = pack;
         pack.apply(ctx);
-        self.widgets = WidgetThemes::from_palette(&pack.palette);
+        self.rebuild_widgets();
         self.load_canvas(ctx);
         ctx.request_repaint();
         true
@@ -250,6 +351,71 @@ mod tests {
             );
         }
         assert!(!t.switch_to_id(&ctx, "нет-такого"));
+    }
+
+    #[test]
+    fn overrides_survive_pack_switch() {
+        use std::sync::Mutex;
+        // Видимые снаружи следы вызова: палитра, с которой звали последний раз.
+        static SEEN: Mutex<Vec<bool>> = Mutex::new(Vec::new());
+        fn tweak(p: &ThemePalette, _w: &mut WidgetThemes) {
+            SEEN.lock().expect("lock").push(p.is_dark);
+            #[cfg(feature = "tabs")]
+            {
+                _w.tabs.dot_dirty = egui::Color32::from_rgb(1, 2, 3);
+            }
+        }
+        let ctx = egui::Context::default();
+        let packs = crate::packs();
+        let mut t = ActiveTheme::new(&ctx, packs[0]).with_overrides(tweak);
+        let n = |k: usize| assert_eq!(SEEN.lock().expect("lock").len(), k);
+        n(1); // сразу после with_overrides
+        for &p in packs.iter().skip(1) {
+            let before = SEEN.lock().expect("lock").len();
+            assert!(t.switch(&ctx, p));
+            n(before + 1);
+            assert_eq!(SEEN.lock().expect("lock").last(), Some(&p.is_dark()));
+            #[cfg(feature = "tabs")]
+            assert_eq!(t.widgets().tabs.dot_dirty, egui::Color32::from_rgb(1, 2, 3));
+        }
+        // Тот же пак — без пересборки и без вызова.
+        let before = SEEN.lock().expect("lock").len();
+        assert!(!t.switch(&ctx, t.pack()));
+        n(before);
+        // Переключение светлый ↔ тёмный тоже применяет правки.
+        #[cfg(all(feature = "night-rider", feature = "day-rider"))]
+        {
+            assert!(t.toggle_dark_light(&ctx));
+            n(before + 1);
+        }
+    }
+
+    /// Замыкание с захваченным состоянием хоста: `refresh_widgets` применяет
+    /// новое значение без смены пака, `set_overrides` заменяет правки.
+    #[cfg(feature = "tabs")]
+    #[test]
+    fn closure_overrides_refresh_and_set() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicU8, Ordering};
+        let ctx = egui::Context::default();
+        let level = Arc::new(AtomicU8::new(10));
+        let cap = Arc::clone(&level);
+        let mut t = ActiveTheme::new(&ctx, crate::packs()[0]).with_overrides(move |_p, w| {
+            w.tabs.dot_dirty = egui::Color32::from_gray(cap.load(Ordering::Relaxed));
+        });
+        assert_eq!(t.widgets().tabs.dot_dirty, egui::Color32::from_gray(10));
+        level.store(77, Ordering::Relaxed);
+        // До `refresh_widgets` темы прежние.
+        assert_eq!(t.widgets().tabs.dot_dirty, egui::Color32::from_gray(10));
+        t.refresh_widgets();
+        assert_eq!(t.widgets().tabs.dot_dirty, egui::Color32::from_gray(77));
+        t.set_overrides(|_p, w| w.tabs.dot_dirty = egui::Color32::from_gray(5));
+        assert_eq!(t.widgets().tabs.dot_dirty, egui::Color32::from_gray(5));
+        // Правки живут при смене пака.
+        if let Some(&other) = crate::packs().get(1) {
+            assert!(t.switch(&ctx, other));
+            assert_eq!(t.widgets().tabs.dot_dirty, egui::Color32::from_gray(5));
+        }
     }
 
     #[test]

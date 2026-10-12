@@ -14,10 +14,18 @@ chrome live in [`egui-theme-kit`](../egui-theme-kit).
   `relative_luminance` (WCAG 2.x).
 - `ThemePalette` — semantic tokens: `ground`, `surface`, `well`, `hair`,
   `ink`, `ink_dim`, `muted`, `accent`, `selection_ink`, `cta`, `cta_ink`,
-  `ok`, `warn`, `danger`, `corner`, `is_dark`.
+  `ok`, `warn`, `danger`, `corner`, `is_dark` (fields unchanged: struct
+  literals keep working).
 - Derived colors — the single source for `Visuals` and the kit bridges:
   `selection_alpha()`, `selection_fill()`, `hover_mix()`, `hover_fill()`,
   `hover_overlay()`, `active_mix()`, `active_fill()`, `link()`.
+- Consumer semantic tokens `SemanticTokens { categorical: [Rgba8; 8], special }`
+  (agents, tags, series; magenta "packed" role of IDA/x64dbg): every pack crate
+  exports explicit `SEMANTIC`; `palette.derived_semantic()` / `categorical()` /
+  `special()` / `SemanticTokens::derive` derive them from any palette
+  (`derive_categorical(&bgs, is_dark)` for custom backgrounds). `ThemePalette::level_tint(LogLevel) -> (bg, fg)` gives
+  log-row colors (status tint over `surface`, ink at >= 4.5:1). `delta_e` is
+  the CIE76 color distance used to check the set.
 - `ThemePack` — `id`, `name`, `palette`, `canvas_png`; methods `apply(ctx)`,
   `visuals()`, `style()`, `is_dark()`.
 - `visuals(&palette)` builds an `egui::Visuals`; `apply(ctx, &palette)`
@@ -75,6 +83,11 @@ on each of those backgrounds) and `cta_ink` on `cta`. The text slots of the
 resulting `Visuals` (widget text on its own fill in rest/hover/active, weak
 text, hyperlink, warn/error) are checked too. `ok` (marks, not text) keeps
 ≥ 3:1 on `ground` and `surface`. Covered by `tests/contrast.rs`.
+
+Consumer tokens (`tests/semantic.rs`): every `categorical` color and `special`
+keeps >= 3:1 (WCAG 1.4.11) on `ground`/`surface`/`well`; all nine are pairwise
+distinct, CIE76 dE >= 18 (`CATEGORICAL_MIN_DELTA_E`); `level_tint` ink is >= 4.5:1
+on its tint for trace/debug/info/warn/error.
 
 `Visuals::selection.stroke` is the color of **text** on a selection (egui also
 uses it for the focused text-edit frame), so it gets `selection_ink`, not the
