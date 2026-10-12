@@ -249,7 +249,7 @@ pub fn draw_checkbox(
         theme.fg_dim
     };
     let fill_color = if checked {
-        theme.accent
+        theme.check_fill.unwrap_or(theme.accent)
     } else if hover {
         blend(theme.bg, Color32::from_white_alpha(28))
     } else {

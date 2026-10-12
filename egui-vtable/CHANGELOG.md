@@ -71,8 +71,9 @@
   светлеет/темнеет до контраста ≥ 4.5:1 с заливкой.
 - `CellKind::Checkbox`: кольцо клавиатурного фокуса (1 px акцент, Inside);
   `TableTheme::check_mark: Option<Color32>` — цвет галочки на акцентной заливке
-  (`None` — прежний автоконтраст). Для SlateRider мост kit должен задать явный
-  «on accent» цвет.
+  (`None` — прежний автоконтраст) и `TableTheme::check_fill: Option<Color32>` —
+  заливка отмеченного чекбокса (`None` — прежний `accent`). Мост kit задаёт
+  `accent_fill` + `on_accent`: в SlateRider галочка белая на `#3078BA` (4.64:1).
 - Проверка: `vtable-demo` со `VTABLE_DEMO_SHOT=<png>` — релизный скриншот
   (сохранён как `vtable-pill-1.png` в рабочей папке сессии); состояния — тестами
   `button_states_never_fill_with_accent_and_stay_inside_the_pill`,

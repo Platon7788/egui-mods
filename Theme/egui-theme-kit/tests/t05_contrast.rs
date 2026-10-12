@@ -60,6 +60,20 @@ fn table_meter_text_reads_on_meter_fill() {
     }
 }
 
+#[cfg(feature = "vtable")]
+#[test]
+fn table_check_mark_reads_on_check_fill() {
+    // SlateRider: чёрная галочка на светлом акценте — заливка `accent_fill`,
+    // галочка `on_accent`.
+    for (id, p) in pals() {
+        let t = egui_theme_kit::widgets::table_theme(&p);
+        let (fill, mark) = (t.check_fill.unwrap(), t.check_mark.unwrap());
+        let r = contrast_ratio(mark, fill);
+        assert!(r >= TEXT, "{id}: check mark {r:.2}");
+        assert_not_darker_than_ground(id, "check_mark", &p, mark);
+    }
+}
+
 #[cfg(feature = "modal")]
 #[test]
 fn modal_kinds_read_and_use_status_fills() {

@@ -196,6 +196,9 @@ pub fn table_theme(p: &ThemePalette) -> egui_vtable::TableTheme {
     // Цель перетаскивания строк — акцент, «сюда нельзя» — danger палитры.
     t.drop_target = p.accent.to_color32();
     t.drop_denied = p.danger.to_color32();
+    // Отмеченный чекбокс несёт галочку: та же пара, что у прогресса.
+    t.check_fill = Some(p.accent_fill().to_color32());
+    t.check_mark = Some(p.on_accent().to_color32());
     // Заливка прогресса несёт текст: `accent_fill` + `on_accent` (≥ 4.5:1).
     t.meter_fill = p.accent_fill().to_color32();
     t.meter_track = p.well.to_color32();

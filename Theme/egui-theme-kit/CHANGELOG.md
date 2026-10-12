@@ -12,6 +12,10 @@
 
 ### Фокус и цвета на акценте (2026-10-12)
 
+- `table_theme`: отмеченный чекбокс — `check_fill = accent_fill`, `check_mark = on_accent`
+  (раньше чёрная галочка на светлом акценте SlateRider). Тест
+  `table_check_mark_reads_on_check_fill` (все паки, ≥ 4.5:1).
+
 Корень «чёрного текста» SlateRider: яркий `accent` (`#5B9BD5`) даёт 2.96:1 с белым
 и 2.32:1 с `ink`, поэтому автоподбор чернил брал почти чёрный. Мосты теперь красят
 заливки `accent_fill()` / `status_fill()` и берут `on_accent()` / `on_status()`.
