@@ -13,9 +13,9 @@
 - [ ] 2.3 Палитра: `categorical[8]`, `special`, `level_tint(level)` + проверка контраста во всех паках
 
 ## 3. egui-window (UI-7 №1–3)
-- [ ] 3.1 `WindowResponse::layout_changed`
-- [ ] 3.2 `WindowPanel::drawn_rect(ctx, id_salt)` / `layer_id`
-- [ ] 3.3 `fit_restored(true)`
+- [x] 3.1 `WindowResponse::layout_changed`
+- [x] 3.2 `WindowPanel::drawn_rect(ctx, id_salt)` / `layer_id`
+- [x] 3.3 `fit_restored(true)`
 
 ## 4. egui-vtable / egui-vtree / egui-mods-core (UI-4, UI-6 №5, STR-UI №2, H5)
 - [ ] 4.1 `BoundedTsv::finish_partial`, `CopyOverflow`, событие `copy_truncated`
