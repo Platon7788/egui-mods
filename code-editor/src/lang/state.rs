@@ -47,31 +47,33 @@ impl From<State> for LineState {
     }
 }
 
+/// Литерал внутри атрибута Rust, не закрытый к концу строки.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub(crate) enum AttrString {
+    None,
+    /// Обычная строка `"..."`.
+    Plain,
+    /// Raw string с таким числом решёток.
+    Raw(usize),
+}
+
 /// Внутренняя кодировка состояний встроенных лексеров.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
 pub(crate) enum State {
     #[default]
     Code,
-    BlockComment(u16),
-    /// Точная глубина вложенности свыше u16::MAX (Rust/RON/Rhai).
-    DeepBlockComment(usize),
-    /// Raw string с delimiter свыше 255 hashes, без усечения состояния.
-    DeepRawString {
+    /// Вложенный блочный комментарий (глубина ≥ 1): Rust, RON, Rhai; для
+    /// JSON, SQL, ASM, XML, Markdown — всегда 1.
+    BlockComment(usize),
+    /// Raw string Rust/RON: тело до `"` и `hashes` решёток.
+    RawString {
         hashes: usize,
     },
     /// Rust attribute: скобки, вложенный комментарий и литерал между строками.
-    /// raw_hashes = 0 для обычной строки; иначе число hashes + 1.
     RustAttribute {
         depth: usize,
         comment_depth: usize,
-        string: bool,
-        raw_hashes: u16,
-    },
-    Str {
-        quote: u8,
-        raw: bool,
-        hashes: u8,
-        triple: bool,
+        string: AttrString,
     },
     Fenced {
         fence: u8,
@@ -167,48 +169,5 @@ impl Tag {
 
     pub(crate) fn as_bytes(&self) -> &[u8] {
         &self.bytes[..usize::from(self.len)]
-    }
-}
-
-impl State {
-    pub(crate) fn comment_depth(self) -> usize {
-        match self {
-            Self::BlockComment(d) => usize::from(d),
-            Self::DeepBlockComment(d) => d,
-            _ => 0,
-        }
-    }
-
-    pub(crate) fn comment(depth: usize) -> Self {
-        if depth == 0 {
-            Self::Code
-        } else if let Ok(d) = u16::try_from(depth) {
-            Self::BlockComment(d)
-        } else {
-            Self::DeepBlockComment(depth)
-        }
-    }
-
-    pub(crate) fn raw_hashes(self) -> Option<usize> {
-        match self {
-            Self::Str {
-                raw: true, hashes, ..
-            } => Some(usize::from(hashes)),
-            Self::DeepRawString { hashes } => Some(hashes),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn raw_string(hashes: usize) -> Self {
-        if let Ok(hashes) = u8::try_from(hashes) {
-            Self::Str {
-                quote: b'"',
-                raw: true,
-                hashes,
-                triple: false,
-            }
-        } else {
-            Self::DeepRawString { hashes }
-        }
     }
 }

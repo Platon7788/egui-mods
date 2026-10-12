@@ -196,7 +196,7 @@ fn rhai_unfinished_deep_templates_use_bounded_conservative_fallback() {
     let line = "`${".repeat(100_000);
     let (tokens, state) = tokenize_line(&line, &Language::Rhai, State::Code);
     valid_ranges(&line, &tokens);
-    assert!(matches!(state, State::Str { quote: b'`', .. }));
+    assert!(matches!(state, State::Quoted { quote: b'`' }));
     assert_eq!(tokens.last().unwrap().kind, TokenKind::String);
     assert_eq!(
         tokens.last().unwrap().start + tokens.last().unwrap().len,
@@ -420,19 +420,11 @@ fn public_quote_states_accept_every_byte_without_splitting_utf8() {
                 let (tokens, _) = tokenize_line(line, &language, state);
                 valid_ranges(line, &tokens);
             }
-            // Остальные builtin lexers также получают произвольный public Str.
+            // Остальные builtin lexers также получают произвольную кавычку.
             for language in Language::builtins() {
-                for raw in [false, true] {
-                    for triple in [false, true] {
-                        let state = State::Str {
-                            quote,
-                            raw,
-                            hashes: 0,
-                            triple,
-                        };
-                        let (tokens, _) = tokenize_line(line, language, state);
-                        valid_ranges(line, &tokens);
-                    }
+                for state in [State::Quoted { quote }, State::Triple { quote }] {
+                    let (tokens, _) = tokenize_line(line, language, state);
+                    valid_ranges(line, &tokens);
                 }
             }
         }

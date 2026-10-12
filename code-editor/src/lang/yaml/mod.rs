@@ -74,7 +74,9 @@ fn tokenize(line: &str, state: State) -> (Vec<Token>, State) {
     let bytes = line.as_bytes();
     let mut out = Vec::new();
     match state {
-        State::Quoted { quote } => {
+        State::Quoted {
+            quote: quote @ (b'"' | b'\'' ),
+        } => {
             let start = skip_blanks(bytes, 0);
             let (end, closed) = scan_quoted(bytes, start, quote, escape_of(quote));
             push(&mut out, TokenKind::String, start, end);

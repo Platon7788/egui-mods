@@ -157,8 +157,8 @@ fn tokenize(line: &str, state: State) -> (Vec<Token>, State) {
                 return (out, state);
             }
         },
-        State::Quoted { quote } => {
-            let (end, closed) = scan_quoted(bytes, 0, quote, Escape::Doubled);
+        State::Quoted { quote: b'\'' } => {
+            let (end, closed) = scan_quoted(bytes, 0, b'\'', Escape::Doubled);
             push(&mut out, TokenKind::String, 0, end);
             if !closed {
                 return (out, state);

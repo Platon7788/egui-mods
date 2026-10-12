@@ -2,6 +2,7 @@
 //! незавершённые конструкции и публичные граничные состояния.
 
 use super::testutil::tokenize_line;
+use super::state::AttrString;
 use super::{Language, State};
 
 fn check(line: &str, language: &Language, state: State) -> State {
@@ -31,8 +32,7 @@ fn all_builtin_lexers_preserve_utf8_ranges_on_malformed_and_mixed_input() {
         State::RustAttribute {
             depth: usize::MAX,
             comment_depth: usize::MAX,
-            string: false,
-            raw_hashes: u16::MAX,
+            string: AttrString::Raw(usize::MAX),
         },
         State::XmlCdata,
         State::XmlTag {
@@ -49,8 +49,8 @@ fn all_builtin_lexers_preserve_utf8_ranges_on_malformed_and_mixed_input() {
             depth: usize::MAX,
             comment_depth: usize::MAX,
         },
-        State::DeepBlockComment(usize::MAX),
-        State::DeepRawString { hashes: usize::MAX },
+        State::BlockComment(usize::MAX),
+        State::RawString { hashes: usize::MAX },
         State::LuaLong {
             equals: usize::MAX,
             comment: true,
@@ -69,19 +69,9 @@ fn all_builtin_lexers_preserve_utf8_ranges_on_malformed_and_mixed_input() {
         },
         State::Code,
         State::BlockComment(0),
-        State::BlockComment(u16::MAX),
-        State::Str {
-            quote: b'"',
-            raw: false,
-            hashes: 0,
-            triple: true,
-        },
-        State::Str {
-            quote: b'\'',
-            raw: true,
-            hashes: u8::MAX,
-            triple: false,
-        },
+        State::BlockComment(usize::from(u16::MAX)),
+        State::Triple { quote: b'"' },
+        State::Triple { quote: b'\'' },
         State::Fenced {
             fence: b'`',
             count: u8::MAX,

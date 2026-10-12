@@ -1,7 +1,7 @@
 //! Сквозные проверки всех встроенных языков: диспетчеризация, инварианты
 //! диапазонов, детерминизм и равенство LF/CRLF. Тесты отдельного языка лежат
 //! рядом с его кодом.
-use super::state::Tag;
+use super::state::{AttrString, Tag};
 use super::testutil::tokenize_line;
 use super::*;
 use std::sync::Arc;
@@ -217,44 +217,20 @@ fn states() -> Vec<State> {
         State::Code,
         State::BlockComment(1),
         State::BlockComment(3),
-        State::DeepBlockComment(70_000),
-        State::DeepRawString { hashes: 300 },
+        State::BlockComment(70_000),
+        State::RawString { hashes: 300 },
+        State::RawString { hashes: 0 },
         State::RustAttribute {
             depth: 2,
             comment_depth: 1,
-            string: true,
-            raw_hashes: 2,
+            string: AttrString::Raw(2),
         },
-        State::Str {
-            quote: b'"',
-            raw: false,
-            hashes: 0,
-            triple: false,
+        State::RustAttribute {
+            depth: usize::MAX,
+            comment_depth: usize::MAX,
+            string: AttrString::Plain,
         },
-        State::Str {
-            quote: b'"',
-            raw: false,
-            hashes: 0,
-            triple: true,
-        },
-        State::Str {
-            quote: b'\'',
-            raw: false,
-            hashes: 0,
-            triple: true,
-        },
-        State::Str {
-            quote: b'"',
-            raw: true,
-            hashes: 2,
-            triple: false,
-        },
-        State::Str {
-            quote: b'`',
-            raw: false,
-            hashes: 0,
-            triple: false,
-        },
+        State::Quoted { quote: b'`' },
         State::Fenced {
             fence: b'`',
             count: 3,

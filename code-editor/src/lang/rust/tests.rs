@@ -1,275 +1,69 @@
-//! Языковая модель, перенесённая из Dear-imgui-custom-mod (MIT).
-//! Происхождение и границы переноса: docs/IMPLEMENTATION.md.
-use crate::lang::testutil::tokenize_line;
+use crate::lang::state::AttrString;
+use crate::lang::testutil::{lex, lex_doc, lex_from, of_kind};
 use crate::lang::{Language, State};
-use crate::token::TokenKind;
+use crate::token::TokenKind::{
+    self, Attribute, CharLit, Comment, DocComment, Keyword, Lifetime, MacroCall, Number, Operator,
+    Punctuation, String, TypeName,
+};
 
-fn tok(line: &str) -> Vec<(TokenKind, &str)> {
-    let (tokens, _) = tokenize_line(line, &Language::Rust, State::Code);
-    tokens
-        .iter()
-        .map(|t| (t.kind, &line[t.start..t.start + t.len]))
-        .collect()
+fn rust(line: &str) -> Vec<(TokenKind, &str)> {
+    lex(&Language::Rust, line)
+}
+
+fn kinds(line: &str, kind: TokenKind) -> Vec<&str> {
+    of_kind(&rust(line), kind)
+}
+
+fn state_after(line: &str, state: State) -> State {
+    lex_from(&Language::Rust, line, state).1
+}
+
+const STR: State = State::Quoted { quote: b'"' };
+const RAW1: State = State::RawString { hashes: 1 };
+
+#[test]
+fn keywords_types_and_plain_identifiers() {
+    let toks = rust("fn main() {");
+    assert_eq!(toks[0], (Keyword, "fn"));
+    assert!(!toks.iter().any(|t| t.1 == "main"), "обычный идентификатор без токена");
+    assert_eq!(kinds("gen fn g() {}", Keyword), ["gen", "fn"]);
+    assert_eq!(kinds("union MyUnion {", Keyword), ["union"]);
+    assert_eq!(kinds("type Foo = i32;", Keyword), ["type"]);
 }
 
 #[test]
-fn keywords() {
-    let toks = tok("fn main() {");
-    assert_eq!(toks[0], (TokenKind::Keyword, "fn"));
-    assert_eq!(toks[2], (TokenKind::Identifier, "main"));
-}
-
-#[test]
-fn strings() {
-    let toks = tok(r#"let s = "hello \"world\"";"#);
-    let strings: Vec<_> = toks.iter().filter(|t| t.0 == TokenKind::String).collect();
-    assert_eq!(strings.len(), 1);
-}
-
-#[test]
-fn gen_keyword_2024() {
-    assert_eq!(tok("gen fn g() {}")[0], (TokenKind::Keyword, "gen"));
-}
-
-#[test]
-fn c_string_literals() {
-    assert!(tok(r#"let s = c"hi";"#).contains(&(TokenKind::String, r#"c"hi""#)));
-    assert!(
-        tok(r##"let s = cr#"raw"#;"##)
-            .iter()
-            .any(|t| t.0 == TokenKind::String && t.1.starts_with("cr#\""))
-    );
-}
-
-#[test]
-fn doc_comments_are_distinct() {
-    assert_eq!(tok("/// outer")[0], (TokenKind::DocComment, "/// outer"));
-    assert_eq!(tok("//! inner")[0], (TokenKind::DocComment, "//! inner"));
-
-    assert_eq!(tok("// plain")[0].0, TokenKind::Comment);
-    assert_eq!(tok("//// four")[0].0, TokenKind::Comment);
-
-    assert_eq!(tok("/** doc */")[0].0, TokenKind::DocComment);
-    assert_eq!(tok("/* plain */")[0].0, TokenKind::Comment);
-    assert_eq!(tok("/**/")[0].0, TokenKind::Comment);
-}
-
-#[test]
-fn line_comment() {
-    let toks = tok("let x = 5; // comment");
-    let last = toks.last().unwrap();
-    assert_eq!(last.0, TokenKind::Comment);
-    assert!(last.1.contains("comment"));
-}
-
-#[test]
-fn block_comment() {
-    let (toks, still_in) = tokenize_line("/* start", &Language::Rust, State::Code);
-    assert_eq!(still_in, State::BlockComment(1));
-    assert_eq!(toks[0].kind, TokenKind::Comment);
-
-    let (toks2, still_in2) =
-        tokenize_line("middle */code", &Language::Rust, State::BlockComment(1));
-    assert_eq!(still_in2, State::Code);
-    assert_eq!(toks2[0].kind, TokenKind::Comment);
-}
-
-#[test]
-fn block_comment_single_line() {
-    let (toks, still_in) = tokenize_line("a /* mid */ b", &Language::Rust, State::Code);
-    assert_eq!(still_in, State::Code);
-
-    assert!(toks.iter().any(|t| t.kind == TokenKind::Comment));
-}
-
-#[test]
-fn nested_block_comment_single_line() {
-    let (_, still_in) = tokenize_line("/* a /* b */ c */", &Language::Rust, State::Code);
+fn primitive_and_capitalized_types() {
     assert_eq!(
-        still_in,
-        State::Code,
-        "balanced nested comment should close"
+        kinds("let v: Vec<String> = Vec::new(); let n: u8 = 1; let z: Option<()> = None;", TypeName),
+        ["Vec", "String", "Vec", "u8", "Option", "None"]
     );
-
-    let (_, still_in2) = tokenize_line("/* a /* b */", &Language::Rust, State::Code);
-    assert_eq!(
-        still_in2,
-        State::BlockComment(1),
-        "one level still open after inner close"
-    );
+    // `never` — не тип.
+    assert!(kinds("let x: never;", TypeName).is_empty());
+    assert!(kinds("let usized;", TypeName).is_empty());
 }
 
 #[test]
-fn nested_block_comment_multi_line() {
-    let (_, in1) = tokenize_line("/* outer /* inner", &Language::Rust, State::Code);
-    assert_eq!(in1, State::BlockComment(2));
-
-    let (toks2, still) = tokenize_line("body */ rest", &Language::Rust, in1);
-    assert_eq!(toks2[0].kind, TokenKind::Comment);
-    assert_eq!(
-        toks2[0].len,
-        "body */ rest".len(),
-        "whole line stays comment"
-    );
-    assert_eq!(
-        still,
-        State::BlockComment(1),
-        "outer comment still open after inner close"
-    );
+fn strings_and_prefixes() {
+    assert_eq!(kinds(r#"let s = "hello \"world\"";"#, String), [r#""hello \"world\"""#]);
+    assert_eq!(kinds(r#"let s = c"hi";"#, String), [r#"c"hi""#]);
+    assert_eq!(kinds(r##"let s = cr#"raw"#;"##, String), [r##"cr#"raw"#"##]);
+    assert_eq!(kinds(r#"let b = b"bytes";"#, String), [r#"b"bytes""#]);
+    assert_eq!(kinds(r##"let r = br#"raw"#;"##, String), [r##"br#"raw"#"##]);
+    assert_eq!(kinds(r###"let s = r#"hello"#;"###, String), [r###"r#"hello"#"###]);
+    assert_eq!(kinds(r#"let s = "no close"#, String), [r#""no close"#]);
 }
 
 #[test]
-fn nested_block_comment_one_level_carryover() {
-    let (_, in1) = tokenize_line("code /* a /* b */", &Language::Rust, State::Code);
-    assert_eq!(
-        in1,
-        State::BlockComment(1),
-        "one inner level still open"
-    );
-    let (_, in2) = tokenize_line("still */ done", &Language::Rust, in1);
-    assert_eq!(in2, State::Code);
+fn raw_identifiers_and_prefix_letters_are_not_eaten() {
+    let toks = rust("let r#type = 1;");
+    assert_eq!(of_kind(&toks, Keyword), ["let"]);
+    assert!(rust("r#match").is_empty());
+    assert!(rust("let b = 5; let c = 6; let r = 7;").iter().all(|t| t.0 != String));
 }
 
 #[test]
-fn numbers() {
-    let toks = tok("let x = 0xFF_u8;");
-    let nums: Vec<_> = toks.iter().filter(|t| t.0 == TokenKind::Number).collect();
-    assert_eq!(nums.len(), 1);
-    assert_eq!(nums[0].1, "0xFF_u8");
-}
-
-#[test]
-fn lifetime() {
-    let toks = tok("fn foo<'a>(x: &'a str)");
-    let lifetimes: Vec<_> = toks.iter().filter(|t| t.0 == TokenKind::Lifetime).collect();
-    assert_eq!(lifetimes.len(), 2);
-    assert_eq!(lifetimes[0].1, "'a");
-}
-
-#[test]
-fn macro_call() {
-    let toks = tok("println!(\"hi\");");
-    assert_eq!(toks[0], (TokenKind::MacroCall, "println!"));
-}
-
-#[test]
-fn not_equal_is_not_macro() {
-    let toks = tok("a != b");
-    assert!(
-        !toks.iter().any(|t| t.0 == TokenKind::MacroCall),
-        "`!=` must not become a macro call: {toks:?}"
-    );
-    assert!(
-        toks.iter()
-            .any(|t| t.0 == TokenKind::Operator && t.1 == "!=")
-    );
-}
-
-#[test]
-fn macro_rules_is_macro_call() {
-    let toks = tok("macro_rules! foo {");
-    assert_eq!(toks[0], (TokenKind::MacroCall, "macro_rules!"));
-}
-
-#[test]
-fn attribute() {
-    let toks = tok("#[derive(Debug)]");
-    assert_eq!(toks[0].0, TokenKind::Attribute);
-}
-
-#[test]
-fn inner_attribute() {
-    let toks = tok("#![allow(dead_code)]");
-    assert_eq!(toks[0].0, TokenKind::Attribute);
-    assert_eq!(toks[0].1, "#![allow(dead_code)]");
-}
-
-#[test]
-fn type_name() {
-    let toks = tok("let v: Vec<String> = Vec::new();");
-    let types: Vec<_> = toks.iter().filter(|t| t.0 == TokenKind::TypeName).collect();
-    assert!(types.len() >= 2);
-}
-
-#[test]
-fn union_keyword() {
-    let toks = tok("union MyUnion {");
-    assert_eq!(toks[0], (TokenKind::Keyword, "union"));
-}
-
-#[test]
-fn raw_string() {
-    let toks = tok(r###"let s = r#"hello"#;"###);
-    let strings: Vec<_> = toks.iter().filter(|t| t.0 == TokenKind::String).collect();
-    assert_eq!(strings.len(), 1);
-}
-
-#[test]
-fn raw_identifier() {
-    let toks = tok("let r#type = 1;");
-    assert!(
-        toks.iter()
-            .any(|t| t.0 == TokenKind::Identifier && t.1 == "r#type"),
-        "`r#type` must be one Identifier: {toks:?}"
-    );
-    assert!(
-        !toks
-            .iter()
-            .any(|t| t.0 == TokenKind::Keyword && t.1 == "type"),
-        "`r#type` must not surface a `type` keyword: {toks:?}"
-    );
-    assert!(
-        tok("r#match")
-            .iter()
-            .any(|t| t.0 == TokenKind::Identifier && t.1 == "r#match"),
-        "`r#match` must be one Identifier"
-    );
-
-    assert!(
-        tok(r###"let s = r#"raw"#;"###)
-            .iter()
-            .any(|t| t.0 == TokenKind::String && t.1 == r##"r#"raw"#"##),
-        "`r#\"raw\"#` must stay a raw String"
-    );
-
-    assert_eq!(tok("type Foo = i32;")[0], (TokenKind::Keyword, "type"));
-}
-
-#[test]
-fn byte_string_and_byte_char() {
-    let toks = tok(r#"let b = b"bytes";"#);
-    assert!(
-        toks.iter()
-            .any(|t| t.0 == TokenKind::String && t.1 == r#"b"bytes""#)
-    );
-
-    let toks2 = tok(r"let c = b'A';");
-    assert!(
-        toks2
-            .iter()
-            .any(|t| t.0 == TokenKind::CharLit && t.1 == "b'A'")
-    );
-
-    let toks3 = tok(r##"let r = br#"raw"#;"##);
-    assert!(
-        toks3
-            .iter()
-            .any(|t| t.0 == TokenKind::String && t.1.starts_with("br#"))
-    );
-}
-
-#[test]
-fn b_identifier_not_eaten() {
-    let toks = tok("let b = 5;");
-    assert!(
-        toks.iter()
-            .any(|t| t.0 == TokenKind::Identifier && t.1 == "b")
-    );
-}
-
-#[test]
-fn char_literal_unicode() {
-    for (input, want_lit) in [
+fn char_literals_and_lifetimes() {
+    for (input, want) in [
         ("'a'", "'a'"),
         ("'é'", "'é'"),
         ("'你'", "'你'"),
@@ -280,167 +74,182 @@ fn char_literal_unicode() {
         (r"'\x41'", r"'\x41'"),
         (r"'\u{1F600}'", r"'\u{1F600}'"),
     ] {
-        let toks = tok(input);
-        let chars: Vec<_> = toks.iter().filter(|t| t.0 == TokenKind::CharLit).collect();
-        assert_eq!(chars.len(), 1, "input {input:?} produced {toks:?}");
-        assert_eq!(chars[0].1, want_lit);
+        assert_eq!(kinds(input, CharLit), [want], "{input}");
     }
+    assert_eq!(kinds("let c = b'A';", CharLit), ["b'A'"]);
+    let toks = rust("fn foo<'a>(x: &'a T)");
+    assert_eq!(of_kind(&toks, Lifetime), ["'a", "'a"]);
+    assert!(of_kind(&toks, CharLit).is_empty());
+    assert_eq!(kinds("'static", Lifetime), ["'static"]);
 }
 
 #[test]
-fn unterminated_char_falls_through_to_lifetime() {
-    let toks = tok("fn foo<'a>(x: &'a T)");
-    let lifetimes: Vec<_> = toks.iter().filter(|t| t.0 == TokenKind::Lifetime).collect();
-    assert_eq!(lifetimes.len(), 2);
-    let chars: Vec<_> = toks.iter().filter(|t| t.0 == TokenKind::CharLit).collect();
-    assert!(chars.is_empty());
+fn comments_and_doc_comments() {
+    assert_eq!(rust("/// outer")[0], (DocComment, "/// outer"));
+    assert_eq!(rust("//! inner")[0], (DocComment, "//! inner"));
+    assert_eq!(rust("// plain")[0].0, Comment);
+    assert_eq!(rust("//// four")[0].0, Comment);
+    assert_eq!(rust("/** doc */")[0].0, DocComment);
+    assert_eq!(rust("/*! doc */")[0].0, DocComment);
+    assert_eq!(rust("/* plain */")[0].0, Comment);
+    assert_eq!(rust("/**/")[0].0, Comment);
+    let toks = rust("let x = 5; // comment");
+    assert_eq!(toks.last(), Some(&(Comment, "// comment")));
 }
 
 #[test]
-fn unterminated_string_no_panic() {
-    let toks = tok(r#"let s = "no close"#);
-    let strings: Vec<_> = toks.iter().filter(|t| t.0 == TokenKind::String).collect();
-    assert_eq!(strings.len(), 1);
-    assert_eq!(strings[0].1, r#""no close"#);
+fn triple_star_block_comment_is_not_a_doc_comment() {
+    // rustc: `/***` — обычный комментарий, документация только `/**` + не `*`.
+    assert_eq!(rust("/*** banner ***/")[0].0, Comment);
+    assert_eq!(rust("/****/")[0].0, Comment);
+    assert_eq!(rust("/** doc */")[0].0, DocComment);
+    assert_eq!(rust("/**")[0].0, DocComment);
 }
 
 #[test]
-fn covers_full_line() {
+fn block_comment_state() {
+    assert_eq!(state_after("/* start", State::Code), State::BlockComment(1));
+    let (toks, st) = lex_from(&Language::Rust, "middle */code", State::BlockComment(1));
+    assert_eq!(st, State::Code);
+    assert_eq!(toks[0], (Comment, "middle */"));
+    assert_eq!(state_after("a /* mid */ b", State::Code), State::Code);
+    assert_eq!(state_after("/* a /* b */ c */", State::Code), State::Code);
+    assert_eq!(state_after("/* a /* b */", State::Code), State::BlockComment(1));
+    assert_eq!(state_after("/* outer /* inner", State::Code), State::BlockComment(2));
+    let (toks, still) = lex_from(&Language::Rust, "body */ rest", State::BlockComment(2));
+    assert_eq!(toks, [(Comment, "body */ rest")]);
+    assert_eq!(still, State::BlockComment(1));
+    assert_eq!(state_after("code /* a /* b */", State::Code), State::BlockComment(1));
+}
+
+#[test]
+fn numbers() {
+    assert_eq!(kinds("let x = 0xFF_u8;", Number), ["0xFF_u8"]);
+    assert_eq!(kinds("1_000 3.14e-2f64 0b1010 1e5", Number), ["1_000", "3.14e-2f64", "0b1010", "1e5"]);
+    assert_eq!(kinds("1..2", Number), ["1", "2"]);
+    assert_eq!(kinds("1.max(2)", Number), ["1", "2"]);
+}
+
+#[test]
+fn tuple_indices_are_integers_and_there_is_no_leading_dot_literal() {
+    // `t.0.1` — два индекса, а не число `0.1`; в Rust нет литерала `.5`.
+    assert_eq!(kinds("t.0.1", Number), ["0", "1"]);
+    assert_eq!(kinds("x.0 + y.1", Number), ["0", "1"]);
+    assert_eq!(kinds("t.0.1.2", Number), ["0", "1", "2"]);
+    assert_eq!(kinds("a..0", Number), ["0"]);
+    assert_eq!(kinds("let f = 0.5;", Number), ["0.5"]);
+    assert_eq!(kinds("let f = .5;", Number), ["5"]);
+}
+
+#[test]
+fn macros_attributes_operators() {
+    assert_eq!(rust("println!(\"hi\");")[0], (MacroCall, "println!"));
+    assert_eq!(rust("macro_rules! foo {")[0], (MacroCall, "macro_rules!"));
+    let toks = rust("a != b");
+    assert!(of_kind(&toks, MacroCall).is_empty());
+    assert_eq!(of_kind(&toks, Operator), ["!="]);
+    assert_eq!(rust("#[derive(Debug)]")[0].0, Attribute);
+    assert_eq!(rust("#![allow(dead_code)]"), [(Attribute, "#![allow(dead_code)]")]);
+    assert_eq!(kinds("a <<= 1 >>= 2 -> 3 => ..= ..", Operator), ["<<=", ">>=", "->", "=>", "..=", ".."]);
+    assert_eq!(kinds("x?;", Punctuation), ["?", ";"]);
+}
+
+#[test]
+fn attribute_delimiters_inside_literals_and_comments_do_not_leak() {
     for line in [
-        r#"pub fn foo(x: i32) -> bool { true }"#,
-        r#"let s = "a\tb"; /* /* x */ */ y"#,
-        "#[derive(Clone, Debug)]",
-        "let 你好 = 42; // 注释",
+        r##"#[doc = "]"]"##,
+        r##"#[doc = "[é]"]"##,
+        r##"#[doc = r#"]"#]"##,
+        r##"#[doc = br#"]"#]"##,
+        r##"#[doc = cr#"]"#]"##,
+        r##"#[example(']')]"##,
+        r##"#[example(/* ] /* [ */ */ true)]"##,
     ] {
-        let (toks, _) = tokenize_line(line, &Language::Rust, State::Code);
-        let total: usize = toks.iter().map(|t| t.len).sum();
-        assert_eq!(total, line.len(), "span mismatch for {line:?}");
-
-        let mut pos = 0;
-        for t in &toks {
-            assert_eq!(t.start, pos, "gap before token in {line:?}");
-            pos += t.len;
-        }
+        let (toks, state) = lex_from(&Language::Rust, line, State::Code);
+        assert_eq!(state, State::Code, "{line}");
+        assert_eq!(toks, [(Attribute, line)], "{line}");
     }
 }
 
-const STR: State = State::Str {
-    quote: b'"',
-    raw: false,
-    hashes: 0,
-    triple: false,
-};
+#[test]
+fn multiline_attribute_keeps_depth_and_inner_state() {
+    let doc = "#[example(\n\n [1, 2], // ]\n /* nested /* ] */\n ] */ true\n )]\npub fn f() {}";
+    let lines = lex_doc(&Language::Rust, doc);
+    for line in &lines[..6] {
+        assert!(line.iter().all(|t| t.0 == Attribute), "{line:?}");
+    }
+    assert_eq!(lines[6][0], (Keyword, "pub"));
+    for (first, second) in [
+        (r##"#[doc = "start"##, r##"end"] pub fn f() {}"##),
+        (r##"#[doc = r#"start"##, r##"end"#] pub fn f() {}"##),
+        ("#[example(/* start", "end */)] pub fn f() {}"),
+    ] {
+        let state = state_after(first, State::Code);
+        assert_ne!(state, State::Code);
+        let (toks, state) = lex_from(&Language::Rust, second, state);
+        assert_eq!(state, State::Code);
+        assert_eq!(toks[0].0, Attribute);
+        assert_eq!(of_kind(&toks, Keyword), ["pub", "fn"]);
+    }
+    assert_eq!(
+        state_after("#[a(\"x", State::Code),
+        State::RustAttribute {
+            depth: 1,
+            comment_depth: 0,
+            string: AttrString::Plain,
+        }
+    );
+}
 
 #[test]
-fn multiline_regular_string_carries() {
-    let (toks, st) = tokenize_line(r#"let s = "line one"#, &Language::Rust, State::Code);
-    assert_eq!(st, STR, "unclosed string carries Str: {st:?}");
-    assert!(toks.iter().any(|t| t.kind == TokenKind::String));
-
+fn multiline_string_states() {
+    let (toks, st) = lex_from(&Language::Rust, r#"let s = "line one"#, State::Code);
+    assert_eq!(st, STR);
+    assert_eq!(toks.last(), Some(&(String, "\"line one")));
     let line2 = r#"line two"; let x = 1;"#;
-    let (toks2, st2) = tokenize_line(line2, &Language::Rust, st);
-    assert_eq!(st2, State::Code, "closing quote ends the string");
-    assert_eq!(toks2[0].kind, TokenKind::String);
-    assert_eq!(&line2[..toks2[0].len], r#"line two""#);
-
-    assert!(toks2.iter().any(|t| t.kind == TokenKind::Keyword));
-}
-
-#[test]
-fn multiline_string_backslash_continuation() {
-    let (_, st) = tokenize_line(r#"let s = "a b \"#, &Language::Rust, State::Code);
-    assert_eq!(st, STR);
-}
-
-#[test]
-fn multiline_string_resume_escaped_quote() {
-    let (_, st) = tokenize_line(r#"let s = "start"#, &Language::Rust, State::Code);
-    let line2 = r#"esc \" still" end"#;
-    let (toks2, st2) = tokenize_line(line2, &Language::Rust, st);
+    let (toks2, st2) = lex_from(&Language::Rust, line2, st);
     assert_eq!(st2, State::Code);
-    assert_eq!(&line2[..toks2[0].len], r#"esc \" still""#);
+    assert_eq!(toks2[0], (String, r#"line two""#));
+    assert_eq!(of_kind(&toks2, Keyword), ["let"]);
+    assert_eq!(state_after(r#"let s = "a b \"#, State::Code), STR);
+    let (toks, st) = lex_from(&Language::Rust, r#"esc \" still" end"#, STR);
+    assert_eq!(st, State::Code);
+    assert_eq!(toks[0], (String, r#"esc \" still""#));
+    assert_eq!(state_after(r#"let b = b"bytes"#, State::Code), STR);
+    assert_eq!(state_after(r#"let c = c"cstr"#, State::Code), STR);
+    assert_eq!(lex_from(&Language::Rust, "", STR).1, STR);
+    assert_eq!(lex_from(&Language::Rust, "// not a comment", STR).0[0].0, String);
 }
 
 #[test]
-fn multiline_raw_string_carries_hashes() {
-    let raw1 = State::Str {
-        quote: b'"',
-        raw: true,
-        hashes: 1,
-        triple: false,
-    };
-    let (_, st) = tokenize_line(
-        r###"let s = r#"raw start"###,
-        &Language::Rust,
-        State::Code,
-    );
-    assert_eq!(st, raw1);
-
-    let (_, st_open) = tokenize_line(r#"still " open"#, &Language::Rust, st);
-    assert_eq!(
-        st_open, raw1,
-        "close needs `\"#`; a bare quote keeps it open"
-    );
-
-    let line3 = r##"done"# rest"##;
-    let (toks3, st3) = tokenize_line(line3, &Language::Rust, st);
-    assert_eq!(st3, State::Code);
-    assert_eq!(toks3[0].kind, TokenKind::String);
-    assert_eq!(&line3[..toks3[0].len], r##"done"#"##);
+fn multiline_raw_string_carries_exact_hashes() {
+    assert_eq!(state_after(r###"let s = r#"raw start"###, State::Code), RAW1);
+    assert_eq!(state_after(r###"let r = br#"raw"###, State::Code), RAW1);
+    assert_eq!(state_after(r#"still " open"#, RAW1), RAW1, "bare quote keeps it open");
+    let (toks, st) = lex_from(&Language::Rust, r##"done"# rest"##, RAW1);
+    assert_eq!(st, State::Code);
+    assert_eq!(toks[0], (String, r##"done"#"##));
+    let open = format!("r{}\"", "#".repeat(300));
+    let state = state_after(&open, State::Code);
+    assert_eq!(state, State::RawString { hashes: 300 });
+    assert_eq!(state_after(&format!("\"{}", "#".repeat(255)), state), state);
+    assert_eq!(state_after(&format!("\"{}", "#".repeat(300)), state), State::Code);
 }
 
 #[test]
-fn multiline_byte_and_c_string_carry() {
-    let (_, st) = tokenize_line(r#"let b = b"bytes"#, &Language::Rust, State::Code);
-    assert_eq!(st, STR);
-    let (_, st2) = tokenize_line(r#"let c = c"cstr"#, &Language::Rust, State::Code);
-    assert_eq!(st2, STR);
-    let (_, st3) = tokenize_line(r###"let r = br#"raw"###, &Language::Rust, State::Code);
-    assert_eq!(
-        st3,
-        State::Str {
-            quote: b'"',
-            raw: true,
-            hashes: 1,
-            triple: false
-        }
-    );
+fn deep_nested_comments_keep_exact_depth() {
+    let state = state_after(&"/*".repeat(65_536), State::Code);
+    assert_eq!(state, State::BlockComment(65_536));
+    let state = state_after(&"*/".repeat(65_535), state);
+    assert_eq!(state, State::BlockComment(1));
+    let (toks, state) = lex_from(&Language::Rust, "still comment */ let x = 1", state);
+    assert_eq!(state, State::Code);
+    assert_eq!(toks[0].0, Comment);
+    assert_eq!(of_kind(&toks, Keyword), ["let"]);
 }
 
 #[test]
-fn comment_prefix_inside_open_string_stays_string() {
-    let (toks, _) = tokenize_line("// USER CODE BEGIN foo", &Language::Rust, STR);
-    assert_eq!(toks[0].kind, TokenKind::String);
-}
-
-#[test]
-fn multiline_string_states_tile_exactly() {
-    let raw1 = State::Str {
-        quote: b'"',
-        raw: true,
-        hashes: 1,
-        triple: false,
-    };
-    let cases: &[(&str, State)] = &[
-        (r#""opens no close"#, State::Code),
-        ("resume plain\" then code", STR),
-        ("", STR),
-        ("你好 multibyte\" tail", STR),
-        (r#"\ backslash then close" x"#, STR),
-        ("raw close here\"# rest", raw1),
-        ("no hash close \" stays", raw1),
-    ];
-    for (line, st) in cases {
-        let (toks, _) = tokenize_line(line, &Language::Rust, *st);
-        let mut pos = 0;
-        for t in &toks {
-            assert_eq!(t.start, pos, "gap in {line:?}: {toks:?}");
-            assert!(
-                line.is_char_boundary(t.start) && line.is_char_boundary(t.start + t.len),
-                "non-boundary span in {line:?}"
-            );
-            pos += t.len;
-        }
-        assert_eq!(pos, line.len(), "coverage mismatch in {line:?}: {toks:?}");
-    }
+fn utf8_outside_literals_is_skipped_whole() {
+    assert_eq!(kinds("let 你好 = 42; // 注释", Comment), ["// 注释"]);
+    assert_eq!(kinds("let 你好 = 42;", Number), ["42"]);
 }

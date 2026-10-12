@@ -113,7 +113,12 @@ fn tokenize(line: &str, state: State) -> (Vec<Token>, State) {
     let len = bytes.len();
     let mut out = Vec::with_capacity(8);
     let (mut open, mut from, continuing, mut expecting) = match state {
-        State::DockerCont { quote, from } => (quote, from, true, false),
+        State::DockerCont { quote, from } => (
+            if matches!(quote, b'"' | b'\'') { quote } else { 0 },
+            from,
+            true,
+            false,
+        ),
         _ => (0, false, false, true),
     };
     let mut i = 0;

@@ -336,6 +336,9 @@ pub(crate) fn scan_number(bytes: &[u8], start: usize, style: NumberStyle) -> usi
                     }
                     i = skip_exponent(bytes, i, *b"pP");
                 }
+                if style.suffix {
+                    i = scan_ident(bytes, i);
+                }
                 return i;
             }
         }

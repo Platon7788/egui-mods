@@ -53,7 +53,6 @@ pub mod sql;
 #[cfg(test)]
 mod testutil;
 #[cfg(test)]
-mod deep_state;
 #[cfg(test)]
 mod invariants;
 #[cfg(test)]

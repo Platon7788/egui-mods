@@ -181,7 +181,10 @@ fn tokenize(line: &str, state: State) -> (Vec<Token>, State) {
     let mut i = 0;
     let mut key_scan = None;
 
-    if let State::Triple { quote } = state {
+    if let State::Triple {
+        quote: quote @ (b'"' | b'\''),
+    } = state
+    {
         let (end, closed) = scan_triple_body(bytes, 0, quote);
         push(&mut out, TokenKind::String, 0, end);
         if !closed {
