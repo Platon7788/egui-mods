@@ -34,12 +34,12 @@
 - [ ] 5.5 graph: `copy_text`, `layout_budget_fallback()`
 
 ## 6. egui-listing (UI-3 №5, UI-5 №1, UI-2 №3, H7 №1–3, MG №1–2, STR-UI №1)
-- [ ] 6.1 Shift+F3 `find_prev`
-- [ ] 6.2 Пункты хоста в контекстном меню
-- [ ] 6.3 `Token::font_family`
-- [ ] 6.4 `reveal_line`, `copy_formats`, `LineKind::Text`
-- [ ] 6.5 Выделение по адресам: чтение и запись
-- [ ] 6.6 xrefs извне: секция «из строки» по токенам
+- [x] 6.1 Shift+F3 `find_prev`
+- [x] 6.2 Пункты хоста в контекстном меню
+- [x] 6.3 `Token::font_family`
+- [x] 6.4 `reveal_line`, `copy_formats`, `LineKind::Text`
+- [x] 6.5 Выделение по адресам: чтение и запись
+- [x] 6.6 xrefs извне: секция «из строки» по токенам
 
 ## 7. Тосты с действиями (UI-5 №2 = UI-6 №6)
 - [ ] 7.1 Компонент тостов (решить: новый крейт или egui-mods-core)

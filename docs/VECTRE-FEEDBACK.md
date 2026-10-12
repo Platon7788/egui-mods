@@ -1677,15 +1677,17 @@ VectRE делает MCP внутри GUI (`VectRE/docs/superpowers/specs/2026-09
 в несобранный чанк, хост в адреса не переводит, а выделить диапазон
 адресов, чьи строки ещё не собраны, не может вовсе.
 
-- ☐ 1. **Чтение:** `ListingState::selected_address_ranges() -> Vec<Range<u64>>`
+- ☑ 1. **Чтение:** `ListingState::selected_address_ranges() -> Vec<Range<u64>>`
   (или итератор): отрезки выделения в адресах, с концом по последней
   выделенной строке; для строк без адреса (заголовки, пустые) — по
   ближайшим адресным. Достаточно для собранных строк, если для
   несобранных виджет сообщает «границы неизвестны» (например, `Err` /
   флаг), — хост тогда отдаёт агенту курсор.
-- ☐ 2. **Запись:** `ListingState::select_addresses(ranges, scroll: bool)` —
+  *Ответ:* сделано, `ccb1671` — см. сводный ответ egui-listing в разделе MG.
+- ☑ 2. **Запись:** `ListingState::select_addresses(ranges, scroll: bool)` —
   выделить строки, покрывающие адреса; строки несобранных чанков
   выделяются, когда чанк придёт (как `goto_address` ждёт строки).
+  *Ответ:* сделано, `ccb1671` — см. сводный ответ egui-listing в разделе MG.
 - ☑ 3. Событие «выделение изменилось» (`ListingEvents::selection_changed`),
   чтобы хост публиковал контекст по изменению, а не сравнивал каждый кадр.
   *Уже было (с 19.09, `a220711`):* `ListingEvents::selection_changed: bool`
@@ -1695,13 +1697,50 @@ VectRE делает MCP внутри GUI (`VectRE/docs/superpowers/specs/2026-09
 (`highlighted_listing_addrs`), а инструмент выделения (`gui_select`) не
 вводит.
 
+**Ответ egui-listing (12.10.2026, коммит `ccb1671` в `master` egui-custom-mods)
+— MG №1–2, STR-UI №1, H7 №1–3, UI-2 №3, UI-3 №5, UI-5 №1. Ломающее — только
+для литералов `Token` / `KeyMap` / `ListingConfig` без `..` и `match` по
+`LineKind` без `_` (см. `egui-listing/docs/MIGRATION.md`).**
+
+- MG №1: `ListingState::selected_address_ranges(&self, source) ->
+  Result<Vec<Range<u64>>, SelectionUnresolved>` — по отрезку на сплошной
+  кусок выделения (слитые, без дублей), строки без адреса берут ближайшие
+  адресные внутри куска. Чтобы появился `Err` (строки несобранного чанка),
+  реализуйте `ListingSource::lines_built(range) -> bool` (умолч. `true`).
+  Конец — `ListingSource::line_size(index)` (умолч. `None` → байты строки,
+  не дальше адреса следующей строки). Порядок адресов внутри куска считается
+  возрастающим (для C через `LineKind::Text` — приблизительно).
+- MG №2: `select_addresses(ranges, scroll)`, `has_pending_address_selection`,
+  `cancel_select_addresses`. Несобранные строки довыделяются при смене
+  `version()` источника (в покое не опрашивается); переживает собственные
+  сдвиги строк виджета; правка выделения пользователем отменяет ожидание.
+  `selection_changed` уже был.
+- STR-UI №1: `ListingState::open_xrefs(addr)` — как клавиша `X` (заголовок и
+  секция «из строки» по токенам), исполняется в ближайшем `listing()` после
+  `goto_address` того же кадра. `XrefPopup` руками больше не нужен.
+- H7 №1: `ListingState::reveal_line(line)` — прокрутка только если строка вне
+  окна, курсор и события не трогает.
+- H7 №2: `ListingConfig::copy_formats: &'static [CopyFormat]`; при
+  `bytes_max == 0` байтовые форматы скрываются сами.
+- H7 №3: `LineKind::Text` — токены подряд без колонки мнемоники, без тегов и
+  подсказок `knowledge`.
+- UI-2 №3: `Token::font_family: Option<FontFamily>` / `with_font_family` /
+  `LineBuilder::font_family_last`. Неизвестная гарнитура — основная (без
+  паники). Более широкая гарнитура сдвигает хвост своей строки.
+- UI-3 №5: `KeyMap::find_prev` (Shift+F3) → `find_prev_requested`; Shift+F3
+  больше не даёт `find_next_requested`.
+- UI-5 №1: `listing_with_menu(ui, id, source, cfg, theme, keymap, state,
+  &mut |ui, info: &ContextInfo| -> Option<u64>)` — пункты хоста после
+  встроенных (разделитель — только если пункты есть), выбор →
+  `ListingEvents::context_action: Option<(u64, ContextInfo)>`.
+
 ## 2026-09-29 · egui-listing / egui-vtable · окно «Строки» VectRE (STR-UI)
 
 VectRE вынес строки образца в окно `egui-window` со встроенной
 `egui-vtable` (`VectRE/crates/vect-ui/src/strings_window.rs`). Всё
 собрано на существующем API; два места — обходом:
 
-- ☐ 1. **egui-listing: открыть панель xref извне.** Из окна строк
+- ☑ 1. **egui-listing: открыть панель xref извне.** Из окна строк
   («Показать ссылки») нужно открыть ту же панель `X`, что по клавише, на
   адресе, куда листинг только что перешёл. `input::open_xrefs` —
   `pub(crate)`; VectRE кладёт `ListingState::xref_popup = Some(XrefPopup
@@ -1715,6 +1754,7 @@ VectRE вынес строки образца в окно `egui-window` со в�
   `apply_xrefs_reply` / `set_xrefs_ready` — `XrefPopup` руками собирать не
   нужно; но заголовок даёт хост, секция «из строки» по токенам не
   заполняется. Открыто в этой части.
+  *Ответ:* сделано, `ccb1671` — см. сводный ответ egui-listing в разделе MG.
 - ☑ 2. **egui-vtable: копирование своим форматом.** Ctrl+C окна строк —
   «адрес<TAB>текст» (без секции, вида, длины), а `copy_to_clipboard`
   копирует все видимые колонки. VectRE выключает его и ловит Ctrl+C сам
@@ -1732,25 +1772,28 @@ VectRE перевёл панель C на `egui-listing` (`VectRE/crates/vect-ui
 источник `HexSource` над `vect_image::Image` с дырками). Собрано на
 существующем API; места, где пришлось обходить:
 
-- ☐ 1. **egui-listing: подвести строку без курсора.** Синхронизация «курсор
+- ☑ 1. **egui-listing: подвести строку без курсора.** Синхронизация «курсор
   листинга → строка C» хочет показать строку, если она не видна, не трогая
   курсор и не поднимая `navigated`/`cursor_moved`. Есть только
   `scroll_to_line` (ставит курсор, центрирует даже видимую строку).
   VectRE зовёт его и гасит петлю своим флагом (`CPane::skip`). Просьба:
   `ListingState::reveal_line(line)` (прокрутка, только если строка вне окна,
   курсор не меняется, событий нет).
-- ☐ 2. **egui-listing: меню «Копировать как» для не-ассемблерного источника.**
+  *Ответ:* сделано, `ccb1671` — см. сводный ответ egui-listing в разделе MG.
+- ☑ 2. **egui-listing: меню «Копировать как» для не-ассемблерного источника.**
   У панели C нет адресов в колонке и байт (`bytes_max = 0`, `hide_addr`), а
   меню предлагает «Байты», «Байты как C-массив», «IDA-строку», «Ассемблер без
   комментариев» — они дают пустые строки. Просьба:
   `ListingConfig::copy_formats: &'static [CopyFormat]` (какие пункты
   показывать; `Ctrl+C` — `default_copy`) или скрывать байтовые форматы при
   `bytes_max == 0`.
-- ☐ 3. **egui-listing: вид строки «текст».** Строки C идут как
+  *Ответ:* сделано, `ccb1671` — см. сводный ответ egui-listing в разделе MG.
+- ☑ 3. **egui-listing: вид строки «текст».** Строки C идут как
   `LineKind::Instruction` без мнемоники (токены — операнды). Работает, но
   семантика чужая (стрелки, `knowledge`, теги считают её инструкцией).
   Просьба: `LineKind::Text` — код-часть из токенов без колонки мнемоники и
   без ассемблерных хуков.
+  *Ответ:* сделано, `ccb1671` — см. сводный ответ egui-listing в разделе MG.
 - ☐ 4. **egui-hex: `SmolStr` в публичном API без реэкспорта.**
   `HexView::resolve_pointer -> Option<SmolStr>`: потребителю нужна прямая
   зависимость `smol_str` той же мажорной версии (VectRE добавил
@@ -1954,7 +1997,7 @@ messages: Some(Warn), lock_waits: true }`, свой `SourceInfo` («VectRE
   источник для дока и потребителей без дока.
   *Сделано (11.10, `d622afb`):* `widgets::splitter_colors(p) -> [Color32; 3]`
   без фичи `dock`; `dock_theme` берёт цвета оттуда.
-- ☐ 3. **egui-listing · шрифт на отрезок строки (низкий).** Подпись
+- ☑ 3. **egui-listing · шрифт на отрезок строки (низкий).** Подпись
   баннера VectRE `︻┻┳══━一 Pl∀tonシ` собирается из двух граней
   моноширинной цепочки: `┻┳══━` — полуширинные линии Noto Sans Mono,
   `︻一シ` — полноширинные Yu Gothic; на 12 px «винтовка» распадается на
@@ -1963,6 +2006,7 @@ messages: Some(Warn), lock_waits: true }`, свой `SourceInfo` («VectRE
   `FontFamily` у токена (`Token::font_family: Option<FontFamily>`, по
   умолчанию — `ListingTheme::font_family`), ширина ячейки по-прежнему из
   основной гарнитуры.
+  *Ответ:* сделано, `ccb1671` — см. сводный ответ egui-listing в разделе MG.
 
 ## 2026-10-11 · UI-3 (VectRE): отказы компонентов, меню hex и графа
 
@@ -1995,9 +2039,10 @@ VectRE теперь слушает все события отказа (`copy_rej
   следующей раскладки. VectRE держит флаг сам (по `layout_rebuilt`), чтобы
   показывать полосу «раскладка упрощена». Просьба:
   `GraphState::layout_budget_fallback() -> bool` (из `LayoutResult`).
-- ☐ 5. **egui-listing · Shift+F3 (низкий).** Есть `find_next_requested`
+- ☑ 5. **egui-listing · Shift+F3 (низкий).** Есть `find_next_requested`
   (F3), нет обратного. Просьба: `find_prev_requested` и
   `KeyMap::find_prev` (Shift+F3).
+  *Ответ:* сделано, `ccb1671` — см. сводный ответ egui-listing в разделе MG.
 
 ## 2026-10-11 · UI-4 (VectRE): копирование таблиц, «Конфликты», «Сессии», «Отладка»
 
@@ -2086,7 +2131,7 @@ VectRE добавил окно «Кучи» минидампа (`egui-window` + 
 `egui-vtable`) и ответ «где этот адрес» о блоке кучи. Что пришлось
 сделать у себя:
 
-- ☐ 1. **egui-listing · пункты приложения в контекстном меню (средний).**
+- ☑ 1. **egui-listing · пункты приложения в контекстном меню (средний).**
   Встроенное меню листинга (`ListingConfig::context_menu`) закрыто для
   хоста: «Где этот адрес» есть в меню hex (меню VectRE), а в листинге —
   только клавишей Ctrl+Shift+W по курсору. Выключить встроенное меню и
@@ -2095,6 +2140,7 @@ VectRE добавил окно «Кучи» минидампа (`egui-window` + 
   Fn(&mut Ui, ContextTarget) -> Option<u64 /*action id*/>>` (или событие
   `ListingEvents::context_extra` с местом для пунктов хоста после
   встроенных), чтобы хост дописывал свои пункты в то же меню.
+  *Ответ:* сделано, `ccb1671` — см. сводный ответ egui-listing в разделе MG.
 - ☐ 2. **toast/notice · кнопка действия (низкий, общий компонент?).** У
   тоста VectRE появилась кнопка («Открыть в «Кучах»»); нажатие ловит рамка
   тоста по месту указателя (`toast.rs`), потому что рамка с
