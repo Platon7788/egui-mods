@@ -126,6 +126,9 @@ pub fn filter_bar(ui: &mut Ui, text: &mut String, options: FilterBarOptions<'_>)
     // Очистка — до поля, чтобы клик по крестику не уходил в TextEdit. Id
     // производный от выделенного ответа: два поля в одном `Ui` не конфликтуют.
     let mut cleared = false;
+    // Крестик рисуется после подложки (иначе её заливка его закроет):
+    // здесь только решаем, где и каким цветом.
+    let mut clear_cross = None;
     if clear_w > 0.0 {
         let clear_rect =
             Rect::from_min_size(pos2(rect.right() - clear_w, rect.top()), vec2(clear_w, h));
@@ -140,12 +143,7 @@ pub fn filter_bar(ui: &mut Ui, text: &mut String, options: FilterBarOptions<'_>)
         } else {
             weak
         };
-        crate::paint::cross(
-            ui.painter(),
-            clear_rect.center(),
-            3.0,
-            Stroke::new(1.3, color),
-        );
+        clear_cross = Some((clear_rect.center(), color));
     }
 
     // Подложка под полем; рамка — после него (зависит от фокуса).
@@ -195,6 +193,9 @@ pub fn filter_bar(ui: &mut Ui, text: &mut String, options: FilterBarOptions<'_>)
         stroke,
         StrokeKind::Inside,
     );
+    if let Some((center, color)) = clear_cross {
+        crate::paint::cross(painter, center, 3.0, Stroke::new(1.3, color));
+    }
     paint_magnifier(
         painter,
         pos2(rect.left() + h * 0.5, rect.center().y),

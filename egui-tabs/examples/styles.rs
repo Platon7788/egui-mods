@@ -6,6 +6,9 @@
 //! 40-px область цвета фона контента (`TabTheme::active_bg`), по ней видно,
 //! как активная вкладка стыкуется с содержимым.
 //!
+//! Паки и активная вкладка переопределяются переменными `TABS_STYLES_PACKS`
+//! и `TABS_STYLES_ACTIVE` (см. `main`).
+//!
 //! Пульсация точек и анимация появления выключены: кадр детерминирован,
 //! в простое окно ничего не перерисовывает.
 
@@ -89,18 +92,16 @@ fn samples() -> Vec<Sample> {
     ]
 }
 
-/// Одна строка сравнения: подпись и конфиг; `seam` — рисовать шов
-/// (значение `seam` моста темы) или нет.
+/// Одна строка сравнения: подпись и конфиг. Шов и цвет точки «изменено»
+/// мост темы подбирает сам по конфигу (`tab_theme_for`).
 struct Variant {
     label: &'static str,
     cfg: TabControlConfig,
-    seam: bool,
 }
 
 /// Лента + тема одного блока (пак).
 struct Block {
     tabs: TabControl<Sample>,
-    dark: bool,
     pack: &'static egui_theme_kit::ThemePack,
 }
 
@@ -114,6 +115,7 @@ impl App {
     fn new(
         dark: &'static egui_theme_kit::ThemePack,
         light: &'static egui_theme_kit::ThemePack,
+        active: usize,
     ) -> Self {
         let quiet = |cfg: TabControlConfig| TabControlConfig {
             // Детерминированный кадр: без пульсации и анимации появления.
@@ -125,17 +127,14 @@ impl App {
             Variant {
                 label: "Default (IDE + seam)",
                 cfg: quiet(TabControlConfig::default()),
-                seam: true,
             },
             Variant {
                 label: "Classic (TabControlConfig::classic)",
                 cfg: quiet(TabControlConfig::classic()),
-                seam: false,
             },
             Variant {
                 label: "Compact colored (TabControlConfig::compact)",
                 cfg: quiet(TabControlConfig::compact()),
-                seam: false,
             },
         ];
         let blocks = variants
@@ -148,17 +147,9 @@ impl App {
                         v.cfg.clone(),
                     );
                     let ids: Vec<_> = samples().into_iter().map(|s| tabs.add(s)).collect();
-                    tabs.set_active(ids[1]);
-                    let mut theme = egui_theme_kit::widgets::tab_theme(&pack.palette);
-                    if !v.seam {
-                        theme.seam = Color32::TRANSPARENT;
-                    }
-                    tabs.theme = theme;
-                    Block {
-                        tabs,
-                        dark: is_dark,
-                        pack,
-                    }
+                    tabs.set_active(ids[active.min(ids.len() - 1)]);
+                    tabs.theme = egui_theme_kit::widgets::tab_theme_for(&pack.palette, &v.cfg);
+                    Block { tabs, pack }
                 })
             })
             .collect();
@@ -192,7 +183,11 @@ fn show_block(ui: &mut egui::Ui, b: &mut Block) {
         RichText::new(format!(
             "{} ({})",
             b.pack.name,
-            if b.dark { "dark" } else { "light" }
+            if b.pack.palette.is_dark {
+                "dark"
+            } else {
+                "light"
+            }
         ))
         .small()
         .weak(),
@@ -218,8 +213,24 @@ fn show_block(ui: &mut egui::Ui, b: &mut Block) {
 }
 
 fn main() -> eframe::Result<()> {
-    let dark = egui_theme_kit::first_dark().unwrap_or_else(egui_theme_kit::default_pack);
-    let light = egui_theme_kit::first_light().unwrap_or_else(egui_theme_kit::default_pack);
+    // Паки колонок: `TABS_STYLES_PACKS=<левый>,<правый>` (например
+    // `night-rider,slate-rider`); по умолчанию — первый тёмный и первый
+    // светлый. `TABS_STYLES_ACTIVE=<индекс>` — активная вкладка (по умолчанию
+    // 1; 3 — вкладка с точкой «изменено» становится активной).
+    let ids = std::env::var("TABS_STYLES_PACKS").unwrap_or_default();
+    let mut ids = ids.split(',').filter_map(egui_theme_kit::by_id);
+    let dark = ids
+        .next()
+        .or_else(egui_theme_kit::first_dark)
+        .unwrap_or_else(egui_theme_kit::default_pack);
+    let light = ids
+        .next()
+        .or_else(egui_theme_kit::first_light)
+        .unwrap_or_else(egui_theme_kit::default_pack);
+    let active = std::env::var("TABS_STYLES_ACTIVE")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1);
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 760.0]),
         ..Default::default()
@@ -230,7 +241,7 @@ fn main() -> eframe::Result<()> {
         Box::new(move |cc| {
             // Окно в тёмной теме; светлые блоки красят свой фон сами.
             dark.apply(&cc.egui_ctx);
-            Ok(Box::new(App::new(dark, light)))
+            Ok(Box::new(App::new(dark, light, active)))
         }),
     )
 }

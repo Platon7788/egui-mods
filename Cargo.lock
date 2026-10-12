@@ -1012,6 +1012,7 @@ dependencies = [
 name = "egui-mods-core"
 version = "0.1.0"
 dependencies = [
+ "eframe",
  "egui",
  "egui-test-rig",
  "smol_str 0.3.6",
@@ -1131,9 +1132,11 @@ dependencies = [
 name = "egui-toast"
 version = "0.1.0"
 dependencies = [
+ "eframe",
  "egui",
  "egui-mods-core",
  "egui-test-rig",
+ "egui-theme-kit",
  "emath",
  "epaint",
 ]

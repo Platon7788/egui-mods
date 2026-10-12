@@ -15,6 +15,11 @@ smol_str.workspace = true
 
 [dev-dependencies]
 egui-test-rig = { path = "../egui-test-rig" }
+eframe = { version = "0.36.2", default-features = false, features = ["glow", "default_fonts"] }
+
+[[example]]
+name = "filter-bar-demo"
+path = "examples/filter_bar.rs"
 
 [lints]
 workspace = true

@@ -1,8 +1,9 @@
 //! Демо egui-hex: вкладки «Образ» (синтетический PE-подобный образ 4 МиБ с
 //! секциями/функциями/строками/импортами как регионами и указателями) и
-//! «Память» (виртуальный 1 ТиБ источник с дырками). Тулбар — все режимы,
+//! «Память» (виртуальный 1 ТиБ источник с дырками) и «Разреженный»
+//! (несколько читаемых отрезков, дырки свёрнуты `collapse_holes`). Тулбар — все режимы,
 //! справа — инспектор, снизу — статус. Снимок изнутри приложения:
-//! `HEX_DEMO_SHOT=<png> HEX_DEMO_SCENE=image|memory|light|search|edit|pack:<id>`.
+//! `HEX_DEMO_SHOT=<png> HEX_DEMO_SCENE=image|memory|sparse|light|search|edit|pack:<id>`.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -284,6 +285,56 @@ impl HexSource for Memory {
     }
 }
 
+// ─── Разреженный источник ─────────────────────────────────────────────
+
+/// Читаемые отрезки `[начало, конец)` смещений разреженного источника;
+/// между ними — дырки (как у снимка памяти процесса).
+const SPARSE_SEGMENTS: [(u64, u64); 4] = [
+    (0x0000, 0x0100),
+    (0x1000, 0x10C0),
+    (0x8000, 0x8080),
+    (0x2_0000, 0x2_0120),
+];
+
+/// Источник из нескольких читаемых отрезков. Реализует `next_readable` и
+/// `readable_end`, поэтому `collapse_holes` строит карту за один вызов на
+/// отрезок и показывает дырки строками-разделителями.
+struct Sparse;
+
+impl HexSource for Sparse {
+    fn len(&self) -> u64 {
+        0x2_1000
+    }
+    fn base(&self) -> u64 {
+        0x0040_0000
+    }
+    fn read(&self, offset: u64, out: &mut [u8]) -> usize {
+        let Some(&(_, end)) = SPARSE_SEGMENTS
+            .iter()
+            .find(|&&(a, b)| (a..b).contains(&offset))
+        else {
+            return 0;
+        };
+        let n = out.len().min((end - offset) as usize);
+        for (i, b) in out[..n].iter_mut().enumerate() {
+            *b = ((offset + i as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 56) as u8;
+        }
+        n
+    }
+    fn next_readable(&self, offset: u64) -> Option<u64> {
+        SPARSE_SEGMENTS
+            .iter()
+            .map(|&(a, _)| a)
+            .find(|&a| a >= offset)
+    }
+    fn readable_end(&self, offset: u64) -> Option<u64> {
+        SPARSE_SEGMENTS
+            .iter()
+            .find(|&&(a, b)| (a..b).contains(&offset))
+            .map(|&(_, b)| b)
+    }
+}
+
 // ─── Хуки ─────────────────────────────────────────────────────────────
 
 struct View<'a> {
@@ -323,6 +374,8 @@ impl HexView for View<'_> {
 enum Tab {
     Image,
     Memory,
+    /// Разреженный источник с режимом `collapse_holes`.
+    Sparse,
 }
 
 struct Shot {
@@ -381,6 +434,7 @@ struct App {
     memory: Memory,
     image_state: HexState,
     memory_state: HexState,
+    sparse_state: HexState,
     cfg: HexConfig,
     theme: HexTheme,
     keymap: KeyMap,
@@ -409,6 +463,7 @@ impl App {
             },
             image_state: HexState::new(),
             memory_state: HexState::new(),
+            sparse_state: HexState::new(),
             cfg,
             theme: HexTheme::dark(),
             keymap: KeyMap::default(),
@@ -435,6 +490,11 @@ impl App {
         if shot.frame == 2 {
             match shot.scene.as_str() {
                 "memory" => self.tab = Tab::Memory,
+                // Выделение через дырку: контур обрывается у краёв отрезков.
+                "sparse" => {
+                    self.tab = Tab::Sparse;
+                    self.sparse_state.select_offsets(0xE0..0x1030);
+                }
                 "light" => {
                     self.theme_choice = ThemeChoice::BuiltinLight;
                     self.theme = self.theme_choice.apply(ctx);
@@ -495,6 +555,7 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.tab, Tab::Image, "Образ");
             ui.selectable_value(&mut self.tab, Tab::Memory, "Память (1 ТиБ)");
+            ui.selectable_value(&mut self.tab, Tab::Sparse, "Разреженный");
             ui.separator();
             let mut bpr_auto = self.cfg.bytes_per_row == BytesPerRow::Auto;
             if ui.checkbox(&mut bpr_auto, "auto").changed() {
@@ -666,6 +727,7 @@ impl App {
         match self.tab {
             Tab::Image => &mut self.image_state,
             Tab::Memory => &mut self.memory_state,
+            Tab::Sparse => &mut self.sparse_state,
         }
     }
 
@@ -677,6 +739,9 @@ impl App {
             Tab::Memory => {
                 let _ = self.memory_state.undo(&self.memory);
             }
+            Tab::Sparse => {
+                let _ = self.sparse_state.undo(&Sparse);
+            }
         }
     }
 
@@ -687,6 +752,9 @@ impl App {
             }
             Tab::Memory => {
                 let _ = self.memory_state.redo(&self.memory);
+            }
+            Tab::Sparse => {
+                let _ = self.sparse_state.redo(&Sparse);
             }
         }
     }
@@ -710,6 +778,7 @@ impl eframe::App for App {
                 let (st, base) = match self.tab {
                     Tab::Image => (&self.image_state, self.image.source.base()),
                     Tab::Memory => (&self.memory_state, self.memory.base()),
+                    Tab::Sparse => (&self.sparse_state, Sparse.base()),
                 };
                 let cur = base.wrapping_add(st.cursor_offset());
                 let sel = st
@@ -758,11 +827,21 @@ impl eframe::App for App {
                                 &mut self.memory_state,
                                 &egui_hex::NoView,
                             ),
+                            Tab::Sparse => hex_inspector(
+                                ui,
+                                egui::Id::new("insp_sparse"),
+                                &Sparse,
+                                &self.cfg,
+                                &self.theme,
+                                &mut self.sparse_state,
+                                &egui_hex::NoView,
+                            ),
                         };
                         if let Some(a) = ev.follow {
                             let (st, base) = match self.tab {
                                 Tab::Image => (&mut self.image_state, self.image.source.base()),
                                 Tab::Memory => (&mut self.memory_state, self.memory.base()),
+                                Tab::Sparse => (&mut self.sparse_state, Sparse.base()),
                             };
                             st.goto_offset(a.wrapping_sub(base));
                         }
@@ -796,12 +875,29 @@ impl eframe::App for App {
                     &mut self.memory_state,
                     &egui_hex::NoView,
                 ),
+                Tab::Sparse => {
+                    // Дырки между отрезками сворачиваются в строки-разделители.
+                    let mut cfg = self.cfg.clone();
+                    cfg.collapse_holes = true;
+                    hex_view(
+                        ui,
+                        egui::Id::new("hex_sparse"),
+                        &Sparse,
+                        &HexRegions::new(),
+                        &cfg,
+                        &self.theme,
+                        &self.keymap,
+                        &mut self.sparse_state,
+                        &egui_hex::NoView,
+                    )
+                }
             })
             .inner;
         if let Some(a) = events.follow {
             let (st, base) = match self.tab {
                 Tab::Image => (&mut self.image_state, self.image.source.base()),
                 Tab::Memory => (&mut self.memory_state, self.memory.base()),
+                Tab::Sparse => (&mut self.sparse_state, Sparse.base()),
             };
             st.goto_offset(a.wrapping_sub(base));
             self.status = format!("переход по указателю → 0x{a:X}");

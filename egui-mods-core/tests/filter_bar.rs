@@ -189,3 +189,41 @@ fn narrow_bar_hides_count_and_edit_stays_left_of_clear() {
     let h = r.rect.height();
     assert!(r.rect.right() <= x0 + h * 2.0 + 0.5, "{:?}", r.rect);
 }
+
+#[test]
+fn clear_cross_is_painted_above_the_background() {
+    let rig = Rig::new([400., 100.]).warmed_up();
+    let mut text = "abc".to_owned();
+    let mut bg = egui::Color32::TRANSPARENT;
+    let mut rect = Rect::NOTHING;
+    let out = rig.frame(vec![], |ui| {
+        bg = ui.visuals().extreme_bg_color;
+        filter_bar(ui, &mut text, FilterBarOptions::new("п", 1, 5));
+        rect = ui.min_rect();
+    });
+    let shapes = out.flat();
+    let bg_idx = shapes
+        .iter()
+        .position(|s| matches!(s, egui::Shape::Rect(r) if r.fill == bg && r.rect == rect))
+        .expect("подложка поля");
+    // Крестик — два отрезка внутри правой клетки `h × h`; рисуются после подложки.
+    let h = rect.height();
+    let cell = Rect::from_min_max(
+        egui::pos2(rect.right() - h, rect.top()),
+        rect.right_bottom(),
+    );
+    let cross: Vec<usize> = shapes
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| {
+            matches!(s, egui::Shape::LineSegment { points, .. }
+                if points.iter().all(|p| cell.contains(*p)))
+        })
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(cross.len(), 2, "два отрезка крестика");
+    assert!(
+        cross.iter().all(|&i| i > bg_idx),
+        "крестик закрыт подложкой"
+    );
+}

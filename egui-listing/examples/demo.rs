@@ -18,8 +18,8 @@ use egui::{Color32, Id};
 use egui_listing::knowledge::{HintVerbosity, Knowledge, Locale, Resolved};
 use egui_listing::{
     AddrFormat, ArrowKind, Hint, JumpArrow, KeyMap, LineBuilder, LineContext, LineKind, LineMark,
-    LinkTarget, ListingConfig, ListingSource, ListingState, ListingTheme, SymbolId, TokenClass,
-    Xref, XrefKind, listing,
+    LinkTarget, ListingConfig, ListingSource, ListingState, ListingTheme, SymbolId, Token,
+    TokenClass, Xref, XrefKind, listing,
 };
 use smol_str::SmolStr;
 use std::collections::{HashMap, HashSet};
@@ -70,6 +70,10 @@ enum K {
     Data {
         s: u8,
     },
+    /// Инструкция с токеном другой гарнитуры (`Token::font_family`).
+    FontMix,
+    /// Строка псевдокода (`LineKind::Text`).
+    Prose,
 }
 
 #[derive(Clone, Copy)]
@@ -117,6 +121,14 @@ impl FakeDisasm {
             s.lines.push(L {
                 addr: s.next_addr,
                 kind: K::Data { s: i as u8 },
+            });
+            s.next_addr += 16;
+        }
+        // Образцы токена другой гарнитуры и строки `LineKind::Text`.
+        for kind in [K::FontMix, K::Prose] {
+            s.lines.push(L {
+                addr: s.next_addr,
+                kind,
             });
             s.next_addr += 16;
         }
@@ -332,6 +344,37 @@ impl ListingSource for FakeDisasm {
             }
             K::Blank => {
                 out.kind(LineKind::Blank);
+            }
+            K::FontMix => {
+                out.kind(LineKind::Instruction)
+                    .address(l.addr)
+                    .segment(".text")
+                    .mnemonic("mov")
+                    .register("rax")
+                    .punct(", ")
+                    .token(
+                        Token::new("proportional «имя»", TokenClass::Plain)
+                            .with_font_family(egui::FontFamily::Proportional),
+                    )
+                    .punct(", ")
+                    .immediate("1Fh")
+                    .comment("токен другой гарнитуры сдвигает комментарий строки");
+            }
+            K::Prose => {
+                out.kind(LineKind::Text)
+                    .address(l.addr)
+                    .segment(".text")
+                    .keyword("if")
+                    .punct(" (")
+                    .plain("cfg")
+                    .punct(" == ")
+                    .immediate("NULL")
+                    .punct(") ")
+                    .keyword("return")
+                    .punct(" ")
+                    .immediate("-1")
+                    .punct(";")
+                    .comment("псевдокод: токены подряд, без колонки мнемоники");
             }
             K::Header => {
                 out.kind(LineKind::FunctionHeader)
