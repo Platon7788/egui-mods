@@ -16,7 +16,7 @@ use egui_mods_core::{clipper::VisibleRange, sanitize::finite_or, visible_rows};
 use egui_vtable::dnd::{
     self, DragItems, DragKeys, DropHover, DropMark, DropPosition, DropPositions, RowDragPayload,
 };
-use egui_vtable::layout::{accumulate_xs, compute_widths, sanitize_row_h};
+use egui_vtable::layout::{accumulate_xs_into, compute_widths_into, sanitize_row_h};
 use egui_vtable::paint::{self, EditOutcome};
 use egui_vtable::{
     Borders, CELL_PAD_X, CellEditInterrupted, CellEditInterruptionReason, CellKind, ColumnDef,
@@ -358,24 +358,33 @@ fn validate_editor<C: ?Sized, T: TreeNodeCtx<C>>(
         state.interrupt_edit(reason);
         return;
     }
-    let mut current = String::new();
+    // Буфер из состояния: `String` на кадр не аллоцируется (только при открытии).
+    let mut current = std::mem::take(&mut state.edit_scratch);
+    current.clear();
     let data = arena.get(node).expect("проверен живой узел").data();
     data.cell(ctx, col, &mut current);
     if let Some(origin) = &state.edit_origin {
-        if origin.arena != arena.instance_id() || origin.node != node || origin.col != col {
-            state.interrupt_edit(CellEditInterruptionReason::IdentityChanged);
-        } else if origin.original != current {
-            state.interrupt_edit(CellEditInterruptionReason::SourceChanged);
+        let verdict =
+            if origin.arena != arena.instance_id() || origin.node != node || origin.col != col {
+                Some(CellEditInterruptionReason::IdentityChanged)
+            } else if origin.original != current {
+                Some(CellEditInterruptionReason::SourceChanged)
+            } else {
+                None
+            };
+        if let Some(reason) = verdict {
+            state.interrupt_edit(reason);
         }
     } else {
         state.edit_origin = Some(EditOrigin {
             arena: arena.instance_id(),
             node,
             col,
-            original: current,
+            original: current.clone(),
             key: data.key(ctx),
         });
     }
+    state.edit_scratch = current;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -419,12 +428,16 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
         outer_rect.right_bottom(),
     );
 
-    let vis_cols: Vec<usize> = (0..cols.len())
-        .filter(|&c| !state.is_column_hidden(c))
-        .collect();
+    // Буферы берутся из состояния и возвращаются в конце кадра.
+    let mut scratch = std::mem::take(&mut state.layout_scratch);
+    scratch.vis_cols.clear();
+    scratch
+        .vis_cols
+        .extend((0..cols.len()).filter(|&c| !state.is_column_hidden(c)));
+    compute_widths_into(&mut scratch, cols, &state.widths, inner_w, theme, ui);
+    accumulate_xs_into(outer_rect.left(), &scratch.widths, &mut scratch.col_xs);
+    let (vis_cols, widths, col_xs) = (&scratch.vis_cols, &scratch.widths, &scratch.col_xs);
     paint::view_semantics(ui, id, n, vis_cols.len(), true);
-    let widths = compute_widths(&vis_cols, cols, &state.widths, inner_w, theme, ui);
-    let col_xs = accumulate_xs(outer_rect.left(), &widths);
 
     // Follow задаёт исходную позицию нового окна; ручной scroll_to/колесо
     // ниже имеют приоритет. Навигация и scrollbar также применяются позже.
@@ -489,10 +502,11 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
         ui.memory(|m| m.has_focus(id)) && ui.input(|i| i.focused)
     };
 
+    // Один зонд AccessKit на кадр (он берёт write-lock контекста).
+    let accessibility = ui.ctx().accesskit_node_builder(id, |_| {}).is_some();
     if cfg.header {
         let header_clip = egui_vtable::layout::rounded_clip_rect(header_rect, outer_rect, radius)
             .intersect(ui.clip_rect());
-        let accessibility = ui.ctx().accesskit_node_builder(id, |_| {}).is_some();
         let mut header_ui = if accessibility {
             Some(
                 ui.new_child(
@@ -548,7 +562,6 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
     }
     let cfg = &guarded_cfg;
     state.edit_drawn = false;
-    let accessibility = ui.ctx().accesskit_node_builder(id, |_| {}).is_some();
     let body_clip = body_rect.intersect(ui.clip_rect());
     // При editable конфигурации редактор может открыться внутри draw_body;
     // его scope/put не должен менять layout внешнего родителя.
@@ -567,8 +580,28 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
     let (toggled, drag_from) =
         paint::with_clip_rect(body_ui.as_mut().unwrap_or(ui), body_clip, |ui| {
             draw_body(
-                ui, id, &painter, body_rect, flat, arena, ctx, &vis_cols, &col_xs, cols, cfg,
-                theme, state, row_h, range, scroll_y, origin, outer_rect, radius, actions, events,
+                ui,
+                id,
+                &painter,
+                body_rect,
+                flat,
+                arena,
+                ctx,
+                &vis_cols,
+                &col_xs,
+                cols,
+                cfg,
+                theme,
+                state,
+                row_h,
+                range,
+                scroll_y,
+                origin,
+                outer_rect,
+                radius,
+                actions,
+                accessibility,
+                events,
             )
         });
     if let Some(nid) = toggled {
@@ -713,6 +746,7 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
         }
     }
     state.at_bottom = state.scroll_row >= max_scroll_row - 0.5;
+    state.layout_scratch = scratch;
 }
 
 /// Редактор, не нарисованный в кадре, не висит вечно: только что открытый
@@ -779,6 +813,7 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
     outer_rect: Rect,
     radius: f32,
     actions: bool,
+    accessibility: bool,
     events: &mut TreeEvents,
 ) -> (Option<NodeId>, Option<NodeId>) {
     let mut drag_from = None;
@@ -790,7 +825,6 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
         .flatten();
     let mods = ui.input(|i| i.modifiers);
     let widget_id = id;
-    let accessibility = ui.ctx().accesskit_node_builder(widget_id, |_| {}).is_some();
     let body_clip = ui.clip_rect();
     let id = id.with(("arena", arena.instance_id()));
     let mut toggled: Option<NodeId> = None;

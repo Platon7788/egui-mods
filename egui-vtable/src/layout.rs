@@ -54,6 +54,140 @@ pub(crate) fn chars_width(ui: &Ui, n: u16, font: &FontId, sortable: bool) -> f32
     g.rect.width() * f32::from(n) + CELL_PAD_X * 2.0 + arrow
 }
 
+/// Запись кэша ширин `Auto`/`Chars`: ключ — колонка, шрифт, текст, масштаб.
+#[derive(Clone, Debug)]
+struct WidthEntry {
+    col: usize,
+    chars: Option<u16>,
+    sortable: bool,
+    size_bits: u32,
+    family: egui::FontFamily,
+    text: String,
+    ppp_bits: u32,
+    fonts_id: usize,
+    width: f32,
+}
+
+/// Переиспользуемые за кадр буферы раскладки колонок и кэш ширин `Auto`/`Chars`.
+///
+/// Лежат в состоянии виджета: в установившемся режиме кадр не аллоцирует
+/// ни три `Vec` (видимые колонки, ширины, X-границы), ни копию подписи
+/// на раскладку. Кэш ширин привязан к колонке, шрифту (размер и семейство),
+/// тексту, `pixels_per_point` и набору шрифтов контекста.
+#[doc(hidden)]
+#[derive(Clone, Debug, Default)]
+pub struct LayoutScratch {
+    pub vis_cols: Vec<usize>,
+    pub widths: Vec<f32>,
+    pub col_xs: Vec<f32>,
+    cache: Vec<WidthEntry>,
+    /// Сколько раз ширина реально измерялась раскладкой (для тестов).
+    pub measured: usize,
+}
+
+impl LayoutScratch {
+    #[allow(clippy::too_many_arguments)]
+    fn cached(
+        &mut self,
+        ui: &Ui,
+        col: usize,
+        chars: Option<u16>,
+        sortable: bool,
+        text: &str,
+        font: &FontId,
+    ) -> f32 {
+        let font = normalized_font(font);
+        let ppp = ui.ctx().pixels_per_point().to_bits();
+        let fonts_id = ui
+            .ctx()
+            .fonts(|f| std::ptr::from_ref(f.definitions()) as usize);
+        if let Some(e) = self.cache.iter().find(|e| {
+            e.col == col
+                && e.chars == chars
+                && e.sortable == sortable
+                && e.size_bits == font.size.to_bits()
+                && e.family == font.family
+                && e.ppp_bits == ppp
+                && e.fonts_id == fonts_id
+                && e.text == text
+        }) {
+            return e.width;
+        }
+        self.measured += 1;
+        let width = match chars {
+            Some(n) => chars_width(ui, n, &font, sortable),
+            None => auto_width(ui, text, &font),
+        };
+        self.cache.retain(|e| !(e.col == col && e.chars == chars));
+        self.cache.push(WidthEntry {
+            col,
+            chars,
+            sortable,
+            size_bits: font.size.to_bits(),
+            family: font.family,
+            text: text.to_owned(),
+            ppp_bits: ppp,
+            fonts_id,
+            width,
+        });
+        width
+    }
+}
+
+/// Как [`compute_widths`], но в буферы `scratch` и с кэшем ширин `Auto`/`Chars`:
+/// читает `scratch.vis_cols`, пишет `scratch.widths`.
+#[doc(hidden)]
+pub fn compute_widths_into(
+    scratch: &mut LayoutScratch,
+    cols: &[ColumnDef],
+    overrides: &[Option<f32>],
+    avail_w: f32,
+    theme: &TableTheme,
+    ui: &Ui,
+) {
+    let vis_cols = std::mem::take(&mut scratch.vis_cols);
+    let mut widths = std::mem::take(&mut scratch.widths);
+    widths_core(
+        &vis_cols,
+        cols,
+        overrides,
+        avail_w,
+        theme,
+        &mut widths,
+        &mut |col, c| {
+            let font = if col.mono {
+                &theme.font_mono
+            } else {
+                &theme.font_ui
+            };
+            match col.sizing {
+                Sizing::Auto => Some(scratch.cached(ui, c, None, false, &col.name, font)),
+                Sizing::Chars(n) => {
+                    Some(scratch.cached(ui, c, Some(n), col.sortable, "", &theme.font_mono))
+                }
+                _ => None,
+            }
+        },
+    );
+    scratch.vis_cols = vis_cols;
+    scratch.widths = widths;
+}
+
+/// Как [`accumulate_xs`], но в `out` без новой аллокации.
+#[doc(hidden)]
+pub fn accumulate_xs_into(left_x: f32, widths: &[f32], out: &mut Vec<f32>) {
+    out.clear();
+    let start = finite_or(left_x, 0.0).clamp(-MAX_LAYOUT_EXTENT, MAX_LAYOUT_EXTENT);
+    out.push(start);
+    let mut acc = start;
+    for &w in widths {
+        acc = (f64::from(acc) + f64::from(dimension(w, 0.0)))
+            .clamp(-f64::from(MAX_LAYOUT_EXTENT), f64::from(MAX_LAYOUT_EXTENT))
+            as f32;
+        out.push(acc);
+    }
+}
+
 /// Итоговые ширины видимых колонок (`vis_cols` — номера в `cols`).
 ///
 /// Приоритет: `overrides[col]` (ресайз пользователя) > `Fixed` > `Auto` /
@@ -71,7 +205,42 @@ pub fn compute_widths(
     theme: &TableTheme,
     ui: &Ui,
 ) -> Vec<f32> {
-    let mut widths = vec![0.0_f32; vis_cols.len()];
+    let mut widths = Vec::new();
+    widths_core(
+        vis_cols,
+        cols,
+        overrides,
+        avail_w,
+        theme,
+        &mut widths,
+        &mut |col, _| {
+            let font = if col.mono {
+                &theme.font_mono
+            } else {
+                &theme.font_ui
+            };
+            match col.sizing {
+                Sizing::Auto => Some(auto_width(ui, &col.name, font)),
+                Sizing::Chars(n) => Some(chars_width(ui, n, &theme.font_mono, col.sortable)),
+                _ => None,
+            }
+        },
+    );
+    widths
+}
+
+/// Общее ядро: `measure` даёт ширину `Auto`/`Chars`, для остальных — `None`.
+fn widths_core(
+    vis_cols: &[usize],
+    cols: &[ColumnDef],
+    overrides: &[Option<f32>],
+    avail_w: f32,
+    _theme: &TableTheme,
+    widths: &mut Vec<f32>,
+    measure: &mut dyn FnMut(&ColumnDef, usize) -> Option<f32>,
+) {
+    widths.clear();
+    widths.resize(vis_cols.len(), 0.0_f32);
     let mut fixed_sum = 0.0_f32;
     let mut stretch_total_weight = 0.0_f64;
     let mut stretch_count = 0usize;
@@ -86,15 +255,7 @@ pub fn compute_widths(
         }
         let w = match col.sizing {
             Sizing::Fixed(w) => dimension(w, 0.0),
-            Sizing::Auto => {
-                let font = if col.mono {
-                    &theme.font_mono
-                } else {
-                    &theme.font_ui
-                };
-                auto_width(ui, &col.name, font)
-            }
-            Sizing::Chars(n) => chars_width(ui, n, &theme.font_mono, col.sortable),
+            Sizing::Auto | Sizing::Chars(_) => measure(col, c).unwrap_or(0.0),
             Sizing::Stretch(weight) => {
                 stretch_total_weight += f64::from(finite_or(weight, 0.0).max(0.0));
                 stretch_count += 1;
@@ -127,7 +288,6 @@ pub fn compute_widths(
             widths[slot] = dimension(share, 0.0).max(dimension(col.min, 0.0));
         }
     }
-    widths
 }
 
 /// Кумулятивные X-координаты левого края каждой колонки, начиная с
@@ -217,4 +377,121 @@ pub fn rounded_vertical_clip_rect(
         egui::Rect::from_min_max(egui::pos2(r.min.y, r.min.x), egui::pos2(r.max.y, r.max.x))
     };
     swap(rounded_clip_rect(swap(segment), swap(outer), radius))
+}
+
+#[cfg(test)]
+mod scratch_tests {
+    use super::*;
+    use crate::TableState;
+    use crate::api::TableRow;
+    use crate::{TableConfig, virtual_table};
+    use egui::Id;
+
+    struct R;
+    impl TableRow for R {
+        fn cell(&self, _c: usize, out: &mut String) {
+            out.clear();
+            out.push('x');
+        }
+        fn compare(&self, _o: &Self, _c: usize) -> std::cmp::Ordering {
+            std::cmp::Ordering::Equal
+        }
+        fn matches(&self, _n: &str) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn column_buffers_are_reused_and_auto_chars_widths_are_measured_once() {
+        // P10: три Vec и копия подписи на Auto/Chars колонку — каждый кадр.
+        let rig = egui_test_rig::Rig::new([400.0, 200.0]).warmed_up();
+        let rows = vec![R, R, R];
+        let mut cols = vec![
+            ColumnDef::new("Автоширина"),
+            ColumnDef::new("n").chars(6).sortable(true),
+            ColumnDef::new("rest").stretch(1.0),
+        ];
+        let mut theme = TableTheme::default();
+        let cfg = TableConfig::default();
+        let mut state = TableState::new();
+        let frame = |cols: &[ColumnDef], theme: &TableTheme, state: &mut TableState| {
+            rig.frame(vec![], |ui| {
+                virtual_table(ui, Id::new("sc"), &rows, 0, cols, &cfg, theme, state);
+            });
+        };
+        frame(&cols, &theme, &mut state);
+        assert_eq!(state.layout_scratch.measured, 2, "Auto + Chars");
+        let ptr = state.layout_scratch.widths.as_ptr();
+        let cap = state.layout_scratch.col_xs.capacity();
+        for _ in 0..5 {
+            frame(&cols, &theme, &mut state);
+        }
+        assert_eq!(state.layout_scratch.measured, 2, "без повторных измерений");
+        assert_eq!(state.layout_scratch.widths.as_ptr(), ptr, "буфер тот же");
+        assert_eq!(state.layout_scratch.col_xs.capacity(), cap);
+        // Смена подписи или шрифта — одно новое измерение на колонку.
+        cols[0].name = "Другая подпись".into();
+        frame(&cols, &theme, &mut state);
+        assert_eq!(state.layout_scratch.measured, 3);
+        theme.font_mono = egui::FontId::monospace(16.0);
+        frame(&cols, &theme, &mut state);
+        assert_eq!(state.layout_scratch.measured, 4, "Chars по mono-шрифту");
+        let w = state.layout_scratch.widths.clone();
+        assert!(w[0] > 40.0 && w[1] > 40.0, "{w:?}");
+    }
+}
+
+#[cfg(test)]
+mod editor_scratch_tests {
+    use crate::api::TableRow;
+    use crate::{ColumnDef, TableConfig, TableState, TableTheme, virtual_table};
+    use egui::Id;
+
+    struct R;
+    impl TableRow for R {
+        fn cell(&self, _c: usize, out: &mut String) {
+            out.clear();
+            out.push_str("value that needs a heap buffer");
+        }
+        fn cell_editable(&self, _c: usize) -> bool {
+            true
+        }
+        fn compare(&self, _o: &Self, _c: usize) -> std::cmp::Ordering {
+            std::cmp::Ordering::Equal
+        }
+        fn matches(&self, _n: &str) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn editor_check_reuses_one_buffer_across_frames() {
+        // P10: `String::new()` на каждый кадр открытой правки.
+        let rig = egui_test_rig::Rig::new([400.0, 200.0]).warmed_up();
+        let rows = vec![R, R];
+        let cols = vec![ColumnDef::new("a").fixed(200.0)];
+        let (theme, cfg) = (
+            TableTheme::default(),
+            TableConfig {
+                text_editable: true,
+                ..Default::default()
+            },
+        );
+        let mut state = TableState::new();
+        assert!(state.start_editing(0, 0, "value that needs a heap buffer".into()));
+        let frame = |state: &mut TableState| {
+            rig.frame(vec![], |ui| {
+                virtual_table(ui, Id::new("es"), &rows, 0, &cols, &cfg, &theme, state);
+            });
+        };
+        frame(&mut state);
+        frame(&mut state);
+        let ptr = state.edit_scratch.as_ptr();
+        assert!(state.edit_scratch.capacity() > 0);
+        for _ in 0..5 {
+            frame(&mut state);
+        }
+        assert!(state.is_editing());
+        assert_eq!(state.edit_scratch.as_ptr(), ptr, "буфер тот же");
+    }
 }

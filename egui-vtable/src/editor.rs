@@ -105,9 +105,12 @@ pub(crate) fn validate<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row =
         state.interrupt_edit(Reason::PermissionChanged);
         return;
     }
-    let mut current = String::new();
+    let mut current = std::mem::take(&mut state.edit_scratch);
+    current.clear();
     source.cell(ctx, col, &mut current);
-    if current != origin.original {
+    let unchanged = current == origin.original;
+    state.edit_scratch = current;
+    if !unchanged {
         state.interrupt_edit(Reason::SourceChanged);
         return;
     }

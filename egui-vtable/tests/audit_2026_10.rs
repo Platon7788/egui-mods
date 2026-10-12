@@ -275,7 +275,7 @@ fn context_menu_stays_reachable_when_every_column_is_hidden() {
     let mut state = TableState::new();
     state.set_column_hidden(0, true);
     state.set_column_hidden(1, true);
-    let mut frame = |events: Vec<egui::Event>, state: &mut TableState| {
+    let frame = |events: Vec<egui::Event>, state: &mut TableState| {
         rig.frame(events, |ui| {
             virtual_table(ui, Id::new("b5"), &rows, 0, &cols, &cfg, &theme, state);
         })
@@ -303,7 +303,7 @@ fn menu_refuses_to_hide_the_last_visible_column() {
     );
     let mut state = TableState::new();
     state.set_column_hidden(0, true);
-    let mut frame = |events: Vec<egui::Event>, state: &mut TableState| {
+    let frame = |events: Vec<egui::Event>, state: &mut TableState| {
         rig.frame(events, |ui| {
             virtual_table(ui, Id::new("b5b"), &rows, 0, &cols, &cfg, &theme, state);
         })

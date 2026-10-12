@@ -15,7 +15,7 @@ use crate::api::{
 use crate::dnd::{self, DragItems, DragKeys, DropHover, DropMark, DropPosition, RowDragPayload};
 use crate::editor;
 use crate::index::ViewRef;
-use crate::layout::{CELL_PAD_X, accumulate_xs, compute_widths, sanitize_row_h};
+use crate::layout::{CELL_PAD_X, accumulate_xs_into, compute_widths_into, sanitize_row_h};
 use crate::paint::{self, EditOutcome, SCROLLBAR_W};
 use crate::state::{DragOrigin, OwnDrag, TableState};
 use egui::{CornerRadius, DragAndDrop, Id, Key, Pos2, Rect, Sense, Ui, Vec2};
@@ -206,12 +206,17 @@ fn draw_table<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Si
     );
 
     // ── (3) Видимые колонки и их ширины. ────────────────────────────────
-    let vis_cols: Vec<usize> = (0..cols.len())
-        .filter(|&c| !state.is_column_hidden(c))
-        .collect();
+    // Буферы берутся из состояния и возвращаются в конце кадра: без трёх
+    // `Vec` и копий подписей на каждый кадр.
+    let mut scratch = std::mem::take(&mut state.layout_scratch);
+    scratch.vis_cols.clear();
+    scratch
+        .vis_cols
+        .extend((0..cols.len()).filter(|&c| !state.is_column_hidden(c)));
+    compute_widths_into(&mut scratch, cols, &state.widths, inner_w, theme, ui);
+    accumulate_xs_into(outer_rect.left(), &scratch.widths, &mut scratch.col_xs);
+    let (vis_cols, widths, col_xs) = (&scratch.vis_cols, &scratch.widths, &scratch.col_xs);
     paint::view_semantics(ui, id, view.len(), vis_cols.len(), false);
-    let widths = compute_widths(&vis_cols, cols, &state.widths, inner_w, theme, ui);
-    let col_xs = accumulate_xs(outer_rect.left(), &widths);
 
     // ── (4) Отложенный scroll_to. ───────────────────────────────────────
     // Follow задаёт исходную позицию нового окна; ручной scroll_to/колесо
@@ -293,9 +298,11 @@ fn draw_table<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Si
         },
     );
 
+    // Один зонд AccessKit на кадр (он берёт write-lock контекста).
+    let accessibility = ui.ctx().accesskit_node_builder(id, |_| {}).is_some();
+
     // ── (7) Заголовок. ──────────────────────────────────────────────────
     if cfg.header {
-        let accessibility = ui.ctx().accesskit_node_builder(id, |_| {}).is_some();
         let header_clip = crate::layout::rounded_clip_rect(header_rect, outer_rect, radius)
             .intersect(ui.clip_rect());
         let mut header_ui = if accessibility {
@@ -355,8 +362,27 @@ fn draw_table<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Si
     // ── (8) Видимые строки. ─────────────────────────────────────────────
     state.edit_drawn = false;
     let drag_from = draw_body(
-        ui, id, &painter, body_rect, outer_rect, view, rows, ctx, &vis_cols, &col_xs, cols, cfg,
-        theme, state, row_h, range, scroll_y, origin, actions, events,
+        ui,
+        id,
+        &painter,
+        body_rect,
+        outer_rect,
+        view,
+        rows,
+        ctx,
+        &vis_cols,
+        &col_xs,
+        cols,
+        cfg,
+        theme,
+        state,
+        row_h,
+        range,
+        scroll_y,
+        origin,
+        actions,
+        accessibility,
+        events,
     );
     if actions {
         editor::finish_undrawn(view, rows, cols, state, range, ui.ctx(), events);
@@ -498,6 +524,7 @@ fn draw_table<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Si
     state.cursor_key = state
         .cursor
         .and_then(|i| crate::source::row_key(rows, i, ctx).map(|k| (i, k)));
+    state.layout_scratch = scratch;
 }
 
 /// Перенести выделение и курсор по ключам при смене `rows_version`. Возвращает
@@ -601,9 +628,9 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Siz
     scroll_y: f32,
     origin: usize,
     actions: bool,
+    accessibility: bool,
     events: &mut TableEvents,
 ) -> Option<usize> {
-    let accessibility = ui.ctx().accesskit_node_builder(id, |_| {}).is_some();
     // Редактор может открыться в этом же проходе и изменить min_rect родителя.
     // Поэтому editable путь и AccessKit сохраняют собственный body Ui.
     let body_clip = rect.intersect(ui.clip_rect());

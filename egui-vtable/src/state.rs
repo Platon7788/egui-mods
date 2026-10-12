@@ -175,6 +175,10 @@ pub struct TableState {
     /// Выселение строк сделало индексы payload чужими: виджет сбросит его
     /// на ближайшем кадре (как при FIFO-сдвиге источника).
     pub(crate) drag_cancel_pending: bool,
+    /// Буфер сверки текста редактируемой ячейки (без `String` на кадр).
+    pub(crate) edit_scratch: String,
+    /// Буферы раскладки колонок и кэш ширин: кадр их переиспользует.
+    pub(crate) layout_scratch: crate::layout::LayoutScratch,
 }
 
 /// Перетаскивание, начатое этой таблицей.

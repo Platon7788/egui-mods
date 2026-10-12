@@ -72,6 +72,10 @@ pub struct TreeState {
     /// Число видимых строк, нарисованное прошлым кадром: его смена просит
     /// один кадр, чтобы счёт из [`Self::visible_len`] над деревом догнал.
     pub(crate) drawn_len: Option<usize>,
+    /// Буфер сверки текста редактируемой ячейки (без `String` на кадр).
+    pub(crate) edit_scratch: String,
+    /// Буферы раскладки колонок и кэш ширин: кадр их переиспользует.
+    pub(crate) layout_scratch: egui_vtable::layout::LayoutScratch,
 }
 
 /// Identity и исходный текст ячейки на момент допуска редактора.

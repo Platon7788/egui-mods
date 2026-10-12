@@ -105,7 +105,9 @@ fn draw_header_inner(
         resp.context_menu(|ui| columns_menu(ui, menu_title, cols, hidden));
     }
 
-    if !resizable {
+    // Жест ресайза живёт только пока кнопка зажата: без зажатой кнопки
+    // отменять нечего, а `data_mut` на колонку каждый кадр — лишние локи.
+    if !resizable && ui.input(|i| i.pointer.any_down()) {
         for &c in vis_cols {
             crate::pointer_gesture::cancel(ui, id.with(("resize", c)));
         }
