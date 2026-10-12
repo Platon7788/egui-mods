@@ -376,6 +376,9 @@ pub struct ProfState {
     /// История отсоединена от профайлера ([`crate::ProfPanel::set_visible`]):
     /// пометка в сводке.
     pub(crate) detached: bool,
+    /// История этого процесса ([`crate::SourceCapabilities::in_process`]):
+    /// счётчики процесса к ней применимы. Ставит рабочее пространство.
+    pub(crate) in_process: bool,
     /// В сводке есть ограничения записи — подсказка при наведении.
     pub(crate) info_restricted: bool,
 
@@ -573,6 +576,7 @@ impl ProfState {
             info: String::new(),
             info_key: None,
             detached: false,
+            in_process: false,
             info_restricted: false,
             hover: None,
             menu_target: None,

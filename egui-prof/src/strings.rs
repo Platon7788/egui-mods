@@ -1035,6 +1035,27 @@ prof_strings! {
     mem_lost_blocks: "потеряно блоков:", "blocks lost:";
     /// Вид «Память»: что значит неполная запись.
     mem_incomplete_note: "утечки и итоги неточны", "leaks and totals are inaccurate";
+    /// Предупреждение: из истории выпали блоки записи (переполнение бэклога
+    /// приёма или потеря транспорта) — далее число блоков.
+    history_gap: "Пропуск в истории — потеряно блоков записи:", "History gap — recording blocks lost:";
+    /// Вид «Память»: приём не успевал, записи памяти прорежены (далее число).
+    mem_thinned: "Приём не успевал — записи памяти прорежены:", "Ingest fell behind — memory records thinned:";
+    /// Подсказка к предупреждению о прореженной памяти.
+    mem_thinned_hint:
+        "Поток событий памяти больше, чем успевает принять история: часть записей памяти убрана, зоны и блокировки целы. Утечки и итоги памяти неточны. Размер кольца не поможет — включите семплинг учёта памяти (sample_bytes) или пишите в файл.",
+        "The memory event stream is larger than the history can ingest: some memory records were removed, zones and locks are intact. Leaks and memory totals are inaccurate. A bigger ring does not help — enable memory sampling (sample_bytes) or record to a file.";
+    /// Вид «Память»: история памяти начинается позже истории зон (далее момент).
+    mem_since: "память с", "memory from";
+    /// Подсказка к предупреждению о пропуске в истории.
+    history_gap_hint:
+        "Приём не успевал за записью (бэклог переполнился) или транспорт потерял блоки: зоны и события памяти этого времени отсутствуют. Включите семплинг учёта памяти (sample_bytes) или увеличьте memory_budget.",
+        "Ingest could not keep up (the backlog overflowed) or the transport lost blocks: zones and memory events of that time are missing. Enable memory sampling (sample_bytes) or raise memory_budget.";
+    /// Вид «Память»: стеки выделений не поместились в таблицу (далее число).
+    mem_stacks_dropped: "Таблица стеков полна — выделений без стека:", "Stack table full — allocations without a stack:";
+    /// Подсказка к предупреждению о полной таблице стеков.
+    mem_stacks_dropped_hint:
+        "Таблица стеков процесса исчерпана: новые стеки не записываются, сводки по стекам неполны. Увеличьте её при запуске: prof_alloc::configure_stacks(StackTableConfig { max_stacks, max_frames }) или уменьшите callstack_depth.",
+        "The process stack table is full: new stacks are not recorded, per-stack summaries are incomplete. Enlarge it at startup: prof_alloc::configure_stacks(StackTableConfig { max_stacks, max_frames }) or lower callstack_depth.";
     /// Подсказка к предупреждению о неполной записи памяти.
     mem_incomplete_hint:
         "Кольца потоков переполнялись, события памяти потеряны: выделения без освобождений могут оказаться ложными утечками, суммы — меньше настоящих. Увеличьте кольцо (ProfilerBuilder::ring_bytes) для потоков, пишущих память.",

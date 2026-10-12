@@ -195,11 +195,10 @@ impl ProfPanel {
     pub fn with_collector(mut self, collector: Collector) -> Self {
         self.source_epoch = self.source_epoch.wrapping_add(1);
         let label = self.workspace.source().label.clone();
-        self.workspace.set_source(crate::SourceInfo::new(
-            (self.id, self.source_epoch),
-            label,
-            crate::SourceKind::Live,
-        ));
+        let mut info =
+            crate::SourceInfo::new((self.id, self.source_epoch), label, crate::SourceKind::Live);
+        info.capabilities.in_process = true;
+        self.workspace.set_source(info);
         self.source = Source::Sync(Box::new(collector), None);
         self
     }
@@ -212,11 +211,10 @@ impl ProfPanel {
     pub fn with_live(mut self, live: LiveCollector) -> Self {
         self.source_epoch = self.source_epoch.wrapping_add(1);
         let label = self.workspace.source().label.clone();
-        self.workspace.set_source(crate::SourceInfo::new(
-            (self.id, self.source_epoch),
-            label,
-            crate::SourceKind::Live,
-        ));
+        let mut info =
+            crate::SourceInfo::new((self.id, self.source_epoch), label, crate::SourceKind::Live);
+        info.capabilities.in_process = true;
+        self.workspace.set_source(info);
         self.source = Source::Live(live, None);
         self
     }
@@ -522,8 +520,9 @@ impl ProfPanel {
         };
         if self.workspace.source().kind != kind {
             let label = self.workspace.source().label.clone();
-            self.workspace
-                .set_source(crate::SourceInfo::new(self.id.with("owned"), label, kind));
+            let mut info = crate::SourceInfo::new(self.id.with("owned"), label, kind);
+            info.capabilities.in_process = kind == crate::SourceKind::Live;
+            self.workspace.set_source(info);
         }
         self.show_inner(ui, true, extra)
     }

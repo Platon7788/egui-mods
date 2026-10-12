@@ -88,6 +88,11 @@ pub struct SourceCapabilities {
     /// «Включить учёт памяти» ([`ProfEvents::memory_accounting_requested`]).
     /// По умолчанию выключено — кнопки нет.
     pub memory_accounting: bool,
+    /// История — этого процесса (панель владеет `Collector` / `LiveCollector`
+    /// или интегратор так заявил): счётчики процесса, например «таблица
+    /// стеков полна», относятся к ней. Для файла, чужого процесса и
+    /// внешнего снимка — `false` (по умолчанию).
+    pub in_process: bool,
 }
 
 /// Итог последней фоновой операции (или запуска IDE) в карточке источника.
@@ -139,6 +144,7 @@ impl SourceInfo {
                 clear: kind == SourceKind::Live,
                 write: kind != SourceKind::Empty,
                 memory_accounting: false,
+                in_process: false,
             },
         }
     }
@@ -348,6 +354,7 @@ impl ProfWorkspace {
         true
     }
     pub(crate) fn prepare(&mut self, state: &mut ProfState) {
+        state.in_process = self.source.capabilities.in_process;
         if self.applied_source == Some(self.source.id) {
             return;
         }
@@ -530,6 +537,7 @@ pub fn prof_workspace_with(
                             if integrity.orphan_zones > 0 || integrity.unmatched_ends > 0 {
                                 ui.label(s.workspace_repaired.as_ref());
                             }
+                            crate::memory_view::history_gap_ui(ui, capture, theme);
                             ui.horizontal_wrapped(|ui| {
                                 if workspace.source.kind == SourceKind::Live {
                                     if workspace.source.capabilities.receiving {

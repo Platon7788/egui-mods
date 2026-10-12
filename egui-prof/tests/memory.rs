@@ -659,3 +659,61 @@ fn incomplete_memory_recording_is_warned_in_summary_and_leaks() {
     let out = settle(&rig, &full, &cfg, &mut st);
     assert!(warned(&out).is_none(), "{:?}", out.texts());
 }
+
+#[test]
+fn thinned_memory_and_lost_blocks_are_warned_once_each() {
+    use prof_core::format::{AllocRecord, BlockWriter};
+    let alloc = |ptr: u64| AllocRecord {
+        ptr,
+        size: 16,
+        align: 8,
+        ..AllocRecord::default()
+    };
+    let mut c = Capture::new();
+    let mut w = BlockWriter::new();
+    // Зоны с 50, память — только с 400: «память с T».
+    w.begin(Vec::new(), 1, 0, 0);
+    w.zone_begin(50, prof_core::LocationId::from_raw(1));
+    w.zone_end(60, false);
+    w.mem_alloc(400, &alloc(0x10));
+    c.ingest_block(&w.finish());
+    // Блок 1 потерян (разрыв seq), в блоке 2 память прорежена.
+    w.begin(Vec::new(), 1, 2, 0);
+    w.mem_alloc(500, &alloc(0x20));
+    w.mem_loss(600, 77);
+    c.ingest_block(&w.finish());
+    c.set_settle_ns(0);
+    c.begin_batch();
+    let cfg = cfg();
+    let theme = ProfTheme::dark();
+    let rig = Rig::new([1500.0, 1000.0]);
+    let mut st = memory_state();
+    let out = settle(&rig, &c, &cfg, &mut st);
+    let count = |needle: &str| out.texts().iter().filter(|t| t.contains(needle)).count();
+    assert_eq!(
+        count(theme.strings.mem_thinned.as_ref()),
+        1,
+        "{:?}",
+        out.texts()
+    );
+    assert!(out.texts().iter().any(|t| t.contains("77")));
+    // Потерянный блок — одно число: в предупреждении памяти, без второго
+    // «пропуска в истории».
+    assert_eq!(
+        count(theme.strings.history_gap.as_ref()),
+        0,
+        "{:?}",
+        out.texts()
+    );
+    assert_eq!(count(theme.strings.mem_lost_blocks.as_ref()), 1);
+    // Память начинается позже зон.
+    assert_eq!(
+        count(theme.strings.mem_since.as_ref()),
+        1,
+        "{:?}",
+        out.texts()
+    );
+    // Это не потеря кольцами: подсказка про размер кольца не нужна — а
+    // предупреждения о таблице стеков у внешней истории нет.
+    assert_eq!(count(theme.strings.mem_stacks_dropped.as_ref()), 0);
+}

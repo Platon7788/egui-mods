@@ -1065,13 +1065,14 @@ pub(crate) fn show(
     // Сводка и переключатель разделов.
     let frames = st.frames_of(cap);
     let mut act: Option<Act> = None;
+    let st_in_process = st.in_process;
     let top = ui
         .scope_builder(
             UiBuilder::new().max_rect(body.shrink2(vec2(6.0, 3.0))),
             |ui| {
                 let v = &mut st.memory;
                 let report = v.report.as_deref().expect("отчёт есть");
-                summary_ui(ui, cap, theme, report, &mut act);
+                summary_ui(ui, cap, theme, report, st_in_process, &mut act);
                 ui.add_space(2.0);
                 ui.horizontal(|ui| {
                     for tab in MemoryTab::ALL {
@@ -1164,11 +1165,17 @@ fn pool_combo(ui: &mut Ui, id: Id, cap: &Capture, theme: &ProfTheme, pool: &mut 
 /// Потери, делающие запись памяти неполной: `(событий, блоков)`
 /// потеряно; `None` — запись полная. Утечки и итоги при потерях неточны:
 /// освобождение могло потеряться, а выделение — остаться «живым».
-pub(crate) fn mem_loss(_cap: &Capture, r: &MemoryReport) -> Option<(u64, u64)> {
+pub(crate) fn mem_loss(cap: &Capture, r: &MemoryReport) -> Option<(u64, u64)> {
     // Только потери, задевшие учёт памяти (кончившиеся не раньше его
     // первого события): потери зон до включения учёта утечкам не вредят.
+    // Блоки — число всей истории (то же, что «пропуск в истории»).
     let s = &r.summary;
-    (!s.recording_complete()).then_some((s.dropped_events, s.lost_blocks))
+    (s.dropped_events > 0 || s.lost_blocks > 0).then(|| {
+        (
+            s.dropped_events,
+            cap.integrity().lost_blocks.max(s.lost_blocks),
+        )
+    })
 }
 
 /// Текст предупреждения «запись неполная — N событий потеряно, утечки и
@@ -1180,6 +1187,90 @@ pub(crate) fn mem_loss_text(theme: &ProfTheme, (events, blocks): (u64, u64)) -> 
     }
     let _ = write!(t, " — {}", theme.strings.mem_incomplete_note);
     t
+}
+
+/// Потеряно блоков записи (бэклог приёма, транспорт): `None` — нет. Одно
+/// число на панель: счётчик всей истории, а не только учёта памяти.
+pub(crate) fn history_gap(cap: &Capture) -> Option<u64> {
+    let lost = cap.integrity().lost_blocks;
+    (lost > 0).then_some(lost)
+}
+
+/// Выделений без стека из-за полной таблицы стеков **этого** процесса:
+/// счётчик процесса, поэтому только для истории этого процесса
+/// (`in_process`); у файла, чужого процесса и внешнего снимка — 0.
+pub(crate) fn stacks_dropped(in_process: bool) -> u64 {
+    if in_process {
+        prof_core::callstack::stats().dropped
+    } else {
+        0
+    }
+}
+
+fn warn_label(ui: &mut Ui, theme: &ProfTheme, text: String, hint: &str) {
+    ui.add(egui::Label::new(RichText::new(text).strong().color(theme.msg_warn)).extend())
+        .on_hover_text(hint);
+}
+
+/// Предупреждение о пропуске в истории (сводка источника).
+pub(crate) fn history_gap_ui(ui: &mut Ui, cap: &Capture, theme: &ProfTheme) {
+    if let Some(lost) = history_gap(cap) {
+        warn_label(
+            ui,
+            theme,
+            format!("⚠ {} {lost}", theme.strings.history_gap),
+            theme.strings.history_gap_hint.as_ref(),
+        );
+    }
+}
+
+/// Предупреждения вида «Память»: пропуск в истории (если выше не показан
+/// тем же числом в предупреждении о потерях памяти), прореженная память,
+/// полная таблица стеков (для истории этого процесса) и «память с T».
+fn memory_notes_ui(
+    ui: &mut Ui,
+    cap: &Capture,
+    theme: &ProfTheme,
+    r: &MemoryReport,
+    loss_shown: bool,
+    in_process: bool,
+) {
+    if !loss_shown {
+        history_gap_ui(ui, cap, theme);
+    }
+    if r.summary.thinned_events > 0 {
+        warn_label(
+            ui,
+            theme,
+            format!(
+                "⚠ {} {}",
+                theme.strings.mem_thinned, r.summary.thinned_events
+            ),
+            theme.strings.mem_thinned_hint.as_ref(),
+        );
+    }
+    let dropped = stacks_dropped(in_process);
+    if dropped > 0 {
+        warn_label(
+            ui,
+            theme,
+            format!("⚠ {} {dropped}", theme.strings.mem_stacks_dropped),
+            theme.strings.mem_stacks_dropped_hint.as_ref(),
+        );
+    }
+    if let Some(from) = mem_starts_late(cap) {
+        let mut t = String::new();
+        crate::fmt::write_timestamp(&mut t, from.saturating_sub(cap.start_ns()));
+        ui.label(RichText::new(format!("{} {t}", theme.strings.mem_since)).color(theme.text_weak));
+    }
+}
+
+/// Момент первого события памяти, если он заметно позже начала истории
+/// (память прорежена, учёт включён позже или события срезаны своим
+/// пределом): память в виде неполна по времени.
+pub(crate) fn mem_starts_late(cap: &Capture) -> Option<u64> {
+    let first = cap.mem().events().first()?.time_ns;
+    (first > cap.start_ns()).then_some(first)
 }
 
 /// Заметное предупреждение о неполной записи памяти (сводка, утечки).
@@ -1200,6 +1291,7 @@ fn summary_ui(
     cap: &Capture,
     theme: &ProfTheme,
     r: &MemoryReport,
+    in_process: bool,
     act: &mut Option<Act>,
 ) {
     let s = &r.summary;
@@ -1208,6 +1300,7 @@ fn summary_ui(
     if let Some(loss) = loss {
         mem_loss_ui(ui, theme, loss);
     }
+    memory_notes_ui(ui, cap, theme, r, loss.is_some(), in_process);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
         ui.label(
@@ -3018,5 +3111,18 @@ mod tests {
             stack.extend_from_slice(n.children());
         }
         assert!(seen_shared);
+    }
+}
+
+#[cfg(test)]
+mod process_counter_tests {
+    use super::*;
+
+    /// Счётчик таблицы стеков — процесса: у чужой истории (файл, другой
+    /// процесс, внешний снимок) его нет.
+    #[test]
+    fn stack_table_counter_applies_only_to_the_local_history() {
+        assert_eq!(stacks_dropped(false), 0);
+        assert_eq!(stacks_dropped(true), prof_core::callstack::stats().dropped);
     }
 }
