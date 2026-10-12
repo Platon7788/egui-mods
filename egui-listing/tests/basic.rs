@@ -2176,7 +2176,7 @@ fn navigation_respects_none_selection_and_keeps_cursor_copy() {
         );
         state.scroll_to_line(20);
         rig.frame(&source, &mut state, vec![]);
-        rig.frame(&source, &mut state, key(Key::Num1, Modifiers::COMMAND));
+        rig.frame(&source, &mut state, key(Key::Num1, Modifiers::ALT));
         rig.frame(&source, &mut state, vec![]);
         assert_eq!(state.cursor_line(), Some(11));
         assert_eq!(state.selection.len(), usize::from(mode != Selection::None));
@@ -6186,4 +6186,40 @@ fn knowledge_locale_switch_retags_visible_lines() {
     let ru = tags(&st);
     assert_eq!(ru.len(), en.len());
     assert_ne!(ru, en, "теги остались на прежнем языке");
+}
+
+#[test]
+fn bookmark_slot_defaults_are_alt_goto_and_ctrl_alt_set() {
+    let km = egui_listing::KeyMap::default();
+    assert_eq!(km.bookmark_slot_goto, Modifiers::ALT);
+    assert_eq!(km.bookmark_slot_set, Modifiers::COMMAND | Modifiers::ALT);
+    let source = Fake::new(100, 0x1000);
+    let rig = Rig::new(Vec2::new(900.0, 600.0));
+    let mut state = ListingState::new();
+    state.scroll_to_line(5);
+    rig.frame(&source, &mut state, vec![]);
+    rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
+    state.goto_address(0x1000 + 11 * 4);
+    rig.frame(&source, &mut state, vec![]);
+    // Ctrl+цифра и Ctrl+Shift+цифра слот не назначают.
+    for m in [Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::SHIFT] {
+        rig.frame(&source, &mut state, key(Key::Num1, m));
+        assert_eq!(state.bookmarks.slot(1), None, "{m:?}");
+    }
+    rig.frame(
+        &source,
+        &mut state,
+        key(Key::Num1, Modifiers::COMMAND | Modifiers::ALT),
+    );
+    assert_eq!(state.bookmarks.slot(1), Some(0x1000 + 11 * 4));
+    state.scroll_to_line(20);
+    state.goto_address(0x1000 + 20 * 4);
+    rig.frame(&source, &mut state, vec![]);
+    // Ctrl+1 не переходит; Alt+1 переходит.
+    rig.frame(&source, &mut state, key(Key::Num1, Modifiers::COMMAND));
+    rig.frame(&source, &mut state, vec![]);
+    assert_eq!(state.cursor_line(), Some(20));
+    rig.frame(&source, &mut state, key(Key::Num1, Modifiers::ALT));
+    rig.frame(&source, &mut state, vec![]);
+    assert_eq!(state.cursor_line(), Some(11));
 }

@@ -7,6 +7,8 @@
 //!
 //! `*` в `egui::Key` отсутствует, поэтому «залипание» подсветки — `Shift+H`.
 //! `Ctrl+0` занят сбросом масштаба шрифта — слоты закладок `1..=9`.
+//! Слоты: `Alt+цифра` — перейти, `Ctrl+Alt+цифра` — назначить (сравнение
+//! точное); `Ctrl+цифра` свободен для вкладок `egui-tabs`.
 
 use egui::{Key, KeyboardShortcut, Modifiers};
 
@@ -40,9 +42,11 @@ pub struct KeyMap {
     /// Маркер (цвет + подпись) на строке курсора / выделении.
     pub mark: KeyboardShortcut,
     pub mark_list: KeyboardShortcut,
-    /// Модификаторы для `1..=9` — перейти к слоту.
+    /// Модификаторы для `1..=9` — перейти к слоту (по умолчанию `Alt`;
+    /// сравнение точное: `Ctrl+Alt+цифра` — это назначение, не переход).
     pub bookmark_slot_goto: Modifiers,
-    /// Модификаторы для `1..=9` — назначить слот.
+    /// Модификаторы для `1..=9` — назначить слот (по умолчанию `Ctrl+Alt`).
+    /// `Ctrl+цифра` оставлен вкладкам `egui-tabs`.
     pub bookmark_slot_set: Modifiers,
     pub up: KeyboardShortcut,
     pub down: KeyboardShortcut,
@@ -83,7 +87,7 @@ impl Default for KeyMap {
             bookmark_list: ks(Modifiers::COMMAND, Key::K),
             mark: ks(Modifiers::NONE, Key::M),
             mark_list: ks(Modifiers::COMMAND, Key::M),
-            bookmark_slot_goto: Modifiers::COMMAND,
+            bookmark_slot_goto: Modifiers::ALT,
             bookmark_slot_set: Modifiers::COMMAND | Modifiers::ALT,
             up: ks(Modifiers::NONE, Key::ArrowUp),
             down: ks(Modifiers::NONE, Key::ArrowDown),

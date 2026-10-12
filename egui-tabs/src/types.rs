@@ -383,6 +383,14 @@ pub struct TabControlConfig {
     /// всегда; флаг включает их глобально (кроме фокуса в `TextEdit`) —
     /// это решение приложения, поэтому по умолчанию выключено.
     pub keyboard_shortcuts: bool,
+    /// Ctrl+1…9 — n-я вкладка (Ctrl+9 — последняя), только при точных
+    /// модификаторах (цифра — и по физической клавише, для AZERTY / QWERTZ):
+    /// Ctrl+Alt+цифра и Ctrl+Shift+цифра не перехватываются
+    /// (Ctrl+Alt — слоты закладок листинга / hex, Ctrl+Shift — приложению).
+    /// `false` — цифры не
+    /// съедаются вовсе, остальные сочетания работают. По умолчанию `true`;
+    /// действует там же, где [`Self::keyboard_shortcuts`].
+    pub digit_shortcuts: bool,
     /// Средняя кнопка мыши закрывает вкладку (с учётом `closable`,
     /// [`Self::confirm_close`] / [`Self::defer_close`]).
     pub middle_click_close: bool,
@@ -530,6 +538,7 @@ impl TabControlConfig {
             badge_font: FontId::proportional(11.0),
             // Глобальные горячие клавиши — решение приложения.
             keyboard_shortcuts: false,
+            digit_shortcuts: true,
             middle_click_close: true,
             add_on_double_click: false,
             close_activation: CloseActivation::Mru,

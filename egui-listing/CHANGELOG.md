@@ -2,6 +2,17 @@
 
 ## Не выпущено
 
+### Слоты закладок: новые умолчания (VectRE UI-1, 2026-10-12)
+
+- **Изменено поведение по умолчанию.** `KeyMap::bookmark_slot_goto` теперь
+  `Alt` (было `Ctrl`), `bookmark_slot_set` — `Ctrl+Alt` (без изменений).
+  `Ctrl+1…9` больше не слот — они свободны для вкладок `egui-tabs`, конфликта
+  «из коробки» нет. Прежнее поведение: `KeyMap { bookmark_slot_goto:
+  Modifiers::COMMAND, ..Default::default() }`.
+- Слоты сравнивают модификаторы **точно** и цифру — и по физической клавише
+  (`consume_digit_exact`, AZERTY / QWERTZ): `Ctrl+Alt+1`
+  не срабатывает как `Alt+1`, `Alt+Shift+1` не срабатывает вовсе.
+
 ### Повторный аудит (2026-10-07)
 
 - Token Copy теперь соблюдает byte budgets, замену прежнего job и terminal

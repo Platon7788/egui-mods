@@ -745,14 +745,14 @@ fn bookmarks_and_history() {
     rig.frame(
         &src,
         &mut st,
-        key(Key::Num1, Modifiers::COMMAND | Modifiers::SHIFT),
+        key(Key::Num1, Modifiers::COMMAND | Modifiers::ALT),
     );
     assert_eq!(st.bookmarks_ref().slot(1), Some(0x123));
     // Переход и возврат по истории.
     st.goto_offset(0x8000);
     rig.frame(&src, &mut st, vec![]);
     assert_eq!(st.cursor_offset(), 0x8000);
-    rig.frame(&src, &mut st, key(Key::Num1, Modifiers::COMMAND));
+    rig.frame(&src, &mut st, key(Key::Num1, Modifiers::ALT));
     rig.frame(&src, &mut st, vec![]);
     assert_eq!(st.cursor_offset(), 0x123);
     let f = rig.frame(&src, &mut st, key(Key::ArrowLeft, Modifiers::ALT));
@@ -1678,4 +1678,90 @@ fn history_step_to_out_of_range_point_keeps_history_position() {
     assert_eq!(st.cursor_offset(), 0x10);
     assert!(st.history().can_back(), "позиция истории не сдвинулась");
     assert!(!st.history().can_forward());
+}
+
+#[test]
+fn alt_digit_slot_does_not_type_into_editor() {
+    // egui-winit на Windows: Alt+1 → Key{Num1, ALT} и следом Text("1").
+    let src = vec![0u8; 4096];
+    let mut rig = rig();
+    rig.cfg.edit = EditMode::Direct;
+    let mut st = HexState::new();
+    rig.frame(&src, &mut st, vec![]);
+    rig.focus(&src, &mut st);
+    st.set_cursor_offset(0x10);
+    // Порядок egui-winit: нажатие, текст того же нажатия, отпускание.
+    let alt1 = |m| {
+        vec![
+            egui_test_rig::ev::key_event(Key::Num1, true, m),
+            Event::Text("1".into()),
+            egui_test_rig::ev::key_event(Key::Num1, false, m),
+        ]
+    };
+    // Пустой слот и назначенный — ни один не пишет байт.
+    rig.frame(&src, &mut st, alt1(Modifiers::ALT));
+    rig.frame(&src, &mut st, alt1(Modifiers::COMMAND | Modifiers::ALT));
+    rig.frame(&src, &mut st, alt1(Modifiers::ALT));
+    rig.frame(&src, &mut st, vec![]);
+    assert!(st.patches().is_empty(), "слот не вводит цифру в данные");
+    assert_eq!(st.bookmarks_ref().slot(1), Some(0x10));
+}
+
+#[test]
+fn bookmark_slot_defaults_are_alt_goto_and_ctrl_alt_set() {
+    let km = egui_hex::KeyMap::default();
+    assert_eq!(km.bookmark_slot_goto, Modifiers::ALT);
+    assert_eq!(km.bookmark_slot_set, Modifiers::COMMAND | Modifiers::ALT);
+    let src = gen_bytes(1 << 16, 12);
+    let rig = rig();
+    let mut st = HexState::new();
+    rig.frame(&src, &mut st, vec![]);
+    rig.focus(&src, &mut st);
+    st.set_cursor_offset(0x123);
+    // Ctrl+цифра и Ctrl+Shift+цифра (вкладки / старые умолчания) — не слот.
+    for m in [Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::SHIFT] {
+        rig.frame(&src, &mut st, key(Key::Num1, m));
+        assert_eq!(st.bookmarks_ref().slot(1), None, "{m:?}");
+    }
+    rig.frame(
+        &src,
+        &mut st,
+        key(Key::Num1, Modifiers::COMMAND | Modifiers::ALT),
+    );
+    assert_eq!(st.bookmarks_ref().slot(1), Some(0x123));
+    // Ctrl+Alt+1 — назначение, а не переход Alt+1: курсор на месте.
+    st.goto_offset(0x8000);
+    rig.frame(&src, &mut st, vec![]);
+    rig.frame(
+        &src,
+        &mut st,
+        key(Key::Num1, Modifiers::COMMAND | Modifiers::ALT),
+    );
+    rig.frame(&src, &mut st, vec![]);
+    assert_eq!(st.cursor_offset(), 0x8000, "Ctrl+Alt+1 не переходит");
+    assert_eq!(st.bookmarks_ref().slot(1), Some(0x8000), "переназначен");
+    st.set_cursor_offset(0x123);
+    rig.frame(
+        &src,
+        &mut st,
+        key(Key::Num1, Modifiers::COMMAND | Modifiers::ALT),
+    );
+    st.goto_offset(0x8000);
+    rig.frame(&src, &mut st, vec![]);
+    rig.frame(&src, &mut st, key(Key::Num1, Modifiers::COMMAND));
+    rig.frame(&src, &mut st, vec![]);
+    assert_eq!(st.cursor_offset(), 0x8000, "Ctrl+1 не переходит");
+    rig.frame(&src, &mut st, key(Key::Num1, Modifiers::ALT));
+    rig.frame(&src, &mut st, vec![]);
+    assert_eq!(st.cursor_offset(), 0x123, "Alt+1 переходит");
+    // Alt+Shift+1 не срабатывает как Alt+1.
+    st.goto_offset(0x8000);
+    rig.frame(&src, &mut st, vec![]);
+    rig.frame(
+        &src,
+        &mut st,
+        key(Key::Num1, Modifiers::ALT | Modifiers::SHIFT),
+    );
+    rig.frame(&src, &mut st, vec![]);
+    assert_eq!(st.cursor_offset(), 0x8000);
 }

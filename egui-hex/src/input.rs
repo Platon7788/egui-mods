@@ -808,15 +808,18 @@ pub(crate) fn handle_keyboard(
     }
     for (i, key) in SLOT_KEYS.iter().enumerate() {
         let slot = i as u8 + 1;
-        if ui.input_mut(|inp| inp.consume_key(km.bookmark_slot_set, *key)) {
+        if ui.input_mut(|inp| {
+            egui_mods_core::input::consume_digit_exact(inp, km.bookmark_slot_set, *key)
+        }) {
             if len > 0 {
                 let addr = ctx.addr(state.cursor);
                 let label = address_literal(ctx, addr);
                 state.bookmarks.set_slot(slot, addr, &label);
                 events.bookmarks_changed = true;
             }
-        } else if ui.input_mut(|inp| inp.consume_key(km.bookmark_slot_goto, *key))
-            && let Some(addr) = state.bookmarks.slot(slot)
+        } else if ui.input_mut(|inp| {
+            egui_mods_core::input::consume_digit_exact(inp, km.bookmark_slot_goto, *key)
+        }) && let Some(addr) = state.bookmarks.slot(slot)
         {
             state.goto_offset(addr.wrapping_sub(ctx.base));
         }

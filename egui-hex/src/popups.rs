@@ -597,7 +597,7 @@ fn show_bookmarks(
                 close = true;
             }
             if state.bookmarks.is_empty() {
-                ui.weak("Пусто. Ctrl+B — добавить, Ctrl+Shift+1…9 — слот.");
+                ui.weak("Пусто. Ctrl+B — добавить, Ctrl+Alt+1…9 — слот.");
                 return;
             }
             let mut text = String::new();

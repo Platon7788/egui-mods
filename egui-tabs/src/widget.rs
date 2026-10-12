@@ -602,25 +602,40 @@ impl<T: TabItem> TabControl<T> {
         if self.entry(id).is_none() {
             return Vec::new();
         }
-        let victims: Vec<TabId> = self
-            .entries
+        let victims = self.others_closable(id);
+        self.remove_all_keep(id, &victims);
+        victims
+    }
+    /// Что удалит [`Self::close_others`] (id вкладок в порядке хранения),
+    /// не удаляя: прикреплённые и незакрываемые не входят. Запрос для
+    /// потребителя с `defer_close`: собрать список, подтвердить одним
+    /// диалогом и закрыть самому. Неизвестный `id` — пустой список.
+    #[must_use]
+    pub fn others_closable(&self, id: TabId) -> Vec<TabId> {
+        if self.entry(id).is_none() {
+            return Vec::new();
+        }
+        self.entries
             .iter()
             .filter(|e| e.id != id && self.ui_closable(e))
             .map(|e| e.id)
-            .collect();
-        self.remove_all_keep(id, &victims);
-        victims
+            .collect()
+    }
+    /// Что удалит [`Self::close_to_right`] (в визуальном порядке), не
+    /// удаляя: прикреплённые и незакрываемые не входят.
+    #[must_use]
+    pub fn to_right_closable(&self, id: TabId) -> Vec<TabId> {
+        self.visual_order()
+            .skip_while(|&v| v != id)
+            .skip(1)
+            .filter(|&v| self.entry(v).is_some_and(|e| self.ui_closable(e)))
+            .collect()
     }
     /// Закрыть закрываемые вкладки правее `id` в визуальном порядке. Тихо;
     /// если активная закрыта, активной становится `id`. Возвращает
     /// закрытые id.
     pub fn close_to_right(&mut self, id: TabId) -> Vec<TabId> {
-        let victims: Vec<TabId> = self
-            .visual_order()
-            .skip_while(|&v| v != id)
-            .skip(1)
-            .filter(|&v| self.entry(v).is_some_and(|e| self.ui_closable(e)))
-            .collect();
+        let victims = self.to_right_closable(id);
         self.remove_all_keep(id, &victims);
         victims
     }
@@ -1231,8 +1246,20 @@ impl<T: TabItem> TabControl<T> {
         ui: &mut Ui,
         add_contents: impl FnOnce(&mut Ui, TabId) -> R,
     ) -> (TabResponse, Option<R>) {
+        self.show_with_context_menu_and_owner(ui, true, add_contents)
+    }
+
+    /// [`Self::show_with_context_menu`] с явным владельцем клавиш — как
+    /// [`Self::show_with_shortcut_owner`]: `false` запрещает клавиатурные
+    /// действия этой ленты (контейнер передаёт ввод другой группе).
+    pub fn show_with_context_menu_and_owner<R>(
+        &mut self,
+        ui: &mut Ui,
+        owns_shortcuts: bool,
+        add_contents: impl FnOnce(&mut Ui, TabId) -> R,
+    ) -> (TabResponse, Option<R>) {
         use egui::{Popup, PopupAnchor, PopupKind, SetOpenCommand};
-        let resp = self.show(ui);
+        let resp = self.show_with_shortcut_owner(ui, owns_shortcuts);
         let popup_id = self.base_id.with("context_menu");
         if let Some(id) = resp.context_menu {
             self.menu_tab = Some(id);
@@ -1603,20 +1630,27 @@ impl<T: TabItem> TabControl<T> {
             Key::Num9,
         ];
         let ctrl_shift = Modifiers::CTRL | Modifiers::SHIFT;
+        let digit_shortcuts = self.config.digit_shortcuts;
         let (prev_mru, next_mru, prev_vis, next_vis, close, new_tab, digit) = ui.input_mut(|i| {
             // Сначала более специфичное сочетание: `consume_key` игнорирует
             // лишний Shift.
             let prev_mru = i.consume_key(ctrl_shift, Key::Tab);
-            let digit = DIGITS
-                .iter()
-                .position(|&k| i.consume_key(Modifiers::COMMAND, k));
+            // Цифры и Ctrl+W/T — только с точными модификаторами: иначе лента
+            // съедала бы Ctrl+Alt+цифра / Ctrl+Shift+цифра (слоты закладок).
+            let digit = if digit_shortcuts {
+                DIGITS.iter().position(|&k| {
+                    egui_mods_core::input::consume_digit_exact(i, Modifiers::COMMAND, k)
+                })
+            } else {
+                None
+            };
             (
                 prev_mru,
                 i.consume_key(Modifiers::CTRL, Key::Tab),
                 i.consume_key(Modifiers::CTRL, Key::PageUp),
                 i.consume_key(Modifiers::CTRL, Key::PageDown),
-                i.consume_key(Modifiers::COMMAND, Key::W),
-                i.consume_key(Modifiers::COMMAND, Key::T),
+                egui_mods_core::input::consume_key_exact(i, Modifiers::COMMAND, Key::W),
+                egui_mods_core::input::consume_key_exact(i, Modifiers::COMMAND, Key::T),
                 digit,
             )
         });

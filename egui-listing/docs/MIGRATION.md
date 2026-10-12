@@ -1,5 +1,14 @@
 # Изменения поведения при модернизации
 
+## Слоты закладок: Alt / Ctrl+Alt (2026-10-12)
+
+**Меняется умолчание клавиш.** `KeyMap::bookmark_slot_goto` — `Alt` (раньше
+`Ctrl`), `bookmark_slot_set` — `Ctrl+Alt`. Переход к слоту: `Alt+1…9`,
+назначение: `Ctrl+Alt+1…9`; `Ctrl+1…9` отдано вкладкам `egui-tabs`.
+Модификаторы слотов сравниваются точно (`Ctrl+Alt+1` не срабатывает как
+`Alt+1`). Чтобы сохранить прежнее: `KeyMap { bookmark_slot_goto:
+Modifiers::COMMAND, ..KeyMap::default() }`.
+
 ## Повторный аудит (2026-10-07)
 
 Token Copy также дает terminal bulk_completed, проверяет output/portion byte

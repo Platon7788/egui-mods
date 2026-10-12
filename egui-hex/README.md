@@ -174,8 +174,8 @@ detection → per-byte styles → painting → input → overlays → budgeted j
   (+Shift — select), Ctrl+A, Ctrl+C, Ctrl+Shift+C (copy as…), Ctrl+V (overwrite), Ctrl+G,
   Ctrl+F, F3/Shift+F3, Ctrl+Z, Ctrl+Y/Ctrl+Shift+Z, Alt+←/→ (history), F2 (edit), Enter
   (`activated` + follow pointer), Tab (column), Backspace/Delete (revert the byte or all
-  patches of the selection — one undo entry), Ctrl+B/K (bookmark/list), Ctrl+1…9 (go to
-  slot), Ctrl+Shift+1…9 (set slot), Alt+↑/↓ (region boundaries), Ctrl+0 (reset font zoom),
+  patches of the selection — one undo entry), Ctrl+B/K (bookmark/list), Alt+1…9 (go to
+  slot), Ctrl+Alt+1…9 (set slot), Alt+↑/↓ (region boundaries), Ctrl+0 (reset font zoom),
   Esc. Ctrl means `Modifiers::COMMAND` (Cmd on macOS).
 - **Goto** (`Ctrl+G`; `eval_goto` + `GotoEnv` are public for the consumer too): numbers (bare —
   hex, `#`/`0n` — decimal, `0x`/`h`), names via `resolve_symbol`, `+ - *`, parentheses, `$`

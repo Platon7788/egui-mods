@@ -1,6 +1,12 @@
 # Changelog
 
 ## Не выпущено
+- `input::consume_key_exact(&mut InputState, Modifiers, Key) -> bool` — съесть
+  нажатие клавиши только при точных модификаторах (`matches_exact`), в отличие
+  от `consume_key`, терпящего лишние Alt/Shift; текст того же нажатия
+  (`Alt+1` → `"1"`) съедается вместе с ним.
+- `input::consume_digit_exact` — то же, но совпадает и по физической клавише
+  (цифры на AZERTY / QWERTZ приходят логически как `{`, `Minus` и т. п.).
 - `atlas_probe` теперь возвращает непрозрачное поколение по удерживаемой Arc зонда вместо хэша UV. Обнаруживает детерминированное пересоздание Fonts с теми же UV, смену TextOptions/DPI/Context; исключён stale retained text cache. Общий Rig проверяет смену содержимого по старому UV; повторный запрос прохода остаётся memo hit.
 
 - `input::filter_button_activation` пропускает только свежий plain Enter/Space

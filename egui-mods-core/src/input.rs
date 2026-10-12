@@ -1,5 +1,5 @@
 //! Общие semantic-команды ввода; permission/focus ownership проверяет caller.
-use egui::{Event, InputState, Key, Response, Ui};
+use egui::{Event, InputState, Key, Modifiers, Response, Ui};
 
 /// Отфильтровать клавиатурный fake-click фокусной кнопки, не меняя ввод.
 ///
@@ -53,6 +53,56 @@ pub fn take_copy_request(ui: &Ui) -> bool {
 fn copy_chord(event: &Event) -> bool {
     matches!(event, Event::Key { key: Key::C, pressed: true, modifiers, .. }
         if !modifiers.alt && (modifiers.ctrl || modifiers.command))
+}
+
+/// Съесть нажатие `key` (включая автоповтор) только при **точных**
+/// модификаторах ([`Modifiers::matches_exact`]; `COMMAND` совпадает с Ctrl на
+/// Windows/Linux и Cmd на macOS). В отличие от `InputState::consume_key`
+/// (`matches_logically`) лишние Alt/Shift не допускаются: `Ctrl+Alt+1` не
+/// считается `Ctrl+1`. Нажатие с другими модификаторами остаётся в событиях
+/// для соседних виджетов. Возвращает, было ли хоть одно совпадение.
+///
+/// Вместе с нажатием съедается и `Event::Text`, идущий сразу за ним: egui-winit
+/// присылает текст для Alt/Option+клавиша (`Alt+1` → `"1"`, `Option+1` →
+/// `"¡"`), и без этого сочетание одновременно вводило бы символ в редактор.
+///
+/// Сравнивается логическая клавиша (`key`), как у `consume_key`. Для цифровых
+/// слотов, которые должны работать на любой раскладке, —
+/// [`consume_digit_exact`].
+pub fn consume_key_exact(input: &mut InputState, modifiers: Modifiers, key: Key) -> bool {
+    consume_exact_by(input, modifiers, |k, _| k == key)
+}
+
+/// Как [`consume_key_exact`], но совпадает и по **физической** клавише:
+/// на AZERTY / QWERTZ `Ctrl+Alt+7` или `Alt+6` приходят логически как `{` /
+/// `Minus`, а физически это всё та же `Num7` / `Num6`. Для сочетаний
+/// «модификатор + цифра» (вкладки, слоты закладок).
+pub fn consume_digit_exact(input: &mut InputState, modifiers: Modifiers, key: Key) -> bool {
+    consume_exact_by(input, modifiers, |k, physical| {
+        k == key || physical == Some(key)
+    })
+}
+
+fn consume_exact_by(
+    input: &mut InputState,
+    modifiers: Modifiers,
+    is_key: impl Fn(Key, Option<Key>) -> bool,
+) -> bool {
+    let mut found = false;
+    let mut drop_text = false;
+    input.events.retain(|event| {
+        let hit = matches!(
+            event,
+            Event::Key { key: k, physical_key, modifiers: m, pressed: true, .. }
+                if is_key(*k, *physical_key) && m.matches_exact(modifiers)
+        );
+        // Текст того же нажатия идёт следующим событием.
+        let text_of_hit = drop_text && matches!(event, Event::Text(_));
+        drop_text = hit;
+        found |= hit;
+        !(hit || text_of_hit)
+    });
+    found
 }
 
 fn take_copy_input(input: &mut InputState) -> bool {
@@ -159,6 +209,93 @@ mod tests {
         let mut input = InputState::default();
         input.events.extend(events);
         input
+    }
+
+    #[test]
+    fn consume_key_exact_ignores_extra_modifiers() {
+        let key_ev = |modifiers| Event::Key {
+            key: Key::Num1,
+            physical_key: Some(Key::Num1),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        let alt = key_ev(Modifiers::COMMAND | Modifiers::ALT);
+        let shift = key_ev(Modifiers::COMMAND | Modifiers::SHIFT);
+        let plain = key_ev(Modifiers::COMMAND);
+        let mut input = input(vec![alt.clone(), shift.clone(), plain.clone()]);
+        assert!(!consume_key_exact(&mut input, Modifiers::ALT, Key::Num1));
+        assert!(consume_key_exact(&mut input, Modifiers::COMMAND, Key::Num1));
+        assert_eq!(input.events, vec![alt.clone(), shift]);
+        assert!(consume_key_exact(
+            &mut input,
+            Modifiers::COMMAND | Modifiers::ALT,
+            Key::Num1
+        ));
+        assert_eq!(input.events.len(), 1);
+        assert!(!consume_key_exact(
+            &mut input,
+            Modifiers::COMMAND,
+            Key::Num2
+        ));
+    }
+
+    #[test]
+    fn exact_consume_drops_text_of_same_press_and_real_modifiers_match() {
+        // Как присылает egui-winit на Windows: Ctrl = {ctrl, command}.
+        let win_ctrl = Modifiers {
+            ctrl: true,
+            command: true,
+            ..Modifiers::NONE
+        };
+        let ctrl_alt = Modifiers {
+            alt: true,
+            ..win_ctrl
+        };
+        let key = |key, physical, modifiers| Event::Key {
+            key,
+            physical_key: Some(physical),
+            pressed: true,
+            repeat: false,
+            modifiers,
+        };
+        // Alt+1 → ключ + текст "1"; чужой текст после другого ключа остаётся.
+        let other = Event::Text("x".into());
+        let mut inp = input(vec![
+            key(Key::Num1, Key::Num1, Modifiers::ALT),
+            Event::Text("1".into()),
+            other.clone(),
+        ]);
+        assert!(consume_digit_exact(&mut inp, Modifiers::ALT, Key::Num1));
+        assert_eq!(inp.events, vec![other]);
+        // Реальный Ctrl Windows совпадает с COMMAND, Ctrl+Alt — нет.
+        let mut inp = input(vec![key(Key::Num2, Key::Num2, ctrl_alt)]);
+        assert!(!consume_digit_exact(
+            &mut inp,
+            Modifiers::COMMAND,
+            Key::Num2
+        ));
+        assert!(consume_digit_exact(
+            &mut inp,
+            Modifiers::COMMAND | Modifiers::ALT,
+            Key::Num2
+        ));
+        let mut inp = input(vec![key(Key::Num3, Key::Num3, win_ctrl)]);
+        assert!(consume_key_exact(&mut inp, Modifiers::COMMAND, Key::Num3));
+        // AZERTY: Ctrl+Alt+7 логически `{`, физически Num7.
+        let azerty = key(Key::OpenCurlyBracket, Key::Num7, ctrl_alt);
+        let mut inp = input(vec![azerty.clone()]);
+        assert!(!consume_key_exact(
+            &mut inp,
+            Modifiers::COMMAND | Modifiers::ALT,
+            Key::Num7
+        ));
+        assert!(consume_digit_exact(
+            &mut inp,
+            Modifiers::COMMAND | Modifiers::ALT,
+            Key::Num7
+        ));
+        assert!(inp.events.is_empty());
     }
 
     #[test]

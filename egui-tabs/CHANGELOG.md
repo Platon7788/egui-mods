@@ -2,6 +2,29 @@
 
 ## Не выпущено
 
+### Горячие клавиши и запросы закрытия (VectRE UI-1, 2026-10-12)
+
+- **Ctrl+цифра / Ctrl+W / Ctrl+T — только с точными модификаторами.** Раньше
+  `consume_key` (`matches_logically`) терпел лишние Alt/Shift, и лента с
+  `keyboard_shortcuts` съедала Ctrl+Alt+цифра и Ctrl+Shift+цифра (слоты
+  закладок `egui-listing` / `egui-hex`). Теперь такие нажатия остаются
+  в событиях — в том числе Ctrl+Shift+W и Ctrl+Shift+T (раньше закрывали /
+  добавляли вкладку). Цифры совпадают и по физической клавише (AZERTY /
+  QWERTZ). Ctrl+Tab / Ctrl+Shift+Tab / Ctrl+PgUp / Ctrl+PgDn не менялись.
+- `TabControlConfig::digit_shortcuts: bool` (по умолчанию `true`, есть во
+  всех пресетах): `false` — Ctrl+1…9 не потребляются вовсе, остальные
+  сочетания работают. Новое публичное поле — собирайте конфиг через
+  `..Default` / пресет.
+- `show_with_context_menu_and_owner(ui, owns_shortcuts, add_contents)`;
+  `show_with_context_menu` делегирует ей с `true` (как `show`).
+- `others_closable(id)` / `to_right_closable(id)` — запросы без удаления:
+  ровно то, что удалят `close_others` / `close_to_right` (закрываемые,
+  не прикреплённые; визуальный порядок для «справа»). Сами методы закрытия
+  теперь строятся на них. Для `defer_close`-потребителя: собрать список,
+  подтвердить одним диалогом, закрыть самому.
+- Использует новые `egui_mods_core::input::consume_key_exact` /
+  `consume_digit_exact`.
+
 ### Визуальный редизайн вкладок: «IDE + шов» по умолчанию (2026-10-10)
 
 **Вид по умолчанию изменился.** `TabControlConfig::default()` равен `ide()`:

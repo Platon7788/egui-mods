@@ -46,8 +46,8 @@ request additional rows (see [Performance](#performance)).
 - **Editing** (v1): comment (`;`), symbol rename (`N`) — on definitions
   and references; events go to your source, the next frame shows the
   result.
-- **Bookmarks** (`Ctrl+B`, list `Ctrl+K`, slots `Ctrl+Alt+1..9` /
-  `Ctrl+1..9`) and **marks** (`M`: palette color + label on the cursor
+- **Bookmarks** (`Ctrl+B`, list `Ctrl+K`, slots `Ctrl+Alt+1..9` set /
+  `Alt+1..9` goto) and **marks** (`M`: palette color + label on the cursor
   line or the whole selection, list `Ctrl+M`) — both by address, both
   survive re-analysis.
 - **Streaming**: bump `version()` (even every frame) and the widget
@@ -285,7 +285,7 @@ logical text, so copies don't depend on the window width.
 | find / find next (events) | `Ctrl+F` / `F3` |
 | select all | `Ctrl+A` |
 | copy / copy as… | `Ctrl+C` / `Ctrl+Shift+C` |
-| bookmark / list / slots | `Ctrl+B` / `Ctrl+K` / `Ctrl+Alt+1..9` set, `Ctrl+1..9` goto |
+| bookmark / list / slots | `Ctrl+B` / `Ctrl+K` / `Ctrl+Alt+1..9` set, `Alt+1..9` goto |
 | mark / list | `M` / `Ctrl+M` |
 | navigation | `↑ ↓ PgUp PgDn Home End`, `Ctrl+Home/End`, `Shift+…` extend, `Ctrl+↑/↓` scroll |
 | font | `Ctrl+wheel`, `Ctrl+0` |

@@ -50,9 +50,11 @@ pub struct KeyMap {
     pub revert_alt: KeyboardShortcut,
     pub bookmark_toggle: KeyboardShortcut,
     pub bookmark_list: KeyboardShortcut,
-    /// Модификаторы для `1..=9` — перейти к слоту.
+    /// Модификаторы для `1..=9` — перейти к слоту (по умолчанию `Alt`;
+    /// сравнение точное: `Ctrl+Alt+цифра` — это назначение, не переход).
     pub bookmark_slot_goto: Modifiers,
-    /// Модификаторы для `1..=9` — назначить слот.
+    /// Модификаторы для `1..=9` — назначить слот (по умолчанию `Ctrl+Alt`).
+    /// `Ctrl+цифра` оставлен вкладкам `egui-tabs`.
     pub bookmark_slot_set: Modifiers,
     pub next_region: KeyboardShortcut,
     pub prev_region: KeyboardShortcut,
@@ -94,8 +96,8 @@ impl Default for KeyMap {
             revert_alt: ks(Modifiers::NONE, Key::Delete),
             bookmark_toggle: ks(Modifiers::COMMAND, Key::B),
             bookmark_list: ks(Modifiers::COMMAND, Key::K),
-            bookmark_slot_goto: Modifiers::COMMAND,
-            bookmark_slot_set: Modifiers::COMMAND | Modifiers::SHIFT,
+            bookmark_slot_goto: Modifiers::ALT,
+            bookmark_slot_set: Modifiers::COMMAND | Modifiers::ALT,
             next_region: ks(Modifiers::ALT, Key::ArrowDown),
             prev_region: ks(Modifiers::ALT, Key::ArrowUp),
             cancel: ks(Modifiers::NONE, Key::Escape),

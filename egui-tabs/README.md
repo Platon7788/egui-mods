@@ -140,7 +140,11 @@ let mut views: TabControl<ViewTab> =
   external confirmation (`defer_close`).
 - **Keyboard** — Ctrl+Tab / Ctrl+Shift+Tab (MRU, cycles deeper while
   Ctrl is held), Ctrl+PgUp / Ctrl+PgDn (visual order), Ctrl+1…8 (n-th
-  tab), Ctrl+9 (last tab), Ctrl+W (close), Ctrl+T (`AddRequested`). Active
+  tab), Ctrl+9 (last tab), Ctrl+W (close), Ctrl+T (`AddRequested`); digits,
+  Ctrl+W and Ctrl+T fire only with *exact* modifiers (Ctrl+Alt+1 is left for
+  bookmark slots, Ctrl+Shift+1 / Ctrl+Shift+W / Ctrl+Shift+T for the app;
+  digits also match by physical key on AZERTY/QWERTZ), digits can be turned off with
+  `digit_shortcuts = false`. Active
   when the strip has keyboard focus, or globally with
   `keyboard_shortcuts = true` (off by default; ignored while a
   `TextEdit` is focused). With strip focus only: ← / → (neighbour in
@@ -151,8 +155,9 @@ let mut views: TabControl<ViewTab> =
   reports it.
 - **Long-hover activation** (`hover_activate_secs`, off by default).
 - **Context menu** — `TabResponse::context_menu_requested()` or the
-  built-in `show_with_context_menu`, plus helpers `close_others` /
-  `close_to_right`.
+  built-in `show_with_context_menu` (`show_with_context_menu_and_owner`
+  assigns the shortcut owner), plus helpers `close_others` / `close_to_right`
+  and their query-only twins `others_closable` / `to_right_closable`.
 - **AccessKit** — the strip is a `TabList`, tabs are `Tab` nodes with
   their title and selected state; close / `+` / `▾` buttons are labelled.
 
@@ -302,6 +307,7 @@ after `show()`, `preview_layer_id()`, `invalidate_preview()`.
 | `title_font`            | proportional 12.5 | title / icon font |
 | `badge_font`            | proportional 11 | badge font |
 | `keyboard_shortcuts`    | `false`     | handle Ctrl+Tab / Ctrl+PgUp/PgDn / Ctrl+W without strip focus |
+| `digit_shortcuts`       | `true`      | Ctrl+1…9 select the n-th tab (exact modifiers); `false` leaves them to the app |
 | `middle_click_close`    | `true`      | middle click closes a tab |
 | `add_on_double_click`   | `false`     | double click on empty strip → `AddRequested` (always on with `show_add_button`) |
 | `close_activation`      | `Mru`       | successor of a closed active tab: `Mru` / `Neighbor` |
@@ -387,6 +393,9 @@ cross while your modal is still open, you'll get another
   close / context tab.
 - **Bulk close.** `close_others(id)` / `close_to_right(id)` remove the
   closable, non-pinned tabs silently and return their ids.
+  `others_closable(id)` / `to_right_closable(id)` return exactly that list
+  without removing anything — use them with `defer_close` to confirm a bulk
+  close in one dialog.
 
 ## Embedding and cached measurements
 

@@ -1933,3 +1933,132 @@ fn classic_tabs<T: TabItem>(salt: &str) -> TabControl<T> {
     t.theme = TabTheme::classic();
     t
 }
+
+// ─── Ctrl+цифра с точными модификаторами, запросы закрытия, владелец меню ──
+
+/// Показать ленту с одним нажатием; вернуть ответ и «осталось ли нажатие
+/// непотреблённым» (чтобы слот закладок соседнего виджета его увидел).
+fn press_key_left(
+    rig: &Rig,
+    tabs: &mut TabControl<Tb>,
+    k: egui::Key,
+    m: egui::Modifiers,
+) -> (TabResponse, bool) {
+    let mut r = TabResponse::default();
+    let mut left = false;
+    let _ = rig.full(vec![key(k, m)], m, |ui| {
+        r = tabs.show(ui);
+        left = ui.input(|i| {
+            i.events
+                .iter()
+                .any(|e| matches!(e, egui::Event::Key { key, pressed: true, .. } if *key == k))
+        });
+    });
+    (r, left)
+}
+
+#[test]
+fn ctrl_digit_exact_is_consumed() {
+    let (mut tabs, ids) = tabs_of(&["a", "b", "c"], kb_cfg());
+    let rig = warm_rig(Vec2::new(400.0, 80.0));
+    let _ = frame(&rig, &mut tabs);
+    let (r, left) = press_key_left(&rig, &mut tabs, egui::Key::Num2, egui::Modifiers::COMMAND);
+    assert_eq!(r.activated(), Some(ids[1]));
+    assert!(!left, "Ctrl+цифра съедена лентой");
+}
+
+#[test]
+fn ctrl_alt_and_ctrl_shift_digits_are_not_consumed() {
+    let (mut tabs, ids) = tabs_of(&["a", "b", "c"], kb_cfg());
+    let rig = warm_rig(Vec2::new(400.0, 80.0));
+    let _ = frame(&rig, &mut tabs);
+    for extra in [egui::Modifiers::ALT, egui::Modifiers::SHIFT] {
+        let m = egui::Modifiers::COMMAND | extra;
+        let (r, left) = press_key_left(&rig, &mut tabs, egui::Key::Num2, m);
+        assert_eq!(r.activated(), None, "{m:?}: вкладка не переключается");
+        assert!(left, "{m:?}: нажатие остаётся для слота закладок");
+        assert_eq!(tabs.active(), Some(ids[0]));
+    }
+    // Ctrl+W/T тоже только точные.
+    let m = egui::Modifiers::COMMAND | egui::Modifiers::ALT;
+    let (r, left) = press_key_left(&rig, &mut tabs, egui::Key::T, m);
+    assert!(!r.actions().contains(&TabAction::AddRequested));
+    assert!(left);
+    let (r, left) = press_key_left(&rig, &mut tabs, egui::Key::W, m);
+    assert!(r.actions().is_empty());
+    assert!(left);
+}
+
+#[test]
+fn digit_shortcuts_false_disables_only_digits() {
+    let cfg = TabControlConfig {
+        digit_shortcuts: false,
+        ..kb_cfg()
+    };
+    let (mut tabs, ids) = tabs_of(&["a", "b", "c"], cfg);
+    let rig = warm_rig(Vec2::new(400.0, 80.0));
+    let _ = frame(&rig, &mut tabs);
+    let (r, left) = press_key_left(&rig, &mut tabs, egui::Key::Num2, egui::Modifiers::COMMAND);
+    assert_eq!(r.activated(), None);
+    assert!(left, "цифры не съедаются вовсе");
+    let r = press_key(&rig, &mut tabs, egui::Key::T, egui::Modifiers::COMMAND);
+    assert!(r.actions().contains(&TabAction::AddRequested));
+    let r = press_key(&rig, &mut tabs, egui::Key::PageDown, egui::Modifiers::CTRL);
+    assert_eq!(r.activated(), Some(ids[1]));
+}
+
+#[test]
+fn digit_shortcuts_default_true_in_all_presets() {
+    assert!(TabControlConfig::default().digit_shortcuts);
+    assert!(TabControlConfig::classic().digit_shortcuts);
+    assert!(TabControlConfig::compact().digit_shortcuts);
+    assert!(TabControlConfig::segmented().digit_shortcuts);
+}
+
+#[test]
+fn context_menu_and_owner_false_suppresses_shortcuts() {
+    let (mut tabs, ids) = tabs_of(&["a", "b", "c"], kb_cfg());
+    let rig = warm_rig(Vec2::new(400.0, 200.0));
+    let m = egui::Modifiers::COMMAND;
+    let mut r = TabResponse::default();
+    let _ = rig.full(vec![key(egui::Key::Num2, m)], m, |ui| {
+        r = tabs
+            .show_with_context_menu_and_owner(ui, false, |_, id| id)
+            .0;
+    });
+    assert_eq!(r.activated(), None, "владелец false — клавиши не работают");
+    let _ = rig.full(vec![key(egui::Key::Num2, m)], m, |ui| {
+        r = tabs.show_with_context_menu(ui, |_, id| id).0;
+    });
+    assert_eq!(r.activated(), Some(ids[1]), "по умолчанию владелец true");
+}
+
+#[test]
+fn others_and_to_right_closable_match_close_methods() {
+    let build = || {
+        let (mut tabs, ids) = tabs_of(&["a", "b", "c", "d", "e"], TabControlConfig::classic());
+        tabs.set_pinned(ids[0], true);
+        tabs.set_pinned(ids[3], true);
+        (tabs, ids)
+    };
+    let (tabs, ids) = build();
+    let right = tabs.to_right_closable(ids[1]);
+    let others = tabs.others_closable(ids[1]);
+    assert!(right.iter().all(|&v| tabs.is_pinned(v) == Some(false)));
+    assert!(others.iter().all(|&v| tabs.is_pinned(v) == Some(false)));
+    assert!(!others.contains(&ids[1]), "опорная не входит");
+    assert!(tabs.others_closable(9999).is_empty());
+    assert_eq!(tabs.order().count(), 5, "запрос ничего не удаляет");
+    let (mut t1, ids1) = build();
+    assert_eq!(t1.close_to_right(ids1[1]), right);
+    let (mut t2, ids2) = build();
+    assert_eq!(t2.close_others(ids2[1]), others);
+}
+
+#[test]
+fn closable_queries_respect_item_is_closable() {
+    let (mut tabs, ids) = tabs_of(&["a", "b", "c"], TabControlConfig::classic());
+    tabs.config.closable = false;
+    assert!(tabs.others_closable(ids[0]).is_empty());
+    assert!(tabs.to_right_closable(ids[0]).is_empty());
+}

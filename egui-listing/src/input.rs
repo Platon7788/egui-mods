@@ -746,10 +746,13 @@ pub(crate) fn handle_keyboard(
     }
     for (i, key) in SLOT_KEYS.iter().enumerate() {
         let slot = (i + 1) as u8;
-        if ui.input_mut(|inp| inp.consume_key(km.bookmark_slot_set, *key)) {
+        if ui.input_mut(|inp| {
+            egui_mods_core::input::consume_digit_exact(inp, km.bookmark_slot_set, *key)
+        }) {
             set_bookmark_slot(source, cfg, state, slot);
-        } else if ui.input_mut(|inp| inp.consume_key(km.bookmark_slot_goto, *key))
-            && let Some(a) = state.bookmarks.slot(slot)
+        } else if ui.input_mut(|inp| {
+            egui_mods_core::input::consume_digit_exact(inp, km.bookmark_slot_goto, *key)
+        }) && let Some(a) = state.bookmarks.slot(slot)
         {
             state.goto_address(a);
         }
