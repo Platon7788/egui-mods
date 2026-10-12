@@ -2328,3 +2328,61 @@ README «Recommended: persist snapshots yourself»; фича `serde` не нуж
 3. `WindowPanel::fit_restored(true)` (по умолчанию выкл.): после `set_state`
    окно сдвигается целиком в область (ужимается, только если больше неё);
    снимок не меняется, пока пользователь не двинет окно; перерисовок нет.
+
+## 2026-10-13 · ADOPT-1 (VectRE): переход на egui-toast и окно × в тестах
+
+VectRE переводит свои уведомления (`vect-ui/src/toast.rs`, ~60 мест вызова)
+на `egui-toast`. Мешают две вещи; без них переход ломает поведение, которое
+уже проверено владельцем.
+
+- ☑ 1. **egui-toast · обновить уведомление по id (высокий).** *(закрыт 2026-10-13)* VectRE
+  группирует повторы: то же сообщение второй раз не добавляет новое, а
+  пишет «×N» в уже показанном и продлевает его таймер (UI-3). Сейчас это
+  возможно только как `dismiss` + новый `push` — уведомление прыгает на
+  другое место, таймер начинается заново, анимация появления повторяется.
+  Просьба: `Toasts::update(id, |toast| …)` (текст, тон, кнопка действия,
+  продление срока) или опция группировки по ключу
+  (`ToastOptions::group_key(...)` → счётчик `×N` в самом компоненте).
+
+  **Сделано (2026-10-13, b1a674d):** оба варианта; по умолчанию ничего не меняется.
+  - `Toasts::update(id, |t| ..) -> bool` и `update_in(ctx, id, ..)` (+ `request_repaint`). В
+    `ToastEdit`: `set_text`, `set_kind`, `set_detail`/`clear_detail`, `add_action`/`clear_actions`,
+    `count()`. Срок — только явно: `restart_timer()`, `extend_timer(secs)`, `set_duration(secs)`,
+    `set_sticky()`. Карточка не двигается и не проигрывает появление.
+  - `Toast::group_key(key)`: повтор вливается в стоящее уведомление (содержимое — из нового, место
+    прежнее, срок заново), внутри карточки растёт «×N» (шаблон `ToastLabels::repeat`, по умолчанию
+    `"×{n}"`; счётчик и в AccessKit-метке). `Toasts::push_outcome(toast) -> ToastPush { id, merged, count }`.
+  - Что менять: `push_grouped_with` → `let out = toasts.push_outcome(Toast::new(kind, text)
+    .group_key(group).action(id, label)); if !out.merged { /* журнал только для первого */ }`. Ручной
+    счётчик, «(×N)» в тексте, `until`/`Instant` и 200-мс будильник не нужны: крейт сам заказывает один
+    `request_repaint_after` до ближайшего срока, и уведомление гаснет вовремя без ввода. «Тихое»
+    продление без смены текста — `update(id, |t| t.extend_timer(..))`.
+  - Тесты: `group_key_coalesces_repeats_and_counts`, `group_merge_extends_timer_and_expires_on_time_without_input`,
+    `update_edits_in_place_without_moving_or_replaying_entrance`, `update_extend_timer_expires_on_time_without_input`.
+  - Оговорки: через `ToastSender` слияние идёт при разборе канала, id из `send` для слитого повтора
+    отдельной карточки не создаёт (события приходят с id стоящей). В `ToastLabels` новое поле `repeat`:
+    литерал `ToastLabels { .. }` — с `..ToastLabels::ru()` (у VectRE литералов нет).
+- ☑ 2. **egui-toast · список показанных уведомлений (средний).** *(закрыт 2026-10-13)* Тестам и
+  снимкам VectRE нужен список видимых уведомлений: текст, тон, подпись
+  кнопки действия. Просьба: `Toasts::visible(ctx) -> impl Iterator<Item = ToastInfo>`
+  (id, текст, тон, `action_label`, осталось времени) — без рисования.
+
+  **Сделано (2026-10-13, b1a674d):** `Toasts::visible(ctx) -> impl Iterator<Item = ToastInfo>`,
+  `ToastInfo { id, kind, text, detail, action_label, actions, remaining: Option<Duration>, count }`
+  (`text` без «×N», счётчик — в `count`). Чистое чтение: без рисования и без запроса кадров; только
+  нарисованные в последнем кадре (без ждущих в очереди и закрываемых); `remaining` — на время
+  последнего кадра, на паузе под курсором, `None` у липкого. Что менять: `texts()`, `action_labels()`,
+  `shown_texts()` в тестах → `toasts.visible(&ctx)` после кадра с `show`. Тесты:
+  `visible_lists_shown_toasts_in_queue_order_with_remaining`, `visible_is_a_pure_read_without_repaint_side_effects`,
+  `visible_remaining_is_frozen_while_paused`, `visible_drops_dismissed_and_expired`.
+- ☑ 3. **egui-window · прямоугольник × окна (низкий).** *(закрыт 2026-10-13)* Тест VectRE
+  (`vect-ui/src/windows.rs:347`) ищет крестик окна по нарисованному
+  `LineSegment`. У модалок теперь есть `Modal::close_button_rect`;
+  просьба о таком же `WindowPanel::close_button_rect(ctx, id_salt)`.
+
+  **Сделано (2026-10-13, 174c777):** `WindowPanel::close_button_rect(ctx, id_salt) -> Option<Rect>` —
+  семантика `Modal::close_button_rect`: rect последнего кадра, тот, что рисуется и кликается (метрики
+  `egui_mods_core::chrome`). `None`, если окно не рисовалось или скрыто `open(false)`, нет × (`closable(false)`
+  или нет `open`), или заголовок узок и кнопки ушли в меню. Что менять: в `vect-ui/src/windows.rs:347`
+  вместо поиска `LineSegment` — `WindowPanel::close_button_rect(&ctx, id_salt).unwrap().center()`. Тесты:
+  `rect_matches_painted_cross_and_click_closes`, `rect_none_without_cross_and_unknown`, `rect_none_when_hidden`.
