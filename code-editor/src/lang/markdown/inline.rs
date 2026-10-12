@@ -85,7 +85,14 @@ fn is_punctuation(c: char) -> bool {
 /// Может ли серия разделителей `[run, run + len)` открывать/закрывать акцент
 /// по правилам left/right-flanking CommonMark. Начало и конец диапазона —
 /// пробелы. Внутрисловное `_` акцент не образует.
-fn flanking(line: &str, start: usize, end: usize, run: usize, len: usize, marker: u8) -> (bool, bool) {
+fn flanking(
+    line: &str,
+    start: usize,
+    end: usize,
+    run: usize,
+    len: usize,
+    marker: u8,
+) -> (bool, bool) {
     let before = if run > start {
         line[..run].chars().next_back().unwrap_or(' ')
     } else {
@@ -164,7 +171,9 @@ pub(super) fn inline_range(line: &str, start: usize, end: usize, out: &mut Vec<T
                 let emphasis = Emphasis { marker: d, width };
                 let closer = flanking(line, start, end, run, len, d)
                     .0
-                    .then(|| find_emphasis_closer(line, start, end, run + len, emphasis, &mut no_closer))
+                    .then(|| {
+                        find_emphasis_closer(line, start, end, run + len, emphasis, &mut no_closer)
+                    })
                     .flatten();
                 match closer {
                     Some(close) => {
@@ -221,7 +230,9 @@ pub(super) fn inline_range(line: &str, start: usize, end: usize, out: &mut Vec<T
                         .find(bytes, open + 1, end, b"://")
                         .is_some_and(|p| p + 3 <= j);
                     let is_mail = mail.find(bytes, open + 1, end, b"@").is_some_and(|p| p < j)
-                        && space.find(bytes, open + 1, end, b" ").is_none_or(|p| p >= j);
+                        && space
+                            .find(bytes, open + 1, end, b" ")
+                            .is_none_or(|p| p >= j);
                     if is_uri || is_mail {
                         push(out, TokenKind::String, open, j + 1);
                         i = j + 1;

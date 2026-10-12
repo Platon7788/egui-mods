@@ -228,7 +228,10 @@ mod tests {
     #[test]
     fn keys_are_lower_case_except_masm_directives() {
         for (key, class) in ENTRIES {
-            if *class == Class::Directive && *key == key.to_ascii_uppercase() && *key != key.to_ascii_lowercase() {
+            if *class == Class::Directive
+                && *key == key.to_ascii_uppercase()
+                && *key != key.to_ascii_lowercase()
+            {
                 continue;
             }
             assert_eq!(*key, key.to_ascii_lowercase(), "{key}");

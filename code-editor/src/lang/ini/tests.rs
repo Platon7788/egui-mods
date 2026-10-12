@@ -27,7 +27,11 @@ fn section_headers() {
 fn git_style_section_splits_quoted_subsection() {
     assert_eq!(
         ini(r#"[remote "origin"]"#),
-        [(Attribute, "[remote "), (String, "\"origin\""), (Attribute, "]")]
+        [
+            (Attribute, "[remote "),
+            (String, "\"origin\""),
+            (Attribute, "]")
+        ]
     );
 }
 
@@ -109,7 +113,10 @@ fn comments() {
     assert_eq!(ini("; a comment")[0].0, Comment);
     assert_eq!(ini("# also a comment")[0].0, Comment);
     assert_eq!(lits("x = 1 ; trailing", Comment), ["; trailing"]);
-    assert_eq!(lits("key = value ; real comment", Comment), ["; real comment"]);
+    assert_eq!(
+        lits("key = value ; real comment", Comment),
+        ["; real comment"]
+    );
 }
 
 #[test]

@@ -2,11 +2,11 @@
 //! `"""`/`'''`), даты, числа с префиксами. Межстрочное состояние — только
 //! тело незакрытой тройной строки.
 
-use super::common::{
-    Escape, NumberStyle, char_len_at, push, scan_number, scan_quoted,
-    signed_special_float_len, skip_blanks,
-};
 use super::State;
+use super::common::{
+    Escape, NumberStyle, char_len_at, push, scan_number, scan_quoted, signed_special_float_len,
+    skip_blanks,
+};
 use crate::token::{Token, TokenKind};
 
 #[cfg(test)]
@@ -46,7 +46,11 @@ fn scan_triple_body(bytes: &[u8], from: usize, quote: u8) -> (usize, bool) {
         if b == b'\\' && quote == b'"' {
             i = (i + 2).min(len);
         } else if b == quote {
-            let run = bytes[i..].iter().take(5).take_while(|&&c| c == quote).count();
+            let run = bytes[i..]
+                .iter()
+                .take(5)
+                .take_while(|&&c| c == quote)
+                .count();
             if run >= 3 {
                 return (i + run.min(5), true);
             }
@@ -237,7 +241,9 @@ fn tokenize(line: &str, state: State) -> (Vec<Token>, State) {
                 if let Some(n) = signed_special_float_len(bytes, i, b"nan") {
                     push(&mut out, TokenKind::Number, i, i + n);
                     i += n;
-                } else if matches!(b, b'+' | b'-') && bytes.get(i + 1).is_some_and(u8::is_ascii_digit) {
+                } else if matches!(b, b'+' | b'-')
+                    && bytes.get(i + 1).is_some_and(u8::is_ascii_digit)
+                {
                     let end = scan_number(bytes, i + 1, NumberStyle::RUST);
                     push(&mut out, TokenKind::Number, i, end);
                     i = end;

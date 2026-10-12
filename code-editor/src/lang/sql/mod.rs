@@ -1,12 +1,12 @@
 //! SQL: ключевые слова без учёта регистра, строки `'...'` (в том числе
 //! многострочные), dollar-quoted тела Postgres, комментарии `--` и `/* */`.
 
+use super::State;
 use super::common::{
     Escape, NumberStyle, char_len_at, find_end, fold_ascii, is_ident_continue, is_ident_start,
     push, scan_ident, scan_number, scan_quoted,
 };
 use super::state::Tag;
-use super::State;
 use crate::token::{Token, TokenKind};
 
 #[cfg(test)]

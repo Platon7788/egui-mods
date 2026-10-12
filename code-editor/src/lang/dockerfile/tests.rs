@@ -1,6 +1,8 @@
 use crate::lang::Language;
 use crate::lang::testutil::{lex, lex_doc, of_kind};
-use crate::token::TokenKind::{self, Attribute, Comment, Keyword, MacroCall, Number, Operator, String};
+use crate::token::TokenKind::{
+    self, Attribute, Comment, Keyword, MacroCall, Number, Operator, String,
+};
 
 fn dk(line: &str) -> Vec<(TokenKind, &str)> {
     lex(&Language::Dockerfile, line)
@@ -76,7 +78,9 @@ fn hash_inside_arguments_is_not_a_comment() {
 fn only_the_first_line_of_an_instruction_has_an_instruction_keyword() {
     // Раньше первое слово каждой строки искалось среди инструкций:
     // `add-apt-repository` подсвечивался как `ADD`.
-    let lines = doc("RUN apt-get update \\\n    add-apt-repository ppa:x \\\n    && apt-get install -y curl");
+    let lines = doc(
+        "RUN apt-get update \\\n    add-apt-repository ppa:x \\\n    && apt-get install -y curl",
+    );
     assert_eq!(of_kind(&lines[0], Keyword), ["RUN"]);
     assert!(of_kind(&lines[1], Keyword).is_empty(), "{:?}", lines[1]);
     assert!(of_kind(&lines[2], Keyword).is_empty(), "{:?}", lines[2]);
@@ -139,12 +143,18 @@ fn as_is_a_keyword_only_in_from() {
 
 #[test]
 fn onbuild_and_healthcheck_nest_an_instruction() {
-    assert_eq!(of_kind(&dk("ONBUILD RUN make"), Keyword), ["ONBUILD", "RUN"]);
+    assert_eq!(
+        of_kind(&dk("ONBUILD RUN make"), Keyword),
+        ["ONBUILD", "RUN"]
+    );
     assert_eq!(
         of_kind(&dk("HEALTHCHECK --interval=5s CMD curl x"), Keyword),
         ["HEALTHCHECK", "CMD"]
     );
-    assert_eq!(of_kind(&dk("HEALTHCHECK NONE"), Keyword), ["HEALTHCHECK", "NONE"]);
+    assert_eq!(
+        of_kind(&dk("HEALTHCHECK NONE"), Keyword),
+        ["HEALTHCHECK", "NONE"]
+    );
 }
 
 #[test]

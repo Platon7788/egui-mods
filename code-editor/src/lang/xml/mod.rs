@@ -2,9 +2,9 @@
 //! DOCTYPE, сущности и «сырые» тела `<script>` / `<style>`. Незавершённая на
 //! строке конструкция переносится состоянием.
 
+use super::State;
 use super::common::{char_len_at, find_end, is_ident_continue, is_ident_start, push};
 use super::state::RawElement;
-use super::State;
 use crate::token::{Token, TokenKind};
 
 #[cfg(test)]
@@ -53,7 +53,12 @@ fn is_space(b: u8) -> bool {
 }
 
 /// Тело открытого тега начиная с `*i`. `true` — тег закончился (`>` или `/>`).
-fn scan_tag_body(line: &str, i: &mut usize, out: &mut Vec<Token>, tag: &mut TagState) -> Option<bool> {
+fn scan_tag_body(
+    line: &str,
+    i: &mut usize,
+    out: &mut Vec<Token>,
+    tag: &mut TagState,
+) -> Option<bool> {
     let bytes = line.as_bytes();
     let len = bytes.len();
     while *i < len {
@@ -64,7 +69,10 @@ fn scan_tag_body(line: &str, i: &mut usize, out: &mut Vec<Token>, tag: &mut TagS
                     push_string(out, segment, *i);
                     let entity = *i;
                     *i += 1;
-                    while *i < len && !matches!(bytes[*i], b';' | b'&' | b'<') && bytes[*i] != tag.quote {
+                    while *i < len
+                        && !matches!(bytes[*i], b';' | b'&' | b'<')
+                        && bytes[*i] != tag.quote
+                    {
                         *i += 1;
                     }
                     if bytes.get(*i) == Some(&b';') {
@@ -106,7 +114,11 @@ fn scan_tag_body(line: &str, i: &mut usize, out: &mut Vec<Token>, tag: &mut TagS
             *i += 1;
         } else if tag.value {
             let start = *i;
-            while *i < len && !is_space(bytes[*i]) && bytes[*i] != b'>' && !bytes[*i..].starts_with(b"/>") {
+            while *i < len
+                && !is_space(bytes[*i])
+                && bytes[*i] != b'>'
+                && !bytes[*i..].starts_with(b"/>")
+            {
                 *i += 1;
             }
             push_string(out, start, *i);
@@ -171,7 +183,11 @@ fn initial_mode(state: State) -> Mode {
         State::XmlDoctype { depth } => Mode::Doctype(depth),
         State::XmlTag { quote, value, raw } => Mode::Tag(TagState {
             // Публичное состояние не должно превращать байт UTF-8 в delimiter.
-            quote: if matches!(quote, b'"' | b'\'') { quote } else { 0 },
+            quote: if matches!(quote, b'"' | b'\'') {
+                quote
+            } else {
+                0
+            },
             value,
             raw,
         }),
@@ -181,7 +197,13 @@ fn initial_mode(state: State) -> Mode {
 }
 
 /// Продолжение конструкции, ограниченной `needle`, начиная с `*i`.
-fn scan_until(bytes: &[u8], i: &mut usize, needle: &[u8], kind: TokenKind, out: &mut Vec<Token>) -> bool {
+fn scan_until(
+    bytes: &[u8],
+    i: &mut usize,
+    needle: &[u8],
+    kind: TokenKind,
+    out: &mut Vec<Token>,
+) -> bool {
     let start = *i;
     let found = find_end(bytes, *i, needle);
     *i = found.unwrap_or(bytes.len());
@@ -278,7 +300,11 @@ fn scan_content(line: &str, i: &mut usize, out: &mut Vec<Token>) -> Mode {
         let found = find_end(bytes, *i, b"-->");
         *i = found.unwrap_or(len);
         push(out, TokenKind::Comment, start, *i);
-        return if found.is_some() { Mode::Content } else { Mode::Comment };
+        return if found.is_some() {
+            Mode::Content
+        } else {
+            Mode::Comment
+        };
     }
     if rest.starts_with(b"<![CDATA[") {
         let start = *i;
@@ -286,7 +312,11 @@ fn scan_content(line: &str, i: &mut usize, out: &mut Vec<Token>) -> Mode {
         let found = find_end(bytes, *i, b"]]>");
         *i = found.unwrap_or(len);
         push_string(out, start, *i);
-        return if found.is_some() { Mode::Content } else { Mode::Cdata };
+        return if found.is_some() {
+            Mode::Content
+        } else {
+            Mode::Cdata
+        };
     }
     if rest.starts_with(b"<?") {
         let start = *i;
@@ -294,14 +324,22 @@ fn scan_content(line: &str, i: &mut usize, out: &mut Vec<Token>) -> Mode {
         let found = find_end(bytes, *i, b"?>");
         *i = found.unwrap_or(len);
         push(out, TokenKind::Attribute, start, *i);
-        return if found.is_some() { Mode::Content } else { Mode::Pi };
+        return if found.is_some() {
+            Mode::Content
+        } else {
+            Mode::Pi
+        };
     }
     if rest.starts_with(b"<!") {
         let start = *i;
         let (end, depth) = scan_doctype(bytes, *i, 0);
         *i = end;
         push(out, TokenKind::Attribute, start, end);
-        return if depth == 0 { Mode::Content } else { Mode::Doctype(depth) };
+        return if depth == 0 {
+            Mode::Content
+        } else {
+            Mode::Doctype(depth)
+        };
     }
     if rest.starts_with(b"<") {
         let start = *i;
@@ -310,9 +348,14 @@ fn scan_content(line: &str, i: &mut usize, out: &mut Vec<Token>) -> Mode {
         *i += usize::from(closing);
         push(out, TokenKind::Punctuation, start, *i);
         let mut raw = RawElement::None;
-        if bytes.get(*i).is_some_and(|&b| is_ident_start(b) || b == b':') {
+        if bytes
+            .get(*i)
+            .is_some_and(|&b| is_ident_start(b) || b == b':')
+        {
             let name_start = *i;
-            while *i < len && (is_ident_continue(bytes[*i]) || matches!(bytes[*i], b'-' | b':' | b'.')) {
+            while *i < len
+                && (is_ident_continue(bytes[*i]) || matches!(bytes[*i], b'-' | b':' | b'.'))
+            {
                 *i += 1;
             }
             push(out, TokenKind::Keyword, name_start, *i);

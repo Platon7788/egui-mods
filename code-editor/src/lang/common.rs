@@ -365,8 +365,8 @@ pub(crate) fn scan_number(bytes: &[u8], start: usize, style: NumberStyle) -> usi
 
 /// Двухсимвольные операторы, общие для Rust и Rhai.
 pub(crate) const C_OPERATORS: &[[u8; 2]] = &[
-    *b"==", *b"!=", *b"<=", *b">=", *b"->", *b"=>", *b"&&", *b"||", *b"<<", *b">>", *b"+=",
-    *b"-=", *b"*=", *b"/=", *b"%=", *b"&=", *b"|=", *b"^=",
+    *b"==", *b"!=", *b"<=", *b">=", *b"->", *b"=>", *b"&&", *b"||", *b"<<", *b">>", *b"+=", *b"-=",
+    *b"*=", *b"/=", *b"%=", *b"&=", *b"|=", *b"^=",
 ];
 
 /// Длина оператора C-подобного языка в позиции `i` (0, если это не оператор).
@@ -396,7 +396,11 @@ pub(crate) fn scan_operator(bytes: &[u8], i: usize, extra: &[[u8; 2]]) -> usize 
 /// `..` либо `..=` в позиции `i`: длина оператора диапазона или 0.
 pub(crate) fn scan_range_operator(bytes: &[u8], i: usize) -> usize {
     if bytes[i..].starts_with(b"..") {
-        if bytes.get(i + 2) == Some(&b'=') { 3 } else { 2 }
+        if bytes.get(i + 2) == Some(&b'=') {
+            3
+        } else {
+            2
+        }
     } else {
         0
     }
@@ -475,9 +479,18 @@ mod tests {
 
     #[test]
     fn quoted_scanning_by_escape_mode() {
-        assert_eq!(scan_quoted(br#"ab\"c" x"#, 0, b'"', Escape::Backslash), (6, true));
-        assert_eq!(scan_quoted(br#"ab\"c" x"#, 0, b'"', Escape::None), (4, true));
-        assert_eq!(scan_quoted(b"it''s' x", 0, b'\'', Escape::Doubled), (6, true));
+        assert_eq!(
+            scan_quoted(br#"ab\"c" x"#, 0, b'"', Escape::Backslash),
+            (6, true)
+        );
+        assert_eq!(
+            scan_quoted(br#"ab\"c" x"#, 0, b'"', Escape::None),
+            (4, true)
+        );
+        assert_eq!(
+            scan_quoted(b"it''s' x", 0, b'\'', Escape::Doubled),
+            (6, true)
+        );
         assert_eq!(scan_quoted(b"open", 0, b'"', Escape::Backslash), (4, false));
         assert_eq!(scan_quoted(b"x\\", 0, b'"', Escape::Backslash), (2, false));
     }
@@ -534,9 +547,24 @@ mod tests {
         assert_eq!(number("0x.8p1", NumberStyle::LUA), "0x.8p1");
         assert_eq!(number(".5e+2", NumberStyle::LUA), ".5e+2");
         assert_eq!(number("0FFh", NumberStyle::ASM), "0FF");
-        assert_eq!(number("1.5", NumberStyle { suffix: true, ..NumberStyle::RUST }), "1.5");
         assert_eq!(
-            number("1u32;", NumberStyle { suffix: true, ..NumberStyle::RUST }),
+            number(
+                "1.5",
+                NumberStyle {
+                    suffix: true,
+                    ..NumberStyle::RUST
+                }
+            ),
+            "1.5"
+        );
+        assert_eq!(
+            number(
+                "1u32;",
+                NumberStyle {
+                    suffix: true,
+                    ..NumberStyle::RUST
+                }
+            ),
             "1u32"
         );
     }

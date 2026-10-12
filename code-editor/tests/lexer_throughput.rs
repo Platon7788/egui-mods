@@ -142,6 +142,9 @@ fn throughput_per_language() {
         let normal = run(language, &text);
         let bad = hostile(language);
         let hostile_speed = run(language, &bad);
-        println!("{:<12} {normal:>10.1} {hostile_speed:>10.1}", language.name());
+        println!(
+            "{:<12} {normal:>10.1} {hostile_speed:>10.1}",
+            language.name()
+        );
     }
 }

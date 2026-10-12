@@ -1,8 +1,8 @@
 //! Блочный уровень Markdown: заголовки, списки, цитаты, таблицы, заборы.
 
 use super::inline::{inline, inline_range};
-use crate::lang::common::{push, skip_blanks};
 use crate::lang::State;
+use crate::lang::common::{push, skip_blanks};
 use crate::token::{Token, TokenKind};
 
 /// Строка внутри fenced code block: либо закрывающий забор, либо код.
@@ -20,7 +20,9 @@ pub(super) fn tokenize_fenced(line: &str, fence: u8, count: usize) -> (Vec<Token
         .take_while(|&&b| b == fence)
         .count();
     let fence_end = fence_start + run;
-    let only_blanks = bytes[fence_end..].iter().all(|&c| matches!(c, b' ' | b'\t'));
+    let only_blanks = bytes[fence_end..]
+        .iter()
+        .all(|&c| matches!(c, b' ' | b'\t'));
     if run >= count && only_blanks {
         push(&mut out, TokenKind::Operator, fence_start, fence_end);
         return (out, State::Code);
@@ -92,8 +94,14 @@ pub(super) fn tokenize_normal(line: &str, out: &mut Vec<Token>) -> State {
     }
 
     if first.is_ascii_digit() {
-        let k = cs + bytes[cs..].iter().take_while(|b| b.is_ascii_digit()).count();
-        if matches!(bytes.get(k), Some(b'.' | b')')) && bytes.get(k + 1).is_none_or(|&b| matches!(b, b' ' | b'\t')) {
+        let k = cs
+            + bytes[cs..]
+                .iter()
+                .take_while(|b| b.is_ascii_digit())
+                .count();
+        if matches!(bytes.get(k), Some(b'.' | b')'))
+            && bytes.get(k + 1).is_none_or(|&b| matches!(b, b' ' | b'\t'))
+        {
             push(out, TokenKind::Number, cs, k);
             push(out, TokenKind::Punctuation, k, k + 1);
             return finish(inline(line, k + 1, out));

@@ -6,10 +6,56 @@
 use code_editor::{Language, LineState, lang::tokenize_line, token::Token};
 
 const FRAGMENTS: &[&str] = &[
-    "", "Привет", "世界", "🙂", "\u{301}", "\r", "\t", "\0", " ", "/*", "*/", "//", "<!--", "-->",
-    "<script>", "</script>", "r###\"", "\"###", "\"", "'", "\\", "```", "#", ":", "&", "123",
-    "0xFF", "00", "---", "{", "}", "(", ")", "=", "é", "[==[", "]==]", "--[=[", "\\z", "$$",
-    "<<EOF", "@@ -1 +1 @@", "<?", "<![CDATA[", "]]>", "*", "_", "~~", "|", "`",
+    "",
+    "Привет",
+    "世界",
+    "🙂",
+    "\u{301}",
+    "\r",
+    "\t",
+    "\0",
+    " ",
+    "/*",
+    "*/",
+    "//",
+    "<!--",
+    "-->",
+    "<script>",
+    "</script>",
+    "r###\"",
+    "\"###",
+    "\"",
+    "'",
+    "\\",
+    "```",
+    "#",
+    ":",
+    "&",
+    "123",
+    "0xFF",
+    "00",
+    "---",
+    "{",
+    "}",
+    "(",
+    ")",
+    "=",
+    "é",
+    "[==[",
+    "]==]",
+    "--[=[",
+    "\\z",
+    "$$",
+    "<<EOF",
+    "@@ -1 +1 @@",
+    "<?",
+    "<![CDATA[",
+    "]]>",
+    "*",
+    "_",
+    "~~",
+    "|",
+    "`",
 ];
 
 fn check(line: &str, language: &Language, state: LineState) -> LineState {
@@ -21,7 +67,10 @@ fn check(line: &str, language: &Language, state: LineState) -> LineState {
 fn valid(line: &str, tokens: &[Token], language: &Language) {
     let mut end = 0;
     for token in tokens {
-        let stop = token.start.checked_add(token.len).expect("без переполнения");
+        let stop = token
+            .start
+            .checked_add(token.len)
+            .expect("без переполнения");
         assert!(
             token.len > 0
                 && token.start >= end
@@ -113,8 +162,14 @@ fn crlf_and_lf_documents_give_identical_tokens_and_states_for_every_language() {
 fn documents_that_end_cleanly_return_to_code() {
     for (language, lines) in [
         (Language::Yaml, vec!["key: |", "", "  Привет", "next: 2"]),
-        (Language::Markdown, vec!["```rust", "fn main() {}", "```", "plain"]),
-        (Language::Ini, vec!["path=first\\", " second", "enabled=true"]),
+        (
+            Language::Markdown,
+            vec!["```rust", "fn main() {}", "```", "plain"],
+        ),
+        (
+            Language::Ini,
+            vec!["path=first\\", " second", "enabled=true"],
+        ),
         (Language::Sql, vec!["SELECT 'a", "b'", "FROM t"]),
         (Language::Dockerfile, vec!["RUN a \\", "  b", "CMD x"]),
         (Language::Toml, vec!["x = \"\"\"a", "b\"\"\"", "y = 1"]),

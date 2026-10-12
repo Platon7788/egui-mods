@@ -25,7 +25,10 @@ const RAW1: State = State::RawString { hashes: 1 };
 fn keywords_types_and_plain_identifiers() {
     let toks = rust("fn main() {");
     assert_eq!(toks[0], (Keyword, "fn"));
-    assert!(!toks.iter().any(|t| t.1 == "main"), "обычный идентификатор без токена");
+    assert!(
+        !toks.iter().any(|t| t.1 == "main"),
+        "обычный идентификатор без токена"
+    );
     assert_eq!(kinds("gen fn g() {}", Keyword), ["gen", "fn"]);
     assert_eq!(kinds("union MyUnion {", Keyword), ["union"]);
     assert_eq!(kinds("type Foo = i32;", Keyword), ["type"]);
@@ -34,7 +37,10 @@ fn keywords_types_and_plain_identifiers() {
 #[test]
 fn primitive_and_capitalized_types() {
     assert_eq!(
-        kinds("let v: Vec<String> = Vec::new(); let n: u8 = 1; let z: Option<()> = None;", TypeName),
+        kinds(
+            "let v: Vec<String> = Vec::new(); let n: u8 = 1; let z: Option<()> = None;",
+            TypeName
+        ),
         ["Vec", "String", "Vec", "u8", "Option", "None"]
     );
     // `never` — не тип.
@@ -44,12 +50,18 @@ fn primitive_and_capitalized_types() {
 
 #[test]
 fn strings_and_prefixes() {
-    assert_eq!(kinds(r#"let s = "hello \"world\"";"#, String), [r#""hello \"world\"""#]);
+    assert_eq!(
+        kinds(r#"let s = "hello \"world\"";"#, String),
+        [r#""hello \"world\"""#]
+    );
     assert_eq!(kinds(r#"let s = c"hi";"#, String), [r#"c"hi""#]);
     assert_eq!(kinds(r##"let s = cr#"raw"#;"##, String), [r##"cr#"raw"#"##]);
     assert_eq!(kinds(r#"let b = b"bytes";"#, String), [r#"b"bytes""#]);
     assert_eq!(kinds(r##"let r = br#"raw"#;"##, String), [r##"br#"raw"#"##]);
-    assert_eq!(kinds(r###"let s = r#"hello"#;"###, String), [r###"r#"hello"#"###]);
+    assert_eq!(
+        kinds(r###"let s = r#"hello"#;"###, String),
+        [r###"r#"hello"#"###]
+    );
     assert_eq!(kinds(r#"let s = "no close"#, String), [r#""no close"#]);
 }
 
@@ -58,7 +70,11 @@ fn raw_identifiers_and_prefix_letters_are_not_eaten() {
     let toks = rust("let r#type = 1;");
     assert_eq!(of_kind(&toks, Keyword), ["let"]);
     assert!(rust("r#match").is_empty());
-    assert!(rust("let b = 5; let c = 6; let r = 7;").iter().all(|t| t.0 != String));
+    assert!(
+        rust("let b = 5; let c = 6; let r = 7;")
+            .iter()
+            .all(|t| t.0 != String)
+    );
 }
 
 #[test]
@@ -114,18 +130,30 @@ fn block_comment_state() {
     assert_eq!(toks[0], (Comment, "middle */"));
     assert_eq!(state_after("a /* mid */ b", State::Code), State::Code);
     assert_eq!(state_after("/* a /* b */ c */", State::Code), State::Code);
-    assert_eq!(state_after("/* a /* b */", State::Code), State::BlockComment(1));
-    assert_eq!(state_after("/* outer /* inner", State::Code), State::BlockComment(2));
+    assert_eq!(
+        state_after("/* a /* b */", State::Code),
+        State::BlockComment(1)
+    );
+    assert_eq!(
+        state_after("/* outer /* inner", State::Code),
+        State::BlockComment(2)
+    );
     let (toks, still) = lex_from(&Language::Rust, "body */ rest", State::BlockComment(2));
     assert_eq!(toks, [(Comment, "body */ rest")]);
     assert_eq!(still, State::BlockComment(1));
-    assert_eq!(state_after("code /* a /* b */", State::Code), State::BlockComment(1));
+    assert_eq!(
+        state_after("code /* a /* b */", State::Code),
+        State::BlockComment(1)
+    );
 }
 
 #[test]
 fn numbers() {
     assert_eq!(kinds("let x = 0xFF_u8;", Number), ["0xFF_u8"]);
-    assert_eq!(kinds("1_000 3.14e-2f64 0b1010 1e5", Number), ["1_000", "3.14e-2f64", "0b1010", "1e5"]);
+    assert_eq!(
+        kinds("1_000 3.14e-2f64 0b1010 1e5", Number),
+        ["1_000", "3.14e-2f64", "0b1010", "1e5"]
+    );
     assert_eq!(kinds("1..2", Number), ["1", "2"]);
     assert_eq!(kinds("1.max(2)", Number), ["1", "2"]);
 }
@@ -149,8 +177,14 @@ fn macros_attributes_operators() {
     assert!(of_kind(&toks, MacroCall).is_empty());
     assert_eq!(of_kind(&toks, Operator), ["!="]);
     assert_eq!(rust("#[derive(Debug)]")[0].0, Attribute);
-    assert_eq!(rust("#![allow(dead_code)]"), [(Attribute, "#![allow(dead_code)]")]);
-    assert_eq!(kinds("a <<= 1 >>= 2 -> 3 => ..= ..", Operator), ["<<=", ">>=", "->", "=>", "..=", ".."]);
+    assert_eq!(
+        rust("#![allow(dead_code)]"),
+        [(Attribute, "#![allow(dead_code)]")]
+    );
+    assert_eq!(
+        kinds("a <<= 1 >>= 2 -> 3 => ..= ..", Operator),
+        ["<<=", ">>=", "->", "=>", "..=", ".."]
+    );
     assert_eq!(kinds("x?;", Punctuation), ["?", ";"]);
 }
 
@@ -218,14 +252,24 @@ fn multiline_string_states() {
     assert_eq!(state_after(r#"let b = b"bytes"#, State::Code), STR);
     assert_eq!(state_after(r#"let c = c"cstr"#, State::Code), STR);
     assert_eq!(lex_from(&Language::Rust, "", STR).1, STR);
-    assert_eq!(lex_from(&Language::Rust, "// not a comment", STR).0[0].0, String);
+    assert_eq!(
+        lex_from(&Language::Rust, "// not a comment", STR).0[0].0,
+        String
+    );
 }
 
 #[test]
 fn multiline_raw_string_carries_exact_hashes() {
-    assert_eq!(state_after(r###"let s = r#"raw start"###, State::Code), RAW1);
+    assert_eq!(
+        state_after(r###"let s = r#"raw start"###, State::Code),
+        RAW1
+    );
     assert_eq!(state_after(r###"let r = br#"raw"###, State::Code), RAW1);
-    assert_eq!(state_after(r#"still " open"#, RAW1), RAW1, "bare quote keeps it open");
+    assert_eq!(
+        state_after(r#"still " open"#, RAW1),
+        RAW1,
+        "bare quote keeps it open"
+    );
     let (toks, st) = lex_from(&Language::Rust, r##"done"# rest"##, RAW1);
     assert_eq!(st, State::Code);
     assert_eq!(toks[0], (String, r##"done"#"##));
@@ -233,7 +277,10 @@ fn multiline_raw_string_carries_exact_hashes() {
     let state = state_after(&open, State::Code);
     assert_eq!(state, State::RawString { hashes: 300 });
     assert_eq!(state_after(&format!("\"{}", "#".repeat(255)), state), state);
-    assert_eq!(state_after(&format!("\"{}", "#".repeat(300)), state), State::Code);
+    assert_eq!(
+        state_after(&format!("\"{}", "#".repeat(300)), state),
+        State::Code
+    );
 }
 
 #[test]

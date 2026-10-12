@@ -53,7 +53,10 @@ fn keywords_anchor_tag() {
     assert_eq!(kinds("enabled: true", Keyword), ["true"]);
     assert_eq!(kinds("x: ~", Keyword), ["~"]);
     assert_eq!(kinds("base: &default", MacroCall), ["&default"]);
-    assert_eq!(kinds("timestamp: !!timestamp 2024-01-01", TypeName), ["!!timestamp"]);
+    assert_eq!(
+        kinds("timestamp: !!timestamp 2024-01-01", TypeName),
+        ["!!timestamp"]
+    );
 }
 
 #[test]
@@ -130,8 +133,14 @@ fn block_scalar_indent_tracks_key() {
 #[test]
 fn double_quoted_scalar_continues_across_lines() {
     // Раньше многострочный «...» терял цвет со второй строки.
-    let lines = lex_doc(&Language::Yaml, "msg: \"first\n  second \\\n  third\"\nnext: 1");
-    assert_eq!(lines[0], [(Attribute, "msg"), (Operator, ":"), (String, "\"first")]);
+    let lines = lex_doc(
+        &Language::Yaml,
+        "msg: \"first\n  second \\\n  third\"\nnext: 1",
+    );
+    assert_eq!(
+        lines[0],
+        [(Attribute, "msg"), (Operator, ":"), (String, "\"first")]
+    );
     assert_eq!(lines[1], [(String, "second \\")]);
     assert_eq!(lines[2], [(String, "third\"")]);
     assert_eq!(of_kind(&lines[3], Attribute), ["next"]);
@@ -155,7 +164,10 @@ fn quoted_continuation_hides_comment_and_key_syntax() {
 #[test]
 fn flow_collection_with_multiline_quoted_item() {
     let lines = lex_doc(&Language::Yaml, "l: [a, \"b\n  c\", d]");
-    assert_eq!(lines[1], [(String, "c\""), (Punctuation, ","), (Punctuation, "]")][..]);
+    assert_eq!(
+        lines[1],
+        [(String, "c\""), (Punctuation, ","), (Punctuation, "]")][..]
+    );
 }
 
 #[test]

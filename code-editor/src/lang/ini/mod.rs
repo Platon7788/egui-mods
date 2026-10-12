@@ -4,11 +4,11 @@
 //! строке после нечётного числа `\` в конце, если строка не кончилась
 //! комментарием.
 
+use super::State;
 use super::common::{
     NumberStyle, char_len_at, ends_with_odd_backslashes, is_ident_start, push, scan_ident,
     scan_number, skip_blanks,
 };
-use super::State;
 use crate::token::{Token, TokenKind};
 
 #[cfg(test)]
@@ -91,7 +91,10 @@ fn scan_value(line: &str, mut i: usize, out: &mut Vec<Token>) -> bool {
         } else if b == b'"' || b == b'\'' {
             i = scan_string(bytes, i, out);
         } else if b == b'$' && bytes.get(i + 1) == Some(&b'{') {
-            let end = bytes[i..].iter().position(|&c| c == b'}').map_or(len, |p| i + p + 1);
+            let end = bytes[i..]
+                .iter()
+                .position(|&c| c == b'}')
+                .map_or(len, |p| i + p + 1);
             push(out, TokenKind::MacroCall, i, end);
             i = end;
         } else if b == b'$' && bytes.get(i + 1).copied().is_some_and(is_ident_start) {
@@ -182,5 +185,12 @@ fn tokenize(line: &str, state: State) -> (Vec<Token>, State) {
     };
 
     let continues = !ended_in_comment && ends_with_odd_backslashes(bytes);
-    (out, if continues { State::Continuation } else { State::Code })
+    (
+        out,
+        if continues {
+            State::Continuation
+        } else {
+            State::Code
+        },
+    )
 }

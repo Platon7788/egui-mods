@@ -1,6 +1,6 @@
 use super::tables::{Class, lookup};
-use crate::lang::testutil::{lex, lex_doc, of_kind};
 use crate::lang::Language;
+use crate::lang::testutil::{lex, lex_doc, of_kind};
 use crate::token::TokenKind::{
     self, Attribute, Comment, Keyword, MacroCall, Number, Operator, String, TypeName,
 };
@@ -47,7 +47,10 @@ fn labels() {
 fn numbers() {
     assert_eq!(of_kind(&asm("    mov eax, 0xFF"), Number), ["0xFF"]);
     assert_eq!(of_kind(&asm("    mov eax, 0FFh"), Number), ["0FFh"]);
-    assert_eq!(of_kind(&asm("    mov al, 0b11001010"), Number), ["0b11001010"]);
+    assert_eq!(
+        of_kind(&asm("    mov al, 0b11001010"), Number),
+        ["0b11001010"]
+    );
     assert_eq!(of_kind(&asm("    mov 5, dword"), Number), ["5"]);
     assert_eq!(of_kind(&asm("    mov [rbx-8], 1.5"), Number), ["-8", "1.5"]);
     assert_eq!(of_kind(&asm("    mov al, 101b"), Number), ["101b"]);
@@ -65,10 +68,19 @@ fn comments() {
 #[test]
 fn directives() {
     assert_eq!(of_kind(&asm("    .globl main"), Attribute), [".globl"]);
-    assert_eq!(of_kind(&asm("section .text"), Attribute), ["section", ".text"]);
-    assert_eq!(of_kind(&asm("%define BUFFER_SIZE 1024"), Attribute), ["%define"]);
+    assert_eq!(
+        of_kind(&asm("section .text"), Attribute),
+        ["section", ".text"]
+    );
+    assert_eq!(
+        of_kind(&asm("%define BUFFER_SIZE 1024"), Attribute),
+        ["%define"]
+    );
     assert_eq!(of_kind(&asm("%DEFINE X 1"), Attribute), ["%DEFINE"]);
-    assert_eq!(of_kind(&asm("SECTION .TEXT"), Attribute), ["SECTION", ".TEXT"]);
+    assert_eq!(
+        of_kind(&asm("SECTION .TEXT"), Attribute),
+        ["SECTION", ".TEXT"]
+    );
 }
 
 #[test]
@@ -85,7 +97,10 @@ fn strings() {
         of_kind(&asm(r#"    .asciz "Hello, World!\n""#), String),
         [r#""Hello, World!\n""#]
     );
-    assert_eq!(of_kind(&asm(r#"    db "unclosed"#), String), [r#""unclosed"#]);
+    assert_eq!(
+        of_kind(&asm(r#"    db "unclosed"#), String),
+        [r#""unclosed"#]
+    );
     assert_eq!(
         of_kind(&asm(r#"    db "a;b", 0"#), String),
         [r#""a;b""#],
@@ -152,13 +167,34 @@ fn table_lookups() {
         assert_eq!(lookup(&format!("not_{r}")), None);
     }
     for m in [
-        "mov", "add", "ret", "call", "jmp", "endbr64", "addps", "pshuflw", "movddup",
-        "vpternlogd", "kmovq", "mulx", "vfmadd231ps", "aeskeygenassist", "sha256rnds2",
-        "cmpxchg16b", "clflushopt", "rdrand", "rdfsbase", "fmulp", "vmxon", "cmovp",
+        "mov",
+        "add",
+        "ret",
+        "call",
+        "jmp",
+        "endbr64",
+        "addps",
+        "pshuflw",
+        "movddup",
+        "vpternlogd",
+        "kmovq",
+        "mulx",
+        "vfmadd231ps",
+        "aeskeygenassist",
+        "sha256rnds2",
+        "cmpxchg16b",
+        "clflushopt",
+        "rdrand",
+        "rdfsbase",
+        "fmulp",
+        "vmxon",
+        "cmovp",
     ] {
         assert_eq!(lookup(m), Some(Class::Mnemonic), "mnemonic `{m}` lost");
     }
-    for d in ["align", "textequ", "use64", "strict", "section", "%define", "PROC"] {
+    for d in [
+        "align", "textequ", "use64", "strict", "section", "%define", "PROC",
+    ] {
         assert_eq!(lookup(d), Some(Class::Directive), "directive `{d}` lost");
     }
     assert_eq!(lookup("Proc"), None);

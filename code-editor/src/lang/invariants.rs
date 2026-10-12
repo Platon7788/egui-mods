@@ -1,8 +1,8 @@
 //! Детерминированный стресс переносимых лексеров: произвольный UTF-8,
 //! незавершённые конструкции и публичные граничные состояния.
 
-use super::testutil::tokenize_line;
 use super::state::{AttrString, RawElement};
+use super::testutil::tokenize_line;
 use super::{Language, State};
 
 fn check(line: &str, language: &Language, state: State) -> State {
@@ -77,7 +77,9 @@ fn all_builtin_lexers_preserve_utf8_ranges_on_malformed_and_mixed_input() {
             count: usize::MAX,
         },
         State::XmlRaw { style: false },
-        State::YamlBlock { indent: usize::from(u16::MAX) },
+        State::YamlBlock {
+            indent: usize::from(u16::MAX),
+        },
     ];
     let fragments = [
         "",

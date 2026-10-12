@@ -35,8 +35,14 @@ fn self_closing_and_closing_tags() {
 
 #[test]
 fn comments() {
-    assert_eq!(xml("<!-- full comment -->"), [(Comment, "<!-- full comment -->")]);
-    assert_eq!(state_after("<!-- start", State::Code), State::BlockComment(1));
+    assert_eq!(
+        xml("<!-- full comment -->"),
+        [(Comment, "<!-- full comment -->")]
+    );
+    assert_eq!(
+        state_after("<!-- start", State::Code),
+        State::BlockComment(1)
+    );
     let (toks, done) = lex_from(&Language::Xml, "end --> text", State::BlockComment(1));
     assert_eq!(done, State::Code);
     assert_eq!(toks[0], (Comment, "end -->"));
@@ -53,7 +59,10 @@ fn entities_and_mixed_content() {
 
 #[test]
 fn cdata() {
-    assert_eq!(xml("<![CDATA[some data]]>"), [(String, "<![CDATA[some data]]>")]);
+    assert_eq!(
+        xml("<![CDATA[some data]]>"),
+        [(String, "<![CDATA[some data]]>")]
+    );
     assert!(xml("你好<![CDATA[x]]>").contains(&(String, "<![CDATA[x]]>")));
     let _ = xml("<![CDA");
     let _ = xml("<![CDATA");
@@ -63,13 +72,19 @@ fn cdata() {
 #[test]
 fn processing_instruction_single_line() {
     assert_eq!(xml(r#"<?xml version="1.0"?>"#)[0].0, Attribute);
-    assert_eq!(state_after(r#"<?xml version="1.0"?>"#, State::Code), State::Code);
+    assert_eq!(
+        state_after(r#"<?xml version="1.0"?>"#, State::Code),
+        State::Code
+    );
 }
 
 #[test]
 fn processing_instruction_carries_across_lines() {
     // Раньше результат scan_until игнорировался: вторая строка PI теряла цвет.
-    let lines = lex_doc(&Language::Xml, "<?xml-stylesheet\n  href=\"a.css\"\n?><root/>");
+    let lines = lex_doc(
+        &Language::Xml,
+        "<?xml-stylesheet\n  href=\"a.css\"\n?><root/>",
+    );
     assert_eq!(lines[0], [(Attribute, "<?xml-stylesheet")]);
     assert_eq!(lines[1], [(Attribute, "  href=\"a.css\"")][..]);
     assert_eq!(lines[2][0], (Attribute, "?>"));
@@ -86,13 +101,24 @@ fn doctype_with_internal_subset_carries_across_lines() {
     assert_eq!(lines[2], [(Attribute, "  <!ELEMENT c (d)>")][..]);
     assert_eq!(lines[3], [(Attribute, "]>")]);
     assert_eq!(of_kind(&lines[4], Keyword), ["note"]);
-    assert_eq!(state_after("<!DOCTYPE note [", State::Code), State::XmlDoctype { depth: 1 });
+    assert_eq!(
+        state_after("<!DOCTYPE note [", State::Code),
+        State::XmlDoctype { depth: 1 }
+    );
     assert_eq!(state_after("<!DOCTYPE html>", State::Code), State::Code);
 }
 
 #[test]
 fn truncated_markup_does_not_panic() {
-    for line in ["<div class=\"unclosed", "<!-- unclosed comment", "<", "</", "<!", "<?", "&"] {
+    for line in [
+        "<div class=\"unclosed",
+        "<!-- unclosed comment",
+        "<",
+        "</",
+        "<!",
+        "<?",
+        "&",
+    ] {
         let _ = xml(line);
     }
 }
@@ -102,7 +128,10 @@ fn script_and_style_open_raw_text() {
     let (toks, state) = lex_from(&Language::Xml, "<script>", State::Code);
     assert_eq!(state, State::XmlRaw { style: false });
     assert_eq!(of_kind(&toks, Keyword), ["script"]);
-    assert_eq!(state_after("<style>", State::Code), State::XmlRaw { style: true });
+    assert_eq!(
+        state_after("<style>", State::Code),
+        State::XmlRaw { style: true }
+    );
     assert_eq!(
         state_after(r#"<script type="text/javascript">"#, State::Code),
         State::XmlRaw { style: false }
@@ -121,7 +150,13 @@ fn raw_body_is_one_string_until_the_matching_close() {
     assert_eq!(toks[0], (String, "var x = 1;"));
     assert_eq!(of_kind(&toks, Punctuation), ["</", ">"]);
     assert_eq!(of_kind(&toks, Keyword), ["script"]);
-    assert_eq!(state_after("body { color: red; }</STYLE>", State::XmlRaw { style: true }), State::Code);
+    assert_eq!(
+        state_after(
+            "body { color: red; }</STYLE>",
+            State::XmlRaw { style: true }
+        ),
+        State::Code
+    );
     let style = State::XmlRaw { style: true };
     assert_eq!(state_after("a < b </script> c", style), style);
     let (toks, state) = lex_from(&Language::Xml, "<script>a<b;</script>", State::Code);
@@ -170,7 +205,13 @@ fn multiline_tag_and_quoted_value_keep_attribute_colours() {
 #[test]
 fn html_multiline_script_tag_enters_raw_body_only_after_the_closing_angle() {
     let (_, state) = lex_from(&Language::Xml, "<script", State::Code);
-    assert!(matches!(state, State::XmlTag { raw: RawElement::Script, .. }));
+    assert!(matches!(
+        state,
+        State::XmlTag {
+            raw: RawElement::Script,
+            ..
+        }
+    ));
     let (_, state) = lex_from(&Language::Xml, "type=", state);
     assert!(matches!(state, State::XmlTag { value: true, .. }));
     let (_, state) = lex_from(&Language::Xml, "\"text/javascript\">", state);
@@ -194,7 +235,10 @@ fn raw_close_requires_the_exact_tag_name() {
 
 #[test]
 fn cdata_preserves_multiline_text_and_resumes_markup() {
-    let lines = lex_doc(&Language::Xml, "<root><![CDATA[\n\n<a>&amp;é</a>\npartial ]] delimiter\nend ]]><b key=\"value\"/>");
+    let lines = lex_doc(
+        &Language::Xml,
+        "<root><![CDATA[\n\n<a>&amp;é</a>\npartial ]] delimiter\nend ]]><b key=\"value\"/>",
+    );
     for line in &lines[1..4] {
         assert!(line.iter().all(|t| t.0 == String));
     }

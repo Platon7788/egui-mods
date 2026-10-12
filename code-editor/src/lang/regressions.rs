@@ -1,6 +1,6 @@
 //! Регрессии обычных attributes и ограниченного разбора незавершённого текста.
-use super::testutil::tokenize_line;
 use super::state::RawElement;
+use super::testutil::tokenize_line;
 use super::{Language, State};
 use crate::token::TokenKind;
 
@@ -268,11 +268,7 @@ fn rhai_multiline_interpolation_keeps_nested_comments_and_expressions() {
 
 #[test]
 fn rhai_nested_multiline_templates_return_to_the_outer_expression() {
-    let (_, state) = tokenize_line(
-        "let s = `outer ${ `inner ${",
-        &Language::Rhai,
-        State::Code,
-    );
+    let (_, state) = tokenize_line("let s = `outer ${ `inner ${", &Language::Rhai, State::Code);
     let (tokens, state) = tokenize_line("{ let x = 42; x }", &Language::Rhai, state);
     assert!(tokens.iter().any(|t| t.kind == TokenKind::Keyword));
     assert!(matches!(state, State::RhaiTemplate { depth: 1, .. }));

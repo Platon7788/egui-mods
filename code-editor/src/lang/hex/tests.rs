@@ -1,5 +1,5 @@
-use crate::lang::testutil::{lex, lex_doc};
 use crate::lang::Language;
+use crate::lang::testutil::{lex, lex_doc};
 use crate::token::TokenKind::{Attribute, Comment, HexFF, HexNull, HexPrintable, Operator};
 
 fn hex(line: &str) -> Vec<(crate::token::TokenKind, &str)> {

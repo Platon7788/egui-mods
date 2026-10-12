@@ -41,22 +41,22 @@ pub mod diff;
 pub mod dockerfile;
 pub mod hex;
 pub mod ini;
+#[cfg(test)]
+mod invariants;
 pub mod json;
 pub mod lua;
 pub mod markdown;
+#[cfg(test)]
+mod regressions;
 pub mod rhai;
 pub mod ron;
 pub mod rust;
-mod state;
 pub mod sql;
-#[cfg(test)]
-mod testutil;
-#[cfg(test)]
-mod invariants;
-#[cfg(test)]
-mod regressions;
+mod state;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod testutil;
 pub mod toml;
 pub mod xml;
 pub mod yaml;
@@ -64,8 +64,8 @@ pub mod yaml;
 use std::fmt;
 
 pub use super::token::{Token, TokenKind};
-pub use state::{BuiltinState, LineState};
 pub(crate) use state::State;
+pub use state::{BuiltinState, LineState};
 
 /// Пользовательская подсветка с переносом состояния между строками.
 ///

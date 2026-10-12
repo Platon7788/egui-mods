@@ -1,8 +1,6 @@
 use crate::lang::testutil::{lex, lex_doc, lex_from, of_kind};
 use crate::lang::{Language, State};
-use crate::token::TokenKind::{
-    self, Comment, Keyword, Number, Operator, Punctuation, String,
-};
+use crate::token::TokenKind::{self, Comment, Keyword, Number, Operator, Punctuation, String};
 
 fn md(line: &str) -> Vec<(TokenKind, &str)> {
     lex(&Language::Markdown, line)
@@ -20,7 +18,13 @@ fn state_after(line: &str, state: State) -> State {
 fn fenced_block_carry() {
     let (toks, st) = lex_from(&Language::Markdown, "```rust", State::Code);
     assert_eq!(toks, [(Operator, "```"), (Keyword, "rust")]);
-    assert_eq!(st, State::Fenced { fence: b'`', count: 3 });
+    assert_eq!(
+        st,
+        State::Fenced {
+            fence: b'`',
+            count: 3
+        }
+    );
     let (body, st) = lex_from(&Language::Markdown, "# not a heading", st);
     assert_eq!(body, [(String, "# not a heading")]);
     assert!(matches!(st, State::Fenced { .. }));
@@ -32,7 +36,13 @@ fn fenced_block_carry() {
 #[test]
 fn fence_needs_a_matching_character_and_enough_length() {
     let st = state_after("~~~", State::Code);
-    assert_eq!(st, State::Fenced { fence: b'~', count: 3 });
+    assert_eq!(
+        st,
+        State::Fenced {
+            fence: b'~',
+            count: 3
+        }
+    );
     assert_eq!(state_after("```", st), st);
     assert_eq!(state_after("~~", st), st);
     assert_eq!(state_after("~~~~", st), State::Code);
@@ -45,7 +55,13 @@ fn fence_length_is_not_clamped_to_255() {
     // Раньше длина забора усекалась до u8: 300 обратных кавычек закрывались 255.
     let open = "`".repeat(300);
     let st = state_after(&open, State::Code);
-    assert_eq!(st, State::Fenced { fence: b'`', count: 300 });
+    assert_eq!(
+        st,
+        State::Fenced {
+            fence: b'`',
+            count: 300
+        }
+    );
     assert_eq!(state_after(&"`".repeat(299), st), st);
     assert_eq!(state_after(&"`".repeat(300), st), State::Code);
     assert_eq!(state_after(&"`".repeat(400), st), State::Code);
@@ -55,7 +71,10 @@ fn fence_length_is_not_clamped_to_255() {
 fn backtick_info_string_cannot_contain_backticks() {
     // ```` ```code``` ```` — это строчный код, а не забор.
     assert_eq!(state_after("```code``` text", State::Code), State::Code);
-    assert!(matches!(state_after("``` js", State::Code), State::Fenced { .. }));
+    assert!(matches!(
+        state_after("``` js", State::Code),
+        State::Fenced { .. }
+    ));
 }
 
 #[test]
@@ -92,7 +111,11 @@ fn spaced_asterisks_are_not_emphasis() {
     assert!(kinds("2 * 3 * 4", String).is_empty());
     assert!(kinds("a * b", String).is_empty());
     assert!(kinds("x ** y ** z", String).is_empty());
-    assert_eq!(kinds("2*3*4", String), ["*3*"], "внутрисловной `*` допустим");
+    assert_eq!(
+        kinds("2*3*4", String),
+        ["*3*"],
+        "внутрисловной `*` допустим"
+    );
 }
 
 #[test]
@@ -111,7 +134,10 @@ fn links_images_and_autolinks() {
     assert_eq!(of_kind(&toks, String), ["http://x"]);
     assert_eq!(of_kind(&toks, Punctuation), ["[", "]", "(", ")"]);
     assert_eq!(kinds("![alt](pic.png)", String), ["pic.png"]);
-    assert_eq!(kinds("<https://example.com>", String), ["<https://example.com>"]);
+    assert_eq!(
+        kinds("<https://example.com>", String),
+        ["<https://example.com>"]
+    );
     assert_eq!(kinds("<me@example.com>", String), ["<me@example.com>"]);
     assert!(kinds("a < b > c", String).is_empty());
 }
@@ -167,16 +193,28 @@ fn fenced_body_indent_and_pipe_stay_code() {
 #[test]
 fn html_comment_inline_and_multiline() {
     // Раньше <!-- --> объявлялся разделителем комментария, но не подсвечивался.
-    assert_eq!(md("text <!-- hidden --> more")[0], (Comment, "<!-- hidden -->"));
+    assert_eq!(
+        md("text <!-- hidden --> more")[0],
+        (Comment, "<!-- hidden -->")
+    );
     assert_eq!(state_after("a <!-- hidden --> b", State::Code), State::Code);
-    let lines = lex_doc(&Language::Markdown, "intro <!-- start\n\n# not heading\nend --> *tail*\nnext");
+    let lines = lex_doc(
+        &Language::Markdown,
+        "intro <!-- start\n\n# not heading\nend --> *tail*\nnext",
+    );
     assert_eq!(lines[0].last(), Some(&(Comment, "<!-- start")));
     assert!(lines[1].is_empty());
     assert_eq!(lines[2], [(Comment, "# not heading")]);
     assert_eq!(lines[3], [(Comment, "end -->"), (String, "*tail*")]);
     assert!(lines[4].is_empty());
-    assert_eq!(state_after("<!-- open", State::Code), State::BlockComment(1));
-    assert_eq!(state_after("body", State::BlockComment(1)), State::BlockComment(1));
+    assert_eq!(
+        state_after("<!-- open", State::Code),
+        State::BlockComment(1)
+    );
+    assert_eq!(
+        state_after("body", State::BlockComment(1)),
+        State::BlockComment(1)
+    );
 }
 
 #[test]

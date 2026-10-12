@@ -1,12 +1,12 @@
 //! RON (Rusty Object Notation): поля, строки (в том числе многострочные и
 //! raw), числа со знаком и префиксом, комментарии `//` и вложенные `/* */`.
 
+use super::State;
 use super::common::{
     Escape, NumberStyle, char_len_at, is_ident_start, next_non_blank, push, scan_char_literal,
     scan_ident, scan_nested_comment, scan_number, scan_quoted, scan_range_operator,
     scan_raw_string, signed_special_float_len,
 };
-use super::State;
 use crate::token::{Token, TokenKind};
 
 #[cfg(test)]
@@ -114,9 +114,7 @@ fn tokenize(line: &str, state: State) -> (Vec<Token>, State) {
                 };
                 push(&mut out, kind, start, i);
             }
-            b'r' if matches!(next, Some(b'"' | b'#'))
-                && raw_string_open(bytes, i).is_some() =>
-            {
+            b'r' if matches!(next, Some(b'"' | b'#')) && raw_string_open(bytes, i).is_some() => {
                 let hashes = raw_string_open(bytes, i).unwrap_or(0);
                 let (end, closed) = scan_raw_string(bytes, i + 2 + hashes, hashes);
                 push(&mut out, TokenKind::String, i, end);

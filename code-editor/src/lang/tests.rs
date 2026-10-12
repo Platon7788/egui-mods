@@ -376,7 +376,12 @@ fn trailing_cr_equals_lf_for_every_language_and_state() {
 
 #[test]
 fn languages_without_block_comments_do_not_carry_them() {
-    for lang in [Language::Toml, Language::Yaml, Language::Hex, Language::Diff] {
+    for lang in [
+        Language::Toml,
+        Language::Yaml,
+        Language::Hex,
+        Language::Diff,
+    ] {
         for line in ["/* not a comment here */", "x */", "/* x"] {
             let (_, carry) = tokenize_line(line, &lang, State::Code);
             assert_eq!(carry, State::Code, "{lang:?} carried block-comment state");

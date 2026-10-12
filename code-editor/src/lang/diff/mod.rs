@@ -4,8 +4,8 @@
 //! такие строки — удалённая `-- x` и добавленная `++ x`. Границы hunk берутся
 //! из счётчиков `@@ -a,b +c,d @@`; чужая строка завершает hunk досрочно.
 
-use super::common::push;
 use super::State;
+use super::common::push;
 use crate::token::{Token, TokenKind};
 
 #[cfg(test)]

@@ -14,14 +14,17 @@ fn kinds(line: &str, kind: TokenKind) -> Vec<&str> {
 
 #[test]
 fn keywords() {
-    assert_eq!(kinds("let x = fn() { return 42; };", Keyword), ["let", "fn", "return"]);
+    assert_eq!(
+        kinds("let x = fn() { return 42; };", Keyword),
+        ["let", "fn", "return"]
+    );
     assert_eq!(kinds("do {} until x", Keyword), ["do", "until"]);
     assert_eq!(kinds("global::X", Keyword), ["global"]);
 }
 
 #[test]
 fn operators() {
-    assert_eq!(kinds("for x in 0..10 {}", Operator), ["..", ]);
+    assert_eq!(kinds("for x in 0..10 {}", Operator), ["..",]);
     assert_eq!(kinds("0..=9", Operator), ["..="]);
     assert_eq!(kinds("a?.b ?? c", Operator), ["?.", "??"]);
     assert_eq!(kinds("a ** b <= c", Operator), ["**", "<="]);
@@ -30,7 +33,10 @@ fn operators() {
 
 #[test]
 fn strings_and_chars() {
-    assert_eq!(kinds(r#"let s = "hello world";"#, String), [r#""hello world""#]);
+    assert_eq!(
+        kinds(r#"let s = "hello world";"#, String),
+        [r#""hello world""#]
+    );
     assert_eq!(kinds("let s = `template`;", String), ["`template`"]);
     for (input, want) in [
         ("let c = 'é';", "'é'"),
@@ -87,8 +93,14 @@ fn block_comments() {
     let (toks, done) = lex_from(&Language::Rhai, "end */ code", State::BlockComment(1));
     assert_eq!(done, State::Code);
     assert_eq!(toks[0], (Comment, "end */"));
-    assert_eq!(lex_from(&Language::Rhai, "/* a /* b */ c */", State::Code).1, State::Code);
-    assert_eq!(lex_from(&Language::Rhai, "/* a /* b */", State::Code).1, State::BlockComment(1));
+    assert_eq!(
+        lex_from(&Language::Rhai, "/* a /* b */ c */", State::Code).1,
+        State::Code
+    );
+    assert_eq!(
+        lex_from(&Language::Rhai, "/* a /* b */", State::Code).1,
+        State::BlockComment(1)
+    );
 }
 
 #[test]
@@ -101,13 +113,20 @@ fn unterminated_strings_do_not_carry_without_a_backslash() {
 #[test]
 fn backslash_continued_string_carries() {
     // Раньше `\` в конце незакрытой строки терял продолжение.
-    let lines = lex_doc(&Language::Rhai, "let s = \"first \\\nsecond \\\nthird\"; let x = 1;");
+    let lines = lex_doc(
+        &Language::Rhai,
+        "let s = \"first \\\nsecond \\\nthird\"; let x = 1;",
+    );
     assert_eq!(of_kind(&lines[0], String), ["\"first \\"]);
     assert_eq!(lines[1], [(String, "second \\")]);
     assert_eq!(lines[2][0], (String, "third\""));
     assert_eq!(of_kind(&lines[2], Keyword), ["let"]);
     let (_, state) = lex_from(&Language::Rhai, "\"a \\\\", State::Code);
-    assert_eq!(state, State::Code, "экранированный обратный слэш — не продолжение");
+    assert_eq!(
+        state,
+        State::Code,
+        "экранированный обратный слэш — не продолжение"
+    );
 }
 
 #[test]

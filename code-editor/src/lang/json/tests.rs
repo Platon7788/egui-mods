@@ -1,7 +1,9 @@
+use crate::lang::testutil::lex_from;
 use crate::lang::testutil::{lex, lex_doc, of_kind};
 use crate::lang::{Language, State};
-use crate::lang::testutil::lex_from;
-use crate::token::TokenKind::{self, Attribute, Comment, Identifier, Keyword, Number, Punctuation, String};
+use crate::token::TokenKind::{
+    self, Attribute, Comment, Identifier, Keyword, Number, Punctuation, String,
+};
 
 fn json(line: &str) -> Vec<(TokenKind, &str)> {
     lex(&Language::Json, line)
@@ -20,7 +22,10 @@ fn key_value() {
 
 #[test]
 fn keywords_numbers_and_structure() {
-    assert_eq!(of_kind(&json("true, false, null"), Keyword), ["true", "false", "null"]);
+    assert_eq!(
+        of_kind(&json("true, false, null"), Keyword),
+        ["true", "false", "null"]
+    );
     assert_eq!(numbers("42, -3.14, 1e10"), ["42", "-3.14", "1e10"]);
     let toks = json(r#"{"a": [1, 2]}"#);
     assert_eq!(of_kind(&toks, Attribute), [r#""a""#]);
@@ -29,7 +34,10 @@ fn keywords_numbers_and_structure() {
 
 #[test]
 fn jsonc_comments() {
-    assert_eq!(json("// this is a comment"), [(Comment, "// this is a comment")]);
+    assert_eq!(
+        json("// this is a comment"),
+        [(Comment, "// this is a comment")]
+    );
     let toks = json("/* inline */ 42");
     assert_eq!(toks, [(Comment, "/* inline */"), (Number, "42")]);
 }

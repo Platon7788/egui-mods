@@ -5,12 +5,12 @@
 //! (`<<EOF`) переносятся состоянием. Escape-символ `` ` `` из директивы
 //! `# escape=` не поддерживается.
 
+use super::State;
 use super::common::{
-    Escape, NumberStyle, char_len_at, fold_ascii, is_ident_start, push,
-    scan_ident, scan_number, scan_quoted, skip_blanks,
+    Escape, NumberStyle, char_len_at, fold_ascii, is_ident_start, push, scan_ident, scan_number,
+    scan_quoted, skip_blanks,
 };
 use super::state::Tag;
-use super::State;
 use crate::token::{Token, TokenKind};
 
 #[cfg(test)]
@@ -62,9 +62,10 @@ fn escape_of(quote: u8) -> Escape {
 
 fn is_parser_directive(comment: &str) -> bool {
     let body = comment.trim_start_matches('#').trim_start();
-    ["syntax=", "escape=", "check="]
-        .iter()
-        .any(|name| body.get(..name.len()).is_some_and(|p| p.eq_ignore_ascii_case(name)))
+    ["syntax=", "escape=", "check="].iter().any(|name| {
+        body.get(..name.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(name))
+    })
 }
 
 /// Строка heredoc: тело — строка целиком, терминатор — точный tag.
@@ -114,7 +115,11 @@ fn tokenize(line: &str, state: State) -> (Vec<Token>, State) {
     let mut out = Vec::with_capacity(8);
     let (mut open, mut from, continuing, mut expecting) = match state {
         State::DockerCont { quote, from } => (
-            if matches!(quote, b'"' | b'\'') { quote } else { 0 },
+            if matches!(quote, b'"' | b'\'') {
+                quote
+            } else {
+                0
+            },
             from,
             true,
             false,

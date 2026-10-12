@@ -2,11 +2,11 @@
 //! кавычек, `0x`-числа, `Infinity`/`NaN`. Межстрочное состояние — только
 //! незакрытый блочный комментарий.
 
+use super::State;
 use super::common::{
     Escape, NumberStyle, char_len_at, find_end, is_ident_continue, is_ident_start, next_non_blank,
     push, scan_ident, scan_number, scan_quoted,
 };
-use super::State;
 use crate::token::{Token, TokenKind};
 
 #[cfg(test)]

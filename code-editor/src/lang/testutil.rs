@@ -41,9 +41,5 @@ pub(crate) fn lex_doc<'a>(language: &Language, text: &'a str) -> Vec<Vec<(TokenK
 
 /// Тексты токенов заданного вида.
 pub(crate) fn of_kind<'a>(tokens: &[(TokenKind, &'a str)], kind: TokenKind) -> Vec<&'a str> {
-    tokens
-        .iter()
-        .filter(|t| t.0 == kind)
-        .map(|t| t.1)
-        .collect()
+    tokens.iter().filter(|t| t.0 == kind).map(|t| t.1).collect()
 }

@@ -2,11 +2,11 @@
 //! директивы, метки, числа с префиксом и суффиксом, строки, комментарии
 //! `;`, `#`, `//` и блочные `/* */` (переносятся между строками).
 
+use super::State;
 use super::common::{
     Escape, NumberStyle, char_len_at, find_end, fold_ascii, is_ident_continue, is_ident_start,
     push, scan_ident, scan_number, scan_quoted,
 };
-use super::State;
 use crate::token::{Token, TokenKind};
 
 mod tables;
@@ -26,8 +26,13 @@ fn classify(word: &str) -> Option<TokenKind> {
     let mut buf = [0; FOLD_CAPACITY];
     let folded = fold_ascii(word, false, &mut buf)?;
     // Директивы MASM — только точное написание в верхнем регистре.
-    let class = tables::lookup(folded)
-        .or_else(|| if folded == word { None } else { tables::lookup(word) })?;
+    let class = tables::lookup(folded).or_else(|| {
+        if folded == word {
+            None
+        } else {
+            tables::lookup(word)
+        }
+    })?;
     Some(match class {
         tables::Class::Register => TokenKind::TypeName,
         tables::Class::Mnemonic => TokenKind::Keyword,

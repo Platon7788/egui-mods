@@ -1,5 +1,5 @@
-use crate::lang::testutil::{lex, lex_doc};
 use crate::lang::Language;
+use crate::lang::testutil::{lex, lex_doc};
 use crate::token::TokenKind::{self, Attribute, Comment, Keyword, Operator, String};
 
 fn kind(line: &str) -> Option<TokenKind> {
@@ -62,19 +62,14 @@ fn dashes_inside_a_hunk_are_changes_not_file_headers() {
     let text = "@@ -1,3 +1,3 @@\n context\n--- removed dashes\n+++ added pluses\n tail";
     assert_eq!(
         kinds(text),
-        [
-            Some(Attribute),
-            None,
-            Some(Operator),
-            Some(String),
-            None
-        ]
+        [Some(Attribute), None, Some(Operator), Some(String), None]
     );
 }
 
 #[test]
 fn headers_return_after_the_hunk_line_counts_are_spent() {
-    let text = "--- a/f\n+++ b/f\n@@ -1 +1 @@\n-old\n+new\n--- a/g\n+++ b/g\n@@ -1 +1 @@\n--- x\n+++ y";
+    let text =
+        "--- a/f\n+++ b/f\n@@ -1 +1 @@\n-old\n+new\n--- a/g\n+++ b/g\n@@ -1 +1 @@\n--- x\n+++ y";
     assert_eq!(
         kinds(text),
         [

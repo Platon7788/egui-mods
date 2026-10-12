@@ -60,8 +60,14 @@ fn block_comments_nest_and_carry() {
     let (toks, state) = lex_from(&Language::Ron, "middle */ rest", State::BlockComment(1));
     assert_eq!(state, State::Code);
     assert_eq!(toks[0], (Comment, "middle */"));
-    assert_eq!(lex_from(&Language::Ron, "/* a /* b */ c */", State::Code).1, State::Code);
-    assert_eq!(lex_from(&Language::Ron, "/* a /* b */", State::Code).1, State::BlockComment(1));
+    assert_eq!(
+        lex_from(&Language::Ron, "/* a /* b */ c */", State::Code).1,
+        State::Code
+    );
+    assert_eq!(
+        lex_from(&Language::Ron, "/* a /* b */", State::Code).1,
+        State::BlockComment(1)
+    );
 }
 
 #[test]
@@ -94,7 +100,10 @@ fn special_floats_are_numbers() {
 
 #[test]
 fn raw_string_and_char_literals() {
-    assert_eq!(kinds(r###"path: r#"C:\Users"#"###, String), [r###"r#"C:\Users"#"###]);
+    assert_eq!(
+        kinds(r###"path: r#"C:\Users"#"###, String),
+        [r###"r#"C:\Users"#"###]
+    );
     for (input, want) in [
         ("c: 'x'", "'x'"),
         ("c: 'é'", "'é'"),

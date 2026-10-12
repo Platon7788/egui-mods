@@ -1,6 +1,8 @@
-use crate::lang::testutil::{lex, lex_doc, of_kind};
 use crate::lang::Language;
-use crate::token::TokenKind::{self, Comment, Keyword, MacroCall, Number, Operator, Punctuation, String};
+use crate::lang::testutil::{lex, lex_doc, of_kind};
+use crate::token::TokenKind::{
+    self, Comment, Keyword, MacroCall, Number, Operator, Punctuation, String,
+};
 
 fn sql(line: &str) -> Vec<(TokenKind, &str)> {
     lex(&Language::Sql, line)
@@ -28,7 +30,10 @@ fn identifiers_and_overlong_words_are_not_keywords() {
 
 #[test]
 fn line_comment() {
-    assert_eq!(of_kind(&sql("SELECT 1 -- trailing"), Comment), ["-- trailing"]);
+    assert_eq!(
+        of_kind(&sql("SELECT 1 -- trailing"), Comment),
+        ["-- trailing"]
+    );
 }
 
 #[test]
@@ -46,7 +51,10 @@ fn block_comment_inline_and_unterminated() {
 fn block_comment_carries_across_lines() {
     let lines = doc("SELECT 1 /* open\nstill inside the comment\n*/ SELECT 2");
     assert_eq!(lines[1], [(Comment, "still inside the comment")]);
-    assert_eq!(lines[2], [(Comment, "*/"), (Keyword, "SELECT"), (Number, "2")]);
+    assert_eq!(
+        lines[2],
+        [(Comment, "*/"), (Keyword, "SELECT"), (Number, "2")]
+    );
 }
 
 #[test]
@@ -119,7 +127,10 @@ fn tagged_dollar_quotes_need_the_same_tag() {
     let lines = doc("SELECT $body$ one\n$$ and $other$ stay inside\n$body$ + 1");
     assert_eq!(of_kind(&lines[0], String), ["$body$ one"]);
     assert_eq!(lines[1], [(String, "$$ and $other$ stay inside")]);
-    assert_eq!(lines[2], [(String, "$body$"), (Operator, "+"), (Number, "1")]);
+    assert_eq!(
+        lines[2],
+        [(String, "$body$"), (Operator, "+"), (Number, "1")]
+    );
 }
 
 #[test]

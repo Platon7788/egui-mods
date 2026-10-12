@@ -1,10 +1,10 @@
 //! YAML: ключи, скаляры, якоря и теги, блочные скаляры `|`/`>` и
 //! многострочные строки в кавычках (переносятся состоянием).
 
+use super::State;
 use super::common::{
     Escape, NumberStyle, char_len_at, push, scan_number, scan_quoted, skip_blanks,
 };
-use super::State;
 use crate::token::{Token, TokenKind};
 
 #[cfg(test)]
@@ -75,7 +75,7 @@ fn tokenize(line: &str, state: State) -> (Vec<Token>, State) {
     let mut out = Vec::new();
     match state {
         State::Quoted {
-            quote: quote @ (b'"' | b'\'' ),
+            quote: quote @ (b'"' | b'\''),
         } => {
             let start = skip_blanks(bytes, 0);
             let (end, closed) = scan_quoted(bytes, start, quote, escape_of(quote));
@@ -124,7 +124,9 @@ fn scan_line(line: &str, out: &mut Vec<Token>) -> State {
     // Compact mapping после sequence markers имеет собственный parent indent.
     let mut content_start = i;
     let mut sequence_indent = lead_indent;
-    while bytes.get(content_start) == Some(&b'-') && bytes.get(content_start + 1).copied().is_some_and(is_blank) {
+    while bytes.get(content_start) == Some(&b'-')
+        && bytes.get(content_start + 1).copied().is_some_and(is_blank)
+    {
         sequence_indent = content_start;
         content_start = skip_blanks(bytes, content_start + 1);
     }
@@ -199,9 +201,7 @@ fn scan_content(line: &str, mut i: usize, parent_indent: usize, out: &mut Vec<To
                     };
                 }
             }
-            b'&' | b'*'
-                if next.is_some_and(|n| !is_blank(n) && !is_flow_indicator(n)) =>
-            {
+            b'&' | b'*' if next.is_some_and(|n| !is_blank(n) && !is_flow_indicator(n)) => {
                 let start = i;
                 i += 1;
                 while i < len && !is_blank(bytes[i]) && !is_flow_indicator(bytes[i]) {
@@ -273,8 +273,11 @@ fn special_float(bytes: &[u8], i: usize) -> Option<usize> {
     let word = bytes.get(after..after + 3)?;
     let matched = [&b"inf"[..], b"Inf", b"INF", b"nan", b"NaN", b"NAN"].contains(&word);
     let end = after + 3;
-    (matched && bytes.get(end).is_none_or(|&c| is_blank(c) || matches!(c, b'#' | b',' | b']' | b'}')))
-        .then_some(end)
+    (matched
+        && bytes
+            .get(end)
+            .is_none_or(|&c| is_blank(c) || matches!(c, b'#' | b',' | b']' | b'}')))
+    .then_some(end)
 }
 
 /// Число, за которым идёт разделитель; иначе это часть обычного скаляра.

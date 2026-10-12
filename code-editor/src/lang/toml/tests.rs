@@ -1,6 +1,6 @@
+use crate::lang::testutil::lex_from;
 use crate::lang::testutil::{lex, lex_doc, of_kind};
 use crate::lang::{Language, State};
-use crate::lang::testutil::lex_from;
 use crate::token::TokenKind::{
     self, Attribute, Comment, Identifier, Keyword, Number, Operator, Punctuation, String,
 };
@@ -92,7 +92,10 @@ fn multiline_triple_strings() {
     let (t1, s1) = lex_from(&Language::Toml, "x = \"\"\"start", State::Code);
     assert_eq!(s1, State::Triple { quote: b'"' });
     assert_eq!(t1.last(), Some(&(String, "\"\"\"start")));
-    let lines = lex_doc(&Language::Toml, "x = \"\"\"start\nmiddle\n\nend\"\"\"\nafter = 1");
+    let lines = lex_doc(
+        &Language::Toml,
+        "x = \"\"\"start\nmiddle\n\nend\"\"\"\nafter = 1",
+    );
     assert_eq!(lines[1], [(String, "middle")]);
     assert!(lines[2].is_empty());
     assert_eq!(lines[3], [(String, "end\"\"\"")]);
@@ -126,7 +129,11 @@ fn up_to_two_quotes_before_the_closing_delimiter_are_content() {
         let line = format!("a = \"\"\"{body}\"\"\" # c");
         let (toks, state) = lex_from(&Language::Toml, &line, State::Code);
         assert_eq!(state, State::Code, "{line}");
-        assert_eq!(of_kind(&toks, String), [format!("\"\"\"{body}\"\"\"")], "{line}");
+        assert_eq!(
+            of_kind(&toks, String),
+            [format!("\"\"\"{body}\"\"\"")],
+            "{line}"
+        );
         assert_eq!(of_kind(&toks, Comment), ["# c"], "{line}");
     }
     let (toks, state) = lex_from(&Language::Toml, "a = '''x'''' # c", State::Code);

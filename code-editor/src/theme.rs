@@ -38,15 +38,13 @@ impl SyntaxColors {
             TokenKind::Attribute | TokenKind::MacroCall | TokenKind::HexFF => self.attribute,
             TokenKind::Operator | TokenKind::HexNull => self.operator,
             TokenKind::Punctuation => self.punctuation,
-            TokenKind::Identifier
-            | TokenKind::Whitespace
-            | TokenKind::HexDefault => self.plain,
+            TokenKind::Identifier | TokenKind::Whitespace | TokenKind::HexDefault => self.plain,
         }
     }
 }
 
 /// Все цвета и геометрия внешней рамки редактора.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EditorTheme {
     pub background: Color32,
     pub gutter_background: Color32,

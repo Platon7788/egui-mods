@@ -1,13 +1,13 @@
 //! Rust: ключевые слова, типы, lifetime, макросы, атрибуты (в том числе
 //! многострочные), все виды строк и вложенные блочные комментарии.
 
+use super::State;
 use super::common::{
     Escape, NumberStyle, char_len_at, is_ident_start, push, scan_char_literal, scan_ident,
     scan_nested_comment, scan_number, scan_operator, scan_quoted, scan_range_operator,
     scan_raw_string,
 };
 use super::state::AttrString;
-use super::State;
 use crate::token::{Token, TokenKind};
 
 #[cfg(test)]
@@ -323,9 +323,15 @@ fn tokenize(line: &str, state: State) -> (Vec<Token>, State) {
             b'0'..=b'9' => {
                 let start = i;
                 // Индекс кортежа после точки: `t.0.1` — два целых, а не `0.1`.
-                let after_dot = start > 0 && bytes[start - 1] == b'.' && !(start > 1 && bytes[start - 2] == b'.');
+                let after_dot = start > 0
+                    && bytes[start - 1] == b'.'
+                    && !(start > 1 && bytes[start - 2] == b'.');
                 i = if after_dot {
-                    bytes[start..].iter().take_while(|b| b.is_ascii_digit()).count() + start
+                    bytes[start..]
+                        .iter()
+                        .take_while(|b| b.is_ascii_digit())
+                        .count()
+                        + start
                 } else {
                     let style = NumberStyle {
                         suffix: true,
