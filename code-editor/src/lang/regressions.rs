@@ -128,7 +128,7 @@ fn markdown_large_unclosed_delimiters_preserve_tokens() {
     }
     let line = format!("{}>", "<".repeat(100_000));
     let (tokens, _) = tokenize_line(&line, &Language::Markdown, State::Code);
-    assert_eq!(tokens.len(), 100_001);
+    assert_eq!(tokens.len(), 100_000);
     valid_ranges(&line, &tokens);
     // Различные длины code delimiter раньше повторно просматривали весь хвост.
     let line: String = (1..=700).map(|n| format!("{}é ", "`".repeat(n))).collect();

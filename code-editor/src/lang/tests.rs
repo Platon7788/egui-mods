@@ -236,6 +236,10 @@ fn states() -> Vec<State> {
             count: 3,
         },
         State::Fenced {
+            fence: 0xC3,
+            count: 1,
+        },
+        State::Fenced {
             fence: b'~',
             count: 4,
         },

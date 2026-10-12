@@ -1,168 +1,124 @@
-//! Языковая модель, перенесённая из Dear-imgui-custom-mod (MIT).
-//! Происхождение и границы переноса: docs/IMPLEMENTATION.md.
-use super::inline::{inline, inline_range};
-use super::*;
+//! Блочный уровень Markdown: заголовки, списки, цитаты, таблицы, заборы.
 
-pub(super) fn tokenize_fenced(line: &str, fence: u8, count: u8) -> (Vec<Token>, State) {
+use super::inline::{inline, inline_range};
+use crate::lang::scan::{push, skip_blanks};
+use crate::lang::State;
+use crate::token::{Token, TokenKind};
+
+/// Строка внутри fenced code block: либо закрывающий забор, либо код.
+pub(super) fn tokenize_fenced(line: &str, fence: u8, count: usize) -> (Vec<Token>, State) {
     let bytes = line.as_bytes();
     let len = bytes.len();
-
+    let mut out = Vec::new();
+    let keep = State::Fenced { fence, count };
     if len == 0 {
-        return (vec![], State::Fenced { fence, count });
+        return (out, keep);
     }
-
-    let mut i = 0;
-    while i < len && (bytes[i] == b' ' || bytes[i] == b'\t') {
-        i += 1;
+    let fence_start = skip_blanks(bytes, 0);
+    let run = bytes[fence_start..]
+        .iter()
+        .take_while(|&&b| b == fence)
+        .count();
+    let fence_end = fence_start + run;
+    let only_blanks = bytes[fence_end..].iter().all(|&c| matches!(c, b' ' | b'\t'));
+    if run >= count && only_blanks {
+        push(&mut out, TokenKind::Operator, fence_start, fence_end);
+        return (out, State::Code);
     }
-    let ws_end = i;
-
-    let fence_start = i;
-    let mut n = 0usize;
-    while i < len && bytes[i] == fence {
-        i += 1;
-        n += 1;
-    }
-    let fence_end = i;
-
-    let only_ws = bytes[fence_end..].iter().all(|&c| c == b' ' || c == b'\t');
-
-    if n >= count as usize && only_ws {
-        let mut tokens = Vec::with_capacity(3);
-        if ws_end > 0 {
-            tokens.push(tok(TokenKind::Whitespace, 0, ws_end));
-        }
-        tokens.push(tok(TokenKind::Operator, fence_start, fence_end));
-        if fence_end < len {
-            tokens.push(tok(TokenKind::Whitespace, fence_end, len));
-        }
-        return (tokens, State::Code);
-    }
-
-    (
-        vec![tok(TokenKind::String, 0, len)],
-        State::Fenced { fence, count },
-    )
+    push(&mut out, TokenKind::String, 0, len);
+    (out, keep)
 }
 
-pub(super) fn tokenize_normal(line: &str) -> (Vec<Token>, State) {
+/// Продолжение многострочного HTML-комментария: позиция после `-->`, если он закрыт.
+pub(super) fn tokenize_html_comment(line: &str, out: &mut Vec<Token>) -> Option<usize> {
+    let bytes = line.as_bytes();
+    let end = crate::lang::scan::find_end(bytes, 0, b"-->");
+    push(out, TokenKind::Comment, 0, end.unwrap_or(bytes.len()));
+    end
+}
+
+pub(super) fn tokenize_normal(line: &str, out: &mut Vec<Token>) -> State {
     let bytes = line.as_bytes();
     let len = bytes.len();
-
-    if len == 0 {
-        return (vec![], State::Code);
-    }
-
-    let mut tokens = Vec::with_capacity(8);
-
-    let mut i = 0;
-    while i < len && (bytes[i] == b' ' || bytes[i] == b'\t') {
-        i += 1;
-    }
-    if i > 0 {
-        tokens.push(tok(TokenKind::Whitespace, 0, i));
-    }
-    let cs = i;
-
+    let cs = skip_blanks(bytes, 0);
     if cs >= len {
-        return (tokens, State::Code);
+        return State::Code;
     }
 
     if is_indented_code(bytes, cs) {
-        tokens.push(tok(TokenKind::String, cs, len));
-        return (tokens, State::Code);
+        push(out, TokenKind::String, cs, len);
+        return State::Code;
     }
 
     let first = bytes[cs];
-    if first == b'`' || first == b'~' {
-        let mut k = cs;
-        let mut n = 0usize;
-        while k < len && bytes[k] == first {
-            k += 1;
-            n += 1;
-        }
-        if n >= 3 {
-            tokens.push(tok(TokenKind::Operator, cs, k));
-            if k < len {
-                tokens.push(tok(TokenKind::Keyword, k, len));
-            }
-            let count = n.min(u8::MAX as usize) as u8;
-            return (
-                tokens,
-                State::Fenced {
-                    fence: first,
-                    count,
-                },
-            );
+    if matches!(first, b'`' | b'~') {
+        let run = bytes[cs..].iter().take_while(|&&b| b == first).count();
+        // Backtick fence не может содержать backtick в info string.
+        let info_ok = first == b'~' || !bytes[cs + run..].contains(&b'`');
+        if run >= 3 && info_ok {
+            push(out, TokenKind::Operator, cs, cs + run);
+            push(out, TokenKind::Keyword, cs + run, len);
+            return State::Fenced {
+                fence: first,
+                count: run,
+            };
         }
     }
 
-    if is_thematic_break(bytes, cs, len) {
-        tokens.push(tok(TokenKind::Operator, cs, len));
-        return (tokens, State::Code);
+    if is_thematic_break(bytes, cs) {
+        push(out, TokenKind::Operator, cs, len);
+        return State::Code;
     }
 
     if first == b'#' {
-        let mut k = cs;
-        let mut h = 0usize;
-        while k < len && bytes[k] == b'#' {
-            k += 1;
-            h += 1;
-        }
-        if h <= 6 && (k >= len || bytes[k] == b' ' || bytes[k] == b'\t') {
-            tokens.push(tok(TokenKind::Operator, cs, k));
-            if k < len {
-                tokens.push(tok(TokenKind::Keyword, k, len));
-            }
-            return (tokens, State::Code);
+        let hashes = bytes[cs..].iter().take_while(|&&b| b == b'#').count();
+        let k = cs + hashes;
+        if hashes <= 6 && bytes.get(k).is_none_or(|&b| matches!(b, b' ' | b'\t')) {
+            push(out, TokenKind::Operator, cs, k);
+            push(out, TokenKind::Keyword, k, len);
+            return State::Code;
         }
     }
 
     if first == b'>' {
-        let mut k = cs + 1;
-        while k < len && (bytes[k] == b' ' || bytes[k] == b'\t') {
-            k += 1;
-        }
-        tokens.push(tok(TokenKind::Comment, cs, k));
-        inline(line, k, &mut tokens);
-        return (tokens, State::Code);
+        let k = skip_blanks(bytes, cs + 1);
+        push(out, TokenKind::Comment, cs, k);
+        return finish(inline(line, k, out));
     }
 
-    if matches!(first, b'-' | b'*' | b'+')
-        && cs + 1 < len
-        && (bytes[cs + 1] == b' ' || bytes[cs + 1] == b'\t')
-    {
-        tokens.push(tok(TokenKind::Operator, cs, cs + 1));
-        inline(line, cs + 1, &mut tokens);
-        return (tokens, State::Code);
+    if matches!(first, b'-' | b'*' | b'+') && matches!(bytes.get(cs + 1), Some(b' ' | b'\t')) {
+        push(out, TokenKind::Operator, cs, cs + 1);
+        return finish(inline(line, cs + 1, out));
     }
 
     if first.is_ascii_digit() {
-        let mut k = cs;
-        while k < len && bytes[k].is_ascii_digit() {
-            k += 1;
-        }
-        if k < len
-            && (bytes[k] == b'.' || bytes[k] == b')')
-            && (k + 1 >= len || bytes[k + 1] == b' ' || bytes[k + 1] == b'\t')
-        {
-            tokens.push(tok(TokenKind::Number, cs, k));
-            tokens.push(tok(TokenKind::Punctuation, k, k + 1));
-            inline(line, k + 1, &mut tokens);
-            return (tokens, State::Code);
+        let k = cs + bytes[cs..].iter().take_while(|b| b.is_ascii_digit()).count();
+        if matches!(bytes.get(k), Some(b'.' | b')')) && bytes.get(k + 1).is_none_or(|&b| matches!(b, b' ' | b'\t')) {
+            push(out, TokenKind::Number, cs, k);
+            push(out, TokenKind::Punctuation, k, k + 1);
+            return finish(inline(line, k + 1, out));
         }
     }
 
-    if bytes[cs..len].contains(&b'|') {
-        if is_delimiter_row(bytes, cs, len) {
-            tokenize_delimiter_row(bytes, cs, len, &mut tokens);
+    if bytes[cs..].contains(&b'|') {
+        if is_delimiter_row(&bytes[cs..]) {
+            tokenize_delimiter_row(bytes, cs, out);
+            State::Code
         } else {
-            tokenize_table_row(line, cs, len, &mut tokens);
+            tokenize_table_row(line, cs, out);
+            State::Code
         }
     } else {
-        inline(line, cs, &mut tokens);
+        finish(inline(line, cs, out))
     }
-    (tokens, State::Code)
+}
+
+fn finish(comment_open: bool) -> State {
+    if comment_open {
+        State::BlockComment(1)
+    } else {
+        State::Code
+    }
 }
 
 fn is_indented_code(bytes: &[u8], cs: usize) -> bool {
@@ -176,9 +132,9 @@ fn is_indented_code(bytes: &[u8], cs: usize) -> bool {
     false
 }
 
-fn is_delimiter_row(bytes: &[u8], cs: usize, len: usize) -> bool {
+fn is_delimiter_row(row: &[u8]) -> bool {
     let mut has_dash = false;
-    for &b in &bytes[cs..len] {
+    for &b in row {
         match b {
             b'-' => has_dash = true,
             b'|' | b':' | b' ' | b'\t' => {}
@@ -188,59 +144,50 @@ fn is_delimiter_row(bytes: &[u8], cs: usize, len: usize) -> bool {
     has_dash
 }
 
-fn tokenize_delimiter_row(bytes: &[u8], cs: usize, len: usize, tokens: &mut Vec<Token>) {
+fn tokenize_delimiter_row(bytes: &[u8], cs: usize, out: &mut Vec<Token>) {
+    let len = bytes.len();
     let mut i = cs;
     while i < len {
         match bytes[i] {
             b'|' => {
-                tokens.push(tok(TokenKind::Punctuation, i, i + 1));
+                push(out, TokenKind::Punctuation, i, i + 1);
                 i += 1;
             }
-            b' ' | b'\t' => {
-                let s = i;
-                while i < len && (bytes[i] == b' ' || bytes[i] == b'\t') {
-                    i += 1;
-                }
-                tokens.push(tok(TokenKind::Whitespace, s, i));
-            }
+            b' ' | b'\t' => i += 1,
             _ => {
                 let s = i;
-                while i < len && (bytes[i] == b'-' || bytes[i] == b':') {
+                while i < len && matches!(bytes[i], b'-' | b':') {
                     i += 1;
                 }
-                tokens.push(tok(TokenKind::Operator, s, i));
+                push(out, TokenKind::Operator, s, i);
             }
         }
     }
 }
 
-fn tokenize_table_row(line: &str, cs: usize, len: usize, tokens: &mut Vec<Token>) {
+fn tokenize_table_row(line: &str, cs: usize, out: &mut Vec<Token>) {
     let bytes = line.as_bytes();
+    let len = bytes.len();
     let mut cell_start = cs;
-    let mut i = cs;
-    while i < len {
-        if bytes[i] == b'|' {
+    for (i, &b) in bytes.iter().enumerate().skip(cs) {
+        if b == b'|' {
             if i > cell_start {
-                inline_range(line, cell_start, i, tokens);
+                inline_range(line, cell_start, i, out);
             }
-            tokens.push(tok(TokenKind::Punctuation, i, i + 1));
-            i += 1;
-            cell_start = i;
-        } else {
-            i += 1;
+            push(out, TokenKind::Punctuation, i, i + 1);
+            cell_start = i + 1;
         }
     }
     if cell_start < len {
-        inline_range(line, cell_start, len, tokens);
+        inline_range(line, cell_start, len, out);
     }
 }
 
-fn is_thematic_break(bytes: &[u8], cs: usize, len: usize) -> bool {
+fn is_thematic_break(bytes: &[u8], cs: usize) -> bool {
     let mut marker = 0u8;
     let mut count = 0usize;
-    let mut k = cs;
-    while k < len {
-        match bytes[k] {
+    for &b in &bytes[cs..] {
+        match b {
             b' ' | b'\t' => {}
             c @ (b'-' | b'*' | b'_') => {
                 if marker == 0 {
@@ -252,7 +199,6 @@ fn is_thematic_break(bytes: &[u8], cs: usize, len: usize) -> bool {
             }
             _ => return false,
         }
-        k += 1;
     }
     count >= 3
 }

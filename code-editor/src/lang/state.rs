@@ -85,7 +85,7 @@ pub(crate) enum State {
     },
     Fenced {
         fence: u8,
-        count: u8,
+        count: usize,
     },
     /// HTML: тело `<script>` / `<style>` до соответствующего закрывающего тега.
     XmlRaw {

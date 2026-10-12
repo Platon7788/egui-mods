@@ -74,7 +74,7 @@ fn all_builtin_lexers_preserve_utf8_ranges_on_malformed_and_mixed_input() {
         State::Triple { quote: b'\'' },
         State::Fenced {
             fence: b'`',
-            count: u8::MAX,
+            count: usize::MAX,
         },
         State::XmlRaw { style: false },
         State::YamlBlock { indent: usize::from(u16::MAX) },
