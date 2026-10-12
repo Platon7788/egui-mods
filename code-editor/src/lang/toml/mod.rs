@@ -46,7 +46,7 @@ fn scan_triple_body(bytes: &[u8], from: usize, quote: u8) -> (usize, bool) {
         if b == b'\\' && quote == b'"' {
             i = (i + 2).min(len);
         } else if b == quote {
-            let run = bytes[i..].iter().take_while(|&&c| c == quote).count();
+            let run = bytes[i..].iter().take(5).take_while(|&&c| c == quote).count();
             if run >= 3 {
                 return (i + run.min(5), true);
             }
