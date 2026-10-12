@@ -265,6 +265,24 @@ persisted `ctx.data` entries by a hash that includes the Rust `TypeId`, and
 `TypeId` values may change between compiler versions — after a toolchain
 upgrade egui silently drops such entries.
 
+**Save point.** `WindowResponse::layout_changed` is `true` on the frame where
+a layout gesture finished or was cancelled (`drag_finished`, `resize_finished`,
+`drag_cancelled`, `resize_cancelled`), or the user collapsed / expanded /
+maximized / restored the window, reset its size, or closed it (× / Esc).
+It is the one place to
+write your snapshot: `if resp.layout_changed { save(WindowPanel::state(..)) }`.
+Applying `set_state` and intermediate drag frames never raise it.
+
+**Restoring on a smaller screen.** By default a restored position is clamped
+softly (the title bar and at least 96 px of it stay visible), so a snapshot
+from a larger monitor may leave the window mostly off-screen. Opt in with
+`.fit_restored(true)`: after `set_state` the window is moved fully inside the
+constrain area (and shrunk only if it is larger than the area) until the user
+moves or resizes it. The stored requested state is not overwritten, and no
+repaints are requested. `WindowPanel::drawn_rect(ctx, id)` and
+`WindowPanel::layer_id(ctx, id)` expose the drawn rectangle and the layer
+outside `show` (for tests and screenshots).
+
 ### `serde` feature
 
 ```toml

@@ -170,6 +170,8 @@ pub struct WindowPanel<'a> {
     /// Внутренний отступ тела ([`WindowPanel::body_margin`]).
     body_margin: Margin,
     body_frame: bool,
+    /// Вернуть восстановленное окно целиком в область ([`WindowPanel::fit_restored`]).
+    fit_restored: bool,
 }
 
 /// Ответ виджета за кадр.
@@ -200,6 +202,16 @@ pub struct WindowResponse<R> {
     pub drag_cancelled: bool,
     /// Незавершённый ресайз отменён; это не успешный finish.
     pub resize_cancelled: bool,
+    /// Раскладка изменилась в этом кадре — единая точка «сохранить раскладку
+    /// сейчас»: жест завершён или отменён (`drag_finished`, `resize_finished`,
+    /// `drag_cancelled`, `resize_cancelled`), пользователь свернул / развернул
+    /// окно (кнопка, двойной клик, меню `…`), развернул во весь экран или
+    /// восстановил, сбросил размер двойным кликом по штриховке или закрыл
+    /// окно (× или Esc — меняется `was_closed` снимка).
+    /// Программное [`WindowPanel::set_state`] / [`WindowPanel::set_collapsed`],
+    /// значение `.collapsed(&mut bool)` от приложения и промежуточные кадры
+    /// тяги (`dragged`/`resized`) флаг не поднимают.
+    pub layout_changed: bool,
     /// Запрошенная геометрия после ввода, без урезания под viewport.
     /// При maximize сохраняет прежний restore-прямоугольник.
     pub requested_state: WindowState,
@@ -254,6 +266,7 @@ impl<'a> WindowPanel<'a> {
             shadow: true,
             body_margin: DEFAULT_BODY_MARGIN,
             body_frame: false,
+            fit_restored: false,
         }
     }
 
@@ -435,8 +448,37 @@ impl<'a> WindowPanel<'a> {
         state: WindowState,
     ) {
         let id = window_id(id_salt);
-        let _ = gesture::cancel(ctx, state::scope(ctx, id));
+        let scoped = state::scope(ctx, id);
+        let _ = gesture::cancel(ctx, scoped);
         state::store(ctx, id, state.sanitized());
+        // Метка для `fit_restored`: действует до первого движения пользователем.
+        ctx.data_mut(|d| d.insert_temp(fit_key(scoped), true));
+    }
+
+    /// Слой окна в текущем viewport — тот же, что рисует [`Self::show`]. Для
+    /// запросов к `Memory` (`area_rect`, порядок слоёв) без пересборки
+    /// внутреннего id. Нужен `ctx`: id окна зависит от viewport.
+    #[must_use]
+    pub fn layer_id(ctx: &Context, id_salt: impl std::hash::Hash + std::fmt::Debug) -> LayerId {
+        layer_of(ctx, window_id(id_salt))
+    }
+
+    /// Нарисованный прямоугольник окна по `id_salt` вне [`Self::show`];
+    /// `None` — окно ещё не показывалось в этом viewport или забыто
+    /// [`Self::forget`]. Совпадает с [`WindowResponse::rect`] последнего
+    /// показа с точностью до округления UI (1/32 px; у свёрнутого окна —
+    /// полоса заголовка) и остаётся таким же у скрытого окна.
+    #[must_use]
+    pub fn drawn_rect(
+        ctx: &Context,
+        id_salt: impl std::hash::Hash + std::fmt::Debug,
+    ) -> Option<Rect> {
+        let id = window_id(id_salt);
+        // egui держит память области до удаления viewport — после `forget`
+        // без своего состояния окна прямоугольник был бы устаревшим.
+        state::load(ctx, id)?;
+        let layer = layer_of(ctx, id);
+        ctx.memory(|m| m.area_rect(layer.id))
     }
 
     /// Навсегда забыть окно в текущем viewport, вернув прежний snapshot.
@@ -455,6 +497,7 @@ impl<'a> WindowPanel<'a> {
         ctx.data_mut(|d| {
             d.remove::<WindowState>(id);
             d.remove::<bool>(front_key(id));
+            d.remove::<bool>(fit_key(id));
         });
         egui::Popup::close_id(ctx, id.with("overflow").with("popup"));
         previous
@@ -542,6 +585,23 @@ impl<'a> WindowPanel<'a> {
         self
     }
 
+    /// Опция: окно, восстановленное через [`Self::set_state`], целиком
+    /// помещается в область ([`Self::constrain_to`], по умолчанию
+    /// `content_rect`). Без неё позиция клампится мягко (виден заголовок
+    /// и ≥ 96 px его ширины), и окно со снимка с большего монитора может
+    /// стоять почти всё за краем. С опцией со следующего показа окно
+    /// сдвигается внутрь, а размер ужимается, только если оно больше области.
+    ///
+    /// Запрошенное состояние ([`Self::state`], `requested_state`) при этом не
+    /// меняется: на другом мониторе окно вернётся на место снимка. Сдвиг
+    /// держится, пока пользователь сам не двинет или не растянет окно, и
+    /// не запрашивает перерисовок. По умолчанию выключено (поведение прежнее).
+    #[must_use]
+    pub fn fit_restored(mut self, on: bool) -> Self {
+        self.fit_restored = on;
+        self
+    }
+
     #[must_use]
     pub fn shadow(mut self, on: bool) -> Self {
         self.shadow = on;
@@ -553,8 +613,18 @@ fn window_id(id_salt: impl std::hash::Hash + std::fmt::Debug) -> Id {
     Id::new(("egui-window", id_salt))
 }
 
+/// Слой окна: единственное место, где строится `LayerId` (id с учётом viewport).
+pub(crate) fn layer_of(ctx: &Context, logical: Id) -> LayerId {
+    LayerId::new(Order::Middle, state::scope(ctx, logical))
+}
+
 fn front_key(id: Id) -> Id {
     id.with("bring_to_front")
+}
+
+/// Метка «окно восстановлено через `set_state`, подогнать под область».
+fn fit_key(id: Id) -> Id {
+    id.with("fit_restored")
 }
 
 #[cfg(test)]

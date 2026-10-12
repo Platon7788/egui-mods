@@ -79,6 +79,22 @@ pub(crate) fn clamp_pos(mut pos: Pos2, width: f32, bounds: Rect) -> Pos2 {
     pos
 }
 
+/// Позиция окна `size` целиком внутри `bounds` (минус margin). Размер уже
+/// ужат под область; `max`/`min` вместо `clamp` — NaN не паникует.
+pub(crate) fn fit_pos_inside(mut pos: Pos2, size: Vec2, bounds: Rect) -> Pos2 {
+    let left = bounds.left() + VIEWPORT_MARGIN;
+    let top = bounds.top() + VIEWPORT_MARGIN;
+    pos.x = pos
+        .x
+        .min(bounds.right() - VIEWPORT_MARGIN - size.x)
+        .max(left);
+    pos.y = pos
+        .y
+        .min(bounds.bottom() - VIEWPORT_MARGIN - size.y)
+        .max(top);
+    pos
+}
+
 /// Прямоугольник окна «во весь экран»: всё `bounds` минус margin.
 pub(crate) fn maximized_rect(bounds: Rect) -> Rect {
     Rect::from_min_size(

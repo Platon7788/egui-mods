@@ -12,6 +12,10 @@ struct Effects {
     reset_size: bool,
     auto_h: Option<f32>,
     close_clicked: bool,
+    /// Пользователь свернул / развернул / восстановил окно.
+    toggled: bool,
+    /// Окно закрыто × или Esc в этом кадре.
+    closed: bool,
 }
 
 impl<'a> WindowPanel<'a> {
@@ -48,10 +52,11 @@ impl<'a> WindowPanel<'a> {
             shadow,
             body_margin,
             body_frame,
+            fit_restored,
         } = self;
         let logical_id = id;
-        let id = state::scope(ctx, id);
-        let layer_id = LayerId::new(Order::Middle, id);
+        let layer_id = layer_of(ctx, id);
+        let id = layer_id.id;
         snap::snapshot_escape_route(ctx);
         let is_open = open.as_deref().copied().unwrap_or(true);
         // Скрытие читает snapshot и снимает transient/registry под одной
@@ -91,6 +96,7 @@ impl<'a> WindowPanel<'a> {
             resize_finished: false,
             drag_cancelled: false,
             resize_cancelled: false,
+            layout_changed: false,
             requested_state: stored.unwrap_or_default(),
             hovered: false,
             is_top: false,
@@ -100,6 +106,7 @@ impl<'a> WindowPanel<'a> {
         if !is_open {
             out.drag_cancelled = cancelled.drag_cancelled;
             out.resize_cancelled = cancelled.resize_cancelled;
+            out.layout_changed = out.drag_cancelled || out.resize_cancelled;
             return out;
         }
         let (min_size, max_size) = sanitize_limits(min_size, max_size, DEFAULT_MIN_SIZE);
@@ -160,7 +167,23 @@ impl<'a> WindowPanel<'a> {
         // «картинку» (draw): иначе окно, впервые показанное на маленьком
         // экране, урезано навсегда.
         state.size = clamp_size(state.size, min_size, max_size);
-        let mut draw = state.for_drawing(bounds, auto_height);
+        // Подгонка восстановленного окна: метку ставит `set_state`, снимает
+        // первое движение пользователя; при выключенной опции метка сбрасывается.
+        let fit_active = ctx.data_mut(|d| {
+            let on = d.get_temp::<bool>(fit_key(id)).unwrap_or(false);
+            if on && !fit_restored {
+                d.remove::<bool>(fit_key(id));
+            }
+            on && fit_restored
+        });
+        let refit = |mut g: Geom| {
+            if fit_active && !g.maximized {
+                let h = if g.collapsed { TITLE_H } else { g.size.y };
+                g.pos = geom::fit_pos_inside(g.pos, Vec2::new(g.size.x, h), bounds);
+            }
+            g
+        };
+        let mut draw = refit(state.for_drawing(bounds, auto_height));
         let mut fx = Effects::default();
 
         let fixed_x = max_size.is_some_and(|m| (m.x - min_size.x).abs() < 0.5);
@@ -180,11 +203,16 @@ impl<'a> WindowPanel<'a> {
                     .is_some_and(|r| r.double_clicked()))
         {
             draw.collapsed = !draw.collapsed;
+            fx.toggled = true;
+            // Развёрнутое окно выше свёрнутого: подгонка `fit_restored` —
+            // в этом же кадре, без скачка на следующем.
+            draw = refit(draw);
         }
         if maximizable && action("maximize") {
             state.collapsed = draw.collapsed;
             state.maximized = !state.maximized;
-            draw = state.for_drawing(bounds, auto_height);
+            fx.toggled = true;
+            draw = refit(state.for_drawing(bounds, auto_height));
         }
         state.collapsed = draw.collapsed;
         fx.close_clicked = show_close && action("close");
@@ -204,6 +232,7 @@ impl<'a> WindowPanel<'a> {
                         .clicked()
                 {
                     state.maximized = !state.maximized;
+                    fx.toggled = true;
                     ui.close();
                 }
                 if collapsible
@@ -216,10 +245,11 @@ impl<'a> WindowPanel<'a> {
                         .clicked()
                 {
                     state.collapsed = !state.collapsed;
+                    fx.toggled = true;
                     ui.close();
                 }
             });
-            draw = state.for_drawing(bounds, auto_height);
+            draw = refit(state.for_drawing(bounds, auto_height));
         }
         let can_move = draggable && !draw.maximized;
         let can_resize = resizable && !draw.maximized && !(fixed_x && fixed_y);
@@ -253,6 +283,7 @@ impl<'a> WindowPanel<'a> {
                 .is_some_and(|r| r.double_clicked_by(PointerButton::Primary))
         {
             fx.reset_size = true;
+            fx.toggled = true;
             draw.size = fit_to_viewport(default_size, bounds);
         }
 
@@ -633,6 +664,7 @@ impl<'a> WindowPanel<'a> {
             }
             out.still_open = false;
             state.was_closed = true;
+            fx.closed = true;
             let cancelled = gesture::cancel(ctx, id);
             out.drag_cancelled |= cancelled.drag_cancelled;
             out.resize_cancelled |= cancelled.resize_cancelled;
@@ -644,6 +676,9 @@ impl<'a> WindowPanel<'a> {
         // ── Пост-обработка: сохраняем ЗАПРОШЕННОЕ состояние. ───
         if fx.moved || fx.resized_by_user {
             state.pos = draw.pos;
+            if fit_active {
+                ctx.data_mut(|d| d.remove::<bool>(fit_key(id)));
+            }
         }
         if fx.resized_by_user {
             state.size = draw.size;
@@ -665,6 +700,12 @@ impl<'a> WindowPanel<'a> {
         if let Some(c) = collapsed_binding {
             *c = state.collapsed;
         }
+        out.layout_changed = out.drag_finished
+            || out.resize_finished
+            || out.drag_cancelled
+            || out.resize_cancelled
+            || fx.toggled
+            || fx.closed;
         out.requested_state = new;
         out.collapsed = state.collapsed;
         out.maximized = state.maximized;
