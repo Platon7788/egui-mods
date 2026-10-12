@@ -77,6 +77,50 @@ fn passes<C: ?Sized, R: TableRowCtx<C>>(
         && (filter.is_empty() || row.matches(ctx, filter))
 }
 
+/// Порядок индексов `a`, `b` под сортировкой: `compare_dir`, ничья — по индексу.
+fn sorted_order<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Sized>(
+    rows: &S,
+    ctx: &C,
+    col: usize,
+    asc: bool,
+    a: usize,
+    b: usize,
+) -> std::cmp::Ordering {
+    rows.get(a)
+        .expect("dense source")
+        .compare_dir(ctx, rows.get(b).expect("dense source"), col, asc)
+        .then_with(|| a.cmp(&b))
+}
+
+/// Влить `fresh` (индексы новых строк, все больше любого индекса в `idx`) в
+/// отсортированный `idx`: `fresh` сортируется отдельно, место каждой строки
+/// ищется бинарным поиском, сдвиги — `copy_within`. Compare: O(Δ log Δ +
+/// Δ log n), перенос памяти O(n) в худшем случае.
+fn merge_sorted_tail<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Sized>(
+    idx: &mut Vec<usize>,
+    mut fresh: Vec<usize>,
+    rows: &S,
+    ctx: &C,
+    col: usize,
+    asc: bool,
+) {
+    if fresh.is_empty() {
+        return;
+    }
+    fresh.sort_unstable_by(|&a, &b| sorted_order(rows, ctx, col, asc, a, b));
+    let old_len = idx.len();
+    idx.resize(old_len + fresh.len(), 0);
+    let mut hi = old_len;
+    for (j, &b) in fresh.iter().enumerate().rev() {
+        // Новая строка встаёт после всех старых, не больших её (индекс новой
+        // больше, поэтому равные ключи остаются за старыми).
+        let pos = idx[..hi].partition_point(|&a| sorted_order(rows, ctx, col, asc, a, b).is_le());
+        idx.copy_within(pos..hi, pos + j + 1);
+        idx[pos + j] = b;
+        hi = pos;
+    }
+}
+
 /// Внутреннее представление отображения.
 #[derive(Clone, Debug)]
 pub(crate) enum ViewRepr {
@@ -242,10 +286,34 @@ impl IndexCache {
             self.invalidated = false;
             return self.repr.as_ref();
         }
+        if key_matches
+            && mask_same
+            && mask.is_none()
+            && let Some(sort) = eff_sort
+            && let (Some(old), Some(new)) = (self.key.fifo_window, fifo)
+            && old.source_id == new.source_id
+            && old.content_revision == new.content_revision
+            && old.first_sequence <= new.first_sequence
+            && old.next_sequence <= new.next_sequence
+            && old != new
+            && matches!(
+                self.repr,
+                ViewRepr::Mapped {
+                    ascending: false,
+                    ..
+                }
+            )
+        {
+            self.advance_sorted_fifo(rows, ctx, filter, sort, old, new);
+            self.key.len = n;
+            self.key.fifo_window = fifo;
+            self.invalidated = false;
+            return self.repr.as_ref();
+        }
         let key_matches = key_matches && self.key.fifo_window == fifo;
 
         if key_matches && (mask_same || self.extend_mask(rows, ctx, filter, mask)) {
-            if self.key.len != n && !self.adjust_len(rows, ctx, filter, n) {
+            if self.key.len != n && !self.adjust_len(rows, ctx, filter, eff_sort, n) {
                 self.rebuild(rows, ctx, filter, eff_sort, mask.map(|m| &m[..]), fifo);
             }
         } else {
@@ -336,8 +404,11 @@ impl IndexCache {
         // более новые добавит `adjust_len` по новой маске.
         let from = old.len().min(self.key.len).min(rows.len());
         let to = new.len().min(self.key.len).min(rows.len());
-        for (k, r) in rows.iter().enumerate().skip(from).take(to - from) {
-            if passes(Some(new), k, r, ctx, filter) {
+        // `get` по диапазону, а не `iter().skip()`: тот прошёл бы и префикс.
+        for k in from..to {
+            if let Some(r) = rows.get(k)
+                && passes(Some(new), k, r, ctx, filter)
+            {
                 idx.push(k);
             }
         }
@@ -354,6 +425,7 @@ impl IndexCache {
         rows: &S,
         ctx: &C,
         filter: &str,
+        sort: Option<(usize, bool)>,
         n: usize,
     ) -> bool {
         let old = self.key.len;
@@ -370,8 +442,11 @@ impl IndexCache {
             } => {
                 if n > old {
                     let mask = self.key.mask.as_deref();
-                    for (k, r) in rows.iter().enumerate().skip(old) {
-                        if passes(mask, k, r, ctx, filter) {
+                    // `get` по хвосту: `iter().skip(old)` зовёт `get` и для префикса.
+                    for k in old..n {
+                        if let Some(r) = rows.get(k)
+                            && passes(mask, k, r, ctx, filter)
+                        {
                             idx.push(k);
                         }
                     }
@@ -381,12 +456,65 @@ impl IndexCache {
                 }
             }
             ViewRepr::Mapped {
-                ascending: false, ..
+                idx,
+                ascending: false,
+            } => {
+                // Под сортировкой растёт только хвост источника: сортируем Δ
+                // новых строк и вставляем их в уже упорядоченный индекс.
+                let Some((col, asc)) = sort.filter(|_| n > old) else {
+                    return false;
+                };
+                let mask = self.key.mask.as_deref();
+                let fresh: Vec<usize> = (old..n)
+                    .filter(|&k| rows.get(k).is_some_and(|r| passes(mask, k, r, ctx, filter)))
+                    .collect();
+                merge_sorted_tail(idx, fresh, rows, ctx, col, asc);
             }
-            | ViewRepr::Fifo { .. } => return false,
+            ViewRepr::Fifo { .. } => return false,
         }
         self.bump();
         true
+    }
+
+    /// FIFO под сортировкой: вытесненные индексы выбрасываются одним проходом
+    /// (`retain`, без сравнений) с общим сдвигом, новые строки сортируются
+    /// отдельно и вливаются. O(n) без вызовов `compare` + O(Δ log n).
+    fn advance_sorted_fifo<
+        C: ?Sized,
+        R: TableRowCtx<C>,
+        S: crate::TableSource<Row = R> + ?Sized,
+    >(
+        &mut self,
+        rows: &S,
+        ctx: &C,
+        filter: &str,
+        (col, asc): (usize, bool),
+        old: crate::FifoWindow,
+        new: crate::FifoWindow,
+    ) {
+        let ViewRepr::Mapped { idx, .. } = &mut self.repr else {
+            return;
+        };
+        let shift = usize::try_from(new.first_sequence - old.first_sequence).unwrap_or(usize::MAX);
+        if shift > 0 {
+            idx.retain_mut(|i| {
+                if *i >= shift {
+                    *i -= shift;
+                    true
+                } else {
+                    false
+                }
+            });
+        }
+        // Только новый retained хвост: burst может вытеснить новые же строки.
+        let start = old.next_sequence.max(new.first_sequence);
+        let from = usize::try_from(start - new.first_sequence).expect("validated FIFO window");
+        let fresh: Vec<usize> = (from..rows.len())
+            .filter(|&k| rows.get(k).is_some_and(|r| passes(None, k, r, ctx, filter)))
+            .collect();
+        merge_sorted_tail(idx, fresh, rows, ctx, col, asc);
+        self.identity_slice.take();
+        self.bump();
     }
 
     fn rebuild<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Sized>(
@@ -449,10 +577,11 @@ impl IndexCache {
         if let Some((col, asc)) = sort {
             // Одна сортировка: направление — через `compare_dir` (строка
             // сама решает, что делать с «неизвестными» при убывании),
-            // ничья — по исходному индексу (стабильность). Контракт
-            // `TableRow::compare` — полный порядок: иначе `sort_by`
+            // ничья — по исходному индексу, поэтому порядок полный и
+            // `sort_unstable_by` даёт тот же результат, что стабильная.
+            // Контракт `TableRow::compare` — полный порядок: иначе сортировка
             // (Rust ≥ 1.81) вправе паниковать.
-            idx.sort_by(|&a, &b| {
+            idx.sort_unstable_by(|&a, &b| {
                 rows.get(a)
                     .expect("dense source")
                     .compare_dir(ctx, rows.get(b).expect("dense source"), col, asc)
@@ -776,6 +905,139 @@ mod tests {
         assert_eq!(CALLS.with(Cell::get), 10);
     }
 
+    /// Источник-обёртка: считает `get`, чтобы доказать O(Δ), а не O(n).
+    struct CountingSource<'a, S> {
+        inner: &'a S,
+        gets: std::cell::Cell<usize>,
+    }
+    impl<'a, S: crate::TableSource> CountingSource<'a, S> {
+        fn new(inner: &'a S) -> Self {
+            Self {
+                inner,
+                gets: std::cell::Cell::new(0),
+            }
+        }
+    }
+    impl<S: crate::TableSource> crate::TableSource for CountingSource<'_, S> {
+        type Row = S::Row;
+        fn len(&self) -> usize {
+            self.inner.len()
+        }
+        fn get(&self, index: usize) -> Option<&S::Row> {
+            self.gets.set(self.gets.get() + 1);
+            self.inner.get(index)
+        }
+    }
+
+    fn even_rows(n: i32) -> impl Iterator<Item = R> {
+        (0..n).map(|i| R(i, if i % 2 == 0 { "even" } else { "odd" }.into()))
+    }
+
+    #[test]
+    fn filtered_append_reads_only_the_tail_on_vec_and_ring_sources() {
+        // P4: раньше `rows.iter().enumerate().skip(old)` звал `get` old раз.
+        let mut vec_rows: Vec<R> = even_rows(2000).collect();
+        let mut ring = egui_mods_core::RingBuffer::new(4000);
+        for r in even_rows(2000) {
+            ring.push(r);
+        }
+        let mut c1 = IndexCache::default();
+        let mut c2 = IndexCache::default();
+        c1.ensure(&vec_rows, &(), 0, "even", None, false, None);
+        c2.ensure(&ring, &(), 0, "even", None, false, None);
+        vec_rows.extend(even_rows(10));
+        for r in even_rows(10) {
+            ring.push(r);
+        }
+        let counted = CountingSource::new(&vec_rows);
+        let v = c1.ensure(&counted, &(), 0, "even", None, false, None);
+        assert_eq!(v.len(), 1005);
+        assert_eq!(counted.gets.get(), 10, "Vec: get только по хвосту");
+        let counted = CountingSource::new(&ring);
+        let v = c2.ensure(&counted, &(), 0, "even", None, false, None);
+        assert_eq!(v.len(), 1005);
+        assert_eq!(counted.gets.get(), 10, "RingBuffer: get только по хвосту");
+    }
+
+    #[test]
+    fn extended_mask_reads_only_the_opened_tail() {
+        let rows: Vec<R> = even_rows(1000).collect();
+        let m1: Vec<bool> = vec![true; 900];
+        let m2: Vec<bool> = vec![true; 1000];
+        let mut c = IndexCache::default();
+        c.ensure(&rows, &(), 0, "even", None, false, Some(&mask(&m1)));
+        let counted = CountingSource::new(&rows);
+        c.ensure(&counted, &(), 0, "even", None, false, Some(&mask(&m2)));
+        assert_eq!(counted.gets.get(), 100);
+    }
+
+    thread_local!(static COMPARES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+    struct W(u64);
+    impl TableRow for W {
+        fn cell(&self, _c: usize, _o: &mut String) {}
+        fn compare(&self, o: &Self, _c: usize) -> Ordering {
+            COMPARES.with(|c| c.set(c.get() + 1));
+            self.0.cmp(&o.0)
+        }
+        fn matches(&self, _s: &str) -> bool {
+            true
+        }
+    }
+    fn weight(i: u64) -> u64 {
+        i.wrapping_mul(2_654_435_761) % 997
+    }
+    fn oracle(rows: &[W], asc: bool) -> Vec<usize> {
+        let mut v: Vec<usize> = (0..rows.len()).collect();
+        v.sort_by(|&a, &b| {
+            let o = rows[a].0.cmp(&rows[b].0);
+            (if asc { o } else { o.reverse() }).then(a.cmp(&b))
+        });
+        v
+    }
+
+    #[test]
+    fn sorted_append_sorts_only_new_rows_and_merges() {
+        // P1: раньше каждое дописывание под сортировкой — полный sort.
+        for asc in [true, false] {
+            let mut rows: Vec<W> = (0..3000).map(|i| W(weight(i))).collect();
+            let mut c = IndexCache::default();
+            c.ensure(&rows, &(), 0, "", Some((0, asc)), false, None);
+            let before = c.rebuilds.get();
+            for step in 0..20_u64 {
+                let start = rows.len() as u64;
+                rows.extend((start..start + 7).map(|i| W(weight(i))));
+                COMPARES.with(|c| c.set(0));
+                let v: Vec<usize> = c
+                    .ensure(&rows, &(), 0, "", Some((0, asc)), false, None)
+                    .iter()
+                    .collect();
+                let used = COMPARES.with(std::cell::Cell::get);
+                assert!(used < 400, "step {step}: {used} compare для Δ=7 при n=3000");
+                assert_eq!(v, oracle(&rows, asc), "asc={asc} step={step}");
+            }
+            assert_eq!(c.rebuilds.get(), before + 20, "по одному поколению");
+        }
+    }
+
+    #[test]
+    fn sorted_shrink_and_equal_keys_stay_stable() {
+        let mut rows: Vec<W> = (0..50).map(|i| W(i % 3)).collect();
+        let mut c = IndexCache::default();
+        c.ensure(&rows, &(), 0, "", Some((0, true)), false, None);
+        rows.extend((0..9).map(|i| W(i % 3)));
+        let v: Vec<usize> = c
+            .ensure(&rows, &(), 0, "", Some((0, true)), false, None)
+            .iter()
+            .collect();
+        assert_eq!(v, oracle(&rows, true), "равные ключи — по индексу");
+        rows.truncate(20);
+        let v: Vec<usize> = c
+            .ensure(&rows, &(), 0, "", Some((0, true)), false, None)
+            .iter()
+            .collect();
+        assert_eq!(v, oracle(&rows, true), "усечение — пересборка");
+    }
+
     // ─── Внешняя маска ───────────────────────────────────────────────
 
     fn mask(bits: &[bool]) -> Arc<[bool]> {
@@ -875,9 +1137,9 @@ mod tests {
     }
 
     #[test]
-    fn sort_forces_full_rebuild_on_len_change() {
-        // Под сортировкой fast-path НЕ работает: смена len должна
-        // триггерить полный rebuild.
+    fn sort_len_growth_inserts_new_row_in_order() {
+        // Под сортировкой рост длины вливает хвост (одно поколение, не
+        // полная пересортировка); порядок обязан остаться верным.
         let mut rows: Vec<R> = (0..10_i32).map(|i| R(i, format!("s{i}"))).collect();
         let mut c = IndexCache::default();
         c.ensure(&rows, &(), 0, "", Some((0, true)), false, None);
@@ -885,7 +1147,7 @@ mod tests {
         rows.push(R(-1, "s100".into()));
         let v = c.ensure(&rows, &(), 0, "", Some((0, true)), false, None);
         assert_eq!(v.get(0), Some(10), "новая строка встала по порядку");
-        assert_eq!(c.rebuilds.get(), n1 + 1, "sort — rebuild обязателен");
+        assert_eq!(c.rebuilds.get(), n1 + 1, "одно поколение индекса");
     }
 
     #[test]

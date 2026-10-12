@@ -238,7 +238,7 @@ fn clear_and_replacement_do_not_alias_same_sequence_or_caller_version() {
 }
 
 #[test]
-fn filtered_fifo_checks_only_new_retained_tail_sorted_fallback_and_mask_fail_closed() {
+fn filtered_fifo_checks_only_new_retained_tail_sorted_tail_and_mask_fail_closed() {
     let rig = rig();
     let counts = Rc::new(Counts::default());
     let mut source = source(3, &counts);
@@ -273,8 +273,8 @@ fn filtered_fifo_checks_only_new_retained_tail_sorted_fallback_and_mask_fail_clo
     frame(&rig, &source, &mut state, &cfg, vec![]);
     assert_eq!(
         counts.matches.get(),
-        3,
-        "произвольная сортировка требует full fallback"
+        1,
+        "под сортировкой фильтр проверяет только новый хвост (P1)"
     );
     assert_eq!(state.view(), &[2, 0]);
     state.set_sort(None);

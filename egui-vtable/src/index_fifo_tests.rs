@@ -7,16 +7,22 @@ use std::{cell::Cell, rc::Rc};
 struct Metrics {
     matches: Cell<usize>,
     gets: Cell<usize>,
+    compares: Cell<usize>,
     panic_sequence: Cell<Option<u64>>,
 }
 struct Row {
     sequence: u64,
     visible: bool,
+    weight: u64,
     metrics: Rc<Metrics>,
 }
 impl TableRow for Row {
     fn cell(&self, _: usize, _: &mut String) {}
-    fn compare(&self, other: &Self, _: usize) -> std::cmp::Ordering {
+    fn compare(&self, other: &Self, col: usize) -> std::cmp::Ordering {
+        self.metrics.compares.set(self.metrics.compares.get() + 1);
+        if col == 1 {
+            return self.weight.cmp(&other.weight);
+        }
         self.sequence.cmp(&other.sequence)
     }
     fn matches(&self, filter: &str) -> bool {
@@ -54,6 +60,7 @@ impl Source {
             self.rows.push(Row {
                 sequence,
                 visible: sequence.is_multiple_of(2),
+                weight: sequence.wrapping_mul(2_654_435_761) % 997,
                 metrics: self.metrics.clone(),
             });
         }
@@ -63,6 +70,7 @@ impl Source {
         self.first = self.next - self.rows.len() as u64;
     }
     fn reset_counters(&self) {
+        self.metrics.compares.set(0);
         self.metrics.matches.set(0);
         self.metrics.gets.set(0);
     }
@@ -128,6 +136,48 @@ fn fifo_wrap_bursts_near_max_match_vec_oracle_and_only_visit_new_retained_tail()
         sequences.len() < 1024 + 3 * 32,
         "мёртвый prefix ограничен амортизированной compaction"
     );
+}
+
+fn sorted_oracle(source: &Source, filter: &str, asc: bool) -> Vec<usize> {
+    let mut v = source.oracle(filter);
+    v.sort_by(|&a, &b| {
+        let o = source.rows[a].weight.cmp(&source.rows[b].weight);
+        (if asc { o } else { o.reverse() }).then(a.cmp(&b))
+    });
+    v
+}
+
+#[test]
+fn sorted_fifo_append_and_eviction_do_not_resort_everything() {
+    // P1: certified FIFO под сортировкой раньше пересортировывался целиком.
+    for (filter, asc) in [("all", true), ("all", false), ("even", true)] {
+        let mut source = Source::new(1_000, 2_000);
+        let mut cache = IndexCache::default();
+        let sort = Some((1, asc));
+        cache.ensure(&source, &(), 0, filter, sort, false, None);
+        for step in 0..60_usize {
+            let batch = if step % 13 == 0 { 3_000 } else { step % 9 + 1 };
+            source.append(batch, 2_000);
+            source.reset_counters();
+            let view = cache.ensure(&source, &(), 0, filter, sort, false, None);
+            assert_eq!(
+                view.iter().collect::<Vec<_>>(),
+                sorted_oracle(&source, filter, asc),
+                "{filter} asc={asc} step={step}"
+            );
+            if batch < 2_000 {
+                let used = source.metrics.compares.get();
+                assert!(used < 600, "step {step}: {used} compare, Δ={batch}, n=2000");
+            }
+        }
+        source.reset_counters();
+        cache.ensure(&source, &(), 0, filter, sort, false, None);
+        assert_eq!(
+            source.metrics.compares.get(),
+            0,
+            "без изменений — без compare"
+        );
+    }
 }
 
 #[test]
