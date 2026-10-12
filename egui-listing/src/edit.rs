@@ -388,7 +388,7 @@ pub(crate) fn show_editor(
         te_rect,
         CornerRadius::same(2),
         Stroke::new(1.0, theme.accent),
-        StrokeKind::Outside,
+        StrokeKind::Inside,
     );
 
     let is_label = ed.role == EditableRole::Label;

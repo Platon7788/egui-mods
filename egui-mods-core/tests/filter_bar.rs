@@ -46,6 +46,35 @@ fn count_appears_only_with_filter_or_hidden_rows() {
 }
 
 #[test]
+fn focused_field_frame_uses_accent_stroke_inside() {
+    use egui::epaint::StrokeKind;
+    const MARK: egui::Color32 = egui::Color32::from_rgb(9, 200, 7);
+    let rig = Rig::new([400., 100.]).warmed_up();
+    rig.ctx().all_styles_mut(|s| {
+        s.visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0, MARK);
+    });
+    let mut text = String::new();
+    let (_, _, resp) = frame(&rig, &mut text, 5, 5, FilterBarLabels::RU, vec![]);
+    rig.ctx().memory_mut(|m| m.request_focus(resp.id));
+    frame(&rig, &mut text, 5, 5, FilterBarLabels::RU, vec![]);
+    let (out, outer, resp) = frame(&rig, &mut text, 5, 5, FilterBarLabels::RU, vec![]);
+    assert!(resp.has_focus());
+    let ring: Vec<_> = out
+        .rects()
+        .into_iter()
+        .filter(|r| r.stroke.color == MARK)
+        .collect();
+    assert!(!ring.is_empty(), "рамка фокуса — акцентная обводка темы");
+    for r in ring {
+        assert_eq!(r.stroke_kind, StrokeKind::Inside);
+        assert!(
+            outer.expand(0.01).contains_rect(r.rect),
+            "{r:?} вне {outer:?}"
+        );
+    }
+}
+
+#[test]
 fn clear_button_empties_text_and_reports_change() {
     let rig = Rig::new([400., 100.]).warmed_up();
     let mut text = "abc".to_owned();

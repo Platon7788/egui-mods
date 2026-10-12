@@ -139,6 +139,37 @@ fn hover_pauses_expiry_and_leaving_resumes() {
 }
 
 #[test]
+fn focused_close_button_draws_inside_ring_on_its_hit_rect() {
+    use egui::epaint::StrokeKind;
+    let rig = rig();
+    let mut toasts = Toasts::new();
+    let id = toasts.push(Toast::error("a").sticky());
+    run(&rig, &mut toasts, 4);
+    let close = toasts.close_button_id(id);
+    let hit = rig.ctx().read_response(close).expect("крестик").rect;
+    rig.ctx().memory_mut(|m| m.request_focus(close));
+    let mut out = None;
+    for _ in 0..2 {
+        out = Some(rig.frame(vec![], |ui| {
+            toasts.show(ui.ctx());
+        }));
+    }
+    let ring = ToastTheme::default().info;
+    let rings: Vec<_> = out
+        .unwrap()
+        .rects()
+        .into_iter()
+        .filter(|r| r.stroke.color == ring && r.stroke.width == 1.0 && r.fill.a() == 0)
+        .filter(|r| r.rect.intersects(hit))
+        .collect();
+    assert!(!rings.is_empty(), "рамка фокуса у крестика");
+    for r in rings {
+        assert_eq!(r.stroke_kind, StrokeKind::Inside);
+        assert_eq!(r.rect, hit, "ровно по зоне крестика");
+    }
+}
+
+#[test]
 fn close_button_dismisses() {
     let rig = rig();
     let mut toasts = Toasts::new();

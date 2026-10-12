@@ -191,7 +191,9 @@ pub fn filter_bar(ui: &mut Ui, text: &mut String, options: FilterBarOptions<'_>)
     }
 
     let stroke = if response.has_focus() {
-        ui.visuals().selection.stroke
+        // Рамка фокуса — акцентная обводка активного виджета темы (а не
+        // `selection.stroke` — цвет текста на выделении, серый в паках).
+        ui.visuals().widgets.active.bg_stroke
     } else {
         ui.visuals().widgets.noninteractive.bg_stroke
     };

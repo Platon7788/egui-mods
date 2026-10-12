@@ -411,6 +411,40 @@ fn token_context_menu_copy_respects_clipboard_policy_and_enabled_copy_still_work
 }
 
 #[test]
+fn edit_box_frame_stays_inside_its_row() {
+    use egui::epaint::StrokeKind;
+    let rig = Rig::new([700.0, 600.0]);
+    let source = StickySource {
+        wrapped: false,
+        commentless: false,
+    };
+    let cfg = ListingConfig {
+        row_h: 20.0,
+        snap_scroll: false,
+        ..Default::default()
+    };
+    let mut state = ListingState::new();
+    frame(&rig, &source, &cfg, &mut state);
+    assert!(state.begin_edit(&source, &cfg, 2, EditableRole::Comment, None));
+    frame(&rig, &source, &cfg, &mut state);
+    let (_, output) = frame(&rig, &source, &cfg, &mut state);
+    let accent = ListingTheme::default().accent;
+    let frames: Vec<_> = output
+        .rects()
+        .into_iter()
+        .filter(|r| r.stroke.color == accent && r.stroke.width == 1.0 && r.rect.height() < 30.0)
+        .collect();
+    assert!(!frames.is_empty(), "рамка редактора нарисована");
+    for f in frames {
+        assert_eq!(f.stroke_kind, StrokeKind::Inside, "{f:?}");
+        assert!(
+            f.rect.top() >= 40.0 - 0.01 && f.rect.bottom() <= 60.0 + 0.01,
+            "рамка вышла за строку 40..60: {f:?}"
+        );
+    }
+}
+
+#[test]
 fn partially_sticky_covered_editor_keeps_draft_and_clips_its_text_to_visible_rows() {
     let rig = Rig::new([700.0, 600.0]);
     let source = StickySource {

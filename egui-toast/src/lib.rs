@@ -944,6 +944,11 @@ fn card(ui: &mut Ui, e: &Entry, theme: &ToastTheme, cfg: &CardCfg<'_>) -> CardRe
         } else {
             theme.close
         };
+        if resp.has_focus() {
+            // Клавиатурный фокус: рамка 1 px внутри зоны нажатия (цвет — `info`,
+            // в теме палитры это акцент).
+            egui_mods_core::chrome::focus_ring(ui.painter(), hit, theme.info);
+        }
         egui_mods_core::paint::cross(
             ui.painter(),
             hit.center(),
