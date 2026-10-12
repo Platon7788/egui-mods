@@ -48,6 +48,11 @@ fn token_of(line: &Line, r: TokenRef) -> Option<&Token> {
     }
 }
 
+/// Своя гарнитура токена ([`Token::font_family`]); `None` — основная.
+pub(crate) fn token_family(line: &Line, r: TokenRef) -> Option<&egui::FontFamily> {
+    token_of(line, r)?.font_family.as_ref()
+}
+
 /// Итоговый цвет токена `token` строки `line` — ровно тот, которым его
 /// рисует листинг (с учётом `knowledge` из `cfg` и приглушения строки).
 /// Ссылка на несуществующий токен — `theme.fg`.
@@ -70,6 +75,7 @@ fn base_color(line: &Line, r: TokenRef, theme: &ListingTheme, cfg: &ListingConfi
         return c;
     }
     if r == TokenRef::Mnemonic
+        && line.kind != LineKind::Text
         && let Some(c) = knowledge_mnemonic_color(cfg, theme, line)
     {
         return c;
@@ -229,7 +235,8 @@ mod tests {
         ] {
             let mut code = CodeText::default();
             compose_code(&l, &cfg, &mut code);
-            let job = crate::widget::code_layout_job(&code, &l, &t.font(12.0), &t, &cfg, 19.0);
+            let job =
+                crate::widget::code_layout_job(&code, &l, &t.font(12.0), &t, &cfg, 19.0, None);
             let mut want = Vec::new();
             let mut pos = 0;
             for sp in &code.spans {

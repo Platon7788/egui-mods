@@ -38,6 +38,12 @@ impl CopyFormat {
         Self::Assembly,
     ];
 
+    /// Формат берёт байты строки (пустой результат у источника без байтов).
+    #[must_use]
+    pub const fn needs_bytes(self) -> bool {
+        matches!(self, Self::Bytes | Self::CArray | Self::IdaLine)
+    }
+
     /// Подпись для меню «Copy as…».
     #[must_use]
     pub const fn label(self) -> &'static str {
@@ -83,6 +89,12 @@ pub struct ListingConfig {
     pub copy_to_clipboard: bool,
     /// Формат по `Ctrl+C`.
     pub default_copy: CopyFormat,
+    /// Какие пункты показывать в меню «Копировать как» (`Ctrl+Shift+C` и
+    /// контекстное меню); по умолчанию — все ([`CopyFormat::ALL`]). Сюда не
+    /// входит `default_copy` (`Ctrl+C` работает независимо). Форматы с байтами
+    /// ([`CopyFormat::needs_bytes`]) скрываются автоматически при
+    /// `bytes_max == 0` — см. [`Self::menu_copy_formats`].
+    pub copy_formats: &'static [CopyFormat],
     /// Догонять хвост при росте числа строк, если пользователь был на дне.
     pub auto_scroll_on_append: bool,
     /// Чередовать фон базовых блоков.
@@ -157,6 +169,7 @@ impl Default for ListingConfig {
             editable: true,
             copy_to_clipboard: true,
             default_copy: CopyFormat::Line,
+            copy_formats: &CopyFormat::ALL,
             auto_scroll_on_append: false,
             block_striping: true,
             sticky_header: true,
@@ -234,6 +247,20 @@ impl ListingConfig {
         cfg
     }
 
+    /// Форматы, которые показывает меню «Копировать как»: [`Self::copy_formats`]
+    /// без форматов с байтами, если колонка байтов выключена
+    /// (`bytes_max == 0`). Порядок — как в `copy_formats`, дубликаты убираются.
+    pub fn menu_copy_formats(&self) -> impl Iterator<Item = CopyFormat> + '_ {
+        let no_bytes = self.bytes_max == 0;
+        self.copy_formats
+            .iter()
+            .enumerate()
+            .filter(move |&(i, f)| {
+                !(no_bytes && f.needs_bytes()) && !self.copy_formats[..i].contains(f)
+            })
+            .map(|(_, &f)| f)
+    }
+
     /// Эффективная высота строки для заданного размера шрифта. Явная
     /// `row_h` не может быть меньше `font_size + 2` — иначе строки
     /// наезжают друг на друга. Нечисловая/бесконечная `row_h` — как `0.0`
@@ -296,6 +323,7 @@ mod tests {
             editable: false,
             copy_to_clipboard: false,
             default_copy: CopyFormat::Assembly,
+            copy_formats: &[CopyFormat::Code, CopyFormat::Line],
             auto_scroll_on_append: true,
             block_striping: false,
             sticky_header: false,

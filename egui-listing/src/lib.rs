@@ -14,6 +14,7 @@
 //! `egui-listing/docs/MIGRATION.md`.
 
 mod accessibility;
+mod addr_select;
 mod annotations;
 mod arrows;
 pub mod builder;
@@ -39,7 +40,8 @@ mod widget;
 pub mod xref;
 pub mod xref_status;
 
-pub use widget::listing;
+pub use addr_select::SelectionUnresolved;
+pub use widget::{ExtraMenu, listing, listing_with_menu};
 
 pub use builder::LineBuilder;
 pub use bulk::{BulkFailure, BulkKind, BulkLimits, BulkOutcome, BulkStage, BulkStatus};
@@ -56,8 +58,8 @@ pub use keymap::KeyMap;
 pub use marks::Marks;
 pub use source::ListingSource;
 pub use state::{
-    CharSelection, ContextTarget, Cursor, EditContext, GotoPopup, ListingState, SymbolHighlight,
-    XrefPopup,
+    CharSelection, ContextInfo, ContextTarget, Cursor, EditContext, GotoPopup, ListingState,
+    SymbolHighlight, XrefPopup,
 };
 pub use theme::{ACCENT, ListingTheme};
 pub use types::{

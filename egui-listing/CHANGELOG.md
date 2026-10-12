@@ -1,5 +1,44 @@
 # Changelog
 
+
+### Заявки VectRE: MG, STR-UI №1, H7, UI-2 №3, UI-3 №5, UI-5 №1 (2026-10-12)
+
+- `KeyMap::find_prev` (`Shift+F3`) и `ListingEvents::find_prev_requested`.
+- `listing_with_menu(.., &mut |ui, &ContextInfo| -> Option<u64>)`: пункты хоста
+  во встроенном контекстном меню после встроенных; выбранный id —
+  `ListingEvents::context_action: Option<(u64, ContextInfo)>`. `listing(..)`
+  без изменений, `ListingConfig` остаётся `Clone` без параметра времени жизни.
+- `Token::font_family` (+ `Token::with_font_family`,
+  `LineBuilder::font_family_last`): своя гарнитура глифов токена в той же
+  галлее (секция `LayoutJob`); ключ кэша галлей учитывает гарнитуру.
+- `ListingState::reveal_line(line)`: прокрутка только если строка вне окна,
+  курсор/выделение/события не меняются.
+- `ListingConfig::copy_formats` (умолч. все) и `CopyFormat::needs_bytes`,
+  `ListingConfig::menu_copy_formats`; при `bytes_max == 0` форматы с байтами
+  (`Bytes`, `CArray`, `IdaLine`) скрыты из меню «Копировать как».
+- `LineKind::Text`: код-часть без колонки мнемоники; пропускается inlay-тегами
+  (`line_tag`, `knowledge`), подсказками и цветом мнемоники `knowledge`.
+- `ListingState::selected_address_ranges(&source)` /
+  `select_addresses(ranges, scroll)` (+ `SelectionUnresolved`,
+  `ListingSource::lines_built`, `has_pending_address_selection`,
+  `cancel_select_addresses`): выделение по адресам; несобранные чанки
+  догоняются при смене версии источника, без опроса в покое.
+  Ожидающий запрос переживает собственный перенос выделения при смене версии
+  (вставка строк выше); отменяет его только правка пользователя/хоста.
+  Диапазоны без адресных строк в собранном источнике отбрасываются (не висят),
+  концы ищутся двоичным поиском (O(log n) построений); границы строки —
+  по новому `ListingSource::line_size(index) -> Option<u64>` (дефолт `None`,
+  без него байты строки, обрезанные адресом следующей); результат чтения
+  отсортирован и слит. Допущение: адреса растут с порядком строк в отрезке.
+- `Token::font_family` с незарегистрированной в egui гарнитурой не паникует:
+  рисуется основная. Разделитель в меню `listing_with_menu` не рисуется, если
+  замыкание хоста ничего не нарисовало.
+- `ListingState::open_xrefs(addr)`: открыть панель `X` извне с заголовком и
+  секцией «из строки» по токенам (в т.ч. для строки вне окна кэша).
+- **Совместимость на уровне исходников** (подробнее — `docs/MIGRATION.md`): новые
+  pub-поля `Token::font_family`, `KeyMap::find_prev`,
+  `ListingConfig::copy_formats`, `ListingEvents::{find_prev_requested,
+  context_action}`, новый вариант `LineKind::Text`.
 ## Не выпущено
 
 ### Слоты закладок: новые умолчания (VectRE UI-1, 2026-10-12)

@@ -804,7 +804,7 @@ fn show_copy_as(
             if header(ui, theme, "Копировать как") {
                 close = true;
             }
-            for f in CopyFormat::ALL {
+            for f in cfg.menu_copy_formats() {
                 if ui
                     .selectable_label(f == cfg.default_copy, f.label())
                     .clicked()
@@ -836,11 +836,13 @@ pub(crate) fn context_menu(
     theme: &ListingTheme,
     state: &mut ListingState,
     events: &mut ListingEvents,
+    mut extra: Option<&mut crate::widget::ExtraMenu<'_>>,
 ) {
     let n = source.line_count();
     let Some(target) = state.ctx_target else {
         return;
     };
+    let info = context_info(state, target);
     let mut style = ui.style().as_ref().clone();
     egui::containers::menu::menu_style(&mut style);
     crate::theme::popup_style(&mut style, theme);
@@ -922,7 +924,92 @@ pub(crate) fn context_menu(
                     common_items(ui, state);
                 }
             }
+            // Пункты хоста — после встроенных; разделитель рисуется только
+            // если замыкание что-то нарисовало.
+            if let Some(extra) = extra.as_mut()
+                && let Some(action) = extra_section(ui, extra, &info)
+            {
+                events.context_action = Some((action, info.clone()));
+                ui.close();
+            }
         });
+}
+
+/// Секция хоста в контекстном меню: замыкание рисует в дочернем `Ui` сразу
+/// под местом разделителя; если оно ничего не нарисовало, места и разделителя
+/// нет, иначе настоящий `ui.separator()` встаёт над секцией и родитель
+/// занимает обе части. Замыкание вызывается ровно один раз.
+fn extra_section(
+    ui: &mut Ui,
+    extra: &mut crate::widget::ExtraMenu<'_>,
+    info: &crate::state::ContextInfo,
+) -> Option<u64> {
+    let origin = ui.next_widget_position();
+    let free = ui.available_rect_before_wrap();
+    let width = free.width();
+    let layout = *ui.layout();
+    // Высота разделителя — из невидимого пробного `Ui` (не дублируем
+    // константы egui).
+    let sep_h = {
+        let mut probe = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(egui::Rect::from_min_size(
+                    origin,
+                    Vec2::new(width, free.height()),
+                ))
+                .layout(layout)
+                .invisible(),
+        );
+        probe.separator();
+        probe.min_rect().height()
+    };
+    let gap = sep_h + ui.spacing().item_spacing.y;
+    let section = egui::Rect::from_min_max(origin + Vec2::new(0.0, gap), free.max);
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("listing-host-menu")
+            .max_rect(section)
+            .layout(layout),
+    );
+    let action = extra(&mut child, info);
+    let used = child.min_rect();
+    if used.height() > 0.0 {
+        let mut sep = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(egui::Rect::from_min_size(origin, Vec2::new(width, sep_h)))
+                .layout(layout),
+        );
+        sep.separator();
+        ui.advance_cursor_after_rect(egui::Rect::from_min_max(
+            origin,
+            Pos2::new(used.right().max(origin.x + width), used.bottom()),
+        ));
+    }
+    action
+}
+
+/// Описание цели правого клика для хоста (адрес/токен/символ).
+fn context_info(state: &ListingState, target: ContextTarget) -> crate::state::ContextInfo {
+    let (line, token) = match target {
+        ContextTarget::Token { line, token } => (Some(line), Some(token)),
+        ContextTarget::Line(line) => (Some(line), None),
+        ContextTarget::Empty => (None, None),
+    };
+    let address = line
+        .and_then(|l| state.cache.get(l))
+        .and_then(|(l, ..)| l.address);
+    let tok = line
+        .zip(token)
+        .and_then(|(l, tr)| state.cache.get(l).and_then(|(ln, c, _, _)| c.token(ln, tr)));
+    crate::state::ContextInfo {
+        target,
+        line,
+        address,
+        token,
+        text: tok.map(|t| t.text.clone()),
+        symbol: tok.and_then(|t| t.symbol),
+        link: tok.and_then(|t| t.link),
+    }
 }
 
 fn line_items(
@@ -977,9 +1064,9 @@ fn line_items(
         }
     }
     ui.separator();
-    if cfg.copy_to_clipboard {
+    if cfg.copy_to_clipboard && cfg.menu_copy_formats().next().is_some() {
         ui.menu_button("Копировать как", |ui| {
-            for f in CopyFormat::ALL {
+            for f in cfg.menu_copy_formats() {
                 if ui.button(f.label()).clicked() {
                     copy_selection(ui, source, cfg, state, events, f);
                     ui.close();

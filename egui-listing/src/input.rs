@@ -161,7 +161,29 @@ pub(crate) fn open_xrefs(
     if toggle_close {
         return;
     }
-    fetch_xrefs(addr, source, state, events);
+    fetch_xrefs(addr, source, state, events, false);
+    events.xrefs_shown = Some(addr);
+}
+
+/// Исполнить `ListingState::open_xrefs`: панель открывается (не переключается)
+/// для `addr`; заголовок и секция «из строки» берутся по токенам строки, как у
+/// клавиши `X`, даже если строки нет в кэше окна.
+pub(crate) fn open_xrefs_requested(
+    addr: u64,
+    source: &dyn ListingSource,
+    cfg: &ListingConfig,
+    state: &mut ListingState,
+    events: &mut ListingEvents,
+) {
+    state.close_xrefs();
+    let probed = match source.find_by_address(addr) {
+        Some(line) if state.cache.get(line).is_none() => {
+            state.probe(source, line, cfg);
+            true
+        }
+        _ => false,
+    };
+    fetch_xrefs(addr, source, state, events, probed);
     events.xrefs_shown = Some(addr);
 }
 
@@ -172,7 +194,7 @@ pub(crate) fn refresh_xrefs(
     events: &mut ListingEvents,
 ) {
     if let Some(addr) = state.xref_popup.as_ref().map(|p| p.addr) {
-        fetch_xrefs(addr, source, state, events);
+        fetch_xrefs(addr, source, state, events, false);
     }
 }
 
@@ -181,6 +203,7 @@ fn fetch_xrefs(
     source: &dyn ListingSource,
     state: &mut ListingState,
     events: &mut ListingEvents,
+    probed: bool,
 ) {
     let version = source.version();
     let availability = source.xrefs_availability(addr);
@@ -195,9 +218,15 @@ fn fetch_xrefs(
         .xref_popup
         .as_ref()
         .map_or_else(String::new, |p| p.title.clone());
-    if let Some(line) = source.find_by_address(addr)
-        && let Some((l, c, _, _)) = state.cache.get(line)
-    {
+    // `probed`: строка адреса только что построена в probe-скретч (её нет в кэше).
+    let view = source.find_by_address(addr).and_then(|line| {
+        state
+            .cache
+            .get(line)
+            .map(|(l, c, _, _)| (l, c))
+            .or_else(|| probed.then_some((&state.probe_line, &state.probe_code)))
+    });
+    if let Some((l, c)) = view {
         title = l
             .label_token()
             .map_or_else(|| c.code_only().to_owned(), |t| t.text.to_string());
@@ -671,15 +700,7 @@ pub(crate) fn handle_keyboard(
     // Sticky header накрывает верхнюю строку окна — курсор под него не
     // прячем.
     let sticky = usize::from(g.sticky_h > 0.0);
-    let view = View {
-        page_rows: page,
-        sticky_rows: sticky,
-        max_scroll_row,
-        code_width_chars: g.code_width_chars,
-        origin: g.origin,
-        visual_offset: f64::from(scroll_y / g.row_h),
-        viewport_rows: f64::from(g.body.height() / g.row_h),
-    };
+    let view = View::of_frame(g, max_scroll_row, scroll_y);
 
     // ── Специфичные (с модификаторами) — первыми. ──────────────────────
     if cfg.copy_to_clipboard && pressed(ui, &km.copy_as) {
@@ -841,7 +862,10 @@ pub(crate) fn handle_keyboard(
     if pressed(ui, &km.mark) {
         open_mark_popup(ui, source, cfg, state, events);
     }
-    if pressed(ui, &km.find_next) {
+    // `Shift+F3` — раньше `F3`: consume_shortcut игнорирует лишний Shift.
+    if pressed(ui, &km.find_prev) {
+        events.find_prev_requested = true;
+    } else if pressed(ui, &km.find_next) {
         events.find_next_requested = true;
     }
     if pressed(ui, &km.goto_alt) {
@@ -916,6 +940,67 @@ pub(crate) struct View {
     pub viewport_rows: f64,
 }
 
+impl View {
+    /// Окно по геометрии кадра (общее для клавиатуры и `reveal_line`).
+    pub(crate) fn of_frame(g: &Geometry, max_scroll_row: f64, scroll_y: f32) -> Self {
+        Self {
+            page_rows: g.rows_fitting.max(1.0) as usize,
+            // Sticky header накрывает верхнюю строку окна — курсор под него
+            // не прячем.
+            sticky_rows: usize::from(g.sticky_h > 0.0),
+            max_scroll_row,
+            code_width_chars: g.code_width_chars,
+            origin: g.origin,
+            visual_offset: f64::from(scroll_y / g.row_h),
+            viewport_rows: f64::from(g.body.height() / g.row_h),
+        }
+    }
+}
+
+/// `ListingState::reveal_line`: прокрутить, только если строка вне окна.
+/// Рядом с окном — минимальный сдвиг, далеко — строка в верхней трети (как
+/// после перехода). Курсор, выделение и события не трогаются. Возвращает
+/// `true`, если прокрутка изменилась.
+pub(crate) fn reveal_line_in_view(
+    source: &dyn ListingSource,
+    state: &mut ListingState,
+    cfg: &ListingConfig,
+    line: usize,
+    view: View,
+) -> bool {
+    let before = state.scroll_row;
+    if view.viewport_rows < 1.0 {
+        scroll_into_view(source, state, cfg, line, view);
+        return state.scroll_row != before;
+    }
+    let distance = line as f64 - view.origin as f64
+        + f64::from(state.cache.extra_rows_before(line))
+        - f64::from(state.cache.extra_rows_before(view.origin))
+        - view.visual_offset;
+    let span = f64::from(state.line_span(source, cfg, view.code_width_chars, line));
+    let page = view.page_rows.max(1) as f64;
+    if distance >= view.sticky_rows as f64 && distance + span <= page {
+        return false;
+    }
+    if distance < -page || distance > 2.0 * page {
+        let n = source.line_count();
+        state.scroll_row = line as f64;
+        state.scroll_by_visual(
+            source,
+            cfg,
+            view.code_width_chars,
+            n,
+            -(page / 3.0).floor(),
+            n as f64,
+        );
+        state.scroll_row = state.scroll_row.clamp(0.0, view.max_scroll_row);
+    } else {
+        scroll_into_view(source, state, cfg, line, view);
+    }
+    state.navigation_viewport = None;
+    state.scroll_row != before
+}
+
 /// Переместить курсор клавиатурой: выделение (Shift — растянуть),
 /// прокрутка «догоняет» курсор минимально.
 ///
@@ -931,15 +1016,6 @@ pub(crate) fn move_cursor(
     view: View,
     events: &mut ListingEvents,
 ) {
-    let View {
-        page_rows,
-        sticky_rows,
-        max_scroll_row,
-        code_width_chars,
-        origin,
-        visual_offset,
-        viewport_rows,
-    } = view;
     state.navigation_viewport = None;
     if extend && cfg.selection == Selection::Multi {
         events.selection_changed |= state.selection.range_to(line);
@@ -952,6 +1028,27 @@ pub(crate) fn move_cursor(
     if state.set_cursor(line, addr) {
         events.cursor_moved = Some(line);
     }
+    scroll_into_view(source, state, cfg, line, view);
+}
+
+/// Минимально прокрутить так, чтобы строка `line` была видна целиком (под
+/// sticky header не прячется). Курсор и выделение не трогает.
+pub(crate) fn scroll_into_view(
+    source: &dyn ListingSource,
+    state: &mut ListingState,
+    cfg: &ListingConfig,
+    line: usize,
+    view: View,
+) {
+    let View {
+        page_rows,
+        sticky_rows,
+        max_scroll_row,
+        code_width_chars,
+        origin,
+        visual_offset,
+        viewport_rows,
+    } = view;
     if viewport_rows < 1.0 {
         let span = f64::from(state.line_span(source, cfg, code_width_chars, line));
         state.scroll_row =

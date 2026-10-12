@@ -86,11 +86,17 @@ pub struct ListingEvents {
     pub find_requested: bool,
     /// `F3`.
     pub find_next_requested: bool,
+    /// `Shift+F3`.
+    pub find_prev_requested: bool,
     /// Что-то скопировано в буфер обмена.
     pub copied: Option<CopyFormat>,
     /// Правый клик: строка + позиция. Контекстное меню виджет рисует сам;
     /// событие — для приложений, которым нужно своё.
     pub context: Option<(usize, Pos2)>,
+    /// Приложение выбрало свой пункт встроенного контекстного меню
+    /// (`listing_with_menu`): id, возвращённый замыканием, и описание места
+    /// клика.
+    pub context_action: Option<(u64, crate::state::ContextInfo)>,
     /// `X` / контекстное меню «xrefs» — адрес, для которого показан список.
     pub xrefs_shown: Option<u64>,
     /// Запросы managed xrefs: приложение сохраняет исходный token для ответа,

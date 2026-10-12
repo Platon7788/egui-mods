@@ -1,5 +1,37 @@
 # Изменения поведения при модернизации
 
+## Заявки VectRE (2026-10-12): новые поля и вариант `LineKind::Text`
+
+Источник-совместимы вызовы `listing(..)`, `Token::new`, `LineBuilder`,
+`ListingConfig::default()` и `KeyMap::default()`. Ломаются только полные
+литералы и исчерпывающие `match`:
+
+- `Token { .. }` без `..` — добавьте `font_family: None` (или используйте
+  `Token::new(..)`; своя гарнитура — `Token::with_font_family`).
+- `KeyMap { .. }` без `..KeyMap::default()` — добавьте `find_prev`
+  (по умолчанию `Shift+F3`; проверяется раньше `find_next`, поэтому
+  `Shift+F3` больше не даёт `find_next_requested`).
+- `ListingConfig { .. }` без `..Default::default()` — добавьте `copy_formats`
+  (`&CopyFormat::ALL`). **Поведение:** при `bytes_max == 0` меню «Копировать
+  как» больше не показывает `Bytes`, `CArray`, `IdaLine`; `Ctrl+C`
+  (`default_copy`) не затронут.
+- `match line.kind { .. }` без `_ =>` — добавьте `LineKind::Text`. Хосту,
+  который кладёт код C в `LineKind::Instruction` без мнемоники, достаточно
+  сменить вид на `Text`: паддинга под мнемонику не будет, теги/подсказки
+  `knowledge` и `line_tag` строку не увидят.
+- Реализации `ListingSource` менять не нужно: `lines_built(range)` имеет
+  дефолт `true` («всё построено»). Источнику с отложенными чанками стоит
+  вернуть `false` для диапазонов с заглушками — иначе
+  `selected_address_ranges` примет заглушки за строки без адреса.
+- Новый метод `ListingSource::line_size(index) -> Option<u64>` (дефолт `None`) —
+  несовместимостей нет; источник с длинными строками данных (`Line::bytes`
+  усечён) может вернуть размер строки в адресах, чтобы концы диапазонов
+  `selected_address_ranges`/`select_addresses` были точными.
+- Пункты хоста в контекстном меню — через `listing_with_menu`; поле в
+  `ListingConfig` не добавлялось (замыкание с заимствованием сделало бы конфиг
+  не-`'static`). Для `ContextTarget` (enum, как раньше) новый `ContextInfo`
+  даёт адрес/токен/символ.
+
 ## Слоты закладок: Alt / Ctrl+Alt (2026-10-12)
 
 **Меняется умолчание клавиш.** `KeyMap::bookmark_slot_goto` — `Alt` (раньше

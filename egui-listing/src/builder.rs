@@ -229,6 +229,18 @@ impl<'a> LineBuilder<'a> {
         self
     }
 
+    /// Задать гарнитуру последнему добавленному токену (операнду, а если
+    /// операндов ещё нет — мнемонике). Размер шрифта прежний, ширина глифов
+    /// своя (сдвигает последующие токены строки); см. [`Token::font_family`].
+    pub fn font_family_last(&mut self, family: egui::FontFamily) -> &mut Self {
+        if let Some(t) = self.line.operands.last_mut() {
+            t.font_family = Some(family);
+        } else if let Some(m) = self.line.mnemonic.as_mut() {
+            m.font_family = Some(family);
+        }
+        self
+    }
+
     /// Задать цвет последнему добавленному токену (операнду, а если
     /// операндов ещё нет — мнемонике). Переопределяет цвет класса.
     pub fn color_last(&mut self, color: egui::Color32) -> &mut Self {

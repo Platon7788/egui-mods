@@ -351,7 +351,8 @@ pub fn compose_code(line: &Line, cfg: &ListingConfig, out: &mut CodeText) {
     }
     if let Some(m) = &line.mnemonic {
         out.push_token(m, TokenRef::Mnemonic);
-        if !line.operands.is_empty() {
+        // `LineKind::Text`: без колонки мнемоники — токены идут подряд.
+        if !line.operands.is_empty() && line.kind != LineKind::Text {
             let pad = if out.chars < mnemonic_width {
                 mnemonic_width - out.chars
             } else {

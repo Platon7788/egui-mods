@@ -37,6 +37,23 @@ pub trait ListingSource {
     fn mark_address(&self, _index: usize) -> Option<Option<u64>> {
         None
     }
+    /// Построены ли строки `lines` настолько, что их адреса достоверны.
+    /// Источник с отложенной сборкой чанков возвращает `false`, пока в
+    /// диапазоне есть незавершённые чанки (их строки — заглушки без адреса).
+    /// Дефолт `true`: источник целиком построен. Используется
+    /// `ListingState::selected_address_ranges`; O(1) / O(чанков в диапазоне).
+    fn lines_built(&self, _lines: std::ops::Range<usize>) -> bool {
+        true
+    }
+    /// Размер строки в адресах (байты, которые она занимает), если источник
+    /// его знает. Нужен `ListingState::selected_address_ranges` и
+    /// `select_addresses` для конца диапазона: иначе он берётся по числу байт
+    /// строки (`Line::bytes`, может быть меньше реального размера) и режется
+    /// адресом следующей строки. `None` (дефолт) — размер неизвестен; `Some(0)`
+    /// считается как 1.
+    fn line_size(&self, _index: usize) -> Option<u64> {
+        None
+    }
     /// Общее число строк.
     fn line_count(&self) -> usize;
 
@@ -169,6 +186,12 @@ impl<S: ListingSource + ?Sized> ListingSource for &S {
     }
     fn mark_address(&self, index: usize) -> Option<Option<u64>> {
         (**self).mark_address(index)
+    }
+    fn lines_built(&self, lines: std::ops::Range<usize>) -> bool {
+        (**self).lines_built(lines)
+    }
+    fn line_size(&self, index: usize) -> Option<u64> {
+        (**self).line_size(index)
     }
     fn line_count(&self) -> usize {
         (**self).line_count()

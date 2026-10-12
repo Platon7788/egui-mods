@@ -222,6 +222,7 @@ distinguish replacements with identical metadata and content.
 | `selection` | `Multi` | `None` / `Single` / `Multi` |
 | `editable` | `true` | enable `;` and `N` |
 | `copy_to_clipboard` / `default_copy` | `true` / `Line` | `Ctrl+C` |
+| `copy_formats` | `CopyFormat::ALL` | items of the "Copy as…" menu; formats with bytes (`Bytes`, `CArray`, `IdaLine`) are hidden automatically when `bytes_max == 0` |
 | `auto_scroll_on_append` | `false` | follow the tail while streaming |
 | `block_striping` / `sticky_header` | `true` | visuals |
 | `font_zoom` | `true` | `Ctrl+wheel`, `Ctrl+0` |
@@ -282,7 +283,7 @@ logical text, so copies don't depend on the window width.
 | edit comment | `;`, `:` |
 | xrefs panel | `X` |
 | lock symbol highlight | `Shift+H` |
-| find / find next (events) | `Ctrl+F` / `F3` |
+| find / next / prev (events) | `Ctrl+F` / `F3` / `Shift+F3` |
 | select all | `Ctrl+A` |
 | copy / copy as… | `Ctrl+C` / `Ctrl+Shift+C` |
 | bookmark / list / slots | `Ctrl+B` / `Ctrl+K` / `Ctrl+Alt+1..9` set, `Alt+1..9` goto |
@@ -297,10 +298,52 @@ logical text, so copies don't depend on the window width.
 `cursor_moved`, `selection_changed`, `clicked`, `double_clicked`,
 `navigated(addr)`, `follow_failed(target)`, `comment_edited`,
 `symbol_renamed`, `bookmark_toggled`, `mark_changed`, `find_requested`,
-`find_next_requested`, `copied(format)`, `context(line, pos)`,
+`find_next_requested`, `find_prev_requested`, `copied(format)`, `context(line, pos)`, `context_action(id, ContextInfo)`,
 `xrefs_shown(addr)`, `hovered_token(line, TokenRef)` — resolve it with
 `state.visible_line(line)` to show your own tooltips (the demo shows
 string contents and xref counts this way).
+
+## Host-facing helpers (VectRE requests, 2026-10-12)
+
+- **Host items in the context menu** — `listing_with_menu(ui, id, source, cfg,
+  theme, keymap, state, &mut |ui, info: &ContextInfo| -> Option<u64>)`. The
+  closure draws its widgets after the built-in items (behind a separator) and
+  returns an action id when one was clicked; the id arrives as
+  `ListingEvents::context_action: Option<(u64, ContextInfo)>` and the menu
+  closes. `ContextInfo` = `target` (`ContextTarget`), `line`, `address`, and for
+  a click on a token `token`/`text`/`symbol`/`link`. A separate function (not a
+  `ListingConfig` field) keeps the config `Clone + 'static`; `listing(..)` is
+  unchanged. The closure runs only while the menu is open.
+- **Per-token font** — `Token::font_family: Option<FontFamily>`
+  (`Token::with_font_family`, `LineBuilder::font_family_last`). Only the
+  glyphs of that token use the family (same galley, one `LayoutJob` section)
+  at the same font size. A wider family shifts the later tokens and the
+  comment column of that row; columns stay put only for a same-width family.
+  A family not registered in egui's fonts is ignored (main family is used).
+- **`LineKind::Text`** — non-assembler text (C source and the like): tokens are
+  laid out back-to-back without the mnemonic column; inlay tags (`line_tag`,
+  `knowledge`), `knowledge` hints and the `knowledge` mnemonic color skip it.
+  Arrows come from `ListingSource::line_arrows` only.
+- **`ListingState::reveal_line(line)`** — scroll only if the line is outside
+  the viewport (minimal shift nearby, upper third when far); cursor, selection
+  and events are untouched.
+- **Selection by addresses** — `selected_address_ranges(&source) ->
+  Result<Vec<Range<u64>>, SelectionUnresolved>` (one range per contiguous
+  selected run; unaddressed rows use the nearest addressed ones; `Err` when
+  `ListingSource::lines_built(range)` says the run reaches unbuilt chunks, with
+  the other runs in `resolved`) and `select_addresses(ranges, scroll)` (ranges
+  whose rows do not exist yet are applied when the source version changes; a
+  user selection change cancels the wait, the widget's own selection remap on
+  a version bump does not; ranges with no addressed row are dropped once
+  the source is fully built; `has_pending_address_selection`,
+  `cancel_select_addresses`). Ranges are sorted and merged; addresses are
+  assumed to grow with line order inside a run (C pseudo-code may break this).
+  Optional `ListingSource::line_size(index) -> Option<u64>` (default `None`)
+  gives exact row sizes for range ends; unknown sizes use `Line::bytes`
+  capped by the next addressed row.
+- **`ListingState::open_xrefs(addr)`** — open the `X` panel for `addr` on the
+  next frame: the title and the "from this line" section come from the row's
+  tokens (even if the row is outside the cached window). Does not toggle.
 
 ## Source updates and wake-up
 

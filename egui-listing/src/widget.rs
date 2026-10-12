@@ -97,6 +97,9 @@ pub(crate) struct Geometry {
     /// Верхняя строка окна — начало отсчёта Y (см. докстринг типа).
     /// Выставляется, когда известна прокрутка кадра; до того — 0.
     pub origin: usize,
+    /// Гарнитуры, зарегистрированные в шрифтах egui на этот кадр: токен с
+    /// неизвестной `FontFamily::Name` рисуется основной (иначе паника epaint).
+    pub families: Vec<egui::FontFamily>,
 }
 
 impl Geometry {
@@ -235,6 +238,11 @@ fn effective_font_size(state: &ListingState, cfg: &ListingConfig) -> f32 {
     clamp_or(f, FONT_MIN, FONT_MAX, FONT_FALLBACK)
 }
 
+/// Замыкание хоста для пунктов во встроенном контекстном меню: рисует свои
+/// виджеты после встроенных (через разделитель) и возвращает id действия,
+/// когда пункт нажат. Вызывается каждый кадр, пока меню открыто.
+pub type ExtraMenu<'a> = dyn FnMut(&mut Ui, &crate::state::ContextInfo) -> Option<u64> + 'a;
+
 /// Отрисовать листинг и обработать ввод. Возвращает события за кадр.
 ///
 /// Не паникует: пустой источник, нулевая площадь, индексы за границей —
@@ -247,6 +255,40 @@ pub fn listing(
     theme: &ListingTheme,
     keymap: &KeyMap,
     state: &mut ListingState,
+) -> ListingEvents {
+    listing_impl(ui, id, source, cfg, theme, keymap, state, None)
+}
+
+/// [`listing`] с пунктами приложения во встроенном контекстном меню
+/// (`ListingConfig::context_menu`). `extra_menu` рисует свои пункты после
+/// встроенных; возвращённый id выставляется в
+/// [`ListingEvents::context_action`] вместе с [`crate::ContextInfo`], меню
+/// закрывается. Замыкание не хранится в конфиге, поэтому `ListingConfig`
+/// остаётся `Clone + 'static` без параметра времени жизни.
+#[allow(clippy::too_many_arguments)]
+pub fn listing_with_menu(
+    ui: &mut Ui,
+    id: Id,
+    source: &dyn ListingSource,
+    cfg: &ListingConfig,
+    theme: &ListingTheme,
+    keymap: &KeyMap,
+    state: &mut ListingState,
+    extra_menu: &mut ExtraMenu<'_>,
+) -> ListingEvents {
+    listing_impl(ui, id, source, cfg, theme, keymap, state, Some(extra_menu))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn listing_impl(
+    ui: &mut Ui,
+    id: Id,
+    source: &dyn ListingSource,
+    cfg: &ListingConfig,
+    theme: &ListingTheme,
+    keymap: &KeyMap,
+    state: &mut ListingState,
+    extra_menu: Option<&mut ExtraMenu<'_>>,
 ) -> ListingEvents {
     let mut events = ListingEvents::default();
     state.mark_palette = theme.mark_palette.map(|(_, color)| color);
@@ -318,6 +360,9 @@ pub fn listing(
         state.aux.glyphs.clear();
         state.metrics = None;
     }
+    // Ожидающий `select_addresses` в ногу с выделением: перенос и отбраковка
+    // ниже (наши, не пользовательские правки) его не отменяют.
+    let pending_in_sync = crate::addr_select::pending_in_sync(state);
     // ── (2) Смена версии источника: перенос курсора/прокрутки по адресам.
     let ver = source.version();
     if state.seen_version != Some(ver) {
@@ -351,6 +396,9 @@ pub fn listing(
     }
     if state.selection.retain_below(n) {
         events.selection_changed = true;
+    }
+    if pending_in_sync {
+        crate::addr_select::resync_pending(state);
     }
     if state.char_sel.is_some_and(|s| s.line >= n) {
         state.char_sel = None;
@@ -397,6 +445,9 @@ pub fn listing(
             }
         }
     }
+
+    // ── (3б) Выделение по адресам (`select_addresses`). ─────────────────
+    crate::addr_select::apply_pending(source, cfg, state, &mut events);
 
     // ── (4) Колесо: вертикаль — по строкам, Shift+wheel (egui отдаёт как
     //       `smooth_scroll_delta.x`) — горизонталь код-части. Работает и над
@@ -585,6 +636,12 @@ pub fn listing(
     };
     state.scroll_x = state.scroll_x.clamp(0.0, max_scroll_x);
     g.scroll_x = state.scroll_x;
+
+    // `ListingState::open_xrefs`: кэш кадра уже построен, строка адреса
+    // (после возможного goto в этом же кадре) доступна для заголовка.
+    if let Some(addr) = state.pending_open_xrefs.take() {
+        crate::input::open_xrefs_requested(addr, source, cfg, state, &mut events);
+    }
 
     // ── (7) Стрелки. ────────────────────────────────────────────────────
     state.arrows.clear();
@@ -831,6 +888,21 @@ pub fn listing(
         );
     }
 
+    // `reveal_line`: показать строку, только если она вне окна. Курсор и
+    // события не трогаем; после кадра нужен ещё один, чтобы показать сдвиг.
+    if let Some(line) = state.pending_reveal.take()
+        && line < n
+        && crate::input::reveal_line_in_view(
+            source,
+            state,
+            cfg,
+            line,
+            crate::input::View::of_frame(&g, max_scroll_row, scroll_y),
+        )
+    {
+        ui.ctx().request_repaint();
+    }
+
     // ── (12) Overlays: редактор, popups, контекстное меню. ──────────────
     crate::edit::show_editor(ui, id, &g, scroll_y, source, cfg, theme, state, &mut events);
     crate::popups::show_popups(ui, id, &g, source, cfg, theme, state, &mut events);
@@ -842,7 +914,17 @@ pub fn listing(
         show_tooltip(ui, id, source, cfg, theme, state, &events);
     }
     if cfg.context_menu {
-        crate::popups::context_menu(ui, &base_resp, &g, source, cfg, theme, state, &mut events);
+        crate::popups::context_menu(
+            ui,
+            &base_resp,
+            &g,
+            source,
+            cfg,
+            theme,
+            state,
+            &mut events,
+            extra_menu,
+        );
     }
     crate::bulk::show_progress(ui, id, &g, theme, state);
     // Намерение отменить уже показанную работу имеет приоритет перед
@@ -1070,6 +1152,7 @@ pub(crate) fn code_content_key(code: &CodeText, line: &Line) -> u64 {
             (t.class as u8).hash(&mut h);
             t.editable.hash(&mut h);
             t.color.map(|c| c.to_array()).hash(&mut h);
+            t.font_family.hash(&mut h);
         }
     }
     // 0 зарезервирован под «нет галлеи».
@@ -1236,6 +1319,7 @@ fn compute_geometry(
         sticky_h: 0.0,
         code_width_chars,
         origin: 0,
+        families: painter.ctx().fonts(|f| f.families()),
     }
 }
 
@@ -1657,6 +1741,9 @@ fn compute_stripes(state: &mut ListingState) {
 /// стоит там же, где текст однострочной строки. У прочих строк переводы
 /// строки не уважаются вовсе — однострочный слот не получит галлею на
 /// две строки, даже если источник обошёл санитизацию билдера.
+///
+/// `known_families` — гарнитуры, известные шрифтам egui (`None` — все):
+/// токен с другой `FontFamily` рисуется основной гарнитурой.
 pub(crate) fn code_layout_job(
     code: &CodeText,
     line: &Line,
@@ -1664,6 +1751,7 @@ pub(crate) fn code_layout_job(
     theme: &ListingTheme,
     cfg: &ListingConfig,
     row_h: f32,
+    known_families: Option<&[egui::FontFamily]>,
 ) -> LayoutJob {
     let mut job = LayoutJob::default();
     let wrapped = code.is_wrapped();
@@ -1684,6 +1772,12 @@ pub(crate) fn code_layout_job(
         fmt.color = crate::color::token_color(line, span.token, theme, cfg);
         if let Some(u) = crate::color::token_underline(line, span.token, theme) {
             fmt.underline = u;
+        }
+        // Незарегистрированная гарнитура паникует в epaint — тогда основная.
+        if let Some(family) = crate::color::token_family(line, span.token)
+            && known_families.is_none_or(|k| k.contains(family))
+        {
+            fmt.font_id = FontId::new(font.size, family.clone());
         }
         job.append(&code.text[span.byte_start..span.byte_end], 0.0, fmt);
         pos = span.byte_end;
@@ -1783,7 +1877,15 @@ fn build_galleys(
         // промахе ключа: в статичном кадре здесь нет ни одного lookup-а.
         if want[0] != have[0] {
             cache.galleys[k] = (want[0] != 0).then(|| {
-                painter.layout_job(code_layout_job(code, line, &g.font, theme, cfg, g.row_h))
+                painter.layout_job(code_layout_job(
+                    code,
+                    line,
+                    &g.font,
+                    theme,
+                    cfg,
+                    g.row_h,
+                    Some(&g.families),
+                ))
             });
         }
         if want[2] != have[2] {
@@ -1874,9 +1976,17 @@ fn compute_tags(source: &dyn ListingSource, cfg: &ListingConfig, state: &mut Lis
                 next: lines.get(k + 1),
                 token: None,
             };
-            let from_source = source.line_tag(&ctx);
+            // `LineKind::Text` — не ассемблер: ни источник, ни knowledge тегов не дают.
+            let from_source = (lines[k].kind != LineKind::Text)
+                .then(|| source.line_tag(&ctx))
+                .flatten();
             #[cfg(feature = "knowledge")]
-            let tag = from_source.or_else(|| cfg.knowledge.as_ref().and_then(|kn| kn.tag(&ctx)));
+            let tag = from_source.or_else(|| {
+                cfg.knowledge
+                    .as_ref()
+                    .filter(|_| lines[k].kind != LineKind::Text)
+                    .and_then(|kn| kn.tag(&ctx))
+            });
             #[cfg(not(feature = "knowledge"))]
             let tag = {
                 let _ = cfg;
@@ -1978,6 +2088,7 @@ fn prepare_sticky(
                 theme,
                 cfg,
                 g.row_h,
+                Some(&g.families),
             ))
         });
     }
@@ -2578,7 +2689,7 @@ fn show_tooltip(
         };
         source.hint(&ctx, hint);
         #[cfg(feature = "knowledge")]
-        if let Some(kn) = &cfg.knowledge {
+        if let Some(kn) = cfg.knowledge.as_ref().filter(|_| l.kind != LineKind::Text) {
             kn.hint(&ctx, hint);
         }
         // Значок предупреждения — один раз при сборке, а не `format!` в
@@ -2985,6 +3096,7 @@ mod tests {
             sticky_h: 0.0,
             code_width_chars: 60,
             origin: 0,
+            families: vec![egui::FontFamily::Monospace],
         }
     }
 
@@ -3047,7 +3159,7 @@ mod tests {
             }
             let mut code = CodeText::default();
             crate::compose::compose_code(&line, &cfg, &mut code);
-            code_layout_job(&code, &line, &font, &theme, &cfg, 19.0)
+            code_layout_job(&code, &line, &font, &theme, &cfg, 19.0, None)
                 .sections
                 .iter()
                 .map(|s| s.format.color)

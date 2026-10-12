@@ -106,6 +106,26 @@ pub enum ContextTarget {
     Empty,
 }
 
+/// Описание места правого клика для пунктов хоста во встроенном контекстном
+/// меню (`listing_with_menu`) и для `ListingEvents::context_action`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContextInfo {
+    /// Что было под указателем.
+    pub target: ContextTarget,
+    /// Строка источника (`None` — клик по пустой области).
+    pub line: Option<usize>,
+    /// Адрес строки, если он есть.
+    pub address: Option<u64>,
+    /// Токен под указателем (если клик пришёлся на токен).
+    pub token: Option<TokenRef>,
+    /// Текст токена под указателем.
+    pub text: Option<SmolStr>,
+    /// Символ, который представляет токен.
+    pub symbol: Option<SymbolId>,
+    /// Ссылка токена.
+    pub link: Option<crate::types::LinkTarget>,
+}
+
 /// Popup `Ctrl+G`.
 #[derive(Clone, Debug, Default)]
 pub struct GotoPopup {
@@ -817,6 +837,12 @@ pub struct ListingState {
 
     pub(crate) pending: Option<PendingGoto>,
     pub(crate) pending_push_history: bool,
+    /// `reveal_line`: показать строку без смены курсора (исполняется в конце кадра).
+    pub(crate) pending_reveal: Option<usize>,
+    /// `select_addresses`: ждёт строк источника.
+    pub(crate) pending_select: Option<crate::addr_select::PendingSelect>,
+    /// `open_xrefs`: исполняется после построения кэша кадра.
+    pub(crate) pending_open_xrefs: Option<u64>,
     pub(crate) seen_version: Option<u64>,
     pub(crate) at_bottom: bool,
     pub(crate) last_line_count: usize,
@@ -947,6 +973,9 @@ impl ListingState {
             copy_as_menu: false,
             pending: None,
             pending_push_history: false,
+            pending_reveal: None,
+            pending_select: None,
+            pending_open_xrefs: None,
             seen_version: None,
             at_bottom: false,
             last_line_count: 0,
@@ -1085,6 +1114,25 @@ impl ListingState {
     pub fn goto_address(&mut self, addr: u64) {
         self.pending = Some(PendingGoto::Address(addr));
         self.pending_push_history = true;
+    }
+
+    /// Показать строку `line` на следующем кадре, **только если она вне
+    /// окна**: курсор, выделение и история не меняются, события
+    /// `navigated`/`cursor_moved` не поднимаются (в отличие от
+    /// [`Self::scroll_to_line`]). Рядом с окном — минимальная прокрутка, далеко
+    /// — строка в верхней трети. Индекс за концом источника игнорируется.
+    pub fn reveal_line(&mut self, line: usize) {
+        self.pending_reveal = Some(line);
+    }
+
+    /// Открыть панель xref-ов для `addr` на следующем кадре — как клавиша `X`
+    /// на этой строке, но без переключения: уже открытая панель пересоздаётся.
+    /// Заголовок и секция «из строки» берутся по токенам строки адреса (даже
+    /// если строки нет в окне кэша), события — `xrefs_shown` и, для
+    /// управляемого источника, `xrefs_requested`. Для своего заголовка и
+    /// собственной сборки панели есть [`Self::begin_xrefs_request`].
+    pub fn open_xrefs(&mut self, addr: u64) {
+        self.pending_open_xrefs = Some(addr);
     }
 
     /// Открыть popup `Ctrl+G`.
