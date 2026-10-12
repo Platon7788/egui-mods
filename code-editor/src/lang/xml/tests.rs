@@ -1,278 +1,216 @@
-//! Языковая модель, перенесённая из Dear-imgui-custom-mod (MIT).
-//! Происхождение и границы переноса: docs/IMPLEMENTATION.md.
-use crate::lang::testutil::tokenize_line;
+use crate::lang::state::RawElement;
+use crate::lang::testutil::{lex, lex_doc, lex_from, of_kind};
 use crate::lang::{Language, State};
-use crate::token::TokenKind;
+use crate::token::TokenKind::{
+    self, Attribute, Comment, Keyword, MacroCall, Operator, Punctuation, String, TypeName,
+};
 
-fn tok(line: &str) -> Vec<(TokenKind, String)> {
-    let (tokens, _) = tokenize_line(line, &Language::Xml, State::Code);
-    tokens
-        .iter()
-        .map(|t| (t.kind, line[t.start..t.start + t.len].to_string()))
-        .collect()
+fn xml(line: &str) -> Vec<(TokenKind, &str)> {
+    lex(&Language::Xml, line)
+}
+
+fn state_after(line: &str, state: State) -> State {
+    lex_from(&Language::Xml, line, state).1
 }
 
 #[test]
 fn tag_with_attributes() {
-    let toks = tok(r#"<div class="main">"#);
-    assert!(
-        toks.iter()
-            .any(|t| t.0 == TokenKind::Keyword && t.1 == "div")
-    );
-    assert!(
-        toks.iter()
-            .any(|t| t.0 == TokenKind::TypeName && t.1 == "class")
-    );
-    assert!(
-        toks.iter()
-            .any(|t| t.0 == TokenKind::String && t.1 == r#""main""#)
-    );
+    let toks = xml(r#"<div class="main">"#);
+    assert_eq!(of_kind(&toks, Keyword), ["div"]);
+    assert_eq!(of_kind(&toks, TypeName), ["class"]);
+    assert_eq!(of_kind(&toks, String), [r#""main""#]);
+    assert_eq!(of_kind(&toks, Operator), ["="]);
+    assert_eq!(of_kind(&toks, Punctuation), ["<", ">"]);
 }
 
 #[test]
-fn self_closing() {
-    let toks = tok("<br/>");
-    assert!(
-        toks.iter()
-            .any(|t| t.0 == TokenKind::Keyword && t.1 == "br")
-    );
-    assert!(
-        toks.iter()
-            .any(|t| t.0 == TokenKind::Punctuation && t.1 == "/>")
-    );
+fn self_closing_and_closing_tags() {
+    let toks = xml("<br/>");
+    assert_eq!(of_kind(&toks, Keyword), ["br"]);
+    assert_eq!(of_kind(&toks, Punctuation), ["<", "/>"]);
+    let toks = xml("</div>");
+    assert_eq!(of_kind(&toks, Punctuation), ["</", ">"]);
+    assert_eq!(of_kind(&toks, Keyword), ["div"]);
 }
 
 #[test]
-fn closing_tag() {
-    let toks = tok("</div>");
-    assert!(
-        toks.iter()
-            .any(|t| t.0 == TokenKind::Punctuation && t.1 == "</")
-    );
-    assert!(
-        toks.iter()
-            .any(|t| t.0 == TokenKind::Keyword && t.1 == "div")
-    );
-}
-
-#[test]
-fn comment_multiline() {
-    let (_, still_in) = tokenize_line("<!-- start", &Language::Xml, State::Code);
-    assert_eq!(still_in, State::BlockComment(1));
-    let (toks, done) = tokenize_line("end --> text", &Language::Xml, State::BlockComment(1));
+fn comments() {
+    assert_eq!(xml("<!-- full comment -->"), [(Comment, "<!-- full comment -->")]);
+    assert_eq!(state_after("<!-- start", State::Code), State::BlockComment(1));
+    let (toks, done) = lex_from(&Language::Xml, "end --> text", State::BlockComment(1));
     assert_eq!(done, State::Code);
-    assert_eq!(toks[0].kind, TokenKind::Comment);
+    assert_eq!(toks[0], (Comment, "end -->"));
 }
 
 #[test]
-fn comment_single_line() {
-    let (toks, bc) = tokenize_line("<!-- full comment -->", &Language::Xml, State::Code);
-    assert_eq!(bc, State::Code);
-    assert_eq!(toks[0].kind, TokenKind::Comment);
-}
-
-#[test]
-fn entity() {
-    let toks = tok("&amp;");
-    assert_eq!(toks[0].0, TokenKind::MacroCall);
-    assert_eq!(toks[0].1, "&amp;");
-}
-
-#[test]
-fn processing_instruction() {
-    let toks = tok(r#"<?xml version="1.0"?>"#);
-    assert_eq!(toks[0].0, TokenKind::Attribute);
+fn entities_and_mixed_content() {
+    assert_eq!(xml("&amp;"), [(MacroCall, "&amp;")]);
+    let toks = xml("Hello &amp; <b>world</b>");
+    assert_eq!(of_kind(&toks, MacroCall), ["&amp;"]);
+    assert_eq!(of_kind(&toks, Keyword), ["b", "b"]);
+    assert!(of_kind(&toks, TokenKind::Identifier).is_empty());
 }
 
 #[test]
 fn cdata() {
-    let toks = tok("<![CDATA[some data]]>");
-    assert_eq!(toks[0].0, TokenKind::String);
+    assert_eq!(xml("<![CDATA[some data]]>"), [(String, "<![CDATA[some data]]>")]);
+    assert!(xml("你好<![CDATA[x]]>").contains(&(String, "<![CDATA[x]]>")));
+    let _ = xml("<![CDA");
+    let _ = xml("<![CDATA");
+    assert_eq!(state_after("<![CDATA[open", State::Code), State::XmlCdata);
 }
 
 #[test]
-fn cdata_after_multibyte_no_panic() {
-    let toks = tok("你好<![CDATA[x]]>");
-    assert!(
-        toks.iter()
-            .any(|t| t.0 == TokenKind::String && t.1.starts_with("<![CDATA["))
+fn processing_instruction_single_line() {
+    assert_eq!(xml(r#"<?xml version="1.0"?>"#)[0].0, Attribute);
+    assert_eq!(state_after(r#"<?xml version="1.0"?>"#, State::Code), State::Code);
+}
+
+#[test]
+fn processing_instruction_carries_across_lines() {
+    // Раньше результат scan_until игнорировался: вторая строка PI теряла цвет.
+    let lines = lex_doc(&Language::Xml, "<?xml-stylesheet\n  href=\"a.css\"\n?><root/>");
+    assert_eq!(lines[0], [(Attribute, "<?xml-stylesheet")]);
+    assert_eq!(lines[1], [(Attribute, "  href=\"a.css\"")][..]);
+    assert_eq!(lines[2][0], (Attribute, "?>"));
+    assert_eq!(of_kind(&lines[2], Keyword), ["root"]);
+    assert_eq!(state_after("<?php", State::Code), State::XmlPi);
+}
+
+#[test]
+fn doctype_with_internal_subset_carries_across_lines() {
+    let doc = "<!DOCTYPE note [\n  <!ENTITY a \"b\">\n  <!ELEMENT c (d)>\n]>\n<note/>";
+    let lines = lex_doc(&Language::Xml, doc);
+    assert_eq!(lines[0], [(Attribute, "<!DOCTYPE note [")]);
+    assert_eq!(lines[1], [(Attribute, "  <!ENTITY a \"b\">")][..]);
+    assert_eq!(lines[2], [(Attribute, "  <!ELEMENT c (d)>")][..]);
+    assert_eq!(lines[3], [(Attribute, "]>")]);
+    assert_eq!(of_kind(&lines[4], Keyword), ["note"]);
+    assert_eq!(state_after("<!DOCTYPE note [", State::Code), State::XmlDoctype { depth: 1 });
+    assert_eq!(state_after("<!DOCTYPE html>", State::Code), State::Code);
+}
+
+#[test]
+fn truncated_markup_does_not_panic() {
+    for line in ["<div class=\"unclosed", "<!-- unclosed comment", "<", "</", "<!", "<?", "&"] {
+        let _ = xml(line);
+    }
+}
+
+#[test]
+fn script_and_style_open_raw_text() {
+    let (toks, state) = lex_from(&Language::Xml, "<script>", State::Code);
+    assert_eq!(state, State::XmlRaw { style: false });
+    assert_eq!(of_kind(&toks, Keyword), ["script"]);
+    assert_eq!(state_after("<style>", State::Code), State::XmlRaw { style: true });
+    assert_eq!(
+        state_after(r#"<script type="text/javascript">"#, State::Code),
+        State::XmlRaw { style: false }
     );
+    assert_eq!(state_after("<script/>", State::Code), State::Code);
 }
 
 #[test]
-fn truncated_cdata_marker_no_panic() {
-    let _ = tok("<![CDA");
-    let _ = tok("<![CDATA");
+fn raw_body_is_one_string_until_the_matching_close() {
+    let entry = State::XmlRaw { style: false };
+    let (toks, state) = lex_from(&Language::Xml, "  if (a < b) return;", entry);
+    assert_eq!(state, entry);
+    assert_eq!(toks, [(String, "  if (a < b) return;")]);
+    let (toks, state) = lex_from(&Language::Xml, "var x = 1;</script>", entry);
+    assert_eq!(state, State::Code);
+    assert_eq!(toks[0], (String, "var x = 1;"));
+    assert_eq!(of_kind(&toks, Punctuation), ["</", ">"]);
+    assert_eq!(of_kind(&toks, Keyword), ["script"]);
+    assert_eq!(state_after("body { color: red; }</STYLE>", State::XmlRaw { style: true }), State::Code);
+    let style = State::XmlRaw { style: true };
+    assert_eq!(state_after("a < b </script> c", style), style);
+    let (toks, state) = lex_from(&Language::Xml, "<script>a<b;</script>", State::Code);
+    assert_eq!(state, State::Code);
+    assert!(toks.contains(&(String, "a<b;")));
 }
 
 #[test]
-fn unterminated_tag_no_panic() {
-    let _ = tok("<div class=\"unclosed");
-    let _ = tok("<!-- unclosed comment");
+fn unquoted_attribute_values_are_strings() {
+    let toks = xml("<input type=text>");
+    assert_eq!(of_kind(&toks, TypeName), ["type"]);
+    assert_eq!(of_kind(&toks, String), ["text"]);
+    assert_eq!(of_kind(&xml("<input type = text >"), String), ["text"]);
+    let toks = xml("<input type=text/>");
+    assert_eq!(of_kind(&toks, String), ["text"]);
+    assert_eq!(of_kind(&toks, Punctuation), ["<", "/>"]);
 }
 
 #[test]
-fn mixed_content() {
-    let toks = tok("Hello &amp; <b>world</b>");
-    assert!(
-        toks.iter()
-            .any(|t| t.0 == TokenKind::Identifier && t.1 == "Hello ")
+fn entities_inside_quoted_values() {
+    let toks = xml(r#"<a href="a&amp;b">"#);
+    assert_eq!(of_kind(&toks, MacroCall), ["&amp;"]);
+    assert_eq!(of_kind(&xml(r#"<a href="ab">"#), String), [r#""ab""#]);
+}
+
+#[test]
+fn multiline_tag_and_quoted_value_keep_attribute_colours() {
+    let (_, state) = lex_from(&Language::Xml, "<node", State::Code);
+    assert_eq!(
+        state,
+        State::XmlTag {
+            quote: 0,
+            value: false,
+            raw: RawElement::None
+        }
     );
-    assert!(
-        toks.iter()
-            .any(|t| t.0 == TokenKind::MacroCall && t.1 == "&amp;")
-    );
-    assert!(toks.iter().any(|t| t.0 == TokenKind::Keyword && t.1 == "b"));
-}
-
-fn tok_state(line: &str, state: State) -> (Vec<(TokenKind, String)>, State) {
-    let (tokens, end) = tokenize_line(line, &Language::Xml, state);
-    let pairs = tokens
-        .iter()
-        .map(|t| (t.kind, line[t.start..t.start + t.len].to_string()))
-        .collect();
-    (pairs, end)
+    let (toks, state) = lex_from(&Language::Xml, " key=\"é >", state);
+    assert_eq!(of_kind(&toks, TypeName), ["key"]);
+    assert!(matches!(state, State::XmlTag { quote: b'"', .. }));
+    let (toks, state) = lex_from(&Language::Xml, "&amp; end\">text <child/>", state);
+    assert_eq!(state, State::Code);
+    assert_eq!(toks[0].0, MacroCall);
+    assert_eq!(of_kind(&toks, Keyword), ["child"]);
 }
 
 #[test]
-fn script_open_enters_raw_text() {
-    let (toks, state) = tok_state("<script>", State::Code);
-    assert_eq!(state, State::HtmlRaw { is_style: false });
-    assert!(
-        toks.iter()
-            .any(|t| t.0 == TokenKind::Keyword && t.1 == "script")
-    );
-}
-
-#[test]
-fn style_open_enters_raw_text() {
-    let (_toks, state) = tok_state("<style>", State::Code);
-    assert_eq!(state, State::HtmlRaw { is_style: true });
-}
-
-#[test]
-fn script_with_attrs_enters_raw_text() {
-    let (_toks, state) = tok_state(r#"<script type="text/javascript">"#, State::Code);
-    assert_eq!(state, State::HtmlRaw { is_style: false });
-}
-
-#[test]
-fn self_closed_script_stays_code() {
-    let (_toks, state) = tok_state("<script/>", State::Code);
+fn html_multiline_script_tag_enters_raw_body_only_after_the_closing_angle() {
+    let (_, state) = lex_from(&Language::Xml, "<script", State::Code);
+    assert!(matches!(state, State::XmlTag { raw: RawElement::Script, .. }));
+    let (_, state) = lex_from(&Language::Xml, "type=", state);
+    assert!(matches!(state, State::XmlTag { value: true, .. }));
+    let (_, state) = lex_from(&Language::Xml, "\"text/javascript\">", state);
+    assert_eq!(state, State::XmlRaw { style: false });
+    let (toks, state) = lex_from(&Language::Xml, "if (a < b) {}", state);
+    assert_eq!(toks[0].0, String);
+    let (_, state) = lex_from(&Language::Xml, "</script>", state);
     assert_eq!(state, State::Code);
 }
 
 #[test]
-fn raw_body_lt_stays_string() {
-    let entry = State::HtmlRaw { is_style: false };
-    let (toks, state) = tok_state("  if (a < b) return;", entry);
-    assert_eq!(state, entry, "no close tag → still raw");
-    assert!(
-        toks.iter().all(|t| t.0 == TokenKind::String),
-        "raw body must be all String, got {toks:?}"
-    );
-
+fn raw_close_requires_the_exact_tag_name() {
+    let state = State::XmlRaw { style: false };
+    let (toks, next) = lex_from(&Language::Xml, "text </script-other> more", state);
+    assert_eq!(next, state);
     assert_eq!(toks.len(), 1);
-    assert_eq!(toks[0].1, "  if (a < b) return;");
+    let (_, state) = lex_from(&Language::Xml, "</script", state);
+    assert!(matches!(state, State::XmlTag { .. }));
+    assert_eq!(state_after(">", state), State::Code);
 }
 
 #[test]
-fn raw_body_close_returns_code() {
-    let entry = State::HtmlRaw { is_style: false };
-    let (toks, state) = tok_state("var x = 1;</script>", entry);
-    assert_eq!(state, State::Code);
-
-    assert!(
-        toks.iter()
-            .any(|t| t.0 == TokenKind::String && t.1 == "var x = 1;")
-    );
-
-    assert!(
-        toks.iter()
-            .any(|t| t.0 == TokenKind::Punctuation && t.1 == "</")
-    );
-    assert!(
-        toks.iter()
-            .any(|t| t.0 == TokenKind::Keyword && t.1 == "script")
-    );
+fn cdata_preserves_multiline_text_and_resumes_markup() {
+    let lines = lex_doc(&Language::Xml, "<root><![CDATA[\n\n<a>&amp;é</a>\npartial ]] delimiter\nend ]]><b key=\"value\"/>");
+    for line in &lines[1..4] {
+        assert!(line.iter().all(|t| t.0 == String));
+    }
+    assert_eq!(lines[4][0], (String, "end ]]>"));
+    assert_eq!(of_kind(&lines[4], Keyword), ["b"]);
 }
 
 #[test]
-fn raw_style_close_case_insensitive() {
-    let entry = State::HtmlRaw { is_style: true };
-    let (_toks, state) = tok_state("body { color: red; }</STYLE>", entry);
-    assert_eq!(state, State::Code);
-}
-
-#[test]
-fn raw_style_ignores_script_close() {
-    let entry = State::HtmlRaw { is_style: true };
-    let (_toks, state) = tok_state("a < b </script> c", entry);
-    assert_eq!(state, entry, "mismatched close tag keeps style raw");
-}
-
-#[test]
-fn script_open_and_close_same_line() {
-    let (toks, state) = tok_state("<script>a<b;</script>", State::Code);
-    assert_eq!(state, State::Code);
-    assert!(
-        toks.iter()
-            .any(|t| t.0 == TokenKind::String && t.1 == "a<b;"),
-        "raw body between tags is String, got {toks:?}"
-    );
-}
-
-#[test]
-fn unquoted_attr_value_is_string() {
-    let toks = tok("<input type=text>");
-    assert!(
-        toks.iter()
-            .any(|t| t.0 == TokenKind::TypeName && t.1 == "type"),
-        "attribute name should be TypeName"
-    );
-    assert!(
-        toks.iter()
-            .any(|t| t.0 == TokenKind::String && t.1 == "text"),
-        "unquoted value should be String, got {toks:?}"
-    );
-}
-
-#[test]
-fn unquoted_attr_value_with_spaces_around_eq() {
-    let toks = tok("<input type = text >");
-    assert!(
-        toks.iter()
-            .any(|t| t.0 == TokenKind::String && t.1 == "text")
-    );
-}
-
-#[test]
-fn unquoted_attr_then_self_close() {
-    let toks = tok("<input type=text/>");
-    assert!(
-        toks.iter()
-            .any(|t| t.0 == TokenKind::String && t.1 == "text")
-    );
-    assert!(
-        toks.iter()
-            .any(|t| t.0 == TokenKind::Punctuation && t.1 == "/>")
-    );
-}
-
-#[test]
-fn entity_in_quoted_attr_value() {
-    let toks = tok(r#"<a href="a&amp;b">"#);
-
-    assert!(
-        toks.iter()
-            .any(|t| t.0 == TokenKind::MacroCall && t.1 == "&amp;"),
-        "entity inside attr value should be MacroCall, got {toks:?}"
-    );
-
-    let plain = tok(r#"<a href="ab">"#);
-    assert!(
-        plain
-            .iter()
-            .any(|t| t.0 == TokenKind::String && t.1 == r#""ab""#)
-    );
+fn invalid_public_quote_states_are_ignored() {
+    for quote in [0xC3, b'`', 1] {
+        let state = State::XmlTag {
+            quote,
+            value: false,
+            raw: RawElement::None,
+        };
+        let (toks, _) = lex_from(&Language::Xml, "é attr=1 >", state);
+        assert!(!toks.is_empty());
+    }
 }

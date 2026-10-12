@@ -1,59 +1,76 @@
-//! Языковая модель, перенесённая из Dear-imgui-custom-mod (MIT).
-//! Происхождение и границы переноса: docs/IMPLEMENTATION.md.
-use super::{is_ident_continue, is_ident_start, scan_until};
-use crate::lang::State;
+//! XML и HTML: теги и атрибуты, комментарии, CDATA, processing instructions,
+//! DOCTYPE, сущности и «сырые» тела `<script>` / `<style>`. Незавершённая на
+//! строке конструкция переносится состоянием.
+
+use super::scan::{char_len_at, find_end, is_ident_continue, is_ident_start, push};
+use super::state::RawElement;
+use super::State;
 use crate::token::{Token, TokenKind};
 
 #[cfg(test)]
 mod tests;
 
+/// Лексер XML/HTML.
 pub struct XmlLang;
 
 builtin_syntax!(XmlLang, "XML", indent = ['>'], tokenize);
 
-
-#[inline]
-fn emit(tokens: &mut Vec<Token>, kind: TokenKind, start: usize, len: usize) {
-    if kind == TokenKind::String
-        && let Some(previous) = tokens.last_mut()
-        && previous.kind == kind
-        && previous.start + previous.len == start
-    {
-        previous.len += len;
-        return;
-    }
-    tokens.push(Token { kind, start, len });
+/// Что сейчас разбирается.
+enum Mode {
+    Content,
+    Comment,
+    Cdata,
+    Pi,
+    Doctype(usize),
+    Tag(TagState),
+    Raw { style: bool },
 }
 
-// Scanner тела tag общий для первой строки и continuation. XML entities
-// внутри multiline attribute остаются выделенными, включая UTF-8 рядом с ними.
-fn scan_tag_body(
-    i: &mut usize,
-    line: &str,
-    tokens: &mut Vec<Token>,
-    mut quote: u8,
-    mut value: bool,
-) -> (bool, bool, u8, bool) {
+#[derive(Clone, Copy)]
+struct TagState {
+    quote: u8,
+    value: bool,
+    raw: RawElement,
+}
+
+/// Добавляет строковый фрагмент, сливая его с соседним предыдущим.
+fn push_string(out: &mut Vec<Token>, start: usize, end: usize) {
+    if end <= start {
+        return;
+    }
+    if let Some(last) = out.last_mut()
+        && last.kind == TokenKind::String
+        && last.start + last.len == start
+    {
+        last.len += end - start;
+    } else {
+        push(out, TokenKind::String, start, end);
+    }
+}
+
+fn is_space(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\r' | b'\n')
+}
+
+/// Тело открытого тега начиная с `*i`. `true` — тег закончился (`>` или `/>`).
+fn scan_tag_body(line: &str, i: &mut usize, out: &mut Vec<Token>, tag: &mut TagState) -> Option<bool> {
     let bytes = line.as_bytes();
     let len = bytes.len();
     while *i < len {
-        if quote != 0 {
+        if tag.quote != 0 {
             let mut segment = *i;
-            while *i < len && bytes[*i] != quote {
+            while *i < len && bytes[*i] != tag.quote {
                 if bytes[*i] == b'&' {
-                    if *i > segment {
-                        emit(tokens, TokenKind::String, segment, *i - segment);
-                    }
+                    push_string(out, segment, *i);
                     let entity = *i;
                     *i += 1;
-                    while *i < len && !matches!(bytes[*i], b';' | b'&' | b'<') && bytes[*i] != quote
-                    {
+                    while *i < len && !matches!(bytes[*i], b';' | b'&' | b'<') && bytes[*i] != tag.quote {
                         *i += 1;
                     }
                     if bytes.get(*i) == Some(&b';') {
                         *i += 1;
                     }
-                    emit(tokens, TokenKind::MacroCall, entity, *i - entity);
+                    push(out, TokenKind::MacroCall, entity, *i);
                     segment = *i;
                 } else {
                     *i += 1;
@@ -61,87 +78,63 @@ fn scan_tag_body(
             }
             if *i < len {
                 *i += 1;
-                quote = 0;
-                value = false;
+                tag.quote = 0;
+                tag.value = false;
             }
-            if *i > segment {
-                emit(tokens, TokenKind::String, segment, *i - segment);
-            }
+            push_string(out, segment, *i);
             continue;
         }
-        if matches!(bytes[*i], b' ' | b'\t' | b'\r' | b'\n') {
-            let start = *i;
-            while *i < len && matches!(bytes[*i], b' ' | b'\t' | b'\r' | b'\n') {
-                *i += 1;
-            }
-            emit(tokens, TokenKind::Whitespace, start, *i - start);
-            continue;
-        }
-        if bytes[*i..].starts_with(b"/>") {
-            emit(tokens, TokenKind::Punctuation, *i, 2);
+        let b = bytes[*i];
+        if is_space(b) {
+            *i += 1;
+        } else if bytes[*i..].starts_with(b"/>") {
+            push(out, TokenKind::Punctuation, *i, *i + 2);
             *i += 2;
-            return (true, true, 0, false);
-        }
-        if bytes[*i] == b'>' {
-            emit(tokens, TokenKind::Punctuation, *i, 1);
+            return Some(true);
+        } else if b == b'>' {
+            push(out, TokenKind::Punctuation, *i, *i + 1);
             *i += 1;
-            return (true, false, 0, false);
-        }
-        if bytes[*i] == b'=' {
-            emit(tokens, TokenKind::Operator, *i, 1);
+            return Some(false);
+        } else if b == b'=' {
+            push(out, TokenKind::Operator, *i, *i + 1);
             *i += 1;
-            value = true;
-            continue;
-        }
-        if matches!(bytes[*i], b'"' | b'\'') {
-            let start = *i;
-            quote = bytes[*i];
-            *i += 1;
+            tag.value = true;
+        } else if matches!(b, b'"' | b'\'') {
             // Открывающая кавычка окрашивается вместе с первой частью строки.
-            emit(tokens, TokenKind::String, start, 1);
-            continue;
-        }
-        if value {
+            push_string(out, *i, *i + 1);
+            tag.quote = b;
+            *i += 1;
+        } else if tag.value {
             let start = *i;
-            while *i < len
-                && !matches!(bytes[*i], b' ' | b'\t' | b'\r' | b'\n' | b'>')
-                && !bytes[*i..].starts_with(b"/>")
-            {
+            while *i < len && !is_space(bytes[*i]) && bytes[*i] != b'>' && !bytes[*i..].starts_with(b"/>") {
                 *i += 1;
             }
-            emit(tokens, TokenKind::String, start, *i - start);
-            value = false;
-            continue;
-        }
-        if is_ident_start(bytes[*i]) || bytes[*i] == b':' {
+            push_string(out, start, *i);
+            tag.value = false;
+        } else if is_ident_start(b) || b == b':' {
             let start = *i;
             while *i < len && (is_ident_continue(bytes[*i]) || matches!(bytes[*i], b'-' | b':')) {
                 *i += 1;
             }
-            emit(tokens, TokenKind::TypeName, start, *i - start);
-            continue;
+            push(out, TokenKind::TypeName, start, *i);
+        } else {
+            *i += char_len_at(bytes, *i);
         }
-        let count = line[*i..].chars().next().map_or(1, char::len_utf8);
-        emit(tokens, TokenKind::Identifier, *i, count);
-        *i += count;
     }
-    (false, false, quote, value)
+    None
 }
 
-fn find_raw_close(bytes: &[u8], from: usize, is_style: bool) -> Option<usize> {
-    let needle: &[u8] = if is_style { b"</style" } else { b"</script" };
-    let nlen = needle.len();
-    let len = bytes.len();
+/// Позиция `<` закрывающего тега `</script` / `</style` (без учёта регистра).
+fn find_raw_close(bytes: &[u8], from: usize, style: bool) -> Option<usize> {
+    let needle: &[u8] = if style { b"</style" } else { b"</script" };
+    let n = needle.len();
     let mut i = from;
-    while i + nlen <= len {
+    while i + n <= bytes.len() {
         if bytes[i] == b'<'
-            && needle
-                .iter()
-                .enumerate()
-                .all(|(k, n)| bytes[i + k].eq_ignore_ascii_case(n))
+            && bytes[i..i + n].eq_ignore_ascii_case(needle)
             && bytes
-                .get(i + nlen)
-                .is_none_or(|c| matches!(c, b' ' | b'\t' | b'\r' | b'\n' | b'/' | b'>'))
+                .get(i + n)
+                .is_none_or(|&c| is_space(c) || matches!(c, b'/' | b'>'))
         {
             return Some(i);
         }
@@ -150,215 +143,209 @@ fn find_raw_close(bytes: &[u8], from: usize, is_style: bool) -> Option<usize> {
     None
 }
 
+/// Баланс `<`/`>` для `<!DOCTYPE ...>`: позиция после закрытия либо `len`.
+fn scan_doctype(bytes: &[u8], mut i: usize, mut depth: usize) -> (usize, usize) {
+    while i < bytes.len() {
+        match bytes[i] {
+            b'<' => depth += 1,
+            b'>' => {
+                depth = depth.saturating_sub(1);
+                i += 1;
+                if depth == 0 {
+                    break;
+                }
+                continue;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    (i, depth)
+}
+
+fn initial_mode(state: State) -> Mode {
+    match state {
+        State::BlockComment(_) => Mode::Comment,
+        State::XmlCdata => Mode::Cdata,
+        State::XmlPi => Mode::Pi,
+        State::XmlDoctype { depth } => Mode::Doctype(depth),
+        State::XmlTag { quote, value, raw } => Mode::Tag(TagState {
+            // Публичное состояние не должно превращать байт UTF-8 в delimiter.
+            quote: if matches!(quote, b'"' | b'\'') { quote } else { 0 },
+            value,
+            raw,
+        }),
+        State::XmlRaw { style } => Mode::Raw { style },
+        _ => Mode::Content,
+    }
+}
+
+/// Продолжение конструкции, ограниченной `needle`, начиная с `*i`.
+fn scan_until(bytes: &[u8], i: &mut usize, needle: &[u8], kind: TokenKind, out: &mut Vec<Token>) -> bool {
+    let start = *i;
+    let found = find_end(bytes, *i, needle);
+    *i = found.unwrap_or(bytes.len());
+    if kind == TokenKind::String {
+        push_string(out, start, *i);
+    } else {
+        push(out, kind, start, *i);
+    }
+    found.is_some()
+}
+
 fn tokenize(line: &str, state: State) -> (Vec<Token>, State) {
     let bytes = line.as_bytes();
     let len = bytes.len();
-    let mut tokens = Vec::with_capacity(16);
+    let mut out = Vec::with_capacity(16);
     let mut i = 0;
-
-    let mut in_block_comment = matches!(state, State::BlockComment(_));
-    let mut in_cdata = matches!(state, State::XmlCdata);
-    let mut tag = match state {
-        State::XmlTag { quote, value, raw } => {
-            // Публичное состояние не должно превращать байт UTF-8 в delimiter.
-            let quote = if matches!(quote, b'"' | b'\'') {
-                quote
-            } else {
-                0
-            };
-            Some((quote, value, raw))
-        }
-        _ => None,
-    };
-
-    let mut raw: Option<bool> = match state {
-        State::HtmlRaw { is_style } => Some(is_style),
-        _ => None,
-    };
+    let mut mode = initial_mode(state);
 
     while i < len {
-        if let Some((quote, value, raw_kind)) = tag {
-            let (closed, self_closed, quote, value) =
-                scan_tag_body(&mut i, line, &mut tokens, quote, value);
-            if closed {
-                tag = None;
-                if !self_closed && matches!(raw_kind, 1 | 2) {
-                    raw = Some(raw_kind == 2);
+        match &mut mode {
+            Mode::Tag(tag) => {
+                if let Some(self_closed) = scan_tag_body(line, &mut i, &mut out, tag) {
+                    mode = match (tag.raw, self_closed) {
+                        (RawElement::Script, false) => Mode::Raw { style: false },
+                        (RawElement::Style, false) => Mode::Raw { style: true },
+                        _ => Mode::Content,
+                    };
                 }
-            } else {
-                tag = Some((quote, value, raw_kind));
             }
-            continue;
-        }
-        if in_cdata {
-            let start = i;
-            in_cdata = !scan_until(bytes, &mut i, b"]]>");
-            emit(&mut tokens, TokenKind::String, start, i - start);
-            continue;
-        }
-        if let Some(is_style) = raw {
-            match find_raw_close(bytes, i, is_style) {
-                Some(p) => {
-                    if p > i {
-                        emit(&mut tokens, TokenKind::String, i, p - i);
-                    }
-                    i = p;
-                    raw = None;
-                    continue;
+            Mode::Cdata => {
+                if scan_until(bytes, &mut i, b"]]>", TokenKind::String, &mut out) {
+                    mode = Mode::Content;
+                }
+            }
+            Mode::Pi => {
+                if scan_until(bytes, &mut i, b"?>", TokenKind::Attribute, &mut out) {
+                    mode = Mode::Content;
+                }
+            }
+            Mode::Comment => {
+                if scan_until(bytes, &mut i, b"-->", TokenKind::Comment, &mut out) {
+                    mode = Mode::Content;
+                }
+            }
+            Mode::Doctype(depth) => {
+                let start = i;
+                (i, *depth) = scan_doctype(bytes, i, *depth);
+                push(&mut out, TokenKind::Attribute, start, i);
+                if *depth == 0 {
+                    mode = Mode::Content;
+                }
+            }
+            Mode::Raw { style } => match find_raw_close(bytes, i, *style) {
+                Some(close) => {
+                    push_string(&mut out, i, close);
+                    i = close;
+                    mode = Mode::Content;
                 }
                 None => {
-                    if len > i {
-                        emit(&mut tokens, TokenKind::String, i, len - i);
-                    }
+                    push_string(&mut out, i, len);
                     i = len;
-                    continue;
                 }
-            }
-        }
-
-        if in_block_comment {
-            let start = i;
-            if scan_until(bytes, &mut i, b"-->") {
-                in_block_comment = false;
-            }
-            emit(&mut tokens, TokenKind::Comment, start, i - start);
-            continue;
-        }
-
-        let b = bytes[i];
-
-        if b == b' ' || b == b'\t' {
-            let start = i;
-            while i < len && (bytes[i] == b' ' || bytes[i] == b'\t') {
-                i += 1;
-            }
-            emit(&mut tokens, TokenKind::Whitespace, start, i - start);
-            continue;
-        }
-
-        if b == b'<'
-            && i + 3 < len
-            && bytes[i + 1] == b'!'
-            && bytes[i + 2] == b'-'
-            && bytes[i + 3] == b'-'
-        {
-            let start = i;
-            i += 4;
-            in_block_comment = !scan_until(bytes, &mut i, b"-->");
-            emit(&mut tokens, TokenKind::Comment, start, i - start);
-            continue;
-        }
-
-        if b == b'<' && i + 9 <= len && &bytes[i..i + 9] == b"<![CDATA[" {
-            let start = i;
-            i += 9;
-            in_cdata = !scan_until(bytes, &mut i, b"]]>");
-            emit(&mut tokens, TokenKind::String, start, i - start);
-            continue;
-        }
-
-        if b == b'<' && i + 1 < len && bytes[i + 1] == b'?' {
-            let start = i;
-            i += 2;
-            scan_until(bytes, &mut i, b"?>");
-            emit(&mut tokens, TokenKind::Attribute, start, i - start);
-            continue;
-        }
-
-        if b == b'<' && i + 1 < len && bytes[i + 1] == b'!' {
-            let start = i;
-            let mut depth = 0u32;
-            while i < len {
-                match bytes[i] {
-                    b'<' => depth += 1,
-                    b'>' => {
-                        depth = depth.saturating_sub(1);
-                        i += 1;
-                        if depth == 0 {
-                            break;
-                        }
-                        continue;
-                    }
-                    _ => {}
-                }
-                i += 1;
-            }
-            emit(&mut tokens, TokenKind::Attribute, start, i - start);
-            continue;
-        }
-
-        if b == b'<' {
-            let start = i;
-            i += 1;
-            let mut is_close_tag = false;
-            if i < len && bytes[i] == b'/' {
-                i += 1;
-                is_close_tag = true;
-            }
-            emit(&mut tokens, TokenKind::Punctuation, start, i - start);
-
-            let mut tag_name: Option<(usize, usize)> = None;
-            if i < len && (is_ident_start(bytes[i]) || bytes[i] == b':') {
-                let name_start = i;
-                while i < len
-                    && (is_ident_continue(bytes[i])
-                        || bytes[i] == b'-'
-                        || bytes[i] == b':'
-                        || bytes[i] == b'.')
-                {
-                    i += 1;
-                }
-                emit(&mut tokens, TokenKind::Keyword, name_start, i - name_start);
-                tag_name = Some((name_start, i));
-            }
-
-            let raw_kind = if !is_close_tag {
-                match tag_name.map(|(s, e)| &line[s..e]) {
-                    Some(name) if name.eq_ignore_ascii_case("script") => 1,
-                    Some(name) if name.eq_ignore_ascii_case("style") => 2,
-                    _ => 0,
-                }
-            } else {
-                0
-            };
-            tag = Some((0, false, raw_kind));
-            continue;
-        }
-
-        if b == b'&' {
-            let start = i;
-            i += 1;
-            while i < len && bytes[i] != b';' && bytes[i] != b' ' && bytes[i] != b'<' {
-                i += 1;
-            }
-            if i < len && bytes[i] == b';' {
-                i += 1;
-            }
-            emit(&mut tokens, TokenKind::MacroCall, start, i - start);
-            continue;
-        }
-
-        {
-            let start = i;
-            while i < len && bytes[i] != b'<' && bytes[i] != b'&' {
-                i += 1;
-            }
-            if i > start {
-                emit(&mut tokens, TokenKind::Identifier, start, i - start);
+            },
+            Mode::Content => {
+                mode = scan_content(line, &mut i, &mut out);
             }
         }
     }
 
-    let end = if in_cdata {
-        State::XmlCdata
-    } else if let Some((quote, value, raw)) = tag {
-        State::XmlTag { quote, value, raw }
-    } else if in_block_comment {
-        State::BlockComment(1)
-    } else if let Some(is_style) = raw {
-        State::HtmlRaw { is_style }
-    } else {
-        State::Code
+    let next = match mode {
+        Mode::Content => State::Code,
+        Mode::Comment => State::BlockComment(1),
+        Mode::Cdata => State::XmlCdata,
+        Mode::Pi => State::XmlPi,
+        Mode::Doctype(depth) => State::XmlDoctype { depth },
+        Mode::Tag(tag) => State::XmlTag {
+            quote: tag.quote,
+            value: tag.value,
+            raw: tag.raw,
+        },
+        Mode::Raw { style } => State::XmlRaw { style },
     };
-    (tokens, end)
+    (out, next)
+}
+
+/// Один шаг в обычном содержимом; возвращает режим после него.
+fn scan_content(line: &str, i: &mut usize, out: &mut Vec<Token>) -> Mode {
+    let bytes = line.as_bytes();
+    let len = bytes.len();
+    let rest = &bytes[*i..];
+    if rest.starts_with(b"<!--") {
+        let start = *i;
+        *i += 4;
+        let found = find_end(bytes, *i, b"-->");
+        *i = found.unwrap_or(len);
+        push(out, TokenKind::Comment, start, *i);
+        return if found.is_some() { Mode::Content } else { Mode::Comment };
+    }
+    if rest.starts_with(b"<![CDATA[") {
+        let start = *i;
+        *i += 9;
+        let found = find_end(bytes, *i, b"]]>");
+        *i = found.unwrap_or(len);
+        push_string(out, start, *i);
+        return if found.is_some() { Mode::Content } else { Mode::Cdata };
+    }
+    if rest.starts_with(b"<?") {
+        let start = *i;
+        *i += 2;
+        let found = find_end(bytes, *i, b"?>");
+        *i = found.unwrap_or(len);
+        push(out, TokenKind::Attribute, start, *i);
+        return if found.is_some() { Mode::Content } else { Mode::Pi };
+    }
+    if rest.starts_with(b"<!") {
+        let start = *i;
+        let (end, depth) = scan_doctype(bytes, *i, 0);
+        *i = end;
+        push(out, TokenKind::Attribute, start, end);
+        return if depth == 0 { Mode::Content } else { Mode::Doctype(depth) };
+    }
+    if rest.starts_with(b"<") {
+        let start = *i;
+        *i += 1;
+        let closing = bytes.get(*i) == Some(&b'/');
+        *i += usize::from(closing);
+        push(out, TokenKind::Punctuation, start, *i);
+        let mut raw = RawElement::None;
+        if bytes.get(*i).is_some_and(|&b| is_ident_start(b) || b == b':') {
+            let name_start = *i;
+            while *i < len && (is_ident_continue(bytes[*i]) || matches!(bytes[*i], b'-' | b':' | b'.')) {
+                *i += 1;
+            }
+            push(out, TokenKind::Keyword, name_start, *i);
+            let name = &line[name_start..*i];
+            if !closing {
+                if name.eq_ignore_ascii_case("script") {
+                    raw = RawElement::Script;
+                } else if name.eq_ignore_ascii_case("style") {
+                    raw = RawElement::Style;
+                }
+            }
+        }
+        return Mode::Tag(TagState {
+            quote: 0,
+            value: false,
+            raw,
+        });
+    }
+    if rest.starts_with(b"&") {
+        let start = *i;
+        *i += 1;
+        while *i < len && !matches!(bytes[*i], b';' | b' ' | b'<') {
+            *i += 1;
+        }
+        if bytes.get(*i) == Some(&b';') {
+            *i += 1;
+        }
+        push(out, TokenKind::MacroCall, start, *i);
+        return Mode::Content;
+    }
+    // Обычный текст: без токенов.
+    while *i < len && bytes[*i] != b'<' && bytes[*i] != b'&' {
+        *i += 1;
+    }
+    Mode::Content
 }

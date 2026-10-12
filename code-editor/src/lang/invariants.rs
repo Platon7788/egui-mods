@@ -2,7 +2,7 @@
 //! незавершённые конструкции и публичные граничные состояния.
 
 use super::testutil::tokenize_line;
-use super::state::AttrString;
+use super::state::{AttrString, RawElement};
 use super::{Language, State};
 
 fn check(line: &str, language: &Language, state: State) -> State {
@@ -38,7 +38,7 @@ fn all_builtin_lexers_preserve_utf8_ranges_on_malformed_and_mixed_input() {
         State::XmlTag {
             quote: b'"',
             value: true,
-            raw: u8::MAX,
+            raw: RawElement::Style,
         },
         State::YamlBlockPending {
             minimum: usize::MAX,
@@ -76,7 +76,7 @@ fn all_builtin_lexers_preserve_utf8_ranges_on_malformed_and_mixed_input() {
             fence: b'`',
             count: u8::MAX,
         },
-        State::HtmlRaw { is_style: false },
+        State::XmlRaw { style: false },
         State::YamlBlock { indent: usize::from(u16::MAX) },
     ];
     let fragments = [

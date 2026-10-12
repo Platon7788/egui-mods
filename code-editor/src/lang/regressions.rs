@@ -1,5 +1,6 @@
 //! Регрессии обычных attributes и ограниченного разбора незавершённого текста.
 use super::testutil::tokenize_line;
+use super::state::RawElement;
 use super::{Language, State};
 use crate::token::TokenKind;
 
@@ -209,74 +210,6 @@ fn rhai_unfinished_deep_templates_use_bounded_conservative_fallback() {
 }
 
 #[test]
-fn xml_cdata_preserves_multiline_text_and_resumes_markup() {
-    let (_, mut state) = tokenize_line("<root><![CDATA[", &Language::Xml, State::Code);
-    assert_eq!(state, State::XmlCdata);
-    for line in ["", "<a>&amp;é</a>", "partial ]] delimiter"] {
-        let (tokens, next) = tokenize_line(line, &Language::Xml, state);
-        valid_ranges(line, &tokens);
-        assert!(tokens.iter().all(|t| t.kind == TokenKind::String));
-        assert_eq!(next, State::XmlCdata);
-        state = next;
-    }
-    let line = "end ]]><b key=\"value\"/>";
-    let (tokens, state) = tokenize_line(line, &Language::Xml, state);
-    valid_ranges(line, &tokens);
-    assert_eq!(state, State::Code);
-    assert_eq!(tokens[0].kind, TokenKind::String);
-    assert!(
-        tokens
-            .iter()
-            .any(|t| t.kind == TokenKind::Keyword && &line[t.start..t.start + t.len] == "b")
-    );
-}
-
-#[test]
-fn xml_multiline_tag_and_quoted_value_preserve_attribute_colours() {
-    let (_, state) = tokenize_line("<node", &Language::Xml, State::Code);
-    assert!(matches!(state, State::XmlTag { quote: 0, .. }));
-    let (tokens, state) = tokenize_line(" key=\"é >", &Language::Xml, state);
-    assert!(tokens.iter().any(|t| t.kind == TokenKind::TypeName));
-    assert!(matches!(state, State::XmlTag { quote: b'"', .. }));
-    let (_, state) = tokenize_line("", &Language::Xml, state);
-    let line = "&amp; end\">text <child/>";
-    let (tokens, state) = tokenize_line(line, &Language::Xml, state);
-    valid_ranges(line, &tokens);
-    assert_eq!(state, State::Code);
-    assert_eq!(tokens[0].kind, TokenKind::MacroCall);
-    assert!(tokens.iter().any(|t| t.kind == TokenKind::Keyword));
-}
-
-#[test]
-fn html_multiline_script_tag_enters_raw_body_only_after_closing_angle() {
-    let (_, state) = tokenize_line("<script", &Language::Xml, State::Code);
-    assert!(matches!(state, State::XmlTag { raw: 1, .. }));
-    let (_, state) = tokenize_line("type=", &Language::Xml, state);
-    assert!(matches!(state, State::XmlTag { value: true, .. }));
-    let (_, state) = tokenize_line("\"text/javascript\">", &Language::Xml, state);
-    assert_eq!(state, State::HtmlRaw { is_style: false });
-    let (tokens, state) = tokenize_line("if (a < b) {}", &Language::Xml, state);
-    assert_eq!(tokens[0].kind, TokenKind::String);
-    assert_eq!(state, State::HtmlRaw { is_style: false });
-    let (_, state) = tokenize_line("</script>", &Language::Xml, state);
-    assert_eq!(state, State::Code);
-}
-
-#[test]
-fn html_script_raw_close_requires_exact_tag_name() {
-    let state = State::HtmlRaw { is_style: false };
-    let line = "text </script-other> more";
-    let (tokens, next) = tokenize_line(line, &Language::Xml, state);
-    assert_eq!(next, state);
-    assert_eq!(tokens.len(), 1);
-    assert_eq!(tokens[0].kind, TokenKind::String);
-    let (_, state) = tokenize_line("</script", &Language::Xml, state);
-    assert!(matches!(state, State::XmlTag { .. }));
-    let (_, state) = tokenize_line(">", &Language::Xml, state);
-    assert_eq!(state, State::Code);
-}
-
-#[test]
 fn yaml_compact_mapping_block_indent_stops_before_sibling_key() {
     let (_, state) = tokenize_line("- text: |", &Language::Yaml, State::Code);
     assert_eq!(state, State::YamlBlockPending { minimum: 3 });
@@ -391,7 +324,7 @@ fn public_quote_states_accept_every_byte_without_splitting_utf8() {
                     State::XmlTag {
                         quote,
                         value: false,
-                        raw: 0,
+                        raw: RawElement::None,
                     },
                 ),
                 (
@@ -399,7 +332,7 @@ fn public_quote_states_accept_every_byte_without_splitting_utf8() {
                     State::XmlTag {
                         quote,
                         value: true,
-                        raw: 1,
+                        raw: RawElement::Script,
                     },
                 ),
                 (

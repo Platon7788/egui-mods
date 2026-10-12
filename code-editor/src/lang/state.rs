@@ -57,6 +57,14 @@ pub(crate) enum AttrString {
     Raw(usize),
 }
 
+/// Элемент HTML, чьё тело не разбирается как разметка.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub(crate) enum RawElement {
+    None,
+    Script,
+    Style,
+}
+
 /// Внутренняя кодировка состояний встроенных лексеров.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
 pub(crate) enum State {
@@ -79,17 +87,24 @@ pub(crate) enum State {
         fence: u8,
         count: u8,
     },
-    HtmlRaw {
-        is_style: bool,
+    /// HTML: тело `<script>` / `<style>` до соответствующего закрывающего тега.
+    XmlRaw {
+        style: bool,
     },
     /// XML CDATA продолжается до точного delimiter `]]>`.
     XmlCdata,
-    /// XML/HTML открытый tag: quote, ожидание value после =, raw body kind.
-    /// raw = 0 обычный tag, 1 script, 2 style.
+    /// XML processing instruction продолжается до `?>`.
+    XmlPi,
+    /// XML `<!DOCTYPE ... [ ... ]>` и подобное: баланс `<`/`>` на конец строки.
+    XmlDoctype {
+        depth: usize,
+    },
+    /// XML/HTML открытый tag: открытая кавычка (0 — нет), ожидание значения
+    /// после `=` и вид элемента с «сырым» телом.
     XmlTag {
         quote: u8,
         value: bool,
-        raw: u8,
+        raw: RawElement,
     },
     /// YAML: внутри блочного скаляра с точным content indent.
     YamlBlock {

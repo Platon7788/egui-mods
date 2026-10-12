@@ -1,7 +1,7 @@
 //! Сквозные проверки всех встроенных языков: диспетчеризация, инварианты
 //! диапазонов, детерминизм и равенство LF/CRLF. Тесты отдельного языка лежат
 //! рядом с его кодом.
-use super::state::{AttrString, Tag};
+use super::state::{AttrString, RawElement, Tag};
 use super::testutil::tokenize_line;
 use super::*;
 use std::sync::Arc;
@@ -239,13 +239,15 @@ fn states() -> Vec<State> {
             fence: b'~',
             count: 4,
         },
-        State::HtmlRaw { is_style: false },
-        State::HtmlRaw { is_style: true },
+        State::XmlRaw { style: false },
+        State::XmlRaw { style: true },
         State::XmlCdata,
+        State::XmlPi,
+        State::XmlDoctype { depth: 2 },
         State::XmlTag {
             quote: b'"',
             value: true,
-            raw: 1,
+            raw: RawElement::Script,
         },
         State::YamlBlock { indent: 0 },
         State::YamlBlock { indent: 4 },
