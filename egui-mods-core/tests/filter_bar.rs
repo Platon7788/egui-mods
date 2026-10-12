@@ -227,3 +227,44 @@ fn clear_cross_is_painted_above_the_background() {
         "крестик закрыт подложкой"
     );
 }
+
+/// Центр по вертикали текста в кадре: текст поля и подсказка — `Shape::Text`.
+fn text_center_y(shapes: &[egui::Shape], needle: &str) -> f32 {
+    shapes
+        .iter()
+        .find_map(|s| match s {
+            egui::Shape::Text(t) if t.galley.text() == needle => {
+                Some(t.pos.y + t.galley.rect.center().y)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("нет текста {needle:?}"))
+}
+
+#[test]
+fn text_and_hint_are_centered_in_a_tall_bar() {
+    // Высота поля больше естественной (у E-NxT `interact_size.y = 22`):
+    // текст и подсказка по центру, как счёт и крестик, а не прижаты к верху.
+    let rig = Rig::new([400., 100.]).warmed_up();
+    for value in ["abc", ""] {
+        let mut text = value.to_owned();
+        let mut rect = Rect::NOTHING;
+        let out = rig.frame(vec![], |ui| {
+            ui.spacing_mut().interact_size.y = 32.0;
+            filter_bar(ui, &mut text, FilterBarOptions::new("Поиск", 1, 5));
+            rect = ui.min_rect();
+        });
+        let shapes = out.flat();
+        let needle = if value.is_empty() {
+            "Поиск"
+        } else {
+            value
+        };
+        let y = text_center_y(&shapes, needle);
+        assert!(
+            (y - rect.center().y).abs() <= 1.0,
+            "{needle:?}: центр текста {y}, центр поля {}",
+            rect.center().y
+        );
+    }
+}

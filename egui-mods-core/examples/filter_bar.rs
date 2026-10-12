@@ -13,6 +13,7 @@ struct App {
     toolbar: String,
     empty: String,
     hidden: String,
+    tall: String,
     narrow: Vec<(f32, String)>,
 }
 
@@ -22,6 +23,7 @@ impl App {
             toolbar: "alloc".into(),
             empty: String::new(),
             hidden: String::new(),
+            tall: "alloc".into(),
             narrow: [260.0, 160.0, 110.0, 80.0, 56.0]
                 .into_iter()
                 .map(|w| (w, "alloc".to_owned()))
@@ -64,6 +66,18 @@ impl eframe::App for App {
                 let _ = ui.button("Применить");
             });
             ui.add_space(12.0);
+            ui.label("Высокое поле (interact_size.y = 22, как у E-NxT): текст по центру");
+            ui.horizontal(|ui| {
+                ui.spacing_mut().interact_size.y = 22.0;
+                let o = FilterBarOptions {
+                    width: Some(280.0),
+                    id_salt: Some(egui::Id::new("tall")),
+                    ..FilterBarOptions::new("Фильтр…", 3, 120)
+                };
+                filter_bar(ui, &mut self.tall, o);
+                let _ = ui.button("Применить");
+            });
+            ui.add_space(12.0);
             ui.label("Узкие ширины: 260 / 160 / 110 / 80 / 56 px");
             for (i, (w, text)) in self.narrow.iter_mut().enumerate() {
                 ui.horizontal(|ui| {
@@ -82,7 +96,7 @@ impl eframe::App for App {
 
 fn main() -> eframe::Result<()> {
     let opts = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([520.0, 420.0]),
+        viewport: egui::ViewportBuilder::default().with_inner_size([520.0, 480.0]),
         ..Default::default()
     };
     eframe::run_native(

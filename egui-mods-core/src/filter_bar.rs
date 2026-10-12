@@ -10,7 +10,7 @@
 //! Событийно: ничего не просит перерисовать сам — кадр рисуется по вводу.
 
 use egui::{
-    Color32, CursorIcon, Frame, Id, Key, Modifiers, Pos2, Rect, Response, Sense, Stroke,
+    Align, Color32, CursorIcon, Frame, Id, Key, Modifiers, Pos2, Rect, Response, Sense, Stroke,
     StrokeKind, TextEdit, Ui, Vec2, WidgetInfo, WidgetType, pos2, vec2,
 };
 
@@ -160,6 +160,9 @@ pub fn filter_bar(ui: &mut Ui, text: &mut String, options: FilterBarOptions<'_>)
     let mut edit = TextEdit::singleline(text)
         .hint_text(options.hint.to_owned())
         .frame(Frame::NONE)
+        // `place` растягивает поле на высоту `h`; по умолчанию текст и
+        // подсказка прижаты к верху, а счёт и крестик — по центру.
+        .vertical_align(Align::Center)
         .desired_width(edit_rect.width());
     if let Some(salt) = options.id_salt {
         edit = edit.id_salt(salt);

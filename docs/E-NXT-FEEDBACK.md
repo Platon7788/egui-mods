@@ -144,3 +144,21 @@
   `widgets()` — все включённые мосты из одной палитры через `widgets::WidgetThemes`). Смена пака освобождает
   прежнюю текстуру холста и просит одну перерисовку, тот же пак — без действий. Для `Skin` E-NxT: после
   `theme.switch…` → `host_style(theme.palette())`, как выше.
+
+## egui-mods-core — `filter_bar` (заявка 2026-10-12)
+
+- ☑ 3. **Текст в поле фильтра прижат к верху.** *(закрыт 2026-10-12)* `filter_bar` кладёт `TextEdit::singleline` в
+  `edit_rect` высотой `interact_size.y` через `ui.place`, но без `.vertical_align(egui::Align::Center)`.
+  У `TextEdit` по умолчанию `Align2::LEFT_TOP`, поэтому при высоте поля больше естественной (у E-NxT
+  `interact_size.y = 22`) введённый текст и подсказка сидят на 2–3 px выше счёта «N из M» и крестика,
+  которые центрированы. Видно на скриншоте окна «Процессы» E-NxT (`target/ui-shots/processes_*.png`,
+  сцена `ui_shot_shell_parts`). Просьба: `.vertical_align(Align::Center)` у поля (у E-NxT тот же фикс
+  везде — `form::center_text`). Обходить на своей стороне не будем — поле целиком ваше.
+
+  **Сделано (2026-10-12):** у поля `.vertical_align(Align::Center)` — диагноз верный: `ui.place`
+  растягивает `TextEdit` на всю высоту `edit_rect` (раскладка `centered_and_justified`), а атом текста
+  выровнен `LEFT_TOP`. Теперь текст, подсказка, лупа, счёт и крестик на одной средней линии при любой
+  `interact_size.y`. API не менялся — у E-NxT ничего делать не нужно, только обновить зависимость.
+  Тест `text_and_hint_are_centered_in_a_tall_bar` (высота 32, текст и подсказка: отклонение центра
+  ≤ 1 px; до правки — 8.5 px). Проверено release-скриншотом `filter-bar-demo` (новая строка
+  «Высокое поле», `interact_size.y = 22`).

@@ -2,6 +2,14 @@
 
 ## Не выпущено
 
+### Заявка E-NxT `filter_bar` №3 (2026-10-12)
+
+- `filter_bar`: текст и подсказка по центру поля по вертикали
+  (`TextEdit::vertical_align(Align::Center)`). При `interact_size.y` больше
+  естественной высоты строки они были прижаты к верху, а счёт и крестик — по
+  центру. Тест `text_and_hint_are_centered_in_a_tall_bar`; в демо — строка с
+  высоким полем.
+
 ### Заявки VectRE UI-4 №3–4 (2026-10-12)
 
 - `input::take_copy_request_with(&Ui) -> Option<Modifiers>`: модификаторы
