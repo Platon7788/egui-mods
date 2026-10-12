@@ -13,6 +13,7 @@ pub struct FifoWindow {
 
 impl FifoWindow {
     /// Проверить направление последовательностей и представимость длины.
+    #[must_use]
     pub fn checked_len(self) -> Option<usize> {
         usize::try_from(self.next_sequence.checked_sub(self.first_sequence)?).ok()
     }

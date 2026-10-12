@@ -56,7 +56,8 @@ pub trait TreeNode {
     fn cell_style(&self, _col: usize) -> Option<egui_vtable::CellStyle> {
         None
     }
-    /// Тип содержимого ячейки — Text/Icon/Checkbox/Button. По умолчанию текст.
+    /// Тип содержимого ячейки ([`egui_vtable::CellKind`]): Text, Icon, Checkbox,
+    /// Button, Meter, Badge. По умолчанию текст.
     fn cell_kind(&self, _col: usize) -> egui_vtable::CellKind {
         egui_vtable::CellKind::Text
     }
@@ -374,7 +375,9 @@ pub struct NodeId {
 }
 
 impl NodeId {
-    /// Упаковка в `u64` для использования в `BTreeSet` выделения и т.п.
+    /// Упаковка в `u64`: полезная нагрузка перетаскивания
+    /// ([`egui_vtable::DragItems::Nodes`]), ключи сохранения и т. п. Обратно —
+    /// [`Self::from_u64`].
     #[must_use]
     pub fn to_u64(self) -> u64 {
         (u64::from(self.index) << 32) | u64::from(self.generation.get())
@@ -412,22 +415,27 @@ pub struct Node<T> {
 }
 
 impl<T> Node<T> {
+    #[must_use]
     pub fn data(&self) -> &T {
         &self.data
     }
     pub fn data_mut(&mut self) -> &mut T {
         &mut self.data
     }
+    #[must_use]
     pub fn parent(&self) -> Option<NodeId> {
         self.parent
     }
+    #[must_use]
     pub fn children(&self) -> &[NodeId] {
         &self.children
     }
+    #[must_use]
     pub fn expanded(&self) -> bool {
         self.expanded
     }
     /// Показывать ли треугольник раскрытия (учитывает ленивых родителей).
+    #[must_use]
     pub fn expandable(&self) -> bool {
         self.expandable || !self.children.is_empty()
     }
@@ -567,6 +575,7 @@ impl<T> TreeArena<T> {
     }
 
     /// Версия топологии; раскрытие узла её не меняет.
+    #[must_use]
     pub fn topology_version(&self) -> u64 {
         self.topology_version
     }
@@ -611,6 +620,7 @@ impl<T> TreeArena<T> {
     }
 
     /// Корневые узлы (в порядке добавления).
+    #[must_use]
     pub fn roots(&self) -> &[NodeId] {
         &self.roots
     }

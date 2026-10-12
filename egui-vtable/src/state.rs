@@ -5,32 +5,13 @@
 //! `rows`, а не в отображаемом порядке.
 
 use crate::api::{ColumnDef, TableRow, TableRowCtx};
+use crate::column_state::ColumnState;
 use crate::index::{IndexCache, ViewRef, ViewRepr};
 use crate::{CellEditInterrupted, CellEditInterruptionReason};
+use egui_mods_core::mask::MaskIdentity;
+use egui_mods_core::sanitize::finite_or;
 use egui_mods_core::{EvictionReport, MultiSelection};
 use std::sync::Arc;
-
-/// Идентичность маски строк: `Arc` держится в отметке, поэтому адрес не может
-/// быть переиспользован другой маской (нет ABA); сравнение — `Arc::ptr_eq`.
-#[derive(Clone)]
-struct MaskIdentity(Arc<[bool]>);
-
-impl PartialEq for MaskIdentity {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-}
-impl Eq for MaskIdentity {}
-impl std::fmt::Debug for MaskIdentity {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "MaskIdentity({:p}, len {})",
-            self.0.as_ptr(),
-            self.0.len()
-        )
-    }
-}
 
 /// Отметка актуальности [`ExportView`]: из чего построен порядок. Сравнивается
 /// с текущей через [`TableState::export_stamp`] / [`ExportView::is_stale`].
@@ -95,10 +76,9 @@ pub struct TableState {
     /// None — legacy; Some(None) — принятый внешний порядок без сортировки.
     pub(crate) accepted_external_sort: Option<Option<(usize, bool)>>,
     pub(crate) prepared_actions_blocked: bool,
-    /// Override-ширины колонок после ресайза. `None` — политика по умолчанию.
-    pub(crate) widths: Vec<Option<f32>>,
-    /// Скрытые колонки (через контекстное меню заголовка).
-    pub(crate) hidden: Vec<bool>,
+    /// Скрытие колонок, override-ширины после ресайза, подпись меню и набор
+    /// колонок копирования, заданные в состоянии (общий код с деревом).
+    pub(crate) columns: ColumnState,
     /// Выделенные строки (индексы в исходном `rows`).
     pub(crate) selection: MultiSelection,
     /// Фильтр (регистр не важен — забота `TableRow::matches`).
@@ -212,19 +192,35 @@ impl TableState {
         Self::default()
     }
 
-    /// Текущая позиция прокрутки (в строках). Для тестов на устойчивость
-    /// состояния после `row_h == 0`.
+    /// Текущая позиция прокрутки: верхняя видимая строка **в позициях
+    /// отображения** (дробная — колесо копится). Хост сохраняет её вместе с
+    /// остальной раскладкой и возвращает через [`Self::set_scroll_row`].
     #[must_use]
-    #[doc(hidden)]
-    pub fn scroll_row_debug(&self) -> f64 {
+    pub fn scroll_row(&self) -> f64 {
         self.scroll_row
     }
 
-    /// Задать позицию прокрутки напрямую (в позициях отображения). Для
-    /// тестов; потребителю — [`Self::scroll_to_row`].
+    /// Задать позицию прокрутки напрямую (в позициях отображения); виджет
+    /// зажмёт значение в допустимый диапазон на ближайшем кадре. Для перехода
+    /// к строке источника — [`Self::scroll_to_row`]. Нефинитное значение
+    /// отбрасывается (прокрутка сбрасывается в 0).
+    pub fn set_scroll_row(&mut self, row: f64) {
+        self.scroll_row = finite_or(row, 0.0);
+    }
+
+    /// Текущая позиция прокрутки.
+    #[must_use]
     #[doc(hidden)]
+    #[deprecated(note = "переименовано в `scroll_row`")]
+    pub fn scroll_row_debug(&self) -> f64 {
+        self.scroll_row()
+    }
+
+    /// Задать позицию прокрутки.
+    #[doc(hidden)]
+    #[deprecated(note = "переименовано в `set_scroll_row`")]
     pub fn set_scroll_row_debug(&mut self, row: f64) {
-        self.scroll_row = row;
+        self.set_scroll_row(row);
     }
 
     /// Прокрутить к строке `source_index` (индекс в исходном `rows`, а не в
@@ -329,10 +325,19 @@ impl TableState {
         changed
     }
 
-    /// Заменить выделение произвольным множеством (Ctrl+A и т.п.).
+    /// Заменить выделение произвольным множеством (Ctrl+A и т.п.). Как у
+    /// `TreeState::replace_selection`: якорь Shift-диапазона — **первый**
+    /// индекс набора, курсор клавиатуры — **последний**; пустой набор снимает
+    /// и якорь, и курсор.
     pub fn replace_selection<I: IntoIterator<Item = usize>>(&mut self, indices: I) {
-        self.selection.replace(indices);
-        self.cursor = self.selection.iter().max();
+        let mut first = None;
+        let mut last = None;
+        self.selection.replace(indices.into_iter().inspect(|&i| {
+            first = first.or(Some(i));
+            last = Some(i);
+        }));
+        self.selection.set_anchor(first);
+        self.cursor = last;
     }
 
     /// Программно запустить редактирование ячейки. `initial` — стартовый
@@ -358,6 +363,7 @@ impl TableState {
     /// # Panics
     ///
     /// Не паникует: невалидные индексы отбраковываются виджетом.
+    #[must_use = "false — правка не начата: слот занят или исчерпан счётчик сессий"]
     pub fn start_editing(&mut self, source_index: usize, col: usize, initial: String) -> bool {
         if self.editing.is_some() || self.pending_edit.is_some() {
             return false;
@@ -627,7 +633,7 @@ impl TableState {
             filter: self.filter.clone(),
             sort,
             sort_external: sort.is_some_and(|(c, _)| cols[c].sort_external),
-            mask: self.row_mask.as_ref().map(|m| MaskIdentity(Arc::clone(m))),
+            mask: self.row_mask.as_ref().map(|m| MaskIdentity::new(m)),
             columns: (0..cols.len())
                 .filter(|&c| !self.is_column_hidden(c))
                 .collect(),
@@ -725,37 +731,43 @@ impl TableState {
     /// Скрыта ли колонка.
     #[must_use]
     pub fn is_column_hidden(&self, col: usize) -> bool {
-        self.hidden.get(col).copied().unwrap_or(false)
+        self.columns.is_hidden(col)
     }
 
-    /// Показать/скрыть колонку.
+    /// Показать/скрыть колонку. `false` — индекс за пределом хранилища
+    /// состояния колонок; ничего не изменено.
+    #[must_use = "false означает, что индекс колонки за пределом хранилища и ничего не изменено"]
     pub fn set_column_hidden(&mut self, col: usize, hidden: bool) -> bool {
-        if col >= crate::layout::MAX_COLUMN_STATE_SLOTS {
-            return false;
-        }
-        if self.hidden.len() <= col {
-            self.hidden.resize(col + 1, false);
-        }
-        self.hidden[col] = hidden;
-        true
+        self.columns.set_hidden(col, hidden)
     }
 
     /// Ширина колонки (override после ресайза).
     #[must_use]
     pub fn column_width_override(&self, col: usize) -> Option<f32> {
-        self.widths.get(col).copied().flatten()
+        self.columns.width_override(col)
     }
 
-    /// Программно задать ширину колонки.
+    /// Программно задать ширину колонки. `false` — индекс за пределом
+    /// хранилища состояния колонок; ничего не изменено.
+    #[must_use = "false означает, что индекс колонки за пределом хранилища и ничего не изменено"]
     pub fn set_column_width(&mut self, col: usize, w: f32) -> bool {
-        if col >= crate::layout::MAX_COLUMN_STATE_SLOTS {
-            return false;
-        }
-        if self.widths.len() <= col {
-            self.widths.resize(col + 1, None);
-        }
-        self.widths[col] = Some(crate::layout::dimension(w, 0.0));
-        true
+        self.columns.set_width(col, w)
+    }
+
+    /// Подпись меню скрытия колонок без `Box::leak`: перекрывает
+    /// `TableConfig::columns_menu_title` (`&'static str`), пока задана.
+    /// `None` возвращает подпись конфига.
+    pub fn set_columns_menu_title(&mut self, title: Option<Arc<str>>) {
+        self.columns.set_menu_title(title);
+    }
+
+    /// Набор колонок копирования без `Box::leak`: перекрывает
+    /// `TableConfig::copy_columns` (в том числе `CopyColumns::Set(&'static
+    /// [usize])`), пока задан; семантика та же, что у `CopyColumns::Set`
+    /// (порядок набора, индексы вне `cols` дают пустую ячейку, пустой набор
+    /// ничего не копирует). `None` возвращает выбор из конфига.
+    pub fn set_copy_columns(&mut self, columns: Option<Arc<[usize]>>) {
+        self.columns.set_copy_columns(columns);
     }
 
     /// Применить произвольный [`EvictionReport`] — remap всех хранимых
@@ -773,6 +785,9 @@ impl TableState {
     /// `push()` отчёт о batch-drop'е (1–10k выкинутых за раз).
     ///
     /// Быстрый путь: если report пустой, метод возвращается сразу.
+    #[deprecated(
+        note = "ручной remap устарел: `StreamSource` с `virtual_table_source` синхронизирует выделение, курсор, редактор и прокрутку сам (README, раздел Streaming)"
+    )]
     pub fn apply_eviction(&mut self, report: &EvictionReport) {
         if report.is_empty() {
             return;
@@ -805,6 +820,9 @@ impl TableState {
     ///
     /// O(1) на вызов, если ничего не выделено. Смотреть
     /// [`egui_mods_core::RingBuffer::push`], возвращающий флаг eviction.
+    #[deprecated(
+        note = "ручной сдвиг устарел: используйте `StreamSource` с `virtual_table_source` — он синхронизирует состояние сам"
+    )]
     pub fn shift_indices_for_eviction(&mut self) {
         self.shift_scroll_for_eviction(|top| usize::from(top > 0), |src| src.checked_sub(1));
         self.last_row_count = self.last_row_count.saturating_sub(1);
@@ -903,6 +921,7 @@ impl TableState {
 }
 
 #[cfg(test)]
+#[allow(deprecated)] // тесты прежнего ручного выселения
 mod tests {
     use super::*;
     use std::cmp::Ordering;

@@ -106,7 +106,7 @@ fn pending_external_guard_keeps_wheel_and_editor_draft_then_restores_rows() {
     let (events, _) = run(ev::key(Key::Enter, Modifiers::NONE), &mut state);
     assert!(events.cell_edit_committed.is_none());
     assert!(state.is_editing());
-    let scroll = state.scroll_row_debug();
+    let scroll = state.scroll_row();
     run(
         vec![
             egui::Event::PointerMoved(pos2(100.0, 90.0)),
@@ -114,10 +114,10 @@ fn pending_external_guard_keeps_wheel_and_editor_draft_then_restores_rows() {
         ],
         &mut state,
     );
-    assert!(state.scroll_row_debug() > scroll);
+    assert!(state.scroll_row() > scroll);
     state.stop_editing();
     state.set_prepared_interactions_ready(true);
-    state.set_scroll_row_debug(0.0);
+    state.set_scroll_row(0.0);
     // Публикуем обновлённый Sense hit-map после снятия guard до нового press.
     run(vec![], &mut state);
     // Предыдущий pending click был <0.3 s назад: это был бы double-click,

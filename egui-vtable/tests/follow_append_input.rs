@@ -51,7 +51,7 @@ fn same_frame_append_respects_wheel_scroll_to_and_home_and_idle_append_still_fol
         state.scroll_to_row(99);
         frame(&rig, &rows, &mut state, vec![]);
         frame(&rig, &rows, &mut state, vec![]);
-        let before = state.scroll_row_debug();
+        let before = state.scroll_row();
         assert!(before > 80., "исходный viewport действительно на дне");
         let rect = rig
             .ctx()
@@ -76,7 +76,7 @@ fn same_frame_append_respects_wheel_scroll_to_and_home_and_idle_append_still_fol
             }
         };
         let output = frame(&rig, &rows, &mut state, input);
-        let after = state.scroll_row_debug();
+        let after = state.scroll_row();
         match action {
             0 => assert_eq!(after, before + 1., "idle append сохраняет follow"),
             1 => assert!(after < before, "wheel-up не перезаписан append-follow"),
@@ -91,10 +91,10 @@ fn same_frame_append_respects_wheel_scroll_to_and_home_and_idle_append_still_fol
         rows.push(Row(101)).unwrap();
         let next = frame(&rig, &rows, &mut state, vec![]);
         if action == 0 {
-            assert_eq!(state.scroll_row_debug(), after + 1.);
+            assert_eq!(state.scroll_row(), after + 1.);
         } else {
             assert!(
-                state.scroll_row_debug() <= after,
+                state.scroll_row() <= after,
                 "ручной выход из дна выключил follow"
             );
         }

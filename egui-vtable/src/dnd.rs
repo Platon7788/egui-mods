@@ -18,6 +18,7 @@ use egui::{
     StrokeKind, Ui, Vec2,
 };
 use egui_mods_core::color::with_alpha;
+use egui_mods_core::pointer::{PrimaryRelease, first_release};
 use std::sync::Arc;
 
 /// Позиция сброса относительно строки-цели.
@@ -229,20 +230,8 @@ pub fn probe_drop(
     let payload = DragAndDrop::payload::<RowDragPayload>(ui.ctx())?;
     // Release Event.pos авторитетен: более поздний hover не меняет адрес drop.
     let (release, other_release, hover, focused) = ui.input(|i| {
-        let first = i.events.iter().find_map(|e| match e {
-            egui::Event::PointerButton {
-                pos,
-                button,
-                pressed: false,
-                ..
-            } => Some((*button, *pos)),
-            _ => None,
-        });
-        let release = first
-            .filter(|(button, _)| *button == egui::PointerButton::Primary)
-            .map(|(_, pos)| pos);
-        let other = first.is_some_and(|(button, _)| button != egui::PointerButton::Primary);
-        (release, other, i.pointer.hover_pos(), i.focused)
+        let first = PrimaryRelease::of(i);
+        (first.primary, first.other, i.pointer.hover_pos(), i.focused)
     });
     // egui убирает payload на любой release в end_pass; secondary — отмена,
     // а не ложный primary drop или обещание продолжения следующего кадра.
@@ -290,6 +279,119 @@ pub fn probe_drop(
         empty,
         payload,
     })
+}
+
+/// [`probe_drop`] над телом внутри скруглённой внешней рамки `outer`/`radius`:
+/// указатель в срезанном углу цели не даёт (общее правило таблицы и дерева).
+#[doc(hidden)]
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn probe_drop_rounded(
+    ui: &Ui,
+    body: Rect,
+    outer: Rect,
+    radius: f32,
+    row_h: f32,
+    origin: usize,
+    scroll_y: f32,
+    n: usize,
+) -> Option<DropFrame> {
+    let frame = probe_drop(ui, body, row_h, origin, scroll_y, n)?;
+    crate::layout::rounded_contains(outer, radius, frame.pointer).then_some(frame)
+}
+
+/// Итог разбора цели под указателем: что сообщить событиями и что нарисовать.
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub struct DropResolution {
+    /// Сброс сюда разрешён (`drop_hovering == Some(allowed)`).
+    pub allowed: bool,
+    /// В этом кадре отпущена кнопка.
+    pub released: bool,
+    /// Payload — только при `allowed` (`drop_payload`).
+    pub payload: Option<Arc<RowDragPayload>>,
+    /// Позиция для события; на пустом месте — `Into`.
+    pub position: DropPosition,
+    /// Подсветка поверх строк (`None` — выключена `drop_highlight`).
+    pub mark: Option<DropMark>,
+}
+
+/// Общий хвост разбора цели сброса таблицы и дерева. Виджет сам определяет,
+/// какая строка/узел под указателем и разрешена ли `position` (это зависит
+/// от модели данных), а здесь — то, что у обоих одинаково: подпись у
+/// указателя (`label`, пока кнопка зажата), курсор, подсветка. `line_x0` —
+/// начало линии «между». События (`drop_over`, `dropped`, …) выставляет
+/// вызывающий по [`DropResolution`], потому что их типы у виджетов свои.
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_drop(
+    ui: &Ui,
+    id: Id,
+    theme: &TableTheme,
+    highlight: bool,
+    frame: &DropFrame,
+    position: Option<DropPosition>,
+    rect: Rect,
+    allowed: bool,
+    line_x0: f32,
+    label: impl FnOnce() -> Option<String>,
+) -> DropResolution {
+    // Подпись у указателя — пока кнопка зажата (в кадре сброса не нужна).
+    if !frame.released
+        && let Some(text) = label()
+        && let Some(p) = ui.input(|i| i.pointer.hover_pos())
+    {
+        theme.paint_drag_label(ui.ctx(), id, p, text, allowed);
+    }
+    set_drop_cursor(ui, allowed);
+    if !allowed {
+        return DropResolution {
+            allowed,
+            released: frame.released,
+            payload: None,
+            position: position.unwrap_or(DropPosition::Into),
+            mark: highlight.then_some(DropMark::Denied(rect)),
+        };
+    }
+    // Пустое место — рамка с заливкой по всей пустой зоне (как «внутрь»).
+    let position = position.unwrap_or(DropPosition::Into);
+    DropResolution {
+        allowed,
+        released: frame.released,
+        payload: Some(frame.payload.clone()),
+        position,
+        mark: (highlight && rect.height() > 0.0).then_some(DropMark::Target {
+            rect,
+            position,
+            line_x0,
+        }),
+    }
+}
+
+/// Шапка колонок во время перетаскивания — зона «сюда нельзя»: подпись
+/// `label` (пока кнопка зажата; хост-подпись с `row: None, allowed: false`),
+/// курсор `NoDrop`. `true` — payload над шапкой, виджет выставляет
+/// `drop_hovering = Some(false)`. Сброса над шапкой нет.
+#[doc(hidden)]
+pub fn header_drop_zone(
+    ui: &Ui,
+    id: Id,
+    theme: &TableTheme,
+    header_rect: Rect,
+    outer_rect: Rect,
+    radius: f32,
+    label: impl FnOnce(&RowDragPayload) -> Option<String>,
+) -> bool {
+    let Some(frame) = header_probe(ui, header_rect, outer_rect, radius) else {
+        return false;
+    };
+    if !frame.released
+        && let Some(text) = label(&frame.payload)
+    {
+        theme.paint_drag_label(ui.ctx(), id, frame.pointer, text, false);
+    }
+    set_drop_cursor(ui, false);
+    true
 }
 
 /// Что под указателем во время перетаскивания над виджетом-целью —
@@ -354,9 +456,9 @@ impl DragKeys {
 }
 
 /// Сдвиг подписи от указателя (вправо-вниз, мимо курсора).
-pub const DRAG_LABEL_OFFSET: Vec2 = Vec2::new(14.0, 18.0);
+pub(crate) const DRAG_LABEL_OFFSET: Vec2 = Vec2::new(14.0, 18.0);
 /// Внутренние поля подписи у указателя.
-pub const DRAG_LABEL_PAD: Vec2 = Vec2::new(6.0, 3.0);
+pub(crate) const DRAG_LABEL_PAD: Vec2 = Vec2::new(6.0, 3.0);
 
 /// Нарисовать подпись `text` у указателя `pointer` на слое `Tooltip`
 /// (поверх всех окон): фон `bg`, текст `fg`, рамка `border`. Подпись не
@@ -442,13 +544,13 @@ pub fn header_probe(ui: &Ui, header: Rect, outer: Rect, radius: f32) -> Option<D
 }
 
 /// Альфа заливки строки-цели `Into` (рамка — непрозрачная).
-pub const DROP_FILL_ALPHA: u8 = 48;
+pub(crate) const DROP_FILL_ALPHA: u8 = 48;
 /// Толщина рамки/засечки подсветки цели.
-pub const DROP_STROKE_W: f32 = 1.5;
+pub(crate) const DROP_STROKE_W: f32 = 1.5;
 /// Толщина линии «вставить между».
-pub const DROP_LINE_W: f32 = 2.0;
+pub(crate) const DROP_LINE_W: f32 = 2.0;
 /// Радиус засечки в начале линии «вставить между».
-pub const DROP_KNOB_R: f32 = 3.0;
+pub(crate) const DROP_KNOB_R: f32 = 3.0;
 
 /// Нарисовать подсветку цели: `Into` — полупрозрачная заливка + рамка
 /// цвета `color`; `Before`/`After` — линия по кромке строки от `line_x0`
@@ -530,10 +632,10 @@ pub fn paint_drop_mark(painter: &Painter, mark: DropMark, target: Color32, denie
 
 /// Минимальная скорость автопрокрутки у края (строк/с) — указатель на
 /// внутренней границе зоны.
-pub const AUTOSCROLL_MIN_RPS: f64 = 4.0;
+pub(crate) const AUTOSCROLL_MIN_RPS: f64 = 4.0;
 /// Максимальная скорость автопрокрутки (строк/с) — указатель у самой
 /// кромки тела.
-pub const AUTOSCROLL_MAX_RPS: f64 = 30.0;
+pub(crate) const AUTOSCROLL_MAX_RPS: f64 = 30.0;
 
 /// Автопрокрутка у верхнего/нижнего края `body` во время перетаскивания с
 /// payload [`RowDragPayload`] (кнопка зажата). Зона — полторы строки (не
@@ -606,14 +708,7 @@ fn primary_hold(ui: &Ui) -> bool {
         (
             i.focused,
             i.pointer.primary_down(),
-            i.events.iter().find_map(|e| match e {
-                egui::Event::PointerButton {
-                    button,
-                    pressed: false,
-                    ..
-                } => Some(*button),
-                _ => None,
-            }),
+            first_release(i).map(|(button, _)| button),
         )
     });
     let cancelled = !focused || first.is_some_and(|button| button != egui::PointerButton::Primary);

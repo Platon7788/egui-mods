@@ -147,7 +147,7 @@ fn keyboard_literal_ctrl_shift_unions_and_ctrl_a_is_idempotent_without_navigatio
     state.set_filter("yes");
     frame(&rig, &rows, &mut state, &cfg, vec![]);
     state.select(1);
-    state.toggle_selection(7);
+    let _ = state.toggle_selection(7);
     rig.ctx()
         .memory_mut(|m| m.request_focus(Id::new("bulk-table")));
     let e = frame(

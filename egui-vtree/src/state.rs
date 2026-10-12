@@ -1,6 +1,8 @@
 //! Состояние дерева между кадрами и плоский кэш видимых строк.
 
 use crate::arena::{NodeId, TreeArena, TreeNode, TreeNodeCtx};
+use egui_mods_core::mask::{MaskIdentity, same_mask};
+use egui_mods_core::sanitize::finite_or;
 use egui_vtable::{CellEditInterrupted, CellEditInterruptionReason, ColumnDef};
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
@@ -19,10 +21,11 @@ pub struct TreeState {
     pub(crate) remap_pending: bool,
     pub(crate) edit_session: u64,
     pub(crate) edit_origin: Option<EditOrigin>,
-    pub(crate) edit_draft_reported: bool,
-    pub(crate) edit_draft: Option<CellEditInterrupted<NodeId>>,
-    pub(crate) widths: Vec<Option<f32>>,
-    pub(crate) hidden: Vec<bool>,
+    pub(crate) pending_edit_reported: bool,
+    pub(crate) pending_edit: Option<CellEditInterrupted<NodeId>>,
+    /// Скрытие колонок, override-ширины, подпись меню и набор колонок
+    /// копирования (общий код с таблицей).
+    pub(crate) columns: egui_vtable::ColumnState,
     pub(crate) selection: BTreeSet<NodeId>,
     pub(crate) anchor: Option<NodeId>,
     pub(crate) cursor: Option<NodeId>,
@@ -135,6 +138,50 @@ impl PreorderItem {
     }
 }
 
+/// Отметка актуальности [`TreeExportView`]: из чего построен порядок. Сравнивается
+/// с текущей через [`TreeState::export_stamp`] / [`TreeExportView::is_stale`].
+///
+/// Учитываются экземпляр арены, версии структуры и данных, явные
+/// [`TreeState::invalidate_view`], фильтр, маска узлов, сортировка и набор
+/// видимых колонок — как у `egui_vtable::ExportStamp` таблицы.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeExportStamp {
+    arena: u64,
+    version: u64,
+    data_version: u64,
+    view_revision: u64,
+    filter: String,
+    mask: Option<MaskIdentity>,
+    sort: Option<(usize, bool)>,
+    columns: Vec<usize>,
+}
+
+/// Снимок порядка показа дерева для экспорта в файл: хост обходит `items`
+/// кадрами с бюджетом времени, пишет ячейки `columns` через канонический
+/// `TreeNode::cell` и между кадрами проверяет [`Self::is_stale`] — арена,
+/// фильтр, сортировка, маска или набор колонок могли смениться. Пара к
+/// `egui_vtable::ExportView`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeExportView {
+    /// Узлы под фильтром и маской в порядке показа, включая потомков свёрнутых
+    /// (см. [`TreeState::filtered_preorder_items`]).
+    pub items: Vec<PreorderItem>,
+    /// Видимые колонки (индексы `ColumnDef`) в порядке показа.
+    pub columns: Vec<usize>,
+    /// Из чего построено; см. [`Self::is_stale`].
+    pub stamp: TreeExportStamp,
+}
+
+impl TreeExportView {
+    /// Устарел ли снимок относительно текущего состояния и арены
+    /// (`arena`, `cols` — те же, что уходят в виджет). Не обходит арену:
+    /// O(число колонок + длина фильтра).
+    #[must_use]
+    pub fn is_stale<T>(&self, state: &TreeState, arena: &TreeArena<T>, cols: &[ColumnDef]) -> bool {
+        self.stamp != state.export_stamp(arena, cols)
+    }
+}
+
 /// Строка плоского кэша: узел, глубина и **эффективные** флаги раскрытия
 /// (в отфильтрованном виде они не совпадают с флагами арены).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -194,17 +241,33 @@ impl TreeState {
         Self::default()
     }
 
-    /// Прокрутить к узлу на ближайшем кадре (если он в плоском виде).
-    pub fn scroll_to(&mut self, id: NodeId) {
+    /// Прокрутить к узлу на ближайшем кадре (если он в плоском виде). Как
+    /// `TableState::scroll_to_row` у таблицы; узел вне вида (свёрнут предок,
+    /// отфильтрован) молча игнорируется на кадре применения.
+    pub fn scroll_to_node(&mut self, id: NodeId) {
         self.scroll_to = Some(id);
     }
 
-    /// Текущая позиция прокрутки (в строках). Для тестов на устойчивость
-    /// состояния после плохого `row_h`.
+    /// Прокрутить к узлу на ближайшем кадре.
+    #[deprecated(note = "переименовано в `scroll_to_node` (как `TableState::scroll_to_row`)")]
+    pub fn scroll_to(&mut self, id: NodeId) {
+        self.scroll_to_node(id);
+    }
+
+    /// Текущая позиция прокрутки: верхняя видимая строка плоского вида (дробная
+    /// — колесо копится). Хост сохраняет её вместе с остальной раскладкой и
+    /// возвращает через [`Self::set_scroll_row`].
     #[must_use]
-    #[doc(hidden)]
-    pub fn debug_scroll_row(&self) -> f64 {
+    pub fn scroll_row(&self) -> f64 {
         self.scroll_row
+    }
+
+    /// Задать позицию прокрутки напрямую (в строках плоского вида); виджет
+    /// зажмёт значение в допустимый диапазон на ближайшем кадре. Для перехода
+    /// к узлу — [`Self::scroll_to_node`]. Нефинитное значение отбрасывается
+    /// (прокрутка сбрасывается в 0).
+    pub fn set_scroll_row(&mut self, row: f64) {
+        self.scroll_row = finite_or(row, 0.0);
     }
 
     /// Выделить один узел.
@@ -216,6 +279,7 @@ impl TreeState {
     }
 
     /// Переключить (Ctrl+click).
+    #[must_use = "true — состав выделения изменился"]
     pub fn toggle_selection(&mut self, id: NodeId) -> bool {
         let changed = if self.selection.contains(&id) {
             self.selection.remove(&id)
@@ -227,15 +291,44 @@ impl TreeState {
         changed
     }
 
-    /// Заменить выделение произвольным набором узлов. Якорь — первый из
-    /// них, курсор не трогается.
+    /// Заменить выделение произвольным набором узлов (Ctrl+A и т. п.). Как у
+    /// `TableState::replace_selection`: якорь Shift-диапазона — **первый**
+    /// из набора, курсор клавиатуры — **последний**; пустой набор снимает и
+    /// якорь, и курсор.
     pub fn replace_selection<I: IntoIterator<Item = NodeId>>(&mut self, ids: I) {
-        let mut ids = ids.into_iter();
-        let first = ids.next();
+        let mut first = None;
+        let mut last = None;
         self.selection.clear();
-        self.selection.extend(first);
-        self.selection.extend(ids);
+        for id in ids {
+            first = first.or(Some(id));
+            last = Some(id);
+            self.selection.insert(id);
+        }
         self.anchor = first;
+        self.cursor = last;
+    }
+
+    /// Диапазон между якорем и `id` в плоском виде **последнего кадра**
+    /// (Shift+click-эквивалент; у таблицы `range_select_to` берёт индексы
+    /// источника, у дерева порядок показа — единственный осмысленный).
+    /// Выделение заменяется диапазоном, якорь остаётся прежним, курсор — `id`.
+    /// Якорь вне вида (свёрнут предок, отфильтрован) или не задан — диапазон
+    /// начинается с `id`. `false` — `id` вне вида либо состав не изменился.
+    pub fn range_select_to(&mut self, id: NodeId) -> bool {
+        let flat = std::mem::take(&mut self.flat.rows);
+        let anchor = self
+            .anchor
+            .filter(|a| flat.iter().any(|r| r.node == *a))
+            .unwrap_or(id);
+        let changed = self.range_select_via_flat(&flat, anchor, id, false);
+        self.flat.rows = flat;
+        changed
+    }
+
+    /// Есть ли выделение вообще.
+    #[must_use]
+    pub fn has_selection(&self) -> bool {
+        !self.selection.is_empty()
     }
 
     /// Диапазон между `from` и `to` в плоском виде (Shift+click / Shift+↓).
@@ -309,13 +402,20 @@ impl TreeState {
         self.cursor = None;
     }
 
-    /// Перенести выделение, якорь, курсор, отложенный `scroll_to` и
+    /// Перенести выделение, якорь, курсор, отложенный `scroll_to_node` и
     /// редактируемую ячейку через отображение `старый id → новый`
     /// (потребитель пересобрал арену). `None` — узел исчез; исчезнувший
     /// редактируемый узел — отмена правки. Возвращает `true`, если
     /// состав выделения изменился.
+    ///
+    /// Как у `TableState::remap_selection`, перенос не требует версии
+    /// данных; в отличие от таблицы вид отдельно не сбрасывается: плоский
+    /// кэш дерева следит за экземпляром и версией арены сам, а привязка
+    /// к новому экземпляру — [`Self::remap_selection_to`].
+    #[must_use = "true — состав выделения изменился"]
     pub fn remap_selection(&mut self, mut f: impl FnMut(NodeId) -> Option<NodeId>) -> bool {
         self.remap_pending = true;
+        self.cursor_disp = None;
         let after: BTreeSet<NodeId> = self.selection.iter().filter_map(|&i| f(i)).collect();
         let changed = after != self.selection;
         self.selection = after;
@@ -339,36 +439,45 @@ impl TreeState {
         changed
     }
 
+    /// Скрыта ли колонка.
     #[must_use]
     pub fn is_column_hidden(&self, col: usize) -> bool {
-        self.hidden.get(col).copied().unwrap_or(false)
+        self.columns.is_hidden(col)
     }
 
+    /// Показать/скрыть колонку. `false` — индекс за пределом хранилища
+    /// состояния колонок; ничего не изменено.
+    #[must_use = "false означает, что индекс колонки за пределом хранилища и ничего не изменено"]
     pub fn set_column_hidden(&mut self, col: usize, hidden: bool) -> bool {
-        if col >= egui_vtable::layout::MAX_COLUMN_STATE_SLOTS {
-            return false;
-        }
-        if self.hidden.len() <= col {
-            self.hidden.resize(col + 1, false);
-        }
-        self.hidden[col] = hidden;
-        true
+        self.columns.set_hidden(col, hidden)
     }
 
+    /// Ширина колонки (override после ресайза).
     #[must_use]
     pub fn column_width_override(&self, col: usize) -> Option<f32> {
-        self.widths.get(col).copied().flatten()
+        self.columns.width_override(col)
     }
 
+    /// Программно задать ширину колонки. `false` — индекс за пределом
+    /// хранилища состояния колонок; ничего не изменено.
+    #[must_use = "false означает, что индекс колонки за пределом хранилища и ничего не изменено"]
     pub fn set_column_width(&mut self, col: usize, w: f32) -> bool {
-        if col >= egui_vtable::layout::MAX_COLUMN_STATE_SLOTS {
-            return false;
-        }
-        if self.widths.len() <= col {
-            self.widths.resize(col + 1, None);
-        }
-        self.widths[col] = Some(egui_vtable::layout::dimension(w, 0.0));
-        true
+        self.columns.set_width(col, w)
+    }
+
+    /// Подпись меню скрытия колонок без `Box::leak`: перекрывает
+    /// `TreeConfig::columns_menu_title` (`&'static str`), пока задана. `None`
+    /// возвращает подпись конфига.
+    pub fn set_columns_menu_title(&mut self, title: Option<Arc<str>>) {
+        self.columns.set_menu_title(title);
+    }
+
+    /// Набор колонок копирования без `Box::leak`: перекрывает
+    /// `TreeConfig::copy_columns` (в том числе `CopyColumns::Set(&'static
+    /// [usize])`), пока задан; семантика та же, что у `CopyColumns::Set`.
+    /// `None` возвращает выбор из конфига.
+    pub fn set_copy_columns(&mut self, columns: Option<Arc<[usize]>>) {
+        self.columns.set_copy_columns(columns);
     }
 
     /// Инвалидировать представление после изменения семантического контекста.
@@ -395,6 +504,7 @@ impl TreeState {
     /// Применить отчёт retention этой арены до следующего кадра. false означает
     /// чужой scope; такая операция ничего не меняет. Frozen drag остаётся
     /// снимком исходного payload. Исчезнувший editor сохраняется losslessly.
+    #[must_use = "false — чужой scope: отчёт не применён"]
     pub fn apply_retention(&mut self, report: &crate::TreeRetentionReport) -> bool {
         if self
             .bound_arena
@@ -511,14 +621,19 @@ impl TreeState {
     /// (`TreeEvents::cell_edit_committed`), Esc — отмена. Ячейка перестала
     /// рисоваться (прокрутка, свёрнут родитель, скрыта колонка, фильтр) —
     /// коммит после проверки identity; удалённый или изменённый узел — interruption.
+    ///
+    /// Возвращает `false`, если активная или ещё не забранная правка заняла
+    /// слот (для явной замены сначала заберите её через `take_edit_draft`)
+    /// либо исчерпан счётчик сессий редактора; не паникует.
+    #[must_use = "false — правка не начата: слот занят или исчерпан счётчик сессий"]
     pub fn start_editing(&mut self, node: NodeId, col: usize, initial: String) -> bool {
-        if self.editing.is_some() || self.edit_draft.is_some() {
+        if self.editing.is_some() || self.pending_edit.is_some() {
             return false;
         }
-        self.edit_session = self
-            .edit_session
-            .checked_add(1)
-            .expect("исчерпаны editor sessions дерева");
+        let Some(session) = self.edit_session.checked_add(1) else {
+            return false;
+        };
+        self.edit_session = session;
         self.edit_origin = None;
         self.editing = Some((node, col));
         self.edit_buf = initial;
@@ -532,8 +647,18 @@ impl TreeState {
         if self.editing.is_some() {
             self.interrupt_edit(CellEditInterruptionReason::ExplicitReset);
         }
-        self.edit_draft_reported = false;
-        self.edit_draft.take()
+        self.pending_edit_reported = false;
+        self.pending_edit.take()
+    }
+
+    /// Событие выдаётся один раз, recovery-слот остаётся до `take_edit_draft`.
+    pub(crate) fn report_edit(&mut self) -> Option<CellEditInterrupted<NodeId>> {
+        if self.pending_edit_reported {
+            return None;
+        }
+        let draft = self.pending_edit.as_ref()?.clone();
+        self.pending_edit_reported = true;
+        Some(draft)
     }
 
     pub(crate) fn interrupt_edit(&mut self, reason: CellEditInterruptionReason) {
@@ -541,8 +666,8 @@ impl TreeState {
             return;
         };
         let origin = self.edit_origin.take();
-        self.edit_draft_reported = false;
-        self.edit_draft = Some(CellEditInterrupted {
+        self.pending_edit_reported = false;
+        self.pending_edit = Some(CellEditInterrupted {
             row,
             col,
             key: origin.as_ref().and_then(|o| o.key),
@@ -826,6 +951,53 @@ impl TreeState {
         items.into_iter()
     }
 
+    /// Порядок показа для экспорта «как в дереве» со штампом актуальности:
+    /// [`Self::filtered_preorder_items`] плюс видимые колонки. Не меняет кэш
+    /// вида; O(узлов) на вызов.
+    pub fn export_view<T: TreeNode>(
+        &self,
+        arena: &TreeArena<T>,
+        cols: &[ColumnDef],
+    ) -> TreeExportView {
+        self.export_view_with(arena, &(), cols)
+    }
+
+    /// [`Self::export_view`] для узлов с контекстом ([`TreeNodeCtx`]).
+    pub fn export_view_with<C: ?Sized, T: TreeNodeCtx<C>>(
+        &self,
+        arena: &TreeArena<T>,
+        ctx: &C,
+        cols: &[ColumnDef],
+    ) -> TreeExportView {
+        let stamp = self.export_stamp(arena, cols);
+        TreeExportView {
+            items: self
+                .filtered_preorder_items_with(arena, ctx, cols)
+                .collect(),
+            columns: stamp.columns.clone(),
+            stamp,
+        }
+    }
+
+    /// Текущая отметка экспорта без обхода арены (для сравнения с
+    /// [`TreeExportView::stamp`]). Сортировка, не попавшая в `cols`,
+    /// отбрасывается так же, как при построении вида.
+    #[must_use]
+    pub fn export_stamp<T>(&self, arena: &TreeArena<T>, cols: &[ColumnDef]) -> TreeExportStamp {
+        TreeExportStamp {
+            arena: arena.instance_id(),
+            version: arena.version(),
+            data_version: arena.data_version(),
+            view_revision: self.view_revision,
+            filter: self.filter.to_string(),
+            mask: self.node_mask.as_ref().map(MaskIdentity::new),
+            sort: self.sort.filter(|&(c, _)| c < cols.len()),
+            columns: (0..cols.len())
+                .filter(|&c| !self.is_column_hidden(c))
+                .collect(),
+        }
+    }
+
     /// Пересобрать плоский кэш, если сменился ключ `(экземпляр арены,
     /// версия, фильтр, сортировка, сворачивания в фильтре)`.
     pub(crate) fn ensure_flat<C: ?Sized, T: TreeNodeCtx<C>>(
@@ -1086,15 +1258,6 @@ impl FlatCache {
             }
         }
         current()
-    }
-}
-
-/// Та же ли маска: обе отсутствуют или один и тот же `Arc`.
-fn same_mask(a: Option<&Arc<[bool]>>, b: Option<&Arc<[bool]>>) -> bool {
-    match (a, b) {
-        (None, None) => true,
-        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-        _ => false,
     }
 }
 

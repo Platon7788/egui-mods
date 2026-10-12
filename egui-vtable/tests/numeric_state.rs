@@ -16,8 +16,8 @@ impl TableRow for R {
 #[test]
 fn enormous_column_indices_do_not_allocate_or_panic() {
     let mut state = TableState::new();
-    state.set_column_width(usize::MAX, f32::INFINITY);
-    state.set_column_hidden(usize::MAX, true);
+    let _ = state.set_column_width(usize::MAX, f32::INFINITY);
+    let _ = state.set_column_hidden(usize::MAX, true);
     assert_eq!(state.column_width_override(usize::MAX), None);
     assert!(!state.is_column_hidden(usize::MAX));
 }

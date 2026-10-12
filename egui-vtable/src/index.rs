@@ -28,6 +28,7 @@
 //! открывшийся хвост — O(Δ) вызовов фильтра.
 
 use crate::api::TableRowCtx;
+use egui_mods_core::mask::same_mask;
 use std::sync::{Arc, OnceLock};
 
 #[cfg(test)]
@@ -53,15 +54,6 @@ fn valid_fifo<S: crate::TableSource + ?Sized>(rows: &S) -> Option<crate::FifoWin
     rows.fifo_window().filter(|window| {
         rows.source_id() == Some(window.source_id) && window.checked_len() == Some(rows.len())
     })
-}
-
-/// Та же ли маска: обе отсутствуют или один и тот же `Arc`.
-fn same_mask(a: Option<&Arc<[bool]>>, b: Option<&Arc<[bool]>>) -> bool {
-    match (a, b) {
-        (None, None) => true,
-        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-        _ => false,
-    }
 }
 
 /// Строка `i` проходит маску (за концом маски — скрыта) и фильтр (пустой
@@ -675,22 +667,6 @@ impl IndexCache {
     #[must_use]
     pub fn len(&self) -> usize {
         self.repr.as_ref().len()
-    }
-
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-
-    /// Итератор view→source.
-    pub fn iter(&self) -> impl Iterator<Item = usize> + '_ {
-        self.repr.as_ref().iter()
-    }
-
-    /// Индекс строки в исходных данных по позиции в отображении.
-    #[must_use]
-    pub fn source_at(&self, display: usize) -> Option<usize> {
-        self.repr.as_ref().get(display)
     }
 }
 

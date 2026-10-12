@@ -396,7 +396,7 @@ fn ctrl_a_and_ctrl_c_work_without_keyboard_nav() {
         "отступ глубины, TSV"
     );
     // Скрытая колонка не копируется.
-    state.set_column_hidden(1, true);
+    let _ = state.set_column_hidden(1, true);
     state.replace_selection([ids[0], ids[5]]);
     let f = rig.tree(&mut t, &cfg, &mut state, key(Key::C, CMD));
     assert_eq!(f.copied.as_deref(), Some("a\nc\n"));
@@ -417,7 +417,7 @@ fn editor_commits_when_parent_collapsed() {
     let mut state = TreeState::new();
     let (mut t, ids) = sample();
     let (a, a1) = (ids[0], ids[1]);
-    state.start_editing(a1, 0, "a1".into());
+    let _ = state.start_editing(a1, 0, "a1".into());
     rig.tree(&mut t, &cfg, &mut state, vec![]);
     rig.tree(&mut t, &cfg, &mut state, vec![]);
     rig.tree(&mut t, &cfg, &mut state, vec![Event::Text("Z".into())]);
@@ -429,7 +429,7 @@ fn editor_commits_when_parent_collapsed() {
     assert_eq!((node, col), (a1, 0));
     assert!(v.contains('Z'), "{v:?}");
     // Удалённый узел — отмена без события.
-    state.start_editing(ids[5], 0, "c".into());
+    let _ = state.start_editing(ids[5], 0, "c".into());
     rig.tree(&mut t, &cfg, &mut state, vec![]);
     assert!(t.remove(ids[5]));
     let f = rig.tree(&mut t, &cfg, &mut state, vec![]);
@@ -476,7 +476,7 @@ fn remap_selection_moves_all_node_references() {
     let (t, ids) = sample();
     let mut state = TreeState::new();
     state.select(ids[1]);
-    state.scroll_to(ids[1]);
+    state.scroll_to_node(ids[1]);
     let cloned = state.clone();
     let _ = format!("{cloned:?}");
     let changed = state.remap_selection(|id| (id == ids[1]).then_some(ids[2]));

@@ -43,10 +43,10 @@ fn same_frame_append_respects_wheel_scroll_to_and_home_and_idle_append_still_fol
             last = rows.add_root(Row(i));
         }
         let mut state = TreeState::new();
-        state.scroll_to(last);
+        state.scroll_to_node(last);
         frame(&rig, &mut rows, &mut state, vec![]);
         frame(&rig, &mut rows, &mut state, vec![]);
-        let before = state.debug_scroll_row();
+        let before = state.scroll_row();
         assert!(before > 80.);
         let rect = rig
             .ctx()
@@ -61,7 +61,7 @@ fn same_frame_append_respects_wheel_scroll_to_and_home_and_idle_append_still_fol
                 ev::wheel(egui::vec2(0., 300.), Modifiers::NONE),
             ],
             2 => {
-                state.scroll_to(first);
+                state.scroll_to_node(first);
                 vec![]
             }
             _ => {
@@ -71,7 +71,7 @@ fn same_frame_append_respects_wheel_scroll_to_and_home_and_idle_append_still_fol
             }
         };
         let output = frame(&rig, &mut rows, &mut state, input);
-        let after = state.debug_scroll_row();
+        let after = state.scroll_row();
         match action {
             0 => assert_eq!(after, before + 1.),
             1 => assert!(
@@ -86,9 +86,9 @@ fn same_frame_append_respects_wheel_scroll_to_and_home_and_idle_append_still_fol
         rows.add_root(Row(101));
         let next = frame(&rig, &mut rows, &mut state, vec![]);
         if action == 0 {
-            assert_eq!(state.debug_scroll_row(), after + 1.);
+            assert_eq!(state.scroll_row(), after + 1.);
         } else {
-            assert!(state.debug_scroll_row() <= after);
+            assert!(state.scroll_row() <= after);
         }
         if action >= 2 {
             assert!(next.has_text("row0"));

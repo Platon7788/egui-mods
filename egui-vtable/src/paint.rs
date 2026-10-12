@@ -15,11 +15,11 @@ use egui::{
     StrokeKind, TextureId, Ui, Vec2, epaint::Galley,
 };
 
-use crate::api::{Align, Borders, CellKind, Dir, RowStyle, TableTheme};
+use crate::api::{AccessLabels, Align, Borders, CellKind, Dir, RowStyle, TableTheme};
 pub use crate::cell_paint::{
-    draw_cell_spans, draw_cell_spans_with_tooltip, draw_meter, meter_widget_info,
+    draw_cell_spans_with_tooltip, draw_meter, meter_widget_info, meter_widget_info_with,
 };
-pub use crate::header_paint::{draw_header, draw_header_rounded, draw_sort_arrow};
+pub use crate::header_paint::{draw_header_rounded, draw_sort_arrow};
 use crate::layout::{CELL_PAD_X, normalized_font};
 use egui_mods_core::text::ink_center_y;
 
@@ -675,33 +675,9 @@ pub struct CellHit {
 /// треугольником уже вычтены); `cell_rect` — вся ячейка (зона tooltip'а);
 /// `hovered` — указатель над этой ячейкой. Интерактивные id выводятся из
 /// `id`, поэтому он должен быть уникален для пары (строка, колонка).
-#[doc(hidden)]
-#[allow(clippy::too_many_arguments)]
-pub fn draw_cell(
-    ui: &Ui,
-    painter: &Painter,
-    id: Id,
-    kind: CellKind,
-    text: &str,
-    texture: Option<TextureId>,
-    x0: f32,
-    x1: f32,
-    cell_rect: Rect,
-    row_h: f32,
-    align: Align,
-    font: &FontId,
-    fg: Color32,
-    theme: &TableTheme,
-    hovered: bool,
-) -> CellHit {
-    draw_cell_with_tooltip(
-        ui, painter, id, kind, text, texture, x0, x1, cell_rect, row_h, align, font, fg, theme,
-        hovered, true,
-    )
-}
-
-/// Тот же renderer, с явным разрешением автоматической подсказки обрезанного текста.
-/// Пользовательская hover UI заменяет её, но сохраняет hover кнопок и прочий ввод.
+/// `allow_auto_tooltip` — автоматическая подсказка обрезанного текста;
+/// пользовательская hover UI заменяет её, но сохраняет hover кнопок и прочий
+/// ввод.
 #[doc(hidden)]
 #[allow(clippy::too_many_arguments)]
 pub fn draw_cell_with_tooltip(
@@ -721,6 +697,7 @@ pub fn draw_cell_with_tooltip(
     theme: &TableTheme,
     hovered: bool,
     allow_auto_tooltip: bool,
+    access: &AccessLabels,
 ) -> CellHit {
     let painter = painter.with_clip_rect(painter.clip_rect().intersect(cell_rect));
     let painter = &painter;
@@ -850,7 +827,9 @@ pub fn draw_cell_with_tooltip(
                 id.with("meter"),
                 Sense::hover(),
             );
-            resp.widget_info(|| crate::cell_paint::meter_widget_info(value, text, ui.is_enabled()));
+            resp.widget_info(|| {
+                crate::cell_paint::meter_widget_info_with(value, text, ui.is_enabled(), access)
+            });
             draw_meter(
                 painter, cell_rect, text, value, glyph, colors, font, fg, theme,
             );
@@ -1058,25 +1037,6 @@ pub fn draw_grid_rounded(
     }
 }
 
-/// Внешняя рамка и линия под шапкой.
-#[doc(hidden)]
-pub fn draw_frame(
-    painter: &Painter,
-    outer_rect: Rect,
-    header_bottom: Option<f32>,
-    borders: &Borders,
-    hair: Color32,
-) {
-    if !borders.outer {
-        return;
-    }
-    let stroke = Stroke::new(1.0, hair);
-    painter.rect_stroke(outer_rect, CornerRadius::ZERO, stroke, StrokeKind::Inside);
-    if let Some(y) = header_bottom {
-        painter.hline(outer_rect.x_range(), y, stroke);
-    }
-}
-
 /// Rounded вариант рамки; радиус совпадает с background и hit geometry.
 #[doc(hidden)]
 pub fn draw_frame_rounded(
@@ -1277,29 +1237,10 @@ pub fn claim_focus(ui: &Ui, id: Id, rect: Rect) -> bool {
 #[must_use]
 pub fn nav_key_pressed(ui: &Ui) -> bool {
     ui.input(|i| {
-        [
-            Key::ArrowDown,
-            Key::ArrowUp,
-            Key::PageDown,
-            Key::PageUp,
-            Key::Home,
-            Key::End,
-        ]
-        .iter()
-        .any(|&k| i.key_pressed(k))
+        egui_mods_core::nav::NAV_KEYS
+            .iter()
+            .any(|&k| i.key_pressed(k))
     })
-}
-
-/// Дописать ячейку TSV: `\t`, `\n`, `\r` → пробел (как
-/// `egui_mods_core::tsv`), без промежуточных `String` на ячейку.
-#[doc(hidden)]
-pub fn push_tsv_cell(out: &mut String, cell: &str) {
-    for ch in cell.chars() {
-        out.push(match ch {
-            '\t' | '\n' | '\r' => ' ',
-            c => c,
-        });
-    }
 }
 
 #[cfg(test)]

@@ -189,29 +189,6 @@ pub fn draw_sort_arrow(painter: &Painter, center: Pos2, asc: bool, color: Color3
     ));
 }
 
-/// Совместимая прямоугольная шапка.
-#[doc(hidden)]
-#[allow(clippy::too_many_arguments)]
-pub fn draw_header(
-    ui: &mut Ui,
-    id: Id,
-    painter: &Painter,
-    rect: Rect,
-    vis_cols: &[usize],
-    widths: &[f32],
-    col_xs: &[f32],
-    cols: &[ColumnDef],
-    resizable: bool,
-    menu_title: &str,
-    theme: &TableTheme,
-    sort: Option<(usize, bool)>,
-    hidden: &mut Vec<bool>,
-) -> HeaderOutcome {
-    draw_header_inner(
-        ui, id, painter, rect, vis_cols, widths, col_xs, cols, resizable, menu_title, theme, sort,
-        hidden, None,
-    )
-}
 /// Фон — точное пересечение rounded outer frame с header band;
 /// content/hit clip задаёт вызывающий Ui, не маска цветом родителя.
 #[doc(hidden)]

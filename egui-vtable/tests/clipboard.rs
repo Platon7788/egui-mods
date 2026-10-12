@@ -507,7 +507,7 @@ fn copy_columns_set_skips_out_of_range_indices() {
     let rows = [Strict, Strict];
     let mut state = TableState::new();
     state.select(0);
-    state.toggle_selection(1);
+    let _ = state.toggle_selection(1);
     let cfg = TableConfig {
         copy_columns: CopyColumns::Set(&[0, 9, usize::MAX]),
         ..Default::default()

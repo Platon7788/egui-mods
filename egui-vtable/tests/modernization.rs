@@ -1,3 +1,4 @@
+#![allow(deprecated)] // тесты прежнего ручного выселения (`shift_indices_for_eviction`)
 //! Регрессии модернизации: identity редактора, свежесть view и display-диапазоны.
 use egui::{Id, Key, Modifiers};
 use egui_test_rig::{Rig, ev};
@@ -108,7 +109,7 @@ fn editor_tracks_unique_key_after_source_reorder() {
     };
     let mut rows = vec![Row(10, "A"), Row(20, "B")];
     frame(&rig, &rows, 1, &mut state, &cfg, vec![]);
-    state.start_editing(0, 0, "draft-A".into());
+    let _ = state.start_editing(0, 0, "draft-A".into());
     frame(&rig, &rows, 1, &mut state, &cfg, vec![]);
     frame(&rig, &rows, 1, &mut state, &cfg, vec![]);
     rows.swap(0, 1);
@@ -198,10 +199,10 @@ fn home_before_append_disables_follow_newest() {
         &cfg,
         ev::key(Key::Home, Modifiers::NONE),
     );
-    assert_eq!(state.scroll_row_debug(), 0.);
+    assert_eq!(state.scroll_row(), 0.);
     rows.push(Row(100, "new"));
     frame(&rig, &rows, 1, &mut state, &cfg, vec![]);
-    assert_eq!(state.scroll_row_debug(), 0., "append must respect Home");
+    assert_eq!(state.scroll_row(), 0., "append must respect Home");
 }
 
 #[test]
@@ -277,7 +278,7 @@ fn external_source_change_preserves_draft_without_commit() {
     };
     let mut rows = vec![Row(10, "A")];
     frame(&rig, &rows, 1, &mut state, &cfg, vec![]);
-    state.start_editing(0, 0, "typed draft".into());
+    let _ = state.start_editing(0, 0, "typed draft".into());
     frame(&rig, &rows, 1, &mut state, &cfg, vec![]);
     rows[0].1 = "external";
     let e = frame(
@@ -316,7 +317,7 @@ fn ambiguous_editor_key_refuses_commit_losslessly() {
     };
     let mut rows = vec![Row(10, "A")];
     frame(&rig, &rows, 1, &mut state, &cfg, vec![]);
-    state.start_editing(0, 0, "draft".into());
+    let _ = state.start_editing(0, 0, "draft".into());
     frame(&rig, &rows, 1, &mut state, &cfg, vec![]);
     rows.push(Row(10, "A"));
     let e = frame(
@@ -347,7 +348,7 @@ fn disabled_permission_returns_draft_once() {
     };
     let rows = [Row(10, "A")];
     frame(&rig, &rows, 1, &mut state, &cfg, vec![]);
-    state.start_editing(0, 0, "draft".into());
+    let _ = state.start_editing(0, 0, "draft".into());
     frame(&rig, &rows, 1, &mut state, &cfg, vec![]);
     cfg.text_editable = false;
     let e = frame(&rig, &rows, 1, &mut state, &cfg, vec![]);
@@ -416,7 +417,7 @@ fn release_cached_memory_preserves_editor_and_preferences() {
     let mut state = TableState::new();
     state.set_filter("yes");
     state.select(1);
-    state.set_column_width(0, 180.);
+    let _ = state.set_column_width(0, 180.);
     let rows = [Row(10, "yes-A"), Row(20, "yes-B")];
     let cfg = TableConfig {
         text_editable: true,

@@ -187,7 +187,7 @@ fn t7_resize_clamps_to_min() {
     let mut state = TableState::new();
 
     // Программный ресайз в 5 px — должен подняться до min=50.
-    state.set_column_width(0, 5.0);
+    let _ = state.set_column_width(0, 5.0);
     let _ = rig.frame(vec![], |ui| {
         virtual_table(ui, Id::new("t7"), &rows, 0, &cols, &cfg, &theme, &mut state);
     });
@@ -981,14 +981,14 @@ fn zero_or_nan_row_h_does_not_hang_or_panic() {
         let _ = virtual_table(ui, Id::new("z"), &rows, 0, &cols, &cfg, &theme, &mut state);
     });
     assert!(
-        state.scroll_row_debug().is_finite(),
+        state.scroll_row().is_finite(),
         "scroll_row финитен даже при row_h=0"
     );
     cfg.row_h = f32::NAN;
     rig.frame(vec![], |ui| {
         let _ = virtual_table(ui, Id::new("z"), &rows, 0, &cols, &cfg, &theme, &mut state);
     });
-    assert!(state.scroll_row_debug().is_finite());
+    assert!(state.scroll_row().is_finite());
 }
 
 #[test]

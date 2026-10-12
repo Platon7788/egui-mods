@@ -12,7 +12,7 @@
 use crate::api::{
     CellKind, ColumnDef, Selection, TableConfig, TableEvents, TableRowCtx, TableTheme,
 };
-use crate::dnd::{self, DragItems, DragKeys, DropHover, DropMark, DropPosition, RowDragPayload};
+use crate::dnd::{self, DragItems, DragKeys, DropHover, DropMark, RowDragPayload};
 use crate::editor;
 use crate::index::ViewRef;
 use crate::layout::{CELL_PAD_X, accumulate_xs_into, compute_widths_into, sanitize_row_h};
@@ -213,7 +213,14 @@ fn draw_table<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Si
     scratch
         .vis_cols
         .extend((0..cols.len()).filter(|&c| !state.is_column_hidden(c)));
-    compute_widths_into(&mut scratch, cols, &state.widths, inner_w, theme, ui);
+    compute_widths_into(
+        &mut scratch,
+        cols,
+        state.columns.widths(),
+        inner_w,
+        theme,
+        ui,
+    );
     accumulate_xs_into(outer_rect.left(), &scratch.widths, &mut scratch.col_xs);
     let (vis_cols, widths, col_xs) = (&scratch.vis_cols, &scratch.widths, &scratch.col_xs);
     paint::view_semantics(ui, id, view.len(), vis_cols.len(), false);
@@ -318,6 +325,8 @@ fn draw_table<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Si
             ui.skip_ahead_auto_ids(1);
             None
         };
+        let sort = state.sort;
+        let (menu_title, hidden) = state.columns.menu_parts(cfg.columns_menu_title);
         let h = paint::with_clip_rect(header_ui.as_mut().unwrap_or(ui), header_clip, |ui| {
             paint::draw_header_rounded(
                 ui,
@@ -329,10 +338,10 @@ fn draw_table<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Si
                 col_xs,
                 cols,
                 cfg.resizable,
-                cfg.columns_menu_title,
+                menu_title,
                 theme,
-                state.sort,
-                &mut state.hidden,
+                sort,
+                hidden,
                 outer_rect,
                 radius,
             )
@@ -342,7 +351,7 @@ fn draw_table<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Si
             events.sort_changed = true;
         }
         if let Some((c, w)) = h.resized {
-            state.set_column_width(c, w);
+            let _ = state.set_column_width(c, w);
         }
     }
 
@@ -398,11 +407,24 @@ fn draw_table<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Si
     events.body_rect = Some(body_rect);
     let mark = if cfg.accept_drops {
         let mark = drop_target(
-            ui, id, view, rows, ctx, cfg, theme, state, body_rect, outer_rect, row_h, origin,
-            scroll_y, events,
+            ui, id, view, rows, ctx, cfg, theme, state, body_rect, outer_rect, radius, row_h,
+            origin, scroll_y, events,
         );
-        if cfg.header && events.drop_hovering.is_none() {
-            header_drop_zone::<C, R>(ui, id, ctx, theme, header_rect, outer_rect, radius, events);
+        if cfg.header
+            && events.drop_hovering.is_none()
+            && dnd::header_drop_zone(ui, id, theme, header_rect, outer_rect, radius, |payload| {
+                R::drag_label(
+                    ctx,
+                    payload,
+                    DropHover {
+                        row: None,
+                        position: None,
+                        allowed: false,
+                    },
+                )
+            })
+        {
+            events.drop_hovering = Some(false);
         }
         mark
     } else {
@@ -772,7 +794,7 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Siz
                     {
                         let mut initial = String::new();
                         row.cell(ctx, c, &mut initial);
-                        state.start_editing(src_i, c, initial);
+                        let _ = state.start_editing(src_i, c, initial);
                         editor::validate(
                             rows,
                             ctx,
@@ -927,6 +949,7 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Siz
                     cell_hovered,
                     &spans,
                     !custom_tooltip,
+                    &cfg.access_labels,
                 );
                 state.cell_spans = spans;
                 if actions && hit.toggled {
@@ -1028,7 +1051,8 @@ fn is_own_row<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Si
 /// указателя, отметка для подсветки. Нельзя сбросить на свою
 /// перетаскиваемую строку, на строку с `accepts_drop == false` и в пустое
 /// место при `accepts_drop_empty == false` (курсор `NoDrop`, отметка
-/// «нельзя», ни `drop_over`, ни `dropped`).
+/// «нельзя», ни `drop_over`, ни `dropped`). Общий хвост разбора — в
+/// [`dnd::resolve_drop`].
 #[allow(clippy::too_many_arguments)]
 fn drop_target<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Sized>(
     ui: &Ui,
@@ -1041,15 +1065,22 @@ fn drop_target<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?S
     state: &TableState,
     body_rect: Rect,
     outer_rect: Rect,
+    radius: f32,
     row_h: f32,
     origin: usize,
     scroll_y: f32,
     events: &mut TableEvents,
 ) -> Option<DropMark> {
-    let frame = dnd::probe_drop(ui, body_rect, row_h, origin, scroll_y, view.len())?;
-    if !crate::layout::rounded_contains(outer_rect, cfg.corner_radius, frame.pointer) {
-        return None;
-    }
+    let frame = dnd::probe_drop_rounded(
+        ui,
+        body_rect,
+        outer_rect,
+        radius,
+        row_h,
+        origin,
+        scroll_y,
+        view.len(),
+    )?;
     let payload = &*frame.payload;
     let own = payload.source == id;
     // Под указателем: строка (позиция по зонам, разрешение строкой) или
@@ -1068,77 +1099,42 @@ fn drop_target<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?S
             (Some(src), ok, probe.rect, ok.is_some())
         }
     };
-    // Подпись у указателя — пока кнопка зажата (в кадре сброса не нужна).
-    if !frame.released
-        && let Some(text) = R::drag_label(
-            ctx,
-            payload,
-            DropHover {
-                row: row.and_then(|s| rows.get(s).map(|r| (r, s))),
-                position,
-                allowed,
-            },
-        )
-        && let Some(p) = ui.input(|i| i.pointer.hover_pos())
-    {
-        theme.paint_drag_label(ui.ctx(), id, p, text, allowed);
-    }
-    dnd::set_drop_cursor(ui, allowed);
-    events.drop_hovering = Some(allowed);
-    if !allowed {
-        return cfg.drop_highlight.then_some(DropMark::Denied(rect));
-    }
-    events.drop_over = true;
-    events.drop_payload = Some(frame.payload.clone());
-    if frame.released {
-        events.dropped = true;
-        events.dropped_on = row;
-    }
-    // Пустое место — рамка с заливкой по всей пустой зоне (как «внутрь»).
-    let position = position.unwrap_or(DropPosition::Into);
-    if let Some(src) = row {
-        events.drop_hover = Some((src, rect));
-        events.drop_position = Some(position);
-    }
-    (cfg.drop_highlight && rect.height() > 0.0).then_some(DropMark::Target {
-        rect,
+    let resolved = dnd::resolve_drop(
+        ui,
+        id,
+        theme,
+        cfg.drop_highlight,
+        &frame,
         position,
-        line_x0: rect.left(),
-    })
-}
-
-/// Шапка колонок во время перетаскивания — зона «сюда нельзя»: подпись
-/// `drag_label` с `row: None, allowed: false`, курсор `NoDrop`,
-/// `drop_hovering == Some(false)`. Сброса над шапкой нет.
-#[allow(clippy::too_many_arguments)]
-fn header_drop_zone<C: ?Sized, R: TableRowCtx<C>>(
-    ui: &Ui,
-    id: Id,
-    ctx: &C,
-    theme: &TableTheme,
-    header_rect: Rect,
-    outer_rect: Rect,
-    radius: f32,
-    events: &mut TableEvents,
-) {
-    let Some(frame) = dnd::header_probe(ui, header_rect, outer_rect, radius) else {
-        return;
-    };
-    if !frame.released
-        && let Some(text) = R::drag_label(
-            ctx,
-            &frame.payload,
-            DropHover {
-                row: None,
-                position: None,
-                allowed: false,
-            },
-        )
-    {
-        theme.paint_drag_label(ui.ctx(), id, frame.pointer, text, false);
+        rect,
+        allowed,
+        rect.left(),
+        || {
+            R::drag_label(
+                ctx,
+                payload,
+                DropHover {
+                    row: row.and_then(|s| rows.get(s).map(|r| (r, s))),
+                    position,
+                    allowed,
+                },
+            )
+        },
+    );
+    events.drop_hovering = Some(allowed);
+    if allowed {
+        events.drop_over = true;
+        events.drop_payload = resolved.payload;
+        if resolved.released {
+            events.dropped = true;
+            events.dropped_on = row;
+        }
+        if let Some(src) = row {
+            events.drop_hover = Some((src, rect));
+            events.drop_position = Some(resolved.position);
+        }
     }
-    dnd::set_drop_cursor(ui, false);
-    events.drop_hovering = Some(false);
+    resolved.mark
 }
 
 fn handle_row_click(

@@ -214,7 +214,7 @@ fn removed_editor_is_recoverable_once_and_report_is_scope_checked_and_idempotent
     frame(&mut arena, &mut state);
     state.set_filter("2");
     state.select(child);
-    state.scroll_to(root);
+    state.scroll_to_node(root);
     assert!(state.start_editing(child, 0, "draft".into()));
     frame(&mut arena, &mut state);
     let next = policy.admit_root(&mut arena, subtree(3, 2), &[]).unwrap();
@@ -362,15 +362,15 @@ fn retention_single_pass_compensates_old_scroll_positions_exactly_once() {
         });
     };
     render(&mut arena, &mut state);
-    state.scroll_to(roots[20]);
+    state.scroll_to_node(roots[20]);
     render(&mut arena, &mut state);
-    let before = state.debug_scroll_row();
+    let before = state.scroll_row();
     assert!(before > 3.0);
     let admission = TreeRetention::with_capacity(30)
         .admit_root(&mut arena, subtree(1000, 3), &[])
         .unwrap();
     assert!(state.apply_retention(&admission.retention));
-    assert_eq!(state.debug_scroll_row(), before - 3.0);
+    assert_eq!(state.scroll_row(), before - 3.0);
     assert!(state.apply_retention(&admission.retention));
-    assert_eq!(state.debug_scroll_row(), before - 3.0);
+    assert_eq!(state.scroll_row(), before - 3.0);
 }

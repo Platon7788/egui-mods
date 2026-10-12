@@ -218,7 +218,7 @@ fn exercise_pending_anchor(invalidate_between_batches: bool) {
     let mut state = TableState::new();
     state.set_filter("all");
     frame(&rig, &source, &mut state);
-    state.set_scroll_row_debug(50.);
+    state.set_scroll_row(50.);
     state.select(50);
     source.push_batch((100..125).map(Row).collect()).unwrap();
     assert_eq!(
@@ -234,7 +234,7 @@ fn exercise_pending_anchor(invalidate_between_batches: bool) {
         100
     );
     let event = frame(&rig, &source, &mut state);
-    assert_eq!(state.scroll_row_debug(), 0.);
+    assert_eq!(state.scroll_row(), 0.);
     assert_eq!(state.selection_len(), 0);
     assert_eq!(
         event.source_sync,

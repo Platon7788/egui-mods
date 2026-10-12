@@ -12,17 +12,16 @@
 //! узлов (источник и цель) — общий код `egui_vtable::dnd`.
 
 use crate::arena::{NodeId, TreeArena, TreeNode, TreeNodeCtx};
-use crate::state::{DragOrigin, EditOrigin, FlatRow, OwnDrag, TreeState};
+use crate::state::{DragOrigin, FlatRow, OwnDrag, TreeState};
 use egui::{Color32, CornerRadius, DragAndDrop, Id, Key, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use egui_mods_core::{clipper::VisibleRange, sanitize::finite_or, visible_rows};
 use egui_vtable::dnd::{
-    self, DragItems, DragKeys, DropHover, DropMark, DropPosition, DropPositions, RowDragPayload,
+    self, DragItems, DragKeys, DropHover, DropMark, DropPositions, RowDragPayload,
 };
 use egui_vtable::layout::{accumulate_xs_into, compute_widths_into, sanitize_row_h};
 use egui_vtable::paint::{self, EditOutcome};
 use egui_vtable::{
-    Borders, CELL_PAD_X, CellEditInterrupted, CellEditInterruptionReason, CellKind, ColumnDef,
-    Selection, TableTheme,
+    Borders, CELL_PAD_X, CellEditInterrupted, CellKind, ColumnDef, Selection, TableTheme,
 };
 use std::sync::Arc;
 
@@ -159,6 +158,9 @@ pub struct TreeConfig {
     /// Подпись контекстного меню заголовка; меню только при наличии
     /// скрываемых колонок.
     pub columns_menu_title: &'static str,
+    /// Подписи AccessKit, которые виджет формирует сам (кнопка-треугольник
+    /// раскрытия, состояния шкалы); по умолчанию английские.
+    pub access_labels: egui_vtable::AccessLabels,
     /// Двойной клик по раскрываемому узлу раскрывает/сворачивает его. При
     /// `false` — только событие `double_clicked` (двойной клик = «открыть»).
     /// По умолчанию `true`.
@@ -209,6 +211,7 @@ impl Default for TreeConfig {
             auto_scroll_on_append: false,
             snap_scroll: true,
             columns_menu_title: "Колонки",
+            access_labels: egui_vtable::AccessLabels::EN,
             double_click_toggles: true,
             drag_rows: false,
             accept_drops: false,
@@ -250,12 +253,9 @@ pub fn virtual_tree_with<C: ?Sized, T: TreeNodeCtx<C>>(
     state.scroll_row = finite_or(state.scroll_row, 0.0);
     prune_dead(arena, state, &mut events);
     if state.prepared_actions_ready(arena, cols) {
-        validate_editor(arena, ctx, cols, cfg, state);
+        crate::editor::validate(arena, ctx, cols, cfg, state);
     }
-    if state.edit_draft.is_some() && !state.edit_draft_reported {
-        events.cell_edit_interrupted = state.edit_draft.clone();
-        state.edit_draft_reported = true;
-    }
+    events.cell_edit_interrupted = state.report_edit();
     // Источник перетаскивания помним, только пока наш payload жив. Без
     // drag — ни одного запроса.
     if state.drag_origin.is_some() && dnd::own_payload(ui, id).is_none() {
@@ -299,9 +299,8 @@ pub fn virtual_tree_with<C: ?Sized, T: TreeNodeCtx<C>>(
         row_h,
         &mut events,
     );
-    if state.edit_draft.is_some() && !state.edit_draft_reported {
-        events.cell_edit_interrupted = state.edit_draft.clone();
-        state.edit_draft_reported = true;
+    if events.cell_edit_interrupted.is_none() {
+        events.cell_edit_interrupted = state.report_edit();
     }
     state.flat.rows = flat;
     state.flat.taken = false;
@@ -332,61 +331,6 @@ fn prune_dead<T>(arena: &TreeArena<T>, state: &mut TreeState, events: &mut TreeE
     // несуществующего узла и молча ничего не выделял.
     state.anchor = dead(state.anchor);
     state.scroll_to = dead(state.scroll_to);
-}
-
-/// Отмена редактора, который не может быть нарисован (см. vtable).
-fn validate_editor<C: ?Sized, T: TreeNodeCtx<C>>(
-    arena: &TreeArena<T>,
-    ctx: &C,
-    cols: &[ColumnDef],
-    cfg: &TreeConfig,
-    state: &mut TreeState,
-) {
-    let Some((node, col)) = state.editing else {
-        return;
-    };
-    let ok = cfg.text_editable
-        && col < cols.len()
-        && arena.get(node).is_some_and(|n| {
-            matches!(n.data().cell_kind(ctx, col), CellKind::Text)
-                && n.data().cell_editable(ctx, col)
-        });
-    if !ok {
-        let reason = if !arena.contains(node) || col >= cols.len() {
-            CellEditInterruptionReason::MissingCell
-        } else {
-            CellEditInterruptionReason::PermissionChanged
-        };
-        state.interrupt_edit(reason);
-        return;
-    }
-    // Буфер из состояния: `String` на кадр не аллоцируется (только при открытии).
-    let mut current = std::mem::take(&mut state.edit_scratch);
-    current.clear();
-    let data = arena.get(node).expect("проверен живой узел").data();
-    data.cell(ctx, col, &mut current);
-    if let Some(origin) = &state.edit_origin {
-        let verdict =
-            if origin.arena != arena.instance_id() || origin.node != node || origin.col != col {
-                Some(CellEditInterruptionReason::IdentityChanged)
-            } else if origin.original != current {
-                Some(CellEditInterruptionReason::SourceChanged)
-            } else {
-                None
-            };
-        if let Some(reason) = verdict {
-            state.interrupt_edit(reason);
-        }
-    } else {
-        state.edit_origin = Some(EditOrigin {
-            arena: arena.instance_id(),
-            node,
-            col,
-            original: current.clone(),
-            key: data.key(ctx),
-        });
-    }
-    state.edit_scratch = current;
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -436,7 +380,14 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
     scratch
         .vis_cols
         .extend((0..cols.len()).filter(|&c| !state.is_column_hidden(c)));
-    compute_widths_into(&mut scratch, cols, &state.widths, inner_w, theme, ui);
+    compute_widths_into(
+        &mut scratch,
+        cols,
+        state.columns.widths(),
+        inner_w,
+        theme,
+        ui,
+    );
     accumulate_xs_into(outer_rect.left(), &scratch.widths, &mut scratch.col_xs);
     let (vis_cols, widths, col_xs) = (&scratch.vis_cols, &scratch.widths, &scratch.col_xs);
     paint::view_semantics(ui, id, n, vis_cols.len(), true);
@@ -456,7 +407,11 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
         state.scroll_row = (pos as f64 - f64::from((rows_fitting / 2.0).floor())).max(0.0);
     }
 
-    if ui.rect_contains_pointer(body_rect) {
+    // Колесо и фокус не реагируют на угол за скруглением рамки (как у таблицы).
+    let pointer_inside = ui
+        .input(|i| i.pointer.hover_pos())
+        .is_some_and(|p| egui_vtable::layout::rounded_contains(outer_rect, radius, p));
+    if pointer_inside && ui.rect_contains_pointer(body_rect) {
         let dy = ui.input(|i| i.smooth_scroll_delta.y);
         if dy.abs() > 0.0 {
             // Как вложенный `ScrollArea`: берём из дельты ровно сколько
@@ -473,7 +428,7 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
     }
     state.scroll_row = state.scroll_row.clamp(0.0, max_scroll_row);
     // Автопрокрутка у краёв тела во время перетаскивания над деревом-целью.
-    if cfg.accept_drops {
+    if cfg.accept_drops && pointer_inside {
         dnd::autoscroll(ui, body_rect, row_h, &mut state.scroll_row, max_scroll_row);
     }
     let draw_row = if cfg.snap_scroll {
@@ -496,14 +451,15 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
     };
     state.last_row_count = n;
 
-    let pointer_inside = ui
-        .input(|i| i.pointer.hover_pos())
-        .is_none_or(|p| egui_vtable::layout::rounded_contains(outer_rect, radius, p));
-    let has_focus = if pointer_inside {
-        paint::claim_focus(ui, id, outer_rect)
-    } else {
-        ui.memory(|m| m.has_focus(id)) && ui.input(|i| i.focused)
-    };
+    let has_focus = paint::claim_focus(
+        ui,
+        id,
+        if pointer_inside {
+            outer_rect
+        } else {
+            egui::Rect::NOTHING
+        },
+    );
 
     // Один зонд AccessKit на кадр (он берёт write-lock контекста).
     let accessibility = ui.ctx().accesskit_node_builder(id, |_| {}).is_some();
@@ -523,6 +479,8 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
             ui.skip_ahead_auto_ids(1);
             None
         };
+        let sort = state.sort;
+        let (menu_title, hidden) = state.columns.menu_parts(cfg.columns_menu_title);
         let h = paint::with_clip_rect(header_ui.as_mut().unwrap_or(ui), header_clip, |ui| {
             paint::draw_header_rounded(
                 ui,
@@ -534,10 +492,10 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
                 col_xs,
                 cols,
                 cfg.resizable,
-                cfg.columns_menu_title,
+                menu_title,
                 theme,
-                state.sort,
-                &mut state.hidden,
+                sort,
+                hidden,
                 outer_rect,
                 radius,
             )
@@ -547,7 +505,7 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
             events.sort_changed = true;
         }
         if let Some((c, w)) = h.resized {
-            state.set_column_width(c, w);
+            let _ = state.set_column_width(c, w);
         }
     }
 
@@ -611,46 +569,43 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
         set_expanded(arena, state, filtering, flat, nid, None, events);
     }
     if actions {
-        finish_undrawn_editor(flat, arena, cols, state, range, ui.ctx(), events);
+        crate::editor::finish_undrawn(flat, arena, cols, state, range, ui.ctx(), events);
     }
     if let Some(node) = drag_from {
         start_node_drag(ui, id, flat, arena, ctx, state, node);
         events.drag_started = Some(node);
     }
     events.dragging = cfg.drag_rows && dnd::own_drag_active(ui, id);
-    // Gate обязан использовать ту же первую release-позицию, что и probe_drop:
-    // последующий hover в этом кадре не меняет адрес завершённого сброса.
-    let drop_inside = ui.input(|i| {
-        let release = i.events.iter().find_map(|event| match event {
-            egui::Event::PointerButton {
-                pos,
-                button,
-                pressed: false,
-                ..
-            } => Some((*button, *pos)),
-            _ => None,
-        });
-        match release {
-            Some((egui::PointerButton::Primary, pos)) => Some(pos),
-            Some(_) => None,
-            None => i.pointer.hover_pos(),
-        }
-        .is_some_and(|p| egui_vtable::layout::rounded_contains(outer_rect, radius, p))
-    });
-    let mark = if cfg.accept_drops && drop_inside {
+    // Первая release-позиция кадра авторитетна и для probe_drop, и для проверки
+    // скруглённой рамки внутри `drop_target` (общий код с таблицей).
+    let mark = if cfg.accept_drops {
         let indent_x0 = col_xs.first().copied().unwrap_or(body_rect.left()) + CELL_PAD_X;
         paint::with_clip_rect(body_ui.as_mut().unwrap_or(ui), body_clip, |ui| {
             drop_target(
-                ui, id, flat, arena, ctx, cfg, theme, state, body_rect, row_h, origin, scroll_y,
-                indent_x0, events,
+                ui, id, flat, arena, ctx, cfg, theme, state, body_rect, outer_rect, radius, row_h,
+                origin, scroll_y, indent_x0, events,
             )
         })
     } else {
         None
     };
     events.body_rect = Some(body_rect);
-    if cfg.accept_drops && cfg.header && events.drop_hovering.is_none() {
-        header_drop_zone::<C, T>(ui, id, ctx, theme, header_rect, outer_rect, radius, events);
+    if cfg.accept_drops
+        && cfg.header
+        && events.drop_hovering.is_none()
+        && dnd::header_drop_zone(ui, id, theme, header_rect, outer_rect, radius, |payload| {
+            T::drag_label(
+                ctx,
+                payload,
+                DropHover {
+                    row: None,
+                    position: None,
+                    allowed: false,
+                },
+            )
+        })
+    {
+        events.drop_hovering = Some(false);
     }
 
     paint::draw_grid_rounded(
@@ -750,49 +705,6 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
     }
     state.at_bottom = state.scroll_row >= max_scroll_row - 0.5;
     state.layout_scratch = scratch;
-}
-
-/// Редактор, не нарисованный в кадре, не висит вечно: только что открытый
-/// за экраном — докрутка (или отмена, если узла нет в плоском виде или
-/// колонка скрыта); уже открытый ушёл с экрана (прокрутка, свёрнут
-/// родитель, фильтр) — коммит.
-fn finish_undrawn_editor<T>(
-    flat: &[FlatRow],
-    arena: &TreeArena<T>,
-    cols: &[ColumnDef],
-    state: &mut TreeState,
-    range: VisibleRange,
-    repaint: &egui::Context,
-    events: &mut TreeEvents,
-) {
-    let Some((node, col)) = state.editing else {
-        return;
-    };
-    if state.edit_drawn {
-        return;
-    }
-    if !arena.contains(node) || col >= cols.len() {
-        state.interrupt_edit(CellEditInterruptionReason::MissingCell);
-        return;
-    }
-    if state.edit_focus_pending {
-        let pos = flat.iter().position(|r| r.node == node);
-        if !state.is_column_hidden(col) && !range.is_empty() && pos.is_some() {
-            state.scroll_to = Some(node);
-            // Прокрутка применится на следующем кадре: без запроса кадр не придёт.
-            // Строка уже в диапазоне, но не нарисована (её срезал родитель) —
-            // прокрутка ничего не сдвинет: кадр не просим, иначе цикл в простое.
-            if pos.is_some_and(|p| p < range.first || p >= range.last) {
-                repaint.request_repaint();
-            }
-        } else {
-            state.interrupt_edit(CellEditInterruptionReason::MissingCell);
-        }
-        return;
-    }
-    let value = std::mem::take(&mut state.edit_buf);
-    events.cell_edit_committed = Some((node, col, value));
-    state.stop_editing();
 }
 
 /// Тело: строки видимого диапазона. Возвращает узел, у которого просили
@@ -923,22 +835,17 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
             events.double_clicked = Some(row.node);
             if cfg.text_editable
                 && state.editing.is_none()
+                && state.pending_edit.is_none()
+                && events.cell_edit_interrupted.is_none()
                 && let Some(p) = row_resp.interact_pointer_pos()
                 && let Some(slot) =
                     (0..vis_cols.len()).find(|&s| p.x >= col_xs[s] && p.x < col_xs[s + 1])
             {
                 let c = vis_cols[slot];
                 if matches!(data.cell_kind(ctx, c), CellKind::Text) && data.cell_editable(ctx, c) {
-                    let mut initial = String::new();
-                    data.cell(ctx, c, &mut initial);
-                    if state.start_editing(row.node, c, initial.clone()) {
-                        state.edit_origin = Some(EditOrigin {
-                            arena: arena.instance_id(),
-                            node: row.node,
-                            col: c,
-                            original: initial,
-                            key: data.key(ctx),
-                        });
+                    let _ = crate::editor::open(arena, ctx, state, row.node, c);
+                    if events.cell_edit_interrupted.is_none() {
+                        events.cell_edit_interrupted = state.report_edit();
                     }
                 }
             }
@@ -1005,7 +912,11 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
                         egui::WidgetInfo::labeled(
                             egui::WidgetType::Button,
                             ui.is_enabled() && actions,
-                            if row.expanded { "Collapse" } else { "Expand" },
+                            if row.expanded {
+                                cfg.access_labels.collapse
+                            } else {
+                                cfg.access_labels.expand
+                            },
                         )
                     });
                     let color = if tri_resp.hovered() {
@@ -1058,14 +969,11 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
             let kind = data.cell_kind(ctx, c);
             if actions && matches!(kind, CellKind::Text) && state.editing == Some((row.node, c)) {
                 if slot == 0 {
-                    let label = state
-                        .edit_origin
-                        .as_ref()
-                        .map_or(state.edit_buf.as_str(), |origin| origin.original.as_str());
+                    // Метка строки при правке — текущий текст (как у таблицы).
                     paint::row_semantics(
                         ui,
                         &row_resp,
-                        label,
+                        &state.edit_buf,
                         state.is_selected(row.node),
                         display_i,
                         flat.len(),
@@ -1163,6 +1071,7 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
                 cell_hovered,
                 &cell_spans,
                 !custom_tooltip,
+                &cfg.access_labels,
             );
             if actions && hit.toggled {
                 events.checkbox_toggled = Some((row.node, c));
@@ -1256,7 +1165,8 @@ fn is_dragged<C: ?Sized, T: TreeNodeCtx<C>>(
 /// Цель сброса над телом дерева: события `drop_*`, курсор, отметка для
 /// подсветки. «Внутрь» — только у раскрываемых узлов и
 /// `accepts_children`; нельзя сбросить на свой перетаскиваемый узел и его
-/// потомков (цикл) и на узел с `accepts_drop == false`.
+/// потомков (цикл) и на узел с `accepts_drop == false`. Общий хвост разбора —
+/// в [`dnd::resolve_drop`].
 #[allow(clippy::too_many_arguments)]
 fn drop_target<C: ?Sized, T: TreeNodeCtx<C>>(
     ui: &Ui,
@@ -1268,13 +1178,24 @@ fn drop_target<C: ?Sized, T: TreeNodeCtx<C>>(
     theme: &TableTheme,
     state: &TreeState,
     body_rect: Rect,
+    outer_rect: Rect,
+    radius: f32,
     row_h: f32,
     origin: usize,
     scroll_y: f32,
     indent_x0: f32,
     events: &mut TreeEvents,
 ) -> Option<DropMark> {
-    let frame = dnd::probe_drop(ui, body_rect, row_h, origin, scroll_y, flat.len())?;
+    let frame = dnd::probe_drop_rounded(
+        ui,
+        body_rect,
+        outer_rect,
+        radius,
+        row_h,
+        origin,
+        scroll_y,
+        flat.len(),
+    )?;
     let payload = &*frame.payload;
     let own = payload.source == id;
     // Сам узел или любой его предок перетаскивается этим деревом.
@@ -1307,47 +1228,43 @@ fn drop_target<C: ?Sized, T: TreeNodeCtx<C>>(
             (Some(row), ok, probe.rect, ok.is_some())
         }
     };
-    // Подпись у указателя — пока кнопка зажата (в кадре сброса не нужна).
-    if !frame.released
-        && let Some(text) = T::drag_label(
-            ctx,
-            payload,
-            DropHover {
-                row: row.and_then(|r| arena.get(r.node).map(|n| (n.data(), r.node))),
-                position,
-                allowed,
-            },
-        )
-        && let Some(p) = ui.input(|i| i.pointer.hover_pos())
-    {
-        theme.paint_drag_label(ui.ctx(), id, p, text, allowed);
-    }
-    dnd::set_drop_cursor(ui, allowed);
-    events.drop_hovering = Some(allowed);
-    if !allowed {
-        return cfg.drop_highlight.then_some(DropMark::Denied(rect));
-    }
-    events.drop_over = true;
-    events.drop_payload = Some(frame.payload.clone());
-    if frame.released {
-        events.dropped = true;
-        events.dropped_on = row.map(|r| r.node);
-    }
-    // Пустое место — рамка с заливкой по всей пустой зоне (как «внутрь»).
-    let position = position.unwrap_or(DropPosition::Into);
-    let line_x0 = match row {
-        Some(r) => {
-            events.drop_hover = Some((r.node, rect));
-            events.drop_position = Some(position);
-            indent_x0 + r.depth as f32 * INDENT_PX
-        }
-        None => rect.left(),
-    };
-    (cfg.drop_highlight && rect.height() > 0.0).then_some(DropMark::Target {
-        rect,
+    let line_x0 = row.map_or(rect.left(), |r| indent_x0 + r.depth as f32 * INDENT_PX);
+    let resolved = dnd::resolve_drop(
+        ui,
+        id,
+        theme,
+        cfg.drop_highlight,
+        &frame,
         position,
+        rect,
+        allowed,
         line_x0,
-    })
+        || {
+            T::drag_label(
+                ctx,
+                payload,
+                DropHover {
+                    row: row.and_then(|r| arena.get(r.node).map(|n| (n.data(), r.node))),
+                    position,
+                    allowed,
+                },
+            )
+        },
+    );
+    events.drop_hovering = Some(allowed);
+    if allowed {
+        events.drop_over = true;
+        events.drop_payload = resolved.payload;
+        if resolved.released {
+            events.dropped = true;
+            events.dropped_on = row.map(|r| r.node);
+        }
+        if let Some(r) = row {
+            events.drop_hover = Some((r.node, rect));
+            events.drop_position = Some(resolved.position);
+        }
+    }
+    resolved.mark
 }
 
 /// Раскрыть/свернуть узел. `expanded: None` — переключить. Обычный вид —
@@ -1404,40 +1321,6 @@ fn draw_triangle(painter: &egui::Painter, center: Pos2, expanded: bool, color: C
         ]
     };
     painter.add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
-}
-
-/// Шапка колонок во время перетаскивания — зона «сюда нельзя»: подпись
-/// `drag_label` с `row: None, allowed: false`, курсор `NoDrop`,
-/// `drop_hovering == Some(false)`. Сброса над шапкой нет.
-#[allow(clippy::too_many_arguments)]
-fn header_drop_zone<C: ?Sized, T: TreeNodeCtx<C>>(
-    ui: &Ui,
-    id: Id,
-    ctx: &C,
-    theme: &TableTheme,
-    header_rect: Rect,
-    outer_rect: Rect,
-    radius: f32,
-    events: &mut TreeEvents,
-) {
-    let Some(frame) = dnd::header_probe(ui, header_rect, outer_rect, radius) else {
-        return;
-    };
-    if !frame.released
-        && let Some(text) = T::drag_label(
-            ctx,
-            &frame.payload,
-            DropHover {
-                row: None,
-                position: None,
-                allowed: false,
-            },
-        )
-    {
-        theme.paint_drag_label(ui.ctx(), id, frame.pointer, text, false);
-    }
-    dnd::set_drop_cursor(ui, false);
-    events.drop_hovering = Some(false);
 }
 
 #[cfg(test)]

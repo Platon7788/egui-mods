@@ -2,7 +2,8 @@
 use crate::arena::{TreeArena, TreeNodeCtx};
 use crate::state::FlatRow;
 use crate::{TreeConfig, TreeState};
-use egui_vtable::{CopyColumns, CopyRejection, CopyTruncated};
+use egui_mods_core::tsv::{BoundedTsv, bounded_count, publish};
+use egui_vtable::{CopyRejection, CopyTruncated};
 
 /// Текстовое представление выбранных узлов. Потомки и скрытые узлы не
 /// добавляются автоматически: экспорт следует текущему плоскому виду.
@@ -25,16 +26,16 @@ pub(crate) fn copy_tsv<C: ?Sized, T: TreeNodeCtx<C>>(
     state: &TreeState,
     cfg: &TreeConfig,
 ) -> Result<Option<CopyTruncated>, CopyRejection> {
-    let vis_cols = match cfg.copy_columns {
-        CopyColumns::Visible => vis_cols,
-        CopyColumns::FirstVisible => &vis_cols[..vis_cols.len().min(1)],
-        CopyColumns::Set(set) => set,
-    };
+    let vis_cols = egui_vtable::clipboard::copy_column_set(
+        cfg.copy_columns,
+        state.columns.copy_columns_override(),
+        vis_cols,
+    );
     if vis_cols.is_empty() {
         return Ok(None);
     }
-    let writer = egui_vtable::clipboard::BoundedTsv::new(cfg.copy_limits);
-    let run = |writer: &mut egui_vtable::clipboard::BoundedTsv| -> Result<(), CopyRejection> {
+    let writer = BoundedTsv::new(cfg.copy_limits);
+    let run = |writer: &mut BoundedTsv| -> Result<(), CopyRejection> {
         // Дальше последнего выделенного узла вид не просматривается.
         let wanted = state.selection_len();
         let mut found = 0;
@@ -66,11 +67,11 @@ pub(crate) fn copy_tsv<C: ?Sized, T: TreeNodeCtx<C>>(
     // Желаемое число строк считается только при обрыве и в пределах бюджета
     // просмотра `max_scan_rows` (O(бюджет)); за ним — `None`.
     let total = || {
-        egui_vtable::clipboard::bounded_count(
+        bounded_count(
             flat.iter()
                 .map(|row| state.is_selected(row.node) && arena.get(row.node).is_some()),
             cfg.copy_limits.max_scan_rows,
         )
     };
-    egui_vtable::clipboard::publish(ui, writer, run, cfg.copy_overflow, total)
+    publish(ui, writer, run, cfg.copy_overflow, total)
 }

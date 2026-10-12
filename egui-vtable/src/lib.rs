@@ -11,6 +11,7 @@ mod api;
 mod cell;
 mod cell_paint;
 pub mod clipboard;
+mod column_state;
 pub mod dnd;
 mod editor;
 mod header_paint;
@@ -28,16 +29,17 @@ mod streaming;
 mod widget;
 
 pub use api::{
-    Align, Borders, CellKind, CellStyle, ColumnDef, Dir, RowStyle, Selection, Sizing, TableConfig,
-    TableEvents, TableRow, TableRowCtx, TableTheme,
+    AccessLabels, Align, Borders, CellKind, CellStyle, ColumnDef, Dir, RowStyle, Selection, Sizing,
+    TableConfig, TableEvents, TableRow, TableRowCtx, TableTheme,
 };
 pub use cell::{
     CellEditInterrupted, CellEditInterruptionReason, CellTextLayout, CellTextSpan, CopyColumns,
     CopyLimitKind, CopyLimits, CopyOverflow, CopyRejection, CopyTruncated, MeterColors, MeterState,
     MeterValue,
 };
+#[doc(hidden)]
+pub use column_state::ColumnState;
 pub use dnd::{DragItems, DropHover, DropPosition, DropPositions, RowDragPayload};
-pub use index::IndexCache;
 pub use layout::{CELL_PAD_X, SORT_ARROW_W};
 pub use paint::{
     HEADER_PAD_X, ICON_GAP, SCROLLBAR_W, arrow_center, arrow_size, blend, cell_icon_size,

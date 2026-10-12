@@ -3,6 +3,7 @@ use crate::index::ViewRef;
 use crate::paint;
 use crate::{CellKind, Selection, TableConfig, TableEvents, TableRowCtx, TableState};
 use egui::{Key, Ui};
+use egui_mods_core::nav;
 
 /// UI Shift следует отображению; публичный TableState::range_select_to остаётся
 /// диапазоном исходных индексов для совместимости программного управления.
@@ -94,28 +95,7 @@ pub(crate) fn handle_keyboard<
     if n > 0 && paint::nav_key_pressed(ui) {
         let generation = state.index.generation();
         let cur = cursor_display(state, view, generation);
-        let target = ui.input(|i| {
-            let mut d = cur;
-            if i.key_pressed(Key::ArrowDown) {
-                d = Some(d.map_or(0, |d| (d + 1).min(n - 1)));
-            }
-            if i.key_pressed(Key::ArrowUp) {
-                d = Some(d.map_or(0, |d| d.saturating_sub(1)));
-            }
-            if i.key_pressed(Key::PageDown) {
-                d = Some(d.map_or(0, |d| d.saturating_add(page_rows).min(n - 1)));
-            }
-            if i.key_pressed(Key::PageUp) {
-                d = Some(d.map_or(0, |d| d.saturating_sub(page_rows)));
-            }
-            if i.key_pressed(Key::Home) {
-                d = Some(0);
-            }
-            if i.key_pressed(Key::End) {
-                d = Some(n - 1);
-            }
-            d
-        });
+        let target = ui.input(|i| nav::nav_target(i, cur, n, page_rows));
         if let Some(disp) = target
             && let Some(src) = view.get(disp)
         {
@@ -135,7 +115,7 @@ pub(crate) fn handle_keyboard<
             }
             state.cursor = Some(src);
             state.cursor_disp = Some((src, generation, disp));
-            ensure_visible(state, disp, page_rows, max_scroll_row);
+            nav::ensure_visible(&mut state.scroll_row, disp, page_rows, max_scroll_row);
         }
     }
     if ui.input(|i| i.key_pressed(Key::Enter))
@@ -151,13 +131,13 @@ pub(crate) fn handle_keyboard<
         && ui.input(|i| i.key_pressed(Key::F2))
         && let Some(cur) = state.cursor
         && let Some(row) = rows.get(cur)
-        && let Some(&c) = vis_cols.iter().find(|&&c| {
+        && let Some(c) = nav::first_editable_column(vis_cols, |c| {
             matches!(row.cell_kind(ctx, c), CellKind::Text) && row.cell_editable(ctx, c)
         })
     {
         let mut initial = String::new();
         row.cell(ctx, c, &mut initial);
-        state.start_editing(cur, c, initial);
+        let _ = state.start_editing(cur, c, initial);
     }
 }
 
@@ -165,26 +145,13 @@ pub(crate) fn handle_keyboard<
 /// по `(курсор, поколение индекса)`.
 fn cursor_display(state: &mut TableState, view: ViewRef<'_>, generation: u64) -> Option<usize> {
     let src = state.cursor.or_else(|| state.selection.iter().next())?;
-    if let Some((s, g, d)) = state.cursor_disp
-        && s == src
-        && g == generation
-        && view.get(d) == Some(src)
-    {
-        return Some(d);
-    }
-    let d = view.position(src)?;
-    state.cursor_disp = Some((src, generation, d));
-    Some(d)
-}
-
-fn ensure_visible(state: &mut TableState, disp: usize, page_rows: usize, max_scroll_row: f64) {
-    let top = state.scroll_row;
-    let bottom = top + page_rows as f64 - 1.0;
-    if (disp as f64) < top {
-        state.scroll_row = (disp as f64).clamp(0.0, max_scroll_row);
-    } else if (disp as f64) > bottom {
-        state.scroll_row = ((disp as f64) - (page_rows as f64 - 1.0)).clamp(0.0, max_scroll_row);
-    }
+    nav::cached_position(
+        &mut state.cursor_disp,
+        src,
+        generation,
+        |d| view.get(d) == Some(src),
+        || view.position(src),
+    )
 }
 
 #[cfg(test)]

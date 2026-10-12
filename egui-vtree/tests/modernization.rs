@@ -238,7 +238,7 @@ fn arrow_right_reaches_child_beyond_u16_depth() {
     assert!(a.set_expanded(parent, true));
     let mut state = TreeState::new();
     state.select(parent);
-    state.scroll_to(parent);
+    state.scroll_to_node(parent);
     frame(&rig, &mut a, &mut state, vec![]);
     rig.ctx()
         .memory_mut(|m| m.request_focus(Id::new("tree-modern")));
@@ -260,7 +260,7 @@ fn home_then_append_does_not_restore_tail_follow() {
         last = a.add_root(N("row"));
     }
     let mut s = TreeState::new();
-    s.scroll_to(last);
+    s.scroll_to_node(last);
     let run = |a: &mut TreeArena<N>, s: &mut TreeState, events| {
         rig.frame(events, |ui| {
             egui_vtree::virtual_tree(
@@ -278,17 +278,17 @@ fn home_then_append_does_not_restore_tail_follow() {
         });
     };
     run(&mut a, &mut s, vec![]);
-    assert!(s.debug_scroll_row() > 0.0);
+    assert!(s.scroll_row() > 0.0);
     rig.ctx().memory_mut(|m| m.request_focus(Id::new("follow")));
     run(
         &mut a,
         &mut s,
         vec![ev::key_event(Key::Home, true, Modifiers::NONE)],
     );
-    assert_eq!(s.debug_scroll_row(), 0.0);
+    assert_eq!(s.scroll_row(), 0.0);
     a.add_root(N("new"));
     run(&mut a, &mut s, vec![]);
-    assert_eq!(s.debug_scroll_row(), 0.0);
+    assert_eq!(s.scroll_row(), 0.0);
 }
 #[test]
 fn rounded_outer_shape_and_cut_corner_ignore_click() {

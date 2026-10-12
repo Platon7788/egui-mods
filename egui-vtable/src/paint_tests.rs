@@ -91,13 +91,6 @@ fn next_sort_toggles_same_column_and_resets_on_other() {
 }
 
 #[test]
-fn tsv_cell_sanitizes_separators() {
-    let mut s = String::new();
-    push_tsv_cell(&mut s, "a\tb\nc\rd");
-    assert_eq!(s, "a b c d");
-}
-
-#[test]
 fn truncation_preserves_canonical_unicode_and_one_visible_row() {
     let rig = egui_test_rig::Rig::new([400.0, 300.0]).warmed_up();
     rig.frame(vec![], |ui| {
@@ -219,6 +212,7 @@ fn pill_frame(
             &theme,
             false,
             true,
+            &crate::AccessLabels::EN,
         );
     });
     (out, pill)
@@ -447,6 +441,7 @@ fn checkbox_focus_ring_is_inside_and_mark_colour_is_configurable() {
                 &theme,
                 false,
                 true,
+                &crate::AccessLabels::EN,
             );
         });
         let rects = pill_rects(&out);

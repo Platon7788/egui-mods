@@ -4,6 +4,7 @@
 //! Как и в `basic.rs`, кадры гоняет `egui_test_rig`: дельты текстур
 //! сброшены до `assert!`.
 
+#![allow(deprecated)] // тесты прежнего ручного выселения (`shift_indices_for_eviction`)
 use std::cmp::Ordering;
 
 use eframe::egui::{self, Event, Id, Key, Modifiers, Pos2, Vec2};
@@ -121,7 +122,7 @@ const CMD: Modifiers = Modifiers {
 /// Открыть редактор на `(0, 1)` и дописать `X`.
 fn open_and_type(rig: &Rig, rows: &[Row], cols: &[ColumnDef], state: &mut TableState) {
     let cfg = edit_cfg();
-    state.start_editing(0, 1, "e000".into());
+    let _ = state.start_editing(0, 1, "e000".into());
     rig.table(rows, cols, &cfg, state, vec![]); // фокус запрошен
     rig.table(rows, cols, &cfg, state, vec![]);
     rig.table(rows, cols, &cfg, state, vec![Event::Text("X".into())]);
@@ -143,7 +144,7 @@ fn editor_commits_when_scrolled_out_of_view() {
     assert_eq!((row, col), (0, 1));
     assert!(v.contains('X'), "{v:?}");
     // Редактор не «застрял»: новый открывается.
-    state.start_editing(150, 1, "x".into());
+    let _ = state.start_editing(150, 1, "x".into());
     rig.table(&rows, &cols, &cfg, &mut state, vec![]);
     assert_eq!(state.editing_cell(), Some((150, 1)));
 }
@@ -154,7 +155,7 @@ fn editor_commits_when_column_hidden() {
     let (rows, cols, cfg) = (rows(10), cols(), edit_cfg());
     let mut state = TableState::new();
     open_and_type(&rig, &rows, &cols, &mut state);
-    state.set_column_hidden(1, true);
+    let _ = state.set_column_hidden(1, true);
     let (ev, _) = rig.table(&rows, &cols, &cfg, &mut state, vec![]);
     assert!(!state.is_editing());
     assert!(ev.cell_edit_committed.is_some(), "скрытая колонка — коммит");
@@ -216,21 +217,21 @@ fn programmatic_edit_offscreen_scrolls_and_invalid_is_cancelled() {
     let (rows, cols, cfg) = (rows(300), cols(), edit_cfg());
     let mut state = TableState::new();
     // За экраном — таблица докручивает, редактор открывается.
-    state.start_editing(250, 1, "e250".into());
+    let _ = state.start_editing(250, 1, "e250".into());
     rig.table(&rows, &cols, &cfg, &mut state, vec![]);
     rig.table(&rows, &cols, &cfg, &mut state, vec![]);
     assert_eq!(state.editing_cell(), Some((250, 1)));
-    assert!(state.scroll_row_debug() > 200.0);
+    assert!(state.scroll_row() > 200.0);
     state.stop_editing();
     // Нередактируемая колонка, строка/колонка вне диапазона — отмена.
     for (r, c) in [(1, 0), (999, 1), (1, 7)] {
-        state.start_editing(r, c, String::new());
+        let _ = state.start_editing(r, c, String::new());
         let (ev, _) = rig.table(&rows, &cols, &cfg, &mut state, vec![]);
         assert!(!state.is_editing(), "({r},{c}) отменён");
         assert!(ev.cell_edit_committed.is_none());
     }
     // `text_editable = false` — тоже отмена.
-    state.start_editing(1, 1, String::new());
+    let _ = state.start_editing(1, 1, String::new());
     rig.table(&rows, &cols, &TableConfig::default(), &mut state, vec![]);
     assert!(!state.is_editing());
 }
@@ -243,7 +244,7 @@ fn ctrl_c_skips_hidden_columns_and_keeps_display_order() {
     let (rows, cols) = (rows(50), cols());
     let cfg = TableConfig::default();
     let mut state = TableState::new();
-    state.set_column_hidden(0, true);
+    let _ = state.set_column_hidden(0, true);
     state.set_sort(Some((1, false))); // по убыванию имени
     rig.table(&rows, &cols, &cfg, &mut state, vec![]);
     // Фокус кликом по верхней строке (e049), затем набор выделения.
@@ -264,7 +265,7 @@ fn ctrl_c_skips_hidden_columns_and_keeps_display_order() {
     // Без сортировки (порядок источника) и с отфильтрованной строкой.
     state.set_sort(None);
     state.set_filter("e0");
-    state.set_column_hidden(0, false);
+    let _ = state.set_column_hidden(0, false);
     state.replace_selection([7usize, 3]);
     let (_, copied) = rig.table(&rows, &cols, &cfg, &mut state, key(Key::C, CMD));
     assert_eq!(copied.as_deref(), Some("3\te003\n7\te007\n"));
@@ -297,9 +298,9 @@ fn scroll_row_after_eviction_keeps_top_row_under_filter() {
     let cfg = TableConfig::default();
     let mut state = TableState::new();
     state.set_filter("e"); // все строки, но отображение Mapped
-    state.set_scroll_row_debug(100.0);
+    state.set_scroll_row(100.0);
     rig.table(&rows, &cols, &cfg, &mut state, vec![]);
-    assert_eq!(state.scroll_row_debug(), 100.0);
+    assert_eq!(state.scroll_row(), 100.0);
     let top = rows[state.view()[100]].0;
     // FIFO: выселяем 10 старейших.
     for _ in 0..10 {
@@ -307,7 +308,7 @@ fn scroll_row_after_eviction_keeps_top_row_under_filter() {
         state.shift_indices_for_eviction();
     }
     rig.table(&rows, &cols, &cfg, &mut state, vec![]);
-    let d = state.scroll_row_debug() as usize;
+    let d = state.scroll_row() as usize;
     assert_eq!(rows[state.view()[d]].0, top, "верхняя строка на месте");
     assert_eq!(d, 90);
 }
@@ -317,11 +318,11 @@ fn scroll_row_after_eviction_identity_is_immediate() {
     let (rows, cols) = (rows(300), cols());
     let mut state = TableState::new();
     let _ = state.filtered_len(&rows, 0, &cols);
-    state.set_scroll_row_debug(100.0);
+    state.set_scroll_row(100.0);
     for _ in 0..5 {
         state.shift_indices_for_eviction();
     }
-    assert_eq!(state.scroll_row_debug(), 95.0);
+    assert_eq!(state.scroll_row(), 95.0);
 }
 
 #[test]
@@ -426,5 +427,68 @@ fn start_editing_on_a_row_clipped_by_the_parent_does_not_spin() {
         frame(&mut state),
         std::time::Duration::MAX,
         "срезанная родителем строка не крутит кадры"
+    );
+}
+
+// ─── Оракул бывших audit-probes: редактор не заходит под шапку ─────────
+
+#[test]
+fn editor_clip_stays_below_the_header_at_fractional_scroll() {
+    use egui_vtable::{ColumnDef, TableConfig, TableState, TableTheme, virtual_table};
+    struct Cell;
+    impl egui_vtable::TableRow for Cell {
+        fn cell(&self, _: usize, out: &mut String) {
+            out.clear();
+            out.push('A');
+        }
+        fn cell_editable(&self, _: usize) -> bool {
+            true
+        }
+        fn compare(&self, _: &Self, _: usize) -> Ordering {
+            Ordering::Equal
+        }
+        fn matches(&self, _: &str) -> bool {
+            true
+        }
+    }
+    let rig = egui_test_rig::Rig::new([400.0, 200.0]).warmed_up();
+    let rows: Vec<_> = (0..100).map(|_| Cell).collect();
+    let cols = [ColumnDef::new("name").fixed(200.0)];
+    let cfg = TableConfig {
+        text_editable: true,
+        snap_scroll: false,
+        ..Default::default()
+    };
+    let mut state = TableState::new();
+    assert!(state.start_editing(0, 0, "unique-draft".into()));
+    let mut body_top = 0.0;
+    let mut frame = |state: &mut TableState| {
+        rig.frame(vec![], |ui| {
+            body_top = ui.cursor().min.y + cfg.row_h;
+            let _ = virtual_table(
+                ui,
+                Id::new("clip"),
+                &rows,
+                0,
+                &cols,
+                &cfg,
+                &TableTheme::default(),
+                state,
+            );
+        })
+    };
+    frame(&mut state);
+    frame(&mut state);
+    state.set_scroll_row(0.5);
+    let output = frame(&mut state);
+    let hit = output
+        .text_hits()
+        .into_iter()
+        .find(|t| t.text == "unique-draft")
+        .expect("редактор должен рисоваться");
+    assert!(
+        hit.clip.top() >= body_top,
+        "clip редактора {:?} заходит под шапку (тело начинается с {body_top})",
+        hit.clip
     );
 }

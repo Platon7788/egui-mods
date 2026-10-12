@@ -1,5 +1,6 @@
 //! Накопление локального primary жеста с авторитетной release координатой.
-use egui::{Event, Id, PointerButton, Pos2, Response, Ui, Vec2};
+use egui::{Id, PointerButton, Pos2, Response, Ui, Vec2};
+use egui_mods_core::pointer::PrimaryRelease;
 #[derive(Clone, Copy)]
 struct Gesture {
     last: Pos2,
@@ -10,27 +11,15 @@ struct Gesture {
 pub(crate) fn delta(ui: &Ui, id: Id, response: &Response) -> Vec2 {
     let key = id.with("bounded-primary-gesture");
     let (focused, down, pressed, press, hover, release, other_release) = ui.input(|i| {
-        let first = i.events.iter().find_map(|e| match e {
-            Event::PointerButton {
-                pos,
-                button,
-                pressed: false,
-                ..
-            } => Some((*button, *pos)),
-            _ => None,
-        });
-        let release = first
-            .filter(|(button, _)| *button == PointerButton::Primary)
-            .map(|(_, pos)| pos);
-        let other = first.is_some_and(|(button, _)| button != PointerButton::Primary);
+        let first = PrimaryRelease::of(i);
         (
             i.focused,
             i.pointer.primary_down(),
             i.pointer.button_pressed(PointerButton::Primary),
             i.pointer.press_origin(),
             i.pointer.interact_pos(),
-            release,
-            other,
+            first.primary,
+            first.other,
         )
     });
     let mut gesture = ui.ctx().data(|d| d.get_temp::<Gesture>(key));

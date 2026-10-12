@@ -28,17 +28,12 @@ pub(crate) struct RequestKey {
 }
 impl RequestKey {
     fn same(&self, b: &Self) -> bool {
-        let same_mask = match (&self.mask, &b.mask) {
-            (None, None) => true,
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            _ => false,
-        };
         self.arena == b.arena
             && self.topology == b.topology
             && self.data == b.data
             && self.expansion == b.expansion
             && (Arc::ptr_eq(&self.filter, &b.filter) || self.filter == b.filter)
-            && same_mask
+            && egui_mods_core::mask::same_mask(self.mask.as_ref(), b.mask.as_ref())
             && self.sort == b.sort
             && self.external == b.external
             && self.collapse == b.collapse
@@ -148,6 +143,7 @@ struct PreparedData {
 }
 impl PreparedFlat {
     /// Число подготовленных строк.
+    #[must_use]
     pub fn len(&self) -> usize {
         self.inner.flat.rows.len()
     }
@@ -262,6 +258,9 @@ impl TreeState {
     /// Caller guard для ещё не отражённых в generic controls pending mask/source/context.
     /// false запрещает действия над строками, но сохраняет paint/wheel/scrollbar.
     /// Default true; собственные generic stale keys проверяются независимо после header.
+    /// Как `TableState::set_prepared_interactions_ready`, но у дерева гейт
+    /// действует только при `set_prepared_visibility(true)` (у таблицы — после
+    /// `set_accepted_external_sort`): механизмы принятого порядка у них разные.
     pub fn set_prepared_interactions_ready(&mut self, ready: bool) {
         self.prepared_actions_blocked = !ready;
     }
@@ -584,7 +583,7 @@ mod tests {
         let request = s.flat_request(&b, &cols, 2, 1);
         assert!(!s.filter_collapsed.contains(&new[0]));
         assert_eq!(s.selected().count(), 0);
-        assert!(s.edit_draft.is_some(), "draft не потерян при раннем bind");
+        assert!(s.pending_edit.is_some(), "draft не потерян при раннем bind");
         let flat = snapshot.prepare_flat(&request, &(), || true).unwrap();
         let retired = s.adopt_prepared_flat(&b, &cols, 2, 1, flat).unwrap();
         drop(retired);

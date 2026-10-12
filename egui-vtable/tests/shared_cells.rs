@@ -81,7 +81,7 @@ fn rich_unicode_keeps_canonical_text_and_limits_actual_clip() {
         },
     ];
     let out = rig.frame(vec![], |ui| {
-        egui_vtable::paint::draw_cell_spans(
+        egui_vtable::paint::draw_cell_spans_with_tooltip(
             ui,
             ui.painter(),
             Id::new("rich"),
@@ -98,6 +98,8 @@ fn rich_unicode_keeps_canonical_text_and_limits_actual_clip() {
             &TableTheme::default(),
             false,
             &spans,
+            true,
+            &egui_vtable::AccessLabels::EN,
         );
     });
     let hit = out
@@ -215,7 +217,7 @@ fn resize_last_primary_release_motion_is_applied_once() {
         rig.frame(input, |ui| {
             let rect = Rect::from_min_max(Pos2::ZERO, Pos2::new(300.0, 20.0));
             let p = ui.painter_at(rect);
-            let out = egui_vtable::paint::draw_header(
+            let out = egui_vtable::paint::draw_header_rounded(
                 ui,
                 Id::new("resize-final"),
                 &p,
@@ -229,6 +231,8 @@ fn resize_last_primary_release_motion_is_applied_once() {
                 &theme,
                 None,
                 &mut hidden,
+                rect,
+                0.0,
             );
             if let Some((_, w)) = out.resized {
                 width = w;
@@ -251,4 +255,35 @@ fn resize_last_primary_release_motion_is_applied_once() {
         130.0
     );
     assert_eq!(frame(vec![]), 130.0);
+}
+
+// ─── Оракулы бывших audit-probes (перенесены из docs/audit-probes) ─────
+
+#[test]
+fn infinite_fixed_and_enormous_stretch_widths_stay_finite_and_non_negative() {
+    let rig = Rig::new([400.0, 200.0]).warmed_up();
+    let theme = TableTheme::default();
+    let mut result = Vec::new();
+    rig.frame(vec![], |ui| {
+        for col in [
+            ColumnDef::new("x").fixed(f32::INFINITY),
+            ColumnDef::new("x").fixed(f32::NAN),
+            ColumnDef::new("x").stretch(f32::MAX),
+        ] {
+            result.push(egui_vtable::layout::compute_widths(
+                &[0],
+                &[col],
+                &[],
+                300.0,
+                &theme,
+                ui,
+            ));
+        }
+    });
+    for widths in result {
+        assert!(
+            widths.iter().all(|w| w.is_finite() && *w >= 0.0),
+            "{widths:?}"
+        );
+    }
 }

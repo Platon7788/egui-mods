@@ -16,6 +16,7 @@ struct Incoming<T> {
     expandable: bool,
 }
 impl<T> TreeSubtree<T> {
+    #[must_use]
     pub fn new(data: T) -> Self {
         Self {
             nodes: vec![Incoming {
@@ -144,6 +145,7 @@ pub struct TreeRetention {
     capacity: Option<usize>,
 }
 impl TreeRetention {
+    #[must_use]
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
             capacity: Some(capacity),

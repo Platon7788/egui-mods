@@ -25,7 +25,7 @@ fn exercise(start_drag: bool, primary_first: bool) {
         rig.frame(events, |ui| {
             let rect = Rect::from_min_max(Pos2::ZERO, Pos2::new(300.0, 20.0));
             let painter = ui.painter_at(rect);
-            resized = egui_vtable::paint::draw_header(
+            resized = egui_vtable::paint::draw_header_rounded(
                 ui,
                 Id::new("threshold"),
                 &painter,
@@ -39,6 +39,8 @@ fn exercise(start_drag: bool, primary_first: bool) {
                 &theme,
                 None,
                 &mut hidden,
+                rect,
+                0.0,
             )
             .resized;
             if let Some((_, new_width)) = resized {

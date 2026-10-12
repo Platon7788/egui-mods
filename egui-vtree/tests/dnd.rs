@@ -537,10 +537,7 @@ fn tree_autoscroll_and_escape() {
     h.start_drag(&rig, tree_row(1), tree_row(3));
     h.moved(&rig, Pos2::new(150.0, 297.0));
     let (out, _, _) = h.frame(&rig, vec![]);
-    assert!(
-        h.tstate.debug_scroll_row() > 0.0,
-        "у нижней кромки дерево едет"
-    );
+    assert!(h.tstate.scroll_row() > 0.0, "у нижней кромки дерево едет");
     assert_eq!(out.repaint_delay(), Duration::ZERO);
     let e = h.tree(&rig, ev::key(Key::Escape, Modifiers::NONE));
     assert!(!e.dragging && e.drop_hover.is_none(), "Esc отменил drag");

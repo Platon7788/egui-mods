@@ -1,8 +1,9 @@
 //! Выделение в видимом порядке и клавиатурная навигация дерева.
 use crate::arena::{NodeId, TreeArena, TreeNodeCtx};
-use crate::state::{EditOrigin, FlatRow, TreeState};
+use crate::state::{FlatRow, TreeState};
 use crate::widget::{TreeConfig, TreeEvents, set_expanded};
 use egui::{Key, Ui};
+use egui_mods_core::nav;
 use egui_vtable::{CellKind, ColumnDef, Selection, paint};
 
 // ─── Выделение / клавиатура ──────────────────────────────────────────
@@ -63,17 +64,13 @@ fn select_one(state: &mut TreeState, id: NodeId) -> bool {
 /// Позиция курсора в плоском виде с кэшем по `(курсор, поколение)`.
 fn cursor_display(state: &mut TreeState, flat: &[FlatRow]) -> Option<usize> {
     let cur = state.cursor?;
-    let generation = state.flat.generation;
-    if let Some((c, g, d)) = state.cursor_disp
-        && c == cur
-        && g == generation
-        && flat.get(d).is_some_and(|r| r.node == cur)
-    {
-        return Some(d);
-    }
-    let d = flat.iter().position(|r| r.node == cur)?;
-    state.cursor_disp = Some((cur, generation, d));
-    Some(d)
+    nav::cached_position(
+        &mut state.cursor_disp,
+        cur,
+        state.flat.generation,
+        |d| flat.get(d).is_some_and(|r| r.node == cur),
+        || flat.iter().position(|r| r.node == cur),
+    )
 }
 
 /// Перевести курсор на строку `disp` плоского вида с выделением по режиму
@@ -108,12 +105,7 @@ fn move_cursor<T>(
     }
     state.cursor = Some(id);
     state.cursor_disp = Some((id, state.flat.generation, disp));
-    let d = disp as f64;
-    if d < state.scroll_row {
-        state.scroll_row = d.clamp(0.0, max_scroll_row);
-    } else if d > state.scroll_row + page_rows as f64 - 1.0 {
-        state.scroll_row = (d - (page_rows as f64 - 1.0)).clamp(0.0, max_scroll_row);
-    }
+    nav::ensure_visible(&mut state.scroll_row, disp, page_rows, max_scroll_row);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -137,28 +129,7 @@ pub(crate) fn handle_keys<C: ?Sized, T: TreeNodeCtx<C>>(
     let additive = modifiers.command || modifiers.ctrl;
     if paint::nav_key_pressed(ui) {
         let cur = cursor_display(state, flat);
-        let target = ui.input(|i| {
-            let mut d = cur;
-            if i.key_pressed(Key::ArrowDown) {
-                d = Some(d.map_or(0, |d| (d + 1).min(n - 1)));
-            }
-            if i.key_pressed(Key::ArrowUp) {
-                d = Some(d.map_or(0, |d| d.saturating_sub(1)));
-            }
-            if i.key_pressed(Key::PageDown) {
-                d = Some(d.map_or(0, |d| d.saturating_add(page_rows).min(n - 1)));
-            }
-            if i.key_pressed(Key::PageUp) {
-                d = Some(d.map_or(0, |d| d.saturating_sub(page_rows)));
-            }
-            if i.key_pressed(Key::Home) {
-                d = Some(0);
-            }
-            if i.key_pressed(Key::End) {
-                d = Some(n - 1);
-            }
-            d
-        });
+        let target = ui.input(|i| nav::nav_target(i, cur, n, page_rows));
         if let Some(d) = target {
             move_cursor(
                 arena,
@@ -237,24 +208,19 @@ pub(crate) fn handle_keys<C: ?Sized, T: TreeNodeCtx<C>>(
     // F2 → редактирование первой видимой редактируемой Text-ячейки курсора.
     if cfg.text_editable
         && state.editing.is_none()
+        && state.pending_edit.is_none()
+        && events.cell_edit_interrupted.is_none()
         && ui.input(|i| i.key_pressed(Key::F2))
         && let Some(cur) = state.cursor
         && let Some(node) = arena.get(cur)
-        && let Some(&c) = vis_cols.iter().find(|&&c| {
+        && let Some(c) = nav::first_editable_column(vis_cols, |c| {
             matches!(node.data().cell_kind(ctx, c), CellKind::Text)
                 && node.data().cell_editable(ctx, c)
         })
     {
-        let mut initial = String::new();
-        node.data().cell(ctx, c, &mut initial);
-        if state.start_editing(cur, c, initial.clone()) {
-            state.edit_origin = Some(EditOrigin {
-                arena: arena.instance_id(),
-                node: cur,
-                col: c,
-                original: initial,
-                key: node.data().key(ctx),
-            });
+        let _ = crate::editor::open(arena, ctx, state, cur, c);
+        if events.cell_edit_interrupted.is_none() {
+            events.cell_edit_interrupted = state.report_edit();
         }
     }
 }

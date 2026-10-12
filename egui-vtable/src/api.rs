@@ -1,6 +1,8 @@
-//! Публичный API виджета: трейт данных, описания колонок, конфиг, тема,
-//! события. Отражает §4.1 плана `docs/PORTING-PLAN.md` — сигнатуры *ровно
-//! эти*, потребитель (VectRE) на них рассчитывает.
+//! Публичный API виджета: трейты данных ([`TableRow`], [`TableRowCtx`]), описания
+//! колонок, конфиг, тема, подписи AccessKit, события. Базовые сигнатуры
+//! (`cell`, `compare`, `matches`) стабильны — потребители (VectRE, E-NxT)
+//! на них рассчитывают; новые возможности добавляются методами по умолчанию,
+//! поля конфигурации — через `..Default::default()`.
 
 use crate::dnd::{DropHover, DropPosition, DropPositions, RowDragPayload};
 use crate::{
@@ -526,6 +528,49 @@ impl Default for Borders {
     }
 }
 
+/// Подписи для скринридера (AccessKit), которые виджеты формируют сами.
+///
+/// Как [`FilterBarLabels`](crate::FilterBarLabels): готовые константы
+/// [`Self::EN`] (умолчание — как было до появления структуры) и [`Self::RU`];
+/// хост может собрать свои. Подписи зависят от языка интерфейса, поэтому
+/// живут в конфиге виджета рядом с `columns_menu_title`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct AccessLabels {
+    /// Кнопка-треугольник свёрнутого узла дерева («раскрыть»).
+    pub expand: &'static str,
+    /// Кнопка-треугольник раскрытого узла дерева («свернуть»).
+    pub collapse: &'static str,
+    /// Суффикс подписи шкалы с неизвестным значением, вместе с ведущим
+    /// пробелом (до 64 символов).
+    pub meter_unknown: &'static str,
+    /// Суффикс подписи шкалы с некорректным значением (до 64 символов).
+    pub meter_invalid: &'static str,
+}
+
+impl AccessLabels {
+    /// Английские подписи: `Expand`, `Collapse`, ` (unknown)`, ` (invalid)`.
+    pub const EN: Self = Self {
+        expand: "Expand",
+        collapse: "Collapse",
+        meter_unknown: " (unknown)",
+        meter_invalid: " (invalid)",
+    };
+    /// Русские подписи: `Раскрыть`, `Свернуть`, ` (неизвестно)`, ` (некорректно)`.
+    pub const RU: Self = Self {
+        expand: "Раскрыть",
+        collapse: "Свернуть",
+        meter_unknown: " (неизвестно)",
+        meter_invalid: " (некорректно)",
+    };
+}
+
+impl Default for AccessLabels {
+    /// Английские — прежнее поведение виджетов.
+    fn default() -> Self {
+        Self::EN
+    }
+}
+
 /// Настройки таблицы целиком.
 ///
 /// Все поля публичны — можно свободно перекраивать между кадрами. Ни одно
@@ -580,6 +625,9 @@ pub struct TableConfig {
     /// Подпись контекстного меню заголовка (список скрываемых колонок).
     /// Меню не показывается, если ни одна колонка не `hideable`.
     pub columns_menu_title: &'static str,
+    /// Подписи AccessKit, которые виджет формирует сам (состояния шкалы);
+    /// по умолчанию английские, см. [`AccessLabels`].
+    pub access_labels: AccessLabels,
     /// Строки — источник перетаскивания (opt-in, как `text_editable`):
     /// нажатие на строке и сдвиг дальше порога egui дают
     /// [`TableEvents::drag_started`] и кладут [`RowDragPayload`] в
@@ -624,6 +672,7 @@ impl Default for TableConfig {
             auto_scroll_on_append: false,
             snap_scroll: true,
             columns_menu_title: "Колонки",
+            access_labels: AccessLabels::EN,
             drag_rows: false,
             accept_drops: false,
             drop_positions: DropPositions::BETWEEN,

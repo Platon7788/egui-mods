@@ -75,7 +75,7 @@ fn wheel_over_table_scrolls_the_table_and_leftover_at_the_edge_goes_to_the_paren
     for _ in 0..8 {
         parent = nested_frame(&rig, &rows, &mut state, vec![]);
     }
-    assert!(state.scroll_row_debug() > 0.0, "таблица прокрутилась");
+    assert!(state.scroll_row() > 0.0, "таблица прокрутилась");
     assert_eq!(parent, 0.0, "родитель не двигается, пока таблица может");
     for _ in 0..40 {
         parent = nested_frame(
@@ -88,7 +88,7 @@ fn wheel_over_table_scrolls_the_table_and_leftover_at_the_edge_goes_to_the_paren
     for _ in 0..8 {
         parent = nested_frame(&rig, &rows, &mut state, vec![]);
     }
-    assert!(state.scroll_row_debug() >= 85.0, "таблица упёрлась в конец");
+    assert!(state.scroll_row() >= 85.0, "таблица упёрлась в конец");
     assert!(parent > 0.0, "у края таблицы колесо прокручивает родителя");
 }
 
@@ -273,8 +273,8 @@ fn context_menu_stays_reachable_when_every_column_is_hidden() {
         TableConfig::default(),
     );
     let mut state = TableState::new();
-    state.set_column_hidden(0, true);
-    state.set_column_hidden(1, true);
+    let _ = state.set_column_hidden(0, true);
+    let _ = state.set_column_hidden(1, true);
     let frame = |events: Vec<egui::Event>, state: &mut TableState| {
         rig.frame(events, |ui| {
             virtual_table(ui, Id::new("b5"), &rows, 0, &cols, &cfg, &theme, state);
@@ -302,7 +302,7 @@ fn menu_refuses_to_hide_the_last_visible_column() {
         TableConfig::default(),
     );
     let mut state = TableState::new();
-    state.set_column_hidden(0, true);
+    let _ = state.set_column_hidden(0, true);
     let frame = |events: Vec<egui::Event>, state: &mut TableState| {
         rig.frame(events, |ui| {
             virtual_table(ui, Id::new("b5b"), &rows, 0, &cols, &cfg, &theme, state);

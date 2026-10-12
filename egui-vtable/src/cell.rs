@@ -2,6 +2,12 @@
 use egui::Color32;
 use std::ops::Range;
 
+// Бюджет и результат ограниченного TSV живут в `egui-mods-core` (общий код
+// таблицы и дерева); здесь — прежние пути.
+pub use egui_mods_core::tsv::{
+    CopyLimitKind, CopyLimits, CopyOverflow, CopyRejection, CopyTruncated,
+};
+
 /// Геометрия отображаемого текста после padding, отступов, иконки и clip.
 /// Не содержит канонические данные строки и не ограничивает copy/edit.
 pub struct CellTextLayout<'a> {
@@ -51,32 +57,6 @@ pub enum CopyColumns {
     /// `CopyColumns` (и конфиги) `Copy`; динамический набор хост держит
     /// константой либо `Box::leak`-ит один раз.
     Set(&'static [usize]),
-}
-
-/// Что делать, когда TSV-копия не влезает в [`CopyLimits`].
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-pub enum CopyOverflow {
-    /// Отказ целиком: буфер обмена не меняется, событие `copy_rejected`.
-    #[default]
-    Refuse,
-    /// В буфер идёт начало до первого превышения (по границе строки), а
-    /// событие `copy_truncated` сообщает «скопировано N из M». Если не
-    /// влезла уже первая строка, это обычный отказ `copy_rejected`.
-    Truncate,
-}
-
-/// Копия оборвана по лимиту ([`CopyOverflow::Truncate`]).
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct CopyTruncated {
-    /// Сколько строк попало в буфер обмена.
-    pub copied: usize,
-    /// Сколько строк выделено (желаемое число строк). `None` — неизвестно:
-    /// копию остановил лимит просмотра `max_scan_rows`, и честный подсчёт
-    /// потребовал бы обойти весь вид. Подсчёт всегда укладывается в тот же
-    /// бюджет просмотра, что и сама копия.
-    pub total: Option<usize>,
-    /// Какой лимит остановил копию.
-    pub reason: CopyRejection,
 }
 
 /// Цвет диапазона байтов текста соответствующего cell/spans hook.
@@ -161,40 +141,6 @@ pub struct CellEditInterrupted<I> {
     pub draft: String,
     pub reason: CellEditInterruptionReason,
 }
-/// Ограничения синхронного атомарного TSV copy. Ноль запрещает соответствующий ресурс.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct CopyLimits {
-    pub max_rows: usize,
-    pub max_bytes: usize,
-    pub max_cells: usize,
-    pub max_scan_rows: usize,
-}
-impl Default for CopyLimits {
-    fn default() -> Self {
-        Self {
-            max_rows: 100_000,
-            max_bytes: 8 * 1024 * 1024,
-            max_cells: 1_000_000,
-            max_scan_rows: 1_000_000,
-        }
-    }
-}
-/// Исчерпанный ресурс copy.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum CopyLimitKind {
-    Rows,
-    Bytes,
-    Cells,
-    ScanRows,
-}
-/// Отказ до публикации частичного результата.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct CopyRejection {
-    pub reason: CopyLimitKind,
-    pub limit: usize,
-    pub required_at_least: usize,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

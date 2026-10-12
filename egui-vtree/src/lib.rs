@@ -1,14 +1,18 @@
 //! # egui-vtree
 //!
 //! Виртуальное дерево для egui. Модель — арена с генерационными `NodeId`,
-//! плоский кэш видимых строк, перестраиваемый только на смену структуры,
-//! раскрытия, фильтра или сортировки. Мультиколонки живут через тот же
+//! плоский кэш видимых строк, который перестраивается только при смене ключа
+//! `(экземпляр арены, версия структуры и раскрытия, фильтр, маска узлов,
+//! сортировка, сворачивания в фильтре)`; версия данных узлов входит в ключ
+//! только при активном фильтре или внутренней сортировке, поэтому правка
+//! ячейки без них вид не пересобирает. Мультиколонки живут через тот же
 //! [`ColumnDef`] из `egui-vtable`, а заголовок, ячейки, редактор, сетка и
 //! скроллбар рисуются общим кодом `egui_vtable::paint` — потребитель
 //! получает одинаковое поведение и в таблицах, и в деревьях.
 
 mod arena;
 mod copy;
+mod editor;
 mod flags;
 mod navigation;
 mod prepared;
@@ -23,7 +27,7 @@ pub use retention::{
     TreeAdmission, TreeAdmissionError, TreeBatchAdmission, TreeBatchAdmissionError, TreeRetention,
     TreeRetentionError, TreeRetentionPreview, TreeRetentionReport, TreeSubtree,
 };
-pub use state::{PreorderItem, TreeState};
+pub use state::{PreorderItem, TreeExportStamp, TreeExportView, TreeState};
 pub use widget::{
     SCROLLBAR_W, TreeConfig, TreeEvents, dragged_nodes, virtual_tree, virtual_tree_with,
 };
@@ -38,4 +42,4 @@ pub use egui_vtable::{
     MeterColors, MeterValue, RowDragPayload, RowStyle, Selection, Sizing, TableTheme,
 };
 // Поле фильтра — общее с таблицей (живёт в `egui-mods-core`).
-pub use egui_vtable::{FilterBarLabels, FilterBarOptions, filter_bar};
+pub use egui_vtable::{AccessLabels, FilterBarLabels, FilterBarOptions, filter_bar};

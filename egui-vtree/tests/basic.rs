@@ -157,9 +157,9 @@ fn zero_or_nan_row_h_does_not_produce_nan_scroll() {
     );
     // scroll_row финитный.
     assert!(
-        state.debug_scroll_row().is_finite(),
+        state.scroll_row().is_finite(),
         "scroll_row не должен становиться NaN: {}",
-        state.debug_scroll_row()
+        state.scroll_row()
     );
     // NaN row_h — тоже.
     cfg.row_h = f32::NAN;
@@ -174,7 +174,7 @@ fn zero_or_nan_row_h_does_not_produce_nan_scroll() {
             &mut state,
         );
     });
-    assert!(state.debug_scroll_row().is_finite());
+    assert!(state.scroll_row().is_finite());
 }
 
 #[test]
@@ -244,7 +244,7 @@ fn huge_tree_far_scroll_paints_one_row_per_y() {
     let rig = rig(Vec2::new(400.0, 400.0));
     for target in [2_987_654u32, N - 3, 1_000_003] {
         let mut state = TreeState::new();
-        state.scroll_to(roots[target as usize]);
+        state.scroll_to_node(roots[target as usize]);
         let mut out = None;
         for _ in 0..2 {
             out = Some(rig.frame(vec![], |ui| {

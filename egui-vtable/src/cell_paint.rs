@@ -1,6 +1,8 @@
 //! Общая статичная шкала и цветные диапазоны текста: один galley, локальный clip.
 use crate::paint::{CellHit, draw_cell_with_tooltip, draw_leading_texture};
-use crate::{Align, CellKind, CellTextSpan, MeterColors, MeterState, MeterValue, TableTheme};
+use crate::{
+    AccessLabels, Align, CellKind, CellTextSpan, MeterColors, MeterState, MeterValue, TableTheme,
+};
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, CornerRadius, FontId, Id, Painter, Pos2, Rect, Sense, Stroke, TextureId, Ui};
 use egui_mods_core::text::{elided_job, ink_center_y};
@@ -32,35 +34,10 @@ fn rich_job(text: &str, spans: &[CellTextSpan], font: &FontId, width: f32) -> La
     job.append(&text[end..], 0.0, default);
     job
 }
-/// Совместимый renderer: обычные ячейки делегируются paint::draw_cell.
-/// Диапазоны применяются только к Text; copy/edit сохраняют каноническую строку.
-#[doc(hidden)]
-#[allow(clippy::too_many_arguments)]
-pub fn draw_cell_spans(
-    ui: &Ui,
-    painter: &Painter,
-    id: Id,
-    kind: CellKind,
-    text: &str,
-    texture: Option<TextureId>,
-    x0: f32,
-    x1: f32,
-    cell_rect: Rect,
-    row_h: f32,
-    align: Align,
-    font: &FontId,
-    fg: Color32,
-    theme: &TableTheme,
-    hovered: bool,
-    spans: &[CellTextSpan],
-) -> CellHit {
-    draw_cell_spans_with_tooltip(
-        ui, painter, id, kind, text, texture, x0, x1, cell_rect, row_h, align, font, fg, theme,
-        hovered, spans, true,
-    )
-}
 
-/// Совместимый renderer с возможностью заменить автоматическую подсказку custom UI.
+/// Renderer ячейки: обычные ячейки делегируются `paint::draw_cell_with_tooltip`,
+/// диапазоны применяются только к Text; copy/edit сохраняют каноническую строку.
+/// `allow_auto_tooltip = false` заменяет автоматическую подсказку custom UI.
 #[doc(hidden)]
 #[allow(clippy::too_many_arguments)]
 pub fn draw_cell_spans_with_tooltip(
@@ -81,6 +58,7 @@ pub fn draw_cell_spans_with_tooltip(
     hovered: bool,
     spans: &[CellTextSpan],
     allow_auto_tooltip: bool,
+    access: &AccessLabels,
 ) -> CellHit {
     if kind != CellKind::Text || spans.is_empty() {
         return draw_cell_with_tooltip(
@@ -100,6 +78,7 @@ pub fn draw_cell_spans_with_tooltip(
             theme,
             hovered,
             allow_auto_tooltip,
+            access,
         );
     }
     let painter = painter.with_clip_rect(painter.clip_rect().intersect(cell_rect));
@@ -236,16 +215,33 @@ pub fn draw_meter(
         .galley(pos, g, colors.filled_text);
 }
 
-/// Семантика статичной шкалы: labels ограничены, Unknown и Invalid различаются.
+/// Предел длины суффикса состояния шкалы в [`AccessLabels`] (символов).
+const MAX_SUFFIX_CHARS: usize = 64;
+
+/// Семантика статичной шкалы: labels ограничены, Unknown и Invalid различаются
+/// (подписи по умолчанию — английские, см. [`AccessLabels`]).
 #[doc(hidden)]
 pub fn meter_widget_info(value: MeterValue, label: &str, enabled: bool) -> egui::WidgetInfo {
-    let mut label: String = label.chars().take(1014).collect();
+    meter_widget_info_with(value, label, enabled, &AccessLabels::EN)
+}
+
+/// [`meter_widget_info`] с подписями состояний хоста.
+#[doc(hidden)]
+pub fn meter_widget_info_with(
+    value: MeterValue,
+    label: &str,
+    enabled: bool,
+    access: &AccessLabels,
+) -> egui::WidgetInfo {
     let state = value.normalized();
-    match state {
-        MeterState::Unknown => label.push_str(" (unknown)"),
-        MeterState::Invalid => label.push_str(" (invalid)"),
-        MeterState::Fraction(_) => {}
-    }
+    let suffix = match state {
+        MeterState::Unknown => access.meter_unknown,
+        MeterState::Invalid => access.meter_invalid,
+        MeterState::Fraction(_) => "",
+    };
+    // Подпись и суффикс ограничены порознь: итог не длиннее 1078 символов.
+    let mut label: String = label.chars().take(1014).collect();
+    label.extend(suffix.chars().take(MAX_SUFFIX_CHARS));
     let mut info = egui::WidgetInfo::labeled(egui::WidgetType::ProgressIndicator, enabled, label);
     info.value = match state {
         MeterState::Fraction(v) => Some(v),

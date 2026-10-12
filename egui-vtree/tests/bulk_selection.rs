@@ -105,11 +105,12 @@ fn replace_anchor_is_first_incoming_even_when_old_anchor_survives() {
     assert_eq!(s.selection_len(), 2);
     assert_eq!(
         s.cursor(),
-        Some(first),
-        "bulk replacement leaves cursor unchanged"
+        Some(last),
+        "курсор — последний входящий узел (как у таблицы)"
     );
     s.replace_selection([]);
     assert_eq!(s.selection_anchor(), None);
+    assert_eq!(s.cursor(), None, "пустой набор снимает и курсор");
 }
 
 #[test]

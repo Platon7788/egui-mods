@@ -203,7 +203,7 @@ fn flags_off_change_nothing() {
     assert!(payload(&rig).is_none());
     // Указатель у нижней кромки — автопрокрутки нет.
     h.step(&rig, vec![]);
-    assert_eq!(h.state.scroll_row_debug(), 0.0);
+    assert_eq!(h.state.scroll_row(), 0.0);
     let e = h.release(&rig, Pos2::new(100.0, 197.0));
     assert!(no_dnd(&e));
     // Чужой payload над таблицей без accept_drops — не цель.
@@ -577,21 +577,21 @@ fn autoscroll_near_edges_while_dragging() {
     let mut h = H::new(200);
     h.step(&rig, vec![]);
     h.start_drag(&rig, row_center(1), row_center(3));
-    assert_eq!(h.state.scroll_row_debug(), 0.0);
+    assert_eq!(h.state.scroll_row(), 0.0);
 
     // Середина тела — прокрутки нет.
     h.moved(&rig, row_center(4));
     h.step(&rig, vec![]);
-    assert_eq!(h.state.scroll_row_debug(), 0.0);
+    assert_eq!(h.state.scroll_row(), 0.0);
 
     // У нижней кромки — едет вниз, пока держим, и просит кадры.
     let (out, _) = h.frame(&rig, vec![Event::PointerMoved(Pos2::new(100.0, 197.0))]);
-    let mut last = h.state.scroll_row_debug();
+    let mut last = h.state.scroll_row();
     assert!(last > 0.0, "первый кадр у кромки уже прокручивает");
     assert_eq!(out.repaint_delay(), Duration::ZERO, "кадры просит виджет");
     for _ in 0..10 {
         let (out, e) = h.frame(&rig, vec![]);
-        let now = h.state.scroll_row_debug();
+        let now = h.state.scroll_row();
         assert!(now > last, "прокрутка идёт без движения мыши");
         assert_eq!(out.repaint_delay(), Duration::ZERO);
         assert!(e.drop_hover.is_some(), "цель — строка под указателем");
@@ -599,15 +599,15 @@ fn autoscroll_near_edges_while_dragging() {
     }
     // У верхней кромки — обратно.
     h.moved(&rig, Pos2::new(100.0, 22.0));
-    let before = h.state.scroll_row_debug();
+    let before = h.state.scroll_row();
     h.step(&rig, vec![]);
-    assert!(h.state.scroll_row_debug() < before);
+    assert!(h.state.scroll_row() < before);
 
     // У предела прокрутки кадры не просятся.
-    h.state.set_scroll_row_debug(0.0);
+    h.state.set_scroll_row(0.0);
     h.step(&rig, vec![]);
     let (out, _) = h.frame(&rig, vec![]);
-    assert_eq!(h.state.scroll_row_debug(), 0.0);
+    assert_eq!(h.state.scroll_row(), 0.0);
     assert_eq!(
         out.repaint_delay(),
         Duration::MAX,
@@ -639,7 +639,7 @@ fn no_repaint_requests_after_drag_ends() {
     let rig = rig();
     let mut on = H::new(200);
     let with_dnd = repaints_after_drag(&mut on, &rig);
-    assert!(on.state.scroll_row_debug() > 0.0, "автопрокрутка была");
+    assert!(on.state.scroll_row() > 0.0, "автопрокрутка была");
     // Та же последовательность без drag-флагов — эталон egui: один кадр
     // «досчёта» после ввода egui просит сам.
     let mut off = H::new(200);

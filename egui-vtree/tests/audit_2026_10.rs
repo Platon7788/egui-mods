@@ -153,7 +153,7 @@ fn wheel_over_tree_scrolls_the_tree_and_leftover_at_the_edge_goes_to_the_parent(
     for _ in 0..8 {
         parent = nested_frame(&rig, &mut arena, &mut state, vec![]);
     }
-    assert!(state.debug_scroll_row() > 0.0, "дерево прокрутилось");
+    assert!(state.scroll_row() > 0.0, "дерево прокрутилось");
     assert_eq!(parent, 0.0, "родитель не двигается, пока дерево может");
     // Докрутить дерево до конца: остаток отдаётся родителю.
     for _ in 0..40 {
@@ -167,7 +167,7 @@ fn wheel_over_tree_scrolls_the_tree_and_leftover_at_the_edge_goes_to_the_parent(
     for _ in 0..8 {
         parent = nested_frame(&rig, &mut arena, &mut state, vec![]);
     }
-    let end = state.debug_scroll_row();
+    let end = state.scroll_row();
     assert!(end >= 90.0, "дерево упёрлось в конец: {end}");
     assert!(parent > 0.0, "у края дерева колесо прокручивает родителя");
 }

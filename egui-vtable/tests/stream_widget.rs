@@ -102,7 +102,7 @@ fn surviving_editor_selection_cursor_and_anchor_follow_sequence_after_batch_evic
     let mut state = TableState::new();
     let cfg = editing();
     state.replace_selection([0, 1]);
-    state.toggle_selection(2);
+    let _ = state.toggle_selection(2);
     frame(&rig, &source, &mut state, &cfg, vec![]);
     assert_eq!(state.selection_anchor(), Some(2));
     assert!(state.start_editing(1, 0, "draft-one".into()));
@@ -176,7 +176,7 @@ fn semantic_get_mut_change_interrupts_old_text_with_same_caller_version() {
     let mut state = TableState::new();
     let cfg = editing();
     frame(&rig, &source, &mut state, &cfg, vec![]);
-    state.start_editing(1, 0, "draft-one".into());
+    let _ = state.start_editing(1, 0, "draft-one".into());
     frame(&rig, &source, &mut state, &cfg, vec![]);
     source.get_mut(1).unwrap().text = "external-one".into();
     let event = frame(
@@ -204,10 +204,10 @@ fn clear_and_replacement_do_not_alias_same_sequence_or_caller_version() {
         let mut source = source(3, &counts);
         let mut state = TableState::new();
         let cfg = editing();
-        state.set_column_width(0, 180.);
+        let _ = state.set_column_width(0, 180.);
         state.select(0);
         frame(&rig, &source, &mut state, &cfg, vec![]);
-        state.start_editing(0, 0, "old-source-draft".into());
+        let _ = state.start_editing(0, 0, "old-source-draft".into());
         frame(&rig, &source, &mut state, &cfg, vec![]);
         let old_id = source.source_id();
         if clear {
@@ -575,14 +575,14 @@ fn fifo_evicted_filtered_top_uses_first_survivor_instead_of_old_display_offset()
         ..Default::default()
     };
     frame(&rig, &source, &mut state, &cfg, vec![]);
-    state.set_scroll_row_debug(40.25);
+    state.set_scroll_row(40.25);
     frame(&rig, &source, &mut state, &cfg, vec![]);
     source
         .push_batch((200..300).map(|i| row(i, &counts)).collect())
         .unwrap();
     frame(&rig, &source, &mut state, &cfg, vec![]);
     assert_eq!(
-        state.scroll_row_debug(),
+        state.scroll_row(),
         0.25,
         "первая surviving even строка, сохранена дробная часть"
     );
