@@ -359,3 +359,39 @@ fn remap_selection_moves_anchor_for_next_shift_click() {
     assert_eq!(state.selection_anchor(), Some(9));
     assert_eq!(state.cursor(), Some(9));
 }
+
+#[test]
+fn start_editing_on_offscreen_row_requests_a_repaint_for_the_deferred_scroll() {
+    // B2: `scroll_to` ставился в конце кадра без запроса кадра — таблица
+    // «замирала» до движения мыши и редактор не открывался.
+    let rig = Rig::new(Vec2::new(400.0, 200.0));
+    let (rows, cols, cfg) = (rows(200), cols(), edit_cfg());
+    let theme = TableTheme::default();
+    let mut state = TableState::new();
+    let frame = |state: &mut TableState| {
+        rig.rig
+            .frame(vec![], |ui| {
+                virtual_table(ui, Id::new("t"), &rows, 0, &cols, &cfg, &theme, state);
+            })
+            .repaint_delay()
+    };
+    for _ in 0..4 {
+        frame(&mut state);
+    }
+    assert_eq!(frame(&mut state), std::time::Duration::MAX, "покой");
+    assert!(state.start_editing(150, 1, "x".into()));
+    assert_eq!(
+        frame(&mut state),
+        std::time::Duration::ZERO,
+        "отложенный scroll_to просит следующий кадр"
+    );
+    for _ in 0..4 {
+        frame(&mut state);
+    }
+    assert_eq!(state.editing_cell(), Some((150, 1)));
+    let idle = frame(&mut state);
+    assert!(
+        idle > std::time::Duration::ZERO,
+        "дальше только мигание курсора, не спин"
+    );
+}

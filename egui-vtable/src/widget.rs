@@ -234,7 +234,15 @@ fn draw_table<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Si
     if pointer_inside && ui.rect_contains_pointer(body_rect) {
         let dy = ui.input(|i| i.smooth_scroll_delta.y);
         if dy.abs() > 0.0 {
-            state.scroll_row -= f64::from(dy / row_h);
+            // Как вложенный `ScrollArea`: берём из дельты ровно сколько
+            // удалось прокрутить, остаток у края уходит родителю.
+            let before = state.scroll_row.clamp(0.0, max_scroll_row);
+            let after = (state.scroll_row - f64::from(dy / row_h)).clamp(0.0, max_scroll_row);
+            state.scroll_row = after;
+            let used = ((before - after) * f64::from(row_h)) as f32;
+            if used != 0.0 {
+                ui.input_mut(|i| i.smooth_scroll_delta.y -= used);
+            }
         }
     }
     state.scroll_row = state.scroll_row.clamp(0.0, max_scroll_row);
@@ -347,7 +355,7 @@ fn draw_table<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Si
         theme, state, row_h, range, scroll_y, origin, actions, events,
     );
     if actions {
-        editor::finish_undrawn(view, rows, cols, state, range, events);
+        editor::finish_undrawn(view, rows, cols, state, range, ui.ctx(), events);
     }
     if events.cell_edit_interrupted.is_none() {
         events.cell_edit_interrupted = state.report_edit();

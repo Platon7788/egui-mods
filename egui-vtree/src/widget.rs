@@ -274,6 +274,12 @@ pub fn virtual_tree_with<C: ?Sized, T: TreeNodeCtx<C>>(
     // Плоский кэш: пересборка только на смену ключа; на кадр строки
     // вынимаются (`take`, не `clone`) и возвращаются в конце.
     state.ensure_flat(arena, ctx, cols);
+    // Счёт «N из M» над деревом хост берёт из `visible_len()` прошлого кадра:
+    // число изменилось — ещё один кадр, чтобы счёт догнал (в покое — ничего).
+    let len = state.visible_len();
+    if state.drawn_len.replace(len) != Some(len) {
+        ui.ctx().request_repaint();
+    }
     let renderable = state.prepared_rows_renderable(arena);
     let flat = std::mem::take(&mut state.flat.rows);
     state.flat.taken = true;
@@ -438,7 +444,15 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
     if ui.rect_contains_pointer(body_rect) {
         let dy = ui.input(|i| i.smooth_scroll_delta.y);
         if dy.abs() > 0.0 {
-            state.scroll_row -= f64::from(dy / row_h);
+            // Как вложенный `ScrollArea`: берём из дельты ровно сколько
+            // удалось прокрутить, остаток у края уходит родителю.
+            let before = state.scroll_row.clamp(0.0, max_scroll_row);
+            let after = (state.scroll_row - f64::from(dy / row_h)).clamp(0.0, max_scroll_row);
+            state.scroll_row = after;
+            let used = ((before - after) * f64::from(row_h)) as f32;
+            if used != 0.0 {
+                ui.input_mut(|i| i.smooth_scroll_delta.y -= used);
+            }
         }
     }
     state.scroll_row = state.scroll_row.clamp(0.0, max_scroll_row);
@@ -561,7 +575,7 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
         set_expanded(arena, state, filtering, flat, nid, None, events);
     }
     if actions {
-        finish_undrawn_editor(flat, arena, cols, state, range, events);
+        finish_undrawn_editor(flat, arena, cols, state, range, ui.ctx(), events);
     }
     if let Some(node) = drag_from {
         start_node_drag(ui, id, flat, arena, ctx, state, node);
@@ -709,6 +723,7 @@ fn finish_undrawn_editor<T>(
     cols: &[ColumnDef],
     state: &mut TreeState,
     range: VisibleRange,
+    repaint: &egui::Context,
     events: &mut TreeEvents,
 ) {
     let Some((node, col)) = state.editing else {
@@ -725,6 +740,8 @@ fn finish_undrawn_editor<T>(
         if !state.is_column_hidden(col) && !range.is_empty() && flat.iter().any(|r| r.node == node)
         {
             state.scroll_to = Some(node);
+            // Прокрутка применится на следующем кадре: без запроса кадр не придёт.
+            repaint.request_repaint();
         } else {
             state.interrupt_edit(CellEditInterruptionReason::MissingCell);
         }
@@ -732,8 +749,7 @@ fn finish_undrawn_editor<T>(
     }
     let value = std::mem::take(&mut state.edit_buf);
     events.cell_edit_committed = Some((node, col, value));
-    state.editing = None;
-    state.edit_origin = None;
+    state.stop_editing();
 }
 
 /// Тело: строки видимого диапазона. Возвращает узел, у которого просили
@@ -1041,8 +1057,7 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
                     EditOutcome::Commit => {
                         let value = std::mem::take(&mut state.edit_buf);
                         events.cell_edit_committed = Some((row.node, c, value));
-                        state.editing = None;
-                        state.edit_origin = None;
+                        state.stop_editing();
                     }
                     EditOutcome::Cancel => state.stop_editing(),
                 }

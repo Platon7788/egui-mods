@@ -122,6 +122,7 @@ pub(crate) fn finish_undrawn<S: crate::TableSource + ?Sized>(
     cols: &[ColumnDef],
     state: &mut TableState,
     range: VisibleRange,
+    repaint: &egui::Context,
     events: &mut TableEvents,
 ) {
     let Some((row, col)) = state.editing else {
@@ -137,6 +138,8 @@ pub(crate) fn finish_undrawn<S: crate::TableSource + ?Sized>(
     if state.edit_focus_pending {
         if !state.is_column_hidden(col) && !range.is_empty() && view.position(row).is_some() {
             state.scroll_to = Some(row);
+            // Прокрутка применится на следующем кадре: без запроса кадр не придёт.
+            repaint.request_repaint();
         } else {
             state.interrupt_edit(Reason::MissingCell);
         }
