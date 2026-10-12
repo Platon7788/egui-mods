@@ -301,6 +301,16 @@ fn icon_button(
         };
         painter.rect_filled(rect, CornerRadius::same(2), bg);
     }
+    // Клавиатурный фокус: рамка акцента 1 px ровно по кнопке (Inside, тот же
+    // радиус) — ничего не выходит за `rect`.
+    if resp.has_focus() {
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(2),
+            Stroke::new(1.0, p.accent.to_color32()),
+            StrokeKind::Inside,
+        );
+    }
     let c = rect.center();
     let s = 5.0;
     let stroke = Stroke::new(1.2, color);

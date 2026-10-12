@@ -67,7 +67,19 @@ pub fn hex_theme(p: &ThemePalette) -> egui_hex::HexTheme {
     t.addr = p.muted.to_color32();
     t.selection = p.selection_fill();
     t.selection_outline = a(p.accent, 200);
-    t.cursor = a(p.accent, 150);
+    // Курсор — заливка под цифры: `accent_fill` (на нём читается
+    // `on_accent`), а не яркий `accent`, под которым текст темнел до чёрного.
+    t.cursor = a(p.accent_fill(), 150);
+    // Цифры под курсором — чернила, читаемые на заливке, сложенной с фоном
+    // (полупрозрачный курсор в светлом паке светлее `accent_fill`).
+    let under = p.accent_fill().alpha(150).over(p.ground);
+    t.cursor_text = [p.on_accent(), p.ink, p.ground]
+        .into_iter()
+        .max_by(|&x, &y| {
+            egui_theme::contrast_ratio(x, under).total_cmp(&egui_theme::contrast_ratio(y, under))
+        })
+        .unwrap_or(p.on_accent())
+        .to_color32();
     t.cursor_inactive = a(p.accent, 60);
     t.hover = p.hover_overlay();
     t.text = p.ink.to_color32();
@@ -184,9 +196,10 @@ pub fn table_theme(p: &ThemePalette) -> egui_vtable::TableTheme {
     // Цель перетаскивания строк — акцент, «сюда нельзя» — danger палитры.
     t.drop_target = p.accent.to_color32();
     t.drop_denied = p.danger.to_color32();
-    t.meter_fill = p.accent.to_color32();
+    // Заливка прогресса несёт текст: `accent_fill` + `on_accent` (≥ 4.5:1).
+    t.meter_fill = p.accent_fill().to_color32();
     t.meter_track = p.well.to_color32();
-    t.meter_filled_text = egui_vtable::contrast_ink(t.meter_fill);
+    t.meter_filled_text = p.on_accent().to_color32();
     t.meter_unfilled_text = p.ink.to_color32();
     t.meter_unknown = p.muted.to_color32();
     t.meter_invalid = p.danger.to_color32();
@@ -220,7 +233,8 @@ pub fn tab_theme(p: &ThemePalette) -> egui_tabs::TabTheme {
     );
     t.strip_bg = strip.to_color32();
     t.tab_bg = p.surface.to_color32();
-    t.tab_bg_hover = mix(p.surface, p.accent, if p.is_dark { 0.12 } else { 0.08 });
+    // Hover — светлота, а не акцент: как у кнопок egui (`Visuals`).
+    t.tab_bg_hover = p.widget_hover_fill();
     // Нижняя линия ленты — ровно «волосок»: смешана с фоном ленты, чтобы не
     // резать глаз на тёмных паках (чистый `hair` у Night Rider — #484848).
     t.separator = mix(strip, p.hair, 0.6);
@@ -263,6 +277,8 @@ pub fn tab_theme(p: &ThemePalette) -> egui_tabs::TabTheme {
     };
     t.text_on_light = dark_ink.to_color32();
     t.text_on_dark = light_ink.to_color32();
+    // Заголовок на заливке — AA, не 3:1: цветные вкладки не читались.
+    t.min_text_contrast = 4.5;
     // Превью содержимого вкладки: карточка `surface` с рамкой `hair`, радиус —
     // как у палитры, тень плотнее в тёмной теме.
     t.preview_bg = p.surface.to_color32();
@@ -274,12 +290,11 @@ pub fn tab_theme(p: &ThemePalette) -> egui_tabs::TabTheme {
         egui::Color32::from_black_alpha(50)
     };
     // Сегментированный стиль: неактивные — поверхность (наведение — как у
-    // кнопок ленты), рамка — `hair`, кольцо фокуса — как у остальных
-    // виджетов (`selection_ink`).
+    // кнопок ленты), рамка — `hair`, кольцо фокуса — акцент 1 px.
     t.segment_bg = p.surface.to_color32();
     t.segment_bg_hover = t.tab_bg_hover;
     t.segment_border = p.hair.to_color32();
-    t.focus_ring = p.selection_ink.to_color32();
+    t.focus_ring = p.accent.to_color32();
     // Поверхности вкладок: активная заливается тем же `ground`, что и
     // фон контента дока (`dock_theme().content_bg` берёт `active_bg` отсюда —
     // единый источник), поэтому вкладка «перетекает» в контент без шва.
@@ -327,6 +342,20 @@ pub fn tab_theme_for(p: &ThemePalette, cfg: &egui_tabs::TabControlConfig) -> egu
         }
         _ => {
             t.seam = egui::Color32::TRANSPARENT;
+            // База цветной заливки (`TabItem::tab_color` = None) — `accent_fill`,
+            // затемнённый ровно настолько, чтобы чернила `on_accent` держали
+            // 4.5:1 и на активной вкладке под курсором (она светлеет на 6 %).
+            // Яркий `accent` как заливка давал 2.96:1 с белым — тёмный текст.
+            let ink = p.on_accent();
+            t.text_on_dark = ink.to_color32();
+            let base = p.accent_fill();
+            let black = egui_theme::Rgba8::rgb(0, 0, 0);
+            t.accent = (0..=64)
+                .map(|i| base.lerp(black, i as f32 / 64.0).to_color32())
+                .find(|&c| {
+                    egui_theme::contrast_ratio(ink, opq(t.colored_fill(c, true, 1.0))) >= 4.5
+                })
+                .unwrap_or(black.to_color32());
             // Те же заливки, что красит лента (`TabTheme::colored_fill`):
             // активная / неактивная, покой и наведение.
             let bgs = [false, true].into_iter().flat_map(|active| {
@@ -377,7 +406,7 @@ pub fn window_theme(p: &ThemePalette) -> egui_window::WindowTheme {
     t.maximize = Some(p.ink_dim.to_color32());
     t.maximize_hover = p.accent.to_color32();
     // Кольцо фокуса кнопок заголовка — как у модалки и `Visuals`.
-    t.focus = Some(p.selection_ink.to_color32());
+    t.focus = Some(p.accent.to_color32());
     t.resize_grip = Some(a(p.muted, 160));
     t.resize_grip_hover = Some(p.accent.to_color32());
     t
@@ -407,12 +436,14 @@ pub fn modal_theme(p: &ThemePalette) -> egui_modal::ModalTheme {
     t.close = p.danger.to_color32();
     t.default_fill = p.surface.to_color32();
     t.default_ink = p.ink_dim.to_color32();
-    t.primary = p.cta.to_color32();
-    t.danger = p.danger.to_color32();
-    t.warn = p.warn.to_color32();
-    t.success = p.ok.to_color32();
-    t.info = p.accent.to_color32();
-    t.question = p.muted.to_color32();
+    // Заливки несут светлые чернила: цвета статусов подобраны как текст на
+    // тёмном и как заливка слишком светлы (модалка брала бы тёмные чернила).
+    t.primary = p.accent_fill().to_color32();
+    t.danger = p.status_fill(egui_theme::Status::Danger).to_color32();
+    t.warn = p.status_fill(egui_theme::Status::Warn).to_color32();
+    t.success = p.status_fill(egui_theme::Status::Ok).to_color32();
+    t.info = p.accent_fill().to_color32();
+    t.question = p.solid_fill(p.muted).to_color32();
     t.focus_ring = egui::Stroke::new(1.0, p.accent.to_color32());
     t.backdrop = if p.is_dark {
         egui::Color32::from_black_alpha(140)
@@ -938,7 +969,7 @@ mod tests {
             // Hover-состояние strip-кнопок отличается от базовой заливки.
             assert_ne!(t.tab_bg, t.tab_bg_hover);
             // Hover кнопок strip'а совпадает с hover виджетов egui.
-            assert_eq!(t.tab_bg_hover, p.hover_fill());
+            assert_eq!(t.tab_bg_hover, p.widget_hover_fill());
             // Акцент палитры прокидывается как есть — это база активной
             // вкладки, когда `TabItem::tab_color()` = None.
             assert_eq!(t.accent, p.accent.to_color32());
@@ -952,7 +983,7 @@ mod tests {
             // Сегменты: неактивный отличим от наведённого, рамка — `hair`.
             assert_ne!(t.segment_bg, t.segment_bg_hover);
             assert_eq!(t.segment_border, p.hair.to_color32());
-            assert_eq!(t.focus_ring, p.selection_ink.to_color32());
+            assert_eq!(t.focus_ring, p.accent.to_color32());
             // Поверхности вкладок: активная = фон контента, неактивная отличима.
             assert_eq!(t.active_bg, p.ground.to_color32());
             assert_ne!(t.inactive_bg, t.active_bg);

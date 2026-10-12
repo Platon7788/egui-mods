@@ -10,6 +10,29 @@
   `focus_ring` — `Stroke::new(1.0, accent)`. Тест
   `t05_modal_window_header_uses_window_theme_tokens`.
 
+### Фокус и цвета на акценте (2026-10-12)
+
+Корень «чёрного текста» SlateRider: яркий `accent` (`#5B9BD5`) даёт 2.96:1 с белым
+и 2.32:1 с `ink`, поэтому автоподбор чернил брал почти чёрный. Мосты теперь красят
+заливки `accent_fill()` / `status_fill()` и берут `on_accent()` / `on_status()`.
+
+- `table_theme`: `meter_fill = accent_fill`, `meter_filled_text = on_accent`.
+- `tab_theme`: `min_text_contrast = 4.5`, `focus_ring = accent` (был `selection_ink`),
+  `tab_bg_hover` — `widget_hover_fill` (светлота, не акцент). `tab_theme_for` для
+  цветных заливок (`compact`/`classic`): база `accent` — `accent_fill`, затемнённая до
+  4.5:1 с `on_accent` на активной вкладке под курсором; `text_on_dark = on_accent`.
+- `modal_theme`: только заливки — `primary`/`info = accent_fill`, `danger/warn/success =
+  status_fill`, `question = solid_fill(muted)`; чернила модалки теперь светлые.
+- `hex_theme`: `cursor = accent_fill α150`, новый `cursor_text`.
+- `window_theme`: `focus = accent` (был `selection_ink`).
+- `chrome`: кнопки заголовка рисуют фокус — рамка акцента 1 px `Inside` по кнопке.
+- `prof_theme`: не менялась — чернила полос зон выбираются по контрасту к
+  хэш-цвету зоны (не акценту), тёмные чернила на светлых зонах верны.
+- Тесты `tests/t05_contrast.rs` (4 пака): `on_accent`/`accent_fill`, `on_status`/
+  статусы, метр, модалка по видам и иконкам, чернила цветных вкладок на каждой
+  заливке, цифры под курсором hex; регресс — ни один текст в тёмном паке не темнее
+  `ground`.
+
 ### Радиус окна (`egui-window`, 2026-10-12)
 
 - `widgets::window_theme` радиус окна не задаёт: `WindowTheme::corner_radius`
