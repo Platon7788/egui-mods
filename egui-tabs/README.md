@@ -59,7 +59,8 @@ buttons (closing from the UI is off regardless of `closable`). The active
 segment is filled like a tab (`tab_color` or `accent`), inactive ones use
 `segment_bg` / `segment_bg_hover`; content is centered when a segment is
 wider than it (`tab_min_width`). When the strip has keyboard focus a
-`focus_ring` outlines the active segment. The preset also disables `+`,
+`focus_ring` outlines the active segment (1 px, exactly on the segment; trapezoid
+strips outline the active tab, and `+`/`▾`/`‹`/`›` show the same ring when focused). The preset also disables `+`,
 drag-reorder, middle-click close, the grow-in animation and the accent bar;
 override any field after calling it. Everything else — badges, status
 dots, pinned segments, keyboard, AccessKit `TabList` / `Tab` roles, overflow

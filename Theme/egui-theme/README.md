@@ -18,7 +18,17 @@ chrome live in [`egui-theme-kit`](../egui-theme-kit).
   literals keep working).
 - Derived colors — the single source for `Visuals` and the kit bridges:
   `selection_alpha()`, `selection_fill()`, `hover_mix()`, `hover_fill()`,
-  `hover_overlay()`, `active_mix()`, `active_fill()`, `link()`.
+  `hover_overlay()`, `active_mix()`, `active_fill()`, `link()` (accent text, 4.5:1
+  also on the hover/pressed fills).
+- Fills under text and widget-state colors: `accent_fill()` / `on_accent()`
+  (`cta`/`cta_ink`, else the accent darkened until white reaches 4.5:1),
+  `status_fill(Status::{Ok, Warn, Danger})` / `on_status()` / `solid_fill(c)`
+  (status colors shifted toward black until the ink reaches 4.5:1),
+  `widget_hover_fill()` (surface +6 % toward the light pole), `widget_pressed_fill()`
+  (surface +12 % toward black), `outline()` (`hair` raised to 3:1). `visuals()` follows the
+  state rule: hover/pressed = no accent fill, `link()` text, 1 px accent stroke,
+  `expansion` 0. Note: `Visuals::strong_text_color()` equals the pressed widget
+  text, i.e. `link()`.
 - Consumer semantic tokens `SemanticTokens { categorical: [Rgba8; 8], special }`
   (agents, tags, series; magenta "packed" role of IDA/x64dbg): every pack crate
   exports explicit `SEMANTIC`; `palette.derived_semantic()` / `categorical()` /

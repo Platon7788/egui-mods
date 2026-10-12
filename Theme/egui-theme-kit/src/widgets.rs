@@ -379,7 +379,7 @@ fn opq(c: egui::Color32) -> egui_theme::Rgba8 {
 /// Поверхности и текст — из палитры: тело — `surface`, заголовок — `well`,
 /// разделитель и рамка — `hair`, текст — `ink`, стрелка сворачивания —
 /// `ink_dim` (hover — `ok`), «во весь экран» — `ink_dim` (hover — `accent`),
-/// кольцо фокуса — `selection_ink`, штриховка ресайза — `muted` (hover —
+/// кольцо фокуса — `accent`, штриховка ресайза — `muted` (hover —
 /// `accent`). Крестик — `danger`, тень — по светлоте темы. Радиус окна
 /// (`corner_radius`) остаётся по умолчанию (`egui_window::CORNER_RADIUS`):
 /// `ThemePalette::corner` — радиус виджетов (2.0 у трёх паков) и сузил бы окна.
@@ -418,9 +418,10 @@ pub fn window_theme(p: &ThemePalette) -> egui_window::WindowTheme {
 /// База — [`egui_modal::ModalTheme::from_visuals`] от `Visuals` палитры
 /// (карточка, тень, шрифты). Сверху: карточка — `ground`, линии — `hair`,
 /// заголовок — `ink`, обычная кнопка — `surface`/`ink_dim` (как виджеты
-/// egui в покое), основное действие — `cta`, опасное и иконка ошибки —
-/// `danger`, предупреждение — `warn`, успех — `ok`, информация — `accent`,
-/// вопрос — `muted`, кольцо фокуса — `selection_ink`. Чернила кнопок
+/// egui в покое), основное действие — `accent_fill`, опасное и иконка ошибки —
+/// `status_fill(Danger)`, предупреждение — `status_fill(Warn)`, успех —
+/// `status_fill(Ok)`, информация — `accent_fill`, вопрос — `solid_fill(muted)`
+/// (заливки несут светлые чернила, а не почти чёрные), кольцо фокуса — `accent` 1 px. Чернила кнопок
 /// модалка выбирает сама по контрасту WCAG.
 #[must_use]
 pub fn modal_theme(p: &ThemePalette) -> egui_modal::ModalTheme {
