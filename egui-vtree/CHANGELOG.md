@@ -2,6 +2,78 @@
 
 ## Не выпущено
 
+### Аудит 2026-10-12, этап 2: дублирование, паритет, мёртвый код
+
+Общий код с таблицей: `ColumnState` (скрытие, ширины), цель сброса
+(`dnd::probe_drop_rounded` / `resolve_drop` / `header_drop_zone`), навигация и
+правило «первое отпускание кнопки» (`egui-mods-core`), `BoundedTsv` / `publish`
+из `egui_mods_core::tsv`. Отдельная проверка позиции отпускания перед
+`drop_target` убрана: скруглённая рамка проверяется внутри общей цели.
+
+Паритет с `egui-vtable`:
+
+- `TreeState::scroll_row()` / `set_scroll_row(f64)` — настоящий публичный
+  доступ к прокрутке (хосты её сохраняют); `debug_scroll_row` удалён.
+- `scroll_to_node(id)` вместо `scroll_to(id)` (то же понятие, что
+  `TableState::scroll_to_row`); `scroll_to` остался `#[deprecated]`-алиасом.
+- `replace_selection`: якорь — первый входящий узел, курсор — **последний**
+  (раньше курсор не менялся); пустой набор снимает якорь и курсор.
+- Новые `has_selection()` и `range_select_to(id)` (диапазон в плоском виде
+  последнего кадра от якоря; якорь вне вида или не задан — от самого узла).
+- `export_view` / `export_view_with` / `export_stamp` и
+  `TreeExportView::is_stale(&state, &arena, &cols)`: порядок экспорта
+  (`filtered_preorder_items`) со штампом актуальности — арена, версии,
+  `invalidate_view`, фильтр, маска, сортировка, видимые колонки.
+- `set_columns_menu_title(Option<Arc<str>>)` и
+  `set_copy_columns(Option<Arc<[usize]>>)`: подпись меню и набор колонок
+  копирования без `Box::leak`.
+- `TreeConfig::access_labels` (`AccessLabels::EN` по умолчанию, `RU`):
+  `Expand` / `Collapse` у кнопки-треугольника и суффиксы подписи шкалы больше
+  не зашиты.
+- Колесо и автопрокрутка дерева игнорируют срезанный скруглением угол (как у
+  таблицы), фокус берётся тем же `claim_focus` с `Rect::NOTHING` вне рамки.
+- `remap_selection` сбрасывает кэш позиции курсора; в доке описано отличие от
+  таблицы (вид дерева следует за версией арены сам).
+
+Жизненный цикл редактора (как у таблицы):
+
+- Новый модуль `editor`: `open()` фиксирует identity сразу (F2 и двойной
+  клик), `validate` / `finish_undrawn` перенесены из `widget.rs`.
+- Неоднозначный ключ узла прерывает правку с `AmbiguousIdentity` (раньше у
+  дерева проверки не было), draft сохраняется.
+- `start_editing` не паникует при исчерпании счётчика сессий — возвращает
+  `false`.
+- Метка строки при правке — текущий черновик (была исходная).
+- F2 и двойной клик не открывают редактор поверх неснятого `pending_edit` и в
+  кадре с `cell_edit_interrupted`.
+- Поля `edit_draft` / `edit_draft_reported` → `pending_edit` /
+  `pending_edit_reported` (внутренние).
+
+`#[must_use]`: `start_editing`, `set_column_hidden`, `set_column_width`,
+`toggle_selection`, `apply_retention`, `remap_selection`,
+`TreeArena::{topology_version, roots}`, геттеры `Node`,
+`TreeRetention::with_capacity`, `TreeSubtree::new`, `PreparedFlat::len`.
+
+Документация: `lib.rs` и `widget.rs` описывают полный ключ кэша (версия
+данных — только при фильтре/внутренней сортировке); `TreeNode::cell_kind`
+перечисляет все `CellKind`; `NodeId::to_u64` — не про `BTreeSet`.
+Стенд потоковой retention — пример `bench_tree_stream` (раньше лежал в
+`egui-vtable/benches`, который удалён).
+
+Миграция:
+
+- `TreeState::scroll_to(id)` → `scroll_to_node(id)` (старое имя —
+  `#[deprecated]`; его зовут VectRE и NxT-REDB, `egui-prof` уже переведён).
+- `TreeState::debug_scroll_row()` → `scroll_row()` (удалён; потребителей нет).
+- `TreeConfig` получил поле `access_labels`: литерал без `..Default::default()`
+  надо дополнить.
+- `replace_selection` двигает курсор на последний входящий узел.
+- `start_editing`, `toggle_selection`, `remap_selection`, `apply_retention`,
+  `set_column_*` стали `#[must_use]`: вызовы с игнорируемым результатом дают
+  предупреждение (`let _ =` или проверка `bool`).
+- `egui_vtable::clipboard::{publish, bounded_count}` → `egui_mods_core::tsv::*`
+  (для кода, зовущего их напрямую; потребителей нет).
+
 ### Аудит 2026-10-12: баги и производительность
 
 - B1: Ctrl+C не просматривает плоский вид после последнего выделенного узла

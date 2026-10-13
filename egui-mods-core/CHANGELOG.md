@@ -2,6 +2,29 @@
 
 ## Не выпущено
 
+### Аудит 2026-10-12, этап 2: дублирование, паритет, мёртвый код
+
+Новые общие модули (до этого копировались в `egui-vtable` и `egui-vtree`):
+
+- `pointer`: `first_release` / `first_release_in` — первое отпускание кнопки
+  кадра (кнопка и авторитетная координата); `PrimaryRelease::of` — разбор для
+  жестов основной кнопки (`primary` / `other`).
+- `mask`: `same_mask` (маски `Arc<[bool]>` равны по указателю) и
+  `MaskIdentity` для отметок актуальности (держит `Arc`, нет ABA).
+- `nav`: `NAV_KEYS`, `nav_target` (↑ ↓ PgUp PgDn Home End → позиция в порядке
+  показа), `ensure_visible`, `PositionCache` / `cached_position` (кэш позиции
+  курсора), `first_editable_column`.
+- `tsv`: `write_cell` стал публичным; добавлены `BoundedTsv`, `publish`,
+  `bounded_count` и типы бюджета `CopyLimits`, `CopyLimitKind`,
+  `CopyRejection`, `CopyOverflow`, `CopyTruncated` (раньше жили в
+  `egui-vtable`, которая реэкспортирует прежние пути).
+
+Миграция: только для кода, который брал `BoundedTsv` / `publish` /
+`bounded_count` из `egui_vtable::clipboard`: `publish` и `bounded_count`
+теперь `egui_mods_core::tsv::*` (`egui_vtable::clipboard::BoundedTsv` и типы
+`Copy*` остались реэкспортом). Потребители (VectRE) используют только
+`BoundedTsv` — менять нечего.
+
 ### Фокус и цвета на акценте (2026-10-12)
 
 - `filter_bar`: рамка поля в фокусе — `widgets.active.bg_stroke` (акцент темы), а не

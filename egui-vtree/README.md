@@ -72,8 +72,9 @@ independently validated generational model.
 
 The [2026-10-07 audit](../egui-vtable/docs/AUDIT-2026-10-07.md) covers the
 shared rendering architecture and the tree's identity, arena and cache
-contracts. It includes reproducible defect probes and a prioritized
-modernization plan; the probes deliberately fail on the audited baseline.
+contracts. It includes a prioritized modernization plan; its probe oracles
+now live in the regular tests. Stage 2 of the 2026-10-12 audit aligned the
+table and tree state APIs (see `CHANGELOG.md`, "Миграция").
 
 ## Model
 
@@ -140,7 +141,10 @@ modernization plan; the probes deliberately fail on the audited baseline.
   with the current view, including offscreen nodes but excluding collapsed
   and filter-hidden nodes; hidden selection otherwise remains retained.
   Hidden Shift anchors resolve to visible ancestors. `replace_selection`
-  uses the first incoming node as anchor. Ctrl and platform Command work.
+  takes the first incoming node as anchor and the last as cursor (same as
+  `TableState`); `has_selection()` and `range_select_to(id)` (a range in the
+  last drawn view, from the anchor) mirror the table. Ctrl and platform
+  Command work.
 - **Keyboard**: ↑ ↓ Home End PgUp PgDn Enter F2, plus **←** (collapse, or
   jump to parent) and **→** (expand, or step into the first child). Gated
   by `TreeConfig::keyboard_nav`.
@@ -165,7 +169,12 @@ modernization plan; the probes deliberately fail on the audited baseline.
   "root/child/…" path in O(1) per node). `arena.path(id)` gives the same
   position for a single lookup (O(depth × siblings); do not call it for every
   node of an export; `node_at_path` is the inverse). `matched_len` is O(1)
-  without a filter or mask. The shared
+  without a filter or mask. `state.export_view(&arena, &cols)` returns a
+  `TreeExportView { items, columns, stamp }` (the `filtered_preorder_items`
+  order plus visible columns); while exporting in budgeted slices call
+  `view.is_stale(&state, &arena, &cols)` - it turns `true` when the arena
+  (structure or data), `invalidate_view()`, filter, mask, sort or visible
+  columns changed, like `ExportView` of the table. The shared
   `filter_bar` field is re-exported.
 - **Lazy subtrees** — `arena.set_expandable(id, true)` shows the expand
   triangle for a node with no children yet; materialize them when
@@ -240,7 +249,15 @@ Same defaults as `TableConfig` where applicable:
   `row_bg: false`, `selection: Multi`, `resizable: true`, `hover: true`,
   `keyboard_nav: true`, `copy_to_clipboard: true`, `text_editable: false`,
   `auto_scroll_on_append: false`, `snap_scroll: true`,
-  `columns_menu_title: "Колонки"`.
+  `columns_menu_title: "Колонки"` (a title built at run time:
+  `state.set_columns_menu_title(Some(Arc<str>))`, no `Box::leak`),
+  `access_labels: AccessLabels::EN` (AccessKit names of the expand/collapse
+  triangle and the meter state suffixes; `AccessLabels::RU` is ready-made).
+- **Scroll persistence**: `state.scroll_row()` / `set_scroll_row(f64)` read and
+  restore the top visible row of the flat view; `scroll_to_node(id)` jumps to a
+  node.
+- A dynamic copy column set: `state.set_copy_columns(Some(Arc<[usize]>))`
+  overrides `copy_columns`.
 - `double_click_toggles: true` — a double click on an expandable node
   toggles it; with `false` it only reports `double_clicked` (double click =
   "open"), the triangle and ←/→ still toggle.

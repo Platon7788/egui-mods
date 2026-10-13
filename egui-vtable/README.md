@@ -13,13 +13,18 @@ with 100,000 retained rows. Queue arrival wakes the UI without mouse input;
 paused idle has no polling repaint loop. Copy refusals and interrupted drafts
 are visible. `virtual_table_source` reads borrowed rows directly; `StreamSource`
 handles FIFO sequence identity automatically, so its users must not also call
-the legacy manual eviction helpers. Clearing retained rows starts a new source
+the deprecated manual eviction helpers (`apply_eviction`, `shift_indices_for_eviction`). Clearing retained rows starts a new source
 identity; queued incoming items are retained for the next drain.
 
 The [2026-10-07 audit](docs/AUDIT-2026-10-07.md) covers this crate and
 `egui-vtree`, with verified defects, priorities and proposed improvements.
-Its standalone probes assert intended behavior and deliberately fail on the
-audited baseline; they are separate from the workspace test gate.
+Its probe oracles now live in the crates' regular tests. Stage 2 of the
+2026-10-12 audit removed the duplicated table/tree code (shared `ColumnState`,
+drop-target tail and navigation helpers, `egui-mods-core::{nav, pointer, mask}`),
+aligned the two state APIs (see `CHANGELOG.md`, "Миграция") and deleted the
+measurement archive; the two streaming benchmarks are examples:
+`cargo run --release -p egui-vtable --example bench_stream -- --list`
+(and `egui-vtree --example bench_tree_stream`).
 
 ## Features
 
@@ -42,9 +47,14 @@ audited baseline; they are separate from the workspace test gate.
   in the worst case; constructing the new immutable mask also has its own cost.
 - **Selection**: `None` / `Single` / `Multi` with Shift-range and
   Ctrl-toggle and additive Ctrl+Shift ranges. UI ranges follow display order;
-  programmatic `range_select_to` retains source-index semantics. Ctrl+A
+  programmatic `range_select_to` retains source-index semantics.
+  `replace_selection` takes the first incoming row as anchor and the last as
+  cursor (same as `TreeState`). Ctrl+A
   replaces with the current view, including offscreen rows and excluding
   filter-hidden rows. Ctrl and platform Command work.
+- **Scroll persistence**: `state.scroll_row()` / `set_scroll_row(f64)` read and
+  restore the top visible row (display positions); `scroll_to_row(source_index)`
+  jumps to a source row.
 - **Custom scrollbar** in its own strip (never overlaps text), with a
   hover-scale focus effect.
 - **Keyboard nav**: ↑ ↓ PgUp PgDn Home End Enter — gated by
@@ -110,7 +120,9 @@ cell callbacks and scanned rows; `copy_rejected` leaves the clipboard
 unchanged on refusal. Callbacks still need their own allocation/time bounds.
 
 `CopyColumns::Set(&[2, 0])` exports exactly those columns in that order
-(regardless of hiding; still the canonical `cell` text). With
+(regardless of hiding; still the canonical `cell` text). A set built at run time
+needs no `Box::leak`: `state.set_copy_columns(Some(Arc<[usize]>))` overrides the
+config until reset with `None`. With
 `copy_overflow: CopyOverflow::Truncate` an over-limit copy puts the head
 (whole rows up to the first overflow) on the clipboard and reports
 `copy_truncated: Some(CopyTruncated { copied, total, reason })` — "copied N of
@@ -205,7 +217,8 @@ if let Some(i) = ev.clicked { println!("clicked row {i}"); }
 | `text_editable`     | `false` | enable inline `TextEdit` on cells whose `cell_editable(col)` returns `true` |
 | `snap_scroll`       | `true`  | draw on whole rows (wheel still accumulates fractionally) — crisp text, IDA-like |
 | `auto_scroll_on_append` | `false` | follow the tail while the user stays at the bottom |
-| `columns_menu_title`| `"Колонки"` | header context-menu title; the menu appears only if some column is `hideable` |
+| `columns_menu_title`| `"Колонки"` | header context-menu title; the menu appears only if some column is `hideable`. A title built at run time (no `Box::leak`) goes through `state.set_columns_menu_title(Some(Arc<str>))` |
+| `access_labels`     | `AccessLabels::EN` | AccessKit texts the widget builds itself (meter ` (unknown)` / ` (invalid)` suffixes); `AccessLabels::RU` is ready-made |
 | `drag_rows`         | `false` | rows are a drag source (see [Drag & drop](#drag--drop)) |
 | `accept_drops`      | `false` | the table is a drop target |
 | `drop_positions`    | `DropPositions::BETWEEN` | allowed drop positions: before / into / after |
@@ -441,6 +454,24 @@ multi-selection); `egui-vtree/examples/demo.rs` shows tree ↔ table.
 
 ## Streaming (logs / packets / ticks — 100k+ per second)
 
+**Recommended model: `StreamSource<Row>` (a certified `FifoWindow`) fed through
+a `StreamQueue` and rendered with `virtual_table_source[_with]`** — see
+[Direct FIFO rendering](#direct-fifo-rendering). The widget synchronizes
+selection, cursor, editor, drag and scrolling by itself, filtered/sorted views
+are updated incrementally, and nothing has to be remapped by hand.
+
+Two older models still work and are kept for hosts that own their storage:
+
+- *Manual shift*: `TableState::shift_indices_for_eviction()` after each
+  `RingBuffer` eviction — **deprecated**.
+- *Eviction report*: `RetentionBuffer::push` + `TableState::apply_eviction(&report)`
+  — **deprecated**; the buffer itself (`egui-mods-core`) is not deprecated and
+  is the right container when you need batch drops or a custom policy, but its
+  UI-state remap should move to a `StreamSource`.
+
+No known consumer calls either method any more; they will be removed in a
+later release.
+
 There are **two storage primitives** in `egui-mods-core` designed for
 different intensities:
 
@@ -464,7 +495,7 @@ let mut buf = RetentionBuffer::<Packet>::builder(500_000, 5_000, FifoOldest);
 // Push at line rate.
 let report = buf.push(pkt);
 // If capacity was hit → report.victims() names sorted-ascending indices
-// that got dropped. Apply the same shift to UI-state:
+// that got dropped. Apply the same shift to UI-state (deprecated path, see above):
 state.apply_eviction(&report);
 ```
 
@@ -486,10 +517,11 @@ let mut buf = RetentionBuffer::<Pkt, _>::builder(
 You can plug in `Custom::new(|items, target| { /* your indices */ })` for
 arbitrary rules — drop by severity, expiry timestamp, whatever.
 
-### The eviction report → UI state remap
+### The eviction report → UI state remap (legacy, deprecated)
 
 `RetentionBuffer::push` returns an [`EvictionReport`] with sorted victim
-indices. Feed it into the table:
+indices. Feed it into the table (prefer `StreamSource`, which does this
+automatically):
 
 ```rust
 let report = buf.push(item);

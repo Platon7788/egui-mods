@@ -2,6 +2,90 @@
 
 ## Не выпущено
 
+### Аудит 2026-10-12, этап 2: дублирование, паритет, мёртвый код
+
+Общий код (одно место вместо копий в таблице и дереве):
+
+- `ColumnState` (`#[doc(hidden)]`): флаги скрытия, override-ширины и их методы
+  `is_column_hidden` / `set_column_hidden` / `column_width_override` /
+  `set_column_width` — одно хранилище для `TableState` и `TreeState`.
+- `dnd::probe_drop_rounded`, `dnd::resolve_drop`, `dnd::header_drop_zone` —
+  общий хвост разбора цели сброса (подпись у указателя, курсор, подсветка) и
+  шапка как зона «сюда нельзя». Копии в `widget.rs` обоих крейтов удалены.
+- Клавиатурная навигация (клавиша → позиция, докрутка, кэш позиции курсора,
+  выбор колонки для F2), `same_mask`, правило «первое отпускание кнопки кадра»
+  (`dnd`, `pointer_gesture`, цель сброса дерева) и запись TSV-ячейки живут в
+  `egui-mods-core` (`nav`, `mask`, `pointer`, `tsv::write_cell`).
+- `BoundedTsv`, `publish`, `bounded_count` и типы бюджета копирования
+  (`CopyLimits`, `CopyLimitKind`, `CopyRejection`, `CopyOverflow`,
+  `CopyTruncated`) переехали в `egui_mods_core::tsv`; прежние пути
+  `egui_vtable::{CopyLimits, …}` и `egui_vtable::clipboard::BoundedTsv`
+  сохранены реэкспортом (BoundedTsv использует VectRE).
+
+Паритет с `egui-vtree`:
+
+- Настоящие `TableState::scroll_row()` / `set_scroll_row(f64)` — хост может
+  сохранять и восстанавливать прокрутку; нефинитное значение отбрасывается.
+- `replace_selection`: якорь — первый входящий индекс, курсор — **последний**
+  (раньше курсор был максимумом набора); пустой набор снимает якорь и курсор.
+- `set_columns_menu_title(Option<Arc<str>>)` и `set_copy_columns(Option<Arc<[usize]>>)`:
+  подпись меню и набор колонок копирования без `Box::leak` (перекрывают
+  `TableConfig::columns_menu_title` и `CopyColumns::Set(&'static [usize])`,
+  пока заданы).
+- `AccessLabels` (`EN` — умолчание, `RU`) в `TableConfig::access_labels`:
+  суффиксы подписи шкалы ` (unknown)` / ` (invalid)` больше не зашиты
+  (`meter_widget_info_with`; `meter_widget_info` остался с английскими).
+- `#[must_use]` на `start_editing`, `set_column_hidden`, `set_column_width`,
+  `FifoWindow::checked_len`.
+
+Мёртвый код и legacy:
+
+- Удалены `paint::draw_cell`, `draw_frame`, `draw_cell_spans`, `draw_header`
+  (остались `_with_tooltip` / `_rounded` варианты, которые зовут виджеты),
+  `paint::push_tsv_cell`, `pub use IndexCache` (тип недостижим), `pub`
+  `clipboard::publish` / `bounded_count` (теперь `egui_mods_core::tsv`).
+  Константы настройки `dnd` (`DRAG_LABEL_OFFSET`, `DRAG_LABEL_PAD`,
+  `DROP_FILL_ALPHA`, `DROP_STROKE_W`, `DROP_LINE_W`, `DROP_KNOB_R`,
+  `AUTOSCROLL_MIN_RPS`, `AUTOSCROLL_MAX_RPS`) стали `pub(crate)`.
+- `apply_eviction` и `shift_indices_for_eviction` помечены `#[deprecated]`:
+  рекомендованная модель потока — `StreamSource` / `FifoWindow` с
+  `virtual_table_source` (синхронизирует выделение, курсор, редактор и
+  прокрутку сам). Потребители (VectRE, E-NxT, NxT-REDB) их не вызывают.
+- `docs/audit-probes` (отдельный workspace с намеренно красными оракулами)
+  удалён: оракулы покрыты тестами крейтов, два недостающих перенесены
+  (`shared_cells::infinite_fixed_and_enormous_stretch_widths_…`,
+  `lifecycle::editor_clip_stays_below_the_header_at_fractional_scroll`).
+- `docs/validation` (413 файлов измерений, 4.9 МБ) и `benches/` (парный стенд на
+  замороженном baseline `57b927f`, скрипты, читавшие нетрекаемые
+  `.git/vtable-vtree-bench`) удалены. Потоковые стенды самодостаточны и лежат
+  примерами: `cargo run --release -p egui-vtable --example bench_stream`
+  (`--list`, `--scene=…`, `--oracle-only`, `--control`, `--memory`) и
+  `egui-vtree --example bench_tree_stream`.
+- Документация: заголовок `api.rs` без устаревшего «ровно §4.1 PORTING-PLAN»;
+  ссылки на удалённые артефакты в `docs/*.md` помечены.
+
+Миграция:
+
+- `TableState::scroll_row_debug` / `set_scroll_row_debug` →
+  `scroll_row` / `set_scroll_row` (старые имена — `#[deprecated]`-алиасы;
+  использует VectRE в тестах).
+- `TreeState::scroll_to(id)` → `scroll_to_node(id)` (см. `egui-vtree`).
+- `paint::draw_cell` → `draw_cell_with_tooltip(…, true, &AccessLabels::EN)`;
+  `draw_cell_spans` → `draw_cell_spans_with_tooltip(…, true, &AccessLabels::EN)`;
+  у обоих `_with_tooltip` появился последний параметр `access: &AccessLabels`
+  (`#[doc(hidden)]`, потребители не вызывают).
+- `paint::draw_header` → `draw_header_rounded(…, outer = rect, radius = 0.0)`;
+  `paint::draw_frame` → `draw_frame_rounded(…, radius = 0.0)`;
+  `paint::push_tsv_cell` → `egui_mods_core::tsv::write_cell`.
+- `egui_vtable::clipboard::{publish, bounded_count}` → `egui_mods_core::tsv::*`.
+- `TableConfig` получил поле `access_labels`: литерал без
+  `..Default::default()` надо дополнить.
+- Курсор после `replace_selection` — последний входящий индекс (был максимум).
+- `start_editing`, `set_column_hidden`, `set_column_width` теперь `#[must_use]`:
+  вызовы с игнорируемым результатом дают предупреждение (`let _ =` или проверка).
+- `apply_eviction` / `shift_indices_for_eviction` — предупреждение
+  `deprecated`; переход на `StreamSource`.
+
 ### Аудит 2026-10-12: баги и производительность
 
 Баги:
