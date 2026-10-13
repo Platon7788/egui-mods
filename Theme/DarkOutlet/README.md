@@ -12,7 +12,8 @@ egui_theme_dark_outlet::apply(&ctx);
 egui_theme_dark_outlet::PACK.apply(&ctx);
 ```
 
-- `PALETTE: ThemePalette`, `PACK: ThemePack` (`id = "dark-outlet"`), `NAME`,
+- `PALETTE: ThemePalette`, `SEMANTIC: SemanticTokens` (explicit categorical
+  + `special` colors), `PACK: ThemePack` (`id = "dark-outlet"`), `NAME`,
   `apply(ctx)`; re-exports `egui_theme::apply` as `apply_palette` and
   `egui_theme::visuals`.
 - `CANVAS_PNG` — seamless charcoal micro-texture (128×128 px),

@@ -469,9 +469,9 @@ impl TableState {
     }
 
     /// Заменить выделение произвольным множеством (Ctrl+A и т.п.). Как у
-    /// `TreeState::replace_selection`: якорь Shift-диапазона — **первый**
-    /// индекс набора, курсор клавиатуры — **последний**; пустой набор снимает
-    /// и якорь, и курсор.
+    /// `TreeState::replace_selection`: якорь Shift-диапазона — прежний якорь,
+    /// если он входит в новый набор, иначе **первый** индекс набора; курсор
+    /// клавиатуры — **последний**; пустой набор снимает и якорь, и курсор.
     pub fn replace_selection<I: IntoIterator<Item = usize>>(&mut self, indices: I) {
         let old_anchor = self.selection.anchor();
         let mut first = None;

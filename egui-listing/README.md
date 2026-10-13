@@ -155,6 +155,8 @@ Run the demo: `cargo run -p egui-listing --example listing-demo --features knowl
 | `line_arrows(&VisibleLines, out)` | | jump arrows touching the visible window (`visible.lines` indices, `visible.addresses` range) |
 | `function_header_line(line)` | | sticky header |
 | `analysis_progress()` | | progress bar while analysis runs |
+| `lines_built(range)` | | `false` while a streaming source has not built these lines yet; defaults to `true` (see selection by addresses) |
+| `line_size(index)` | | exact address size of a row for range ends; defaults to `None` |
 | `line_mark(index)` | | gutter mark (breakpoint, coverage…) |
 | `can_edit_comment(index)` | | O(1) permission for new/existing comments; defaults to `true` for compatibility |
 | `line_id(index)` | | optional O(1) stable `LineId`, unique within a document; defaults to `None` |
@@ -236,6 +238,8 @@ distinguish replacements with identical metadata and content.
 | `line_tags` / `tooltips` / `tooltip_delay` | `true` / `true` / `0.4` | inlay tags and hover hints (source hooks and/or `knowledge`) |
 | `snap_scroll` | `true` | draw on whole visual rows (wheel accumulates fractionally) — crisp text |
 | `wrap_comments` | `false` | wrap long `LineKind::Comment` lines at word boundaries with a `; ` continuation (variable row heights) |
+| `bulk_limits` | `BulkLimits::default()` | budgets of bounded copy/mark commands (see Bulk actions) |
+| `source_poll_interval` | `None` | `Some(d)` schedules frames for a source without notifications; normalized to 16 ms–60 s |
 | `knowledge` (feature) | `None` | `Some(Knowledge { locale, verbosity, abi, gotchas })` |
 
 With wrapping, `floor(state.scroll_row)` is the top logical row; its fraction
@@ -299,11 +303,33 @@ logical text, so copies don't depend on the window width.
 `navigated(addr)`, `follow_failed(target)`, `comment_edited`,
 `symbol_renamed`, `bookmark_toggled`, `mark_changed`, `find_requested`,
 `find_next_requested`, `find_prev_requested`, `copied(format)`, `context(line, pos)`, `context_action(id, ContextInfo)`,
-`xrefs_shown(addr)`, `hovered_token(line, TokenRef)` — resolve it with
+`xrefs_shown(addr)`, `xrefs_requested` (managed xref tokens),
+`edit_interrupted` (draft + reason), `bulk_completed` (terminal bulk statuses),
+`hovered_token(line, TokenRef)` — resolve it with
 `state.visible_line(line)` to show your own tooltips (the demo shows
 string contents and xref counts this way).
 
-## Host-facing helpers (VectRE requests, 2026-10-12)
+## `ListingState` API
+
+- Navigation (applied on the next frame): `goto_address(addr)` (records
+  history), `scroll_to_line(line)` (moves the cursor), `reveal_line(line)`,
+  `open_goto()`, `close_overlays()`.
+- Queries: `cursor_line()`, `cursor_address()`, `is_selected(line)`,
+  `cached_lines()`, `visible_range()`, `visible_line(line)`,
+  `visible_tag(line)`, `visual_rows_of(line)` (visual rows with
+  `wrap_comments`), `overlay_open()`, `panel_open()`.
+- Document lifecycle: `reset_document()` (returns an open draft),
+  `begin_edit(..)`, `set_char_selection(..)`.
+- Bulk: `bulk_status`, `cancel_bulk()`.
+- Xrefs: `open_xrefs(addr)` (panel from the row's tokens);
+  `begin_xrefs_request(addr, title, source_version)` /
+  `refresh_xrefs_request(source_version)` return a token,
+  `apply_xrefs_reply(&token, current_version, reply)` fills the panel,
+  `set_xrefs_ready`, `invalidate_xrefs`, `xrefs_request()`, `xrefs_status()`,
+  `close_xrefs()`. Details in [migration notes](docs/MIGRATION.md).
+- Selection by addresses: see below.
+
+## Host-facing helpers
 
 - **Host items in the context menu** — `listing_with_menu(ui, id, source, cfg,
   theme, keymap, state, &mut |ui, info: &ContextInfo| -> Option<u64>)`. The
@@ -420,10 +446,6 @@ generic `format_bytes` keeps the caller's requested limit. `CopyWriter` bounds
 only artificial column padding to 4096 characters, preserving longer actual text.
 See [migration notes](docs/MIGRATION.md) for behavior changes.
 
-The [audit](docs/AUDIT-2026-10-06.md) records the original revision and is
-historical evidence. Current fixes, checks and remaining work are recorded in
-the [modernization plan](docs/MODERNIZATION-2026-10-06.md).
-
 `LineCache` retains filled slots and moves them on scroll. Unchanged warmed
 frames normally make no `build_line` calls, but cheap source hooks such as
 version, progress and arrow queries still run. Sticky content is reused while
@@ -502,7 +524,7 @@ split view, register value hints, diff mode, draggable column widths
 (widths derive from the address/bytes format), `catch_unwind` around
 the source, debugger overlays (use `line_mark`), decompiler UI.
 
-## Follow-up audit (2026-10-07)
+## Character selection & copy guarantees
 
 Character selections retain logical UTF-8 boundaries across scrolling and
 comment rewrapping. Copy rebuilds an evicted selected row only on request;
@@ -517,5 +539,5 @@ visit the selection/viewport intersection. The complete source text remains
 available. Popup confirmation respects field focus, and token menu copy follows
 `copy_to_clipboard`. Token Copy also enforces output/portion byte budgets and
 reports a terminal bulk outcome; bounded menu previews preserve the full literal
-payload and link target. See the [follow-up audit](docs/RE-AUDIT-2026-10-07.md)
-and [migration notes](docs/MIGRATION.md) for evidence and integration limits.
+payload and link target. See [migration notes](docs/MIGRATION.md) for
+integration limits.

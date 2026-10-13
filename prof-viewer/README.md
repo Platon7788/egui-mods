@@ -54,8 +54,8 @@ paths from `DefModule` point at the real binaries and their PDBs (the
 path recorded in the module, next to it); files `.prof` from another
 machine need symbol directories. Only local files by default:
 
-- the top bar shows «символы: loaded/total modules · without symbols N ·
-  queued N», the tooltip lists every module with its source (PDB path,
+- the top bar shows "symbols: loaded/total modules · without symbols N ·
+  queued N" (in the UI language: «символы: …» in Russian), the tooltip lists every module with its source (PDB path,
   exports only) or the reason (PDB not found / does not match, module
   not found);
 - **«Пути символов…»** (symbol paths dialog): symbol directories (flat or

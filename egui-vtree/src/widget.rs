@@ -58,8 +58,8 @@ pub struct TreeEvents {
     pub cell_clicked: Option<(NodeId, usize)>,
     /// Клик по чекбоксу — `(NodeId, col)`.
     pub checkbox_toggled: Option<(NodeId, usize)>,
-    /// Пользователь закоммитил редактирование ячейки (Enter или уход
-    /// фокуса).
+    /// Пользователь закоммитил редактирование ячейки (Enter, уход фокуса
+    /// или уход ячейки из отрисовки).
     pub cell_edit_committed: Option<(NodeId, usize, String)>,
     /// Правка прервана: draft публикуется один раз, восстановление явное.
     pub cell_edit_interrupted: Option<CellEditInterrupted<NodeId>>,

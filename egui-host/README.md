@@ -27,7 +27,7 @@
 | K5 | Анимация в фоне | не чаще `1 / background_interval` (30 к/с) | авто: `background_animation_is_capped` |
 | K6 | Поток публикует 1000 раз/с | ≤ 1 кадр на интервал; ≤ 1 posted-сообщение до обработки; последнее значение на экране | авто: `publisher_at_1khz_costs_at_most_one_frame_per_interval`, тесты `wake`; ручной: `demo --scenario data` |
 | K7 | Ввод → кадр | одна смена кадра (`desired_maximum_frame_latency = 1`) | по построению (`render`); ручной замер задержки |
-| K8 | Паника в `ui` / `on_message` / `background` | процесс жив, кадры прекращены, выход без подтверждения | авто: `panic_in_ui_stops_painting`, `message_panic_poisons_everything`, `background_panic_with_unknown_payload`, `device_lost_panic_poisons` (`tests`-модуль `driver.rs`) |
+| K8 | Паника в `ui` / `on_message` / `background` | процесс жив, кадры прекращены, выход без подтверждения | авто: `panic_in_ui_stops_painting`, `message_panic_poisons_everything`, `background_panic_with_unknown_payload`, `device_lost_panic_poisons` (первый — `tests/driver.rs`, остальные — модуль `tests` в `src/driver.rs`) |
 | K9 | Нет GPU / RDP / ВМ без 3D | окно открывается (DX12 → WARP), иначе `Err`, не паника | авто: порядок цепочки адаптеров (`tier_order`); ручной: RDP, ВМ |
 | K10 | Холодный старт | фазы замерены | ручной: `examples/startup.rs` |
 | K11 | Окно при старте | показывается, даже если первый кадр не удался | авто: `start_hidden_is_not_shown_after_first_paint` (решение `show_after_first_paint` в `host.rs`: окно показывается после первой попытки кадра при любом её исходе, кроме «спрятано в трей» и «выход»); отдельно `exit_from_first_ui_draws_one_frame` (`#[ignore]`-стенд с окном) доказывает только, что выход из первого кадра рисует ровно один кадр; ручной: `startup --shown` |
@@ -96,6 +96,29 @@ fn main() -> Result<(), String> {
 
 Паника в любом методе отравляет хост: кадры не рисуются, фон не запускается,
 закрытие проходит без вопроса, `run` возвращает `HostError::Panicked`.
+
+## Конфигурация (`HostConfig`)
+
+`HostConfig::new(title)` даёт умолчания ниже; у каждого поля есть одноимённый
+билдер (`.size(..)`, `.tray(..)` …), поля публичны.
+
+| Поле | По умолчанию | Смысл |
+|------|--------------|-------|
+| `title` | из `new` | заголовок окна |
+| `icon` | `None` | иконка окна и трея (`Icon`) |
+| `size` | 480×360 | начальный размер клиентской области, логические пиксели |
+| `min_size` | `None` | минимальный размер клиентской области |
+| `resizable` | `true` | можно ли менять размер |
+| `transparent` | `false` | прозрачный фон через DirectComposition (см. «Прозрачное окно») |
+| `clear_color` | `rgb(12, 16, 22)` | цвет очистки кадра |
+| `chrome` | `ChromeConfig { shadow, dark_mode, round_corners }`, все `true` | тень, тёмный режим и скругление рамки средствами DWM |
+| `tray` | `None` | трей (`TrayConfig`, см. «Трей») |
+| `pacing` | `PacingConfig { background_interval: 33.3 мс }` | темп кадров в фоне |
+| `gpu` | `GpuConfig { power: LowPower, allow_warp: true }` | выбор адаптера (см. «GPU») |
+
+Иконка: `Icon::from_rgba(rgba, w, h)` (буфер ровно `w*h*4`) или
+`Icon::from_ico(bytes)` (кадр наибольшей площади со стороной до 256).
+Ошибка — `IconError::{BadSize, Decode(String), Empty}`.
 
 ## Правило пробуждения
 
@@ -187,13 +210,28 @@ fn main() -> Result<(), String> {
 Модуль `egui_host::chrome` только рисует и ставит команды во `Frame`; к окну
 ОС он не прикасается.
 
-- `chrome::title_bar(ui, frame, &TitleBar { title, icon, style })` — полоса
-  заголовка: иконка, название, кнопки «свернуть / развернуть / закрыть»;
-  перетаскивание и двойной клик по пустой части.
+- `chrome::title_bar(ui, frame, &TitleBar { title, icon, style, minimize })` —
+  полоса заголовка: иконка, название, кнопки «свернуть / развернуть /
+  закрыть»; перетаскивание и двойной клик по пустой части. У `TitleBar` нет
+  `Default`: все четыре поля обязательны.
 - `chrome::resize_zones(ui, frame, window_rect, &style)` — зоны изменения
   размера по краям и углам.
-- `ChromeStyle::from_visuals(&ctx.style().visuals)` — стиль из визуала egui
+- `ChromeStyle::from_visuals(ui.visuals())` — стиль из визуала egui
   (высота 28, кнопка 46, край 6, угол 14); поля публичны.
+
+```rust,no_run
+use egui_host::chrome::{self, ChromeStyle, MinimizeAction, TitleBar};
+
+fn header(ui: &mut egui::Ui, frame: &mut egui_host::Frame) {
+    let style = ChromeStyle::from_visuals(ui.visuals());
+    chrome::title_bar(ui, frame, &TitleBar {
+        title: "Моё приложение",
+        icon: None,
+        style: &style,
+        minimize: MinimizeAction::HideToTray,
+    });
+}
+```
 
 Порядок вызова: `title_bar` — в начале кадра, **`resize_zones` — после всего
 остального содержимого** (курсор ставится через `set_cursor_icon`, побеждает
@@ -206,6 +244,32 @@ fn main() -> Result<(), String> {
 
 `ChromeConfig` (`shadow`, `dark_mode`, `round_corners`) настраивает тень,
 тёмный режим и скругление рамки средствами DWM.
+
+## Команды окна (`WindowCtl` / `Frame`)
+
+`WindowCtl` приходит в `on_message`, `background`, `on_close_requested` и
+другие хуки; `Frame` в `ui` — это `WindowCtl` (через `Deref`) плюс операции
+кадра. Команды копятся и выполняются после вызова; из нескольких команд одного
+вида остаётся последняя, `exit` поглощает `close`.
+
+| Метод | Действие |
+|-------|----------|
+| `focused()`, `maximized()`, `presence()`, `gpu()`, `stats()` | состояние окна, `GpuInfo`, `HostStats` |
+| `show()` / `restore()` / `focus()` | показать / показать, развернуть из свёрнутого и дать фокус / вывести на передний план |
+| `minimize()` / `hide_to_tray()` | свернуть / спрятать в трей (без трея — обычное сворачивание) |
+| `set_maximized(bool)` | развернуть или вернуть обычный размер |
+| `request_attention()` | попросить ОС привлечь внимание к окну |
+| `close()` | запрос закрытия через `on_close_requested` (как Alt+F4) |
+| `exit()` | подтверждённый выход без вопроса |
+| `resize_to(size, center)`, `set_min_size(Option<Vec2>)` | размер окна, минимальный размер |
+| `set_clear_color(c)`, `set_title(t)`, `set_tray_labels(restore, quit)` | цвет очистки, заголовок, подписи меню трея |
+| `Frame::begin_drag()`, `begin_resize(ResizeDir)`, `toggle_maximize()` | только в кадре: перетаскивание, изменение размера за край/угол, переключение разворота |
+
+`ctx.send_viewport_cmd(..)` тоже работает: хост переводит `Close`,
+`StartDrag`, `Visible(true/false)` (показ / в трей), `Minimized(true/false)`
+(свернуть / восстановить), `Maximized`, `Focus`, `Title` и
+`RequestUserAttention` в эти команды; остальные пишутся в журнал на уровне
+debug и игнорируются.
 
 ## Прозрачное окно
 
@@ -288,8 +352,7 @@ adapter, tier, init, prewarm_ms, transparent }` (`#[non_exhaustive]`) в `Creati
   (вся цепочка около 280 мс на RTX 3060): **до ~210 мс выигрыша нет** (`new`
   успевает не хуже); **между ~210 и ~280 мс перекрытие частичное**; **от ~280 мс
   полное** (замер: 300 мс подготовки дали `gpu_init` 13 мс). Медианы замеров при
-  0/100/200 мс определяются шумом, не различием путей (замеры в
-  `task-12j-report.md`). `prewarm_ms` переживает пересоздание устройства
+  0/100/200 мс определяются шумом, не различием путей. `prewarm_ms` переживает пересоздание устройства
   (это длительность прогрева при запуске). `run` берёт прогрев, только если
   `config.gpu` и `config.transparent` совпали с переданными; иначе прогрев
   отбрасывается (ограниченное ожидание потока, запись в debug-журнал), GPU
@@ -500,7 +563,8 @@ prof stats a.prof
 
 `examples/startup.rs` печатает `STARTUP phase=create|first_frame|shown ms=..`
 и выходит из первого кадра (`--shown` измеряет и показ окна, `--with-gpu` строит хост через
-`Host::with_gpu`, `--pre-delay-ms=N` имитирует подготовку приложения до `run`).
+`Host::with_gpu`, `--pre-delay-ms=N` имитирует подготовку приложения до `run`,
+`--transparent` включает прозрачное окно).
 
 ### Замер CPU
 
@@ -517,16 +581,23 @@ $p = Get-Process <exe>; $a = $p.CPU; Start-Sleep 10; $p.Refresh(); "{0:N2}% CPU"
 
 - `cargo test -p egui-host --all-features` — модульные тесты (`pacing`, `ctl`,
   `wake`, `render`, `tray`, `config`) и Harness-тесты на виртуальных часах.
-  Тесты с настоящим окном (`tests/window.rs`, `tests/exit_first.rs`) помечены
+  Тесты с настоящим окном (`tests/window.rs`, `exit_first.rs`,
+  `create_panic.rs`, `early_wake.rs`, `early_wake_thread.rs`,
+  `exit_hidden.rs`, `exit_hidden_tray.rs`, `unchanged.rs`) помечены
   `#[ignore]` и этой командой **не запускаются**.
 - Фича `accesskit` (по умолчанию выключена) подключает UI Automation через AccessKit: включайте в приложении, которому нужна доступность (K14).
 - Фича `testing` открывает `egui_host::testing::Harness`: настоящий `HostApp`
   через `Pacer`, `wake` и `egui::Context` на виртуальных часах, без окна и GPU
-  (`advance`, `input`, `set_focused`, `minimize_like_windows`,
-  `restore_same_size`, `stats`).
-- Тесты с настоящим окном помечены `#[ignore]` и запускаются вручную:
+  (создание: `new`, `early(..).create(..)` — потоки получают `Waker` /
+  `Sender` до приложения; ввод и окно: `advance`, `input`, `set_focused`,
+  `minimize`, `minimize_like_windows`, `restore_same_size`, `volume_change`,
+  `close`, `set_gpu_info`; проверки: `stats`, `frames`, `floor`, `app`,
+  `poisoned`, `waker`, `sender`).
+- Тесты с настоящим окном помечены `#[ignore]` и запускаются вручную по одному
+  файлу, например:
   `cargo test -p egui-host --all-features --test window -- --ignored --test-threads=1`
-  и `cargo test -p egui-host --all-features --test exit_first -- --ignored --test-threads=1`.
+  (так же `--test exit_first`, `create_panic`, `early_wake` и остальные из
+  списка выше).
 - Ручные проверки (Win+L, выключение дисплея, RDP, `--transparent` на WARP)
   требуют живого окна.
 
@@ -567,10 +638,9 @@ remain valid.
 Modified or repeated Enter/Space does not activate the focused button;
 these input events remain available to other handlers.
 
-The [H01–H04 modernization report](docs/MODERNIZATION-2026-10-08.md)
-records compiled RED/GREEN and restored-stub evidence. Its idle/wake checks
-use virtual time and logical counters, and do not claim CPU/RSS measurements
-or native DPI/IME certification.
+The idle/wake checks for these contracts use virtual time and logical
+counters; they do not claim CPU/RSS measurements or native DPI/IME
+certification.
 
 ## Не цели
 
@@ -597,8 +667,8 @@ Texture changes, callbacks, changed shape counts or clips, custom tessellation,
 uncertain bounds and changes to the frame key require a full redraw.
 Invalidation, resize and recovery release the retained textures. The benefit
 depends on the changed area; continuously changing the entire window still
-costs a full software render. Native measurements and the exact pixel oracle:
-[validation](../egui-docking/docs/validation/dock-host-20261011/README.md).
+costs a full software render. The native pixel oracle (2026-10-11) matched a
+full render byte for byte.
 
 ## Native dialog ownership
 
@@ -680,7 +750,7 @@ interval and 2 ms. Unprocessed messages remain ahead of newer publications and
 rearm the event loop. Shutdown releases the entire tail even with live senders.
 An individual callback cannot be preempted, so keep `on_message` short.
 
-Use `Published` for latest progress/state snapshots and `UiInterest` for worker
+Use `Published` for latest progress/state snapshots and `Interest` for worker
 interest, rather than queueing every intermediate snapshot as a command. The
 lossless queue is not a bounded-memory transport; the delivery budget protects
 turn length, not producer admission.

@@ -18,7 +18,8 @@ application (VectRE, demos)
 
 - The core cannot depend on the packs — that would be a cycle.
 - Widget crates (`egui-hex`, `egui-listing`, `egui-graph`, `egui-vtable`,
-  `egui-tabs`, `egui-window`, `egui-modal`) deliberately know nothing about
+  `egui-tabs`, `egui-window`, `egui-modal`, `egui-toast`, `egui-prof`,
+  `egui-docking`, `code-editor`) deliberately know nothing about
   themes: the consumer fills their `*Theme`. The kit is the only place where
   these worlds meet.
 - The window bridge also maps the optional workspace frame to palette `well`
@@ -26,12 +27,12 @@ application (VectRE, demos)
 - Bridges are free functions, not `impl From`: both the palette and e.g.
   `HexTheme` are foreign types for the kit (orphan rule).
 
-The kit re-exports `Rgba8`, `ThemePack`, `ThemePalette`, `apply`, `visuals`,
-`style`, `style_onto`, `preference` and (with `canvas`) `Canvas` from
-`egui-theme`.
+The kit re-exports `Rgba8`, `ThemePack`, `ThemePalette`, `LogLevel`,
+`SemanticTokens`, `apply`, `visuals`, `style`, `style_onto`, `preference` and
+(with `canvas`) `Canvas` from `egui-theme`.
 
-The shared table/tree meter bridge maps fill to `accent`, track to `well`,
-filled text to contrast ink, unfilled text to `ink`, unknown to `muted`, and
+The shared table/tree meter bridge maps fill to `accent_fill()`, track to
+`well`, filled text to `on_accent()`, unfilled text to `ink`, unknown to `muted`, and
 invalid values to `danger`. All six `TableTheme::meter_*` roles remain
 configurable; `MeterColors` can override a cell without changing its value
 or canonical label.
@@ -85,7 +86,7 @@ explicit categorical + `special` tokens (or derive them for an unknown pack).
 
 Consumer tweaks that must survive a pack switch go into one function:
 `ActiveTheme::restore(ctx, id).with_overrides(f)` with
-`f: fn(&ThemePalette, &mut WidgetThemes)`. It runs right away and after every
+`f: impl Fn(&ThemePalette, &mut WidgetThemes) + Send + Sync + 'static`. It runs right away and after every
 rebuild of `WidgetThemes` (`switch`, `switch_to_id`, `toggle_dark_light`,
 `picker`); a no-op switch to the same pack does not rebuild. `Visuals` are
 not touched.
@@ -280,7 +281,7 @@ the shared filter leaves those input events available to other consumers.
 | `packs` *(default)* | `night-rider` + `dark-outlet` + `slate-rider` + `day-rider` |
 | `night-rider` / `dark-outlet` / `slate-rider` / `day-rider` | a single pack |
 | `canvas` *(default)* | `Canvas` (PNG decode + tiling, `egui-theme/canvas`) and the PNG bytes of the enabled packs; without it `canvas_png == None` |
-| `hex` / `listing` / `graph` / `vtable` / `tabs` / `window` / `modal` / `toast` / `prof` / `dock` | the bridge into that widget crate's theme (`prof` also enables `vtable` + `tabs`, `dock` — `tabs` + `window`) |
+| `hex` / `code-editor` / `listing` / `graph` / `vtable` / `tabs` / `window` / `modal` / `toast` / `prof` / `dock` | the bridge into that widget crate's theme (`prof` also enables `vtable` + `tabs`, `dock` — `tabs` + `window`) |
 | `widgets` | all bridges |
 | `chrome` | the borderless title bar |
 
@@ -317,13 +318,12 @@ buttons), chrome (borderless viewport, button clicks, `StartDrag` only on
 empty space, close not executed by itself).
 
 
-`widgets::splitter_colors(&palette) -> [Color32; 3]` is always available,
-including with `default-features = false`. It returns idle (`hair`), hover
-(`hair` mixed with `accent` at 50%) and active (`accent`) colors; `dock_theme`
-uses the same function. No docking dependency is needed to obtain the colors.
+## Splitter colors
 
-The resting color returned by `widgets::splitter_colors` is lifted toward a
-readable pole to reach 3:1 on `ground`, `surface` and `well` where the palette
-allows it. Hover blends that resting color with the accent; active uses the
-configured accent. `dock_theme` uses the same mapping. Widget themes can still
-supply explicit application colors.
+`widgets::splitter_colors(&palette) -> [Color32; 3]` is always available,
+including with `default-features = false`, so no docking dependency is needed.
+It returns idle, hover and active colors: idle is
+`readable_on(hair, [ground, surface, well], 3.0)` (`hair` lifted toward a
+readable pole to reach 3:1 where the palette allows it), hover is that idle
+color mixed with `accent` at 50%, active is `accent`. `dock_theme` uses the
+same function. Widget themes can still supply explicit application colors.

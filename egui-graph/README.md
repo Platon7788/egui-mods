@@ -11,12 +11,18 @@ The first consumer is the disassembler's Graph (CFG) panel: node = basic block, 
 about disassemblers**: a node body is "rich lines" made of spans with a color, a font and a
 highlight key.
 
-Design: `docs/superpowers/specs/2026-09-19-egui-graph-design.md`.
+This README is the current design description.
 
 ## Quick start
 
 ```rust
+use egui::Color32;
 use egui_graph::{Graph, GraphConfig, GraphState, GraphTheme, EdgeKind, NodeKind, graph_view};
+
+// Keep `cfg`, `theme` and `state` in the app state.
+let cfg = GraphConfig::default();
+let theme = GraphTheme::dark();
+let mut state = GraphState::new();
 
 let (mn, p, imm) = (Color32::from_rgb(220, 200, 120), Color32::GRAY, Color32::from_rgb(180, 220, 140));
 let mut g: Graph<u64> = Graph::new();            // payload — что угодно (адрес, id задачи)
@@ -30,7 +36,7 @@ let a = g.node_builder(0x401000)
 let b = g.node_builder(0x401010).title("loc_401010").kind(NodeKind::Exit).finish();
 g.connect(a, b, EdgeKind::True);
 
-// В кадре:
+// В кадре (`ui: &mut egui::Ui`):
 let events = graph_view(ui, egui::Id::new("cfg"), &g, &cfg, &theme, &mut state);
 if let Some((node, line, addr)) = events.line_clicked { /* переход в листинг по addr */ }
 ```
@@ -107,11 +113,37 @@ Delete — `delete_requested`, Ctrl+C — text of the selected nodes to the clip
 
 Events `GraphEvents`: `clicked`, `double_clicked`, `activated`, `line_clicked`, `hovered`,
 `hovered_line`, `context: (Node|Canvas, pos)`, `selection_changed`, `node_moved`,
-`delete_requested`, `viewport_changed`, `layout_rebuilt`, `shown`.
+`delete_requested`, `viewport_changed`, `layout_rebuilt`, `shown`, `copy_rejected`,
+`layout_budget_exceeded` (both described below).
 
 `GraphState`: `select/select_only/toggle/clear_selection/selected`, `focus_node` (animated),
 `fit_all`, `position/set_position`, `expand`, `invalidate_layout`, `layout_bounds`, `layout_order`,
-`screen_to_graph/graph_to_screen`, `camera()/camera_mut()`, `stats()`, `reset()`.
+`screen_to_graph/graph_to_screen`, `camera()/camera_mut()` (public `Camera`), `stats()`, `reset()`.
+
+`Graph` helpers: `find(|node| ..)` (first matching `NodeId`), `set_entry(Some(id))` (layout root),
+`bump_version()` (force a relayout after changes the graph cannot see).
+
+## Config & theme
+
+`GraphConfig::default()` besides `layout` / `lod` / `input` / `copy_limits` / `pulse`:
+
+- `grid: GridStyle` (`Dots` by default, `Lines`, `None`) with `grid_step` (24 graph units);
+- `stats_overlay` (off) — statistics pill in a corner;
+- `tooltips` (on), `tooltip_delay` (0.4 s) — `GraphView::hint` tooltips;
+- `fit_on_change` (off) — fit on the first layout and every version change; `fit_padding` (24 px);
+- `tab_navigation` (on) — Tab/Shift+Tab through nodes;
+- `edge_labels` (off) — `T`/`F` labels on conditional edges;
+- `empty_text` («Граф пуст») — placeholder for an empty graph;
+- `minimap: MinimapConfig` — `show` (on), `corner` (`BottomRight`), `size` (220×150), `margin` (8),
+  `auto_hide_when_fits` (on), `edges` (on), `max_edges` (3000; more — edges are not drawn).
+
+`InputConfig` flags (all on in both presets): `node_drag`, `keyboard`, `context_menu`,
+`copy_to_clipboard`.
+
+Theme: `GraphTheme::dark()` / `light()`; from a workspace palette —
+`egui_theme_kit::widgets::graph_theme(&palette)` (theme-kit feature `graph`); from a listing palette —
+`GraphTheme::from_listing` (feature `listing`, see below). `ACCENT` is the default accent color;
+`round_corners(points, radius, &mut out)` is the public polyline-rounding helper used by edge routing.
 
 ## Painting, LOD, cache
 
@@ -237,8 +269,9 @@ egui-graph = { path = "../egui-custom-mods/egui-graph", features = ["listing"] }
 ```
 
 `Body::push_listing_line(&line, &listing_theme, &listing_cfg, &mut scratch)` — a listing line with the
-mnemonic/comment padding from `compose_code`, colors from `ListingTheme::color_for` and token
-highlight keys; `From<&egui_listing::Hint> for Hint`; `GraphTheme::from_listing(&ListingTheme)` — a
+mnemonic/comment padding from `compose_code`, colors exactly as the listing paints them
+(`egui_listing::token_color` / `gap_color`; a token the listing underlines is bold in the node), token
+highlight keys, and `NO_DATA` as `data` for lines without an address; `From<&egui_listing::Hint> for Hint`; `GraphTheme::from_listing(&ListingTheme)` — a
 theme built entirely from the listing palette: node surfaces from `bg`/`fg`/`sticky_bg` (a light
 theme gives light nodes), the accent in every "selected" state, the "false" branch gets a palette
 color distinct from "true" and back edges, `tag_warning` in tooltips; the dark/light base is chosen

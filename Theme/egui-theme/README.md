@@ -33,7 +33,8 @@ chrome live in [`egui-theme-kit`](../egui-theme-kit).
   (agents, tags, series; magenta "packed" role of IDA/x64dbg): every pack crate
   exports explicit `SEMANTIC`; `palette.derived_semantic()` / `categorical()` /
   `special()` / `SemanticTokens::derive` derive them from any palette
-  (`derive_categorical(&bgs, is_dark)` for custom backgrounds). `ThemePalette::level_tint(LogLevel) -> (bg, fg)` gives
+  (`derive_categorical(&bgs, is_dark)` / `derive_special(&bgs, is_dark)` for
+  custom backgrounds). `ThemePalette::level_tint(LogLevel) -> (bg, fg)` gives
   log-row colors (status tint over `surface`, ink at >= 4.5:1). `delta_e` is
   the CIE76 color distance used to check the set.
 - `ThemePack` — `id`, `name`, `palette`, `canvas_png`; methods `apply(ctx)`,

@@ -1,50 +1,14 @@
 # egui-prof
 
-## Guided investigation (variant C)
-
-`ProfPanel::show_guided` and `show_guided_capture` provide question → scope →
-evidence → object → check navigation. `prof_workspace` is the free-function
-equivalent for applications that already own a `ProfState`. All eleven expert
-tools remain available; `prof_view` and the legacy panel methods are preserved.
-
-Set `panel.workspace.set_source(SourceInfo::new(session_id, label, kind))` for
-external captures. Use a new ID when switching files/processes, not for each
-live snapshot. Files and external captures default to read-only receiving;
-`SourceCapabilities` can restrict actions further. Source changes clear old
-selections/results and the comparison baseline; reopen the baseline explicitly.
-`panel.show_guided_with(ui, |ui| …)` draws app-owned controls in the source
-card row (next to Pause). `SourceCapabilities::memory_accounting = true` adds
-an "Enable memory accounting" button to the Memory question when the capture
-has no memory events (`ProfEvents::memory_accounting_requested`; the app
-toggles accounting). The panel shows the outcome of the last `save_to` /
-`export_chrome_trace` / `load_baseline` in the card (muted on success,
-accented on error, dismissible; `ProfEvents::io` is still delivered), and
-`ProfPanel::with_source_label` names a live source.
-`ProfPanel::with_ide_command(Some("code -g {file}:{line}:{column}".into()))`
-(opt-in) makes "Open in IDE" launch the editor itself: no shell, placeholders
-substituted in one left-to-right pass, existing absolute local files only;
-path check and spawn run on a background thread (`IdeLauncher`) that also
-`wait()`s the child, and the result arrives via a repaint the thread requests
-(errors go to the source card, strings in `ProfStrings`). On Windows a bare
-program name (`code`) that is not found is retried as `<name>.cmd` (VS Code
-ships `code.cmd`) and no console window is created.
-`SourceCapabilities` is `#[non_exhaustive]`: start from `SourceInfo::new` and
-assign fields. `AnalysisContext`
-describes the request; accepted-result metadata is separate.
-
-See [implementation and validation](docs/IMPLEMENTATION-C-2026-10-08.md) for
-isolation, migration, resource limits and verification status.
-The [migration guide](docs/MIGRATION-C-2026-10-08.md) explains source identity,
-asynchronous search and exact message references; measured costs and remaining
-boundaries are in [performance evidence](docs/PERFORMANCE-EVIDENCE-2026-10-08.md).
-
 > **Status:** phases 3 (full panel), 4 (external [`prof-viewer`](../prof-viewer)), 5a (locks), 5b (call stacks with symbols, Stack / Source view) and 6 (memory view) done; remaining — call graph, panel debts (SPEC §14) — see [`docs/NEXT.md`](../docs/NEXT.md), [`prof-core/docs/NEXT.md`](../../useful-lib/prof-core/docs/NEXT.md) and the spec [`prof-core/docs/SPEC.md`](../../useful-lib/prof-core/docs/SPEC.md).
 
 Profiler panel for [egui](https://github.com/emilk/egui) 0.36 on top of the
 headless [`prof-core`](../../useful-lib/prof-core): thread timeline with
 level-of-detail rendering, frame bar, history minimap, stats table, call
 tree, flame graph, message log and analysis views (insights, find zone,
-compare with a baseline, locks, memory, call stack / source with symbols).
+compare with a baseline, locks, memory, call stack / source with symbols),
+plus an opt-in guided layout over the same tools
+([Guided investigation](#guided-investigation-variant-c)).
 Recording and analysis live in `prof-core`; this crate only draws a
 `prof_core::Capture`; stack symbolization (PDB / DWARF / exports) runs in
 the background through [`prof-symbols`](../../useful-lib/prof-symbols).
@@ -54,19 +18,7 @@ uses pixel-bounded LOD queries. Aggregate queries, message indexing, search
 navigation and call-tree preparation run in bounded background workers.
 This does not make every interaction pixel-bounded: location/filter masks
 and source replacement can still cost linear work, and pinned result snapshots
-are outside a strict total RAM cap. See the implementation report for limits.
-
-## System audit and UI proposal (2026-10-08)
-
-The [system audit](docs/SYSTEM-AUDIT-2026-10-08.md) covers recording,
-storage, transport, analysis, symbols, the panel, viewer, and CLI. It describes
-the baseline before this branch; implemented fixes and remaining limits are
-tracked in [implementation C](docs/IMPLEMENTATION-C-2026-10-08.md).
-The [UI proposal](docs/UI-PROPOSAL-2026-10-08.md)
-preserves existing tools while grouping them around investigation tasks.
-Open the [gallery of four standalone HTML prototypes](docs/ui-variants-2026-10-08.html)
-in a browser; all displayed data is synthetic. Fresh verification and
-remaining checks are recorded in the [validation report](docs/AUDIT-VALIDATION-2026-10-08.md).
+are outside a strict total RAM cap. See [Known limitations](#known-limitations).
 
 ## Requirements
 
@@ -188,14 +140,31 @@ Writes use unique `create_new` temporary files, sync and rename over the target,
 so a failed save keeps the previous file. Without `ProfPanel` (several tabs, your own
 captures) use `ProfIo<T>` directly: `save` / `export_chrome_trace` / `load`
 with a caller tag `T`, `set_repaint(ctx, viewport)` (or `set_on_done`) for
-the completion event, `take_done()` in the frame, `busy()`.
+the completion event, `take_done()` in the frame, `busy()`, `cancel(ticket)`.
+
+- `ProfIo::with_config(ProfIoConfig { workers, max_operations,
+  max_input_bytes, max_model_bytes })` — defaults: 2 workers (1…8, at most
+  `max_operations`), 8 admitted operations (1…64; running, pending and
+  finished-but-not-taken results all count — a full queue returns
+  `ErrorKind::WouldBlock`), load limits 256 MiB of input and 512 MiB of
+  estimated decoded model (`prof_core::export::LoadLimits`). The model
+  limit is an estimate checked between blocks, not an RSS cap.
+  `ProfIo::config()` returns the normalized values.
+- Shutdown: dropping a `ProfIo` cancels its operations without waiting;
+  `finish_writes_on_drop()` lets accepted saves / exports complete instead
+  (loads are still cancelled). `shutdown_handle() -> ProfIoShutdown`, and
+  after the `ProfIo` is dropped, outside the UI (e.g. once the event loop
+  has closed), `ProfIoShutdown::wait()` blocks until its workers finish.
+  Never call it from a worker or an `on_done` hook.
+- `write_atomically(path, |w| …)` — the same unique-tempfile + rename
+  writer for app-owned files; synchronous, call it from a worker thread.
 
 `ProfIo::load` promotes decoded lanes and call-site accumulators to shared
 storage with `Capture::snapshot()` on its existing worker before publishing
 the immutable capture. Later analysis clones still cost O(lanes + call-sites)
 reference work, but do not repeat owned accumulator/histogram copies. This
 publication policy matches `LiveCapture`; arbitrary captures supplied directly
-by callers and `SyncCollector` are separate domains. Cancellation is checked
+by callers and the synchronous `Collector` are separate domains. Cancellation is checked
 before and after promotion; a promotion itself is not preemptible. Existing
 load limits and bounded admission remain in force.
 
@@ -369,8 +338,8 @@ of the current frame.
   space context menu has "Zoom to selection", "Statistics / Flame graph /
   Call tree of the selection" and "Clear selection".
 - **Views of the selection.** Statistics (Window / **Selection** /
-  History), the flame graph and the call tree (Window / **Selection**)
-  can be computed over the selected range (`ViewScope`,
+  History), the flame graph and the call tree (Window / **Selection** /
+  History) can be computed over the selected range (`ViewScope`,
   `ProfState::set_stats_scope` / `set_flame_scope` / `set_tree_scope`).
   A selection may cover millions of zones, so it is computed on a
   background thread (`egui-prof-range`, a cheap `Capture` snapshot, only
@@ -512,6 +481,135 @@ behaviour:**
 | frame bar has draggable window-edge tabs | `frame_bar_handles: false` |
 | wide zones have rounded corners | `ProfTheme { bar_rounding: 0, .. }` |
 
+## Guided investigation (variant C)
+
+`ProfPanel::show_guided` and `show_guided_capture` lay the panel out as
+question → scope → evidence → object → check. `prof_workspace` is the
+free-function equivalent for applications that own a `ProfState` (pass your
+own `ProfWorkspace`). It is a shell over the same `ProfState` and the same
+analysis as the classic layout, not a second renderer: all eleven expert
+tools stay reachable at any step, and the timeline is not mandatory.
+`prof_view`, `ProfPanel::show` and `show_capture` keep the classic layout.
+
+```rust,no_run
+use egui_prof::{ProfPanel, SourceInfo, SourceKind};
+# fn demo(ui: &mut egui::Ui, panel: &mut ProfPanel, capture: &prof_core::Capture, path: &str) {
+// One id per opened file / attached process, not per snapshot.
+let mut source = SourceInfo::new(path, path, SourceKind::File);
+source.capabilities.write = false; // narrow further if needed
+panel.workspace.set_source(source);
+let ev = panel.show_guided_capture(ui, capture);
+# let _ = ev;
+# }
+```
+
+### Guided API
+
+- `ProfWorkspace` (`ProfPanel::workspace`, a public field) holds only the
+  guided state; data and results belong to `ProfState`. `question()` /
+  `set_question(q, &mut state)`: `InvestigationQuestion::{Execution
+  (default), Memory, Waits, Changes}` picks the starting tool and jumps
+  to Evidence; it does not restrict the other tools. `step()` /
+  `set_step`: `InvestigationStep::{Scope (default), Evidence, Object,
+  Check}`. `scope()` / `set_scope` applies one `ViewScope` explicitly to
+  the CPU aggregates (Stats, Flame, Call tree) and Find zone only. Memory,
+  Locks, Compare and the other views keep their own rules and get no
+  implied shared range. `open_view(view, &mut state)` and `back(&mut
+  state)` work on a route history of at most 32 entries that holds no
+  snapshots. A jump to Stack / Source from any tool enters the route as
+  the Object step.
+- `SourceInfo { id, label, kind, capabilities }`, built with
+  `SourceInfo::new(id, label, kind)`. `id` is the **session**: keep it
+  across the snapshots of one session and change it for a new file or
+  process even if the generation is the same. `SourceKind::{External
+  (default), Live, File, Empty}`. Defaults of `new`: `receiving` and
+  `clear` only for `Live`; `write` for everything but `Empty`;
+  `memory_accounting` and `in_process` off (`with_collector` / `with_live`
+  set `in_process`).
+- `SourceCapabilities` (`#[non_exhaustive]`: start from `SourceInfo::new`
+  or `SourceCapabilities::default()` and assign fields): `receiving`,
+  `clear` (asks for confirmation), `write`, `memory_accounting` (an
+  "Enable memory accounting" button in the Memory question when the
+  capture has no memory events → `ProfEvents::memory_accounting_requested`),
+  `in_process` (process-wide counters such as "stack table full" apply to
+  this history). They are permitted UI intents; the source owner performs
+  the action from the returned events.
+- A new source id clears the old selections, analysis results and the
+  comparison baseline (reopen it explicitly); view, symbolization, path
+  remapping, density and analysis budgets are kept. A late baseline load
+  of the previous session is not applied, though its `IoDone` still
+  reports the file operation; a failed load within the same session keeps
+  the current baseline.
+- `SourceNotice { text, error }`: the outcome of the last `save_to` /
+  `export_chrome_trace` / `load_baseline` (or IDE launch) in the source
+  card, muted on success, accented on error, dismissible; it lives until
+  the next operation or session change, no timers (`ProfWorkspace::notice`
+  / `set_notice`). `ProfEvents::io` is still delivered.
+- `ProfPanel::with_source_label(label)` names a live source (the session id
+  does not change). `show_guided_with(ui, |ui| …)`,
+  `show_guided_capture_with` and `prof_workspace_with(…, Some(&mut slot))`
+  draw app-owned controls in the source card row next to Pause.
+- `ProfWorkspace::analysis_context(&capture, &state) -> AnalysisContext`
+  describes the current **request** (source, generation, view, scope,
+  range, thread, zone instance, call site). It is not proof that a result
+  is fresh: the accepted result's context is
+  `ProfState::analysis_result_context(view)`.
+- `ProfPanel::with_ide_command(Some("code -g {file}:{line}:{column}".into()))`
+  (opt-in) makes "Open in IDE" launch the editor itself: no shell,
+  placeholders substituted in one left-to-right pass, existing absolute
+  local files only. The path check and spawn run on the background thread
+  `prof-ide` (`IdeLauncher`), which also `wait()`s the child, so the frame
+  never waits; the thread requests the repaint that shows the result
+  (errors go to the source card, strings in `ProfStrings`). On Windows a
+  bare program name (`code`) that is not found is retried as `<name>.cmd`
+  (VS Code ships `code.cmd`), and no console window is created.
+
+### Design rules
+
+- The oracle is the real `Capture` and the existing expert tools: the same
+  query gives the same facts in both layouts. Data safety, explicit
+  incompleteness and the result's version are hard requirements, not
+  trade-offs against looks or speed.
+- In the Scope step the timeline keeps the frame bar and the minimap;
+  camera, search, threads, frame sets, flags and help sit in a collapsible
+  navigation block (Ctrl+F opens it and focuses search).
+- Wording stays honest: self / inclusive time is not called CPU load,
+  allocator accounting is not called RSS, a wait is not called a proven
+  cause, and an unknown amount is never shown as zero.
+- Pausing the panel's intake is separate from the application's recording.
+  Call-site recording commands from the zone menu change the process-wide
+  call-site state; disconnecting a viewer does not roll them back.
+- The guided shell would be reconsidered if it lost functions or context,
+  or if its cost became significant next to the tool it wraps.
+
+### Migrating to the guided layout and background search
+
+- Exhaustive struct literals: `ProfStrings` gained the guided, status and
+  command labels, so build translations on top of `..ProfStrings::ru()` /
+  `..ProfStrings::en()`. `prof_core::Integrity` gained
+  `text_storage_losses`: use `..Default::default()`, and do not add it to
+  lost transport blocks as a count of lost events.
+- Search is asynchronous: `search()` is the requested string,
+  `applied_search()` the accepted normalized one; `set_search()` no longer
+  means the mask is applied on the next frame. Check
+  `search_mask_pending()` / `search_error()` and keep showing the previous
+  result with its context until the new one is accepted. A terminal error
+  needs an explicit new request, not a timer that repeats it.
+- Worker completion wakes the viewport that submitted the job; do not add
+  a polling timer for freshness. `analysis_busy()` and
+  `analysis_quiescent()` tell running work from a finished wake-up; neither
+  promises a result within a fixed number of frames. Headless tests wait
+  for readiness with a deadline (`egui-test-rig`).
+- `StackSubject::MessageInstance(MessageRef)` names one exact message; an
+  exhaustive `match` on `StackSubject` needs the new arm. The old
+  `Message { .. }` variant stays, but a timestamp alone does not tell
+  apart several messages of one tick. An evicted `MessageRef` resolves to
+  nothing; it is never replaced by the next message with the same time.
+- `TextStatus` tells available-but-empty text from unavailable and
+  truncated text. Do not replace "unavailable" with an empty string in
+  your UI or export. Previews are bounded; the full stored text is in the
+  details and on copy.
+
 ## Views
 
 A segmented tab strip (`egui-tabs`, `TabControlConfig::segmented()`; ← / →
@@ -522,7 +620,7 @@ top (split ratio `ProfConfig::timeline_fraction`, draggable splitter):
 |------|------|
 | Timeline | Thread lanes only, full height |
 | Flame graph | Icicle of the window's merged call stacks (`CallTree`); click = focus, double-click = go to source, right-click menu |
-| Stats | `egui-vtable`: name, count, total, self, % self, mean, min, max, p95 — window or whole history, all threads or one; sortable |
+| Stats | `egui-vtable`: name, count, total, self, % self, mean, min, max, p95 — window, selection or whole history, all threads or one; sortable |
 | Call tree | `egui-vtree`: top-down / bottom-up; expansion survives rebuilds (keyed by call-path hash); search filters by a node mask (`TreeState::set_node_mask`), matches keep their ancestors |
 | Messages | `egui-vtable`: time, thread, level badge, text; click centers the window on the message |
 | Insights | rule results of `prof_core::insights` (`ProfState::set_budgets`): severity badge, rule, title; the selected row shows the detail and evidence links (frame / window / call site / zone / thread) that jump on the timeline |
@@ -572,8 +670,8 @@ shows how to enable them and computes nothing.
   offers "Find zone" (also double-click / Enter), "Select call site"
   (outlined on the timeline) and "Go to source".
 - **Leaks**: allocations of the window still live at its end, or the
-  growth-without-return run; grouped by call stack (`module+0xoffset`,
-  symbolization is phase 5b) or by allocating zone. The bar shows the full
+  growth-without-return run; grouped by call stack (function names with
+  `ProfSymbols`, otherwise `module+0xoffset`) or by allocating zone. The bar shows the full
   totals before the group limit: "N groups, X — first K shown". The
   selected group
   shows its stack one frame per line with **Copy stack**, a link to its
@@ -663,7 +761,7 @@ in-process data (`ProfConfig::live`) — "Do not record" / "Record 1 of 10" /
 "Record" for the call site: `ProfEvents::callsite_state`, applied by
 `ProfPanel` (or the app) with `prof_core::set_callsite_state`.
 
-Above the tabs: toolbar (pause, clear, follow, fit all, search, frame set,
+Above the tabs: toolbar (pause, clear, "● Live", fit all, search, frame set,
 thread menu, save/export requests, summary), **frame bar** (frame times of
 `main_frames()` or a chosen set, max per pixel column, budget line; click
 = fit frame, drag = frame range) and **minimap** (thread activity over the
@@ -796,9 +894,11 @@ let panel = ProfPanel::new(id).with_symbols(symbols);     // or the panel
   only for a file found on disk: `file` is the canonical path of a regular
   file (local; a network path only with `set_allow_remote_sources`); the
   path as recorded in the symbols never leaves the panel. Opt-in
-  `ProfPanel::with_ide_command(Some("code -g {file}:{line}:{column}"))` makes
-  the panel spawn the command itself (split into argv, no shell, not
-  awaited; a failure is shown in the source card) and consume the event.
+  `ProfPanel::with_ide_command(Some("code -g {file}:{line}:{column}".into()))`
+  makes the panel spawn the command itself (split into argv, no shell; the
+  frame never waits — the `prof-ide` thread checks the path, spawns and
+  `wait()`s the child; a failure is shown in the source card) and consume
+  the event.
   `prof-viewer`
   runs a configurable command (`code -g {file}:{line}:{column}`) or the
   system association for source extensions only.
@@ -1036,19 +1136,25 @@ pan approach), `fit_anim_ms` 250 (duration of transitions), `fling`
 `lane_header_h`, `lane_gap`, `plot_h`, `memory_h` and the zone label font),
 `zone_duration_labels` (true), `lane_anim_ms` 120 (0 — instant),
 `lane_drag` (false), `header_wheel_scrolls` (true), `frame_bar_handles`
-(true), `follow_smooth_ms` 0 (off). NaN, ±∞, zero and negative values
-fall back to defaults; limits are ordered.
+(true), `follow_smooth_ms` 0 (off). NaN and ±∞ fall back to defaults;
+finite values are clamped into each field's range (`row_h = -5` gives 4,
+not 18; `lane_gap`, `frame_bar_h` and `minimap_h` accept 0); the spans are
+ordered so that `min_span ≤ default_span ≤ max_span`.
 
-## Events (`ProfEvents`, `#[must_use]`)
+## Events (`ProfEvents`, `#[must_use]`, `#[non_exhaustive]`)
 
-`zone_selection_changed`, `location_selection_changed`, `go_to_source`
+`ProfEvents` is `#[non_exhaustive]`: read its fields, do not build it with a
+literal (`ProfEvents::default()` works). `zone_selection_changed`, `location_selection_changed`, `go_to_source`
 (`SourceLink { location, file, line, function }`), `source_jump`
 (`SourceJump { file, line, column }` — open in an IDE), `window_changed`,
 `pause_requested`, `clear_requested`, `save_requested`
 (`ProfPanel::save_to`, or `prof_core::export::save_capture`),
 `export_requested` (`ProfPanel::export_chrome_trace`), `view_changed`,
 `frame_selected`, `baseline_requested` (`ProfPanel::load_baseline`, or load
-a file → `ProfState::set_baseline`), `callsite_state` (call-site control
+a file → `ProfState::set_baseline`), `memory_accounting_requested` (the
+guided Memory question's "Enable memory accounting" button, only with
+`SourceCapabilities::memory_accounting`; the app turns accounting on),
+`callsite_state` (call-site control
 from the zone menu while live), `io` (finished background save / export /
 baseline load of `ProfPanel`), `live_view_changed` (`Some(LiveView)` when
 the live view changed; only while `live`), `window_animating` (the window
@@ -1068,8 +1174,8 @@ Worker pool with recursion, arguments, categories and explicit colors,
 two frame sets; dark/light switch, RU/EN switch (`ProfStrings`) and
 "Hide" (`ProfPanel::set_visible`: the history is detached, the gap shows as
 a band); save, Chrome Trace export and baseline load through the panel's
-background helpers into / from the temp directory. Runs on `ProfPanel`
-with `LiveCollector` (event-driven). `-- --shm` also
+background helpers into / from the temp directory. Runs the guided (C)
+panel (`ProfPanel::show_guided`) with `LiveCollector` (event-driven). `-- --shm` also
 streams the recording to `prof-viewer` over shared memory. `-- --alloc`
 turns on memory accounting (`prof_alloc::ProfAlloc` is the demo's global
 allocator with 12-frame stacks; without the flag each allocation costs one
@@ -1184,6 +1290,14 @@ the open handle, UNC / device paths from data never opened, remap cannot
 escape its directory, reader threads, byte-bounded cache, long lines cut,
 request cleared by error and reset), stack-tree cut of internal frames
 (bottom-up merge, top-down fold into «self»).
+Guided layout: `tests/workspace.rs` (routes and Back, source identity —
+a new session drops selection and baseline, a late baseline of the
+previous source is not applied — capabilities, clear confirmation, all
+expert tools reachable, no idle polling) and `tests/guided_extras.rs`
+(the app slot, the memory accounting button, source-card notices, the
+source label). The basic timeline checks at the top of this section live
+in `tests/timeline.rs`; formatting, ruler steps, config sanitization and
+theme contrast in `tests/units.rs`.
 
 ## Known limitations
 

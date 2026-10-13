@@ -12,7 +12,8 @@ egui_theme_slate_rider::apply(&ctx);
 egui_theme_kit::by_id("slate-rider").unwrap().apply(&ctx);
 ```
 
-- `PALETTE: ThemePalette`, `PACK: ThemePack` (`id = "slate-rider"`),
+- `PALETTE: ThemePalette`, `SEMANTIC: SemanticTokens` (explicit categorical
+  + `special` colors), `PACK: ThemePack` (`id = "slate-rider"`),
   `NAME = "Slate Rider"`, `apply(ctx)`; re-exports `egui_theme::apply` as
   `apply_palette` and `egui_theme::visuals`.
 - `CANVAS_PNG` — seamless dot-grid tile (64×64 px), `assets/canvas.png`;

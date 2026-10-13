@@ -11,7 +11,8 @@ egui_theme_night_rider::apply(&ctx);
 egui_theme_night_rider::PACK.apply(&ctx);
 ```
 
-- `PALETTE: ThemePalette`, `PACK: ThemePack` (`id = "night-rider"`), `NAME`,
+- `PALETTE: ThemePalette`, `SEMANTIC: SemanticTokens` (explicit categorical
+  + `special` colors), `PACK: ThemePack` (`id = "night-rider"`), `NAME`,
   `apply(ctx)`; re-exports `egui_theme::apply` as `apply_palette` and
   `egui_theme::visuals`.
 - `CANVAS_PNG` — seamless pointy-top hex tile (lines `#3A4E68`, 96×56 px),

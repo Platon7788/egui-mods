@@ -28,12 +28,16 @@ The options below are what the presets are made of.
   surfaces (`TabTheme::active_bg` / `inactive_bg`, hover moves the
   inactive one halfway to the active one, `TabTheme::tint` mixes the
   item's `tab_color` into the fill).
-- `accent_line: AccentLine` — `Top` (default), `Underline` (separate bar, classic),
-  `Top` / `Bottom` (a band of `accent_bar_h` *inside* the tab shape, it
-  follows the skew and rounding), or `None`. Anything but `Underline`
+- `accent_line: AccentLine` — `Top` (default) / `Bottom` (a band of
+  `accent_bar_h` *inside* the tab shape, it follows the skew and rounding),
+  `Underline` (separate bar, classic), or `None`. Anything but `Underline`
   makes the active tab reach the strip bottom (it "opens" into the
   content). `TabTheme::inactive_accent_alpha` adds a faint line on
-  inactive tabs.
+  inactive tabs; `TabTheme::active_accent_alpha` (default `1`) dims the
+  active one (containers use it for unfocused groups).
+- Note: the *enum* defaults `TabFill::default()` / `AccentLine::default()`
+  are the classic `Colored` / `Underline`; `TabControlConfig::default()`
+  sets `Surface` / `Top` explicitly.
 - `strip_padding_top` — gap above the tabs; the strip grows by it.
 - `edge_feather` — AA edge width in physical px (`1.0` = egui default;
   the presets use `1.5` for a softer diagonal at 100 % scale).
@@ -47,6 +51,9 @@ The options below are what the presets are made of.
 
 `egui_theme_kit::widgets::tab_theme` sets `active_bg` to the dock content
 background (`dock_theme().content_bg` is taken from it).
+`egui_theme_kit::widgets::tab_theme_for(&palette, &cfg)` additionally
+adjusts the theme to `cfg.fill` (with `Colored`: no seam, the `Dirty` dot
+shifted to 3:1 contrast on the fills).
 
 ### Segmented style (view switcher)
 
@@ -73,16 +80,20 @@ let mut views: TabControl<ViewTab> =
 
 ## Features
 
-- **Trapezoid form** — left skew (18 px default), rounded top-right
-  (6 px) and bottom-right (4 px) corners, softened diagonal corners
-  (3 px), 2 px drop shadow. Edges are anti-aliased (`convex_polygon`
+- **Trapezoid form** — left skew (11 px default; `classic()` — 18), rounded
+  top-right / bottom-right corners and softened diagonal corners (4 / 0 /
+  2 px; `classic()` — 6 / 4 / 3), 2 px drop shadow (none under the active
+  tab in `Surface` / `Underline` modes). Edges are anti-aliased (`convex_polygon`
   for flat fills, a feathered mesh for gradients). All numeric knobs
   live in `TabControlConfig` and are sanitized every frame (NaN / ∞ /
   negative values never panic; `tab_max_width` is raised to
   `tab_min_width` if needed).
-- **Per-tab color** — `TabItem::tab_color()` is the fill of the whole
-  tab; inactive tabs are the same hue desaturated + darkened via
-  `TabTheme::inactive_saturation` / `inactive_darken`.
+- **Per-tab color** — with `fill = Colored` (`classic()` / `compact()`)
+  `TabItem::tab_color()` is the fill of the whole tab; inactive tabs are
+  the same hue desaturated + darkened via `TabTheme::inactive_saturation` /
+  `inactive_darken` (the formula is public: `TabTheme::colored_fill`).
+  With the default `Surface` it only tints the neutral fill
+  (`TabTheme::tint`) and colors the accent line.
 - **Readable titles** — with `TabTheme::auto_contrast_text` (default
   on) a title whose theme color has poor contrast on the fill (e.g.
   light text on a yellow tab) switches to `text_on_light` /
@@ -215,8 +226,10 @@ returns the most significant action of the frame
 `DoubleClicked` > `AddRequested`). Use `show` when you need all of them
 (e.g. `Closed` + `Activated` of the successor).
 
-`TabResponse` also carries `deactivated()`, `hovered()`, `dragging()`,
-`preview()`, `context_menu_requested()` and `strip_rect()`.
+`TabResponse` also carries `activated()` (last tab activated this frame),
+`closed()` (iterator of closed ids), `primary_action()` (what `render`
+returns), `deactivated()`, `hovered()`, `dragging()`, `preview()`,
+`context_menu_requested()` and `strip_rect()`.
 
 Hooks for external drag and drop (used by `egui-docking` to tear a tab
 off the strip): `tabs.drag_source()` is the tab under an ongoing mouse drag
@@ -312,7 +325,7 @@ after `show()`, `preview_layer_id()`, `invalidate_preview()`.
 | `title_font`            | proportional 12.5 | title / icon font |
 | `badge_font`            | proportional 11 | badge font |
 | `keyboard_shortcuts`    | `false`     | handle Ctrl+Tab / Ctrl+PgUp/PgDn / Ctrl+W without strip focus |
-| `digit_shortcuts`       | `true`      | Ctrl+1…9 select the n-th tab (exact modifiers); `false` leaves them to the app |
+| `digit_shortcuts`       | `true`      | Ctrl+1…8 select the n-th tab, Ctrl+9 the last (exact modifiers); `false` leaves them to the app |
 | `middle_click_close`    | `true`      | middle click closes a tab |
 | `add_on_double_click`   | `false`     | double click on empty strip → `AddRequested` (always on with `show_add_button`) |
 | `close_activation`      | `Mru`       | successor of a closed active tab: `Mru` / `Neighbor` |
@@ -372,7 +385,11 @@ cross while your modal is still open, you'll get another
 ## Consumer keys, order and state
 
 - **Find a tab by consumer key.** `find_id(|item| ...)` returns the
-  matching `TabId`.
+  matching `TabId`; `get(id)` / `is_pinned(id)` read one tab.
+- **Change settings on the fly.** `TabControl::config` and `theme` are
+  public fields — assign between frames. `strip_id()` is the strip's focus
+  `Id` (`None` before the first show). `context_tab` / `open_context_menu`
+  are public too (the last right-clicked tab, and "open your menu now").
 - **Per-tab hooks.** `TabItem` has one required method (`title`) and
   optional ones with defaults: `icon`, `badge`, `status`, `tooltip`,
   `tab_color` (fill of the whole tab), `dot_color` / `text_color`
@@ -412,8 +429,13 @@ callbacks and preserves the monotonically increasing IDs and configuration.
 Font-family or immutable font-data replacement invalidates cached widths,
 including changes affecting only badge text.
 
+Geometry helpers are public: `point_in_trapezoid`, `trapezoid_perimeter`
+/ `trapezoid_perimeter_into`, and `PREVIEW_TAG` (the `UiStack` tag of the
+preview layer, so nested widgets can detect it).
+
 ## Non-goals
 
-- Content area rendering is **not** part of the widget. Draw your content
-  after `tabs.show(ui)` yourself, keyed by `tabs.active()`.
+- By default the widget draws only the strip: draw your content after
+  `tabs.show(ui)` yourself, keyed by `tabs.active()`. The body (and the
+  hover preview) is opt-in via `show_with_content`.
 - Rename-in-place is not built in (use `DoubleClicked` + your own editor).

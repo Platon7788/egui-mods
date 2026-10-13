@@ -8,9 +8,9 @@ toast), an anchor corner, a visible-count limit and a theme.
 ## Quick start
 
 ```rust
-use egui_toast::{Toast, Toasts};
+use egui_toast::{Toast, ToastActionEvent, Toasts};
 
-// Keep it in the app state.
+// `ctx: &egui::Context`. Keep `toasts` in the app state.
 let mut toasts = Toasts::new();
 const OPEN_HEAPS: u64 = 1;
 toasts.push(
@@ -103,8 +103,12 @@ if let Some(ToastActionEvent { id: OPEN_HEAPS, .. }) = events.action {
   `.dismiss`, `.clear`, `.len`, `.is_empty`, `.show(ctx) -> ToastEvents`; for
   tests `.card_id(ToastId)`, `.close_button_id(ToastId)`,
   `.card_rect(ctx, ToastId)`, `.close_button_rect(ctx, ToastId)`.
-- `ToastEdit`, `ToastInfo`, `ToastPush`, `ToastActionEvent`, `ToastPayload`.
-- `Toast` (`.close_button(bool)`, `.group_key(key)`; `.closable` is a deprecated alias),
+- `ToastEdit` (`.text`, `.kind`, `.count`, `.set_text`, `.set_kind`,
+  `.set_detail`, `.clear_detail`, `.add_action`, `.add_action_with`,
+  `.clear_actions`, timer methods), `ToastInfo`, `ToastPush`,
+  `ToastActionEvent`, `ToastPayload` (`::new(value)`).
+- `Toast` (`::new(kind, text)`, `.kind()`, `.text()`, `.close_button(bool)`,
+  `.group_key(key)`; `.closable` is a deprecated alias),
   `ToastKind`, `ToastId`, `ToastDuration`, `ToastAction`, `ToastSender`,
-  `ToastDismissReason`, `ToastEvents`, `ToastLabels`, `ToastTheme`,
-  `CLOSE_RED`.
+  `ToastDismissReason`, `ToastEvents`, `ToastLabels`, `ToastTheme`
+  (`.kind_color(kind)`, `.action_ink()`), `CLOSE_RED`.

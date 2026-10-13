@@ -53,7 +53,8 @@ top on click, each with its own position, size and collapsed state.
   left, before the built-in buttons), and the title bar `Response` in
   `WindowResponse::title` (e.g. for `context_menu`). Title text is
   centered by font metrics, so titles with and without descenders share a
-  baseline.
+  baseline. A title bar too narrow for its buttons collapses them into one
+  window-actions menu (`WindowLabels::overflow`).
 - **Body** — clipped to the window; `.scroll(true)` wraps it in a
   `ScrollArea`; `.auto_height(true)` sizes the window to its content (the
   body is bounded by the bottom of the area, so `available_height()` is
@@ -139,6 +140,7 @@ if let Some(title) = &response.title {
 | `.shadow(bool)`         | `true`     | soft shadow |
 | `.body_margin(Margin)`  | `10×8`     | inner margin of the body; `Margin::ZERO` puts content flush with the frame (e.g. a tab strip) |
 | `.body_frame(bool)`     | `false`    | themed inset workspace frame below the title bar |
+| `.fit_restored(bool)`   | `false`    | a window restored by `set_state` is moved (and shrunk if needed) fully inside the area |
 
 Limits are normalized at `show`, so builder order does not matter:
 negative `min_size` → 0, `min_size.y` is at least title bar + 1 px,
@@ -160,6 +162,8 @@ Static helpers (all take the same `id_salt` as `WindowPanel::new`):
 | `WindowPanel::set_state(ctx, id, WindowState)` | restore a layout (next frame) |
 | `WindowPanel::close_button_rect(ctx, id) -> Option<Rect>` | the × hit rect from the last drawn frame (what is painted and clicked; for app tests, like `Modal::close_button_rect`); `None` when the window was not drawn, is hidden, has no × (`closable(false)` / no `open`) or the header collapsed into the overflow menu |
 | `WindowPanel::bring_to_front(ctx, id)` | raise at the next show |
+| `WindowPanel::drawn_rect(ctx, id) -> Option<Rect>` | the drawn rect from the last show; `None` before the first show or after `forget` |
+| `WindowPanel::layer_id(ctx, id) -> LayerId` | the window's layer in the current viewport (for `Memory` queries) |
 | `WindowPanel::forget(ctx, id) -> Option<WindowState>` | return and remove the current viewport's window state when its owner permanently disposes of it |
 
 ## Response
@@ -178,6 +182,7 @@ pub struct WindowResponse<R> {
     pub resize_finished: bool, // primary release; final size already applied
     pub drag_cancelled: bool, // interruption; retain the latest applied position
     pub resize_cancelled: bool, // interruption; retain the latest applied size
+    pub layout_changed: bool, // finish/cancel/collapse/maximize/close — save point
     pub hovered:    bool,  // pointer is over the window (not covered)
     pub is_top:     bool,  // top-most visible egui-window
     pub title:      Option<Response>, // title bar response (None if not drawn)
@@ -326,19 +331,9 @@ this with the workspace's dev-only [`egui-test-rig`](../egui-test-rig/)
   stale ids every 120 passes; snapping reuses a scratch buffer.
 - State is read once per frame and written only on change.
 
-## Audit
-
-The [2026-10-07 audit](docs/AUDIT-2026-10-07.md) records reproduced edge cases,
-consumer integration issues and the original modernization sequence. Its
-standalone diagnostic probes describe the historical baseline; the regular
-regression suites cover the revised contracts. The optional inner workspace
-frame is available through `.body_frame(true)`.
-See the [modernization report](docs/MODERNIZATION-2026-10-07.md) for regression
-evidence, resource measurements and validation boundaries.
-
 ## Known limitations (design decisions)
 
-- **No docking, no collapse animation.**
+- **No docking** (see `egui-docking`), **no collapse animation.**
 - **`Order::Middle`.** All windows live on the same egui order layer.
   Click-to-raise reorders them relative to each other but does not push
   them above `Order::Foreground` popups and modals.

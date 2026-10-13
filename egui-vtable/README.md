@@ -3,7 +3,7 @@
 Virtual table for [egui](https://github.com/emilk/egui) 0.36 — the widget
 `egui_extras::TableBuilder` should have been for large datasets.
 
-## Joint architecture audit
+## Examples & benchmarks
 
 The opt-in native [streaming demo](examples/streaming.rs) starts **paused**:
 `cargo run -p egui-vtable --example streaming`. Resume offers batches of 2,000
@@ -16,17 +16,7 @@ handles FIFO sequence identity automatically, so its users must not also call
 the deprecated manual eviction helpers (`apply_eviction`, `shift_indices_for_eviction`). Clearing retained rows starts a new source
 identity; queued incoming items are retained for the next drain.
 
-The [2026-10-07 audit](docs/AUDIT-2026-10-07.md) covers this crate and
-`egui-vtree`, with verified defects, priorities and proposed improvements.
-Its probe oracles now live in the crates' regular tests. Stage 2 of the
-2026-10-12 audit removed the duplicated table/tree code (shared `ColumnState`,
-drop-target tail and navigation helpers, `egui-mods-core::{nav, pointer, mask}`),
-aligned the two state APIs (see `CHANGELOG.md`, "Миграция") and deleted the
-measurement archive. Stage 3b moved the per-frame skeleton (geometry, scroll,
-header, grid/frame/drop mark, scrollbar, Ctrl+A/C gates) into the
-`doc(hidden)` `frame` module that `egui-vtree` also draws through; the row
-traits stay separate on purpose (a shared supertrait would break every
-`impl TableRow for X`). The two streaming benchmarks are examples:
+The two streaming benchmarks are examples:
 `cargo run --release -p egui-vtable --example bench_stream -- --list`
 (and `egui-vtree --example bench_tree_stream`).
 
@@ -52,8 +42,9 @@ traits stay separate on purpose (a shared supertrait would break every
 - **Selection**: `None` / `Single` / `Multi` with Shift-range and
   Ctrl-toggle and additive Ctrl+Shift ranges. UI ranges follow display order;
   programmatic `range_select_to` retains source-index semantics.
-  `replace_selection` takes the first incoming row as anchor and the last as
-  cursor (same as `TreeState`). Ctrl+A
+  `replace_selection` keeps the previous anchor if it is in the new set,
+  otherwise takes the first incoming row; the cursor is the last one (same as
+  `TreeState`). Ctrl+A
   replaces with the current view, including offscreen rows and excluding
   filter-hidden rows. Ctrl and platform Command work.
 - **Scroll persistence**: `state.scroll_row()` / `set_scroll_row(f64)` read and
@@ -110,9 +101,13 @@ traits stay separate on purpose (a shared supertrait would break every
   `draw_leading_texture`, `draw_icon_texture`, `arrow_size`, `arrow_center`,
   `checkbox_center`, `cell_icon_size`, `blend` (premultiplied "over"),
   `contrast_ink` (re-export of `egui_mods_core::color::contrast_ink`) are
-  public; header, cells, editor, grid and
-  scrollbar live in `paint`/`layout` (`#[doc(hidden)]`) and are used by
-  `egui-vtree` as is, so table and tree can not drift apart.
+  public. The header,
+  cell, editor, grid and scrollbar internals of the public `paint`/`layout`
+  modules are `#[doc(hidden)]` items, and the per-frame skeleton (geometry,
+  scroll, header, grid/frame/drop mark, scrollbar, Ctrl+A/C gates) is the
+  `#[doc(hidden)]` `frame` module; `egui-vtree` draws through them as is, so
+  table and tree can not drift apart. The row traits stay separate on purpose
+  (a shared supertrait would break every `impl TableRow for X`).
 
 ## Copy, recovery and cache controls
 
@@ -239,6 +234,10 @@ if let Some(i) = ev.clicked { println!("clicked row {i}"); }
 | `hover`             | `true`  | subtle blue-tinted hover fill |
 | `keyboard_nav`      | `true`  | arrow-key navigation |
 | `copy_to_clipboard` | `true`  | Ctrl+C → TSV |
+| `copy_limits`       | `CopyLimits::default()` | copy budget: rows, bytes, cell callbacks, scanned rows (see [Copy](#copy-recovery-and-cache-controls)) |
+| `copy_columns`      | `CopyColumns::Visible` | which columns Ctrl+C exports: `Visible` / `FirstVisible` / `Set(&[..])` |
+| `copy_overflow`     | `CopyOverflow::Refuse` | over-limit copy: refuse (`copy_rejected`) or `Truncate` to the head (`copy_truncated`) |
+| `corner_radius`     | `0.0`   | rounded outer frame (px) |
 | `text_editable`     | `false` | enable inline `TextEdit` on cells whose `cell_editable(col)` returns `true` |
 | `snap_scroll`       | `true`  | draw on whole rows (wheel still accumulates fractionally) — crisp text, IDA-like |
 | `auto_scroll_on_append` | `false` | follow the tail while the user stays at the bottom |
@@ -293,7 +292,7 @@ Read-only views as of the last drawn frame: `state.visible_len()`, `state.view()
 (display → source indices as drawn; without filter and sort the widget keeps
 no array at all, so the first `view()` call materializes `0..n` once),
 `state.cursor()`, `state.selection_anchor()`, `TableEvents::shown`. Layout constants `CELL_PAD_X`, `HEADER_PAD_X`,
-`SORT_ARROW_W`, `SCROLLBAR_W` are public.
+`SORT_ARROW_W`, `SCROLLBAR_W`, `ICON_GAP` are public.
 
 ## Events (`TableEvents`)
 
@@ -303,6 +302,11 @@ Indices are **always** in the original `rows[]` order, not the sorted view.
 - `cell_clicked: Option<(row, col)>` — for `Button` / `Checkbox`
 - `checkbox_toggled: Option<(row, col)>` — you own the `bool`
 - `cell_edit_committed: Option<(row, col, String)>` — apply to your model
+- `cell_edit_interrupted: Option<CellEditInterrupted<usize>>` — an edit that
+  could not be committed safely; the draft waits in `take_edit_draft()`
+- `source_sync: Option<SourceSync>` — FIFO delta (`Fifo { appended, evicted,
+  mask_requires_remap }`) or `Reset(reason)` applied this frame
+  (`virtual_table_source[_with]`)
 - `hovered: Option<(row, col)>` — cell under the pointer
 - `shown: usize` — rows that passed the filter ("shown N of M")
 - `copy_rejected` / `copy_truncated` — refused / head-only copy (see above)
@@ -525,8 +529,7 @@ let mut buf = RetentionBuffer::<Packet>::builder(500_000, 5_000, FifoOldest);
 // Push at line rate.
 let report = buf.push(pkt);
 // If capacity was hit → report.victims() names sorted-ascending indices
-// that got dropped. Apply the same shift to UI-state (deprecated path, see above):
-state.apply_eviction(&report);
+// that got dropped (possibly non-contiguous, e.g. bucketed drops).
 ```
 
 ### Custom policy — per-direction quotas for network capture
@@ -547,25 +550,42 @@ let mut buf = RetentionBuffer::<Pkt, _>::builder(
 You can plug in `Custom::new(|items, target| { /* your indices */ })` for
 arbitrary rules — drop by severity, expiry timestamp, whatever.
 
-### The eviction report → UI state remap (legacy, deprecated)
-
-`RetentionBuffer::push` returns an [`EvictionReport`] with sorted victim
-indices. Feed it into the table (prefer `StreamSource`, which does this
-automatically):
-
-```rust
-let report = buf.push(item);
-state.apply_eviction(&report); // remaps selection (+anchor), cursor, editing, scroll_to, scroll position
-```
-
-The remap is O(log |victims|) per tracked index via `partition_point` and
-handles arbitrary non-contiguous victim sets (e.g. bucketed drops mixing
-IN and OUT positions).
-
 ### Direct FIFO rendering
 
 Use `StreamSource<Row>` with `virtual_table_source[_with]` for a borrowed
 ring path. No full-source Vec or row cloning is needed for rendering.
+
+- `StreamSource::new(capacity, max_batch)` — retained FIFO window; `push(row)`,
+  `push_batch(vec)`, `push_batch_from(&mut vec)` (refusal returns/keeps the
+  rows), `clear()` (new source identity), `get_mut(i)` (bumps the content
+  revision).
+- `StreamQueue::new(ctx, capacity)` — bounded producer → UI queue (cloneable
+  handle): `send(item)` wakes the UI (`Full` / `Poisoned` refusals return the
+  item), `drain_into(max_items, &mut out)` moves at most `max_items`,
+  `pending()` reads the length.
+
+```rust
+use egui_vtable::{ColumnDef, StreamQueue, StreamSource, TableConfig, TableState, TableTheme,
+                  virtual_table_source};
+
+// setup (once): the producer thread gets `queue.clone()` and calls `send(row)`
+let queue: StreamQueue<Row> = StreamQueue::new(ctx.clone(), 100_000);
+let mut source: StreamSource<Row> = StreamSource::new(100_000, 2_000);
+let mut scratch: Vec<Row> = Vec::new();
+
+// every frame, before the table: drain with a budget, then publish the batch
+if scratch.is_empty() {
+    let _ = queue.drain_into(2_000, &mut scratch);
+}
+if !scratch.is_empty() && source.push_batch_from(&mut scratch).is_err() {
+    // refused: `scratch` still holds the rows — retry later or report
+}
+let ev = virtual_table_source(ui, egui::Id::new("log"), &source, 0, &cols,
+                              &TableConfig { auto_scroll_on_append: true, ..Default::default() },
+                              &TableTheme::default(), &mut state);
+```
+
+See `examples/streaming.rs` for the full producer/pause/recovery loop.
 `push_batch_from(&mut batch)` reuses producer storage; refusals preserve the
 batch. UI synchronizes selection, cursor, editor and scrolling automatically.
 Do not also call manual eviction helpers on this source.
@@ -628,9 +648,6 @@ formatting are consumer responsibilities. Context-aware rows have the same hooks
   `state.set_column_hidden(col, true)` when the user opts out.
 - `text_editable` uses `egui::TextEdit::singleline` — no rich text, no
   multiline (yet).
-
-See [`docs/PORTING-PLAN.md`](../docs/PORTING-PLAN.md) for the original
-spec against Dear ImGui's `virtual_table`.
 
 ## Guarding externally prepared row order
 

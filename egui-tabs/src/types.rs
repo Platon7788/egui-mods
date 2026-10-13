@@ -116,6 +116,9 @@ pub enum GradientStyle {
 }
 
 /// Откуда берётся заливка вкладки.
+///
+/// Умолчание самого enum — классическое `Colored`;
+/// [`TabControlConfig::default()`] явно берёт [`TabFill::Surface`].
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum TabFill {
@@ -136,6 +139,9 @@ pub enum TabFill {
 }
 
 /// Линия-акцент активной вкладки.
+///
+/// Умолчание самого enum — классическое `Underline`;
+/// [`TabControlConfig::default()`] явно берёт [`AccentLine::Top`].
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum AccentLine {

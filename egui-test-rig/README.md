@@ -63,7 +63,11 @@ Frames — every one returns a `FrameOutput`:
   `Context`.
 
 Other accessors: `ctx()`, `size()` / `set_size()`, `screen_rect()`, `time()`,
-`dt_secs()` / `set_dt()`, `predicted_dt()` / `set_predicted_dt()`.
+`dt_secs()` / `set_dt()`, `predicted_dt()` / `set_predicted_dt()`,
+`set_focused(bool)`.
+
+`rig.set_focused(false)` keeps input unfocused across frames: it updates
+`RawInput` focus without injecting pointer or key events.
 
 `set_predicted_dt(seconds)` controls `RawInput::predicted_dt` independently
 of the clock step, allowing repaint scheduling tests at 60 Hz, 30 Hz or slow
@@ -85,7 +89,8 @@ Public fields `shapes`, `platform_output`, `viewport_output`,
 
 - `flat()` / `flat_clipped()` — shapes with `Shape::Vec` expanded (with clip
   rects);
-- `text_hits()` (text, position, clip, fallback color, galley), `texts()`,
+- `text_hits()` — `Vec<TextHit>` with public `text`, `pos`, `clip`, `color`
+  (fallback color) and `galley`; `texts()`,
   `galleys()`, `find_text(s)`, `has_text(s)`;
 - `rects()`, `rects_with_fill(color)`, `paths()`, `clip_rects()`;
 - `commands()`, `copied_text()`, `cursor_icon()`, `accesskit_update()`,
@@ -105,6 +110,3 @@ frame), `press`, `release`, `key` (press + release), `text`; single events
   modifiers inside key / pointer events do not update it.
 
 See [CHANGELOG.md](CHANGELOG.md).
-
-Use `rig.set_focused(false)` for persistent unfocused input across frames.
-It updates RawInput focus without injecting pointer or key events.

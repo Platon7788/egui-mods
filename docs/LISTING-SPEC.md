@@ -8,10 +8,8 @@
 одного документа принадлежит приложению. Наличие новых API не означает, что
 VectRE уже обрабатывает новые events или использует row revisions.
 
-Исходный [аудит](../egui-listing/docs/AUDIT-2026-10-06.md) описывает revision
-177fd51 и остается историческим отчетом; текущие исправления и проверки — в
-[модернизации](../egui-listing/docs/MODERNIZATION-2026-10-06.md), изменения
-контрактов — в [миграции](../egui-listing/docs/MIGRATION.md).
+Изменения контрактов — в [миграции](../egui-listing/docs/MIGRATION.md),
+история — в [CHANGELOG](../egui-listing/CHANGELOG.md).
 
 ## Подтверждённые решения
 
@@ -150,12 +148,12 @@ cache: LineCache                     // окно рендера (не перси
 | edit comment | `;`, `:` |
 | xrefs popup | `X` |
 | lock/unlock highlight | `Shift+H` |
-| find / find next | `Ctrl+F` / `F3` (события наружу) |
+| find / find next / find prev | `Ctrl+F` / `F3` / `Shift+F3` (события наружу) |
 | select all | `Ctrl+A` |
 | copy / copy-as menu | `Ctrl+C` / `Ctrl+Shift+C` |
 | toggle bookmark | `Ctrl+B` |
 | bookmark list | `Ctrl+K` |
-| bookmark slot set / goto | `Ctrl+Alt+1..9` / `Ctrl+1..9` |
+| bookmark slot set / goto | `Ctrl+Alt+1..9` / `Alt+1..9` |
 | mark (цвет + подпись) / list | `M` / `Ctrl+M` |
 | navigation | `↑ ↓ PgUp PgDn Home End`, `Ctrl+Home / Ctrl+End`, `Shift+↑↓` extend, `Ctrl+↑↓` scroll |
 | font zoom | `Ctrl+wheel`, `Ctrl+0` сброс (только когда `cfg.font_zoom`) |
@@ -219,8 +217,10 @@ cache: LineCache                     // окно рендера (не перси
 `navigated(u64)`, `follow_failed(LinkTarget)`, `comment_edited { line,
 address, text }`, `symbol_renamed { symbol, address, old, new }`,
 `bookmark_toggled(u64, bool)`, `find_requested`, `find_next_requested`,
-`copied(CopyFormat)`, `edit_interrupted`, `mark_changed` batches,
-`bulk_completed` entries и `xrefs_requested` tokens. Изменения комментариев и
+`find_prev_requested`, `copied(CopyFormat)`, `context(line, pos)`,
+`context_action(id, ContextInfo)`, `xrefs_shown(u64)`, `hovered_token(line,
+TokenRef)`, `edit_interrupted`, `mark_changed` batches, `bulk_completed`
+entries и `xrefs_requested` tokens. Изменения комментариев и
 символов применяет приложение; библиотека не изменяет Source автоматически.
 
 ## Streaming

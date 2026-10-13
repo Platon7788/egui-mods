@@ -1,5 +1,0 @@
-DEMO pid=24392 scenario=data backend=dx12 tier=Hardware adapter=NVIDIA_GeForce_RTX_3060 init_ms=465
-ACTION t_ms=2006 act=minimize presence=Focused
-ACTION t_ms=8003 act=restore presence=Hidden
-ACTION t_ms=10006 act=exit presence=Focused
-STATS status=ok scenario=data pid=24392 panel=0 presence=Focused refresh_us=8333 frames=469 presents=469 unchanged=0 frames_seen=470 wakes=468 posted=468 timer_wakes=0 skipped=0 background_runs=2 events=34 cause_input=23 cause_wake=441 cause_egui_repaint=0 cause_animation=0 cause_os_redraw=0 cause_resize=4 cause_focus=0 cause_show=0 cause_retry=0 cause_other=1 acquire_us=6872 ui_us=165 tess_us=27 gpu_us=894 avg_acquire_us=6921 avg_ui_us=148 avg_tess_us=26 avg_gpu_us=886 max_acquire_us=21538 max_ui_us=3445 max_tess_us=62 max_gpu_us=4087 first_ui_us=2534 first_tess_us=44 first_gpu_us=5861 data_pub=10090 data_hz=1000.0 table_pub=0 table_hz=0.0 hidden_ms=6064 frames_while_hidden=0 run_s=10.01 total_s=10.82

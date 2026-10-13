@@ -1,9 +1,0 @@
-{
-  "direction": "correct guarded intermediate -> measured canonical source",
-  "allowed_paths": [
-    "snap.rs"
-  ],
-  "guarded_sha256": "4754002ac157d66b2adf9925dde9746b9228d5a6e623c96d5820be6f22a20741",
-  "canonical_sha256": "85e559a47245033df3019ad10fbd467f2a86133d34610fa34706dc1caec0752c",
-  "patch_sha256": "59e54b33755d5d6eb0ac1b588563189f9de1deab247bcb90916aeae198ecadfb"
-}

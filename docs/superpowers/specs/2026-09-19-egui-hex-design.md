@@ -1,6 +1,6 @@
 # egui-hex — дизайн
 
-Дата: 2026-09-19. Пункт 4 `docs/PORTING-PLAN.md`. Источник идей —
+Дата: 2026-09-19. Пункт 4 исходного плана портирования (удалён). Источник идей —
 `Dear-imgui-custom-mod/crate/src/hex_viewer` (модель, не код). Потребитель № 1 —
 панель Hex в VectRE; далее — просмотр памяти процесса (стриминговый источник с
 дырками) и редактор патчей.
@@ -499,7 +499,6 @@ examples/demo.rs  — демо + скриншот
 tests/common/mod.rs, tests/widget.rs (модельные и геометрические сценарии — `#[cfg(test)]`
                     в соответствующих `src/*.rs`)
 egui-mods-core/src/{history.rs, bookmarks.rs} — переезд из egui-listing (реэкспорт)
-docs/PORTING-PLAN.md — строка 4
 ```
 
 Зависимости: `egui`, `epaint`, `emath`, `egui-mods-core`, `foldhash`, `smol_str`,

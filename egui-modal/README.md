@@ -52,7 +52,8 @@ match out.action {
 - **Height**: `.max_height(px)`, default "screen minus margins". A tall body
   scrolls (`ScrollArea`); the title and footer stay visible. NaN/∞/negative
   values are neutralized. Width is limited by the screen.
-- **A long title** wraps to the card width.
+- **A long title** wraps to the card width in the card header; in the window
+  header it is elided with `…`.
 - **Window-style header** `.window_header(true)` (or `ModalTheme::header =
   ModalHeader::Window`): a compact 26 pt bar identical to the `egui-window`
   title bar (fill `ModalTheme::title_bg`, separator, 13.5 pt font, the same ✕),
@@ -153,7 +154,14 @@ pointer and AccessKit clicks, while preserving remembered logical focus.
   close-cross color.
 - Types: `ModalHeader` (`Card`, `Window`), `ModalOutcome`, `ModalAction`, `DismissReason`, `ModalIcon`,
   `ButtonKind`, `InitialFocus`, `ButtonHandle` (`.enabled`, `.primary`,
-  `.cancel`, `.plain`), `ModalMediator`, `FooterSide`.
+  `.cancel`, `.plain`), `FooterButtonHandle` (alias of `ButtonHandle`),
+  `ModalMediator`, `FooterSide`.
+
+## Demos
+
+`cargo run -p egui-modal --example modal-demo`;
+`cargo run -p egui-modal --example modal-header-compare [card|window|scroll]` —
+the modal header next to an `egui-window` of the same theme.
 
 ## Non-goals
 

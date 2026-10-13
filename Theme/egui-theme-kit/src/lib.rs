@@ -2,7 +2,8 @@
 //!
 //! Собирает темы воедино: реестр паков для рантайма, мосты из палитры в темы
 //! виджетов (`egui-hex`, `egui-listing`, `egui-graph`, `egui-vtable`,
-//! `egui-tabs`, `egui-window`, `egui-modal`) и опциональный безрамочный chrome.
+//! `egui-tabs`, `egui-window`, `egui-modal`, `egui-toast`, `egui-prof`,
+//! `egui-docking`, `code-editor`) и опциональный безрамочный chrome.
 //!
 //! Зачем отдельный крейт: ядро [`egui_theme`] не может зависеть от паков
 //! (получился бы цикл), а виджетные крейты намеренно ничего не знают про

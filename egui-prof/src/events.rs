@@ -110,8 +110,10 @@ pub struct SourceLink {
 /// строка вида «Стек / Исходник» ([`ProfEvents::source_jump`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceJump {
-    /// Путь файла: найденный на диске (с переотображением путей
-    /// `ProfState::set_source_path_map`), иначе — как записан в символах.
+    /// Канонический путь обычного файла, найденного на диске (с
+    /// переотображением путей `ProfState::set_source_path_map`); путь,
+    /// как записан в символах, наружу не уходит — событие приходит только
+    /// для найденного файла.
     pub file: String,
     /// Строка (с 1).
     pub line: u32,

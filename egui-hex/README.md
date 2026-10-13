@@ -1,46 +1,5 @@
 # egui-hex
 
-Native `Event::Copy` and the configured keyboard copy binding export one
-command. Native blur, disabled UI and modal-blocked widgets do not apply input.
-Goto/search Enter requires ownership of the editor before it loses focus.
-
-`with_undo_group` closes its own scope even if the callback unwinds, preserving
-already committed edits; nested outer groups remain open. This is cleanup,
-not rollback. Manually reversed public `Region` ranges have empty length.
-Search-overlay F3/Shift+F3 requires focus owned by that specific overlay
-(query editor or chrome) and consumes only the owned fresh shortcut. Submitting
-with Enter restores the query editor's focus for the next search command.
-
-Draft reads and Hex commits optimistically check source metadata before and
-after reading. A publication detected inside a callback interrupts the edit
-before patch/undo mutation. `DraftReadStatus::Raced` distinguishes unknown
-provenance from an ordinary source hole; `low_nibble` preserves the second
-typed nibble if confirmation was interrupted. Retain the returned draft/event
-in the application before changing its source model. These checks neither lock
-external memory nor provide a coherent full-source snapshot; live-source
-adapters must provide appropriate snapshots/versioning for that guarantee.
-
-Search uses a cooperative time budget, with a maximum one-second step budget.
-`HexSource::read` and one bounded scan cannot be preempted; this is not a hard
-latency deadline. Chunk sizes clamp to 4 KiB–1 MiB. Patterns are limited to
-64 KiB (`MAX_SEARCH_PATTERN_BYTES`); larger or malformed patterns produce
-`SearchJob::error()` / `SearchState::error`, never silent truncation. Scratch
-for input chunks is bounded by `MAX_SEARCH_CHUNK_BYTES` plus pattern overlap;
-retained result memory remains controlled by the configured result cap.
-
-UI `ReadOnly` mode blocks undo/redo and pending nibble commits as well as
-new edits. Programmatic `HexState` mutation methods remain owned by the app.
-An unfinished nibble carries its offset, source length/base/version and
-previous byte. Source changes or revoked editing permissions interrupt that
-draft and return it in `HexEvents::interrupted_edits`; retain these records in
-the host if recovery is needed. They are emitted once, without a cross-frame
-queue or automatic reapplication to a new source. `HexState::edit_draft()`
-lets the app snapshot a draft before its own cursor/reset operations.
-
-Sources must advance `version()` when content changes. Replacing a source
-with an unrelated object carrying the same length/base/version requires
-app-managed state separation; object addresses are not source identities.
-
 Hex viewer and editor for egui 0.36: `address │ data │ text`, colored layers
 (byte categories, consumer regions, auto-detected strings/pointers/entropy,
 patches, search matches), an overview strip of the whole source, a data
@@ -49,7 +8,7 @@ formats, overwrite editing with undo/redo and a patch overlay, navigation
 history, bookmarks. Sources up to 2⁶⁴ bytes: the scroll position is an exact
 `u64` row plus a fraction, so wheel/goto/keyboard are exact over the whole length.
 
-Design: `docs/superpowers/specs/2026-09-19-egui-hex-design.md`. Source of ideas —
+Design: [spec](../docs/superpowers/specs/2026-09-19-egui-hex-design.md). Source of ideas —
 `hex_viewer` from `Dear-imgui-custom-mod` (the model, not the code).
 
 ## Quick start
@@ -105,7 +64,10 @@ impl App {
             // Патчи — в `self.state.patches()`; источник не тронут.
         }
         // Инспектор — отдельный виджет на том же состоянии, ставьте куда угодно.
-        hex_inspector(ui, egui::Id::new("insp"), &self.source, &self.cfg, &self.theme, &mut self.state, &NoView);
+        let ie = hex_inspector(ui, egui::Id::new("insp"), &self.source, &self.cfg, &self.theme, &mut self.state, &NoView);
+        if let Some(addr) = ie.follow {
+            self.state.goto_offset(addr.wrapping_sub(self.source.base));
+        }
     }
 }
 ```
@@ -237,8 +199,15 @@ detection → per-byte styles → painting → input → overlays → budgeted j
   f16/bf16/f32/f64, characters, pointer (name via the hook, a go-to button), RVA→VA (base —
   `HexView::rva_base`), unix32/64, FILETIME, DOS date/time, GUID, LEB128; for a selection —
   length, sum, CRC-32, entropy (up to 1 MiB). Bytes under the cursor come from the frame window.
-- **Events**: `viewport_changed: Option<Range<u64>>` — newly visible addresses (reverse sync
-  with a listing), `copy_truncated`, `paste_rejected` and others.
+- **Events** (`HexEvents`, addresses absolute): `interrupted_edits` (drafts invalidated by a
+  source/permission change — keep them, emitted once), `cursor_moved`, `selection_changed`,
+  `patches_changed`, `activated` (Enter), `clicked`/`double_clicked: Option<(addr, Column)>`,
+  `hovered`, `context: Option<(HexTarget, Pos2)>`, `follow` (pointer follow request),
+  `goto_out_of_range`, `navigated`, `viewport_changed: Option<Range<u64>>` (newly visible
+  addresses — reverse sync with a listing), `search_finished`, `copied`, `copy_truncated`,
+  `copy_had_holes`, `copy_rejected: Option<CopyRejection>`, `collapse_incomplete`,
+  `paste_rejected`, `bookmarks_changed`, `shown_rows`. `hex_inspector` returns
+  `InspectorEvents { follow, copied }` — handle its `follow` like the widget's.
 - **Accessibility**: the main widget reports an AccessKit description (`WidgetInfo`: size,
   cursor address, the byte under it); overlay buttons with glyphs ("×", "↑/↓") are labeled
   with words.
@@ -252,6 +221,79 @@ detection → per-byte styles → painting → input → overlays → budgeted j
 `undo/redo(source)`, `write_byte(s)`, `fill_offsets`, `fill_selection`, `with_undo_group`,
 `read_patched`, `byte_at`, `patches`, `take_patches`, `replace_patches`, `clear_patches`,
 `refresh_originals`, `bookmarks`, `history`, `set_font_size`, `overlay_open`, `close_overlays`.
+
+## `HexConfig`
+
+| Field | Default | Meaning |
+|-------|---------|---------|
+| `bytes_per_row` / `group_bytes` | `Auto` / `4` | row width (by available width, multiple of the group) and group size (`0` — no groups) |
+| `radix` / `unit` / `endian` | `Hex` / `U8` / `Little` | data column format |
+| `text_column` / `text_align` / `text_encoding` | `true` / `Right` / `Ascii` | text column |
+| `uppercase` / `address_width` | `true` / `Auto` | hex case; address digits (`Auto` — by max address, ≥ 8) |
+| `header` / `labels` / `texts` | `true` / `ColumnLabels::default()` / `HexLabels::default()` | header row, column captions, UI texts (Russian) |
+| `dividers` / `group_dividers` | `true` / `false` | column separators, dashed group guides |
+| `categories` / `dim_zeros` | `true` / `true` | color by byte category, dimmed `00` |
+| `regions` | `Band` | region style: `Band` / `Ink` / `Both` |
+| `detect` | strings ≥ 5 (UTF-16 too), pointers 8 B aligned 4, entropy off | auto-detection layer |
+| `edit` | `Explicit` | `ReadOnly` / `Explicit` (F2 or double click) / `Direct`; **editing is on by default** — set `ReadOnly` for a viewer |
+| `overview` / `overview_width` | `Regions` / `28.0` | overview strip (`Off`/`Regions`/`Entropy`/`Both`), width 8–512 px |
+| `search` | 4 ms per frame, 256 KiB chunk, 100 000 results | `SearchConfig { budget_ms, chunk, max_results }` |
+| `font_size` / `font_zoom` | `13.0` / `true` | base mono size; Ctrl+wheel zoom |
+| `auto_focus` | `true` | take focus on hover when no text field has it |
+| `smooth_scroll` / `snap_scroll` | `true` / `true` | animate jumps such as goto (up to 2000 rows); draw whole rows only |
+| `flash_on_goto` | `true` | flash the target after goto |
+| `gutter` | `true` | bookmarks + entropy gutter |
+| `link_columns` | `true` | mirror cursor/hover in both columns |
+| `highlight_selection` | `true` | highlight occurrences of the selection (≤ 64 bytes) in the window |
+| `copy_format` | `HexSpaced` | `Ctrl+C` format |
+| `enter_follows_pointer` | `true` | Enter on a detected pointer emits `follow` |
+| `undo_depth` / `undo_bytes` | `256` / `DEFAULT_UNDO_BYTES` (64 MiB) | undo limits, applied every frame |
+| `copy_limit` / `paste_limit` | 4 MiB / 16 MiB | clipboard caps |
+| `refresh_originals` | `false` | refresh patch originals when `version()` changes (live memory) |
+| `collapse_holes` | `false` | rows only for readable ranges (see Collapse holes) |
+
+## Edit, input and search guarantees
+
+Native `Event::Copy` and the configured keyboard copy binding export one
+command. Native blur, disabled UI and modal-blocked widgets do not apply input.
+Goto/search Enter requires ownership of the editor before it loses focus.
+
+`with_undo_group` closes its own scope even if the callback unwinds, preserving
+already committed edits; nested outer groups remain open. This is cleanup,
+not rollback. Manually reversed public `Region` ranges have empty length.
+Search-overlay F3/Shift+F3 requires focus owned by that specific overlay
+(query editor or chrome) and consumes only the owned fresh shortcut. Submitting
+with Enter restores the query editor's focus for the next search command.
+
+Draft reads and Hex commits optimistically check source metadata before and
+after reading. A publication detected inside a callback interrupts the edit
+before patch/undo mutation. `DraftReadStatus::Raced` distinguishes unknown
+provenance from an ordinary source hole; `low_nibble` preserves the second
+typed nibble if confirmation was interrupted. Retain the returned draft/event
+in the application before changing its source model. These checks neither lock
+external memory nor provide a coherent full-source snapshot; live-source
+adapters must provide appropriate snapshots/versioning for that guarantee.
+
+Search uses a cooperative time budget, with a maximum one-second step budget.
+`HexSource::read` and one bounded scan cannot be preempted; this is not a hard
+latency deadline. Chunk sizes clamp to 4 KiB–1 MiB. Patterns are limited to
+64 KiB (`MAX_SEARCH_PATTERN_BYTES`); larger or malformed patterns produce
+`SearchJob::error()` / `SearchState::error`, never silent truncation. Scratch
+for input chunks is bounded by `MAX_SEARCH_CHUNK_BYTES` plus pattern overlap;
+retained result memory remains controlled by the configured result cap.
+
+UI `ReadOnly` mode blocks undo/redo and pending nibble commits as well as
+new edits. Programmatic `HexState` mutation methods remain owned by the app.
+An unfinished nibble carries its offset, source length/base/version and
+previous byte. Source changes or revoked editing permissions interrupt that
+draft and return it in `HexEvents::interrupted_edits`; retain these records in
+the host if recovery is needed. They are emitted once, without a cross-frame
+queue or automatic reapplication to a new source. `HexState::edit_draft()`
+lets the app snapshot a draft before its own cursor/reset operations.
+
+Sources must advance `version()` when content changes. Replacing a source
+with an unrelated object carrying the same length/base/version requires
+app-managed state separation; object addresses are not source identities.
 
 ## Performance
 
@@ -276,9 +318,10 @@ cargo run -p egui-hex --example hex-demo --release
 ```
 
 Tabs «Образ» (image: a synthetic 4 MiB PE-like image: sections/functions/strings/imports as regions,
-a pointer table) and «Память (1 ТиБ)» (memory: a virtual 1 TiB source with holes). The toolbar has every mode;
+a pointer table), «Память (1 ТиБ)» (memory: a virtual 1 TiB source with holes) and «Разреженный»
+(sparse: a few readable ranges with holes folded by `collapse_holes`). The toolbar has every mode;
 the inspector is on the right; right click opens the consumer's context menu. In-app
-screenshot: `HEX_DEMO_SHOT=<png> HEX_DEMO_SCENE=image|memory|light|search|edit|pack:<id>`.
+screenshot: `HEX_DEMO_SHOT=<png> HEX_DEMO_SCENE=image|memory|sparse|light|search|edit|pack:<id>`.
 
 ## Tests
 
@@ -305,8 +348,8 @@ in one frame, column-aware paste, copy/paste limits, AccessKit.
   no-op).
 - Data editing only in `Hex/u8`; text editing only in `ASCII/Latin-1`.
 - Regions of one layer do not overlap; on violation the earlier `start` wins.
-- Search and overview entropy run on the UI thread with a budget; `SearchJob` and
-  `OverviewCache::step` are pure state machines the consumer can drive itself.
+- Search and overview entropy run on the UI thread with a budget. `SearchJob` is a public
+  state machine the consumer can drive itself; overview entropy is computed inside the widget.
 - Case-insensitive search covers ASCII letters only (mask `0xDF`).
 - Search results are not recomputed automatically after an edit/source change — the overlay
   shows "stale", F3 walks the old ones.

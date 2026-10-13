@@ -2,7 +2,8 @@
 
 Foundation shared by the widget crates of this workspace (`egui-vtable`,
 `egui-vtree`, `egui-listing`, `egui-graph`, `egui-hex`, `egui-tabs`,
-`egui-modal`, `egui-window`).
+`egui-modal`, `egui-window`, `egui-docking`, `egui-toast`, `code-editor`,
+`egui-prof`, `egui-host`, and `egui-theme-kit` for its `chrome` feature).
 
 Contains only what has proven necessary in at least two consumers — no
 premature abstractions. The crate uses `#![deny(unsafe_code)]`; justified local
@@ -38,6 +39,15 @@ right now (`InputState::modifiers`; a menu Copy with no keys held gives
 `Modifiers::NONE`). A key chord gives its own modifiers, several commands merge
 (`shift` wins). `take_copy_request` is `take_copy_request_with(ui).is_some()`.
 
+### `input::consume_key_exact` / `input::consume_digit_exact`
+
+`consume_key_exact(&mut InputState, modifiers, key) -> bool` consumes presses
+whose modifiers match **exactly** (`Ctrl+Alt+1` is not `Ctrl+1`, unlike
+`InputState::consume_key`); presses with other modifiers stay for neighbouring
+widgets. The `Event::Text` right after the press (egui-winit sends `"1"` for
+Alt+1, `"¡"` for Option+1) is consumed too. `consume_digit_exact` also matches
+the **physical** key, so modifier+digit shortcuts work on AZERTY/QWERTZ.
+
 ### `filter_bar` — table/tree filter field
 
 `filter_bar(ui, &mut text, FilterBarOptions::new(hint, shown, total)) →
@@ -45,7 +55,7 @@ Response`: vector magnifier, hint text, "N из M" inside the field while a
 filter is set or rows are hidden, a clear button. Labels are not baked in:
 `FilterBarLabels::RU` (default), `FilterBarLabels::EN` or your own
 `count: fn(shown, total) -> String`. The field only edits the string; the
-table/tree does the filtering. The cursor ends after the whole bar even in horizontal layouts; two bars in one `Ui` do not share ids; Esc clears the text (an empty field just loses focus); on narrow widths the count is hidden first, then the edit shrinks without overlapping the clear button; the count is exposed to screen readers as the bar's label, the clear button as a labeled button. Text and hint are vertically centered like the count and the clear button at any `interact_size.y`. `count: FilterCount` picks when the count is shown: `WhenFiltered` (default), `Always` (also for an empty filter with `shown == total`) or `Never`; it replaces the old free function `count_visible` (now `FilterCount::is_visible`). `char_limit: Some(n)` caps the string at `n` Unicode scalars like `TextEdit::char_limit` (typing and paste are cut at a char boundary). Nothing requests a repaint on its own. With `egui-vtable`, pass `state.visible_len()` as `shown`: the table requests one extra frame when that number changes, so the count catches up without host code.
+table/tree does the filtering. The cursor ends after the whole bar even in horizontal layouts; two bars in one `Ui` do not share ids; Esc clears the text (an empty field just loses focus); on narrow widths the count is hidden first, then the edit shrinks without overlapping the clear button; the count is exposed to screen readers as the bar's label, the clear button as a labeled button. Text and hint are vertically centered like the count and the clear button at any `interact_size.y`. `count: FilterCount` picks when the count is shown: `WhenFiltered` (default), `Always` (also for an empty filter with `shown == total`) or `Never`; it replaces the old free function `count_visible` (now `FilterCount::is_visible`). `char_limit: Some(n)` caps the string at `n` Unicode scalars like `TextEdit::char_limit` (typing and paste are cut at a char boundary). `width: Some(w)` fixes the field width (`None`, the default, takes the available width); `id_salt: Some(id)` gives the field a stable id (`None` derives it from the position). Nothing requests a repaint on its own. With `egui-vtable`, pass `state.visible_len()` as `shown`: the table requests one extra frame when that number changes, so the count catches up without host code.
 
 ### `visible_rows(scroll_y, viewport_h, row_h, total) → VisibleRange`
 
@@ -82,7 +92,9 @@ actual change of selected indices.
 
 After the data store drops rows, keep indices glued to their data:
 `retain_below_shift()` after a `RingBuffer` eviction, `apply_eviction(&report)`
-after a `RetentionBuffer` batch drop.
+after a `RetentionBuffer` batch drop. `retain_prefix_shift(count)` applies a
+FIFO eviction of `count` leading rows in one batch over the compressed
+intervals, including large Ctrl+A selections.
 
 ### `Selection` enum
 
@@ -91,7 +103,8 @@ after a `RetentionBuffer` batch drop.
 ### `RingBuffer<T>`
 
 Fixed-capacity FIFO ring for streaming tables (logs, ticks, packets). One
-allocation in `new`; `push` is O(1) and never allocates, returning `true`
+allocation in `new`, which clamps the capacity to
+`[1, MAX_RING_CAPACITY]` (10 000 000); `push` is O(1) and never allocates, returning `true`
 when the oldest element was evicted. `get` / `get_mut` / `iter` / `iter_mut`
 by logical index (0 = oldest), `remove`, stable `sort_by` (temporary buffer)
 and allocation-free `sort_unstable_by`. Built on a pre-sized `VecDeque`, no
@@ -105,6 +118,9 @@ Contiguous store with a hard ceiling (default 1 000 000) and batch eviction
 `set_capacity` return an `EvictionReport` with `remap_index(old) → Option<new>` for UI
 state. Out-of-range / duplicate indices from a policy are sanitized.
 `clear()` / `set_capacity()` reports store a range — O(1) memory.
+Constructors: `new()` / `with_capacity(n)` (FIFO, `DEFAULT_CAPACITY` /
+`DEFAULT_BATCH`), `builder(capacity, batch_size, policy)` for any policy;
+`set_batch_size` clamps the batch to `[1, capacity]`.
 
 ### `NavigationHistory<A>` / `Anchor`
 
@@ -133,7 +149,59 @@ Previously returned snapshots remain unchanged after store mutation.
 
 `\t`-separated, `\n`-terminated text ready for the clipboard. `\t`, `\n`,
 `\r` inside cells are collapsed to spaces so Excel/Numbers keep column
-alignment.
+alignment. `write_cell(out, cell)` writes one cell with the same replacement.
+
+### `tsv` — bounded atomic copy
+
+For large table/tree selections:
+
+- `CopyLimits { max_rows, max_bytes, max_cells, max_scan_rows }` — budget
+  (defaults 100 000 rows, 8 MiB, 1 000 000 cells, 1 000 000 scanned rows; `0`
+  forbids the resource).
+- `BoundedTsv::new(limits)` — `scan_row()` per inspected view row,
+  `push_row(columns, indent, |col, buf| ..)` per copied row; after the first
+  overrun no callback runs again. `finish()` returns only a complete text
+  (otherwise `CopyRejection { reason: CopyLimitKind, limit, required_at_least }`);
+  `finish_partial()` returns the prefix up to the last full row.
+- `CopyOverflow::Refuse` (default: clipboard unchanged) or `Truncate` (prefix
+  copied, reported as `CopyTruncated { copied, total, reason }`; `total` is
+  `None` when the scan budget stopped the copy).
+- `publish(ui, writer, run, overflow, total)` — the shared ending for tables
+  and trees: runs `run`, then copies to the clipboard or rejects.
+- `bounded_count(flags, limit)` — counts `true` flags inspecting at most
+  `limit` items; `None` when the budget ran out.
+
+### `nav` — keyboard navigation over a row list
+
+Works on positions in **display order** (`0..n`); cursor storage and selection
+stay with the widget.
+
+- `NAV_KEYS` — ↑ ↓ PgUp PgDn Home End.
+- `nav_target(input, current, n, page_rows) -> Option<usize>` — target after
+  this frame's keys (`None` cursor: the first key goes to row 0); `None` when
+  no navigation key was pressed or there are no rows; the result is always `< n`.
+- `ensure_visible(&mut scroll_row, disp, page_rows, max_scroll_row)` — scrolls
+  the minimum needed to show row `disp`.
+- `PositionCache<K>` / `cached_position(cache, key, generation, still_there,
+  find)` — remembers the cursor's display position so the O(n) lookup under
+  sorting runs only when the key or view generation changes.
+- `first_editable_column(vis_cols, editable)` — first column eligible for F2
+  editing.
+
+### `pointer` — first button release of the frame
+
+`first_release(input)` / `first_release_in(events)` return the button and
+position of the **first** `PointerButton { pressed: false }` event; its
+position is authoritative even if hover moves later in the same frame.
+`PrimaryRelease::of(input)` splits it into `primary: Option<Pos2>` and
+`other: bool` (another button released first cancels the primary gesture).
+Shared by drag-and-drop, column resizing and drop targets.
+
+### `mask` — external row masks
+
+`same_mask(a, b)` compares `Option<&Arc<[bool]>>` by pointer.
+`MaskIdentity::new(&mask)` holds the `Arc` inside a staleness stamp, so the
+address cannot be reused by another mask (no ABA); equality is `Arc::ptr_eq`.
 
 ### `color` — WCAG contrast and color mixing
 
@@ -191,8 +259,10 @@ bytes column / copy.
 
 ### `chrome` — window title-bar metrics
 
-`TITLE_H` (26), `TITLE_PAD_X`, `BTN_HIT`, `CORNER_RADIUS`, `TITLE_FONT_SIZE`,
-`close_rect`, `close_btn`, `focus_ring` (1 px Inside), `paint_title_bar`: the
+`TITLE_H` (26), `TITLE_PAD_X`, `ICON_GAP`, `BTN_HIT`, `BTN_GAP`,
+`CORNER_RADIUS`, `MAX_CORNER_RADIUS` (half the title height),
+`TITLE_FONT_SIZE` (13.5), `glyph_size(base, hover)`, `close_rect`,
+`text_left`, `close_btn`, `focus_ring` (1 px Inside), `paint_title_bar`: the
 single source for the title bar of `egui-window` and of `egui-modal`'s
 window-style header.
 
@@ -233,6 +303,3 @@ Headless regression tests use the dev-only `egui-test-rig`.
 
 `0.1.0` — early. API may change between minor versions until a `1.0` is
 tagged. See [CHANGELOG.md](CHANGELOG.md).
-
-`MultiSelection::retain_prefix_shift(count)` applies FIFO eviction in one batch
-over compressed selection intervals, including large Ctrl+A selections.

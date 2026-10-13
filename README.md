@@ -6,8 +6,11 @@ tool (VectRE). Every crate has a README and a CHANGELOG; every widget crate
 also has an `examples/` demo. Crates are pulled in via `path`-deps (all are
 `publish = false`); a widget crate brings along only `egui-mods-core` plus the
 few siblings it builds on (`egui-vtree` → `egui-vtable`, `egui-tabs` →
-`egui-modal`, `egui-docking` → `egui-tabs` + `egui-window`; `egui-graph` →
-`egui-listing` only with its `listing` feature).
+`egui-modal`, `egui-docking` → `egui-tabs` + `egui-window`, `egui-prof` →
+`egui-vtable` + `egui-vtree` + `egui-tabs` + `../useful-lib/prof-core` /
+`prof-symbols`; `egui-graph` → `egui-listing` only with its `listing` feature,
+`egui-listing` → `../useful-lib/disasm-knowledge` only with its `knowledge`
+feature).
 
 | Crate | What it gives you |
 |-------|-------------------|
@@ -18,12 +21,13 @@ few siblings it builds on (`egui-vtree` → `egui-vtable`, `egui-tabs` →
 | [`egui-listing`](egui-listing/) | Disassembly listing for millions of lines: xref arrows, token-aware navigation, IDA hotkeys, wrapped comments, public token colors |
 | [`egui-graph`](egui-graph/) | Graph engine: Sugiyama layout, orthogonal routing, camera, minimap, LOD, DOT/SVG export, `listing` bridge for CFG nodes |
 | [`egui-hex`](egui-hex/) | Hex viewer/editor: read-only source + patch overlay, holes, regions, overview, inspector, masked search, grouped undo, goto expressions |
-| [`code-editor`](code-editor/) | TextEdit-based code editor: 14 syntax languages, custom highlighting, line numbers, markers, find/replace, checked edits, read-only selection and a theme bridge |
+| [`code-editor`](code-editor/) | TextEdit-based code editor: 15 syntax languages, custom highlighting, line numbers, markers, find/replace, checked edits, read-only selection and a theme bridge |
 | [`egui-modal`](egui-modal/) | Modal dialog with backdrop, shadow, focus trap, Enter/Esc |
 | [`egui-toast`](egui-toast/) | Toast notifications: queue, info/success/warning/error, action buttons, auto-expire with hover pause, anchor corner, theme, AccessKit; no repaints while idle |
 | [`egui-tabs`](egui-tabs/) | Tab strip: trapezoid tabs, drag-reorder, overflow dropdown, pinned tabs, badges, status dots, keyboard (Ctrl+Tab MRU), AccessKit |
 | [`egui-window`](egui-window/) | Floating tool window: drag, resize, collapse, snapping, themeable, persistable state |
 | [`egui-docking`](egui-docking/) | IDE-style docking on `egui-tabs` + `egui-window`: split tree with tab groups, floating windows, drag & drop with drop targets and preview, maximize, serializable layout; docking is opt-in (off by default, per-panel deny) |
+| [`egui-host`](egui-host/) | Windows app host (winit + wgpu DX12 → WARP): event-driven loop with zero idle frames, frame pacing, borderless chrome, tray (`tray`, default), wakeups from any thread, opt-in system font fallbacks (`system-fonts`) |
 | [`egui-prof`](egui-prof/) | Instrumentation profiler panel over `useful-lib/prof-core`: LOD timeline for 10M+ zones, frame bar, minimap, stats, call tree, flame graph, messages, insights, find zone, compare, locks; event-driven live mode (`with_live`) |
 | [`prof-viewer`](prof-viewer/) | Standalone profiler window: live sessions of other processes over shared memory (`prof-shm`), `.prof` files, tabs, theme packs |
 | [`Theme/`](Theme/) | `egui-theme` palette core + `egui-theme-kit` (registry, widget bridges, borderless chrome) + packs NightRider / DarkOutlet / SlateRider / DayRider (WCAG AA text contrast, tested) |
@@ -42,7 +46,8 @@ Applications using these libraries through path dependencies resolve their own l
 
 ```bash
 bash scripts/check.sh          # fmt, clippy/tests (all/default/no-default features), rustdoc -D warnings,
-                               # theme-kit feature matrix, egui/persistence build
+                               # theme-kit feature matrix, egui-host system-fonts isolation,
+                               # egui/persistence build
 bash scripts/check.sh --quick  # fmt + clippy + tests
 ```
 
@@ -57,8 +62,11 @@ cargo run -p egui-hex     --example hex-demo     --release
 cargo run -p code-editor --example code-editor-demo --release
 cargo run -p egui-tabs    --example tabs-demo    --release
 cargo run -p egui-modal   --example modal-demo   --release
+cargo run -p egui-toast   --example toast-demo   --release
 cargo run -p egui-window  --example window-demo  --release
 cargo run -p egui-docking --example dock-demo  --release
+cargo run -p egui-docking --example fixed_splitter --release   # standalone splitter, no dock
+cargo run -p egui-host    --example demo         --release   # Windows host (needs default `tray`)
 cargo run -p egui-prof    --example prof-demo    --release
 cargo run -p prof-viewer --release                       # external profiler window
 cargo run -p egui-prof    --example prof-demo    --release -- --shm   # demo streaming into prof-viewer

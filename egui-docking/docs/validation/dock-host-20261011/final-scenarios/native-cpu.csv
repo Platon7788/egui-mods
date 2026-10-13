@@ -1,7 +1,0 @@
-"scenario","backend","window","sample_seconds","cpu_seconds","logical_processors","cpu_percent_all","exit_code"
-"idle","dx12","visible","4.01","0","16","0","0"
-"idle","warp","visible","4.003","0","16","0","0"
-"data","dx12","hidden","4.015","0.03125","16","0.0486","0"
-"data","dx12","background","4.003","0.296875","16","0.4635","0"
-"data","dx12","visible","4.015","0.515625","16","0.8026","0"
-"data","warp","visible","4.004","0.6875","16","1.0732","0"

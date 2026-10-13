@@ -376,9 +376,9 @@ impl TreeState {
     }
 
     /// Заменить выделение произвольным набором узлов (Ctrl+A и т. п.). Как у
-    /// `TableState::replace_selection`: якорь Shift-диапазона — **первый**
-    /// из набора, курсор клавиатуры — **последний**; пустой набор снимает и
-    /// якорь, и курсор.
+    /// `TableState::replace_selection`: якорь Shift-диапазона — прежний якорь,
+    /// если он входит в новый набор, иначе **первый** из набора; курсор
+    /// клавиатуры — **последний**; пустой набор снимает и якорь, и курсор.
     pub fn replace_selection<I: IntoIterator<Item = NodeId>>(&mut self, ids: I) {
         let mut first = None;
         let mut last = None;

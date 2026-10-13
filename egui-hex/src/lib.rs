@@ -15,7 +15,7 @@
 //! Возможность `serde` — сериализация [`HexConfig`], [`Patches`] и
 //! закладок (модуль `serde_bookmarks`).
 //!
-//! Дизайн: `docs/superpowers/specs/2026-09-19-egui-hex-design.md`.
+//! Дизайн: `docs/superpowers/specs/2026-09-19-egui-hex-design.md` в корне workspace.
 
 pub mod clipboard;
 pub mod config;

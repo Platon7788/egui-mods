@@ -105,8 +105,8 @@ RGBA/BGRA8 текстуры, 8 байт на физический пиксель
 Resize/invalidation/recovery уничтожают retained textures. Изменение atlas,
 callback, counts/clips/frame key, нестандартная tessellation и сомнительные
 bounds выбирают полный кадр. Ни оптимизация, ни worker-count cap не должны
-маскировать неверное изображение. Подробные native CPU/FPS доказательства:
-[validation](../egui-docking/docs/validation/dock-host-20261011/README.md).
+маскировать неверное изображение. Итог native CPU/FPS — в разделе
+«Финальные парные CPU/FPS замеры».
 
 SurfaceHealth отделяет resize/reconfigure от recreation; device loss использует
 bounded escalation/backoff, managed textures восстанавливаются до следующего
@@ -208,6 +208,5 @@ MSAA и predictable software filtering не включаются вслепую 
 — среднее за полный 10-секундный запуск. Фоновая активность Windows не исключена.
 Это малая изменяемая область контрольного demo, не универсальный SLA и не замер
 реального App VectRE. Большая изменяемая площадь остаётся дорогой для WARP.
-[CSV и сырые логи](../egui-docking/docs/validation/dock-host-20261011/README.md#final-native-paired-measurement-after-the-full-gate).
 Полный gate: fmt, три строгих Clippy режима, тесты 2574/2474/2468 без ошибок,
 rustdoc, theme feature matrix, system-fonts isolation, window persistence — OK.

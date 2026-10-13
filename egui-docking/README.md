@@ -6,11 +6,9 @@ floating windows are [`egui-window`](../egui-window/) windows.
 
 ## Quality
 
-The findings of the [2026-10-07 audit](docs/AUDIT-2026-10-07.md) are fixed:
-see the [2026-10-08 modernization](docs/MODERNIZATION-2026-10-08.md) (input,
-persistence, lifecycle, ownership) and its "2026-10-10 follow-up" section
-(keyboard owner, clipped drop targets, restore completeness, per-frame cost).
-Regression tests live in `tests/`.
+Input, persistence, lifecycle and ownership contracts are covered by headless
+regression tests in `tests/` (history in `CHANGELOG.md`). Native DPI, IME,
+touch, screen readers and multiple viewports are not certified by these tests.
 
 Floating windows retain their requested layout when the viewport temporarily
 shrinks. Resize completion and cancellation emit one layout change event.
@@ -60,7 +58,8 @@ stationary drag).
   `TabTheme` / `WindowTheme`. The workspace palette maps onto it through
   `egui_theme_kit::widgets::dock_theme(&palette)` (feature `dock`).
 - **Accessibility** — AccessKit roles: `TabList`/`Tab` (strips), `TabPanel`
-  (active panel body), `Splitter`, `Window` (floating windows). Opt-in
+  (active panel body), `Splitter`, `Window` (floating windows), `Group` (the
+  dock area). Opt-in
   keyboard-resizable splitters (`DockConfig::keyboard_splitters`).
 
 ## Usage
@@ -83,7 +82,7 @@ dock.split(root, DropZone::Bottom, 0.3, [
     DockPanel::new("info", view("Info")).allow_dock(false).allow_close(false),
 ]).expect("split");
 
-// Docking must be enabled explicitly.
+// Docking must be enabled explicitly (same as `DockConfig::docking()`).
 let config = DockConfig { docking_enabled: true, ..DockConfig::default() };
 let theme = DockTheme::default();
 
@@ -99,6 +98,24 @@ if events.layout_changed() {
 }
 # });
 ```
+
+### Events
+
+`dock_area` returns `DockEvents` for the frame: `events()` lists every
+`DockEvent` in order; helpers `closed()`, `close_requested()`, `activated()`
+(the last one), `layout_changed()` and `is_dragging()` (a panel or window is
+being dragged over drop targets). `DockEvent` is `#[non_exhaustive]`:
+
+| Event | When |
+|---|---|
+| `Activated(PanelId)` | the user activated a tab (click, keyboard, menu) |
+| `Closed(PanelId)` | a panel was closed and removed |
+| `CloseRequested(PanelId)` | close with `defer_close`: the panel stays, remove it yourself |
+| `Moved(PanelId)` | moved to another group or a new split |
+| `Floated(PanelId)` | moved out into a floating window |
+| `Docked(PanelId)` | returned from a floating window into the tree |
+| `MaximizeToggled(Option<GroupId>)` | the maximized group changed (`None` = restored) |
+| `AddRequested(GroupId)` | `+` button or double click on empty strip space (`tabs.show_add_button` / `add_on_double_click`) |
 
 ### Custom context-menu items
 
@@ -204,7 +221,12 @@ unchanged.
 Queries: `panel` / `panel_mut` / `panels`, `group_of`, `active_panel`,
 `focused_panel`, `root_group`, `is_floating`, `group_rect` / `strip_rect` /
 `splitter_rects` (last frame), and the allocation-free iterators
-`docked_groups()`, `floating_groups()` and `group_panels(group)`.
+`docked_groups()`, `floating_groups()` and `group_panels(group)`. Also:
+`focused_group`, `maximized`, `area_rect` (last frame), `panel_count`,
+`contains`, `is_empty`, `is_dragging`; per panel `can_dock` / `can_float` /
+`can_close` and `set_allow_dock` / `set_allow_float` / `set_allow_close`.
+The `targets` module exposes the drop-target geometry (`compass`,
+`edge_buttons`) the dock uses for drawing and hit-testing.
 
 #### Errors
 
@@ -284,7 +306,8 @@ is dropped. A version or budget error happens before the first factory call.
 #### Snapshot format and versions
 
 `DockLayout`, `GroupLayout`, `FloatingLayout` and `LayoutNode` are
-`#[non_exhaustive]`; build them in code with `DockLayout::new(root, floating)`,
+`#[non_exhaustive]`; build them in code with
+`DockLayout::new(root, floating).with_maximized(panel)`,
 `LayoutNode::split(axis, ratio, a, b)`, `GroupLayout::new(panels).with_active(id)`
 and `FloatingLayout::new(rect, group).with_collapsed(true).with_home(anchor)`
 (layout setters are `with_*`; the fields stay public).
@@ -297,6 +320,8 @@ and `FloatingLayout::new(rect, group).with_collapsed(true).with_home(anchor)`
 New fields are `#[serde(default)]`: old snapshots load unchanged. A snapshot
 with version `0` or a **newer** one than `DockLayout::VERSION` is rejected with
 `LayoutError::UnsupportedVersion(v)` by every restore function.
+`layout.validate(limits)` runs the same version and budget check without
+restoring.
 
 * `collapsed` restores the collapsed state of the floating window.
 * `home` is an *anchor panel* that lived in the group the window was floated
@@ -371,16 +396,13 @@ unchanged; a rejected `from_layout` hands the factory's panels back. Bound raw
 serialized input before deserialization. The factory must return the requested
 unique `PanelId` (otherwise `FactoryIdMismatch`).
 
-Call `forget_ui_state(ui, salt)` before permanently disposing a dock in the
-same UI namespace. Hidden docks should keep their state. Programmatic removal
+Call `dock.forget_ui_state(ui, salt)` (same `Ui` and `id_salt` as
+`dock_area`) before permanently disposing a dock in the same UI namespace. Hidden docks should keep their state. Programmatic removal
 retires floating-window state at the next `dock_area`. Changing the active tab,
 collapsing a window or raising it sets `layout_changed`, because they are part
 of the snapshot.
 
-Migrating from 0.1: see [docs/MIGRATION-0.2.md](docs/MIGRATION-0.2.md).
-
-Implementation decisions and QA scope:
-[modernization](docs/MODERNIZATION-2026-10-08.md).
+Changes from 0.1 (`egui-dock-lite`): see the 0.2.0 section of `CHANGELOG.md`.
 
 ## Tests
 
@@ -408,7 +430,8 @@ limits and factory id mismatch.
 - `tests/idle_cost.rs` — idle and stationary-drag frames request no repaint
   and report nothing (plus an ignored CPU probe).
 - `tests/window_contract.rs` — floating window geometry and lifecycle.
-
+- `tests/splitter.rs` — the standalone `splitter` (below): drag, commit and
+  cancel, clamping, keyboard and AccessKit.
 
 ### Standalone splitter for fixed layouts
 

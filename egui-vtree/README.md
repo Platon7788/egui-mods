@@ -6,16 +6,18 @@ Feature parity with [`egui-vtable`](../egui-vtable/) — same `CellKind`,
 same header (sort, hide menu, resize), same scrollbar, same inline text
 editing, same keyboard navigation, same filter/sort/selection API. The
 painting code is literally shared (`egui_vtable::paint` / `layout`), not
-copied. Only the first visible column is different: it holds a
-depth-based indent and an expand/collapse triangle.
+copied, and the frame (geometry, scroll, header, grid, scrollbar, Ctrl+A/C
+gates) is drawn through `egui_vtable::frame`. Only the first visible column
+is different: it holds a depth-based indent and an expand/collapse triangle.
 
 ## Optional prepared visibility
 
 For large trees, opt in with `TreeState::set_prepared_visibility(true)`.
-Create `TreeArena::prepared_snapshot()` once in a worker when topology or data
-changes, then reuse the returned `PreparedTree` (an immutable Arc). Snapshot
-creation clones nodes, child lists and user data: it costs O(N) and is not a
-per-frame operation. Expansion changes have a separate revision and do not
+Call `TreeArena::prepared_snapshot()` (requires `T: Clone`) once when topology
+or data changes, then reuse the returned `PreparedTree` (an immutable Arc) and
+pass it to the worker. Snapshot creation clones nodes, child lists and user
+data on the thread that owns the arena: it costs O(N) and is not a per-frame
+operation. Expansion changes have a separate revision and do not
 invalidate this topology snapshot.
 
 `state.flat_request(&arena, &columns, source_revision, context_revision)` binds
@@ -68,17 +70,6 @@ revision before publishing changes. Rebuild masks after slot reuse/topology
 changes: a bare `Arc<[bool]>` is an existing caller-owned slot mask, not an
 independently validated generational model.
 
-## Joint architecture audit
-
-The [2026-10-07 audit](../egui-vtable/docs/AUDIT-2026-10-07.md) covers the
-shared rendering architecture and the tree's identity, arena and cache
-contracts. It includes a prioritized modernization plan; its probe oracles
-now live in the regular tests. Stage 2 of the 2026-10-12 audit aligned the
-table and tree state APIs (see `CHANGELOG.md`, "Миграция"); stage 3b draws
-the tree frame (geometry, scroll, header, grid/frame/drop mark, scrollbar,
-Ctrl+A/C gates) through `egui_vtable::frame`, so only the flat view, row
-painting, indentation and expanders live in this crate's widget.
-
 ## Model
 
 - `TreeArena<T>` — a generational-index arena. `NodeId = (index, generation)`;
@@ -88,8 +79,10 @@ painting, indentation and expanders live in this crate's widget.
   wrap-around ABA). Same story as `slotmap`, without the extra dependency.
 - Structure ops: `add_root`, `add_child`, `insert_at`, `remove`,
   `remove_many` (one pass per affected parent), `reparent` (rejects
-  cycles), `sort_children`, `clear`, `set_expanded`, `set_expandable`.
-  `len()` is O(1).
+  cycles), `sort_children`, `clear`, `set_expanded`, `toggle_expand`,
+  `set_expandable`. `len()` is O(1). `topology_version()` (structure; expansion
+  does not bump it) and `data_version()` (data semantics for filter/sort) are
+  the revisions the caches key on.
 - The widget renders from a **flat cache of visible rows**, rebuilt only
   when arena identity, structure/data revisions, filter, mask, sort or local
   filtered collapse changes, or after explicit invalidation. In the plain
@@ -149,8 +142,8 @@ painting, indentation and expanders live in this crate's widget.
   with the current view, including offscreen nodes but excluding collapsed
   and filter-hidden nodes; hidden selection otherwise remains retained.
   Hidden Shift anchors resolve to visible ancestors. `replace_selection`
-  takes the first incoming node as anchor and the last as cursor (same as
-  `TableState`); `has_selection()` and `range_select_to(id)` (a range in the
+  keeps the previous anchor if it is in the new set, otherwise takes the
+  first incoming node; the cursor is the last one (same as `TableState`); `has_selection()` and `range_select_to(id)` (a range in the
   last drawn view, from the anchor) mirror the table. Ctrl and platform
   Command work. The selection is a dense per-slot array: `contains` /
   `insert` / `len` are O(1), Ctrl+A over 1M rows takes a few ms and a
@@ -205,7 +198,8 @@ painting, indentation and expanders live in this crate's widget.
 
 Local `NodeId` values belong to an arena instance. Replacing or cloning an
 arena clears stale document references and preserves preferences. Bind the
-new arena before assigning its selection, or use `remap_selection_to` for
+new arena (`state.bind_arena(&arena)`; the widget also binds on its next frame)
+before assigning its selection, or use `remap_selection_to` for
 an intentional identity transfer. `get_mut` advances semantic revision;
 `update_data` and `invalidate_data` cover explicit/interior mutation.
 Context-dependent filter/sort changes require `state.invalidate_view()`.
@@ -222,8 +216,10 @@ defaults to zero and clips content/input near rounded corners.
 ## Quick start
 
 ```rust
-use egui_vtable::{Align, ColumnDef, Selection, TableTheme};
-use egui_vtree::{TreeArena, TreeConfig, TreeNode, TreeState, virtual_tree};
+use egui_vtree::{
+    Align, ColumnDef, Selection, TableTheme, TreeArena, TreeConfig, TreeNode, TreeState,
+    virtual_tree,
+};
 
 struct Item { name: String, size: u64 }
 impl TreeNode for Item {
@@ -269,7 +265,11 @@ Same defaults as `TableConfig` where applicable:
   `columns_menu_title: "Колонки"` (a title built at run time:
   `state.set_columns_menu_title(Some(Arc<str>))`, no `Box::leak`),
   `access_labels: AccessLabels::EN` (AccessKit names of the expand/collapse
-  triangle and the meter state suffixes; `AccessLabels::RU` is ready-made).
+  triangle and the meter state suffixes; `AccessLabels::RU` is ready-made),
+  `corner_radius: 0.0` (rounded outer frame).
+- Copy: `copy_format: TreeCopyFormat::Indented` (`Flat` drops the indent),
+  `copy_limits: CopyLimits::default()`, `copy_columns: CopyColumns::Visible`,
+  `copy_overflow: CopyOverflow::Refuse` — see Ctrl+C above.
 - **Scroll persistence**: `state.scroll_row()` / `set_scroll_row(f64)` read and
   restore the top visible row of the flat view; `scroll_to_node(id)` jumps to a
   node.
@@ -280,6 +280,24 @@ Same defaults as `TableConfig` where applicable:
   "open"), the triangle and ←/→ still toggle.
 - Drag & drop (off by default): `drag_rows: false`, `accept_drops: false`,
   `drop_positions: DropPositions::ALL`, `drop_highlight: true`.
+
+## Events (`TreeEvents`)
+
+Nodes are reported as `NodeId` of the arena passed to the widget.
+
+- `clicked / double_clicked / activated: Option<NodeId>`,
+  `context: Option<(NodeId, Pos2)>`, `sort_changed`, `selection_changed`
+- `toggled_expand: Option<NodeId>` — arena expansion changed (triangle,
+  double click, ←/→; local collapse in a filtered view reports nothing);
+  `load_requested: Option<NodeId>` — materialize a lazy node
+- `cell_clicked` / `checkbox_toggled: Option<(NodeId, col)>`
+- `cell_edit_committed: Option<(NodeId, col, String)>`,
+  `cell_edit_interrupted: Option<CellEditInterrupted<NodeId>>`
+- `copy_rejected` / `copy_truncated` — refused / head-only Ctrl+C
+- `hovered: Option<(NodeId, col)>`, `shown: usize` — rows of the flat view
+- drag & drop: `drag_started`, `dragging`, `drop_hover`, `dropped_on`,
+  `drop_position`, `drop_over`, `drop_hovering`, `body_rect`, `dropped`,
+  `drop_payload` — see below
 
 ## Drag & drop
 
@@ -373,7 +391,9 @@ Stage a complete root in `TreeSubtree<T>` and call `admit_root`, or prefer
 node count must fit the cap; refusal returns every staged subtree in order,
 before any eviction. FIFO victims are whole roots by arrival age, unaffected
 by sorting. Protected root IDs can be skipped; insufficient space is explicit.
-Ordinary arena methods never evict. Capacity decreases use `enforce_capacity`;
+Ordinary arena methods never evict. `preview(&arena, incoming, protected)`
+plans the victims without touching the arena; `set_capacity(Option<usize>)`
+only changes the policy, and capacity decreases use `enforce_capacity`;
 an empty admission batch does nothing. Apply the resulting report to
 `TreeState::apply_retention` to retire selection/cursor/scroll references and
 recover an evicted editor draft. Slot masks and lazy worker requests remain

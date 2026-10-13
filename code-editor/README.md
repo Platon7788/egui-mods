@@ -63,7 +63,8 @@ baseline; undo back to that text clears the modified flag.
   formats its affected run. Paste/IME/undo/programmatic edits bypass formatting,
   as do mixed Paste/IME frames and `//` comments. It does not distinguish
   offset/ASCII columns: enable it in a byte-input document/region. Explicitly
-  typed spaces are preserved.
+  typed spaces are preserved. Invariants and rejected alternatives:
+  [docs/HEX-INPUT-DECISION.md](docs/HEX-INPUT-DECISION.md).
 - Optional `english_layout_on_focus` (off by default): on Windows, temporarily
   activates an installed English layout on the UI thread. Prefers US English,
   falls back to another installed English layout; never installs a layout.
@@ -107,6 +108,32 @@ Markers use zero-based line numbers, not persistent text anchors. The host
 must update them after edits. Cursor columns count Unicode scalars, not bytes
 or grapheme clusters. Programmatic `goto()` clamps out-of-range positions.
 
+## API
+
+- Document: `text()`, `set_text()`, `edit()`, `mark_saved()`, `is_modified()`,
+  `line_count()`, `revision()` (grows on every text change; a key for external
+  caches), `highlight_builds()` (highlight rebuild counter, for idle diagnostics).
+- Navigation and markers: `cursor()` (line, column), `goto(line, column)`,
+  `selected_text()`, `set_markers(Vec<LineMarker { line, kind, message }>)`,
+  `markers()`.
+- Search: `editor.search` (`SearchState`: `query`, `replacement`, `options`,
+  `max_matches`, `matches()`, `truncated()`), `SearchOptions { case_sensitive,
+  whole_word }` (both off by default), `find_next(backwards)`,
+  `replace_current()`, `replace_all()`, `refresh_search()` (recompute without
+  a UI pass). `EditorConfig::search_enabled` (default `true`) turns the
+  shortcuts and the built-in search bar on or off.
+- Breakpoints: `EditorConfig::breakpoint_clicks` (default `false`); a gutter
+  click is reported in `EditorOutput::breakpoint_clicked`.
+- `EditorOutput`: `response`, `changed`, `cursor`, `text_rect`, `gutter_rect`,
+  `visible_rows: Vec<GutterRow { line, continuation, rect }>`,
+  `breakpoint_clicked`, `invalid_tokens`, `edit_refused`.
+- Languages: `Language::builtins()` (menu order, without `Custom`), `name()`,
+  `from_extension("rs")` (with or without the dot, case-insensitive),
+  `from_path(..)` (also recognizes `Dockerfile`); `lang::tokenize_line(line,
+  &language, state)` tokenizes one line outside the widget.
+- Presets: `EditorTheme::dark()` (default) / `light()`, `EditorLabels::russian()`
+  (English by default).
+
 ## Boundaries
 
 Viewing does not normalize the document: CRLF and mixed line endings retain
@@ -133,8 +160,8 @@ editing workloads. A release harness for a ~1 MB / 24,000-line document
 --nocapture megabyte`) measured, before -> after the 2026-10-12 core audit:
 cold first frame 1659 -> 731 ms, idle frame 2.06 -> 1.07 ms, keystroke frame
 46.2 -> 7.4 ms, programmatic edit plus frame 77.9 -> 10.0 ms, `selected_text()`
-+ `cursor()` 3.1 ms -> under 1 us per call (same host, same document). See the
-paired pilot and its limits in [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md).
++ `cursor()` 3.1 ms -> under 1 us per call (same host, same document). The
+architecture behind these limits is in [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md).
 
 Folding, multicursor, LSP, regex search, annotation strips, automatic bracket
 closing and bracket matching are not
