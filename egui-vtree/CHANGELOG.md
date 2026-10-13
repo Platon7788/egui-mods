@@ -73,8 +73,10 @@
   доступ к прокрутке (хосты её сохраняют); `debug_scroll_row` удалён.
 - `scroll_to_node(id)` вместо `scroll_to(id)` (то же понятие, что
   `TableState::scroll_to_row`); `scroll_to` остался `#[deprecated]`-алиасом.
-- `replace_selection`: якорь — первый входящий узел, курсор — **последний**
-  (раньше курсор не менялся); пустой набор снимает якорь и курсор.
+- `replace_selection`: курсор — **последний** входящий узел (раньше не
+  менялся); якорь пользователя сохраняется, если входит в новый набор, иначе —
+  первый входящий; пустой набор снимает якорь и курсор. После `replace_selection`
+  и `remap_selection` ближайший кадр подрезает уже удалённые id.
 - Новые `has_selection()` и `range_select_to(id)` (диапазон в плоском виде
   последнего кадра от якоря; якорь вне вида или не задан — от самого узла).
 - `export_view` / `export_view_with` / `export_stamp` и
@@ -120,11 +122,15 @@
 Миграция:
 
 - `TreeState::scroll_to(id)` → `scroll_to_node(id)` (старое имя —
-  `#[deprecated]`; его зовут VectRE и NxT-REDB, `egui-prof` уже переведён).
+  `#[deprecated]`; его зовёт NxT-REDB — `inspect_hex.rs`, `structure_editor.rs`,
+  `egui-prof` уже переведён).
 - `TreeState::debug_scroll_row()` → `scroll_row()` (удалён; потребителей нет).
 - `TreeConfig` получил поле `access_labels`: литерал без `..Default::default()`
   надо дополнить.
-- `replace_selection` двигает курсор на последний входящий узел.
+- `replace_selection` двигает курсор на последний входящий узел; якорь —
+  прежний, если входит в набор.
+- Ленивая подгрузка многих детей одного раскрытого узла — инкрементально
+  (лимит поисков считается по родителям, не по детям).
 - `start_editing`, `toggle_selection`, `remap_selection`, `apply_retention`,
   `set_column_*` стали `#[must_use]`: вызовы с игнорируемым результатом дают
   предупреждение (`let _ =` или проверка `bool`).

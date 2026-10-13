@@ -121,6 +121,10 @@ fn replace_selection_matches_the_table_anchor_first_cursor_last() {
     state.replace_selection([]);
     assert_eq!((state.selection_anchor(), state.cursor()), (None, None));
     assert!(!state.has_selection());
+    // Якорь пользователя, попавший в новый набор, сохраняется (как у таблицы).
+    state.select(ids[3]);
+    state.replace_selection([ids[1], ids[3]]);
+    assert_eq!(state.selection_anchor(), Some(ids[3]));
 }
 
 #[test]

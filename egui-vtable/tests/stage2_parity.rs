@@ -88,10 +88,14 @@ fn replace_selection_has_anchor_first_and_cursor_last_like_the_tree() {
     state.replace_selection(std::iter::empty());
     assert_eq!((state.selection_anchor(), state.cursor()), (None, None));
     assert!(!state.has_selection());
-    // Старый якорь, попавший в новый набор, не побеждает первый входящий.
+    // Якорь пользователя, попавший в новый набор, сохраняется: Shift+click
+    // продолжает от него (так было до этапа 2; VectRE на это опирается).
     state.select(7);
     state.replace_selection([5, 7]);
-    assert_eq!(state.selection_anchor(), Some(5));
+    assert_eq!(state.selection_anchor(), Some(7));
+    // Не попавший — уступает первому элементу набора.
+    state.replace_selection([1, 2]);
+    assert_eq!(state.selection_anchor(), Some(1));
 }
 
 #[test]

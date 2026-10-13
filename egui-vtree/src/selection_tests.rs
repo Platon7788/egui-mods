@@ -89,7 +89,10 @@ fn selection_matches_a_btreeset_model() {
                         .collect();
                     st.replace_selection(sub.iter().copied());
                     model = sub.iter().copied().collect();
-                    anchor = sub.first().copied();
+                    // Якорь пользователя переживает замену, если входит в набор.
+                    anchor = anchor
+                        .filter(|a| model.contains(a))
+                        .or_else(|| sub.first().copied());
                 }
                 4 => {
                     st.clear_selection();

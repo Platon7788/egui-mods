@@ -330,13 +330,17 @@ impl TableState {
     /// индекс набора, курсор клавиатуры — **последний**; пустой набор снимает
     /// и якорь, и курсор.
     pub fn replace_selection<I: IntoIterator<Item = usize>>(&mut self, indices: I) {
+        let old_anchor = self.selection.anchor();
         let mut first = None;
         let mut last = None;
         self.selection.replace(indices.into_iter().inspect(|&i| {
             first = first.or(Some(i));
             last = Some(i);
         }));
-        self.selection.set_anchor(first);
+        // Якорь пользователя переживает замену, если входит в новый набор
+        // (Shift+click продолжает от него); иначе — первый элемент набора.
+        let anchor = old_anchor.filter(|&a| self.selection.contains(a)).or(first);
+        self.selection.set_anchor(anchor);
         self.cursor = last;
     }
 

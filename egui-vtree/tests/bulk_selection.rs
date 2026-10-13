@@ -94,14 +94,17 @@ fn click(
 }
 
 #[test]
-fn replace_anchor_is_first_incoming_even_when_old_anchor_survives() {
+fn replace_keeps_the_old_anchor_when_it_survives() {
+    // С аудита 2026-10-12 — как у таблицы (VectRE опирается на это):
+    // якорь пользователя, попавший в новый набор, сохраняется, иначе —
+    // первый входящий узел.
     let mut a = TreeArena::new();
     let first = a.add_root(row("a"));
     let last = a.add_root(row("z"));
     let mut s = TreeState::new();
     s.select(first);
     s.replace_selection([last, first, last]);
-    assert_eq!(s.selection_anchor(), Some(last));
+    assert_eq!(s.selection_anchor(), Some(first));
     assert_eq!(s.selection_len(), 2);
     assert_eq!(
         s.cursor(),

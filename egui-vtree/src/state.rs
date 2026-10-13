@@ -327,8 +327,15 @@ impl TreeState {
             last = Some(id);
             self.selection.insert(id);
         }
-        self.anchor = first;
+        // Якорь пользователя переживает замену, если входит в новый набор
+        // (Shift+click продолжает от него); иначе — первый элемент набора.
+        self.anchor = self
+            .anchor
+            .filter(|&a| self.selection.contains(a))
+            .or(first);
         self.cursor = last;
+        // Хост мог передать уже удалённые id: следующий кадр подрежет их.
+        self.pruned_for = None;
     }
 
     /// Диапазон между якорем и `id` в плоском виде **последнего кадра**
@@ -377,9 +384,10 @@ impl TreeState {
             || flat.iter().any(|r| !self.selection.contains(r.node));
         if changed {
             self.replace_selection(flat.iter().map(|r| r.node));
-        } else {
-            self.anchor = flat.first().map(|r| r.node);
         }
+        // Ctrl+A: якорь — первая строка вида всегда (в отличие от
+        // `replace_selection`, где якорь пользователя может пережить замену).
+        self.anchor = flat.first().map(|r| r.node);
         changed
     }
 
@@ -493,6 +501,8 @@ impl TreeState {
         if self.anchor.is_none() {
             self.anchor = self.cursor.or_else(|| self.selection.first());
         }
+        // Отображение могло дать уже удалённые id: следующий кадр подрежет их.
+        self.pruned_for = None;
         changed
     }
 
@@ -1225,10 +1235,22 @@ impl FlatCache {
         const MAX_SEARCHES: usize = 8;
         let mut appended_roots = 0usize;
         let mut searches = 0usize;
+        // Дети одного родителя ищутся одним поиском (ниже они группируются по
+        // родителю): ленивая подгрузка 100 детей — один поиск, не сто.
+        let mut parents: Vec<NodeId> = Vec::new();
         for c in changes {
             match c {
                 Change::AppendRoot => appended_roots += 1,
-                Change::Expansion(_) | Change::AppendChild(..) => searches += 1,
+                Change::Expansion(_) => searches += 1,
+                Change::AppendChild(parent, _) => {
+                    if !parents.contains(parent) {
+                        if parents.len() > MAX_SEARCHES {
+                            return false;
+                        }
+                        parents.push(*parent);
+                        searches += 1;
+                    }
+                }
             }
         }
         // Дописывание в конец списка братьев ломает порядок под сортировкой.

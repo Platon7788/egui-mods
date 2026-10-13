@@ -263,3 +263,24 @@ fn random_sequences_match_the_full_rebuild() {
     }
     assert!(incremental_total > 100, "инкрементальный путь не работал");
 }
+
+#[test]
+fn lazy_load_of_many_children_under_one_parent_stays_incremental() {
+    // Ревью L2: каждый `AppendChild` считался отдельным поиском, и подгрузка
+    // больше 8 детей одного узла пересобирала весь вид. Дети одного родителя
+    // ищутся одним поиском.
+    let (mut a, ids) = wide(1000);
+    let c = cols();
+    let mut st = TreeState::new();
+    let _ = a.toggle_expand(ids[20]);
+    st.ensure_flat(&a, &(), &c);
+    let base = st.flat.stats;
+    for k in 0..100 {
+        let _ = a.add_child(ids[20], Item(10_000 + k)).unwrap();
+    }
+    st.ensure_flat(&a, &(), &c);
+    let s = st.flat.stats;
+    assert_eq!(s.full_rebuilds, base.full_rebuilds, "без полной пересборки");
+    assert_eq!(s.visited - base.visited, 100, "обойдены только новые дети");
+    assert_eq!(rows(&st), oracle(&st, &a));
+}

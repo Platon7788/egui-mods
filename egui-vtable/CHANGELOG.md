@@ -37,7 +37,10 @@
   копия поштучно: кадр начала drag на 1M выделенных строк — 8–12,6 мс до,
   0,03 мс после (`cargo test -p egui-vtable --release --test drag_ranges --
   --ignored --nocapture perf_drag`). Меньшие выделения и отсортированный/
-  отфильтрованный вид остаются `DragItems::Rows(Vec<usize>)`.
+  отфильтрованный вид остаются `DragItems::Rows(Vec<usize>)`. Замер — для
+  строк без `TableRow::key()`: у таблицы с ключами начало drag по-прежнему
+  собирает ключи выделения (`Vec<u64>`, сортировка) для переноса при смене
+  `rows_version` посреди перетаскивания.
 - Публичный API: новый вариант `DragItems::RowRanges(RowRanges)`
   (**совместимость**: исчерпывающий `match` по `DragItems` у потребителя
   потребует новую ветку; `RowDragPayload::rows()` по-прежнему возвращает
@@ -70,8 +73,9 @@
 
 - Настоящие `TableState::scroll_row()` / `set_scroll_row(f64)` — хост может
   сохранять и восстанавливать прокрутку; нефинитное значение отбрасывается.
-- `replace_selection`: якорь — первый входящий индекс, курсор — **последний**
-  (раньше курсор был максимумом набора); пустой набор снимает якорь и курсор.
+- `replace_selection`: курсор — **последний** входящий индекс (раньше —
+  максимум набора); якорь пользователя сохраняется, если входит в новый
+  набор, иначе — первый входящий; пустой набор снимает якорь и курсор.
 - `set_columns_menu_title(Option<Arc<str>>)` и `set_copy_columns(Option<Arc<[usize]>>)`:
   подпись меню и набор колонок копирования без `Box::leak` (перекрывают
   `TableConfig::columns_menu_title` и `CopyColumns::Set(&'static [usize])`,
@@ -112,7 +116,7 @@
 
 - `TableState::scroll_row_debug` / `set_scroll_row_debug` →
   `scroll_row` / `set_scroll_row` (старые имена — `#[deprecated]`-алиасы;
-  использует VectRE в тестах).
+  у потребителей вызовов нет).
 - `TreeState::scroll_to(id)` → `scroll_to_node(id)` (см. `egui-vtree`).
 - `paint::draw_cell` → `draw_cell_with_tooltip(…, true, &AccessLabels::EN)`;
   `draw_cell_spans` → `draw_cell_spans_with_tooltip(…, true, &AccessLabels::EN)`;
@@ -124,7 +128,8 @@
 - `egui_vtable::clipboard::{publish, bounded_count}` → `egui_mods_core::tsv::*`.
 - `TableConfig` получил поле `access_labels`: литерал без
   `..Default::default()` надо дополнить.
-- Курсор после `replace_selection` — последний входящий индекс (был максимум).
+- Курсор после `replace_selection` — последний входящий индекс (был максимум);
+  якорь — прежний, если входит в набор (иначе первый входящий).
 - `start_editing`, `set_column_hidden`, `set_column_width` теперь `#[must_use]`:
   вызовы с игнорируемым результатом дают предупреждение (`let _ =` или проверка).
 - `apply_eviction` / `shift_indices_for_eviction` — предупреждение
