@@ -2400,7 +2400,7 @@ VectRE перешёл на официальные API (ветка `stage-adopt-1
   с `filter_bar_counted`). Просьба: `FilterBarOptions::always_count: bool`
   (умолч. `false`).
 
-  **Сделано (2026-10-13, `<commit>`):** вместо булева флага — режим
+  **Сделано (2026-10-13, `381e94f`):** вместо булева флага — режим
   `FilterBarOptions::count: FilterCount { WhenFiltered (умолч., как раньше), Always, Never }`
   (`egui_mods_core::filter_bar::FilterCount`, реэкспорт из `egui-vtable` / `egui-vtree`): три
   состояния выразительнее пары флагов («никогда» — когда счёт рисует хост). На узкой ширине счёт
@@ -2419,7 +2419,7 @@ VectRE перешёл на официальные API (ветка `stage-adopt-1
   снимок `TabMenuInfo { id, others_closable: usize, to_right_closable: usize }`
   (или `&TabControl` только для чтения).
 
-  **Сделано (2026-10-13, `<commit>`):** замыкание получает `Copy`-снимок
+  **Сделано (2026-10-13, `381e94f`):** замыкание получает `Copy`-снимок
   `TabMenuInfo { id, index, closable, others_closable, to_right_closable }`
   (`#[non_exhaustive]`; `index` — визуальная позиция, `closable` — сама вкладка). Считается только
   пока меню открыто, без аллокаций, тем же предикатом `ui_closable`, что и `Vec`-методы
@@ -2440,7 +2440,7 @@ VectRE перешёл на официальные API (ветка `stage-adopt-1
   ToastInfo>` (видимые и ждущие, `remaining: None` у ещё не показанных) —
   чистое чтение без `Context`.
 
-  **Сделано (2026-10-13, `<commit>`):** `Toasts::queued(&mut self) -> impl Iterator<Item = ToastInfo>` —
+  **Сделано (2026-10-13, `381e94f`):** `Toasts::queued(&mut self) -> impl Iterator<Item = ToastInfo>` —
   вся очередь по порядку, без закрываемых. Нужен `&mut self`, потому что сначала забирается канал
   `ToastSender` тем же `drain`/`insert`, что и в `show` (группировка по `group_key`, ids, слияние), —
   отправленное из другого потока видно без кадра. Кадр не запрашивается (будит уже `send`); следующий
@@ -2460,7 +2460,7 @@ VectRE перешёл на официальные API (ветка `stage-adopt-1
   смена фильтра, сортировки или колонок посреди экспорта ему не вредит, а прерывался он зря; при этом
   отличить смену данных от смены представления было нечем. Просьба: проверка только данных.
 
-  **Сделано (2026-10-13, `<commit>`):** `ExportView::data_stale(&state, &rows, rows_version) -> bool`
+  **Сделано (2026-10-13, `381e94f`):** `ExportView::data_stale(&state, &rows, rows_version) -> bool`
   (без `cols`, O(1), без аллокаций) и `ExportView::columns_valid(&cols)` (захваченные колонки ещё есть
   в определениях) — прерывайте экспорт по `data_stale || !columns_valid`;
   `ExportView::view_changed(&state, &cols)` — изменилось ли представление; `is_stale` =
@@ -2493,7 +2493,7 @@ VectRE перешёл на официальные API (ветка `stage-adopt-1
   Сейчас событие несёт только `(ToastId, u64)`, и VectRE держит боковую таблицу «id действия → данные».
   Просьба: приложить к кнопке произвольные `Send`-данные и получить их в событии.
 
-  **Сделано (2026-10-13, `<commit>`):** `Toast::action_with(id, label, payload: impl Any + Send + Sync)`
+  **Сделано (2026-10-13, `381e94f`):** `Toast::action_with(id, label, payload: impl Any + Send + Sync)`
   (и `ToastEdit::add_action_with`); `ToastPayload` — `Arc<dyn Any + Send + Sync>`: `new`,
   `downcast_ref::<T>() -> Option<&T>`, `downcast::<T>() -> Option<Arc<T>>`, `Debug` = «ToastPayload(..)»,
   дёшево клонируется, равенство по `Arc::ptr_eq` (содержимое не сравнивается, `T: PartialEq` не нужен).
