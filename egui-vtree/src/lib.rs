@@ -20,6 +20,12 @@ mod retention;
 mod state;
 mod widget;
 
+#[cfg(test)]
+mod perf_1m;
+
+#[cfg(test)]
+mod flat_incremental_tests;
+
 pub use arena::{Node, NodeId, TreeArena, TreeNode, TreeNodeCtx};
 pub use copy::TreeCopyFormat;
 pub use prepared::{FlatRequest, PrepareFlatError, PreparedFlat, PreparedTree, RetiredFlat};

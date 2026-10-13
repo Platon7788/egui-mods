@@ -480,6 +480,22 @@ fn fresh_arena_id() -> u64 {
     allocate_arena_id(&NEXT_ARENA_ID).expect("исчерпаны identity экземпляров дерева")
 }
 
+/// Запись журнала правок арены ([`TreeArena::changes_since`]): только то,
+/// что плоский вид умеет применить без полной пересборки.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Change {
+    /// Сменился флаг раскрытия узла (берётся текущий).
+    Expansion(NodeId),
+    /// Новый корень дописан в конец списка корней.
+    AppendRoot,
+    /// Новый ребёнок `.1` дописан в конец детей узла `.0`.
+    AppendChild(NodeId, NodeId),
+}
+
+/// Предел журнала: дальше отстающий пересобирает вид целиком (журнал без
+/// читателя не растёт бесконечно).
+const JOURNAL_CAP: usize = 4096;
+
 /// Арена узлов + корень.
 pub struct TreeArena<T> {
     slots: Vec<Slot<T>>,
@@ -489,6 +505,12 @@ pub struct TreeArena<T> {
     /// перенос, сортировка, смена раскрытия. Ключ кэша плоских строк.
     version: u64,
     topology_version: u64,
+    /// Журнал структурных правок для инкрементального плоского вида: запись
+    /// `journal[i]` — переход версии `journal_base + i` → `journal_base + i + 1`.
+    /// Правка вне словаря [`Change`] или переполнение журнала сбрасывают его
+    /// (`journal_base = version`): отставший дальше пересобирает вид целиком.
+    journal: Vec<Change>,
+    journal_base: u64,
     pub(crate) expanded_flags: crate::flags::Flags,
     pub(crate) expansion_revision: u64,
     /// Версия данных для фильтра/сортировки, отдельно от структуры.
@@ -510,6 +532,8 @@ impl<T> Default for TreeArena<T> {
             roots: Vec::new(),
             version: 0,
             topology_version: 0,
+            journal: Vec::new(),
+            journal_base: 0,
             expanded_flags: crate::flags::Flags::default(),
             expansion_revision: 0,
             data_version: 0,
@@ -530,6 +554,8 @@ impl<T: Clone> Clone for TreeArena<T> {
             roots: self.roots.clone(),
             version: self.version,
             topology_version: self.topology_version,
+            journal: self.journal.clone(),
+            journal_base: self.journal_base,
             expanded_flags: self.expanded_flags.clone(),
             expansion_revision: self.expansion_revision,
             data_version: self.data_version,
@@ -703,7 +729,7 @@ impl<T> TreeArena<T> {
         self.check_structure_revision();
         let id = self.alloc(Node::new(data, None));
         self.roots.push(id);
-        self.bump();
+        self.bump_logged(Change::AppendRoot);
         id
     }
 
@@ -734,8 +760,13 @@ impl<T> TreeArena<T> {
             Some(p) => &mut self.raw_get_mut(p)?.children,
             None => &mut self.roots,
         };
+        let append = index >= list.len();
         list.insert(index.min(list.len()), id);
-        self.bump();
+        match (append, parent) {
+            (true, Some(p)) => self.bump_logged(Change::AppendChild(p, id)),
+            (true, None) => self.bump_logged(Change::AppendRoot),
+            (false, _) => self.bump(),
+        }
         Some(id)
     }
 
@@ -996,7 +1027,7 @@ impl<T> TreeArena<T> {
         } else {
             self.expanded_flags.remove(&id);
         }
-        self.bump_expansion();
+        self.bump_expansion(id);
         Some(v)
     }
 
@@ -1014,7 +1045,7 @@ impl<T> TreeArena<T> {
             } else {
                 self.expanded_flags.remove(&id);
             }
-            self.bump_expansion();
+            self.bump_expansion(id);
         }
         true
     }
@@ -1132,7 +1163,7 @@ impl<T> TreeArena<T> {
     fn check_structure_revision(&self) {
         assert!(self.revision_room(1), "исчерпана структурная версия дерева");
     }
-    fn bump_expansion(&mut self) {
+    fn bump_expansion(&mut self, id: NodeId) {
         self.version = self
             .version
             .checked_add(1)
@@ -1141,8 +1172,18 @@ impl<T> TreeArena<T> {
             .expansion_revision
             .checked_add(1)
             .expect("исчерпана версия раскрытия дерева");
+        self.log(Change::Expansion(id));
     }
+    /// Структурная правка вне словаря [`Change`]: журнал сбрасывается.
     fn bump(&mut self) {
+        self.bump_topology();
+        self.reset_journal();
+    }
+    fn bump_logged(&mut self, change: Change) {
+        self.bump_topology();
+        self.log(change);
+    }
+    fn bump_topology(&mut self) {
         self.topology_version = self
             .topology_version
             .checked_add(1)
@@ -1151,6 +1192,36 @@ impl<T> TreeArena<T> {
             .version
             .checked_add(1)
             .expect("исчерпана структурная версия дерева");
+    }
+    fn reset_journal(&mut self) {
+        self.journal.clear();
+        self.journal_base = self.version;
+    }
+    /// Записать переход к текущей `version` (она уже увеличена на 1).
+    fn log(&mut self, change: Change) {
+        let aligned = self.journal_base.checked_add(self.journal.len() as u64)
+            == self.version.checked_sub(1);
+        if aligned && self.journal.len() < JOURNAL_CAP {
+            self.journal.push(change);
+        } else {
+            self.reset_journal();
+        }
+    }
+
+    /// Правки с версии `version` до текущей, если журнал их помнит целиком
+    /// и все они из словаря [`Change`]; иначе `None` — вид пересобирают.
+    pub(crate) fn changes_since(&self, version: u64) -> Option<&[Change]> {
+        let aligned =
+            self.journal_base.checked_add(self.journal.len() as u64) == Some(self.version);
+        if !aligned || version < self.journal_base || version > self.version {
+            return None;
+        }
+        self.journal.get(usize::try_from(version - self.journal_base).ok()?..)
+    }
+
+    /// Метка рождения последнего узла: узлы с большей `birth` созданы позже.
+    pub(crate) fn birth_mark(&self) -> u64 {
+        self.next_birth
     }
 
     fn alloc(&mut self, mut node: Node<T>) -> NodeId {

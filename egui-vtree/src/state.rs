@@ -1,6 +1,6 @@
 //! Состояние дерева между кадрами и плоский кэш видимых строк.
 
-use crate::arena::{NodeId, TreeArena, TreeNode, TreeNodeCtx};
+use crate::arena::{Change, NodeId, TreeArena, TreeNode, TreeNodeCtx};
 use egui_mods_core::mask::{MaskIdentity, same_mask};
 use egui_mods_core::sanitize::finite_or;
 use egui_vtable::{CellEditInterrupted, CellEditInterruptionReason, ColumnDef};
@@ -219,6 +219,17 @@ pub(crate) struct MatchedCache {
     len: usize,
 }
 
+/// Счётчики работы плоского кэша.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FlatStats {
+    /// Полных пересборок (обычных и отфильтрованных).
+    pub(crate) full_rebuilds: u64,
+    /// Правок без полной пересборки.
+    pub(crate) incremental: u64,
+    /// Узлов, обойдённых обходом (полным или инкрементальным).
+    pub(crate) visited: u64,
+}
+
 /// Плоский кэш + рабочие буферы пересборки (переиспользуются — без
 /// аллокаций в установившемся режиме).
 #[derive(Clone, Debug, Default)]
@@ -229,6 +240,15 @@ pub(crate) struct FlatCache {
     pub(crate) generation: u64,
     /// Строки вынуты виджетом на кадр; не вернулись — пересобрать.
     pub(crate) taken: bool,
+    /// Счётчики пересборок (тесты сложности и диагностика).
+    pub(crate) stats: FlatStats,
+    /// Сколько корней арены уже отражено в `rows` (обычный вид).
+    covered_roots: usize,
+    /// `TreeArena::birth_mark` на момент последней сборки/правки: узел с
+    /// большей `birth` в строках не мог быть.
+    built_birth: u64,
+    /// Буфер склейки поддеревьев при инкрементальной правке.
+    splice: Vec<FlatRow>,
     stack: Vec<(NodeId, usize)>,
     siblings: Vec<NodeId>,
     order: Vec<NodeId>,
@@ -1040,6 +1060,31 @@ impl TreeState {
         } else {
             self.sort.filter(|&(c, _)| c < cols.len())
         };
+        // Обычный вид и та же настройка: правки арены с версии кэша
+        // применяются на месте (раскрытие, дописывание в конец).
+        let base_version = (self.filter.is_empty() && self.node_mask.is_none() && !self.flat.taken)
+            .then_some(())
+            .and_then(|()| self.flat.key.as_ref())
+            .filter(|k| {
+                k.arena == arena.instance_id()
+                    && k.data_version == data_version
+                    && k.filter.is_empty()
+                    && k.mask.is_none()
+                    && k.sort == self.sort
+                    && k.external == external
+                    && k.collapse_gen == self.filter_collapsed_gen
+            })
+            .map(|k| k.version);
+        let incremental = base_version
+            .and_then(|v| arena.changes_since(v))
+            .is_some_and(|changes| self.flat.apply_changes(arena, ctx, changes, sort));
+        if incremental {
+            if let Some(k) = &mut self.flat.key {
+                k.version = arena.version();
+            }
+            self.flat.generation = self.flat.generation.wrapping_add(1);
+            return;
+        }
         if self.filter.is_empty() && self.node_mask.is_none() {
             let _ = self
                 .flat
@@ -1102,54 +1147,202 @@ impl FlatCache {
             return false;
         }
         self.rows.clear();
-        self.stack.clear();
-        if !push_siblings(
+        self.stats.full_rebuilds += 1;
+        self.covered_roots = arena.roots().len();
+        self.built_birth = arena.birth_mark();
+        dfs_plain(
             &mut self.stack,
             &mut self.siblings,
+            &mut self.rows,
+            &mut self.stats.visited,
             arena,
             ctx,
             arena.roots(),
             0,
             sort,
-            None,
+            expanded_flags,
             current,
-        ) {
+        )
+    }
+
+    /// Применить правки арены с версии кэша без полного обхода (только
+    /// обычный вид — без фильтра и маски). Раскрытие/сворачивание — склейка
+    /// поддерева видимых потомков узла, дописывание корней и детей —
+    /// вставка в конец; цена — O(затронутое поддерево) плюс сдвиг хвоста
+    /// вектора и по одному поиску строки на правку. `false` — правки не из
+    /// этого словаря (или слишком много): кэш в неопределённом состоянии,
+    /// вызывающий пересобирает его целиком.
+    pub(crate) fn apply_changes<C: ?Sized, T: TreeNodeCtx<C>>(
+        &mut self,
+        arena: &TreeArena<T>,
+        ctx: &C,
+        changes: &[Change],
+        sort: Option<(usize, bool)>,
+    ) -> bool {
+        // Поиск строки — линейный: больше этого числа проще пересобрать.
+        const MAX_SEARCHES: usize = 8;
+        let mut appended_roots = 0usize;
+        let mut searches = 0usize;
+        for c in changes {
+            match c {
+                Change::AppendRoot => appended_roots += 1,
+                Change::Expansion(_) | Change::AppendChild(..) => searches += 1,
+            }
+        }
+        // Дописывание в конец списка братьев ломает порядок под сортировкой.
+        if searches > MAX_SEARCHES
+            || (sort.is_some() && changes.iter().any(|c| !matches!(c, Change::Expansion(_))))
+        {
             return false;
         }
-        // Итеративный обход через стек: рекурсия падала на реальных
-        // данных — цепочках PE-импортов, глубоких иерархиях ФС.
-        while let Some((id, depth)) = self.stack.pop() {
-            let Some(n) = arena.get(id) else {
-                continue;
-            };
-            if !current() {
+        let mut tmp = std::mem::take(&mut self.splice);
+        tmp.clear();
+        let ok = self.apply_changes_inner(arena, ctx, changes, sort, appended_roots, &mut tmp);
+        self.splice = tmp;
+        if ok {
+            self.built_birth = arena.birth_mark();
+            self.stats.incremental += 1;
+        }
+        ok
+    }
+
+    fn apply_changes_inner<C: ?Sized, T: TreeNodeCtx<C>>(
+        &mut self,
+        arena: &TreeArena<T>,
+        ctx: &C,
+        changes: &[Change],
+        sort: Option<(usize, bool)>,
+        appended_roots: usize,
+        tmp: &mut Vec<FlatRow>,
+    ) -> bool {
+        let roots = arena.roots();
+        // 1. Новые корни — хвост списка корней (с поддеревьями по текущим
+        //    флагам раскрытия).
+        if roots.len() != self.covered_roots + appended_roots {
+            return false;
+        }
+        if appended_roots > 0 {
+            let from = self.covered_roots;
+            if !dfs_plain(
+                &mut self.stack,
+                &mut self.siblings,
+                &mut self.rows,
+                &mut self.stats.visited,
+                arena,
+                ctx,
+                &roots[from..],
+                0,
+                sort,
+                None,
+                &mut || true,
+            ) {
                 return false;
             }
-            let expanded = expanded_flags.map_or_else(|| n.expanded(), |f| f.contains(&id));
-            self.rows.push(FlatRow {
-                node: id,
-                depth,
-                expandable: n.expandable(),
-                expanded,
-            });
-            if expanded {
-                let d = depth.saturating_add(1);
-                if !push_siblings(
+            self.covered_roots = roots.len();
+        }
+        // 2. Раскрытие/сворачивание: строка приводится к текущему флагу
+        //    узла; повторные и взаимно отменяющиеся правки — без работы.
+        for change in changes {
+            let Change::Expansion(id) = *change else {
+                continue;
+            };
+            let Some(node) = arena.get(id) else {
+                return false;
+            };
+            let Some(pos) = self.rows.iter().position(|r| r.node == id) else {
+                continue; // скрыт свёрнутым предком: вид не меняется
+            };
+            let want = node.expanded();
+            let row = self.rows[pos];
+            if row.expanded == want {
+                continue;
+            }
+            self.rows[pos].expanded = want;
+            if want {
+                tmp.clear();
+                if !dfs_plain(
                     &mut self.stack,
                     &mut self.siblings,
+                    tmp,
+                    &mut self.stats.visited,
                     arena,
                     ctx,
-                    n.children(),
-                    d,
+                    node.children(),
+                    row.depth.saturating_add(1),
                     sort,
                     None,
-                    current,
+                    &mut || true,
                 ) {
                     return false;
                 }
+                self.rows.splice(pos + 1..pos + 1, tmp.drain(..));
+            } else {
+                let end = block_end(&self.rows, pos);
+                self.rows.drain(pos + 1..end);
             }
         }
-        current()
+        // 3. Дети, дописанные в конец списка старого узла: строка родителя
+        //    уточняется, а в раскрытом родителе дети встают в конец блока.
+        //    Дети новых узлов уже учтены их собственным обходом выше.
+        let mut seen: Vec<NodeId> = Vec::new();
+        for change in changes {
+            let Change::AppendChild(parent, _) = *change else {
+                continue;
+            };
+            if seen.contains(&parent) {
+                continue;
+            }
+            seen.push(parent);
+            let Some(pnode) = arena.get(parent) else {
+                return false;
+            };
+            if pnode.birth > self.built_birth {
+                continue;
+            }
+            let Some(pos) = self.rows.iter().position(|r| r.node == parent) else {
+                continue;
+            };
+            self.rows[pos].expandable = pnode.expandable();
+            if !(self.rows[pos].expanded && pnode.expanded()) {
+                continue;
+            }
+            let depth = self.rows[pos].depth.saturating_add(1);
+            let end = block_end(&self.rows, pos);
+            let added: Vec<NodeId> = changes
+                .iter()
+                .filter_map(|c| match *c {
+                    Change::AppendChild(p, c) if p == parent => Some(c),
+                    _ => None,
+                })
+                .collect();
+            // Блок уже собран обходом всех текущих детей (родитель раскрыт
+            // в этом же пакете): первый дописанный ребёнок на месте.
+            if let Some(&first) = added.first()
+                && self.rows[pos + 1..end]
+                    .iter()
+                    .any(|r| r.node == first && r.depth == depth)
+            {
+                continue;
+            }
+            tmp.clear();
+            if !dfs_plain(
+                &mut self.stack,
+                &mut self.siblings,
+                tmp,
+                &mut self.stats.visited,
+                arena,
+                ctx,
+                &added,
+                depth,
+                None,
+                None,
+                &mut || true,
+            ) {
+                return false;
+            }
+            self.rows.splice(end..end, tmp.drain(..));
+        }
+        true
     }
 
     /// Отфильтрованный вид: узел виден, если совпал сам или совпал кто-то
@@ -1171,6 +1364,7 @@ impl FlatCache {
         if !current() {
             return false;
         }
+        self.stats.full_rebuilds += 1;
         // 1. Прямой обход всех узлов (без учёта раскрытия).
         self.order.clear();
         self.stack.clear();
@@ -1180,6 +1374,7 @@ impl FlatCache {
                 return false;
             }
             if let Some(n) = arena.get(id) {
+                self.stats.visited += 1;
                 self.order.push(id);
                 self.stack.extend(n.children().iter().map(|&c| (c, 0)));
             }
@@ -1259,6 +1454,63 @@ impl FlatCache {
         }
         current()
     }
+}
+
+/// Конец блока строки `pos` (исключительно): строка и все следующие за ней
+/// более глубокие — её видимое поддерево.
+fn block_end(rows: &[FlatRow], pos: usize) -> usize {
+    let depth = rows[pos].depth;
+    rows[pos + 1..]
+        .iter()
+        .position(|r| r.depth <= depth)
+        .map_or(rows.len(), |k| pos + 1 + k)
+}
+
+/// Итеративный обход обычного вида: узлы `ids` (и раскрытые потомки) на
+/// глубине `depth` дописываются в `out`. Рекурсия падала на реальных
+/// данных — цепочках PE-импортов, глубоких иерархиях ФС. `visited` —
+/// счётчик обойдённых узлов (для тестов сложности).
+#[allow(clippy::too_many_arguments)]
+fn dfs_plain<C: ?Sized, T: TreeNodeCtx<C>>(
+    stack: &mut Vec<(NodeId, usize)>,
+    siblings: &mut Vec<NodeId>,
+    out: &mut Vec<FlatRow>,
+    visited: &mut u64,
+    arena: &TreeArena<T>,
+    ctx: &C,
+    ids: &[NodeId],
+    depth: usize,
+    sort: Option<(usize, bool)>,
+    expanded_flags: Option<&crate::flags::Flags>,
+    current: &mut dyn FnMut() -> bool,
+) -> bool {
+    stack.clear();
+    if !push_siblings(stack, siblings, arena, ctx, ids, depth, sort, None, current) {
+        return false;
+    }
+    while let Some((id, depth)) = stack.pop() {
+        let Some(n) = arena.get(id) else {
+            continue;
+        };
+        if !current() {
+            return false;
+        }
+        *visited += 1;
+        let expanded = expanded_flags.map_or_else(|| n.expanded(), |f| f.contains(&id));
+        out.push(FlatRow {
+            node: id,
+            depth,
+            expandable: n.expandable(),
+            expanded,
+        });
+        if expanded {
+            let d = depth.saturating_add(1);
+            if !push_siblings(stack, siblings, arena, ctx, n.children(), d, sort, None, current) {
+                return false;
+            }
+        }
+    }
+    current()
 }
 
 /// Положить братьев на стек обхода (в обратном порядке — `pop` идёт с
