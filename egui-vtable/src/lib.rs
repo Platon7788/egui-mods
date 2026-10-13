@@ -14,6 +14,8 @@ pub mod clipboard;
 mod column_state;
 pub mod dnd;
 mod editor;
+#[doc(hidden)]
+pub mod frame;
 mod header_paint;
 mod index;
 pub mod layout;
