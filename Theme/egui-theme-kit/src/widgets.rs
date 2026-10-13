@@ -21,9 +21,6 @@
 
 use egui_theme::ThemePalette;
 
-#[cfg(feature = "tabs")]
-use egui_theme::mix;
-
 /// Цвета разделителя: покой, наведение, активный жест. Доступны без `dock`.
 /// Покой поднят до 3:1 на ground/surface/well, если палитра позволяет порог.
 #[must_use]
@@ -241,7 +238,7 @@ fn tab_theme(p: &ThemePalette) -> egui_tabs::TabTheme {
     t.tab_bg_hover = p.widget_hover_fill();
     // Нижняя линия ленты — ровно «волосок»: смешана с фоном ленты, чтобы не
     // резать глаз на тёмных паках (чистый `hair` у Night Rider — #484848).
-    t.separator = mix(strip, p.hair, 0.6);
+    t.separator = egui_theme::mix(strip, p.hair, 0.6);
     t.text = p.ink.to_color32();
     t.text_muted = p.muted.to_color32();
     t.close = p.danger.to_color32();
@@ -305,7 +302,7 @@ fn tab_theme(p: &ThemePalette) -> egui_tabs::TabTheme {
     // Неактивная — между лентой и активной. Шов соседей — `hair` с малой
     // альфой.
     t.active_bg = p.ground.to_color32();
-    t.inactive_bg = mix(strip, p.ground, 0.5);
+    t.inactive_bg = egui_theme::mix(strip, p.ground, 0.5);
     t.seam = p.hair.alpha(if p.is_dark { 110 } else { 90 }).to_color32();
     t
 }
@@ -345,7 +342,7 @@ pub fn tab_theme_for(p: &ThemePalette, cfg: &egui_tabs::TabControlConfig) -> egu
     let mut t = tab_theme(p);
     match cfg.fill {
         egui_tabs::TabFill::Surface => {
-            let hover = mix(opq(t.inactive_bg), opq(t.active_bg), 0.5);
+            let hover = egui_theme::mix(opq(t.inactive_bg), opq(t.active_bg), 0.5);
             let bgs = [opq(t.active_bg), opq(t.inactive_bg), opq(hover)];
             t.dot_dirty = egui_theme::readable_on(p.accent, &bgs, 3.0).to_color32();
         }
@@ -522,7 +519,7 @@ pub fn prof_theme(p: &ThemePalette) -> egui_prof::ProfTheme {
     t.bg = p.ground.to_color32();
     t.strip_bg = p.surface.to_color32();
     t.lane_bg = p.ground.to_color32();
-    t.lane_bg_alt = mix(p.ground, p.surface, 0.5);
+    t.lane_bg_alt = egui_theme::mix(p.ground, p.surface, 0.5);
     t.lane_header_bg = p.surface.to_color32();
     t.text = p.ink.to_color32();
     t.text_weak = p.ink_dim.to_color32();
@@ -532,7 +529,7 @@ pub fn prof_theme(p: &ThemePalette) -> egui_prof::ProfTheme {
     t.ruler_text = p.muted.to_color32();
     t.ruler_tick = p.hair.to_color32();
     t.scroll_track = p.well.to_color32();
-    t.scroll_thumb = mix(p.hair, p.ink_dim, 0.5);
+    t.scroll_thumb = egui_theme::mix(p.hair, p.ink_dim, 0.5);
     t.accent = p.accent.to_color32();
     t.range_fill = p.selection_fill();
     // Выделение и контуры зон.
@@ -617,7 +614,7 @@ pub fn prof_theme(p: &ThemePalette) -> egui_prof::ProfTheme {
     t.stack_inline = text(p.accent.lerp(p.ok, 0.35));
     t.stack_unresolved = text(p.ink_dim);
     t.source_count = text(p.warn);
-    t.source_line_bg = mix(p.ground, p.warn, 0.22);
+    t.source_line_bg = egui_theme::mix(p.ground, p.warn, 0.22);
     // Вложенная тема — тем же мостом, что и самостоятельная таблица.
     t.table = table_theme(p);
     t
@@ -649,7 +646,7 @@ pub fn dock_theme(p: &ThemePalette) -> egui_docking::DockTheme {
     t.drop_preview_fill = p.selection_fill();
     t.drop_preview_stroke = p.accent.to_color32();
     t.target_bg = p.surface.to_color32();
-    t.target_hover_bg = mix(p.surface, p.accent, 0.35);
+    t.target_hover_bg = egui_theme::mix(p.surface, p.accent, 0.35);
     t.target_border = p.hair.to_color32();
     t.target_glyph = p.ink_dim.to_color32();
     t.empty_text = p.ink_dim.to_color32();
