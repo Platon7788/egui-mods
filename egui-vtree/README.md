@@ -74,7 +74,10 @@ The [2026-10-07 audit](../egui-vtable/docs/AUDIT-2026-10-07.md) covers the
 shared rendering architecture and the tree's identity, arena and cache
 contracts. It includes a prioritized modernization plan; its probe oracles
 now live in the regular tests. Stage 2 of the 2026-10-12 audit aligned the
-table and tree state APIs (see `CHANGELOG.md`, "Миграция").
+table and tree state APIs (see `CHANGELOG.md`, "Миграция"); stage 3b draws
+the tree frame (geometry, scroll, header, grid/frame/drop mark, scrollbar,
+Ctrl+A/C gates) through `egui_vtable::frame`, so only the flat view, row
+painting, indentation and expanders live in this crate's widget.
 
 ## Model
 

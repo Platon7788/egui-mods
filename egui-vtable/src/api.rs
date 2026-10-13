@@ -97,6 +97,10 @@ pub trait TableRow {
     /// компаратор может уронить сортировку: `sort_by` в Rust ≥ 1.81 вправе
     /// паниковать при нарушении порядка. Пример — колонка `Ratio` в
     /// `examples/demo.rs`.
+    ///
+    /// Метод **обязателен**, в отличие от `TreeNode::compare` (там все
+    /// равны): таблица сортирует плоский список, и молчаливое «все равны»
+    /// выглядело бы как сломанная сортировка.
     fn compare(&self, other: &Self, col: usize) -> std::cmp::Ordering;
 
     /// Направленное сравнение. По умолчанию — [`Self::compare`] с
@@ -105,11 +109,16 @@ pub trait TableRow {
     /// последними» независимо от порядка.
     fn compare_dir(&self, other: &Self, col: usize, asc: bool) -> std::cmp::Ordering {
         let o = self.compare(other, col);
-        if asc { o } else { o.reverse() }
+        crate::hooks::directed(o, asc)
     }
 
     /// Совпадение с фильтром (регистронезависимо — забота реализации).
     /// Аналогично `compare`, зовётся только при пересборке индекса.
+    ///
+    /// Метод **обязателен**, в отличие от `TreeNode::matches` (там по
+    /// умолчанию `false`): строка без правила фильтра спрятала бы всю
+    /// таблицу при любом непустом запросе. Расхождение умышленное и
+    /// закреплено тестом `tests/trait_surface.rs` дерева.
     fn matches(&self, needle: &str) -> bool;
 
     /// Устойчивый ключ строки (id объекта, адрес). Если задан, при смене
@@ -242,7 +251,7 @@ pub trait TableRowCtx<C: ?Sized> {
     /// См. [`TableRow::compare_dir`].
     fn compare_dir(&self, ctx: &C, other: &Self, col: usize, asc: bool) -> std::cmp::Ordering {
         let o = self.compare(ctx, other, col);
-        if asc { o } else { o.reverse() }
+        crate::hooks::directed(o, asc)
     }
     /// См. [`TableRow::matches`].
     fn matches(&self, ctx: &C, needle: &str) -> bool;
@@ -287,79 +296,10 @@ pub trait TableRowCtx<C: ?Sized> {
 }
 
 impl<R: TableRow> TableRowCtx<()> for R {
-    fn cell(&self, _ctx: &(), col: usize, out: &mut String) {
-        TableRow::cell(self, col, out);
-    }
-    fn cell_display(&self, _ctx: &(), col: usize, layout: &CellTextLayout<'_>, out: &mut String) {
-        TableRow::cell_display(self, col, layout, out);
-    }
-    fn cell_display_spans(
-        &self,
-        _ctx: &(),
-        col: usize,
-        layout: &CellTextLayout<'_>,
-        out: &mut Vec<CellTextSpan>,
-    ) {
-        TableRow::cell_display_spans(self, col, layout, out);
-    }
-    fn has_hover_ui(&self, _ctx: &(), col: usize) -> bool {
-        TableRow::has_hover_ui(self, col)
-    }
-    fn hover_ui(&self, _ctx: &(), col: usize, ui: &mut egui::Ui) {
-        TableRow::hover_ui(self, col, ui);
-    }
-    fn cell_spans(&self, _ctx: &(), col: usize, out: &mut Vec<CellTextSpan>) {
-        <R as TableRow>::cell_spans(self, col, out);
-    }
-    fn row_style(&self, _ctx: &()) -> Option<RowStyle> {
-        TableRow::row_style(self)
-    }
-    fn cell_style(&self, _ctx: &(), col: usize) -> Option<CellStyle> {
-        TableRow::cell_style(self, col)
-    }
-    fn cell_kind(&self, _ctx: &(), col: usize) -> CellKind {
-        TableRow::cell_kind(self, col)
-    }
-    fn cell_editable(&self, _ctx: &(), col: usize) -> bool {
-        TableRow::cell_editable(self, col)
-    }
-    fn compare(&self, _ctx: &(), other: &Self, col: usize) -> std::cmp::Ordering {
-        TableRow::compare(self, other, col)
-    }
-    fn compare_dir(&self, _ctx: &(), other: &Self, col: usize, asc: bool) -> std::cmp::Ordering {
-        TableRow::compare_dir(self, other, col, asc)
-    }
-    fn matches(&self, _ctx: &(), needle: &str) -> bool {
-        TableRow::matches(self, needle)
-    }
-    fn key(&self, _ctx: &()) -> Option<u64> {
-        TableRow::key(self)
-    }
-    fn hover_text(&self, _ctx: &(), col: usize) -> Option<String> {
-        TableRow::hover_text(self, col)
-    }
-    fn cell_texture(&self, _ctx: &(), col: usize) -> Option<egui::TextureId> {
-        TableRow::cell_texture(self, col)
-    }
-    fn draggable(&self, _ctx: &()) -> bool {
-        TableRow::draggable(self)
-    }
-    fn accepts_drop(&self, _ctx: &(), payload: &RowDragPayload, pos: DropPosition) -> bool {
-        TableRow::accepts_drop(self, payload, pos)
-    }
-    fn accepts_drop_empty(_ctx: &(), payload: &RowDragPayload) -> bool {
-        <R as TableRow>::accepts_drop_empty(payload)
-    }
-    fn drag_label(
-        _ctx: &(),
-        payload: &RowDragPayload,
-        hover: DropHover<'_, Self, usize>,
-    ) -> Option<String> {
-        <R as TableRow>::drag_label(payload, hover)
-    }
+    crate::forward_unit_ctx_hooks!(TableRow, usize);
 }
 
-/// Политика ширины колонки.
+// Политика ширины колонки.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub enum Sizing {
     /// Фиксированная ширина в пикселях.

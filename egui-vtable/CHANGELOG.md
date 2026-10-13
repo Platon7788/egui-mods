@@ -2,6 +2,31 @@
 
 ## Не выпущено
 
+### Аудит 2026-10-12, этап 3b: общий каркас
+
+- Покадровый скелет вынесен в `#[doc(hidden)] pub mod frame` (его же
+  использует `egui-vtree`): `FrameGeom` (прямоугольники шапки/тела/полосы
+  прокрутки, пределы прокрутки), `layout_columns`, `scroll_frame` (follow,
+  `scroll_to` по центру, колесо с остатком родителю, автопрокрутка при drag,
+  `origin`/`scroll_y`/диапазон строк), `draw_header`, `guard_unprepared`,
+  `header_drop_denied`, `paint_chrome` (сетка, рамка, метка сброса),
+  `paint_scrollbar`, затворы Ctrl+A / Ctrl+C. `widget.rs` таблицы короче на
+  ~230 строк; порядок отрисовки и обращений к `ui` прежний.
+- `#[doc(hidden)] pub mod hooks`: `directed` (общее тело `compare_dir`) и
+  макрос `forward_unit_ctx_hooks!` — мост `TableRow -> TableRowCtx<()>` (и
+  `TreeNode -> TreeNodeCtx<()>` в дереве) пишется в одном месте.
+- Общий supertrait для хуков `TableRow`/`TreeNode` **не введён**: потребители
+  пишут `impl TableRow for X { fn cell(..) }`, а метод supertrait'а нельзя
+  определить в `impl` подтрейта (E0407) — это ломало бы VectRE, E-NxT и
+  NxT-REDB. Расхождение умолчаний (`compare` / `matches` обязательны у
+  `TableRow`, необязательны у `TreeNode`) оставлено и описано в документации
+  трейтов.
+- Тесты: `tests/frame_snapshot.rs` (эталонные хеши всех фигур кадра: шапка,
+  сетка, скруглённая рамка, полоса прокрутки, метка сброса, автопрокрутка,
+  Ctrl+A / Ctrl+C, AccessKit; сняты до рефакторинга; игнорируемый замер
+  `frame_cost_100k`), `tests/trait_surface.rs` (все хуки с точными
+  сигнатурами, прямые `impl TableRowCtx`, пересылка моста).
+
 ### Аудит 2026-10-12, этап 3: производительность на 1M
 
 - Перетаскивание большого выделения (`P8`): при выделении от

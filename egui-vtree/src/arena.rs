@@ -74,7 +74,8 @@ pub trait TreeNode {
     /// `total_cmp`, а не `partial_cmp().unwrap()`. Несогласованный
     /// компаратор может уронить `sort_by` (Rust ≥ 1.81 вправе
     /// паниковать). По умолчанию все равны — сортировка оставляет порядок
-    /// структуры.
+    /// структуры. У `TableRow::compare` метод обязателен; расхождение
+    /// умышленное (у дерева порядок задаёт структура).
     fn compare(&self, _other: &Self, _col: usize) -> Ordering {
         Ordering::Equal
     }
@@ -82,11 +83,12 @@ pub trait TreeNode {
     /// разворотом при `asc == false`.
     fn compare_dir(&self, other: &Self, col: usize, asc: bool) -> Ordering {
         let o = self.compare(other, col);
-        if asc { o } else { o.reverse() }
+        egui_vtable::hooks::directed(o, asc)
     }
     /// Совпадение с фильтром [`crate::TreeState::set_filter`]
     /// (регистронезависимость — забота реализации). В отфильтрованном виде
-    /// видны совпавшие узлы и их предки. По умолчанию — не совпадает.
+    /// видны совпавшие узлы и их предки. По умолчанию — не совпадает
+    /// (у `TableRow::matches` метод обязателен; расхождение умышленное).
     fn matches(&self, _needle: &str) -> bool {
         false
     }
@@ -226,7 +228,7 @@ pub trait TreeNodeCtx<C: ?Sized> {
     /// См. [`TreeNode::compare_dir`].
     fn compare_dir(&self, ctx: &C, other: &Self, col: usize, asc: bool) -> Ordering {
         let o = self.compare(ctx, other, col);
-        if asc { o } else { o.reverse() }
+        egui_vtable::hooks::directed(o, asc)
     }
     /// См. [`TreeNode::matches`].
     fn matches(&self, _ctx: &C, _needle: &str) -> bool {
@@ -284,90 +286,13 @@ pub trait TreeNodeCtx<C: ?Sized> {
 }
 
 impl<T: TreeNode> TreeNodeCtx<()> for T {
-    fn cell(&self, _ctx: &(), col: usize, out: &mut String) {
-        TreeNode::cell(self, col, out);
-    }
-    fn cell_display(
-        &self,
-        _ctx: &(),
-        col: usize,
-        layout: &egui_vtable::CellTextLayout<'_>,
-        out: &mut String,
-    ) {
-        TreeNode::cell_display(self, col, layout, out);
-    }
-    fn cell_display_spans(
-        &self,
-        _ctx: &(),
-        col: usize,
-        layout: &egui_vtable::CellTextLayout<'_>,
-        out: &mut Vec<egui_vtable::CellTextSpan>,
-    ) {
-        TreeNode::cell_display_spans(self, col, layout, out);
-    }
-
-    fn cell_spans(&self, _ctx: &(), col: usize, out: &mut Vec<egui_vtable::CellTextSpan>) {
-        TreeNode::cell_spans(self, col, out);
-    }
-    fn row_style(&self, _ctx: &()) -> Option<egui_vtable::RowStyle> {
-        TreeNode::row_style(self)
-    }
-    fn cell_style(&self, _ctx: &(), col: usize) -> Option<egui_vtable::CellStyle> {
-        TreeNode::cell_style(self, col)
-    }
-    fn cell_kind(&self, _ctx: &(), col: usize) -> egui_vtable::CellKind {
-        TreeNode::cell_kind(self, col)
-    }
-    fn cell_editable(&self, _ctx: &(), col: usize) -> bool {
-        TreeNode::cell_editable(self, col)
-    }
-    fn compare(&self, _ctx: &(), other: &Self, col: usize) -> Ordering {
-        TreeNode::compare(self, other, col)
-    }
-    fn compare_dir(&self, _ctx: &(), other: &Self, col: usize, asc: bool) -> Ordering {
-        TreeNode::compare_dir(self, other, col, asc)
-    }
-    fn matches(&self, _ctx: &(), needle: &str) -> bool {
-        TreeNode::matches(self, needle)
-    }
-    fn hover_text(&self, _ctx: &(), col: usize) -> Option<String> {
-        TreeNode::hover_text(self, col)
-    }
-    fn has_hover_ui(&self, _ctx: &(), col: usize) -> bool {
-        TreeNode::has_hover_ui(self, col)
-    }
-    fn hover_ui(&self, _ctx: &(), col: usize, ui: &mut egui::Ui) {
-        TreeNode::hover_ui(self, col, ui);
-    }
-
-    fn cell_texture(&self, _ctx: &(), col: usize) -> Option<egui::TextureId> {
-        TreeNode::cell_texture(self, col)
-    }
-    fn draggable(&self, _ctx: &()) -> bool {
-        TreeNode::draggable(self)
-    }
+    egui_vtable::forward_unit_ctx_hooks!(TreeNode, NodeId);
     fn accepts_children(&self, _ctx: &()) -> bool {
         TreeNode::accepts_children(self)
     }
-    fn accepts_drop(&self, _ctx: &(), payload: &RowDragPayload, pos: DropPosition) -> bool {
-        TreeNode::accepts_drop(self, payload, pos)
-    }
-    fn key(&self, _ctx: &()) -> Option<u64> {
-        TreeNode::key(self)
-    }
-    fn accepts_drop_empty(_ctx: &(), payload: &RowDragPayload) -> bool {
-        <T as TreeNode>::accepts_drop_empty(payload)
-    }
-    fn drag_label(
-        _ctx: &(),
-        payload: &RowDragPayload,
-        hover: DropHover<'_, Self, NodeId>,
-    ) -> Option<String> {
-        <T as TreeNode>::drag_label(payload, hover)
-    }
 }
 
-/// Идентификатор узла в арене. Копируемый, стабильный до удаления самого узла.
+// Идентификатор узла в арене. Копируемый, стабильный до удаления самого узла.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NodeId {
     pub(crate) index: u32,

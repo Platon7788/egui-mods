@@ -17,6 +17,8 @@ mod editor;
 #[doc(hidden)]
 pub mod frame;
 mod header_paint;
+#[doc(hidden)]
+pub mod hooks;
 mod index;
 pub mod layout;
 mod navigation;

@@ -22,7 +22,11 @@ Its probe oracles now live in the crates' regular tests. Stage 2 of the
 2026-10-12 audit removed the duplicated table/tree code (shared `ColumnState`,
 drop-target tail and navigation helpers, `egui-mods-core::{nav, pointer, mask}`),
 aligned the two state APIs (see `CHANGELOG.md`, "Миграция") and deleted the
-measurement archive; the two streaming benchmarks are examples:
+measurement archive. Stage 3b moved the per-frame skeleton (geometry, scroll,
+header, grid/frame/drop mark, scrollbar, Ctrl+A/C gates) into the
+`doc(hidden)` `frame` module that `egui-vtree` also draws through; the row
+traits stay separate on purpose (a shared supertrait would break every
+`impl TableRow for X`). The two streaming benchmarks are examples:
 `cargo run --release -p egui-vtable --example bench_stream -- --list`
 (and `egui-vtree --example bench_tree_stream`).
 
