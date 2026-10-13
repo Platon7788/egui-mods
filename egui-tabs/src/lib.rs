@@ -3,8 +3,8 @@
 //! Полноценный tab control для egui, вдохновлённый DevExpress XtraTabControl
 //! и tab-strip'ами IDE: `TabItem`-трейт на пользовательском типе, авто-id,
 //! drag-reorder, overflow-выпадашка, бейджи, индикаторы состояния (dirty /
-//! warning / error), опциональное подтверждение закрытия через
-//! `egui-modal`, per-tab tooltip, pinned-tabs, клавиатура (MRU) и AccessKit.
+//! warning / error), закрытие с подтверждением снаружи (`defer_close`),
+//! per-tab tooltip, pinned-tabs, клавиатура (MRU) и AccessKit.
 //!
 //! По умолчанию виджет отрисовывает **только tab strip** — контент активной
 //! вкладки рендерит потребитель (external content). Тело вкладки и
@@ -38,7 +38,7 @@ mod theme;
 mod types;
 mod widget;
 
-pub use geom::{point_in_trapezoid, trapezoid_perimeter, trapezoid_perimeter_into};
+pub use geom::{point_in_trapezoid, trapezoid_perimeter_into};
 pub use preview::{ContentCtx, PREVIEW_TAG, PreviewConfig, PreviewMode};
 pub use response::TabResponse;
 pub use theme::TabTheme;

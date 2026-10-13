@@ -116,6 +116,15 @@ impl TableState {
         self.selection.retain_prefix_shift(prefix);
         self.cursor = self.cursor.and_then(|i| i.checked_sub(prefix));
         self.cursor_disp = None;
+        // Удерживаемый черновик (ещё не забранный `take_edit_draft`) едет вместе
+        // со своей строкой; у выселенной строки индекс остаётся прежним —
+        // identity несёт `key` (sequence). До `remap_editor`: черновик, который
+        // он сам создаст для выселенной строки, сдвигать нельзя.
+        if let Some(draft) = self.pending_edit.as_mut()
+            && let Some(row) = draft.row.checked_sub(prefix)
+        {
+            draft.row = row;
+        }
         self.remap_editor(|i| i.checked_sub(prefix));
         self.scroll_to = self.scroll_to.and_then(|i| i.checked_sub(prefix));
         self.last_row_count = self.last_row_count.saturating_sub(prefix);

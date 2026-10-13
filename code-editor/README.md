@@ -96,7 +96,7 @@ baseline; undo back to that text clears the modified flag.
   and `WidgetThemes::code_editor`. English/Russian search labels and custom
   labels: `EditorLabels` fields are `Cow<'static, str>` (runtime localization)
   and include the case-toggle label `case` ("Aa").
-- `EditorConfig::max_height` is the **fixed** editor height (default 480 px,
+- `EditorConfig::height` is the **fixed** editor height (default 480 px,
   also for a one-line document), clamped to the height the parent offers minus
   the 14 px frame. It is not an upper bound the editor shrinks below.
 - `Token` and `TokenKind` are re-exported at the crate root; `EditError`,

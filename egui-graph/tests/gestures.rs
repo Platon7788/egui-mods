@@ -24,6 +24,7 @@ fn config() -> GraphConfig {
     cfg.anim_duration = 0.0;
     cfg.zoom_smoothing = 0.0;
     cfg.input.auto_focus = false;
+    cfg.input.node_drag = true;
     cfg.minimap.show = false;
     cfg.grid = GridStyle::None;
     cfg

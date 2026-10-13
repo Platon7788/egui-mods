@@ -83,7 +83,7 @@ impl CamParams {
             animate: cfg.animate,
             zoom_tau: f64::from(cfg.zoom_anim_ms) / 1000.0,
             fit_secs: f64::from(cfg.fit_anim_ms) / 1000.0,
-            fling: cfg.fling,
+            fling: cfg.animate,
             fling_tau: f64::from(cfg.fling_decay_ms) / 1000.0,
         }
     }

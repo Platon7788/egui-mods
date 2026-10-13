@@ -47,18 +47,14 @@ fn draw(rig: &Rig, rows: &[Row], state: &mut TableState, cfg: &TableConfig, ev: 
 }
 
 #[test]
-fn scroll_row_is_a_real_roundtrip_and_the_debug_names_remain_aliases() {
+fn scroll_row_is_a_real_roundtrip() {
     let mut state = TableState::new();
     assert_eq!(state.scroll_row(), 0.0);
     state.set_scroll_row(7.25);
     assert_eq!(state.scroll_row(), 7.25);
     state.set_scroll_row(f64::NAN);
     assert_eq!(state.scroll_row(), 0.0, "нефинитное значение отброшено");
-    #[allow(deprecated)]
-    {
-        state.set_scroll_row_debug(3.0);
-        assert_eq!(state.scroll_row_debug(), 3.0);
-    }
+    state.set_scroll_row(3.0);
     assert_eq!(state.scroll_row(), 3.0);
 }
 

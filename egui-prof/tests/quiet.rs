@@ -1,6 +1,6 @@
 //! Самопрофилирование: приложение с `prof_alloc::ProfAlloc` как
 //! `#[global_allocator]` показывает свою же запись в панели — выделения
-//! самой панели (кадр `prof_view` / `ProfPanel::show`, фоновые расчёты
+//! самой панели (кадр `prof_workspace` / `ProfPanel::show`, фоновые расчёты
 //! видов) в учёт памяти программы не попадают: кадр идёт под
 //! `prof_core::mem::quiet()`, поток `egui-prof-jobs` «тихий». И учёт
 //! цел: освобождения пишутся всегда (и на «тихом» участке, и потоком
@@ -14,11 +14,14 @@ use std::alloc::System;
 use std::time::{Duration, Instant};
 
 use egui::Id;
-use egui_prof::{ProfConfig, ProfPanel, ProfState, ProfTheme, ProfView, prof_view};
+use egui_prof::{
+    ProfConfig, ProfPanel, ProfState, ProfTheme, ProfView, ProfWorkspace, SourceInfo, SourceKind,
+    prof_workspace,
+};
 use egui_test_rig::Rig;
 use prof_alloc::{Config, ProfAlloc};
 use prof_core::analysis::synth::{SynthConfig, synth_capture};
-use prof_core::{Collector, LocationId, Profiler, install, profile_scope};
+use prof_core::{Collector, LiveCollector, LocationId, Profiler, install, profile_scope};
 
 #[global_allocator]
 static ALLOC: ProfAlloc<System> = ProfAlloc::new(
@@ -68,9 +71,13 @@ fn scenario(p: &Profiler) {
     let theme = ProfTheme::dark();
     let rig = Rig::new([1400.0, 900.0]);
     let mut st = ProfState::new();
+    // Описание источника — до зон кадра: это выделения теста, не панели.
+    let mut workspace = ProfWorkspace::default();
+    workspace.set_source(SourceInfo::new("quiet", "quiet", SourceKind::File));
     st.set_paused(true);
     st.set_view(ProfView::Memory);
-    let mut panel = ProfPanel::new(Id::new("panel")).with_collector(Collector::new(p.clone()));
+    let live = LiveCollector::new(p.clone()).expect("поток приёма");
+    let mut panel = ProfPanel::new(Id::new("panel")).with_live(live);
     panel.state.set_view(ProfView::Memory);
     // Счётчики целостности — после прогрева (первые кадры): блоки,
     // выделенные до установки профайлера (учёт ещё не писал), освобождаются
@@ -87,7 +94,7 @@ fn scenario(p: &Profiler) {
         let _ = rig.frame(vec![], |ui| {
             {
                 let _z = profile_scope!("panel");
-                let _ = prof_view(ui, id, &shown, &cfg, &theme, &mut st);
+                let _ = prof_workspace(ui, id, &shown, &cfg, &theme, &mut st, &mut workspace, None);
             }
             {
                 let _z = profile_scope!("panel");
@@ -112,6 +119,9 @@ fn scenario(p: &Profiler) {
     }
     assert!(st.memory_report().is_some(), "отчёт посчитан в фоне");
 
+    // Приём панели (поток `prof-ingest`) сливает профайлер асинхронно:
+    // синхронный слив — чтобы события последнего кадра дошли и до `coll`.
+    panel.live().expect("живой коллектор").flush();
     let _ = coll.update();
     let _ = coll.update();
     let c = coll.capture();

@@ -10,13 +10,11 @@
 //!   интервальное хранение;
 //! - [`ring`] — кольцевой буфер фиксированной ёмкости для стриминга
 //!   (O(1) `push` без аллокаций);
-//! - [`retention`] — буфер с batch-вытеснением по политике и
-//!   [`EvictionReport`] для пере-map'а UI-индексов;
 //! - [`history`] — навигационная история «назад / вперёд» (обобщённая по
-//!   якорю; по умолчанию — адрес);
+//!   якорю: адрес [`Anchor`], окно времени, путь);
 //! - [`bookmarks`] — закладки по адресам со слотами 0–9;
-//! - [`tsv`] — TSV-экспорт для буфера обмена, в том числе ограниченный
-//!   атомарный ([`tsv::BoundedTsv`]) для таблиц и деревьев;
+//! - [`tsv`] — ограниченный атомарный TSV-экспорт для буфера обмена
+//!   ([`tsv::BoundedTsv`]) для таблиц и деревьев;
 //! - [`nav`] — клавиатурная навигация по списку строк (клавиша → позиция,
 //!   докрутка, кэш позиции курсора);
 //! - [`mod@pointer`] — первое отпускание кнопки мыши в кадре (общее правило
@@ -61,7 +59,6 @@ pub mod mask;
 pub mod nav;
 pub mod paint;
 pub mod pointer;
-pub mod retention;
 pub mod ring;
 pub mod sanitize;
 pub mod selection;
@@ -72,8 +69,5 @@ pub use bookmarks::{BookmarkEntry, Bookmarks};
 pub use clipper::visible_rows;
 pub use glyphs::atlas_probe;
 pub use history::{Anchor, NavigationHistory};
-pub use retention::{
-    BucketedFifo, Custom, EvictionPolicy, EvictionReport, FifoOldest, RetentionBuffer,
-};
 pub use ring::{MAX_RING_CAPACITY, RingBuffer};
 pub use selection::{MultiSelection, Selection};

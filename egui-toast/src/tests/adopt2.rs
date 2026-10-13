@@ -64,10 +64,6 @@ fn queued_marks_waiting_beyond_max_visible_as_not_shown() {
     );
     assert!(q[0].remaining.is_some(), "у показанного срок идёт");
     assert!(q[2].remaining.is_none() && q[3].remaining.is_none());
-    // `visible` согласован: ровно показанные.
-    let vis: Vec<_> = toasts.visible(rig.ctx()).map(|i| i.id).collect();
-    assert_eq!(vis, ids[..2]);
-    assert!(toasts.visible(rig.ctx()).all(|i| i.shown));
 }
 
 #[test]
@@ -131,8 +127,8 @@ fn scenario(peek: bool) -> (Vec<ToastInfo>, Vec<ToastEvents>) {
         evs.push(step(&rig, &mut toasts, vec![]).0);
     }
     let q: Vec<_> = toasts.queued().collect();
-    let vis: Vec<_> = toasts.visible(rig.ctx()).collect();
-    assert_eq!(vis.len(), 2);
+    let vis = q.iter().filter(|t| t.shown).count();
+    assert_eq!(vis, 2);
     (q, evs)
 }
 
@@ -243,7 +239,10 @@ fn info_exposes_actions_with_payload_presence() {
             .and_then(|p| p.downcast_ref::<i32>()),
         Some(&5)
     );
-    assert_eq!(q[0].action_label.as_deref(), Some("Просто"));
+    assert_eq!(
+        q[0].actions.first().map(|a| a.label.as_str()),
+        Some("Просто")
+    );
 }
 
 #[test]

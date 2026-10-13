@@ -398,14 +398,18 @@ impl eframe::App for App {
             // Сброс своих строк: перенос пачки перед/после цели (пустое
             // место под строками — в конец).
             if ev.dropped
-                && let Some(moved) = ev.drop_payload.as_deref().and_then(|p| p.rows())
+                && let Some(moved) = ev
+                    .drop_payload
+                    .as_deref()
+                    .and_then(|p| p.rows_iter())
+                    .map(|it| it.collect::<Vec<usize>>())
             {
                 let at = match (ev.dropped_on, ev.drop_position) {
                     (Some(t), Some(DropPosition::After)) => t + 1,
                     (Some(t), _) => t,
                     (None, _) => self.rows.len(),
                 };
-                move_rows(&mut self.rows, moved, at);
+                move_rows(&mut self.rows, &moved, at);
                 self.state.clear_selection();
                 self.version = self.version.wrapping_add(1);
             }

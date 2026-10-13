@@ -2,6 +2,38 @@
 
 ## Не выпущено
 
+### Удаление наследия (2026-10-13) — ломающие изменения
+
+- `chrome::title_bar_with_labels` удалена: подписи кнопок — поле
+  `TitleBar::labels` (`ChromeLabels::default()` — русские); новый
+  `TitleBar::new(title, style)`. Миграция: литерал `TitleBar { .. }` получает
+  `labels`, либо `..TitleBar::new(..)`;
+  `title_bar_with_labels(ui, frame, &bar, &labels)` ->
+  `title_bar(ui, frame, &TitleBar { labels, ..bar })`.
+- `CreationContext::hwnd()` удалён: ручка окна — `native_window()`
+  (владеющая, безопасная); raw `HWND` —
+  `native_window().window_handle()?.as_raw()` (`RawWindowHandle::Win32`).
+- Тестовые модули `h01…h04` переименованы по темам
+  (`driver_metadata_tests`, `driver_shutdown_tests`, `pacing_limits_tests`,
+  `wake_queue_tests`, `chrome_input_tests`), без изменений API.
+
+### Миграция потребителей
+
+- E-NxT (`crates/shell/src/`): `app.rs:1006-1016`
+  `title_bar_with_labels(ui, frame, &TitleBar{…}, &chrome_labels(lang))` ->
+  `title_bar(ui, frame, &TitleBar { minimize: MinimizeAction::HideToTray, labels: chrome_labels(lang), ..TitleBar::new("", &style) })`;
+  `shell_app.rs:84` `Dialogs::new(cc.sender.clone(), cc.hwnd())` — передать
+  `cc.native_window()`, в `dialogs.rs:52-115` вместо `hwnd: isize` и своей
+  обёртки `ParentWindow` взять владеющую ручку
+  (`rfd::…::set_parent(&owner)`, как в NxT-REDB `apps/gui/src/host.rs:66-72`);
+  клон держать до конца потока диалога.
+- NxT-REDB (`apps/gui/src/`): `app.rs:385-393` литерал `TitleBar { … }`
+  получает `labels: egui_host::chrome::ChromeLabels::default()` (или
+  `..TitleBar::new(..)`).
+- Vectcore: `hwnd()` и `title_bar` не используются.
+
+### Прочее
+
 - Очередь `Sender` без потерь доставляет за проход не более 256 сообщений в
   кооперативном бюджете min(¼ интервала монитора, 2 мс). Необработанный хвост
   остаётся перед новыми сообщениями и снова будит цикл; порядок FIFO и
@@ -13,9 +45,8 @@
   повёрнутый текст, толстые линии, отрицательные координаты и дробный DPI.
 - `Pacer` принимает частоты 10–1000 Гц вместо прежнего предела 500 Гц; дробный
   и высокий DPI и смена масштаба покрыты нативным попиксельным эталоном WARP.
-- `chrome::ChromeLabels` / `title_bar_with_labels`: приложение локализует
-  имена кнопок для AccessKit; `title_bar` остаётся с русскими подписями по
-  умолчанию.
+- `chrome::ChromeLabels`: приложение локализует имена кнопок для AccessKit
+  (поле `TitleBar::labels`, по умолчанию русские подписи).
 - WARP сохраняет предыдущий кадр и растеризует только консервативную область
   изменения. В swapchain копируется полное изображение; шейдеры, дизеринг,
   разрешение и частота кадров не понижаются. При paint-callback'ах, изменениях

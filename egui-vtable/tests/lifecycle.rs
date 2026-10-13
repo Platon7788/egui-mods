@@ -1,10 +1,9 @@
 //! Headless-регрессии аудита 23.09.2026: жизненный цикл инлайн-редактора,
-//! Ctrl+C без скрытых колонок, прокрутка после выселения, Shift-диапазон.
+//! Ctrl+C без скрытых колонок, Shift-диапазон.
 //!
 //! Как и в `basic.rs`, кадры гоняет `egui_test_rig`: дельты текстур
 //! сброшены до `assert!`.
 
-#![allow(deprecated)] // тесты прежнего ручного выселения (`shift_indices_for_eviction`)
 use std::cmp::Ordering;
 
 use eframe::egui::{self, Event, Id, Key, Modifiers, Pos2, Vec2};
@@ -289,40 +288,6 @@ fn ctrl_a_selects_whole_view() {
     state.set_filter("e00");
     rig.table(&rows, &cols, &cfg, &mut state, key(Key::A, CMD));
     assert_eq!(state.selection_len(), 10, "только прошедшие фильтр");
-}
-
-#[test]
-fn scroll_row_after_eviction_keeps_top_row_under_filter() {
-    let rig = Rig::new(Vec2::new(400.0, 200.0));
-    let (mut rows, cols) = (rows(300), cols());
-    let cfg = TableConfig::default();
-    let mut state = TableState::new();
-    state.set_filter("e"); // все строки, но отображение Mapped
-    state.set_scroll_row(100.0);
-    rig.table(&rows, &cols, &cfg, &mut state, vec![]);
-    assert_eq!(state.scroll_row(), 100.0);
-    let top = rows[state.view()[100]].0;
-    // FIFO: выселяем 10 старейших.
-    for _ in 0..10 {
-        rows.remove(0);
-        state.shift_indices_for_eviction();
-    }
-    rig.table(&rows, &cols, &cfg, &mut state, vec![]);
-    let d = state.scroll_row() as usize;
-    assert_eq!(rows[state.view()[d]].0, top, "верхняя строка на месте");
-    assert_eq!(d, 90);
-}
-
-#[test]
-fn scroll_row_after_eviction_identity_is_immediate() {
-    let (rows, cols) = (rows(300), cols());
-    let mut state = TableState::new();
-    let _ = state.filtered_len(&rows, 0, &cols);
-    state.set_scroll_row(100.0);
-    for _ in 0..5 {
-        state.shift_indices_for_eviction();
-    }
-    assert_eq!(state.scroll_row(), 95.0);
 }
 
 #[test]

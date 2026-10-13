@@ -19,7 +19,6 @@ let out = Modal::new("confirm_delete")
     .show(ctx, |ui, m| {
         ui.label("Это действие невозможно отменить.");
         m.footer(
-            ui,
             |ui, s| { let _ = s.button(ui, "Отмена", ButtonKind::Default).cancel(); },
             |ui, s| { let _ = s.button(ui, "Удалить", ButtonKind::Danger).primary(); },
         );
@@ -45,7 +44,7 @@ match out.action {
   `.primary()` (Enter), `.cancel()`, `.plain()`; `.enabled(bool)` goes before
   the marker (validation: a disabled primary cannot be clicked and does not
   react to Enter). Width follows the text, at least 75 px; height 24 px.
-- **Footer** `m.footer(ui, left, right)` — a symmetric layout
+- **Footer** `m.footer(left, right)` — a symmetric layout
   (`egui::Sides`) that **does not scroll**: wherever it is called, the footer
   sits below the body. `s.dont_ask_again(ui, &mut flag, "Больше не спрашивать")`
   — a checkbox in the footer.
@@ -54,9 +53,8 @@ match out.action {
   values are neutralized. Width is limited by the screen.
 - **A long title** wraps to the card width in the card header; in the window
   header it is elided with `…`.
-- **Window-style header** `.window_header(true)` (or `ModalTheme::header =
-  ModalHeader::Window`): a compact 26 pt bar identical to the `egui-window`
-  title bar (fill `ModalTheme::title_bg`, separator, 13.5 pt font, the same ✕),
+- **Window-style header** `ModalTheme::header = ModalHeader::Window`: a
+  compact 26 pt bar identical to the `egui-window` title bar (fill `ModalTheme::title_bg`, separator, 13.5 pt font, the same ✕),
   built from the shared `egui_mods_core::chrome` metrics. `.title_icon(glyph,
   FontId)` puts an icon-font glyph before the title in either header style.
   The default (`ModalHeader::Card`) is unchanged.
@@ -90,14 +88,13 @@ match out.action {
   the primary is `Danger`. The focused button is outlined by a ring.
 - **Outcome** `ModalOutcome`: `action: Option<ModalAction>` — one action per
   frame (`Primary`, `Cancel`, `Dismissed(Escape | Backdrop | CloseButton |
-  Programmatic)`); when cancel and primary happen together, cancel wins; the
-  flags `clicked_primary` / `clicked_cancel` are consistent and never both
-  `true`; `was_open`, `still_open`, `value`.
-- **Decision dialogs**: `close_on_backdrop` defaults to `true` (compatibility),
-  so a click outside the card reads as Cancel. **For dialogs that carry a
-  decision, turn it off** — a mis-click must not lose the choice. The preset
-  `Modal::decision(id)` / `.decision_preset()` does
-  `close_on_backdrop(false).close_button(true)`.
+  Programmatic)`); when cancel and primary happen together, cancel wins;
+  `ModalAction::is_cancel()` is true for `Cancel` and every `Dismissed(_)`;
+  `was_open`, `still_open`, `value`.
+- **Decision dialogs**: `close_on_backdrop` defaults to `false` — a
+  mis-click must not lose the choice. For a decision dialog add
+  `.close_button(true)` (an explicit cross); enable `.close_on_backdrop(true)`
+  only for light, informational modals (command palette, report).
 - **Closing**: a close cross `.close_button(true)` (theme color, default
   `rgb(220, 90, 90)`, 7 px, +20 % on hover), a click on the backdrop
   (`.close_on_backdrop`), programmatically `Modal::close(ctx, id_salt)`.
@@ -142,10 +139,9 @@ pointer and AccessKit clicks, while preserving remembered logical focus.
   `.max_height`, `.open(&mut bool)`, `.close_on_backdrop`,
   `.close_on_escape`, `.enter_when_typing`, `.esc_when_typing`,
   `.enter_confirms_danger`, `.close_button`, `.busy`, `.fade`,
-  `.initial_focus`, `.window_header`, `.title_icon`, `.theme`, `.show(ctx, |ui, m| …) -> ModalOutcome<R>`.
+  `.initial_focus`, `.title_icon`, `.theme`, `.show(ctx, |ui, m| …) -> ModalOutcome<R>`.
 - `Modal::close(ctx, id_salt)`, `is_blocking(ctx)`.
-- `Modal::decision(id_salt)`, `.decision_preset()`; for app tests
-  `Modal::close_button_id(id_salt)`, `Modal::close_button_rect(ctx, id_salt)`,
+- For app tests `Modal::close_button_id(id_salt)`, `Modal::close_button_rect(ctx, id_salt)`,
   `Modal::card_rect(ctx, id_salt)`.
 - Inside the closure: `m.button`, `m.footer`, `m.is_busy()`; in the footer —
   `s.button`, `s.dont_ask_again`.
@@ -154,14 +150,12 @@ pointer and AccessKit clicks, while preserving remembered logical focus.
   close-cross color.
 - Types: `ModalHeader` (`Card`, `Window`), `ModalOutcome`, `ModalAction`, `DismissReason`, `ModalIcon`,
   `ButtonKind`, `InitialFocus`, `ButtonHandle` (`.enabled`, `.primary`,
-  `.cancel`, `.plain`), `FooterButtonHandle` (alias of `ButtonHandle`),
+  `.cancel`, `.plain`),
   `ModalMediator`, `FooterSide`.
 
 ## Demos
 
-`cargo run -p egui-modal --example modal-demo`;
-`cargo run -p egui-modal --example modal-header-compare [card|window|scroll]` —
-the modal header next to an `egui-window` of the same theme.
+`cargo run -p egui-modal --example modal-demo`.
 
 ## Non-goals
 

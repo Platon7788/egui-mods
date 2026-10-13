@@ -644,8 +644,8 @@ fn invalid_custom_tokens_are_reported_and_do_not_change_text() {
 fn shortcuts_are_scoped_to_focused_document() {
     let mut a = CodeEditor::new("A");
     let mut b = CodeEditor::new("B");
-    a.config.max_height = 100.0;
-    b.config.max_height = 100.0;
+    a.config.height = 100.0;
+    b.config.height = 100.0;
     let rig = rig();
     let mut a_id = None;
     rig.frame(vec![], |ui| {
@@ -665,7 +665,7 @@ fn shortcuts_are_scoped_to_focused_document() {
 fn hostile_numeric_config_is_sanitized() {
     let mut editor = CodeEditor::new("x");
     editor.config.font_size = f32::NAN;
-    editor.config.max_height = f32::INFINITY;
+    editor.config.height = f32::INFINITY;
     let rig = rig();
     rig.frame(vec![], |ui| {
         let output = editor.show(ui, "editor");

@@ -194,7 +194,7 @@ fn empty_space_allowed_by_default_with_highlight() {
     h.start_drag(&rig, row(1), row(3));
     let empty = Pos2::new(150.0, 250.0);
     let (out, e) = h.at(&rig, empty);
-    assert!(e.drop_over && e.drop_hover.is_none());
+    assert!(e.drop_allowed() && e.drop_hover.is_none());
     assert_eq!(out.cursor_icon(), CursorIcon::Grabbing);
     let frames = stroked(&out, h.theme.drop_target);
     assert_eq!(frames.len(), 1, "{frames:?}");
@@ -214,7 +214,7 @@ fn empty_space_veto() {
     h.start_drag(&rig, row(1), row(3));
     let empty = Pos2::new(150.0, 250.0);
     let (out, e) = h.at(&rig, empty);
-    assert!(!e.drop_over && e.drop_payload.is_none());
+    assert!(!e.drop_allowed() && e.drop_payload.is_none());
     assert_eq!(out.cursor_icon(), CursorIcon::NoDrop);
     let denied = stroked(&out, h.theme.drop_denied);
     assert_eq!(denied.len(), 1);
@@ -395,16 +395,16 @@ fn header_is_a_denied_zone_and_hovering_reports_zone() {
     assert!(out.has_text("нельзя"), "{:?}", out.texts());
     assert_eq!(out.cursor_icon(), CursorIcon::NoDrop);
     assert_eq!(e.drop_hovering, Some(false));
-    assert!(!e.drop_over && e.drop_hover.is_none());
+    assert!(!e.drop_allowed() && e.drop_hover.is_none());
     let e = h.release(&rig, p);
     assert!(!e.dropped && e.dropped_on.is_none());
 
     // Над телом: можно — Some(true); свой узел — Some(false).
     h.start_drag(&rig, row(1), row(3));
     let (_, e) = h.at(&rig, row(3));
-    assert_eq!((e.drop_hovering, e.drop_over), (Some(true), true));
+    assert_eq!((e.drop_hovering, e.drop_allowed()), (Some(true), true));
     let (_, e) = h.at(&rig, row(1));
-    assert_eq!((e.drop_hovering, e.drop_over), (Some(false), false));
+    assert_eq!((e.drop_hovering, e.drop_allowed()), (Some(false), false));
     // Вне дерева — ничего.
     let (_, e) = h.at(&rig, Pos2::new(150.0, 310.0));
     assert_eq!(e.drop_hovering, None);

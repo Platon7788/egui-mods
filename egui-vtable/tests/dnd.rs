@@ -173,7 +173,7 @@ fn no_dnd(e: &TableEvents) -> bool {
         && e.drop_hover.is_none()
         && e.dropped_on.is_none()
         && e.drop_position.is_none()
-        && !e.drop_over
+        && !e.drop_allowed()
         && !e.dropped
         && e.drop_payload.is_none()
 }
@@ -314,12 +314,12 @@ fn drop_hover_and_dropped_on_within_one_table() {
     let e = h.moved(&rig, row_center(4));
     assert_eq!(e.drop_hover, Some((4, row_rect(4))));
     assert_eq!(e.drop_position, Some(DropPosition::Into));
-    assert!(e.drop_over);
+    assert!(e.drop_allowed());
 
     // Своя строка — не цель.
     let (out, e) = h.frame(&rig, vec![Event::PointerMoved(row_center(3))]);
     assert_eq!(e.drop_hover, None, "перетаскиваемая строка — не цель");
-    assert!(!e.drop_over);
+    assert!(!e.drop_allowed());
     assert_eq!(out.cursor_icon(), CursorIcon::NoDrop);
 
     let (out, e) = h.frame(&rig, vec![Event::PointerMoved(row_center(8))]);
@@ -332,8 +332,11 @@ fn drop_hover_and_dropped_on_within_one_table() {
     assert!(e.dropped);
     assert_eq!(e.drop_position, Some(DropPosition::Into));
     assert_eq!(
-        e.drop_payload.as_deref().and_then(RowDragPayload::rows),
-        Some(&[3][..])
+        e.drop_payload
+            .as_deref()
+            .and_then(RowDragPayload::rows_iter)
+            .map(Iterator::collect::<Vec<_>>),
+        Some(vec![3])
     );
     let e = h.step(&rig, vec![]);
     assert!(no_dnd(&e));
@@ -347,7 +350,7 @@ fn drop_into_empty_space_below_rows() {
     h.start_drag(&rig, row_center(0), row_center(1));
     let empty = Pos2::new(100.0, 150.0);
     let e = h.moved(&rig, empty);
-    assert!(e.drop_over, "пустое место под строками — тоже цель");
+    assert!(e.drop_allowed(), "пустое место под строками — тоже цель");
     assert!(e.drop_hover.is_none());
     let e = h.release(&rig, empty);
     assert!(e.dropped);
@@ -427,7 +430,7 @@ fn row_rejecting_drop_is_denied() {
     h.start_drag(&rig, row_center(1), row_center(2));
 
     let (out, e) = h.frame(&rig, vec![Event::PointerMoved(row_center(6))]);
-    assert!(e.drop_hover.is_none() && !e.drop_over);
+    assert!(e.drop_hover.is_none() && !e.drop_allowed());
     assert_eq!(out.cursor_icon(), CursorIcon::NoDrop);
     let denied: Vec<_> = out
         .rects()

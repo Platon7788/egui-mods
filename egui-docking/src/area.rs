@@ -814,8 +814,6 @@ fn show_group<T: TabItem, V: DockViewer<T> + ?Sized>(
         Pos2::new(rect.left(), strip.bottom().clamp(rect.top(), rect.bottom())),
         rect.max,
     );
-    let focused = env.focused == Some(gid);
-
     // Контекстное меню вкладки.
     if env.cfg.context_menu {
         context_menu(&gui, g, &resp, floating, body, env, sink);
@@ -845,13 +843,6 @@ fn show_group<T: TabItem, V: DockViewer<T> + ?Sized>(
         cui.set_clip_rect(body.intersect(gui.clip_rect()));
         let pctx = panel_ctx(pid, gid, floating, body, env);
         sink.viewer.ui(&mut cui, &mut p.value, &pctx);
-    }
-
-    // Полоса фокуса над лентой (опция: по умолчанию выключена).
-    if focused && env.theme.focus.a() > 0 && rect.is_positive() {
-        let y = rect.top() + 1.0;
-        gui.painter()
-            .hline(rect.x_range(), y, Stroke::new(2.0, env.theme.focus));
     }
 }
 

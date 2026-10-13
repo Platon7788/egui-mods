@@ -6,12 +6,12 @@
 //!
 //! Отдельный бинарь: глобальный аллокатор и `install` — один на процесс.
 
+mod common;
+
 use std::alloc::System;
 
 use egui::{Context, Id, RawInput, Rect, pos2, vec2};
-use egui_prof::{
-    EGUI_FRAME_POOL, ProfConfig, ProfState, ProfTheme, open_frame_tail_guards, prof_view,
-};
+use egui_prof::{EGUI_FRAME_POOL, ProfConfig, ProfState, ProfTheme, open_frame_tail_guards};
 use prof_alloc::{Config, ProfAlloc};
 use prof_core::analysis::synth::{SynthConfig, synth_capture};
 use prof_core::{Capture, Collector, LocationId, Profiler, install, profile_scope};
@@ -64,7 +64,7 @@ fn frames(
                 };
                 std::hint::black_box(vec![3u8; 777]);
             }
-            let _ = prof_view(ui, id, shown, &cfg, &theme, &mut st);
+            let _ = common::show_id(ui, id, shown, &cfg, &theme, &mut st);
         });
         let guards = open_frame_tail_guards();
         {

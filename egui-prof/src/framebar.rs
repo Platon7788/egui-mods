@@ -1,9 +1,8 @@
 //! Полоса кадров: гистограмма длительностей кадров выбранного набора
 //! (`Capture::main_frames` по умолчанию), клик выбирает кадр и подгоняет
 //! окно; колесо — масштаб полосы к курсору, перетаскивание — сдвиг с
-//! броском, Shift+перетаскивание — диапазон кадров
-//! ([`crate::FrameBarDrag`] меняет их местами), двойной клик — снова вся
-//! история.
+//! броском, Shift+перетаскивание — диапазон кадров, двойной клик — снова
+//! вся история.
 //!
 //! # Камера в домене номеров кадров
 //!
@@ -40,7 +39,7 @@ use egui::{
 use prof_core::{Capture, FrameSet, LocationId, TimeRange};
 
 use crate::camera::{AxisCamera, Bins, DragMode, axis_input};
-use crate::config::{FrameBarDrag, FrameBarScale, ProfConfig};
+use crate::config::{FrameBarScale, ProfConfig};
 use crate::events::{LiveView, ProfEvents};
 use crate::fmt::write_duration;
 use crate::state::{ProfState, take_mesh};
@@ -372,7 +371,7 @@ pub(crate) fn show(
     place(rect, fs, cfg, st);
 
     // ── Ручки окна таймлайна: край рамки тянет начало или конец окна ────
-    let edges = st.frames.win_edges.filter(|_| cfg.frame_bar_handles);
+    let edges = st.frames.win_edges;
     // Ручки — ушки у верха полосы: ниже перетаскивание сдвигает полосу.
     let tab = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + HANDLE_H));
     let near_edge = |p: egui::Pos2| -> Option<bool> {
@@ -436,11 +435,8 @@ pub(crate) fn show(
     let p = st.cam_params;
     if resp.drag_started() {
         let shift = ui.input(|i| i.modifiers.shift);
-        st.frames.drag_pans = !edge_drag
-            && match cfg.frame_bar_drag {
-                FrameBarDrag::Pan => !shift,
-                FrameBarDrag::Select => shift,
-            };
+        // Перетаскивание сдвигает полосу; Shift — диапазон кадров.
+        st.frames.drag_pans = !edge_drag && !shift;
     }
     let mode = if st.frames.drag_pans {
         DragMode::Pan
@@ -645,7 +641,7 @@ pub(crate) fn show(
     fb.win_edges = x_of_time(fs, view, rect, ws)
         .zip(x_of_time(fs, view, rect, ws + wl))
         .filter(|&(a, b)| b >= rect.left() && a <= rect.right());
-    if let Some((a, b)) = fb.win_edges.filter(|_| cfg.frame_bar_handles) {
+    if let Some((a, b)) = fb.win_edges {
         for x in [a, b] {
             if rect.x_range().contains(x) {
                 painter.rect_filled(

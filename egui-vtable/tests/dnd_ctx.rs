@@ -180,7 +180,7 @@ fn empty_space_is_allowed_by_default_and_highlighted() {
     assert_eq!(h.start_drag(&rig, row_center(0), row_center(1)), Some(0));
     let empty = Pos2::new(100.0, 150.0);
     let (out, e) = h.at(&rig, empty);
-    assert!(e.drop_over && e.drop_hover.is_none() && e.drop_position.is_none());
+    assert!(e.drop_allowed() && e.drop_hover.is_none() && e.drop_position.is_none());
     assert_eq!(out.cursor_icon(), CursorIcon::Grabbing);
     // Рамка от низа последней строки (y = 80) до низа тела.
     let frames = stroked(&out, h.theme.drop_target);
@@ -193,7 +193,7 @@ fn empty_space_is_allowed_by_default_and_highlighted() {
     // Без `drop_highlight` — события есть, рамки нет.
     h.cfg.drop_highlight = false;
     let (out, e) = h.at(&rig, empty);
-    assert!(e.drop_over);
+    assert!(e.drop_allowed());
     assert!(stroked(&out, h.theme.drop_target).is_empty());
     h.cfg.drop_highlight = true;
 
@@ -212,7 +212,7 @@ fn empty_space_veto_denies_drop() {
     h.start_drag(&rig, row_center(0), row_center(1));
     let empty = Pos2::new(100.0, 150.0);
     let (out, e) = h.at(&rig, empty);
-    assert!(!e.drop_over && e.drop_payload.is_none(), "{e:?}");
+    assert!(!e.drop_allowed() && e.drop_payload.is_none(), "{e:?}");
     assert_eq!(out.cursor_icon(), CursorIcon::NoDrop);
     let denied = stroked(&out, h.theme.drop_denied);
     assert_eq!(denied.len(), 1, "отметка «нельзя» на пустой зоне");
@@ -236,7 +236,7 @@ fn empty_space_veto_denies_drop() {
     );
     let _ = h.step(&rig, ev::press(Pos2::new(350.0, 250.0), Modifiers::NONE));
     let (out, e) = h.at(&rig, empty);
-    assert!(e.drop_over);
+    assert!(e.drop_allowed());
     assert_eq!(out.cursor_icon(), CursorIcon::Grabbing);
     let e = h.release(&rig, empty);
     assert!(e.dropped && e.dropped_on.is_none());
@@ -256,7 +256,7 @@ fn empty_table_is_one_empty_zone() {
     );
     let _ = h.step(&rig, ev::press(Pos2::new(350.0, 250.0), Modifiers::NONE));
     let (out, e) = h.at(&rig, Pos2::new(100.0, 60.0));
-    assert!(e.drop_over);
+    assert!(e.drop_allowed());
     let frames = stroked(&out, h.theme.drop_target);
     assert_eq!(frames.len(), 1);
     assert!(
@@ -424,7 +424,7 @@ fn header_is_a_denied_zone_with_label_cursor_and_hovering() {
     assert!(out.has_text("нельзя"), "{:?}", out.texts());
     assert_eq!(out.cursor_icon(), CursorIcon::NoDrop);
     assert_eq!(e.drop_hovering, Some(false));
-    assert!(!e.drop_over && e.drop_hover.is_none() && !e.dropped);
+    assert!(!e.drop_allowed() && e.drop_hover.is_none() && !e.dropped);
     assert!(
         out.rects()
             .iter()
@@ -449,11 +449,11 @@ fn drop_hovering_and_body_rect_describe_the_pointer_zone() {
     h.start_drag(&rig, row_center(0), row_center(1));
     let (_, e) = h.at(&rig, row_center(2));
     assert_eq!(e.drop_hovering, Some(true));
-    assert!(e.drop_over);
+    assert!(e.drop_allowed());
     // Своя строка — над телом, но сброс запрещён.
     let (_, e) = h.at(&rig, row_center(0));
     assert_eq!(e.drop_hovering, Some(false));
-    assert!(!e.drop_over);
+    assert!(!e.drop_allowed());
     // Вне таблицы (ниже её прямоугольника) — ничего.
     let (_, e) = h.at(&rig, Pos2::new(100.0, 250.0));
     assert_eq!(e.drop_hovering, None);

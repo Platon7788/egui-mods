@@ -47,22 +47,6 @@ impl RegionKind {
     pub fn label_in(self, t: &crate::config::HexLabels) -> &str {
         t.region_kind(self)
     }
-
-    /// Подпись вида для подсказки — всегда русская; свой язык: [`Self::label_in`].
-    #[must_use]
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Section => "секция",
-            Self::Function => "функция",
-            Self::String => "строка",
-            Self::Struct => "структура",
-            Self::Field => "поле",
-            Self::Import => "импорт",
-            Self::Export => "экспорт",
-            Self::Data => "данные",
-            Self::Custom(_) => "регион",
-        }
-    }
 }
 
 /// Один регион — диапазон **адресов** `[start, end)`.

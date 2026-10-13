@@ -91,10 +91,9 @@ It preserves a valid anchor, otherwise uses the first selected index. Like
 actual change of selected indices.
 
 After the data store drops rows, keep indices glued to their data:
-`retain_below_shift()` after a `RingBuffer` eviction, `apply_eviction(&report)`
-after a `RetentionBuffer` batch drop. `retain_prefix_shift(count)` applies a
-FIFO eviction of `count` leading rows in one batch over the compressed
-intervals, including large Ctrl+A selections.
+`retain_below(total)` after the tail shrinks, `retain_prefix_shift(count)` after a
+FIFO eviction of `count` leading rows (one batch over the compressed
+intervals, including large Ctrl+A selections).
 
 ### `Selection` enum
 
@@ -110,25 +109,14 @@ by logical index (0 = oldest), `remove`, stable `sort_by` (temporary buffer)
 and allocation-free `sort_unstable_by`. Built on a pre-sized `VecDeque`, no
 `unsafe`; a panicking `Drop` of an element never causes a double drop.
 
-### `RetentionBuffer<T, P>` / `EvictionPolicy` / `EvictionReport`
-
-Contiguous store with a hard ceiling (default 1 000 000) and batch eviction
-(default 10 000 per overflow) chosen by a policy: `FifoOldest`,
-`BucketedFifo` (per-group quotas), `Custom` (closure). `push` / `clear` /
-`set_capacity` return an `EvictionReport` with `remap_index(old) → Option<new>` for UI
-state. Out-of-range / duplicate indices from a policy are sanitized.
-`clear()` / `set_capacity()` reports store a range — O(1) memory.
-Constructors: `new()` / `with_capacity(n)` (FIFO, `DEFAULT_CAPACITY` /
-`DEFAULT_BATCH`), `builder(capacity, batch_size, policy)` for any policy;
-`set_batch_size` clamps the batch to `[1, capacity]`.
-
 ### `NavigationHistory<A>` / `Anchor`
 
 Back/forward navigation stack (Alt+← / Alt+→), generic over the anchor type
-`A` (`push` needs `A: PartialEq` to drop consecutive duplicates). The default
-`A = Anchor` is keyed by **address**, not row index, plus the row offset inside
-the viewport — so plain `NavigationHistory` is the address-based history used by
-`egui-hex` / `egui-listing`; `egui-prof` stores time windows. Both stacks are
+`A` (`push` needs `A: PartialEq` to drop consecutive duplicates; there is no
+default parameter). `Anchor` is keyed by **address**, not row index, plus the
+row offset inside the viewport — `NavigationHistory<Anchor>` is the
+address-based history used by `egui-hex` / `egui-listing`; `egui-prof` stores
+time windows. Both stacks are
 capped; `peek_back` / `peek_forward` look without moving.
 Every `push` starts a new branch and clears redo, including a duplicate
 back-stack entry that is otherwise deduplicated.
@@ -145,15 +133,11 @@ O(N) construction after a key change, O(1) sharing on subsequent requests.
 Slot and value changes keep the index; read current entries through `get`.
 Previously returned snapshots remain unchanged after store mutation.
 
-### `tsv::write_tsv`
-
-`\t`-separated, `\n`-terminated text ready for the clipboard. `\t`, `\n`,
-`\r` inside cells are collapsed to spaces so Excel/Numbers keep column
-alignment. `write_cell(out, cell)` writes one cell with the same replacement.
-
 ### `tsv` — bounded atomic copy
 
-For large table/tree selections:
+Tab-separated, newline-terminated text ready for the clipboard; tabs, newlines
+and carriage returns inside cells are collapsed to spaces so Excel/Numbers keep
+column alignment. For large table/tree selections:
 
 - `CopyLimits { max_rows, max_bytes, max_cells, max_scan_rows }` — budget
   (defaults 100 000 rows, 8 MiB, 1 000 000 cells, 1 000 000 scanned rows; `0`

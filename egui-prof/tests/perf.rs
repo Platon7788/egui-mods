@@ -771,7 +771,6 @@ fn selection_views_on_a_million_zones_in_background() {
         rows.len()
     );
     let cfg = ProfConfig {
-        timeline_fraction: 0.5,
         ..ProfConfig::default()
     };
     let rig = Rig::new([1920.0, 1080.0]);

@@ -131,7 +131,7 @@ fn assert_pressed_window_receives_escape(order: [usize; 2]) {
         rig.ctx().layer_id_at(press),
         Some(LayerId::new(
             Order::Middle,
-            Id::new(("egui-window", "press-escape-a"))
+            Id::new(("egui-window", "press-escape-a")).with(("viewport", egui::ViewportId::ROOT))
         )),
         "the exposed body belongs to A, no foreign overlay"
     );
@@ -316,7 +316,11 @@ fn own_close_does_not_transfer_the_same_escape_to_another_window() {
         }
         let close = rig
             .ctx()
-            .read_response(Id::new(("egui-window", "press-escape-a")).with("close"))
+            .read_response(
+                Id::new(("egui-window", "press-escape-a"))
+                    .with(("viewport", egui::ViewportId::ROOT))
+                    .with("close"),
+            )
             .unwrap()
             .rect
             .center();
@@ -366,7 +370,9 @@ fn escape_closes_the_actual_overflow_menu_before_its_window() {
     for _ in 0..3 {
         draw(vec![]);
     }
-    let trigger = Id::new(("egui-window", "overflow-escape-guard")).with("overflow");
+    let trigger = Id::new(("egui-window", "overflow-escape-guard"))
+        .with(("viewport", egui::ViewportId::ROOT))
+        .with("overflow");
     rig.ctx().memory_mut(|memory| memory.request_focus(trigger));
     draw(vec![]);
     draw(ev::key(Key::Enter, Modifiers::NONE));

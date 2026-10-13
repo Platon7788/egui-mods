@@ -29,11 +29,11 @@ fn on_accent_is_readable_on_accent_fill() {
 }
 
 #[test]
-fn on_status_is_readable_on_every_status_fill() {
+fn on_accent_is_readable_on_every_status_fill() {
     for pack in packs() {
         let p = &pack.palette;
         for s in [Status::Ok, Status::Warn, Status::Danger] {
-            let r = contrast_ratio(p.on_status(), p.status_fill(s));
+            let r = contrast_ratio(p.on_accent(), p.status_fill(s));
             assert!(r >= 4.5, "{}: {s:?} {r:.2}", pack.id);
         }
     }

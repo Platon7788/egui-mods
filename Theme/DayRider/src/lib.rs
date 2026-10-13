@@ -13,11 +13,6 @@
 
 use egui_theme::{Rgba8, SemanticTokens, ThemePack, ThemePalette};
 
-pub use egui_theme::{apply as apply_palette, visuals};
-
-/// Имя для списков тем.
-pub const NAME: &str = "Day Rider";
-
 /// PNG гекс-сети на весь лист (`assets/canvas.png`, 1920×1200).
 ///
 /// Загружайте с `TextureOptions::LINEAR_REPEAT` и берите UV как
@@ -79,15 +74,10 @@ pub const SEMANTIC: SemanticTokens = SemanticTokens {
 /// Дескриптор пака для списков и настроек (`id = "day-rider"`).
 pub static PACK: ThemePack = ThemePack {
     id: "day-rider",
-    name: NAME,
+    name: "Day Rider",
     palette: PALETTE,
     canvas_png: CANVAS,
 };
-
-/// Применить Day Rider к контексту egui.
-pub fn apply(ctx: &egui::Context) {
-    egui_theme::apply(ctx, &PALETTE);
-}
 
 #[cfg(test)]
 mod tests {

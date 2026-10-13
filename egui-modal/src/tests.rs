@@ -64,7 +64,6 @@ struct Seen {
     action: Option<ModalAction>,
     primary: bool,
     cancel: bool,
-    both: bool,
 }
 
 impl Seen {
@@ -72,9 +71,8 @@ impl Seen {
         if o.action.is_some() {
             self.action = o.action;
         }
-        self.primary |= o.clicked_primary;
-        self.cancel |= o.clicked_cancel;
-        self.both |= o.clicked_primary && o.clicked_cancel;
+        self.primary |= o.action == Some(ModalAction::Primary);
+        self.cancel |= o.action.is_some_and(ModalAction::is_cancel);
     }
 }
 
@@ -251,7 +249,6 @@ fn tall_content_scrolls_and_footer_stays_visible() {
         }
         let mut r = Rect::NOTHING;
         m.footer(
-            ui,
             |_, _| {},
             |ui, s| {
                 r = s.button(ui, "Ок", ButtonKind::Primary).primary().rect;
@@ -323,7 +320,6 @@ fn short_screen_footer_converges_without_discard_loop() {
                                 }
                                 let mut r = Rect::NOTHING;
                                 m.footer(
-                                    ui,
                                     |_, _| {},
                                     |ui, s| {
                                         r = s.button(ui, "Ок", ButtonKind::Primary).primary().rect;
@@ -370,7 +366,6 @@ fn short_body_footer_one_pass_per_frame() {
                     n += 1;
                     ui.label("текст");
                     m.footer(
-                        ui,
                         |_, _| {},
                         |ui, s| {
                             let _ = s.button(ui, "Ок", ButtonKind::Primary).primary();
@@ -403,7 +398,6 @@ fn single_pass_footer_shift_requests_repaint() {
                         ui.label(format!("строка {i}"));
                     }
                     m.footer(
-                        ui,
                         |_, _| {},
                         |ui, s| {
                             let _ = s.button(ui, "Ок", ButtonKind::Primary).primary();
@@ -710,7 +704,7 @@ fn click_cancel_and_enter_in_one_frame_is_cancel() {
         seen.note(&o);
     });
     assert_eq!(seen.action, Some(ModalAction::Cancel), "отмена побеждает");
-    assert!(!seen.both, "флаги не бывают true одновременно");
+    assert!(!seen.primary, "primary в том же кадре не сообщается");
 }
 
 #[test]
@@ -1005,8 +999,10 @@ fn click(ctx: &Context, open: &mut bool, pos: Pos2, cfg: Cfg) -> Seen {
 fn backdrop_click_dismisses() {
     let ctx = Context::default();
     let mut open = true;
-    warm_click(&ctx, &mut open, |m| m);
-    let s = click(&ctx, &mut open, Pos2::new(10.0, 10.0), |m| m);
+    warm_click(&ctx, &mut open, |m| m.close_on_backdrop(true));
+    let s = click(&ctx, &mut open, Pos2::new(10.0, 10.0), |m| {
+        m.close_on_backdrop(true)
+    });
     assert_eq!(
         s.action,
         Some(ModalAction::Dismissed(DismissReason::Backdrop))
@@ -1015,10 +1011,10 @@ fn backdrop_click_dismisses() {
 }
 
 #[test]
-fn backdrop_click_ignored_when_disabled() {
+fn backdrop_click_ignored_by_default() {
     let ctx = Context::default();
     let mut open = true;
-    let cfg: Cfg = |m| m.close_on_backdrop(false);
+    let cfg: Cfg = |m| m;
     warm_click(&ctx, &mut open, cfg);
     let s = click(&ctx, &mut open, Pos2::new(10.0, 10.0), cfg);
     assert!(s.action.is_none() && open);
@@ -1071,10 +1067,9 @@ fn dont_ask_again_toggles() {
         frame(&ctx, ev, |ui| {
             let r = Modal::new("dna")
                 .open(&mut open)
-                .show(ui.ctx(), |ui, m| {
+                .show(ui.ctx(), |_ui, m| {
                     let mut r = Rect::NOTHING;
                     m.footer(
-                        ui,
                         |ui, s| r = s.dont_ask_again(ui, flag, "Больше не спрашивать").rect,
                         |ui, s| {
                             let _ = s.button(ui, "Ок", ButtonKind::Primary).primary();
@@ -1809,20 +1804,31 @@ fn close_button_rect_none_without_cross() {
 }
 
 #[test]
-fn decision_preset_ignores_backdrop_and_has_cross() {
+fn backdrop_is_opt_in_and_cross_is_explicit() {
     let ctx = Context::default();
     let mut open = true;
-    let cfg: Cfg = |m| m.decision_preset();
+    // Умолчание: ни клика по фону, ни крестика.
+    let m = Modal::new("d");
+    assert!(!m.close_on_backdrop && !m.close_button);
+    let cfg: Cfg = |m| m.close_button(true);
     warm_click(&ctx, &mut open, cfg);
     assert!(Modal::close_button_rect(&ctx, "click").is_some());
     let s = click(&ctx, &mut open, Pos2::new(10.0, 10.0), cfg);
     assert!(s.action.is_none() && open);
-    // Конструктор `decision` эквивалентен пресету.
-    let m = Modal::decision("d");
-    assert!(!m.close_on_backdrop && m.close_button);
-    // Умолчание не менялось.
-    let m = Modal::new("d");
-    assert!(m.close_on_backdrop && !m.close_button);
+}
+
+#[test]
+fn modal_action_is_cancel() {
+    assert!(!ModalAction::Primary.is_cancel());
+    assert!(ModalAction::Cancel.is_cancel());
+    for r in [
+        DismissReason::Escape,
+        DismissReason::Backdrop,
+        DismissReason::CloseButton,
+        DismissReason::Programmatic,
+    ] {
+        assert!(ModalAction::Dismissed(r).is_cancel(), "{r:?}");
+    }
 }
 
 #[test]

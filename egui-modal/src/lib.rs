@@ -21,7 +21,6 @@
 //!     .show(&ctx, |ui, m| {
 //!         ui.label("Это действие нельзя отменить.");
 //!         m.footer(
-//!             ui,
 //!             |ui, s| {
 //!                 let _ = s.button(ui, "Отмена", ButtonKind::Default).cancel();
 //!             },
@@ -39,10 +38,11 @@
 //!
 //! ## Диалоги с решением
 //!
-//! `close_on_backdrop` по умолчанию `true`: клик мимо карточки закрывает её
-//! как «Отмена». **Для диалогов с решением выключайте** — иначе промах мышью
-//! теряет выбор пользователя. Для этого есть пресет [`Modal::decision`]
-//! (`close_on_backdrop(false).close_button(true)`).
+//! `close_on_backdrop` по умолчанию `false`: промах мышью не должен терять
+//! решение пользователя. Для диалога с решением добавьте
+//! `.close_button(true)` (явный крестик); `.close_on_backdrop(true)`
+//! включайте для лёгких информационных модалок (палитра команд, отчёт) —
+//! клик мимо карточки закроет её как `Dismissed(Backdrop)`.
 //!
 //! ## Клавиши и порядок отрисовки
 //!
@@ -116,6 +116,15 @@ pub enum ModalAction {
     Dismissed(DismissReason),
 }
 
+impl ModalAction {
+    /// Отмена в любом виде: [`Self::Cancel`] или [`Self::Dismissed`]
+    /// (Esc, фон, крестик, [`Modal::close`]).
+    #[must_use]
+    pub fn is_cancel(self) -> bool {
+        matches!(self, Self::Cancel | Self::Dismissed(_))
+    }
+}
+
 /// Как модалку закрыли без кнопки.
 #[non_exhaustive]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -147,7 +156,6 @@ pub struct Modal<'a> {
     title: Option<String>,
     icon: Option<ModalIcon>,
     title_icon: Option<(String, FontId)>,
-    header: Option<ModalHeader>,
     open: Option<&'a mut bool>,
     width: f32,
     max_width: f32,
@@ -177,12 +185,11 @@ impl<'a> Modal<'a> {
             title: None,
             icon: None,
             title_icon: None,
-            header: None,
             open: None,
             width: 380.0,
             max_width: 560.0,
             max_height: None,
-            close_on_backdrop: true,
+            close_on_backdrop: false,
             close_on_escape: true,
             enter_when_typing: false,
             esc_when_typing: false,
@@ -193,22 +200,6 @@ impl<'a> Modal<'a> {
             initial_focus: InitialFocus::Auto,
             theme: None,
         }
-    }
-
-    /// Модалка для диалога с решением: [`Self::new`] с пресетом
-    /// [`Self::decision_preset`] (клик мимо карточки не закрывает, есть
-    /// крестик).
-    #[must_use]
-    pub fn decision(id_salt: impl std::hash::Hash + std::fmt::Debug) -> Self {
-        Self::new(id_salt).decision_preset()
-    }
-
-    /// Пресет диалога с решением: `close_on_backdrop(false)` и
-    /// `close_button(true)`. Остальные настройки (Esc, ширина, тема) не
-    /// меняются; их можно переопределить следующими вызовами билдера.
-    #[must_use]
-    pub fn decision_preset(self) -> Self {
-        self.close_on_backdrop(false).close_button(true)
     }
 
     /// Id крестика закрытия модалки с этим `id_salt` — для
@@ -312,13 +303,10 @@ impl<'a> Modal<'a> {
         self
     }
 
-    /// Закрывать модалку по клику вне карточки. По умолчанию — да (ради
-    /// совместимости).
-    ///
-    /// **Для диалогов с решением выключайте** (подтверждение, «Сохранить
-    /// изменения?», вопрос с выбором): клик мимо карточки читается как
-    /// «Отмена» (`Dismissed(Backdrop)`), и случайный промах мышью теряет
-    /// решение пользователя. Готовый набор — [`Self::decision`].
+    /// Закрывать модалку по клику вне карточки (`Dismissed(Backdrop)`).
+    /// По умолчанию — нет: промах мышью не должен терять решение
+    /// пользователя. Включайте для лёгких модалок без решения (палитра
+    /// команд, отчёт).
     #[must_use]
     pub fn close_on_backdrop(mut self, on: bool) -> Self {
         self.close_on_backdrop = on;
@@ -421,19 +409,6 @@ impl<'a> Modal<'a> {
         self
     }
 
-    /// Компактный заголовок «как у `egui-window`» ([`ModalHeader::Window`])
-    /// вместо карточного; `false` — карточный ([`ModalHeader::Card`]).
-    /// Без вызова вид задаёт [`ModalTheme::header`] (по умолчанию карточный).
-    #[must_use]
-    pub fn window_header(mut self, on: bool) -> Self {
-        self.header = Some(if on {
-            ModalHeader::Window
-        } else {
-            ModalHeader::Card
-        });
-        self
-    }
-
     /// Тема модалки. По умолчанию — [`ModalTheme::from_visuals`] активного
     /// стиля.
     #[must_use]
@@ -472,7 +447,7 @@ impl<'a> Modal<'a> {
                 *slot = false;
             }
             outcome.was_open = true;
-            outcome.set_action(ModalAction::Dismissed(DismissReason::Programmatic));
+            outcome.action = Some(ModalAction::Dismissed(DismissReason::Programmatic));
         }
 
         let fade_time = non_negative_or(
@@ -620,11 +595,11 @@ impl<'a> Modal<'a> {
 
         // Одно действие на кадр; отмена побеждает.
         if actions.clicked_cancel {
-            outcome.set_action(ModalAction::Cancel);
+            outcome.action = Some(ModalAction::Cancel);
         } else if let Some(r) = dismiss {
-            outcome.set_action(ModalAction::Dismissed(r));
+            outcome.action = Some(ModalAction::Dismissed(r));
         } else if actions.clicked_primary {
-            outcome.set_action(ModalAction::Primary);
+            outcome.action = Some(ModalAction::Primary);
         }
         outcome.still_open = outcome.action.is_none();
         if let Some(slot) = open_ref
@@ -693,7 +668,7 @@ impl<'a> Modal<'a> {
                             node.set_label(t);
                         }
                     });
-                    let window_header = self.header.unwrap_or(theme.header) == ModalHeader::Window;
+                    let window_header = theme.header == ModalHeader::Window;
                     let card_radius = if window_header {
                         CornerRadius::same(
                             theme.window_corner_radius.min(chrome::MAX_CORNER_RADIUS),
@@ -982,12 +957,10 @@ impl ModalMediator {
     /// краю карточки, правый — к правому.
     ///
     /// Футер **не прокручивается**: где бы в содержимом ни был вызов, он
-    /// рисуется в отдельной зоне под телом карточки. Аргумент `ui` оставлен
-    /// для совместимости и не используется. Внутри замыканий — кнопки
-    /// [`FooterSide::button`] и [`FooterSide::dont_ask_again`].
+    /// рисуется в отдельной зоне под телом карточки. Внутри замыканий —
+    /// кнопки [`FooterSide::button`] и [`FooterSide::dont_ask_again`].
     pub fn footer(
         &mut self,
-        ui: &mut Ui,
         left: impl FnOnce(&mut Ui, &mut FooterSide<'_>),
         right: impl FnOnce(&mut Ui, &mut FooterSide<'_>),
     ) {
@@ -998,9 +971,9 @@ impl ModalMediator {
             footer_ui,
             footer_used,
         } = self;
-        let target: &mut Ui = match footer_ui.as_mut() {
-            Some(f) => f,
-            None => ui,
+        // Зона футера существует всё время вызова `content` (см. `show`).
+        let Some(target) = footer_ui.as_mut() else {
+            return;
         };
         *footer_used = true;
         target.add_space(FOOTER_GAP);
@@ -1063,9 +1036,6 @@ impl<'m> FooterSide<'m> {
         ui.add_enabled(!self.busy, egui::Checkbox::new(value, label))
     }
 }
-
-/// Handle кнопки футера — тот же тип, что [`ButtonHandle`].
-pub type FooterButtonHandle<'s> = ButtonHandle<'s>;
 
 /// Кнопка модалки до отрисовки. Пометьте её `.primary()` (Enter),
 /// `.cancel()` или `.plain()`; [`Self::enabled`] — до этого.
@@ -1136,7 +1106,7 @@ impl<'b> ButtonHandle<'b> {
     }
 
     /// Отмена: клик или Enter/Space в фокусе. Esc, крестик и фон дают
-    /// `Dismissed`, но тоже выставляют `clicked_cancel`.
+    /// `Dismissed` (тоже [`ModalAction::is_cancel`]).
     pub fn cancel(mut self) -> Response {
         self.finish(Role::Cancel)
     }
@@ -1218,14 +1188,8 @@ pub struct ModalOutcome<R> {
     /// Модалка остаётся открытой после этого кадра.
     pub still_open: bool,
     /// Итог кадра: одно действие; при одновременных «отмене» и «primary»
-    /// побеждает отмена.
+    /// побеждает отмена. Отмена любого вида — [`ModalAction::is_cancel`].
     pub action: Option<ModalAction>,
-    /// `action == Some(Primary)`. Никогда не `true` вместе с
-    /// `clicked_cancel`.
-    pub clicked_primary: bool,
-    /// Отмена в любом виде: `.cancel()`, Esc, фон, крестик,
-    /// [`Modal::close`].
-    pub clicked_cancel: bool,
     /// Что вернуло `content` (`None`, если модалка не рисовалась).
     pub value: Option<R>,
 }
@@ -1236,16 +1200,8 @@ impl<R> ModalOutcome<R> {
             was_open: false,
             still_open: false,
             action: None,
-            clicked_primary: false,
-            clicked_cancel: false,
             value: None,
         }
-    }
-
-    fn set_action(&mut self, a: ModalAction) {
-        self.action = Some(a);
-        self.clicked_primary = a == ModalAction::Primary;
-        self.clicked_cancel = !self.clicked_primary;
     }
 }
 
@@ -1413,7 +1369,7 @@ fn paint_button(
         p.rect_stroke(
             r,
             theme.button_corner_radius,
-            Stroke::new(1.0, theme.focus_ring.color),
+            Stroke::new(1.0, theme.focus_ring),
             StrokeKind::Inside,
         );
     }
@@ -1554,7 +1510,7 @@ fn window_header_bar(ui: &mut Ui, theme: &ModalTheme, parts: &HeaderParts<'_>) -
             .interact(cross_rect, id, sense)
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         if resp.has_focus() {
-            chrome::focus_ring(ui.painter(), cross_rect, theme.focus_ring.color);
+            chrome::focus_ring(ui.painter(), cross_rect, theme.focus_ring);
         }
         let color = if enabled {
             theme.close
@@ -1642,7 +1598,7 @@ fn close_cross(ui: &mut Ui, theme: &ModalTheme, id: Id, enabled: bool) -> Respon
         theme.close
     };
     if resp.has_focus() {
-        chrome::focus_ring(ui.painter(), rect, theme.focus_ring.color);
+        chrome::focus_ring(ui.painter(), rect, theme.focus_ring);
     }
     let c = rect.center();
     let h = CLOSE_GLYPH * 0.5;

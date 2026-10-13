@@ -1,4 +1,4 @@
-// Подключить cfg(test) child-module в pacing.rs после разрешения root.
+//! Регрессии темпа: непредставимый фоновый пол не паникует и не будит раньше.
 use super::*;
 
 fn huge_background() -> (Pacer, Instant) {

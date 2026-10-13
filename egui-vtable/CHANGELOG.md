@@ -2,6 +2,49 @@
 
 ## Не выпущено
 
+### Удаление legacy (2026-10-13)
+
+Убраны устаревшие и дублирующие API; поведение живых путей не менялось.
+
+- **Ломающее:** `TableState::scroll_row_debug` / `set_scroll_row_debug`
+  удалены. Миграция: `scroll_row` / `set_scroll_row`.
+- **Ломающее:** `TableState::apply_eviction` и `shift_indices_for_eviction`
+  удалены вместе с `RetentionBuffer`-путём. Миграция: `StreamSource` с
+  `virtual_table` — виджет сам сдвигает выделение, курсор, редактор и
+  прокрутку (якорь прокрутки под фильтром/сортировкой покрыт тестами
+  `stream_widget`).
+- **Ломающее:** `impl TableSource for RingBuffer` удалён. Миграция:
+  `StreamSource` для FIFO-потока, `Vec` / срез для остального.
+- **Ломающее:** `virtual_table_source[_with]`, `TableState::filtered_len_source[_with]`
+  и `export_order_source_with` удалены; `virtual_table[_with]`,
+  `filtered_len[_with]` и `export_order[_with]` теперь обобщены по
+  `TableSource` (срезы и `Vec` работают как раньше). Миграция: переименовать
+  вызов; для `export_order_source_with(&s, &(), ..)` — `export_order(&s, ..)`.
+- **Ломающее:** `TableEvents::drop_over` заменено методом
+  `TableEvents::drop_allowed()` (`drop_hovering == Some(true)`).
+- **Ломающее:** `RowDragPayload::rows()` и `RowRanges::as_slice()` удалены
+  (плоский вектор больше не кэшируется). Миграция: `rows_iter()` /
+  `RowRanges::iter()`, при необходимости `.collect::<Vec<_>>()`.
+- **Ломающее:** `RowDragPayload::rows_iter()` возвращает `Option<RowIndices<'_>>`
+  вместо `Option<Box<dyn Iterator>>`, `RowRanges::iter()` — `RowIndices<'_>`:
+  без аллокаций, `ExactSizeIterator` (`len()`), `Clone`. Обычные
+  `for`/`collect`/`map` вызовы не меняются.
+- Исправлено: удерживаемый (ещё не забранный `take_edit_draft`) черновик
+  правки при FIFO-выселении `StreamSource` теперь едет вместе со своей
+  строкой (`CellEditInterrupted::row`); у выселенной строки индекс прежний,
+  identity — `key`. Раньше это делал только удалённый ручной путь.
+- **Ломающее:** `ColumnState::hidden_mut` удалён. Миграция: `is_hidden` /
+  `set_hidden`.
+- `Selection` теперь реэкспорт `egui_mods_core::Selection` (те же варианты,
+  дополнительно `Hash`); путь `egui_vtable::Selection` прежний.
+- Внутреннее: защита внешнего порядка — enum `ExternalOrderGuard` вместо
+  `Option<Option<..>>`; публичное API `set_accepted_external_sort` /
+  `clear_accepted_external_sort` не менялось.
+- Тесты: покрытие якоря прокрутки при FIFO-выселении перенесено на
+  `StreamSource` (`fifo_eviction_in_identity_view_keeps_top_row`,
+  `fifo_eviction_under_sort_keeps_top_source_row`,
+  `fifo_eviction_moves_a_held_draft_with_its_surviving_row`).
+
 ### Заявка VectRE ADOPT-1 №7: данные и представление в отметке экспорта (2026-10-13)
 
 - `ExportView::data_stale(&state, &rows, rows_version) -> bool` (без `cols`,

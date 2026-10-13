@@ -11,7 +11,7 @@ use crate::keymap::{KeyMap, SLOT_KEYS};
 use crate::source::ListingSource;
 use crate::state::{CharSelection, ContextTarget, ListingState, XrefPopup};
 use crate::theme::ListingTheme;
-use crate::types::{EditableRole, LinkTarget, Xref, XrefKind};
+use crate::types::{EditableRole, LinkTarget};
 use crate::widget::{Geometry, line_address};
 use crate::xref_status::XrefAvailability;
 use egui::epaint::text::cursor::CCursor;
@@ -148,15 +148,15 @@ pub(crate) fn follow(
 }
 
 /// Открыть панель xref-ов для адреса (повторный вызов на том же адресе —
-/// закрыть). Секция «from» берётся из источника, а если он её не даёт —
-/// из токенов строки со ссылками.
+/// закрыть). Секции берутся из источника (`xrefs_to`/`xrefs_from`) либо
+/// запрашиваются управляемо при `Pending`.
 pub(crate) fn open_xrefs(
     addr: u64,
     source: &dyn ListingSource,
     state: &mut ListingState,
     events: &mut ListingEvents,
 ) {
-    let toggle_close = state.xref_popup.as_ref().is_some_and(|p| p.addr == addr);
+    let toggle_close = state.xrefs_popup().is_some_and(|p| p.addr == addr);
     state.close_xrefs();
     if toggle_close {
         return;
@@ -193,7 +193,7 @@ pub(crate) fn refresh_xrefs(
     state: &mut ListingState,
     events: &mut ListingEvents,
 ) {
-    if let Some(addr) = state.xref_popup.as_ref().map(|p| p.addr) {
+    if let Some(addr) = state.xrefs_popup().map(|p| p.addr) {
         fetch_xrefs(addr, source, state, events, false);
     }
 }
@@ -215,8 +215,7 @@ fn fetch_xrefs(
         source.xrefs_from(addr, &mut from);
     }
     let mut title = state
-        .xref_popup
-        .as_ref()
+        .xrefs_popup()
         .map_or_else(String::new, |p| p.title.clone());
     // `probed`: строка адреса только что построена в probe-скретч (её нет в кэше).
     let view = source.find_by_address(addr).and_then(|line| {
@@ -230,32 +229,6 @@ fn fetch_xrefs(
         title = l
             .label_token()
             .map_or_else(|| c.code_only().to_owned(), |t| t.text.to_string());
-        if availability == XrefAvailability::Legacy && from.is_empty() {
-            let mnem = l.mnemonic.as_ref().map(|m| m.text.as_str()).unwrap_or("");
-            for t in &l.operands {
-                let target = match t.link {
-                    Some(LinkTarget::Address(a) | LinkTarget::StringLit(a)) => Some(a),
-                    Some(LinkTarget::Symbol(_)) => source.resolve_symbol(&t.text),
-                    _ => None,
-                };
-                if let Some(target) = target {
-                    let kind = if mnem == "call" {
-                        XrefKind::Call
-                    } else if mnem.starts_with('j') || mnem == "loop" {
-                        XrefKind::Jump
-                    } else if matches!(t.link, Some(LinkTarget::StringLit(_))) || mnem == "lea" {
-                        XrefKind::Offset
-                    } else {
-                        XrefKind::Read
-                    };
-                    from.push(Xref {
-                        addr: target,
-                        kind,
-                        label: t.text.clone(),
-                    });
-                }
-            }
-        }
     }
     let popup = XrefPopup {
         addr,
@@ -267,7 +240,7 @@ fn fetch_xrefs(
         XrefAvailability::Pending => {
             // Refresh сохраняет прежние списки как явно Loading, не выдаёт
             // их за новый Ready. Первый запрос открывает пустой popup.
-            let request = if state.xref_popup.is_some() {
+            let request = if state.xrefs_popup().is_some() {
                 state.refresh_xrefs_request(version)
             } else {
                 state.begin_xrefs_request(addr, popup.title, version)
@@ -283,16 +256,6 @@ fn fetch_xrefs(
         XrefAvailability::Ready => {
             state.set_xrefs_ready(popup, version);
             state.invalidate_xrefs(source.version());
-        }
-        XrefAvailability::Legacy => {
-            state.close_xrefs();
-            if source.version() == version {
-                state.xref_popup = Some(popup);
-            } else {
-                // Смешанный cohort нельзя показывать как достоверно пустой.
-                state.set_xrefs_ready(popup, version);
-                state.invalidate_xrefs(source.version());
-            }
         }
     }
 }
@@ -620,7 +583,6 @@ fn close_popups(state: &mut ListingState) {
     state.mark_popup = None;
     state.mark_popup_source = None;
     state.mark_popup_original_color = None;
-    state.mark_popup_original_index = None;
 }
 
 fn close_panels(state: &mut ListingState) {

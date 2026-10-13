@@ -89,8 +89,8 @@ pub trait ListingSource {
     fn row_revision(&self, index: usize) -> Option<u64> { None }
     fn line_id(&self, index: usize) -> Option<LineId> { None }
     fn can_edit_comment(&self, index: usize) -> bool { true }
-    fn mark_address(&self, index: usize) -> Option<Option<u64>> { None }
-    fn xrefs_availability(&self, addr: u64) -> XrefAvailability { XrefAvailability::Legacy }
+    fn mark_address(&self, index: usize) -> MarkAddress { MarkAddress::Unknown }
+    fn xrefs_availability(&self, addr: u64) -> XrefAvailability { XrefAvailability::Ready }
 
     fn resolve_symbol(&self, name: &str) -> Option<u64> { None }         // для Ctrl+G
     fn xrefs_to(&self, addr: u64, out: &mut Vec<Xref>) {}               // для X / popup
@@ -123,16 +123,16 @@ version кэш сбрасывает доверие. `&S` перенаправл�
 ```
 cursor: Option<Cursor { line, address: Option<u64> }>
 selection: MultiSelection            // по индексам строк
-char_sel: Option<CharSelection { line, start, end }>   // char-индексы в код-галлее
+char_sel: Option<CharSelection { line, start, end }>   // char-индексы в код-галлее; приватно, char_selection() / set_char_selection()
 highlight: SymbolHighlight { hover: Option<u32>, locked: Option<u32> }
 history: NavigationHistory           // Anchor { address, viewport_offset }
 bookmarks: Bookmarks                 // BTreeMap<u64, BookmarkEntry { slot, label }>
-editing: Option<EditContext { line, address, role, symbol, buffer, focus_pending }>
+editing: Option<EditContext { line, address, role, symbol, buffer, focus_pending }>  // приватно: edit_context() / edit_buffer_mut() / take_edit() / cancel_edit()
 scroll_row: f64; top_address: Option<u64>   // якорь прокрутки на version bump
 font_size: Option<f32>               // Ctrl+scroll override
 hide_addr / hide_bytes: bool
 seen_version: Option<u64>; at_bottom: bool; last_line_count: usize
-goto: Option<GotoPopup>; xref_popup: Option<XrefPopup>; bookmark_popup: bool
+goto: Option<GotoPopup>; xref_panel (приватно; xrefs_popup() / xrefs_status()): Option<XrefPopup>; bookmark_popup: bool
 ctx_target: Option<ContextTarget>    // что было под курсором при right-click
 cache: LineCache                     // окно рендера (не персистится)
 ```
@@ -170,7 +170,7 @@ cache: LineCache                     // окно рендера (не перси
 - **Drag через строки** — выделение диапазона (якорь = точка нажатия),
   авто-прокрутка у краёв body; внутри строки — char-selection.
 - **Панель xrefs** — две секции «→ на адрес» (`xrefs_to`) и «← из строки»
-  (`xrefs_from`, в Legacy пустой результат дополняется из токенов строки); при
+  (`xrefs_from`; fallback по токенам строки нет); при
   переходах не закрывается, текущий адрес подсвечен; закрытие ×/Esc/`X`.
 - `TokenClass::Label` для `loc_…` (teal) отдельно от `Symbol` (gold);
   `LineBuilder::label_ref` / `block_label`.
@@ -290,9 +290,9 @@ Numeric config нормализуется на public boundaries. ListingConfig:
 lanes 1..255, lane width 0..256 points, display bytes до 256, artificial padding
 до 4096 chars, tooltip delay до 86400 seconds, history capacity 1..16384.
 Source text не обрезается этими пределами. can_edit_comment default true,
-editable и token roles совместно определяют permissions; hover не требует
-разрешения редактировать. bulk_limits и source_poll_interval управляют
-ресурсами и wake policy.
+editable (по умолчанию false, opt-in) и token roles совместно определяют
+permissions; hover не требует разрешения редактировать. bulk_limits управляет
+ресурсами; кадры по таймеру виджет не планирует.
 
 Popup controls/progress используют scoped ListingTheme, включая close/error
 и mark_palette, не меняя global style. Смена подписи существующего mark
@@ -310,14 +310,13 @@ Headless tree oracle не подтверждает native Windows screen reader 
 
 ## Managed xrefs
 
-Default Legacy сохраняет synchronous hooks и token-derived outgoing fallback.
-Ready признает empty обеих секций. Pending публикует xrefs_requested token
+Default Ready: synchronous hooks достоверны, empty обеих секций признается. Pending публикует xrefs_requested token
 и Loading без data hooks; idle не refetch. apply_xrefs_reply принимает исходный
 token/current source version: scope/reset/generation/cohort guards отвергают
 поздний или чужой ответ. Success заменяет обе секции; Error/Stale сохраняют
 последний результат. Refresh создает новый token, сохраняя title/lists/viewport;
-close отзывает запрос. Public XrefPopup literals остаются legacy; смешивание
-с managed APIs требует close_xrefs согласно MIGRATION. xrefs_shown уведомляет
+close отзывает запрос. Панель приватна (xrefs_popup() — чтение); открывают её
+open_xrefs / begin_xrefs_request / set_xrefs_ready. xrefs_shown уведомляет
 открытие; managed worker dispatch выполняется по xrefs_requested, без дубля.
 
 ## Массовые действия
@@ -326,8 +325,8 @@ close отзывает запрос. Public XrefPopup literals остаются 
 char offsets: eviction/rewrap не превращают Copy в row copy. Невосстановимый
 origin сообщает SelectionUnavailable/SourceChanged/ConfigChanged через terminal
 bulk outcome. Явное новое намерение, включая то же public tuple, задается
-set_char_selection после актуального кадра; stale legacy assignment не
-переинтерпретируется автоматически. MAX endpoints сохраняют clamp semantics.
+set_char_selection после актуального кадра (единственный публичный писатель);
+устаревшее выделение не переинтерпретируется автоматически. MAX endpoints сохраняют clamp semantics.
 
 Token Copy использует те же total/portion byte budgets и terminal events,
 заменяет предыдущую bulk-задачу; literal payload не зависит от row/char selection.
@@ -344,23 +343,21 @@ cancel_bulk отменяет. Source callbacks нельзя прервать и�
 Copy публикует CopyText и copied только при полном успехе; failure/cancel/source
 change сохраняют clipboard. Слишком большая строка явно отвергается, а не
 режется. Widget copy не ограничен 200000 строками. Standalone synchronous
-CopyWriter сохраняет legacy MAX_COPY_LINES; render_copy возвращает
-CopyRenderOutcome { accepted, truncated }. Bytes/CArray берут raw bytes.
+CopyWriter без предела строк; render_copy возвращает число принятых строк.
+Bytes/CArray берут raw bytes.
 Bulk mark targets дедуплицируются; gathering не меняет marks, application
 фиксирует готовый Mark/цвет при создании Apply job. Дальнейшая смена темы
 не перекрашивает последующие порции этого задания. Application
 публикует все batches. Отмена после частичного применения имеет явный Partial
 outcome; уже примененные marks не откатываются. mark_address позволяет избежать
-построения полной строки; Some(None) подтверждает отсутствие адреса.
+построения полной строки; MarkAddress::NoAddress подтверждает отсутствие адреса.
 
 ## Обновления источника и демо
 
 Producer сначала синхронизированно публикует данные/прогресс, затем будит UI
 через cloned egui::Context::request_repaint. Progress не делает continuous
 frames; demo просит следующие кадры только во время streaming.
-Для Source без notifications source_poll_interval Some(duration) дает delayed
-frames даже пустому источнику. Нормализация 16 ms..60 s, default None — событийный
-режим. Host, input и другие widgets могут отдельно запрашивать repaint.
+Таймерного опроса источника нет: Source без notifications будит UI сам. Host, input и другие widgets могут отдельно запрашивать repaint.
 
 Widget занимает available bounded space; размещать в panel/fixed container,
 не в unbounded ScrollArea. Демо:

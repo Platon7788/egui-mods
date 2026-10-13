@@ -53,7 +53,7 @@ fn t02_canvas_rejects_nonfinite_mesh_geometry() {
                 );
             }
         }
-        let uv = canvas.uv(rect);
+        let uv = canvas.uv_at_scale(rect, 1.0);
         assert!(
             uv.is_finite(),
             "public uv fallback: rect={rect:?}, uv={uv:?}"

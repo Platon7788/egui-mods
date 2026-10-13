@@ -1,16 +1,12 @@
 //! [`ProfPanel`] — одна строка для типичного случая: состояние, конфиг,
-//! тема и (необязательно) свой коллектор: [`LiveCollector`] (приём в своём
-//! потоке — для плотной записи) или [`Collector`] (приём в кадре UI).
+//! тема и (необязательно) свой [`LiveCollector`] (приём в своём потоке).
 //!
-//! Перерисовка с коллектором — только по событиям, без таймера: у
-//! [`LiveCollector`] — «опубликован новый снимок», у [`Collector`] — «есть
-//! новые данные» ([`Collector::set_on_data`]: первая запись после того,
-//! как `update` слил всё и уснул). В простое кадров нет вовсе — ни при
-//! включённой записи, ни при выключенной; хвост после выключения записи
-//! (концы открытых зон) и включение записи из кода приходят тем же
-//! событием. Записи самого потока UI событий не дают: приложение,
-//! профилирующее собственный кадр, иначе крутило бы кадр → зоны → событие
-//! → кадр вечно.
+//! Перерисовка с коллектором — только по событиям, без таймера: «опубликован
+//! новый снимок». В простое кадров нет вовсе — ни при включённой записи, ни
+//! при выключенной; хвост после выключения записи (концы открытых зон) и
+//! включение записи из кода приходят тем же событием. Записи самого потока
+//! UI событий не дают: приложение, профилирующее собственный кадр, иначе
+//! крутило бы кадр → зоны → событие → кадр вечно.
 //!
 //! Скрытая панель ([`ProfPanel::set_visible`]) с [`LiveCollector`]
 //! отсоединяет историю от профайлера: история остаётся, но не пишется и
@@ -22,7 +18,7 @@
 //! остаётся выбрать путь.
 
 use egui::{Context, Id, Ui, ViewportId};
-use prof_core::{Capture, Collector, LiveCollector};
+use prof_core::{Capture, LiveCollector};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -33,11 +29,10 @@ use crate::events::ProfEvents;
 use crate::io::{IoOp, IoTicket, ProfIo};
 use crate::state::ProfState;
 use crate::theme::ProfTheme;
-use crate::widget::prof_view;
 
 /// Панель «под ключ». С коллектором [`ProfPanel::show`] выполняет запросы
-/// паузы и очистки ([`Collector`] ещё и сливает профайлер раз в кадр,
-/// [`LiveCollector`] принимает сам в своём потоке). Сохранение, экспорт и
+/// паузы и очистки ([`LiveCollector`] принимает сам в своём потоке).
+/// Сохранение, экспорт и
 /// загрузку базы по запросам ([`ProfEvents::save_requested`],
 /// [`ProfEvents::export_requested`], [`ProfEvents::baseline_requested`])
 /// делают помощники [`ProfPanel::save_to`],
@@ -62,10 +57,11 @@ use crate::widget::prof_view;
 /// # }
 /// ```
 ///
-/// Несколько панелей над одним профайлером: держите один [`Collector`] в
-/// приложении и зовите [`ProfPanel::show_capture`] с его захватом —
-/// каждый `Collector` — синк профайлера со своей копией истории, два
-/// коллектора получили бы одни и те же данные и держали их дважды.
+/// Несколько панелей над одним профайлером: держите один [`LiveCollector`]
+/// на приложение, одна панель владеет им ([`ProfPanel::with_live`]), а
+/// остальные рисуют его снимок через [`ProfPanel::show_capture`] — каждый
+/// коллектор — синк профайлера со своей копией истории, два коллектора
+/// получили бы одни и те же данные и держали их дважды.
 #[derive(Debug)]
 pub struct ProfPanel {
     /// Состояние вида.
@@ -74,7 +70,7 @@ pub struct ProfPanel {
     pub config: ProfConfig,
     /// Тема.
     pub theme: ProfTheme,
-    /// Организация исследования C; используется только guided-методами.
+    /// Организация исследования: источник, шаг, карточка источника.
     pub workspace: crate::ProfWorkspace,
     /// Команда IDE для «Открыть в IDE» (`code -g {file}:{line}:{column}`;
     /// см. [`ProfPanel::with_ide_command`]). `None` — панель IDE не
@@ -101,7 +97,6 @@ pub struct ProfPanel {
 #[derive(Debug)]
 enum Source {
     None,
-    Sync(Box<Collector>, Option<Arc<Repaint>>),
     Live(LiveCollector, Option<Arc<Repaint>>),
 }
 
@@ -187,22 +182,6 @@ impl ProfPanel {
         }
     }
 
-    /// С собственным коллектором (приём в кадре UI). Перерисовка — по
-    /// событию «есть новые данные» ([`Collector::set_on_data`]), без
-    /// опроса: панель подписывается в первом кадре (обработчик коллектора
-    /// заменяется) и выключает [`ProfConfig::poll_repaint`].
-    #[must_use]
-    pub fn with_collector(mut self, collector: Collector) -> Self {
-        self.source_epoch = self.source_epoch.wrapping_add(1);
-        let label = self.workspace.source().label.clone();
-        let mut info =
-            crate::SourceInfo::new((self.id, self.source_epoch), label, crate::SourceKind::Live);
-        info.capabilities.in_process = true;
-        self.workspace.set_source(info);
-        self.source = Source::Sync(Box::new(collector), None);
-        self
-    }
-
     /// С собственным [`LiveCollector`]: приём в потоке `prof-ingest`,
     /// кадр UI только читает историю — для плотной записи (миллионы зон в
     /// секунду). Перерисовка — по событию «история изменилась»
@@ -219,10 +198,9 @@ impl ProfPanel {
         self
     }
 
-    /// Подпись источника в карточке guided-панели (вместо пустой у
-    /// [`ProfPanel::with_live`] / [`ProfPanel::with_collector`]); id сессии
-    /// не меняется. Порядок вызовов с `with_live` / `with_collector`
-    /// безразличен.
+    /// Подпись источника в карточке панели (вместо пустой у
+    /// [`ProfPanel::with_live`]); id сессии не меняется. Порядок вызовов с
+    /// `with_live` безразличен.
     #[must_use]
     pub fn with_source_label(mut self, label: impl Into<String>) -> Self {
         self.workspace.source_label_mut(label.into());
@@ -273,23 +251,6 @@ impl ProfPanel {
         self.id
     }
 
-    /// Коллектор панели (если задан [`ProfPanel::with_collector`]).
-    #[must_use]
-    pub fn collector(&self) -> Option<&Collector> {
-        match &self.source {
-            Source::Sync(c, _) => Some(&**c),
-            _ => None,
-        }
-    }
-
-    /// Коллектор панели для изменения (удержание, ручная очистка).
-    pub fn collector_mut(&mut self) -> Option<&mut Collector> {
-        match &mut self.source {
-            Source::Sync(c, _) => Some(&mut **c),
-            _ => None,
-        }
-    }
-
     /// Живой коллектор панели (если задан [`ProfPanel::with_live`]).
     #[must_use]
     pub fn live(&self) -> Option<&LiveCollector> {
@@ -310,9 +271,8 @@ impl ProfPanel {
     /// всё же нарисовать, показывает замершую историю с пометкой
     /// «скрыта: не пишется».
     ///
-    /// Возвращает, поддерживает ли источник скрытие: без коллектора и с
-    /// [`Collector`] (он принимает только в [`ProfPanel::show`] — без
-    /// кадров не растёт) — `false`, ничего не делается.
+    /// Возвращает, поддерживает ли источник скрытие: без коллектора —
+    /// `false`, ничего не делается.
     #[allow(clippy::must_use_candidate)]
     pub fn set_visible(&mut self, visible: bool) -> bool {
         match &self.source {
@@ -365,7 +325,7 @@ impl ProfPanel {
     }
 
     /// Загрузить `.prof` в фоне и сделать базой сравнения
-    /// ([`crate::ProfState::set_baseline`], подпись — путь). Итог (и
+    /// ([`crate::ProfState::replace_baseline`], подпись — путь). Итог (и
     /// ошибка) — в [`ProfEvents::io`].
     ///
     /// # Errors
@@ -392,9 +352,6 @@ impl ProfPanel {
     fn capture_arc(&self) -> std::io::Result<Arc<Capture>> {
         match &self.source {
             Source::Live(live, _) => Ok(live.read()),
-            // Sync-коллектор может владеть Own-хранилищами: их клон копирует
-            // данные. Это явная операция сохранения, а не путь каждого кадра.
-            Source::Sync(c, _) => Ok(Arc::new(c.capture().clone())),
             Source::None => Err(std::io::ErrorKind::NotFound.into()),
         }
     }
@@ -417,10 +374,10 @@ impl ProfPanel {
                 // прошлой сессии загрузка карточку не трогает.
                 if self.latest_baseline == Some((done.ticket, session)) {
                     if let Some(capture) = done.capture() {
-                        self.state.set_baseline(Some((
-                            Arc::clone(capture),
-                            done.path.display().to_string(),
-                        )));
+                        self.state.set_baseline_retiring(
+                            ui.ctx(),
+                            Some((Arc::clone(capture), done.path.display().to_string())),
+                        );
                     }
                 } else {
                     notice = None;
@@ -482,37 +439,32 @@ impl ProfPanel {
         true
     }
 
-    /// Нарисовать панель (с [`Collector`] — сперва слить профайлер).
+    /// Нарисовать панель.
     ///
     /// Пауза панели — пауза коллектора: профайлер продолжает сливаться,
     /// данные выбрасываются — память не растёт, история замирает; событий
     /// перерисовки на паузе нет.
     pub fn show(&mut self, ui: &mut Ui) -> ProfEvents {
-        self.show_inner(ui, false, None)
+        self.show_inner(ui, None)
     }
 
-    /// Нарисовать исследование C с тем же событийным коллектором и IO.
-    pub fn show_guided(&mut self, ui: &mut Ui) -> ProfEvents {
-        self.show_guided_inner(ui, None)
-    }
-
-    /// [`ProfPanel::show_guided`] со слотом приложения: `extra` рисуется в
+    /// [`ProfPanel::show`] со слотом приложения: `extra` рисуется в
     /// карточке источника, в одной строке с «приём идёт / Пауза» (флажки
     /// учёта памяти, глубина стеков — то, чем владеет приложение).
-    pub fn show_guided_with(&mut self, ui: &mut Ui, extra: impl FnOnce(&mut Ui)) -> ProfEvents {
+    pub fn show_with(&mut self, ui: &mut Ui, extra: impl FnOnce(&mut Ui)) -> ProfEvents {
         let mut extra = Some(extra);
         let mut slot = |ui: &mut Ui| {
             if let Some(extra) = extra.take() {
                 extra(ui);
             }
         };
-        self.show_guided_inner(ui, Some(&mut slot))
+        self.show_inner(ui, Some(&mut slot))
     }
 
-    fn show_guided_inner(
+    fn show_inner(
         &mut self,
         ui: &mut Ui,
-        extra: Option<&mut dyn FnMut(&mut Ui)>,
+        mut extra: Option<&mut dyn FnMut(&mut Ui)>,
     ) -> ProfEvents {
         let kind = match self.source {
             Source::None => crate::SourceKind::Empty,
@@ -524,16 +476,7 @@ impl ProfPanel {
             info.capabilities.in_process = kind == crate::SourceKind::Live;
             self.workspace.set_source(info);
         }
-        self.show_inner(ui, true, extra)
-    }
-
-    fn show_inner(
-        &mut self,
-        ui: &mut Ui,
-        guided: bool,
-        mut extra: Option<&mut dyn FnMut(&mut Ui)>,
-    ) -> ProfEvents {
-        // Слив коллектора, подписка и кадр панели — работа профайлера, не
+        // Подписка и кадр панели — работа профайлера, не
         // программы: их выделения в учёт памяти не пишутся.
         let _quiet = prof_core::mem::quiet();
         // Смена сессии инвалидирует выбор/кэши независимо от renderer и до
@@ -552,53 +495,12 @@ impl ProfPanel {
                     &self.theme,
                     &mut self.state,
                     &mut self.workspace,
-                    guided,
                     extra.take(),
                 )
-            }
-            Source::Sync(collector, repaint) => {
-                collector.set_paused(paused);
-                // Подписка — до `update`: он засыпает, только если есть кого
-                // будить.
-                subscribe(
-                    repaint,
-                    ui,
-                    &self.config,
-                    paused,
-                    true,
-                    |hook, ui_thread| {
-                        collector.set_ignore_thread(Some(ui_thread));
-                        collector.set_on_data(Some(hook));
-                    },
-                );
-                let _ = collector.update();
-                self.state.detached = false;
-                self.config.live = true;
-                self.config.poll_repaint = false;
-                let ev = draw(
-                    ui,
-                    self.id,
-                    collector.capture(),
-                    &self.config,
-                    &self.theme,
-                    &mut self.state,
-                    &mut self.workspace,
-                    guided,
-                    extra.take(),
-                );
-                if let Some(paused) = ev.pause_requested {
-                    collector.set_paused(paused);
-                }
-                if ev.clear_requested {
-                    collector.clear();
-                }
-                apply_callsite_state(&ev);
-                ev
             }
             Source::Live(live, repaint) => {
                 live.set_paused(paused);
                 self.config.live = true;
-                self.config.poll_repaint = false;
                 let visible = live.is_attached();
                 subscribe(
                     repaint,
@@ -623,7 +525,6 @@ impl ProfPanel {
                         &self.theme,
                         &mut self.state,
                         &mut self.workspace,
-                        guided,
                         extra.take(),
                     )
                 };
@@ -644,20 +545,16 @@ impl ProfPanel {
 
     /// Нарисовать панель над чужим захватом (общий коллектор приложения,
     /// загруженный файл). Запросы паузы/очистки — вызывающему; база,
-    /// загруженная [`ProfPanel::load_baseline`], применяется.
+    /// загруженная [`ProfPanel::load_baseline`], применяется. Описание
+    /// источника задаётся через [`Self::workspace`]; при смене сессии
+    /// задайте новый идентификатор.
     pub fn show_capture(&mut self, ui: &mut Ui, capture: &Capture) -> ProfEvents {
-        self.show_capture_inner(ui, capture, false, None)
+        self.show_capture_inner(ui, capture, None)
     }
 
-    /// Исследование C над снимком приложения; описание источника задаётся через
-    /// [`Self::workspace`]. При смене сессии задайте новый идентификатор.
-    pub fn show_guided_capture(&mut self, ui: &mut Ui, capture: &Capture) -> ProfEvents {
-        self.show_capture_inner(ui, capture, true, None)
-    }
-
-    /// [`ProfPanel::show_guided_capture`] со слотом приложения (см.
-    /// [`ProfPanel::show_guided_with`]).
-    pub fn show_guided_capture_with(
+    /// [`ProfPanel::show_capture`] со слотом приложения (см.
+    /// [`ProfPanel::show_with`]).
+    pub fn show_capture_with(
         &mut self,
         ui: &mut Ui,
         capture: &Capture,
@@ -669,14 +566,13 @@ impl ProfPanel {
                 extra(ui);
             }
         };
-        self.show_capture_inner(ui, capture, true, Some(&mut slot))
+        self.show_capture_inner(ui, capture, Some(&mut slot))
     }
 
     fn show_capture_inner(
         &mut self,
         ui: &mut Ui,
         capture: &Capture,
-        guided: bool,
         extra: Option<&mut dyn FnMut(&mut Ui)>,
     ) -> ProfEvents {
         let _quiet = prof_core::mem::quiet();
@@ -690,7 +586,6 @@ impl ProfPanel {
             &self.theme,
             &mut self.state,
             &mut self.workspace,
-            guided,
             extra,
         );
         self.finish_io(ui, &mut ev);
@@ -708,14 +603,9 @@ fn draw(
     theme: &ProfTheme,
     state: &mut ProfState,
     workspace: &mut crate::ProfWorkspace,
-    guided: bool,
     extra: Option<&mut dyn FnMut(&mut Ui)>,
 ) -> ProfEvents {
-    if guided {
-        crate::prof_workspace_with(ui, id, capture, config, theme, state, workspace, extra)
-    } else {
-        prof_view(ui, id, capture, config, theme, state)
-    }
+    crate::prof_workspace(ui, id, capture, config, theme, state, workspace, extra)
 }
 
 /// Текст ошибки запуска IDE на языке темы.

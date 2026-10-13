@@ -154,7 +154,7 @@ fn compare_view_finds_the_slowed_callsite_and_takes_current_as_baseline() {
             .any(|t| t == theme.strings.baseline_prompt.as_ref()),
         "без базы — подсказка"
     );
-    st.set_baseline(Some((Arc::new(base), "base".into())));
+    let _ = st.replace_baseline(Some((Arc::new(base), "base".into())));
     let out = settle(&rig, &cap, &cfg, &mut st);
     let diff = st.compare_diff().expect("сравнение готово");
     let draw = diff.row("draw").expect("draw в сравнении");
@@ -331,7 +331,7 @@ fn analysis_views_are_idle_after_computing() {
         st.select_location(Some(id_of(cap, "draw")));
     });
     assert_idle_after_settle(ProfView::Compare, |st, _| {
-        st.set_baseline(Some((Arc::new(small(12, false)), "base".into())));
+        let _ = st.replace_baseline(Some((Arc::new(small(12, false)), "base".into())));
     });
 }
 

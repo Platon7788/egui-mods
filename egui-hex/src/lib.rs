@@ -26,8 +26,9 @@ pub mod goto;
 pub(crate) mod input;
 pub mod inspector;
 pub mod keymap;
-/// Геометрия колонок — для тестов и потребителей, которым нужна позиция байта на экране.
-#[doc(hidden)]
+/// Геометрия колонок последнего кадра: позиции ячеек, hit-test — для оверлеев
+/// хоста и тестов. Стабильна в пределах кадра; меняется при смене
+/// шрифта/ширины/конфига.
 pub mod layout;
 pub(crate) mod overview;
 pub mod patches;
@@ -64,7 +65,7 @@ pub use events::{
     Column, DraftReadStatus, EditInterruptReason, HexEditDraft, HexEvents, HexTarget, Hint,
     HintKind, HintLine, InspectorEvents, InterruptedEdit,
 };
-pub use goto::{GotoEnv, GotoError, eval_goto, eval_goto_err, eval_goto_in};
+pub use goto::{GotoEnv, GotoError, eval_goto};
 pub use inspector::hex_inspector;
 pub use keymap::{KeyMap, SLOT_KEYS};
 pub use patches::{PatchRun, Patches};

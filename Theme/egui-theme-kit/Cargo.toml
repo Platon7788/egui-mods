@@ -1,7 +1,7 @@
 [package]
 name         = "egui-theme-kit"
 version      = "0.1.0"
-description  = "Реестр тем egui-custom-mods + мосты палитры в темы виджетов (hex/listing/graph/vtable/tabs/window/modal/toast/prof/dock) и опциональный borderless-chrome"
+description  = "Реестр тем egui-custom-mods + мосты палитры в темы виджетов (hex/listing/graph/vtable/tabs/window/modal/toast/prof/dock)"
 edition.workspace      = true
 rust-version.workspace = true
 license.workspace      = true
@@ -12,7 +12,6 @@ publish.workspace      = true
 [dependencies]
 egui.workspace = true
 egui-theme = { path = "../egui-theme", default-features = false }
-egui-mods-core = { path = "../../egui-mods-core", optional = true }
 
 # Паки тем — по фиче на пак.
 # `default-features = false`: байты канвасов паков включает фича `canvas`.
@@ -35,7 +34,7 @@ egui-docking = { path = "../../egui-docking", optional = true }
 code-editor = { path = "../../code-editor", optional = true }
 
 [features]
-# По умолчанию — все паки и canvas; мосты и chrome включаются явно.
+# По умолчанию — все паки и canvas; мосты включаются явно.
 default = ["packs", "canvas"]
 packs = ["night-rider", "dark-outlet", "slate-rider", "day-rider"]
 night-rider = ["dep:egui-theme-night-rider"]
@@ -60,15 +59,12 @@ vtable = ["dep:egui-vtable"]
 tabs = ["dep:egui-tabs"]
 window = ["dep:egui-window"]
 # Профайлер: вложенные темы таблицы и вкладок строятся теми же мостами.
-prof = ["dep:egui-prof", "vtable", "tabs"]
+prof = ["dep:egui-prof", "vtable"]
 modal = ["dep:egui-modal"]
 toast = ["dep:egui-toast"]
 # Док: вложенные темы вкладок и окон строятся теми же мостами.
 dock = ["dep:egui-docking", "tabs", "window"]
 widgets = ["hex", "listing", "graph", "vtable", "tabs", "window", "prof", "modal", "toast", "dock", "code-editor"]
-
-# Безрамочное окно приложения: заголовок с перетаскиванием и кнопками.
-chrome = ["dep:egui-mods-core"]
 
 [dev-dependencies]
 egui-test-rig = { path = "../../egui-test-rig" }
@@ -79,7 +75,7 @@ eframe = { version = "0.36.2", default-features = false, features = ["glow", "de
 [[example]]
 name = "theme-kit-demo"
 path = "examples/demo.rs"
-required-features = ["packs", "canvas", "chrome", "widgets"]
+required-features = ["packs", "canvas", "widgets"]
 
 [lints]
 workspace = true

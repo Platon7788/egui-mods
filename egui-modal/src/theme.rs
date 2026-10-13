@@ -47,8 +47,7 @@ pub struct ModalTheme {
     pub corner_radius: CornerRadius,
     /// Линия под заголовком.
     pub separator: Color32,
-    /// Вид заголовка по умолчанию; переопределяется
-    /// [`crate::Modal::window_header`].
+    /// Вид заголовка ([`ModalHeader`]).
     pub header: ModalHeader,
     /// Заливка полосы заголовка при [`ModalHeader::Window`] — как
     /// `WindowTheme::title_bg` у `egui-window`.
@@ -85,9 +84,8 @@ pub struct ModalTheme {
     pub question: Color32,
     /// Крестик закрытия.
     pub close: Color32,
-    /// Кольцо клавиатурного фокуса: всегда 1 px внутри формы виджета
-    /// (рисуется ширина 1, берётся цвет).
-    pub focus_ring: Stroke,
+    /// Кольцо клавиатурного фокуса: всегда 1 px внутри формы виджета.
+    pub focus_ring: Color32,
     /// Длительность появления/исчезновения, секунды (`0` — без анимации).
     /// Отрицательное значение → `0`; NaN/±∞ → стандартные `0.12` секунды.
     pub fade_time: f32,
@@ -136,7 +134,7 @@ impl ModalTheme {
             success: Color32::from_rgb(60, 175, 100),
             question: Color32::from_rgb(90, 100, 120),
             close: CLOSE_RED,
-            focus_ring: Stroke::new(1.0, Color32::from_rgb(r, g, b)),
+            focus_ring: Color32::from_rgb(r, g, b),
             fade_time: 0.12,
         }
     }

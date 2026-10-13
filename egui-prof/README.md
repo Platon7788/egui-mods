@@ -7,8 +7,8 @@ headless [`prof-core`](../../useful-lib/prof-core): thread timeline with
 level-of-detail rendering, frame bar, history minimap, stats table, call
 tree, flame graph, message log and analysis views (insights, find zone,
 compare with a baseline, locks, memory, call stack / source with symbols),
-plus an opt-in guided layout over the same tools
-([Guided investigation](#guided-investigation-variant-c)).
+laid out as a guided investigation over the same tools
+([Layout](#layout)).
 Recording and analysis live in `prof-core`; this crate only draws a
 `prof_core::Capture`; stack symbolization (PDB / DWARF / exports) runs in
 the background through [`prof-symbols`](../../useful-lib/prof-symbols).
@@ -35,66 +35,51 @@ are outside a strict total RAM cap. See [Known limitations](#known-limitations).
 
 - Workspace components used: `egui-mods-core` (text elision, WCAG ink,
   sanitizers, navigation history), `egui-vtable` (stats, messages),
-  `egui-vtree` (call tree), `egui-tabs` (view switcher).
+  `egui-vtree` (call tree).
 
 ## Quick start
 
-The application owns one `Collector` (a sink of the profiler: `update()`
-once per frame takes what was drained — by the background collector
-thread if it runs, otherwise `update()` drains itself); any number of
-panels read its `&Capture`.
+The application owns one `LiveCollector` (a sink of the profiler: ingest
+runs in the `prof-ingest` thread, the frame only reads an immutable
+snapshot) and one panel:
 
-```rust
-use egui_prof::{ProfConfig, ProfState, ProfTheme, prof_view};
-use prof_core::{Collector, Profiler, install, profile_scope};
+```rust,no_run
+use egui_prof::ProfPanel;
+use prof_core::{LiveCollector, Profiler, install};
 
 let profiler = Profiler::new();
 profiler.set_enabled(true);
 let profiler = install(profiler).expect("once per process");
-let mut collector = Collector::new(profiler.clone());
-let mut state = ProfState::new();
+let live = LiveCollector::new(profiler.clone()).expect("ingest thread");
+let mut panel = ProfPanel::new(egui::Id::new("profiler")).with_live(live);
 
 // every frame:
-fn frame(ui: &mut egui::Ui, collector: &mut Collector, state: &mut ProfState) {
-    collector.update();
-    let ev = prof_view(
-        ui,
-        egui::Id::new("profiler"),   // explicit, global: two panels never collide
-        collector.capture(),
-        &ProfConfig::default(),
-        &ProfTheme::dark(),
-        state,
-    );
-    if let Some(paused) = ev.pause_requested { collector.set_paused(paused); }
-    if ev.clear_requested { collector.clear(); }
+fn frame(ui: &mut egui::Ui, panel: &mut ProfPanel) {
+    let ev = panel.show(ui); // pause / clear are executed by the panel
     if let Some(src) = ev.go_to_source { /* open src.file:src.line */ }
 }
 ```
 
-One-liner: `ProfPanel::new(id).with_collector(Collector::new(p))` and
-`panel.show(ui)` — it updates the collector and executes pause / clear
-itself. `ProfPanel::show_capture(ui, &capture)` draws a shared or loaded
-capture.
+`ProfPanel::show_capture(ui, &capture)` draws a shared or loaded capture
+(several panels over one profiler: one panel owns the `LiveCollector`, the
+others draw its snapshot `live.read()`). An application that owns the
+`ProfState` itself calls `prof_workspace(ui, id, &capture, &config, &theme,
+&mut state, &mut workspace, None)`.
 
-**Event-driven (recommended for dense recording):**
-`ProfPanel::new(id).with_live(LiveCollector::new(p)?)` — ingest runs in the
-`prof-ingest` thread, the frame only reads an immutable snapshot
-(`LiveCollector::read` → `Arc<Capture>`, never waits for ingest), and the
-panel repaints **only** when a snapshot is published (`set_on_change`, at
-most `repaint_fps`): idle or paused — zero frames, no timers.
-`ProfPanel::live()` gives the collector (pause, retention, stats). The
-synchronous `with_collector` path is event-driven too: the panel
-subscribes to `Collector::set_on_data` — `update` drains everything and
-the profiler's collector goes to sleep without a timer; the first record
-written after that (by any thread except the UI thread) requests a frame.
-The tail after recording is switched off (ends of open zones) and
-recording switched on from code arrive the same way — no polling, zero
-frames when idle. Records of the panel's own UI thread never request a
-frame (`set_ignore_thread`): an app that profiles its own frame
-(`profile_frame!` in `App::ui`) would otherwise repaint itself forever.
-Repaints go to the panel's viewport (`request_repaint_after_for`), not the
-root one. An external window instead of an in-app panel: `prof-shm`
-(`ShmProducer`) + [`prof-viewer`](../prof-viewer).
+**Event-driven, no polling.** `LiveCollector::read` → `Arc<Capture>` never
+waits for ingest, and the panel repaints **only** when a snapshot is
+published (`set_on_change`, at most `repaint_fps`): idle or paused — zero
+frames, no timers. `ProfPanel::live()` gives the collector (pause,
+retention, stats). The tail after recording is switched off (ends of open
+zones) and recording switched on from code arrive the same way. Records of
+the panel's own UI thread never request a frame (`set_ignore_thread`): an
+app that profiles its own frame (`profile_frame!` in `App::ui`) would
+otherwise repaint itself forever. Repaints go to the panel's viewport
+(`request_repaint_after_for`), not the root one. A capture that you grow
+yourself (no collector) is redrawn only on input: subscribe to your own
+data event (`Collector::set_on_data`, `LiveCollector::set_on_change`) and
+call `ctx.request_repaint()`. An external window instead of an in-app
+panel: `prof-shm` (`ShmProducer`) + [`prof-viewer`](../prof-viewer).
 
 **Hide the panel without losing the history:** `panel.set_visible(false)`
 (with `with_live`) detaches the history from the profiler
@@ -171,10 +156,10 @@ load limits and bounded admission remain in force.
 ### Stop recording
 
 "Stop recording" (`ProfEvents::pause_requested`, `ProfState::is_paused`)
-= `Collector::set_paused(true)`: the collector keeps draining the
+= `LiveCollector::set_paused(true)`: the collector keeps draining the
 profiler (producer buffers never fill, memory does not grow) and discards
 the data; the history and the view freeze; the panel stops requesting
-repaints. Retention (`Collector::set_retention`) is the collector's job —
+repaints. Retention (`LiveCollector::set_retention`) is the collector's job —
 the view never drops data. To freeze the *picture* without losing data,
 detach the live view (below).
 
@@ -186,16 +171,17 @@ While recording, the view is in one of three states
 
 | State | Window | Enters |
 |-------|--------|--------|
-| `Following` | right edge = the recording's tail | start; "● Live" button, `End`, the "Go live" pill, `ProfState::go_live()` |
-| `Held` | stays while the pointer is over the timeline or the frame bar — the zone under a still pointer and its tooltip do not change | hovering (`ProfConfig::live_hold_on_hover`, default `true`); leaving returns to `Following` in the same frame |
-| `Detached` | stays until you go live | any deliberate action on the view: zoom, pan, clicking a zone (`detach_on_select`, default `true`), a frame, the minimap, a message, jumps from views, "Whole history", `set_window`, "● Live" pressed while following ("freeze the view") |
+| `Following` | right edge = the recording's tail | start; "Go to latest data" in the source card, `End`, the "Go live" pill, `ProfState::go_live()` |
+| `Held` | stays while the pointer is over the timeline or the frame bar — the zone under a still pointer and its tooltip do not change | hovering; leaving returns to `Following` in the same frame |
+| `Detached` | stays until you go live | any deliberate action on the view: zoom, pan, clicking a zone, a frame, the minimap, a message, jumps from views, "Whole history", `set_window`, "Freeze view" in the source card (`ProfState::detach()`) |
 
-- The toolbar's "● Live" toggle shows the state (lit while following or
-  held) and freezes / resumes the view; in `Detached` a pill "Go live +Δ"
-  in the timeline's top-right corner says how far the recording has run
-  ahead and goes live on click; `Held` shows "Live — held". `End` over the
-  timeline goes live too. Going live with the pointer over the timeline
-  does not re-hold until the pointer leaves.
+- The source card shows the state ("Viewing held" / "Viewing detached from
+  tail") and offers "Freeze view" (while following or held; the window stays,
+  recording goes on) and "Go to latest data". In `Detached` a pill
+  "Go live +Δ" in the timeline's top-right corner says how far the recording
+  has run ahead and goes live on click; `Held` shows "Live — held". `End`
+  over the timeline goes live too. Going live with the pointer over the
+  timeline does not re-hold until the pointer leaves.
 - When retention drops the data under a stopped window (or it is panned
   outside the history), a banner "The window is outside the stored
   history" offers "Go live" and "Whole history"
@@ -224,28 +210,12 @@ While recording, the view is in one of three states
   Plots default to the window's values (`PlotScale::Window`); an outlier
   outside the window no longer flattens the line.
 - **Files open fitted** to the whole history, not following
-  (`fit_on_open`, only for `live == false`).
+  (`live == false`).
 - **Views below do not churn.** Flame graph, call tree, stats (window
   scope) and the window-scoped analysis views (find zone, locks, memory,
   hot stacks) are keyed by the *window's* data generation: a stopped
   window whose data has settled (`Capture::settle_ns` past its end, not
   being evicted) is not recomputed by recording beyond its edge.
-
-**Changed defaults — each one is a single field away from the old
-behaviour:**
-
-| Default | Old behaviour |
-|---------|---------------|
-| hover holds the live window | `live_hold_on_hover: false` |
-| clicking a zone detaches | `detach_on_select: false` |
-| frame bar scale 2 × budget | `frame_bar_scale: FrameBarScale::Auto` |
-| plot scale by window | `plot_scale: PlotScale::History` |
-| files open fitted | `fit_on_open: false` |
-
-Frame bar columns now start at the left edge (by frame number) instead of
-being right-aligned — there is no switch for the old, shifting layout.
-The "Follow" toggle became "● Live"; the pause button reads "Stop
-recording" / "Resume recording" (`ProfStrings::pause` / `resume`).
 
 ### Camera: smooth zoom and pan everywhere
 
@@ -264,9 +234,10 @@ by one axis camera:
 - **Pan** by dragging, 1:1 with the pointer; Shift+wheel and horizontal
   trackpad scroll pan too (a wheel notch — animated, trackpad —
   immediate).
-- **Inertia.** Released above 300 px/s, the view keeps moving and decays
-  (`fling_decay_ms`, 250 ms: the whole throw is `v · τ`); a press catches
-  it at once; stopping before release throws nothing.
+- **Inertia** (with `animate`). Released above 300 px/s, the view keeps
+  moving and decays (`fling_decay_ms`, 250 ms: the whole throw is `v · τ`);
+  a press catches it at once; stopping before release throws nothing.
+  `animate: false` makes every move instant and the window stops on release.
 - **Animated transitions** — fit a zone / run / frame / message / memory
   moment / whole history, window history (Alt+←/→), `set_window_animated`,
   "Go live" — take `fit_anim_ms` (250 ms) with an ease-out around the
@@ -280,13 +251,12 @@ by one axis camera:
   outside glides the window there, double-click shows the whole history,
   the wheel zooms the timeline window.
 - **Frame bar, churn, histograms.** Wheel zooms around the item under the
-  cursor, drag pans (frame bar: `frame_bar_drag`, default `Pan`;
-  Shift+drag selects a frame range — `FrameBarDrag::Select` swaps them;
+  cursor, drag pans (frame bar: Shift+drag selects a frame range;
   Find zone: drag selects a duration range, middle drag / Shift+wheel
   pan), double-click returns to «everything». A zoomed frame bar keeps
   riding the last frame while following only if its right edge is at the
   last frame. The Find zone range and zoom survive recomputation.
-- **Toolbar:** `−` / `+` (zoom ×1.5 around the centre,
+- **Navigation block** (collapsible, in the source card): `−` / `+` (zoom ×1.5 around the centre,
   `ProfState::zoom_out` / `zoom_in`), "Fit zone", and the window length
   indicator ("Window 12.4 ms") — click for presets 1 ms … 10 s
   (`set_window_len`; while following, the right edge stays at the tail).
@@ -303,16 +273,6 @@ by one axis camera:
   Analysis views keyed by the window wait for the animation to end, like
   for a drag.
 
-**Changed defaults — each one is a single field away from the old
-behaviour:**
-
-| Default | Old behaviour |
-|---------|---------------|
-| plain wheel zooms the timeline (`WheelMode::Zoom`) | `wheel_mode: WheelMode::ScrollLanes` |
-| zoom, wheel pan and transitions are animated | `animate: false` |
-| thrown views keep moving | `fling: false` |
-| dragging the frame bar pans (Shift+drag — range) | `frame_bar_drag: FrameBarDrag::Select` |
-
 `ProfEvents::window_changed` reports where the camera is going
 (`ProfState::window_target`); during an animation `ProfState::window` /
 `window_f64` / `time_at_x` / `x_at_time` describe the intermediate window
@@ -321,7 +281,7 @@ of the current frame.
 ### Selection, measurement and navigation
 
 - **Range selection with measurement.** Shift+drag over the lanes or a
-  plain drag on the ruler selects a time range (`range_select`): a
+  plain drag on the ruler selects a time range: a
   translucent band over the lanes, the ruler, the frame bar and the
   minimap, and a pill with the duration, start – end (in the ruler's
   time) and the number of zones and frames that intersect it
@@ -330,11 +290,11 @@ of the current frame.
   `set_selection` / `fit_selection`, `ProfEvents::selection_changed`.
 - **Zoom box.** Middle-button drag or Ctrl+drag draws a box; on release
   the window becomes the box (animated, the previous window goes to the
-  history) — `zoom_box`.
+  history).
 - **Double click:** on a zone — fit the zone; inside the selection —
   fit the selection; on empty space or the ruler — zoom out ×4 around the
   cursor. `F` fits the selected zone, otherwise the selection; the
-  toolbar shows "Fit selection" while there is one; the ruler / empty
+  navigation block shows "Fit selection" while there is one; the ruler / empty
   space context menu has "Zoom to selection", "Statistics / Flame graph /
   Call tree of the selection" and "Clear selection".
 - **Views of the selection.** Statistics (Window / **Selection** /
@@ -360,12 +320,12 @@ of the current frame.
   step (`1.25 s`, `250 ms`); a tick keeps its label while you pan. The
   ruler's context menu switches between "Time since recording start",
   "Wall clock" (`14:03:12.25`, from the stream's wall time plus
-  `wall_clock_utc_offset_min`) and the old "Offsets from a mark"
+  `wall_clock_utc_offset_min`) and "Offsets from a mark"
   (`ruler_mode`, `ProfState::set_ruler_mode`).
 - **Window history** records camera steps too: wheel, drag, W/S/A/D and
   arrow steps closer than `coalesce_history_ms` (400 ms) merge into one
-  entry, so Alt+← returns to the view before a zoom gesture. Toolbar
-  ◀ ▶ buttons; `ProfState::can_navigate`, `navigate`.
+  entry, so Alt+← returns to the view before a zoom gesture. ◀ ▶ buttons
+  in the navigation block; `ProfState::can_navigate`, `navigate`.
 - **Frames and ends.** `[` / `]` — previous / next frame of the selected
   frame set (window = frame; from a window that is not a frame — the frame
   under its centre); `Home` — start of the history; `End` — go live (a
@@ -394,18 +354,8 @@ of the current frame.
 While the timeline has keyboard focus the arrow keys pan and zoom instead
 of moving egui's focus to neighbouring buttons.
 
-**Changed defaults — each one is a single field away from the old
-behaviour:**
-
-| Default | Old behaviour |
-|---------|---------------|
-| Shift+drag and a drag on the ruler select a range | `range_select: false` (both pan) |
-| middle-button drag and Ctrl+drag draw a zoom box | `zoom_box: false` (both pan) |
-| ruler labels are absolute (time since start) | `ruler_mode: RulerMode::Offsets` |
-| wheel / drag / key steps are recorded in the window history (merged) | `coalesce_history_ms: 0.0` |
-
-New gestures on previously unused input (double click on empty space,
-`[` `]` `Home` `Z` `M` `F3` `?`) need no switch.
+Gestures on double click on empty space, `[` `]` `Home` `Z` `M` `F3` `?`
+need no switch.
 
 ### Polish: plots, labels, density and lanes
 
@@ -424,8 +374,8 @@ New gestures on previously unused input (double click on empty space,
   the window and the whole history (`ProfState::plot_scale_of` /
   `set_plot_scale`); the whole-history range is exact after retention.
 - **Duration in zone labels**: "name  1.23 ms" when the whole name and
-  the duration fit, otherwise the name alone (elided if needed) —
-  `zone_duration_labels`. Duration galleys are cached by the value rounded
+  the duration fit, otherwise the name alone (elided if needed). Duration
+  galleys are cached by the value rounded
   to three significant digits.
 - **Rounded zones**: `ProfTheme::bar_rounding` (2) is now used — zones
   wider than 32 px get chamfered corners, selection / hover outlines the
@@ -444,11 +394,11 @@ New gestures on previously unused input (double click on empty space,
   `set_all_lanes_collapsed`). Dragging a lane header to reorder is opt-in
   (`lane_drag`; by default a drag on a header pans, as before).
 - **Wheel over a lane header** scrolls the lanes in any wheel scheme, like
-  the scrollbar (`header_wheel_scrolls`).
+  the scrollbar.
 - **Window handles on the frame bar**: small tabs at the top of the frame
   bar mark the timeline window's edges; dragging one moves the window's
   start or end (the previous window goes to the history); below the tabs
-  a drag still pans the bar (`frame_bar_handles`).
+  a drag still pans the bar.
 - **Axes of the Memory and Find zone charts**: churn per frame, the size
   histogram and the Find zone histogram get a stable Y scale (nice bounds,
   grows at once, shrinks after `axis_shrink_ms`) over the visible bars with
@@ -470,26 +420,20 @@ New gestures on previously unused input (double click on empty space,
   `request_repaint_after` subtracts the predicted frame time) — no burst of
   zero-delay frames after data stops.
 
-**Changed defaults — each one is a single field away from the old
-behaviour:**
+## Layout
 
-| Default | Old behaviour |
-|---------|---------------|
-| zone labels show the duration when it fits | `zone_duration_labels: false` |
-| lane heights animate (120 ms) | `lane_anim_ms: 0.0` (or `animate: false`) |
-| wheel over a lane header scrolls lanes | `header_wheel_scrolls: false` |
-| frame bar has draggable window-edge tabs | `frame_bar_handles: false` |
-| wide zones have rounded corners | `ProfTheme { bar_rounding: 0, .. }` |
-
-## Guided investigation (variant C)
-
-`ProfPanel::show_guided` and `show_guided_capture` lay the panel out as
-question → scope → evidence → object → check. `prof_workspace` is the
-free-function equivalent for applications that own a `ProfState` (pass your
-own `ProfWorkspace`). It is a shell over the same `ProfState` and the same
-analysis as the classic layout, not a second renderer: all eleven expert
-tools stay reachable at any step, and the timeline is not mandatory.
-`prof_view`, `ProfPanel::show` and `show_capture` keep the classic layout.
+The panel has one layout, a guided investigation: question → scope →
+evidence → object → check. `ProfPanel::show` / `show_capture` (and
+`prof_workspace` for applications that own a `ProfState`; pass your own
+`ProfWorkspace`) draw a source card — source, capture version, zones,
+integrity, a loss summary (dropped events, text-storage refusals,
+restrictions and filters, with a hover), the selected call site, receive /
+pause / freeze / clear (with confirmation), save / export / baseline and
+operation notices — and then **one tool at a time** over the whole work
+area: the timeline (with the frame bar and the minimap) in the Scope step,
+any of the eleven expert tools otherwise. It is a shell over the same
+`ProfState` and the same analysis, not a second renderer: all expert tools
+stay reachable at any step, and the timeline is not mandatory.
 
 ```rust,no_run
 use egui_prof::{ProfPanel, SourceInfo, SourceKind};
@@ -498,7 +442,7 @@ use egui_prof::{ProfPanel, SourceInfo, SourceKind};
 let mut source = SourceInfo::new(path, path, SourceKind::File);
 source.capabilities.write = false; // narrow further if needed
 panel.workspace.set_source(source);
-let ev = panel.show_guided_capture(ui, capture);
+let ev = panel.show_capture(ui, capture);
 # let _ = ev;
 # }
 ```
@@ -524,8 +468,7 @@ let ev = panel.show_guided_capture(ui, capture);
   process even if the generation is the same. `SourceKind::{External
   (default), Live, File, Empty}`. Defaults of `new`: `receiving` and
   `clear` only for `Live`; `write` for everything but `Empty`;
-  `memory_accounting` and `in_process` off (`with_collector` / `with_live`
-  set `in_process`).
+  `memory_accounting` and `in_process` off (`with_live` sets `in_process`).
 - `SourceCapabilities` (`#[non_exhaustive]`: start from `SourceInfo::new`
   or `SourceCapabilities::default()` and assign fields): `receiving`,
   `clear` (asks for confirmation), `write`, `memory_accounting` (an
@@ -546,9 +489,9 @@ let ev = panel.show_guided_capture(ui, capture);
   the next operation or session change, no timers (`ProfWorkspace::notice`
   / `set_notice`). `ProfEvents::io` is still delivered.
 - `ProfPanel::with_source_label(label)` names a live source (the session id
-  does not change). `show_guided_with(ui, |ui| …)`,
-  `show_guided_capture_with` and `prof_workspace_with(…, Some(&mut slot))`
-  draw app-owned controls in the source card row next to Pause.
+  does not change). `show_with(ui, |ui| …)`, `show_capture_with` and
+  `prof_workspace(…, Some(&mut slot))` draw app-owned controls in the
+  source card row next to Pause.
 - `ProfWorkspace::analysis_context(&capture, &state) -> AnalysisContext`
   describes the current **request** (source, generation, view, scope,
   range, thread, zone instance, call site). It is not proof that a result
@@ -567,7 +510,7 @@ let ev = panel.show_guided_capture(ui, capture);
 ### Design rules
 
 - The oracle is the real `Capture` and the existing expert tools: the same
-  query gives the same facts in both layouts. Data safety, explicit
+  query gives the same facts as the expert tools. Data safety, explicit
   incompleteness and the result's version are hard requirements, not
   trade-offs against looks or speed.
 - In the Scope step the timeline keeps the frame bar and the minimap;
@@ -579,53 +522,25 @@ let ev = panel.show_guided_capture(ui, capture);
 - Pausing the panel's intake is separate from the application's recording.
   Call-site recording commands from the zone menu change the process-wide
   call-site state; disconnecting a viewer does not roll them back.
-- The guided shell would be reconsidered if it lost functions or context,
-  or if its cost became significant next to the tool it wraps.
-
-### Migrating to the guided layout and background search
-
-- Exhaustive struct literals: `ProfStrings` gained the guided, status and
-  command labels, so build translations on top of `..ProfStrings::ru()` /
-  `..ProfStrings::en()`. `prof_core::Integrity` gained
-  `text_storage_losses`: use `..Default::default()`, and do not add it to
-  lost transport blocks as a count of lost events.
-- Search is asynchronous: `search()` is the requested string,
-  `applied_search()` the accepted normalized one; `set_search()` no longer
-  means the mask is applied on the next frame. Check
-  `search_mask_pending()` / `search_error()` and keep showing the previous
-  result with its context until the new one is accepted. A terminal error
-  needs an explicit new request, not a timer that repeats it.
-- Worker completion wakes the viewport that submitted the job; do not add
-  a polling timer for freshness. `analysis_busy()` and
-  `analysis_quiescent()` tell running work from a finished wake-up; neither
-  promises a result within a fixed number of frames. Headless tests wait
-  for readiness with a deadline (`egui-test-rig`).
-- `StackSubject::MessageInstance(MessageRef)` names one exact message; an
-  exhaustive `match` on `StackSubject` needs the new arm. The old
-  `Message { .. }` variant stays, but a timestamp alone does not tell
-  apart several messages of one tick. An evicted `MessageRef` resolves to
-  nothing; it is never replaced by the next message with the same time.
-- `TextStatus` tells available-but-empty text from unavailable and
-  truncated text. Do not replace "unavailable" with an empty string in
-  your UI or export. Previews are bounded; the full stored text is in the
-  details and on copy.
+- The shell would be reconsidered if it lost functions or context, or if
+  its cost became significant next to the tool it wraps.
 
 ## Views
 
-A segmented tab strip (`egui-tabs`, `TabControlConfig::segmented()`; ← / →
-when it has keyboard focus) switches the lower view; the timeline stays on
-top (split ratio `ProfConfig::timeline_fraction`, draggable splitter):
+Each tool takes the whole work area under the source card; the "Expert
+tool" list in the card (or `ProfState::set_view` /
+`ProfWorkspace::open_view`) switches between them:
 
 | View | What |
 |------|------|
-| Timeline | Thread lanes only, full height |
+| Timeline | Thread lanes with the frame bar and the minimap (the Scope step) |
 | Flame graph | Icicle of the window's merged call stacks (`CallTree`); click = focus, double-click = go to source, right-click menu |
 | Stats | `egui-vtable`: name, count, total, self, % self, mean, min, max, p95 — window, selection or whole history, all threads or one; sortable |
 | Call tree | `egui-vtree`: top-down / bottom-up; expansion survives rebuilds (keyed by call-path hash); search filters by a node mask (`TreeState::set_node_mask`), matches keep their ancestors |
 | Messages | `egui-vtable`: time, thread, level badge, text; click centers the window on the message |
 | Insights | rule results of `prof_core::insights` (`ProfState::set_budgets`): severity badge, rule, title; the selected row shows the detail and evidence links (frame / window / call site / zone / thread) that jump on the timeline |
 | Find zone | every instance of the selected call site (or of names containing a substring), window or whole history, per thread: summary with p50/p90/p95/p99, log-scale duration histogram (drag selects a range, click clears), instance table (click → zone), ◀ / ▶ previous / next instance around the window centre |
-| Compare | history vs a baseline: frame line (mean, p95, hitches) and a call-site table (base, now, Δ, Δ %, Δ calls, verdict badge). Baseline — a loaded capture (`ProfEvents::baseline_requested` → `ProfState::set_baseline`) or **the current history in one click** (snapshots are cheap), so before / after works inside a live session |
+| Compare | history vs a baseline: frame line (mean, p95, hitches) and a call-site table (base, now, Δ, Δ %, Δ calls, verdict badge). Baseline — a loaded capture (`ProfEvents::baseline_requested` → `ProfState::replace_baseline`) or **the current history in one click** (snapshots are cheap), so before / after works inside a live session |
 | Locks | `prof_core::sync::{Mutex, RwLock}` summary (`analysis::lock_report`), window or whole history, by name or per instance: acquisitions, contended (%), wait Σ / max, hold Σ / max; the selected row shows the worst wait (who waited, who held, where — a link to the timeline), the longest hold, acquiring call sites and blocking threads |
 | Memory | memory accounting of `prof_core::mem` / `prof-alloc` (`analysis::memory_report`), window or whole history, all pools or one, all threads or one — see below |
 | Stack / Source | the call stack of the selected object (zone, message, lock wait, allocation, leak group) with function names, `file:line` and inline frames; hot stacks of a call site / messages / lock waits; the source file from disk with the frame's line highlighted and per-line counters — see [Call stacks and source](#call-stacks-and-source) |
@@ -731,8 +646,8 @@ Memory for this pool", "all-time peak". Cost is O(pixels), not O(events)
 (`ProfState::debug().mem_buckets`).
 
 **Self-profiling**: the panel's own allocations never enter the
-application's memory record — a `prof_view` frame (and `ProfPanel::show`,
-including its collector drain) runs under `prof_core::mem::quiet()`, and
+application's memory record — a panel frame (`ProfPanel::show`,
+`prof_workspace`) runs under `prof_core::mem::quiet()`, and
 the `egui-prof-jobs` thread is registered as internal
 (`prof_core::mem::register_internal_thread`) and quiet from its first
 allocation (`tests/quiet.rs`).
@@ -761,8 +676,10 @@ in-process data (`ProfConfig::live`) — "Do not record" / "Record 1 of 10" /
 "Record" for the call site: `ProfEvents::callsite_state`, applied by
 `ProfPanel` (or the app) with `prof_core::set_callsite_state`.
 
-Above the tabs: toolbar (pause, clear, "● Live", fit all, search, frame set,
-thread menu, save/export requests, summary), **frame bar** (frame times of
+Above the timeline: the source card (pause, clear with confirmation,
+"Freeze view" / go to the latest data, save / export / baseline requests,
+loss summary), the collapsible navigation block (fit all, camera, search,
+frame set, thread menu, flags), **frame bar** (frame times of
 `main_frames()` or a chosen set, max per pixel column, budget line; click
 = fit frame, drag = frame range) and **minimap** (thread activity over the
 whole history, window rectangle; click/drag moves the window).
@@ -788,7 +705,7 @@ holds (tested with 1M waits on one thread: ~600 steps per frame at
 stream): call sites the producer switched off or samples (by API, a name
 rule or auto-mute) and leaf zones dropped by `min_zone_ns` are not errors,
 but their counts are partial on purpose. The panel says so where you look:
-the toolbar summary adds "N restricted · filtered M" with a hover listing
+the source card summary adds "N restricted · filtered M" with a hover listing
 each call site (state, reason, rate and mean for auto-mute) and the
 filtered zones (count, total, max, threshold); stats rows of such call
 sites use `ProfTheme::restricted` and carry "· sampled 1/N" / "· off"
@@ -912,7 +829,7 @@ background threads are internal, but egui tessellates and paints the frame
 **after** the pass (eframe calls `Context::tessellate` after `run_ui`) —
 with tens of thousands of shapes that is tens of MiB of
 `epaint::tessellator` allocations per minute. The egui plugin
-`FrameTailPlugin` (registered by the first `prof_view`) covers that tail:
+`FrameTailPlugin` (registered by the first panel frame) covers that tail:
 its `output_hook` (end of the pass, before tessellation) opens a guard when
 the panel was drawn in that viewport's pass; the `input_hook` of the next
 pass closes it.
@@ -943,12 +860,12 @@ pass closes it.
 | Wheel | Zoom time around the cursor, animated (`WheelMode::Zoom`, default) |
 | Ctrl+wheel, pinch | Zoom time around the cursor (both schemes) |
 | Shift+wheel, trackpad horizontal | Pan time |
-| Alt+wheel, wheel over the lane scrollbar or a lane header | Scroll lanes vertically (`header_wheel_scrolls`) |
-| `WheelMode::ScrollLanes` | Old scheme: plain wheel scrolls lanes |
-| Drag | Pan time and lanes; a throw keeps moving (`fling`) |
-| Shift+drag, drag on the ruler | Select a time range and measure it (`range_select`) |
-| Middle-button drag, Ctrl+drag | Zoom box (`zoom_box`) |
-| Hover (live) | Hold the live window (`live_hold_on_hover`) |
+| Alt+wheel, wheel over the lane scrollbar or a lane header | Scroll lanes vertically |
+| `WheelMode::ScrollLanes` | Alternative scheme: plain wheel scrolls lanes |
+| Drag | Pan time and lanes; a throw keeps moving (with `animate`) |
+| Shift+drag, drag on the ruler | Select a time range and measure it |
+| Middle-button drag, Ctrl+drag | Zoom box |
+| Hover (live) | Hold the live window |
 | Hover anywhere on the timeline / frame bar / minimap | Shared time cursor with the time on the ruler |
 | Click | Select zone (and its call site; detaches the live view); click on empty space clears |
 | Click on a flag on the ruler | Centre the window on it |
@@ -969,7 +886,7 @@ pass closes it.
 | W / S, A / D | Zoom / pan (continuous, accelerating ×1 → ×4) |
 | ← / →, ↑ / ↓ | Pan 10 % / zoom (animated) |
 | Frame bar: wheel / drag / Shift+drag / double-click | Zoom / pan / select frames / whole history |
-| Frame bar: drag a window tab (top edge) | Move the window's start / end (`frame_bar_handles`) |
+| Frame bar: drag a window tab (top edge) | Move the window's start / end |
 | Minimap: drag the frame / its edges / click / wheel | Move / resize the window / glide there / zoom |
 | Alt+← / Alt+→, mouse back/forward, ◀ ▶ | Window history (jumps, and camera steps merged by `coalesce_history_ms`) |
 | Esc | Clear the zone and range selection |
@@ -1033,20 +950,14 @@ anchored exactly at the cursor on every animation frame.
   table cells are written into the table's buffer; search is a per-call-site
   mask refreshed when the needle or the exact definition revision changes.
 - **Repaint**: `ProfPanel::with_live` — only on the snapshot-publish
-  event, `ProfPanel::with_collector` — only on the "new data" event
-  (`Collector::set_on_data`); both at most `repaint_fps`, to the panel's
-  viewport, never for the UI thread's own records, and set
-  `poll_repaint = false`: zero frames idle (recording on or off) and
-  paused (`tests/panel_events.rs`). Polling (`poll_repaint`, default
-  `true`) is left only for a bare `prof_view` with `live` fed by app code:
-  while not paused and new data is visible (the live view is following, or
-  the stopped window still touches the tail), `request_repaint_after(1/fps)`
-  (30 fps default); after `idle_after_ms` without new data, a slow poll
-  (`idle_repaint_ms`); paused, `live = false` or a held / detached window
-  in the past — none. A frozen live view with a collector repaints only on
-  the collector's data events (the "Go live +Δ" pill, the minimap and the
-  toolbar count show the new data) and goes quiet after them
-  (`tests/live_view.rs`).
+  event (`LiveCollector::set_on_change`), at most `repaint_fps`, to the
+  panel's viewport, never for the UI thread's own records: zero frames
+  idle (recording on or off) and paused (`tests/panel_events.rs`). There is
+  no polling timer; an app that appends to a `Capture` itself requests a
+  repaint on its own data event. A frozen live view with a collector
+  repaints only on the collector's data events (the "Go live +Δ" pill, the
+  minimap and the source card count show the new data) and goes quiet
+  after them (`tests/live_view.rs`).
 - **Background analysis** wakes the UI when a result lands; a data change
   within `analysis_refresh_ms` schedules exactly one wake-up at the end of
   the throttle (never a timer loop). A panic inside an analysis is caught:
@@ -1078,7 +989,7 @@ Cyrillic, and the crate's UI code has no Cyrillic literals outside the set
 `ProfTheme::dark()` / `ProfTheme::light()`. All colors and fonts are
 fields (UI strings — `strings: ProfStrings`, see «Language»), grouped into chrome (`bg`,
 `strip_bg`, `lane_*`, `text*`, `grid`, `separator`, `ruler_*`, `scroll_*`,
-`splitter`, `accent`, `range_fill`) and semantics (bar palette parameters
+`accent`, `range_fill`) and semantics (bar palette parameters
 `bar_saturation` / `bar_lightness` / `bar_lightness_jitter`, `bar_unknown`,
 `bar_merged`, label inks `text_on_light` / `text_on_dark`, outlines,
 `open_marker`, `restricted`, `lock_wait`, `search_dim`, frame colors,
@@ -1086,7 +997,7 @@ minimap (`minimap_handle` — the window frame's edge handles, ≥ 3:1 on the
 minimap and on the frame bar, where it marks the window tabs), plots
 (`plot_line`, `counter_line` ≥ 3:1 on the lanes; `plot_fill`), message
 levels,
-live view and axes: `live_badge` / `live_badge_ink` (the "● Live" dot,
+live view and axes: `live_badge` / `live_badge_ink` (the live badge,
 "Go live" / "held" pills; ink is AA on the badge), `axis_text` (readable
 axis labels), `axis_grid`, `frame_clipped` (frame bar "clipped" notch),
 selection and navigation: `selection_fill` (translucent range / zoom box
@@ -1098,7 +1009,7 @@ memory: `mem_line` / `mem_fill` (lanes), `mem_peak`, `mem_leak`, `mem_free`,
 (six lane colors, cycled by `pool_color`); stacks and source:
 `stack_inline`, `stack_unresolved`, `source_count` (readable text),
 `source_line_bg` (highlighted source line; table text reads on it)),
-plus nested `table: TableTheme` and `tabs: TabTheme`. Call-site colors:
+plus a nested `table: TableTheme`. Call-site colors:
 explicit `Location::color` wins; otherwise a stable FNV hash of the name
 (or of the category, when set — same hue per category, lightness jitters
 by name) → hue, with the theme's saturation/lightness. Label ink is chosen
@@ -1109,34 +1020,30 @@ belongs to `egui-theme-kit`.
 ## Config (`ProfConfig`, all sanitized)
 
 Heights (`row_h` 18, `lane_header_h` 20, `lane_gap` 4, `plot_h` 44,
-`ruler_h` 22, `frame_bar_h` 56, `minimap_h` 26), `timeline_fraction` 0.6,
-`lod_px` 2, `min_label_px` 28, `min_tick_px` 80, spans (`min_span_ns` 100,
+`ruler_h` 22, `frame_bar_h` 56, `minimap_h` 26), `lod_px` 2,
+`min_label_px` 28, `min_tick_px` 80, spans (`min_span_ns` 100,
 `max_span_ns` 1 h, `default_span_ns` 100 ms), `wheel_mode`,
 `wheel_zoom_speed` 0.004, `key_zoom_rate` 3/s, `key_pan_rate` 1/s,
-`repaint_fps` 30, `idle_after_ms` 1000, `idle_repaint_ms` 250,
+`repaint_fps` 30 (throttle of event-driven repaints, not a timer),
 `stats_throttle_ms` 150, `analysis_refresh_ms` 2000 (insights / find /
 compare / locks / memory recompute on new data at most this often),
 `frame_budget_ms` 16.67, `frame_bar_px` 3, `show_plots`, `show_messages`,
 `show_memory` (true; lanes only when the capture has memory), `memory_h` 52,
-`live`, `poll_repaint` (true; `with_live` turns it off),
+`live` (the recording grows: follow the tail, live view),
 `max_label_cache` 4096, `own_viewport` (false; see «Memory of the panel
-itself»), live view: `live_hold_on_hover` (true), `detach_on_select`
-(true), `frame_bar_scale` (`FrameBarScale::Budget(2.0)` — multiplier
-clamped to 1…100; `Auto`), `plot_scale` (`PlotScale::Window`; `History`,
-`Fixed(min, max)` — an invalid range falls back to `Window`),
-`fit_on_open` (true, files only), `axis_shrink_ms` 2000, camera:
-`animate` (true), `zoom_anim_ms` 70 (time constant of the wheel zoom /
-pan approach), `fit_anim_ms` 250 (duration of transitions), `fling`
-(true), `fling_decay_ms` 250, `frame_bar_drag` (`FrameBarDrag::Pan`;
-`Select`), selection and navigation: `range_select` (true), `zoom_box`
-(true), `ruler_mode` (`RulerMode::FromStart`; `WallClock`, `Offsets`),
-`wall_clock_utc_offset_min` 0 (clamped to ±1440), `coalesce_history_ms`
-400 (0 — camera steps are not recorded), polish: `density`
+itself»), live view: `frame_bar_scale` (`FrameBarScale::Budget(2.0)` —
+multiplier clamped to 1…100; `Auto`), `plot_scale` (`PlotScale::Window`;
+`History`, `Fixed(min, max)` — an invalid range falls back to `Window`),
+`axis_shrink_ms` 2000, camera: `animate` (true; also the inertia of a
+throw), `zoom_anim_ms` 70 (time constant of the wheel zoom / pan
+approach), `fit_anim_ms` 250 (duration of transitions), `fling_decay_ms`
+250, selection and navigation: `ruler_mode` (`RulerMode::FromStart`;
+`WallClock`, `Offsets`), `wall_clock_utc_offset_min` 0 (clamped to ±1440),
+`coalesce_history_ms` 400 (50…60000), polish: `density`
 (`Density::Normal`; `Compact` / `Comfortable` override `row_h`,
 `lane_header_h`, `lane_gap`, `plot_h`, `memory_h` and the zone label font),
-`zone_duration_labels` (true), `lane_anim_ms` 120 (0 — instant),
-`lane_drag` (false), `header_wheel_scrolls` (true), `frame_bar_handles`
-(true), `follow_smooth_ms` 0 (off). NaN and ±∞ fall back to defaults;
+`lane_anim_ms` 120 (0 — instant), `lane_drag` (false),
+`follow_smooth_ms` 0 (off). NaN and ±∞ fall back to defaults;
 finite values are clamped into each field's range (`row_h = -5` gives 4,
 not 18; `lane_gap`, `frame_bar_h` and `minimap_h` accept 0); the spans are
 ordered so that `min_span ≤ default_span ≤ max_span`.
@@ -1151,7 +1058,7 @@ literal (`ProfEvents::default()` works). `zone_selection_changed`, `location_sel
 (`ProfPanel::save_to`, or `prof_core::export::save_capture`),
 `export_requested` (`ProfPanel::export_chrome_trace`), `view_changed`,
 `frame_selected`, `baseline_requested` (`ProfPanel::load_baseline`, or load
-a file → `ProfState::set_baseline`), `memory_accounting_requested` (the
+a file → `ProfState::replace_baseline`), `memory_accounting_requested` (the
 guided Memory question's "Enable memory accounting" button, only with
 `SourceCapabilities::memory_accounting`; the app turns accounting on),
 `callsite_state` (call-site control
@@ -1175,7 +1082,7 @@ two frame sets; dark/light switch, RU/EN switch (`ProfStrings`) and
 "Hide" (`ProfPanel::set_visible`: the history is detached, the gap shows as
 a band); save, Chrome Trace export and baseline load through the panel's
 background helpers into / from the temp directory. Runs the guided (C)
-panel (`ProfPanel::show_guided`) with `LiveCollector` (event-driven). `-- --shm` also
+panel (`ProfPanel::show`) with `LiveCollector` (event-driven). `-- --shm` also
 streams the recording to `prof-viewer` over shared memory. `-- --alloc`
 turns on memory accounting (`prof_alloc::ProfAlloc` is the demo's global
 allocator with 12-frame stacks; without the flag each allocation costs one
@@ -1199,14 +1106,15 @@ in the same frame while paused, open zones reach capture end, empty
 capture, tiny / zero-size `Ui`, stable lane order and height, keyboard,
 two panels with different ids, stats ↔ timeline selection sync, throttled
 stats, frame bar click/drag, minimap, window history, paused collector
-does not grow, repaint policy, flame / tree / messages, toolbar requests,
+does not grow, no polling without events, flame / tree / messages,
+source-card requests (pause, save, export, clear with confirmation, tool switch),
 live view (`tests/live_view.rs`: the audit's proof tests inverted — a
 clicked zone stays in view while recording, a still pointer keeps its
 zone while data arrives and leaving resumes following, the frame bar does
 not shift under the pointer (also compressed to 3000 frames), a file
 opens fitted, zoom detaches with a "Go live +Δ" pill and the pill / `End`
-/ "● Live" go live; the evicted-window banner; no polling for a window in
-the past; views below do not rebuild for a frozen window; a frozen panel
+/ "Freeze view" and `End` go live; the evicted-window banner; no polling
+for a following, past or file window; views below do not rebuild for a frozen window; a frozen panel
 with a collector repaints only on data events and goes quiet; memory lane
 scale stable under pan, grows at once, shrinks after the hold; frame bar
 2 × budget ignores outliers; plot scale by window vs `History` /
@@ -1217,19 +1125,19 @@ stays put on every animation frame and the result is the same at
 30 / 60 / 144 Hz and for any split of the scroll; animations finish in a
 bounded number of frames and then the panel requests none (checked by
 egui's repaint causes); a throw travels `v·τ` ±10 % and decays, a press
-catches it, a stop before release throws nothing, `fling: false`; soft
+catches it, a stop before release throws nothing, `animate: false`; soft
 bounds — at most half a window past the data, then back to the edge;
 frame bar zoom around the frame under the cursor, pan, double-click fit,
 a zoomed bar stays away from the edge while following and rides it at
 the edge; minimap brush edges / body / click / double-click; churn and
 size histograms zoom / pan / fit; the Find zone range and zoom survive a
 recompute; every camera action detaches, "Go live" is animated and keeps
-following; toolbar `−` / `+` / "Fit zone" / window length, glyphs present
+following; navigation `−` / `+` / "Fit zone" / window length, glyphs present
 in the font), selection and navigation (`tests/selection.rs`: Shift+drag
 selects exactly the range under the pointer with a duration pill and
-Esc clears, `range_select: false` pans; a drag on the ruler selects and
-detaches the live view; middle / Ctrl zoom box with a history entry,
-`zoom_box: false` pans; double click on empty space zooms out ×4 around
+Esc clears; a drag on the ruler selects and
+detaches the live view; middle / Ctrl zoom box with a history entry;
+double click on empty space zooms out ×4 around
 the cursor, on the selection fits it; statistics of the selection equal
 `Capture::stats(range)` and are computed in the background, flame graph
 and call tree follow the selection; the shared time cursor is drawn on the
@@ -1237,7 +1145,7 @@ timeline, frame bar and minimap and the panel goes quiet once the pointer
 stops; absolute ruler labels stay put while panning, `Offsets` and the
 menu override; Enter walks search matches in time with a "k/N" counter,
 Shift+Enter / F3; ten wheel steps make one history entry, a pause makes
-two, `coalesce_history_ms: 0` none; `[` / `]` / Home / End; `M` flags,
+two; `[` / `]` / Home / End; `M` flags,
 click on a flag; `?` help in both languages), polish (`tests/polish.rs`: a
 one-sample plot spike is drawn at 72 shifts on three zoom levels and does
 not move in y, the line is one `PathShape`, buckets ≤ width + 3; the value
@@ -1246,13 +1154,13 @@ when it fits, elided names; density presets and the panel override;
 rounded zones; lane height animation — an intermediate height, ≤ 10
 frames, then `repaint_delay == MAX` with no repaint cause from the panel,
 `animate: false` instant; lane order by API and by header drag with
-`lane_drag` (a pan without it); wheel over a header; Z / Shift+Z / mouse
+`lane_drag` (a pan without it); wheel over a header (scroll vs zoom); Z / Shift+Z / mouse
 buttons 4 / 5; W/S/A/D acceleration; Ctrl+F; freezing the live view while
 recording continues; "Find zone in the selection" from the menu and the
 histogram axes; frame bar window tabs; Memory chart axes; the minimap while
 recording and after it (at most three wake-ups, then quiet); tabular
 digits; smooth following),
-AccessKit, recording restrictions (toolbar summary and its hover, stats
+AccessKit, recording restrictions (source-card summary and its hover, stats
 row mark, zone tooltip); analysis views (`tests/analysis_views.rs`:
 background jobs, evidence links, find / compare, throttle wake-up,
 `invalidate`), locks (`tests/locks.rs`: real contention on
@@ -1290,7 +1198,7 @@ the open handle, UNC / device paths from data never opened, remap cannot
 escape its directory, reader threads, byte-bounded cache, long lines cut,
 request cleared by error and reset), stack-tree cut of internal frames
 (bottom-up merge, top-down fold into «self»).
-Guided layout: `tests/workspace.rs` (routes and Back, source identity —
+Layout: `tests/workspace.rs` (routes and Back, source identity —
 a new session drops selection and baseline, a late baseline of the
 previous source is not applied — capabilities, clear confirmation, all
 expert tools reachable, no idle polling) and `tests/guided_extras.rs`
@@ -1332,7 +1240,7 @@ theme contrast in `tests/units.rs`.
   Preparing publication belongs on the ingest/load worker: cloning an
   unpublished, owned capture may otherwise copy large analysis structures
   during a query submission. Live capture and `ProfIo::load` publish shared
-  snapshots; direct `prof_view(&Capture, ...)` callers retain this ownership
+  snapshots; direct `prof_workspace(&Capture, ...)` / `show_capture` callers retain this ownership
   responsibility. A shared snapshot is not a total RAM budget.
 - Bounded requests/results do not bound whole-process memory. Cold
   normalization temporarily holds raw location definitions; appending while

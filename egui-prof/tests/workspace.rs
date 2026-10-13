@@ -3,10 +3,12 @@
 
 use egui::Id;
 use egui_prof::{
-    InvestigationQuestion, InvestigationStep, ProfConfig, ProfState, ProfTheme, ProfView,
+    InvestigationQuestion, InvestigationStep, LiveView, ProfConfig, ProfState, ProfTheme, ProfView,
     ProfWorkspace, SourceInfo, SourceKind, ViewScope, prof_workspace,
 };
-use egui_test_rig::Rig;
+use egui_test_rig::{Rig, ev};
+use prof_core::analysis::synth::{SynthConfig, synth_capture};
+use prof_core::format::{BlockWriter, SavedIntegrity};
 use prof_core::{Capture, TimeRange};
 
 fn show(
@@ -28,6 +30,7 @@ fn show(
             theme,
             state,
             workspace,
+            None,
         );
     })
 }
@@ -126,6 +129,7 @@ fn ctrl_f_opens_collapsed_navigation_and_focuses_search() {
             &theme,
             &mut state,
             &mut workspace,
+            None,
         );
     });
     assert_eq!(
@@ -220,7 +224,7 @@ fn hot_source_inspector_uses_query_object_instead_of_previous_selection() {
 }
 
 #[test]
-fn legacy_panel_rebinding_source_does_not_reuse_selection_or_baseline() {
+fn panel_rebinding_source_does_not_reuse_selection_or_baseline() {
     let cap = Capture::new();
     let rig = Rig::new([1100.0, 800.0]);
     let mut panel = egui_prof::ProfPanel::new(Id::new("legacy-source"));
@@ -234,9 +238,9 @@ fn legacy_panel_rebinding_source_does_not_reuse_selection_or_baseline() {
         start_ns: 1,
         end_ns: 2,
     }));
-    panel
+    let _ = panel
         .state
-        .set_baseline(Some((std::sync::Arc::new(cap.clone()), "A base".into())));
+        .replace_baseline(Some((std::sync::Arc::new(cap.clone()), "A base".into())));
     panel.state.set_view(ProfView::Memory);
     panel
         .workspace
@@ -246,7 +250,7 @@ fn legacy_panel_rebinding_source_does_not_reuse_selection_or_baseline() {
     });
     assert!(
         panel.state.selection().is_none(),
-        "смена сессии действует и на legacy API"
+        "смена сессии действует и на панель"
     );
     assert!(panel.state.baseline().is_none());
     assert_eq!(
@@ -350,6 +354,7 @@ fn read_only_source_cannot_enable_recording_controls_by_config() {
             &theme,
             &mut state,
             &mut workspace,
+            None,
         );
         assert_eq!(events.pause_requested, None);
         assert!(!events.clear_requested);
@@ -401,6 +406,7 @@ fn clear_requires_second_click_and_revoked_capability_cancels_confirmation() {
             &theme,
             &mut state,
             &mut workspace,
+            None,
         )
         .clear_requested;
     });
@@ -439,7 +445,7 @@ fn late_baseline_from_previous_source_is_not_applied() {
         .workspace
         .set_source(SourceInfo::new("a", "A", SourceKind::File));
     rig.frame(vec![], |ui| {
-        let _ = panel.show_guided_capture(ui, &cap);
+        let _ = panel.show_capture(ui, &cap);
     });
     let ticket = panel.load_baseline(&file).unwrap();
     panel
@@ -449,7 +455,7 @@ fn late_baseline_from_previous_source_is_not_applied() {
     let mut completed = false;
     while !completed && std::time::Instant::now() < deadline {
         rig.frame(vec![], |ui| {
-            let events = panel.show_guided_capture(ui, &cap);
+            let events = panel.show_capture(ui, &cap);
             for done in events.io {
                 if done.ticket == ticket {
                     assert!(done.error().is_none(), "{done:?}");
@@ -467,4 +473,139 @@ fn late_baseline_from_previous_source_is_not_applied() {
         panel.state.baseline().is_none(),
         "база предыдущей сессии не применена"
     );
+}
+
+/// Карточка источника: сводка потерь (потерянные события, отказы сохранения
+/// текста) со счётчиками и подсказкой при наведении. Ограничения и фильтры
+/// записи — `tests/recording.rs`.
+#[test]
+fn source_card_shows_loss_counts_with_a_hover_explanation() {
+    let mut cap = synth_capture(&SynthConfig {
+        frames: 3,
+        ..SynthConfig::default()
+    });
+    let mut writer = BlockWriter::new();
+    writer.begin(Vec::new(), 0, 0, 0);
+    writer.capture_integrity(SavedIntegrity {
+        dropped_events: 5,
+        text_storage_losses: 7,
+        ..Default::default()
+    });
+    cap.ingest_block(&writer.finish());
+    let theme = ProfTheme::dark().english();
+    let rig = Rig::new([1300.0, 800.0]);
+    let mut state = ProfState::new();
+    let mut workspace = ProfWorkspace::default();
+    let out = show(&rig, &cap, &theme, &mut state, &mut workspace);
+    let summary = out
+        .text_hits()
+        .into_iter()
+        .find(|h| h.text == "dropped 5 · Text storage refusals 7")
+        .unwrap_or_else(|| panic!("сводка потерь: {:?}", out.texts()));
+    // Подсказка — по наведению, без таймера в простое.
+    let at = summary.pos + summary.galley.rect.center().to_vec2();
+    let _ = rig.frame(vec![egui::Event::PointerMoved(at)], |ui| {
+        let _ = prof_workspace(
+            ui,
+            Id::new("guided"),
+            &cap,
+            &ProfConfig {
+                live: false,
+                ..ProfConfig::default()
+            },
+            &theme,
+            &mut state,
+            &mut workspace,
+            None,
+        );
+    });
+    rig.set_dt(0.6);
+    let _ = show(&rig, &cap, &theme, &mut state, &mut workspace);
+    let out = show(&rig, &cap, &theme, &mut state, &mut workspace);
+    assert!(
+        out.has_text(theme.strings.text_storage_losses_hint.as_ref()),
+        "{:?}",
+        out.texts()
+    );
+    // Целостность без потерь — сводки нет.
+    let clean = synth_capture(&SynthConfig {
+        frames: 3,
+        ..SynthConfig::default()
+    });
+    let mut state = ProfState::new();
+    let mut workspace = ProfWorkspace::default();
+    let out = show(&rig, &clean, &theme, &mut state, &mut workspace);
+    assert!(!out.texts().iter().any(|t| t.starts_with("dropped")));
+}
+
+/// Выбранный колсайт подписан в карточке источника.
+#[test]
+fn source_card_names_the_selected_callsite() {
+    let cap = synth_capture(&SynthConfig {
+        frames: 3,
+        ..SynthConfig::default()
+    });
+    let first = prof_core::LocationId::from_raw(1);
+    let name = cap.location(first).unwrap().name.to_string();
+    let theme = ProfTheme::dark().english();
+    let rig = Rig::new([1300.0, 800.0]);
+    let mut state = ProfState::new();
+    let mut workspace = ProfWorkspace::default();
+    let out = show(&rig, &cap, &theme, &mut state, &mut workspace);
+    let before = out.texts().iter().filter(|t| **t == name).count();
+    state.select_location(Some(first));
+    let out = show(&rig, &cap, &theme, &mut state, &mut workspace);
+    let after = out.texts().iter().filter(|t| **t == name).count();
+    assert!(
+        after > before,
+        "подпись выбранного колсайта: {:?}",
+        out.texts()
+    );
+}
+
+/// «Заморозить вид» в карточке живого источника отцепляет окно (запись
+/// идёт), «К последним данным» возвращает его к хвосту.
+#[test]
+fn freeze_view_and_follow_buttons_drive_the_live_view() {
+    let cap = synth_capture(&SynthConfig {
+        frames: 30,
+        ..SynthConfig::default()
+    });
+    let theme = ProfTheme::dark().english();
+    let rig = Rig::new([1300.0, 800.0]);
+    let mut state = ProfState::new();
+    let mut workspace = ProfWorkspace::default();
+    workspace.set_source(SourceInfo::new("live", "live", SourceKind::Live));
+    let cfg = ProfConfig::default();
+    let frame = |events: Vec<egui::Event>, state: &mut ProfState, workspace: &mut ProfWorkspace| {
+        rig.frame(events, |ui| {
+            let _ = prof_workspace(
+                ui,
+                Id::new("guided"),
+                &cap,
+                &cfg,
+                &theme,
+                state,
+                workspace,
+                None,
+            );
+        })
+    };
+    let click = |text: &str, state: &mut ProfState, workspace: &mut ProfWorkspace| {
+        let out = frame(vec![], state, workspace);
+        let hit = out
+            .find_text(text)
+            .unwrap_or_else(|| panic!("нет «{text}»: {:?}", out.texts()));
+        let at = hit.pos + hit.galley.size() / 2.0;
+        let _ = frame(vec![egui::Event::PointerMoved(at)], state, workspace);
+        let _ = frame(ev::click(at, egui::Modifiers::NONE), state, workspace);
+    };
+    let _ = frame(vec![], &mut state, &mut workspace);
+    assert_eq!(state.live_view(), LiveView::Following);
+    click("Freeze view", &mut state, &mut workspace);
+    assert_eq!(state.live_view(), LiveView::Detached, "вид заморожен");
+    let out = frame(vec![egui::Event::PointerGone], &mut state, &mut workspace);
+    assert!(!out.has_text("Freeze view"), "кнопка нужна, пока вид едет");
+    click("Go to latest data", &mut state, &mut workspace);
+    assert_ne!(state.live_view(), LiveView::Detached, "снова к хвосту");
 }

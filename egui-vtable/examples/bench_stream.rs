@@ -262,7 +262,7 @@ impl Arm {
         let output = self.rig.frame(Vec::new(), |ui| {
             shown = match &self.storage {
                 Storage::Fifo(source) => {
-                    egui_vtable::virtual_table_source(
+                    egui_vtable::virtual_table(
                         ui,
                         Id::new("stream-bench"),
                         source,

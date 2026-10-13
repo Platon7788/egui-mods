@@ -5,7 +5,7 @@ mod common;
 
 use common::{Slots, collect, ctrl, finish, frame, hover, manual, nest, settle, zone};
 use egui::{Event, Id, Modifiers, Pos2, Rect, UiBuilder, Vec2, pos2, vec2};
-use egui_prof::{ProfConfig, ProfState, ProfTheme, WheelMode, prof_view};
+use egui_prof::{LiveView, ProfConfig, ProfState, ProfTheme, WheelMode};
 use egui_test_rig::{Rig, ev};
 use prof_core::{Capture, TimeRange};
 
@@ -77,7 +77,10 @@ fn ctrl_wheel_zoom_keeps_time_under_cursor() {
         (t_after - t_before).abs() <= span_before * 1e-9,
         "момент под курсором: {t_before} -> {t_after}"
     );
-    assert!(!st.is_following(), "ручной масштаб снимает следование");
+    assert!(
+        st.live_view() == LiveView::Detached,
+        "ручной масштаб снимает следование"
+    );
 }
 
 #[test]
@@ -123,7 +126,9 @@ fn wheel_in_parent_scroll_area_is_consumed() {
     let cap = simple();
     let cfg = ProfConfig::default();
     let theme = ProfTheme::dark();
-    let rig = Rig::new([800.0, 600.0]);
+    // Карточка источника занимает верх панели: области панели и родителя
+    // больше, чем у прежней раскладки.
+    let rig = Rig::new([800.0, 1000.0]);
     let mut st = ProfState::new();
     fit_all(&mut st, &cap);
     let spacer = std::cell::Cell::new(Rect::NOTHING);
@@ -132,8 +137,8 @@ fn wheel_in_parent_scroll_area_is_consumed() {
             egui::ScrollArea::vertical()
                 .id_salt("outer")
                 .show(ui, |ui| {
-                    ui.allocate_ui(vec2(700.0, 400.0), |ui| {
-                        let _ = prof_view(ui, Id::new("nested"), &cap, &cfg, &theme, st);
+                    ui.allocate_ui(vec2(700.0, 700.0), |ui| {
+                        let _ = common::show_id(ui, Id::new("nested"), &cap, &cfg, &theme, st);
                     });
                     spacer.set(ui.allocate_space(vec2(700.0, 2000.0)).1);
                 });
@@ -157,7 +162,7 @@ fn wheel_in_parent_scroll_area_is_consumed() {
     }
     assert_eq!(st.timeline_rect().top(), top0, "родитель не прокрутился");
     // Контроль: колесо над разделителем прокручивает родителя.
-    let q = pos2(spacer.get().center().x, 560.0);
+    let q = pos2(spacer.get().center().x, 850.0);
     for _ in 0..3 {
         let _ = draw(
             vec![
@@ -345,6 +350,7 @@ fn search_dims_after_async_mask_acceptance_without_mouse_while_paused() {
     let mut st = ProfState::new();
     st.set_paused(true);
     fit_all(&mut st, &cap);
+    common::open_navigation(&rig, &cap, &cfg, &mut st);
     let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
     assert_eq!(st.debug().dimmed_bars, 0);
     let search = st.search_rect();
@@ -457,7 +463,7 @@ fn tiny_and_zero_size_ui_do_not_panic() {
                 rig.frame(events, |ui| {
                     let r = Rect::from_min_size(Pos2::ZERO, size);
                     ui.scope_builder(UiBuilder::new().max_rect(r), |ui| {
-                        let _ = prof_view(ui, Id::new("tiny"), &cap, &cfg, &theme, &mut st);
+                        let _ = common::show_id(ui, Id::new("tiny"), &cap, &cfg, &theme, &mut st);
                     });
                 });
             }
@@ -618,6 +624,15 @@ fn keyboard_zoom_pan_escape_and_f() {
     );
     let _ = finish(&rig, &cap, &cfg, &mut st);
     assert!(st.window_f64().1 < span_f, "↑ приближает");
+    // Выбор добавил в карточку блок объекта и сдвинул таймлайн: курсор — на
+    // его новое место.
+    let _ = frame(
+        &rig,
+        hover(st.timeline_rect().center()),
+        &cap,
+        &cfg,
+        &mut st,
+    );
     let _ = frame(
         &rig,
         ev::key(egui::Key::Escape, Modifiers::NONE),

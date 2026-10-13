@@ -108,7 +108,7 @@ fn selection_matches_a_btreeset_model() {
                 }
                 _ => {
                     let gone = ids[rng.below(ids.len())];
-                    let changed = st.remap_selection(|n| (n != gone).then_some(n));
+                    let changed = st.remap_selection(&a, |n| (n != gone).then_some(n));
                     assert_eq!(changed, model.remove(&gone));
                     anchor = st.selection_anchor();
                 }
@@ -155,4 +155,37 @@ fn removal_epoch_moves_only_on_removals() {
     assert_eq!(a.removal_epoch(), e, "дописывание и раскрытие не чистят");
     assert!(a.remove(c));
     assert_ne!(a.removal_epoch(), e);
+}
+
+#[test]
+fn remap_selection_into_a_new_arena_binds_without_reset() {
+    let mut a = TreeArena::<Item>::new();
+    let x = a.add_root(Item);
+    let mut b = TreeArena::<Item>::new();
+    // Другой слот: иначе id `y` совпал бы с `x` и состав не изменился бы.
+    let _ = b.add_root(Item);
+    let y = b.add_root(Item);
+    assert_ne!(x, y);
+    let mut st = TreeState::new();
+    assert!(!st.bind_instance(a.instance_id()));
+    st.select(x);
+    assert!(st.remap_selection(&b, |n| (n == x).then_some(y)));
+    assert!(
+        !st.bind_instance(b.instance_id()),
+        "remap уже привязал состояние к новой арене"
+    );
+    assert_eq!(st.selected().collect::<Vec<_>>(), [y]);
+    assert_eq!(st.selection_anchor(), Some(y));
+}
+
+#[test]
+fn a_new_arena_without_remap_resets_the_selection() {
+    let mut a = TreeArena::<Item>::new();
+    let x = a.add_root(Item);
+    let b = TreeArena::<Item>::new();
+    let mut st = TreeState::new();
+    assert!(!st.bind_instance(a.instance_id()));
+    st.select(x);
+    assert!(st.bind_instance(b.instance_id()));
+    assert!(!st.has_selection());
 }

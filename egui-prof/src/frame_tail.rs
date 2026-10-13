@@ -1,6 +1,6 @@
 //! Хвост кадра egui в учёте памяти: тесселяция и отрисовка панели.
 //!
-//! Кадр [`crate::prof_view`] идёт под `prof_core::mem::quiet()`, но это
+//! Кадр [`crate::prof_workspace`] идёт под `prof_core::mem::quiet()`, но это
 //! только тело панели. Фигуры кадра тесселирует бэкенд (eframe) уже
 //! **после** прохода egui — `Context::tessellate` после `run_ui`, затем
 //! отрисовка; эти выделения (`epaint::tessellator`, меши, буферы) — работа
@@ -77,7 +77,7 @@ thread_local! {
 }
 
 /// Плагин egui: гард учёта памяти на хвост кадра (см. модуль).
-/// Регистрируется сам первым кадром [`crate::prof_view`]; вручную —
+/// Регистрируется сам первым кадром [`crate::prof_workspace`]; вручную —
 /// `ctx.add_plugin(FrameTailPlugin)` (повтор ничего не делает).
 #[derive(Debug, Default)]
 pub struct FrameTailPlugin;

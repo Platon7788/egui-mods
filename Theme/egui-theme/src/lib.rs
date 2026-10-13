@@ -5,7 +5,7 @@
 //!
 //! Паки (Night Rider, Dark Outlet, Day Rider, …) публикуют константу
 //! [`ThemePalette`], дескриптор [`ThemePack`], необязательные байты
-//! фонового канваса и тонкую обёртку `apply(ctx)`.
+//! фонового канваса и `PACK.apply(ctx)`.
 //!
 //! Производные цвета (заливка выделения, подсветка hover, читаемая ссылка)
 //! считаются **здесь** — методами [`ThemePalette`], — чтобы `Visuals` и мосты
@@ -211,25 +211,14 @@ impl ThemePalette {
         if self.is_dark { 0.22 } else { 0.14 }
     }
 
-    /// Непрозрачная заливка виджета под курсором: `surface` с долей акцента.
-    #[must_use]
-    pub fn hover_fill(&self) -> Color32 {
-        mix(self.surface, self.accent, self.hover_mix())
-    }
-
     /// Полупрозрачная подсветка hover для строк и ячеек (кладётся поверх
-    /// их собственного фона). На `surface` даёт [`Self::hover_fill`] (с точностью
-    /// до округления альфы): акцент с альфой `hover_mix` — это и есть смешение.
+    /// их собственного фона). На `surface` даёт `mix(surface, accent, hover_mix)` (с
+    /// точностью до округления альфы): акцент с альфой `hover_mix` — это и
+    /// есть смешение.
     #[must_use]
     pub fn hover_overlay(&self) -> Color32 {
         let a = (self.hover_mix() * 255.0).round() as u8;
         self.accent.alpha(a).to_color32()
-    }
-
-    /// Непрозрачная заливка нажатого виджета.
-    #[must_use]
-    pub fn active_fill(&self) -> Color32 {
-        mix(self.surface, self.accent, self.active_mix())
     }
 
     /// Заливка виджета под курсором: `surface`, сдвинутая на 6 % к
@@ -285,7 +274,7 @@ impl ThemePalette {
 
     /// Заливка статуса под текст: цвет статуса (он подобран как текст на
     /// тёмном фоне, поэтому как заливка слишком светел), сдвинутый к
-    /// чёрному, пока [`Self::on_status`] не наберёт 4.5:1.
+    /// чёрному, пока [`Self::on_accent`] не наберёт 4.5:1.
     #[must_use]
     pub fn status_fill(&self, status: Status) -> Rgba8 {
         let base = match status {
@@ -297,17 +286,11 @@ impl ThemePalette {
     }
 
     /// Произвольный цвет `base`, сдвинутый к чёрному (к белому для тёмных
-    /// чернил), пока [`Self::on_status`] не наберёт на нём 4.5:1 — заливка
+    /// чернил), пока [`Self::on_accent`] не наберёт на нём 4.5:1 — заливка
     /// под текст для своих цветов (например «вопрос» модалки).
     #[must_use]
     pub fn solid_fill(&self, base: Rgba8) -> Rgba8 {
-        shade_until(base, self.on_status(), 4.5)
-    }
-
-    /// Чернила на [`Self::status_fill`] — те же, что на акцентной заливке.
-    #[must_use]
-    pub fn on_status(&self) -> Rgba8 {
-        self.on_accent()
+        shade_until(base, self.on_accent(), 4.5)
     }
 
     /// Цвет акцентного текста (ссылки, подпись виджета под курсором и при
@@ -477,8 +460,7 @@ pub fn style_onto(style: &mut Style, t: &ThemePalette) {
     style.visuals = visuals(t);
 }
 
-/// Плотные отступы, под которые рисовались паки (раньше их ставил
-/// [`apply`], затирая стиль потребителя). Вызывайте явно:
+/// Плотные отступы, под которые рисовались паки. Вызывайте явно:
 ///
 /// ```
 /// # let ctx = egui::Context::default();
@@ -741,11 +723,11 @@ mod tests {
 
     #[test]
     fn over_and_mix_agree() {
-        // Акцент с альфой `hover_mix` поверх surface — это ровно hover_fill.
+        // Акцент с альфой `hover_mix` поверх surface — это ровно mix(..).
         let t = sample(true);
         let a = (t.hover_mix() * 255.0).round() as u8;
         let composed = t.accent.alpha(a).over(t.surface);
-        let direct = t.hover_fill();
+        let direct = mix(t.surface, t.accent, t.hover_mix());
         assert!((i16::from(composed.2) - i16::from(direct.b())).abs() <= 1);
         assert_eq!(Rgba8::rgb(10, 20, 30).over(Rgba8::rgb(0, 0, 0)).3, 255);
     }

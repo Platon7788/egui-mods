@@ -114,27 +114,6 @@ impl TabResponse {
         self.focused
     }
 
-    /// Одно «главное» действие — то, что возвращает
-    /// [`crate::TabControl::render`]. Приоритет: `Closed` >
-    /// `CloseRequested` > `Reordered` > `Activated` > `DoubleClicked` >
-    /// `AddRequested`; внутри вида — первое по порядку.
-    #[must_use]
-    pub fn primary_action(&self) -> Option<TabAction> {
-        fn rank(a: &TabAction) -> u8 {
-            match a {
-                TabAction::Closed(_) => 0,
-                TabAction::CloseRequested(_) => 1,
-                TabAction::Reordered(_) => 2,
-                TabAction::Activated(_) => 3,
-                TabAction::DoubleClicked(_) => 4,
-                TabAction::AddRequested => 5,
-            }
-        }
-        // `min_by_key` отдаёт первый из равных — порядок внутри вида
-        // сохраняется.
-        self.actions().iter().copied().min_by_key(rank)
-    }
-
     /// Добавить действие. `Activated` схлопывается: за кадр остаётся
     /// последнее, на своей (последней) позиции. При переполнении (не
     /// бывает на практике) лишнее отбрасывается — паники нет.
@@ -160,12 +139,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn primary_action_prefers_close_over_activation() {
+    fn activated_collapses_to_the_last_one() {
         let mut r = TabResponse::default();
         r.push(TabAction::Activated(1));
         r.push(TabAction::Closed(2));
         r.push(TabAction::Activated(3));
-        assert_eq!(r.primary_action(), Some(TabAction::Closed(2)));
         assert_eq!(r.activated(), Some(3));
         assert_eq!(
             r.actions(),

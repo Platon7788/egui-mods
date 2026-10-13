@@ -30,7 +30,7 @@ pub enum Selection {
 /// Сложность: `contains` / `toggle` / `single` / `range_to` / `range_add` —
 /// O(log k) (+ O(k) на освобождение прежних отрезков у `single`/`range_to`),
 /// `len` — O(1), `retain_below` — O(log k), если ничего не выходит за
-/// границу, `retain_below_shift` / `apply_eviction` — O(k) / O(k log v).
+/// границу, `retain_prefix_shift` — O(числа интервалов).
 #[derive(Clone, Debug, Default)]
 pub struct MultiSelection {
     /// `start → last` (включительно). Инварианты: отрезки не пересекаются
@@ -285,19 +285,10 @@ impl MultiSelection {
         changed
     }
 
-    /// Сдвинуть все индексы **на 1 вниз** после FIFO-eviction row 0.
-    /// Row 0 удаляется. Использовать в связке с [`RingBuffer::push`](crate::RingBuffer::push),
-    /// возвращающим флаг eviction. O(k).
-    ///
-    /// Возвращает `true`, если состав set-а поменялся (для непустого
-    /// выделения — всегда: индексы сдвинулись, даже если row 0 не был
-    /// выделен).
-    pub fn retain_below_shift(&mut self) -> bool {
-        self.retain_prefix_shift(1)
-    }
-
     /// Удалить prefix строк и сдвинуть оставшиеся индексы одним batch.
     /// O(числа интервалов), без поштучного обхода большого Ctrl+A.
+    ///
+    /// Возвращает `true`, если состав set-а поменялся.
     pub fn retain_prefix_shift(&mut self, prefix: usize) -> bool {
         if prefix == 0 {
             return false;
@@ -319,35 +310,6 @@ impl MultiSelection {
         self.anchor = self.anchor.and_then(|a| a.checked_sub(prefix));
         self.bump();
         true
-    }
-
-    /// Пере-map всех индексов после **batch-eviction** через
-    /// [`crate::EvictionReport`]. Выкинутые индексы уходят из set, остальные
-    /// сдвигаются на число выкинутых-до-них жертв. Возвращает `true`, если
-    /// состав set-а поменялся. O(k log v).
-    pub fn apply_eviction(&mut self, report: &crate::EvictionReport) -> bool {
-        if report.is_empty() {
-            return false;
-        }
-        let old = std::mem::take(&mut self.runs);
-        self.count = 0;
-        // Выживший «хвост» сплошного отрезка после сжатия остаётся сплошным:
-        // выкинутые внутри него просто «схлопывают» дырки.
-        for (&s, &l) in &old {
-            let below_start = report.count_below(s);
-            let inside = report.count_at_or_below(l) - below_start;
-            let survivors = run_len(s, l) - inside;
-            if survivors > 0 {
-                let new_s = s - below_start;
-                self.insert_run(new_s, new_s + (survivors - 1));
-            }
-        }
-        self.anchor = self.anchor.and_then(|a| report.remap_index(a));
-        let changed = old != self.runs;
-        if changed {
-            self.bump();
-        }
-        changed
     }
 
     // ─── Внутренности интервального хранилища ─────────────────────────
@@ -466,7 +428,6 @@ impl MultiSelection {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::EvictionReport;
     use std::collections::BTreeSet;
 
     #[test]
@@ -562,35 +523,35 @@ mod tests {
     }
 
     #[test]
-    fn retain_below_shift_drops_zero_and_shifts_rest() {
+    fn retain_prefix_shift_drops_zero_and_shifts_rest() {
         let mut s = MultiSelection::new();
         s.single(0); // Row 0 — вытеснится
         s.toggle(3);
         s.toggle(5);
-        assert!(s.retain_below_shift());
+        assert!(s.retain_prefix_shift(1));
         // Row 0 удалён, остальные −1.
         assert_eq!(s.iter().collect::<Vec<_>>(), vec![2, 4]);
     }
 
     #[test]
-    fn retain_below_shift_updates_anchor() {
+    fn retain_prefix_shift_updates_anchor() {
         let mut s = MultiSelection::new();
         s.single(0);
-        s.retain_below_shift();
+        s.retain_prefix_shift(1);
         // Row 0 был anchor'ом → должен обнулиться.
         assert_eq!(s.anchor(), None);
 
         let mut s2 = MultiSelection::new();
         s2.single(3);
-        s2.retain_below_shift();
+        s2.retain_prefix_shift(1);
         assert_eq!(s2.anchor(), Some(2));
     }
 
     #[test]
-    fn retain_below_shift_fast_path_when_empty() {
+    fn retain_prefix_shift_fast_path_when_empty() {
         let mut s = MultiSelection::new();
         assert!(
-            !s.retain_below_shift(),
+            !s.retain_prefix_shift(1),
             "пустое множество — ничего не меняется"
         );
     }
@@ -650,24 +611,6 @@ mod tests {
         assert!(a.is_empty() && b.is_empty());
         assert_eq!(a.anchor(), None);
         assert_eq!(b.anchor(), None);
-    }
-
-    #[test]
-    fn apply_eviction_compacts_and_merges_runs() {
-        let mut s = MultiSelection::new();
-        s.replace([1, 2, 3, 5, 6, 9]);
-        s.set_anchor(Some(6));
-        // Жертвы 3 и 4 → отрезки [1..=3] и [5..=6] после сжатия склеиваются.
-        let r = EvictionReport::from_list(vec![3, 4], 10);
-        assert!(s.apply_eviction(&r));
-        assert_eq!(s.iter().collect::<Vec<_>>(), vec![1, 2, 3, 4, 7]);
-        assert_eq!(s.runs.len(), 2);
-        assert_eq!(s.anchor(), Some(4));
-        s.check_invariants();
-        // Жертвы выше выделения — состав не меняется.
-        let g = s.generation();
-        assert!(!s.apply_eviction(&EvictionReport::from_range(8..10, 10)));
-        assert_eq!(s.generation(), g);
     }
 
     // ─── Сверка с эталонной реализацией на BTreeSet ───────────────────
@@ -760,35 +703,20 @@ mod tests {
             }
             changed
         }
-        fn retain_below_shift(&mut self) -> bool {
+        fn retain_prefix_shift(&mut self, k: usize) -> bool {
+            if k == 0 {
+                return false;
+            }
             if self.set.is_empty() {
                 self.anchor = None;
                 return false;
             }
             let old = std::mem::take(&mut self.set);
             self.set
-                .extend(old.into_iter().filter(|&r| r > 0).map(|r| r - 1));
-            self.anchor = match self.anchor {
-                Some(0) | None => None,
-                Some(a) => Some(a - 1),
-            };
+                .extend(old.into_iter().filter(|&r| r >= k).map(|r| r - k));
+            self.anchor = self.anchor.and_then(|a| a.checked_sub(k));
             self.bump();
             true
-        }
-        fn apply_eviction(&mut self, report: &EvictionReport) -> bool {
-            if report.is_empty() {
-                return false;
-            }
-            let before = self.set.clone();
-            let old = std::mem::take(&mut self.set);
-            self.set
-                .extend(old.into_iter().filter_map(|r| report.remap_index(r)));
-            self.anchor = self.anchor.and_then(|a| report.remap_index(a));
-            let changed = before != self.set;
-            if changed {
-                self.bump();
-            }
-            changed
         }
     }
 
@@ -834,27 +762,9 @@ mod tests {
                         m.replace(lo..hi);
                     }
                     68..=75 => assert_eq!(s.retain_below(i), m.retain_below(i), "{tag}"),
-                    76..=83 => {
-                        assert_eq!(s.retain_below_shift(), m.retain_below_shift(), "{tag}");
-                    }
-                    84..=93 => {
-                        let len = span;
-                        let report = if rng.below(3) == 0 {
-                            let hi = rng.below(len + 1);
-                            let lo = rng.below(hi + 1);
-                            EvictionReport::from_range(lo..hi, len)
-                        } else {
-                            let mut v: Vec<usize> =
-                                (0..rng.below(10)).map(|_| rng.below(len)).collect();
-                            v.sort_unstable();
-                            v.dedup();
-                            EvictionReport::from_list(v, len)
-                        };
-                        assert_eq!(
-                            s.apply_eviction(&report),
-                            m.apply_eviction(&report),
-                            "{tag}"
-                        );
+                    76..=93 => {
+                        let k = rng.below(4);
+                        assert_eq!(s.retain_prefix_shift(k), m.retain_prefix_shift(k), "{tag}");
                     }
                     94..=95 => {
                         s.clear();

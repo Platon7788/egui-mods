@@ -2,6 +2,19 @@
 
 ## Не выпущено
 
+### Удаление legacy (2026-10-13)
+
+- **Ломающее:** модуль `retention` удалён (`RetentionBuffer`, `EvictionReport`,
+  `EvictionPolicy`, `FifoOldest`, `BucketedFifo`, `Custom`). Миграция:
+  FIFO-поток — `egui_vtable::StreamSource` (на `RingBuffer`); нетипичное
+  вытеснение — собственное хранилище.
+- **Ломающее:** `MultiSelection::apply_eviction` и `retain_below_shift`
+  удалены. Миграция: `retain_prefix_shift(1)` (или `retain_prefix_shift(n)`).
+- **Ломающее:** `tsv::write_tsv` удалён, `tsv::write_cell` стал внутренним.
+  Миграция: `BoundedTsv`.
+- **Ломающее:** у `NavigationHistory<A>` нет параметра по умолчанию.
+  Миграция: `NavigationHistory<Anchor>`.
+
 ### Заявка VectRE ADOPT-1 №4: режим счёта фильтра (2026-10-13)
 
 - `filter_bar::FilterCount { WhenFiltered (по умолчанию), Always, Never }` и

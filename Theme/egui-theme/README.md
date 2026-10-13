@@ -4,8 +4,8 @@ Theme core of `egui-custom-mods` for egui 0.36: palette tokens, the pack
 descriptor and the palette → `egui::Visuals` applicator. The packs
 (`egui-theme-night-rider`, `egui-theme-dark-outlet`, `egui-theme-slate-rider`,
 `egui-theme-day-rider`)
-publish `PALETTE` and `PACK`; the runtime registry, widget-theme bridges and
-chrome live in [`egui-theme-kit`](../egui-theme-kit).
+publish `PALETTE` and `PACK`; the runtime registry and widget-theme bridges
+live in [`egui-theme-kit`](../egui-theme-kit) (borderless window chrome — `egui-host`).
 
 ## What's inside
 
@@ -17,12 +17,12 @@ chrome live in [`egui-theme-kit`](../egui-theme-kit).
   `ok`, `warn`, `danger`, `corner`, `is_dark` (fields unchanged: struct
   literals keep working).
 - Derived colors — the single source for `Visuals` and the kit bridges:
-  `selection_alpha()`, `selection_fill()`, `hover_mix()`, `hover_fill()`,
-  `hover_overlay()`, `active_mix()`, `active_fill()`, `link()` (accent text, 4.5:1
+  `selection_alpha()`, `selection_fill()`, `hover_mix()`,
+  `hover_overlay()`, `active_mix()`, `link()` (accent text, 4.5:1
   also on the hover/pressed fills).
 - Fills under text and widget-state colors: `accent_fill()` / `on_accent()`
   (`cta`/`cta_ink`, else the accent darkened until white reaches 4.5:1),
-  `status_fill(Status::{Ok, Warn, Danger})` / `on_status()` / `solid_fill(c)`
+  `status_fill(Status::{Ok, Warn, Danger})` (ink: `on_accent()`) / `solid_fill(c)`
   (status colors shifted toward black until the ink reaches 4.5:1),
   `widget_hover_fill()` (surface +6 % toward the light pole), `widget_pressed_fill()`
   (surface +12 % toward black), `outline()` (`hair` raised to 3:1). `visuals()` follows the
@@ -31,8 +31,8 @@ chrome live in [`egui-theme-kit`](../egui-theme-kit).
   stays `ink`), `expansion` 0.
 - Consumer semantic tokens `SemanticTokens { categorical: [Rgba8; 8], special }`
   (agents, tags, series; magenta "packed" role of IDA/x64dbg): every pack crate
-  exports explicit `SEMANTIC`; `palette.derived_semantic()` / `categorical()` /
-  `special()` / `SemanticTokens::derive` derive them from any palette
+  exports explicit `SEMANTIC`; `SemanticTokens::derive(&palette)` derives them
+  from any palette
   (`derive_categorical(&bgs, is_dark)` / `derive_special(&bgs, is_dark)` for
   custom backgrounds). `ThemePalette::level_tint(LogLevel) -> (bg, fg)` gives
   log-row colors (status tint over `surface`, ink at >= 4.5:1). `delta_e` is
@@ -52,10 +52,8 @@ chrome live in [`egui-theme-kit`](../egui-theme-kit).
 - `Canvas` (feature `canvas`, on by default) — decode a pack's PNG backdrop
   and paint it at one physical pixel per texel with `LINEAR_REPEAT`, including
   non-unit pixels-per-point: `Canvas::load`, `Canvas::from_pack`
-  (`None` when the pack ships no canvas), `paint`, `paint_tinted`, `uv`,
-  `uv_at_scale`, `size`, `texture`; plus `canvas::decode_png`.
-  `uv` retains the PPP=1 logical-point calculation; `uv_at_scale` accepts PPP
-  explicitly. Invalid geometry or scaled extents return empty UV and are not
+  (`None` when the pack ships no canvas), `paint`, `paint_tinted`,
+  `uv_at_scale`, `size`, `texture`. `uv_at_scale` takes the PPP explicitly. Invalid geometry or scaled extents return empty UV and are not
   painted. Loading rejects dimensions above the current backend texture limit
   before decoding pixels. Decoder limits do not cap combined CPU/GPU memory;
   texture names are diagnostic labels rather than cache keys.

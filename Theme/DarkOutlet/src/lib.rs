@@ -11,11 +11,6 @@
 
 use egui_theme::{Rgba8, SemanticTokens, ThemePack, ThemePalette};
 
-pub use egui_theme::{apply as apply_palette, visuals};
-
-/// Имя для списков тем.
-pub const NAME: &str = "Dark Outlet";
-
 /// Байты тайлового PNG (`assets/canvas.png`).
 ///
 /// Загружайте с `TextureOptions::LINEAR_REPEAT`.
@@ -72,15 +67,10 @@ pub const SEMANTIC: SemanticTokens = SemanticTokens {
 /// Дескриптор пака для списков и настроек (`id = "dark-outlet"`).
 pub static PACK: ThemePack = ThemePack {
     id: "dark-outlet",
-    name: NAME,
+    name: "Dark Outlet",
     palette: PALETTE,
     canvas_png: CANVAS,
 };
-
-/// Применить Dark Outlet к контексту egui.
-pub fn apply(ctx: &egui::Context) {
-    egui_theme::apply(ctx, &PALETTE);
-}
 
 #[cfg(test)]
 mod tests {

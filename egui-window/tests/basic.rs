@@ -8,6 +8,13 @@ use eframe::egui::{
 use egui_test_rig::{FrameOutput, TextHit, ev};
 use egui_window::WindowPanel;
 
+/// Свернуть / развернуть окно снаружи: свёрнутость живёт только в `WindowState`.
+fn set_collapsed(ctx: &egui::Context, salt: &str, on: bool) {
+    let mut s = WindowPanel::state(ctx, salt).unwrap_or_default();
+    s.collapsed = on;
+    WindowPanel::set_state(ctx, salt, s);
+}
+
 /// Стенд `egui_test_rig` с прогревочным кадром и часами по секунде на
 /// кадр, чтобы fade-in новой Area (~0.1 с) успевал завершиться и цвета
 /// фигур были без примеси α. Для double-click и короткого клика шаг
@@ -228,54 +235,39 @@ fn viewport_clamp_is_not_persisted() {
 }
 
 #[test]
-fn collapsed_controlled_from_outside() {
+fn collapsed_controlled_through_state() {
     let rig = Rig::new(Vec2::new(800.0, 600.0));
-    let mut collapsed = false;
     let mut out_collapsed = false;
     let mut rect = Rect::ZERO;
-    let show = |ctx: &egui::Context, collapsed: &mut bool| {
+    let show = |ctx: &egui::Context| {
         let r = WindowPanel::new("col")
             .title("t")
             .default_size([200.0, 150.0])
-            .collapsed(collapsed)
             .show(ctx, |ui| {
                 ui.label("body");
             });
         (r.collapsed, r.rect)
     };
     rig.frame(|ctx| {
-        (out_collapsed, rect) = show(ctx, &mut collapsed);
+        (out_collapsed, rect) = show(ctx);
     });
     assert!(!out_collapsed);
-    collapsed = true;
+    set_collapsed(rig.ctx(), "col", true);
     rig.frame(|ctx| {
-        (out_collapsed, rect) = show(ctx, &mut collapsed);
+        (out_collapsed, rect) = show(ctx);
     });
-    assert!(out_collapsed, "свёрнуто по флагу приложения");
+    assert!(out_collapsed, "свёрнуто через set_state");
     assert!(rect.height() < 40.0, "видна одна полоса: {rect:?}");
-    collapsed = false;
+    set_collapsed(rig.ctx(), "col", false);
     rig.frame(|ctx| {
-        (out_collapsed, rect) = show(ctx, &mut collapsed);
+        (out_collapsed, rect) = show(ctx);
     });
     assert!(!out_collapsed);
     assert!(rect.height() > 100.0);
-
-    // Статический сеттер без &mut bool.
-    let mut c2 = false;
-    rig.frame(|ctx| {
-        WindowPanel::new("col2")
-            .default_size([200.0, 150.0])
-            .show(ctx, |_| {});
-    });
-    WindowPanel::set_collapsed(rig.ctx(), "col2", true);
-    assert_eq!(WindowPanel::is_collapsed(rig.ctx(), "col2"), Some(true));
-    rig.frame(|ctx| {
-        c2 = WindowPanel::new("col2")
-            .default_size([200.0, 150.0])
-            .show(ctx, |_| {})
-            .collapsed;
-    });
-    assert!(c2, "set_collapsed подействовал со следующего кадра");
+    assert_eq!(
+        WindowPanel::state(rig.ctx(), "col").map(|s| s.collapsed),
+        Some(false)
+    );
 }
 
 #[test]
@@ -290,7 +282,7 @@ fn fixed_axis_has_no_handle() {
                 .show(ctx, |_| {});
         });
     }
-    let id = Id::new(("egui-window", "fx"));
+    let id = Id::new(("egui-window", "fx")).with(("viewport", egui::ViewportId::ROOT));
     for h in ["l", "r"] {
         assert!(
             rig.ctx().read_response(id.with(("resize", h))).is_none(),
@@ -322,7 +314,7 @@ fn all_edges_and_corners_are_registered_when_free() {
                 .show(ctx, |_| {});
         });
     }
-    let id = Id::new(("egui-window", "free"));
+    let id = Id::new(("egui-window", "free")).with(("viewport", egui::ViewportId::ROOT));
     for h in ["l", "r", "t", "b", "nw", "ne", "sw", "se"] {
         assert!(
             rig.ctx().read_response(id.with(("resize", h))).is_some(),
@@ -403,37 +395,38 @@ fn centered_default_position() {
 fn reopen_expands_collapsed_window() {
     let rig = Rig::new(Vec2::new(800.0, 600.0));
     let mut open = true;
-    let mut collapsed = false;
-    let run = |open: &mut bool, collapsed: &mut bool| -> bool {
+    let run = |open: &mut bool| -> bool {
         let mut c = false;
         rig.frame(|ctx| {
             c = WindowPanel::new("re")
                 .default_size([200.0, 150.0])
                 .open(open)
-                .collapsed(collapsed)
                 .show(ctx, |_| {})
                 .collapsed;
         });
         c
     };
-    run(&mut open, &mut collapsed);
-    collapsed = true;
-    assert!(run(&mut open, &mut collapsed));
+    run(&mut open);
+    set_collapsed(rig.ctx(), "re", true);
+    assert!(run(&mut open));
     open = false;
-    run(&mut open, &mut collapsed);
+    run(&mut open);
     open = true;
-    let out_c = run(&mut open, &mut collapsed);
+    let out_c = run(&mut open);
     assert!(
         !out_c,
         "после закрытия свёрнутым окно открывается развёрнутым"
     );
-    assert!(!collapsed, "флаг приложения синхронизирован");
+    assert_eq!(
+        WindowPanel::state(rig.ctx(), "re").map(|s| s.collapsed),
+        Some(false)
+    );
 }
 
 // ─── Аудит: кламп, состояние, auto_height, новые возможности ──────────
 
 fn win_id(salt: &str) -> Id {
-    Id::new(("egui-window", salt))
+    Id::new(("egui-window", salt)).with(("viewport", egui::ViewportId::ROOT))
 }
 
 #[test]
@@ -1244,14 +1237,21 @@ fn drag_start_temp_is_removed_after_release() {
 }
 
 #[test]
-fn is_collapsed_is_none_until_first_show_even_after_set_collapsed() {
+fn state_collapsed_set_before_first_show_applies_on_first_show() {
     let rig = Rig::new(Vec2::new(800.0, 600.0));
-    WindowPanel::set_collapsed(rig.ctx(), "later", true);
-    assert_eq!(WindowPanel::is_collapsed(rig.ctx(), "later"), None);
+    let mut s = WindowPanel::state(rig.ctx(), "later").unwrap_or_default();
+    s.collapsed = true;
+    s.pos = None;
+    WindowPanel::set_state(rig.ctx(), "later", s);
     let mut c = false;
     rig.frame(|ctx| c = WindowPanel::new("later").show(ctx, |_| {}).collapsed);
-    assert!(c, "set_collapsed применился при первом показе");
-    assert_eq!(WindowPanel::is_collapsed(rig.ctx(), "later"), Some(true));
+    assert!(c, "collapsed из set_state применился при первом показе");
+    assert_eq!(
+        WindowPanel::state(rig.ctx(), "later")
+            .filter(|s| s.pos.is_some())
+            .map(|s| s.collapsed),
+        Some(true)
+    );
 }
 
 #[test]

@@ -20,7 +20,7 @@ use egui::{
 use egui_mods_core::color::with_alpha;
 use egui_mods_core::pointer::{PrimaryRelease, first_release};
 use std::ops::Range;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 /// Позиция сброса относительно строки-цели.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -105,20 +105,17 @@ pub enum DragItems {
     /// при порядке отображения, совпадающем с исходным и без фильтра) без
     /// вектора на миллион индексов. Порядок — возрастающий, как в
     /// [`Self::Rows`]; читать удобнее через [`RowDragPayload::contains_row`],
-    /// [`RowDragPayload::rows_iter`] и [`RowDragPayload::row_ranges`]
-    /// (прежний [`RowDragPayload::rows`] тоже работает — собирает вектор
-    /// лениво, один раз).
+    /// [`RowDragPayload::rows_iter`] и [`RowDragPayload::row_ranges`].
     RowRanges(RowRanges),
 }
 
 /// Строки таблицы отрезками: полуоткрытые диапазоны исходных индексов по
 /// возрастанию, без пересечений и касаний. Память — O(число отрезков).
+/// Отрезки общие (`Arc`): клон дешёвый.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RowRanges {
     ranges: Arc<[Range<usize>]>,
     len: usize,
-    /// Плоский вектор для прежнего `RowDragPayload::rows()`; собирается при
-    /// первом обращении и только если кто-то его просит.
-    flat: OnceLock<Vec<usize>>,
 }
 
 impl RowRanges {
@@ -143,7 +140,6 @@ impl RowRanges {
         Self {
             ranges: merged.into(),
             len,
-            flat: OnceLock::new(),
         }
     }
 
@@ -172,47 +168,66 @@ impl RowRanges {
         self.ranges.get(i).is_some_and(|r| r.start <= row)
     }
 
-    /// Индексы по возрастанию (без вектора).
-    pub fn iter(&self) -> impl Iterator<Item = usize> + '_ {
-        self.ranges.iter().flat_map(Clone::clone)
-    }
-
-    /// Все индексы одним срезом: вектор собирается при первом вызове —
-    /// O(число строк) памяти, поэтому большим выделениям лучше
-    /// [`Self::iter`] / [`Self::contains`].
-    #[must_use]
-    pub fn as_slice(&self) -> &[usize] {
-        self.flat.get_or_init(|| self.iter().collect())
-    }
-}
-
-impl Clone for RowRanges {
-    /// Отрезки общие (`Arc`); собранный вектор не копируется.
-    fn clone(&self) -> Self {
-        Self {
-            ranges: Arc::clone(&self.ranges),
-            len: self.len,
-            flat: OnceLock::new(),
+    /// Индексы по возрастанию (без вектора и без аллокаций).
+    pub fn iter(&self) -> RowIndices<'_> {
+        RowIndices {
+            inner: RowIndicesInner::Ranges {
+                ranges: self.ranges.iter(),
+                current: 0..0,
+            },
+            remaining: self.len,
         }
     }
 }
 
-impl std::fmt::Debug for RowRanges {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RowRanges")
-            .field("ranges", &self.ranges)
-            .field("len", &self.len)
-            .finish()
+/// Индексы строк таблицы из payload ([`RowDragPayload::rows_iter`],
+/// [`RowRanges::iter`]): без аллокаций, точная длина
+/// ([`ExactSizeIterator`]), дешёвый `Clone`.
+#[derive(Clone, Debug)]
+pub struct RowIndices<'a> {
+    inner: RowIndicesInner<'a>,
+    remaining: usize,
+}
+
+#[derive(Clone, Debug)]
+enum RowIndicesInner<'a> {
+    Rows(std::slice::Iter<'a, usize>),
+    Ranges {
+        ranges: std::slice::Iter<'a, Range<usize>>,
+        current: Range<usize>,
+    },
+}
+
+impl Iterator for RowIndices<'_> {
+    type Item = usize;
+
+    fn next(&mut self) -> Option<usize> {
+        let next = match &mut self.inner {
+            RowIndicesInner::Rows(it) => it.next().copied(),
+            RowIndicesInner::Ranges { ranges, current } => loop {
+                if let Some(i) = current.next() {
+                    break Some(i);
+                }
+                match ranges.next() {
+                    Some(r) => *current = r.clone(),
+                    None => break None,
+                }
+            },
+        };
+        if next.is_some() {
+            self.remaining -= 1;
+        }
+        next
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.remaining, Some(self.remaining))
     }
 }
 
-impl PartialEq for RowRanges {
-    fn eq(&self, other: &Self) -> bool {
-        self.ranges == other.ranges
-    }
-}
+impl ExactSizeIterator for RowIndices<'_> {}
 
-impl Eq for RowRanges {}
+impl std::iter::FusedIterator for RowIndices<'_> {}
 
 /// Payload `egui::DragAndDrop`, который кладут таблица и дерево при начале
 /// перетаскивания строк (`drag_rows = true`); цели (`accept_drops = true`)
@@ -234,26 +249,17 @@ pub struct RowDragPayload {
 }
 
 impl RowDragPayload {
-    /// Индексы строк таблицы (`None` — payload дерева). Для
-    /// [`DragItems::RowRanges`] вектор собирается при первом вызове
-    /// (O(число строк)); большие выделения читайте через
-    /// [`Self::rows_iter`] / [`Self::contains_row`] / [`Self::row_ranges`].
+    /// Индексы строк таблицы в порядке показа (`None` — payload дерева).
+    /// Без вектора и без аллокаций; длина точная (`len()`), нужен вектор —
+    /// `.collect::<Vec<_>>()`.
     #[must_use]
-    pub fn rows(&self) -> Option<&[usize]> {
+    pub fn rows_iter(&self) -> Option<RowIndices<'_>> {
         match &self.items {
-            DragItems::Rows(v) => Some(v),
-            DragItems::RowRanges(r) => Some(r.as_slice()),
-            DragItems::Nodes(_) => None,
-        }
-    }
-
-    /// Индексы строк таблицы в порядке показа, без вектора (`None` —
-    /// payload дерева).
-    #[must_use]
-    pub fn rows_iter(&self) -> Option<Box<dyn Iterator<Item = usize> + '_>> {
-        match &self.items {
-            DragItems::Rows(v) => Some(Box::new(v.iter().copied())),
-            DragItems::RowRanges(r) => Some(Box::new(r.iter())),
+            DragItems::Rows(v) => Some(RowIndices {
+                inner: RowIndicesInner::Rows(v.iter()),
+                remaining: v.len(),
+            }),
+            DragItems::RowRanges(r) => Some(r.iter()),
             DragItems::Nodes(_) => None,
         }
     }
@@ -469,7 +475,7 @@ pub struct DropResolution {
 /// какая строка/узел под указателем и разрешена ли `position` (это зависит
 /// от модели данных), а здесь — то, что у обоих одинаково: подпись у
 /// указателя (`label`, пока кнопка зажата), курсор, подсветка. `line_x0` —
-/// начало линии «между». События (`drop_over`, `dropped`, …) выставляет
+/// начало линии «между». События (`drop_allowed()`, `dropped`, …) выставляет
 /// вызывающий по [`DropResolution`], потому что их типы у виджетов свои.
 #[doc(hidden)]
 #[allow(clippy::too_many_arguments)]
@@ -556,7 +562,7 @@ pub struct DropHover<'a, R, I> {
     /// Позиция сброса на строку (`None` — пустое место или строка не дала
     /// разрешённой позиции).
     pub position: Option<DropPosition>,
-    /// Сброс сюда разрешён — то же, что `drop_over` события.
+    /// Сброс сюда разрешён — то же, что `drop_allowed()` события.
     pub allowed: bool,
 }
 

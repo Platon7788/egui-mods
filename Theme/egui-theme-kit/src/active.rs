@@ -103,10 +103,10 @@ impl ActiveTheme {
     /// пересобирает.
     ///
     /// **Вложенные темы.** `WidgetThemes` строит `w.tabs` мостом
-    /// [`crate::widgets::tab_theme`], а темы дока и профайлера несут свои
-    /// копии: `w.dock.tabs`, `w.prof.tabs` (при включённых `dock` / `prof`).
+    /// [`crate::widgets::tab_theme_for`] с `TabControlConfig::default()`, а тема дока несёт свою
+    /// копию: `w.dock.tabs` (при включённой `dock`).
     /// Хост с `TabControlConfig::compact()` (цветная заливка) должен
-    /// переопределить **все** копии, иначе дочерние ленты останутся с
+    /// переопределить **обе** копии, иначе дочерние ленты останутся с
     /// «IDE»-парой:
     ///
     /// ```ignore
@@ -114,8 +114,7 @@ impl ActiveTheme {
     /// let theme = ActiveTheme::restore(ctx, saved).with_overrides(move |p, w| {
     ///     let t = egui_theme_kit::widgets::tab_theme_for(p, &cfg);
     ///     w.tabs = t.clone();
-    ///     w.dock.tabs = t.clone(); // feature "dock"
-    ///     w.prof.tabs = t;         // feature "prof"
+    ///     w.dock.tabs = t;         // feature "dock"
     /// });
     /// ```
     ///

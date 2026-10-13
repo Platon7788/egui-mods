@@ -31,7 +31,6 @@ fn cap(frames: u32) -> Capture {
 fn cfg() -> ProfConfig {
     ProfConfig {
         live: false,
-        timeline_fraction: 0.3,
         ..ProfConfig::default()
     }
 }
@@ -277,7 +276,7 @@ fn leak_group_shows_its_stack_as_module_offsets_and_copies_it() {
         hit_in_detail(&out, &st, |t| t == theme.strings.copy_stack.as_ref()).expect("копировать");
     let _ = frame(&rig, common::hover(center(&copy)), &cap, &cfg, &mut st);
     let copied = rig.frame(ev::click(center(&copy), Modifiers::NONE), |ui| {
-        let _ = egui_prof::prof_view(ui, egui::Id::new("prof"), &cap, &cfg, &theme, &mut st);
+        let _ = common::show_id(ui, egui::Id::new("prof"), &cap, &cfg, &theme, &mut st);
     });
     assert_eq!(
         copied.copied_text().as_deref(),
@@ -689,7 +688,15 @@ fn thinned_memory_and_lost_blocks_are_warned_once_each() {
     let rig = Rig::new([1500.0, 1000.0]);
     let mut st = memory_state();
     let out = settle(&rig, &c, &cfg, &mut st);
-    let count = |needle: &str| out.texts().iter().filter(|t| t.contains(needle)).count();
+    // Считаем надписи самого вида «Память»: карточка источника выше него
+    // показывает «Пропуск в истории» сама (общая сводка источника).
+    let detail = st.detail_rect();
+    let count = |needle: &str| {
+        out.text_hits()
+            .into_iter()
+            .filter(|h| h.pos.y >= detail.top() && h.text.contains(needle))
+            .count()
+    };
     assert_eq!(
         count(theme.strings.mem_thinned.as_ref()),
         1,

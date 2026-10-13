@@ -26,13 +26,9 @@ pub struct DockTheme {
     pub splitter_hover: Color32,
     /// Разделитель, который тянут.
     pub splitter_active: Color32,
-    /// Полоса фокуса над лентой группы в фокусе (`TRANSPARENT` — нет; по
-    /// умолчанию нет: фокус виден по линии-акценту активной вкладки, см.
-    /// [`Self::unfocused_accent_alpha`]).
-    pub focus: Color32,
-    /// Множитель непрозрачности линии-акцента активной вкладки в группах
-    /// **без** фокуса (`1` — не гасить). Пока фокуса в доке нет вовсе,
-    /// линии не гасятся.
+    /// Фокус группы виден по линии-акценту активной вкладки; в группах без
+    /// фокуса её непрозрачность умножается на это значение (`1` — не
+    /// гасить). Пока фокуса в доке нет вовсе, линии не гасятся.
     pub unfocused_accent_alpha: f32,
     /// Заливка превью места сброса.
     pub drop_preview_fill: Color32,
@@ -73,7 +69,6 @@ impl DockTheme {
             splitter: Color32::from_gray(40),
             splitter_hover: Color32::from_gray(90),
             splitter_active: accent,
-            focus: Color32::TRANSPARENT,
             unfocused_accent_alpha: 0.45,
             drop_preview_fill: Color32::from_rgba_unmultiplied(88, 156, 240, 56),
             drop_preview_stroke: accent,
@@ -119,7 +114,6 @@ impl DockTheme {
             splitter: Color32::from_gray(210),
             splitter_hover: Color32::from_gray(160),
             splitter_active: accent,
-            focus: Color32::TRANSPARENT,
             unfocused_accent_alpha: 0.45,
             drop_preview_fill: Color32::from_rgba_unmultiplied(40, 110, 200, 48),
             drop_preview_stroke: accent,
@@ -147,8 +141,7 @@ mod tests {
             assert_ne!(t.splitter, t.splitter_hover);
             assert_ne!(t.splitter_hover, t.splitter_active);
             assert_ne!(t.target_bg, t.target_hover_bg);
-            // Полоса фокуса выключена, фокус читается по линии-акценту.
-            assert_eq!(t.focus.a(), 0);
+            // Фокус читается по линии-акценту, гаснущей в группах без фокуса.
             assert!(t.unfocused_accent_alpha > 0.0 && t.unfocused_accent_alpha < 1.0);
             assert_eq!(t.content_bg, t.tabs.active_bg);
             assert!(t.drop_preview_fill.a() > 0 && t.drop_preview_fill.a() < 255);

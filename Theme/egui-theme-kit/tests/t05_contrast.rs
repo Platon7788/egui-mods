@@ -2,7 +2,7 @@
 //!
 //! Причина: акцент SlateRider `#5B9BD5` даёт 2.96:1 с белым и 2.32:1 с `ink`,
 //! поэтому любой автоподбор чернил брал почти чёрный. Мосты берут заливки
-//! `accent_fill()` / `status_fill()` и чернила `on_accent()` / `on_status()`.
+//! `accent_fill()` / `status_fill()` и чернила `on_accent()`.
 //!
 //! Регресс: ни один мостовой цвет текста в тёмном паке не темнее `ground`.
 #![cfg(feature = "packs")]
@@ -40,10 +40,9 @@ fn accent_and_status_fills_carry_their_ink() {
         assert!(r >= TEXT, "{id}: on_accent/accent_fill {r:.2}");
         assert_not_darker_than_ground(id, "on_accent", &p, c32(p.on_accent()));
         for s in [Status::Ok, Status::Warn, Status::Danger] {
-            let r = contrast_ratio(c32(p.on_status()), c32(p.status_fill(s)));
-            assert!(r >= TEXT, "{id}: on_status/{s:?} {r:.2}");
+            let r = contrast_ratio(c32(p.on_accent()), c32(p.status_fill(s)));
+            assert!(r >= TEXT, "{id}: on_accent/{s:?} {r:.2}");
         }
-        assert_not_darker_than_ground(id, "on_status", &p, c32(p.on_status()));
     }
 }
 
@@ -119,10 +118,7 @@ fn modal_kinds_read_and_use_status_fills() {
 fn colored_tabs_ink_reads_over_every_fill() {
     use egui_tabs::TabControlConfig;
     for (id, p) in pals() {
-        for (name, cfg) in [
-            ("classic", TabControlConfig::classic()),
-            ("compact", TabControlConfig::compact()),
-        ] {
+        for (name, cfg) in [("compact", TabControlConfig::compact())] {
             let t = egui_theme_kit::widgets::tab_theme_for(&p, &cfg);
             assert!(t.min_text_contrast >= TEXT, "{id}/{name}");
             assert_eq!(t.focus_ring, c32(p.accent), "{id}/{name}: фокус — акцент");
@@ -147,7 +143,7 @@ fn colored_tabs_ink_reads_over_every_fill() {
                 }
             }
         }
-        let plain = egui_theme_kit::widgets::tab_theme(&p);
+        let plain = egui_theme_kit::widgets::tab_theme_for(&p, &TabControlConfig::default());
         assert_eq!(plain.focus_ring, c32(p.accent), "{id}: фокус — акцент");
     }
 }

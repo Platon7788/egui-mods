@@ -35,7 +35,7 @@ pub trait TableSource {
     fn key(&self, _index: usize) -> Option<u64> {
         None
     }
-    /// Identity экземпляра; `None` сохраняет legacy rows_version contract.
+    /// Identity экземпляра; `None` — источник без identity (`Vec`, срез): действует контракт `rows_version`.
     fn source_id(&self) -> Option<u64> {
         None
     }
@@ -79,15 +79,6 @@ impl<R, const N: usize> TableSource for [R; N] {
         self.as_slice().get(index)
     }
 }
-impl<R> TableSource for egui_mods_core::RingBuffer<R> {
-    type Row = R;
-    fn len(&self) -> usize {
-        egui_mods_core::RingBuffer::len(self)
-    }
-    fn get(&self, index: usize) -> Option<&R> {
-        egui_mods_core::RingBuffer::get(self, index)
-    }
-}
 impl<S: TableSource + ?Sized> TableSource for &S {
     type Row = S::Row;
     fn len(&self) -> usize {
@@ -127,6 +118,9 @@ use egui::{Id, Ui};
 
 /// Отрисовать виджет и обработать ввод. Возвращает события за кадр.
 ///
+/// `rows` — любой [`TableSource`]: `&[R]`, `&Vec<R>`, `&StreamSource<R>`,
+/// собственный источник; snapshot неизменен на время вызова.
+///
 /// `rows_version` — по контракту README («`rows_version` contract»): менять при
 /// замене или перестановке содержимого; дописывание и усечение хвоста — без
 /// смены версии.
@@ -137,10 +131,11 @@ use egui::{Id, Ui};
 /// `row_h` = 0/NaN, устаревшие индексы в состоянии — покрыты тестами.
 /// Паника возможна только из кода потребителя — например, `sort_by` с
 /// [`TableRow::compare`], не задающим полный порядок (см. его контракт).
-pub fn virtual_table<R: TableRow>(
+#[allow(clippy::too_many_arguments)]
+pub fn virtual_table<R: TableRow, S: TableSource<Row = R> + ?Sized>(
     ui: &mut Ui,
     id: Id,
-    rows: &[R],
+    rows: &S,
     rows_version: u64,
     cols: &[ColumnDef],
     cfg: &TableConfig,
@@ -154,38 +149,7 @@ pub fn virtual_table<R: TableRow>(
 /// получают `ctx` в каждый метод — разрядность образа, локаль и прочие
 /// per-table данные не надо хранить в каждой строке.
 #[allow(clippy::too_many_arguments)]
-pub fn virtual_table_with<C: ?Sized, R: TableRowCtx<C>>(
-    ui: &mut Ui,
-    id: Id,
-    rows: &[R],
-    ctx: &C,
-    rows_version: u64,
-    cols: &[ColumnDef],
-    cfg: &TableConfig,
-    theme: &TableTheme,
-    state: &mut TableState,
-) -> TableEvents {
-    virtual_table_source_with(ui, id, rows, ctx, rows_version, cols, cfg, theme, state)
-}
-
-/// Таблица над borrowed источником; snapshot неизменен на время вызова.
-#[allow(clippy::too_many_arguments)]
-pub fn virtual_table_source<R: TableRow, S: crate::TableSource<Row = R> + ?Sized>(
-    ui: &mut Ui,
-    id: Id,
-    rows: &S,
-    rows_version: u64,
-    cols: &[ColumnDef],
-    cfg: &TableConfig,
-    theme: &TableTheme,
-    state: &mut TableState,
-) -> TableEvents {
-    virtual_table_source_with(ui, id, rows, &(), rows_version, cols, cfg, theme, state)
-}
-
-/// Borrowed источник со строками с общим контекстом.
-#[allow(clippy::too_many_arguments)]
-pub fn virtual_table_source_with<C: ?Sized, R: TableRowCtx<C>, S: TableSource<Row = R> + ?Sized>(
+pub fn virtual_table_with<C: ?Sized, R: TableRowCtx<C>, S: TableSource<Row = R> + ?Sized>(
     ui: &mut Ui,
     id: Id,
     rows: &S,
@@ -196,17 +160,7 @@ pub fn virtual_table_source_with<C: ?Sized, R: TableRowCtx<C>, S: TableSource<Ro
     theme: &TableTheme,
     state: &mut TableState,
 ) -> TableEvents {
-    crate::widget::virtual_table_source_with(
-        ui,
-        id,
-        rows,
-        ctx,
-        rows_version,
-        cols,
-        cfg,
-        theme,
-        state,
-    )
+    crate::widget::show(ui, id, rows, ctx, rows_version, cols, cfg, theme, state)
 }
 
 #[cfg(test)]

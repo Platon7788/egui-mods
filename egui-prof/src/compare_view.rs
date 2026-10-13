@@ -1,7 +1,7 @@
 //! Вид «Сравнение» (SPEC §5.8, §8.2): история против базы — строка
 //! кадров (среднее, p95, фризы) и таблица колсайтов на `egui-vtable`
 //! (база, сейчас, Δ, Δ %, Δ вызовов, вывод бейджем). База — загруженный
-//! захват ([`ProfState::set_baseline`], запрос
+//! захват ([`ProfState::replace_baseline`], запрос
 //! [`ProfEvents::baseline_requested`]) или **текущая история** одной
 //! кнопкой: снимок почти бесплатен, так что «до / после» сравнивается
 //! прямо в живой сессии. Расчёт — в фоне ([`crate::jobs`]).
@@ -255,7 +255,7 @@ pub(crate) fn show(
                         recompute = true;
                     }
                     if ui.button(theme.strings.baseline_clear.as_ref()).clicked() {
-                        st.set_baseline(None);
+                        st.set_baseline_retiring(ui.ctx(), None);
                     }
                 }
                 ui.separator();
@@ -294,7 +294,7 @@ pub(crate) fn show(
             theme.strings.baseline_snapshot,
             crate::fmt::duration(cap.time_range().len())
         );
-        st.set_baseline(Some((Arc::new(cap.clone()), label)));
+        st.set_baseline_retiring(ui.ctx(), Some((Arc::new(cap.clone()), label)));
     }
     let body = Rect::from_min_max(pos2(rect.left(), head.bottom()), rect.max);
     let Some(base_version) = st.baseline.as_ref().map(|_| st.baseline_version) else {

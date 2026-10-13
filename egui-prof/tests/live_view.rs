@@ -17,7 +17,7 @@ use egui_prof::{
 };
 use egui_test_rig::{FrameOutput, Rig, ev};
 use prof_core::format::{AllocRecord, BlockWriter};
-use prof_core::{Capture, Collector, Location, LocationId, Retention, TimeRange};
+use prof_core::{Capture, LiveCollector, Location, LocationId, Retention, TimeRange};
 
 const MS: u64 = 1_000_000;
 
@@ -80,7 +80,6 @@ fn d1_selected_zone_stays_in_view_while_recording() {
     let (_, e) = draw(&rig, ev::click(p, Modifiers::NONE), &live, &cfg, &mut st);
     let z = st.selected_zone().expect("выбрали зону кликом");
     assert_eq!(st.live_view(), LiveView::Detached, "выбор отцепил вид");
-    assert!(!st.is_following());
     assert_eq!(e.live_view_changed, Some(LiveView::Detached));
     let w = st.window_f64();
     let zones = live.cap().zone_count();
@@ -95,31 +94,6 @@ fn d1_selected_zone_stays_in_view_while_recording() {
         "выбранная зона в окне"
     );
     assert_eq!(st.selected_zone(), Some(z));
-
-    // Прежнее поведение — одним полем.
-    let mut live = Live::new();
-    live.frames(20);
-    let cfg = ProfConfig {
-        detach_on_select: false,
-        live_hold_on_hover: false,
-        ..ProfConfig::default()
-    };
-    // Новый стенд: клик в ту же точку сразу после прежнего был бы двойным.
-    let rig = Rig::new([1200.0, 700.0]);
-    let mut st = ProfState::new();
-    let _ = draw(&rig, vec![], &live, &cfg, &mut st);
-    let body = st.timeline_rect();
-    let y = row_y(&st, live.cap(), &cfg, 0);
-    for k in 1..40 {
-        p = pos2(body.left() + body.width() * k as f32 / 40.0, y);
-        let _ = draw(&rig, hover(p), &live, &cfg, &mut st);
-        if st.hovered_zone().is_some() {
-            break;
-        }
-    }
-    let _ = draw(&rig, ev::click(p, Modifiers::NONE), &live, &cfg, &mut st);
-    assert!(st.selected_zone().is_some());
-    assert_eq!(st.live_view(), LiveView::Following);
 }
 
 /// D2: курсор над таймлайном удерживает окно — под неподвижным курсором
@@ -147,7 +121,10 @@ fn d2_hover_holds_the_window_and_leaving_resumes_following() {
         let _ = draw(&rig, vec![], &live, &cfg, &mut st);
         assert_eq!(st.hovered_zone(), Some(before), "та же зона под курсором");
         assert_eq!(st.window_f64(), w, "окно удержано");
-        assert!(st.is_following(), "удержание — не отцепление");
+        assert!(
+            st.live_view() != LiveView::Detached,
+            "удержание — не отцепление"
+        );
     }
     let out = draw(&rig, vec![], &live, &cfg, &mut st).0;
     assert!(
@@ -159,17 +136,6 @@ fn d2_hover_holds_the_window_and_leaving_resumes_following() {
     assert_eq!(st.live_view(), LiveView::Following);
     assert_eq!(e.live_view_changed, Some(LiveView::Following));
     assert!(tail_gap(&st, live.cap()) < 1.0, "правый край — хвост");
-
-    // `live_hold_on_hover: false` — окно едет и под курсором.
-    let cfg = ProfConfig {
-        live_hold_on_hover: false,
-        ..ProfConfig::default()
-    };
-    let _ = draw(&rig, hover(p), &live, &cfg, &mut st);
-    live.frames(1);
-    let _ = draw(&rig, vec![], &live, &cfg, &mut st);
-    assert_eq!(st.live_view(), LiveView::Following);
-    assert!(tail_gap(&st, live.cap()) < 1.0);
 }
 
 /// D4: полоса кадров привязана к номерам кадров — та же точка после новых
@@ -253,19 +219,10 @@ fn d9_file_opens_fitted_to_the_whole_history() {
     let _ = draw(&rig, vec![], &live, &cfg, &mut st);
     let cap = live.cap();
     assert_eq!(st.window(), TimeRange::new(cap.start_ns(), cap.end_ns()));
-    assert!(!st.is_following(), "файл не следует за хвостом");
-
-    // Прежнее поведение — `fit_on_open: false`.
-    let cfg = ProfConfig {
-        live: false,
-        fit_on_open: false,
-        ..ProfConfig::default()
-    };
-    let mut st = ProfState::new();
-    let _ = draw(&rig, vec![], &live, &cfg, &mut st);
-    let (_, span) = st.window_f64();
-    assert!(span < (cap.end_ns() - cap.start_ns()) as f64 / 10.0);
-    assert!(tail_gap(&st, cap) < 1.0);
+    assert!(
+        st.live_view() == LiveView::Detached,
+        "файл не следует за хвостом"
+    );
 }
 
 /// D6: масштаб отцепляет вид заметно — плашка «К живому +Δ»; клик по ней
@@ -331,11 +288,11 @@ fn d6_zoom_detaches_with_indicator_and_end_or_pill_goes_live() {
     let _ = draw(&rig, vec![], &live, &cfg, &mut st);
     assert!(tail_gap(&st, live.cap()) < 1.0, "и едет дальше");
 
-    // Отцепить кнопкой «Живой» на панели и вернуть клавишей End.
+    // Отцепить кнопкой «Заморозить вид» в карточке и вернуть клавишей End.
     let (out, _) = draw(&rig, vec![Event::PointerGone], &live, &cfg, &mut st);
     let btn = out
-        .find_text(&theme.strings.follow)
-        .expect("кнопка «Живой»");
+        .find_text(&theme.strings.workspace_freeze)
+        .expect("кнопка «Заморозить вид»");
     let at = btn.pos + btn.galley.size() / 2.0;
     let _ = click_at(&rig, at, &live, &cfg, &mut st);
     assert_eq!(st.live_view(), LiveView::Detached, "заморозить вид");
@@ -373,7 +330,7 @@ fn evicted_window_shows_banner_and_goes_live() {
     let rig = Rig::new([1200.0, 700.0]);
     let mut st = ProfState::new();
     let _ = draw(&rig, vec![], &live, &cfg, &mut st);
-    st.set_following(false);
+    st.detach();
     let _ = draw(&rig, vec![], &live, &cfg, &mut st);
     assert!(!st.window_evicted());
     live.frames(20); // +320 мс: окно целиком старше удержания
@@ -412,20 +369,22 @@ fn quiet_frames(rig: &Rig, live: &Live, cfg: &ProfConfig, st: &mut ProfState) ->
     out
 }
 
-/// D8: опрос живой записи — только пока новые данные видны. Отцеплённое
-/// окно в прошлом кадров не заказывает; следование — заказывает.
+/// D8: опроса нет вовсе. Без событий данных не заказывается ни кадра:
+/// ни при следовании, ни в отцеплённом окне, ни для файла.
 #[test]
-fn d8_detached_window_in_the_past_does_not_poll() {
+fn d8_no_polling_when_following_detached_or_file() {
     let mut live = Live::new();
     live.frames(40);
     let cfg = ProfConfig::default();
-    assert!(cfg.live && cfg.poll_repaint);
+    assert!(cfg.live);
     let rig = Rig::new([1200.0, 700.0]);
     let mut st = ProfState::new();
     let out = quiet_frames(&rig, &live, &cfg, &mut st);
-    assert!(
-        out.repaint_delay() < Duration::from_secs(1),
-        "следование опрашивает"
+    assert_eq!(st.live_view(), LiveView::Following);
+    assert_eq!(
+        out.repaint_delay(),
+        Duration::MAX,
+        "следование без событий данных — без опроса"
     );
     let cap = live.cap();
     st.set_window(TimeRange::new(cap.start_ns(), cap.start_ns() + 50 * MS));
@@ -451,10 +410,7 @@ fn d8_detached_window_in_the_past_does_not_poll() {
 fn d10_views_of_a_frozen_window_do_not_rebuild_from_new_data() {
     let mut live = Live::new();
     live.frames(250); // 4 с — окно в начале «осело» (дальше settle_ns)
-    let cfg = ProfConfig {
-        timeline_fraction: 0.4,
-        ..ProfConfig::default()
-    };
+    let cfg = ProfConfig::default();
     let rig = Rig::new([1200.0, 800.0]);
     for view in [ProfView::Flame, ProfView::Stats, ProfView::CallTree] {
         let mut st = ProfState::new();
@@ -466,7 +422,7 @@ fn d10_views_of_a_frozen_window_do_not_rebuild_from_new_data() {
             d.flame_rebuilds + d.stats_rebuilds + d.tree_rebuilds
         };
         let _ = rig.frame_dt(1.0, vec![], |ui| {
-            let _ = egui_prof::prof_view(
+            let _ = common::show_id(
                 ui,
                 Id::new("prof"),
                 live.cap(),
@@ -481,7 +437,7 @@ fn d10_views_of_a_frozen_window_do_not_rebuild_from_new_data() {
         for _ in 0..5 {
             live.frames(3);
             let _ = rig.frame_dt(0.5, vec![], |ui| {
-                let _ = egui_prof::prof_view(
+                let _ = common::show_id(
                     ui,
                     Id::new("prof"),
                     live.cap(),
@@ -502,7 +458,7 @@ fn d10_views_of_a_frozen_window_do_not_rebuild_from_new_data() {
         for _ in 0..3 {
             live.frames(3);
             let _ = rig.frame_dt(0.5, vec![], |ui| {
-                let _ = egui_prof::prof_view(
+                let _ = common::show_id(
                     ui,
                     Id::new("prof"),
                     live.cap(),
@@ -517,7 +473,7 @@ fn d10_views_of_a_frozen_window_do_not_rebuild_from_new_data() {
     }
 }
 
-/// Замерший живой вид при идущей записи (`ProfPanel::with_collector`):
+/// Замерший живой вид при идущей записи (`ProfPanel::with_live`):
 /// кадры — только по событиям новых данных, после них панель затихает;
 /// нижний вид по окну не пересчитывается.
 #[test]
@@ -525,11 +481,14 @@ fn frozen_live_panel_repaints_only_on_data_and_goes_quiet() {
     let p = manual();
     let mut s = Slots::default();
     let fid = s.id("frame");
+    // Синк — до записи: слив не воспроизводит события для будущих подписчиков.
+    let live = LiveCollector::new(p.clone()).expect("поток приёма");
     for _ in 0..250 {
         p.frame(fid);
         zone(&p, &mut s, "work", 16 * MS);
     }
-    let mut panel = ProfPanel::new(Id::new("frozen")).with_collector(Collector::new(p.clone()));
+    live.flush();
+    let mut panel = ProfPanel::new(Id::new("frozen")).with_live(live);
     panel.state.set_view(ProfView::Stats);
     let rig = Rig::new([1200.0, 800.0]);
     let show = |panel: &mut ProfPanel, dt: f64| {
@@ -538,7 +497,7 @@ fn frozen_live_panel_repaints_only_on_data_and_goes_quiet() {
         })
     };
     let _ = show(&mut panel, 1.0 / 60.0);
-    let cap_start = panel.collector().unwrap().capture().start_ns();
+    let cap_start = panel.live().unwrap().read().start_ns();
     panel
         .state
         .set_window(TimeRange::new(cap_start, cap_start + 100 * MS));
@@ -573,10 +532,16 @@ fn frozen_live_panel_repaints_only_on_data_and_goes_quiet() {
         })
         .join()
         .unwrap();
-        assert!(
-            rig.ctx().has_requested_repaint(),
-            "раунд {round}: данные — событие"
-        );
+        panel.live().unwrap().flush();
+        // Событие приёма заказывает кадр (возможно, чуть позже `flush`).
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while !rig.ctx().has_requested_repaint() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "раунд {round}: данные — событие"
+            );
+            std::thread::yield_now();
+        }
         let mut out = show(&mut panel, 1.0 / 30.0);
         let mut frames = 1;
         while out.repaint_delay() != Duration::MAX {
@@ -675,7 +640,7 @@ fn memory_lane_scale_is_stable_grows_at_once_and_shrinks_after_hold() {
     let theme = ProfTheme::dark();
     let step = |st: &mut ProfState, dt: f64| {
         rig.frame_dt(dt, vec![], |ui| {
-            let _ = egui_prof::prof_view(ui, Id::new("prof"), &cap, &cfg, &theme, st);
+            let _ = common::show_id(ui, Id::new("prof"), &cap, &cfg, &theme, st);
         })
     };
     let t0 = cap.start_ns();
@@ -757,7 +722,7 @@ fn frame_bar_scale_is_budget_based_and_ignores_outliers() {
         egui_prof::fmt::write_duration(&mut s, budget);
         assert!(out.has_text(&s), "подпись бюджета: {:?}", out.texts());
     }
-    // Прежний «авто» — по данным.
+    // `Auto` — по данным.
     let cap = build(true);
     let auto = ProfConfig {
         frame_bar_scale: FrameBarScale::Auto,
@@ -769,9 +734,9 @@ fn frame_bar_scale_is_budget_based_and_ignores_outliers() {
 }
 
 /// Графики: по умолчанию шкала — по окну (выброс вне окна не сплющивает
-/// график); `PlotScale::History` — прежняя, по всей истории.
+/// график); `PlotScale::History` — по всей истории.
 #[test]
-fn plot_scale_follows_the_window_and_history_mode_is_kept() {
+fn plot_scale_follows_the_window_and_history_mode_is_available() {
     let p = manual();
     let mut s = Slots::default();
     let plot = s.id("load");

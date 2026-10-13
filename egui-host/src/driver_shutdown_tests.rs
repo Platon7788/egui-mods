@@ -1,4 +1,4 @@
-// Подключить cfg(test) child-module в driver.rs после H01 review.
+//! Очередь сообщений при выходе: payload освобождаются, порядок FIFO.
 use super::*;
 use crate::wake::channel;
 use std::sync::atomic::{AtomicUsize, Ordering};

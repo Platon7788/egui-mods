@@ -10,49 +10,38 @@ use crate::state::{DockState, Floating, sanitize_float_rect};
 use crate::tree::{Group, Node};
 use crate::types::{DockPanel, GroupId, PanelId, SplitAxis};
 
-/// Версия формата для данных без поля `version` (снимки 0.1).
-#[cfg(feature = "serde")]
-fn legacy_version() -> u32 {
-    1
-}
-
 /// Раскладка дока: дерево сплитов с группами (списки [`PanelId`]),
 /// плавающие окна и развёрнутая группа.
 ///
 /// Снимок — [`DockState::layout`]; восстановление —
 /// [`DockState::from_layout`] (панели создаёт приложение по id) или
 /// [`DockState::apply_layout`] (переставить существующие панели). С фичей
-/// `serde` — `Serialize`/`Deserialize`; отсутствующие поля берутся по
-/// умолчанию, а отсутствующая `version` означает формат 1 (снимки 0.1).
+/// `serde` — `Serialize`/`Deserialize`; поле `version` обязательно, остальные
+/// отсутствующие поля берутся по умолчанию.
 ///
 /// Структура `#[non_exhaustive]`: собирайте её через [`Self::new`] и
 /// сеттер [`Self::with_maximized`] либо читайте из сериализованных данных; поля
 /// остаются публичными для чтения и присваивания.
 ///
-/// # Версии формата
-/// - `1` — 0.1: `root`, `floating` (группа и геометрия), `maximized`.
-/// - `2` — 0.2: `version`; у окон `collapsed` и `home`; окна идут в порядке
-///   слоёв от заднего к переднему.
-///
-/// Версия `0` и версия новее [`Self::VERSION`] отвергаются
-/// ([`LayoutError::UnsupportedVersion`]).
+/// # Версия формата
+/// Формат [`Self::VERSION`] (`2`): `version`, `root`, `floating` (группа,
+/// геометрия, `collapsed`, `home`; окна идут в порядке слоёв от заднего к
+/// переднему), `maximized`. Поддерживается только он: любая другая версия
+/// отвергается ([`LayoutError::UnsupportedVersion`]).
 #[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(
-    feature = "serde",
-    derive(serde::Serialize, serde::Deserialize),
-    serde(default)
-)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub struct DockLayout {
-    /// Версия формата ([`Self::VERSION`] при сохранении; `1`, если
-    /// сериализованные данные её не содержат).
-    #[cfg_attr(feature = "serde", serde(default = "legacy_version"))]
+    /// Версия формата ([`Self::VERSION`]).
     pub version: u32,
     /// Дерево (`None` — пустой док).
+    #[cfg_attr(feature = "serde", serde(default))]
     pub root: Option<LayoutNode>,
     /// Плавающие окна от заднего к переднему по порядку слоёв.
+    #[cfg_attr(feature = "serde", serde(default))]
     pub floating: Vec<FloatingLayout>,
     /// Развёрнутая группа — по любой её панели.
+    #[cfg_attr(feature = "serde", serde(default))]
     pub maximized: Option<PanelId>,
 }
 
@@ -163,8 +152,8 @@ pub enum LayoutError {
     NodeLimit,
     /// Вхождений панелей больше [`LayoutLimits::max_panels`].
     PanelLimit,
-    /// Неподдерживаемая версия формата: `0` либо новее
-    /// [`DockLayout::VERSION`] (значение — `version` снимка).
+    /// Версия формата не равна [`DockLayout::VERSION`] (значение —
+    /// `version` снимка).
     UnsupportedVersion(u32),
     /// Фабрика `make(requested)` вернула панель с другим id (`returned`):
     /// это создало бы дубликат живого [`PanelId`] или потеряло бы место в
@@ -186,7 +175,7 @@ impl std::fmt::Display for LayoutError {
             Self::PanelLimit => f.write_str("dock layout rejected: panel limit exceeded"),
             Self::UnsupportedVersion(v) => write!(
                 f,
-                "dock layout rejected: unsupported format version {v} (supported 1..={})",
+                "dock layout rejected: unsupported format version {v} (supported {})",
                 DockLayout::VERSION
             ),
             Self::FactoryIdMismatch {
@@ -208,10 +197,10 @@ impl DockLayout {
     /// восстановлении используется первое вхождение.
     ///
     /// # Errors
-    /// [`LayoutError::UnsupportedVersion`] — версия `0` или новее
+    /// [`LayoutError::UnsupportedVersion`] — версия не равна
     /// [`Self::VERSION`]; иначе превышен один из пределов `limits`.
     pub fn validate(&self, limits: LayoutLimits) -> Result<(), LayoutError> {
-        if self.version == 0 || self.version > Self::VERSION {
+        if self.version != Self::VERSION {
             return Err(LayoutError::UnsupportedVersion(self.version));
         }
         let mut nodes = 0_usize;

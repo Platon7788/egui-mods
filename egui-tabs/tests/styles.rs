@@ -9,6 +9,9 @@ use egui_tabs::{
 };
 use egui_test_rig::{FrameOutput, Rig};
 
+mod common;
+use common::{classic_cfg, classic_theme};
+
 #[derive(Clone, Default)]
 struct Tb {
     name: String,
@@ -115,7 +118,7 @@ fn inside_convex(poly: &[Pos2], p: Pos2, eps: f32) -> bool {
 
 #[test]
 fn presets_strip_height_is_tab_height_plus_padding_plus_separator() {
-    for cfg in [TabControlConfig::ide(), TabControlConfig::compact()] {
+    for cfg in [TabControlConfig::default(), TabControlConfig::compact()] {
         let want = cfg.tab_height + cfg.strip_padding_top + 1.0;
         let mut tabs = make(cfg, false);
         let (_, resp) = render(&mut tabs);
@@ -126,18 +129,18 @@ fn presets_strip_height_is_tab_height_plus_padding_plus_separator() {
         );
     }
     // Дефолт не изменился: 24 + полоса 2 + разделитель 1.
-    let mut tabs = make(TabControlConfig::classic(), false);
+    let mut tabs = make(classic_cfg(), false);
     let (_, resp) = render(&mut tabs);
     assert!((resp.strip_rect().height() - 27.0).abs() < 1e-3);
 }
 
 #[test]
 fn padding_top_shifts_tabs_down() {
-    let mut a = make(TabControlConfig::classic(), false);
+    let mut a = make(classic_cfg(), false);
     let mut b = make(
         TabControlConfig {
             strip_padding_top: 6.0,
-            ..TabControlConfig::classic()
+            ..classic_cfg()
         },
         false,
     );
@@ -160,7 +163,7 @@ fn surface_fill_uses_active_and_inactive_bg() {
     let cfg = TabControlConfig {
         fill: TabFill::Surface,
         accent_line: AccentLine::None,
-        ..TabControlConfig::classic()
+        ..classic_cfg()
     };
     let mut tabs = make(cfg, false);
     let (out, _) = render(&mut tabs);
@@ -172,7 +175,7 @@ fn surface_fill_uses_active_and_inactive_bg() {
 
 #[test]
 fn top_accent_band_lies_inside_the_active_tab_shape() {
-    let mut tabs = make(TabControlConfig::ide(), false);
+    let mut tabs = make(TabControlConfig::default(), false);
     let (out, _) = render(&mut tabs);
     let tab = closed_paths(&out, ACTIVE_BG);
     let band = closed_paths(&out, ACCENT);
@@ -193,7 +196,7 @@ fn top_accent_band_lies_inside_the_active_tab_shape() {
 fn bottom_accent_band_is_at_the_bottom_edge() {
     let cfg = TabControlConfig {
         accent_line: AccentLine::Bottom,
-        ..TabControlConfig::ide()
+        ..TabControlConfig::default()
     };
     let mut tabs = make(cfg, false);
     let (out, _) = render(&mut tabs);
@@ -210,7 +213,7 @@ fn bottom_accent_band_is_at_the_bottom_edge() {
 
 #[test]
 fn inactive_accent_alpha_draws_faint_lines_only_when_set() {
-    let mut tabs = make(TabControlConfig::ide(), false);
+    let mut tabs = make(TabControlConfig::default(), false);
     let (out, _) = render(&mut tabs);
     let faint = |o: &FrameOutput| {
         o.flat()
@@ -228,7 +231,7 @@ fn inactive_accent_alpha_draws_faint_lines_only_when_set() {
 
 #[test]
 fn pinned_divider_never_overlays_the_active_pinned_tab() {
-    let mut tabs = make(TabControlConfig::classic(), true);
+    let mut tabs = make(classic_cfg(), true);
     let (out, _) = render(&mut tabs);
     // Активная закреплённая — заливка accent, её правый край.
     let pinned = closed_paths(&out, ACCENT);
@@ -274,10 +277,10 @@ fn neighbours_leave_no_wedge_gap_when_overlap_covers_skew() {
             point_in_trapezoid(p, next, cfg.skew_px)
         })
     };
-    assert!(covers(&TabControlConfig::ide()));
+    assert!(covers(&TabControlConfig::default()));
     assert!(covers(&TabControlConfig::compact()));
     // Контрпример: у дефолта скос 18 > перекрытие 6 — клин остаётся.
-    assert!(!covers(&TabControlConfig::classic()));
+    assert!(!covers(&classic_cfg()));
 }
 
 #[test]
@@ -289,7 +292,7 @@ fn seam_line_is_drawn_per_inactive_tab_only_when_set() {
             .filter(|s| matches!(s, Shape::Path(p) if p.closed && p.fill == seam))
             .count()
     };
-    let mut tabs = make(TabControlConfig::ide(), false);
+    let mut tabs = make(TabControlConfig::default(), false);
     let (out, _) = render(&mut tabs);
     assert_eq!(count(&out), 0);
     tabs.theme.seam = seam;
@@ -305,7 +308,7 @@ fn seam_line_is_drawn_per_inactive_tab_only_when_set() {
 fn active_underline_bar_tucks_under_tab_without_shadow_seam() {
     // Дефолтная лента с тенью: под активной нет тёмной тени, полоса
     // заходит под низ трапеции.
-    let mut tabs = make(TabControlConfig::classic(), false);
+    let mut tabs = make(classic_cfg(), false);
     tabs.theme.tab_shadow = Color32::from_black_alpha(60);
     let (out, _) = render(&mut tabs);
     let shadows = closed_paths(&out, Color32::from_black_alpha(60)).len();
@@ -317,13 +320,13 @@ fn active_underline_bar_tucks_under_tab_without_shadow_seam() {
 
 #[test]
 fn wide_feather_renders_fills_as_mesh_and_default_as_path() {
-    let mut std_tabs = make(TabControlConfig::classic(), false);
+    let mut std_tabs = make(classic_cfg(), false);
     let (out, _) = render(&mut std_tabs);
     assert!(!closed_paths(&out, ACCENT).is_empty());
     assert!(!out.flat().iter().any(|s| matches!(s, Shape::Mesh(_))));
     let cfg = TabControlConfig {
         edge_feather: 1.5,
-        ..TabControlConfig::classic()
+        ..classic_cfg()
     };
     let mut tabs = TabControl::<Tb>::with_config("w", cfg);
     tabs.theme = theme();
@@ -342,14 +345,14 @@ fn wide_feather_renders_fills_as_mesh_and_default_as_path() {
 
 #[test]
 fn presets_use_wide_feather() {
-    assert_eq!(TabControlConfig::ide().edge_feather, 1.5);
+    assert_eq!(TabControlConfig::default().edge_feather, 1.5);
     assert_eq!(TabControlConfig::compact().edge_feather, 1.5);
-    assert_eq!(TabControlConfig::classic().edge_feather, 1.0);
+    assert_eq!(classic_cfg().edge_feather, 1.0);
 }
 
 #[test]
 fn painted_vertical_edges_are_pixel_aligned() {
-    let mut tabs = make(TabControlConfig::classic(), true);
+    let mut tabs = make(classic_cfg(), true);
     let (out, _) = render(&mut tabs);
     let ppp = out.pixels_per_point;
     let right = closed_paths(&out, ACCENT)
@@ -364,29 +367,36 @@ fn painted_vertical_edges_are_pixel_aligned() {
 }
 
 #[test]
-fn default_is_ide_with_seam_and_classic_restores_the_old_look() {
+fn default_is_ide_with_seam_and_drag_is_opt_in() {
     let d = TabControlConfig::default();
-    assert_eq!(d, TabControlConfig::ide());
     assert_eq!((d.fill, d.accent_line), (TabFill::Surface, AccentLine::Top));
     assert_eq!((d.tab_height, d.skew_px, d.overlap_px), (22.0, 11.0, 11.0));
-    let c = TabControlConfig::classic();
+    assert_eq!(d.strip_padding_top, 2.0);
+    assert!(!d.drag_reorder, "перетаскивание вкладок — opt-in");
+    // Тема по умолчанию: шов включён, лента темнее активной.
+    let t = TabTheme::default();
+    assert!(t.seam.a() > 0);
+    assert!(t.strip_bg.r() < t.active_bg.r());
+}
+
+/// Фикстура прежнего вида (`tests/common`) остаётся самосогласованной:
+/// на неё опираются пиксельные тесты.
+#[test]
+fn classic_fixture_keeps_the_old_look() {
+    let c = classic_cfg();
     assert_eq!(
         (c.fill, c.accent_line),
         (TabFill::Colored, AccentLine::Underline)
     );
     assert_eq!((c.tab_height, c.skew_px, c.overlap_px), (24.0, 18.0, 6.0));
-    assert!(c.show_active_underline && c.strip_padding_top == 0.0);
-    // Тема по умолчанию: шов включён, лента темнее активной; classic — как раньше.
-    let t = TabTheme::default();
-    assert!(t.seam.a() > 0);
-    assert!(t.strip_bg.r() < t.active_bg.r());
-    assert_eq!(TabTheme::classic().seam, Color32::TRANSPARENT);
-    assert_eq!(TabTheme::classic().strip_bg, Color32::from_gray(20));
+    assert!(c.strip_padding_top == 0.0 && c.drag_reorder);
+    assert_eq!(classic_theme().seam, Color32::TRANSPARENT);
+    assert_eq!(classic_theme().strip_bg, Color32::from_gray(20));
 }
 
 #[test]
 fn active_accent_alpha_dims_the_active_line() {
-    let mut tabs = make(TabControlConfig::ide(), false);
+    let mut tabs = make(TabControlConfig::default(), false);
     tabs.theme.active_accent_alpha = 0.5;
     let (out, _) = render(&mut tabs);
     assert_eq!(closed_paths(&out, ACCENT.gamma_multiply(0.5)).len(), 1);

@@ -1,9 +1,9 @@
-//! Slice oracle и borrowed кольцо используют общий renderer без Clone строк.
+//! Slice oracle и `StreamSource` используют общий renderer без Clone строк.
 use egui::{Id, Key, Modifiers};
-use egui_mods_core::RingBuffer;
 use egui_test_rig::{ModifierSync, Rig, ev};
 use egui_vtable::{
-    ColumnDef, TableConfig, TableEvents, TableRow, TableSource, TableState, TableTheme,
+    ColumnDef, StreamSource, TableConfig, TableEvents, TableRow, TableSource, TableState,
+    TableTheme,
 };
 use std::{cell::Cell, sync::Arc};
 
@@ -35,7 +35,7 @@ fn frame<S: TableSource<Row = Row> + ?Sized>(
 ) -> (Option<String>, TableEvents) {
     let mut events = TableEvents::default();
     let output = rig.frame(input, |ui| {
-        events = egui_vtable::virtual_table_source(
+        events = egui_vtable::virtual_table(
             ui,
             Id::new("source-table"),
             rows,
@@ -50,13 +50,14 @@ fn frame<S: TableSource<Row = Row> + ?Sized>(
 }
 
 #[test]
-fn wrapped_ring_filter_sort_mask_and_clipboard_match_slice_oracle() {
+fn wrapped_stream_filter_sort_mask_and_clipboard_match_slice_oracle() {
     let rig = Rig::new([500., 300.])
         .sync_modifiers(ModifierSync::FromKeys)
         .warmed_up();
-    let mut ring = RingBuffer::new(7);
+    // Обёрнутое FIFO-окно: удержаны строки 3..10.
+    let mut ring = StreamSource::new(7, 100);
     for i in 0..10 {
-        ring.push(Row(i));
+        assert!(ring.push(Row(i)).is_ok());
     }
     let oracle: Vec<_> = (3..10).map(Row).collect();
     assert_eq!(
@@ -103,7 +104,7 @@ fn wrapped_ring_filter_sort_mask_and_clipboard_match_slice_oracle() {
 }
 
 struct Counted {
-    rows: RingBuffer<Row>,
+    rows: Vec<Row>,
     gets: Cell<usize>,
 }
 impl TableSource for Counted {
@@ -119,10 +120,7 @@ impl TableSource for Counted {
 #[test]
 fn steady_identity_source_looks_up_only_viewport_without_full_materialization() {
     let rig = Rig::new([500., 240.]).warmed_up();
-    let mut rows = RingBuffer::new(100_000);
-    for i in 0..100_008 {
-        rows.push(Row(i));
-    }
+    let rows: Vec<Row> = (0..100_000).map(Row).collect();
     let source = Counted {
         rows,
         gets: Cell::new(0),
@@ -137,7 +135,7 @@ fn steady_identity_source_looks_up_only_viewport_without_full_materialization() 
         "нет обхода N retained rows в idle"
     );
     assert_eq!(
-        state.filtered_len_source(&source, 1, &[ColumnDef::new("name")]),
+        state.filtered_len(&source, 1, &[ColumnDef::new("name")]),
         100_000
     );
     assert!(

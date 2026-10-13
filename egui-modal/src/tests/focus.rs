@@ -2,7 +2,7 @@
 
 use super::chrome::{modal_theme, short_body, shot};
 use super::*;
-use egui::{Shape, Stroke, StrokeKind, Visuals};
+use egui::{Shape, StrokeKind};
 
 const FOCUS: Color32 = Color32::from_rgb(1, 200, 3);
 
@@ -10,20 +10,20 @@ const FOCUS: Color32 = Color32::from_rgb(1, 200, 3);
 fn focus_frame() -> (Rect, Rect, egui_test_rig::FrameOutput) {
     let ctx = Context::default();
     let mut theme = modal_theme();
-    theme.focus_ring = Stroke::new(1.5, FOCUS);
+    theme.focus_ring = FOCUS;
     let mut open = true;
     let (mut cancel, mut danger) = (Rect::NOTHING, Rect::NOTHING);
     let mut out = None;
     for _ in 0..5 {
         out = Some(shot(&ctx, |ui| {
-            let _ = Modal::decision("foc")
+            let _ = Modal::new("foc")
+                .close_button(true)
                 .title("Т")
                 .theme(&theme)
                 .open(&mut open)
                 .show(ui.ctx(), |ui, m| {
                     ui.label("тело");
                     m.footer(
-                        ui,
                         |ui, s| cancel = s.button(ui, "Отмена", ButtonKind::Default).cancel().rect,
                         |ui, s| {
                             danger = s.button(ui, "Удалить", ButtonKind::Danger).primary().rect;
@@ -81,7 +81,12 @@ fn focused_close_cross_has_inside_ring_in_both_headers() {
     for window in [false, true] {
         let ctx = Context::default();
         let mut theme = modal_theme();
-        theme.focus_ring = Stroke::new(1.0, FOCUS);
+        theme.focus_ring = FOCUS;
+        theme.header = if window {
+            ModalHeader::Window
+        } else {
+            ModalHeader::Card
+        };
         let mut open = true;
         let mut out = None;
         for i in 0..6 {
@@ -93,7 +98,6 @@ fn focused_close_cross_has_inside_ring_in_both_headers() {
                     .title("Т")
                     .close_button(true)
                     .initial_focus(InitialFocus::None)
-                    .window_header(window)
                     .theme(&theme)
                     .open(&mut open)
                     .show(ui.ctx(), short_body);
@@ -109,12 +113,4 @@ fn focused_close_cross_has_inside_ring_in_both_headers() {
         assert_eq!(ring.stroke_kind, StrokeKind::Inside);
         assert_eq!(ring.stroke.width, 1.0);
     }
-}
-
-#[test]
-fn default_focus_ring_is_one_px() {
-    assert_eq!(
-        ModalTheme::from_visuals(&Visuals::dark()).focus_ring.width,
-        1.0
-    );
 }

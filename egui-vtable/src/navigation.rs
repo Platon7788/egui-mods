@@ -6,7 +6,7 @@ use egui::{Key, Ui};
 use egui_mods_core::nav;
 
 /// UI Shift следует отображению; публичный TableState::range_select_to остаётся
-/// диапазоном исходных индексов для совместимости программного управления.
+/// диапазоном исходных индексов: программное API работает в исходных индексах.
 pub(crate) fn select_display_range(
     state: &mut TableState,
     view: ViewRef<'_>,

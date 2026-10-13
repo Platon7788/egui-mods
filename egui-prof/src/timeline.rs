@@ -659,9 +659,7 @@ fn handle_input(
         // сам делает вертикальным).
         // Колесо над заголовком дорожки листает дорожки при любой схеме.
         let plain = !(mods.ctrl || mods.command || mods.shift);
-        let over_header = plain
-            && cfg.header_wheel_scrolls
-            && pointer.is_some_and(|p| header_at(st, cfg, body, p).is_some());
+        let over_header = plain && pointer.is_some_and(|p| header_at(st, cfg, body, p).is_some());
         let lanes = mods.alt || over_header || (cfg.wheel_mode == WheelMode::ScrollLanes && plain);
         if lanes {
             st.scroll_y -= smooth.y;
@@ -711,9 +709,9 @@ fn handle_input(
             .and_then(|o| header_at(st, cfg, body, o));
         st.gesture = Some(if let Some(thread) = header {
             Gesture::LaneMove { thread, drop: None }
-        } else if cfg.zoom_box && (middle || mods.ctrl || mods.command) {
+        } else if middle || mods.ctrl || mods.command {
             Gesture::ZoomBox { t0 }
-        } else if cfg.range_select && !middle && (mods.shift || on_ruler) {
+        } else if !middle && (mods.shift || on_ruler) {
             Gesture::Select { t0 }
         } else {
             Gesture::Pan
@@ -732,7 +730,7 @@ fn handle_input(
                 let (a, b) = (t0.min(t).max(0.0), t0.max(t).max(0.0));
                 let (a, b) = (a.floor() as u64, b.ceil() as u64);
                 st.set_selection(Some(TimeRange::new(a, b.max(a + 1))));
-                if cfg.live && cfg.detach_on_select {
+                if cfg.live {
                     st.detach();
                 }
             }
@@ -1953,7 +1951,7 @@ fn draw_zone(
             c.painter.galley(pos2(vis_l + LABEL_PAD, y), g, ink);
             // Длительность — после имени, если имя целиком и место есть
             // («имя  1.23 ms», как в Tracy и Perfetto).
-            if c.cfg.zone_duration_labels && whole && avail - name_w > DURATION_GAP + 16.0 {
+            if whole && avail - name_w > DURATION_GAP + 16.0 {
                 let d = duration_galley(
                     c.painter,
                     &mut st.timeline.durations,
@@ -2605,7 +2603,7 @@ fn handle_clicks(
                 let loc = cap.find(zone).map(|(_, z)| z.location);
                 st.pick_zone(Some(zone), loc, ev);
                 // Выбранная зона не уезжает: вид отцепляется от хвоста.
-                if cfg.live && cfg.detach_on_select {
+                if cfg.live {
                     st.detach();
                 }
             }

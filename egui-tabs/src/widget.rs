@@ -110,12 +110,6 @@ pub struct TabControl<T: TabItem> {
     /// Наведение для `hover_activate_secs`: вкладка и момент начала.
     hover_since: Option<(TabId, f64)>,
 
-    // Подтверждение закрытия
-    pending_close: Option<TabId>,
-    confirm_open: bool,
-    confirm_dirty: bool,
-    confirm_title_snapshot: String,
-
     /// Вкладка открытого контекстного меню
     /// ([`Self::show_with_context_menu`]).
     menu_tab: Option<TabId>,
@@ -260,7 +254,6 @@ impl<T: TabItem> std::fmt::Debug for TabControl<T> {
             .field("mru", &self.mru)
             .field("style", &self.config.style)
             .field("dragging", &self.drag.map(|d| d.id))
-            .field("pending_close", &self.pending_close)
             .field("context_tab", &self.context_tab)
             .finish_non_exhaustive()
     }
@@ -293,10 +286,6 @@ impl<T: TabItem> TabControl<T> {
             drag: None,
             drag_gen: 0,
             hover_since: None,
-            pending_close: None,
-            confirm_open: false,
-            confirm_dirty: false,
-            confirm_title_snapshot: String::new(),
             menu_tab: None,
             base_id: Id::NULL,
             focus_pending: false,
@@ -428,10 +417,6 @@ impl<T: TabItem> TabControl<T> {
         if self.menu_tab == Some(id) {
             self.menu_tab = None;
         }
-        if self.pending_close == Some(id) {
-            self.pending_close = None;
-            self.confirm_open = false;
-        }
         if self.drag.is_some_and(|d| d.id == id) {
             self.drag = None;
         }
@@ -455,8 +440,6 @@ impl<T: TabItem> TabControl<T> {
         self.pending_scroll = None;
         self.drag = None;
         self.hover_since = None;
-        self.pending_close = None;
-        self.confirm_open = false;
         self.menu_tab = None;
         self.context_tab = None;
         self.open_context_menu = false;
@@ -470,7 +453,6 @@ impl<T: TabItem> TabControl<T> {
         self.hits.clear();
         self.region = Rect::NOTHING;
         self.focus_pending = false;
-        self.confirm_title_snapshot.clear();
         entries.into_iter().map(|e| e.item).collect()
     }
     /// Задать активную вкладку (без события). Вкладка прокручивается в
@@ -667,16 +649,6 @@ impl<T: TabItem> TabControl<T> {
     }
 
     // ─── Рендер ───────────────────────────────────────────────────────
-
-    /// Отрисовать ленту и вернуть **одно** действие — совместимый API.
-    ///
-    /// Возвращает [`TabResponse::primary_action`]: при нескольких
-    /// действиях за кадр — самое значимое (`Closed` > `CloseRequested` >
-    /// `Reordered` > `Activated` > `DoubleClicked` > `AddRequested`).
-    /// Полный список — [`Self::show`].
-    pub fn render(&mut self, ui: &mut Ui) -> Option<TabAction> {
-        self.show(ui).primary_action()
-    }
 
     /// Отрисовать ленту и вернуть всё, что произошло за кадр.
     ///
@@ -1249,7 +1221,6 @@ impl<T: TabItem> TabControl<T> {
         for id in want_close.into_iter().flatten() {
             self.request_close(id, &mut out);
         }
-        self.show_confirm_modal(ui, base_id, &mut out);
 
         if self.active != prev_active {
             out.deactivated = prev_active;
@@ -1273,8 +1244,7 @@ impl<T: TabItem> TabControl<T> {
     /// Замыканию передаётся `Copy`-снимок [`TabMenuInfo`] (id, позиция,
     /// сколько вкладок закроют «закрыть другие» / «закрыть справа»): он
     /// считается только пока меню открыто, без аллокаций, и позволяет
-    /// выключить пункт при нуле. Раньше аргументом был голый `TabId` —
-    /// теперь `info.id`.
+    /// выключить пункт при нуле.
     pub fn show_with_context_menu<R>(
         &mut self,
         ui: &mut Ui,
@@ -1754,8 +1724,8 @@ impl<T: TabItem> TabControl<T> {
         }
     }
 
-    /// Запрос закрытия из UI: `defer_close` → событие, `confirm_close` →
-    /// модалка, иначе — закрыть сразу (или с анимацией).
+    /// Запрос закрытия из UI: `defer_close` → событие, иначе — закрыть сразу
+    /// (или с анимацией).
     fn request_close(&mut self, id: TabId, out: &mut TabResponse) {
         let Some(e) = self.entries.iter().find(|e| e.id == id) else {
             return;
@@ -1765,14 +1735,6 @@ impl<T: TabItem> TabControl<T> {
         }
         if self.config.defer_close {
             out.push(TabAction::CloseRequested(id));
-        } else if self.config.confirm_close {
-            if !self.confirm_open {
-                self.pending_close = Some(id);
-                self.confirm_open = true;
-                self.confirm_dirty = e.item.status() == TabStatus::Dirty;
-                self.confirm_title_snapshot.clear();
-                self.confirm_title_snapshot.push_str(e.item.title());
-            }
         } else {
             self.close_now(id, out);
         }
@@ -1803,52 +1765,6 @@ impl<T: TabItem> TabControl<T> {
                 self.pending_scroll = Some(s);
                 out.push(TabAction::Activated(s));
             }
-        }
-    }
-
-    fn show_confirm_modal(&mut self, ui: &Ui, base_id: Id, out: &mut TabResponse) {
-        if !self.confirm_open {
-            return;
-        }
-        let ctx = ui.ctx().clone();
-        let cfg = &self.config;
-        let template = if self.confirm_dirty {
-            &cfg.confirm_text_dirty
-        } else {
-            &cfg.confirm_text
-        };
-        let text = template.replace("{title}", &self.confirm_title_snapshot);
-        let res = egui_modal::Modal::new(base_id.with("confirm_close"))
-            .title(cfg.confirm_title.as_str())
-            .icon(egui_modal::ModalIcon::Question)
-            .open(&mut self.confirm_open)
-            .show(&ctx, |ui, m| {
-                ui.label(text);
-                m.footer(
-                    ui,
-                    |ui, s| {
-                        let _ = s
-                            .button(
-                                ui,
-                                cfg.confirm_cancel.as_str(),
-                                egui_modal::ButtonKind::Default,
-                            )
-                            .cancel();
-                    },
-                    |ui, s| {
-                        let _ = s
-                            .button(ui, cfg.confirm_ok.as_str(), egui_modal::ButtonKind::Danger)
-                            .primary();
-                    },
-                );
-            });
-        if res.clicked_primary {
-            if let Some(id) = self.pending_close.take() {
-                self.close_now(id, out);
-            }
-        } else if res.clicked_cancel || !self.confirm_open {
-            // Отмена, Esc или клик по фону.
-            self.pending_close = None;
         }
     }
 
@@ -2389,10 +2305,7 @@ fn badge_height(g: &Geo) -> f32 {
 
 /// Базовый цвет вкладки: персональный `tab_color()` или акцент темы.
 fn base_tab_color<T: TabItem>(e: &Entry<T>, theme: &TabTheme) -> Color32 {
-    e.item
-        .tab_color()
-        .map(|[r, g, b]| Color32::from_rgb(r, g, b))
-        .unwrap_or(theme.accent)
+    e.item.tab_color().unwrap_or(theme.accent)
 }
 
 /// Неизменные на кадр параметры отрисовки вкладки.
@@ -2440,7 +2353,7 @@ fn draw_tab<T: TabItem>(
         } else {
             let surface = lerp_color(theme.inactive_bg, theme.active_bg, v.hover_t * 0.5);
             match e.item.tab_color() {
-                Some([r, gg, b]) => lerp_color(surface, Color32::from_rgb(r, gg, b), theme.tint),
+                Some(c) => lerp_color(surface, c, theme.tint),
                 None => surface,
             }
         }
@@ -2555,8 +2468,8 @@ fn draw_content<T: TabItem>(
 ) -> bool {
     let (g, theme) = (c.g, c.theme);
     // Цвет текста: персональный, иначе тема с автоконтрастом.
-    let text_color = if let Some([r, gg, b]) = e.item.text_color() {
-        Color32::from_rgb(r, gg, b)
+    let text_color = if let Some(c) = e.item.text_color() {
+        c
     } else {
         let pref = if v.active {
             theme.text
@@ -2588,8 +2501,8 @@ fn draw_content<T: TabItem>(
 
     // Точка-статус. Warning / Error пульсируют.
     if let Some(dc) = lay.dot_c {
-        let mut dot_color = if let Some([r, gg, b]) = e.item.dot_color() {
-            Color32::from_rgb(r, gg, b)
+        let mut dot_color = if let Some(c) = e.item.dot_color() {
+            c
         } else {
             status_color(status, theme)
         };

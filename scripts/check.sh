@@ -52,7 +52,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc "${ws[@]}" --no-deps --all-features
 
 step "egui-theme-kit: каждая фича отдельно"
 cargo check -p egui-theme-kit --no-default-features
-for f in packs night-rider dark-outlet slate-rider day-rider canvas hex listing graph vtable tabs window modal toast prof dock chrome code-editor; do
+for f in packs night-rider dark-outlet slate-rider day-rider canvas hex listing graph vtable tabs window modal toast prof dock code-editor; do
     echo "  -- $f"
     cargo check -p egui-theme-kit --no-default-features --features "$f"
 done

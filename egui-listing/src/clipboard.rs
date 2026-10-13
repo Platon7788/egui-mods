@@ -17,12 +17,9 @@ pub struct CopyRow<'a> {
     pub bytes: &'a str,
 }
 
-/// Совместимый предел синхронных CopyWriter::new/render_copy.
-/// Массовое действие виджета продолжает работу порциями без этого предела.
-pub const MAX_COPY_LINES: usize = 200_000;
-
 /// Потоковый сборщик: строки подаются по одной (виджет строит невидимые
-/// строки в один переиспользуемый скретч), результат — в `out`.
+/// строки в один переиспользуемый скретч), результат — в `out`. Число строк
+/// не ограничено: бюджеты действуют только на массовое копирование виджета.
 pub struct CopyWriter<'o> {
     format: CopyFormat,
     addr_w: usize,
@@ -30,14 +27,6 @@ pub struct CopyWriter<'o> {
     out: &'o mut String,
     rows: usize,
     carray_count: usize,
-    row_limit: usize,
-}
-
-/// Результат совместимого синхронного экспортера: усечение объявлено явно.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CopyRenderOutcome {
-    pub accepted: usize,
-    pub truncated: bool,
 }
 
 /// Продолжение потокового формата между порциями, в том числе CArray.
@@ -61,7 +50,6 @@ impl<'o> CopyWriter<'o> {
             out,
             rows: 0,
             carray_count: 0,
-            row_limit: MAX_COPY_LINES,
         }
     }
 
@@ -79,7 +67,6 @@ impl<'o> CopyWriter<'o> {
             out,
             rows: cursor.rows,
             carray_count: cursor.carray_count,
-            row_limit: usize::MAX,
         }
     }
 
@@ -90,12 +77,8 @@ impl<'o> CopyWriter<'o> {
         }
     }
 
-    /// Добавить строку. Возвращает `false`, когда достигнут
-    /// [`MAX_COPY_LINES`] — дальше подавать бессмысленно.
-    pub fn push(&mut self, r: CopyRow<'_>) -> bool {
-        if self.rows >= self.row_limit {
-            return false;
-        }
+    /// Добавить строку.
+    pub fn push(&mut self, r: CopyRow<'_>) {
         let i = self.rows;
         self.rows += 1;
         let (addr_w, bytes_w) = (self.addr_w, self.bytes_w);
@@ -174,7 +157,6 @@ impl<'o> CopyWriter<'o> {
                 }
             }
         }
-        true
     }
 
     /// Сколько строк принято.
@@ -185,25 +167,19 @@ impl<'o> CopyWriter<'o> {
 }
 
 /// Собрать текст из готового набора строк (обёртка над [`CopyWriter`]).
+/// Возвращает число принятых строк.
 pub fn render_copy<'a>(
     format: CopyFormat,
     rows: impl IntoIterator<Item = CopyRow<'a>>,
     addr_w: usize,
     bytes_w: usize,
     out: &mut String,
-) -> CopyRenderOutcome {
+) -> usize {
     let mut w = CopyWriter::new(format, addr_w, bytes_w, out);
-    let mut truncated = false;
     for r in rows {
-        if !w.push(r) {
-            truncated = true;
-            break;
-        }
+        w.push(r);
     }
-    CopyRenderOutcome {
-        accepted: w.rows(),
-        truncated,
-    }
+    w.rows()
 }
 
 #[cfg(test)]

@@ -214,7 +214,7 @@ pub struct HexState {
     // ── Модель ───────────────────────────────────────────────────────
     pub(crate) patches: Patches,
     pub(crate) undo: UndoStack,
-    pub(crate) history: NavigationHistory,
+    pub(crate) history: NavigationHistory<Anchor>,
     pub(crate) bookmarks: Bookmarks,
     pub(crate) search: SearchState,
     pub(crate) overview: OverviewCache,
@@ -580,16 +580,17 @@ impl HexState {
         &self.pieces
     }
 
-    /// Геометрия колонок прошлого кадра (позиции ячеек на экране).
-    #[doc(hidden)]
+    /// Геометрия колонок прошлого кадра (позиции ячеек на экране, логические
+    /// точки). `None` до первого кадра. Вместе с [`HexState::drawn_scroll`]
+    /// даёт прямоугольник ячейки байта — см. [`crate::layout::Geometry`].
     #[must_use]
     pub fn geometry(&self) -> Option<&crate::layout::Geometry> {
         self.geometry.as_ref()
     }
 
     /// `(первая строка, доля)`, от которых нарисован прошлый кадр (с
-    /// учётом `snap_scroll`) — для сопоставления с геометрией.
-    #[doc(hidden)]
+    /// учётом `snap_scroll`). Это именно те `(first, frac)`, которые нужно
+    /// передавать в `Geometry::row_y` / `row_at_y` / `hit`.
     #[must_use]
     pub fn drawn_scroll(&self) -> (u64, f32) {
         self.drawn
@@ -608,15 +609,15 @@ impl HexState {
         (self.scroll.row, self.scroll.frac as f32)
     }
 
-    /// Счётчик раскладок текста за всё время — метрика «стабильный кадр».
-    #[doc(hidden)]
+    /// Счётчик раскладок текста за всё время — диагностика «стабильного
+    /// кадра»: в простое не растёт.
     #[must_use]
     pub fn glyph_layouts(&self) -> u64 {
         self.glyphs.layouts
     }
 
-    /// Счётчик чтений окна за всё время.
-    #[doc(hidden)]
+    /// Счётчик чтений окна источника за всё время — диагностика: в простое
+    /// (без смены окна/версии) не растёт.
     #[must_use]
     pub fn window_reads(&self) -> u64 {
         self.window.reads + self.slots.iter().map(|s| s.window.reads).sum::<u64>()
@@ -957,17 +958,19 @@ impl HexState {
     // ── История / закладки ────────────────────────────────────────────
 
     #[must_use]
-    pub fn history(&self) -> &NavigationHistory {
+    pub fn history(&self) -> &NavigationHistory<Anchor> {
         &self.history
     }
 
-    pub fn bookmarks(&mut self) -> &mut Bookmarks {
-        &mut self.bookmarks
+    /// Закладки (только чтение).
+    #[must_use]
+    pub fn bookmarks(&self) -> &Bookmarks {
+        &self.bookmarks
     }
 
-    #[must_use]
-    pub fn bookmarks_ref(&self) -> &Bookmarks {
-        &self.bookmarks
+    /// Закладки для изменения.
+    pub fn bookmarks_mut(&mut self) -> &mut Bookmarks {
+        &mut self.bookmarks
     }
 
     /// Сделать активными кэши куска `k` (`0` — основные, остальные лежат в

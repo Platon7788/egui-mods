@@ -262,18 +262,6 @@ impl ByteCategory {
     pub fn label_in(self, t: &crate::config::HexLabels) -> &str {
         t.category(self)
     }
-
-    /// Русская подпись; свой язык: [`Self::label_in`].
-    #[must_use]
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Zero => "ноль",
-            Self::Control => "управляющий",
-            Self::Printable => "печатный",
-            Self::High => "верхняя половина",
-            Self::Ff => "0xFF",
-        }
-    }
 }
 
 /// Палитра цветов текста по значению байта — для колонки данных и текста.

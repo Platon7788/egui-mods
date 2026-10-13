@@ -80,7 +80,7 @@ fn hold(rig: &Rig, at: Pos2, cap: &Capture, cfg: &ProfConfig, st: &mut ProfState
 }
 
 #[test]
-fn toolbar_summary_counts_restrictions_and_explains_on_hover() {
+fn source_card_summary_counts_restrictions_and_explains_on_hover() {
     let r = restricted(["bar.root", "bar.slow", "bar.leaf", "bar.sampled"]);
     let cap = &r.cap;
     assert_eq!(cap.callsite_state(r.sampled), CallsiteState::Sampled(4));
@@ -98,13 +98,13 @@ fn toolbar_summary_counts_restrictions_and_explains_on_hover() {
         .find(|h| h.text.contains(theme.strings.restricted.as_ref()))
         .unwrap_or_else(|| panic!("сводка с ограничениями: {:?}", out.texts()));
     assert!(
-        summary.text.ends_with(" · 1 огранич. · отфильтровано 3"),
+        summary.text == "1 огранич. · отфильтровано 3",
         "{}",
         summary.text
     );
 
     // Подержать указатель — подсказка с колсайтом, причиной и фильтром.
-    // Метка выровнена вправо: раскладка сдвинута от якоря (`galley.rect`).
+    // Центр раскладки метки (`galley.rect`), а не её якорь.
     let at = summary.pos + summary.galley.rect.center().to_vec2();
     let out = hold(&rig, at, cap, &cfg, &mut st);
     let texts = out.texts();

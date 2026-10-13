@@ -6,6 +6,7 @@
 //! `HWND` в `CreationContext`, простой без кадров (K1), выход и `on_exit`.
 
 use egui_host::{Frame, FrameCauses, Host, HostApp, HostConfig, Waker, WindowCtl};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::time::{Duration, Instant};
 
 const FIRST_WAKE: Duration = Duration::from_secs(2);
@@ -90,7 +91,12 @@ fn idle_window_paints_nothing() {
     let waker = host.waker();
     let app = host
         .run(HostConfig::new("egui-host idle"), |cc| {
-            assert_ne!(cc.hwnd(), 0, "HWND окна");
+            let window = cc.native_window();
+            let handle = window.window_handle().expect("ручка окна");
+            assert!(
+                matches!(handle.as_raw(), RawWindowHandle::Win32(_)),
+                "HWND окна"
+            );
             assert_ne!(cc.gpu.backend, "none", "GPU выбран");
             Idle {
                 waker,

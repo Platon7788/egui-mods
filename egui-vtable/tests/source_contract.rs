@@ -65,7 +65,7 @@ fn frame<S: TableSource<Row = Row> + ?Sized>(
 ) -> TableEvents {
     let mut event = TableEvents::default();
     rig.frame(vec![], |ui| {
-        event = egui_vtable::virtual_table_source(
+        event = egui_vtable::virtual_table(
             ui,
             egui::Id::new("source-contract"),
             source,
@@ -222,7 +222,7 @@ fn exercise_pending_anchor(invalidate_between_batches: bool) {
     state.select(50);
     source.push_batch((100..125).map(Row).collect()).unwrap();
     assert_eq!(
-        state.filtered_len_source(&source, 0, &[ColumnDef::new("name")]),
+        state.filtered_len(&source, 0, &[ColumnDef::new("name")]),
         100
     );
     if invalidate_between_batches {
@@ -230,7 +230,7 @@ fn exercise_pending_anchor(invalidate_between_batches: bool) {
     }
     source.push_batch((125..151).map(Row).collect()).unwrap();
     assert_eq!(
-        state.filtered_len_source(&source, 0, &[ColumnDef::new("name")]),
+        state.filtered_len(&source, 0, &[ColumnDef::new("name")]),
         100
     );
     let event = frame(&rig, &source, &mut state);

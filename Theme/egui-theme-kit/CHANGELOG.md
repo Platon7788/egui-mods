@@ -2,6 +2,22 @@
 
 ## Не выпущено
 
+### Удаление устаревшего (2026-10-13)
+
+- **Ломающее:** фича и модуль `chrome` удалены (вместе с зависимостью
+  `egui-mods-core`) -> `egui_host::chrome`.
+- **Ломающее:** `widgets::tab_theme` стал приватным -> `widgets::tab_theme_for(p,
+  &cfg)`. `WidgetThemes.tabs` теперь строится как `tab_theme_for(p,
+  &TabControlConfig::default())` (для `Surface` результат тот же, точка
+  «не сохранено» при необходимости сдвигается до 3:1).
+- Контракты `egui-theme` (`on_status`, `derived_semantic`, `Canvas::uv`) заменены
+  на `on_accent`, `SemanticTokens::derive`, `uv_at_scale`; тесты и документация
+  обновлены.
+- **Ломающее:** `prof` больше не включает `tabs`; `prof_theme` не задаёт
+  `tabs` / `splitter` (полей нет в `egui_prof::ProfTheme`: классическая
+  раскладка панели удалена). Удалите `w.prof.tabs = ..` из переопределений
+  `ActiveTheme`; вложенная тема таблицы (`table`) строится как прежде.
+
 ### Мост `modal` (заявки E-NxT №6, №8, 2026-10-12)
 
 - `widgets::modal_theme`: `title_bg` из `well` — оконный заголовок модалки

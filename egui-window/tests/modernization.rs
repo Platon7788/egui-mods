@@ -207,7 +207,7 @@ mod tests {
                     .rect;
             });
         }
-        let id = Id::new(("egui-window", "tiny"));
+        let id = Id::new(("egui-window", "tiny")).with(("viewport", egui::ViewportId::ROOT));
         let mut controls = 0;
         for name in ["close", "maximize", "collapse", "overflow"] {
             if let Some(response) = rig.ctx().read_response(id.with(name)) {
@@ -229,7 +229,9 @@ mod tests {
     fn close_reopen_without_closed_show_must_expand() {
         let rig = Rig::new([800., 600.]).dt(0.05).warmed_up();
         let mut open = true;
-        WindowPanel::set_collapsed(rig.ctx(), "closed", true);
+        let mut s = WindowPanel::state(rig.ctx(), "closed").unwrap_or_default();
+        s.collapsed = true;
+        WindowPanel::set_state(rig.ctx(), "closed", s);
         for _ in 0..4 {
             rig.frame(vec![], |ui| {
                 WindowPanel::new("closed")
@@ -237,7 +239,7 @@ mod tests {
                     .show(ui.ctx(), |_| {});
             });
         }
-        let id = Id::new(("egui-window", "closed"));
+        let id = Id::new(("egui-window", "closed")).with(("viewport", egui::ViewportId::ROOT));
         let p = rig
             .ctx()
             .read_response(id.with("close"))

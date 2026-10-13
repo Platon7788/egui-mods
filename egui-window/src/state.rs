@@ -109,14 +109,10 @@ impl From<Geom> for WindowState {
     }
 }
 
-/// ROOT сохраняет прежний persistent key; остальные viewport независимы.
-/// Старый ROOT snapshot переносится явно через public state/set_state.
+/// Ключ окна в текущем viewport: состояние, слой и служебные ключи у
+/// каждого viewport свои.
 pub(crate) fn scope(ctx: &Context, id: Id) -> Id {
-    if ctx.viewport_id() == egui::ViewportId::ROOT {
-        id
-    } else {
-        id.with(("viewport", ctx.viewport_id()))
-    }
+    id.with(("viewport", ctx.viewport_id()))
 }
 
 /// Состояние лежит в `ctx.data` под id окна. С фичей `serde` — как

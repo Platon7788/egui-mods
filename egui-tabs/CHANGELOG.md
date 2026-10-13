@@ -2,6 +2,29 @@
 
 ## Не выпущено
 
+### Удаление устаревшего (2026-10-13)
+
+- **Поведение:** `TabControlConfig::drag_reorder` по умолчанию `false`
+  (перетаскивание вкладок — opt-in). Миграция: `drag_reorder: true` там, где
+  нужен drag-reorder. Пресет `segmented()` выглядит и ведёт себя как раньше.
+- **Ломающее:** `TabControl::render` и `TabResponse::primary_action` удалены
+  -> `tabs.show(ui)` и `resp.actions()` / `resp.closed()` / `resp.activated()`.
+- **Ломающее:** `TabControlConfig::classic()` и `TabTheme::classic()` удалены;
+  `TabControlConfig::ide()` -> `TabControlConfig::default()`. Прежний вид
+  собирается полями (см. `tests/common/mod.rs`).
+- **Ломающее:** поле `show_active_underline` удалено -> `accent_line:
+  AccentLine::Underline` (бывшее `false` = `AccentLine::None`).
+- **Ломающее:** `TabFill` и `AccentLine` больше не `Default`.
+- **Ломающее:** встроенная модалка подтверждения закрытия удалена вместе с
+  полями `confirm_close`, `confirm_title`, `confirm_text`, `confirm_text_dirty`,
+  `confirm_ok`, `confirm_cancel` и зависимостью от `egui-modal` ->
+  `defer_close: true` и собственный диалог по `TabAction::CloseRequested`.
+- **Ломающее:** цвета `[u8; 3]` -> `egui::Color32`: `Badge::count` /
+  `Badge::label`, `TabItem::tab_color` / `dot_color` / `text_color`
+  (`Option<Color32>`). Миграция: `[r, g, b]` -> `Color32::from_rgb(r, g, b)`.
+- **Ломающее:** `trapezoid_perimeter` (с аллокацией) удалён ->
+  `trapezoid_perimeter_into(&mut buf, ..)`.
+
 ### Заявка VectRE ADOPT-1 №5: счётчики в контекстном меню (2026-10-13)
 
 - `TabMenuInfo` (`#[non_exhaustive]`, `Copy`): `id`, `index` (визуальная

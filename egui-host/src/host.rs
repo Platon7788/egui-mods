@@ -191,18 +191,12 @@ pub struct CreationContext<'a, M> {
     pub sender: Sender<M>,
     /// Сведения о выбранном GPU.
     pub gpu: &'a GpuInfo,
-    hwnd: isize,
     window: Arc<Window>,
 }
 
 impl<M> CreationContext<'_, M> {
-    /// Дескриптор окна Win32 (`HWND` как `isize`) — для интеграции с ОС
-    /// (например, регистрации уведомлений приложения).
-    pub fn hwnd(&self) -> isize {
-        self.hwnd
-    }
-
-    /// Владеющая ручка окна для native dialogs и других интеграций ОС.
+    /// Владеющая ручка окна для native dialogs и интеграций ОС (raw `HWND` —
+    /// через `HasWindowHandle::window_handle()`).
     /// Клон удерживает окно до завершения операции; приложение не должно
     /// удерживать его после остановки своих фоновых задач при выходе.
     pub fn native_window(
@@ -602,7 +596,6 @@ where
             waker: self.waker.clone(),
             sender: self.sender.clone(),
             gpu: &gpu,
-            hwnd,
             window: Arc::clone(&window),
         };
         let create = self

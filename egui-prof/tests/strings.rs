@@ -2,8 +2,10 @@
 //! без кириллицы во всех видах, никаких подписей мимо набора строк в коде
 //! крейта.
 
+mod common;
+
 use egui::{Id, Ui};
-use egui_prof::{MemoryTab, ProfConfig, ProfState, ProfStrings, ProfTheme, ProfView, prof_view};
+use egui_prof::{MemoryTab, ProfConfig, ProfState, ProfStrings, ProfTheme, ProfView};
 use egui_test_rig::{FrameOutput, Rig};
 use prof_core::Capture;
 use prof_core::analysis::synth::{SynthConfig, synth_capture};
@@ -40,7 +42,7 @@ fn theme_builders_switch_only_the_strings() {
     assert_eq!(en.strings, ProfStrings::en());
     assert_eq!(en.bg, dark.bg, "цвета те же");
     let custom = ProfStrings {
-        save: "Speichern…".into(),
+        workspace_save: "Speichern…".into(),
         ..ProfStrings::en()
     };
     let t = ProfTheme::light().with_strings(custom.clone());
@@ -60,7 +62,7 @@ fn settle(
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let draw = |dt: f64, st: &mut ProfState| {
         rig.frame_dt(dt, vec![], |ui: &mut Ui| {
-            let _ = prof_view(ui, Id::new("strings"), cap, cfg, theme, st);
+            let _ = common::show_id(ui, Id::new("strings"), cap, cfg, theme, st);
         })
     };
     let _ = draw(1.0 / 60.0, st);
@@ -88,14 +90,13 @@ fn english_panel_paints_no_cyrillic_in_any_view() {
     }
     let cfg = ProfConfig {
         live: false,
-        timeline_fraction: 0.35,
         ..ProfConfig::default()
     };
     let theme = ProfTheme::dark().english();
     let rig = Rig::new([1500.0, 1000.0]);
     let mut st = ProfState::new();
     st.set_paused(true);
-    st.set_baseline(Some((std::sync::Arc::new(cap.clone()), "base".into())));
+    let _ = st.replace_baseline(Some((std::sync::Arc::new(cap.clone()), "base".into())));
     let mut seen = 0;
     for view in ProfView::ALL {
         st.set_view(view);

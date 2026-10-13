@@ -738,7 +738,14 @@ impl Viewer {
         // умолчанию.
         let active = ActiveTheme::restore(ctx, Some(settings.theme.as_str()));
         let (done_tx, done_rx) = channel();
-        let mut tabs = TabControl::with_config("prof-viewer-tabs", TabControlConfig::default());
+        // Порядок вкладок сессий меняют перетаскиванием (в egui-tabs это opt-in).
+        let mut tabs = TabControl::with_config(
+            "prof-viewer-tabs",
+            TabControlConfig {
+                drag_reorder: true,
+                ..TabControlConfig::default()
+            },
+        );
         tabs.theme = active.widgets().tabs.clone();
         let l = settings.language;
         let status = settings_error
@@ -1082,7 +1089,6 @@ impl Viewer {
             ))));
             let config = ProfConfig {
                 live: true,
-                poll_repaint: false,
                 own_viewport: true,
                 ..ProfConfig::default()
             };
@@ -1747,6 +1753,7 @@ impl Viewer {
                 theme,
                 &mut tab.state,
                 &mut tab.workspace,
+                None,
             );
             (capture, ev)
         };
@@ -2369,7 +2376,7 @@ mod tests {
         let old = Arc::new(Capture::new());
         let old_weak = Arc::downgrade(&old);
         let mut state = viewer.tab_state();
-        state.set_baseline(Some((old, "old".into())));
+        let _ = state.replace_baseline(Some((old, "old".into())));
         let id = viewer.tabs.add(Tab::file(
             "target".into(),
             String::new(),
@@ -2423,7 +2430,7 @@ mod tests {
         );
         let previous = Arc::new(Capture::new());
         let mut state = viewer.tab_state();
-        state.set_baseline(Some((Arc::clone(&previous), "previous".into())));
+        let _ = state.replace_baseline(Some((Arc::clone(&previous), "previous".into())));
         let id = viewer.tabs.add(Tab::file(
             "target".into(),
             String::new(),

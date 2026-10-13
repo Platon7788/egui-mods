@@ -200,13 +200,14 @@ impl AddressWidth {
     }
 }
 
-/// Режим правки.
+/// Режим правки. По умолчанию `ReadOnly` (правка — opt-in).
 #[derive(Copy, Clone, PartialEq, Eq, Hash, Debug, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum EditMode {
+    /// Только просмотр: ни ввода, ни вставки, ни undo.
+    #[default]
     ReadOnly,
     /// Вход по F2 / двойному клику, выход по Esc.
-    #[default]
     Explicit,
     /// Любой hex-символ/печатный символ сразу правит.
     Direct,
@@ -269,22 +270,7 @@ impl CopyFormat {
         Self::HexDump,
     ];
 
-    #[must_use]
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::HexSpaced => "Hex через пробел",
-            Self::HexCompact => "Hex слитно",
-            Self::CArray => "Массив C",
-            Self::RustArray => "Массив Rust",
-            Self::PythonBytes => "Python bytes",
-            Self::Base64 => "Base64",
-            Self::Text => "Текст",
-            Self::HexDump => "Hex-дамп",
-        }
-    }
-
-    /// Подпись из набора текстов ([`HexLabels::copy_format`]); [`Self::label`]
-    /// остаётся русским для совместимости.
+    /// Подпись из набора текстов ([`HexLabels::copy_format`]).
     #[must_use]
     pub fn label_in(self, labels: &HexLabels) -> &str {
         labels.copy_format(self)
@@ -429,7 +415,7 @@ impl ColumnLabels {
 /// `{addr}`, `{base}`, `{lo}`, `{hi}`, `{n}`, `{offset}`, `{orig}`,
 /// `{value}`, `{name}`, `{len}`, `{cursor}`, `{add}`, `{slot}`, `{kind}`,
 /// `{label}`, `{start}`, `{end}` (см. описание поля). Ошибки перехода
-/// ([`crate::eval_goto_in`]), разбора образца ([`crate::PatternError::message`]),
+/// ([`crate::GotoError::message`]), разбора образца ([`crate::PatternError::message`]),
 /// заливки ([`crate::FillError::message`]) и подписи инспектора тоже здесь.
 ///
 /// Структура `#[non_exhaustive]`: новые подписи добавляются без слома
@@ -528,7 +514,7 @@ pub struct HexLabels {
     /// адрес курсора hex без `0x`.
     pub a11y_summary: SmolStr,
     pub a11y_editing: SmolStr,
-    // ── Ошибки перехода (`eval_goto_in`) ─────────────────────────────
+    // ── Ошибки перехода (`GotoError::message`) ─────────────────────────────
     pub goto_err_empty: SmolStr,
     pub goto_err_no_number_after_sign: SmolStr,
     /// `{tok}` — лишний токен.
@@ -1001,7 +987,7 @@ impl Default for HexConfig {
             dim_zeros: true,
             regions: RegionStyle::Band,
             detect: DetectConfig::default(),
-            edit: EditMode::Explicit,
+            edit: EditMode::ReadOnly,
             overview: OverviewMode::Regions,
             overview_width: 28.0,
             search: SearchConfig::default(),
@@ -1167,6 +1153,8 @@ mod tests {
     #[test]
     fn editability() {
         let mut c = HexConfig::default();
+        assert!(!c.data_editable(), "по умолчанию — ReadOnly");
+        c.edit = EditMode::Explicit;
         assert!(c.data_editable());
         assert!(c.text_editable());
         c.radix = Radix::Dec;

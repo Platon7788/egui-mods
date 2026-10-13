@@ -11,12 +11,12 @@ Slate Rider — the native NxT palette from its Dear ImGui theme).
 | **DayRider** | `egui-theme-day-rider` | sky blue `#3B7AB2` | light | full-sheet hex network (1920×1200, R=10), fixed 1:1 px |
 
 Shared types / applicator: [`egui-theme`](./egui-theme) (`ThemePalette`, `ThemePack`, `Canvas`).
-Runtime registry, widget bridges and optional borderless chrome:
-[`egui-theme-kit`](./egui-theme-kit).
+Runtime registry and widget bridges: [`egui-theme-kit`](./egui-theme-kit)
+(borderless window chrome lives in [`egui-host`](../egui-host)).
 
 ```rust
 // Прямо из пака:
-egui_theme_night_rider::apply(&ctx);
+egui_theme_night_rider::PACK.apply(&ctx);
 
 // Или через реестр — id хранится в настройках, match по крейтам не нужен:
 let pack = egui_theme_kit::by_id("day-rider").unwrap_or_else(egui_theme_kit::default_pack);
@@ -48,8 +48,8 @@ python Theme/DayRider/scripts/gen_canvas.py
 
 ```bash
 cargo run -p egui-theme --example theme-demo
-# набор целиком: безрамочное окно, переключение паков, виджеты в цветах темы
-cargo run -p egui-theme-kit --example theme-kit-demo --features packs,canvas,chrome,widgets --release
+# набор целиком: переключение паков, виджеты в цветах темы
+cargo run -p egui-theme-kit --example theme-kit-demo --features packs,canvas,widgets --release
 ```
 
 Switch Night Rider / Dark Outlet / Slate Rider / Day Rider. All canvases draw at **1:1 pixel

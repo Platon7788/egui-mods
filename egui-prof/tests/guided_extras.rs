@@ -15,14 +15,16 @@ use egui_prof::{
 };
 use egui_test_rig::{FrameOutput, Rig, ev};
 use prof_core::analysis::synth::{SynthConfig, synth_capture};
-use prof_core::{Capture, Collector};
+use prof_core::{Capture, LiveCollector};
 
 fn english_panel(name: &'static str) -> ProfPanel {
     let p = manual();
+    let live = LiveCollector::new(p.clone()).expect("поток приёма");
     let mut s = Slots::default();
     zone(&p, &mut s, "work", 1_000_000);
+    live.flush();
     ProfPanel::new(Id::new(name))
-        .with_collector(Collector::new(p))
+        .with_live(live)
         .with_theme(ProfTheme::dark().english())
 }
 
@@ -48,7 +50,7 @@ fn app_slot_sits_in_the_source_card_row_of_pause() {
     let mut panel = english_panel("slot");
     let mut calls = 0;
     let out = rig.frame(vec![], |ui| {
-        let _ = panel.show_guided_with(ui, |ui| {
+        let _ = panel.show_with(ui, |ui| {
             calls += 1;
             ui.label("app-owned");
         });
@@ -60,9 +62,9 @@ fn app_slot_sits_in_the_source_card_row_of_pause() {
         (pause.pos.y - slot.pos.y).abs() < 4.0,
         "слот в одной строке с «Пауза»: {pause:?} vs {slot:?}"
     );
-    // `show_guided` — без слота, ничего лишнего.
+    // `show` — без слота, ничего лишнего.
     let out = rig.frame(vec![], |ui| {
-        let _ = panel.show_guided(ui);
+        let _ = panel.show(ui);
     });
     assert!(!out.has_text("app-owned"));
 }
@@ -95,6 +97,7 @@ fn frame_ws(
             &theme,
             st,
             ws,
+            None,
         ));
     });
     (out, events.unwrap())
@@ -142,7 +145,7 @@ fn enable_memory_button_needs_capability_and_empty_memory() {
 fn io_result_is_shown_in_the_card_until_dismissed_without_timers() {
     let rig = Rig::new([1100.0, 800.0]);
     let mut panel = english_panel("notice");
-    let show = |panel: &mut ProfPanel| rig.frame(vec![], |ui| drop(panel.show_guided(ui)));
+    let show = |panel: &mut ProfPanel| rig.frame(vec![], |ui| drop(panel.show(ui)));
     let _ = show(&mut panel);
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("egui-prof-notice-{}", std::process::id()));
@@ -158,7 +161,7 @@ fn io_result_is_shown_in_the_card_until_dismissed_without_timers() {
         let mut out = None;
         while got == 0 {
             let mut n = 0;
-            out = Some(rig.frame(vec![], |ui| n = panel.show_guided(ui).io.len()));
+            out = Some(rig.frame(vec![], |ui| n = panel.show(ui).io.len()));
             got += n;
         }
         out.unwrap()
@@ -210,7 +213,7 @@ fn io_result_is_shown_in_the_card_until_dismissed_without_timers() {
     // «Скрыть» убирает итог.
     let at = center(&hit(&out, "Dismiss"));
     let _ = rig.frame(ev::click(at, egui::Modifiers::NONE), |ui| {
-        drop(panel.show_guided(ui));
+        drop(panel.show(ui));
     });
     assert!(panel.workspace.notice().is_none());
     let _ = std::fs::remove_dir_all(&dir);
@@ -220,7 +223,8 @@ fn io_result_is_shown_in_the_card_until_dismissed_without_timers() {
 fn source_label_survives_with_live_in_either_order_and_keeps_session() {
     let mk = || manual();
     let id = Id::new("label");
-    let a = ProfPanel::new(id).with_collector(Collector::new(mk()));
+    let live = || LiveCollector::new(mk()).expect("поток приёма");
+    let a = ProfPanel::new(id).with_live(live());
     let session = a.workspace.source().id;
     let a = a.with_source_label("VectRE 1.0");
     assert_eq!(a.workspace.source().id, session, "тот же id сессии");
@@ -228,16 +232,16 @@ fn source_label_survives_with_live_in_either_order_and_keeps_session() {
     // Подпись раньше источника — не теряется.
     let b = ProfPanel::new(id)
         .with_source_label("early")
-        .with_collector(Collector::new(mk()));
+        .with_live(live());
     assert_eq!(b.workspace.source().label, "early");
     // Видна в карточке.
     let rig = Rig::new([1100.0, 800.0]);
     let mut a = a.with_theme(ProfTheme::dark().english());
-    let out = rig.frame(vec![], |ui| drop(a.show_guided(ui)));
+    let out = rig.frame(vec![], |ui| drop(a.show(ui)));
     assert!(out.texts().iter().any(|t| t.contains("VectRE 1.0")));
     // Панель без источника тоже держит подпись.
     let mut c = ProfPanel::new(id).with_source_label("none-src");
-    let _ = rig.frame(vec![], |ui| drop(c.show_guided(ui)));
+    let _ = rig.frame(vec![], |ui| drop(c.show(ui)));
     assert_eq!(c.workspace.source().label, "none-src");
 }
 
@@ -250,7 +254,7 @@ fn wait_io_n(rig: &Rig, panel: &mut ProfPanel, want: usize) {
             assert!(std::time::Instant::now() < deadline, "итог не пришёл");
             std::thread::sleep(Duration::from_millis(2));
         }
-        rig.frame(vec![], |ui| got += panel.show_guided(ui).io.len());
+        rig.frame(vec![], |ui| got += panel.show(ui).io.len());
     }
 }
 
@@ -258,7 +262,7 @@ fn wait_io_n(rig: &Rig, panel: &mut ProfPanel, want: usize) {
 fn notice_lifecycle_keeps_results_and_shows_loaded_only_when_applied() {
     let rig = Rig::new([1100.0, 800.0]);
     let mut panel = english_panel("lifecycle");
-    let _ = rig.frame(vec![], |ui| drop(panel.show_guided(ui)));
+    let _ = rig.frame(vec![], |ui| drop(panel.show(ui)));
     let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
         .join(format!("egui-prof-lifecycle-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

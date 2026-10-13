@@ -11,6 +11,9 @@ use eframe::egui::{self, Pos2, Rect, Vec2};
 use egui_tabs::{TabAction, TabControl, TabControlConfig, TabItem};
 use egui_test_rig::{FrameOutput, Rig, ev};
 
+mod common;
+use common::{classic_cfg, classic_theme};
+
 // ─── Тестовые данные ──────────────────────────────────────────────────
 
 #[derive(Clone)]
@@ -161,7 +164,7 @@ fn defer_close_emits_close_requested_without_removing() {
     });
 
     let acts = click_at(&rig, first_tab_close_center(), |ui| {
-        tabs.borrow_mut().render(ui)
+        tabs.borrow_mut().show(ui).actions().first().copied()
     });
 
     // Событие пришло на релиз — на втором (последнем) кадре.
@@ -186,39 +189,8 @@ fn defer_close_emits_close_requested_without_removing() {
 }
 
 #[test]
-fn defer_close_takes_priority_over_confirm_close() {
-    // Обе опции включены: победа за defer_close — внешнее подтверждение
-    // важнее встроенного.
-    let rig = warm_rig(Vec2::new(400.0, 60.0));
-    let cfg = TabControlConfig {
-        defer_close: true,
-        confirm_close: true,
-        ..Default::default()
-    };
-    let tabs = std::cell::RefCell::new(TabControl::<DocTab>::with_config("t", cfg));
-    let id = tabs.borrow_mut().add(DocTab {
-        name: "a".into(),
-        image_id: 1,
-    });
-
-    let acts = click_at(&rig, first_tab_close_center(), |ui| {
-        tabs.borrow_mut().render(ui)
-    });
-
-    assert_eq!(
-        acts.last().cloned().flatten(),
-        Some(TabAction::CloseRequested(id))
-    );
-    // Встроенная модалка НЕ открывалась — вкладка на месте и следующий
-    // клик даёт новое CloseRequested (модалка блокировала бы клики по
-    // strip'у).
-    assert_eq!(tabs.borrow().len(), 1);
-}
-
-#[test]
 fn default_close_removes_and_emits_closed() {
-    // Регрессия: при выключенных defer_close и confirm_close поведение
-    // прежнее — крестик удаляет и эмиттит Closed.
+    // Регрессия: при выключенном defer_close крестик удаляет и эмиттит Closed.
     let rig = warm_rig(Vec2::new(400.0, 60.0));
     let tabs = std::cell::RefCell::new(classic_tabs::<DocTab>("t"));
     let id = tabs.borrow_mut().add(DocTab {
@@ -227,7 +199,7 @@ fn default_close_removes_and_emits_closed() {
     });
 
     let acts = click_at(&rig, first_tab_close_center(), |ui| {
-        tabs.borrow_mut().render(ui)
+        tabs.borrow_mut().show(ui).actions().first().copied()
     });
 
     assert_eq!(acts.last().cloned().flatten(), Some(TabAction::Closed(id)));
@@ -277,7 +249,7 @@ fn active_tab_stays_top_over_neighbor_hit_test() {
     // остаётся `a` — сработает clicked, но повторной активации не будет,
     // потому что она уже активна.
     let acts = click_at(&rig, Pos2::new(30.0, 12.0), |ui| {
-        tabs.borrow_mut().render(ui)
+        tabs.borrow_mut().show(ui).actions().first().copied()
     });
 
     for act in &acts {
@@ -309,7 +281,7 @@ fn frame_colors(
 ) -> (Vec<egui::Color32>, Vec<egui::Color32>) {
     use egui::epaint::Shape;
     let out = rig.frame_untimed(Vec::new(), |ui| {
-        tabs.render(ui);
+        let _ = tabs.show(ui);
     });
     let (mut fills, mut texts) = (Vec::new(), Vec::new());
     for s in out.flat() {
@@ -342,10 +314,13 @@ fn badge_styled_uses_fill_with_alpha_and_text_color() {
 
 #[test]
 fn badge_label_keeps_legacy_look() {
-    let b = egui_tabs::Badge::label("ERR", [220, 60, 70]);
+    let b = egui_tabs::Badge::label("ERR", egui::Color32::from_rgb(220, 60, 70));
     assert_eq!(b.fill, egui::Color32::from_rgb(220, 60, 70));
     assert_eq!(b.text_color, egui::Color32::WHITE);
-    assert_eq!(egui_tabs::Badge::count(3, [1, 2, 3]).text, "3");
+    assert_eq!(
+        egui_tabs::Badge::count(3, egui::Color32::from_rgb(1, 2, 3)).text,
+        "3"
+    );
 }
 
 #[test]
@@ -365,7 +340,7 @@ fn transparent_badge_fill_draws_no_pill() {
 
 #[test]
 fn theme_tag_preset_builds_styled_badge() {
-    let t = egui_tabs::TabTheme::classic();
+    let t = classic_theme();
     let b = t.tag("PE");
     assert_eq!((b.fill, b.text_color), (t.tag_fill, t.tag_text));
     assert!(t.tag_fill.a() < 255, "пресет тега — полупрозрачный");
@@ -374,7 +349,7 @@ fn theme_tag_preset_builds_styled_badge() {
 // ═══ Регрессии аудита и новые возможности ═════════════════════════════
 
 use egui::epaint::Shape;
-use egui_tabs::{Badge, CloseActivation, TabResponse, TabStatus, TabStyle, TabTheme};
+use egui_tabs::{Badge, CloseActivation, TabResponse, TabStatus, TabStyle};
 
 /// Гибкая вкладка для регрессий.
 #[derive(Clone, Default)]
@@ -385,7 +360,7 @@ struct Tb {
     locked: bool,
     badge: Option<Badge>,
     status: TabStatus,
-    color: Option<[u8; 3]>,
+    color: Option<egui::Color32>,
     badge_calls: std::rc::Rc<std::cell::Cell<u32>>,
 }
 
@@ -413,14 +388,14 @@ impl TabItem for Tb {
     fn status(&self) -> TabStatus {
         self.status
     }
-    fn tab_color(&self) -> Option<[u8; 3]> {
+    fn tab_color(&self) -> Option<egui::Color32> {
         self.color
     }
 }
 
 fn tabs_of(names: &[&str], cfg: TabControlConfig) -> (TabControl<Tb>, Vec<u64>) {
     let mut t = TabControl::with_config("t", cfg);
-    t.theme = TabTheme::classic();
+    t.theme = classic_theme();
     let ids = names.iter().map(|n| t.add(tb(n))).collect();
     (t, ids)
 }
@@ -519,7 +494,7 @@ fn settle(rig: &Rig, tabs: &mut TabControl<Tb>) -> Out {
 fn overflow_dropdown_toggles_on_click_and_selection_activates_and_scrolls() {
     let names = ten_names();
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-    let (mut tabs, ids) = tabs_of(&refs, TabControlConfig::classic());
+    let (mut tabs, ids) = tabs_of(&refs, classic_cfg());
     let rig = warm_rig(Vec2::new(300.0, 300.0));
     let _ = frame(&rig, &mut tabs);
     assert!(!egui::Popup::is_any_open(rig.ctx()), "до клика закрыт");
@@ -558,10 +533,10 @@ fn overflow_dropdown_toggles_on_click_and_selection_activates_and_scrolls() {
 
 #[test]
 fn active_underline_has_positive_height() {
-    let (mut tabs, _) = tabs_of(&["a", "b"], TabControlConfig::classic());
+    let (mut tabs, _) = tabs_of(&["a", "b"], classic_cfg());
     let rig = warm_rig(Vec2::new(400.0, 80.0));
     let out = frame(&rig, &mut tabs);
-    let accent = TabTheme::classic().accent;
+    let accent = classic_theme().accent;
     // Полоса продолжает трапецию (скос слева), поэтому это многоугольник,
     // а не `Shape::Rect`: ищем акцентный контур высотой `accent_bar_h`.
     let bar = flat(&out)
@@ -640,7 +615,7 @@ fn inverted_min_max_and_non_finite_config_do_not_panic() {
 
 #[test]
 fn width_cache_follows_title_change_through_get_mut() {
-    let (mut tabs, ids) = tabs_of(&["a"], TabControlConfig::classic());
+    let (mut tabs, ids) = tabs_of(&["a"], classic_cfg());
     let rig = warm_rig(Vec2::new(600.0, 80.0));
     let _ = frame(&rig, &mut tabs);
     tabs.get_mut(ids[0]).unwrap().name = "a_much_longer_title_here.bin".into();
@@ -650,7 +625,7 @@ fn width_cache_follows_title_change_through_get_mut() {
         .find(|x| x.text.starts_with("a_much"))
         .unwrap();
     assert!(!t.elided, "вкладка перемерена после смены заголовка");
-    let close = TabTheme::classic().close;
+    let close = classic_theme().close;
     let cross_left = flat(&out)
         .into_iter()
         .filter_map(|(_, s)| match s {
@@ -669,7 +644,7 @@ fn click_in_overlap_goes_to_visually_top_tab() {
     // a: [0; 72], b: [66; 138]. В (70, 3) — угол a, но диагональ b ещё не
     // началась: визуально сверху a. Раньше клик уходил в rect-виджет b и
     // терялся фильтром по трапециям.
-    let (mut tabs, ids) = tabs_of(&["a", "b"], TabControlConfig::classic());
+    let (mut tabs, ids) = tabs_of(&["a", "b"], classic_cfg());
     tabs.set_active(ids[1]);
     let rig = warm_rig(Vec2::new(400.0, 80.0));
     let r = click_show(
@@ -687,7 +662,7 @@ fn click_in_overlap_goes_to_visually_top_tab() {
 fn set_active_scrolls_hidden_tab_into_view() {
     let names = ten_names();
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-    let (mut tabs, ids) = tabs_of(&refs, TabControlConfig::classic());
+    let (mut tabs, ids) = tabs_of(&refs, classic_cfg());
     let rig = warm_rig(Vec2::new(300.0, 80.0));
     let out = frame(&rig, &mut tabs);
     assert!(!texts(&out).iter().any(|t| t.text == "tab_09"));
@@ -726,7 +701,7 @@ fn scrolled_regular_tabs_are_clipped_to_their_region() {
     let mut names = ten_names();
     names.insert(0, "pin".into());
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-    let (mut tabs, ids) = tabs_of(&refs, TabControlConfig::classic());
+    let (mut tabs, ids) = tabs_of(&refs, classic_cfg());
     tabs.set_pinned(ids[0], true);
     tabs.set_active(ids[5]);
     tabs.scroll_to(ids[10]);
@@ -778,7 +753,7 @@ fn drag(rig: &Rig, tabs: &mut TabControl<Tb>, from: Pos2, to: Pos2) -> Vec<TabRe
 
 #[test]
 fn drag_past_last_tab_moves_it_to_end_even_when_released_outside_strip() {
-    let (mut tabs, ids) = tabs_of(&["a", "b", "c", "d"], TabControlConfig::classic());
+    let (mut tabs, ids) = tabs_of(&["a", "b", "c", "d"], classic_cfg());
     let rig = warm_rig(Vec2::new(600.0, 400.0));
     let rs = drag(
         &rig,
@@ -801,7 +776,7 @@ fn drag_past_last_tab_moves_it_to_end_even_when_released_outside_strip() {
 
 #[test]
 fn tab_removed_mid_drag_cancels_drag_without_reorder() {
-    let (mut tabs, ids) = tabs_of(&["a", "b", "c"], TabControlConfig::classic());
+    let (mut tabs, ids) = tabs_of(&["a", "b", "c"], classic_cfg());
     let rig = warm_rig(Vec2::new(600.0, 80.0));
     let from = Pos2::new(30.0, 12.0);
     for ev in [
@@ -835,7 +810,7 @@ fn tab_removed_mid_drag_cancels_drag_without_reorder() {
 /// `cancel_drag` прерывает drag без `Reordered`.
 #[test]
 fn drag_source_and_cancel_drag() {
-    let (mut tabs, ids) = tabs_of(&["a", "b", "c"], TabControlConfig::classic());
+    let (mut tabs, ids) = tabs_of(&["a", "b", "c"], classic_cfg());
     let rig = warm_rig(Vec2::new(600.0, 300.0));
     let from = Pos2::new(30.0, 12.0);
     let mut r = TabResponse::default();
@@ -874,7 +849,7 @@ fn drag_source_and_cancel_drag() {
 
 #[test]
 fn pinned_tab_does_not_start_drag() {
-    let (mut tabs, ids) = tabs_of(&["p", "a", "b"], TabControlConfig::classic());
+    let (mut tabs, ids) = tabs_of(&["p", "a", "b"], classic_cfg());
     tabs.set_pinned(ids[0], true);
     let rig = warm_rig(Vec2::new(600.0, 80.0));
     let rs = drag(
@@ -885,6 +860,49 @@ fn pinned_tab_does_not_start_drag() {
     );
     assert!(rs.iter().all(|r| r.dragging().is_none()));
     assert_eq!(tabs.order().collect::<Vec<_>>(), ids);
+}
+
+#[test]
+fn default_has_drag_reorder_off_and_drag_does_nothing() {
+    assert!(!TabControlConfig::default().drag_reorder);
+    let (mut tabs, ids) = tabs_of(&["a", "b", "c", "d"], TabControlConfig::default());
+    let rig = warm_rig(Vec2::new(600.0, 400.0));
+    let rs = drag(
+        &rig,
+        &mut tabs,
+        Pos2::new(30.0, 12.0),
+        Pos2::new(450.0, 300.0),
+    );
+    assert!(rs.iter().all(|r| r.dragging().is_none()));
+    assert!(
+        rs.iter()
+            .flat_map(|r| r.actions())
+            .all(|a| !matches!(a, TabAction::Reordered(_)))
+    );
+    assert_eq!(tabs.order().collect::<Vec<_>>(), ids, "порядок не менялся");
+}
+
+#[test]
+fn segmented_preset_is_unchanged() {
+    use egui_tabs::{AccentLine, TabFill, TabStyle};
+    let c = TabControlConfig::segmented();
+    assert_eq!(c.style, TabStyle::Segmented);
+    assert_eq!(
+        (c.tab_height, c.tab_min_width, c.tab_padding_h),
+        (22.0, 56.0, 10.0)
+    );
+    assert!(!c.closable && !c.show_add_button && !c.drag_reorder);
+    assert!(!c.middle_click_close && !c.animate_open);
+    assert_eq!(c.top_corner_radius, 4.0);
+    assert_eq!(
+        (c.fill, c.accent_line),
+        (TabFill::Colored, AccentLine::None)
+    );
+    assert_eq!((c.skew_px, c.overlap_px), (18.0, 6.0));
+    assert_eq!((c.bot_corner_radius, c.left_corner_radius), (4.0, 3.0));
+    assert_eq!((c.strip_padding_top, c.edge_feather), (0.0, 1.0));
+    assert_eq!(c.title_font, egui::FontId::proportional(13.0));
+    assert_eq!(c.badge_font, egui::FontId::proportional(11.0));
 }
 
 #[test]
@@ -911,7 +929,7 @@ fn closing_active_tab_emits_closed_then_activated_successor() {
 
 #[test]
 fn closing_active_tab_prefers_most_recently_used() {
-    let (mut tabs, ids) = tabs_of(&["a", "b", "c"], TabControlConfig::classic());
+    let (mut tabs, ids) = tabs_of(&["a", "b", "c"], classic_cfg());
     tabs.set_active(ids[2]);
     tabs.set_active(ids[0]);
     assert_eq!(tabs.remove(ids[0]).map(|t| t.name), Some("a".into()));
@@ -924,9 +942,9 @@ fn closing_active_tab_prefers_most_recently_used() {
 
 #[test]
 fn flat_fill_is_antialiased_polygon_and_gradient_mesh_has_feather_ring() {
-    let (mut tabs, _) = tabs_of(&["a"], TabControlConfig::classic());
+    let (mut tabs, _) = tabs_of(&["a"], classic_cfg());
     let rig = warm_rig(Vec2::new(400.0, 80.0));
-    let accent = TabTheme::classic().accent;
+    let accent = classic_theme().accent;
     let out = frame(&rig, &mut tabs);
     let shapes = flat(&out);
     assert!(
@@ -955,7 +973,7 @@ fn flat_fill_is_antialiased_polygon_and_gradient_mesh_has_feather_ring() {
 
 #[test]
 fn title_vertical_center_uses_font_baseline_shared_by_all_tabs() {
-    let (mut tabs, _) = tabs_of(&["ag", "XX"], TabControlConfig::classic());
+    let (mut tabs, _) = tabs_of(&["ag", "XX"], classic_cfg());
     let rig = warm_rig(Vec2::new(400.0, 80.0));
     let out = frame(&rig, &mut tabs);
     let ts = texts(&out);
@@ -984,7 +1002,7 @@ fn narrow_tab_elides_title_with_ellipsis() {
 
 #[test]
 fn pinned_tab_draws_glyph_instead_of_title() {
-    let (mut tabs, ids) = tabs_of(&["sample.exe", "b"], TabControlConfig::classic());
+    let (mut tabs, ids) = tabs_of(&["sample.exe", "b"], classic_cfg());
     tabs.set_pinned(ids[0], true);
     let rig = warm_rig(Vec2::new(400.0, 80.0));
     let out = frame(&rig, &mut tabs);
@@ -999,7 +1017,7 @@ fn badge_is_queried_once_per_tab_per_frame() {
     let mut tabs = classic_tabs("t");
     tabs.add(Tb {
         name: "a".into(),
-        badge: Some(Badge::label("3", [1, 2, 3])),
+        badge: Some(Badge::label("3", egui::Color32::from_rgb(1, 2, 3))),
         badge_calls: calls.clone(),
         ..Default::default()
     });
@@ -1012,8 +1030,8 @@ fn badge_is_queried_once_per_tab_per_frame() {
 
 #[test]
 fn same_salt_in_different_parents_does_not_share_interaction() {
-    let (mut t1, a) = tabs_of(&["a", "b"], TabControlConfig::classic());
-    let (mut t2, b) = tabs_of(&["a", "b"], TabControlConfig::classic());
+    let (mut t1, a) = tabs_of(&["a", "b"], classic_cfg());
+    let (mut t2, b) = tabs_of(&["a", "b"], classic_cfg());
     let rig = warm_rig(Vec2::new(400.0, 200.0));
     let run = |ev: Vec<egui::Event>, t1: &mut TabControl<Tb>, t2: &mut TabControl<Tb>| {
         let mut r = (TabResponse::default(), TabResponse::default());
@@ -1038,7 +1056,7 @@ fn same_salt_in_different_parents_does_not_share_interaction() {
 /// Кадры с колесом над лентой внутри вертикального ScrollArea:
 /// (смещение родителя, x первой вкладки по кадрам).
 fn wheel_run(refs: &[&str]) -> (f32, Vec<Option<f32>>) {
-    let (mut tabs, _) = tabs_of(refs, TabControlConfig::classic());
+    let (mut tabs, _) = tabs_of(refs, classic_cfg());
     let rig = warm_rig(Vec2::new(300.0, 200.0));
     let mut offset = 0.0;
     let mut first_x = Vec::new();
@@ -1084,10 +1102,10 @@ fn wheel_over_scrollable_strip_does_not_scroll_parent() {
 
 #[test]
 fn separator_is_not_drawn_under_active_tab() {
-    let (mut tabs, _) = tabs_of(&["a", "b"], TabControlConfig::classic());
+    let (mut tabs, _) = tabs_of(&["a", "b"], classic_cfg());
     let rig = warm_rig(Vec2::new(400.0, 80.0));
     let out = frame(&rig, &mut tabs);
-    let sep = TabTheme::classic().separator;
+    let sep = classic_theme().separator;
     let mut seen = false;
     for (_, s) in flat(&out) {
         if let Shape::LineSegment { points, stroke } = s
@@ -1107,7 +1125,7 @@ fn separator_is_not_drawn_under_active_tab() {
 #[test]
 fn default_status_draws_no_dot() {
     assert_eq!(TabStatus::default(), TabStatus::None);
-    let (mut tabs, _) = tabs_of(&["a"], TabControlConfig::classic());
+    let (mut tabs, _) = tabs_of(&["a"], classic_cfg());
     let rig = warm_rig(Vec2::new(400.0, 80.0));
     let out = frame(&rig, &mut tabs);
     assert!(
@@ -1122,7 +1140,7 @@ fn title_on_bright_tab_color_switches_to_dark_ink() {
     let mut tabs = classic_tabs("t");
     tabs.add(Tb {
         name: "yellow".into(),
-        color: Some([250, 230, 60]),
+        color: Some(egui::Color32::from_rgb(250, 230, 60)),
         ..Default::default()
     });
     let rig = warm_rig(Vec2::new(400.0, 80.0));
@@ -1131,19 +1149,19 @@ fn title_on_bright_tab_color_switches_to_dark_ink() {
         .into_iter()
         .find(|t| t.text == "yellow")
         .unwrap();
-    assert_eq!(t.color, TabTheme::classic().text_on_light);
+    assert_eq!(t.color, classic_theme().text_on_light);
     tabs.theme.auto_contrast_text = false;
     let out = frame(&rig, &mut tabs);
     let t = texts(&out)
         .into_iter()
         .find(|t| t.text == "yellow")
         .unwrap();
-    assert_eq!(t.color, TabTheme::classic().text);
+    assert_eq!(t.color, classic_theme().text);
 }
 
 #[test]
 fn remove_clears_context_tab() {
-    let (mut tabs, ids) = tabs_of(&["a", "b"], TabControlConfig::classic());
+    let (mut tabs, ids) = tabs_of(&["a", "b"], classic_cfg());
     let rig = warm_rig(Vec2::new(400.0, 80.0));
     let r = click_show(
         &rig,
@@ -1223,7 +1241,7 @@ fn ctrl_page_down_follows_visual_order_with_pinned_first() {
 
 #[test]
 fn shortcuts_are_ignored_without_focus_or_opt_in() {
-    let (mut tabs, ids) = tabs_of(&["a", "b"], TabControlConfig::classic());
+    let (mut tabs, ids) = tabs_of(&["a", "b"], classic_cfg());
     tabs.set_active(ids[1]);
     let rig = warm_rig(Vec2::new(400.0, 80.0));
     let _ = frame(&rig, &mut tabs);
@@ -1247,7 +1265,7 @@ fn ctrl_w_closes_active_respecting_defer_close() {
 
 #[test]
 fn middle_click_closes_tab() {
-    let (mut tabs, ids) = tabs_of(&["a", "b"], TabControlConfig::classic());
+    let (mut tabs, ids) = tabs_of(&["a", "b"], classic_cfg());
     let rig = warm_rig(Vec2::new(400.0, 80.0));
     let r = click_show(
         &rig,
@@ -1296,7 +1314,7 @@ fn double_click_on_empty_strip_requests_add_and_on_tab_reports_it() {
 
 #[test]
 fn order_api_moves_reorders_and_restores() {
-    let (mut tabs, ids) = tabs_of(&["a", "b", "c", "d"], TabControlConfig::classic());
+    let (mut tabs, ids) = tabs_of(&["a", "b", "c", "d"], classic_cfg());
     assert!(tabs.move_tab(ids[0], 99));
     assert_eq!(
         tabs.order().collect::<Vec<_>>(),
@@ -1316,7 +1334,7 @@ fn order_api_moves_reorders_and_restores() {
 
 #[test]
 fn close_others_and_close_to_right_return_closed_ids() {
-    let (mut tabs, ids) = tabs_of(&["a", "b", "c", "d"], TabControlConfig::classic());
+    let (mut tabs, ids) = tabs_of(&["a", "b", "c", "d"], classic_cfg());
     tabs.set_pinned(ids[0], true);
     tabs.set_active(ids[3]);
     assert_eq!(tabs.close_to_right(ids[1]), vec![ids[2], ids[3]]);
@@ -1325,7 +1343,7 @@ fn close_others_and_close_to_right_return_closed_ids() {
         Some(ids[1]),
         "активная закрыта — активна опорная"
     );
-    let (mut tabs, ids) = tabs_of(&["a", "b", "c"], TabControlConfig::classic());
+    let (mut tabs, ids) = tabs_of(&["a", "b", "c"], classic_cfg());
     assert_eq!(tabs.close_others(ids[1]), vec![ids[0], ids[2]]);
     assert_eq!(tabs.order().collect::<Vec<_>>(), vec![ids[1]]);
     assert_eq!(tabs.active(), Some(ids[1]));
@@ -1333,7 +1351,7 @@ fn close_others_and_close_to_right_return_closed_ids() {
 
 #[test]
 fn context_menu_opens_for_right_clicked_tab() {
-    let (mut tabs, ids) = tabs_of(&["a", "b"], TabControlConfig::classic());
+    let (mut tabs, ids) = tabs_of(&["a", "b"], classic_cfg());
     let rig = warm_rig(Vec2::new(400.0, 200.0));
     let mut got = None;
     let _ = rig.full(Vec::new(), egui::Modifiers::NONE, |ui| {
@@ -1353,7 +1371,7 @@ fn context_menu_opens_for_right_clicked_tab() {
 
 #[test]
 fn accesskit_exposes_tabs_as_selectable_with_titles() {
-    let (mut tabs, _) = tabs_of(&["a.exe", "b.exe"], TabControlConfig::classic());
+    let (mut tabs, _) = tabs_of(&["a.exe", "b.exe"], classic_cfg());
     let rig = warm_rig(Vec2::new(400.0, 80.0));
     rig.ctx().enable_accesskit();
     let _ = frame(&rig, &mut tabs);
@@ -1386,7 +1404,7 @@ fn path_fills(out: &Out) -> Vec<egui::Color32> {
 }
 
 fn close_lines(out: &Out) -> usize {
-    let close = TabTheme::classic().close;
+    let close = classic_theme().close;
     flat(out)
         .into_iter()
         .filter(|(_, s)| {
@@ -1408,7 +1426,7 @@ fn hover_frames(rig: &Rig, tabs: &mut TabControl<Tb>, p: Pos2, n: usize) -> (Out
 
 #[test]
 fn hover_background_animates_over_several_frames() {
-    let (mut tabs, _) = tabs_of(&["a", "b"], TabControlConfig::classic());
+    let (mut tabs, _) = tabs_of(&["a", "b"], classic_cfg());
     let rig = warm_rig(Vec2::new(400.0, 80.0));
     let before = path_fills(&frame(&rig, &mut tabs));
     let (first, _) = hover_frames(&rig, &mut tabs, Pos2::new(100.0, 12.0), 2);
@@ -1420,7 +1438,7 @@ fn hover_background_animates_over_several_frames() {
 
 #[test]
 fn close_cross_hidden_on_inactive_until_hovered() {
-    let (mut tabs, _) = tabs_of(&["a", "b"], TabControlConfig::classic());
+    let (mut tabs, _) = tabs_of(&["a", "b"], classic_cfg());
     let rig = warm_rig(Vec2::new(400.0, 80.0));
     let idle = settle(&rig, &mut tabs);
     assert_eq!(close_lines(&idle), 2, "крестик только у активной");
@@ -1432,7 +1450,7 @@ fn close_cross_hidden_on_inactive_until_hovered() {
 }
 
 fn dirty_circles(out: &Out) -> usize {
-    let dirty = TabTheme::classic().dot_dirty;
+    let dirty = classic_theme().dot_dirty;
     flat(out)
         .into_iter()
         .filter(|(_, s)| matches!(s, Shape::Circle(c) if c.fill == dirty))
@@ -1484,12 +1502,12 @@ fn warning_dot_pulses() {
     assert_ne!(c0, c1, "альфа меняется со временем");
     tabs.config.pulse_status = false;
     let c2 = dot(&frame(&rig, &mut tabs)).unwrap();
-    assert_eq!(c2, TabTheme::classic().dot_warning);
+    assert_eq!(c2, classic_theme().dot_warning);
 }
 
 #[test]
 fn dragged_tab_follows_cursor_and_neighbour_slides() {
-    let (mut tabs, _) = tabs_of(&["a", "b", "c"], TabControlConfig::classic());
+    let (mut tabs, _) = tabs_of(&["a", "b", "c"], classic_cfg());
     let rig = warm_rig(Vec2::new(600.0, 80.0));
     let x_of = |out: &Out, n: &str| texts(out).into_iter().find(|t| t.text == n).unwrap().pos.x;
     let base = frame(&rig, &mut tabs);
@@ -1523,7 +1541,7 @@ fn dragged_tab_follows_cursor_and_neighbour_slides() {
 fn scroll_to_is_smooth_over_frames() {
     let names = ten_names();
     let refs: Vec<&str> = names.iter().map(String::as_str).collect();
-    let (mut tabs, ids) = tabs_of(&refs, TabControlConfig::classic());
+    let (mut tabs, ids) = tabs_of(&refs, classic_cfg());
     let rig = warm_rig(Vec2::new(300.0, 80.0));
     // Номер самой левой видимой вкладки.
     let first = |out: &Out| {
@@ -1581,7 +1599,7 @@ fn holding_scroll_button_scrolls_strip() {
 
 #[test]
 fn new_tab_grows_in_after_first_show() {
-    let (mut tabs, _) = tabs_of(&["a"], TabControlConfig::classic());
+    let (mut tabs, _) = tabs_of(&["a"], classic_cfg());
     let rig = warm_rig(Vec2::new(600.0, 80.0));
     let _ = frame(&rig, &mut tabs);
     tabs.add(tb("new_tab"));
@@ -1626,7 +1644,7 @@ fn animate_close_emits_closed_after_animation() {
 
 #[test]
 fn pinned_group_has_separator_and_move_tab_keeps_prefix() {
-    let (mut tabs, ids) = tabs_of(&["p", "a", "b"], TabControlConfig::classic());
+    let (mut tabs, ids) = tabs_of(&["p", "a", "b"], classic_cfg());
     tabs.set_pinned(ids[0], true);
     let rig = warm_rig(Vec2::new(400.0, 80.0));
     let out = frame(&rig, &mut tabs);
@@ -1648,7 +1666,7 @@ fn pinned_group_has_separator_and_move_tab_keeps_prefix() {
 
 #[test]
 fn clear_removes_everything() {
-    let (mut tabs, _) = tabs_of(&["a", "b"], TabControlConfig::classic());
+    let (mut tabs, _) = tabs_of(&["a", "b"], classic_cfg());
     tabs.clear();
     assert!(tabs.is_empty());
     assert_eq!(tabs.active(), None);
@@ -1657,7 +1675,7 @@ fn clear_removes_everything() {
 
 #[test]
 fn activation_reports_deactivated_tab() {
-    let (mut tabs, ids) = tabs_of(&["a", "b"], TabControlConfig::classic());
+    let (mut tabs, ids) = tabs_of(&["a", "b"], classic_cfg());
     let rig = warm_rig(Vec2::new(400.0, 80.0));
     let r = click_show(
         &rig,
@@ -1680,34 +1698,6 @@ fn ctrl_digits_and_ctrl_t_shortcuts() {
     assert_eq!(r.activated(), Some(ids[2]), "Ctrl+9 — последняя");
     let r = press_key(&rig, &mut tabs, egui::Key::T, egui::Modifiers::COMMAND);
     assert!(r.actions().contains(&TabAction::AddRequested));
-}
-
-#[test]
-fn confirm_modal_uses_dirty_text_for_dirty_tab() {
-    let cfg = TabControlConfig {
-        confirm_close: true,
-        ..Default::default()
-    };
-    let mut tabs = TabControl::with_config("t", cfg);
-    tabs.add(Tb {
-        name: "doc".into(),
-        status: TabStatus::Dirty,
-        ..Default::default()
-    });
-    let rig = warm_rig(Vec2::new(600.0, 400.0));
-    let _ = click_show(
-        &rig,
-        &mut tabs,
-        first_tab_close_center(),
-        egui::PointerButton::Primary,
-    );
-    let out = frame(&rig, &mut tabs);
-    assert!(
-        texts(&out)
-            .iter()
-            .any(|t| t.text.contains("несохранённые изменения")),
-        "текст для Dirty"
-    );
 }
 
 #[test]
@@ -1759,7 +1749,7 @@ fn empty_control_draws_placeholder_in_body() {
 #[test]
 fn debug_lists_tabs_without_requiring_item_debug() {
     // `Tb` не реализует `Debug` — сводка всё равно печатается.
-    let (mut tabs, ids) = tabs_of(&["alpha", "beta"], TabControlConfig::classic());
+    let (mut tabs, ids) = tabs_of(&["alpha", "beta"], classic_cfg());
     tabs.set_active(ids[1]);
     let s = format!("{tabs:?}");
     assert!(s.starts_with("TabControl"), "{s}");
@@ -1777,8 +1767,8 @@ fn segmented_preset_turns_off_closing_and_decorations() {
     let c = TabControlConfig::segmented();
     assert_eq!(c.style, TabStyle::Segmented);
     assert!(!c.closable && !c.drag_reorder && !c.show_add_button && !c.middle_click_close);
-    assert!(!c.show_active_underline && !c.animate_open);
-    assert_eq!(TabControlConfig::classic().style, TabStyle::Trapezoid);
+    assert!(c.accent_line == egui_tabs::AccentLine::None && !c.animate_open);
+    assert_eq!(classic_cfg().style, TabStyle::Trapezoid);
 }
 
 #[test]
@@ -1790,7 +1780,7 @@ fn segmented_draws_flat_adjacent_equal_height_segments_without_close() {
         ..TabControlConfig::segmented()
     };
     let (mut tabs, _) = tabs_of(&["Timeline", "Flame", "Stats"], cfg);
-    let theme = TabTheme::classic();
+    let theme = classic_theme();
     let rig = warm_rig(Vec2::new(500.0, 60.0));
     let _ = frame(&rig, &mut tabs);
     let (out, _) = hover_frames(&rig, &mut tabs, Pos2::new(400.0, 50.0), 2);
@@ -1869,7 +1859,7 @@ fn focused_strip_switches_with_arrows_home_and_end() {
     assert_eq!(r.activated(), Some(ids[0]));
     // Кольцо фокуса вокруг активного сегмента.
     let out = frame(&rig, &mut tabs);
-    let ring = TabTheme::classic().focus_ring;
+    let ring = classic_theme().focus_ring;
     assert!(
         out.rects().iter().any(|r| r.stroke.color == ring),
         "кольцо фокуса"
@@ -1934,8 +1924,8 @@ fn strip_id_tracks_keyboard_focus_of_the_strip() {
 /// Лента с прежним («классическим») видом: конфиг и тема. Геометрия и
 /// цвета, на которые опираются тесты выше, — именно классические.
 fn classic_tabs<T: TabItem>(salt: &str) -> TabControl<T> {
-    let mut t = TabControl::with_config(salt, TabControlConfig::classic());
-    t.theme = TabTheme::classic();
+    let mut t = TabControl::with_config(salt, classic_cfg());
+    t.theme = classic_theme();
     t
 }
 
@@ -2015,7 +2005,7 @@ fn digit_shortcuts_false_disables_only_digits() {
 #[test]
 fn digit_shortcuts_default_true_in_all_presets() {
     assert!(TabControlConfig::default().digit_shortcuts);
-    assert!(TabControlConfig::classic().digit_shortcuts);
+    assert!(TabControlConfig::default().digit_shortcuts);
     assert!(TabControlConfig::compact().digit_shortcuts);
     assert!(TabControlConfig::segmented().digit_shortcuts);
 }
@@ -2041,7 +2031,7 @@ fn context_menu_and_owner_false_suppresses_shortcuts() {
 #[test]
 fn others_and_to_right_closable_match_close_methods() {
     let build = || {
-        let (mut tabs, ids) = tabs_of(&["a", "b", "c", "d", "e"], TabControlConfig::classic());
+        let (mut tabs, ids) = tabs_of(&["a", "b", "c", "d", "e"], classic_cfg());
         tabs.set_pinned(ids[0], true);
         tabs.set_pinned(ids[3], true);
         (tabs, ids)
@@ -2062,7 +2052,7 @@ fn others_and_to_right_closable_match_close_methods() {
 
 /// Визуальный порядок: a(пин) d(пин) b c(заперта) e.
 fn menu_info_tabs() -> (TabControl<Tb>, Vec<u64>) {
-    let (mut tabs, ids) = tabs_of(&["a", "b", "c", "d", "e"], TabControlConfig::classic());
+    let (mut tabs, ids) = tabs_of(&["a", "b", "c", "d", "e"], classic_cfg());
     tabs.set_pinned(ids[0], true);
     tabs.set_pinned(ids[3], true);
     let c = tabs.get_mut(ids[2]).expect("вкладка c");
@@ -2105,7 +2095,7 @@ fn menu_info_is_zero_when_closing_is_disabled() {
 
 #[test]
 fn context_menu_closure_receives_the_snapshot() {
-    let (mut tabs, ids) = tabs_of(&["a", "b", "c"], TabControlConfig::classic());
+    let (mut tabs, ids) = tabs_of(&["a", "b", "c"], classic_cfg());
     let rig = warm_rig(Vec2::new(400.0, 200.0));
     let calls = std::cell::Cell::new(0);
     let got = std::cell::Cell::new(None);
@@ -2135,7 +2125,7 @@ fn context_menu_closure_receives_the_snapshot() {
 
 #[test]
 fn closable_queries_respect_item_is_closable() {
-    let (mut tabs, ids) = tabs_of(&["a", "b", "c"], TabControlConfig::classic());
+    let (mut tabs, ids) = tabs_of(&["a", "b", "c"], classic_cfg());
     tabs.config.closable = false;
     assert!(tabs.others_closable(ids[0]).is_empty());
     assert!(tabs.to_right_closable(ids[0]).is_empty());

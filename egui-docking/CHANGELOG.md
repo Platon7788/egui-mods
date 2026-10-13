@@ -1,18 +1,46 @@
 # Changelog
 
 ## Не выпущено
+
+### Удаление наследия (2026-10-13) — ломающие изменения
+
+- Формат раскладки 1 (0.1) больше не читается: `version` обязателен и равен 2;
+  иначе `UnsupportedVersion` (JSON без `version` не разбирается serde).
+- Удалено поле `DockTheme::focus` (полоса фокуса группы; фокус — по
+  линии-акценту вкладки). Миграция: убрать присваивание.
+- `DockConfig::context_menu` и `maximize_on_double_click` по умолчанию
+  выключены; `DockConfig::docking()` включает их вместе с докингом. Без
+  `context_menu` не показываются и пункты `DockViewer::context_menu`.
+  Миграция: включить флаги явно или взять `DockConfig::docking()`.
+- Методы цвета `TabItem` (`tab_color`, `dot_color`, `text_color`) в обёртке
+  панели возвращают `Option<Color32>` (следом за `egui-tabs`);
+  `DockConfig::default().tabs.drag_reorder` задан явно (`true`).
+- Тесты: `snapshot_without_version_is_rejected_by_serde`,
+  `double_click_and_menu_are_off_by_default`, проверки `DockConfig` в
+  `docking_is_off_by_default`; тесты меню и разворота получили явные флаги.
+
+### Миграция потребителей
+
+- NxT-REDB (`apps/gui/src/`): `pane_dock.rs:181-182`
+  `maximize_on_double_click: false, context_menu: false` теперь по
+  умолчанию — убрать. `dock_layouts.rs`: сохранённая раскладка без `version`
+  не разберётся и заменится стандартной (`.ok()` в `dock_layouts.rs:63`,
+  `pane_dock.rs:171-172`); записанные с 2026-10-11 раскладки — формат 2.
+
+### Прочее
+
 - Публичный `splitter` вне дерева дока: логические px, min/max экземпляра, opt-in resize/клавиатура, Primary ownership и конечный release, отмена, reset, AccessKit и один commit-сигнал. Демо `fixed_splitter`, 12 headless регрессий.
 
 - Вид вкладок по умолчанию стал «IDE + шов» (`DockConfig::tabs` =
   `TabControlConfig::default()`). `DockTheme::dark()/light()` согласованы с
   новой темой вкладок: `content_bg` = `tabs.active_bg`, лента темнее
-  активной. Прежний вид: `config.tabs = TabControlConfig::classic()` и
-  `theme.tabs = TabTheme::classic()`.
+  активной.
 - Полоса фокуса группы (`DockTheme::focus`) по умолчанию выключена
   (прозрачная): иначе она дублировала линию-акцент активной вкладки.
   Фокус читается по линии-акценту: в группах без фокуса её гасит
   `DockTheme::unfocused_accent_alpha` (0.45; пока фокуса нет нигде — не
-  гасится). Полосу можно вернуть, задав `theme.focus`.
+  гасится). Само поле `DockTheme::focus` затем удалено (см. «Удаление
+  наследия»).
 - Документация: README описывает все `DockEvent`, дополнительные запросы,
   модуль `targets` и тесты `tests/splitter.rs`. Удалены выполненные аудит
   2026-10-07 с пробами, отчёт модернизации 2026-10-08, документ миграции на

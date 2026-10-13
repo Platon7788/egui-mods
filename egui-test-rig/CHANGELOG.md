@@ -2,6 +2,7 @@
 
 ## Не выпущено
 
+- Документация: убран исторический абзац о прежних локальных `struct Rig`.
 - Rig::set_focused задаёт настоящий RawInput focus между кадрами: проверки
   unfocused live-update без ложного WindowFocused event при focused=true.
 

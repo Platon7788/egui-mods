@@ -27,8 +27,8 @@ use crate::config::PacingConfig;
 use crate::info::Presence;
 
 #[cfg(test)]
-#[path = "h02_pacing_limits.rs"]
-mod h02_pacing_limits;
+#[path = "pacing_limits_tests.rs"]
+mod pacing_limits_tests;
 
 /// Интервал обновления, пока монитор его не сообщил (60 Гц).
 const FALLBACK_REFRESH: Duration = Duration::from_micros(16_667);

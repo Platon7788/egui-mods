@@ -74,7 +74,7 @@ fn frame<S: TableSource<Row = Row> + ?Sized>(
 ) -> TableEvents {
     let mut event = TableEvents::default();
     rig.frame(input, |ui| {
-        event = egui_vtable::virtual_table_source(
+        event = egui_vtable::virtual_table(
             ui,
             Id::new("stream-widget"),
             source,
@@ -430,14 +430,17 @@ fn source_reset_cancels_actual_own_drag_and_does_not_apply_old_indices() {
     let payload = egui::DragAndDrop::payload::<egui_vtable::RowDragPayload>(rig.ctx())
         .expect("настоящий own drag");
     assert_eq!(payload.source, Id::new("stream-widget"));
-    assert_eq!(payload.rows(), Some(&[0][..]));
+    assert_eq!(
+        payload.rows_iter().map(Iterator::collect::<Vec<_>>),
+        Some(vec![0])
+    );
     source.clear();
     source
         .push_batch((100..103).map(|i| row(i, &counts)).collect())
         .unwrap();
     let reset = frame(&rig, &source, &mut state, &cfg, vec![]);
     assert!(matches!(reset.source_sync, Some(SourceSync::Reset(_))));
-    assert!(!reset.dragging && !reset.drop_over);
+    assert!(!reset.dragging && !reset.drop_allowed());
     assert!(egui::DragAndDrop::payload::<egui_vtable::RowDragPayload>(rig.ctx()).is_none());
     let release = frame(
         &rig,
@@ -541,14 +544,17 @@ fn fifo_eviction_cancels_actual_own_drag_before_indices_can_alias() {
     let payload = egui::DragAndDrop::payload::<egui_vtable::RowDragPayload>(rig.ctx())
         .expect("настоящий own drag");
     assert_eq!(payload.source, Id::new("stream-widget"));
-    assert_eq!(payload.rows(), Some(&[0][..]));
+    assert_eq!(
+        payload.rows_iter().map(Iterator::collect::<Vec<_>>),
+        Some(vec![0])
+    );
     source.push(row(100, &counts)).unwrap();
     let reset = frame(&rig, &source, &mut state, &cfg, vec![]);
     assert!(matches!(
         reset.source_sync,
         Some(SourceSync::Fifo { evicted: 1, .. })
     ));
-    assert!(!reset.dragging && !reset.drop_over);
+    assert!(!reset.dragging && !reset.drop_allowed());
     assert!(egui::DragAndDrop::payload::<egui_vtable::RowDragPayload>(rig.ctx()).is_none());
     let release = frame(
         &rig,
@@ -587,4 +593,86 @@ fn fifo_evicted_filtered_top_uses_first_survivor_instead_of_old_display_offset()
         "первая surviving even строка, сохранена дробная часть"
     );
     assert_eq!(source.first_sequence(), 100);
+}
+
+#[test]
+fn fifo_eviction_in_identity_view_keeps_top_row() {
+    let rig = rig();
+    let counts = Rc::new(Counts::default());
+    let mut source = source(300, &counts);
+    let mut state = TableState::new();
+    let cfg = TableConfig {
+        auto_scroll_on_append: false,
+        ..Default::default()
+    };
+    frame(&rig, &source, &mut state, &cfg, vec![]);
+    state.set_scroll_row(100.0);
+    frame(&rig, &source, &mut state, &cfg, vec![]);
+    assert_eq!(state.scroll_row(), 100.0);
+    let top = source.get(100).unwrap().value;
+    source
+        .push_batch((300..305).map(|i| row(i, &counts)).collect())
+        .unwrap();
+    frame(&rig, &source, &mut state, &cfg, vec![]);
+    assert_eq!(state.scroll_row(), 95.0, "жертвы выше верхней строки");
+    assert_eq!(source.get(95).unwrap().value, top);
+    // Верхняя строка выселена — позиция остаётся (на её место встаёт следующая).
+    state.set_scroll_row(0.0);
+    frame(&rig, &source, &mut state, &cfg, vec![]);
+    source.push(row(305, &counts)).unwrap();
+    frame(&rig, &source, &mut state, &cfg, vec![]);
+    assert_eq!(state.scroll_row(), 0.0);
+}
+
+#[test]
+fn fifo_eviction_under_sort_keeps_top_source_row() {
+    let rig = rig();
+    let counts = Rc::new(Counts::default());
+    let mut source = source(300, &counts);
+    let mut state = TableState::new();
+    let cfg = TableConfig {
+        auto_scroll_on_append: false,
+        ..Default::default()
+    };
+    state.set_sort(Some((0, true)));
+    frame(&rig, &source, &mut state, &cfg, vec![]);
+    state.set_scroll_row(100.0);
+    frame(&rig, &source, &mut state, &cfg, vec![]);
+    assert_eq!(state.scroll_row(), 100.0);
+    let top = source.get(state.view()[100]).unwrap().value;
+    source
+        .push_batch((300..310).map(|i| row(i, &counts)).collect())
+        .unwrap();
+    frame(&rig, &source, &mut state, &cfg, vec![]);
+    let d = state.scroll_row() as usize;
+    assert_eq!(d, 90);
+    assert_eq!(
+        source.get(state.view()[d]).unwrap().value,
+        top,
+        "верхняя строка на месте"
+    );
+}
+
+#[test]
+fn fifo_eviction_moves_a_held_draft_with_its_surviving_row() {
+    let rig = rig();
+    let counts = Rc::new(Counts::default());
+    let mut source = source(4, &counts);
+    let mut state = TableState::new();
+    let cfg = editing();
+    frame(&rig, &source, &mut state, &cfg, vec![]);
+    assert!(state.start_editing(2, 0, "draft-two".into()));
+    frame(&rig, &source, &mut state, &cfg, vec![]);
+    source.get_mut(2).unwrap().text = "external-two".into();
+    let event = frame(&rig, &source, &mut state, &cfg, vec![]);
+    let interrupted = event.cell_edit_interrupted.expect("правка извне");
+    assert_eq!((interrupted.row, interrupted.key), (2, Some(2)));
+    // Черновик удержан (не забран); выселяем одну строку перед ним.
+    source.push(row(4, &counts)).unwrap();
+    frame(&rig, &source, &mut state, &cfg, vec![]);
+    let draft = state.take_edit_draft().expect("черновик удержан");
+    assert_eq!(draft.row, 1, "индекс едет вместе со строкой");
+    assert_eq!(draft.key, Some(2), "identity — sequence");
+    assert_eq!(source.key(draft.row), draft.key);
+    assert_eq!(draft.draft, "draft-two");
 }

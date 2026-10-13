@@ -45,7 +45,7 @@ pub use widget::{ExtraMenu, listing, listing_with_menu};
 
 pub use builder::LineBuilder;
 pub use bulk::{BulkFailure, BulkKind, BulkLimits, BulkOutcome, BulkStage, BulkStatus};
-pub use clipboard::{CopyRenderOutcome, CopyRow, CopyWriter, MAX_COPY_LINES, render_copy};
+pub use clipboard::{CopyRow, CopyWriter, render_copy};
 pub use color::{dim_color, gap_color, token_color, token_underline};
 pub use compose::{CodeText, TokenRef, TokenSpan, compose_code, format_address, format_bytes};
 pub use config::{CopyFormat, ListingConfig, Selection};
@@ -64,8 +64,8 @@ pub use state::{
 pub use theme::{ACCENT, ListingTheme};
 pub use types::{
     AddrFormat, ArrowKind, EditableRole, Hint, HintKind, HintLine, JumpArrow, Line, LineContext,
-    LineId, LineKind, LineMark, LineTag, LinkTarget, MARK_PALETTE, Mark, SymbolId, TagKind, Token,
-    TokenClass, VisibleLines, Xref, XrefKind, highlight_key_of,
+    LineId, LineKind, LineMark, LineTag, LinkTarget, MARK_PALETTE, Mark, MarkAddress, SymbolId,
+    TagKind, Token, TokenClass, VisibleLines, Xref, XrefKind, highlight_key_of,
 };
 pub use xref::assign_lanes;
 pub use xref_status::{

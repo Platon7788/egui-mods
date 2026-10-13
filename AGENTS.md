@@ -18,7 +18,7 @@
 - `egui-docking` — IDE-style docking on `egui-tabs` + `egui-window` (split tree of tab groups, floating windows, drop targets, `DockLayout` serde); docking is opt-in (`DockConfig::docking_enabled`, off by default; panels can deny it). Hooks it relies on: `TabControl::drag_source`/`cancel_drag`, `WindowPanel::body_margin`.
 - `egui-prof` — profiler panel over `../useful-lib/prof-core` (views, background analysis jobs, event-driven `with_live`).
 - `prof-viewer` — standalone profiler app: `prof-shm` live sessions (Windows) + `.prof` files, tabs (`egui-tabs`), theme packs.
-- `Theme/egui-theme` palette core; `Theme/egui-theme-kit` registry + widget-theme bridges (`widgets::*_theme`) + chrome; packs `NightRider`, `DarkOutlet`, `SlateRider`, `DayRider`.
+- `Theme/egui-theme` palette core; `Theme/egui-theme-kit` registry + widget-theme bridges (`widgets::*_theme`; borderless window chrome is `egui-host::chrome`); packs `NightRider`, `DarkOutlet`, `SlateRider`, `DayRider`.
 - `docs/NEXT.md` — **start here when resuming**: open items only (profiler: call graph, viewer docking; eframe/glow #8461; native QA; consumer adoption) and links to the profiler spec in `../useful-lib/prof-core/docs/`.
 - `docs` — `LISTING-SPEC.md`, the graph/hex design specs (`docs/superpowers/specs/`), the VectRE DOCK-1/HOST-1 contract and host audit, and consumer feedback files `*-FEEDBACK.md` (edited by the consumer side too; never `git add -A` them blindly).
 

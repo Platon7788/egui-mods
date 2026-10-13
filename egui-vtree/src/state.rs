@@ -18,7 +18,6 @@ pub struct TreeState {
     pub(crate) bound_arena: Option<u64>,
     /// Кэш [`Self::matched_len`]; ключ — арена, версии, фильтр и маска.
     pub(crate) matched: Option<MatchedCache>,
-    pub(crate) remap_pending: bool,
     pub(crate) edit_session: u64,
     pub(crate) edit_origin: Option<EditOrigin>,
     pub(crate) pending_edit_reported: bool,
@@ -332,12 +331,6 @@ impl TreeState {
         self.scroll_to = Some(id);
     }
 
-    /// Прокрутить к узлу на ближайшем кадре.
-    #[deprecated(note = "переименовано в `scroll_to_node` (как `TableState::scroll_to_row`)")]
-    pub fn scroll_to(&mut self, id: NodeId) {
-        self.scroll_to_node(id);
-    }
-
     /// Текущая позиция прокрутки: верхняя видимая строка плоского вида (дробная
     /// — колесо копится). Хост сохраняет её вместе с остальной раскладкой и
     /// возвращает через [`Self::set_scroll_row`].
@@ -527,19 +520,23 @@ impl TreeState {
         self.cursor = None;
     }
 
-    /// Перенести выделение, якорь, курсор, отложенный `scroll_to_node` и
-    /// редактируемую ячейку через отображение `старый id → новый`
-    /// (потребитель пересобрал арену). `None` — узел исчез; исчезнувший
-    /// редактируемый узел — отмена правки. Возвращает `true`, если
-    /// состав выделения изменился.
+    /// Перенос `старый id → новый` в арену `arena` (ту же или новую):
+    /// выделение, якорь, курсор, отложенный `scroll_to_node` и редактируемая
+    /// ячейка переезжают, а состояние привязывается к `arena` без сброса.
+    /// `None` — узел исчез; исчезнувший редактируемый узел — отмена правки.
+    /// Возвращает `true`, если состав выделения изменился.
     ///
-    /// Как у `TableState::remap_selection`, перенос не требует версии
-    /// данных; в отличие от таблицы вид отдельно не сбрасывается: плоский
-    /// кэш дерева следит за экземпляром и версией арены сам, а привязка
-    /// к новому экземпляру — [`Self::remap_selection_to`].
+    /// Если `arena` — другой экземпляр, сворачивание под фильтром
+    /// сбрасывается (его id принадлежали прежней арене). Как у
+    /// `TableState::remap_selection`, версии данных не нужно; плоский кэш
+    /// дерева следит за экземпляром и версией арены сам. Новый документ без
+    /// переноса — [`Self::bind_arena`].
     #[must_use = "true — состав выделения изменился"]
-    pub fn remap_selection(&mut self, mut f: impl FnMut(NodeId) -> Option<NodeId>) -> bool {
-        self.remap_pending = true;
+    pub fn remap_selection<T>(
+        &mut self,
+        arena: &TreeArena<T>,
+        mut f: impl FnMut(NodeId) -> Option<NodeId>,
+    ) -> bool {
         self.cursor_disp = None;
         let mut after = NodeSet::default();
         after.extend(self.selection.iter().filter_map(&mut f));
@@ -564,6 +561,18 @@ impl TreeState {
         }
         // Отображение могло дать уже удалённые id: следующий кадр подрежет их.
         self.pruned_for = None;
+        let instance = arena.instance_id();
+        if self.bound_arena.is_some_and(|old| old != instance) {
+            self.filter_collapsed.clear();
+            self.filter_collapsed_gen = self
+                .filter_collapsed_gen
+                .checked_add(1)
+                .expect("исчерпана версия сворачивания");
+        }
+        self.bound_arena = Some(instance);
+        if let Some(origin) = &mut self.edit_origin {
+            origin.arena = instance;
+        }
         changed
     }
 
@@ -814,34 +823,9 @@ impl TreeState {
         self.bind_instance(arena.instance_id());
     }
 
-    /// Перенос известной identity в новую арену без эвристик slot/generation.
-    pub fn remap_selection_to<T>(
-        &mut self,
-        arena: &TreeArena<T>,
-        f: impl FnMut(NodeId) -> Option<NodeId>,
-    ) -> bool {
-        let changed = self.remap_selection(f);
-        if self
-            .bound_arena
-            .is_some_and(|old| old != arena.instance_id())
-        {
-            self.filter_collapsed.clear();
-            self.filter_collapsed_gen = self
-                .filter_collapsed_gen
-                .checked_add(1)
-                .expect("исчерпана версия сворачивания");
-        }
-        self.bound_arena = Some(arena.instance_id());
-        self.remap_pending = false;
-        if let Some(origin) = &mut self.edit_origin {
-            origin.arena = arena.instance_id();
-        }
-        changed
-    }
-
     pub(crate) fn bind_instance(&mut self, instance: u64) -> bool {
         let changed = self.bound_arena.is_some_and(|old| old != instance);
-        if changed && !self.remap_pending {
+        if changed {
             self.interrupt_edit(CellEditInterruptionReason::IdentityChanged);
             self.selection.clear();
             self.anchor = None;
@@ -850,14 +834,6 @@ impl TreeState {
             self.scroll_row = 0.0;
             self.at_bottom = false;
             self.last_row_count = 0;
-        } else if self.remap_pending {
-            if let Some(origin) = &mut self.edit_origin {
-                origin.arena = instance;
-            }
-        }
-        self.bound_arena = Some(instance);
-        self.remap_pending = false;
-        if changed {
             self.cursor_disp = None;
             self.filter_collapsed.clear();
             self.filter_collapsed_gen = self
@@ -865,6 +841,7 @@ impl TreeState {
                 .checked_add(1)
                 .expect("исчерпана версия сворачивания");
         }
+        self.bound_arena = Some(instance);
         changed
     }
 

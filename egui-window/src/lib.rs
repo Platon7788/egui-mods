@@ -148,7 +148,6 @@ pub struct WindowPanel<'a> {
     icon_font: FontId,
     title_font: FontId,
     open: Option<&'a mut bool>,
-    collapsed: Option<&'a mut bool>,
     theme: Option<&'a WindowTheme>,
     labels: Option<&'a WindowLabels>,
     title_bar_extra: Option<TitleBarExtra<'a>>,
@@ -213,9 +212,8 @@ pub struct WindowResponse<R> {
     /// окно (кнопка, двойной клик, меню `…`), развернул во весь экран или
     /// восстановил, сбросил размер двойным кликом по штриховке или закрыл
     /// окно (× или Esc — меняется `was_closed` снимка).
-    /// Программное [`WindowPanel::set_state`] / [`WindowPanel::set_collapsed`],
-    /// значение `.collapsed(&mut bool)` от приложения и промежуточные кадры
-    /// тяги (`dragged`/`resized`) флаг не поднимают.
+    /// Программное [`WindowPanel::set_state`] и промежуточные кадры тяги
+    /// (`dragged`/`resized`) флаг не поднимают.
     pub layout_changed: bool,
     /// Запрошенная геометрия после ввода, без урезания под viewport.
     /// При maximize сохраняет прежний restore-прямоугольник.
@@ -248,7 +246,6 @@ impl<'a> WindowPanel<'a> {
             icon_font: FontId::proportional(15.0),
             title_font: FontId::proportional(13.5),
             open: None,
-            collapsed: None,
             theme: None,
             labels: None,
             title_bar_extra: None,
@@ -312,14 +309,6 @@ impl<'a> WindowPanel<'a> {
     #[must_use]
     pub fn open(mut self, open: &'a mut bool) -> Self {
         self.open = Some(open);
-        self
-    }
-    /// Свёрнутость под контролем приложения: значение читается перед
-    /// отрисовкой и записывается после (кнопка/двойной клик меняют его).
-    /// Без этого вызова свёрнутость живёт только в `ctx.data`.
-    #[must_use]
-    pub fn collapsed(mut self, collapsed: &'a mut bool) -> Self {
-        self.collapsed = Some(collapsed);
         self
     }
     /// Цвета окна. По умолчанию [`WindowTheme::DEFAULT`].
@@ -410,28 +399,6 @@ impl<'a> WindowPanel<'a> {
     pub fn constrain_to(mut self, rect: Rect) -> Self {
         self.constrain = Some(rect);
         self
-    }
-
-    /// Свернуть/развернуть окно снаружи (например, горячей клавишей),
-    /// не держа `&mut bool`. Действует со следующего показа.
-    pub fn set_collapsed(ctx: &Context, id_salt: impl std::hash::Hash + std::fmt::Debug, on: bool) {
-        let id = window_id(id_salt);
-        let mut s = state::load(ctx, id).unwrap_or_default();
-        s.collapsed = on;
-        state::store(ctx, id, s);
-    }
-
-    /// Свёрнуто ли окно; `None` — окно ещё не показывалось (у него нет
-    /// геометрии), даже если [`Self::set_collapsed`] уже вызван.
-    #[must_use]
-    pub fn is_collapsed(
-        ctx: &Context,
-        id_salt: impl std::hash::Hash + std::fmt::Debug,
-    ) -> Option<bool> {
-        state::load(ctx, window_id(id_salt))
-            .map(WindowState::sanitized)
-            .filter(|s| s.pos.is_some())
-            .map(|s| s.collapsed)
     }
 
     /// Снимок сохранённого состояния окна; `None` — ни показов, ни

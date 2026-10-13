@@ -454,16 +454,16 @@ fn message_and_lock_wait_stacks_are_named() {
     let mut st = ProfState::new();
     st.set_symbols(Some(symbols()));
     // Сообщение со стеком: первый кадр — та же функция.
-    let (thread_id, time_ns) = cap
+    let reference = cap
         .lanes()
         .find_map(|l| {
             l.messages()
                 .iter()
-                .find(|m| m.callstack != CallstackId::NONE)
-                .map(|m| (l.thread_id(), m.time_ns))
+                .position(|m| m.callstack != CallstackId::NONE)
+                .and_then(|i| l.message_ref(i))
         })
         .expect("сообщение со стеком");
-    st.show_stack(StackSubject::Message { thread_id, time_ns });
+    st.show_stack(StackSubject::MessageInstance(reference));
     let out = settle(&rig, cap, &mut st);
     assert!(
         find(&out, |t| t.ends_with("::stacked_zone_here")).is_some(),

@@ -1,4 +1,4 @@
-// Подключить cfg(test) child-module в chrome.rs после H01–H03 review.
+//! Клавиатурная активация кнопок заголовка и ввод chrome.
 use super::*;
 use crate::ctl::{Command, WindowState};
 use egui_test_rig::{Rig, ev};
@@ -27,6 +27,7 @@ fn focused_close_rejects_modified_and_repeated_activation() {
                         icon: None,
                         style: &style,
                         minimize: MinimizeAction::Minimize,
+                        labels: ChromeLabels::default(),
                     },
                 );
             };
@@ -55,6 +56,7 @@ fn focused_close_rejects_modified_and_repeated_activation() {
                         icon: None,
                         style: &style,
                         minimize: MinimizeAction::Minimize,
+                        labels: ChromeLabels::default(),
                     },
                 );
             };
@@ -123,6 +125,7 @@ fn hostile_chrome_numbers_do_not_poison_geometry() {
                         icon: None,
                         style: &style,
                         minimize: MinimizeAction::Minimize,
+                        labels: ChromeLabels::default(),
                     },
                 );
                 assert!(response.rect.is_finite());
@@ -158,6 +161,7 @@ fn native_blur_cannot_activate_focused_window_close_button() {
                         icon: None,
                         style: &style,
                         minimize: MinimizeAction::Minimize,
+                        labels: ChromeLabels::default(),
                     },
                 );
             });
@@ -172,6 +176,7 @@ fn native_blur_cannot_activate_focused_window_close_button() {
                     icon: None,
                     style: &style,
                     minimize: MinimizeAction::Minimize,
+                    labels: ChromeLabels::default(),
                 },
             );
         });
@@ -192,6 +197,7 @@ fn native_blur_cannot_activate_focused_window_close_button() {
                         icon: None,
                         style: &style,
                         minimize: MinimizeAction::Minimize,
+                        labels: ChromeLabels::default(),
                     },
                 );
             },
@@ -246,6 +252,7 @@ fn independent_accesskit_close_survives_native_blur() {
                     icon: None,
                     style: &style,
                     minimize: MinimizeAction::Minimize,
+                    labels: ChromeLabels::default(),
                 },
             );
         });
@@ -266,6 +273,7 @@ fn independent_accesskit_close_survives_native_blur() {
                 icon: None,
                 style: &style,
                 minimize: MinimizeAction::Minimize,
+                labels: ChromeLabels::default(),
             },
         );
     });
@@ -294,6 +302,7 @@ fn tiny_hovered_chrome_finishes_animation_and_keeps_finite_geometry() {
                     icon: None,
                     style: &style,
                     minimize: MinimizeAction::Minimize,
+                    labels: ChromeLabels::default(),
                 },
             );
         });
@@ -316,6 +325,7 @@ fn tiny_hovered_chrome_finishes_animation_and_keeps_finite_geometry() {
                     icon: None,
                     style: &style,
                     minimize: MinimizeAction::Minimize,
+                    labels: ChromeLabels::default(),
                 },
             );
             assert!(response.rect.is_finite());

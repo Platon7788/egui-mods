@@ -23,7 +23,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use egui::{Color32, Stroke};
-use egui_host::chrome::{self, ChromeStyle, MinimizeAction, TitleBar};
+use egui_host::chrome::{self, ChromeStyle, TitleBar};
 use egui_host::{
     ChromeConfig, Frame, Host, HostApp, HostConfig, HostStats, Presence, Published, TrayConfig,
     TrayMode, Waker, WindowCtl,
@@ -525,16 +525,7 @@ impl HostApp for Demo {
             .frame(egui::Frame::NONE)
             .show_separator_line(false)
             .show(ui, |ui| {
-                chrome::title_bar(
-                    ui,
-                    frame,
-                    &TitleBar {
-                        title: &title,
-                        icon: None,
-                        style: &style,
-                        minimize: MinimizeAction::Minimize,
-                    },
-                );
+                chrome::title_bar(ui, frame, &TitleBar::new(&title, &style));
             });
 
         if self.panel {

@@ -8,7 +8,10 @@ impl TabItem for Item {
         "Document"
     }
     fn badge(&self) -> Option<Badge> {
-        Some(Badge::label("WWWWWWWWWW", [80, 80, 80]))
+        Some(Badge::label(
+            "WWWWWWWWWW",
+            egui::Color32::from_rgb(80, 80, 80),
+        ))
     }
 }
 

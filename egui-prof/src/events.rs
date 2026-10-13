@@ -58,7 +58,7 @@ pub enum LiveView {
     /// Окно едет за хвостом записи: правый край — последнее событие.
     #[default]
     Following,
-    /// Удержано наведением ([`crate::ProfConfig::live_hold_on_hover`]):
+    /// Удержано наведением:
     /// курсор над таймлайном или полосой кадров — окно стоит, под
     /// курсором те же зоны. Уход курсора — снова [`LiveView::Following`].
     Held,
@@ -121,7 +121,7 @@ pub struct SourceJump {
     pub column: Option<u32>,
 }
 
-/// Что произошло за кадр [`crate::prof_view`]. Всё, что меняет данные
+/// Что произошло за кадр [`crate::prof_workspace`]. Всё, что меняет данные
 /// приложения (пауза коллектора, очистка, сохранение), — запросы: панель
 /// сама ничего не делает с [`prof_core::Collector`]; это делает
 /// приложение (или [`crate::ProfPanel`]).
@@ -166,7 +166,7 @@ pub struct ProfEvents {
     /// (`FrameSet::frame_number`).
     pub frame_selected: Option<u64>,
     /// Запрошена загрузка базы для сравнения (вид «Сравнение»): откройте
-    /// файл и передайте его в [`crate::ProfState::set_baseline`].
+    /// файл и передайте его в [`crate::ProfState::replace_baseline`].
     pub baseline_requested: bool,
     /// Пользователь нажал «Включить учёт памяти» (только при
     /// [`crate::SourceCapabilities::memory_accounting`], когда у записи

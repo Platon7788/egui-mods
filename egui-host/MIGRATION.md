@@ -59,6 +59,6 @@ E-NxT и Vectcore уже работают на `egui-host`; осталось п�
 - [ ] `harness.rs` — на `Waker`;
 - [ ] заголовок и зоны ресайза — `chrome::title_bar` в начале кадра и
       `chrome::resize_zones` после остального содержимого; контейнер заголовка
-      с `Frame::NONE`;
+      с `Frame::NONE`; подписи кнопок для AccessKit — `TitleBar::labels`;
 - [ ] «удалить нечего» проверить поиском: `set_event_handler`, `receiver()`
       не должны остаться нигде в приложении.

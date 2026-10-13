@@ -2,6 +2,14 @@
 
 ## Не выпущено
 
+### Удаление устаревшего (2026-10-13)
+
+- **Ломающее:** `Toast::closable` удалён -> `Toast::close_button`.
+- **Ломающее:** `ToastInfo::action_label` удалён -> `info.actions.first().map(|a| a.label.as_str())`.
+- **Ломающее:** `Toasts::visible(ctx)` удалён -> `toasts.queued().filter(|t| t.shown)`
+  (то же содержимое и тот же `remaining`; нужен `&mut Toasts`).
+- **Ломающее:** `Toasts::card_id` удалён -> `Toasts::card_rect(ctx, id)`.
+
 ### Заявки VectRE ADOPT-1 №6–8: очередь без кадра и данные кнопок (2026-10-13)
 
 - `Toasts::queued(&mut self) -> impl Iterator<Item = ToastInfo>` — вся очередь

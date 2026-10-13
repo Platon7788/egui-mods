@@ -11,9 +11,7 @@ use std::time::Duration;
 use common::{Live, finish, frame, hover, settle};
 use egui::epaint::Shape;
 use egui::{Event, Id, Key, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
-use egui_prof::{
-    LiveView, ProfConfig, ProfState, ProfTheme, ProfView, RulerMode, ViewScope, fmt, prof_view,
-};
+use egui_prof::{LiveView, ProfConfig, ProfState, ProfTheme, ProfView, RulerMode, ViewScope, fmt};
 use egui_test_rig::{FrameOutput, Rig, ev};
 use prof_core::{Capture, TimeRange};
 
@@ -161,32 +159,6 @@ fn shift_drag_selects_and_measures_and_esc_clears() {
     let (_, e) = frame(&rig, key(Key::Escape, Modifiers::NONE), &cap, &cfg, &mut st);
     assert!(st.selection().is_none(), "Esc снимает выделение");
     assert_eq!(e.selection_changed, Some(None));
-
-    // Прежнее поведение одним полем: Shift+перетаскивание — сдвиг.
-    let old = ProfConfig {
-        range_select: false,
-        ..file_cfg()
-    };
-    let mut st = ProfState::new();
-    st.set_window(TimeRange::new(
-        cap.start_ns() + 200 * MS,
-        cap.start_ns() + 400 * MS,
-    ));
-    let _ = frame(&rig, vec![], &cap, &old, &mut st);
-    let w0 = st.window_f64();
-    let _ = drag_with(
-        &rig,
-        from,
-        to,
-        PointerButton::Primary,
-        Modifiers::SHIFT,
-        &cap,
-        &old,
-        &mut st,
-    );
-    let _ = finish(&rig, &cap, &old, &mut st);
-    assert!(st.selection().is_none());
-    assert!(st.window_f64().0 < w0.0, "range_select: false — сдвиг");
 }
 
 /// Перетаскивание по линейке без модификаторов — выделение, а не сдвиг;
@@ -226,8 +198,7 @@ fn ruler_drag_selects_instead_of_panning_and_detaches_live_view() {
 // ── Масштаб рамкой ──────────────────────────────────────────────────────
 
 /// Средняя кнопка и Ctrl+перетаскивание — окно = рамка (± округление),
-/// прежнее окно — в истории (Alt+← возвращает); `zoom_box: false` —
-/// прежний сдвиг средней кнопкой.
+/// прежнее окно — в истории (Alt+← возвращает).
 #[test]
 fn zoom_box_with_middle_button_or_ctrl_drag() {
     let cap = recorded(60);
@@ -265,34 +236,6 @@ fn zoom_box_with_middle_button_or_ctrl_drag() {
         let _ = finish(&rig, &cap, &cfg, &mut st);
         assert_eq!(st.window(), w0, "Alt+← — к окну до рамки");
     }
-    // Прежнее поведение: средняя кнопка сдвигает.
-    let old = ProfConfig {
-        zoom_box: false,
-        ..file_cfg()
-    };
-    let mut st = ProfState::new();
-    st.set_window(TimeRange::new(
-        cap.start_ns() + 200 * MS,
-        cap.start_ns() + 400 * MS,
-    ));
-    let _ = frame(&rig, vec![], &cap, &old, &mut st);
-    let (s0, l0) = st.window_f64();
-    let body = st.timeline_rect();
-    let from = pos2(body.left() + 400.0, body.center().y);
-    let _ = drag_with(
-        &rig,
-        from,
-        from + vec2(100.0, 0.0),
-        PointerButton::Middle,
-        Modifiers::NONE,
-        &cap,
-        &old,
-        &mut st,
-    );
-    let _ = finish(&rig, &cap, &old, &mut st);
-    let (s1, l1) = st.window_f64();
-    assert_eq!(l1, l0, "zoom_box: false — длина та же");
-    assert!(s1 < s0, "и окно сдвинуто");
 }
 
 // ── Двойные клики ───────────────────────────────────────────────────────
@@ -353,10 +296,7 @@ fn double_click_on_empty_space_zooms_out_and_on_selection_fits_it() {
 #[test]
 fn stats_flame_and_tree_follow_the_selection_computed_in_background() {
     let cap = recorded(80);
-    let cfg = ProfConfig {
-        timeline_fraction: 0.4,
-        ..file_cfg()
-    };
+    let cfg = ProfConfig { ..file_cfg() };
     let rig = Rig::new([1300.0, 900.0]);
     let mut st = ProfState::new();
     st.set_view(ProfView::Stats);
@@ -561,6 +501,7 @@ fn search_enter_walks_matches_in_time_with_a_counter() {
     let cfg = ProfConfig::default();
     let rig = Rig::new([1300.0, 800.0]);
     let mut st = ProfState::new();
+    common::open_navigation(&rig, live.cap(), &cfg, &mut st);
     let _ = frame(&rig, vec![], live.cap(), &cfg, &mut st);
     let field = st.search_rect().center();
     let _ = frame(
@@ -647,6 +588,7 @@ fn wheel_steps_coalesce_into_one_history_entry() {
     let cfg = file_cfg();
     let rig = Rig::new([1300.0, 800.0]);
     let mut st = ProfState::new();
+    common::open_navigation(&rig, &cap, &cfg, &mut st);
     let (out, _) = frame(&rig, vec![], &cap, &cfg, &mut st);
     assert!(
         out.has_text("\u{25C0}") && out.has_text("\u{25B6}"),
@@ -689,7 +631,7 @@ fn wheel_steps_coalesce_into_one_history_entry() {
         &mut st,
     );
     let _ = rig.frame_dt(1.0, vec![], |ui| {
-        let _ = prof_view(ui, Id::new("prof"), &cap, &cfg, &ProfTheme::dark(), &mut st);
+        let _ = common::show_id(ui, Id::new("prof"), &cap, &cfg, &ProfTheme::dark(), &mut st);
     });
     let _ = frame(
         &rig,
@@ -700,22 +642,6 @@ fn wheel_steps_coalesce_into_one_history_entry() {
     );
     let _ = finish(&rig, &cap, &cfg, &mut st);
     assert!(st.navigate(true) && st.navigate(true), "две записи");
-    // Прежнее поведение: шаги колеса в историю не пишутся.
-    let old = ProfConfig {
-        coalesce_history_ms: 0.0,
-        ..file_cfg()
-    };
-    let mut st = ProfState::new();
-    let _ = frame(&rig, hover(p), &cap, &old, &mut st);
-    let _ = frame(
-        &rig,
-        vec![ev::wheel(vec2(0.0, 20.0), Modifiers::NONE)],
-        &cap,
-        &old,
-        &mut st,
-    );
-    let _ = finish(&rig, &cap, &old, &mut st);
-    assert!(!st.can_navigate(true));
 }
 
 // ── Кадры, Home/End ─────────────────────────────────────────────────────
@@ -788,6 +714,7 @@ fn flags_drop_at_the_cursor_and_click_goes_to_them() {
         cap.start_ns() + 200 * MS,
         cap.start_ns() + 300 * MS,
     ));
+    common::open_navigation(&rig, &cap, &cfg, &mut st);
     let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
     let body = st.timeline_rect();
     let p = pos2(body.left() + body.width() * 0.8, body.bottom() - 4.0);
@@ -834,7 +761,7 @@ fn question_mark_opens_help_in_the_current_language() {
         let mut st = ProfState::new();
         let draw = |events: Vec<Event>, st: &mut ProfState| {
             rig.frame(events, |ui| {
-                let _ = prof_view(ui, Id::new("prof"), &cap, &cfg, &theme, st);
+                let _ = common::show_id(ui, Id::new("prof"), &cap, &cfg, &theme, st);
             })
         };
         let _ = draw(vec![], &mut st);

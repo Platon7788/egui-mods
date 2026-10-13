@@ -3,7 +3,7 @@
 //! Собирает темы воедино: реестр паков для рантайма, мосты из палитры в темы
 //! виджетов (`egui-hex`, `egui-listing`, `egui-graph`, `egui-vtable`,
 //! `egui-tabs`, `egui-window`, `egui-modal`, `egui-toast`, `egui-prof`,
-//! `egui-docking`, `code-editor`) и опциональный безрамочный chrome.
+//! `egui-docking`, `code-editor`). Безрамочное окно — `egui-host::chrome`.
 //!
 //! Зачем отдельный крейт: ядро [`egui_theme`] не может зависеть от паков
 //! (получился бы цикл), а виджетные крейты намеренно ничего не знают про
@@ -14,7 +14,7 @@
 //! # только палитры, без мостов:
 //! egui-theme-kit = { path = "...", default-features = false, features = ["packs"] }
 //! # всё сразу:
-//! egui-theme-kit = { path = "...", features = ["widgets", "chrome"] }
+//! egui-theme-kit = { path = "...", features = ["widgets"] }
 //! ```
 //!
 //! ```no_run
@@ -23,11 +23,6 @@
 //! pack.apply(ctx); // egui::Visuals из палитры
 //! # }
 //! ```
-//!
-//! **Chrome отдельный по замыслу.** Тема — это данные (цвета и метрики),
-//! безрамочное окно — поведение и платформа. Кому нужны только цвета, не
-//! должен тянуть реализацию окна, поэтому `chrome` — опциональная фича, а
-//! не обязательный слой.
 
 pub use egui_theme::{
     LogLevel, Rgba8, SemanticTokens, ThemePack, ThemePalette, apply, preference, style, style_onto,
@@ -37,9 +32,6 @@ pub use egui_theme::{
 #[cfg(feature = "canvas")]
 pub use egui_theme::Canvas;
 
-#[cfg(feature = "chrome")]
-pub mod chrome;
-
 pub mod widgets;
 
 mod active;
@@ -47,7 +39,7 @@ pub use active::ActiveTheme;
 
 /// Смысловые токены потребителя пака (8 категорий и `special`) — **канонический
 /// источник**: константа `SEMANTIC` поставляемого пака (кэш, сверяемый
-/// тестами с `palette.derived_semantic()`), для неизвестного пака — вывод из
+/// тестами с `SemanticTokens::derive(&palette)`), для неизвестного пака — вывод из
 /// его палитры ([`SemanticTokens::derive`]). Тот же результат, что
 /// `ActiveTheme::semantic`.
 #[must_use]
@@ -160,7 +152,7 @@ mod tests {
         for p in packs() {
             let s = semantic_of(p);
             // Константа пака — кэш вывода из палитры.
-            assert_eq!(s, p.palette.derived_semantic(), "{}", p.id);
+            assert_eq!(s, SemanticTokens::derive(&p.palette), "{}", p.id);
             for c in s.all() {
                 for bg in [p.palette.ground, p.palette.surface, p.palette.well] {
                     assert!(egui_theme::contrast_ratio(c, bg) >= 3.0, "{}", p.id);
@@ -173,7 +165,10 @@ mod tests {
             palette: packs()[0].palette,
             canvas_png: None,
         };
-        assert_eq!(semantic_of(&custom), custom.palette.derived_semantic());
+        assert_eq!(
+            semantic_of(&custom),
+            SemanticTokens::derive(&custom.palette)
+        );
     }
 
     /// Без единого пака реестр пуст, а `default_pack` паникует по

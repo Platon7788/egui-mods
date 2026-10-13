@@ -163,37 +163,6 @@ impl std::fmt::Display for PatternError {
 impl std::error::Error for PatternError {}
 
 impl Pattern {
-    /// Разобрать hex-строку с масками; ошибка — русским текстом.
-    pub fn parse_hex(s: &str) -> Result<Self, String> {
-        Self::parse_hex_err(s).map_err(|e| e.to_string())
-    }
-
-    /// Текстовый образец; ошибка — русским текстом.
-    pub fn from_text(
-        text: &str,
-        encoding: TextEncoding,
-        ignore_case: bool,
-    ) -> Result<Self, String> {
-        Self::from_text_err(text, encoding, ignore_case).map_err(|e| e.to_string())
-    }
-
-    /// Целое заданной ширины; ошибка — русским текстом.
-    pub fn from_int(value: i128, width: u8, endian: Endian) -> Result<Self, String> {
-        Self::from_int_err(value, width, endian).map_err(|e| e.to_string())
-    }
-
-    /// Образец по запросу; ошибка — русским текстом.
-    pub fn from_query(q: &SearchQuery) -> Result<Self, String> {
-        Self::from_query_err(q).map_err(|e| e.to_string())
-    }
-
-    /// Образец по запросу; ошибка — текстом из `labels`.
-    pub fn from_query_in(q: &SearchQuery, labels: &HexLabels) -> Result<Self, String> {
-        Self::from_query_err(q).map_err(|e| e.message(labels))
-    }
-}
-
-impl Pattern {
     #[must_use]
     pub fn len(&self) -> usize {
         self.bytes.len()
@@ -205,7 +174,7 @@ impl Pattern {
     }
 
     /// Разобрать hex-строку с масками.
-    pub fn parse_hex_err(s: &str) -> Result<Self, PatternError> {
+    pub fn parse_hex(s: &str) -> Result<Self, PatternError> {
         let mut bytes = Vec::new();
         let mut mask = Vec::new();
         for raw in s
@@ -254,7 +223,7 @@ impl Pattern {
     /// Текст в байтах кодировки; без регистра — маска `0xDF` на буквах
     /// ASCII. Символ, непредставимый в однобайтовой кодировке, — ошибка
     /// (раньше молча становился `?` и искалось не то).
-    pub fn from_text_err(
+    pub fn from_text(
         text: &str,
         encoding: TextEncoding,
         ignore_case: bool,
@@ -328,7 +297,7 @@ impl Pattern {
     }
 
     /// Целое заданной ширины.
-    pub fn from_int_err(value: i128, width: u8, endian: Endian) -> Result<Self, PatternError> {
+    pub fn from_int(value: i128, width: u8, endian: Endian) -> Result<Self, PatternError> {
         let w = usize::from(width);
         if !matches!(w, 1 | 2 | 4 | 8) {
             return Err(PatternError::Width(width));
@@ -352,9 +321,9 @@ impl Pattern {
     }
 
     /// Собрать образец по запросу.
-    pub fn from_query_err(q: &SearchQuery) -> Result<Self, PatternError> {
+    pub fn from_query(q: &SearchQuery) -> Result<Self, PatternError> {
         match q {
-            SearchQuery::Hex(s) => Self::parse_hex_err(s),
+            SearchQuery::Hex(s) => Self::parse_hex(s),
             SearchQuery::Text {
                 text,
                 encoding,
@@ -363,13 +332,13 @@ impl Pattern {
                 if text.is_empty() {
                     return Err(PatternError::EmptyText);
                 }
-                Self::from_text_err(text, *encoding, *ignore_case)
+                Self::from_text(text, *encoding, *ignore_case)
             }
             SearchQuery::Integer {
                 value,
                 width,
                 endian,
-            } => Self::from_int_err(*value, *width, *endian),
+            } => Self::from_int(*value, *width, *endian),
         }
     }
 
@@ -441,8 +410,7 @@ pub struct SearchJob {
     total: u64,
     cap: usize,
     done: bool,
-    error: Option<String>,
-    error_kind: Option<PatternError>,
+    error: Option<PatternError>,
 }
 
 impl SearchJob {
@@ -466,8 +434,7 @@ impl SearchJob {
             .as_ref()
             .map_or((0, len), |r| (r.start.min(len), r.end.min(len)));
         let end = end.max(start);
-        let error_kind = validate_pattern(&pattern).err();
-        let error = error_kind.as_ref().map(ToString::to_string);
+        let error = validate_pattern(&pattern).err();
         let done = error.is_some() || pattern.is_empty() || end - start < pattern.len() as u64;
         Self {
             pattern,
@@ -485,7 +452,6 @@ impl SearchJob {
             cap: if scope.first_only { 1 } else { cap },
             done,
             error,
-            error_kind,
         }
     }
 
@@ -664,16 +630,10 @@ impl SearchJob {
         self.done
     }
 
-    /// Структурная причина ошибки конфигурации образца.
+    /// Ошибка конфигурации образца; текст — [`PatternError::message`].
     #[must_use]
-    pub fn error_kind(&self) -> Option<&PatternError> {
-        self.error_kind.as_ref()
-    }
-
-    /// Ошибка конфигурации образца русским текстом.
-    #[must_use]
-    pub fn error(&self) -> Option<&str> {
-        self.error.as_deref()
+    pub fn error(&self) -> Option<&PatternError> {
+        self.error.as_ref()
     }
 
     /// Доля пройденного `0..=1`.
@@ -735,10 +695,9 @@ pub struct SearchState {
     /// Индекс текущего в `results`.
     pub current: Option<usize>,
     pub job: Option<SearchJob>,
-    pub error: Option<String>,
-    /// Структурная причина `error` — текст для интерфейса берётся по подписям
-    /// хоста: [`PatternError::message`].
-    pub error_kind: Option<PatternError>,
+    /// Ошибка образца; текст для интерфейса берётся по подписям хоста:
+    /// [`PatternError::message`].
+    pub error: Option<PatternError>,
     /// Ключ актуальности результатов: длина и версия источника, версия
     /// патчей на момент завершения.
     pub(crate) key: Option<(u64, u64, u64)>,
@@ -772,7 +731,6 @@ impl SearchState {
         self.current = None;
         self.job = None;
         self.error = None;
-        self.error_kind = None;
         self.key = None;
         self.synced = 0;
     }
@@ -790,24 +748,21 @@ impl SearchState {
         self.total = 0;
         self.current = None;
         self.error = None;
-        self.error_kind = None;
         self.synced = 0;
         // Ключ прошлой задачи к новой не относится: пока новая идёт,
         // «устарели» не показываем.
         self.key = None;
-        match Pattern::from_query_err(&query) {
+        match Pattern::from_query(&query) {
             Ok(p) => {
                 let job = SearchJob::with_scope(p.clone(), len, &scope, cap, chunk);
-                self.error = job.error().map(str::to_owned);
-                self.error_kind = job.error_kind().cloned();
+                self.error = job.error().cloned();
                 self.pattern = p;
                 self.job = Some(job);
             }
             Err(e) => {
                 self.job = None;
                 self.pattern = Pattern::default();
-                self.error = Some(e.to_string());
-                self.error_kind = Some(e);
+                self.error = Some(e);
             }
         }
         self.query = Some(query);
@@ -1115,13 +1070,13 @@ mod tests {
     #[test]
     fn unrepresentable_text_is_an_error_not_question_marks() {
         let e = Pattern::from_text("aЖ", TextEncoding::Ascii, false).unwrap_err();
-        assert!(e.contains('Ж'), "{e}");
+        assert!(e.to_string().contains('Ж'), "{e}");
         let q = SearchQuery::Text {
             text: "€".into(),
             encoding: TextEncoding::Latin1,
             ignore_case: false,
         };
-        assert!(Pattern::from_query_err(&q).is_err());
+        assert!(Pattern::from_query(&q).is_err());
     }
 
     #[test]

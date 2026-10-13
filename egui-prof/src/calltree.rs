@@ -950,7 +950,7 @@ mod pilot_tests {
         state.set_tree_scope(ViewScope::History);
         let frame = |cap: &Capture, state: &mut ProfState| {
             rig.frame_dt(0.0, vec![], |ui| {
-                let _ = crate::prof_view(ui, Id::new("stream-tree"), cap, &cfg, &theme, state);
+                let _ = crate::widget::render(ui, Id::new("stream-tree"), cap, &cfg, &theme, state);
             })
         };
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -1173,7 +1173,8 @@ mod pilot_tests {
         state.set_view(crate::ProfView::CallTree);
         let frame = |state: &mut ProfState| {
             rig.frame_dt(0.0, vec![], |ui| {
-                let _ = crate::prof_view(ui, Id::new("deferred-tree"), &cap, &cfg, &theme, state);
+                let _ =
+                    crate::widget::render(ui, Id::new("deferred-tree"), &cap, &cfg, &theme, state);
             })
         };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);

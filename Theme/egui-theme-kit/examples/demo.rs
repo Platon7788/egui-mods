@@ -1,18 +1,15 @@
-//! Демо набора тем: безрамочное окно, переключение паков в рантайме и все
+//! Демо набора тем: переключение паков в рантайме и все
 //! виджеты workspace, окрашенные из одной палитры.
 //!
 //! ```text
-//! cargo run -p egui-theme-kit --example theme-kit-demo --features packs,canvas,chrome,widgets
+//! cargo run -p egui-theme-kit --example theme-kit-demo --features packs,canvas,widgets
 //! ```
 //!
 //! Снимок изнутри приложения (окно может быть перекрыто — PrintWindow не
 //! годится): `THEME_DEMO_SHOT=<png> THEME_DEMO_PACK=<id>`.
 
 use eframe::egui::{self, Color32, Id, Vec2};
-use egui_theme_kit::{
-    ActiveTheme,
-    chrome::{self, TitleBar},
-};
+use egui_theme_kit::ActiveTheme;
 
 /// Вкладка демо.
 struct DemoTab {
@@ -90,6 +87,7 @@ impl App {
             hex_cfg,
             tabs: {
                 let mut t: egui_tabs::TabControl<DemoTab> = egui_tabs::TabControl::new("tabs");
+                t.config.drag_reorder = true;
                 for name in ["Hex", "Образец"] {
                     t.add(DemoTab { name: name.into() });
                 }
@@ -150,14 +148,6 @@ impl eframe::App for App {
         self.shot_tick(ui.ctx());
         let p = *self.theme.palette();
 
-        // Безрамочный заголовок — пресет kit'а.
-        egui::Panel::top("chrome").show(ui, |ui| {
-            let r = chrome::title_bar(ui, &p, &TitleBar::new("egui-theme-kit — демо"));
-            if r.close_clicked {
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-            }
-        });
-
         egui::Panel::top("toolbar").show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Тема:");
@@ -179,9 +169,8 @@ impl eframe::App for App {
         // Вкладки — тема из той же палитры.
         self.tabs.theme = self.theme.widgets().tabs.clone();
         egui::Panel::top("tabs").show(ui, |ui| {
-            if self.tabs.render(ui).is_some() {
-                // Действия вкладок демо не нужны — важен только внешний вид.
-            }
+            // Действия вкладок демо не нужны — важен только внешний вид.
+            let _ = self.tabs.show(ui);
             self.active_tab = self
                 .tabs
                 .active()
@@ -242,8 +231,7 @@ impl eframe::App for App {
 
 fn main() -> eframe::Result<()> {
     let opts = eframe::NativeOptions {
-        viewport: chrome::viewport(egui::ViewportBuilder::default())
-            .with_inner_size([1180.0, 760.0]),
+        viewport: egui::ViewportBuilder::default().with_inner_size([1180.0, 760.0]),
         ..Default::default()
     };
     eframe::run_native(

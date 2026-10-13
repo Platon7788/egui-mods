@@ -8,9 +8,9 @@ use crate::api::{ColumnDef, TableRow, TableRowCtx};
 use crate::column_state::ColumnState;
 use crate::index::{IndexCache, ViewRef, ViewRepr};
 use crate::{CellEditInterrupted, CellEditInterruptionReason};
+use egui_mods_core::MultiSelection;
 use egui_mods_core::mask::MaskIdentity;
 use egui_mods_core::sanitize::finite_or;
-use egui_mods_core::{EvictionReport, MultiSelection};
 use std::sync::Arc;
 
 /// Данные, на которых построен порядок: индексы `order` ссылаются на строки
@@ -106,7 +106,7 @@ impl ExportView {
     ///   правка строк на месте;
     /// - эпоха `invalidate_view()` — **консервативно**: вызов означает «данные
     ///   той же длины могли поменяться молча» (а также зовётся при
-    ///   `remap_selection` / ручном выселении), поэтому считается сменой
+    ///   `remap_selection`), поэтому считается сменой
     ///   данных, а не только представления;
     /// - FIFO-окно: сдвиг головы (`first_sequence`) или `content_revision`
     ///   (захваченные индексы сдвинулись, строки могли быть изменены);
@@ -127,7 +127,7 @@ impl ExportView {
     /// рост (например, предложить повторить экспорт), сравните
     /// [`Self::source_len`] с `rows.len()`.
     ///
-    /// Оговорка legacy-источников без `source_id` / FIFO-сертификата:
+    /// Оговорка источников без `source_id` / FIFO-сертификата:
     /// усечение и дорастание **между двумя проверками без единого кадра** (или
     /// `clear()` + заполнение в одном обработчике) обнаружить нечем — длина
     /// не уменьшилась ни в одном наблюдении. Контракт `rows_version`: замена
@@ -200,6 +200,16 @@ impl ExportView {
     }
 }
 
+/// Защита действий для принятого внешнего порядка (opt-in).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ExternalOrderGuard {
+    /// Защиты нет: синхронный контракт (по умолчанию).
+    #[default]
+    Off,
+    /// Принят внешний порядок с этой сортировкой (`None` — без сортировки).
+    Accepted(Option<(usize, bool)>),
+}
+
 /// Пользовательское состояние таблицы.
 #[derive(Clone, Debug, Default)]
 pub struct TableState {
@@ -209,8 +219,8 @@ pub struct TableState {
     pub(crate) pending_source_sync: Option<crate::SourceSync>,
     /// Ключ сортировки: `(колонка, по возрастанию)`.
     pub(crate) sort: Option<(usize, bool)>,
-    /// None — legacy; Some(None) — принятый внешний порядок без сортировки.
-    pub(crate) accepted_external_sort: Option<Option<(usize, bool)>>,
+    /// Защита действий для принятого внешнего порядка.
+    pub(crate) external_order: ExternalOrderGuard,
     pub(crate) prepared_actions_blocked: bool,
     /// Скрытие колонок, override-ширины после ресайза, подпись меню и набор
     /// колонок копирования, заданные в состоянии (общий код с деревом).
@@ -231,7 +241,7 @@ pub struct TableState {
     pub(crate) scroll_to: Option<usize>,
     /// Строка источника, которая должна остаться верхней видимой после
     /// выселения строк под фильтром/сортировкой (позиция находится на
-    /// следующем кадре, по свежему индексу). См. [`Self::apply_eviction`].
+    /// следующем кадре, по свежему индексу). См. `source_sync`.
     pub(crate) scroll_anchor: Option<usize>,
     /// Кэш индекса; переиспользуется, пока ключ не сменится.
     pub(crate) index: IndexCache,
@@ -295,9 +305,6 @@ pub struct TableState {
     /// Что взято в перетаскивание этой таблицей: для отбраковки своих строк
     /// как цели сброса без поиска по payload (O(1) вместо O(k)).
     pub(crate) drag_origin: Option<OwnDrag>,
-    /// Выселение строк сделало индексы payload чужими: виджет сбросит его
-    /// на ближайшем кадре (как при FIFO-сдвиге источника).
-    pub(crate) drag_cancel_pending: bool,
     /// Буфер сверки текста редактируемой ячейки (без `String` на кадр).
     pub(crate) edit_scratch: String,
     /// Буферы раскладки колонок и кэш ширин: кадр их переиспользует.
@@ -349,21 +356,6 @@ impl TableState {
     /// отбрасывается (прокрутка сбрасывается в 0).
     pub fn set_scroll_row(&mut self, row: f64) {
         self.scroll_row = finite_or(row, 0.0);
-    }
-
-    /// Текущая позиция прокрутки.
-    #[must_use]
-    #[doc(hidden)]
-    #[deprecated(note = "переименовано в `scroll_row`")]
-    pub fn scroll_row_debug(&self) -> f64 {
-        self.scroll_row()
-    }
-
-    /// Задать позицию прокрутки.
-    #[doc(hidden)]
-    #[deprecated(note = "переименовано в `set_scroll_row`")]
-    pub fn set_scroll_row_debug(&mut self, row: f64) {
-        self.set_scroll_row(row);
     }
 
     /// Прокрутить к строке `source_index` (индекс в исходном `rows`, а не в
@@ -614,12 +606,12 @@ impl TableState {
     /// означает принятый порядок без сортировки, а не отключение защиты.
     /// Для pending query/source/context также нужен caller guard ниже.
     pub fn set_accepted_external_sort(&mut self, sort: Option<(usize, bool)>) {
-        self.accepted_external_sort = Some(sort);
+        self.external_order = ExternalOrderGuard::Accepted(sort);
     }
 
-    /// Отключить opt-in защиту и вернуть прежний synchronous контракт.
+    /// Выключить защиту (синхронный контракт по умолчанию).
     pub fn clear_accepted_external_sort(&mut self) {
-        self.accepted_external_sort = None;
+        self.external_order = ExternalOrderGuard::Off;
     }
 
     /// Готовность принятого внешнего query/source/context/mask.
@@ -630,8 +622,12 @@ impl TableState {
     }
 
     pub(crate) fn prepared_actions_ready(&self) -> bool {
-        self.accepted_external_sort
-            .is_none_or(|accepted| !self.prepared_actions_blocked && accepted == self.sort)
+        match self.external_order {
+            ExternalOrderGuard::Off => true,
+            ExternalOrderGuard::Accepted(sort) => {
+                !self.prepared_actions_blocked && sort == self.sort
+            }
+        }
     }
 
     /// Текущий ключ сортировки (для отладки/сохранения раскладки).
@@ -664,9 +660,9 @@ impl TableState {
     /// `rows`, `rows_version` и `cols` должны быть теми же, что уйдут в
     /// `virtual_table` этого кадра, — иначе виджет пересоберёт индекс сам
     /// (корректно, но вторым проходом).
-    pub fn filtered_len<R: TableRow>(
+    pub fn filtered_len<R: TableRow, S: crate::TableSource<Row = R> + ?Sized>(
         &mut self,
-        rows: &[R],
+        rows: &S,
         rows_version: u64,
         cols: &[ColumnDef],
     ) -> usize {
@@ -675,27 +671,7 @@ impl TableState {
 
     /// [`Self::filtered_len`] для строк с общим контекстом
     /// ([`TableRowCtx`], пара к [`crate::virtual_table_with`]).
-    pub fn filtered_len_with<C: ?Sized, R: TableRowCtx<C>>(
-        &mut self,
-        rows: &[R],
-        ctx: &C,
-        rows_version: u64,
-        cols: &[ColumnDef],
-    ) -> usize {
-        self.ensure_index(rows, ctx, rows_version, cols).len()
-    }
-
-    /// Размер view для borrowed источника; использует тот же кэш, что UI.
-    pub fn filtered_len_source<R: TableRow, S: crate::TableSource<Row = R> + ?Sized>(
-        &mut self,
-        rows: &S,
-        rows_version: u64,
-        cols: &[ColumnDef],
-    ) -> usize {
-        self.filtered_len_source_with(rows, &(), rows_version, cols)
-    }
-    /// Размер view для borrowed источника с общим контекстом.
-    pub fn filtered_len_source_with<
+    pub fn filtered_len_with<
         C: ?Sized,
         R: TableRowCtx<C>,
         S: crate::TableSource<Row = R> + ?Sized,
@@ -715,28 +691,17 @@ impl TableState {
     /// `filtered_len`; O(число показанных строк) на копию порядка.
     ///
     /// Аргументы — те же, что уходят в `virtual_table` этого кадра.
-    pub fn export_order<R: TableRow>(
+    pub fn export_order<R: TableRow, S: crate::TableSource<Row = R> + ?Sized>(
         &mut self,
-        rows: &[R],
+        rows: &S,
         rows_version: u64,
         cols: &[ColumnDef],
     ) -> ExportView {
-        self.export_order_source_with(rows, &(), rows_version, cols)
+        self.export_order_with(rows, &(), rows_version, cols)
     }
 
     /// [`Self::export_order`] для строк с общим контекстом ([`TableRowCtx`]).
-    pub fn export_order_with<C: ?Sized, R: TableRowCtx<C>>(
-        &mut self,
-        rows: &[R],
-        ctx: &C,
-        rows_version: u64,
-        cols: &[ColumnDef],
-    ) -> ExportView {
-        self.export_order_source_with(rows, ctx, rows_version, cols)
-    }
-
-    /// [`Self::export_order`] для borrowed источника с общим контекстом.
-    pub fn export_order_source_with<
+    pub fn export_order_with<
         C: ?Sized,
         R: TableRowCtx<C>,
         S: crate::TableSource<Row = R> + ?Sized,
@@ -935,94 +900,8 @@ impl TableState {
         self.columns.set_copy_columns(columns);
     }
 
-    /// Применить произвольный [`EvictionReport`] — remap всех хранимых
-    /// индексов (selection с якорем, cursor, editing, scroll_to) через
-    /// [`EvictionReport::remap_index`]. Выкинутые привязки удаляются,
-    /// остальные сдвигаются на число выкинутых-до-них жертв.
-    ///
-    /// Прокрутка тоже компенсируется: верхняя видимая строка остаётся на
-    /// месте, а не «уезжает» на число выселенных над ней. Без фильтра и
-    /// сортировки — сразу; иначе позиция находится на следующем кадре по
-    /// пересобранному индексу.
-    ///
-    /// Используется, когда потребитель хранит данные в
-    /// [`RetentionBuffer`](egui_mods_core::RetentionBuffer) и получил от
-    /// `push()` отчёт о batch-drop'е (1–10k выкинутых за раз).
-    ///
-    /// Быстрый путь: если report пустой, метод возвращается сразу.
-    #[deprecated(
-        note = "ручной remap устарел: `StreamSource` с `virtual_table_source` синхронизирует выделение, курсор, редактор и прокрутку сам (README, раздел Streaming)"
-    )]
-    pub fn apply_eviction(&mut self, report: &EvictionReport) {
-        if report.is_empty() {
-            return;
-        }
-        self.selection.apply_eviction(report);
-        self.cursor = self.cursor.and_then(|c| report.remap_index(c));
-        self.scroll_to = self.scroll_to.and_then(|s| report.remap_index(s));
-        self.remap_editor(|row| report.remap_index(row));
-        self.after_legacy_eviction(|row| report.remap_index(row));
-        let victims = report.victims();
-        self.shift_scroll_for_eviction(
-            |top| victims.partition_point(|&v| v < top),
-            |src| report.remap_index(src),
-        );
-        self.last_row_count = self.last_row_count.saturating_sub(report.len());
-        self.invalidate_view();
-    }
-
-    /// Сдвинуть все хранимые индексы вниз на 1 после **FIFO-eviction row 0**.
-    ///
-    /// Вызывается потребителем, когда его `RingBuffer` (или другой storage)
-    /// вытеснил самый старый элемент. Двигаются:
-    /// - все выделенные строки (row 0 удаляется);
-    /// - якорь multi-selection;
-    /// - клавиатурный курсор;
-    /// - редактируемая ячейка (deactivate, если это была row 0);
-    /// - отложенный `scroll_to`;
-    /// - прокрутка (если row 0 была выше верхней видимой строки);
-    /// - `last_row_count` (чтобы auto-scroll не путался).
-    ///
-    /// O(1) на вызов, если ничего не выделено. Смотреть
-    /// [`egui_mods_core::RingBuffer::push`], возвращающий флаг eviction.
-    #[deprecated(
-        note = "ручной сдвиг устарел: используйте `StreamSource` с `virtual_table_source` — он синхронизирует состояние сам"
-    )]
-    pub fn shift_indices_for_eviction(&mut self) {
-        self.shift_scroll_for_eviction(|top| usize::from(top > 0), |src| src.checked_sub(1));
-        self.last_row_count = self.last_row_count.saturating_sub(1);
-        self.invalidate_view();
-        self.after_legacy_eviction(|row| row.checked_sub(1));
-        // Fast-path: если ничего не отслеживается, ничего и не двигаем.
-        if self.selection.is_empty()
-            && self.cursor.is_none()
-            && self.editing.is_none()
-            && self.scroll_to.is_none()
-        {
-            return;
-        }
-        // Selection: убираем row 0, всё остальное −1 (с якорем).
-        self.selection.retain_below_shift();
-        self.cursor = self.cursor.and_then(|a| a.checked_sub(1));
-        self.remap_editor(|row| row.checked_sub(1));
-        self.scroll_to = self.scroll_to.and_then(|a| a.checked_sub(1));
-    }
-
-    /// Общее для «ручных» путей выселения: индексы начатого перетаскивания
-    /// стали чужими (источник и payload сбросит виджет), а индекс строки в
-    /// удерживаемом черновике правки сдвигается вместе со строками.
-    fn after_legacy_eviction(&mut self, remap: impl Fn(usize) -> Option<usize>) {
-        if self.drag_origin.take().is_some() {
-            self.drag_cancel_pending = true;
-        }
-        if let Some(draft) = self.pending_edit.as_mut()
-            && let Some(row) = remap(draft.row)
-        {
-            draft.row = row;
-        }
-    }
-
-    /// Компенсировать прокрутку после выселения строк.
+    /// Компенсировать прокрутку после FIFO-выселения строк (зовёт
+    /// `source_sync`).
     ///
     /// `victims_before(top)` — сколько жертв с индексом `< top` (для
     /// identity-отображения, где позиция == индекс источника);
@@ -1086,7 +965,6 @@ impl TableState {
 }
 
 #[cfg(test)]
-#[allow(deprecated)] // тесты прежнего ручного выселения
 mod tests {
     use super::*;
     use std::cmp::Ordering;
@@ -1102,48 +980,6 @@ mod tests {
         }
         fn matches(&self, s: &str) -> bool {
             self.0.contains(s)
-        }
-    }
-
-    fn started_drag() -> OwnDrag {
-        OwnDrag {
-            source_identity: None,
-            fifo_window: None,
-            origin: DragOrigin::Single(3),
-            version: 0,
-            keys: None,
-        }
-    }
-
-    #[test]
-    fn legacy_eviction_drops_stale_drag_origin_and_remaps_the_pending_draft() {
-        // B8: индексы drag_origin и pending_edit.row после выселения чужие.
-        for apply_report in [false, true] {
-            let mut st = TableState::new();
-            st.drag_origin = Some(started_drag());
-            assert!(st.start_editing(5, 0, "draft".into()));
-            st.interrupt_edit(CellEditInterruptionReason::SourceChanged);
-            assert_eq!(st.pending_edit.as_ref().map(|d| d.row), Some(5));
-            let expected = if apply_report {
-                let mut buf = egui_mods_core::RetentionBuffer::with_capacity(8);
-                for i in 0..8 {
-                    let _ = buf.push(i);
-                }
-                let report = buf.push(8);
-                assert!(!report.is_empty(), "переполнение что-то выселило");
-                st.apply_eviction(&report);
-                report.remap_index(5)
-            } else {
-                st.shift_indices_for_eviction();
-                Some(4)
-            };
-            assert!(st.drag_origin.is_none(), "apply_report={apply_report}");
-            assert!(st.drag_cancel_pending, "payload сбросит виджет");
-            assert_eq!(
-                st.pending_edit.as_ref().map(|d| d.row),
-                expected.or(Some(5))
-            );
-            assert_ne!(expected, Some(5), "строка 5 сдвинулась");
         }
     }
 
@@ -1205,53 +1041,5 @@ mod tests {
         // Якорь исчез — берётся курсор.
         let _ = st.remap_selection(|i| (i != 3).then_some(i));
         assert_eq!(st.selection_anchor(), st.cursor());
-    }
-
-    #[test]
-    fn eviction_keeps_top_row_in_identity_view() {
-        let rows: Vec<R> = (0..100).map(|i| R(format!("r{i}"))).collect();
-        let cols = [ColumnDef::new("name")];
-        let mut st = TableState::new();
-        let _ = st.filtered_len(&rows, 0, &cols); // identity
-        st.scroll_row = 50.0;
-        let mut buf =
-            egui_mods_core::RetentionBuffer::<u32>::builder(90, 10, egui_mods_core::FifoOldest);
-        let mut rep = EvictionReport::empty();
-        for i in 0..1000 {
-            rep = buf.push(i);
-            if !rep.is_empty() {
-                break;
-            }
-        }
-        assert!(!rep.is_empty() && rep.victims().iter().all(|&v| v < 50));
-        let k = rep.len() as f64;
-        st.apply_eviction(&rep);
-        assert_eq!(
-            st.scroll_row,
-            50.0 - k,
-            "жертвы выше верхней строки — сдвиг на их число"
-        );
-        st.scroll_row = 40.0;
-        st.shift_indices_for_eviction();
-        assert_eq!(st.scroll_row, 39.0);
-        st.scroll_row = 0.0;
-        st.shift_indices_for_eviction();
-        assert_eq!(
-            st.scroll_row, 0.0,
-            "верхняя строка выселена — позиция та же"
-        );
-    }
-
-    #[test]
-    fn eviction_under_filter_anchors_top_source_row() {
-        let rows: Vec<R> = (0..100).map(|i| R(format!("r{i}"))).collect();
-        let cols = [ColumnDef::new("name")];
-        let mut st = TableState::new();
-        st.set_filter("r"); // все строки, но отображение Mapped
-        let _ = st.filtered_len(&rows, 0, &cols);
-        st.scroll_row = 20.5;
-        st.shift_indices_for_eviction();
-        st.shift_indices_for_eviction();
-        assert_eq!(st.scroll_anchor, Some(18), "строка 20 стала 18");
     }
 }

@@ -92,6 +92,13 @@ impl Harness {
     }
 }
 
+/// Свернуть / развернуть окно снаружи через `WindowState`.
+fn set_collapsed(ctx: &egui::Context, id: impl std::hash::Hash + std::fmt::Debug + Copy, on: bool) {
+    let mut s = egui_window::WindowPanel::state(ctx, id).unwrap_or_default();
+    s.collapsed = on;
+    egui_window::WindowPanel::set_state(ctx, id, s);
+}
+
 /// A = [a1, a2], B = [b1, b2] справа.
 fn two_groups() -> (DockState<View>, GroupId, GroupId) {
     let mut d = DockState::new([panel("a1"), panel("a2")]);
@@ -446,9 +453,12 @@ fn newer_version_is_rejected_without_touching_anything() {
     assert_eq!(err.error(), LayoutError::UnsupportedVersion(3));
     assert_eq!(calls, 0, "фабрика не вызывалась");
     assert!(err.to_string().contains("unsupported"));
-    // Версия 1 (формат 0.1) допустима, 0 — нет.
+    // Другие версии (в том числе 1 и 0) отвергаются.
     layout.version = 1;
-    assert!(layout.validate(LayoutLimits::default()).is_ok());
+    assert_eq!(
+        layout.validate(LayoutLimits::default()),
+        Err(LayoutError::UnsupportedVersion(1))
+    );
     layout.version = 0;
     assert_eq!(
         layout.validate(LayoutLimits::default()),
@@ -462,7 +472,7 @@ fn collapsed_state_roundtrips_and_toggling_is_a_layout_change() {
     let f = d.add_floating([panel("f1")], rect(100.0, 100.0)).unwrap();
     let mut h = Harness::new(d);
     assert!(!h.dock.layout().floating[0].collapsed);
-    egui_window::WindowPanel::set_collapsed(h.rig.ctx(), h.window_id(f), true);
+    set_collapsed(h.rig.ctx(), h.window_id(f), true);
     let mut changed = 0;
     for _ in 0..3 {
         changed += usize::from(h.frame(vec![]).layout_changed());
@@ -476,7 +486,9 @@ fn collapsed_state_roundtrips_and_toggling_is_a_layout_change() {
     let mut h2 = Harness::new(restored);
     let g = h2.dock.floating_groups().next().unwrap();
     assert_eq!(
-        egui_window::WindowPanel::is_collapsed(h2.rig.ctx(), h2.window_id(g)),
+        egui_window::WindowPanel::state(h2.rig.ctx(), h2.window_id(g))
+            .filter(|s| s.pos.is_some())
+            .map(|s| s.collapsed),
         Some(true)
     );
     assert!(h2.dock.layout().floating[0].collapsed);
@@ -722,7 +734,7 @@ mod serde_tests {
     use super::*;
 
     #[test]
-    fn v1_snapshot_without_new_fields_still_loads() {
+    fn snapshot_without_version_is_rejected_by_serde() {
         // Формат 0.1: ни `version`, ни `collapsed` / `home` у окна.
         let json = r#"{
             "root": {"Split": {"axis": "Horizontal", "ratio": 0.3,
@@ -732,21 +744,22 @@ mod serde_tests {
                           "pos": [10.0, 20.0], "size": [300.0, 200.0]}],
             "maximized": null
         }"#;
-        let layout: DockLayout = serde_json::from_str(json).expect("старый формат читается");
-        assert_eq!(layout.version, 1, "без поля version — формат 1");
+        assert!(
+            serde_json::from_str::<DockLayout>(json).is_err(),
+            "version обязателен"
+        );
+        // С явной версией 1 данные разбираются, но формат не поддерживается.
+        let v1 = json.replacen('{', r#"{"version": 1,"#, 1);
+        let layout: DockLayout = serde_json::from_str(&v1).expect("разбирается");
+        assert_eq!(layout.version, 1);
         assert!(!layout.floating[0].collapsed);
         assert_eq!(layout.floating[0].home, None);
-        let d = DockState::from_layout(&layout, |id| {
+        let err = DockState::from_layout(&layout, |id| {
             Some(DockPanel::new(id, View(format!("p{}", id.0))))
         })
-        .unwrap();
-        assert_eq!(d.panel_count(), 4);
-        assert_eq!(
-            d.layout().version,
-            DockLayout::VERSION,
-            "сохраняем новым форматом"
-        );
-        assert_eq!(d.layout().floating[0].pos, [10.0, 20.0]);
+        .map(|_| ())
+        .unwrap_err();
+        assert_eq!(err.error(), LayoutError::UnsupportedVersion(1));
     }
 
     #[test]

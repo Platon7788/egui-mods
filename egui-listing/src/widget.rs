@@ -295,8 +295,7 @@ fn listing_impl(
     // Проверка до ранних возвратов: закрытый/заменённый popup и новая
     // версия источника должны отзывать capability даже без видимого body.
     state.validate_xrefs_source(source);
-    // Публичные метаданные проверяем до переноса индекса: чужой контекст
-    // не должен получить идентичность штатной сессии при version bump.
+    // Согласованность сессии проверяем до переноса индекса при version bump.
     if state.editing.is_none() {
         state.edit_origin = None;
     } else if let Err(reason) = crate::edit::validate_edit_origin(state) {
@@ -305,14 +304,6 @@ fn listing_impl(
     let normalized_cfg = cfg.normalized();
     let cfg = &normalized_cfg;
     crate::bulk::capture_char_selection(source, cfg, state);
-    if let Some(interval) = cfg.source_poll_interval {
-        // egui вычитает predicted_dt из delayed repaint. Компенсируем
-        // его тем же преобразованием, чтобы даже минимум не стал loop.
-        let predicted = ui
-            .input(|i| std::time::Duration::try_from_secs_f32(i.predicted_dt).unwrap_or_default());
-        ui.ctx()
-            .request_repaint_after(interval.saturating_add(predicted));
-    }
     crate::bulk::drain_events(state, &mut events);
     state.history.set_capacity(cfg.history_cap);
     crate::input::clear_disabled_selection(state, cfg.selection, &mut events);
@@ -1467,12 +1458,7 @@ fn on_version_bump(
             (None, None) => (ed.line < n).then_some(ed.line),
         };
         match line {
-            Some(l) => {
-                ed.line = l;
-                if let Some(origin) = state.edit_origin.as_mut() {
-                    origin.tracked_line = l;
-                }
-            }
+            Some(l) => ed.line = l,
             None => crate::edit::interrupt_edit(
                 state,
                 events,

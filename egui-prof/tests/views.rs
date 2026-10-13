@@ -8,9 +8,9 @@ use std::time::Duration;
 
 use common::{Slots, collect, frame, hover, manual, nest, zone};
 use egui::{Id, Modifiers, Rect, UiBuilder, pos2, vec2};
-use egui_prof::{ProfConfig, ProfPanel, ProfState, ProfTheme, ProfView, prof_view};
+use egui_prof::{LiveView, ProfConfig, ProfPanel, ProfState, ProfTheme, ProfView};
 use egui_test_rig::{Rig, ev};
-use prof_core::{Capture, Collector, Level, TimeRange};
+use prof_core::{Capture, Level, LiveCollector, TimeRange};
 
 const MS: u64 = 1_000_000;
 
@@ -56,10 +56,10 @@ fn two_panels_with_different_ids_do_not_collide() {
             let left = Rect::from_min_size(pos2(0.0, 0.0), vec2(700.0, 600.0));
             let right = Rect::from_min_size(pos2(700.0, 0.0), vec2(700.0, 600.0));
             ui.scope_builder(UiBuilder::new().max_rect(left), |ui| {
-                let _ = prof_view(ui, Id::new("panel-a"), &cap, &cfg, &theme, a);
+                let _ = common::show_id(ui, Id::new("panel-a"), &cap, &cfg, &theme, a);
             });
             ui.scope_builder(UiBuilder::new().max_rect(right), |ui| {
-                let _ = prof_view(ui, Id::new("panel-b"), &cap, &cfg, &theme, b);
+                let _ = common::show_id(ui, Id::new("panel-b"), &cap, &cfg, &theme, b);
             });
         })
     };
@@ -87,14 +87,15 @@ fn stats_table_and_timeline_selection_are_synced_both_ways() {
     let rig = Rig::new([1000.0, 800.0]);
     let mut st = ProfState::new();
     st.set_paused(true);
-    st.set_view(ProfView::Stats);
     fit_all(&mut st, &cap);
+    // Один инструмент за раз: сначала таймлайн (шаг «Область»), без вида
+    // рядом.
     let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
-    let out = common::settle(&rig, &cap, &cfg, &mut st);
-    assert!(st.detail_rect().is_positive());
-    assert_eq!(st.stats_rows().len(), 3, "frame, alpha, beta");
+    let _ = common::settle(&rig, &cap, &cfg, &mut st);
+    assert!(st.timeline_rect().is_positive());
+    assert!(!st.detail_rect().is_positive(), "вид не рядом с таймлайном");
 
-    // Таймлайн → таблица: клик по alpha выделяет строку alpha.
+    // Таймлайн → таблица: клик по alpha выделяет колсайт alpha.
     let x = st
         .x_at_time(cap.start_ns() as f64 + 2.0 * MS as f64)
         .unwrap();
@@ -109,6 +110,13 @@ fn stats_table_and_timeline_selection_are_synced_both_ways() {
     );
     assert!(ev1.location_selection_changed);
     let alpha = st.selected_location().expect("колсайт выделен");
+    // Вид «Статистика» занимает всю область, выбор виден в её таблице.
+    st.set_view(ProfView::Stats);
+    let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+    let out = common::settle(&rig, &cap, &cfg, &mut st);
+    assert!(st.detail_rect().is_positive());
+    assert!(!st.timeline_rect().is_positive(), "таймлайна рядом нет");
+    assert_eq!(st.stats_rows().len(), 3, "frame, alpha, beta");
     let sel: Vec<usize> = st.stats_table().selected().collect();
     assert_eq!(sel.len(), 1);
     let row = st.stats_rows().nth(sel[0]).unwrap();
@@ -212,26 +220,30 @@ fn frame_bar_click_selects_frame_and_fits_window() {
     let _ = common::finish(&rig, &cap, &cfg, &mut st);
     let want = fs.frame(k).unwrap();
     assert_eq!(st.window(), want, "окно — ровно кадр");
-    assert!(!st.is_following());
+    assert!(st.live_view() == LiveView::Detached);
 }
 
 #[test]
 fn paused_panel_pauses_collector_and_history_does_not_grow() {
     let p = manual();
     let mut s = Slots::default();
-    zone(&p, &mut s, "work", MS);
-    let mut panel = ProfPanel::new(Id::new("panel")).with_collector(Collector::new(p.clone()));
+    let live = LiveCollector::new(p.clone()).expect("поток приёма");
+    let mut panel = ProfPanel::new(Id::new("panel")).with_live(live);
     let rig = Rig::new([1000.0, 600.0]);
+    // Синк должен существовать до записи: слив не воспроизводит события
+    // для будущих подписчиков.
+    zone(&p, &mut s, "work", MS);
+    panel.live().unwrap().flush();
     let _ = rig.frame(vec![], |ui| {
         let _ = panel.show(ui);
     });
     let out = rig.frame(vec![], |ui| {
         let _ = panel.show(ui);
     });
-    let zones0 = panel.collector().unwrap().capture().zone_count();
+    let zones0 = panel.live().unwrap().read().zone_count();
     assert_eq!(zones0, 1);
     let pause = out
-        .find_text(&panel.theme.strings.pause)
+        .find_text(&panel.theme.strings.workspace_pause)
         .expect("кнопка паузы");
     let at = pause.pos + pause.galley.size() / 2.0;
     let mut paused = None;
@@ -239,7 +251,7 @@ fn paused_panel_pauses_collector_and_history_does_not_grow() {
         paused = panel.show(ui).pause_requested;
     });
     assert_eq!(paused, Some(true));
-    assert!(panel.collector().unwrap().is_paused());
+    assert!(panel.live().unwrap().is_paused());
     assert!(panel.state.is_paused());
     let _ = out;
     // Кадр клика egui ещё дорисовывает (анимация кнопки); дальше — тишина.
@@ -264,8 +276,9 @@ fn paused_panel_pauses_collector_and_history_does_not_grow() {
             let _ = panel.show(ui);
         });
     }
-    let c = panel.collector().unwrap();
-    assert_eq!(c.capture().zone_count(), zones0, "история заморожена");
+    let c = panel.live().unwrap();
+    c.flush();
+    assert_eq!(c.read().zone_count(), zones0, "история заморожена");
     assert!(
         c.stats().discarded_bytes > 0,
         "профайлер сливается и выбрасывается"
@@ -278,35 +291,38 @@ fn paused_panel_pauses_collector_and_history_does_not_grow() {
 }
 
 #[test]
-fn repaint_only_while_recording() {
+fn no_polling_without_events() {
     let cap = simple();
     let rig = Rig::new([800.0, 500.0]);
     let mut st = ProfState::new();
     let live = ProfConfig::default();
-    let (out, _) = frame(&rig, vec![], &cap, &live, &mut st);
-    assert!(
-        out.repaint_delay() <= Duration::from_millis(40),
-        "запись: ~30 к/с"
-    );
-    // Данных нет дольше `idle_after_ms` — редкий опрос.
-    for _ in 0..70 {
-        let _ = frame(&rig, vec![], &cap, &live, &mut st);
+    assert!(live.live);
+    // Живой вид без событий данных: после затухания первых анимаций кадров
+    // не заказывается вовсе — ни частотой записи, ни редким опросом.
+    let mut out = frame(&rig, vec![], &cap, &live, &mut st).0;
+    for _ in 0..120 {
+        out = frame(&rig, vec![], &cap, &live, &mut st).0;
     }
-    let (out, _) = frame(&rig, vec![], &cap, &live, &mut st);
-    let d = out.repaint_delay();
-    assert!(
-        d > Duration::from_millis(100) && d <= Duration::from_millis(260),
-        "{d:?}"
-    );
+    assert_eq!(out.repaint_delay(), Duration::MAX, "запись без событий");
+    assert!(!st.is_animating());
+    for _ in 0..30 {
+        out = frame(&rig, vec![], &cap, &live, &mut st).0;
+        assert_eq!(out.repaint_delay(), Duration::MAX, "и дальше ни кадра");
+    }
     st.set_paused(true);
     let (out, _) = frame(&rig, vec![], &cap, &live, &mut st);
     assert_eq!(out.repaint_delay(), Duration::MAX);
-    st.set_paused(false);
+    // Файл открывается в своём состоянии: после первых анимаций — только
+    // по вводу.
     let file = ProfConfig {
         live: false,
         ..ProfConfig::default()
     };
-    let (out, _) = frame(&rig, vec![], &cap, &file, &mut st);
+    let mut fresh = ProfState::new();
+    let mut out = frame(&rig, vec![], &cap, &file, &mut fresh).0;
+    for _ in 0..120 {
+        out = frame(&rig, vec![], &cap, &file, &mut fresh).0;
+    }
     assert_eq!(out.repaint_delay(), Duration::MAX, "файл — только по вводу");
 }
 
@@ -379,26 +395,44 @@ fn flame_tree_and_messages_views_render_and_select() {
 }
 
 #[test]
-fn toolbar_requests_clear_save_export_and_view_switch() {
+fn source_card_requests_pause_save_export_clear_and_view_switch() {
     let cap = simple();
     let cfg = ProfConfig::default();
     let theme = ProfTheme::dark();
-    let rig = Rig::new([1300.0, 700.0]);
+    let s = &theme.strings;
+    let rig = Rig::new([1300.0, 900.0]);
     let mut st = ProfState::new();
-    let (out, _) = frame(&rig, vec![], &cap, &cfg, &mut st);
-    let click = |text: &str, st: &mut ProfState| {
+    let _ = frame(&rig, vec![], &cap, &cfg, &mut st);
+    // Клик по `n`-й (сверху вниз) надписи `text` карточки.
+    let click = |text: &str, nth: usize, st: &mut ProfState| {
         let (out, _) = frame(&rig, vec![], &cap, &cfg, st);
-        let h = out
-            .find_text(text)
-            .unwrap_or_else(|| panic!("нет «{text}»"));
+        let mut hits: Vec<_> = out
+            .text_hits()
+            .into_iter()
+            .filter(|h| h.text == text)
+            .collect();
+        hits.sort_by(|a, b| a.pos.y.total_cmp(&b.pos.y));
+        let h = hits
+            .get(nth)
+            .unwrap_or_else(|| panic!("нет «{text}» №{nth}: {:?}", out.texts()));
         let at = h.pos + h.galley.size() / 2.0;
+        let _ = frame(&rig, hover(at), &cap, &cfg, st);
         frame(&rig, ev::click(at, Modifiers::NONE), &cap, &cfg, st).1
     };
-    let _ = out;
-    assert!(click(&theme.strings.clear, &mut st).clear_requested);
-    assert!(click(&theme.strings.save, &mut st).save_requested);
-    assert!(click(&theme.strings.export, &mut st).export_requested);
-    let ev = click(&theme.strings.view_stats, &mut st);
+    let ev = click(&s.workspace_pause, 0, &mut st);
+    assert_eq!(ev.pause_requested, Some(true));
+    assert!(st.is_paused());
+    let ev = click(&s.workspace_resume, 0, &mut st);
+    assert_eq!(ev.pause_requested, Some(false));
+    assert!(click(&s.workspace_save, 0, &mut st).save_requested);
+    assert!(click(&s.workspace_export, 0, &mut st).export_requested);
+    // Очистка — с подтверждением: первая кнопка только спрашивает, вторая
+    // (в строке вопроса, ниже первой) очищает.
+    assert!(!click(&s.workspace_clear, 0, &mut st).clear_requested);
+    assert!(click(&s.workspace_clear, 1, &mut st).clear_requested);
+    // Вид переключается экспертным списком инструментов.
+    let _ = click(&s.view_timeline, 0, &mut st);
+    let ev = click(&s.view_stats, 0, &mut st);
     assert_eq!(ev.view_changed, Some(ProfView::Stats));
     assert_eq!(st.view(), ProfView::Stats);
 }
@@ -451,7 +485,7 @@ fn minimap_click_centers_window_and_frame_bar_drag_selects_range() {
     assert!((span - 4.0 * MS as f64).abs() < 1.0, "длина окна сохранена");
 
     // Shift+перетаскивание по полосе кадров: диапазон кадров 10..=19
-    // (без Shift — сдвиг полосы, `FrameBarDrag::Pan`).
+    // (без Shift — сдвиг полосы).
     let bar = st.frame_bar_rect();
     let fs = cap.main_frames().unwrap();
     let x_of = |k: usize| bar.left() + k as f32 * cfg.frame_bar_px + 1.0;
@@ -463,7 +497,7 @@ fn minimap_click_centers_window_and_frame_bar_drag_selects_range() {
     let theme = ProfTheme::dark();
     let mut last = egui_prof::ProfEvents::default();
     let _ = rig.drag(a, b, 4, Modifiers::SHIFT, |ui| {
-        last = prof_view(ui, Id::new("prof"), &cap, &cfg, &theme, &mut st);
+        last = common::show_id(ui, Id::new("prof"), &cap, &cfg, &theme, &mut st);
     });
     assert_eq!(last.frame_selected, Some(fs.frame_number(10)));
     let _ = common::finish(&rig, &cap, &cfg, &mut st);
@@ -540,11 +574,10 @@ fn live_panel_reads_background_ingest_pauses_and_clears() {
         let _ = panel.show(ui);
     });
     assert_eq!(panel.live().unwrap().read().zone_count(), 1);
-    assert!(panel.collector().is_none());
 
     // Пауза панели — пауза живого коллектора: новые зоны выбрасываются.
     let pause = out
-        .find_text(&panel.theme.strings.pause)
+        .find_text(&panel.theme.strings.workspace_pause)
         .expect("кнопка паузы");
     let at = pause.pos + pause.galley.size() / 2.0;
     let mut paused = None;
@@ -573,9 +606,24 @@ fn live_panel_reads_background_ingest_pauses_and_clears() {
     panel.live().unwrap().flush();
     assert_eq!(panel.live().unwrap().read().zone_count(), 2);
     let clear = out
-        .find_text(&panel.theme.strings.clear)
+        .find_text(&panel.theme.strings.workspace_clear)
         .expect("кнопка очистки");
     let at = clear.pos + clear.galley.size() / 2.0;
+    let _ = rig.frame(ev::click(at, Modifiers::NONE), |ui| {
+        let _ = panel.show(ui);
+    });
+    // Очистка — с подтверждением: вторая кнопка («Очистить» в строке
+    // вопроса) очищает.
+    let out = rig.frame(vec![], |ui| {
+        let _ = panel.show(ui);
+    });
+    let confirm = out
+        .text_hits()
+        .into_iter()
+        .filter(|h| h.text == panel.theme.strings.workspace_clear.as_ref())
+        .max_by(|a, b| a.pos.y.total_cmp(&b.pos.y))
+        .expect("подтверждение очистки");
+    let at = confirm.pos + confirm.galley.size() / 2.0;
     let mut cleared = false;
     let _ = rig.frame(ev::click(at, Modifiers::NONE), |ui| {
         cleared = panel.show(ui).clear_requested;
@@ -604,10 +652,6 @@ fn live_panel_repaints_on_data_events_not_on_a_timer() {
             let _ = panel.show(ui);
         });
     }
-    assert!(
-        !panel.config.poll_repaint,
-        "с живым коллектором — без опроса"
-    );
     assert_eq!(
         out.repaint_delay(),
         Duration::MAX,

@@ -144,7 +144,7 @@ pub struct HexConfig {
     header: bool, labels: ColumnLabels { address: SmolStr, text: SmolStr } (русские по умолчанию,
     `ColumnLabels::english()` — английские), dividers: bool, group_dividers: bool,
     categories: bool(true), dim_zeros: bool(true), regions: RegionStyle(Band),
-    detect: DetectConfig, edit: EditMode(Explicit), overview: OverviewMode(Regions),
+    detect: DetectConfig, edit: EditMode(ReadOnly), overview: OverviewMode(Regions),
     overview_width: f32(28), search: SearchConfig, font_size: f32(13), font_zoom: bool(true),
     auto_focus: bool(true), smooth_scroll: bool(true), flash_on_goto: bool(true),
     gutter: bool(true) /* закладки + энтропия */, link_columns: bool(true) /* hover/курсор в обеих */,
@@ -188,7 +188,7 @@ impl HexState {
     pub fn patches(&self) -> &Patches; pub fn take_patches(&mut self) -> Patches; pub fn clear_patches(&mut self);
     pub fn undo_stack(&self) -> &UndoStack;
     pub fn read_patched(&self, source: &dyn HexSource, offset: u64, out: &mut [u8]) -> usize;
-    pub fn bookmarks(&mut self) -> &mut Bookmarks; pub fn bookmarks_ref(&self) -> &Bookmarks;
+    pub fn bookmarks_mut(&mut self) -> &mut Bookmarks; pub fn bookmarks(&self) -> &Bookmarks;
     pub fn history(&self) -> &NavigationHistory;
     pub fn set_font_size(&mut self, px: Option<f32>); pub fn font_size(&self) -> Option<f32>;
     pub fn scroll_row(&self) -> f64; pub fn overview_progress(&self) -> f32;

@@ -21,7 +21,6 @@ the content below.)
 **The default look is "IDE + seam"**: neutral surface tabs, a 2 px accent
 line along the top of the active tab, 22 px height, skew and overlap 11 px,
 soft 1.5 px edges, a thin seam between inactive tabs (`TabTheme::seam`).
-The old look: `TabControlConfig::classic()` + `TabTheme::classic()`.
 The options below are what the presets are made of.
 
 - `fill: TabFill` — `Surface` (default) or `Colored`: neutral IDE-like
@@ -30,28 +29,25 @@ The options below are what the presets are made of.
   item's `tab_color` into the fill).
 - `accent_line: AccentLine` — `Top` (default) / `Bottom` (a band of
   `accent_bar_h` *inside* the tab shape, it follows the skew and rounding),
-  `Underline` (separate bar, classic), or `None`. Anything but `Underline`
+  `Underline` (separate bar under the tab), or `None`. Anything but `Underline`
   makes the active tab reach the strip bottom (it "opens" into the
   content). `TabTheme::inactive_accent_alpha` adds a faint line on
   inactive tabs; `TabTheme::active_accent_alpha` (default `1`) dims the
   active one (containers use it for unfocused groups).
-- Note: the *enum* defaults `TabFill::default()` / `AccentLine::default()`
-  are the classic `Colored` / `Underline`; `TabControlConfig::default()`
-  sets `Surface` / `Top` explicitly.
+- `TabFill` and `AccentLine` have no `Default` of their own: the look is
+  defined by `TabControlConfig::default()` (`Surface` / `Top`).
 - `strip_padding_top` — gap above the tabs; the strip grows by it.
 - `edge_feather` — AA edge width in physical px (`1.0` = egui default;
   the presets use `1.5` for a softer diagonal at 100 % scale).
 - `TabTheme::seam` — optional 1 px line along the left diagonal of
   inactive tabs (transparent = off). With `overlap_px >= skew_px`
   neighbours leave no wedge-shaped gaps.
-- Presets: `TabControlConfig::default()` = `ide()` (Surface + Top line, 22 px,
-  skew and overlap 11 px), `classic()` (the old default) and `compact()`
-  (Colored, no line, 22 px). Compare everything side by side, in a dark and a light pack:
+- Presets: `TabControlConfig::default()` (Surface + Top line, 22 px, skew and
+  overlap 11 px), `compact()` (Colored, no line, 22 px) and `segmented()`. Compare everything side by side, in a dark and a light pack:
   `cargo run --release -p egui-tabs --example tabs-styles`.
 
-`egui_theme_kit::widgets::tab_theme` sets `active_bg` to the dock content
-background (`dock_theme().content_bg` is taken from it).
-`egui_theme_kit::widgets::tab_theme_for(&palette, &cfg)` additionally
+`egui_theme_kit::widgets::tab_theme_for(&palette, &cfg)` sets `active_bg` to
+the dock content background (`dock_theme().content_bg` is taken from it) and
 adjusts the theme to `cfg.fill` (with `Colored`: no seam, the `Dirty` dot
 shifted to 3:1 contrast on the fills).
 
@@ -80,15 +76,15 @@ let mut views: TabControl<ViewTab> =
 
 ## Features
 
-- **Trapezoid form** — left skew (11 px default; `classic()` — 18), rounded
+- **Trapezoid form** — left skew (11 px default), rounded
   top-right / bottom-right corners and softened diagonal corners (4 / 0 /
-  2 px; `classic()` — 6 / 4 / 3), 2 px drop shadow (none under the active
+  2 px), 2 px drop shadow (none under the active
   tab in `Surface` / `Underline` modes). Edges are anti-aliased (`convex_polygon`
   for flat fills, a feathered mesh for gradients). All numeric knobs
   live in `TabControlConfig` and are sanitized every frame (NaN / ∞ /
   negative values never panic; `tab_max_width` is raised to
   `tab_min_width` if needed).
-- **Per-tab color** — with `fill = Colored` (`classic()` / `compact()`)
+- **Per-tab color** — with `fill = Colored` (`compact()`)
   `TabItem::tab_color()` is the fill of the whole tab; inactive tabs are
   the same hue desaturated + darkened via `TabTheme::inactive_saturation` /
   `inactive_darken` (the formula is public: `TabTheme::colored_fill`).
@@ -102,7 +98,7 @@ let mut views: TabControl<ViewTab> =
 - **Point-in-trapezoid hit-test** — all clicks, drags and hovers are
   routed through one strip `Response` and resolved against the visible
   trapezoids (active on top), so overlap zones have no dead spots.
-- **Live drag-reorder** — the dragged tab follows the cursor (accent
+- **Live drag-reorder** (opt-in: `drag_reorder: true`) — the dragged tab follows the cursor (accent
   outline), neighbours slide apart with an animation, auto-scroll near
   the edges, release anywhere ends the drag; dropping past the last tab
   moves it to the end. One `Reordered` per completed drag (no event spam
@@ -148,8 +144,8 @@ let mut views: TabControl<ViewTab> =
   `TabItem::is_closable` and globally via `TabControlConfig::closable`.
   Closing the active tab activates the MRU tab (or the visual neighbour,
   `close_activation`) and reports it with `TabAction::Activated`.
-- **Confirm-close** dialog via `egui-modal` (`confirm_close`), or
-  external confirmation (`defer_close`).
+- **Close with confirmation** — external: `defer_close` emits
+  `CloseRequested`, you show your own dialog (see below).
 - **Keyboard** — Ctrl+Tab / Ctrl+Shift+Tab (MRU, cycles deeper while
   Ctrl is held), Ctrl+PgUp / Ctrl+PgDn (visual order), Ctrl+1…8 (n-th
   tab), Ctrl+9 (last tab), Ctrl+W (close), Ctrl+T (`AddRequested`); digits,
@@ -190,7 +186,7 @@ Two ways to color the strip:
    `preview_rounding`, `preview_shadow`, `preview_padding`; for the
    segmented style `segment_bg`, `segment_bg_hover`, `segment_border`,
    `focus_ring`).
-2. **Workspace themes.** Use `egui_theme_kit::widgets::tab_theme(&pack.palette)`
+2. **Workspace themes.** Use `egui_theme_kit::widgets::tab_theme_for(&pack.palette, &cfg)`
    — the palette drives every color in one call, coherent with the
    rest of the workspace widgets.
 
@@ -220,15 +216,11 @@ for &action in resp.actions() {
 }
 ```
 
-`tabs.render(ui) -> Option<TabAction>` is kept for compatibility and
-returns the most significant action of the frame
-(`Closed` > `CloseRequested` > `Reordered` > `Activated` >
-`DoubleClicked` > `AddRequested`). Use `show` when you need all of them
-(e.g. `Closed` + `Activated` of the successor).
+`show` returns every action of the frame in order (e.g. `Closed` +
+`Activated` of the successor).
 
 `TabResponse` also carries `activated()` (last tab activated this frame),
-`closed()` (iterator of closed ids), `primary_action()` (what `render`
-returns), `deactivated()`, `hovered()`, `dragging()`, `preview()`,
+`closed()` (iterator of closed ids), `deactivated()`, `hovered()`, `dragging()`, `preview()`,
 `context_menu_requested()` and `strip_rect()`.
 
 Hooks for external drag and drop (used by `egui-docking` to tear a tab
@@ -278,8 +270,7 @@ Placement: scale = `min(max_size / content, max_scale)`, at least
 tab (flips above if there is no room) and is clamped to the screen.
 It never shows for the active tab, a tab with `show_preview() == false`,
 while dragging or pressing a mouse button (after a press on a tab it
-stays hidden until the pointer leaves that tab), while a popup / modal /
-the close confirmation is open, right after scrolling, or on a key
+stays hidden until the pointer leaves that tab), while a popup / modal is open, right after scrolling, or on a key
 press. The tab tooltip is suppressed while the preview is visible.
 
 Use `ContentCtx::preview` to render cheaper / read-only content and to
@@ -294,7 +285,7 @@ after `show()`, `preview_layer_id()`, `invalidate_preview()`.
 | Field | Default | Meaning |
 |-------|---------|---------|
 | `style`                 | `Trapezoid` | `Trapezoid` / `Segmented` (see [Segmented style](#segmented-style-view-switcher)) |
-| `fill` / `accent_line`  | `Surface` / `Top` | see [style options](#visual-style-options-and-presets); `classic()` = `Colored` / `Underline` |
+| `fill` / `accent_line`  | `Surface` / `Top` | see [style options](#visual-style-options-and-presets); `compact()` = `Colored` / `None` |
 | `strip_padding_top`     | `2.0`       | gap above the tabs |
 | `edge_feather`          | `1.5`       | AA edge width, physical px (`1.0` = egui default) |
 | `tab_height`            | `22.0`      | trapezoid height (the strip adds the accent bar + 1 px separator) |
@@ -311,8 +302,7 @@ after `show()`, `preview_layer_id()`, `invalidate_preview()`.
 | `closable`              | `true`      | allow closing at all |
 | `show_add_button`       | `false`     | show `+` on the right |
 | `overflow_dropdown`     | `true`      | show `▾` when tabs don't fit |
-| `drag_reorder`          | `true`      | drag to reorder |
-| `confirm_close`         | `false`     | show `egui-modal` confirmation on close |
+| `drag_reorder`          | `false`     | drag to reorder (opt-in) |
 | `defer_close`           | `false`     | emit `CloseRequested` instead of closing; consumer confirms and calls `remove` |
 | `show_status_dot`       | `true`      | draw the per-tab status dot (when status ≠ `None`) |
 | `skew_px`               | `11.0`      | width of the left diagonal skew (px) |
@@ -321,7 +311,6 @@ after `show()`, `preview_layer_id()`, `invalidate_preview()`.
 | `bot_corner_radius`     | `0.0`       | radius of the right-bottom rounded corner |
 | `left_corner_radius`    | `2.0`       | bezier softening of both diagonal corners |
 | `gradient`              | `Flat`      | `Flat` / `Vertical` / `Diagonal` |
-| `show_active_underline` | `false`     | accent bar under the active tab |
 | `title_font`            | proportional 12.5 | title / icon font |
 | `badge_font`            | proportional 11 | badge font |
 | `keyboard_shortcuts`    | `false`     | handle Ctrl+Tab / Ctrl+PgUp/PgDn / Ctrl+W without strip focus |
@@ -329,9 +318,7 @@ after `show()`, `preview_layer_id()`, `invalidate_preview()`.
 | `middle_click_close`    | `true`      | middle click closes a tab |
 | `add_on_double_click`   | `false`     | double click on empty strip → `AddRequested` (always on with `show_add_button`) |
 | `close_activation`      | `Mru`       | successor of a closed active tab: `Mru` / `Neighbor` |
-| `confirm_title`, `confirm_text`, `confirm_ok`, `confirm_cancel` | Russian | built-in modal texts (`{title}` is substituted) |
 | `close_label`, `add_label`, `overflow_label` | Russian | AccessKit labels (and `+` / `▾` tooltips) |
-| `confirm_text_dirty`    | Russian     | modal text for a `Dirty` tab |
 | `preview`               | `None`      | hover preview (`PreviewConfig`: `delay_secs` 0.5, `max_size` 370×250, `max_scale` 0.5, `min_scale` 0.2, `mode` Throttled, `fps` 10, `fade_secs` 0.12, `gap` 6) |
 | `pulse_status`          | `true`      | pulse `Warning` / `Error` dots |
 | `close_on_hover_only`   | `true`      | cross only on active / hovered tabs |
@@ -343,12 +330,6 @@ after `show()`, `preview_layer_id()`, `invalidate_preview()`.
 | `close_anim_secs`       | `0.15`      | closing duration |
 | `hover_activate_secs`   | `None`      | activate a tab after hovering it that long |
 | `empty_text`            | «Нет вкладок» | body placeholder in `show_with_content` |
-
-## Interop with `egui-modal`
-
-`confirm_close = true` opens an `egui-modal::Modal` with a symmetric
-cancel / close footer (texts from the config). That is the only place
-this crate depends on `egui-modal`.
 
 ## Deferred close (external confirmation)
 
@@ -375,8 +356,7 @@ for &action in tabs.show(ui).actions() {
 // tabs.remove(confirmed_id);
 ```
 
-Priority: `defer_close` **overrides** `confirm_close`. `remove()` is a
-silent mutation — no `TabAction` is emitted for it, symmetric to
+`remove()` is a silent mutation — no `TabAction` is emitted for it, symmetric to
 `add()`; if the removed tab was active, the successor is chosen by
 `close_activation` — read `active()` afterwards. If the user clicks the
 cross while your modal is still open, you'll get another
@@ -393,7 +373,8 @@ cross while your modal is still open, you'll get another
 - **Per-tab hooks.** `TabItem` has one required method (`title`) and
   optional ones with defaults: `icon`, `badge`, `status`, `tooltip`,
   `tab_color` (fill of the whole tab), `dot_color` / `text_color`
-  (override the theme color of the status dot / title), `is_closable`,
+  (override the theme color of the status dot / title; all three are
+  `Option<egui::Color32>`), `is_closable`,
   `is_pinned`, `show_preview`.
 - **Mutate freely.** Changes made through `get_mut` / `iter_mut` (title,
   icon, badge, status, pinned, closable) are picked up on the next frame:
@@ -429,8 +410,8 @@ callbacks and preserves the monotonically increasing IDs and configuration.
 Font-family or immutable font-data replacement invalidates cached widths,
 including changes affecting only badge text.
 
-Geometry helpers are public: `point_in_trapezoid`, `trapezoid_perimeter`
-/ `trapezoid_perimeter_into`, and `PREVIEW_TAG` (the `UiStack` tag of the
+Geometry helpers are public: `point_in_trapezoid` and
+`trapezoid_perimeter_into` (into a reusable buffer), and `PREVIEW_TAG` (the `UiStack` tag of the
 preview layer, so nested widgets can detect it).
 
 ## Non-goals

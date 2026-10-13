@@ -137,13 +137,13 @@ Events `GraphEvents`: `clicked`, `double_clicked`, `activated`, `line_clicked`, 
 - `minimap: MinimapConfig` — `show` (on), `corner` (`BottomRight`), `size` (220×150), `margin` (8),
   `auto_hide_when_fits` (on), `edges` (on), `max_edges` (3000; more — edges are not drawn).
 
-`InputConfig` flags (all on in both presets): `node_drag`, `keyboard`, `context_menu`,
-`copy_to_clipboard`.
+`InputConfig` flags (on in both presets): `keyboard`, `context_menu`, `copy_to_clipboard`.
+`node_drag` is **opt-in** (off in both presets; per-node veto — `GraphView::can_move`): set
+`cfg.input.node_drag = true` to let nodes be dragged. The preset itself is not stored in
+`InputConfig` — it only seeds `pan_lmb` / `marquee_lmb` / `wheel_zooms`.
 
 Theme: `GraphTheme::dark()` / `light()`; from a workspace palette —
-`egui_theme_kit::widgets::graph_theme(&palette)` (theme-kit feature `graph`); from a listing palette —
-`GraphTheme::from_listing` (feature `listing`, see below). `ACCENT` is the default accent color;
-`round_corners(points, radius, &mut out)` is the public polyline-rounding helper used by edge routing.
+`egui_theme_kit::widgets::graph_theme(&palette)` (theme-kit feature `graph`); `round_corners(points, radius, &mut out)` is the public polyline-rounding helper used by edge routing.
 
 ## Painting, LOD, cache
 
@@ -271,11 +271,8 @@ egui-graph = { path = "../egui-custom-mods/egui-graph", features = ["listing"] }
 `Body::push_listing_line(&line, &listing_theme, &listing_cfg, &mut scratch)` — a listing line with the
 mnemonic/comment padding from `compose_code`, colors exactly as the listing paints them
 (`egui_listing::token_color` / `gap_color`; a token the listing underlines is bold in the node), token
-highlight keys, and `NO_DATA` as `data` for lines without an address; `From<&egui_listing::Hint> for Hint`; `GraphTheme::from_listing(&ListingTheme)` — a
-theme built entirely from the listing palette: node surfaces from `bg`/`fg`/`sticky_bg` (a light
-theme gives light nodes), the accent in every "selected" state, the "false" branch gets a palette
-color distinct from "true" and back edges, `tag_warning` in tooltips; the dark/light base is chosen
-by the relative luminance of the background (WCAG).
+highlight keys, and `NO_DATA` as `data` for lines without an address; `From<&egui_listing::Hint> for Hint`. Theming from a palette goes through
+`egui_theme_kit::widgets::graph_theme`.
 
 ## Demo
 

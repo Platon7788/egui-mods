@@ -17,7 +17,7 @@ use crate::types::{EditableRole, Hint, JumpArrow, Line, LineTag, SymbolId, Xref}
 use egui::epaint::Galley;
 use egui_mods_core::MultiSelection;
 use egui_mods_core::bookmarks::Bookmarks;
-use egui_mods_core::history::NavigationHistory;
+use egui_mods_core::history::{Anchor, NavigationHistory};
 use smol_str::SmolStr;
 use std::ops::Range;
 use std::sync::Arc;
@@ -88,11 +88,6 @@ pub struct EditContext {
 #[derive(Clone, Debug)]
 pub(crate) struct EditOrigin {
     pub session: u64,
-    pub tracked_line: usize,
-    pub role: EditableRole,
-    pub address: Option<u64>,
-    pub symbol: Option<SymbolId>,
-    pub old: SmolStr,
     pub kind: crate::types::LineKind,
     pub line_id: Option<crate::types::LineId>,
     pub had_comment: bool,
@@ -763,7 +758,6 @@ impl std::fmt::Debug for StickyScratch {
 #[derive(Debug)]
 pub(crate) struct CharSelectionOrigin {
     pub presentation: Option<(usize, u64)>,
-    pub public: (usize, usize, usize),
     pub range: Range<usize>,
     pub backward: bool,
     pub version: u64,
@@ -786,16 +780,16 @@ pub struct ListingState {
     pub(crate) mark_popup_source: Option<(u64, usize, u64)>,
     pub cursor: Option<Cursor>,
     pub selection: MultiSelection,
-    pub char_sel: Option<CharSelection>,
+    pub(crate) char_sel: Option<CharSelection>,
     pub(crate) char_selection_origin: Option<CharSelectionOrigin>,
     pub highlight: SymbolHighlight,
-    pub history: NavigationHistory,
+    pub history: NavigationHistory<Anchor>,
     pub bookmarks: Bookmarks,
     pub marks: Marks,
-    /// Активный черновик: приложение может менять `buffer`. Для открытия сессии
-    /// используйте [`Self::begin_edit`]; ручное назначение контекста без исходной
-    /// идентичности завершается событием `MissingOrigin`.
-    pub editing: Option<EditContext>,
+    /// Активный черновик. Хост читает его через [`Self::edit_context`],
+    /// меняет только текст ([`Self::edit_buffer_mut`]), закрывает через
+    /// [`Self::cancel_edit`] / [`Self::take_edit`]; открывает — [`Self::begin_edit`].
+    pub(crate) editing: Option<EditContext>,
     pub(crate) edit_origin: Option<EditOrigin>,
     /// Прокрутка: целая часть — логическая строка; при wrap дробь — доля
     /// её visual-высоты, без wrap — доля одной строки. `f64`: у `f32` на
@@ -815,23 +809,19 @@ pub struct ListingState {
     pub hide_addr: bool,
     pub hide_bytes: bool,
     pub goto: Option<GotoPopup>,
-    /// Прямое присваивание — совместимый legacy-путь без managed-гарантий.
-    /// Перед ним вызовите close_xrefs; замену тем же адресом нельзя распознать.
-    pub xref_popup: Option<XrefPopup>,
+    /// Панель xref-ов с её состоянием и токеном запроса; хост читает через
+    /// [`ListingState::xrefs_popup`] / [`ListingState::xrefs_status`].
+    xref_panel: Option<crate::xref_status::XrefPanel>,
     xref_scope: Arc<()>,
     xref_generation: u64,
-    xref_managed: Option<crate::xref_status::ManagedXrefs>,
     pub bookmark_popup: bool,
-    pub mark_popup: Option<MarkPopup>,
+    pub(crate) mark_popup: Option<MarkPopup>,
     /// Палитра текущего кадра: picker и массовое применение используют
     /// одинаковые цвета. Уже сохраненные Mark не перекрашиваются.
     pub(crate) mark_palette: [egui::Color32; 6],
     /// Исходный цвет штатно открытого маркера. Выбор swatch
     /// снимает его; label-only edit сохраняет пользовательский цвет.
     pub(crate) mark_popup_original_color: Option<egui::Color32>,
-    /// Индекс при штатном открытии: публичная смена color_idx также
-    /// считается явным выбором нового цвета.
-    pub(crate) mark_popup_original_index: Option<usize>,
     pub mark_list_popup: bool,
     pub copy_as_menu: bool,
 
@@ -960,15 +950,13 @@ impl ListingState {
             hide_addr: false,
             hide_bytes: false,
             goto: None,
-            xref_popup: None,
+            xref_panel: None,
             xref_scope: Arc::new(()),
             xref_generation: 0,
-            xref_managed: None,
             bookmark_popup: false,
             mark_popup: None,
             mark_palette: crate::types::MARK_PALETTE.map(|(_, color)| color),
             mark_popup_original_color: None,
-            mark_popup_original_index: None,
             mark_list_popup: false,
             copy_as_menu: false,
             pending: None,
@@ -1062,14 +1050,60 @@ impl ListingState {
 
     /// Задать новое символьное выделение в свежей видимой строке. Следующий
     /// кадр связывает отображаемые индексы с логическим текстом без его копии.
-    /// Неизвестное выделение вне кэша при Copy явно отказывает.
-    ///
-    /// В отличие от прямой записи char_sel, этот метод сообщает новое
-    /// намерение даже при тех же значениях после изменения источника.
-    /// Прямая запись идентичного значения неотличима от прежнего выделения.
+    /// Неизвестное выделение вне кэша при Copy явно отказывает. Метод всегда
+    /// сообщает новое намерение, даже при тех же значениях после изменения
+    /// источника.
     pub fn set_char_selection(&mut self, selection: Option<CharSelection>) {
         self.char_selection_origin = None;
         self.char_sel = selection;
+    }
+
+    /// Открытый popup маркера (`M`): адреса, цвет, подпись (только чтение).
+    #[must_use]
+    pub fn mark_popup(&self) -> Option<&MarkPopup> {
+        self.mark_popup.as_ref()
+    }
+
+    /// Открыть popup маркера для собранного хостом набора адресов. Цвет
+    /// `color_idx` зажимается по палитре при отрисовке; сохранённый цвет
+    /// существующего маркера не подставляется (палитра текущей темы).
+    pub fn open_mark_popup_for(
+        &mut self,
+        addresses: Vec<u64>,
+        label: impl Into<String>,
+        color_idx: usize,
+    ) {
+        self.mark_popup = Some(MarkPopup {
+            addresses,
+            color_idx,
+            label: label.into(),
+            focus_pending: true,
+        });
+        self.mark_popup_source = None;
+        self.mark_popup_original_color = None;
+    }
+
+    /// Заменить подпись в открытом popup маркера (нет popup — ничего).
+    pub fn set_mark_popup_label(&mut self, label: impl Into<String>) {
+        if let Some(popup) = self.mark_popup.as_mut() {
+            popup.label = label.into();
+        }
+    }
+
+    /// Явный выбор цвета палитры в открытом popup, как клик по swatch:
+    /// индекс зажимается по палитре при отрисовке, сохранённый цвет
+    /// существующего маркера больше не удерживается.
+    pub fn select_mark_popup_color(&mut self, idx: usize) {
+        if let Some(popup) = self.mark_popup.as_mut() {
+            popup.color_idx = idx;
+            self.mark_popup_original_color = None;
+        }
+    }
+
+    /// Текущее символьное выделение (внутри одной строки).
+    #[must_use]
+    pub fn char_selection(&self) -> Option<CharSelection> {
+        self.char_sel
     }
 
     /// Индекс строки курсора.
@@ -1127,9 +1161,9 @@ impl ListingState {
 
     /// Открыть панель xref-ов для `addr` на следующем кадре — как клавиша `X`
     /// на этой строке, но без переключения: уже открытая панель пересоздаётся.
-    /// Заголовок и секция «из строки» берутся по токенам строки адреса (даже
-    /// если строки нет в окне кэша), события — `xrefs_shown` и, для
-    /// управляемого источника, `xrefs_requested`. Для своего заголовка и
+    /// Заголовок берётся по строке адреса (даже если её нет в окне кэша),
+    /// секции — из `xrefs_to`/`xrefs_from` (`Ready`) либо управляемым
+    /// запросом (`Pending`, событие `xrefs_requested`); открытие — `xrefs_shown`. Для своего заголовка и
     /// собственной сборки панели есть [`Self::begin_xrefs_request`].
     pub fn open_xrefs(&mut self, addr: u64) {
         self.pending_open_xrefs = Some(addr);
@@ -1152,7 +1186,6 @@ impl ListingState {
         self.mark_popup = None;
         self.mark_popup_source = None;
         self.mark_popup_original_color = None;
-        self.mark_popup_original_index = None;
         self.mark_list_popup = false;
         self.copy_as_menu = false;
         self.editing = None;
@@ -1182,14 +1215,13 @@ impl ListingState {
         );
         let mut to = std::mem::take(&mut self.xref_scratch);
         to.clear();
-        self.xref_popup = Some(XrefPopup {
-            addr: address,
-            title,
-            to,
-            from: Vec::new(),
-        });
-        self.xref_managed = Some(crate::xref_status::ManagedXrefs {
-            address,
+        self.xref_panel = Some(crate::xref_status::XrefPanel {
+            popup: XrefPopup {
+                addr: address,
+                title,
+                to,
+                from: Vec::new(),
+            },
             source_version,
             status: crate::XrefStatus::Loading,
             request: Some(token.clone()),
@@ -1205,9 +1237,10 @@ impl ListingState {
         source_version: u64,
     ) -> Result<crate::XrefRequestToken, crate::XrefRequestError> {
         let address = self
-            .xref_popup
+            .xref_panel
             .as_ref()
             .ok_or(crate::XrefRequestError::NoPopup)?
+            .popup
             .addr;
         let generation = self
             .xref_generation
@@ -1220,30 +1253,34 @@ impl ListingState {
             source_version,
             generation,
         );
-        self.xref_managed = Some(crate::xref_status::ManagedXrefs {
-            address,
-            source_version,
-            status: crate::XrefStatus::Loading,
-            request: Some(token.clone()),
-        });
+        let panel = self.xref_panel.as_mut().expect("проверено выше");
+        panel.source_version = source_version;
+        panel.status = crate::XrefStatus::Loading;
+        panel.request = Some(token.clone());
         Ok(token)
     }
 
-    /// Текущий токен активного Loading-запроса. Legacy-панель дает None.
+    /// Открытая панель xref-ов (только чтение): адрес, заголовок, секции.
+    /// Открывается клавишей `X`, [`Self::open_xrefs`],
+    /// [`Self::begin_xrefs_request`] или [`Self::set_xrefs_ready`].
+    #[must_use]
+    pub fn xrefs_popup(&self) -> Option<&XrefPopup> {
+        self.xref_panel.as_ref().map(|p| &p.popup)
+    }
+
+    /// Текущий токен активного Loading-запроса.
     #[must_use]
     pub fn xrefs_request(&self) -> Option<&crate::XrefRequestToken> {
-        let managed = self.xref_managed.as_ref()?;
-        let popup = self.xref_popup.as_ref()?;
-        (popup.addr == managed.address && managed.status == crate::XrefStatus::Loading)
-            .then_some(managed.request.as_ref())
+        let panel = self.xref_panel.as_ref()?;
+        (panel.status == crate::XrefStatus::Loading)
+            .then_some(panel.request.as_ref())
             .flatten()
     }
 
-    /// Состояние управляемой панели. Прямой legacy-popup дает None.
+    /// Состояние панели xref-ов: `None`, пока она закрыта.
     #[must_use]
     pub fn xrefs_status(&self) -> Option<&crate::XrefStatus> {
-        let managed = self.xref_managed.as_ref()?;
-        (self.xref_popup.as_ref()?.addr == managed.address).then_some(&managed.status)
+        self.xref_panel.as_ref().map(|p| &p.status)
     }
 
     /// Применить обе секции либо ошибку только к текущему запросу. Версия
@@ -1260,28 +1297,24 @@ impl ListingState {
         if !token.belongs_to(&self.xref_scope) {
             return Err(XrefReplyError::ScopeMismatch);
         }
-        let managed = self
-            .xref_managed
+        let panel = self
+            .xref_panel
             .as_ref()
             .ok_or(XrefReplyError::NoActiveRequest)?;
-        let popup = self
-            .xref_popup
-            .as_ref()
-            .ok_or(XrefReplyError::NoActiveRequest)?;
-        if popup.addr != managed.address || token.address() != managed.address {
+        if token.address() != panel.popup.addr {
             return Err(XrefReplyError::AddressMismatch);
         }
-        let active = managed
+        let active = panel
             .request
             .as_ref()
             .ok_or(XrefReplyError::NoActiveRequest)?;
-        if managed.status != crate::XrefStatus::Loading {
+        if panel.status != crate::XrefStatus::Loading {
             return Err(XrefReplyError::NoActiveRequest);
         }
         if token.generation() != active.generation() {
             return Err(XrefReplyError::GenerationMismatch);
         }
-        if token.source_version() != managed.source_version
+        if token.source_version() != panel.source_version
             || token.source_version() != active.source_version()
         {
             return Err(XrefReplyError::SourceChanged);
@@ -1291,13 +1324,12 @@ impl ListingState {
             return Err(XrefReplyError::SourceChanged);
         }
         // Все проверки завершены: движем готовые векторы без промежуточных копий.
-        let managed = self.xref_managed.as_mut().expect("проверено выше");
-        managed.request = None;
-        managed.status = match reply {
+        let panel = self.xref_panel.as_mut().expect("проверено выше");
+        panel.request = None;
+        panel.status = match reply {
             Ok(reply) => {
-                let popup = self.xref_popup.as_mut().expect("проверено выше");
-                popup.to = reply.to;
-                popup.from = reply.from;
+                panel.popup.to = reply.to;
+                panel.popup.from = reply.from;
                 crate::XrefStatus::Ready
             }
             Err(error) => crate::XrefStatus::Error(error),
@@ -1309,47 +1341,35 @@ impl ListingState {
     /// Прежний асинхронный токен немедленно перестает быть активным.
     pub fn set_xrefs_ready(&mut self, popup: XrefPopup, source_version: u64) {
         self.close_xrefs();
-        self.xref_managed = Some(crate::xref_status::ManagedXrefs {
-            address: popup.addr,
+        self.xref_panel = Some(crate::xref_status::XrefPanel {
+            popup,
             source_version,
             status: crate::XrefStatus::Ready,
             request: None,
         });
-        self.xref_popup = Some(popup);
     }
 
     /// Смена версии сохраняет видимые результаты как Stale и снимает токен.
-    /// Прямая замена popup другим адресом возвращает его в legacy-режим.
     pub fn invalidate_xrefs(&mut self, current_source_version: u64) {
-        let Some(managed) = self.xref_managed.as_mut() else {
-            return;
-        };
-        if self
-            .xref_popup
-            .as_ref()
-            .is_none_or(|popup| popup.addr != managed.address)
+        if let Some(panel) = self.xref_panel.as_mut()
+            && panel.source_version != current_source_version
         {
-            self.xref_managed = None;
-            return;
-        }
-        if managed.source_version != current_source_version {
-            managed.status = crate::XrefStatus::Stale;
-            managed.request = None;
+            panel.status = crate::XrefStatus::Stale;
+            panel.request = None;
         }
     }
 
-    /// Без managed-панели дополнительный version hook не требуется.
+    /// Версия источника изменилась — открытая панель становится Stale.
     pub(crate) fn validate_xrefs_source(&mut self, source: &dyn ListingSource) {
-        if self.xref_managed.is_some() {
+        if self.xref_panel.is_some() {
             self.invalidate_xrefs(source.version());
         }
     }
 
-    /// Закрыть управляемую или legacy-панель, снять токен, сохранить scratch.
+    /// Закрыть панель xref-ов, снять токен, сохранить scratch.
     pub fn close_xrefs(&mut self) {
-        self.xref_managed = None;
-        if let Some(popup) = self.xref_popup.take() {
-            self.xref_scratch = popup.to;
+        if let Some(panel) = self.xref_panel.take() {
+            self.xref_scratch = panel.popup.to;
         }
     }
 
@@ -1373,6 +1393,34 @@ impl ListingState {
         self.edit_session != session
     }
 
+    /// Открытая сессия редактирования (только чтение): цель, исходный текст
+    /// и текущий черновик. Открывается через [`ListingState::begin_edit`]
+    /// или хоткей при `ListingConfig::editable`.
+    #[must_use]
+    pub fn edit_context(&self) -> Option<&EditContext> {
+        self.editing.as_ref()
+    }
+
+    /// Текст черновика открытой сессии — единственное, что хост может
+    /// менять в редакторе (например, подставить восстановленный черновик).
+    /// Цель и исходный текст сессии недоступны для записи.
+    pub fn edit_buffer_mut(&mut self) -> Option<&mut String> {
+        self.editing.as_mut().map(|e| &mut e.buffer)
+    }
+
+    /// Закрыть сессию без применения и забыть её исходную идентичность.
+    /// Возвращает закрытый контекст (черновик) или `None`, если редактор
+    /// не был открыт. События `comment_edited`/`symbol_renamed` не генерируются.
+    pub fn take_edit(&mut self) -> Option<EditContext> {
+        self.edit_origin = None;
+        self.editing.take()
+    }
+
+    /// Отменить открытую сессию без события (как `Esc`).
+    pub fn cancel_edit(&mut self) {
+        crate::edit::cancel_edit(self);
+    }
+
     /// Есть ли overlay, который **перехватывает клавиатуру** (текстовое
     /// поле или меню). Списки xref-ов/закладок/маркеров — панели: они
     /// открыты рядом, листинг под ними живёт обычной жизнью.
@@ -1387,7 +1435,7 @@ impl ListingState {
     /// Открыта ли хоть одна панель-список.
     #[must_use]
     pub fn panel_open(&self) -> bool {
-        self.xref_popup.is_some() || self.bookmark_popup || self.mark_list_popup
+        self.xref_panel.is_some() || self.bookmark_popup || self.mark_list_popup
     }
 
     /// Overlay, который должен блокировать прокрутку колесом под собой
@@ -1625,7 +1673,7 @@ mod tests {
             Err(crate::XrefRequestError::GenerationExhausted)
         );
         assert_eq!(state.xrefs_request(), Some(&token));
-        assert_eq!(state.xref_popup.as_ref().unwrap().title, "last");
+        assert_eq!(state.xrefs_popup().unwrap().title, "last");
         state
             .apply_xrefs_reply(&token, 0, Ok(crate::XrefReply::default()))
             .unwrap();

@@ -2,9 +2,9 @@
 //! подложки уровней журнала.
 //!
 //! Пак публикует [`SemanticTokens`] (`categorical`, `special`) константой
-//! `SEMANTIC` — это **кэш** результата [`ThemePalette::derived_semantic`]:
+//! `SEMANTIC` — это **кэш** результата [`SemanticTokens::derive`]:
 //! тест каждого пака сверяет константу с выводом (`PACK::SEMANTIC ==
-//! palette.derived_semantic()`), поэтому значения не расходятся. Для
+//! SemanticTokens::derive(&palette)`), поэтому значения не расходятся. Для
 //! собственных палитр — [`derive_categorical`] / [`derive_special`]:
 //! детерминированный вывод из фонов палитры.
 
@@ -165,10 +165,9 @@ impl ThemePalette {
 ///
 /// Каждый цвет держит >= 3:1 ([`CATEGORICAL_MIN_CONTRAST`]) на
 /// `ground`/`surface`/`well` своего пака, все девять попарно различимы
-/// (ΔE >= [`CATEGORICAL_MIN_DELTA_E`]). Поля палитры не менялись — литералы
-/// `ThemePalette` потребителей остаются рабочими. Паки публикуют явные
-/// константы (`PACK_CRATE::SEMANTIC`, в kit — `egui_theme_kit::semantic_of`
-/// как канонический источник); они сверены с [`Self::derive`] тестами, для
+/// (ΔE >= [`CATEGORICAL_MIN_DELTA_E`]). Паки публикуют явные константы
+/// (`PACK_CRATE::SEMANTIC`, в kit — `egui_theme_kit::semantic_of` как
+/// канонический источник); они сверены с [`Self::derive`] тестами, для
 /// остальных палитр используйте [`Self::derive`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SemanticTokens {
@@ -193,28 +192,5 @@ impl SemanticTokens {
     pub fn all(&self) -> [Rgba8; 9] {
         let c = self.categorical;
         [c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7], self.special]
-    }
-}
-
-impl ThemePalette {
-    /// Токены потребителя, **выведенные** из этой палитры
-    /// ([`SemanticTokens::derive`]). Для поставляемого пака каноническое
-    /// значение — `egui_theme_kit::semantic_of` / `PACK::SEMANTIC`.
-    #[must_use]
-    pub fn derived_semantic(&self) -> SemanticTokens {
-        SemanticTokens::derive(self)
-    }
-
-    /// 8 категориальных цветов, **выведенных** из палитры (не обязательно
-    /// равны явным цветам пака — см. `semantic_of`).
-    #[must_use]
-    pub fn categorical(&self) -> [Rgba8; 8] {
-        self.derived_semantic().categorical
-    }
-
-    /// Цвет «особой» роли, **выведенный** из палитры (см. `semantic_of`).
-    #[must_use]
-    pub fn special(&self) -> Rgba8 {
-        self.derived_semantic().special
     }
 }

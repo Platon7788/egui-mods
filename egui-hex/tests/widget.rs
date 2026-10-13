@@ -7,8 +7,8 @@ use common::*;
 use egui::{Color32, Event, Key, Modifiers, Pos2, Shape, Vec2};
 use egui_hex::layout::Hit;
 use egui_hex::{
-    BytesPerRow, Column, CopyFormat, EditMode, HexState, HexTarget, HexView, Hint, OverviewMode,
-    Radix, Region, RegionKind, ScrollAlign, SearchQuery, TextEncoding, Unit,
+    BytesPerRow, Column, CopyFormat, EditMode, HexConfig, HexState, HexTarget, HexView, Hint,
+    OverviewMode, Radix, Region, RegionKind, ScrollAlign, SearchQuery, TextEncoding, Unit,
 };
 use egui_test_rig::run_frame;
 
@@ -30,7 +30,7 @@ fn draws_only_visible_rows_inside_rect() {
     let g = st.geometry().unwrap().clone();
     // Ячеек hex-текста ≈ видимые строки × 16, не миллион.
     let hex_cells = f
-        .texts()
+        .text_positions()
         .iter()
         .filter(|(t, _)| t.len() == 2 && t.chars().all(|c| c.is_ascii_hexdigit()))
         .count();
@@ -66,7 +66,7 @@ fn draws_only_visible_rows_inside_rect() {
     }
     // Текст не заезжает под скроллбар и overview.
     let sb = g.scroll.unwrap();
-    for (_, p) in f.texts() {
+    for (_, p) in f.text_positions() {
         assert!(p.x < sb.left(), "текст под скроллбаром: {p:?}");
         assert!(
             p.x < g.overview.unwrap().left(),
@@ -77,7 +77,7 @@ fn draws_only_visible_rows_inside_rect() {
     // положение) и смещения 00..0F над ячейками данных.
     let hdr = g.header.unwrap();
     let header_texts: Vec<(String, Pos2)> = f
-        .texts()
+        .text_positions()
         .into_iter()
         .filter(|(_, p)| hdr.y_range().contains(p.y + g.row_h * 0.5))
         .collect();
@@ -93,7 +93,7 @@ fn draws_only_visible_rows_inside_rect() {
             .any(|(t, p)| p.x >= g.text_x.unwrap() - 1.0 && !t.is_empty()),
         "нет подписи над текстовой колонкой: {header_texts:?}"
     );
-    let strs = f.text_strings();
+    let strs = f.texts();
     assert!(strs.iter().filter(|s| *s == "0F").count() >= 1);
 }
 
@@ -131,7 +131,7 @@ fn huge_source_precise_scroll_and_goto_end() {
     // Последняя строка видна; ширина адреса — по максимальному адресу (12 цифр).
     let d = st.geometry().unwrap().addr_digits;
     assert_eq!(d, 12);
-    let strs = f.text_strings();
+    let strs = f.texts();
     let last_addr = format!("{:0d$X}", 0x7FF6_0000_0000u64 + (1u64 << 40) - 16);
     assert!(strs.contains(&last_addr), "{strs:?}");
     // Колесо вверх на 3 строки — точно на 3.
@@ -141,7 +141,7 @@ fn huge_source_precise_scroll_and_goto_end() {
         &mut st,
         vec![
             Event::PointerMoved(Pos2::new(300.0, 200.0)),
-            wheel(Vec2::new(0.0, 54.0)),
+            ev::wheel(Vec2::new(0.0, 54.0), Modifiers::NONE),
         ],
     );
     rig.idle(&src, &mut st, 30);
@@ -167,13 +167,13 @@ fn holes_render_as_question_marks() {
     rig.frame(&src, &mut st, vec![]);
     st.goto_offset(0x1000);
     let f = rig.frame(&src, &mut st, vec![]);
-    let strs = f.text_strings();
+    let strs = f.texts();
     assert!(strs.iter().filter(|s| *s == "??").count() >= 16, "{strs:?}");
     // Копирование через дырку не паникует.
     rig.focus(&src, &mut st);
     st.select_offsets(0xFF0..0x1010);
     let f = rig.frame(&src, &mut st, key(Key::C, Modifiers::COMMAND));
-    assert!(f.copied().is_some());
+    assert!(f.copied_text().is_some());
 }
 
 #[test]
@@ -189,7 +189,7 @@ fn empty_single_byte_and_tiny_rect_do_not_panic() {
     let one = vec![0x41u8];
     let f = rig.frame(&one, &mut st, vec![]);
     assert_eq!(f.ev.shown_rows, 1);
-    assert!(f.text_strings().iter().any(|s| s == "41"));
+    assert!(f.texts().iter().any(|s| s == "41"));
     let tiny = Rig::new(Vec2::new(30.0, 10.0));
     tiny.frame(&one, &mut st, vec![]);
     let small = Rig::new(Vec2::new(120.0, 60.0));
@@ -212,7 +212,7 @@ fn radix_unit_widths_and_readonly() {
     // Значения десятичные, 10 знаков.
     let v = u32::from_le_bytes([src[0], src[1], src[2], src[3]]);
     let want = format!("{v:010}");
-    assert!(f.text_strings().contains(&want), "{want}");
+    assert!(f.texts().contains(&want), "{want}");
     // Курсор по юниту; правка запрещена.
     rig.focus(&src, &mut st);
     st.set_cursor_offset(0);
@@ -234,18 +234,18 @@ fn click_shift_click_drag_and_select_all() {
     let mut st = HexState::new();
     rig.frame(&src, &mut st, vec![]);
     let p = data_cell_center(&st, 0x23);
-    let f = rig.frame(&src, &mut st, click_at(p, Modifiers::NONE));
+    let f = rig.frame(&src, &mut st, ev::click(p, Modifiers::NONE));
     assert_eq!(f.ev.cursor_moved, Some(0x23));
     assert_eq!(st.cursor_offset(), 0x23);
     assert_eq!(st.column(), Column::Data);
     // Shift+клик — диапазон от якоря.
     let p2 = data_cell_center(&st, 0x31);
-    let f = rig.frame(&src, &mut st, click_at(p2, Modifiers::SHIFT));
+    let f = rig.frame(&src, &mut st, ev::click(p2, Modifiers::SHIFT));
     assert!(f.ev.selection_changed);
     assert_eq!(st.selection_offsets(), Some(0x23..0x32));
     // Клик по тексту — колонка Text, выделение снято.
     let t = text_cell_center(&st, 0x05);
-    rig.frame(&src, &mut st, click_at(t, Modifiers::NONE));
+    rig.frame(&src, &mut st, ev::click(t, Modifiers::NONE));
     assert_eq!(st.column(), Column::Text);
     assert_eq!(st.cursor_offset(), 5);
     assert_eq!(st.selection_offsets(), None);
@@ -337,9 +337,9 @@ fn double_click_selects_group_region_or_row() {
     // Тройной клик — строка.
     rig.idle(&src, &mut st, 60);
     let p = data_cell_center(&st, 0x35);
-    rig.frame(&src, &mut st, click_at(p, Modifiers::NONE));
-    rig.frame(&src, &mut st, click_at(p, Modifiers::NONE));
-    rig.frame(&src, &mut st, click_at(p, Modifiers::NONE));
+    rig.frame(&src, &mut st, ev::click(p, Modifiers::NONE));
+    rig.frame(&src, &mut st, ev::click(p, Modifiers::NONE));
+    rig.frame(&src, &mut st, ev::click(p, Modifiers::NONE));
     assert_eq!(st.selection_offsets(), Some(0x30..0x40));
 }
 
@@ -353,7 +353,7 @@ fn context_menu_targets() {
     let mut st = HexState::new();
     rig.frame(&src, &mut st, vec![]);
     let p = data_cell_center(&st, 0x12);
-    let f = rig.frame(&src, &mut st, right_click_at(p));
+    let f = rig.frame(&src, &mut st, ev::right_click(p, Modifiers::NONE));
     match f.ev.context {
         Some((HexTarget::Byte { addr, region }, _)) => {
             assert_eq!(addr, 0x12);
@@ -366,14 +366,45 @@ fn context_menu_targets() {
     let f = rig.frame(
         &src,
         &mut st,
-        right_click_at(Pos2::new(g.addr_x + 3.0, g.body.top() + 5.0)),
+        ev::right_click(
+            Pos2::new(g.addr_x + 3.0, g.body.top() + 5.0),
+            Modifiers::NONE,
+        ),
     );
     assert!(matches!(f.ev.context, Some((HexTarget::Address(0), _))));
-    let f = rig.frame(&src, &mut st, right_click_at(g.header.unwrap().center()));
+    let f = rig.frame(
+        &src,
+        &mut st,
+        ev::right_click(g.header.unwrap().center(), Modifiers::NONE),
+    );
     assert!(matches!(f.ev.context, Some((HexTarget::Header, _))));
 }
 
 // ─── Правка ────────────────────────────────────────────────────────────
+
+/// Правка — opt-in: при `HexConfig::default()` виджет read-only.
+#[test]
+fn editing_is_opt_in_by_default() {
+    assert_eq!(HexConfig::default().edit, EditMode::ReadOnly);
+    let src = gen_bytes(4096, 9);
+    let mut rig = rig();
+    rig.cfg.edit = HexConfig::default().edit;
+    let mut st = HexState::new();
+    rig.frame(&src, &mut st, vec![]);
+    rig.focus(&src, &mut st);
+    st.set_cursor_offset(0x10);
+    rig.frame(&src, &mut st, key(Key::F2, Modifiers::NONE));
+    rig.frame(&src, &mut st, text("A"));
+    rig.frame(&src, &mut st, text("B"));
+    let p = data_cell_center(&st, 0x20);
+    double_click(&rig, &src, &mut st, p, Modifiers::NONE);
+    let f = rig.frame(&src, &mut st, vec![Event::Paste("4142".into())]);
+    assert!(!f.ev.paste_rejected, "вставка молча игнорируется");
+    let f = rig.frame(&src, &mut st, key(Key::Z, Modifiers::COMMAND));
+    assert!(st.patches().is_empty());
+    assert!(!st.is_editing());
+    assert!(!f.ev.patches_changed);
+}
 
 #[test]
 fn explicit_edit_nibbles_commit_and_undo() {
@@ -500,12 +531,12 @@ fn copy_formats_and_copy_as() {
     rig.focus(&src, &mut st);
     st.select_offsets(1..4);
     let f = rig.frame(&src, &mut st, key(Key::C, Modifiers::COMMAND));
-    assert_eq!(f.copied().as_deref(), Some("01 02 03"));
+    assert_eq!(f.copied_text().as_deref(), Some("01 02 03"));
     assert!(f.ev.copied);
     // Без выделения — байт под курсором.
     st.set_cursor_offset(5);
     let f = rig.frame(&src, &mut st, key(Key::C, Modifiers::COMMAND));
-    assert_eq!(f.copied().as_deref(), Some("05"));
+    assert_eq!(f.copied_text().as_deref(), Some("05"));
     // Ctrl+Shift+C открывает меню.
     rig.frame(
         &src,
@@ -598,7 +629,7 @@ fn detect_strings_pointers_and_hint() {
     let p = data_cell_center(&st, 0x22);
     rig.frame_with(&src, &V, &mut st, vec![Event::PointerMoved(p)]);
     let f = rig.frame_with(&src, &V, &mut st, vec![Event::PointerMoved(p)]);
-    let strs = f.text_strings().join("\n");
+    let strs = f.texts().join("\n");
     assert!(strs.contains("custom-hint"), "{strs}");
     assert!(strs.contains("greeting"), "{strs}");
     assert!(strs.contains("строка ASCII"), "{strs}");
@@ -709,7 +740,7 @@ fn overview_colors_click_and_viewport() {
     assert!(has_mesh);
     // Клик в середину полосы — прокрутка примерно к 50%.
     let p = Pos2::new(ov.center().x, ov.top() + ov.height() * 0.5);
-    rig.frame(&src, &mut st, click_at(p, Modifiers::NONE));
+    rig.frame(&src, &mut st, ev::click(p, Modifiers::NONE));
     rig.frame(&src, &mut st, vec![]);
     let vp = st.viewport_offsets().unwrap();
     assert!(vp.start > 0x6000 && vp.start < 0xA000, "{vp:?}");
@@ -741,13 +772,13 @@ fn bookmarks_and_history() {
     st.set_cursor_offset(0x123);
     let f = rig.frame(&src, &mut st, key(Key::B, Modifiers::COMMAND));
     assert!(f.ev.bookmarks_changed);
-    assert!(st.bookmarks_ref().contains(0x123));
+    assert!(st.bookmarks().contains(0x123));
     rig.frame(
         &src,
         &mut st,
         key(Key::Num1, Modifiers::COMMAND | Modifiers::ALT),
     );
-    assert_eq!(st.bookmarks_ref().slot(1), Some(0x123));
+    assert_eq!(st.bookmarks().slot(1), Some(0x123));
     // Переход и возврат по истории.
     st.goto_offset(0x8000);
     rig.frame(&src, &mut st, vec![]);
@@ -770,7 +801,7 @@ fn bookmarks_and_history() {
     // Список закладок.
     rig.frame(&src, &mut st, key(Key::K, Modifiers::COMMAND));
     let f = rig.frame(&src, &mut st, vec![]);
-    assert!(f.text_strings().iter().any(|s| s.contains("0x123")));
+    assert!(f.texts().iter().any(|s| s.contains("0x123")));
 }
 
 #[test]
@@ -848,7 +879,7 @@ fn scrollbar_drag_and_track_click() {
     rig.frame(
         &src,
         &mut st,
-        click_at(Pos2::new(sb.center().x, sb.bottom() - 5.0), Modifiers::NONE),
+        ev::click(Pos2::new(sb.center().x, sb.bottom() - 5.0), Modifiers::NONE),
     );
     rig.frame(&src, &mut st, vec![]);
     assert!(st.scroll_row() > 5.0);
@@ -898,7 +929,7 @@ fn no_text_column_and_overview_off() {
     assert!(g.text_x.is_none());
     assert!(g.overview.is_none());
     assert!(g.header.is_none());
-    assert!(!f.text_strings().iter().any(|s| s == "Текст"));
+    assert!(!f.texts().iter().any(|s| s == "Текст"));
     rig.focus(&src, &mut st);
     rig.frame(&src, &mut st, key(Key::Tab, Modifiers::NONE));
     assert_eq!(
@@ -948,7 +979,7 @@ fn glyph_cache_survives_font_atlas_recreation() {
             ui.label(egui::RichText::new(&text).size(size));
         });
         // Виджет всё ещё рисует пары hex.
-        assert!(f.text_strings().iter().any(|s| s.len() == 2));
+        assert!(f.texts().iter().any(|s| s.len() == 2));
         if st.glyph_layouts() > l0 {
             probe_changed = true;
             break;
@@ -1081,7 +1112,7 @@ fn utf8_text_column_and_ink_regions_and_entropy_gutter() {
     rig.regions.add(Region::new(0x40..0x48, ink, "ink"));
     let mut st = HexState::new();
     let f = rig.frame(&src, &mut st, vec![]);
-    let strs = f.text_strings();
+    let strs = f.texts();
     assert!(strs.iter().any(|t| t == "Ж"), "{strs:?}");
     assert!(strs.iter().any(|t| t == "€"));
     assert!(strs.iter().any(|t| t == "·"), "продолжения");
@@ -1220,7 +1251,7 @@ fn edits_and_copy_work_across_holes() {
     assert!(st.undo(&src));
     assert!(!st.patches().is_patched(0x1234));
     let f = rig.frame(&src, &mut st, vec![]);
-    assert!(f.text_strings().iter().filter(|s| *s == "??").count() >= 16);
+    assert!(f.texts().iter().filter(|s| *s == "??").count() >= 16);
 }
 
 #[test]
@@ -1240,7 +1271,7 @@ fn long_address_labels_do_not_collide_in_glyph_cache() {
     let mut st = HexState::new();
     let f = rig.frame_with(&src, &V, &mut st, vec![]);
     let addrs: Vec<String> = f
-        .texts()
+        .text_positions()
         .into_iter()
         .filter(|(t, _)| t.starts_with("mmmm"))
         .map(|(t, _)| t)
@@ -1262,7 +1293,7 @@ fn config_drives_labels_undo_depth_and_overlay_colors() {
     rig.cfg.undo_depth = 2;
     let mut st = HexState::new();
     let f = rig.frame(&src, &mut st, vec![]);
-    let strs = f.text_strings();
+    let strs = f.texts();
     assert!(strs.iter().any(|s| s == "Address"), "{strs:?}");
     assert!(strs.iter().any(|s| s == "Text"));
     // Глубина undo — из конфига, лишние записи отбрасываются.
@@ -1319,7 +1350,7 @@ fn extreme_bytes_per_row_render_and_hit_test() {
             }
             st.set_cursor_offset(u64::from(n) * 3 + 1);
             rig.frame(&src, &mut st, vec![]);
-            let f = rig.frame(&src, &mut st, click_at(p, Modifiers::NONE));
+            let f = rig.frame(&src, &mut st, ev::click(p, Modifiers::NONE));
             assert_eq!(f.ev.cursor_moved, Some(off), "bpr {n}, ячейка {cell}");
             assert_eq!(st.cursor_offset(), off);
         }
@@ -1434,7 +1465,7 @@ fn rows_are_drawn_whole_when_snapping() {
     let f = rig.frame(&src, &mut st, vec![]);
     let g = st.geometry().unwrap().clone();
     let addr_xs: Vec<f32> = f
-        .texts()
+        .text_positions()
         .into_iter()
         .filter(|(t, _)| t.len() == g.addr_digits && t.chars().all(|c| c.is_ascii_hexdigit()))
         .map(|(_, p)| p.y)
@@ -1492,7 +1523,7 @@ fn max_len_source_goto_end_and_middle_keeps_cursor_visible_and_wheel_is_exact() 
         &mut st,
         vec![
             Event::PointerMoved(Pos2::new(300.0, 200.0)),
-            wheel(Vec2::new(0.0, 54.0)),
+            ev::wheel(Vec2::new(0.0, 54.0), Modifiers::NONE),
         ],
     );
     rig.idle(&src, &mut st, 30);
@@ -1586,7 +1617,7 @@ fn copy_over_limit_is_truncated_and_reported() {
     rig.focus(&src, &mut st);
     st.select_offsets(0..16);
     let f = rig.frame(&src, &mut st, key(Key::C, Modifiers::COMMAND));
-    assert_eq!(f.copied().as_deref(), Some("00 01 02 03"));
+    assert_eq!(f.copied_text().as_deref(), Some("00 01 02 03"));
     assert!(f.ev.copy_truncated);
     st.select_offsets(0..4);
     let f = rig.frame(&src, &mut st, key(Key::C, Modifiers::COMMAND));
@@ -1633,7 +1664,7 @@ fn accesskit_describes_the_widget_on_focus() {
     let p = data_cell_center(&st, 3);
     let mut labels = Vec::new();
     for f in [
-        rig.frame(&src, &mut st, click_at(p, Modifiers::NONE)),
+        rig.frame(&src, &mut st, ev::click(p, Modifiers::NONE)),
         rig.frame(&src, &mut st, vec![]),
     ] {
         for e in &f.platform_output.events {
@@ -1704,7 +1735,7 @@ fn alt_digit_slot_does_not_type_into_editor() {
     rig.frame(&src, &mut st, alt1(Modifiers::ALT));
     rig.frame(&src, &mut st, vec![]);
     assert!(st.patches().is_empty(), "слот не вводит цифру в данные");
-    assert_eq!(st.bookmarks_ref().slot(1), Some(0x10));
+    assert_eq!(st.bookmarks().slot(1), Some(0x10));
 }
 
 #[test]
@@ -1721,14 +1752,14 @@ fn bookmark_slot_defaults_are_alt_goto_and_ctrl_alt_set() {
     // Ctrl+цифра и Ctrl+Shift+цифра (вкладки / старые умолчания) — не слот.
     for m in [Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::SHIFT] {
         rig.frame(&src, &mut st, key(Key::Num1, m));
-        assert_eq!(st.bookmarks_ref().slot(1), None, "{m:?}");
+        assert_eq!(st.bookmarks().slot(1), None, "{m:?}");
     }
     rig.frame(
         &src,
         &mut st,
         key(Key::Num1, Modifiers::COMMAND | Modifiers::ALT),
     );
-    assert_eq!(st.bookmarks_ref().slot(1), Some(0x123));
+    assert_eq!(st.bookmarks().slot(1), Some(0x123));
     // Ctrl+Alt+1 — назначение, а не переход Alt+1: курсор на месте.
     st.goto_offset(0x8000);
     rig.frame(&src, &mut st, vec![]);
@@ -1739,7 +1770,7 @@ fn bookmark_slot_defaults_are_alt_goto_and_ctrl_alt_set() {
     );
     rig.frame(&src, &mut st, vec![]);
     assert_eq!(st.cursor_offset(), 0x8000, "Ctrl+Alt+1 не переходит");
-    assert_eq!(st.bookmarks_ref().slot(1), Some(0x8000), "переназначен");
+    assert_eq!(st.bookmarks().slot(1), Some(0x8000), "переназначен");
     st.set_cursor_offset(0x123);
     rig.frame(
         &src,

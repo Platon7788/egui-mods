@@ -14,7 +14,6 @@ egui.workspace = true
 egui-mods-core = { path = "../egui-mods-core" }
 egui-vtable    = { path = "../egui-vtable" }
 egui-vtree     = { path = "../egui-vtree" }
-egui-tabs      = { path = "../egui-tabs" }
 # Соседний репозиторий: `useful-lib` должен лежать рядом с `egui-custom-mods`
 # (`../../useful-lib/prof-core` от этого файла). См. README.
 prof-core      = { path = "../../useful-lib/prof-core" }

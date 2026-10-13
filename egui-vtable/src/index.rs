@@ -910,29 +910,16 @@ mod tests {
     }
 
     #[test]
-    fn filtered_append_reads_only_the_tail_on_vec_and_ring_sources() {
+    fn filtered_append_reads_only_the_tail() {
         // P4: раньше `rows.iter().enumerate().skip(old)` звал `get` old раз.
-        let mut vec_rows: Vec<R> = even_rows(2000).collect();
-        let mut ring = egui_mods_core::RingBuffer::new(4000);
-        for r in even_rows(2000) {
-            ring.push(r);
-        }
-        let mut c1 = IndexCache::default();
-        let mut c2 = IndexCache::default();
-        c1.ensure(&vec_rows, &(), 0, "even", None, false, None);
-        c2.ensure(&ring, &(), 0, "even", None, false, None);
-        vec_rows.extend(even_rows(10));
-        for r in even_rows(10) {
-            ring.push(r);
-        }
-        let counted = CountingSource::new(&vec_rows);
-        let v = c1.ensure(&counted, &(), 0, "even", None, false, None);
+        let mut rows: Vec<R> = even_rows(2000).collect();
+        let mut cache = IndexCache::default();
+        cache.ensure(&rows, &(), 0, "even", None, false, None);
+        rows.extend(even_rows(10));
+        let counted = CountingSource::new(&rows);
+        let v = cache.ensure(&counted, &(), 0, "even", None, false, None);
         assert_eq!(v.len(), 1005);
-        assert_eq!(counted.gets.get(), 10, "Vec: get только по хвосту");
-        let counted = CountingSource::new(&ring);
-        let v = c2.ensure(&counted, &(), 0, "even", None, false, None);
-        assert_eq!(v.len(), 1005);
-        assert_eq!(counted.gets.get(), 10, "RingBuffer: get только по хвосту");
+        assert_eq!(counted.gets.get(), 10, "append: get только по хвосту");
     }
 
     #[test]

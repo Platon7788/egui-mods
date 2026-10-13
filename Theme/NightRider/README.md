@@ -6,15 +6,13 @@ Viewer reference (`assets/reference.png`); text tokens are raised to WCAG AA
 (≥ 4.5:1 on `ground` / `surface` / `well`).
 
 ```rust
-egui_theme_night_rider::apply(&ctx);
-// or via the descriptor / the egui-theme-kit registry:
 egui_theme_night_rider::PACK.apply(&ctx);
+// or via the egui-theme-kit registry:
+egui_theme_kit::by_id("night-rider").unwrap().apply(&ctx);
 ```
 
 - `PALETTE: ThemePalette`, `SEMANTIC: SemanticTokens` (explicit categorical
-  + `special` colors), `PACK: ThemePack` (`id = "night-rider"`), `NAME`,
-  `apply(ctx)`; re-exports `egui_theme::apply` as `apply_palette` and
-  `egui_theme::visuals`.
+  + `special` colors), `PACK: ThemePack` (`id = "night-rider"`; `PACK.name`, `PACK.apply(ctx)`).
 - `CANVAS_PNG` — seamless pointy-top hex tile (lines `#3A4E68`, 96×56 px),
   `assets/canvas.png`; generator — `scripts/gen_canvas.py`.
 

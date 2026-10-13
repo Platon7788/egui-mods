@@ -3,7 +3,10 @@ use egui_test_rig::Rig;
 use egui_window::WindowPanel;
 
 fn layer(name: &str) -> LayerId {
-    LayerId::new(Order::Middle, Id::new(("egui-window", name)))
+    LayerId::new(
+        Order::Middle,
+        Id::new(("egui-window", name)).with(("viewport", egui::ViewportId::ROOT)),
+    )
 }
 
 fn frame(rig: &Rig, sublayer: bool, foreign: Option<Order>, child_open: &mut bool) -> (bool, bool) {

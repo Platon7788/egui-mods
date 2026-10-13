@@ -2,9 +2,53 @@
 
 ## Не выпущено
 
+### Удаление наследия (2026-10-13) — ломающие изменения
+
+- `ModalMediator::footer(left, right)` — без неиспользуемого `ui`.
+  Миграция: убрать первый аргумент `ui,`.
+- Удалён псевдоним `FooterButtonHandle` (тип — `ButtonHandle`).
+- `ModalTheme::focus_ring: Color32` (было `Stroke`, ширина игнорировалась;
+  кольцо всегда 1 px Inside). Миграция: `Stroke::new(w, c)` -> `c`.
+- Удалены `ModalOutcome::clicked_primary` / `clicked_cancel`; итог — `action`,
+  новая `ModalAction::is_cancel()`. Миграция:
+  `out.clicked_primary` -> `out.action == Some(ModalAction::Primary)`;
+  `out.clicked_cancel` -> `out.action.is_some_and(ModalAction::is_cancel)`.
+- `close_on_backdrop` по умолчанию `false`; удалены `Modal::decision` /
+  `decision_preset`. Миграция: диалог с решением —
+  `Modal::new(id).close_button(true)`; лёгким модалкам (палитра команд,
+  отчёт) — `.close_on_backdrop(true)`.
+- Удалён билдер `Modal::window_header`; вид заголовка — только
+  `ModalTheme::header`. Удалён пример `header_compare`.
+- Тесты: `modal_action_is_cancel`, `backdrop_is_opt_in_and_cross_is_explicit`
+  (вместо `decision_preset_ignores_backdrop_and_has_cross`),
+  `backdrop_click_ignored_by_default`, `window_header_comes_from_theme_field`;
+  удалён `default_focus_ring_is_one_px` (ширины больше нет); `Seen::both`
+  убран вместе с полями.
+
+### Миграция потребителей
+
+- VectRE (`crates/vect-ui/src/`): `m.footer(ui, …)` -> `m.footer(…)` в
+  `app/drop_target.rs:127`, `app/hub.rs:64`, `app/sample.rs:180`,
+  `confirm.rs:147`, `project_hub/confirm_dialog.rs:56`; `Modal::decision(id)`
+  -> `Modal::new(id).close_button(true)` в `app/drop_target.rs:107`,
+  `app/hub.rs:50`, `app/sample.rs:81`, `confirm.rs:133`,
+  `project_hub/confirm_dialog.rs:45`; `clicked_primary` в `app/hub.rs:90`,
+  `app/sample.rs:195`, `confirm.rs:190`, `project_hub/confirm_dialog.rs:68`;
+  `clicked_cancel` в `app/drop_target.rs:144`.
+- E-NxT (`crates/shell/src/`): `footer` в `account_modal.rs:140`,
+  `confirm.rs:102`, `processes.rs:735`; `Modal::decision` в
+  `account_modal.rs:97`, `confirm.rs:86`; `.close_on_backdrop(true)` в
+  `palette.rs:194` (проверить `windows.rs:331`).
+- NxT-REDB (`apps/gui/src/`): `clicked_cancel` в `packet_create.rs:246`,
+  `reference_section.rs:737, 842`, `revision_section.rs:539, 594`,
+  `views.rs:627`, `workspace_close.rs:231`; `.close_on_backdrop(true)` в
+  `inspect_hex.rs:225`; `.close_on_backdrop(false)` в `workspace_close.rs:250`
+  теперь избыточен.
+
 ### Заявки E-NxT №6, №8 (2026-10-12)
 
-- **№6, заголовок «как у окна».** `Modal::window_header(bool)` и
+- **№6, заголовок «как у окна».** `Modal::window_header(bool)` (затем
+  удалён, см. «Удаление наследия») и
   `ModalTheme::header: ModalHeader { Card (умолчание), Window }`: компактная
   полоса высотой 26 points, как у `egui-window` (поля 10, заливка
   `ModalTheme::title_bg`, линия `separator`, шрифт 13.5, крестик того же вида с
@@ -46,7 +90,8 @@
 
 ### Диалоги с решением, поиск крестика в тестах (VectRE UIFIX-1, 2026-10-12)
 
-- `Modal::decision(id_salt)` / `.decision_preset()` — пресет диалога с
+- (Пресет затем удалён вместе со сменой умолчания `close_on_backdrop`, см.
+  «Удаление наследия».) `Modal::decision(id_salt)` / `.decision_preset()` — пресет диалога с
   решением: `close_on_backdrop(false).close_button(true)`. Умолчание
   `close_on_backdrop` (`true`) **не менялось**; в доке `close_on_backdrop`,
   крейта и README добавлен абзац «для диалогов с решением выключайте: клик

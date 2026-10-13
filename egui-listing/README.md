@@ -43,9 +43,10 @@ request additional rows (see [Performance](#performance)).
   a sorted address snapshot once after structural changes; subsequent frames
   read visible entries directly. The first snapshot costs O(N) time and memory;
   visible label processing still depends on the label length.
-- **Editing** (v1): comment (`;`), symbol rename (`N`) — on definitions
-  and references; events go to your source, the next frame shows the
-  result.
+- **Editing** (v1, opt-in via `ListingConfig::editable`): comment (`;`),
+  symbol rename (`N`) — on definitions and references; events go to your
+  source, the next frame shows the result. Off by default: no hotkeys, menu
+  entries or programmatic `begin_edit`.
 - **Bookmarks** (`Ctrl+B`, list `Ctrl+K`, slots `Ctrl+Alt+1..9` set /
   `Alt+1..9` goto) and **marks** (`M`: palette color + label on the cursor
   line or the whole selection, list `Ctrl+M`) — both by address, both
@@ -149,9 +150,9 @@ Run the demo: `cargo run -p egui-listing --example listing-demo --features knowl
 | `version` | yes | bump on **any** visible change (lines, names, comments, token colors, tags, hints); the widget re-anchors cursor/scroll/selection/editor by address |
 | `resolve_symbol(name)` | | `Ctrl+G` by name, `LinkTarget::Symbol` |
 | `xrefs_to(addr, out)` | | "to" section of the `X` panel |
-| `xrefs_from(addr, out)` | | "from" section; default: derived from the line's linked tokens |
-| `xrefs_availability(addr)` | | O(1) Legacy/Pending/Ready; Pending emits a managed request, Ready accepts empty sections |
-| `mark_address(index)` | | optional cheap bulk-mark address: `None` builds a row, `Some(None)` confirms no address |
+| `xrefs_from(addr, out)` | | "from" section (outgoing references of the row); default: empty |
+| `xrefs_availability(addr)` | | O(1) Pending/Ready; Pending emits a managed request, Ready is authoritative (empty = none); default `Ready` |
+| `mark_address(index)` | | optional cheap bulk-mark address: `MarkAddress::Unknown` builds a row, `NoAddress` confirms none, `At(addr)` |
 | `line_arrows(&VisibleLines, out)` | | jump arrows touching the visible window (`visible.lines` indices, `visible.addresses` range) |
 | `function_header_line(line)` | | sticky header |
 | `analysis_progress()` | | progress bar while analysis runs |
@@ -205,9 +206,10 @@ transfer remain explicit cancellation actions.
 
 For programmatic editing, use `state.begin_edit(source, cfg, line, role, token)`
 after rendering a fresh cached row. It refuses an active draft or stale/missing
-cache. You may update an active editor's buffer; assigning an unowned context or
-rewriting its protected target fields interrupts it with `MissingOrigin`.
-Provide stable `line_id` values to detect replacements of otherwise identical
+cache. It requires `ListingConfig::editable: true`. The open session is read
+through `state.edit_context()`; the only host mutation is the draft text
+(`state.edit_buffer_mut()`); `state.cancel_edit()` / `state.take_edit()` close it
+without applying (`take_edit` returns the draft). Provide stable `line_id` values to detect replacements of otherwise identical
 rows. The compatible `None` fallback verifies address/kind/symbol/text but cannot
 distinguish replacements with identical metadata and content.
 
@@ -222,7 +224,7 @@ distinguish replacements with identical metadata and content.
 | `bytes_max` | `8` | bytes shown before `+` |
 | `mnemonic_width` / `comment_column` | `8` / `40` | code layout in characters |
 | `selection` | `Multi` | `None` / `Single` / `Multi` |
-| `editable` | `true` | enable `;` and `N` |
+| `editable` | `false` | opt-in: enable `;` and `N` |
 | `copy_to_clipboard` / `default_copy` | `true` / `Line` | `Ctrl+C` |
 | `copy_formats` | `CopyFormat::ALL` | items of the "Copy as…" menu; formats with bytes (`Bytes`, `CArray`, `IdaLine`) are hidden automatically when `bytes_max == 0` |
 | `auto_scroll_on_append` | `false` | follow the tail while streaming |
@@ -239,7 +241,6 @@ distinguish replacements with identical metadata and content.
 | `snap_scroll` | `true` | draw on whole visual rows (wheel accumulates fractionally) — crisp text |
 | `wrap_comments` | `false` | wrap long `LineKind::Comment` lines at word boundaries with a `; ` continuation (variable row heights) |
 | `bulk_limits` | `BulkLimits::default()` | budgets of bounded copy/mark commands (see Bulk actions) |
-| `source_poll_interval` | `None` | `Some(d)` schedules frames for a source without notifications; normalized to 16 ms–60 s |
 | `knowledge` (feature) | `None` | `Some(Knowledge { locale, verbosity, abi, gotchas })` |
 
 With wrapping, `floor(state.scroll_row)` is the top logical row; its fraction
@@ -319,9 +320,12 @@ string contents and xref counts this way).
   `visible_tag(line)`, `visual_rows_of(line)` (visual rows with
   `wrap_comments`), `overlay_open()`, `panel_open()`.
 - Document lifecycle: `reset_document()` (returns an open draft),
-  `begin_edit(..)`, `set_char_selection(..)`.
+  `begin_edit(..)`, `edit_context()` / `edit_buffer_mut()` / `take_edit()` /
+  `cancel_edit()`, `set_char_selection(..)` / `char_selection()`,
+  `mark_popup()` / `open_mark_popup_for(..)` / `set_mark_popup_label(..)` /
+  `select_mark_popup_color(..)`.
 - Bulk: `bulk_status`, `cancel_bulk()`.
-- Xrefs: `open_xrefs(addr)` (panel from the row's tokens);
+- Xrefs: `open_xrefs(addr)` (panel filled from the source hooks); `xrefs_popup()` reads it;
   `begin_xrefs_request(addr, title, source_version)` /
   `refresh_xrefs_request(source_version)` return a token,
   `apply_xrefs_reply(&token, current_version, reply)` fills the panel,
@@ -378,10 +382,9 @@ UI with its cloned `egui::Context::request_repaint()`. Publish and synchronize
 the data before waking the UI. A stationary progress bar does not request
 continuous frames. The demo requests further frames only while streaming.
 
-For a source without notifications, set `source_poll_interval: Some(duration)`.
-It schedules delayed frames even for an empty source or absent progress, so
-the start of work can be discovered. The interval is normalized to 16 ms–60 s;
-the default `None` uses event wake-up. This controls requests from the listing,
+The listing never schedules frames on a timer: a source without notifications
+must be woken by its producer.
+This controls requests from the listing,
 while the host and other widgets can schedule their own frames.
 
 ## Bulk actions
@@ -415,8 +418,8 @@ than split or silently shortened. A source-owned `Line` can already contain
 large allocations before the widget checks it. `mark_address(index)` lets
 sources return an address without constructing a complete row.
 
-The standalone synchronous `CopyWriter` retains its legacy row limit;
-`render_copy` now returns `CopyRenderOutcome { accepted, truncated }`.
+Standalone `CopyWriter` is unbounded; budgets apply only to the widget's bulk
+copy. `render_copy` returns the number of rows accepted.
 
 ## Placement
 
@@ -472,9 +475,8 @@ slots, including reused rows; it is not a count of source builds in the last fra
   their own controls. Read-only accessibility rows add no pointer/focus actions.
 - Address→line lookup lives in your source. Explicit bulk operations enumerate
   their requested selection under cooperative budgets.
-- Widget copy uses bounded jobs rather than a 200,000-row truncation. The
-  standalone synchronous `CopyWriter` retains `MAX_COPY_LINES` and reports the
-  outcome through `render_copy`. `Ctrl+A` selects the whole document as one interval.
+- Widget copy uses bounded jobs rather than a 200,000-row truncation; the
+  standalone `CopyWriter` is unbounded. `Ctrl+A` selects the whole document as one interval.
   Version remapping snapshots endpoints per interval and restores their union
   without enumerating selected indices.
 
@@ -504,12 +506,13 @@ lexer, not a full assembler grammar; the builder still replaces control characte
 with spaces. See [migration notes](docs/MIGRATION.md) for the supported register set.
 
 Xref sources can opt into `xrefs_availability`: `Pending` emits a scoped
-`xrefs_requested` token without calling data hooks; `Ready` treats empty lists
+`xrefs_requested` token without calling data hooks; `Ready` (the default) treats empty lists
 as authoritative. Apply the original token with `apply_xrefs_reply`, then wake
 egui. Managed panels distinguish Loading, Ready, Error and Stale; version
-changes retire requests, and refresh is explicit. The default Legacy path
-preserves synchronous hooks and token-derived outgoing references. See
-[migration notes](docs/MIGRATION.md) before mixing managed and direct popup APIs.
+changes retire requests, and refresh is explicit. The panel is owned by
+`ListingState` (read it with `xrefs_popup()` / `xrefs_status()`); the outgoing
+section comes from `xrefs_from`, not from the row's tokens. See
+[migration notes](docs/MIGRATION.md).
 
 Arrow lane packing preserves stable first-fit order and inclusive endpoint
 conflicts. Small inputs use the previous linear algorithm; larger inputs switch
@@ -531,7 +534,8 @@ comment rewrapping. Copy rebuilds an evicted selected row only on request;
 unknown or stale selection origins fail explicitly through `bulk_completed`
 with `SelectionUnavailable`, `SourceChanged`, or `ConfigChanged`. Use
 `ListingState::set_char_selection` for a new programmatic intent, including
-reassigning the same value, after rendering the current source/configuration.
+reassigning the same value, after rendering the current source/configuration;
+read it with `char_selection()`.
 
 Wrapped highlight/selection rectangles cover only the visible viewport.
 A lazily built prefix index costs one `usize` per galley row; subsequent draws

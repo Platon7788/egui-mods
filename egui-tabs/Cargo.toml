@@ -1,7 +1,7 @@
 [package]
 name         = "egui-tabs"
 version      = "0.1.0"
-description  = "Полнофункциональный tab control для egui: drag-reorder, overflow-выпадашка, бейджи, индикаторы состояния, подтверждение закрытия"
+description  = "Полнофункциональный tab control для egui: drag-reorder, overflow-выпадашка, бейджи, индикаторы состояния, закрытие с подтверждением снаружи"
 edition.workspace      = true
 rust-version.workspace = true
 license.workspace      = true
@@ -14,7 +14,6 @@ egui.workspace   = true
 epaint.workspace = true
 emath.workspace  = true
 egui-mods-core   = { path = "../egui-mods-core" }
-egui-modal       = { path = "../egui-modal" }
 
 [dev-dependencies]
 egui-test-rig = { path = "../egui-test-rig" }

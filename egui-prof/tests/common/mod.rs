@@ -3,10 +3,14 @@
 
 #![allow(dead_code)]
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use egui::{Event, Id, Modifiers, Pos2, Ui};
-use egui_prof::{ProfConfig, ProfEvents, ProfState, ProfTheme, prof_view};
+use egui_prof::{
+    ProfConfig, ProfEvents, ProfState, ProfTheme, ProfWorkspace, SourceInfo, SourceKind,
+    prof_workspace,
+};
 use egui_test_rig::{FrameOutput, Rig};
 use prof_core::{Capture, Collector, Location, LocationId, LocationSlot, Profiler};
 
@@ -62,6 +66,59 @@ pub fn nest(
     }
 }
 
+thread_local! {
+    /// Организация исследования теста: живая (`cfg.live`) и файловая —
+    /// отдельные источники (`prof_workspace` для не-живого источника
+    /// принудительно снимает `live`).
+    static WORKSPACES: RefCell<[Option<ProfWorkspace>; 2]> = const { RefCell::new([None, None]) };
+}
+
+/// Кадр панели (`prof_workspace`) с источником по `cfg.live`: живой
+/// (`SourceKind::Live`, в процессе) или файл. Один `ProfWorkspace` на поток
+/// теста и вид источника.
+pub fn show(ui: &mut Ui, cap: &Capture, cfg: &ProfConfig, st: &mut ProfState) -> ProfEvents {
+    show_themed(ui, cap, cfg, &ProfTheme::dark(), st)
+}
+
+/// [`show`] с темой теста.
+pub fn show_themed(
+    ui: &mut Ui,
+    cap: &Capture,
+    cfg: &ProfConfig,
+    theme: &ProfTheme,
+    st: &mut ProfState,
+) -> ProfEvents {
+    show_id(ui, Id::new("prof"), cap, cfg, theme, st)
+}
+
+/// [`show_themed`] с явным `id` панели (несколько панелей на экране).
+pub fn show_id(
+    ui: &mut Ui,
+    id: Id,
+    cap: &Capture,
+    cfg: &ProfConfig,
+    theme: &ProfTheme,
+    st: &mut ProfState,
+) -> ProfEvents {
+    WORKSPACES.with(|cell| {
+        let mut all = cell.borrow_mut();
+        let slot = usize::from(cfg.live);
+        let ws = all[slot].get_or_insert_with(|| {
+            let kind = if cfg.live {
+                SourceKind::Live
+            } else {
+                SourceKind::File
+            };
+            let mut info = SourceInfo::new(("test", slot), "test", kind);
+            info.capabilities.in_process = cfg.live;
+            let mut ws = ProfWorkspace::default();
+            ws.set_source(info);
+            ws
+        });
+        prof_workspace(ui, id, cap, cfg, theme, st, ws, None)
+    })
+}
+
 /// Кадр панели во весь экран стенда.
 pub fn frame(
     rig: &Rig,
@@ -73,9 +130,34 @@ pub fn frame(
     let theme = ProfTheme::dark();
     let mut ev = ProfEvents::default();
     let out = rig.frame(events, |ui: &mut Ui| {
-        ev = prof_view(ui, Id::new("prof"), cap, cfg, &theme, st);
+        ev = show_themed(ui, cap, cfg, &theme, st);
     });
     (out, ev)
+}
+
+/// Раскрыть блок навигации карточки (камера `−` `+`, поиск, потоки,
+/// флажки): в свёрнутом виде его элементов нет. Клик по заголовку блока —
+/// фокус остаётся у вида (Ctrl+F увёл бы его в поле поиска).
+pub fn open_navigation(rig: &Rig, cap: &Capture, cfg: &ProfConfig, st: &mut ProfState) {
+    let title = ProfTheme::dark().strings.workspace_navigation.to_string();
+    let (out, _) = frame(rig, vec![], cap, cfg, st);
+    let hit = out
+        .find_text(&title)
+        .unwrap_or_else(|| panic!("заголовок блока навигации: {:?}", out.texts()));
+    let at = hit.pos + hit.galley.size() / 2.0;
+    let _ = frame(rig, hover(at), cap, cfg, st);
+    let _ = frame(
+        rig,
+        egui_test_rig::ev::click(at, Modifiers::NONE),
+        cap,
+        cfg,
+        st,
+    );
+    // Раскрытие анимировано по часам стенда: дать ему закончиться (иначе
+    // ожидание фона при замороженных часах видело бы вечную анимацию).
+    for _ in 0..30 {
+        let _ = frame(rig, vec![Event::PointerGone], cap, cfg, st);
+    }
 }
 
 /// Кадры, пока фоновые расчёты не досчитаны и их пробуждения не
@@ -103,8 +185,9 @@ pub fn settle(rig: &Rig, cap: &Capture, cfg: &ProfConfig, st: &mut ProfState) ->
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "фоновый расчёт завис или панель не затихает: delay={:?}, view={:?}, busy={}, quiescent={}, error={:?}, result={:?}",
+            "фоновый расчёт завис или панель не затихает: delay={:?}, causes={:?}, view={:?}, busy={}, quiescent={}, error={:?}, result={:?}",
             out.repaint_delay(),
+            rig.ctx().repaint_causes(),
             st.view(),
             st.analysis_busy(),
             st.analysis_quiescent(),
@@ -180,7 +263,7 @@ pub fn finish(rig: &Rig, cap: &Capture, cfg: &ProfConfig, st: &mut ProfState) ->
 pub fn still_frame(rig: &Rig, cap: &Capture, cfg: &ProfConfig, st: &mut ProfState) -> FrameOutput {
     let theme = ProfTheme::dark();
     rig.frame_dt(0.0, vec![], |ui: &mut Ui| {
-        let _ = prof_view(ui, Id::new("prof"), cap, cfg, &theme, st);
+        let _ = show_themed(ui, cap, cfg, &theme, st);
     })
 }
 

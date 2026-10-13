@@ -5,13 +5,13 @@ use egui::{Color32, FontFamily, FontId};
 use crate::graph::{EdgeKind, NodeKind};
 
 /// Акцент, общий для крейтов workspace.
-pub const ACCENT: Color32 = Color32::from_rgb(88, 156, 240);
+const ACCENT: Color32 = Color32::from_rgb(88, 156, 240);
 /// Зелёный «истина / вход».
-pub const GREEN: Color32 = Color32::from_rgb(80, 200, 120);
+const GREEN: Color32 = Color32::from_rgb(80, 200, 120);
 /// Красный «ложь / выход».
-pub const RED: Color32 = Color32::from_rgb(220, 90, 90);
+const RED: Color32 = Color32::from_rgb(220, 90, 90);
 /// Оранжевый «обратное ребро / цикл».
-pub const ORANGE: Color32 = Color32::from_rgb(240, 170, 60);
+const ORANGE: Color32 = Color32::from_rgb(240, 170, 60);
 
 /// Цвета и шрифты виджета.
 #[derive(Clone, Debug)]

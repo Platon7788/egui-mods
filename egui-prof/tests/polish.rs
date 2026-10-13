@@ -14,7 +14,6 @@ use egui::epaint::Shape;
 use egui::{Color32, Event, Id, Key, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
 use egui_prof::{
     Density, PlotScale, ProfConfig, ProfEvents, ProfState, ProfTheme, ProfView, ViewScope,
-    prof_view,
 };
 use egui_test_rig::{FrameOutput, Rig, ev};
 use prof_core::{Capture, TimeRange};
@@ -40,7 +39,7 @@ fn frame_themed(
 ) -> (FrameOutput, ProfEvents) {
     let mut ev = ProfEvents::default();
     let out = rig.frame(events, |ui| {
-        ev = prof_view(ui, Id::new("prof"), cap, cfg, theme, st);
+        ev = common::show_id(ui, Id::new("prof"), cap, cfg, theme, st);
     });
     (out, ev)
 }
@@ -248,7 +247,7 @@ fn window_for(cap: &Capture, st: &ProfState, px: f32) -> TimeRange {
 
 /// Подпись зоны шириной ≥ 120 px — имя и длительность (короткое имя);
 /// уже — только имя (в 60 px — с многоточием); граница — ровно «имя +
-/// зазор + длительность»; `zone_duration_labels: false` — прежнее.
+/// зазор + длительность».
 #[test]
 fn zone_label_shows_duration_when_it_fits() {
     let cfg = file_cfg();
@@ -296,12 +295,6 @@ fn zone_label_shows_duration_when_it_fits() {
     assert!(!out.has_text("1.00 ms"));
     let name = out.find_text("update_world_physics").expect("имя");
     assert!(name.galley.elided, "60 px — имя с многоточием");
-    let old = ProfConfig {
-        zone_duration_labels: false,
-        ..file_cfg()
-    };
-    let out = render(&cap, &mut st, 600.0, &old);
-    assert!(out.has_text("update_world_physics") && !out.has_text("1.00 ms"));
 }
 
 /// Два потока: глубина 2 у первого.
@@ -542,7 +535,7 @@ fn lanes_reorder_by_api_and_by_header_drag_when_enabled() {
 }
 
 /// Колесо над заголовком дорожки листает дорожки (окно стоит), над
-/// дорожкой — масштаб; `header_wheel_scrolls: false` — прежнее.
+/// дорожкой — масштаб.
 #[test]
 fn wheel_over_a_lane_header_scrolls_lanes() {
     let p = manual();
@@ -577,19 +570,19 @@ fn wheel_over_a_lane_header_scrolls_lanes() {
     let _ = finish(&rig, &cap, &cfg, &mut st);
     assert!(st.scroll_y() > 0.0, "дорожки пролистаны");
     assert_eq!(st.window_f64(), w0, "окно стоит");
-    // Прежнее: над заголовком — масштаб.
-    let old = ProfConfig {
-        header_wheel_scrolls: false,
-        ..file_cfg()
-    };
+    // Над строкой зон (не над заголовком) то же колесо — масштаб.
     let mut st = ProfState::new();
     st.set_window(cap.time_range());
-    let _ = finish(&rig, &cap, &old, &mut st);
+    let _ = finish(&rig, &cap, &cfg, &mut st);
+    let first = st.lane_order()[0];
+    let row = pos2(
+        st.timeline_rect().center().x,
+        st.lane_top(first).unwrap() + cfg.lane_header_h + cfg.row_h / 2.0,
+    );
     let w0 = st.window_f64();
-    let _ = frame(&rig, wheel(header), &cap, &old, &mut st);
-    let _ = finish(&rig, &cap, &old, &mut st);
+    let _ = frame(&rig, wheel(row), &cap, &cfg, &mut st);
+    let _ = finish(&rig, &cap, &cfg, &mut st);
     assert_ne!(st.window_f64().1, w0.1, "масштаб");
-    assert_eq!(st.scroll_y(), 0.0);
 }
 
 // ── Клавиши и мышь ──────────────────────────────────────────────────────
@@ -726,7 +719,7 @@ fn ctrl_f_focuses_the_search_field() {
     assert_eq!(st.search(), "work");
 }
 
-/// Живая запись идёт, вид заморожен кнопкой «● Живой»: зон в истории
+/// Живая запись идёт, вид заморожен кнопкой «Заморозить вид»: зон в истории
 /// больше, окно стоит (аудит D7).
 #[test]
 fn freezing_the_live_view_keeps_recording() {
@@ -739,7 +732,7 @@ fn freezing_the_live_view_keeps_recording() {
     let theme = ProfTheme::dark();
     let (out, _) = frame(&rig, vec![Event::PointerGone], live.cap(), &cfg, &mut st);
     let button = out
-        .find_text(theme.strings.follow.as_ref())
+        .find_text(theme.strings.workspace_freeze.as_ref())
         .expect("кнопка «Живой»");
     let at = button.pos + button.galley.rect.center().to_vec2();
     let _ = frame(
@@ -863,10 +856,10 @@ fn is_nice(x: f64) -> bool {
 // ── Полоса кадров: ручки окна ───────────────────────────────────────────
 
 /// Ушко ручки у верха полосы кадров: перетаскивание края рамки окна
-/// меняет начало окна (конец стоит), прежнее окно — в истории;
-/// `frame_bar_handles: false` — там же сдвиг полосы.
+/// меняет начало окна (конец стоит), прежнее окно — в истории
+/// (ручки есть всегда).
 #[test]
-fn frame_bar_handles_resize_the_window() {
+fn frame_bar_window_tabs_resize_the_window() {
     let cap = recorded(40);
     let cfg = file_cfg();
     let rig = Rig::new([1200.0, 700.0]);
@@ -909,10 +902,7 @@ fn memory_charts_have_stable_nice_y_axes() {
         memory: true,
         ..SynthConfig::default()
     });
-    let cfg = ProfConfig {
-        timeline_fraction: 0.3,
-        ..file_cfg()
-    };
+    let cfg = ProfConfig { ..file_cfg() };
     for (axis, tab) in [("churn", MemoryTab::Frames), ("sizes", MemoryTab::Sizes)] {
         let rig = Rig::new([1500.0, 1000.0]);
         let mut st = ProfState::new();
@@ -963,7 +953,6 @@ fn minimap_throttle_adds_no_frames_while_data_flows_and_one_after() {
     let mut live = Live::new();
     live.frames(5);
     let cfg = ProfConfig {
-        poll_repaint: false,
         ..ProfConfig::default()
     };
     let rig = Rig::new([1200.0, 700.0]).dt(0.016);
@@ -1051,7 +1040,6 @@ fn smooth_following_catches_up_and_goes_quiet() {
     assert!(lag.abs() < 1.0, "по умолчанию край у хвоста: {lag}");
     let smooth = ProfConfig {
         follow_smooth_ms: 60.0,
-        poll_repaint: false,
         ..ProfConfig::default()
     };
     let (mut st, lag) = run(&smooth, &mut live);

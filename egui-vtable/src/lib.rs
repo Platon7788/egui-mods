@@ -43,17 +43,16 @@ pub use cell::{
 };
 #[doc(hidden)]
 pub use column_state::ColumnState;
-pub use dnd::{DragItems, DropHover, DropPosition, DropPositions, RowDragPayload, RowRanges};
+pub use dnd::{
+    DragItems, DropHover, DropPosition, DropPositions, RowDragPayload, RowIndices, RowRanges,
+};
 pub use layout::{CELL_PAD_X, SORT_ARROW_W};
 pub use paint::{
     HEADER_PAD_X, ICON_GAP, SCROLLBAR_W, arrow_center, arrow_size, blend, cell_icon_size,
     checkbox_center, contrast_ink, draw_arrow, draw_checkbox, draw_icon_texture,
     draw_leading_texture,
 };
-pub use source::{
-    FifoWindow, TableSource, virtual_table, virtual_table_source, virtual_table_source_with,
-    virtual_table_with,
-};
+pub use source::{FifoWindow, TableSource, virtual_table, virtual_table_with};
 pub use state::{ExportStamp, ExportView, TableState};
 // Поле фильтра — общее для таблицы и дерева (живёт в `egui-mods-core`).
 pub use egui_mods_core::filter_bar::{FilterBarLabels, FilterBarOptions, FilterCount, filter_bar};

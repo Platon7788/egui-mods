@@ -189,7 +189,7 @@ fn stamp_detects_sliding_fifo_window_with_constant_len_and_version() {
         revision: 0,
     };
     let mut state = TableState::new();
-    let view = state.export_order_source_with(&src, &(), 1, &cols);
+    let view = state.export_order(&src, 1, &cols);
     assert!(!view.is_stale(&state, &src, 1, &cols));
     // Выселили голову, добавили хвост: len и rows_version те же.
     src.rows.remove(0);
@@ -199,7 +199,7 @@ fn stamp_detects_sliding_fifo_window_with_constant_len_and_version() {
         view.is_stale(&state, &src, 1, &cols),
         "first_sequence сдвинулся"
     );
-    let view = state.export_order_source_with(&src, &(), 1, &cols);
+    let view = state.export_order(&src, 1, &cols);
     src.revision = 1;
     assert!(view.is_stale(&state, &src, 1, &cols), "content_revision");
 }
@@ -328,7 +328,7 @@ fn fifo_eviction_is_data_but_pure_fifo_growth_is_not() {
         revision: 0,
     };
     let mut state = TableState::new();
-    let view = state.export_order_source_with(&src, &(), 1, &cols);
+    let view = state.export_order(&src, 1, &cols);
     // Дописали в хвост, голова на месте: индексы верны.
     src.rows.push(Row(4, true));
     assert!(!view.data_stale(&state, &src, 1), "рост окна без выселения");
@@ -341,7 +341,7 @@ fn fifo_eviction_is_data_but_pure_fifo_growth_is_not() {
     src.rows.push(Row(6, true));
     assert!(view.data_stale(&state, &src, 1), "выселение с ростом");
     // content_revision.
-    let view = state.export_order_source_with(&src, &(), 1, &cols);
+    let view = state.export_order(&src, 1, &cols);
     src.revision = 1;
     assert!(view.data_stale(&state, &src, 1), "content_revision");
 }
@@ -364,7 +364,7 @@ fn source_identity_change_is_data_stale() {
     let cols = cols();
     let mut state = TableState::new();
     let a = Id(1, vec![Row(1, true), Row(2, true)]);
-    let view = state.export_order_source_with(&a, &(), 1, &cols);
+    let view = state.export_order(&a, 1, &cols);
     assert!(!view.data_stale(&state, &a, 1));
     // `clear()` у стримингового источника создаёт новую identity — даже с
     // бо́льшей длиной это другие данные.

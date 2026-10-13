@@ -2,6 +2,29 @@
 
 ## Не выпущено
 
+### Удаление устаревшего (2026-10-13)
+
+Устаревшие пути удалены без прослоек совместимости.
+
+- **Несовместимо:** `HexConfig::edit` по умолчанию `EditMode::ReadOnly` (правка —
+  opt-in; раньше `Explicit`). Миграция: `HexConfig { edit: EditMode::Explicit, .. }`.
+  С `serde`: конфиги, сохранённые без поля `edit`, теперь загружаются как `ReadOnly`.
+- **Несовместимо:** одна типизированная схема ошибок. `eval_goto(input, env)`
+  возвращает `Result<u64, GotoError>` (строковые `eval_goto`/`eval_goto_in` удалены;
+  бывш. `eval_goto_err` стал `eval_goto`). Текст: `err.message(&cfg.texts)`.
+  `Pattern::{parse_hex, from_text, from_int, from_query}` возвращают
+  `Result<Pattern, PatternError>` (строковые обёртки и `from_query_in` удалены, суффикс
+  `_err` убран). `SearchJob::error()` и `SearchState::error` — `PatternError`
+  (`error_kind` удалён). Текст: `e.message(&labels)`.
+- **Несовместимо:** русские `CopyFormat::label()`, `RegionKind::label()`,
+  `ByteCategory::label()` удалены — `label_in(&cfg.texts)`. Технические `label()` у
+  `Radix`/`Unit`/`Endian`/`TextEncoding` остались.
+- **Несовместимо:** `HexState::bookmarks()` теперь возвращает `&Bookmarks`;
+  изменяемый доступ — `bookmarks_mut()`; `bookmarks_ref()` удалён.
+- `layout` (`Geometry`, `Hit`) и `HexState::{geometry, drawn_scroll, glyph_layouts,
+  window_reads}` больше не `#[doc(hidden)]`: документированный публичный API для
+  оверлеев хоста (README, раздел Geometry).
+
 ### Фокус и цвета на акценте (2026-10-12)
 
 - `HexTheme::cursor_text` (новое поле, пресеты заполнены): цвет цифр и символа
@@ -65,7 +88,7 @@
   актуального `KeyMap`), подсказка при наведении, описание для скринридера, подпись
   разделителя, ошибки goto/`Pattern`/`FillError`, подписи инспектора и поле `revision`.
   `CopyFormat::label_in(&HexLabels)`, `RegionKind::label_in`, `ByteCategory::label_in`
-  (`label()` по-прежнему русские); `eval_goto_in`, `Pattern::from_query_in`,
+  (русские `label()` позже удалены); `GotoError::message`,
   `PatternError::message`, `GotoError::message`, `FillError::message` — тексты по подписям
   хоста. Кэш подсказки при наведении учитывает отпечаток подписей и поколение окна/детекта
   именно того куска, над которым курсор.

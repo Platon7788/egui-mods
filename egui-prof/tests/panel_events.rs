@@ -1,7 +1,7 @@
-//! Событийная перерисовка [`ProfPanel`]: с `Collector` и с
-//! `LiveCollector` в простое нет ни одного запланированного кадра, запись
-//! другого потока заказывает кадр, а приложение, профилирующее собственный
-//! кадр UI (как `examples/demo.rs`), не крутит кадры само себе.
+//! Событийная перерисовка [`ProfPanel`] с `LiveCollector`: в простое нет ни
+//! одного запланированного кадра, запись другого потока заказывает кадр, а
+//! приложение, профилирующее собственный кадр UI (как `examples/demo.rs`),
+//! не крутит кадры само себе.
 
 mod common;
 
@@ -11,7 +11,7 @@ use common::{Slots, manual, zone};
 use egui::Id;
 use egui_prof::ProfPanel;
 use egui_test_rig::{FrameOutput, Rig};
-use prof_core::{Capture, Collector, LiveCollector, Profiler};
+use prof_core::{Capture, LiveCollector, Profiler};
 
 const MS: u64 = 1_000_000;
 
@@ -71,18 +71,18 @@ fn wait_for(what: &str, mut cond: impl FnMut() -> bool) {
 }
 
 #[test]
-fn collector_panel_is_idle_without_data_and_repaints_on_data_events() {
+fn live_panel_is_idle_without_data_and_repaints_on_data_events() {
     let p = manual();
-    let mut s = Slots::default();
-    zone(&p, &mut s, "work", MS);
-    let mut panel =
-        ProfPanel::new(Id::new("sync-events")).with_collector(Collector::new(p.clone()));
+    let live = LiveCollector::new(p.clone()).expect("поток приёма");
+    let mut panel = ProfPanel::new(Id::new("live-events")).with_live(live);
     let rig = Rig::new([1000.0, 600.0]);
+    let _ = show(&rig, &mut panel);
+    panel.live().unwrap().flush();
+    quiet(&rig, &mut panel);
     let mut out = show(&rig, &mut panel);
     for _ in 0..30 {
         out = show(&rig, &mut panel);
     }
-    assert!(!panel.config.poll_repaint, "с коллектором — без опроса");
     assert_eq!(
         out.repaint_delay(),
         Duration::MAX,
@@ -92,12 +92,12 @@ fn collector_panel_is_idle_without_data_and_repaints_on_data_events() {
 
     // Первая запись другого потока после сна — событие, кадр заказан.
     zone_elsewhere(&p);
-    assert!(
-        rig.ctx().has_requested_repaint(),
-        "данные пришли — кадр заказан событием, без таймера"
+    wait_for(
+        "данные пришли — кадр заказан событием, без таймера",
+        || rig.ctx().has_requested_repaint(),
     );
     let _ = show(&rig, &mut panel);
-    assert_eq!(panel.collector().unwrap().capture().zone_count(), 2);
+    assert_eq!(panel.live().unwrap().read().zone_count(), 1);
 
     // Хвост после выключения записи — тоже событием.
     let (opened_tx, opened_rx) = std::sync::mpsc::channel();
@@ -115,57 +115,31 @@ fn collector_panel_is_idle_without_data_and_repaints_on_data_events() {
         })
     };
     opened_rx.recv().unwrap();
-    for _ in 0..30 {
-        out = show(&rig, &mut panel);
-    }
+    panel.live().unwrap().flush();
+    quiet(&rig, &mut panel);
     p.set_enabled(false);
-    for _ in 0..30 {
-        out = show(&rig, &mut panel);
-    }
+    panel.live().unwrap().flush();
+    quiet(&rig, &mut panel);
+    let out = show(&rig, &mut panel);
     assert_eq!(out.repaint_delay(), Duration::MAX, "выключено, тихо");
     close_tx.send(()).unwrap();
     worker.join().unwrap();
-    assert!(rig.ctx().has_requested_repaint(), "конец зоны — событие");
+    wait_for("конец зоны — событие", || {
+        rig.ctx().has_requested_repaint()
+    });
+    wait_for("хвост принят", || {
+        panel.live().unwrap().read().open_zones().count() == 0
+    });
     let _ = show(&rig, &mut panel);
-    assert_eq!(
-        panel.collector().unwrap().capture().open_zones().count(),
-        0,
-        "хвост принят"
-    );
 
     // Включение записи из кода: первая запись после него — событие.
-    for _ in 0..30 {
-        let _ = show(&rig, &mut panel);
-    }
+    panel.live().unwrap().flush();
+    quiet(&rig, &mut panel);
     p.set_enabled(true);
     zone_elsewhere(&p);
-    assert!(rig.ctx().has_requested_repaint());
-}
-
-#[test]
-fn self_profiling_ui_does_not_spin_the_collector_panel() {
-    let p = manual();
-    let mut s = Slots::default();
-    let mut panel = ProfPanel::new(Id::new("sync-self")).with_collector(Collector::new(p.clone()));
-    let rig = Rig::new([1000.0, 600.0]);
-    // Кадр как в демо: зоны потока UI в каждом кадре.
-    let mut out = show(&rig, &mut panel);
-    // Кадры по вводу (движение мыши): зоны UI в каждом.
-    for _ in 0..40 {
-        zone(&p, &mut s, "ui", 1_000);
-        out = show(&rig, &mut panel);
-    }
-    // Ввод кончился: кадры — только заказанные.
-    run_event_loop(&rig, &mut panel, out, |_| zone(&p, &mut s, "ui", 1_000));
-    assert!(
-        !rig.ctx().has_requested_repaint(),
-        "свои зоны кадра новый кадр не заказывают"
-    );
-    zone_elsewhere(&p);
-    assert!(
-        rig.ctx().has_requested_repaint(),
-        "чужой поток — заказывает"
-    );
+    wait_for("запись после включения", || {
+        rig.ctx().has_requested_repaint()
+    });
 }
 
 #[test]
@@ -250,7 +224,7 @@ fn hidden_live_panel_detaches_history_and_stays_asleep() {
     // Скрытую всё же нарисовали — замершая история с пометкой.
     let out = show(&rig, &mut panel);
     assert!(
-        out.has_text(panel.theme.strings.panel_hidden.as_ref()),
+        out.has_text(panel.theme.strings.workspace_history_detached.as_ref()),
         "{:?}",
         out.texts()
     );
@@ -266,7 +240,7 @@ fn hidden_live_panel_detaches_history_and_stays_asleep() {
         rig.ctx().has_requested_repaint()
     });
     let out = show(&rig, &mut panel);
-    assert!(!out.has_text(panel.theme.strings.panel_hidden.as_ref()));
+    assert!(!out.has_text(panel.theme.strings.workspace_history_detached.as_ref()));
     let c = panel.live().unwrap().read();
     assert_eq!(c.integrity().lost_blocks, 0, "разрыв — не потеря");
     assert!(
@@ -277,21 +251,26 @@ fn hidden_live_panel_detaches_history_and_stays_asleep() {
     );
 
     // Без живого коллектора скрывать нечего.
-    let mut sync = ProfPanel::new(Id::new("sync-hidden")).with_collector(Collector::new(p));
-    assert!(!sync.set_visible(false));
-    assert!(sync.is_visible());
+    let mut none = ProfPanel::new(Id::new("none-hidden"));
+    assert!(!none.set_visible(false));
+    assert!(none.is_visible());
 }
 
 #[test]
 fn panel_saves_exports_and_loads_a_baseline_in_background() {
     let p = manual();
     let mut s = Slots::default();
+    let live = LiveCollector::new(p.clone()).expect("поток приёма");
+    let mut panel = ProfPanel::new(Id::new("io")).with_live(live);
+    let rig = Rig::new([1000.0, 600.0]);
+    let _ = show(&rig, &mut panel);
     for _ in 0..3 {
         zone(&p, &mut s, "work", MS);
     }
-    let mut panel = ProfPanel::new(Id::new("io")).with_collector(Collector::new(p));
-    let rig = Rig::new([1000.0, 600.0]);
-    let _ = show(&rig, &mut panel);
+    wait_for("зоны приняты", || {
+        panel.live().unwrap().read().zone_count() == 3
+    });
+    panel.live().unwrap().flush();
     quiet(&rig, &mut panel);
     // Каталог цели сборки, а не системный temp: тест не зависит от
     // свободного места на системном диске (падал при переполненном C:).

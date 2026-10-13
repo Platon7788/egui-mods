@@ -2,6 +2,12 @@
 
 ## Не выпущено
 
+### Удаление устаревшего (2026-10-13)
+
+- **Ломающее:** удалены `apply(ctx)`, `apply_palette`, `visuals` и `NAME`.
+  Миграция: `apply(ctx)` -> `PACK.apply(ctx)`; `apply_palette` / `visuals` ->
+  `egui_theme::apply` / `egui_theme::visuals(&PALETTE)`; `NAME` -> `PACK.name`.
+
 ### Смысловые токены (2026-10-12)
 
 - `pub const SEMANTIC: SemanticTokens` — явные `categorical` (8 цветов) и

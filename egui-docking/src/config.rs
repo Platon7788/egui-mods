@@ -51,8 +51,10 @@ impl Default for DockLabels {
 
 /// Настройки дока.
 ///
-/// **Докинг выключен по умолчанию** ([`Self::docking_enabled`] `= false`):
-/// док рисует фиксированную раскладку — сплиты и группы вкладок; вкладки
+/// **Докинг, контекстное меню вкладки и разворот двойным кликом выключены
+/// по умолчанию** ([`Self::docking_enabled`], [`Self::context_menu`] и
+/// [`Self::maximize_on_double_click`] `= false`; все три включает
+/// [`Self::docking`]): док рисует фиксированную раскладку — сплиты и группы вкладок; вкладки
 /// переключаются, закрываются и переставляются внутри своей ленты,
 /// разделители тянутся ([`Self::resizable_splits`]), но перетаскивания
 /// панелей между группами, сплита, выноса в окно и возврата в док нет.
@@ -91,12 +93,15 @@ pub struct DockConfig {
     /// Размер нового плавающего окна.
     pub float_size: Vec2,
     /// Двойной клик по вкладке закреплённой группы разворачивает группу
-    /// на всю область (повторный — восстанавливает).
+    /// на всю область (повторный — восстанавливает). По умолчанию выключено
+    /// (opt-in).
     pub maximize_on_double_click: bool,
     /// Отдать закрытие наружу: вместо удаления — событие
     /// [`crate::DockEvent::CloseRequested`], панель удаляет приложение.
     pub defer_close: bool,
     /// Контекстное меню вкладки (вынести / вернуть / развернуть / закрыть).
+    /// По умолчанию выключено (opt-in). Без него не показываются и пункты
+    /// [`crate::DockViewer::context_menu`].
     pub context_menu: bool,
     /// Доступность с клавиатуры (opt-in, по умолчанию `false`): разделители
     /// получают клавиатурный фокус (Tab) и двигаются стрелками на
@@ -128,22 +133,28 @@ impl Default for DockConfig {
             edge_drop_fraction: 0.25,
             group_drop_fraction: 0.5,
             float_size: Vec2::new(360.0, 260.0),
-            maximize_on_double_click: true,
+            maximize_on_double_click: false,
             defer_close: false,
-            context_menu: true,
+            context_menu: false,
             keyboard_splitters: false,
-            tabs: TabControlConfig::default(),
+            tabs: TabControlConfig {
+                drag_reorder: true,
+                ..TabControlConfig::default()
+            },
             labels: DockLabels::default(),
         }
     }
 }
 
 impl DockConfig {
-    /// Конфигурация с включённым докингом (остальное — по умолчанию).
+    /// Полный набор IDE: докинг, контекстное меню вкладки, разворот
+    /// двойным кликом (остальное — по умолчанию).
     #[must_use]
     pub fn docking() -> Self {
         Self {
             docking_enabled: true,
+            context_menu: true,
+            maximize_on_double_click: true,
             ..Self::default()
         }
     }
@@ -194,8 +205,11 @@ mod tests {
 
     #[test]
     fn docking_is_off_by_default() {
-        assert!(!DockConfig::default().docking_enabled);
-        assert!(DockConfig::docking().docking_enabled);
+        let d = DockConfig::default();
+        assert!(!d.docking_enabled && !d.context_menu && !d.maximize_on_double_click);
+        assert!(d.tabs.drag_reorder, "перестановка внутри ленты включена");
+        let c = DockConfig::docking();
+        assert!(c.docking_enabled && c.context_menu && c.maximize_on_double_click);
     }
 
     #[test]

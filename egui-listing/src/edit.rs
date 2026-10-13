@@ -110,11 +110,6 @@ pub(crate) fn begin_edit(
     state.edit_session = state.edit_session.wrapping_add(1);
     state.edit_origin = Some(EditOrigin {
         session: state.edit_session,
-        tracked_line: ctx.line,
-        role: ctx.role,
-        address: ctx.address,
-        symbol: ctx.symbol,
-        old: ctx.old.clone(),
         kind: l.kind,
         line_id: source.line_id(line),
         had_comment: l.comment.is_some(),
@@ -128,22 +123,21 @@ pub(crate) fn cancel_edit(state: &mut ListingState) {
     state.edit_origin = None;
 }
 
-/// Метаданные публичного контекста не могут переопределить цель или исходный текст.
+/// Сессия и её исходная идентичность создаются только в `begin_edit` и
+/// живут вместе: расхождение — внутренняя ошибка, а не ввод хоста (поле
+/// `editing` приватно). В релизе такая сессия завершается как `IdentityChanged`.
 /// Проверяется до любого внутреннего переноса индекса при смене версии.
 pub(crate) fn validate_edit_origin(state: &ListingState) -> Result<(), EditInterruptionReason> {
-    use EditInterruptionReason::MissingOrigin;
-    let ed = state.editing.as_ref().ok_or(MissingOrigin)?;
-    let origin = state.edit_origin.as_ref().ok_or(MissingOrigin)?;
-    if origin.session != state.edit_session
-        || ed.line != origin.tracked_line
-        || ed.role != origin.role
-        || ed.address != origin.address
-        || ed.symbol != origin.symbol
-        || ed.old != origin.old
-    {
-        return Err(MissingOrigin);
+    if state.editing.is_none() {
+        return Err(EditInterruptionReason::TargetMissing);
     }
-    Ok(())
+    match &state.edit_origin {
+        Some(origin) if origin.session == state.edit_session => Ok(()),
+        _ => {
+            debug_assert!(false, "сессия редактирования без исходной идентичности");
+            Err(EditInterruptionReason::IdentityChanged)
+        }
+    }
 }
 
 /// Завершить сессию без применения, сохранив весь черновик в событии.
@@ -177,7 +171,7 @@ fn validate_edit(
         .edit_origin
         .as_ref()
         .filter(|origin| origin.session == state.edit_session)
-        .ok_or(Reason::MissingOrigin)?;
+        .ok_or(Reason::IdentityChanged)?;
     if ed.line >= source.line_count() {
         return Err(Reason::TargetMissing);
     }
@@ -510,7 +504,10 @@ mod tests {
     }
 
     fn session(source: &Source, role: EditableRole) -> (ListingState, ListingConfig) {
-        let cfg = ListingConfig::default();
+        let cfg = ListingConfig {
+            editable: true,
+            ..ListingConfig::default()
+        };
         let mut state = ListingState::new();
         source.refresh(&mut state, &cfg);
         begin_edit(
@@ -557,8 +554,7 @@ mod tests {
             (5, Reason::IdentityChanged),
             (6, Reason::PermissionDenied),
             (7, Reason::DataChanged),
-            (8, Reason::MissingOrigin),
-            (9, Reason::IdentityChanged),
+            (8, Reason::IdentityChanged),
         ] {
             let source = Source::new();
             let (mut state, mut cfg) = session(&source, EditableRole::Label);
@@ -574,8 +570,7 @@ mod tests {
                 5 => source.id.set(None),
                 6 => cfg.editable = false,
                 7 => source.version.set(2),
-                8 => state.edit_origin = None,
-                9 => source.line.borrow_mut().kind = crate::types::LineKind::FunctionHeader,
+                8 => source.line.borrow_mut().kind = crate::types::LineKind::FunctionHeader,
                 _ => unreachable!(),
             }
             if case != 7 {
@@ -613,48 +608,26 @@ mod tests {
     }
 
     #[test]
-    fn public_target_mutations_cannot_override_session_origin() {
-        for case in 0..5 {
-            let source = Source::new();
-            let (mut state, cfg) = session(&source, EditableRole::Label);
-            let ed = state.editing.as_mut().unwrap();
-            match case {
-                0 => ed.old = SmolStr::new("forged"),
-                1 => ed.symbol = Some(crate::types::SymbolId(99)),
-                2 => ed.address = Some(0x2000),
-                3 => ed.role = EditableRole::Comment,
-                4 => ed.line = 1,
-                _ => unreachable!(),
-            }
-            assert_eq!(
-                validate_edit_origin(&state),
-                Err(EditInterruptionReason::MissingOrigin)
-            );
-            let mut events = ListingEvents::default();
-            assert!(!commit_edit(&source, &cfg, &mut state, &mut events));
-            assert_eq!(
-                events.edit_interrupted.unwrap().reason,
-                EditInterruptionReason::MissingOrigin
-            );
-        }
-    }
-
-    #[test]
-    fn cancellation_invalidates_cloned_context_and_active_begin_keeps_draft() {
+    fn cancel_and_take_close_the_session_and_active_begin_keeps_draft() {
         let source = Source::new();
         let (mut state, cfg) = session(&source, EditableRole::Label);
-        let session = state.edit_session;
+        let opened = state.edit_session;
         begin_edit(&source, &cfg, &mut state, 0, EditableRole::Comment, None);
-        assert_eq!(state.edit_session, session);
+        assert_eq!(state.edit_session, opened);
         assert_eq!(state.editing.as_ref().unwrap().role, EditableRole::Label);
-        let cloned = state.editing.clone();
-        cancel_edit(&mut state);
-        assert!(state.edit_origin.is_none());
-        state.editing = cloned;
-        assert_eq!(
-            validate_edit_origin(&state),
-            Err(EditInterruptionReason::MissingOrigin)
-        );
+        assert_eq!(state.edit_context().unwrap().role, EditableRole::Label);
+        state.cancel_edit();
+        assert!(state.edit_context().is_none() && state.edit_origin.is_none());
+        assert!(state.take_edit().is_none());
+        // take_edit возвращает черновик и забывает идентичность.
+        let (mut state, _) = session(&source, EditableRole::Label);
+        let draft = state.take_edit().unwrap();
+        assert_eq!(draft.buffer, "  draft preserved  ");
+        assert!(state.edit_context().is_none() && state.edit_origin.is_none());
+        // Заменённый буфер — единственное, что хост меняет в открытой сессии.
+        let (mut state, _) = session(&source, EditableRole::Label);
+        *state.edit_buffer_mut().unwrap() = "host".to_owned();
+        assert_eq!(state.edit_context().unwrap().buffer, "host");
     }
 
     #[test]

@@ -117,7 +117,6 @@ if let Some(title) = &response.title {
 | `.title_font(FontId)`   | `proportional(13.5)` | title font |
 | `.icon_font(FontId)`    | `proportional(15)` | icon font (icon fonts in a named family) |
 | `.open(&mut bool)`      | none       | hides window when `false`; enables `×` and `Esc` |
-| `.collapsed(&mut bool)` | none       | app-controlled collapse; read before, written after the frame |
 | `.theme(&WindowTheme)`  | `WindowTheme::DEFAULT` | frame colors |
 | `.labels(&WindowLabels)`| `WindowLabels::DEFAULT` | AccessKit labels |
 | `.title_bar_extra(f)`   | none       | your widgets in the title bar |
@@ -156,10 +155,8 @@ Static helpers (all take the same `id_salt` as `WindowPanel::new`):
 
 | Function | Effect |
 |----------|--------|
-| `WindowPanel::set_collapsed(ctx, id, bool)` | collapse / expand (applies at the next show) |
-| `WindowPanel::is_collapsed(ctx, id) -> Option<bool>` | `None` until the window has been shown |
 | `WindowPanel::state(ctx, id) -> Option<WindowState>` | snapshot for saving a layout |
-| `WindowPanel::set_state(ctx, id, WindowState)` | restore a layout (next frame) |
+| `WindowPanel::set_state(ctx, id, WindowState)` | restore a layout, collapse or expand from outside (next frame; also cancels an active gesture) |
 | `WindowPanel::close_button_rect(ctx, id) -> Option<Rect>` | the × hit rect from the last drawn frame (what is painted and clicked; for app tests, like `Modal::close_button_rect`); `None` when the window was not drawn, is hidden, has no × (`closable(false)` / no `open`) or the header collapsed into the overflow menu |
 | `WindowPanel::bring_to_front(ctx, id)` | raise at the next show |
 | `WindowPanel::drawn_rect(ctx, id) -> Option<Rect>` | the drawn rect from the last show; `None` before the first show or after `forget` |
@@ -198,7 +195,77 @@ Escape routing is separate and respects the input event order.
 
 Save `requested_state` on completion or cancellation, rather than using
 `rect` as a layout snapshot. An idle frame does not report a completed gesture.
-See [migration notes](docs/MIGRATION.md) for viewport isolation and UI ID changes.
+
+## Contracts
+
+### Geometry and lifecycle
+
+`WindowResponse::rect` is the outer frame that was actually drawn — use it for
+hit-testing, context menus and drop targets. `requested_state` is the
+snapshot to persist: a temporary viewport shrink, collapse and maximize do not
+replace the restore size with a clipped one.
+
+`dragged` / `resized` mean an active primary gesture. To save when it ends use
+`drag_finished` / `resize_finished`; the final pointer move on release is
+already part of the snapshot. Cancellation is reported separately
+(`drag_cancelled` / `resize_cancelled`, no success finish) and keeps the last
+applied geometry, so an app that saves only on events must handle
+cancellation too. Events are not repeated while idle.
+
+A `move + primary release + later hover move` frame uses the release position
+as the end of the gesture. Middle / secondary buttons never change the
+geometry. Disabling a capability, hiding the window or losing focus ends a
+transient gesture instead of resuming it on the next open.
+
+The window's own x / Esc marks the close at once: `open_expanded(true)` applies
+on reopen even without a `show(open = false)` frame in between. An external
+false -> true that was never passed to `show` cannot be observed.
+
+### Viewports and state
+
+The window key (and its layer) is qualified by the viewport everywhere, ROOT
+included; state, registry, focus trace and transient gestures are separate per
+viewport because egui keeps Areas and passes per viewport. `id_salt` must stay
+stable between frames. To move a window between viewports take
+`WindowPanel::state` in the source viewport and pass it to
+`WindowPanel::set_state` in the target one.
+
+Title-extra and body have separate, stable explicit `Ui` ids, so adding
+optional controls does not change the auto-ids of the content. Keep your own
+long-lived history (cursor, undo, scroll) under explicit stable widget ids.
+
+### Workspace body frame
+
+`.body_frame(true)` adds an inset frame below the title bar (off by default,
+so the plain look and zero-margin docking stay). `WindowState` describes the
+outer frame; content, clip and scrolling share one inner area, `auto_height`
+accounts for the frame and padding, collapse hides the body. Theme fields:
+`body_frame_fill`, `body_frame_stroke`, `body_frame_corner_radius`,
+`body_frame_inset` (outer gap inside the body) and `body_frame_padding`
+(extra inner padding on top of `body_margin`). For a body without margin use
+`Margin::ZERO` and the frame padding you need. Numbers are normalized and
+insets are limited by the available geometry. The palette comes from
+`egui_theme_kit::widgets::window_theme`; the widget is not tied to theme packs.
+Prefer `..WindowTheme::DEFAULT` / `..WindowLabels::default()` in struct
+literals.
+
+### Font sizes
+
+Title and icon `FontId::size` is normalized: non-positive or non-finite sizes
+get the matching default, finite ones are clamped to `1..=128` logical points
+(a resource bound for the short title strip). The `FontFamily` is kept and
+must be registered by the app in egui; normalization does not install fonts.
+
+### Escape and layer order
+
+A primary press on a visible window before a plain Escape in the same input
+batch addresses the Escape to that window regardless of callback order. A later
+hover does not change the target; a press after Escape and a secondary press do
+not redirect it. The same logical-modifier predicate as `consume_key` is used.
+The target is fixed before the close / hide, so the event never moves to a
+neighbouring window. Body handling, an editor's focus, modals and real popups
+keep priority; a forced-open popup is read through `Context`, not only
+`Memory`.
 
 ## Theme
 
@@ -239,8 +306,8 @@ menu used when the title bar cannot fit the individual controls.
 ## State and persistence
 
 State (position, size, collapsed, maximized, "was closed") is kept in
-`ctx.data` under a viewport-qualified window key. ROOT retains its legacy
-key. The stored size is the **requested**
+`ctx.data` under a viewport-qualified window key (every viewport, ROOT
+included). The stored size is the **requested**
 one: clamping to the area happens only while drawing, so a window first
 shown on a small screen (or pushed off-screen by a shrinking viewport) gets
 its full size and position back when there is room again. Dragging stores

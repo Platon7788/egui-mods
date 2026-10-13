@@ -2,6 +2,18 @@
 
 ## Не выпущено
 
+### Удаление устаревшего в `egui-prof` (2026-10-13)
+
+- Вьюер следует удалениям `egui-prof` (подробности и переходы — его
+  CHANGELOG): `ProfConfig::poll_repaint` убран (опроса перерисовки нет:
+  живые сессии будят UI событием `LiveCapture::on_change`),
+  `prof_workspace(.., None)` — новая сигнатура с необязательным слотом
+  приложения, в тестах `ProfState::set_baseline` заменён на
+  `replace_baseline`.
+- Вкладки сессий и файлов (`egui-tabs`) задают перетаскивание порядка
+  явно: `TabControlConfig { drag_reorder: true, .. }` — в `egui-tabs`
+  оно теперь по умолчанию выключено.
+
 - Переход в IDE использует общий код `egui_prof` (`check_jump_target`,
   `ide_args`, `spawn_detached`, `IdeLauncher`): своя копия удалена. Проверка
   пути и запуск — в фоновом потоке (кадр не ждёт), `wait()` там же; на

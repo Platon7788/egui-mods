@@ -7,15 +7,13 @@ is sampled from the VCL Style Viewer "Dark Outlet Media" reference
 `ground` / `surface` / `well`).
 
 ```rust
-egui_theme_dark_outlet::apply(&ctx);
-// or via the descriptor / the egui-theme-kit registry:
 egui_theme_dark_outlet::PACK.apply(&ctx);
+// or via the egui-theme-kit registry:
+egui_theme_kit::by_id("dark-outlet").unwrap().apply(&ctx);
 ```
 
 - `PALETTE: ThemePalette`, `SEMANTIC: SemanticTokens` (explicit categorical
-  + `special` colors), `PACK: ThemePack` (`id = "dark-outlet"`), `NAME`,
-  `apply(ctx)`; re-exports `egui_theme::apply` as `apply_palette` and
-  `egui_theme::visuals`.
+  + `special` colors), `PACK: ThemePack` (`id = "dark-outlet"`; `PACK.name`, `PACK.apply(ctx)`).
 - `CANVAS_PNG` — seamless charcoal micro-texture (128×128 px),
   `assets/canvas.png`: a 4×4 cell of three greys (`#0C0C0C` / `#101010` /
   `#242424`, averaging to `ground`) repeated; generator —

@@ -170,9 +170,9 @@ pub trait TableRow {
     /// Принимает ли таблица сброс `payload` в **пустое место под строками**
     /// (при [`TableConfig::accept_drops`]; строки там нет — решает тип
     /// строки). `true` — подсветка пустой зоны цветом
-    /// [`TableTheme::drop_target`], курсор `Grabbing`, `drop_over` и
+    /// [`TableTheme::drop_target`], курсор `Grabbing`, `drop_allowed()` и
     /// `dropped` с `dropped_on == None`; `false` — отметка «нельзя»
-    /// ([`TableTheme::drop_denied`]), курсор `NoDrop`, ни `drop_over`, ни
+    /// ([`TableTheme::drop_denied`]), курсор `NoDrop`, ни `drop_allowed()`, ни
     /// `dropped`.
     ///
     /// По умолчанию — `true`: так было до появления метода, и сброс «в
@@ -438,14 +438,8 @@ pub struct CellStyle {
     pub fg: Option<Color32>,
 }
 
-/// Режим выделения строк.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-pub enum Selection {
-    #[default]
-    None,
-    Single,
-    Multi,
-}
+/// Режим выделения строк (общий для таблицы и дерева, живёт в `egui-mods-core`).
+pub use egui_mods_core::Selection;
 
 /// Что рисовать из линий сетки.
 #[derive(Copy, Clone, Debug)]
@@ -757,25 +751,31 @@ pub struct TableEvents {
     pub dropped_on: Option<usize>,
     /// Позиция сброса относительно `drop_hover` / `dropped_on`.
     pub drop_position: Option<DropPosition>,
-    /// Payload идёт над телом таблицы и сброс здесь возможен (разрешённая
-    /// строка или пустое место под строками при
-    /// [`TableRow::accepts_drop_empty`]) — например, чтобы подсветить
-    /// панель целиком.
-    pub drop_over: bool,
     /// Payload [`RowDragPayload`] сейчас над телом или шапкой таблицы
     /// (только при [`TableConfig::accept_drops`]): `Some(true)` — сброс
     /// здесь возможен, `Some(false)` — нельзя (запрещённая строка, шапка
     /// колонок). Хост рисует вне виджета подсказку, когда указатель не над
-    /// таблицей, и не гадает, где кончается шапка. `drop_over` остаётся
-    /// прежним: только «можно, над телом».
+    /// таблицей, и не гадает, где кончается шапка. Сброс над телом возможен
+    /// ровно при `Some(true)` — см. [`Self::drop_allowed`].
     pub drop_hovering: Option<bool>,
     /// Прямоугольник тела (ниже шапки, без полосы прокрутки) в этом кадре.
     pub body_rect: Option<Rect>,
     /// Сброс над телом таблицы — на разрешённую строку (`dropped_on`) или в
     /// разрешённое пустое место под строками (`dropped_on == None`).
     pub dropped: bool,
-    /// Payload [`RowDragPayload`] во время `drop_over` / `dropped`.
+    /// Payload [`RowDragPayload`] во время `drop_allowed()` / `dropped`.
     pub drop_payload: Option<Arc<RowDragPayload>>,
+}
+
+impl TableEvents {
+    /// Payload над телом таблицы и сброс здесь возможен (разрешённая строка
+    /// или пустое место под строками при [`TableRow::accepts_drop_empty`]) —
+    /// например, чтобы подсветить панель целиком. То же, что
+    /// `drop_hovering == Some(true)`.
+    #[must_use]
+    pub fn drop_allowed(&self) -> bool {
+        self.drop_hovering == Some(true)
+    }
 }
 
 /// Тип содержимого ячейки. Виджет диспатчит рендер по этому значению.

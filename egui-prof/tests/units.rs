@@ -87,7 +87,6 @@ fn config_sanitizes_nan_inf_zero_negative() {
         ruler_h: f32::NEG_INFINITY,
         frame_bar_h: -1.0,
         minimap_h: f32::NAN,
-        timeline_fraction: 7.0,
         lod_px: 0.0,
         min_label_px: f32::NAN,
         min_tick_px: -1.0,
@@ -98,8 +97,6 @@ fn config_sanitizes_nan_inf_zero_negative() {
         key_zoom_rate: -1.0,
         key_pan_rate: f32::INFINITY,
         repaint_fps: 0.0,
-        idle_after_ms: f32::NAN,
-        idle_repaint_ms: -5.0,
         stats_throttle_ms: f32::INFINITY,
         frame_budget_ms: 0.0,
         frame_bar_px: f32::NAN,
@@ -116,7 +113,6 @@ fn config_sanitizes_nan_inf_zero_negative() {
         c.ruler_h,
         c.frame_bar_h,
         c.minimap_h,
-        c.timeline_fraction,
         c.lod_px,
         c.min_label_px,
         c.min_tick_px,
@@ -124,8 +120,6 @@ fn config_sanitizes_nan_inf_zero_negative() {
         c.key_zoom_rate,
         c.key_pan_rate,
         c.repaint_fps,
-        c.idle_after_ms,
-        c.idle_repaint_ms,
         c.stats_throttle_ms,
         c.frame_budget_ms,
         c.frame_bar_px,
@@ -136,7 +130,6 @@ fn config_sanitizes_nan_inf_zero_negative() {
     }
     assert!(c.row_h > 0.0 && c.lod_px > 0.0 && c.repaint_fps > 0.0);
     assert!(c.frame_budget_ms > 0.0 && c.frame_bar_px >= 1.0 && c.memory_h >= 8.0);
-    assert!((0.1..=0.95).contains(&c.timeline_fraction));
     assert!(c.min_span_ns.is_finite() && c.max_span_ns.is_finite());
     assert!(c.min_span_ns >= 1.0 && c.min_span_ns <= c.max_span_ns);
     assert!((c.min_span_ns..=c.max_span_ns).contains(&c.default_span_ns));
@@ -295,8 +288,14 @@ fn selection_config_is_sanitized() {
     .sanitized();
     assert_eq!(c.coalesce_history_ms, 400.0);
     assert_eq!(c.wall_clock_utc_offset_min, 1440);
+    // Склейка шагов истории не отключается: нижняя граница — 50 мс.
+    let zero = ProfConfig {
+        coalesce_history_ms: 0.0,
+        ..ProfConfig::default()
+    }
+    .sanitized();
+    assert_eq!(zero.coalesce_history_ms, 50.0);
     let d = ProfConfig::default();
-    assert!(d.range_select && d.zoom_box);
     assert_eq!(d.ruler_mode, egui_prof::RulerMode::FromStart);
 }
 
@@ -316,15 +315,14 @@ fn live_view_config_is_sanitized() {
     assert_eq!(c.plot_scale, PlotScale::Window);
     assert!(c.axis_shrink_ms >= 0.0);
     let d = ProfConfig::default();
-    assert!(d.live_hold_on_hover && d.detach_on_select && d.fit_on_open);
     assert_eq!(d.frame_bar_scale, FrameBarScale::Budget(2.0));
 }
 
 /// Поля камеры (этап 2) санитизируются; умолчания — колесо-масштаб,
-/// анимация, инерция, сдвиг полосы кадров перетаскиванием.
+/// анимация (с инерцией броска).
 #[test]
 fn camera_config_is_sanitized() {
-    use egui_prof::{FrameBarDrag, WheelMode};
+    use egui_prof::WheelMode;
     let c = ProfConfig {
         zoom_anim_ms: f32::NAN,
         fit_anim_ms: -5.0,
@@ -345,8 +343,7 @@ fn camera_config_is_sanitized() {
     .sanitized();
     assert_eq!((z.zoom_anim_ms, z.fit_anim_ms), (0.0, 0.0));
     assert_eq!(d.wheel_mode, WheelMode::Zoom);
-    assert!(d.animate && d.fling);
-    assert_eq!(d.frame_bar_drag, FrameBarDrag::Pan);
+    assert!(d.animate);
 }
 
 /// Полировка (этап 4): ручки окна на полосе кадров видны на её фоне,
@@ -382,7 +379,6 @@ fn polish_config_is_sanitized() {
     .sanitized();
     assert_eq!(c.lane_anim_ms, 120.0);
     let d = ProfConfig::default();
-    assert!(d.zone_duration_labels && d.header_wheel_scrolls && d.frame_bar_handles);
     assert!(!d.lane_drag, "перенос дорожек — по выбору");
     assert_eq!(d.density, Density::Normal);
     let custom = ProfConfig {

@@ -156,11 +156,10 @@ impl Default for GraphCopyLimits {
     }
 }
 
-/// Раскладка ввода. `preset` задаёт умолчания `pan_lmb / marquee_lmb /
-/// wheel_zooms`; остальные поля независимы.
+/// Раскладка ввода. [`InputConfig::preset`] задаёт умолчания `pan_lmb /
+/// marquee_lmb / wheel_zooms`; дальше поля независимы.
 #[derive(Clone, Debug)]
 pub struct InputConfig {
-    pub preset: InputPreset,
     /// LMB-drag по пустому холсту двигает камеру.
     pub pan_lmb: bool,
     /// LMB-drag по пустому холсту рисует рамку выделения (Shift — всегда).
@@ -177,7 +176,8 @@ pub struct InputConfig {
     /// (кроме текстовых полей). По умолчанию выключено: листинг/таблица
     /// рядом теряли бы клавиатуру от простого проезда мышью.
     pub auto_focus_steal: bool,
-    /// Разрешить перетаскивание узлов.
+    /// Разрешить перетаскивание узлов (opt-in, по умолчанию выключено;
+    /// per-node — `GraphView::can_move`).
     pub node_drag: bool,
     /// Клавиатурная навигация при фокусе.
     pub keyboard: bool,
@@ -196,7 +196,6 @@ impl InputConfig {
             InputPreset::Editor => (false, true, true),
         };
         Self {
-            preset,
             pan_lmb,
             marquee_lmb,
             wheel_zooms,
@@ -204,7 +203,7 @@ impl InputConfig {
             snap_to_grid: None,
             auto_focus: true,
             auto_focus_steal: false,
-            node_drag: true,
+            node_drag: false,
             keyboard: true,
             context_menu: true,
             copy_to_clipboard: true,

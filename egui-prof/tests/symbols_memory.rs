@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use egui::{Id, Modifiers};
 use egui_prof::prof_symbols::SymbolConfig;
-use egui_prof::{MemoryTab, ProfConfig, ProfState, ProfSymbols, ProfTheme, ProfView, prof_view};
+use egui_prof::{MemoryTab, ProfConfig, ProfState, ProfSymbols, ProfTheme, ProfView};
 use egui_test_rig::{Rig, ev};
 use prof_alloc::{Config, ProfAlloc};
 use prof_core::{Collector, LocationId, Profiler, install, profile_scope};
@@ -91,10 +91,15 @@ fn scenario(p: &Profiler) {
     st.show_memory_stack(stack);
     let id = Id::new("prof");
 
+    // Описание источника стенда создаётся первым кадром — вне зоны `panel`:
+    // это выделения теста, а не панели.
+    let _ = rig.frame(vec![], |ui| {
+        let _ = common::show_id(ui, id, &shown, &cfg, &theme, &mut st);
+    });
     let frame = |st: &mut ProfState, events: Vec<egui::Event>| {
         rig.frame(events, |ui| {
             let _z = profile_scope!("panel");
-            let _ = prof_view(ui, id, &shown, &cfg, &theme, st);
+            let _ = common::show_id(ui, id, &shown, &cfg, &theme, st);
         })
     };
     // Прогрев: счётчики — после первых кадров (см. `quiet.rs`).

@@ -569,7 +569,14 @@ mod tests {
         entered.wait();
         for _ in 0..4 {
             let _ = rig.frame_dt(0.0, vec![], |ui| {
-                let _ = crate::prof_view(ui, Id::new("initial-stats"), &cap, &cfg, &theme, &mut st);
+                let _ = crate::widget::render(
+                    ui,
+                    Id::new("initial-stats"),
+                    &cap,
+                    &cfg,
+                    &theme,
+                    &mut st,
+                );
             });
         }
         let initial_rebuilds = st.debug.stats_rebuilds;
@@ -584,7 +591,14 @@ mod tests {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while st.stats.result_context.is_none() || st.analysis_busy() {
             let _ = rig.frame_dt(0.0, vec![], |ui| {
-                let _ = crate::prof_view(ui, Id::new("initial-stats"), &cap, &cfg, &theme, &mut st);
+                let _ = crate::widget::render(
+                    ui,
+                    Id::new("initial-stats"),
+                    &cap,
+                    &cfg,
+                    &theme,
+                    &mut st,
+                );
             });
             assert!(std::time::Instant::now() < deadline);
             std::thread::yield_now();
@@ -593,7 +607,14 @@ mod tests {
         assert_eq!(st.debug.stats_rebuilds, 1);
         for _ in 0..10 {
             let _ = rig.frame_dt(0.0, vec![], |ui| {
-                let _ = crate::prof_view(ui, Id::new("initial-stats"), &cap, &cfg, &theme, &mut st);
+                let _ = crate::widget::render(
+                    ui,
+                    Id::new("initial-stats"),
+                    &cap,
+                    &cfg,
+                    &theme,
+                    &mut st,
+                );
             });
         }
         assert_eq!(
@@ -633,8 +654,14 @@ mod tests {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         loop {
             let _ = rig.frame_dt(0.0, vec![], |ui| {
-                let _ =
-                    crate::prof_view(ui, Id::new("history-thread"), &cap, &cfg, &theme, &mut st);
+                let _ = crate::widget::render(
+                    ui,
+                    Id::new("history-thread"),
+                    &cap,
+                    &cfg,
+                    &theme,
+                    &mut st,
+                );
             });
             if st.stats.result_context.is_some() && !st.analysis_busy() {
                 break;

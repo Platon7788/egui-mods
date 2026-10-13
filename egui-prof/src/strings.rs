@@ -139,6 +139,7 @@ prof_strings! {
     workspace_pause: "Приостановить приём", "Pause receiving";
     workspace_resume: "Продолжить приём", "Resume receiving";
     workspace_follow: "К последним данным", "Go to latest data";
+    workspace_freeze: "Заморозить вид", "Freeze view";
     workspace_held: "Просмотр удержан", "Viewing held";
     workspace_detached: "Просмотр отсоединён от хвоста", "Viewing detached from tail";
     workspace_history_detached: "История отсоединена от приёма", "History detached from receiving";
@@ -188,7 +189,6 @@ prof_strings! {
     workspace_depth: "Глубина", "Depth";
     workspace_stale: "Показан предыдущий результат", "Showing previous result";
     workspace_back: "Назад", "Back";
-    workspace_next: "Далее", "Next";
     workspace_empty_hint: "Подключите живой источник или откройте файл. Данных пока нет.", "Connect a live source or open a file. No data yet.";
     // ── Общее ───────────────────────────────────────────────────────────
     /// Вкладка «Таймлайн».
@@ -201,26 +201,16 @@ prof_strings! {
     view_tree: "Дерево вызовов", "Call tree";
     /// Вкладка «Сообщения».
     view_messages: "Сообщения", "Messages";
-    /// Кнопка паузы записи (коллектор выбрасывает данные; заморозить
-    /// картинку, не теряя запись, — кнопка «Живой» / отцепление вида).
-    pause: "Остановить запись", "Stop recording";
-    /// Кнопка продолжения записи.
-    resume: "Продолжить запись", "Resume recording";
-    /// Кнопка очистки.
-    clear: "Очистить", "Clear";
-    /// Кнопка живого вида (горит, пока окно следует за хвостом записи;
-    /// нажатие — заморозить вид / вернуться к живому).
-    follow: "Живой", "Live";
-    /// Плашка на таймлайне и подсказка кнопки «Живой» в отцеплённом виде:
-    /// вернуться к хвосту записи (далее — насколько запись ушла вперёд).
+    /// Плашка на таймлайне в отцеплённом виде: вернуться к хвосту записи
+    /// (далее — насколько запись ушла вперёд).
     go_live: "К живому", "Go live";
-    /// Подсказка кнопки «Живой» в отцеплённом виде (клавиша).
+    /// Подсказка плашки «К живому» (клавиша End).
     go_live_hint:
         "Вернуть окно к хвосту записи (End)",
         "Bring the window back to the recording's tail (End)";
     /// Плашка на таймлайне: окно удержано наведением.
     live_held: "Живой — удержано", "Live — held";
-    /// Подсказка кнопки «Живой» при следовании.
+    /// Подсказка кнопки «Заморозить вид».
     freeze_view:
         "Заморозить вид: окно стоит, запись идёт",
         "Freeze the view: the window stays, recording continues";
@@ -377,10 +367,6 @@ prof_strings! {
         "Minimap: frame body, its edges, wheel\tpan, window length, zoom";
     /// Справка.
     help_help: "?\tэта справка", "?\tthis help";
-    /// Кнопка сохранения `.prof`.
-    save: "Сохранить…", "Save…";
-    /// Кнопка экспорта Chrome Trace.
-    export: "Chrome Trace…", "Chrome Trace…";
     /// Подсказка поля поиска.
     search_hint: "фильтр зон", "filter zones";
     /// Меню потоков.
@@ -397,8 +383,6 @@ prof_strings! {
         "This source contains no recorded events.";
     /// Суффикс числа зон дорожки.
     zones: "зон", "zones";
-    /// Суффикс «потоков» в сводке.
-    threads_count: "потоков", "threads";
     /// «потеряно событий» в сводке.
     dropped: "потеряно", "dropped";
     /// Подсказка пачки: «N зон».
@@ -1027,8 +1011,6 @@ prof_strings! {
     not_a_file: "не обычный файл", "not a regular file";
     /// Отметка разрыва: история была отсоединена от профайлера (`LiveCollector::detach`).
     detached: "история отсоединена", "history detached";
-    /// Сводка панели: история отсоединена от профайлера — запись в неё не идёт.
-    panel_hidden: "скрыта: не пишется", "hidden: not recording";
     /// Вид «Память»: запись неполная (далее число потерянных событий).
     mem_incomplete: "Запись неполная — потеряно событий:", "Recording incomplete — events lost:";
     /// Вид «Память»: потеряно блоков транспортом (далее число).

@@ -106,8 +106,10 @@ struct Probe {
 
 /// Адрес строки: дешёвый путь источника, иначе построение в `scratch`.
 fn probe(source: &dyn ListingSource, index: usize, scratch: &mut Line) -> Option<Probe> {
-    if let Some(known) = source.mark_address(index) {
-        return known.map(|addr| Probe { addr, bytes: None });
+    match source.mark_address(index) {
+        crate::types::MarkAddress::At(addr) => return Some(Probe { addr, bytes: None }),
+        crate::types::MarkAddress::NoAddress => return None,
+        crate::types::MarkAddress::Unknown => {}
     }
     let mut b = LineBuilder::new(scratch);
     source.build_line(index, &mut b);

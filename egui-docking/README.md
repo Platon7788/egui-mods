@@ -40,7 +40,8 @@ stationary drag).
     `defer_close` for your own confirmation;
   - resize splitters with minimum group sizes (double click on a splitter
     resets it to 50 %, still honouring the minimum sizes);
-  - maximize a group (double click on a tab, or the menu).
+  - maximize a group (double click on a tab with the opt-in
+    `maximize_on_double_click`, or the menu).
 - **Layout persistence** — `DockState::layout() -> DockLayout` with stable
   `PanelId`s, a format `version`, the collapsed state and "dock back" home of
   floating windows, and their stacking order. Four restore functions:
@@ -53,7 +54,7 @@ stationary drag).
   panels you passed, so owners are never lost).
 - **Custom tab menu items** — implement `DockViewer` and call
   `dock_area_with` to add your own items to the tab context menu.
-- **Theming** — every color is in `DockTheme` (splitter states, focus bar (off by default; the focused group is shown by its active tab accent, dimmed elsewhere),
+- **Theming** — every color is in `DockTheme` (splitter states, the dimming of unfocused groups' tab accent,
   drop preview, drop target buttons, empty-dock text) plus nested
   `TabTheme` / `WindowTheme`. The workspace palette maps onto it through
   `egui_theme_kit::widgets::dock_theme(&palette)` (feature `dock`).
@@ -121,7 +122,7 @@ being dragged over drop targets). `DockEvent` is `#[non_exhaustive]`:
 
 `dock_area` takes a closure. To also extend the tab context menu implement
 `DockViewer` and use `dock_area_with`. The menu is shown by
-`DockConfig::context_menu`; `context_menu` is called only while the menu of
+`DockConfig::context_menu` (off by default; without it the viewer's items are not shown either); `context_menu` is called only while the menu of
 that tab is open. Your items come first, followed by a separator (only if you
 added something) and the built-in items. `panel` is mutable; call `ui.close()`
 to close the menu after your item, or return a `TabMenuAction` to request a
@@ -312,14 +313,11 @@ is dropped. A version or budget error happens before the first factory call.
 and `FloatingLayout::new(rect, group).with_collapsed(true).with_home(anchor)`
 (layout setters are `with_*`; the fields stay public).
 
-| `version` | Content |
-|---|---|
-| `1` (0.1, also JSON without the field) | `root`, `floating` (group + geometry), `maximized` |
-| `2` (`DockLayout::VERSION`, 0.2) | + `version`; per window `collapsed` and `home`; windows saved back-to-front |
-
-New fields are `#[serde(default)]`: old snapshots load unchanged. A snapshot
-with version `0` or a **newer** one than `DockLayout::VERSION` is rejected with
-`LayoutError::UnsupportedVersion(v)` by every restore function.
+Only format `2` (`DockLayout::VERSION`) is supported: `version`, `root`,
+`floating` (group, geometry, `collapsed`, `home`; saved back-to-front) and
+`maximized`. `version` is required; optional fields default when absent. Any
+version other than `DockLayout::VERSION` (including `1` and `0`) is rejected
+with `LayoutError::UnsupportedVersion(v)` by every restore function.
 `layout.validate(limits)` runs the same version and budget check without
 restoring.
 
@@ -364,11 +362,11 @@ only ever be added with a default that keeps the old behaviour.
 | `drop_target_size` | `30` | drop target button size |
 | `edge_drop_fraction` / `group_drop_fraction` | `0.25` / `0.5` | share of the new part when splitting at the area edge / next to a group |
 | `float_size` | `360×260` | size of a new floating window |
-| `maximize_on_double_click` | `true` | double click on a docked tab maximizes its group |
+| `maximize_on_double_click` | `false` | double click on a docked tab maximizes its group |
 | `defer_close` | `false` | emit `CloseRequested` instead of removing |
-| `context_menu` | `true` | tab context menu (float / dock back / maximize / close) |
+| `context_menu` | `false` | tab context menu (float / dock back / maximize / close) |
 | `keyboard_splitters` | `false` | splitters are Tab stops and move with the arrow keys, `Home` / `End` |
-| `tabs` | `TabControlConfig::default()` | strip settings (`defer_close` is always on; `drag_reorder` is forced on while docking is enabled) |
+| `tabs` | `TabControlConfig::default()` | strip settings (`defer_close` is always on; `drag_reorder` is on by default and forced on while docking is enabled) |
 | `labels` | Russian | menu items, splitter AccessKit label, empty-dock text |
 
 ## Features

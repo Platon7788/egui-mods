@@ -72,14 +72,13 @@ pub struct Badge {
 
 impl Badge {
     /// Счётчик: непрозрачная пилюля `color`, белый текст.
-    pub fn count(n: u32, color: [u8; 3]) -> Self {
+    pub fn count(n: u32, color: Color32) -> Self {
         Self::label(n.to_string(), color)
     }
 
     /// Метка: непрозрачная пилюля `color`, белый текст.
-    pub fn label(text: impl Into<String>, color: [u8; 3]) -> Self {
-        let [r, g, b] = color;
-        Self::styled(text, Color32::from_rgb(r, g, b), Color32::WHITE)
+    pub fn label(text: impl Into<String>, color: Color32) -> Self {
+        Self::styled(text, color, Color32::WHITE)
     }
 
     /// Полный контроль: заливка (с альфой) и цвет текста.
@@ -115,18 +114,14 @@ pub enum GradientStyle {
     Diagonal,
 }
 
-/// Откуда берётся заливка вкладки.
-///
-/// Умолчание самого enum — классическое `Colored`;
-/// [`TabControlConfig::default()`] явно берёт [`TabFill::Surface`].
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+/// Откуда берётся заливка вкладки ([`TabControlConfig::fill`]).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum TabFill {
     /// Заливка цветом вкладки: активная — `TabItem::tab_color` или
     /// [`crate::TabTheme::accent`], неактивные — его приглушённая версия
     /// ([`crate::TabTheme::inactive_saturation`] /
     /// [`crate::TabTheme::inactive_darken`]).
-    #[default]
     Colored,
     /// Нейтральная «поверхность» в стиле IDE: активная заливается
     /// [`crate::TabTheme::active_bg`] (цвет фона контента под ней),
@@ -139,15 +134,11 @@ pub enum TabFill {
 }
 
 /// Линия-акцент активной вкладки.
-///
-/// Умолчание самого enum — классическое `Underline`;
-/// [`TabControlConfig::default()`] явно берёт [`AccentLine::Top`].
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum AccentLine {
     /// Отдельная полоса высотой [`TabControlConfig::accent_bar_h`] под
-    /// трапецией (при [`TabControlConfig::show_active_underline`]).
-    #[default]
+    /// трапецией.
     Underline,
     /// Полоса внутри формы вкладки вдоль верхней грани (повторяет скос и
     /// скругление). Активная вкладка при этом дотягивается до низа ленты.
@@ -221,21 +212,21 @@ pub trait TabItem {
     /// ([`crate::TabTheme::inactive_saturation`] /
     /// [`crate::TabTheme::inactive_darken`]); тем же цветом рисуется
     /// полоса под активной. `None` — [`crate::TabTheme::accent`].
-    fn tab_color(&self) -> Option<[u8; 3]> {
+    fn tab_color(&self) -> Option<Color32> {
         None
     }
 
     /// Персональный цвет точки-индикатора: замещает цвет темы, выбранный
     /// по [`Self::status`]. Точка рисуется, только если статус не
     /// [`TabStatus::None`] и включён [`TabControlConfig::show_status_dot`].
-    fn dot_color(&self) -> Option<[u8; 3]> {
+    fn dot_color(&self) -> Option<Color32> {
         None
     }
 
     /// Персональный цвет текста заголовка (и иконки). `None` — цвет темы
     /// ([`crate::TabTheme::text`] / [`crate::TabTheme::text_muted`]) с
     /// автоконтрастом ([`crate::TabTheme::auto_contrast_text`]).
-    fn text_color(&self) -> Option<[u8; 3]> {
+    fn text_color(&self) -> Option<Color32> {
         None
     }
 
@@ -265,7 +256,6 @@ pub trait TabItem {
 /// За кадр их может быть несколько (например, закрытие активной вкладки —
 /// `Closed` + `Activated` соседа): полный список —
 /// [`crate::TabResponse::actions`] из [`crate::TabControl::show`].
-/// [`crate::TabControl::render`] возвращает одно, самое значимое.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum TabAction {
     /// Активная вкладка сменилась по действию пользователя (клик, выбор в
@@ -274,9 +264,7 @@ pub enum TabAction {
     /// событий не шлют.
     Activated(TabId),
     /// Вкладка закрыта виджетом (крестик / средняя кнопка / Ctrl+W при
-    /// [`TabControlConfig::confirm_close`] `= false` и
-    /// [`TabControlConfig::defer_close`] `= false`, либо подтверждение во
-    /// встроенной модалке `confirm_close`). Вкладки уже нет в
+    /// [`TabControlConfig::defer_close`] `= false`). Вкладки уже нет в
     /// [`crate::TabControl`].
     Closed(TabId),
     /// Пользователь запросил закрытие, но виджет **не** удалил вкладку —
@@ -334,7 +322,7 @@ pub struct TabControlConfig {
     /// Диаметр точки-индикатора статуса.
     pub dot_size: f32,
     /// Высота полосы-акцента под активной вкладкой (см.
-    /// [`Self::show_active_underline`]).
+    /// [`AccentLine::Underline`]).
     pub accent_bar_h: f32,
     /// Порог движения мыши для начала drag-reorder (поверх порога клика
     /// egui).
@@ -347,13 +335,8 @@ pub struct TabControlConfig {
     pub show_add_button: bool,
     /// Показать overflow-выпадашку (▾), когда вкладки не помещаются.
     pub overflow_dropdown: bool,
-    /// Разрешить drag-reorder.
+    /// Разрешить drag-reorder (opt-in, по умолчанию выключено).
     pub drag_reorder: bool,
-    /// Спрашивать подтверждение перед закрытием (модалка через `egui-modal`).
-    ///
-    /// Игнорируется, если [`Self::defer_close`] `= true`: приоритет —
-    /// внешнее подтверждение потребителя.
-    pub confirm_close: bool,
     /// Отдать подтверждение закрытия наружу.
     ///
     /// При `true` запрос закрытия **не** удаляет вкладку и эмиттит
@@ -361,8 +344,6 @@ pub struct TabControlConfig {
     /// и, при подтверждении, зовёт [`crate::TabControl::remove`]; при
     /// отмене — ничего не делает. Полезно, когда у приложения свой
     /// диалог, i18n или проверка «есть несохранённые правки».
-    ///
-    /// По приоритету перекрывает [`Self::confirm_close`].
     pub defer_close: bool,
     /// Показывать точку-индикатор статуса.
     pub show_status_dot: bool,
@@ -384,25 +365,20 @@ pub struct TabControlConfig {
     /// ([`TabFill`]).
     pub fill: TabFill,
     /// Линия-акцент активной вкладки ([`AccentLine`]). Всё, кроме
-    /// [`AccentLine::Underline`], отключает отдельную полосу под вкладкой
-    /// (как `show_active_underline = false`): активная вкладка тянется до
-    /// низа ленты, разделитель под ней прерывается. С [`TabFill::Colored`]
+    /// [`AccentLine::Underline`], отключает отдельную полосу под вкладкой:
+    /// активная вкладка тянется до низа ленты, разделитель под ней прерывается. С [`TabFill::Colored`]
     /// линия цвета вкладки на заливке того же цвета не видна.
     pub accent_line: AccentLine,
-    /// Отступ от верха ленты до верха вкладок, px (по умолчанию 2; у
-    /// [`Self::classic`] — 0). Отрицательное значение считается нулём,
+    /// Отступ от верха ленты до верха вкладок, px (по умолчанию 2).
+    /// Отрицательное значение считается нулём,
     /// нечисловое — умолчанием. Лента выше на эту величину; hit-тест
     /// следует за вкладками.
     pub strip_padding_top: f32,
     /// Ширина AA-кромки заливок вкладок в физических пикселях. `1.0` —
-    /// штатное сглаживание egui (по умолчанию). Больше (около `1.5`) —
-    /// мягче крутая диагональ при 100 % масштабе: заливка идёт через
-    /// собственный меш с кольцом такой ширины.
+    /// штатное сглаживание egui. Больше (по умолчанию `1.5`) — мягче
+    /// крутая диагональ при 100 % масштабе: заливка идёт через собственный
+    /// меш с кольцом такой ширины.
     pub edge_feather: f32,
-    /// Показывать полосу-акцент высотой [`Self::accent_bar_h`] под активной
-    /// вкладкой (между низом трапеции и разделителем strip'а). Под
-    /// активной разделитель не рисуется — она «перетекает» в контент.
-    pub show_active_underline: bool,
     /// Шрифт заголовка (и иконки).
     pub title_font: FontId,
     /// Шрифт бейджа.
@@ -421,31 +397,20 @@ pub struct TabControlConfig {
     /// съедаются вовсе, остальные сочетания работают. По умолчанию `true`;
     /// действует там же, где [`Self::keyboard_shortcuts`].
     pub digit_shortcuts: bool,
-    /// Средняя кнопка мыши закрывает вкладку (с учётом `closable`,
-    /// [`Self::confirm_close`] / [`Self::defer_close`]).
+    /// Средняя кнопка мыши закрывает вкладку (с учётом `closable` и
+    /// [`Self::defer_close`]).
     pub middle_click_close: bool,
     /// Двойной клик по пустому месту ленты — [`TabAction::AddRequested`].
     /// При [`Self::show_add_button`] `= true` работает всегда.
     pub add_on_double_click: bool,
     /// Кого активировать при закрытии активной вкладки.
     pub close_activation: CloseActivation,
-    /// Заголовок встроенной модалки подтверждения закрытия.
-    pub confirm_title: String,
-    /// Текст модалки; `{title}` заменяется заголовком вкладки.
-    pub confirm_text: String,
-    /// Кнопка подтверждения закрытия.
-    pub confirm_ok: String,
-    /// Кнопка отмены.
-    pub confirm_cancel: String,
     /// Подпись крестика для экранных дикторов (AccessKit).
     pub close_label: String,
     /// Подпись кнопки `+` (AccessKit).
     pub add_label: String,
     /// Подпись кнопки `▾` (AccessKit и подсказка).
     pub overflow_label: String,
-    /// Текст модалки для вкладки со статусом [`TabStatus::Dirty`];
-    /// `{title}` заменяется заголовком.
-    pub confirm_text_dirty: String,
     /// Превью содержимого вкладки при наведении (`None` — выключено).
     /// Рисуется в [`crate::TabControl::show_with_content`] или
     /// [`crate::TabControl::preview_ui`].
@@ -486,42 +451,11 @@ impl Default for TabControlConfig {
     /// ([`AccentLine::Top`]), высота 22 px, скос и перекрытие по 11 px
     /// (соседи без клиновидных щелей), отступ сверху 2 px, мягкая кромка
     /// 1.5 px. Шов между вкладками включается темой ([`crate::TabTheme::seam`]).
-    /// Прежний вид — [`Self::classic`] (+ [`crate::TabTheme::classic`]).
+    /// Перетаскивание вкладок выключено ([`Self::drag_reorder`] — opt-in).
     fn default() -> Self {
         Self {
-            fill: TabFill::Surface,
-            accent_line: AccentLine::Top,
-            tab_height: 22.0,
-            skew_px: 11.0,
-            overlap_px: 11.0,
-            top_corner_radius: 4.0,
-            bot_corner_radius: 0.0,
-            left_corner_radius: 2.0,
-            accent_bar_h: 2.0,
-            strip_padding_top: 2.0,
-            edge_feather: 1.5,
-            title_font: FontId::proportional(12.5),
-            show_active_underline: false,
-            ..Self::classic()
-        }
-    }
-}
-
-impl TabControlConfig {
-    /// Прежний («классический») вид: заливка цветом вкладки
-    /// ([`TabFill::Colored`]), полоса-акцент под активной
-    /// ([`AccentLine::Underline`]), высота 24 px, скос 18, перекрытие 6,
-    /// скругления 6 / 4 / 3, без отступа сверху, шрифт 13 pt, штатная
-    /// кромка egui. Вместе с [`crate::TabTheme::classic`] даёт прежние геометрию
-    /// и цвета; исправления кромок (клип, полоса под активной, привязка к
-    /// пикселям, разделитель pinned) действуют и здесь.
-    #[must_use]
-    pub fn classic() -> Self {
-        Self {
             style: TabStyle::Trapezoid,
-            // 24 px — компактный дефолт для трапеции: IDE-подобная
-            // плотность, «купол» ещё читается, текст не давит.
-            tab_height: 24.0,
+            tab_height: 22.0,
             tab_min_width: 72.0,
             tab_max_width: 240.0,
             pinned_tab_width: 40.0,
@@ -538,33 +472,24 @@ impl TabControlConfig {
             closable: true,
             show_add_button: false,
             overflow_dropdown: true,
-            drag_reorder: true,
-            confirm_close: false,
+            drag_reorder: false,
             defer_close: false,
             show_status_dot: true,
-            // Скос по горизонтали в 18 px: диагональ читается уверенно
-            // и даёт видимый «купол» без излишней остроты.
-            skew_px: 18.0,
-            // Небольшое перекрытие — вкладки «дышат», но левый скос
-            // соседа всё равно накрывает правый край предыдущей.
-            overlap_px: 6.0,
-            // Умеренное скругление сверху — «купол», не перекрывает форму.
-            top_corner_radius: 6.0,
-            // Лёгкое скругление снизу — снимает остроту.
-            bot_corner_radius: 4.0,
+            // Скос и перекрытие равны: соседние вкладки встык, без
+            // клиновидных щелей между диагоналями.
+            skew_px: 11.0,
+            overlap_px: 11.0,
+            top_corner_radius: 4.0,
+            bot_corner_radius: 0.0,
             // Мягкая сглаженность левых углов диагонали — снимает
             // острый угол на подъёме, не глотая саму диагональ.
-            left_corner_radius: 3.0,
-            // Плоская заливка — самый читаемый вариант, лучше всего
-            // передаёт per-tab цвет.
+            left_corner_radius: 2.0,
             gradient: GradientStyle::Flat,
-            fill: TabFill::Colored,
-            accent_line: AccentLine::Underline,
-            strip_padding_top: 0.0,
-            edge_feather: 1.0,
-            // Активная подчёркнута снизу полосой своего цвета.
-            show_active_underline: true,
-            title_font: FontId::proportional(13.0),
+            fill: TabFill::Surface,
+            accent_line: AccentLine::Top,
+            strip_padding_top: 2.0,
+            edge_feather: 1.5,
+            title_font: FontId::proportional(12.5),
             badge_font: FontId::proportional(11.0),
             // Глобальные горячие клавиши — решение приложения.
             keyboard_shortcuts: false,
@@ -572,16 +497,9 @@ impl TabControlConfig {
             middle_click_close: true,
             add_on_double_click: false,
             close_activation: CloseActivation::Mru,
-            confirm_title: "Закрыть вкладку?".to_owned(),
-            confirm_text: "Вкладка «{title}» будет закрыта. Продолжить?".to_owned(),
-            confirm_ok: "Закрыть".to_owned(),
-            confirm_cancel: "Отмена".to_owned(),
             close_label: "Закрыть вкладку".to_owned(),
             add_label: "Новая вкладка".to_owned(),
             overflow_label: "Все вкладки".to_owned(),
-            confirm_text_dirty:
-                "Во вкладке «{title}» есть несохранённые изменения. Закрыть без сохранения?"
-                    .to_owned(),
             preview: None,
             pulse_status: true,
             close_on_hover_only: true,
@@ -598,41 +516,26 @@ impl TabControlConfig {
 }
 
 impl TabControlConfig {
-    /// Пресет «лента документов IDE» — то же, что [`Self::default`] (явное
-    /// имя для кода, который не должен зависеть от смены умолчаний).
-    #[must_use]
-    pub fn ide() -> Self {
-        Self::default()
-    }
-
     /// Пресет «компактная цветная лента»: заливка цветом вкладки
     /// ([`TabFill::Colored`]), без отдельной линии-акцента
     /// ([`AccentLine::None`] — на заливке того же цвета она всё равно не
-    /// видна), высота 22 px, скос и перекрытие по 11 px, отступ сверху 2 px.
-    /// Активная тянется до низа ленты и «перетекает» в контент.
+    /// видна), остальное — как у [`Self::default`] (высота 22 px, скос и
+    /// перекрытие по 11 px, отступ сверху 2 px). Активная тянется до низа
+    /// ленты и «перетекает» в контент.
     #[must_use]
     pub fn compact() -> Self {
         Self {
             fill: TabFill::Colored,
             accent_line: AccentLine::None,
-            tab_height: 22.0,
-            skew_px: 11.0,
-            overlap_px: 11.0,
-            top_corner_radius: 4.0,
-            bot_corner_radius: 0.0,
-            left_corner_radius: 2.0,
-            strip_padding_top: 2.0,
-            edge_feather: 1.5,
-            title_font: FontId::proportional(12.5),
-            show_active_underline: false,
-            ..Self::classic()
+            ..Self::default()
         }
     }
 
     /// Пресет «сегментированный переключатель видов»: [`TabStyle::Segmented`],
     /// компактная высота 22 px, без крестиков, `+`, drag-reorder, закрытия
     /// средней кнопкой и анимации появления, без полосы-акцента (активный
-    /// сегмент выделен заливкой). Остальное — как у [`Self::classic`] (умолчания
+    /// сегмент выделен заливкой). Остальное — как у [`Self::default`], кроме
+    /// заливки цветом и метрик 13 pt / без отступа сверху (скос и перекрытие
     /// IDE-вида на сегменты не влияют);
     /// поля можно донастроить после вызова.
     ///
@@ -651,10 +554,18 @@ impl TabControlConfig {
             show_add_button: false,
             drag_reorder: false,
             middle_click_close: false,
-            show_active_underline: false,
             animate_open: false,
             top_corner_radius: 4.0,
-            ..Self::classic()
+            fill: TabFill::Colored,
+            accent_line: AccentLine::None,
+            skew_px: 18.0,
+            overlap_px: 6.0,
+            bot_corner_radius: 4.0,
+            left_corner_radius: 3.0,
+            strip_padding_top: 0.0,
+            edge_feather: 1.0,
+            title_font: FontId::proportional(13.0),
+            ..Self::default()
         }
     }
 }

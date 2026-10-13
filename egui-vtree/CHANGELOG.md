@@ -2,6 +2,18 @@
 
 ## Не выпущено
 
+### Удаление legacy (2026-10-13)
+
+- **Ломающее:** `TreeState::scroll_to` удалён. Миграция: `scroll_to_node`.
+- **Ломающее:** `TreeState::remap_selection(f)` и `remap_selection_to(&arena, f)`
+  объединены в `remap_selection(&arena, f)`: перенос и привязка к арене одним
+  вызовом. Миграция: добавить первым аргументом арену, с которой будет
+  рисоваться следующий кадр (`remap_selection_to` — просто переименовать).
+- **Ломающее:** `TreeEvents::drop_over` заменено методом
+  `TreeEvents::drop_allowed()`.
+- **Ломающее:** `RowDragPayload::rows()` удалён (см. `egui-vtable`).
+  Миграция: `rows_iter()`.
+
 ### Заявка VectRE ADOPT-1 №7: данные и представление в отметке экспорта (2026-10-13)
 
 - Пара к таблице: `TreeExportView::data_stale(&state, &arena)` (экземпляр

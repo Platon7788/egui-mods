@@ -2,8 +2,7 @@
 use eframe::egui;
 use egui_vtable::{
     CellEditInterrupted, CellEditInterruptionReason, CellKind, ColumnDef, MeterValue, StreamQueue,
-    StreamSendError, StreamSource, TableConfig, TableRow, TableState, TableTheme,
-    virtual_table_source,
+    StreamSendError, StreamSource, TableConfig, TableRow, TableState, TableTheme, virtual_table,
 };
 use std::{
     cmp::Ordering,
@@ -293,7 +292,7 @@ impl eframe::App for App {
         if let Some(error) = &self.error {
             ui.colored_label(egui::Color32::RED, error);
         }
-        let events = virtual_table_source(
+        let events = virtual_table(
             ui,
             egui::Id::new("streaming-table"),
             &self.source,

@@ -22,13 +22,9 @@ use crate::state::{DragOrigin, OwnDrag, TableState};
 use egui::{CornerRadius, DragAndDrop, Id, Pos2, Rect, Sense, Ui, Vec2};
 use egui_mods_core::{MultiSelection, clipper::VisibleRange, sanitize::finite_or};
 
-/// Borrowed источник со строками `TableRowCtx<C>`; срезовый API сохранён.
+/// Общая реализация `virtual_table[_with]` над любым `TableSource`.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn virtual_table_source_with<
-    C: ?Sized,
-    R: TableRowCtx<C>,
-    S: crate::TableSource<Row = R> + ?Sized,
->(
+pub(crate) fn show<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Sized>(
     ui: &mut Ui,
     id: Id,
     rows: &S,
@@ -52,11 +48,6 @@ pub(crate) fn virtual_table_source_with<
             DragAndDrop::clear_payload(ui.ctx());
         }
         state.drag_origin = None;
-    }
-    // Ручное выселение (`apply_eviction`/`shift_indices_for_eviction`) сделало
-    // индексы payload чужими.
-    if std::mem::take(&mut state.drag_cancel_pending) && dnd::own_payload(ui, id).is_some() {
-        DragAndDrop::clear_payload(ui.ctx());
     }
     events.selection_changed = selection_before != state.selection.generation();
 
@@ -910,7 +901,7 @@ fn is_own_row<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Si
 /// указателя, отметка для подсветки. Нельзя сбросить на свою
 /// перетаскиваемую строку, на строку с `accepts_drop == false` и в пустое
 /// место при `accepts_drop_empty == false` (курсор `NoDrop`, отметка
-/// «нельзя», ни `drop_over`, ни `dropped`). Общий хвост разбора — в
+/// «нельзя», ни `drop_allowed()`, ни `dropped`). Общий хвост разбора — в
 /// [`dnd::resolve_drop`].
 #[allow(clippy::too_many_arguments)]
 fn drop_target<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Sized>(
@@ -982,7 +973,6 @@ fn drop_target<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?S
     );
     events.drop_hovering = Some(allowed);
     if allowed {
-        events.drop_over = true;
         events.drop_payload = resolved.payload;
         if resolved.released {
             events.dropped = true;

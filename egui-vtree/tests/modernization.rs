@@ -161,7 +161,7 @@ fn explicit_remap_preserves_actual_editor_focus_and_commits_to_target() {
     let mut b = TreeArena::new();
     b.add_root(N("other"));
     let target = b.add_root(N("A"));
-    s.remap_selection_to(&b, |old| (old == n).then_some(target));
+    let _ = s.remap_selection(&b, |old| (old == n).then_some(target));
     assert!(
         frame(&rig, &mut b, &mut s, vec![])
             .cell_edit_interrupted

@@ -1291,6 +1291,7 @@ mod tests {
         ) -> HexEvents {
             let cfg = HexConfig {
                 auto_focus: false,
+                edit: crate::EditMode::Explicit,
                 ..HexConfig::default()
             };
             let mut events = HexEvents::default();

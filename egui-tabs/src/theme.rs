@@ -185,18 +185,6 @@ impl Default for TabTheme {
 }
 
 impl TabTheme {
-    /// Прежняя («классическая») тема: лента `gray(20)`, шов выключен.
-    /// Вместе с [`crate::TabControlConfig::classic`] даёт прежние геометрию и
-    /// цвета; исправления кромок действуют и здесь.
-    #[must_use]
-    pub fn classic() -> Self {
-        Self {
-            strip_bg: Color32::from_gray(20),
-            seam: Color32::TRANSPARENT,
-            ..Self::default()
-        }
-    }
-
     /// Заливка вкладки при `TabFill::Colored`: единственная формула, по
     /// которой лента красит вкладки (мосты тем считают по ней контраст).
     /// `base` — цвет вкладки (`TabItem::tab_color` или `accent`); неактивная

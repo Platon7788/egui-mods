@@ -2,6 +2,40 @@
 
 ## Не выпущено
 
+### Удаление устаревшего (2026-10-13)
+
+Устаревшие пути удалены без прослоек совместимости; таблица «было → стало» —
+в `docs/MIGRATION.md`.
+
+- **Несовместимо:** `ListingConfig::editable` по умолчанию `false` (редактирование
+  — opt-in). Миграция: `ListingConfig { editable: true, .. }`.
+- **Несовместимо:** `ListingState::editing` приватно. Миграция: `edit_context()`,
+  `edit_buffer_mut()`, `take_edit()`, `cancel_edit()`; открытие — `begin_edit`.
+  Удалён `EditInterruptionReason::MissingOrigin` (подделать сессию нельзя).
+- **Несовместимо:** `ListingState::char_sel` приватно. Миграция:
+  `char_selection()` / `set_char_selection(..)`. Сравнение «публичного кортежа»
+  с origin удалено: единственные писатели — сеттер и внутренний код.
+- **Несовместимо:** `ListingState::mark_popup` приватно. Миграция: `mark_popup()`,
+  `open_mark_popup_for(addresses, label, color_idx)`, `set_mark_popup_label(..)`,
+  `select_mark_popup_color(..)`. Публичная смена `color_idx` больше не считается
+  выбором палитры — только swatch или `select_mark_popup_color`.
+- **Несовместимо:** `ListingState::xref_popup` приватно, панель — единое
+  управляемое состояние. Миграция: чтение `xrefs_popup()`; запись — `open_xrefs`,
+  `begin_xrefs_request`, `set_xrefs_ready`.
+- **Несовместимо:** удалён `XrefAvailability::Legacy`; умолчание
+  `xrefs_availability` — `Ready`. Fallback «исходящие ссылки из токенов строки»
+  удалён: реализуйте `ListingSource::xrefs_from`.
+- **Несовместимо:** `CopyWriter` без предела строк: удалены `MAX_COPY_LINES` и
+  `CopyRenderOutcome`, `CopyWriter::push` ничего не возвращает, `render_copy`
+  возвращает число принятых строк (`usize`).
+- **Несовместимо:** `ListingSource::mark_address` возвращает `MarkAddress`
+  (`Unknown` / `NoAddress` / `At(addr)`) вместо `Option<Option<u64>>`.
+- **Несовместимо:** удалено `ListingConfig::source_poll_interval`; виджет не
+  планирует кадры по таймеру, источник без уведомлений будит UI сам.
+- Добавлено: `ListingState::{edit_context, edit_buffer_mut, take_edit,
+  cancel_edit, char_selection, mark_popup, open_mark_popup_for,
+  set_mark_popup_label, select_mark_popup_color, xrefs_popup}`, `MarkAddress`.
+
 ### Заявки VectRE: MG, STR-UI №1, H7, UI-2 №3, UI-3 №5, UI-5 №1 (2026-10-12)
 
 - `KeyMap::find_prev` (`Shift+F3`) и `ListingEvents::find_prev_requested`.
@@ -101,7 +135,7 @@
 - Managed xrefs различают Loading/Ready/Error/Stale, Ready empty не получает
   fallback из токенов. Pending выдает запрос без медленных hooks, refresh явный.
   Private scoped token защищает от чужого pane, reset, позднего/повторного
-  ответа и source version drift; Legacy и XrefPopup literals совместимы.
+  ответа и source version drift.
 
 - Lane packing сохраняет точный first-fit/stable order/inclusive endpoints.
   Малые наборы используют прежний путь; длинные обходы ограничены бюджетом,
@@ -124,17 +158,15 @@
   обновляют представление без запроса содержимого. Address/bytes учитывают dim.
 
 - Неподвижный анализ не запускает immediate repaint loop. Контракт wake
-  требует уведомления egui::Context после публикации данных; optional
-  source_poll_interval обеспечивает delayed fallback даже для пустого
-  источника/None progress. Demo запрашивает кадры только при streaming.
+  требует уведомления egui::Context после публикации данных; таймерного
+  опроса нет. Demo запрашивает кадры только при streaming.
 
 - Copy/mark выполняются ограниченными порциями с прогрессом, отменой и
   явным terminal outcome. Clipboard публикуется только целиком, без старого
   усечения на 200k строк и без клонирования полного результата. Адреса маркеров
   dedup; изменения объявляются порциями, отмена после начала применения явно
   сообщает Partial. Добавлены bulk_limits, bulk_status/bulk_completed,
-  cancel_bulk и optional mark_address. render_copy объявляет старый cap
-  результатом CopyRenderOutcome. Время cooperative, callback не прерывается.
+  cancel_bulk и optional mark_address. Время cooperative, callback не прерывается.
 
 - Панели xrefs/закладок/маркеров виртуализированы: прямой доступ к видимым
   строкам, без обхода префикса. Длинные подписи имеют однострочное превью и

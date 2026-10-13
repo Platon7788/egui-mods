@@ -1026,7 +1026,6 @@ dependencies = [
  "eframe",
  "egui",
  "egui-mods-core",
- "egui-tabs",
  "egui-test-rig",
  "egui-vtable",
  "egui-vtree",
@@ -1042,7 +1041,6 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "egui",
- "egui-modal",
  "egui-mods-core",
  "egui-test-rig",
  "egui-theme-kit",

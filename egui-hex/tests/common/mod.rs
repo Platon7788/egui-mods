@@ -1,20 +1,23 @@
 //! Общий стенд headless-тестов: `egui_test_rig` + конфиг виджета,
 //! синтетические источники, геометрия ячеек.
-#![allow(dead_code)]
-
 use egui::{Event, Id, Modifiers, Pos2, Vec2};
 use egui_hex::layout::{Geometry, Hit};
 use egui_hex::{
-    BytesPerRow, HexConfig, HexEvents, HexRegions, HexSource, HexState, HexTheme, HexView, KeyMap,
-    NoView, hex_view,
+    BytesPerRow, EditMode, HexConfig, HexEvents, HexRegions, HexSource, HexState, HexTheme,
+    HexView, KeyMap, NoView, hex_view,
 };
-use egui_test_rig::{FrameOutput, ModifierSync, ev};
+use egui_test_rig::{FrameOutput, ModifierSync};
 
 /// Детерминированный генератор.
-pub struct Lcg(pub u64);
+#[allow(
+    dead_code,
+    reason = "общий модуль компилируется в каждый тестовый бинарь"
+)]
+struct Lcg(u64);
 
+#[allow(dead_code, reason = "используется через gen_bytes")]
 impl Lcg {
-    pub fn next(&mut self) -> u64 {
+    fn next(&mut self) -> u64 {
         self.0 = self
             .0
             .wrapping_mul(6364136223846793005)
@@ -24,6 +27,10 @@ impl Lcg {
 }
 
 /// Псевдослучайные байты с вкраплениями строк и нулей.
+#[allow(
+    dead_code,
+    reason = "общий модуль компилируется в каждый тестовый бинарь"
+)]
 pub fn gen_bytes(n: usize, seed: u64) -> Vec<u8> {
     let mut rng = Lcg(seed);
     let mut v: Vec<u8> = (0..n).map(|_| rng.next() as u8).collect();
@@ -39,6 +46,10 @@ pub fn gen_bytes(n: usize, seed: u64) -> Vec<u8> {
 
 /// Виртуальный источник: `len` байт, значение = младший байт смещения,
 /// дырки на страницах `hole_pages` (по 4 КиБ).
+#[allow(
+    dead_code,
+    reason = "общий модуль компилируется в каждый тестовый бинарь"
+)]
 pub struct Virtual {
     pub len: u64,
     pub base: u64,
@@ -47,6 +58,10 @@ pub struct Virtual {
 }
 
 impl Virtual {
+    #[allow(
+        dead_code,
+        reason = "общий модуль компилируется в каждый тестовый бинарь"
+    )]
     pub fn new(len: u64, base: u64) -> Self {
         Self {
             len,
@@ -101,6 +116,7 @@ pub struct Rig {
 /// Кадр виджета: события `hex_view` + вывод egui (`Deref` на
 /// [`FrameOutput`]: `shapes`, `commands()`, `platform_output.events`).
 pub struct Frame {
+    #[allow(dead_code, reason = "не все тестовые бинари читают события кадра")]
     pub ev: HexEvents,
     pub out: FrameOutput,
 }
@@ -113,25 +129,25 @@ impl std::ops::Deref for Frame {
 }
 
 impl Frame {
-    /// Тексты кадра с позициями галлей.
-    pub fn texts(&self) -> Vec<(String, Pos2)> {
+    /// Тексты кадра с позициями галлей (в отличие от `FrameOutput::texts`,
+    /// которое отдаёт только строки).
+    #[allow(
+        dead_code,
+        reason = "общий модуль компилируется в каждый тестовый бинарь"
+    )]
+    pub fn text_positions(&self) -> Vec<(String, Pos2)> {
         self.out
             .text_hits()
             .into_iter()
             .map(|t| (t.text, t.pos))
             .collect()
     }
-    pub fn text_strings(&self) -> Vec<String> {
-        self.out.texts()
-    }
-    pub fn copied(&self) -> Option<String> {
-        self.out.copied_text()
-    }
 }
 
 impl Rig {
     pub fn new(size: Vec2) -> Self {
         let mut cfg = HexConfig::default();
+        cfg.edit = EditMode::Explicit;
         cfg.bytes_per_row = BytesPerRow::Fixed(16);
         cfg.smooth_scroll = false;
         cfg.flash_on_goto = false;
@@ -145,6 +161,10 @@ impl Rig {
         }
     }
 
+    #[allow(
+        dead_code,
+        reason = "общий модуль компилируется в каждый тестовый бинарь"
+    )]
     pub fn ctx(&self) -> &egui::Context {
         self.rig.ctx()
     }
@@ -214,6 +234,10 @@ impl Rig {
 
     /// Клик по виджету для фокуса (по заголовку — курсор не трогаем; без
     /// заголовка — по нижней строке body).
+    #[allow(
+        dead_code,
+        reason = "общий модуль компилируется в каждый тестовый бинарь"
+    )]
     pub fn focus(&self, source: &dyn HexSource, state: &mut HexState) {
         let g = state.geometry().unwrap().clone();
         let p = g
@@ -221,17 +245,25 @@ impl Rig {
             .map_or(Pos2::new(g.body.center().x, g.body.bottom() - 2.0), |h| {
                 h.center()
             });
-        self.frame(source, state, click_at(p, Modifiers::NONE));
+        self.frame(source, state, ev::click(p, Modifiers::NONE));
         self.idle(source, state, 30);
     }
 }
 
 /// Прокрутка, от которой нарисован прошлый кадр.
+#[allow(
+    dead_code,
+    reason = "общий модуль компилируется в каждый тестовый бинарь"
+)]
 fn frame_scroll(state: &HexState) -> (u64, f32) {
     state.drawn_scroll()
 }
 
 /// Центр ячейки данных для смещения (по последней геометрии).
+#[allow(
+    dead_code,
+    reason = "общий модуль компилируется в каждый тестовый бинарь"
+)]
 pub fn data_cell_center(state: &HexState, offset: u64) -> Pos2 {
     let g: &Geometry = state.geometry().unwrap();
     let (first, frac) = frame_scroll(state);
@@ -241,6 +273,10 @@ pub fn data_cell_center(state: &HexState, offset: u64) -> Pos2 {
 }
 
 /// Центр ячейки текста для смещения.
+#[allow(
+    dead_code,
+    reason = "общий модуль компилируется в каждый тестовый бинарь"
+)]
 pub fn text_cell_center(state: &HexState, offset: u64) -> Pos2 {
     let g: &Geometry = state.geometry().unwrap();
     let (first, frac) = frame_scroll(state);
@@ -252,24 +288,22 @@ pub fn text_cell_center(state: &HexState, offset: u64) -> Pos2 {
 }
 
 /// Что под точкой (по последней геометрии).
+#[allow(
+    dead_code,
+    reason = "общий модуль компилируется в каждый тестовый бинарь"
+)]
 pub fn hit_at(state: &HexState, len: u64, pos: Pos2) -> Hit {
     let g = state.geometry().unwrap();
     let (first, frac) = frame_scroll(state);
     g.hit(pos, first, frac, len)
 }
 
-/// Клик основной кнопкой: движение, нажатие, отпускание в одном кадре.
-pub use egui_test_rig::ev::click as click_at;
-pub use egui_test_rig::ev::{key, text};
+pub use egui_test_rig::ev::{self, key, text};
 
-pub fn right_click_at(pos: Pos2) -> Vec<Event> {
-    ev::right_click(pos, Modifiers::NONE)
-}
-
-pub fn wheel(delta: Vec2) -> Event {
-    ev::wheel(delta, Modifiers::NONE)
-}
-
+#[allow(
+    dead_code,
+    reason = "общий модуль компилируется в каждый тестовый бинарь"
+)]
 pub fn drag(rig: &Rig, src: &dyn HexSource, st: &mut HexState, from: Pos2, to: Pos2, m: Modifiers) {
     rig.rig.drag(from, to, 6, m, |ui| {
         let _ = rig.show(ui, src, &NoView, st);
@@ -277,6 +311,10 @@ pub fn drag(rig: &Rig, src: &dyn HexSource, st: &mut HexState, from: Pos2, to: P
 }
 
 /// Двойной клик: два клика в одном кадре с паузой кадров до/после.
+#[allow(
+    dead_code,
+    reason = "общий модуль компилируется в каждый тестовый бинарь"
+)]
 pub fn double_click(
     rig: &Rig,
     src: &dyn HexSource,
@@ -285,6 +323,6 @@ pub fn double_click(
     m: Modifiers,
 ) -> Frame {
     rig.idle(src, st, 60);
-    rig.frame(src, st, click_at(pos, m));
-    rig.frame(src, st, click_at(pos, m))
+    rig.frame(src, st, ev::click(pos, m));
+    rig.frame(src, st, ev::click(pos, m))
 }

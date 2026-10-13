@@ -425,8 +425,8 @@ impl<M> Drop for Inbox<M> {
 }
 
 #[cfg(test)]
-#[path = "h03_queue_ownership.rs"]
-mod h03_queue_ownership;
+#[path = "wake_queue_tests.rs"]
+mod wake_queue_tests;
 
 struct PubInner<T> {
     value: Mutex<T>,

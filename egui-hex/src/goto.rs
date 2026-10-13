@@ -114,19 +114,9 @@ impl std::fmt::Display for GotoError {
 
 impl std::error::Error for GotoError {}
 
-/// Вычислить выражение перехода; ошибка — русским текстом. Для своего
-/// языка — [`eval_goto_in`].
-pub fn eval_goto(input: &str, env: &GotoEnv<'_>) -> Result<u64, String> {
-    eval_goto_err(input, env).map_err(|e| e.to_string())
-}
-
-/// То же, ошибка — текстом из `labels` (`HexConfig::texts`).
-pub fn eval_goto_in(input: &str, env: &GotoEnv<'_>, labels: &HexLabels) -> Result<u64, String> {
-    eval_goto_err(input, env).map_err(|e| e.message(labels))
-}
-
-/// Вычислить выражение перехода. Возвращает **адрес**; структурная ошибка.
-pub fn eval_goto_err(input: &str, env: &GotoEnv<'_>) -> Result<u64, GotoError> {
+/// Вычислить выражение перехода. Возвращает **адрес**; структурная ошибка
+/// (текст — [`GotoError::message`]).
+pub fn eval_goto(input: &str, env: &GotoEnv<'_>) -> Result<u64, GotoError> {
     let s = input.trim();
     if s.is_empty() {
         return Err(GotoError::Empty);
@@ -345,7 +335,7 @@ mod tests {
     }
 
     #[test]
-    fn goto_grammar_legacy_forms() {
+    fn goto_grammar_forms() {
         let resolve = |n: &str| match n {
             "main" => Some(0x1000),
             _ => None,
@@ -390,7 +380,8 @@ mod tests {
             selection: None,
             ..env(&resolve)
         };
-        let err = |s: &str| eval_goto(s, &e).unwrap_err();
+        let ru = HexLabels::russian();
+        let err = |s: &str| eval_goto(s, &e).unwrap_err().message(&ru);
         assert!(err("$end").contains("нет выделения"));
         assert!(err("$foo").contains("неизвестная переменная"));
         assert!(err("(1 + 2").contains("скобки"));

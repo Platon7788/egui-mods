@@ -7,15 +7,13 @@ fell short are raised to WCAG AA (≥ 4.5:1 on `ground` / `surface` / `well`)
 in the same hue, lighter.
 
 ```rust
-egui_theme_slate_rider::apply(&ctx);
-// or via the descriptor / the egui-theme-kit registry:
+egui_theme_slate_rider::PACK.apply(&ctx);
+// or via the egui-theme-kit registry:
 egui_theme_kit::by_id("slate-rider").unwrap().apply(&ctx);
 ```
 
 - `PALETTE: ThemePalette`, `SEMANTIC: SemanticTokens` (explicit categorical
-  + `special` colors), `PACK: ThemePack` (`id = "slate-rider"`),
-  `NAME = "Slate Rider"`, `apply(ctx)`; re-exports `egui_theme::apply` as
-  `apply_palette` and `egui_theme::visuals`.
+  + `special` colors), `PACK: ThemePack` (`id = "slate-rider"`; `PACK.name`, `PACK.apply(ctx)`).
 - `CANVAS_PNG` — seamless dot-grid tile (64×64 px), `assets/canvas.png`;
   generator — `scripts/gen_canvas.py`.
 

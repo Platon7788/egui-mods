@@ -24,9 +24,5 @@ eframe = { version = "0.36.2", default-features = false, features = ["glow", "de
 name = "modal-demo"
 path = "examples/demo.rs"
 
-[[example]]
-name = "modal-header-compare"
-path = "examples/header_compare.rs"
-
 [lints]
 workspace = true

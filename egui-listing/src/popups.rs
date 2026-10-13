@@ -256,7 +256,7 @@ pub(crate) fn show_popups(
     let esc = ui.input(|i| i.key_pressed(Key::Escape));
     // Панели — стопкой сверху вниз, каждая под предыдущей.
     let mut y = g.body.top() + POPUP_MARGIN;
-    if state.xref_popup.is_some() {
+    if state.xrefs_popup().is_some() {
         show_xrefs(ui, id, g, source, theme, state, events, y);
         y = next_panel_y(ui, id.with("xrefs"), y);
     }
@@ -381,7 +381,7 @@ fn show_xrefs(
     let mut goto: Option<u64> = None;
     let status = state.xrefs_status();
     let ready = status.is_none_or(|s| matches!(s, crate::xref_status::XrefStatus::Ready));
-    let Some(p) = state.xref_popup.as_ref() else {
+    let Some(p) = state.xrefs_popup() else {
         return;
     };
     let cur = state.cursor_address();
@@ -639,14 +639,6 @@ fn show_mark_popup(
         return;
     }
     if let Some(popup) = state.mark_popup.as_mut() {
-        // Публичная смена индекса, как и нажатие swatch, выбирает палитру.
-        if state
-            .mark_popup_original_index
-            .is_some_and(|original| original != popup.color_idx)
-        {
-            state.mark_popup_original_color = None;
-            state.mark_popup_original_index = None;
-        }
         popup.color_idx = popup.color_idx.min(theme.mark_palette.len() - 1);
     }
     let edit_id = id.with("mark_edit");
@@ -761,7 +753,6 @@ fn show_mark_popup(
     );
     if palette_chosen {
         state.mark_popup_original_color = None;
-        state.mark_popup_original_index = None;
     }
     if apply || remove {
         if let Some(p) = state.mark_popup.take() {
@@ -773,7 +764,6 @@ fn show_mark_popup(
         state.mark_popup = None;
         state.mark_popup_source = None;
         state.mark_popup_original_color = None;
-        state.mark_popup_original_index = None;
         ui.memory_mut(|m| m.request_focus(id));
     }
 }

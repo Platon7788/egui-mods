@@ -139,17 +139,12 @@ fn mark_picker_color_is_the_applied_color_including_public_out_of_range_index() 
     let source = Source(20);
     let mut state = ListingState::new();
     warm(&rig, &source, &mut state, &cfg, &theme);
-    state.mark_popup = Some(egui_listing::state::MarkPopup {
-        addresses: vec![0x1000],
-        color_idx: usize::MAX,
-        label: "label".into(),
-        focus_pending: false,
-    });
+    state.open_mark_popup_for(vec![0x1000], "label", usize::MAX);
     let mut output = FrameOutput::default();
     for _ in 0..3 {
         output = frame(&rig, &source, &mut state, &cfg, &theme, vec![]).1;
     }
-    assert_eq!(state.mark_popup.as_ref().unwrap().color_idx, 5);
+    assert_eq!(state.mark_popup().unwrap().color_idx, 5);
     assert!(!output.rects_with_fill(theme.mark_palette[5].1).is_empty());
     let click = ev::click(button_center(&output, "Поставить  ⏎"), Modifiers::NONE);
     let (events, _) = frame(&rig, &source, &mut state, &cfg, &theme, click);
@@ -193,17 +188,17 @@ fn delayed_gather_preserves_existing_color_across_theme_change_until_explicit_pa
         &theme,
         ev::key(Key::M, Modifiers::NONE),
     );
-    assert!(state.mark_popup.is_none(), "Gather еще продолжается");
+    assert!(state.mark_popup().is_none(), "Gather еще продолжается");
     theme.mark_palette[4] = ("replacement", replacement);
     let mut output = FrameOutput::default();
     for _ in 0..30 {
         output = frame(&rig, &source, &mut state, &cfg, &theme, vec![]).1;
-        if state.mark_popup.is_some() {
+        if state.mark_popup().is_some() {
             break;
         }
     }
-    assert!(state.mark_popup.is_some());
-    state.mark_popup.as_mut().unwrap().label = "new".into();
+    assert!(state.mark_popup().is_some());
+    state.set_mark_popup_label("new");
     for _ in 0..3 {
         output = frame(&rig, &source, &mut state, &cfg, &theme, vec![]).1;
     }
@@ -278,8 +273,8 @@ fn delayed_gather_preserves_existing_color_across_theme_change_until_explicit_pa
         &theme,
         ev::key(Key::M, Modifiers::NONE),
     );
-    assert_eq!(state.mark_popup.as_ref().unwrap().color_idx, 4);
-    state.mark_popup.as_mut().unwrap().color_idx = 0;
+    assert_eq!(state.mark_popup().unwrap().color_idx, 4);
+    state.select_mark_popup_color(0);
     for _ in 0..3 {
         output = frame(&rig, &source, &mut state, &cfg, &theme, vec![]).1;
     }
@@ -314,13 +309,13 @@ fn delayed_gather_preserves_existing_color_across_theme_change_until_explicit_pa
         &theme,
         ev::key(Key::M, Modifiers::NONE),
     );
-    assert_eq!(state.mark_popup.as_ref().unwrap().color_idx, 5);
+    assert_eq!(state.mark_popup().unwrap().color_idx, 5);
     theme.mark_palette[5].1 = Color32::from_rgb(217, 129, 17);
-    state.mark_popup.as_mut().unwrap().color_idx = usize::MAX;
+    state.select_mark_popup_color(usize::MAX);
     for _ in 0..3 {
         output = frame(&rig, &source, &mut state, &cfg, &theme, vec![]).1;
     }
-    assert_eq!(state.mark_popup.as_ref().unwrap().color_idx, 5);
+    assert_eq!(state.mark_popup().unwrap().color_idx, 5);
     frame(
         &rig,
         &source,

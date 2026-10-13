@@ -2,6 +2,13 @@ use egui::{Event, FontFamily, FontId, Id, Key, Modifiers, PointerButton, Pos2, R
 use egui_test_rig::{Rig, ev};
 use egui_window::{WindowPanel, WindowResponse};
 
+/// Свернуть / развернуть окно снаружи: свёрнутость живёт только в `WindowState`.
+fn set_collapsed(ctx: &egui::Context, salt: &str, on: bool) {
+    let mut s = WindowPanel::state(ctx, salt).unwrap_or_default();
+    s.collapsed = on;
+    WindowPanel::set_state(ctx, salt, s);
+}
+
 fn frame(rig: &Rig, events: Vec<Event>, movable: bool) -> WindowResponse<Rect> {
     let mut response = None;
     rig.frame(events, |ui| {
@@ -213,9 +220,9 @@ fn title_extra_and_collapse_preserve_actual_scroll_offset() {
     let offset = draw(vec![], false).unwrap();
     assert!(offset > 100., "actual scroll offset {offset}");
     assert_eq!(draw(vec![], true), Some(offset));
-    WindowPanel::set_collapsed(rig.ctx(), "scroll-contract", true);
+    set_collapsed(rig.ctx(), "scroll-contract", true);
     assert_eq!(draw(vec![], false), None);
-    WindowPanel::set_collapsed(rig.ctx(), "scroll-contract", false);
+    set_collapsed(rig.ctx(), "scroll-contract", false);
     assert_eq!(draw(vec![], true), Some(offset));
 }
 
@@ -418,7 +425,9 @@ fn small_header_overflow_actions_update_geometry_before_content() {
     for _ in 0..3 {
         draw(vec![]);
     }
-    let id = Id::new(("egui-window", "overflow-contract")).with("overflow");
+    let id = Id::new(("egui-window", "overflow-contract"))
+        .with(("viewport", egui::ViewportId::ROOT))
+        .with("overflow");
     let trigger = rig
         .ctx()
         .read_response(id)
@@ -506,7 +515,9 @@ fn small_header_overflow_menu_is_keyboard_accessible() {
     for _ in 0..3 {
         draw(vec![]);
     }
-    let trigger = Id::new(("egui-window", "keyboard-overflow")).with("overflow");
+    let trigger = Id::new(("egui-window", "keyboard-overflow"))
+        .with(("viewport", egui::ViewportId::ROOT))
+        .with("overflow");
     rig.ctx().memory_mut(|m| m.request_focus(trigger));
     draw(vec![]);
     assert!(rig.ctx().memory(|m| m.has_focus(trigger)));

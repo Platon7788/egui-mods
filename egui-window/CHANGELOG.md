@@ -2,6 +2,32 @@
 
 ## Не выпущено
 
+### Удаление наследия (2026-10-13) — ломающие изменения
+
+- ROOT больше не хранит состояние под прежним неквалифицированным ключом:
+  ключ окна (и его слой) квалифицирован viewport везде. Ранее сохранённая
+  через `egui/persistence` геометрия окон ROOT однократно сбрасывается.
+  Тесты, собирающие id вручную: `Id::new(("egui-window", salt)).with(("viewport", ViewportId::ROOT))`
+  либо `WindowPanel::layer_id` / `drawn_rect`.
+- Удалены `WindowPanel::set_collapsed`, `is_collapsed` и `.collapsed(&mut bool)`:
+  свёрнутость — только `WindowState` (`state` / `set_state`,
+  `WindowResponse::collapsed`). Миграция:
+  `let mut s = WindowPanel::state(ctx, id).unwrap_or_default(); s.collapsed = true; WindowPanel::set_state(ctx, id, s);`
+  (`set_state` также отменяет активный жест); `is_collapsed` ->
+  `WindowPanel::state(ctx, id).filter(|s| s.pos.is_some()).map(|s| s.collapsed)`.
+- `docs/MIGRATION.md` удалён, контракт перенесён в README (раздел Contracts).
+- Тесты: `collapsed_controlled_through_state`,
+  `state_collapsed_set_before_first_show_applies_on_first_show` (вместо
+  `is_collapsed_is_none_until_first_show_even_after_set_collapsed`),
+  `reopen_expands_collapsed_window` на `set_state`; ручные id тестов
+  квалифицированы viewport.
+
+### Миграция потребителей
+
+VectRE, E-NxT, NxT-REDB не используют удалённое; `egui-window/serde` в
+потребителях не включён, поэтому смена ключа ROOT ничего не теряет (VectRE
+хранит `WindowState` сам, `settings/windows.rs`).
+
 ### Заявки VectRE ADOPT-1 (2026-10-13)
 
 - `WindowPanel::close_button_rect(ctx, id_salt) -> Option<Rect>` — прямоугольник

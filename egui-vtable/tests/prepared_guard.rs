@@ -18,7 +18,7 @@ impl TableRow for Row {
     }
 }
 #[test]
-fn header_sort_same_frame_blocks_external_selection_copy_but_keeps_legacy() {
+fn header_sort_same_frame_blocks_external_selection_copy_but_not_unguarded() {
     for guarded in [false, true] {
         let rows = (0..100).map(Row).collect::<Vec<_>>();
         let cols = [ColumnDef::new("name").fixed(200.0).sort_external(true)];
@@ -130,6 +130,6 @@ fn pending_external_guard_keeps_wheel_and_editor_draft_then_restores_rows() {
     let (_, output) = run(vec![egui::Event::Copy], &mut state);
     assert!(
         output.copied_text().is_some(),
-        "legacy ignores caller guard"
+        "без защиты caller guard не действует"
     );
 }

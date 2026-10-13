@@ -92,6 +92,16 @@ impl ListingSource for Src {
     fn lines_built(&self, lines: Range<usize>) -> bool {
         lines.end <= self.built.get()
     }
+    fn xrefs_from(&self, a: u64, out: &mut Vec<egui_listing::Xref>) {
+        // Исходящая ссылка строки 250 (`call sub_x`).
+        if a == addr(250) {
+            out.push(egui_listing::Xref {
+                addr: 0x1040,
+                kind: egui_listing::XrefKind::Call,
+                label: "sub_x".into(),
+            });
+        }
+    }
     fn line_tag(&self, _: &egui_listing::LineContext<'_>) -> Option<egui_listing::LineTag> {
         self.tag_all.then(|| egui_listing::LineTag {
             text: "tag".into(),
@@ -580,7 +590,7 @@ fn open_xrefs_fills_title_and_from_section_by_tokens_even_off_window() {
     h.state.open_xrefs(addr(250));
     let (e, _) = h.frame(&src, vec![]);
     assert_eq!(e.xrefs_shown, Some(addr(250)));
-    let popup = h.state.xref_popup.as_ref().expect("панель открыта");
+    let popup = h.state.xrefs_popup().expect("панель открыта");
     assert_eq!(popup.addr, addr(250));
     assert_eq!(
         popup.title, "call    sub_x",
@@ -591,7 +601,7 @@ fn open_xrefs_fills_title_and_from_section_by_tokens_even_off_window() {
     // Повторный вызов не закрывает панель (в отличие от клавиши X).
     h.state.open_xrefs(addr(250));
     h.frame(&src, vec![]);
-    assert!(h.state.xref_popup.is_some());
+    assert!(h.state.xrefs_popup().is_some());
 }
 
 #[test]
@@ -603,7 +613,7 @@ fn open_xrefs_after_goto_uses_the_navigated_row() {
     h.state.open_xrefs(addr(250));
     let (e, _) = h.frame(&src, vec![]);
     assert_eq!(e.navigated, Some(addr(250)));
-    assert_eq!(h.state.xref_popup.as_ref().map(|p| p.from.len()), Some(1));
+    assert_eq!(h.state.xrefs_popup().map(|p| p.from.len()), Some(1));
 }
 
 // ─── Ревью: select_addresses переживает перенос выделения ────────────

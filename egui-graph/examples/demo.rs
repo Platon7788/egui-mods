@@ -323,6 +323,9 @@ struct App {
     flow_state: GraphState,
     cfg: GraphConfig,
     flow_cfg: GraphConfig,
+    /// Выбранные раскладки ввода (в `InputConfig` их больше не хранится).
+    cfg_preset: InputPreset,
+    flow_preset: InputPreset,
     theme: GraphTheme,
     dark: bool,
     seed: u64,
@@ -444,11 +447,14 @@ impl App {
         // Disassembler-preset (IDA/Binary Ninja) оставляет колесо для
         // вертикального скролла — здесь этого не хочется, ставим явно.
         cfg.input.wheel_zooms = true;
+        // Демо показывает перетаскивание узлов (в библиотеке — opt-in).
+        cfg.input.node_drag = true;
         let mut flow_cfg = GraphConfig::default();
         flow_cfg.layout.kind = LayoutKind::Manual;
         flow_cfg.layout.direction = Direction::LeftRight;
         flow_cfg.layout.edge_style = EdgeStyle::Curved;
         flow_cfg.input = InputConfig::preset(InputPreset::Editor);
+        flow_cfg.input.node_drag = true;
         flow_cfg.input.snap_to_grid = Some(8.0);
         flow_cfg.grid = GridStyle::Lines;
         flow_cfg.minimap.show = false;
@@ -460,6 +466,8 @@ impl App {
             flow_state: GraphState::new(),
             cfg,
             flow_cfg,
+            cfg_preset: InputPreset::Disassembler,
+            flow_preset: InputPreset::Editor,
             theme: make_theme(true, real_bold),
             dark: true,
             seed: 7,
@@ -513,10 +521,10 @@ impl App {
             if regen {
                 self.regenerate();
             }
-            let cfg = if is_cfg {
-                &mut self.cfg
+            let (cfg, preset) = if is_cfg {
+                (&mut self.cfg, &mut self.cfg_preset)
             } else {
-                &mut self.flow_cfg
+                (&mut self.flow_cfg, &mut self.flow_preset)
             };
             if ui.button("⤢ Fit (F)").clicked() {
                 if is_cfg {
@@ -558,22 +566,17 @@ impl App {
                     );
                 });
             egui::ComboBox::from_label("ввод")
-                .selected_text(format!("{:?}", cfg.input.preset))
+                .selected_text(format!("{preset:?}"))
                 .show_ui(ui, |ui| {
-                    if ui
-                        .selectable_label(
-                            cfg.input.preset == InputPreset::Disassembler,
-                            "Disassembler",
-                        )
-                        .clicked()
-                    {
-                        cfg.input = InputConfig::preset(InputPreset::Disassembler);
-                    }
-                    if ui
-                        .selectable_label(cfg.input.preset == InputPreset::Editor, "Editor")
-                        .clicked()
-                    {
-                        cfg.input = InputConfig::preset(InputPreset::Editor);
+                    for (p, label) in [
+                        (InputPreset::Disassembler, "Disassembler"),
+                        (InputPreset::Editor, "Editor"),
+                    ] {
+                        if ui.selectable_label(*preset == p, label).clicked() {
+                            *preset = p;
+                            cfg.input = InputConfig::preset(p);
+                            cfg.input.node_drag = true;
+                        }
                     }
                 });
             ui.checkbox(&mut cfg.minimap.show, "миникарта");

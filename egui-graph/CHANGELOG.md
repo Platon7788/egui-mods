@@ -2,6 +2,19 @@
 
 ## Не выпущено
 
+### Удаление устаревшего (2026-10-13)
+
+- **Поведение:** `InputConfig::node_drag` по умолчанию `false` (в обоих
+  пресетах; перетаскивание узлов — opt-in, per-node — `GraphView::can_move`).
+  Миграция: `cfg.input.node_drag = true`.
+- **Ломающее:** поле `InputConfig::preset` удалено; конструктор
+  `InputConfig::preset(InputPreset)` остался. Миграция: хранить выбранный
+  `InputPreset` у себя.
+- **Ломающее:** `GraphTheme::from_listing` (фича `listing`) удалён -> тема из
+  палитры через `egui_theme_kit::widgets::graph_theme`. `push_listing_line` и
+  `From<&egui_listing::Hint> for Hint` остались.
+- **Ломающее:** константа `ACCENT` больше не экспортируется.
+
 ### Заявки VectRE UI-3 №3–4 (2026-10-12)
 
 Добавочные API, ломающих изменений нет.

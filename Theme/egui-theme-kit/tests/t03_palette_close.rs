@@ -12,7 +12,14 @@ fn t03_all_chrome_close_bridges_follow_custom_danger() {
     palette.danger = egui_theme::Rgba8::rgb(13, 197, 109);
     let danger = palette.danger.to_color32();
     let colors = [
-        ("tabs", egui_theme_kit::widgets::tab_theme(&palette).close),
+        (
+            "tabs",
+            egui_theme_kit::widgets::tab_theme_for(
+                &palette,
+                &egui_tabs::TabControlConfig::default(),
+            )
+            .close,
+        ),
         (
             "window",
             egui_theme_kit::widgets::window_theme(&palette).close,

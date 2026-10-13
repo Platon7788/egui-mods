@@ -515,6 +515,7 @@ impl App {
                     self.image_state.request_search(Some("48 83 EC 28"));
                 }
                 "edit" => {
+                    self.cfg.edit = EditMode::Explicit;
                     self.image_state.goto_offset(0x20_1000);
                 }
                 _ => {}
@@ -923,7 +924,11 @@ impl eframe::App for App {
                             HexTarget::Byte { addr, region } => {
                                 ui.label(format!("0x{addr:X}"));
                                 if let Some(r) = region.and_then(|id| self.image.regions.get(id)) {
-                                    ui.label(format!("{}: {}", r.kind.label(), r.label));
+                                    ui.label(format!(
+                                        "{}: {}",
+                                        r.kind.label_in(&self.cfg.texts),
+                                        r.label
+                                    ));
                                 }
                             }
                             HexTarget::Address(a) => {
@@ -935,10 +940,13 @@ impl eframe::App for App {
                         }
                         ui.separator();
                         for f in CopyFormat::ALL {
-                            if ui.button(format!("Копировать как {}", f.label())).clicked()
+                            if ui
+                                .button(format!("Копировать как {}", f.label_in(&self.cfg.texts)))
+                                .clicked()
                             {
                                 self.cfg.copy_format = f;
-                                self.status = format!("формат копирования: {}", f.label());
+                                self.status =
+                                    format!("формат копирования: {}", f.label_in(&self.cfg.texts));
                                 close = true;
                             }
                         }

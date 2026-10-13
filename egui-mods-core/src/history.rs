@@ -1,16 +1,15 @@
 //! История переходов (Alt+← / Alt+→, Esc/Backspace).
 //!
 //! [`NavigationHistory<A>`] обобщена по типу якоря: адресные виджеты
-//! (`egui-hex`, `egui-listing`) хранят [`Anchor`] — он же параметр по
-//! умолчанию, поэтому `NavigationHistory` без параметра — прежний
-//! адресный API; профилировщик хранит окно времени, дерево — свой путь.
+//! (`egui-hex`, `egui-listing`) хранят [`Anchor`]; профилировщик хранит окно
+//! времени, дерево — свой путь.
 //!
 //! Для адресных виджетов якорь — **адрес**, а не индекс строки: при
 //! стриминге/переанализе индексы плывут, адреса — нет. `viewport_offset`
 //! восстанавливает ту же визуальную позицию строки в окне, чтобы «назад»
 //! возвращал ровно ту картинку, с которой ушли.
 
-/// Адресная точка истории (якорь по умолчанию у [`NavigationHistory`]).
+/// Адресная точка истории (адресный якорь для hex/listing).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Anchor {
     pub address: u64,
@@ -20,11 +19,11 @@ pub struct Anchor {
 
 /// Двусторонний стек с ограничением глубины над якорем `A`.
 ///
-/// `A` — любой тип точки: адрес ([`Anchor`], по умолчанию), окно времени,
+/// `A` — любой тип точки: адрес ([`Anchor`]), окно времени,
 /// путь в дереве. [`Self::push`] (отсев повтора подряд) требует
 /// `PartialEq`; остальным методам ограничения не нужны.
 #[derive(Clone, Debug)]
-pub struct NavigationHistory<A = Anchor> {
+pub struct NavigationHistory<A> {
     back: Vec<A>,
     forward: Vec<A>,
     cap: usize,
@@ -323,10 +322,6 @@ mod tests {
         assert_eq!(h.peek_forward(), Some(&w(3.0)));
         assert_eq!(h.forward(w(2.0)), Some(w(3.0)));
         assert_eq!(h.capacity(), 4);
-        // Параметр по умолчанию — адресный якорь: прежний код компилируется.
-        let legacy: NavigationHistory = NavigationHistory::default();
-        let _: &NavigationHistory<Anchor> = &legacy;
-        assert_eq!(legacy.capacity(), 100);
     }
 
     #[test]

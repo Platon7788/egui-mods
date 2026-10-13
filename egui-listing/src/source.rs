@@ -22,20 +22,21 @@ use crate::types::{Hint, JumpArrow, LineContext, LineId, LineMark, LineTag, Visi
 /// После публикации новых данных/прогресса производитель вызывает
 /// `egui::Context::request_repaint` того интерфейса, где показан источник.
 /// Context можно клонировать для worker; уведомление идет после публикации,
-/// а не вместо синхронизации данных. Для источника без уведомлений доступен
-/// `ListingConfig::source_poll_interval`; дефолтный режим событийный.
+/// а не вместо синхронизации данных. Виджет сам кадры по таймеру не
+/// планирует: в простое он не просыпается.
 pub trait ListingSource {
     /// Готовность обеих xref-секций, O(1), без их сборки. Pending не
     /// вызывает xrefs_to/from: потребитель получает управляемый запрос.
-    /// Ready подтверждает и пустые секции; Legacy сохраняет прежний fallback.
+    /// Ready — синхронный достоверный результат, пустые секции означают
+    /// «ссылок нет».
     fn xrefs_availability(&self, _addr: u64) -> crate::xref_status::XrefAvailability {
-        crate::xref_status::XrefAvailability::Legacy
+        crate::xref_status::XrefAvailability::Ready
     }
-    /// Дешевый адрес строки для массовых маркеров. `None` — использовать
-    /// build_line; `Some(None)` — строка достоверно не имеет адреса.
+    /// Дешевый адрес строки для массовых маркеров. `Unknown` — использовать
+    /// build_line; `NoAddress` — строка достоверно не имеет адреса.
     /// Вызывается только в пределах замороженной версии/числа строк.
-    fn mark_address(&self, _index: usize) -> Option<Option<u64>> {
-        None
+    fn mark_address(&self, _index: usize) -> crate::types::MarkAddress {
+        crate::types::MarkAddress::Unknown
     }
     /// Построены ли строки `lines` настолько, что их адреса достоверны.
     /// Источник с отложенной сборкой чанков возвращает `false`, пока в
@@ -128,7 +129,6 @@ pub trait ListingSource {
     fn xrefs_to(&self, _addr: u64, _out: &mut Vec<Xref>) {}
 
     /// Ссылки **из** строки по адресу (куда она ведёт) — секция «from».
-    /// В Legacy пустой результат дополняется ссылками токенов строки.
     /// Ready считает пустой результат authoritative, Pending не вызывает hook.
     fn xrefs_from(&self, _addr: u64, _out: &mut Vec<Xref>) {}
 
@@ -184,7 +184,7 @@ impl<S: ListingSource + ?Sized> ListingSource for &S {
     fn row_revision(&self, index: usize) -> Option<u64> {
         (**self).row_revision(index)
     }
-    fn mark_address(&self, index: usize) -> Option<Option<u64>> {
+    fn mark_address(&self, index: usize) -> crate::types::MarkAddress {
         (**self).mark_address(index)
     }
     fn lines_built(&self, lines: std::ops::Range<usize>) -> bool {
@@ -278,7 +278,7 @@ mod xref_availability_tests {
         );
         assert_eq!(
             crate::XrefAvailability::default(),
-            crate::XrefAvailability::Legacy
+            crate::XrefAvailability::Ready
         );
     }
 }

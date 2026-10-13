@@ -13,7 +13,7 @@ use common::*;
 use egui::{Color32, Event, Shape, Vec2};
 use egui_hex::{
     BytesPerRow, CopyFormat, CopyRejection, FillError, HexLabels, HexSource, HexState, Pattern,
-    Region, RegionKind, SearchQuery, eval_goto_in,
+    Region, RegionKind, SearchQuery, eval_goto,
 };
 
 const W: f32 = 900.0;
@@ -324,10 +324,10 @@ fn copy_across_a_gap_marks_holes_and_rejects_lossy_formats() {
     st.request_copy(CopyFormat::HexSpaced);
     let f = rig.frame(&src, &mut st, vec![]);
     assert!(f.ev.copied && f.ev.copy_had_holes);
-    assert_eq!(f.copied().as_deref(), Some("FE FF ?? ??"));
+    assert_eq!(f.copied_text().as_deref(), Some("FE FF ?? ??"));
     st.request_copy(CopyFormat::CArray);
     let f = rig.frame(&src, &mut st, vec![]);
-    assert!(!f.ev.copied && f.copied().is_none());
+    assert!(!f.ev.copied && f.copied_text().is_none());
     assert_eq!(f.ev.copy_rejected, Some(CopyRejection::Holes));
     // Патч закрывает дырку: байт уже известен.
     assert!(st.write_byte(&src, 0x100, 0xAB, 0.0));
@@ -402,18 +402,18 @@ fn tooltip_follows_label_changes_without_moving_the_pointer() {
     let p = data_cell_center(&st, 0x22);
     rig.frame(&src, &mut st, vec![Event::PointerMoved(p)]);
     let f = rig.frame(&src, &mut st, vec![Event::PointerMoved(p)]);
-    let s = f.text_strings().join("\n");
+    let s = f.texts().join("\n");
     assert!(s.contains("строка: greeting"), "{s}");
     rig.cfg.texts = HexLabels::english();
     rig.frame(&src, &mut st, vec![Event::PointerMoved(p)]);
     let f = rig.frame(&src, &mut st, vec![Event::PointerMoved(p)]);
-    let s = f.text_strings().join("\n");
+    let s = f.texts().join("\n");
     assert!(s.contains("string: greeting"), "{s}");
     // Правка поля на месте (без revision) тоже замечается.
     rig.cfg.texts.kind_string = "STR".into();
     rig.frame(&src, &mut st, vec![Event::PointerMoved(p)]);
     let f = rig.frame(&src, &mut st, vec![Event::PointerMoved(p)]);
-    let s = f.text_strings().join("\n");
+    let s = f.texts().join("\n");
     assert!(s.contains("STR: greeting"), "{s}");
 }
 
@@ -430,15 +430,25 @@ fn errors_and_kinds_follow_hex_labels() {
         base: 0,
         resolve: &|_| None,
     };
-    assert_eq!(eval_goto_in("", &env, &en).unwrap_err(), "enter an address");
-    assert_eq!(eval_goto_in("", &env, &ru).unwrap_err(), "введите адрес");
     assert_eq!(
-        eval_goto_in("$start", &env, &en).unwrap_err(),
+        eval_goto("", &env).unwrap_err().message(&en),
+        "enter an address"
+    );
+    assert_eq!(
+        eval_goto("", &env).unwrap_err().message(&ru),
+        "введите адрес"
+    );
+    assert_eq!(
+        eval_goto("$start", &env).unwrap_err().message(&en),
         "“$start”: no selection"
     );
-    let e = Pattern::from_query_in(&SearchQuery::Hex("4".into()), &en).unwrap_err();
+    let e = Pattern::from_query(&SearchQuery::Hex("4".into()))
+        .unwrap_err()
+        .message(&en);
     assert_eq!(e, "odd number of characters in a hex token");
-    let e = Pattern::from_query_in(&SearchQuery::Hex("4".into()), &ru).unwrap_err();
+    let e = Pattern::from_query(&SearchQuery::Hex("4".into()))
+        .unwrap_err()
+        .message(&ru);
     assert_eq!(e, "нечётное число символов в hex-токене");
     assert_eq!(FillError::EmptyPattern.message(&en), "empty pattern");
     assert_eq!(
@@ -446,7 +456,7 @@ fn errors_and_kinds_follow_hex_labels() {
         "range of 5 bytes exceeds the limit 3"
     );
     assert_eq!(RegionKind::Function.label_in(&en), "function");
-    assert_eq!(RegionKind::Function.label(), "функция");
+    assert_eq!(RegionKind::Function.label_in(&ru), "функция");
     assert_eq!(egui_hex::ByteCategory::Zero.label_in(&en), "zero");
     // Инспектор переведён.
     assert_ne!(en.inspector_empty, ru.inspector_empty);

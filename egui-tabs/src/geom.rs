@@ -34,7 +34,12 @@ fn quad_bezier(p0: Pos2, c: Pos2, p1: Pos2, t: f32) -> Pos2 {
     )
 }
 
-/// Точки периметра трапеции со скруглёнными углами, по часовой.
+/// Максимум точек периметра — ёмкость буфера без реаллокаций.
+pub const PERIMETER_CAPACITY: usize = 4 * DIAG_CORNER_SEGMENTS + 2 * (CORNER_SEGMENTS + 1) + 4;
+
+/// Точки периметра трапеции со скруглёнными углами, по часовой, в
+/// переиспользуемый буфер (`out` очищается). Без аллокаций, если ёмкости
+/// хватает.
 ///
 /// `top_r`, `bot_r` — четверть-круги в правых углах (90°).
 /// `left_r` — bezier-скругление обоих левых углов диагонали (обтузные
@@ -42,24 +47,6 @@ fn quad_bezier(p0: Pos2, c: Pos2, p1: Pos2, t: f32) -> Pos2 {
 ///
 /// Все радиусы кламп'ятся к безопасному максимуму — не больше половины
 /// высоты и не больше половины ширины прямой части.
-#[must_use]
-pub fn trapezoid_perimeter(
-    rect: Rect,
-    skew: f32,
-    left_r: f32,
-    top_r: f32,
-    bot_r: f32,
-) -> Vec<Pos2> {
-    let mut pts = Vec::with_capacity(PERIMETER_CAPACITY);
-    trapezoid_perimeter_into(&mut pts, rect, skew, left_r, top_r, bot_r);
-    pts
-}
-
-/// Максимум точек периметра — ёмкость буфера без реаллокаций.
-pub const PERIMETER_CAPACITY: usize = 4 * DIAG_CORNER_SEGMENTS + 2 * (CORNER_SEGMENTS + 1) + 4;
-
-/// То же, что [`trapezoid_perimeter`], но в переиспользуемый буфер
-/// (`out` очищается). Без аллокаций, если ёмкости хватает.
 pub fn trapezoid_perimeter_into(
     out: &mut Vec<Pos2>,
     rect: Rect,
@@ -299,6 +286,12 @@ pub(crate) fn underline_bar_polys(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn perimeter(rect: Rect, skew: f32, left_r: f32, top_r: f32, bot_r: f32) -> Vec<Pos2> {
+        let mut pts = Vec::with_capacity(PERIMETER_CAPACITY);
+        trapezoid_perimeter_into(&mut pts, rect, skew, left_r, top_r, bot_r);
+        pts
+    }
     use egui::{Pos2, Rect, Vec2};
 
     fn r() -> Rect {
@@ -339,7 +332,7 @@ mod tests {
     #[test]
     fn perimeter_without_rounding_is_four_points() {
         let rect = r();
-        let pts = trapezoid_perimeter(rect, 14.0, 0.0, 0.0, 0.0);
+        let pts = perimeter(rect, 14.0, 0.0, 0.0, 0.0);
         assert_eq!(pts.len(), 4);
         assert!((pts[0].x - (rect.left() + 14.0)).abs() < 1e-4);
         assert!((pts[0].y - rect.top()).abs() < 1e-4);
@@ -350,7 +343,7 @@ mod tests {
     #[test]
     fn perimeter_with_all_rounding_stays_in_rect() {
         let rect = r();
-        let pts = trapezoid_perimeter(rect, 14.0, 3.0, 6.0, 4.0);
+        let pts = perimeter(rect, 14.0, 3.0, 6.0, 4.0);
         for p in &pts {
             assert!(p.x >= rect.left() - 0.01);
             assert!(p.x <= rect.right() + 0.01);
@@ -362,7 +355,7 @@ mod tests {
     #[test]
     fn perimeter_clamps_giant_radius() {
         let rect = r();
-        let pts = trapezoid_perimeter(rect, 14.0, 999.0, 999.0, 999.0);
+        let pts = perimeter(rect, 14.0, 999.0, 999.0, 999.0);
         for p in &pts {
             assert!(p.x >= rect.left() - 0.01);
             assert!(p.x <= rect.right() + 0.01);
@@ -392,7 +385,7 @@ mod tests {
     #[test]
     fn clip_band_keeps_top_strip_inside_shape() {
         let rect = r();
-        let pts = trapezoid_perimeter(rect, 14.0, 3.0, 6.0, 4.0);
+        let pts = perimeter(rect, 14.0, 3.0, 6.0, 4.0);
         let mut band = Vec::new();
         clip_band_into(&pts, &mut band, rect.top() + 2.0, true);
         assert!(band.len() >= 3);
@@ -440,8 +433,8 @@ mod tests {
     #[test]
     fn left_corner_rounding_softens_top_left() {
         let rect = r();
-        let sharp = trapezoid_perimeter(rect, 14.0, 0.0, 0.0, 0.0);
-        let round = trapezoid_perimeter(rect, 14.0, 3.0, 0.0, 0.0);
+        let sharp = perimeter(rect, 14.0, 0.0, 0.0, 0.0);
+        let round = perimeter(rect, 14.0, 3.0, 0.0, 0.0);
         // Округлённый периметр длиннее — bezier добавляет промежуточные точки.
         assert!(round.len() > sharp.len());
         // В округлённом первая точка — на диагонали (X < left+skew, Y > top).

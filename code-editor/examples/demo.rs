@@ -127,8 +127,7 @@ impl eframe::App for Demo {
                 }
             });
             let search_height = if self.editor.search.open { 75.0 } else { 0.0 };
-            self.editor.config.max_height =
-                (ui.available_height() - 30.0 - search_height).max(50.0);
+            self.editor.config.height = (ui.available_height() - 30.0 - search_height).max(50.0);
             let output = self.editor.show(ui, "source");
             if let Some(line) = output.breakpoint_clicked {
                 let mut markers = self.editor.markers().to_vec();

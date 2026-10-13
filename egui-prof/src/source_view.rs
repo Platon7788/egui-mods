@@ -49,8 +49,7 @@ use egui_vtable::{
 };
 use prof_core::analysis::{HotStack, HotStacks, lock_wait_stacks, message_stacks, zone_stacks};
 use prof_core::{
-    CallstackId, Capture, Level, LocationId, LockKey, LockWaitSpan, MessageEvent, TimeRange,
-    ZoneRef,
+    CallstackId, Capture, Level, LocationId, LockKey, LockWaitSpan, TimeRange, ZoneRef,
 };
 
 use crate::config::ProfConfig;
@@ -94,13 +93,6 @@ pub enum StackSubject {
     Stack(u32),
     /// Стек зоны (колсайт со стеком).
     Zone(ZoneRef),
-    /// Стек сообщения: поток и момент.
-    Message {
-        /// Поток.
-        thread_id: u32,
-        /// Момент сообщения, нс.
-        time_ns: u64,
-    },
     /// Точный экземпляр сообщения; устойчивая ссылка не смешивает одинаковые ticks.
     MessageInstance(prof_core::MessageRef),
     /// Стек места ожидания блокировки.
@@ -698,13 +690,6 @@ pub(crate) fn hot_job(cap: &Capture, job: &HotJob) -> HotOut {
 
 // ── Поиск объектов ─────────────────────────────────────────────────────
 
-/// Сообщение потока `thread` в момент `t`.
-pub(crate) fn find_message(cap: &Capture, thread: u32, t: u64) -> Option<&MessageEvent> {
-    let ms = cap.lane(thread)?.messages();
-    let i = ms.partition_point(|m| m.time_ns < t);
-    ms.get(i).filter(|m| m.time_ns == t)
-}
-
 /// Ожидание блокировки `key` потоком `thread`, начатое в `start` (и
 /// идущее).
 pub(crate) fn find_wait(
@@ -748,9 +733,6 @@ fn resolve_subject(cap: &Capture, s: StackSubject) -> Resolved {
             None => Resolved::Gone,
             Some(_) => cap.zone_callstack(z).map_or(Resolved::NoStack, of_id),
         },
-        StackSubject::Message { thread_id, time_ns } => {
-            find_message(cap, thread_id, time_ns).map_or(Resolved::Gone, |m| of_id(m.callstack))
-        }
         StackSubject::MessageInstance(reference) => cap
             .find_message_ref(reference)
             .map_or(Resolved::Gone, |(_, message)| of_id(message.callstack)),
@@ -788,30 +770,6 @@ fn subject_title(cap: &Capture, theme: &ProfTheme, s: StackSubject) -> String {
                 theme.strings.thread,
                 lane_name(cap, z.thread_id)
             )
-        }
-        StackSubject::Message { thread_id, time_ns } => {
-            let mut s = format!(
-                "{} · {} {}",
-                theme.strings.src_subject_message,
-                theme.strings.thread,
-                lane_name(cap, thread_id)
-            );
-            if let (Some(lane), Some(m)) =
-                (cap.lane(thread_id), find_message(cap, thread_id, time_ns))
-            {
-                let text = lane.message_text(m);
-                let short: String = text.chars().take(60).collect();
-                let _ = write!(s, " · {short}");
-                if short.len() < text.len() {
-                    s.push('…');
-                }
-                if let Some(hint) =
-                    crate::messages::text_display_hint(lane.message_text_status(m), text, theme)
-                {
-                    let _ = write!(s, " · {hint}");
-                }
-            }
-            s
         }
         StackSubject::MessageInstance(reference) => {
             let mut title = format!(
@@ -1882,9 +1840,7 @@ fn frames_ui(
     if stack == 0 {
         let text = match subject {
             Some((_, Resolved::Gone)) => theme.strings.src_gone.as_ref(),
-            Some((StackSubject::Message { .. } | StackSubject::MessageInstance(_), _)) => {
-                theme.strings.msg_no_stack.as_ref()
-            }
+            Some((StackSubject::MessageInstance(_), _)) => theme.strings.msg_no_stack.as_ref(),
             Some((StackSubject::LockWait { .. }, _)) => theme.strings.wait_no_stack.as_ref(),
             Some(_) => theme.strings.src_no_stack.as_ref(),
             None => theme.strings.src_no_subject.as_ref(),
@@ -2107,7 +2063,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn exact_message_subject_keeps_second_same_tick_stack_without_legacy_fallback() {
+    fn exact_message_subject_keeps_second_same_tick_stack() {
         use prof_core::{Level, LocationId, format::BlockWriter};
         let mut cap = Capture::new();
         let mut writer = BlockWriter::new();
@@ -2119,17 +2075,6 @@ mod tests {
         assert_eq!(
             resolve_subject(&cap, StackSubject::MessageInstance(exact)),
             Resolved::Stack(2)
-        );
-        assert_eq!(
-            resolve_subject(
-                &cap,
-                StackSubject::Message {
-                    thread_id: 1,
-                    time_ns: 10
-                }
-            ),
-            Resolved::Stack(1),
-            "legacy API сохраняет семантику первого tick"
         );
         let theme = ProfTheme::dark().english();
         assert!(

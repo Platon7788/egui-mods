@@ -1,6 +1,6 @@
 //! Перетаскивание большого выделения: payload несёт отрезки индексов, а не
-//! вектор на миллион строк (аудит 2026-10-12, P8). Старое чтение
-//! `RowDragPayload::rows()` продолжает работать (лениво, один раз).
+//! вектор на миллион строк (аудит 2026-10-12, P8). Полный список индексов — только
+//! по запросу через `RowDragPayload::rows_iter()`.
 
 use std::cmp::Ordering;
 
@@ -117,8 +117,8 @@ fn a_huge_selection_travels_as_ranges() {
         p.rows_iter().unwrap().take(3).collect::<Vec<_>>(),
         [3, 4, 5]
     );
-    // Старый доступ по срезу работает и совпадает с вектором.
-    let rows = p.rows().expect("ленивое чтение");
+    // Полная материализация через итератор совпадает с отрезками.
+    let rows: Vec<usize> = p.rows_iter().expect("rows_iter").collect();
     assert_eq!(rows.len(), 899_997);
     assert_eq!((rows[0], rows[rows.len() - 1]), (3, 899_999));
 }
@@ -182,8 +182,41 @@ fn row_ranges_normalize_and_answer_membership() {
     ] {
         assert_eq!(r.contains(row), want, "{row}");
     }
-    assert_eq!(r.as_slice(), &[0, 1, 2, 3, 4, 5, 6, 7, 10, 11, 20]);
+    assert_eq!(
+        r.iter().collect::<Vec<_>>(),
+        [0, 1, 2, 3, 4, 5, 6, 7, 10, 11, 20]
+    );
     assert_eq!(r.clone(), r);
+    // Точная длина по ходу обхода, без аллокаций и после исчерпания.
+    let mut it = r.iter();
+    assert_eq!(it.len(), 11);
+    assert_eq!(it.nth(8), Some(10));
+    assert_eq!(it.len(), 2);
+    assert_eq!(it.by_ref().collect::<Vec<_>>(), [11, 20]);
+    assert_eq!((it.len(), it.next()), (0, None));
+}
+
+#[test]
+fn rows_iter_is_exact_for_vector_and_ranges_and_none_for_nodes() {
+    let rows = RowDragPayload {
+        source: Id::new("t"),
+        items: DragItems::Rows(vec![5, 1, 3]),
+    };
+    let it = rows.rows_iter().expect("строки таблицы");
+    assert_eq!(it.len(), 3);
+    assert_eq!(it.collect::<Vec<_>>(), [5, 1, 3], "порядок показа");
+    let ranges = RowDragPayload {
+        source: Id::new("t"),
+        items: DragItems::RowRanges(egui_vtable::RowRanges::new([0..2, 4..5])),
+    };
+    let it = ranges.rows_iter().expect("отрезки");
+    assert_eq!(it.len(), 3);
+    assert_eq!(it.collect::<Vec<_>>(), [0, 1, 4]);
+    let nodes = RowDragPayload {
+        source: Id::new("t"),
+        items: DragItems::Nodes(vec![1]),
+    };
+    assert!(nodes.rows_iter().is_none());
 }
 
 /// Стенд: `cargo test -p egui-vtable --release --test drag_ranges --

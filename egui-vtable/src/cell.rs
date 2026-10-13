@@ -1,9 +1,9 @@
-//! Совместимые модели ячеек и ограниченных пользовательских операций.
+//! Модели ячеек и ограниченных пользовательских операций.
 use egui::Color32;
 use std::ops::Range;
 
 // Бюджет и результат ограниченного TSV живут в `egui-mods-core` (общий код
-// таблицы и дерева); здесь — прежние пути.
+// таблицы и дерева); здесь — реэкспорт для потребителей таблицы.
 pub use egui_mods_core::tsv::{
     CopyLimitKind, CopyLimits, CopyOverflow, CopyRejection, CopyTruncated,
 };
@@ -134,8 +134,12 @@ pub enum CellEditInterruptionReason {
 /// Сохранённое намерение редактирования: потребитель решает, куда восстановить draft.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CellEditInterrupted<I> {
+    /// Строка (узел) правки. У таблицы — индекс в текущем источнике: FIFO-сдвиг
+    /// `StreamSource` переносит его вместе со строкой, у выселенной строки
+    /// индекс прежний — восстанавливайте по [`Self::key`].
     pub row: I,
     pub col: usize,
+    /// Identity строки (sequence `StreamSource` или `TableRow::key`), если есть.
     pub key: Option<u64>,
     pub original: String,
     pub draft: String,

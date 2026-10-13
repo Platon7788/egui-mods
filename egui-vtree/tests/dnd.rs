@@ -240,7 +240,7 @@ fn no_dnd(e: &TreeEvents) -> bool {
         && e.drop_hover.is_none()
         && e.dropped_on.is_none()
         && e.drop_position.is_none()
-        && !e.drop_over
+        && !e.drop_allowed()
         && !e.dropped
         && e.drop_payload.is_none()
 }
@@ -358,7 +358,7 @@ fn node_cannot_be_dropped_into_itself_or_descendants() {
     assert_eq!(t, Some(h.ids.p0));
     for (i, what) in [(0, "сам"), (1, "ребёнок"), (2, "ребёнок")] {
         let (out, e, _) = h.frame(&rig, vec![Event::PointerMoved(tree_row(i))]);
-        assert!(e.drop_hover.is_none() && !e.drop_over, "{what}");
+        assert!(e.drop_hover.is_none() && !e.drop_allowed(), "{what}");
         assert_eq!(out.cursor_icon(), CursorIcon::NoDrop, "{what}");
     }
     let (e, _) = h.release(&rig, tree_row(2));
@@ -423,7 +423,7 @@ fn tree_to_table_and_table_to_tree() {
     let p = be.drop_payload.expect("payload в событии");
     assert_eq!(p.source, Id::new(TREE_ID));
     assert_eq!(dragged_nodes(&p), Some(vec![h.ids.s0b]));
-    assert_eq!(p.rows(), None);
+    assert!(p.rows_iter().is_none());
     h.tree(&rig, vec![]);
 
     // Таблица → дерево.

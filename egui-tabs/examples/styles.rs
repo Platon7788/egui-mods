@@ -1,7 +1,6 @@
 //! Сравнение стилей вкладок `egui-tabs` в настоящем рендере egui.
 //!
-//! Три строки (умолчание «IDE + шов», `TabControlConfig::classic()`,
-//! `TabControlConfig::compact()`), каждая — в тёмном
+//! Две строки (умолчание «IDE + шов», `TabControlConfig::compact()`), каждая — в тёмном
 //! (слева) и светлом (справа) паках `egui-theme-kit`. Под лентой —
 //! 40-px область цвета фона контента (`TabTheme::active_bg`), по ней видно,
 //! как активная вкладка стыкуется с содержимым.
@@ -21,7 +20,7 @@ struct Sample {
     status: TabStatus,
     badge: Option<Badge>,
     pinned: bool,
-    color: Option<[u8; 3]>,
+    color: Option<egui::Color32>,
 }
 
 impl Sample {
@@ -49,7 +48,7 @@ impl TabItem for Sample {
     fn is_pinned(&self) -> bool {
         self.pinned
     }
-    fn tab_color(&self) -> Option<[u8; 3]> {
+    fn tab_color(&self) -> Option<egui::Color32> {
         self.color
     }
 }
@@ -63,19 +62,19 @@ fn samples() -> Vec<Sample> {
         },
         Sample {
             status: TabStatus::Warning,
-            badge: Some(Badge::count(3, [230, 170, 40])),
-            color: Some([32, 168, 232]),
+            badge: Some(Badge::count(3, egui::Color32::from_rgb(230, 170, 40))),
+            color: Some(egui::Color32::from_rgb(32, 168, 232)),
             ..Sample::new("loader.dll")
         },
         Sample {
             status: TabStatus::Error,
-            badge: Some(Badge::label("ERR", [220, 60, 70])),
-            color: Some([232, 32, 128]),
+            badge: Some(Badge::label("ERR", egui::Color32::from_rgb(220, 60, 70))),
+            color: Some(egui::Color32::from_rgb(232, 32, 128)),
             ..Sample::new("live_plot")
         },
         Sample {
             status: TabStatus::Dirty,
-            color: Some([210, 30, 60]),
+            color: Some(egui::Color32::from_rgb(210, 30, 60)),
             ..Sample::new("notes.md")
         },
         Sample {
@@ -84,7 +83,7 @@ fn samples() -> Vec<Sample> {
                 Color32::from_black_alpha(80),
                 Color32::from_rgb(120, 220, 140),
             )),
-            color: Some([40, 120, 90]),
+            color: Some(egui::Color32::from_rgb(40, 120, 90)),
             ..Sample::new("secret.key")
         },
         Sample::new("module_00.o"),
@@ -127,10 +126,6 @@ impl App {
             Variant {
                 label: "Default (IDE + seam)",
                 cfg: quiet(TabControlConfig::default()),
-            },
-            Variant {
-                label: "Classic (TabControlConfig::classic)",
-                cfg: quiet(TabControlConfig::classic()),
             },
             Variant {
                 label: "Compact colored (TabControlConfig::compact)",

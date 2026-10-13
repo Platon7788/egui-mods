@@ -194,7 +194,7 @@ impl eframe::App for Demo {
             // Демо просто не рисует скрытую панель.
             return;
         }
-        let ev = self.panel.show_guided(ui);
+        let ev = self.panel.show(ui);
         // Приложению — только выбор пути; запись и загрузка — в фоне.
         if ev.save_requested {
             report(&mut self.status, self.panel.save_to(demo_path("prof")));

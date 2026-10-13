@@ -7,6 +7,13 @@ use egui_docking::{DockConfig, DockEvent, DockPanel, DockState, DockTheme, dock_
 use egui_tabs::TabItem;
 use egui_test_rig::{Rig, ev};
 
+/// Свернуть / развернуть окно снаружи через `WindowState`.
+fn set_collapsed(ctx: &egui::Context, id: impl std::hash::Hash + std::fmt::Debug + Copy, on: bool) {
+    let mut s = egui_window::WindowPanel::state(ctx, id).unwrap_or_default();
+    s.collapsed = on;
+    egui_window::WindowPanel::set_state(ctx, id, s);
+}
+
 #[derive(Debug)]
 struct View;
 
@@ -270,7 +277,7 @@ fn deferred_close_request_does_not_reopen_or_expand_a_collapsed_window() {
         );
     });
     let wid = (area_id, "dock-float", gid.get());
-    egui_window::WindowPanel::set_collapsed(rig.ctx(), wid, true);
+    set_collapsed(rig.ctx(), wid, true);
     for _ in 0..3 {
         rig.frame(vec![], |ui| {
             dock_area(

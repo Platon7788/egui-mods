@@ -2,6 +2,12 @@
 
 ## Не выпущено
 
+### Удаление устаревшего (2026-10-13)
+
+- **Несовместимо:** `EditorConfig::max_height` переименовано в `height` — поле
+  всегда задавало фиксированную высоту, а не верхнюю границу. Миграция:
+  `config.max_height = h` → `config.height = h`.
+
 - Исправлено зависание кадра при клике по редактору в фокусе: `Response::clicked`
   читал `ctx.input` внутри `ui.input` (повторный захват блокировки контекста).
   Добавлена headless-регрессия клика.
@@ -154,10 +160,10 @@ performance -- --ignored --nocapture megabyte`). Было → стало:
   `search::replace_all`).
 - Документация: поля `EditorOutput`, `EditorConfig`, `SearchState`,
   `SearchOptions`, `LineMarker`, раздел `# Errors` у `edit` и
-  `uppercase_selection`. `EditorConfig::max_height` задокументирован как
-  фиксированная высота редактора (по умолчанию 480 px, также для документа из
-  одной строки), ограниченная доступной высотой родителя минус рамка 14 px;
-  поведение и имя поля не менялись.
+  `uppercase_selection`. `EditorConfig::height` (бывш. `max_height`)
+  задокументирован как фиксированная высота редактора (по умолчанию 480 px,
+  также для документа из одной строки), ограниченная доступной высотой
+  родителя минус рамка 14 px.
 - Не вошло в этот этап (отдельный владелец): методы-заглушки
   `SyntaxDefinition`, дублирование `lang::tokenize_line`, `Debug`/`PartialEq`
   для `Language`, `#[non_exhaustive]` для `TokenKind`/`LineState`,

@@ -279,7 +279,7 @@ fn max_visible_queues_and_timer_starts_when_shown() {
     // Пока виден только `a`, у `b` срока нет.
     let ev = run(&rig, &mut toasts, 3);
     assert!(ev.dismissed.is_empty());
-    assert!(rig.ctx().read_response(toasts.card_id(b)).is_none());
+    assert!(toasts.card_rect(rig.ctx(), b).is_none());
     let ev = run(&rig, &mut toasts, 4);
     assert_eq!(ev.dismissed, vec![(a, ToastDismissReason::Expired)]);
     // `b` стартовал только теперь и жив спустя 0.3 с.
@@ -616,13 +616,12 @@ fn hover_pauses_whole_stack() {
     assert_eq!(ev.dismissed, vec![(a, ToastDismissReason::Expired)]);
 }
 
-/// L3: `closable` — устаревший псевдоним `close_button`; публичные rect.
+/// L3: крестик выключен; публичные rect.
 #[test]
-#[allow(deprecated)]
-fn close_button_alias_and_public_rects() {
+fn close_button_off_and_public_rects() {
     let rig = rig();
     let mut toasts = Toasts::new();
-    let id = toasts.push(Toast::info("a").sticky().closable(false));
+    let id = toasts.push(Toast::info("a").sticky().close_button(false));
     assert_eq!(toasts.card_rect(rig.ctx(), id), None, "до кадра");
     run(&rig, &mut toasts, 3);
     assert!(toasts.card_rect(rig.ctx(), id).is_some());

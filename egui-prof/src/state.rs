@@ -9,7 +9,6 @@ use egui::epaint::{Galley, Mesh};
 use egui::{Color32, FontId, Rect};
 use egui_mods_core::color::{best_ink, mix_toward};
 use egui_mods_core::history::NavigationHistory;
-use egui_tabs::{TabControl, TabControlConfig, TabId, TabItem};
 use prof_core::{Capture, FrameSet, Location, LocationId, TimeRange, ZoneRef};
 
 use crate::calltree::TreeView;
@@ -177,18 +176,19 @@ pub(crate) struct ViewWindow {
     pub span_ns: f64,
 }
 
-/// Вкладка переключателя видов.
-pub(crate) struct ViewTab {
-    pub view: ProfView,
-    pub title: String,
+/// Прежняя база сравнения на пути к рабочему потоку.
+struct RetiredBaseline {
+    _baseline: Option<(Arc<Capture>, String)>,
+    #[cfg(test)]
+    probe: Option<Arc<std::sync::Mutex<Option<std::thread::ThreadId>>>>,
 }
 
-impl TabItem for ViewTab {
-    fn title(&self) -> &str {
-        &self.title
-    }
-    fn is_closable(&self) -> bool {
-        false
+#[cfg(test)]
+impl Drop for RetiredBaseline {
+    fn drop(&mut self) {
+        if let Some(probe) = &self.probe {
+            *probe.lock().unwrap() = Some(std::thread::current().id());
+        }
     }
 }
 
@@ -247,7 +247,7 @@ pub(crate) enum Hit {
     },
 }
 
-/// Состояние [`crate::prof_view`]. Держите его у себя между кадрами — по
+/// Состояние [`crate::prof_workspace`]. Держите его у себя между кадрами — по
 /// одному на панель.
 pub struct ProfState {
     /// Камера окна времени (f64: плавный масштаб, точность нс до ~104
@@ -320,16 +320,12 @@ pub struct ProfState {
     pub(crate) order: Vec<u32>,
 
     pub(crate) view: ProfView,
-    pub(crate) tabs: TabControl<ViewTab>,
-    pub(crate) tab_ids: [TabId; ProfView::ALL.len()],
-    pub(crate) split: Option<f32>,
     pub(crate) frame_set: Option<LocationId>,
 
     pub(crate) locs: LocationColors,
     pub(crate) locs_key: ColorKey,
     locs_revision: Option<(u64, u64)>,
     pub(crate) last_generation: u64,
-    pub(crate) last_change_time: f64,
     pub(crate) now_time: f64,
     /// Допуск будильников троттлинга, с: предсказанная длительность кадра
     /// egui (`request_repaint_after` будит раньше срока на неё) — срок,
@@ -346,6 +342,11 @@ pub struct ProfState {
     pub(crate) budgets: prof_core::insights::Budgets,
     pub(crate) baseline: Option<(std::sync::Arc<Capture>, String)>,
     pub(crate) baseline_version: u64,
+    /// Прежние базы, ждущие свободного слота освобождения: их уничтожает
+    /// рабочий поток, не поток UI.
+    pending_retire: std::collections::VecDeque<Box<dyn std::any::Any + Send>>,
+    #[cfg(test)]
+    baseline_retire_probe: Option<Arc<std::sync::Mutex<Option<std::thread::ThreadId>>>>,
     pub(crate) insights: crate::insights_view::InsightsView,
     pub(crate) find: crate::find_view::FindView,
     pub(crate) compare: crate::compare_view::CompareView,
@@ -370,9 +371,9 @@ pub struct ProfState {
     pub(crate) frames: FrameBar,
     pub(crate) minimap: Minimap,
     pub(crate) info: String,
-    /// Ключ сводки: поколение истории, число дорожек, набор строк (смена
-    /// языка — новая сводка).
-    pub(crate) info_key: Option<(u64, usize, usize, prof_core::Integrity)>,
+    /// Ключ сводки: поколение истории, набор строк (смена языка — новая
+    /// сводка), целостность.
+    pub(crate) info_key: Option<(u64, usize, prof_core::Integrity)>,
     /// История отсоединена от профайлера ([`crate::ProfPanel::set_visible`]):
     /// пометка в сводке.
     pub(crate) detached: bool,
@@ -483,21 +484,6 @@ impl ProfState {
     /// Новое состояние: окно по умолчанию прижато к хвосту.
     #[must_use]
     pub fn new() -> Self {
-        let mut tabs = TabControl::with_config(
-            "egui-prof-views",
-            TabControlConfig {
-                show_status_dot: false,
-                ..TabControlConfig::segmented()
-            },
-        );
-        let mut tab_ids = [0; ProfView::ALL.len()];
-        for (slot, view) in tab_ids.iter_mut().zip(ProfView::ALL) {
-            *slot = tabs.add(ViewTab {
-                view,
-                title: String::new(),
-            });
-        }
-        tabs.set_active(tab_ids[0]);
         Self {
             cam: AxisCamera::new(0.0, ProfConfig::default().default_span_ns),
             cam_params: CamParams::default(),
@@ -537,15 +523,11 @@ impl ProfState {
             lane_index: HashMap::new(),
             order: Vec::new(),
             view: ProfView::Timeline,
-            tabs,
-            tab_ids,
-            split: None,
             frame_set: None,
             locs: LocationColors::default(),
             locs_key: ColorKey::default(),
             locs_revision: None,
             last_generation: 0,
-            last_change_time: f64::NEG_INFINITY,
             now_time: 0.0,
             wake_slack: 0.0,
             labels: LabelCache::default(),
@@ -558,6 +540,9 @@ impl ProfState {
             budgets: prof_core::insights::Budgets::default(),
             baseline: None,
             baseline_version: 0,
+            pending_retire: std::collections::VecDeque::new(),
+            #[cfg(test)]
+            baseline_retire_probe: None,
             insights: crate::insights_view::InsightsView::default(),
             find: crate::find_view::FindView::default(),
             compare: crate::compare_view::CompareView::default(),
@@ -643,14 +628,12 @@ impl ProfState {
 
     /// База для вида «Сравнение» и её подпись (`None` — убрать). Файл
     /// приложение загружает по [`crate::ProfEvents::baseline_requested`].
-    /// Уничтожение последнего `Arc` старой базы может освобождать большую историю
-    /// на вызывающем потоке; для фонового освобождения используйте [`Self::replace_baseline`].
-    pub fn set_baseline(&mut self, baseline: Option<(std::sync::Arc<Capture>, String)>) {
-        drop(self.replace_baseline(baseline));
-    }
-
-    /// Заменить базу, вернуть прежнюю для освобождения на выбранном приложением
-    /// потоке. Результат сравнения и его запрос сбрасываются так же, как при `set_baseline`.
+    ///
+    /// Заменяет базу и возвращает прежнюю: её уничтожение (последний `Arc`
+    /// большой истории) приложение выбирает само — например, отдаёт
+    /// фоновому потоку. Панель ([`crate::ProfPanel`], вид «Сравнение»)
+    /// освобождает прежнюю базу сама, вне потока UI. Результат сравнения и
+    /// его запрос сбрасываются.
     #[must_use]
     pub fn replace_baseline(
         &mut self,
@@ -663,6 +646,60 @@ impl ProfState {
         self.job_accepted_generation[crate::jobs::Kind::Compare as usize] = None;
         self.compare.reset();
         previous
+    }
+
+    /// [`Self::replace_baseline`], а прежнюю базу уничтожает рабочий поток
+    /// (поток UI на `Drop` большой истории не тратится). Занятый слот
+    /// освобождения — база ждёт в очереди и уходит в следующем кадре.
+    pub(crate) fn set_baseline_retiring(
+        &mut self,
+        ctx: &egui::Context,
+        baseline: Option<(std::sync::Arc<Capture>, String)>,
+    ) {
+        let previous = self.replace_baseline(baseline);
+        if previous.is_some() {
+            self.pending_retire.push_back(Box::new(RetiredBaseline {
+                _baseline: previous,
+                #[cfg(test)]
+                probe: self.baseline_retire_probe.take(),
+            }));
+        }
+        self.flush_retire(ctx);
+    }
+
+    /// Перед сбросом состояния (смена сессии): забрать базу и очередь
+    /// освобождения, чтобы новое состояние отдало их рабочему потоку.
+    pub(crate) fn take_retirements(
+        &mut self,
+    ) -> std::collections::VecDeque<Box<dyn std::any::Any + Send>> {
+        let previous = self.replace_baseline(None);
+        let mut queue = std::mem::take(&mut self.pending_retire);
+        if previous.is_some() {
+            queue.push_back(Box::new(RetiredBaseline {
+                _baseline: previous,
+                #[cfg(test)]
+                probe: self.baseline_retire_probe.take(),
+            }));
+        }
+        queue
+    }
+
+    /// Принять очередь освобождения прежнего состояния
+    /// ([`Self::take_retirements`]); уходит в рабочий поток с кадрами панели.
+    pub(crate) fn adopt_retirements(
+        &mut self,
+        queue: std::collections::VecDeque<Box<dyn std::any::Any + Send>>,
+    ) {
+        self.pending_retire.extend(queue);
+    }
+
+    /// Отдать ожидающие освобождения рабочему потоку (по одному за раз).
+    pub(crate) fn flush_retire(&mut self, ctx: &egui::Context) {
+        if let Some(value) = self.pending_retire.pop_front()
+            && let Err(value) = self.range_jobs.retire_any(ctx, value)
+        {
+            self.pending_retire.push_front(value);
+        }
     }
 
     /// Текущая база сравнения.
@@ -1177,10 +1214,9 @@ impl ProfState {
         self.jobs.any_busy() || self.source.source_busy() || self.range_jobs.any_busy()
     }
 
-    /// Фоновый поток анализа всё сделал, включая заказ пробуждения UI по
-    /// последнему результату (и отменённым задачам). Для тестов простоя:
-    /// после этого и ещё одного кадра новых кадров панель не просит.
-    #[doc(hidden)]
+    /// Фоновые расчёты всё закончили, включая пробуждение UI по последнему
+    /// результату. Для headless-тестов приложений: после этого и ещё одного
+    /// кадра новых кадров панель не просит.
     #[must_use]
     pub fn analysis_quiescent(&self) -> bool {
         self.jobs.quiescent() && self.source.source_quiescent() && self.range_jobs.quiescent()
@@ -1372,24 +1408,6 @@ impl ProfState {
             || self.follow_lag > 0.0
     }
 
-    /// Следует ли окно за хвостом записи: [`LiveView::Following`] или
-    /// [`LiveView::Held`] (удержание наведением временное — уход курсора
-    /// вернёт окно к хвосту). `false` — [`LiveView::Detached`].
-    #[must_use]
-    pub fn is_following(&self) -> bool {
-        self.follow
-    }
-
-    /// `true` — к живому ([`Self::go_live`]), `false` — отцепить
-    /// ([`LiveView::Detached`]: окно стоит, запись идёт).
-    pub fn set_following(&mut self, follow: bool) {
-        if follow {
-            self.go_live();
-        } else {
-            self.detach();
-        }
-    }
-
     /// Состояние живого вида на последнем кадре (у загруженного файла
     /// смысла нет: он не растёт).
     #[must_use]
@@ -1427,7 +1445,7 @@ impl ProfState {
 
     /// Пауза записи: коллектор выбрасывает данные, история замирает,
     /// перерисовки нет (заморозить картинку, не теряя запись, —
-    /// [`Self::set_following`]`(false)`). Сам коллектор ставит на паузу
+    /// [`Self::detach`]). Сам коллектор ставит на паузу
     /// приложение ([`crate::ProfEvents::pause_requested`]) или
     /// [`crate::ProfPanel`].
     #[must_use]
@@ -1860,9 +1878,6 @@ impl ProfState {
     /// Открыть вид.
     pub fn set_view(&mut self, view: ProfView) {
         self.view = view;
-        if let Some(i) = ProfView::ALL.iter().position(|&v| v == view) {
-            self.tabs.set_active(self.tab_ids[i]);
-        }
     }
 
     /// Набор кадров полосы кадров и отметок (`None` — главный,
@@ -2122,10 +2137,7 @@ impl ProfState {
         {
             self.invalidate();
         }
-        if generation != self.last_generation {
-            self.last_generation = generation;
-            self.last_change_time = time;
-        }
+        self.last_generation = generation;
         self.sync_locations(cap, theme);
         self.update_mask();
         self.sync_lanes(cap);
@@ -2136,7 +2148,7 @@ impl ProfState {
         if !over {
             self.hold_armed = true;
         }
-        self.held = cfg.live && cfg.live_hold_on_hover && self.follow && over && self.hold_armed;
+        self.held = cfg.live && self.follow && over && self.hold_armed;
         self.sync_window(cap, cfg);
         self.sync_window_gen(cap, cfg);
         self.sync_sel_gen(cap);
@@ -2384,7 +2396,7 @@ impl ProfState {
             self.cam.set(self.cam.start, cfg.default_span_ns);
             if !cap.is_empty() {
                 self.window_init = true;
-                if !cfg.live && cfg.fit_on_open {
+                if !cfg.live {
                     // Файл — вся история, без следования.
                     let len = (cap.end_ns().saturating_sub(cap.start_ns()) as f64).max(1.0);
                     self.cam.set(cap.start_ns() as f64, len);
@@ -2455,8 +2467,8 @@ impl ProfState {
         }
     }
 
-    /// Отцепить живой вид ([`LiveView::Detached`]).
-    pub(crate) fn detach(&mut self) {
+    /// Отцепить живой вид ([`LiveView::Detached`]): окно стоит, запись идёт.
+    pub fn detach(&mut self) {
         self.follow = false;
         self.held = false;
         self.live_anim = false;
@@ -2832,11 +2844,19 @@ mod tests {
             .expect("видимая строка дерева");
         let at = hit.pos + hit.galley.rect.center().to_vec2();
         drop(rig.frame(vec![egui::Event::PointerMoved(at)], |ui| {
-            let _ = crate::prof_view(ui, egui::Id::new("prof"), &cap, &cfg, &theme, &mut state);
+            let _ =
+                crate::widget::render(ui, egui::Id::new("prof"), &cap, &cfg, &theme, &mut state);
         }));
         drop(
             rig.frame(egui_test_rig::ev::click(at, egui::Modifiers::NONE), |ui| {
-                let _ = crate::prof_view(ui, egui::Id::new("prof"), &cap, &cfg, &theme, &mut state);
+                let _ = crate::widget::render(
+                    ui,
+                    egui::Id::new("prof"),
+                    &cap,
+                    &cfg,
+                    &theme,
+                    &mut state,
+                );
             }),
         );
         assert_eq!(state.selected_location(), Some(LocationId::from_raw(1)));
@@ -2942,7 +2962,7 @@ mod tests {
     }
 
     #[test]
-    fn integrity_only_text_loss_refreshes_toolbar_summary_without_zone_generation() {
+    fn integrity_only_text_loss_refreshes_source_summary_without_zone_generation() {
         let mut cap = synth(2);
         let cfg = ProfConfig {
             live: false,
@@ -2951,14 +2971,17 @@ mod tests {
         let theme = ProfTheme::dark().english();
         let rig = Rig::new([1400.0, 900.0]);
         let mut state = ProfState::new();
+        let mut workspace = crate::ProfWorkspace::default();
         drop(rig.frame_dt(0.0, vec![], |ui| {
-            let _ = crate::prof_view(
+            let _ = crate::prof_workspace(
                 ui,
                 egui::Id::new("integrity"),
                 &cap,
                 &cfg,
                 &theme,
                 &mut state,
+                &mut workspace,
+                None,
             );
         }));
         let old_key = state.info_key;
@@ -2972,13 +2995,15 @@ mod tests {
         cap.ingest_block(&writer.finish());
         assert_eq!(cap.generation(), generation);
         drop(rig.frame_dt(0.0, vec![], |ui| {
-            let _ = crate::prof_view(
+            let _ = crate::prof_workspace(
                 ui,
                 egui::Id::new("integrity"),
                 &cap,
                 &cfg,
                 &theme,
                 &mut state,
+                &mut workspace,
+                None,
             );
         }));
         assert_ne!(state.info_key, old_key);
@@ -3116,7 +3141,8 @@ mod tests {
         state.set_window(cap.time_range());
         let draw = |cap: &Capture, theme: &ProfTheme, state: &mut ProfState| {
             rig.frame_dt(0.0, vec![], |ui| {
-                let _ = crate::prof_view(ui, egui::Id::new("late-label"), cap, &cfg, theme, state);
+                let _ =
+                    crate::widget::render(ui, egui::Id::new("late-label"), cap, &cfg, theme, state);
             })
         };
         let _ = draw(&cap, &theme, &mut state);
@@ -3278,7 +3304,6 @@ mod tests {
     #[ignore = "полный поисковый путь 100k: --ignored --nocapture"]
     fn full_search_pipeline_100k_pilot() {
         const N: u32 = 100_000;
-        let focused = std::env::var_os("EGUI_PROF_PILOT_FOCUSED").is_some();
         let owned = std::env::var_os("EGUI_PROF_PILOT_OWNED").is_some();
         for unicode in [false, true] {
             let mut cap = Capture::new();
@@ -3310,7 +3335,7 @@ mod tests {
                 cap = cap.snapshot();
             }
             eprintln!(
-                "search-pilot focused={focused} owned={owned} unicode={unicode} publication_setup={:?}",
+                "search-pilot owned={owned} unicode={unicode} publication_setup={:?}",
                 publication_t.elapsed()
             );
             let cfg = ProfConfig {
@@ -3326,21 +3351,14 @@ mod tests {
             let t = Instant::now();
             state.sync_locations(&cap, &theme);
             eprintln!(
-                "search-pilot focused={focused} owned={owned} locations={N} unicode={unicode} cold_colors_only={:?} cached_colors={}",
+                "search-pilot owned={owned} locations={N} unicode={unicode} cold_colors_only={:?} cached_colors={}",
                 t.elapsed(),
                 state.locs.cached_len()
             );
             let draw = |state: &mut ProfState| {
                 rig.frame_dt(0.0, vec![], |ui| {
-                    let _ = crate::widget::render(
-                        ui,
-                        egui::Id::new("prof"),
-                        &cap,
-                        &cfg,
-                        &theme,
-                        state,
-                        focused,
-                    );
+                    let _ =
+                        crate::widget::render(ui, egui::Id::new("prof"), &cap, &cfg, &theme, state);
                 })
             };
             drop(draw(&mut state));
@@ -3405,7 +3423,7 @@ mod tests {
                 }
                 assert!(
                     mask_latency.is_some() && flat_latency.is_some(),
-                    "{focused} {owned} {needle} mask/flat not adopted"
+                    "{owned} {needle} mask/flat not adopted"
                 );
                 assert!(!state.analysis_result_stale(ProfView::CallTree, &cap));
                 // Тот же вход и отдельный прогретый location cache — стоимость
@@ -3455,7 +3473,7 @@ mod tests {
                 let out = draw(&mut state);
                 drop(out);
                 eprintln!(
-                    "search-pilot focused={focused} owned={owned} unicode={unicode} query={needle:?} full_changed_frame={full_frame:?} isolated_mask={mask:?} shared_8x3_abba={shared_samples:?} copy_8x3_abba={copying_samples:?} accepted_mask_latency={mask_latency:?} accepted_flat_latency={flat_latency:?} max_followup_ui_frame={max_adopt_frame:?} full_unchanged_frame={:?}",
+                    "search-pilot owned={owned} unicode={unicode} query={needle:?} full_changed_frame={full_frame:?} isolated_mask={mask:?} shared_8x3_abba={shared_samples:?} copy_8x3_abba={copying_samples:?} accepted_mask_latency={mask_latency:?} accepted_flat_latency={flat_latency:?} max_followup_ui_frame={max_adopt_frame:?} full_unchanged_frame={:?}",
                     t.elapsed()
                 );
             }
@@ -3472,7 +3490,7 @@ mod tests {
     fn frame(rig: &Rig, cap: &Capture, cfg: &ProfConfig, st: &mut ProfState) -> FrameOutput {
         let theme = ProfTheme::dark();
         rig.frame(vec![], |ui| {
-            let _ = crate::prof_view(ui, egui::Id::new("prof"), cap, cfg, &theme, st);
+            let _ = crate::widget::render(ui, egui::Id::new("prof"), cap, cfg, &theme, st);
         })
     }
 
@@ -3520,24 +3538,10 @@ mod tests {
         let _ = settle(&rig, &before, &cfg, &mut st);
         assert!(st.find_result().is_some());
 
-        // «Очистить» при живой записи: приложение очищает историю после
-        // кадра, следующий кадр — уже по пустой.
-        let theme = ProfTheme::dark();
-        let out = frame(&rig, &before, &cfg, &mut st);
-        let h = out
-            .text_hits()
-            .into_iter()
-            .find(|h| h.text == theme.strings.clear.as_ref())
-            .expect("кнопка «Очистить»");
-        let at = h.pos + h.galley.rect.center().to_vec2();
-        let _ = rig.frame(vec![egui::Event::PointerMoved(at)], |ui| {
-            let _ = crate::prof_view(ui, egui::Id::new("prof"), &before, &cfg, &theme, &mut st);
-        });
-        let mut ev = crate::ProfEvents::default();
-        let _ = rig.frame(egui_test_rig::ev::click(at, egui::Modifiers::NONE), |ui| {
-            ev = crate::prof_view(ui, egui::Id::new("prof"), &before, &cfg, &theme, &mut st);
-        });
-        assert!(ev.clear_requested);
+        // «Очистить» при живой записи (карточка источника ставит флаг после
+        // подтверждения): приложение очищает историю после кадра, следующий
+        // кадр — уже по пустой.
+        st.clear_pending = true;
         let _ = frame(&rig, &cleared, &cfg, &mut st);
         assert!(
             st.find_result().is_none(),
@@ -3558,6 +3562,66 @@ mod tests {
         let r = st.find_result().expect("поиск по новой истории");
         assert!(r.hits.is_empty(), "результат — пустой новой истории");
         assert!(draw_count(&before) > 0);
+    }
+
+    #[test]
+    fn session_reset_hands_the_old_baseline_to_the_new_state_worker() {
+        use std::sync::Mutex;
+        let rig = Rig::new([400.0, 300.0]);
+        let mut st = ProfState::new();
+        let base = Arc::new(synth(4));
+        let weak = Arc::downgrade(&base);
+        st.set_baseline_retiring(rig.ctx(), Some((base, "base".into())));
+        let probe = Arc::new(Mutex::new(None));
+        st.baseline_retire_probe = Some(probe.clone());
+        // Сброс сессии (как в `ProfWorkspace::prepare`).
+        let queue = st.take_retirements();
+        st = ProfState::new();
+        st.adopt_retirements(queue);
+        assert!(weak.upgrade().is_some(), "сброс не уничтожает базу сам");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while weak.upgrade().is_some() || st.analysis_busy() {
+            assert!(
+                Instant::now() < deadline,
+                "база прежней сессии не освобождена"
+            );
+            st.flush_retire(rig.ctx());
+            std::thread::sleep(Duration::from_millis(2));
+            st.poll_jobs();
+        }
+        let thread = probe.lock().unwrap().expect("база уничтожена");
+        assert_ne!(thread, std::thread::current().id(), "не на потоке UI");
+    }
+
+    #[test]
+    fn replaced_baseline_is_dropped_on_the_worker_thread_even_when_the_slot_is_busy() {
+        use std::sync::Mutex;
+        let rig = Rig::new([400.0, 300.0]);
+        let mut st = ProfState::new();
+        let mut weaks = Vec::new();
+        let mut probes = Vec::new();
+        // Три замены подряд: первая уходит рабочему потоку сразу, остальные
+        // ждут свободного слота — на потоке UI не уничтожается ни одна.
+        for i in 0..3 {
+            let base = Arc::new(synth(4));
+            weaks.push(Arc::downgrade(&base));
+            let probe = Arc::new(Mutex::new(None));
+            probes.push(probe.clone());
+            st.set_baseline_retiring(rig.ctx(), Some((base, format!("base {i}"))));
+            st.baseline_retire_probe = Some(probe);
+        }
+        st.set_baseline_retiring(rig.ctx(), None);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while weaks.iter().any(|w| w.upgrade().is_some()) || st.analysis_busy() {
+            assert!(Instant::now() < deadline, "прежние базы не освобождены");
+            std::thread::sleep(Duration::from_millis(2));
+            st.poll_jobs();
+            st.flush_retire(rig.ctx());
+        }
+        for probe in probes {
+            let thread = probe.lock().unwrap().expect("база уничтожена");
+            assert_ne!(thread, std::thread::current().id(), "не на потоке UI");
+        }
     }
 
     #[test]

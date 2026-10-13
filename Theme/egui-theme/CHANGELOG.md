@@ -2,6 +2,19 @@
 
 ## Не выпущено
 
+### Удаление устаревшего (2026-10-13)
+
+- **Ломающее:** `ThemePalette::hover_fill` / `active_fill` удалены ->
+  `widget_hover_fill` / `widget_pressed_fill` (или
+  `mix(surface, accent, hover_mix())` / `active_mix()`).
+- **Ломающее:** `ThemePalette::on_status` удалён -> `on_accent`.
+- **Ломающее:** `ThemePalette::derived_semantic` / `categorical` / `special`
+  удалены -> `SemanticTokens::derive(&palette)` (`.categorical`, `.special`).
+- **Ломающее:** `Canvas::uv` удалён -> `uv_at_scale(rect, pixels_per_point)`.
+- **Ломающее:** `canvas::decode_png` больше не публичная (внутри крейта —
+  только для тестов); холст грузится через `Canvas::load` / `Canvas::from_pack`.
+- Пример `theme-demo` собран на `PACK.apply` и `Canvas::from_pack`.
+
 ### Фокус и цвета на акценте (2026-10-12)
 
 - Принято осознанно: у egui точка `RadioButton` и треугольник

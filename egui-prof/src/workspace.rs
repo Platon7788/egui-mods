@@ -386,7 +386,11 @@ impl ProfWorkspace {
             let internal = state.show_internal_frames();
             let density = state.density();
             let budgets = state.budgets().clone();
+            // База прежней сессии и ждущие освобождения уходят рабочему
+            // потоку новой панели (сброс не уничтожает историю на потоке UI).
+            let retiring = state.take_retirements();
             *state = ProfState::new();
+            state.adopt_retirements(retiring);
             state.set_symbols(symbols);
             state.set_source_path_map(path_map);
             state.set_allow_remote_sources(remote);
@@ -428,28 +432,14 @@ fn view_label(view: ProfView, s: &crate::ProfStrings) -> &str {
     }
 }
 
-/// Показать вариант C над внешним снимком. Управление источником возвращается
-/// событиями; владение захватом остаётся у приложения. Старый [`crate::prof_view`]
-/// сохраняет прежнюю организацию для существующих интеграций.
+/// Показать панель профайлера над внешним снимком. Управление источником
+/// возвращается событиями; владение захватом остаётся у приложения.
+///
+/// `extra` — слот приложения: рисуется в карточке источника, в той же
+/// строке, что «приём идёт / Пауза» и «Сохранить…» (управление, которым
+/// владеет приложение: учёт памяти, глубина стеков); `None` — без слота.
 #[allow(clippy::too_many_arguments)]
 pub fn prof_workspace(
-    ui: &mut Ui,
-    id: Id,
-    capture: &Capture,
-    config: &ProfConfig,
-    theme: &ProfTheme,
-    state: &mut ProfState,
-    workspace: &mut ProfWorkspace,
-) -> ProfEvents {
-    prof_workspace_with(ui, id, capture, config, theme, state, workspace, None)
-}
-
-/// [`prof_workspace`] со слотом приложения: `extra` рисуется в карточке
-/// источника, в той же строке, что «приём идёт / Пауза» и «Сохранить…».
-/// Слот — для управления, которым владеет приложение (учёт памяти,
-/// глубина стеков).
-#[allow(clippy::too_many_arguments)]
-pub fn prof_workspace_with(
     ui: &mut Ui,
     id: Id,
     capture: &Capture,
@@ -471,7 +461,6 @@ pub fn prof_workspace_with(
     let mut config = config.sanitized();
     if workspace.source.kind != SourceKind::Live {
         config.live = false;
-        config.poll_repaint = false;
     }
     let config = &config;
     let mut commands = ProfEvents::default();
@@ -537,6 +526,13 @@ pub fn prof_workspace_with(
                             if integrity.orphan_zones > 0 || integrity.unmatched_ends > 0 {
                                 ui.label(s.workspace_repaired.as_ref());
                             }
+                            crate::toolbar::refresh_summary(state, capture, theme);
+                            if !state.info.is_empty() || state.selected_location.is_some() {
+                                ui.horizontal_wrapped(|ui| {
+                                    crate::toolbar::summary_ui(ui, capture, theme, state);
+                                    crate::toolbar::selected_location_ui(ui, capture, theme, state);
+                                });
+                            }
                             crate::memory_view::history_gap_ui(ui, capture, theme);
                             ui.horizontal_wrapped(|ui| {
                                 if workspace.source.kind == SourceKind::Live {
@@ -565,6 +561,14 @@ pub fn prof_workspace_with(
                                     }
                                     if state.live_view() == crate::LiveView::Detached {
                                         ui.label(s.workspace_detached.as_ref());
+                                    }
+                                    if state.live_view() != crate::LiveView::Detached
+                                        && ui
+                                            .button(s.workspace_freeze.as_ref())
+                                            .on_hover_text(s.freeze_view.as_ref())
+                                            .clicked()
+                                    {
+                                        state.detach();
                                     }
                                     if ui.button(s.workspace_follow.as_ref()).clicked() {
                                         state.go_live();
@@ -943,7 +947,6 @@ pub fn prof_workspace_with(
                             config,
                             theme,
                             state,
-                            true,
                         );
                         // Остальные события инструментов сохраняются целиком ниже.
                         events

@@ -1,15 +1,14 @@
-//! Полоса инструментов: пауза записи, очистка, «● Живой» (следование /
-//! заморозка вида), «вся история»,
-//! поиск (маска пересчитывается в том же кадре, что и ввод), набор
-//! кадров, меню потоков, сохранение/экспорт, сводка.
+//! Инструменты навигации: «вписать», камера и история окон, поиск (маска
+//! пересчитывается в том же кадре, что и ввод), набор кадров, меню потоков,
+//! флажки; сводка о потерях для карточки источника.
 
 use std::fmt::Write as _;
 
-use egui::{Id, Layout, RichText, Sense, TextEdit, Ui, vec2};
+use egui::{Id, RichText, TextEdit, Ui};
 use prof_core::Capture;
 
 use crate::config::ProfConfig;
-use crate::events::{LiveView, ProfEvents};
+use crate::events::ProfEvents;
 use crate::fmt::write_duration;
 use crate::recording;
 use crate::state::ProfState;
@@ -318,150 +317,88 @@ fn threads_menu(ui: &mut Ui, cap: &Capture, theme: &ProfTheme, st: &mut ProfStat
     }
 }
 
-pub(crate) fn show(
-    ui: &mut Ui,
-    id: Id,
-    cap: &Capture,
-    cfg: &ProfConfig,
-    theme: &ProfTheme,
-    st: &mut ProfState,
-    ev: &mut ProfEvents,
-) {
-    ui.horizontal(|ui| {
-        let pause = if st.paused {
-            &theme.strings.resume
-        } else {
-            &theme.strings.pause
-        };
-        if ui.selectable_label(st.paused, pause.as_ref()).clicked() {
-            st.paused = !st.paused;
-            ev.pause_requested = Some(st.paused);
+/// Сводка о потерях и ограничениях записи для карточки источника: потерянные
+/// события, отказы сохранения текста, ограничения и фильтры записи. Строка
+/// собирается один раз на поколение истории, набор строк и целостность;
+/// пустая — сообщать нечего. Счёт зон и потоков карточка показывает сама.
+pub(crate) fn refresh_summary(st: &mut ProfState, cap: &Capture, theme: &ProfTheme) {
+    // Набор строк — по адресу одной из них: смена языка (другой набор)
+    // пересобирает сводку.
+    let key = Some((
+        cap.generation(),
+        theme.strings.dropped.as_ptr() as usize,
+        cap.integrity(),
+    ));
+    if st.info_key == key {
+        return;
+    }
+    st.info_key = key;
+    st.info.clear();
+    let integrity = cap.integrity();
+    let item = |info: &mut String| {
+        if !info.is_empty() {
+            info.push_str(" · ");
         }
-        if ui.button(theme.strings.clear.as_ref()).clicked() {
-            ev.clear_requested = true;
-            st.pick_zone(None, None, ev);
-            // Очистка не уменьшает `generation` (он растёт при любом
-            // изменении): кэши и анализ прежней истории сбросить явно —
-            // в начале следующего кадра, когда очистка уже применена.
-            st.clear_pending = true;
-        }
-        if cfg.live {
-            // «● Живой»: горит, пока окно следует за хвостом (или удержано
-            // наведением); нажатие — заморозить вид (запись идёт) или
-            // вернуться к живому.
-            let on = st.live_view() != LiveView::Detached;
-            let (dot, _) = ui.allocate_exact_size(vec2(10.0, 14.0), Sense::hover());
-            ui.painter().circle_filled(
-                dot.center(),
-                4.0,
-                if on {
-                    theme.live_badge
-                } else {
-                    theme.text_weak
-                },
-            );
-            let hint = if on {
-                &theme.strings.freeze_view
-            } else {
-                &theme.strings.go_live_hint
-            };
-            if ui
-                .selectable_label(on, theme.strings.follow.as_ref())
-                .on_hover_text(hint.as_ref())
-                .clicked()
-            {
-                if on {
-                    st.detach();
-                } else {
-                    st.go_live();
-                }
+    };
+    if integrity.dropped_events > 0 {
+        item(&mut st.info);
+        let _ = write!(
+            st.info,
+            "{} {}",
+            theme.strings.dropped, integrity.dropped_events
+        );
+    }
+    if integrity.text_storage_losses > 0 {
+        item(&mut st.info);
+        let _ = write!(
+            st.info,
+            "{} {}",
+            theme.strings.text_storage_losses, integrity.text_storage_losses
+        );
+    }
+    let (restricted, filtered) = recording::summary(cap);
+    st.info_restricted = restricted > 0 || filtered > 0;
+    if restricted > 0 {
+        item(&mut st.info);
+        let _ = write!(st.info, "{restricted} {}", theme.strings.restricted);
+    }
+    if filtered > 0 {
+        item(&mut st.info);
+        let _ = write!(st.info, "{} ", theme.strings.filtered);
+        write_count(
+            &mut st.info,
+            usize::try_from(filtered).unwrap_or(usize::MAX),
+        );
+    }
+}
+
+/// Сводка карточки источника ([`refresh_summary`]) с подсказкой: ограничения
+/// записи и отказы сохранения текста раскрываются при наведении.
+pub(crate) fn summary_ui(ui: &mut Ui, cap: &Capture, theme: &ProfTheme, st: &ProfState) {
+    if st.info.is_empty() {
+        return;
+    }
+    let info = ui.label(RichText::new(st.info.as_str()).color(theme.text_weak));
+    if st.info_restricted || cap.integrity().text_storage_losses > 0 {
+        info.on_hover_ui(|ui| {
+            if st.info_restricted {
+                recording::summary_tooltip(ui, theme, cap);
             }
-        }
-        navigation(ui, id, cap, cfg, theme, st, ev, false);
-        ui.separator();
-        if ui.button(theme.strings.save.as_ref()).clicked() {
-            ev.save_requested = true;
-        }
-        if ui.button(theme.strings.export.as_ref()).clicked() {
-            ev.export_requested = true;
-        }
-        if ui
-            .selectable_label(st.help_open, "?")
-            .on_hover_text(theme.strings.help.as_ref())
-            .clicked()
-        {
-            st.help_open = !st.help_open;
-        }
-        ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
-            // Набор строк — по адресу одной из них: смена языка (другой
-            // набор) пересобирает сводку.
-            let key = Some((
-                cap.generation(),
-                cap.lanes().len(),
-                theme.strings.zones.as_ptr() as usize,
-                cap.integrity(),
-            ));
-            if st.info_key != key {
-                st.info_key = key;
-                st.info.clear();
-                write_count(&mut st.info, cap.zone_count());
-                let _ = write!(
-                    st.info,
-                    " {} · {} {}",
-                    theme.strings.zones,
-                    cap.lanes().len(),
-                    theme.strings.threads_count
-                );
-                let dropped = cap.integrity().dropped_events;
-                if dropped > 0 {
-                    let _ = write!(st.info, " · {} {dropped}", theme.strings.dropped);
-                }
-                let text_losses = cap.integrity().text_storage_losses;
-                if text_losses > 0 {
-                    let _ = write!(
-                        st.info,
-                        " · {} {text_losses}",
-                        theme.strings.text_storage_losses
-                    );
-                }
-                let (restricted, filtered) = recording::summary(cap);
-                st.info_restricted = restricted > 0 || filtered > 0;
-                if restricted > 0 {
-                    let _ = write!(st.info, " · {restricted} {}", theme.strings.restricted);
-                }
-                if filtered > 0 {
-                    let _ = write!(st.info, " · {} ", theme.strings.filtered);
-                    write_count(
-                        &mut st.info,
-                        usize::try_from(filtered).unwrap_or(usize::MAX),
-                    );
-                }
-            }
-            let info = ui.label(RichText::new(st.info.as_str()).color(theme.text_weak));
-            if st.detached {
-                ui.label(RichText::new(theme.strings.panel_hidden.as_ref()).color(theme.msg_warn));
-            }
-            if st.info_restricted || cap.integrity().text_storage_losses > 0 {
-                info.on_hover_ui(|ui| {
-                    if st.info_restricted {
-                        recording::summary_tooltip(ui, theme, cap);
-                    }
-                    if cap.integrity().text_storage_losses > 0 {
-                        ui.label(
-                            RichText::new(theme.strings.text_storage_losses_hint.as_ref())
-                                .color(theme.msg_warn),
-                        );
-                    }
-                });
-            }
-            if let Some(loc) = st.selected_location.and_then(|l| cap.location(l)) {
+            if cap.integrity().text_storage_losses > 0 {
                 ui.label(
-                    RichText::new(label_text(&loc.name, &loc.function))
-                        .color(theme.location_outline),
+                    RichText::new(theme.strings.text_storage_losses_hint.as_ref())
+                        .color(theme.msg_warn),
                 );
             }
         });
-    });
+    }
+}
+
+/// Выбранный колсайт: подпись цветом контура колсайта.
+pub(crate) fn selected_location_ui(ui: &mut Ui, cap: &Capture, theme: &ProfTheme, st: &ProfState) {
+    if let Some(loc) = st.selected_location.and_then(|l| cap.location(l)) {
+        ui.label(RichText::new(label_text(&loc.name, &loc.function)).color(theme.location_outline));
+    }
 }
 
 /// Общие инструменты навигации без управления источником.

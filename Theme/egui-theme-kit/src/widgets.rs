@@ -211,18 +211,18 @@ pub fn table_theme(p: &ThemePalette) -> egui_vtable::TableTheme {
 }
 
 #[cfg(feature = "tabs")]
-/// Тема `egui-tabs`.
-///
-/// Форма вкладок — трапеция со скосом слева. Заливка активной берётся
-/// из `TabItem::tab_color()` или из `accent`; для неактивных — той же
-/// палитры, но с приглушением через `inactive_saturation`/`_darken`.
-/// `tab_bg` / `tab_bg_hover` — база для кнопок `+`/`▾` в strip'е.
-///
-/// Это пара к пресетам с поверхностью (`default` / `ide`: шов
-/// `hair`, `dot_dirty = accent`). Под цветную заливку
-/// (`compact()`, `classic()`) берите [`tab_theme_for`].
-#[must_use]
-pub fn tab_theme(p: &ThemePalette) -> egui_tabs::TabTheme {
+// Тема `egui-tabs` — основа [`tab_theme_for`] (публичный вход), здесь только
+// палитра → поля `TabTheme`.
+//
+// Форма вкладок — трапеция со скосом слева. Заливка активной берётся
+// из `TabItem::tab_color()` или из `accent`; для неактивных — той же
+// палитры, но с приглушением через `inactive_saturation`/`_darken`.
+// `tab_bg` / `tab_bg_hover` — база для кнопок `+`/`▾` в strip'е.
+//
+// Это пара к пресету с поверхностью (`TabControlConfig::default()`: шов
+// `hair`, `dot_dirty = accent`); под цветную заливку её донастраивает
+// `tab_theme_for`.
+fn tab_theme(p: &ThemePalette) -> egui_tabs::TabTheme {
     let mut t = egui_tabs::TabTheme::default();
     // Лента темнее фона контента (`ground`): силуэт активной вкладки читается
     // и «перетекает» в контент. Тёмные паки — к чёрному, светлые — к `hair`
@@ -313,14 +313,19 @@ pub fn tab_theme(p: &ThemePalette) -> egui_tabs::TabTheme {
 #[cfg(feature = "tabs")]
 /// Тема `egui-tabs` в паре с конфигом ленты `cfg`.
 ///
-/// [`tab_theme`] — пара «IDE»: поверхность вместо цветной заливки, шов
-/// `hair`, `dot_dirty = accent`. Под цветную заливку
+/// Форма вкладок — трапеция со скосом слева. Заливка активной берётся из
+/// `TabItem::tab_color()` или из `accent`; неактивные — той же палитры с
+/// приглушением (`inactive_saturation` / `_darken`). `tab_bg` /
+/// `tab_bg_hover` — база кнопок `+` / `▾` в ленте.
+///
+/// Базовая пара — поверхность вместо цветной заливки, шов `hair`,
+/// `dot_dirty = accent`. Под цветную заливку
 /// ([`egui_tabs::TabFill::Colored`], `TabControlConfig::compact()`) такая
 /// тема не годится: шов на заливке лишний, а точка «не сохранено» цвета
 /// акцента сливается с заливкой активной вкладки (1.0:1). Эта функция
 /// донастраивает тему по виду заливки:
 ///
-/// - `Surface` — как [`tab_theme`] (шов `hair`, `active_bg` / `inactive_bg`
+/// - `Surface` — пара поверхностей (шов `hair`, `active_bg` / `inactive_bg`
 ///   из палитры); `dot_dirty` — акцент, сдвинутый до 3:1 на обеих
 ///   поверхностях, если иначе не читается;
 /// - иначе (`Colored`) — `seam` прозрачный, `dot_dirty` — `cta_ink`,
@@ -328,8 +333,8 @@ pub fn tab_theme(p: &ThemePalette) -> egui_tabs::TabTheme {
 ///   вкладки, включая наведение. Цвет, заданный вкладке через
 ///   `TabItem::tab_color`, мост не знает — он считается от `accent`.
 ///
-/// Остальные поля — как у [`tab_theme`]. Для `Surface` результат совпадает с
-/// [`tab_theme`], если акцент уже читается на поверхностях.
+/// Остальные поля не зависят от заливки. Для `Surface` `dot_dirty` — чистый
+/// акцент, если он уже читается на поверхностях.
 ///
 /// Порог 3:1 проверен тестом на поставляемых паках и пресетах; для
 /// произвольной палитры сдвиг `readable_on` — лучшее, что есть: при
@@ -425,7 +430,7 @@ pub fn window_theme(p: &ThemePalette) -> egui_window::WindowTheme {
 /// egui в покое), основное действие — `accent_fill`, опасное и иконка ошибки —
 /// `status_fill(Danger)`, предупреждение — `status_fill(Warn)`, успех —
 /// `status_fill(Ok)`, информация — `accent_fill`, вопрос — `solid_fill(muted)`
-/// (заливки несут светлые чернила, а не почти чёрные), кольцо фокуса — `accent` 1 px. Чернила кнопок
+/// (заливки несут светлые чернила, а не почти чёрные), кольцо фокуса — `accent`. Чернила кнопок
 /// модалка выбирает сама по контрасту WCAG.
 #[must_use]
 pub fn modal_theme(p: &ThemePalette) -> egui_modal::ModalTheme {
@@ -433,7 +438,7 @@ pub fn modal_theme(p: &ThemePalette) -> egui_modal::ModalTheme {
     t.card_fill = p.ground.to_color32();
     t.card_stroke = egui::Stroke::new(1.0, p.hair.to_color32());
     t.separator = p.hair.to_color32();
-    // Оконный заголовок (`Modal::window_header`) — из тех же токенов, что
+    // Оконный заголовок (`ModalHeader::Window`) — из тех же токенов, что
     // `window_theme`: подложка `well`, линия `hair`, текст `ink`, крестик
     // `danger`; радиус карточки — `egui_window::CORNER_RADIUS` (по умолчанию).
     t.title_bg = p.well.to_color32();
@@ -449,7 +454,7 @@ pub fn modal_theme(p: &ThemePalette) -> egui_modal::ModalTheme {
     t.success = p.status_fill(egui_theme::Status::Ok).to_color32();
     t.info = p.accent_fill().to_color32();
     t.question = p.solid_fill(p.muted).to_color32();
-    t.focus_ring = egui::Stroke::new(1.0, p.accent.to_color32());
+    t.focus_ring = p.accent.to_color32();
     t.backdrop = if p.is_dark {
         egui::Color32::from_black_alpha(140)
     } else {
@@ -500,8 +505,7 @@ pub fn toast_theme(p: &ThemePalette) -> egui_toast::ToastTheme {
 /// Исходник»): встроенные кадры — `accent`↔`ok`, кадры без символов —
 /// `ink_dim`, счётчики строк — `warn` (текст, AA на `ground`/`surface`),
 /// подсветка строки исходника — `ground`↔`warn` 22 % (текст таблицы `ink`
-/// на ней — AA). Вложенные темы таблицы и
-/// вкладок строятся мостами [`table_theme`] и [`tab_theme`].
+/// на ней — AA). Вложенная тема таблицы строится мостом [`table_theme`].
 ///
 /// Строки панели (`ProfTheme::strings`, язык) мост не трогает: они — не
 /// палитра. Результат несёт русский набор по умолчанию; язык ставит
@@ -529,7 +533,6 @@ pub fn prof_theme(p: &ThemePalette) -> egui_prof::ProfTheme {
     t.ruler_tick = p.hair.to_color32();
     t.scroll_track = p.well.to_color32();
     t.scroll_thumb = mix(p.hair, p.ink_dim, 0.5);
-    t.splitter = p.hair.to_color32();
     t.accent = p.accent.to_color32();
     t.range_fill = p.selection_fill();
     // Выделение и контуры зон.
@@ -615,9 +618,8 @@ pub fn prof_theme(p: &ThemePalette) -> egui_prof::ProfTheme {
     t.stack_unresolved = text(p.ink_dim);
     t.source_count = text(p.warn);
     t.source_line_bg = mix(p.ground, p.warn, 0.22);
-    // Вложенные темы — теми же мостами, что и самостоятельные виджеты.
+    // Вложенная тема — тем же мостом, что и самостоятельная таблица.
     t.table = table_theme(p);
-    t.tabs = tab_theme(p);
     t
 }
 
@@ -627,11 +629,10 @@ pub fn prof_theme(p: &ThemePalette) -> egui_prof::ProfTheme {
 /// База — `DockTheme::dark()`/`light()` по `palette.is_dark`. Из палитры:
 /// фон области и тела панелей — `ground`, разделитель — `hair` (под
 /// курсором — `hair`↔`accent` пополам, при перетаскивании — `accent`),
-/// полоса фокуса группы — `accent`, превью места сброса —
-/// `selection_fill` с обводкой `accent`, кнопки целей — `surface` (под
+/// превью места сброса — `selection_fill` с обводкой `accent`, кнопки целей — `surface` (под
 /// курсором — `surface`↔`accent` 35 %) с рамкой `hair` и схемой `ink_dim`,
-/// текст пустого дока — `ink_dim`. Вложенные темы лент и окон — мостами
-/// [`tab_theme`] и [`window_theme`].
+/// текст пустого дока — `ink_dim`. Вложенные темы лент и окон — теми же
+/// токенами, что у [`tab_theme_for`] и [`window_theme`].
 #[must_use]
 pub fn dock_theme(p: &ThemePalette) -> egui_docking::DockTheme {
     let mut t = if p.is_dark {
@@ -645,9 +646,6 @@ pub fn dock_theme(p: &ThemePalette) -> egui_docking::DockTheme {
     t.tabs = tab_theme(p);
     t.content_bg = t.tabs.active_bg;
     [t.splitter, t.splitter_hover, t.splitter_active] = splitter_colors(p);
-    // Полоса фокуса выключена: фокус группы виден по линии-акценту активной
-    // вкладки (`unfocused_accent_alpha` гасит её в остальных группах).
-    t.focus = egui::Color32::TRANSPARENT;
     t.drop_preview_fill = p.selection_fill();
     t.drop_preview_stroke = p.accent.to_color32();
     t.target_bg = p.surface.to_color32();
@@ -725,7 +723,7 @@ impl WidgetThemes {
             #[cfg(feature = "vtable")]
             table: table_theme(p),
             #[cfg(feature = "tabs")]
-            tabs: tab_theme(p),
+            tabs: tab_theme_for(p, &egui_tabs::TabControlConfig::default()),
             #[cfg(feature = "window")]
             window: window_theme(p),
             #[cfg(feature = "modal")]
@@ -916,8 +914,6 @@ mod tests {
         let cr = |a: egui::Color32, b: egui::Color32| egui_theme::contrast_ratio(opq(a), opq(b));
         let presets = [
             ("default", TabControlConfig::default()),
-            ("ide", TabControlConfig::ide()),
-            ("classic", TabControlConfig::classic()),
             ("compact", TabControlConfig::compact()),
         ];
         for pack in crate::packs() {
@@ -1113,7 +1109,6 @@ mod tests {
             assert_eq!(t.frame_over_budget, p.danger.to_color32());
             // Вложенные темы — те же, что дают самостоятельные мосты.
             assert_eq!(t.table.bg, table_theme(p).bg);
-            assert_eq!(t.tabs.accent, tab_theme(p).accent);
             // Текст панели читается на её фоне (WCAG AA).
             assert!(egui_theme::contrast_ratio(p.ink, p.ground) >= 4.5);
             assert!(egui_theme::contrast_ratio(p.muted, p.surface) >= 4.5);

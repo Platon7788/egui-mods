@@ -45,9 +45,11 @@ pub(crate) enum Slot {
     RetireTree = 6,
     Mask = 7,
     Flat = 8,
+    /// Освобождение произвольного значения (прежняя база сравнения).
+    RetireAny = 9,
 }
 
-const SLOTS: usize = 9;
+const SLOTS: usize = 10;
 
 /// Ключ совпадения поиска: порядок обхода совпадений — по началу, затем
 /// потоку и глубине.
@@ -65,6 +67,8 @@ pub(crate) enum Task {
     /// Инкрементальная сводка всей истории без ограничения потока.
     HistoryStats,
     RetireTree(Box<crate::calltree::TreeGarbage>),
+    /// Значение, которое уничтожает рабочий поток, а не поток UI.
+    Retire(Box<dyn std::any::Any + Send>),
     /// Индекс сообщений и снимок, по которому записаны позиции.
     Messages(crate::messages::MessageRequest),
     /// Статистика диапазона.
@@ -295,6 +299,23 @@ impl RangeJobs {
         Ok(())
     }
 
+    /// Отдать значение на уничтожение рабочему потоку (прежняя база
+    /// сравнения). Правила те же, что у [`Self::retire_tree`]: один
+    /// ограниченный слот, при занятом слоте владение остаётся у caller.
+    /// Рабочий поток создаётся при необходимости; если он не стартует,
+    /// значение уничтожается здесь — как и у `retire_tree`.
+    pub(crate) fn retire_any(
+        &mut self,
+        ctx: &egui::Context,
+        retired: Box<dyn std::any::Any + Send>,
+    ) -> Result<(), Box<dyn std::any::Any + Send>> {
+        if self.busy(Slot::RetireAny) {
+            return Err(retired);
+        }
+        self.submit(ctx, &Capture::new(), Slot::RetireAny, Task::Retire(retired));
+        Ok(())
+    }
+
     /// Снять запрос слота без ожидания рабочего потока.
     pub fn cancel(&mut self, slot: Slot) {
         self.next_id += 1;
@@ -382,12 +403,13 @@ fn worker(q: &Mailbox<Job, Output, SLOTS>, ctx: &egui::Context) {
             q.finished.fetch_add(1, Ordering::Release);
             continue;
         }
-        if matches!(&job.task, Task::RetireTree(_)) {
+        if matches!(&job.task, Task::RetireTree(_) | Task::Retire(_)) {
             let viewport = job.viewport;
-            let Task::RetireTree(retired) = job.task else {
-                unreachable!("retirement variant checked")
-            };
-            (*retired).dispose();
+            match job.task {
+                Task::RetireTree(retired) => (*retired).dispose(),
+                Task::Retire(retired) => drop(retired),
+                _ => unreachable!("retirement variants checked"),
+            }
             if q.publish(slot, id, Output::RetiredTree) {
                 ctx.request_repaint_of(viewport);
             }
@@ -442,7 +464,9 @@ fn run(
             Ok(result) => Output::Mask(result),
             Err(error) => Output::Failed(error),
         },
-        Task::RetireTree(_) => unreachable!("retirement is handled before analysis"),
+        Task::RetireTree(_) | Task::Retire(_) => {
+            unreachable!("retirement is handled before analysis")
+        }
         #[cfg(test)]
         Task::Panic => panic!("сбой диапазонного анализа"),
         #[cfg(test)]

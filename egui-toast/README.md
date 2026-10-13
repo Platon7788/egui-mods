@@ -55,12 +55,12 @@ if let Some(ToastActionEvent { id: OPEN_HEAPS, .. }) = events.action {
   and a `×N` counter appears inside the card (`ToastLabels::repeat`, template
   `"×{n}"`). `Toasts::push_outcome(toast) -> ToastPush { id, merged, count }`
   tells whether it merged. Without a key every `push` is a new toast.
-- **Listing for tests**: `Toasts::visible(ctx) -> impl Iterator<Item =
-  ToastInfo>` (`id`, `kind`, `text`, `detail`, `action_label`, `actions`,
-  `remaining`, `count`, `shown`) — a pure read, no painting, no repaint requests.
-  `Toasts::queued() -> impl Iterator<Item = ToastInfo>` lists the **whole**
-  queue (shown and waiting, closing ones excluded) without a `Context`; it
-  first drains the `ToastSender` channel through the same intake as `show`, so
+- **Listing for tests**: `Toasts::queued() -> impl Iterator<Item =
+  ToastInfo>` (`id`, `kind`, `text`, `detail`, `actions`, `remaining`,
+  `count`, `shown`) lists the **whole** queue (shown and waiting, closing ones
+  excluded) without a `Context` — a pure read, no painting, no repaint
+  requests; filter by `shown` for what was drawn. It first drains the
+  `ToastSender` channel through the same intake as `show`, so
   toasts sent from other threads are visible before any frame.
   `shown == false` marks waiting toasts; their `remaining` is `None` (the timer
   starts when a toast becomes visible), and for shown ones it is as of the last
@@ -99,16 +99,16 @@ if let Some(ToastActionEvent { id: OPEN_HEAPS, .. }) = events.action {
 
 - `Toasts::new`, `.id_salt`, `.anchor`, `.margin`, `.width`, `.max_visible`,
   `.default_duration`, `.theme`, `.labels`, `.push`, `.push_in`, `.sender`,
-  `.push_outcome`, `.update`, `.update_in`, `.visible(ctx)`, `.queued()`,
+  `.push_outcome`, `.update`, `.update_in`, `.queued()`,
   `.dismiss`, `.clear`, `.len`, `.is_empty`, `.show(ctx) -> ToastEvents`; for
-  tests `.card_id(ToastId)`, `.close_button_id(ToastId)`,
+  tests `.close_button_id(ToastId)`,
   `.card_rect(ctx, ToastId)`, `.close_button_rect(ctx, ToastId)`.
 - `ToastEdit` (`.text`, `.kind`, `.count`, `.set_text`, `.set_kind`,
   `.set_detail`, `.clear_detail`, `.add_action`, `.add_action_with`,
   `.clear_actions`, timer methods), `ToastInfo`, `ToastPush`,
   `ToastActionEvent`, `ToastPayload` (`::new(value)`).
 - `Toast` (`::new(kind, text)`, `.kind()`, `.text()`, `.close_button(bool)`,
-  `.group_key(key)`; `.closable` is a deprecated alias),
+  `.group_key(key)`),
   `ToastKind`, `ToastId`, `ToastDuration`, `ToastAction`, `ToastSender`,
   `ToastDismissReason`, `ToastEvents`, `ToastLabels`, `ToastTheme`
   (`.kind_color(kind)`, `.action_ink()`), `CLOSE_RED`.

@@ -754,6 +754,7 @@ impl App {
             src,
             cfg: ListingConfig {
                 addr_format: AddrFormat::Compact,
+                editable: true,
                 knowledge: Some(Knowledge {
                     locale: Locale::Ru,
                     verbosity: HintVerbosity::Standard,

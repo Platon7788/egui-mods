@@ -1,17 +1,17 @@
 # egui-theme-kit
 
 Umbrella over the `egui-custom-mods` themes: a runtime pack registry,
-"palette → widget theme" bridges and an optional borderless chrome.
-Everything is behind features — pay only for what you use.
+"palette → widget theme" bridges. The borderless window lives in
+`egui-host::chrome`. Everything is behind features — pay only for what you use.
 
 ## Why a separate crate
 
 ```
 egui-theme            core: Rgba8, ThemePalette, ThemePack, visuals/apply, Canvas
    ↑          ↑          ↑           ↑
-NightRider  DarkOutlet  SlateRider  DayRider    packs: PALETTE, PACK, NAME, CANVAS_PNG, apply()
+NightRider  DarkOutlet  SlateRider  DayRider    packs: PALETTE, SEMANTIC, PACK, CANVAS_PNG
    ↑          ↑          ↑           ↑
-            egui-theme-kit                registry + bridges + chrome
+            egui-theme-kit                registry + bridges
    ↑
 application (VectRE, demos)
 ```
@@ -131,23 +131,20 @@ let hex_theme     = widgets::hex_theme(p);      // feature "hex"
 let listing_theme = widgets::listing_theme(p);  // feature "listing"
 let graph_theme   = widgets::graph_theme(p);    // feature "graph"
 let table_theme   = widgets::table_theme(p);    // feature "vtable" (egui-vtable and egui-vtree)
-let tab_theme     = widgets::tab_theme(p);      // feature "tabs"
 let tab_for_cfg   = widgets::tab_theme_for(p, &cfg); // feature "tabs": pair for a TabControlConfig
 let window_theme  = widgets::window_theme(p);   // feature "window": WindowPanel::theme(&window_theme)
 let modal_theme   = widgets::modal_theme(p);    // feature "modal": Modal::new(..).theme(&modal_theme)
 let toast_theme   = widgets::toast_theme(p);    // feature "toast": Toasts::new().theme(&toast_theme)
-let prof_theme    = widgets::prof_theme(p);     // feature "prof" (+ vtable, tabs): prof_view(.., &prof_theme, ..)
+let prof_theme    = widgets::prof_theme(p);     // feature "prof" (+ vtable): ProfPanel::with_theme(prof_theme)
 let dock_theme    = widgets::dock_theme(p);     // feature "dock" (+ tabs, window): dock_area(.., &dock_theme, ..)
 ```
 
-`tab_theme` is the pair of the surface presets (`default` / `ide`: seam `hair`,
-`dirty` dot = accent); it matches `tab_theme_for(surface)` when the accent
-already reads on the surfaces (otherwise `tab_theme_for` shifts the dot). With
-the colored fill (`TabControlConfig::compact()`,
-`classic()`) use `tab_theme_for(p, &cfg)`: the seam is transparent and
-`dot_dirty` is `cta_ink` shifted to >= 3:1 (WCAG 1.4.11) on the active and
-inactive tab fills (incl. hover); for `Surface` it is the accent shifted to
-3:1 on the surfaces. A per-tab `TabItem::tab_color` is unknown to the bridge. The 3:1 guarantee is
+`tab_theme_for(p, &cfg)` is the only tab bridge. For the `Surface` fill (the
+default `TabControlConfig`) the seam is `hair` and the `dirty` dot is the
+accent, shifted to 3:1 (WCAG 1.4.11) on the surfaces when it does not read
+already. For the colored fill (`TabControlConfig::compact()`) the seam is
+transparent and `dot_dirty` is `cta_ink` shifted to >= 3:1 on the active and
+inactive tab fills (incl. hover). A per-tab `TabItem::tab_color` is unknown to the bridge. The 3:1 guarantee is
 verified on the shipped packs only; a custom palette may need its own check.
 The fills are computed with `egui_tabs::TabTheme::colored_fill` (the same
 function the tab strip paints with).
@@ -158,24 +155,22 @@ function the tab strip paints with).
 closure; it runs right away and after every rebuild of `WidgetThemes`
 (`switch*`, `toggle_dark_light`, `picker`). `set_overrides` replaces it in
 place, `refresh_widgets()` re-runs rebuild + overrides when a host setting the
-closure reads has changed. `WidgetThemes` builds `w.tabs` with `tab_theme`, and
-the dock and profiler themes embed their own copies (`w.dock.tabs`,
-`w.prof.tabs`), so a host using `TabControlConfig::compact()` must override
-all of them:
+closure reads has changed. `WidgetThemes` builds `w.tabs` with `tab_theme_for(p, &TabControlConfig::default())`, and
+the dock theme embeds its own copy (`w.dock.tabs`), so a host using
+`TabControlConfig::compact()` must override both:
 
 ```rust
 let cfg = egui_tabs::TabControlConfig::compact();
 let theme = ActiveTheme::restore(ctx, saved_id).with_overrides(move |p, w| {
     let t = widgets::tab_theme_for(p, &cfg);
     w.tabs = t.clone();
-    w.dock.tabs = t.clone(); // feature "dock"
-    w.prof.tabs = t;         // feature "prof"
+    w.dock.tabs = t;         // feature "dock"
 });
 ```
 
 `semantic_of(pack)` is the canonical source of the pack's semantic tokens (the
 pack's `SEMANTIC` constant is a cache verified against
-`palette.derived_semantic()` by tests).
+`SemanticTokens::derive(&palette)` by tests).
 
 Principle: **the palette drives the chrome** (backgrounds, text, lines,
 selection, accent), **the crate preset drives semantics** (listing token
@@ -229,50 +224,17 @@ if let Some(c) = &canvas {
 ```
 
 Canvas painting accounts for the painter's pixels-per-point to keep one
-physical pixel per texel. `uv(rect)` remains the PPP=1 calculation;
-`uv_at_scale(rect, ppp)` provides explicit scaling. Invalid geometry is not
+physical pixel per texel. `uv_at_scale(rect, ppp)` provides explicit
+scaling. Invalid geometry is not
 painted, and PNG dimensions exceeding the current backend texture limit are
 rejected before pixel decoding. This is not a combined CPU/GPU memory cap.
 Texture names are diagnostic labels; retain the Canvas handle to reuse it.
 
-## Chrome (borderless) — a preset, not a layer
+## Borderless window
 
-A theme is data; a borderless window is behavior and platform. Whoever needs
-only colors does not enable `chrome` and does not pull the window code.
-
-```rust
-// main:
-let opts = eframe::NativeOptions {
-    viewport: egui_theme_kit::chrome::viewport(egui::ViewportBuilder::default())
-        .with_inner_size([1280.0, 800.0]),
-    ..Default::default()
-};
-
-// in the frame:
-let r = chrome::title_bar(ui, &pack.palette, &chrome::TitleBar::new("VectRE"));
-if r.close_clicked {
-    // closing is the application's decision (unsaved data, confirmation)
-}
-```
-
-`viewport` makes the window borderless but resizable. `title_bar` drags the
-window (`ViewportCommand::StartDrag`) from empty space only, maximizes on
-double click (`TitleBar::double_click_maximizes`), has minimize / maximize /
-close buttons (`TitleBar::plain` — no buttons). Close is only reported
-(`TitleBarResponse::close_clicked`); minimize and maximize are executed right
-away (`minimize_clicked`, `maximize_toggled`), `dragging` reports an active
-  drag.
-
-The title bar normalizes its public height at draw time to 16–4096 points;
-NaN and infinity use the default 32 points. Window buttons expose named
-accessibility button roles and hover hints. `TitleBar::labels` accepts localized
-action names; its default `Cow` strings borrow static English labels without
-extra allocations. Changing labels preserves button identity and behavior.
-Close uses the palette's `danger` color. Native focus loss prevents keyboard
-fake-click activation while preserving logical button focus, pointer clicks,
-and independent AccessKit Click actions.
-Modified or repeated Enter/Space does not activate a focused button;
-the shared filter leaves those input events available to other consumers.
+The kit carries no window code (a theme is data). The borderless title bar and
+viewport preset live in `egui-host::chrome`; feed it the palette from
+`ActiveTheme::palette()`.
 
 ## Features
 
@@ -281,15 +243,14 @@ the shared filter leaves those input events available to other consumers.
 | `packs` *(default)* | `night-rider` + `dark-outlet` + `slate-rider` + `day-rider` |
 | `night-rider` / `dark-outlet` / `slate-rider` / `day-rider` | a single pack |
 | `canvas` *(default)* | `Canvas` (PNG decode + tiling, `egui-theme/canvas`) and the PNG bytes of the enabled packs; without it `canvas_png == None` |
-| `hex` / `code-editor` / `listing` / `graph` / `vtable` / `tabs` / `window` / `modal` / `toast` / `prof` / `dock` | the bridge into that widget crate's theme (`prof` also enables `vtable` + `tabs`, `dock` — `tabs` + `window`) |
+| `hex` / `code-editor` / `listing` / `graph` / `vtable` / `tabs` / `window` / `modal` / `toast` / `prof` / `dock` | the bridge into that widget crate's theme (`prof` also enables `vtable`, `dock` — `tabs` + `window`) |
 | `widgets` | all bridges |
-| `chrome` | the borderless title bar |
 
 ```toml
 # palettes only:
 egui-theme-kit = { path = "../egui-custom-mods/Theme/egui-theme-kit", default-features = false, features = ["packs"] }
 # everything:
-egui-theme-kit = { path = "../egui-custom-mods/Theme/egui-theme-kit", features = ["widgets", "chrome"] }
+egui-theme-kit = { path = "../egui-custom-mods/Theme/egui-theme-kit", features = ["widgets"] }
 ```
 
 `scripts/check.sh` builds the kit with no default features and with each
@@ -298,24 +259,23 @@ feature separately.
 ## Demo
 
 ```
-cargo run -p egui-theme-kit --example theme-kit-demo --features packs,canvas,chrome,widgets --release
+cargo run -p egui-theme-kit --example theme-kit-demo --features packs,canvas,widgets --release
 ```
 
-(`required-features` of the example.) Borderless window, runtime pack
+(`required-features` of the example.) Runtime pack
 switching, tabs and `egui-hex` in the selected theme's colors. In-app
 screenshot: `THEME_DEMO_SHOT=<png> THEME_DEMO_PACK=night-rider|dark-outlet|slate-rider|day-rider`.
 
 ## Tests
 
 ```
-cargo test -p egui-theme-kit --features widgets,chrome
+cargo test -p egui-theme-kit --features widgets
 ```
 
 Registry (unique kebab-case ids, dark/light, `for_theme`, empty registry
-without packs), bridges (chrome from the palette, semantics from the preset,
-distinguishable states, selection/hover shared with `Visuals`, WCAG of modal
-buttons), chrome (borderless viewport, button clicks, `StartDrag` only on
-empty space, close not executed by itself).
+without packs), bridges (chrome colors from the palette, semantics from the
+preset, distinguishable states, selection/hover shared with `Visuals`, WCAG of
+modal buttons).
 
 
 ## Splitter colors

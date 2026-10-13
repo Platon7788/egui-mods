@@ -6,16 +6,16 @@ use std::sync::Arc;
 /// Быстрый ответ источника о готовности xref-данных, без их построения.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum XrefAvailability {
-    /// Совместимый синхронный путь; пустая from-секция дополняется токенами.
-    #[default]
-    Legacy,
-    /// Данные еще не готовы: потребитель получает токен запроса.
+    /// Данные еще не готовы: `xrefs_to`/`xrefs_from` не вызываются,
+    /// потребитель получает токен запроса.
     Pending,
-    /// Данные готовы; пустой результат подтвержден источником.
+    /// Синхронные хуки `xrefs_to`/`xrefs_from` достоверны; пустой результат
+    /// означает «ссылок нет».
+    #[default]
     Ready,
 }
 
-/// Состояние управляемой панели. Прямой публичный XrefPopup работает без него.
+/// Состояние панели xref-ов.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum XrefStatus {
     Loading,
@@ -109,9 +109,10 @@ pub enum XrefReplyError {
     SourceChanged,
 }
 
+/// Панель xref-ов: данные и их состояние принадлежат состоянию листинга.
 #[derive(Debug)]
-pub(crate) struct ManagedXrefs {
-    pub address: u64,
+pub(crate) struct XrefPanel {
+    pub popup: crate::XrefPopup,
     pub source_version: u64,
     pub status: XrefStatus,
     pub request: Option<XrefRequestToken>,
@@ -221,28 +222,16 @@ mod tests {
     }
 
     #[test]
-    fn direct_legacy_popup_and_different_address_replacement_do_not_accept_managed_reply() {
+    fn refresh_and_status_without_open_panel_are_rejected() {
         let mut state = ListingState::new();
         assert_eq!(
             state.refresh_xrefs_request(0),
             Err(XrefRequestError::NoPopup)
         );
-        state.xref_popup = Some(XrefPopup {
-            addr: 3,
-            title: String::new(),
-            to: Vec::new(),
-            from: Vec::new(),
-        });
-        assert!(state.xrefs_status().is_none());
-        let token = begin(&mut state);
-        state.xref_popup.as_mut().unwrap().addr = 4;
+        assert!(state.xrefs_popup().is_none());
         assert!(state.xrefs_status().is_none());
         assert!(state.xrefs_request().is_none());
-        assert_eq!(
-            state.apply_xrefs_reply(&token, 0, Ok(XrefReply::default())),
-            Err(XrefReplyError::AddressMismatch)
-        );
-        state.invalidate_xrefs(0);
+        state.invalidate_xrefs(1);
         assert!(state.xrefs_status().is_none());
     }
 
@@ -269,24 +258,24 @@ mod tests {
         state
             .apply_xrefs_reply(&token, 0, Ok(reply.clone()))
             .unwrap();
-        assert_eq!(state.xref_popup.as_ref().unwrap().to, reply.to);
-        assert_eq!(state.xref_popup.as_ref().unwrap().from, reply.from);
+        assert_eq!(state.xrefs_popup().unwrap().to, reply.to);
+        assert_eq!(state.xrefs_popup().unwrap().from, reply.from);
         let refreshed = state.refresh_xrefs_request(1).unwrap();
         assert_eq!(state.xrefs_status(), Some(&XrefStatus::Loading));
-        assert_eq!(state.xref_popup.as_ref().unwrap().title, "name");
-        assert_eq!(state.xref_popup.as_ref().unwrap().to, reply.to);
-        assert_eq!(state.xref_popup.as_ref().unwrap().from, reply.from);
+        assert_eq!(state.xrefs_popup().unwrap().title, "name");
+        assert_eq!(state.xrefs_popup().unwrap().to, reply.to);
+        assert_eq!(state.xrefs_popup().unwrap().from, reply.from);
         state
             .apply_xrefs_reply(&refreshed, 1, Err("retry failed".into()))
             .unwrap();
-        assert_eq!(state.xref_popup.as_ref().unwrap().to, reply.to);
-        assert_eq!(state.xref_popup.as_ref().unwrap().from, reply.from);
+        assert_eq!(state.xrefs_popup().unwrap().to, reply.to);
+        assert_eq!(state.xrefs_popup().unwrap().from, reply.from);
         state.invalidate_xrefs(2);
         assert_eq!(state.xrefs_status(), Some(&XrefStatus::Stale));
-        assert_eq!(state.xref_popup.as_ref().unwrap().to, reply.to);
-        assert_eq!(state.xref_popup.as_ref().unwrap().from, reply.from);
+        assert_eq!(state.xrefs_popup().unwrap().to, reply.to);
+        assert_eq!(state.xrefs_popup().unwrap().from, reply.from);
         state.close_overlays();
-        assert!(state.xref_popup.is_none());
+        assert!(state.xrefs_popup().is_none());
         assert!(state.xrefs_request().is_none());
         assert!(state.xrefs_status().is_none());
     }

@@ -95,7 +95,7 @@ fn select_word(
         );
     });
     let selection = state
-        .char_sel
+        .char_selection()
         .expect("настоящий drag создал char selection");
     assert_eq!(selection.line, 0);
     assert_eq!(selection.normalized(), (start, end));
@@ -133,7 +133,7 @@ fn selected_word_copies_identically_after_wheel_evicts_its_row() {
     select_word(&rig, &source, &cfg, &mut state, "mov");
     assert_eq!(copy(&rig, &source, &cfg, &mut state), "mov");
     let selection = state
-        .char_sel
+        .char_selection()
         .map(|selection| (selection.line, selection.start, selection.end));
     frame(
         &rig,
@@ -154,7 +154,7 @@ fn selected_word_copies_identically_after_wheel_evicts_its_row() {
     );
     assert_eq!(
         state
-            .char_sel
+            .char_selection()
             .map(|selection| (selection.line, selection.start, selection.end)),
         selection,
         "wheel сохраняет char selection"
@@ -226,13 +226,13 @@ fn backward_unicode_selection_and_byte_cap_are_exact() {
         frame(&rig, &source, &cfg, &mut state, vec![]);
     }
     select_word(&rig, &source, &cfg, &mut state, "Жé🙂");
-    let selection = state.char_sel.unwrap();
+    let selection = state.char_selection().unwrap();
     // Новый public literal впервые связывается со свежей видимой строкой.
-    state.char_sel = Some(egui_listing::CharSelection {
+    state.set_char_selection(Some(egui_listing::CharSelection {
         start: selection.end,
         end: selection.start,
         ..selection
-    });
+    }));
     assert_eq!(copy(&rig, &source, &cfg, &mut state), "Жé🙂");
     cfg.bulk_limits.max_output_bytes = "Жé🙂".len() - 1;
     rig.ctx()
@@ -296,7 +296,7 @@ fn source_and_code_config_changes_refuse_instead_of_rebinding() {
             state.bulk_status.unwrap().outcome,
             Some(egui_listing::BulkOutcome::Failed(reason))
         );
-        let selection = state.char_sel;
+        let selection = state.char_selection();
         state.set_char_selection(selection);
         frame(&rig, &source, &cfg, &mut state, vec![]);
         assert_eq!(copy(&rig, &source, &cfg, &mut state), "mov");
@@ -319,17 +319,17 @@ fn unknown_offcache_public_selection_refuses_and_reset_drops_origin() {
     select_word(&rig, &source, &cfg, &mut state, "mov");
     assert_eq!(copy(&rig, &source, &cfg, &mut state), "mov");
     let _ = state.reset_document();
-    assert!(state.char_sel.is_none());
+    assert!(state.char_selection().is_none());
     state.scroll_row = 80.0;
     for _ in 0..3 {
         frame(&rig, &source, &cfg, &mut state, vec![]);
     }
     assert!(state.visible_line(0).is_none());
-    state.char_sel = Some(egui_listing::CharSelection {
+    state.set_char_selection(Some(egui_listing::CharSelection {
         line: 0,
         start: 0,
         end: 3,
-    });
+    }));
     rig.ctx()
         .memory_mut(|memory| memory.request_focus(Id::new("audit_bulk")));
     let output = frame(
@@ -397,7 +397,7 @@ fn public_max_end_preserves_clamped_full_unicode_and_empty_selection_semantics()
 }
 
 #[test]
-fn unowned_legacy_assignment_with_source_or_config_change_is_not_rebound_after_refresh() {
+fn set_char_selection_with_source_or_config_change_before_a_frame_is_not_rebound() {
     for source_change in [false, true] {
         let source = Source {
             comment: false,
@@ -411,12 +411,12 @@ fn unowned_legacy_assignment_with_source_or_config_change_is_not_rebound_after_r
         for _ in 0..3 {
             frame(&rig, &source, &cfg, &mut state, vec![]);
         }
-        // Первое public присваивание описывает старый уже нарисованный код.
-        state.char_sel = Some(egui_listing::CharSelection {
+        // Выделение задано для уже нарисованного кода и ещё не связано кадром.
+        state.set_char_selection(Some(egui_listing::CharSelection {
             line: 0,
             start: 0,
             end: 3,
-        });
+        }));
         if source_change {
             source.version.set(2);
         } else {
@@ -445,7 +445,105 @@ fn unowned_legacy_assignment_with_source_or_config_change_is_not_rebound_after_r
             Some(egui_listing::BulkOutcome::Failed(reason))
         );
         // Явное новое намерение в свежей строке допустимо даже с теми же числами.
-        state.set_char_selection(state.char_sel);
+        state.set_char_selection(state.char_selection());
         assert_eq!(copy(&rig, &source, &cfg, &mut state), "mov");
     }
+}
+
+/// Источник, в начало которого вставляются строки без адреса: адреса
+/// исходных строк сохраняются, индексы сдвигаются на `shift`.
+struct Shifted {
+    shift: std::cell::Cell<usize>,
+}
+
+impl ListingSource for Shifted {
+    fn line_count(&self) -> usize {
+        200 + self.shift.get()
+    }
+    fn version(&self) -> u64 {
+        self.shift.get() as u64 + 1
+    }
+    fn find_by_address(&self, address: u64) -> Option<usize> {
+        address
+            .checked_sub(0x1000)
+            .filter(|offset| offset % 4 == 0)
+            .map(|offset| (offset / 4) as usize + self.shift.get())
+            .filter(|index| *index < self.line_count())
+    }
+    fn build_line(&self, index: usize, out: &mut LineBuilder<'_>) {
+        match index.checked_sub(self.shift.get()) {
+            Some(i) => {
+                out.address(0x1000 + i as u64 * 4);
+                out.mnemonic("mov").register("Жé🙂");
+            }
+            None => {
+                out.kind(LineKind::Blank);
+            }
+        }
+    }
+}
+
+/// Символьное выделение, переехавшее вместе с курсором при вставке строк
+/// выше, не переинтерпретируется по новому снимку: Copy явно отказывает
+/// (`SourceChanged`), буфер обмена не меняется. Новое намерение на той же
+/// строке копирует штатно.
+#[test]
+fn char_selection_moved_by_version_bump_refuses_until_reselected() {
+    let source = Shifted {
+        shift: std::cell::Cell::new(0),
+    };
+    let cfg = ListingConfig::default();
+    let rig = Rig::new([900.0, 300.0]);
+    let mut state = ListingState::new();
+    let run = |state: &mut ListingState, events: Vec<Event>| {
+        rig.frame(events, |ui| {
+            listing(
+                ui,
+                Id::new("audit_bulk"),
+                &source,
+                &cfg,
+                &ListingTheme::dark(),
+                &KeyMap::default(),
+                state,
+            );
+        })
+    };
+    state.scroll_to_line(0);
+    for _ in 0..3 {
+        run(&mut state, vec![]);
+    }
+    assert_eq!(state.cursor_line(), Some(0));
+    state.set_char_selection(Some(egui_listing::CharSelection {
+        line: 0,
+        start: 0,
+        end: 3,
+    }));
+    run(&mut state, vec![]);
+    let copy = |state: &mut ListingState| {
+        rig.ctx()
+            .memory_mut(|memory| memory.request_focus(Id::new("audit_bulk")));
+        run(state, ev::key(Key::C, Modifiers::COMMAND))
+    };
+    assert_eq!(copy(&mut state).copied_text().as_deref(), Some("mov"));
+
+    source.shift.set(2);
+    run(&mut state, vec![]);
+    assert_eq!(state.cursor_line(), Some(2), "курсор переехал по адресу");
+    let moved = state.char_selection().expect("выделение едет с курсором");
+    assert_eq!((moved.line, moved.normalized()), (2, (0, 3)));
+    let output = copy(&mut state);
+    assert!(
+        output.copied_text().is_none(),
+        "старый снимок не копируется"
+    );
+    assert_eq!(
+        state.bulk_status.unwrap().outcome,
+        Some(egui_listing::BulkOutcome::Failed(
+            egui_listing::BulkFailure::SourceChanged
+        ))
+    );
+
+    state.set_char_selection(Some(moved));
+    run(&mut state, vec![]);
+    assert_eq!(copy(&mut state).copied_text().as_deref(), Some("mov"));
 }

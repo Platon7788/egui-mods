@@ -22,6 +22,15 @@ impl TabItem for View {
     }
 }
 
+/// Меню вкладки и разворот двойным кликом — opt-in, без докинга.
+fn menu_cfg() -> DockConfig {
+    DockConfig {
+        context_menu: true,
+        maximize_on_double_click: true,
+        ..DockConfig::default()
+    }
+}
+
 fn panel(name: &str) -> DockPanel<View> {
     DockPanel::new(
         name,
@@ -916,7 +925,7 @@ fn per_panel_deny() {
 
 #[test]
 fn close_and_defer_close() {
-    let (mut h, a, b) = Harness::two_columns(DockConfig::default());
+    let (mut h, a, b) = Harness::two_columns(menu_cfg());
     // Программное удаление: опустевшая группа схлопывается.
     assert!(h.dock.remove_panel(pid("b1")).is_some());
     assert_eq!(h.dock.docked_groups().collect::<Vec<_>>(), vec![a]);
@@ -959,7 +968,7 @@ fn close_and_defer_close() {
 
 #[test]
 fn maximize_toggles_on_double_click() {
-    let (mut h, a, b) = Harness::two_columns(DockConfig::default());
+    let (mut h, a, b) = Harness::two_columns(menu_cfg());
     h.rig.set_dt(0.05);
     let e = h.frame(ev::double_click(first_tab(&h, b), Modifiers::NONE));
     assert!(
@@ -980,6 +989,32 @@ fn maximize_toggles_on_double_click() {
     );
     h.settle(1);
     assert!(h.dock.group_rect(a).is_some());
+}
+
+#[test]
+fn double_click_and_menu_are_off_by_default() {
+    let (mut h, a, b) = Harness::two_columns(DockConfig::default());
+    h.rig.set_dt(0.05);
+    let e = h.frame(ev::double_click(first_tab(&h, b), Modifiers::NONE));
+    assert!(e.events().is_empty(), "{e:?}");
+    assert!(!e.layout_changed());
+    assert_eq!(h.dock.maximized(), None);
+    // Правый клик не открывает меню: в кадре нет его пунктов.
+    h.rig.set_dt(0.5);
+    h.settle(2);
+    let tab = first_tab(&h, a);
+    h.frame(ev::right_click(tab, Modifiers::NONE));
+    let (dock, cfg, theme) = (&mut h.dock, &h.cfg, &h.theme);
+    let out = h.rig.frame(vec![], |ui| {
+        dock_area(ui, "dock", dock, cfg, theme, |ui, v, _| {
+            ui.label(v.title.as_str());
+        });
+    });
+    assert!(
+        !out.texts().iter().any(|t| t == &cfg.labels.maximize),
+        "меню не открыто: {:?}",
+        out.texts()
+    );
 }
 
 #[test]
@@ -1087,9 +1122,13 @@ fn serde_round_trip() {
         restored.active_panel(restored.group_of(pid("a1")).unwrap()),
         Some(pid("a2"))
     );
-    // Старый/чужой снимок без полей читается.
-    let empty: DockLayout = serde_json::from_str("{}").unwrap();
-    assert_eq!(empty.version, 1, "без поля version — формат 0.1");
+    // `version` обязателен; остальные поля при отсутствии берутся по умолчанию.
+    assert!(
+        serde_json::from_str::<DockLayout>("{}").is_err(),
+        "version обязателен"
+    );
+    let empty: DockLayout = serde_json::from_str(r#"{"version":2}"#).unwrap();
+    assert_eq!(empty.version, 2);
     assert!(empty.root.is_none() && empty.floating.is_empty() && empty.maximized.is_none());
 }
 
@@ -1615,7 +1654,7 @@ fn click_text(h: &mut Harness, v: &mut Rec, text: &str) -> DockEvents {
 
 #[test]
 fn viewer_custom_menu_item_is_shown_and_called_with_the_right_panel() {
-    let (mut h, a, _) = Harness::two_columns(DockConfig::default());
+    let (mut h, a, _) = Harness::two_columns(menu_cfg());
     let mut v = Rec {
         add_item: true,
         ..Rec::default()
@@ -1648,7 +1687,7 @@ fn viewer_custom_menu_item_is_shown_and_called_with_the_right_panel() {
 
 #[test]
 fn viewer_without_items_leaves_the_menu_unchanged() {
-    let (mut h, a, _) = Harness::two_columns(DockConfig::default());
+    let (mut h, a, _) = Harness::two_columns(menu_cfg());
     // Эталон: замыкание `dock_area`.
     let tab = first_tab(&h, a);
     h.frame(ev::right_click(tab, Modifiers::NONE));
@@ -1662,7 +1701,7 @@ fn viewer_without_items_leaves_the_menu_unchanged() {
         (out.texts(), out.flat().len())
     };
     // Тот же сценарий в свежем стенде (клик мимо поменял бы полосу фокуса).
-    let (mut h, a, _) = Harness::two_columns(DockConfig::default());
+    let (mut h, a, _) = Harness::two_columns(menu_cfg());
     let mut v = Rec::default();
     let with_viewer = open_menu(&mut h, &mut v, a);
     assert_eq!(with_viewer, base, "тексты меню без своих пунктов те же");
@@ -1996,7 +2035,7 @@ fn press_in_the_clipped_part_does_not_focus_the_hidden_group() {
 
 #[test]
 fn dyn_and_borrowed_viewers_are_accepted() {
-    let (mut h, a, _) = Harness::two_columns(DockConfig::default());
+    let (mut h, a, _) = Harness::two_columns(menu_cfg());
     let mut rec = Rec {
         add_item: true,
         ..Rec::default()
@@ -2221,7 +2260,7 @@ fn press_in_clipped_part_plus_ctrl_w_does_not_close_in_the_hidden_group() {
 #[test]
 fn disallowed_viewer_request_still_closes_the_menu() {
     // Докинг выключен: «в окно» недоступно, действие игнорируется.
-    let (mut h, a, _) = Harness::two_columns(DockConfig::default());
+    let (mut h, a, _) = Harness::two_columns(menu_cfg());
     let mut v = Rec::default();
     let open = open_menu(&mut h, &mut v, a);
     assert!(

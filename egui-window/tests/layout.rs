@@ -4,6 +4,13 @@ use egui::{Event, Modifiers, PointerButton, Pos2, Rect, Vec2};
 use egui_test_rig::{Rig, ev};
 use egui_window::{WindowPanel, WindowResponse, WindowState};
 
+/// Свернуть / развернуть окно снаружи: свёрнутость живёт только в `WindowState`.
+fn set_collapsed(ctx: &egui::Context, salt: &str, on: bool) {
+    let mut s = WindowPanel::state(ctx, salt).unwrap_or_default();
+    s.collapsed = on;
+    WindowPanel::set_state(ctx, salt, s);
+}
+
 fn rig(size: [f32; 2]) -> Rig {
     Rig::new(size).dt(1.).warmed_up()
 }
@@ -171,12 +178,12 @@ fn drawn_rect_matches_actual_rect() {
         Some(r.rect)
     );
     // Свёрнутое окно — полоса заголовка.
-    WindowPanel::set_collapsed(rig.ctx(), "lay", true);
+    set_collapsed(rig.ctx(), "lay", true);
     let r = show(&rig, vec![]);
     assert!(r.collapsed);
     assert_eq!(WindowPanel::drawn_rect(rig.ctx(), "lay"), Some(r.rect));
     // После перетаскивания.
-    WindowPanel::set_collapsed(rig.ctx(), "lay", false);
+    set_collapsed(rig.ctx(), "lay", false);
     show(&rig, ev::press(Pos2::new(150., 110.), Modifiers::NONE));
     show(&rig, vec![Event::PointerMoved(Pos2::new(250., 160.))]);
     let r = show(&rig, release(Pos2::new(250., 160.)));
@@ -187,16 +194,13 @@ fn drawn_rect_matches_actual_rect() {
 }
 
 #[test]
-fn layout_changed_on_close_and_not_on_set_collapsed() {
+fn layout_changed_on_close_and_not_on_set_state() {
     let rig = rig([800., 600.]);
     let base = settle(&rig).rect;
-    WindowPanel::set_collapsed(rig.ctx(), "lay", true);
+    set_collapsed(rig.ctx(), "lay", true);
     let r = show(&rig, vec![]);
-    assert!(
-        r.collapsed && !r.layout_changed,
-        "set_collapsed не считается"
-    );
-    WindowPanel::set_collapsed(rig.ctx(), "lay", false);
+    assert!(r.collapsed && !r.layout_changed, "set_state не считается");
+    set_collapsed(rig.ctx(), "lay", false);
     show(&rig, vec![]);
     let close = Pos2::new(base.right() - 19., base.top() + 13.);
     rig.set_dt(0.05);

@@ -137,6 +137,22 @@ pub struct TitleBar<'a> {
     pub style: &'a ChromeStyle,
     /// Действие кнопки «свернуть» (по умолчанию — обычное сворачивание).
     pub minimize: MinimizeAction,
+    /// Доступные имена оконных кнопок (AccessKit); по умолчанию русские.
+    pub labels: ChromeLabels<'a>,
+}
+
+impl<'a> TitleBar<'a> {
+    /// Заголовок без иконки, обычное «свернуть», подписи по умолчанию.
+    #[must_use]
+    pub fn new(title: &'a str, style: &'a ChromeStyle) -> Self {
+        Self {
+            title,
+            icon: None,
+            style,
+            minimize: MinimizeAction::default(),
+            labels: ChromeLabels::default(),
+        }
+    }
 }
 
 /// Локализуемые доступные имена оконных кнопок.
@@ -183,20 +199,12 @@ enum WinButton {
 /// `toggle_maximize()`. Кнопки перетаскивание не начинают. Возвращает отклик
 /// всей полосы (только hover).
 ///
+/// Имена кнопок для AccessKit берутся из [`TitleBar::labels`].
+///
 /// Если заголовок кладут в `Panel::top`, контейнеру нужен `Frame::NONE`:
 /// отступы рамки по умолчанию дают двухцветный край вокруг полосы.
 pub fn title_bar(ui: &mut Ui, frame: &mut Frame, bar: &TitleBar<'_>) -> Response {
-    title_bar_with_labels(ui, frame, bar, &ChromeLabels::default())
-}
-
-/// Рисует тот же заголовок с локализуемыми именами кнопок для AccessKit.
-/// Действия, фокус и идентификаторы совпадают с [`title_bar`].
-pub fn title_bar_with_labels(
-    ui: &mut Ui,
-    frame: &mut Frame,
-    bar: &TitleBar<'_>,
-    labels: &ChromeLabels<'_>,
-) -> Response {
+    let labels = &bar.labels;
     let normalized = bar.style.normalized();
     let style = &normalized;
     let bar = TitleBar { style, ..*bar };
@@ -542,8 +550,8 @@ fn cursor_for(dir: ResizeDir) -> CursorIcon {
 }
 
 #[cfg(test)]
-#[path = "h04_chrome_input.rs"]
-mod h04_chrome_input;
+#[path = "chrome_input_tests.rs"]
+mod chrome_input_tests;
 
 #[cfg(test)]
 mod tests {
@@ -596,6 +604,7 @@ mod tests {
             icon: None,
             style,
             minimize,
+            labels: ChromeLabels::default(),
         };
         rig.frame(ev, |ui| {
             title_bar(ui, frame, &bar);
@@ -821,6 +830,7 @@ mod tests {
             icon: None,
             style: &style,
             minimize: MinimizeAction::Minimize,
+            labels: ChromeLabels::default(),
         };
         bar_frame(&rig, &mut frame, &style, vec![]);
         bar_frame(
@@ -882,6 +892,7 @@ mod tests {
                         icon: None,
                         style: &style,
                         minimize: MinimizeAction::Minimize,
+                        labels: ChromeLabels::default(),
                     },
                 );
             });
@@ -922,16 +933,13 @@ mod tests {
                 ..WindowState::default()
             });
             let out = rig.frame(vec![], |ui| {
-                title_bar_with_labels(
+                title_bar(
                     ui,
                     &mut frame,
                     &TitleBar {
-                        title: "Studio",
-                        icon: None,
-                        style: &style,
-                        minimize: MinimizeAction::Minimize,
+                        labels,
+                        ..TitleBar::new("Studio", &style)
                     },
-                    &labels,
                 );
             });
             let update = out.accesskit_update().unwrap();

@@ -34,7 +34,7 @@ fn h02_native_copy_without_key_exports_selected_bytes_once() {
     state.select_offsets(0..2);
     let out = rig.frame(&source, &mut state, vec![Event::Copy, Event::Copy]);
     assert!(out.ev.copied);
-    assert_eq!(out.copied().as_deref(), Some("12 12"));
+    assert_eq!(out.copied_text().as_deref(), Some("12 12"));
     assert_eq!(out.commands().len(), 1);
     assert!(!rig.frame(&source, &mut state, vec![]).ev.copied);
 }
@@ -214,7 +214,7 @@ fn h02_search_chrome_focus_owns_f3_after_pointer_submit() {
         .find(|hit| hit.text == "Найти")
         .expect("search button");
     let pos = label.pos + label.galley.size() * 0.5;
-    rig.frame(&source, &mut state, common::click_at(pos, Modifiers::NONE));
+    rig.frame(&source, &mut state, common::ev::click(pos, Modifiers::NONE));
     rig.idle(&source, &mut state, 3);
     assert_eq!(state.cursor_offset(), 0);
     assert!(state.search().results.len() > 2);

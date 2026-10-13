@@ -61,10 +61,9 @@ fn pack_tokens_meet_criteria() {
 fn derived_tokens_meet_the_same_criteria_and_are_deterministic() {
     for pack in packs() {
         let p = &pack.palette;
-        assert_eq!(p.derived_semantic(), p.derived_semantic());
-        assert_eq!(p.categorical(), p.derived_semantic().categorical);
-        assert_eq!(p.special(), p.derived_semantic().special);
-        check_set(pack.id, p, p.derived_semantic());
+        let d = SemanticTokens::derive(p);
+        assert_eq!(d, SemanticTokens::derive(p));
+        check_set(pack.id, p, d);
     }
 }
 
@@ -96,7 +95,7 @@ fn level_tint_ink_is_aa_and_levels_differ() {
 }
 
 /// Константа `SEMANTIC` пака — кэш вывода: она обязана совпадать с
-/// `palette.derived_semantic()`.
+/// `SemanticTokens::derive(&palette)`.
 #[test]
 fn pack_semantic_consts_equal_derived() {
     let explicit = [
@@ -106,6 +105,6 @@ fn pack_semantic_consts_equal_derived() {
         egui_theme_day_rider::SEMANTIC,
     ];
     for (pack, sem) in packs().into_iter().zip(explicit) {
-        assert_eq!(sem, pack.palette.derived_semantic(), "{}", pack.id);
+        assert_eq!(sem, SemanticTokens::derive(&pack.palette), "{}", pack.id);
     }
 }

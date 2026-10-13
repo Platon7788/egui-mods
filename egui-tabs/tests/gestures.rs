@@ -21,6 +21,7 @@ fn frame(rig: &Rig, tabs: &mut TabControl<Tab>, events: Vec<Event>, enabled: boo
 fn established() -> (Rig, TabControl<Tab>, Vec<TabId>) {
     let rig = Rig::new([600.0, 300.0]).warmed_up();
     let mut tabs = TabControl::new("owned-gesture");
+    tabs.config.drag_reorder = true;
     let ids = ["a", "b", "c", "d"]
         .into_iter()
         .map(|s| tabs.add(Tab(s)))
@@ -272,6 +273,7 @@ fn explicit_stop_immediately_before_release_does_not_complete_drag() {
 fn overflow_fixture() -> (Rig, TabControl<Tab>, Vec<TabId>, egui_test_rig::FrameOutput) {
     let rig = Rig::new([300.0, 100.0]).warmed_up();
     let mut tabs = TabControl::new("overflow-bound");
+    tabs.config.drag_reorder = true;
     tabs.config.scroll_buttons = true;
     let mut ids = vec![tabs.add(Tab("first"))];
     ids.extend((1..20).map(|_| tabs.add(Tab("extra"))));

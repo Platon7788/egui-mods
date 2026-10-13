@@ -11,9 +11,8 @@ items every 50 ms (a 40,000 items/s target, not measured achieved throughput).
 It uses a bounded `StreamQueue`, a reusable drain buffer and `StreamSource`
 with 100,000 retained rows. Queue arrival wakes the UI without mouse input;
 paused idle has no polling repaint loop. Copy refusals and interrupted drafts
-are visible. `virtual_table_source` reads borrowed rows directly; `StreamSource`
-handles FIFO sequence identity automatically, so its users must not also call
-the deprecated manual eviction helpers (`apply_eviction`, `shift_indices_for_eviction`). Clearing retained rows starts a new source
+are visible. `virtual_table` reads borrowed rows directly; `StreamSource`
+handles FIFO sequence identity automatically. Clearing retained rows starts a new source
 identity; queued incoming items are retained for the next drain.
 
 The two streaming benchmarks are examples:
@@ -162,7 +161,7 @@ included, is "not equal"); use the methods above for export decisions.
 reordered, including `clear()` followed by a refill. Only appending at the
 tail and truncating the tail are allowed without a bump. A truncate + regrow
 with no frame in between (e.g. `clear()` and refill in one handler) is
-invisible to a legacy source without `source_id` / FIFO window — neither the
+invisible to a source without `source_id` / FIFO window — neither the
 table index nor `data_stale` can detect it.
 
 `cell_edit_interrupted` is reported once; recovery remains until
@@ -306,12 +305,12 @@ Indices are **always** in the original `rows[]` order, not the sorted view.
   could not be committed safely; the draft waits in `take_edit_draft()`
 - `source_sync: Option<SourceSync>` — FIFO delta (`Fifo { appended, evicted,
   mask_requires_remap }`) or `Reset(reason)` applied this frame
-  (`virtual_table_source[_with]`)
+  (`virtual_table[_with]`)
 - `hovered: Option<(row, col)>` — cell under the pointer
 - `shown: usize` — rows that passed the filter ("shown N of M")
 - `copy_rejected` / `copy_truncated` — refused / head-only copy (see above)
 - drag & drop: `drag_started`, `dragging`, `drop_hover`, `dropped_on`,
-  `drop_position`, `drop_over`, `dropped`, `drop_payload`, `drop_hovering`,
+  `drop_position`, `dropped`, `drop_payload`, `drop_hovering`,
   `body_rect` — see below
 
 ## Drag & drop
@@ -341,8 +340,8 @@ uses it for selections of 4096+ rows over an unfiltered, unsorted view, so
 dragging a million rows allocates nothing per row) or
 `DragItems::Nodes(Vec<u64>)` (tree `NodeId::to_u64()`; convert back with
 `egui_vtree::dragged_nodes`). Read a table payload with `rows_iter()`,
-`contains_row(i)` or `row_ranges()`; `rows()` still returns a slice (built
-lazily once for ranges).
+`contains_row(i)` or `row_ranges()`; collect `rows_iter()` when you need an
+owned list.
 
 Events (`TableEvents`):
 
@@ -359,9 +358,10 @@ Events (`TableEvents`):
   as `drop_position`); `dropped: bool` — released over an allowed place in
   the table body (a row, or the empty space below the rows — then
   `dropped_on == None`).
-- `drop_over: bool` — a drop is possible here (e.g. to highlight the whole
-  panel); `drop_payload: Option<Arc<RowDragPayload>>` — the payload during
-  `drop_over` / `dropped`.
+- `drop_allowed()` — a drop is possible here (e.g. to highlight the whole
+  panel; same as `drop_hovering == Some(true)`);
+  `drop_payload: Option<Arc<RowDragPayload>>` — the payload during
+  `drop_allowed()` / `dropped`.
 
 Built-in rules: a row that is being dragged by this very table is never a
 target; a row whose `accepts_drop` says `false` shows the "no drop" frame,
@@ -377,10 +377,10 @@ function, since there is no row there):
 
 - `true` (the default) — the empty zone, from the bottom of the last row to
   the bottom of the body, gets the `drop_target` frame (with
-  `drop_highlight`), the cursor is `Grabbing`, `drop_over` is set and a
+  `drop_highlight`), the cursor is `Grabbing`, `drop_allowed()` is true and a
   release gives `dropped` with `dropped_on == None`;
 - `false` — the zone gets the `drop_denied` frame, the cursor is `NoDrop`,
-  and neither `drop_over` nor `dropped` is reported.
+  and neither `drop_allowed()` nor `dropped` is reported.
 
 The default is "allowed" on purpose: that is how the empty space behaved
 before the hook existed, and consumers already handle `dropped` with
@@ -411,7 +411,7 @@ kept inside the window: background `TableTheme::bg`, text
 `TableTheme::fg` in `font_ui`, border `drop_target` / `drop_denied` by
 `allowed` — no new theme colors. It is shown while the button is held over
 the table body, and over the column header as a "can't drop" zone
-(`row: None`, `allowed: false`, `NoDrop` cursor, no `drop_over`).
+(`row: None`, `allowed: false`, `NoDrop` cursor, no `drop_allowed()`).
 
 `events.drop_hovering` is `Some(allowed)` while a payload is over the body or
 the header (`None` otherwise) and `events.body_rect` is the body rectangle, so
@@ -468,7 +468,7 @@ multi-selection); `egui-vtree/examples/demo.rs` shows tree ↔ table.
   order is `0..n` stored as a single number — growth/shrink is O(1), no
   array at all.
 - **Streaming with a filter** (no sort): appended rows are filtered
-  incrementally (O(Δ) `get` calls on `Vec`, slices and `RingBuffer`); truncation
+  incrementally (O(Δ) `get` calls on `Vec`, slices and `StreamSource`); truncation
   cuts the tail without a pass. The same holds
   for a row mask, including a mask that grows by extension; checking that
   the old mask is a prefix can still scan its existing entries.
@@ -489,70 +489,19 @@ multi-selection); `egui-vtree/examples/demo.rs` shows tree ↔ table.
 ## Streaming (logs / packets / ticks — 100k+ per second)
 
 **Recommended model: `StreamSource<Row>` (a certified `FifoWindow`) fed through
-a `StreamQueue` and rendered with `virtual_table_source[_with]`** — see
+a `StreamQueue` and rendered with `virtual_table[_with]`** — see
 [Direct FIFO rendering](#direct-fifo-rendering). The widget synchronizes
 selection, cursor, editor, drag and scrolling by itself, filtered/sorted views
 are updated incrementally, and nothing has to be remapped by hand.
 
-Two older models still work and are kept for hosts that own their storage:
-
-- *Manual shift*: `TableState::shift_indices_for_eviction()` after each
-  `RingBuffer` eviction — **deprecated**.
-- *Eviction report*: `RetentionBuffer::push` + `TableState::apply_eviction(&report)`
-  — **deprecated**; the buffer itself (`egui-mods-core`) is not deprecated and
-  is the right container when you need batch drops or a custom policy, but its
-  UI-state remap should move to a `StreamSource`.
-
-No known consumer calls either method any more; they will be removed in a
-later release.
-
-There are **two storage primitives** in `egui-mods-core` designed for
-different intensities:
-
-| Primitive | Best for | Push cost | Eviction |
-|---|---|---|---|
-| `RingBuffer<T>` | Fixed cap, uniform data (single ring, all rows equal) | **O(1)**, no allocation after `new` (pre-sized `VecDeque`) | 1 oldest per push at cap |
-| `RetentionBuffer<T, P>` | Configurable cap + batch drop + **pluggable policy** (per-bucket quotas, custom rules) | O(1) when below cap; one O(len) compaction pass per eviction batch | `batch_size` per event, chosen by `EvictionPolicy` |
-
-### `RetentionBuffer` — default 1 M rows, batch 10 k
-
-Defaults tuned for network / high-volume streaming:
-
-```rust
-use egui_mods_core::{RetentionBuffer, FifoOldest};
-
-// 1_000_000 capacity, 10_000 batch drop, oldest-first FIFO. All from defaults.
-let mut buf: RetentionBuffer<Packet> = RetentionBuffer::new();
-// or configure explicitly:
-let mut buf = RetentionBuffer::<Packet>::builder(500_000, 5_000, FifoOldest);
-
-// Push at line rate.
-let report = buf.push(pkt);
-// If capacity was hit → report.victims() names sorted-ascending indices
-// that got dropped (possibly non-contiguous, e.g. bucketed drops).
-```
-
-### Custom policy — per-direction quotas for network capture
-
-```rust
-use egui_mods_core::{RetentionBuffer, BucketedFifo};
-
-struct Pkt { dir: &'static str, /* … */ }
-
-// Каждая сторона (in/out/lo) держит до 300_000; когда переполняется,
-// самая «перекормленная» отдаёт свои старые записи первой.
-let mut buf = RetentionBuffer::<Pkt, _>::builder(
-    1_000_000, 10_000,
-    BucketedFifo::new(300_000, |p: &Pkt| p.dir),
-);
-```
-
-You can plug in `Custom::new(|items, target| { /* your indices */ })` for
-arbitrary rules — drop by severity, expiry timestamp, whatever.
+`RingBuffer<T>` (`egui-mods-core`) is the plain fixed-capacity storage that
+`StreamSource` wraps: O(1) `push`, no allocation after `new`, one oldest row
+evicted per push at capacity. Hosts that own their storage should move it to a
+`StreamSource` so the widget can keep UI state in sync.
 
 ### Direct FIFO rendering
 
-Use `StreamSource<Row>` with `virtual_table_source[_with]` for a borrowed
+Use `StreamSource<Row>` with `virtual_table[_with]` for a borrowed
 ring path. No full-source Vec or row cloning is needed for rendering.
 
 - `StreamSource::new(capacity, max_batch)` — retained FIFO window; `push(row)`,
@@ -566,7 +515,7 @@ ring path. No full-source Vec or row cloning is needed for rendering.
 
 ```rust
 use egui_vtable::{ColumnDef, StreamQueue, StreamSource, TableConfig, TableState, TableTheme,
-                  virtual_table_source};
+                  virtual_table};
 
 // setup (once): the producer thread gets `queue.clone()` and calls `send(row)`
 let queue: StreamQueue<Row> = StreamQueue::new(ctx.clone(), 100_000);
@@ -580,7 +529,7 @@ if scratch.is_empty() {
 if !scratch.is_empty() && source.push_batch_from(&mut scratch).is_err() {
     // refused: `scratch` still holds the rows — retry later or report
 }
-let ev = virtual_table_source(ui, egui::Id::new("log"), &source, 0, &cols,
+let ev = virtual_table(ui, egui::Id::new("log"), &source, 0, &cols,
                               &TableConfig { auto_scroll_on_append: true, ..Default::default() },
                               &TableTheme::default(), &mut state);
 ```
@@ -588,12 +537,10 @@ let ev = virtual_table_source(ui, egui::Id::new("log"), &source, 0, &cols,
 See `examples/streaming.rs` for the full producer/pause/recovery loop.
 `push_batch_from(&mut batch)` reuses producer storage; refusals preserve the
 batch. UI synchronizes selection, cursor, editor and scrolling automatically.
-Do not also call manual eviction helpers on this source.
 
-Slice APIs remain adapters of the same engine. Bare `RingBuffer` implements
-`TableSource` too, but has no certified identity/window: the host must manage
-versions and remap state explicitly. Custom sources must provide a dense,
-immutable snapshot for the entire widget call.
+Slices and `Vec` are `TableSource`s without identity (the caller's
+`rows_version` contract applies); FIFO streams use `StreamSource`. Custom
+sources must provide a dense, immutable snapshot for the entire widget call.
 
 An unchanged filter-only FIFO view tests only the newly retained tail.
 Sorting, changed context and positional masks use full rebuilds. Update
@@ -611,7 +558,7 @@ before painting, with a finite count budget; do not hold the queue mutex in
 row callbacks. Item size and callback duration need their own host bounds.
 For multiple tabs, drain all live sources outside rendering with a shared work
 budget; render only visible tables. Hidden state synchronizes on its next widget
-or `filtered_len_source` call: do not use stale positional selection against an
+or `filtered_len` call: do not use stale positional selection against an
 updated source. The latter call also rebuilds the view when required. Count
 limits do not bound packet payload bytes; shared `Arc` data stays alive until
 its last owner is dropped. Closing a tab must explicitly stop its producer and
@@ -665,5 +612,5 @@ selection, activation, editing, row drag/drop, buttons/checkbox events and copy
 are blocked. Existing editor drafts remain until readiness resumes. This guard
 does not prepare an index or move default filtering/sorting to a worker: the
 caller owns accepted row order, identity and bounded worker/retirement policy.
-`clear_accepted_external_sort()` restores the legacy interaction policy. Without
+`clear_accepted_external_sort()` turns the guard off (default synchronous policy). Without
 opting in, existing synchronous behavior is unchanged.

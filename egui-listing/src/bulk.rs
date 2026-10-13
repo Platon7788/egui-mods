@@ -285,10 +285,6 @@ fn capture_request(
     Ok((version, count))
 }
 
-fn selection_tuple(selection: crate::CharSelection) -> (usize, usize, usize) {
-    (selection.line, selection.start, selection.end)
-}
-
 /// Вызывается до eviction/reflow и после настоящего изменения выделения.
 /// Сохраняет только границы; не строит строки источника и не копирует текст.
 pub(crate) fn capture_char_selection(
@@ -300,9 +296,9 @@ pub(crate) fn capture_char_selection(
         state.char_selection_origin = None;
         return;
     };
-    if let Some(origin) = &mut state.char_selection_origin
-        && origin.public == selection_tuple(selection)
-    {
+    // Выделение пишут только `set_char_selection` и внутренний код, каждый
+    // раз сбрасывая origin: живой origin всегда описывает текущее выделение.
+    if let Some(origin) = &mut state.char_selection_origin {
         if source.version() != origin.version || source.line_count() != origin.count {
             origin.failure = Some(BulkFailure::SourceChanged);
         } else if origin.columns != (cfg.mnemonic_width, cfg.comment_column) {
@@ -312,7 +308,7 @@ pub(crate) fn capture_char_selection(
     }
     let version = source.version();
     let count = source.line_count();
-    // Новое public намерение связывается только с действительно свежим
+    // Новое намерение связывается только с действительно свежим
     // кодом. Отказ тоже сохраняет baseline, чтобы reflow/version refresh
     // в том же кадре не переинтерпретировал прежние display offsets.
     let cached = state.cache.get(selection.line);
@@ -347,7 +343,6 @@ pub(crate) fn capture_char_selection(
         },
     );
     state.char_selection_origin = Some(crate::state::CharSelectionOrigin {
-        public: selection_tuple(selection),
         range,
         backward: selection.start > selection.end,
         version,
@@ -380,11 +375,6 @@ pub(crate) fn remap_char_selection(state: &mut ListingState) {
         return;
     };
     if origin.failure.is_some() {
-        origin.public = selection_tuple(selection);
-        return;
-    }
-    // Отличающийся public literal — новое намерение, его связывает capture.
-    if origin.public != selection_tuple(selection) {
         return;
     }
     let Some((_, code, _, _)) = state.cache.get(selection.line) else {
@@ -417,7 +407,6 @@ pub(crate) fn remap_char_selection(state: &mut ListingState) {
         start,
         end,
     };
-    origin.public = selection_tuple(current);
     state.char_sel = Some(current);
 }
 
@@ -430,7 +419,6 @@ fn selected_text(
     let origin = state
         .char_selection_origin
         .as_ref()
-        .filter(|origin| origin.public == selection_tuple(selection))
         .ok_or(BulkFailure::SelectionUnavailable)?;
     if let Some(failure) = origin.failure {
         return Err(failure);
@@ -623,7 +611,6 @@ pub(crate) fn start_gather(
     state.mark_popup = None;
     state.mark_popup_source = None;
     state.mark_popup_original_color = None;
-    state.mark_popup_original_index = None;
     let (version, count) = match capture_request(source, state) {
         Ok(snapshot) => snapshot,
         Err(reason) => {
@@ -683,12 +670,11 @@ pub(crate) fn start_change(
     };
     let initial = status(BulkKind::Mark, stage, popup.addresses.len());
     let frozen = state.mark_popup_source.take();
-    let original_index = state.mark_popup_original_index.take();
     let color_idx = popup.color_idx.min(state.mark_palette.len() - 1);
     let original_color = state
         .mark_popup_original_color
         .take()
-        .filter(|_| frozen.is_some() && original_index == Some(popup.color_idx));
+        .filter(|_| frozen.is_some());
     let current = match capture_request(source, state) {
         Ok(snapshot) => snapshot,
         Err(reason) => {
@@ -750,7 +736,7 @@ pub(crate) fn drain_events(state: &mut ListingState, events: &mut ListingEvents)
     events.bulk_completed.append(&mut state.bulk_events);
 }
 
-/// Публичный popup может быть вставлен потребителем напрямую. Ограничение
+/// Popup может быть открыт хостом (`open_mark_popup_for`). Ограничение
 /// проверяется до TextEdit, чтобы большой черновик не попал в раскладку.
 pub(crate) fn reject_oversized_popup(
     cfg: &ListingConfig,
@@ -774,7 +760,6 @@ pub(crate) fn reject_oversized_popup(
     state.mark_popup = None;
     state.mark_popup_source = None;
     state.mark_popup_original_color = None;
-    state.mark_popup_original_index = None;
     finish(state, initial, Some(reason));
     drain_events(state, events);
     true
@@ -1020,8 +1005,9 @@ pub(crate) fn run(
                 break;
             }
             match cheap {
-                Some(address) => address,
-                None => {
+                crate::types::MarkAddress::At(address) => Some(address),
+                crate::types::MarkAddress::NoAddress => None,
+                crate::types::MarkAddress::Unknown => {
                     source.build_line(index, &mut crate::LineBuilder::new(&mut job.line));
                     if let Err(reason) = job.valid(source, cfg) {
                         failure = Some(reason);
@@ -1154,8 +1140,6 @@ pub(crate) fn run(
                 // слотом: смена темы не должна перекрасить label-only правку.
                 state.mark_popup_original_color =
                     state.marks.get(addresses[0]).map(|mark| mark.color);
-                state.mark_popup_original_index =
-                    state.mark_popup_original_color.map(|_| color_idx);
                 state.mark_popup = Some(MarkPopup {
                     addresses: std::mem::take(addresses),
                     color_idx,
@@ -1273,7 +1257,7 @@ mod tests {
     use std::cell::Cell;
 
     #[test]
-    fn address_budget_ignores_unused_segment_and_legacy_cap_is_reported() {
+    fn address_budget_ignores_unused_segment() {
         let line = Line {
             address: Some(0x1234),
             segment: "Ж".repeat(8192).into(),
@@ -1291,24 +1275,6 @@ mod tests {
                 actual.len()
             );
         }
-        let code = CodeText::default();
-        let row = CopyRow {
-            line: &line,
-            code: &code,
-            addr: "",
-            bytes: "",
-        };
-        let mut output = String::new();
-        let outcome = crate::render_copy(
-            CopyFormat::Code,
-            std::iter::repeat_n(row, crate::MAX_COPY_LINES + 1),
-            0,
-            0,
-            &mut output,
-        );
-        assert_eq!(outcome.accepted, crate::MAX_COPY_LINES);
-        assert!(outcome.truncated);
-        assert!(output.is_empty());
     }
 
     struct Source {
@@ -1444,7 +1410,7 @@ mod tests {
         for format in CopyFormat::ALL {
             let mut expected = String::new();
             let mut continued = String::new();
-            let mut legacy = CopyWriter::new(format, 4, 23, &mut expected);
+            let mut whole = CopyWriter::new(format, 4, 23, &mut expected);
             let mut cursor = CopyCursor::default();
             let mut job = new_job(
                 &source,
@@ -1465,7 +1431,7 @@ mod tests {
                     format_address(&job.line.segment, address, cfg.addr_format, &mut job.addr);
                 }
                 format_bytes(&job.line.bytes, cfg.bytes_max, &mut job.bytes);
-                legacy.push(CopyRow {
+                whole.push(CopyRow {
                     line: &job.line,
                     code: &job.code,
                     addr: &job.addr,
@@ -1475,12 +1441,12 @@ mod tests {
                 let predicted = rendered_size(&job, format, cursor, 4, 23, !continued.is_empty());
                 let previous = continued.len();
                 let mut writer = CopyWriter::resume(format, 4, 23, &mut continued, cursor);
-                assert!(writer.push(CopyRow {
+                writer.push(CopyRow {
                     line: &job.line,
                     code: &job.code,
                     addr: &job.addr,
-                    bytes: &job.bytes
-                }));
+                    bytes: &job.bytes,
+                });
                 cursor = writer.cursor();
                 assert_eq!(continued.len() - previous, predicted, "{format:?}, {index}");
             }

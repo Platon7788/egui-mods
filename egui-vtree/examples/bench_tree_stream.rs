@@ -217,9 +217,10 @@ impl Arm {
                 let root = self.fifo.pop_front().unwrap();
                 assert!(self.arena.remove(root));
             }
+            let arena = &self.arena;
             let _ = self
                 .state
-                .remap_selection(|id| self.arena.contains(id).then_some(id));
+                .remap_selection(arena, |id| arena.contains(id).then_some(id));
             for group in groups {
                 let root = self.manual_insert(group);
                 self.fifo.push_back(root);

@@ -238,7 +238,7 @@ struct Body<'a> {
 
 impl CodeEditor {
     /// Показать редактор. `id_salt` должен быть устойчивым и уникальным для
-    /// документа в текущем UI scope. Высота — [`EditorConfig::max_height`]
+    /// документа в текущем UI scope. Высота — [`EditorConfig::height`]
     /// (фиксированная, не больше доступной).
     pub fn show(&mut self, ui: &mut Ui, id_salt: impl egui::AsIdSalt) -> EditorOutput {
         let ids = Ids::new(ui, id_salt);
@@ -449,7 +449,7 @@ impl CodeEditor {
         // Внешняя рамка добавляет 12 точек margin и два border. Не выходим
         // за бюджет родителя, особенно при открытой панели поиска.
         let height =
-            positive_or(self.config.max_height, 480.0).min((ui.available_height() - 14.0).max(1.0));
+            positive_or(self.config.height, 480.0).min((ui.available_height() - 14.0).max(1.0));
         let digit_width = ui.fonts_mut(|f| f.glyph_width(&font, '0'));
         let shows_gutter = self.config.line_numbers
             || self.config.breakpoint_clicks

@@ -454,8 +454,8 @@ fn drop_on_tree(
                 anchor = Some(n);
             }
         }
-    } else if let Some(rows) = p.rows() {
-        let mut rows = rows.to_vec();
+    } else if let Some(rows) = p.rows_iter() {
+        let mut rows: Vec<usize> = rows.collect();
         for &r in &rows {
             let Some(f) = app.free.get(r) else { continue };
             let item = Item {
@@ -506,8 +506,8 @@ fn drop_on_free(
         }
         app.arena.remove_many(dragged_nodes(p).unwrap_or_default());
         app.state.clear_selection();
-    } else if let Some(rows) = p.rows() {
-        let mut rows = rows.to_vec();
+    } else if let Some(rows) = p.rows_iter() {
+        let mut rows: Vec<usize> = rows.collect();
         rows.sort_unstable();
         for &r in rows.iter().rev() {
             if r < app.free.len() {

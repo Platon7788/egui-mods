@@ -30,7 +30,7 @@ feature).
 | [`egui-host`](egui-host/) | Windows app host (winit + wgpu DX12 → WARP): event-driven loop with zero idle frames, frame pacing, borderless chrome, tray (`tray`, default), wakeups from any thread, opt-in system font fallbacks (`system-fonts`) |
 | [`egui-prof`](egui-prof/) | Instrumentation profiler panel over `useful-lib/prof-core`: LOD timeline for 10M+ zones, frame bar, minimap, stats, call tree, flame graph, messages, insights, find zone, compare, locks; event-driven live mode (`with_live`) |
 | [`prof-viewer`](prof-viewer/) | Standalone profiler window: live sessions of other processes over shared memory (`prof-shm`), `.prof` files, tabs, theme packs |
-| [`Theme/`](Theme/) | `egui-theme` palette core + `egui-theme-kit` (registry, widget bridges, borderless chrome) + packs NightRider / DarkOutlet / SlateRider / DayRider (WCAG AA text contrast, tested) |
+| [`Theme/`](Theme/) | `egui-theme` palette core + `egui-theme-kit` (registry, widget bridges) + packs NightRider / DarkOutlet / SlateRider / DayRider (WCAG AA text contrast, tested) |
 
 ## Stack
 
@@ -70,7 +70,7 @@ cargo run -p egui-host    --example demo         --release   # Windows host (nee
 cargo run -p egui-prof    --example prof-demo    --release
 cargo run -p prof-viewer --release                       # external profiler window
 cargo run -p egui-prof    --example prof-demo    --release -- --shm   # demo streaming into prof-viewer
-cargo run -p egui-theme-kit --example theme-kit-demo --features packs,canvas,chrome,widgets --release
+cargo run -p egui-theme-kit --example theme-kit-demo --features packs,canvas,widgets --release
 ```
 
 ## Non-goals

@@ -464,6 +464,19 @@ pub struct Xref {
     pub label: SmolStr,
 }
 
+/// Дешёвый адрес строки для массовых маркеров
+/// ([`ListingSource::mark_address`](crate::ListingSource::mark_address)).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum MarkAddress {
+    /// Адрес дёшево не известен — виджет построит строку через `build_line`.
+    #[default]
+    Unknown,
+    /// Строка достоверно не имеет адреса.
+    NoAddress,
+    /// Адрес строки.
+    At(u64),
+}
+
 /// Пользовательский маркер строки: цвет заливки + подпись-«пилюля».
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mark {

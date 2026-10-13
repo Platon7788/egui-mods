@@ -1,6 +1,6 @@
 //! Публичные типы: идентификаторы, панель, цели сброса, события.
 
-use egui::Rect;
+use egui::{Color32, Rect};
 use egui_tabs::{Badge, TabItem, TabStatus};
 
 /// Стабильный идентификатор панели — ключ раскладки ([`crate::DockLayout`]).
@@ -280,13 +280,13 @@ impl<T: TabItem> TabItem for DockPanel<T> {
     fn tooltip(&self) -> Option<&str> {
         self.value.tooltip()
     }
-    fn tab_color(&self) -> Option<[u8; 3]> {
+    fn tab_color(&self) -> Option<Color32> {
         self.value.tab_color()
     }
-    fn dot_color(&self) -> Option<[u8; 3]> {
+    fn dot_color(&self) -> Option<Color32> {
         self.value.dot_color()
     }
-    fn text_color(&self) -> Option<[u8; 3]> {
+    fn text_color(&self) -> Option<Color32> {
         self.value.text_color()
     }
     fn is_closable(&self) -> bool {

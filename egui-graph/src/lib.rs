@@ -47,6 +47,6 @@ pub use ids::{EdgeId, NodeId};
 pub use input::copy_text;
 pub use layout::{EdgePath, Layer, LayoutEdge, LayoutInput, LayoutResult, layout, round_corners};
 pub use state::{GraphState, GraphStats};
-pub use theme::{ACCENT, GraphTheme};
+pub use theme::GraphTheme;
 pub use view::{GraphView, NoView};
 pub use widget::{graph_view, graph_view_with};

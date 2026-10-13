@@ -36,7 +36,7 @@ impl TabItem for View {
         Some(self.icon)
     }
     fn badge(&self) -> Option<Badge> {
-        (self.clicks > 0).then(|| Badge::count(self.clicks, [70, 130, 200]))
+        (self.clicks > 0).then(|| Badge::count(self.clicks, egui::Color32::from_rgb(70, 130, 200)))
     }
     fn status(&self) -> TabStatus {
         if self.text.is_empty() {
@@ -225,7 +225,11 @@ fn main() -> eframe::Result<()> {
         Box::new(|_| {
             Ok(Box::new(App {
                 dock: initial(),
-                config: DockConfig::default(),
+                config: DockConfig {
+                    context_menu: true,
+                    maximize_on_double_click: true,
+                    ..DockConfig::default()
+                },
                 dark: true,
                 saved: None,
                 log: Vec::new(),

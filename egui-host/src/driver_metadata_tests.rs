@@ -1,4 +1,4 @@
-// Регрессии оконных metadata в фоновой логике и пустом repaint-rearm.
+//! Регрессии оконных metadata в фоновой логике и пустом repaint-rearm.
 use super::*;
 use crate::wake::channel;
 

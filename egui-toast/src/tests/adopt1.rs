@@ -109,11 +109,14 @@ fn update_changes_tone_detail_and_action_visible_in_listing() {
         t.add_action(7, "Открыть");
     });
     run(&rig, &mut toasts, 2);
-    let info: Vec<_> = toasts.visible(rig.ctx()).collect();
+    let info: Vec<_> = toasts.queued().filter(|t| t.shown).collect();
     assert_eq!(info.len(), 1);
     assert_eq!(info[0].kind, ToastKind::Warning);
     assert_eq!(info[0].detail.as_deref(), Some("пояснение"));
-    assert_eq!(info[0].action_label.as_deref(), Some("Открыть"));
+    assert_eq!(
+        info[0].actions.first().map(|a| a.label.as_str()),
+        Some("Открыть")
+    );
     assert_eq!(
         info[0].actions,
         vec![ToastAction {
@@ -220,7 +223,7 @@ fn group_key_coalesces_repeats_and_counts() {
         "{texts:?}"
     );
     assert_eq!(card_rect(&rig, &toasts, first.id).min, rect.min);
-    let info: Vec<_> = toasts.visible(rig.ctx()).collect();
+    let info: Vec<_> = toasts.queued().filter(|t| t.shown).collect();
     assert_eq!(info[0].count, 3);
     assert_eq!(info[0].text, "Сбой", "text без счётчика");
 }
@@ -238,11 +241,14 @@ fn group_merge_takes_latest_content_and_keeps_slot() {
             .action(5, "Показать"),
     );
     run(&rig, &mut toasts, 2);
-    let info: Vec<_> = toasts.visible(rig.ctx()).collect();
+    let info: Vec<_> = toasts.queued().filter(|t| t.shown).collect();
     assert_eq!(info.iter().map(|i| i.id).collect::<Vec<_>>(), vec![a, b]);
     assert_eq!(info[0].text, "second");
     assert_eq!(info[0].kind, ToastKind::Warning);
-    assert_eq!(info[0].action_label.as_deref(), Some("Показать"));
+    assert_eq!(
+        info[0].actions.first().map(|a| a.label.as_str()),
+        Some("Показать")
+    );
     assert_eq!(info[1].count, 1);
 }
 
@@ -335,7 +341,7 @@ fn sender_with_group_key_merges_on_drain() {
     tx.send(Toast::info("t").group_key("s"));
     run(&rig, &mut toasts, 3);
     assert_eq!(toasts.len(), 1);
-    let info: Vec<_> = toasts.visible(rig.ctx()).collect();
+    let info: Vec<_> = toasts.queued().filter(|t| t.shown).collect();
     assert_eq!((info[0].id, info[0].count), (id, 2));
 }
 
@@ -364,10 +370,10 @@ fn count_saturates() {
     assert_eq!((out.id, out.count), (id, u32::MAX));
 }
 
-// ───────────────────────────── visible ─────────────────────────────
+// ───────────────────────────── queued (shown) ─────────────────────────────
 
 #[test]
-fn visible_lists_shown_toasts_in_queue_order_with_remaining() {
+fn queued_shown_lists_toasts_in_queue_order_with_remaining() {
     let rig = rig();
     let mut toasts = Toasts::new().max_visible(2);
     let a = toasts.push(
@@ -379,19 +385,22 @@ fn visible_lists_shown_toasts_in_queue_order_with_remaining() {
     let b = toasts.push(Toast::success("B").sticky());
     let c = toasts.push(Toast::info("C"));
     assert_eq!(
-        toasts.visible(rig.ctx()).count(),
+        toasts.queued().filter(|t| t.shown).count(),
         0,
         "до первого кадра нет видимых"
     );
     run(&rig, &mut toasts, 6); // прошло ~0.6 с с первого показа
-    let info: Vec<ToastInfo> = toasts.visible(rig.ctx()).collect();
+    let info: Vec<ToastInfo> = toasts.queued().filter(|t| t.shown).collect();
     assert_eq!(info.len(), 2, "третье ждёт в очереди");
     assert_eq!((info[0].id, info[1].id), (a, b));
     assert_ne!(info[0].id, c);
     assert_eq!(info[0].kind, ToastKind::Warning);
     assert_eq!(info[0].text, "A");
     assert_eq!(info[0].detail.as_deref(), Some("d"));
-    assert_eq!(info[0].action_label.as_deref(), Some("Go"));
+    assert_eq!(
+        info[0].actions.first().map(|a| a.label.as_str()),
+        Some("Go")
+    );
     assert_eq!(info[0].count, 1);
     let rem = info[0].remaining.expect("есть срок");
     assert!(
@@ -399,11 +408,11 @@ fn visible_lists_shown_toasts_in_queue_order_with_remaining() {
         "{rem:?}"
     );
     assert_eq!(info[1].remaining, None, "липкое без срока");
-    assert_eq!(info[1].action_label, None);
+    assert!(info[1].actions.is_empty());
 }
 
 #[test]
-fn visible_is_a_pure_read_without_repaint_side_effects() {
+fn queued_is_a_pure_read_without_repaint_side_effects() {
     let rig = rig();
     let mut toasts = Toasts::new();
     toasts.push(Toast::info("s").sticky());
@@ -411,16 +420,16 @@ fn visible_is_a_pure_read_without_repaint_side_effects() {
     assert!(!rig.ctx().has_requested_repaint());
     let before = toasts.items.len();
     for _ in 0..3 {
-        let _ = toasts.visible(rig.ctx()).count();
+        let _ = toasts.queued().filter(|t| t.shown).count();
     }
-    assert!(!rig.ctx().has_requested_repaint(), "visible не будит UI");
+    assert!(!rig.ctx().has_requested_repaint(), "queued не будит UI");
     assert_eq!(toasts.items.len(), before);
     let (_, delay) = step(&rig, &mut toasts, vec![]);
     assert_eq!(delay, Duration::MAX);
 }
 
 #[test]
-fn visible_remaining_is_frozen_while_paused() {
+fn queued_remaining_is_frozen_while_paused() {
     let rig = rig();
     let mut toasts = Toasts::new();
     let id = toasts.push(Toast::info("p").duration(3.0));
@@ -428,9 +437,19 @@ fn visible_remaining_is_frozen_while_paused() {
     let c = card_rect(&rig, &toasts, id).center();
     step(&rig, &mut toasts, vec![Event::PointerMoved(c)]);
     run(&rig, &mut toasts, 2);
-    let r1 = toasts.visible(rig.ctx()).next().unwrap().remaining.unwrap();
+    let r1 = toasts
+        .queued()
+        .find(|t| t.shown)
+        .unwrap()
+        .remaining
+        .unwrap();
     run(&rig, &mut toasts, 10);
-    let r2 = toasts.visible(rig.ctx()).next().unwrap().remaining.unwrap();
+    let r2 = toasts
+        .queued()
+        .find(|t| t.shown)
+        .unwrap()
+        .remaining
+        .unwrap();
     assert!(
         r1 >= r2 && r1 - r2 < Duration::from_millis(250),
         "{r1:?} {r2:?}"
@@ -438,15 +457,15 @@ fn visible_remaining_is_frozen_while_paused() {
 }
 
 #[test]
-fn visible_drops_dismissed_and_expired() {
+fn queued_drops_dismissed_and_expired() {
     let rig = rig();
     let mut toasts = Toasts::new();
     let a = toasts.push(Toast::info("a").duration(0.3));
     let b = toasts.push(Toast::info("b").sticky());
     run(&rig, &mut toasts, 3);
-    assert_eq!(toasts.visible(rig.ctx()).count(), 2);
+    assert_eq!(toasts.queued().filter(|t| t.shown).count(), 2);
     run(&rig, &mut toasts, 6);
-    let ids: Vec<_> = toasts.visible(rig.ctx()).map(|i| i.id).collect();
+    let ids: Vec<_> = toasts.queued().filter(|t| t.shown).map(|i| i.id).collect();
     assert_eq!(ids, vec![b]);
     assert!(!ids.contains(&a));
 }

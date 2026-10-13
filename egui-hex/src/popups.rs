@@ -13,7 +13,7 @@ use smallvec::SmallVec;
 use crate::config::{CopyFormat, Endian, HexLabels, TextEncoding, fill};
 use crate::detect::DetKind;
 use crate::events::{HexEvents, HintKind};
-use crate::goto::{GotoEnv, eval_goto_in, parse_number};
+use crate::goto::{GotoEnv, eval_goto, parse_number};
 use crate::input::{FrameCtx, copy_selection, search_step};
 use crate::layout::{Geometry, Hit};
 use crate::search::{SearchQuery, SearchScope};
@@ -220,7 +220,7 @@ fn show_goto(
             base: ctx.base,
             resolve: &resolve,
         };
-        match eval_goto_in(&text, &env, &ctx.cfg.texts) {
+        match eval_goto(&text, &env).map_err(|e| e.message(&ctx.cfg.texts)) {
             Ok(addr) => {
                 let off = addr.wrapping_sub(ctx.base);
                 if off >= ctx.len && addr >= ctx.base {
@@ -461,12 +461,7 @@ fn show_search(ui: &mut Ui, id: Id, ctx: &FrameCtx<'_>, state: &mut HexState, es
                     clear = true;
                 }
                 let s = &state.search;
-                if let Some(err) = s
-                    .error_kind
-                    .as_ref()
-                    .map(|k| k.message(texts))
-                    .or_else(|| s.error.clone())
-                {
+                if let Some(err) = s.error.as_ref().map(|e| e.message(texts)) {
                     ui.colored_label(CLOSE_RED, err);
                 } else if s.running() {
                     ui.add(

@@ -12,9 +12,7 @@ use std::time::Duration;
 
 use common::{Live, finish, frame, hover};
 use egui::{CursorIcon, Event, FontId, Id, Modifiers, Pos2, pos2, vec2};
-use egui_prof::{
-    LiveView, MemoryTab, ProfConfig, ProfState, ProfTheme, ProfView, WheelMode, prof_view,
-};
+use egui_prof::{LiveView, MemoryTab, ProfConfig, ProfState, ProfTheme, ProfView, WheelMode};
 use egui_test_rig::{FrameOutput, Rig, ev};
 use prof_core::analysis::synth::{SynthConfig, synth_capture};
 use prof_core::{Capture, TimeRange};
@@ -64,7 +62,7 @@ fn slow_drag(
 ) {
     let theme = ProfTheme::dark();
     let _ = rig.drag(from, to, 30, m, |ui| {
-        let _ = prof_view(ui, Id::new("prof"), cap, cfg, &theme, st);
+        let _ = common::show_id(ui, Id::new("prof"), cap, cfg, &theme, st);
     });
 }
 
@@ -383,7 +381,7 @@ fn fling_from(
 ) -> FrameOutput {
     let theme = ProfTheme::dark();
     rig.fling(from, vec2(v, 0.0), 6, Modifiers::NONE, |ui| {
-        let _ = prof_view(ui, Id::new("prof"), cap, cfg, &theme, st);
+        let _ = common::show_id(ui, Id::new("prof"), cap, cfg, &theme, st);
     })
 }
 
@@ -444,7 +442,7 @@ fn fling_continues_decays_stops_and_a_press_catches_it() {
     let theme = ProfTheme::dark();
     let draw = |events: Vec<Event>, st: &mut ProfState| {
         rig.frame(events, |ui| {
-            let _ = prof_view(ui, Id::new("prof"), &cap, &cfg, &theme, st);
+            let _ = common::show_id(ui, Id::new("prof"), &cap, &cfg, &theme, st);
         })
     };
     let _ = draw(ev::press(from, Modifiers::NONE), &mut st);
@@ -466,15 +464,15 @@ fn fling_continues_decays_stops_and_a_press_catches_it() {
     assert!(!st.is_animating(), "без скорости — без броска");
     assert_eq!(st.window_f64().0, s);
 
-    // Без инерции — одним полем.
+    // Без анимации инерции нет.
     let still = ProfConfig {
-        fling: false,
+        animate: false,
         ..file_cfg()
     };
     let _ = fling_from(&rig, from, 2000.0, &cap, &still, &mut st);
     let s = st.window_f64().0;
     let _ = frame(&rig, vec![], &cap, &still, &mut st);
-    assert_eq!(st.window_f64().0, s, "fling: false — окно встаёт");
+    assert_eq!(st.window_f64().0, s, "animate: false — окно встаёт");
 }
 
 /// Мягкие границы: бросок в пустоту не уводит окно дальше полуокна за
@@ -780,10 +778,7 @@ fn settle_axis(rig: &Rig, cap: &Capture, cfg: &ProfConfig, st: &mut ProfState, a
 
 fn chart_zoom_pan_fit(axis: &str, tab: MemoryTab) {
     let cap = memory_cap();
-    let cfg = ProfConfig {
-        timeline_fraction: 0.3,
-        ..file_cfg()
-    };
+    let cfg = ProfConfig { ..file_cfg() };
     let rig = Rig::new([1500.0, 1000.0]);
     let mut st = ProfState::new();
     st.set_paused(true);
@@ -875,7 +870,7 @@ fn find_histogram_zooms_and_keeps_the_range_across_recompute() {
     let mut st = ProfState::new();
     st.select_location(Some(work));
     st.set_view(ProfView::FindZone);
-    st.set_following(false);
+    st.detach();
     let _ = common::settle(&rig, live.cap(), &cfg, &mut st);
     let hits0 = st.find_result().expect("поиск").hits.len();
     let ((_, l0), r) = st.axis_view("find").unwrap();
@@ -911,7 +906,7 @@ fn find_histogram_zooms_and_keeps_the_range_across_recompute() {
         f64::from(cfg.analysis_refresh_ms) / 1000.0 + 0.1,
         vec![Event::PointerGone],
         |ui| {
-            let _ = prof_view(
+            let _ = common::show_id(
                 ui,
                 Id::new("prof"),
                 live.cap(),
@@ -1028,8 +1023,9 @@ fn every_camera_action_detaches_and_go_live_animates_to_the_tail() {
         act(&mut st, &live);
         assert_eq!(st.live_view(), LiveView::Detached, "{what} отцепляет");
     }
-    // Кнопка «+» на панели.
+    // Кнопка «+» в блоке навигации карточки.
     reset(&mut st, &live);
+    common::open_navigation(&rig, live.cap(), &cfg, &mut st);
     let (out, _) = frame(&rig, vec![], live.cap(), &cfg, &mut st);
     let plus = out.find_text("+").expect("кнопка «+»");
     let at = plus.pos + plus.galley.rect.center().to_vec2();
@@ -1076,23 +1072,24 @@ fn every_camera_action_detaches_and_go_live_animates_to_the_tail() {
     let _ = theme;
 }
 
-/// Панель: кнопки «−» / «+», «К зоне», индикатор длины окна; глифы есть
+/// Блок навигации: кнопки «−» / «+», «К зоне», индикатор длины окна; глифы есть
 /// в шрифте; английская тема — английские подписи.
 #[test]
-fn toolbar_shows_zoom_buttons_and_the_window_length() {
+fn navigation_shows_zoom_buttons_and_the_window_length() {
     let cap = recorded(30);
     let cfg = file_cfg();
     let rig = Rig::new([1400.0, 700.0]);
+    common::open_navigation(&rig, &cap, &cfg, &mut ProfState::new());
     for theme in [ProfTheme::dark(), ProfTheme::dark().english()] {
         let mut st = ProfState::new();
         st.set_window(TimeRange::new(cap.start_ns(), cap.start_ns() + 16 * MS));
         for _ in 0..2 {
             let _ = rig.frame(vec![], |ui| {
-                let _ = prof_view(ui, Id::new("prof"), &cap, &cfg, &theme, &mut st);
+                let _ = common::show_id(ui, Id::new("prof"), &cap, &cfg, &theme, &mut st);
             });
         }
         let out2 = rig.frame(vec![], |ui| {
-            let _ = prof_view(ui, Id::new("prof"), &cap, &cfg, &theme, &mut st);
+            let _ = common::show_id(ui, Id::new("prof"), &cap, &cfg, &theme, &mut st);
         });
         assert!(out2.has_text("\u{2212}") && out2.has_text("+"));
         assert!(out2.has_text(&theme.strings.fit_selection));
@@ -1120,7 +1117,7 @@ fn go_live_while_paused_does_not_spin() {
     let rig = Rig::new([1200.0, 700.0]);
     let mut st = ProfState::new();
     st.set_paused(true);
-    st.set_following(false);
+    st.detach();
     let _ = frame(&rig, vec![Event::PointerGone], live.cap(), &cfg, &mut st);
     st.go_live();
     let mut out = frame(&rig, vec![], live.cap(), &cfg, &mut st).0;

@@ -2,6 +2,95 @@
 
 ## Не выпущено
 
+### Удаление устаревшего (2026-10-13) — ломающие изменения
+
+Крейт не выпускался: оставлены только современные возможности, прежние
+режимы и дублирующие API убраны. Что заменило:
+
+- **Классическая раскладка удалена.** `prof_view`, прежние
+  `ProfPanel::show` / `show_capture` (классические), полоса инструментов
+  (`toolbar::show`), переключатель видов `egui-tabs`, разделитель и
+  `ProfConfig::timeline_fraction`, `ProfTheme::{tabs, splitter}`,
+  зависимость `egui-tabs`. Теперь одна раскладка — исследование
+  (карточка источника + один инструмент на всю область, таймлайн с полосой
+  кадров и миникартой на шаге «Область»). Переход: `prof_view(..)` →
+  `ProfPanel::show` / `show_capture` или `prof_workspace(.., &mut
+  ProfWorkspace, None)`.
+- **Переименования.** `ProfPanel::show_guided` → `show`,
+  `show_guided_with` → `show_with`, `show_guided_capture` →
+  `show_capture`, `show_guided_capture_with` → `show_capture_with`;
+  `prof_workspace_with(.., extra)` слит в `prof_workspace(.., extra:
+  Option<&mut dyn FnMut(&mut Ui)>)` (без слота — `None`).
+- **Только `LiveCollector`.** Удалены `ProfPanel::with_collector`,
+  `collector()`, `collector_mut()`. Переход: `ProfPanel::with_live(
+  LiveCollector::new(profiler)?)`, `panel.live()`.
+- **Опроса перерисовки нет.** Удалены `ProfConfig::{poll_repaint,
+  idle_after_ms, idle_repaint_ms}` и таймерный кадр при записи.
+  `repaint_fps` теперь только ограничивает частоту перерисовок по событиям
+  записи. Растущий без событий захват (его наполняет код приложения)
+  перерисовывается только по вводу: подпишитесь на
+  `LiveCollector::set_on_change` / `Collector::set_on_data` и зовите
+  `ctx.request_repaint()`.
+- **`FrameBarDrag` удалён**: перетаскивание полосы кадров всегда сдвигает,
+  Shift+перетаскивание выделяет диапазон кадров (убрано
+  `ProfConfig::frame_bar_drag`).
+- **Булевы переключатели совместимости убраны, поведение — всегда
+  включено:** `live_hold_on_hover`, `detach_on_select`, `fit_on_open`,
+  `range_select`, `zoom_box`, `header_wheel_scrolls`, `frame_bar_handles`,
+  `zone_duration_labels`. `ProfConfig::fling` слит в `animate`
+  (`animate: false` отключает и инерцию броска). `coalesce_history_ms` —
+  не меньше 50 мс (значение «0 — не копить» убрано). Варианты
+  `WheelMode::ScrollLanes`, `FrameBarScale::Auto`, `PlotScale::History`,
+  `RulerMode::Offsets` и поля `animate`, `follow_smooth_ms`, `lane_drag`
+  остаются.
+- **`StackSubject::Message { thread_id, time_ns }` удалён** —
+  `StackSubject::MessageInstance(MessageRef)` (по времени одного tick
+  сообщения не различить).
+- **`set_following` / `is_following` удалены**: `set_following(false)` →
+  `ProfState::detach()` (теперь `pub`), `is_following()` →
+  `live_view() != LiveView::Detached`, `set_following(true)` →
+  `go_live()`.
+- **`ProfState::set_baseline` удалён** — `replace_baseline` (возвращает
+  прежнюю базу; уничтожать её вне потока UI — забота вызывающего). Панель
+  и вид «Сравнение» освобождают прежнюю базу сами, рабочим потоком
+  (ограниченный слот, не на потоке UI); смена сессии
+  (`ProfWorkspace::set_source` с новым id) тоже отдаёт базу прежней сессии
+  рабочему потоку, а не уничтожает её на потоке UI.
+- **`ProfState::analysis_quiescent` теперь публичный** (без
+  `#[doc(hidden)]`): для headless-тестов приложений.
+- **Карточка источника получила** сводку потерь (потерянные события,
+  отказы сохранения текста, ограничения и фильтры записи, с подсказкой),
+  подпись выбранного колсайта и кнопку «Заморозить вид»
+  (`ProfStrings::workspace_freeze`; заменила «● Живой» полосы
+  инструментов).
+- **Удалены поля `ProfStrings`**, нужные только классической раскладке:
+  `pause`, `resume`, `clear`, `follow`, `save`, `export`, `panel_hidden`,
+  `threads_count`, `workspace_next`. Переводы собирайте как
+  `ProfStrings { .. , ..ProfStrings::ru() }`.
+- **Литералы `ProfConfig` / `ProfTheme`**: уберите удалённые поля (список
+  выше, `tabs`, `splitter`); `ProfConfig` собирайте через
+  `..ProfConfig::default()`.
+- Переход на исследование и фоновый поиск (бывший раздел README):
+  `ProfStrings` и `prof_core::Integrity` (`text_storage_losses`) —
+  собирайте через `..ProfStrings::ru()` / `..Default::default()`, не
+  добавляйте счётчик к потерянным блокам транспорта; поиск асинхронный:
+  `search()` — запрошенная строка, `applied_search()` — принятая,
+  проверяйте `search_mask_pending()` / `search_error()`; завершение
+  фонового расчёта будит вьюпорт, таймер не нужен, `analysis_busy()` /
+  `analysis_quiescent()` отличают работу от пробуждения;
+  `TextStatus` отличает пустой текст от недоступного и усечённого;
+  вытесненный `MessageRef` ничего не находит.
+- Тесты: перенесены на `prof_workspace` с `LiveCollector` (общий стенд
+  `tests/common` — `show` / `show_id`), удалены половины тестов про
+  выключатели; добавлены проверки отсутствия опроса, карточки источника
+  (пауза, сохранение, экспорт, очистка с подтверждением, переключение
+  инструментов, сводка потерь, «Заморозить вид») и освобождения прежней
+  базы рабочим потоком.
+
+Записи ниже ведут поэтапную историю разработки: имена, удалённые в этом
+подразделе (`prof_view`, `with_collector`, `poll_repaint`, переключатели
+`*_on_*` и т.п.), встречаются в них как исторические.
+
 - Документация: README начинается с описания крейта; добавлены разделы
   «Guided investigation» (API организации C, архитектура, переход —
   перенесены из удалённых датированных документов `docs/`), `ProfIoConfig`,
@@ -17,16 +106,16 @@
   стеков полна — выделений без стека» (`prof_core::callstack::stats().dropped`,
   счётчик процесса). Строки `history_gap*`, `mem_stacks_dropped*`.
   Предупреждение о стеках — только для истории этого процесса
-  (`SourceCapabilities::in_process`, ставят `with_collector` / `with_live`;
+  (`SourceCapabilities::in_process`, ставит `with_live`;
   у файла и внешнего снимка нет); потерянные блоки — одно число на вид
   «Память»; «Приём не успевал — записи памяти прорежены» с подсказкой
   (кольцо тут не поможет); «память с T», когда события памяти начинаются
   позже зон.
 
 - PROF-1 (VectRE), карточка источника guided-панели:
-  - `ProfPanel::show_guided_with(ui, |ui| …)` (и `show_guided_capture_with`,
-    `prof_workspace_with`) — слот приложения в одной строке с «приём идёт /
-    Пауза»; `show_guided` зовёт его с пустым слотом.
+  - `ProfPanel::show_with(ui, |ui| …)` (и `show_capture_with`,
+    `prof_workspace(.., Some(slot))`) — слот приложения в одной строке с «приём идёт /
+    Пауза»; `show` зовёт его с пустым слотом.
   - `SourceCapabilities::memory_accounting` (по умолчанию `false`) и
     `ProfEvents::memory_accounting_requested: bool` (как `baseline_requested`):
     `SourceCapabilities` теперь `#[non_exhaustive]` (как `ProfEvents`) —
@@ -43,7 +132,7 @@
     применённую базу (не вытесненную новой и не из прошлой сессии).
     `ProfEvents::io` без изменений.
   - `ProfPanel::with_source_label(label)` — подпись источника при тех же id
-    сессии; `with_live` / `with_collector` её сохраняют.
+    сессии; `with_live` её сохраняет.
   - `ProfPanel::with_ide_command(Option<String>)` / поле `ide_command`
     (opt-in): «Открыть в IDE» запускает команду сама (`code -g
     {file}:{line}:{column}`; argv без оболочки, подстановки одним проходом

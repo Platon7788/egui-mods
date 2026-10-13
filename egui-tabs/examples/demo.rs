@@ -28,7 +28,7 @@ struct DocTab {
     badge: Option<Badge>,
     pinned: bool,
     tooltip: String,
-    color: Option<[u8; 3]>,
+    color: Option<egui::Color32>,
     kind: Kind,
     clicks: u32,
 }
@@ -64,7 +64,7 @@ impl TabItem for DocTab {
     fn tooltip(&self) -> Option<&str> {
         (!self.tooltip.is_empty()).then_some(self.tooltip.as_str())
     }
-    fn tab_color(&self) -> Option<[u8; 3]> {
+    fn tab_color(&self) -> Option<egui::Color32> {
         self.color
     }
     fn show_preview(&self) -> bool {
@@ -79,9 +79,9 @@ struct ThemeChoice {
 }
 
 impl ThemeChoice {
-    fn apply(self, ctx: &egui::Context) -> egui_tabs::TabTheme {
+    fn apply(self, ctx: &egui::Context, cfg: &TabControlConfig) -> egui_tabs::TabTheme {
         self.pack.apply(ctx);
-        egui_theme_kit::widgets::tab_theme(&self.pack.palette)
+        egui_theme_kit::widgets::tab_theme_for(&self.pack.palette, cfg)
     }
 }
 
@@ -98,8 +98,9 @@ struct App {
 impl App {
     fn new() -> Self {
         let cfg = TabControlConfig {
-            confirm_close: true,
             show_add_button: true,
+            // Перетаскивание вкладок — opt-in.
+            drag_reorder: true,
             // Демо — единственный потребитель клавиатуры, можно глобально.
             keyboard_shortcuts: true,
             ..Default::default()
@@ -113,21 +114,21 @@ impl App {
         });
         tabs.add(DocTab {
             status: TabStatus::Warning,
-            badge: Some(Badge::count(3, [230, 170, 40])),
+            badge: Some(Badge::count(3, egui::Color32::from_rgb(230, 170, 40))),
             tooltip: "3 предупреждения анализа".into(),
-            color: Some([32, 168, 232]),
+            color: Some(egui::Color32::from_rgb(32, 168, 232)),
             ..DocTab::new("loader.dll", Kind::Scroll)
         });
         tabs.add(DocTab {
             status: TabStatus::Error,
-            badge: Some(Badge::label("ERR", [220, 60, 70])),
-            color: Some([232, 32, 128]),
+            badge: Some(Badge::label("ERR", egui::Color32::from_rgb(220, 60, 70))),
+            color: Some(egui::Color32::from_rgb(232, 32, 128)),
             ..DocTab::new("live_plot", Kind::Plot)
         });
         tabs.add(DocTab {
             status: TabStatus::Dirty,
             tooltip: "Несохранённые изменения".into(),
-            color: Some([210, 30, 60]),
+            color: Some(egui::Color32::from_rgb(210, 30, 60)),
             ..DocTab::new("notes.md", Kind::Text)
         });
         tabs.add(DocTab {
@@ -136,7 +137,7 @@ impl App {
                 egui::Color32::from_black_alpha(80),
                 egui::Color32::from_rgb(120, 220, 140),
             )),
-            color: Some([40, 120, 90]),
+            color: Some(egui::Color32::from_rgb(40, 120, 90)),
             ..DocTab::new("secret.key", Kind::Secret)
         });
         for i in 0..8 {
@@ -167,7 +168,7 @@ impl App {
                     .clicked()
                 {
                     self.theme_choice = ch;
-                    self.tabs.theme = ch.apply(ui.ctx());
+                    self.tabs.theme = ch.apply(ui.ctx(), &self.tabs.config);
                 }
             }
             ui.separator();
@@ -260,7 +261,7 @@ fn content(ui: &mut egui::Ui, item: &mut DocTab, cx: ContentCtx) {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         if self.theme_pending {
-            self.tabs.theme = self.theme_choice.apply(ui.ctx());
+            self.tabs.theme = self.theme_choice.apply(ui.ctx(), &self.tabs.config);
             self.theme_pending = false;
         }
         egui::Panel::bottom("log").show(ui, |ui| {

@@ -25,7 +25,7 @@ fn frame(
     input: Vec<egui::Event>,
 ) -> FrameOutput {
     rig.frame(input, |ui| {
-        egui_vtable::virtual_table_source(
+        egui_vtable::virtual_table(
             ui,
             Id::new("follow-input"),
             rows,

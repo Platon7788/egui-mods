@@ -29,7 +29,6 @@ impl<'a> WindowPanel<'a> {
             icon_font,
             title_font,
             open,
-            collapsed: collapsed_binding,
             theme,
             labels,
             title_bar_extra,
@@ -151,11 +150,7 @@ impl<'a> WindowPanel<'a> {
                 }
             })
         });
-        if let Some(c) = collapsed_binding.as_deref() {
-            state.collapsed = *c;
-        }
-        // Повторное открытие — развернуть (в т.ч. поверх флага приложения;
-        // он синхронизируется в конце кадра).
+        // Повторное открытие — развернуть.
         if state.was_closed {
             state.was_closed = false;
             if open_expanded {
@@ -692,9 +687,6 @@ impl<'a> WindowPanel<'a> {
         // аллокации в `IdTypeMap`.
         if stored != Some(new) {
             state::store(ctx, logical_id, new);
-        }
-        if let Some(c) = collapsed_binding {
-            *c = state.collapsed;
         }
         out.layout_changed = out.drag_finished
             || out.resize_finished

@@ -88,6 +88,7 @@ fn assert_covered_first_row_interrupts(wrapped: bool) {
         sticky_header: true,
         snap_scroll: false,
         wrap_comments: true,
+        editable: true,
         ..Default::default()
     };
     let mut state = ListingState::new();
@@ -97,9 +98,9 @@ fn assert_covered_first_row_interrupts(wrapped: bool) {
     assert!(state.begin_edit(&source, &cfg, 1, EditableRole::Comment, None));
     let (warm, _) = frame(&rig, &source, &cfg, &mut state);
     assert!(warm.edit_interrupted.is_none());
-    assert!(state.editing.is_some());
+    assert!(state.edit_context().is_some());
     let draft = "  Черновик 😀 e\u{301}  ";
-    state.editing.as_mut().unwrap().buffer = draft.into();
+    *state.edit_buffer_mut().unwrap() = draft.into();
     if wrapped {
         let (_, code) = state.visible_line(1).unwrap();
         assert!(code.is_wrapped());
@@ -142,7 +143,7 @@ fn assert_covered_first_row_interrupts(wrapped: bool) {
     assert_eq!(interrupted.draft.buffer, draft, "draft remains lossless");
     assert_eq!(interrupted.draft.line, 1);
     assert_eq!(interrupted.draft.address, Some(0x1001));
-    assert!(state.editing.is_none());
+    assert!(state.edit_context().is_none());
     let (idle, _) = frame(&rig, &source, &cfg, &mut state);
     assert!(
         idle.edit_interrupted.is_none(),
@@ -221,8 +222,8 @@ fn assert_foreign_enter_does_not_submit_popup(mark: bool) {
         run(&mut state, vec![]);
         if mark {
             run(&mut state, ev::key(Key::M, Modifiers::NONE));
-            assert!(state.mark_popup.is_some());
-            state.mark_popup.as_mut().unwrap().label = "popup draft".into();
+            assert!(state.mark_popup().is_some());
+            state.set_mark_popup_label("popup draft");
         } else {
             state.open_goto();
             state.goto.as_mut().unwrap().buffer = "1003".into();
@@ -258,8 +259,7 @@ fn assert_foreign_enter_does_not_submit_popup(mark: bool) {
         if mark {
             assert_eq!(
                 state
-                    .mark_popup
-                    .as_ref()
+                    .mark_popup()
                     .expect("foreign Enter keeps mark popup")
                     .label,
                 "popup draft"
@@ -315,7 +315,7 @@ fn popup_owned_enter_still_submits_goto_and_applies_mark() {
         run(&mut state, vec![]);
         if mark {
             run(&mut state, ev::key(Key::M, Modifiers::NONE));
-            state.mark_popup.as_mut().unwrap().label = "own Enter".into();
+            state.set_mark_popup_label("own Enter");
         } else {
             state.open_goto();
             state.goto.as_mut().unwrap().buffer = "1003".into();
@@ -327,7 +327,7 @@ fn popup_owned_enter_still_submits_goto_and_applies_mark() {
         assert!(rig.ctx().memory(|m| m.has_focus(edit_id)));
         let (events, _) = run(&mut state, ev::key(Key::Enter, Modifiers::NONE));
         if mark {
-            assert!(state.mark_popup.is_none());
+            assert!(state.mark_popup().is_none());
             let change = events.mark_changed.expect("own Enter applies mark");
             assert_eq!(change.addresses, [0x1001]);
             assert_eq!(change.mark.unwrap().label, "own Enter");
@@ -352,6 +352,7 @@ fn token_context_menu_copy_respects_clipboard_policy_and_enabled_copy_still_work
         let cfg = ListingConfig {
             copy_to_clipboard: enabled,
             context_menu: true,
+            editable: true,
             ..Default::default()
         };
         let mut state = ListingState::new();
@@ -421,6 +422,7 @@ fn edit_box_frame_stays_inside_its_row() {
     let cfg = ListingConfig {
         row_h: 20.0,
         snap_scroll: false,
+        editable: true,
         ..Default::default()
     };
     let mut state = ListingState::new();
@@ -455,6 +457,7 @@ fn partially_sticky_covered_editor_keeps_draft_and_clips_its_text_to_visible_row
         row_h: 20.0,
         sticky_header: true,
         snap_scroll: false,
+        editable: true,
         ..Default::default()
     };
     let mut state = ListingState::new();
@@ -464,14 +467,14 @@ fn partially_sticky_covered_editor_keeps_draft_and_clips_its_text_to_visible_row
     assert!(state.begin_edit(&source, &cfg, 2, EditableRole::Comment, None));
     frame(&rig, &source, &cfg, &mut state);
     let draft = "partial draft";
-    state.editing.as_mut().unwrap().buffer = draft.into();
+    *state.edit_buffer_mut().unwrap() = draft.into();
     state.scroll_row = 1.5;
     let (events, output) = frame(&rig, &source, &cfg, &mut state);
     assert_eq!(state.scroll_row, 1.5);
     assert!(output.has_text("STICKY_EDIT_HEADER"));
     assert!(events.edit_interrupted.is_none());
     assert!(events.comment_edited.is_none());
-    assert_eq!(state.editing.as_ref().unwrap().buffer, draft);
+    assert_eq!(state.edit_context().unwrap().buffer, draft);
     let text = output
         .text_hits()
         .into_iter()
@@ -498,6 +501,7 @@ fn new_comment_editor_fully_outside_horizontal_viewport_interrupts_losslessly() 
     };
     let cfg = ListingConfig {
         comment_column: 4096,
+        editable: true,
         ..Default::default()
     };
     let mut state = ListingState::new();
@@ -505,7 +509,7 @@ fn new_comment_editor_fully_outside_horizontal_viewport_interrupts_losslessly() 
     assert!(state.visible_line(1).unwrap().0.comment.is_none());
     assert!(state.begin_edit(&source, &cfg, 1, EditableRole::Comment, None));
     let draft = " horizontal 😀 draft ";
-    state.editing.as_mut().unwrap().buffer = draft.into();
+    *state.edit_buffer_mut().unwrap() = draft.into();
     let (events, output) = frame(&rig, &source, &cfg, &mut state);
     assert!(
         output
@@ -519,7 +523,7 @@ fn new_comment_editor_fully_outside_horizontal_viewport_interrupts_losslessly() 
         .expect("offscreen token editor must not keep invisible focus");
     assert_eq!(interrupted.reason, EditInterruptionReason::Offscreen);
     assert_eq!(interrupted.draft.buffer, draft);
-    assert!(state.editing.is_none());
+    assert!(state.edit_context().is_none());
     assert!(!output.has_text(draft));
     let (idle, _) = frame(&rig, &source, &cfg, &mut state);
     assert!(idle.edit_interrupted.is_none());

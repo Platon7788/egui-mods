@@ -199,8 +199,10 @@ independently validated generational model.
 Local `NodeId` values belong to an arena instance. Replacing or cloning an
 arena clears stale document references and preserves preferences. Bind the
 new arena (`state.bind_arena(&arena)`; the widget also binds on its next frame)
-before assigning its selection, or use `remap_selection_to` for
-an intentional identity transfer. `get_mut` advances semantic revision;
+before assigning its selection, or move the selection across with
+`state.remap_selection(&arena, f)` (`f: old id -> Option<new id>`), which also
+binds the state to `arena` without a reset; `bind_arena` alone is for a new
+document that keeps column settings and drops the selection. `get_mut` advances semantic revision;
 `update_data` and `invalidate_data` cover explicit/interior mutation.
 Context-dependent filter/sort changes require `state.invalidate_view()`.
 
@@ -296,7 +298,7 @@ Nodes are reported as `NodeId` of the arena passed to the widget.
 - `copy_rejected` / `copy_truncated` — refused / head-only Ctrl+C
 - `hovered: Option<(NodeId, col)>`, `shown: usize` — rows of the flat view
 - drag & drop: `drag_started`, `dragging`, `drop_hover`, `dropped_on`,
-  `drop_position`, `drop_over`, `drop_hovering`, `body_rect`, `dropped`,
+  `drop_position`, `drop_hovering` (`drop_allowed()`), `body_rect`, `dropped`,
   `drop_payload` — see below
 
 ## Drag & drop
@@ -328,7 +330,7 @@ Empty space below the rows and the pointer label work exactly as in
 `egui-vtable` (see its README): `accepts_drop_empty` defaults to "allowed"
 (the pre-existing behaviour — `dropped` with `dropped_on == None`), the
 allowed zone gets the `drop_target` frame, a vetoed one the `drop_denied`
-frame, the `NoDrop` cursor and no `drop_over` / `dropped`. `drag_label` gets
+frame, the `NoDrop` cursor and no `drop_allowed()` / `dropped`. `drag_label` gets
 `DropHover<'_, Self, NodeId>` and is painted on the `Tooltip` layer in
 `TableTheme` colors (`bg`, `fg`, border `drop_target` /
 `drop_denied`). The column header is a "can't drop" zone while a payload
@@ -355,7 +357,7 @@ pointer is unknown) — see the `egui-vtable` README.
 
 Events (`TreeEvents`): `drag_started: Option<NodeId>`, `dragging`,
 `drop_hover: Option<(NodeId, Rect)>`, `drop_position`, `dropped_on:
-Option<NodeId>`, `drop_over`, `dropped`, `drop_payload`. Applying a drop is
+Option<NodeId>`, `dropped`, `drop_payload` (`drop_allowed()` tells whether a drop is possible here). Applying a drop is
 one call — `TreeArena::move_node(id, target, pos)` (before/after = sibling,
 into = last child; refuses cycles); `TreeArena::reparent_at(id, parent,
 index)` for arbitrary positions. `dragged_nodes(&payload)` turns the
@@ -374,7 +376,7 @@ let ev = virtual_tree(ui, egui::Id::new("projects"), &mut arena, &cols, &cfg, &t
 if let (Some(target), Some(pos), Some(p)) = (ev.dropped_on, ev.drop_position, &ev.drop_payload) {
     if let Some(nodes) = dragged_nodes(p) {
         for n in nodes { let _ = arena.move_node(n, target, pos); }
-    } else if let Some(rows) = p.rows() {
+    } else if let Some(rows) = p.rows_iter() {
         // samples from the free table → new nodes under/around `target`
     }
 }

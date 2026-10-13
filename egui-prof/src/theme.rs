@@ -14,13 +14,12 @@
 //! запусками и между файлами.
 
 use egui::{Color32, FontId};
-use egui_tabs::TabTheme;
 use egui_vtable::TableTheme;
 use prof_core::{Level, Location};
 
 use crate::strings::ProfStrings;
 
-/// Тема [`crate::prof_view`].
+/// Тема панели профайлера ([`crate::ProfPanel`]).
 #[derive(Clone, Debug)]
 pub struct ProfTheme {
     // ── Хром ────────────────────────────────────────────────────────────
@@ -52,9 +51,7 @@ pub struct ProfTheme {
     pub scroll_track: Color32,
     /// Полоса прокрутки дорожек: ползунок.
     pub scroll_thumb: Color32,
-    /// Разделитель таймлайна и нижнего вида (под курсором — `accent`).
-    pub splitter: Color32,
-    /// Акцент: фокус, активный разделитель, выделенный диапазон.
+    /// Акцент: фокус, выделенный диапазон.
     pub accent: Color32,
     /// Заливка диапазона, выделяемого перетаскиванием.
     pub range_fill: Color32,
@@ -223,8 +220,6 @@ pub struct ProfTheme {
     // ── Вложенные темы ──────────────────────────────────────────────────
     /// Таблицы (статистика, сообщения) и дерево вызовов.
     pub table: TableTheme,
-    /// Переключатель видов.
-    pub tabs: TabTheme,
 
     // ── Строки ──────────────────────────────────────────────────────────
     /// Строки интерфейса ([`ProfStrings::ru`] по умолчанию,
@@ -279,7 +274,6 @@ impl ProfTheme {
             ruler_tick: Color32::from_rgb(88, 92, 110),
             scroll_track: Color32::from_rgb(30, 31, 39),
             scroll_thumb: Color32::from_rgb(78, 82, 100),
-            splitter: Color32::from_rgb(48, 50, 62),
             accent: Color32::from_rgb(110, 168, 255),
             range_fill: Color32::from_rgba_unmultiplied(110, 168, 255, 40),
 
@@ -362,7 +356,6 @@ impl ProfTheme {
             font_small: FontId::proportional(11.0),
 
             table: TableTheme::default(),
-            tabs: TabTheme::default(),
 
             strings: ProfStrings::ru(),
         }
@@ -397,7 +390,6 @@ impl ProfTheme {
             ruler_tick: Color32::from_rgb(160, 164, 180),
             scroll_track: Color32::from_rgb(232, 234, 240),
             scroll_thumb: Color32::from_rgb(170, 174, 190),
-            splitter: Color32::from_rgb(208, 211, 222),
             accent: Color32::from_rgb(40, 110, 220),
             range_fill: Color32::from_rgba_unmultiplied(40, 110, 220, 36),
 
@@ -480,7 +472,6 @@ impl ProfTheme {
             font_small: FontId::proportional(11.0),
 
             table,
-            tabs: TabTheme::default(),
 
             strings: ProfStrings::ru(),
         }

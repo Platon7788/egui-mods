@@ -49,7 +49,7 @@ pub use egui_vtable::{
     Align, Borders, CellEditInterrupted, CellEditInterruptionReason, CellKind, CellStyle,
     CellTextLayout, CellTextSpan, ColumnDef, CopyColumns, CopyLimitKind, CopyLimits, CopyOverflow,
     CopyRejection, CopyTruncated, Dir, DragItems, DropHover, DropPosition, DropPositions,
-    MeterColors, MeterValue, RowDragPayload, RowStyle, Selection, Sizing, TableTheme,
+    MeterColors, MeterValue, RowDragPayload, RowIndices, RowStyle, Selection, Sizing, TableTheme,
 };
 // Поле фильтра — общее с таблицей (живёт в `egui-mods-core`).
 pub use egui_vtable::{AccessLabels, FilterBarLabels, FilterBarOptions, FilterCount, filter_bar};

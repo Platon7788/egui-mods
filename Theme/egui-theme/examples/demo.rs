@@ -4,53 +4,20 @@
 //! cargo run -p egui-theme --example theme-demo
 //! ```
 
-use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions, Vec2};
-use image::ImageReader;
-use std::io::Cursor;
+use eframe::egui::{self, Vec2};
+use egui_theme::{Canvas, ThemePack};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Pack {
-    NightRider,
-    DarkOutlet,
-    SlateRider,
-    DayRider,
-}
-
-impl Pack {
-    fn name(self) -> &'static str {
-        match self {
-            Self::NightRider => egui_theme_night_rider::NAME,
-            Self::DarkOutlet => egui_theme_dark_outlet::NAME,
-            Self::SlateRider => egui_theme_slate_rider::NAME,
-            Self::DayRider => egui_theme_day_rider::NAME,
-        }
-    }
-
-    fn apply(self, ctx: &egui::Context) {
-        match self {
-            Self::NightRider => egui_theme_night_rider::apply(ctx),
-            Self::DarkOutlet => egui_theme_dark_outlet::apply(ctx),
-            Self::SlateRider => egui_theme_slate_rider::apply(ctx),
-            Self::DayRider => egui_theme_day_rider::apply(ctx),
-        }
-    }
-
-    fn canvas_png(self) -> &'static [u8] {
-        match self {
-            Self::NightRider => egui_theme_night_rider::CANVAS_PNG,
-            Self::DarkOutlet => egui_theme_dark_outlet::CANVAS_PNG,
-            Self::SlateRider => egui_theme_slate_rider::CANVAS_PNG,
-            Self::DayRider => egui_theme_day_rider::CANVAS_PNG,
-        }
-    }
-}
+const PACKS: [&ThemePack; 4] = [
+    &egui_theme_night_rider::PACK,
+    &egui_theme_dark_outlet::PACK,
+    &egui_theme_slate_rider::PACK,
+    &egui_theme_day_rider::PACK,
+];
 
 struct App {
-    pack: Pack,
-    night_tex: Option<TextureHandle>,
-    outlet_tex: Option<TextureHandle>,
-    slate_tex: Option<TextureHandle>,
-    day_tex: Option<TextureHandle>,
+    pack: usize,
+    /// Холст каждого пака (по индексу `PACKS`).
+    canvases: Vec<Option<Canvas>>,
     name: String,
     volume: f32,
     show_canvas: bool,
@@ -59,57 +26,35 @@ struct App {
 
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let pack = Pack::DayRider;
-        pack.apply(&cc.egui_ctx);
+        let pack = 3;
+        PACKS[pack].apply(&cc.egui_ctx);
 
-        let night = load_canvas(&cc.egui_ctx, "night-rider-canvas", Pack::NightRider);
-        let outlet = load_canvas(&cc.egui_ctx, "dark-outlet-canvas", Pack::DarkOutlet);
-        let slate = load_canvas(&cc.egui_ctx, "slate-rider-canvas", Pack::SlateRider);
-        let day = load_canvas(&cc.egui_ctx, "day-rider-canvas", Pack::DayRider);
-
-        let (night_tex, outlet_tex, slate_tex, day_tex, load_error) =
-            match (night, outlet, slate, day) {
-                (Ok(n), Ok(o), Ok(s), Ok(d)) => (Some(n), Some(o), Some(s), Some(d), None),
-                (Err(e), _, _, _) | (_, Err(e), _, _) | (_, _, Err(e), _) | (_, _, _, Err(e)) => {
-                    (None, None, None, None, Some(e))
+        let mut load_error = None;
+        let canvases = PACKS
+            .iter()
+            .map(|p| match Canvas::from_pack(&cc.egui_ctx, p) {
+                Some(Ok(c)) => Some(c),
+                Some(Err(e)) => {
+                    load_error = Some(e);
+                    None
                 }
-            };
+                None => None,
+            })
+            .collect();
 
         Self {
             pack,
-            night_tex,
-            outlet_tex,
-            slate_tex,
-            day_tex,
-            name: pack.name().to_owned(),
+            canvases,
+            name: PACKS[pack].name.to_owned(),
             volume: 0.65,
             show_canvas: true,
             load_error,
         }
     }
 
-    fn texture(&self) -> Option<&TextureHandle> {
-        match self.pack {
-            Pack::NightRider => self.night_tex.as_ref(),
-            Pack::DarkOutlet => self.outlet_tex.as_ref(),
-            Pack::SlateRider => self.slate_tex.as_ref(),
-            Pack::DayRider => self.day_tex.as_ref(),
-        }
+    fn canvas(&self) -> Option<&Canvas> {
+        self.canvases[self.pack].as_ref()
     }
-}
-
-fn load_canvas(ctx: &egui::Context, id: &str, pack: Pack) -> Result<TextureHandle, String> {
-    let img = ImageReader::new(Cursor::new(pack.canvas_png()))
-        .with_guessed_format()
-        .map_err(|e| format!("{id}: format: {e}"))?
-        .decode()
-        .map_err(|e| format!("{id}: decode: {e}"))?
-        .into_rgba8();
-    let size = [img.width() as usize, img.height() as usize];
-    let color = ColorImage::from_rgba_unmultiplied(size, img.as_raw());
-    // UV repeat at 1:1 pixels — cell size stays fixed when the window resizes.
-    let opts = TextureOptions::LINEAR_REPEAT;
-    Ok(ctx.load_texture(id, color, opts))
 }
 
 impl eframe::App for App {
@@ -120,25 +65,16 @@ impl eframe::App for App {
             ui.horizontal(|ui| {
                 ui.label("Theme:");
                 let mut changed = false;
-                changed |= ui
-                    .selectable_value(&mut self.pack, Pack::NightRider, Pack::NightRider.name())
-                    .changed();
-                changed |= ui
-                    .selectable_value(&mut self.pack, Pack::DarkOutlet, Pack::DarkOutlet.name())
-                    .changed();
-                changed |= ui
-                    .selectable_value(&mut self.pack, Pack::SlateRider, Pack::SlateRider.name())
-                    .changed();
-                changed |= ui
-                    .selectable_value(&mut self.pack, Pack::DayRider, Pack::DayRider.name())
-                    .changed();
+                for (i, p) in PACKS.iter().enumerate() {
+                    changed |= ui.selectable_value(&mut self.pack, i, p.name).changed();
+                }
                 if changed {
-                    self.pack.apply(&ctx);
-                    self.name = self.pack.name().to_owned();
+                    PACKS[self.pack].apply(&ctx);
+                    self.name = PACKS[self.pack].name.to_owned();
                 }
                 ui.separator();
-                if let Some(tex) = self.texture() {
-                    ui.monospace(format!("canvas {}x{}", tex.size()[0], tex.size()[1]));
+                if let Some(c) = self.canvas() {
+                    ui.monospace(format!("canvas {}x{}", c.size()[0], c.size()[1]));
                 } else if let Some(err) = &self.load_error {
                     ui.colored_label(egui::Color32::from_rgb(0xC8, 0x4A, 0x4A), err);
                 }
@@ -147,20 +83,15 @@ impl eframe::App for App {
 
         egui::CentralPanel::default().show(ui, |ui| {
             let rect = ui.max_rect();
-            if self.show_canvas {
-                if let Some(tex) = self.texture() {
-                    let tw = tex.size()[0] as f32;
-                    let th = tex.size()[1] as f32;
-                    // 1:1 pixels: UV grows with the window, cell size stays fixed.
-                    let uv = egui::Rect::from_min_max(
-                        egui::pos2(0.0, 0.0),
-                        egui::pos2(rect.width() / tw, rect.height() / th),
-                    );
-                    ui.painter().image(tex.id(), rect, uv, egui::Color32::WHITE);
-                }
+            if self.show_canvas
+                && let Some(c) = self.canvas()
+            {
+                // 1:1 pixels: UV grows with the window, cell size stays fixed.
+                c.paint(ui.painter(), rect);
             }
 
-            egui::Window::new(format!("{} — preview", self.pack.name()))
+            let pack = PACKS[self.pack];
+            egui::Window::new(format!("{} — preview", pack.name))
                 .default_pos(rect.left_top() + Vec2::new(24.0, 24.0))
                 .default_size([380.0, 300.0])
                 .resizable(true)
@@ -180,13 +111,13 @@ impl eframe::App for App {
                     });
                     ui.add(egui::ProgressBar::new(self.volume).show_percentage());
                     ui.separator();
-                    if let Some(tex) = self.texture() {
+                    if let (Some(c), Some(png)) = (self.canvas(), pack.canvas_png) {
                         ui.monospace(format!(
                             "pack={}, canvas={}x{}, png={} bytes",
-                            self.pack.name(),
-                            tex.size()[0],
-                            tex.size()[1],
-                            self.pack.canvas_png().len()
+                            pack.name,
+                            c.size()[0],
+                            c.size()[1],
+                            png.len()
                         ));
                     }
                 });

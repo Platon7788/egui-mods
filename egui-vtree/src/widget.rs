@@ -94,21 +94,29 @@ pub struct TreeEvents {
     /// Позиция сброса относительно `drop_hover` / `dropped_on`: перед
     /// узлом, внутрь, после.
     pub drop_position: Option<egui_vtable::DropPosition>,
-    /// Payload идёт над телом дерева и сброс здесь возможен (разрешённый
-    /// узел или пустое место под строками при `TreeNode::accepts_drop_empty`).
-    pub drop_over: bool,
     /// Payload [`RowDragPayload`] сейчас над телом или шапкой дерева (только
     /// при [`TreeConfig::accept_drops`]): `Some(true)` — сброс здесь
     /// возможен, `Some(false)` — нельзя (запрещённый узел, шапка колонок).
-    /// `drop_over` остаётся прежним: только «можно, над телом».
+    /// Сброс над телом возможен ровно при `Some(true)` — см.
+    /// [`Self::drop_allowed`].
     pub drop_hovering: Option<bool>,
     /// Прямоугольник тела (ниже шапки, без полосы прокрутки) в этом кадре.
     pub body_rect: Option<Rect>,
     /// Сброс над телом дерева — на разрешённый узел (`dropped_on`) или в
     /// разрешённое пустое место (`dropped_on == None`).
     pub dropped: bool,
-    /// Payload [`RowDragPayload`] во время `drop_over` / `dropped`.
+    /// Payload [`RowDragPayload`] во время `drop_allowed()` / `dropped`.
     pub drop_payload: Option<Arc<RowDragPayload>>,
+}
+
+impl TreeEvents {
+    /// Payload над телом дерева и сброс здесь возможен (разрешённый узел или
+    /// пустое место под строками при `TreeNode::accepts_drop_empty`). То же,
+    /// что `drop_hovering == Some(true)`.
+    #[must_use]
+    pub fn drop_allowed(&self) -> bool {
+        self.drop_hovering == Some(true)
+    }
 }
 
 /// Узлы из payload дерева (`None` — payload таблицы). Id имеют смысл только
@@ -1098,7 +1106,6 @@ fn drop_target<C: ?Sized, T: TreeNodeCtx<C>>(
     );
     events.drop_hovering = Some(allowed);
     if allowed {
-        events.drop_over = true;
         events.drop_payload = resolved.payload;
         if resolved.released {
             events.dropped = true;

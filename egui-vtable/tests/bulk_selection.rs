@@ -225,7 +225,7 @@ fn drop_release_inside_survives_later_hover_outside_but_cut_corner_and_secondary
         ],
     );
     assert!(
-        !e.dropped && !e.drop_over,
+        !e.dropped && !e.drop_allowed(),
         "hover не перенаправляет release из вырезанного угла"
     );
     install();
@@ -239,5 +239,5 @@ fn drop_release_inside_survives_later_hover_outside_but_cut_corner_and_secondary
             release(inside, egui::PointerButton::Primary),
         ],
     );
-    assert!(!e.dropped && !e.drop_over);
+    assert!(!e.dropped && !e.drop_allowed());
 }

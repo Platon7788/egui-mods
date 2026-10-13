@@ -88,7 +88,7 @@ fn persisted_scroll_row_is_applied_and_clamped_by_the_widget() {
 }
 
 #[test]
-fn scroll_to_node_replaces_scroll_to_and_the_old_name_still_works() {
+fn scroll_to_node_jump_is_reproducible() {
     let rig = Rig::new([300., 120.]).warmed_up();
     let (mut arena, ids) = flat_arena(100);
     let mut state = TreeState::new();
@@ -102,8 +102,7 @@ fn scroll_to_node_replaces_scroll_to_and_the_old_name_still_works() {
     let by_node = state.scroll_row();
     assert!(by_node > 40.0, "{by_node}");
     state.set_scroll_row(0.0);
-    #[allow(deprecated)]
-    state.scroll_to(ids[60]);
+    state.scroll_to_node(ids[60]);
     draw(&rig, &mut arena, &mut state, &cfg);
     assert_eq!(state.scroll_row(), by_node);
 }

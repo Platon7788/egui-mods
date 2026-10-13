@@ -175,8 +175,8 @@ impl<T: TabItem> TabControl<T> {
         resp
     }
 
-    /// Нарисовать превью (низкоуровнево, после [`Self::show`] /
-    /// [`Self::render`]). `content_rect` — область, где рисуется тело
+    /// Нарисовать превью (низкоуровнево, после [`Self::show`]).
+    /// `content_rect` — область, где рисуется тело
     /// вкладок; содержимое превью раскладывается в ней же и уменьшается.
     /// Возвращает показанную вкладку.
     pub fn preview_ui(
@@ -421,7 +421,6 @@ impl<T: TabItem> TabControl<T> {
             || ctx.dragged_id().is_some_and(|d| d != strip.id)
             || egui::Popup::is_any_open(ctx)
             || ctx.memory(|m| m.top_modal_layer()).is_some()
-            || self.confirm_open
             || ui.input(|i| i.time_since_last_scroll()) < cfg.delay_secs
             || (self.scroll - self.scroll_target).abs() > 0.5;
         let candidate = hovered.filter(|h| {

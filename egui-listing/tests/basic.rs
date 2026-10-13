@@ -154,7 +154,7 @@ fn managed_xrefs_show_loading_error_stale_and_authoritative_empty() {
     assert!(texts.iter().any(|s| s.contains("никто не ссылается")));
     assert!(texts.iter().any(|s| s.contains("строка никуда")));
     assert!(
-        state.xref_popup.as_ref().unwrap().from.is_empty(),
+        state.xrefs_popup().unwrap().from.is_empty(),
         "Ready empty не получает jz fallback"
     );
     let area_after = rig
@@ -171,7 +171,7 @@ fn managed_xrefs_show_loading_error_stale_and_authoritative_empty() {
     assert!(!texts.iter().any(|s| s.contains("никто не ссылается")));
     assert_eq!(source.calls.get(), 0);
     rig.frame(&source, &mut state, key(Key::Escape, Modifiers::NONE));
-    assert!(state.xref_popup.is_none());
+    assert!(state.xrefs_popup().is_none());
     assert!(state.xrefs_status().is_none());
     assert!(
         state
@@ -188,10 +188,10 @@ fn managed_xrefs_show_loading_error_stale_and_authoritative_empty() {
 }
 
 #[test]
-fn synchronous_xrefs_distinguish_legacy_fallback_ready_empty_and_version_drift() {
+fn synchronous_xrefs_ready_empty_and_version_drift() {
     use egui_listing::{XrefAvailability, XrefStatus};
-    for availability in [XrefAvailability::Legacy, XrefAvailability::Ready] {
-        let source = ManagedXrefsSource::new(availability);
+    {
+        let source = ManagedXrefsSource::new(XrefAvailability::Ready);
         let rig = Rig::new(Vec2::new(900.0, 600.0));
         let mut state = ListingState::new();
         rig.frame(&source, &mut state, vec![]);
@@ -203,20 +203,13 @@ fn synchronous_xrefs_distinguish_legacy_fallback_ready_empty_and_version_drift()
             .0;
         assert!(events.xrefs_requested.is_empty());
         assert_eq!(source.calls.get(), 2);
-        assert_eq!(
-            state.xref_popup.as_ref().unwrap().from.len(),
-            usize::from(availability == XrefAvailability::Legacy)
+        assert!(
+            state.xrefs_popup().unwrap().from.is_empty(),
+            "Ready: пустой хук — ссылок нет, без fallback по токенам"
         );
-        assert_eq!(
-            state.xrefs_status(),
-            if availability == XrefAvailability::Ready {
-                Some(&XrefStatus::Ready)
-            } else {
-                None
-            }
-        );
+        assert_eq!(state.xrefs_status(), Some(&XrefStatus::Ready));
         rig.frame(&source, &mut state, key(Key::X, Modifiers::NONE));
-        assert!(state.xref_popup.is_none());
+        assert!(state.xrefs_popup().is_none());
         assert!(state.xrefs_status().is_none());
         source.drift.set(true);
         rig.frame(&source, &mut state, key(Key::X, Modifiers::NONE));
@@ -912,6 +905,19 @@ impl ListingSource for Fake {
     fn function_header_line(&self, line: usize) -> Option<usize> {
         Some(line - line % 10)
     }
+    fn xrefs_from(&self, addr: u64, out: &mut Vec<egui_listing::Xref>) {
+        // Исходящая ссылка `jz`-строк (каждая пятая, кроме заголовков).
+        let Some(i) = self.find_by_address(addr) else {
+            return;
+        };
+        if i.is_multiple_of(5) && !i.is_multiple_of(10) {
+            out.push(egui_listing::Xref {
+                addr: addr + 12,
+                kind: egui_listing::XrefKind::Jump,
+                label: format!("loc_{:X}", addr + 12).into(),
+            });
+        }
+    }
 }
 
 /// Стенд: `egui_test_rig::Rig` (часы 1/60 с, `ModifiersChanged` из первой
@@ -940,7 +946,11 @@ impl Rig {
         Self {
             rig: TestRig::new(size).sync_modifiers(ModifierSync::FromKeys),
             size,
-            cfg: ListingConfig::default(),
+            // Редактирование — opt-in; большинство тестов этого файла его используют.
+            cfg: ListingConfig {
+                editable: true,
+                ..ListingConfig::default()
+            },
             theme: ListingTheme::default(),
             keymap: KeyMap::default(),
             toolbar: false,
@@ -1115,8 +1125,8 @@ fn navigation_panels_virtualize_large_lists_and_keep_single_line_previews() {
             match panel {
                 0 => state.mark_list_popup = true,
                 1 => state.bookmark_popup = true,
-                _ => {
-                    state.xref_popup = Some(egui_listing::XrefPopup {
+                _ => state.set_xrefs_ready(
+                    egui_listing::XrefPopup {
                         addr: 0x1000,
                         title: String::new(),
                         to: (0..count)
@@ -1133,8 +1143,9 @@ fn navigation_panels_virtualize_large_lists_and_keep_single_line_previews() {
                                 label: format!("PANEL_ROW_{i:06}\nЮникод").into(),
                             })
                             .collect(),
-                    })
-                }
+                    },
+                    source.version(),
+                ),
             }
             for _ in 0..3 {
                 rig.frame(&source, &mut state, vec![]);
@@ -1350,8 +1361,7 @@ impl ListingSource for ProgressFixture {
 }
 
 #[test]
-fn analysis_progress_is_event_driven_and_optional_polling_covers_empty_sources() {
-    use std::time::Duration;
+fn analysis_progress_is_event_driven_and_idle_widget_does_not_poll() {
     fn idle_rig() -> Rig {
         let mut rig = Rig::new(Vec2::new(900.0, 500.0));
         // ModifierSync::FromKeys посылает событие даже без клавиш:
@@ -1359,9 +1369,15 @@ fn analysis_progress_is_event_driven_and_optional_polling_covers_empty_sources()
         rig.rig = TestRig::new([900.0, 500.0]).sync_modifiers(ModifierSync::Off);
         rig
     }
-    for progress in [None, Some((1, 100)), Some((100, 100)), Some((0, 0))] {
+    for (n, progress) in [
+        (1, None),
+        (1, Some((1, 100))),
+        (1, Some((100, 100))),
+        (1, Some((0, 0))),
+        (0, None),
+    ] {
         let source = ProgressFixture {
-            n: 1,
+            n,
             progress: std::cell::Cell::new(progress),
             version: std::cell::Cell::new(1),
         };
@@ -1375,35 +1391,6 @@ fn analysis_progress_is_event_driven_and_optional_polling_covers_empty_sources()
             !output.repaint_delay().is_zero(),
             "stationary progress {progress:?} must not repaint continuously"
         );
-    }
-    for prediction in [1.0 / 60.0, 1.0 / 30.0, 0.25] {
-        for interval in [
-            Duration::ZERO,
-            Duration::from_millis(16),
-            Duration::from_millis(250),
-            Duration::MAX,
-        ] {
-            for n in [0, 1] {
-                let source = ProgressFixture {
-                    n,
-                    progress: std::cell::Cell::new(None),
-                    version: std::cell::Cell::new(1),
-                };
-                let mut rig = idle_rig();
-                rig.rig.set_predicted_dt(prediction);
-                rig.cfg.source_poll_interval = Some(interval);
-                let mut state = ListingState::new();
-                for _ in 0..20 {
-                    rig.frame(&source, &mut state, vec![]);
-                }
-                let (_, output) = rig.frame_out(Id::new("t"), &source, &mut state, vec![]);
-                assert!(output.repaint_delay() >= Duration::from_millis(16));
-                assert_eq!(
-                    output.repaint_delay(),
-                    rig.cfg.normalized().source_poll_interval.unwrap()
-                );
-            }
-        }
     }
     let source = ProgressFixture {
         n: 1,
@@ -1478,11 +1465,13 @@ impl ListingSource for BulkFixture {
             out.comment("Юникод");
         }
     }
-    fn mark_address(&self, i: usize) -> Option<Option<u64>> {
-        self.cheap_addresses.then(|| {
+    fn mark_address(&self, i: usize) -> egui_listing::MarkAddress {
+        if self.cheap_addresses {
             let index = if self.duplicate_addresses { i / 2 } else { i };
-            Some(0x1000 + 4 * index as u64)
-        })
+            egui_listing::MarkAddress::At(0x1000 + 4 * index as u64)
+        } else {
+            egui_listing::MarkAddress::Unknown
+        }
     }
 }
 
@@ -1550,12 +1539,12 @@ fn bulk_copy_all_formats_match_model_across_frame_boundaries() {
             );
             let mut bytes = String::new();
             egui_listing::format_bytes(&line.bytes, rig.cfg.bytes_max, &mut bytes);
-            assert!(writer.push(egui_listing::CopyRow {
+            writer.push(egui_listing::CopyRow {
                 line: &line,
                 code: &code,
                 addr: &address,
-                bytes: &bytes
-            }));
+                bytes: &bytes,
+            });
         }
         assert_eq!(copied_text(&commands), expected, "{format:?}");
         assert_eq!(
@@ -1569,7 +1558,7 @@ fn bulk_copy_all_formats_match_model_across_frame_boundaries() {
 }
 
 #[test]
-fn bulk_copy_above_legacy_row_limit_is_complete_and_each_frame_is_bounded() {
+fn bulk_copy_of_200k_plus_rows_is_complete_and_each_frame_is_bounded() {
     let source = BulkFixture::new(200_017);
     let mut rig = Rig::new(Vec2::new(900.0, 500.0));
     rig.cfg.default_copy = egui_listing::CopyFormat::Address;
@@ -1708,11 +1697,11 @@ fn bulk_mark_deduplicates_and_reports_every_applied_batch_and_partial_cancel() {
             };
             rig.frame(&source, &mut state, input);
             assert!(source.builds.get() - before <= 10);
-            if state.mark_popup.is_some() {
+            if state.mark_popup().is_some() {
                 break;
             }
         }
-        let popup = state.mark_popup.as_ref().expect("gather completed");
+        let popup = state.mark_popup().expect("gather completed");
         assert_eq!(popup.addresses.len(), 100);
         assert_eq!(
             popup
@@ -1778,7 +1767,7 @@ fn bulk_mark_deduplicates_and_reports_every_applied_batch_and_partial_cancel() {
             assert_eq!(observed.len(), 100);
             assert_eq!(terminal, Some(egui_listing::BulkOutcome::Completed));
         }
-        assert!(state.mark_popup.is_none());
+        assert!(state.mark_popup().is_none());
     }
 }
 
@@ -1876,11 +1865,11 @@ fn bulk_mark_address_hook_avoids_building_source_rows() {
             vec![]
         };
         rig.frame(&source, &mut state, input);
-        if state.mark_popup.is_some() {
+        if state.mark_popup().is_some() {
             break;
         }
     }
-    assert_eq!(state.mark_popup.as_ref().unwrap().addresses.len(), 200);
+    assert_eq!(state.mark_popup().unwrap().addresses.len(), 200);
     assert_eq!(source.builds.get(), before);
 }
 
@@ -1900,11 +1889,11 @@ fn bulk_cancel_button_precedes_final_copy_or_mark_batch() {
             rig.frame(&source, &mut state, key(Key::M, Modifiers::NONE));
             for _ in 0..10 {
                 rig.frame(&source, &mut state, vec![]);
-                if state.mark_popup.is_some() {
+                if state.mark_popup().is_some() {
                     break;
                 }
             }
-            assert!(state.mark_popup.is_some());
+            assert!(state.mark_popup().is_some());
             rig.frame(&source, &mut state, vec![]);
         }
         let input = if mark {
@@ -1954,12 +1943,7 @@ fn bulk_mark_batch_budget_includes_shared_label_and_addresses() {
     for _ in 0..3 {
         rig.frame(&source, &mut state, vec![]);
     }
-    state.mark_popup = Some(egui_listing::state::MarkPopup {
-        addresses: (0..6).map(|i| 0x1000 + i * 4).collect(),
-        label: "label".to_owned(),
-        color_idx: 0,
-        focus_pending: true,
-    });
+    state.open_mark_popup_for((0..6).map(|i| 0x1000 + i * 4).collect(), "label", 0);
     for _ in 0..3 {
         rig.frame(&source, &mut state, vec![]);
     }
@@ -2189,14 +2173,14 @@ fn navigation_respects_none_selection_and_keeps_cursor_copy() {
         assert_eq!(state.cursor_line(), Some(11));
         let (events, _) = rig.frame(&source, &mut state, vec![]);
         assert!(!events.selection_changed);
-        state.char_sel = Some(egui_listing::CharSelection {
+        state.set_char_selection(Some(egui_listing::CharSelection {
             line: 11,
             start: 0,
             end: 3,
-        });
+        }));
         rig.frame(&source, &mut state, vec![]);
         assert!(
-            state.char_sel.is_some(),
+            state.char_selection().is_some(),
             "режим строк не запрещает отдельное текстовое выделение"
         );
     }
@@ -2238,19 +2222,19 @@ fn letter_hotkeys_open_popups() {
     // X — xrefs popup на адрес курсора.
     let (ev, _, texts) = rig.frame_full(&src, &mut st, key(Key::X, Modifiers::NONE));
     assert_eq!(ev.xrefs_shown, Some(0x1000 + 5 * 4));
-    assert!(st.xref_popup.is_some());
+    assert!(st.xrefs_popup().is_some());
     let drawn_now = texts.iter().any(|t| t.starts_with("Xrefs"));
     let (_, _, texts2) = rig.frame_full(&src, &mut st, vec![]);
     let drawn_next = texts2.iter().any(|t| t.starts_with("Xrefs"));
     eprintln!(
         "popup drawn: now={drawn_now} next={drawn_next} open={}",
-        st.xref_popup.is_some()
+        st.xrefs_popup().is_some()
     );
     assert!(drawn_next, "popup нарисован на следующем кадре");
     // Esc — закрыть.
     rig.frame(&src, &mut st, key(Key::Escape, Modifiers::NONE));
     rig.frame(&src, &mut st, vec![]);
-    assert!(st.xref_popup.is_none());
+    assert!(st.xrefs_popup().is_none());
 
     // Ctrl+G — goto popup.
     rig.frame(&src, &mut st, key(Key::G, Modifiers::COMMAND));
@@ -2286,10 +2270,10 @@ fn xref_popup_survives_hover_frames() {
     let mut ev = key(Key::X, Modifiers::NONE);
     ev.insert(0, Event::PointerMoved(hover));
     rig.frame(&src, &mut st, ev);
-    assert!(st.xref_popup.is_some());
+    assert!(st.xrefs_popup().is_some());
     for i in 0..10 {
         let (_, _, texts) = rig.frame_full(&src, &mut st, vec![Event::PointerMoved(hover)]);
-        assert!(st.xref_popup.is_some(), "popup закрылся на кадре {i}");
+        assert!(st.xrefs_popup().is_some(), "popup закрылся на кадре {i}");
         if i > 0 {
             assert!(
                 texts.iter().any(|t| t.starts_with("Xrefs")),
@@ -2328,7 +2312,10 @@ fn drag_across_rows_selects_line_range() {
     assert_eq!(st.selection.len(), 5, "строки 3..=7");
     assert!(st.is_selected(3) && st.is_selected(7));
     assert_eq!(st.cursor_line(), Some(7));
-    assert!(st.char_sel.is_none(), "диапазон строк — не char-selection");
+    assert!(
+        st.char_selection().is_none(),
+        "диапазон строк — не char-selection"
+    );
 
     // Ctrl+C копирует все 5 строк.
     let (_, cmds) = rig.copy_frame(&src, &mut st, key(Key::C, Modifiers::COMMAND));
@@ -2359,12 +2346,15 @@ fn mark_via_m_and_enter() {
     rig.frame(&src, &mut st, key(Key::ArrowDown, Modifiers::SHIFT));
     rig.frame(&src, &mut st, key(Key::ArrowDown, Modifiers::SHIFT));
     let (mut event, _) = rig.frame(&src, &mut st, key(Key::M, Modifiers::NONE));
-    assert!(st.mark_popup.is_none(), "gather must span multiple frames");
+    assert!(
+        st.mark_popup().is_none(),
+        "gather must span multiple frames"
+    );
     let mut gathered = Vec::new();
     for _ in 0..128 {
         assert!(event.mark_changed.is_none(), "gather cannot apply marks");
         gathered.extend(event.bulk_completed);
-        if st.mark_popup.is_some() {
+        if st.mark_popup().is_some() {
             break;
         }
         let status = st.bulk_status.expect("gather unexpectedly inactive");
@@ -2373,7 +2363,7 @@ fn mark_via_m_and_enter() {
         assert_eq!(status.outcome, None, "gather failed: {status:?}");
         event = rig.frame(&src, &mut st, vec![]).0;
     }
-    let p = st.mark_popup.as_ref().expect("mark popup");
+    let p = st.mark_popup().expect("mark popup");
     let expected = [0x1010, 0x1014, 0x1018];
     assert_eq!(p.addresses, expected);
     assert_eq!(gathered.len(), 1);
@@ -2386,7 +2376,7 @@ fn mark_via_m_and_enter() {
     assert!(focused.bulk_completed.is_empty());
     assert!(st.marks.is_empty());
     let (mut event, _) = rig.frame(&src, &mut st, key(Key::Enter, Modifiers::NONE));
-    assert!(st.mark_popup.is_none());
+    assert!(st.mark_popup().is_none());
     let mut addresses = Vec::new();
     let mut completions = Vec::new();
     let mut batches = 0;
@@ -2443,22 +2433,22 @@ fn xref_panel_survives_body_click() {
     let row_h = rig.cfg.row_height(rig.cfg.font_size);
     rig.frame(&src, &mut st, click(Pos2::new(400.0, 5.5 * row_h)));
     rig.frame(&src, &mut st, key(Key::X, Modifiers::NONE));
-    let p = st.xref_popup.as_ref().expect("panel");
+    let p = st.xrefs_popup().expect("panel");
     // Строка 5 — `jz loc_…` → секция «из строки» собрана из токенов.
     assert_eq!(p.from.len(), 1);
     assert_eq!(p.from[0].addr, 0x1000 + 5 * 4 + 12);
     // Клик по листингу панель не закрывает; переход через goto — тоже.
     rig.frame(&src, &mut st, click(Pos2::new(400.0, 2.5 * row_h)));
-    assert!(st.xref_popup.is_some());
+    assert!(st.xrefs_popup().is_some());
     st.goto_address(0x1000 + 100 * 4);
     rig.frame(&src, &mut st, vec![]);
-    assert!(st.xref_popup.is_some());
+    assert!(st.xrefs_popup().is_some());
     assert_eq!(st.cursor_line(), Some(100));
     // Повторный X на другом адресе — переоткрывает; Esc — закрывает.
     rig.frame(&src, &mut st, key(Key::X, Modifiers::NONE));
-    assert_eq!(st.xref_popup.as_ref().unwrap().addr, 0x1000 + 100 * 4);
+    assert_eq!(st.xrefs_popup().unwrap().addr, 0x1000 + 100 * 4);
     rig.frame(&src, &mut st, key(Key::Escape, Modifiers::NONE));
-    assert!(st.xref_popup.is_none());
+    assert!(st.xrefs_popup().is_none());
 }
 
 fn text_event(t: &str) -> Vec<Event> {
@@ -2482,7 +2472,7 @@ fn comment_and_rename_commit_on_enter() {
     rig.frame(&src, &mut st, click(Pos2::new(400.0, 4.5 * row_h)));
     // `;` → редактор с текстом «x»; заменяем на «hello» и Enter.
     rig.frame(&src, &mut st, key(Key::Semicolon, Modifiers::NONE));
-    assert!(st.editing.is_some());
+    assert!(st.edit_context().is_some());
     rig.frame(&src, &mut st, vec![]); // фокус в TextEdit
     rig.frame(&src, &mut st, text_event("hello"));
     let (ev, _) = rig.frame(&src, &mut st, key(Key::Enter, Modifiers::NONE));
@@ -2490,13 +2480,13 @@ fn comment_and_rename_commit_on_enter() {
     assert_eq!(c.line, 4);
     assert_eq!(c.address, Some(0x1000 + 16));
     assert_eq!(c.text, "hello");
-    assert!(st.editing.is_none());
+    assert!(st.edit_context().is_none());
     // Esc — отмена без события.
     rig.frame(&src, &mut st, key(Key::Semicolon, Modifiers::NONE));
     rig.frame(&src, &mut st, vec![]);
     let (ev, _) = rig.frame(&src, &mut st, key(Key::Escape, Modifiers::NONE));
     assert!(ev.comment_edited.is_none());
-    assert!(st.editing.is_none());
+    assert!(st.edit_context().is_none());
 
     // N на строке 10 (заголовок sub_1028) → rename.
     st.scroll_to_line(10);
@@ -2504,7 +2494,7 @@ fn comment_and_rename_commit_on_enter() {
     rig.frame(&src, &mut st, vec![]);
     assert_eq!(st.cursor_line(), Some(10));
     rig.frame(&src, &mut st, key(Key::N, Modifiers::NONE));
-    assert!(st.editing.is_some());
+    assert!(st.edit_context().is_some());
     rig.frame(&src, &mut st, vec![]);
     rig.frame(&src, &mut st, text_event("main"));
     let (ev, _) = rig.frame(&src, &mut st, key(Key::Enter, Modifiers::NONE));
@@ -2512,6 +2502,82 @@ fn comment_and_rename_commit_on_enter() {
     assert_eq!(r.symbol, SymbolId(10));
     assert_eq!(r.old, "sub_1028");
     assert_eq!(r.new, "main");
+}
+
+/// Редактирование — opt-in: при `ListingConfig::default()` виджет ведёт себя
+/// как read-only (ни хоткеев, ни пунктов меню, ни программного открытия).
+#[test]
+fn editing_is_opt_in_by_default() {
+    let src = Fake::new(1000, 0x1000);
+    assert!(!ListingConfig::default().editable);
+    let row_h = {
+        let c = ListingConfig::default();
+        c.row_height(c.font_size)
+    };
+    for enabled in [false, true] {
+        let mut rig = Rig::new(Vec2::new(900.0, 600.0));
+        rig.cfg = ListingConfig {
+            editable: enabled,
+            ..ListingConfig::default()
+        };
+        let mut st = ListingState::new();
+        rig.frame(&src, &mut st, vec![]);
+        rig.frame(&src, &mut st, click(Pos2::new(400.0, 4.5 * row_h)));
+        let mut opened = false;
+        for line in [4usize, 10] {
+            st.scroll_to_line(line);
+            rig.frame(&src, &mut st, vec![]);
+            rig.frame(&src, &mut st, vec![]);
+            for hotkey in [Key::Semicolon, Key::N] {
+                let (events, _) = rig.frame(&src, &mut st, key(hotkey, Modifiers::NONE));
+                opened |= st.edit_context().is_some();
+                assert!(events.comment_edited.is_none() && events.symbol_renamed.is_none());
+                if st.edit_context().is_some() {
+                    st.cancel_edit();
+                }
+            }
+            // `:` — не хоткей редактирования ни в каком режиме.
+            rig.frame(&src, &mut st, key(Key::Colon, Modifiers::NONE));
+            opened |= st.edit_context().is_some();
+            let (events, _) = rig.frame(
+                &src,
+                &mut st,
+                ev::double_click(Pos2::new(250.0, 1.5 * row_h), Modifiers::NONE),
+            );
+            assert!(events.comment_edited.is_none() && events.symbol_renamed.is_none());
+            if st.edit_context().is_some() {
+                st.cancel_edit();
+            }
+        }
+        // Контекстное меню строки с комментарием.
+        st.scroll_to_line(4);
+        rig.frame(&src, &mut st, vec![]);
+        rig.frame(&src, &mut st, vec![]);
+        rig.frame(
+            &src,
+            &mut st,
+            ev::right_click(Pos2::new(400.0, 4.5 * row_h), Modifiers::NONE),
+        );
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            texts = rig.frame_full(&src, &mut st, vec![]).2;
+        }
+        let has_edit_entries = texts
+            .iter()
+            .any(|t| t.contains("Комментарий") || t.contains("Переименовать"));
+        if enabled {
+            assert!(opened, "с editable: true хоткеи открывают редактор");
+            assert!(has_edit_entries, "с editable: true меню содержит пункты");
+        } else {
+            assert!(!opened, "по умолчанию редактор не открывается");
+            assert!(!has_edit_entries, "в меню нет пунктов редактирования");
+            assert!(
+                !st.begin_edit(&src, &rig.cfg, 4, egui_listing::EditableRole::Comment, None),
+                "begin_edit отказывает при editable: false"
+            );
+            assert!(st.edit_context().is_none());
+        }
+    }
 }
 
 #[test]
@@ -2575,13 +2641,13 @@ fn editing_hotkeys_respect_roles_and_source_policy() {
             rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
             let (events, _) = rig.frame(&source, &mut state, key(hotkey, Modifiers::NONE));
             assert_eq!(
-                state.editing.is_some(),
+                state.edit_context().is_some(),
                 enabled && permitted,
                 "line={line}, key={hotkey:?}"
             );
             assert!(events.symbol_renamed.is_none() && events.comment_edited.is_none());
             if hotkey == Key::N && enabled && permitted {
-                assert_eq!(state.editing.as_ref().unwrap().symbol, Some(SymbolId(9)));
+                assert_eq!(state.edit_context().unwrap().symbol, Some(SymbolId(9)));
             }
         }
     }
@@ -2601,7 +2667,7 @@ fn editing_hotkeys_respect_roles_and_source_policy() {
     rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
     rig.frame(&source, &mut state, key(Key::N, Modifiers::NONE));
     assert!(
-        state.editing.is_none(),
+        state.edit_context().is_none(),
         "hover readonly не перенаправляет rename"
     );
 }
@@ -2618,10 +2684,10 @@ fn editor_hands_focus_to_external_field_without_committing_draft() {
             rig.frame(&source, &mut state, vec![]);
             rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
             rig.frame(&source, &mut state, key(Key::Semicolon, Modifiers::NONE));
-            assert!(state.editing.is_some());
+            assert!(state.edit_context().is_some());
             rig.frame(&source, &mut state, vec![]);
             rig.frame(&source, &mut state, text_event("unsaved-draft"));
-            assert_eq!(state.editing.as_ref().unwrap().buffer, "unsaved-draft");
+            assert_eq!(state.edit_context().unwrap().buffer, "unsaved-draft");
             let (events, _) = rig.frame(
                 &source,
                 &mut state,
@@ -2640,7 +2706,10 @@ fn editor_hands_focus_to_external_field_without_committing_draft() {
             };
             let (events, _) = rig.frame(&source, &mut state, input);
             assert!(events.comment_edited.is_none() && events.symbol_renamed.is_none());
-            assert!(state.editing.is_none(), "внешний фокус завершает редактор");
+            assert!(
+                state.edit_context().is_none(),
+                "внешний фокус завершает редактор"
+            );
             assert!(!rig.rig.ctx().memory(|m| m.has_focus(Id::new("t"))));
             if action.is_none() {
                 assert_eq!(&*rig.external_text.borrow(), "external-input");
@@ -2705,11 +2774,11 @@ fn reset_document_refreshes_same_version_data_and_returns_draft() {
     rig.frame(&source_a, &mut state, vec![]);
     rig.frame(&source_a, &mut state, text_event("preserve-this-draft"));
     state.selection.replace_range(1..4);
-    state.char_sel = Some(egui_listing::CharSelection {
+    state.set_char_selection(Some(egui_listing::CharSelection {
         line: 2,
         start: 1,
         end: 3,
-    });
+    }));
     state.highlight.locked = Some(17);
     state.bookmarks.toggle(0x1008, "old bookmark");
     state.marks.set(
@@ -2735,7 +2804,9 @@ fn reset_document_refreshes_same_version_data_and_returns_draft() {
     assert_eq!(state.font_size, Some(17.0));
     assert!(state.hide_addr && state.hide_bytes);
     assert!(state.cached_lines().is_empty() && state.visible_range().is_empty());
-    assert!(state.cursor.is_none() && state.char_sel.is_none() && state.selection.is_empty());
+    assert!(
+        state.cursor.is_none() && state.char_selection().is_none() && state.selection.is_empty()
+    );
     assert!(state.history.is_empty() && state.bookmarks.is_empty() && state.marks.is_empty());
     assert!(state.highlight.active().is_none());
     assert!(!state.overlay_open() && !state.panel_open());
@@ -2767,9 +2838,9 @@ fn reset_document_refreshes_same_version_data_and_returns_draft() {
     );
     rig.frame(&source_b, &mut state, key(Key::Semicolon, Modifiers::NONE));
     rig.frame(&source_b, &mut state, vec![]);
-    assert_eq!(state.editing.as_ref().unwrap().old, "DOC_B");
+    assert_eq!(state.edit_context().unwrap().old, "DOC_B");
     rig.frame(&source_b, &mut state, text_event("fresh-draft"));
-    assert_eq!(state.editing.as_ref().unwrap().buffer, "fresh-draft");
+    assert_eq!(state.edit_context().unwrap().buffer, "fresh-draft");
     assert_eq!(state.reset_document().unwrap().buffer, "fresh-draft");
     assert!(state.reset_document().is_none());
 }
@@ -2858,7 +2929,7 @@ fn editor_interruptions_preserve_draft_without_mutation_events() {
             "lossless draft case={case}"
         );
         assert!(events.comment_edited.is_none() && events.symbol_renamed.is_none());
-        assert!(state.editing.is_none());
+        assert!(state.edit_context().is_none());
         let (events, _) = rig.frame(&&source, &mut state, key(Key::Enter, Modifiers::NONE));
         assert!(
             events.edit_interrupted.is_none(),
@@ -2982,10 +3053,10 @@ fn open_test_draft<S: ListingSource>(
             Modifiers::NONE,
         ),
     );
-    assert!(state.editing.is_some());
+    assert!(state.edit_context().is_some());
     rig.frame(source, state, vec![]);
     rig.frame(source, state, text_event(" draft Δ  "));
-    assert_eq!(state.editing.as_ref().unwrap().buffer, " draft Δ  ");
+    assert_eq!(state.edit_context().unwrap().buffer, " draft Δ  ");
 }
 
 #[test]
@@ -3000,7 +3071,7 @@ fn editor_retains_unique_symbol_after_reorder_and_live_bump() {
         let (events, _) = rig.frame(&source, &mut state, vec![]);
         assert!(events.edit_interrupted.is_none());
         assert_eq!(
-            state.editing.as_ref().unwrap().token,
+            state.edit_context().unwrap().token,
             Some(egui_listing::TokenRef::Operand(if relocate {
                 2
             } else {
@@ -3008,7 +3079,7 @@ fn editor_retains_unique_symbol_after_reorder_and_live_bump() {
             }))
         );
         rig.frame(&source, &mut state, text_event("!"));
-        assert_eq!(state.editing.as_ref().unwrap().buffer, " draft Δ  !");
+        assert_eq!(state.edit_context().unwrap().buffer, " draft Δ  !");
         let (events, _) = rig.frame(&source, &mut state, key(Key::Enter, Modifiers::NONE));
         assert!(events.edit_interrupted.is_none());
         let rename = events.symbol_renamed.unwrap();
@@ -3019,7 +3090,7 @@ fn editor_retains_unique_symbol_after_reorder_and_live_bump() {
 }
 
 #[test]
-fn editor_rejects_mid_frame_version_change_and_unowned_context() {
+fn editor_rejects_mid_frame_version_change() {
     use egui_listing::EditInterruptionReason as Reason;
     struct UnstableVersion {
         source: EditingDocument,
@@ -3056,20 +3127,11 @@ fn editor_rejects_mid_frame_version_change_and_unowned_context() {
     let rig = Rig::new(Vec2::new(900.0, 600.0));
     let mut state = ListingState::new();
     open_test_draft(&rig, &source, &mut state, false);
-    let detached = state.editing.as_ref().unwrap().clone();
     source.bump_at.set(Some(source.reads.get() + 1));
     let (events, _) = rig.frame(&source, &mut state, key(Key::Enter, Modifiers::NONE));
     let interrupted = events.edit_interrupted.unwrap();
     assert_eq!(interrupted.reason, Reason::DataChanged);
     assert_eq!(interrupted.draft.buffer, " draft Δ  ");
-    assert!(events.symbol_renamed.is_none() && events.comment_edited.is_none());
-    let mut unowned = ListingState::new();
-    unowned.editing = Some(detached);
-    let (events, _) = rig.frame(&source.source, &mut unowned, vec![]);
-    assert_eq!(
-        events.edit_interrupted.unwrap().reason,
-        Reason::MissingOrigin
-    );
     assert!(events.symbol_renamed.is_none() && events.comment_edited.is_none());
 }
 
@@ -3095,9 +3157,9 @@ fn programmatic_editor_requires_fresh_cache_and_keeps_active_draft() {
         EditableRole::Label,
         Some(TokenRef::Operand(0))
     ));
-    state.editing.as_mut().unwrap().buffer = "programmatic draft".into();
+    *state.edit_buffer_mut().unwrap() = "programmatic draft".into();
     assert!(!state.begin_edit(&source, &rig.cfg, 2, EditableRole::Comment, None));
-    assert_eq!(state.editing.as_ref().unwrap().buffer, "programmatic draft");
+    assert_eq!(state.edit_context().unwrap().buffer, "programmatic draft");
     let (events, _) = rig.frame(&source, &mut state, vec![]);
     assert!(events.edit_interrupted.is_none());
     state.close_overlays();
@@ -3116,78 +3178,29 @@ fn programmatic_editor_requires_fresh_cache_and_keeps_active_draft() {
 fn interrupted_draft_blocks_same_frame_editor_reopening() {
     use egui_listing::EditInterruptionReason;
     for hotkey in [Key::N, Key::Semicolon] {
-        let source = EditingDocument::new();
+        let mut source = EditingDocument::new();
         let rig = Rig::new(Vec2::new(900.0, 600.0));
         let mut state = ListingState::new();
         open_test_draft(&rig, &source, &mut state, false);
-        state.editing.as_mut().unwrap().old = "spoof".into();
+        // Законная причина прерывания: у строки сменилась идентичность.
+        source.identity += 1;
+        source.version += 1;
         rig.rig.ctx().memory_mut(|m| m.request_focus(Id::new("t")));
         let (events, _) = rig.frame(&source, &mut state, key(hotkey, Modifiers::NONE));
         let interrupted = events.edit_interrupted.expect("first draft retained");
-        assert_eq!(interrupted.reason, EditInterruptionReason::MissingOrigin);
+        assert_eq!(interrupted.reason, EditInterruptionReason::IdentityChanged);
         assert_eq!(interrupted.draft.buffer, " draft Δ  ");
-        assert!(state.editing.is_none(), "same-frame reopening: {hotkey:?}");
+        assert!(
+            state.edit_context().is_none(),
+            "same-frame reopening: {hotkey:?}"
+        );
         assert!(events.symbol_renamed.is_none() && events.comment_edited.is_none());
         rig.frame(&source, &mut state, key(hotkey, Modifiers::NONE));
-        assert!(state.editing.is_some(), "next frame permits reopening");
+        assert!(
+            state.edit_context().is_some(),
+            "next frame permits reopening"
+        );
     }
-}
-
-#[test]
-fn editor_public_target_fields_cannot_rewrite_session_origin() {
-    use egui_listing::{EditInterruptionReason as Reason, EditableRole};
-    for case in 0..6 {
-        let mut source = EditingDocument::new();
-        source.other_symbol = true;
-        let rig = Rig::new(Vec2::new(900.0, 600.0));
-        let mut state = ListingState::new();
-        open_test_draft(&rig, &source, &mut state, false);
-        let draft = state.editing.as_mut().unwrap();
-        match case {
-            0 => {
-                draft.symbol = Some(SymbolId(9));
-                draft.old = "beta".into();
-            }
-            1 => {
-                draft.old = "changed_name".into();
-                source.name = "changed_name";
-                source.version += 1;
-            }
-            2 => {
-                draft.address = Some(0x100C);
-            }
-            3 => {
-                draft.role = EditableRole::Comment;
-            }
-            4 => {
-                draft.line = 3;
-            }
-            5 => {
-                draft.line = 3;
-                source.version += 1;
-            }
-            _ => unreachable!(),
-        }
-        let (events, _) = rig.frame(&source, &mut state, key(Key::Enter, Modifiers::NONE));
-        let interrupted = events.edit_interrupted.expect("protected target fields");
-        assert_eq!(interrupted.reason, Reason::MissingOrigin, "case={case}");
-        assert_eq!(interrupted.draft.buffer, " draft Δ  ");
-        assert!(events.symbol_renamed.is_none() && events.comment_edited.is_none());
-    }
-    let source = EditingDocument::new();
-    let rig = Rig::new(Vec2::new(900.0, 600.0));
-    let mut state = ListingState::new();
-    open_test_draft(&rig, &source, &mut state, false);
-    let detached = state.editing.as_ref().unwrap().clone();
-    rig.frame(&source, &mut state, key(Key::Escape, Modifiers::NONE));
-    assert!(state.editing.is_none());
-    state.editing = Some(detached);
-    let (events, _) = rig.frame(&source, &mut state, vec![]);
-    assert_eq!(
-        events.edit_interrupted.unwrap().reason,
-        Reason::MissingOrigin
-    );
-    assert!(events.symbol_renamed.is_none() && events.comment_edited.is_none());
 }
 
 #[test]
@@ -3204,7 +3217,7 @@ fn editor_own_enter_and_escape_return_focus_to_navigation() {
         rig.frame(&source, &mut state, text_event("own-draft"));
         let (events, _) = rig.frame(&source, &mut state, key(action, Modifiers::NONE));
         assert_eq!(events.comment_edited.is_some(), action == Key::Enter);
-        assert!(state.editing.is_none());
+        assert!(state.edit_context().is_none());
         assert!(rig.rig.ctx().memory(|m| m.has_focus(Id::new("t"))));
         rig.frame(&source, &mut state, key(Key::ArrowDown, Modifiers::NONE));
         assert_eq!(state.cursor_line(), Some(5));
@@ -3246,7 +3259,7 @@ fn hotkeys_survive_panel_click_and_toolbar_focus() {
     assert_eq!(st.cursor_line(), Some(5));
     rig.frame(&src, &mut st, key(Key::X, Modifiers::NONE));
     rig.frame(&src, &mut st, vec![]);
-    let p = st.xref_popup.as_ref().unwrap();
+    let p = st.xrefs_popup().unwrap();
     assert_eq!(p.from.len(), 1);
     let area = rig
         .rig
@@ -3263,7 +3276,7 @@ fn hotkeys_survive_panel_click_and_toolbar_focus() {
         yy += 6.0;
     }
     assert!(navigated, "клик по строке панели → переход");
-    assert!(st.xref_popup.is_some(), "панель осталась открытой");
+    assert!(st.xrefs_popup().is_some(), "панель осталась открытой");
     assert_eq!(st.cursor_line(), Some(8));
     // Фокус у листинга: ↓ двигает курсор.
     rig.frame(&src, &mut st, key(Key::ArrowDown, Modifiers::NONE));
@@ -3286,7 +3299,7 @@ fn selection_and_editor_survive_version_bump() {
     rig.frame(&src, &mut st, key(Key::ArrowDown, Modifiers::SHIFT));
     assert_eq!(st.selection.len(), 3);
     rig.frame(&src, &mut st, key(Key::Semicolon, Modifiers::NONE));
-    assert!(st.editing.is_some());
+    assert!(st.edit_context().is_some());
     rig.frame(&src, &mut st, vec![]);
     // «Стриминг»: 1000 строк добавилось в начало.
     src.base -= 1000 * 4;
@@ -3297,7 +3310,7 @@ fn selection_and_editor_survive_version_bump() {
     assert_eq!(st.selection.len(), 3, "выделение перенесено по адресам");
     assert!(st.is_selected(1004) && st.is_selected(1006));
     assert_eq!(
-        st.editing.as_ref().map(|e| e.line),
+        st.edit_context().map(|e| e.line),
         Some(1006),
         "редактор переехал вместе со строкой"
     );
@@ -3305,7 +3318,7 @@ fn selection_and_editor_survive_version_bump() {
     src.version = 3;
     rig.frame(&src, &mut st, vec![]);
     assert_eq!(st.selection.len(), 3);
-    assert!(st.editing.is_some());
+    assert!(st.edit_context().is_some());
 }
 
 #[test]
@@ -4253,7 +4266,7 @@ fn editor_keeps_focus_and_input_across_version_bump() {
     src.version = 2;
     rig.frame(&src, &mut st, vec![]);
     rig.frame(&src, &mut st, vec![]);
-    assert_eq!(st.editing.as_ref().map(|e| e.line), Some(1004));
+    assert_eq!(st.edit_context().map(|e| e.line), Some(1004));
     rig.frame(&src, &mut st, text_event("abc"));
     let (ev, _) = rig.frame(&src, &mut st, key(Key::Enter, Modifiers::NONE));
     let c = ev
@@ -4261,7 +4274,7 @@ fn editor_keeps_focus_and_input_across_version_bump() {
         .expect("ввод после смены версии дошёл до редактора");
     assert_eq!(c.text, "abc");
     assert_eq!(c.line, 1004);
-    assert!(st.editing.is_none());
+    assert!(st.edit_context().is_none());
 }
 
 /// Все строки, кроме последней, — длинные комментарии; последняя —
@@ -5348,7 +5361,7 @@ fn rename_hotkey_uses_drawn_scroll_for_hovered_symbol() {
     let mut ev = key(Key::N, Modifiers::NONE);
     ev.insert(0, Event::PointerMoved(p));
     rig.frame(&src, &mut st, ev);
-    let ed = st.editing.as_ref().expect("rename открыт");
+    let ed = st.edit_context().expect("rename открыт");
     assert_eq!(ed.line, 15);
     assert_eq!(
         ed.token,

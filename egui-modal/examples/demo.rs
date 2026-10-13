@@ -2,7 +2,7 @@
 //! info/warning/error/danger. Enter — primary, Esc — cancel.
 
 use eframe::egui;
-use egui_modal::{ButtonKind, Modal, ModalIcon};
+use egui_modal::{ButtonKind, Modal, ModalAction, ModalIcon};
 
 #[derive(Default)]
 struct App {
@@ -43,14 +43,13 @@ impl eframe::App for App {
                 .show(&ctx, |ui, m| {
                     ui.label("Файл проекта сохранён в новой ревизии.");
                     m.footer(
-                        ui,
                         |_ui, _s| {},
                         |ui, s| {
                             let _ = s.button(ui, "Ок", ButtonKind::Primary).primary();
                         },
                     );
                 });
-            if out.clicked_primary {
+            if out.action == Some(ModalAction::Primary) {
                 self.last = "info: Ok".into();
             }
         }
@@ -58,11 +57,11 @@ impl eframe::App for App {
             let out = Modal::new("confirm")
                 .title("Перегруппировать окна?")
                 .icon(ModalIcon::Question)
+                .close_button(true)
                 .open(&mut self.show_confirm)
                 .show(&ctx, |ui, m| {
                     ui.label("Текущая раскладка будет сброшена к стандартной.");
                     m.footer(
-                        ui,
                         |ui, s| {
                             let _ = s.button(ui, "Отмена", ButtonKind::Default).cancel();
                         },
@@ -71,9 +70,9 @@ impl eframe::App for App {
                         },
                     );
                 });
-            if out.clicked_primary {
+            if out.action == Some(ModalAction::Primary) {
                 self.last = "confirm: сброшено".into();
-            } else if out.clicked_cancel {
+            } else if out.action.is_some_and(ModalAction::is_cancel) {
                 self.last = "confirm: отмена".into();
             }
         }
@@ -81,13 +80,13 @@ impl eframe::App for App {
             let out = Modal::new("danger")
                 .title("Удалить проект?")
                 .icon(ModalIcon::Error)
+                .close_button(true)
                 .open(&mut self.show_danger)
                 .show(&ctx, |ui, m| {
                     ui.label(
                         "Это действие невозможно отменить. Все распакованные образы будут потеряны.",
                     );
                     m.footer(
-                        ui,
                         |ui, s| {
                             let _ = s.button(ui, "Оставить", ButtonKind::Default).cancel();
                         },
@@ -96,9 +95,9 @@ impl eframe::App for App {
                         },
                     );
                 });
-            if out.clicked_primary {
+            if out.action == Some(ModalAction::Primary) {
                 self.last = "danger: удалили".into();
-            } else if out.clicked_cancel {
+            } else if out.action.is_some_and(ModalAction::is_cancel) {
                 self.last = "danger: оставили".into();
             }
         }

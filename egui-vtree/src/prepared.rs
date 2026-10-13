@@ -757,7 +757,7 @@ mod tests {
         s.set_prepared_visibility(false);
         assert!(
             s.prepared_actions_ready(&snap.arena, &cols),
-            "legacy sync не gated"
+            "синхронный режим не gated"
         );
     }
     #[test]

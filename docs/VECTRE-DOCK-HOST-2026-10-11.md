@@ -84,8 +84,8 @@ Narrator, native DPI/IME. Изменения раскладки и хоста **
 ## Требования современного хоста после сверки с VectRE
 
 Подробный [аудит DPI/герцовки/latency/архитектуры](HOST-DISPLAY-AUDIT-2026-10-11.md).
-Новый `chrome::title_bar_with_labels` принимает `ChromeLabels` для RU/EN или
-любого языка приложения. Старый `title_bar` сохраняет русские defaults.
+Поле `TitleBar::labels` принимает `ChromeLabels` для RU/EN или любого языка
+приложения; `ChromeLabels::default()` — русские подписи.
 Focus pacing хоста следует монитору до 1000 Гц; фиксированный 60 FPS floor
 VectRE при миграции переносить поверх него не следует. Background=100 мс
 настраивается отдельно; частота публикации анализа не ограничивает drag/scroll.

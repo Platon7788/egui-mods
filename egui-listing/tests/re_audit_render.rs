@@ -136,11 +136,11 @@ fn wrapped_character_selection_emits_only_viewport_rectangles_without_truncation
         let (_, code) = state.visible_line(0).expect("строка построена");
         assert_eq!(code.unwrapped(), expected);
         assert!(state.visual_rows_of(0) > 20, "строка выше viewport");
-        state.char_sel = Some(CharSelection {
+        state.set_char_selection(Some(CharSelection {
             line: 0,
             start: 0,
             end: usize::MAX,
-        });
+        }));
         let limit = (260.0 / config.row_height(config.font_size)).ceil() as usize + 2;
         for (name, position) in [("top", 0.0), ("middle", 0.5), ("tail", 1.0)] {
             state.scroll_row = position;

@@ -118,11 +118,11 @@ detection → per-byte styles → painting → input → overlays → budgeted j
   `ColumnLabels::english()` — "Address"/"Text", or your own): the crate does not impose a UI
   language.
 - **UI texts** — `cfg.texts` (`HexLabels::russian()` by default, `HexLabels::english()`, or
-  your own fields): copy-format names (`CopyFormat::label_in(&labels)`; `label()` stays
-  Russian), window titles, goto/search errors and hints, tooltips, the bookmarks hint (rendered
+  your own fields): copy-format names (`CopyFormat::label_in(&labels)`; the Russian
+  `label()` of `CopyFormat`/`RegionKind`/`ByteCategory` is gone), window titles, goto/search errors and hints, tooltips, the bookmarks hint (rendered
   from the actual `KeyMap`), the screen-reader summary. Templates use `{addr}`-style
-  placeholders. Goto errors (`eval_goto_in`), `Pattern` errors (`Pattern::from_query_in`,
-  `PatternError::message`), `FillError::message`, `RegionKind::label_in`,
+  placeholders. Goto errors (`eval_goto` returns `GotoError`; `GotoError::message(&labels)`), `Pattern` errors
+  (`Pattern::from_query` returns `PatternError`; `PatternError::message`), `FillError::message`, `RegionKind::label_in`,
   `ByteCategory::label_in` and the inspector captions are covered too. `HexLabels` is
   `#[non_exhaustive]`: start from `russian()`/`english()` and assign fields (a struct literal or
   `..Default::default()` does not compile outside the crate). Bump `revision` when you edit
@@ -220,7 +220,25 @@ detection → per-byte styles → painting → input → overlays → budgeted j
 `scroll_position`, `request_goto`, `request_search`, `find`, `find_scoped`, `search`,
 `undo/redo(source)`, `write_byte(s)`, `fill_offsets`, `fill_selection`, `with_undo_group`,
 `read_patched`, `byte_at`, `patches`, `take_patches`, `replace_patches`, `clear_patches`,
-`refresh_originals`, `bookmarks`, `history`, `set_font_size`, `overlay_open`, `close_overlays`.
+`refresh_originals`, `bookmarks` / `bookmarks_mut`, `history`, `set_font_size`, `overlay_open`, `close_overlays`.
+
+### Geometry
+
+`state.geometry()` returns the column geometry of the last frame (`egui_hex::layout::Geometry`,
+logical points; `None` before the first frame) and `state.drawn_scroll()` the `(first_row, frac)`
+the frame was drawn from. Together they place host overlays (markers, popups) over a byte or
+hit-test a pointer; the values are stable within a frame and change with font size, width or
+config. `state.glyph_layouts()` / `state.window_reads()` are diagnostic counters (they do not grow
+on an idle frame).
+
+```rust,ignore
+let g = state.geometry().unwrap();
+let (first, frac) = state.drawn_scroll();
+let row = offset / g.bpr as u64;
+let cell = (offset % g.bpr as u64) as usize / g.unit_bytes;
+let rect = g.cell_rect(g.row_y(first, frac, row), cell); // data cell of `offset`
+let hit = g.hit(pointer, first, frac, source.len());     // `Hit::Cell { offset, column, .. }`
+```
 
 ## `HexConfig`
 
@@ -235,7 +253,7 @@ detection → per-byte styles → painting → input → overlays → budgeted j
 | `categories` / `dim_zeros` | `true` / `true` | color by byte category, dimmed `00` |
 | `regions` | `Band` | region style: `Band` / `Ink` / `Both` |
 | `detect` | strings ≥ 5 (UTF-16 too), pointers 8 B aligned 4, entropy off | auto-detection layer |
-| `edit` | `Explicit` | `ReadOnly` / `Explicit` (F2 or double click) / `Direct`; **editing is on by default** — set `ReadOnly` for a viewer |
+| `edit` | `ReadOnly` | `ReadOnly` / `Explicit` (F2 or double click) / `Direct`; editing is opt-in |
 | `overview` / `overview_width` | `Regions` / `28.0` | overview strip (`Off`/`Regions`/`Entropy`/`Both`), width 8–512 px |
 | `search` | 4 ms per frame, 256 KiB chunk, 100 000 results | `SearchConfig { budget_ms, chunk, max_results }` |
 | `font_size` / `font_zoom` | `13.0` / `true` | base mono size; Ctrl+wheel zoom |

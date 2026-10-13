@@ -98,7 +98,7 @@ fn frame(
                 Pos2::new(right, ui.clip_rect().bottom()),
             ));
         }
-        egui_vtable::virtual_table_source(
+        egui_vtable::virtual_table(
             ui,
             Id::new("display"),
             source,

@@ -80,11 +80,10 @@
 //! в стоящее уведомление, внутри карточки растёт «×N»
 //! ([`ToastLabels::repeat`]), срок отсчитывается заново. Таймер при этом
 //! по-прежнему один `request_repaint_after` до ближайшего срока: ближайший
-//! `show` пересчитывает его под новый срок. [`Toasts::visible`] отдаёт
-//! список показанных уведомлений ([`ToastInfo`]) без рисования и без
-//! запроса кадров — для тестов и снимков. [`Toasts::queued`] отдаёт всю
-//! очередь (показанные и ждущие) без `Context`, забирая и канал
-//! [`ToastSender`].
+//! `show` пересчитывает его под новый срок. [`Toasts::queued`] отдаёт всю
+//! очередь ([`ToastInfo`], показанные и ждущие) без рисования и без
+//! запроса кадров — для тестов и снимков, забирая и канал
+//! [`ToastSender`]; фильтр по `shown` — то, что нарисовано.
 //!
 //! ## Из другого потока
 //!
@@ -357,13 +356,6 @@ impl Toast {
         self
     }
 
-    /// Прежнее имя [`Self::close_button`] (как в `egui-modal`).
-    #[deprecated(note = "переименовано в `close_button`")]
-    #[must_use]
-    pub fn closable(self, on: bool) -> Self {
-        self.close_button(on)
-    }
-
     /// Не закрывать уведомление по клику на кнопку действия. По умолчанию —
     /// закрывать.
     #[must_use]
@@ -486,7 +478,7 @@ pub struct ToastActionEvent {
     pub payload: Option<ToastPayload>,
 }
 
-/// Снимок уведомления очереди ([`Toasts::visible`], [`Toasts::queued`]) —
+/// Снимок уведомления очереди ([`Toasts::queued`]) —
 /// для тестов и снимков приложения.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -496,8 +488,6 @@ pub struct ToastInfo {
     /// Основной текст (без счётчика «×N»).
     pub text: String,
     pub detail: Option<String>,
-    /// Подпись первой кнопки действия.
-    pub action_label: Option<String>,
     /// Все кнопки действий (с payload, см. [`ToastAction::payload`]).
     pub actions: Vec<ToastAction>,
     /// Сколько осталось до автозакрытия на момент последнего кадра;
@@ -509,9 +499,8 @@ pub struct ToastInfo {
     pub remaining: Option<Duration>,
     /// Сколько раз пришла группа ([`Toast::group_key`]); 1 — без повторов.
     pub count: u32,
-    /// Нарисовано ли в последнем кадре. У [`Toasts::visible`] всегда `true`;
-    /// у [`Toasts::queued`] `false` для ждущих сверх [`Toasts::max_visible`]
-    /// и ещё не дошедших до первого кадра.
+    /// Нарисовано ли в последнем кадре: `false` для ждущих сверх
+    /// [`Toasts::max_visible`] и ещё не дошедших до первого кадра.
     pub shown: bool,
 }
 
@@ -666,7 +655,7 @@ impl Entry {
         }
     }
 
-    /// Снимок для [`Toasts::visible`] / [`Toasts::queued`]; `now` — время
+    /// Снимок для [`Toasts::queued`]; `now` — время
     /// egui, от которого считается остаток срока.
     fn info(&self, shown: bool, now: f64) -> ToastInfo {
         ToastInfo {
@@ -674,7 +663,6 @@ impl Entry {
             kind: self.toast.kind,
             text: self.toast.text.clone(),
             detail: self.toast.detail.clone(),
-            action_label: self.toast.actions.first().map(|a| a.label.clone()),
             actions: self.toast.actions.clone(),
             remaining: self
                 .deadline
@@ -953,24 +941,6 @@ impl Toasts {
         found
     }
 
-    /// Показанные сейчас уведомления в порядке очереди — для тестов и
-    /// снимков приложения. Чистое чтение: ничего не рисует, не будит UI и
-    /// не меняет очередь. Видимо то, что нарисовано в последнем кадре
-    /// (ждущие в очереди сверх [`Self::max_visible`], ещё не показанные и
-    /// закрываемые не входят). Остаток срока считается на время последнего
-    /// кадра и стоит на паузе вместе со сроками стека.
-    pub fn visible(&self, ctx: &Context) -> impl Iterator<Item = ToastInfo> + use<'_> {
-        let (time, focused) = ctx.input(|i| (i.time, i.focused));
-        let shown = self.items.len().min(self.max_visible);
-        let paused = !focused || self.items[..shown].iter().any(|e| e.hovered);
-        let last = self.last_seen.unwrap_or(time);
-        let now = if paused { last } else { time.max(last) };
-        self.items[..shown]
-            .iter()
-            .filter(|e| e.height.is_some() && e.closing.is_none())
-            .map(move |e| e.info(true, now))
-    }
-
     /// Вся очередь по порядку — показанные и ждущие (сверх
     /// [`Self::max_visible`] либо ещё не дошедшие до первого кадра), без
     /// закрываемых. Читается без `Context` и без рисования.
@@ -981,8 +951,8 @@ impl Toasts {
     /// запрашивается (будить UI уже успел `send`), а следующий `show` ведёт
     /// себя так, будто `queued` не вызывали: канал просто уже пуст.
     ///
-    /// [`ToastInfo::shown`] — нарисовано ли в последнем кадре (то же правило,
-    /// что у [`Self::visible`]). `remaining` у показанных считается на момент
+    /// [`ToastInfo::shown`] — нарисовано ли в последнем кадре (есть высота
+    /// карточки и место в первых [`Self::max_visible`]). `remaining` у показанных считается на момент
     /// последнего кадра (часов нет — без экстраполяции, поэтому между кадрами
     /// не убывает); у не показанных — `None`: срок не идёт, пока уведомление
     /// не стало видимым. Липкие тоже `None`; отличайте по `shown`.
@@ -1053,13 +1023,6 @@ impl Toasts {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
-    }
-
-    /// Id карточки уведомления: `ctx.read_response(..).rect` даёт её
-    /// прямоугольник (для тестов приложения).
-    #[must_use]
-    pub fn card_id(&self, id: ToastId) -> Id {
-        card_id_of(self.id_salt, id)
     }
 
     /// Id крестика уведомления — для `ctx.read_response(..)` в тестах

@@ -120,7 +120,7 @@ pub(crate) fn validate<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row =
     origin.explicitly_remapped = false;
 }
 
-/// Legacy уход с экрана/скрытие/фильтр применяет только уже проверенный draft.
+/// Уход с экрана/скрытие/фильтр применяет только уже проверенный draft.
 pub(crate) fn finish_undrawn<S: crate::TableSource + ?Sized>(
     view: ViewRef<'_>,
     rows: &S,

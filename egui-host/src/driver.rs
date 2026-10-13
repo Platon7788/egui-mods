@@ -18,12 +18,12 @@ use crate::volume::VolumeChange;
 use crate::wake::{Inbox, WakeState};
 
 #[cfg(test)]
-#[path = "h01_logic_metadata.rs"]
-mod h01_logic_metadata;
+#[path = "driver_metadata_tests.rs"]
+mod driver_metadata_tests;
 
 #[cfg(test)]
-#[path = "h03_shutdown_queue.rs"]
-mod h03_shutdown_queue;
+#[path = "driver_shutdown_tests.rs"]
+mod driver_shutdown_tests;
 
 /// Что делать циклу после прохода `about_to_wait`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

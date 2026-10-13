@@ -806,7 +806,7 @@ mod tests {
         st.set_view(crate::ProfView::Messages);
         let draw = |events, cap: &Capture, st: &mut ProfState| {
             rig.frame_dt(0.0, events, |ui| {
-                let _ = crate::prof_view(ui, Id::new("exact-messages"), cap, &cfg, &theme, st);
+                let _ = crate::widget::render(ui, Id::new("exact-messages"), cap, &cfg, &theme, st);
             })
         };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);

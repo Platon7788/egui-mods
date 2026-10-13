@@ -88,7 +88,7 @@ fn h03_oversized_pattern_is_visible_error_instead_of_silent_success() {
             .search()
             .error
             .as_ref()
-            .is_some_and(|error| !error.is_empty()),
+            .is_some_and(|error| !error.to_string().is_empty()),
         "pattern выше явного лимита должен вернуть диагностируемую ошибку"
     );
     assert!(!state.search().running());

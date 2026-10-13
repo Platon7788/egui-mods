@@ -479,10 +479,9 @@ fn remap_selection_moves_all_node_references() {
     state.scroll_to_node(ids[1]);
     let cloned = state.clone();
     let _ = format!("{cloned:?}");
-    let changed = state.remap_selection(|id| (id == ids[1]).then_some(ids[2]));
+    let changed = state.remap_selection(&t, |id| (id == ids[1]).then_some(ids[2]));
     assert!(changed);
     assert_eq!(state.selected().collect::<Vec<_>>(), vec![ids[2]]);
     assert_eq!(state.selection_anchor(), Some(ids[2]));
     assert_eq!(state.cursor(), Some(ids[2]));
-    let _ = t;
 }

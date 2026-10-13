@@ -289,7 +289,7 @@ fn primary_drop_uses_release_position_before_later_hover_and_secondary_cancels()
         ],
     );
     assert!(
-        !e.dropped && !e.drop_over,
+        !e.dropped && !e.drop_allowed(),
         "first non-primary release cancels the payload"
     );
 }

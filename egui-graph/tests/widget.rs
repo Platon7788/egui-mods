@@ -44,6 +44,8 @@ impl Rig {
         cfg.animate_layout = false;
         cfg.zoom_smoothing = 0.0;
         cfg.anim_duration = 0.0;
+        // Перетаскивание узлов — opt-in; большинство тестов его проверяют.
+        cfg.input.node_drag = true;
         Self {
             rig: egui_test_rig::Rig::new(size).sync_modifiers(ModifierSync::FromKeysAndPointer),
             cfg,
@@ -1189,6 +1191,39 @@ fn disabled_input_flags() {
     );
     assert!(f.ev.node_moved.is_empty());
     assert_eq!(st.position(ids[0]).unwrap().min, r.min, "node_drag = false");
+}
+
+/// Перетаскивание узлов — opt-in: с умолчаниями `GraphConfig` узел на месте.
+#[test]
+fn default_config_does_not_drag_nodes() {
+    assert!(!GraphConfig::default().input.node_drag);
+    assert!(!egui_graph::InputConfig::preset(egui_graph::InputPreset::Editor).node_drag);
+    let (mut g, ids) = small();
+    g.node_mut(ids[0]).unwrap().pos = Some(Pos2::new(10.0, 10.0));
+    let mut rig = Rig::new(Vec2::new(800.0, 600.0));
+    rig.cfg.layout.kind = LayoutKind::Manual;
+    rig.cfg.input = GraphConfig::default().input;
+    let mut st = GraphState::new();
+    rig.frame(&g, &mut st, vec![]);
+    st.camera_mut().set(Vec2::ZERO, 1.0);
+    rig.frame(&g, &mut st, vec![]);
+    let r = st.position(ids[0]).unwrap();
+    let from = st.graph_to_screen(Pos2::new(r.min.x + 20.0, r.min.y + 8.0));
+    rig.frame(&g, &mut st, ev::press(from, Modifiers::NONE));
+    for i in 1..=4 {
+        rig.frame(
+            &g,
+            &mut st,
+            vec![Event::PointerMoved(from + Vec2::new(20.0 * i as f32, 0.0))],
+        );
+    }
+    let f = rig.frame(
+        &g,
+        &mut st,
+        ev::release(from + Vec2::new(80.0, 0.0), Modifiers::NONE),
+    );
+    assert!(f.ev.node_moved.is_empty());
+    assert_eq!(st.position(ids[0]).unwrap().min, r.min, "узел не сдвинут");
 }
 
 /// DOT: без тел и без позиций; drag по миникарте.

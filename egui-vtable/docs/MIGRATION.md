@@ -39,7 +39,7 @@ colors: None }`, а через `cell()` запишите подпись, нап�
 
 Канонический `cell()` сохраняется для редактирования и copy. Accessibility
 label описывает display preview. Содержимое custom tooltip задаёт потребитель;
-legacy `hover_text` остаётся отдельным текстовым hook. Спецсимволы и
+текстовый `hover_text` остаётся отдельным hook. Спецсимволы и
 комбинируемые знаки — обычный Unicode; индексы
 spans являются байтовыми границами, а не номерами символов или графем.
 
@@ -69,9 +69,9 @@ identity и содержимого, влияющего на сортировку
 
 UI-state квалифицирует локальный `NodeId` экземпляром арены. Замена/clone
 сбрасывает старые ссылки документа. Для намеренного переноса вызывайте
-`remap_selection_to(&new_arena, map)` либо привязывайте новую арену перед
-программным назначением её выделения. Legacy `remap_selection` является
-явным однократным намерением переноса. Корректность карты identity остаётся
+`remap_selection(&new_arena, map)` либо привязывайте новую арену перед
+программным назначением её выделения. `remap_selection` переносит выделение
+и сразу привязывает состояние к арене. Корректность карты identity остаётся
 за потребителем. Frozen drag provenance переживает rebuild.
 
 ## Ревизии и lazy-узлы
@@ -183,9 +183,8 @@ text в galley; факт визуальной обрезки возвращае�
 команду для своего текста; потеря нативного фокуса отключает команды строк.
 AltGr+A/C не запускают массовое выделение или копирование строк.
 
-`virtual_table_source[_with]` читает borrowed `TableSource::get(index)`;
-срезовый `virtual_table[_with]` остаётся совместимым адаптером того же движка.
-Адаптеры доступны для slice, Vec, array и общего RingBuffer. Источник обязан
+`virtual_table[_with]` читает borrowed `TableSource::get(index)`.
+`TableSource` реализован для slice, Vec, array и `StreamSource`. Источник обязан
 быть dense и неизменным во время вызова; отсутствующий допустимый индекс —
 нарушение его контракта (итератор диагностирует panic), не допустимый reset.
 
@@ -194,8 +193,8 @@ FIFO window к safe RingBuffer. `push_batch_from` сохраняет capacity в
 Vec; лимит batch и переполнение счётчиков проверяются до mutation, отказ
 сохраняет вход. `clear` создаёт новую identity. `get_mut` изменяет semantic
 revision. Append не требует смены caller rows_version; изменения ctx требуют
-`invalidate_view` или новой версии. Manual shift/apply_eviction с этим
-источником запрещены: UI уже применяет FIFO delta автоматически.
+`invalidate_view` или новой версии. UI применяет FIFO delta автоматически;
+ручного сдвига индексов нет.
 
 Выделение, редактор, cursor и scroll intents переносятся по surviving sequence.
 Вытесненный draft сохраняется до явного recovery. Собственный index-based DnD
@@ -216,21 +215,21 @@ budget, mutex отпускается до UI; оставшийся хвост с
 элементах не ограничивает размер T в байтах и время его callback/Drop.
 Native `streaming` demo paused по умолчанию; заданная producer нагрузка —
 предложенные данные, не измеренный throughput. Ошибки/дропы видимы отдельно
-от retention. `RetentionBuffer` остаётся альтернативой для arbitrary eviction.
+от retention.
 
 ### Несколько вкладок с сетевыми пакетами
 
 Для 20–100 вкладок обслуживание источников отделяется от отрисовки:
 `drain_into` → `push_batch_from` выполняются и для скрытых вкладок, а
-`virtual_table_source` вызывается только для отображаемых таблиц. Один общий
+`virtual_table` вызывается только для отображаемых таблиц. Один общий
 бюджет работы и справедливый обход очередей нужны на уровне приложения;
 индивидуальные лимиты drain сами по себе не ограничивают суммарное время кадра.
 Нельзя обслуживать только очередь активной вкладки: скрытые очереди заполнятся.
 
 Состояние скрытой таблицы синхронизируется лениво при следующем UI вызове или
-`filtered_len_source[_with]`. До синхронизации старые позиционные результаты
+`filtered_len[_with]`. До синхронизации старые позиционные результаты
 `selected`, `cursor`, `editing_cell` нельзя применять к изменившемуся источнику.
-`filtered_len_source` также обновляет индекс: это не бесплатная синхронизация
+`filtered_len` также обновляет индекс: это не бесплатная синхронизация
 скрытой таблицы с сортировкой. Для внешних действий храните sequence identity
 пакета и проверяйте, что он ещё находится в retained окне.
 
@@ -319,7 +318,7 @@ O(K + P + D), но при большом deficit K достигает R. Это 
 Поведение по умолчанию не меняется: `Refuse` отказывает целиком, как раньше.
 Новое в DnD: при `accept_drops` и `header` указатель над шапкой колонок даёт
 `drop_hovering == Some(false)`, курсор `NoDrop` и (если задан) `drag_label` с
-`allowed: false`; `drop_over` / `dropped` по-прежнему только над телом.
+`allowed: false`; `drop_allowed()` / `dropped` по-прежнему только над телом.
 
 Экспорт кадрами с бюджетом: возьмите `state.export_order(..)` один раз,
 обходите `order`, пишите `columns` через `cell`, а перед каждым куском
@@ -341,3 +340,25 @@ O(глубина × братья), на каждом узле обхода бы�
 
 `CopyTruncated::total` теперь `Option<usize>`: `None` — копию остановил лимит
 просмотра `max_scan_rows`, точное число неизвестно.
+
+## Удаление legacy (2026-10-13)
+
+Устаревшие и дублирующие API удалены. Старое имя -> замена:
+
+| Было | Стало |
+|---|---|
+| `TableState::scroll_row_debug` / `set_scroll_row_debug` | `scroll_row` / `set_scroll_row` |
+| `TreeState::scroll_to` | `TreeState::scroll_to_node` |
+| `TableState::apply_eviction`, `shift_indices_for_eviction` | `StreamSource` + `virtual_table`: FIFO-сдвиг применяет виджет |
+| `egui_mods_core::{RetentionBuffer, EvictionReport, EvictionPolicy, FifoOldest, BucketedFifo, Custom}` | `StreamSource` (FIFO) или свой буфер |
+| `MultiSelection::{retain_below_shift, apply_eviction}` | `MultiSelection::retain_prefix_shift(1)` |
+| `impl TableSource for RingBuffer` | `StreamSource` (или `Vec` с контрактом `rows_version`) |
+| `virtual_table_source[_with]` | `virtual_table[_with]` (теперь обобщены по `TableSource`) |
+| `TableState::filtered_len_source[_with]` | `filtered_len[_with]` |
+| `TableState::export_order_source_with(&s, &(), ..)` | `export_order(&s, ..)` / `export_order_with(&s, &ctx, ..)` |
+| `TableEvents::drop_over` / `TreeEvents::drop_over` | `drop_allowed()` |
+| `RowDragPayload::rows()`, `RowRanges::as_slice()` | `rows_iter()`, `RowRanges::iter()` (оба — `RowIndices`: без аллокаций, `ExactSizeIterator`) |
+| `TreeState::remap_selection(f)` + `remap_selection_to(&arena, f)` | `remap_selection(&arena, f)` |
+| `egui_mods_core::tsv::write_tsv` | `BoundedTsv` |
+| `NavigationHistory` без параметра | `NavigationHistory<Anchor>` |
+| `ColumnState::hidden_mut` | `is_hidden` / `set_hidden` |

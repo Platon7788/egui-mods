@@ -100,11 +100,11 @@ fn clicked_is_set_by_primary_click_only() {
     rig.frame(&src, &mut st, vec![]);
     rig.focus(&src, &mut st);
     let p = data_cell_center(&st, 0x23);
-    let f = rig.frame(&src, &mut st, click_at(p, Modifiers::NONE));
+    let f = rig.frame(&src, &mut st, ev::click(p, Modifiers::NONE));
     assert_eq!(f.ev.clicked, Some((0x23, Column::Data)));
     assert_eq!(f.ev.cursor_moved, Some(0x23));
     let p = text_cell_center(&st, 0x31);
-    let f = rig.frame(&src, &mut st, click_at(p, Modifiers::NONE));
+    let f = rig.frame(&src, &mut st, ev::click(p, Modifiers::NONE));
     assert_eq!(f.ev.clicked, Some((0x31, Column::Text)));
     // Клавиатура двигает курсор, но кликом не является.
     let f = rig.frame(&src, &mut st, key(Key::ArrowRight, Modifiers::NONE));
@@ -112,7 +112,7 @@ fn clicked_is_set_by_primary_click_only() {
     assert_eq!(f.ev.clicked, None);
     // Правый клик — не первичный.
     let p = data_cell_center(&st, 0x40);
-    let f = rig.frame(&src, &mut st, right_click_at(p));
+    let f = rig.frame(&src, &mut st, ev::right_click(p, Modifiers::NONE));
     assert_eq!(f.ev.clicked, None);
 }
 
@@ -167,16 +167,19 @@ fn request_copy_runs_next_frame_with_normal_events() {
     let f = rig.frame(&src, &mut st, vec![]);
     assert!(f.ev.copied);
     assert!(!f.ev.copy_truncated);
-    assert_eq!(f.copied().as_deref(), Some("{ 0x10, 0x11, 0x12, 0x13 }"));
+    assert_eq!(
+        f.copied_text().as_deref(),
+        Some("{ 0x10, 0x11, 0x12, 0x13 }")
+    );
     // Запрос одноразовый.
     let f = rig.frame(&src, &mut st, vec![]);
-    assert!(!f.ev.copied && f.copied().is_none());
+    assert!(!f.ev.copied && f.copied_text().is_none());
     // Предел: тот же `copy_truncated`, что у Ctrl+C.
     rig.cfg.copy_limit = 2;
     st.request_copy(CopyFormat::HexSpaced);
     let f = rig.frame(&src, &mut st, vec![]);
     assert!(f.ev.copied && f.ev.copy_truncated);
-    assert_eq!(f.copied().as_deref(), Some("10 11"));
+    assert_eq!(f.copied_text().as_deref(), Some("10 11"));
 }
 
 // ─── UI-3 №2: HexLabels ─────────────────────────────────────────────────
@@ -187,11 +190,11 @@ fn labels_russian_default_and_english() {
     assert_ne!(HexLabels::english(), HexLabels::russian());
     let (ru, en) = (HexLabels::russian(), HexLabels::english());
     for f in CopyFormat::ALL {
-        assert_eq!(f.label_in(&ru), f.label(), "русский — прежний label()");
+        assert!(!f.label_in(&ru).is_empty());
         assert!(!f.label_in(&en).is_empty());
     }
     assert_eq!(CopyFormat::Text.label_in(&en), "Text");
-    assert_eq!(CopyFormat::Text.label(), "Текст");
+    assert_eq!(CopyFormat::Text.label_in(&ru), "Текст");
     assert!(HexConfig::default().texts == ru);
 }
 
@@ -211,7 +214,7 @@ fn english_goto_error_and_copy_menu() {
     }
     rig.idle(&src, &mut st, 30);
     let f = rig.frame(&src, &mut st, vec![]);
-    let strs = f.text_strings();
+    let strs = f.texts();
     assert!(
         strs.iter()
             .any(|s| s == "address 0x10000 is outside the source"),
@@ -229,7 +232,7 @@ fn english_goto_error_and_copy_menu() {
     );
     rig.idle(&src, &mut st, 30);
     let f = rig.frame(&src, &mut st, vec![]);
-    let strs = f.text_strings();
+    let strs = f.texts();
     assert!(strs.iter().any(|s| s == "Hex dump"), "{strs:?}");
     assert!(strs.iter().any(|s| s == "Copy as"), "{strs:?}");
     assert!(!strs.iter().any(|s| s == "Hex-дамп"));
@@ -251,7 +254,7 @@ fn bookmarks_hint_follows_the_keymap() {
         rig.ctx().format_shortcut(&rig.keymap.bookmark_toggle),
         rig.ctx().format_modifiers(rig.keymap.bookmark_slot_set),
     );
-    assert!(f.text_strings().contains(&want), "{want}");
+    assert!(f.texts().contains(&want), "{want}");
     assert!(want.contains("Alt+1…9"));
     // Другая раскладка — другая подсказка.
     st.close_overlays();
@@ -260,7 +263,7 @@ fn bookmarks_hint_follows_the_keymap() {
     rig.idle(&src, &mut st, 30);
     let f = rig.frame(&src, &mut st, vec![]);
     let hint = f
-        .text_strings()
+        .texts()
         .into_iter()
         .find(|s| s.starts_with("Empty."))
         .unwrap();
@@ -277,7 +280,7 @@ fn default_keeps_the_plain_grid() {
     let mut st = HexState::new();
     let f = rig.frame(&src, &mut st, vec![]);
     assert_eq!(st.geometry().unwrap().total_rows, 0x20000 / 16);
-    assert!(!f.text_strings().iter().any(|s| s.contains("пропуск")));
+    assert!(!f.texts().iter().any(|s| s.contains("пропуск")));
 }
 
 #[test]
@@ -292,7 +295,7 @@ fn collapsed_rows_gap_separator_and_real_addresses() {
     rig.idle(&src, &mut st, 2);
     let fr = rig.frame(&src, &mut st, vec![]);
     assert!(fr.ev.shown_rows > 5);
-    let strs = fr.text_strings();
+    let strs = fr.texts();
     // Размер пропуска 0x10000 - 0x100 = 0xFF00 байт = 63.8 KiB.
     let gap = strs
         .iter()
@@ -324,18 +327,18 @@ fn collapsed_click_maps_display_rows_to_offsets() {
     rig.idle(&src, &mut st, 3);
     // Дисплейная строка 17 — первая строка второго отрезка (смещение 0x10000).
     let p = cell_center(&st, 17, 0x10003);
-    let f = rig.frame(&src, &mut st, click_at(p, Modifiers::NONE));
+    let f = rig.frame(&src, &mut st, ev::click(p, Modifiers::NONE));
     assert_eq!(f.ev.clicked, Some((0x7001_0003, Column::Data)));
     assert_eq!(st.cursor_offset(), 0x10003);
     // Клик по разделителю (строка 16) ничего не выбирает.
     let before = st.cursor_offset();
     let p = cell_center(&st, 16, 0);
-    let f = rig.frame(&src, &mut st, click_at(p, Modifiers::NONE));
+    let f = rig.frame(&src, &mut st, ev::click(p, Modifiers::NONE));
     assert_eq!(f.ev.clicked, None);
     assert_eq!(st.cursor_offset(), before);
     // Последняя строка первого отрезка (дисплей 15).
     let p = cell_center(&st, 15, 0xFA);
-    let f = rig.frame(&src, &mut st, click_at(p, Modifiers::NONE));
+    let f = rig.frame(&src, &mut st, ev::click(p, Modifiers::NONE));
     assert_eq!(f.ev.clicked, Some((0x7000_00FA, Column::Data)));
 }
 
@@ -421,7 +424,7 @@ fn collapsed_selection_search_and_bookmarks_work_across_the_gap() {
     assert!(res.contains(&0x10000) && res.contains(&0x1F000), "{res:?}");
     // Закладка во втором отрезке: переход к ней показывает её строку.
     let addr = 0x7001_0040u64;
-    assert!(st.bookmarks().toggle(addr, "b"));
+    assert!(st.bookmarks_mut().toggle(addr, "b"));
     st.goto_offset(0x10040);
     rig.idle(&src, &mut st, 3);
     assert_eq!(st.cursor_offset(), 0x10040);
@@ -441,7 +444,7 @@ fn collapsed_scroll_extent_is_display_rows() {
             &mut st,
             vec![
                 egui::Event::PointerMoved(Pos2::new(300.0, 200.0)),
-                wheel(Vec2::new(0.0, -2000.0)),
+                ev::wheel(Vec2::new(0.0, -2000.0), Modifiers::NONE),
             ],
         );
     }

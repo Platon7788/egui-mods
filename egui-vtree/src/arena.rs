@@ -150,8 +150,8 @@ pub trait TreeNode {
 
     /// Принимает ли дерево сброс `payload` в **пустое место под строками**
     /// (при `TreeConfig::accept_drops`). `true` — подсветка пустой зоны,
-    /// курсор `Grabbing`, `drop_over` и `dropped` с `dropped_on == None`;
-    /// `false` — отметка «нельзя», курсор `NoDrop`, ни `drop_over`, ни
+    /// курсор `Grabbing`, `drop_allowed()` и `dropped` с `dropped_on == None`;
+    /// `false` — отметка «нельзя», курсор `NoDrop`, ни `drop_allowed()`, ни
     /// `dropped`. По умолчанию `true` — как до появления метода.
     fn accepts_drop_empty(_payload: &RowDragPayload) -> bool
     where

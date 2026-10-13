@@ -1,4 +1,3 @@
-#![allow(deprecated)] // тесты прежнего ручного выселения (`shift_indices_for_eviction`)
 //! Регрессии модернизации: identity редактора, свежесть view и display-диапазоны.
 use egui::{Id, Key, Modifiers};
 use egui_test_rig::{Rig, ev};
@@ -129,23 +128,6 @@ fn editor_tracks_unique_key_after_source_reorder() {
     );
 }
 #[test]
-fn fifo_eviction_same_length_refreshes_filtered_view_without_version_bump() {
-    let rig = Rig::new([500., 300.])
-        .sync_modifiers(egui_test_rig::ModifierSync::FromKeysAndPointer)
-        .warmed_up();
-    let mut state = TableState::new();
-    state.set_filter("yes");
-    let cfg = TableConfig::default();
-    let mut rows = vec![Row(10, "yes-A"), Row(20, "no-B"), Row(30, "yes-C")];
-    frame(&rig, &rows, 1, &mut state, &cfg, vec![]);
-    assert_eq!(state.view(), &[0, 2]);
-    rows.remove(0);
-    rows.push(Row(40, "yes-D"));
-    state.shift_indices_for_eviction();
-    frame(&rig, &rows, 1, &mut state, &cfg, vec![]);
-    assert_eq!(state.view(), &[1, 2]);
-}
-#[test]
 fn shift_navigation_selects_display_interval_only() {
     let rig = Rig::new([500., 300.])
         .sync_modifiers(egui_test_rig::ModifierSync::FromKeysAndPointer)
@@ -240,7 +222,10 @@ fn drag_membership_is_frozen_when_selection_changes() {
     assert_eq!(started.drag_started, Some(0));
     let payload = egui::DragAndDrop::payload::<egui_vtable::RowDragPayload>(rig.ctx())
         .expect("actual drag payload");
-    assert_eq!(payload.rows(), Some(&[0, 1][..]));
+    assert_eq!(
+        payload.rows_iter().map(Iterator::collect::<Vec<_>>),
+        Some(vec![0, 1])
+    );
     state.replace_selection([2]);
     let original = frame(
         &rig,
@@ -250,7 +235,10 @@ fn drag_membership_is_frozen_when_selection_changes() {
         &cfg,
         vec![egui::Event::PointerMoved(egui::pos2(50., 38.))],
     );
-    assert!(!original.drop_over, "original member remains forbidden");
+    assert!(
+        !original.drop_allowed(),
+        "original member remains forbidden"
+    );
     let new_selection = frame(
         &rig,
         &rows,

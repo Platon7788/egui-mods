@@ -69,13 +69,6 @@ impl Canvas {
         painter.image(self.texture.id(), rect, uv, tint);
     }
 
-    /// UV для PPP=1: один texel на logical point (совместимый прежний путь).
-    /// Невалидный rect возвращает конечный пустой UV, без image admission.
-    #[must_use]
-    pub fn uv(&self, rect: Rect) -> Rect {
-        self.uv_at_scale(rect, 1.0)
-    }
-
     /// UV для тайла 1:1 физических пикселей при заданном положительном PPP.
     ///
     /// Nonfinite rect/extent/scale, неположительные размеры и переполнение
@@ -101,8 +94,9 @@ impl Canvas {
     }
 }
 
-/// Decode a PNG into an egui image (RGBA8).
-pub fn decode_png(bytes: &[u8]) -> Result<ColorImage, String> {
+/// Decode a PNG into an egui image (RGBA8) with the standard decoder limits.
+#[cfg(test)]
+pub(crate) fn decode_png(bytes: &[u8]) -> Result<ColorImage, String> {
     decode_png_limited(bytes, None)
 }
 
@@ -155,12 +149,53 @@ mod tests {
         let out = ctx.run_ui(Default::default(), |ui| {
             let c = Canvas::load(ui.ctx(), "t", PNG_2X2).expect("загрузилась");
             assert_eq!(c.size(), [2, 2]);
-            let uv = c.uv(Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(64.0, 32.0)));
+            let uv = c.uv_at_scale(
+                Rect::from_min_size(pos2(0.0, 0.0), egui::vec2(64.0, 32.0)),
+                1.0,
+            );
             assert!((uv.max.x - 32.0).abs() < 1e-3, "{uv:?}");
             assert!((uv.max.y - 16.0).abs() < 1e-3);
             // Нулевой прямоугольник не паникует.
             c.paint(ui.painter(), Rect::NOTHING);
         });
         out.drop_without_applying_deltas();
+    }
+
+    /// Холсты всех паков по одним правилам: декодируются, непрозрачны и в
+    /// среднем совпадают с `ground` — издали холст читается как плоская
+    /// панель, и контраст текста на нём тот же, что на `ground`.
+    #[test]
+    fn every_pack_ships_a_canvas_that_averages_to_ground() {
+        let packs = [
+            &egui_theme_night_rider::PACK,
+            &egui_theme_dark_outlet::PACK,
+            &egui_theme_slate_rider::PACK,
+            &egui_theme_day_rider::PACK,
+        ];
+        for pack in packs {
+            let png = pack
+                .canvas_png
+                .unwrap_or_else(|| panic!("{}: нет холста", pack.id));
+            let img = decode_png(png).unwrap_or_else(|e| panic!("{}: {e}", pack.id));
+            let [w, h] = img.size;
+            assert!(w >= 4 && h >= 4, "{}: {w}×{h}", pack.id);
+            let mut sum = [0u64; 3];
+            for px in &img.pixels {
+                assert_eq!(px.a(), 255, "{}: холст непрозрачный", pack.id);
+                sum[0] += u64::from(px.r());
+                sum[1] += u64::from(px.g());
+                sum[2] += u64::from(px.b());
+            }
+            let n = img.pixels.len() as u64;
+            let g = pack.palette.ground;
+            for (i, want) in [g.0, g.1, g.2].into_iter().enumerate() {
+                let mean = (sum[i] / n) as i32;
+                assert!(
+                    (mean - i32::from(want)).abs() <= 4,
+                    "{}: канал {i}: среднее {mean} против ground {want}",
+                    pack.id
+                );
+            }
+        }
     }
 }

@@ -11,11 +11,6 @@
 
 use egui_theme::{Rgba8, SemanticTokens, ThemePack, ThemePalette};
 
-pub use egui_theme::{apply as apply_palette, visuals};
-
-/// Имя для списков тем.
-pub const NAME: &str = "Night Rider";
-
 /// Байты тайлового PNG (`assets/canvas.png`).
 ///
 /// Декодируйте любым PNG-декодером и загрузите с
@@ -74,15 +69,10 @@ pub const SEMANTIC: SemanticTokens = SemanticTokens {
 /// Дескриптор пака для списков и настроек (`id = "night-rider"`).
 pub static PACK: ThemePack = ThemePack {
     id: "night-rider",
-    name: NAME,
+    name: "Night Rider",
     palette: PALETTE,
     canvas_png: CANVAS,
 };
-
-/// Применить Night Rider к контексту egui.
-pub fn apply(ctx: &egui::Context) {
-    egui_theme::apply(ctx, &PALETTE);
-}
 
 #[cfg(test)]
 mod tests {

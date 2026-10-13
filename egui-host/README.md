@@ -69,7 +69,7 @@ fn main() -> Result<(), String> {
 
 `Host::new` вызывается один раз за процесс (второй вызов —
 `HostError::AlreadyRan`). `create` получает `CreationContext` (контекст egui,
-`waker`, `sender`, `gpu`, `hwnd()`), когда окно и GPU уже готовы, но первый
+`waker`, `sender`, `gpu`, `native_window()`), когда окно и GPU уже готовы, но первый
 кадр ещё не нарисован; сообщения, отправленные до этого, доставляются сразу
 после `create`. `run` возвращает `Box<A>` — приложение после `on_exit`. С момента возврата из `create` хост держит приложение в `Box` и не перекладывает по стеку, поэтому размер `A` не зависит от стека (в debug-сборке крупный `A` легко съедает мегабайт стека главного потока на копиях). Один-два экземпляра остаются в кадре вашего `create` (он возвращает `A` по значению) и ещё столько же в кадре замыкания хоста вокруг вызова `create` под `catch_unwind` (слот возврата и аргумент `Box::new`): это временные копии на время вызова, не более. Больше сотен килобайт держите в `Box` внутри самого `A`. `HostError::Panicked { app }` несёт `Option<Box<A>>`.
 
@@ -210,17 +210,18 @@ fn main() -> Result<(), String> {
 Модуль `egui_host::chrome` только рисует и ставит команды во `Frame`; к окну
 ОС он не прикасается.
 
-- `chrome::title_bar(ui, frame, &TitleBar { title, icon, style, minimize })` —
+- `chrome::title_bar(ui, frame, &TitleBar { title, icon, style, minimize, labels })` —
   полоса заголовка: иконка, название, кнопки «свернуть / развернуть /
   закрыть»; перетаскивание и двойной клик по пустой части. У `TitleBar` нет
-  `Default`: все четыре поля обязательны.
+  `Default`: все пять полей обязательны; `TitleBar::new(title, style)` задаёт
+  остальные по умолчанию (без иконки, обычное «свернуть», русские подписи).
 - `chrome::resize_zones(ui, frame, window_rect, &style)` — зоны изменения
   размера по краям и углам.
 - `ChromeStyle::from_visuals(ui.visuals())` — стиль из визуала egui
   (высота 28, кнопка 46, край 6, угол 14); поля публичны.
 
 ```rust,no_run
-use egui_host::chrome::{self, ChromeStyle, MinimizeAction, TitleBar};
+use egui_host::chrome::{self, ChromeLabels, ChromeStyle, MinimizeAction, TitleBar};
 
 fn header(ui: &mut egui::Ui, frame: &mut egui_host::Frame) {
     let style = ChromeStyle::from_visuals(ui.visuals());
@@ -229,6 +230,7 @@ fn header(ui: &mut egui::Ui, frame: &mut egui_host::Frame) {
         icon: None,
         style: &style,
         minimize: MinimizeAction::HideToTray,
+        labels: ChromeLabels::default(),
     });
 }
 ```
@@ -727,16 +729,16 @@ Fractional DPI remains floating point until physical clipping/pixel snapping;
 WARP damage is compared byte for byte with a full render, including live scale
 changes. This verifies rendering logic, not every physical monitor or driver.
 
-Use `chrome::title_bar_with_labels` and borrowed `chrome::ChromeLabels` for
-application-language accessibility names. The existing `title_bar` still uses
-Russian defaults and keeps the same button IDs, commands and focus behavior:
+Use the `TitleBar::labels` field (borrowed `chrome::ChromeLabels`) for
+application-language accessibility names. `ChromeLabels::default()` is Russian;
+button IDs, commands and focus behavior do not depend on the labels:
 
 ```rust
 let labels = egui_host::chrome::ChromeLabels {
     minimize: "Minimize", maximize: "Maximize",
     restore: "Restore", close: "Close window",
 };
-// Pass &labels to title_bar_with_labels(ui, frame, &bar, &labels).
+// chrome::title_bar(ui, frame, &TitleBar { labels, ..TitleBar::new(title, &style) });
 ```
 
 Architecture, consumer integration and the limits of native validation:

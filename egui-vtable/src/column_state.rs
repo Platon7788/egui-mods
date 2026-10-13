@@ -43,11 +43,6 @@ impl ColumnState {
         true
     }
 
-    /// Флаги скрытия для меню заголовка (оно правит их на месте).
-    pub fn hidden_mut(&mut self) -> &mut Vec<bool> {
-        &mut self.hidden
-    }
-
     /// Всё, что нужно шапке: подпись меню (`fallback` — поле конфига) и
     /// флаги скрытия для правки на месте. Одним вызовом — чтобы заимствования
     /// не пересекались.
@@ -123,7 +118,7 @@ mod tests {
             !c.set_hidden(usize::MAX, true),
             "огромный индекс не растит вектор"
         );
-        assert!(c.hidden_mut().len() <= 4);
+        assert!(c.hidden.len() <= 4);
 
         assert_eq!(c.width_override(1), None);
         assert!(c.set_width(1, 42.0));

@@ -28,6 +28,13 @@ pub(super) fn modal_theme() -> ModalTheme {
     t
 }
 
+/// [`modal_theme`] с оконным заголовком ([`ModalHeader::Window`]).
+pub(super) fn modal_window_theme() -> ModalTheme {
+    let mut t = modal_theme();
+    t.header = ModalHeader::Window;
+    t
+}
+
 fn window_theme() -> WindowTheme {
     let mut t = WindowTheme::DEFAULT;
     t.title_bg = Some(TITLE_BG);
@@ -69,7 +76,7 @@ fn window_build(m: Modal<'_>) -> Modal<'_> {
     m.title("Заголовок")
         .title_icon("A", FontId::proportional(14.0))
         .close_button(true)
-        .window_header(true)
+        .theme(&modal_window_theme())
 }
 
 /// Что полоса заголовка нарисовала, в координатах относительно её левого
@@ -264,7 +271,7 @@ fn window_header_matches_egui_window_title_bar() {
 fn window_header_close_click_and_hover_scale() {
     let ctx = Context::default();
     let mut open = true;
-    let cfg: Cfg = |m| m.title("Т").close_button(true).window_header(true);
+    let cfg: Cfg = |m| m.title("Т").close_button(true).theme(&modal_window_theme());
     warm_click(&ctx, &mut open, cfg);
     let r = Modal::close_button_rect(&ctx, "click").expect("крестик");
     assert_eq!(r.size(), Vec2::splat(chrome::BTN_HIT));
@@ -276,20 +283,18 @@ fn window_header_close_click_and_hover_scale() {
 }
 
 #[test]
-fn window_header_theme_field_and_builder_override() {
+fn window_header_comes_from_theme_field() {
     let ctx = Context::default();
-    let mut theme = modal_theme();
-    theme.header = ModalHeader::Window;
     let mut open = true;
-    let mut show = |win: Option<bool>| {
+    let mut show = |theme: &ModalTheme| {
         let mut out = None;
         for _ in 0..4 {
             out = Some(shot(&ctx, |ui| {
-                let mut m = Modal::new("th").title("Т").theme(&theme).open(&mut open);
-                if let Some(w) = win {
-                    m = m.window_header(w);
-                }
-                let _ = m.show(ui.ctx(), short_body);
+                let _ = Modal::new("th")
+                    .title("Т")
+                    .theme(theme)
+                    .open(&mut open)
+                    .show(ui.ctx(), short_body);
             }));
         }
         out.unwrap()
@@ -297,9 +302,11 @@ fn window_header_theme_field_and_builder_override() {
             .iter()
             .any(|s| matches!(s, Shape::Rect(r) if r.fill == TITLE_BG))
     };
-    assert!(show(None), "тема включила оконный заголовок");
-    assert!(!show(Some(false)), "билдер перебивает тему");
-    assert!(show(Some(true)));
+    assert!(
+        show(&modal_window_theme()),
+        "тема включила оконный заголовок"
+    );
+    assert!(!show(&modal_theme()), "карточный заголовок по умолчанию");
 }
 
 #[test]
@@ -309,7 +316,7 @@ fn window_header_busy_disables_close_and_fits() {
     let cfg: Cfg = |m| {
         m.title("Т")
             .close_button(true)
-            .window_header(true)
+            .theme(&modal_window_theme())
             .busy(true)
     };
     warm_click(&ctx, &mut open, cfg);
@@ -326,7 +333,7 @@ fn long_title_is_elided_in_window_header_not_wrapped() {
         |m| {
             m.title("Очень длинный заголовок ".repeat(12))
                 .close_button(true)
-                .window_header(true)
+                .theme(&modal_window_theme())
         },
         short_body,
     );
@@ -372,7 +379,6 @@ fn measure(ctx: &Context, tall: bool) -> (f32, f32, f32) {
                         ui.label("тело");
                     }
                     m.footer(
-                        ui,
                         |_, _| {},
                         |ui, s| {
                             ok_right = s
