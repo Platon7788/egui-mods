@@ -1,11 +1,11 @@
 //! Состояние дерева между кадрами и плоский кэш видимых строк.
 
 use crate::arena::{Change, NodeId, TreeArena, TreeNode, TreeNodeCtx};
+use crate::node_set::NodeSet;
 use egui_mods_core::mask::{MaskIdentity, same_mask};
 use egui_mods_core::sanitize::finite_or;
 use egui_vtable::{CellEditInterrupted, CellEditInterruptionReason, ColumnDef};
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// Состояние дерева: выделение, курсор, прокрутка, сортировка, фильтр,
@@ -26,8 +26,11 @@ pub struct TreeState {
     /// Скрытие колонок, override-ширины, подпись меню и набор колонок
     /// копирования (общий код с таблицей).
     pub(crate) columns: egui_vtable::ColumnState,
-    pub(crate) selection: BTreeSet<NodeId>,
+    pub(crate) selection: NodeSet,
     pub(crate) anchor: Option<NodeId>,
+    /// Кэш позиции якоря в плоском виде (как `cursor_disp`): Shift+click не
+    /// ищет якорь заново, пока вид не пересобран.
+    pub(crate) anchor_disp: Option<(NodeId, u64, usize)>,
     pub(crate) cursor: Option<NodeId>,
     /// Кэш позиции курсора в плоском виде: `(курсор, поколение кэша,
     /// позиция)` — поиск O(n) только на клавишах навигации.
@@ -301,8 +304,8 @@ impl TreeState {
     /// Переключить (Ctrl+click).
     #[must_use = "true — состав выделения изменился"]
     pub fn toggle_selection(&mut self, id: NodeId) -> bool {
-        let changed = if self.selection.contains(&id) {
-            self.selection.remove(&id)
+        let changed = if self.selection.contains(id) {
+            self.selection.remove(id)
         } else {
             self.selection.insert(id)
         };
@@ -336,12 +339,47 @@ impl TreeState {
     /// начинается с `id`. `false` — `id` вне вида либо состав не изменился.
     pub fn range_select_to(&mut self, id: NodeId) -> bool {
         let flat = std::mem::take(&mut self.flat.rows);
-        let anchor = self
-            .anchor
-            .filter(|a| flat.iter().any(|r| r.node == *a))
-            .unwrap_or(id);
-        let changed = self.range_select_via_flat(&flat, anchor, id, false);
+        let changed = match flat.iter().position(|r| r.node == id) {
+            Some(to) => {
+                let from = self
+                    .anchor
+                    .and_then(|a| self.anchor_position(&flat, a))
+                    .unwrap_or(to);
+                self.range_select_positions(&flat, from, to, false)
+            }
+            None => false,
+        };
         self.flat.rows = flat;
+        changed
+    }
+
+    /// Позиция узла в плоском виде через кэш якоря (поиск O(n) — только на
+    /// промахе: вид пересобран или якорь сменился).
+    pub(crate) fn anchor_position(&mut self, flat: &[FlatRow], node: NodeId) -> Option<usize> {
+        egui_mods_core::nav::cached_position(
+            &mut self.anchor_disp,
+            node,
+            self.flat.generation,
+            |d| flat.get(d).is_some_and(|r| r.node == node),
+            || flat.iter().position(|r| r.node == node),
+        )
+    }
+
+    /// Запомнить известную позицию якоря (клик по строке её знает).
+    pub(crate) fn remember_anchor_position(&mut self, node: NodeId, pos: usize) {
+        self.anchor_disp = Some((node, self.flat.generation, pos));
+    }
+
+    /// Ctrl+A: выделить весь плоский вид. Уже выделенный целиком вид
+    /// состав не меняет (`false`), якорь тогда — первая строка.
+    pub(crate) fn select_all_in(&mut self, flat: &[FlatRow]) -> bool {
+        let changed = self.selection.len() != flat.len()
+            || flat.iter().any(|r| !self.selection.contains(r.node));
+        if changed {
+            self.replace_selection(flat.iter().map(|r| r.node));
+        } else {
+            self.anchor = flat.first().map(|r| r.node);
+        }
         changed
     }
 
@@ -351,51 +389,49 @@ impl TreeState {
         !self.selection.is_empty()
     }
 
-    /// Диапазон между `from` и `to` в плоском виде (Shift+click / Shift+↓).
-    /// Якорь остаётся `from`, курсор — `to`.
-    pub(crate) fn range_select_via_flat(
+    /// Диапазон между позициями `from` и `to` плоского вида (Shift+click /
+    /// Shift+↓). Якорь становится узлом `from`, курсор — `to`. O(длина
+    /// диапазона + прежнее выделение), без поиска узлов по виду.
+    pub(crate) fn range_select_positions(
         &mut self,
         flat: &[FlatRow],
-        from: NodeId,
-        to: NodeId,
+        from: usize,
+        to: usize,
         additive: bool,
     ) -> bool {
-        let (Some(a), Some(b)) = (
-            flat.iter().position(|r| r.node == from),
-            flat.iter().position(|r| r.node == to),
-        ) else {
-            return false;
-        };
-        let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+        let (lo, hi) = if from <= to { (from, to) } else { (to, from) };
+        let range = &flat[lo..=hi];
         let changed = if additive {
             let mut changed = false;
-            for row in &flat[lo..=hi] {
+            for row in range {
                 changed |= self.selection.insert(row.node);
             }
             changed
         } else {
-            let changed = self.selection.len() != hi - lo + 1
-                || flat[lo..=hi]
-                    .iter()
-                    .any(|r| !self.selection.contains(&r.node));
+            let changed = self.selection.len() != range.len()
+                || range.iter().any(|r| !self.selection.contains(r.node));
             if changed {
                 self.selection.clear();
-                self.selection.extend(flat[lo..=hi].iter().map(|r| r.node));
+                self.selection.extend(range.iter().map(|r| r.node));
             }
             changed
         };
-        self.anchor = Some(from);
-        self.cursor = Some(to);
+        let (a, c) = (flat[from].node, flat[to].node);
+        self.anchor = Some(a);
+        self.cursor = Some(c);
+        let generation = self.flat.generation;
+        self.anchor_disp = Some((a, generation, from));
+        self.cursor_disp = Some((c, generation, to));
         changed
     }
 
     #[must_use]
     pub fn is_selected(&self, id: NodeId) -> bool {
-        self.selection.contains(&id)
+        self.selection.contains(id)
     }
 
     pub fn selected(&self) -> impl Iterator<Item = NodeId> + '_ {
-        self.selection.iter().copied()
+        self.selection.iter()
     }
 
     /// Число выделенных узлов.
@@ -436,8 +472,9 @@ impl TreeState {
     pub fn remap_selection(&mut self, mut f: impl FnMut(NodeId) -> Option<NodeId>) -> bool {
         self.remap_pending = true;
         self.cursor_disp = None;
-        let after: BTreeSet<NodeId> = self.selection.iter().filter_map(|&i| f(i)).collect();
-        let changed = after != self.selection;
+        let mut after = NodeSet::default();
+        after.extend(self.selection.iter().filter_map(&mut f));
+        let changed = !after.iter().eq(self.selection.iter());
         self.selection = after;
         self.anchor = self.anchor.and_then(&mut f);
         self.cursor = self.cursor.and_then(&mut f);
@@ -454,7 +491,7 @@ impl TreeState {
             }
         }
         if self.anchor.is_none() {
-            self.anchor = self.cursor.or_else(|| self.selection.first().copied());
+            self.anchor = self.cursor.or_else(|| self.selection.first());
         }
         changed
     }
@@ -519,6 +556,8 @@ impl TreeState {
         self.flat = FlatCache::default();
         self.matched = None;
         self.cursor_disp = None;
+        self.anchor_disp = None;
+        self.selection.shrink();
     }
 
     /// Применить отчёт retention этой арены до следующего кадра. false означает
@@ -554,7 +593,7 @@ impl TreeState {
             !is_removed
         });
         self.scroll_row = (self.scroll_row - above as f64).max(0.0);
-        self.selection.retain(|id| !removed.contains(id));
+        self.selection.retain(|id| !removed.contains(&id));
         self.anchor = self.anchor.filter(|id| !removed.contains(id));
         self.cursor = self.cursor.filter(|id| !removed.contains(id));
         self.scroll_to = self.scroll_to.filter(|id| !removed.contains(id));
@@ -1062,11 +1101,14 @@ impl TreeState {
         };
         // Обычный вид и та же настройка: правки арены с версии кэша
         // применяются на месте (раскрытие, дописывание в конец).
-        let base_version = (self.filter.is_empty() && self.node_mask.is_none() && !self.flat.taken)
-            .then_some(())
-            .and_then(|()| self.flat.key.as_ref())
+        let plain = self.filter.is_empty() && self.node_mask.is_none() && !self.flat.taken;
+        let base_version = self
+            .flat
+            .key
+            .as_ref()
             .filter(|k| {
-                k.arena == arena.instance_id()
+                plain
+                    && k.arena == arena.instance_id()
                     && k.data_version == data_version
                     && k.filter.is_empty()
                     && k.mask.is_none()
@@ -1505,7 +1547,17 @@ fn dfs_plain<C: ?Sized, T: TreeNodeCtx<C>>(
         });
         if expanded {
             let d = depth.saturating_add(1);
-            if !push_siblings(stack, siblings, arena, ctx, n.children(), d, sort, None, current) {
+            if !push_siblings(
+                stack,
+                siblings,
+                arena,
+                ctx,
+                n.children(),
+                d,
+                sort,
+                None,
+                current,
+            ) {
                 return false;
             }
         }

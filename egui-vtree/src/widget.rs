@@ -315,10 +315,10 @@ fn prune_dead<T>(arena: &TreeArena<T>, state: &mut TreeState, events: &mut TreeE
     if state.bind_instance(arena.instance_id()) && had_selection && state.selection.is_empty() {
         events.selection_changed = true;
     }
-    let key = (arena.instance_id(), arena.topology_version());
+    let key = (arena.instance_id(), arena.removal_epoch());
     if state.pruned_for != Some(key) {
         let before = state.selection.len();
-        state.selection.retain(|id| arena.contains(*id));
+        state.selection.retain(|id| arena.contains(id));
         if before != state.selection.len() {
             events.selection_changed = true;
         }
@@ -684,13 +684,8 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
     {
         let command = ui.input(|i| !i.modifiers.alt && (i.modifiers.command || i.modifiers.ctrl));
         if cfg.selection == Selection::Multi && command && ui.input(|i| i.key_pressed(Key::A)) {
-            let changed = state.selection.len() != flat.len()
-                || flat.iter().any(|r| !state.selection.contains(&r.node));
-            if changed {
-                state.replace_selection(flat.iter().map(|r| r.node));
+            if state.select_all_in(flat) {
                 events.selection_changed = true;
-            } else {
-                state.anchor = flat.first().map(|r| r.node);
             }
         }
         if cfg.copy_to_clipboard
@@ -816,6 +811,7 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
                 state,
                 cfg.selection,
                 row.node,
+                display_i,
                 mods,
                 flat,
                 events,

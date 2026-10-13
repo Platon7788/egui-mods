@@ -511,6 +511,10 @@ pub struct TreeArena<T> {
     /// (`journal_base = version`): отставший дальше пересобирает вид целиком.
     journal: Vec<Change>,
     journal_base: u64,
+    /// Растёт при каждом освобождении слота: пока не менялась, мёртвых
+    /// узлов в выделении не прибавилось (чистка по ней, а не по версии
+    /// топологии — дописывание узлов выделение не трогает).
+    removal_epoch: u64,
     pub(crate) expanded_flags: crate::flags::Flags,
     pub(crate) expansion_revision: u64,
     /// Версия данных для фильтра/сортировки, отдельно от структуры.
@@ -534,6 +538,7 @@ impl<T> Default for TreeArena<T> {
             topology_version: 0,
             journal: Vec::new(),
             journal_base: 0,
+            removal_epoch: 0,
             expanded_flags: crate::flags::Flags::default(),
             expansion_revision: 0,
             data_version: 0,
@@ -556,6 +561,7 @@ impl<T: Clone> Clone for TreeArena<T> {
             topology_version: self.topology_version,
             journal: self.journal.clone(),
             journal_base: self.journal_base,
+            removal_epoch: self.removal_epoch,
             expanded_flags: self.expanded_flags.clone(),
             expansion_revision: self.expansion_revision,
             data_version: self.data_version,
@@ -1104,6 +1110,7 @@ impl<T> TreeArena<T> {
             return Vec::new();
         }
         self.check_structure_revision();
+        self.removal_epoch = self.removal_epoch.wrapping_add(1);
         let mut retired = Vec::with_capacity(removed.len());
         let roots: std::collections::HashSet<_, foldhash::fast::RandomState> =
             roots.iter().copied().collect();
@@ -1199,8 +1206,8 @@ impl<T> TreeArena<T> {
     }
     /// Записать переход к текущей `version` (она уже увеличена на 1).
     fn log(&mut self, change: Change) {
-        let aligned = self.journal_base.checked_add(self.journal.len() as u64)
-            == self.version.checked_sub(1);
+        let aligned =
+            self.journal_base.checked_add(self.journal.len() as u64) == self.version.checked_sub(1);
         if aligned && self.journal.len() < JOURNAL_CAP {
             self.journal.push(change);
         } else {
@@ -1216,7 +1223,13 @@ impl<T> TreeArena<T> {
         if !aligned || version < self.journal_base || version > self.version {
             return None;
         }
-        self.journal.get(usize::try_from(version - self.journal_base).ok()?..)
+        self.journal
+            .get(usize::try_from(version - self.journal_base).ok()?..)
+    }
+
+    /// Эпоха освобождений слотов (см. поле).
+    pub(crate) fn removal_epoch(&self) -> u64 {
+        self.removal_epoch
     }
 
     /// Метка рождения последнего узла: узлы с большей `birth` созданы позже.
@@ -1277,6 +1290,7 @@ impl<T> TreeArena<T> {
             Slot::Occupied { generation, .. } if *generation == id.generation => *generation,
             _ => return,
         };
+        self.removal_epoch = self.removal_epoch.wrapping_add(1);
         // Слот на последнем поколении выводится из оборота: следующее
         // занятие переполнило бы счётчик и вернуло к жизни старые id.
         let retire = generation == NonZeroU32::MAX;

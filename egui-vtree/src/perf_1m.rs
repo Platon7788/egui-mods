@@ -60,8 +60,14 @@ fn perf_1m() {
         let _ = a.toggle_expand(mid);
         co.push(timed(|| st.filtered_len(&a, &cols)).0);
     }
-    println!("perf_1m: expand one node (median)     {:9.3} ms", median(ex));
-    println!("perf_1m: collapse one node (median)   {:9.3} ms", median(co));
+    println!(
+        "perf_1m: expand one node (median)     {:9.3} ms",
+        median(ex)
+    );
+    println!(
+        "perf_1m: collapse one node (median)   {:9.3} ms",
+        median(co)
+    );
 
     // Дописывание корня в конец.
     let mut ap = Vec::new();
@@ -69,7 +75,10 @@ fn perf_1m() {
         let _ = a.add_root(N(ROWS as u32 + i));
         ap.push(timed(|| st.filtered_len(&a, &cols)).0);
     }
-    println!("perf_1m: append one root (median)     {:9.3} ms", median(ap));
+    println!(
+        "perf_1m: append one root (median)     {:9.3} ms",
+        median(ap)
+    );
 
     // Ctrl+A: заменить выделение всем видом (как виджет).
     let mut ca = Vec::new();
@@ -118,4 +127,66 @@ fn perf_1m() {
     println!("perf_1m: selected().count() {c}        {t:9.3} ms");
     let (t, ()) = timed(|| st.clear_selection());
     println!("perf_1m: clear_selection              {t:9.3} ms");
+}
+
+/// Пути виджета (клик знает позицию строки; якорь — из кэша): то, что
+/// реально выполняет Shift+click и Ctrl+A.
+#[test]
+#[ignore = "стенд: cargo test -p egui-vtree --release --lib -- --ignored --nocapture perf_1m_widget"]
+fn perf_1m_widget_paths() {
+    let (a, ids, cols) = build();
+    let mut st = TreeState::new();
+    let _ = st.filtered_len(&a, &cols);
+    let flat = std::mem::take(&mut st.flat.rows);
+
+    let mut ca = Vec::new();
+    for _ in 0..5 {
+        st.clear_selection();
+        ca.push(timed(|| st.select_all_in(&flat)).0);
+    }
+    println!(
+        "perf_1m: Ctrl+A (widget path)          {:9.3} ms (selected {})",
+        median(ca),
+        st.selection_len()
+    );
+
+    // Первый Shift+click после пересборки вида ищет якорь O(n), дальше кэш.
+    st.select(ids[500_000]);
+    let (t, _) = timed(|| st.anchor_position(&flat, ids[500_000]));
+    println!("perf_1m: anchor search after rebuild   {t:9.3} ms");
+    let mut sc = Vec::new();
+    for i in 0..7usize {
+        st.select(ids[500_000]);
+        st.remember_anchor_position(ids[500_000], 500_000);
+        sc.push(
+            timed(|| {
+                let from = st.anchor_position(&flat, ids[500_000]).unwrap();
+                st.range_select_positions(&flat, from, 500_050 + i, false)
+            })
+            .0,
+        );
+    }
+    println!(
+        "perf_1m: Shift+click 50 rows (widget)  {:9.3} ms (selected {})",
+        median(sc),
+        st.selection_len()
+    );
+    let mut sb = Vec::new();
+    for _ in 0..3 {
+        st.select(ids[10]);
+        st.remember_anchor_position(ids[10], 10);
+        sb.push(
+            timed(|| {
+                let from = st.anchor_position(&flat, ids[10]).unwrap();
+                st.range_select_positions(&flat, from, 900_000, false)
+            })
+            .0,
+        );
+    }
+    println!(
+        "perf_1m: Shift+click 900k rows (widget){:9.3} ms (selected {})",
+        median(sb),
+        st.selection_len()
+    );
+    st.flat.rows = flat;
 }

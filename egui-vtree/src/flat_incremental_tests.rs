@@ -109,7 +109,14 @@ fn append_roots_and_children_are_o_delta() {
     let leaf = ids[1];
     let _ = a.add_child(leaf, Item(5)).unwrap();
     st.ensure_flat(&a, &(), &c);
-    assert!(st.flat.rows.iter().find(|r| r.node == leaf).unwrap().expandable);
+    assert!(
+        st.flat
+            .rows
+            .iter()
+            .find(|r| r.node == leaf)
+            .unwrap()
+            .expandable
+    );
     assert_eq!(rows(&st), oracle(&st, &a));
     assert_eq!(st.flat.stats.full_rebuilds, base.full_rebuilds);
 }

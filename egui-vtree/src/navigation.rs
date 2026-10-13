@@ -13,21 +13,29 @@ pub(crate) fn handle_click<T>(
     state: &mut TreeState,
     mode: Selection,
     id: NodeId,
+    display: usize,
     modifiers: egui::Modifiers,
     flat: &[FlatRow],
     events: &mut TreeEvents,
 ) {
     let changed = match mode {
         Selection::None => return,
-        Selection::Single => select_one(state, id),
+        Selection::Single => select_one_at(state, id, display),
         Selection::Multi => {
             if modifiers.shift {
-                let anchor = visible_anchor(arena, flat, state.anchor, id);
-                state.range_select_via_flat(flat, anchor, id, modifiers.command || modifiers.ctrl)
+                let from = visible_anchor(arena, state, flat, display);
+                state.range_select_positions(
+                    flat,
+                    from,
+                    display,
+                    modifiers.command || modifiers.ctrl,
+                )
             } else if modifiers.command || modifiers.ctrl {
-                state.toggle_selection(id)
+                let changed = state.toggle_selection(id);
+                state.remember_anchor_position(id, display);
+                changed
             } else {
-                select_one(state, id)
+                select_one_at(state, id, display)
             }
         }
     };
@@ -36,18 +44,20 @@ pub(crate) fn handle_click<T>(
     }
 }
 
-/// Скрытый anchor разрешается в ближайшего видимого предка; не теряем
-/// hidden selection только из-за collapse/filter.
+/// Позиция якоря в плоском виде. Скрытый anchor разрешается в ближайшего
+/// видимого предка (не теряем hidden selection только из-за collapse/filter);
+/// нет ни якоря, ни видимого предка — `fallback`. Позиция берётся из кэша
+/// якоря, поиск O(n) — только когда вид пересобран.
 fn visible_anchor<T>(
     arena: &TreeArena<T>,
+    state: &mut TreeState,
     flat: &[FlatRow],
-    anchor: Option<NodeId>,
-    fallback: NodeId,
-) -> NodeId {
-    let mut current = anchor;
+    fallback: usize,
+) -> usize {
+    let mut current = state.anchor;
     while let Some(node) = current {
-        if flat.iter().any(|r| r.node == node) {
-            return node;
+        if let Some(pos) = state.anchor_position(flat, node) {
+            return pos;
         }
         current = arena.get(node).and_then(|n| n.parent());
     }
@@ -58,6 +68,15 @@ fn visible_anchor<T>(
 fn select_one(state: &mut TreeState, id: NodeId) -> bool {
     let changed = !state.is_selected(id) || state.selection.len() != 1;
     state.select(id);
+    changed
+}
+
+/// [`select_one`] для узла на известной позиции вида: якорь и курсор
+/// запоминают позицию, следующий Shift+click не ищет их по виду.
+fn select_one_at(state: &mut TreeState, id: NodeId, display: usize) -> bool {
+    let changed = select_one(state, id);
+    state.remember_anchor_position(id, display);
+    state.cursor_disp = Some((id, state.flat.generation, display));
     changed
 }
 
@@ -95,8 +114,8 @@ fn move_cursor<T>(
     let changed = match cfg.selection {
         Selection::None => false,
         Selection::Multi if shift => {
-            let anchor = visible_anchor(arena, flat, state.anchor, id);
-            state.range_select_via_flat(flat, anchor, id, additive)
+            let from = visible_anchor(arena, state, flat, disp);
+            state.range_select_positions(flat, from, disp, additive)
         }
         Selection::Single | Selection::Multi => select_one(state, id),
     };

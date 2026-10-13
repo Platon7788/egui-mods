@@ -15,6 +15,7 @@ mod copy;
 mod editor;
 mod flags;
 mod navigation;
+mod node_set;
 mod prepared;
 mod retention;
 mod state;
@@ -25,6 +26,9 @@ mod perf_1m;
 
 #[cfg(test)]
 mod flat_incremental_tests;
+
+#[cfg(test)]
+mod selection_tests;
 
 pub use arena::{Node, NodeId, TreeArena, TreeNode, TreeNodeCtx};
 pub use copy::TreeCopyFormat;
