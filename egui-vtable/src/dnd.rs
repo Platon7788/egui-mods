@@ -19,7 +19,8 @@ use egui::{
 };
 use egui_mods_core::color::with_alpha;
 use egui_mods_core::pointer::{PrimaryRelease, first_release};
-use std::sync::Arc;
+use std::ops::Range;
+use std::sync::{Arc, OnceLock};
 
 /// Позиция сброса относительно строки-цели.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -99,7 +100,119 @@ pub enum DragItems {
     /// Узлы дерева — `NodeId::to_u64()` (обратно — `NodeId::from_u64` или
     /// `egui_vtree::dragged_nodes`), в порядке плоского вида.
     Nodes(Vec<u64>),
+    /// Строки таблицы сплошными отрезками исходных индексов: так таблица
+    /// несёт **большое** выделение (от [`RowRanges::MIN_SELECTION`] строк
+    /// при порядке отображения, совпадающем с исходным и без фильтра) без
+    /// вектора на миллион индексов. Порядок — возрастающий, как в
+    /// [`Self::Rows`]; читать удобнее через [`RowDragPayload::contains_row`],
+    /// [`RowDragPayload::rows_iter`] и [`RowDragPayload::row_ranges`]
+    /// (прежний [`RowDragPayload::rows`] тоже работает — собирает вектор
+    /// лениво, один раз).
+    RowRanges(RowRanges),
 }
+
+/// Строки таблицы отрезками: полуоткрытые диапазоны исходных индексов по
+/// возрастанию, без пересечений и касаний. Память — O(число отрезков).
+pub struct RowRanges {
+    ranges: Arc<[Range<usize>]>,
+    len: usize,
+    /// Плоский вектор для прежнего `RowDragPayload::rows()`; собирается при
+    /// первом обращении и только если кто-то его просит.
+    flat: OnceLock<Vec<usize>>,
+}
+
+impl RowRanges {
+    /// От скольких выделенных строк таблица кладёт в payload отрезки, а не
+    /// вектор (меньшие выделения остаются [`DragItems::Rows`] — поведение
+    /// не меняется).
+    pub const MIN_SELECTION: usize = 4096;
+
+    /// Нормализует вход: пустые отрезки отбрасываются, остальные
+    /// сортируются и склеиваются.
+    pub fn new(ranges: impl IntoIterator<Item = Range<usize>>) -> Self {
+        let mut v: Vec<Range<usize>> = ranges.into_iter().filter(|r| r.start < r.end).collect();
+        v.sort_unstable_by_key(|r| r.start);
+        let mut merged: Vec<Range<usize>> = Vec::with_capacity(v.len());
+        for r in v {
+            match merged.last_mut() {
+                Some(last) if r.start <= last.end => last.end = last.end.max(r.end),
+                _ => merged.push(r),
+            }
+        }
+        let len = merged.iter().map(|r| r.end - r.start).sum();
+        Self {
+            ranges: merged.into(),
+            len,
+            flat: OnceLock::new(),
+        }
+    }
+
+    /// Отрезки по возрастанию.
+    #[must_use]
+    pub fn ranges(&self) -> &[Range<usize>] {
+        &self.ranges
+    }
+
+    /// Сколько строк во всех отрезках.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Нет ни одной строки.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// Входит ли строка. O(log отрезков).
+    #[must_use]
+    pub fn contains(&self, row: usize) -> bool {
+        let i = self.ranges.partition_point(|r| r.end <= row);
+        self.ranges.get(i).is_some_and(|r| r.start <= row)
+    }
+
+    /// Индексы по возрастанию (без вектора).
+    pub fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        self.ranges.iter().flat_map(Clone::clone)
+    }
+
+    /// Все индексы одним срезом: вектор собирается при первом вызове —
+    /// O(число строк) памяти, поэтому большим выделениям лучше
+    /// [`Self::iter`] / [`Self::contains`].
+    #[must_use]
+    pub fn as_slice(&self) -> &[usize] {
+        self.flat.get_or_init(|| self.iter().collect())
+    }
+}
+
+impl Clone for RowRanges {
+    /// Отрезки общие (`Arc`); собранный вектор не копируется.
+    fn clone(&self) -> Self {
+        Self {
+            ranges: Arc::clone(&self.ranges),
+            len: self.len,
+            flat: OnceLock::new(),
+        }
+    }
+}
+
+impl std::fmt::Debug for RowRanges {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RowRanges")
+            .field("ranges", &self.ranges)
+            .field("len", &self.len)
+            .finish()
+    }
+}
+
+impl PartialEq for RowRanges {
+    fn eq(&self, other: &Self) -> bool {
+        self.ranges == other.ranges
+    }
+}
+
+impl Eq for RowRanges {}
 
 /// Payload `egui::DragAndDrop`, который кладут таблица и дерево при начале
 /// перетаскивания строк (`drag_rows = true`); цели (`accept_drops = true`)
@@ -121,12 +234,47 @@ pub struct RowDragPayload {
 }
 
 impl RowDragPayload {
-    /// Индексы строк таблицы (`None` — payload дерева).
+    /// Индексы строк таблицы (`None` — payload дерева). Для
+    /// [`DragItems::RowRanges`] вектор собирается при первом вызове
+    /// (O(число строк)); большие выделения читайте через
+    /// [`Self::rows_iter`] / [`Self::contains_row`] / [`Self::row_ranges`].
     #[must_use]
     pub fn rows(&self) -> Option<&[usize]> {
         match &self.items {
             DragItems::Rows(v) => Some(v),
+            DragItems::RowRanges(r) => Some(r.as_slice()),
             DragItems::Nodes(_) => None,
+        }
+    }
+
+    /// Индексы строк таблицы в порядке показа, без вектора (`None` —
+    /// payload дерева).
+    #[must_use]
+    pub fn rows_iter(&self) -> Option<Box<dyn Iterator<Item = usize> + '_>> {
+        match &self.items {
+            DragItems::Rows(v) => Some(Box::new(v.iter().copied())),
+            DragItems::RowRanges(r) => Some(Box::new(r.iter())),
+            DragItems::Nodes(_) => None,
+        }
+    }
+
+    /// Отрезки индексов, если таблица положила [`DragItems::RowRanges`].
+    #[must_use]
+    pub fn row_ranges(&self) -> Option<&[Range<usize>]> {
+        match &self.items {
+            DragItems::RowRanges(r) => Some(r.ranges()),
+            _ => None,
+        }
+    }
+
+    /// Перетаскивается ли строка таблицы `row` (индекс в исходном `rows`).
+    /// O(log отрезков) для отрезков, O(строк) для вектора.
+    #[must_use]
+    pub fn contains_row(&self, row: usize) -> bool {
+        match &self.items {
+            DragItems::Rows(v) => v.contains(&row),
+            DragItems::RowRanges(r) => r.contains(row),
+            DragItems::Nodes(_) => false,
         }
     }
 
@@ -135,7 +283,7 @@ impl RowDragPayload {
     pub fn node_bits(&self) -> Option<&[u64]> {
         match &self.items {
             DragItems::Nodes(v) => Some(v),
-            DragItems::Rows(_) => None,
+            DragItems::Rows(_) | DragItems::RowRanges(_) => None,
         }
     }
 
@@ -144,6 +292,7 @@ impl RowDragPayload {
     pub fn len(&self) -> usize {
         match &self.items {
             DragItems::Rows(v) => v.len(),
+            DragItems::RowRanges(r) => r.len(),
             DragItems::Nodes(v) => v.len(),
         }
     }

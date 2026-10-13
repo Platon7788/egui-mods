@@ -12,7 +12,7 @@
 use crate::api::{
     CellKind, ColumnDef, Selection, TableConfig, TableEvents, TableRowCtx, TableTheme,
 };
-use crate::dnd::{self, DragItems, DragKeys, DropHover, DropMark, RowDragPayload};
+use crate::dnd::{self, DragItems, DragKeys, DropHover, DropMark, RowDragPayload, RowRanges};
 use crate::editor;
 use crate::index::ViewRef;
 use crate::layout::{CELL_PAD_X, accumulate_xs_into, compute_widths_into, sanitize_row_h};
@@ -981,27 +981,44 @@ fn start_row_drag<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> +
     src: usize,
 ) {
     let (items, origin) = if state.is_selected(src) {
-        let mut v = Vec::with_capacity(state.selection.len());
-        if view.is_ascending() {
-            v.extend(
-                state
-                    .selection
-                    .iter()
-                    .filter(|&i| view.position(i).is_some()),
-            );
-        } else {
-            v.extend(view.iter().filter(|&i| state.is_selected(i)));
-        }
+        let identity_len = match view {
+            ViewRef::Identity(n) => Some(n),
+            _ => None,
+        };
+        if let Some(n) = identity_len
+            && state.selection.len() >= RowRanges::MIN_SELECTION
         {
+            // Большое выделение без фильтра и сортировки: отрезки вместо
+            // вектора и замороженной копии на миллион индексов.
+            let ranges = RowRanges::new(state.selection.ranges().filter_map(|r| {
+                let r = r.start..r.end.min(n);
+                (r.start < r.end).then_some(r)
+            }));
+            let mut frozen = MultiSelection::default();
+            frozen.replace_ranges(ranges.ranges().iter().cloned());
+            (DragItems::RowRanges(ranges), DragOrigin::Selection(frozen))
+        } else {
+            let mut v = Vec::with_capacity(state.selection.len());
+            if view.is_ascending() {
+                v.extend(
+                    state
+                        .selection
+                        .iter()
+                        .filter(|&i| view.position(i).is_some()),
+                );
+            } else {
+                v.extend(view.iter().filter(|&i| state.is_selected(i)));
+            }
             let mut frozen = MultiSelection::default();
             frozen.replace(v.iter().copied());
-            (v, DragOrigin::Selection(frozen))
+            (DragItems::Rows(v), DragOrigin::Selection(frozen))
         }
     } else {
-        (vec![src], DragOrigin::Single(src))
+        (DragItems::Rows(vec![src]), DragOrigin::Single(src))
     };
     // Первая строка без ключа обрывает сбор — у таблиц без `key` это O(1).
-    let keys = DragKeys::collect(items.iter().map(|&i| crate::source::row_key(rows, i, ctx)));
+    let keys =
+        DragKeys::collect(payload_rows(&items).map(|i| crate::source::row_key(rows, i, ctx)));
     state.drag_origin = Some(OwnDrag {
         source_identity: state.source_identity,
         fifo_window: state.fifo_window,
@@ -1009,13 +1026,16 @@ fn start_row_drag<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> +
         version: state.seen_version.unwrap_or_default(),
         keys,
     });
-    DragAndDrop::set_payload(
-        ui.ctx(),
-        RowDragPayload {
-            source: id,
-            items: DragItems::Rows(items),
-        },
-    );
+    DragAndDrop::set_payload(ui.ctx(), RowDragPayload { source: id, items });
+}
+
+/// Строки таблицы из payload источника (без вектора для отрезков).
+fn payload_rows(items: &DragItems) -> Box<dyn Iterator<Item = usize> + '_> {
+    match items {
+        DragItems::Rows(v) => Box::new(v.iter().copied()),
+        DragItems::RowRanges(r) => Box::new(r.iter()),
+        DragItems::Nodes(_) => Box::new(std::iter::empty()),
+    }
 }
 
 /// Строка `src` перетаскивается этой таблицей (`own` — payload наш).
@@ -1043,7 +1063,7 @@ fn is_own_row<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Si
         Some(d) => d.keys.as_ref().is_some_and(|keys| {
             crate::source::row_key(rows, src, ctx).is_some_and(|k| keys.contains(k))
         }),
-        None => payload.rows().is_some_and(|r| r.contains(&src)),
+        None => payload.contains_row(src),
     }
 }
 

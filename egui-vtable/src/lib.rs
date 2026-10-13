@@ -39,7 +39,7 @@ pub use cell::{
 };
 #[doc(hidden)]
 pub use column_state::ColumnState;
-pub use dnd::{DragItems, DropHover, DropPosition, DropPositions, RowDragPayload};
+pub use dnd::{DragItems, DropHover, DropPosition, DropPositions, RowDragPayload, RowRanges};
 pub use layout::{CELL_PAD_X, SORT_ARROW_W};
 pub use paint::{
     HEADER_PAD_X, ICON_GAP, SCROLLBAR_W, arrow_center, arrow_size, blend, cell_icon_size,
