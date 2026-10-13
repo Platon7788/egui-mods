@@ -6,12 +6,13 @@
 //! cargo run --release -p egui-mods-core --example filter-bar-demo
 //! ```
 
-use egui_mods_core::filter_bar::{FilterBarOptions, filter_bar};
+use egui_mods_core::filter_bar::{FilterBarOptions, FilterCount, filter_bar};
 
 struct App {
     /// Тексты полей: тулбар, пустое, скрытые строки, узкие ширины.
     toolbar: String,
     empty: String,
+    always: String,
     hidden: String,
     tall: String,
     narrow: Vec<(f32, String)>,
@@ -22,6 +23,7 @@ impl App {
         Self {
             toolbar: "alloc".into(),
             empty: String::new(),
+            always: String::new(),
             hidden: String::new(),
             tall: "alloc".into(),
             narrow: [260.0, 160.0, 110.0, 80.0, 56.0]
@@ -54,6 +56,17 @@ impl eframe::App for App {
                 };
                 filter_bar(ui, &mut self.empty, o);
                 let _ = ui.button("Применить");
+            });
+            ui.add_space(12.0);
+            ui.label("FilterCount::Always: счёт виден и при пустом фильтре");
+            ui.horizontal(|ui| {
+                let o = FilterBarOptions {
+                    width: Some(280.0),
+                    count: FilterCount::Always,
+                    id_salt: Some(egui::Id::new("always")),
+                    ..FilterBarOptions::new("Фильтр…", 120, 120)
+                };
+                filter_bar(ui, &mut self.always, o);
             });
             ui.add_space(12.0);
             ui.label("Пустое поле, часть строк скрыта извне (счёт без крестика)");

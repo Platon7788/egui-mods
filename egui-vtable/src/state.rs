@@ -13,31 +13,75 @@ use egui_mods_core::sanitize::finite_or;
 use egui_mods_core::{EvictionReport, MultiSelection};
 use std::sync::Arc;
 
-/// Отметка актуальности [`ExportView`]: из чего построен порядок. Сравнивается
-/// с текущей через [`TableState::export_stamp`] / [`ExportView::is_stale`].
-///
-/// Источник учитывается по `source_id`, длине, `rows_version` и, для
-/// скользящего FIFO-окна, по `(source_id, content_revision, first_sequence)`:
-/// выселение с головы при неизменных `rows_version` и длине тоже делает
-/// снимок устаревшим.
+/// Данные, на которых построен порядок: индексы `order` ссылаются на строки
+/// именно этого источника.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ExportStamp {
+struct DataStamp {
     source_id: Option<u64>,
+    /// `(source_id, content_revision, first_sequence)` скользящего FIFO-окна;
+    /// `next_sequence` сознательно не входит — см. [`ExportView::data_stale`].
     fifo: Option<(u64, u64, u64)>,
     rows_version: u64,
     rows_len: usize,
+    /// Счётчик явных `invalidate_view()`.
+    view_epoch: u64,
+    /// Счётчик замеченных кадрами усечений источника
+    /// ([`TableState::shrink_epoch`]).
+    shrink_epoch: u64,
+}
+
+impl DataStamp {
+    /// Остаются ли индексы снимка `self` верными для текущих данных `now`.
+    /// Единственное допустимое изменение — рост длины при тех же источнике,
+    /// FIFO-окне (голова не сдвинулась), версии и эпохах.
+    fn is_stale_against(&self, now: &Self) -> bool {
+        self.source_id != now.source_id
+            || self.fifo != now.fifo
+            || self.rows_version != now.rows_version
+            || self.view_epoch != now.view_epoch
+            || self.shrink_epoch != now.shrink_epoch
+            || now.rows_len < self.rows_len
+    }
+}
+
+/// Представление, по которому записан порядок: влияет на то, что видел
+/// пользователь, но не на верность индексов `order`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ViewStamp {
     filter: String,
     sort: Option<(usize, bool)>,
     sort_external: bool,
     mask: Option<MaskIdentity>,
     columns: Vec<usize>,
-    view_epoch: u64,
+}
+
+/// Отметка актуальности [`ExportView`]: из чего построен порядок. Сравнивается
+/// с текущей через [`TableState::export_stamp`] / [`ExportView::is_stale`].
+///
+/// Внутри две независимые части. **Данные** — `source_id`, `rows_version`,
+/// эпоха `invalidate_view()`, длина, счётчик замеченных усечений и, для
+/// скользящего FIFO-окна,
+/// `(source_id, content_revision, first_sequence)`: выселение с головы при
+/// неизменных `rows_version` и длине тоже меняет данные. **Представление** —
+/// фильтр, сортировка, внешний порядок, маска и видимые колонки. Смысл
+/// разделения — в [`ExportView::data_stale`] и [`ExportView::view_changed`].
+/// Равенство отметок строгое: сравнивает обе части целиком, так что рост длины
+/// тоже «не равен» — в отличие от [`ExportView::is_stale`]. Для решений об
+/// экспорте сравнивайте не `stamp`, а через [`ExportView::data_stale`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportStamp {
+    data: DataStamp,
+    view: ViewStamp,
 }
 
 /// Снимок порядка показа для экспорта в файл: хост обходит `order` кадрами с
 /// бюджетом времени, пишет ячейки `columns` через канонический
-/// `TableRow::cell` и между кадрами проверяет [`Self::is_stale`] — данные,
-/// фильтр, сортировка, маска или набор колонок могли смениться.
+/// `TableRow::cell` и между кадрами прерывается по
+/// `data_stale(..) || !columns_valid(cols)` ([`Self::data_stale`],
+/// [`Self::columns_valid`]) — сменились ли **данные** и остались ли захваченные
+/// колонки в определениях. Смена фильтра, сортировки, маски или видимости
+/// колонок посреди экспорта его не портит: пишутся захваченные `order` и
+/// `columns`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExportView {
     /// Индексы исходных строк в порядке показа (после фильтра и сортировки).
@@ -49,9 +93,84 @@ pub struct ExportView {
 }
 
 impl ExportView {
-    /// Устарел ли снимок относительно текущего состояния и источника
-    /// (`rows`, `rows_version`, `cols` — те же, что уходят в виджет). Не
-    /// пересобирает индекс: O(число колонок + длина фильтра).
+    /// Изменились ли **данные**, так что захваченный `order` больше не
+    /// указывает на те же строки (или за пределы источника). Вместе с
+    /// [`Self::columns_valid`] — единственное, что должно прерывать идущий
+    /// экспорт: фильтр, сортировка, маска и видимость колонок на запись по
+    /// захваченным `order` / `columns` не влияют ([`Self::view_changed`]). Не
+    /// пересобирает индекс и не аллоцирует: O(1).
+    ///
+    /// `true`, если изменилось любое из:
+    /// - `source_id` источника (в том числе `clear()` у `StreamSource`);
+    /// - `rows_version` — по контракту крейта это перестройка списка или
+    ///   правка строк на месте;
+    /// - эпоха `invalidate_view()` — **консервативно**: вызов означает «данные
+    ///   той же длины могли поменяться молча» (а также зовётся при
+    ///   `remap_selection` / ручном выселении), поэтому считается сменой
+    ///   данных, а не только представления;
+    /// - FIFO-окно: сдвиг головы (`first_sequence`) или `content_revision`
+    ///   (захваченные индексы сдвинулись, строки могли быть изменены);
+    /// - длина **уменьшилась** — захваченные индексы могут выйти за источник;
+    /// - источник **был короче** хотя бы на одном кадре виджета (или вызове
+    ///   `filtered_len` / `export_order`) после снимка, даже если потом дорос
+    ///   до прежней длины или больше: усечение без смены `rows_version`
+    ///   законно, но строки на захваченных индексах после него уже другие.
+    ///
+    /// **Рост длины данные не меняют** (`false`), если при этом источник,
+    /// `rows_version`, эпоха и голова FIFO-окна те же. Основание — контракт
+    /// крейта: дописывание в хвост не требует смены `rows_version` и не
+    /// сдвигает индексы существующих строк (README «Streaming», индекс
+    /// дописывает хвост инкрементально; `StreamSource` при выселении двигает
+    /// `first_sequence`, при правке — `content_revision`). Старые индексы
+    /// остаются верными, экспорт продолжает захваченный снимок: строки,
+    /// пришедшие после `export_order`, в файл не попадут. Чтобы заметить
+    /// рост (например, предложить повторить экспорт), сравните
+    /// [`Self::source_len`] с `rows.len()`.
+    ///
+    /// Оговорка legacy-источников без `source_id` / FIFO-сертификата:
+    /// усечение и дорастание **между двумя проверками без единого кадра** (или
+    /// `clear()` + заполнение в одном обработчике) обнаружить нечем — длина
+    /// не уменьшилась ни в одном наблюдении. Контракт `rows_version`: замена
+    /// содержимого (в том числе `clear()` + заполнение) требует новой версии;
+    /// без неё обходятся только дописывание в хвост и усечение хвоста.
+    #[must_use]
+    pub fn data_stale<S: crate::TableSource + ?Sized>(
+        &self,
+        state: &TableState,
+        rows: &S,
+        rows_version: u64,
+    ) -> bool {
+        self.stamp
+            .data
+            .is_stale_against(&state.data_stamp(rows, rows_version))
+    }
+
+    /// Изменилось ли представление (фильтр, сортировка, внешний порядок,
+    /// маска, видимые колонки) относительно захваченного. На идущий экспорт не
+    /// влияет — он пишет по захваченным `order` / `columns`; полезно хосту,
+    /// чтобы предложить переэкспорт «как сейчас на экране». Не аллоцирует:
+    /// O(число колонок + длина фильтра).
+    #[must_use]
+    pub fn view_changed(&self, state: &TableState, cols: &[ColumnDef]) -> bool {
+        let v = &self.stamp.view;
+        let sort = state.sort.filter(|&(col, _)| col < cols.len());
+        v.filter != state.filter
+            || v.sort != sort
+            || v.sort_external != sort.is_some_and(|(c, _)| cols[c].sort_external)
+            || v.mask != state.row_mask.as_ref().map(MaskIdentity::new)
+            || !v
+                .columns
+                .iter()
+                .copied()
+                .eq((0..cols.len()).filter(|&c| !state.is_column_hidden(c)))
+    }
+
+    /// Устарел ли снимок целиком: `data_stale || view_changed` (`rows`,
+    /// `rows_version`, `cols` — те же, что уходят в виджет). Строгая проверка
+    /// «снимок соответствует тому, что на экране»; **для прерывания идущего
+    /// экспорта нужны [`Self::data_stale`] и [`Self::columns_valid`]**. Чистый
+    /// рост длины устареванием не считается (см. `data_stale`). Не
+    /// пересобирает индекс.
     #[must_use]
     pub fn is_stale<S: crate::TableSource + ?Sized>(
         &self,
@@ -60,7 +179,24 @@ impl ExportView {
         rows_version: u64,
         cols: &[ColumnDef],
     ) -> bool {
-        self.stamp != state.export_stamp(rows, rows_version, cols)
+        self.data_stale(state, rows, rows_version) || self.view_changed(state, cols)
+    }
+
+    /// Длина источника на момент построения снимка (для сравнения с текущей
+    /// `rows.len()` при росте).
+    #[must_use]
+    pub fn source_len(&self) -> usize {
+        self.stamp.data.rows_len
+    }
+
+    /// Все ли захваченные `columns` есть в текущих определениях `cols`
+    /// (`max < cols.len()`). `false` — набор колонок хоста сократился, и запись
+    /// по захваченным индексам (`TableRow::cell(c)`, заголовок `cols[c]`)
+    /// вышла бы за `cols`: экспорт надо прервать. O(числа захваченных
+    /// колонок), без аллокаций.
+    #[must_use]
+    pub fn columns_valid(&self, cols: &[ColumnDef]) -> bool {
+        self.columns.iter().all(|&c| c < cols.len())
     }
 }
 
@@ -102,6 +238,13 @@ pub struct TableState {
     /// Счётчик явных `invalidate_view()`: отметка экспорта видит смену контекста
     /// matches/compare, который ключ индекса не содержит.
     pub(crate) view_epoch: u64,
+    /// Длина источника, которую видел последний [`Self::ensure_index`]
+    /// (кадр виджета, `filtered_len`, `export_order`).
+    pub(crate) seen_rows_len: usize,
+    /// Сколько раз [`Self::ensure_index`] видел, что источник стал короче
+    /// прошлого: отметка экспорта ловит усечение с последующим дорастанием,
+    /// если между ними был хоть один кадр.
+    pub(crate) shrink_epoch: u64,
     /// Индекс исходной строки, куда указывает клавиатурный курсор.
     /// Двигается вместе с выделением; хранится, чтобы Shift-навигация имела
     /// собственную точку старта, независимую от `selection.anchor()`.
@@ -611,7 +754,7 @@ impl TableState {
         let stamp = self.export_stamp(rows, rows_version, cols);
         ExportView {
             order,
-            columns: stamp.columns.clone(),
+            columns: stamp.view.columns.clone(),
             stamp,
         }
     }
@@ -628,20 +771,30 @@ impl TableState {
     ) -> ExportStamp {
         let sort = self.sort.filter(|&(col, _)| col < cols.len());
         ExportStamp {
+            data: self.data_stamp(rows, rows_version),
+            view: ViewStamp {
+                filter: self.filter.clone(),
+                sort,
+                sort_external: sort.is_some_and(|(c, _)| cols[c].sort_external),
+                mask: self.row_mask.as_ref().map(MaskIdentity::new),
+                columns: (0..cols.len())
+                    .filter(|&c| !self.is_column_hidden(c))
+                    .collect(),
+            },
+        }
+    }
+
+    /// Часть отметки про данные: O(1), без аллокаций.
+    fn data_stamp<S: crate::TableSource + ?Sized>(&self, rows: &S, rows_version: u64) -> DataStamp {
+        DataStamp {
             source_id: rows.source_id(),
             fifo: rows
                 .fifo_window()
                 .map(|w| (w.source_id, w.content_revision, w.first_sequence)),
             rows_version,
             rows_len: rows.len(),
-            filter: self.filter.clone(),
-            sort,
-            sort_external: sort.is_some_and(|(c, _)| cols[c].sort_external),
-            mask: self.row_mask.as_ref().map(|m| MaskIdentity::new(m)),
-            columns: (0..cols.len())
-                .filter(|&c| !self.is_column_hidden(c))
-                .collect(),
             view_epoch: self.view_epoch,
+            shrink_epoch: self.shrink_epoch,
         }
     }
 
@@ -659,6 +812,14 @@ impl TableState {
         cols: &[ColumnDef],
     ) -> ViewRef<'_> {
         self.prepare_source(rows);
+        // Одно сравнение на кадр: усечение без смены `rows_version` законно,
+        // но захваченный экспортом порядок после него недействителен, даже
+        // если источник потом дорастёт до прежней длины.
+        let len = rows.len();
+        if len < self.seen_rows_len {
+            self.shrink_epoch = self.shrink_epoch.wrapping_add(1);
+        }
+        self.seen_rows_len = len;
         self.sort = self.sort.filter(|&(col, _)| col < cols.len());
         let sort_external = self
             .sort

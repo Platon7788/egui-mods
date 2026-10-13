@@ -144,15 +144,32 @@ impl PreorderItem {
 /// Отметка актуальности [`TreeExportView`]: из чего построен порядок. Сравнивается
 /// с текущей через [`TreeState::export_stamp`] / [`TreeExportView::is_stale`].
 ///
-/// Учитываются экземпляр арены, версии структуры и данных, явные
+/// Учитываются экземпляр арены, версии топологии и данных, явные
 /// [`TreeState::invalidate_view`], фильтр, маска узлов, сортировка и набор
-/// видимых колонок — как у `egui_vtable::ExportStamp` таблицы.
+/// видимых колонок — как у `egui_vtable::ExportStamp` таблицы. Раскрытие узлов
+/// не учитывается: экспорт включает потомков свёрнутых.
+///
+/// Две независимые части: **данные** (арена, её топология и данные, явные
+/// `invalidate_view`) и **представление** (фильтр, маска, сортировка, колонки);
+/// см. [`TreeExportView::data_stale`] и [`TreeExportView::view_changed`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TreeExportStamp {
+    data: TreeDataStamp,
+    view: TreeViewStamp,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TreeDataStamp {
     arena: u64,
-    version: u64,
+    /// `topology_version`, не `version`: раскрытие узла экспорт не меняет
+    /// (`items` включают потомков свёрнутых).
+    topology: u64,
     data_version: u64,
     view_revision: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TreeViewStamp {
     filter: String,
     mask: Option<MaskIdentity>,
     sort: Option<(usize, bool)>,
@@ -161,9 +178,9 @@ pub struct TreeExportStamp {
 
 /// Снимок порядка показа дерева для экспорта в файл: хост обходит `items`
 /// кадрами с бюджетом времени, пишет ячейки `columns` через канонический
-/// `TreeNode::cell` и между кадрами проверяет [`Self::is_stale`] — арена,
-/// фильтр, сортировка, маска или набор колонок могли смениться. Пара к
-/// `egui_vtable::ExportView`.
+/// `TreeNode::cell` и между кадрами проверяет [`Self::data_stale`] и
+/// [`Self::columns_valid`] — сменились ли данные арены и остались ли
+/// захваченные колонки в `cols`. Пара к `egui_vtable::ExportView`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TreeExportView {
     /// Узлы под фильтром и маской в порядке показа, включая потомков свёрнутых
@@ -176,12 +193,56 @@ pub struct TreeExportView {
 }
 
 impl TreeExportView {
-    /// Устарел ли снимок относительно текущего состояния и арены
-    /// (`arena`, `cols` — те же, что уходят в виджет). Не обходит арену:
-    /// O(число колонок + длина фильтра).
+    /// Изменились ли **данные**: экземпляр арены, её топология
+    /// ([`TreeArena::topology_version`]) или данные
+    /// ([`TreeArena::data_version`]) либо явный `invalidate_view()`. Прерывать
+    /// идущий экспорт нужно по `data_stale || !columns_valid(cols)`
+    /// ([`Self::columns_valid`]): фильтр, сортировка, маска и колонки на запись
+    /// по захваченным `items` / `columns` не влияют ([`Self::view_changed`]).
+    /// Раскрытие и сворачивание узлов — тоже нет: `items` включают потомков
+    /// свёрнутых. Не обходит арену и не аллоцирует: O(1).
+    ///
+    /// Консервативно, в отличие от таблицы: версия топологии растёт при
+    /// любой правке структуры (добавление, удаление, перенос, ленивая
+    /// раскрываемость), а дописывание узлов от удаления или переноса уже
+    /// захваченных по ней не отличить, поэтому «чистого роста» здесь нет.
+    /// `invalidate_view()` тоже считается сменой данных (как в таблице:
+    /// «данные могли поменяться молча»).
+    #[must_use]
+    pub fn data_stale<T>(&self, state: &TreeState, arena: &TreeArena<T>) -> bool {
+        self.stamp.data != state.data_stamp(arena)
+    }
+
+    /// Все ли захваченные `columns` есть в текущих определениях `cols`
+    /// (`max < cols.len()`). `false` — набор колонок хоста сократился, и запись
+    /// по захваченным индексам вышла бы за `cols`: экспорт надо прервать.
+    /// O(числа захваченных колонок), без аллокаций.
+    #[must_use]
+    pub fn columns_valid(&self, cols: &[ColumnDef]) -> bool {
+        self.columns.iter().all(|&c| c < cols.len())
+    }
+
+    /// Изменилось ли представление (фильтр, маска, сортировка, видимые
+    /// колонки). На идущий экспорт не влияет. Не аллоцирует.
+    #[must_use]
+    pub fn view_changed(&self, state: &TreeState, cols: &[ColumnDef]) -> bool {
+        let v = &self.stamp.view;
+        v.filter.as_str() != &*state.filter
+            || v.mask != state.node_mask.as_ref().map(MaskIdentity::new)
+            || v.sort != state.sort.filter(|&(c, _)| c < cols.len())
+            || !v
+                .columns
+                .iter()
+                .copied()
+                .eq((0..cols.len()).filter(|&c| !state.is_column_hidden(c)))
+    }
+
+    /// Устарел ли снимок целиком: `data_stale || view_changed` (`arena`,
+    /// `cols` — те же, что уходят в виджет). Для прерывания идущего экспорта
+    /// нужны [`Self::data_stale`] и [`Self::columns_valid`]. Не обходит арену.
     #[must_use]
     pub fn is_stale<T>(&self, state: &TreeState, arena: &TreeArena<T>, cols: &[ColumnDef]) -> bool {
-        self.stamp != state.export_stamp(arena, cols)
+        self.data_stale(state, arena) || self.view_changed(state, cols)
     }
 }
 
@@ -1043,7 +1104,7 @@ impl TreeState {
             items: self
                 .filtered_preorder_items_with(arena, ctx, cols)
                 .collect(),
-            columns: stamp.columns.clone(),
+            columns: stamp.view.columns.clone(),
             stamp,
         }
     }
@@ -1054,16 +1115,25 @@ impl TreeState {
     #[must_use]
     pub fn export_stamp<T>(&self, arena: &TreeArena<T>, cols: &[ColumnDef]) -> TreeExportStamp {
         TreeExportStamp {
+            data: self.data_stamp(arena),
+            view: TreeViewStamp {
+                filter: self.filter.to_string(),
+                mask: self.node_mask.as_ref().map(MaskIdentity::new),
+                sort: self.sort.filter(|&(c, _)| c < cols.len()),
+                columns: (0..cols.len())
+                    .filter(|&c| !self.is_column_hidden(c))
+                    .collect(),
+            },
+        }
+    }
+
+    /// Часть отметки про данные: O(1), без аллокаций.
+    fn data_stamp<T>(&self, arena: &TreeArena<T>) -> TreeDataStamp {
+        TreeDataStamp {
             arena: arena.instance_id(),
-            version: arena.version(),
+            topology: arena.topology_version(),
             data_version: arena.data_version(),
             view_revision: self.view_revision,
-            filter: self.filter.to_string(),
-            mask: self.node_mask.as_ref().map(MaskIdentity::new),
-            sort: self.sort.filter(|&(c, _)| c < cols.len()),
-            columns: (0..cols.len())
-                .filter(|&c| !self.is_column_hidden(c))
-                .collect(),
         }
     }
 

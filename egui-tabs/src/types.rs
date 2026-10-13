@@ -8,6 +8,30 @@ use crate::preview::PreviewConfig;
 /// [`crate::TabControl`] после удаления.
 pub type TabId = u64;
 
+/// Снимок вкладки для контекстного меню
+/// ([`crate::TabControl::show_with_context_menu`]).
+///
+/// Считается до показа попапа и только пока меню открыто; замыкание меню не
+/// может спросить ленту само (она занята `&mut self`). Числа считаются тем же
+/// правилом, что [`crate::TabControl::others_closable`] /
+/// [`crate::TabControl::to_right_closable`]: прикреплённые и незакрываемые
+/// вкладки (и всё при `TabControlConfig::closable == false`) не входят.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TabMenuInfo {
+    /// Вкладка, для которой открыто меню.
+    pub id: TabId,
+    /// Позиция вкладки в визуальном порядке
+    /// ([`crate::TabControl::visual_order`]): прикреплённые слева.
+    pub index: usize,
+    /// Можно ли закрыть саму эту вкладку из UI.
+    pub closable: bool,
+    /// Сколько вкладок удалит `close_others(id)`.
+    pub others_closable: usize,
+    /// Сколько вкладок удалит `close_to_right(id)`.
+    pub to_right_closable: usize,
+}
+
 /// Визуальный статус вкладки — управляет цветом индикатора-точки.
 ///
 /// По умолчанию — [`TabStatus::None`]: точка не рисуется и не занимает

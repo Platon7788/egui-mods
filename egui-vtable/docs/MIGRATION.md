@@ -322,9 +322,17 @@ O(K + P + D), но при большом deficit K достигает R. Это 
 
 Экспорт кадрами с бюджетом: возьмите `state.export_order(..)` один раз,
 обходите `order`, пишите `columns` через `cell`, а перед каждым куском
-проверяйте `view.is_stale(&state, &rows, rows_version, &cols)` (источник
-берётся целиком: учитываются `source_id`, длина, скользящее FIFO-окно,
-`invalidate_view()`, маска и `sort_external`).
+проверяйте `view.data_stale(&state, &rows, rows_version)` и
+`view.columns_valid(&cols)` и прерывайтесь по
+`data_stale || !columns_valid` (источник берётся целиком: `source_id`,
+усечение — в том числе замеченное кадром и потом «заросшее», скользящее
+FIFO-окно, `rows_version`, `invalidate_view()`; чистое дописывание в хвост
+данными не считается; `columns_valid` ложно, если определения колонок
+сократились ниже захваченных индексов). Фильтр, сортировка, маска и видимость
+колонок идущий экспорт не портят — их показывает
+`view.view_changed(&state, &cols)`; `is_stale(..)` = `data_stale || view_changed`.
+Замена содержимого (в том числе `clear()` + заполнение) требует новой
+`rows_version`.
 Для дерева — `filtered_preorder_items` один раз: каждый `PreorderItem` несёт
 глубину и индекс среди братьев, `item.apply(&mut path)` ведёт путь «корень/
 ребёнок/…» за O(1) на узел (`arena.path(id)` — только для единичных поисков:

@@ -2,6 +2,31 @@
 
 ## Не выпущено
 
+### Заявки VectRE ADOPT-1 №6–8: очередь без кадра и данные кнопок (2026-10-13)
+
+- `Toasts::queued(&mut self) -> impl Iterator<Item = ToastInfo>` — вся очередь
+  по порядку (показанные и ждущие), без закрываемых; без `Context` и без
+  рисования. Сначала забирает канал `ToastSender` тем же `drain`/`insert`, что и
+  `show` (группировка, ids, правки), поэтому отправленное из потока видно без
+  кадра. Кадр не запрашивается; следующий `show` ведёт себя как без `queued`.
+- `ToastInfo::shown` (нарисовано в последнем кадре; у `visible` всегда `true`).
+  `remaining`: у показанных — на момент последнего кадра (без часов не
+  экстраполируется), у ждущих `None` (срок не идёт до показа), липкие тоже
+  `None` — различайте по `shown`. Снимок строится одной функцией для `visible`
+  и `queued`.
+- `Toast::action_with(id, label, payload)` / `ToastEdit::add_action_with`;
+  `ToastPayload` (`Arc<dyn Any + Send + Sync>`, `new`, `downcast_ref`,
+  `downcast`, `Debug` = «ToastPayload(..)», равенство по `Arc::ptr_eq`);
+  `ToastAction::payload`. Правка/слияние группы заменяют кнопки вместе с
+  данными. Работает через `ToastSender` из других потоков.
+- **Ломающее:** `ToastEvents::action` — `Option<ToastActionEvent>`
+  (`#[non_exhaustive]`: `toast`, `id`, `payload`) вместо `Option<(ToastId, u64)>`.
+  Миграция: `if let Some((toast, id)) = ev.action` →
+  `if let Some(ToastActionEvent { toast, id, .. }) = ev.action`.
+- **Ломающее:** `ToastInfo` и `ToastAction` стали `#[non_exhaustive]`
+  (литералы вне крейта больше не собрать; чтение полей не меняется);
+  `ToastAction` получил поле `payload`.
+
 ### Заявки VectRE ADOPT-1 (2026-10-13)
 
 - **Правка на месте.** `Toasts::update(id, |t: &mut ToastEdit| ..) -> bool` и

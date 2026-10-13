@@ -2,6 +2,16 @@
 
 ## Не выпущено
 
+### Заявка VectRE ADOPT-1 №4: режим счёта фильтра (2026-10-13)
+
+- `filter_bar::FilterCount { WhenFiltered (по умолчанию), Always, Never }` и
+  поле `FilterBarOptions::count`. Заменяет запрошенный `always_count: bool`:
+  три состояния вместо пары взаимоисключающих флагов. Поведение по умолчанию
+  прежнее.
+- **Ломающее:** свободная функция `count_visible(text, shown, total)` удалена.
+  Миграция: `FilterCount::WhenFiltered.is_visible(text, shown, total)`
+  (или `options.count.is_visible(..)`).
+
 ### Аудит 2026-10-12, этап 2: дублирование, паритет, мёртвый код
 
 Новые общие модули (до этого копировались в `egui-vtable` и `egui-vtree`):

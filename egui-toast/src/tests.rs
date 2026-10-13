@@ -23,7 +23,7 @@ fn step(rig: &Rig, toasts: &mut Toasts, events: Vec<Event>) -> (ToastEvents, Dur
         // Событие приходит ровно один раз, в проходе, где случилось: если
         // кадр шёл в два прохода, копим по проходам.
         let e = toasts.show(ui.ctx());
-        ev_out.action = ev_out.action.or(e.action);
+        ev_out.action = ev_out.action.take().or(e.action);
         ev_out.dismissed.extend(e.dismissed);
     });
     (ev_out, out.repaint_delay())
@@ -35,9 +35,14 @@ fn run(rig: &Rig, toasts: &mut Toasts, n: usize) -> ToastEvents {
     for _ in 0..n {
         let (e, _) = step(rig, toasts, vec![]);
         all.dismissed.extend(e.dismissed);
-        all.action = all.action.or(e.action);
+        all.action = all.action.take().or(e.action);
     }
     all
+}
+
+/// Событие действия как пара `(уведомление, id кнопки)`.
+fn act(e: &ToastEvents) -> Option<(ToastId, u64)> {
+    e.action.as_ref().map(|a| (a.toast, a.id))
 }
 
 fn card_rect(rig: &Rig, toasts: &Toasts, id: ToastId) -> Rect {
@@ -53,7 +58,7 @@ fn click_at(rig: &Rig, toasts: &mut Toasts, pos: egui::Pos2) -> ToastEvents {
         ev::release(pos, Modifiers::NONE),
     ] {
         let (e, _) = step(rig, toasts, evs);
-        all.action = all.action.or(e.action);
+        all.action = all.action.take().or(e.action);
         all.dismissed.extend(e.dismissed);
     }
     all
@@ -225,7 +230,7 @@ fn action_click_reports_id_and_dismisses() {
     );
     run(&rig, &mut toasts, 2);
     let all = click_action(&rig, &mut toasts);
-    assert_eq!(all.action, Some((id, 7)));
+    assert_eq!(act(&all), Some((id, 7)));
     assert_eq!(all.dismissed, vec![(id, ToastDismissReason::Action)]);
     assert!(toasts.is_empty());
 }
@@ -242,7 +247,7 @@ fn keep_on_action_leaves_toast() {
     );
     run(&rig, &mut toasts, 2);
     let all = click_action(&rig, &mut toasts);
-    assert_eq!(all.action, Some((id, 1)));
+    assert_eq!(act(&all), Some((id, 1)));
     assert!(all.dismissed.is_empty());
     assert_eq!(toasts.len(), 1);
 }
@@ -643,3 +648,4 @@ fn click_right_after_relayout_hits_cross() {
 }
 
 mod adopt1;
+mod adopt2;

@@ -158,7 +158,11 @@ let mut views: TabControl<ViewTab> =
 - **Context menu** — `TabResponse::context_menu_requested()` or the
   built-in `show_with_context_menu` (`show_with_context_menu_and_owner`
   assigns the shortcut owner), plus helpers `close_others` / `close_to_right`
-  and their query-only twins `others_closable` / `to_right_closable`.
+  and their query-only twins `others_closable` / `to_right_closable`. The
+  menu closure receives a `Copy` snapshot `TabMenuInfo { id, index, closable,
+  others_closable, to_right_closable }` (counts, no allocation, computed only
+  while the menu is open; also available as `TabControl::menu_info(id)`), so
+  "Close others" / "Close to the right" can be disabled at zero.
 - **AccessKit** — the strip is a `TabList`, tabs are `Tab` nodes with
   their title and selected state; close / `+` / `▾` buttons are labelled.
 

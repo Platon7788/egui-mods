@@ -52,4 +52,4 @@ pub use egui_vtable::{
     MeterColors, MeterValue, RowDragPayload, RowStyle, Selection, Sizing, TableTheme,
 };
 // Поле фильтра — общее с таблицей (живёт в `egui-mods-core`).
-pub use egui_vtable::{AccessLabels, FilterBarLabels, FilterBarOptions, filter_bar};
+pub use egui_vtable::{AccessLabels, FilterBarLabels, FilterBarOptions, FilterCount, filter_bar};

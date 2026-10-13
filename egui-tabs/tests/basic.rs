@@ -381,6 +381,8 @@ use egui_tabs::{Badge, CloseActivation, TabResponse, TabStatus, TabStyle, TabThe
 struct Tb {
     name: String,
     pinned: bool,
+    /// Вкладка сама запрещает закрытие (`TabItem::is_closable == false`).
+    locked: bool,
     badge: Option<Badge>,
     status: TabStatus,
     color: Option<[u8; 3]>,
@@ -400,6 +402,9 @@ impl TabItem for Tb {
     }
     fn is_pinned(&self) -> bool {
         self.pinned
+    }
+    fn is_closable(&self) -> bool {
+        !self.locked
     }
     fn badge(&self) -> Option<Badge> {
         self.badge_calls.set(self.badge_calls.get() + 1);
@@ -1332,16 +1337,16 @@ fn context_menu_opens_for_right_clicked_tab() {
     let rig = warm_rig(Vec2::new(400.0, 200.0));
     let mut got = None;
     let _ = rig.full(Vec::new(), egui::Modifiers::NONE, |ui| {
-        let _ = tabs.show_with_context_menu(ui, |_, id| id);
+        let _ = tabs.show_with_context_menu(ui, |_, info| info.id);
     });
     let p = Pos2::new(100.0, 12.0);
     let _ = rig.full(
         click_ev(p, egui::PointerButton::Secondary),
         egui::Modifiers::NONE,
-        |ui| got = tabs.show_with_context_menu(ui, |_, id| id).1,
+        |ui| got = tabs.show_with_context_menu(ui, |_, info| info.id).1,
     );
     let _ = rig.full(Vec::new(), egui::Modifiers::NONE, |ui| {
-        got = got.or(tabs.show_with_context_menu(ui, |_, id| id).1);
+        got = got.or(tabs.show_with_context_menu(ui, |_, info| info.id).1);
     });
     assert_eq!(got, Some(ids[1]));
 }
@@ -2023,12 +2028,12 @@ fn context_menu_and_owner_false_suppresses_shortcuts() {
     let mut r = TabResponse::default();
     let _ = rig.full(vec![key(egui::Key::Num2, m)], m, |ui| {
         r = tabs
-            .show_with_context_menu_and_owner(ui, false, |_, id| id)
+            .show_with_context_menu_and_owner(ui, false, |_, info| info.id)
             .0;
     });
     assert_eq!(r.activated(), None, "владелец false — клавиши не работают");
     let _ = rig.full(vec![key(egui::Key::Num2, m)], m, |ui| {
-        r = tabs.show_with_context_menu(ui, |_, id| id).0;
+        r = tabs.show_with_context_menu(ui, |_, info| info.id).0;
     });
     assert_eq!(r.activated(), Some(ids[1]), "по умолчанию владелец true");
 }
@@ -2053,6 +2058,79 @@ fn others_and_to_right_closable_match_close_methods() {
     assert_eq!(t1.close_to_right(ids1[1]), right);
     let (mut t2, ids2) = build();
     assert_eq!(t2.close_others(ids2[1]), others);
+}
+
+/// Визуальный порядок: a(пин) d(пин) b c(заперта) e.
+fn menu_info_tabs() -> (TabControl<Tb>, Vec<u64>) {
+    let (mut tabs, ids) = tabs_of(&["a", "b", "c", "d", "e"], TabControlConfig::classic());
+    tabs.set_pinned(ids[0], true);
+    tabs.set_pinned(ids[3], true);
+    let c = tabs.get_mut(ids[2]).expect("вкладка c");
+    c.locked = true;
+    (tabs, ids)
+}
+
+#[test]
+fn menu_info_counts_match_vec_queries_for_first_middle_last() {
+    let (tabs, ids) = menu_info_tabs();
+    // (вкладка, позиция, сама закрываема, другие, справа)
+    let expect = [
+        (ids[0], 0, false, 2, 2),
+        (ids[1], 2, true, 1, 1),
+        (ids[2], 3, false, 2, 1),
+        (ids[3], 1, false, 2, 2),
+        (ids[4], 4, true, 1, 0),
+    ];
+    for (id, index, closable, others, right) in expect {
+        let info = tabs.menu_info(id).expect("вкладка есть");
+        assert_eq!(info.id, id);
+        assert_eq!(info.index, index, "позиция {id}");
+        assert_eq!(info.closable, closable, "сама {id}");
+        assert_eq!(info.others_closable, others, "другие {id}");
+        assert_eq!(info.to_right_closable, right, "справа {id}");
+        assert_eq!(info.others_closable, tabs.others_closable(id).len());
+        assert_eq!(info.to_right_closable, tabs.to_right_closable(id).len());
+    }
+    assert!(tabs.menu_info(9999).is_none());
+}
+
+#[test]
+fn menu_info_is_zero_when_closing_is_disabled() {
+    let (mut tabs, ids) = menu_info_tabs();
+    tabs.config.closable = false;
+    let info = tabs.menu_info(ids[1]).unwrap();
+    assert!(!info.closable);
+    assert_eq!((info.others_closable, info.to_right_closable), (0, 0));
+}
+
+#[test]
+fn context_menu_closure_receives_the_snapshot() {
+    let (mut tabs, ids) = tabs_of(&["a", "b", "c"], TabControlConfig::classic());
+    let rig = warm_rig(Vec2::new(400.0, 200.0));
+    let calls = std::cell::Cell::new(0);
+    let got = std::cell::Cell::new(None);
+    let show = |rig: &Rig, events: Vec<egui::Event>, tabs: &mut TabControl<Tb>| {
+        let _ = rig.full(events, egui::Modifiers::NONE, |ui| {
+            let r = tabs.show_with_context_menu(ui, |_, info| {
+                calls.set(calls.get() + 1);
+                info
+            });
+            got.set(got.get().or(r.1));
+        });
+    };
+    show(&rig, Vec::new(), &mut tabs);
+    assert_eq!(calls.get(), 0, "меню закрыто — замыкание не зовётся");
+    show(
+        &rig,
+        click_ev(Pos2::new(100.0, 12.0), egui::PointerButton::Secondary),
+        &mut tabs,
+    );
+    show(&rig, Vec::new(), &mut tabs);
+    let info = got.get().expect("меню открылось");
+    assert!(calls.get() > 0);
+    assert!(ids.contains(&info.id));
+    assert_eq!(Some(info), tabs.menu_info(info.id));
+    assert_eq!(info.others_closable, 2);
 }
 
 #[test]

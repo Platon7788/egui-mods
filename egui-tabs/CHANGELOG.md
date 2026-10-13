@@ -2,6 +2,19 @@
 
 ## Не выпущено
 
+### Заявка VectRE ADOPT-1 №5: счётчики в контекстном меню (2026-10-13)
+
+- `TabMenuInfo` (`#[non_exhaustive]`, `Copy`): `id`, `index` (визуальная
+  позиция), `closable` (сама вкладка), `others_closable`, `to_right_closable`
+  (числа). `TabControl::menu_info(id)` — тот же снимок вне меню.
+- Снимок считается только при открытом меню, без аллокаций: `others_closable` /
+  `to_right_closable` (Vec) и счётчики используют общие итераторы с единым
+  предикатом `ui_closable` (закрепление, `TabItem::is_closable`,
+  `TabControlConfig::closable`).
+- **Ломающее:** замыкание `show_with_context_menu[_and_owner]` получает
+  `TabMenuInfo` вместо `TabId`. Миграция: `|ui, id|` → `|ui, info|` и `info.id`
+  (или шаблон `|ui, TabMenuInfo { id, .. }|`).
+
 ### Фокус и цвета на акценте (2026-10-12)
 
 - Сегментированная лента: кольцо фокуса — ровно по сегменту (раньше `rect.shrink(1)`

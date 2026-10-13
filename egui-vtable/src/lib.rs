@@ -56,7 +56,7 @@ pub use source::{
 };
 pub use state::{ExportStamp, ExportView, TableState};
 // Поле фильтра — общее для таблицы и дерева (живёт в `egui-mods-core`).
-pub use egui_mods_core::filter_bar::{FilterBarLabels, FilterBarOptions, filter_bar};
+pub use egui_mods_core::filter_bar::{FilterBarLabels, FilterBarOptions, FilterCount, filter_bar};
 pub use stream_queue::{StreamDrainError, StreamQueue, StreamSendError};
 pub use streaming::{StreamBatch, StreamRefusal, StreamSource};
 

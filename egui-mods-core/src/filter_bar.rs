@@ -43,6 +43,22 @@ impl Default for FilterBarLabels {
     }
 }
 
+/// Когда поле фильтра показывает счёт «N из M».
+///
+/// Заменяет запрошенный VectRE `always_count: bool`: три состояния выражают и
+/// «всегда», и «никогда» (счёт рисует хост), не плодя взаимоисключающих флагов.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum FilterCount {
+    /// Только когда фильтр задан либо часть строк скрыта (поведение прежних
+    /// версий).
+    #[default]
+    WhenFiltered,
+    /// Всегда, в том числе при пустом фильтре и `shown == total`.
+    Always,
+    /// Никогда.
+    Never,
+}
+
 /// Параметры [`filter_bar`].
 #[derive(Copy, Clone, Debug, Default)]
 pub struct FilterBarOptions<'a> {
@@ -62,6 +78,9 @@ pub struct FilterBarOptions<'a> {
     /// `TextEdit::char_limit`: ввод и вставка сверх предела обрезаются по
     /// границе символа. `None` — без предела.
     pub char_limit: Option<usize>,
+    /// Когда показывать счёт «N из M»; по умолчанию — только при фильтре или
+    /// скрытых строках. На узкой ширине счёт всё равно скрывается первым.
+    pub count: FilterCount,
 }
 
 impl<'a> FilterBarOptions<'a> {
@@ -77,10 +96,19 @@ impl<'a> FilterBarOptions<'a> {
     }
 }
 
-/// Показывается ли счёт: фильтр задан либо часть строк скрыта.
-#[must_use]
-pub fn count_visible(text: &str, shown: usize, total: usize) -> bool {
-    !text.is_empty() || shown < total
+impl FilterCount {
+    /// Показывается ли счёт «N из M» при данном режиме, тексте фильтра и числах.
+    ///
+    /// Заменяет прежнюю `count_visible(text, shown, total)`, которая
+    /// соответствовала [`FilterCount::WhenFiltered`].
+    #[must_use]
+    pub fn is_visible(self, text: &str, shown: usize, total: usize) -> bool {
+        match self {
+            Self::WhenFiltered => !text.is_empty() || shown < total,
+            Self::Always => true,
+            Self::Never => false,
+        }
+    }
 }
 
 /// Нарисовать поле фильтра и отредактировать `text`. Возвращает ответ поля
@@ -110,8 +138,10 @@ pub fn filter_bar(ui: &mut Ui, text: &mut String, options: FilterBarOptions<'_>)
     let radius = visuals.widgets.inactive.corner_radius;
     let font = egui::TextStyle::Small.resolve(ui.style());
 
-    // Счёт справа: только когда фильтр задан или строки скрыты.
-    let count_text = count_visible(text, options.shown, options.total)
+    // Счёт справа: по режиму `options.count`.
+    let count_text = options
+        .count
+        .is_visible(text, options.shown, options.total)
         .then(|| (options.labels.count)(options.shown, options.total));
     if let Some(label) = &count_text {
         bar.widget_info(|| WidgetInfo::labeled(WidgetType::Label, true, label));
@@ -242,9 +272,20 @@ mod tests {
 
     #[test]
     fn count_shows_for_filter_or_hidden_rows() {
-        assert!(!count_visible("", 5, 5));
-        assert!(count_visible("a", 5, 5));
-        assert!(count_visible("", 3, 5));
+        let m = FilterCount::WhenFiltered;
+        assert!(!m.is_visible("", 5, 5));
+        assert!(m.is_visible("a", 5, 5));
+        assert!(m.is_visible("", 3, 5));
+        assert_eq!(FilterCount::default(), m);
+    }
+
+    #[test]
+    fn count_modes_always_and_never() {
+        for (text, shown) in [("", 5), ("a", 5), ("", 3)] {
+            assert!(FilterCount::Always.is_visible(text, shown, 5));
+            assert!(!FilterCount::Never.is_visible(text, shown, 5));
+        }
+        assert!(FilterCount::Always.is_visible("", 0, 0));
     }
 
     #[test]

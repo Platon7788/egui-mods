@@ -44,6 +44,6 @@ pub use response::TabResponse;
 pub use theme::TabTheme;
 pub use types::{
     AccentLine, Badge, CloseActivation, CloseGlyph, GradientStyle, TabAction, TabControlConfig,
-    TabFill, TabId, TabItem, TabStatus, TabStyle,
+    TabFill, TabId, TabItem, TabMenuInfo, TabStatus, TabStyle,
 };
 pub use widget::TabControl;

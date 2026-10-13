@@ -2386,3 +2386,124 @@ VectRE переводит свои уведомления (`vect-ui/src/toast.rs
   или нет `open`), или заголовок узок и кнопки ушли в меню. Что менять: в `vect-ui/src/windows.rs:347`
   вместо поиска `LineSegment` — `WindowPanel::close_button_rect(&ctx, id_salt).unwrap().center()`. Тесты:
   `rect_matches_painted_cross_and_click_closes`, `rect_none_without_cross_and_unknown`, `rect_none_when_hidden`.
+
+### 2026-10-13 · ADOPT-1 (VectRE): что осталось обходом после перехода
+
+VectRE перешёл на официальные API (ветка `stage-adopt-1`, egui-custom-mods
+`b7b51e0`, useful-lib `8ef8f58`). Три места остались своим кодом —
+просьбы ниже, наш обход живёт до ответа.
+
+- ☑ 4. **egui-mods-core · `filter_bar`: счёт «всегда» (низкий).** *(закрыт 2026-10-13)* В окне
+  «Поиск» VectRE число находок — сам ответ: «N из M» видно и без фильтра.
+  `count_visible` прячет счёт при пустом фильтре и `shown == total`, поэтому
+  VectRE рисует метку справа от поля (`vect-ui/src/search_window.rs`, рядом
+  с `filter_bar_counted`). Просьба: `FilterBarOptions::always_count: bool`
+  (умолч. `false`).
+
+  **Сделано (2026-10-13, `<commit>`):** вместо булева флага — режим
+  `FilterBarOptions::count: FilterCount { WhenFiltered (умолч., как раньше), Always, Never }`
+  (`egui_mods_core::filter_bar::FilterCount`, реэкспорт из `egui-vtable` / `egui-vtree`): три
+  состояния выразительнее пары флагов («никогда» — когда счёт рисует хост). На узкой ширине счёт
+  по-прежнему прячется первым. **Ломающее:** `count_visible(text, shown, total)` удалена →
+  `FilterCount::WhenFiltered.is_visible(text, shown, total)` (или `options.count.is_visible(..)`).
+  Что менять: `search_window.rs:496` — вместо `!count_visible(..)` и своей метки справа —
+  `FilterBarOptions { count: FilterCount::Always, .. }`. Тесты:
+  `count_mode_always_and_never_override_the_default` (tests/filter_bar.rs),
+  `count_shows_for_filter_or_hidden_rows`, `count_modes_always_and_never`.
+- ☑ 5. **egui-tabs · меню вкладки знает ленту (низкий).** *(закрыт 2026-10-13)* Замыкание
+  `show_with_context_menu_and_owner(ui, owner, |ui, id| ..)` зовётся, пока
+  лента занята (`&mut self`), и не может спросить `others_closable(id)` /
+  `to_right_closable(id)`, чтобы погасить «Закрыть остальные / справа», когда
+  закрывать нечего. VectRE держит свой попап поверх `context_menu_requested`
+  (`vect-ui/src/sample_tabs.rs`, `render`). Просьба: передавать в замыкание
+  снимок `TabMenuInfo { id, others_closable: usize, to_right_closable: usize }`
+  (или `&TabControl` только для чтения).
+
+  **Сделано (2026-10-13, `<commit>`):** замыкание получает `Copy`-снимок
+  `TabMenuInfo { id, index, closable, others_closable, to_right_closable }`
+  (`#[non_exhaustive]`; `index` — визуальная позиция, `closable` — сама вкладка). Считается только
+  пока меню открыто, без аллокаций, тем же предикатом `ui_closable`, что и `Vec`-методы
+  (`others_closable` / `to_right_closable` теперь собирают общие итераторы; числа — их `.count()`).
+  Тот же снимок вне меню — `TabControl::menu_info(id)`. **Ломающее:** аргумент замыкания
+  `show_with_context_menu[_and_owner]` — `TabMenuInfo`, не `TabId`: `|ui, id|` → `|ui, info|`,
+  `info.id`. Что менять: свой попап в `sample_tabs.rs` (`render`) можно заменить встроенным меню с
+  `ui.add_enabled(info.others_closable > 0, ..)`. Тесты:
+  `menu_info_counts_match_vec_queries_for_first_middle_last` (закреплённые, незакрываемые, первая /
+  средняя / последняя), `menu_info_is_zero_when_closing_is_disabled`,
+  `context_menu_closure_receives_the_snapshot` (замыкание не зовётся при закрытом меню).
+- ☑ 6. **egui-toast · список очереди без кадра (низкий).** *(закрыт 2026-10-13)* `Toasts::visible`
+  отдаёт только нарисованные в последнем кадре; проверкам приложения без
+  окна (`GuiHarness` — поток App без кадров, юнит-тесты сразу после
+  `push`) нужен и ещё не показанный хвост. VectRE прогоняет `show` на своём
+  безголовом контексте перед `visible` (`vect-ui/src/toast.rs`,
+  `visible_now`). Просьба: `Toasts::queued() -> impl Iterator<Item =
+  ToastInfo>` (видимые и ждущие, `remaining: None` у ещё не показанных) —
+  чистое чтение без `Context`.
+
+  **Сделано (2026-10-13, `<commit>`):** `Toasts::queued(&mut self) -> impl Iterator<Item = ToastInfo>` —
+  вся очередь по порядку, без закрываемых. Нужен `&mut self`, потому что сначала забирается канал
+  `ToastSender` тем же `drain`/`insert`, что и в `show` (группировка по `group_key`, ids, слияние), —
+  отправленное из другого потока видно без кадра. Кадр не запрашивается (будит уже `send`); следующий
+  `show` ведёт себя так, будто `queued` не звали. В `ToastInfo` новое поле `shown: bool` (нарисовано в
+  последнем кадре — то же правило, что у `visible`; ждущие сверх `max_visible` и ещё не дошедшие до
+  первого кадра — `false`); `ToastInfo` теперь `#[non_exhaustive]`. `remaining`: у показанных — на
+  момент последнего кадра (без `Context` нет часов, поэтому без экстраполяции), у ждущих `None` (срок
+  не идёт до показа), у липких тоже `None` — различайте по `shown`. Снимок строится одной функцией для
+  `visible` и `queued`. Что менять: `visible_now` — выкинуть прогон `show`, звать `toasts.queued()`.
+  Тесты: `queued_sees_pushed_toast_before_any_frame`,
+  `queued_sees_sender_from_another_thread_without_frame`, `queued_reports_group_counter_for_sender_repeats`,
+  `queued_marks_waiting_beyond_max_visible_as_not_shown`, `queued_excludes_closing_toasts`,
+  `queued_does_not_request_repaint_or_touch_the_queue`, `queued_then_show_behaves_like_show_alone`.
+- ☑ 7. **egui-vtable · экспорт: данные и представление (средний).** *(закрыт 2026-10-13)* Экспорт
+  кадрами с бюджетом проверяет `ExportView::is_stale(..)`, а он сравнивает всё сразу — и данные, и
+  фильтр / сортировку / маску / колонки. Но запись идёт по захваченным `order` и `columns`, поэтому
+  смена фильтра, сортировки или колонок посреди экспорта ему не вредит, а прерывался он зря; при этом
+  отличить смену данных от смены представления было нечем. Просьба: проверка только данных.
+
+  **Сделано (2026-10-13, `<commit>`):** `ExportView::data_stale(&state, &rows, rows_version) -> bool`
+  (без `cols`, O(1), без аллокаций) и `ExportView::columns_valid(&cols)` (захваченные колонки ещё есть
+  в определениях) — прерывайте экспорт по `data_stale || !columns_valid`;
+  `ExportView::view_changed(&state, &cols)` — изменилось ли представление; `is_stale` =
+  `data_stale || view_changed`; `ExportView::source_len()`. `ExportStamp` внутри разделён на данные и
+  представление (прямое сравнение `stamp` строгое — любая смена длины «не равна»). Семантика:
+  `invalidate_view()` — **данные** (консервативно: «данные той же длины могли поменяться молча»); сдвиг
+  головы FIFO и `content_revision` — данные; смена `source_id`, `rows_version` — данные; усечение —
+  данные (индексы вышли бы за границу), в том числе замеченное хоть одним кадром после снимка и потом
+  «заросшее» до прежней длины или больше; **чистый рост длины — не данные**: контракт крейта (README
+  «Streaming», `StreamSource`) — дописывание в хвост не требует смены `rows_version` и не сдвигает
+  индексы, захваченный `order` верен, новые строки просто не попадут в файл (`source_len()` против
+  `rows.len()` покажет, что они есть). Замена содержимого (в том числе `clear()` + заполнение) требует
+  новой `rows_version`: без кадра между усечением и дорастанием legacy-источник без `source_id` /
+  FIFO-окна это не выдаёт. **Смена семантики:** `is_stale` на чистом росте длины теперь `false` (раньше
+  `true`). Дерево: `TreeExportView::data_stale(&state, &arena)` / `view_changed(&state, &cols)` /
+  `columns_valid(&cols)`; данные — экземпляр арены, `topology_version`, `data_version`,
+  `invalidate_view()`; раскрытие и сворачивание узлов экспорт не прерывают (`items` включают потомков
+  свёрнутых). «Чистого роста» в дереве нет: версия топологии не отличает дописывание узлов от удаления
+  или переноса. Что менять: в цикле экспорта `view.is_stale(..)` →
+  `view.data_stale(&state, &rows, ver) || !view.columns_valid(&cols)`.
+  Тесты: `view_changes_do_not_make_data_stale`, `data_changes_make_data_stale`,
+  `pure_growth_keeps_export_valid_and_reports_source_len`,
+  `view_edits_mid_export_do_not_corrupt_the_captured_order`, `fifo_eviction_is_data_but_pure_fifo_growth_is_not`,
+  `source_identity_change_is_data_stale`, `truncate_then_regrow_with_a_frame_between_is_data_stale`,
+  `columns_valid_catches_shrunk_column_defs` (egui-vtable/tests/export_order.rs);
+  `export_view_data_stale_ignores_view_changes` (egui-vtree/tests/stage2_parity.rs: в том числе раскрытие
+  узлов и `columns_valid`).
+- ☑ 8. **egui-toast · данные кнопки действия (средний).** *(закрыт 2026-10-13)* Рабочие потоки шлют
+  уведомления через `ToastSender`, а кнопке нужны данные приложения (какую таблицу / файл выгружать).
+  Сейчас событие несёт только `(ToastId, u64)`, и VectRE держит боковую таблицу «id действия → данные».
+  Просьба: приложить к кнопке произвольные `Send`-данные и получить их в событии.
+
+  **Сделано (2026-10-13, `<commit>`):** `Toast::action_with(id, label, payload: impl Any + Send + Sync)`
+  (и `ToastEdit::add_action_with`); `ToastPayload` — `Arc<dyn Any + Send + Sync>`: `new`,
+  `downcast_ref::<T>() -> Option<&T>`, `downcast::<T>() -> Option<Arc<T>>`, `Debug` = «ToastPayload(..)»,
+  дёшево клонируется, равенство по `Arc::ptr_eq` (содержимое не сравнивается, `T: PartialEq` не нужен).
+  `ToastAction::payload: Option<ToastPayload>` (`None` у обычного `action`); `ToastInfo::actions`
+  показывает наличие payload. Правка (`clear_actions` + `add_action_with`) и слияние группы заменяют
+  кнопки вместе с данными. Работает через `ToastSender` из любого потока. **Ломающее:**
+  `ToastEvents::action` — `Option<ToastActionEvent>` (`#[non_exhaustive]`: `toast`, `id`, `payload`)
+  вместо `Option<(ToastId, u64)>`: `if let Some((t, id)) = ev.action` →
+  `if let Some(ToastActionEvent { toast, id, .. }) = ev.action`; `ToastAction` тоже `#[non_exhaustive]`
+  (литерал вне крейта не собрать). Тесты: `payload_roundtrips_from_thread_through_sender_to_click`,
+  `payload_downcast_to_wrong_type_is_none`, `payload_equality_is_by_identity`, `plain_action_has_no_payload`,
+  `info_exposes_actions_with_payload_presence`, `update_and_group_merge_replace_payloads_coherently`,
+  `event_clone_shares_the_payload`.

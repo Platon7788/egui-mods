@@ -8,7 +8,7 @@
 //! ## Быстрый пример
 //!
 //! ```rust,no_run
-//! # use egui_toast::{Toast, Toasts};
+//! # use egui_toast::{Toast, ToastActionEvent, Toasts};
 //! # let ctx: egui::Context = egui::Context::default();
 //! // Хранится в состоянии приложения.
 //! let mut toasts = Toasts::new();
@@ -21,8 +21,29 @@
 //!
 //! // Каждый кадр, после остального UI.
 //! let events = toasts.show(&ctx);
-//! if let Some((_id, OPEN_HEAPS)) = events.action {
+//! if let Some(ToastActionEvent { id: OPEN_HEAPS, .. }) = events.action {
 //!     /* открыть «Кучи» */
+//! }
+//! ```
+//!
+//! ## Данные кнопки действия
+//!
+//! [`Toast::action_with`] прикладывает к кнопке произвольные данные
+//! ([`ToastPayload`], `Any + Send + Sync`) — например, какую таблицу
+//! выгружать. Они доезжают до [`ToastEvents::action`] как есть, в том числе
+//! из уведомления, отправленного рабочим потоком через [`ToastSender`]:
+//!
+//! ```rust,no_run
+//! # use egui_toast::{Toast, ToastActionEvent, Toasts};
+//! # let ctx: egui::Context = egui::Context::default();
+//! # let mut toasts = Toasts::new();
+//! const EXPORT: u64 = 2;
+//! let sender = toasts.sender(&ctx);
+//! std::thread::spawn(move || {
+//!     sender.send(Toast::success("Готово").action_with(EXPORT, "Открыть", "heaps.tsv".to_owned()));
+//! });
+//! if let Some(ToastActionEvent { id: EXPORT, payload: Some(p), .. }) = toasts.show(&ctx).action {
+//!     if let Some(path) = p.downcast_ref::<String>() { let _ = path; }
 //! }
 //! ```
 //!
@@ -61,7 +82,9 @@
 //! по-прежнему один `request_repaint_after` до ближайшего срока: ближайший
 //! `show` пересчитывает его под новый срок. [`Toasts::visible`] отдаёт
 //! список показанных уведомлений ([`ToastInfo`]) без рисования и без
-//! запроса кадров — для тестов и снимков.
+//! запроса кадров — для тестов и снимков. [`Toasts::queued`] отдаёт всю
+//! очередь (показанные и ждущие) без `Context`, забирая и канал
+//! [`ToastSender`].
 //!
 //! ## Из другого потока
 //!
@@ -162,13 +185,66 @@ pub enum ToastDismissReason {
     Programmatic,
 }
 
+/// Данные, приложенные к кнопке действия ([`Toast::action_with`]).
+///
+/// Дёшево клонируется (`Arc`), `Send + Sync` — поэтому годится для
+/// уведомлений, отправляемых из рабочих потоков. Тип стёрт; достаётся через
+/// [`Self::downcast_ref`] / [`Self::downcast`].
+///
+/// Равенство — по тождеству (`Arc::ptr_eq`): два payload равны, только если это
+/// один и тот же объект (клон). Содержимое не сравнивается, `T` не обязан
+/// быть `PartialEq`.
+#[derive(Clone)]
+pub struct ToastPayload(Arc<dyn std::any::Any + Send + Sync>);
+
+impl ToastPayload {
+    /// Обернуть значение.
+    #[must_use]
+    pub fn new<T: std::any::Any + Send + Sync>(value: T) -> Self {
+        Self(Arc::new(value))
+    }
+
+    /// Значение по ссылке, если оно типа `T`.
+    #[must_use]
+    pub fn downcast_ref<T: std::any::Any>(&self) -> Option<&T> {
+        self.0.downcast_ref::<T>()
+    }
+
+    /// Общее владение значением, если оно типа `T` (без копирования).
+    #[must_use]
+    pub fn downcast<T: std::any::Any + Send + Sync>(&self) -> Option<Arc<T>> {
+        Arc::clone(&self.0).downcast::<T>().ok()
+    }
+}
+
+impl std::fmt::Debug for ToastPayload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ToastPayload(..)")
+    }
+}
+
+impl PartialEq for ToastPayload {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for ToastPayload {}
+
 /// Кнопка действия уведомления.
+///
+/// Равенство сравнивает `id`, подпись и payload по тождеству
+/// ([`ToastPayload`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ToastAction {
     /// Идентификатор, который вернёт [`ToastEvents::action`].
     pub id: u64,
     /// Подпись.
     pub label: String,
+    /// Данные кнопки ([`Toast::action_with`]); `None` у обычного
+    /// [`Toast::action`].
+    pub payload: Option<ToastPayload>,
 }
 
 /// Одно уведомление. Создаётся `Toast::info(..)` и т. п., настраивается
@@ -229,7 +305,7 @@ impl Toast {
         self
     }
 
-    /// Добавить кнопку действия. Клик вернёт `(ToastId, id)` в
+    /// Добавить кнопку действия. Клик вернёт [`ToastActionEvent`] в
     /// [`ToastEvents::action`] и (если не [`Self::keep_on_action`]) закроет
     /// уведомление.
     #[must_use]
@@ -237,6 +313,25 @@ impl Toast {
         self.actions.push(ToastAction {
             id,
             label: label.into(),
+            payload: None,
+        });
+        self
+    }
+
+    /// [`Self::action`] с данными: `payload` вернётся в
+    /// [`ToastActionEvent::payload`] при клике. Для уведомлений из рабочих
+    /// потоков ([`ToastSender`]) — поэтому `Send + Sync`.
+    #[must_use]
+    pub fn action_with(
+        mut self,
+        id: u64,
+        label: impl Into<String>,
+        payload: impl std::any::Any + Send + Sync,
+    ) -> Self {
+        self.actions.push(ToastAction {
+            id,
+            label: label.into(),
+            payload: Some(ToastPayload::new(payload)),
         });
         self
     }
@@ -373,15 +468,28 @@ impl Default for ToastLabels {
 /// крейта).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ToastEvents {
-    /// Нажата кнопка действия: `(уведомление, id действия)`. Одно за вызов.
-    pub action: Option<(ToastId, u64)>,
+    /// Нажата кнопка действия. Одно за вызов.
+    pub action: Option<ToastActionEvent>,
     /// Ушедшие из очереди (с причиной).
     pub dismissed: Vec<(ToastId, ToastDismissReason)>,
 }
 
-/// Снимок видимого уведомления ([`Toasts::visible`]) — для тестов и
-/// снимков приложения.
+/// Нажатая кнопка действия ([`ToastEvents::action`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ToastActionEvent {
+    /// Уведомление, чью кнопку нажали.
+    pub toast: ToastId,
+    /// Идентификатор кнопки ([`Toast::action`]).
+    pub id: u64,
+    /// Данные кнопки ([`Toast::action_with`]); `None` у обычной.
+    pub payload: Option<ToastPayload>,
+}
+
+/// Снимок уведомления очереди ([`Toasts::visible`], [`Toasts::queued`]) —
+/// для тестов и снимков приложения.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct ToastInfo {
     pub id: ToastId,
     pub kind: ToastKind,
@@ -390,13 +498,21 @@ pub struct ToastInfo {
     pub detail: Option<String>,
     /// Подпись первой кнопки действия.
     pub action_label: Option<String>,
-    /// Все кнопки действий.
+    /// Все кнопки действий (с payload, см. [`ToastAction::payload`]).
     pub actions: Vec<ToastAction>,
     /// Сколько осталось до автозакрытия на момент последнего кадра;
-    /// `None` — липкое. Стоит на паузе вместе со сроками стека.
+    /// `None` — липкое **или срок ещё не идёт**: уведомление не показано
+    /// ([`Self::shown`] = `false`) либо только что влито в группу / получило
+    /// `restart_timer` и ждёт ближайшего `show`. Различайте по `shown` и
+    /// [`ToastDuration`] вашего `Toast`. Стоит на паузе вместе со сроками
+    /// стека.
     pub remaining: Option<Duration>,
     /// Сколько раз пришла группа ([`Toast::group_key`]); 1 — без повторов.
     pub count: u32,
+    /// Нарисовано ли в последнем кадре. У [`Toasts::visible`] всегда `true`;
+    /// у [`Toasts::queued`] `false` для ждущих сверх [`Toasts::max_visible`]
+    /// и ещё не дошедших до первого кадра.
+    pub shown: bool,
 }
 
 /// Итог [`Toasts::push_outcome`].
@@ -466,10 +582,25 @@ impl ToastEdit<'_> {
         self.toast.actions.push(ToastAction {
             id,
             label: label.into(),
+            payload: None,
         });
     }
 
-    /// Убрать все кнопки действий.
+    /// Добавить кнопку действия с данными (как [`Toast::action_with`]).
+    pub fn add_action_with(
+        &mut self,
+        id: u64,
+        label: impl Into<String>,
+        payload: impl std::any::Any + Send + Sync,
+    ) {
+        self.toast.actions.push(ToastAction {
+            id,
+            label: label.into(),
+            payload: Some(ToastPayload::new(payload)),
+        });
+    }
+
+    /// Убрать все кнопки действий (вместе с их данными).
     pub fn clear_actions(&mut self) {
         self.toast.actions.clear();
     }
@@ -532,6 +663,24 @@ impl Entry {
             hovered: false,
             closing: None,
             height: None,
+        }
+    }
+
+    /// Снимок для [`Toasts::visible`] / [`Toasts::queued`]; `now` — время
+    /// egui, от которого считается остаток срока.
+    fn info(&self, shown: bool, now: f64) -> ToastInfo {
+        ToastInfo {
+            id: self.id,
+            kind: self.toast.kind,
+            text: self.toast.text.clone(),
+            detail: self.toast.detail.clone(),
+            action_label: self.toast.actions.first().map(|a| a.label.clone()),
+            actions: self.toast.actions.clone(),
+            remaining: self
+                .deadline
+                .map(|d| Duration::from_secs_f64((d - now).max(0.0))),
+            count: self.count,
+            shown,
         }
     }
 }
@@ -819,18 +968,33 @@ impl Toasts {
         self.items[..shown]
             .iter()
             .filter(|e| e.height.is_some() && e.closing.is_none())
-            .map(move |e| ToastInfo {
-                id: e.id,
-                kind: e.toast.kind,
-                text: e.toast.text.clone(),
-                detail: e.toast.detail.clone(),
-                action_label: e.toast.actions.first().map(|a| a.label.clone()),
-                actions: e.toast.actions.clone(),
-                remaining: e
-                    .deadline
-                    .map(|d| Duration::from_secs_f64((d - now).max(0.0))),
-                count: e.count,
-            })
+            .map(move |e| e.info(true, now))
+    }
+
+    /// Вся очередь по порядку — показанные и ждущие (сверх
+    /// [`Self::max_visible`] либо ещё не дошедшие до первого кадра), без
+    /// закрываемых. Читается без `Context` и без рисования.
+    ///
+    /// Сначала забирает канал [`ToastSender`] тем же путём, что и
+    /// [`Self::show`] (группировка по [`Toast::group_key`], ids, правки), так
+    /// что отправленное из другого потока видно сразу, без кадра. Кадр не
+    /// запрашивается (будить UI уже успел `send`), а следующий `show` ведёт
+    /// себя так, будто `queued` не вызывали: канал просто уже пуст.
+    ///
+    /// [`ToastInfo::shown`] — нарисовано ли в последнем кадре (то же правило,
+    /// что у [`Self::visible`]). `remaining` у показанных считается на момент
+    /// последнего кадра (часов нет — без экстраполяции, поэтому между кадрами
+    /// не убывает); у не показанных — `None`: срок не идёт, пока уведомление
+    /// не стало видимым. Липкие тоже `None`; отличайте по `shown`.
+    pub fn queued(&mut self) -> impl Iterator<Item = ToastInfo> + '_ {
+        self.drain();
+        let now = self.last_seen.unwrap_or(0.0);
+        let max = self.max_visible;
+        self.items
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.closing.is_none())
+            .map(move |(i, e)| e.info(i < max && e.height.is_some(), now))
     }
 
     /// [`Self::push`] + `ctx.request_repaint()` — для вызова вне кадра в
@@ -877,7 +1041,9 @@ impl Toasts {
     }
 
     /// Сколько уведомлений в очереди (видимых и ожидающих). Отправленные
-    /// через [`ToastSender`], но ещё не забранные `show`, не учитываются.
+    /// через [`ToastSender`], но ещё не забранные из канала, не учитываются;
+    /// канал забирают [`Self::show`], [`Self::queued`], `push`, `update`,
+    /// `dismiss` и `clear`.
     #[must_use]
     pub fn len(&self) -> usize {
         self.items.len()
@@ -1056,7 +1222,12 @@ impl Toasts {
             e.height = Some(r.height);
             if let Some(a) = r.action {
                 if events.action.is_none() {
-                    events.action = Some((e.id, a));
+                    // Payload клонируется (Arc) только по клику.
+                    events.action = Some(ToastActionEvent {
+                        toast: e.id,
+                        id: e.toast.actions[a].id,
+                        payload: e.toast.actions[a].payload.clone(),
+                    });
                 }
                 if !e.toast.keep_on_action {
                     e.closing = Some(ToastDismissReason::Action);
@@ -1189,7 +1360,7 @@ fn card(ui: &mut Ui, e: &Entry, theme: &ToastTheme, cfg: &CardCfg<'_>) -> CardRe
                         if !t.actions.is_empty() {
                             ui.add_space(2.0);
                             ui.horizontal_wrapped(|ui| {
-                                for a in &t.actions {
+                                for (k, a) in t.actions.iter().enumerate() {
                                     let btn = egui::Button::new(
                                         RichText::new(&a.label)
                                             .font(theme.action_font.clone())
@@ -1198,7 +1369,7 @@ fn card(ui: &mut Ui, e: &Entry, theme: &ToastTheme, cfg: &CardCfg<'_>) -> CardRe
                                     .fill(theme.action_fill)
                                     .stroke(Stroke::NONE);
                                     if ui.add(btn).clicked() {
-                                        out.action = Some(a.id);
+                                        out.action = Some(k);
                                     }
                                 }
                             });
@@ -1261,7 +1432,8 @@ fn card(ui: &mut Ui, e: &Entry, theme: &ToastTheme, cfg: &CardCfg<'_>) -> CardRe
 
 #[derive(Default)]
 struct CardResult {
-    action: Option<u64>,
+    /// Индекс нажатой кнопки в `Toast::actions`.
+    action: Option<usize>,
     close: bool,
     hovered: bool,
     height: f32,

@@ -375,3 +375,51 @@ fn wheel_in_the_cut_corner_of_a_rounded_tree_is_ignored_like_in_the_table() {
     frame(&rig, &mut arena, &mut state, vec![]);
     assert!(state.scroll_row() > 0.0, "в теле колесо работает");
 }
+
+#[test]
+fn export_view_data_stale_ignores_view_changes() {
+    let (mut arena, ids) = flat_arena(4);
+    let cols = cols();
+    let mut state = TreeState::new();
+    let view = state.export_view(&arena, &cols);
+    assert!(!view.data_stale(&state, &arena));
+    assert!(!view.view_changed(&state, &cols));
+
+    // Представление: экспорт по захваченным items/columns не портится.
+    state.set_filter("a");
+    state.set_sort(Some((0, true)));
+    assert!(state.set_column_hidden(1, true));
+    state.set_node_mask(Some(Arc::from(vec![true; arena.slot_count()])));
+    assert!(!view.data_stale(&state, &arena), "представление ≠ данные");
+    assert!(view.view_changed(&state, &cols));
+    assert!(view.is_stale(&state, &arena, &cols));
+
+    // Раскрытие/сворачивание — не данные: `items` включают потомков свёрнутых.
+    let _ = arena.add_child(ids[0], Row("c", "d", None));
+    assert!(state.set_column_hidden(1, false));
+    let view = state.export_view(&arena, &cols);
+    assert_eq!(view.columns, [0, 1]);
+    assert!(arena.set_expanded(ids[0], true));
+    assert!(arena.set_expanded(ids[0], false));
+    assert!(arena.set_expanded(ids[0], true));
+    assert!(!view.data_stale(&state, &arena), "раскрытие ≠ данные");
+    assert_eq!(state.export_view(&arena, &cols).items, view.items);
+
+    // Колонки: захваченные индексы должны оставаться в `cols`.
+    assert!(view.columns_valid(&cols));
+    assert!(
+        !view.columns_valid(&cols[..1]),
+        "определения колонок сократились"
+    );
+
+    // Данные: структура, узел, явная инвалидация.
+    let view = state.export_view(&arena, &cols);
+    let _ = arena.add_child(ids[0], Row("c", "d", None));
+    assert!(view.data_stale(&state, &arena), "структура арены");
+    let view = state.export_view(&arena, &cols);
+    arena.update_data(ids[1], |r| r.0 = "changed");
+    assert!(view.data_stale(&state, &arena), "данные узла");
+    let view = state.export_view(&arena, &cols);
+    state.invalidate_view();
+    assert!(view.data_stale(&state, &arena), "invalidate_view");
+}

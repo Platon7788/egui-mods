@@ -10,7 +10,7 @@
 //! Тема на старте: `TOAST_DEMO_PACK=<id пака>` (например `night-rider`).
 
 use egui::Align2;
-use egui_toast::{Toast, Toasts};
+use egui_toast::{Toast, ToastActionEvent, Toasts};
 
 const OPEN_HEAPS: u64 = 1;
 
@@ -105,7 +105,7 @@ impl eframe::App for App {
             ui.label("Рабочая область приложения под стеком уведомлений.");
         });
         let events = self.toasts.show(&ctx);
-        if let Some((_, OPEN_HEAPS)) = events.action {
+        if let Some(ToastActionEvent { id: OPEN_HEAPS, .. }) = events.action {
             self.status = "действие: открыть «Кучи»".to_owned();
         }
     }

@@ -21,7 +21,7 @@ toasts.push(
 
 // Every frame, after the rest of the UI.
 let events = toasts.show(ctx);
-if let Some((_toast, OPEN_HEAPS)) = events.action {
+if let Some(ToastActionEvent { id: OPEN_HEAPS, .. }) = events.action {
     // open the heaps view
 }
 ```
@@ -39,7 +39,7 @@ if let Some((_toast, OPEN_HEAPS)) = events.action {
   (`InputState::focused`), and a frame that arrives more than 1 s after the
   scheduled wake-up (minimized window, stalled process) is treated as a pause,
   so toasts do not expire unseen.
-- **Events** `ToastEvents { action: Option<(ToastId, u64)>, dismissed:
+- **Events** `ToastEvents { action: Option<ToastActionEvent { toast, id, payload }>, dismissed:
   Vec<(ToastId, ToastDismissReason)> }`. `ToastDismissReason`: `Expired`,
   `CloseButton`, `Action`, `Programmatic`. Every event is reported **once**,
   by the `show` call (pass) in which it happened; in an egui multi-pass frame
@@ -57,7 +57,19 @@ if let Some((_toast, OPEN_HEAPS)) = events.action {
   tells whether it merged. Without a key every `push` is a new toast.
 - **Listing for tests**: `Toasts::visible(ctx) -> impl Iterator<Item =
   ToastInfo>` (`id`, `kind`, `text`, `detail`, `action_label`, `actions`,
-  `remaining`, `count`) — a pure read, no painting, no repaint requests.
+  `remaining`, `count`, `shown`) — a pure read, no painting, no repaint requests.
+  `Toasts::queued() -> impl Iterator<Item = ToastInfo>` lists the **whole**
+  queue (shown and waiting, closing ones excluded) without a `Context`; it
+  first drains the `ToastSender` channel through the same intake as `show`, so
+  toasts sent from other threads are visible before any frame.
+  `shown == false` marks waiting toasts; their `remaining` is `None` (the timer
+  starts when a toast becomes visible), and for shown ones it is as of the last
+  frame.
+- **Action payloads**: `Toast::action_with(id, label, payload)` attaches any
+  `Any + Send + Sync` value (`ToastPayload`, `Arc`-backed, `downcast_ref::<T>()`
+  / `downcast::<T>()`) that comes back in `ToastActionEvent::payload` — also for
+  toasts sent via `ToastSender` from worker threads. Payloads compare by
+  identity (`Arc::ptr_eq`).
 - **Placement**: `Toasts::anchor(Align2)` (default right-bottom), `.margin`,
   `.width`, `.max_visible`. One `Area` per card at `Order::Tooltip`, positioned
   from cached card heights; the gaps between cards are empty, so clicks and
@@ -87,11 +99,11 @@ if let Some((_toast, OPEN_HEAPS)) = events.action {
 
 - `Toasts::new`, `.id_salt`, `.anchor`, `.margin`, `.width`, `.max_visible`,
   `.default_duration`, `.theme`, `.labels`, `.push`, `.push_in`, `.sender`,
-  `.push_outcome`, `.update`, `.update_in`, `.visible(ctx)`,
+  `.push_outcome`, `.update`, `.update_in`, `.visible(ctx)`, `.queued()`,
   `.dismiss`, `.clear`, `.len`, `.is_empty`, `.show(ctx) -> ToastEvents`; for
   tests `.card_id(ToastId)`, `.close_button_id(ToastId)`,
   `.card_rect(ctx, ToastId)`, `.close_button_rect(ctx, ToastId)`.
-- `ToastEdit`, `ToastInfo`, `ToastPush`.
+- `ToastEdit`, `ToastInfo`, `ToastPush`, `ToastActionEvent`, `ToastPayload`.
 - `Toast` (`.close_button(bool)`, `.group_key(key)`; `.closable` is a deprecated alias),
   `ToastKind`, `ToastId`, `ToastDuration`, `ToastAction`, `ToastSender`,
   `ToastDismissReason`, `ToastEvents`, `ToastLabels`, `ToastTheme`,

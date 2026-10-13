@@ -145,9 +145,30 @@ magnifier, hint, "N из M" inside the field, clear button, localizable
 **Export order.** `state.export_order(&rows, version, &cols)` returns an
 `ExportView { order, columns, stamp }` — display order after filter/sort/mask
 and the visible columns. While exporting in budgeted slices call
-`view.is_stale(&state, &rows, version, &cols)`: it turns `true`
-when rows (including a sliding FIFO window), filter, sort, mask,
-`invalidate_view()` or visible columns changed.
+`view.data_stale(&state, &rows, version)` and `view.columns_valid(&cols)`
+before each slice and abort when `data_stale || !columns_valid`: the export
+writes by the captured `order` / `columns`, so a filter, sort, mask or
+column-visibility change does not hurt it (`view.view_changed(&state, &cols)`
+reports those, e.g. to offer a re-export), while `columns_valid` is `false`
+once the column definitions shrink below a captured index. `data_stale` turns
+`true` on a new `source_id`, a new `rows_version`, `invalidate_view()`
+(conservatively: same-length data may have changed silently), a moved FIFO
+head or `content_revision`, a **shorter** source, or a source that any widget
+frame (or `filtered_len` / `export_order` call) saw shorter since the snapshot,
+even if it has regrown since. Pure growth (append at the tail with everything
+else unchanged) is *not* stale: captured indexes stay valid and the rows that
+arrived later are simply not exported (`view.source_len()` vs `rows.len()`
+tells). `view.is_stale(&state, &rows, version, &cols)` is
+`data_stale || view_changed`. Comparing `view.stamp` with
+`state.export_stamp(..)` directly is strict (any length change, growth
+included, is "not equal"); use the methods above for export decisions.
+
+**`rows_version` contract.** Bump it whenever row content is replaced or
+reordered, including `clear()` followed by a refill. Only appending at the
+tail and truncating the tail are allowed without a bump. A truncate + regrow
+with no frame in between (e.g. `clear()` and refill in one handler) is
+invisible to a legacy source without `source_id` / FIFO window — neither the
+table index nor `data_stale` can detect it.
 
 `cell_edit_interrupted` is reported once; recovery remains until
 `take_edit_draft()`. `start_editing` returns false if active/recovery text

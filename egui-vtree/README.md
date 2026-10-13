@@ -183,9 +183,15 @@ painting, indentation and expanders live in this crate's widget.
   without a filter or mask. `state.export_view(&arena, &cols)` returns a
   `TreeExportView { items, columns, stamp }` (the `filtered_preorder_items`
   order plus visible columns); while exporting in budgeted slices call
-  `view.is_stale(&state, &arena, &cols)` - it turns `true` when the arena
-  (structure or data), `invalidate_view()`, filter, mask, sort or visible
-  columns changed, like `ExportView` of the table. The shared
+  `view.data_stale(&state, &arena)` and `view.columns_valid(&cols)`, aborting
+  when `data_stale || !columns_valid` (arena topology or node data,
+  `invalidate_view()`, or column definitions shrunk below the captured
+  indexes); filter, mask, sort, visible-column and expand/collapse changes do
+  not hurt a running export (`items` include descendants of collapsed nodes;
+  `view.view_changed(&state, &cols)` reports view changes; `is_stale` is
+  `data_stale || view_changed`), like `ExportView` of the table. The tree has
+  no "pure growth" exception: the topology version cannot tell appending from
+  removing or moving, so any structural edit is data. The shared
   `filter_bar` field is re-exported.
 - **Lazy subtrees** — `arena.set_expandable(id, true)` shows the expand
   triangle for a node with no children yet; materialize them when

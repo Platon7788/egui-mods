@@ -50,7 +50,7 @@ use crate::response::TabResponse;
 use crate::theme::TabTheme;
 use crate::types::{
     AccentLine, Badge, CloseActivation, TabAction, TabControlConfig, TabFill, TabId, TabItem,
-    TabStatus,
+    TabMenuInfo, TabStatus,
 };
 
 use preview_impl::PreviewState;
@@ -345,16 +345,12 @@ impl<T: TabItem> TabControl<T> {
     /// Визуальный порядок: прикреплённые (в порядке хранения), затем
     /// обычные.
     pub fn visual_order(&self) -> impl Iterator<Item = TabId> + '_ {
-        let pinned = self
-            .entries
-            .iter()
-            .filter(|e| entry_pinned(e))
-            .map(|e| e.id);
-        let regular = self
-            .entries
-            .iter()
-            .filter(|e| !entry_pinned(e))
-            .map(|e| e.id);
+        self.visual_entries().map(|e| e.id)
+    }
+    /// Записи в визуальном порядке (прикреплённые слева) — без поиска по id.
+    fn visual_entries(&self) -> impl Iterator<Item = &Entry<T>> + '_ {
+        let pinned = self.entries.iter().filter(|e| entry_pinned(e));
+        let regular = self.entries.iter().filter(|e| !entry_pinned(e));
         pinned.chain(regular)
     }
     /// Порядок последнего использования: первой — активная (или последняя
@@ -612,24 +608,46 @@ impl<T: TabItem> TabControl<T> {
     /// диалогом и закрыть самому. Неизвестный `id` — пустой список.
     #[must_use]
     pub fn others_closable(&self, id: TabId) -> Vec<TabId> {
-        if self.entry(id).is_none() {
-            return Vec::new();
-        }
-        self.entries
-            .iter()
-            .filter(|e| e.id != id && self.ui_closable(e))
-            .map(|e| e.id)
-            .collect()
+        self.others_closable_iter(id).collect()
     }
     /// Что удалит [`Self::close_to_right`] (в визуальном порядке), не
     /// удаляя: прикреплённые и незакрываемые не входят.
     #[must_use]
     pub fn to_right_closable(&self, id: TabId) -> Vec<TabId> {
-        self.visual_order()
-            .skip_while(|&v| v != id)
+        self.to_right_closable_iter(id).collect()
+    }
+    /// Итератор жертв «закрыть другие» без аллокации; единственное место
+    /// правила, общее для списка, счёта и [`TabMenuInfo`].
+    fn others_closable_iter(&self, id: TabId) -> impl Iterator<Item = TabId> + '_ {
+        let known = self.entry(id).is_some();
+        self.entries
+            .iter()
+            .filter(move |e| known && e.id != id && self.ui_closable(e))
+            .map(|e| e.id)
+    }
+    /// Итератор жертв «закрыть справа» без аллокации (см.
+    /// [`Self::others_closable_iter`]). Неизвестный `id` — пусто. Линейно:
+    /// идёт по записям, а не по id с поиском каждой.
+    fn to_right_closable_iter(&self, id: TabId) -> impl Iterator<Item = TabId> + '_ {
+        self.visual_entries()
+            .skip_while(move |e| e.id != id)
             .skip(1)
-            .filter(|&v| self.entry(v).is_some_and(|e| self.ui_closable(e)))
-            .collect()
+            .filter(|e| self.ui_closable(e))
+            .map(|e| e.id)
+    }
+    /// Снимок [`TabMenuInfo`] для вкладки `id` (тот же, что получает
+    /// замыкание [`Self::show_with_context_menu`]); `None`, если вкладки нет.
+    /// Без аллокаций.
+    #[must_use]
+    pub fn menu_info(&self, id: TabId) -> Option<TabMenuInfo> {
+        let e = self.entry(id)?;
+        Some(TabMenuInfo {
+            id,
+            index: self.visual_order().position(|v| v == id)?,
+            closable: self.ui_closable(e),
+            others_closable: self.others_closable_iter(id).count(),
+            to_right_closable: self.to_right_closable_iter(id).count(),
+        })
     }
     /// Закрыть закрываемые вкладки правее `id` в визуальном порядке. Тихо;
     /// если активная закрыта, активной становится `id`. Возвращает
@@ -1251,10 +1269,16 @@ impl<T: TabItem> TabControl<T> {
     /// открыто. Закрывается кликом по пункту / мимо, Esc или исчезновением
     /// вкладки. Мутировать `TabControl` внутри замыкания нельзя — верните
     /// команду и примените её после (например, [`Self::close_others`]).
+    ///
+    /// Замыканию передаётся `Copy`-снимок [`TabMenuInfo`] (id, позиция,
+    /// сколько вкладок закроют «закрыть другие» / «закрыть справа»): он
+    /// считается только пока меню открыто, без аллокаций, и позволяет
+    /// выключить пункт при нуле. Раньше аргументом был голый `TabId` —
+    /// теперь `info.id`.
     pub fn show_with_context_menu<R>(
         &mut self,
         ui: &mut Ui,
-        add_contents: impl FnOnce(&mut Ui, TabId) -> R,
+        add_contents: impl FnOnce(&mut Ui, TabMenuInfo) -> R,
     ) -> (TabResponse, Option<R>) {
         self.show_with_context_menu_and_owner(ui, true, add_contents)
     }
@@ -1266,7 +1290,7 @@ impl<T: TabItem> TabControl<T> {
         &mut self,
         ui: &mut Ui,
         owns_shortcuts: bool,
-        add_contents: impl FnOnce(&mut Ui, TabId) -> R,
+        add_contents: impl FnOnce(&mut Ui, TabMenuInfo) -> R,
     ) -> (TabResponse, Option<R>) {
         use egui::{Popup, PopupAnchor, PopupKind, SetOpenCommand};
         let resp = self.show_with_shortcut_owner(ui, owns_shortcuts);
@@ -1274,7 +1298,8 @@ impl<T: TabItem> TabControl<T> {
         if let Some(id) = resp.context_menu {
             self.menu_tab = Some(id);
         }
-        let Some(tab) = self.menu_tab.filter(|&t| self.entry(t).is_some()) else {
+        // Снимок считается только при открытом меню (иначе — выход выше).
+        let Some(info) = self.menu_tab.and_then(|t| self.menu_info(t)) else {
             self.menu_tab = None;
             Popup::close_id(ui.ctx(), popup_id);
             return (resp, None);
@@ -1289,7 +1314,7 @@ impl<T: TabItem> TabControl<T> {
         .layout(egui::Layout::top_down_justified(egui::Align::Min))
         .style(egui::containers::menu::menu_style)
         .open_memory(resp.context_menu.map(|_| SetOpenCommand::Bool(true)))
-        .show(|ui| add_contents(ui, tab));
+        .show(|ui| add_contents(ui, info));
         if shown.is_none() {
             self.menu_tab = None;
         }

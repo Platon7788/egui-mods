@@ -8,7 +8,7 @@ fn step_dt(rig: &Rig, toasts: &mut Toasts, dt: f64) -> (ToastEvents, Duration) {
     let mut ev_out = ToastEvents::default();
     let out = rig.frame_dt(dt, vec![], |ui| {
         let e = toasts.show(ui.ctx());
-        ev_out.action = ev_out.action.or(e.action);
+        ev_out.action = ev_out.action.take().or(e.action);
         ev_out.dismissed.extend(e.dismissed);
     });
     (ev_out, out.repaint_delay())
@@ -118,12 +118,13 @@ fn update_changes_tone_detail_and_action_visible_in_listing() {
         info[0].actions,
         vec![ToastAction {
             id: 7,
-            label: "Открыть".into()
+            label: "Открыть".into(),
+            payload: None,
         }]
     );
     // Кнопка нового действия работает.
     let ev = click_action(&rig, &mut toasts);
-    assert_eq!(ev.action, Some((id, 7)));
+    assert_eq!(act(&ev), Some((id, 7)));
 }
 
 #[test]

@@ -46,6 +46,26 @@ fn count_appears_only_with_filter_or_hidden_rows() {
 }
 
 #[test]
+fn count_mode_always_and_never_override_the_default() {
+    use egui_mods_core::filter_bar::FilterCount;
+    let rig = Rig::new([400., 100.]).warmed_up();
+    let show = |count: FilterCount, text: &str, shown: usize| {
+        let mut text = text.to_owned();
+        rig.frame(vec![], |ui| {
+            let o = FilterBarOptions {
+                count,
+                ..FilterBarOptions::new("Поиск", shown, 5)
+            };
+            filter_bar(ui, &mut text, o);
+        })
+    };
+    assert!(show(FilterCount::Always, "", 5).has_text("5 из 5"));
+    assert!(!show(FilterCount::WhenFiltered, "", 5).has_text("5 из 5"));
+    assert!(!show(FilterCount::Never, "ab", 3).has_text("3 из 5"));
+    assert!(show(FilterCount::Always, "ab", 3).has_text("3 из 5"));
+}
+
+#[test]
 fn focused_field_frame_uses_accent_stroke_inside() {
     use egui::epaint::StrokeKind;
     const MARK: egui::Color32 = egui::Color32::from_rgb(9, 200, 7);
