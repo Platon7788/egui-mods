@@ -13,12 +13,13 @@
 
 use crate::arena::{NodeId, TreeArena, TreeNode, TreeNodeCtx};
 use crate::state::{DragOrigin, FlatRow, OwnDrag, TreeState};
-use egui::{Color32, CornerRadius, DragAndDrop, Id, Key, Pos2, Rect, Sense, Stroke, Ui, Vec2};
-use egui_mods_core::{clipper::VisibleRange, sanitize::finite_or, visible_rows};
+use egui::{Color32, CornerRadius, DragAndDrop, Id, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use egui_mods_core::{clipper::VisibleRange, sanitize::finite_or};
 use egui_vtable::dnd::{
     self, DragItems, DragKeys, DropHover, DropMark, DropPositions, RowDragPayload,
 };
-use egui_vtable::layout::{accumulate_xs_into, compute_widths_into, sanitize_row_h};
+use egui_vtable::frame::{self, BodyWindow, FrameGeom, ScrollParams};
+use egui_vtable::layout::sanitize_row_h;
 use egui_vtable::paint::{self, EditOutcome};
 use egui_vtable::{
     Borders, CELL_PAD_X, CellEditInterrupted, CellKind, ColumnDef, Selection, TableTheme,
@@ -349,177 +350,80 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
     events: &mut TreeEvents,
 ) {
     let painter = ui.painter_at(outer_rect);
-    let radius = egui_vtable::layout::normalized_corner_radius(outer_rect, cfg.corner_radius);
-    painter.rect_filled(outer_rect, CornerRadius::same(radius as u8), theme.bg);
     let n = flat.len();
+    let g = FrameGeom::new(outer_rect, cfg.corner_radius, cfg.header, row_h, n);
+    g.paint_bg(&painter, theme.bg);
     events.shown = n;
     let filtering = !state.filter.is_empty() || state.node_mask.is_some();
 
-    let header_h = if cfg.header { row_h.max(18.0) } else { 0.0 };
-    let content_h = n as f32 * row_h;
-    let body_h = (outer_rect.height() - header_h).max(0.0);
-    let need_bar = content_h > body_h + 0.5;
-    let bar_w = if need_bar { SCROLLBAR_W } else { 0.0 };
-    let inner_w = (outer_rect.width() - bar_w).max(0.0);
-    let header_rect = Rect::from_min_max(
-        outer_rect.left_top(),
-        Pos2::new(outer_rect.left() + inner_w, outer_rect.top() + header_h),
-    );
-    let body_rect = Rect::from_min_max(
-        Pos2::new(outer_rect.left(), outer_rect.top() + header_h),
-        Pos2::new(outer_rect.left() + inner_w, outer_rect.bottom()),
-    );
-    let scroll_rect = Rect::from_min_max(
-        Pos2::new(outer_rect.left() + inner_w, outer_rect.top() + header_h),
-        outer_rect.right_bottom(),
-    );
-
     // Буферы берутся из состояния и возвращаются в конце кадра.
     let mut scratch = std::mem::take(&mut state.layout_scratch);
-    scratch.vis_cols.clear();
-    scratch
-        .vis_cols
-        .extend((0..cols.len()).filter(|&c| !state.is_column_hidden(c)));
-    compute_widths_into(
-        &mut scratch,
-        cols,
-        state.columns.widths(),
-        inner_w,
-        theme,
-        ui,
-    );
-    accumulate_xs_into(outer_rect.left(), &scratch.widths, &mut scratch.col_xs);
-    let (vis_cols, widths, col_xs) = (&scratch.vis_cols, &scratch.widths, &scratch.col_xs);
+    frame::layout_columns(ui, &mut scratch, cols, &state.columns, &g, theme);
+    let (vis_cols, col_xs) = (&scratch.vis_cols, &scratch.col_xs);
     paint::view_semantics(ui, id, n, vis_cols.len(), true);
 
     // Follow задаёт исходную позицию нового окна; ручной scroll_to/колесо
-    // ниже имеют приоритет. Навигация и scrollbar также применяются позже.
-    let rows_fitting = (body_h / row_h).floor().max(0.0);
-    let max_scroll_row = (n as f64 - f64::from(rows_fitting)).max(0.0);
-    if cfg.auto_scroll_on_append && state.at_bottom && n > state.last_row_count {
-        state.scroll_row = max_scroll_row;
-    }
-
-    if let Some(target) = state.scroll_to.take()
-        && let Some(pos) = flat.iter().position(|r| r.node == target)
-    {
-        let rows_fitting = (body_h / row_h).floor().max(1.0);
-        state.scroll_row = (pos as f64 - f64::from((rows_fitting / 2.0).floor())).max(0.0);
-    }
-
-    // Колесо и фокус не реагируют на угол за скруглением рамки (как у таблицы).
-    let pointer_inside = ui
-        .input(|i| i.pointer.hover_pos())
-        .is_some_and(|p| egui_vtable::layout::rounded_contains(outer_rect, radius, p));
-    if pointer_inside && ui.rect_contains_pointer(body_rect) {
-        let dy = ui.input(|i| i.smooth_scroll_delta.y);
-        if dy.abs() > 0.0 {
-            // Как вложенный `ScrollArea`: берём из дельты ровно сколько
-            // удалось прокрутить, остаток у края уходит родителю.
-            let before = state.scroll_row.clamp(0.0, max_scroll_row);
-            let after = (state.scroll_row - f64::from(dy / row_h)).clamp(0.0, max_scroll_row);
-            state.scroll_row = after;
-            if before != after {
-                let rest =
-                    egui_vtable::layout::wheel_leftover(dy, before, after, max_scroll_row, row_h);
-                ui.input_mut(|i| i.smooth_scroll_delta.y = rest);
-            }
-        }
-    }
-    state.scroll_row = state.scroll_row.clamp(0.0, max_scroll_row);
-    // Автопрокрутка у краёв тела во время перетаскивания над деревом-целью.
-    if cfg.accept_drops && pointer_inside {
-        dnd::autoscroll(ui, body_rect, row_h, &mut state.scroll_row, max_scroll_row);
-    }
-    let draw_row = if cfg.snap_scroll {
-        state.scroll_row.round()
-    } else {
-        state.scroll_row
-    };
-    // Целая верхняя строка `origin` + доля строки в px: Y на экране
-    // считается от `origin` малыми f32, а не `i * row_h` всего плоского
-    // вида — у f32 на миллионах узлов шаг значения доходит до десятков px,
-    // и строки съезжали и слипались (VECTRE-FEEDBACK 2026-09-24).
-    let origin = draw_row.floor() as usize;
-    let scroll_y = ((draw_row - origin as f64) * f64::from(row_h)) as f32;
-    let range = {
-        let r = visible_rows(scroll_y, body_h, row_h, n.saturating_sub(origin));
-        VisibleRange {
-            first: origin + r.first,
-            last: origin + r.last,
-        }
-    };
-    state.last_row_count = n;
-
-    let has_focus = paint::claim_focus(
+    // имеют приоритет. Навигация и scrollbar также применяются позже.
+    let follow = cfg.auto_scroll_on_append && state.at_bottom && n > state.last_row_count;
+    let scroll_to = state
+        .scroll_to
+        .take()
+        .and_then(|target| flat.iter().position(|r| r.node == target));
+    let BodyWindow {
+        pointer_inside,
+        origin,
+        scroll_y,
+        range,
+    } = frame::scroll_frame(
         ui,
-        id,
-        if pointer_inside {
-            outer_rect
-        } else {
-            egui::Rect::NOTHING
+        &g,
+        &mut state.scroll_row,
+        ScrollParams {
+            follow,
+            scroll_to,
+            accept_drops: cfg.accept_drops,
+            snap: cfg.snap_scroll,
         },
     );
+    let (outer_rect, radius, body_rect) = (g.outer, g.radius, g.body_rect);
+    state.last_row_count = n;
 
-    // Один зонд AccessKit на кадр (он берёт write-lock контекста).
-    let accessibility = ui.ctx().accesskit_node_builder(id, |_| {}).is_some();
+    let has_focus = frame::claim_focus(ui, id, &g, pointer_inside);
+
+    // Один зонд AccessKit на кадр.
+    let accessibility = frame::accesskit_probe(ui, id);
     if cfg.header {
-        let header_clip = egui_vtable::layout::rounded_clip_rect(header_rect, outer_rect, radius)
-            .intersect(ui.clip_rect());
-        let mut header_ui = if accessibility {
-            Some(
-                ui.new_child(
-                    egui::UiBuilder::new()
-                        .id(id.with("header-ui"))
-                        .max_rect(header_rect),
-                ),
-            )
-        } else {
-            // Пропуск child не меняет auto-ID последующих виджетов хоста.
-            ui.skip_ahead_auto_ids(1);
-            None
-        };
-        let sort = state.sort;
-        let (menu_title, hidden) = state.columns.menu_parts(cfg.columns_menu_title);
-        let h = paint::with_clip_rect(header_ui.as_mut().unwrap_or(ui), header_clip, |ui| {
-            paint::draw_header_rounded(
-                ui,
-                id,
-                &painter,
-                header_rect,
-                vis_cols,
-                widths,
-                col_xs,
-                cols,
-                cfg.resizable,
-                menu_title,
-                theme,
-                sort,
-                hidden,
-                outer_rect,
-                radius,
-            )
-        });
-        if let Some(c) = h.sort_clicked {
-            state.sort = Some(paint::next_sort(state.sort, c));
-            events.sort_changed = true;
-        }
-        if let Some((c, w)) = h.resized {
-            let _ = state.set_column_width(c, w);
-        }
+        frame::draw_header(
+            ui,
+            id,
+            "header-ui",
+            &painter,
+            &g,
+            &scratch,
+            cols,
+            cfg.resizable,
+            cfg.columns_menu_title,
+            &mut state.columns,
+            &mut state.sort,
+            &mut events.sort_changed,
+            theme,
+            accessibility,
+        );
     }
 
     // Header мог изменить sort в этом же кадре: повторно проверяем перед действиями.
     let actions = state.prepared_actions_ready(arena, cols);
     let mut guarded_cfg = *cfg;
     if !actions {
-        guarded_cfg.text_editable = false;
-        guarded_cfg.keyboard_nav = false;
-        guarded_cfg.copy_to_clipboard = false;
+        frame::guard_unprepared(
+            &mut guarded_cfg.text_editable,
+            &mut guarded_cfg.keyboard_nav,
+            &mut guarded_cfg.copy_to_clipboard,
+            &mut guarded_cfg.drag_rows,
+            &mut guarded_cfg.accept_drops,
+            &mut guarded_cfg.selection,
+        );
         guarded_cfg.double_click_toggles = false;
-        guarded_cfg.drag_rows = false;
-        guarded_cfg.accept_drops = false;
-        guarded_cfg.selection = Selection::None;
     }
     let cfg = &guarded_cfg;
     state.edit_drawn = false;
@@ -593,72 +497,25 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
     if cfg.accept_drops
         && cfg.header
         && events.drop_hovering.is_none()
-        && dnd::header_drop_zone(ui, id, theme, header_rect, outer_rect, radius, |payload| {
-            T::drag_label(
-                ctx,
-                payload,
-                DropHover {
-                    row: None,
-                    position: None,
-                    allowed: false,
-                },
-            )
+        && frame::header_drop_denied(ui, id, theme, &g, |payload, hover| {
+            T::drag_label(ctx, payload, hover)
         })
     {
         events.drop_hovering = Some(false);
     }
 
-    paint::draw_grid_rounded(
+    frame::paint_chrome(
         &painter,
-        body_rect,
+        &g,
         col_xs,
         &cfg.borders,
-        theme.hair,
-        row_h,
+        cfg.header,
+        theme,
         scroll_y,
-        outer_rect,
-        radius,
+        mark,
     );
-    paint::draw_frame_rounded(
-        &painter,
-        outer_rect,
-        cfg.header.then_some(header_rect.bottom()),
-        &cfg.borders,
-        theme.hair,
-        radius,
-    );
-    // Подсветка цели сброса — поверх строк и сетки.
-    if let Some(mark) = mark {
-        let mark_rect = match mark {
-            DropMark::Target { rect, .. } | DropMark::Denied(rect) => rect,
-        };
-        dnd::paint_drop_mark(
-            &painter.with_clip_rect(egui_vtable::layout::rounded_clip_rect(
-                mark_rect.intersect(body_rect),
-                outer_rect,
-                radius,
-            )),
-            mark,
-            theme.drop_target,
-            theme.drop_denied,
-        );
-    }
 
-    if bar_w > 0.0 {
-        paint::draw_scrollbar_rounded(
-            ui,
-            id,
-            &painter,
-            scroll_rect,
-            n,
-            rows_fitting,
-            theme,
-            &mut state.scroll_row,
-            max_scroll_row,
-            outer_rect,
-            radius,
-        );
-    }
+    frame::paint_scrollbar(ui, id, &painter, &g, theme, &mut state.scroll_row);
 
     if has_focus && n > 0 && cfg.keyboard_nav && state.prepared_actions_ready(arena, cols) {
         crate::navigation::handle_keys(
@@ -670,39 +527,31 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
             cfg,
             state,
             flat,
-            rows_fitting.max(1.0) as usize,
-            max_scroll_row,
+            g.page_rows(),
+            g.max_scroll_row,
             filtering,
             events,
         );
     }
     // Ctrl+A / Ctrl+C — независимо от `keyboard_nav` (как в vtable).
     if state.prepared_actions_ready(arena, cols)
-        && has_focus
-        && state.editing.is_none()
-        && ui.memory(|m| m.has_focus(id))
+        && frame::shortcuts_armed(ui, id, has_focus, state.editing.is_some())
     {
-        let command = ui.input(|i| !i.modifiers.alt && (i.modifiers.command || i.modifiers.ctrl));
-        if cfg.selection == Selection::Multi && command && ui.input(|i| i.key_pressed(Key::A)) {
-            if state.select_all_in(flat) {
-                events.selection_changed = true;
-            }
+        if frame::select_all_pressed(ui, cfg.selection) && state.select_all_in(flat) {
+            events.selection_changed = true;
         }
-        if cfg.copy_to_clipboard
-            && !state.selection.is_empty()
-            && egui_mods_core::input::take_copy_request(ui)
-        {
+        if frame::copy_pressed(ui, cfg.copy_to_clipboard, !state.selection.is_empty()) {
             match crate::copy::copy_tsv(ui, arena, ctx, flat, vis_cols, cols.len(), state, cfg) {
                 Ok(truncated) => events.copy_truncated = truncated,
                 Err(error) => events.copy_rejected = Some(error),
             }
         }
     }
-    state.at_bottom = state.scroll_row >= max_scroll_row - 0.5;
+    state.at_bottom = g.at_bottom(state.scroll_row);
     state.layout_scratch = scratch;
 }
 
-/// Тело: строки видимого диапазона. Возвращает узел, у которого просили
+// Тело: строки видимого диапазона. Возвращает узел, у которого просили
 /// переключить раскрытие (применяется после цикла — арена не меняется
 /// посреди отрисовки), и узел, с которого началось перетаскивание.
 #[allow(clippy::too_many_arguments)]
