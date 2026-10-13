@@ -2462,7 +2462,7 @@ impl StackTreeView {
         };
         self.selected = self.arena.get(id).map(|x| x.data().path);
         self.state.select(id);
-        self.state.scroll_to(id);
+        self.state.scroll_to_node(id);
         true
     }
 }

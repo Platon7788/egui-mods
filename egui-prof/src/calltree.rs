@@ -842,7 +842,7 @@ pub(crate) fn show(
         tv.synced = Some(st.selected_location);
         if let Some(&node) = st.selected_location.and_then(|l| tv.first_location.get(&l)) {
             tv.state.select(node);
-            tv.state.scroll_to(node);
+            tv.state.scroll_to_node(node);
         } else {
             tv.state.clear_selection();
         }
