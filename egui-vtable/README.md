@@ -306,9 +306,14 @@ hit-tests, no payload, no repaints. Both sides use one typed payload in
 
 Payload: `RowDragPayload { source: Id, items: DragItems }`, where `source`
 is the `id` passed to `virtual_table` / `virtual_tree` and `items` is
-`DragItems::Rows(Vec<usize>)` (source indices, in display order) or
+`DragItems::Rows(Vec<usize>)` (source indices, in display order),
+`DragItems::RowRanges(RowRanges)` (the same indices as ranges: the table
+uses it for selections of 4096+ rows over an unfiltered, unsorted view, so
+dragging a million rows allocates nothing per row) or
 `DragItems::Nodes(Vec<u64>)` (tree `NodeId::to_u64()`; convert back with
-`egui_vtree::dragged_nodes`).
+`egui_vtree::dragged_nodes`). Read a table payload with `rows_iter()`,
+`contains_row(i)` or `row_ranges()`; `rows()` still returns a slice (built
+lazily once for ranges).
 
 Events (`TableEvents`):
 

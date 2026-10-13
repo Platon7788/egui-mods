@@ -89,7 +89,12 @@ table and tree state APIs (see `CHANGELOG.md`, "Миграция").
   `len()` is O(1).
 - The widget renders from a **flat cache of visible rows**, rebuilt only
   when arena identity, structure/data revisions, filter, mask, sort or local
-  filtered collapse changes, or after explicit invalidation. Every arena
+  filtered collapse changes, or after explicit invalidation. In the plain
+  view (no filter or mask) the cache follows the arena's bounded edit
+  journal in place: expand/collapse splices one node's visible subtree and
+  appended roots/children are inserted at the end, so a single toggle or
+  append at 1M rows costs the row lookup plus a tail memmove (about 2 ms)
+  instead of a full walk; every other edit still rebuilds the cache. Every arena
   (and every clone) gets a unique instance id, so
   swapping in another arena with an equal version can never show a stale
   structure. Rendering visits viewport rows; retained selection validation and consumer
@@ -144,7 +149,10 @@ table and tree state APIs (see `CHANGELOG.md`, "Миграция").
   takes the first incoming node as anchor and the last as cursor (same as
   `TableState`); `has_selection()` and `range_select_to(id)` (a range in the
   last drawn view, from the anchor) mirror the table. Ctrl and platform
-  Command work.
+  Command work. The selection is a dense per-slot array: `contains` /
+  `insert` / `len` are O(1), Ctrl+A over 1M rows takes a few ms and a
+  Shift+click costs the size of its range (the clicked row and the cached
+  anchor position come without scanning the view).
 - **Keyboard**: ↑ ↓ Home End PgUp PgDn Enter F2, plus **←** (collapse, or
   jump to parent) and **→** (expand, or step into the first child). Gated
   by `TreeConfig::keyboard_nav`.
