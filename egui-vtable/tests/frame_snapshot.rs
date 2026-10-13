@@ -1,0 +1,357 @@
+//! Снимки кадра таблицы: хеш всех фигур (с клипом) по сценариям шапки,
+//! сетки, рамки, скроллбара, метки сброса, горячих клавиш и AccessKit.
+//! Фиксируют каркас кадра перед и после его выноса в общий слой: любое
+//! изменение геометрии/порядка отрисовки меняет хеш.
+//!
+//! Эталоны сняты до рефакторинга общего каркаса; расхождение — регрессия, а
+//! не повод «обновить эталон».
+
+use eframe::egui::{DragAndDrop, Event, Id, Key, Modifiers, Pos2, Rect, UiBuilder, Vec2};
+use egui_test_rig::{FrameOutput, ModifierSync, Rig, ev};
+use egui_vtable::{
+    Borders, ColumnDef, DragItems, DropPosition, DropPositions, RowDragPayload, Selection,
+    TableConfig, TableRow, TableState, TableTheme, virtual_table,
+};
+use std::cmp::Ordering;
+
+struct R(u32, bool);
+impl TableRow for R {
+    fn cell(&self, col: usize, out: &mut String) {
+        use std::fmt::Write;
+        out.clear();
+        let _ = write!(out, "r{}c{}", self.0, col);
+    }
+    fn compare(&self, o: &Self, _: usize) -> Ordering {
+        self.0.cmp(&o.0)
+    }
+    fn matches(&self, _: &str) -> bool {
+        true
+    }
+    fn accepts_drop(&self, _: &RowDragPayload, _: DropPosition) -> bool {
+        self.1
+    }
+}
+
+const TABLE: Rect = Rect {
+    min: Pos2::new(0.0, 0.0),
+    max: Pos2::new(300.0, 200.0),
+};
+const ID: &str = "snap";
+
+fn fnv(s: &str) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325_u64;
+    for b in s.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
+}
+
+fn digest(out: &FrameOutput) -> u64 {
+    fnv(&format!("{:?}", out.flat_clipped()))
+}
+
+struct H {
+    rig: Rig,
+    rows: Vec<R>,
+    cols: Vec<ColumnDef>,
+    cfg: TableConfig,
+    state: TableState,
+    theme: TableTheme,
+}
+
+impl H {
+    fn new(n: u32, rig: Rig) -> Self {
+        Self {
+            rig,
+            rows: (0..n).map(|i| R(i, i % 3 != 2)).collect(),
+            cols: vec![
+                ColumnDef::new("a").fixed(80.0),
+                ColumnDef::new("b").fixed(120.0),
+                ColumnDef::new("c"),
+            ],
+            cfg: TableConfig::default(),
+            state: TableState::new(),
+            theme: TableTheme::default(),
+        }
+    }
+    fn frame(&mut self, events: Vec<Event>) -> FrameOutput {
+        self.rig.frame(events, |ui| {
+            ui.scope_builder(UiBuilder::new().max_rect(TABLE), |ui| {
+                virtual_table(
+                    ui,
+                    Id::new(ID),
+                    &self.rows,
+                    0,
+                    &self.cols,
+                    &self.cfg,
+                    &self.theme,
+                    &mut self.state,
+                );
+            });
+        })
+    }
+    fn settle(&mut self) -> FrameOutput {
+        self.frame(vec![]);
+        self.frame(vec![])
+    }
+}
+
+fn rig() -> Rig {
+    Rig::new([400.0, 300.0])
+        .warmed_up()
+        .sync_modifiers(ModifierSync::FromKeysAndPointer)
+}
+
+fn all_borders() -> Borders {
+    Borders {
+        outer: true,
+        inner_h: true,
+        inner_v: true,
+    }
+}
+
+fn foreign(rig: &Rig) {
+    DragAndDrop::set_payload(
+        rig.ctx(),
+        RowDragPayload {
+            source: Id::new("other"),
+            items: DragItems::Rows(vec![0]),
+        },
+    );
+}
+
+fn scenarios() -> Vec<(String, u64)> {
+    let mut v: Vec<(String, u64)> = Vec::new();
+    let mut put = |name: &str, h: u64| v.push((name.to_owned(), h));
+
+    let mut h = H::new(200, rig());
+    put("plain", digest(&h.settle()));
+
+    let mut h = H::new(200, rig());
+    h.cfg.borders = all_borders();
+    h.cfg.corner_radius = 8.0;
+    h.cfg.row_bg = true;
+    h.cfg.snap_scroll = false;
+    h.settle();
+    let o = h.frame(vec![
+        Event::PointerMoved(Pos2::new(100.0, 100.0)),
+        ev::wheel(Vec2::new(0.0, -73.0), Modifiers::NONE),
+    ]);
+    put("radius_grid_wheel", digest(&o));
+    put("radius_grid_wheel_idle", digest(&h.frame(vec![])));
+
+    let mut h = H::new(5, rig());
+    h.cfg.header = false;
+    h.cfg.borders = all_borders();
+    put("no_header_no_bar", digest(&h.settle()));
+
+    let mut h = H::new(5, rig());
+    h.cfg.borders = all_borders();
+    h.cfg.corner_radius = 12.0;
+    put("short_radius", digest(&h.settle()));
+
+    let mut h = H::new(200, rig());
+    h.settle();
+    h.frame(ev::click(Pos2::new(40.0, 10.0), Modifiers::NONE));
+    put("header_sort", digest(&h.settle()));
+    let _ = h.state.set_column_hidden(1, true);
+    put("hidden_col", digest(&h.settle()));
+
+    // Скроллбар: ползунок тащим вниз.
+    let mut h = H::new(200, rig());
+    h.settle();
+    h.frame(ev::press(Pos2::new(295.0, 30.0), Modifiers::NONE));
+    let o = h.frame(vec![Event::PointerMoved(Pos2::new(295.0, 90.0))]);
+    put("scrollbar_drag", digest(&o));
+    put("scrollbar_drag_row", h.state.scroll_row().to_bits());
+
+    // Метка сброса: между строками, внутрь, запрет, пустое место, шапка.
+    for (label, pos, positions) in [
+        (
+            "drop_between",
+            Pos2::new(100.0, 20.0 + 20.0 * 4.0 + 3.0),
+            DropPositions::BETWEEN,
+        ),
+        (
+            "drop_into",
+            Pos2::new(100.0, 20.0 + 20.0 * 4.0 + 10.0),
+            DropPositions::INTO,
+        ),
+        (
+            "drop_denied",
+            Pos2::new(100.0, 20.0 + 20.0 * 2.0 + 10.0),
+            DropPositions::ALL,
+        ),
+        ("drop_header", Pos2::new(40.0, 10.0), DropPositions::ALL),
+        (
+            "drop_empty_below",
+            Pos2::new(100.0, 195.0),
+            DropPositions::BETWEEN,
+        ),
+    ] {
+        for (tag, rows_n, radius) in [("", 200, 0.0), ("_r", 6, 10.0)] {
+            let mut h = H::new(rows_n, rig());
+            h.cfg.accept_drops = true;
+            h.cfg.drop_positions = positions;
+            h.cfg.corner_radius = radius;
+            h.settle();
+            foreign(&h.rig);
+            h.frame(ev::press(Pos2::new(100.0, 190.0), Modifiers::NONE));
+            let o = h.frame(vec![Event::PointerMoved(pos)]);
+            put(&format!("{label}{tag}"), digest(&o));
+            let o = h.frame(vec![Event::PointerMoved(pos + Vec2::new(1.0, 0.0))]);
+            put(&format!("{label}{tag}_2"), digest(&o));
+            let o = h.frame(ev::release(pos, Modifiers::NONE));
+            put(&format!("{label}{tag}_rel"), digest(&o));
+        }
+    }
+
+    // Автопрокрутка у нижнего края во время перетаскивания.
+    let mut h = H::new(200, rig());
+    h.cfg.accept_drops = true;
+    h.settle();
+    foreign(&h.rig);
+    h.frame(ev::press(Pos2::new(100.0, 100.0), Modifiers::NONE));
+    for _ in 0..4 {
+        h.frame(vec![Event::PointerMoved(Pos2::new(100.0, 197.0))]);
+    }
+    put("autoscroll_row", h.state.scroll_row().to_bits());
+    put("autoscroll", digest(&h.frame(vec![])));
+
+    // Ctrl+A и Ctrl+C.
+    let mut h = H::new(30, rig());
+    h.cfg.selection = Selection::Multi;
+    h.settle();
+    h.frame(ev::click(Pos2::new(100.0, 70.0), Modifiers::NONE));
+    let o = h.frame(ev::key(Key::A, Modifiers::COMMAND));
+    put("ctrl_a", digest(&o));
+    put("ctrl_a_len", h.state.selection_len() as u64);
+    let o = h.frame(ev::key(Key::C, Modifiers::COMMAND));
+    put("ctrl_c", digest(&o));
+    put(
+        "ctrl_c_text",
+        fnv(&o.copied_text().unwrap_or_else(|| "<none>".into())),
+    );
+    // Ctrl+C при выключенной навигации — по-прежнему копирует.
+    let mut h = H::new(30, rig());
+    h.cfg.keyboard_nav = false;
+    h.settle();
+    h.frame(ev::click(Pos2::new(100.0, 70.0), Modifiers::NONE));
+    let o = h.frame(ev::key(Key::C, Modifiers::COMMAND));
+    put(
+        "ctrl_c_nonav_text",
+        fnv(&o.copied_text().unwrap_or_else(|| "<none>".into())),
+    );
+
+    // AccessKit.
+    let mut h = H::new(200, rig().with_accesskit());
+    h.cfg.borders = all_borders();
+    put("accesskit", digest(&h.settle()));
+
+    v
+}
+
+const GOLDEN: &[(&str, u64)] = &[
+    ("plain", 0xbf1237f5b82ebe8f),
+    ("radius_grid_wheel", 0x9dddeeaccdf81297),
+    ("radius_grid_wheel_idle", 0x4a1696b6853216f3),
+    ("no_header_no_bar", 0xcb9a315c35ec9bf8),
+    ("short_radius", 0x3b985ac00ba0a650),
+    ("header_sort", 0xef5cbfd8496acc6f),
+    ("hidden_col", 0xb77f6576e93d19df),
+    ("scrollbar_drag", 0xd7fd33b28e923c97),
+    ("scrollbar_drag_row", 0x40525d89d89d89d9),
+    ("drop_between", 0xa05a304d1b0bfaba),
+    ("drop_between_2", 0xa05a304d1b0bfaba),
+    ("drop_between_rel", 0xa05a304d1b0bfaba),
+    ("drop_between_r", 0x17027bf0f9b6012a),
+    ("drop_between_r_2", 0x17027bf0f9b6012a),
+    ("drop_between_r_rel", 0x17027bf0f9b6012a),
+    ("drop_into", 0xe60ef11a98d6094b),
+    ("drop_into_2", 0xe60ef11a98d6094b),
+    ("drop_into_rel", 0xe60ef11a98d6094b),
+    ("drop_into_r", 0xd53cac5713e27afa),
+    ("drop_into_r_2", 0xd53cac5713e27afa),
+    ("drop_into_r_rel", 0xd53cac5713e27afa),
+    ("drop_denied", 0x4a3bd8bb0f57789b),
+    ("drop_denied_2", 0x4a3bd8bb0f57789b),
+    ("drop_denied_rel", 0x4a3bd8bb0f57789b),
+    ("drop_denied_r", 0x7977e1842e1afa1c),
+    ("drop_denied_r_2", 0x7977e1842e1afa1c),
+    ("drop_denied_r_rel", 0x7977e1842e1afa1c),
+    ("drop_header", 0x9dbaa355dcb74471),
+    ("drop_header_2", 0x9dbaa355dcb74471),
+    ("drop_header_rel", 0x9dbaa355dcb74471),
+    ("drop_header_r", 0x7ad07d38f3a4cdd),
+    ("drop_header_r_2", 0x7ad07d38f3a4cdd),
+    ("drop_header_r_rel", 0x7ad07d38f3a4cdd),
+    ("drop_empty_below", 0xa0e5053a5cf86923),
+    ("drop_empty_below_2", 0x1da669c7631f2b61),
+    ("drop_empty_below_rel", 0x1da669c7631f2b61),
+    ("drop_empty_below_r", 0x889643d70cf5e269),
+    ("drop_empty_below_r_2", 0x889643d70cf5e269),
+    ("drop_empty_below_r_rel", 0x889643d70cf5e269),
+    ("autoscroll_row", 0x3ffd3a06e21b4e78),
+    ("autoscroll", 0x7bbdeaa140bf294e),
+    ("ctrl_a", 0x71812061165dd3fd),
+    ("ctrl_a_len", 0x1e),
+    ("ctrl_c", 0xec6375b76b8d891f),
+    ("ctrl_c_text", 0xdba75339a3f97c3a),
+    ("ctrl_c_nonav_text", 0x739639f7bcf604dd),
+    ("accesskit", 0xc38a3c05d33467),
+];
+
+#[test]
+fn frame_snapshots_match_golden() {
+    let got = scenarios();
+    if GOLDEN.is_empty() {
+        for (n, h) in &got {
+            println!("    (\"{n}\", {h:#x}),");
+        }
+        panic!("эталон не снят");
+    }
+    assert_eq!(got.len(), GOLDEN.len(), "число сценариев");
+    for ((n, h), (gn, gh)) in got.iter().zip(GOLDEN) {
+        assert_eq!(n, gn);
+        assert_eq!(h, gh, "{n}: кадр изменился");
+    }
+}
+
+#[test]
+fn frame_snapshots_are_deterministic() {
+    assert_eq!(scenarios(), scenarios());
+}
+
+/// Стоимость кадра на 100k строк: `cargo test -p egui-vtable --release
+/// --test frame_snapshot frame_cost -- --ignored --nocapture`.
+#[test]
+#[ignore = "замер, не проверка"]
+fn frame_cost_100k() {
+    let mut h = H::new(100_000, rig());
+    h.cfg.borders = all_borders();
+    h.cfg.accept_drops = true;
+    h.settle();
+    for scenario in ["idle", "wheel"] {
+        let mut samples = Vec::new();
+        for i in 0..400 {
+            let events = if scenario == "wheel" {
+                let dy = if i % 2 == 0 { -37.0 } else { 37.0 };
+                vec![
+                    Event::PointerMoved(Pos2::new(100.0, 100.0)),
+                    ev::wheel(Vec2::new(0.0, dy), Modifiers::NONE),
+                ]
+            } else {
+                vec![]
+            };
+            let t = std::time::Instant::now();
+            h.frame(events);
+            samples.push(t.elapsed().as_secs_f64() * 1e6);
+        }
+        samples.sort_by(f64::total_cmp);
+        println!(
+            "vtable {scenario}: median {:.0} us, p90 {:.0} us",
+            samples[200], samples[360]
+        );
+    }
+}
