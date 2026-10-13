@@ -33,7 +33,7 @@ Payload modes владеют настоящими выделенными бай�
 | 1 | 100000 | 0 | active_sorted_prepare | 1 | 0.061/0.061/0.061 | 0.061 |
 | 1 | 100000 | 0 | active_sorted | 60 | 5.397/6.170/7.731 | 7.731 |
 
-Данные: [CSV](validation/vtable-vtree-ui-final-scale-38-try1.csv), [metadata](validation/vtable-vtree-ui-final-scale-38-try1-metadata.json), [oracles](validation/vtable-vtree-ui-final-scale-38-try1.stderr).
+Данные: CSV *(артефакт удалён на этапе 2 аудита 2026-10-12; см. историю репозитория)*, metadata *(артефакт удалён на этапе 2 аудита 2026-10-12; см. историю репозитория)*, oracles *(артефакт удалён на этапе 2 аудита 2026-10-12; см. историю репозитория)*.
 
 | 1 | 22000 | 1024 | active_identity | 600 | 0.438/0.575/0.763 | 0.994 |
 | 1 | 22000 | 1024 | idle_identity_prepare | 1 | 0.064/0.064/0.064 | 0.064 |
@@ -47,7 +47,7 @@ Payload modes владеют настоящими выделенными бай�
 | 1 | 22000 | 1024 | active_sorted_prepare | 1 | 0.104/0.104/0.104 | 0.104 |
 | 1 | 22000 | 1024 | active_sorted | 60 | 0.528/0.568/0.615 | 0.615 |
 
-Данные: [CSV](validation/vtable-vtree-ui-final-scale-39-try1.csv), [metadata](validation/vtable-vtree-ui-final-scale-39-try1-metadata.json), [oracles](validation/vtable-vtree-ui-final-scale-39-try1.stderr).
+Данные: CSV *(артефакт удалён на этапе 2 аудита 2026-10-12; см. историю репозитория)*, metadata *(артефакт удалён на этапе 2 аудита 2026-10-12; см. историю репозитория)*, oracles *(артефакт удалён на этапе 2 аудита 2026-10-12; см. историю репозитория)*.
 
 | 1 | 22000 | 65536 | active_identity | 600 | 0.493/0.718/0.846 | 1.006 |
 | 1 | 22000 | 65536 | idle_identity_prepare | 1 | 0.086/0.086/0.086 | 0.086 |
@@ -61,7 +61,7 @@ Payload modes владеют настоящими выделенными бай�
 | 1 | 22000 | 65536 | active_sorted_prepare | 1 | 0.093/0.093/0.093 | 0.093 |
 | 1 | 22000 | 65536 | active_sorted | 60 | 0.606/0.755/0.914 | 0.914 |
 
-Данные: [CSV](validation/vtable-vtree-ui-final-scale-40-try1.csv), [metadata](validation/vtable-vtree-ui-final-scale-40-try1-metadata.json), [oracles](validation/vtable-vtree-ui-final-scale-40-try1.stderr).
+Данные: CSV *(артефакт удалён на этапе 2 аудита 2026-10-12; см. историю репозитория)*, metadata *(артефакт удалён на этапе 2 аудита 2026-10-12; см. историю репозитория)*, oracles *(артефакт удалён на этапе 2 аудита 2026-10-12; см. историю репозитория)*.
 
 ## Что доказано и что остаётся у приложения
 
@@ -73,4 +73,4 @@ Count guard равен 64 × tabs и растёт с количеством вк
 
 Сортировка на каждом поступлении остаётся полным rebuild; FIFO без сортировки и unchanged filter имеют другую стоимость. В payload modes все пакеты одного размера, а sequence уже упорядочена: такой sort не моделирует mixed-size/unordered worst case. Metadata mode использует переменные размеры. Native packet consumer требует отдельной проверки с реальной capture/parsing/payload distribution и жизненным циклом вкладок.
 
-Также: [migration](MIGRATION.md), [воспроизводимый pilot](../benches/SCALE-PILOT.md).
+Также: [migration](MIGRATION.md), воспроизводимый pilot (удалён на этапе 2 аудита 2026-10-12, см. историю репозитория).

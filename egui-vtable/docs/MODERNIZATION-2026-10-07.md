@@ -7,7 +7,7 @@
 2 memory и 3 основных single-source packet pilots.
 [Парные результаты](MEASUREMENTS-2026-10-07.md),
 [packet stress](SCALE-MEASUREMENTS-2026-10-07.md) и
-[доказательства](validation/README.md) сохраняют области и ограничения.
+доказательства *(артефакт удалён на этапе 2 аудита 2026-10-12; см. историю репозитория)* сохраняют области и ограничения.
 Состояние clean/commit/push записывается отдельно в checks.delivery.
 
 Исходная точка — `57b927f00ce1d02edc5b16f6dc6675849aa0afcd`, Rust 1.99.0,
@@ -199,7 +199,7 @@ Ui scope/ID и generic display/hover hooks, без exclusions, завершил�
 129 / 128 / 128 test groups соответственно. Strict Clippy в трёх режимах,
 rustdoc `-D warnings`, полная ThemeKit feature matrix и window persistence
 также прошли. Изменённые core/rig/table/tree: **116 / 12 / 185 / 105** тестов
-при all-features. [Checks](validation/checks.json) сохраняет source/test/config
+при all-features. Checks *(артефакт удалён на этапе 2 аудита 2026-10-12; см. историю репозитория)* сохраняет source/test/config
 hashes и hashes логов, включая отдельный профиль debug symbols для PDB oracle.
 
 Повторный `cargo check --locked --offline -p vect-ui --all-targets` прошёл
@@ -224,7 +224,7 @@ Meaningful regression suites доступны в production crates:
 Итоговые источники и стенды проверены независимо; изменения потребителя
 и чужие настройки сохранены. Cargo clean удалил 21,1 GiB, target пуст.
 Implementation commit `6d0794c21827b21762e45f0c4d615c3bfeece229` опубликован
-в origin/master и проверен через ls-remote; [delivery](validation/checks.json).
+в origin/master и проверен через ls-remote; delivery *(артефакт удалён на этапе 2 аудита 2026-10-12; см. историю репозитория)*.
 Change оставлен без автоматической архивации.
 
 ## Предварительная диагностика resource регрессии
@@ -257,7 +257,7 @@ throughput; новые результаты должны пройти oracle и 
 
 ## План фактических измерений S08
 
-[Описание стенда](../benches/README.md), source и runner сохраняют полный
+Описание стенда (`benches/README.md`, удалён на этапе 2 аудита 2026-10-12; потоковые стенды живут как примеры `bench_stream` и `bench_tree_stream`), source и runner сохраняют полный
 pipeline и correctness oracle отдельно от timing. Оба streaming arms используют
 **текущий** renderer. Это не прямое измерение old/new виджета из исходного аудита.
 
@@ -327,7 +327,7 @@ candidate кадра — 8.062 мс. Reverse UI order ставит victims
 cached view. Эти данные не доказывают универсального выигрыша batch.
 
 Первый стресс выявил tree регрессию 5.1–8.5× и лишний root-sized scratch.
-[Первичные данные](validation/pre-retention-optimization/MEASUREMENTS.md)
+Первичные данные *(артефакт удалён на этапе 2 аудита 2026-10-12; см. историю репозитория)*
 сохранены отдельно с исходными hashes. Полный clone/sort заменён bounded
 oldest heap; HashSet membership и один retain-pass сохраняют FIFO,
 protected refusal, publish-before-Drop и scroll idempotence. Добавлены

@@ -1,6 +1,6 @@
 # Итоговые измерения, 2026-10-07
 
-Исходники, конфигурация и gates: [checks](validation/checks.json). Raw CSV, metadata, summaries и SHA-256: [inventory](validation/measurement-index.json).
+Исходники, конфигурация и gates: checks *(артефакт удалён на этапе 2 аудита 2026-10-12; см. историю репозитория)*. Raw CSV, metadata, summaries и SHA-256: inventory *(артефакт удалён на этапе 2 аудита 2026-10-12; см. историю репозитория)*.
 
 CPU ratio — candidate/baseline; меньше 1 означает меньшую стоимость. Control noise и verdict рассчитаны по заранее выбранной консервативной эвристике, не по доверительному интервалу. Каждый streaming scene имеет свой control в отдельном quiet window.
 

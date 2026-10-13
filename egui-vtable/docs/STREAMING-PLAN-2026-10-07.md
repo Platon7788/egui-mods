@@ -164,7 +164,7 @@ subtree, decreasing cap и lazy loaders имеют явные отказ/preview
 S08 measurements и полный S09 correctness/consumer gate выполнены.
 Данные: [парные сцены](MEASUREMENTS-2026-10-07.md),
 [основной packet pilot](SCALE-MEASUREMENTS-2026-10-07.md),
-[checks/delivery](validation/checks.json). Native event-loop wake,
+checks/delivery *(артефакт удалён на этапе 2 аудита 2026-10-12; см. историю репозитория)*. Native event-loop wake,
 реальные capture/parsing и application byte/time budgets проверяет consumer.
 Sorted view остаётся полным rebuild, универсального FPS обещания нет.
 

@@ -1,11 +1,11 @@
 //! Whole-frame FIFO против корректной materialized-slice ветки того же renderer.
 #![deny(unsafe_code)]
-use current_table::{
-    ColumnDef, StreamQueue, StreamSource, TableConfig, TableRow, TableState, TableTheme,
-};
 use egui::Id;
 use egui_mods_core::RingBuffer;
 use egui_test_rig::{FrameOutput, Rig};
+use egui_vtable::{
+    ColumnDef, StreamQueue, StreamSource, TableConfig, TableRow, TableState, TableTheme,
+};
 use std::{hint::black_box, sync::Arc, time::Instant};
 
 mod allocation {
@@ -262,7 +262,7 @@ impl Arm {
         let output = self.rig.frame(Vec::new(), |ui| {
             shown = match &self.storage {
                 Storage::Fifo(source) => {
-                    current_table::virtual_table_source(
+                    egui_vtable::virtual_table_source(
                         ui,
                         Id::new("stream-bench"),
                         source,
@@ -277,7 +277,7 @@ impl Arm {
                 Storage::Slice {
                     snapshot, revision, ..
                 } => {
-                    current_table::virtual_table(
+                    egui_vtable::virtual_table(
                         ui,
                         Id::new("stream-bench"),
                         snapshot,
@@ -330,7 +330,7 @@ impl Arm {
                 // Reference обязан сохранять объект верхней строки, а не только
                 // selection. view() здесь читается только для уже mapped sort/filter:
                 // identity иначе материализовал бы лишние N индексов для capture.
-                let old_scroll = self.state.scroll_row_debug();
+                let old_scroll = self.state.scroll_row();
                 let mapped = matches!(self.scene.mode, "sorted" | "filtered");
                 let old_top = mapped
                     .then(|| self.state.view().get(old_scroll.floor() as usize).copied())
@@ -339,7 +339,7 @@ impl Arm {
                     ring.push(row);
                 }
                 let evicted = self.scene.batch;
-                self.state.remap_selection(|i| i.checked_sub(evicted));
+                let _ = self.state.remap_selection(|i| i.checked_sub(evicted));
                 // Явный host contract: новый slice snapshot имеет новую версию.
                 *revision += 1;
                 *snapshot = ring.iter().cloned().collect();
@@ -349,28 +349,26 @@ impl Arm {
                         // rebuilt view входит в измерение reference adapter.
                         self.state.filtered_len(snapshot, *revision, &self.cols);
                         if let Some(pos) = self.state.view().iter().position(|&i| i == anchor) {
-                            self.state
-                                .set_scroll_row_debug(pos as f64 + old_scroll.fract());
+                            self.state.set_scroll_row(pos as f64 + old_scroll.fract());
                         } else {
-                            self.state.set_scroll_row_debug(old_scroll.fract());
+                            self.state.set_scroll_row(old_scroll.fract());
                         }
                     } else {
                         // Filter-only FIFO теряет весь прежний visible prefix;
                         // sorted fallback при удалении anchor сохраняет прежнюю
                         // display позицию и затем клампится общей геометрией.
-                        self.state
-                            .set_scroll_row_debug(if self.scene.mode == "sorted" {
-                                old_scroll
-                            } else {
-                                old_scroll.fract()
-                            });
+                        self.state.set_scroll_row(if self.scene.mode == "sorted" {
+                            old_scroll
+                        } else {
+                            old_scroll.fract()
+                        });
                     }
                 } else {
                     // Снимаем только целые удалённые строки над top. Даже когда
                     // сам top вытеснен, дробный внутристрочный offset сохраняется.
                     let above = evicted.min(old_scroll.floor() as usize);
                     self.state
-                        .set_scroll_row_debug((old_scroll - above as f64).max(0.0));
+                        .set_scroll_row((old_scroll - above as f64).max(0.0));
                 }
             }
         }
@@ -432,8 +430,8 @@ fn compare_step(scene: Scene, fifo: &mut Arm, slice: &mut Arm) {
         scene.name()
     );
     assert_eq!(
-        fifo.state.scroll_row_debug(),
-        slice.state.scroll_row_debug(),
+        fifo.state.scroll_row(),
+        slice.state.scroll_row(),
         "scroll policy differs: {}",
         scene.name()
     );
@@ -463,8 +461,8 @@ fn oracle(scene: Scene) {
             "filtered" => 0.0,
             _ => 1.0,
         } + 0.25;
-        fifo.state.set_scroll_row_debug(top);
-        slice.state.set_scroll_row_debug(top);
+        fifo.state.set_scroll_row(top);
+        slice.state.set_scroll_row(top);
         drop(fifo.render());
         drop(slice.render());
         compare_step(scene, &mut fifo, &mut slice);

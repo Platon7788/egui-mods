@@ -1,11 +1,9 @@
 //! Whole-frame whole-root retention против creation-FIFO reference.
 #![deny(unsafe_code)]
-use current_table::{ColumnDef, TableTheme};
-use current_tree::{
-    NodeId, TreeArena, TreeConfig, TreeNode, TreeRetention, TreeState, TreeSubtree,
-};
 use egui::Id;
 use egui_test_rig::{FrameOutput, Rig};
+use egui_vtable::{ColumnDef, TableTheme};
+use egui_vtree::{NodeId, TreeArena, TreeConfig, TreeNode, TreeRetention, TreeState, TreeSubtree};
 use std::{collections::VecDeque, hint::black_box, time::Instant};
 mod allocation {
     use std::alloc::{GlobalAlloc, Layout, System};
@@ -170,7 +168,7 @@ impl Arm {
     fn render(&mut self) -> FrameOutput {
         let mut shown = 0;
         let output = self.rig.frame(Vec::new(), |ui| {
-            shown = current_tree::virtual_tree(
+            shown = egui_vtree::virtual_tree(
                 ui,
                 Id::new("tree-stream"),
                 &mut self.arena,
@@ -219,7 +217,8 @@ impl Arm {
                 let root = self.fifo.pop_front().unwrap();
                 assert!(self.arena.remove(root));
             }
-            self.state
+            let _ = self
+                .state
                 .remap_selection(|id| self.arena.contains(id).then_some(id));
             for group in groups {
                 let root = self.manual_insert(group);
@@ -295,8 +294,8 @@ fn oracle(scene: Scene) {
             scene.name()
         );
         assert_eq!(
-            candidate.state.debug_scroll_row(),
-            reference.state.debug_scroll_row(),
+            candidate.state.scroll_row(),
+            reference.state.scroll_row(),
             "tree scroll policy differs: {}, tick {tick}",
             scene.name()
         );
