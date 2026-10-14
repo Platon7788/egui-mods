@@ -39,7 +39,8 @@
 //!   не бывает: другой `max_width` — другая запись кэша.
 
 use egui::{
-    Galley, Pos2,
+    Color32, Galley, Painter, Pos2,
+    emath::GuiRounding as _,
     text::{LayoutJob, TextFormat, TextWrapping},
 };
 
@@ -96,20 +97,50 @@ pub fn line_center_y(galley: &Galley) -> f32 {
 /// Левый верхний угол для отрисовки галлеи с центром в `center`:
 /// по горизонтали — по ширине раскладки (`Galley::size`), по вертикали —
 /// по чернилам ([`ink_center_y`]).
+///
+/// Угол привязан к сетке физических пикселей (`pixels_per_point`): глифы
+/// галлеи уже стоят на пиксельной сетке относительно её угла, и дробный угол
+/// сдвигал бы весь текст на долю пикселя — при 125 % и 150 % надпись
+/// оказывалась на физический пиксель ниже или выше середины.
 #[must_use]
-pub fn ink_centered(center: Pos2, galley: &Galley) -> Pos2 {
+pub fn ink_centered(center: Pos2, galley: &Galley, pixels_per_point: f32) -> Pos2 {
     Pos2::new(
         center.x - galley.size().x * 0.5,
         center.y - ink_center_y(galley),
     )
+    .round_to_pixels(pixels_per_point)
 }
 
 /// Левый верхний угол для отрисовки галлеи с центром в `center`: весь
 /// прямоугольник раскладки (`Galley::size`) по центру — вертикаль по
-/// метрикам строки.
+/// метрикам строки. Угол привязан к сетке физических пикселей, как у
+/// [`ink_centered`].
 #[must_use]
-pub fn line_centered(center: Pos2, galley: &Galley) -> Pos2 {
-    center - galley.size() * 0.5
+pub fn line_centered(center: Pos2, galley: &Galley, pixels_per_point: f32) -> Pos2 {
+    (center - galley.size() * 0.5).round_to_pixels(pixels_per_point)
+}
+
+/// Левый верхний угол галлеи с центром в `center`, при котором по вертикали в
+/// центре стоят **прописные буквы** её шрифта: центр чернил опорной «H» того же
+/// шрифта (первая секция галлеи). Для подписей кнопок: оптическая середина не
+/// зависит от выносных элементов конкретной подписи («Отмена» и «Применить»
+/// делят одну базовую линию) и от метрик строки шрифта (у Inter и Ubuntu центр
+/// строки и центр прописных расходятся по-разному). Угол привязан к сетке
+/// физических пикселей, как у [`ink_centered`].
+#[must_use]
+pub fn caps_centered(painter: &Painter, center: Pos2, galley: &Galley) -> Pos2 {
+    let font = galley
+        .job
+        .sections
+        .first()
+        .map(|s| s.format.font_id.clone())
+        .unwrap_or_default();
+    let reference = painter.layout_no_wrap("H".to_owned(), font, Color32::PLACEHOLDER);
+    Pos2::new(
+        center.x - galley.size().x * 0.5,
+        center.y - ink_center_y(&reference),
+    )
+    .round_to_pixels(painter.pixels_per_point())
 }
 
 /// Новый размер шрифта после жеста масштаба (Ctrl+колесо, pinch):
@@ -204,7 +235,37 @@ mod tests {
         let empty = one("");
         assert!(empty.mesh_bounds.center().y.is_nan(), "предпосылка теста");
         assert_eq!(ink_center_y(&empty), line_center_y(&empty));
-        assert!(ink_centered(Pos2::new(10.0, 10.0), &empty).is_finite());
+        assert!(ink_centered(Pos2::new(10.0, 10.0), &empty, 1.0).is_finite());
+    }
+
+    #[test]
+    fn caps_centered_shares_a_baseline_and_centers_capitals() {
+        let ctx = egui::Context::default();
+        for ppp in [1.0, 1.25, 1.5] {
+            ctx.set_pixels_per_point(ppp);
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                let painter = ui.painter();
+                let font = FontId::proportional(13.0);
+                let layout =
+                    |t: &str| painter.layout_no_wrap(t.to_owned(), font.clone(), Color32::WHITE);
+                let (plain, low, caps) = (layout("OK"), layout("Apply gyp"), layout("H"));
+                let c = Pos2::new(100.3, 50.2);
+                let a = caps_centered(painter, c, &plain);
+                let b = caps_centered(painter, c, &low);
+                assert_eq!(a.y, b.y, "одна базовая линия @{ppp}");
+                let on_grid = |v: f32| ((v * ppp).round() - v * ppp).abs() < 1e-3;
+                assert!(
+                    on_grid(a.x) && on_grid(a.y),
+                    "угол на пикселе @{ppp}: {a:?}"
+                );
+                let ink = caps_centered(painter, c, &caps).y + ink_center_y(&caps);
+                assert!(
+                    (ink - c.y).abs() <= 0.5 / ppp + 1e-4,
+                    "прописные по центру @{ppp}"
+                );
+            })
+            .drop_without_applying_deltas();
+        }
     }
 
     #[test]
@@ -215,12 +276,21 @@ mod tests {
             Color32::WHITE,
         ));
         let c = Pos2::new(100.0, 50.0);
-        let p = line_centered(c, &g);
-        assert!((p.x + g.size().x * 0.5 - c.x).abs() < 1e-4);
-        assert!((p.y + g.size().y * 0.5 - c.y).abs() < 1e-4);
-        let q = ink_centered(c, &g);
-        assert_eq!(q.x, p.x, "горизонталь — одна и та же");
-        assert!((q.y + ink_center_y(&g) - c.y).abs() < 1e-4);
+        for ppp in [1.0, 1.25, 1.5, 2.0] {
+            let half = 0.5 / ppp + 1e-4;
+            let on_grid = |v: f32| ((v * ppp).round() - v * ppp).abs() < 1e-3;
+            let p = line_centered(c, &g, ppp);
+            assert!(
+                on_grid(p.x) && on_grid(p.y),
+                "угол на пикселе @{ppp}: {p:?}"
+            );
+            assert!((p.x + g.size().x * 0.5 - c.x).abs() <= half);
+            assert!((p.y + g.size().y * 0.5 - c.y).abs() <= half);
+            let q = ink_centered(c, &g, ppp);
+            assert_eq!(q.x, p.x, "горизонталь — одна и та же");
+            assert!(on_grid(q.y), "угол на пикселе @{ppp}: {q:?}");
+            assert!((q.y + ink_center_y(&g) - c.y).abs() <= half);
+        }
     }
 
     #[test]

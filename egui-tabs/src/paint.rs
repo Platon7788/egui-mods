@@ -42,7 +42,7 @@ pub(crate) fn plain_galley(painter: &Painter, text: &str, font: &FontId) -> Arc<
 /// Нарисовать галлею по центру точки `c` (горизонталь — по ширине
 /// раскладки, вертикаль — по чернилам, `text::ink_centered`).
 pub(crate) fn galley_centered(painter: &Painter, c: Pos2, g: Arc<Galley>, color: Color32) {
-    let pos = text::ink_centered(c, &g);
+    let pos = text::ink_centered(c, &g, painter.pixels_per_point());
     painter.galley(pos, g, color);
 }
 

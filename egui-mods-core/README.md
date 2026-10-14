@@ -206,13 +206,22 @@ address cannot be reused by another mask (no ABA); equality is `Arc::ptr_eq`.
   `max_width = ∞` measures without eliding.
 - Vertical centering, two conventions (the module docs explain when to use
   which):
-  - by **ink** — `ink_center_y(galley)` / `ink_centered(center, galley)`:
+  - by **ink** — `ink_center_y(galley)` / `ink_centered(center, galley,
+    pixels_per_point)`:
     center of `Galley::mesh_bounds`; for single glyphs, icons and text in a
     closed frame (button, pill, glyph-exact cells). A galley without visible
     glyphs falls back to the row center instead of NaN;
   - by **row metrics** — `line_center_y(galley)` / `line_centered(center,
-    galley)`: center of `Galley::rect`; for titles and labels that must share
-    a baseline whether or not they have descenders.
+    galley, pixels_per_point)`: center of `Galley::rect`; for titles and labels
+    that must share a baseline whether or not they have descenders.
+  - by **capitals** — `caps_centered(painter, center, galley)`: the ink center
+    of a reference `H` in the galley's font; for button labels, so neighbouring
+    buttons share a baseline and the label sits optically centered regardless
+    of descenders and of the font's row metrics.
+  - All `*_centered` return an origin snapped to the physical pixel grid: the
+    galley's glyphs are already pixel-aligned relative to its origin, so a
+    fractional origin would shift the whole text by part of a pixel (a full
+    physical pixel off-center at 125 % and 150 %).
 - `zoomed_font_size(current, zoom_delta, min, max)` — Ctrl+wheel font zoom
   step: rounded to 0.5 px, clamped, `None` when there is no zoom or the result
   is not a number.

@@ -1373,7 +1373,8 @@ fn paint_button(
             StrokeKind::Inside,
         );
     }
-    let pos = egui_mods_core::text::line_centered(r.center(), galley);
+    // Подпись в замкнутой рамке — по прописным: соседние кнопки делят базовую линию.
+    let pos = egui_mods_core::text::caps_centered(p, r.center(), galley);
     p.galley(pos, galley.clone(), ink);
 }
 
