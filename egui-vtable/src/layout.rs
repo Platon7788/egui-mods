@@ -258,21 +258,30 @@ fn widths_core(
     // Проход 1 — Fixed / override / Auto / Chars.
     for (slot, &c) in vis_cols.iter().enumerate() {
         let col = &cols[c];
+        let (min, max) = col.width_bounds();
         if let Some(w) = overrides.get(c).copied().flatten() {
-            widths[slot] = dimension(w, 0.0).max(dimension(col.min, 0.0));
+            widths[slot] = dimension(w, 0.0).clamp(min, max);
             fixed_sum += widths[slot];
             continue;
         }
         let w = match col.sizing {
             Sizing::Fixed(w) => dimension(w, 0.0),
-            Sizing::Auto | Sizing::Chars(_) => measure(col, c).unwrap_or(0.0),
+            Sizing::Auto | Sizing::Chars(_) => {
+                let arrow = if matches!(col.sizing, Sizing::Auto) && !col.sortable {
+                    SORT_ARROW_W
+                } else {
+                    0.0
+                };
+                let pad = dimension(col.padding_x, CELL_PAD_X);
+                (measure(col, c).unwrap_or(0.0) + 2.0 * (pad - CELL_PAD_X) - arrow).max(0.0)
+            }
             Sizing::Stretch(weight) => {
                 stretch_total_weight += f64::from(finite_or(weight, 0.0).max(0.0));
                 stretch_count += 1;
                 continue;
             }
         };
-        widths[slot] = dimension(w, 0.0).max(dimension(col.min, 0.0));
+        widths[slot] = dimension(w, 0.0).clamp(min, max);
         fixed_sum += widths[slot];
     }
 
@@ -295,7 +304,8 @@ fn widths_core(
                 // Stretch есть, но все веса нулевые — поровну.
                 remain / stretch_count as f32
             };
-            widths[slot] = dimension(share, 0.0).max(dimension(col.min, 0.0));
+            let (min, max) = col.width_bounds();
+            widths[slot] = dimension(share, 0.0).clamp(min, max);
         }
     }
 }

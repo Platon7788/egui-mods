@@ -69,6 +69,7 @@ pub struct TreeState {
     /// Follow-newest (см. `TreeConfig::auto_scroll_on_append`).
     pub(crate) at_bottom: bool,
     pub(crate) last_row_count: usize,
+    pub(crate) last_rows_fitting: f32,
     /// `(арена, версия)` последней чистки выделения от мёртвых узлов.
     pub(crate) pruned_for: Option<(u64, u64)>,
     /// Что взято в перетаскивание этим деревом: для отбраковки своих узлов
@@ -337,6 +338,12 @@ impl TreeState {
     #[must_use]
     pub fn scroll_row(&self) -> f64 {
         self.scroll_row
+    }
+
+    /// На последнем нарисованном кадре viewport находился у конца дерева.
+    #[must_use]
+    pub fn is_at_bottom(&self) -> bool {
+        self.at_bottom
     }
 
     /// Задать позицию прокрутки напрямую (в строках плоского вида); виджет

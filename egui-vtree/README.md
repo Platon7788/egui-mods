@@ -1,5 +1,10 @@
 # egui-vtree
 
+The shared `ColumnDef` supports independent `header_align`, per-column
+`resizable`, `min`/`max` width limits and `padding_x`. Header alignment does not
+move body text; padding also applies to the tree column before indentation.
+`TreeState::is_at_bottom()` reports the last painted viewport, like the table state.
+
 Virtual tree for [egui](https://github.com/emilk/egui) 0.36.
 
 Feature parity with [`egui-vtable`](../egui-vtable/) — same `CellKind`,

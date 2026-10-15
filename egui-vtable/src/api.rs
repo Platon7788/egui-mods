@@ -336,8 +336,16 @@ pub struct ColumnDef {
     pub sizing: Sizing,
     /// Выравнивание содержимого.
     pub align: Align,
+    /// Выравнивание шапки независимо от ячеек; `None` наследует `align`.
+    pub header_align: Option<Align>,
     /// Минимальная ширина при ресайзе (защита от «схлопывания в точку»).
     pub min: f32,
+    /// Верхняя граница ширины (включая resize и override); по умолчанию без ограничения.
+    pub max: f32,
+    /// Разрешён ли resize этой колонки, когда включён `TableConfig::resizable`.
+    pub resizable: bool,
+    /// Горизонтальный отступ текста шапки и ячеек; по умолчанию 6 pt.
+    pub padding_x: f32,
     /// Разрешена ли сортировка кликом по заголовку.
     pub sortable: bool,
     /// Использовать моноширинный шрифт из темы (числа, hex, адреса).
@@ -357,7 +365,11 @@ impl ColumnDef {
             name: name.into(),
             sizing: Sizing::Auto,
             align: Align::Left,
+            header_align: None,
             min: 40.0,
+            max: f32::MAX,
+            resizable: true,
+            padding_x: crate::layout::CELL_PAD_X,
             sortable: true,
             mono: false,
             hideable: true,
@@ -395,6 +407,51 @@ impl ColumnDef {
     pub fn align(mut self, a: Align) -> Self {
         self.align = a;
         self
+    }
+
+    /// Выравнивание только заголовка; содержимое сохраняет `align`.
+    #[must_use]
+    pub fn header_align(mut self, a: Align) -> Self {
+        self.header_align = Some(a);
+        self
+    }
+
+    /// Ограничить максимальную ширину; конфликт `max < min` разрешается в пользу min.
+    #[must_use]
+    pub fn max(mut self, max: f32) -> Self {
+        self.max = max;
+        self
+    }
+
+    /// Включить resize этой колонки независимо от остальных.
+    #[must_use]
+    pub fn resizable(mut self, on: bool) -> Self {
+        self.resizable = on;
+        self
+    }
+
+    /// Отступ текста с каждой стороны для плотных колонок.
+    #[must_use]
+    pub fn padding_x(mut self, padding: f32) -> Self {
+        self.padding_x = padding;
+        self
+    }
+
+    /// Санитизированные границы для общего layout таблицы и дерева.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn width_bounds(&self) -> (f32, f32) {
+        let min = crate::layout::dimension(self.min, 0.0);
+        let max = crate::layout::dimension(self.max, crate::layout::MAX_LAYOUT_EXTENT).max(min);
+        (min, max)
+    }
+
+    /// Отступ не выходит за половину конечной ширины ячейки.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn content_padding(&self, width: f32) -> f32 {
+        crate::layout::dimension(self.padding_x, crate::layout::CELL_PAD_X)
+            .min(crate::layout::dimension(width, 0.0) * 0.5)
     }
 
     #[must_use]
@@ -549,7 +606,8 @@ pub struct TableConfig {
     pub text_editable: bool,
     /// **Follow-newest** для стриминга: если пользователь на прошлом кадре
     /// был на последней видимой строке, при росте `rows.len()` scroll_row
-    /// автоматически сдвинется на новое дно. Как только пользователь
+    /// автоматически сдвинется на новое дно. При изменении высоты viewport
+    /// дно также сохраняется; ручной ввод имеет приоритет. Если пользователь
     /// прокрутит вверх — follow-режим временно отключается. По умолчанию
     /// `false` (потребитель должен явно opt-in для лог-подобных таблиц).
     pub auto_scroll_on_append: bool,

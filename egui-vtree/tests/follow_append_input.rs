@@ -33,6 +33,28 @@ fn frame(
     })
 }
 #[test]
+fn tail_survives_viewport_shrink_but_manual_position_is_not_taken_back() {
+    let rig = Rig::new([400.0, 2200.0]).warmed_up();
+    let mut rows = TreeArena::new();
+    let first = rows.add_root(Row(0));
+    for i in 1..80 {
+        rows.add_root(Row(i));
+    }
+    let mut state = TreeState::new();
+    frame(&rig, &mut rows, &mut state, vec![]);
+    assert_eq!(state.scroll_row(), 0.0);
+    let small = rig.resized([400.0, 240.0]);
+    let out = frame(&small, &mut rows, &mut state, vec![]);
+    assert!(state.scroll_row() > 60.0);
+    assert!(out.has_text("row79"));
+    state.scroll_to_node(first);
+    frame(&small, &mut rows, &mut state, vec![]);
+    let smaller = small.resized([400.0, 180.0]);
+    frame(&smaller, &mut rows, &mut state, vec![]);
+    assert_eq!(state.scroll_row(), 0.0);
+}
+
+#[test]
 fn same_frame_append_respects_wheel_scroll_to_and_home_and_idle_append_still_follows() {
     for action in 0..4 {
         let rig = Rig::new([400., 240.]).dt(1.).warmed_up();

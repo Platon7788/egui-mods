@@ -16,7 +16,7 @@ use crate::dnd::{self, DragItems, DragKeys, DropHover, DropMark, RowDragPayload,
 use crate::editor;
 use crate::frame::{self, BodyWindow, FrameGeom, ScrollParams};
 use crate::index::ViewRef;
-use crate::layout::{CELL_PAD_X, sanitize_row_h};
+use crate::layout::sanitize_row_h;
 use crate::paint::{self, EditOutcome};
 use crate::state::{DragOrigin, OwnDrag, TableState};
 use egui::{CornerRadius, DragAndDrop, Id, Pos2, Rect, Sense, Ui, Vec2};
@@ -185,7 +185,9 @@ fn draw_table<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Si
     // ── (4) Отложенный scroll_to, follow, колесо, автопрокрутка. ────────
     // Follow задаёт исходную позицию нового окна; ручной scroll_to/колесо
     // имеют приоритет. Навигация и scrollbar также применяются позже.
-    let follow = cfg.auto_scroll_on_append && state.at_bottom && n > state.last_row_count;
+    let follow = cfg.auto_scroll_on_append
+        && state.at_bottom
+        && (n > state.last_row_count || g.rows_fitting != state.last_rows_fitting);
     let scroll_to = state.scroll_to.take().and_then(|t| view.position(t));
     let BodyWindow {
         pointer_inside,
@@ -206,6 +208,7 @@ fn draw_table<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Si
     let (outer_rect, radius, body_rect) = (g.outer, g.radius, g.body_rect);
 
     state.last_row_count = n;
+    state.last_rows_fitting = g.rows_fitting;
 
     // ── (6) Фокус: клик по outer забирает фокус на этот id. ─────────────
     let has_focus = frame::claim_focus(ui, id, &g, pointer_inside);
@@ -727,6 +730,7 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Siz
                 }
 
                 cell_buf.clear();
+                let pad = col.content_padding(x1 - x0);
                 let texture = if matches!(kind, CellKind::Text | CellKind::Icon) {
                     row.cell_texture(ctx, c)
                 } else {
@@ -737,8 +741,8 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Siz
                     paint::cell_text_width(
                         body_painter.clip_rect(),
                         cell_rect,
-                        x0 + CELL_PAD_X,
-                        x1 - CELL_PAD_X,
+                        x0 + pad,
+                        x1 - pad,
                         row_h,
                         kind == CellKind::Text && texture.is_some(),
                     ),
@@ -768,8 +772,8 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Siz
                     kind,
                     &cell_buf,
                     texture,
-                    x0 + CELL_PAD_X,
-                    x1 - CELL_PAD_X,
+                    x0 + pad,
+                    x1 - pad,
                     cell_rect,
                     row_h,
                     col.align,

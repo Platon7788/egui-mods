@@ -25,8 +25,16 @@ The two streaming benchmarks are examples:
   Index rebuilds depend on sort/filter/source revisions and explicit invalidation.
   Actual frame cost depends on visible cells, text and consumer callbacks.
 - **Columns**: `Fixed(px)` / `Stretch(weight)` / `Auto` / `Chars(n)`; per-column
-  `Align::{Left, Right, Center}`, `min` width, `mono` font, sortable,
-  hideable.
+  `Align::{Left, Right, Center}`, `min` / `max` widths, `mono` font, sortable,
+  hideable. `header_align(Align::Center)` centers only the header; body alignment
+  stays unchanged. `resizable(false)` locks a column while other columns can resize.
+  `padding_x(1.0)` supports compact byte columns; the default remains 6 px.
+  Width limits apply to layout, drag-resize and state overrides (a conflicting
+  maximum is raised to the minimum). Capped stretch columns may leave spare space.
+  A nonsortable header does not reserve room for a sort arrow.
+  The header column popup is compact, left-aligned and shows a visible/total count.
+  Append-follow keeps the tail visible when the viewport height changes; manual input wins.
+  `TableState::is_at_bottom()` reports the last painted viewport for host-managed retention batches.
 - **Sort/filter**: click header to sort/toggle; right-click header for
   show/hide menu; call `state.set_filter(...)` for regex-free needle search.
 - **External row mask**: `state.set_row_mask(Some(Arc<[bool]>))` shows only

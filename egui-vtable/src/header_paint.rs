@@ -67,7 +67,9 @@ fn draw_header_inner(
         }
         // Шрифт заголовка — всегда UI: mono-колонка с кириллической
         // подписью иначе шла fallback-глифами.
-        let text_max_w = (widths[slot] - HEADER_PAD_X * 2.0 - SORT_ARROW_W).max(4.0);
+        let pad = col.content_padding(widths[slot]);
+        let arrow_w = if col.sortable { SORT_ARROW_W } else { 0.0 };
+        let text_max_w = (widths[slot] - pad * 2.0 - arrow_w).max(0.0);
         let (galley, _) = truncated_galley(
             painter,
             &col.name,
@@ -77,13 +79,14 @@ fn draw_header_inner(
         );
         let tw = galley.rect.width();
         let y = cy - ink_center_y(&galley);
-        let x = match col.align {
-            Align::Left => x0 + HEADER_PAD_X,
-            Align::Right => x1 - HEADER_PAD_X - SORT_ARROW_W - tw,
+        let x = match col.header_align.unwrap_or(col.align) {
+            Align::Left => x0 + pad,
+            Align::Right => x1 - pad - arrow_w - tw,
             Align::Center => (x0 + x1 - tw) * 0.5,
         };
         painter.galley(Pos2::new(x, y), galley, theme.fg_dim);
-        if let Some((sc, asc)) = sort
+        if col.sortable
+            && let Some((sc, asc)) = sort
             && sc == c
         {
             let ax = x1 - HEADER_PAD_X - SORT_ARROW_W * 0.5;
@@ -115,6 +118,12 @@ fn draw_header_inner(
     if resizable {
         for slot in 0..vis_cols.len().saturating_sub(1) {
             let c = vis_cols[slot];
+            if !cols[c].resizable {
+                if ui.input(|i| i.pointer.any_down()) {
+                    crate::pointer_gesture::cancel(ui, id.with(("resize", c)));
+                }
+                continue;
+            }
             let x1 = col_xs[slot + 1];
             let grab = Rect::from_min_max(
                 Pos2::new(x1 - RESIZE_GRAB_W * 0.5, rect.top()),
@@ -131,11 +140,10 @@ fn draw_header_inner(
             }
             let dx = crate::pointer_gesture::delta(ui, id.with(("resize", c)), &resp).x;
             if dx != 0.0 {
-                out.resized = Some((
-                    c,
-                    crate::layout::dimension(widths[slot] + dx, widths[slot])
-                        .max(crate::layout::dimension(cols[c].min, 0.0)),
-                ));
+                out.resized = Some((c, {
+                    let (min, max) = cols[c].width_bounds();
+                    crate::layout::dimension(widths[slot] + dx, widths[slot]).clamp(min, max)
+                }));
             }
         }
     }
@@ -144,7 +152,26 @@ fn draw_header_inner(
 
 /// Меню показа/скрытия колонок (правый клик по заголовку).
 fn columns_menu(ui: &mut Ui, title: &str, cols: &[ColumnDef], hidden: &mut Vec<bool>) {
-    ui.label(title);
+    // Локальная плотность меню не меняет style хоста и размеры самой таблицы.
+    ui.spacing_mut().item_spacing.y = 2.0;
+    ui.spacing_mut().button_padding = egui::vec2(6.0, 2.0);
+    ui.spacing_mut().interact_size.y = 20.0;
+    ui.set_width(160.0);
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(title).small().strong());
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let visible = cols
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !hidden.get(*i).copied().unwrap_or(false))
+                .count();
+            ui.label(
+                egui::RichText::new(format!("{visible}/{}", cols.len()))
+                    .small()
+                    .weak(),
+            );
+        });
+    });
     ui.separator();
     for (i, col) in cols.iter().enumerate() {
         if !col.hideable {

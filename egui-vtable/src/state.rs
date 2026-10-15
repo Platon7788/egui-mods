@@ -289,6 +289,7 @@ pub struct TableState {
     pub(crate) at_bottom: bool,
     /// Число строк на прошлом кадре — база для auto-scroll follow.
     pub(crate) last_row_count: usize,
+    pub(crate) last_rows_fitting: f32,
     /// Снимок ключей (`TableRow::key`) выделенных строк и курсора — для
     /// переноса при смене `rows_version`. Обновляется по
     /// `selection.generation()`.
@@ -348,6 +349,13 @@ impl TableState {
     #[must_use]
     pub fn scroll_row(&self) -> f64 {
         self.scroll_row
+    }
+
+    /// На последнем нарисованном кадре viewport находился у конца ленты.
+    /// Полезно хосту для сохранения follow при batch-замене истории той же длины.
+    #[must_use]
+    pub fn is_at_bottom(&self) -> bool {
+        self.at_bottom
     }
 
     /// Задать позицию прокрутки напрямую (в позициях отображения); виджет

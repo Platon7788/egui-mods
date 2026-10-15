@@ -372,7 +372,9 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
 
     // Follow задаёт исходную позицию нового окна; ручной scroll_to/колесо
     // имеют приоритет. Навигация и scrollbar также применяются позже.
-    let follow = cfg.auto_scroll_on_append && state.at_bottom && n > state.last_row_count;
+    let follow = cfg.auto_scroll_on_append
+        && state.at_bottom
+        && (n > state.last_row_count || g.rows_fitting != state.last_rows_fitting);
     let scroll_to = state
         .scroll_to
         .take()
@@ -395,6 +397,7 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
     );
     let (outer_rect, radius, body_rect) = (g.outer, g.radius, g.body_rect);
     state.last_row_count = n;
+    state.last_rows_fitting = g.rows_fitting;
 
     let has_focus = frame::claim_focus(ui, id, &g, pointer_inside);
 
@@ -491,7 +494,10 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
     // Первая release-позиция кадра авторитетна и для probe_drop, и для проверки
     // скруглённой рамки внутри `drop_target` (общий код с таблицей).
     let mark = if cfg.accept_drops {
-        let indent_x0 = col_xs.first().copied().unwrap_or(body_rect.left()) + CELL_PAD_X;
+        let pad = vis_cols.first().map_or(CELL_PAD_X, |&c| {
+            cols[c].content_padding(col_xs[1] - col_xs[0])
+        });
+        let indent_x0 = col_xs.first().copied().unwrap_or(body_rect.left()) + pad;
         paint::with_clip_rect(body_ui.as_mut().unwrap_or(ui), body_clip, |ui| {
             drop_target(
                 ui, id, flat, arena, ctx, cfg, theme, state, body_rect, outer_rect, radius, row_h,
@@ -734,11 +740,12 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
             let cell_fg = cell_style.fg.unwrap_or(fg);
 
             // Первая видимая колонка — «дерево»: отступ + треугольник.
+            let pad = cols[c].content_padding(x1 - x0);
             let (cx0, cx1) = if slot == 0 {
-                let raw_start = x0 + CELL_PAD_X + row.depth as f32 * INDENT_PX;
-                let start = raw_start.min((x1 - CELL_PAD_X - TRIANGLE_W).max(x0 + CELL_PAD_X));
+                let raw_start = x0 + pad + row.depth as f32 * INDENT_PX;
+                let start = raw_start.min((x1 - pad - TRIANGLE_W).max(x0 + pad));
                 // Глубина модели не меняется; явный знак сообщает обрезку отступа.
-                if start < raw_start && x1 - x0 >= CELL_PAD_X * 2.0 + TRIANGLE_W {
+                if start < raw_start && x1 - x0 >= pad * 2.0 + TRIANGLE_W {
                     body_painter.with_clip_rect(cell_rect).text(
                         Pos2::new(x0 + 1.0, cy),
                         egui::Align2::LEFT_CENTER,
@@ -747,7 +754,7 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
                         theme.fg_dim,
                     );
                 }
-                if row.expandable && x1 - x0 >= CELL_PAD_X * 2.0 + TRIANGLE_W {
+                if row.expandable && x1 - x0 >= pad * 2.0 + TRIANGLE_W {
                     let tri_center = Pos2::new(start + TRIANGLE_W * 0.5, cy);
                     let tri_rect = Rect::from_center_size(tri_center, Vec2::splat(TRIANGLE_W))
                         .intersect(cell_rect)
@@ -796,9 +803,9 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
                         toggled = Some(row.node);
                     }
                 }
-                (start + TRIANGLE_W, x1 - CELL_PAD_X)
+                (start + TRIANGLE_W, x1 - pad)
             } else {
-                (x0 + CELL_PAD_X, x1 - CELL_PAD_X)
+                (x0 + pad, x1 - pad)
             };
 
             let cell_hovered = is_hover && hover_pos.is_some_and(|p| cell_rect.contains(p));

@@ -42,6 +42,25 @@ fn frame(
     })
 }
 #[test]
+fn tail_survives_viewport_shrink_but_manual_position_is_not_taken_back() {
+    let rig = Rig::new([400.0, 2200.0]).warmed_up();
+    let mut rows = StreamSource::new(1000, 1000);
+    rows.push_batch((0..80).map(Row).collect()).unwrap();
+    let mut state = TableState::new();
+    frame(&rig, &rows, &mut state, vec![]);
+    assert_eq!(state.scroll_row(), 0.0, "all rows fit");
+    let small = rig.resized([400.0, 240.0]);
+    let out = frame(&small, &rows, &mut state, vec![]);
+    assert!(state.scroll_row() > 60.0);
+    assert!(out.has_text("row79"), "shrink keeps newest visible");
+    state.scroll_to_row(0);
+    frame(&small, &rows, &mut state, vec![]);
+    let smaller = small.resized([400.0, 180.0]);
+    frame(&smaller, &rows, &mut state, vec![]);
+    assert_eq!(state.scroll_row(), 0.0, "manual position survives resize");
+}
+
+#[test]
 fn same_frame_append_respects_wheel_scroll_to_and_home_and_idle_append_still_follows() {
     for action in 0..4 {
         let rig = Rig::new([400., 240.]).dt(1.).warmed_up();
