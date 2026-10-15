@@ -3,6 +3,10 @@
 Virtual table for [egui](https://github.com/emilk/egui) 0.36 — the widget
 `egui_extras::TableBuilder` should have been for large datasets.
 
+Rows with a stable, unique `TableRow::key` preserve click/double-click identity
+across source revisions. Replacing a row must use a new key; unkeyed rows
+retain revision-sensitive click protection.
+
 ## Examples & benchmarks
 
 The opt-in native [streaming demo](examples/streaming.rs) starts **paused**:

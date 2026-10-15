@@ -4,6 +4,9 @@ A code editor for egui 0.36.2 built around `TextEdit`. It retains egui's
 input, selection, clipboard, IME and undo machinery, adding syntax highlighting,
 a fixed gutter, markers, navigation, and literal find/replace.
 
+The complete text viewport accepts clicks and typing, including blank space
+to the right and below a short or empty document.
+
 ```rust
 use code_editor::{CodeEditor, Language};
 

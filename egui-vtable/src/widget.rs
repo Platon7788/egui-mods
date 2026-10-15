@@ -537,22 +537,14 @@ fn draw_body<C: ?Sized, R: TableRowCtx<C>, S: crate::TableSource<Row = R> + ?Siz
             let row_style = row.row_style(ctx).unwrap_or_default();
             let base_bg = paint::row_base_bg(display_i, row_style.bg, cfg.row_bg, theme);
 
-            // Версия и key предотвращают перенос старого pointer ownership на
-            // новую строку с тем же индексом; editor имеет отдельный session id.
-            let row_id = if state.fifo_window.is_some() {
-                id.with((
-                    "fifo-row",
-                    state.source_identity,
-                    crate::source::row_key(rows, src_i, ctx),
-                ))
+            // У keyed-строк identity не зависит от версии/индекса: append или
+            // фильтрация между press/release не должны терять клик. Другой key
+            // не наследует pointer ownership удалённой строки. Без key версия
+            // остаётся защитой от подмены записи на том же индексе.
+            let row_id = if let Some(key) = crate::source::row_key(rows, src_i, ctx) {
+                id.with(("keyed-row", state.source_identity, key))
             } else {
-                id.with((
-                    "row",
-                    src_i,
-                    crate::source::row_key(rows, src_i, ctx),
-                    state.seen_version,
-                    state.index.generation(),
-                ))
+                id.with(("row", src_i, state.seen_version, state.index.generation()))
             };
             let row_clip = crate::layout::rounded_clip_rect(
                 row_rect.intersect(rect),

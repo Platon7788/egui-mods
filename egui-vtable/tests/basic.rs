@@ -1354,3 +1354,75 @@ fn badge_short_label_is_not_elided() {
     assert_eq!(g.len(), 1);
     assert!(!g[0].elided);
 }
+
+#[test]
+fn keyed_rows_keep_click_and_double_click_across_data_revisions() {
+    #[derive(Clone)]
+    struct Keyed(u64);
+    impl TableRow for Keyed {
+        fn compare(&self, other: &Self, _: usize) -> std::cmp::Ordering {
+            self.0.cmp(&other.0)
+        }
+        fn matches(&self, _: &str) -> bool {
+            true
+        }
+        fn cell(&self, _: usize, out: &mut String) {
+            out.clear();
+            out.push_str("packet");
+        }
+        fn key(&self) -> Option<u64> {
+            Some(self.0)
+        }
+    }
+    let rig = rig(Vec2::new(500.0, 240.0));
+    rig.set_dt(1.0 / 60.0);
+    let mut data = vec![Keyed(1), Keyed(2)];
+    let mut state = TableState::new();
+    let cfg = TableConfig {
+        header: false,
+        row_h: 20.0,
+        ..Default::default()
+    };
+    let theme = theme();
+    let cols = vec![ColumnDef::new("packet")];
+    let id = Id::new("stable_keys");
+    for _ in 0..2 {
+        rig.frame(vec![], |ui| {
+            virtual_table(ui, id, &data, 0, &cols, &cfg, &theme, &mut state);
+        });
+    }
+    let at = Pos2::new(50.0, 18.0);
+    rig.frame(ev::press(at, Modifiers::NONE), |ui| {
+        virtual_table(ui, id, &data, 0, &cols, &cfg, &theme, &mut state);
+    });
+    data.push(Keyed(3));
+    let mut clicked = None;
+    rig.frame(ev::release(at, Modifiers::NONE), |ui| {
+        clicked = virtual_table(ui, id, &data, 1, &cols, &cfg, &theme, &mut state).clicked;
+    });
+    assert_eq!(
+        clicked,
+        Some(0),
+        "append between press and release must not cancel a keyed row"
+    );
+    rig.frame(ev::press(at, Modifiers::NONE), |ui| {
+        virtual_table(ui, id, &data, 2, &cols, &cfg, &theme, &mut state);
+    });
+    data.push(Keyed(4));
+    let mut double = None;
+    rig.frame(ev::release(at, Modifiers::NONE), |ui| {
+        double = virtual_table(ui, id, &data, 3, &cols, &cfg, &theme, &mut state).double_clicked;
+    });
+    assert_eq!(double, Some(0));
+    rig.frame_dt(1.0, ev::press(at, Modifiers::NONE), |ui| {
+        virtual_table(ui, id, &data, 4, &cols, &cfg, &theme, &mut state);
+    });
+    data[0] = Keyed(99);
+    rig.frame(ev::release(at, Modifiers::NONE), |ui| {
+        assert!(
+            virtual_table(ui, id, &data, 5, &cols, &cfg, &theme, &mut state)
+                .clicked
+                .is_none()
+        );
+    });
+}

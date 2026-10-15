@@ -1339,3 +1339,40 @@ fn public_types_are_debuggable_and_tokens_are_exported_at_the_root() {
     };
     assert_eq!(message, "long");
 }
+
+#[test]
+fn viewport_blank_space_accepts_focus_and_typing_for_empty_and_short_documents() {
+    for initial in ["", "AA BB"] {
+        for right in [false, true] {
+            let rig = rig();
+            let mut editor = CodeEditor::new(initial);
+            editor.config.height = 180.0;
+            editor.config.language = Language::Hex;
+            editor.config.word_wrap = true;
+            let mut bounds = egui::Rect::NOTHING;
+            for _ in 0..2 {
+                rig.frame(vec![], |ui| {
+                    bounds = editor.show(ui, "editor").text_rect;
+                });
+            }
+            let at = egui::pos2(
+                if right {
+                    bounds.right() - 8.0
+                } else {
+                    bounds.center().x
+                },
+                bounds.bottom() - 12.0,
+            );
+            rig.frame(ev::click(at, Modifiers::NONE), |ui| {
+                editor.show(ui, "editor");
+            });
+            rig.frame(ev::text("FF"), |ui| {
+                editor.show(ui, "editor");
+            });
+            assert!(
+                editor.text().contains("FF"),
+                "click in blank viewport: {initial:?}, {at:?}"
+            );
+        }
+    }
+}

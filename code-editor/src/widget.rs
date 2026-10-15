@@ -934,6 +934,10 @@ fn paint_body(ui: &mut Ui, body: Body<'_>) -> Painted {
                         if reset_scroll {
                             area = area.scroll_offset(Vec2::ZERO);
                         }
+                        // ScrollArea может отдать содержимому неограниченную
+                        // ширину. Hit-test должен занимать весь видимый viewport,
+                        // включая пустоту справа/снизу короткого документа.
+                        let viewport_width = positive_or(ui.available_width(), 24.0);
                         let scroll = area.show(ui, |ui| {
                             text_edit_pass(
                                 ui,
@@ -944,6 +948,7 @@ fn paint_body(ui: &mut Ui, body: Body<'_>) -> Painted {
                                 ids,
                                 metrics,
                                 navigation,
+                                viewport_width,
                             )
                         });
                         Painted {
@@ -971,6 +976,7 @@ fn text_edit_pass(
     ids: &Ids,
     metrics: &Metrics,
     navigation: Option<CCursorRange>,
+    viewport_width: f32,
 ) -> TextPass {
     let background = ui.painter().add(Shape::Noop);
     let wrap = config.word_wrap;
@@ -991,7 +997,8 @@ fn text_edit_pass(
         .font(metrics.font.clone())
         .frame(Frame::NONE)
         .margin(Margin::ZERO)
-        .desired_width(ui.available_width())
+        .desired_width(viewport_width)
+        .min_size(vec2(viewport_width, metrics.height))
         .desired_rows(1)
         .cursor_at_end(false)
         .layouter(&mut layouter);
