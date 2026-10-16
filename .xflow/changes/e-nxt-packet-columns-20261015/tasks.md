@@ -14,7 +14,7 @@
   regular/pinned/fallback регрессия, README/CHANGELOG/design.
   Регрессия прошла отдельно и в all-features прогоне; fmt, clippy во всех
   трёх конфигурациях и отдельный rustdoc -D warnings прошли.
-- [ ] 1.6 Завершить полный bash scripts/check.sh для изменения icon_color.
+- [x] 1.6 Завершить полный bash scripts/check.sh для изменения icon_color. (2026-10-16: полный гейт зелёный на дереве с 970aca0, target 30 ГБ)
   Прогон остановлен по просьбе пользователя поставить работу на паузу:
   all-features тесты ещё выполнялись, итогового OK нет. Лог (локальный,
   не в git): target/check-tools-20261016.log; отдельный rustdoc:

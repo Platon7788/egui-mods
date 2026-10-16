@@ -493,6 +493,38 @@ fn between_line_starts_at_node_indent() {
 }
 
 #[test]
+fn between_line_follows_first_column_padding() {
+    let rig = rig();
+    let mut h = H::new();
+    h.with_table = false;
+    h.tcols = vec![ColumnDef::new("name").fixed(200.0).padding_x(1.0)];
+    h.theme.drop_target = Color32::from_rgb(1, 250, 3);
+    h.tree(&rig, vec![]);
+    h.start_drag(&rig, tree_row(4), tree_row(3));
+    // S0a (глубина 1): линия от плотного отступа колонки, а не от CELL_PAD_X.
+    let (out, e, _) = h.frame(&rig, vec![Event::PointerMoved(tree_at(1, 0.1))]);
+    assert_eq!(e.drop_position, Some(DropPosition::Before));
+    let lines = out.rects_with_fill(h.theme.drop_target);
+    assert_eq!(lines.len(), 1);
+    assert!(
+        (lines[0].rect.left() - (1.0 + 16.0)).abs() < 0.01,
+        "{:?}",
+        lines[0].rect
+    );
+    // Корень P1 (глубина 0): линия от самого отступа колонки.
+    let (out, e, _) = h.frame(&rig, vec![Event::PointerMoved(tree_at(3, 0.1))]);
+    assert_eq!(e.drop_position, Some(DropPosition::Before));
+    let lines = out.rects_with_fill(h.theme.drop_target);
+    assert_eq!(lines.len(), 1);
+    assert!(
+        (lines[0].rect.left() - 1.0).abs() < 0.01,
+        "{:?}",
+        lines[0].rect
+    );
+    h.release(&rig, tree_at(3, 0.1));
+}
+
+#[test]
 fn double_click_toggles_flag() {
     let rig = rig().dt(0.05);
     let mut h = H::new();

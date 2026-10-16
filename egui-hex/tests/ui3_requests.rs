@@ -57,6 +57,43 @@ impl HexSource for Sparse {
     }
 }
 
+/// Обёртка над [`Sparse`], считающая вызовы обхода
+/// (`next_readable` / `readable_end`).
+struct Counting<'a> {
+    inner: &'a Sparse,
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl Counting<'_> {
+    fn take(&self) -> usize {
+        self.calls.swap(0, std::sync::atomic::Ordering::Relaxed)
+    }
+    fn hit(&self) {
+        self.calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+impl HexSource for Counting<'_> {
+    fn len(&self) -> u64 {
+        self.inner.len()
+    }
+    fn base(&self) -> u64 {
+        self.inner.base()
+    }
+    fn read(&self, offset: u64, out: &mut [u8]) -> usize {
+        self.inner.read(offset, out)
+    }
+    fn next_readable(&self, offset: u64) -> Option<u64> {
+        self.hit();
+        self.inner.next_readable(offset)
+    }
+    fn readable_end(&self, offset: u64) -> Option<u64> {
+        self.hit();
+        self.inner.readable_end(offset)
+    }
+}
+
 /// Три отрезка по 16 строк; при `bpr = 16` дисплей: 0..16, разделитель 16,
 /// 17..33, разделитель 33, 34..50 — всего 50 строк.
 fn sparse() -> Sparse {
@@ -491,29 +528,32 @@ fn twenty_thousand_regions_collapse_stays_cheap() {
         base: 0,
         ranges,
     };
+    let counted = Counting {
+        inner: &src,
+        calls: Default::default(),
+    };
     let rig = collapsing();
     let mut st = HexState::new();
     let t = std::time::Instant::now();
     // Обход идёт порциями по бюджету кадра (≈3 вызова на отрезок): карта
-    // готова не с первого кадра, но каждый кадр ограничен.
+    // готова не с первого кадра, но каждый кадр ограничен. Предел проверяется
+    // числом вызовов источника, а не временем кадра: время плавает под
+    // нагрузкой машины, число вызовов — нет.
     let mut frames = 0;
-    let mut worst = std::time::Duration::ZERO;
+    let mut worst_calls = 0;
     while st
         .geometry()
         .is_none_or(|g| g.total_rows != 20_000 * 65 - 1)
     {
-        let t1 = std::time::Instant::now();
-        rig.frame(&src, &mut st, vec![]);
-        worst = worst.max(t1.elapsed());
+        rig.frame(&counted, &mut st, vec![]);
+        worst_calls = worst_calls.max(counted.take());
         frames += 1;
         assert!(frames < 200, "карта не собралась");
     }
     let first = t.elapsed();
     assert!(frames > 1, "60 000 вызовов не влезают в один кадр");
-    assert!(
-        worst < std::time::Duration::from_millis(500),
-        "кадр обхода {worst:?}"
-    );
+    // `rowmap::STEP_CALLS` — 4096 вызовов обхода за кадр.
+    assert!(worst_calls <= 4096, "{worst_calls} вызовов обхода за кадр");
     // Строк: 20 000 × (64 + разделитель) − 1.
     assert_eq!(st.geometry().unwrap().total_rows, 20_000 * 65 - 1);
     // Далее карта не пересобирается — кадры дёшевы.
