@@ -5,6 +5,9 @@ Dear ImGui reverse-engineering tool, kept idiomatic for egui: the strip
 is a widget that renders itself in one call, and the consumer keeps the
 tab data.
 
+`TabItem::icon_color()` optionally colors the icon independently from its caption.
+`None` inherits the resolved caption color, including on pinned tabs.
+
 ## Shape
 
 Trapezoidal tabs with a left-side diagonal skew and rounded right

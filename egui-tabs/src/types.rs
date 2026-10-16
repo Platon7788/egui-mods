@@ -187,6 +187,12 @@ pub trait TabItem {
         None
     }
 
+    /// Персональный цвет иконки (также глифа pinned), отдельно от подписи.
+    /// `None` наследует итоговый цвет текста вкладки.
+    fn icon_color(&self) -> Option<Color32> {
+        None
+    }
+
     /// Бейдж — «пилюля» справа от заголовка ([`Badge`]).
     ///
     /// Виджет зовёт метод **ровно один раз за кадр** на вкладку и
@@ -223,7 +229,7 @@ pub trait TabItem {
         None
     }
 
-    /// Персональный цвет текста заголовка (и иконки). `None` — цвет темы
+    /// Персональный цвет текста заголовка (и иконки без `icon_color`). `None` — цвет темы
     /// ([`crate::TabTheme::text`] / [`crate::TabTheme::text_muted`]) с
     /// автоконтрастом ([`crate::TabTheme::auto_contrast_text`]).
     fn text_color(&self) -> Option<Color32> {

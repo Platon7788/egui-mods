@@ -402,3 +402,64 @@ fn active_accent_alpha_dims_the_active_line() {
     assert_eq!(closed_paths(&out, ACCENT.gamma_multiply(0.5)).len(), 1);
     assert!(closed_paths(&out, ACCENT).is_empty());
 }
+
+#[test]
+fn icon_color_is_independent_from_caption_and_updates_for_regular_and_pinned_tabs() {
+    struct IconTab {
+        color: Option<Color32>,
+        pinned: bool,
+    }
+    impl TabItem for IconTab {
+        fn title(&self) -> &str {
+            "caption"
+        }
+        fn icon(&self) -> Option<&str> {
+            Some("*")
+        }
+        fn icon_color(&self) -> Option<Color32> {
+            self.color
+        }
+        fn text_color(&self) -> Option<Color32> {
+            Some(Color32::WHITE)
+        }
+        fn is_pinned(&self) -> bool {
+            self.pinned
+        }
+    }
+    for pinned in [false, true] {
+        let rig = Rig::new([500.0, 100.0]).warmed_up();
+        let mut tabs = TabControl::with_config(
+            "icon_colors",
+            TabControlConfig {
+                animate_open: false,
+                pulse_status: false,
+                ..Default::default()
+            },
+        );
+        let id = tabs.add(IconTab {
+            color: None,
+            pinned,
+        });
+        for color in [None, Some(Color32::GREEN), Some(Color32::YELLOW)] {
+            tabs.get_mut(id).unwrap().color = color;
+            rig.frame(vec![], |ui| {
+                tabs.show(ui);
+            });
+            let out = rig.frame(vec![], |ui| {
+                tabs.show(ui);
+            });
+            let hits = out.text_hits();
+            let glyph = hits.iter().find(|h| h.text == "*").expect("icon");
+            assert_eq!(glyph.color, color.unwrap_or(Color32::WHITE));
+            if !pinned {
+                assert_eq!(
+                    hits.iter()
+                        .find(|h| h.text == "caption")
+                        .expect("caption")
+                        .color,
+                    Color32::WHITE
+                );
+            }
+        }
+    }
+}

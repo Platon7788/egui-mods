@@ -2523,7 +2523,12 @@ fn draw_content<T: TabItem>(
         });
         if let Some(glyph) = glyph {
             let gal = plain_galley(painter, glyph, &g.title_font);
-            galley_centered(painter, Pos2::new(ix + iw * 0.5, c.cy), gal, text_color);
+            galley_centered(
+                painter,
+                Pos2::new(ix + iw * 0.5, c.cy),
+                gal,
+                e.item.icon_color().unwrap_or(text_color),
+            );
         }
     }
 
