@@ -1,3 +1,12 @@
 [mcp_servers.xflow]
 command = 'C:\Users\Platon\AppData\Local\Programs\xflow\bin\xflow.exe'
 args = ["mcp", "serve"]
+
+[mcp_servers.xflow.tools.mcp_xflow_recall]
+approval_mode = "approve"
+
+[mcp_servers.xflow.tools.mcp_xflow_learn]
+approval_mode = "approve"
+
+[mcp_servers.xflow.tools.mcp_xflow_remember]
+approval_mode = "approve"
