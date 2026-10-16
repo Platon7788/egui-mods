@@ -1,7 +1,7 @@
 //! Identity и жизненный цикл инлайн-редактора дерева (пара к `editor` таблицы:
 //! те же причины прерывания, тот же порядок проверок).
 use crate::arena::{NodeId, TreeArena, TreeNodeCtx};
-use crate::state::{EditOrigin, FlatRow, TreeState};
+use crate::state::{EditOrigin, TreeState, ViewRow};
 use crate::{TreeConfig, TreeEvents};
 use egui_mods_core::clipper::VisibleRange;
 use egui_vtable::{CellEditInterruptionReason as Reason, CellKind, ColumnDef};
@@ -119,7 +119,7 @@ pub(crate) fn validate<C: ?Sized, T: TreeNodeCtx<C>>(
 /// колонка скрыта); уже открытый ушёл с экрана (прокрутка, свёрнут
 /// родитель, фильтр) — коммит.
 pub(crate) fn finish_undrawn<T>(
-    flat: &[FlatRow],
+    flat: &[ViewRow],
     arena: &TreeArena<T>,
     cols: &[ColumnDef],
     state: &mut TreeState,

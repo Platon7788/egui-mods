@@ -1,10 +1,5 @@
 # egui-vtree
 
-The shared `ColumnDef` supports independent `header_align`, per-column
-`resizable`, `min`/`max` width limits and `padding_x`. Header alignment does not
-move body text; padding also applies to the tree column before indentation.
-`TreeState::is_at_bottom()` reports the last painted viewport, like the table state.
-
 Virtual tree for [egui](https://github.com/emilk/egui) 0.36.
 
 Feature parity with [`egui-vtable`](../egui-vtable/) — same `CellKind`,
@@ -83,9 +78,25 @@ independently validated generational model.
   one. A slot that reaches generation `u32::MAX` is retired forever (no
   wrap-around ABA). Same story as `slotmap`, without the extra dependency.
 - Structure ops: `add_root`, `add_child`, `insert_at`, `remove`,
-  `remove_many` (one pass per affected parent), `reparent` (rejects
-  cycles), `sort_children`, `clear`, `set_expanded`, `toggle_expand`,
-  `set_expandable`. `len()` is O(1). `topology_version()` (structure; expansion
+  `remove_many` (one pass per affected parent), `reparent` / `reparent_at`
+  (reject cycles), `move_node` (drop-position semantics), `sort_children`,
+  `clear`, `set_expanded`, `toggle_expand`, `set_expandable`. Data:
+  `get_mut` / `update_data` / `invalidate_data`; `mask_where` builds a node
+  mask for `TreeState::set_node_mask`. `len()` is O(1).
+- Bulk expansion: `expand_all`, `collapse_all`, `set_subtree_expanded(id, on)`,
+  `expand_ancestors(id)`. A few changes (up to 64, e.g. the path to one node)
+  are journaled per node and the flat view is patched in place; a larger batch
+  is one revision step and one rebuild. Only nodes with children are expanded: a lazy node
+  (`set_expandable`) stays collapsed until the user opens it and
+  `load_requested` fires. `TreeState::reveal_node(&mut arena, id)` expands the
+  ancestors (also clearing their collapse in the filtered view) and scrolls to
+  the node; a node hidden by the filter or mask stays hidden. While a filter is
+  active the view expands matched ancestors itself, so arena-level
+  `expand_all` / `collapse_all` show their effect after the filter is cleared.
+- Traversal without recursion: `preorder()` (all nodes, structure order),
+  `descendants(id)`, `ancestors(id)` (parent → root), `depth(id)`, `path(id)` /
+  `node_at_path`. The rows as drawn — with view depth and effective expansion
+  flags — are `TreeState::view_rows()` (`ViewRow`); `view()` gives node ids only. `topology_version()` (structure; expansion
   does not bump it) and `data_version()` (data semantics for filter/sort) are
   the revisions the caches key on.
 - The widget renders from a **flat cache of visible rows**, rebuilt only
@@ -137,7 +148,10 @@ independently validated generational model.
   before commit; see [migration](../egui-vtable/docs/MIGRATION.md).
 - **Multi-column** layout using the same `ColumnDef` re-exported from
   `egui-vtable` (`Fixed` / `Stretch(w)` / `Auto` / `Chars(n)`; `Align`,
-  `min`, `mono`, `sortable`, `hideable`, `sort_external`).
+  `header_align`, `min` / `max`, per-column `resizable`, `padding_x`, `mono`,
+  `sortable`, `hideable`, `sort_external`). `header_align` moves only the
+  header caption; `padding_x` also applies to the tree column before the
+  depth indent and the triangle, and to the drop-line indent.
 - **Custom scrollbar** with hover focus effect; click on the track pages.
 - **Row styling** — `RowStyle { bg, fg, weak }` and `CellStyle`.
 - **Header** with resizable columns and hide/show context menu — same
@@ -207,7 +221,18 @@ new arena (`state.bind_arena(&arena)`; the widget also binds on its next frame)
 before assigning its selection, or move the selection across with
 `state.remap_selection(&arena, f)` (`f: old id -> Option<new id>`), which also
 binds the state to `arena` without a reset; `bind_arena` alone is for a new
-document that keeps column settings and drops the selection. `get_mut` advances semantic revision;
+document that keeps column settings and drops the selection. A host that
+rebuilds the arena from its model calls `state.remap_by_key(&old, &mut new)`
+(`remap_by_key_with` for `TreeNodeCtx`): selection, anchor, cursor, pending
+scroll target, edited cell **and expansion** move over by `TreeNode::key`, and
+the scroll position is kept. Keys must be unique within the tree.
+
+Row interaction identity follows the same rule. A node with a `key()` keeps its
+pointer identity across an arena rebuild, so a press before the rebuild still
+completes as click / double-click on the node with that key. Without a key the
+identity is the generational `NodeId` inside its arena: appending nodes does not
+cancel a click, while a rebuilt arena or a node that reuses a freed slot never
+inherits the press. `get_mut` advances semantic revision;
 `update_data` and `invalidate_data` cover explicit/interior mutation.
 Context-dependent filter/sort changes require `state.invalidate_view()`.
 
@@ -262,7 +287,10 @@ if let Some(id) = ev.toggled_expand { let _ = id; }
 
 ## `TreeConfig` flags
 
-Same defaults as `TableConfig` where applicable:
+Same defaults as `TableConfig` where applicable, with two deliberate
+differences: `borders.inner_h` is `false` (the table draws row separators by
+default) and `drop_positions` is `DropPositions::ALL` (a tree also accepts
+drops *into* a node; the table defaults to `BETWEEN`).
 
 - `row_h: 20.0`, `header: true`,
   `borders: Borders { outer: true, inner_h: false, inner_v: false }`,
@@ -279,7 +307,9 @@ Same defaults as `TableConfig` where applicable:
   `copy_overflow: CopyOverflow::Refuse` — see Ctrl+C above.
 - **Scroll persistence**: `state.scroll_row()` / `set_scroll_row(f64)` read and
   restore the top visible row of the flat view; `scroll_to_node(id)` jumps to a
-  node.
+  node (`reveal_node` also expands its ancestors); `is_at_bottom()` reports
+  whether the last painted viewport was at the end (keep follow across a batch
+  replacement of the same length).
 - A dynamic copy column set: `state.set_copy_columns(Some(Arc<[usize]>))`
   overrides `copy_columns`.
 - `double_click_toggles: true` — a double click on an expandable node
@@ -322,7 +352,7 @@ work without glue code.
 | `TreeNode::accepts_children()` | `false` | a non-expandable node may still take *into* drops (an empty container) |
 | `TreeNode::accepts_drop(payload, pos)` | `true` | per-node veto; filter sources by `payload.source` |
 | `TreeNode::accepts_drop_empty(payload)` | `true` | veto for a drop into the empty space below the rows (associated fn; `TreeNodeCtx` gets `ctx`) |
-| `TreeNode::key()` | `None` | stable model id; recognises the tree's own dragged nodes after the arena is rebuilt mid-drag |
+| `TreeNode::key()` | `None` | stable, tree-unique model id; recognises the tree's own dragged nodes after the arena is rebuilt mid-drag (also row identity, `CellEditInterrupted::key`, `remap_by_key`) |
 | `TreeNode::drag_label(payload, hover)` | `None` | text next to the pointer while dragging over this tree (off by default) |
 
 Built-in rules: *into* is offered only for expandable nodes (children or

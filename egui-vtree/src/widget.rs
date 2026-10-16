@@ -12,7 +12,7 @@
 //! узлов (источник и цель) — общий код `egui_vtable::dnd`.
 
 use crate::arena::{NodeId, TreeArena, TreeNode, TreeNodeCtx};
-use crate::state::{DragOrigin, FlatRow, OwnDrag, TreeState};
+use crate::state::{DragOrigin, OwnDrag, TreeState, ViewRow};
 use egui::{Color32, CornerRadius, DragAndDrop, Id, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use egui_mods_core::{clipper::VisibleRange, sanitize::finite_or};
 use egui_vtable::dnd::{
@@ -128,7 +128,8 @@ pub fn dragged_nodes(payload: &RowDragPayload) -> Option<Vec<NodeId>> {
         .map(|v| v.iter().filter_map(|&b| NodeId::from_u64(b)).collect())
 }
 
-/// Конфиг дерева. Флаги совпадают с `TableConfig`.
+/// Конфиг дерева. Флаги совпадают с `TableConfig`, кроме умолчаний
+/// `borders.inner_h` (`false`) и `drop_positions` ([`DropPositions::ALL`]).
 #[derive(Copy, Clone, Debug)]
 pub struct TreeConfig {
     /// Высота строки в пикселях (0/NaN санитизируются).
@@ -142,8 +143,12 @@ pub struct TreeConfig {
     pub borders: Borders,
     /// Зебра.
     pub row_bg: bool,
+    /// Режим выделения — `None` / `Single` / `Multi`.
     pub selection: Selection,
+    /// Можно ли ресайзить колонки перетаскиванием разделителя (у колонки
+    /// с `ColumnDef::resizable(false)` — нельзя).
     pub resizable: bool,
+    /// Мягкая подсветка строки под курсором.
     pub hover: bool,
     /// ↑ ↓ PgUp PgDn Home End ← → Enter F2.
     pub keyboard_nav: bool,
@@ -158,6 +163,8 @@ pub struct TreeConfig {
     /// Что делать, если TSV не влезает в `copy_limits`: отказ целиком (по
     /// умолчанию) либо начало буфера и [`TreeEvents::copy_truncated`].
     pub copy_overflow: egui_vtable::CopyOverflow,
+    /// Инлайн-редактирование текста в ячейках, где
+    /// [`TreeNode::cell_editable`] возвращает `true`. По умолчанию `false`.
     pub text_editable: bool,
     /// Follow-newest: если на прошлом кадре были на дне, при росте числа
     /// строк прокрутка догоняет новое дно (см. `TableConfig`).
@@ -347,7 +354,7 @@ fn draw_tree<C: ?Sized, T: TreeNodeCtx<C>>(
     ui: &mut Ui,
     id: Id,
     outer_rect: Rect,
-    flat: &[FlatRow],
+    flat: &[ViewRow],
     arena: &mut TreeArena<T>,
     ctx: &C,
     cols: &[ColumnDef],
@@ -574,7 +581,7 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
     id: Id,
     painter: &egui::Painter,
     body_rect: Rect,
-    flat: &[FlatRow],
+    flat: &[ViewRow],
     arena: &TreeArena<T>,
     ctx: &C,
     vis_cols: &[usize],
@@ -605,6 +612,7 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
     let body_clip = ui.clip_rect();
     let id = id.with(("arena", arena.instance_id()));
     let mut toggled: Option<NodeId> = None;
+    state.frame_keys.clear();
     // Клиппим body — как в vtable, чтобы плавный скролл не «уплывал» под шапку.
     let body_painter = painter.with_clip_rect(body_rect);
 
@@ -625,6 +633,15 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
             continue;
         };
         let data = node.data();
+        // Устойчивый key (уникальный в дереве) отвязывает identity строки от
+        // экземпляра арены: пересборка между press/release не теряет click и
+        // double-click. Без key — generational NodeId внутри этой арены, и
+        // нажатие не переходит к узлу пересобранной арены или занявшему слот.
+        // Повтор ключа среди видимых строк — тоже id арены (без коллизии).
+        let rid = match data.key(ctx).filter(|&k| state.frame_keys.insert(k)) {
+            Some(k) => widget_id.with(("keyed-node", k)),
+            None => id.with(("node", row.node.to_u64())),
+        };
         let row_rect = Rect::from_min_max(
             Pos2::new(body_rect.left(), y0),
             Pos2::new(body_rect.right(), y1),
@@ -635,14 +652,13 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
         let mut row_ui = accessibility.then(|| {
             ui.new_child(
                 egui::UiBuilder::new()
-                    .id(id.with(("row-ui", row.node.to_u64())))
+                    .id(rid.with("row-ui"))
                     .accessibility_parent(widget_id)
                     .max_rect(row_rect),
             )
         });
         let ui = row_ui.as_mut().unwrap_or(&mut *ui);
         ui.set_clip_rect(row_clip);
-        let key = row.node.to_u64();
         let is_selected = state.is_selected(row.node);
         let is_hover = hover_pos.is_some_and(|p| row_rect.contains(p));
 
@@ -661,7 +677,7 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
 
         let row_resp = ui.interact(
             row_rect,
-            id.with(("row", key)),
+            rid.with("row"),
             if actions {
                 Sense::click_and_drag()
             } else {
@@ -761,7 +777,7 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
                         .intersect(body_rect);
                     let tri_resp = ui.interact(
                         tri_rect,
-                        id.with(("tri", key)),
+                        rid.with("tri"),
                         if actions {
                             Sense::click()
                         } else {
@@ -813,10 +829,10 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
             if cell_hovered {
                 events.hovered = Some((row.node, c));
                 if custom_tooltip {
-                    ui.interact(cell_rect, id.with(("hov", key, c)), Sense::hover())
+                    ui.interact(cell_rect, rid.with(("hov", c)), Sense::hover())
                         .on_hover_ui(|ui| data.hover_ui(ctx, c, ui));
                 } else if let Some(text) = data.hover_text(ctx, c) {
-                    ui.interact(cell_rect, id.with(("hov", key, c)), Sense::hover())
+                    ui.interact(cell_rect, rid.with(("hov", c)), Sense::hover())
                         .on_hover_text(text);
                 }
             }
@@ -847,7 +863,7 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
                     Rect::from_min_max(Pos2::new(cx0 - 2.0, y0), Pos2::new(cx1 + 2.0, y1));
                 let mut cell_ui = ui.new_child(
                     egui::UiBuilder::new()
-                        .id(id.with(("cell-ui", key, c)))
+                        .id(rid.with(("cell-ui", c)))
                         .max_rect(cell_rect),
                 );
                 cell_ui.set_clip_rect(cell_rect.intersect(ui.clip_rect()));
@@ -916,7 +932,7 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
             let hit = paint::draw_cell_spans_with_tooltip(
                 ui,
                 &body_painter.with_clip_rect(cell_rect),
-                id.with(("cell", key, c)),
+                rid.with(("cell", c)),
                 kind,
                 &cell_buf,
                 texture,
@@ -954,7 +970,7 @@ fn draw_body<C: ?Sized, T: TreeNodeCtx<C>>(
 fn start_node_drag<C: ?Sized, T: TreeNodeCtx<C>>(
     ui: &Ui,
     id: Id,
-    flat: &[FlatRow],
+    flat: &[ViewRow],
     arena: &TreeArena<T>,
     ctx: &C,
     state: &mut TreeState,
@@ -1031,7 +1047,7 @@ fn is_dragged<C: ?Sized, T: TreeNodeCtx<C>>(
 fn drop_target<C: ?Sized, T: TreeNodeCtx<C>>(
     ui: &Ui,
     id: Id,
-    flat: &[FlatRow],
+    flat: &[ViewRow],
     arena: &TreeArena<T>,
     ctx: &C,
     cfg: &TreeConfig,
@@ -1133,7 +1149,7 @@ pub(crate) fn set_expanded<T>(
     arena: &mut TreeArena<T>,
     state: &mut TreeState,
     filtering: bool,
-    flat: &[FlatRow],
+    flat: &[ViewRow],
     nid: NodeId,
     expanded: Option<bool>,
     events: &mut TreeEvents,

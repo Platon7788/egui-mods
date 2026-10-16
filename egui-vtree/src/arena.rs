@@ -138,12 +138,19 @@ pub trait TreeNode {
         true
     }
 
-    /// Устойчивый ключ узла (id объекта модели). Сейчас нужен одному
-    /// перетаскиванию: если потребитель **пересобрал арену** посреди drag
-    /// (новый экземпляр — те же `NodeId` у других узлов), дерево-источник
-    /// узнаёт свои перетаскиваемые узлы и их потомков по ключам, снятым при
-    /// начале drag. Без ключа после пересборки свои узлы не узнаются, и
-    /// отбраковку решает [`Self::accepts_drop`]. По умолчанию — `None`.
+    /// Устойчивый ключ узла (id объекта модели), **уникальный в дереве**;
+    /// замена сущности обязана менять ключ. Переживает **пересборку арены**
+    /// (новый экземпляр — те же `NodeId` у других узлов):
+    /// - identity строки: нажатие до пересборки завершается кликом или
+    ///   двойным кликом по узлу с тем же ключом;
+    /// - прерванная правка несёт ключ (`CellEditInterrupted::key`): по нему
+    ///   хост находит объект после пересборки;
+    /// - [`crate::TreeState::remap_by_key`] переносит выделение и раскрытие;
+    /// - drag: дерево-источник узнаёт свои перетаскиваемые узлы и их
+    ///   потомков по ключам, снятым при начале drag (без ключа отбраковку
+    ///   решает [`Self::accepts_drop`]).
+    ///
+    /// По умолчанию — `None`: identity — generational `NodeId` в своей арене.
     fn key(&self) -> Option<u64> {
         None
     }
@@ -373,6 +380,45 @@ impl<T> Node<T> {
             children: Vec::new(),
             expanded: false,
             expandable: false,
+        }
+    }
+}
+
+/// Обход в прямом порядке ([`TreeArena::descendants`], [`TreeArena::preorder`]):
+/// явный стек срезов детей, без рекурсии и без копирования списков.
+pub struct Descendants<'a, T> {
+    arena: &'a TreeArena<T>,
+    stack: Vec<std::slice::Iter<'a, NodeId>>,
+}
+
+impl<T> Iterator for Descendants<'_, T> {
+    type Item = NodeId;
+
+    fn next(&mut self) -> Option<NodeId> {
+        loop {
+            let top = self.stack.last_mut()?;
+            let Some(&id) = top.next() else {
+                self.stack.pop();
+                continue;
+            };
+            if let Some(n) = self.arena.get(id)
+                && !n.children.is_empty()
+            {
+                self.stack.push(n.children.iter());
+            }
+            return Some(id);
+        }
+    }
+}
+
+impl<T> std::iter::FusedIterator for Descendants<'_, T> {}
+
+// Ручной Clone: derive потребовал бы `T: Clone`, а копируются только ссылки.
+impl<T> Clone for Descendants<'_, T> {
+    fn clone(&self) -> Self {
+        Self {
+            arena: self.arena,
+            stack: self.stack.clone(),
         }
     }
 }
@@ -996,6 +1042,136 @@ impl<T> TreeArena<T> {
             self.bump();
         }
         true
+    }
+
+    /// Предки узла от родителя к корню; сам узел не входит. Пусто — корень
+    /// или id устарел. O(глубина).
+    pub fn ancestors(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+        std::iter::successors(self.get(id).and_then(Node::parent), |&p| {
+            self.get(p).and_then(Node::parent)
+        })
+    }
+
+    /// Глубина узла: корень — 0. `None` — id устарел. O(глубина).
+    #[must_use]
+    pub fn depth(&self, id: NodeId) -> Option<usize> {
+        self.get(id)?;
+        Some(self.ancestors(id).count())
+    }
+
+    /// Потомки узла в прямом порядке (как в полностью раскрытом виде), без
+    /// самого узла; раскрытие не учитывается. Без рекурсии — глубина дерева
+    /// не ограничена стеком. Пусто — лист или id устарел.
+    #[must_use]
+    pub fn descendants(&self, id: NodeId) -> Descendants<'_, T> {
+        Descendants {
+            arena: self,
+            stack: self
+                .get(id)
+                .map(|n| vec![n.children.iter()])
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Все узлы в прямом порядке от корней (структурный порядок, раскрытие
+    /// не учитывается). Для порядка на экране с фильтром и сортировкой —
+    /// [`crate::TreeState::filtered_preorder`].
+    #[must_use]
+    pub fn preorder(&self) -> Descendants<'_, T> {
+        Descendants {
+            arena: self,
+            stack: vec![self.roots.iter()],
+        }
+    }
+
+    /// Раскрыть всех предков узла, чтобы он попал в развёрнутый вид; сам
+    /// узел не трогается. `false` — id устарел. Прокрутка к узлу вместе с
+    /// раскрытием — [`crate::TreeState::reveal_node`].
+    #[must_use = "false — id мёртв; ничего не изменено"]
+    pub fn expand_ancestors(&mut self, id: NodeId) -> bool {
+        if !self.contains(id) {
+            return false;
+        }
+        let ids: Vec<NodeId> = self.ancestors(id).collect();
+        self.set_expanded_many(ids, true);
+        true
+    }
+
+    /// Раскрыть или свернуть узел вместе со всем поддеревом. Раскрываются
+    /// только узлы с детьми: ленивый узел ([`Self::set_expandable`]) без
+    /// детей остаётся свёрнутым — подгрузку запускает раскрытие
+    /// пользователем (`TreeEvents::load_requested`). `false` — id устарел.
+    #[must_use = "false — id мёртв; ничего не изменено"]
+    pub fn set_subtree_expanded(&mut self, id: NodeId, expanded: bool) -> bool {
+        if !self.contains(id) {
+            return false;
+        }
+        let ids: Vec<NodeId> = std::iter::once(id).chain(self.descendants(id)).collect();
+        self.set_expanded_many(ids, expanded);
+        true
+    }
+
+    /// Раскрыть все узлы с детьми (ленивые без детей — нет, как у
+    /// [`Self::set_subtree_expanded`]). Крупная правка — одна версия и одна
+    /// пересборка вида (до 64 узлов — инкрементально, по записи журнала).
+    /// Возвращает число изменённых узлов.
+    pub fn expand_all(&mut self) -> usize {
+        let ids: Vec<NodeId> = self.preorder().collect();
+        self.set_expanded_many(ids, true)
+    }
+
+    /// Свернуть все узлы. Возвращает число изменённых узлов.
+    pub fn collapse_all(&mut self) -> usize {
+        let ids: Vec<NodeId> = self.preorder().collect();
+        self.set_expanded_many(ids, false)
+    }
+
+    /// Массовая смена раскрытия. Раскрываются только узлы с детьми; мёртвые
+    /// id пропускаются. Немного правок (`reveal_node`, путь к узлу) идут в
+    /// журнал по узлу — плоский вид правится инкрементально; крупная — одна
+    /// правка версии со сбросом журнала (вид пересобирается один раз).
+    pub(crate) fn set_expanded_many(&mut self, mut ids: Vec<NodeId>, expanded: bool) -> usize {
+        /// Предел инкрементального пути: дальше одна полная пересборка дешевле.
+        const JOURNALED: usize = 64;
+        ids.retain(|&id| {
+            self.get(id)
+                .is_some_and(|n| n.expanded != expanded && !(expanded && n.children.is_empty()))
+        });
+        if ids.len() <= JOURNALED {
+            for &id in &ids {
+                let _ = self.set_expanded(id, expanded);
+            }
+            return ids.len();
+        }
+        self.check_structure_revision();
+        let mut changed = 0;
+        for id in ids {
+            let Some(n) = self.raw_get_mut(id) else {
+                continue;
+            };
+            if n.expanded == expanded {
+                continue;
+            }
+            n.expanded = expanded;
+            if expanded {
+                self.expanded_flags.insert(id);
+            } else {
+                self.expanded_flags.remove(&id);
+            }
+            changed += 1;
+        }
+        if changed > 0 {
+            self.version = self
+                .version
+                .checked_add(1)
+                .expect("исчерпана структурная версия дерева");
+            self.expansion_revision = self
+                .expansion_revision
+                .checked_add(1)
+                .expect("исчерпана версия раскрытия дерева");
+            self.reset_journal();
+        }
+        changed
     }
 
     /// Число слотов (живых и свободных) — длина маски узлов

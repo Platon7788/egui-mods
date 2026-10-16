@@ -21,3 +21,8 @@
   target/tools-rustdoc94.log. Предыдущий полный gate для 1.4 был успешен.
   По запросу пользователя текущая реализация закоммичена для продолжения
   работы Claude; active change не архивирован.
+
+- [x] 1.6 2026-10-16: vtree-паритет с 8063b81/1058638 — keyed identity строки
+  через пересборку арены, remap_by_key, bulk expand/reveal_node, обход арены,
+  view_rows, тесты колонок дерева (1.2 закрыт тестами); диск: profile.dev
+  line-tables-only, check.sh CARGO_INCREMENTAL=0 + лимит target.

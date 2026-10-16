@@ -4,6 +4,7 @@
 #   bash scripts/check.sh          # всё
 #   bash scripts/check.sh --quick  # fmt + clippy + тесты (без doc и матрицы фич)
 #   CHECK_EXCLUDE="egui-prof" bash scripts/check.sh  # временно исключить крейты в работе
+#   CHECK_TARGET_LIMIT_GB=40 bash scripts/check.sh   # target больше лимита — clean перед гейтом
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -14,6 +15,20 @@ ws=(--workspace)
 for c in ${CHECK_EXCLUDE:-}; do ws+=(--exclude "$c"); done
 
 step() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
+
+# Диск общий с другими проектами: target не должен расти без предела.
+# Инкрементальные кэши гейту не нужны (у каждой конфигурации фич свои копии),
+# а устаревшие артефакты cargo сам не удаляет: при превышении лимита — clean.
+export CARGO_INCREMENTAL=0
+target_mb() { if [[ -d target ]]; then du -sm target | cut -f1; else echo 0; fi; }
+limit_gb=${CHECK_TARGET_LIMIT_GB:-40}
+size_mb=$(target_mb)
+if (( size_mb > limit_gb * 1024 )); then
+    step "target ${size_mb} МБ больше ${limit_gb} ГБ — cargo clean"
+    # Запущенный exe держит файл в target (Windows): не валим гейт, сообщаем.
+    cargo clean || echo "cargo clean не удался (файл занят?) — продолжаю" >&2
+fi
+trap 'echo "target: $(target_mb) МБ"' EXIT
 
 step "rustfmt"
 if [[ -z "${CHECK_EXCLUDE:-}" ]]; then

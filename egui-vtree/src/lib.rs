@@ -30,14 +30,14 @@ mod flat_incremental_tests;
 #[cfg(test)]
 mod selection_tests;
 
-pub use arena::{Node, NodeId, TreeArena, TreeNode, TreeNodeCtx};
+pub use arena::{Descendants, Node, NodeId, TreeArena, TreeNode, TreeNodeCtx};
 pub use copy::TreeCopyFormat;
 pub use prepared::{FlatRequest, PrepareFlatError, PreparedFlat, PreparedTree, RetiredFlat};
 pub use retention::{
     TreeAdmission, TreeAdmissionError, TreeBatchAdmission, TreeBatchAdmissionError, TreeRetention,
     TreeRetentionError, TreeRetentionPreview, TreeRetentionReport, TreeSubtree,
 };
-pub use state::{PreorderItem, TreeExportStamp, TreeExportView, TreeState};
+pub use state::{PreorderItem, TreeExportStamp, TreeExportView, TreeState, ViewRow};
 pub use widget::{
     SCROLLBAR_W, TreeConfig, TreeEvents, dragged_nodes, virtual_tree, virtual_tree_with,
 };

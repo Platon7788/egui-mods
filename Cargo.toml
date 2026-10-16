@@ -77,6 +77,32 @@ new_without_default       = "allow"
 let_and_return            = "allow"
 op_ref                    = "allow"
 
+# Каждый tests/*.rs — отдельный exe со статически влинкованными egui/wgpu/winit.
+# Полный debuginfo давал PDB 100–250 МБ на бинарник и ~55 ГБ target за один
+# check.sh. Строк для бэктрейсов (файл:строка) достаточно; зависимостям — ноль.
+# Полноценный отладчик локально: CARGO_PROFILE_DEV_DEBUG=full.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+# Профайлер из useful-lib (path-зависимости вне workspace): тесты egui-prof
+# резолвят их кадры по PDB (`prof_core::…`, скрытие служебных кадров), без
+# строк кадры стали бы `exe+0x…`, а проверки скрытия — пустыми.
+[profile.dev.package.prof-core]
+debug = "line-tables-only"
+[profile.dev.package.prof-alloc]
+debug = "line-tables-only"
+[profile.dev.package.prof-symbols]
+debug = "line-tables-only"
+[profile.dev.package.prof-stack]
+debug = "line-tables-only"
+[profile.dev.package.prof-fast]
+debug = "line-tables-only"
+[profile.dev.package.prof-shm]
+debug = "line-tables-only"
+
 [profile.release]
 lto           = "thin"
 codegen-units = 1

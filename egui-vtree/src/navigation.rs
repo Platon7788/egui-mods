@@ -1,6 +1,6 @@
 //! Выделение в видимом порядке и клавиатурная навигация дерева.
 use crate::arena::{NodeId, TreeArena, TreeNodeCtx};
-use crate::state::{FlatRow, TreeState};
+use crate::state::{TreeState, ViewRow};
 use crate::widget::{TreeConfig, TreeEvents, set_expanded};
 use egui::{Key, Ui};
 use egui_mods_core::nav;
@@ -15,7 +15,7 @@ pub(crate) fn handle_click<T>(
     id: NodeId,
     display: usize,
     modifiers: egui::Modifiers,
-    flat: &[FlatRow],
+    flat: &[ViewRow],
     events: &mut TreeEvents,
 ) {
     let changed = match mode {
@@ -51,7 +51,7 @@ pub(crate) fn handle_click<T>(
 fn visible_anchor<T>(
     arena: &TreeArena<T>,
     state: &mut TreeState,
-    flat: &[FlatRow],
+    flat: &[ViewRow],
     fallback: usize,
 ) -> usize {
     let mut current = state.anchor;
@@ -81,7 +81,7 @@ fn select_one_at(state: &mut TreeState, id: NodeId, display: usize) -> bool {
 }
 
 /// Позиция курсора в плоском виде с кэшем по `(курсор, поколение)`.
-fn cursor_display(state: &mut TreeState, flat: &[FlatRow]) -> Option<usize> {
+fn cursor_display(state: &mut TreeState, flat: &[ViewRow]) -> Option<usize> {
     let cur = state.cursor?;
     nav::cached_position(
         &mut state.cursor_disp,
@@ -99,7 +99,7 @@ fn move_cursor<T>(
     arena: &TreeArena<T>,
     state: &mut TreeState,
     cfg: &TreeConfig,
-    flat: &[FlatRow],
+    flat: &[ViewRow],
     disp: usize,
     shift: bool,
     additive: bool,
@@ -136,7 +136,7 @@ pub(crate) fn handle_keys<C: ?Sized, T: TreeNodeCtx<C>>(
     cols: &[ColumnDef],
     cfg: &TreeConfig,
     state: &mut TreeState,
-    flat: &[FlatRow],
+    flat: &[ViewRow],
     page_rows: usize,
     max_scroll_row: f64,
     filtering: bool,

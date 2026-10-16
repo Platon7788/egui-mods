@@ -7,6 +7,7 @@
 
 ## Build & test
 - Before calling work done: `bash scripts/check.sh` (fmt, clippy `-D warnings` and tests with all/default/no-default features, rustdoc `-D warnings`, theme-kit feature matrix, egui-host `system-fonts` isolation, egui-window with `egui/persistence`). Fast loop: `bash scripts/check.sh --quick`.
+- Disk budget: the drive is shared with other projects. `[profile.dev]` keeps `debug = "line-tables-only"` (deps: none) — every `tests/*.rs` is a separate exe, and full debuginfo made one gate ~55 GB (now ~30 GB from clean). `check.sh` runs with `CARGO_INCREMENTAL=0`, cleans `target` above `CHECK_TARGET_LIMIT_GB` (40: one full gate from clean is ~30 GB, so the next gate reuses it; stale artifacts then trigger a clean) and prints the final size. Prefer adding tests to an existing `tests/*.rs` over a new file; while iterating, run gate-shaped commands (`CARGO_INCREMENTAL=0 cargo test --workspace --all-features --test <name>`) so artifacts are reused by the gate instead of duplicated by a different feature set.
 - Headless UI tests use the dev-only `egui-test-rig` (`Rig`: controllable clock, warm-up, modifier sync; `FrameOutput` queries; `ev::*` input builders). It clears texture deltas before returning, so asserts never panic inside `TexturesDelta::drop`. Don't write a new local `struct Rig`/`RawInput` loop — extend the rig if something is missing.
 
 ## Layout

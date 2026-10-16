@@ -1,6 +1,6 @@
 //! Явные форматы ограниченного копирования выбранных видимых узлов.
 use crate::arena::{TreeArena, TreeNodeCtx};
-use crate::state::FlatRow;
+use crate::state::ViewRow;
 use crate::{TreeConfig, TreeState};
 use egui_mods_core::tsv::{BoundedTsv, bounded_count, publish};
 use egui_vtable::{CopyRejection, CopyTruncated};
@@ -20,7 +20,7 @@ pub(crate) fn copy_tsv<C: ?Sized, T: TreeNodeCtx<C>>(
     ui: &egui::Ui,
     arena: &TreeArena<T>,
     ctx: &C,
-    flat: &[FlatRow],
+    flat: &[ViewRow],
     vis_cols: &[usize],
     cols_len: usize,
     state: &TreeState,

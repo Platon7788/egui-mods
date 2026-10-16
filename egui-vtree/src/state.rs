@@ -82,6 +82,9 @@ pub struct TreeState {
     pub(crate) edit_scratch: String,
     /// Буферы раскладки колонок и кэш ширин: кадр их переиспользует.
     pub(crate) layout_scratch: egui_vtable::layout::LayoutScratch,
+    /// Ключи строк, уже нарисованных в этом кадре: повтор ключа (нарушение
+    /// контракта уникальности) получает id арены, а не коллизию egui Id.
+    pub(crate) frame_keys: std::collections::HashSet<u64, foldhash::fast::RandomState>,
 }
 
 /// Identity и исходный текст ячейки на момент допуска редактора.
@@ -246,11 +249,15 @@ impl TreeExportView {
     }
 }
 
-/// Строка плоского кэша: узел, глубина и **эффективные** флаги раскрытия
-/// (в отфильтрованном виде они не совпадают с флагами арены).
+/// Строка плоского вида ([`TreeState::view_rows`]): узел, глубина и
+/// **эффективные** флаги раскрытия — в отфильтрованном виде предки
+/// совпадений раскрыты автоматически, и флаги не совпадают с флагами арены.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) struct FlatRow {
+#[non_exhaustive]
+pub struct ViewRow {
+    /// Узел.
     pub node: NodeId,
+    /// Глубина в виде: корень — 0.
     pub depth: usize,
     /// Показывать треугольник.
     pub expandable: bool,
@@ -298,7 +305,7 @@ pub(crate) struct FlatStats {
 /// аллокаций в установившемся режиме).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FlatCache {
-    pub(crate) rows: Vec<FlatRow>,
+    pub(crate) rows: Vec<ViewRow>,
     key: Option<FlatKey>,
     /// Растёт при каждой пересборке — ключ кэша позиции курсора.
     pub(crate) generation: u64,
@@ -312,7 +319,7 @@ pub(crate) struct FlatCache {
     /// большей `birth` в строках не мог быть.
     built_birth: u64,
     /// Буфер склейки поддеревьев при инкрементальной правке.
-    splice: Vec<FlatRow>,
+    splice: Vec<ViewRow>,
     stack: Vec<(NodeId, usize)>,
     siblings: Vec<NodeId>,
     order: Vec<NodeId>,
@@ -330,6 +337,105 @@ impl TreeState {
     /// отфильтрован) молча игнорируется на кадре применения.
     pub fn scroll_to_node(&mut self, id: NodeId) {
         self.scroll_to = Some(id);
+    }
+
+    /// Показать узел: раскрыть предков в арене (и снять их сворачивание в
+    /// отфильтрованном виде) и прокрутить к нему на ближайшем кадре.
+    /// Узел, скрытый фильтром или маской, остаётся скрытым — `scroll_to`
+    /// для него молча игнорируется, как у [`Self::scroll_to_node`].
+    /// `false` — id устарел; ничего не изменено.
+    #[must_use = "false — id мёртв; ничего не изменено"]
+    pub fn reveal_node<T>(&mut self, arena: &mut TreeArena<T>, id: NodeId) -> bool {
+        if !arena.expand_ancestors(id) {
+            return false;
+        }
+        let mut uncollapsed = false;
+        for a in arena.ancestors(id) {
+            uncollapsed |= self.filter_collapsed.remove(&a);
+        }
+        if uncollapsed {
+            self.filter_collapsed_gen = self
+                .filter_collapsed_gen
+                .checked_add(1)
+                .expect("исчерпана версия сворачивания");
+        }
+        self.scroll_to = Some(id);
+        true
+    }
+
+    /// Перенести состояние на **пересобранную** арену по [`TreeNode::key`]:
+    /// выделение, якорь, курсор, отложенный `scroll_to_node`, редактируемая
+    /// ячейка, раскрытие узлов и их сворачивание в отфильтрованном виде.
+    /// Прокрутка сохраняется. Узел без ключа или с ключом, которого нет в
+    /// `new`, выпадает (правка прерывается). Раскрытие копируется только для
+    /// узлов с ключом в обеих аренах, и узел без детей в `new` не
+    /// раскрывается. Ключи должны быть уникальны в дереве: при повторе
+    /// берётся первый узел в прямом порядке.
+    ///
+    /// Вызывать **до первого кадра** с `new`: кадр с другой ареной без
+    /// переноса сбрасывает выделение (см. [`Self::bind_arena`]). Один `ctx`
+    /// служит ключам обеих арен. O(узлов `old` + `new`). Возвращает `true`,
+    /// если изменились id выделения — при переносе в другую арену почти
+    /// всегда. Ручное отображение id — [`Self::remap_selection`].
+    #[must_use = "true — состав выделения изменился"]
+    pub fn remap_by_key<T: TreeNode>(
+        &mut self,
+        old: &TreeArena<T>,
+        new: &mut TreeArena<T>,
+    ) -> bool {
+        self.remap_by_key_with(old, new, &())
+    }
+
+    /// [`Self::remap_by_key`] для узлов с контекстом ([`TreeNodeCtx`]).
+    #[must_use = "true — состав выделения изменился"]
+    pub fn remap_by_key_with<C: ?Sized, T: TreeNodeCtx<C>>(
+        &mut self,
+        old: &TreeArena<T>,
+        new: &mut TreeArena<T>,
+        ctx: &C,
+    ) -> bool {
+        let mut by_key: std::collections::HashMap<u64, NodeId, foldhash::fast::RandomState> =
+            std::collections::HashMap::default();
+        for id in new.preorder() {
+            if let Some(k) = new.get(id).and_then(|n| n.data().key(ctx)) {
+                by_key.entry(k).or_insert(id);
+            }
+        }
+        let map = |id: NodeId| {
+            old.get(id)
+                .and_then(|n| n.data().key(ctx))
+                .and_then(|k| by_key.get(&k).copied())
+        };
+        let (mut expand, mut collapse) = (Vec::new(), Vec::new());
+        for id in old.preorder() {
+            if let (Some(n), Some(to)) = (old.get(id), map(id)) {
+                if n.expanded() {
+                    expand.push(to);
+                } else {
+                    collapse.push(to);
+                }
+            }
+        }
+        // Сворачивание под фильтром хранит id прежней арены: снять до
+        // remap_selection (он его чистит при смене экземпляра) и вернуть.
+        let filtered_collapsed: Vec<NodeId> = old
+            .preorder()
+            .filter(|id| self.filter_collapsed.contains(id))
+            .filter_map(map)
+            .collect();
+        let changed = self.remap_selection(&*new, map);
+        if !filtered_collapsed.is_empty() {
+            for id in filtered_collapsed {
+                self.filter_collapsed.insert(id);
+            }
+            self.filter_collapsed_gen = self
+                .filter_collapsed_gen
+                .checked_add(1)
+                .expect("исчерпана версия сворачивания");
+        }
+        new.set_expanded_many(expand, true);
+        new.set_expanded_many(collapse, false);
+        changed
     }
 
     /// Текущая позиция прокрутки: верхняя видимая строка плоского вида (дробная
@@ -423,7 +529,7 @@ impl TreeState {
 
     /// Позиция узла в плоском виде через кэш якоря (поиск O(n) — только на
     /// промахе: вид пересобран или якорь сменился).
-    pub(crate) fn anchor_position(&mut self, flat: &[FlatRow], node: NodeId) -> Option<usize> {
+    pub(crate) fn anchor_position(&mut self, flat: &[ViewRow], node: NodeId) -> Option<usize> {
         egui_mods_core::nav::cached_position(
             &mut self.anchor_disp,
             node,
@@ -440,7 +546,7 @@ impl TreeState {
 
     /// Ctrl+A: выделить весь плоский вид. Уже выделенный целиком вид
     /// состав не меняет (`false`), якорь тогда — первая строка.
-    pub(crate) fn select_all_in(&mut self, flat: &[FlatRow]) -> bool {
+    pub(crate) fn select_all_in(&mut self, flat: &[ViewRow]) -> bool {
         let changed = self.selection.len() != flat.len()
             || flat.iter().any(|r| !self.selection.contains(r.node));
         if changed {
@@ -463,7 +569,7 @@ impl TreeState {
     /// диапазона + прежнее выделение), без поиска узлов по виду.
     pub(crate) fn range_select_positions(
         &mut self,
-        flat: &[FlatRow],
+        flat: &[ViewRow],
         from: usize,
         to: usize,
         additive: bool,
@@ -645,6 +751,7 @@ impl TreeState {
         self.cursor_disp = None;
         self.anchor_disp = None;
         self.selection.shrink();
+        self.frame_keys = Default::default();
     }
 
     /// Применить отчёт retention этой арены до следующего кадра. false означает
@@ -882,6 +989,14 @@ impl TreeState {
     /// Узлы плоского вида в порядке отрисовки (как на последнем кадре).
     pub fn view(&self) -> impl ExactSizeIterator<Item = NodeId> + '_ {
         self.flat.rows.iter().map(|r| r.node)
+    }
+
+    /// Строки плоского вида с глубиной и эффективными флагами раскрытия, в
+    /// порядке отрисовки (как на последнем кадре): статус-бар «уровень N»,
+    /// своя навигация, экспорт с отступами. Индекс — позиция отображения.
+    #[must_use]
+    pub fn view_rows(&self) -> &[ViewRow] {
+        &self.flat.rows
     }
 
     /// Число **строк вида** (не совпадений) **для текущего кадра**, до
@@ -1331,7 +1446,7 @@ impl FlatCache {
         changes: &[Change],
         sort: Option<(usize, bool)>,
         appended_roots: usize,
-        tmp: &mut Vec<FlatRow>,
+        tmp: &mut Vec<ViewRow>,
     ) -> bool {
         let roots = arena.roots();
         // 1. Новые корни — хвост списка корней (с поддеревьями по текущим
@@ -1547,7 +1662,7 @@ impl FlatCache {
             };
             let expandable = n.expandable || n.children().iter().any(|c| keep[c.index as usize]);
             let expanded = expandable && !n.children().is_empty() && !collapsed.contains(&id);
-            self.rows.push(FlatRow {
+            self.rows.push(ViewRow {
                 node: id,
                 depth,
                 expandable,
@@ -1576,7 +1691,7 @@ impl FlatCache {
 
 /// Конец блока строки `pos` (исключительно): строка и все следующие за ней
 /// более глубокие — её видимое поддерево.
-fn block_end(rows: &[FlatRow], pos: usize) -> usize {
+fn block_end(rows: &[ViewRow], pos: usize) -> usize {
     let depth = rows[pos].depth;
     rows[pos + 1..]
         .iter()
@@ -1592,7 +1707,7 @@ fn block_end(rows: &[FlatRow], pos: usize) -> usize {
 fn dfs_plain<C: ?Sized, T: TreeNodeCtx<C>>(
     stack: &mut Vec<(NodeId, usize)>,
     siblings: &mut Vec<NodeId>,
-    out: &mut Vec<FlatRow>,
+    out: &mut Vec<ViewRow>,
     visited: &mut u64,
     arena: &TreeArena<T>,
     ctx: &C,
@@ -1615,7 +1730,7 @@ fn dfs_plain<C: ?Sized, T: TreeNodeCtx<C>>(
         }
         *visited += 1;
         let expanded = expanded_flags.map_or_else(|| n.expanded(), |f| f.contains(&id));
-        out.push(FlatRow {
+        out.push(ViewRow {
             node: id,
             depth,
             expandable: n.expandable(),

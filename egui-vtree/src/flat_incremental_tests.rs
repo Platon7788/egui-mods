@@ -2,7 +2,7 @@
 //! на случайных последовательностях правок (аудит 2026-10-12, P3).
 
 use crate::arena::{NodeId, TreeArena, TreeNode};
-use crate::state::{FlatRow, TreeState};
+use crate::state::{TreeState, ViewRow};
 use egui_vtable::ColumnDef;
 use std::cmp::Ordering;
 
@@ -24,12 +24,12 @@ fn cols() -> Vec<ColumnDef> {
     vec![ColumnDef::new("n")]
 }
 
-fn rows(st: &TreeState) -> Vec<FlatRow> {
+fn rows(st: &TreeState) -> Vec<ViewRow> {
     st.flat.rows.clone()
 }
 
 /// Эталон: свежее состояние с теми же настройками, полная пересборка.
-fn oracle(st: &TreeState, arena: &TreeArena<Item>) -> Vec<FlatRow> {
+fn oracle(st: &TreeState, arena: &TreeArena<Item>) -> Vec<ViewRow> {
     let mut fresh = TreeState::new();
     fresh.sort = st.sort;
     fresh.filter = st.filter.clone();
