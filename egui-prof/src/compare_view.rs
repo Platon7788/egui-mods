@@ -335,21 +335,24 @@ pub(crate) fn show(
     let line_h = 20.0;
     let frames = Rect::from_min_max(body.min, pos2(body.right(), body.top() + line_h));
     if let Some(f) = &diff.frames {
+        // Стрелки «было → стало» — из egui-icons: во встроенных шрифтах egui
+        // 0.37 «→» нет.
+        let to = format!(" {} ", egui_icons::icons::ICON_ARROW_FORWARD.codepoint);
         let mut s = format!(
             "{} {}: ",
             theme.strings.frame_set,
             theme.strings.quoted(&f.name)
         );
         write_duration_f(&mut s, f.base.mean_ns);
-        s.push_str(" → ");
+        s.push_str(&to);
         write_duration_f(&mut s, f.new.mean_ns);
         s.push_str(" · p95 ");
         write_duration(&mut s, f.base.p95_ns);
-        s.push_str(" → ");
+        s.push_str(&to);
         write_duration(&mut s, f.new.p95_ns);
         let _ = write!(
             s,
-            " · {} {} → {}",
+            " · {} {}{to}{}",
             theme.strings.hitches, f.base_hitches, f.new_hitches
         );
         let color = if f.delta_mean_ns() > 0.0 {

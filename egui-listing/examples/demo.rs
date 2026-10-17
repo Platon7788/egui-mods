@@ -954,10 +954,10 @@ impl eframe::App for App {
                 }
                 if let Some(r) = ev.symbol_renamed {
                     self.src.names.insert(r.symbol.0, r.new.clone());
-                    self.last_event = format!("rename {} → {}", r.old, r.new);
+                    self.last_event = format!("rename {} to {}", r.old, r.new);
                 }
                 if let Some(a) = ev.navigated {
-                    self.last_event = format!("navigated → 0x{a:X}");
+                    self.last_event = format!("navigated to 0x{a:X}");
                 }
                 if let Some(t) = ev.follow_failed {
                     self.last_event = format!("follow failed: {t:?}");

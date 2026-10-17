@@ -692,7 +692,10 @@ pub(crate) fn show_tooltip<N>(
                     ui.weak(&l.text);
                 }
                 HintKind::Warning => {
-                    ui.colored_label(theme.tooltip_warning, format!("⚠ {}", l.text));
+                    ui.colored_label(
+                        theme.tooltip_warning,
+                        format!("{} {}", egui_icons::icons::ICON_WARNING.codepoint, l.text),
+                    );
                 }
             }
         }

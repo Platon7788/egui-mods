@@ -4283,7 +4283,8 @@ fn tooltip_is_rebuilt_after_version_bump() {
     );
     // Значок предупреждения добавлен один раз (не копится по кадрам).
     let (_, _, texts) = rig.frame_full(&src, &mut st, vec![Event::PointerMoved(p)]);
-    assert!(texts.iter().any(|t| t == "⚠ careful"), "{texts:?}");
+    let careful = format!("{} careful", egui_icons::icons::ICON_WARNING.codepoint);
+    assert!(texts.contains(&careful), "{texts:?}");
 }
 
 #[test]

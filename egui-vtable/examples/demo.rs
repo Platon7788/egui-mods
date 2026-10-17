@@ -9,6 +9,7 @@ use std::cmp::Ordering;
 
 use eframe::egui;
 use egui::{Color32, FontId, Id};
+use egui_icons::icons::{ICON_DOWNLOAD, ICON_UPLOAD};
 use egui_vtable::{
     Align, CellKind, CellTextSpan, ColumnDef, DropPosition, MeterValue, RowStyle, Selection,
     Sizing, TableConfig, TableEvents, TableRow, TableState, TableTheme, virtual_table,
@@ -45,8 +46,8 @@ impl TableRow for Row {
             4 => {} // checkbox — текст не нужен
             5 => match self.kind {
                 "Function" => out.push('ƒ'),
-                "Import" => out.push('↓'),
-                "Export" => out.push('↑'),
+                "Import" => out.push_str(ICON_DOWNLOAD.codepoint),
+                "Export" => out.push_str(ICON_UPLOAD.codepoint),
                 "Type" => out.push('τ'),
                 _ => out.push('•'),
             },
@@ -79,7 +80,13 @@ impl TableRow for Row {
                 } else {
                     MeterValue::Fraction(self.ratio)
                 },
-                glyph: (col == 8).then_some('▰'),
+                glyph: (col == 8).then(|| {
+                    egui_icons::icons::ICON_SQUARE
+                        .codepoint
+                        .chars()
+                        .next()
+                        .unwrap_or('#')
+                }),
                 colors: None,
             },
             _ => CellKind::Text,
@@ -198,7 +205,7 @@ impl App {
                 .align(Align::Right),
             ColumnDef::new("Kind").sizing(Sizing::Stretch(1.0)),
             // Чекбокс — центрирован, ширина под 16 px + padding.
-            ColumnDef::new("✓")
+            ColumnDef::new("Вкл")
                 .fixed(36.0)
                 .align(Align::Center)
                 .sortable(true),
@@ -446,6 +453,7 @@ fn main() -> eframe::Result<()> {
         opts,
         Box::new(|cc| {
             install_system_fonts(&cc.egui_ctx);
+            egui_icons::install(&cc.egui_ctx);
             Ok(Box::new(App::new()))
         }),
     )

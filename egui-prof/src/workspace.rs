@@ -450,6 +450,9 @@ pub fn prof_workspace(
     extra: Option<&mut dyn FnMut(&mut Ui)>,
 ) -> ProfEvents {
     let _quiet = prof_core::mem::quiet();
+    // Значки панели (назад / вперёд, предупреждения) — из egui-icons. Под
+    // `quiet`: первое подключение выделяет память — это не память программы.
+    egui_icons::install(ui.ctx());
     workspace.prepare(state);
     workspace.observe_view(state);
     let theme = theme.sanitized();

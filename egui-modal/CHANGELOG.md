@@ -5,6 +5,7 @@
 ### egui 0.37 (2026-10-17)
 
 - Переход на egui/epaint/emath 0.37.0 (eframe 0.37 в примерах): `Id::unique` вместо устаревшего `Id::new`, `Ui::scope_id`/`UiBuilder::scope_id` вместо `id`, `egui::Role` вместо `WidgetType`.
+- Во встроенных шрифтах egui 0.37 нет «✓» — значок `ModalIcon::Success` рисуется `ICON_CHECK` из `egui-icons` (`egui_icons::install` в `Modal::show`); «i», «?», «!», «×» — как были.
 
 ### Подписи кнопок по центру на любом масштабе (2026-10-14)
 

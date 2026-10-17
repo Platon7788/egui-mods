@@ -654,7 +654,7 @@ impl HexLabels {
                 "строка UTF-16LE, {n} символов",
                 "UTF-16LE string, {n} chars",
             ),
-            tip_pointer: t("указатель → 0x{value}{name}", "pointer → 0x{value}{name}"),
+            tip_pointer: t("указатель на 0x{value}{name}", "pointer to 0x{value}{name}"),
             tip_region: t(
                 "{kind}: {label}  [0x{start}..0x{end})",
                 "{kind}: {label}  [0x{start}..0x{end})",

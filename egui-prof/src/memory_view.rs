@@ -67,6 +67,9 @@ use crate::symbols::{Names, stack_lines_ui, stack_text};
 use crate::theme::ProfTheme;
 use crate::yscale::YScale;
 
+/// Значок предупреждения (egui-icons): во встроенных шрифтах egui 0.37 нет «⚠».
+const WARN: &str = egui_icons::icons::ICON_WARNING.codepoint;
+
 /// Групп утечек в отчёте не больше (таблица виртуальная, но отчёт
 /// копится в памяти вьюера).
 const MAX_LEAK_GROUPS: usize = 10_000;
@@ -682,7 +685,7 @@ impl TableRowCtx<LeakCtx<'_>> for usize {
                     Some(f) if !f.is_empty() => {
                         ctx.names.write_label(out, f[0]);
                         if f.len() > 1 {
-                            let _ = write!(out, " ← … ({})", f.len());
+                            let _ = write!(out, " ‹ … ({})", f.len());
                         }
                     }
                     _ => out.push_str(site_name(ctx.cap, ctx.theme, g.callsite)),
@@ -1181,7 +1184,7 @@ pub(crate) fn mem_loss(cap: &Capture, r: &MemoryReport) -> Option<(u64, u64)> {
 /// Текст предупреждения «запись неполная — N событий потеряно, утечки и
 /// итоги неточны».
 pub(crate) fn mem_loss_text(theme: &ProfTheme, (events, blocks): (u64, u64)) -> String {
-    let mut t = format!("⚠ {} {events}", theme.strings.mem_incomplete);
+    let mut t = format!("{WARN} {} {events}", theme.strings.mem_incomplete);
     if blocks > 0 {
         let _ = write!(t, " · {} {blocks}", theme.strings.mem_lost_blocks);
     }
@@ -1218,7 +1221,7 @@ pub(crate) fn history_gap_ui(ui: &mut Ui, cap: &Capture, theme: &ProfTheme) {
         warn_label(
             ui,
             theme,
-            format!("⚠ {} {lost}", theme.strings.history_gap),
+            format!("{WARN} {} {lost}", theme.strings.history_gap),
             theme.strings.history_gap_hint.as_ref(),
         );
     }
@@ -1243,7 +1246,7 @@ fn memory_notes_ui(
             ui,
             theme,
             format!(
-                "⚠ {} {}",
+                "{WARN} {} {}",
                 theme.strings.mem_thinned, r.summary.thinned_events
             ),
             theme.strings.mem_thinned_hint.as_ref(),
@@ -1254,7 +1257,7 @@ fn memory_notes_ui(
         warn_label(
             ui,
             theme,
-            format!("⚠ {} {dropped}", theme.strings.mem_stacks_dropped),
+            format!("{WARN} {} {dropped}", theme.strings.mem_stacks_dropped),
             theme.strings.mem_stacks_dropped_hint.as_ref(),
         );
     }
@@ -2998,7 +3001,12 @@ fn alloc_detail(
                 head.push_str(" · ");
                 write_timestamp(&mut head, e.time_ns.saturating_sub(origin));
                 if row.freed_ns != ALLOC_LIVE {
-                    let _ = write!(head, " → {} ", theme.strings.alloc_freed);
+                    let _ = write!(
+                        head,
+                        " {} {} ",
+                        egui_icons::icons::ICON_ARROW_FORWARD.codepoint,
+                        theme.strings.alloc_freed
+                    );
                     write_timestamp(&mut head, row.freed_ns.saturating_sub(origin));
                 }
                 ui.label(RichText::new(head).strong().color(theme.text));

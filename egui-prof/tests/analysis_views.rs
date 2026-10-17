@@ -128,7 +128,13 @@ fn find_zone_view_lists_every_instance_and_jumps() {
 
     // «Следующий» — к зоне после середины окна, выделение и окно на неё.
     st.set_window(TimeRange::new(cap.start_ns(), cap.start_ns() + 100_000_000));
-    let ev = click_text(&rig, &cap, &cfg, &mut st, "▶");
+    let ev = click_text(
+        &rig,
+        &cap,
+        &cfg,
+        &mut st,
+        egui_icons::icons::ICON_CHEVRON_RIGHT.codepoint,
+    );
     assert!(ev.window_changed.is_some());
     let z = st.selected_zone().expect("зона выделена");
     assert_eq!(cap.find(z).map(|(_, z)| z.location), Some(draw));

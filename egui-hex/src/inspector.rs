@@ -275,6 +275,8 @@ pub fn hex_inspector(
     // GUID, FILETIME) не должны раздувать боковую панель и выдавливать сам
     // hex-виджет — они обрезаются с многоточием и полным текстом в подсказке.
     const MARGIN: i8 = 6;
+    // Кнопка «перейти по указателю» — значок egui-icons.
+    egui_icons::install(ui.ctx());
     let width = (ui.available_width() - f32::from(MARGIN) * 2.0).max(0.0);
     egui::Frame::new()
         .fill(theme.bg)
@@ -479,13 +481,16 @@ fn inspector_body(
                         ui.ctx().copy_text(s.clone());
                         ev.copied = true;
                     }
-                    if inside
-                        && ui
-                            .small_button("→")
-                            .on_hover_text(tx.inspector_follow.as_str())
-                            .clicked()
-                    {
-                        ev.follow = Some(v);
+                    if inside {
+                        let follow = tx.inspector_follow.as_str();
+                        let r = ui.small_button(egui_icons::icons::ICON_ARROW_FORWARD.rich_text());
+                        // Имя для экранного диктора — подпись, а не символ значка.
+                        r.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Button, true, follow)
+                        });
+                        if r.on_hover_text(follow).clicked() {
+                            ev.follow = Some(v);
+                        }
                     }
                 });
                 ui.end_row();

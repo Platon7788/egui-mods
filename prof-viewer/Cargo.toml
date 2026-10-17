@@ -16,6 +16,7 @@ path = "src/main.rs"
 [dependencies]
 eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts"] }
 egui.workspace = true
+egui-icons     = { path = "../egui-icons" }
 egui-prof      = { path = "../egui-prof" }
 egui-tabs      = { path = "../egui-tabs" }
 egui-theme-kit = { path = "../Theme/egui-theme-kit", features = ["prof", "tabs"] }

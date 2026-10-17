@@ -6,6 +6,7 @@
 
 - Переход на egui/epaint/emath 0.37.0 (eframe 0.37 в примерах): `Id::unique` вместо устаревшего `Id::new`, `Ui::scope_id`/`UiBuilder::scope_id` вместо `id`, `egui::Role` вместо `WidgetType`.
 - AccessKit: вкладка — `Role::Tab` (было `SelectableLabel`).
+- Во встроенных шрифтах egui 0.37 нет «▾» — кнопка выпадашки переполнения рисует значок `ICON_ARROW_DROP_DOWN` из `egui-icons` (`egui_icons::install` в `show`); имя AccessKit прежнее.
 
 ### Независимый цвет иконки (2026-10-16)
 

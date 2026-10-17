@@ -426,6 +426,8 @@ impl<'a> Modal<'a> {
         ctx: &Context,
         content: impl FnOnce(&mut Ui, &mut ModalMediator) -> R,
     ) -> ModalOutcome<R> {
+        // Галочка `ModalIcon::Success` — из шрифта egui-icons.
+        egui_icons::install(ctx);
         let mut outcome: ModalOutcome<R> = ModalOutcome::empty();
         let now = ctx.cumulative_frame_nr();
         let card_id = card_id(self.id);
@@ -1545,11 +1547,12 @@ fn window_header_bar(ui: &mut Ui, theme: &ModalTheme, parts: &HeaderParts<'_>) -
         let d = 16.0;
         let (bg, fg) = theme.icon_colors(i);
         painter.circle_filled(pos2(x + d * 0.5, cy), d * 0.5, bg);
+        let (glyph, font) = icon_glyph(i, 11.0);
         painter.text(
             pos2(x + d * 0.5, cy),
             Align2::CENTER_CENTER,
-            icon_glyph(i),
-            FontId::proportional(11.0),
+            glyph,
+            font,
             fg,
         );
         x += d + chrome::ICON_GAP;
@@ -1607,13 +1610,18 @@ fn close_cross(ui: &mut Ui, theme: &ModalTheme, id: Id, enabled: bool) -> Respon
     resp
 }
 
-fn icon_glyph(icon: ModalIcon) -> &'static str {
+/// Символ значка и шрифт нужного размера. Галочки нет во встроенных
+/// шрифтах egui 0.37 — она берётся из egui-icons.
+fn icon_glyph(icon: ModalIcon, size: f32) -> (&'static str, FontId) {
     match icon {
-        ModalIcon::Info => "i",
-        ModalIcon::Question => "?",
-        ModalIcon::Success => "✓",
-        ModalIcon::Warning => "!",
-        ModalIcon::Error => "×",
+        ModalIcon::Info => ("i", FontId::proportional(size)),
+        ModalIcon::Question => ("?", FontId::proportional(size)),
+        ModalIcon::Success => (
+            egui_icons::icons::ICON_CHECK.codepoint,
+            FontId::new(size, egui_icons::Icon::family()),
+        ),
+        ModalIcon::Warning => ("!", FontId::proportional(size)),
+        ModalIcon::Error => ("×", FontId::proportional(size)),
     }
 }
 
@@ -1621,13 +1629,9 @@ fn draw_icon(ui: &mut Ui, theme: &ModalTheme, icon: ModalIcon) {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(ICON_D), Sense::hover());
     let (bg, fg) = theme.icon_colors(icon);
     ui.painter().circle_filled(rect.center(), ICON_D * 0.5, bg);
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        icon_glyph(icon),
-        egui::FontId::proportional(15.0),
-        fg,
-    );
+    let (glyph, font) = icon_glyph(icon, 15.0);
+    ui.painter()
+        .text(rect.center(), Align2::CENTER_CENTER, glyph, font, fg);
 }
 
 /// Умножить каналы (непрозрачного) цвета, с насыщением.

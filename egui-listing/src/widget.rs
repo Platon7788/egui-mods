@@ -290,6 +290,8 @@ fn listing_impl(
     state: &mut ListingState,
     extra_menu: Option<&mut ExtraMenu<'_>>,
 ) -> ListingEvents {
+    // Значки подсказок и окон (предупреждение, стрелки, Enter) — egui-icons.
+    egui_icons::install(ui.ctx());
     let mut events = ListingEvents::default();
     state.mark_palette = theme.mark_palette.map(|(_, color)| color);
     // Проверка до ранних возвратов: закрытый/заменённый popup и новая
@@ -2682,7 +2684,10 @@ fn show_tooltip(
         // каждом кадре показа.
         for l in &mut hint.lines {
             if l.kind == HintKind::Warning {
-                l.text.insert_str(0, "⚠ ");
+                // Только для показа (во встроенных шрифтах egui 0.37 нет «⚠»).
+                l.text.insert(0, ' ');
+                l.text
+                    .insert_str(0, egui_icons::icons::ICON_WARNING.codepoint);
             }
         }
     }

@@ -14,6 +14,7 @@ egui.workspace            = true
 epaint.workspace          = true
 emath.workspace           = true
 egui-mods-core            = { path = "../egui-mods-core" }
+egui-icons                = { path = "../egui-icons" }
 foldhash.workspace        = true
 smol_str.workspace        = true
 smallvec.workspace        = true

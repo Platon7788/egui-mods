@@ -3822,17 +3822,24 @@ fn lane_menu(ui: &mut Ui, theme: &ProfTheme, st: &mut ProfState, thread: u32) {
         ui.close();
     }
     ui.horizontal(|ui| {
-        if ui
-            .button(format!("\u{25B2} {}", theme.strings.lane_up))
-            .clicked()
-        {
-            st.move_lane(thread, true);
-        }
-        if ui
-            .button(format!("\u{25BC} {}", theme.strings.lane_down))
-            .clicked()
-        {
-            st.move_lane(thread, false);
+        for (up, icon, label) in [
+            (
+                true,
+                egui_icons::icons::ICON_ARROW_UPWARD,
+                &theme.strings.lane_up,
+            ),
+            (
+                false,
+                egui_icons::icons::ICON_ARROW_DOWNWARD,
+                &theme.strings.lane_down,
+            ),
+        ] {
+            let resp = ui.button(format!("{} {label}", icon.codepoint));
+            // Имя для диктора — без символа значка.
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+            if resp.clicked() {
+                st.move_lane(thread, up);
+            }
         }
     });
     ui.separator();

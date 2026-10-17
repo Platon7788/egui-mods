@@ -912,6 +912,7 @@ version = "0.2.0"
 dependencies = [
  "eframe",
  "egui",
+ "egui-icons",
  "egui-mods-core",
  "egui-tabs",
  "egui-test-rig",
@@ -926,6 +927,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "egui",
+ "egui-icons",
  "egui-listing",
  "egui-mods-core",
  "egui-test-rig",
@@ -942,6 +944,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "egui",
+ "egui-icons",
  "egui-mods-core",
  "egui-test-rig",
  "egui-theme-kit",
@@ -993,6 +996,7 @@ dependencies = [
  "disasm-knowledge",
  "eframe",
  "egui",
+ "egui-icons",
  "egui-mods-core",
  "egui-test-rig",
  "egui-theme-kit",
@@ -1009,6 +1013,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "egui",
+ "egui-icons",
  "egui-mods-core",
  "egui-test-rig",
  "egui-window",
@@ -1032,6 +1037,7 @@ version = "0.2.0"
 dependencies = [
  "eframe",
  "egui",
+ "egui-icons",
  "egui-mods-core",
  "egui-test-rig",
  "egui-vtable",
@@ -1048,6 +1054,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "egui",
+ "egui-icons",
  "egui-mods-core",
  "egui-test-rig",
  "egui-theme-kit",
@@ -1154,6 +1161,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "egui",
+ "egui-icons",
  "egui-mods-core",
  "egui-test-rig",
  "foldhash 0.2.0",
@@ -1165,6 +1173,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "egui",
+ "egui-icons",
  "egui-mods-core",
  "egui-test-rig",
  "egui-vtable",
@@ -1196,6 +1205,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "egui",
+ "egui-icons",
  "egui-mods-core",
  "egui-test-rig",
  "egui-vtable",
@@ -3190,6 +3200,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "egui",
+ "egui-icons",
  "egui-prof",
  "egui-tabs",
  "egui-test-rig",

@@ -215,16 +215,16 @@ impl eframe::App for Demo {
         for done in &ev.io {
             self.status = match done.error() {
                 Some(e) => format!("{}: {e}", done.path.display()),
-                None => format!("{:?} → {}", done.op, done.path.display()),
+                None => format!("{:?}: {}", done.op, done.path.display()),
             };
         }
         if let Some(link) = ev.go_to_source {
-            self.status = format!("→ {}:{}", link.file, link.line);
+            self.status = format!("source: {}:{}", link.file, link.line);
         }
         if let Some(jump) = ev.source_jump {
             // Приложение открыло бы IDE (`code -g файл:строка`); демо —
             // показывает место.
-            self.status = format!("IDE → {}:{}", jump.file, jump.line);
+            self.status = format!("IDE: {}:{}", jump.file, jump.line);
         }
     }
 }

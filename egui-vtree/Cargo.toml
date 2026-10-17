@@ -17,6 +17,8 @@ foldhash.workspace = true
 
 [dev-dependencies]
 egui-test-rig = { path = "../egui-test-rig" }
+# Значки в демо (во встроенных шрифтах egui 0.37 нет стрелок, «✓» и emoji).
+egui-icons    = { path = "../egui-icons" }
 eframe = { version = "0.37.0", default-features = false, features = ["glow", "default_fonts"] }
 
 [[example]]

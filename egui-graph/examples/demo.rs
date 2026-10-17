@@ -508,7 +508,13 @@ impl App {
                 }
                 ui.label("seed:");
                 ui.add(egui::DragValue::new(&mut self.seed).speed(1));
-                if ui.button("⟳ перегенерировать").clicked() {
+                if ui
+                    .button(format!(
+                        "{} перегенерировать",
+                        egui_icons::icons::ICON_REFRESH.codepoint
+                    ))
+                    .clicked()
+                {
                     regen = true;
                 }
                 ui.separator();
@@ -521,7 +527,13 @@ impl App {
             } else {
                 (&mut self.flow_cfg, &mut self.flow_preset)
             };
-            if ui.button("⤢ Fit (F)").clicked() {
+            if ui
+                .button(format!(
+                    "{} Fit (F)",
+                    egui_icons::icons::ICON_FIT_SCREEN.codepoint
+                ))
+                .clicked()
+            {
                 if is_cfg {
                     self.cfg_state.fit_all();
                 } else {
@@ -529,20 +541,17 @@ impl App {
                 }
             }
             egui::ComboBox::from_label("направление")
-                .selected_text(match cfg.layout.direction {
-                    Direction::TopDown => "↓ сверху вниз",
-                    Direction::LeftRight => "→ слева направо",
-                })
+                .selected_text(direction_label(cfg.layout.direction))
                 .show_ui(ui, |ui| {
                     ui.selectable_value(
                         &mut cfg.layout.direction,
                         Direction::TopDown,
-                        "↓ сверху вниз",
+                        direction_label(Direction::TopDown),
                     );
                     ui.selectable_value(
                         &mut cfg.layout.direction,
                         Direction::LeftRight,
-                        "→ слева направо",
+                        direction_label(Direction::LeftRight),
                     );
                 });
             egui::ComboBox::from_label("рёбра")
@@ -603,7 +612,7 @@ impl App {
                 self.flow_graph = gen_flow(&p);
             }
             ui.separator();
-            if ui.button("DOT → буфер").clicked() {
+            if ui.button("Копировать DOT").clicked() {
                 let (g, st, c) = if is_cfg {
                     (&self.cfg_graph, &self.cfg_state, &self.cfg)
                 } else {
@@ -613,7 +622,7 @@ impl App {
                 ui.ctx().copy_text(s);
                 self.status = "DOT скопирован".into();
             }
-            if ui.button("SVG → буфер").clicked() {
+            if ui.button("Копировать SVG").clicked() {
                 let (g, st, c) = if is_cfg {
                     (&self.cfg_graph, &self.cfg_state, &self.cfg)
                 } else {
@@ -753,6 +762,15 @@ impl eframe::App for App {
     }
 }
 
+/// Подпись направления раскладки: стрелка — значок egui-icons.
+fn direction_label(d: Direction) -> String {
+    use egui_icons::icons::{ICON_ARROW_DOWNWARD, ICON_ARROW_FORWARD};
+    match d {
+        Direction::TopDown => format!("{} сверху вниз", ICON_ARROW_DOWNWARD.codepoint),
+        Direction::LeftRight => format!("{} слева направо", ICON_ARROW_FORWARD.codepoint),
+    }
+}
+
 fn main() -> eframe::Result<()> {
     let opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([1400.0, 900.0]),
@@ -764,6 +782,7 @@ fn main() -> eframe::Result<()> {
         Box::new(|cc| {
             let real_bold =
                 install_system_fonts(&cc.egui_ctx) && std::env::var_os("GRAPH_DEMO_FAUX").is_none();
+            egui_icons::install(&cc.egui_ctx);
             Ok(Box::new(App::new(real_bold)))
         }),
     )

@@ -439,11 +439,19 @@ fn show_search(ui: &mut Ui, id: Id, ctx: &FrameCtx<'_>, state: &mut HexState, es
                     run = true;
                 }
                 let has = !state.search.results.is_empty();
-                for (glyph, label, fwd) in [
-                    ("↑", texts.search_prev.as_str(), false),
-                    ("↓", texts.search_next.as_str(), true),
+                for (icon, label, fwd) in [
+                    (
+                        egui_icons::icons::ICON_ARROW_UPWARD,
+                        texts.search_prev.as_str(),
+                        false,
+                    ),
+                    (
+                        egui_icons::icons::ICON_ARROW_DOWNWARD,
+                        texts.search_next.as_str(),
+                        true,
+                    ),
                 ] {
-                    let r = ui.add_enabled(has, egui::Button::new(glyph));
+                    let r = ui.add_enabled(has, egui::Button::new(icon.rich_text()));
                     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, has, label));
                     if r.on_hover_text(label).clicked() {
                         step = Some(fwd);
@@ -830,7 +838,10 @@ fn show_tooltip(ui: &mut Ui, id: Id, ctx: &FrameCtx<'_>, state: &mut HexState) {
                     ui.weak(&l.text);
                 }
                 HintKind::Warning => {
-                    ui.colored_label(theme.tooltip_warning, format!("⚠ {}", l.text));
+                    ui.colored_label(
+                        theme.tooltip_warning,
+                        format!("{} {}", egui_icons::icons::ICON_WARNING.codepoint, l.text),
+                    );
                 }
             }
         }

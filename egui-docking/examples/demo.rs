@@ -93,14 +93,20 @@ impl DockViewer<View> for DemoViewer {
 }
 
 /// Все панели демо: id → данные.
+use egui_icons::icons::{
+    ICON_BAR_CHART, ICON_CHAT, ICON_INFO, ICON_LOCAL_FIRE_DEPARTMENT, ICON_MEMORY, ICON_SETTINGS,
+    ICON_TIMER,
+};
+
+/// Значки вкладок — из `egui-icons` (вкладки ставят шрифт значков сами).
 const PANELS: [(&str, &str, &str); 7] = [
-    ("timeline", "Timeline", "⏱"),
-    ("flame", "Flamegraph", "🔥"),
-    ("stats", "Stats", "📊"),
-    ("messages", "Messages", "💬"),
-    ("memory", "Memory", "🧠"),
-    ("info", "Info", "ℹ"),
-    ("params", "Params", "⚙"),
+    ("timeline", "Timeline", ICON_TIMER.codepoint),
+    ("flame", "Flamegraph", ICON_LOCAL_FIRE_DEPARTMENT.codepoint),
+    ("stats", "Stats", ICON_BAR_CHART.codepoint),
+    ("messages", "Messages", ICON_CHAT.codepoint),
+    ("memory", "Memory", ICON_MEMORY.codepoint),
+    ("info", "Info", ICON_INFO.codepoint),
+    ("params", "Params", ICON_SETTINGS.codepoint),
 ];
 
 fn make(id: PanelId) -> Option<DockPanel<View>> {

@@ -1234,12 +1234,12 @@ impl TableRowCtx<HotCtx<'_>> for usize {
                 let frames = ctx.names.frames(r.stack.raw());
                 for (i, &a) in frames.iter().take(HOT_LABEL_FRAMES).enumerate() {
                     if i > 0 {
-                        out.push_str(" ← ");
+                        out.push_str(" ‹ ");
                     }
                     ctx.names.write_label(out, a);
                 }
                 if frames.len() > HOT_LABEL_FRAMES {
-                    out.push_str(" ← …");
+                    out.push_str(" ‹ …");
                 }
             }
             1 => {

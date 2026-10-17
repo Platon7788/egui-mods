@@ -686,7 +686,11 @@ fn dropdown_button_absent_when_overflow_dropdown_disabled() {
     let (mut tabs, _) = tabs_of(&refs, cfg);
     let rig = warm_rig(Vec2::new(300.0, 80.0));
     let out = frame(&rig, &mut tabs);
-    assert!(!texts(&out).iter().any(|t| t.text == "▾"));
+    assert!(
+        !texts(&out)
+            .iter()
+            .any(|t| t.text == egui_icons::icons::ICON_ARROW_DROP_DOWN.codepoint)
+    );
     // Без кнопки место не резервируется: область обычных вкладок — до края.
     let right = texts(&out)
         .into_iter()

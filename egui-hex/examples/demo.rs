@@ -14,6 +14,7 @@ use egui_hex::{
     HexState, HexTarget, HexTheme, HexView, Hint, KeyMap, OverviewMode, Radix, Region, RegionKind,
     RegionStyle, SearchQuery, TextEncoding, Unit, hex_inspector, hex_view,
 };
+use egui_icons::icons::{ICON_FORMAT_ALIGN_LEFT, ICON_FORMAT_ALIGN_RIGHT};
 use smol_str::SmolStr;
 
 // ─── Синтетический образ ──────────────────────────────────────────────
@@ -607,8 +608,18 @@ impl App {
                 });
             ui.checkbox(&mut self.cfg.text_column, "текст");
             if self.cfg.text_column {
-                ui.selectable_value(&mut self.cfg.text_align, egui_hex::TextAlign::Right, "→|");
-                ui.selectable_value(&mut self.cfg.text_align, egui_hex::TextAlign::Natural, "|←");
+                ui.selectable_value(
+                    &mut self.cfg.text_align,
+                    egui_hex::TextAlign::Right,
+                    ICON_FORMAT_ALIGN_RIGHT.rich_text(),
+                )
+                .on_hover_text("текст по правому краю");
+                ui.selectable_value(
+                    &mut self.cfg.text_align,
+                    egui_hex::TextAlign::Natural,
+                    ICON_FORMAT_ALIGN_LEFT.rich_text(),
+                )
+                .on_hover_text("текст по естественному направлению");
             }
             ui.checkbox(&mut self.cfg.uppercase, "ABC");
         });
@@ -688,12 +699,24 @@ impl App {
             let patches = st.patches().len();
             let is_image = self.tab == Tab::Image;
             let st = self.state_mut();
-            if ui.add_enabled(can_undo, egui::Button::new("↶")).clicked() {
+            if ui
+                .add_enabled(
+                    can_undo,
+                    egui::Button::new(egui_icons::icons::ICON_UNDO.rich_text()),
+                )
+                .clicked()
+            {
                 let _ = st;
                 self.undo_active();
             }
             let st = self.state_mut();
-            if ui.add_enabled(can_redo, egui::Button::new("↷")).clicked() {
+            if ui
+                .add_enabled(
+                    can_redo,
+                    egui::Button::new(egui_icons::icons::ICON_REDO.rich_text()),
+                )
+                .clicked()
+            {
                 let _ = st;
                 self.redo_active();
             }
@@ -792,7 +815,7 @@ impl eframe::App for App {
                     st.glyph_layouts()
                 ));
                 ui.separator();
-                ui.label("F2 — правка · Tab — колонка · Ctrl+G/F · F3 · Alt+↑↓ — регионы · Ctrl+B/K — закладки · Ctrl+колесо — шрифт");
+                ui.label("F2 — правка · Tab — колонка · Ctrl+G/F · F3 · Alt+стрелки вверх / вниз — регионы · Ctrl+B/K — закладки · Ctrl+колесо — шрифт");
                 ui.separator();
                 ui.label(&self.status);
             });
@@ -896,7 +919,7 @@ impl eframe::App for App {
                 Tab::Sparse => (&mut self.sparse_state, Sparse.base()),
             };
             st.goto_offset(a.wrapping_sub(base));
-            self.status = format!("переход по указателю → 0x{a:X}");
+            self.status = format!("переход по указателю: 0x{a:X}");
         }
         if let Some(a) = events.goto_out_of_range {
             self.status = format!("адрес 0x{a:X} вне источника");
@@ -976,6 +999,7 @@ fn main() -> eframe::Result<()> {
         opts,
         Box::new(|cc| {
             install_system_fonts(&cc.egui_ctx);
+            egui_icons::install(&cc.egui_ctx);
             Ok(Box::new(App::new()))
         }),
     )

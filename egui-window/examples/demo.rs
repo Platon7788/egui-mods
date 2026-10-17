@@ -179,13 +179,16 @@ impl eframe::App for App {
         egui::CentralPanel::default().show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.checkbox(&mut self.body_frame, "Внутренняя рамка рабочего поля");
-                if !self.window_procs_open && ui.button("↺ открыть «Мониторинг процессов»").clicked() {
+                if !self.window_procs_open && ui.button(format!("{} открыть «Мониторинг процессов»", egui_icons::icons::ICON_REFRESH.codepoint)).clicked() {
                     self.window_procs_open = true;
                 }
-                if !self.window_form_open && ui.button("↺ открыть «Форма»").clicked() {
+                if !self.window_form_open && ui.button(format!("{} открыть «Форма»", egui_icons::icons::ICON_REFRESH.codepoint)).clicked() {
                     self.window_form_open = true;
                 }
-                ui.label("Перетащите окна за title bar (края липнут). Грани и углы — ресайз, двойной клик по штриховке — исходный размер. ▾ — свернуть, × или Esc — закрыть.");
+                ui.label(format!(
+                    "Перетащите окна за title bar (края липнут). Грани и углы — ресайз, двойной клик по штриховке — исходный размер. {} — свернуть, × или Esc — закрыть.",
+                    egui_icons::icons::ICON_ARROW_DROP_DOWN.codepoint
+                ));
             });
         });
 
@@ -196,7 +199,7 @@ impl eframe::App for App {
         WindowPanel::new("procmon")
             .body_frame(self.body_frame)
             .title("Мониторинг процессов")
-            .icon("🖥")
+            .icon(egui_icons::icons::ICON_DESKTOP_WINDOWS.codepoint)
             .open(&mut self.window_procs_open)
             .default_size([560.0, 480.0])
             .default_pos([80.0, 80.0])
@@ -207,7 +210,10 @@ impl eframe::App for App {
             // Кнопка «во весь экран» и своя кнопка в заголовке.
             .maximizable(true)
             .title_bar_extra(|ui| {
-                refresh |= ui.small_button("⟳").on_hover_text("Обновить").clicked();
+                refresh |= ui
+                    .small_button(egui_icons::icons::ICON_REFRESH.rich_text())
+                    .on_hover_text("Обновить")
+                    .clicked();
             })
             .show(&ctx, |ui| {
                 ui.horizontal(|ui| {
@@ -241,7 +247,7 @@ impl eframe::App for App {
         WindowPanel::new("form")
             .body_frame(self.body_frame)
             .title("Настройки задачи")
-            .icon("⚙")
+            .icon(egui_icons::icons::ICON_SETTINGS.codepoint)
             .open(&mut self.window_form_open)
             .default_size([320.0, 200.0])
             .default_pos([700.0, 100.0])
@@ -272,6 +278,7 @@ fn main() -> eframe::Result<()> {
         opts,
         Box::new(|cc| {
             install_system_fonts(&cc.egui_ctx);
+            egui_icons::install(&cc.egui_ctx);
             Ok(Box::new(App::new()))
         }),
     )

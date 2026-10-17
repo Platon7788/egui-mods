@@ -81,6 +81,14 @@ fn button_center(output: &FrameOutput, text: &str) -> Pos2 {
     hit.pos + hit.galley.rect.center().to_vec2()
 }
 
+/// Подпись кнопки «Поставить» в окне маркера: значок Enter — из egui-icons.
+fn set_label() -> String {
+    format!(
+        "Поставить  {}",
+        egui_icons::icons::ICON_KEYBOARD_RETURN.codepoint
+    )
+}
+
 #[test]
 fn popup_close_error_frame_and_context_menu_use_local_roles_without_global_style_changes() {
     // Проверяем окончательные цвета после Area fade-in, а не их прозрачный переход.
@@ -146,7 +154,7 @@ fn mark_picker_color_is_the_applied_color_including_public_out_of_range_index() 
     }
     assert_eq!(state.mark_popup().unwrap().color_idx, 5);
     assert!(!output.rects_with_fill(theme.mark_palette[5].1).is_empty());
-    let click = ev::click(button_center(&output, "Поставить  ⏎"), Modifiers::NONE);
+    let click = ev::click(button_center(&output, &set_label()), Modifiers::NONE);
     let (events, _) = frame(&rig, &source, &mut state, &cfg, &theme, click);
     let change = events.mark_changed.expect("применен маркер");
     assert_eq!(change.mark.unwrap().color, theme.mark_palette[5].1);
@@ -212,7 +220,7 @@ fn delayed_gather_preserves_existing_color_across_theme_change_until_explicit_pa
         &mut state,
         &cfg,
         &theme,
-        ev::click(button_center(&output, "Поставить  ⏎"), Modifiers::NONE),
+        ev::click(button_center(&output, &set_label()), Modifiers::NONE),
     );
     for _ in 0..20 {
         frame(&rig, &source, &mut state, &cfg, &theme, vec![]);
@@ -257,7 +265,7 @@ fn delayed_gather_preserves_existing_color_across_theme_change_until_explicit_pa
         &mut state,
         &cfg,
         &theme,
-        ev::click(button_center(&output, "Поставить  ⏎"), Modifiers::NONE),
+        ev::click(button_center(&output, &set_label()), Modifiers::NONE),
     );
     assert_eq!(state.marks.get(0x1000).unwrap().color, replacement);
 
@@ -284,7 +292,7 @@ fn delayed_gather_preserves_existing_color_across_theme_change_until_explicit_pa
         &mut state,
         &cfg,
         &theme,
-        ev::click(button_center(&output, "Поставить  ⏎"), Modifiers::NONE),
+        ev::click(button_center(&output, &set_label()), Modifiers::NONE),
     );
     assert_eq!(
         state.marks.get(0x1000).unwrap().color,
@@ -322,7 +330,7 @@ fn delayed_gather_preserves_existing_color_across_theme_change_until_explicit_pa
         &mut state,
         &cfg,
         &theme,
-        ev::click(button_center(&output, "Поставить  ⏎"), Modifiers::NONE),
+        ev::click(button_center(&output, &set_label()), Modifiers::NONE),
     );
     assert_eq!(
         state.marks.get(0x1000).unwrap().color,
@@ -467,11 +475,12 @@ fn token_and_original_annotation_tooltips_use_local_theme_without_global_changes
     for _ in 0..6 {
         output = frame(&rig, &source, &mut state, &cfg, &theme, vec![]).1;
     }
+    let warning = format!("{} Hint warning", egui_icons::icons::ICON_WARNING.codepoint);
     for (text, color) in [
         ("Hint title", theme.fg),
         ("Hint text", theme.fg),
         ("Hint dim", theme.fg_dim),
-        ("⚠ Hint warning", theme.tag_warning),
+        (warning.as_str(), theme.tag_warning),
         ("Foreign UI", foreign),
     ] {
         assert!(

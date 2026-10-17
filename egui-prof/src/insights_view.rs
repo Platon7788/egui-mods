@@ -426,7 +426,9 @@ fn evidence_label(theme: &ProfTheme, names: &crate::symbols::Names<'_>, e: &Evid
         // захвате — текст правила.
         Evidence::Callstack { id, text } => {
             if names.frames(*id).is_empty() {
-                text.clone()
+                // Текст prof-core разделяет кадры «←», которого нет во
+                // встроенных шрифтах egui 0.37; «‹» — как в `chain_text`.
+                text.replace('←', "‹")
             } else {
                 names.chain_text(*id, EVIDENCE_FRAMES)
             }

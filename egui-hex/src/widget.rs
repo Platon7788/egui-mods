@@ -56,6 +56,8 @@ pub fn hex_view(
     state: &mut HexState,
     view: &dyn HexView,
 ) -> HexEvents {
+    // Значки поиска и предупреждений — из egui-icons.
+    egui_icons::install(ui.ctx());
     let mut events = HexEvents::default();
 
     // ── (0) Площадь. ────────────────────────────────────────────────────

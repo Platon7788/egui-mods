@@ -663,6 +663,8 @@ impl<T: TabItem> TabControl<T> {
     /// `false` запрещает клавиатурные действия этой ленты даже при её
     /// прежнем фокусе: контейнер может передать ввод другой группе.
     pub fn show_with_shortcut_owner(&mut self, ui: &mut Ui, owns_shortcuts: bool) -> TabResponse {
+        // Значок выпадашки переполнения — из шрифта egui-icons.
+        egui_icons::install(ui.ctx());
         let g = Geo::from_config(&self.config);
         let theme = self.theme.clone();
         let base_id = ui.make_persistent_id(&self.id_salt);
@@ -1141,7 +1143,15 @@ impl<T: TabItem> TabControl<T> {
             } else {
                 theme.tab_bg
             };
-            draw_icon_button(ui.painter(), r, "▾", &g.title_font, bg, theme.text_muted);
+            let icon_font = egui::FontId::new(g.title_font.size, egui_icons::Icon::family());
+            draw_icon_button(
+                ui.painter(),
+                r,
+                egui_icons::icons::ICON_ARROW_DROP_DOWN.codepoint,
+                &icon_font,
+                bg,
+                theme.text_muted,
+            );
             if resp.has_focus() {
                 draw_focus_ring(ui.painter(), r, theme.focus_ring);
             }

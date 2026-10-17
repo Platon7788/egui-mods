@@ -150,7 +150,13 @@ impl eframe::App for App {
                 ui.label("Тема:");
                 // Переключатель из реестра; в настройки ушёл бы `theme.id()`.
                 self.theme.picker(ui);
-                if ui.button("тёмная ↔ светлая").clicked() {
+                if ui
+                    .button(format!(
+                        "тёмная {} светлая",
+                        egui_icons::icons::ICON_SWAP_HORIZ.codepoint
+                    ))
+                    .clicked()
+                {
                     self.theme.toggle_dark_light(ui.ctx());
                 }
                 ui.separator();

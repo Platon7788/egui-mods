@@ -197,8 +197,10 @@ impl Knowledge {
             current: cur_r,
             next: next_r,
         }) {
+            // Текст тега уходит и в AccessKit/API — ASCII «!», а не значок
+            // (во встроенных шрифтах egui 0.37 нет «⚠»).
             return Some(LineTag {
-                text: SmolStr::new(format!("⚠ {}", x.description_for(self.locale, v))),
+                text: SmolStr::new(format!("! {}", x.description_for(self.locale, v))),
                 kind: TagKind::Warning,
             });
         }
@@ -855,7 +857,7 @@ mod tests {
         };
         let t = kn.tag(&ctx).expect("push imm; ret — anti-disasm");
         assert_eq!(t.kind, TagKind::Warning);
-        assert!(t.text.starts_with('⚠'));
+        assert!(t.text.starts_with('!'));
     }
 
     #[test]

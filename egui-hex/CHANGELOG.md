@@ -6,6 +6,7 @@
 
 - Переход на egui/epaint/emath 0.37.0 (eframe 0.37 в примерах): `Id::unique` вместо устаревшего `Id::new`, `Ui::scope_id`/`UiBuilder::scope_id` вместо `id`, `egui::Role` вместо `WidgetType`.
 - AccessKit: область данных — `Role::Grid` (было `Other`).
+- Во встроенных шрифтах egui 0.37 нет «↑ ↓ → ⚠» — кнопки поиска «пред./след.» — `ICON_ARROW_UPWARD`/`ICON_ARROW_DOWNWARD`, «перейти по указателю» в инспекторе — `ICON_ARROW_FORWARD` (имя AccessKit — подпись), предупреждение в подсказке — `ICON_WARNING` из `egui-icons`; `tip_pointer` — «указатель на 0x…» / «pointer to 0x…» вместо стрелки. `egui_icons::install` — в `hex_view` и `hex_inspector`.
 
 ### Удаление устаревшего (2026-10-13)
 

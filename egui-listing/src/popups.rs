@@ -422,14 +422,22 @@ fn show_xrefs(
                     if index == 0 {
                         list_note(
                             ui,
-                            &format!("→ на адрес  ({})", p.to.len()),
+                            &format!(
+                                "{} на адрес  ({})",
+                                egui_icons::icons::ICON_ARROW_FORWARD.codepoint,
+                                p.to.len()
+                            ),
                             theme.fg_dim,
                             row_h,
                         );
                     } else if index == from_header {
                         list_note(
                             ui,
-                            &format!("← из строки  ({})", p.from.len()),
+                            &format!(
+                                "{} из строки  ({})",
+                                egui_icons::icons::ICON_ARROW_BACK.codepoint,
+                                p.from.len()
+                            ),
                             theme.fg_dim,
                             row_h,
                         );
@@ -732,7 +740,15 @@ fn show_mark_popup(
                 apply = true;
             }
             ui.horizontal(|ui| {
-                if ui.button("Поставить  ⏎").clicked() {
+                let set = ui.button(format!(
+                    "Поставить  {}",
+                    egui_icons::icons::ICON_KEYBOARD_RETURN.codepoint
+                ));
+                // Имя для экранного диктора — без символа значка Enter.
+                set.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, true, "Поставить")
+                });
+                if set.clicked() {
                     apply = true;
                 }
                 // Снятие разрешено и для публично созданного popup; отсутствие

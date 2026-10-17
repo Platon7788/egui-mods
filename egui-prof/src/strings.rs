@@ -236,10 +236,14 @@ prof_strings! {
         "Длина окна: выбрать из списка",
         "Window length: pick a preset";
     // ── Выделение и навигация ───────────────────────────────────────────
-    /// Подсказка кнопки «◀»: назад по истории окон.
-    nav_back: "Назад по истории окон (Alt+←)", "Back in window history (Alt+←)";
-    /// Подсказка кнопки «▶»: вперёд по истории окон.
-    nav_forward: "Вперёд по истории окон (Alt+→)", "Forward in window history (Alt+→)";
+    /// Подсказка кнопки «назад» (стрелка влево): назад по истории окон.
+    nav_back:
+        "Назад по истории окон (Alt+стрелка влево)",
+        "Back in window history (Alt+Left)";
+    /// Подсказка кнопки «вперёд» (стрелка вправо): вперёд по истории окон.
+    nav_forward:
+        "Вперёд по истории окон (Alt+стрелка вправо)",
+        "Forward in window history (Alt+Right)";
     /// Кнопка: вписать выделенный диапазон времени.
     fit_range: "К выделению", "Fit selection";
     /// Подсказка кнопки «К выделению».
@@ -326,7 +330,7 @@ prof_strings! {
         "W / S, A / D\tмасштаб и сдвиг с разгоном",
         "W / S, A / D\tzoom and pan, accelerating";
     /// Справка.
-    help_arrows: "← → ↑ ↓\tшаг сдвига и масштаба", "← → ↑ ↓\tpan and zoom step";
+    help_arrows: "Стрелки\tшаг сдвига и масштаба", "Arrow keys\tpan and zoom step";
     /// Справка.
     help_frames: "[ / ]\tпредыдущий / следующий кадр", "[ / ]\tprevious / next frame";
     /// Справка.
@@ -341,8 +345,8 @@ prof_strings! {
         "Z / Shift+Z\twhole history / previous window";
     /// Справка.
     help_history:
-        "Alt+← / Alt+→, кнопки мыши 4 / 5, ◀ ▶\tистория окон",
-        "Alt+← / Alt+→, mouse buttons 4 / 5, ◀ ▶\twindow history";
+        "Alt+стрелка влево / вправо, кнопки мыши 4 / 5, кнопки «назад» / «вперёд»\tистория окон",
+        "Alt+Left / Alt+Right, mouse buttons 4 / 5, Back / Forward buttons\twindow history";
     /// Справка.
     help_search:
         "Ctrl+F; Enter / Shift+Enter, F3 / Shift+F3\tпоиск; следующее / предыдущее совпадение",

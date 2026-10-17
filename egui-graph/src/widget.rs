@@ -37,6 +37,8 @@ pub fn graph_view_with<N>(
     theme: &GraphTheme,
     state: &mut GraphState,
 ) -> GraphEvents {
+    // Значок предупреждения в подсказке — из egui-icons.
+    egui_icons::install(ui.ctx());
     let mut events = GraphEvents::default();
     let cfg = cfg.normalized();
     let cfg = &cfg;

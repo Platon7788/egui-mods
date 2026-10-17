@@ -318,7 +318,7 @@ fn callstack_evidence_in_insights_opens_the_leak_in_memory_view() {
         .unwrap_or_else(|| panic!("вывод alloc.leak: {:?}", out.texts()));
     let _ = click(&rig, &cap, &cfg, &mut st, center(&row));
     let (out, _) = frame(&rig, vec![], &cap, &cfg, &mut st);
-    let link = hit_in_detail(&out, &st, |t| t.starts_with("synth.exe+0x12340 ←"))
+    let link = hit_in_detail(&out, &st, |t| t.starts_with("synth.exe+0x12340 ‹"))
         .unwrap_or_else(|| panic!("стек в доказательствах: {:?}", out.texts()));
     let ev = click(&rig, &cap, &cfg, &mut st, center(&link));
     assert_eq!(ev.view_changed, Some(ProfView::Memory));
@@ -639,7 +639,11 @@ fn incomplete_memory_recording_is_warned_in_summary_and_leaks() {
     let rig = Rig::new([1500.0, 1000.0]);
     let mut st = memory_state();
     let out = settle(&rig, &c, &cfg, &mut st);
-    let head = format!("⚠ {} 1234", theme.strings.mem_incomplete);
+    let head = format!(
+        "{} {} 1234",
+        egui_icons::icons::ICON_WARNING.codepoint,
+        theme.strings.mem_incomplete
+    );
     let warned = |out: &FrameOutput| {
         out.texts().into_iter().find(|t| {
             t.starts_with(&head) && t.contains(theme.strings.mem_incomplete_note.as_ref())

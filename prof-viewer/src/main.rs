@@ -64,6 +64,7 @@ use std::time::Duration;
 
 use eframe::egui;
 use egui::{Id, RichText};
+use egui_icons::icons::{ICON_ARROW_FORWARD, ICON_CLOSE};
 use egui_prof::prof_symbols::{ErrorKind, ModuleState, SymbolError, SymbolSource};
 use egui_prof::{
     HotStacksQuery, MemoryTab, ProfConfig, ProfEvents, ProfState, ProfSymbols, ProfTheme, ProfView,
@@ -1909,6 +1910,8 @@ fn settings_ui(
     picking: bool,
     l: Lang,
 ) -> DialogAction {
+    // Значки «удалить» и стрелки правила путей — из egui-icons.
+    egui_icons::install(ui.ctx());
     let mut action = DialogAction::None;
     if let Some(e) = load_error {
         ui.label(
@@ -1989,8 +1992,8 @@ fn settings_ui(
             ui.label(
                 RichText::new(tr!(
                     l,
-                    "сборка с другой машины: префикс пути в символах → каталог здесь",
-                    "a build from another machine: path prefix in the symbols → directory here"
+                    "сборка с другой машины: префикс пути в символах заменяется каталогом здесь",
+                    "a build from another machine: a path prefix in the symbols maps to a directory here"
                 ))
                 .weak(),
             );
@@ -1998,9 +2001,9 @@ fn settings_ui(
             for (i, (from, to)) in draft.source_map.iter_mut().enumerate() {
                 ui.horizontal(|ui| {
                     ui.add(egui::TextEdit::singleline(from).desired_width(280.0).hint_text("C:\\agent\\build"));
-                    ui.label("→");
+                    ui.label(ICON_ARROW_FORWARD.rich_text());
                     ui.add(egui::TextEdit::singleline(to).desired_width(280.0).hint_text("D:\\src"));
-                    if ui.small_button("✕").clicked() {
+                    if remove_button(ui, l).clicked() {
                         remove = Some(i);
                     }
                 });
@@ -2057,6 +2060,15 @@ fn settings_ui(
     action
 }
 
+/// Кнопка «удалить строку»: значок egui-icons, имя для экранного диктора и
+/// подсказка — словом.
+fn remove_button(ui: &mut egui::Ui, l: Lang) -> egui::Response {
+    let label = tr!(l, "Удалить", "Remove");
+    let r = ui.small_button(ICON_CLOSE.rich_text());
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    r.on_hover_text(label)
+}
+
 /// Список строк с удалением и добавлением (`folders` — ещё «Добавить
 /// каталог…», `Some(диалог уже открыт)`). `true` — просят выбрать каталог.
 fn edit_list(
@@ -2072,7 +2084,7 @@ fn edit_list(
         ui.horizontal(|ui| {
             ui.push_id((salt, i), |ui| {
                 ui.add(egui::TextEdit::singleline(item).desired_width(560.0));
-                if ui.small_button("✕").clicked() {
+                if remove_button(ui, l).clicked() {
                     remove = Some(i);
                 }
             });
@@ -2657,7 +2669,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Диалог «Пути символов»: «+» добавляет каталог, «✕» удаляет правило,
+    /// Диалог «Пути символов»: «+» добавляет каталог, «Удалить» (значок) убирает правило,
     /// «Применить» / «Закрыть» — действия; модули — строками с причиной.
     #[test]
     fn symbols_dialog_edits_the_draft() {
@@ -2703,11 +2715,11 @@ mod tests {
         let _ = frame(&rig, &mut draft, events);
         assert_eq!(draft.symbol_paths, vec![String::new()]);
         let out = frame(&rig, &mut draft, vec![]);
-        // «✕» у правила путей (первый ✕ — у каталога, второй — у правила).
+        // «Удалить» у правила путей (первый — у каталога, второй — у правила).
         let x: Vec<_> = out
             .text_hits()
             .into_iter()
-            .filter(|h| h.text == "✕")
+            .filter(|h| h.text == ICON_CLOSE.codepoint)
             .collect();
         assert_eq!(x.len(), 2, "{:?}", out.texts());
         let at = x[1].pos + x[1].galley.rect.center().to_vec2();

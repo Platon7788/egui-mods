@@ -12,6 +12,7 @@ publish.workspace      = true
 [dependencies]
 egui.workspace = true
 egui-mods-core = { path = "../egui-mods-core" }
+egui-icons     = { path = "../egui-icons" }
 egui-vtable    = { path = "../egui-vtable" }
 egui-vtree     = { path = "../egui-vtree" }
 # Соседний репозиторий: `useful-lib` должен лежать рядом с `egui-custom-mods`

@@ -372,7 +372,7 @@ impl<'a> Names<'a> {
         matches!(self.lookup(addr), Sym::Ready(f) if frame_is_internal(&f))
     }
 
-    /// Цепочка подписей `кадр ← кадр ← …` (не больше `max`, остаток —
+    /// Цепочка подписей `кадр ‹ кадр ‹ …` (не больше `max`, остаток —
     /// `… +N`) — как `prof_core::analysis::callstack_text_with`, но по
     /// кадрам для показа ([`Self::frames`]).
     pub(crate) fn chain_text(&self, stack: u32, max: usize) -> String {
@@ -380,13 +380,13 @@ impl<'a> Names<'a> {
         let mut out = String::new();
         for (i, &a) in frames.iter().take(max).enumerate() {
             if i > 0 {
-                out.push_str(" ← ");
+                out.push_str(" ‹ ");
             }
             self.write_label(&mut out, a);
         }
         if frames.len() > max {
             if !out.is_empty() {
-                out.push_str(" ← ");
+                out.push_str(" ‹ ");
             }
             let _ = write!(out, "… +{}", frames.len() - max);
         }

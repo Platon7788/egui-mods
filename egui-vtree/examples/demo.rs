@@ -36,7 +36,7 @@ impl TreeNode for Item {
                 let _ = write!(out, "{}", self.size);
             }
             2 => {} // checkbox — текст не нужен
-            3 => out.push('⏵'),
+            3 => out.push_str(egui_icons::icons::ICON_PLAY_ARROW.codepoint),
             4 => out.push_str("Open"),
             5 => {
                 let _ = write!(out, "{:.1}%", self.size as f64 / 7.0);
@@ -199,7 +199,7 @@ impl App {
                 .fixed(80.0)
                 .mono(true)
                 .align(Align::Right),
-            ColumnDef::new("✓").fixed(36.0).align(Align::Center),
+            ColumnDef::new("Вкл").fixed(36.0).align(Align::Center),
             ColumnDef::new("Kind").fixed(46.0).align(Align::Center),
             ColumnDef::new("Действие").fixed(80.0).align(Align::Center),
             ColumnDef::new("Load").fixed(120.0).mono(true),
@@ -547,6 +547,7 @@ fn main() -> eframe::Result<()> {
         opts,
         Box::new(|cc| {
             install_system_fonts(&cc.egui_ctx);
+            egui_icons::install(&cc.egui_ctx);
             Ok(Box::new(App::new()))
         }),
     )

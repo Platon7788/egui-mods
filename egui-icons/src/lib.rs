@@ -143,6 +143,9 @@ pub fn install(ctx: &Context) {
     }
     ctx.data_mut(|d| d.insert_temp(flag, true));
     ctx.add_font_provider(Arc::new(IconsProvider));
+    // Провайдер включается со следующего прохода: значки, нарисованные в
+    // этом, — «тофу». Один кадр сверху, чтобы они не ждали ввода.
+    ctx.request_repaint();
 }
 
 /// Отдаёт шрифт значков при сборке семейств: [`FONT_FAMILY`] — им одним,

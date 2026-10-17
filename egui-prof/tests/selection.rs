@@ -591,8 +591,9 @@ fn wheel_steps_coalesce_into_one_history_entry() {
     common::open_navigation(&rig, &cap, &cfg, &mut st);
     let (out, _) = frame(&rig, vec![], &cap, &cfg, &mut st);
     assert!(
-        out.has_text("\u{25C0}") && out.has_text("\u{25B6}"),
-        "кнопки ◀ ▶"
+        out.has_text(egui_icons::icons::ICON_ARROW_BACK.codepoint)
+            && out.has_text(egui_icons::icons::ICON_ARROW_FORWARD.codepoint),
+        "кнопки назад / вперёд"
     );
     let before = st.window_target();
     assert!(!st.can_navigate(true));

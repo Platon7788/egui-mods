@@ -5,6 +5,9 @@
 use std::fmt::Write as _;
 
 use egui::{Id, RichText, TextEdit, Ui};
+use egui_icons::icons::{
+    ICON_ARROW_BACK, ICON_ARROW_DOWNWARD, ICON_ARROW_FORWARD, ICON_ARROW_UPWARD, ICON_PUSH_PIN,
+};
 use prof_core::Capture;
 
 use crate::config::ProfConfig;
@@ -34,17 +37,16 @@ fn camera_controls(
     st: &mut ProfState,
     ev: &mut ProfEvents,
 ) {
-    // История окон: назад / вперёд (Alt+←/→).
-    for (back, glyph, hint) in [
-        (true, "\u{25C0}", &theme.strings.nav_back),
-        (false, "\u{25B6}", &theme.strings.nav_forward),
+    // История окон: назад / вперёд (Alt+стрелки).
+    for (back, icon, hint) in [
+        (true, ICON_ARROW_BACK, &theme.strings.nav_back),
+        (false, ICON_ARROW_FORWARD, &theme.strings.nav_forward),
     ] {
-        if ui
-            .add_enabled(st.can_navigate(back), egui::Button::new(glyph))
-            .on_hover_text(hint.as_ref())
-            .clicked()
-            && st.navigate(back)
-        {
+        let enabled = st.can_navigate(back);
+        let resp = ui.add_enabled(enabled, egui::Button::new(icon.rich_text()));
+        // Имя для экранного диктора — подсказка, а не символ значка.
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, hint));
+        if resp.on_hover_text(hint.as_ref()).clicked() && st.navigate(back) {
             ev.window_changed = Some(st.window_target());
         }
     }
@@ -137,15 +139,13 @@ fn search_controls(
         step = Some(!shift);
     }
     if !st.search_lower.is_empty() {
-        for (forward, glyph, hint) in [
-            (false, "\u{25B2}", &theme.strings.search_prev),
-            (true, "\u{25BC}", &theme.strings.search_next),
+        for (forward, icon, hint) in [
+            (false, ICON_ARROW_UPWARD, &theme.strings.search_prev),
+            (true, ICON_ARROW_DOWNWARD, &theme.strings.search_next),
         ] {
-            if ui
-                .small_button(glyph)
-                .on_hover_text(hint.as_ref())
-                .clicked()
-            {
+            let resp = ui.small_button(icon.rich_text());
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, hint));
+            if resp.on_hover_text(hint.as_ref()).clicked() {
                 step = Some(forward);
             }
         }
@@ -290,23 +290,26 @@ fn threads_menu(ui: &mut Ui, cap: &Capture, theme: &ProfTheme, st: &mut ProfStat
                         st.set_lane_hidden(tid, !visible);
                     }
                     let mut pinned = p.pinned;
-                    if ui.toggle_value(&mut pinned, "📌").changed() {
+                    let pin = ui.toggle_value(&mut pinned, ICON_PUSH_PIN.rich_text());
+                    let pin_label = theme.strings.pin.as_ref();
+                    pin.widget_info(|| {
+                        egui::WidgetInfo::selected(egui::Role::Button, true, pinned, pin_label)
+                    });
+                    if pin.on_hover_text(pin_label).changed() {
                         st.set_lane_pinned(tid, pinned);
                     }
                     if !p.hidden {
-                        if ui
-                            .small_button("\u{25B2}")
-                            .on_hover_text(theme.strings.lane_up.as_ref())
-                            .clicked()
-                        {
-                            action = Some((tid, true));
-                        }
-                        if ui
-                            .small_button("\u{25BC}")
-                            .on_hover_text(theme.strings.lane_down.as_ref())
-                            .clicked()
-                        {
-                            action = Some((tid, false));
+                        for (up, icon, hint) in [
+                            (true, ICON_ARROW_UPWARD, &theme.strings.lane_up),
+                            (false, ICON_ARROW_DOWNWARD, &theme.strings.lane_down),
+                        ] {
+                            let resp = ui.small_button(icon.rich_text());
+                            resp.widget_info(|| {
+                                egui::WidgetInfo::labeled(egui::Role::Button, true, hint)
+                            });
+                            if resp.on_hover_text(hint.as_ref()).clicked() {
+                                action = Some((tid, up));
+                            }
                         }
                     }
                 });

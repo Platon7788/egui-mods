@@ -9,6 +9,7 @@ use std::fmt::Write as _;
 use std::time::Duration;
 
 use egui::{Id, Rect, RichText, Sense, Stroke, TextEdit, Ui, UiBuilder, pos2, vec2};
+use egui_icons::icons::{ICON_CHEVRON_LEFT, ICON_CHEVRON_RIGHT};
 use egui_vtable::{
     Align, ColumnDef, Selection, TableConfig, TableRowCtx, TableState, virtual_table_with,
 };
@@ -334,19 +335,16 @@ pub(crate) fn show(
                 ui.separator();
                 thread_combo(ui, id.with("find-thread"), cap, theme, &mut fv.thread);
                 ui.separator();
-                if ui
-                    .button("◀")
-                    .on_hover_text(theme.strings.prev.as_ref())
-                    .clicked()
-                {
-                    step = Some(false);
-                }
-                if ui
-                    .button("▶")
-                    .on_hover_text(theme.strings.next.as_ref())
-                    .clicked()
-                {
-                    step = Some(true);
+                for (forward, icon, hint) in [
+                    (false, ICON_CHEVRON_LEFT, &theme.strings.prev),
+                    (true, ICON_CHEVRON_RIGHT, &theme.strings.next),
+                ] {
+                    let resp = ui.button(icon.rich_text());
+                    // Имя для экранного диктора — подпись, а не символ значка.
+                    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, hint));
+                    if resp.on_hover_text(hint.as_ref()).clicked() {
+                        step = Some(forward);
+                    }
                 }
                 if let Some((s, color)) = status {
                     ui.separator();
