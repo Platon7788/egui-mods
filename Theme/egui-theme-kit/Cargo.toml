@@ -31,6 +31,7 @@ egui-prof    = { path = "../../egui-prof", optional = true }
 egui-modal   = { path = "../../egui-modal", optional = true }
 egui-toast   = { path = "../../egui-toast", optional = true }
 egui-docking = { path = "../../egui-docking", optional = true }
+egui-icons   = { path = "../../egui-icons", optional = true }
 code-editor = { path = "../../code-editor", optional = true }
 
 [features]
@@ -62,9 +63,11 @@ window = ["dep:egui-window"]
 prof = ["dep:egui-prof", "vtable"]
 modal = ["dep:egui-modal"]
 toast = ["dep:egui-toast"]
+# Цвета ролей значков `egui-icons`; `ActiveTheme` кладёт их в контекст.
+icons = ["dep:egui-icons"]
 # Док: вложенные темы вкладок и окон строятся теми же мостами.
 dock = ["dep:egui-docking", "tabs", "window"]
-widgets = ["hex", "listing", "graph", "vtable", "tabs", "window", "prof", "modal", "toast", "dock", "code-editor"]
+widgets = ["hex", "listing", "graph", "vtable", "tabs", "window", "prof", "modal", "toast", "dock", "code-editor", "icons"]
 
 [dev-dependencies]
 egui-test-rig = { path = "../../egui-test-rig" }

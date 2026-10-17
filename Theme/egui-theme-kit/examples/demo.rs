@@ -62,6 +62,8 @@ impl App {
         // Как id из настроек: неизвестный или отсутствующий — пак по умолчанию.
         let wanted = std::env::var("THEME_DEMO_PACK").ok();
         let theme = ActiveTheme::restore(&cc.egui_ctx, wanted.as_deref());
+        // Значки: шрифт через провайдер, цвета ролей кладёт `ActiveTheme`.
+        egui_icons::install(&cc.egui_ctx);
 
         let mut hex_regions = egui_hex::HexRegions::new();
         hex_regions.add(
@@ -158,6 +160,16 @@ impl eframe::App for App {
                 } else if let Some(e) = self.theme.canvas_error() {
                     ui.colored_label(p.danger.to_color32(), e);
                 }
+                ui.separator();
+                // Значки `egui-icons`: цвет — по роли действия из палитры.
+                use egui_icons::icons::*;
+                for icon in [ICON_ADD, ICON_SAVE, ICON_UNDO, ICON_DELETE, ICON_SETTINGS] {
+                    let _ = egui_icons::icon_button(ui, icon);
+                }
+                let _ = ui.button(egui::RichText::new(format!(
+                    "{} Сохранить",
+                    ICON_SAVE.codepoint
+                )));
             });
         });
 

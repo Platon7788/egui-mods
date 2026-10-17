@@ -979,6 +979,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "egui-icons"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "egui-test-rig",
+]
+
+[[package]]
 name = "egui-listing"
 version = "0.1.0"
 dependencies = [
@@ -1093,6 +1101,7 @@ dependencies = [
  "egui-docking",
  "egui-graph",
  "egui-hex",
+ "egui-icons",
  "egui-listing",
  "egui-modal",
  "egui-mods-core",

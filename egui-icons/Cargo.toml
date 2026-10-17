@@ -1,0 +1,21 @@
+[package]
+name         = "egui-icons"
+version      = "0.1.0"
+description  = "Значки Material Symbols Rounded для egui: константы ICON_*, шрифт через FontProvider (переживает set_fonts), цвета по роли действия из темы"
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+authors.workspace      = true
+publish.workspace      = true
+# Шрифт и таблица кодов — в assets/, константы генерирует build.rs.
+include = ["src/**", "assets/**", "build.rs", "README.md", "CHANGELOG.md"]
+
+[dependencies]
+egui.workspace = true
+
+[dev-dependencies]
+egui-test-rig = { path = "../egui-test-rig" }
+
+[lints]
+workspace = true

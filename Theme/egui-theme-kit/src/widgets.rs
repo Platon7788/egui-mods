@@ -485,6 +485,20 @@ pub fn toast_theme(p: &ThemePalette) -> egui_toast::ToastTheme {
     t
 }
 
+#[cfg(feature = "icons")]
+/// Цвета ролей значков `egui-icons`: создание — `ok`, правка — `accent`,
+/// откат — `warn`, удаление — `danger`. [`crate::ActiveTheme`] кладёт тему в
+/// контекст при применении и смене пака (`egui_icons::IconTheme::install`).
+#[must_use]
+pub fn icon_theme(p: &ThemePalette) -> egui_icons::IconTheme {
+    egui_icons::IconTheme {
+        create: p.ok.to_color32(),
+        edit: p.accent.to_color32(),
+        revert: p.warn.to_color32(),
+        danger: p.danger.to_color32(),
+    }
+}
+
 #[cfg(feature = "prof")]
 /// Тема `egui-prof` (панель профайлера).
 ///
@@ -687,6 +701,8 @@ pub struct WidgetThemes {
     pub prof: egui_prof::ProfTheme,
     #[cfg(feature = "dock")]
     pub dock: egui_docking::DockTheme,
+    #[cfg(feature = "icons")]
+    pub icons: egui_icons::IconTheme,
 }
 
 impl WidgetThemes {
@@ -703,7 +719,8 @@ impl WidgetThemes {
             feature = "modal",
             feature = "toast",
             feature = "dock",
-            feature = "code-editor"
+            feature = "code-editor",
+            feature = "icons"
         )),
         allow(unused_variables)
     )]
@@ -731,6 +748,8 @@ impl WidgetThemes {
             prof: prof_theme(p),
             #[cfg(feature = "dock")]
             dock: dock_theme(p),
+            #[cfg(feature = "icons")]
+            icons: icon_theme(p),
         }
     }
 }

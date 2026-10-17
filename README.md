@@ -24,6 +24,7 @@ feature).
 | [`code-editor`](code-editor/) | TextEdit-based code editor: 15 syntax languages, custom highlighting, line numbers, markers, find/replace, checked edits, read-only selection and a theme bridge |
 | [`egui-modal`](egui-modal/) | Modal dialog with backdrop, shadow, focus trap, Enter/Esc |
 | [`egui-toast`](egui-toast/) | Toast notifications: queue, info/success/warning/error, action buttons, auto-expire with hover pause, anchor corner, theme, AccessKit; no repaints while idle |
+| [`egui-icons`](egui-icons/) | Material Symbols Rounded icons: `ICON_*` constants for the whole font, font via egui `FontProvider` (survives `set_fonts`), icon colours by action role from the theme (`egui-theme-kit` feature `icons`) |
 | [`egui-tabs`](egui-tabs/) | Tab strip: trapezoid tabs, drag-reorder, overflow dropdown, pinned tabs, badges, status dots, keyboard (Ctrl+Tab MRU), AccessKit |
 | [`egui-window`](egui-window/) | Floating tool window: drag, resize, collapse, snapping, themeable, persistable state |
 | [`egui-docking`](egui-docking/) | IDE-style docking on `egui-tabs` + `egui-window`: split tree with tab groups, floating windows, drag & drop with drop targets and preview, maximize, serializable layout; docking is opt-in (off by default, per-panel deny) |

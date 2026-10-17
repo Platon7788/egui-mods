@@ -58,6 +58,9 @@ pub struct ActiveTheme {
     canvas: Option<Canvas>,
     #[cfg(feature = "canvas")]
     canvas_error: Option<String>,
+    /// Куда класть тему значков при каждой пересборке тем виджетов.
+    #[cfg(feature = "icons")]
+    ctx: egui::Context,
 }
 
 impl ActiveTheme {
@@ -72,7 +75,11 @@ impl ActiveTheme {
             canvas: None,
             #[cfg(feature = "canvas")]
             canvas_error: None,
+            #[cfg(feature = "icons")]
+            ctx: ctx.clone(),
         };
+        #[cfg(feature = "icons")]
+        this.widgets.icons.install(ctx);
         this.load_canvas(ctx);
         this
     }
@@ -161,6 +168,10 @@ impl ActiveTheme {
         if let Some(f) = &self.overrides {
             (f.0)(&self.pack.palette, &mut self.widgets);
         }
+        // Значки читают цвета ролей из контекста: правки и смена пака
+        // доходят до них без перерисовки по просьбе хоста.
+        #[cfg(feature = "icons")]
+        self.widgets.icons.install(&self.ctx);
     }
 
     /// Текущий пак.
