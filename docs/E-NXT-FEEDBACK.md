@@ -272,3 +272,25 @@
   когда нет — прежние 16 pt. Сплошная полоса место берёт сама, без удвоения. Тесты:
   `scrollbar_never_overlaps_content_when_body_scrolls`, `no_extra_margin_when_body_does_not_scroll`,
   `default_style_bar_fits_in_body_padding`, `solid_bar_gets_no_double_reserve`. От E-NxT ничего не требуется.
+
+## ⚠ egui-custom-mods перешли на egui 0.37 (2026-10-17, master `c772228`)
+
+- ☐ **Нужно действие на стороне E-NxT.** Крейты подключены path-dep'ами из рабочего дерева
+  `../egui-custom-mods`, а master теперь на `egui`/`epaint`/`egui-winit`/`egui-wgpu` **0.37.0**. С `egui = "0.36"`
+  в `E-NxT/Cargo.toml` граф получает две версии egui, и типы (`Ui`, `Context`, …) между вашими крейтами и
+  нашими не совпадут: `cargo check --locked` уже отказывает, следующая сборка упадёт. Переход:
+  1. `egui = "0.37"` в workspace (`winit 0.30`, `wgpu 30`, `accesskit_winit 0.34` — без изменений).
+  2. Ломающие правки egui 0.37 — список в `egui-host/MIGRATION.md`, раздел «egui 0.37»: `Id::new` →
+     `Id::unique`, `Ui::id`/`UiBuilder::id` → `scope_id`, `WidgetType` → `egui::Role`, поле
+     `MouseWheel::source`, `ScrollArea` `state.offset` → `clamped_offset()`, `request_screenshot(callback)`
+     вместо `ViewportCommand::Screenshot` + `Event::Screenshot`, `TextEdit::align`, `ClippedShape::new`.
+  3. Шрифты: `fonts.rs` начинает с `FontDefinitions::default()`. В egui 0.37 он пуст без фичи
+     `default_fonts` (её больше нет в умолчаниях egui). egui-host у вас с фичами по умолчанию — его новая фича
+     `default_fonts` (в `default`) включает её; отдельно ничего не нужно.
+  4. `request_repaint_after` больше не будит на кадр раньше: свои троттлинги с допуском «predicted_dt»
+     (если есть) замените допуском на дрожание таймера (~2 мс).
+  5. Стиль egui просторнее (`button_padding` 8×2, `interact_size.y` 20) — темы `egui-theme` перекрывают
+     цвета и скругления, но не `interact_size`.
+  Новое, чем можно пользоваться: `ctx.request_screenshot` работает под egui-host (`ui_shot.rs`);
+  `egui_host::fonts::install(ctx)` (фича `system-fonts`) — шрифты ОС для любого письма по требованию;
+  `Frame::detached(focused, maximized)` + `Frame::commands()` — рисовать `chrome::title_bar` в тестах.
