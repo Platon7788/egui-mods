@@ -27,25 +27,56 @@ pub enum ResizeDir {
     SouthWest,
 }
 
-/// Команда окну, накопленная за кадр.
+/// Команда окну, накопленная за кадр ([`WindowCtl`] / [`Frame`]).
+///
+/// Хост выполняет команды после кадра. Вне цикла (тесты, офскрин-снимки)
+/// их читают через [`Frame::commands`] у [`Frame::detached`].
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Command {
+#[non_exhaustive]
+pub enum Command {
+    /// [`WindowCtl::show`].
     Show,
+    /// [`WindowCtl::restore`].
     Restore,
+    /// [`WindowCtl::focus`].
     Focus,
+    /// [`WindowCtl::minimize`].
     Minimize,
+    /// [`WindowCtl::hide_to_tray`].
     HideToTray,
+    /// [`WindowCtl::set_maximized`].
     SetMaximized(bool),
+    /// [`Frame::toggle_maximize`].
     ToggleMaximize,
+    /// [`WindowCtl::request_attention`].
     RequestAttention,
-    SetTrayLabels { restore: String, quit: String },
+    /// [`WindowCtl::set_tray_labels`].
+    SetTrayLabels {
+        /// Пункт «развернуть».
+        restore: String,
+        /// Пункт «выход».
+        quit: String,
+    },
+    /// [`WindowCtl::close`].
     Close,
+    /// [`WindowCtl::exit`].
     Exit,
-    ResizeTo { size: egui::Vec2, center: bool },
+    /// [`WindowCtl::resize_to`].
+    ResizeTo {
+        /// Новый размер, точки.
+        size: egui::Vec2,
+        /// Центрировать на мониторе.
+        center: bool,
+    },
+    /// [`WindowCtl::set_min_size`].
     SetMinSize(Option<egui::Vec2>),
+    /// [`WindowCtl::set_clear_color`].
     SetClearColor(egui::Color32),
+    /// [`WindowCtl::set_title`].
     SetTitle(String),
+    /// [`Frame::begin_drag`].
     BeginDrag,
+    /// [`Frame::begin_resize`].
     BeginResize(ResizeDir),
 }
 
@@ -221,6 +252,28 @@ impl Frame {
         Self {
             ctl: WindowCtl::new(state),
         }
+    }
+
+    /// Кадр вне цикла хоста — для тестов и офскрин-снимков `HostApp::ui`
+    /// на голом `egui::Context`: `chrome::title_bar` / `resize_zones`
+    /// рисуются по `focused`/`maximized`, команды копятся как обычно и
+    /// читаются через [`Self::commands`]. Присутствие — `Focused`, GPU и
+    /// статистика — по умолчанию; окна нет, выполнять команды некому.
+    #[must_use]
+    pub fn detached(focused: bool, maximized: bool) -> Self {
+        Self::new(WindowState {
+            focused,
+            maximized,
+            ..WindowState::default()
+        })
+    }
+
+    /// Команды кадра в том виде, в каком их получит хост (нормализованы:
+    /// последняя каждого вида, `exit` поглощает `close`). Очередь не
+    /// забирается: в кадре хоста команды по-прежнему выполнятся.
+    #[must_use]
+    pub fn commands(&self) -> Vec<Command> {
+        normalize(self.ctl.cmds.clone())
     }
 
     /// Начинает перетаскивание окна (вызывать при нажатии на заголовок).

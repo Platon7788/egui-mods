@@ -28,7 +28,7 @@ pub use config::{
     ChromeConfig, GpuConfig, GpuPower, HostConfig, Icon, IconError, PacingConfig, TrayConfig,
     TrayMode,
 };
-pub use ctl::{Frame, ResizeDir, WindowCtl};
+pub use ctl::{Command, Frame, ResizeDir, WindowCtl};
 pub use host::{CreationContext, Host, HostError};
 pub use info::{FrameCauses, GpuInfo, GpuTier, HostStats, PhaseTimes, Presence};
 pub use volume::{Drives, VolumeChange, VolumeKind};

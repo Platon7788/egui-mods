@@ -270,8 +270,27 @@ fn header(ui: &mut egui::Ui, frame: &mut egui_host::Frame) {
 `ctx.send_viewport_cmd(..)` тоже работает: хост переводит `Close`,
 `StartDrag`, `Visible(true/false)` (показ / в трей), `Minimized(true/false)`
 (свернуть / восстановить), `Maximized`, `Focus`, `Title` и
-`RequestUserAttention` в эти команды; остальные пишутся в журнал на уровне
-debug и игнорируются.
+`RequestUserAttention` в эти команды, `Screenshot` (`ctx.request_screenshot`)
+выполняется снимком кадра; остальные пишутся в журнал на уровне debug и
+игнорируются.
+
+### `Frame` вне цикла: тесты и офскрин-снимки
+
+`Frame::detached(focused, maximized)` собирает кадр без хоста, чтобы
+`HostApp::ui`, `chrome::title_bar` и `chrome::resize_zones` можно было
+рисовать на голом `egui::Context` (`ctx.run_ui`) — в тестах раскладки и
+снимках своим рендерером. `Frame::commands()` возвращает накопленные команды
+(`egui_host::Command`, `#[non_exhaustive]`) в том виде, в каком их получил бы
+хост, и очередь не забирает.
+
+```rust
+use egui_host::{Command, Frame};
+
+let mut frame = Frame::detached(true, false);
+frame.toggle_maximize();
+frame.close();
+assert_eq!(frame.commands(), vec![Command::ToggleMaximize, Command::Close]);
+```
 
 ## Прозрачное окно
 

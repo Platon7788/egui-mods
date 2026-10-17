@@ -4,6 +4,7 @@
 
 ### egui 0.37 (2026-10-17)
 
+- `Frame::detached(focused, maximized)` и `Frame::commands()`, публичный `#[non_exhaustive] Command`: `HostApp::ui`, `chrome::title_bar` и `resize_zones` рисуются вне цикла хоста (тесты, офскрин-снимки), команды читаются без изъятия из очереди. Заявка VectRE HOST-1.
 - Переход на egui/epaint/emath 0.37.0 (eframe 0.37 в примерах): `Id::unique` вместо устаревшего `Id::new`, `Ui::scope_id`/`UiBuilder::scope_id` вместо `id`, `egui::Role` вместо `WidgetType`.
 - **Ломающее:** `system-fonts` больше не грузит CJK-файлы вручную: `fonts::SystemFontFallbacks`, `FontFallbackReport`, `CJK_PROBE` и прямая зависимость `skrifa` удалены. Вместо них — `fonts::install(ctx)` / `install_provider(ctx, SystemFontProvider)`: официальный egui 0.37 `FontProvider` (`egui_system_font_provider`, fontique, fallback ОС) — любое письмо по требованию, переживает `set_fonts`, файлы отображаются в память. Миграция: `SystemFontFallbacks::load().install(ctx)` → `egui_host::fonts::install(ctx)`; отчёта покрытия больше нет.
 - Новая фича `default_fonts` (в `default`, как у eframe): встроенные шрифты egui. С egui 0.37 они не в умолчаниях egui; при `default-features = false` без своих шрифтов её нужно указать.
