@@ -717,6 +717,12 @@ egui-host = { path = "../egui-custom-mods/egui-host", default-features = false, 
 `egui_system_font_provider` (fontique, the OS's own fallback — DirectWrite on
 Windows). For a character no installed font has (CJK, Arabic, Devanagari, …)
 egui asks the OS and appends the found font to that family's fallback chain.
+fontique looks fonts up by script; characters of the `Common` script (CJK
+compatibility forms U+FE30–FE4F, box drawing, symbols) and emoji it may miss,
+so on a miss the host also tries `fonts::FALLBACK_FAMILIES` (Segoe UI Emoji,
+Segoe UI Symbol, Microsoft YaHei, …) by cmap: a face is taken when it maps the
+character to a glyph epaint can draw (outline, COLR or bitmap). Colour emoji
+render in colour (epaint `color_fonts`, enabled by the provider).
 Primary, icon and named families stay intact. The provider lives apart from
 `FontDefinitions`, so a full `Context::set_fonts` keeps it. System fonts are
 enumerated on a background thread from the call; the first lookup of a missing
@@ -728,7 +734,9 @@ The host never installs system fonts by itself. Without the feature the
 `fonts` module and the provider are absent from the dependency graph. The
 provider parses with epaint's own `skrifa` 0.44 / `read-fonts` 0.41:
 `cargo tree -d -e normal -p egui-host --features system-fonts` lists no
-`skrifa` or `read-fonts`; `scripts/check.sh` enforces this.
+`skrifa` or `read-fonts`; `scripts/check.sh` enforces this. Verified on
+Windows 11 with `cargo run -p egui-host --example demo --features
+system-fonts -- --fonts --shot out.ppm`.
 
 ```rust,no_run
 # #[cfg(feature = "system-fonts")]

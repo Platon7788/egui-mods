@@ -83,6 +83,8 @@ struct Cli {
     /// Снимок окна в PPM (`--shot`): `Context::request_screenshot` на 20-м
     /// кадре, затем выход.
     shot: Option<String>,
+    /// Системные шрифты и строка-проверка (`--fonts`, фича `system-fonts`).
+    fonts: bool,
 }
 
 fn usage(msg: &str) -> ! {
@@ -90,7 +92,7 @@ fn usage(msg: &str) -> ! {
     eprintln!(
         "использование: demo [--scenario idle|anim|anim-every|data|table|interactive] \
          [--seconds N] [--transparent] [--tray] [--minimize-after S] [--tray-after S] \
-         [--restore-after S] [--no-panel] [--prof FILE] [--shot FILE.ppm]"
+         [--restore-after S] [--no-panel] [--prof FILE] [--shot FILE.ppm] [--fonts]"
     );
     std::process::exit(2);
 }
@@ -113,6 +115,7 @@ fn parse_cli() -> Cli {
         no_panel: false,
         prof: None,
         shot: None,
+        fonts: false,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -135,6 +138,13 @@ fn parse_cli() -> Cli {
             "--transparent" => cli.transparent = true,
             "--tray" => cli.tray = true,
             "--no-panel" => cli.no_panel = true,
+            "--fonts" => {
+                if cfg!(feature = "system-fonts") {
+                    cli.fonts = true;
+                } else {
+                    usage("--fonts требует сборку с `--features system-fonts`");
+                }
+            }
             "--shot" => {
                 cli.shot = Some(
                     args.next()
@@ -362,6 +372,7 @@ struct Demo {
     hidden: Duration,
     frames_while_hidden: u64,
     shot: Option<String>,
+    fonts: bool,
 }
 
 impl std::fmt::Debug for Demo {
@@ -594,6 +605,13 @@ impl HostApp for Demo {
                 } else {
                     ui.label(format!("Сценарий: {}", self.scenario.name()));
                 }
+                if self.fonts {
+                    // Оракул системных шрифтов: формы CJK (Common), рамки,
+                    // Kana/Han, emoji Unicode 9+.
+                    const PROBE: &str = "︻┻┳══━一 Pl∀tonシ 日本語 한국어 😀🦀🫠🚀🧠🪐";
+                    ui.label(egui::RichText::new(PROBE).monospace().size(18.0));
+                    ui.label(egui::RichText::new(PROBE).size(18.0));
+                }
                 if self.spin || self.anim_every {
                     Self::pulse(ui);
                 }
@@ -710,7 +728,12 @@ fn main() {
     let transparent = cli.transparent;
     let panel = !cli.no_panel;
     let shot = cli.shot.clone();
+    let fonts = cli.fonts;
     let result = host.run(config, move |cc| {
+        #[cfg(feature = "system-fonts")]
+        if fonts {
+            egui_host::fonts::install(cc.egui_ctx);
+        }
         let data_on = sc == Scenario::Data;
         let table_on = sc == Scenario::Table;
         let counter = Published::new(0u64, cc.waker.clone());
@@ -770,6 +793,7 @@ fn main() {
             hidden: Duration::ZERO,
             frames_while_hidden: 0,
             shot: shot.clone(),
+            fonts,
         }
     });
     let total_s = main_start.elapsed().as_secs_f64();
