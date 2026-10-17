@@ -59,8 +59,11 @@
 - `fonts::SystemFontFallbacks` (opt-in): проверка cmap и контуров для
   Han/Kana/Hangul, ограниченное чтение системных TTF/TTC, отчёт
   `missing`/`invalid`/`oversized`, основные и иконочные семейства не
-  трогаются. Парсер `skrifa` 0.48.0 без `autohint_shaping`; версии фиксирует
-  Cargo.lock.
+  трогаются. Парсер `skrifa` 0.44 — тот же, что у egui/epaint 0.36: проверка
+  «epaint примет этот face» идёт тем же парсером, а в графе остаётся один
+  `skrifa` и один `read-fonts` (`cargo deny` с `multiple-versions = "deny"`
+  у потребителей проходит). Своя фича — только `std`, без
+  `autohint_shaping`; `check.sh` проверяет отсутствие дублей.
 - Заголовок (`chrome`) сообщает AccessKit имена оконных кнопок и рисует
   клавиатурный фокус.
 - `CreationContext::native_window` возвращает владеющую безопасную ручку окна

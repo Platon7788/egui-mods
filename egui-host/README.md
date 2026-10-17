@@ -690,6 +690,12 @@ Without this feature the `fonts` module and its optional `skrifa` parser are
 absent from the host dependency graph. The host never installs or loads system
 fonts automatically.
 
+The parser is the `skrifa` version egui/epaint 0.36 use (0.44), so the feature
+adds no second `skrifa`/`read-fonts`, and a face that passes the check is
+parsed by the same code epaint uses.
+`cargo tree -d -e normal -p egui-host --features system-fonts` lists no
+`skrifa` or `read-fonts`; `scripts/check.sh` enforces this.
+
 `fonts::SystemFontFallbacks::load()` prepares a bounded Windows font set before
 the event loop (or on a worker). Call `.install(ctx)` once after installing
 application and icon fonts. It appends fonts to Proportional and Monospace;
