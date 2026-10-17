@@ -109,10 +109,11 @@ impl From<Icon> for String {
 /// `Context::add_font`. Обычно достаточно [`install`].
 #[must_use]
 pub fn font_insert() -> FontInsert {
-    let mut data = FontData::from_static(FONT);
-    // Глифы Material выше базовой линии текста: опускаем на 5 % кегля,
-    // чтобы значок стоял по центру строки рядом с подписью.
-    data.tweak.y_offset_factor = 0.05;
+    // Без вертикальной поправки: в своём семействе середина значка совпадает
+    // с серединой строки в пределах полупикселя (tests/centering.rs; +0.05
+    // из egui_material_icons опускал его на 2 px). В строке с другим текстовым
+    // шрифтом поправку подбирают под его метрики (`tweak.y_offset_factor`).
+    let data = FontData::from_static(FONT);
     FontInsert::new(
         FONT_NAME,
         data,

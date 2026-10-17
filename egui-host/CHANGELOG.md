@@ -4,6 +4,7 @@
 
 ### egui 0.37 (2026-10-17)
 
+- `ico` 0.5 → 0.6 (png 0.18): в графе потребителей уходят png 0.17, miniz_oxide 0.8 и bitflags 1 (просьба VectRE, deny `multiple-versions`).
 - `system-fonts`: на промах fontique (ищет по письму) — перебор `fonts::FALLBACK_FAMILIES` по cmap (Segoe UI Emoji, Segoe UI Symbol, Microsoft YaHei, …): формы совместимости CJK U+FE30–FE4F и другие символы письма `Common`, emoji Unicode 9+ снова находятся, как у прежнего загрузчика; emoji — цветные. Оракул VectRE `︻┻┳═━∀シ一😀🦀🫠🚀🧠🪐` в тестах; демо `--fonts`.
 - `Frame::detached(focused, maximized)` и `Frame::commands()`, публичный `#[non_exhaustive] Command`: `HostApp::ui`, `chrome::title_bar` и `resize_zones` рисуются вне цикла хоста (тесты, офскрин-снимки), команды читаются без изъятия из очереди. Заявка VectRE HOST-1.
 - Переход на egui/epaint/emath 0.37.0 (eframe 0.37 в примерах): `Id::unique` вместо устаревшего `Id::new`, `Ui::scope_id`/`UiBuilder::scope_id` вместо `id`, `egui::Role` вместо `WidgetType`.

@@ -394,6 +394,43 @@ impl TreeState {
         new: &mut TreeArena<T>,
         ctx: &C,
     ) -> bool {
+        self.remap_keyed(old, new, ctx, true)
+    }
+
+    /// Как [`Self::remap_by_key`], но раскрытие узлов и их сворачивание в
+    /// отфильтрованном виде не трогает: дереву, которое строит раскрытие само
+    /// (множество раскрытых узлов модели, правило фильтра), прежняя арена его
+    /// не перезапишет. Переносятся выделение, якорь, курсор, отложенный
+    /// `scroll_to_node` и редактируемая ячейка; прокрутка сохраняется.
+    #[must_use = "true — состав выделения изменился"]
+    pub fn remap_selection_by_key<T: TreeNode>(
+        &mut self,
+        old: &TreeArena<T>,
+        new: &mut TreeArena<T>,
+    ) -> bool {
+        self.remap_selection_by_key_with(old, new, &())
+    }
+
+    /// [`Self::remap_selection_by_key`] для узлов с контекстом ([`TreeNodeCtx`]).
+    #[must_use = "true — состав выделения изменился"]
+    pub fn remap_selection_by_key_with<C: ?Sized, T: TreeNodeCtx<C>>(
+        &mut self,
+        old: &TreeArena<T>,
+        new: &mut TreeArena<T>,
+        ctx: &C,
+    ) -> bool {
+        self.remap_keyed(old, new, ctx, false)
+    }
+
+    /// Перенос по ключам; `expansion` — копировать ли раскрытие и
+    /// сворачивание под фильтром из `old`.
+    fn remap_keyed<C: ?Sized, T: TreeNodeCtx<C>>(
+        &mut self,
+        old: &TreeArena<T>,
+        new: &mut TreeArena<T>,
+        ctx: &C,
+        expansion: bool,
+    ) -> bool {
         let mut by_key: std::collections::HashMap<u64, NodeId, foldhash::fast::RandomState> =
             std::collections::HashMap::default();
         for id in new.preorder() {
@@ -407,22 +444,25 @@ impl TreeState {
                 .and_then(|k| by_key.get(&k).copied())
         };
         let (mut expand, mut collapse) = (Vec::new(), Vec::new());
-        for id in old.preorder() {
-            if let (Some(n), Some(to)) = (old.get(id), map(id)) {
-                if n.expanded() {
-                    expand.push(to);
-                } else {
-                    collapse.push(to);
-                }
-            }
-        }
         // Сворачивание под фильтром хранит id прежней арены: снять до
         // remap_selection (он его чистит при смене экземпляра) и вернуть.
-        let filtered_collapsed: Vec<NodeId> = old
-            .preorder()
-            .filter(|id| self.filter_collapsed.contains(id))
-            .filter_map(map)
-            .collect();
+        let mut filtered_collapsed = Vec::new();
+        if expansion {
+            for id in old.preorder() {
+                if let (Some(n), Some(to)) = (old.get(id), map(id)) {
+                    if n.expanded() {
+                        expand.push(to);
+                    } else {
+                        collapse.push(to);
+                    }
+                }
+            }
+            filtered_collapsed.extend(
+                old.preorder()
+                    .filter(|id| self.filter_collapsed.contains(id))
+                    .filter_map(map),
+            );
+        }
         let changed = self.remap_selection(&*new, map);
         if !filtered_collapsed.is_empty() {
             for id in filtered_collapsed {

@@ -383,6 +383,58 @@ fn remap_by_key_carries_selection_expansion_and_scroll_to_rebuilt_arena() {
 }
 
 #[test]
+fn remap_selection_by_key_leaves_the_rebuilt_expansion_alone() {
+    let rig = TreeRig::new(Vec2::new(400.0, 200.0));
+    // Старая арена: a раскрыт, b свёрнут.
+    let mut old = TreeArena::new();
+    let a = old.add_root(item(0, true));
+    let a0 = old.add_child(a, item(1, true)).unwrap();
+    let b = old.add_root(item(2, true));
+    old.add_child(b, item(3, true)).unwrap();
+    assert!(old.set_expanded(a, true));
+    let mut state = TreeState::new();
+    rig.tree(&mut old, &mut state, vec![]);
+    state.replace_selection([a0]);
+    rig.tree(&mut old, &mut state, vec![]);
+
+    // Модель решила иначе: a свёрнут, b раскрыт.
+    let mut new = TreeArena::new();
+    new.add_root(item(999, true));
+    let na = new.add_root(item(0, true));
+    let na0 = new.add_child(na, item(1, true)).unwrap();
+    let nb = new.add_root(item(2, true));
+    new.add_child(nb, item(3, true)).unwrap();
+    assert!(new.set_expanded(nb, true));
+    let _ = state.remap_selection_by_key(&old, &mut new);
+    assert_eq!(
+        state.selected().collect::<Vec<_>>(),
+        [na0],
+        "выделение перенесено"
+    );
+    assert!(
+        !new.get(na).unwrap().expanded(),
+        "раскрытие из старой арены не пришло"
+    );
+    assert!(
+        new.get(nb).unwrap().expanded(),
+        "раскрытие модели сохранено"
+    );
+
+    // Обычный remap_by_key на тех же данных переносит раскрытие — разница видна.
+    let mut copy = TreeArena::new();
+    copy.add_root(item(999, true));
+    let ca = copy.add_root(item(0, true));
+    copy.add_child(ca, item(1, true)).unwrap();
+    let cb = copy.add_root(item(2, true));
+    copy.add_child(cb, item(3, true)).unwrap();
+    assert!(copy.set_expanded(cb, true));
+    let mut state2 = TreeState::new();
+    rig.tree(&mut old, &mut state2, vec![]);
+    let _ = state2.remap_by_key(&old, &mut copy);
+    assert!(copy.get(ca).unwrap().expanded() && !copy.get(cb).unwrap().expanded());
+}
+
+#[test]
 fn duplicate_keys_do_not_clash_and_each_row_gets_its_own_click() {
     let rig = TreeRig::fast(Vec2::new(400.0, 240.0));
     let mut arena = TreeArena::new();

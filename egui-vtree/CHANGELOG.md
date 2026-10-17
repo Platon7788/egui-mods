@@ -4,6 +4,7 @@
 
 ### egui 0.37 (2026-10-17)
 
+- `TreeState::remap_selection_by_key` / `remap_selection_by_key_with`: перенос выделения, якоря, курсора, `scroll_to_node` и правки по ключам **без** раскрытия и сворачивания под фильтром — для деревьев, раскрытие которых строит модель (просьба VectRE: проект, раскрытый при пересборке, сворачивался обратно из старой арены).
 - Переход на egui/epaint/emath 0.37.0 (eframe 0.37 в примерах): `Id::unique` вместо устаревшего `Id::new`, `Ui::scope_id`/`UiBuilder::scope_id` вместо `id`, `egui::Role` вместо `WidgetType`.
 - AccessKit: треугольник раскрытия — `Role::DisclosureTriangle` (было `Button`). Эталоны `frame_snapshot` пересняты (`Glyph::is_color` в epaint 0.37).
 

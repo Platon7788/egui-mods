@@ -225,7 +225,11 @@ document that keeps column settings and drops the selection. A host that
 rebuilds the arena from its model calls `state.remap_by_key(&old, &mut new)`
 (`remap_by_key_with` for `TreeNodeCtx`): selection, anchor, cursor, pending
 scroll target, edited cell **and expansion** move over by `TreeNode::key`, and
-the scroll position is kept. Keys must be unique within the tree.
+the scroll position is kept. Keys must be unique within the tree. A tree that
+owns its expansion (a set of expanded ids in the model, a filter rule) calls
+`state.remap_selection_by_key(&old, &mut new)` (`remap_selection_by_key_with`)
+instead: the same move without expansion and filtered collapse, so the rebuilt
+arena keeps the expansion the model gave it.
 
 Row interaction identity follows the same rule. A node with a `key()` keeps its
 pointer identity across an arena rebuild, so a press before the rebuild still

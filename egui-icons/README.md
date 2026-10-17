@@ -37,7 +37,10 @@ let _ = ui.button(format!("{} Save", egui_icons::icons::ICON_SAVE.codepoint));
   setup does not matter. A second `install` on the same context is a no-op.
 - The font (≈1.5 MB) is embedded and handed to egui as a static slice, never
   copied. `font_insert()` returns the same face as a `FontInsert` for code that
-  builds its own `FontDefinitions`.
+  builds its own `FontDefinitions`. No vertical tweak: in its own family the icon ink is
+  centred on the row within half a pixel (`tests/centering.rs`; the +0.05 of
+  `egui_material_icons` moved it down 2 px). Next to another text font, tune
+  `font_insert().data.tweak.y_offset_factor` to that font's metrics.
 - The constants are generated at build time (`build.rs`) from
   `assets/MaterialSymbolsRounded.codepoints`, which ships next to the font, so
   they cannot drift from it. Names follow Google Fonts: `ICON_ADD`,
