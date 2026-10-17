@@ -6,7 +6,8 @@
 
 ## ⚠ egui-custom-mods перешли на egui 0.37 (2026-10-17, master `c772228`)
 
-- ☐ **Нужно действие на стороне Vectcore.** egui-host и egui-test-rig берутся из рабочего дерева
+- ☑ *(закрыт 2026-10-17, Vectcore `e52ebc1`: egui 0.37, `default_fonts`, `Role`/`scope_id`; метрики 0.36
+  закреплены в `theme.rs` — снимки 0.36 и 0.37 совпадают попиксельно)* **Нужно действие на стороне Vectcore.** egui-host и egui-test-rig берутся из рабочего дерева
   `../egui-custom-mods`, а master теперь на `egui`/`epaint`/`egui-winit`/`egui-wgpu` **0.37.0**. С `egui = "0.36"`
   в `Vectcore/Cargo.toml` граф получает две версии egui — `cargo tree --locked` уже отказывает, следующая
   сборка упадёт на несовпадении типов. Переход:
